@@ -265,6 +265,10 @@ power_menu_is_rofi() {
   chmod +x "$bin/rofi" "$bin/systemctl"
   PATH=$bin:$PATH XDG_RUNTIME_DIR=$rt bash "$repo/desktops/shared/hypr/power.sh" || return 1
   grep -q '^-dmenu -p Power ' "$work/rofi-args" && [[ $(< "$work/systemctl-args") == suspend ]] || return 1
+  # rofi 2.x rejects height: auto. 0px sizes the window to the rows; fixed-height false
+  # keeps the list at the entries.
+  grep -q 'height: 0px' "$work/rofi-args" && grep -q 'fixed-height: false' "$work/rofi-args" || return 1
+  ! grep -R -E -q 'height:[[:space:]]*auto' "$repo/desktops" --include='*.rasi' --include='*.sh' || return 1
   ! grep -rqw wofi "$repo/desktops/shared/hypr"
 }
 
