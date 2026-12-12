@@ -88,8 +88,8 @@ package, from the files in `core/packages/grok-bot/`, with a tray icon), and
 `demiarch update` keeps it current. See "Grok Bot" below for how that works.
 
 Left alone, the computer shows the animated dAh logo after five minutes
-(like Omarchy's screensaver; any key ends it), locks at ten, turns the
-screen off at eleven, and suspends at fifteen.
+(like Omarchy's screensaver; any key ends it). Nothing else happens on
+its own: locking is manual (Super+L, or the power menu).
 
 Nothing opens a window at login. A few Hyprland plugins (a moving cursor, a
 focus slide, an extra border, and, on the standard desktop, title bars with

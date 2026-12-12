@@ -851,7 +851,7 @@ plugins_ok() {
 }
 
 
-# The screensaver comes first, then the lock, then the screen goes off; one lock path only.
+# Idle only starts the screensaver: no auto-lock, screen off or suspend; one lock path only.
 idle_order() {
   local name idle=$repo/desktops/shared/hypr/hypridle.conf
   for name in standard tiling; do
@@ -862,7 +862,7 @@ idle_order() {
   [[ -x $repo/desktops/shared/hypr/screensaver.sh && -s $repo/desktops/shared/hypr/screensaver.txt ]] || return 1
   [[ $(module_get screensaver links) == *screensaver-small.txt* ]] || return 1
   (( $(LC_ALL=C.UTF-8 wc -L < "$repo/desktops/shared/hypr/screensaver.txt") <= 90 )) && (( $(grep -c . "$repo/desktops/shared/hypr/screensaver.txt") >= 20 )) || return 1
-  [[ $(grep -oE '^ *timeout = [0-9]+' "$idle" | awk '{printf "%s ", $3}') == "300 600 660 900 " ]] || return 1
+  [[ $(grep -oE '^ *timeout = [0-9]+' "$idle" | awk '{printf "%s ", $3}') == "300 " ]] || return 1
   grep -q 'screensaver.sh start' "$idle" && grep -q 'inhibit_sleep = 3' "$idle" \
     && grep -q 'after_sleep_cmd = .*hl.dsp.dpms' "$idle" || return 1
   ! grep -q 'exec_cmd("hyprlock")' "$repo"/desktops/*/mode.lua || return 1

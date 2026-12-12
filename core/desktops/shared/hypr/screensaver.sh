@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The screensaver, the way Omarchy does it: the demiArch logo drawn by terminaltexteffects
 # (tte) in a fullscreen Ghostty on every screen. hypridle starts it after five minutes; any key,
-# or moving focus away, ends it. The lock screen still comes at ten minutes.
+# or moving focus away, ends it. Nothing locks on idle; locking is manual.
 #
 #   screensaver.sh start   one Ghostty per screen (does nothing if one is already up)
 #   screensaver.sh run     what each Ghostty runs: random tte effects until there is input
