@@ -26,11 +26,11 @@
 main() {
   set -euo pipefail
 
-  local -r release_tag=v0.1.17
+  local -r release_tag=v0.1.18
   local -r repository_url=https://github.com/PSYberition/demiArch
-  # SHA-256 of the v0.1.17 GitHub tag archive (see RELEASING.md).
+  # SHA-256 of the v0.1.18 GitHub tag archive (see RELEASING.md).
   local -r pinned_tarball_sha256=\
-'1340353dae9bced7bf0f5066294acc16c37f3340619f4ba7b05be173ab0eae4a'
+'51e30e9d296f0f1bbd27b89c77379ea9875435909e8836fa6db7ce25a7fb912f'
 
   local -r release_tarball_url=$repository_url/archive/refs/tags/$release_tag.tar.gz
   local tarball_url=${DEMIARCH_TARBALL_URL:-$release_tarball_url}
