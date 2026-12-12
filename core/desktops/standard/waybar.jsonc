@@ -5,7 +5,7 @@
 [
   {
     "name": "standard-top",
-    "layer": "top",
+    "layer": "bottom",
     "height": 44,
     "spacing": 6,
     "margin-left": 12,
@@ -33,7 +33,7 @@
   },
   {
     "name": "standard-bottom",
-    "layer": "top",
+    "layer": "bottom",
     "height": 44,
     "spacing": 6,
     "margin-left": 12,
