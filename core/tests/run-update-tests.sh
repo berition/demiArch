@@ -71,6 +71,7 @@ stub matugen 'echo "matugen $*" >> "$FAKE/calls"'
 stub sudo 'echo "sudo $*" >> "$FAKE/calls"
 if [[ $1 == -n && $2 == -v ]]; then echo "keepalive" >> "$FAKE/prompts"; exit 0; fi
 if [[ $1 == -v ]]; then echo "prompt" >> "$FAKE/prompts"; exit 0; fi
+if [[ $1 == -k ]]; then echo "forgotten" >> "$FAKE/prompts"; exit 0; fi
 [[ $1 == -n ]] && shift
 exec "$@"'
 # cmp is not on a base Arch install, so nothing may need it.
@@ -526,6 +527,44 @@ sudo_asked_once() {
   [[ $(grep -c '^sudo -v$' "$FAKE/calls") == 1 ]] || { cat "$FAKE/calls"; return 1; }
   ! pgrep -f demiarch-sudo-keepalive >/dev/null
 }
+# The plugin step of an update builds as the account: no hyprpm (which would call sudo again and
+# run "sudo -k" after every command), no second sudo. One prompt, and the timestamp is not thrown away.
+update_runs_no_hyprpm_and_no_second_sudo() {
+  fresh_machine; saved_state standard
+  printf '#!/bin/sh\necho "hyprpm $*" >> "$FAKE/calls"\nexit 1\n' > "$stubs/hyprpm"; chmod +x "$stubs/hyprpm"
+  env PATH="$stubs:$PATH" HOME="$FAKE/home/alex" USER=alex \
+    DEMIARCH_DESTDIR="$FAKE/root" DEMIARCH_TOOLBOX_DIR="$TOOLBOX" \
+    DEMIARCH_AUR_RPC="file://$work/no-aur" \
+    DEMIARCH_MODULES_DIR="$FAKE/root/usr/lib/modules" \
+    DEMIARCH_SYSROOT="$fixtures/amd-laptop/root" DEMIARCH_VIRT=none NO_COLOR=1 \
+    "$TOOLBOX/bin/demiarch" update --no-sync --no-pacman > "$FAKE/out" 2>&1 < /dev/null \
+    || { rm -f "$stubs/hyprpm"; cat "$FAKE/out"; return 1; }
+  rm -f "$stubs/hyprpm"
+  [[ $(grep -c '^sudo -v$' "$FAKE/calls") == 1 ]] || { cat "$FAKE/calls"; return 1; }
+  ! grep -qE '^(hyprpm|sudo -k)' "$FAKE/calls" || { cat "$FAKE/calls"; return 1; }
+  # The root run is one sudo call: sudo env ... demiarch update.
+  [[ $(grep -c '^sudo env ' "$FAKE/calls") == 1 ]]
+}
+# The keepalive loop has to share the caller's terminal session (sudo's timestamp is per tty and
+# session, so a setsid'ed loop can never refresh it), and it has to die with its parent.
+sudo_keepalive_same_session() {
+  local d=$work/ka.$RANDOM log
+  mkdir -p "$d"; log=$d/log
+  printf '#!/bin/bash\nread -r _ _ _ _ _ sid _ < /proc/$$/stat\necho "$* sid=$sid" >> "%s"\nexit 0\n' "$log" > "$d/sudo"; chmod +x "$d/sudo"
+  # shellcheck disable=SC2016
+  ( PATH="$d:$PATH" DEMIARCH_SUDO_KEEPALIVE_SECONDS=1 bash -c '
+    source "$1/lib/common.sh"
+    sudo_session_start t
+    read -r _ _ _ _ _ mine _ < /proc/$$/stat
+    echo "caller sid=$mine" >> "$2"
+    sleep 3.5
+    kill -9 $$' _ "$repo" "$log" ) 2>/dev/null || true
+  local caller; caller=$(sed -n 's/^caller sid=//p' "$log")
+  [[ $(grep -c '^-n -v sid=' "$log") -ge 2 ]] || { cat "$log"; return 1; }        # it kept refreshing
+  [[ -z $(grep '^-n -v sid=' "$log" | grep -v "sid=$caller$") ]] || { cat "$log"; return 1; }  # in the caller's session
+  sleep 1.5
+  ! pgrep -f demiarch-sudo-keepalive >/dev/null   # its parent was killed hard; the loop saw that and left
+}
 sudo_asked_once_update() { sudo_asked_once update --no-sync --no-pacman; }
 sudo_asked_once_rebuild() { sudo_asked_once rebuild; }
 sudo_asked_once_update_rebuild() { sudo_asked_once update rebuild --no-sync --no-pacman; }
@@ -575,6 +614,8 @@ check "update asks for the sudo password once and stops the keepalive"
 check "update: follows the latest stable release, --ref still overrides" update_follows_latest_stable sudo_asked_once_update
 check "rebuild asks for the sudo password once and stops the keepalive" sudo_asked_once_rebuild
 check "update rebuild asks for the sudo password once and stops the keepalive" sudo_asked_once_update_rebuild
+check "update runs no hyprpm and makes one sudo call after one prompt" update_runs_no_hyprpm_and_no_second_sudo
+check "the sudo keepalive stays in the caller's session and is gone afterwards" sudo_keepalive_same_session
 
 echo
 echo "$passed passed, $failed failed"

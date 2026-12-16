@@ -831,11 +831,13 @@ plugins_ok() {
   for name in standard tiling; do
     [[ " $(desktop_profile_modules "$name") " == *" hyprland-plugins "* ]] || return 1
   done
-  [[ $(module_get hyprland-plugins repo) == *hyprpm* ]] || return 1
-  grep -q 'both=(borders-plus-plus hyprfocus dynamic-cursors)' "$script" || return 1
-  grep -q 'hyprland-plugins https://github.com/hyprwm/hyprland-plugins' "$script" || return 1
-  grep -q 'VirtCode/hypr-dynamic-cursors' "$script" || return 1
-  grep -q 'standard ]]; then' "$script" && grep -q 'hyprpm disable hyprbars' "$script" || return 1
+  # demiArch builds them itself: build tools, no hyprpm; what is built is pinned in the manifest.
+  [[ $(module_get hyprland-plugins repo) == *base-devel* && $(module_get hyprland-plugins repo) != *hyprpm* ]] || return 1
+  local manifest=$repo/desktops/shared/hypr/plugins.manifest
+  grep -Eq '^borders-plus-plus +https://github.com/hyprwm/hyprland-plugins [0-9a-f]{40} .* both ' "$manifest" || return 1
+  grep -Eq '^hyprfocus +https://github.com/hyprwm/hyprland-plugins [0-9a-f]{40} .* both ' "$manifest" || return 1
+  grep -Eq '^dynamic-cursors +https://github.com/VirtCode/hypr-dynamic-cursors [0-9a-f]{40} .* both ' "$manifest" || return 1
+  grep -Eq '^hyprbars +https://github.com/hyprwm/hyprland-plugins [0-9a-f]{40} .* standard ' "$manifest" || return 1
   grep -q 'loaded("plugin.dynamic_cursors.enabled")' "$lua" && grep -q 'loaded("plugin.hyprfocus.enable")' "$lua" || return 1
   grep -q 'hl.get_config("plugin.hyprbars.bar_height") ~= nil' "$repo/desktops/standard/mode.lua" || return 1
   ! grep -q 'hyprbars' "$repo/desktops/tiling/mode.lua" || return 1
@@ -845,7 +847,7 @@ plugins_ok() {
   grep -q 'bar_color = "rgba(000000ff)"' "$repo/desktops/standard/mode.lua" || return 1
   grep -q 'col = { text = m_primary or' "$repo/desktops/standard/mode.lua" || return 1
   grep -q 'm_{{name}} = "rgba({{value.default.hex_stripped}}ff)"' "$repo/desktops/shared/matugen/templates/hyprland.lua" || return 1
-  # No passwordless sudo, ever: hyprpm asks for the account's own password.
+  # No passwordless sudo, ever (and the plugins need no sudo at all).
   ! grep -q 'NOPASSWD\|sudoers' "$script" "$repo/lib/desktop.sh" || return 1
   [[ -x $script ]]
 }

@@ -94,9 +94,8 @@ its own: locking is manual (Super+L, or the power menu).
 Nothing opens a window at login. A few Hyprland plugins (a moving cursor, a
 focus slide, an extra border, and, on the standard desktop, title bars with
 minimize, maximize, and close) are built by `demiarch update` or `demiarch
-converge` when run at a terminal; that asks for your password once. Without
-them everything still works; you can build them any time with
-`~/.config/hypr/plugins.sh build`.
+converge` as your own account, with no password. Without them everything
+still works; you can build them any time with `~/.config/hypr/plugins.sh build`.
 
 ### Default apps you can turn off
 
@@ -334,13 +333,26 @@ accepts only six hex digits, and writes the policy as root (0644, in root
 0755 folders). No sudo rule is involved.
 
 Hyprland plugins (dynamic cursors, hyprfocus, borders-plus-plus, and
-hyprbars on the standard desktop) are built on the machine by hyprpm.
-hyprpm builds as you and asks sudo for your own password, and demiArch adds
-no passwordless rule for it. So `demiarch update` builds or rebuilds them
-at the terminal, and after the USB install the first login offers it. Their
-settings in `plugins.lua` and the standard `mode.lua` only apply when the
-plugin is loaded, so a machine without them has a working desktop. After a
-Hyprland upgrade, `demiarch update` rebuilds them.
+hyprbars on the standard desktop) are built on the machine by demiArch
+itself, not by hyprpm, and not as root, so they never ask for a password.
+`core/desktops/shared/hypr/plugins.manifest` lists each plugin with the
+exact commit of its repository and the Hyprland version it was checked
+against. `plugins.sh` fetches that commit, runs `make` as you against the
+headers of the `hyprland` package, and keeps the result in
+`~/.local/share/demiarch/plugins` with a stamp (the plugin's commit,
+Hyprland's commit and ABI hash, the versions of the header packages).
+`demiarch update` rebuilds a plugin when any of those changes. At login a
+plugin is loaded (`hyprctl plugin load`) only if its stamp matches the Hyprland
+that is running; otherwise it is skipped with a notification and the desktop
+starts without it. Login never builds anything. Their settings in
+`plugins.lua` and the standard `mode.lua` only apply when the plugin is loaded,
+so a machine without them has a working desktop. `plugins.sh verify` builds
+every plugin in the manifest (for a release check), `plugins.sh check` only
+checks the manifest's format, and `~/.local/state/demiarch/plugins-skip` (a
+file) turns the plugins off. On a machine that used hyprpm, `demiarch update`
+removes hyprpm's cache in `/var/cache/hyprpm/<you>` when it holds only the two
+repositories demiArch added (otherwise it names the ones to disable) and
+leaves the `hyprpm` package installed.
 
 ### Grok Bot
 

@@ -1,0 +1,336 @@
+#!/usr/bin/env bash
+# ──────────────────────────────────────────────────────────────────────────────────────────────
+# Checks PSY's Hyprland plugins: the manifest, building as the account with no root and no hyprpm,
+# knowing when a plugin is stale, loading at login, and leaving hyprpm behind. No root, no network,
+# no Hyprland: git talks to two local repositories, and Hyprland, hyprctl, make, pacman and
+# notify-send are small stubs that write down what they were asked.
+#
+#   core/tests/run-plugin-tests.sh
+# ──────────────────────────────────────────────────────────────────────────────────────────────
+# The stubs are code kept literal on purpose.
+# shellcheck disable=SC2016
+set -euo pipefail
+
+tests_directory=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+repo=$(cd "$tests_directory/.." && pwd)
+script=$repo/desktops/shared/hypr/plugins.sh
+real_manifest=$repo/desktops/shared/hypr/plugins.manifest
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+
+passed=0 failed=0
+check() {
+  local name=$1
+  shift
+  if "$@"; then echo "ok   $name"; passed=$(( passed + 1 ))
+  else echo "FAIL $name"; failed=$(( failed + 1 )); fi
+}
+
+export DEMIARCH_ROOT=$repo
+# shellcheck source=core/lib/common.sh
+source "$repo/lib/common.sh"
+# shellcheck source=core/lib/packages.sh
+source "$repo/lib/packages.sh"
+
+# ───────────────────────────────────────────────────────────────────────────────── fake world ──
+# Two "GitHub" repositories. Their Makefiles carry the build as a comment that the make stub runs.
+git_env=(GIT_CONFIG_GLOBAL=/dev/null GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t)
+mkdir -p "$work/github/hyprland-plugins" "$work/github/hypr-dynamic-cursors"
+for dir in borders-plus-plus hyprfocus hyprbars; do
+  mkdir -p "$work/github/hyprland-plugins/$dir"
+  printf 'all:\n# build: echo built-%s > %s.so\n' "$dir" "$dir" > "$work/github/hyprland-plugins/$dir/Makefile"
+done
+printf 'all:\n# build: mkdir -p out && echo built-cursors > out/dynamic-cursors.so\n' > "$work/github/hypr-dynamic-cursors/Makefile"
+for r in hyprland-plugins hypr-dynamic-cursors; do
+  env "${git_env[@]}" git -C "$work/github/$r" init -q -b main
+  env "${git_env[@]}" git -C "$work/github/$r" add -A
+  env "${git_env[@]}" git -C "$work/github/$r" commit -q -m one
+done
+second_commit() {  # NAME: another commit in that repository; prints its id
+  env "${git_env[@]}" git -C "$work/github/$1" commit -q --allow-empty -m two
+  git -C "$work/github/$1" rev-parse HEAD
+}
+rev_plugins=$(git -C "$work/github/hyprland-plugins" rev-parse HEAD)
+rev_cursors=$(git -C "$work/github/hypr-dynamic-cursors" rev-parse HEAD)
+
+# Every https://github.com/hyprwm/ or /VirtCode/ in a manifest is read from the local repositories.
+git_config=(GIT_CONFIG_COUNT=3
+  GIT_CONFIG_KEY_0="url.file://$work/github/.insteadOf" GIT_CONFIG_VALUE_0=https://github.com/hyprwm/
+  GIT_CONFIG_KEY_1=uploadpack.allowAnySHA1InWant GIT_CONFIG_VALUE_1=true
+  GIT_CONFIG_KEY_2="url.file://$work/github/.insteadOf" GIT_CONFIG_VALUE_2=https://github.com/VirtCode/)
+
+write_manifest() {  # FILE [PLUGINS_REV] [CURSORS_REV]
+  cat > "$1" <<EOF
+# test manifest
+hyprland 0.57.2 11cbc6c577b84ffb1edf4df3fc5b6128c3ae6947
+borders-plus-plus https://github.com/hyprwm/hyprland-plugins ${2:-$rev_plugins} borders-plus-plus borders-plus-plus/borders-plus-plus.so both 0.57.2
+hyprfocus         https://github.com/hyprwm/hyprland-plugins ${2:-$rev_plugins} hyprfocus hyprfocus/hyprfocus.so both 0.57.2
+hyprbars          https://github.com/hyprwm/hyprland-plugins ${2:-$rev_plugins} hyprbars hyprbars/hyprbars.so standard 0.57.2
+dynamic-cursors   https://github.com/VirtCode/hypr-dynamic-cursors ${3:-$rev_cursors} . out/dynamic-cursors.so both -
+EOF
+}
+
+stubs=$work/stubs
+mkdir -p "$stubs"
+stub() { printf '#!/usr/bin/env bash\n%s\n' "$2" > "$stubs/$1"; chmod +x "$stubs/$1"; }
+stub Hyprland 'if [[ $1 == --version-json ]]; then
+  printf "{\"branch\":\"main\",\"commit\":\"%s\",\"abiHash\":\"%s\"}\n" "$(cat "$FAKE/hl-commit")" "$(cat "$FAKE/hl-abi")"
+fi'
+stub hyprctl 'echo "hyprctl $*" >> "$FAKE/calls"
+[[ -e $FAKE/hyprctl-broken ]] && exit 1
+case $1 in
+  version) printf "{\"commit\":\"%s\",\"abiHash\":\"%s\"}\n" "$(cat "$FAKE/run-commit")" "$(cat "$FAKE/hl-abi")" ;;
+  plugin) [[ $2 == list ]] && cat "$FAKE/loaded" 2>/dev/null; [[ $2 == load ]] && echo "Plugin $(basename "$3" .so) by x:" >> "$FAKE/loaded" ;;
+esac
+exit 0'
+stub make 'echo "make $*" >> "$FAKE/calls"
+[[ -e $FAKE/make-broken ]] && { echo "error: nothing to do"; exit 2; }
+dir=.; [[ $1 == -C ]] && { dir=$2; shift 2; }
+cd "$dir" && sh -c "$(sed -n "s/^# build: //p" Makefile)"'
+stub g++ 'exit 0'
+stub pkg-config '[[ $1 == --exists && $2 == hyprland ]] && exit 0; exit 1'
+stub pacman '[[ $1 == -Q ]] && { for p in "${@:2}"; do echo "$p $(cat "$FAKE/pkgver")"; done; }; exit 0'
+stub notify-send 'echo "notify-send $*" >> "$FAKE/calls"'
+stub hyprpm 'echo "hyprpm $*" >> "$FAKE/calls"; exit 1'
+stub sudo 'echo "sudo $*" >> "$FAKE/calls"; exit 1'
+stub doas 'echo "doas $*" >> "$FAKE/calls"; exit 1'
+
+fresh() {  # a fake standard-desktop machine: the running Hyprland is the installed one
+  FAKE=$work/m.$RANDOM$RANDOM
+  mkdir -p "$FAKE/home/.config/hypr"
+  echo c0ffee > "$FAKE/hl-commit"; echo c0ffee > "$FAKE/run-commit"; echo abiA > "$FAKE/hl-abi"; echo 0.57.2-4 > "$FAKE/pkgver"
+  : > "$FAKE/calls"
+  write_manifest "$FAKE/plugins.manifest"
+  ln -sfn "$repo/desktops/standard/mode.lua" "$FAKE/home/.config/hypr/mode.lua"
+  export FAKE
+}
+# plug ARGS...: plugins.sh on the fake machine; its output is in $FAKE/out
+plug() {
+  local rc=0
+  env PATH="$stubs:$PATH" HOME="$FAKE/home" FAKE="$FAKE" DEMIARCH_PLUGINS_MANIFEST="$FAKE/plugins.manifest" \
+    "${git_env[@]}" "${git_config[@]}" "$script" "$@" > "$FAKE/out" 2>&1 < /dev/null || rc=$?
+  return "$rc"
+}
+data() { echo "$FAKE/home/.local/share/demiarch/plugins"; }
+called() { grep -qE -- "$1" "$FAKE/calls"; }
+makes() { grep -c '^make' "$FAKE/calls" || true; }
+nothing_privileged() { ! grep -qE '^(sudo|doas|hyprpm|pkexec|run0)' "$FAKE/calls"; }
+
+# ──────────────────────────────────────────────────────────────────────────────────── checks ──
+manifest_is_valid() {
+  "$script" check >/dev/null || return 1
+  # Pinned to full commits, one line per plugin, with the Hyprland it was tested with.
+  local n
+  for n in borders-plus-plus hyprfocus hyprbars dynamic-cursors; do
+    grep -Eq "^$n +https://github.com/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+ [0-9a-f]{40} " "$real_manifest" || return 1
+  done
+  grep -Eq '^hyprland [0-9.]+ [0-9a-f]{40}$' "$real_manifest"
+}
+manifest_rejects_loose_revisions() {
+  fresh
+  local bad
+  for bad in main v1.2.3 abc123 "$rev_plugins;rm"; do
+    write_manifest "$FAKE/plugins.manifest" "$bad"
+    ! plug check || return 1
+  done
+  printf 'hyprland 0.57.2 %s\nx https://example.com/a/b %s . x.so both -\n' "$rev_plugins" "$rev_plugins" > "$FAKE/plugins.manifest"
+  ! plug check || return 1
+  printf 'hyprland 0.57.2 %s\nx https://github.com/a/b %s ../up x.so both -\n' "$rev_plugins" "$rev_plugins" > "$FAKE/plugins.manifest"
+  ! plug check
+}
+build_as_user_without_privilege() {
+  fresh
+  plug build standard || { cat "$FAKE/out"; return 1; }
+  local n
+  for n in borders-plus-plus hyprfocus hyprbars dynamic-cursors; do
+    [[ -f $(data)/$n.so && -f $(data)/$n.stamp ]] || { cat "$FAKE/out"; return 1; }
+  done
+  grep -q '^rev=' "$(data)/hyprbars.stamp" && grep -q '^hyprland=c0ffee' "$(data)/hyprbars.stamp" \
+    && grep -q '^abi=abiA' "$(data)/hyprbars.stamp" && grep -q 'hyprland=0.57.2-4' "$(data)/hyprbars.stamp" || return 1
+  [[ $(cat "$(data)/dynamic-cursors.so") == built-* ]] || return 1
+  nothing_privileged
+}
+tiling_has_no_title_bars() {
+  fresh; ln -sfn "$repo/desktops/tiling/mode.lua" "$FAKE/home/.config/hypr/mode.lua"
+  plug build || { cat "$FAKE/out"; return 1; }
+  [[ -f $(data)/hyprfocus.so && ! -e $(data)/hyprbars.so ]]
+}
+second_build_changes_nothing() {
+  fresh; plug build standard || return 1
+  local before; before=$(makes)
+  plug build standard || return 1
+  [[ $(makes) == "$before" ]] && grep -q 'up to date' "$FAKE/out"
+}
+hyprland_update_rebuilds() {
+  fresh; plug build standard || return 1
+  local before; before=$(makes)
+  echo deadbeef > "$FAKE/hl-commit"           # a new Hyprland commit
+  plug build standard || return 1
+  [[ $(makes) == $(( before + 4 )) ]] || return 1
+  grep -q 'hyprland=deadbeef' "$(data)/hyprbars.stamp" || return 1
+  before=$(makes); echo abiB > "$FAKE/hl-abi" # same commit, new ABI
+  plug build standard || return 1
+  [[ $(makes) == $(( before + 4 )) ]] || return 1
+  before=$(makes); echo 0.57.2-5 > "$FAKE/pkgver" # a header package changed
+  plug build standard || return 1
+  [[ $(makes) == $(( before + 4 )) ]]
+}
+manifest_change_rebuilds_only_that_plugin() {
+  fresh; plug build standard || return 1
+  local before new; before=$(makes)
+  new=$(second_commit hypr-dynamic-cursors)
+  write_manifest "$FAKE/plugins.manifest" "$rev_plugins" "$new"
+  plug build standard || return 1
+  [[ $(makes) == $(( before + 1 )) ]] && grep -q "^rev=$new" "$(data)/dynamic-cursors.stamp"
+}
+exact_commit_is_built() {
+  fresh
+  local newer; newer=$(second_commit hyprland-plugins)   # the repository moved on; the manifest says the old commit
+  plug build standard || return 1
+  grep -q "^rev=$rev_plugins" "$(data)/hyprbars.stamp" && ! grep -q "$newer" "$(data)/hyprbars.stamp"
+}
+one_failure_does_not_stop_the_rest() {
+  fresh
+  write_manifest "$FAKE/plugins.manifest" "$rev_plugins" 0123456789012345678901234567890123456789
+  ! plug build standard || return 1
+  [[ -f $(data)/hyprbars.so && ! -e $(data)/dynamic-cursors.so ]] && grep -q 'dynamic-cursors: FAILED' "$FAKE/out" \
+    && grep -q '1 failed' "$FAKE/out"
+}
+failed_build_keeps_the_old_plugin() {
+  fresh; plug build standard || return 1
+  echo deadbeef > "$FAKE/hl-commit"; touch "$FAKE/make-broken"
+  ! plug build standard || return 1
+  # The old .so is still there, its stamp still says it is for the old Hyprland (so login skips it).
+  [[ -f $(data)/hyprbars.so ]] && grep -q 'hyprland=c0ffee' "$(data)/hyprbars.stamp" && grep -q 'FAILED' "$FAKE/out"
+}
+skip_file_turns_it_off() {
+  fresh; mkdir -p "$FAKE/home/.local/state/demiarch"; : > "$FAKE/home/.local/state/demiarch/plugins-skip"
+  plug build standard && plug login || return 1
+  [[ ! -e $(data) ]] && ! called 'plugin load'
+}
+login_loads_matching_plugins() {
+  fresh; plug build standard || return 1
+  : > "$FAKE/calls"
+  plug login || return 1
+  [[ $(grep -c '^hyprctl plugin load' "$FAKE/calls") == 4 ]] && called "plugin load $(data)/hyprbars.so" \
+    && called '^hyprctl reload' && ! called notify-send && nothing_privileged
+}
+login_skips_stale_plugins_and_tells() {
+  fresh; plug build standard || return 1
+  echo cafe > "$FAKE/run-commit"      # the running Hyprland is not the one the plugins were built for
+  : > "$FAKE/calls"
+  plug login || return 1
+  ! called 'plugin load' && called 'notify-send' && called 'demiarch update'
+}
+login_skips_a_plugin_the_manifest_moved_past() {
+  fresh; plug build standard || return 1
+  local new; new=$(second_commit hyprland-plugins)
+  write_manifest "$FAKE/plugins.manifest" "$new" "$rev_cursors"
+  : > "$FAKE/calls"
+  plug login || return 1
+  [[ $(grep -c '^hyprctl plugin load' "$FAKE/calls") == 1 ]] && called "plugin load $(data)/dynamic-cursors.so" && called 'notify-send'
+}
+login_with_nothing_built_only_notifies() {
+  fresh
+  plug login || return 1
+  ! called '^make' && ! called 'plugin load' && called 'notify-send' && [[ ! -e $(data) ]]
+}
+login_never_fails() {
+  fresh; plug build standard || return 1
+  touch "$FAKE/hyprctl-broken"
+  plug login || return 1
+  rm "$FAKE/hyprctl-broken"; echo "this is not a manifest" > "$FAKE/plugins.manifest"
+  plug login
+}
+login_skips_what_is_loaded_already() {
+  fresh; plug build standard || return 1
+  printf 'Plugin hyprbars by Vaxry:\n' > "$FAKE/loaded"
+  : > "$FAKE/calls"
+  plug login || return 1
+  [[ $(grep -c '^hyprctl plugin load' "$FAKE/calls") == 3 ]] && ! called "plugin load .*hyprbars.so"
+}
+verify_builds_everything_and_installs_nothing() {
+  fresh; echo 11cbc6c577b84ffb1edf4df3fc5b6128c3ae6947 > "$FAKE/hl-commit"
+  plug verify || { cat "$FAKE/out"; return 1; }
+  [[ $(grep -c '^ok ' "$FAKE/out") == 4 && ! -e $(data) ]]
+}
+verify_fails_on_a_broken_plugin_or_other_hyprland() {
+  fresh; echo 11cbc6c577b84ffb1edf4df3fc5b6128c3ae6947 > "$FAKE/hl-commit"; touch "$FAKE/make-broken"
+  ! plug verify || return 1
+  grep -q '^FAIL ' "$FAKE/out" || return 1
+  rm "$FAKE/make-broken"; echo deadbeef > "$FAKE/hl-commit"
+  ! plug verify && grep -q 'not the one the manifest was written for' "$FAKE/out"
+}
+no_hyprpm_or_sudo_in_the_plugin_path() {
+  local re='(^|[^-_a-z])(hyprpm|sudo|doas|pkexec|run0)([^-_a-z]|$)|/var/cache/hyprpm'
+  # plugins.sh: not once outside comments.
+  ! grep -vE '^[[:space:]]*#' "$script" | grep -E "$re" || return 1
+  # converge's step: only the clean-up function (which names hyprpm to remove its cache) may.
+  ! sed -n '/^desktop_plugins_setup()/,/^}/p' "$repo/lib/desktop.sh" | grep -vE '^[[:space:]]*#' | grep -vE 'desktop_plugins_leave_hyprpm' | grep -E "$re" || return 1
+  [[ $(module_get hyprland-plugins repo) == *base-devel* && $(module_get hyprland-plugins repo) != *hyprpm* ]]
+}
+
+# ─────────────────────────────────────────────────────────────────── leaving hyprpm behind ──
+migration_removes_the_old_cache() {
+  fresh
+  local cache=$FAKE/hyprpm/alex home=$FAKE/home
+  mkdir -p "$cache/hyprland-plugins" "$cache/dynamic-cursors" "$cache/headersRoot" "$home/.local/state/demiarch"
+  : > "$cache/state.toml"; : > "$home/.local/state/demiarch/plugins-built"
+  DEMIARCH_HYPRPM_CACHE=$FAKE/hyprpm desktop_plugins_leave_hyprpm alex "$home" > "$FAKE/out" 2>&1 || return 1
+  [[ ! -e $cache && ! -e $home/.local/state/demiarch/plugins-built ]]
+}
+migration_keeps_other_repositories() {
+  fresh
+  local cache=$FAKE/hyprpm/alex home=$FAKE/home
+  mkdir -p "$cache/hyprland-plugins" "$cache/hyprexpo-extra" "$cache/headersRoot"
+  DEMIARCH_HYPRPM_CACHE=$FAKE/hyprpm desktop_plugins_leave_hyprpm alex "$home" > "$FAKE/out" 2>&1 || return 1
+  [[ -d $cache/hyprexpo-extra ]] && grep -q 'hyprexpo-extra' "$FAKE/out" && grep -q 'hyprpm disable' "$FAKE/out"
+}
+migration_ignores_a_link_and_a_missing_cache() {
+  fresh
+  mkdir -p "$FAKE/hyprpm" "$FAKE/elsewhere/hyprland-plugins"
+  ln -s "$FAKE/elsewhere" "$FAKE/hyprpm/alex"
+  DEMIARCH_HYPRPM_CACHE=$FAKE/hyprpm desktop_plugins_leave_hyprpm alex "$FAKE/home" > "$FAKE/out" 2>&1 || return 1
+  [[ -d $FAKE/elsewhere/hyprland-plugins ]] || return 1
+  DEMIARCH_HYPRPM_CACHE=$FAKE/nothing desktop_plugins_leave_hyprpm alex "$FAKE/home" > "$FAKE/out" 2>&1
+}
+setup_builds_as_the_account_not_through_sudo() {
+  # desktop_plugins_setup as an ordinary user: it runs plugins.sh build, nothing else.
+  fresh
+  local rc=0
+  env PATH="$stubs:$PATH" HOME="$FAKE/home" FAKE="$FAKE" DEMIARCH_PLUGINS_MANIFEST="$FAKE/plugins.manifest" \
+    DEMIARCH_ROOT="$repo" DEMIARCH_PROFILE=standard "${git_env[@]}" "${git_config[@]}" \
+    bash -c 'source "$DEMIARCH_ROOT/lib/common.sh"; source "$DEMIARCH_ROOT/lib/packages.sh"; desktop_plugins_setup' \
+    > "$FAKE/out" 2>&1 || rc=$?
+  if (( rc == 0 )) && [[ -f $(data)/hyprbars.so ]] && nothing_privileged; then return 0; fi
+  cat "$FAKE/out"; return 1
+}
+
+check "the manifest pins each plugin to a full commit and passes plugins.sh check" manifest_is_valid
+check "the manifest refuses branches, tags, short or odd revisions and other hosts" manifest_rejects_loose_revisions
+check "nothing in the plugin path runs hyprpm, sudo or doas, and the module needs no hyprpm" no_hyprpm_or_sudo_in_the_plugin_path
+check "build: all four plugins are built as the user with no sudo, doas or hyprpm" build_as_user_without_privilege
+check "build: the tiling desktop gets no title bars" tiling_has_no_title_bars
+check "build: the manifest's exact commit is built, not the repository's newest" exact_commit_is_built
+check "build: a second run changes nothing" second_build_changes_nothing
+check "build: a new Hyprland commit, a new ABI or new header packages rebuild everything" hyprland_update_rebuilds
+check "build: a manifest change rebuilds only that plugin" manifest_change_rebuilds_only_that_plugin
+check "build: one plugin failing does not stop the others" one_failure_does_not_stop_the_rest
+check "build: a failed rebuild keeps the old plugin, still marked stale" failed_build_keeps_the_old_plugin
+check "the skip file turns building and loading off" skip_file_turns_it_off
+check "login: loads the plugins that match the running Hyprland, then reloads the config" login_loads_matching_plugins
+check "login: a plugin built for another Hyprland is skipped and a notification says why" login_skips_stale_plugins_and_tells
+check "login: a plugin the manifest has moved past is skipped, the others load" login_skips_a_plugin_the_manifest_moved_past
+check "login: plugins already loaded are not loaded again" login_skips_what_is_loaded_already
+check "login: with nothing built it only notifies and never builds" login_with_nothing_built_only_notifies
+check "login: never fails, even with a broken hyprctl or manifest" login_never_fails
+check "verify: builds every plugin into a scratch folder and installs nothing" verify_builds_everything_and_installs_nothing
+check "verify: fails on a broken build or a different Hyprland than the manifest's" verify_fails_on_a_broken_plugin_or_other_hyprland
+check "converge's plugin step runs plugins.sh build as the account and nothing privileged" setup_builds_as_the_account_not_through_sudo
+check "leaving hyprpm: its cache is removed when it holds only demiArch's two repositories" migration_removes_the_old_cache
+check "leaving hyprpm: other repositories stay, with a warning to disable them" migration_keeps_other_repositories
+check "leaving hyprpm: a linked or missing cache is left alone" migration_ignores_a_link_and_a_missing_cache
+
+echo
+echo "$passed passed, $failed failed"
+[[ $failed -eq 0 ]]

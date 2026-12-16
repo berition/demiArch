@@ -782,40 +782,67 @@ desktop_colors_setup() {
 }
 
 # ────────────────────────────────────────────────────────────────────────── hyprland plugins ──
-# desktop_plugins_setup: what the hyprland-plugins module runs once hyprpm and the build
-# tools are in. hyprpm builds plugins as the account and asks sudo (the account's own
-# password) to put them under /var/cache/hyprpm. demiArch adds no sudo rule for that, so:
-#   - demiarch update / converge at a terminal builds them there and then; sudo asks for your
-#     password if it has to;
-#   - the USB install (no person at a terminal) leaves it to the first login, where a
-#     terminal opens, says what it is about to do and asks for the password
-#     (~/.config/hypr/plugins.sh login, from autostart.lua).
-# Until they are built the desktop works the same, just without them: plugins.lua and the
-# standard title bars only apply their settings when the plugin is loaded.
+# desktop_plugins_setup: what the hyprland-plugins module runs once the build tools are in.
+# demiArch builds PSY's plugins itself (desktops/shared/hypr/plugins.sh, from the commits listed in
+# desktops/shared/hypr/plugins.manifest) as the account, against the headers of the hyprland package,
+# into ~/.local/share/demiarch/plugins. No hyprpm, no root, no sudo, so no password:
+#   - demiarch update / converge / rebuild builds the ones that are missing or stale (a plugin is
+#     stale when its commit, the Hyprland commit or ABI, or the headers' package versions changed);
+#   - at login the ones that match the running Hyprland are loaded, the others are skipped with a
+#     notification. Login never builds and never waits.
+# Until they are built the desktop works the same, just without them: plugins.lua and the standard
+# title bars only apply their settings when the plugin is loaded.
 desktop_plugins_setup() {
-  local profile script user home rt
+  local profile script user home
   profile=$(desktop_profile_name "${DEMIARCH_PROFILE:-standard}")
   [[ $profile == none ]] && return 0
   script=$DEMIARCH_ROOT/desktops/shared/hypr/plugins.sh
   if [[ -n ${DEMIARCH_DRY_RUN:-} ]]; then
-    echo "would build the Hyprland plugins for the $profile desktop with hyprpm (at a terminal now, else at the first login)"
+    echo "would build the Hyprland plugins for the $profile desktop from plugins.manifest, as the account, no password"
     return 0
   fi
   if [[ $EUID -ne 0 ]]; then
-    "$script" build "$profile" || warn "the Hyprland plugins did not build; run ~/.config/hypr/plugins.sh build"
-    return 0
-  fi
-  if [[ ! -t 0 || ! -t 1 ]] || systemd-detect-virt -q --chroot 2>/dev/null; then
-    echo "the Hyprland plugins are built at the first login (it asks for your password once)"
+    "$script" build "$profile" || warn "some Hyprland plugins did not build; run ~/.config/hypr/plugins.sh build to see why"
     return 0
   fi
   user=$(config_user); home=$(config_home "$user")
-  rt=/run/user/$(id -u "$user")
-  [[ -d $rt ]] || rt=''
-  log "Building the Hyprland plugins as $user (sudo may ask for $user's password)"
-  runuser -u "$user" -- env HOME="$home" USER="$user" LOGNAME="$user" ${rt:+XDG_RUNTIME_DIR="$rt"} \
-    PATH="/usr/local/bin:/usr/bin" "$script" build "$profile" \
-    || warn "the Hyprland plugins did not build; they are offered again at the next login"
+  desktop_plugins_leave_hyprpm "$user" "$home"
+  if systemd-detect-virt -q --chroot 2>/dev/null; then
+    echo "the Hyprland plugins are built by the first demiarch update on the installed system"
+    return 0
+  fi
+  log "Building the Hyprland plugins as $user (no password needed)"
+  runuser -u "$user" -- env HOME="$home" USER="$user" LOGNAME="$user" PATH="/usr/local/bin:/usr/bin" \
+    "$script" build "$profile" \
+    || warn "some Hyprland plugins did not build; the desktop works without them. As $user: ~/.config/hypr/plugins.sh build"
+}
+
+# desktop_plugins_leave_hyprpm USER HOME: older demiArch built the plugins with hyprpm, which keeps
+# them (and a copy of Hyprland's headers) in /var/cache/hyprpm/USER, owned by root. They are not used
+# any more. If that folder holds only the two repositories demiArch added (hyprland-plugins and
+# dynamic-cursors) it is removed; if USER added other hyprpm repositories it stays, with a warning that
+# names them, because hyprpm would load the same plugins a second time. The package hyprpm itself is
+# left installed (sudo pacman -Rns hyprpm removes it).
+desktop_plugins_leave_hyprpm() {
+  local user=$1 home=$2 dir entry name
+  local -a others=()
+  rm -f -- "$home/.local/state/demiarch/plugins-built"
+  dir=${DEMIARCH_HYPRPM_CACHE:-/var/cache/hyprpm}/$user
+  [[ -d $dir && ! -L $dir ]] || return 0
+  for entry in "$dir"/*/; do
+    [[ -d $entry ]] || continue
+    name=${entry%/}; name=${name##*/}
+    case $name in
+      headersRoot|hyprland-plugins|dynamic-cursors) ;;
+      *) others+=("$name") ;;
+    esac
+  done
+  if (( ${#others[@]} )); then
+    warn "hyprpm still has plugin repositories of $user's own in $dir (${others[*]}). demiArch builds hyprland-plugins and dynamic-cursors itself now: run  hyprpm disable  for those plugins there, or they load twice"
+    return 0
+  fi
+  log "Removing the old hyprpm plugin cache $dir (demiArch builds the plugins itself now)"
+  rm -rf --one-file-system -- "$dir"
 }
 
 # The default apps' own setup (the terminal, btop, Neovim, Spotify, Vesktop, Steam).

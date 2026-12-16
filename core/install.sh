@@ -684,7 +684,7 @@ ${DEMIARCH_USER:-<asked>}, updates follow ${DEMIARCH_REF:-$DEMIARCH_DEFAULT_REF}
       | fold -s -w 92 | sed '2,$ s/^/    /'
     [[ -z $DEMIARCH_SKIP_APPS ]] || echo "    default apps turned off: $DEMIARCH_SKIP_APPS"
     echo "    Official repositories, plus vetted AUR packages (packages/aur-vetted.list: brave-origin-bin)."
-    echo "    Hyprland plugins are built with hyprpm at the first login (it asks for your password)."
+    echo "    Hyprland plugins are built by the first demiarch update (no password needed)."
     echo "    Hyprland layers: hyprland visuals input binds mode rules plugins autostart (.lua)"
     echo "    hardware layer: generated from the detected monitors and graphics"
     if (( ! PROFILE_WAS_SET )); then

@@ -7,7 +7,7 @@
 --   binds      key bindings both desktops share
 --   mode       standard (floating windows, taskbar) or tiling; set by the chosen desktop
 --   rules      window and layer rules: games, Steam, dialogs, Picture-in-Picture
---   plugins    settings for the Hyprland plugins hyprpm builds (each only when loaded)
+--   plugins    settings for the Hyprland plugins demiArch builds (each only when loaded)
 --   autostart  session variables and what starts with the session
 
 local home = os.getenv("HOME") or ""

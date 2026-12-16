@@ -31,6 +31,12 @@ checksum instead.
 ## Steps
 
 1. Make sure the quick tests and ShellCheck pass (see the README).
+   On an Arch machine (or container) that has the current `hyprland` package, also run
+   `core/desktops/shared/hypr/plugins.sh verify`: it builds every plugin listed in
+   `core/desktops/shared/hypr/plugins.manifest` at its pinned commit and fails if one does
+   not build, or if the installed Hyprland is not the version the manifest says it was checked
+   against. A release does not ship until it passes; to update a plugin, change its commit (and the
+   `hyprland` line) in the manifest, run it again, and commit the manifest.
 2. Tag the release commit on `main` and push the tag. Never move or reuse
    a tag once it is pushed:
 

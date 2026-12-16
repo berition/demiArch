@@ -27,8 +27,8 @@ hl.on("hyprland.start", function()
   hl.exec_cmd(home .. "/.config/hypr/bar.sh start")
   hl.exec_cmd("nm-applet --indicator")
   hl.exec_cmd("hypridle")
-  -- Wallpaper and its colors (matugen), then PSY's plugins (hyprpm). The first login after
-  -- the install opens a terminal offering to build the plugins.
+  -- Wallpaper and its colors (matugen), then PSY's plugins: loads the ones built for this Hyprland,
+  -- skips and notifies about stale ones, never builds and never waits.
   hl.exec_cmd(home .. "/.config/hypr/wallpaper.sh start")
   hl.exec_cmd(home .. "/.config/hypr/plugins.sh login")
 end)

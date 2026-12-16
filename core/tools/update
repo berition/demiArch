@@ -361,10 +361,9 @@ main() {
 
   if on_iso; then die "this is the Arch ISO; install demiArch first, then update it"; fi
   if [[ $EUID -ne 0 && -z $DRY_RUN && -z ${DEMIARCH_NO_SUDO:-} && -z ${DEMIARCH_SUDO_SESSION:-} ]]; then
-    # One password prompt here; the timestamp is kept fresh for the whole run (sudo_session_start).
+    # One password prompt here; the timestamp is kept fresh for the whole run (sudo_run_tool).
     # sudo drops the environment, so the ref and repo go along as options.
-    sudo_session_start update
-    sudo env DEMIARCH_SUDO_SESSION=1 "$DEMIARCH_ROOT/bin/demiarch" update --ref "$ref" --repo "$url" "${args[@]}"
+    sudo_run_tool update --ref "$ref" --repo "$url" "${args[@]}"
     return $?
   fi
 

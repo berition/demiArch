@@ -77,7 +77,7 @@ hl.on("hyprland.start", function()
   hl.exec_cmd([[sh -c 'sleep 2; notify-send demiArch "Click Apps or press Super+Space to open programs. Super+/ lists the keys."']])
 end)
 
--- Title bars (the hyprbars plugin, which hyprpm builds; see plugins.lua). Each window gets a
+-- Title bars (the hyprbars plugin, which demiArch builds; see plugins.lua). Each window gets a
 -- bar with its title and minimize, maximize and close buttons on the right, like Windows.
 -- Double-click a bar to maximize. Colors follow the wallpaper, like the borders.
 if hl.get_config("plugin.hyprbars.bar_height") ~= nil then

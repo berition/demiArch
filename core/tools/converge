@@ -77,7 +77,8 @@ main() {
   # Packages and /etc need root. A dry run only reads, so it runs as anyone.
   if [[ $EUID -ne 0 && -z ${DEMIARCH_DRY_RUN:-} && -z ${DEMIARCH_NO_SUDO:-} ]]; then
     command -v sudo >/dev/null || die "this needs root. Run it as root: demiarch converge"
-    exec sudo "$DEMIARCH_ROOT/bin/demiarch" converge "${args[@]}"
+    sudo_run_tool converge "${args[@]}"
+    return $?
   fi
 
   # Which account and which desktop: what was asked, else what was saved, else what is there.

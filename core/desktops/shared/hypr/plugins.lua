@@ -1,10 +1,11 @@
--- Plugins: PSY's from berition, built on this computer by hyprpm (demiarch converge does it;
--- see the hyprland-plugins module). Both desktops load dynamic cursors, hyprfocus and
+-- Plugins: PSY's from berition, built on this computer by demiArch (demiarch update / converge;
+-- see plugins.sh and plugins.manifest). Both desktops load dynamic cursors, hyprfocus and
 -- borders-plus-plus; the standard desktop adds hyprbars title bars (its mode.lua sets them up).
 --
--- hyprpm loads the plugins just after login, and Hyprland reads this file again then. Before
--- that, and on a computer where they could not be built, a plugin's settings would be unknown
--- keys, so each block only runs when its plugin is loaded.
+-- plugins.sh login loads the plugins that match the running Hyprland just after login, then
+-- Hyprland reads this file again. Before that, and on a computer where they were not built or
+-- are stale for this Hyprland, a plugin's settings would be unknown keys, so each block only
+-- runs when its plugin is loaded.
 
 local function loaded(key) return hl.get_config(key) ~= nil end
 
