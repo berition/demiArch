@@ -1,0 +1,424 @@
+#!/usr/bin/env bash
+# ──────────────────────────────────────────────────────────────────────────────────────────────
+# Minimized windows stay on their workspace (demiArch #19): runs shared/hypr/minimize.sh and
+# shared/waybar/taskbar.sh against a mock hyprctl. No Hyprland, no Waybar.
+#
+#   core/tests/test-minimize.sh
+# ──────────────────────────────────────────────────────────────────────────────────────────────
+set -uo pipefail
+
+tests_directory=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+repo=$tests_directory/..
+desktops=$repo/desktops
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+
+passed=0 failed=0
+ok() { echo "ok   $1"; passed=$(( passed + 1 )); }
+bad() { echo "FAIL $1"; failed=$(( failed + 1 )); }
+
+mkdir -p "$work/bin" "$work/home/.config/hypr"
+cp /dev/null "$work/bin/.keep" && rm "$work/bin/.keep"
+cat > "$work/bin/hyprctl" <<'MOCK'
+#!/usr/bin/env bash
+# Mock hyprctl: windows in $MOCK/clients.json, focused window in $MOCK/active, active workspace
+# in $MOCK/workspace; every dispatch is logged to $MOCK/log.
+set -u
+case ${1:-} in
+  clients) cat "$MOCK/clients.json" ;;
+  activewindow)
+    a=$(cat "$MOCK/active" 2>/dev/null)
+    if [[ -n $a ]]; then jq --arg a "$a" '[.[] | select(.address == $a)][0] // {}' "$MOCK/clients.json"
+    else echo '{}'; fi ;;
+  activeworkspace) printf '{"name":"%s","id":%s}\n' "$(cat "$MOCK/workspace")" "$(cat "$MOCK/workspace")" ;;
+  dispatch)
+    shift; d=$*
+    echo "$d" >> "$MOCK/log"
+    python3 - "$MOCK" "$d" <<'PY'
+import json, re, sys
+m, d = sys.argv[1], sys.argv[2]
+path = m + "/clients.json"
+cl = json.load(open(path))
+def find(a):
+    return next((c for c in cl if c["address"] == a), None)
+t = re.search(r'window\.tag\(\{ window = "address:(0x[0-9a-fA-F]+)", tag = "([-+])([^"]+)"', d)
+if t:
+    c = find(t.group(1))
+    if c is not None:
+        tags = c.setdefault("tags", [])
+        if t.group(2) == "+":
+            if t.group(3) not in tags: tags.append(t.group(3))
+        elif t.group(3) in tags:
+            tags.remove(t.group(3))
+mv = re.search(r'window\.move\(\{ window = "address:(0x[0-9a-fA-F]+)", workspace = "([^"]+)"', d)
+if mv:
+    c = find(mv.group(1))
+    if c is not None:
+        ws = mv.group(2)
+        c["workspace"] = {"name": ws, "id": int(ws) if ws.isdigit() else -98}
+fs = re.search(r'window\.fullscreen\(\{ window = "address:(0x[0-9a-fA-F]+)", mode = "(maximized|fullscreen)", action = "(set|unset)"',
+              d)
+if fs:
+    c = find(fs.group(1))
+    if c is not None:
+        want = 1 if fs.group(2) == "maximized" else 2
+        if fs.group(3) == "set":
+            c["fullscreen"] = want
+        elif c.get("fullscreen", 0) == want:
+            c["fullscreen"] = 0
+f = re.search(r'(?<!window\.)focus\(\{ window = "address:(0x[0-9a-fA-F]+)"', d)
+if f:
+    open(m + "/active", "w").write(f.group(1))
+    tgt = find(f.group(1))
+    if tgt is not None:
+        order = sorted(cl, key=lambda c: c.get("focusHistoryID", 0))
+        order.remove(tgt); order.insert(0, tgt)
+        for i, c in enumerate(order): c["focusHistoryID"] = i
+json.dump(cl, open(path, "w"))
+PY
+    ;;
+esac
+MOCK
+chmod +x "$work/bin/hyprctl"
+ln -s "$desktops/shared/hypr/minimize.sh" "$work/home/.config/hypr/minimize.sh"
+
+export PATH=$work/bin:$PATH HOME=$work/home XDG_CONFIG_HOME=$work/home/.config
+export MOCK=$work/mock
+
+# setup MODE RUNTIME(1 = use XDG_RUNTIME_DIR): fresh state directories.
+setup() {
+  rm -rf "$MOCK" "$work/run" "$work/state"
+  mkdir -p "$MOCK" "$work/run" "$work/state/demiarch" "$work/home/.config/hypr"
+  echo "$1" > "$work/state/demiarch/desktop-mode"
+  export XDG_STATE_HOME=$work/state
+  if [[ ${2:-1} == 1 ]]; then export XDG_RUNTIME_DIR=$work/run; run_dir=$work/run/demiarch
+  else unset XDG_RUNTIME_DIR; run_dir=$work/state/demiarch/runtime; fi
+  echo 1 > "$MOCK/workspace"
+  : > "$MOCK/log"
+}
+
+# Windows: 0xa focused on 1; 0xb (history 2) and 0xc (history 1) also on 1; 0xd on 2.
+windows() {
+  cat > "$MOCK/clients.json" <<'JSON'
+[
+ {"address":"0xa","workspace":{"id":1,"name":"1"},"tags":[],"focusHistoryID":0},
+ {"address":"0xb","workspace":{"id":1,"name":"1"},"tags":[],"focusHistoryID":2},
+ {"address":"0xc","workspace":{"id":1,"name":"1"},"tags":[],"focusHistoryID":1},
+ {"address":"0xd","workspace":{"id":2,"name":"2"},"tags":[],"focusHistoryID":3}
+]
+JSON
+  echo 0xa > "$MOCK/active"
+}
+
+min=${desktops}/shared/hypr/minimize.sh
+tb=${desktops}/shared/waybar/taskbar.sh
+
+tags() { jq -r --arg a "$1" '.[] | select(.address == $a) | (.tags // []) | join(" ")' "$MOCK/clients.json"; }
+ws() { jq -r --arg a "$1" '.[] | select(.address == $a) | .workspace.name' "$MOCK/clients.json"; }
+active() { cat "$MOCK/active"; }
+origins() { cat "$run_dir/minimized-origins" 2>/dev/null; }
+fsstate() { cat "$run_dir/minimized-fullscreen" 2>/dev/null; }
+fs() { jq -r --arg a "$1" '.[] | select(.address == $a) | .fullscreen // 0' "$MOCK/clients.json"; }
+# setfs ADDRESS MODE: make a window maximized (1) or fullscreen (2).
+setfs() { jq --arg a "$1" --argjson m "$2" 'map(if .address == $a then .fullscreen = $m else . end)' \
+  "$MOCK/clients.json" > "$MOCK/c" && mv "$MOCK/c" "$MOCK/clients.json"; }
+
+# ── minimize ─────────────────────────────────────────────────────────────────────────────
+setup standard; windows
+"$min" minimize
+if [[ $(tags 0xa) == demiarch-minimized && $(ws 0xa) == 1 ]]; then ok "minimize tags the focused window and leaves it on its workspace"
+else bad "minimize tags the focused window and leaves it on its workspace ($(tags 0xa) on $(ws 0xa))"; fi
+if grep -q $'0xa\t1' <<< "$(origins)"; then ok "minimize records the originating workspace"
+else bad "minimize records the originating workspace ($(origins))"; fi
+if [[ $(active) == 0xc ]]; then ok "minimize moves focus to the most recently used other window on the workspace"
+else bad "minimize moves focus to the most recently used other window on the workspace (active $(active))"; fi
+if grep -q 'special' "$MOCK/log"; then bad "minimize never moves a window to special:minimized"
+else ok "minimize never moves a window to special:minimized"; fi
+
+# The next minimize skips windows that are already minimized.
+"$min" minimize
+if [[ $(tags 0xc) == demiarch-minimized && $(active) == 0xb ]]; then ok "a second minimize hands focus to the remaining window"
+else bad "a second minimize hands focus to the remaining window (0xc: $(tags 0xc), active $(active))"; fi
+
+# Minimizing a window that is not focused leaves the focus alone.
+setup standard; windows
+"$min" minimize 0xb
+if [[ $(tags 0xb) == demiarch-minimized && $(active) == 0xa ]]; then ok "minimizing an unfocused window keeps the focus"
+else bad "minimizing an unfocused window keeps the focus (active $(active))"; fi
+
+# No other window on the workspace: nothing to focus.
+setup standard
+echo '[{"address":"0xa","workspace":{"id":1,"name":"1"},"tags":[],"focusHistoryID":0}]' > "$MOCK/clients.json"
+echo 0xa > "$MOCK/active"
+"$min" minimize
+if [[ $(tags 0xa) == demiarch-minimized ]] && ! grep -q 'focus' "$MOCK/log"; then ok "minimizing the only window does not focus anything else"
+else bad "minimizing the only window does not focus anything else"; fi
+
+# Tiling mode does not minimize.
+setup tiling; windows
+"$min" minimize
+if [[ -z $(tags 0xa) ]]; then ok "minimize does nothing in Tiling mode"
+else bad "minimize does nothing in Tiling mode"; fi
+
+# ── restore ──────────────────────────────────────────────────────────────────────────────
+setup standard; windows
+"$min" minimize 0xb
+echo 0xd > "$MOCK/active"; echo 2 > "$MOCK/workspace"
+"$min" restore 0xb
+if [[ -z $(tags 0xb) && $(ws 0xb) == 1 && $(active) == 0xb ]]; then ok "restore removes the tag and focuses the window on its workspace"
+else bad "restore removes the tag and focuses the window on its workspace"; fi
+if [[ -z $(origins) ]]; then ok "restore forgets the originating workspace"
+else bad "restore forgets the originating workspace ($(origins))"; fi
+
+# Legacy: a window on special:minimized goes back to where it was minimized from.
+setup standard; windows
+"$min" minimize 0xb
+jq 'map(if .address == "0xb" then .tags = [] | .workspace = {id: -98, name: "special:minimized"} else . end)' \
+  "$MOCK/clients.json" > "$MOCK/c" && mv "$MOCK/c" "$MOCK/clients.json"
+"$min" restore 0xb
+if [[ $(ws 0xb) == 1 && -z $(tags 0xb) && $(active) == 0xb ]]; then ok "restore brings a legacy special:minimized window back to its workspace"
+else bad "restore brings a legacy special:minimized window back to its workspace ($(ws 0xb))"; fi
+
+# ── toggle ───────────────────────────────────────────────────────────────────────────────
+setup standard; windows
+"$min" toggle 0xb
+t1=$(tags 0xb)
+"$min" toggle 0xb
+if [[ $t1 == demiarch-minimized && -z $(tags 0xb) && $(active) == 0xb ]]; then ok "toggle minimizes, then restores"
+else bad "toggle minimizes, then restores ($t1 / $(tags 0xb))"; fi
+
+# ── show-desktop (Super+D) ───────────────────────────────────────────────────────────────
+setup standard; windows
+"$min" minimize 0xb
+"$min" minimize 0xd
+"$min" show-desktop
+if [[ $(tags 0xb) == demiarch-revealed && $(tags 0xd) == demiarch-revealed && -e $run_dir/minimized-revealed ]]; then
+  ok "Super+D reveals minimized windows in place"
+else bad "Super+D reveals minimized windows in place ($(tags 0xb) / $(tags 0xd))"; fi
+"$min" minimize 0xc
+if [[ $(tags 0xc) == demiarch-revealed ]]; then ok "a window minimized while revealed is revealed too"
+else bad "a window minimized while revealed is revealed too ($(tags 0xc))"; fi
+"$min" show-desktop
+if [[ $(tags 0xb) == demiarch-minimized && $(tags 0xc) == demiarch-minimized && $(tags 0xd) == demiarch-minimized &&
+      ! -e $run_dir/minimized-revealed && $(ws 0xb) == 1 ]]; then ok "Super+D again hides the revealed windows"
+else bad "Super+D again hides the revealed windows ($(tags 0xb) / $(tags 0xc) / $(tags 0xd))"; fi
+
+# ── adopt ────────────────────────────────────────────────────────────────────────────────
+setup standard; windows
+jq 'map(if .address == "0xd" then .workspace = {id: -98, name: "special:minimized"} else . end)' \
+  "$MOCK/clients.json" > "$MOCK/c" && mv "$MOCK/c" "$MOCK/clients.json"
+"$min" adopt
+if [[ $(ws 0xd) == 1 && $(tags 0xd) == demiarch-minimized ]] && grep -q $'0xd\t1' <<< "$(origins)"; then
+  ok "adopt moves legacy special:minimized windows to the workspace in view, minimized"
+else bad "adopt moves legacy special:minimized windows to the workspace in view, minimized ($(ws 0xd), $(tags 0xd))"; fi
+
+setup standard; windows
+touch "$work/run/demiarch/minimized-revealed" 2>/dev/null || { mkdir -p "$work/run/demiarch"; touch "$work/run/demiarch/minimized-revealed"; }
+jq 'map(if .address == "0xd" then .workspace = {id: -98, name: "special:minimized"} else . end)' \
+  "$MOCK/clients.json" > "$MOCK/c" && mv "$MOCK/c" "$MOCK/clients.json"
+"$min" adopt
+if [[ $(ws 0xd) == 1 && $(tags 0xd) == demiarch-revealed ]]; then ok "adopt uses demiarch-revealed while Super+D is showing minimized windows"
+else bad "adopt uses demiarch-revealed while Super+D is showing minimized windows ($(tags 0xd))"; fi
+
+# ── taskbar clicks ───────────────────────────────────────────────────────────────────────
+setup standard; windows
+"$min" minimize 0xb
+: > "$MOCK/log"
+"$tb" 0xb 1
+if [[ -z $(tags 0xb) && $(active) == 0xb ]]; then ok "taskbar: clicking a minimized window restores it"
+else bad "taskbar: clicking a minimized window restores it ($(tags 0xb), active $(active))"; fi
+
+"$tb" 0xc 1
+if [[ $(active) == 0xc && -z $(tags 0xc) ]]; then ok "taskbar: clicking an unfocused window focuses it"
+else bad "taskbar: clicking an unfocused window focuses it (active $(active))"; fi
+"$tb" 0xc 1
+if [[ $(tags 0xc) == demiarch-minimized && $(ws 0xc) == 1 ]]; then ok "taskbar: clicking the focused window minimizes it"
+else bad "taskbar: clicking the focused window minimizes it ($(tags 0xc))"; fi
+
+setup standard; windows
+"$min" show-desktop
+"$min" minimize 0xb
+"$tb" 0xb 1
+if [[ -z $(tags 0xb) && $(active) == 0xb ]]; then ok "taskbar: clicking a revealed minimized window restores it"
+else bad "taskbar: clicking a revealed minimized window restores it ($(tags 0xb))"; fi
+
+setup standard; windows
+jq 'map(if .address == "0xb" then .workspace = {id: -98, name: "special:minimized"} else . end)' \
+  "$MOCK/clients.json" > "$MOCK/c" && mv "$MOCK/c" "$MOCK/clients.json"
+"$tb" 0xb 1
+if [[ $(ws 0xb) == 1 && $(active) == 0xb ]]; then ok "taskbar: clicking a legacy special:minimized window restores it"
+else bad "taskbar: clicking a legacy special:minimized window restores it ($(ws 0xb))"; fi
+
+setup standard; windows
+"$tb" 0xb 3
+t1=$(tags 0xb)
+"$tb" 0xb 3
+if [[ $t1 == demiarch-minimized && -z $(tags 0xb) ]]; then ok "taskbar: right-click minimizes, then restores"
+else bad "taskbar: right-click minimizes, then restores ($t1 / $(tags 0xb))"; fi
+"$tb" 0xd 2
+if grep -q 'window.close({ window = "address:0xd" })' "$MOCK/log"; then ok "taskbar: middle-click closes the window"
+else bad "taskbar: middle-click closes the window"; fi
+
+setup tiling; windows
+"$tb" 0xa 1
+"$tb" 0xb 3
+if [[ -z $(tags 0xa) && -z $(tags 0xb) && $(active) == 0xb ]] && ! grep -q 'tag' "$MOCK/log"; then
+  ok "taskbar: Tiling mode only focuses, never minimizes"
+else bad "taskbar: Tiling mode only focuses, never minimizes"; fi
+
+# ── state directories ────────────────────────────────────────────────────────────────────
+setup standard 0; windows
+"$min" minimize 0xb
+if [[ -f $work/state/demiarch/runtime/minimized-origins ]] && grep -q $'0xb\t1' <<< "$(origins)"; then
+  ok "without XDG_RUNTIME_DIR the state goes under XDG_STATE_HOME"
+else bad "without XDG_RUNTIME_DIR the state goes under XDG_STATE_HOME"; fi
+setup standard 1; windows
+"$min" minimize 0xb
+if [[ -f $work/run/demiarch/minimized-origins && ! -e $work/state/demiarch/runtime ]]; then
+  ok "with XDG_RUNTIME_DIR the state goes there"
+else bad "with XDG_RUNTIME_DIR the state goes there"; fi
+
+# Closed windows are dropped from the remembered workspaces.
+jq 'map(select(.address != "0xb"))' "$MOCK/clients.json" > "$MOCK/c" && mv "$MOCK/c" "$MOCK/clients.json"
+"$min" minimize 0xc
+if ! grep -q 0xb <<< "$(origins)" && grep -q 0xc <<< "$(origins)"; then ok "closed windows are pruned from the remembered workspaces"
+else bad "closed windows are pruned from the remembered workspaces ($(origins))"; fi
+
+if "$min" restore nonsense >/dev/null 2>&1; then bad "a bad address is rejected"; else ok "a bad address is rejected"; fi
+
+
+# ── maximized / fullscreen windows ───────────────────────────────────────────────────────
+# Hyprland 0.57.2 hit-tests a workspace's maximized or fullscreen window before no_focus, so a
+# minimized one must leave that state (and get it back when restored).
+for mode in 1 2; do
+  if [[ $mode == 1 ]]; then name=maximized; else name=fullscreen; fi
+  setup standard; windows
+  setfs 0xb "$mode"
+  "$min" minimize 0xb
+  if [[ $(tags 0xb) == demiarch-minimized && $(fs 0xb) == 0 ]] && grep -q "$(printf '0xb\t%s' "$mode")" <<< "$(fsstate)"; then
+    ok "minimizing a $name window takes it out of $name and saves that state"
+  else bad "minimizing a $name window takes it out of $name and saves that state (fs $(fs 0xb), saved $(fsstate))"; fi
+  if grep -q "window.fullscreen({ window = \"address:0xb\", mode = \"$name\", action = \"unset\" })" "$MOCK/log"; then
+    ok "the $name window is unset by address"
+  else bad "the $name window is unset by address"; fi
+
+  # Super+D shows it as it was, and hides it out of that state again.
+  "$min" show-desktop
+  r1=$(fs 0xb)
+  "$min" show-desktop
+  if [[ $r1 == "$mode" && $(fs 0xb) == 0 && $(tags 0xb) == demiarch-minimized ]] && grep -q 0xb <<< "$(fsstate)"; then
+    ok "Super+D shows a minimized $name window $name, and hides it out of $name again"
+  else bad "Super+D shows a minimized $name window $name, and hides it out of $name again ($r1 / $(fs 0xb))"; fi
+
+  "$min" restore 0xb
+  if [[ -z $(tags 0xb) && $(fs 0xb) == "$mode" && $(active) == 0xb && -z $(fsstate) ]]; then
+    ok "restoring a $name window makes it $name again and forgets the saved state"
+  else bad "restoring a $name window makes it $name again and forgets the saved state (fs $(fs 0xb), saved $(fsstate))"; fi
+done
+
+# A window minimized while Super+D shows the minimized windows stays as it is until hidden.
+setup standard; windows
+setfs 0xb 1
+"$min" show-desktop
+"$min" minimize 0xb
+m1=$(fs 0xb)
+"$min" show-desktop
+if [[ $m1 == 1 && $(fs 0xb) == 0 && $(tags 0xb) == demiarch-minimized ]]; then
+  ok "a maximized window minimized while revealed stays maximized until Super+D hides it"
+else bad "a maximized window minimized while revealed stays maximized until Super+D hides it ($m1 / $(fs 0xb))"; fi
+
+# Plain windows never get a fullscreen dispatch.
+setup standard; windows
+"$min" minimize 0xb
+"$min" restore 0xb
+if ! grep -q fullscreen "$MOCK/log" && [[ -z $(fsstate) ]]; then ok "minimizing a normal window does not touch fullscreen"
+else bad "minimizing a normal window does not touch fullscreen"; fi
+
+# Changing maximized/fullscreen state while revealed updates the saved state on re-hide.
+setup standard; windows
+"$min" minimize 0xb
+"$min" show-desktop
+setfs 0xb 1
+"$min" show-desktop
+if [[ $(fs 0xb) == 0 && $(tags 0xb) == demiarch-minimized ]] && grep -q $'0xb\t1' <<< "$(fsstate)"; then
+  ok "Super+D re-hide unsets and saves a window maximized while revealed"
+else bad "Super+D re-hide unsets and saves a window maximized while revealed (fs $(fs 0xb), saved $(fsstate))"; fi
+"$min" show-desktop
+setfs 0xb 2
+"$min" show-desktop
+if [[ $(fs 0xb) == 0 && $(tags 0xb) == demiarch-minimized ]] && grep -q $'0xb\t2' <<< "$(fsstate)"; then
+  ok "Super+D re-hide updates saved state when switched from maximized to fullscreen while revealed"
+else bad "Super+D re-hide updates saved state when switched from maximized to fullscreen while revealed (fs $(fs 0xb), saved $(fsstate))"; fi
+"$min" restore 0xb
+if [[ $(fs 0xb) == 2 && -z $(fsstate) ]]; then ok "restoring applies the fullscreen state set while revealed"
+else bad "restoring applies the fullscreen state set while revealed (fs $(fs 0xb), saved $(fsstate))"; fi
+
+# Un-maximizing while revealed drops the saved state so restore does not re-maximize.
+setup standard; windows
+setfs 0xb 1
+"$min" minimize 0xb
+"$min" show-desktop
+setfs 0xb 0
+"$min" show-desktop
+if [[ $(fs 0xb) == 0 && -z $(fsstate) ]]; then
+  "$min" restore 0xb
+  if [[ $(fs 0xb) == 0 ]]; then ok "un-maximizing while revealed drops saved state and restore keeps it un-maximized"
+  else bad "un-maximizing while revealed drops saved state and restore keeps it un-maximized (fs $(fs 0xb))"; fi
+else bad "un-maximizing while revealed drops saved state and restore keeps it un-maximized (saved $(fsstate))"; fi
+
+# Stale saved fullscreen state on a reused address is cleared when minimizing a normal window.
+setup standard; windows
+mkdir -p "$run_dir"
+printf '0xb\t1\n' > "$run_dir/minimized-fullscreen"
+"$min" minimize 0xb
+"$min" restore 0xb
+if [[ $(fs 0xb) == 0 && -z $(fsstate) ]]; then ok "minimizing a normal window clears any stale saved fullscreen state"
+else bad "minimizing a normal window clears any stale saved fullscreen state (fs $(fs 0xb), saved $(fsstate))"; fi
+
+# ── clear-all (switching to Tiling mode) ─────────────────────────────────────────────────
+setup standard; windows
+setfs 0xb 1
+"$min" minimize 0xb
+"$min" minimize 0xc
+"$min" clear-all
+if [[ -z $(tags 0xb) && -z $(tags 0xc) && $(fs 0xb) == 1 && -z $(origins) && -z $(fsstate) ]]; then
+  ok "clear-all un-minimizes every window, gives maximized ones their state back and clears the state"
+else bad "clear-all un-minimizes every window, gives maximized ones their state back and clears the state (0xb: $(tags 0xb) fs $(fs 0xb), 0xc: $(tags 0xc))"; fi
+
+setup standard; windows
+"$min" minimize 0xb
+"$min" show-desktop
+"$min" clear-all
+if [[ -z $(tags 0xb) && ! -e $run_dir/minimized-revealed ]]; then ok "clear-all also clears revealed windows and the Super+D flag"
+else bad "clear-all also clears revealed windows and the Super+D flag ($(tags 0xb))"; fi
+
+# Legacy window on special:minimized goes back to its workspace.
+setup standard; windows
+"$min" minimize 0xd
+jq 'map(if .address == "0xd" then .tags = [] | .workspace = {id: -98, name: "special:minimized"} else . end)' \
+  "$MOCK/clients.json" > "$MOCK/c" && mv "$MOCK/c" "$MOCK/clients.json"
+"$min" clear-all
+if [[ $(ws 0xd) == 2 ]]; then ok "clear-all brings a legacy special:minimized window back to its workspace"
+else bad "clear-all brings a legacy special:minimized window back to its workspace ($(ws 0xd))"; fi
+
+# core/tools/mode calls clear-all when switching to Tiling, not when switching to Standard.
+mode_tool=$repo/tools/mode
+if [[ -f $mode_tool ]]; then
+  setup standard; windows
+  "$min" minimize 0xb
+  mkdir -p "$work/modehome/.config/hypr" "$work/modebin"
+  ln -sfn "$min" "$work/modehome/.config/hypr/minimize.sh"
+  ln -sfn "$work/bin/hyprctl" "$work/modebin/hyprctl"
+  runmode() { env PATH="$work/modebin:$PATH" HOME="$work/modehome" XDG_CONFIG_HOME="$work/modehome/.config" \
+    XDG_STATE_HOME="$work/state" XDG_RUNTIME_DIR="$work/run" DEMIARCH_ROOT="$repo" \
+    HYPRLAND_INSTANCE_SIGNATURE=test "$mode_tool" "$@" >/dev/null 2>&1; }
+  runmode standard
+  if [[ $(tags 0xb) == demiarch-minimized ]]; then ok "demiarch mode standard leaves minimized windows minimized"
+  else bad "demiarch mode standard leaves minimized windows minimized ($(tags 0xb))"; fi
+  runmode tiling
+  if [[ -z $(tags 0xb) && -z $(origins) ]]; then ok "demiarch mode tiling un-minimizes windows minimized in Standard"
+  else bad "demiarch mode tiling un-minimizes windows minimized in Standard ($(tags 0xb))"; fi
+fi
+
+printf '\n%d passed, %d failed\n' "$passed" "$failed"
+(( failed == 0 ))

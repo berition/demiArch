@@ -134,30 +134,36 @@ else
   hl.bind("SUPER + R", hl.dsp.exec_cmd(home .. "/.config/hypr/launcher.sh"))
   hl.bind("SUPER + E", hl.dsp.exec_cmd("nautilus"))
   hl.bind("SUPER + L", hl.dsp.exec_cmd("loginctl lock-session"))
-  hl.bind("SUPER + D", hl.dsp.workspace.toggle_special("minimized"))
+  hl.bind("SUPER + D", hl.dsp.exec_cmd(hypr .. "minimize.sh show-desktop"))
   hl.bind("SUPER + up", hl.dsp.window.fullscreen({ action = "toggle", mode = "maximized" }))
   hl.bind("SUPER + V", hl.dsp.window.float({ action = "toggle" }))
   hl.bind("ALT + mouse:272", hl.dsp.window.drag(), { mouse = true })
 
-  -- Minimize: Super+Down, or the taskbar. A minimized window waits on a hidden workspace and
-  -- comes back where you are when you click it in the taskbar.
-  local function minimize(w)
-    if w ~= nil then
-      hl.dispatch(hl.dsp.window.move({ window = w, workspace = "special:minimized", follow = false }))
-    end
-  end
-  local function restore(w)
-    if w == nil or w.workspace == nil or w.workspace.name ~= "special:minimized" then return end
-    local target = w.monitor and w.monitor.active_workspace
-    if target == nil then return end
-    hl.dispatch(hl.dsp.window.move({ window = w, workspace = target.id, follow = true }))
-    hl.dispatch(hl.dsp.focus({ window = w }))
-  end
-  hl.bind("SUPER + down", function() minimize(hl.get_active_window()) end)
+  -- Minimize: Super+Down, the hyprbars minimize button, an app's own minimize request and the
+  -- taskbar all go through minimize.sh. A minimized window stays on its own workspace, so it
+  -- stays in that workspace's taskbar, and is hidden there by the rule below (tag
+  -- demiarch-minimized). Super+D shows or hides the minimized windows in place.
+  local minimize_sh = hypr .. "minimize.sh"
+  hl.bind("SUPER + down", hl.dsp.exec_cmd(minimize_sh .. " minimize"))
   hl.on("window.minimize", function(w, minimized)
-    if minimized then minimize(w) else restore(w) end
+    if w == nil or w.address == nil then return end
+    local address = w.address
+    if address:sub(1, 2) ~= "0x" then address = "0x" .. address end
+    if not address:match("^0x%x+$") then return end
+    hl.exec_cmd(minimize_sh .. (minimized and " minimize " or " restore ") .. address)
   end)
-  hl.on("window.active", restore)
+
+  -- Minimized windows: invisible, and deaf to clicks and focus, but still on their workspace.
+  hl.window_rule({
+    name = "standard-minimized",
+    match = { tag = "demiarch-minimized" },
+    opacity = "0",
+    no_focus = true,
+    no_shadow = true,
+    no_blur = true,
+    border_size = 0,
+    decorate = false,
+  })
 
 
   hl.on("hyprland.start", function()
@@ -193,9 +199,12 @@ else
       action = [[hyprctl dispatch 'hl.dsp.window.fullscreen({ action = "toggle", mode = "maximized" })']] })
     hl.plugin.hyprbars.add_button({ bg_color = m_surface_container_highest or "rgba(35343aff)", fg_color = fg,
       size = 14, icon = "–",
-      action = [[hyprctl dispatch 'hl.dsp.window.move({ workspace = "special:minimized", follow = false })']] })
+      action = minimize_sh .. " minimize" })
     -- No bar on games or Picture-in-Picture.
     hl.window_rule({ name = "standard-no-bar-games", match = { tag = "game" }, ["hyprbars:no_bar"] = true })
+    -- Minimized windows lose their title bar too.
+    hl.window_rule({ name = "standard-minimized-no-bar", match = { tag = "demiarch-minimized" },
+      ["hyprbars:no_bar"] = true })
     hl.window_rule({ name = "standard-no-bar-pip", match = { title = "^Picture-in-Picture$" }, ["hyprbars:no_bar"] = true })
   end
 end
@@ -205,4 +214,10 @@ end
 -- it again, and a second copy exits.
 hl.on("hyprland.start", function()
   hl.exec_cmd(hypr .. "windowpos.py")
+end)
+
+-- Windows left on special:minimized by an older config come back to the workspace in view,
+-- minimized, so they show up in its taskbar (Standard mode only; minimize.sh checks the mode).
+hl.on("hyprland.start", function()
+  hl.exec_cmd(hypr .. "minimize.sh adopt")
 end)

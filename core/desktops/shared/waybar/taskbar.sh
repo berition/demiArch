@@ -5,12 +5,16 @@
 #   taskbar.sh ADDRESS BUTTON
 #
 #   BUTTON 1  left: focus the window (and switch to its workspace). Clicking the focused window
-#             minimizes it in Standard mode, like the old taskbar's activate.
+#             minimizes it in Standard mode, like the old taskbar's activate. Clicking a
+#             minimized window restores it.
 #   BUTTON 2  middle: close the window
 #   BUTTON 3  right: minimize the window, or bring it back when it is minimized (Standard mode)
 #
-# Minimize is Standard mode's special workspace "minimized" (mode-common.lua). In Tiling mode a
-# right-click, or a click on the focused window, only focuses the window.
+# Minimize and restore go through ~/.config/hypr/minimize.sh, shared with Super+Down, Super+D
+# and the hyprbars minimize button. A minimized window stays on its own workspace, tagged
+# "demiarch-minimized" (or "demiarch-revealed" while Super+D shows it); windows left on
+# special:minimized by an older config count as minimized too. In Tiling mode a right-click, or
+# a click on the focused window, only focuses the window.
 set -uo pipefail
 
 address=${1:-}
@@ -19,6 +23,7 @@ button=${2:-1}
 command -v hyprctl >/dev/null || exit 0
 
 state=${XDG_STATE_HOME:-$HOME/.local/state}/demiarch
+minimize_sh=${XDG_CONFIG_HOME:-$HOME/.config}/hypr/minimize.sh
 
 # current_mode: the saved choice, else the mode this install started with.
 current_mode() {
@@ -38,29 +43,33 @@ dispatch() { hyprctl dispatch "$1" >/dev/null 2>&1 || true; }
 clients=$(hyprctl clients -j 2>/dev/null) || exit 0
 workspace=$(jq -r --arg a "$address" '.[] | select(.address == $a) | .workspace.name' <<< "$clients")
 [[ -n $workspace ]] || exit 0
+tags=$(jq -r --arg a "$address" \
+  '.[] | select(.address == $a) | [(.tags // [])[] | sub("\\*$"; "")] | join(" ")' <<< "$clients")
 active=$(hyprctl activewindow -j 2>/dev/null | jq -r '.address // empty')
 sel="window = \"address:$address\""
 
 focus() { dispatch "hl.dsp.focus({ $sel })"; }
 
-minimize() {
-  dispatch "hl.dsp.window.move({ $sel, workspace = \"special:minimized\", follow = false })"
+minimized() {
+  [[ $workspace == special:minimized || " $tags " == *" demiarch-minimized "* ||
+     " $tags " == *" demiarch-revealed "* ]]
 }
 
-restore() {
-  dispatch "hl.dsp.focus({ $sel })"
-}
+minimize() { "$minimize_sh" minimize "$address"; }
+restore() { "$minimize_sh" restore "$address"; }
 
 toggle_minimize() {
-  if [[ $(current_mode) != standard ]]; then focus; return; fi
-  if [[ $workspace == special:minimized ]]; then restore; else minimize; fi
+  if minimized; then restore
+  elif [[ $(current_mode) != standard ]]; then focus
+  else minimize
+  fi
 }
 
 case $button in
   2) dispatch "hl.dsp.window.close({ $sel })" ;;
   3) toggle_minimize ;;
   *)
-    if [[ $workspace == special:minimized ]]; then
+    if minimized; then
       restore
     elif [[ $active == "$address" ]]; then
       toggle_minimize

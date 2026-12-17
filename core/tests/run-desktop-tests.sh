@@ -1266,5 +1266,31 @@ check "demiarch mode: status, toggle, window switching and bar refresh" mode_sta
 check "demiarch mode: standard/tiling are saved and win over the install's mode" mode_set_and_persist
 check "the shared desktop is linked, bound to Super+Alt+M and on both cheatsheets" mode_wired
 
+# Minimized windows stay on their workspace and in its taskbar (demiArch #19): minimize.sh is
+# linked into ~/.config/hypr for both installs, and the keys, the hyprbars button, the
+# window.minimize event and taskbar clicks all go through it instead of special:minimized.
+minimized_taskbar_wired() {
+  local d common=$repo/desktops/shared/hypr/mode-common.lua
+  [[ -x $repo/desktops/shared/hypr/minimize.sh && -x $repo/tests/test-minimize.sh ]] || return 1
+  for d in standard tiling; do
+    [[ " $(desktop_profile_links "$d") " == *" shared/hypr/minimize.sh:hypr/minimize.sh "* ]] || return 1
+  done
+  grep -q 'name = "standard-minimized"' "$common" || return 1
+  grep -q 'match = { tag = "demiarch-minimized" }' "$common" || return 1
+  grep -q 'opacity = "0"' "$common" || return 1
+  grep -q 'hl.bind("SUPER + down", hl.dsp.exec_cmd(minimize_sh .. " minimize"))' "$common" || return 1
+  grep -q 'hl.bind("SUPER + D", hl.dsp.exec_cmd(hypr .. "minimize.sh show-desktop"))' "$common" || return 1
+  grep -q 'action = minimize_sh .. " minimize" })' "$common" || return 1
+  grep -q 'minimize.sh adopt' "$common" || return 1
+  ! grep -v '^\s*--' "$common" | grep -q 'special:minimized' || return 1
+  ! grep -q 'hl.on("window.active", restore)' "$common" || return 1
+  grep -q 'minimize_sh" restore' "$repo/desktops/shared/waybar/taskbar.sh" || return 1
+  grep -q 'demiarch-minimized' "$repo/desktops/shared/waybar/taskbar.sh" || return 1
+  ! grep -q 'special:minimized", follow' "$repo/desktops/shared/waybar/taskbar.sh" || return 1
+}
+check "minimized windows: minimize.sh is linked and wired into the keys, hyprbars and the taskbar" minimized_taskbar_wired
+check "minimized windows: minimize, restore, Super+D, adopt and taskbar clicks (mock hyprctl)" \
+  bash "$repo/tests/test-minimize.sh"
+
 printf '\n%d passed, %d failed\n' "$passed" "$failed"
 (( failed == 0 ))

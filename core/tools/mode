@@ -93,6 +93,13 @@ apply_mode() {
   if in_hyprland; then
     hyprctl reload >/dev/null 2>&1 || warn "Hyprland did not reload; the new mode starts at the next login"
     switch_windows "$mode"
+    # Tags survive a reload, so windows minimized in Standard would show up tiled in Tiling
+    # and disappear again on the way back. Un-minimize them when switching to Tiling.
+    if [[ $mode == tiling ]]; then
+      minimize_sh=${XDG_CONFIG_HOME:-$HOME/.config}/hypr/minimize.sh
+      [[ -x $minimize_sh ]] || minimize_sh=$DEMIARCH_ROOT/desktops/shared/hypr/minimize.sh
+      [[ -x $minimize_sh ]] && "$minimize_sh" clear-all >/dev/null 2>&1 || true
+    fi
   fi
   refresh_bar
   echo "$mode"
