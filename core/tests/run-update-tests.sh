@@ -129,7 +129,7 @@ converge_brings_machine_in_line() {
   run converge || { cat "$FAKE/out"; return 1; }
   grep -q '^pacman -S --needed --noconfirm -- .*hyprland' "$FAKE/calls" || return 1
   [[ $(link_of hypr/mode.lua) == "$TOOLBOX/desktops/standard/mode.lua" ]] || return 1
-  [[ $(link_of waybar/config.jsonc) == "$TOOLBOX/desktops/standard/waybar.jsonc" ]] || return 1
+  [[ $(link_of waybar/config.jsonc) == "$TOOLBOX/desktops/shared/waybar/config.jsonc" ]] || return 1
   [[ -f $FAKE/home/alex/.config/hypr/hardware.lua ]] || return 1
   cmp -s "$FAKE/root/etc/ly/config.ini" "$repo/packages/ly/config.ini" || return 1
   [[ -f $FAKE/root/etc/demiarch/session.env ]] || return 1
@@ -615,7 +615,54 @@ check "update: follows the latest stable release, --ref still overrides" update_
 check "rebuild asks for the sudo password once and stops the keepalive" sudo_asked_once_rebuild
 check "update rebuild asks for the sudo password once and stops the keepalive" sudo_asked_once_update_rebuild
 check "update runs no hyprpm and makes one sudo call after one prompt" update_runs_no_hyprpm_and_no_second_sudo
+
+# Standard and Tiling became two modes of one desktop: an existing install keeps its mode in
+# ~/.local/state/demiarch/desktop-mode, and converge --profile changes it.
+mode_file_of() { cat "$FAKE/home/alex/.local/state/demiarch/desktop-mode" 2>/dev/null; }
+old_install() {  # PROFILE: an install from before the mode file, linked to PROFILE's mode.lua
+  fresh_machine; saved_state "$1"
+  mkdir -p "$FAKE/home/alex/.config/hypr"
+  ln -sfn "/usr/local/lib/demiarch/desktops/$1/mode.lua" "$FAKE/home/alex/.config/hypr/mode.lua"
+}
+
+mode_migration_keeps_choice() {
+  old_install tiling
+  run converge --dry-run --skip-packages || return 1
+  out_has "would keep this install's desktop mode tiling" && [[ ! -e $FAKE/home/alex/.local/state/demiarch/desktop-mode ]] || return 1
+  run converge --skip-packages || { cat "$FAKE/out"; return 1; }
+  [[ $(mode_file_of) == tiling ]] || return 1
+  [[ $(link_of hypr/mode-common.lua) == "$TOOLBOX/desktops/shared/hypr/mode-common.lua" ]] || return 1
+  [[ $(link_of waybar/config.jsonc) == "$TOOLBOX/desktops/shared/waybar/config.jsonc" ]] || return 1
+  # A later choice made with demiarch mode is never overwritten by converge.
+  echo standard > "$FAKE/home/alex/.local/state/demiarch/desktop-mode"
+  run converge --skip-packages || return 1
+  [[ $(mode_file_of) == standard ]] || return 1
+  old_install standard
+  run converge --skip-packages || return 1
+  [[ $(mode_file_of) == standard ]]
+}
+
+mode_explicit_profile_updates_mode() {
+  old_install standard
+  run converge --skip-packages || return 1
+  [[ $(mode_file_of) == standard ]] || return 1
+  run converge --profile tiling --skip-packages || return 1
+  [[ $(mode_file_of) == tiling && $(state_of DEMIARCH_PROFILE) == tiling ]] || return 1
+  run converge --profile standard --skip-packages --dry-run || return 1
+  [[ $(mode_file_of) == tiling ]] || return 1
+  run converge --profile standard --skip-packages || return 1
+  [[ $(mode_file_of) == standard ]]
+}
+
+mode_fresh_install_writes_nothing() {
+  fresh_machine; saved_state tiling
+  run converge --skip-packages || return 1
+  [[ ! -e $FAKE/home/alex/.local/state/demiarch/desktop-mode ]]
+}
 check "the sudo keepalive stays in the caller's session and is gone afterwards" sudo_keepalive_same_session
+check "update keeps an existing install's Standard/Tiling choice in desktop-mode" mode_migration_keeps_choice
+check "converge --profile sets the saved desktop mode" mode_explicit_profile_updates_mode
+check "a fresh install leaves the desktop mode to its profile" mode_fresh_install_writes_nothing
 
 echo
 echo "$passed passed, $failed failed"

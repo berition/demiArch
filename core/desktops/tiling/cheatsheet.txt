@@ -1,4 +1,4 @@
-demiArch keys (tiling desktop)
+demiArch keys (Tiling mode)
 
 The Windows key is called Super. Hold it, then tap the other key.
 
@@ -23,12 +23,17 @@ The Windows key is called Super. Hold it, then tap the other key.
   Super + scroll     zoom in and out around the pointer
   Super + Alt + L    lock the screen
   Super + Escape     lock, log out, restart or shut down
-  Super + Shift + B  hide or show the bar
+  Super + Shift + B  hide or show the bars
   Print              screenshot (Super + Shift + S, Super + Alt + S): drag an area
   Super + Alt + B    next wallpaper from Pictures/wallpapers; the colors follow it
                      (empty folder: the demiArch wallpaper)
   Super + Alt + C    take the colors from what is on the screen
+  Super + Alt + M    switch between Standard and Tiling mode; the mode button in the bottom right
+                     panel does the same, or run: demiarch mode toggle
   Super + /          show this list
 
 Mouse: hold Super and drag to move a window, or drag with the right button to resize.
 Create ~/.config/hypr/bar.hide to start with the bar hidden.
+
+Standard and Tiling are two modes of one desktop with the same six panels. This list is for
+Tiling mode; in Standard mode some keys differ (this list stays the one of this install).

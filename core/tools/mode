@@ -1,0 +1,132 @@
+#!/usr/bin/env bash
+# title: Mode
+# summary: Switch between Standard and Tiling mode
+# order: 35
+# menu: no
+# ──────────────────────────────────────────────────────────────────────────────────────────────
+#   demiarch mode                  show the mode: standard or tiling (same as "status")
+#   demiarch mode status           show the mode
+#   demiarch mode status --waybar  the mode as JSON for the bar's mode button (custom/mode)
+#   demiarch mode toggle           switch to the other mode
+#   demiarch mode standard         use Standard mode
+#   demiarch mode tiling           use Tiling mode
+#
+# Standard and Tiling are two modes of one desktop with the same six panels. The bar's mode
+# button and Super+Alt+M run "demiarch mode toggle".
+#
+# The choice is kept in ~/.local/state/demiarch/desktop-mode (one word: standard or tiling).
+# Without that file the mode is the one the install started with, read from where
+# ~/.config/hypr/mode.lua points (standard/mode.lua or tiling/mode.lua).
+#
+# Switching writes the file and reloads Hyprland, which reads it again (mode-common.lua).
+# Windows that are already open keep their floating or tiled state through a reload, so they
+# are switched one by one with hyprctl (Hyprland 0.57 Lua dispatchers). Waybar keeps running:
+# the mode button is refreshed with SIGRTMIN+9 (signal 9 in the Waybar config).
+# ──────────────────────────────────────────────────────────────────────────────────────────────
+set -euo pipefail
+source "$DEMIARCH_ROOT/lib/common.sh"
+
+usage() { awk '/^# ─/ { n++; next } n == 1 { sub(/^# ?/, ""); print } n > 1 { exit }' "$0"; }
+
+state_dir=${XDG_STATE_HOME:-$HOME/.local/state}/demiarch
+mode_file=$state_dir/desktop-mode
+hypr_mode=${XDG_CONFIG_HOME:-$HOME/.config}/hypr/mode.lua
+
+# install_mode: the mode this install started with.
+install_mode() {
+  case $(readlink "$hypr_mode" 2>/dev/null || true) in
+    */desktops/tiling/*|*/desktops/native/*) echo tiling ;;
+    *)                                      echo standard ;;
+  esac
+}
+
+# current_mode: the saved choice, else the install's mode.
+current_mode() {
+  local saved=''
+  [[ -r $mode_file ]] && saved=$(head -n 1 "$mode_file" | tr -d '[:space:]' || true)
+  case $saved in
+    standard|tiling) echo "$saved" ;;
+    *)               install_mode ;;
+  esac
+}
+
+save_mode() {
+  local tmp
+  mkdir -p "$state_dir"
+  tmp=$(mktemp "$mode_file.XXXXXX")
+  printf '%s\n' "$1" > "$tmp"
+  mv -f "$tmp" "$mode_file"
+}
+
+in_hyprland() { [[ -n ${HYPRLAND_INSTANCE_SIGNATURE:-} ]] && command -v hyprctl >/dev/null; }
+
+# switch_windows MODE: open windows follow the new mode. Standard floats them, Tiling tiles
+# them. Only windows whose state differs are touched, on every workspace (minimized ones too).
+switch_windows() {
+  local mode=$1 action clients address floating want
+  if [[ $mode == standard ]]; then want=true; action='set'; else want=false; action='unset'; fi
+  clients=$(hyprctl clients -j 2>/dev/null) || return 0
+  while IFS=$'\t' read -r address floating; do
+    [[ $address =~ ^0x[0-9a-fA-F]+$ ]] || continue
+    [[ $floating == "$want" ]] && continue
+    hyprctl dispatch "hl.dsp.window.float({ action = \"$action\", window = \"address:$address\" })" \
+      >/dev/null 2>&1 || true
+  done < <(jq -r '.[] | select(.mapped != false) | "\(.address)\t\(.floating)"' <<< "$clients" 2>/dev/null || true)
+}
+
+refresh_bar() {
+  pkill -RTMIN+9 -x -u "$(id -u)" waybar >/dev/null 2>&1 || true
+}
+
+show_waybar() {
+  local mode=$1 other icon
+  if [[ $mode == tiling ]]; then other=standard; icon=$'\uf00a'
+  else other=tiling; icon=$'\uf2d0'; fi
+  jq -cn --arg text "$icon" --arg class "$mode" \
+    --arg tooltip "Desktop: $mode. Switch to $other (Super+Alt+M)" \
+    '{text: $text, class: $class, tooltip: $tooltip}'
+}
+
+apply_mode() {
+  local mode=$1
+  save_mode "$mode"
+  if in_hyprland; then
+    hyprctl reload >/dev/null 2>&1 || warn "Hyprland did not reload; the new mode starts at the next login"
+    switch_windows "$mode"
+  fi
+  refresh_bar
+  echo "$mode"
+}
+
+main() {
+  local cmd=status waybar=0 arg
+  local -a words=()
+  for arg in "$@"; do
+    case $arg in
+      --waybar) waybar=1 ;;
+      -h|--help) usage; return 0 ;;
+      *) words+=("$arg") ;;
+    esac
+  done
+  (( ${#words[@]} <= 1 )) || { warn "too many arguments"; usage >&2; return 1; }
+  (( ${#words[@]} == 0 )) || cmd=${words[0]}
+
+  local current
+  current=$(current_mode)
+  case $cmd in
+    status)
+      if (( waybar )); then show_waybar "$current"; else echo "$current"; fi ;;
+    toggle)
+      if [[ $current == tiling ]]; then apply_mode standard; else apply_mode tiling; fi ;;
+    standard|tiling)
+      if [[ $cmd == "$current" && -f $mode_file ]]; then
+        refresh_bar
+        echo "$cmd"
+      else
+        apply_mode "$cmd"
+      fi ;;
+    *) warn "unknown mode command: $cmd"; usage >&2; return 1 ;;
+  esac
+}
+
+main "$@"

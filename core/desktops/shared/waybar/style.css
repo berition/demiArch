@@ -23,8 +23,8 @@ tooltip {
 }
 
 #custom-start,
-#taskbar button,
 #workspaces button,
+#workspaces .taskbar-window,
 #tray,
 #pulseaudio,
 #network,
@@ -54,14 +54,14 @@ tooltip {
   font-weight: bold;
 }
 
-#taskbar button.active,
-#workspaces button.active {
+#workspaces button.active,
+#workspaces .taskbar-window.active {
   background: alpha(@primary, 0.22);
   box-shadow: inset 0 -2px @primary;
 }
 
-#taskbar button:hover,
 #workspaces button:hover,
+#workspaces .taskbar-window:hover,
 #custom-start:hover,
 #pulseaudio:hover,
 #network:hover,
@@ -72,8 +72,7 @@ tooltip {
   background: alpha(@tertiary, 0.18);
 }
 
-#workspaces button.urgent,
-#taskbar button.urgent {
+#workspaces button.urgent {
   color: @urgent;
 }
 
@@ -106,35 +105,63 @@ tooltip {
   font-weight: bold;
 }
 
-/* Standard desktop: six separate floating pills. Waybar gives each bar window a class for its
-   "name" (standard-top, standard-bottom) and one for its edge (top, bottom), so these rules only
-   reach the standard desktop's bars; the tiling desktop's bar keeps its full background. The bar
-   windows themselves are transparent, and each modules-left/center/right group gets the old bar's
-   background, border and rounding. The top left group is empty (reserved for a future hamburger
-   menu), so it is not listed and stays invisible. The bottom centre pill sits on the taskbar
-   module itself, which has the class "empty" while no window is open, so it disappears too. */
-window#waybar.standard-top,
-window#waybar.standard-bottom {
+/* Six separate floating pills, the same in Standard and Tiling mode. Waybar gives each bar
+   window a class for its "name" (demiarch-top, demiarch-bottom), so the bar windows themselves
+   are transparent and each modules-left/center/right group gets the pill's background, border
+   and rounding. The bottom centre pill is the modules-center group, which holds the workspaces
+   workspaces 1-5, each with its own inline taskbar of that workspace's open windows; it stays
+   visible when no window is open, because workspaces 1 to 5 are always shown. */
+window#waybar.demiarch-top,
+window#waybar.demiarch-bottom {
   background: transparent;
   border: none;
 }
 
-window#waybar.standard-top .modules-center,
-window#waybar.standard-top .modules-right,
-window#waybar.standard-bottom .modules-left,
-window#waybar.standard-bottom .modules-right,
-window#waybar.standard-bottom #taskbar {
+window#waybar.demiarch-top .modules-left,
+window#waybar.demiarch-top .modules-center,
+window#waybar.demiarch-top .modules-right,
+window#waybar.demiarch-bottom .modules-left,
+window#waybar.demiarch-bottom .modules-center,
+window#waybar.demiarch-bottom .modules-right {
   background: alpha(@surface, 0.88);
   border: 2px solid alpha(@primary, 0.35);
   border-radius: 10px;
 }
 
-/* Same height as the other pills: the module's own 4px top and bottom margins would shrink it. */
-window#waybar.standard-bottom #taskbar {
-  margin: 0;
+/* The dA settings button in the top left pill: bold, in the accent color. */
+#custom-settings {
+  padding: 0 10px;
+  margin: 4px 0;
+  border-radius: 7px;
+  color: @primary;
+  font-weight: bold;
+  background: transparent;
 }
 
-window#waybar.standard-bottom #taskbar.empty {
+/* The Standard / Tiling button in the bottom right pill. */
+#custom-mode {
+  padding: 0 10px;
+  margin: 4px 0;
+  border-radius: 7px;
+  color: @text;
   background: transparent;
-  border: none;
+}
+
+#custom-mode.tiling {
+  color: @tertiary;
+}
+
+#custom-settings:hover,
+#custom-mode:hover {
+  background: alpha(@tertiary, 0.18);
+}
+
+/* Empty persistent workspaces (1 to 5 are always shown) are quieter than the ones in use. */
+#workspaces button.empty {
+  color: @muted;
+}
+
+/* Each window in a workspace's inline taskbar sits right after its workspace number. */
+#workspaces .taskbar-window {
+  padding: 0 6px;
 }

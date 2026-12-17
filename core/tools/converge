@@ -101,6 +101,8 @@ main() {
     reason=$(desktop_profile_ready "$profile") || die "$reason"
   fi
   export DEMIARCH_USER=$user DEMIARCH_PROFILE=$profile DEMIARCH_ASSUME_YES=1
+  # A desktop asked for by name also becomes the saved Standard/Tiling mode (desktop_apply).
+  if [[ $profile_from == given && $profile != none ]]; then export DEMIARCH_PROFILE_EXPLICIT=1; fi
   managed_stamp >/dev/null
 
   log "Converge: demiArch $(demiarch_version)"

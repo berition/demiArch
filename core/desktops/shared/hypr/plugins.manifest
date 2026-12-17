@@ -21,5 +21,5 @@ hyprland 0.57.2 11cbc6c577b84ffb1edf4df3fc5b6128c3ae6947
 
 borders-plus-plus https://github.com/hyprwm/hyprland-plugins 2e03a09a92ba8b0adcd2840a69d84ffc2174b886 borders-plus-plus borders-plus-plus/borders-plus-plus.so both 0.57.2
 hyprfocus         https://github.com/hyprwm/hyprland-plugins 2e03a09a92ba8b0adcd2840a69d84ffc2174b886 hyprfocus         hyprfocus/hyprfocus.so                 both 0.57.2
-hyprbars          https://github.com/hyprwm/hyprland-plugins 2e03a09a92ba8b0adcd2840a69d84ffc2174b886 hyprbars          hyprbars/hyprbars.so                   standard 0.57.2
+hyprbars          https://github.com/hyprwm/hyprland-plugins 2e03a09a92ba8b0adcd2840a69d84ffc2174b886 hyprbars          hyprbars/hyprbars.so                   both     0.57.2
 dynamic-cursors   https://github.com/VirtCode/hypr-dynamic-cursors 2749c9d2c4377a3bb8d37bb3358c7f11fb77f2d2 .         out/dynamic-cursors.so                 both -

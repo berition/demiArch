@@ -1,10 +1,16 @@
-// Standard desktop: two transparent bars whose module groups are styled as separate floating
-// pills in style.css (top centre clock, top right power, bottom left Apps, bottom centre open
-// windows, bottom right tray and status). The top left is left empty for a future hamburger
-// menu and gets no pill.
+// demiArch desktop: two transparent bars whose six module groups are styled as separate
+// floating pills in style.css, the same in Standard and Tiling mode (like the psyberition.dev
+// demo):
+//   top left      the dA settings button and the active window's title
+//   top center    clock
+//   top right     power button
+//   bottom left   Apps (the rofi drawer)
+//   bottom center workspaces 1 to 5, each with its own inline taskbar of open windows, in one pill
+//   bottom right  system tray and status, with the Standard / Tiling mode button
+// Switching modes never changes these bars; only the mode button's icon changes.
 [
   {
-    "name": "standard-top",
+    "name": "demiarch-top",
     "layer": "bottom",
     "height": 44,
     "spacing": 6,
@@ -13,14 +19,26 @@
     "position": "top",
     "margin-top": 8,
     "margin-bottom": 0,
-    // Reserved for a future hamburger menu.
-    "modules-left": [],
+    "modules-left": [
+      "custom/settings",
+      "hyprland/window"
+    ],
     "modules-center": [
       "clock"
     ],
     "modules-right": [
       "custom/power"
     ],
+    "custom/settings": {
+      "format": "dA",
+      "tooltip-format": "demiArch settings (shows the keys for now)",
+      "on-click": "ghostty --class=org.demiarch.float -e less ~/.config/hypr/cheatsheet.txt"
+    },
+    "hyprland/window": {
+      "format": "{title}",
+      "max-length": 60,
+      "separate-outputs": true
+    },
     "clock": {
       "format": "{:%H:%M  %a %d %b}",
       "tooltip-format": "<tt>{calendar}</tt>"
@@ -32,7 +50,7 @@
     }
   },
   {
-    "name": "standard-bottom",
+    "name": "demiarch-bottom",
     "layer": "bottom",
     "height": 44,
     "spacing": 6,
@@ -45,10 +63,11 @@
       "custom/start"
     ],
     "modules-center": [
-      "wlr/taskbar"
+      "hyprland/workspaces"
     ],
     "modules-right": [
       "tray",
+      "custom/mode",
       "custom/updates",
       "pulseaudio",
       "network",
@@ -60,22 +79,39 @@
       "tooltip-format": "All your programs (Super+Space)",
       "on-click": "~/.config/hypr/launcher.sh"
     },
-    "wlr/taskbar": {
-      "format": "{icon} {title:.24}",
-      "icon-size": 20,
-      "all-outputs": false,
-      "tooltip-format": "{title}",
-      "on-click": "activate",
-      "on-click-middle": "close",
-      "on-click-right": "minimize-raise",
-      "ignore-list": [
-        "wofi",
-        "rofi"
-      ]
+    // Workspaces 1 to 5 are always shown, and each one holds its own inline taskbar: the open
+    // windows of that workspace, as icon and title, right after its number. Clicking a window
+    // focuses it (switching to its workspace), middle-click closes it, right-click minimizes it
+    // in Standard mode (taskbar.sh). Clicking the number switches to that workspace.
+    "hyprland/workspaces": {
+      "format": "{name}",
+      "sort-by-number": true,
+      "persistent-workspaces": {
+        "*": [1, 2, 3, 4, 5]
+      },
+      "workspace-taskbar": {
+        "enable": true,
+        "update-active-window": true,
+        "format": "{icon} {title:.24}",
+        "icon-size": 20,
+        "ignore-list": [
+          "wofi",
+          "rofi"
+        ],
+        "on-click-window": "~/.config/waybar/taskbar.sh {address} {button}"
+      }
     },
     "tray": {
       "icon-size": 18,
       "spacing": 10
+    },
+    // The Standard / Tiling button. "demiarch mode" refreshes it with SIGRTMIN+9.
+    "custom/mode": {
+      "exec": "demiarch mode status --waybar",
+      "return-type": "json",
+      "interval": "once",
+      "signal": 9,
+      "on-click": "demiarch mode toggle"
     },
     "custom/updates": {
       "exec": "~/.config/waybar/updates.sh show",

@@ -1,4 +1,4 @@
-demiArch keys (standard desktop)
+demiArch keys (Standard mode)
 
 The Windows key is called Super. Hold it, then tap the other key.
 
@@ -18,7 +18,7 @@ The Windows key is called Super. Hold it, then tap the other key.
   Super + N          notifications
   Super + L          lock the screen
   Super + Escape     lock, log out, restart or shut down
-  Super + Shift + B  hide or show the taskbar
+  Super + Shift + B  hide or show the bars
   Super + 1 to 0     switch desktop;  Super + Shift + number (or Super + F1 to F10)
                      moves the window there
   Super + scroll     zoom in and out around the pointer
@@ -26,9 +26,14 @@ The Windows key is called Super. Hold it, then tap the other key.
   Super + Alt + B    next wallpaper from Pictures/wallpapers; the colors follow it
                      (empty folder: the demiArch wallpaper)
   Super + Alt + C    take the colors from what is on the screen
+  Super + Alt + M    switch between Standard and Tiling mode; the mode button in the bottom right
+                     panel does the same, or run: demiarch mode toggle
   Super + /          show this list
 
 Title bars: the buttons minimize, maximize and close; double-click maximizes.
 Mouse: drag a window by its title bar, or hold Super (or Alt) and drag anywhere in it.
 Resize from any edge, or hold Super and drag with the right button.
 Taskbar: click a window to show it, right-click to minimize, middle-click to close.
+
+Standard and Tiling are two modes of one desktop with the same six panels. This list is for
+Standard mode; in Tiling mode some keys differ (this list stays the one of this install).

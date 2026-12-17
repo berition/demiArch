@@ -413,10 +413,56 @@ desktop_link_profile() {
   done
 }
 
+# desktop_mode_migrate NAME: Standard and Tiling are two modes of one desktop, and the mode in
+# use is kept in the account's ~/.local/state/demiarch/desktop-mode ("demiarch mode" writes it).
+# An install from before that file existed has its choice only in where ~/.config/hypr/mode.lua
+# points, so before the links change that choice is saved there, and never over an existing
+# file. When a desktop was asked for by name (converge --profile standard|tiling, passed on as
+# DEMIARCH_PROFILE_EXPLICIT=1) the saved mode becomes that desktop's mode.
+desktop_mode_migrate() {
+  local name=$1 home file target previous='' user group
+  [[ $name == standard || $name == tiling ]] || return 0
+  home=$(config_home)
+  file=$home/.local/state/demiarch/desktop-mode
+  if [[ ${DEMIARCH_PROFILE_EXPLICIT:-} == 1 ]]; then
+    if [[ -f $file && $(head -n 1 "$file" | tr -d '[:space:]') == "$name" ]]; then return 0; fi
+    if [[ -n ${DEMIARCH_DRY_RUN:-} ]]; then
+      echo "would save the desktop mode $name in $file (--profile $name)"
+      return 0
+    fi
+    ensure_user_dir "$(dirname "$file")"
+    printf '%s\n' "$name" > "$file"
+    if [[ $EUID -eq 0 ]]; then
+      user=$(config_user); group=$(id -gn "$user"); chown "$user:$group" "$file"
+    fi
+    echo "saved the desktop mode $name in $file"
+    return 0
+  fi
+  [[ -e $file ]] && return 0
+  target=$(readlink "$home/.config/hypr/mode.lua" 2>/dev/null) || return 0
+  case $target in
+    */desktops/standard/*)                   previous=standard ;;
+    */desktops/tiling/*|*/desktops/native/*) previous=tiling ;;
+    *) return 0 ;;
+  esac
+  if [[ -n ${DEMIARCH_DRY_RUN:-} ]]; then
+    echo "would keep this install's desktop mode $previous in $file"
+    return 0
+  fi
+  ensure_user_dir "$(dirname "$file")"
+  printf '%s\n' "$previous" > "$file"
+  if [[ $EUID -eq 0 ]]; then
+    user=$(config_user); group=$(id -gn "$user"); chown "$user:$group" "$file"
+  fi
+  echo "kept this install's desktop mode $previous in $file"
+}
+
 # desktop_apply NAME: put a profile in place for the account, including the hardware layer.
 desktop_apply() {
   local name=$1
   desktop_profile_get "$name" title >/dev/null || die "there is no desktop profile called $name"
+  name=$(desktop_profile_name "$name")
+  desktop_mode_migrate "$name"
   desktop_link_profile "$name"
   desktop_write_machine
 }
