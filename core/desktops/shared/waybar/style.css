@@ -165,3 +165,39 @@ window#waybar.demiarch-bottom .modules-right {
 #workspaces .taskbar-window {
   padding: 0 6px;
 }
+
+/* Global app menu labels in the top left pill (#16), after the dA button and window title. */
+#custom-menu-0,
+#custom-menu-1,
+#custom-menu-2,
+#custom-menu-3,
+#custom-menu-4,
+#custom-menu-5,
+#custom-menu-6,
+#custom-menu-7 {
+  padding: 0 8px;
+  margin: 4px 0;
+  border-radius: 7px;
+  color: @text;
+  background: transparent;
+}
+
+#custom-menu-0:hover,
+#custom-menu-1:hover,
+#custom-menu-2:hover,
+#custom-menu-3:hover,
+#custom-menu-4:hover,
+#custom-menu-5:hover,
+#custom-menu-6:hover,
+#custom-menu-7:hover {
+  background: alpha(@tertiary, 0.18);
+}
+
+/* The active window title, always shown in the top left pill between dA and the menu slots. */
+#custom-window-title {
+  padding: 0 10px;
+  margin: 4px 0;
+  border-radius: 7px;
+  color: @text;
+  background: transparent;
+}

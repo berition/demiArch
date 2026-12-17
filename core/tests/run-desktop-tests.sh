@@ -656,6 +656,8 @@ bars_ok() {
     [[ " $(desktop_profile_links "$d") " == *" shared/waybar/config.jsonc:waybar/config.jsonc "* ]] || return 1
     [[ " $(desktop_profile_links "$d") " == *" shared/swaync/config.json:swaync/config.json "* ]] || return 1
     [[ " $(desktop_profile_links "$d") " == *" shared/waybar/taskbar.sh:waybar/taskbar.sh "* ]] || return 1
+    [[ " $(desktop_profile_links "$d") " == *" shared/waybar/appmenu.py:waybar/appmenu.py "* ]] || return 1
+    [[ " $(desktop_profile_links "$d") " == *" shared/waybar/appmenu-slot.sh:waybar/appmenu-slot.sh "* ]] || return 1
   done
   [[ ! -e $repo/desktops/standard/waybar.jsonc && ! -e $repo/desktops/tiling/waybar.jsonc ]] || return 1
   sed 's|^ *//.*||' < "$cfg" | python3 -c '
@@ -665,7 +667,16 @@ assert isinstance(bars, list) and len(bars) == 2, "needs two bars"
 top, bottom = bars
 assert top["name"] == "demiarch-top" and bottom["name"] == "demiarch-bottom"
 assert top["position"] == "top" and bottom["position"] == "bottom"
-assert top["modules-left"] == ["custom/settings", "hyprland/window"]
+assert top["modules-left"] == ["custom/settings", "custom/window-title", *[f"custom/menu-{i}" for i in range(8)]]
+left = top["modules-left"]
+assert left.index("custom/window-title") < left.index("custom/menu-0"), "title precedes menus"
+for i in range(8):
+    m = top[f"custom/menu-{i}"]
+    assert m["exec"] == f"~/.config/waybar/appmenu-slot.sh {i}" and m["return-type"] == "json"
+    assert m["signal"] == 10 and m["on-click"] == f"~/.config/waybar/appmenu.py popup {i}" and m["escape"] is True
+wt_mod = top["custom/window-title"]
+assert wt_mod["exec"] == "~/.config/waybar/appmenu-slot.sh title" and wt_mod["return-type"] == "json"
+assert wt_mod["signal"] == 10 and wt_mod["escape"] is True
 assert top["modules-center"] == ["clock"] and top["modules-right"] == ["custom/power"]
 assert bottom["modules-left"] == ["custom/start"]
 assert bottom["modules-center"] == ["hyprland/workspaces"]
@@ -684,7 +695,7 @@ assert top.get("margin-bottom", 0) == bottom.get("margin-top", 0) == 0
 for key in ("height", "spacing", "margin-left", "margin-right", "layer"):
     assert top[key] == bottom[key], key
 ' || return 1
-  [[ -x $repo/desktops/shared/waybar/taskbar.sh ]]
+  [[ -x $repo/desktops/shared/waybar/taskbar.sh && -x $repo/desktops/shared/waybar/appmenu.py && -x $repo/desktops/shared/waybar/appmenu-slot.sh ]]
 }
 
 # Both bars are transparent, and each of the six module groups is its own floating pill: top
@@ -1137,7 +1148,20 @@ check "a virtual machine gets software rendering and no nvidia environment" mach
 check "a laptop hardware layer uses the keymap and reverses touchpad scrolling" machine_laptop_touchpad
 check "vim is not a module, so install would fall back to pacman" names_dispatch
 check "waybar and swaync replace HyprPanel, and desktop modules use only vetted AUR packages" waybar_replaces_hyprpanel
+
+# Global app menu (#16): D-Bus AppMenu registrar + Hyprland watcher, GTK menu export env,
+# Waybar menu slots after the always-shown active window title, and unit tests.
+global_app_menu_ok() {
+  [[ $(module_get waybar repo) == *appmenu-gtk-module* ]] || return 1
+  grep -q 'hl.env("GTK_MODULES", "appmenu-gtk-module")' "$repo/desktops/shared/hypr/autostart.lua" || return 1
+  grep -q 'appmenu.py daemon' "$repo/desktops/shared/hypr/autostart.lua" || return 1
+  grep -q '^#custom-menu-0,' "$repo/desktops/shared/waybar/style.css" || return 1
+  grep -q '^#custom-window-title {' "$repo/desktops/shared/waybar/style.css" || return 1
+  python3 "$tests_directory/test-appmenu.py" >/dev/null
+}
+
 check "the shared bar config is valid: six panels, workspaces 1-5 with inline taskbars" bars_ok
+check "global app menu registrar, slots, title fallback and unit tests" global_app_menu_ok
 check "both bars are transparent with six floating pills" floating_pills_ok
 check "native still works and means tiling" native_means_tiling
 check "a dry run links every file and writes the hardware layer" dry_run_links
