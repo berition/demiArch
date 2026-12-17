@@ -3,7 +3,7 @@
 -- installs are the same desktop and can switch live.
 --
 --   Standard  Windows-style: floating windows, hyprbars title bars, click-to-focus, Alt+Tab.
---   Tiling    PSY's berition Hyprland: centred master layout, focus-follows-mouse, vim keys.
+--   Tiling    the berition Hyprland setup: centred master layout, focus-follows-mouse, vim keys.
 --
 -- The choice is kept in ~/.local/state/demiarch/desktop-mode (one word: standard or tiling),
 -- written by "demiarch mode", the bar's mode button and the Super+Alt+M hotkey. Without that
@@ -29,6 +29,12 @@ end
 local mode = saved_mode() or demiarch_default_mode or "standard"
 
 -- Switching modes: Super+Alt+M, the same key as the psyberition.dev demo's Alt+M.
+
+-- Workspaces 1 to 5 always exist, so the bottom centre panel can show them (persistent-workspaces
+-- in the Waybar config) even while they are empty and have not been visited yet.
+for i = 1, 5 do
+  hl.workspace_rule({ workspace = tostring(i), persistent = true })
+end
 hl.bind("SUPER + ALT + M", hl.dsp.exec_cmd("demiarch mode toggle"))
 
 if mode == "tiling" then

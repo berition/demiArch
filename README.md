@@ -67,18 +67,26 @@ To do this from a terminal only, with no desktop, see
 
 ### Desktop choices
 
+Standard and Tiling are two modes of one desktop. Both use the same six
+floating panels: along the top, the dA settings button and the window
+title on the left, the clock in the middle and power on the right; along
+the bottom, Apps on the left, workspaces 1 to 5 with each workspace's open
+windows in the middle, and the tray and status on the right, with a
+Standard / Tiling button. The installer only picks which mode the desktop
+starts in, and the mode can be switched at any time with that button,
+`demiarch mode` or Super+Alt+M. The choice is kept across logins.
+
 The installer offers three options:
 
-- **Standard desktop** (the default) — floating windows, Alt+Tab, and a
-  taskbar along the bottom (apps, open windows centred, tray, sound, Wi-Fi,
-  Bluetooth, and notifications) and a top bar (clock in the middle, power on
-  the right), shown as separate floating pills: Apps, open windows and
-  status along the bottom, clock and power along the top. Familiar if you have used Windows or a typical desktop Linux.
-- **Tiling desktop** — windows arranged side by side and driven from the
-  keyboard, with a bar along the top. Super+Shift+B hides or shows the bar (Super+B opens Brave Origin).
+- **Standard starting mode** (the default) — floating windows with title
+  bars, Alt+Tab, and windows moved and resized with the mouse. Familiar if
+  you have used Windows or a typical desktop Linux.
+- **Tiling starting mode** — windows arranged side by side and driven from
+  the keyboard. Super+Shift+B hides or shows the panels (Super+B opens
+  Brave Origin).
 - **No desktop** — the base system only, with a text login.
 
-Both desktops include the Ghostty terminal, the Brave Origin browser, the Grok Bot
+The desktop includes the Ghostty terminal, the Brave Origin browser, the Grok Bot
 app, a file manager, a launcher, a lock screen, and notifications. The desktop takes its colors
 from your wallpaper: put pictures in `~/Pictures/wallpapers` and press
 Super+Alt+B for the next one, and the borders, terminal, bar, notifications,
@@ -96,7 +104,7 @@ Left alone, the computer shows the animated dAh logo after five minutes
 its own: locking is manual (Super+L, or the power menu).
 
 Nothing opens a window at login. A few Hyprland plugins (a moving cursor, a
-focus slide, an extra border, and, on the standard desktop, title bars with
+focus slide, an extra border, and, in Standard mode, title bars with
 minimize, maximize, and close) are built by `demiarch update` or `demiarch
 converge` as your own account, with no password. Without them everything
 still works; you can build them any time with `~/.config/hypr/plugins.sh build`.
@@ -337,7 +345,7 @@ accepts only six hex digits, and writes the policy as root (0644, in root
 0755 folders). No sudo rule is involved.
 
 Hyprland plugins (dynamic cursors, hyprfocus, borders-plus-plus, and
-hyprbars on the standard desktop) are built on the machine by demiArch
+hyprbars in Standard mode) are built on the machine by demiArch
 itself, not by hyprpm, and not as root, so they never ask for a password.
 `core/desktops/shared/hypr/plugins.manifest` lists each plugin with the
 exact commit of its repository and the Hyprland version it was checked

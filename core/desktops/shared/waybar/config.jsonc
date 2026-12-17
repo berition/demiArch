@@ -85,7 +85,7 @@
     // in Standard mode (taskbar.sh). Clicking the number switches to that workspace.
     "hyprland/workspaces": {
       "format": "{name}",
-      "sort-by-number": true,
+      "sort-by": "number",
       "persistent-workspaces": {
         "*": [1, 2, 3, 4, 5]
       },

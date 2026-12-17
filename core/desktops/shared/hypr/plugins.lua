@@ -1,6 +1,7 @@
 -- Plugins: PSY's from berition, built on this computer by demiArch (demiarch update / converge;
 -- see plugins.sh and plugins.manifest). Both desktops load dynamic cursors, hyprfocus and
--- borders-plus-plus; the standard desktop adds hyprbars title bars (its mode.lua sets them up).
+-- borders-plus-plus; Standard mode adds hyprbars title bars (mode-common.lua sets them up,
+-- and turns them off in Tiling mode).
 --
 -- plugins.sh login loads the plugins that match the running Hyprland just after login, then
 -- Hyprland reads this file again. Before that, and on a computer where they were not built or

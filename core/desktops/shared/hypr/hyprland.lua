@@ -5,7 +5,8 @@
 --   visuals    colors, borders, gaps, rounding, blur, shadows, animations, rendering
 --   input      keyboard, mouse, touchpad, gestures
 --   binds      key bindings both desktops share
---   mode       standard (floating windows, taskbar) or tiling; set by the chosen desktop
+--   mode       the starting mode, standard or tiling, set by the chosen install; the saved
+--              mode (mode-common.lua) decides which one applies
 --   rules      window and layer rules: games, Steam, dialogs, Picture-in-Picture
 --   plugins    settings for the Hyprland plugins demiArch builds (each only when loaded)
 --   autostart  session variables and what starts with the session

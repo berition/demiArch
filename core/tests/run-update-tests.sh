@@ -664,6 +664,17 @@ check "update keeps an existing install's Standard/Tiling choice in desktop-mode
 check "converge --profile sets the saved desktop mode" mode_explicit_profile_updates_mode
 check "a fresh install leaves the desktop mode to its profile" mode_fresh_install_writes_nothing
 
+mode_migration_respects_xdg_state_home() {
+  old_install tiling
+  XDG_STATE_HOME="$FAKE/home/alex/state" run converge --skip-packages || { cat "$FAKE/out"; return 1; }
+  [[ $(cat "$FAKE/home/alex/state/demiarch/desktop-mode" 2>/dev/null) == tiling ]] || return 1
+  [[ ! -e $FAKE/home/alex/.local/state/demiarch/desktop-mode ]] || return 1
+  old_install standard
+  XDG_STATE_HOME="$FAKE/home/alex/state" run converge --profile tiling --skip-packages || return 1
+  [[ $(cat "$FAKE/home/alex/state/demiarch/desktop-mode") == tiling ]]
+}
+check "the desktop mode migration follows XDG_STATE_HOME" mode_migration_respects_xdg_state_home
+
 echo
 echo "$passed passed, $failed failed"
 (( failed == 0 ))

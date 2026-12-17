@@ -423,7 +423,8 @@ desktop_mode_migrate() {
   local name=$1 home file target previous='' user group
   [[ $name == standard || $name == tiling ]] || return 0
   home=$(config_home)
-  file=$home/.local/state/demiarch/desktop-mode
+  # The same place "demiarch mode" and mode-common.lua use.
+  file=${XDG_STATE_HOME:-$home/.local/state}/demiarch/desktop-mode
   if [[ ${DEMIARCH_PROFILE_EXPLICIT:-} == 1 ]]; then
     if [[ -f $file && $(head -n 1 "$file" | tr -d '[:space:]') == "$name" ]]; then return 0; fi
     if [[ -n ${DEMIARCH_DRY_RUN:-} ]]; then

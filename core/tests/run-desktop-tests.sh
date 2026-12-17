@@ -715,7 +715,7 @@ floating_pills_ok() {
 # native is the old name of tiling and still works.
 native_means_tiling() {
   [[ $(desktop_profile_name native) == tiling ]] \
-    && [[ $(desktop_profile_get native title) == "Tiling desktop" ]] \
+    && [[ $(desktop_profile_get native title) == "Tiling starting mode" ]] \
     && desktop_profile_ready native >/dev/null
 }
 

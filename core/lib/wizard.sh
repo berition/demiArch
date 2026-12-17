@@ -566,9 +566,9 @@ wiz_screen_desktop() {
   local sel=0
   case ${WIZ_PROFILE:-standard} in tiling) sel=1 ;; none) sel=2 ;; esac
   wiz_menu Account "What should you see after you log in?" \
-    "You can pick the other desktop later. Not sure? Choose the first one." "$sel" \
-    "Standard desktop|Windows-style taskbar and floating windows. Click and drag, like Windows." \
-    "Tiling desktop|Keyboard-driven tiling Hyprland. Windows sit side by side." \
+    "Standard and Tiling are two modes of one desktop, and you can switch any time. Not sure? Choose the first one." "$sel" \
+    "Standard starting mode|Windows-style floating windows with title bars. Click and drag, like Windows." \
+    "Tiling starting mode|Keyboard-driven tiling Hyprland. Windows sit side by side." \
     "No desktop|Base system only, if you want to build the rest yourself." || return 1
   case $WIZ_CHOICE in
     0) WIZ_PROFILE=standard ;;
@@ -636,8 +636,8 @@ wiz_summary() {
   printf 'Your account:    %s\n' "$WIZ_USER"
   case $WIZ_PROFILE in
     none)   printf 'Desktop:         none, the base system only\n' ;;
-    tiling) printf 'Desktop:         tiling (keyboard-driven Hyprland)\n' ;;
-    *)      printf 'Desktop:         standard (Windows-style taskbar and floating windows)\n' ;;
+    tiling) printf 'Desktop:         Tiling starting mode (keyboard-driven Hyprland)\n' ;;
+    *)      printf 'Desktop:         Standard starting mode (Windows-style floating windows)\n' ;;
   esac
   if [[ $WIZ_PROFILE != none ]]; then
     if [[ -n ${WIZ_SKIP_APPS:-} ]]; then printf 'Apps left out:   %s\n' "${WIZ_SKIP_APPS// /, }"

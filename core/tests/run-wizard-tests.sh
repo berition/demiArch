@@ -107,10 +107,10 @@ input_ending_stops_cleanly() {
 
 desktop_page_offers_three_choices() {
   run_wizard "$HAPPY"
-  screen_has 'Standard desktop' && screen_has 'Windows-style taskbar and floating windows' \
-    && screen_has 'Tiling desktop' && screen_has 'Keyboard-driven tiling Hyprland' \
+  screen_has 'Standard starting mode' && screen_has 'Windows-style floating windows with title bars' \
+    && screen_has 'Tiling starting mode' && screen_has 'Keyboard-driven tiling Hyprland' \
     && screen_has 'No desktop' && screen_has 'Base system only' \
-    && out_has 'Desktop:        standard (Windows-style taskbar and floating windows)' \
+    && out_has 'Desktop:        Standard starting mode (Windows-style floating windows)' \
     && out_has 'demiarch install --profile standard --yes'
 }
 tiling_can_be_chosen() {
@@ -119,7 +119,7 @@ tiling_can_be_chosen() {
   keys+="$ENTER"                                          # apps: all on
   keys+="$ENTER"'j'"$ENTER"                                # review ok, show the plan
   run_wizard "$keys"
-  (( status == 0 )) && out_has 'Desktop:        tiling Hyprland (keyboard-driven)' \
+  (( status == 0 )) && out_has 'Desktop:        Tiling starting mode (keyboard-driven Hyprland)' \
     && out_has 'demiarch install --profile tiling --yes'
 }
 no_desktop_can_be_chosen() {

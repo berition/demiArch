@@ -524,10 +524,12 @@ choose_profile() {
   echo
   echo "  What should be on the screen after you log in?"
   echo
-  echo "  1) Standard desktop. A Windows-style taskbar along the bottom, and windows you"
-  echo "     move and resize with the mouse."
-  echo "  2) Tiling desktop. Windows sit side by side, you switch workspaces, and the"
-  echo "     keyboard does most of the work."
+  echo "  Standard and Tiling are two modes of one desktop; you can switch any time."
+  echo
+  echo "  1) Standard starting mode. Windows-style floating windows with title bars,"
+  echo "     moved and resized with the mouse."
+  echo "  2) Tiling starting mode. Windows sit side by side, you switch workspaces,"
+  echo "     and the keyboard does most of the work."
   echo "  3) No desktop. Just the base system, if you want to build the rest yourself."
   echo
   local reply
@@ -608,8 +610,8 @@ echo "  Time zone:      $DEMIARCH_TIMEZONE"
 echo "  Language:       $DEMIARCH_LOCALE, keyboard $DEMIARCH_KEYMAP"
 case $DEMIARCH_PROFILE in
   none)     echo "  Desktop:        none, the base system only" ;;
-  standard) echo "  Desktop:        standard (Windows-style taskbar and floating windows)" ;;
-  tiling)   echo "  Desktop:        tiling Hyprland (keyboard-driven)" ;;
+  standard) echo "  Desktop:        Standard starting mode (Windows-style floating windows)" ;;
+  tiling)   echo "  Desktop:        Tiling starting mode (keyboard-driven Hyprland)" ;;
 esac
 echo "  This computer:  $HW_CHASSIS, $HW_CPU_VENDOR processor, \
 graphics ${HW_GPU_VENDORS:-none}"
