@@ -14,20 +14,31 @@
   font:             "Maple Mono NF 11";
 }
 
+/* The layer fills the whole screen, also behind the bars. By default rofi's layer keeps out of
+   the space the bars reserve (their exclusive zones), so the dim and blur behind the launcher
+   (launcher-dim in rules.lua) stopped at the bars and the strips at the top and bottom stayed
+   sharp. fullscreen makes rofi ignore those zones (exclusive zone -1). The window itself is
+   then the whole screen, so it is transparent and has no border, and its padding leaves the
+   640x420 box in the middle; mainbox draws the launcher's background and border. */
 window {
+  fullscreen:       true;
   width:            640px;
   height:           420px;
   location:         center;
-  background-color: @surface;
-  border:           3px;
-  border-color:     @primary;
+  background-color: transparent;
+  border:           0px;
+  padding:          calc((100% - 420px) / 2) calc((100% - 640px) / 2);
   border-radius:    7px;
 }
 
 mainbox {
-  padding:  4px 8px;
-  spacing:  6px;
-  children: [ inputbar, listview ];
+  padding:          4px 8px;
+  spacing:          6px;
+  children:         [ inputbar, listview ];
+  background-color: @surface;
+  border:           3px;
+  border-color:     @primary;
+  border-radius:    7px;
 }
 
 inputbar {
