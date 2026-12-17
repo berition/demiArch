@@ -61,6 +61,10 @@ you are willing to erase.
 
 The first boot opens the login screen and starts the desktop you chose.
 
+To do this from a terminal only, with no desktop, see
+[Install from a terminal](docs/install-terminal.md). More guides are in the
+[documentation index](docs/README.md).
+
 ### Desktop choices
 
 The installer offers three options:

@@ -1,0 +1,159 @@
+# Install demiArch from a terminal
+
+For installing demiArch when there is no desktop: a terminal-only Linux
+machine, an SSH session, or an existing Arch Linux live ISO.
+
+> **This always erases every disk you choose, completely.** demiArch does not
+> dual-boot, does not keep or reuse old partitions, and does not install next
+> to another system. Back up anything you want to keep first. The installer
+> shows the disks it will wipe and waits for you to type `erase`.
+
+You need a UEFI computer, a network connection, and one or more whole disks
+you are willing to erase.
+
+- **[Option A](#option-a--flash-the-netinstall-usb-stick-from-a-terminal)** —
+  download and flash the demiArch netinstall ISO from any Linux terminal.
+  You need a USB stick (everything on it is erased).
+- **[Option B](#option-b--install-from-an-official-arch-linux-iso)** — run the
+  installer from an official Arch Linux ISO you already have or can download
+  from archlinux.org. No demiArch stick needed.
+
+## Option A — Flash the netinstall USB stick from a terminal
+
+These steps run on any Linux machine with `curl`. They work the same over SSH.
+
+### 1. Download the ISO and its checksum
+
+```
+curl -fLO https://github.com/berition/demiArch/releases/download/iso-latest/demiarch-netinstall-2026.12.03-x86_64.iso
+curl -fLO https://github.com/berition/demiArch/releases/download/iso-latest/demiarch-netinstall-2026.12.03-x86_64.iso.sha256
+```
+
+The ISO is about 1.3 GB. The date in the file name is the day the image was
+built and changes when the ISO is rebuilt. If a download fails with a 404,
+look up the current file names on the
+[`iso-latest` release](https://github.com/berition/demiArch/releases/tag/iso-latest)
+and use those instead.
+
+Without `curl`, `wget` works too: replace `curl -fLO` with `wget`.
+
+### 2. Check the download
+
+```
+sha256sum -c demiarch-netinstall-2026.12.03-x86_64.iso.sha256
+```
+
+A good download prints:
+
+```
+demiarch-netinstall-2026.12.03-x86_64.iso: OK
+```
+
+If it says `FAILED`, delete both files and download them again. Do not flash
+an image that failed the check.
+
+### 3. Find the USB stick
+
+Writing the image erases the whole stick, so make sure you pick the right
+device.
+
+List the disks **before** plugging in the stick:
+
+```
+lsblk -d -o NAME,SIZE,MODEL,TRAN
+```
+
+Plug the stick in and list again:
+
+```
+lsblk -d -o NAME,SIZE,MODEL,TRAN
+```
+
+The new line is the stick. It usually shows `TRAN` as `usb`, and its `SIZE`
+and `MODEL` match the stick. Its name is the whole disk, for example `sdb`
+or `sdc`. In the steps below, `/dev/sdX` means that device (for example
+`/dev/sdb`).
+
+- Use the whole disk, `/dev/sdX`, **never a partition** such as `/dev/sdX1`.
+- If you are not sure which device is the stick, stop and check again.
+
+Unmount any partitions of the stick that were mounted automatically:
+
+```
+lsblk -o NAME,MOUNTPOINTS /dev/sdX
+sudo umount /dev/sdX*
+```
+
+`umount` saying a partition is not mounted is fine.
+
+### 4. Write the image
+
+```
+sudo dd if=demiarch-netinstall-2026.12.03-x86_64.iso of=/dev/sdX bs=4M status=progress conv=fsync && sync
+```
+
+Wait until the command finishes and the prompt comes back before removing
+the stick.
+
+### 5. Boot and install
+
+1. Plug the stick into the computer you want to install on and boot it in
+   **UEFI mode** from the stick (usually a boot menu key such as F12, F11,
+   Esc, or F2 at power-on).
+2. Pick **demiArch Installer** in the boot menu. The guided installer starts
+   by itself; there is no shell and no command to type.
+3. Follow the pages:
+   - **Connect.** If there is no internet, a Wi-Fi list appears (including a
+     hidden network, or "I plugged in a cable"). The only thing to type is a
+     Wi-Fi password, when you need one.
+   - **Get ready.** It sets the clock from the network and refreshes Arch's
+     signing keys.
+   - **Install.** It downloads the newest installer and opens the guided
+     installer: a username, a hostname, which disks to use, and which desktop
+     you want. A review page comes last. Nothing is erased until you type
+     `erase`.
+4. When it finishes, reboot and remove the stick. The first boot opens the
+   login screen and starts the desktop you chose.
+
+The desktop choices are described in the
+[README](../README.md#desktop-choices).
+
+## Option B — Install from an official Arch Linux ISO
+
+The demiArch installer also runs from the official
+[Arch Linux ISO](https://archlinux.org/download/). It refuses to do a real
+install anywhere else.
+
+1. Boot the official Arch ISO in UEFI mode.
+2. Connect to the network. With a cable, this usually happens by itself. For
+   Wi-Fi, use `iwctl`:
+
+   ```
+   iwctl station wlan0 scan
+   iwctl station wlan0 get-networks
+   iwctl --passphrase 'your password' station wlan0 connect 'your network'
+   ```
+
+   If the wireless device is not called `wlan0`, `iwctl device list` shows
+   its name.
+3. Optional: see what the installer would do. A dry run changes nothing:
+
+   ```
+   curl -fsSL https://raw.githubusercontent.com/berition/demiArch/main/install.sh \
+     | bash -s -- --dry-run
+   ```
+
+4. Install:
+
+   ```
+   curl -fsSL https://raw.githubusercontent.com/berition/demiArch/main/install.sh | bash
+   ```
+
+   The bootstrap downloads one pinned release of demiArch, checks its
+   SHA-256, and starts the same guided installer as the netinstall stick.
+   Nothing is erased until you type `erase`.
+
+## If something goes wrong
+
+See [If something goes wrong](../README.md#if-something-goes-wrong) for
+install logs and rescue shells.

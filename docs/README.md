@@ -1,0 +1,28 @@
+# demiArch documentation
+
+Guides for installing and using demiArch. The [README](../README.md) is the
+overview; these pages go into more detail where a guide needs it.
+
+## Install
+
+- [Install from a terminal](install-terminal.md) — download, check, and flash
+  the netinstall USB stick with nothing but a terminal, or install straight
+  from an official Arch Linux ISO.
+- [Install from the netinstall USB stick](../README.md#install) — the usual
+  way, with the guided installer.
+- [Install from the official Arch ISO](../README.md#install-from-the-official-arch-iso) —
+  the bootstrap command and its options.
+
+## After install
+
+- [Keeping the system current](../README.md#after-install) — `demiarch update`
+  and the other `demiarch` tools.
+- [If something goes wrong](../README.md#if-something-goes-wrong) — install
+  logs, rescue shells, and starting the installer again.
+
+## Development
+
+- [Building the netinstall ISO](../README.md#building-the-netinstall-iso)
+- [Quick tests and ShellCheck](../README.md#development)
+- [Contributing](../CONTRIBUTING.md)
+- [Releasing](../RELEASING.md)
