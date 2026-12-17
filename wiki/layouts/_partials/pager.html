@@ -1,0 +1,25 @@
+{{- $pages := slice .Site.Home -}}
+{{- $pages = $pages | append (.Site.Home.RegularPagesRecursive) -}}
+{{- $current := .RelPermalink -}}
+{{- $index := -1 -}}
+{{- range $i, $p := $pages -}}
+  {{- if eq $p.RelPermalink $current }}{{ $index = $i }}{{ end -}}
+{{- end -}}
+{{- if and (ge $index 0) (gt (len $pages) 1) }}
+<nav class="pager" aria-label="Previous and next page">
+  {{- if gt $index 0 }}
+  {{- $prev := index $pages (sub $index 1) }}
+  <a class="pager-link pager-prev" href="{{ $prev.RelPermalink }}" rel="prev">
+    <span class="pager-label">Previous</span>
+    <span class="pager-title">{{ partial "page-title.html" $prev }}</span>
+  </a>
+  {{- else }}<span></span>{{ end }}
+  {{- if lt $index (sub (len $pages) 1) }}
+  {{- $next := index $pages (add $index 1) }}
+  <a class="pager-link pager-next" href="{{ $next.RelPermalink }}" rel="next">
+    <span class="pager-label">Next</span>
+    <span class="pager-title">{{ partial "page-title.html" $next }}</span>
+  </a>
+  {{- end }}
+</nav>
+{{- end }}

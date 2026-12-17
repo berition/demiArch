@@ -1,0 +1,24 @@
+{{- $current := .RelPermalink -}}
+{{- $pages := slice .Site.Home -}}
+{{- $pages = $pages | append (.Site.Home.RegularPagesRecursive) -}}
+<nav id="sidebar" class="sidebar" aria-label="Documentation pages">
+  <p class="sidebar-heading">Documentation</p>
+  <ul>
+    {{- range $pages }}
+    {{- $href := .RelPermalink -}}
+    <li>
+      <a href="{{ $href }}"{{ if eq $href $current }} aria-current="page"{{ end }}>
+        {{- partial "page-title.html" . -}}
+      </a>
+    </li>
+    {{- end }}
+  </ul>
+  <p class="sidebar-heading">Project</p>
+  <ul>
+    <li><a href="https://github.com/berition/demiArch/blob/main/README.md">demiArch README</a></li>
+    <li>
+      <a href="https://github.com/berition/demiArch/releases/tag/iso-latest">Latest ISO</a>
+    </li>
+    <li><a href="https://github.com/berition/demiArch/issues">Issues</a></li>
+  </ul>
+</nav>

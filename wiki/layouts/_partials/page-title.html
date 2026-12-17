@@ -1,0 +1,8 @@
+{{- /* Pages in docs/ have no front matter, so the title is the first "# " heading. */ -}}
+{{- $title := .Title -}}
+{{- if not $title -}}
+  {{- with index (findRE "(?m)^#[ \t]+.+$" .RawContent 1) 0 -}}
+    {{- $title = . | strings.TrimPrefix "#" | strings.TrimSpace | markdownify | plainify -}}
+  {{- end -}}
+{{- end -}}
+{{- $title | default .Site.Title -}}

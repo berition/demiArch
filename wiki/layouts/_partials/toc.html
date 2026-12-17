@@ -1,0 +1,7 @@
+{{- $toc := .TableOfContents -}}
+<aside class="toc" aria-label="On this page">
+  {{- if and $toc (findRE "(?s)<li" $toc 1) }}
+  <p class="toc-heading">On this page</p>
+  {{ $toc }}
+  {{- end }}
+</aside>

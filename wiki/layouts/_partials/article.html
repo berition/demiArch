@@ -1,0 +1,12 @@
+<article class="prose">
+  {{ .Content }}
+</article>
+{{- $file := "" -}}
+{{- with .File }}{{ $file = .Path }}{{ end -}}
+{{- if eq $file "_index.md" }}{{ $file = "README.md" }}{{ end -}}
+<div class="page-meta">
+  {{- with $file }}
+  <a href="https://github.com/berition/demiArch/blob/main/docs/{{ . }}">View this page on GitHub</a>
+  {{- end }}
+</div>
+{{ partial "pager.html" . }}

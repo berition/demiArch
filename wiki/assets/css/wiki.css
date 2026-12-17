@@ -1,0 +1,601 @@
+/* demiArch wiki theme.
+   Colors are PSY's berition palette, the fallback demiArch uses until matugen runs
+   (core/desktops/shared/waybar/colors.css, rofi/colors.rasi, swaync/colors.css):
+   lavender #c1c1ff and pink #e9b9d3 on the deep violet-grey #131318.
+   Fonts follow demiArch's fontconfig: Noto Sans for text, Maple Mono NF for code. */
+
+@font-face {
+  font-family: "Maple Mono NF";
+  src: url("../fonts/maple-mono-nf-Regular.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Maple Mono NF";
+  src: url("../fonts/maple-mono-nf-Bold.woff2") format("woff2");
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Noto Sans";
+  src: url("../fonts/noto-sans.woff2") format("woff2");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+
+:root {
+  --surface: #131318;
+  --container: #1f1f25;
+  --container-high: #30303a;
+  --text: #e4e1e9;
+  --muted: #918f9a;
+  --primary: #c1c1ff;
+  --tertiary: #e9b9d3;
+  --urgent: #ffb4ab;
+  --on-accent: #131318;
+  --border: rgba(193, 193, 255, 0.35);
+  --border-soft: rgba(193, 193, 255, 0.16);
+  --gradient: linear-gradient(45deg, var(--primary), var(--tertiary));
+  --sans: "Noto Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --mono: "Maple Mono NF", "Noto Sans Mono", ui-monospace, monospace;
+  --topbar-height: 56px;
+  --radius: 10px;
+  --radius-small: 7px;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html {
+  scroll-behavior: smooth;
+  scroll-padding-top: calc(var(--topbar-height) + 16px);
+}
+
+body {
+  margin: 0;
+  background: var(--surface);
+  color: var(--text);
+  font-family: var(--sans);
+  font-size: 16px;
+  line-height: 1.65;
+  -webkit-font-smoothing: antialiased;
+}
+
+::selection {
+  background: rgba(193, 193, 255, 0.35);
+}
+
+:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+
+.skip-link {
+  position: absolute;
+  left: 8px;
+  top: -48px;
+  z-index: 100;
+  padding: 6px 12px;
+  border-radius: var(--radius-small);
+  background: var(--primary);
+  color: var(--on-accent);
+}
+
+.skip-link:focus {
+  top: 8px;
+}
+
+/* Top bar, styled after the demiArch waybar: translucent surface, soft primary border. */
+.topbar {
+  position: sticky;
+  top: 0;
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  height: var(--topbar-height);
+  padding: 0 20px;
+  background: rgba(19, 19, 24, 0.88);
+  border-bottom: 1px solid var(--border);
+  backdrop-filter: blur(10px);
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--text);
+  text-decoration: none;
+  font-family: var(--mono);
+  font-weight: 700;
+}
+
+.brand img {
+  border-radius: 7px;
+}
+
+.brand-sub {
+  padding: 1px 9px;
+  border-radius: 999px;
+  background: var(--gradient);
+  color: var(--on-accent);
+  font-size: 0.8rem;
+}
+
+.topbar-links {
+  display: flex;
+  gap: 6px;
+  margin-left: auto;
+  font-family: var(--mono);
+  font-size: 0.9rem;
+}
+
+.topbar-links a {
+  padding: 4px 10px;
+  border-radius: var(--radius-small);
+  color: var(--text);
+  text-decoration: none;
+}
+
+.topbar-links a:hover {
+  background: rgba(193, 193, 255, 0.14);
+  color: var(--primary);
+}
+
+.menu-button {
+  display: none;
+  padding: 6px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-small);
+  background: var(--container);
+  color: var(--text);
+  cursor: pointer;
+}
+
+/* Three-column shell: sidebar, article, on-page contents. */
+.shell {
+  display: grid;
+  grid-template-columns: 260px minmax(0, 1fr) 220px;
+  gap: 32px;
+  max-width: 1360px;
+  margin: 0 auto;
+  padding: 28px 24px 64px;
+}
+
+.sidebar,
+.toc {
+  position: sticky;
+  top: calc(var(--topbar-height) + 24px);
+  align-self: start;
+  max-height: calc(100vh - var(--topbar-height) - 48px);
+  overflow-y: auto;
+  font-size: 0.93rem;
+}
+
+.sidebar-heading,
+.toc-heading {
+  margin: 18px 0 6px;
+  padding: 0 10px;
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 0.78rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.sidebar-heading:first-child {
+  margin-top: 0;
+}
+
+.sidebar ul,
+.toc ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.sidebar li a {
+  display: block;
+  padding: 6px 10px;
+  border-radius: var(--radius-small);
+  color: var(--text);
+  text-decoration: none;
+}
+
+.sidebar li a:hover {
+  background: var(--container);
+  color: var(--primary);
+}
+
+.sidebar li a[aria-current="page"] {
+  background: linear-gradient(45deg, rgba(193, 193, 255, 0.3), rgba(233, 185, 211, 0.3));
+  box-shadow: inset 3px 0 var(--primary);
+  color: #ffffff;
+  font-weight: 600;
+}
+
+.toc {
+  border-left: 1px solid var(--border-soft);
+}
+
+.toc .toc-heading {
+  margin-top: 0;
+}
+
+.toc ul ul {
+  padding-left: 12px;
+}
+
+.toc a {
+  display: block;
+  padding: 3px 10px;
+  border-left: 2px solid transparent;
+  color: var(--muted);
+  text-decoration: none;
+  line-height: 1.4;
+}
+
+.toc > nav > ul > li > a,
+.toc > ul > li > a {
+  padding-left: 10px;
+}
+
+.toc a:hover {
+  color: var(--text);
+}
+
+.toc a.active {
+  border-left-color: var(--primary);
+  color: var(--primary);
+}
+
+/* Prose */
+.content {
+  min-width: 0;
+}
+
+.prose {
+  max-width: 78ch;
+}
+
+.prose h1,
+.prose h2,
+.prose h3,
+.prose h4 {
+  font-family: var(--mono);
+  line-height: 1.25;
+  letter-spacing: -0.01em;
+}
+
+.prose h1 {
+  margin: 0 0 20px;
+  font-size: 2.1rem;
+}
+
+.prose h1::after {
+  content: "";
+  display: block;
+  width: 96px;
+  height: 4px;
+  margin-top: 14px;
+  border-radius: 2px;
+  background: var(--gradient);
+}
+
+.prose h2 {
+  margin: 44px 0 14px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--border-soft);
+  font-size: 1.45rem;
+}
+
+.prose h3 {
+  margin: 32px 0 10px;
+  color: var(--primary);
+  font-size: 1.15rem;
+}
+
+.prose h4 {
+  margin: 24px 0 8px;
+  font-size: 1rem;
+}
+
+.prose a {
+  color: var(--primary);
+  text-decoration: underline;
+  text-decoration-color: rgba(193, 193, 255, 0.45);
+  text-underline-offset: 3px;
+}
+
+.prose a:hover {
+  color: var(--tertiary);
+  text-decoration-color: var(--tertiary);
+}
+
+.prose ul,
+.prose ol {
+  padding-left: 1.4em;
+}
+
+.prose li {
+  margin: 6px 0;
+}
+
+.prose li::marker {
+  color: var(--primary);
+}
+
+.prose hr {
+  margin: 32px 0;
+  border: 0;
+  border-top: 1px solid var(--border-soft);
+}
+
+.prose :not(pre) > code {
+  padding: 0.1em 0.38em;
+  border: 1px solid var(--border-soft);
+  border-radius: 5px;
+  background: var(--container);
+  color: var(--tertiary);
+  font-family: var(--mono);
+  font-size: 0.88em;
+  overflow-wrap: anywhere;
+}
+
+/* Code blocks */
+.code-block {
+  position: relative;
+  margin: 40px 0 18px;
+}
+
+.prose li .code-block {
+  margin-top: 34px;
+}
+
+.prose pre {
+  margin: 18px 0;
+  padding: 14px 16px;
+  overflow-x: auto;
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius);
+  background: #0e0e13 !important;
+  font-size: 0.9rem;
+  line-height: 1.55;
+  tab-size: 4;
+}
+
+.code-block pre {
+  margin: 0;
+  border-top-right-radius: 0;
+}
+
+.prose pre code {
+  font-family: var(--mono);
+  background: none !important;
+}
+
+.copy-button {
+  position: absolute;
+  bottom: 100%;
+  right: 0;
+  margin-bottom: 0;
+  border-radius: 6px 6px 0 0;
+  padding: 3px 10px;
+  border: 1px solid var(--border);
+  border-bottom: 0;
+  background: var(--container);
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 0.75rem;
+  cursor: pointer;
+  opacity: 0.75;
+}
+
+.copy-button:hover,
+.copy-button:focus-visible {
+  color: var(--primary);
+  opacity: 1;
+}
+
+.copy-button.copied {
+  border-color: var(--primary);
+  color: var(--primary);
+  opacity: 1;
+}
+
+/* Blockquotes become callouts, like the erase warning at the top of the install guide. */
+.prose blockquote {
+  position: relative;
+  margin: 20px 0;
+  padding: 12px 18px 12px 20px;
+  border: 1px solid rgba(255, 180, 171, 0.35);
+  border-left: 4px solid var(--urgent);
+  border-radius: var(--radius-small);
+  background: rgba(255, 180, 171, 0.07);
+}
+
+.prose blockquote > :first-child {
+  margin-top: 0;
+}
+
+.prose blockquote > :last-child {
+  margin-bottom: 0;
+}
+
+.prose blockquote strong {
+  color: var(--urgent);
+}
+
+/* Tables */
+.prose table {
+  display: block;
+  width: max-content;
+  max-width: 100%;
+  margin: 20px 0;
+  overflow-x: auto;
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius-small);
+  border-collapse: separate;
+  border-spacing: 0;
+}
+
+.prose th,
+.prose td {
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--border-soft);
+  text-align: left;
+  vertical-align: top;
+}
+
+.prose th {
+  background: var(--container);
+  font-family: var(--mono);
+  font-size: 0.9rem;
+}
+
+.prose tr:last-child td {
+  border-bottom: 0;
+}
+
+.prose img {
+  max-width: 100%;
+  border-radius: var(--radius);
+}
+
+/* Page footer and previous/next */
+.page-meta {
+  margin-top: 48px;
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 0.85rem;
+}
+
+.page-meta a {
+  color: var(--muted);
+}
+
+.page-meta a:hover {
+  color: var(--primary);
+}
+
+.pager {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 16px;
+  margin-top: 20px;
+}
+
+.pager-link {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 12px 16px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--container);
+  color: var(--text);
+  text-decoration: none;
+}
+
+.pager-link:hover {
+  border-color: var(--primary);
+}
+
+.pager-next {
+  text-align: right;
+}
+
+.pager-label {
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 0.78rem;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+
+.pager-title {
+  color: var(--primary);
+  font-weight: 600;
+}
+
+.scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 20;
+  background: rgba(10, 10, 16, 0.6);
+}
+
+/* Tablets: drop the on-page contents under the article. */
+@media (max-width: 1100px) {
+  .shell {
+    grid-template-columns: 240px minmax(0, 1fr);
+  }
+
+  .toc {
+    display: none;
+  }
+}
+
+/* Phones: the sidebar becomes a slide-in menu behind the menu button. */
+@media (max-width: 800px) {
+  .menu-button {
+    display: inline-flex;
+  }
+
+  .shell {
+    grid-template-columns: minmax(0, 1fr);
+    padding: 20px 16px 48px;
+  }
+
+  .sidebar {
+    position: fixed;
+    top: var(--topbar-height);
+    bottom: 0;
+    left: 0;
+    z-index: 25;
+    width: min(300px, 85vw);
+    max-height: none;
+    padding: 20px 12px;
+    background: var(--surface);
+    border-right: 1px solid var(--border);
+    transform: translateX(-105%);
+    transition: transform 0.2s ease;
+  }
+
+  body.menu-open .sidebar {
+    transform: none;
+  }
+
+  .topbar {
+    padding: 0 12px;
+  }
+
+  .topbar-links a:first-child {
+    display: none;
+  }
+
+  .prose h1 {
+    font-size: 1.7rem;
+  }
+
+  .pager {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+
+  .sidebar {
+    transition: none;
+  }
+}

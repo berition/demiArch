@@ -1,0 +1,42 @@
+{{- /*
+  Rewrites relative Markdown links so docs/*.md works both on GitHub and on the wiki:
+    install-terminal.md    -> /dA/wiki/install-terminal/
+    README.md (in docs/)   -> /dA/wiki/
+    ../README.md#install   -> https://github.com/berition/demiArch/blob/main/README.md#install
+  Absolute links and #anchors are left alone.
+*/ -}}
+{{- $dest := .Destination -}}
+{{- $href := $dest -}}
+{{- $external := false -}}
+{{- if strings.HasPrefix $dest "#" -}}
+{{- else if or (strings.HasPrefix $dest "/") (strings.Contains $dest "://") (strings.HasPrefix $dest "mailto:") -}}
+  {{- $external = not (strings.HasPrefix $dest "/") -}}
+{{- else -}}
+  {{- $path := $dest -}}
+  {{- $suffix := "" -}}
+  {{- $parts := findRESubmatch `^([^#?]*)([#?].*)?$` $dest -}}
+  {{- with $parts -}}
+    {{- $path = index (index . 0) 1 -}}
+    {{- $suffix = index (index . 0) 2 -}}
+  {{- end -}}
+  {{- if strings.HasSuffix $path ".md" -}}
+    {{- $file := "" -}}
+    {{- with .Page.File }}{{ $file = .Path }}{{ end -}}
+    {{- $dir := "docs" -}}
+    {{- if and $file (ne $file "_index.md") (ne (path.Dir $file) ".") -}}
+      {{- $dir = path.Join "docs" (path.Dir $file) -}}
+    {{- end -}}
+    {{- $resolved := path.Clean (path.Join $dir $path) | strings.TrimPrefix "./" -}}
+    {{- if or (eq $resolved "docs/README.md") (eq $resolved "docs/_index.md") -}}
+      {{- $href = printf "%s%s" (.Page.Site.Home.RelPermalink) $suffix -}}
+    {{- else if hasPrefix $resolved "docs/" -}}
+      {{- $rel := strings.TrimPrefix "docs/" $resolved | strings.TrimSuffix ".md" -}}
+      {{- $rel = $rel | strings.TrimSuffix "/README" | strings.TrimSuffix "/_index" -}}
+      {{- $href = printf "%s%s" (printf "%s%s/" .Page.Site.Home.RelPermalink $rel) $suffix -}}
+    {{- else -}}
+      {{- $href = printf "https://github.com/berition/demiArch/blob/main/%s%s" $resolved $suffix -}}
+      {{- $external = true -}}
+    {{- end -}}
+  {{- end -}}
+{{- end -}}
+<a href="{{ $href }}"{{ with .Title }} title="{{ . }}"{{ end }}{{ if $external }} rel="noopener"{{ end }}>{{ .Text | safeHTML }}</a>

@@ -13,3 +13,8 @@
 *.deb
 *.asar
 *.pkg.tar.*
+
+# Hugo build output for the docs wiki (hugo.toml, wiki/).
+/public/
+/resources/
+.hugo_build.lock

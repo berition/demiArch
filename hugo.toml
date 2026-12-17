@@ -1,0 +1,39 @@
+# Hugo site for the demiArch documentation in docs/, published at
+# https://psyberition.dev/dA/wiki/ by the psyberition.dev GitHub Pages workflow.
+#
+# Build locally:
+#   hugo --baseURL https://psyberition.dev/dA/wiki/
+#
+# The Markdown in docs/ stays plain so it reads well on GitHub: docs/README.md
+# becomes the wiki home page and every other docs/*.md becomes a page. The
+# layouts and theme live in wiki/.
+
+baseURL = "https://psyberition.dev/dA/wiki/"
+title = "demiArch wiki"
+locale = "en-us"
+disableKinds = ["taxonomy", "term", "rss"]
+enableRobotsTXT = false
+
+[module]
+  # docs/ is the content. README.md is left out of the folder mount and mounted
+  # again as the home page (_index.md).
+  [[module.mounts]]
+    source = "docs"
+    target = "content"
+    files = "! README.md"
+  [[module.mounts]]
+    source = "docs/README.md"
+    target = "content/_index.md"
+  [[module.mounts]]
+    source = "wiki/layouts"
+    target = "layouts"
+  [[module.mounts]]
+    source = "wiki/assets"
+    target = "assets"
+  [[module.mounts]]
+    source = "wiki/static"
+    target = "static"
+
+[markup.highlight]
+  noClasses = false
+  style = "github-dark"

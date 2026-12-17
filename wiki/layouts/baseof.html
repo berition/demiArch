@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="{{ .Site.Language.Locale | default "en" }}">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#131318">
+  {{- $name := partial "page-title.html" . -}}
+  <title>{{ if .IsHome }}{{ .Site.Title }}{{ else }}{{ $name }} · {{ .Site.Title }}{{ end }}</title>
+  {{- with .Description }}
+  <meta name="description" content="{{ . }}">
+  {{ end -}}
+  <link rel="canonical" href="{{ .Permalink }}">
+  <link rel="icon" href="{{ "favicon.svg" | relURL }}" type="image/svg+xml">
+  {{- $css := resources.Get "css/wiki.css" | minify | fingerprint -}}
+  <link rel="stylesheet" href="{{ $css.RelPermalink }}">
+  {{- $js := resources.Get "js/wiki.js" | minify | fingerprint -}}
+  <script src="{{ $js.RelPermalink }}" defer></script>
+</head>
+<body>
+<a class="skip-link" href="#content">Skip to content</a>
+{{ partial "header.html" . }}
+<div class="shell">
+  {{ partial "sidebar.html" . }}
+  <main id="content" class="content">
+    {{ block "main" . }}{{ end }}
+  </main>
+  {{ partial "toc.html" . }}
+</div>
+<div class="scrim" data-menu-close hidden></div>
+</body>
+</html>

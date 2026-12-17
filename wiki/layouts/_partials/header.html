@@ -1,0 +1,18 @@
+<header class="topbar">
+  <button class="menu-button" type="button" aria-controls="sidebar" aria-expanded="false"
+    aria-label="Open the page list" data-menu-toggle>
+    <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+      <path d="M4 7h16M4 12h16M4 17h16" stroke="currentColor" stroke-width="2"
+        stroke-linecap="round" fill="none"/>
+    </svg>
+  </button>
+  <a class="brand" href="{{ .Site.Home.RelPermalink }}">
+    <img src="{{ "favicon.svg" | relURL }}" width="28" height="28" alt="">
+    <span class="brand-name">demiArch</span>
+    <span class="brand-sub">wiki</span>
+  </a>
+  <nav class="topbar-links" aria-label="Project links">
+    <a href="https://psyberition.dev/demiarch/">demiArch home</a>
+    <a href="https://github.com/berition/demiArch">GitHub</a>
+  </nav>
+</header>
