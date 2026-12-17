@@ -2,8 +2,8 @@
 # ──────────────────────────────────────────────────────────────────────────────────────────────
 # demiArch bootstrap. On the official Arch ISO:
 #
-#   curl -fsSL https://raw.githubusercontent.com/PSYberition/demiArch/main/install.sh | bash
-#   curl -fsSL https://raw.githubusercontent.com/PSYberition/demiArch/main/install.sh \
+#   curl -fsSL https://raw.githubusercontent.com/berition/demiArch/main/install.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/berition/demiArch/main/install.sh \
 #     | bash -s -- --dry-run
 #
 # This file is only a downloader. It fetches one pinned release of the demiArch repo as a
@@ -27,7 +27,7 @@ main() {
   set -euo pipefail
 
   local -r release_tag=v0.1.19
-  local -r repository_url=https://github.com/PSYberition/demiArch
+  local -r repository_url=https://github.com/berition/demiArch
   # SHA-256 of the v0.1.19 GitHub tag archive (see RELEASING.md).
   local -r pinned_tarball_sha256=\
 '29bc31834067e165b2066605f2caeb8d90077a50a8cf1771a0c598d74ef0f315'

@@ -17,8 +17,8 @@
 set -uo pipefail
 export LC_ALL=C
 
-roadmap=https://github.com/PSYberition/demiArch/issues/1
-releases=https://api.github.com/repos/PSYberition/demiArch/releases/latest
+roadmap=https://github.com/berition/demiArch/issues/1
+releases=https://api.github.com/repos/berition/demiArch/releases/latest
 toolbox=${DEMIARCH_TOOLBOX_DIR:-/usr/local/lib/demiarch}
 state=${DEMIARCH_STATE_FILE:-/etc/demiarch/state.conf}
 dir=${XDG_CACHE_HOME:-$HOME/.cache}/demiarch

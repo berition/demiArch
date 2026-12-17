@@ -10,7 +10,7 @@
 #   DEMIARCH_USER="alex"               the account that receives the desktop config
 #   DEMIARCH_SKIP_APPS="nautilus"        default apps turned off (brave-origin grok-bot nautilus btop nvim
 #                                      spotify vesktop steam); none by default
-#   DEMIARCH_REPO_URL="https://github.com/PSYberition/demiArch"
+#   DEMIARCH_REPO_URL="https://github.com/berition/demiArch"
 #   DEMIARCH_REF="main"                the branch or tag demiarch update follows
 #   DEMIARCH_VERSION="0.1.6"           the toolbox version now in place
 #   DEMIARCH_RELEASE="v0.1.6"          the release it came from, when known
@@ -26,7 +26,7 @@
 # use it; on a real machine it is empty.
 # ──────────────────────────────────────────────────────────────────────────────────────────────
 
-DEMIARCH_DEFAULT_REPO_URL=https://github.com/PSYberition/demiArch
+DEMIARCH_DEFAULT_REPO_URL=https://github.com/berition/demiArch
 DEMIARCH_DEFAULT_REF=main
 : "${DEMIARCH_DESTDIR:=}"
 

@@ -5,8 +5,8 @@ plain questions, and get a complete system that you can keep current without
 flashing a new stick.
 
 [![License: 0BSD](https://img.shields.io/badge/license-0BSD-blue.svg)](LICENSE)
-[![Latest release](https://img.shields.io/github/v/release/PSYberition/demiArch?sort=semver)](https://github.com/PSYberition/demiArch/releases/latest)
-[![ISO build](https://img.shields.io/github/actions/workflow/status/PSYberition/demiArch/build-iso.yml?branch=main&label=ISO%20build)](https://github.com/PSYberition/demiArch/actions/workflows/build-iso.yml)
+[![Latest release](https://img.shields.io/github/v/release/berition/demiArch?sort=semver)](https://github.com/berition/demiArch/releases/latest)
+[![ISO build](https://img.shields.io/github/actions/workflow/status/berition/demiArch/build-iso.yml?branch=main&label=ISO%20build)](https://github.com/berition/demiArch/actions/workflows/build-iso.yml)
 
 > **This always erases every disk you choose, completely.** demiArch does not
 > dual-boot, does not keep or reuse old partitions, and does not install next
@@ -42,7 +42,7 @@ You need a UEFI computer, a network connection, and one or more whole disks
 you are willing to erase.
 
 1. Download the ISO and its `.sha256` file from the
-   [`iso-latest` release](https://github.com/PSYberition/demiArch/releases/tag/iso-latest).
+   [`iso-latest` release](https://github.com/berition/demiArch/releases/tag/iso-latest).
 2. Check the image with `sha256sum -c` and that `.sha256` file.
 3. Write it to a USB stick with a tool that writes the image as is
    (balenaEtcher, Rufus in DD mode, or `dd`). This erases the stick.
@@ -188,14 +188,14 @@ Dry run first (this changes nothing, and is the only mode that also runs
 outside the ISO):
 
 ```
-curl -fsSL https://raw.githubusercontent.com/PSYberition/demiArch/main/install.sh \
+curl -fsSL https://raw.githubusercontent.com/berition/demiArch/main/install.sh \
   | bash -s -- --dry-run
 ```
 
 Then install:
 
 ```
-curl -fsSL https://raw.githubusercontent.com/PSYberition/demiArch/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/berition/demiArch/main/install.sh | bash
 ```
 
 The dry run reads this machine and prints the drives it would erase, the
@@ -291,7 +291,7 @@ account's `~/.config/hypr` links, and converge writes the file. If
 download of this repository:
 
 ```
-curl -fsSL https://github.com/PSYberition/demiArch/archive/refs/heads/main.tar.gz \
+curl -fsSL https://github.com/berition/demiArch/archive/refs/heads/main.tar.gz \
   | tar -xz -C /tmp && sudo /tmp/demiArch-main/core/bin/demiarch update
 ```
 

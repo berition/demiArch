@@ -6,7 +6,7 @@
 # ──────────────────────────────────────────────────────────────────────────────────────────────
 iso_name="demiarch-netinstall"
 iso_label="DEMIARCH_$(date --date="@${SOURCE_DATE_EPOCH:-$(date +%s)}" +%Y%m)"
-iso_publisher="demiArch <https://github.com/PSYberition/demiArch>"
+iso_publisher="demiArch <https://github.com/berition/demiArch>"
 iso_application="demiArch universal netinstall"
 
 file_permissions+=(

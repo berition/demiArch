@@ -554,7 +554,7 @@ os_release_is_demiarch() {
 repo_urls_are_demiarch() {
   ! grep -rIn 'PSYberition/Demiarch' "$repo/.." --exclude-dir=.git --exclude-dir=fixtures \
     | grep -v 'run-desktop-tests.sh' | grep -q . \
-    && grep -q 'PSYberition/demiArch' "$repo/lib/state.sh"
+    && grep -q 'berition/demiArch' "$repo/lib/state.sh"
 }
 
 brand_is_demiarch() {
@@ -1111,7 +1111,7 @@ check "berition's keys that fit demiArch are on both desktops" berition_keys_sha
 check "wobbly windows on with berition's settings, tiled windows excluded" wobbly_windows_like_berition
 check "/etc/os-release says demiArch and keeps ID=arch" os_release_is_demiarch
 check "no user-facing text still says Demiarch" brand_is_demiarch
-check "every repo URL points at PSYberition/demiArch" repo_urls_are_demiarch
+check "every repo URL points at berition/demiArch" repo_urls_are_demiarch
 check "the loading screen is installed, first in autostart, with ways out" loading_screen_wired
 check "the loading screen fades when ready or at the timeout, and can be turned off" loading_screen_works
 check "nvidia hardware layer has the graphics environment and both monitors" machine_nvidia

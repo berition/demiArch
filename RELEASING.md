@@ -3,7 +3,7 @@
 The `install.sh` bootstrap at the repo root installs one pinned release:
 the GitHub tag archive
 
-    https://github.com/PSYberition/demiArch/archive/refs/tags/<tag>.tar.gz
+    https://github.com/berition/demiArch/archive/refs/tags/<tag>.tar.gz
 
 checked against the SHA-256 written in `install.sh` (`release_tag` and
 `pinned_tarball_sha256` near the top of `main`). The checksum of a tag
@@ -46,7 +46,7 @@ checksum instead.
 3. Download the tag archive and take its checksum:
 
        curl -fsSL -o Demiarch-0.1.0.tar.gz \
-         https://github.com/PSYberition/demiArch/archive/refs/tags/v0.1.0.tar.gz
+         https://github.com/berition/demiArch/archive/refs/tags/v0.1.0.tar.gz
        sha256sum Demiarch-0.1.0.tar.gz
 
 4. In `install.sh` on `main`, set `release_tag` to the tag and
@@ -57,7 +57,7 @@ checksum instead.
 6. Check the published bootstrap from the Arch ISO or an Arch machine (a dry run works
    outside the ISO and changes nothing):
 
-       curl -fsSL https://raw.githubusercontent.com/PSYberition/demiArch/main/install.sh \
+       curl -fsSL https://raw.githubusercontent.com/berition/demiArch/main/install.sh \
          | bash -s -- --dry-run
 
 ## The netinstall ISO

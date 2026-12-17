@@ -30,9 +30,9 @@
 # shellcheck disable=SC2034  # WIZ_STEPS and S_* are read by wizard.sh
 live_here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
-LIVE_BASE_URL=${DEMIARCH_LIVE_BASE_URL:-https://raw.githubusercontent.com/PSYberition/demiArch}
+LIVE_BASE_URL=${DEMIARCH_LIVE_BASE_URL:-https://raw.githubusercontent.com/berition/demiArch}
 LIVE_RELEASES_URL=${DEMIARCH_LIVE_RELEASES_URL:-\
-https://api.github.com/repos/PSYberition/demiArch/releases?per_page=15}
+https://api.github.com/repos/berition/demiArch/releases?per_page=15}
 LIVE_PROBE_URL=${DEMIARCH_LIVE_PROBE_URL:-https://raw.githubusercontent.com}
 LIVE_LOG=${DEMIARCH_LIVE_LOG:-/tmp/demiarch-live.log}
 LIVE_INSTALL_LOG=${DEMIARCH_INSTALL_LOG:-/tmp/demiarch-install.log}
