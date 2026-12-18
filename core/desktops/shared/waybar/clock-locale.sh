@@ -87,9 +87,17 @@ render() {
   local src=$1 format
   format=$(clock_format)
   # Only the clock module's format line carries the shipped default.
-  awk -v format="$format" -v default="$default_format" '
-    !done && index($0, "\"format\": \"" default "\"") {
-      sub(default, format); done = 1
+  # Literal replacement with index()/substr() (#60): sub() would read the shipped format's "{"
+  # as a regex and "&" in the replacement as the matched text, and gawk refuses an awk variable
+  # named "default" (a gawk builtin), so the shipped format is passed as "shipped".
+  awk -v format="$format" -v shipped="$default_format" '
+    !done {
+      needle = "\"format\": \"" shipped "\""
+      pos = index($0, needle)
+      if (pos) {
+        $0 = substr($0, 1, pos - 1) "\"format\": \"" format "\"" substr($0, pos + length(needle))
+        done = 1
+      }
     }
     { print }
   ' "$src"

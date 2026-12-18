@@ -110,6 +110,51 @@ start_bar LANG=en_US.UTF-8
 expect "bar.sh start without the helper starts Waybar with its own config" "" "$(cat "$work/args" 2>/dev/null)"
 mv "$work/helper.saved" "$work/home/.config/waybar/clock-locale.sh"
 
+# Arch ships GNU gawk as awk (#60): gawk refuses an awk variable named "default", and sub()
+# would treat "{" in the shipped format as a regex. Render with each awk installed.
+mkdir -p "$work/awk"
+awks=()
+for awk_impl in gawk mawk original-awk; do
+  command -v "$awk_impl" >/dev/null 2>&1 && awks+=("$awk_impl")
+done
+system_awk=$(basename "$(readlink -f "$(command -v awk)")")
+[[ " ${awks[*]} " == *" $system_awk "* ]] || awks+=("$system_awk")
+for awk_impl in "${awks[@]}"; do
+  awk_path=$(command -v "$awk_impl")
+  rm -f "$work/awk/awk"; ln -s "$awk_path" "$work/awk/awk"
+  if env -u LC_ALL -u LC_TIME LANG=en_US.UTF-8 PATH=$work/awk:$PATH "$helper" render \
+      "$repo/desktops/shared/waybar/config.jsonc" > "$work/awk.jsonc" 2>"$work/awk.err" \
+      && { diff "$repo/desktops/shared/waybar/config.jsonc" "$work/awk.jsonc" || true; } | grep -c '^[<>]' | grep -qx 2 \
+      && grep -q "\"format\": \"$us\"" "$work/awk.jsonc"; then
+    expect "render under $awk_impl sets the en_US clock and changes nothing else" same same
+  else
+    expect "render under $awk_impl sets the en_US clock and changes nothing else" same "different $(cat "$work/awk.err")"
+  fi
+  rm -f "$work/args" "$work/run/demiarch-waybar-config.jsonc"
+  env -u LC_ALL -u LC_TIME -u XDG_CONFIG_HOME HOME=$work/home XDG_RUNTIME_DIR=$work/run \
+    PATH=$work/awk:$work/bin:$PATH DEMIARCH_LOCALE_CONF=$work/none LANG=en_US.UTF-8 bash "$repo/desktops/shared/hypr/bar.sh" start
+  sleep 0.3
+  expect "bar.sh start under $awk_impl passes the rendered config to Waybar" \
+    "-c $work/run/demiarch-waybar-config.jsonc -s $work/home/.config/waybar/style.css" "$(cat "$work/args" 2>/dev/null)"
+  expect "bar.sh start under $awk_impl renders the en_US clock" "\"format\": \"$us\"" "$(clock_in_rendered)"
+done
+if command -v gawk >/dev/null; then
+  expect "gawk was available, so render ran under GNU awk" yes yes
+else
+  echo "note clock locale: gawk is not installed; render was not tested under GNU awk"
+fi
+
+# The replacement is literal: "{" and "&" in either string are plain characters.
+# Run the awk program from render() itself with crafted values, under each awk.
+render_awk=$(awk '/^render\(\) \{/ { r = 1 } r && /^  awk / { a = 1; next } a && /src/ { exit } a { print }' "$helper")
+literal_src=$'before\n    "format": "{:%H:%M  %a %d %b}",\n    "x": "{:%H:%M  %a %d %b}"\nafter'
+literal_fmt='{:%I:%M & %p {x}}'
+literal_want=$'before\n    "format": "{:%I:%M & %p {x}}",\n    "x": "{:%H:%M  %a %d %b}"\nafter'
+for awk_impl in "${awks[@]}"; do
+  got=$(printf '%s\n' "$literal_src" | "$awk_impl" -v format="$literal_fmt" -v shipped="$day" "$render_awk" 2>&1)
+  expect "literal replacement under $awk_impl keeps { and & literally" "$literal_want" "$got"
+done
+
 # Both profiles link the helper, so demiarch update / converge puts it in ~/.config/waybar.
 # shellcheck source=core/lib/common.sh
 source "$repo/lib/common.sh"
