@@ -1370,6 +1370,41 @@ check "rofi closes on a click outside its box, and the backdrop blurs and dims b
   rofi_closes_on_outside_click
 
 check "Maple Mono NF is the monospace font, with each script's standard font in fontconfig" fonts_are_maple_with_standards
+
+# Cursive UI (#74): the demiArch UI surfaces use the italic (cursive) face of Maple Mono NF,
+# while terminals (Ghostty, kitty) keep the upright face.
+ui_uses_maple_cursive() {
+  local d=$repo/desktops/shared block
+  # Waybar and its GTK app menu popup.
+  block=$(awk '/^\* \{/ { f = 1 } f { print } f && /^\}/ { exit }' "$d/waybar/style.css")
+  grep -q 'font-family: "Maple Mono NF"' <<< "$block" && grep -q 'font-style: italic;' <<< "$block" || return 1
+  block=$(awk '/^    menu \{/ { f = 1 } f { print } f && /^    \}/ { exit }' "$d/waybar/appmenu.py")
+  grep -q 'font-family: "Maple Mono NF"' <<< "$block" && grep -q 'font-style: italic;' <<< "$block" || return 1
+  # Rofi: Pango reads "Italic" in the font string as the style.
+  grep -Eq '^[[:space:]]*font:[[:space:]]*"Maple Mono NF Italic [0-9]+";' "$d/rofi/theme.rasi" || return 1
+  ! grep -rqE -- '-font' "$d/rofi" || return 1
+  # SwayNC.
+  block=$(awk '/^\* \{/ { f = 1 } f { print } f && /^\}/ { exit }' "$d/swaync/style.css")
+  grep -q 'font-family: "Maple Mono NF"' <<< "$block" && grep -q 'font-style: italic;' <<< "$block" || return 1
+  # Native GTK3 settings apps (shared demiarch_gtk.py stylesheet).
+  block=$(awk '/^window\.demiarch-settings \{/ { f = 1 } f { print } f && /^\}/ { exit }' "$d/hypr/demiarch_gtk.py")
+  grep -q 'font-family: "Maple Mono NF"' <<< "$block" && grep -q 'font-style: italic;' <<< "$block" || return 1
+  # Hyprlock: every label and the password field name the italic face (Pango font description).
+  [[ $(grep -c '^label {' "$d/hypr/hyprlock.conf") -ge 2 ]] || return 1
+  [[ $(grep -c 'font_family = Maple Mono NF Italic$' "$d/hypr/hyprlock.conf") -eq      $(( $(grep -c '^label {' "$d/hypr/hyprlock.conf") + $(grep -c '^input-field {' "$d/hypr/hyprlock.conf") )) ]] || return 1
+  ! grep -Eq 'font_family = Maple Mono NF$' "$d/hypr/hyprlock.conf" || return 1
+  # Hyprtoolkit dialogs (matugen template written to ~/.config/hypr/hyprtoolkit.conf).
+  grep -q '^font_family = Maple Mono NF Italic$' "$d/matugen/templates/hyprtoolkit.conf" || return 1
+  # Terminals stay upright.
+  grep -q '^font-family = Maple Mono NF$' "$d/ghostty/demiarch.conf" || return 1
+  ! grep -rIqi 'italic' "$d/ghostty" || return 1
+  grep -q 'font_family Maple Mono NF\\n' "$repo/lib/desktop.sh" || return 1
+  ! grep -qi 'italic' <(grep 'font_family Maple Mono NF' "$repo/lib/desktop.sh") || return 1
+  # The pinned Maple Mono NF zip ships the italic faces (checked above by version + checksum).
+  grep -q 'MapleMono-NF.zip' "$repo/lib/apps.sh" || return 1
+}
+check "cursive Maple Mono NF across the UI (Waybar, Rofi, SwayNC, GTK3 apps, Hyprlock, Hyprtoolkit), terminals upright (#74)" \
+  ui_uses_maple_cursive
 check "windows are placed (remembered, cascaded) on both installs" window_placement_both
 check "demiarch-btop restarts btop for new colors and ends when btop quits" btop_wrapper_restarts
 check "Spicetify is pinned with its update check off" spicetify_pinned

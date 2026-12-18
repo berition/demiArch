@@ -1225,6 +1225,7 @@ def _show_popup(slot_index, items, meta, bus):
       border-radius: 10px;
       padding: 6px 4px;
       font-family: "Maple Mono NF", "Noto Sans", sans-serif;
+      font-style: italic;
       font-size: 13px;
     }}
     menuitem {{

@@ -40,6 +40,7 @@ window.demiarch-settings {{
   background-color: {surface};
   color: {text};
   font-family: "Maple Mono NF", "Noto Sans", sans-serif;
+  font-style: italic;
   font-size: 11pt;
 }}
 .demiarch-settings headerbar {{

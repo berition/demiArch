@@ -3,6 +3,12 @@
    first runs, colors.css holds PSY's berition palette. */
 @import "colors.css";
 
+/* The cursive (italic) face of Maple Mono NF, like the rest of the demiArch UI (#74). */
+* {
+  font-family: "Maple Mono NF", "Noto Sans", sans-serif;
+  font-style: italic;
+}
+
 /* Notification popups drop down centred at the top of the screen (#64). The notification
    window keeps out of the bars' reserved strips, so this small gap sits just below the top
    bar and its clock. */

@@ -5,6 +5,8 @@
 
 * {
   font-family: "Maple Mono NF", "Noto Sans", sans-serif;
+  /* The cursive (italic) face of Maple Mono NF, for the demiArch UI look (#74). */
+  font-style: italic;
   font-size: 14px;
   min-height: 0;
 }

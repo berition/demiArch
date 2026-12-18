@@ -11,7 +11,8 @@
 * {
   background-color: transparent;
   text-color:       @text;
-  font:             "Maple Mono NF 11";
+  /* The cursive (italic) face of Maple Mono NF (#74); Pango reads "Italic" as the style. */
+  font:             "Maple Mono NF Italic 11";
 }
 
 /* The window is the 640x420 box itself, not the whole screen (#29). On Wayland rofi's
