@@ -1435,7 +1435,7 @@ display_settings_wired() {
     [[ " $(desktop_profile_links "$d") " == *" shared/hypr/display.sh:hypr/display.sh "* ]] || return 1
     [[ " $(desktop_profile_links "$d") " != *"display.lua"* ]] || return 1
   done
-  grep -q '"on-click": "~/.config/hypr/settings.sh"' "$repo/desktops/shared/waybar/config.jsonc" || return 1
+  grep -q '"on-click": "~/.config/hypr/settings.sh --anchor northwest"' "$repo/desktops/shared/waybar/config.jsonc" || return 1
   grep -q '^X-demiArch-Action=display.sh$' "$repo/desktops/shared/settings-apps/demiarch-display-settings.desktop" || return 1
   grep -q 'settings-apps' "$repo/desktops/shared/hypr/settings.sh" || return 1
   grep -q 'cheatsheet.txt' "$repo/desktops/shared/hypr/settings.sh" || return 1
@@ -1475,6 +1475,11 @@ check "wallpaper manager: settings-apps entry, linked in both profiles, ShellChe
   wallpaper_manager_wired
 check "wallpaper manager: enabled/ rotation toggles, image/video preview, rofi UI (mocked)" \
   bash "$repo/tests/test-wallpaper.sh"
+
+# Rofi corner anchoring (demiArch #51): keybinds open the rofi menus centred, the Waybar corner
+# buttons open them in their corner with --anchor, and the placement clears the bar height.
+check "rofi anchoring: keybinds centred, Waybar corner buttons anchored, backdrop kept (mock rofi)" \
+  bash "$repo/tests/test-rofi-anchor.sh"
 
 printf '\n%d passed, %d failed\n' "$passed" "$failed"
 (( failed == 0 ))

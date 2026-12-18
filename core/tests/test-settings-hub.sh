@@ -217,7 +217,7 @@ check "launcher: an existing file of the person's own is backed up before the li
 check "launcher: the main launcher is rofi drun, which reads ~/.local/share/applications" \
   'grep -q "exec rofi -show drun" "$shared/hypr/launcher.sh" && grep -q "modes: *\"drun\"" "$shared/rofi/config.rasi"'
 check "hub: the dA button still opens settings.sh" \
-  'grep -q "\"on-click\": \"~/.config/hypr/settings.sh\"" "$shared/waybar/config.jsonc"'
+  'grep -q "\"on-click\": \"~/.config/hypr/settings.sh --anchor northwest\"" "$shared/waybar/config.jsonc"'
 
 printf '\n%d passed, %d failed\n' "$passed" "$failed"
 (( failed == 0 ))

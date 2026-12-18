@@ -8,6 +8,9 @@
 #   settings.sh list       the registered settings apps, one per line:
 #                          ID<TAB>NAME<TAB>COMMENT<TAB>ICON<TAB>KEYWORDS
 #   settings.sh launch ID  start one registered settings app (its X-demiArch-Action)
+#   settings.sh --anchor northwest
+#                          the Settings Hub in that corner, just past the bar (the bar's dA
+#                          button, demiArch #51). Without --anchor it opens centred.
 #
 # The registry is the folder settings-apps/ next to this script's folder in the toolbox
 # (core/desktops/shared/settings-apps/): one freedesktop .desktop file per settings app,
@@ -94,6 +97,12 @@ launch_app() {
   exec "${words[@]}"
 }
 
+# --anchor CORNER (the bar's dA button) opens the hub in that corner; none means centred.
+# shellcheck source=core/desktops/shared/hypr/rofi-anchor.sh
+source "$here/rofi-anchor.sh"
+rofi_anchor_take "$@"
+set -- "${rofi_anchor_rest[@]}"
+
 case ${1:-hub} in
   list)   list_apps; exit ;;
   launch) launch_app "${2:-}"; exit ;;
@@ -114,6 +123,7 @@ pkill -u "$uid" -x rofi 2>/dev/null
 exec 9>&-
 
 "$here/rofi-backdrop.sh"  # blur and dim behind the bars while rofi is open (#29)
+rofi_anchor_theme
 
 # One row per app: the name, shown with its icon (rofi's dmenu icon protocol).
 declare -a ids=()
@@ -138,6 +148,7 @@ lines=${#ids[@]}
 # closes the hub (#29).
 index=$(printf '%b\n' "${rows[@]}" \
   | rofi -dmenu -i -no-custom -show-icons -format i -p Settings \
+      "${rofi_anchor_args[@]}" \
       -theme-str "window { width: 420px; height: 0px; } listview { lines: $lines; fixed-height: false; } inputbar { children: [ prompt, entry ]; spacing: 8px; } prompt { text-color: @primary; } entry { placeholder: \"Search settings\"; }") || exit 0
 
 [[ $index =~ ^[0-9]+$ && $index -lt ${#ids[@]} ]] || exit 0

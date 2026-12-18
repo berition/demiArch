@@ -5,12 +5,22 @@
 # is still deciding does nothing.
 #
 #   launcher.sh          open the drawer, or close it when it is open
+#   launcher.sh --anchor southwest
+#                        open the drawer in that corner, just past the bar (the bar's Apps
+#                        button, demiArch #51). Without --anchor it opens centred.
 #   launcher.sh running ARGS
 #                        exit 0 when a launcher of this account (rofi: the app drawer or the
 #                        power menu) started with ARGS is open (power.sh uses this)
 set -uo pipefail
 
 uid=$(id -u)
+here=$(dirname "$(readlink -f "$0")")
+
+# --anchor CORNER (the bar's Apps button) opens the drawer in that corner; none means centred.
+# shellcheck source=core/desktops/shared/hypr/rofi-anchor.sh
+source "$here/rofi-anchor.sh"
+rofi_anchor_take "$@"
+set -- "${rofi_anchor_rest[@]}"
 
 # running_launcher [ARGS]: a rofi of this account is open; with ARGS, only one whose
 # command line contains ARGS ("-show drun" is the drawer, "-dmenu -p Power" the power
@@ -45,4 +55,5 @@ fi
 close_launchers
 exec 9>&-
 "$(dirname "$(readlink -f "$0")")/rofi-backdrop.sh"  # blur and dim behind the bars while rofi is open (#29)
-exec rofi -show drun
+rofi_anchor_theme
+exec rofi -show drun "${rofi_anchor_args[@]}"

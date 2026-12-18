@@ -42,7 +42,7 @@
     "custom/settings": {
       "format": "dA",
       "tooltip-format": "demiArch settings",
-      "on-click": "~/.config/hypr/settings.sh"
+      "on-click": "~/.config/hypr/settings.sh --anchor northwest"
     },
     // Global app menu (#16): appmenu.py (the com.canonical.AppMenu.Registrar daemon) writes one
     // JSON file per slot and refreshes these modules with SIGRTMIN+10. A slot is empty, and so
@@ -128,7 +128,7 @@
     "custom/power": {
       "format": "⏻",
       "tooltip-format": "Lock, log out, restart or shut down",
-      "on-click": "~/.config/hypr/power.sh"
+      "on-click": "~/.config/hypr/power.sh --anchor northeast"
     }
   },
   {
@@ -161,7 +161,7 @@
     "custom/start": {
       "format": "\u200b",
       "tooltip-format": "All your programs (Super+Space)",
-      "on-click": "~/.config/hypr/launcher.sh"
+      "on-click": "~/.config/hypr/launcher.sh --anchor southwest"
     },
     // Workspaces 1 to 5 are always shown, and each one holds its own inline taskbar: the open
     // windows of that workspace, as icon and title, right after its number. Clicking a window
