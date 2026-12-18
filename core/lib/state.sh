@@ -12,6 +12,8 @@
 #                                      spotify vesktop steam); none by default
 #   DEMIARCH_REPO_URL="https://github.com/berition/demiArch"
 #   DEMIARCH_REF="main"                the branch or tag demiarch update follows
+#   DEMIARCH_CHANNEL="main"            the update channel: main (latest stable release, the
+#                                      default) or staging; see "The update channel" below
 #   DEMIARCH_VERSION="0.1.6"           the toolbox version now in place
 #   DEMIARCH_RELEASE="v0.1.6"          the release it came from, when known
 #   DEMIARCH_COMMIT="<sha>"            the commit it came from, when known
@@ -163,6 +165,39 @@ state_migrate_repo_url() {
 # state_repo_url / state_ref: what demiarch update follows.
 state_repo_url() { state_get DEMIARCH_REPO_URL || printf '%s' "$DEMIARCH_DEFAULT_REPO_URL"; }
 state_ref()      { state_get DEMIARCH_REF || printf '%s' "$DEMIARCH_DEFAULT_REF"; }
+
+# The update channel (demiArch #42): a named release channel saved as DEMIARCH_CHANNEL in
+# state.conf, so later channels (beta, nightly) are only new names, not a new setting.
+#
+#   main      the default: demiarch update follows the latest stable GitHub release, as before
+#             ("stable" is accepted as another name for main)
+#   staging   the staging branch
+#   NAME      any other channel follows the branch (or tag) of that name
+#
+# Without DEMIARCH_CHANNEL the old rule holds: a saved DEMIARCH_REF other than main is
+# followed. Once a channel is saved, it decides instead of the saved DEMIARCH_REF. --ref and
+# the DEMIARCH_REF environment variable still override it for that run.
+# shellcheck disable=SC2034  # used by tools/channel
+DEMIARCH_CHANNELS="main staging"
+
+# channel_name NAME: the channel NAME means, as saved: lower case, "stable" becomes main.
+channel_name() {
+  local name=${1,,}
+  [[ $name == stable ]] && name=main
+  printf '%s' "$name"
+}
+
+# channel_valid NAME: a plain channel name (letters, digits, dot, dash, underscore).
+channel_valid() { [[ $1 =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; }
+
+# state_channel: the saved update channel, main when none is saved.
+state_channel() {
+  local name
+  name=$(state_get DEMIARCH_CHANNEL || true)
+  name=$(channel_name "$name")
+  [[ -n $name ]] && channel_valid "$name" || name=main
+  printf '%s' "$name"
+}
 
 # toolbox_copy CORE DEST: copy the toolbox parts of a core/ directory into DEST, owned by
 # root when this runs as root, and writable only by root.

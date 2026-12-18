@@ -766,6 +766,136 @@ check "update: follows the current repository when --repo is the old URL" update
 check "update --dry-run: leaves a legacy repository URL alone" update_dry_run_keeps_legacy_repo_url
 check "update: keeps a custom repository URL" update_keeps_custom_repo_url
 
+
+# ─────────────────────────────────────────────────────────────── update channel (#42) ──
+# A named update channel saved as DEMIARCH_CHANNEL: main (the default, latest stable release)
+# or staging (the staging branch). The remote gets a staging branch with its own commit.
+make_remote_with_staging() {
+  make_remote
+  git -C "$remote" -c user.name=t -c user.email=t@t checkout -q -b staging
+  echo 9.9.10-staging > "$remote/core/VERSION"
+  git -C "$remote" -c user.name=t -c user.email=t@t commit -qam "staging"
+  git -C "$remote" -c user.name=t -c user.email=t@t checkout -q main
+  git -C "$remote" archive --prefix=demiarch-test/ -o "$work/staging.tar.gz" staging
+}
+staging_head() { git -C "$remote" rev-parse staging; }
+# update_by_ref: like update, but each ref downloads its own tarball, so the installed
+# VERSION shows which ref was followed.
+update_by_ref() {
+  local rc=0 ref='' prev='' a
+  for a in "$@"; do [[ $prev == --ref ]] && ref=$a; prev=$a; done
+  [[ -n $ref || -z ${DEMIARCH_REF:-} ]] || ref=$DEMIARCH_REF
+  if [[ -z $ref ]]; then
+    if [[ $(state_of DEMIARCH_CHANNEL) == staging ]]; then ref=staging
+    elif [[ -z $(state_of DEMIARCH_CHANNEL) && $(state_of DEMIARCH_REF) == staging ]]; then ref=staging
+    fi
+  fi
+  local tarball=$work/remote.tar.gz
+  [[ $ref != staging ]] || tarball=$work/staging.tar.gz
+  # Not update(): that helper always points the download at the main tarball.
+  DEMIARCH_RELEASES_API=https://api.github.com/repos/test/test/releases/latest   DEMIARCH_REPO_URL=$remote DEMIARCH_UPDATE_TARBALL_URL=file://$tarball     run update "$@" || rc=$?
+  return "$rc"
+}
+channel_is() { [[ $(state_of DEMIARCH_CHANNEL) == "$1" ]]; }
+
+channel_defaults_to_main() {
+  fresh_machine; saved_state standard; make_remote_with_staging
+  run channel || return 1
+  out_has '^Update channel: main (the latest stable release)' || return 1
+  run channel list && out_has '^\* main' && out_has '^  staging' || return 1
+  ! state_get_channel_saved || return 1
+  update --no-pacman --no-converge || { cat "$FAKE/out"; return 1; }
+  out_has 'Latest stable release: v9.9.9' && ! out_has 'Update channel:' || return 1
+  [[ $(cat "$TOOLBOX/VERSION") == 9.9.9 ]]
+}
+state_get_channel_saved() { grep -q '^DEMIARCH_CHANNEL=' "$FAKE/root/etc/demiarch/state.conf" 2>/dev/null; }
+
+channel_persists_and_switches_back() {
+  fresh_machine; saved_state standard; make_remote_with_staging
+  run channel set staging || { cat "$FAKE/out"; return 1; }
+  channel_is staging || return 1
+  # Other saved keys survive.
+  [[ $(state_of DEMIARCH_PROFILE) == standard && $(state_of DEMIARCH_REF) == main ]] || return 1
+  run channel && out_has '^Update channel: staging (the staging branch)' || return 1
+  run channel list && out_has '^\* staging' || return 1
+  update_by_ref --no-pacman --no-converge || { cat "$FAKE/out"; return 1; }
+  out_has 'Update channel: staging (following staging)' || { cat "$FAKE/out"; return 1; }
+  ! out_has 'Latest stable release' || return 1
+  [[ $(cat "$TOOLBOX/VERSION") == 9.9.10-staging ]] || { cat "$FAKE/out"; return 1; }
+  [[ $(state_of DEMIARCH_COMMIT) == "$(staging_head)" ]] || return 1
+  channel_is staging || return 1
+  # Back to main: plain update follows the latest stable release again.
+  run channel main || { cat "$FAKE/out"; return 1; }
+  channel_is main || return 1
+  fresh_toolbox_again
+  update --no-pacman --no-converge || { cat "$FAKE/out"; return 1; }
+  out_has 'Latest stable release: v9.9.9' || { cat "$FAKE/out"; return 1; }
+  [[ $(cat "$TOOLBOX/VERSION") == 9.9.9 ]]
+}
+fresh_toolbox_again() { rm -rf "$TOOLBOX" "$TOOLBOX.previous"; toolbox_copy "$repo" "$TOOLBOX"; DEMIARCH_STATE_FILE=$FAKE/root/etc/demiarch/state.conf state_set DEMIARCH_COMMIT=""; }
+
+channel_ref_flag_overrides() {
+  fresh_machine; saved_state standard; make_remote_with_staging
+  run channel staging || return 1
+  update --ref v9.9.9 --no-pacman --no-converge || { cat "$FAKE/out"; return 1; }
+  out_has 'Update channel: staging (--ref v9.9.9 is used for this run)' || { cat "$FAKE/out"; return 1; }
+  [[ $(cat "$TOOLBOX/VERSION") == 9.9.9 ]] || return 1
+  channel_is staging || return 1
+  # The DEMIARCH_REF environment variable overrides too.
+  fresh_toolbox_again
+  DEMIARCH_REF=v9.9.9 update --no-pacman --no-converge || { cat "$FAKE/out"; return 1; }
+  [[ $(cat "$TOOLBOX/VERSION") == 9.9.9 ]] || { cat "$FAKE/out"; return 1; }
+  # --ref staging on the main channel follows staging for that run, and saves nothing.
+  run channel main || return 1
+  fresh_toolbox_again
+  update_by_ref --ref staging --no-pacman --no-converge || { cat "$FAKE/out"; return 1; }
+  [[ $(cat "$TOOLBOX/VERSION") == 9.9.10-staging ]] || { cat "$FAKE/out"; return 1; }
+  channel_is main
+}
+
+channel_saved_main_beats_saved_ref() {
+  # A saved channel of main means the latest stable release even if DEMIARCH_REF names a branch.
+  fresh_machine; saved_state standard; make_remote_with_staging
+  DEMIARCH_STATE_FILE=$FAKE/root/etc/demiarch/state.conf state_set DEMIARCH_REF=staging
+  update_by_ref --no-pacman --no-converge || return 1
+  [[ $(cat "$TOOLBOX/VERSION") == 9.9.10-staging ]] || return 1
+  run channel main || return 1
+  fresh_toolbox_again
+  update --no-pacman --no-converge || { cat "$FAKE/out"; return 1; }
+  out_has 'Latest stable release: v9.9.9' && [[ $(cat "$TOOLBOX/VERSION") == 9.9.9 ]]
+}
+
+channel_stable_alias_and_bad_names() {
+  fresh_machine; saved_state standard
+  run channel stable || return 1
+  channel_is main || return 1
+  run channel STAGING || return 1
+  channel_is staging || return 1
+  local before; before=$(cat "$FAKE/root/etc/demiarch/state.conf")
+  run channel set 'bad name' && return 1
+  run channel set '../x' && return 1
+  run channel set '' && return 1
+  [[ $(cat "$FAKE/root/etc/demiarch/state.conf") == "$before" ]] || return 1
+  run channel --bogus && return 1
+  # A damaged saved value reads as main.
+  DEMIARCH_STATE_FILE=$FAKE/root/etc/demiarch/state.conf state_set 'DEMIARCH_CHANNEL=not valid'
+  run channel && out_has '^Update channel: main'
+}
+
+channel_dry_run_update_says_channel() {
+  fresh_machine; saved_state standard; make_remote_with_staging
+  run channel staging || return 1
+  update --dry-run --no-pacman --no-converge || { cat "$FAKE/out"; return 1; }
+  out_has 'Update channel: staging'
+}
+
+check "channel: defaults to main, plain update follows the latest stable release" channel_defaults_to_main
+check "channel: staging persists and is followed, main switches back" channel_persists_and_switches_back
+check "channel: --ref and DEMIARCH_REF override the saved channel for one run" channel_ref_flag_overrides
+check "channel: a saved channel of main follows the latest stable release over a saved DEMIARCH_REF" channel_saved_main_beats_saved_ref
+check "channel: stable means main, names are case-insensitive, bad names change nothing" channel_stable_alias_and_bad_names
+check "channel: a dry-run update names the staging channel" channel_dry_run_update_says_channel
+
 echo
 echo "$passed passed, $failed failed"
 (( failed == 0 ))

@@ -75,8 +75,8 @@ answers() { printf '%s\n' "$@" > "$MOCK/answers"; }
 rows_text() { tr '\0\037' '|' < "$MOCK/rofi-rows"; }
 
 # ─────────────────────────────────────────────────────────────────────── registry ──
-check "registry: list shows Keys / Cheatsheet, Display settings, and Wallpaper Manager in order, with descriptions and icons" \
-  '[[ $(bash "$settings" list) == "$(printf "keys\tKeys / Cheatsheet\tEvery keyboard shortcut of the demiArch desktop\tinput-keyboard\tdemiarch;settings;keys;keybindings;shortcuts;cheatsheet;help;\ndisplay-settings\tDisplay settings\tResolution, refresh rate and scale for each monitor\tpreferences-desktop-display\tdemiarch;settings;display;monitor;screen;resolution;refresh;scale;\nwallpaper-manager\tWallpaper Manager\tToggle wallpapers in rotation and preview them\tpreferences-desktop-wallpaper\tdemiarch;settings;wallpaper;background;rotation;theme;video;")" ]]'
+check "registry: list shows Keys / Cheatsheet, Display settings, Wallpaper Manager, and Update channel in order, with descriptions and icons" \
+  '[[ $(bash "$settings" list) == "$(printf "keys\tKeys / Cheatsheet\tEvery keyboard shortcut of the demiArch desktop\tinput-keyboard\tdemiarch;settings;keys;keybindings;shortcuts;cheatsheet;help;\ndisplay-settings\tDisplay settings\tResolution, refresh rate and scale for each monitor\tpreferences-desktop-display\tdemiarch;settings;display;monitor;screen;resolution;refresh;scale;\nwallpaper-manager\tWallpaper Manager\tToggle wallpapers in rotation and preview them\tpreferences-desktop-wallpaper\tdemiarch;settings;wallpaper;background;rotation;theme;video;\nupdate-channel\tUpdate channel\tFollow the stable releases (main) or the staging branch when updating\tsystem-software-update\tdemiarch;settings;update;channel;staging;debug;release;branch;")" ]]'
 
 registry_valid() {
   local f id
@@ -130,7 +130,7 @@ Hidden=true
 X-demiArch-Action=keys
 EOF
 check "registry: a new entry appears in list without an order, after the ordered ones; Hidden=true entries stay out" \
-  '[[ $(bash "$settings" list | cut -f1 | tr "\n" " ") == "keys display-settings wallpaper-manager sample-tool " ]]'
+  '[[ $(bash "$settings" list | cut -f1 | tr "\n" " ") == "keys display-settings wallpaper-manager update-channel sample-tool " ]]'
 reset_state
 bash "$settings" launch wallpaper-manager
 check "registry: launch wallpaper-manager starts wallpaper-manager.sh" 'grep -qx "wallpaper-manager.sh " "$MOCK/log"'
@@ -145,7 +145,7 @@ bash "$settings"
 check "hub: rofi gets a searchable dmenu (-i, -no-custom, icons, -format i, prompt Settings)" \
   'grep -q -- "-dmenu -i -no-custom -show-icons -format i -p Settings" "$MOCK/rofi-args" && grep -q "Search settings" "$MOCK/rofi-args"'
 check "hub: the rows are the registry entries in order, with description, icon and searchable keywords" \
-  '[[ $(rows_text) == "$(printf "Keys / Cheatsheet   Every keyboard shortcut of the demiArch desktop|icon|input-keyboard|meta|demiarch,settings,keys,keybindings,shortcuts,cheatsheet,help,\nDisplay settings   Resolution, refresh rate and scale for each monitor|icon|preferences-desktop-display|meta|demiarch,settings,display,monitor,screen,resolution,refresh,scale,\nWallpaper Manager   Toggle wallpapers in rotation and preview them|icon|preferences-desktop-wallpaper|meta|demiarch,settings,wallpaper,background,rotation,theme,video,\nSample Tool   Example future settings app|icon|preferences-other|meta|sample,future,tool,\n")" ]]'
+  '[[ $(rows_text) == "$(printf "Keys / Cheatsheet   Every keyboard shortcut of the demiArch desktop|icon|input-keyboard|meta|demiarch,settings,keys,keybindings,shortcuts,cheatsheet,help,\nDisplay settings   Resolution, refresh rate and scale for each monitor|icon|preferences-desktop-display|meta|demiarch,settings,display,monitor,screen,resolution,refresh,scale,\nWallpaper Manager   Toggle wallpapers in rotation and preview them|icon|preferences-desktop-wallpaper|meta|demiarch,settings,wallpaper,background,rotation,theme,video,\nUpdate channel   Follow the stable releases (main) or the staging branch when updating|icon|system-software-update|meta|demiarch,settings,update,channel,staging,debug,release,branch,\nSample Tool   Example future settings app|icon|preferences-other|meta|sample,future,tool,\n")" ]]'
 check "hub: choosing row 1 starts Display settings" 'grep -qx "display.sh " "$MOCK/log"'
 reset_state; answers 0
 bash "$settings"
@@ -153,7 +153,7 @@ check "hub: choosing row 0 opens the cheatsheet" 'grep -q "^ghostty .*cheatsheet
 reset_state; answers 2
 bash "$settings"
 check "hub: choosing row 2 starts Wallpaper Manager" 'grep -qx "wallpaper-manager.sh " "$MOCK/log"'
-reset_state; answers 3
+reset_state; answers 4
 bash "$settings"
 check "hub: choosing the new entry starts it" 'grep -qx "sample-tool.sh --open" "$MOCK/log"'
 reset_state
@@ -167,6 +167,45 @@ bash "$settings"
 check "hub: an empty answer (custom text) starts nothing" '! grep -qv "^pkill " "$MOCK/log"'
 
 rm -f "$desk/settings-apps/demiarch-sample-tool.desktop" "$desk/settings-apps/demiarch-hidden.desktop"
+
+# ─────────────────────────────────────────────── Update channel (demiArch #42) ──
+# channel.sh, opened from the hub: the rofi menu of channels, and saving through
+# "demiarch channel". A fake machine state lives in $work/chan (DEMIARCH_DESTDIR).
+channel_ui=$desk/hypr/channel.sh
+chan=$work/chan
+mkdir -p "$chan/etc/demiarch"
+export DEMIARCH_DESTDIR=$chan DEMIARCH_COMMAND=$repo/bin/demiarch
+chan_is() { grep -qx "DEMIARCH_CHANNEL=\"$1\"" "$chan/etc/demiarch/state.conf"; }
+
+check "channel ui: launch update-channel starts channel.sh" \
+  'reset_state; bash "$settings" launch update-channel; grep -q -- "-p Update channel: main" "$MOCK/rofi-args"'
+check "channel ui: with nothing saved the channel is main" '[[ $(bash "$channel_ui" current) == main ]]'
+reset_state; answers 1
+bash "$channel_ui"
+check "channel ui: the menu shows the active channel in the prompt and marks it in the list" \
+  'grep -q -- "-dmenu -i -no-custom -format i -p Update channel: main" "$MOCK/rofi-args" && grep -q "main   latest stable release   (current)" "$MOCK/rofi-rows" && grep -q "^staging   staging branch$" "$MOCK/rofi-rows"'
+check "channel ui: the menu is the small rofi box, with no fullscreen padding, and starts the backdrop" \
+  'grep -q "window { width: 420px; height: 0px; }" "$MOCK/rofi-args" && ! grep -q "padding: calc" "$MOCK/rofi-args" && grep -q "rofi-backdrop.sh" "$channel_ui"'
+check "channel ui: choosing staging saves DEMIARCH_CHANNEL=staging" 'chan_is staging && [[ $(bash "$channel_ui" current) == staging ]]'
+reset_state; answers 0
+bash "$channel_ui"
+check "channel ui: choosing main switches back to main" 'chan_is main && [[ $(bash "$channel_ui" current) == main ]]'
+reset_state; answers 0
+bash "$channel_ui"
+check "channel ui: choosing the current channel changes nothing" 'chan_is main'
+reset_state
+bash "$channel_ui"
+check "channel ui: Escape (no choice) changes nothing" 'chan_is main'
+reset_state; answers 7
+bash "$channel_ui"
+check "channel ui: a row out of range changes nothing" 'chan_is main'
+bash "$channel_ui" set staging
+check "channel ui: set staging from the command line" 'chan_is staging'
+bash "$channel_ui" set stable
+check "channel ui: set stable saves main" 'chan_is main'
+bash "$channel_ui" set 'bad name' 2>/dev/null; rc=$?
+check "channel ui: a bad channel name is refused and changes nothing" '[[ $rc != 0 ]] && chan_is main'
+unset DEMIARCH_DESTDIR DEMIARCH_COMMAND
 
 # ─────────────────────────────────────────────── main launcher and converge wiring ──
 # shellcheck source=core/lib/common.sh

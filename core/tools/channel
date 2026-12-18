@@ -1,0 +1,82 @@
+#!/usr/bin/env bash
+# title: Update channel
+# summary: Show or switch the update channel (main or staging)
+# order: 55
+# menu: no
+# ──────────────────────────────────────────────────────────────────────────────────────────────
+#   demiarch channel              show the update channel (same as "status")
+#   demiarch channel status       show the update channel
+#   demiarch channel list         the known channels, the current one marked
+#   demiarch channel set CHANNEL  save CHANNEL: main (the latest stable release, the default)
+#                                 or staging (the staging branch). "stable" means main.
+#   demiarch channel CHANNEL      the same as "set CHANNEL"
+#
+# The channel is a name saved as DEMIARCH_CHANNEL in /etc/demiarch/state.conf (demiArch #42),
+# which only root writes. Switching asks for the sudo password once; showing needs no root.
+# demiarch update follows the saved channel unless --ref (or DEMIARCH_REF) is given for that
+# run. The dA Settings Hub has the same choice under "Update channel".
+# ──────────────────────────────────────────────────────────────────────────────────────────────
+set -euo pipefail
+source "$DEMIARCH_ROOT/lib/common.sh"
+source "$DEMIARCH_ROOT/lib/state.sh"
+
+usage() { awk '/^# ─/ { n++; next } n == 1 { sub(/^# ?/, ""); print } n > 1 { exit }' "$0"; }
+
+# channel_follows CHANNEL: what demiarch update follows on that channel, for people.
+channel_follows() {
+  case $1 in
+    main) printf 'the latest stable release' ;;
+    *)    printf 'the %s branch' "$1" ;;
+  esac
+}
+
+show() {
+  local channel; channel=$(state_channel)
+  printf 'Update channel: %s (%s)\n' "$channel" "$(channel_follows "$channel")"
+}
+
+list() {
+  local channel name; channel=$(state_channel)
+  for name in $DEMIARCH_CHANNELS; do
+    if [[ $name == "$channel" ]]; then printf '* %s  (%s, current)\n' "$name" "$(channel_follows "$name")"
+    else printf '  %s  (%s)\n' "$name" "$(channel_follows "$name")"
+    fi
+  done
+  [[ " $DEMIARCH_CHANNELS " == *" $channel "* ]] \
+    || printf '* %s  (%s, current)\n' "$channel" "$(channel_follows "$channel")"
+}
+
+# can_write_state: this run may write the state file (it is root, or the file or its folder
+# can be written, as in the tests' DEMIARCH_DESTDIR).
+can_write_state() {
+  local file dir
+  file=$(state_file)
+  dir=$(dirname "$file")
+  if [[ -e $file ]]; then [[ -w $file ]]; return; fi
+  while [[ ! -d $dir ]]; do dir=$(dirname "$dir"); done
+  [[ -w $dir ]]
+}
+
+set_channel() {
+  local channel
+  channel=$(channel_name "${1:-}")
+  [[ -n $channel ]] || { warn "which channel? main or staging"; return 1; }
+  channel_valid "$channel" || { warn "$1 is not a channel name"; return 1; }
+  if ! can_write_state; then
+    [[ $EUID -ne 0 ]] || { warn "cannot write $(state_file)"; return 1; }
+    sudo_run_tool channel set "$channel"
+    return $?
+  fi
+  state_set "DEMIARCH_CHANNEL=$channel"
+  ok "update channel: $channel ($(channel_follows "$channel"))"
+  [[ $channel == main ]] || printf "  the next demiarch update follows $(channel_follows "$channel"); --ref still overrides it for one run"
+}
+
+case ${1:-status} in
+  status)          show ;;
+  list)            list ;;
+  set)             set_channel "${2:-}" ;;
+  -h|--help|help)  usage ;;
+  -*)              warn "unknown option $1"; usage >&2; exit 1 ;;
+  *)               set_channel "$1" ;;
+esac

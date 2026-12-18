@@ -10,6 +10,9 @@
 #   demiarch update --ref REF     follow this branch or tag for this run (default: the latest
 #                                 stable GitHub release; a DEMIARCH_REF other than main in
 #                                 /etc/demiarch/state.conf is followed instead)
+#                                 The saved update channel DEMIARCH_CHANNEL (demiArch #42,
+#                                 "demiarch channel") works the same way: staging follows the
+#                                 staging branch, main the latest stable release.
 #   demiarch update --repo URL    fetch demiArch from another GitHub repository
 #   demiarch update --sha256 SUM  refuse the download unless its SHA-256 is SUM
 #   demiarch update --sync-only   only update the demiArch toolbox
@@ -347,17 +350,36 @@ main() {
     converge=1
   fi
   [[ -n $url ]] || url=$(state_repo_url)
+  local channel chosen_ref=$ref
+  channel=$(state_channel)
   if [[ -z $ref ]]; then
-    ref=$(state_ref)
-    # "main" is only the old default the installer saved; plain update follows the latest
-    # stable release instead. Another saved ref, --ref or DEMIARCH_REF is an explicit choice.
-    [[ $ref == main ]] && ref=''
+    if state_get DEMIARCH_CHANNEL >/dev/null && [[ $channel != main ]]; then
+      # A saved update channel other than main (demiArch #42) decides; it follows the branch
+      # of its name.
+      ref=$channel
+    else
+      ref=$(state_ref)
+      # "main" is only the old default the installer saved; plain update follows the latest
+      # stable release instead. Another saved ref, --ref or DEMIARCH_REF is an explicit choice.
+      # A saved channel of main means the same, whatever DEMIARCH_REF says.
+      if [[ $ref == main ]] || state_get DEMIARCH_CHANNEL >/dev/null; then ref=''; fi
+    fi
   fi
   if [[ -z $ref ]]; then
     ref=$(latest_stable_release "$url") || die "could not find the latest stable demiArch release on GitHub (offline?); try again later, or pass --ref TAG"
     info "Latest stable release: $ref"
   fi
   [[ $ref =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ ]] || die "$ref is not a branch, tag or commit"
+  # Only the first process of a run says this: sudo and the hand-over to the new toolbox pass
+  # the resolved ref on as --ref, and that is not a choice made on the command line.
+  if [[ -z ${DEMIARCH_SUDO_SESSION:-} && -z ${DEMIARCH_UPDATE_REEXEC:-} ]]; then
+    if [[ -n $chosen_ref ]]; then
+      [[ $chosen_ref == "$channel" && $channel != main ]] \
+        || info "Update channel: $channel (--ref $chosen_ref is used for this run)"
+    elif [[ $channel != main ]]; then
+      info "Update channel: $channel (following $ref)"
+    fi
+  fi
 
   if on_iso; then die "this is the Arch ISO; install demiArch first, then update it"; fi
   if [[ $EUID -ne 0 && -z $DRY_RUN && -z ${DEMIARCH_NO_SUDO:-} && -z ${DEMIARCH_SUDO_SESSION:-} ]]; then
