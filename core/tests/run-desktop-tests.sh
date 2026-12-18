@@ -739,7 +739,7 @@ assert ws["format"] == "{name}{windows}", "workspace number, then its windows, w
 mode = bottom["custom/mode"]
 assert mode["exec"] == "demiarch mode status --waybar" and mode["return-type"] == "json"
 assert mode["signal"] == 9 and mode["on-click"] == "demiarch mode toggle"
-assert top["custom/settings"]["format"] == "dA"
+assert top["custom/settings"]["format"] == "\uf013  dA", "gear icon before dA (#58)"
 # Both bars are flush against the screen edges (#45): no margin on any side.
 assert top["margin-top"] == bottom["margin-bottom"] == 0
 assert top.get("margin-left", 0) == top.get("margin-right", 0) == 0
@@ -775,6 +775,10 @@ EOF
 # flush with the bottom edge, and the active workspace pops up to the full bar height with full
 # top rounding instead of an active highlight color (#45).
 css_rule() { awk -v sel="$1" '$0 == sel " {" { on = 1 } on { print } on && /^}/ { exit }' "$repo/desktops/shared/waybar/style.css"; }
+# The last rule for a selector, for properties that #58 overrides further down the file.
+css_last_rule() { awk -v sel="$1" '$0 == sel " {" { buf = ""; on = 1 } on { buf = buf $0 "\n" } on && /^}/ { on = 0 } END { printf "%s", buf }' "$repo/desktops/shared/waybar/style.css"; }
+# The last rule whose selector list contains this line (for multi-selector rules).
+css_group_last() { awk -v sel="$1" 'start == "" && /^[^ }\/*].*[,{]$/ { start = 1; buf = "" } start { buf = buf $0 "\n"; if ($0 == sel) hit = 1 } /^}/ { if (hit) last = buf; start = ""; hit = 0; buf = "" } END { printf "%s", last }' "$repo/desktops/shared/waybar/style.css"; }
 workspace_cards_ok() {
   local group cards active
   group=$(css_rule 'window#waybar.demiarch-bottom .modules-center')
@@ -1210,6 +1214,55 @@ start_button_only_mark() {
   sed -n '/^#custom-start {/,/^}/p' "$repo/desktops/shared/waybar/style.css" | grep -q 'min-width: 51px;'
 }
 
+# Pill standard (#58): every module on both bars is an inner card like the Apps button (#48),
+# with the dA gradient, a 4px margin on all four sides, text and icons in @surface (the dA
+# mark's color), and inner corners concentric with its outer pill's edge-anchored corners
+# (square on screen edges, 4px where the outer corner is 10px). The workspace cards keep their
+# grouped shape and take the gradient and the mark's color. The top-left settings button shows
+# a gear icon before "dA".
+pill_standard_ok() {
+  local css=$repo/desktops/shared/waybar/style.css jsonc=$repo/desktops/shared/waybar/config.jsonc
+  local cards settings
+  cards=$(awk '/^#custom-settings,$/ { on = 1 } on { print } on && /^}/ { exit }' "$css")
+  for sel in '#custom-window-title,' '#clock,' '#custom-power,' '#tray,' '#custom-mode,'     '#custom-updates,' '#pulseaudio,' '#network,' '#bluetooth,' '#custom-notifications {'     '#custom-menu-0,' '#custom-menu-7,'; do
+    grep -qxF "$sel" <<< "$cards" || return 1
+  done
+  grep -qx '  margin: 4px;' <<< "$cards" || return 1
+  grep -qx '  color: @surface;' <<< "$cards" || return 1
+  grep -qx '  background-image: linear-gradient(45deg, @primary, @tertiary);' <<< "$cards" || return 1
+  # The Apps button keeps its own gradient and mark color.
+  grep -qx '  background-image: url("mark.svg"), linear-gradient(45deg, @primary, @tertiary);' \
+    <<< "$(css_rule '#custom-start')" || return 1
+  grep -q 'fill="{{colors.surface.default.hex}}"' "$repo/desktops/shared/matugen/templates/mark.svg" || return 1
+  # Concentric inner corners per pill.
+  [[ $(css_last_rule '#custom-settings' | sed -n 's/^  border-radius: \(.*\);$/\1/p') == '0 0 4px 0' ]] || return 1
+  [[ $(css_last_rule '#clock' | sed -n 's/^  border-radius: \(.*\);$/\1/p') == '0 0 4px 4px' ]] || return 1
+  [[ $(css_last_rule '#custom-power' | sed -n 's/^  border-radius: \(.*\);$/\1/p') == '0 0 0 4px' ]] || return 1
+  [[ $(css_last_rule '#custom-notifications' | sed -n 's/^  border-radius: \(.*\);$/\1/p') == '4px 0 0 0' ]] || return 1
+  css_group_last '#tray,' | grep -qx '  border-radius: 4px 4px 0 0;' || return 1
+  # Power and mode buttons no longer use their own accent colors.
+  grep -qx '  color: @surface;' <<< "$(css_last_rule '#custom-power')" || return 1
+  ! grep -q 'color: @tertiary;' <<< "$(css_last_rule '#custom-power')" || return 1
+  grep -qx '  color: @surface;' <<< "$(css_group_last '#custom-mode,')" || return 1
+  # Workspace cards: gradient card, mark-colored text, grouped shape unchanged.
+  [[ $(grep -c '^  background-image: linear-gradient(45deg, @primary, @tertiary);$' "$css") -ge 1 ]] || return 1
+  awk '/^#workspaces button \{$/ { on = 1 } on && /background-image: linear-gradient\(45deg, @primary, @tertiary\);/ { found = 1 } on && /^}/ { on = 0 } END { exit !found }' "$css" || return 1
+  grep -qx '  color: @surface;' <<< "$(css_group_last '#workspaces button,')" || return 1
+  workspace_cards_ok || return 1
+  adaptive_pill_corners_ok || return 1
+  # Menu pills keep the reversed dA gradient on hover (#58 review): no stale flat hover rule.
+  ! grep -A9 '^#custom-menu-0:hover' "$css" | grep -q 'alpha(@tertiary, 0.18)' || return 1
+  hover=$(css_group_last '#custom-settings:hover,')
+  for i in 0 1 2 3 4 5 6 7; do
+    grep -qx "#custom-menu-$i:hover," <<< "$hover" || return 1
+    grep -qx '  background-image: linear-gradient(45deg, @tertiary, @primary);' <<< "$(css_group_last "#custom-menu-$i:hover,")" || return 1
+  done
+  # The gear icon before dA on the top-left settings button.
+  sed 's|^ *//.*||' "$jsonc" | jq -e '.[0]["custom/settings"].format == "\uf013  dA"' >/dev/null || return 1
+  settings=$(sed 's|^ *//.*||' "$jsonc" | jq -r '.[0]["custom/settings"]["tooltip-format"]')
+  [[ $settings == 'demiArch settings' ]]
+}
+
 # The Apps button in the bottom left pill (#48): the same 4px gap on all four sides inside the
 # outer pill (margin: 4px, no horizontal padding, which GTK would add on top of min-width and
 # which left a wide empty gap right of the mark), inner corners that follow the outer pill's
@@ -1300,6 +1353,8 @@ check "the dA mark is on the Apps button and follows the theme" start_button_mar
 check "the Apps button shows only the dA mark, tooltip kept" start_button_only_mark
 check "the Apps button has even gaps, matching inner corners and no space label (#48)" \
   start_button_spacing_ok
+check "every Waybar pill uses the dA Apps button card, colors and corners, and settings shows a gear (#58)" \
+  pill_standard_ok
 check "the browser color helper accepts only a color and fixes loose policy folders" browser_color_helper
 check "screensaver, then lock, then screen off; one lock path" idle_order
 check "kernel messages stay off the login console" quiet_console

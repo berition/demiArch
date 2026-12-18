@@ -271,17 +271,6 @@ window#waybar.demiarch-bottom .modules-center {
   background: transparent;
 }
 
-#custom-menu-0:hover,
-#custom-menu-1:hover,
-#custom-menu-2:hover,
-#custom-menu-3:hover,
-#custom-menu-4:hover,
-#custom-menu-5:hover,
-#custom-menu-6:hover,
-#custom-menu-7:hover {
-  background: alpha(@tertiary, 0.18);
-}
-
 /* The active window title, always shown in the top left pill between dA and the menu slots. */
 #custom-window-title {
   padding: 0 10px;
@@ -289,4 +278,158 @@ window#waybar.demiarch-bottom .modules-center {
   border-radius: 7px;
   color: @text;
   background: transparent;
+}
+
+/* Pill standard (#58): every module on both bars gets the Apps button's card look from #48. Each
+   module is its own inner card with the dA gradient (primary to tertiary), the same 4px margin
+   on all four sides inside its outer pill (6px from the outer edge, counting the 2px border),
+   and text and icons in @surface, the color of the dA mark (matugen writes it from the
+   wallpaper). Inner corners are concentric with the outer pill: square where the outer pill's
+   corner is square against a screen edge, and 10px - 4px margin - 2px border = 4px where it is
+   rounded. The edge-anchored outer pills (#45) and the grouped workspace cards (#45) keep their
+   own shape; the workspace cards take the gradient and the mark's color for their text. */
+#custom-settings,
+#custom-window-title,
+#custom-menu-0,
+#custom-menu-1,
+#custom-menu-2,
+#custom-menu-3,
+#custom-menu-4,
+#custom-menu-5,
+#custom-menu-6,
+#custom-menu-7,
+#clock,
+#custom-power,
+#tray,
+#custom-mode,
+#custom-updates,
+#pulseaudio,
+#network,
+#bluetooth,
+#custom-notifications {
+  margin: 4px;
+  padding: 0 10px;
+  color: @surface;
+  background-color: transparent;
+  background-image: linear-gradient(45deg, @primary, @tertiary);
+}
+
+/* Top left pill (outer 0 0 10px 0): every card touches the top edge, so its top corners are
+   square; the dA settings card also touches the left edge, so its bottom left is square too. */
+#custom-settings {
+  border-radius: 0 0 4px 0;
+}
+
+#custom-window-title,
+#custom-menu-0,
+#custom-menu-1,
+#custom-menu-2,
+#custom-menu-3,
+#custom-menu-4,
+#custom-menu-5,
+#custom-menu-6,
+#custom-menu-7 {
+  border-radius: 0 0 4px 4px;
+}
+
+/* Top centre clock (outer 0 0 10px 10px). */
+#clock {
+  border-radius: 0 0 4px 4px;
+}
+
+/* Top right power button (outer 0 0 0 10px). */
+#custom-power {
+  color: @surface;
+  border-radius: 0 0 0 4px;
+}
+
+/* Bottom right pill (outer 10px 0 0 0): bottom corners are square against the bottom edge and
+   the right side is square against the right edge. The tray card is first, so its top left is
+   4px; the cards after it have 4px top corners facing into the pill, and the notifications card
+   is last, so its top right is square. */
+#tray,
+#custom-mode,
+#custom-updates,
+#pulseaudio,
+#network,
+#bluetooth {
+  border-radius: 4px 4px 0 0;
+}
+
+#custom-notifications {
+  border-radius: 4px 0 0 0;
+}
+
+#custom-mode,
+#custom-mode.tiling {
+  color: @surface;
+}
+
+/* Workspace cards keep their grouped shape, gaps and popped-up active card (#45), and take the
+   dA gradient as their card background; their numbers and window titles use the mark's color.
+   App icons keep their own colors. */
+#workspaces button {
+  background: transparent;
+  background-image: linear-gradient(45deg, @primary, @tertiary);
+}
+
+#workspaces button,
+#workspaces .taskbar-window {
+  color: @surface;
+}
+
+/* The focused window in a workspace's taskbar: a translucent dark band and underline instead of
+   the primary tint, which would disappear on the gradient. */
+#workspaces .taskbar-window.active {
+  background: alpha(@surface, 0.22);
+  box-shadow: inset 0 -2px @surface;
+}
+
+#workspaces button:hover {
+  background: transparent;
+  background-image: linear-gradient(45deg, @tertiary, @primary);
+}
+
+/* Status colors stay readable on the gradient: muted, disconnected or off modules, the idle
+   update counter and empty workspaces use the dark container tone, and urgent workspaces keep
+   the urgent color but bold. */
+#pulseaudio.muted,
+#network.disconnected,
+#bluetooth.off,
+#bluetooth.disabled,
+#custom-updates,
+#workspaces button.empty {
+  color: @container;
+}
+
+#custom-updates.pending {
+  color: @surface;
+}
+
+#workspaces button.urgent {
+  color: @urgent;
+  font-weight: bold;
+}
+
+/* Hover swaps the gradient, like the Apps button. */
+#custom-settings:hover,
+#custom-menu-0:hover,
+#custom-menu-1:hover,
+#custom-menu-2:hover,
+#custom-menu-3:hover,
+#custom-menu-4:hover,
+#custom-menu-5:hover,
+#custom-menu-6:hover,
+#custom-menu-7:hover,
+#clock:hover,
+#custom-power:hover,
+#tray:hover,
+#custom-mode:hover,
+#custom-updates:hover,
+#pulseaudio:hover,
+#network:hover,
+#bluetooth:hover,
+#custom-notifications:hover {
+  background-color: transparent;
+  background-image: linear-gradient(45deg, @tertiary, @primary);
 }

@@ -39,8 +39,9 @@
     "modules-right": [
       "custom/power"
     ],
+    // The dA Settings Hub button: a gear icon (Font Awesome cog, U+F013, in Maple Mono NF) in front of "dA" (#58).
     "custom/settings": {
-      "format": "dA",
+      "format": "  dA",
       "tooltip-format": "demiArch settings",
       "on-click": "~/.config/hypr/settings.sh --anchor northwest"
     },
