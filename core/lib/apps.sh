@@ -343,3 +343,233 @@ desktop_fastfetch_setup() {
   fi
   return 0
 }
+
+# ───────────────────────────────────────────────────────────────────────────── sound (#78) ──
+# desktop_pipewire_setup: the pipewire module's setup step, run on install and on every
+# demiarch converge (so on every demiarch update). The WirePlumber drop-in that keeps optical
+# S/PDIF (IEC958) from becoming the default output is a link (see pipewire.conf). This step
+# fixes a machine that is already stuck on an IEC958 default:
+#   - it does nothing when the account has no running session (no /run/user/<uid>/bus: the
+#     install, a chroot, a headless machine), and never fails the install or the update;
+#   - it restarts the account's wireplumber once, the first time the drop-in is in place, so
+#     WirePlumber reads it;
+#   - when the default output is an IEC958 sink and optical sound was not picked by hand, it
+#     switches a card on an IEC958 profile to its analog profile and lets WirePlumber pick the
+#     default again (wpctl clear-default), falling back to an analog, USB, Bluetooth or HDMI
+#     sink when the default is still IEC958.
+# A hand-picked choice is one WirePlumber saved: the card profile in its default-profile
+# state, the default output in its default-nodes state. A card or default that stays on
+# IEC958 is only switched once (markers in ~/.local/state/demiarch), so choosing optical
+# later is never undone by the next update.
+# Every command runs as the account with its session bus, under a short timeout, so it can
+# never hang demiarch update (#73).
+desktop_audio_timeout=${DEMIARCH_AUDIO_TIMEOUT:-10}
+
+# desktop_audio_as_user COMMAND...: COMMAND as the account, with its session environment.
+desktop_audio_as_user() {
+  local -a cmd
+  if [[ $EUID -eq 0 && $audio_user != root ]]; then
+    cmd=(runuser -u "$audio_user" -- env -u PULSE_SERVER HOME="$audio_home" USER="$audio_user"
+         LOGNAME="$audio_user" XDG_RUNTIME_DIR="$audio_runtime"
+         DBUS_SESSION_BUS_ADDRESS="unix:path=$audio_runtime/bus" "$@")
+  else
+    cmd=(env -u PULSE_SERVER XDG_RUNTIME_DIR="$audio_runtime"
+         DBUS_SESSION_BUS_ADDRESS="unix:path=$audio_runtime/bus" "$@")
+  fi
+  if command -v timeout >/dev/null 2>&1; then
+    timeout --kill-after=2 "$desktop_audio_timeout" "${cmd[@]}" </dev/null 2>/dev/null
+  else
+    "${cmd[@]}" </dev/null 2>/dev/null
+  fi
+}
+
+# desktop_audio_marker NAME: true when the marker exists.
+desktop_audio_marker() { [[ -e $audio_state/$1 ]]; }
+
+desktop_audio_mark() {
+  ensure_user_dir "$audio_state"
+  : > "$audio_state/$1"
+  if [[ $EUID -eq 0 ]]; then chown "$audio_user:$(id -gn "$audio_user")" "$audio_state/$1"; fi
+  return 0
+}
+
+# desktop_audio_saved_has FILE PATTERN: true when WirePlumber's saved state FILE has a line
+# matching PATTERN (a choice made by hand).
+desktop_audio_saved_has() {
+  [[ -f $audio_home/.local/state/wireplumber/$1 ]] &&
+    grep -Eq -- "$2" "$audio_home/.local/state/wireplumber/$1"
+}
+
+# desktop_audio_default_sink: the name of the default output, from pactl or wpctl.
+desktop_audio_default_sink() {
+  local name=''
+  if command -v pactl >/dev/null 2>&1; then
+    name=$(desktop_audio_as_user pactl get-default-sink || true)
+    name=${name//[$'\r\n']/}
+  fi
+  if [[ -z $name ]] && command -v wpctl >/dev/null 2>&1; then
+    name=$(desktop_audio_as_user wpctl inspect @DEFAULT_AUDIO_SINK@ || true)
+    name=$(sed -n 's/.*node\.name = "\(.*\)"/\1/p' <<< "$name" | head -n1)
+  fi
+  printf '%s' "$name"
+}
+
+# desktop_audio_analog_profiles: "CARD PROFILE" for every card that is on an IEC958 profile and
+# has an analog output profile that is not unavailable. The analog profile keeps the card's
+# current input, when it has one.
+desktop_audio_analog_profiles() {
+  command -v pactl >/dev/null 2>&1 || return 0
+  desktop_audio_as_user pactl --format=json list cards | python3 -c '
+import json, sys
+try:
+    cards = json.load(sys.stdin)
+except Exception:
+    sys.exit(0)
+for card in cards if isinstance(cards, list) else []:
+    active = str(card.get("active_profile") or "")
+    if "iec958" not in active:
+        continue
+    profiles = card.get("profiles") or {}
+    if isinstance(profiles, list):
+        profiles = {p.get("name"): p for p in profiles if isinstance(p, dict)}
+    best = None
+    for name, info in profiles.items():
+        if not name or not name.startswith("output:analog") or "iec958" in name:
+            continue
+        if isinstance(info, dict) and str(info.get("available", "")).lower() in ("no", "false"):
+            continue
+        keeps_input = ("+" in active) == ("+" in name)
+        prio = info.get("priority", 0) if isinstance(info, dict) else 0
+        try:
+            prio = int(prio)
+        except (TypeError, ValueError):
+            prio = 0
+        key = (keeps_input, prio)
+        if best is None or key > best[0]:
+            best = (key, name)
+    if best is not None:
+        print(card.get("name"), best[1])
+' 2>/dev/null || true
+}
+
+# desktop_audio_other_sink: the best output that is not IEC958: analog, USB, Bluetooth, then
+# HDMI/DisplayPort, or empty.
+desktop_audio_other_sink() {
+  command -v pactl >/dev/null 2>&1 || return 0
+  desktop_audio_as_user pactl --format=json list sinks | python3 -c '
+import json, sys
+try:
+    sinks = json.load(sys.stdin)
+except Exception:
+    sys.exit(0)
+best = None
+for sink in sinks if isinstance(sinks, list) else []:
+    name = str(sink.get("name") or "")
+    if not name or "iec958" in name or name.endswith(".monitor"):
+        continue
+    if name.startswith("bluez_output"):
+        rank = 2
+    elif name.startswith("alsa_output"):
+        if "hdmi" in name or "displayport" in name:
+            rank = 3
+        elif ".usb-" in name:
+            rank = 1
+        else:
+            rank = 0
+    else:
+        continue
+    if best is None or rank < best[0]:
+        best = (rank, name)
+if best is not None:
+    print(best[1])
+' 2>/dev/null || true
+}
+
+desktop_audio_wait() {
+  local _
+  for _ in 1 2 3 4 5 6; do
+    [[ $(desktop_audio_default_sink) != *iec958* ]] && return 0
+    sleep 0.5
+  done
+  return 0
+}
+
+desktop_pipewire_setup() {
+  local audio_user audio_home audio_runtime audio_state uid dropin dest default card profile other
+  local restarted=0
+  audio_user=$(config_user 2>/dev/null) || return 0
+  audio_home=$(config_home "$audio_user" 2>/dev/null) || return 0
+  dropin=$DEMIARCH_ROOT/desktops/shared/wireplumber/50-demiarch-audio-priority.conf
+  dest=$audio_home/.config/wireplumber/wireplumber.conf.d/50-demiarch-audio-priority.conf
+  audio_state=$audio_home/.local/state/demiarch
+
+  uid=$(id -u "$audio_user" 2>/dev/null) || return 0
+  audio_runtime=${DEMIARCH_RUN_USER_ROOT:-/run/user}/$uid
+  # No session bus: no desktop session is running for the account.
+  [[ -S $audio_runtime/bus ]] || return 0
+  command -v pactl >/dev/null 2>&1 || command -v wpctl >/dev/null 2>&1 || return 0
+
+  if [[ -n ${DEMIARCH_DRY_RUN:-} ]]; then
+    echo "would check the default sound output and move it off optical S/PDIF (IEC958) if it is stuck there"
+    return 0
+  fi
+
+  # The drop-in is new to this account's WirePlumber: restart it once so it reads the drop-in.
+  if [[ -L $dest && $(readlink "$dest") == "$dropin" ]] &&
+     ! desktop_audio_marker audio-iec958-wireplumber-restarted &&
+     command -v systemctl >/dev/null 2>&1; then
+    if desktop_audio_as_user systemctl --user restart wireplumber.service; then
+      restarted=1
+      sleep 1
+    fi
+    desktop_audio_mark audio-iec958-wireplumber-restarted
+  fi
+
+  default=$(desktop_audio_default_sink)
+  [[ $default == *iec958* ]] || return 0
+
+  # Cards on an IEC958 profile go back to analog, unless the IEC958 profile was picked by hand.
+  while read -r card profile; do
+    [[ -n $card && -n $profile ]] || continue
+    if desktop_audio_saved_has default-profile "^${card//./\\.}=.*iec958"; then
+      echo "sound: $card stays on its optical S/PDIF (IEC958) profile, which was picked by hand"
+      continue
+    fi
+    desktop_audio_marker "audio-iec958-profile-$card" && continue
+    if desktop_audio_as_user pactl set-card-profile "$card" "$profile"; then
+      echo "sound: $card switched from optical S/PDIF (IEC958) to $profile"
+      desktop_audio_mark "audio-iec958-profile-$card"
+      restarted=1
+    fi
+  done < <(desktop_audio_analog_profiles)
+  (( restarted )) && desktop_audio_wait
+
+  default=$(desktop_audio_default_sink)
+  [[ $default == *iec958* ]] || { echo "sound: the default output is no longer optical S/PDIF (IEC958)"; return 0; }
+
+  if desktop_audio_saved_has default-nodes '^default\.configured\.audio\.sink(\.[0-9]+)?=.*iec958'; then
+    echo "sound: the default output stays optical S/PDIF (IEC958), which was picked by hand"
+    return 0
+  fi
+  desktop_audio_marker audio-iec958-default-cleared && return 0
+  other=$(desktop_audio_other_sink)
+  [[ -n $other ]] || return 0
+
+  if command -v wpctl >/dev/null 2>&1; then
+    desktop_audio_as_user wpctl clear-default 0 || true
+    desktop_audio_wait
+  fi
+  default=$(desktop_audio_default_sink)
+  if [[ $default == *iec958* ]]; then
+    desktop_audio_as_user pactl set-default-sink "$other" || true
+    sleep 0.5
+    default=$(desktop_audio_default_sink)
+  fi
+  desktop_audio_mark audio-iec958-default-cleared
+  if [[ $default == *iec958* ]]; then
+    warn "sound: the default output is still optical S/PDIF (IEC958); pick another one in pavucontrol"
+  else
+    echo "sound: the default output moved off optical S/PDIF (IEC958), now $default"
+  fi
+  return 0
+}

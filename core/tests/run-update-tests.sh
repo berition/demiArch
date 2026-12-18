@@ -1009,6 +1009,12 @@ check "rebuild: Colors hands the session runtime directory, bus, Wayland and Hyp
 check "rebuild: Colors gives up with a warning when re-theming hangs (#73)" retheme_gives_up_on_a_hang
 
 
+# Optical S/PDIF (IEC958) default output (demiArch #78): the WirePlumber drop-in lowers the
+# priority of alsa_output.*iec958* sinks, the pipewire module links it, and the recovery step
+# moves a session stuck on IEC958 off it without touching analog or headless machines.
+check "sound: IEC958 is not the default output, stuck installs recover on update (#78, mocked)" \
+  bash "$repo/tests/test-wireplumber-iec958.sh"
+
 echo
 # fastfetch: an existing install gets the dA fastfetch config, psy-gradient and the shell
 # integration on the next converge, which is what demiarch update runs. bash stays the shell:

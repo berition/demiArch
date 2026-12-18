@@ -1922,5 +1922,11 @@ check "network manager: native GTK3 app, nmcli backend, Waybar + Settings Hub wi
 check "fastfetch: dA logo config, psy-gradient fallbacks, bash/nushell banner, profiles and matugen _base.conf" \
   bash "$repo/tests/test-fastfetch.sh"
 
+# Optical S/PDIF (IEC958) default output (demiArch #78): the WirePlumber drop-in lowers the
+# priority of alsa_output.*iec958* sinks, the pipewire module links it, and the recovery step
+# moves a session stuck on IEC958 off it without touching analog or headless machines.
+check "sound: IEC958 is not the default output, stuck installs recover on update (#78, mocked)" \
+  bash "$repo/tests/test-wireplumber-iec958.sh"
+
 printf '\n%d passed, %d failed\n' "$passed" "$failed"
 (( failed == 0 ))
