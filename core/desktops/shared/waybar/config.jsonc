@@ -7,7 +7,8 @@
 //   top right     power button
 //   bottom left   Apps (the rofi drawer)
 //   bottom center workspaces 1 to 5, each with its own inline taskbar of open windows, each
-//                 workspace its own grouped card; the active one pops up taller
+//                 workspace its own outer pill holding a card for its number and one for each
+//                 window; the active one keeps the same height and is shown on its number card
 //   bottom right  system tray and status, with the Standard / Tiling mode button
 // Switching modes never changes these bars; only the mode button's icon changes.
 [
