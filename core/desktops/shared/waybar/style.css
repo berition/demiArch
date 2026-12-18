@@ -41,17 +41,29 @@ tooltip {
   background: transparent;
 }
 
-/* The Apps button: only the dA mark (mark.svg, in the button's text color, written by matugen),
-   with the same 14px gap on both sides. Its tooltip says what it is. */
+/* The Apps button (#48): only the dA mark (mark.svg, in the button's text color, written by
+   matugen), with the same 14px gap on both sides. Its tooltip says what it is.
+   The gradient is an inner pill with the same 4px gap to the outer bottom left pill on all four
+   sides (margin: 4px; the shared rule above only had 4px above and below). No horizontal padding:
+   GTK counts min-width for the content only, so the old padding: 0 14px was added on top of
+   min-width: 51px and, with the mark placed 14px from the left, left a wide empty gap on the
+   right. Now the button is exactly 51px wide (23px mark + 2 x 14px) and the mark is centered.
+   Inner corners follow the outer pill's edge-anchored corners (0 10px 0 0): square where the
+   outer pill is square, and the top right corner is concentric, 10px minus the 4px margin and
+   the 2px border = 4px. */
 #custom-start {
   color: @surface;
-  padding: 0 14px;
+  margin: 4px;
+  padding: 0;
   min-width: 51px;
+  border-radius: 0 4px 0 0;
   background-image: url("mark.svg"), linear-gradient(45deg, @primary, @tertiary);
   background-repeat: no-repeat, no-repeat;
-  background-position: 14px center, 0 0;
-  background-size: auto, 100% 100%;
+  background-position: center, 0 0;
+  background-size: 23px 26px, 100% 100%;
   font-weight: bold;
+  /* The label is a zero-width space (see config.jsonc), and draws nothing. */
+  font-size: 0;
 }
 
 /* The active workspace is shown by popping up taller (see the workspace cards below), not by a

@@ -156,8 +156,10 @@
       "bluetooth",
       "custom/notifications"
     ],
+    // Waybar hides a custom module whose text is empty, so the label is a zero-width space
+    // (U+200B) instead of the " " used before; #custom-start also sets font-size: 0 (#48).
     "custom/start": {
-      "format": " ",
+      "format": "\u200b",
       "tooltip-format": "All your programs (Super+Space)",
       "on-click": "~/.config/hypr/launcher.sh"
     },
