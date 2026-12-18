@@ -182,11 +182,13 @@ window#waybar.demiarch-bottom .modules-right {
   border-right: none;
 }
 
-/* Bottom centre: not one pill any more. The group is transparent and each workspace is its own
-   card (below), flush with the bottom edge. */
+/* Bottom centre (#80): one outer pill again, like the other five pills: the same dark frame and
+   grey border, flush with the bottom edge, so both top corners are 10px and the bottom border
+   along the screen edge is hidden (#69). The workspace cards sit inside it as inner gradient
+   cards with the same 4px dark inset. */
 window#waybar.demiarch-bottom .modules-center {
-  background: transparent;
-  border: none;
+  border-radius: 10px 10px 0 0;
+  border-bottom: none;
 }
 
 /* Workspace cards (#45), Arcessa-style grouped cards: each workspace (with its inline taskbar of
@@ -199,45 +201,37 @@ window#waybar.demiarch-bottom .modules-center {
    and the bar's spacing: 6 makes a 4px + 6px + 4px = 14px gap between neighbouring cards, with
    the cards 4px below the top of their pill. The workspace buttons sit in one box without
    spacing, so 7px on each side gives the same 14px gap between neighbouring cards, and the
-   inactive cards start 4px below the top like the other cards. They stay flush with the bottom
-   edge (margin-bottom: 0). min-width: 0 drops GTK's 16px minimum button width, which made an
-   empty workspace's card wider on the right of its number than on the left. */
+   inactive cards start 4px below the top like the other cards. min-width: 0 drops GTK's 16px
+   minimum button width, which made an empty workspace's card wider on the right of its number
+   than on the left.
+   #80: the workspace cards are inner gradient cards inside the bottom centre pill, with no
+   border of their own, a 4px dark inset on every side (margin: 4px) and square bottom corners
+   like the inner cards of the bottom right pill. The workspaces sit in one box without spacing,
+   so 2px on each side gives the same 4px gap between neighbouring cards as the 4px inset; the
+   pill's widget adds 2px on the left and right (card gaps, #80, at the end), so the first and
+   last cards keep 4px toward the pill's sides. */
 #workspaces button {
-  margin: 4px 7px 0 7px;
+  margin: 4px 2px;
   min-width: 0;
-  background: alpha(@surface, 0.88);
-  border: 2px solid alpha(@primary, 0.35);
-  border-bottom: none;
-  border-radius: 4px 4px 0 0;
+  border: none;
+  border-radius: 2px 2px 0 0;
 }
 
 #workspaces button:first-child {
-  border-top-left-radius: 10px;
+  border-top-left-radius: 4px;
 }
 
 #workspaces button:last-child {
-  border-top-right-radius: 10px;
+  border-top-right-radius: 4px;
 }
 
-/* The active workspace pops up to the full bar height, using the headroom above the inactive
-   cards, instead of getting a highlight color. It rises above its neighbours, so both of its top
-   corners are exposed and get the normal 10px rounding wherever it sits in the row. */
-#workspaces button.active {
-  margin-top: 0;
-  border-radius: 10px 10px 0 0;
-}
-
-/* Same rounding when the active card is the first or last one in the row (those selectors are
-   as specific as button.active, so they are repeated here, after them). */
+/* The active workspace pops up taller, using the headroom above the inactive cards, instead of
+   getting a highlight color. It rises to 2px below the pill's top border (margin-top: 0), so it
+   stays inside the dark frame. */
+#workspaces button.active,
 #workspaces button.active:first-child,
 #workspaces button.active:last-child {
   margin-top: 0;
-  border-radius: 10px 10px 0 0;
-}
-
-/* Hover keeps the card fill (the shared hover rule above would otherwise clear it). */
-#workspaces button:hover {
-  background: linear-gradient(alpha(@tertiary, 0.18), alpha(@tertiary, 0.18)), alpha(@surface, 0.88);
 }
 
 /* The dA settings button in the top left pill: bold, in the accent color. */
@@ -531,4 +525,46 @@ window#waybar.demiarch-bottom .modules-right > widget:last-child > #network,
 window#waybar.demiarch-bottom .modules-right > widget:last-child > #bluetooth,
 window#waybar.demiarch-bottom .modules-right > widget:last-child > #custom-notifications {
   border-top-right-radius: 0;
+}
+
+/* Card gaps (#80): the gap between neighbouring inner cards matches the 4px dark inset between
+   the cards and the outer pill. The bar spacing is 0 (config.jsonc), and every inner card has
+   2px side margins, so neighbouring cards are 2px + 2px = 4px apart. The first and last visible
+   cards of each pill keep 4px toward the pill's sides: each pill has 2px left and right padding.
+   This does not depend on which modules are hidden. */
+#workspaces button,
+#custom-settings,
+#custom-window-title,
+#custom-menu-0,
+#custom-menu-1,
+#custom-menu-2,
+#custom-menu-3,
+#custom-menu-4,
+#custom-menu-5,
+#custom-menu-6,
+#custom-menu-7,
+#clock,
+#custom-power,
+#tray,
+#custom-mode,
+#custom-updates,
+#pulseaudio,
+#network,
+#bluetooth,
+#custom-notifications,
+#custom-start {
+  margin-left: 2px;
+  margin-right: 2px;
+}
+
+/* The outer ends get 2px more from the pill itself (padding), because GTK 3 ignores margins on
+   the modules' widget event boxes. */
+window#waybar.demiarch-top .modules-left,
+window#waybar.demiarch-top .modules-center,
+window#waybar.demiarch-top .modules-right,
+window#waybar.demiarch-bottom .modules-left,
+window#waybar.demiarch-bottom .modules-right,
+window#waybar.demiarch-bottom .modules-center {
+  padding-left: 2px;
+  padding-right: 2px;
 }

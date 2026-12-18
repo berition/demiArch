@@ -782,23 +782,34 @@ css_group_last_with() { awk -v sel="$1" -v prop="$2" 'start == "" && /^[^ }\/*].
 # The last rule whose selector list contains this line (for multi-selector rules).
 css_group_last() { awk -v sel="$1" 'start == "" && /^[^ }\/*].*[,{]$/ { start = 1; buf = "" } start { buf = buf $0 "\n"; if ($0 == sel) hit = 1 } /^}/ { if (hit) last = buf; start = ""; hit = 0; buf = "" } END { printf "%s", last }' "$repo/desktops/shared/waybar/style.css"; }
 workspace_cards_ok() {
-  local group cards active
+  local group cards active shared
+  # #80: the bottom centre group is one outer pill again, with the shared dark frame and grey
+  # border of the other pills, 10px top corners and no bottom border along the screen edge (#69).
   group=$(css_rule 'window#waybar.demiarch-bottom .modules-center')
-  grep -q 'background: transparent;' <<< "$group" && grep -q 'border: none;' <<< "$group" || return 1
-  ! grep -q 'border-radius' <<< "$group" || return 1
+  ! grep -q 'background: transparent;\|border: none;' <<< "$group" || return 1
+  grep -qx '  border-radius: 10px 10px 0 0;' <<< "$group" || return 1
+  grep -qx '  border-bottom: none;' <<< "$group" || return 1
+  shared=$(awk '/^window#waybar.demiarch-top .modules-left,$/ { on = 1 } on { print } on && /^}/ { exit }' "$repo/desktops/shared/waybar/style.css")
+  grep -qx 'window#waybar.demiarch-bottom .modules-center,' <<< "$shared" || return 1
+  grep -q 'background: alpha(@surface, 0.88);' <<< "$shared" || return 1
+  grep -q 'border: 2px solid alpha(@primary, 0.35);' <<< "$shared" || return 1
+  # The workspace cards are inner gradient cards without a border of their own, inset 4px from
+  # the pill on every side, 2px side margins (a 4px gap between neighbouring cards, #80).
   cards=$(css_rule '#workspaces button')
-  grep -q 'background: alpha(@surface, 0.88);' <<< "$cards" || return 1
-  grep -q 'border: 2px solid alpha(@primary, 0.35);' <<< "$cards" || return 1
-  # Gap between neighbouring cards like the other pills' cards (#75: 7px on each side, a 14px
-  # gap), 4px above the inactive cards, no gap under them.
-  grep -qx '  margin: 4px 7px 0 7px;' <<< "$cards" || return 1
-  # Inner shared edges are tighter (4px); bottom corners are square against the bottom edge.
-  grep -q '^  border-radius: 4px 4px 0 0;$' <<< "$cards" || return 1
-  grep -q '^  border-top-left-radius: 10px;$' <<< "$(css_rule '#workspaces button:first-child')" || return 1
-  grep -q '^  border-top-right-radius: 10px;$' <<< "$(css_rule '#workspaces button:last-child')" || return 1
-  active=$(css_rule '#workspaces button.active')
-  grep -q '^  margin-top: 0;$' <<< "$active" || return 1
-  grep -q '^  border-radius: 10px 10px 0 0;$' <<< "$active" || return 1
+  ! grep -q 'background: alpha(@surface, 0.88);' <<< "$cards" || return 1
+  grep -qx '  border: none;' <<< "$cards" || return 1
+  grep -qx '  margin: 4px 2px;' <<< "$cards" || return 1
+  grep -qx '  min-width: 0;' <<< "$cards" || return 1
+  # Grouped inner corners (#80): 2px top corners, 4px on the outer ends, square bottom corners
+  # like the inner cards of the bottom right pill.
+  grep -qx '  border-radius: 2px 2px 0 0;' <<< "$cards" || return 1
+  grep -qx '  border-top-left-radius: 4px;' <<< "$(css_rule '#workspaces button:first-child')" || return 1
+  grep -qx '  border-top-right-radius: 4px;' <<< "$(css_rule '#workspaces button:last-child')" || return 1
+  # The active workspace still pops up taller (margin-top: 0), also at the ends of the row.
+  active=$(awk '/^#workspaces button.active,$/ { on = 1 } on { print } on && /^}/ { exit }' "$repo/desktops/shared/waybar/style.css")
+  grep -qx '  margin-top: 0;' <<< "$active" || return 1
+  grep -qx '#workspaces button.active:first-child,' <<< "$active" || return 1
+  grep -qx '#workspaces button.active:last-child {' <<< "$active" || return 1
   ! grep -q 'background\|box-shadow' <<< "$active" || return 1
   # The old active highlight no longer applies to workspace buttons.
   ! grep -q '^#workspaces button.active,$' <<< "$(sed -n '/^#workspaces .taskbar-window.active {/,/^}/p' "$repo/desktops/shared/waybar/style.css")" || return 1
@@ -816,15 +827,15 @@ screen_edge_borders_hidden_ok() {
     # bottom right pill's selector is also the last line of the shared pill group rule, so for
     # the pills only the last such rule, its own edge-anchored rule, is checked. The workspace
     # cards have their own rule plus later rules that only restyle them (the gradient), so for
-    # them the edge-anchored rule is checked and every later rule must not bring the bottom
-    # border back.
+    # them (#80: the bottom centre pill) the edge-anchored rule is checked and every later rule
+    # must not bring the bottom border back.
     blocks=$(awk -v sel="$selector" '
       $0 == sel " {" { on = 1; if (n++) printf "\f" }
       on { print }
       on && /^}/ { on = 0 }
     ' "$repo/desktops/shared/waybar/style.css")
     rule=${blocks##*$'\f'}
-    if [[ $selector == '#workspaces button' ]]; then
+    if [[ $selector == 'window#waybar.demiarch-bottom .modules-center' ]]; then
       # The first rule that hides the bottom border is the cards' edge-anchored rule.
       rule=
       rest=$blocks
@@ -856,8 +867,11 @@ window#waybar.demiarch-top .modules-center|top
 window#waybar.demiarch-top .modules-right|top right
 window#waybar.demiarch-bottom .modules-left|bottom left
 window#waybar.demiarch-bottom .modules-right|bottom right
-#workspaces button|bottom
+window#waybar.demiarch-bottom .modules-center|bottom
 EOF
+  # #80: the workspace cards have no border of their own (border: none), so no card border can
+  # show along the bottom edge either.
+  grep -qx '  border: none;' <<< "$(css_rule '#workspaces button')" || return 1
   # The inward sides of the pills still get the shared 2px border from the pill group rule.
   pill_group=$(awk '
     /^window#waybar.demiarch-top .modules-left,$/ { on = 1 }
@@ -1289,19 +1303,21 @@ waybar_pill_polish_ok() {
   local cards tl sel i end m
   # 1. Taskbar padding and gaps.
   cards=$(css_rule '#workspaces button')
-  grep -qx '  margin: 4px 7px 0 7px;' <<< "$cards" || return 1
+  # #80: 2px side margins, a 4px gap between neighbouring cards, 4px above and below.
+  grep -qx '  margin: 4px 2px;' <<< "$cards" || return 1
   grep -qx '  min-width: 0;' <<< "$cards" || return 1
-  # The other pills' cards: margin 4px, bar spacing 6, so 14px between neighbouring cards.
+  # The other pills' cards: margin 4px (sides 2px since #80), bar spacing 0 since #80.
   grep -qx '  margin: 4px;' <<< "$(awk '/^#custom-settings,$/ { on = 1 } on { print } on && /^}/ { exit }' "$css")" || return 1
-  [[ $(sed 's|^ *//.*||' "$jsonc" | jq -r '[.[].spacing] | unique | join(",")') == 6 ]] || return 1
+  [[ $(sed 's|^ *//.*||' "$jsonc" | jq -r '[.[].spacing] | unique | join(",")') == 0 ]] || return 1
   # Same horizontal padding inside the taskbar cards as inside the other cards.
   grep -qx '  padding: 0 10px;' <<< "$(awk '/^#custom-start,$/ { on = 1 } on { print } on && /^}/ { exit }' "$css")" || return 1
   grep -qx '#workspaces button,' <<< "$(awk '/^#custom-start,$/ { on = 1 } on { print } on && /^}/ { exit }' "$css")" || return 1
-  # Flush with the bottom edge, and the active card still pops up.
-  grep -q '^  margin-top: 0;$' <<< "$(css_rule '#workspaces button.active')" || return 1
+  # The active card still pops up (#80: to 2px below the pill's top border).
+  grep -q '^  margin-top: 0;$' <<< "$(awk '/^#workspaces button.active,$/ { on = 1 } on { print } on && /^}/ { exit }' "$css")" || return 1
 
   # 2. Grouped corners.
-  tl=$(css_group_last '#custom-window-title,')
+  # #80 adds a later margin-only rule that also lists these cards, so take the last rule with a radius.
+  tl=$(css_group_last_with '#custom-window-title,' '^  border-radius:')
   grep -qx '  border-radius: 0 0 2px 2px;' <<< "$tl" || return 1
   for i in 0 1 2 3 4 5 6 7; do grep -qxE "#custom-menu-$i(,| \{)" <<< "$tl" || return 1; done
   sel=$(awk '/^window#waybar\.demiarch-top \.modules-left > widget:last-child > #custom-settings,$/ { on = 1 } on { print } on && /^}/ { exit }' "$css")
@@ -1321,9 +1337,9 @@ waybar_pill_polish_ok() {
       grep -qx '  border-top-right-radius: 0;' <<< "$sel" || return 1
     fi
   done
-  # The workspace cards keep their grouped corners (#45).
-  grep -q '^  border-top-left-radius: 10px;$' <<< "$(css_rule '#workspaces button:first-child')" || return 1
-  grep -q '^  border-top-right-radius: 10px;$' <<< "$(css_rule '#workspaces button:last-child')" || return 1
+  # The workspace cards keep grouped corners, as inner cards since #80 (4px on the outer ends).
+  grep -q '^  border-top-left-radius: 4px;$' <<< "$(css_rule '#workspaces button:first-child')" || return 1
+  grep -q '^  border-top-right-radius: 4px;$' <<< "$(css_rule '#workspaces button:last-child')" || return 1
 
   # 3. Desktop number spacing: 10px before the number (card padding) and a 2px margin after it
   # before the first taskbar window, which with the window's padding and border gives ~11px;
@@ -1360,7 +1376,7 @@ pill_standard_ok() {
   [[ $(css_last_rule '#custom-power' | sed -n 's/^  border-radius: \(.*\);$/\1/p') == '0 0 0 4px' ]] || return 1
   # #75: the notifications card is square on the right edge only when it is the last visible one.
   [[ $(css_last_rule '#custom-notifications' | sed -n 's/^  border-radius: \(.*\);$/\1/p') == '2px 2px 0 0' ]] || return 1
-  css_group_last '#tray,' | grep -qx '  border-radius: 2px 2px 0 0;' || return 1
+  css_group_last_with '#tray,' '^  border-radius:' | grep -qx '  border-radius: 2px 2px 0 0;' || return 1
   waybar_pill_polish_ok || return 1
   # Power and mode buttons no longer use their own accent colors.
   grep -qx '  color: @surface;' <<< "$(css_last_rule '#custom-power')" || return 1
@@ -1371,7 +1387,8 @@ pill_standard_ok() {
   # Workspace cards: gradient card, mark-colored text, grouped shape unchanged.
   [[ $(grep -c '^  background-image: linear-gradient(45deg, @primary, @tertiary);$' "$css") -ge 1 ]] || return 1
   awk '/^#workspaces button \{$/ { on = 1 } on && /background-image: linear-gradient\(45deg, @primary, @tertiary\);/ { found = 1 } on && /^}/ { on = 0 } END { exit !found }' "$css" || return 1
-  grep -qx '  color: @surface;' <<< "$(css_group_last '#workspaces button,')" || return 1
+  # #80 adds a later margin-only rule that also lists #workspaces button.
+  grep -qx '  color: @surface;' <<< "$(css_group_last_with '#workspaces button,' '^  color:')" || return 1
   workspace_cards_ok || return 1
   adaptive_pill_corners_ok || return 1
   # Menu pills keep the reversed dA gradient on hover (#58 review): no stale flat hover rule.
@@ -1518,6 +1535,49 @@ check "every Waybar pill uses the dA Apps button card, colors and corners, and s
   pill_standard_ok
 check "Waybar taskbar padding and gaps match the pills, grouped card corners, even desktop number spacing (#75)" \
   waybar_pill_polish_ok
+# Unified pill inset and card gaps (#80): the taskbar is one outer pill like the clock, system
+# and config pills, with the same dark frame, grey border and 4px dark inset around its inner
+# gradient cards, and the gap between neighbouring inner cards equals that 4px inset in the
+# config (top left), system (bottom right) and taskbar pills: bar spacing 0 plus 2px side margins
+# on each card, with 2px side padding on every pill so the outer ends keep the 4px inset.
+waybar_inset_pill_ok() {
+  local css=$repo/desktops/shared/waybar/style.css jsonc=$repo/desktops/shared/waybar/config.jsonc
+  local gaps pad m
+  workspace_cards_ok || return 1
+  screen_edge_borders_hidden_ok || return 1
+  # Bar spacing no longer adds to the gap between neighbouring cards.
+  [[ $(sed 's|^ *//.*||' "$jsonc" | jq -r '[.[].spacing] | unique | join(",")') == 0 ]] || return 1
+  # Every inner card: 2px side margins (later than the #58 margin: 4px, so it wins).
+  gaps=$(css_group_last '#workspaces button,')
+  grep -qx '  margin-left: 2px;' <<< "$gaps" || return 1
+  grep -qx '  margin-right: 2px;' <<< "$gaps" || return 1
+  for m in custom-start custom-settings custom-window-title custom-menu-0 custom-menu-7 clock \
+    custom-power tray custom-mode custom-updates pulseaudio network bluetooth custom-notifications; do
+    grep -qxE "#$m(,| \{)" <<< "$gaps" || return 1
+  done
+  [[ $(grep -n '^#workspaces button,$' "$css" | tail -1 | cut -d: -f1) -gt \
+     $(grep -n '^#custom-settings,$' "$css" | head -1 | cut -d: -f1) ]] || return 1
+  # The taskbar windows keep their own margins (#75: 2px after the desktop number).
+  ! grep -qx '#workspaces .taskbar-window,' <<< "$gaps" || return 1
+  grep -qx '  margin-left: 2px;' <<< "$(css_rule '#workspaces .workspace-label + .taskbar-window')" || return 1
+  # Every pill: 2px side padding, so the first and last cards sit 2px + 2px = 4px from the border.
+  pad=$(awk '/^window#waybar.demiarch-top .modules-left,$/ { buf = ""; on = 1 } on { buf = buf $0 "\n" } on && /^}/ { on = 0 } END { printf "%s", buf }' "$css")
+  grep -qx '  padding-left: 2px;' <<< "$pad" || return 1
+  grep -qx '  padding-right: 2px;' <<< "$pad" || return 1
+  ! grep -q 'padding-top\|padding-bottom\|^  padding:' <<< "$pad" || return 1
+  for m in 'window#waybar.demiarch-top .modules-center,' 'window#waybar.demiarch-top .modules-right,' \
+    'window#waybar.demiarch-bottom .modules-left,' 'window#waybar.demiarch-bottom .modules-right,' \
+    'window#waybar.demiarch-bottom .modules-center {'; do
+    grep -qxF "$m" <<< "$pad" || return 1
+  done
+  # GTK 3 ignores margins on the modules' widget event boxes, so none are used for this.
+  ! grep -q '> widget:first-child,$\|> widget:last-child {$' <<< "$(sed -n '/Card gaps (#80)/,$p' "$css")" || return 1
+  # Vertical inset unchanged: 4px above and below the inner cards.
+  grep -qx '  margin: 4px;' <<< "$(awk '/^#custom-settings,$/ { on = 1 } on { print } on && /^}/ { exit }' "$css")" || return 1
+}
+check "Waybar taskbar is an inset pill like the other pills, and card gaps match the 4px inset (#80)" \
+  waybar_inset_pill_ok
+
 check "the browser color helper accepts only a color and fixes loose policy folders" browser_color_helper
 check "screensaver, then lock, then screen off; one lock path" idle_order
 check "kernel messages stay off the login console" quiet_console
