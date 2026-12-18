@@ -151,7 +151,7 @@ CFG
 # ────────────────────────────────────────────────────────────────────────────────────── nvim ──
 # desktop_nvim_setup: PSY's berition Neovim config, when the account has no ~/.config/nvim.
 desktop_nvim_setup() {
-  local home dst user
+  local home dst
   home=$(config_home)
   dst=$home/.config/nvim
   apps_first_copy "$DEMIARCH_ROOT/packages/nvim/matugen-theme.lua" "$home/.local/state/nvim/matugen-theme.lua"
@@ -281,5 +281,65 @@ desktop_steam_setup() {
   managed_file "$DEMIARCH_ROOT/packages/steam/demiarch-steam" "$dest/usr/local/bin/demiarch-steam" 755
   apps_first_copy "$DEMIARCH_ROOT/packages/steam/millennium-config.json" "$home/.config/millennium/config.json"
   apps_first_copy "$DEMIARCH_ROOT/packages/steam/matugen.css" "$home/.local/state/demiarch/steam-matugen.css"
+  return 0
+}
+
+# ───────────────────────────────────────────────────────────────────────────────── fastfetch ──
+# desktop_fastfetch_setup: what the fastfetch module runs. bash is demiArch's shell, and it
+# reads ~/.config/demiarch/fastfetch.sh (a link, see fastfetch.conf) through ~/.bashrc. A missing
+# ~/.bashrc is written with that line. A ~/.bashrc of your own gets the line added at the end,
+# unless it already reads fastfetch.sh, so your own settings stay. A bash login shell (what
+# Ghostty and the ttys start) reads ~/.bash_profile, else ~/.bash_login, else ~/.profile, and
+# not ~/.bashrc, so the login file bash reads gets a line that reads ~/.bashrc, unless it
+# already does. When there is no login file, ~/.bash_profile is written with that line.
+# nushell users get the same banner: ~/.config/nushell/demiarch.nu (a link) is read through
+# config.nu when config.nu exists or nushell is installed. Ghostty keeps starting the account's
+# own shell.
+# DEMIARCH_SKIP_CONFIGS is honoured by the caller.
+
+# fastfetch_add_line FILE PATTERN TEXT COMMENT: append TEXT to FILE unless a line matches
+# PATTERN. A missing FILE is written with COMMENT and TEXT.
+fastfetch_add_line() {
+  local dst=$1 pattern=$2 text=$3 comment=$4
+  if [[ ! -e $dst && ! -L $dst ]]; then
+    apps_write_once "$dst" 644 <<CFG
+$comment
+$text
+CFG
+  elif [[ -f $dst ]] && ! grep -Eq "$pattern" "$dst"; then
+    if [[ -n ${DEMIARCH_DRY_RUN:-} ]]; then
+      echo "would add '$text' to $dst"
+    else
+      # Keep the file itself (permissions, and a link stays a link); end it with a newline first.
+      [[ -z $(tail -c1 "$dst") ]] || printf '\n' >> "$dst"
+      printf '%s\n%s\n' "$comment" "$text" >> "$dst"
+      echo "added '$text' to $dst"
+    fi
+  fi
+}
+
+desktop_fastfetch_setup() {
+  local home login
+  home=$(config_home)
+  fastfetch_add_line "$home/.bashrc" \
+    'demiarch/fastfetch\.sh' \
+    '[[ -r ~/.config/demiarch/fastfetch.sh ]] && . ~/.config/demiarch/fastfetch.sh' \
+    '# demiArch: fastfetch in the dA logo, colored by psy-gradient.'
+  if [[ -e $home/.bash_profile || -L $home/.bash_profile ]]; then login=$home/.bash_profile
+  elif [[ -e $home/.bash_login || -L $home/.bash_login ]]; then login=$home/.bash_login
+  elif [[ -e $home/.profile || -L $home/.profile ]]; then login=$home/.profile
+  else login=$home/.bash_profile
+  fi
+  fastfetch_add_line "$login" \
+    '(^|[[:space:];&])(\.|source)[[:space:]]+.*(\.bashrc|demiarch/fastfetch\.sh)' \
+    '[[ -r ~/.bashrc ]] && . ~/.bashrc' \
+    '# demiArch: a login shell reads ~/.bashrc too (fastfetch banner).'
+  if [[ -e $home/.config/nushell/config.nu || -L $home/.config/nushell/config.nu ]] \
+    || command -v nu >/dev/null 2>&1; then
+    fastfetch_add_line "$home/.config/nushell/config.nu" \
+      '^[[:space:]]*source(-env)?[[:space:]]+.*demiarch\.nu' \
+      'source demiarch.nu' \
+      '# demiArch: fastfetch in the dA logo, colored by psy-gradient.'
+  fi
   return 0
 }

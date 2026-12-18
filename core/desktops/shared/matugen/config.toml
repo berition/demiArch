@@ -13,6 +13,12 @@
 # your copy up and puts the link back, so keep a note of what you changed).
 [config]
 
+# The whole palette as "#hex = name" lines, the way berition keeps it. psy-gradient reads it
+# to color fastfetch with the wallpaper colors.
+[templates.base]
+input_path = './templates/_base.conf'
+output_path = '~/.config/matugen/_base.conf'
+
 [templates.hyprland]
 input_path = './templates/hyprland.lua'
 output_path = '~/.config/hypr/matugen/hyprland.lua'

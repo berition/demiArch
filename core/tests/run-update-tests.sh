@@ -1010,5 +1010,35 @@ check "rebuild: Colors gives up with a warning when re-theming hangs (#73)" reth
 
 
 echo
+# fastfetch: an existing install gets the dA fastfetch config, psy-gradient and the shell
+# integration on the next converge, which is what demiarch update runs. bash stays the shell:
+# Ghostty sets no command, and nushell is not installed for it.
+converge_links_fastfetch() {
+  local profile h link
+  for profile in standard tiling; do
+    fresh_machine; saved_state "$profile"
+    h=$FAKE/home/alex
+    run converge || { cat "$FAKE/out"; return 1; }
+    grep -Eq '^pacman -S .* fastfetch( |$)' "$FAKE/calls" || { cat "$FAKE/calls"; return 1; }
+    ! grep -Eq '^pacman -S .* nushell( |$)' "$FAKE/calls" || return 1
+    for link in fastfetch/config.jsonc:desktops/shared/fastfetch/config.jsonc \
+      fastfetch/logo.ascii:desktops/shared/fastfetch/logo.ascii \
+      demiarch/fastfetch.sh:desktops/shared/demiarch/fastfetch.sh \
+      nushell/demiarch.nu:desktops/shared/nushell/demiarch.nu \
+      matugen/templates/_base.conf:desktops/shared/matugen/templates/_base.conf; do
+      [[ $(link_of "${link%%:*}") == "$TOOLBOX/${link#*:}" ]] || { echo "link ${link%%:*}: $(link_of "${link%%:*}")"; return 1; }
+    done
+    [[ $(readlink "$h/.local/bin/psy-gradient") == "$TOOLBOX/packages/fastfetch/psy-gradient" ]] || return 1
+    [[ -x $h/.local/bin/psy-gradient ]] || return 1
+    grep -q 'demiarch/fastfetch\.sh' "$h/.bashrc" || { echo "no bashrc line"; return 1; }
+    ! grep -qE '^[[:space:]]*command[[:space:]]*=' "$TOOLBOX/desktops/shared/ghostty/demiarch.conf" || return 1
+    # A second converge adds nothing twice.
+    run converge || return 1
+    [[ $(grep -c 'demiarch/fastfetch\.sh' "$h/.bashrc") == 1 ]] || return 1
+  done
+}
+check "converge: fastfetch, the dA logo, psy-gradient and the bash banner are linked and wired on both desktops" \
+  converge_links_fastfetch
+
 echo "$passed passed, $failed failed"
 (( failed == 0 ))

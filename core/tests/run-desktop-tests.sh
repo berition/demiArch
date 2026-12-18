@@ -1857,5 +1857,10 @@ check "matugen: every post_hook is bounded by a timeout, swaync-client and hyprc
 check "network manager: native GTK3 app, nmcli backend, Waybar + Settings Hub wiring (mocked)" \
   bash "$repo/tests/test-network-manager.sh"
 
+# fastfetch: PSY's Dec 12 config with the dA logo, psy-gradient, bash and nushell integration,
+# and the matugen _base.conf palette.
+check "fastfetch: dA logo config, psy-gradient fallbacks, bash/nushell banner, profiles and matugen _base.conf" \
+  bash "$repo/tests/test-fastfetch.sh"
+
 printf '\n%d passed, %d failed\n' "$passed" "$failed"
 (( failed == 0 ))

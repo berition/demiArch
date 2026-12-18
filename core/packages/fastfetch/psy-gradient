@@ -1,0 +1,98 @@
+#!/usr/bin/env bash
+# ──────────────────────────────────────────────────────────────────────────────────────────────
+# psy-gradient: color whatever is piped in with a diagonal gradient taken from the matugen palette.
+#
+#   fastfetch | psy-gradient                         on_tertiary to on_tertiary_container (default)
+#   fastfetch | psy-gradient primary,secondary,tertiary    any number of stops, in order
+#   fastfetch | psy-gradient '#ff0080,#00c0ff'       plain hex colors work too
+#
+# Color names are the ones in ~/.config/matugen/_base.conf, which matugen regenerates with the
+# wallpaper, so the gradient follows the theme with nothing else to set up. demiArch writes the
+# same palette for Hyprland as well (~/.config/hypr/matugen/hyprland.lua, every color as
+# m_<name>), so that file is read when _base.conf is not there yet, and until matugen has run
+# at all the gradient uses demiArch's first palette (berition's).
+# ──────────────────────────────────────────────────────────────────────────────────────────────
+set -euo pipefail
+config=${XDG_CONFIG_HOME:-$HOME/.config}
+palette=${MATUGEN_BASE:-$config/matugen/_base.conf}
+hypr_palette=${MATUGEN_HYPR:-$config/hypr/matugen/hyprland.lua}
+export LC_ALL=C.UTF-8   # so awk counts characters, not bytes
+
+# lookup NAME: the color NAME from _base.conf, else from the Hyprland colors, else from the
+# first palette. Prints nothing when no source has it.
+lookup() {
+  local n=$1 h=''
+  if [[ -r $palette ]]; then
+    h=$(awk -v n="$n" '$2 == "=" && $3 == n { print $1; exit }' "$palette" 2>/dev/null) || true
+  fi
+  if [[ ! ${h:-} =~ ^#[0-9a-fA-F]{6}$ && -r $hypr_palette ]]; then
+    h=$(sed -n "s/^[[:space:]]*m_${n}[[:space:]]*=[[:space:]]*\"rgba(\([0-9a-fA-F]\{6\}\).*/#\1/p" \
+      "$hypr_palette" 2>/dev/null | head -n1) || true
+  fi
+  if [[ ! ${h:-} =~ ^#[0-9a-fA-F]{6}$ ]]; then
+    h=$(awk -v n="$n" '$2 == "=" && $3 == n { print $1; exit }' <<< "$first_palette") || true
+  fi
+  [[ ${h:-} =~ ^#[0-9a-fA-F]{6}$ ]] && printf '%s' "$h"
+  return 0
+}
+
+# The first palette: berition's, the one demiArch shows until matugen writes the wallpaper's.
+first_palette='#c1c1ff = primary
+#e1dfff = on_primary_container
+#c5c4dd = secondary
+#e4e1e9 = on_surface
+#e9b9d3 = tertiary
+#c1c1ff = on_tertiary
+#e9b9d3 = on_tertiary_container'
+
+hexes=()
+IFS=, read -ra names <<< "${1:-on_tertiary,on_tertiary_container}"
+for n in "${names[@]}"; do
+  if [[ $n == '#'* ]]; then h=$n
+  else h=$(lookup "$n")
+  fi
+  [[ ${h:-} =~ ^#[0-9a-fA-F]{6}$ ]] || { echo "psy-gradient: unknown color '$n'" >&2; exit 1; }
+  hexes+=("$h")
+done
+(( ${#hexes[@]} >= 2 )) || { echo "psy-gradient: give at least two colors" >&2; exit 1; }
+
+exec gawk -v stops="${hexes[*]}" '
+BEGIN {
+  n = split(stops, S, " ")
+  for (i = 1; i <= n; i++) {
+    R[i] = strtonum("0x" substr(S[i], 2, 2))
+    G[i] = strtonum("0x" substr(S[i], 4, 2))
+    B[i] = strtonum("0x" substr(S[i], 6, 2))
+  }
+}
+# Position t runs from 0 to 1 and picks a spot along the stops.
+function paint(t,   x, i, f) {
+  x = t * (n - 1); i = int(x); if (i > n - 2) i = n - 2; f = x - i
+  return sprintf("\033[38;2;%d;%d;%dm", R[i+1] + (R[i+2] - R[i+1]) * f,
+                                         G[i+1] + (G[i+2] - G[i+1]) * f,
+                                         B[i+1] + (B[i+2] - B[i+1]) * f)
+}
+# Read everything first, so the gradient can span the whole block.
+{
+  gsub(/\033\[[0-9;]*m/, "")          # drop any colors already there
+  L[NR] = $0
+  w = length(gensub(/\033\[[0-9;?]*[A-Za-z]/, "", "g", $0)); if (w > W) W = w
+}
+END {
+  total = W + 2 * NR; if (total < 1) total = 1
+  for (r = 1; r <= NR; r++) {
+    line = L[r]; col = 0; out = ""
+    while (line != "") {
+      if (match(line, /^\033\[[0-9;?]*[A-Za-z]/)) {       # cursor moves pass through untouched
+        seq = substr(line, 1, RLENGTH); line = substr(line, RLENGTH + 1)
+        out = out seq
+        if (seq ~ /G$/) col = substr(seq, 3, length(seq) - 3) - 1   # keep column in step
+      } else {
+        ch = substr(line, 1, 1); line = substr(line, 2)
+        out = out ((ch == " ") ? ch : paint((col + 2 * (r - 1)) / total) ch)
+        col++
+      }
+    }
+    print out "\033[0m"
+  }
+}'
