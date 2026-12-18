@@ -1,8 +1,19 @@
 # demiArch
 
-An Arch Linux installer and toolbox. Flash a USB stick once, answer a few
-plain questions, and get a complete system that you can keep current without
-flashing a new stick.
+**A semi-declarative Arch Linux + Hyprland desktop: Nix-like reproducibility
+without leaving Arch.**
+
+Flash a USB stick once, answer a few plain questions, and get a complete
+Arch Linux system with a polished Hyprland desktop. From then on, one
+command, `demiarch update`, brings demiArch, the system packages, and every
+desktop setting back in line with the current release.
+
+<p align="center">
+  <a href="https://psyberition.dev/dA/wiki/"><b>📖 Wiki &amp; documentation</b></a> ·
+  <a href="https://github.com/berition/demiArch/releases"><b>📦 Releases</b></a> ·
+  <a href="https://github.com/berition/demiArch/releases/tag/iso-latest"><b>💿 Download the ISO</b></a> ·
+  <a href="#install"><b>🚀 Install</b></a>
+</p>
 
 [![License: 0BSD](https://img.shields.io/badge/license-0BSD-blue.svg)](LICENSE)
 [![Latest release](https://img.shields.io/github/v/release/berition/demiArch?sort=semver)](https://github.com/berition/demiArch/releases/latest)
@@ -19,16 +30,85 @@ flashing a new stick.
 demiArch is early. Read the review page — or a `--dry-run` plan on your own
 machine — before you confirm.
 
-## What you get
+## Why demiArch
 
-- A complete Arch Linux system on the disks you pick, booting in UEFI mode.
-- Drivers chosen for this computer: CPU microcode, graphics (NVIDIA, AMD, or
-  Intel), including laptops with two GPUs.
-- A desktop, if you want one, or a text login if you don't.
-- A text login screen that starts the desktop. The account you create can use
-  sudo; the root account is locked.
-- One command later, `demiarch update`, to bring demiArch, the system, and
-  your desktop settings up to date.
+- **Reproducible, the Arch way.** The desktop is described by the demiArch
+  release itself: packages, services, and config files. `demiarch rebuild`
+  makes the machine match that release again, so settings you changed by
+  hand go back to what the release ships (your file is backed up first),
+  and a missing default app comes back. You still get plain Arch underneath:
+  pacman, the AUR, and your own files.
+- **One command to stay current.** `demiarch update` fetches the latest
+  release, upgrades the system, rebuilds the desktop, and tells you in plain
+  words whether to reboot.
+- **Hardware picked for you.** CPU microcode and graphics drivers (NVIDIA,
+  AMD, or Intel, including laptops with two GPUs) are chosen from the
+  hardware that is detected.
+- **A desktop that looks finished.** Floating Waybar pills, native GTK3
+  settings apps, and colors generated from your wallpaper.
+
+## What's in v0.1.21
+
+### One desktop, two modes: Standard and Tiling
+
+Standard (floating windows, title bars, Alt+Tab, mouse-driven) and Tiling
+(windows side by side, keyboard-driven) are two modes of one desktop. Switch
+instantly with **`Super+Alt+M`**, the Standard / Tiling button in the bottom
+right panel, or `demiarch mode toggle`. The installer only picks which mode
+the desktop starts in, and your choice is kept across logins. Both modes
+share the same panels, in-place window minimize and restore from the
+taskbar, and the global app menu of the focused app in the top panel.
+
+### Six floating Waybar pills, plus per-workspace taskbar pills
+
+Two transparent bars carry six floating pills, each anchored flush to a
+screen edge:
+
+| | Left | Center | Right |
+| --- | --- | --- | --- |
+| **Top** | `dA` Settings Hub button, window title, global app menu | Clock | Power |
+| **Bottom** | Apps | Workspaces, each in its own pill | Tray, status, Standard / Tiling button |
+
+Each workspace gets its own outer pill holding its open windows as cards.
+An empty workspace shows its number card instead, and the active workspace
+pops up above the others. The cards inside a pill share grouped corners, so
+they read as one piece.
+
+### Settings without a terminal
+
+- **`dA` Settings Hub** — click the `dA` button in the top left to open a
+  searchable list of every built-in settings app. The same apps also show
+  up in the app launcher.
+- **Display Settings** — resolution, refresh rate, and scale for each
+  monitor, applied live with a "Keep these display settings?" countdown that
+  reverts on its own, and a reset back to the auto-detected settings
+  (highest refresh rate, detected scale).
+- **Wallpaper Manager** — a native Python + GTK3 thumbnail gallery: preview
+  or set any wallpaper, choose which ones rotate, and import new ones.
+  Pictures and videos (`.mp4`, `.mov`, `.webm`, `.mkv`, played by
+  `mpvpaper`) both work, and [matugen](https://github.com/InioX/matugen)
+  recolors the desktop to match.
+- **Network Manager** — a native Python + GTK3 window for Wi-Fi, wired
+  connections, VPNs, and saved profiles, also opened from the network pill.
+
+### Menus, icons, and polish
+
+- **Corner-anchored Rofi menus.** Menus opened from a bar button (Apps,
+  Settings, Power) sit flush in the true screen corner over the bar, with
+  only the inner corner rounded. Keyboard-launched menus stay centered. The
+  selected row is filled with the matugen accent gradient, from `primary`
+  to `tertiary`, with dark text, so it is easy to spot.
+- **Wallpaper-driven colors.** matugen generates the palette from the
+  current wallpaper for Hyprland, Waybar, Rofi, SwayNC, Ghostty, and more.
+  `Super+Alt+B` goes to the next wallpaper, `Super+Alt+C` takes colors from
+  what is on the screen.
+- **`Papirus-Dark` icons** for GTK 3/4 apps, gsettings, and Rofi.
+- **Maple Mono NF**, in its cursive (italic) face across the desktop UI,
+  upright in terminals.
+- **SwayNC notifications** at the top center of the screen.
+- **`fastfetch` with the `dA` logo**, shown in a diagonal gradient of your
+  wallpaper colors. The logo comes in a 9-line and an 8-line version, picked
+  to line up with the info rows on your machine.
 
 ## Install
 
@@ -63,7 +143,15 @@ The first boot opens the login screen and starts the desktop you chose.
 
 To do this from a terminal only, with no desktop, see
 [Install from a terminal](docs/install-terminal.md). More guides are in the
-[documentation index](docs/README.md).
+[documentation index](docs/README.md) and the
+[wiki](https://psyberition.dev/dA/wiki/).
+
+From the official Arch ISO, the bootstrap works too (see
+[Install from the official Arch ISO](#install-from-the-official-arch-iso)):
+
+```
+curl -fsSL https://raw.githubusercontent.com/berition/demiArch/main/install.sh | bash
+```
 
 ### Desktop choices
 
@@ -121,7 +209,7 @@ them with every one ticked; press Space to untick any you don't want.
 - **GNOME Files** (nautilus, file manager, Super+E on the standard desktop, Super+D on the tiling one).
 - **btop** (system monitor), in the wallpaper colors. The launcher opens it
   through `demiarch-btop`, which restarts it when the colors change.
-- **Neovim**, with PSY's berition config (lazy.nvim, base16 colors from the
+- **Neovim**, with the berition config (lazy.nvim, base16 colors from the
   wallpaper). It is copied to `~/.config/nvim` only when you have none; the first
   start fetches the plugins.
 - **Spotify** (`spotify-launcher`), themed by Spicetify in the wallpaper colors.
@@ -144,14 +232,17 @@ pages, set `DEMIARCH_SKIP_APPS` (for example `DEMIARCH_SKIP_APPS=nautilus`).
 
 ## After install
 
-`demiarch` is on your path. Run it with no arguments for a menu, or call a
-tool by name.
-
 To keep the machine current:
 
 ```
 demiarch update
 ```
+
+`demiarch` is on your path. Run it with no arguments for a menu, or call a
+tool by name. It follows your update channel: `main` (the latest stable
+release, the default) or `staging` (the staging branch). Switch with
+`demiarch channel set staging` or `demiarch channel set main`, or from the
+`dA` Settings Hub under **Update channel**.
 
 It updates demiArch itself, upgrades system packages (pacman lists the
 changes and asks first), refreshes your desktop settings, and then says in
