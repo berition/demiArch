@@ -740,7 +740,10 @@ mode = bottom["custom/mode"]
 assert mode["exec"] == "demiarch mode status --waybar" and mode["return-type"] == "json"
 assert mode["signal"] == 9 and mode["on-click"] == "demiarch mode toggle"
 assert top["custom/settings"]["format"] == "dA"
-assert top["margin-top"] == bottom["margin-bottom"] == 8
+# Both bars are flush against the screen edges (#45): no margin on any side.
+assert top["margin-top"] == bottom["margin-bottom"] == 0
+assert top.get("margin-left", 0) == top.get("margin-right", 0) == 0
+assert bottom.get("margin-left", 0) == bottom.get("margin-right", 0) == 0
 assert top.get("margin-bottom", 0) == bottom.get("margin-top", 0) == 0
 for key in ("height", "spacing", "margin-left", "margin-right", "layer"):
     assert top[key] == bottom[key], key
@@ -748,8 +751,9 @@ for key in ("height", "spacing", "margin-left", "margin-right", "layer"):
   [[ -x $repo/desktops/shared/waybar/taskbar.sh && -x $repo/desktops/shared/waybar/appmenu.py && -x $repo/desktops/shared/waybar/appmenu-slot.sh ]]
 }
 
-# Adaptive pill corners: the corners facing the screen edge(s) a pill sits near are 4px,
-# and the corners opposite them keep the original 10px (clockwise from the top left).
+# Edge-anchored pill corners (#45): every corner of a pill that touches a screen edge is square
+# (0px), and only the corners facing into the screen keep the normal 10px. The bottom centre
+# group is no longer a pill; it holds the workspace cards (workspace_cards_ok).
 adaptive_pill_corners_ok() {
   local css=$repo/desktops/shared/waybar/style.css
   local selector radii
@@ -757,13 +761,41 @@ adaptive_pill_corners_ok() {
     [[ $(sed -n "/^$selector {/,/^}/p" "$css" | sed -n 's/^  border-radius: \(.*\);$/\1/p') == "$radii" ]] \
       || return 1
   done <<'EOF'
-window#waybar\.demiarch-top \.modules-left|4px 4px 10px 4px
-window#waybar\.demiarch-top \.modules-center|4px 4px 10px 10px
-window#waybar\.demiarch-top \.modules-right|4px 4px 4px 10px
-window#waybar\.demiarch-bottom \.modules-left|4px 10px 4px 4px
-window#waybar\.demiarch-bottom \.modules-center|10px 10px 4px 4px
-window#waybar\.demiarch-bottom \.modules-right|10px 4px 4px 4px
+window#waybar\.demiarch-top \.modules-left|0 0 10px 0
+window#waybar\.demiarch-top \.modules-center|0 0 10px 10px
+window#waybar\.demiarch-top \.modules-right|0 0 0 10px
+window#waybar\.demiarch-bottom \.modules-left|0 10px 0 0
+window#waybar\.demiarch-bottom \.modules-right|10px 0 0 0
 EOF
+  # None of the old 4px floating-gap radii remain.
+  ! grep -Eq 'border-radius:[^;]*\b4px 4px 10px|border-radius: (4px 10px|10px 10px 4px|10px 4px)' "$css"
+}
+
+# The bottom workspace row is a line of distinct Arcessa-style grouped cards with a small gap,
+# flush with the bottom edge, and the active workspace pops up to the full bar height with full
+# top rounding instead of an active highlight color (#45).
+css_rule() { awk -v sel="$1" '$0 == sel " {" { on = 1 } on { print } on && /^}/ { exit }' "$repo/desktops/shared/waybar/style.css"; }
+workspace_cards_ok() {
+  local group cards active
+  group=$(css_rule 'window#waybar.demiarch-bottom .modules-center')
+  grep -q 'background: transparent;' <<< "$group" && grep -q 'border: none;' <<< "$group" || return 1
+  ! grep -q 'border-radius' <<< "$group" || return 1
+  cards=$(css_rule '#workspaces button')
+  grep -q 'background: alpha(@surface, 0.88);' <<< "$cards" || return 1
+  grep -q 'border: 2px solid alpha(@primary, 0.35);' <<< "$cards" || return 1
+  # Small gap between neighbouring cards (2px on each side), no gap under them.
+  grep -Eq '^  margin: [0-9]+px [1-4]px 0 [1-4]px;$' <<< "$cards" || return 1
+  # Inner shared edges are tighter (4px); bottom corners are square against the bottom edge.
+  grep -q '^  border-radius: 4px 4px 0 0;$' <<< "$cards" || return 1
+  grep -q '^  border-top-left-radius: 10px;$' <<< "$(css_rule '#workspaces button:first-child')" || return 1
+  grep -q '^  border-top-right-radius: 10px;$' <<< "$(css_rule '#workspaces button:last-child')" || return 1
+  active=$(css_rule '#workspaces button.active')
+  grep -q '^  margin-top: 0;$' <<< "$active" || return 1
+  grep -q '^  border-radius: 10px 10px 0 0;$' <<< "$active" || return 1
+  ! grep -q 'background\|box-shadow' <<< "$active" || return 1
+  # The old active highlight no longer applies to workspace buttons.
+  ! grep -q '^#workspaces button.active,$' <<< "$(sed -n '/^#workspaces .taskbar-window.active {/,/^}/p' "$repo/desktops/shared/waybar/style.css")" || return 1
+  ! sed -n '/^#workspaces button.active,/,/^}/p' "$repo/desktops/shared/waybar/style.css" | grep -q 'background: alpha(@primary' || return 1
 }
 
 # Both bars are transparent, and each of the six module groups is its own floating pill: top
@@ -788,6 +820,7 @@ floating_pills_ok() {
   grep -q 'border: 2px solid alpha(@primary, 0.35);' <<< "$pills" || return 1
   ! grep -q 'border-radius' <<< "$pills" || return 1
   adaptive_pill_corners_ok || return 1
+  workspace_cards_ok || return 1
   ! grep -q 'standard-top\|standard-bottom' "$css" || return 1
   grep -q '^#custom-mode {' "$css" && grep -q '^#custom-settings {' "$css"
 }
@@ -1237,7 +1270,7 @@ global_app_menu_ok() {
 
 check "the shared bar config is valid: six panels, workspaces 1-5 with inline taskbars" bars_ok
 check "global app menu registrar, slots, title fallback and unit tests" global_app_menu_ok
-check "both bars are transparent with six floating pills" floating_pills_ok
+check "both bars are transparent with edge-anchored floating pills and grouped workspace cards" floating_pills_ok
 check "native still works and means tiling" native_means_tiling
 check "a dry run links every file and writes the hardware layer" dry_run_links
 check "the desktops use ly instead of SDDM" ly_replaces_sddm

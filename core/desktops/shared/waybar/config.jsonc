@@ -1,12 +1,13 @@
-// demiArch desktop: two transparent bars whose six module groups are styled as separate
-// floating pills in style.css, the same in Standard and Tiling mode (like the psyberition.dev
-// demo):
+// demiArch desktop: two transparent bars whose module groups are styled in style.css as separate
+// floating pills flush against their screen edges (no margins), the same in Standard and Tiling
+// mode (like the psyberition.dev demo):
 //   top left      the dA settings button, the active window's title (always shown), then the
 //                 focused app's global menu (File, Edit, …) when it exports one
 //   top center    clock
 //   top right     power button
 //   bottom left   Apps (the rofi drawer)
-//   bottom center workspaces 1 to 5, each with its own inline taskbar of open windows, in one pill
+//   bottom center workspaces 1 to 5, each with its own inline taskbar of open windows, each
+//                 workspace its own grouped card; the active one pops up taller
 //   bottom right  system tray and status, with the Standard / Tiling mode button
 // Switching modes never changes these bars; only the mode button's icon changes.
 [
@@ -15,10 +16,10 @@
     "layer": "bottom",
     "height": 44,
     "spacing": 6,
-    "margin-left": 12,
-    "margin-right": 12,
+    "margin-left": 0,
+    "margin-right": 0,
     "position": "top",
-    "margin-top": 8,
+    "margin-top": 0,
     "margin-bottom": 0,
     "modules-left": [
       "custom/settings",
@@ -135,11 +136,11 @@
     "layer": "bottom",
     "height": 44,
     "spacing": 6,
-    "margin-left": 12,
-    "margin-right": 12,
+    "margin-left": 0,
+    "margin-right": 0,
     "position": "bottom",
     "margin-top": 0,
-    "margin-bottom": 8,
+    "margin-bottom": 0,
     "modules-left": [
       "custom/start"
     ],
