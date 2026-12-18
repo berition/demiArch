@@ -1481,5 +1481,10 @@ check "wallpaper manager: enabled/ rotation toggles, image/video preview, rofi U
 check "rofi anchoring: keybinds centred, Waybar corner buttons anchored, backdrop kept (mock rofi)" \
   bash "$repo/tests/test-rofi-anchor.sh"
 
+# The Waybar clock follows the user's locale (demiArch #49): date order and 12/24 hour time from
+# LC_ALL / LC_TIME / LANG / /etc/locale.conf, rendered by clock-locale.sh when bar.sh starts Waybar.
+check "clock locale: locale date order, 12/24 hour time, bar.sh render and deploy (mocked)" \
+  bash "$repo/tests/test-clock-locale.sh"
+
 printf '\n%d passed, %d failed\n' "$passed" "$failed"
 (( failed == 0 ))

@@ -23,7 +23,22 @@ start() {
   default=$(dirname "$(readlink -f "${XDG_CONFIG_HOME:-$HOME/.config}/waybar/style.css")")/colors.css
   [[ -e $colors || ! -f $default ]] || cp "$default" "$colors"
   rm -f "$state_file"
-  waybar >/dev/null 2>&1 &
+  # The clock follows the user's locale (#49): start Waybar with a copy of its config whose
+  # clock format is set for the locale, rendered fresh on every start. Without the helper or
+  # when rendering fails, Waybar starts with its own config as before.
+  local config=${XDG_CONFIG_HOME:-$HOME/.config}/waybar/config.jsonc
+  local helper=${XDG_CONFIG_HOME:-$HOME/.config}/waybar/clock-locale.sh
+  local rendered=${XDG_RUNTIME_DIR:-/tmp}/demiarch-waybar-config.jsonc
+  local -a options=()
+  if [[ -x $helper && -f $config ]] && "$helper" render "$config" > "$rendered.tmp" 2>/dev/null &&
+      [[ -s $rendered.tmp ]]; then
+    mv -f "$rendered.tmp" "$rendered"
+    # The style is looked up next to the config, so name it explicitly.
+    options=(-c "$rendered" -s "${XDG_CONFIG_HOME:-$HOME/.config}/waybar/style.css")
+  else
+    rm -f "$rendered.tmp"
+  fi
+  waybar "${options[@]}" >/dev/null 2>&1 &
   disown
 }
 

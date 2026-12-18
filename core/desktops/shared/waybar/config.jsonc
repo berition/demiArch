@@ -121,6 +121,9 @@
       "signal": 10,
       "escape": true
     },
+    // The date order and 12/24 hour time follow the user's locale (#49): bar.sh starts Waybar
+    // with a copy of this file rendered by clock-locale.sh. Started directly, the clock shows
+    // this day-first 24 hour format.
     "clock": {
       "format": "{:%H:%M  %a %d %b}",
       "tooltip-format": "<tt>{calendar}</tt>"
