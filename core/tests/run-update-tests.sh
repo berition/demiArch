@@ -1048,5 +1048,35 @@ converge_links_fastfetch() {
 check "converge: fastfetch, the dA logo, psy-gradient and the bash banner are linked and wired on both desktops" \
   converge_links_fastfetch
 
+# Icons (demiArch #89): an existing install gets papirus-icon-theme and the Papirus-Dark
+# default icon theme in the GTK 3 and GTK 4 settings on the next converge, which is what
+# demiarch update runs. A second converge changes nothing.
+converge_sets_icon_theme() {
+  local profile h
+  for profile in standard tiling; do
+    fresh_machine; saved_state "$profile"
+    h=$FAKE/home/alex
+    run converge || { cat "$FAKE/out"; return 1; }
+    grep -Eq '^pacman -S .* papirus-icon-theme( |$)' "$FAKE/calls" || { cat "$FAKE/calls"; return 1; }
+    grep -qx 'gtk-icon-theme-name=Papirus-Dark' "$h/.config/gtk-3.0/settings.ini" || return 1
+    grep -qx 'gtk-icon-theme-name=Papirus-Dark' "$h/.config/gtk-4.0/settings.ini" || return 1
+    cp "$h/.config/gtk-3.0/settings.ini" "$FAKE/gtk3.before"
+    cp "$h/.config/gtk-4.0/settings.ini" "$FAKE/gtk4.before"
+    run converge || return 1
+    cmp -s "$h/.config/gtk-3.0/settings.ini" "$FAKE/gtk3.before" || return 1
+    cmp -s "$h/.config/gtk-4.0/settings.ini" "$FAKE/gtk4.before" || return 1
+  done
+}
+check "converge: papirus-icon-theme is installed and Papirus-Dark is the GTK icon theme on both desktops (#89)"   converge_sets_icon_theme
+
+converge_dry_run_icon_theme() {
+  fresh_machine; saved_state standard
+  run converge --dry-run || return 1
+  out_has 'would install from the repositories: .*papirus-icon-theme' || { cat "$FAKE/out"; return 1; }
+  out_has 'would write .*/.config/gtk-3.0/settings.ini with gtk-icon-theme-name=Papirus-Dark' || return 1
+  [[ ! -e $FAKE/home/alex/.config/gtk-3.0 && ! -e $FAKE/home/alex/.config/gtk-4.0 ]]
+}
+check "converge --dry-run: reports papirus-icon-theme and the GTK icon theme and writes nothing (#89)"   converge_dry_run_icon_theme
+
 echo "$passed passed, $failed failed"
 (( failed == 0 ))

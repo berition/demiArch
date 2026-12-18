@@ -3,6 +3,7 @@
 configuration {
   modes:              "drun";
   show-icons:         true;
+  icon-theme:         "Papirus-Dark";
   click-to-exit:      true;
   hover-select:       true;
   me-select-entry:    "";

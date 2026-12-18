@@ -573,3 +573,132 @@ desktop_pipewire_setup() {
   fi
   return 0
 }
+
+# ───────────────────────────────────────────────────────────────────────────── icons (#89) ──
+# desktop_icons_setup: the icons module's setup step, run on install and on every demiarch
+# converge (so on every demiarch update). Papirus-Dark (papirus-icon-theme) becomes the
+# default icon theme, without taking over a choice made by hand:
+#   - GTK 3 and GTK 4: gtk-icon-theme-name=Papirus-Dark goes into ~/.config/gtk-3.0/settings.ini
+#     and ~/.config/gtk-4.0/settings.ini when the file names no icon theme yet. Other settings
+#     in the file stay as they are, and a file that already names an icon theme is left alone.
+#     A file that already names an icon theme is left alone, so a theme picked by hand stays.
+#   - gsettings: org.gnome.desktop.interface icon-theme is set to Papirus-Dark once, only while
+#     it is still the schema default (Adwaita). libadwaita and GTK read gsettings before the
+#     settings.ini files. Without gsettings, without the schema, or without a running session
+#     of the account (no /run/user/<uid>/bus: the install, a chroot, a headless machine) this
+#     part waits for a later update. A value other than Adwaita counts as picked by hand. Either
+#     way the one-time marker ~/.local/state/demiarch/icon-theme-default is written, and
+#     gsettings is never touched again. Every gsettings call runs as the account with its
+#     session bus, under a short timeout, and a problem is never a failed install or update.
+#     The login does not set the icon theme again (autostart.lua), so a later choice stays.
+desktop_icons_theme=Papirus-Dark
+desktop_icons_timeout=${DEMIARCH_ICONS_TIMEOUT:-10}
+
+# desktop_icons_chown PATH: PATH belongs to the account when this runs as root.
+desktop_icons_chown() {
+  local user
+  [[ $EUID -eq 0 ]] || return 0
+  user=$(config_user)
+  chown -h "$user:$(id -gn "$user")" "$1"
+}
+
+# desktop_icons_gtk_file FILE: add the icon theme to one GTK settings.ini when it names none.
+desktop_icons_gtk_file() {
+  local file=$1 tmp real
+  if [[ -e $file || -L $file ]]; then
+    # A key of its own, in any letter case, with or without spaces around the =.
+    if grep -qiE '^[[:space:]]*gtk-icon-theme-name[[:space:]]*=' "$file" 2>/dev/null; then
+      return 0
+    fi
+    if [[ -n ${DEMIARCH_DRY_RUN:-} ]]; then
+      echo "would add gtk-icon-theme-name=$desktop_icons_theme to $file"
+      return 0
+    fi
+    # Edit a linked file in place of its target, so the link stays.
+    real=$(readlink -f "$file")
+    tmp=$(mktemp "${TMPDIR:-/tmp}/demiarch-icons.XXXXXX") || return 0
+    if grep -qiE '^[[:space:]]*\[Settings\][[:space:]]*$' "$real"; then
+      awk -v theme="$desktop_icons_theme" '
+        { print }
+        !done && tolower($0) ~ /^[[:space:]]*\[settings\][[:space:]]*$/ {
+          print "gtk-icon-theme-name=" theme; done = 1
+        }' "$real" > "$tmp"
+    else
+      { printf '[Settings]\ngtk-icon-theme-name=%s\n' "$desktop_icons_theme"; cat "$real"; } > "$tmp"
+    fi
+    cat "$tmp" > "$real" && rm -f "$tmp"
+    echo "icons: $file now uses the $desktop_icons_theme icon theme"
+    return 0
+  fi
+  if [[ -n ${DEMIARCH_DRY_RUN:-} ]]; then
+    echo "would write $file with gtk-icon-theme-name=$desktop_icons_theme"
+    return 0
+  fi
+  ensure_user_dir "$(dirname "$file")"
+  printf '[Settings]\ngtk-icon-theme-name=%s\n' "$desktop_icons_theme" > "$file"
+  chmod 644 "$file"
+  desktop_icons_chown "$file"
+  echo "wrote $file"
+}
+
+# desktop_icons_gsettings COMMAND...: gsettings as the account, with its session bus.
+desktop_icons_gsettings() {
+  local -a cmd
+  if [[ $EUID -eq 0 && $icons_user != root ]]; then
+    cmd=(runuser -u "$icons_user" -- env HOME="$icons_home" USER="$icons_user"
+         LOGNAME="$icons_user" XDG_RUNTIME_DIR="$icons_runtime"
+         DBUS_SESSION_BUS_ADDRESS="unix:path=$icons_runtime/bus" gsettings "$@")
+  else
+    cmd=(env HOME="$icons_home" XDG_RUNTIME_DIR="$icons_runtime"
+         DBUS_SESSION_BUS_ADDRESS="unix:path=$icons_runtime/bus" gsettings "$@")
+  fi
+  if command -v timeout >/dev/null 2>&1; then
+    timeout --kill-after=2 "$desktop_icons_timeout" "${cmd[@]}" </dev/null 2>/dev/null
+  else
+    "${cmd[@]}" </dev/null 2>/dev/null
+  fi
+}
+
+desktop_icons_setup() {
+  local icons_user icons_home icons_runtime icons_state marker uid current
+  icons_user=$(config_user 2>/dev/null) || return 0
+  icons_home=$(config_home "$icons_user" 2>/dev/null) || return 0
+
+  desktop_icons_gtk_file "$icons_home/.config/gtk-3.0/settings.ini"
+  desktop_icons_gtk_file "$icons_home/.config/gtk-4.0/settings.ini"
+
+  icons_state=${XDG_STATE_HOME:-$icons_home/.local/state}/demiarch
+  [[ $icons_user == "${USER:-}" && $EUID -ne 0 ]] || icons_state=$icons_home/.local/state/demiarch
+  marker=$icons_state/icon-theme-default
+  [[ -e $marker ]] && return 0
+
+  command -v gsettings >/dev/null 2>&1 || return 0
+  uid=$(id -u "$icons_user" 2>/dev/null) || return 0
+  icons_runtime=${DEMIARCH_RUN_USER_ROOT:-/run/user}/$uid
+  # No session bus: dconf cannot be reached, so try again on a later update.
+  [[ -S $icons_runtime/bus ]] || return 0
+  # The schema comes with gsettings-desktop-schemas; without it there is nothing to set.
+  gsettings list-keys org.gnome.desktop.interface 2>/dev/null | grep -qx icon-theme || return 0
+
+  if [[ -n ${DEMIARCH_DRY_RUN:-} ]]; then
+    echo "would set the gsettings icon theme to $desktop_icons_theme, unless another one was picked"
+    return 0
+  fi
+
+  current=$(desktop_icons_gsettings get org.gnome.desktop.interface icon-theme || true)
+  current=${current//\'/}
+  current=${current//[$'\r\n']/}
+  [[ -n $current ]] || return 0
+  if [[ $current == "$desktop_icons_theme" ]]; then
+    :
+  elif [[ $current == Adwaita ]]; then
+    desktop_icons_gsettings set org.gnome.desktop.interface icon-theme "$desktop_icons_theme" || return 0
+    echo "icons: the gsettings icon theme is $desktop_icons_theme"
+  else
+    echo "icons: the gsettings icon theme stays $current, which was picked by hand"
+  fi
+  ensure_user_dir "$icons_state"
+  printf '%s\n' "$desktop_icons_theme" > "$marker"
+  desktop_icons_chown "$marker"
+  return 0
+}

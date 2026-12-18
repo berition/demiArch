@@ -2023,5 +2023,11 @@ check "fastfetch: dA logo config, psy-gradient fallbacks, bash/nushell banner, p
 check "sound: IEC958 is not the default output, stuck installs recover on update (#78, mocked)" \
   bash "$repo/tests/test-wireplumber-iec958.sh"
 
+
+# Papirus-Dark icon theme (demiArch #89): the icons module installs papirus-icon-theme, both
+# desktops include it, rofi uses the Papirus-Dark icon theme, and the setup step writes the
+# GTK 3/4 icon theme and sets gsettings once, without touching a theme picked by hand.
+check "icons: papirus-icon-theme and the Papirus-Dark default icon theme (#89, mocked)"   bash "$repo/tests/test-icon-theme.sh"
+
 printf '\n%d passed, %d failed\n' "$passed" "$failed"
 (( failed == 0 ))
