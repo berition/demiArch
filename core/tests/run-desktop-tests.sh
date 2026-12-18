@@ -686,6 +686,15 @@ ws = bottom["hyprland/workspaces"]
 assert ws["persistent-workspaces"] == {"*": [1, 2, 3, 4, 5]}
 tb = ws["workspace-taskbar"]
 assert tb["enable"] is True and "{address}" in tb["on-click-window"] and "{button}" in tb["on-click-window"]
+# Waybar only reads workspace-taskbar when the module format contains {windows}; without it the
+# inline taskbar is silently skipped and no windows show inside the workspace buttons (#37).
+for bar in bars:
+    for name, mod in bar.items():
+        if name.split("#")[0] == "hyprland/workspaces" and isinstance(mod, dict):
+            taskbar = mod.get("workspace-taskbar")
+            if isinstance(taskbar, dict) and taskbar.get("enable") is True:
+                assert "{windows}" in mod.get("format", "{name}"), "%s: %s format needs {windows} for its taskbar" % (bar.get("name"), name)
+assert ws["format"] == "{name}{windows}", "workspace number, then its windows, with no trailing space when empty"
 mode = bottom["custom/mode"]
 assert mode["exec"] == "demiarch mode status --waybar" and mode["return-type"] == "json"
 assert mode["signal"] == 9 and mode["on-click"] == "demiarch mode toggle"

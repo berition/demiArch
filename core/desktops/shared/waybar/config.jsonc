@@ -165,7 +165,7 @@
     // focuses it (switching to its workspace), middle-click closes it, right-click minimizes it
     // in Standard mode (taskbar.sh). Clicking the number switches to that workspace.
     "hyprland/workspaces": {
-      "format": "{name}",
+      "format": "{name}{windows}",
       "sort-by": "number",
       "persistent-workspaces": {
         "*": [1, 2, 3, 4, 5]
