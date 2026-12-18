@@ -748,6 +748,24 @@ for key in ("height", "spacing", "margin-left", "margin-right", "layer"):
   [[ -x $repo/desktops/shared/waybar/taskbar.sh && -x $repo/desktops/shared/waybar/appmenu.py && -x $repo/desktops/shared/waybar/appmenu-slot.sh ]]
 }
 
+# Adaptive pill corners: the corners facing the screen edge(s) a pill sits near are 4px,
+# and the corners opposite them keep the original 10px (clockwise from the top left).
+adaptive_pill_corners_ok() {
+  local css=$repo/desktops/shared/waybar/style.css
+  local selector radii
+  while IFS='|' read -r selector radii; do
+    [[ $(sed -n "/^$selector {/,/^}/p" "$css" | sed -n 's/^  border-radius: \(.*\);$/\1/p') == "$radii" ]] \
+      || return 1
+  done <<'EOF'
+window#waybar\.demiarch-top \.modules-left|4px 4px 10px 4px
+window#waybar\.demiarch-top \.modules-center|4px 4px 10px 10px
+window#waybar\.demiarch-top \.modules-right|4px 4px 4px 10px
+window#waybar\.demiarch-bottom \.modules-left|4px 10px 4px 4px
+window#waybar\.demiarch-bottom \.modules-center|10px 10px 4px 4px
+window#waybar\.demiarch-bottom \.modules-right|10px 4px 4px 4px
+EOF
+}
+
 # Both bars are transparent, and each of the six module groups is its own floating pill: top
 # left settings and window title, top centre clock, top right power, bottom left Apps, bottom
 # centre workspaces with their taskbars, bottom right tray and status.
@@ -768,7 +786,8 @@ floating_pills_ok() {
   done
   grep -q 'background: alpha(@surface, 0.88);' <<< "$pills" || return 1
   grep -q 'border: 2px solid alpha(@primary, 0.35);' <<< "$pills" || return 1
-  grep -q 'border-radius: 10px;' <<< "$pills" || return 1
+  ! grep -q 'border-radius' <<< "$pills" || return 1
+  adaptive_pill_corners_ok || return 1
   ! grep -q 'standard-top\|standard-bottom' "$css" || return 1
   grep -q '^#custom-mode {' "$css" && grep -q '^#custom-settings {' "$css"
 }

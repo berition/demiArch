@@ -125,7 +125,39 @@ window#waybar.demiarch-bottom .modules-center,
 window#waybar.demiarch-bottom .modules-right {
   background: alpha(@surface, 0.88);
   border: 2px solid alpha(@primary, 0.35);
-  border-radius: 10px;
+}
+
+/* Adaptive pill corners: a corner keeps the original 10px radius only when it faces away
+   from every screen edge the pill sits near; each corner that faces a nearby edge is
+   smaller (4px). Clockwise from the top left: top-left top-right bottom-right bottom-left. */
+/* Top left pill: near the top and left edges, so only its bottom right corner is 10px. */
+window#waybar.demiarch-top .modules-left {
+  border-radius: 4px 4px 10px 4px;
+}
+
+/* Top centre pill: near the top edge, so both bottom corners are 10px. */
+window#waybar.demiarch-top .modules-center {
+  border-radius: 4px 4px 10px 10px;
+}
+
+/* Top right pill: near the top and right edges, so only its bottom left corner is 10px. */
+window#waybar.demiarch-top .modules-right {
+  border-radius: 4px 4px 4px 10px;
+}
+
+/* Bottom left pill: near the bottom and left edges, so only its top right corner is 10px. */
+window#waybar.demiarch-bottom .modules-left {
+  border-radius: 4px 10px 4px 4px;
+}
+
+/* Bottom centre pill: near the bottom edge, so both top corners are 10px. */
+window#waybar.demiarch-bottom .modules-center {
+  border-radius: 10px 10px 4px 4px;
+}
+
+/* Bottom right pill: near the bottom and right edges, so only its top left corner is 10px. */
+window#waybar.demiarch-bottom .modules-right {
+  border-radius: 10px 4px 4px 4px;
 }
 
 /* The dA settings button in the top left pill: bold, in the accent color. */
