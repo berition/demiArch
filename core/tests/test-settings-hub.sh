@@ -61,7 +61,11 @@ cat > "$desk/hypr/display.sh" <<'MOCK'
 #!/usr/bin/env bash
 printf 'display.sh %s\n' "$*" >> "$MOCK/log"
 MOCK
-chmod +x "$desk/hypr/display.sh"
+cat > "$desk/hypr/wallpaper-manager.sh" <<'MOCK'
+#!/usr/bin/env bash
+printf 'wallpaper-manager.sh %s\n' "$*" >> "$MOCK/log"
+MOCK
+chmod +x "$desk/hypr/display.sh" "$desk/hypr/wallpaper-manager.sh"
 
 export MOCK=$work/mock HOME=$work/home XDG_CONFIG_HOME=$work/home/.config XDG_RUNTIME_DIR=$work/run
 export PATH=$work/bin:$PATH
@@ -71,8 +75,8 @@ answers() { printf '%s\n' "$@" > "$MOCK/answers"; }
 rows_text() { tr '\0\037' '|' < "$MOCK/rofi-rows"; }
 
 # ─────────────────────────────────────────────────────────────────────── registry ──
-check "registry: list shows Keys / Cheatsheet first, then Display settings, with descriptions and icons" \
-  '[[ $(bash "$settings" list) == "$(printf "keys\tKeys / Cheatsheet\tEvery keyboard shortcut of the demiArch desktop\tinput-keyboard\tdemiarch;settings;keys;keybindings;shortcuts;cheatsheet;help;\ndisplay-settings\tDisplay settings\tResolution, refresh rate and scale for each monitor\tpreferences-desktop-display\tdemiarch;settings;display;monitor;screen;resolution;refresh;scale;")" ]]'
+check "registry: list shows Keys / Cheatsheet, Display settings, and Wallpaper Manager in order, with descriptions and icons" \
+  '[[ $(bash "$settings" list) == "$(printf "keys\tKeys / Cheatsheet\tEvery keyboard shortcut of the demiArch desktop\tinput-keyboard\tdemiarch;settings;keys;keybindings;shortcuts;cheatsheet;help;\ndisplay-settings\tDisplay settings\tResolution, refresh rate and scale for each monitor\tpreferences-desktop-display\tdemiarch;settings;display;monitor;screen;resolution;refresh;scale;\nwallpaper-manager\tWallpaper Manager\tToggle wallpapers in rotation and preview them\tpreferences-desktop-wallpaper\tdemiarch;settings;wallpaper;background;rotation;theme;video;")" ]]'
 
 registry_valid() {
   local f id
@@ -101,23 +105,23 @@ check "registry: launch of an unknown app fails and starts nothing" '[[ $rc == 1
 bash "$settings" launch '../../etc/passwd' 2>/dev/null; rc=$?
 check "registry: launch refuses an id that is not a plain name" '[[ $rc == 1 && ! -s $MOCK/log ]]'
 
-# A future settings app, like the Wallpaper Manager (#32): one registry file is enough.
-cat > "$desk/settings-apps/demiarch-wallpaper-manager.desktop" <<'EOF'
+# A future settings app: one registry file is enough.
+cat > "$desk/settings-apps/demiarch-sample-tool.desktop" <<'EOF'
 [Desktop Entry]
 Type=Application
-Name=Wallpaper Manager
-Comment=Choose which wallpapers are in rotation
-Icon=preferences-desktop-wallpaper
-Exec=bash -c "exec ~/.config/hypr/settings.sh launch wallpaper-manager"
-Keywords=wallpaper;background;rotation;
+Name=Sample Tool
+Comment=Example future settings app
+Icon=preferences-other
+Exec=bash -c "exec ~/.config/hypr/settings.sh launch sample-tool"
+Keywords=sample;future;tool;
 Categories=Settings;
-X-demiArch-Action=wallpaper-manager.sh --open
+X-demiArch-Action=sample-tool.sh --open
 EOF
-cat > "$desk/hypr/wallpaper-manager.sh" <<'MOCK'
+cat > "$desk/hypr/sample-tool.sh" <<'MOCK'
 #!/usr/bin/env bash
-printf 'wallpaper-manager.sh %s\n' "$*" >> "$MOCK/log"
+printf 'sample-tool.sh %s\n' "$*" >> "$MOCK/log"
 MOCK
-chmod +x "$desk/hypr/wallpaper-manager.sh"
+chmod +x "$desk/hypr/sample-tool.sh"
 cat > "$desk/settings-apps/demiarch-hidden.desktop" <<'EOF'
 [Desktop Entry]
 Type=Application
@@ -126,11 +130,14 @@ Hidden=true
 X-demiArch-Action=keys
 EOF
 check "registry: a new entry appears in list without an order, after the ordered ones; Hidden=true entries stay out" \
-  '[[ $(bash "$settings" list | cut -f1 | tr "\n" " ") == "keys display-settings wallpaper-manager " ]]'
+  '[[ $(bash "$settings" list | cut -f1 | tr "\n" " ") == "keys display-settings wallpaper-manager sample-tool " ]]'
 reset_state
 bash "$settings" launch wallpaper-manager
+check "registry: launch wallpaper-manager starts wallpaper-manager.sh" 'grep -qx "wallpaper-manager.sh " "$MOCK/log"'
+reset_state
+bash "$settings" launch sample-tool
 check "registry: a new entry's action runs the script next to settings.sh, with its arguments" \
-  'grep -qx "wallpaper-manager.sh --open" "$MOCK/log"'
+  'grep -qx "sample-tool.sh --open" "$MOCK/log"'
 
 # ──────────────────────────────────────────────────────────────────── Settings Hub ──
 reset_state; answers 1
@@ -138,14 +145,17 @@ bash "$settings"
 check "hub: rofi gets a searchable dmenu (-i, -no-custom, icons, -format i, prompt Settings)" \
   'grep -q -- "-dmenu -i -no-custom -show-icons -format i -p Settings" "$MOCK/rofi-args" && grep -q "Search settings" "$MOCK/rofi-args"'
 check "hub: the rows are the registry entries in order, with description, icon and searchable keywords" \
-  '[[ $(rows_text) == "$(printf "Keys / Cheatsheet   Every keyboard shortcut of the demiArch desktop|icon|input-keyboard|meta|demiarch,settings,keys,keybindings,shortcuts,cheatsheet,help,\nDisplay settings   Resolution, refresh rate and scale for each monitor|icon|preferences-desktop-display|meta|demiarch,settings,display,monitor,screen,resolution,refresh,scale,\nWallpaper Manager   Choose which wallpapers are in rotation|icon|preferences-desktop-wallpaper|meta|wallpaper,background,rotation,\n")" ]]'
+  '[[ $(rows_text) == "$(printf "Keys / Cheatsheet   Every keyboard shortcut of the demiArch desktop|icon|input-keyboard|meta|demiarch,settings,keys,keybindings,shortcuts,cheatsheet,help,\nDisplay settings   Resolution, refresh rate and scale for each monitor|icon|preferences-desktop-display|meta|demiarch,settings,display,monitor,screen,resolution,refresh,scale,\nWallpaper Manager   Toggle wallpapers in rotation and preview them|icon|preferences-desktop-wallpaper|meta|demiarch,settings,wallpaper,background,rotation,theme,video,\nSample Tool   Example future settings app|icon|preferences-other|meta|sample,future,tool,\n")" ]]'
 check "hub: choosing row 1 starts Display settings" 'grep -qx "display.sh " "$MOCK/log"'
 reset_state; answers 0
 bash "$settings"
 check "hub: choosing row 0 opens the cheatsheet" 'grep -q "^ghostty .*cheatsheet.txt" "$MOCK/log"'
 reset_state; answers 2
 bash "$settings"
-check "hub: choosing the new entry starts it" 'grep -qx "wallpaper-manager.sh --open" "$MOCK/log"'
+check "hub: choosing row 2 starts Wallpaper Manager" 'grep -qx "wallpaper-manager.sh " "$MOCK/log"'
+reset_state; answers 3
+bash "$settings"
+check "hub: choosing the new entry starts it" 'grep -qx "sample-tool.sh --open" "$MOCK/log"'
 reset_state
 bash "$settings"
 check "hub: Escape (no choice) starts nothing" '! grep -qv "^pkill " "$MOCK/log"'
@@ -156,7 +166,7 @@ reset_state; answers ""
 bash "$settings"
 check "hub: an empty answer (custom text) starts nothing" '! grep -qv "^pkill " "$MOCK/log"'
 
-rm -f "$desk/settings-apps/demiarch-wallpaper-manager.desktop" "$desk/settings-apps/demiarch-hidden.desktop"
+rm -f "$desk/settings-apps/demiarch-sample-tool.desktop" "$desk/settings-apps/demiarch-hidden.desktop"
 
 # ─────────────────────────────────────────────── main launcher and converge wiring ──
 # shellcheck source=core/lib/common.sh
@@ -175,7 +185,7 @@ for d in standard tiling; do
   apply_profile "$d"
   apps=$work/apply-$d/.local/share/applications
   check "launcher ($d): desktop_apply links every registry entry into ~/.local/share/applications" \
-    '[[ -L $apps/demiarch-keys.desktop && -L $apps/demiarch-display-settings.desktop ]] && [[ $(readlink "$apps/demiarch-keys.desktop") == "$shared/settings-apps/demiarch-keys.desktop" ]] && [[ $(readlink "$apps/demiarch-display-settings.desktop") == "$shared/settings-apps/demiarch-display-settings.desktop" ]]'
+    '[[ -L $apps/demiarch-keys.desktop && -L $apps/demiarch-display-settings.desktop && -L $apps/demiarch-wallpaper-manager.desktop ]] && [[ $(readlink "$apps/demiarch-keys.desktop") == "$shared/settings-apps/demiarch-keys.desktop" ]] && [[ $(readlink "$apps/demiarch-display-settings.desktop") == "$shared/settings-apps/demiarch-display-settings.desktop" ]] && [[ $(readlink "$apps/demiarch-wallpaper-manager.desktop") == "$shared/settings-apps/demiarch-wallpaper-manager.desktop" ]]'
   check "launcher ($d): settings.sh is still linked into ~/.config/hypr, where the entries' Exec looks" \
     '[[ $(readlink "$work/apply-$d/.config/hypr/settings.sh") == "$shared/hypr/settings.sh" ]]'
   HOME=$work/apply-$d DEMIARCH_USER=$USER desktop_apply "$d" > "$work/apply-$d.again" 2>&1

@@ -276,7 +276,7 @@ rofi_closes_on_outside_click() {
   mainbox=$(sed -n '/^mainbox {/,/^}/p' "$theme")
   [[ $mainbox != *border* && $mainbox != *background-color* ]] || return 1
   # The dmenus no longer pad a fullscreen window around their box either.
-  for f in power.sh settings.sh display.sh; do
+  for f in power.sh settings.sh display.sh wallpaper-manager.sh; do
     ! grep -q 'padding: calc((100%' "$hypr/$f" || return 1
   done
   # The backdrop: a top layer (above the bars, below rofi), exclusive zone -1 (over the bars),
@@ -293,7 +293,7 @@ rofi_closes_on_outside_click() {
   grep -q 'namespace = "^demiarch-rofi-backdrop$" }, dim_around = true, blur = true' "$hypr/rules.lua" || return 1
   grep -q 'namespace = "^rofi$" }, dim_around = true, blur = true' "$hypr/rules.lua" || return 1
   grep -q 'rofi-backdrop.sh' "$hypr/autostart.lua" || return 1
-  for f in launcher.sh power.sh settings.sh display.sh; do
+  for f in launcher.sh power.sh settings.sh display.sh wallpaper-manager.sh; do
     grep -q 'rofi-backdrop.sh' "$hypr/$f" || return 1
   done
   for d in standard tiling; do
@@ -1402,6 +1402,24 @@ check "settings hub and launcher: registry, dA Settings Hub and launcher links (
 # (demiArch #35); the pacman and vetted AUR counts stay in the tooltip.
 check "update counter: demiArch releases behind on the badge, package breakdown in the tooltip (mocked)" \
   bash "$repo/tests/test-updates.sh"
+
+# Wallpaper Manager (demiArch #32): registered in settings-apps, linked in both desktop
+# profiles, non-fullscreen rofi with backdrop, and ShellCheck-clean.
+wallpaper_manager_wired() {
+  local d
+  [[ -x $repo/desktops/shared/hypr/wallpaper-manager.sh && -x $repo/desktops/shared/hypr/wallpaper.sh ]] || return 1
+  [[ -x $repo/tests/test-wallpaper.sh ]] || return 1
+  for d in standard tiling; do
+    [[ " $(desktop_profile_links "$d") " == *" shared/hypr/wallpaper-manager.sh:hypr/wallpaper-manager.sh "* ]] || return 1
+  done
+  desktop-file-validate "$repo/desktops/shared/settings-apps/demiarch-wallpaper-manager.desktop" || return 1
+  grep -q '^X-demiArch-Action=wallpaper-manager.sh$' "$repo/desktops/shared/settings-apps/demiarch-wallpaper-manager.desktop" || return 1
+  shellcheck -S warning "$repo/desktops/shared/hypr/wallpaper-manager.sh" "$repo/desktops/shared/hypr/wallpaper.sh"
+}
+check "wallpaper manager: settings-apps entry, linked in both profiles, ShellCheck clean" \
+  wallpaper_manager_wired
+check "wallpaper manager: enabled/ rotation toggles, image/video preview, rofi UI (mocked)" \
+  bash "$repo/tests/test-wallpaper.sh"
 
 printf '\n%d passed, %d failed\n' "$passed" "$failed"
 (( failed == 0 ))

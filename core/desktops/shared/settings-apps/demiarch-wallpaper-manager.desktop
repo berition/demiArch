@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Wallpaper Manager
+GenericName=demiArch settings
+Comment=Toggle wallpapers in rotation and preview them
+Icon=preferences-desktop-wallpaper
+Exec=bash -c "exec ~/.config/hypr/settings.sh launch wallpaper-manager"
+Keywords=demiarch;settings;wallpaper;background;rotation;theme;video;
+Categories=Settings;DesktopSettings;
+StartupNotify=false
+X-demiArch-Action=wallpaper-manager.sh
+X-demiArch-Order=30
