@@ -64,14 +64,26 @@ element {
   spacing:       10px;
 }
 
+/* The selected row is the Waybar pill accent: an opaque primary-to-tertiary gradient with
+   dark surface-colored text (#91). rofi 1.7.5 never draws a gradient set as background-color,
+   but draws it as background-image, so the gradient goes in background-image. The solid
+   primary background-color sits underneath: an older colors.rasi that matugen has not
+   rewritten yet still holds the 30% selected gradient, and over primary the row stays a
+   bright accent with readable dark text. */
 element selected {
-  background-color: @selected;
+  background-color: @primary;
+  background-image: @selected;
 }
 
 element-icon {
   size: 28px;
 }
 
+element-icon selected {
+  background-color: transparent;
+}
+
 element-text selected {
-  text-color: #ffffff;
+  text-color:       @surface;
+  background-color: transparent;
 }

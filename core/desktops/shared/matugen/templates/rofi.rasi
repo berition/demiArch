@@ -4,5 +4,5 @@
   container: {{ colors.surface_container.default.hex }};
   text:      {{ colors.on_surface.default.hex }};
   primary:   {{ colors.primary.default.hex }};
-  selected:  linear-gradient(45deg, {{ colors.primary.default.hex_alpha | set_alpha: 0.3 }}, {{ colors.tertiary.default.hex_alpha | set_alpha: 0.3 }});
+  selected:  linear-gradient(45deg, {{ colors.primary.default.hex }}, {{ colors.tertiary.default.hex }});
 }

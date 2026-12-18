@@ -1,10 +1,11 @@
 /* Launcher colors until matugen first runs: PSY's berition palette. matugen replaces the
-   copy in ~/.config/rofi/colors.rasi with the wallpaper's colors. The 8-digit colors carry
-   the old wofi transparency (surface 94%, selected 30%). */
+   copy in ~/.config/rofi/colors.rasi with the wallpaper's colors. The 8-digit surface color
+   carries the old wofi transparency (94%). selected is the opaque primary-to-tertiary accent
+   gradient, drawn as the selected row's background-image (#91). */
 * {
   surface:   #131318f0;
   container: #1f1f25;
   text:      #e4e1e9;
   primary:   #c1c1ff;
-  selected:  linear-gradient(45deg, #c1c1ff4d, #e9b9d34d);
+  selected:  linear-gradient(45deg, #c1c1ff, #e9b9d3);
 }

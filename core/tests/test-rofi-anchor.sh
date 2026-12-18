@@ -215,5 +215,73 @@ check "profiles: rofi-anchor.sh is linked into ~/.config/hypr in Standard and Ti
 check "shellcheck: the anchor helper and the menu scripts are clean" \
   '(cd "$repo/.." && shellcheck -S warning core/desktops/shared/hypr/rofi-anchor.sh core/desktops/shared/hypr/launcher.sh core/desktops/shared/hypr/settings.sh core/desktops/shared/hypr/power.sh)'
 
+# Rofi selection highlight (demiArch #91): the selected row of every rofi menu is the Waybar
+# pill accent, an opaque primary-to-tertiary gradient with dark surface-colored text. rofi
+# 1.7.5 never draws a gradient set as background-color, so the gradient is the row's
+# background-image, over a solid primary background-color that keeps the row bright while an
+# older colors.rasi (30% selected gradient) is still in place until matugen rewrites it.
+rofi_dir=$shared/rofi
+rofi_template=$shared/matugen/templates/rofi.rasi
+
+selected_row_accent() {
+  local sel text icon
+  sel=$(sed -n '/^element selected {/,/^}/p' "$rofi_dir/theme.rasi")
+  [[ $sel == *'background-color: @primary;'* && $sel == *'background-image: @selected;'* ]] || return 1
+  text=$(sed -n '/^element-text selected {/,/^}/p' "$rofi_dir/theme.rasi")
+  [[ $text == *'text-color:       @surface;'* && $text == *'background-color: transparent;'* ]] || return 1
+  icon=$(sed -n '/^element-icon selected {/,/^}/p' "$rofi_dir/theme.rasi")
+  [[ $icon == *'background-color: transparent;'* ]] || return 1
+  # surface (the dark text color) is defined for both the first-run palette and matugen.
+  grep -Eq '^[[:space:]]*surface:' "$rofi_dir/colors.rasi" && grep -Eq '^[[:space:]]*surface:' "$rofi_template"
+}
+check "selection: the selected row draws the @selected gradient as background-image over @primary, with @surface text (#91)" \
+  selected_row_accent
+
+# selected is an opaque gradient with literal colors (no 8-digit alpha colors, no @refs).
+opaque_selected_gradient() {
+  local f line
+  for f in "$rofi_dir/colors.rasi" "$rofi_template"; do
+    line=$(grep -E '^[[:space:]]*selected:' "$f") || return 1
+    [[ $line =~ ^[[:space:]]*selected:[[:space:]]*linear-gradient\( ]] || return 1
+    [[ $line != *set_alpha* && $line != *hex_alpha* && $line != *@* ]] || return 1
+    ! grep -Eq '#[0-9a-fA-F]{8}([^0-9a-fA-F]|$)' <<< "$line" || return 1
+  done
+  grep -Eq '^[[:space:]]*selected:[[:space:]]*linear-gradient\(45deg, #[0-9a-fA-F]{6}, #[0-9a-fA-F]{6}\);' "$rofi_dir/colors.rasi"
+}
+check "selection: colors.rasi and the matugen rofi template define selected as an opaque linear-gradient (#91)" \
+  opaque_selected_gradient
+
+# The menus' -theme-str overrides (placement, size, prompt) do not restyle the selected row.
+menus_keep_selection() {
+  ! grep -Eq 'element(-text|-icon)?[^{]*selected[^{]*\{' "$hypr/launcher.sh" "$hypr/settings.sh" "$hypr/power.sh" \
+    "$hypr/rofi-anchor.sh" "$rofi_dir/config.rasi"
+}
+check "selection: the launcher, settings, power and anchor overrides leave the selected row to theme.rasi" \
+  menus_keep_selection
+
+if [[ -n $real_rofi ]]; then
+  # rofi -dump-theme exits 0 even when the theme fails to parse, so stderr must be empty too.
+  rofi_parses_selection() {
+    local h=$work/parse-home colors out err rc
+    mkdir -p "$h/.config/rofi"
+    cp "$rofi_dir/theme.rasi" "$rofi_dir/config.rasi" "$h/.config/rofi/"
+    for colors in "$rofi_dir/colors.rasi" "$work/legacy-colors.rasi"; do
+      cp "$colors" "$h/.config/rofi/colors.rasi"
+      err=$work/parse.err
+      out=$(HOME=$h XDG_CONFIG_HOME=$h/.config "$real_rofi" -dump-theme 2>"$err"); rc=$?
+      (( rc == 0 )) && [[ ! -s $err ]] || { echo "  rofi -dump-theme rc=$rc: $(cat "$err")"; return 1; }
+      grep -A3 '^element selected {' <<< "$out" | grep -q 'background-image: var(selected);' || return 1
+      grep -A3 '^element selected {' <<< "$out" | grep -q 'background-color: var(primary);' || return 1
+    done
+  }
+  # An older install's colors.rasi, as shipped before #91.
+  sed -E 's/^([[:space:]]*selected:[[:space:]]*linear-gradient\(45deg, )(#[0-9a-fA-F]{6}), (#[0-9a-fA-F]{6})\);/\1\24d, \34d);/' \
+    "$rofi_dir/colors.rasi" > "$work/legacy-colors.rasi"
+  check "selection: rofi parses the theme with empty stderr, with the new and the older 30% colors.rasi (#91)" \
+    'grep -q "4d, .*4d);" "$work/legacy-colors.rasi" && rofi_parses_selection'
+else
+  echo "skip rofi is not installed: selection theme parsing not checked with rofi"
+fi
+
 printf '\n%d passed, %d failed\n' "$passed" "$failed"
 (( failed == 0 ))
