@@ -6,7 +6,7 @@
 # does nothing.
 #
 #   power.sh                    the power menu, centred (Super+Escape)
-#   power.sh --anchor northeast the power menu in that corner, just past the bar (the bar's
+#   power.sh --anchor northeast the power menu flush in that true screen corner, over the bar (the bar's
 #                               power button, demiArch #51)
 set -uo pipefail
 

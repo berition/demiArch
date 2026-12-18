@@ -6,7 +6,7 @@
 #
 #   launcher.sh          open the drawer, or close it when it is open
 #   launcher.sh --anchor southwest
-#                        open the drawer in that corner, just past the bar (the bar's Apps
+#                        open the drawer flush in that true screen corner, over the bar (the bar's Apps
 #                        button, demiArch #51). Without --anchor it opens centred.
 #   launcher.sh running ARGS
 #                        exit 0 when a launcher of this account (rofi: the app drawer or the

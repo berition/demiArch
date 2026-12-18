@@ -9,7 +9,7 @@
 #                          ID<TAB>NAME<TAB>COMMENT<TAB>ICON<TAB>KEYWORDS
 #   settings.sh launch ID  start one registered settings app (its X-demiArch-Action)
 #   settings.sh --anchor northwest
-#                          the Settings Hub in that corner, just past the bar (the bar's dA
+#                          the Settings Hub flush in that true screen corner, over the bar (the bar's dA
 #                          button, demiArch #51). Without --anchor it opens centred.
 #
 # The registry is the folder settings-apps/ next to this script's folder in the toolbox
