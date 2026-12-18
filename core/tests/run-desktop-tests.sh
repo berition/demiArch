@@ -1052,7 +1052,8 @@ grok_bot_adopts_old_updater() {
 }
 
 # The update counter: both bars have it, it is always visible, it reads only a cache in the bar
-# and counts pacman, vetted AUR and release updates (all mocked here, no network, no pacman).
+# and counts only the demiArch releases behind (demiArch #35); pacman, vetted AUR and the
+# releases list are all mocked here, no network, no pacman.
 update_counter_ok() {
   local script=$repo/desktops/shared/waybar/updates.sh bin=$work/upd/bin out
   local d
@@ -1068,7 +1069,7 @@ update_counter_ok() {
   printf '#!/bin/sh\ncase "$1" in -Qq) exit 0;; -Q) echo "$3 1.0-1";; esac\n' > "$bin/pacman"
   printf '#!/bin/sh\n[ "$1" = "$2" ] && echo 0 || echo 1\n' > "$bin/vercmp"
   printf '#!/bin/sh\ncase "$*" in\n *aur.archlinux*) echo %s;;\n *api.github*) echo %s;;\nesac\n' \
-    "'{\"results\":[{\"Name\":\"foo\",\"Version\":\"2-1\",\"Maintainer\":\"someone\"}]}'" "'{\"tag_name\":\"v9.9.9\"}'" > "$bin/curl"
+    "'{\"results\":[{\"Name\":\"foo\",\"Version\":\"2-1\",\"Maintainer\":\"someone\"}]}'" "'[{\"tag_name\":\"v9.9.9\",\"draft\":false,\"prerelease\":false}]'" > "$bin/curl"
   chmod +x "$bin"/*
   echo 0.1.0 > "$work/upd/tb/VERSION"
   local env=(env "PATH=$bin:$PATH" "XDG_CACHE_HOME=$work/upd/cache" "DEMIARCH_TOOLBOX_DIR=$work/upd/tb" "DEMIARCH_STATE_FILE=$work/upd/none")
@@ -1079,12 +1080,14 @@ update_counter_ok() {
   for _ in 1 2 3 4 5 6 7 8 9 10; do [[ -s $work/upd/cache/demiarch/updates.cache ]] && break; sleep 0.3; done
   sleep 0.3
   out=$("${env[@]}" bash "$script" show)
-  jq -e '.class == "pending" and (.text | endswith(" 4"))' <<<"$out" >/dev/null || return 1
+  # 2 pacman + 1 AUR + 1 release behind: only the release counts on the badge.
+  jq -e '.class == "pending" and (.text | endswith(" 1"))' <<<"$out" >/dev/null || return 1
+  jq -e '.tooltip | contains("System packages: 2") and contains("Vetted AUR packages: 1")' <<<"$out" >/dev/null || return 1
   # Offline: the lookups fail, the last answers stay, and nothing hangs.
   printf '#!/bin/sh\nexit 6\n' > "$bin/curl"
   rm -f "$work/upd/cache/demiarch/updates.lock"
   "${env[@]}" bash "$script" refresh || return 1
-  jq -e '.text | endswith(" 4")' <<<"$("${env[@]}" bash "$script" show)" >/dev/null || return 1
+  jq -e '.text | endswith(" 1")' <<<"$("${env[@]}" bash "$script" show)" >/dev/null || return 1
 }
 
 # The dA mark on the Apps button: a matugen template (follows the theme), a first copy, the CSS.
@@ -1316,6 +1319,11 @@ check "display settings: dA settings menu, display.sh linked, display.lua loaded
   display_settings_wired
 check "display settings: modes, live apply, persistence, revert and reset (mock hyprctl and rofi)" \
   bash "$repo/tests/test-display.sh"
+
+# The bar's update counter counts only published demiArch releases behind the installed one
+# (demiArch #35); the pacman and vetted AUR counts stay in the tooltip.
+check "update counter: demiArch releases behind on the badge, package breakdown in the tooltip (mocked)" \
+  bash "$repo/tests/test-updates.sh"
 
 printf '\n%d passed, %d failed\n' "$passed" "$failed"
 (( failed == 0 ))

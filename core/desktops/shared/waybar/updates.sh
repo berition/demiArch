@@ -8,17 +8,21 @@
 #   updates.sh update    left click: run `demiarch update` in a terminal, then look again
 #   updates.sh roadmap   right click: open the Roadmap (issue #1) in the browser
 #
-# It counts what is waiting, checked about every 40 minutes:
+# The badge and its pending highlight count only how many published demiArch releases are
+# newer than the installed one (issue #35), so the bar does not light up for the constant
+# churn of individual Arch packages between tested releases. Checked about every 40 minutes:
+#   - published demiArch releases (GitHub releases list, one small request; drafts,
+#     prereleases and non-version tags such as iso-latest are ignored)
 #   - pacman updates (checkupdates, from pacman-contrib; it needs no root and no sudo)
 #   - updates of the vetted AUR packages that are installed (packages/aur-vetted.list)
-#   - a newer demiArch release than the one installed (GitHub releases, one small request)
+# The pacman and vetted AUR counts are only shown in the hover tooltip.
 # Every network call has a short timeout, and a failed one keeps the last answer, so being
 # offline never stalls the bar.
 set -uo pipefail
 export LC_ALL=C
 
 roadmap=https://github.com/berition/demiArch/issues/1
-releases=https://api.github.com/repos/berition/demiArch/releases/latest
+releases="https://api.github.com/repos/berition/demiArch/releases?per_page=100"
 toolbox=${DEMIARCH_TOOLBOX_DIR:-/usr/local/lib/demiarch}
 state=${DEMIARCH_STATE_FILE:-/etc/demiarch/state.conf}
 dir=${XDG_CACHE_HOME:-$HOME/.cache}/demiarch
@@ -26,7 +30,7 @@ cache=$dir/updates.cache
 ok_ttl=2400      # seconds a good answer is kept
 retry_ttl=300    # seconds before trying again after a failed lookup
 
-declare -A c=()   # the cache: pacman aur release release_tag checked ttl, plus *_list texts
+declare -A c=()   # the cache: pacman aur release release_tag release_state checked ttl, plus *_list texts
 
 load() {
   local line
@@ -43,22 +47,28 @@ fresh() {
 }
 
 show() {
-  local pac aur rel total text tip cls=idle icon
+  local pac aur rel text tip cls=idle icon behind
   icon=$(printf '\xf3\xb0\x9a\xb0')   # U+F06B0 nf-md-update, as bytes (the bar's locale is not always UTF-8)
   load
   if ! fresh; then
     setsid -f "$0" refresh </dev/null >/dev/null 2>&1
   fi
-  pac=${c[pacman]:-0} aur=${c[aur]:-0} rel=${c[release]:-0}
-  total=$(( pac + aur + rel ))
+  pac=$(num "${c[pacman]:-0}") aur=$(num "${c[aur]:-0}") rel=$(num "${c[release]:-0}")
+  # A cache written before issue #35 has no release_state, and its release was 0 or 1.
+  behind=${c[release_state]:-}
+  if [[ -z $behind ]]; then behind=$([[ $rel -gt 0 ]] && echo behind || echo current); fi
   text=$icon
-  (( total > 0 )) && { text="$icon $total"; cls=pending; }
-  tip="Updates: $total waiting"
+  if [[ $behind == behind ]] && (( rel > 0 )); then text="$icon $rel"; cls=pending; fi
   if [[ -z ${c[checked]:-} ]]; then tip="Looking for updates…"
   else
+    case $behind in
+      behind)  tip="demiArch releases behind: $rel (latest ${c[release_tag]:-?})" ;;
+      current) tip="demiArch is up to date with the latest release${c[release_tag]:+ (${c[release_tag]})}" ;;
+      dev)     tip="demiArch development build: releases are not counted${c[release_tag]:+ (latest ${c[release_tag]})}" ;;
+      *)       tip="demiArch release: installed version unknown${c[release_tag]:+ (latest ${c[release_tag]})}" ;;
+    esac
     tip+=$'\n'"  System packages: $pac${c[pacman_list]:+ (${c[pacman_list]})}"
     tip+=$'\n'"  Vetted AUR packages: $aur${c[aur_list]:+ (${c[aur_list]})}"
-    tip+=$'\n'"  New demiArch release: $([[ $rel == 1 ]] && printf '%s' "${c[release_tag]}" || printf 'no')"
     [[ ${c[failed]:-} == 1 ]] && tip+=$'\n'"(some checks could not reach the network; the last answers are shown)"
   fi
   tip+=$'\n\n'"Click: run demiarch update"$'\n'"Right click: Roadmap"
@@ -66,10 +76,13 @@ show() {
     '{text: $text, tooltip: $tooltip, class: $class}'
 }
 
+# num VALUE: VALUE if it is a plain number, else 0 (a damaged cache never breaks the bar).
+num() { [[ ${1:-} =~ ^[0-9]+$ ]] && printf '%s' "$1" || printf '0'; }
+
 version_newer() { [[ $(vercmp "$1" "$2" 2>/dev/null || echo 0) -gt 0 ]]; }
 
 refresh() {
-  local failed=0 out n names want have tag pkg json
+  local failed=0 out n names want have tag pkg json behind=0 latest="" tags
   mkdir -p "$dir"
   exec 9>"$dir/updates.lock"
   flock -n 9 || exit 0
@@ -117,16 +130,25 @@ refresh() {
     c[aur]=0 c[aur_list]=
   fi
 
-  # a newer demiArch release
+  # how many published demiArch releases are newer than the installed one
   have=$(sed -n 's/^DEMIARCH_VERSION="\{0,1\}\([^"]*\)"\{0,1\}$/\1/p' "$state" 2>/dev/null | head -n1)
   [[ -n $have ]] || have=$(head -n1 "$toolbox/VERSION" 2>/dev/null)
   json=$(timeout 20 curl -fsS --max-time 15 --proto '=https' -H 'Accept: application/vnd.github+json' "$releases" 2>/dev/null)
-  tag=$(jq -r '.tag_name // empty' <<<"$json" 2>/dev/null)
-  if [[ -n $tag ]]; then
-    if [[ -n $have && $have != 0.0.0-dev ]] && version_newer "${tag#v}" "$have"; then
-      c[release]=1 c[release_tag]=$tag
-    else
-      c[release]=0 c[release_tag]=
+  # Only published releases with a version tag (v1.2.3 or 1.2.3); this drops drafts,
+  # prereleases and rolling tags such as iso-latest.
+  tags=$(jq -r 'if type == "array" then .[] | select(.draft != true and .prerelease != true)
+                  | .tag_name // empty | select(test("^v?[0-9]+([.][0-9]+)*$")) else empty end' <<<"$json" 2>/dev/null)
+  if [[ -n $tags ]]; then
+    while IFS= read -r tag; do
+      [[ -n $tag ]] || continue
+      if [[ -z $latest ]] || version_newer "${tag#v}" "${latest#v}"; then latest=$tag; fi
+      if [[ -n $have && $have != 0.0.0-dev ]] && version_newer "${tag#v}" "${have#v}"; then behind=$((behind + 1)); fi
+    done <<<"$tags"
+    c[release]=$behind c[release_tag]=$latest
+    if [[ -z $have ]]; then c[release_state]=unknown
+    elif [[ $have == 0.0.0-dev ]]; then c[release_state]=dev
+    elif (( behind > 0 )); then c[release_state]=behind
+    else c[release_state]=current
     fi
   else
     failed=1
@@ -136,7 +158,7 @@ refresh() {
   (( failed )) && c[ttl]=$retry_ttl || c[ttl]=$ok_ttl
   local tmp key
   tmp=$(mktemp "$dir/updates.XXXXXX")
-  for key in pacman pacman_list aur aur_list release release_tag failed checked ttl; do
+  for key in pacman pacman_list aur aur_list release release_tag release_state failed checked ttl; do
     printf '%s=%s\n' "$key" "${c[$key]:-}"
   done > "$tmp"
   mv -f "$tmp" "$cache"

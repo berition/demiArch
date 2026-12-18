@@ -1,0 +1,172 @@
+#!/usr/bin/env bash
+# shellcheck disable=SC2016,SC2034  # the checks are eval strings, expanded when they run
+# The bar's update counter counts demiArch releases behind (demiArch #35): runs
+# shared/waybar/updates.sh against mocked checkupdates, pacman, curl and vercmp.
+# No network, no pacman, no Waybar.
+#
+#   core/tests/test-updates.sh
+set -uo pipefail
+
+tests_directory=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+repo=$tests_directory/..
+script=$repo/desktops/shared/waybar/updates.sh
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+
+passed=0 failed=0
+ok() { echo "ok   $1"; passed=$(( passed + 1 )); }
+bad() { echo "FAIL $1"; failed=$(( failed + 1 )); }
+check() { if eval "$2"; then ok "$1"; else bad "$1"; fi; }
+
+bin=$work/bin mock=$work/mock tb=$work/tb
+mkdir -p "$bin" "$mock" "$tb/packages" "$work/cache"
+printf 'foo  someone  vetted\n' > "$tb/packages/aur-vetted.list"
+
+# checkupdates prints the lines in $MOCK/pacman (exit 2 when there are none, like the real one).
+cat > "$bin/checkupdates" <<'MOCK'
+#!/bin/sh
+[ -s "$MOCK/pacman" ] || exit 2
+cat "$MOCK/pacman"
+MOCK
+# pacman: the vetted foo is installed when $MOCK/foo-installed exists, at version 1.0-1.
+cat > "$bin/pacman" <<'MOCK'
+#!/bin/sh
+[ -e "$MOCK/foo-installed" ] || exit 1
+case "$1" in -Qq) exit 0 ;; -Q) echo "$3 1.0-1" ;; esac
+MOCK
+# vercmp A B: pacman's ordering, close enough here through sort -V (numeric, dotted versions).
+cat > "$bin/vercmp" <<'MOCK'
+#!/bin/sh
+[ "$1" = "$2" ] && { echo 0; exit 0; }
+first=$(printf '%s\n%s\n' "$1" "$2" | sort -V | head -n1)
+[ "$first" = "$1" ] && echo -1 || echo 1
+MOCK
+# curl: the AUR RPC answers from $MOCK/aur, the GitHub releases list from $MOCK/releases;
+# $MOCK/offline makes every request fail, and the requested URLs are logged.
+cat > "$bin/curl" <<'MOCK'
+#!/bin/sh
+echo "$*" >> "$MOCK/curl.log"
+[ -e "$MOCK/offline" ] && exit 6
+case "$*" in
+  *aur.archlinux.org*) cat "$MOCK/aur" ;;
+  *api.github.com/repos/berition/demiArch/releases*) cat "$MOCK/releases" || exit 22 ;;
+esac
+MOCK
+# No real Waybar gets a refresh signal from the tests.
+printf '#!/bin/sh\nexit 0\n' > "$bin/pkill"
+chmod +x "$bin"/*
+
+export MOCK=$mock
+run_env=(env "PATH=$bin:$PATH" "XDG_CACHE_HOME=$work/cache" "DEMIARCH_TOOLBOX_DIR=$tb" "DEMIARCH_STATE_FILE=$work/state.conf")
+cache=$work/cache/demiarch/updates.cache
+
+# releases TAG[:flag]... writes the GitHub releases list; flag is draft or pre.
+releases() {
+  local item tag flag first=1
+  printf '[' > "$mock/releases"
+  for item in "$@"; do
+    tag=${item%%:*} flag=${item#*:}; [[ $flag == "$item" ]] && flag=
+    (( first )) || printf ',' >> "$mock/releases"; first=0
+    printf '{"tag_name":"%s","draft":%s,"prerelease":%s}' "$tag" \
+      "$([[ $flag == draft ]] && echo true || echo false)" "$([[ $flag == pre ]] && echo true || echo false)" >> "$mock/releases"
+  done
+  printf ']\n' >> "$mock/releases"
+}
+installed() { printf 'DEMIARCH_VERSION="%s"\n' "$1" > "$work/state.conf"; }
+pacman_updates() { printf '%s' "$1" > "$mock/pacman"; }
+aur_update() { # yes: foo 2-1 on the AUR and installed; no: foo not installed
+  if [[ $1 == yes ]]; then touch "$mock/foo-installed"; else rm -f "$mock/foo-installed"; fi
+  printf '%s' '{"results":[{"Name":"foo","Version":"2-1","Maintainer":"someone"}]}' > "$mock/aur"
+}
+refresh() { rm -f "$work/cache/demiarch/updates.lock"; "${run_env[@]}" bash "$script" refresh; }
+show() { "${run_env[@]}" bash "$script" show; }
+field() { show | jq -r "$1"; }
+reset() { rm -rf "$work/cache"; mkdir -p "$work/cache"; rm -f "$mock/offline" "$mock/curl.log"; }
+
+icon=$(printf '\xf3\xb0\x9a\xb0')
+all=(v0.1.5 v0.1.4 v0.1.3 v0.1.2 v0.1.1 iso-latest v0.1.0)
+
+# Up to date, with package updates waiting: the badge stays quiet.
+reset; installed 0.1.5; releases "${all[@]}"; pacman_updates $'linux 1 -> 2\nbar 1 -> 2\n'; aur_update yes
+refresh
+check "up to date: the badge is the icon alone, idle, even with pacman and AUR updates waiting" \
+  '[[ $(field .text) == "$icon" && $(field .class) == idle ]]'
+check "up to date: the tooltip says so and still shows the pacman and AUR breakdown" \
+  'tip=$(field .tooltip); [[ $tip == *"demiArch is up to date with the latest release (v0.1.5)"* && $tip == *"System packages: 2 (linux, bar)"* && $tip == *"Vetted AUR packages: 1 (foo)"* ]]'
+check "the releases list is asked for (per_page=100), not releases/latest" \
+  'grep -q "releases?per_page=100" "$mock/curl.log" && ! grep -q "releases/latest" "$mock/curl.log"'
+
+# 1 release behind.
+reset; installed 0.1.4; releases "${all[@]}"; pacman_updates ''; aur_update no
+refresh
+check "1 release behind: the badge shows 1 and is pending" \
+  '[[ $(field .text) == "$icon 1" && $(field .class) == pending ]]'
+check "1 release behind: the tooltip says how many releases behind and the latest" \
+  '[[ $(field .tooltip) == *"demiArch releases behind: 1 (latest v0.1.5)"* ]]'
+
+# N releases behind, with packages waiting too: only the releases are counted.
+reset; installed 0.1.1; releases "${all[@]}"; pacman_updates $'linux 1 -> 2\nbar 1 -> 2\nmesa 1 -> 2\n'; aur_update yes
+refresh
+check "N releases behind: 0.1.1 is 4 releases behind, and the 4 package updates are not added" \
+  '[[ $(field .text) == "$icon 4" && $(field .class) == pending ]]'
+check "N releases behind: the tooltip keeps the package breakdown" \
+  'tip=$(field .tooltip); [[ $tip == *"demiArch releases behind: 4 (latest v0.1.5)"* && $tip == *"System packages: 3 (linux, bar, mesa)"* && $tip == *"Vetted AUR packages: 1 (foo)"* ]]'
+
+# Numeric ordering: 0.1.10 is newer than 0.1.9.
+reset; installed 0.1.9; releases v0.1.10 v0.1.9 v0.1.8; pacman_updates ''; aur_update no
+refresh
+check "versions compare numerically: 0.1.9 is 1 behind v0.1.10" '[[ $(field .text) == "$icon 1" ]]'
+
+# Drafts, prereleases and iso-latest are ignored.
+reset; installed 0.1.5; releases v0.2.0-rc1:pre v0.3.0:draft iso-latest v0.1.5 v0.1.4; pacman_updates $'linux 1 -> 2\n'; aur_update no
+refresh
+check "drafts, prereleases and iso-latest are not counted as newer releases" \
+  '[[ $(field .text) == "$icon" && $(field .class) == idle ]] && grep -q "^release_tag=v0.1.5$" "$cache"'
+reset; installed 0.1.4; releases v0.2.0:draft v0.1.6:pre iso-latest v0.1.5 v0.1.4; pacman_updates ''; aur_update no
+refresh
+check "with drafts and prereleases newer still, only the published v0.1.5 counts (1 behind)" \
+  '[[ $(field .text) == "$icon 1" ]] && grep -q "^release_tag=v0.1.5$" "$cache"'
+
+# A development build is never behind.
+reset; installed 0.0.0-dev; releases "${all[@]}"; pacman_updates $'linux 1 -> 2\n'; aur_update no
+refresh
+check "a 0.0.0-dev build: the badge stays idle and the tooltip says releases are not counted" \
+  '[[ $(field .text) == "$icon" && $(field .class) == idle && $(field .tooltip) == *"development build"* && $(field .tooltip) == *"System packages: 1 (linux)"* ]]'
+
+# Offline: the last answers stay.
+reset; installed 0.1.3; releases "${all[@]}"; pacman_updates $'linux 1 -> 2\n'; aur_update yes
+refresh
+touch "$mock/offline"
+refresh
+check "offline: the last release count stays on the badge (2 behind)" \
+  '[[ $(field .text) == "$icon 2" && $(field .class) == pending ]]'
+check "offline: the tooltip keeps the breakdown and notes the failed checks" \
+  'tip=$(field .tooltip); [[ $tip == *"System packages: 1 (linux)"* && $tip == *"could not reach the network"* ]]'
+check "offline: the cache is retried sooner (ttl 300)" 'grep -q "^ttl=300$" "$cache"'
+
+# Offline with nothing cached yet: no number, valid JSON.
+reset; touch "$mock/offline"; installed 0.1.3
+refresh
+check "offline with no earlier answer: the badge is idle and the JSON is valid" \
+  '[[ $(field .class) == idle && $(field .text) == "$icon" ]]'
+
+# An API error body (not a releases list) keeps the last answer.
+reset; installed 0.1.3; releases "${all[@]}"; pacman_updates ''; aur_update no
+refresh
+printf '%s' '{"message":"API rate limit exceeded"}' > "$mock/releases"
+refresh
+check "an API error answer keeps the last release count" '[[ $(field .text) == "$icon 2" ]] && grep -q "^failed=1$" "$cache"'
+
+# A cache from before #35 (no release_state) still reads sensibly.
+reset; mkdir -p "$work/cache/demiarch"
+printf 'pacman=3\naur=1\nrelease=1\nrelease_tag=v0.1.5\nfailed=0\nchecked=%s\nttl=99999\n' "$(date +%s)" > "$cache"
+check "an old cache with release=1 shows 1 release behind" '[[ $(field .text) == "$icon 1" && $(field .class) == pending ]]'
+printf 'pacman=3\naur=1\nrelease=0\nfailed=0\nchecked=%s\nttl=99999\n' "$(date +%s)" > "$cache"
+check "an old cache with release=0 and package updates stays idle" '[[ $(field .text) == "$icon" && $(field .class) == idle ]]'
+
+# No cache at all: answers at once, icon only.
+reset
+check "with no cache the badge answers at once with the icon only" '[[ $(field .text) == "$icon" && $(field .tooltip) == "Looking for updates…"* ]]'
+
+printf '\n%d passed, %d failed\n' "$passed" "$failed"
+(( failed == 0 ))
