@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Network Manager
+GenericName=demiArch settings
+Comment=Manage Wi-Fi, wired connections, VPNs and saved profiles
+Icon=network-workgroup
+Exec=bash -c "exec ~/.config/hypr/settings.sh launch network-manager"
+Keywords=demiarch;settings;network;wifi;ethernet;vpn;internet;connections;
+Categories=Settings;DesktopSettings;HardwareSettings;
+StartupNotify=false
+X-demiArch-Action=network-manager.sh
+X-demiArch-Order=35

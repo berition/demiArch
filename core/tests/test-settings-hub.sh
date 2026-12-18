@@ -65,7 +65,11 @@ cat > "$desk/hypr/wallpaper-manager.sh" <<'MOCK'
 #!/usr/bin/env bash
 printf 'wallpaper-manager.sh %s\n' "$*" >> "$MOCK/log"
 MOCK
-chmod +x "$desk/hypr/display.sh" "$desk/hypr/wallpaper-manager.sh"
+cat > "$desk/hypr/network-manager.sh" <<'MOCK'
+#!/usr/bin/env bash
+printf 'network-manager.sh %s\n' "$*" >> "$MOCK/log"
+MOCK
+chmod +x "$desk/hypr/display.sh" "$desk/hypr/wallpaper-manager.sh" "$desk/hypr/network-manager.sh"
 
 export MOCK=$work/mock HOME=$work/home XDG_CONFIG_HOME=$work/home/.config XDG_RUNTIME_DIR=$work/run
 export PATH=$work/bin:$PATH
@@ -76,7 +80,7 @@ rows_text() { tr '\0\037' '|' < "$MOCK/rofi-rows"; }
 
 # ─────────────────────────────────────────────────────────────────────── registry ──
 check "registry: list shows Keys / Cheatsheet, Display settings, Wallpaper Manager, and Update channel in order, with descriptions and icons" \
-  '[[ $(bash "$settings" list) == "$(printf "keys\tKeys / Cheatsheet\tEvery keyboard shortcut of the demiArch desktop\tinput-keyboard\tdemiarch;settings;keys;keybindings;shortcuts;cheatsheet;help;\ndisplay-settings\tDisplay settings\tResolution, refresh rate and scale for each monitor\tpreferences-desktop-display\tdemiarch;settings;display;monitor;screen;resolution;refresh;scale;\nwallpaper-manager\tWallpaper Manager\tToggle wallpapers in rotation and preview them\tpreferences-desktop-wallpaper\tdemiarch;settings;wallpaper;background;rotation;theme;video;\nupdate-channel\tUpdate channel\tFollow the stable releases (main) or the staging branch when updating\tsystem-software-update\tdemiarch;settings;update;channel;staging;debug;release;branch;")" ]]'
+  '[[ $(bash "$settings" list) == "$(printf "keys\tKeys / Cheatsheet\tEvery keyboard shortcut of the demiArch desktop\tinput-keyboard\tdemiarch;settings;keys;keybindings;shortcuts;cheatsheet;help;\ndisplay-settings\tDisplay settings\tResolution, refresh rate and scale for each monitor\tpreferences-desktop-display\tdemiarch;settings;display;monitor;screen;resolution;refresh;scale;\nwallpaper-manager\tWallpaper Manager\tToggle wallpapers in rotation and preview them\tpreferences-desktop-wallpaper\tdemiarch;settings;wallpaper;background;rotation;theme;video;\nnetwork-manager\tNetwork Manager\tManage Wi-Fi, wired connections, VPNs and saved profiles\tnetwork-workgroup\tdemiarch;settings;network;wifi;ethernet;vpn;internet;connections;\nupdate-channel\tUpdate channel\tFollow the stable releases (main) or the staging branch when updating\tsystem-software-update\tdemiarch;settings;update;channel;staging;debug;release;branch;")" ]]'
 
 registry_valid() {
   local f id
@@ -130,10 +134,13 @@ Hidden=true
 X-demiArch-Action=keys
 EOF
 check "registry: a new entry appears in list without an order, after the ordered ones; Hidden=true entries stay out" \
-  '[[ $(bash "$settings" list | cut -f1 | tr "\n" " ") == "keys display-settings wallpaper-manager update-channel sample-tool " ]]'
+  '[[ $(bash "$settings" list | cut -f1 | tr "\n" " ") == "keys display-settings wallpaper-manager network-manager update-channel sample-tool " ]]'
 reset_state
 bash "$settings" launch wallpaper-manager
 check "registry: launch wallpaper-manager starts wallpaper-manager.sh" 'grep -qx "wallpaper-manager.sh " "$MOCK/log"'
+reset_state
+bash "$settings" launch network-manager
+check "registry: launch network-manager starts network-manager.sh" 'grep -qx "network-manager.sh " "$MOCK/log"'
 reset_state
 bash "$settings" launch sample-tool
 check "registry: a new entry's action runs the script next to settings.sh, with its arguments" \
@@ -145,7 +152,7 @@ bash "$settings"
 check "hub: rofi gets a searchable dmenu (-i, -no-custom, icons, -format i, prompt Settings)" \
   'grep -q -- "-dmenu -i -no-custom -show-icons -format i -p Settings" "$MOCK/rofi-args" && grep -q "Search settings" "$MOCK/rofi-args"'
 check "hub: the rows are the registry entries in order, with description, icon and searchable keywords" \
-  '[[ $(rows_text) == "$(printf "Keys / Cheatsheet   Every keyboard shortcut of the demiArch desktop|icon|input-keyboard|meta|demiarch,settings,keys,keybindings,shortcuts,cheatsheet,help,\nDisplay settings   Resolution, refresh rate and scale for each monitor|icon|preferences-desktop-display|meta|demiarch,settings,display,monitor,screen,resolution,refresh,scale,\nWallpaper Manager   Toggle wallpapers in rotation and preview them|icon|preferences-desktop-wallpaper|meta|demiarch,settings,wallpaper,background,rotation,theme,video,\nUpdate channel   Follow the stable releases (main) or the staging branch when updating|icon|system-software-update|meta|demiarch,settings,update,channel,staging,debug,release,branch,\nSample Tool   Example future settings app|icon|preferences-other|meta|sample,future,tool,\n")" ]]'
+  '[[ $(rows_text) == "$(printf "Keys / Cheatsheet   Every keyboard shortcut of the demiArch desktop|icon|input-keyboard|meta|demiarch,settings,keys,keybindings,shortcuts,cheatsheet,help,\nDisplay settings   Resolution, refresh rate and scale for each monitor|icon|preferences-desktop-display|meta|demiarch,settings,display,monitor,screen,resolution,refresh,scale,\nWallpaper Manager   Toggle wallpapers in rotation and preview them|icon|preferences-desktop-wallpaper|meta|demiarch,settings,wallpaper,background,rotation,theme,video,\nNetwork Manager   Manage Wi-Fi, wired connections, VPNs and saved profiles|icon|network-workgroup|meta|demiarch,settings,network,wifi,ethernet,vpn,internet,connections,\nUpdate channel   Follow the stable releases (main) or the staging branch when updating|icon|system-software-update|meta|demiarch,settings,update,channel,staging,debug,release,branch,\nSample Tool   Example future settings app|icon|preferences-other|meta|sample,future,tool,\n")" ]]'
 check "hub: choosing row 1 starts Display settings" 'grep -qx "display.sh " "$MOCK/log"'
 reset_state; answers 0
 bash "$settings"
@@ -153,7 +160,10 @@ check "hub: choosing row 0 opens the cheatsheet" 'grep -q "^ghostty .*cheatsheet
 reset_state; answers 2
 bash "$settings"
 check "hub: choosing row 2 starts Wallpaper Manager" 'grep -qx "wallpaper-manager.sh " "$MOCK/log"'
-reset_state; answers 4
+reset_state; answers 3
+bash "$settings"
+check "hub: choosing row 3 starts Network Manager" 'grep -qx "network-manager.sh " "$MOCK/log"'
+reset_state; answers 5
 bash "$settings"
 check "hub: choosing the new entry starts it" 'grep -qx "sample-tool.sh --open" "$MOCK/log"'
 reset_state
@@ -276,7 +286,7 @@ for d in standard tiling; do
   apply_profile "$d"
   apps=$work/apply-$d/.local/share/applications
   check "launcher ($d): desktop_apply links every registry entry into ~/.local/share/applications" \
-    '[[ -L $apps/demiarch-keys.desktop && -L $apps/demiarch-display-settings.desktop && -L $apps/demiarch-wallpaper-manager.desktop ]] && [[ $(readlink "$apps/demiarch-keys.desktop") == "$shared/settings-apps/demiarch-keys.desktop" ]] && [[ $(readlink "$apps/demiarch-display-settings.desktop") == "$shared/settings-apps/demiarch-display-settings.desktop" ]] && [[ $(readlink "$apps/demiarch-wallpaper-manager.desktop") == "$shared/settings-apps/demiarch-wallpaper-manager.desktop" ]]'
+    '[[ -L $apps/demiarch-keys.desktop && -L $apps/demiarch-display-settings.desktop && -L $apps/demiarch-wallpaper-manager.desktop && -L $apps/demiarch-network-manager.desktop ]] && [[ $(readlink "$apps/demiarch-keys.desktop") == "$shared/settings-apps/demiarch-keys.desktop" ]] && [[ $(readlink "$apps/demiarch-display-settings.desktop") == "$shared/settings-apps/demiarch-display-settings.desktop" ]] && [[ $(readlink "$apps/demiarch-wallpaper-manager.desktop") == "$shared/settings-apps/demiarch-wallpaper-manager.desktop" ]] && [[ $(readlink "$apps/demiarch-network-manager.desktop") == "$shared/settings-apps/demiarch-network-manager.desktop" ]]'
   check "launcher ($d): settings.sh is still linked into ~/.config/hypr, where the entries' Exec looks" \
     '[[ $(readlink "$work/apply-$d/.config/hypr/settings.sh") == "$shared/hypr/settings.sh" ]]'
   HOME=$work/apply-$d DEMIARCH_USER=$USER desktop_apply "$d" > "$work/apply-$d.again" 2>&1

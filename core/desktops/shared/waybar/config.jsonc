@@ -229,7 +229,7 @@
       "format-ethernet": "󰈀 Wired",
       "format-disconnected": "󰖪 Offline",
       "tooltip-format": "{ifname}: {ipaddr}. Click to change the network",
-      "on-click": "ghostty --class=org.demiarch.float -e nmtui"
+      "on-click": "~/.config/hypr/network-manager.sh"
     },
     "bluetooth": {
       "format": " {status}",

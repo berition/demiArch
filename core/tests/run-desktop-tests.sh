@@ -1675,5 +1675,10 @@ PY
 check "notifications: swaync popups top centre, bg < waybar (bottom) < windows < popups (overlay) (#64)" \
   swaync_top_center_layering_ok
 
+# Network Manager (demiArch #50): native Python + GTK3 app replacing nmtui, wired into Waybar,
+# Settings Hub, both desktop profiles, and Hyprland floating rules.
+check "network manager: native GTK3 app, nmcli backend, Waybar + Settings Hub wiring (mocked)" \
+  bash "$repo/tests/test-network-manager.sh"
+
 printf '\n%d passed, %d failed\n' "$passed" "$failed"
 (( failed == 0 ))
