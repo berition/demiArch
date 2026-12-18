@@ -68,9 +68,9 @@ tooltip {
   font-size: 0;
 }
 
-/* The active workspace is shown on its own number card (see the per-workspace pills below), not
-   by a highlight on the whole workspace. Only the focused window in a workspace's inline taskbar
-   keeps its highlight. */
+/* The active workspace is shown by its pill popping up (#88, see the per-workspace pills below)
+   and on its number card when it is empty. Only the focused window in a workspace's inline
+   taskbar keeps its highlight. */
 #workspaces .taskbar-window.active {
   background: alpha(@primary, 0.22);
   box-shadow: inset 0 -2px @primary;
@@ -200,9 +200,11 @@ window#waybar.demiarch-bottom .modules-center {
    are the normal 10px. The workspaces sit in one box without spacing, so 2px side margins give a
    4px gap between neighbouring pills (the same 4px as the dark inset); 2px left and right padding
    plus the 2px side margins of the inner cards give the 4px inset at the pill's sides.
-   min-width: 0 drops GTK's 16px minimum button width. */
+   min-width: 0 drops GTK's 16px minimum button width.
+   #88: the inactive workspace pills start 4px below the top of the bar (margin-top: 4px), so the
+   active one can pop up into that headroom (below). */
 #workspaces button {
-  margin: 0 2px;
+  margin: 4px 2px 0 2px;
   padding: 0 2px;
   min-width: 0;
   background: alpha(@surface, 0.88);
@@ -244,9 +246,16 @@ window#waybar.demiarch-bottom .modules-center {
   border-top-right-radius: 4px;
 }
 
-/* The active workspace keeps exactly the same height as the others (#84: it no longer pops up).
-   It is shown on its number card: the gradient runs the other way (tertiary to primary) and the
-   number is bold, which fits inside the pill without touching its border. */
+/* The active workspace pops up again (#88): its pill rises to the full bar height (margin-top: 0),
+   4px above the inactive pills, and stays flush with the bottom edge. Its inner cards keep their
+   4px inset, so nothing touches the pill's border. The child combinator (>) only matches the
+   workspace buttons themselves, not the focused window card (.taskbar-window.active) inside one.
+   An empty active workspace is also shown on its number card: the gradient runs the other way
+   (tertiary to primary) and the number is bold. */
+#workspaces > button.active {
+  margin-top: 0;
+}
+
 #workspaces button.active .workspace-label {
   background-image: linear-gradient(45deg, @tertiary, @primary);
   font-weight: bold;
@@ -285,10 +294,27 @@ window#waybar.demiarch-bottom .modules-center {
   color: @muted;
 }
 
-/* Each window in a workspace's inline taskbar sits right after its workspace number, as its own
-   card (#84) with the same 10px side padding as the number card. */
+/* Each window in a workspace's inline taskbar is its own card (#84) with the same 10px side
+   padding as the number card. */
+/* #88: a workspace with open windows shows only its window cards; the number card is only a
+   placeholder for an empty workspace. GTK 3 CSS has no display: none, so on a workspace that is
+   not empty (.empty is set by Waybar) the number card is collapsed instead: no text size, padding
+   or margins, and opacity 0 so its 1px minimum width is not painted. It keeps its 1px width, and
+   the first window card starts where the number card used to start, 4px inside the pill. */
+#workspaces button:not(.empty) .workspace-label {
+  font-size: 0;
+  padding: 0;
+  margin: 0;
+  min-width: 0;
+  opacity: 0;
+}
+
+/* Grouped corners (#88): with the number card hidden, the first window card is the left end of
+   its pill, so its top left corner gets the 4px outer rounding like the number card did; its top
+   right stays 2px unless it is also the last card. */
 #workspaces .workspace-label + .taskbar-window {
   margin-left: 2px;
+  border-top-left-radius: 4px;
 }
 
 /* Global app menu labels in the top left pill (#16), after the dA button and window title. */

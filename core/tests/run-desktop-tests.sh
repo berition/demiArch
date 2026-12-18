@@ -795,7 +795,8 @@ workspace_cards_ok() {
   # pills, 10px top corners, no bottom border along the screen edge (#69), 2px side margins (a
   # 4px gap between neighbouring pills) and 2px side padding (part of the 4px inset).
   cards=$(css_rule '#workspaces button')
-  grep -qx '  margin: 0 2px;' <<< "$cards" || return 1
+  # #88: inactive workspace pills start 4px lower so the active one can pop up.
+  grep -qx '  margin: 4px 2px 0 2px;' <<< "$cards" || return 1
   grep -qx '  padding: 0 2px;' <<< "$cards" || return 1
   grep -qx '  min-width: 0;' <<< "$cards" || return 1
   grep -qx '  background: alpha(@surface, 0.88);' <<< "$cards" || return 1
@@ -823,9 +824,7 @@ workspace_cards_ok() {
   grep -qx '  margin-left: 2px;' <<< "$(css_rule '#workspaces .workspace-label + .taskbar-window')" || return 1
   # Both inner card kinds use the same 10px side padding.
   grep -qx '  padding: 0 10px;' <<< "$(awk '/^#workspaces .workspace-label,$/ { on = 1 } on { print } on && /^}/ { exit }' "$repo/desktops/shared/waybar/style.css")" || return 1
-  # The active workspace keeps the same height (no pop-up) and is shown on its number card.
-  ! grep -q 'margin-top: 0;' "$repo/desktops/shared/waybar/style.css" || return 1
-  ! grep -qE '^#workspaces button\.active(:[a-z-]+)?[[:space:]]*[,{]'  "$repo/desktops/shared/waybar/style.css" || return 1
+  waybar_88_ok || return 1
   active=$(css_rule '#workspaces button.active .workspace-label')
   grep -qx '  background-image: linear-gradient(45deg, @tertiary, @primary);' <<< "$active" || return 1
   grep -qx '  font-weight: bold;' <<< "$active" || return 1
@@ -833,6 +832,65 @@ workspace_cards_ok() {
   # The focused window keeps its dark band and underline, drawn over its card gradient.
   grep -qx '  box-shadow: inset 0 -2px @surface;' <<< "$(css_last_rule '#workspaces .taskbar-window.active')" || return 1
   grep -q 'linear-gradient(45deg, @primary, @tertiary);' <<< "$(css_last_rule '#workspaces .taskbar-window.active')" || return 1
+}
+
+# Waybar taskbar follow-up (#88): the active workspace pill pops up again, a workspace with open
+# windows shows only its window cards (the number card stays as the placeholder of an empty
+# workspace), and the first window card of such a workspace gets the 4px outer top left corner.
+waybar_88_ok() {
+  local css=$repo/desktops/shared/waybar/style.css
+  local cards active hide first
+  # 1. Pop-up: inactive pills start 4px below the top, the active pill rises to the full height.
+  cards=$(css_rule '#workspaces button')
+  grep -qx '  margin: 4px 2px 0 2px;' <<< "$cards" || return 1
+  active=$(css_rule '#workspaces > button.active')
+  grep -qx '  margin-top: 0;' <<< "$active" || return 1
+  # The pop-up rule comes after the pill rule, and uses the child combinator so it never matches
+  # the focused window card (.taskbar-window.active) nested inside a workspace.
+  [[ $(grep -n '^#workspaces > button.active {$' "$css" | cut -d: -f1) -gt \
+     $(grep -n '^#workspaces button {$' "$css" | head -1 | cut -d: -f1) ]] || return 1
+  ! grep -qE '^#workspaces button\.active(:[a-z-]+)?[[:space:]]*[,{]' "$css" || return 1
+  # The active pill keeps its frame: the pop-up rule only changes the top margin.
+  [[ $(grep -vc '^#workspaces > button.active {$\|^  margin-top: 0;$\|^}$' <<< "$active") == 0 ]] || return 1
+  # No later rule moves the workspace pills' top margin back.
+  # Later rules that list the workspace pills (the #80 side margins) do not change their top margin.
+  ! awk 'f && /^}/ { f = 0; started = 1; next } /^#workspaces > button.active {$/ { f = 1 } started' "$css" |
+    awk '/^[^ }\/*].*[,{]$/ { on = 0; grp = 1 } grp && /^#workspaces (>)? ?button/ { on = 1 }
+      on && /^  margin(-top)?:/ { bad = 1 } /^}/ { grp = 0; on = 0 } END { exit bad ? 1 : 0 }' || return 1
+  # An empty active workspace is still marked on its number card.
+  active=$(css_rule '#workspaces button.active .workspace-label')
+  grep -qx '  background-image: linear-gradient(45deg, @tertiary, @primary);' <<< "$active" || return 1
+  grep -qx '  font-weight: bold;' <<< "$active" || return 1
+
+  # 2. Number card only on empty workspaces: collapsed and invisible on the others (GTK 3 has no
+  # display: none), with no padding or margins left over.
+  hide=$(css_rule '#workspaces button:not(.empty) .workspace-label')
+  grep -qx '  font-size: 0;' <<< "$hide" || return 1
+  grep -qx '  padding: 0;' <<< "$hide" || return 1
+  grep -qx '  margin: 0;' <<< "$hide" || return 1
+  grep -qx '  min-width: 0;' <<< "$hide" || return 1
+  grep -qx '  opacity: 0;' <<< "$hide" || return 1
+  # Empty workspaces keep their number card: no rule hides the label of an empty workspace.
+  ! grep -A3 -E '^#workspaces button\.empty[^,{]*\.workspace-label' "$css" | grep -qE 'opacity|font-size' || return 1
+  grep -qx '#workspaces .workspace-label {' <<< "$(css_rule '#workspaces .workspace-label')" || return 1
+  ! grep -q 'opacity' <<< "$(css_rule '#workspaces .workspace-label')" || return 1
+  # The collapsed label rule comes after the shared inner card rule, so it wins.
+  [[ $(grep -n '^#workspaces button:not(.empty) .workspace-label {$' "$css" | cut -d: -f1) -gt \
+     $(grep -n '^#workspaces .workspace-label,$' "$css" | head -1 | cut -d: -f1) ]] || return 1
+
+  # 3. Grouped corners: 2px where cards face a neighbour, 4px on the outer ends. With the number
+  # card hidden, the first window card is the left end and gets the 4px top left corner; the
+  # last window keeps 4px on the top right, and an empty workspace's number card keeps both.
+  grep -qx '  border-radius: 2px 2px 0 0;' <<< "$(awk '/^#workspaces .workspace-label,$/ { on = 1 } on { print } on && /^}/ { exit }' "$css")" || return 1
+  first=$(css_rule '#workspaces .workspace-label + .taskbar-window')
+  grep -qx '  border-top-left-radius: 4px;' <<< "$first" || return 1
+  grep -qx '  margin-left: 2px;' <<< "$first" || return 1
+  grep -qx '  border-top-right-radius: 4px;' <<< "$(css_rule '#workspaces .taskbar-window:last-child')" || return 1
+  grep -qx '  border-top-left-radius: 4px;' <<< "$(css_rule '#workspaces .workspace-label')" || return 1
+  grep -qx '  border-top-right-radius: 4px;' <<< "$(css_rule '#workspaces .workspace-label:only-child')" || return 1
+  # The first window corner rule comes after the shared 2px inner card radius.
+  [[ $(grep -n '^#workspaces .workspace-label + .taskbar-window {$' "$css" | cut -d: -f1) -gt \
+     $(grep -n '^#workspaces .workspace-label,$' "$css" | head -1 | cut -d: -f1) ]] || return 1
 }
 
 # The edge-anchored pills and the workspace cards hide their borders along the screen edges and
@@ -1335,7 +1393,8 @@ waybar_pill_polish_ok() {
   # 1. Taskbar padding and gaps.
   cards=$(css_rule '#workspaces button')
   # #84: each workspace button is its own outer pill, 2px side margins (4px between pills).
-  grep -qx '  margin: 0 2px;' <<< "$cards" || return 1
+  # #88: inactive workspace pills start 4px lower so the active one can pop up.
+  grep -qx '  margin: 4px 2px 0 2px;' <<< "$cards" || return 1
   grep -qx '  min-width: 0;' <<< "$cards" || return 1
   # Its inner cards (number and windows) have 2px side margins and 4px above and below.
   grep -qx '  margin: 4px 2px;' <<< "$(awk '/^#workspaces .workspace-label,$/ { on = 1 } on { print } on && /^}/ { exit }' "$css")" || return 1
@@ -1345,8 +1404,8 @@ waybar_pill_polish_ok() {
   # Same horizontal padding inside the taskbar cards as inside the other cards.
   grep -qx '  padding: 0 10px;' <<< "$(awk '/^#custom-start,$/ { on = 1 } on { print } on && /^}/ { exit }' "$css")" || return 1
   grep -qx '#workspaces button,' <<< "$(awk '/^#custom-start,$/ { on = 1 } on { print } on && /^}/ { exit }' "$css")" || return 1
-  # #84: the active workspace no longer pops up; every workspace pill has the same height.
-  ! grep -q 'margin-top: 0;' "$css" || return 1
+  # #88: the active workspace pill pops up 4px above the inactive ones again.
+  waybar_88_ok || return 1
 
   # 2. Grouped corners.
   # #80 adds a later margin-only rule that also lists these cards, so take the last rule with a radius.
@@ -1554,6 +1613,8 @@ global_app_menu_ok() {
 check "the shared bar config is valid: six panels, workspaces 1-5 with inline taskbars" bars_ok
 check "global app menu registrar, slots, title fallback and unit tests" global_app_menu_ok
 check "both bars are transparent with edge-anchored floating pills and grouped workspace cards" floating_pills_ok
+check "Waybar active workspace pill pops up, number cards only on empty workspaces, grouped card corners (#88)" \
+  waybar_88_ok
 check "Waybar pills and workspace cards hide their borders along the screen edges" \
   screen_edge_borders_hidden_ok
 check "native still works and means tiling" native_means_tiling
