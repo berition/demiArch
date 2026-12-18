@@ -1349,7 +1349,8 @@ check "minimized windows: minimize, restore, Super+D, adopt and taskbar clicks (
   bash "$repo/tests/test-minimize.sh"
 
 # Display settings for resolution, refresh rate and scale (demiArch #27): the dA button opens
-# the settings menu (settings.sh: Keys, Display settings), display.sh is linked for both
+# the Settings Hub (settings.sh, which lists Display settings from the settings-apps registry,
+# demiArch #34), display.sh is linked for both
 # installs, and hyprland.lua loads the account's own display.lua right after hardware.lua.
 display_settings_wired() {
   local d entry=$repo/desktops/shared/hypr/hyprland.lua
@@ -1361,7 +1362,8 @@ display_settings_wired() {
     [[ " $(desktop_profile_links "$d") " != *"display.lua"* ]] || return 1
   done
   grep -q '"on-click": "~/.config/hypr/settings.sh"' "$repo/desktops/shared/waybar/config.jsonc" || return 1
-  grep -q 'display.sh' "$repo/desktops/shared/hypr/settings.sh" || return 1
+  grep -q '^X-demiArch-Action=display.sh$' "$repo/desktops/shared/settings-apps/demiarch-display-settings.desktop" || return 1
+  grep -q 'settings-apps' "$repo/desktops/shared/hypr/settings.sh" || return 1
   grep -q 'cheatsheet.txt' "$repo/desktops/shared/hypr/settings.sh" || return 1
   [[ $(grep -n -A3 '^require("hardware")' "$entry" | grep -c 'pcall(require, "display")') == 1 ]] || return 1
   grep -q 'hyprctl eval' "$repo/desktops/shared/hypr/display.sh" || return 1
@@ -1373,6 +1375,10 @@ check "display settings: dA settings menu, display.sh linked, display.lua loaded
 check "display settings: modes, live apply, persistence, revert and reset (mock hyprctl and rofi)" \
   bash "$repo/tests/test-display.sh"
 
+# Settings Hub and Everything Launcher (demiArch #34 and #33): the shared registry of settings
+# apps, the dA Settings Hub, and the links that put the settings apps in the main launcher.
+check "settings hub and launcher: registry, dA Settings Hub and launcher links (mock rofi, ghostty and display.sh)" \
+  bash "$repo/tests/test-settings-hub.sh"
 # The bar's update counter counts only published demiArch releases behind the installed one
 # (demiArch #35); the pacman and vetted AUR counts stay in the tooltip.
 check "update counter: demiArch releases behind on the badge, package breakdown in the tooltip (mocked)" \

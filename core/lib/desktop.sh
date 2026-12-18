@@ -418,6 +418,37 @@ desktop_link_profile() {
   done
 }
 
+# desktop_link_settings_apps: the shared registry of built-in demiArch settings apps
+# (core/desktops/shared/settings-apps/demiarch-ID.desktop, demiArch #33 and #34). Each entry is
+# linked into the account's ~/.local/share/applications, where the main app launcher (rofi
+# drun) finds it, so the launcher lists the settings apps next to the regular apps. The dA
+# Settings Hub (settings.sh) reads the same files. A new registry file is linked by the next
+# converge; a link of ours whose registry file is gone is removed.
+desktop_link_settings_apps() {
+  local home dir registry source link target
+  home=$(config_home)
+  dir=$home/.local/share/applications
+  registry=$DEMIARCH_ROOT/desktops/shared/settings-apps
+  [[ -d $registry ]] || return 0
+  for source in "$registry"/demiarch-*.desktop; do
+    [[ -f $source ]] || continue
+    managed_link "$source" "$dir/${source##*/}"
+  done
+  for link in "$dir"/demiarch-*.desktop; do
+    [[ -L $link ]] || continue
+    target=$(readlink "$link")
+    [[ $target == */desktops/shared/settings-apps/${link##*/} ]] || continue
+    [[ -f $registry/${link##*/} ]] && continue
+    MANAGED_CHANGED=$(( MANAGED_CHANGED + 1 ))
+    if [[ -n ${DEMIARCH_DRY_RUN:-} ]]; then
+      printf 'would remove %s (its settings app is gone)\n' "$link"
+    else
+      rm -f "$link"
+      printf 'removed %s (its settings app is gone)\n' "$link"
+    fi
+  done
+}
+
 # desktop_mode_migrate NAME: Standard and Tiling are two modes of one desktop, and the mode in
 # use is kept in the account's ~/.local/state/demiarch/desktop-mode ("demiarch mode" writes it).
 # An install from before that file existed has its choice only in where ~/.config/hypr/mode.lua
@@ -463,13 +494,15 @@ desktop_mode_migrate() {
   echo "kept this install's desktop mode $previous in $file"
 }
 
-# desktop_apply NAME: put a profile in place for the account, including the hardware layer.
+# desktop_apply NAME: put a profile in place for the account, including the hardware layer
+# and the settings apps of the main launcher.
 desktop_apply() {
   local name=$1
   desktop_profile_get "$name" title >/dev/null || die "there is no desktop profile called $name"
   name=$(desktop_profile_name "$name")
   desktop_mode_migrate "$name"
   desktop_link_profile "$name"
+  desktop_link_settings_apps
   desktop_write_machine
 }
 

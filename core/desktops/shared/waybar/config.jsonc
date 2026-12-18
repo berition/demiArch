@@ -40,7 +40,7 @@
     ],
     "custom/settings": {
       "format": "dA",
-      "tooltip-format": "demiArch settings: keys and display",
+      "tooltip-format": "demiArch settings",
       "on-click": "~/.config/hypr/settings.sh"
     },
     // Global app menu (#16): appmenu.py (the com.canonical.AppMenu.Registrar daemon) writes one

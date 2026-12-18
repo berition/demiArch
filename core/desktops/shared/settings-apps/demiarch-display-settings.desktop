@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Display settings
+GenericName=demiArch settings
+Comment=Resolution, refresh rate and scale for each monitor
+Icon=preferences-desktop-display
+Exec=bash -c "exec ~/.config/hypr/settings.sh launch display-settings"
+Keywords=demiarch;settings;display;monitor;screen;resolution;refresh;scale;
+Categories=Settings;DesktopSettings;HardwareSettings;
+StartupNotify=false
+X-demiArch-Action=display.sh
+X-demiArch-Order=20
