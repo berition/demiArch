@@ -587,8 +587,8 @@ machine_nvidia() {
     desktop_machine_text > "$file"
   grep -q 'LIBVA_DRIVER_NAME' "$file" && grep -q '"nvidia"' "$file" \
     && grep -q 'NVD_BACKEND' "$file" \
-    && grep -q 'DP-1' "$file" && grep -q '3840x2160' "$file" \
-    && grep -q 'DP-2' "$file" && grep -q '2560x1440' "$file" \
+    && grep -q 'DP-1' "$file" && grep -q 'DP-2' "$file" \
+    && [[ $(grep -c 'mode = "highrr"' "$file") == 2 ]] \
     && grep -q 'auto-right' "$file" \
     && ! grep -q 'LIBGL_ALWAYS_SOFTWARE' "$file"
 }

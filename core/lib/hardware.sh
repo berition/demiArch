@@ -688,7 +688,11 @@ hardware_monitor_scale() {
 }
 
 # hardware_monitor_settings NAME MODE PLACE: print "MODE SCALE" for one detected monitor.
-# MODE gains "@REFRESH" when the EDID shows a refresh rate for that resolution.
+# MODE becomes "WIDTHxHEIGHT@REFRESH" when the EDID shows a refresh rate for that resolution.
+# When no refresh rate can be read (no EDID, a broken EDID, an EDID without a timing for
+# that resolution, or NVIDIA's driver, which leaves sysfs edid empty), MODE is "highrr", so
+# Hyprland picks the highest refresh rate at the preferred resolution. When no resolution is
+# known at all, MODE stays "preferred".
 hardware_monitor_settings() {
   local name=$1 mode=$2 place=$3 connector='' candidate info res refresh mw=0 mh=0 scale width height
   for candidate in "$(hardware_root)"/sys/class/drm/card*-"$name"; do
@@ -712,7 +716,8 @@ hardware_monitor_settings() {
   else
     width=$(cut -dx -f1 <<< "$res"); height=$(cut -dx -f2 <<< "$res")
     scale=$(hardware_monitor_scale "$width" "$height" "$place" "$mw" "$mh")
-    [[ -n $refresh ]] && res="$res@$refresh"
+    # No readable rate: "highrr" instead of a bare WIDTHxHEIGHT, which Hyprland runs at 60Hz.
+    if [[ -n $refresh ]]; then res="$res@$refresh"; else res=highrr; fi
   fi
   printf '%s %s\n' "$res" "$scale"
 }

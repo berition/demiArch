@@ -311,8 +311,10 @@ EOF
 
   echo
   echo "-- Monitors connected when this was generated. Each mode asks for the highest"
-  echo "-- refresh rate the monitor lists at its preferred resolution, and each scale is a"
-  echo "-- clean step (1, 1.25, 1.5 or 2). Change mode or scale here to override them."
+  echo "-- refresh rate the monitor lists at its preferred resolution: pinned as"
+  echo "-- WIDTHxHEIGHT@HZ when the EDID gives the rate, or \"highrr\" when it can't be read."
+  echo "-- Each scale is a clean step (1, 1.25, 1.5 or 2). Change mode or scale here to"
+  echo "-- override them."
   if (( HW_MONITOR_COUNT == 0 )); then
     cat <<'EOF'
 hl.monitor({
@@ -327,7 +329,8 @@ EOF
     number=$(( number + 1 ))
     # MONITOR_n is "connector mode place". The mode is WIDTHxHEIGHT, or unknown.
     read -r name mode place <<< "${HW_MONITOR[index]}"
-    # The EDID adds the highest refresh rate at that resolution, and picks the scale.
+    # The EDID adds the highest refresh rate at that resolution ("highrr" when it can't
+    # be read), and picks the scale.
     settings=$(hardware_monitor_settings "$name" "$mode" "$place")
     scale=${settings##* }
     mode=${settings% *}
