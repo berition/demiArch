@@ -1388,8 +1388,7 @@ mode_wired() {
     grep -q 'Super + Alt + M' "$repo/desktops/$d/cheatsheet.txt" || return 1
     grep -q 'demiarch mode' "$repo/desktops/$d/cheatsheet.txt" || return 1
   done
-  cmp -s "$repo/desktops/shared/swaync/config.json" <(git -C "$repo" show HEAD:desktops/standard/swaync.json 2>/dev/null) ||
-    grep -q '"positionY": "bottom"' "$repo/desktops/shared/swaync/config.json"
+  python3 -m json.tool "$repo/desktops/shared/swaync/config.json" >/dev/null
 }
 check "no front-end app opens at login (Grok Bot, plugins offer)" no_gui_app_at_login
 check "demiarch mode: status, toggle, window switching and bar refresh" mode_status_and_toggle
@@ -1485,6 +1484,36 @@ check "rofi anchoring: keybinds centred, Waybar corner buttons anchored, backdro
 # LC_ALL / LC_TIME / LANG / /etc/locale.conf, rendered by clock-locale.sh when bar.sh starts Waybar.
 check "clock locale: locale date order, 12/24 hour time, bar.sh render and deploy (mocked)" \
   bash "$repo/tests/test-clock-locale.sh"
+
+# Notifications (demiArch #64): swaync popups drop down centred at the top, while the control
+# center stays bottom right by its bar button. Layer stack: wallpaper (background) < Waybar
+# (bottom) < windows < swaync popups (overlay), so floating windows cover the bars and popups
+# cover windows. The control center, rofi and its backdrop keep their layers: the backdrop on
+# the top layer, between the bars and rofi (overlay).
+swaync_top_center_layering_ok() {
+  local rules=$repo/desktops/shared/hypr/rules.lua backdrop=$repo/desktops/shared/hypr/rofi-backdrop.py
+  python3 - "$repo/desktops/shared/swaync/config.json" "$repo/desktops/shared/waybar/config.jsonc" <<'PY' || return 1
+import json, re, sys
+nc = json.load(open(sys.argv[1]))
+bars = json.loads(re.sub(r"^ *//.*$", "", open(sys.argv[2]).read(), flags=re.M))
+assert nc["positionX"] == "center" and nc["positionY"] == "top", "popups top centre"
+assert nc.get("control-center-positionX", nc["positionX"]) == "right", "control center stays right"
+assert nc.get("control-center-positionY", nc["positionY"]) == "bottom", "control center stays bottom"
+assert nc.get("layer-shell", True) is True, "popups must be layer-shell surfaces"
+assert nc.get("layer", "overlay") == "overlay", "popups above windows"
+assert nc.get("control-center-layer", "top") in ("top", "overlay"), "control center above windows"
+for bar in bars:
+    assert bar.get("layer", "bottom") == "bottom", "%s: bar below windows" % bar.get("name")
+PY
+  grep -q 'padding-top: 8px;' "$repo/desktops/shared/swaync/style.css" || return 1
+  # Hyprland never moves these surfaces to another layer.
+  ! grep -Eq 'layer_rule\(\{[^}]*(^|[^a-z_])layer *=' "$rules" || return 1
+  grep -q 'namespace = "\^swaync-(control-center|notification-window)\$"' "$rules" || return 1
+  grep -q 'namespace = "\^demiarch-rofi-backdrop\$"' "$rules" || return 1
+  grep -q 'GtkLayerShell.set_layer(window, GtkLayerShell.Layer.TOP)' "$backdrop"
+}
+check "notifications: swaync popups top centre, bg < waybar (bottom) < windows < popups (overlay) (#64)" \
+  swaync_top_center_layering_ok
 
 printf '\n%d passed, %d failed\n' "$passed" "$failed"
 (( failed == 0 ))

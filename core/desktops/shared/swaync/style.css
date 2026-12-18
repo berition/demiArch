@@ -2,3 +2,10 @@
    wallpaper: matugen writes colors.css next to this file (~/.config/swaync/colors.css); until it
    first runs, colors.css holds PSY's berition palette. */
 @import "colors.css";
+
+/* Notification popups drop down centred at the top of the screen (#64). The notification
+   window keeps out of the bars' reserved strips, so this small gap sits just below the top
+   bar and its clock. */
+.floating-notifications {
+  padding-top: 8px;
+}
