@@ -2,7 +2,8 @@
 # shellcheck disable=SC2016,SC2034  # the checks are eval strings, expanded when they run
 # Rofi corner anchoring (demiArch #51): keyboard shortcuts open the rofi menus centred, the
 # Waybar corner buttons open them in their corner with "--anchor", and the placement is a
-# rofi -theme-str that clears the bar height and keeps the click-outside backdrop.
+# rofi -theme-str that sits flush in the corner with edge-adaptive rounding (#59) and keeps the
+# click-outside backdrop.
 # Mock rofi, no Hyprland, no rofi window.
 #
 #   core/tests/test-rofi-anchor.sh
@@ -89,29 +90,42 @@ other_clicks_not_rofi() {
 }
 check "waybar: every click action that opens a rofi menu passes an --anchor" other_clicks_not_rofi
 
-# The anchor becomes a valid placement that clears the bar.
+# The anchor becomes a placement flush in the corner (#59), with no bar-height offset.
 height=$(sed 's://.*::' "$bar" | jq -r '.[0].height')
 check "waybar: both bars are the same height, flush with the screen edges (no margins)" \
   '[[ $height == "$(sed "s://.*::" "$bar" | jq -r ".[1].height")" ]] && [[ $(sed "s://.*::" "$bar" | jq "[.[].\"margin-top\", .[].\"margin-bottom\"] | add") == 0 ]]'
 run launcher.sh --anchor southwest
-
-check "launcher --anchor southwest: bottom-left, moved up by the bottom bar height ($height)" \
-  '[[ $args == "-show drun -theme-str window { location: southwest; anchor: southwest; x-offset: 0; y-offset: -$height; }" ]]'
+check "launcher --anchor southwest: flush bottom-left, only the top right corner rounded" \
+  '[[ $args == "-show drun -theme-str window { location: southwest; anchor: southwest; x-offset: 0; y-offset: 0; border-radius: 0 7px 0 0; }" ]]'
 run settings.sh --anchor northwest
-check "settings --anchor northwest: top-left, moved down by the top bar height ($height), keeps its own size theme" \
-  '[[ $args == *" -theme-str window { location: northwest; anchor: northwest; x-offset: 0; y-offset: $height; } -theme-str window { width: 420px;"* ]]'
+check "settings --anchor northwest: flush top-left, only the bottom right corner rounded, keeps its own size theme" \
+  '[[ $args == *" -theme-str window { location: northwest; anchor: northwest; x-offset: 0; y-offset: 0; border-radius: 0 0 7px 0; } -theme-str window { width: 420px;"* ]]'
 run power.sh --anchor northeast
-check "power --anchor northeast: top-right, moved down by the top bar height ($height), keeps its own size theme" \
-  '[[ $args == *" -theme-str window { location: northeast; anchor: northeast; x-offset: 0; y-offset: $height; } -theme-str window { width: 280px;"* ]]'
+check "power --anchor northeast: flush top-right, only the bottom left corner rounded, keeps its own size theme" \
+  '[[ $args == *" -theme-str window { location: northeast; anchor: northeast; x-offset: 0; y-offset: 0; border-radius: 0 0 0 7px; } -theme-str window { width: 280px;"* ]]'
 run power.sh --anchor=southeast
-check "power --anchor=southeast: the --anchor=CORNER form works too, bottom-right above the bottom bar" \
-  '[[ $args == *"location: southeast; anchor: southeast; x-offset: 0; y-offset: -$height;"* ]]'
+check "power --anchor=southeast: the --anchor=CORNER form works too, flush bottom-right, only the top left corner rounded" \
+  '[[ $args == *"location: southeast; anchor: southeast; x-offset: 0; y-offset: 0; border-radius: 7px 0 0 0;"* ]]'
 run power.sh --anchor north
-check "power --anchor north: top edge, moved down by the bar height" \
-  '[[ $args == *"location: north; anchor: north; x-offset: 0; y-offset: $height;"* ]]'
+check "power --anchor north: flush with the top edge, both bottom corners rounded" \
+  '[[ $args == *"location: north; anchor: north; x-offset: 0; y-offset: 0; border-radius: 0 0 7px 7px;"* ]]'
+run power.sh --anchor south
+check "power --anchor south: flush with the bottom edge, both top corners rounded" \
+  '[[ $args == *"location: south; anchor: south; x-offset: 0; y-offset: 0; border-radius: 7px 7px 0 0;"* ]]'
 run power.sh --anchor east
-check "power --anchor east: right edge, moved left by the bar height" \
-  '[[ $args == *"location: east; anchor: east; x-offset: -$height; y-offset: 0;"* ]]'
+check "power --anchor east: flush with the right edge, both left corners rounded" \
+  '[[ $args == *"location: east; anchor: east; x-offset: 0; y-offset: 0; border-radius: 7px 0 0 7px;"* ]]'
+run power.sh --anchor west
+check "power --anchor west: flush with the left edge, both right corners rounded" \
+  '[[ $args == *"location: west; anchor: west; x-offset: 0; y-offset: 0; border-radius: 0 7px 7px 0;"* ]]'
+flush_all() {
+  local a
+  for a in northwest northeast southwest southeast north south east west; do
+    run power.sh --anchor "$a"
+    [[ $args == *"x-offset: 0; y-offset: 0; border-radius:"* && $args != *"$height;"* ]] || return 1
+  done
+}
+check "flush: no anchored placement offsets the menu by the bar height ($height) any more" flush_all
 run launcher.sh --anchor bogus
 check "launcher: an unknown anchor is ignored and the drawer opens centred" '[[ $args == "-show drun" ]]'
 settings_list=$(bash "$installed/settings.sh" list 2>&1)
@@ -119,12 +133,15 @@ check "settings: list still works (the anchor parsing leaves other arguments alo
   'grep -q "display-settings" <<< "$settings_list"'
 run settings.sh --anchor northwest list
 check "settings: list with --anchor does not open rofi" '[[ -z $args ]]'
+run launcher.sh
+check "centred: a keybind launch gets no border-radius override, so the theme's 7px on all corners stays" \
+  '[[ $args != *border-radius* ]] && grep -q "border-radius:    7px;" "$shared/rofi/theme.rasi"'
 
-# The offset follows the bar height in config.jsonc.
+# The placement no longer depends on the bar height in config.jsonc.
 sed -i 's/"height": 44/"height": 50/' "$desk/waybar/config.jsonc"
 run launcher.sh --anchor southwest
-check "offset: follows the bar height in waybar/config.jsonc (50 gives y-offset -50)" \
-  '[[ $args == *"y-offset: -50;"* ]]'
+check "flush: a different bar height (50) still gives no offset" \
+  '[[ $args == *"y-offset: 0;"* && $args != *"50"* ]]'
 sed -i 's/"height": 50/"height": 44/' "$desk/waybar/config.jsonc"
 
 # rofi itself accepts the generated placement, negative offset included.
@@ -142,9 +159,15 @@ if [[ -n $real_rofi ]]; then
       out=$("$real_rofi" -dump-theme -theme-str "$ts" 2>&1) || return 1
       [[ $out != *WARNING* && $out != *4294967* ]] || return 1
       grep -q "location: *$a;" <<< "$out" && grep -q "anchor: *$a;" <<< "$out" || return 1
+      grep -q 'x-offset: *0;' <<< "$out" && grep -q 'y-offset: *0;' <<< "$out" || return 1
+      # The per-corner border-radius rofi parsed matches the one passed (rofi prints 0 as 0px
+      # and may drop trailing zero corners when it dumps the theme).
+      want=$(grep -o 'border-radius: [^;]*' <<< "$ts" | sed 's/border-radius: //; s/\b\([0-9]\+\)\b/\1px/g' | tr -s ' ')
+      got=$(grep '^ *border-radius:' <<< "$out" | head -n 1 | sed 's/.*border-radius: //; s/ *;.*//' | tr -s ' ' | sed 's/^ //; s/ $//')
+      [[ -n $want && ( $got == "$want" || "$want" == "$got "* ) ]] || { echo "  $a: want '$want', rofi parsed '$got'"; return 1; }
     done
   }
-  check "rofi: accepts the placement -theme-str for every anchor, with no overflow of a negative offset" rofi_accepts
+  check "rofi: accepts the placement -theme-str for every anchor, flush offsets and per-corner border-radius included" rofi_accepts
 else
   echo "skip rofi is not installed: placement parsing not checked with rofi"
 fi
