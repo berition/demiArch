@@ -1395,6 +1395,96 @@ check "demiarch mode: status, toggle, window switching and bar refresh" mode_sta
 check "demiarch mode: standard/tiling are saved and win over the install's mode" mode_set_and_persist
 check "the shared desktop is linked, bound to Super+Alt+M and on both cheatsheets" mode_wired
 
+# Switching into Standard mode sizes the windows it floats (#65). Hyprland gives a window that
+# opened tiled its requested or tiled size when it floats, which is huge on a 4K screen and can
+# be bigger than a scaled screen; the standard-size rule only applies to windows as they open.
+# Floated windows get 62% x 68% of their monitor's logical size, capped at 1600x1000 and at the
+# work area (bars excluded), centred there and cascaded per monitor. Windows already floating,
+# fullscreen, pinned or on a special workspace are left alone.
+mode_hyprctl_stateful() {
+  cat > "$work/mode-stubs/hyprctl" <<'EOF'
+#!/usr/bin/env bash
+echo "hyprctl $*" >> "$MODE_CALLS"
+if [[ $1 == clients ]]; then cat "$MODE_CLIENTS"
+elif [[ $1 == monitors ]]; then cat "$MODE_MONITORS"
+elif [[ $1 == dispatch && $2 == *float* && $2 == *'"set"'* && $2 =~ address:(0x[0-9a-f]+) ]]; then
+  jq --arg a "${BASH_REMATCH[1]}" 'map(if .address == $a then .floating = true else . end)'     "$MODE_CLIENTS" > "$MODE_CLIENTS.new" && mv "$MODE_CLIENTS.new" "$MODE_CLIENTS"
+fi
+exit 0
+EOF
+  chmod +x "$work/mode-stubs/hyprctl"
+}
+mode_sizing_clients() {  # JSON clients, JSON monitors
+  mode_fresh tiling
+  mode_hyprctl_stateful
+  printf '%s\n' "$1" > "$work/mode-clients.json"
+  printf '%s\n' "$2" > "$work/mode-monitors.json"
+}
+mode_sizing_run() {
+  env PATH="$work/mode-stubs:$PATH" HOME="$work/mode-home" DEMIARCH_ROOT="$repo" \
+    MODE_CALLS="$work/mode-calls" MODE_CLIENTS="$work/mode-clients.json" MODE_MONITORS="$work/mode-monitors.json" \
+    HYPRLAND_INSTANCE_SIGNATURE=test "$repo/tools/mode" standard >/dev/null 2>&1
+}
+mode_sizing_calls() { grep '^hyprctl dispatch hl.dsp.window.\(resize\|move\)' "$work/mode-calls" | sed 's/^hyprctl dispatch //'; }
+mode_win() {  # ADDR FLOATING MONITOR [jq extra]
+  printf '{"address":"%s","floating":%s,"mapped":true,"fullscreen":0,"pinned":false,"monitor":%s,"workspace":{"id":1,"name":"1"}%s}'     "$1" "$2" "$3" "${4:-}"
+}
+
+mode_sizes_4k_scaled() {
+  # 4K at scale 1.5: logical 2560x1440. Top bar reserved 40, bottom bar 48.
+  local mons='[{"id":0,"x":0,"y":0,"width":3840,"height":2160,"scale":1.5,"transform":0,"reserved":[0,40,0,48]}]'
+  mode_sizing_clients "[$(mode_win 0xa1 false 0),$(mode_win 0xa2 false 0),$(mode_win 0xb1 true 0),$(mode_win 0xc1 false 0 ',"fullscreen":2'),$(mode_win 0xd1 false 0 ',"pinned":true')]" "$mons"
+  mode_sizing_run || return 1
+  # 0.62 * 2560 = 1587, 0.68 * 1440 = 979. Work area y 40, height 1352: centred y = 40 + (1352-979)/2.
+  local want=$'hl.dsp.window.resize({ x = 1587, y = 979, window = "address:0xa1" })
+'
+  want+=$'hl.dsp.window.move({ x = 486, y = 226, window = "address:0xa1" })
+'
+  want+=$'hl.dsp.window.resize({ x = 1587, y = 979, window = "address:0xa2" })
+'
+  want+=$'hl.dsp.window.move({ x = 518, y = 258, window = "address:0xa2" })'
+  [[ $(mode_sizing_calls) == "$want" ]] || { mode_sizing_calls; return 1; }
+  grep -qF 'float({ action = "set", window = "address:0xa1" })' "$work/mode-calls"
+}
+
+mode_sizes_4k_unscaled_capped() {
+  # 4K at scale 1: 62% would be 2380 wide, so the 1600x1000 cap applies.
+  mode_sizing_clients "[$(mode_win 0xa1 false 0)]"     '[{"id":0,"x":0,"y":0,"width":3840,"height":2160,"scale":1,"transform":0,"reserved":[0,0,0,0]}]'
+  mode_sizing_run || return 1
+  [[ $(mode_sizing_calls) == $'hl.dsp.window.resize({ x = 1600, y = 1000, window = "address:0xa1" })
+hl.dsp.window.move({ x = 1120, y = 580, window = "address:0xa1" })' ]] || { mode_sizing_calls; return 1; }
+}
+
+mode_sizes_small_and_rotated_monitors() {
+  # Two monitors: a 1366x768 laptop panel, and a 4K portrait one (transform 1) at scale 2 on its
+  # right (logical 1080x1920). Each window is sized for its own monitor; the small panel's work
+  # area (728 tall after bars) limits nothing here, 0.68 * 768 = 522.
+  local mons='[{"id":0,"x":0,"y":0,"width":1366,"height":768,"scale":1,"transform":0,"reserved":[0,40,0,0]},'
+  mons+='{"id":1,"x":1366,"y":0,"width":3840,"height":2160,"scale":2,"transform":1,"reserved":[0,40,0,48]}]'
+  mode_sizing_clients "[$(mode_win 0xa1 false 0),$(mode_win 0xa2 false 1),$(mode_win 0xe1 false 0 ',"workspace":{"id":-99,"name":"special:minimized"}')]" "$mons"
+  mode_sizing_run || return 1
+  # laptop: 0.62*1366 = 846, 0.68*768 = 522; x = (1366-846)/2 = 260, y = 40 + (728-522)/2 = 143
+  # portrait: logical 1080x1920; 0.62*1080 = 669, 0.68*1920 = 1305 > 1000 -> 1000
+  #   x = 1366 + (1080-669)/2 = 1571, y = 40 + (1832-1000)/2 = 456
+  local want=$'hl.dsp.window.resize({ x = 846, y = 522, window = "address:0xa1" })
+'
+  want+=$'hl.dsp.window.move({ x = 260, y = 143, window = "address:0xa1" })
+'
+  want+=$'hl.dsp.window.resize({ x = 669, y = 1000, window = "address:0xa2" })
+'
+  want+=$'hl.dsp.window.move({ x = 1571, y = 456, window = "address:0xa2" })'
+  [[ $(mode_sizing_calls) == "$want" ]] || { mode_sizing_calls; return 1; }
+  # Switching back to Tiling never resizes.
+  : > "$work/mode-calls"
+  env PATH="$work/mode-stubs:$PATH" HOME="$work/mode-home" DEMIARCH_ROOT="$repo" \
+    MODE_CALLS="$work/mode-calls" MODE_CLIENTS="$work/mode-clients.json" MODE_MONITORS="$work/mode-monitors.json" \
+    HYPRLAND_INSTANCE_SIGNATURE=test "$repo/tools/mode" tiling >/dev/null 2>&1 || return 1
+  [[ -z $(mode_sizing_calls) ]]
+}
+check "Standard mode: floated windows get a sensible size on a scaled 4K monitor" mode_sizes_4k_scaled
+check "Standard mode: floated windows are capped so they are not giant on an unscaled 4K monitor" mode_sizes_4k_unscaled_capped
+check "Standard mode: each monitor's logical size, scale and rotation count; Tiling never resizes" mode_sizes_small_and_rotated_monitors
+
 # Minimized windows stay on their workspace and in its taskbar (demiArch #19): minimize.sh is
 # linked into ~/.config/hypr for both installs, and the keys, the hyprbars button, the
 # window.minimize event and taskbar clicks all go through it instead of special:minimized.

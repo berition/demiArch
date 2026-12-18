@@ -19,6 +19,7 @@
 # ~/.config/hypr/mode.lua points (standard/mode.lua or tiling/mode.lua).
 #
 # Switching writes the file and reloads Hyprland, which reads it again (mode-common.lua).
+# Windows floated on the way into Standard mode are then sized to fit their monitor (#65).
 # Windows that are already open keep their floating or tiled state through a reload, so they
 # are switched one by one with hyprctl (Hyprland 0.57 Lua dispatchers). Waybar keeps running:
 # the mode button is refreshed with SIGRTMIN+9 (signal 9 in the Waybar config).
@@ -72,6 +73,60 @@ switch_windows() {
     hyprctl dispatch "hl.dsp.window.float({ action = \"$action\", window = \"address:$address\" })" \
       >/dev/null 2>&1 || true
   done < <(jq -r '.[] | select(.mapped != false) | "\(.address)\t\(.floating)"' <<< "$clients" 2>/dev/null || true)
+  # Windows floated just now get Hyprland's floating size, which for a window that opened
+  # tiled is often its requested or tiled size: on a big screen that is huge, and on a scaled
+  # one it can be bigger than the screen (#65). The standard-size rule only sizes windows as
+  # they open, so size and place these here.
+  if [[ $mode == standard ]]; then fit_floated_windows "$clients"; fi
+}
+
+# fit_floated_windows CLIENTS_BEFORE: every window that was tiled before the switch (and is
+# floating now) gets the Standard size, 62% x 68% of its monitor, capped at 1600x1000 logical
+# px so it stays comfortable on 4K screens, and never bigger than the monitor's work area
+# (logical size, bars excluded). It is centred in the work area; several windows on one
+# monitor cascade 32px down and right. Windows that were already floating, fullscreen, pinned
+# or on a special workspace keep their size. Sizes and positions are logical pixels, as
+# hyprctl reports and sets them.
+fit_floated_windows() {
+  local before=$1 clients monitors plan address w h x y
+  clients=$(hyprctl clients -j 2>/dev/null) || return 0
+  monitors=$(hyprctl monitors -j 2>/dev/null) || return 0
+  plan=$(jq -rn --argjson before "$before" --argjson clients "$clients" --argjson monitors "$monitors" '
+    def logical:
+      (.scale // 1) as $s | (if $s > 0 then $s else 1 end) as $s
+      | (if ((.transform // 0) % 2) == 1 then [.height, .width] else [.width, .height] end)
+      | { lw: (.[0] / $s), lh: (.[1] / $s) };
+    ($monitors | map({ key: (.id | tostring), value: (
+        logical as $l | ((.reserved // [0, 0, 0, 0]) + [0, 0, 0, 0]) as $r
+        | { ax: (.x + $r[0]), ay: (.y + $r[1]),
+            aw: ($l.lw - $r[0] - $r[2]), ah: ($l.lh - $r[1] - $r[3]), lw: $l.lw, lh: $l.lh }) })
+      | from_entries) as $areas
+    | ($before | map(select(.floating == false) | .address)) as $was_tiled
+    | [ $clients[]
+        | select(.address as $a | $was_tiled | index($a))
+        | select(.mapped != false and .floating == true and ((.fullscreen // 0) == 0)
+                 and (.pinned != true) and (((.workspace.name // "") | startswith("special")) | not))
+        | select($areas[(.monitor // -1) | tostring] != null) ]
+    | group_by(.monitor)
+    | map(sort_by(.address) | to_entries[])
+    | .[]
+    | .key as $i | .value as $c | $areas[$c.monitor | tostring] as $m
+    | ([ $m.lw * 0.62, 1600, $m.aw ] | min | floor) as $w
+    | ([ $m.lh * 0.68, 1000, $m.ah ] | min | floor) as $h
+    | ($m.ax + ($m.aw - $w) / 2) as $x0 | ($m.ay + ($m.ah - $h) / 2) as $y0
+    # Cascade, wrapping back to the centre when the next step would leave the work area.
+    | (if $m.aw > $w then (($m.aw - $w) / 2 / 32 | floor) else 0 end) as $steps_x
+    | (if $m.ah > $h then (($m.ah - $h) / 2 / 32 | floor) else 0 end) as $steps_y
+    | ([ $steps_x, $steps_y ] | min) as $room
+    | (if $room > 0 then ($i % ($room + 1)) else 0 end) as $k
+    | "\($c.address)\t\($w)\t\($h)\t\(($x0 + 32 * $k) | floor)\t\(($y0 + 32 * $k) | floor)"
+  ' 2>/dev/null) || return 0
+  while IFS=$'	' read -r address w h x y; do
+    [[ $address =~ ^0x[0-9a-fA-F]+$ && $w =~ ^[0-9]+$ && $h =~ ^[0-9]+$ ]] || continue
+    (( w > 0 && h > 0 )) || continue
+    hyprctl dispatch "hl.dsp.window.resize({ x = $w, y = $h, window = \"address:$address\" })" >/dev/null 2>&1 || true
+    hyprctl dispatch "hl.dsp.window.move({ x = $x, y = $y, window = \"address:$address\" })" >/dev/null 2>&1 || true
+  done <<< "$plan"
 }
 
 refresh_bar() {
