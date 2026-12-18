@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 # Wallpaper Manager: browse the wallpaper library, toggle individual wallpapers in or out of
 # rotation (enabled/ subfolder), and switch to or preview any wallpaper right away (demiArch #32).
-# Opened from the dA Settings Hub (settings.sh) or the main app launcher.
+# Opened from the dA Settings Hub (settings.sh) or the main app launcher. The window is the
+# native GTK3 thumbnail gallery wallpaper-manager.py (demiArch #46); this script keeps the
+# library actions it uses.
 #
-#   wallpaper-manager.sh [menu [DIR]]   interactive rofi wallpaper manager
+#   wallpaper-manager.sh [menu [DIR]]   the GTK3 Wallpaper Manager window
 #   wallpaper-manager.sh list [DIR]     list wallpapers as:
 #                                       STATUS<TAB>KIND<TAB>ACTIVE<TAB>NAME<TAB>PATH
 #   wallpaper-manager.sh enable FILE    move a library wallpaper into enabled/
@@ -29,19 +31,12 @@ folder=${folder%/}
 state=${XDG_STATE_HOME:-$HOME/.local/state}/demiarch
 cache=${XDG_CACHE_HOME:-$HOME/.cache}/demiarch
 thumb_dir=$cache/wallpaper-thumbs
-runtime=${XDG_RUNTIME_DIR:-/tmp}
-uid=$(id -u)
 
 mkdir -p "$state" "$thumb_dir"
 
 notify() { command -v notify-send >/dev/null && notify-send -a demiArch "Wallpaper Manager" "$1" 2>/dev/null; return 0; }
 die() { echo "wallpaper-manager.sh: $*" >&2; notify "$*"; exit 1; }
 
-# One interactive manager at a time; CLI helpers still answer while a menu is open.
-if [[ ${1:-menu} == menu ]]; then
-  exec 9>"$runtime/demiarch-wallpaper-manager.$uid.lock"
-  flock -n 9 || exit 0
-fi
 
 # ─────────────────────────────────────────────────────────────────────── media helpers ──
 media_kind() {
@@ -206,7 +201,7 @@ next_wallpaper() {
   "$here/wallpaper.sh" next "$dir"
 }
 
-# thumb_for FILE: path to an image rofi can show as an icon. Images use themselves; videos cache
+# thumb_for FILE: path to an image that can be shown as a thumbnail. Images use themselves; videos cache
 # a 256px-wide JPEG frame via ffmpeg, falling back to the generic video icon name.
 thumb_for() {
   local file=$1 kind meta key thumb tmp
@@ -224,7 +219,7 @@ thumb_for() {
   fi
   if command -v ffmpeg >/dev/null; then
     tmp=$thumb_dir/.$key.$$.tmp.jpg
-    if ffmpeg -y -loglevel error -i "$file" -vframes 1 -q:v 4 -vf 'scale=256:-1' "$tmp" 2>/dev/null && [[ -s $tmp ]]; then
+    if timeout 5 ffmpeg -y -loglevel error -i "$file" -vframes 1 -q:v 4 -vf 'scale=256:-1' "$tmp" 2>/dev/null && [[ -s $tmp ]]; then
       mv -f -- "$tmp" "$thumb"
       printf '%s' "$thumb"
       return 0
@@ -234,131 +229,12 @@ thumb_for() {
   printf 'video-x-generic'
 }
 
-# ──────────────────────────────────────────────────────────────────────────── rofi UI ──
-menu_theme() {
-  local rows=$1 width=${2:-560} icon_size=${3:-42}
-  printf 'window { width: %spx; height: 0px; } mainbox { children: [ inputbar, message, listview ]; } message { padding: 4px 10px; border-radius: 7px; } textbox { text-color: @text; } listview { lines: %s; fixed-height: false; } element-icon { size: %spx; } inputbar { children: [ prompt, entry ]; spacing: 8px; } prompt { text-color: @primary; } entry { placeholder: "Filter wallpapers"; }'     "$width" "$rows" "$icon_size"
-}
-
-action_theme() {
-  local rows=$1 width=${2:-420}
-  printf 'window { width: %spx; height: 0px; } listview { lines: %s; fixed-height: false; } inputbar { children: [ prompt, entry ]; spacing: 8px; } prompt { text-color: @primary; } entry { placeholder: ""; }'     "$width" "$rows"
-}
-
-item_action_menu() {
-  local status=$1 kind=$2 name=$3 path=$4
-  local toggle_label choice
-  if [[ $status == enabled ]]; then
-    toggle_label="Remove from rotation"
-  else
-    toggle_label="Add to rotation"
-  fi
-  choice=$(printf '%s\n' "$toggle_label" "Set as wallpaper now" "Back"     | rofi -dmenu -i -no-custom -p "$name ($kind)"         -theme-str "$(action_theme 3 440)") || return 0
-  case $choice in
-    "Add to rotation")
-      enable_wallpaper "$path" >/dev/null && notify "Enabled in rotation: $name"
-      ;;
-    "Remove from rotation")
-      disable_wallpaper "$path" >/dev/null && notify "Removed from rotation: $name"
-      ;;
-    "Set as wallpaper now")
-      apply_wallpaper "$path" && notify "Applied wallpaper: $name"
-      ;;
-    *) ;;
-  esac
-}
-
+# ─────────────────────────────────────────────────────────────────────── GTK3 window ──
 interactive() {
-  local selected=0
-  "$here/rofi-backdrop.sh"  # blur and dim behind the bars while rofi is open (#29)
-
-  while true; do
-    local -a statuses=() kinds=() actives=() names=() paths=()
-    local st kd ac nm pt icon badge active_tag meta enabled_count=0 total_count=0
-    while IFS=$'\t' read -r st kd ac nm pt; do
-      [[ -n $nm ]] || continue
-      statuses+=("$st")
-      kinds+=("$kd")
-      actives+=("$ac")
-      names+=("$nm")
-      paths+=("$pt")
-      (( total_count++ ))
-      [[ $st == enabled ]] && (( enabled_count++ ))
-    done < <(list_wallpapers "$folder")
-
-    if (( total_count == 0 )); then
-      notify "No wallpapers in $folder yet. Add pictures or videos there, then open Wallpaper Manager."
-      return 0
-    fi
-
-    local -a labels=() icons=() metas=()
-    # Row 0: quick action to advance rotation immediately.
-    labels+=("Next wallpaper in rotation")
-    icons+=("media-playlist-shuffle")
-    metas+=("next,rotate,random,shuffle")
-
-    local i
-    for (( i = 0; i < total_count; i++ )); do
-      icon=$(thumb_for "${paths[$i]}")
-      if [[ ${statuses[$i]} == enabled ]]; then
-        badge="[on]"
-      else
-        badge="[off]"
-      fi
-      active_tag=""
-      [[ ${actives[$i]} == active ]] && active_tag=" · active"
-      meta="${statuses[$i]},${kinds[$i]}"
-      [[ ${actives[$i]} == active ]] && meta="$meta,active,current"
-      labels+=("$badge  ${names[$i]}  (${kinds[$i]}$active_tag)")
-      icons+=("$icon")
-      metas+=("$meta")
-    done
-
-    local row_count=${#labels[@]}
-    local lines=$row_count
-    (( lines > 9 )) && lines=9
-    (( selected >= row_count )) && selected=$(( row_count - 1 ))
-    (( selected < 0 )) && selected=0
-
-    local mesg index rc=0
-    mesg="$enabled_count in rotation · $total_count total  |  Enter: actions · Alt+Enter: toggle · Alt+P: apply"
-    index=$(for (( i = 0; i < row_count; i++ )); do
-        printf '%s\0icon\x1f%s\x1fmeta\x1f%s\n' "${labels[$i]}" "${icons[$i]}" "${metas[$i]}"
-      done \
-      | rofi -dmenu -i -no-custom -show-icons -format i -p "Wallpapers"           -selected-row "$selected"           -mesg "$mesg"           -kb-custom-1 "Alt+Return"           -kb-custom-2 "Alt+p"           -theme-str "$(menu_theme "$lines" 600 42)") || rc=$?
-
-    case $rc in
-      0|10|11) ;;
-      *) return 0 ;;
-    esac
-
-    [[ $index =~ ^[0-9]+$ && $index -lt $row_count ]] || return 0
-    selected=$index
-
-    if (( index == 0 )); then
-      next_wallpaper "$folder" && notify "Switched to next wallpaper in rotation"
-      continue
-    fi
-
-    local wi=$(( index - 1 ))
-    case $rc in
-      10)
-        # Alt+Enter: fast toggle in rotation without leaving the list.
-        if [[ ${statuses[$wi]} == enabled ]]; then
-          disable_wallpaper "${paths[$wi]}" >/dev/null
-        else
-          enable_wallpaper "${paths[$wi]}" >/dev/null
-        fi
-        ;;
-      11)
-        # Alt+P: immediate switch / preview without leaving the list.
-        apply_wallpaper "${paths[$wi]}"
-        ;;
-      0)
-        item_action_menu "${statuses[$wi]}" "${kinds[$wi]}" "${names[$wi]}" "${paths[$wi]}"
-        ;;
-    esac
-  done
+  if command -v python3 >/dev/null && [[ -f $here/wallpaper-manager.py ]]; then
+    exec python3 "$here/wallpaper-manager.py" "$folder"
+  fi
+  die "python3 or wallpaper-manager.py is missing, so the Wallpaper Manager window cannot open"
 }
 
 case ${1:-menu} in

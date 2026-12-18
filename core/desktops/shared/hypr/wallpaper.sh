@@ -45,7 +45,6 @@ extract_frame() {
 # colors FILE: one frame of FILE (a picture, or a video's first frame) through matugen.
 colors() {
   local file=$1 frame=$cache/wallpaper-frame.jpg
-  printf '%s\n' "$file" > "$state/wallpaper-current"
   if is_video "$file"; then
     extract_frame "$file" "$frame" || return 1
   else
@@ -110,31 +109,103 @@ pick() {
   printf '%s' "$next"
 }
 
-# show FILE: the new wallpaper starts before the old one stops, so nothing flashes.
-show() {
-  local file=$1 old
-  old=$(pgrep -x -u "$(id -u)" 'swaybg|mpvpaper' | tr '\n' ' ')
-  wait_for_monitor
-  if is_video "$file"; then
-    if command -v mpvpaper >/dev/null; then
-      setsid -f mpvpaper -p -o "no-audio loop" ALL "$file" >/dev/null 2>&1
-    else
-      [[ -s $cache/wallpaper-frame.jpg ]] || extract_frame "$file" "$cache/wallpaper-frame.jpg" || true
-      setsid -f swaybg -m fill -i "$cache/wallpaper-frame.jpg" >/dev/null 2>&1
-    fi
-  else
-    setsid -f swaybg -m fill -i "$file" >/dev/null 2>&1
-  fi
-  sleep 1
-  # shellcheck disable=SC2086  # a list of process ids
-  [[ -n $old ]] && kill $old 2>/dev/null
-  return 0
+# renderer_pids: the wallpaper renderers of this user (swaybg for pictures, mpvpaper for videos).
+renderer_pids() {
+  local pid cmdline first second
+  for pid in $(pgrep -u "$(id -u)" 2>/dev/null | sort -n); do
+    cmdline=$( (tr "\0" "\n" < "/proc/$pid/cmdline") 2>/dev/null ) || continue
+    first=${cmdline%%$'\n'*}; first=${first##*/}
+    second=''
+    [[ $cmdline == *$'\n'* ]] && { second=${cmdline#*$'\n'}; second=${second%%$'\n'*}; second=${second##*/}; }
+    case $first in swaybg|mpvpaper) printf '%s ' "$pid"; continue ;; esac
+    # A script run through its interpreter (the test mocks): the script is the second argument.
+    case $first in bash|sh|dash) case $second in swaybg|mpvpaper) printf '%s ' "$pid" ;; esac ;; esac
+  done
 }
 
-set_wallpaper() {
-  local file=$1
-  colors "$file"
-  show "$file"
+# launch CMD...: start a wallpaper renderer that outlives whatever started wallpaper.sh (the
+# Wallpaper Manager, a menu, a keybind). As a transient systemd user service it lives outside
+# the caller's session, so closing the caller cannot take the new wallpaper down with it (#46).
+# Without a user systemd (tests, a TTY) it falls back to setsid.
+launch() {
+  # Not in this shell: it ignores HUP/INT/TERM during the switch, and a renderer would inherit
+  # that and ignore the TERM that stops it later. The subshell puts the defaults back.
+  (
+  trap - HUP INT TERM
+  if [[ -z ${WALLPAPER_NO_SYSTEMD:-} ]] && command -v systemd-run >/dev/null \
+      && [[ -n ${XDG_RUNTIME_DIR:-} && -S $XDG_RUNTIME_DIR/systemd/private ]]; then
+    systemd-run --user --quiet --collect "$@" >/dev/null 2>&1 && return 0
+  fi
+  setsid -f "$@" >/dev/null 2>&1
+  )
+}
+
+# new_renderer OLD: the pid of a renderer that is running now but was not in OLD, or nothing.
+new_renderer() {
+  local old=" $1 " pid
+  for pid in $(renderer_pids); do
+    [[ $old == *" $pid "* ]] || { printf '%s' "$pid"; return 0; }
+  done
+  return 1
+}
+
+# show FILE: start the new wallpaper, make sure it is really running, and only then stop the
+# old one and record FILE in wallpaper-current, so "active" always means what is on screen
+# (#46). Closing whatever started wallpaper.sh cannot interrupt the switch (HUP/INT/TERM are
+# ignored until it is done). Returns 1, leaving the old wallpaper and wallpaper-current alone,
+# when the new renderer does not start.
+show() {
+  local file=$1 old new='' image='' frame_tmp rc=0
+  trap '' HUP INT TERM
+  old=$(renderer_pids)
+  wait_for_monitor
+  if is_video "$file" && command -v mpvpaper >/dev/null; then
+    launch mpvpaper -p -o "no-audio loop" ALL "$file"
+  else
+    if is_video "$file"; then
+      # No mpvpaper: a video shows its first frame. Extract into a temp file first, so a video
+      # that fails to decode never falls back to the frame left by an earlier video. On failure
+      # the old wallpaper and wallpaper-current stay as they were.
+      frame_tmp=$cache/wallpaper-frame.tmp.$$.jpg
+      rm -f "$frame_tmp"
+      if extract_frame "$file" "$frame_tmp" && [[ -s $frame_tmp ]]; then
+        mv -f "$frame_tmp" "$cache/wallpaper-frame.jpg"
+        image=$cache/wallpaper-frame.jpg
+      else
+        rm -f "$frame_tmp"
+        say "Could not show ${file##*/}: the wallpaper on screen stays as it was."
+        trap - HUP INT TERM
+        return 1
+      fi
+    else
+      image=$file
+    fi
+    if [[ -s $image ]] && command -v swaybg >/dev/null; then
+      launch swaybg -m fill -i "$image"
+    fi
+  fi
+  # Give the new renderer a moment to map, then check that it is still there.
+  for _ in {1..20}; do
+    new=$(new_renderer "$old") && break
+    sleep 0.1
+  done
+  sleep 0.5
+  if [[ -n $new ]] && kill -0 "$new" 2>/dev/null; then
+    # shellcheck disable=SC2086  # a list of process ids
+    [[ -n ${old// /} ]] && kill $old 2>/dev/null
+    printf '%s\n' "$file" > "$state/wallpaper-current"
+  else
+    say "Could not show ${file##*/}: the wallpaper on screen stays as it was."
+    rc=1
+  fi
+  trap - HUP INT TERM
+  return $rc
+}
+
+# apply FILE: show FILE, then take its colors.
+apply() {
+  show "$1" || return 1
+  colors "$1" || true
 }
 
 next() {
@@ -143,8 +214,7 @@ next() {
     [[ -f $default ]] || { say "No wallpapers in $dir yet. Add pictures there, then press Super+Alt+B."; return 1; }
     file=$default
   fi
-  colors "$file"
-  show "$file"
+  apply "$file"
 }
 
 # browser: matugen has written the toolbar color to ~/.local/state/demiarch/brave-color. A root
@@ -168,12 +238,10 @@ case ${1:-next} in
   start)
     mkdir -p "$folder"
     if file=$(pick "$folder"); then
-      colors "$file"
-      show "$file"
+      apply "$file"
     elif [[ -f $default ]]; then
       # Nothing in the folder yet: the demiArch default wallpaper and its colors.
-      colors "$default"
-      show "$default"
+      apply "$default"
     else
       # No default either: give the desktop a moment to draw, then use the screen.
       sleep 2
@@ -181,7 +249,7 @@ case ${1:-next} in
     fi ;;
   next)    next "${2:-$folder}" ;;
   set)     [[ -n ${2:-} && -f $2 ]] || { echo "usage: ${0##*/} set FILE" >&2; exit 1; }
-           set_wallpaper "$2" ;;
+           apply "$2" ;;
   screen)  screen ;;
   colors)  [[ -n ${2:-} && -f $2 ]] || { echo "usage: ${0##*/} colors FILE" >&2; exit 1; }
            colors "$2" ;;

@@ -9,7 +9,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/.." && pwd)
 shared=$repo/desktops/shared
 work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
+trap 'pkill -u "$(id -u)" -f "$work/bin(-nompv)?/(swaybg|mpvpaper)" 2>/dev/null; pkill -u "$(id -u)" -x swaybg 2>/dev/null; pkill -u "$(id -u)" -x mpvpaper 2>/dev/null; rm -rf "$work"' EXIT
 
 passed=0
 failed=0
@@ -25,7 +25,7 @@ check() {
 }
 
 mkdir -p "$work/bin" "$work/mock" "$work/hypr" "$work/home/.config/hypr/wallpapers" "$work/home/Pictures/wallpapers" "$work/run"
-cp "$shared/hypr/wallpaper.sh" "$shared/hypr/wallpaper-manager.sh" "$work/hypr/"
+cp "$shared/hypr/wallpaper.sh" "$shared/hypr/wallpaper-manager.sh" "$shared/hypr/wallpaper-manager.py" "$shared/hypr/demiarch_gtk.py" "$work/hypr/"
 cp "$shared/wallpapers/demiarch-default.jpg" "$work/home/.config/hypr/wallpapers/demiarch-default.jpg"
 cat > "$work/hypr/rofi-backdrop.sh" <<'MOCK'
 #!/usr/bin/env bash
@@ -46,11 +46,14 @@ MOCK
 cat > "$work/bin/swaybg" <<'MOCK'
 #!/usr/bin/env bash
 printf 'swaybg %s\n' "$*" >> "$MOCK/log"
+[[ -n ${MOCK_SWAYBG_FAIL:-} ]] && exit 1
+while :; do /bin/sleep 60; done
 MOCK
 
 cat > "$work/bin/mpvpaper" <<'MOCK'
 #!/usr/bin/env bash
 printf 'mpvpaper %s\n' "$*" >> "$MOCK/log"
+while :; do /bin/sleep 60; done
 MOCK
 
 cat > "$work/bin/ffmpeg" <<'MOCK'
@@ -65,11 +68,6 @@ MOCK
 cat > "$work/bin/notify-send" <<'MOCK'
 #!/usr/bin/env bash
 printf 'notify %s\n' "$*" >> "$MOCK/log"
-MOCK
-
-cat > "$work/bin/pgrep" <<'MOCK'
-#!/usr/bin/env bash
-exit 1
 MOCK
 
 cat > "$work/bin/sleep" <<'MOCK'
@@ -106,6 +104,8 @@ export XDG_CACHE_HOME=$work/home/.cache
 export XDG_PICTURES_DIR=$work/home/Pictures
 export XDG_RUNTIME_DIR=$work/run
 export PATH=$work/bin:$PATH
+export WALLPAPER_NO_SYSTEMD=1
+export PYTHONDONTWRITEBYTECODE=1
 
 wm=$work/hypr/wallpaper-manager.sh
 wp=$work/hypr/wallpaper.sh
@@ -209,13 +209,39 @@ check "wallpaper.sh set: .mov video extracts frame for matugen and plays via mpv
   'grep -q "^ffmpeg .*-i $lib/enabled/neon-loop.mov " "$MOCK/log" && grep -q "^matugen image $XDG_CACHE_HOME/demiarch/wallpaper-frame.jpg --source-color-index 0$" "$MOCK/log" && grep -q "^mpvpaper -p -o no-audio loop ALL $lib/enabled/neon-loop.mov$" "$MOCK/log"'
 
 mkdir -p "$work/bin-nompv"
-for t in hyprctl matugen swaybg ffmpeg notify-send pgrep sleep rofi; do
+for t in hyprctl matugen swaybg ffmpeg notify-send sleep; do
   ln -s "$work/bin/$t" "$work/bin-nompv/$t"
 done
 reset_mock
 PATH="$work/bin-nompv:/usr/bin:/bin" bash "$wp" set "$lib/wave.mp4"
 check "wallpaper.sh set: video without mpvpaper falls back cleanly to swaybg with extracted frame" \
   'grep -q "^swaybg -m fill -i $XDG_CACHE_HOME/demiarch/wallpaper-frame.jpg$" "$MOCK/log" && ! grep -q "^mpvpaper " "$MOCK/log"'
+
+# Regression (PR #56 review): no mpvpaper, a corrupt video, and a frame left by an earlier
+# video. The stale frame must not be shown, and nothing may change.
+frame=$XDG_CACHE_HOME/demiarch/wallpaper-frame.jpg
+pkill -u "$(id -u)" -f "$work/bin(-nompv)?/(swaybg|mpvpaper)" 2>/dev/null; pkill -u "$(id -u)" -f '^sleep 60$' 2>/dev/null; sleep 0.2
+PATH="$work/bin-nompv:/usr/bin:/bin" swaybg -m fill -i "$lib/My Space Pic.png" &
+sleep 0.2
+printf '%s\n' "$lib/My Space Pic.png" > "$XDG_STATE_HOME/demiarch/wallpaper-current"
+mkdir -p "$XDG_CACHE_HOME/demiarch"
+printf 'STALE-FRAME-OF-EARLIER-VIDEO' > "$frame"
+printf 'corrupt' > "$lib/broken.mov"
+old_pids=$(ps -u "$(id -u)" -o pid=,args= | grep -E "(^|/)(bash )?[^ ]*(swaybg|mpvpaper)( |$)" | awk '{print $1}' | sort | tr '\n' ' ')
+reset_mock
+PATH="$work/bin-nompv:/usr/bin:/bin" MOCK_FFMPEG_FAIL=1 bash "$wp" set "$lib/broken.mov" 2>/dev/null; rc=$?
+sleep 0.2
+new_pids=$(ps -u "$(id -u)" -o pid=,args= | grep -E "(^|/)(bash )?[^ ]*(swaybg|mpvpaper)( |$)" | awk '{print $1}' | sort | tr '\n' ' ')
+check "stale frame: corrupt video without mpvpaper exits non-zero and keeps the running renderer" \
+  '[[ $rc != 0 && -n ${old_pids// } && $new_pids == "$old_pids" ]]'
+check "stale frame: corrupt video without mpvpaper leaves wallpaper-current and the cached frame untouched" \
+  '[[ $(cat "$XDG_STATE_HOME/demiarch/wallpaper-current") == "$lib/My Space Pic.png" && $(cat "$frame") == STALE-FRAME-OF-EARLIER-VIDEO ]]'
+check "stale frame: corrupt video without mpvpaper never starts swaybg with the stale frame" \
+  '! grep -q "^swaybg " "$MOCK/log"'
+check "stale frame: no temp frame file is left behind" \
+  '! compgen -G "$XDG_CACHE_HOME/demiarch/wallpaper-frame.tmp.*.jpg" >/dev/null'
+rm -f "$lib/broken.mov"
+pkill -u "$(id -u)" -f "$work/bin(-nompv)?/(swaybg|mpvpaper)" 2>/dev/null; pkill -u "$(id -u)" -f '^sleep 60$' 2>/dev/null; sleep 0.2
 
 # ──────────────────────────────────────────────────────────────────── video thumbnails ──
 check "thumb: image returns its own file path" \
@@ -232,46 +258,93 @@ t_fail=$(MOCK_FFMPEG_FAIL=1 bash "$wm" thumb "$lib/wave.mp4")
 check "thumb: video falls back to video-x-generic when ffmpeg fails" \
   '[[ $t_fail == "video-x-generic" ]]'
 
-# ────────────────────────────────────────────────────────────────── interactive rofi UI ──
+# ─────────────────────────────────────────────────────────── apply bug (#46) ──
+kill_renderers() { pkill -u "$(id -u)" -f "$work/bin(-nompv)?/(swaybg|mpvpaper)" 2>/dev/null; pkill -u "$(id -u)" -f '^sleep 60$' 2>/dev/null; pkill -x -u "$(id -u)" swaybg 2>/dev/null; pkill -x -u "$(id -u)" mpvpaper 2>/dev/null; sleep 0.2; }
+renderers() { ps -u "$(id -u)" -o args= | grep -cE "(^|/)(bash )?[^ ]*(swaybg|mpvpaper)( |$)" || true; }
+renderer_args() { ps -u "$(id -u)" -o args= | grep -E "(^|/)(bash )?[^ ]*$1( |$)" || true; }
+kill_renderers
+
+# The login default is on screen.
+swaybg -m fill -i "$XDG_CONFIG_HOME/hypr/wallpapers/demiarch-default.jpg" &
+printf '%s\n' "$XDG_CONFIG_HOME/hypr/wallpapers/demiarch-default.jpg" > "$XDG_STATE_HOME/demiarch/wallpaper-current"
+sleep 0.2
 reset_mock
-answers "10:4" "1:"
-bash "$wm" menu "$lib"
-check "menu: calls rofi-backdrop.sh and uses non-fullscreen rofi (height: 0px, no fullscreen padding)" \
-  'grep -qx "rofi-backdrop.sh" "$MOCK/log" && grep -q "height: 0px" "$MOCK/rofi-args" && grep -q "fixed-height: false" "$MOCK/rofi-args" && ! grep -q "padding: calc((100%" "$MOCK/rofi-args"'
-check "menu: Alt+Return (code 10) fast-toggles the selected wallpaper into enabled/" \
-  '[[ -f "$lib/enabled/wave.mp4" && ! -e "$lib/wave.mp4" ]]'
-check "menu: rows include thumbnail icons and status badges for both images and videos" \
-  'rows_text | grep -q "^\[on\]  alpha\.jpg  (image.*|icon|$lib/enabled/alpha\.jpg|meta|enabled,image" && rows_text | grep -q "^\[on\]  neon-loop\.mov  (video)|icon|$XDG_CACHE_HOME/demiarch/wallpaper-thumbs/.*\.jpg|meta|enabled,video"'
+bash "$wm" apply "$lib/enabled/neon-loop.mov"; rc=$?
+sleep 0.2
+check "apply bug: applying a .mov replaces the default renderer (only the new one stays)"  \
+  '[[ $rc == 0 && $(renderers) == 1 ]] && renderer_args mpvpaper | grep -q .'
+check "apply bug: wallpaper-current names the wallpaper that is really shown"  \
+  '[[ $(cat "$XDG_STATE_HOME/demiarch/wallpaper-current") == "$lib/enabled/neon-loop.mov" ]]'
 
 reset_mock
-answers "0:4" "0:Remove from rotation" "1:"
-bash "$wm" menu "$lib"
-check "menu: Enter -> Remove from rotation moves wallpaper back to library without deleting" \
-  '[[ -f "$lib/wave.mp4" && ! -e "$lib/enabled/wave.mp4" ]]'
+bash "$wp" set "$lib/My Space Pic.png"
+sleep 0.2
+check "switch: video -> image stops mpvpaper and leaves one swaybg showing the image"  \
+  '[[ $(renderers) == 1 ]] && renderer_args swaybg | grep -q "My Space Pic.png" && ! renderer_args mpvpaper | grep -q .'
 
 reset_mock
-answers "11:2" "1:"
-bash "$wm" menu "$lib"
-check "menu: Alt+P (code 11) immediately previews/applies the selected wallpaper" \
-  'grep -q "^swaybg -m fill -i $lib/My Space Pic.png$" "$MOCK/log"'
+bash "$wp" set "$lib/wave.mp4" 2>/dev/null || bash "$wp" set "$lib/enabled/wave.mp4"
+sleep 0.2
+check "switch: image -> video stops swaybg and starts mpvpaper"  \
+  '[[ $(renderers) == 1 ]] && renderer_args mpvpaper | grep -q . && ! renderer_args swaybg | grep -q .'
 
 reset_mock
-answers "0:3" "0:Set as wallpaper now" "1:"
-bash "$wm" menu "$lib"
-check "menu: Enter -> Set as wallpaper now applies a video wallpaper immediately" \
-  'grep -q "^mpvpaper -p -o no-audio loop ALL $lib/enabled/neon-loop.mov$" "$MOCK/log"'
+MOCK_SWAYBG_FAIL=1 bash "$wp" set "$lib/My Space Pic.png" 2>/dev/null; rc=$?
+sleep 0.2
+check "apply failure: a renderer that does not start fails, keeps the old one and wallpaper-current"  \
+  '[[ $rc != 0 && $(renderers) == 1 ]] && renderer_args mpvpaper | grep -q . && [[ $(cat "$XDG_STATE_HOME/demiarch/wallpaper-current") == *wave.mp4 ]]'
 
+# Closing the caller (its whole process group) must not abort the switch.
 reset_mock
-answers "0:0" "1:"
-bash "$wm" menu "$lib"
-check "menu: selecting Next wallpaper in rotation switches to a wallpaper from enabled/" \
-  '[[ $(cat "$XDG_STATE_HOME/demiarch/wallpaper-current") == "$lib/enabled/"* ]]'
+setsid bash -c "bash '$wp' set '$lib/My Space Pic.png'" & caller=$!
+/bin/sleep 0.15
+kill -TERM -- "-$caller" 2>/dev/null
+/bin/sleep 1.5
+check "apply bug: killing the caller mid-switch still finishes the switch"  \
+  '[[ $(cat "$XDG_STATE_HOME/demiarch/wallpaper-current") == "$lib/My Space Pic.png" ]] && renderer_args swaybg | grep -q "My Space Pic.png" && [[ $(renderers) == 1 ]]'
+kill_renderers
 
-mkdir -p "$work/empty-dir"
-reset_mock
-bash "$wm" menu "$work/empty-dir"
-check "menu: empty library notifies and exits cleanly without opening rofi" \
-  'grep -q "^notify .*No wallpapers in $work/empty-dir" "$MOCK/log" && [[ ! -s "$MOCK/rofi-args" ]]'
+# ─────────────────────────────────────────────────── GTK3 gallery model (#46) ──
+py=$work/hypr/wallpaper-manager.py
+check "gallery: --dump lists every wallpaper with status, kind, active flag and thumbnail"  \
+  'python3 "$py" --dump "$lib" | grep -q "^enabled	video	.*neon-loop\.mov	" && [[ $(python3 "$py" --dump "$lib" | wc -l) == $(bash "$wm" list | wc -l) ]]'
+check "gallery: video cards use a cached ffmpeg frame as thumbnail"  \
+  'python3 "$py" --dump "$lib" | grep -qP "^[^\t]*\tvideo\t[^\t]*\tneon-loop\.mov\t[^\t]*\t.*wallpaper-thumbs/.*\.jpg$"'
+check "gallery: marks the active wallpaper"  \
+  'python3 "$py" --dump "$lib" | grep -q "active	My Space Pic\.png"'
+
+python3 "$py" --dump "$lib" >/dev/null
+bash "$wm" toggle "$lib/wave.mp4" >/dev/null 2>&1 || bash "$wm" toggle "$lib/enabled/wave.mp4" >/dev/null
+check "gallery: In Rotation switch moves a wallpaper between enabled/ and the library folder"  \
+  'before_en=$([[ -f $lib/enabled/alpha.jpg ]] && echo y); bash "$wm" toggle "$lib/enabled/alpha.jpg" >/dev/null && [[ -f $lib/alpha.jpg && ! -e $lib/enabled/alpha.jpg ]] && bash "$wm" toggle "$lib/alpha.jpg" >/dev/null && [[ -f $lib/enabled/alpha.jpg && ! -e $lib/alpha.jpg ]]'
+
+mkdir -p "$work/import"
+printf 'new' > "$work/import/fresh.png"
+printf 'dup' > "$work/import/alpha.jpg"
+printf 'clip' > "$work/import/clip.mov"
+printf 'x' > "$work/import/readme.txt"
+WALLPAPER_DIR=$lib python3 "$py" --import "$work/import/fresh.png" "$work/import/clip.mov" >/dev/null
+check "gallery: Add Wallpaper copies pictures and videos into the library folder"  \
+  '[[ $(cat "$lib/fresh.png") == new && -f "$lib/clip.mov" && -f "$work/import/fresh.png" ]]'
+WALLPAPER_DIR=$lib python3 "$py" --import "$work/import/alpha.jpg" >/dev/null
+check "gallery: import never overwrites a same-named wallpaper (adds a numbered copy)"  \
+  '[[ $(cat "$lib/enabled/alpha.jpg") == img1 && $(cat "$lib/alpha (2).jpg") == dup ]]'
+WALLPAPER_DIR=$lib python3 "$py" --import "$work/import/readme.txt" >/dev/null 2>&1; rc=$?
+check "gallery: import refuses unsupported files" '[[ $rc != 0 && ! -e "$lib/readme.txt" ]]'
+
+check "gallery: the window is a GTK3 app using the shared demiArch GTK helper"  \
+  'grep -q "import demiarch_gtk" "$py" && grep -q "Gtk.FileChooserDialog" "$py" && grep -q "Gtk.Switch" "$py" && ! grep -q "rofi" "$work/hypr/wallpaper-manager.sh"'
+check "gallery: shared helper uses the org.demiarch.float class and the demiArch palette"  \
+  'grep -q "org.demiarch.float" "$work/hypr/demiarch_gtk.py" && grep -q "#131318" "$work/hypr/demiarch_gtk.py" && grep -q "waybar/colors.css" "$work/hypr/demiarch_gtk.py"'
+python3 "$wm" 2>/dev/null
+check "gallery: wallpaper-manager.sh menu launches the GTK3 app"  \
+  'grep -qF "wallpaper-manager.py" "$work/hypr/wallpaper-manager.sh"'
+for d in standard tiling; do
+  links_ok=1
+  grep -q 'shared/hypr/wallpaper-manager.py:hypr/wallpaper-manager.py' "$shared/../$d/profile.conf" || links_ok=0
+  grep -q 'shared/hypr/demiarch_gtk.py:hypr/demiarch_gtk.py' "$shared/../$d/profile.conf" || links_ok=0
+done
+check "gallery: wallpaper-manager.py and demiarch_gtk.py are linked into ~/.config/hypr in both profiles" '[[ $links_ok == 1 ]]'
 
 printf '\n%d passed, %d failed\n' "$passed" "$failed"
 (( failed == 0 ))

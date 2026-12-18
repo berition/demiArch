@@ -1,0 +1,345 @@
+#!/usr/bin/env python3
+"""Wallpaper Manager: a native GTK3 thumbnail gallery (demiArch #46).
+
+Shows every wallpaper in ~/Pictures/wallpapers and ~/Pictures/wallpapers/enabled as a card
+(pictures, and a cached ffmpeg frame for .mp4/.mov/.webm/.mkv videos). Click a card or its
+"Set Now" button to show it right away; the "In Rotation" switch moves it between enabled/
+and the library folder; "Add Wallpaper" imports files; "Next in Rotation" advances.
+
+The library actions go through wallpaper-manager.sh (list, toggle, apply, next, thumb), so the
+command line and the window behave the same.
+
+  wallpaper-manager.py [DIR]          the gallery window
+  wallpaper-manager.py --dump [DIR]   print the gallery model (tests, no display needed)
+  wallpaper-manager.py --import FILE... [via WALLPAPER_DIR]
+"""
+import os
+import shutil
+import subprocess
+import sys
+import threading
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+MANAGER = os.path.join(HERE, "wallpaper-manager.sh")
+IMAGE_EXT = (".png", ".jpg", ".jpeg", ".webp")
+VIDEO_EXT = (".mp4", ".mov", ".webm", ".mkv")
+CARD_W, CARD_H = 300, 170
+
+
+def library_dir(arg=None):
+    if arg:
+        return arg.rstrip("/") or "/"
+    env = os.environ.get("WALLPAPER_DIR")
+    if env:
+        return env.rstrip("/") or "/"
+    pics = os.environ.get("XDG_PICTURES_DIR") or os.path.expanduser("~/Pictures")
+    return os.path.join(pics, "wallpapers")
+
+
+# Seconds a thumbnail lookup may take before the card falls back to a generic icon, so one
+# bad video cannot hang window startup (wallpaper-manager.sh also stops ffmpeg after 5 s).
+THUMB_TIMEOUT = 10
+
+
+def run_manager(args, folder, timeout=None):
+    env = dict(os.environ, WALLPAPER_DIR=folder)
+    return subprocess.run([MANAGER] + args, env=env, capture_output=True, text=True,
+                          timeout=timeout)
+
+
+def gallery(folder):
+    """List of dicts: status (enabled/disabled), kind, active, name, path, thumb."""
+    out = run_manager(["list"], folder).stdout
+    items = []
+    for line in out.splitlines():
+        parts = line.split("\t")
+        if len(parts) != 5:
+            continue
+        status, kind, active, name, path = parts
+        try:
+            thumb = run_manager(["thumb", path], folder, timeout=THUMB_TIMEOUT).stdout.strip()
+        except subprocess.TimeoutExpired:
+            thumb = "video-x-generic" if kind == "video" else ""
+        items.append({"status": status, "kind": kind, "active": active == "active",
+                      "name": name, "path": path, "thumb": thumb})
+    return items
+
+
+def supported(name):
+    return name.lower().endswith(IMAGE_EXT + VIDEO_EXT)
+
+
+def import_files(folder, files):
+    """Copy files into the library folder (out of rotation until switched on). Returns
+    (imported paths, error messages). Never overwrites: a used name gets " (2)", " (3)", ..."""
+    os.makedirs(folder, exist_ok=True)
+    done, errors = [], []
+    enabled = os.path.join(folder, "enabled")
+    for src in files:
+        name = os.path.basename(src)
+        if not os.path.isfile(src):
+            errors.append(f"{name}: not a file")
+            continue
+        if not supported(name):
+            errors.append(f"{name}: not a supported picture or video")
+            continue
+        stem, ext = os.path.splitext(name)
+        dest, n = os.path.join(folder, name), 2
+        while os.path.exists(dest) or os.path.exists(os.path.join(enabled, name)):
+            if os.path.realpath(src) in (os.path.realpath(dest),
+                                         os.path.realpath(os.path.join(enabled, name))):
+                break
+            name = f"{stem} ({n}){ext}"
+            dest, n = os.path.join(folder, name), n + 1
+        if os.path.exists(dest) or os.path.realpath(os.path.dirname(src)) in (
+                os.path.realpath(folder), os.path.realpath(enabled)):
+            done.append(src)  # already in the library
+            continue
+        try:
+            shutil.copy2(src, dest)
+            done.append(dest)
+        except OSError as exc:
+            errors.append(f"{name}: {exc.strerror or exc}")
+    return done, errors
+
+
+def main(argv):
+    args = argv[1:]
+    if args and args[0] == "--dump":
+        for it in gallery(library_dir(args[1] if len(args) > 1 else None)):
+            print("\t".join([it["status"], it["kind"], "active" if it["active"] else "-",
+                             it["name"], it["path"], it["thumb"]]))
+        return 0
+    if args and args[0] == "--import":
+        done, errors = import_files(library_dir(), args[1:])
+        for e in errors:
+            print(e, file=sys.stderr)
+        print("\n".join(done))
+        return 1 if errors else 0
+    folder = library_dir(args[0] if args else None)
+    try:
+        import demiarch_gtk as dg
+        from gi.repository import GdkPixbuf, GLib, Gtk
+    except (ImportError, ValueError):
+        print("wallpaper-manager: GTK3 (python-gobject, gtk3) is not available",
+              file=sys.stderr)
+        return 1
+    dg.init()
+    Gallery(dg, Gtk, GLib, GdkPixbuf, folder).show_all()
+    Gtk.main()
+    return 0
+
+
+class Gallery:
+    def __init__(self, dg, Gtk, GLib, GdkPixbuf, folder):
+        self.dg, self.Gtk, self.GLib, self.GdkPixbuf = dg, Gtk, GLib, GdkPixbuf
+        self.folder = folder
+        self.busy = False
+        self.win = dg.SettingsWindow("Wallpaper Manager", 1000, 700,
+                                     subtitle=folder.replace(os.path.expanduser("~"), "~", 1))
+        self.win.add_header_button("Add Wallpaper", self.on_add, at_start=True)
+        self.win.add_header_button("Next in Rotation", self.on_next, suggested=True)
+        self.scroll = Gtk.ScrolledWindow()
+        self.scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        self.win.content.pack_start(self.scroll, True, True, 0)
+        self.reload()
+
+    def show_all(self):
+        self.win.show_all()
+
+    # ---------------------------------------------------------------- model -> widgets
+    def reload(self):
+        Gtk = self.Gtk
+        child = self.scroll.get_child()
+        if child is not None:
+            self.scroll.remove(child)
+        items = gallery(self.folder)
+        if not items:
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+            box.set_valign(Gtk.Align.CENTER)
+            label = Gtk.Label(label="No wallpapers yet.\nUse \"Add Wallpaper\" to add pictures"
+                                    " or videos (.png, .jpg, .webp, .mp4, .mov, .webm, .mkv).",
+                              justify=Gtk.Justification.CENTER)
+            self.dg.style(label, "demiarch-empty")
+            box.pack_start(label, False, False, 0)
+            add = Gtk.Button(label="Add Wallpaper")
+            add.set_halign(Gtk.Align.CENTER)
+            self.dg.style(add, "suggested-action")
+            add.connect("clicked", self.on_add)
+            box.pack_start(add, False, False, 0)
+            self.scroll.add(box)
+            self.win.set_status("The demiArch default wallpaper is shown while the library is"
+                                " empty.")
+        else:
+            flow = Gtk.FlowBox()
+            flow.set_valign(Gtk.Align.START)
+            flow.set_selection_mode(Gtk.SelectionMode.NONE)
+            flow.set_homogeneous(True)
+            flow.set_min_children_per_line(1)
+            flow.set_max_children_per_line(6)
+            flow.set_column_spacing(8)
+            flow.set_row_spacing(8)
+            for it in items:
+                flow.add(self.card(it))
+            self.scroll.add(flow)
+            on = sum(1 for it in items if it["status"] == "enabled")
+            active = next((it["name"] for it in items if it["active"]), None)
+            self.win.set_status(f"{on} in rotation · {len(items)} total"
+                                + (f" · showing {active}" if active else
+                                   " · showing the demiArch default or another picture"))
+        self.win.show_all()
+
+    def thumbnail(self, it):
+        Gtk, GdkPixbuf = self.Gtk, self.GdkPixbuf
+        thumb = it["thumb"]
+        if thumb and os.path.isfile(thumb):
+            try:
+                pb = GdkPixbuf.Pixbuf.new_from_file_at_scale(thumb, CARD_W, CARD_H, True)
+                return Gtk.Image.new_from_pixbuf(pb)
+            except GLibError:
+                pass
+        icon = "video-x-generic" if it["kind"] == "video" else "image-x-generic"
+        img = Gtk.Image.new_from_icon_name(icon, Gtk.IconSize.DIALOG)
+        img.set_size_request(CARD_W, CARD_H)
+        return img
+
+    def card(self, it):
+        Gtk = self.Gtk
+        frame = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        self.dg.style(frame, "demiarch-card", *(["active"] if it["active"] else []))
+        overlay = Gtk.Overlay()
+        button = Gtk.Button()
+        self.dg.style(button, "flat")
+        button.set_tooltip_text("Set this wallpaper now")
+        button.add(self.thumbnail(it))
+        button.connect("clicked", lambda _b, p=it["path"]: self.on_apply(p))
+        overlay.add(button)
+        if it["active"]:
+            badge = Gtk.Label(label="Active")
+            self.dg.style(badge, "demiarch-badge")
+            badge.set_halign(Gtk.Align.START)
+            badge.set_valign(Gtk.Align.START)
+            badge.set_margin_start(6)
+            badge.set_margin_top(6)
+            overlay.add_overlay(badge)
+        if it["kind"] == "video":
+            vb = Gtk.Label(label="Video")
+            self.dg.style(vb, "demiarch-badge")
+            vb.set_halign(Gtk.Align.END)
+            vb.set_valign(Gtk.Align.START)
+            vb.set_margin_end(6)
+            vb.set_margin_top(6)
+            overlay.add_overlay(vb)
+        frame.pack_start(overlay, True, True, 0)
+        name = Gtk.Label(label=it["name"], xalign=0)
+        name.set_ellipsize(3)
+        name.set_max_width_chars(28)
+        self.dg.style(name, "name")
+        frame.pack_start(name, False, False, 0)
+        row = Gtk.Box(spacing=8)
+        rot = Gtk.Label(label="In Rotation")
+        row.pack_start(rot, False, False, 0)
+        switch = Gtk.Switch()
+        switch.set_active(it["status"] == "enabled")
+        switch.connect("state-set", self.on_toggle, it["path"])
+        row.pack_start(switch, False, False, 0)
+        setnow = Gtk.Button(label="Set Now")
+        if it["active"]:
+            setnow.set_label("Showing")
+            setnow.set_sensitive(False)
+        else:
+            self.dg.style(setnow, "suggested-action")
+        setnow.connect("clicked", lambda _b, p=it["path"]: self.on_apply(p))
+        row.pack_end(setnow, False, False, 0)
+        frame.pack_start(row, False, False, 0)
+        return frame
+
+    # ---------------------------------------------------------------- actions
+    def background(self, work, done):
+        if self.busy:
+            return
+        self.busy = True
+
+        def run():
+            result = work()
+            self.GLib.idle_add(finish, result)
+
+        def finish(result):
+            self.busy = False
+            done(result)
+            return False
+        threading.Thread(target=run, daemon=True).start()
+
+    def on_apply(self, path):
+        self.win.set_status(f"Setting {os.path.basename(path)}…")
+
+        def done(res):
+            self.reload()
+            if res.returncode != 0:
+                msg = (res.stderr.strip().splitlines() or ["could not show it"])[-1]
+                self.win.set_status(f"Could not set {os.path.basename(path)}: {msg}", error=True)
+            else:
+                self.win.set_status(f"Showing {os.path.basename(path)}")
+        self.background(lambda: run_manager(["apply", path], self.folder), done)
+
+    def on_next(self, _b=None):
+        self.win.set_status("Switching to the next wallpaper in rotation…")
+
+        def done(res):
+            self.reload()
+            if res.returncode != 0:
+                self.win.set_status("Could not switch to the next wallpaper", error=True)
+        self.background(lambda: run_manager(["next"], self.folder), done)
+
+    def on_toggle(self, switch, state, path):
+        res = run_manager(["toggle", path], self.folder)
+        if res.returncode != 0:
+            msg = (res.stderr.strip().splitlines() or ["could not move it"])[-1]
+            self.GLib.idle_add(self.reload_with_error, msg)
+            return True
+        self.GLib.idle_add(self.reload)
+        return True
+
+    def reload_with_error(self, msg):
+        self.reload()
+        self.win.set_status(msg.replace("wallpaper-manager.sh: ", ""), error=True)
+        return False
+
+    def on_add(self, _b=None):
+        Gtk = self.Gtk
+        dlg = Gtk.FileChooserDialog(title="Add Wallpaper", transient_for=self.win,
+                                    action=Gtk.FileChooserAction.OPEN)
+        dlg.add_buttons("_Cancel", Gtk.ResponseType.CANCEL, "_Add", Gtk.ResponseType.ACCEPT)
+        dlg.set_select_multiple(True)
+        flt = Gtk.FileFilter()
+        flt.set_name("Pictures and videos")
+        for ext in IMAGE_EXT + VIDEO_EXT:
+            flt.add_pattern("*" + ext)
+            flt.add_pattern("*" + ext.upper())
+        dlg.add_filter(flt)
+        pics = Gtk.FileFilter()
+        pics.set_name("Pictures")
+        pics.add_pixbuf_formats()
+        dlg.add_filter(pics)
+        files = dlg.get_filenames() if dlg.run() == Gtk.ResponseType.ACCEPT else []
+        dlg.destroy()
+        if not files:
+            return
+        done, errors = import_files(self.folder, files)
+        self.reload()
+        if errors:
+            self.win.set_status("Could not add: " + "; ".join(errors), error=True)
+        else:
+            self.win.set_status(f"Added {len(done)} wallpaper(s). Switch on \"In Rotation\" to"
+                                " rotate them.")
+
+
+try:
+    from gi.repository import GLib
+    GLibError = GLib.GError
+except (ImportError, ValueError):
+    GLibError = Exception
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
