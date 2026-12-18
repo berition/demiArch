@@ -1565,6 +1565,21 @@ check "wallpaper manager: settings-apps entry, linked in both profiles, ShellChe
 check "wallpaper manager: enabled/ rotation toggles, image/video preview, rofi UI (mocked)" \
   bash "$repo/tests/test-wallpaper.sh"
 
+# Video wallpapers play with mpvpaper (demiArch #61). mpvpaper is only in the AUR, so the
+# matugen module lists it as a vetted AUR package, with mpv for its libmpv. Both desktops use
+# the matugen module, so a fresh install and every converge (demiarch update) install it.
+video_wallpapers_get_mpvpaper() {
+  local name
+  for name in standard tiling; do
+    [[ " $(desktop_profile_modules "$name") " == *" matugen "* ]] || return 1
+  done
+  [[ " $(module_get matugen aur) " == *" mpvpaper "* ]] || return 1
+  [[ " $(module_get matugen repo) " == *" mpv "* ]] || return 1
+  [[ $(aur_vetted_maintainer mpvpaper) == TrialnError ]]
+}
+check "video wallpapers: mpvpaper (vetted AUR) and mpv are in the matugen module of both desktops" \
+  video_wallpapers_get_mpvpaper
+
 # Rofi corner anchoring (demiArch #51): keybinds open the rofi menus centred, the Waybar corner
 # buttons open them in their corner with --anchor, and the placement clears the bar height.
 check "rofi anchoring: keybinds centred, Waybar corner buttons anchored, backdrop kept (mock rofi)" \

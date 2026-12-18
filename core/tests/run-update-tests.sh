@@ -896,6 +896,20 @@ check "channel: a saved channel of main follows the latest stable release over a
 check "channel: stable means main, names are case-insensitive, bad names change nothing" channel_stable_alias_and_bad_names
 check "channel: a dry-run update names the staging channel" channel_dry_run_update_says_channel
 
+# mpvpaper (#61): an existing install without it gets it on the next converge, which is what
+# demiarch update runs. A dry run says it would build it from the AUR and install mpv.
+converge_plans_mpvpaper_for_video_wallpapers() {
+  local profile
+  for profile in standard tiling; do
+    fresh_machine; saved_state "$profile"
+    run converge --dry-run || return 1
+    out_has 'would build from the AUR: .*mpvpaper' || { cat "$FAKE/out"; return 1; }
+    grep -Eq 'would install from the repositories: .*(^| )mpv( |$)' "$FAKE/out" || { cat "$FAKE/out"; return 1; }
+  done
+}
+check "converge: an install without mpvpaper gets it from the AUR, with mpv, on both desktops" \
+  converge_plans_mpvpaper_for_video_wallpapers
+
 echo
 echo "$passed passed, $failed failed"
 (( failed == 0 ))

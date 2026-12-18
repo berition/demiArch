@@ -13,3 +13,4 @@
 brave-origin-bin  brave  Brave's own package (aur-release@brave.com); repackages the official, checksummed release zip from github.com/brave/brave-browser, nothing is compiled
 python-terminaltexteffects  Dominiquini  Builds the tagged release tarball of github.com/ChrisBuilds/terminaltexteffects (b2sum pinned) with python-build into a wheel; pure Python, no install script, nothing downloaded at build time
 vesktop-bin  Vendicated  The Vesktop author's own package; repackages the official, checksummed release tarball from github.com/Vencord/Vesktop (minus its app-update.yml), plus a flags-file start script; no install script, nothing compiled
+mpvpaper  TrialnError  Builds the tagged release tarball of github.com/GhostNaN/mpvpaper (b2sum pinned) with meson; only C sources compiled, no install script, nothing else downloaded at build time
