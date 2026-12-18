@@ -13,9 +13,27 @@
 # there is no terminal (the Settings Hub), it opens a small terminal that asks for it.
 set -uo pipefail
 
+# Resolve $0 first, in case the script is reached through a symlink.
 here=$(dirname "$(readlink -f "$0")")
-toolbox=$(cd "$here/../../../.." && pwd)
-demiarch=${DEMIARCH_COMMAND:-$toolbox/bin/demiarch}
+# The toolbox is core/ in a checkout and /usr/local/lib/demiarch when installed; both hold
+# this folder three levels down (desktops/shared/hypr) and bin/demiarch.
+toolbox=$(cd "$here/../../.." && pwd)
+
+# find_demiarch: the demiarch command, in this order: $DEMIARCH_COMMAND, the toolbox's own
+# bin/demiarch, demiarch on PATH, /usr/local/bin/demiarch (demiArch #57).
+find_demiarch() {
+  local found
+  if [[ -n ${DEMIARCH_COMMAND:-} ]]; then
+    printf '%s' "$DEMIARCH_COMMAND"
+  elif [[ -x $toolbox/bin/demiarch ]]; then
+    printf '%s' "$toolbox/bin/demiarch"
+  elif found=$(command -v demiarch 2>/dev/null) && [[ -n $found ]]; then
+    printf '%s' "$found"
+  else
+    printf '%s' /usr/local/bin/demiarch
+  fi
+}
+demiarch=$(find_demiarch)
 
 notify() { command -v notify-send >/dev/null && notify-send -a demiArch "Update channel" "$1" 2>/dev/null; return 0; }
 

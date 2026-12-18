@@ -207,6 +207,58 @@ bash "$channel_ui" set 'bad name' 2>/dev/null; rc=$?
 check "channel ui: a bad channel name is refused and changes nothing" '[[ $rc != 0 ]] && chan_is main'
 unset DEMIARCH_DESTDIR DEMIARCH_COMMAND
 
+# ─────────────────────────────── Update channel on an installed system (demiArch #57) ──
+# Installed, core/ is /usr/local/lib/demiarch, so the script is at
+# /usr/local/lib/demiarch/desktops/shared/hypr/channel.sh and demiarch is
+# /usr/local/bin/demiarch (a link to the toolbox). Before the fix channel.sh looked for
+# /usr/local/lib/bin/demiarch, and "current" quietly said main.
+inst=$work/installed
+ilib=$inst/usr/local/lib/demiarch
+mkdir -p "$ilib/desktops/shared" "$ilib/bin" "$inst/usr/local/bin" "$inst/state/etc/demiarch" "$inst/pathbin" "$inst/links"
+cp -r "$shared/hypr" "$ilib/desktops/shared/"
+cp "$repo/bin/demiarch" "$ilib/bin/demiarch"
+cp -r "$repo/lib" "$repo/tools" "$ilib/"
+ln -s ../lib/demiarch/bin/demiarch "$inst/usr/local/bin/demiarch"
+ichan=$ilib/desktops/shared/hypr/channel.sh
+ln -s "$ichan" "$inst/links/channel.sh"
+printf 'DEMIARCH_CHANNEL="staging"\n' > "$inst/state/etc/demiarch/state.conf"
+istate_is() { grep -qx "DEMIARCH_CHANNEL=\"$1\"" "$inst/state/etc/demiarch/state.conf"; }
+# A PATH without any demiarch, keeping the system tools the scripts use.
+bare_path=$work/bin:/usr/bin:/bin
+run_installed() { env -u DEMIARCH_COMMAND DEMIARCH_STATE_FILE="$inst/state/etc/demiarch/state.conf" PATH="$1" bash "$2" "${@:3}" 2>"$inst/err"; }
+
+check "installed channel: precondition, the old repo-root guess /usr/local/lib has no bin/demiarch, and the test PATH has no demiarch" \
+  '[[ ! -e $inst/usr/local/lib/bin/demiarch ]] && ! PATH=$bare_path command -v demiarch >/dev/null'
+check "installed channel: current reads staging from the toolbox's bin/demiarch, not main" \
+  '[[ $(run_installed "$bare_path" "$ichan" current) == staging ]]'
+check "installed channel: current through a symlink to the installed script reads staging" \
+  '[[ $(run_installed "$bare_path" "$inst/links/channel.sh" current) == staging ]]'
+check "installed channel: set main from the command line saves main" \
+  'run_installed "$bare_path" "$ichan" set main >/dev/null; istate_is main'
+check "installed channel: set staging from the command line saves staging" \
+  'run_installed "$bare_path" "$ichan" set staging >/dev/null; istate_is staging'
+check "installed channel: the menu marks staging as current" \
+  'reset_state; answers ""; run_installed "$bare_path" "$ichan" >/dev/null; grep -q -- "-p Update channel: staging" "$MOCK/rofi-args" && grep -q "^staging   staging branch   (current)$" "$MOCK/rofi-rows"'
+
+# The toolbox binary missing: fall back to demiarch on PATH, then to /usr/local/bin/demiarch.
+mv "$ilib/bin/demiarch" "$ilib/bin/demiarch.off"
+ln -s "$ilib/bin/demiarch.off" "$inst/pathbin/demiarch"
+check "installed channel: no toolbox binary, demiarch found on PATH, current reads staging" \
+  '[[ $(run_installed "$inst/pathbin:$bare_path" "$ichan" current) == staging ]]'
+check "installed channel: no toolbox binary, demiarch found on PATH, set main saves main" \
+  'run_installed "$inst/pathbin:$bare_path" "$ichan" set main >/dev/null; istate_is main'
+run_installed "$inst/pathbin:$bare_path" "$ichan" set staging >/dev/null
+mkdir -p "$inst/fake-usr-local-bin"
+ln -s "$ilib/bin/demiarch.off" "$inst/fake-usr-local-bin/demiarch"
+sed "s#/usr/local/bin/demiarch#$inst/fake-usr-local-bin/demiarch#g" "$ichan" > "$ilib/desktops/shared/hypr/channel-fallback.sh"
+check "installed channel: no toolbox binary and none on PATH, /usr/local/bin/demiarch fallback reads staging" \
+  '[[ $(run_installed "$bare_path" "$ilib/desktops/shared/hypr/channel-fallback.sh" current) == staging ]]'
+printf '#!/usr/bin/env bash\nprintf "Update channel: override (test)\n"\n' > "$inst/override"; chmod +x "$inst/override"
+check "installed channel: DEMIARCH_COMMAND wins over the toolbox binary" \
+  'mv "$ilib/bin/demiarch.off" "$ilib/bin/demiarch"; [[ $(DEMIARCH_COMMAND=$inst/override DEMIARCH_STATE_FILE="$inst/state/etc/demiarch/state.conf" PATH=$bare_path bash "$ichan" current) == override ]]'
+check "checkout channel: without DEMIARCH_COMMAND, current reads the saved channel through core/bin/demiarch" \
+  '[[ $(env -u DEMIARCH_COMMAND DEMIARCH_STATE_FILE="$inst/state/etc/demiarch/state.conf" PATH=$bare_path bash "$repo/desktops/shared/hypr/channel.sh" current) == staging ]]'
+
 # ─────────────────────────────────────────────── main launcher and converge wiring ──
 # shellcheck source=core/lib/common.sh
 source "$repo/lib/common.sh"
