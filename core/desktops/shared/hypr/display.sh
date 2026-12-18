@@ -25,6 +25,7 @@ set -uo pipefail
 config=${XDG_CONFIG_HOME:-$HOME/.config}
 display_file=$config/hypr/display.lua
 runtime=${XDG_RUNTIME_DIR:-/tmp}
+here=$(dirname "$(readlink -f "$0")")
 confirm_seconds=${DEMIARCH_DISPLAY_CONFIRM_SECONDS:-15}
 scale_steps=(1 1.25 1.5 1.75 2 2.25 2.5 3)
 
@@ -280,10 +281,9 @@ ask_keep() {
 # ──────────────────────────────────────────────────────────────────────────────── menus ──
 # menu_theme ROWS [WIDTH]: the power menu's look, sized to the rows.
 menu_theme() {
-  local rows=$1 width=${2:-380} height
-  height=$(( rows * 36 + 94 ))
-  printf 'window { width: %spx; height: 0px; padding: calc((100%% - %spx) / 2) calc((100%% - %spx) / 2); } listview { lines: %s; fixed-height: false; } inputbar { children: [ prompt, entry ]; spacing: 8px; } prompt { text-color: @primary; } entry { placeholder: ""; }' \
-    "$width" "$height" "$width" "$rows"
+  local rows=$1 width=${2:-380}
+  printf 'window { width: %spx; height: 0px; } listview { lines: %s; fixed-height: false; } inputbar { children: [ prompt, entry ]; spacing: 8px; } prompt { text-color: @primary; } entry { placeholder: ""; }' \
+    "$width" "$rows"
 }
 
 # menu PROMPT ROWS [-custom] [WIDTH]: a rofi dmenu; prints the choice, fails when cancelled.
@@ -372,6 +372,7 @@ interactive() {
   local name choice res rate scale current_res saved mode_now
   local -a list=() items=()
   command -v rofi >/dev/null || die "rofi is not installed"
+  "$here/rofi-backdrop.sh"  # blur and dim behind the bars while rofi is open (#29)
   [[ -n ${HYPRLAND_INSTANCE_SIGNATURE:-} ]] || die "not running inside Hyprland"
   load_monitors
   name=$(pick_monitor) || exit 0

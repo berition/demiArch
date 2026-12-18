@@ -18,9 +18,11 @@ fi
 pkill -u "$uid" -x rofi 2>/dev/null
 exec 9>&-
 
+"$here/rofi-backdrop.sh"  # blur and dim behind the bars while rofi is open (#29)
+
 choice=$(printf '%s\n' "Keys" "Display settings" \
   | rofi -dmenu -p demiArch -no-custom -i \
-      -theme-str 'window { width: 280px; height: 0px; padding: calc((100% - 166px) / 2) calc((100% - 280px) / 2); } listview { lines: 2; fixed-height: false; } inputbar { children: [ prompt, entry ]; spacing: 8px; } prompt { text-color: @primary; } entry { placeholder: ""; }') || exit 0
+      -theme-str 'window { width: 280px; height: 0px; } listview { lines: 2; fixed-height: false; } inputbar { children: [ prompt, entry ]; spacing: 8px; } prompt { text-color: @primary; } entry { placeholder: ""; }') || exit 0
 
 case $choice in
   "Keys") exec ghostty --class=org.demiarch.float -e less "$here/cheatsheet.txt" ;;

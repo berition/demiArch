@@ -34,6 +34,8 @@ hl.on("hyprland.start", function()
   -- Global app menu registrar and Hyprland watcher, before the bar reads its menu slots.
   hl.exec_cmd(home .. "/.config/waybar/appmenu.py daemon")
   hl.exec_cmd(home .. "/.config/hypr/bar.sh start")
+  -- Blur and dim behind the bars while a rofi menu is open (#29, rofi-backdrop.py).
+  hl.exec_cmd(home .. "/.config/hypr/rofi-backdrop.sh")
   hl.exec_cmd("nm-applet --indicator")
   hl.exec_cmd("hypridle")
   -- Wallpaper and its colors (matugen), then PSY's plugins: loads the ones built for this Hyprland,

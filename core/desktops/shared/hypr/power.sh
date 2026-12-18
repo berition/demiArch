@@ -20,15 +20,15 @@ fi
 pkill -u "$uid" -x rofi 2>/dev/null
 exec 9>&-
 
+"$here/rofi-backdrop.sh"  # blur and dim behind the bars while rofi is open (#29)
+
 # The launcher's rofi theme, narrower, five rows and the prompt in place of the search hint.
 # rofi 2 rejects an auto height (that is the parser error on the power menu). A height of
 # 0px sizes the window to the rows; the launcher theme's 420px would otherwise stay.
 # fixed-height false keeps the list at the entries.
-# The theme makes the window the whole screen (see theme.rasi), so its padding is set for the
-# power menu's own box: 280px wide and 274px tall with these five rows, Maple Mono NF 11.
 choice=$(printf '%s\n' "Lock" "Log out" "Restart" "Shut down" "Sleep" \
   | rofi -dmenu -p Power -no-custom -i \
-      -theme-str 'window { width: 280px; height: 0px; padding: calc((100% - 274px) / 2) calc((100% - 280px) / 2); } listview { lines: 5; fixed-height: false; } inputbar { children: [ prompt, entry ]; spacing: 8px; } prompt { text-color: @primary; } entry { placeholder: ""; }') || exit 0
+      -theme-str 'window { width: 280px; height: 0px; } listview { lines: 5; fixed-height: false; } inputbar { children: [ prompt, entry ]; spacing: 8px; } prompt { text-color: @primary; } entry { placeholder: ""; }') || exit 0
 
 case $choice in
   "Lock")      loginctl lock-session ;;

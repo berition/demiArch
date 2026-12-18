@@ -261,6 +261,47 @@ gtk_folders_made() {
     && grep -q 'define-color accent_bg_color' "$repo/desktops/shared/matugen/templates/gtk.css"
 }
 
+# #29: clicking outside the rofi box closes rofi again. rofi's window is the box itself (not a
+# fullscreen window whose transparent padding counted as inside), and the strips behind the
+# bars are blurred and dimmed by the backdrop rofi-backdrop.py shows while rofi is open.
+rofi_closes_on_outside_click() {
+  local theme=$repo/desktops/shared/rofi/theme.rasi hypr=$repo/desktops/shared/hypr d f
+  local window mainbox
+  grep -q 'click-to-exit: *true' "$repo/desktops/shared/rofi/config.rasi" || return 1
+  ! grep -R -q '^[[:space:]]*fullscreen: *true' "$repo/desktops/shared/rofi" || return 1
+  window=$(sed -n '/^window {/,/^}/p' "$theme")
+  [[ $window == *'width:            640px;'* && $window == *'height:           420px;'* ]] || return 1
+  [[ $window == *'background-color: @surface;'* && $window == *'border:           3px;'* ]] || return 1
+  [[ $window != *padding* ]] || return 1
+  mainbox=$(sed -n '/^mainbox {/,/^}/p' "$theme")
+  [[ $mainbox != *border* && $mainbox != *background-color* ]] || return 1
+  # The dmenus no longer pad a fullscreen window around their box either.
+  for f in power.sh settings.sh display.sh; do
+    ! grep -q 'padding: calc((100%' "$hypr/$f" || return 1
+  done
+  # The backdrop: a top layer (above the bars, below rofi), exclusive zone -1 (over the bars),
+  # no keyboard, shown while rofi runs, and a click on it closes rofi.
+  [[ -x $hypr/rofi-backdrop.py && -x $hypr/rofi-backdrop.sh ]] || return 1
+  grep -q 'set_namespace(window, NAMESPACE)' "$hypr/rofi-backdrop.py" || return 1
+  grep -q '^NAMESPACE = "demiarch-rofi-backdrop"' "$hypr/rofi-backdrop.py" || return 1
+  grep -q 'set_layer(window, GtkLayerShell.Layer.TOP)' "$hypr/rofi-backdrop.py" || return 1
+  grep -q 'set_exclusive_zone(window, -1)' "$hypr/rofi-backdrop.py" || return 1
+  grep -q 'KeyboardMode.NONE' "$hypr/rofi-backdrop.py" || return 1
+  grep -q 'button-press-event", close_rofi' "$hypr/rofi-backdrop.py" || return 1
+  grep -q 'backdrop.poll' "$hypr/rofi-backdrop.py" || return 1
+  grep -q '9>&-' "$hypr/rofi-backdrop.sh" || return 1
+  grep -q 'namespace = "^demiarch-rofi-backdrop$" }, dim_around = true, blur = true' "$hypr/rules.lua" || return 1
+  grep -q 'namespace = "^rofi$" }, dim_around = true, blur = true' "$hypr/rules.lua" || return 1
+  grep -q 'rofi-backdrop.sh' "$hypr/autostart.lua" || return 1
+  for f in launcher.sh power.sh settings.sh display.sh; do
+    grep -q 'rofi-backdrop.sh' "$hypr/$f" || return 1
+  done
+  for d in standard tiling; do
+    [[ " $(desktop_profile_links "$d") " == *" shared/hypr/rofi-backdrop.py:hypr/rofi-backdrop.py "* ]] || return 1
+    [[ " $(desktop_profile_links "$d") " == *" shared/hypr/rofi-backdrop.sh:hypr/rofi-backdrop.sh "* ]] || return 1
+  done
+}
+
 # The power menu is a rofi dmenu (closes on an outside click like the drawer), and it still
 # runs the chosen action. wofi is gone from the scripts.
 power_menu_is_rofi() {
@@ -1138,6 +1179,9 @@ check "Vesktop's theme file is refreshed once per release, old one kept as .bak"
 check "demiArch never sets GTK_THEME" no_gtk_theme_env
 check "the GTK folders exist for matugen's gtk.css, with named colors and variables" gtk_folders_made
 check "the power menu is a rofi dmenu and runs the chosen action" power_menu_is_rofi
+check "rofi closes on a click outside its box, and the backdrop blurs and dims behind the bars (#29)" \
+  rofi_closes_on_outside_click
+
 check "Maple Mono NF is the monospace font, with each script's standard font in fontconfig" fonts_are_maple_with_standards
 check "windows are placed (remembered, cascaded) on both installs" window_placement_both
 check "demiarch-btop restarts btop for new colors and ends when btop quits" btop_wrapper_restarts

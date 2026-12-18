@@ -158,6 +158,9 @@ hl.window_rule({
 
 -- ── Layers (bar, launcher, notifications) ─────────────────────────────────────────────────
 hl.layer_rule({ name = "launcher-dim", match = { namespace = "^rofi$" }, dim_around = true, blur = true })
+-- The backdrop rofi-backdrop.py shows on the top layer while rofi is open covers the whole
+-- screen, also behind the bars, which rofi's own surface does not reach (#29).
+hl.layer_rule({ name = "launcher-backdrop-dim", match = { namespace = "^demiarch-rofi-backdrop$" }, dim_around = true, blur = true })
 hl.layer_rule({ name = "bar-blur", match = { namespace = "^waybar$" }, blur = true, ignore_alpha = 0.3 })
 hl.layer_rule({
   name = "notifications-blur",

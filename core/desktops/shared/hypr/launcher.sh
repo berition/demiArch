@@ -44,4 +44,5 @@ fi
 # The power menu is open: close it first.
 close_launchers
 exec 9>&-
+"$(dirname "$(readlink -f "$0")")/rofi-backdrop.sh"  # blur and dim behind the bars while rofi is open (#29)
 exec rofi -show drun
