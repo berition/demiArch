@@ -102,7 +102,7 @@ check "logo.ascii exists, is not empty, and has no tabs" logo_exists
 
 # A fake home with the shipped config in place, so fastfetch reads the shipped files.
 mkdir -p "$work/home/.config/fastfetch" "$work/home/.config/matugen" "$work/home/.config/hypr/matugen" "$work/bin"
-cp "$ff_dir/config.jsonc" "$ff_dir/logo.ascii" "$work/home/.config/fastfetch/"
+cp "$ff_dir/config.jsonc" "$ff_dir/logo.ascii" "$ff_dir/logo-short.ascii" "$ff_dir/top-detect.jsonc" "$work/home/.config/fastfetch/"
 [[ -n $FF ]] && ln -s "$FF" "$work/bin/fastfetch"
 strip_ansi() { sed 's/\x1b\[[0-9;?]*[A-Za-z]//g'; }
 
@@ -181,13 +181,14 @@ nu_integration_syntax() {
 }
 check "nushell integration demiarch.nu passes nu-check" nu_integration_syntax
 
-banner="printf '\\e[?7l'; fastfetch | head -n -1 | psy-gradient; printf '\\e[?7h'"
+banner="printf '\\e[?7l'"
 integration_same_banner() {
-  grep -qF "alias clear = do { clear; ${banner//\'/\"} }" "$nu_snippet" || return 1
+  grep -qF 'alias clear = do { clear; _demiarch_fastfetch_banner }' "$nu_snippet" || return 1
+  grep -qF 'fastfetch | head -n -1 | psy-gradient' "$nu_snippet" || return 1
   grep -qF "$banner" "$bash_snippet" || return 1
   grep -q 'is-terminal --stdin' "$nu_snippet" && grep -q -- '-t 0 && -t 1' "$bash_snippet"
 }
-check "bash and nushell use the Dec 12 clear alias and banner, only on an interactive terminal" integration_same_banner
+check "bash and nushell use the clear alias and banner, only on an interactive terminal" integration_same_banner
 
 mkdir -p "$work/home/.local/bin" "$work/home/.config/demiarch"
 ln -sf "$gradient" "$work/home/.local/bin/psy-gradient"
@@ -317,6 +318,214 @@ PY
     grep -q '{{colors.on_tertiary_container.default.hex}} = on_tertiary_container' "$shared/matugen/templates/_base.conf"
 }
 check "matugen links the _base.conf template and writes ~/.config/matugen/_base.conf" matugen_base
+
+# ── Dual-height dA logo ──────────────────────────────────────────────────────────────────────
+connectors_on() { # FILE ROW...: the ─ connector lines sit exactly on these rows
+  local file=$1 got want
+  shift
+  got=$(grep -n '─' "$file" | cut -d: -f1 | tr '\n' ' ')
+  want="$* "
+  [[ $got == "$want" ]] || { echo "     $file: connectors on rows [$got], want [$want]"; return 1; }
+}
+
+dual_logos_shipped() {
+  [[ $(wc -l < "$ff_dir/logo.ascii") == 9 && $(wc -l < "$ff_dir/logo-short.ascii") == 8 ]] || return 1
+  connectors_on "$ff_dir/logo.ascii" 1 5 9 && connectors_on "$ff_dir/logo-short.ascii" 1 4 8 || return 1
+  ! grep -q $'\t' "$ff_dir/logo-short.ascii" || return 1
+  ! grep -qiE 'berition|psyberition|/home/[a-z]' "$ff_dir/logo-short.ascii" "$ff_dir/top-detect.jsonc" || return 1
+  # The short logo is the full one without its tip row.
+  diff <(sed -n '1p;3,9p' "$ff_dir/logo.ascii") "$ff_dir/logo-short.ascii" >/dev/null || {
+    echo "     short logo differs from the full one beyond the tip row"; return 1; }
+  jsonc_to_json "$ff_dir/config.jsonc" > "$work/config.json" || return 1
+  python3 - "$ff_dir/top-detect.jsonc" "$work/config.json" <<'PY'
+import json, sys
+c = json.load(open(sys.argv[1]))
+assert c["modules"] == [{"type": "cpu"}, {"type": "gpu", "hideType": "integrated"}, {"type": "host"}], c
+cfg = json.load(open(sys.argv[2]))
+i = cfg["modules"].index({"type": "cpu"})
+assert cfg["modules"][i:i + 3] == c["modules"], cfg["modules"]
+PY
+}
+check "logo.ascii (9 lines, ─ on rows 1/5/9) and logo-short.ascii (8 lines, ─ on rows 1/4/8) are shipped" dual_logos_shipped
+
+dual_logos_linked() {
+  local links
+  links=$(sed -n 's/^links="\(.*\)"$/\1/p' "$repo/packages/fastfetch.conf")
+  [[ $links == *"desktops/shared/fastfetch/logo-short.ascii:~/.config/fastfetch/logo-short.ascii"* ]] &&
+    [[ $links == *"desktops/shared/fastfetch/top-detect.jsonc:~/.config/fastfetch/top-detect.jsonc"* ]]
+}
+check "logo-short.ascii and top-detect.jsonc are linked into ~/.config/fastfetch" dual_logos_linked
+
+# Mock fastfetch: the top-section query answers with a fixed number of rows, as a machine
+# with that many of CPU, GPU and Host would; any other call goes to the real fastfetch and
+# logs its arguments, so the test sees which logo the banner asked for. mock-3rows is a
+# desktop with CPU, discrete GPU and Host; mock-2rows-nogpu an integrated-only machine;
+# mock-2rows-nohost a container or VM without a Host row (like this box).
+mkdir -p "$work/mock-3rows" "$work/mock-2rows-nogpu" "$work/mock-2rows-nohost" "$work/nopath"
+mock_ff() { # DIR ROW...
+  local dir=$1; shift
+  {
+    printf '#!/usr/bin/env bash\nfor a in "$@"; do\n  if [[ $a == *top-detect.jsonc ]]; then\n'
+    printf '    printf "%%s\\n"'
+    printf ' "%s"' "$@"
+    printf '\n    exit 0\n  fi\ndone\nprintf "%%s\\n" "$*" >> "$MOCK_LOG"\nexec "$REAL_FF" "$@"\n'
+  } > "$dir/fastfetch"
+  chmod +x "$dir/fastfetch"
+}
+mock_ff "$work/mock-3rows" 'CPU: Mock CPU (8) @ 3.00 GHz' 'GPU: Mock Discrete' 'Host: Mock Board'
+mock_ff "$work/mock-2rows-nogpu" 'CPU: Mock CPU (8) @ 3.00 GHz' 'Host: Mock Laptop'
+mock_ff "$work/mock-2rows-nohost" 'CPU: Mock CPU (8) @ 2.40 GHz' 'GPU: Mesa llvmpipe'
+export REAL_FF=$FF MOCK_LOG=$work/mock.log
+
+shows_logo() { # TEXT LOGOFILE: TEXT has every non-blank line of LOGOFILE
+  local text=$1 file=$2 row
+  while IFS= read -r row; do
+    row=${row%"${row##*[! ]}"}
+    grep -qF -- "$row" <<< "$text" || { echo "     logo line missing: $row"; return 1; }
+  done < "$file"
+}
+full_tip=$(sed -n 2p "$ff_dir/logo.ascii"); full_tip=${full_tip%"${full_tip##*[! ]}"}
+
+bash_banner() { # PATH_PREFIX
+  : > "$MOCK_LOG"
+  HOME=$work/home XDG_CONFIG_HOME=$work/home/.config PATH=$1:$work/bin:$PATH \
+    bash -ic '. ~/.config/demiarch/fastfetch.sh; _demiarch_fastfetch_banner' 2>/dev/null | strip_ansi
+}
+nu_banner() { # PATH_PREFIX
+  : > "$MOCK_LOG"
+  HOME=$work/home XDG_CONFIG_HOME=$work/home/.config PATH=$1:$work/bin:$PATH \
+    "$NU" -c "source '$nu_snippet'; _demiarch_fastfetch_banner" 2>/dev/null | strip_ansi
+}
+
+# separators_line_up TEXT: the rows holding the logo's ─ connectors are exactly the rows
+# holding the info column's ─ separator lines.
+separators_line_up() {
+  python3 -c '
+import sys
+logo, info = [], []
+for n, r in enumerate(sys.stdin.read().split("\n"), 1):
+    if not r.strip():
+        continue
+    cut = 25  # both logos are 25 columns wide
+    if "─" in r[:cut]: logo.append(n)
+    if "─" in r[cut:]: info.append(n)
+if logo != info or len(info) != 3:
+    sys.exit("     connectors on rows %s, separators on rows %s" % (logo, info))
+' <<< "$1"
+}
+
+real_top_rows() {
+  HOME=$work/home "$FF" -c "$ff_dir/top-detect.jsonc" | grep -c '[^[:space:]]'
+}
+real_matches() { # OUT
+  if (( $(real_top_rows) >= 3 )); then
+    shows_logo "$1" "$ff_dir/logo.ascii" || return 1
+  else
+    shows_logo "$1" "$ff_dir/logo-short.ascii" && ! grep -qF -- "$full_tip" <<< "$1" || return 1
+  fi
+  separators_line_up "$1"
+}
+
+bash_real_rows() {
+  local out
+  [[ -n $FF ]] || { echo "     (fastfetch not installed; skipped)"; return 0; }
+  out=$(bash_banner "$work/nopath") || return 1
+  real_matches "$out"
+}
+check "bash: the real fastfetch on this machine gets the logo whose ─ rows meet the separators" bash_real_rows
+
+nu_real_rows() {
+  local out
+  [[ -n $FF && -n $NU ]] || { echo "     (fastfetch or nushell not installed; skipped)"; return 0; }
+  out=$(nu_banner "$work/nopath") || return 1
+  real_matches "$out"
+}
+check "nushell: the real fastfetch on this machine gets the logo whose ─ rows meet the separators" nu_real_rows
+
+chose_short() { # OUT
+  grep -qxF -- "--logo $work/home/.config/fastfetch/logo-short.ascii" "$MOCK_LOG" || { echo "     logo args: $(cat "$MOCK_LOG")"; return 1; }
+  shows_logo "$1" "$ff_dir/logo-short.ascii" && ! grep -qF -- "$full_tip" <<< "$1"
+}
+chose_full() { # OUT
+  ! grep -q -- '--logo' "$MOCK_LOG" || { echo "     logo args: $(cat "$MOCK_LOG")"; return 1; }
+  shows_logo "$1" "$ff_dir/logo.ascii"
+}
+
+for_shell() { # bash|nu MOCK CHECK
+  local out
+  if [[ $1 == bash ]]; then
+    [[ -n $FF ]] || { echo "     (fastfetch not installed; skipped)"; return 0; }
+    out=$(bash_banner "$2") || return 1
+  else
+    [[ -n $FF && -n $NU ]] || { echo "     (fastfetch or nushell not installed; skipped)"; return 0; }
+    out=$(nu_banner "$2") || return 1
+  fi
+  $3 "$out"
+}
+check "bash: CPU + discrete GPU + Host (mocked, 3 top rows) keeps the default logo.ascii" \
+  for_shell bash "$work/mock-3rows" chose_full
+check "nushell: CPU + discrete GPU + Host (mocked, 3 top rows) keeps the default logo.ascii" \
+  for_shell nu "$work/mock-3rows" chose_full
+check "bash: no discrete GPU row (mocked, 2 top rows) selects logo-short.ascii" \
+  for_shell bash "$work/mock-2rows-nogpu" chose_short
+check "nushell: no discrete GPU row (mocked, 2 top rows) selects logo-short.ascii" \
+  for_shell nu "$work/mock-2rows-nogpu" chose_short
+check "bash: no Host row (mocked, 2 top rows) selects logo-short.ascii" \
+  for_shell bash "$work/mock-2rows-nohost" chose_short
+check "nushell: no Host row (mocked, 2 top rows) selects logo-short.ascii" \
+  for_shell nu "$work/mock-2rows-nohost" chose_short
+
+# A simulated 9-row machine: the shipped config with a Host stand-in (a custom line) in the
+# Host slot, rendered with the full logo.
+alignment_simulated_full() {
+  local out
+  [[ -n $FF ]] || { echo "     (fastfetch not installed; skipped)"; return 0; }
+  python3 - "$ff_dir/config.jsonc" "$work/config9.jsonc" <<'PY'
+import sys
+s = open(sys.argv[1]).read()
+key = '{ "type": "host" },'
+assert key in s
+s = s.replace(key, '{ "type": "custom", "format": "Mock Board" },')
+open(sys.argv[2], "w").write(s)
+PY
+  out=$(HOME=$work/home "$FF" -c "$work/config9.jsonc" --logo "$ff_dir/logo.ascii" --pipe false | strip_ansi) || return 1
+  printf '%s\n' "$out" > "$work/render-9.txt"
+  [[ $(grep -c . <<< "$out") == 9 ]] || { echo "     $(grep -c . <<< "$out") rows"; return 1; }
+  separators_line_up "$out"
+}
+check "logo.ascii's ─ rows 1/5/9 meet the separators of a 9-row output (Host stand-in)" alignment_simulated_full
+
+alignment_real_short() {
+  local out
+  [[ -n $FF ]] || { echo "     (fastfetch not installed; skipped)"; return 0; }
+  out=$(HOME=$work/home XDG_CONFIG_HOME=$work/home/.config "$FF" --logo "$ff_dir/logo-short.ascii" --pipe false | strip_ansi) || return 1
+  printf '%s\n' "$out" > "$work/render-8.txt"
+  separators_line_up "$out"
+}
+check "logo-short.ascii's ─ rows 1/4/8 meet the separators of this machine's output" alignment_real_short
+
+short_missing_falls_back() {
+  local out b=0
+  [[ -n $FF ]] || { echo "     (fastfetch not installed; skipped)"; return 0; }
+  mv "$work/home/.config/fastfetch/logo-short.ascii" "$work/logo-short.bak"
+  out=$(bash_banner "$work/mock-2rows-nogpu")
+  chose_full "$out" || b=1
+  if [[ -n $NU ]]; then
+    out=$(nu_banner "$work/mock-2rows-nogpu")
+    chose_full "$out" || b=1
+  fi
+  mv "$work/logo-short.bak" "$work/home/.config/fastfetch/logo-short.ascii"
+  return $b
+}
+check "without logo-short.ascii, bash and nushell fall back to the default logo.ascii" short_missing_falls_back
+
+bare_fastfetch_default() {
+  local out
+  [[ -n $FF ]] || { echo "     (fastfetch not installed; skipped)"; return 0; }
+  out=$(HOME=$work/home XDG_CONFIG_HOME=$work/home/.config "$FF" --pipe false | strip_ansi) || return 1
+  shows_logo "$out" "$ff_dir/logo.ascii"
+}
+check "bare fastfetch keeps config.jsonc's default logo.ascii" bare_fastfetch_default
 
 printf '\n%d passed, %d failed\n' "$passed" "$failed"
 (( failed == 0 ))

@@ -1029,6 +1029,8 @@ converge_links_fastfetch() {
     ! grep -Eq '^pacman -S .* nushell( |$)' "$FAKE/calls" || return 1
     for link in fastfetch/config.jsonc:desktops/shared/fastfetch/config.jsonc \
       fastfetch/logo.ascii:desktops/shared/fastfetch/logo.ascii \
+      fastfetch/logo-short.ascii:desktops/shared/fastfetch/logo-short.ascii \
+      fastfetch/top-detect.jsonc:desktops/shared/fastfetch/top-detect.jsonc \
       demiarch/fastfetch.sh:desktops/shared/demiarch/fastfetch.sh \
       nushell/demiarch.nu:desktops/shared/nushell/demiarch.nu \
       matugen/templates/_base.conf:desktops/shared/matugen/templates/_base.conf; do
