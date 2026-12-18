@@ -39,7 +39,7 @@ is_video() {
 extract_frame() {
   local file=$1 out=$2
   command -v ffmpeg >/dev/null || return 1
-  ffmpeg -y -loglevel error -i "$file" -vframes 1 -q:v 2 "$out"
+  ffmpeg -nostdin -y -loglevel error -i "$file" -vframes 1 -q:v 2 "$out"
 }
 
 # colors FILE: one frame of FILE (a picture, or a video's first frame) through matugen.
@@ -230,7 +230,7 @@ browser() {
     grep -qi "#$hex" "$policy" 2>/dev/null && break
     sleep 0.25
   done
-  brave-origin --refresh-platform-policy --no-startup-window >/dev/null 2>&1 &
+  brave-origin --refresh-platform-policy --no-startup-window </dev/null >/dev/null 2>&1 &
   return 0
 }
 

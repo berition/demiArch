@@ -345,6 +345,13 @@ for d in standard tiling; do
   grep -q 'shared/hypr/demiarch_gtk.py:hypr/demiarch_gtk.py' "$shared/../$d/profile.conf" || links_ok=0
 done
 check "gallery: wallpaper-manager.py and demiarch_gtk.py are linked into ~/.config/hypr in both profiles" '[[ $links_ok == 1 ]]'
+# Colors hang (#73): ffmpeg never reads the caller's stdin, and the backgrounded Brave Origin
+# refresh gets /dev/null, so neither can hold on to matugen's or the update's pipes.
+check "colors hang: extract_frame runs ffmpeg with -nostdin (#73)" \
+  'grep -q "^  ffmpeg -nostdin " "$repo/desktops/shared/hypr/wallpaper.sh"'
+check "colors hang: browser backgrounds brave-origin with stdin from /dev/null (#73)" \
+  'grep -q "brave-origin --refresh-platform-policy --no-startup-window </dev/null >/dev/null 2>&1 &" "$repo/desktops/shared/hypr/wallpaper.sh"'
+
 
 printf '\n%d passed, %d failed\n' "$passed" "$failed"
 (( failed == 0 ))

@@ -1773,6 +1773,20 @@ PY
 }
 check "notifications: swaync popups top centre, bg < waybar (bottom) < windows < popups (overlay) (#64)" \
   swaync_top_center_layering_ok
+# matugen post_hooks (#73): every hook runs under a short timeout, so a reload that waits forever
+# (swaync-client -rs without a session bus, as under sudo demiarch update) cannot hang the colors.
+matugen_post_hooks_time_out() {
+  local cfg=$repo/desktops/shared/matugen/config.toml hooks hook
+  hooks=$(sed -n "s/^post_hook = '\(.*\)'$/\1/p" "$cfg")
+  [[ -n $hooks ]] || return 1
+  while IFS= read -r hook; do
+    [[ $hook =~ ^timeout\ [0-9]+\  ]] || { echo "not bounded: $hook"; return 1; }
+  done <<< "$hooks"
+  grep -q "^post_hook = 'timeout 5 swaync-client -rs " "$cfg" && grep -q "^post_hook = 'timeout 5 hyprctl reload " "$cfg"
+}
+check "matugen: every post_hook is bounded by a timeout, swaync-client and hyprctl included (#73)" \
+  matugen_post_hooks_time_out
+
 
 # Network Manager (demiArch #50): native Python + GTK3 app replacing nmtui, wired into Waybar,
 # Settings Hub, both desktop profiles, and Hyprland floating rules.

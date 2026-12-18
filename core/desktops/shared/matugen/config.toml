@@ -3,6 +3,11 @@
 # The same setup as berition: Hyprland borders, the terminal, the bar, notifications, the
 # launcher, hyprtoolkit dialogs and the Brave Origin toolbar all follow the wallpaper.
 #
+# Every post_hook runs under a short timeout: when matugen runs without the desktop's session
+# (sudo demiarch update strips it), swaync-client and the like can wait forever on a session bus
+# that is not there, and that must never hang the colors or the update (#73). The Brave hook gets
+# longer, because wallpaper.sh browser waits up to 5 seconds for the new policy.
+#
 # Template paths are relative to this file. demiArch links it and the templates from its
 # toolbox; copy them here as real files to make your own changes (demiarch converge then backs
 # your copy up and puts the link back, so keep a note of what you changed).
@@ -11,7 +16,7 @@
 [templates.hyprland]
 input_path = './templates/hyprland.lua'
 output_path = '~/.config/hypr/matugen/hyprland.lua'
-post_hook = 'hyprctl reload >/dev/null 2>&1 || true'
+post_hook = 'timeout 5 hyprctl reload >/dev/null 2>&1 || true'
 
 [templates.hyprtoolkit]
 input_path = './templates/hyprtoolkit.conf'
@@ -20,29 +25,29 @@ output_path = '~/.config/hypr/hyprtoolkit.conf'
 [templates.ghostty]
 input_path = './templates/ghostty.conf'
 output_path = '~/.config/ghostty/matugen'
-post_hook = 'pkill -USR2 -x ghostty || true'
+post_hook = 'timeout 5 pkill -USR2 -x ghostty || true'
 
 # kitty, the terminal before Ghostty, for installs that still have it.
 [templates.kitty]
 input_path = './templates/kitty.conf'
 output_path = '~/.config/kitty/matugen.conf'
-post_hook = 'pkill -USR1 -x kitty || true'
+post_hook = 'timeout 5 pkill -USR1 -x kitty || true'
 
 [templates.waybar]
 input_path = './templates/waybar.css'
 output_path = '~/.config/waybar/colors.css'
-post_hook = 'pkill -USR2 -x waybar || true'
+post_hook = 'timeout 5 pkill -USR2 -x waybar || true'
 
 # The dA mark on the Apps button, in the bar's button text color.
 [templates.mark]
 input_path = './templates/mark.svg'
 output_path = '~/.config/waybar/mark.svg'
-post_hook = 'pkill -USR2 -x waybar || true'
+post_hook = 'timeout 5 pkill -USR2 -x waybar || true'
 
 [templates.swaync]
 input_path = './templates/swaync.css'
 output_path = '~/.config/swaync/colors.css'
-post_hook = 'swaync-client -rs >/dev/null 2>&1 || true'
+post_hook = 'timeout 5 swaync-client -rs >/dev/null 2>&1 || true'
 
 # The app drawer and the power menu (rofi).
 [templates.rofi]
@@ -55,24 +60,24 @@ output_path = '~/.config/rofi/colors.rasi'
 [templates.btop]
 input_path = './templates/btop.theme'
 output_path = '~/.config/btop/themes/matugen.theme'
-post_hook = 'demiarch-btop reload >/dev/null 2>&1 || true'
+post_hook = 'timeout 5 demiarch-btop reload >/dev/null 2>&1 || true'
 
 [templates.neovim]
 input_path = './templates/neovim.lua'
 output_path = '~/.local/state/nvim/matugen-theme.lua'
-post_hook = 'pkill -USR1 -x nvim || true'
+post_hook = 'timeout 5 pkill -USR1 -x nvim || true'
 
 [templates.spicetify]
 input_path = './templates/spicetify.ini'
 output_path = '~/.config/spicetify/Themes/demiarch/color.ini'
-post_hook = 'demiarch-spotify colors >/dev/null 2>&1 || true'
+post_hook = 'timeout 5 demiarch-spotify colors >/dev/null 2>&1 || true'
 
 # Steam (Millennium's Material-Theme): written outside Steam's folders, which Steam creates
 # itself on its first start, and copied into the skin by demiarch-steam.
 [templates.steam]
 input_path = './templates/steam.css'
 output_path = '~/.local/state/demiarch/steam-matugen.css'
-post_hook = 'demiarch-steam colors >/dev/null 2>&1 || true'
+post_hook = 'timeout 5 demiarch-steam colors >/dev/null 2>&1 || true'
 
 [templates.vesktop]
 input_path = './templates/vesktop.css'
@@ -84,7 +89,7 @@ output_path = '~/.config/vesktop/themes/midnight-discord.css'
 [templates.brave]
 input_path = './templates/brave.txt'
 output_path = '~/.local/state/demiarch/brave-color'
-post_hook = '"$HOME/.config/hypr/wallpaper.sh" browser'
+post_hook = 'timeout 15 "$HOME/.config/hypr/wallpaper.sh" browser'
 
 # GTK apps, GNOME Files (libadwaita/GTK4) and GTK3 apps. The same file goes to both folders;
 # matugen takes one output per template, so there are two entries.

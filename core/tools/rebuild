@@ -31,8 +31,16 @@ source "$DEMIARCH_ROOT/lib/state.sh"
 usage() { awk '/^# ─/ { n++; next } n == 1 { sub(/^# ?/, ""); print } n > 1 { exit }' "$0"; }
 
 # retheme: matugen again on the wallpaper shown last, as the account (never as root).
+#
+# Under sudo the desktop session's environment is stripped, and without it matugen's reload
+# hooks (swaync-client -rs) can wait forever on a session bus they cannot find (#73). So the
+# account's runtime directory, session bus and, when a session is up, its Wayland socket and
+# Hyprland instance are handed over when they exist. Whatever happens, the colors get at most
+# DEMIARCH_RETHEME_TIMEOUT seconds (30), so Colors can never hang demiarch update.
 retheme() {
-  local user home script
+  local user home script uid runtime='' dir inst newest='' rc=0
+  local limit=${DEMIARCH_RETHEME_TIMEOUT:-30}
+  local -a session=() cmd=()
   user=$(state_get DEMIARCH_USER 2>/dev/null || true)
   [[ -n $user ]] || return 0
   home=$(config_home "$user" 2>/dev/null) || return 0
@@ -40,11 +48,60 @@ retheme() {
   [[ -x $script ]] || return 0
   log "Colors"
   if [[ -n ${DEMIARCH_DRY_RUN:-} ]]; then echo "would run matugen again on the current wallpaper"; return 0; fi
-  if [[ $EUID -eq 0 && $user != root ]]; then
-    runuser -u "$user" -- env HOME="$home" USER="$user" "$script" theme || warn "the colors were not regenerated"
-  else
-    "$script" theme || warn "the colors were not regenerated"
+
+  uid=$(id -u "$user" 2>/dev/null) || uid=''
+  # Where the per-user runtime directories live (tests point this at a fake one).
+  run_root=${DEMIARCH_RUN_USER_ROOT:-/run/user}
+  if [[ -n $uid && -d $run_root/$uid ]]; then
+    runtime=$run_root/$uid
+    session+=("XDG_RUNTIME_DIR=$runtime")
+    if [[ -S $runtime/bus ]]; then
+      session+=("DBUS_SESSION_BUS_ADDRESS=unix:path=$runtime/bus")
+    fi
+    if [[ -n ${WAYLAND_DISPLAY:-} ]]; then
+      session+=("WAYLAND_DISPLAY=$WAYLAND_DISPLAY")
+    else
+      for dir in "$runtime"/wayland-*; do
+        [[ -S $dir ]] || continue
+        session+=("WAYLAND_DISPLAY=${dir##*/}")
+        break
+      done
+    fi
+    if [[ -n ${HYPRLAND_INSTANCE_SIGNATURE:-} ]]; then
+      session+=("HYPRLAND_INSTANCE_SIGNATURE=$HYPRLAND_INSTANCE_SIGNATURE")
+    else
+      for inst in "$runtime"/hypr/*/; do
+        [[ -d $inst ]] || continue
+        inst=${inst%/}
+        if [[ -z $newest || $inst -nt $newest ]]; then newest=$inst; fi
+      done
+      [[ -z $newest ]] || session+=("HYPRLAND_INSTANCE_SIGNATURE=${newest##*/}")
+    fi
+  elif [[ -n ${XDG_RUNTIME_DIR:-} ]]; then
+    # No runtime directory under /run/user (a session kept elsewhere): pass on what this
+    # process has, if anything.
+    session+=("XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR")
+    [[ -z ${DBUS_SESSION_BUS_ADDRESS:-} ]] || session+=("DBUS_SESSION_BUS_ADDRESS=$DBUS_SESSION_BUS_ADDRESS")
+    [[ -z ${WAYLAND_DISPLAY:-} ]] || session+=("WAYLAND_DISPLAY=$WAYLAND_DISPLAY")
+    [[ -z ${HYPRLAND_INSTANCE_SIGNATURE:-} ]] || session+=("HYPRLAND_INSTANCE_SIGNATURE=$HYPRLAND_INSTANCE_SIGNATURE")
   fi
+
+  if [[ $EUID -eq 0 && $user != root ]]; then
+    cmd=(runuser -u "$user" -- env HOME="$home" USER="$user" "${session[@]}" "$script" theme)
+  else
+    cmd=(env "${session[@]}" "$script" theme)
+  fi
+  if command -v timeout >/dev/null 2>&1; then
+    timeout --kill-after=5 "$limit" "${cmd[@]}" || rc=$?
+  else
+    "${cmd[@]}" || rc=$?
+  fi
+  if (( rc == 124 || rc == 137 )); then
+    warn "the colors were not regenerated (gave up after ${limit}s)"
+  elif (( rc != 0 )); then
+    warn "the colors were not regenerated"
+  fi
+  return 0
 }
 
 main() {

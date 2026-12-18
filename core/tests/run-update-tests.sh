@@ -909,6 +909,105 @@ converge_plans_mpvpaper_for_video_wallpapers() {
 }
 check "converge: an install without mpvpaper gets it from the AUR, with mpv, on both desktops" \
   converge_plans_mpvpaper_for_video_wallpapers
+# Colors after rebuild (#73): under sudo the session environment is stripped, and matugen's
+# swaync-client hook could wait forever. retheme() hands the account's runtime directory, session
+# bus, Wayland socket and Hyprland instance to wallpaper.sh when they exist, and never lets the
+# colors run longer than DEMIARCH_RETHEME_TIMEOUT seconds.
+retheme_script() {  # a wallpaper.sh stand-in that records its environment (and can hang)
+  local script=$FAKE/home/alex/.config/hypr/wallpaper.sh
+  mkdir -p "$(dirname "$script")"
+  cat > "$script" <<'WP'
+#!/usr/bin/env bash
+{
+  printf 'args=%s\n' "$*"
+  printf 'XDG_RUNTIME_DIR=%s\n' "${XDG_RUNTIME_DIR-unset}"
+  printf 'DBUS_SESSION_BUS_ADDRESS=%s\n' "${DBUS_SESSION_BUS_ADDRESS-unset}"
+  printf 'WAYLAND_DISPLAY=%s\n' "${WAYLAND_DISPLAY-unset}"
+  printf 'HYPRLAND_INSTANCE_SIGNATURE=%s\n' "${HYPRLAND_INSTANCE_SIGNATURE-unset}"
+} > "$HOME/retheme-env"
+[[ -z ${RETHEME_HANG:-} ]] || exec sleep 300
+WP
+  chmod +x "$script"
+}
+
+# run_retheme: rebuild as root would run it (sudo), with sudo's stripped environment, and with
+# runuser stubbed to record its call and run the command as this user.
+run_retheme() {
+  local rc=0
+  env -u XDG_RUNTIME_DIR -u DBUS_SESSION_BUS_ADDRESS -u WAYLAND_DISPLAY -u HYPRLAND_INSTANCE_SIGNATURE \
+    PATH="$FAKE/roots:$stubs:$PATH" HOME="$FAKE/home/alex" USER=alex \
+    DEMIARCH_DESTDIR="$FAKE/root" DEMIARCH_TOOLBOX_DIR="$TOOLBOX" DEMIARCH_NO_SUDO=1 \
+    DEMIARCH_MODULES_DIR="$FAKE/root/usr/lib/modules" \
+    DEMIARCH_SYSROOT="$fixtures/amd-laptop/root" DEMIARCH_VIRT=none NO_COLOR=1 \
+    DEMIARCH_RUN_USER_ROOT="$FAKE/run" "$@" \
+    unshare -r "$TOOLBOX/bin/demiarch" rebuild --skip-packages --skip-configs > "$FAKE/out" 2>&1 < /dev/null || rc=$?
+  return "$rc"
+}
+
+retheme_root_setup() {
+  fresh_machine; saved_state standard
+  DEMIARCH_STATE_FILE=$FAKE/root/etc/demiarch/state.conf state_set DEMIARCH_USER="$(id -un)"
+  printf '%s:x:%s:%s::%s:/bin/bash\n' "$(id -un)" "$(id -u)" "$(id -g)" "$FAKE/home/alex" > "$FAKE/passwd"
+  retheme_script
+  mkdir -p "$FAKE/roots"
+  cat > "$FAKE/roots/runuser" <<'STUB'
+#!/usr/bin/env bash
+printf 'runuser %s\n' "$*" >> "$FAKE/runuser-calls"
+[[ $1 == -u && $3 == -- ]] || exit 1
+shift 3
+exec "$@"
+STUB
+  chmod +x "$FAKE/roots/runuser"
+  rm -f "$FAKE/runuser-calls" "$FAKE/home/alex/retheme-env"
+}
+
+retheme_passes_session_env() {
+  local uid env_file
+  unshare -r true 2>/dev/null || { echo "skipped: unshare -r unavailable"; return 0; }
+  retheme_root_setup
+  uid=$(id -u); env_file=$FAKE/home/alex/retheme-env
+  # a live session: runtime directory, bus socket, Wayland socket, two Hyprland instances
+  mkdir -p "$FAKE/run/$uid/hypr/sig-old" "$FAKE/run/$uid/hypr/sig-new"
+  touch -d '1 hour ago' "$FAKE/run/$uid/hypr/sig-old"
+  python3 -c 'import socket,sys
+for p in sys.argv[1:]:
+    s = socket.socket(socket.AF_UNIX); s.bind(p); s.close()' "$FAKE/run/$uid/bus" "$FAKE/run/$uid/wayland-1" || return 1
+  run_retheme || { cat "$FAKE/out"; return 1; }
+  grep -q "^runuser -u $(id -un) -- env HOME=$FAKE/home/alex USER=$(id -un) " "$FAKE/runuser-calls" || { cat "$FAKE/runuser-calls"; return 1; }
+  grep -qx 'args=theme' "$env_file" || return 1
+  grep -qx "XDG_RUNTIME_DIR=$FAKE/run/$uid" "$env_file" || { cat "$env_file"; return 1; }
+  grep -qx "DBUS_SESSION_BUS_ADDRESS=unix:path=$FAKE/run/$uid/bus" "$env_file" || { cat "$env_file"; return 1; }
+  grep -qx 'WAYLAND_DISPLAY=wayland-1' "$env_file" || { cat "$env_file"; return 1; }
+  grep -qx 'HYPRLAND_INSTANCE_SIGNATURE=sig-new' "$env_file" || { cat "$env_file"; return 1; }
+  # no bus socket and no session: the runtime directory is still passed, nothing invented
+  rm -f "$FAKE/run/$uid/bus" "$env_file"
+  run_retheme || return 1
+  grep -qx "XDG_RUNTIME_DIR=$FAKE/run/$uid" "$env_file" && grep -qx 'DBUS_SESSION_BUS_ADDRESS=unset' "$env_file" || { cat "$env_file"; return 1; }
+  # no runtime directory at all: nothing is passed and nothing fails
+  rm -rf "$FAKE/run" "$env_file"
+  run_retheme || { cat "$FAKE/out"; return 1; }
+  grep -qx 'XDG_RUNTIME_DIR=unset' "$env_file" && grep -qx 'WAYLAND_DISPLAY=unset' "$env_file" || { cat "$env_file"; return 1; }
+  ! grep -q 'colors were not regenerated' "$FAKE/out"
+}
+
+retheme_gives_up_on_a_hang() {
+  local start elapsed
+  unshare -r true 2>/dev/null || { echo "skipped: unshare -r unavailable"; return 0; }
+  retheme_root_setup
+  start=$SECONDS
+  RETHEME_HANG=1 run_retheme DEMIARCH_RETHEME_TIMEOUT=2 || { cat "$FAKE/out"; return 1; }
+  elapsed=$(( SECONDS - start ))
+  (( elapsed < 30 )) || return 1
+  grep -q 'the colors were not regenerated (gave up after 2s)' "$FAKE/out" || { cat "$FAKE/out"; return 1; }
+  # and the source bounds the root call itself
+  grep -q 'timeout --kill-after=5 "$limit" "${cmd\[@\]}"' "$repo/tools/rebuild" \
+    && grep -q 'cmd=(runuser -u "$user" -- env' "$repo/tools/rebuild"
+}
+
+check "rebuild: Colors hands the session runtime directory, bus, Wayland and Hyprland to the account (#73)" \
+  retheme_passes_session_env
+check "rebuild: Colors gives up with a warning when re-theming hangs (#73)" retheme_gives_up_on_a_hang
+
 
 echo
 echo "$passed passed, $failed failed"
