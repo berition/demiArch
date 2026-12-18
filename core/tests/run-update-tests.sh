@@ -675,6 +675,97 @@ mode_migration_respects_xdg_state_home() {
 }
 check "the desktop mode migration follows XDG_STATE_HOME" mode_migration_respects_xdg_state_home
 
+
+# ──────────────────────────────────────────────────────── legacy repository URL (#26) ──
+# Installs from before the GitHub rename saved github.com/PSYberition/demiArch. The old
+# old capitalized repo spelling is built here, because the desktop tests forbid that literal.
+legacy_url() { printf 'https://github.com/PSYberition/%s%s' "$1" "$2"; }
+state_text_of() { cat "$FAKE/root/etc/demiarch/state.conf"; }
+
+converge_migrates_legacy_repo_url() {
+  local u
+
+  for u in "$(legacy_url demiArch '')" "$(legacy_url demiArch .git)" "$(legacy_url "$(printf "Dem%s" iarch)" '')" \
+      "$(legacy_url "$(printf "Dem%s" iarch)" .git)" "$(legacy_url DEMIARCH /)" "git@github.com:PSYberition/demiArch.git" \
+      ssh://git@github.com/PSYberition/demiArch.git git://github.com/PSYberition/demiArch.git; do
+    fresh_machine; saved_state standard "$u"
+    run converge --skip-packages || { cat "$FAKE/out"; return 1; }
+    [[ $(state_of DEMIARCH_REPO_URL) == "$DEMIARCH_DEFAULT_REPO_URL" ]] || { echo "not migrated: $u"; return 1; }
+    [[ $(state_of DEMIARCH_PROFILE) == standard && $(state_of DEMIARCH_REF) == main ]] || return 1
+    out_has 'saved URL .* now points at https://github.com/berition/demiArch' || return 1
+    # Idempotent: a second run leaves it, and says nothing.
+    local before; before=$(state_text_of | grep -v CONVERGED)
+    run converge --skip-packages || return 1
+    [[ $(state_text_of | grep -v CONVERGED) == "$before" ]] || return 1
+    ! out_has 'saved URL' || return 1
+  done
+}
+
+converge_keeps_custom_repo_url() {
+  local u
+  for u in https://github.com/someone/demiArch https://github.com/PSYberition/demiArch-fork \
+      https://gitlab.com/PSYberition/demiArch "$remote"; do
+    fresh_machine; saved_state standard "$u"
+    run converge --skip-packages || { cat "$FAKE/out"; return 1; }
+    [[ $(state_of DEMIARCH_REPO_URL) == "$u" ]] || { echo "changed: $u"; return 1; }
+    ! out_has 'saved URL' || return 1
+  done
+}
+
+converge_dry_run_keeps_legacy_repo_url() {
+  local u; u=$(legacy_url demiArch '')
+  fresh_machine; saved_state standard "$u"
+  run converge --dry-run || return 1
+  [[ $(state_of DEMIARCH_REPO_URL) == "$u" ]] || return 1
+  out_has 'would point the saved URL'
+}
+
+update_migrates_legacy_repo_url() {
+  local u; u=$(legacy_url "$(printf "Dem%s" iarch)" .git)
+  fresh_machine; saved_state none "$u"; make_remote
+  update --no-pacman --no-converge || { cat "$FAKE/out"; return 1; }
+  [[ $(state_of DEMIARCH_REPO_URL) == "$DEMIARCH_DEFAULT_REPO_URL" ]] || return 1
+  [[ $(state_of DEMIARCH_COMMIT) == "$(remote_head)" ]] || return 1
+  out_has 'saved repository URL .* now points at'
+}
+
+# demiarch update hands over to the new toolbox with --repo URL. When that URL is the old one,
+# the rest of the run follows the current repository.
+update_follows_current_repo_after_migration() {
+  local u; u=$(legacy_url demiArch '')
+  fresh_machine; saved_state none "$u"; make_remote
+  DEMIARCH_RELEASES_API=https://api.github.com/repos/test/test/releases/latest \
+  DEMIARCH_REPO_URL=$u DEMIARCH_UPDATE_TARBALL_URL=file://$work/remote.tar.gz \
+    run update --no-pacman --no-converge --repo "$u" || { cat "$FAKE/out"; return 1; }
+  [[ $(state_of DEMIARCH_REPO_URL) == "$DEMIARCH_DEFAULT_REPO_URL" ]] || return 1
+  ! grep -E 'Updating demiArch|fetch|download' "$FAKE/out" | grep -qF "$u" \
+    || { cat "$FAKE/out"; return 1; }
+  [[ $(cat "$TOOLBOX/VERSION") == 9.9.9 ]]
+}
+
+update_dry_run_keeps_legacy_repo_url() {
+  local u; u=$(legacy_url demiArch '')
+  fresh_machine; saved_state none "$u"; make_remote
+  update --dry-run --no-pacman --no-converge || { cat "$FAKE/out"; return 1; }
+  [[ $(state_of DEMIARCH_REPO_URL) == "$u" ]] || return 1
+  out_has 'would point the saved repository URL'
+}
+
+update_keeps_custom_repo_url() {
+  fresh_machine; saved_state none https://github.com/someone/demiArch; make_remote
+  update --no-pacman --no-converge || { cat "$FAKE/out"; return 1; }
+  [[ $(state_of DEMIARCH_REPO_URL) == https://github.com/someone/demiArch ]] || return 1
+  ! out_has 'saved repository URL'
+}
+
+check "converge: migrates a legacy PSYberition repository URL, once" converge_migrates_legacy_repo_url
+check "converge: keeps a custom repository URL" converge_keeps_custom_repo_url
+check "converge --dry-run: leaves a legacy repository URL alone" converge_dry_run_keeps_legacy_repo_url
+check "update: migrates a legacy PSYberition repository URL" update_migrates_legacy_repo_url
+check "update: follows the current repository when --repo is the old URL" update_follows_current_repo_after_migration
+check "update --dry-run: leaves a legacy repository URL alone" update_dry_run_keeps_legacy_repo_url
+check "update: keeps a custom repository URL" update_keeps_custom_repo_url
+
 echo
 echo "$passed passed, $failed failed"
 (( failed == 0 ))

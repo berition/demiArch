@@ -104,8 +104,17 @@ main() {
   # A desktop asked for by name also becomes the saved Standard/Tiling mode (desktop_apply).
   if [[ $profile_from == given && $profile != none ]]; then export DEMIARCH_PROFILE_EXPLICIT=1; fi
   managed_stamp >/dev/null
+  # An install from before the GitHub rename may have saved the old repository URL.
+  old_url=$(state_migrate_repo_url) || old_url=''
 
   log "Converge: demiArch $(demiarch_version)"
+  if [[ -n $old_url ]]; then
+    if [[ -n ${DEMIARCH_DRY_RUN:-} ]]; then
+      echo "  Repository: would point the saved URL $old_url at $DEMIARCH_DEFAULT_REPO_URL"
+    else
+      echo "  Repository: saved URL $old_url now points at $DEMIARCH_DEFAULT_REPO_URL"
+    fi
+  fi
   printf '  Desktop: %s (%s)\n' "$profile" "$profile_from"
   printf '  Account: %s (%s)\n' "${user:-none}" "${user_from:-none}"
   [[ -z ${DEMIARCH_SKIP_PACKAGES:-} ]] || echo "  Packages: left alone (--skip-packages)"

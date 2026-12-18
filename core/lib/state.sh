@@ -131,6 +131,35 @@ state_detect_profile() {
   fi
 }
 
+# state_repo_url_is_legacy URL: true when URL is the repository from before the GitHub rename,
+# github.com/PSYberition/demiArch, in any letter case, with or without a scheme, a .git suffix
+# or a trailing slash.
+state_repo_url_is_legacy() {
+  local url=${1,,}
+  url=${url%/}
+  url=${url%.git}
+  url=${url%/}
+  url=${url/#git@github.com:/github.com/}
+  url=${url#ssh://git@}
+  url=${url#git://}
+  url=${url#https://}
+  url=${url#http://}
+  url=${url#www.}
+  [[ $url == github.com/psyberition/demiarch ]]
+}
+
+# state_migrate_repo_url: installs from before the rename saved the old repository URL in
+# state.conf. Rewrite it to the current one; any other URL (a fork, a local path) is kept.
+# Prints the old URL when it rewrote it. A dry run changes nothing.
+state_migrate_repo_url() {
+  local saved
+  saved=$(state_get DEMIARCH_REPO_URL) || return 1
+  state_repo_url_is_legacy "$saved" || return 1
+  [[ -n ${DEMIARCH_DRY_RUN:-} && ${DEMIARCH_DRY_RUN:-} != 0 ]] || \
+    state_set "DEMIARCH_REPO_URL=$DEMIARCH_DEFAULT_REPO_URL"
+  printf '%s' "$saved"
+}
+
 # state_repo_url / state_ref: what demiarch update follows.
 state_repo_url() { state_get DEMIARCH_REPO_URL || printf '%s' "$DEMIARCH_DEFAULT_REPO_URL"; }
 state_ref()      { state_get DEMIARCH_REF || printf '%s' "$DEMIARCH_DEFAULT_REF"; }

@@ -372,6 +372,16 @@ main() {
     printf '%sDry run:%s nothing is changed.\n' "$C_BOLD" "$C_RESET"
   fi
 
+  # An install from before the GitHub rename may have saved the old repository URL. Point it
+  # at the current one, and follow that for this run unless --repo or DEMIARCH_REPO_URL asked
+  # for something else.
+  if old_url=$(state_migrate_repo_url); then
+    if state_repo_url_is_legacy "$url"; then url=$DEMIARCH_DEFAULT_REPO_URL; fi
+    if [[ -n $DRY_RUN ]]; then info "would point the saved repository URL $old_url at $DEMIARCH_DEFAULT_REPO_URL"
+    else info "saved repository URL $old_url now points at $DEMIARCH_DEFAULT_REPO_URL"
+    fi
+  fi
+
   # 1. demiArch itself, then hand over to the new update tool. DEMIARCH_UPDATE_REEXEC marks
   # the second run, which never syncs again, so it can't loop.
   if (( sync )) && [[ -z ${DEMIARCH_UPDATE_REEXEC:-} ]]; then
