@@ -143,30 +143,41 @@ window#waybar.demiarch-bottom .modules-right {
 /* Edge-anchored pill corners (#45): both bars sit flush against the screen edges (no margins in
    config.jsonc), so every corner of a pill that touches a screen edge is square (0px) and only
    the corners facing into the screen keep the normal 10px pill rounding. The pills stay separate
-   from each other. Clockwise from the top left: top-left top-right bottom-right bottom-left. */
+   from each other. Clockwise from the top left: top-left top-right bottom-right bottom-left.
+   The pill borders along the screen edges are hidden too, so only the sides facing into the
+   screen keep their border. */
 /* Top left pill: flush with the top and left edges, so only its bottom right corner is 10px. */
 window#waybar.demiarch-top .modules-left {
   border-radius: 0 0 10px 0;
+  border-top: none;
+  border-left: none;
 }
 
 /* Top centre pill: flush with the top edge, so both bottom corners are 10px. */
 window#waybar.demiarch-top .modules-center {
   border-radius: 0 0 10px 10px;
+  border-top: none;
 }
 
 /* Top right pill: flush with the top and right edges, so only its bottom left corner is 10px. */
 window#waybar.demiarch-top .modules-right {
   border-radius: 0 0 0 10px;
+  border-top: none;
+  border-right: none;
 }
 
 /* Bottom left pill: flush with the bottom and left edges, so only its top right corner is 10px. */
 window#waybar.demiarch-bottom .modules-left {
   border-radius: 0 10px 0 0;
+  border-bottom: none;
+  border-left: none;
 }
 
 /* Bottom right pill: flush with the bottom and right edges, so only its top left corner is 10px. */
 window#waybar.demiarch-bottom .modules-right {
   border-radius: 10px 0 0 0;
+  border-bottom: none;
+  border-right: none;
 }
 
 /* Bottom centre: not one pill any more. The group is transparent and each workspace is its own
@@ -180,11 +191,12 @@ window#waybar.demiarch-bottom .modules-center {
    open windows) is a distinct card with a small 4px gap to the next one. Grouped corners: a top
    corner is the normal 10px only on an outer end of the row (no neighbouring card on that side),
    and 4px where the card faces a neighbouring card. Every card is flush with the bottom edge, so
-   all bottom corners are square (0px). */
+   all bottom corners are square (0px) and the bottom border is hidden. */
 #workspaces button {
   margin: 12px 2px 0 2px;
   background: alpha(@surface, 0.88);
   border: 2px solid alpha(@primary, 0.35);
+  border-bottom: none;
   border-radius: 4px 4px 0 0;
 }
 
