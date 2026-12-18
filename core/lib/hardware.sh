@@ -508,6 +508,215 @@ hardware_detect_monitors() {
   return 0
 }
 
+# ─────────────────────────────────────────────────────────────── monitor mode and scale ──
+# Used when the hardware layer (hardware.lua) is generated: see desktop_machine_text.
+# hardware_monitor_edid CONNECTOR: print the connector's EDID as decimal bytes, one per line.
+# Nothing when there is no readable EDID with the fixed 8-byte header.
+hardware_monitor_edid() {
+  local file=$1/edid
+  [[ -r $file && -s $file ]] || return 0
+  od -An -v -tu1 "$file" 2>/dev/null | awk '
+    { for (i = 1; i <= NF; i++) b[n++] = $i }
+    END {
+      if (n < 128 || b[0] != 0 || b[7] != 0) exit
+      for (i = 1; i <= 6; i++) if (b[i] != 255) exit
+      for (i = 0; i < n; i++) print b[i]
+    }'
+}
+
+# hardware_monitor_edid_info PREFERRED: read EDID bytes on stdin. PREFERRED is the WIDTHxHEIGHT
+# the kernel lists first ("unknown" when it lists none). Prints three lines:
+#   resolution  WIDTHxHEIGHT, or unknown
+#   refresh     highest refresh rate found at that resolution, or empty
+#   size        physical width and height in mm from the EDID, or 0 0
+# Refresh rates come from the detailed timings (base block and CEA-861 extensions), the
+# standard timings, and CEA video data blocks (the common VICs).
+hardware_monitor_edid_info() {
+  awk -v preferred="$1" '
+    function dtd(o,   pix, ha, hb, va, vb, hz, hmm, vmm) {
+      pix = b[o] + 256 * b[o + 1]
+      if (pix == 0) return
+      ha = b[o + 2] + 256 * int(b[o + 4] / 16)
+      hb = b[o + 3] + 256 * (b[o + 4] % 16)
+      va = b[o + 5] + 256 * int(b[o + 7] / 16)
+      vb = b[o + 6] + 256 * (b[o + 7] % 16)
+      if (ha == 0 || va == 0 || ha + hb == 0 || va + vb == 0) return
+      if (int(b[o + 17] / 128) % 2 == 1) return   # interlaced
+      hz = pix * 10000 / ((ha + hb) * (va + vb))
+      modes[++count] = ha "x" va; rate[count] = hz
+      if (!firstdtd) {
+        firstdtd = ha "x" va
+        hmm = b[o + 12] + 256 * int(b[o + 14] / 16)
+        vmm = b[o + 13] + 256 * (b[o + 14] % 16)
+        if (hmm > 0 && vmm > 0) { sizew = hmm; sizeh = vmm }
+      }
+    }
+    function add(res, hz) { modes[++count] = res; rate[count] = hz }
+    function vic(v,   table, k, kv, rh) {
+      # CEA-861 VICs: "WIDTHxHEIGHT@refresh". Interlaced VICs are left out.
+      split("1:640x480@60 2:720x480@60 3:720x480@60 4:1280x720@60 16:1920x1080@60 " \
+        "17:720x576@50 18:720x576@50 19:1280x720@50 31:1920x1080@50 32:1920x1080@24 " \
+        "33:1920x1080@25 34:1920x1080@30 60:1280x720@24 61:1280x720@25 62:1280x720@30 " \
+        "63:1920x1080@120 64:1920x1080@100 65:1280x720@24 66:1280x720@25 67:1280x720@30 " \
+        "68:1280x720@50 69:1280x720@60 70:1280x720@100 71:1280x720@120 72:1920x1080@24 " \
+        "73:1920x1080@25 74:1920x1080@30 75:1920x1080@50 76:1920x1080@60 77:1920x1080@100 " \
+        "78:1920x1080@120 79:1680x720@24 80:1680x720@25 81:1680x720@30 82:1680x720@50 " \
+        "83:1680x720@60 84:1680x720@100 85:1680x720@120 86:2560x1080@24 87:2560x1080@25 " \
+        "88:2560x1080@30 89:2560x1080@50 90:2560x1080@60 91:2560x1080@100 92:2560x1080@120 " \
+        "93:3840x2160@24 94:3840x2160@25 95:3840x2160@30 96:3840x2160@50 97:3840x2160@60 " \
+        "98:4096x2160@24 99:4096x2160@25 100:4096x2160@30 101:4096x2160@50 102:4096x2160@60 " \
+        "103:3840x2160@24 104:3840x2160@25 105:3840x2160@30 106:3840x2160@50 107:3840x2160@60 " \
+        "108:1280x720@48 109:1280x720@48 110:1680x720@48 111:1920x1080@48 112:1920x1080@48 " \
+        "113:2560x1080@48 114:3840x2160@48 115:4096x2160@48 116:3840x2160@48 " \
+        "117:3840x2160@100 118:3840x2160@120 119:3840x2160@100 120:3840x2160@120 " \
+        "193:5120x2160@24 194:5120x2160@25 195:5120x2160@30 196:5120x2160@48 " \
+        "197:5120x2160@50 198:5120x2160@60 199:5120x2160@100 200:5120x2160@120 " \
+        "201:7680x4320@24 202:7680x4320@25 203:7680x4320@30 204:7680x4320@48 " \
+        "205:7680x4320@50 206:7680x4320@60 207:7680x4320@100 208:7680x4320@120 " \
+        "209:7680x4320@24 210:7680x4320@25 211:7680x4320@30 212:7680x4320@48 " \
+        "213:7680x4320@50 214:7680x4320@60 215:7680x4320@100 216:7680x4320@120", table, " ")
+      for (k in table) {
+        split(table[k], kv, ":")
+        if (kv[1] == v) { split(kv[2], rh, "@"); add(rh[1], rh[2] + 0); return }
+      }
+    }
+    { for (f = 1; f <= NF; f++) b[n++] = $f }
+    END {
+      if (n == 0) exit
+      if (n < 128) { print "resolution unknown"; print "refresh"; print "size 0 0"; exit }
+      sizew = b[21] * 10; sizeh = b[22] * 10
+      for (d = 0; d < 4; d++) dtd(54 + 18 * d)
+      # Standard timings: horizontal pixels and refresh only.
+      for (s = 38; s < 54; s += 2) {
+        if (b[s] <= 1 && b[s + 1] <= 1) continue
+        ha = (b[s] + 31) * 8
+        aspect = int(b[s + 1] / 64)
+        if (aspect == 0) va = (b[19] >= 4 || b[18] > 1) ? ha * 10 / 16 : ha
+        else if (aspect == 1) va = ha * 3 / 4
+        else if (aspect == 2) va = ha * 4 / 5
+        else va = ha * 9 / 16
+        add(ha "x" va, (b[s + 1] % 64) + 60)
+      }
+      blocks = b[126]
+      for (e = 1; e <= blocks && 128 * (e + 1) <= n; e++) {
+        base = 128 * e
+        if (b[base] != 2) continue
+        end = b[base + 2]
+        if (end == 0) end = 127
+        p = 4
+        while (end > 4 && p < end && base + p < n) {
+          tag = int(b[base + p] / 32); len = b[base + p] % 32
+          if (tag == 2) for (q = 1; q <= len; q++) vic(b[base + p + q] % 128)
+          p += len + 1
+        }
+        if (end >= 4) for (o = end; o + 18 <= 127; o += 18) dtd(base + o)
+      }
+      res = preferred
+      if (res !~ /^[0-9]+x[0-9]+$/) res = firstdtd ? firstdtd : "unknown"
+      best = 0
+      for (i = 1; i <= count; i++) if (modes[i] == res && rate[i] > best) best = rate[i]
+      out = ""
+      if (best > 0 && best < 1000) {
+        rounded = int(best + 0.5)
+        if (best - rounded < 0.1 && rounded - best < 0.1) out = rounded
+        else out = sprintf("%.2f", best)
+      }
+      print "resolution " res
+      print "refresh " out
+      print "size " sizew + 0 " " sizeh + 0
+    }'
+}
+
+hardware_monitor_scale() {
+  local mw=$4 mh=$5
+  [[ -n $mw ]] || mw=0
+  [[ -n $mh ]] || mh=0
+  awk -v w="$1" -v h="$2" -v internal="$3" -v mw="$mw" -v mh="$mh" 'BEGIN {
+    if (w !~ /^[0-9]+$/ || h !~ /^[0-9]+$/ || w < 1 || h < 1) { print "1"; exit }
+    split("1 1.25 1.5 2", steps, " ")
+    ppi = 0
+    mw += 0; mh += 0
+    if (mw > 0 && mh > 0) {
+      diag = sqrt(mw * mw + mh * mh) / 25.4
+      ratio = (mw / mh) / (w / h)
+      placeholder = (mw == 160 && mh == 90) || (mw == 1600 && mh == 900) \
+        || (mw == 1600 && mh == 1000)
+      if (!placeholder && diag >= 7 && diag <= 110 && ratio > 0.8 && ratio < 1.25)
+        ppi = sqrt(w * w + h * h) / diag
+    }
+    if (ppi > 0) {
+      if (ppi < 140) want = 1
+      else if (ppi < 170) want = 1.25
+      else if (ppi < 210) want = 1.5
+      else want = 2
+    } else if (internal == "internal") {
+      if (h >= 2000) want = 2
+      else if (h >= 1400) want = 1.5
+      else want = 1
+    } else {
+      if (h >= 2800) want = 2
+      else if (h >= 2000) want = 1.5
+      else want = 1
+    }
+    # 5K and 8K desktop screens: 2 gives a 1440p-sized workspace.
+    if (internal != "internal" && h >= 2880) want = 2
+    large = (ppi > 0 && ppi < 80)
+    if (!large) {
+      if (h >= 2000 && want < 1.5) want = 1.5
+      if (internal == "internal") {
+        if (h >= 2000 && want < 2) want = 2
+        else if (h >= 1400 && want < 1.5) want = 1.5
+      }
+    }
+    # 1080p and smaller laptop panels are comfortable at 1 unless very dense.
+    if (internal == "internal" && h <= 1200 && !(ppi >= 180)) want = 1
+    best = 0; bestdiff = 99
+    for (i = 1; i <= 4; i++) {
+      s = steps[i] + 0
+      lw = w / s; lh = h / s
+      dw = lw - int(lw + 0.5); if (dw < 0) dw = -dw
+      dh = lh - int(lh + 0.5); if (dh < 0) dh = -dh
+      if (dw > 0.001 || dh > 0.001) continue
+      diff = s - want; if (diff < 0) diff = -diff
+      if (diff < bestdiff - 0.001 || (diff < bestdiff + 0.001 && s > best)) {
+        best = s; bestdiff = diff
+      }
+    }
+    if (best == 0) best = 1
+    printf "%g\n", best
+  }'
+}
+
+# hardware_monitor_settings NAME MODE PLACE: print "MODE SCALE" for one detected monitor.
+# MODE gains "@REFRESH" when the EDID shows a refresh rate for that resolution.
+hardware_monitor_settings() {
+  local name=$1 mode=$2 place=$3 connector='' candidate info res refresh mw=0 mh=0 scale width height
+  for candidate in "$(hardware_root)"/sys/class/drm/card*-"$name"; do
+    [[ -d $candidate && $(hardware_read "$candidate/status") == connected ]] || continue
+    connector=$candidate
+    break
+  done
+  res=$mode; refresh=''
+  if [[ -n $connector ]]; then
+    info=$(hardware_monitor_edid "$connector" | hardware_monitor_edid_info "$mode")
+    # Without an EDID the kernel's resolution stays, with no refresh rate and no size.
+    [[ -n $info ]] && res=$(sed -n 's/^resolution //p' <<< "$info")
+    [[ -n $info ]] && refresh=$(sed -n 's/^refresh //p' <<< "$info")
+    read -r mw mh <<< "$(sed -n 's/^size //p' <<< "$info")"
+  fi
+  [[ $res =~ ^[0-9]+x[0-9]+$ ]] || res=preferred
+  [[ -n $mw ]] || mw=0
+  [[ -n $mh ]] || mh=0
+  if [[ $res == preferred ]]; then
+    scale=1
+  else
+    width=$(cut -dx -f1 <<< "$res"); height=$(cut -dx -f2 <<< "$res")
+    scale=$(hardware_monitor_scale "$width" "$height" "$place" "$mw" "$mh")
+    [[ -n $refresh ]] && res="$res@$refresh"
+  fi
+  printf '%s %s\n' "$res" "$scale"
+}
+
 # ──────────────────────────────────────────────────────────────────────────────────── detect ──
 hardware_detect() {
   hardware_detect_virtualization

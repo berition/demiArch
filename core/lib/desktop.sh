@@ -269,7 +269,7 @@ lua_quote() {
 
 # desktop_machine_text: print the generated Hyprland machine layer.
 desktop_machine_text() {
-  local keymap natural index name mode position pair key value number=0
+  local keymap natural index name mode position pair key value number=0 place settings scale
   hardware_ensure
   keymap=${DEMIARCH_KEYMAP:-}
   if [[ -z $keymap && -f /etc/vconsole.conf ]]; then
@@ -310,33 +310,35 @@ EOF
   fi
 
   echo
-  echo "-- Monitors connected when this was generated."
+  echo "-- Monitors connected when this was generated. Each mode asks for the highest"
+  echo "-- refresh rate the monitor lists at its preferred resolution, and each scale is a"
+  echo "-- clean step (1, 1.25, 1.5 or 2). Change mode or scale here to override them."
   if (( HW_MONITOR_COUNT == 0 )); then
     cat <<'EOF'
 hl.monitor({
   output = "",
   mode = "preferred",
   position = "auto",
-  scale = "auto",
+  scale = "1",
 })
 EOF
   fi
   for index in "${!HW_MONITOR[@]}"; do
     number=$(( number + 1 ))
     # MONITOR_n is "connector mode place". The mode is WIDTHxHEIGHT, or unknown.
-    read -r name mode _ <<< "${HW_MONITOR[index]}"
-    if [[ $mode =~ ^[0-9]+x[0-9]+$ ]]; then
-      mode=$(lua_quote "$mode")
-    else
-      mode='"preferred"'
-    fi
+    read -r name mode place <<< "${HW_MONITOR[index]}"
+    # The EDID adds the highest refresh rate at that resolution, and picks the scale.
+    settings=$(hardware_monitor_settings "$name" "$mode" "$place")
+    scale=${settings##* }
+    mode=${settings% *}
+    if [[ $mode == preferred ]]; then mode='"preferred"'; else mode=$(lua_quote "$mode"); fi
     if (( number == 1 )); then position='"0x0"'; else position='"auto-right"'; fi
     cat <<EOF
 hl.monitor({
   output = $(lua_quote "$name"),
   mode = $mode,
   position = $position,
-  scale = "auto",
+  scale = "$scale",
 })
 EOF
   done
