@@ -190,12 +190,21 @@ window#waybar.demiarch-bottom .modules-center {
 }
 
 /* Workspace cards (#45), Arcessa-style grouped cards: each workspace (with its inline taskbar of
-   open windows) is a distinct card with a small 4px gap to the next one. Grouped corners: a top
+   open windows) is a distinct card with a gap to the next one (#75: 14px, like the gap between
+   the inner cards of the other pills). Grouped corners: a top
    corner is the normal 10px only on an outer end of the row (no neighbouring card on that side),
    and 4px where the card faces a neighbouring card. Every card is flush with the bottom edge, so
    all bottom corners are square (0px) and the bottom border is hidden. */
+/* Taskbar padding and gaps (#75): the other pills' inner cards have margin: 4px on all sides,
+   and the bar's spacing: 6 makes a 4px + 6px + 4px = 14px gap between neighbouring cards, with
+   the cards 4px below the top of their pill. The workspace buttons sit in one box without
+   spacing, so 7px on each side gives the same 14px gap between neighbouring cards, and the
+   inactive cards start 4px below the top like the other cards. They stay flush with the bottom
+   edge (margin-bottom: 0). min-width: 0 drops GTK's 16px minimum button width, which made an
+   empty workspace's card wider on the right of its number than on the left. */
 #workspaces button {
-  margin: 12px 2px 0 2px;
+  margin: 4px 7px 0 7px;
+  min-width: 0;
   background: alpha(@surface, 0.88);
   border: 2px solid alpha(@primary, 0.35);
   border-bottom: none;
@@ -264,9 +273,16 @@ window#waybar.demiarch-bottom .modules-center {
   color: @muted;
 }
 
-/* Each window in a workspace's inline taskbar sits right after its workspace number. */
+/* Each window in a workspace's inline taskbar sits right after its workspace number. The first
+   window gets a 2px margin after the number (#75); together with .taskbar-window's own 6px
+   padding and its border, that puts about 11px between the number and the window's content,
+   which visually balances the 10px padding between the card's left edge and the number. */
 #workspaces .taskbar-window {
   padding: 0 6px;
+}
+
+#workspaces .workspace-label + .taskbar-window {
+  margin-left: 2px;
 }
 
 /* Global app menu labels in the top left pill (#16), after the dA button and window title. */
@@ -446,4 +462,73 @@ window#waybar.demiarch-bottom .modules-center {
 #custom-notifications:hover {
   background-color: transparent;
   background-image: linear-gradient(45deg, @tertiary, @primary);
+}
+
+/* Grouped corners (#75): neighbouring cards inside the same outer pill have tighter 2px corners
+   where they face each other, and the concentric 4px rounding only on the corners that face the
+   outer pill's rounded corner. Waybar puts each module in a `widget` node (its event box), and
+   widget:first-child / widget:last-child skip hidden modules at the ends (empty global menu
+   slots, a hidden tray or update counter), so the visible outer ends keep the outer rounding. */
+/* Top left pill (outer 0 0 10px 0): bottom corners face into the screen. */
+#custom-window-title,
+#custom-menu-0,
+#custom-menu-1,
+#custom-menu-2,
+#custom-menu-3,
+#custom-menu-4,
+#custom-menu-5,
+#custom-menu-6,
+#custom-menu-7 {
+  border-radius: 0 0 2px 2px;
+}
+
+/* The dA settings card is always first and touches the left edge, so its bottom left stays
+   square; its bottom right faces the window title. */
+#custom-settings {
+  border-radius: 0 0 2px 0;
+}
+
+window#waybar.demiarch-top .modules-left > widget:last-child > #custom-settings,
+window#waybar.demiarch-top .modules-left > widget:last-child > #custom-window-title,
+window#waybar.demiarch-top .modules-left > widget:last-child > #custom-menu-0,
+window#waybar.demiarch-top .modules-left > widget:last-child > #custom-menu-1,
+window#waybar.demiarch-top .modules-left > widget:last-child > #custom-menu-2,
+window#waybar.demiarch-top .modules-left > widget:last-child > #custom-menu-3,
+window#waybar.demiarch-top .modules-left > widget:last-child > #custom-menu-4,
+window#waybar.demiarch-top .modules-left > widget:last-child > #custom-menu-5,
+window#waybar.demiarch-top .modules-left > widget:last-child > #custom-menu-6,
+window#waybar.demiarch-top .modules-left > widget:last-child > #custom-menu-7 {
+  border-bottom-right-radius: 4px;
+}
+
+/* Bottom right pill (outer 10px 0 0 0): top corners face into the screen, the right side is
+   square against the right edge. */
+#tray,
+#custom-mode,
+#custom-updates,
+#pulseaudio,
+#network,
+#bluetooth,
+#custom-notifications {
+  border-radius: 2px 2px 0 0;
+}
+
+window#waybar.demiarch-bottom .modules-right > widget:first-child > #tray,
+window#waybar.demiarch-bottom .modules-right > widget:first-child > #custom-mode,
+window#waybar.demiarch-bottom .modules-right > widget:first-child > #custom-updates,
+window#waybar.demiarch-bottom .modules-right > widget:first-child > #pulseaudio,
+window#waybar.demiarch-bottom .modules-right > widget:first-child > #network,
+window#waybar.demiarch-bottom .modules-right > widget:first-child > #bluetooth,
+window#waybar.demiarch-bottom .modules-right > widget:first-child > #custom-notifications {
+  border-top-left-radius: 4px;
+}
+
+window#waybar.demiarch-bottom .modules-right > widget:last-child > #tray,
+window#waybar.demiarch-bottom .modules-right > widget:last-child > #custom-mode,
+window#waybar.demiarch-bottom .modules-right > widget:last-child > #custom-updates,
+window#waybar.demiarch-bottom .modules-right > widget:last-child > #pulseaudio,
+window#waybar.demiarch-bottom .modules-right > widget:last-child > #network,
+window#waybar.demiarch-bottom .modules-right > widget:last-child > #bluetooth,
+window#waybar.demiarch-bottom .modules-right > widget:last-child > #custom-notifications {
+  border-top-right-radius: 0;
 }
