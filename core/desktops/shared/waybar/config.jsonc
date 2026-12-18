@@ -40,8 +40,8 @@
     ],
     "custom/settings": {
       "format": "dA",
-      "tooltip-format": "demiArch settings (shows the keys for now)",
-      "on-click": "ghostty --class=org.demiarch.float -e less ~/.config/hypr/cheatsheet.txt"
+      "tooltip-format": "demiArch settings: keys and display",
+      "on-click": "~/.config/hypr/settings.sh"
     },
     // Global app menu (#16): appmenu.py (the com.canonical.AppMenu.Registrar daemon) writes one
     // JSON file per slot and refreshes these modules with SIGRTMIN+10. A slot is empty, and so

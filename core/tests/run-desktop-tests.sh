@@ -1292,5 +1292,30 @@ check "minimized windows: minimize.sh is linked and wired into the keys, hyprbar
 check "minimized windows: minimize, restore, Super+D, adopt and taskbar clicks (mock hyprctl)" \
   bash "$repo/tests/test-minimize.sh"
 
+# Display settings for resolution, refresh rate and scale (demiArch #27): the dA button opens
+# the settings menu (settings.sh: Keys, Display settings), display.sh is linked for both
+# installs, and hyprland.lua loads the account's own display.lua right after hardware.lua.
+display_settings_wired() {
+  local d entry=$repo/desktops/shared/hypr/hyprland.lua
+  [[ -x $repo/desktops/shared/hypr/display.sh && -x $repo/desktops/shared/hypr/settings.sh ]] || return 1
+  [[ -x $repo/tests/test-display.sh ]] || return 1
+  for d in standard tiling; do
+    [[ " $(desktop_profile_links "$d") " == *" shared/hypr/settings.sh:hypr/settings.sh "* ]] || return 1
+    [[ " $(desktop_profile_links "$d") " == *" shared/hypr/display.sh:hypr/display.sh "* ]] || return 1
+    [[ " $(desktop_profile_links "$d") " != *"display.lua"* ]] || return 1
+  done
+  grep -q '"on-click": "~/.config/hypr/settings.sh"' "$repo/desktops/shared/waybar/config.jsonc" || return 1
+  grep -q 'display.sh' "$repo/desktops/shared/hypr/settings.sh" || return 1
+  grep -q 'cheatsheet.txt' "$repo/desktops/shared/hypr/settings.sh" || return 1
+  [[ $(grep -n -A3 '^require("hardware")' "$entry" | grep -c 'pcall(require, "display")') == 1 ]] || return 1
+  grep -q 'hyprctl eval' "$repo/desktops/shared/hypr/display.sh" || return 1
+  ! grep -v '^[[:space:]]*#' "$repo/desktops/shared/hypr/display.sh" | grep -q 'hyprctl keyword' || return 1
+  shellcheck "$repo/desktops/shared/hypr/display.sh" "$repo/desktops/shared/hypr/settings.sh"
+}
+check "display settings: dA settings menu, display.sh linked, display.lua loaded after hardware" \
+  display_settings_wired
+check "display settings: modes, live apply, persistence, revert and reset (mock hyprctl and rofi)" \
+  bash "$repo/tests/test-display.sh"
+
 printf '\n%d passed, %d failed\n' "$passed" "$failed"
 (( failed == 0 ))

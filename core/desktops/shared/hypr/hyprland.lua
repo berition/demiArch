@@ -2,6 +2,7 @@
 -- so any layer can be read or changed on its own. Hyprland 0.57+ reads Lua configs only.
 --
 --   hardware   generated on this computer: graphics variables, monitors, keymap
+--   display    optional: resolution, refresh rate and scale chosen in Display settings
 --   visuals    colors, borders, gaps, rounding, blur, shadows, animations, rendering
 --   input      keyboard, mouse, touchpad, gestures
 --   binds      key bindings both desktops share
@@ -15,6 +16,9 @@ local home = os.getenv("HOME") or ""
 package.path = home .. "/.config/hypr/?.lua;" .. package.path
 
 require("hardware")
+-- display    display settings chosen in dA > Display settings (~/.config/hypr/display.lua, the
+--            account's own file, never linked or overwritten). Loaded after hardware so it wins.
+pcall(require, "display")
 require("visuals")
 require("input")
 require("binds")
