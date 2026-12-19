@@ -35,7 +35,7 @@ shipped_full() {
   [[ -f $full ]] || return 1
   local kv
   for kv in 'color_theme = "matugen.theme"' 'update_ms = 100' 'vim_keys = true' \
-    'rounded_corners = true' 'graph_symbol = "braille"' 'shown_boxes = "cpu mem net proc"' \
+    'rounded_corners = true' 'graph_symbol = "braille"' 'shown_boxes = "cpu mem net proc gpu0"' \
     'show_gpu_info = "Auto"' 'shown_gpus = "nvidia amd intel"' 'net_iface = ""' \
     'disks_filter = ""' 'cpu_sensor = "Auto"' 'custom_cpu_name = ""'; do
     grep -qxF "$kv" "$full" || { echo "missing: $kv"; return 1; }
@@ -43,6 +43,23 @@ shipped_full() {
   (( $(grep -c '^[a-z_0-9]* = ' "$full") >= 80 ))
 }
 check "shipped: the full portable btop.conf with berition's settings and no hardware names" shipped_full
+
+# btop v1.4.8 defaults (demiArch #114): the header names v1.4.8, the settings changed in live
+# testing have their new values, the five keys new in v1.4.8 are present, and proc_per_core
+# stays false.
+v148_defaults() {
+  grep -qxF '#? Config file for btop v.1.4.8' "$full" || return 1
+  ! grep -q 'btop v\.1\.4\.6' "$full" || return 1
+  local kv
+  for kv in 'shown_boxes = "cpu mem net proc gpu0"' 'proc_mem_bytes = false' \
+    'proc_filter_kernel = true' 'cpu_bottom = true' 'base_10_sizes = true' \
+    'disable_presets = "Off"' 'disable_mouse = false' 'proc_follow_detailed = true' \
+    'proc_tree_auto_collapse = 0' 'swap_upload_download = true' 'proc_per_core = false' \
+    'color_theme = "matugen.theme"' 'save_config_on_exit = true'; do
+    grep -qxF "$kv" "$full" || { echo "missing: $kv"; return 1; }
+  done
+}
+check "shipped: btop.conf v1.4.8 defaults, proc_per_core stays false (#114)" v148_defaults
 
 theme_name_matches() {
   local want
