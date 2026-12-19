@@ -5,7 +5,7 @@ Name=btop
 GenericName=System Monitor
 Comment=Resource monitor that shows usage and stats for processor, memory, disks, network and processes
 Icon=btop
-Exec=ghostty --title=btop -e demiarch-btop
+Exec=ghostty --title=btop -e btop
 Terminal=false
 Categories=System;Monitor;ConsoleOnly;
 Keywords=system;process;task

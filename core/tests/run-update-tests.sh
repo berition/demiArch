@@ -1069,6 +1069,35 @@ converge_sets_icon_theme() {
 }
 check "converge: papirus-icon-theme is installed and Papirus-Dark is the GTK icon theme on both desktops (#89)"   converge_sets_icon_theme
 
+# btop full config (demiArch #100): converge writes berition's full portable btop.conf for an
+# account without one, upgrades an untouched old 3-line first copy, leaves a btop.conf the
+# person changed alone, and a second converge changes nothing. The old demiarch-btop
+# restart wrapper is removed too.
+converge_btop_full_config() {
+  local full=$TOOLBOX/desktops/shared/btop/btop.conf h
+  fresh_machine; saved_state standard
+  h=$FAKE/home/alex
+  run converge || { cat "$FAKE/out"; return 1; }
+  cmp -s "$full" "$h/.config/btop/btop.conf" || return 1
+  printf '%s\n' '#? Config file for btop. demiArch wrote this first copy; btop keeps it up to date from here.' \
+    'color_theme = "matugen"' 'theme_background = True' 'truecolor = True' > "$h/.config/btop/btop.conf"
+  run converge || { cat "$FAKE/out"; return 1; }
+  cmp -s "$full" "$h/.config/btop/btop.conf" || return 1
+  run converge || return 1
+  cmp -s "$full" "$h/.config/btop/btop.conf" || return 1
+  printf 'color_theme = "dracula"\nupdate_ms = 500\n' > "$h/.config/btop/btop.conf"
+  run converge || return 1
+  [[ $(< "$h/.config/btop/btop.conf") == $'color_theme = "dracula"\nupdate_ms = 500' ]]
+  # The old demiarch-btop restart wrapper from earlier releases is removed, except in a dry run.
+  mkdir -p "$FAKE/root/usr/local/bin"
+  printf '#!/usr/bin/env bash\n' > "$FAKE/root/usr/local/bin/demiarch-btop"
+  run converge --dry-run || return 1
+  [[ -e $FAKE/root/usr/local/bin/demiarch-btop ]] || return 1
+  run converge || { cat "$FAKE/out"; return 1; }
+  [[ ! -e $FAKE/root/usr/local/bin/demiarch-btop ]]
+}
+check "converge: full btop.conf on fresh installs, old 3-line stub upgraded, changed btop.conf kept (#100)"   converge_btop_full_config
+
 converge_dry_run_icon_theme() {
   fresh_machine; saved_state standard
   run converge --dry-run || return 1
@@ -1077,6 +1106,60 @@ converge_dry_run_icon_theme() {
   [[ ! -e $FAKE/home/alex/.config/gtk-3.0 && ! -e $FAKE/home/alex/.config/gtk-4.0 ]]
 }
 check "converge --dry-run: reports papirus-icon-theme and the GTK icon theme and writes nothing (#89)"   converge_dry_run_icon_theme
+
+# Steam with Millennium and Material-Theme (demiArch #97): converge runs desktop_steam_setup,
+# which installs demiarch-steam and the first Millennium settings and colors. On a real machine
+# it then runs "demiarch-steam prepare"; the fake machine is a DEMIARCH_DESTDIR, where prepare
+# is left out on purpose so it never touches the live account's Steam. So demiarch-steam is
+# replaced in the toolbox by a copy that writes down "prepare" and runs the real script, and the
+# check confirms converge finishes cleanly, installs it, and does not run prepare into the
+# DESTDIR. A dry run reports the Steam files and writes nothing.
+converge_sets_up_steam() {
+  local profile h marker
+  for profile in standard tiling; do
+    fresh_machine; saved_state "$profile"
+    h=$FAKE/home/alex
+    marker=$FAKE/prepare-called
+    { head -n 2 "$TOOLBOX/packages/steam/demiarch-steam"
+      printf 'printf "%%s\\n" "$*" >> %q\n' "$marker"
+      tail -n +3 "$TOOLBOX/packages/steam/demiarch-steam"; } > "$TOOLBOX/packages/steam/demiarch-steam.marked" || return 1
+    mv "$TOOLBOX/packages/steam/demiarch-steam.marked" "$TOOLBOX/packages/steam/demiarch-steam"
+    chmod +x "$TOOLBOX/packages/steam/demiarch-steam"
+    bash -n "$TOOLBOX/packages/steam/demiarch-steam" || return 1
+    mkdir -p "$h/.local/share/Steam/ubuntu12_32"
+    run converge || { cat "$FAKE/out"; return 1; }
+    cmp -s "$FAKE/root/usr/local/bin/demiarch-steam" "$TOOLBOX/packages/steam/demiarch-steam" || return 1
+    [[ -x $FAKE/root/usr/local/bin/demiarch-steam ]] || return 1
+    [[ -f $h/.config/millennium/config.json && -f $h/.local/state/demiarch/steam-matugen.css ]] || return 1
+    [[ -d $FAKE/root/usr/share/demiarch/steam-skins/Material-Theme ]] || return 1
+    [[ ! -e $marker ]] || { echo "prepare ran inside the DESTDIR"; return 1; }
+    # The installed wrapper can prepare the mocked Steam folder itself. Here the pacman stub
+    # claims Millennium belongs to a package, so converge left /usr/lib/millennium out; put a
+    # fake Millennium there first.
+    mkdir -p "$FAKE/root/usr/lib/millennium"
+    touch "$FAKE/root/usr/lib/millennium/libmillennium_x86.so" "$FAKE/root/usr/lib/millennium/libmillennium_bootstrap_x86.so"
+    HOME=$h DEMIARCH_MILLENNIUM_DIR=$FAKE/root/usr/lib/millennium \
+      DEMIARCH_STEAM_SKIN_SOURCE=$FAKE/root/usr/share/demiarch/steam-skins/Material-Theme \
+      "$FAKE/root/usr/local/bin/demiarch-steam" prepare || return 1
+    [[ -f $marker ]] && grep -qx prepare "$marker" || return 1
+    [[ -f $h/.local/share/Steam/millennium/themes/Material-Theme/.demiarch-version ]] || return 1
+    # A second converge stays clean.
+    run converge || { cat "$FAKE/out"; return 1; }
+  done
+}
+check "converge: desktop_steam_setup installs demiarch-steam and the Millennium settings, and skips prepare in a DESTDIR (#97)"   converge_sets_up_steam
+
+converge_dry_run_steam() {
+  local h
+  fresh_machine; saved_state standard
+  h=$FAKE/home/alex
+  run converge --dry-run || { cat "$FAKE/out"; return 1; }
+  out_has 'would write .*/usr/local/bin/demiarch-steam' || { cat "$FAKE/out"; return 1; }
+  out_has 'would write the first .*/.config/millennium/config.json' || return 1
+  [[ ! -e $FAKE/root/usr/local/bin/demiarch-steam && ! -e $h/.config/millennium \
+    && ! -e $h/.local/state/demiarch/steam-matugen.css && ! -e $FAKE/root/usr/share/demiarch/steam-skins ]]
+}
+check "converge --dry-run: reports demiarch-steam and the Millennium settings and writes nothing (#97)"   converge_dry_run_steam
 
 echo "$passed passed, $failed failed"
 (( failed == 0 ))

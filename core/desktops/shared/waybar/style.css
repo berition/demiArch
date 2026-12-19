@@ -196,8 +196,7 @@ window#waybar.demiarch-bottom .modules-center {
 /* Per-workspace pills (#84): each workspace (its button, which holds its number and its inline
    taskbar of open windows) is its own outer pill, with the same dark frame and grey border as the
    clock, system and config pills. Each pill is flush with the bottom edge, so its bottom corners
-   are square and its bottom border along the screen edge is hidden (#69), and both top corners
-   are the normal 10px. The workspaces sit in one box without spacing, so 2px side margins give a
+   are square and its bottom border along the screen edge is hidden (#69). The workspaces sit in one box without spacing, so 2px side margins give a
    4px gap between neighbouring pills (the same 4px as the dark inset); 2px left and right padding
    plus the 2px side margins of the inner cards give the 4px inset at the pill's sides.
    min-width: 0 drops GTK's 16px minimum button width.
@@ -211,14 +210,31 @@ window#waybar.demiarch-bottom .modules-center {
   background-image: none;
   border: 2px solid alpha(@primary, 0.35);
   border-bottom: none;
+  border-radius: 4px 4px 0 0;
+}
+
+/* Grouped outer corners (#45, restored in #102; #84 had made both top corners of every pill the
+   normal 10px): the inactive pills have tighter 4px top corners where they face a neighbouring
+   pill, and the normal 10px only on the top corners at the ends of the row. */
+#workspaces button:first-child {
+  border-top-left-radius: 10px;
+}
+
+#workspaces button:last-child {
+  border-top-right-radius: 10px;
+}
+
+/* A single workspace pill is both ends of the row, so both of its top corners are 10px. */
+#workspaces button:first-child:last-child {
   border-radius: 10px 10px 0 0;
 }
 
 /* Inside each workspace pill, the workspace number and each open window are separate gradient
    cards, inset 4px from the pill on every side (margin: 4px 2px), 4px apart from each other.
    Grouped corners like the other pills' cards: 2px top corners where a card faces a neighbouring
-   card, and 4px on the cards at the pill's ends. The bottom corners are square like the inner
-   cards of the bottom right pill. */
+   card. The cards at the pill's ends are concentric with the pill's top corner (#102): 4px where
+   that corner is 10px, and square where it is the grouped 4px (4px - 4px inset - 2px border).
+   The bottom corners are square like the inner cards of the bottom right pill. */
 #workspaces .workspace-label,
 #workspaces .taskbar-window {
   margin: 4px 2px;
@@ -231,19 +247,21 @@ window#waybar.demiarch-bottom .modules-center {
   box-shadow: none;
 }
 
-/* The number card is first in its pill, so its top left corner faces the pill's rounded corner. */
+/* The number card is first in its pill, so its top left corner faces the pill's top left corner.
+   By default that corner is the grouped 4px, so the card's corner is square. */
 #workspaces .workspace-label {
-  border-top-left-radius: 4px;
+  border-top-left-radius: 0;
 }
 
-/* An empty workspace pill holds only its number card, so that card's top right is 4px too. */
+/* An empty workspace pill holds only its number card, so that card's top right faces the pill's
+   top right corner too. */
 #workspaces .workspace-label:only-child {
-  border-top-right-radius: 4px;
+  border-top-right-radius: 0;
 }
 
-/* The last window in a workspace pill faces the pill's rounded top right corner. */
+/* The last window in a workspace pill faces the pill's top right corner. */
 #workspaces .taskbar-window:last-child {
-  border-top-right-radius: 4px;
+  border-top-right-radius: 0;
 }
 
 /* The active workspace pops up again (#88): its pill rises to the full bar height (margin-top: 0),
@@ -251,9 +269,42 @@ window#waybar.demiarch-bottom .modules-center {
    4px inset, so nothing touches the pill's border. The child combinator (>) only matches the
    workspace buttons themselves, not the focused window card (.taskbar-window.active) inside one.
    An empty active workspace is also shown on its number card: the gradient runs the other way
-   (tertiary to primary) and the number is bold. */
+   (tertiary to primary) and the number is bold.
+   #102: the active pill's border is solid @primary, the same color as the border of open Rofi
+   windows, instead of the 35% @primary of the inactive pills. The 2px width and the hidden
+   bottom border along the screen edge (#69) stay as they are.
+   It rises above its neighbours, so both of its top corners are exposed and get the normal 10px
+   rounding wherever it sits in the row (#45). The :first-child and :last-child forms are
+   repeated below so the active pill is more specific than the grouped corner rules above. */
 #workspaces > button.active {
   margin-top: 0;
+  border-color: @primary;
+  border-radius: 10px 10px 0 0;
+}
+
+#workspaces > button.active:first-child,
+#workspaces > button.active:last-child {
+  margin-top: 0;
+  border-color: @primary;
+  border-radius: 10px 10px 0 0;
+}
+
+/* Concentric inner ends (#102): the first pill in the row, the last one, and the active pill
+   (wherever it sits) have a 10px outer top corner, so the inner cards at those pill ends get
+   the concentric 4px. On the other inactive pills the ends stay square, as set above. */
+#workspaces button:first-child .workspace-label,
+#workspaces > button.active .workspace-label {
+  border-top-left-radius: 4px;
+}
+
+#workspaces button:last-child .workspace-label:only-child,
+#workspaces > button.active .workspace-label:only-child {
+  border-top-right-radius: 4px;
+}
+
+#workspaces button:last-child .taskbar-window:last-child,
+#workspaces > button.active .taskbar-window:last-child {
+  border-top-right-radius: 4px;
 }
 
 #workspaces button.active .workspace-label {
@@ -310,10 +361,16 @@ window#waybar.demiarch-bottom .modules-center {
 }
 
 /* Grouped corners (#88): with the number card hidden, the first window card is the left end of
-   its pill, so its top left corner gets the 4px outer rounding like the number card did; its top
-   right stays 2px unless it is also the last card. */
+   its pill, so its top left corner follows the number card's top left corner (#102: square by
+   default, 4px on the first pill and on the active pill); its top right stays 2px unless it is
+   also the last card. */
 #workspaces .workspace-label + .taskbar-window {
   margin-left: 2px;
+  border-top-left-radius: 0;
+}
+
+#workspaces button:first-child .workspace-label + .taskbar-window,
+#workspaces > button.active .workspace-label + .taskbar-window {
   border-top-left-radius: 4px;
 }
 
@@ -362,7 +419,6 @@ window#waybar.demiarch-bottom .modules-center {
 #custom-menu-7,
 #clock,
 #custom-power,
-#tray,
 #custom-mode,
 #custom-updates,
 #pulseaudio,
@@ -490,7 +546,6 @@ window#waybar.demiarch-bottom .modules-center {
 #custom-menu-7:hover,
 #clock:hover,
 #custom-power:hover,
-#tray:hover,
 #custom-mode:hover,
 #custom-updates:hover,
 #pulseaudio:hover,
@@ -499,6 +554,17 @@ window#waybar.demiarch-bottom .modules-center {
 #custom-notifications:hover {
   background-color: transparent;
   background-image: linear-gradient(45deg, @tertiary, @primary);
+}
+
+/* The system tray (#108): no gradient card, so monochrome white tray icons (Papirus-Dark, and
+   apps like Steam and Electron) sit directly on the dark outer bottom right pill instead of
+   washing out on the bright gradient. The tray keeps the same margins, padding and grouped
+   corners as the cards next to it, so it lines up with them and collapses cleanly when empty.
+   It comes after the card and hover rules above, and stays transparent on hover too. */
+#tray,
+#tray:hover {
+  background-color: transparent;
+  background-image: none;
 }
 
 /* Grouped corners (#75): neighbouring cards inside the same outer pill have tighter 2px corners

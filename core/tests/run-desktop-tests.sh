@@ -355,20 +355,16 @@ window_placement_both() {
   python3 "$tests_directory/test-windowpos.py" >/dev/null
 }
 
-# demiarch-btop restarts btop when the colors change and ends when btop is quit.
-btop_wrapper_restarts() {
-  local bin=$work/btop-bin rt=$work/btop-rt pid i
-  mkdir -p "$bin" "$rt"
-  printf '#!/bin/bash\necho run >> %q/runs\nsleep 30 & trap "kill $! 2>/dev/null; exit 0" TERM\nwait\n' "$work" > "$bin/btop"
-  chmod +x "$bin/btop"
-  PATH=$bin:$PATH XDG_RUNTIME_DIR=$rt "$repo/packages/btop/demiarch-btop" & pid=$!
-  for i in $(seq 50); do [[ -s $work/runs ]] && break; sleep .1; done
-  PATH=$bin:$PATH XDG_RUNTIME_DIR=$rt "$repo/packages/btop/demiarch-btop" reload
-  for i in $(seq 50); do (( $(wc -l < "$work/runs") >= 2 )) && break; sleep .1; done
-  (( $(wc -l < "$work/runs") == 2 )) || { kill "$pid"; return 1; }
-  pkill -x -P "$pid" btop 2>/dev/null   # btop quit by hand (no reload asked): the wrapper ends
-  for i in $(seq 50); do kill -0 "$pid" 2>/dev/null || break; sleep .1; done
-  ! kill -0 "$pid" 2>/dev/null
+# btop follows the wallpaper colors without a restart wrapper (#100): matugen's btop hook sends
+# SIGUSR2, which makes btop reload its config and theme, the launcher entry starts btop itself,
+# and the old demiarch-btop wrapper is gone from the toolbox.
+btop_reloads_on_usr2() {
+  local hook
+  hook=$(sed -n "/^\[templates\.btop\]/,/^\[/s/^post_hook = '\(.*\)'$/\1/p" "$repo/desktops/shared/matugen/config.toml")
+  [[ $hook == 'timeout 5 pkill -USR2 -x btop >/dev/null 2>&1 || true' ]] || return 1
+  grep -qx 'Exec=ghostty --title=btop -e btop' "$repo/packages/btop/btop.desktop" || return 1
+  [[ ! -e $repo/packages/btop/demiarch-btop ]] || return 1
+  ! grep -rq 'demiarch-btop' "$repo/desktops/shared/matugen/config.toml" "$repo/packages/btop" "$repo/packages/btop.conf"
 }
 
 # Spicetify is pinned: a version, a SHA-256, and its own update check off at every start.
@@ -378,9 +374,9 @@ spicetify_pinned() {
     && [[ $(module_get spotify repo) == *spotify-launcher* ]]
 }
 
-# Steam: Millennium and the skin are pinned with checksums, and demiarch-steam leaves the first
-# start alone (Steam has not updated itself yet), then hooks Millennium in, copies the pinned
-# skin and the colors, and switches Millennium's updaters off.
+# Steam: Millennium and the skin are pinned with checksums, and demiarch-steam hooks Millennium
+# in, copies the pinned skin into <Steam>/millennium/themes and the colors, and switches
+# Millennium's updaters off. More cases are in test-steam.sh.
 steam_millennium_pinned() {
   [[ $DEMIARCH_MILLENNIUM_VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && $DEMIARCH_MILLENNIUM_SHA256 =~ ^[0-9a-f]{64}$ \
     && $DEMIARCH_STEAM_SKIN_COMMIT =~ ^[0-9a-f]{40}$ && $DEMIARCH_STEAM_SKIN_SHA256 =~ ^[0-9a-f]{64}$ ]] || return 1
@@ -405,8 +401,8 @@ steam_hooked_from_second_start() {
   touch "$home/.local/share/Steam/ubuntu12_32/steamclient.so"
   run || return 1
   [[ $(readlink "$home/.local/share/Steam/ubuntu12_32/libXtst.so.6") == "$mil/libmillennium_bootstrap_x86.so" ]] || return 1
-  [[ $(< "$home/.local/share/Steam/steamui/skins/Material-Theme/.demiarch-version") == v1 ]] || return 1
-  grep -q -- '--x: 1' "$home/.local/share/Steam/steamui/skins/Material-Theme/css/main/colors/matugen.css" || return 1
+  [[ $(< "$home/.local/share/Steam/millennium/themes/Material-Theme/.demiarch-version") == v1 ]] || return 1
+  grep -q -- '--x: 1' "$home/.local/share/Steam/millennium/themes/Material-Theme/css/main/colors/matugen.css" || return 1
   [[ $(jq -r '.general.checkForMillenniumUpdates' "$home/.config/millennium/config.json") == false ]] || return 1
   (( $(wc -l < "$work/steam-runs") == 2 ))
 }
@@ -803,7 +799,8 @@ workspace_cards_ok() {
   grep -qx '  background-image: none;' <<< "$cards" || return 1
   grep -qx '  border: 2px solid alpha(@primary, 0.35);' <<< "$cards" || return 1
   grep -qx '  border-bottom: none;' <<< "$cards" || return 1
-  grep -qx '  border-radius: 10px 10px 0 0;' <<< "$cards" || return 1
+  # #102: grouped outer corners again (#45): 4px top corners where pills face each other.
+  grep -qx '  border-radius: 4px 4px 0 0;' <<< "$cards" || return 1
   # Inside each pill, the workspace number and each window are separate gradient cards, inset
   # 4px (margin: 4px 2px plus the pill's 2px side padding), 4px apart, square at the bottom.
   inner=$(awk '/^#workspaces .workspace-label,$/ { on = 1 } on { print } on && /^}/ { exit }' "$repo/desktops/shared/waybar/style.css")
@@ -812,9 +809,10 @@ workspace_cards_ok() {
   grep -qx '  border-radius: 2px 2px 0 0;' <<< "$inner" || return 1
   grep -qx '  background-image: linear-gradient(45deg, @primary, @tertiary);' <<< "$inner" || return 1
   grep -qx '  color: @surface;' <<< "$inner" || return 1
-  grep -qx '  border-top-left-radius: 4px;' <<< "$(css_rule '#workspaces .workspace-label')" || return 1
-  grep -qx '  border-top-right-radius: 4px;' <<< "$(css_rule '#workspaces .workspace-label:only-child')" || return 1
-  grep -qx '  border-top-right-radius: 4px;' <<< "$(css_rule '#workspaces .taskbar-window:last-child')" || return 1
+  # #102: the inner ends are square by default, next to the grouped 4px outer corners.
+  grep -qx '  border-top-left-radius: 0;' <<< "$(css_rule '#workspaces .workspace-label')" || return 1
+  grep -qx '  border-top-right-radius: 0;' <<< "$(css_rule '#workspaces .workspace-label:only-child')" || return 1
+  grep -qx '  border-top-right-radius: 0;' <<< "$(css_rule '#workspaces .taskbar-window:last-child')" || return 1
   # No later rule gives the taskbar windows a different margin or padding that breaks the gaps.
   later=$(awk 'f && /^}/ { f = 0; started = 1; next } /^#workspaces .workspace-label,$/ { f = 1 } started' "$repo/desktops/shared/waybar/style.css")
   awk '/^[^ }\/*].*\.taskbar-window/ { on = 1; keep = ($0 == "#workspaces .workspace-label + .taskbar-window {") }
@@ -850,8 +848,10 @@ waybar_88_ok() {
   [[ $(grep -n '^#workspaces > button.active {$' "$css" | cut -d: -f1) -gt \
      $(grep -n '^#workspaces button {$' "$css" | head -1 | cut -d: -f1) ]] || return 1
   ! grep -qE '^#workspaces button\.active(:[a-z-]+)?[[:space:]]*[,{]' "$css" || return 1
-  # The active pill keeps its frame: the pop-up rule only changes the top margin.
-  [[ $(grep -vc '^#workspaces > button.active {$\|^  margin-top: 0;$\|^}$' <<< "$active") == 0 ]] || return 1
+  # The active pill keeps its frame: the pop-up rule only changes the top margin and, since #102,
+  # the border color and the top corners.
+  [[ $(grep -vc '^#workspaces > button.active {$\|^  margin-top: 0;$\|^  border-color: @primary;$\|^  border-radius: 10px 10px 0 0;$\|^}$' <<< "$active") == 0 ]] || return 1
+  waybar_102_ok || return 1
   # No later rule moves the workspace pills' top margin back.
   # Later rules that list the workspace pills (the #80 side margins) do not change their top margin.
   ! awk 'f && /^}/ { f = 0; started = 1; next } /^#workspaces > button.active {$/ { f = 1 } started' "$css" |
@@ -878,19 +878,79 @@ waybar_88_ok() {
   [[ $(grep -n '^#workspaces button:not(.empty) .workspace-label {$' "$css" | cut -d: -f1) -gt \
      $(grep -n '^#workspaces .workspace-label,$' "$css" | head -1 | cut -d: -f1) ]] || return 1
 
-  # 3. Grouped corners: 2px where cards face a neighbour, 4px on the outer ends. With the number
-  # card hidden, the first window card is the left end and gets the 4px top left corner; the
-  # last window keeps 4px on the top right, and an empty workspace's number card keeps both.
+  # 3. Grouped corners: 2px where cards face a neighbour; #102: the outer ends are square by
+  # default (next to the grouped 4px outer corners) and 4px on the first pill, the last pill and
+  # the active pill. With the number card hidden, the first window card is the left end.
   grep -qx '  border-radius: 2px 2px 0 0;' <<< "$(awk '/^#workspaces .workspace-label,$/ { on = 1 } on { print } on && /^}/ { exit }' "$css")" || return 1
   first=$(css_rule '#workspaces .workspace-label + .taskbar-window')
-  grep -qx '  border-top-left-radius: 4px;' <<< "$first" || return 1
+  grep -qx '  border-top-left-radius: 0;' <<< "$first" || return 1
   grep -qx '  margin-left: 2px;' <<< "$first" || return 1
-  grep -qx '  border-top-right-radius: 4px;' <<< "$(css_rule '#workspaces .taskbar-window:last-child')" || return 1
-  grep -qx '  border-top-left-radius: 4px;' <<< "$(css_rule '#workspaces .workspace-label')" || return 1
-  grep -qx '  border-top-right-radius: 4px;' <<< "$(css_rule '#workspaces .workspace-label:only-child')" || return 1
+  grep -qx '  border-top-right-radius: 0;' <<< "$(css_rule '#workspaces .taskbar-window:last-child')" || return 1
+  grep -qx '  border-top-left-radius: 0;' <<< "$(css_rule '#workspaces .workspace-label')" || return 1
+  grep -qx '  border-top-right-radius: 0;' <<< "$(css_rule '#workspaces .workspace-label:only-child')" || return 1
   # The first window corner rule comes after the shared 2px inner card radius.
   [[ $(grep -n '^#workspaces .workspace-label + .taskbar-window {$' "$css" | cut -d: -f1) -gt \
      $(grep -n '^#workspaces .workspace-label,$' "$css" | head -1 | cut -d: -f1) ]] || return 1
+}
+
+
+# #102: the active workspace pill gets a solid @primary border like open Rofi windows, and the
+# grouped outer corners from #45 come back: inactive pills have 4px top corners where they face a
+# neighbour and 10px at the ends of the row, the active pill has both top corners 10px, and the
+# inner cards at a pill's ends are concentric (4px next to a 10px outer corner, square next to 4px).
+waybar_102_ok() {
+  local css=$repo/desktops/shared/waybar/style.css
+  local active ends rule first last single
+  local line_base line_first line_last line_active line_active_ends
+  # Active pill: solid @primary border, defined by matugen's colors and the default palette.
+  active=$(css_rule '#workspaces > button.active')
+  grep -qx '  border-color: @primary;' <<< "$active" || return 1
+  grep -qx '  border-radius: 10px 10px 0 0;' <<< "$active" || return 1
+  grep -q '^@define-color primary ' "$repo/desktops/shared/matugen/templates/waybar.css" || return 1
+  grep -q '^@define-color primary ' "$repo/desktops/shared/waybar/colors.css" || return 1
+  grep -qx '  border-color:     @primary;' "$repo/desktops/shared/rofi/theme.rasi" || return 1
+  # Grouped outer corners on the inactive pills, between the pill rule and the active rule.
+  grep -qx '  border-radius: 4px 4px 0 0;' <<< "$(css_rule '#workspaces button')" || return 1
+  grep -qx '  border-top-left-radius: 10px;' <<< "$(css_rule '#workspaces button:first-child')" || return 1
+  grep -qx '  border-top-right-radius: 10px;' <<< "$(css_rule '#workspaces button:last-child')" || return 1
+  grep -qx '  border-radius: 10px 10px 0 0;' <<< "$(css_rule '#workspaces button:first-child:last-child')" || return 1
+  line_base=$(grep -n '^#workspaces button {$' "$css" | head -1 | cut -d: -f1)
+  line_first=$(grep -n '^#workspaces button:first-child {$' "$css" | cut -d: -f1)
+  line_last=$(grep -n '^#workspaces button:last-child {$' "$css" | cut -d: -f1)
+  line_active=$(grep -n '^#workspaces > button.active {$' "$css" | cut -d: -f1)
+  [[ -n $line_first && -n $line_last && $line_base -lt $line_first && $line_first -lt $line_active &&
+     $line_last -lt $line_active ]] || return 1
+  [[ $(grep -n '^#workspaces button:first-child:last-child {$' "$css" | cut -d: -f1) -lt $line_active ]] || return 1
+  # The active pill at either end of the row keeps both top corners 10px: repeated after the
+  # grouped corner rules, with higher specificity than button:first-child / button:last-child.
+  ends=$(awk '/^#workspaces > button.active:first-child,$/ { on = 1 } on { print } on && /^}/ { exit }' "$css")
+  grep -qx '#workspaces > button.active:last-child {' <<< "$ends" || return 1
+  grep -qx '  margin-top: 0;' <<< "$ends" || return 1
+  grep -qx '  border-color: @primary;' <<< "$ends" || return 1
+  grep -qx '  border-radius: 10px 10px 0 0;' <<< "$ends" || return 1
+  line_active_ends=$(grep -n '^#workspaces > button.active:first-child,$' "$css" | cut -d: -f1)
+  [[ -n $line_active_ends && $line_active_ends -gt $line_last && $line_active_ends -gt $line_first ]] || return 1
+  # Concentric inner ends: 4px on the first pill's left end, the last pill's right end, and both
+  # ends of the active pill.
+  rule=$(awk '/^#workspaces button:first-child .workspace-label,$/ { on = 1 } on { print } on && /^}/ { exit }' "$css")
+  grep -qx '#workspaces > button.active .workspace-label {' <<< "$rule" || return 1
+  grep -qx '  border-top-left-radius: 4px;' <<< "$rule" || return 1
+  rule=$(awk '/^#workspaces button:first-child .workspace-label \+ .taskbar-window,$/ { on = 1 } on { print } on && /^}/ { exit }' "$css")
+  grep -qx '#workspaces > button.active .workspace-label + .taskbar-window {' <<< "$rule" || return 1
+  grep -qx '  border-top-left-radius: 4px;' <<< "$rule" || return 1
+  rule=$(awk '/^#workspaces button:last-child .workspace-label:only-child,$/ { on = 1 } on { print } on && /^}/ { exit }' "$css")
+  grep -qx '#workspaces > button.active .workspace-label:only-child {' <<< "$rule" || return 1
+  grep -qx '  border-top-right-radius: 4px;' <<< "$rule" || return 1
+  rule=$(awk '/^#workspaces button:last-child .taskbar-window:last-child,$/ { on = 1 } on { print } on && /^}/ { exit }' "$css")
+  grep -qx '#workspaces > button.active .taskbar-window:last-child {' <<< "$rule" || return 1
+  grep -qx '  border-top-right-radius: 4px;' <<< "$rule" || return 1
+  # The inner end rules come after the rules that set the default square ends.
+  first=$(grep -n '^#workspaces button:first-child .workspace-label,$' "$css" | cut -d: -f1)
+  [[ -n $first && $first -gt $(grep -n '^#workspaces .workspace-label {$' "$css" | head -1 | cut -d: -f1) ]] || return 1
+  [[ $(grep -n '^#workspaces button:first-child .workspace-label + .taskbar-window,$' "$css" | cut -d: -f1) -gt \
+     $(grep -n '^#workspaces .workspace-label + .taskbar-window {$' "$css" | cut -d: -f1) ]] || return 1
+  # GTK 3.24 has no :first-of-type / :last-of-type.
+  ! grep -q 'of-type' "$css" || return 1
 }
 
 # The edge-anchored pills and the workspace cards hide their borders along the screen edges and
@@ -1432,8 +1492,9 @@ waybar_pill_polish_ok() {
   # #84: the number and window cards inside each workspace pill keep grouped corners (2px where
   # they face a neighbour, 4px at the pill's ends).
   grep -q '^  border-radius: 2px 2px 0 0;$' <<< "$(awk '/^#workspaces .workspace-label,$/ { on = 1 } on { print } on && /^}/ { exit }' "$css")" || return 1
-  grep -q '^  border-top-left-radius: 4px;$' <<< "$(css_rule '#workspaces .workspace-label')" || return 1
-  grep -q '^  border-top-right-radius: 4px;$' <<< "$(css_rule '#workspaces .taskbar-window:last-child')" || return 1
+  # #102: square by default, 4px where the outer corner is 10px (see waybar_102_ok).
+  grep -q '^  border-top-left-radius: 0;$' <<< "$(css_rule '#workspaces .workspace-label')" || return 1
+  grep -q '^  border-top-right-radius: 0;$' <<< "$(css_rule '#workspaces .taskbar-window:last-child')" || return 1
 
   # 3. Desktop number spacing: 10px before the number (card padding) and a 2px margin after it
   # before the first taskbar window, which with the window's padding and border gives ~11px;
@@ -1453,7 +1514,8 @@ pill_standard_ok() {
   local css=$repo/desktops/shared/waybar/style.css jsonc=$repo/desktops/shared/waybar/config.jsonc
   local cards settings
   cards=$(awk '/^#custom-settings,$/ { on = 1 } on { print } on && /^}/ { exit }' "$css")
-  for sel in '#custom-window-title,' '#clock,' '#custom-power,' '#tray,' '#custom-mode,'     '#custom-updates,' '#pulseaudio,' '#network,' '#bluetooth,' '#custom-notifications {'     '#custom-menu-0,' '#custom-menu-7,'; do
+  # #108: the tray is no longer a gradient card (see waybar_tray_transparent_ok).
+  for sel in '#custom-window-title,' '#clock,' '#custom-power,' '#custom-mode,'     '#custom-updates,' '#pulseaudio,' '#network,' '#bluetooth,' '#custom-notifications {'     '#custom-menu-0,' '#custom-menu-7,'; do
     grep -qxF "$sel" <<< "$cards" || return 1
   done
   grep -qx '  margin: 4px;' <<< "$cards" || return 1
@@ -1578,10 +1640,10 @@ ui_uses_maple_cursive() {
 check "cursive Maple Mono NF across the UI (Waybar, Rofi, SwayNC, GTK3 apps, Hyprlock, Hyprtoolkit), terminals upright (#74)" \
   ui_uses_maple_cursive
 check "windows are placed (remembered, cascaded) on both installs" window_placement_both
-check "demiarch-btop restarts btop for new colors and ends when btop quits" btop_wrapper_restarts
+check "btop reloads its theme on SIGUSR2 from matugen, and the launcher starts btop itself (#100)" btop_reloads_on_usr2
 check "Spicetify is pinned with its update check off" spicetify_pinned
 check "Millennium and Material-Theme are pinned, with Millennium's updaters off" steam_millennium_pinned
-check "demiarch-steam hooks Millennium in from Steam's second start" steam_hooked_from_second_start
+check "demiarch-steam hooks Millennium in and installs the skin in millennium/themes" steam_hooked_from_second_start
 check "real graphics never get the virtual machine's software renderer" no_software_render_next_to_real_gpu
 check "an old hardware layer loses the VM lines on a real NVIDIA desktop" old_vm_block_dropped
 check "NVIDIA keeps video memory over suspend, with the sleep services on" nvidia_sleep_set_up
@@ -1628,6 +1690,45 @@ check "the Apps button has even gaps, matching inner corners and no space label 
   start_button_spacing_ok
 check "every Waybar pill uses the dA Apps button card, colors and corners, and settings shows a gear (#58)" \
   pill_standard_ok
+
+# #108: the system tray has a transparent background with no gradient, normally and on hover, so
+# white tray icons sit on the dark outer bottom right pill. The other bottom right modules keep
+# the @primary -> @tertiary gradient card, and the tray keeps its margins and grouped corners.
+waybar_tray_transparent_ok() {
+  local css=$repo/desktops/shared/waybar/style.css
+  local cards hover tray m
+  cards=$(awk '/^#custom-settings,$/ { on = 1 } on { print } on && /^}/ { exit }' "$css")
+  grep -qx '  background-image: linear-gradient(45deg, @primary, @tertiary);' <<< "$cards" || return 1
+  ! grep -qx '#tray,' <<< "$cards" || return 1
+  for m in custom-mode custom-updates pulseaudio network bluetooth custom-notifications; do
+    grep -qxE "#$m(,| \{)" <<< "$cards" || return 1
+  done
+  hover=$(css_group_last '#custom-settings:hover,')
+  grep -qx '  background-image: linear-gradient(45deg, @tertiary, @primary);' <<< "$hover" || return 1
+  ! grep -qx '#tray:hover,' <<< "$hover" || return 1
+  for m in custom-mode custom-updates pulseaudio network bluetooth custom-notifications; do
+    grep -qxE "#$m:hover(,| \{)" <<< "$hover" || return 1
+  done
+  tray=$(awk 'prev == "#tray," && $0 == "#tray:hover {" { on = 1; print prev } on { print } on && /^}/ { exit } { prev = $0 }' "$css")
+  grep -qx '#tray:hover {' <<< "$tray" || return 1
+  grep -qx '  background-color: transparent;' <<< "$tray" || return 1
+  grep -qx '  background-image: none;' <<< "$tray" || return 1
+  # The transparent rule comes after the hover gradient rule, so it wins.
+  [[ $(grep -n '^#tray,$' "$css" | tail -1 | cut -d: -f1) -gt      $(grep -n '^#custom-settings:hover,$' "$css" | tail -1 | cut -d: -f1) ]] || return 1
+  # No rule that styles #tray (alone or in a group, with or without :hover) paints a gradient or
+  # a non-transparent background.
+  ! awk 'inbody == 0 && /^[^ \}\/*].*[,{]$/ { inbody = 1; hit = 0; bad = 0 }
+    inbody == 1 && /^#tray(:hover)?(,| \{)/ { hit = 1 }
+    inbody == 1 && /\{$/ { inbody = 2 }
+    inbody == 2 && /gradient|background(-color|-image)?:/ && !/transparent|none/ { bad = 1 }
+    inbody != 0 && /^}/ { if (hit && bad) found = 1; inbody = 0 } END { exit found ? 0 : 1 }' "$css" ||
+    return 1
+  # The tray keeps its place inside the pill: same side margins as the other cards, grouped corners.
+  grep -qx '#tray,' <<< "$(css_group_last '#workspaces button,')" || return 1
+  css_group_last_with '#tray,' '^  border-radius:' | grep -qx '  border-radius: 2px 2px 0 0;' || return 1
+}
+check "Waybar tray background is transparent with no gradient card, normally and on hover (#108)" \
+  waybar_tray_transparent_ok
 check "Waybar taskbar padding and gaps match the pills, grouped card corners, even desktop number spacing (#75)" \
   waybar_pill_polish_ok
 # Unified pill inset and card gaps (#80): the taskbar is one outer pill like the clock, system
@@ -2028,6 +2129,29 @@ check "sound: IEC958 is not the default output, stuck installs recover on update
 # desktops include it, rofi uses the Papirus-Dark icon theme, and the setup step writes the
 # GTK 3/4 icon theme and sets gsettings once, without touching a theme picked by hand.
 check "icons: papirus-icon-theme and the Papirus-Dark default icon theme (#89, mocked)"   bash "$repo/tests/test-icon-theme.sh"
+
+# Steam with Millennium and Material-Theme (demiArch #97): on a fresh install the bootstrap is
+# unpacked and Millennium linked before Steam starts, the skin goes to <Steam>/millennium/themes,
+# Material-Theme with the matugen colors is turned on once, the watcher re-links after a Steam
+# update and ends with Steam, and "prepare" is idempotent and does nothing in a dry run.
+check "steam: Millennium hooked from the first start, Material-Theme in millennium/themes (#97, mocked)"   bash "$repo/tests/test-steam.sh"
+
+# Spotify first start (demiArch #96): demiarch-spotify downloads Spotify with
+# spotify-launcher --no-exec and seeds an empty prefs file when needed, so the Spicetify
+# matugen theme is applied before the very first launch.
+check "spotify: Spicetify matugen theme applied on the very first start (#96, mocked)" \
+  bash "$repo/tests/test-spotify.sh"
+
+# Hyprland monitor scaling (demiArch #99): with xwayland.force_zero_scaling, demiarch-steam
+# sets STEAM_FORCE_DESKTOPUI_SCALING and demiarch-spotify starts Spotify with
+# --force-device-scale-factor from the focused monitor's scale, unless it is 1 or chosen already.
+check "scaling: Steam and Spotify follow the Hyprland monitor scale (#99, mocked)" \
+  bash "$repo/tests/test-scaling.sh"
+
+# btop full config (demiArch #100): a fresh account gets berition's full portable btop.conf, an
+# untouched old 3-line first copy is upgraded to it, and any other btop.conf is left alone.
+check "btop: full portable btop.conf, old 3-line stub upgraded, edited configs kept (#100, mocked)" \
+  bash "$repo/tests/test-btop.sh"
 
 printf '\n%d passed, %d failed\n' "$passed" "$failed"
 (( failed == 0 ))

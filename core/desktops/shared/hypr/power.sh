@@ -38,7 +38,7 @@ rofi_anchor_theme
 # fixed-height false keeps the list at the entries.
 choice=$(printf '%s\n' "Lock" "Log out" "Restart" "Shut down" "Sleep" \
   | rofi -dmenu -p Power -no-custom -i "${rofi_anchor_args[@]}" \
-      -theme-str 'window { width: 280px; height: 0px; } listview { lines: 5; fixed-height: false; } inputbar { children: [ prompt, entry ]; spacing: 8px; } prompt { text-color: @primary; } entry { placeholder: ""; }') || exit 0
+      -theme-str 'window { width: 280px; height: 0px; } listview { lines: 5; fixed-height: false; } inputbar { children: [ prompt, entry ]; spacing: 8px; } prompt { text-color: @primary; } entry { placeholder: ""; }' "${rofi_anchor_late_args[@]}") || exit 0
 
 case $choice in
   "Lock")      loginctl lock-session ;;

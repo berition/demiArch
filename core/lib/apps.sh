@@ -132,19 +132,58 @@ desktop_fonts_setup() {
 }
 
 # ────────────────────────────────────────────────────────────────────────────────────── btop ──
-# desktop_btop_setup: the restart wrapper (berition's ~/.script one), the first theme, and a
-# btop.conf that uses it when the account has none.
-desktop_btop_setup() {
-  local home
-  home=$(config_home)
-  managed_file "$DEMIARCH_ROOT/packages/btop/demiarch-btop" "$DEMIARCH_DESTDIR/usr/local/bin/demiarch-btop" 755
-  apps_first_copy "$DEMIARCH_ROOT/desktops/shared/btop/themes/matugen.theme" "$home/.config/btop/themes/matugen.theme"
-  apps_write_once "$home/.config/btop/btop.conf" 644 <<'CFG'
-#? Config file for btop. demiArch wrote this first copy; btop keeps it up to date from here.
+# desktop_btop_setup: the first theme and berition's full portable btop.conf (desktops/shared/btop/btop.conf) when the account has none.
+# An account that still has the untouched 3-line first copy earlier demiArch releases wrote gets
+# the full btop.conf in its place; any other btop.conf (edited, or rewritten by btop on exit)
+# is left alone. The old demiarch-btop restart wrapper earlier releases installed is removed:
+# btop reloads its theme itself when it gets SIGUSR2, which matugen's btop hook sends.
+BTOP_OLD_STUB='#? Config file for btop. demiArch wrote this first copy; btop keeps it up to date from here.
 color_theme = "matugen"
 theme_background = True
-truecolor = True
-CFG
+truecolor = True'
+
+# btop_conf_is_old_stub FILE: FILE is a regular file holding exactly the old 3-line first copy
+# (the comment may use the spelling from before the rename, compared without regard to case).
+btop_conf_is_old_stub() {
+  local file=$1 content first
+  [[ -f $file && ! -L $file ]] || return 1
+  local stub_first=${BTOP_OLD_STUB%%$'\n'*} stub_rest=${BTOP_OLD_STUB#*$'\n'}
+  content=$(< "$file")
+  [[ $content == *$'\n'* ]] || return 1
+  first=${content%%$'\n'*}
+  [[ ${first,,} == "${stub_first,,}" && ${content#*$'\n'} == "$stub_rest" ]]
+}
+
+# btop_conf_replace DEST SOURCE: DEST becomes SOURCE, owned by the account (like apps_write_once).
+btop_conf_replace() {
+  local dest=$1 source=$2 user
+  if [[ -n ${DEMIARCH_DRY_RUN:-} ]]; then echo "would replace the old btop.conf stub $dest"; return 0; fi
+  cp "$source" "$dest"
+  chmod 644 "$dest"
+  if [[ $EUID -eq 0 ]]; then user=$(config_user); chown "$user:$(id -gn "$user")" "$dest"; fi
+  echo "replaced the old btop.conf stub $dest"
+}
+
+# btop_remove_old_wrapper: delete /usr/local/bin/demiarch-btop left by earlier demiArch releases.
+btop_remove_old_wrapper() {
+  local old=$DEMIARCH_DESTDIR/usr/local/bin/demiarch-btop
+  [[ -e $old || -L $old ]] || return 0
+  if [[ -n ${DEMIARCH_DRY_RUN:-} ]]; then echo "would remove the old btop restart wrapper $old"; return 0; fi
+  as_root rm -f -- "$old"
+  echo "removed the old btop restart wrapper $old"
+}
+
+desktop_btop_setup() {
+  local home conf
+  home=$(config_home)
+  conf=$home/.config/btop/btop.conf
+  btop_remove_old_wrapper
+  apps_first_copy "$DEMIARCH_ROOT/desktops/shared/btop/themes/matugen.theme" "$home/.config/btop/themes/matugen.theme"
+  if [[ ! -e $conf && ! -L $conf ]]; then
+    apps_first_copy "$DEMIARCH_ROOT/desktops/shared/btop/btop.conf" "$conf"
+  elif btop_conf_is_old_stub "$conf"; then
+    btop_conf_replace "$conf" "$DEMIARCH_ROOT/desktops/shared/btop/btop.conf"
+  fi
   return 0
 }
 
@@ -171,7 +210,7 @@ DEMIARCH_SPICETIFY_VERSION=2.46.7
 DEMIARCH_SPICETIFY_SHA256=be73b8c82c445f0d5425ef6044d5d46330fb7a3413d81031225c71bba55bb3e2
 
 # desktop_spotify_setup: the pinned Spicetify, demiarch-spotify (what the launcher opens) and the
-# first theme colors. The theme itself goes on at Spotify's next start (demiarch-spotify).
+# first theme colors. The theme itself goes on when Spotify starts (demiarch-spotify).
 desktop_spotify_setup() {
   local home dest=$DEMIARCH_DESTDIR/usr/local/lib/demiarch-spicetify v=$DEMIARCH_SPICETIFY_VERSION
   home=$(config_home)
@@ -257,7 +296,7 @@ DEMIARCH_STEAM_SKIN_SHA256=fe6fbfa56a4a2fbd7368f4ea8af84073d5c9359884a08c8138eb5
 
 # desktop_steam_setup: Millennium in /usr/lib/millennium (where its bootstraps expect it) and
 # the skin in /usr/share/demiarch, both root's; demiarch-steam, which the launcher opens and
-# which hooks them into Steam from its second start; and the first Millennium settings
+# which hooks them into Steam from its first start; and the first Millennium settings
 # (berition's, with its updaters off) and colors.
 desktop_steam_setup() {
   local home dest=$DEMIARCH_DESTDIR v=$DEMIARCH_MILLENNIUM_VERSION c=$DEMIARCH_STEAM_SKIN_COMMIT
@@ -281,6 +320,13 @@ desktop_steam_setup() {
   managed_file "$DEMIARCH_ROOT/packages/steam/demiarch-steam" "$dest/usr/local/bin/demiarch-steam" 755
   apps_first_copy "$DEMIARCH_ROOT/packages/steam/millennium-config.json" "$home/.config/millennium/config.json"
   apps_first_copy "$DEMIARCH_ROOT/packages/steam/matugen.css" "$home/.local/state/demiarch/steam-matugen.css"
+  # Once Steam has run, put the Millennium links, the skin (in <Steam>/millennium/themes) and
+  # the active theme in place now, so an update fixes them without waiting for a Steam start.
+  if [[ -z ${DEMIARCH_DRY_RUN:-} && -z $dest && -x $dest/usr/local/bin/demiarch-steam ]]; then
+    HOME=$home DEMIARCH_MILLENNIUM_DIR=$dest/usr/lib/millennium \
+      DEMIARCH_STEAM_SKIN_SOURCE=$dest/usr/share/demiarch/steam-skins/Material-Theme \
+      as_config_user "$dest/usr/local/bin/demiarch-steam" prepare >/dev/null 2>&1 || true
+  fi
   return 0
 }
 

@@ -45,10 +45,24 @@
 # The placement is one more rofi -theme-str plus -no-click-to-exit, and rofi merges the
 # -theme-str with the menu's own -theme-str (width, height; neither sets location, offsets,
 # border or border-radius), so the menus keep their size.
+#
+# Bottom-anchored menus (south, southwest, southeast, e.g. launcher.sh --anchor southwest from
+# the bottom-left Apps button) also lay out bottom-up, so the search bar sits at the bottom
+# next to the button and cursor and the list fills from the bottom (#105):
+#   mainbox { children: [ listview, inputbar ]; }   search bar below the list
+#   listview { reverse: true; fixed-height: true; } items from the bottom, also when filtered
+#   inputbar { margin: 0 2px 10px 2px; }             the theme's 10px 2px 0 2px, mirrored
+# rofi lets a later -theme-str win per property, and settings.sh and power.sh pass their own
+# -theme-str with "listview { ... fixed-height: false; }" after the placement. So for south
+# anchors the placement goes into rofi_anchor_late_args, which those scripts pass after their
+# own -theme-str, instead of rofi_anchor_args. Centred, north and side anchors keep the
+# theme's top-down layout.
 
 # shellcheck disable=SC2034  # rofi_anchor is read by the scripts that source this file
 rofi_anchor=center
 rofi_anchor_args=()
+# shellcheck disable=SC2034  # rofi_anchor_late_args is read by the scripts that source this file
+rofi_anchor_late_args=()
 rofi_anchor_rest=()
 
 # rofi_anchor_take "$@": sets rofi_anchor from "--anchor CORNER" or "--anchor=CORNER" and puts
@@ -86,8 +100,9 @@ rofi_anchor_bar() {
 # rofi_anchor_theme: sets rofi_anchor_args to the rofi arguments for rofi_anchor (none for
 # centre, so a keyboard launch runs exactly as before).
 rofi_anchor_theme() {
-  local radius="" border="" y=0 bar
+  local radius="" border="" y=0 bar bottom_up=""
   rofi_anchor_args=()
+  rofi_anchor_late_args=()
   case $rofi_anchor in
     northwest) radius='0 0 7px 0';   border='0 3px 3px 0' ;;
     northeast) radius='0 0 0 7px';   border='0 0 3px 3px' ;;
@@ -102,6 +117,12 @@ rofi_anchor_theme() {
   case $rofi_anchor in
     north|northwest|northeast) bar=$(rofi_anchor_bar); y=-$bar ;;
     south|southwest|southeast) bar=$(rofi_anchor_bar); y=$bar ;;
+  esac
+  case $rofi_anchor in
+    south|southwest|southeast)
+      bottom_up=' mainbox { children: [ listview, inputbar ]; } listview { reverse: true; fixed-height: true; } inputbar { margin: 0 2px 10px 2px; }'
+      rofi_anchor_late_args=(-no-click-to-exit -theme-str "window { location: $rofi_anchor; anchor: $rofi_anchor; x-offset: 0; y-offset: $y; border-radius: $radius; border: $border; }$bottom_up")
+      return 0 ;;
   esac
   rofi_anchor_args=(-no-click-to-exit -theme-str "window { location: $rofi_anchor; anchor: $rofi_anchor; x-offset: 0; y-offset: $y; border-radius: $radius; border: $border; }")
 }
