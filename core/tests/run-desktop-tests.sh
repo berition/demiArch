@@ -2106,5 +2106,11 @@ check "steam: Millennium hooked from the first start, Material-Theme in millenni
 check "spotify: Spicetify matugen theme applied on the very first start (#96, mocked)" \
   bash "$repo/tests/test-spotify.sh"
 
+# Hyprland monitor scaling (demiArch #99): with xwayland.force_zero_scaling, demiarch-steam
+# sets STEAM_FORCE_DESKTOPUI_SCALING and demiarch-spotify starts Spotify with
+# --force-device-scale-factor from the focused monitor's scale, unless it is 1 or chosen already.
+check "scaling: Steam and Spotify follow the Hyprland monitor scale (#99, mocked)" \
+  bash "$repo/tests/test-scaling.sh"
+
 printf '\n%d passed, %d failed\n' "$passed" "$failed"
 (( failed == 0 ))
