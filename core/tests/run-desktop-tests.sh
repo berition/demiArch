@@ -573,25 +573,74 @@ loading_screen_wired() {
 }
 
 # The system calls itself demiArch in /etc/os-release, with ID still lowercase arch; a file of the
-# account's own is left alone; Arch's changes are followed.
+# account's own is left alone; Arch's changes are followed. PRETTY_NAME carries the version and
+# the release codename, "demiArch <version> (<Codename>)", with VERSION_ID and a lowercase
+# VERSION_CODENAME beside it.
 os_release_is_demiarch() {
   as_root() { "$@"; }  # no real sudo in tests
-  local d=$work/osr
+  local d=$work/osr version
+  version=$(demiarch_version)
   mkdir -p "$d/usr/lib" "$d/etc"
   printf 'NAME="Arch Linux"\nPRETTY_NAME="Arch Linux"\nID=arch\nBUILD_ID=rolling\n' > "$d/usr/lib/os-release"
   ln -s ../usr/lib/os-release "$d/etc/os-release"
   ( DEMIARCH_DESTDIR=$d desktop_os_release >/dev/null ) || return 1
   [[ ! -L $d/etc/os-release ]] && grep -qx 'NAME="demiArch"' "$d/etc/os-release" \
-    && grep -qx 'PRETTY_NAME="demiArch (Arch Linux)"' "$d/etc/os-release" \
+    && grep -qx "PRETTY_NAME=\"demiArch $version ($(cat "$repo/CODENAME"))\"" "$d/etc/os-release" \
+    && grep -qx "VERSION_ID=\"$version\"" "$d/etc/os-release" \
+    && grep -qx 'VERSION_CODENAME="primavera"' "$d/etc/os-release" \
     && grep -qx 'ID=arch' "$d/etc/os-release" && grep -qx 'BUILD_ID=rolling' "$d/etc/os-release" || return 1
   grep -q '^ID=[a-z]*$' "$d/etc/os-release" || return 1
   printf 'NAME="Arch Linux"\nPRETTY_NAME="Arch Linux"\nID=arch\nBUILD_ID=2027\n' > "$d/usr/lib/os-release"
   ( DEMIARCH_DESTDIR=$d desktop_os_release >/dev/null ) || return 1
   grep -qx 'BUILD_ID=2027' "$d/etc/os-release" || return 1
+  grep -qx "PRETTY_NAME=\"demiArch $version (Primavera)\"" "$d/etc/os-release" || return 1
   rm "$d/etc/os-release"; echo 'NAME="mine"' > "$d/etc/os-release"
   ( DEMIARCH_DESTDIR=$d desktop_os_release >/dev/null ) || return 1
   [[ $(< "$d/etc/os-release") == 'NAME="mine"' ]] && grep -qx 'NAME="demiArch"' "$repo/../iso/overlay/airootfs/etc/os-release" \
     && grep -qx 'ID=arch' "$repo/../iso/overlay/airootfs/etc/os-release"
+}
+
+# core/CODENAME is Primavera, and demiarch_codename() reads it trimmed, or empty when it is missing.
+codename_is_read() {
+  local root=$work/coderoot
+  [[ $(< "$repo/CODENAME") == Primavera ]] || return 1
+  [[ $(demiarch_codename) == Primavera ]] || return 1
+  rm -rf "$root"; mkdir -p "$root"
+  [[ -z $(DEMIARCH_ROOT=$root demiarch_codename) ]] || return 1
+  printf '  CalVer Name \r\n' > "$root/CODENAME"
+  [[ $(DEMIARCH_ROOT=$root demiarch_codename) == 'CalVer Name' ]] || return 1
+  : > "$root/CODENAME"
+  [[ -z $(DEMIARCH_ROOT=$root demiarch_codename) ]]
+}
+
+# os-release fallbacks: without a codename PRETTY_NAME is "demiArch <version>" and there is no
+# VERSION_CODENAME; with an unknown version it is just "demiArch". Existing VERSION_ID and
+# VERSION_CODENAME lines are replaced, not doubled, and other Arch fields stay.
+os_release_codename_fallbacks() {
+  as_root() { "$@"; }  # no real sudo in tests
+  local d=$work/osrf root=$work/osrf-root
+  rm -rf "$d" "$root"; mkdir -p "$d/usr/lib" "$d/etc" "$root"
+  printf 'NAME="Arch Linux"\nPRETTY_NAME="Arch Linux"\nID=arch\nVERSION_ID="old"\nVERSION_CODENAME=archlinux\nHOME_URL="https://archlinux.org/"\n' > "$d/usr/lib/os-release"
+  echo 0.1.22 > "$root/VERSION"; cp "$repo/CODENAME" "$root/CODENAME"
+  ( DEMIARCH_ROOT=$root DEMIARCH_DESTDIR=$d desktop_os_release >/dev/null ) || return 1
+  grep -qx 'PRETTY_NAME="demiArch 0.1.22 (Primavera)"' "$d/etc/os-release" || return 1
+  [[ $(grep -c '^VERSION_ID=' "$d/etc/os-release") == 1 ]] && grep -qx 'VERSION_ID="0.1.22"' "$d/etc/os-release" || return 1
+  [[ $(grep -c '^VERSION_CODENAME=' "$d/etc/os-release") == 1 ]] && grep -qx 'VERSION_CODENAME="primavera"' "$d/etc/os-release" || return 1
+  grep -qx 'HOME_URL="https://archlinux.org/"' "$d/etc/os-release" && grep -qx 'ID=arch' "$d/etc/os-release" || return 1
+  # Running again changes nothing.
+  cp "$d/etc/os-release" "$d/first"
+  ( DEMIARCH_ROOT=$root DEMIARCH_DESTDIR=$d desktop_os_release >/dev/null ) || return 1
+  cmp -s "$d/first" "$d/etc/os-release" || return 1
+  # No codename.
+  rm "$root/CODENAME" "$d/etc/os-release"
+  ( DEMIARCH_ROOT=$root DEMIARCH_DESTDIR=$d desktop_os_release >/dev/null ) || return 1
+  grep -qx 'PRETTY_NAME="demiArch 0.1.22"' "$d/etc/os-release" || return 1
+  grep -qx 'VERSION_ID="0.1.22"' "$d/etc/os-release" || return 1
+  ! grep -q '^VERSION_CODENAME=' "$d/etc/os-release" || return 1
+  # Unknown version.
+  rm "$root/VERSION" "$d/etc/os-release"; cp "$repo/CODENAME" "$root/CODENAME"
+  ( DEMIARCH_ROOT=$root DEMIARCH_DESTDIR=$d desktop_os_release >/dev/null ) || return 1
+  grep -qx 'PRETTY_NAME="demiArch"' "$d/etc/os-release" && grep -qx 'VERSION_CODENAME="primavera"' "$d/etc/os-release"
 }
 
 # No user-facing text still says Demiarch: the brand is demiArch; only URLs, the lowercase command,
@@ -1644,6 +1693,20 @@ check "btop reloads its theme on SIGUSR2 from matugen, and the launcher starts b
 check "Spicetify is pinned with its update check off" spicetify_pinned
 check "Millennium and Material-Theme are pinned, with Millennium's updaters off" steam_millennium_pinned
 check "demiarch-steam hooks Millennium in and installs the skin in millennium/themes" steam_hooked_from_second_start
+
+# GE-Proton (demiArch #111): pinned with a SHA-256 and installed by desktop_steam_setup into
+# Steam's system-wide compatibilitytools.d; demiarch-steam sets it as Steam's default tool
+# (CompatToolMapping "0") by the internal name in its compatibilitytool.vdf. More cases are in
+# test-steam.sh and run-update-tests.sh.
+ge_proton_pinned() {
+  grep -Eq '^DEMIARCH_PROTON_GE_VERSION=GE-Proton[A-Za-z0-9._-]+$' "$repo/lib/apps.sh"     && grep -Eq '^DEMIARCH_PROTON_GE_SHA256=[0-9a-f]{64}$' "$repo/lib/apps.sh" || return 1
+  grep -q 'steam_proton_ge_setup' "$repo/lib/apps.sh" || return 1
+  grep -q 'compatibilitytools.d' "$repo/lib/apps.sh" || return 1
+  grep -q 'proton-ge-version' "$repo/lib/apps.sh" && grep -q 'proton-ge-version' "$repo/packages/steam/demiarch-steam" || return 1
+  grep -q 'compatibilitytool.vdf' "$repo/packages/steam/demiarch-steam" || return 1
+  grep -q 'proton_default' "$repo/packages/steam/demiarch-steam"
+}
+check "GE-Proton is pinned with a SHA-256 and demiarch-steam makes it Steam's default (#111)" ge_proton_pinned
 check "real graphics never get the virtual machine's software renderer" no_software_render_next_to_real_gpu
 check "an old hardware layer loses the VM lines on a real NVIDIA desktop" old_vm_block_dropped
 check "NVIDIA keeps video memory over suspend, with the sleep services on" nvidia_sleep_set_up
@@ -1651,6 +1714,8 @@ check "AMD processors get iommu=pt at install and through converge, once" amd_io
 check "berition's keys that fit demiArch are on both desktops" berition_keys_shared
 check "wobbly windows on with berition's settings, tiled windows excluded" wobbly_windows_like_berition
 check "/etc/os-release says demiArch and keeps ID=arch" os_release_is_demiarch
+check "demiarch_codename reads core/CODENAME (Primavera), trimmed or empty" codename_is_read
+check "/etc/os-release codename fallbacks, replaced VERSION_ID/VERSION_CODENAME" os_release_codename_fallbacks
 check "no user-facing text still says Demiarch" brand_is_demiarch
 check "every repo URL points at berition/demiArch" repo_urls_are_demiarch
 check "the loading screen is installed, first in autostart, with ways out" loading_screen_wired
@@ -2142,10 +2207,11 @@ check "steam: Millennium hooked from the first start, Material-Theme in millenni
 check "spotify: Spicetify matugen theme applied on the very first start (#96, mocked)" \
   bash "$repo/tests/test-spotify.sh"
 
-# Hyprland monitor scaling (demiArch #99): with xwayland.force_zero_scaling, demiarch-steam
-# sets STEAM_FORCE_DESKTOPUI_SCALING and demiarch-spotify starts Spotify with
+# Hyprland monitor scaling (demiArch #99, #110): with xwayland.force_zero_scaling, xdpi.sh sets
+# Xft.dpi to round(96 * scale) of the focused monitor (at Hyprland start, after Display settings
+# changes and before Steam starts), and demiarch-spotify starts Spotify with
 # --force-device-scale-factor from the focused monitor's scale, unless it is 1 or chosen already.
-check "scaling: Steam and Spotify follow the Hyprland monitor scale (#99, mocked)" \
+check "scaling: Xft.dpi for Steam and Spotify follow the Hyprland monitor scale (#99, #110, mocked)" \
   bash "$repo/tests/test-scaling.sh"
 
 # btop full config (demiArch #100): a fresh account gets berition's full portable btop.conf, an

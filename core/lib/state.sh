@@ -35,7 +35,7 @@ DEMIARCH_DEFAULT_REF=main
 # The toolbox on an installed system, and the parts of core/ that go into it. tests/ stays in
 # the repo.
 DEMIARCH_TOOLBOX_DIR=${DEMIARCH_TOOLBOX_DIR:-/usr/local/lib/demiarch}
-DEMIARCH_TOOLBOX_PARTS="VERSION bin lib tools packages desktops converge.d"
+DEMIARCH_TOOLBOX_PARTS="VERSION CODENAME bin lib tools packages desktops converge.d"
 
 state_file() {
   printf '%s' "${DEMIARCH_STATE_FILE:-$DEMIARCH_DESTDIR/etc/demiarch/state.conf}"

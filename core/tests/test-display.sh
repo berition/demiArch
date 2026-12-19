@@ -72,6 +72,13 @@ fi
 printf '%s\n' "$answer"
 MOCK
 chmod +x "$work/bin/hyprctl" "$work/bin/rofi"
+# Mock xrdb: display.sh syncs Xft.dpi through xdpi.sh (#110); the calls are logged, and the real
+# X server is never touched.
+cat > "$work/bin/xrdb" <<'MOCK'
+#!/usr/bin/env bash
+echo "xrdb $* < $(cat | tr '\n' ' ')" >> "$MOCK/xrdb-log"
+MOCK
+chmod +x "$work/bin/xrdb"
 
 cat > "$work/mock/monitors.initial.json" <<'JSON'
 [
@@ -91,7 +98,7 @@ saved=$HOME/.config/hypr/display.lua
 
 reset_state() {
   cp "$MOCK/monitors.initial.json" "$MOCK/monitors.json"
-  rm -f "$saved" "$MOCK/refuse"; : > "$MOCK/log"; : > "$MOCK/answers"; : > "$MOCK/rofi-args"
+  rm -f "$saved" "$MOCK/refuse"; : > "$MOCK/log"; : > "$MOCK/answers"; : > "$MOCK/rofi-args"; : > "$MOCK/xrdb-log"
 }
 answers() { printf '%s\n' "$@" > "$MOCK/answers"; }
 
@@ -282,6 +289,16 @@ check "a monitor with disabled: true is left out of list" '! bash "$display" lis
 answers Back
 bash "$display" >/dev/null 2>&1
 check "a monitor with disabled: true is left out of the menu's monitor picker" '! grep -q HDMI-A-1 "$MOCK/rofi-args"'
+
+# Xft.dpi follows scale changes (demiArch #110): the first monitor is DP-1 (scale 1 at first).
+xrdb_log() { tr '\n' '|' < "$MOCK/xrdb-log"; }
+reset_state; answers Keep
+bash "$display" apply DP-1 3840x2160@120.00 1.5 >/dev/null 2>&1
+check "a kept scale change syncs Xft.dpi (DP-1 at 1.5: 144)" '[[ $(xrdb_log) == "xrdb -merge < Xft.dpi: 144 |" ]]'
+reset_state; answers Revert
+bash "$display" apply DP-1 1920x1080@60.00 2 >/dev/null 2>&1
+check "a reverted scale change syncs Xft.dpi when applied (192) and when put back (96)" \
+  '[[ $(xrdb_log) == "xrdb -merge < Xft.dpi: 192 |xrdb -merge < Xft.dpi: 96 |" ]]'
 
 printf '\n%d passed, %d failed\n' "$passed" "$failed"
 (( failed == 0 ))

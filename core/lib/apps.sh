@@ -59,7 +59,9 @@ apps_install_pinned() {
   if [[ -n ${DEMIARCH_DRY_RUN:-} ]]; then echo "would install $name $version (pinned) in $dest"; return 0; fi
   [[ -z ${DEMIARCH_SKIP_PACKAGES:-} ]] || return 0
   tmp=$(mktemp -d)
-  if ! curl -fsSL --proto '=https' --tlsv1.2 --max-time 300 --retry 3 --retry-delay 2 -o "$tmp/pkg.tar.gz" "$url"; then
+  # DEMIARCH_PINNED_MAX_TIME: seconds allowed for the download (300 unless the caller sets more,
+  # as the large GE-Proton tarball does).
+  if ! curl -fsSL --proto '=https' --tlsv1.2 --max-time "${DEMIARCH_PINNED_MAX_TIME:-300}" --retry 3 --retry-delay 2 -o "$tmp/pkg.tar.gz" "$url"; then
     warn "could not download $name $version; demiarch converge tries again"
     rm -rf "$tmp"; return 0
   fi
@@ -297,7 +299,8 @@ DEMIARCH_STEAM_SKIN_SHA256=fe6fbfa56a4a2fbd7368f4ea8af84073d5c9359884a08c8138eb5
 # desktop_steam_setup: Millennium in /usr/lib/millennium (where its bootstraps expect it) and
 # the skin in /usr/share/demiarch, both root's; demiarch-steam, which the launcher opens and
 # which hooks them into Steam from its first start; and the first Millennium settings
-# (berition's, with its updaters off) and colors.
+# (berition's, with its updaters off) and colors. Also the pinned GE-Proton
+# (steam_proton_ge_setup).
 desktop_steam_setup() {
   local home dest=$DEMIARCH_DESTDIR v=$DEMIARCH_MILLENNIUM_VERSION c=$DEMIARCH_STEAM_SKIN_COMMIT
   home=$(config_home)
@@ -320,12 +323,75 @@ desktop_steam_setup() {
   managed_file "$DEMIARCH_ROOT/packages/steam/demiarch-steam" "$dest/usr/local/bin/demiarch-steam" 755
   apps_first_copy "$DEMIARCH_ROOT/packages/steam/millennium-config.json" "$home/.config/millennium/config.json"
   apps_first_copy "$DEMIARCH_ROOT/packages/steam/matugen.css" "$home/.local/state/demiarch/steam-matugen.css"
+  steam_proton_ge_setup
   # Once Steam has run, put the Millennium links, the skin (in <Steam>/millennium/themes) and
   # the active theme in place now, so an update fixes them without waiting for a Steam start.
   if [[ -z ${DEMIARCH_DRY_RUN:-} && -z $dest && -x $dest/usr/local/bin/demiarch-steam ]]; then
     HOME=$home DEMIARCH_MILLENNIUM_DIR=$dest/usr/lib/millennium \
       DEMIARCH_STEAM_SKIN_SOURCE=$dest/usr/share/demiarch/steam-skins/Material-Theme \
       as_config_user "$dest/usr/local/bin/demiarch-steam" prepare >/dev/null 2>&1 || true
+  fi
+  return 0
+}
+
+# GE-Proton (github.com/GloriousEggroll/proton-ge-custom), pinned for this demiArch release and
+# checked against this SHA-256 (the release's x86_64 tarball; its own .sha512sum agrees).
+DEMIARCH_PROTON_GE_VERSION=GE-Proton11-19
+DEMIARCH_PROTON_GE_SHA256=84f8a906b3bf0597489050ddc709f205ba13668debeb412e26c921675b877f9f
+
+# steam_proton_ge_setup: the pinned GE-Proton in Steam's system-wide compatibility tools folder,
+# /usr/share/steam/compatibilitytools.d/<version>, so every account has it before Steam has run.
+# The tarball unpacks to <version>-x86_64; that folder goes in under the version's name, and the
+# tool keeps the internal name in its compatibilitytool.vdf (<version>-x86_64), which is what
+# Steam's CompatToolMapping uses. The active version is written to
+# /usr/share/demiarch/proton-ge-version, which demiarch-steam reads.
+# The previous demiArch-managed version stays for per-game rollback: the one named in
+# proton-ge-version before this run, or, when that names the new version already, the newest
+# other managed one. Older demiArch-managed GE-Proton folders (they carry .demiarch-version) are
+# removed. Folders without that marker (installed by hand or by pacman/AUR) are never touched,
+# and neither is a folder of the pinned version's name that demiArch did not install.
+steam_proton_ge_setup() {
+  local dest=$DEMIARCH_DESTDIR v=$DEMIARCH_PROTON_GE_VERSION
+  local tools=$dest/usr/share/steam/compatibilitytools.d target=$dest/usr/share/steam/compatibilitytools.d/$v
+  local record=$dest/usr/share/demiarch/proton-ge-version
+  local before='' d name previous='' installed=false
+  local -a others=()
+  [[ -f $record ]] && before=$(< "$record")
+  if [[ -d $target && ! -f $target/.demiarch-version ]]; then
+    echo "$tools/$v is already there and was not installed by demiArch, so it is left alone"
+  else
+    DEMIARCH_PINNED_MAX_TIME=${DEMIARCH_PROTON_GE_MAX_TIME:-1200} \
+      apps_install_pinned GE-Proton "$v" \
+      "https://github.com/GloriousEggroll/proton-ge-custom/releases/download/$v/$v-x86_64.tar.gz" \
+      "$DEMIARCH_PROTON_GE_SHA256" "$target" "$v-x86_64"
+  fi
+  [[ -n ${DEMIARCH_DRY_RUN:-} ]] && return 0
+  # Only a folder that holds the pinned version counts as installed.
+  if [[ -d $target && ! -f $target/.demiarch-version ]]; then installed=true
+  elif [[ -f $target/.demiarch-version && $(< "$target/.demiarch-version") == "$v" ]]; then installed=true
+  fi
+  [[ $installed == true ]] || return 0
+
+  for d in "$tools"/GE-Proton*; do
+    [[ -d $d && ! -L $d && -f $d/.demiarch-version ]] || continue
+    name=${d##*/}
+    [[ $name == "$v" ]] && continue
+    others+=("$name")
+  done
+  if [[ -n $before && $before != "$v" && -f $tools/$before/.demiarch-version ]]; then
+    previous=$before
+  elif (( ${#others[@]} )); then
+    previous=$(printf '%s\n' "${others[@]}" | sort -V | tail -n 1)
+  fi
+  for name in "${others[@]}"; do
+    [[ $name == "$previous" ]] && continue
+    # A folder a package owns is never demiArch's to remove.
+    if [[ -z $dest ]] && pacman -Qqo "$tools/$name" >/dev/null 2>&1; then continue; fi
+    as_root rm -rf "${tools:?}/$name"
+    echo "removed the older demiArch GE-Proton $name"
+  done
+  if [[ $before != "$v" ]]; then
+    printf '%s\n' "$v" | managed_text "$record" 644
   fi
   return 0
 }
