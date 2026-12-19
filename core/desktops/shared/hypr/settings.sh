@@ -149,7 +149,7 @@ lines=${#ids[@]}
 index=$(printf '%b\n' "${rows[@]}" \
   | rofi -dmenu -i -no-custom -show-icons -format i -p Settings \
       "${rofi_anchor_args[@]}" \
-      -theme-str "window { width: 420px; height: 0px; } listview { lines: $lines; fixed-height: false; } inputbar { children: [ prompt, entry ]; spacing: 8px; } prompt { text-color: @primary; } entry { placeholder: \"Search settings\"; }") || exit 0
+      -theme-str "window { width: 420px; height: 0px; } listview { lines: $lines; fixed-height: false; } inputbar { children: [ prompt, entry ]; spacing: 8px; } prompt { text-color: @primary; } entry { placeholder: \"Search settings\"; }" "${rofi_anchor_late_args[@]}") || exit 0
 
 [[ $index =~ ^[0-9]+$ && $index -lt ${#ids[@]} ]] || exit 0
 launch_app "${ids[$index]}"

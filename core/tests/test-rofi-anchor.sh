@@ -4,7 +4,8 @@
 # Waybar corner buttons open them in their corner with "--anchor", and the placement is a
 # rofi -theme-str that sits flush in the true screen corner over the bar, with edge-adaptive
 # rounding and the borders on the screen-touching sides hidden, while the backdrop still
-# closes rofi on a click outside.
+# closes rofi on a click outside. Bottom-anchored menus (south, southwest, southeast) also
+# lay out bottom-up with the search bar at the bottom (#105).
 # Mock rofi, no Hyprland, no rofi window.
 #
 #   core/tests/test-rofi-anchor.sh
@@ -37,6 +38,7 @@ cat > "$work/bin/rofi" <<'MOCKROFI'
 # Mock rofi: logs its arguments, answers nothing (as Escape does).
 cat > /dev/null
 printf '%s\n' "$*" >> "$MOCK/rofi-args"
+printf '%s\0' "$@" > "$MOCK/rofi-argv"
 exit 1
 MOCKROFI
 chmod +x "$work/bin/rofi"
@@ -47,6 +49,7 @@ export PATH
 # run SCRIPT ARGS...: run an installed menu script with a fresh mock log; sets $args.
 run() {
   : > "$MOCK/rofi-args"
+  rm -f "$MOCK/rofi-argv"
   rm -f "$work/run"/*.lock
   bash "$installed/$1" "${@:2}" >/dev/null 2>&1
   args=$(cat "$MOCK/rofi-args" 2>/dev/null)
@@ -98,7 +101,7 @@ check "waybar: both bars are the same height, flush with the screen edges (no ma
   '[[ $height == "$(sed "s://.*::" "$bar" | jq -r ".[1].height")" ]] && [[ $(sed "s://.*::" "$bar" | jq "[.[].\"margin-top\", .[].\"margin-bottom\"] | add") == 0 ]]'
 run launcher.sh --anchor southwest
 check "launcher --anchor southwest: true bottom-left corner (down by the bar height), only the top right corner rounded, bottom and left borders hidden" \
-  '[[ $args == "-show drun -no-click-to-exit -theme-str window { location: southwest; anchor: southwest; x-offset: 0; y-offset: $height; border-radius: 0 7px 0 0; border: 3px 3px 0 0; }" ]]'
+  '[[ $args == "-show drun -no-click-to-exit -theme-str window { location: southwest; anchor: southwest; x-offset: 0; y-offset: $height; border-radius: 0 7px 0 0; border: 3px 3px 0 0; } mainbox { children: [ listview, inputbar ]; } listview { reverse: true; fixed-height: true; } inputbar { margin: 0 2px 10px 2px; }" ]]'
 run settings.sh --anchor northwest
 check "settings --anchor northwest: true top-left corner (up by the bar height), only the bottom right corner rounded, top and left borders hidden, keeps its own size theme" \
   '[[ $args == *" -no-click-to-exit -theme-str window { location: northwest; anchor: northwest; x-offset: 0; y-offset: -$height; border-radius: 0 0 7px 0; border: 0 3px 3px 0; } -theme-str window { width: 420px;"* ]]'
@@ -165,7 +168,9 @@ if [[ -n $real_rofi ]]; then
     local a ts out want got help_text
     for a in northwest northeast southwest southeast north south east west; do
       run power.sh --anchor "$a"
-      ts=${args#*-theme-str }
+      # The placement -theme-str is the one with "location:"; for south anchors it comes after
+      # the menu's own size -theme-str (#105).
+      [[ $args == *"-theme-str window { location:"* ]] && ts="window { location:${args#*-theme-str window \{ location:}"
       ts=${ts%% -theme-str*}
       out=$("$real_rofi" -dump-theme -theme-str "$ts" 2>&1) || return 1
       [[ $out != *WARNING* && $out != *4294967* ]] || return 1
@@ -191,6 +196,53 @@ if [[ -n $real_rofi ]]; then
 else
   echo "skip rofi is not installed: placement parsing not checked with rofi"
 fi
+
+# Bottom-up layout for bottom-anchored menus (demiArch #105): the search bar moves below the
+# list, the list fills from the bottom (also when filtered), and the inputbar's outer margin
+# moves to the bottom edge. Centred, north-anchored and side-anchored menus keep theme.rasi's
+# top-down layout (mainbox children inputbar, listview; fixed-height false; margin 10px 2px 0 2px).
+bottom_up='mainbox { children: [ listview, inputbar ]; } listview { reverse: true; fixed-height: true; } inputbar { margin: 0 2px 10px 2px; }'
+south_bottom_up() {
+  local s a
+  for s in launcher.sh settings.sh power.sh; do
+    for a in south southwest southeast; do
+      run "$s" --anchor "$a"
+      [[ $args == *"-no-click-to-exit -theme-str window { location: $a;"*"border: "*"} $bottom_up"* ]] || { echo "  $s --anchor $a: $args"; return 1; }
+      run "$s" --anchor="$a"
+      [[ $args == *"} $bottom_up"* ]] || { echo "  $s --anchor=$a: $args"; return 1; }
+    done
+  done
+}
+check "bottom-up: south, southwest and southeast anchors put the search bar at the bottom and fill the list from the bottom (#105)" south_bottom_up
+
+# For settings and power the placement comes after their own -theme-str, whose
+# "fixed-height: false" would otherwise win over the bottom-up "fixed-height: true".
+south_after_own_theme() {
+  local s a
+  for s in settings.sh power.sh; do
+    for a in south southwest southeast; do
+      run "$s" --anchor "$a"
+      [[ $args == *"fixed-height: false; }"*" -no-click-to-exit -theme-str window { location: $a;"* ]] || { echo "  $s --anchor $a: $args"; return 1; }
+    done
+  done
+}
+check "bottom-up: settings and power pass the south placement after their own -theme-str, so fixed-height true wins (#105)" south_after_own_theme
+
+no_bottom_up_elsewhere() {
+  local s a arg
+  for s in launcher.sh settings.sh power.sh; do
+    for a in "" center north northwest northeast east west; do
+      if [[ -z $a ]]; then run "$s"; else run "$s" --anchor "$a"; fi
+      for arg in reverse 'children: [ listview' 'margin: 0 2px 10px' 'fixed-height: true'; do
+        [[ $args != *"$arg"* ]] || { echo "  $s --anchor ${a:-none}: $args"; return 1; }
+      done
+    done
+  done
+  grep -q 'children: \[ inputbar, listview \];' "$shared/rofi/theme.rasi" \
+    && grep -q 'fixed-height: false;' "$shared/rofi/theme.rasi" \
+    && grep -q 'margin:           10px 2px 0 2px;' "$shared/rofi/theme.rasi"
+}
+check "bottom-up: the centred launcher and menus and the north, northwest, northeast, east and west anchors get no bottom-up override (#105)" no_bottom_up_elsewhere
 
 # Click-outside backdrop (PR #40) still used, and still the fullscreen top layer.
 backdrop_kept() {
@@ -281,6 +333,43 @@ if [[ -n $real_rofi ]]; then
     'grep -q "4d, .*4d);" "$work/legacy-colors.rasi" && rofi_parses_selection'
 else
   echo "skip rofi is not installed: selection theme parsing not checked with rofi"
+fi
+
+if [[ -n $real_rofi ]]; then
+  # rofi -dump-theme exits 0 even when the theme fails to parse, so stderr must be empty too.
+  # Each menu's generated arguments are replayed on the installed theme, so the later
+  # -theme-str of settings and power is merged the way rofi merges it when they run.
+  rofi_parses_bottom_up() {
+    local h=$work/bottom-home s a err rc out want_children want_reverse want_fixed
+    local -a argv
+    mkdir -p "$h/.config/rofi"
+    cp "$rofi_dir/theme.rasi" "$rofi_dir/config.rasi" "$rofi_dir/colors.rasi" "$h/.config/rofi/"
+    for s in launcher.sh settings.sh power.sh; do
+      for a in "" center south southwest southeast north northwest northeast east west; do
+        if [[ -z $a ]]; then run "$s"; else run "$s" --anchor "$a"; fi
+        mapfile -d '' argv < "$MOCK/rofi-argv"
+        err=$work/bottom.err
+        out=$(HOME=$h XDG_CONFIG_HOME=$h/.config "$real_rofi" -dump-theme "${argv[@]}" 2>"$err"); rc=$?
+        (( rc == 0 )) && [[ ! -s $err ]] || { echo "  $s --anchor ${a:-none}: rofi -dump-theme rc=$rc: $(cat "$err")"; return 1; }
+        case $a in
+          south|southwest|southeast) want_children='"listview","inputbar"'; want_reverse=true; want_fixed=true
+            sed -n '/^inputbar {/,/^}/p' <<< "$out" | grep -Eq '^ *margin: *0px 2px 10px( 2px)? *;' || { echo "  $s --anchor $a: inputbar margin not mirrored"; return 1; } ;;
+          *) want_children='"inputbar","listview"'; want_reverse=false; want_fixed=false
+            sed -n '/^inputbar {/,/^}/p' <<< "$out" | grep -Eq '^ *margin: *10px 2px 0px( 2px)? *;' || { echo "  $s --anchor ${a:-none}: inputbar margin changed"; return 1; } ;;
+        esac
+        sed -n '/^mainbox {/,/^}/p' <<< "$out" | grep -qF "children: [ $want_children ];" || { echo "  $s --anchor ${a:-none}: mainbox children"; return 1; }
+        sed -n '/^listview {/,/^}/p' <<< "$out" | grep -Eq "^ *fixed-height: *$want_fixed;" || { echo "  $s --anchor ${a:-none}: fixed-height not $want_fixed"; return 1; }
+        if [[ $want_reverse == true ]]; then
+          sed -n '/^listview {/,/^}/p' <<< "$out" | grep -Eq '^ *reverse: *true;' || { echo "  $s --anchor $a: reverse not true"; return 1; }
+        else
+          ! sed -n '/^listview {/,/^}/p' <<< "$out" | grep -Eq '^ *reverse: *true;' || { echo "  $s --anchor ${a:-none}: reverse true"; return 1; }
+        fi
+      done
+    done
+  }
+  check "bottom-up: rofi parses every menu's generated arguments with exit 0 and empty stderr, and the merged theme is bottom-up only for south anchors (#105)" rofi_parses_bottom_up
+else
+  echo "skip rofi is not installed: bottom-up theme parsing not checked with rofi"
 fi
 
 printf '\n%d passed, %d failed\n' "$passed" "$failed"
