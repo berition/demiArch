@@ -132,19 +132,58 @@ desktop_fonts_setup() {
 }
 
 # ────────────────────────────────────────────────────────────────────────────────────── btop ──
-# desktop_btop_setup: the restart wrapper (berition's ~/.script one), the first theme, and a
-# btop.conf that uses it when the account has none.
-desktop_btop_setup() {
-  local home
-  home=$(config_home)
-  managed_file "$DEMIARCH_ROOT/packages/btop/demiarch-btop" "$DEMIARCH_DESTDIR/usr/local/bin/demiarch-btop" 755
-  apps_first_copy "$DEMIARCH_ROOT/desktops/shared/btop/themes/matugen.theme" "$home/.config/btop/themes/matugen.theme"
-  apps_write_once "$home/.config/btop/btop.conf" 644 <<'CFG'
-#? Config file for btop. demiArch wrote this first copy; btop keeps it up to date from here.
+# desktop_btop_setup: the first theme and berition's full portable btop.conf (desktops/shared/btop/btop.conf) when the account has none.
+# An account that still has the untouched 3-line first copy earlier demiArch releases wrote gets
+# the full btop.conf in its place; any other btop.conf (edited, or rewritten by btop on exit)
+# is left alone. The old demiarch-btop restart wrapper earlier releases installed is removed:
+# btop reloads its theme itself when it gets SIGUSR2, which matugen's btop hook sends.
+BTOP_OLD_STUB='#? Config file for btop. demiArch wrote this first copy; btop keeps it up to date from here.
 color_theme = "matugen"
 theme_background = True
-truecolor = True
-CFG
+truecolor = True'
+
+# btop_conf_is_old_stub FILE: FILE is a regular file holding exactly the old 3-line first copy
+# (the comment may use the spelling from before the rename, compared without regard to case).
+btop_conf_is_old_stub() {
+  local file=$1 content first
+  [[ -f $file && ! -L $file ]] || return 1
+  local stub_first=${BTOP_OLD_STUB%%$'\n'*} stub_rest=${BTOP_OLD_STUB#*$'\n'}
+  content=$(< "$file")
+  [[ $content == *$'\n'* ]] || return 1
+  first=${content%%$'\n'*}
+  [[ ${first,,} == "${stub_first,,}" && ${content#*$'\n'} == "$stub_rest" ]]
+}
+
+# btop_conf_replace DEST SOURCE: DEST becomes SOURCE, owned by the account (like apps_write_once).
+btop_conf_replace() {
+  local dest=$1 source=$2 user
+  if [[ -n ${DEMIARCH_DRY_RUN:-} ]]; then echo "would replace the old btop.conf stub $dest"; return 0; fi
+  cp "$source" "$dest"
+  chmod 644 "$dest"
+  if [[ $EUID -eq 0 ]]; then user=$(config_user); chown "$user:$(id -gn "$user")" "$dest"; fi
+  echo "replaced the old btop.conf stub $dest"
+}
+
+# btop_remove_old_wrapper: delete /usr/local/bin/demiarch-btop left by earlier demiArch releases.
+btop_remove_old_wrapper() {
+  local old=$DEMIARCH_DESTDIR/usr/local/bin/demiarch-btop
+  [[ -e $old || -L $old ]] || return 0
+  if [[ -n ${DEMIARCH_DRY_RUN:-} ]]; then echo "would remove the old btop restart wrapper $old"; return 0; fi
+  as_root rm -f -- "$old"
+  echo "removed the old btop restart wrapper $old"
+}
+
+desktop_btop_setup() {
+  local home conf
+  home=$(config_home)
+  conf=$home/.config/btop/btop.conf
+  btop_remove_old_wrapper
+  apps_first_copy "$DEMIARCH_ROOT/desktops/shared/btop/themes/matugen.theme" "$home/.config/btop/themes/matugen.theme"
+  if [[ ! -e $conf && ! -L $conf ]]; then
+    apps_first_copy "$DEMIARCH_ROOT/desktops/shared/btop/btop.conf" "$conf"
+  elif btop_conf_is_old_stub "$conf"; then
+    btop_conf_replace "$conf" "$DEMIARCH_ROOT/desktops/shared/btop/btop.conf"
+  fi
   return 0
 }
 

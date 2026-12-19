@@ -61,12 +61,12 @@ input_path = './templates/rofi.rasi'
 output_path = '~/.config/rofi/colors.rasi'
 
 # The default apps, with berition's templates. A template for an app that is turned off only
-# writes a file nobody reads. btop and Spotify read their theme at start, so their hooks
-# restart btop (demiarch-btop) and refresh the Spicetify theme; Neovim reloads on SIGUSR1.
+# writes a file nobody reads. btop reloads its config and theme on SIGUSR2, so its hook
+# signals every running btop; Spotify's hook refreshes the Spicetify theme; Neovim reloads on SIGUSR1.
 [templates.btop]
 input_path = './templates/btop.theme'
 output_path = '~/.config/btop/themes/matugen.theme'
-post_hook = 'timeout 5 demiarch-btop reload >/dev/null 2>&1 || true'
+post_hook = 'timeout 5 pkill -USR2 -x btop >/dev/null 2>&1 || true'
 
 [templates.neovim]
 input_path = './templates/neovim.lua'

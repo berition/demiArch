@@ -120,7 +120,7 @@ them with every one ticked; press Space to untick any you don't want.
 - **Grok Bot** (Super+G).
 - **GNOME Files** (nautilus, file manager, Super+E on the standard desktop, Super+D on the tiling one).
 - **btop** (system monitor), in the wallpaper colors. The launcher opens it
-  through `demiarch-btop`, which restarts it when the colors change.
+  through Ghostty, and btop reloads its theme when the colors change.
 - **Neovim**, with PSY's berition config (lazy.nvim, base16 colors from the
   wallpaper). It is copied to `~/.config/nvim` only when you have none; the first
   start fetches the plugins.

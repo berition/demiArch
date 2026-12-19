@@ -1069,6 +1069,35 @@ converge_sets_icon_theme() {
 }
 check "converge: papirus-icon-theme is installed and Papirus-Dark is the GTK icon theme on both desktops (#89)"   converge_sets_icon_theme
 
+# btop full config (demiArch #100): converge writes berition's full portable btop.conf for an
+# account without one, upgrades an untouched old 3-line first copy, leaves a btop.conf the
+# person changed alone, and a second converge changes nothing. The old demiarch-btop
+# restart wrapper is removed too.
+converge_btop_full_config() {
+  local full=$TOOLBOX/desktops/shared/btop/btop.conf h
+  fresh_machine; saved_state standard
+  h=$FAKE/home/alex
+  run converge || { cat "$FAKE/out"; return 1; }
+  cmp -s "$full" "$h/.config/btop/btop.conf" || return 1
+  printf '%s\n' '#? Config file for btop. demiArch wrote this first copy; btop keeps it up to date from here.' \
+    'color_theme = "matugen"' 'theme_background = True' 'truecolor = True' > "$h/.config/btop/btop.conf"
+  run converge || { cat "$FAKE/out"; return 1; }
+  cmp -s "$full" "$h/.config/btop/btop.conf" || return 1
+  run converge || return 1
+  cmp -s "$full" "$h/.config/btop/btop.conf" || return 1
+  printf 'color_theme = "dracula"\nupdate_ms = 500\n' > "$h/.config/btop/btop.conf"
+  run converge || return 1
+  [[ $(< "$h/.config/btop/btop.conf") == $'color_theme = "dracula"\nupdate_ms = 500' ]]
+  # The old demiarch-btop restart wrapper from earlier releases is removed, except in a dry run.
+  mkdir -p "$FAKE/root/usr/local/bin"
+  printf '#!/usr/bin/env bash\n' > "$FAKE/root/usr/local/bin/demiarch-btop"
+  run converge --dry-run || return 1
+  [[ -e $FAKE/root/usr/local/bin/demiarch-btop ]] || return 1
+  run converge || { cat "$FAKE/out"; return 1; }
+  [[ ! -e $FAKE/root/usr/local/bin/demiarch-btop ]]
+}
+check "converge: full btop.conf on fresh installs, old 3-line stub upgraded, changed btop.conf kept (#100)"   converge_btop_full_config
+
 converge_dry_run_icon_theme() {
   fresh_machine; saved_state standard
   run converge --dry-run || return 1

@@ -355,20 +355,16 @@ window_placement_both() {
   python3 "$tests_directory/test-windowpos.py" >/dev/null
 }
 
-# demiarch-btop restarts btop when the colors change and ends when btop is quit.
-btop_wrapper_restarts() {
-  local bin=$work/btop-bin rt=$work/btop-rt pid i
-  mkdir -p "$bin" "$rt"
-  printf '#!/bin/bash\necho run >> %q/runs\nsleep 30 & trap "kill $! 2>/dev/null; exit 0" TERM\nwait\n' "$work" > "$bin/btop"
-  chmod +x "$bin/btop"
-  PATH=$bin:$PATH XDG_RUNTIME_DIR=$rt "$repo/packages/btop/demiarch-btop" & pid=$!
-  for i in $(seq 50); do [[ -s $work/runs ]] && break; sleep .1; done
-  PATH=$bin:$PATH XDG_RUNTIME_DIR=$rt "$repo/packages/btop/demiarch-btop" reload
-  for i in $(seq 50); do (( $(wc -l < "$work/runs") >= 2 )) && break; sleep .1; done
-  (( $(wc -l < "$work/runs") == 2 )) || { kill "$pid"; return 1; }
-  pkill -x -P "$pid" btop 2>/dev/null   # btop quit by hand (no reload asked): the wrapper ends
-  for i in $(seq 50); do kill -0 "$pid" 2>/dev/null || break; sleep .1; done
-  ! kill -0 "$pid" 2>/dev/null
+# btop follows the wallpaper colors without a restart wrapper (#100): matugen's btop hook sends
+# SIGUSR2, which makes btop reload its config and theme, the launcher entry starts btop itself,
+# and the old demiarch-btop wrapper is gone from the toolbox.
+btop_reloads_on_usr2() {
+  local hook
+  hook=$(sed -n "/^\[templates\.btop\]/,/^\[/s/^post_hook = '\(.*\)'$/\1/p" "$repo/desktops/shared/matugen/config.toml")
+  [[ $hook == 'timeout 5 pkill -USR2 -x btop >/dev/null 2>&1 || true' ]] || return 1
+  grep -qx 'Exec=ghostty --title=btop -e btop' "$repo/packages/btop/btop.desktop" || return 1
+  [[ ! -e $repo/packages/btop/demiarch-btop ]] || return 1
+  ! grep -rq 'demiarch-btop' "$repo/desktops/shared/matugen/config.toml" "$repo/packages/btop" "$repo/packages/btop.conf"
 }
 
 # Spicetify is pinned: a version, a SHA-256, and its own update check off at every start.
@@ -1643,7 +1639,7 @@ ui_uses_maple_cursive() {
 check "cursive Maple Mono NF across the UI (Waybar, Rofi, SwayNC, GTK3 apps, Hyprlock, Hyprtoolkit), terminals upright (#74)" \
   ui_uses_maple_cursive
 check "windows are placed (remembered, cascaded) on both installs" window_placement_both
-check "demiarch-btop restarts btop for new colors and ends when btop quits" btop_wrapper_restarts
+check "btop reloads its theme on SIGUSR2 from matugen, and the launcher starts btop itself (#100)" btop_reloads_on_usr2
 check "Spicetify is pinned with its update check off" spicetify_pinned
 check "Millennium and Material-Theme are pinned, with Millennium's updaters off" steam_millennium_pinned
 check "demiarch-steam hooks Millennium in and installs the skin in millennium/themes" steam_hooked_from_second_start
@@ -2111,6 +2107,11 @@ check "spotify: Spicetify matugen theme applied on the very first start (#96, mo
 # --force-device-scale-factor from the focused monitor's scale, unless it is 1 or chosen already.
 check "scaling: Steam and Spotify follow the Hyprland monitor scale (#99, mocked)" \
   bash "$repo/tests/test-scaling.sh"
+
+# btop full config (demiArch #100): a fresh account gets berition's full portable btop.conf, an
+# untouched old 3-line first copy is upgraded to it, and any other btop.conf is left alone.
+check "btop: full portable btop.conf, old 3-line stub upgraded, edited configs kept (#100, mocked)" \
+  bash "$repo/tests/test-btop.sh"
 
 printf '\n%d passed, %d failed\n' "$passed" "$failed"
 (( failed == 0 ))
