@@ -26,6 +26,10 @@ config=${XDG_CONFIG_HOME:-$HOME/.config}
 display_file=$config/hypr/display.lua
 runtime=${XDG_RUNTIME_DIR:-/tmp}
 here=$(dirname "$(readlink -f "$0")")
+
+# sync_xdpi: Xft.dpi follows the new monitor scale (xdpi.sh, demiArch #110), whenever a scale
+# was applied, kept, put back or reset.
+sync_xdpi() { [[ -x $here/xdpi.sh ]] && "$here/xdpi.sh" >/dev/null 2>&1; return 0; }
 confirm_seconds=${DEMIARCH_DISPLAY_CONFIRM_SECONDS:-15}
 scale_steps=(1 1.25 1.5 1.75 2 2.25 2.5 3)
 
@@ -230,6 +234,7 @@ cleanup_pending() {
     change) restore_live "$name" "$mode" "$scale"; restore_snapshot ;;
     reset) revert_reset ;;
   esac
+  sync_xdpi
   rm -f "$pending_file" "$snapshot_file" "$confirm_out"
   pending_file=""
 }
@@ -323,10 +328,12 @@ change() {
   if ! apply_live "$name" "$mode" "$scale"; then
     end_pending
     restore_live "$name" "$old_mode" "$old_scale"
+    sync_xdpi
     rm -f "$snapshot_file"
     notify "Display settings" "Hyprland did not accept $mode, scale $scale on $name"
     return 1
   fi
+  sync_xdpi
   if ask_keep "Keep $mode, scale $scale on $name?"; then
     end_pending
     write_entry "$name" "$mode" "$scale"
@@ -337,6 +344,7 @@ change() {
   end_pending
   restore_live "$name" "$old_mode" "$old_scale"
   restore_snapshot
+  sync_xdpi
   return 0
 }
 
@@ -357,6 +365,7 @@ reset_settings() {
   begin_pending "${old_lines[@]}"
   drop_entry "$name"
   hyprctl reload >/dev/null 2>&1 || true
+  sync_xdpi
   if ask_keep "Keep the auto-detected display settings?"; then
     end_pending
     rm -f "$snapshot_file"
@@ -364,6 +373,7 @@ reset_settings() {
     return 0
   fi
   revert_reset
+  sync_xdpi
   end_pending
   return 0
 }

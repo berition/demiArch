@@ -161,30 +161,14 @@ keep_hooks() {
   done
 }
 
-# scale_under_hyprland: print the scale of the focused Hyprland monitor (the first monitor if
-# none has focus) when it is not 1, so Steam can be told to draw at that scale: with
-# xwayland.force_zero_scaling, Steam's XWayland windows are otherwise left at 1x. Prints
-# nothing without hyprctl or jq, when hyprctl fails, or when the scale is 1 or not a number.
-scale_under_hyprland() {
-  local monitors scale
-  command -v hyprctl >/dev/null 2>&1 && command -v jq >/dev/null 2>&1 || return 0
-  monitors=$(hyprctl monitors -j 2>/dev/null) || return 0
-  scale=$(jq -r 'if type == "array" then ([.[] | select(.focused == true)][0] // .[0] // empty) | .scale // empty else empty end' \
-    <<<"$monitors" 2>/dev/null) || return 0
-  [[ $scale =~ ^[0-9]+(\.[0-9]+)?$ ]] || return 0
-  awk -v s="$scale" 'BEGIN { exit !(s + 0 != 1) }' || return 0
-  printf '%s\n' "$scale"
-}
-
-# Steam's own scale option wins over the monitor scale, and so does one set in the environment.
-scale_steam_ui() {
-  local arg scale
-  [[ -z ${STEAM_FORCE_DESKTOPUI_SCALING+set} ]] || return 0
-  for arg in "$@"; do
-    [[ $arg == -forcedesktopscaling || $arg == -forcedesktopscaling=* ]] && return 0
-  done
-  scale=$(scale_under_hyprland)
-  [[ -z $scale ]] || export STEAM_FORCE_DESKTOPUI_SCALING=$scale
+# sync_xwayland_dpi: set Xft.dpi to the Hyprland monitor scale (xdpi.sh, demiArch #110), so
+# Steam's XWayland windows draw at that scale with xwayland.force_zero_scaling. Steam follows
+# Xft.dpi; STEAM_FORCE_DESKTOPUI_SCALING was removed by Valve in September 2025. Does nothing
+# when xdpi.sh is not installed.
+sync_xwayland_dpi() {
+  local script=${XDG_CONFIG_HOME:-$HOME/.config}/hypr/xdpi.sh
+  [[ -x $script ]] || return 0
+  "$script" >/dev/null 2>&1 || true
 }
 
 case ${1:-} in
@@ -198,7 +182,7 @@ esac
 
 setup || true
 
-scale_steam_ui "$@"
+sync_xwayland_dpi
 "${DEMIARCH_STEAM_BIN:-/usr/bin/steam}" "$@" &
 steam_pid=$!
 watcher=

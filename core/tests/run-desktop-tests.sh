@@ -2142,10 +2142,11 @@ check "steam: Millennium hooked from the first start, Material-Theme in millenni
 check "spotify: Spicetify matugen theme applied on the very first start (#96, mocked)" \
   bash "$repo/tests/test-spotify.sh"
 
-# Hyprland monitor scaling (demiArch #99): with xwayland.force_zero_scaling, demiarch-steam
-# sets STEAM_FORCE_DESKTOPUI_SCALING and demiarch-spotify starts Spotify with
+# Hyprland monitor scaling (demiArch #99, #110): with xwayland.force_zero_scaling, xdpi.sh sets
+# Xft.dpi to round(96 * scale) of the focused monitor (at Hyprland start, after Display settings
+# changes and before Steam starts), and demiarch-spotify starts Spotify with
 # --force-device-scale-factor from the focused monitor's scale, unless it is 1 or chosen already.
-check "scaling: Steam and Spotify follow the Hyprland monitor scale (#99, mocked)" \
+check "scaling: Xft.dpi for Steam and Spotify follow the Hyprland monitor scale (#99, #110, mocked)" \
   bash "$repo/tests/test-scaling.sh"
 
 # btop full config (demiArch #100): a fresh account gets berition's full portable btop.conf, an
