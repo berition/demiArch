@@ -378,9 +378,9 @@ spicetify_pinned() {
     && [[ $(module_get spotify repo) == *spotify-launcher* ]]
 }
 
-# Steam: Millennium and the skin are pinned with checksums, and demiarch-steam leaves the first
-# start alone (Steam has not updated itself yet), then hooks Millennium in, copies the pinned
-# skin and the colors, and switches Millennium's updaters off.
+# Steam: Millennium and the skin are pinned with checksums, and demiarch-steam hooks Millennium
+# in, copies the pinned skin into <Steam>/millennium/themes and the colors, and switches
+# Millennium's updaters off. More cases are in test-steam.sh.
 steam_millennium_pinned() {
   [[ $DEMIARCH_MILLENNIUM_VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && $DEMIARCH_MILLENNIUM_SHA256 =~ ^[0-9a-f]{64}$ \
     && $DEMIARCH_STEAM_SKIN_COMMIT =~ ^[0-9a-f]{40}$ && $DEMIARCH_STEAM_SKIN_SHA256 =~ ^[0-9a-f]{64}$ ]] || return 1
@@ -405,8 +405,8 @@ steam_hooked_from_second_start() {
   touch "$home/.local/share/Steam/ubuntu12_32/steamclient.so"
   run || return 1
   [[ $(readlink "$home/.local/share/Steam/ubuntu12_32/libXtst.so.6") == "$mil/libmillennium_bootstrap_x86.so" ]] || return 1
-  [[ $(< "$home/.local/share/Steam/steamui/skins/Material-Theme/.demiarch-version") == v1 ]] || return 1
-  grep -q -- '--x: 1' "$home/.local/share/Steam/steamui/skins/Material-Theme/css/main/colors/matugen.css" || return 1
+  [[ $(< "$home/.local/share/Steam/millennium/themes/Material-Theme/.demiarch-version") == v1 ]] || return 1
+  grep -q -- '--x: 1' "$home/.local/share/Steam/millennium/themes/Material-Theme/css/main/colors/matugen.css" || return 1
   [[ $(jq -r '.general.checkForMillenniumUpdates' "$home/.config/millennium/config.json") == false ]] || return 1
   (( $(wc -l < "$work/steam-runs") == 2 ))
 }
@@ -1581,7 +1581,7 @@ check "windows are placed (remembered, cascaded) on both installs" window_placem
 check "demiarch-btop restarts btop for new colors and ends when btop quits" btop_wrapper_restarts
 check "Spicetify is pinned with its update check off" spicetify_pinned
 check "Millennium and Material-Theme are pinned, with Millennium's updaters off" steam_millennium_pinned
-check "demiarch-steam hooks Millennium in from Steam's second start" steam_hooked_from_second_start
+check "demiarch-steam hooks Millennium in and installs the skin in millennium/themes" steam_hooked_from_second_start
 check "real graphics never get the virtual machine's software renderer" no_software_render_next_to_real_gpu
 check "an old hardware layer loses the VM lines on a real NVIDIA desktop" old_vm_block_dropped
 check "NVIDIA keeps video memory over suspend, with the sleep services on" nvidia_sleep_set_up
@@ -2028,6 +2028,12 @@ check "sound: IEC958 is not the default output, stuck installs recover on update
 # desktops include it, rofi uses the Papirus-Dark icon theme, and the setup step writes the
 # GTK 3/4 icon theme and sets gsettings once, without touching a theme picked by hand.
 check "icons: papirus-icon-theme and the Papirus-Dark default icon theme (#89, mocked)"   bash "$repo/tests/test-icon-theme.sh"
+
+# Steam with Millennium and Material-Theme (demiArch #97): on a fresh install the bootstrap is
+# unpacked and Millennium linked before Steam starts, the skin goes to <Steam>/millennium/themes,
+# Material-Theme with the matugen colors is turned on once, the watcher re-links after a Steam
+# update and ends with Steam, and "prepare" is idempotent and does nothing in a dry run.
+check "steam: Millennium hooked from the first start, Material-Theme in millennium/themes (#97, mocked)"   bash "$repo/tests/test-steam.sh"
 
 # Spotify first start (demiArch #96): demiarch-spotify downloads Spotify with
 # spotify-launcher --no-exec and seeds an empty prefs file when needed, so the Spicetify

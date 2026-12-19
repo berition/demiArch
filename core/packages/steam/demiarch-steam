@@ -1,63 +1,200 @@
 #!/usr/bin/env bash
 # demiarch-steam: start Steam with Millennium and the Material-Theme skin in the wallpaper
-# colors. Millennium hooks Steam through its preload bootstraps in Steam's own folders, which
-# exist only after Steam's first self-update. So the first start is plain Steam (it says so),
-# and from the next start on the hooks, the skin and the colors are put in place here, every
-# time, in case a Steam update replaced them. Millennium and the skin are pinned by demiArch
-# (lib/apps.sh); their own update checks are switched off here at every start.
+# colors. Millennium hooks Steam through its preload bootstraps (libXtst.so.6 links) in Steam's
+# own folders. On a fresh install those folders only appear while Steam's launcher unpacks its
+# bootstrap, after this script has run, so this script unpacks that bootstrap itself first, the
+# way Steam's launcher would, and puts the links in place before Steam starts. Steam's first run
+# then updates itself and restarts; while Steam runs, a small watcher puts the links back if an
+# update replaced them, so the restarted client is hooked too. The links, the skin and the
+# colors are checked again at every start, in case a Steam update replaced them. Millennium and
+# the skin are pinned by demiArch (lib/apps.sh); their own update checks are switched off here
+# at every start.
 #
-#   demiarch-steam [steam options]   set up Millennium if Steam is ready, then start Steam
+# Millennium 3.x reads themes from <Steam>/millennium/themes and its settings from
+# ~/.config/millennium/config.json. The active theme is the theme's folder name.
+#
+#   demiarch-steam [steam options]   set up Millennium, then start Steam
+#   demiarch-steam prepare           set up Millennium now (demiarch install and update)
 #   demiarch-steam colors            new wallpaper colors: copy them into the skin (matugen)
 set -u
 millennium=${DEMIARCH_MILLENNIUM_DIR:-/usr/lib/millennium}
 skin_source=${DEMIARCH_STEAM_SKIN_SOURCE:-/usr/share/demiarch/steam-skins/Material-Theme}
+bootstrap=${DEMIARCH_STEAM_BOOTSTRAP:-/usr/lib/steam/bootstraplinux_ubuntu12_32.tar.xz}
 state=${XDG_STATE_HOME:-$HOME/.local/state}/demiarch
 colors=$state/steam-matugen.css
+theme_marker=$state/steam-material-theme
 config=${XDG_CONFIG_HOME:-$HOME/.config}/millennium/config.json
-root=$HOME/.steam/steam
-[[ -d $root ]] || root=$HOME/.local/share/Steam
-skin=$root/steamui/skins/Material-Theme
+link=$HOME/.steam/steam
+data=${XDG_DATA_HOME:-$HOME/.local/share}/Steam
+skin_name=Material-Theme
+root=$link
+skin=$root/millennium/themes/$skin_name
 
-steam_ready() { [[ -f $root/ubuntu12_32/steamclient.so && -d $root/steamui ]]; }
+# steam_root: the folder Millennium and Steam use. Millennium always looks in ~/.steam/steam,
+# so that is the root whenever it exists (a link or a folder). Otherwise Steam's data folder.
+steam_root() {
+  if [[ -e $link ]]; then root=$link
+  elif [[ -d $data ]]; then root=$data
+  else root=$link; fi
+  skin=$root/millennium/themes/$skin_name
+}
+
+# unpack_bootstrap: on a fresh install, unpack Steam's bootstrap before Steam starts, so its
+# folders are there for the Millennium links. Steam's own launcher does the same thing and
+# leaves an existing bootstrap alone. Does nothing when Steam is already set up.
+unpack_bootstrap() {
+  [[ -e $link/steam.sh || -e $data/steam.sh ]] && return 0
+  [[ -f $bootstrap ]] && command -v tar >/dev/null || return 0
+  # A ~/.steam/steam that is a folder of its own is left to Steam's launcher.
+  [[ -d $link && ! -L $link ]] && return 0
+  local target=$data
+  [[ -L $link ]] && target=$(readlink -m "$link")
+  mkdir -p "$target" "$HOME/.steam" || return 0
+  if tar -xJf "$bootstrap" -C "$target" 2>/dev/null; then
+    [[ -L $link ]] || ln -sfn "$target" "$link"
+  fi
+  steam_root
+}
+
+millennium_installed() { [[ -f $millennium/libmillennium_x86.so && -f $millennium/libmillennium_bootstrap_x86.so ]]; }
+
+# hook_links: the same links Millennium's own installer makes (scripts/install.sh, post_install).
+# Only written when a link is missing or points somewhere else.
+hook_links() {
+  local dir target
+  [[ -d $root ]] || return 0
+  while read -r dir target; do
+    [[ -d $root/${dir%/*} || -d $root/ubuntu12_32 ]] || continue
+    [[ $(readlink "$root/$dir") == "$target" ]] && continue
+    mkdir -p "$root/${dir%/*}"
+    ln -sfn "$target" "$root/$dir"
+  done <<LINKS
+ubuntu12_32/libXtst.so.6 $millennium/libmillennium_bootstrap_x86.so
+ubuntu12_64/libXtst.so.6 $millennium/libmillennium_bootstrap_hhx64.so
+ubuntu12_64/libmillennium_hhx64.so $millennium/libmillennium_hhx64.so
+steamrt64/libXtst.so.6 /run/host$millennium/libmillennium_bootstrap_x64.so
+LINKS
+}
+
+hooked() {
+  [[ $(readlink "$root/ubuntu12_32/libXtst.so.6") == "$millennium/libmillennium_bootstrap_x86.so" ]]
+}
 
 put_colors() {
   [[ -f $colors && -d $skin/css/main/colors ]] || return 0
-  cp -f "$colors" "$skin/css/main/colors/matugen.css"
+  cmp -s "$colors" "$skin/css/main/colors/matugen.css" || cp -f "$colors" "$skin/css/main/colors/matugen.css"
+}
+
+# install_skin: the pinned skin in <Steam>/millennium/themes/Material-Theme, where Millennium
+# reads themes, replaced when demiArch pins a new one. A copy an earlier demiArch put in the old
+# Steam skins folder (steamui/skins) is removed.
+install_skin() {
+  local legacy=$root/steamui/skins/$skin_name
+  if [[ -d $skin_source && -d $root ]]; then
+    if [[ $(cat "$skin/.demiarch-version" 2>/dev/null) != "$(cat "$skin_source/.demiarch-version" 2>/dev/null)" ]]; then
+      rm -rf "$skin"
+      mkdir -p "${skin%/*}"
+      cp -r "$skin_source" "$skin"
+      chmod -R u+w "$skin"
+    fi
+  fi
+  [[ -f $legacy/.demiarch-version ]] && rm -rf "$legacy"
+  put_colors
+}
+
+# write_config: updates come from demiArch, not from Millennium. Until demiArch has turned
+# Material-Theme on once (the marker), also make it the active theme with the matugen colors,
+# unless another theme was picked by hand. Millennium resets the active theme to "default"
+# when the theme folder is missing at its start, so this waits until the skin is in place.
+write_config() {
+  command -v jq >/dev/null || return 0
+  local tmp activate=false
+  if [[ ! -e $theme_marker && -f $skin/skin.json ]]; then activate=true; fi
+  if [[ ! -f $config ]]; then
+    [[ $activate == true ]] || return 0
+    mkdir -p "${config%/*}"
+    echo '{}' > "$config"
+  fi
+  tmp=$(mktemp)
+  if jq --argjson activate "$activate" '
+      .general = (.general // {})
+      | .general.checkForMillenniumUpdates = false
+      | .general.checkForPluginAndThemeUpdates = false
+      | if $activate then
+          .themes = (.themes // {})
+          | (if ((.themes.activeTheme // "default") | . == "default" or . == "Material-Theme")
+             then .themes.activeTheme = "Material-Theme"
+                  | .themes.conditions = (.themes.conditions // {})
+                  | .themes.conditions["Material-Theme"] = ((.themes.conditions["Material-Theme"] // {}) + {"Color": "Matugen"})
+             else . end)
+        else . end' "$config" > "$tmp" && [[ -s $tmp ]]; then
+    cmp -s "$tmp" "$config" || cat "$tmp" > "$config"
+    if [[ $activate == true ]]; then
+      mkdir -p "$state"
+      printf '%s\n' 'Material-Theme turned on by demiArch' > "$theme_marker"
+    fi
+  fi
+  rm -f "$tmp"
 }
 
 setup() {
-  steam_ready || return 1
-  [[ -f $millennium/libmillennium_x86.so && -f $millennium/libmillennium_bootstrap_x86.so ]] || return 1
-  # The same links Millennium's own installer makes (scripts/install.sh, post_install).
-  mkdir -p "$root/ubuntu12_32" "$root/ubuntu12_64" "$root/steamrt64"
-  ln -sfn "$millennium/libmillennium_bootstrap_x86.so"   "$root/ubuntu12_32/libXtst.so.6"
-  ln -sfn "$millennium/libmillennium_bootstrap_hhx64.so" "$root/ubuntu12_64/libXtst.so.6"
-  ln -sfn "$millennium/libmillennium_hhx64.so"           "$root/ubuntu12_64/libmillennium_hhx64.so"
-  ln -sfn "/run/host$millennium/libmillennium_bootstrap_x64.so" "$root/steamrt64/libXtst.so.6"
-  # The pinned skin, replaced when demiArch pins a new one.
-  if [[ -d $skin_source && $(cat "$skin/.demiarch-version" 2>/dev/null) != "$(cat "$skin_source/.demiarch-version" 2>/dev/null)" ]]; then
-    rm -rf "$skin"
-    mkdir -p "${skin%/*}"
-    cp -r "$skin_source" "$skin"
-    chmod -R u+w "$skin"
-  fi
-  put_colors
-  # Updates come from demiArch, not from Millennium.
-  if [[ -f $config ]] && command -v jq >/dev/null; then
-    local tmp
-    tmp=$(mktemp)
-    if jq '.general.checkForMillenniumUpdates = false | .general.checkForPluginAndThemeUpdates = false' \
-        "$config" > "$tmp"; then cat "$tmp" > "$config"; fi
-    rm -f "$tmp"
-  fi
+  steam_root
+  millennium_installed || return 1
+  unpack_bootstrap
+  hook_links
+  install_skin
+  write_config
   return 0
 }
 
+# keep_hooks PID: while Steam (PID) runs, put the Millennium links back if a Steam update
+# replaced them, and install the skin if Steam's folders showed up late.
+keep_hooks() {
+  local pid=$1
+  while kill -0 "$pid" 2>/dev/null; do
+    steam_root
+    if [[ -d $root ]]; then
+      hook_links
+      if [[ ! -f $skin/skin.json ]]; then install_skin; write_config; fi
+    fi
+    sleep 1
+  done
+}
+
 case ${1:-} in
-  colors) put_colors; exit 0 ;;
+  colors) steam_root; put_colors; exit 0 ;;
+  # prepare: nothing to do in a dry run or when installing into another root (DEMIARCH_DESTDIR).
+  prepare)
+    [[ -n ${DEMIARCH_DRY_RUN:-} || -n ${DEMIARCH_DESTDIR:-} ]] && exit 0
+    setup || true
+    exit 0 ;;
 esac
 
-if ! setup && ! steam_ready; then
-  notify-send Steam "Steam is setting itself up. The demiArch theme is there from the next start." 2>/dev/null || true
+setup || true
+
+"${DEMIARCH_STEAM_BIN:-/usr/bin/steam}" "$@" &
+steam_pid=$!
+watcher=
+
+# stop_watcher: end the watcher and the sleep it may be in, so nothing is left behind.
+stop_watcher() {
+  local child
+  [[ -n $watcher ]] || return 0
+  for child in $(pgrep -P "$watcher" 2>/dev/null); do kill "$child" 2>/dev/null; done
+  kill "$watcher" 2>/dev/null
+  wait "$watcher" 2>/dev/null
+  watcher=
+}
+trap 'kill -TERM "$steam_pid" 2>/dev/null' TERM HUP INT
+trap stop_watcher EXIT
+
+if millennium_installed; then
+  keep_hooks "$steam_pid" >/dev/null 2>&1 &
+  watcher=$!
 fi
-exec "${DEMIARCH_STEAM_BIN:-/usr/bin/steam}" "$@"
+wait "$steam_pid"
+status=$?
+# A signal that reached the wrapper too: wait again until Steam is really gone.
+while kill -0 "$steam_pid" 2>/dev/null; do wait "$steam_pid"; status=$?; done
+stop_watcher
+exit "$status"
