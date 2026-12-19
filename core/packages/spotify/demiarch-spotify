@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 # demiarch-spotify: start Spotify (spotify-launcher), with the demiArch Spicetify theme in the
-# wallpaper colors. Spicetify can only patch Spotify once spotify-launcher has downloaded it, so
-# the very first start is plain Spotify and the theme is there from the next one. When Spotify
-# updates itself, the theme is applied again on the next start. Spicetify's own update check is
-# off: demiArch pins its version (packages/spotify.conf).
+# wallpaper colors. Spicetify can only patch Spotify once spotify-launcher has downloaded it
+# and Spotify has written its prefs file, so before the very first start demiarch-spotify has
+# spotify-launcher download Spotify without opening it (--no-exec) and creates an empty prefs
+# file if there is none yet; the theme is then on from the first start. When Spotify updates
+# itself, the theme is applied again on the next start. Spicetify's own update check is off:
+# demiArch pins its version (packages/spotify.conf).
 #
 #   demiarch-spotify [spotify options]   apply the theme if needed, then start Spotify
 #   demiarch-spotify colors              new wallpaper colors: refresh the theme (matugen)
@@ -12,6 +14,25 @@ spotify=$HOME/.local/share/spotify-launcher/install/usr/share/spotify
 prefs=${XDG_CONFIG_HOME:-$HOME/.config}/spotify/prefs
 state=${XDG_STATE_HOME:-$HOME/.local/state}/demiarch
 stamp=$state/spicetify-applied
+# Longest the first download may take before Spotify is started without the theme.
+prepare_timeout=${DEMIARCH_SPOTIFY_PREPARE_TIMEOUT:-300}
+
+# prepare: before the first start, make sure Spicetify has what it needs: the downloaded
+# Spotify and a prefs file. Later starts (Spotify already downloaded) skip the download. A
+# prefs file that exists is never touched. Failures are ignored: Spotify still starts.
+prepare() {
+  if [[ ! -x $spotify/spotify ]]; then
+    if command -v timeout >/dev/null; then
+      timeout "$prepare_timeout" spotify-launcher --no-exec >/dev/null 2>&1 || true
+    else
+      spotify-launcher --no-exec >/dev/null 2>&1 || true
+    fi
+  fi
+  [[ -x $spotify/spotify && ! -e $prefs ]] || return 0
+  mkdir -p "${prefs%/*}" 2>/dev/null || return 0
+  # noclobber: never overwrite a prefs file that appeared in the meantime.
+  ( set -o noclobber; : > "$prefs" ) 2>/dev/null || true
+}
 
 theme() {
   command -v spicetify >/dev/null || return 1
@@ -29,6 +50,7 @@ case ${1:-} in
     exit 0 ;;
 esac
 
+prepare
 if theme; then
   # Patched already, and Spotify has not replaced its files since: nothing to do.
   if [[ ! -f $stamp || $(< "$stamp") != "$(xpui_hash)" ]]; then

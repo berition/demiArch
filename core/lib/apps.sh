@@ -171,7 +171,7 @@ DEMIARCH_SPICETIFY_VERSION=2.46.7
 DEMIARCH_SPICETIFY_SHA256=be73b8c82c445f0d5425ef6044d5d46330fb7a3413d81031225c71bba55bb3e2
 
 # desktop_spotify_setup: the pinned Spicetify, demiarch-spotify (what the launcher opens) and the
-# first theme colors. The theme itself goes on at Spotify's next start (demiarch-spotify).
+# first theme colors. The theme itself goes on when Spotify starts (demiarch-spotify).
 desktop_spotify_setup() {
   local home dest=$DEMIARCH_DESTDIR/usr/local/lib/demiarch-spicetify v=$DEMIARCH_SPICETIFY_VERSION
   home=$(config_home)

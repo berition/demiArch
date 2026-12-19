@@ -1,0 +1,229 @@
+#!/usr/bin/env bash
+# Tests for demiarch-spotify (demiArch #96): the Spicetify matugen theme on the very first
+# start. Offline and mocked: fake spotify-launcher, spicetify and notify-send on PATH record
+# their calls, and a fake HOME holds the spotify-launcher install and the prefs file.
+set -uo pipefail
+
+here=$(cd "$(dirname "$0")" && pwd)
+repo=$(cd "$here/.." && pwd)
+wrapper=$repo/packages/spotify/demiarch-spotify
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+
+passed=0 failed=0
+check() {
+  local name=$1; shift
+  if "$@"; then printf 'ok   %s\n' "$name"; passed=$(( passed + 1 ))
+  else printf 'FAIL %s\n' "$name"; failed=$(( failed + 1 )); fi
+}
+
+bin=$work/bin
+mkdir -p "$bin"
+
+# spotify-launcher: logs its arguments. With --no-exec it "downloads" Spotify (unless
+# FAKE_DOWNLOAD_FAILS is set) and never starts it; otherwise it logs a launch.
+cat > "$bin/spotify-launcher" <<'MOCK'
+#!/usr/bin/env bash
+echo "spotify-launcher $*" >> "$LOG"
+if [[ " $* " == *" --no-exec "* ]]; then
+  [[ -n ${FAKE_DOWNLOAD_HANGS:-} ]] && sleep 60
+  [[ -n ${FAKE_DOWNLOAD_FAILS:-} ]] && exit 1
+  s=$HOME/.local/share/spotify-launcher/install/usr/share/spotify
+  mkdir -p "$s/Apps"
+  printf '#!/bin/sh\n' > "$s/spotify"
+  chmod +x "$s/spotify"
+  echo xpui > "$s/Apps/xpui.spa"
+  exit 0
+fi
+echo "launch $*" >> "$LOG"
+MOCK
+
+# spicetify: logs its arguments and whether the Spotify files and prefs exist at that moment.
+# FAKE_SPICETIFY_FAILS=1 makes backup/apply/restore fail (config still works).
+cat > "$bin/spicetify" <<'MOCK'
+#!/usr/bin/env bash
+s=$HOME/.local/share/spotify-launcher/install/usr/share/spotify
+p=${XDG_CONFIG_HOME:-$HOME/.config}/spotify/prefs
+echo "spicetify $* [spotify=$([[ -x $s/spotify ]] && echo yes || echo no) prefs=$([[ -f $p ]] && echo yes || echo no)]" >> "$LOG"
+[[ -n ${FAKE_SPICETIFY_FAILS:-} && " $* " != *" config "* ]] && exit 1
+# Like the real spicetify: no prefs file, no patching.
+[[ -f $p && -x $s/spotify ]] || exit 1
+exit 0
+MOCK
+
+cat > "$bin/notify-send" <<'MOCK'
+#!/usr/bin/env bash
+echo "notify-send $*" >> "$LOG"
+MOCK
+chmod +x "$bin"/*
+
+# fresh: a new fake home.
+
+fresh() {
+  rm -rf "${work:?}/home"
+  mkdir -p "$work/home/.config" "$work/home/.local/share"
+  export HOME=$work/home LOG=$work/log
+  unset XDG_CONFIG_HOME XDG_STATE_HOME FAKE_DOWNLOAD_FAILS FAKE_DOWNLOAD_HANGS FAKE_SPICETIFY_FAILS
+  : > "$LOG"
+}
+install_spotify() {
+  local s=$HOME/.local/share/spotify-launcher/install/usr/share/spotify
+  mkdir -p "$s/Apps"
+  printf '#!/bin/sh\n' > "$s/spotify"; chmod +x "$s/spotify"
+  echo xpui > "$s/Apps/xpui.spa"
+}
+prefs_file() { printf '%s\n' "${XDG_CONFIG_HOME:-$HOME/.config}/spotify/prefs"; }
+write_prefs() { mkdir -p "$(dirname "$(prefs_file)")"; printf 'app.last-launched-version=1.2.3\nuser=keep-me\n' > "$(prefs_file)"; }
+run() { PATH=$bin:$PATH bash "$wrapper" "$@"; }
+logged() { grep -qF -- "$1" "$LOG"; }
+not_logged() { ! grep -qF -- "$1" "$LOG"; }
+# launcher_called: spotify-launcher itself ran (its log lines start with its name; the
+# spicetify lines only mention the spotify-launcher install path).
+launcher_called() { grep -q '^spotify-launcher' "$LOG"; }
+not_launched_by_launcher() { ! launcher_called; }
+prefs_kept() { grep -qx 'user=keep-me' "$(prefs_file)"; }
+# applied_before_launch: spicetify backup apply ran, saw Spotify and prefs, before the launch.
+applied_before_launch() {
+  local a l
+  a=$(grep -nF 'spicetify -q backup apply [spotify=yes prefs=yes]' "$LOG" | head -1 | cut -d: -f1)
+  l=$(grep -n '^launch' "$LOG" | head -1 | cut -d: -f1)
+  [[ -n $a && -n $l && $a -lt $l ]]
+}
+
+# 1. Very first start: nothing downloaded, no prefs.
+t_first_start_nothing() {
+  fresh
+  run || return 1
+  logged 'spotify-launcher --no-exec' && applied_before_launch \
+    && [[ -f $(prefs_file) ]] && logged 'current_theme demiarch color_scheme matugen' \
+    && [[ -f $HOME/.local/state/demiarch/spicetify-applied ]]
+}
+check "first start, nothing downloaded and no prefs: Spotify is downloaded with --no-exec, prefs seeded, theme applied before launch" \
+  t_first_start_nothing
+
+t_first_start_args() {
+  fresh
+  run --uri=spotify:track:abc 'spotify:album:xyz' || return 1
+  logged 'launch --uri=spotify:track:abc spotify:album:xyz' && not_logged 'launch --no-exec'
+}
+check "first start: launch arguments (URIs) reach spotify-launcher unchanged, --no-exec only for the download" \
+  t_first_start_args
+
+# 2. Downloaded already (e.g. spotify-launcher run by hand), but never started: no prefs.
+t_downloaded_no_prefs() {
+  fresh; install_spotify
+  run || return 1
+  not_logged --no-exec && applied_before_launch && [[ -f $(prefs_file) ]]
+}
+check "Spotify already downloaded, no prefs: no --no-exec, prefs seeded, theme applied before launch" \
+  t_downloaded_no_prefs
+
+# 3. Not downloaded, but a prefs file exists (e.g. copied from another install).
+t_prefs_kept_first_download() {
+  fresh; write_prefs
+  run || return 1
+  logged 'spotify-launcher --no-exec' && applied_before_launch && prefs_kept
+}
+check "prefs already exists, Spotify not downloaded: downloaded with --no-exec, existing prefs untouched" \
+  t_prefs_kept_first_download
+
+t_prefs_empty_file_kept() {
+  fresh; install_spotify
+  mkdir -p "$(dirname "$(prefs_file)")"; : > "$(prefs_file)"
+  run || return 1
+  applied_before_launch && [[ -f $(prefs_file) && ! -s $(prefs_file) ]]
+}
+check "an existing empty prefs file counts as present and is left alone" t_prefs_empty_file_kept
+
+t_prefs_dir_untouched() {
+  fresh; install_spotify
+  mkdir -p "$(prefs_file)"
+  run || return 1
+  [[ -d $(prefs_file) ]] && logged 'launch '
+}
+check "prefs path is a directory: left alone, Spotify still launched" t_prefs_dir_untouched
+
+# 4. Later starts: fast path.
+t_second_start_fast_path() {
+  fresh
+  run || return 1
+  : > "$LOG"
+  run spotify:track:second || return 1
+  not_logged --no-exec && not_logged 'backup apply' && logged 'launch spotify:track:second'
+}
+check "second start: no --no-exec, no re-apply, Spotify launched with its arguments" t_second_start_fast_path
+
+t_update_reapplies() {
+  fresh; install_spotify; write_prefs
+  run || return 1
+  echo new-xpui > "$HOME/.local/share/spotify-launcher/install/usr/share/spotify/Apps/xpui.spa"
+  : > "$LOG"
+  run || return 1
+  not_logged --no-exec && logged 'backup apply' && prefs_kept
+}
+check "after Spotify updates itself: theme applied again, no --no-exec, prefs untouched" t_update_reapplies
+
+# 5. Failures still launch Spotify.
+t_download_fails() {
+  fresh
+  FAKE_DOWNLOAD_FAILS=1 run || return 1
+  logged 'spotify-launcher --no-exec' && logged 'launch ' && not_logged spicetify \
+    && [[ ! -e $(prefs_file) ]]
+}
+check "--no-exec fails (offline): no prefs seeded, no spicetify, Spotify still launched" t_download_fails
+
+t_download_hangs() {
+  fresh
+  local start=$SECONDS
+  FAKE_DOWNLOAD_HANGS=1 DEMIARCH_SPOTIFY_PREPARE_TIMEOUT=2 run || return 1
+  (( SECONDS - start < 30 )) && logged 'launch '
+}
+check "--no-exec hangs: bounded by the timeout, Spotify still launched" t_download_hangs
+
+t_spicetify_fails() {
+  fresh
+  FAKE_SPICETIFY_FAILS=1 run || return 1
+  logged 'backup apply' && logged 'restore backup apply' && logged 'notify-send Spotify' && logged 'launch '
+}
+check "spicetify fails: restore is tried, a notification is sent, Spotify still launched" t_spicetify_fails
+
+t_no_spicetify() {
+  fresh
+  local nb=$work/nospicetify c p
+  rm -rf "$nb"; mkdir -p "$nb"
+  for c in spotify-launcher notify-send; do ln -sf "$bin/$c" "$nb/$c"; done
+  for c in bash env mkdir chmod timeout cat sha256sum awk sleep; do
+    p=$(command -v $c) && ln -sf "$p" "$nb/$c"
+  done
+  PATH=$nb bash "$wrapper" || return 1
+  logged 'spotify-launcher --no-exec' && logged 'launch '
+}
+check "spicetify not installed: Spotify still downloaded and launched" t_no_spicetify
+
+# 6. XDG_CONFIG_HOME is honored for the seeded prefs.
+t_xdg_config_home() {
+  fresh
+  export XDG_CONFIG_HOME=$HOME/xdg
+  run || return 1
+  [[ -f $HOME/xdg/spotify/prefs && ! -e $HOME/.config/spotify/prefs ]] && applied_before_launch
+}
+check "XDG_CONFIG_HOME: the prefs file is seeded there" t_xdg_config_home
+
+# 7. colors (matugen hook) never downloads or launches Spotify.
+t_colors_no_download() {
+  fresh
+  run colors; local rc=$?
+  (( rc == 0 )) && not_launched_by_launcher && [[ ! -e $(prefs_file) ]]
+}
+check "colors before Spotify was ever started: nothing downloaded, nothing launched, no prefs seeded" \
+  t_colors_no_download
+
+t_colors_refresh() {
+  fresh; install_spotify; write_prefs
+  run colors || return 1
+  logged 'spicetify -q refresh' && not_launched_by_launcher && prefs_kept
+}
+check "colors with Spotify set up: refreshes the theme without starting Spotify" t_colors_refresh
+
+printf '\n%d passed, %d failed\n' "$passed" "$failed"
+(( failed == 0 ))

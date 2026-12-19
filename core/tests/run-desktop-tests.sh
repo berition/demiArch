@@ -2029,5 +2029,11 @@ check "sound: IEC958 is not the default output, stuck installs recover on update
 # GTK 3/4 icon theme and sets gsettings once, without touching a theme picked by hand.
 check "icons: papirus-icon-theme and the Papirus-Dark default icon theme (#89, mocked)"   bash "$repo/tests/test-icon-theme.sh"
 
+# Spotify first start (demiArch #96): demiarch-spotify downloads Spotify with
+# spotify-launcher --no-exec and seeds an empty prefs file when needed, so the Spicetify
+# matugen theme is applied before the very first launch.
+check "spotify: Spicetify matugen theme applied on the very first start (#96, mocked)" \
+  bash "$repo/tests/test-spotify.sh"
+
 printf '\n%d passed, %d failed\n' "$passed" "$failed"
 (( failed == 0 ))
