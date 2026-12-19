@@ -267,6 +267,7 @@ update_self_syncs_and_hands_over() {
   update --no-pacman --no-converge || { cat "$FAKE/out"; return 1; }
   [[ $(cat "$TOOLBOX/VERSION") == 9.9.9 ]] || return 1
   [[ -f $FAKE/lib/demiarch.previous/bin/demiarch ]] || return 1
+  [[ $(cat "$TOOLBOX/CODENAME") == "$(cat "$repo/CODENAME")" ]] || return 1
   [[ ! -e $TOOLBOX/tests ]] || return 1
   [[ $(state_of DEMIARCH_COMMIT) == "$(remote_head)" ]] || return 1
   [[ $(state_of DEMIARCH_VERSION) == 9.9.9 ]] || return 1
@@ -431,6 +432,8 @@ toolbox_copy_parts() {
   local dest=$work/toolbox-copy
   toolbox_copy "$repo" "$dest"
   [[ -x $dest/bin/demiarch && -d $dest/converge.d && -f $dest/lib/state.sh ]] || return 1
+  # The release codename goes into the toolbox next to VERSION.
+  [[ -f $dest/VERSION && $(< "$dest/CODENAME") == "$(< "$repo/CODENAME")" ]] || return 1
   [[ ! -e $dest/tests ]] || return 1
   [[ -z $(find "$dest" -perm /022 ! -type l) ]]
 }
@@ -605,6 +608,19 @@ check "update: a failed pacman stops before converge" update_stops_when_pacman_f
 check "install.sh: writes state.conf and installs the toolbox with toolbox_copy" install_writes_state
 check "install.sh: the dry-run plan names the state file" install_plan_mentions_state
 check "toolbox: the copy has the right parts and permissions" toolbox_copy_parts
+
+# demiarch update brings a changed CODENAME into the installed toolbox.
+update_brings_new_codename() {
+  fresh_machine; saved_state none "$remote"; make_remote
+  echo Oldname > "$TOOLBOX/CODENAME"
+  echo Nextname > "$remote/core/CODENAME"
+  git -C "$remote" -c user.name=t -c user.email=t@t commit -qam "new codename"
+  git -C "$remote" archive --prefix=Demiarch-test/ -o "$work/remote.tar.gz" HEAD
+  update --no-pacman --no-converge || { cat "$FAKE/out"; return 1; }
+  [[ $(cat "$TOOLBOX/CODENAME") == Nextname ]] || return 1
+  [[ $(DEMIARCH_ROOT=$TOOLBOX demiarch_codename) == Nextname ]]
+}
+check "update: a changed CODENAME reaches the installed toolbox" update_brings_new_codename
 
 # Plain update (and update rebuild) follows the latest stable GitHub release, not main; --ref
 # and a saved DEMIARCH_REF other than main still choose; a failed lookup stops.

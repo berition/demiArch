@@ -10,6 +10,15 @@ export DEMIARCH_ROOT
 
 demiarch_version() { tr -d '\n' < "$DEMIARCH_ROOT/VERSION" 2>/dev/null || echo unknown; }
 
+# The release codename (core/CODENAME), trimmed; empty when the file is missing or empty.
+demiarch_codename() {
+  local name=''
+  [[ -r $DEMIARCH_ROOT/CODENAME ]] && name=$(tr -d '\r' < "$DEMIARCH_ROOT/CODENAME" | tr '\n' ' ')
+  name=${name#"${name%%[![:space:]]*}"}
+  name=${name%"${name##*[![:space:]]}"}
+  printf '%s' "$name"
+}
+
 # Colors only when talking to a real terminal, and never when NO_COLOR is set.
 if [[ -t 1 && -z ${NO_COLOR:-} ]]; then
   C_BOLD=$'\033[1m'  C_DIM=$'\033[2m'   C_RESET=$'\033[0m'

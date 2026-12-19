@@ -593,16 +593,43 @@ desktop_install_hyprland() {
 
 # desktop_os_release: the system calls itself demiArch. /etc/os-release (which wins over Arch's
 # /usr/lib/os-release, so pacman updates do not undo it) is Arch's file with NAME and PRETTY_NAME
-# changed. ID stays arch (and so does ID_LIKE, BUILD_ID and the rest): programs decide what to do
-# from ID, and the demiArch name has capital letters that ID= must not have. A file of your own
-# there (no demiArch marker) is left alone. Follows Arch's file on every converge.
+# changed, plus VERSION_ID and VERSION_CODENAME. PRETTY_NAME is "demiArch <version> (<Codename>)",
+# e.g. "demiArch 0.1.22 (Primavera)", so fastfetch's OS label shows the version and codename; it
+# falls back to "demiArch <version>" without a codename and to "demiArch" when the version is
+# unknown. VERSION_CODENAME is the lowercase codename, as the os-release spec asks, and is left out
+# when there is none. ID stays arch (and so does ID_LIKE, BUILD_ID and the rest): programs decide
+# what to do from ID, and the demiArch name has capital letters that ID= must not have. A file of
+# your own there (no demiArch marker) is left alone. Follows Arch's file on every converge.
 desktop_os_release() {
   local base=$DEMIARCH_DESTDIR/usr/lib/os-release file=$DEMIARCH_DESTDIR/etc/os-release
+  local version codename pretty lower
   [[ -f $base ]] || return 0
   if [[ -e $file && ! -L $file ]] && ! grep -q '^# Written by demiArch' "$file"; then return 0; fi
+  version=$(demiarch_version 2>/dev/null)
+  codename=$(demiarch_codename)
+  lower=${codename,,}
+  if [[ -z $version || $version == unknown ]]; then
+    pretty='demiArch'
+  elif [[ -n $codename ]]; then
+    pretty="demiArch $version ($codename)"
+  else
+    pretty="demiArch $version"
+  fi
   {
-    echo '# Written by demiArch from /usr/lib/os-release: only NAME and PRETTY_NAME differ.'
-    sed -e 's/^NAME=.*/NAME="demiArch"/' -e 's/^PRETTY_NAME=.*/PRETTY_NAME="demiArch (Arch Linux)"/' "$base"
+    echo '# Written by demiArch from /usr/lib/os-release: only NAME, PRETTY_NAME, VERSION_ID and VERSION_CODENAME differ.'
+    awk -v version="$version" -v pretty="$pretty" -v lower="$lower" '
+      function put(key, value) { print key "=\"" value "\""; seen[key] = 1 }
+      /^NAME=/             { put("NAME", "demiArch"); next }
+      /^PRETTY_NAME=/      { put("PRETTY_NAME", pretty); next }
+      /^VERSION_ID=/       { put("VERSION_ID", version); next }
+      /^VERSION_CODENAME=/ { if (lower != "") put("VERSION_CODENAME", lower); next }
+      { print }
+      END {
+        if (!("PRETTY_NAME" in seen)) put("PRETTY_NAME", pretty)
+        if (!("VERSION_ID" in seen)) put("VERSION_ID", version)
+        if (lower != "" && !("VERSION_CODENAME" in seen)) put("VERSION_CODENAME", lower)
+      }
+    ' "$base"
   } | managed_text "$file" 644
 }
 
