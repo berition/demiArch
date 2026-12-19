@@ -1514,7 +1514,8 @@ pill_standard_ok() {
   local css=$repo/desktops/shared/waybar/style.css jsonc=$repo/desktops/shared/waybar/config.jsonc
   local cards settings
   cards=$(awk '/^#custom-settings,$/ { on = 1 } on { print } on && /^}/ { exit }' "$css")
-  for sel in '#custom-window-title,' '#clock,' '#custom-power,' '#tray,' '#custom-mode,'     '#custom-updates,' '#pulseaudio,' '#network,' '#bluetooth,' '#custom-notifications {'     '#custom-menu-0,' '#custom-menu-7,'; do
+  # #108: the tray is no longer a gradient card (see waybar_tray_transparent_ok).
+  for sel in '#custom-window-title,' '#clock,' '#custom-power,' '#custom-mode,'     '#custom-updates,' '#pulseaudio,' '#network,' '#bluetooth,' '#custom-notifications {'     '#custom-menu-0,' '#custom-menu-7,'; do
     grep -qxF "$sel" <<< "$cards" || return 1
   done
   grep -qx '  margin: 4px;' <<< "$cards" || return 1
@@ -1689,6 +1690,45 @@ check "the Apps button has even gaps, matching inner corners and no space label 
   start_button_spacing_ok
 check "every Waybar pill uses the dA Apps button card, colors and corners, and settings shows a gear (#58)" \
   pill_standard_ok
+
+# #108: the system tray has a transparent background with no gradient, normally and on hover, so
+# white tray icons sit on the dark outer bottom right pill. The other bottom right modules keep
+# the @primary -> @tertiary gradient card, and the tray keeps its margins and grouped corners.
+waybar_tray_transparent_ok() {
+  local css=$repo/desktops/shared/waybar/style.css
+  local cards hover tray m
+  cards=$(awk '/^#custom-settings,$/ { on = 1 } on { print } on && /^}/ { exit }' "$css")
+  grep -qx '  background-image: linear-gradient(45deg, @primary, @tertiary);' <<< "$cards" || return 1
+  ! grep -qx '#tray,' <<< "$cards" || return 1
+  for m in custom-mode custom-updates pulseaudio network bluetooth custom-notifications; do
+    grep -qxE "#$m(,| \{)" <<< "$cards" || return 1
+  done
+  hover=$(css_group_last '#custom-settings:hover,')
+  grep -qx '  background-image: linear-gradient(45deg, @tertiary, @primary);' <<< "$hover" || return 1
+  ! grep -qx '#tray:hover,' <<< "$hover" || return 1
+  for m in custom-mode custom-updates pulseaudio network bluetooth custom-notifications; do
+    grep -qxE "#$m:hover(,| \{)" <<< "$hover" || return 1
+  done
+  tray=$(awk 'prev == "#tray," && $0 == "#tray:hover {" { on = 1; print prev } on { print } on && /^}/ { exit } { prev = $0 }' "$css")
+  grep -qx '#tray:hover {' <<< "$tray" || return 1
+  grep -qx '  background-color: transparent;' <<< "$tray" || return 1
+  grep -qx '  background-image: none;' <<< "$tray" || return 1
+  # The transparent rule comes after the hover gradient rule, so it wins.
+  [[ $(grep -n '^#tray,$' "$css" | tail -1 | cut -d: -f1) -gt      $(grep -n '^#custom-settings:hover,$' "$css" | tail -1 | cut -d: -f1) ]] || return 1
+  # No rule that styles #tray (alone or in a group, with or without :hover) paints a gradient or
+  # a non-transparent background.
+  ! awk 'inbody == 0 && /^[^ \}\/*].*[,{]$/ { inbody = 1; hit = 0; bad = 0 }
+    inbody == 1 && /^#tray(:hover)?(,| \{)/ { hit = 1 }
+    inbody == 1 && /\{$/ { inbody = 2 }
+    inbody == 2 && /gradient|background(-color|-image)?:/ && !/transparent|none/ { bad = 1 }
+    inbody != 0 && /^}/ { if (hit && bad) found = 1; inbody = 0 } END { exit found ? 0 : 1 }' "$css" ||
+    return 1
+  # The tray keeps its place inside the pill: same side margins as the other cards, grouped corners.
+  grep -qx '#tray,' <<< "$(css_group_last '#workspaces button,')" || return 1
+  css_group_last_with '#tray,' '^  border-radius:' | grep -qx '  border-radius: 2px 2px 0 0;' || return 1
+}
+check "Waybar tray background is transparent with no gradient card, normally and on hover (#108)" \
+  waybar_tray_transparent_ok
 check "Waybar taskbar padding and gaps match the pills, grouped card corners, even desktop number spacing (#75)" \
   waybar_pill_polish_ok
 # Unified pill inset and card gaps (#80): the taskbar is one outer pill like the clock, system

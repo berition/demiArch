@@ -419,7 +419,6 @@ window#waybar.demiarch-bottom .modules-center {
 #custom-menu-7,
 #clock,
 #custom-power,
-#tray,
 #custom-mode,
 #custom-updates,
 #pulseaudio,
@@ -547,7 +546,6 @@ window#waybar.demiarch-bottom .modules-center {
 #custom-menu-7:hover,
 #clock:hover,
 #custom-power:hover,
-#tray:hover,
 #custom-mode:hover,
 #custom-updates:hover,
 #pulseaudio:hover,
@@ -556,6 +554,17 @@ window#waybar.demiarch-bottom .modules-center {
 #custom-notifications:hover {
   background-color: transparent;
   background-image: linear-gradient(45deg, @tertiary, @primary);
+}
+
+/* The system tray (#108): no gradient card, so monochrome white tray icons (Papirus-Dark, and
+   apps like Steam and Electron) sit directly on the dark outer bottom right pill instead of
+   washing out on the bright gradient. The tray keeps the same margins, padding and grouped
+   corners as the cards next to it, so it lines up with them and collapses cleanly when empty.
+   It comes after the card and hover rules above, and stays transparent on hover too. */
+#tray,
+#tray:hover {
+  background-color: transparent;
+  background-image: none;
 }
 
 /* Grouped corners (#75): neighbouring cards inside the same outer pill have tighter 2px corners
