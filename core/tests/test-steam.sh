@@ -19,7 +19,9 @@ here=$(dirname "$(readlink -f "$0")")
 repo=$(dirname "$here")
 script=$repo/packages/steam/demiarch-steam
 work=$(mktemp -d)
-trap 'touch "$work/steam-stop"; sleep 0.5; rm -rf "$work"' EXIT
+# Installed GE-Proton folders are root's (apps_install_pinned chowns them), so removing the
+# temporary folder needs root when that is allowed without a password.
+trap 'touch "$work/steam-stop"; sleep 0.5; rm -rf "$work" 2>/dev/null || sudo -n rm -rf "$work"' EXIT
 
 passed=0 failed=0
 check() {
@@ -220,11 +222,12 @@ prepare_idempotent() {
   mkdir -p "$STEAM/ubuntu12_32"
   steam_run "$script" prepare || return 1
   [[ ! -s $work/steam-args ]] || return 1   # prepare never starts Steam
-  tar -cf "$H/snap1" -C "$H" --exclude=snap1 .
+  # Snapshots go outside $H: writing them into $H would change the mtime of $H itself.
+  tar -cf "$work/snap1" -C "$H" .
   steam_run "$script" prepare || return 1
   steam_run "$script" prepare || return 1
-  tar -cf "$H/snap2" -C "$H" --exclude=snap1 --exclude=snap2 .
-  cmp -s "$H/snap1" "$H/snap2" && hooked "$STEAM" && skin_ok "$STEAM"
+  tar -cf "$work/snap2" -C "$H" .
+  cmp -s "$work/snap1" "$work/snap2" && hooked "$STEAM" && skin_ok "$STEAM"
 }
 check "prepare is idempotent and does not start Steam" prepare_idempotent
 
@@ -244,6 +247,279 @@ paths_are_millennium_themes() {
     grep -q "steam-matugen.css" "$repo/desktops/shared/matugen/config.toml"
 }
 check "matugen and Millennium settings name no stale steamui/skins path" paths_are_millennium_themes
+
+
+# ── GE-Proton (demiArch #111) ──
+# A fake pinned GE-Proton tarball served by a curl stub, installed by desktop_steam_setup into a
+# temporary DEMIARCH_DESTDIR; and demiarch-steam's default compatibility tool in config.vdf.
+pins=$work/pins
+mkdir -p "$pins/stubs" "$pins/dl"
+make_ge() { # make_ge VERSION: a tarball shaped like the GE-Proton release
+  local v=$1 d=$pins/build.$1
+  rm -rf "$d"; mkdir -p "$d/$v-x86_64/files"
+  printf '"compatibilitytools"\n{\n  "compat_tools"\n  {\n    "%s-x86_64" // Internal name of this tool\n    {\n      "install_path" "."\n    }\n  }\n}\n' "$v" \
+    > "$d/$v-x86_64/compatibilitytool.vdf"
+  echo "$v" > "$d/$v-x86_64/version"
+  tar -czf "$pins/dl/$v.tar.gz" -C "$d" "$v-x86_64"
+}
+make_ge GE-Proton11-19
+make_ge GE-Proton11-18
+make_ge GE-Proton11-17
+sha_of() { sha256sum "$pins/dl/$1.tar.gz" | awk '{ print $1 }'; }
+cat > "$pins/stubs/curl" <<'STUB'
+#!/bin/bash
+out=; url=
+while (( $# )); do
+  case $1 in -o) out=$2; shift ;; https://*) url=$1 ;; esac
+  shift
+done
+echo "$url" >> "$PINS/curl-urls"
+[[ -z ${CURL_FAIL:-} ]] || exit 22
+f=$PINS/dl/$(basename "$url" -x86_64.tar.gz).tar.gz
+[[ -f $f ]] || exit 22
+cp "$f" "$out"
+STUB
+chmod +x "$pins/stubs/curl"
+
+# ge_setup VERSION [VAR=VALUE...]: desktop_steam_setup on a toolbox copy pinned to VERSION.
+ge_setup() {
+  local v=$1 tb=$pins/toolbox.$1; shift
+  rm -rf "$tb"; cp -a "$repo" "$tb"
+  sed -i "s/^DEMIARCH_PROTON_GE_VERSION=.*/DEMIARCH_PROTON_GE_VERSION=$v/; s/^DEMIARCH_PROTON_GE_SHA256=.*/DEMIARCH_PROTON_GE_SHA256=$(sha_of "$v")/" "$tb/lib/apps.sh"
+  env PATH="$pins/stubs:$PATH" PINS="$pins" HOME="$GH" DEMIARCH_ROOT="$tb" DEMIARCH_DESTDIR="$GD" \
+    DEMIARCH_NO_SUDO=1 "$@" bash -c '
+    source "$DEMIARCH_ROOT/lib/common.sh"
+    source "$DEMIARCH_ROOT/lib/ui.sh"
+    source "$DEMIARCH_ROOT/lib/state.sh"
+    source "$DEMIARCH_ROOT/lib/packages.sh"
+    source "$DEMIARCH_ROOT/lib/desktop.sh"
+    desktop_steam_setup' > "$pins/out" 2>&1
+}
+ge_fresh() {
+  GD=$work/ge-dest.$RANDOM$RANDOM; GH=$work/ge-home.$RANDOM$RANDOM
+  mkdir -p "$GD" "$GH"
+  : > "$pins/curl-urls"
+}
+GTOOLS() { echo "$GD/usr/share/steam/compatibilitytools.d"; }
+marker_of() { cat "$1/.demiarch-version" 2>/dev/null; }
+
+ge_install_fresh() {
+  ge_fresh
+  ge_setup GE-Proton11-19 || { cat "$pins/out"; return 1; }
+  local t; t=$(GTOOLS)
+  [[ $(marker_of "$t/GE-Proton11-19") == GE-Proton11-19 ]] || { cat "$pins/out"; ls -la "$t"; return 1; }
+  [[ -f $t/GE-Proton11-19/compatibilitytool.vdf && -f $t/GE-Proton11-19/version ]] || return 1
+  [[ ! -e $t/GE-Proton11-19/GE-Proton11-19-x86_64 ]] || return 1
+  [[ $(cat "$GD/usr/share/demiarch/proton-ge-version") == GE-Proton11-19 ]] || return 1
+  grep -q 'releases/download/GE-Proton11-19/GE-Proton11-19-x86_64.tar.gz' "$pins/curl-urls" || return 1
+  # Running again downloads nothing.
+  : > "$pins/curl-urls"
+  ge_setup GE-Proton11-19 || return 1
+  ! grep -q GE-Proton "$pins/curl-urls"
+}
+check "GE-Proton: desktop_steam_setup installs the pinned release in compatibilitytools.d/<version> (#111)" ge_install_fresh
+
+ge_upgrade_keeps_previous() {
+  ge_fresh
+  ge_setup GE-Proton11-17 || return 1
+  ge_setup GE-Proton11-18 || return 1
+  local t; t=$(GTOOLS)
+  [[ -d $t/GE-Proton11-17 && -d $t/GE-Proton11-18 ]] || { ls "$t"; return 1; }
+  # Tools installed by hand or by a package have no marker and stay.
+  # compatibilitytools.d is root's after the install, like on a real machine.
+  if [[ -w $t ]]; then mkdir -p "$t/GE-Proton9-1" "$t/proton-custom"
+  else sudo -n mkdir -p "$t/GE-Proton9-1" "$t/proton-custom"; fi
+  ge_setup GE-Proton11-19 || return 1
+  [[ $(marker_of "$t/GE-Proton11-19") == GE-Proton11-19 ]] || return 1
+  [[ -d $t/GE-Proton11-18 && ! -e $t/GE-Proton11-17 ]] || { ls "$t"; return 1; }
+  [[ -d $t/GE-Proton9-1 && -d $t/proton-custom ]] || return 1
+  [[ $(cat "$GD/usr/share/demiarch/proton-ge-version") == GE-Proton11-19 ]]
+}
+check "GE-Proton: an upgrade keeps the previous demiArch version (N-1), prunes older ones, keeps other tools" \
+  ge_upgrade_keeps_previous
+
+ge_dry_run_and_failures() {
+  ge_fresh
+  ge_setup GE-Proton11-19 DEMIARCH_DRY_RUN=1 || return 1
+  grep -q 'would install GE-Proton GE-Proton11-19' "$pins/out" || { cat "$pins/out"; return 1; }
+  [[ ! -e $GD/usr/share/steam && ! -e $GD/usr/share/demiarch/proton-ge-version && ! -s $pins/curl-urls ]] || return 1
+  ge_setup GE-Proton11-19 DEMIARCH_SKIP_PACKAGES=1 || return 1
+  [[ ! -e $GD/usr/share/steam && ! -s $pins/curl-urls ]] || return 1
+  # A failed download or a bad checksum installs nothing and records nothing.
+  ge_setup GE-Proton11-19 CURL_FAIL=1 || return 1
+  [[ ! -e $GD/usr/share/steam/compatibilitytools.d/GE-Proton11-19 && ! -e $GD/usr/share/demiarch/proton-ge-version ]] || return 1
+  local tb_bad=1
+  ge_setup GE-Proton11-19 || return 1
+  # A bad checksum on an upgrade leaves the installed versions alone.
+  sed -i 's/^/x/' "$pins/dl/GE-Proton11-18.tar.gz"
+  ge_setup GE-Proton11-18 || return 1
+  sed -i 's/^x//' "$pins/dl/GE-Proton11-18.tar.gz"
+  [[ $tb_bad == 1 && ! -e $GD/usr/share/steam/compatibilitytools.d/GE-Proton11-18 ]] || return 1
+  [[ $(cat "$GD/usr/share/demiarch/proton-ge-version") == GE-Proton11-19 ]]
+}
+check "GE-Proton: dry run, --skip-packages, a failed download and a bad checksum change nothing" ge_dry_run_and_failures
+
+ge_foreign_same_version_kept() {
+  ge_fresh
+  local t; t=$(GTOOLS)
+  mkdir -p "$t/GE-Proton11-19"
+  echo mine > "$t/GE-Proton11-19/version"
+  ge_setup GE-Proton11-19 || return 1
+  [[ $(cat "$t/GE-Proton11-19/version") == mine && ! -e $t/GE-Proton11-19/.demiarch-version ]] || return 1
+  ! grep -q GE-Proton "$pins/curl-urls" || return 1
+  [[ $(cat "$GD/usr/share/demiarch/proton-ge-version") == GE-Proton11-19 ]]
+}
+check "GE-Proton: a folder of the pinned version that demiArch did not install is left alone" ge_foreign_same_version_kept
+
+# demiarch-steam and config.vdf
+PTOOLS=$work/ptools
+mkdir -p "$PTOOLS/GE-Proton11-19" "$PTOOLS/GE-Proton11-18" "$work/pshare"
+cp "$pins/build.GE-Proton11-19/GE-Proton11-19-x86_64/compatibilitytool.vdf" "$PTOOLS/GE-Proton11-19/"
+cp "$pins/build.GE-Proton11-18/GE-Proton11-18-x86_64/compatibilitytool.vdf" "$PTOOLS/GE-Proton11-18/"
+pin_active() { echo "$1" > "$work/pshare/proton-ge-version"; }
+proton_run() {
+  steam_run env DEMIARCH_PROTON_GE_VERSION_FILE="$work/pshare/proton-ge-version" \
+    DEMIARCH_STEAM_COMPAT_TOOLS="$PTOOLS" "$@"
+}
+VDF() { echo "$STEAM/config/config.vdf"; }
+# no_vdf_temp: no leftover .config.vdf.* temp file from the atomic config.vdf rewrite.
+no_vdf_temp() {
+  local f
+  for f in "$STEAM/config"/.config.vdf.*; do [[ -e $f ]] && return 1; done
+  return 0
+}
+default_name() { python3 - "$(VDF)" <<'PY'
+import re, sys
+try:
+    s = open(sys.argv[1]).read()
+except OSError:
+    sys.exit(0)
+# "0" may come before or after the per-game mappings, so find the CompatToolMapping block
+# and look for its "0" entry anywhere inside it.
+m = re.search(r'"CompatToolMapping"\s*\{', s)
+if not m:
+    sys.exit(0)
+depth, i = 1, m.end()
+while i < len(s) and depth:
+    depth += {"{": 1, "}": -1}.get(s[i], 0)
+    i += 1
+block = s[m.end():i - 1]
+z = re.search(r'"0"\s*\{\s*"name"\s*"([^"]*)"', block)
+print(z.group(1) if z else "")
+PY
+}
+write_vdf() { # write_vdf [DEFAULT]: config.vdf with a per-game mapping and optionally default "0"
+  mkdir -p "$STEAM/config" "$STEAM/ubuntu12_32"
+  {
+    printf '"InstallConfigStore"\n{\n\t"Software"\n\t{\n\t\t"Valve"\n\t\t{\n\t\t\t"Steam"\n\t\t\t{\n'
+    printf '\t\t\t\t"AutoUpdateWindowEnabled"\t\t"0"\n\t\t\t\t"CompatToolMapping"\n\t\t\t\t{\n'
+    [[ -z ${1:-} ]] || printf '\t\t\t\t\t"0"\n\t\t\t\t\t{\n\t\t\t\t\t\t"name"\t\t"%s"\n\t\t\t\t\t\t"config"\t\t""\n\t\t\t\t\t\t"priority"\t\t"250"\n\t\t\t\t\t}\n' "$1"
+    printf '\t\t\t\t\t"1234"\n\t\t\t\t\t{\n\t\t\t\t\t\t"name"\t\t"proton_9"\n\t\t\t\t\t}\n'
+    printf '\t\t\t\t}\n\t\t\t}\n\t\t}\n\t}\n}\n'
+  } > "$(VDF)"
+}
+pstate() { cat "$H/.local/state/demiarch/proton-ge-default" 2>/dev/null; }
+
+proton_unset_default() {
+  new_home; pin_active GE-Proton11-19
+  write_vdf
+  proton_run "$script" || return 1
+  [[ $(default_name) == GE-Proton11-19-x86_64 && $(pstate) == GE-Proton11-19-x86_64 ]] || return 1
+  grep -q '"1234"' "$(VDF)" && grep -q 'proton_9' "$(VDF)" && grep -q 'AutoUpdateWindowEnabled' "$(VDF)" || return 1
+  grep -Eq '"priority"[[:space:]]*"250"' "$(VDF)" && no_vdf_temp
+}
+check "GE-Proton default: \"0\" set to the pinned tool when unset; per-game mappings kept" proton_unset_default
+
+proton_missing_config() {
+  new_home; pin_active GE-Proton11-19
+  mkdir -p "$STEAM/ubuntu12_32"
+  proton_run "$script" prepare || return 1
+  [[ $(default_name) == GE-Proton11-19-x86_64 && $(pstate) == GE-Proton11-19-x86_64 ]] || return 1
+  # No Steam folder yet, and no bootstrap to unpack one: nothing is created. (With the
+  # bootstrap there, prepare unpacks it first, as it always did, and the new Steam folder
+  # then gets the default like any other.)
+  new_home; pin_active GE-Proton11-19
+  proton_run env DEMIARCH_STEAM_BOOTSTRAP="$work/no-bootstrap.tar.xz" "$script" prepare || return 1
+  [[ ! -e $STEAM/config && ! -e $H/.steam && ! -e $STEAM ]] || return 1
+  # Without Millennium either, prepare still leaves an account without Steam alone.
+  new_home; pin_active GE-Proton11-19
+  proton_run env DEMIARCH_STEAM_BOOTSTRAP="$work/no-bootstrap.tar.xz" DEMIARCH_MILLENNIUM_DIR="$work/no-millennium" \
+    "$script" prepare || return 1
+  [[ ! -e $STEAM/config && ! -e $H/.steam && ! -e $STEAM ]]
+}
+check "GE-Proton default: a missing config.vdf is created by prepare; no Steam folder means nothing is written" proton_missing_config
+
+proton_missing_mapping() {
+  new_home; pin_active GE-Proton11-19
+  mkdir -p "$STEAM/config" "$STEAM/ubuntu12_32"
+  printf '"InstallConfigStore"\n{\n\t"Software"\n\t{\n\t\t"Valve"\n\t\t{\n\t\t\t"Steam"\n\t\t\t{\n\t\t\t\t"AutoUpdateWindowEnabled"\t\t"0"\n\t\t\t}\n\t\t}\n\t}\n}\n' > "$(VDF)"
+  proton_run "$script" || return 1
+  [[ $(default_name) == GE-Proton11-19-x86_64 ]] && grep -q AutoUpdateWindowEnabled "$(VDF)" &&
+    [[ $(grep -c InstallConfigStore "$(VDF)") == 1 ]]
+}
+check "GE-Proton default: a config.vdf without CompatToolMapping gets the section" proton_missing_mapping
+
+proton_advances_previous() {
+  new_home; pin_active GE-Proton11-18
+  write_vdf
+  proton_run "$script" || return 1
+  [[ $(default_name) == GE-Proton11-18-x86_64 ]] || return 1
+  pin_active GE-Proton11-19
+  proton_run "$script" || return 1
+  [[ $(default_name) == GE-Proton11-19-x86_64 && $(pstate) == GE-Proton11-19-x86_64 ]] || return 1
+  grep -q '"1234"' "$(VDF)"
+}
+check "GE-Proton default: \"0\" moves to the new pin when it still names the previous demiArch version" proton_advances_previous
+
+proton_user_choice_kept() {
+  new_home; pin_active GE-Proton11-18
+  write_vdf
+  proton_run "$script" || return 1
+  write_vdf proton_experimental
+  cp "$(VDF)" "$H/before"
+  pin_active GE-Proton11-19
+  proton_run "$script" || return 1
+  proton_run "$script" prepare || return 1
+  cmp -s "$H/before" "$(VDF)" && [[ $(pstate) == GE-Proton11-18-x86_64 ]]
+}
+check "GE-Proton default: a default the user chose (Proton Experimental) is never changed" proton_user_choice_kept
+
+proton_user_choice_without_state() {
+  new_home; pin_active GE-Proton11-19
+  write_vdf GE-Proton9-1
+  cp "$(VDF)" "$H/before"
+  proton_run "$script" || return 1
+  cmp -s "$H/before" "$(VDF)" && [[ ! -e $H/.local/state/demiarch/proton-ge-default ]]
+}
+check "GE-Proton default: an existing other default is kept when demiArch never set one" proton_user_choice_without_state
+
+proton_skips_running_steam() {
+  new_home; pin_active GE-Proton11-19
+  write_vdf
+  cp "$(VDF)" "$H/before"
+  # A fake running Steam client of this account.
+  cp "$(command -v sleep)" "$work/steam"
+  "$work/steam" 20 & local fake=$!
+  sleep 0.3
+  proton_run "$script" prepare; local rc=$?
+  local same=1; cmp -s "$H/before" "$(VDF)" || same=0
+  kill "$fake" 2>/dev/null; wait "$fake" 2>/dev/null
+  (( rc == 0 && same == 1 )) || return 1
+  [[ ! -e $H/.local/state/demiarch/proton-ge-default ]] || return 1
+  proton_run "$script" prepare || return 1
+  [[ $(default_name) == GE-Proton11-19-x86_64 ]]
+}
+check "GE-Proton default: config.vdf is not edited while Steam is running" proton_skips_running_steam
+
+proton_broken_config_kept() {
+  new_home; pin_active GE-Proton11-19
+  mkdir -p "$STEAM/config" "$STEAM/ubuntu12_32"
+  printf '"InstallConfigStore"\n{\n\t"Software"\n' > "$(VDF)"
+  cp "$(VDF)" "$H/before"
+  proton_run "$script" || return 1
+  cmp -s "$H/before" "$(VDF)" && [[ -s $work/steam-args ]]
+}
+check "GE-Proton default: a config.vdf that cannot be parsed is left alone and Steam still starts" proton_broken_config_kept
 
 printf '\n%d passed, %d failed\n' "$passed" "$failed"
 (( failed == 0 ))

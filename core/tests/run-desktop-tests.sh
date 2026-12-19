@@ -1644,6 +1644,20 @@ check "btop reloads its theme on SIGUSR2 from matugen, and the launcher starts b
 check "Spicetify is pinned with its update check off" spicetify_pinned
 check "Millennium and Material-Theme are pinned, with Millennium's updaters off" steam_millennium_pinned
 check "demiarch-steam hooks Millennium in and installs the skin in millennium/themes" steam_hooked_from_second_start
+
+# GE-Proton (demiArch #111): pinned with a SHA-256 and installed by desktop_steam_setup into
+# Steam's system-wide compatibilitytools.d; demiarch-steam sets it as Steam's default tool
+# (CompatToolMapping "0") by the internal name in its compatibilitytool.vdf. More cases are in
+# test-steam.sh and run-update-tests.sh.
+ge_proton_pinned() {
+  grep -Eq '^DEMIARCH_PROTON_GE_VERSION=GE-Proton[A-Za-z0-9._-]+$' "$repo/lib/apps.sh"     && grep -Eq '^DEMIARCH_PROTON_GE_SHA256=[0-9a-f]{64}$' "$repo/lib/apps.sh" || return 1
+  grep -q 'steam_proton_ge_setup' "$repo/lib/apps.sh" || return 1
+  grep -q 'compatibilitytools.d' "$repo/lib/apps.sh" || return 1
+  grep -q 'proton-ge-version' "$repo/lib/apps.sh" && grep -q 'proton-ge-version' "$repo/packages/steam/demiarch-steam" || return 1
+  grep -q 'compatibilitytool.vdf' "$repo/packages/steam/demiarch-steam" || return 1
+  grep -q 'proton_default' "$repo/packages/steam/demiarch-steam"
+}
+check "GE-Proton is pinned with a SHA-256 and demiarch-steam makes it Steam's default (#111)" ge_proton_pinned
 check "real graphics never get the virtual machine's software renderer" no_software_render_next_to_real_gpu
 check "an old hardware layer loses the VM lines on a real NVIDIA desktop" old_vm_block_dropped
 check "NVIDIA keeps video memory over suspend, with the sleep services on" nvidia_sleep_set_up

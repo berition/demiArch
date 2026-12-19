@@ -16,7 +16,7 @@ unset DEMIARCH_LIB32_DRIVERS DEMIARCH_LOCAL_CONF DEMIARCH_DRY_RUN DEMIARCH_PROFI
 tests_directory=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 repo=$(cd "$tests_directory/.." && pwd)
 fixtures=$tests_directory/fixtures
-work=$(mktemp -d)
+work=$(mktemp -d); export work
 trap 'rm -rf "$work"' EXIT
 
 passed=0 failed=0
@@ -66,6 +66,18 @@ if [[ $* == *releases/latest* ]]; then
   printf "{\"tag_name\": \"%s\", \"prerelease\": false}\n" "${FAKE_LATEST-v9.9.9}"
   exit 0
 fi
+# GE-Proton (demiArch #111): never the real ~600 MB download. The fake release tarballs in
+# $work/ge-dl are served instead; an unknown one fails like a missing download.
+for a in "$@"; do
+  case $a in
+    https://github.com/GloriousEggroll/proton-ge-custom/releases/download/*)
+      out=; prev=
+      for b in "$@"; do [[ $prev == -o ]] && out=$b; prev=$b; done
+      v=$(basename "$a" -x86_64.tar.gz)
+      [[ -z ${FAKE_GE_CURL_FAIL:-} && -f $work/ge-dl/$v.tar.gz ]] || exit 22
+      cp "$work/ge-dl/$v.tar.gz" "$out"; exit 0 ;;
+  esac
+done
 exec /usr/bin/curl "$@"'
 stub matugen 'echo "matugen $*" >> "$FAKE/calls"'
 stub sudo 'echo "sudo $*" >> "$FAKE/calls"
@@ -1160,6 +1172,136 @@ converge_dry_run_steam() {
     && ! -e $h/.local/state/demiarch/steam-matugen.css && ! -e $FAKE/root/usr/share/demiarch/steam-skins ]]
 }
 check "converge --dry-run: reports demiarch-steam and the Millennium settings and writes nothing (#97)"   converge_dry_run_steam
+
+
+# GE-Proton (demiArch #111): converge runs desktop_steam_setup, which installs the pinned
+# GE-Proton through apps_install_pinned into compatibilitytools.d/<version> and names it in
+# /usr/share/demiarch/proton-ge-version. The previous demiArch-managed version stays (N-1),
+# older demiArch-managed ones are pruned, and tools demiArch did not install are never touched.
+# curl is the stub above, which serves the fake tarballs in $work/ge-dl.
+ge_dl=$work/ge-dl
+mkdir -p "$ge_dl"
+make_ge() { # make_ge VERSION: a tarball shaped like the GE-Proton release
+  local v=$1 d=$work/ge-build.$1
+  rm -rf "$d"; mkdir -p "$d/$v-x86_64/files"
+  printf '"compatibilitytools"\n{\n  "compat_tools"\n  {\n    "%s-x86_64" // Internal name of this tool\n    {\n      "install_path" "."\n    }\n  }\n}\n' "$v" \
+    > "$d/$v-x86_64/compatibilitytool.vdf"
+  echo "$v" > "$d/$v-x86_64/version"
+  tar -czf "$ge_dl/$v.tar.gz" -C "$d" "$v-x86_64"
+}
+make_ge GE-Proton11-19
+make_ge GE-Proton11-18
+make_ge GE-Proton11-17
+ge_pin() { # ge_pin VERSION: pin VERSION (with its fake tarball's checksum) in this toolbox
+  sed -i "s/^DEMIARCH_PROTON_GE_VERSION=.*/DEMIARCH_PROTON_GE_VERSION=$1/; s/^DEMIARCH_PROTON_GE_SHA256=.*/DEMIARCH_PROTON_GE_SHA256=$(sha256sum "$ge_dl/$1.tar.gz" | awk '{ print $1 }')/" \
+    "$TOOLBOX/lib/apps.sh"
+  grep -qx "DEMIARCH_PROTON_GE_VERSION=$1" "$TOOLBOX/lib/apps.sh"
+}
+ge_tools() { echo "$FAKE/root/usr/share/steam/compatibilitytools.d"; }
+ge_record() { echo "$FAKE/root/usr/share/demiarch/proton-ge-version"; }
+ge_marker() { cat "$1/.demiarch-version" 2>/dev/null; }
+ge_downloads() { grep -c 'proton-ge-custom/releases/download' "$FAKE/calls" || true; }
+# Tools installed by hand or by a package carry no .demiarch-version.
+ge_foreign_tool() {
+  local d; d=$(ge_tools)/$1
+  if [[ -w $(ge_tools) ]]; then mkdir -p "$d"; else sudo -n mkdir -p "$d"; fi
+}
+
+converge_installs_ge_proton() {
+  local t
+  grep -qx 'DEMIARCH_PROTON_GE_VERSION=GE-Proton11-19' "$repo/lib/apps.sh" || return 1
+  grep -Eq '^DEMIARCH_PROTON_GE_SHA256=[0-9a-f]{64}$' "$repo/lib/apps.sh" || return 1
+  fresh_machine; saved_state standard
+  ge_pin GE-Proton11-19 || return 1
+  run converge || { cat "$FAKE/out"; return 1; }
+  t=$(ge_tools)
+  [[ $(ge_marker "$t/GE-Proton11-19") == GE-Proton11-19 ]] || { cat "$FAKE/out"; ls -la "$t"; return 1; }
+  [[ -f $t/GE-Proton11-19/compatibilitytool.vdf && -f $t/GE-Proton11-19/version ]] || return 1
+  [[ ! -e $t/GE-Proton11-19/GE-Proton11-19-x86_64 ]] || return 1
+  grep -q '"GE-Proton11-19-x86_64"' "$t/GE-Proton11-19/compatibilitytool.vdf" || return 1
+  [[ $(cat "$(ge_record)") == GE-Proton11-19 ]] || return 1
+  grep -q 'releases/download/GE-Proton11-19/GE-Proton11-19-x86_64.tar.gz' "$FAKE/calls" || return 1
+  # The download gets more than the usual 300 s.
+  grep 'proton-ge-custom' "$FAKE/calls" | grep -q -- '--max-time 1200' || return 1
+  # A second converge downloads nothing and changes nothing.
+  : > "$FAKE/calls"
+  run converge || { cat "$FAKE/out"; return 1; }
+  [[ $(ge_downloads) == 0 && $(ge_marker "$t/GE-Proton11-19") == GE-Proton11-19 ]]
+}
+check "converge: the pinned GE-Proton goes into compatibilitytools.d/<version> and is named in proton-ge-version (#111)" \
+  converge_installs_ge_proton
+
+converge_dry_run_ge_proton() {
+  fresh_machine; saved_state standard
+  ge_pin GE-Proton11-19 || return 1
+  run converge --dry-run || { cat "$FAKE/out"; return 1; }
+  out_has 'would install GE-Proton GE-Proton11-19' || { cat "$FAKE/out"; return 1; }
+  [[ ! -e $FAKE/root/usr/share/steam && ! -e $(ge_record) && $(ge_downloads) == 0 ]] || return 1
+  # --skip-packages leaves it out too.
+  fresh_machine; saved_state standard
+  ge_pin GE-Proton11-19 || return 1
+  run converge --skip-packages || { cat "$FAKE/out"; return 1; }
+  [[ ! -e $(ge_tools)/GE-Proton11-19 && ! -e $(ge_record) && $(ge_downloads) == 0 ]]
+}
+check "converge --dry-run: reports the pinned GE-Proton and writes nothing; --skip-packages leaves it out (#111)" \
+  converge_dry_run_ge_proton
+
+converge_ge_proton_keeps_previous() {
+  local t
+  fresh_machine; saved_state standard
+  ge_pin GE-Proton11-17 || return 1
+  run converge || { cat "$FAKE/out"; return 1; }
+  ge_pin GE-Proton11-18 || return 1
+  run converge || { cat "$FAKE/out"; return 1; }
+  t=$(ge_tools)
+  [[ -d $t/GE-Proton11-17 && -d $t/GE-Proton11-18 ]] || { ls "$t"; return 1; }
+  ge_foreign_tool GE-Proton9-1
+  ge_foreign_tool proton-custom
+  ge_pin GE-Proton11-19 || return 1
+  run converge || { cat "$FAKE/out"; return 1; }
+  [[ $(ge_marker "$t/GE-Proton11-19") == GE-Proton11-19 ]] || { cat "$FAKE/out"; return 1; }
+  [[ -d $t/GE-Proton11-18 && ! -e $t/GE-Proton11-17 ]] || { ls "$t"; return 1; }
+  [[ $(ge_marker "$t/GE-Proton11-18") == GE-Proton11-18 ]] || return 1
+  [[ -d $t/GE-Proton9-1 && -d $t/proton-custom ]] || { ls "$t"; return 1; }
+  [[ ! -e $t/GE-Proton9-1/.demiarch-version ]] || return 1
+  [[ $(cat "$(ge_record)") == GE-Proton11-19 ]] || return 1
+  # Converging again keeps the same N-1.
+  run converge || { cat "$FAKE/out"; return 1; }
+  [[ -d $t/GE-Proton11-18 && -d $t/GE-Proton11-19 && -d $t/GE-Proton9-1 && -d $t/proton-custom ]]
+}
+check "converge: a GE-Proton upgrade keeps the previous demiArch version (N-1), prunes older ones, keeps other tools (#111)" \
+  converge_ge_proton_keeps_previous
+
+converge_ge_proton_failures_and_foreign() {
+  local t
+  # A failed download or a bad checksum installs nothing and records nothing.
+  fresh_machine; saved_state standard
+  ge_pin GE-Proton11-19 || return 1
+  export FAKE_GE_CURL_FAIL=1; run converge; unset FAKE_GE_CURL_FAIL || { cat "$FAKE/out"; return 1; }
+  t=$(ge_tools)
+  [[ ! -e $t/GE-Proton11-19 && ! -e $(ge_record) ]] || return 1
+  sed -i 's/^DEMIARCH_PROTON_GE_SHA256=.*/DEMIARCH_PROTON_GE_SHA256=0000000000000000000000000000000000000000000000000000000000000000/' \
+    "$TOOLBOX/lib/apps.sh"
+  run converge || { cat "$FAKE/out"; return 1; }
+  [[ ! -e $t/GE-Proton11-19 && ! -e $(ge_record) ]] || return 1
+  out_has 'does not match its pinned checksum' || { cat "$FAKE/out"; return 1; }
+  # The next converge, with the right checksum, installs it.
+  ge_pin GE-Proton11-19 || return 1
+  run converge || { cat "$FAKE/out"; return 1; }
+  [[ $(ge_marker "$t/GE-Proton11-19") == GE-Proton11-19 ]] || return 1
+
+  # A folder of the pinned version's name that demiArch did not install is left alone.
+  fresh_machine; saved_state standard
+  ge_pin GE-Proton11-19 || return 1
+  t=$(ge_tools)
+  mkdir -p "$t/GE-Proton11-19"
+  echo mine > "$t/GE-Proton11-19/version"
+  run converge || { cat "$FAKE/out"; return 1; }
+  [[ $(cat "$t/GE-Proton11-19/version") == mine && ! -e $t/GE-Proton11-19/.demiarch-version ]] || return 1
+  [[ $(ge_downloads) == 0 && $(cat "$(ge_record)") == GE-Proton11-19 ]]
+}
+check "converge: a failed GE-Proton download or bad checksum changes nothing; a foreign folder of the pinned version is kept (#111)" \
+  converge_ge_proton_failures_and_foreign
 
 echo "$passed passed, $failed failed"
 (( failed == 0 ))
