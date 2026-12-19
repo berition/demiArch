@@ -19,6 +19,10 @@ desktop setting back in line with the current release.
 [![Latest release](https://img.shields.io/github/v/release/berition/demiArch?sort=semver)](https://github.com/berition/demiArch/releases/latest)
 [![ISO build](https://img.shields.io/github/actions/workflow/status/berition/demiArch/build-iso.yml?branch=main&label=ISO%20build)](https://github.com/berition/demiArch/actions/workflows/build-iso.yml)
 
+<p align="center">
+  <img src="docs/images/tiling.webp" alt="demiArch in Tiling mode: Ghostty with fastfetch, Nautilus, and btop" width="100%">
+</p>
+
 > **This always erases every disk you choose, completely.** demiArch does not
 > dual-boot, does not keep or reuse old partitions, and does not install next
 > to another system. Back up anything you want to keep first. A real install
@@ -59,6 +63,12 @@ the desktop starts in, and your choice is kept across logins. Both modes
 share the same panels, in-place window minimize and restore from the
 taskbar, and the global app menu of the focused app in the top panel.
 
+<p align="center">
+  <img src="docs/images/standard.webp" alt="demiArch in Standard mode with a floating Nautilus window" width="100%">
+</p>
+
+<em>Standard mode, with a floating Nautilus window.</em>
+
 ### Six floating Waybar pills, plus per-workspace taskbar pills
 
 Two transparent bars carry six floating pills, each anchored flush to a
@@ -98,6 +108,13 @@ they read as one piece.
   only the inner corner rounded. Keyboard-launched menus stay centered. The
   selected row is filled with the matugen accent gradient, from `primary`
   to `tertiary`, with dark text, so it is easy to spot.
+
+<p align="center">
+  <img src="docs/images/rofi.webp" alt="The dA Settings Hub as a corner-anchored Rofi menu" width="100%">
+</p>
+
+<em>The `dA` Settings Hub, opened as a corner-anchored Rofi menu.</em>
+
 - **Wallpaper-driven colors.** matugen generates the palette from the
   current wallpaper for Hyprland, Waybar, Rofi, SwayNC, Ghostty, and more.
   `Super+Alt+B` goes to the next wallpaper, `Super+Alt+C` takes colors from
