@@ -239,6 +239,165 @@ wiz_plain_row() {
   wiz_row "${color}${fitted}${C_RESET}" "${#fitted}"
 }
 
+
+# wiz_feed_clean: prints a log line as plain text the terminal draws one column per
+# character where it can: escape sequences (CSI, OSC, and other ESC sequences) and
+# control characters are removed, and each tab becomes one space.
+# sed runs in the C locale: in some locales, such as en_US.utf8, GNU sed rejects the
+# ranges below ("Invalid range end") and prints nothing.
+wiz_feed_clean() {
+  printf '%s\n' "$1" | LC_ALL=C sed -E ':a
+    s/\x1b\][^\x07\x1b]*(\x07|\x1b\\)//g
+    s/\x1b\[[0-?]*[ -/]*[@-~]//g
+    s/\x1b[ -/]*[0-~]//g
+    ta
+    s/\x1b//g
+    s/[\x00-\x08\x0b-\x1f\x7f]//g
+    s/\t/ /g'
+}
+
+# wiz_char_cols CODEPOINT: terminal columns for one character. East Asian wide and
+# fullwidth characters, and emoji, take two columns. Combining marks, joiners and
+# variation selectors take none. Everything else takes one.
+wiz_char_cols() {
+  local cp=$1
+  if (( cp < 0x300 )); then
+    WIZ_CHAR_COLS=1
+  elif (( (cp >= 0x300 && cp <= 0x36f) || (cp >= 0x483 && cp <= 0x489) || (cp >= 0x591 && cp <= 0x5bd)
+       || cp == 0x5bf || (cp >= 0x5c1 && cp <= 0x5c2) || (cp >= 0x5c4 && cp <= 0x5c5) || cp == 0x5c7
+       || (cp >= 0x610 && cp <= 0x61a) || (cp >= 0x64b && cp <= 0x65f) || cp == 0x670
+       || (cp >= 0x6d6 && cp <= 0x6dc) || (cp >= 0x6df && cp <= 0x6e4) || (cp >= 0x6e7 && cp <= 0x6e8)
+       || (cp >= 0x6ea && cp <= 0x6ed) || cp == 0x711 || (cp >= 0x730 && cp <= 0x74a)
+       || (cp >= 0x7a6 && cp <= 0x7b0) || (cp >= 0x7eb && cp <= 0x7f3) || (cp >= 0x816 && cp <= 0x819)
+       || (cp >= 0x81b && cp <= 0x823) || (cp >= 0x825 && cp <= 0x827) || (cp >= 0x829 && cp <= 0x82d)
+       || (cp >= 0x859 && cp <= 0x85b) || (cp >= 0x8d3 && cp <= 0x8e1) || (cp >= 0x8e3 && cp <= 0x902)
+       || cp == 0x93a || cp == 0x93c || (cp >= 0x941 && cp <= 0x948) || cp == 0x94d
+       || (cp >= 0x951 && cp <= 0x957) || (cp >= 0x962 && cp <= 0x963) || cp == 0x981
+       || cp == 0x9bc || (cp >= 0x9c1 && cp <= 0x9c4) || cp == 0x9cd || cp == 0x9e2 || cp == 0x9e3
+       || (cp >= 0xa01 && cp <= 0xa02) || cp == 0xa3c || (cp >= 0xa41 && cp <= 0xa42)
+       || (cp >= 0xa47 && cp <= 0xa48) || (cp >= 0xa4b && cp <= 0xa4d) || cp == 0xa51
+       || (cp >= 0xa70 && cp <= 0xa71) || cp == 0xa75 || (cp >= 0xa81 && cp <= 0xa82) || cp == 0xabc
+       || (cp >= 0xac1 && cp <= 0xac5) || (cp >= 0xac7 && cp <= 0xac8) || cp == 0xacd
+       || (cp >= 0xae2 && cp <= 0xae3) || (cp >= 0xb01 && cp <= 0xb02) || cp == 0xb3c
+       || cp == 0xb3f || (cp >= 0xb41 && cp <= 0xb44) || cp == 0xb4d || (cp >= 0xb56 && cp <= 0xb57)
+       || (cp >= 0xb62 && cp <= 0xb63) || cp == 0xb82 || cp == 0xbc0 || cp == 0xbcd
+       || (cp >= 0xc00 && cp <= 0xc04) || (cp >= 0xc3c && cp <= 0xc40) || (cp >= 0xc46 && cp <= 0xc48)
+       || (cp >= 0xc4a && cp <= 0xc4d) || (cp >= 0xc55 && cp <= 0xc56) || (cp >= 0xc62 && cp <= 0xc63)
+       || (cp >= 0xc81 && cp <= 0xc82) || cp == 0xcbc || cp == 0xcbf || cp == 0xcc6
+       || (cp >= 0xccc && cp <= 0xccd) || (cp >= 0xce2 && cp <= 0xce3) || (cp >= 0xd00 && cp <= 0xd02)
+       || (cp >= 0xd3b && cp <= 0xd3c) || (cp >= 0xd41 && cp <= 0xd44) || cp == 0xd4d
+       || (cp >= 0xd62 && cp <= 0xd63) || cp == 0xd81 || cp == 0xdca || (cp >= 0xdd2 && cp <= 0xdd4)
+       || cp == 0xdd6 || (cp >= 0xe31 && cp <= 0xe31) || (cp >= 0xe34 && cp <= 0xe3a)
+       || (cp >= 0xe47 && cp <= 0xe4e) || (cp >= 0xeb1 && cp <= 0xeb1) || (cp >= 0xeb4 && cp <= 0xebc)
+       || (cp >= 0xec8 && cp <= 0xece) || (cp >= 0xf18 && cp <= 0xf19) || cp == 0xf35 || cp == 0xf37
+       || cp == 0xf39 || (cp >= 0xf71 && cp <= 0xf7e) || (cp >= 0xf80 && cp <= 0xf84)
+       || (cp >= 0xf86 && cp <= 0xf87) || (cp >= 0xf8d && cp <= 0xf97) || (cp >= 0xf99 && cp <= 0xfbc)
+       || cp == 0xfc6 || (cp >= 0x102d && cp <= 0x1030) || (cp >= 0x1032 && cp <= 0x1037)
+       || (cp >= 0x1039 && cp <= 0x103a) || (cp >= 0x103d && cp <= 0x103e) || (cp >= 0x1058 && cp <= 0x1059)
+       || (cp >= 0x105e && cp <= 0x1060) || (cp >= 0x1071 && cp <= 0x1074) || cp == 0x1082
+       || (cp >= 0x1085 && cp <= 0x1086) || cp == 0x108d || cp == 0x135d || (cp >= 0x135e && cp <= 0x135f)
+       || (cp >= 0x1712 && cp <= 0x1714) || (cp >= 0x1732 && cp <= 0x1734) || (cp >= 0x1752 && cp <= 0x1753)
+       || (cp >= 0x1772 && cp <= 0x1773) || (cp >= 0x17b4 && cp <= 0x17b5) || (cp >= 0x17b7 && cp <= 0x17bd)
+       || cp == 0x17c6 || (cp >= 0x17c9 && cp <= 0x17d3) || cp == 0x17dd || (cp >= 0x180b && cp <= 0x180d)
+       || cp == 0x180f || (cp >= 0x1885 && cp <= 0x1886) || cp == 0x18a9 || (cp >= 0x1920 && cp <= 0x1922)
+       || (cp >= 0x1927 && cp <= 0x1928) || cp == 0x1932 || (cp >= 0x1939 && cp <= 0x193b)
+       || (cp >= 0x1a17 && cp <= 0x1a18) || cp == 0x1a1b || (cp >= 0x1a56 && cp <= 0x1a56)
+       || (cp >= 0x1a58 && cp <= 0x1a5e) || cp == 0x1a60 || cp == 0x1a62 || (cp >= 0x1a65 && cp <= 0x1a6c)
+       || (cp >= 0x1a73 && cp <= 0x1a7c) || cp == 0x1a7f || (cp >= 0x1ab0 && cp <= 0x1ace)
+       || (cp >= 0x1b00 && cp <= 0x1b03) || cp == 0x1b34 || (cp >= 0x1b36 && cp <= 0x1b3a)
+       || cp == 0x1b3c || cp == 0x1b42 || (cp >= 0x1b6b && cp <= 0x1b73) || (cp >= 0x1b80 && cp <= 0x1b81)
+       || (cp >= 0x1ba2 && cp <= 0x1ba5) || (cp >= 0x1ba8 && cp <= 0x1ba9) || (cp >= 0x1bab && cp <= 0x1bad)
+       || cp == 0x1be6 || (cp >= 0x1be8 && cp <= 0x1be9) || cp == 0x1bed || (cp >= 0x1bef && cp <= 0x1bf1)
+       || (cp >= 0x1c2c && cp <= 0x1c33) || (cp >= 0x1c36 && cp <= 0x1c37) || (cp >= 0x1cd0 && cp <= 0x1cd2)
+       || (cp >= 0x1cd4 && cp <= 0x1ce0) || (cp >= 0x1ce2 && cp <= 0x1ce8) || cp == 0x1ced
+       || cp == 0x1cf4 || (cp >= 0x1cf8 && cp <= 0x1cf9) || (cp >= 0x1dc0 && cp <= 0x1dff)
+       || (cp >= 0x200b && cp <= 0x200f) || (cp >= 0x202a && cp <= 0x202e) || (cp >= 0x2060 && cp <= 0x2064)
+       || (cp >= 0x2066 && cp <= 0x206f) || cp == 0x20d0 || (cp >= 0x20d0 && cp <= 0x20f0)
+       || (cp >= 0xfe00 && cp <= 0xfe0f) || cp == 0xfeff || (cp >= 0xfe20 && cp <= 0xfe2f)
+       || (cp >= 0xe0100 && cp <= 0xe01ef) )); then
+    WIZ_CHAR_COLS=0
+  elif (( (cp >= 0x1100 && cp <= 0x115f) || cp == 0x231a || cp == 0x231b || (cp >= 0x2329 && cp <= 0x232a)
+       || (cp >= 0x23e9 && cp <= 0x23ec) || cp == 0x23f0 || cp == 0x23f3 || (cp >= 0x25fd && cp <= 0x25fe)
+       || cp == 0x2614 || cp == 0x2615 || (cp >= 0x2648 && cp <= 0x2653) || cp == 0x267f || cp == 0x2693
+       || cp == 0x26a1 || (cp >= 0x26aa && cp <= 0x26ab) || (cp >= 0x26bd && cp <= 0x26be)
+       || (cp >= 0x26c4 && cp <= 0x26c5) || cp == 0x26ce || cp == 0x26d4 || cp == 0x26ea
+       || (cp >= 0x26f2 && cp <= 0x26f3) || cp == 0x26f5 || cp == 0x26fa || cp == 0x26fd
+       || cp == 0x2705 || (cp >= 0x270a && cp <= 0x270b) || cp == 0x2728 || cp == 0x274c || cp == 0x274e
+       || (cp >= 0x2753 && cp <= 0x2755) || cp == 0x2757 || (cp >= 0x2795 && cp <= 0x2797)
+       || cp == 0x27b0 || cp == 0x27bf || (cp >= 0x2b1b && cp <= 0x2b1c) || cp == 0x2b50 || cp == 0x2b55
+       || (cp >= 0x2e80 && cp <= 0x2e99) || (cp >= 0x2e9b && cp <= 0x2ef3) || (cp >= 0x2f00 && cp <= 0x2fd5)
+       || (cp >= 0x2ff0 && cp <= 0x2ffb) || (cp >= 0x3000 && cp <= 0x303e) || (cp >= 0x3041 && cp <= 0x3096)
+       || (cp >= 0x3099 && cp <= 0x30ff) || (cp >= 0x3105 && cp <= 0x312f) || (cp >= 0x3131 && cp <= 0x318e)
+       || (cp >= 0x3190 && cp <= 0x31e3) || (cp >= 0x31f0 && cp <= 0x321e) || (cp >= 0x3220 && cp <= 0x3247)
+       || (cp >= 0x3250 && cp <= 0x4dbf) || (cp >= 0x4e00 && cp <= 0xa48c) || (cp >= 0xa490 && cp <= 0xa4c6)
+       || (cp >= 0xa960 && cp <= 0xa97c) || (cp >= 0xac00 && cp <= 0xd7a3) || (cp >= 0xf900 && cp <= 0xfaff)
+       || (cp >= 0xfe10 && cp <= 0xfe19) || (cp >= 0xfe30 && cp <= 0xfe52) || (cp >= 0xfe54 && cp <= 0xfe66)
+       || (cp >= 0xfe68 && cp <= 0xfe6b) || (cp >= 0xff01 && cp <= 0xff60) || (cp >= 0xffe0 && cp <= 0xffe6)
+       || cp == 0x1f004 || cp == 0x1f0cf || cp == 0x1f18e || (cp >= 0x1f191 && cp <= 0x1f19a)
+       || (cp >= 0x1f200 && cp <= 0x1f202) || (cp >= 0x1f210 && cp <= 0x1f23b) || (cp >= 0x1f240 && cp <= 0x1f248)
+       || (cp >= 0x1f250 && cp <= 0x1f251) || (cp >= 0x1f260 && cp <= 0x1f265) || (cp >= 0x1f300 && cp <= 0x1f64f)
+       || (cp >= 0x1f680 && cp <= 0x1f6c5) || (cp >= 0x1f6cc && cp <= 0x1f6cc) || (cp >= 0x1f6d0 && cp <= 0x1f6d2)
+       || (cp >= 0x1f6d5 && cp <= 0x1f6d7) || (cp >= 0x1f6dc && cp <= 0x1f6df) || (cp >= 0x1f6eb && cp <= 0x1f6ec)
+       || (cp >= 0x1f6f4 && cp <= 0x1f6fc) || (cp >= 0x1f7e0 && cp <= 0x1f7eb) || cp == 0x1f7f0
+       || (cp >= 0x1f90c && cp <= 0x1f93a) || (cp >= 0x1f93c && cp <= 0x1f945) || (cp >= 0x1f947 && cp <= 0x1f9ff)
+       || (cp >= 0x1fa70 && cp <= 0x1faff) || (cp >= 0x20000 && cp <= 0x3fffd) )); then
+    WIZ_CHAR_COLS=2
+  else
+    WIZ_CHAR_COLS=1
+  fi
+}
+
+# wiz_cols TEXT: sets WIZ_COLS_N to the columns TEXT takes on screen.
+wiz_cols() {
+  local text=$1 i cp ch
+  local prev=0
+  WIZ_COLS_N=0
+  for (( i = 0; i < ${#text}; i++ )); do
+    ch=${text:i:1}
+    printf -v cp '%d' "'$ch" 2>/dev/null || cp=63
+    wiz_char_cols "$cp"
+    # U+FE0F asks for emoji style, which draws a one-column character two columns wide.
+    if (( cp == 0xfe0f && prev == 1 )); then WIZ_COLS_N=$(( WIZ_COLS_N + 1 )); fi
+    prev=$WIZ_CHAR_COLS
+    (( cp == 0xfe0f && prev == 1 )) && prev=2
+    WIZ_COLS_N=$(( WIZ_COLS_N + WIZ_CHAR_COLS ))
+  done
+}
+
+# wiz_fit_cols TEXT MAX: like wiz_fit, but MAX and the cut are counted in screen columns.
+# A two-column character is dropped whole rather than split across the edge.
+wiz_fit_cols() {
+  local text=$1 max=$2 i cp ch out='' used=0 limit cols prev=0
+  (( max < 1 )) && { printf ''; return; }
+  wiz_cols "$text"
+  if (( WIZ_COLS_N <= max )); then
+    printf '%s' "$text"
+    return
+  fi
+  if (( max > 3 )); then limit=$(( max - 3 )); else limit=$max; fi
+  for (( i = 0; i < ${#text}; i++ )); do
+    ch=${text:i:1}
+    printf -v cp '%d' "'$ch" 2>/dev/null || cp=63
+    wiz_char_cols "$cp"
+    cols=$WIZ_CHAR_COLS
+    if (( cp == 0xfe0f && prev == 1 )); then cols=$(( cols + 1 )); fi
+    (( used + cols > limit )) && break
+    prev=$WIZ_CHAR_COLS
+    (( cp == 0xfe0f && prev == 1 )) && prev=2
+    out+=$ch
+    used=$(( used + cols ))
+  done
+  if (( max > 3 )); then printf '%s...' "$out"; else printf '%s' "$out"; fi
+}
+
+# wiz_feed_row TEXT [COLOR]: one live activity row that stays inside the panel.
+wiz_feed_row() {
+  local text color=${2:-} fitted
+  text=$(wiz_feed_clean "$1")
+  fitted=$(wiz_fit_cols "$text" "$WIZ_INNER_W")
+  wiz_cols "$fitted"
+  wiz_row "${color}${fitted}${C_RESET}" "$WIZ_COLS_N"
+}
 wiz_divider_row() {
   local title=${1:-} color=${2:-$C_ACCENT} dash_n
   if [[ -n $title ]]; then
@@ -1884,9 +2043,13 @@ wiz_draw_progress() {
   # Current phase + active sub-step
   local phase_line sub_line
   phase_line=$(wiz_fit "${spin_char} Phase $(( now + 1 )) of ${total}: $(wiz_stage_label "$key")" "$WIZ_INNER_W")
-  sub_line=$(wiz_fit "  ${WIZ_SUBSTEP}" "$WIZ_INNER_W")
+  # The sub-step repeats log text (package names, hook actions), so fit it by screen columns
+  # like the live activity lines.
+  sub_line=$(wiz_feed_clean "  ${WIZ_SUBSTEP}")
+  sub_line=$(wiz_fit_cols "$sub_line" "$WIZ_INNER_W")
+  wiz_cols "$sub_line"
   wiz_row "${C_STEP_NOW}${phase_line}${C_RESET}" "${#phase_line}"
-  wiz_row "${sub_line}" "${#sub_line}"
+  wiz_row "${sub_line}" "$WIZ_COLS_N"
   wiz_blank
 
   # Phase checklist when panel height allows room for both checklist and activity feed
@@ -1913,15 +2076,15 @@ wiz_draw_progress() {
   (( avail_feed > feed_max )) && avail_feed=$feed_max
   wiz_divider_row "Live activity" "$C_ACCENT"
   if (( ${#WIZ_FEED_LINES[@]} == 0 )); then
-    wiz_plain_row "Starting..." "$C_DIM"
+    wiz_feed_row "Starting..." "$C_DIM"
   else
     local f_start=$(( ${#WIZ_FEED_LINES[@]} - avail_feed ))
     (( f_start < 0 )) && f_start=0
     for (( i = f_start; i < ${#WIZ_FEED_LINES[@]}; i++ )); do
       if (( i == ${#WIZ_FEED_LINES[@]} - 1 )); then
-        wiz_plain_row "${WIZ_FEED_LINES[i]}" ""
+        wiz_feed_row "${WIZ_FEED_LINES[i]}" ""
       else
-        wiz_plain_row "${WIZ_FEED_LINES[i]}" "$C_DIM"
+        wiz_feed_row "${WIZ_FEED_LINES[i]}" "$C_DIM"
       fi
     done
   fi
