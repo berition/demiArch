@@ -876,9 +876,44 @@ workspace_cards_ok() {
   grep -qx '  background-image: linear-gradient(45deg, @tertiary, @primary);' <<< "$active" || return 1
   grep -qx '  font-weight: bold;' <<< "$active" || return 1
   ! grep -q 'margin\|padding\|border' <<< "$active" || return 1
-  # The focused window keeps its dark band and underline, drawn over its card gradient.
+  # The focused window keeps its dark underline (#145 moved the dark band to the inactive cards).
   grep -qx '  box-shadow: inset 0 -2px @surface;' <<< "$(css_last_rule '#workspaces .taskbar-window.active')" || return 1
   grep -q 'linear-gradient(45deg, @primary, @tertiary);' <<< "$(css_last_rule '#workspaces .taskbar-window.active')" || return 1
+}
+
+# Taskbar card colors (#145): the focused window card is the lighter one. The inactive window
+# cards draw a dark band over the dA gradient that is stronger than the band the focused card
+# used to have, the focused card has no dark band, and hovering an inactive card keeps its band.
+taskbar_card_colors_ok() {
+  local css=$repo/desktops/shared/waybar/style.css
+  local inactive active hover active_hover band band_alpha active_alpha
+  inactive=$(css_last_rule '#workspaces .taskbar-window')
+  active=$(css_last_rule '#workspaces .taskbar-window.active')
+  hover=$(css_last_rule '#workspaces .taskbar-window:hover')
+  active_hover=$(css_last_rule '#workspaces .taskbar-window.active:hover')
+  band='linear-gradient(alpha(@surface, '
+  # Inactive window cards: a dark band over the gradient.
+  grep -qF "$band" <<< "$inactive" || return 1
+  grep -qx '    linear-gradient(45deg, @primary, @tertiary);' <<< "$inactive" || return 1
+  band_alpha=$(sed -n 's/.*linear-gradient(alpha(@surface, \([0-9.]*\)).*/\1/p' <<< "$inactive" | head -1)
+  # Focused window card: the plain gradient, with no dark band of its own.
+  ! grep -qF 'alpha(@surface' <<< "$active" || return 1
+  grep -qx '  background-image: linear-gradient(45deg, @primary, @tertiary);' <<< "$active" || return 1
+  # Any dark band left on the focused card must be weaker than the inactive one.
+  active_alpha=$(sed -n 's/.*linear-gradient(alpha(@surface, \([0-9.]*\)).*/\1/p' <<< "$active" | head -1)
+  awk -v i="$band_alpha" -v a="${active_alpha:-0}" 'BEGIN { exit !(i > a && i > 0) }' || return 1
+  # The inactive rule comes after the shared card rule, and the focused rule after the inactive one.
+  [[ $(grep -n '^#workspaces .taskbar-window {$' "$css" | tail -1 | cut -d: -f1) -gt \
+     $(grep -n '^#workspaces .workspace-label,$' "$css" | cut -d: -f1) ]] || return 1
+  [[ $(grep -n '^#workspaces .taskbar-window.active {$' "$css" | tail -1 | cut -d: -f1) -gt \
+     $(grep -n '^#workspaces .taskbar-window {$' "$css" | tail -1 | cut -d: -f1) ]] || return 1
+  # Hover: an inactive card keeps the dark band; the focused card stays plain.
+  grep -qF "$band" <<< "$hover" || return 1
+  ! grep -qF 'alpha(@surface' <<< "$active_hover" || return 1
+  [[ $(grep -n '^#workspaces .taskbar-window.active:hover {$' "$css" | cut -d: -f1) -gt \
+     $(grep -n '^#workspaces .taskbar-window:hover {$' "$css" | cut -d: -f1) ]] || return 1
+  # The number cards keep the plain gradient.
+  ! grep -qF 'alpha(@surface' <<< "$(awk '/^#workspaces .workspace-label,$/ { on = 1 } on { print } on && /^}/ { exit }' "$css")"
 }
 
 # Waybar taskbar follow-up (#88): the active workspace pill pops up again, a workspace with open
@@ -1740,6 +1775,8 @@ global_app_menu_ok() {
 check "the shared bar config is valid: six panels, workspaces 1-5 with inline taskbars" bars_ok
 check "global app menu registrar, slots, title fallback and unit tests" global_app_menu_ok
 check "both bars are transparent with edge-anchored floating pills and grouped workspace cards" floating_pills_ok
+check "taskbar: the focused window card is lighter than the inactive window cards (#145)" \
+  taskbar_card_colors_ok
 check "Waybar active workspace pill pops up, number cards only on empty workspaces, grouped card corners (#88)" \
   waybar_88_ok
 check "Waybar pills and workspace cards hide their borders along the screen edges" \
