@@ -382,6 +382,15 @@ Built tools:
   update` is "fetch the latest release, upgrade the system, then rebuild".
   `demiarch update rebuild` does the same thing, with the rebuild asked for
   by name.
+- `demiarch snapshot` — show the pinned Arch Linux Archive snapshot, mirror mode, and
+  package pin list (`core/SNAPSHOT` and `core/packages/pins.list`). Official repositories
+  (`core`, `extra`, `multilib`) are pinned in `/etc/pacman.conf` to `/etc/pacman.d/demiarch-snapshot`
+  and `demiarch update` moves between snapshots with `pacman -Syuu` (downgrading
+  automatically when a pin moves back). Vetted AUR packages are pinned by version and AUR
+  git commit in `core/packages/pins.list`; `grok-bot` is explicitly marked `live` (always
+  latest), and newly added packages stay `live` until pinned. Use `demiarch snapshot live`
+  to switch to live Arch mirrors, and `demiarch snapshot pin` to return to the release's
+  tested snapshot. Both accept `--dry-run`.
 - `demiarch converge` — make this machine match its toolbox. It installs
   any new packages the desktop's modules list (official, plus vetted
   AUR), enables services, relinks desktop config, and rewrites the system files demiArch

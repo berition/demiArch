@@ -1,0 +1,153 @@
+#!/usr/bin/env bash
+# title: Snapshot
+# summary: Show the pinned snapshot or switch between snapshot and live mirrors
+# order: 52
+# ──────────────────────────────────────────────────────────────────────────────────────────────
+#   demiarch snapshot                    show the current snapshot, mirror mode and package pins
+#   demiarch snapshot status             same as above
+#   demiarch snapshot live [--dry-run]   switch to live Arch mirrors (off the tested snapshot)
+#   demiarch snapshot pin [--yes] [--dry-run]
+#                                        return to the release snapshot with pacman -Syuu
+# ──────────────────────────────────────────────────────────────────────────────────────────────
+set -euo pipefail
+source "$DEMIARCH_ROOT/lib/common.sh"
+source "$DEMIARCH_ROOT/lib/state.sh"
+source "$DEMIARCH_ROOT/lib/snapshot.sh"
+
+usage() { awk '/^# ─/ { n++; next } n == 1 { sub(/^# ?/, ""); print } n > 1 { exit }' "$0"; }
+
+can_write_system() {
+  local file dir
+  file=$(state_file)
+  dir=$(dirname "$file")
+  if [[ -e $file ]]; then [[ -w $file ]]; else
+    while [[ ! -d $dir ]]; do dir=$(dirname "$dir"); done
+    [[ -w $dir ]]
+  fi
+}
+
+cmd_status() {
+  local rel mode pinned current pkg ver commit installed
+  rel=$(demiarch_version)
+  mode=$(snapshot_mirror_mode)
+  pinned=$(snapshot_target_date 2>/dev/null || printf "none")
+  current=$(snapshot_current_date 2>/dev/null || printf "unrecorded")
+  printf "Release:  %s\n" "$rel"
+  printf "Mirrors:  %s\n" "$mode"
+  printf "Pinned:   %s\n" "$pinned"
+  printf "Machine:  %s\n" "$current"
+  printf "\nPackage pins:\n"
+  while IFS=$'\t' read -r pkg ver commit; do
+    [[ -n $pkg ]] || continue
+    installed=""
+    if command -v pacman >/dev/null 2>&1; then
+      installed=$(pacman -Q -- "$pkg" 2>/dev/null | awk '{ print $2 }' || true)
+    fi
+    printf "  %-28s %-18s (installed: %s)\n" "$pkg" "$ver" "${installed:-not installed}"
+  done < <(pin_list_entries)
+}
+
+cmd_live() {
+  local dry=${DEMIARCH_DRY_RUN:-}
+  while (( $# )); do
+    case $1 in
+      -n|--dry-run) dry=1 ;;
+      -h|--help)    usage; return 0 ;;
+      *)            die "unknown option: $1" ;;
+    esac
+    shift
+  done
+  if [[ -z $dry ]] && ! can_write_system; then
+    [[ $EUID -ne 0 ]] || die "cannot write $(state_file)"
+    sudo_run_tool snapshot live
+    return $?
+  fi
+  DEMIARCH_DRY_RUN=$dry snapshot_restore_live
+  if [[ -n $dry ]]; then
+    printf "would set DEMIARCH_MIRRORS=live in %s\n" "$(state_file)"
+    return 0
+  fi
+  state_set DEMIARCH_MIRRORS="live"
+  ok "switched to live Arch mirrors (off the tested snapshot set)"
+  printf "  run 'demiarch snapshot pin' to return to the release snapshot\n"
+}
+
+cmd_pin() {
+  local dry=${DEMIARCH_DRY_RUN:-} assume_yes=${DEMIARCH_ASSUME_YES:-} target current prev_mode keyring_source
+  local -a orig=("$@")
+  while (( $# )); do
+    case $1 in
+      -n|--dry-run)          dry=1 ;;
+      -y|--yes|--noconfirm)  assume_yes=1 ;;
+      -h|--help)             usage; return 0 ;;
+      *)                     die "unknown option: $1" ;;
+    esac
+    shift
+  done
+  target=$(snapshot_target_date) || die "this release has no pinned snapshot (missing core/SNAPSHOT)"
+  if [[ -z $dry ]] && ! can_write_system; then
+    [[ $EUID -ne 0 ]] || die "cannot write $(state_file)"
+    sudo_run_tool snapshot pin "${orig[@]}"
+    return $?
+  fi
+  prev_mode=$(snapshot_mirror_mode)
+  current=$(snapshot_current_date 2>/dev/null || true)
+  keyring_source=live
+  if [[ -n $current && $prev_mode != live ]]; then
+    keyring_source=$(snapshot_date_newer "$current" "$target")
+  fi
+  if [[ -n $dry ]]; then
+    if [[ $keyring_source == live ]]; then
+      printf "would refresh archlinux-keyring from live mirrors\n"
+      DEMIARCH_DRY_RUN=1 snapshot_apply "$target"
+    else
+      DEMIARCH_DRY_RUN=1 snapshot_apply "$target"
+      printf "would refresh archlinux-keyring from snapshot %s\n" "$keyring_source"
+    fi
+    printf "would run pacman -Syuu%s\n" "${assume_yes:+ --noconfirm}"
+    printf "would set DEMIARCH_SNAPSHOT=%s and DEMIARCH_MIRRORS=snapshot\n" "$target"
+    return 0
+  fi
+  local -a cmd=(pacman -Syuu)
+  if [[ -n $assume_yes ]]; then
+    cmd+=(--noconfirm)
+  elif ! { : < /dev/tty; } 2>/dev/null; then
+    die "pacman needs a terminal to confirm; pass --yes to run without asking"
+  fi
+  if [[ $keyring_source == live ]]; then
+    if snapshot_pacman_conf_uses_snapshot "$(snapshot_pacman_conf_file)"; then
+      local ktmp
+      ktmp=$(mktemp -d)
+      # shellcheck disable=SC2064
+      trap "rm -rf '$ktmp'" RETURN
+      snapshot_make_temp_live_pacman_conf "$ktmp" "$(snapshot_pacman_conf_file)"
+      pacman --config "$ktmp/pacman.conf" -Sy --needed ${assume_yes:+--noconfirm} archlinux-keyring
+    else
+      pacman -Sy --needed ${assume_yes:+--noconfirm} archlinux-keyring
+    fi
+    snapshot_apply "$target"
+  else
+    snapshot_apply "$target"
+    if [[ $keyring_source != "$target" ]]; then
+      local ktmp
+      ktmp=$(mktemp -d)
+      # shellcheck disable=SC2064
+      trap "rm -rf '$ktmp'" RETURN
+      snapshot_make_temp_pacman_conf "$keyring_source" "$ktmp" "$(snapshot_pacman_conf_file)"
+      pacman --config "$ktmp/pacman.conf" -Sy --needed ${assume_yes:+--noconfirm} archlinux-keyring
+    else
+      pacman -Sy --needed ${assume_yes:+--noconfirm} archlinux-keyring
+    fi
+  fi
+  "${cmd[@]}"
+  state_set DEMIARCH_SNAPSHOT="$target" DEMIARCH_MIRRORS="snapshot"
+  ok "pinned to Arch Linux Archive snapshot $target"
+}
+
+case ${1:-status} in
+  status)          cmd_status ;;
+  live)            shift; cmd_live "$@" ;;
+  pin)             shift; cmd_pin "$@" ;;
+  -h|--help|help)  usage ;;
+  *)               warn "unknown command: $1"; usage >&2; exit 1 ;;
+esac

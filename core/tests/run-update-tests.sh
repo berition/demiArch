@@ -44,7 +44,7 @@ case $1 in
   -T) shift; for p in "$@"; do grep -qx -- "$p" "$FAKE/installed" || echo "$p"; done
       exit 0 ;;
   -S) for p in "$@"; do [[ $p == -* ]] || echo "$p" >> "$FAKE/installed"; done ;;
-  -Syu) [[ -f $FAKE/versions.after ]] && mv "$FAKE/versions.after" "$FAKE/versions"
+  -Syu|-Syuu) [[ -f $FAKE/versions.after ]] && mv "$FAKE/versions.after" "$FAKE/versions"
         exit "${FAKE_PACMAN_RC:-0}" ;;
   -Q) cat "$FAKE/versions" 2>/dev/null ;;
   -Qu) ;;
@@ -349,7 +349,7 @@ update_snapshot_skip_and_take() {
   fresh_machine; saved_state none "$remote"; make_remote
   update --no-sync --yes || return 1
   out_has "snapper isn't installed" || return 1
-  grep -q '^pacman -Syu --noconfirm' "$FAKE/calls" || return 1
+  grep -q '^pacman -Syuu --noconfirm' "$FAKE/calls" || return 1
   stub snapper '
 echo "snapper $*" >> "$FAKE/calls"
 case " $* " in *" get-config "*) [[ -f $FAKE/snapper-root ]] ;; *" create "*) echo 42 ;; esac'

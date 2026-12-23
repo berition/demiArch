@@ -19,6 +19,15 @@ demiarch_codename() {
   printf '%s' "$name"
 }
 
+# The pinned Arch Linux Archive snapshot date (core/SNAPSHOT), trimmed; empty when missing.
+demiarch_snapshot() {
+  local snap=''
+  [[ -r $DEMIARCH_ROOT/SNAPSHOT ]] && snap=$(tr -d '\r' < "$DEMIARCH_ROOT/SNAPSHOT" | head -n 1)
+  snap=${snap#"${snap%%[![:space:]]*}"}
+  snap=${snap%"${snap##*[![:space:]]}"}
+  printf '%s' "$snap"
+}
+
 # Colors only when talking to a real terminal, and never when NO_COLOR is set.
 if [[ -t 1 && -z ${NO_COLOR:-} ]]; then
   C_BOLD=$'\033[1m'  C_DIM=$'\033[2m'   C_RESET=$'\033[0m'

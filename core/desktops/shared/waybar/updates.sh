@@ -67,7 +67,14 @@ show() {
       dev)     tip="demiArch development build: releases are not counted${c[release_tag]:+ (latest ${c[release_tag]})}" ;;
       *)       tip="demiArch release: installed version unknown${c[release_tag]:+ (latest ${c[release_tag]})}" ;;
     esac
-    tip+=$'\n'"  System packages: $pac${c[pacman_list]:+ (${c[pacman_list]})}"
+    if [[ -n ${c[snapshot]:-} && ${c[mirrors]:-} == snapshot ]]; then
+      tip+=$'\n'"  Snapshot: ${c[snapshot]} (pinned)"
+    else
+      if [[ ${c[mirrors]:-} == live && -n ${c[snapshot]:-} ]]; then
+        tip+=$'\n'"  Snapshot: live (off pinned ${c[snapshot]})"
+      fi
+      tip+=$'\n'"  System packages: $pac${c[pacman_list]:+ (${c[pacman_list]})}"
+    fi
     tip+=$'\n'"  Vetted AUR packages: $aur${c[aur_list]:+ (${c[aur_list]})}"
     [[ ${c[failed]:-} == 1 ]] && tip+=$'\n'"(some checks could not reach the network; the last answers are shown)"
   fi
@@ -88,8 +95,17 @@ refresh() {
   flock -n 9 || exit 0
   load
 
+  # snapshot state (issue #3): when pinned to a tested ALA snapshot, do not run
+  # checkupdates against live mirrors.
+  local snap mirrors
+  snap=$(sed -n 's/^DEMIARCH_SNAPSHOT="\{0,1\}\([^"]*\)"\{0,1\}$/\1/p' "$state" 2>/dev/null | head -n1)
+  mirrors=$(sed -n 's/^DEMIARCH_MIRRORS="\{0,1\}\([^"]*\)"\{0,1\}$/\1/p' "$state" 2>/dev/null | head -n1)
+  c[snapshot]=$snap c[mirrors]=$mirrors
+
   # pacman updates
-  if command -v checkupdates >/dev/null; then
+  if [[ -n $snap && $mirrors == snapshot ]]; then
+    c[pacman]=0 c[pacman_list]=
+  elif command -v checkupdates >/dev/null; then
     out=$(timeout 90 checkupdates 2>/dev/null)
     case $? in
       0) c[pacman]=$(printf '%s\n' "$out" | grep -c .)
@@ -158,7 +174,7 @@ refresh() {
   (( failed )) && c[ttl]=$retry_ttl || c[ttl]=$ok_ttl
   local tmp key
   tmp=$(mktemp "$dir/updates.XXXXXX")
-  for key in pacman pacman_list aur aur_list release release_tag release_state failed checked ttl; do
+  for key in pacman pacman_list aur aur_list release release_tag release_state snapshot mirrors failed checked ttl; do
     printf '%s=%s\n' "$key" "${c[$key]:-}"
   done > "$tmp"
   mv -f "$tmp" "$cache"

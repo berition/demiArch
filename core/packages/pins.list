@@ -1,0 +1,17 @@
+# ──────────────────────────────────────────────────────────────────────────────────────────────
+# Pinned versions for AUR and self-built packages, tested alongside core/SNAPSHOT.
+# One entry per line:
+#
+#   package  version  commit
+#
+#   version   the exact Arch pkgver-pkgrel, or "live" to always take the latest release
+#   commit    the 40-character AUR git commit for that version, or "-" when version is "live"
+#
+# Grok Bot stays "live" explicitly so it is clear it is left unpinned on purpose.
+# Any package not listed here is treated as "live" until a tested version is pinned.
+# ──────────────────────────────────────────────────────────────────────────────────────────────
+brave-origin-bin            1:1.101.68-1  c32988186d94f0eb49a05842645ef087bd5c6b15
+python-terminaltexteffects  0.15.0-1      efbe1ae0019e7c44c9e1c7e22904f9fc77150b6a
+vesktop-bin                 1.7.3-1       79ccbd639db62833857f158ac7d68088142fff02
+mpvpaper                    1.9-1         722e4f19d16466d5e96650bc14294bbebe00c822
+grok-bot                    live          -

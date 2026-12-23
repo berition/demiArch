@@ -782,13 +782,24 @@ mount --mkdir "$ESP" /mnt/boot
 log "Installing the base system"
 # The 32-bit drivers live in multilib, so pacstrap gets a copy of the live system's pacman.conf
 # with it switched on, and so does the new system once pacman has written its own.
+INSTALL_SNAPSHOT=$(snapshot_target_date "$REPOSITORY_DIRECTORY/core" 2>/dev/null || true)
 PACMAN_CONF=/etc/pacman.conf
-if [[ $HW_LIB32_DRIVERS == yes ]]; then
+SNAP_TMP=""
+if [[ -n $INSTALL_SNAPSHOT ]]; then
+  SNAP_TMP=$(mktemp -d /tmp/demiarch-snapshot.XXXXXX)
+  snapshot_make_temp_pacman_conf "$INSTALL_SNAPSHOT" "$SNAP_TMP" /etc/pacman.conf
+  PACMAN_CONF=$SNAP_TMP/pacman.conf
+  [[ $HW_LIB32_DRIVERS == yes ]] && pacman_conf_enable_multilib "$PACMAN_CONF"
+elif [[ $HW_LIB32_DRIVERS == yes ]]; then
   PACMAN_CONF=$(mktemp /tmp/demiarch-pacman.XXXXXX.conf)
   cp /etc/pacman.conf "$PACMAN_CONF"
   pacman_conf_enable_multilib "$PACMAN_CONF"
 fi
 pacstrap -C "$PACMAN_CONF" -K /mnt "${PACKAGES[@]}"
+[[ -z $SNAP_TMP ]] || rm -rf "$SNAP_TMP"
+if [[ -n $INSTALL_SNAPSHOT ]]; then
+  DEMIARCH_DESTDIR=/mnt snapshot_apply "$INSTALL_SNAPSHOT"
+fi
 [[ $HW_LIB32_DRIVERS == yes ]] && pacman_conf_enable_multilib /mnt/etc/pacman.conf
 
 # ───────────────────────────────────────────────────────────────────────────────────── fstab ──
@@ -869,6 +880,8 @@ state_text \
   DEMIARCH_REF="${DEMIARCH_REF:-$DEMIARCH_DEFAULT_REF}" \
   DEMIARCH_VERSION="$(tr -d '\n' < "$REPOSITORY_DIRECTORY/core/VERSION")" \
   DEMIARCH_RELEASE="${DEMIARCH_RELEASE:-}" \
+  DEMIARCH_SNAPSHOT="${INSTALL_SNAPSHOT:-}" \
+  DEMIARCH_MIRRORS="$([[ -n ${INSTALL_SNAPSHOT:-} ]] && echo snapshot || echo live)" \
   DEMIARCH_INSTALLED="$(date -Iseconds)" > /mnt/etc/demiarch/state.conf
 chmod 644 /mnt/etc/demiarch/state.conf
 
