@@ -417,6 +417,7 @@ pick_drives() {
 # variables the plain questions below would. From then on the two ways are the same script.
 if (( WIZ_ACTIVE )); then
   wiz_questions
+  hardware_choose_gpu_packages linux
   if [[ -n $DRY_RUN ]]; then wiz_leave; else wiz_install_begin; fi
 fi
 [[ -n ${DEMIARCH_DISKS:-} ]] || pick_drives
@@ -605,7 +606,7 @@ HW_STORAGE_DISKS=${DISKS[*]} HW_STORAGE_LAYOUT=$LAYOUT
 log "Here is what will happen"
 echo
 echo "  Computer name:  $DEMIARCH_HOSTNAME"
-echo "  Your account:   $DEMIARCH_USER"
+if [[ -n ${DEMIARCH_FULLNAME:-} ]]; then echo "  Your account:   $DEMIARCH_USER ($DEMIARCH_FULLNAME)"; else echo "  Your account:   $DEMIARCH_USER"; fi
 echo "  Time zone:      $DEMIARCH_TIMEZONE"
 echo "  Language:       $DEMIARCH_LOCALE, keyboard $DEMIARCH_KEYMAP"
 case $DEMIARCH_PROFILE in
@@ -786,8 +787,9 @@ genfstab -U /mnt | sed -E 's/,subvolid=[0-9]+//' >> /mnt/etc/fstab
 # ───────────────────────────────────────────────────────────────────────────────── configure ──
 log "Configuring the new system"
 arch-chroot /mnt env \
-  H="$DEMIARCH_HOSTNAME" U="$DEMIARCH_USER" TZ_="$DEMIARCH_TIMEZONE" \
-  L="$DEMIARCH_LOCALE" K="$DEMIARCH_KEYMAP" N="$HW_NVIDIA_DRIVER" bash -s <<'CHROOT'
+  H="$DEMIARCH_HOSTNAME" U="$DEMIARCH_USER" FN="${DEMIARCH_FULLNAME:-}" \
+  TZ_="$DEMIARCH_TIMEZONE" L="$DEMIARCH_LOCALE" K="$DEMIARCH_KEYMAP" \
+  N="$HW_NVIDIA_DRIVER" bash -s <<'CHROOT'
 set -euo pipefail
 
 # Time
@@ -796,6 +798,7 @@ hwclock --systohc
 systemctl enable systemd-timesyncd.service
 
 # Localization
+echo "==> Generating locales"
 sed -i "s/^#\($L UTF-8\)/\1/" /etc/locale.gen
 locale-gen
 echo "LANG=$L" > /etc/locale.conf
@@ -814,13 +817,19 @@ ZRAM
 # Initramfs: the btrfs hook assembles a root made of several devices. With the NVIDIA driver
 # the kms hook is removed, so nouveau never loads early and grabs the card. Rebuilt here for
 # the keymap as well.
+echo "==> Building initramfs"
 sed -i '/^HOOKS=/ s/ filesystems/ btrfs filesystems/' /etc/mkinitcpio.conf
 [[ -z $N ]] || sed -i '/^HOOKS=/ s/ kms//' /etc/mkinitcpio.conf
 mkinitcpio -P
 
 # Users: one account for the person installing, in the wheel group, which may use sudo. The
 # account is created here, so the group applies from its first login. Root is locked below.
-useradd -m -G wheel "$U"
+echo "==> Creating user account"
+if [[ -n $FN ]]; then
+  useradd -m -G wheel -c "$FN" "$U"
+else
+  useradd -m -G wheel "$U"
+fi
 echo '%wheel ALL=(ALL:ALL) ALL' > /etc/sudoers.d/10-wheel
 chmod 440 /etc/sudoers.d/10-wheel
 CHROOT
