@@ -35,6 +35,14 @@ local mode = saved_mode() or demiarch_default_mode or "standard"
 for i = 1, 5 do
   hl.workspace_rule({ workspace = tostring(i), persistent = true })
 end
+
+-- A new session starts on workspace 1, Hyprland's own default. Start on workspace 3 instead,
+-- the middle of the five and where Grok Bot lives (#141). Only at the start of a session, not
+-- on a reload, so switching modes or changing settings keeps the workspace in view. Nothing
+-- restores the workspace of the previous session, so every login starts on workspace 3.
+hl.on("hyprland.start", function()
+  hl.dispatch(hl.dsp.focus({ workspace = 3 }))
+end)
 hl.bind("SUPER + ALT + M", hl.dsp.exec_cmd("demiarch mode toggle"))
 
 if mode == "tiling" then
