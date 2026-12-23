@@ -470,12 +470,20 @@ amd_iommu_pt() {
   grep -q 'rootflags=subvol=@ rw$KERNEL_EXTRA' "$repo/install.sh" || return 1
   local dest=$work/limine-root i
   mkdir -p "$dest/boot"
-  printf 'timeout: 5\n\n/Arch Linux\n    protocol: linux\n    cmdline: root=UUID=x rootflags=subvol=@ rw\n' > "$dest/boot/limine.conf"
+  printf 'timeout: 5\n\n/Arch Linux\n    protocol: linux\n    cmdline: root=UUID=x rootflags=subvol=@ rw\n    module_path: boot():/initramfs-linux.img\n\n/Arch Linux (LTS fallback)\n    protocol: linux\n    cmdline: root=UUID=x rootflags=subvol=@ rw\n    module_path: boot():/initramfs-linux-lts.img\n' > "$dest/boot/limine.conf"
   for i in 1 2; do
     PATH=$work/stubs:$PATH DEMIARCH_ROOT=$repo DEMIARCH_DESTDIR=$dest DEMIARCH_SYSROOT=$fixtures/amd-desktop/root \
       DEMIARCH_VIRT=none DEMIARCH_USER=$(id -un) HOME=$work/limine-home bash "$repo/converge.d/30-kernel-options.sh" >/dev/null || return 1
   done
-  grep -qx '    cmdline: root=UUID=x rootflags=subvol=@ rw iommu=pt' "$dest/boot/limine.conf"
+  # Both entries, the main kernel and the LTS fallback, get the option exactly once.
+  [[ $(grep -cx '    cmdline: root=UUID=x rootflags=subvol=@ rw iommu=pt' "$dest/boot/limine.conf") == 2 ]] || return 1
+  grep -qx '/Arch Linux (LTS fallback)' "$dest/boot/limine.conf" || return 1
+  grep -qx '    module_path: boot():/initramfs-linux-lts.img' "$dest/boot/limine.conf" || return 1
+  # A third run changes nothing.
+  cp "$dest/boot/limine.conf" "$work/limine.before"
+  PATH=$work/stubs:$PATH DEMIARCH_ROOT=$repo DEMIARCH_DESTDIR=$dest DEMIARCH_SYSROOT=$fixtures/amd-desktop/root \
+    DEMIARCH_VIRT=none DEMIARCH_USER=$(id -un) HOME=$work/limine-home bash "$repo/converge.d/30-kernel-options.sh" >/dev/null || return 1
+  cmp -s "$work/limine.before" "$dest/boot/limine.conf"
 }
 
 # PSY's berition keys (psyland/keybinds.lua) that fit demiArch's apps, on both desktops.

@@ -324,9 +324,10 @@ log "Checking your computer"
   || die "this has to run as root, which is what the Arch installer USB gives you"
 
 hardware_detect
-# The new system runs the stock linux kernel, so drivers are chosen for that kernel.
-HW_KERNELS=linux
-hardware_choose_gpu_packages linux
+# The new system runs the stock linux kernel, with linux-lts installed beside it as a fallback.
+# Drivers are chosen for both kernels, so NVIDIA gets the DKMS driver built for each of them.
+HW_KERNELS="linux linux-lts"
+hardware_choose_gpu_packages "$HW_KERNELS"
 
 # Verify the boot mode. This script supports 64-bit UEFI only for now.
 [[ $HW_BOOT_MODE == uefi ]] || die "this computer started in the old BIOS mode, which isn't \
@@ -427,7 +428,7 @@ pick_drives() {
 # variables the plain questions below would. From then on the two ways are the same script.
 if (( WIZ_ACTIVE )); then
   wiz_questions
-  hardware_choose_gpu_packages linux
+  hardware_choose_gpu_packages "$HW_KERNELS"
   if [[ -n $DRY_RUN ]]; then wiz_leave; else wiz_install_begin; fi
 fi
 [[ -n ${DEMIARCH_DISKS:-} ]] || pick_drives
@@ -593,7 +594,7 @@ SUBVOLUMES=(@ @home @log @pkg @snapshots)
 # Only what is needed to boot and to log in comfortably goes in here, plus the microcode and
 # graphics drivers this computer needs. Everything else is installed later by demiArch itself.
 PACKAGES=(
-  base linux
+  base linux linux-lts linux-lts-headers
   limine efibootmgr
   networkmanager
   btrfs-progs snapper snap-pac
@@ -879,6 +880,8 @@ chmod 644 /mnt/etc/demiarch/state.conf
 log "Installing the Limine bootloader"
 ROOT_UUID=$(blkid -s UUID -o value "$ROOT")
 MICROCODE_LINE=''
+# The fallback entry below uses the LTS kernel, for when an update leaves the main kernel
+# unable to boot. Limine starts the first entry, so /Arch Linux stays the default.
 # AMD processors: the IOMMU in passthrough mode, or the log fills with AMD-Vi
 # INVALID_DEVICE_REQUEST every few seconds on some boards. See kernel_cmdline_extra.
 KERNEL_EXTRA=$(kernel_cmdline_extra)
@@ -897,6 +900,13 @@ cp /mnt/usr/share/limine/BOOTX64.EFI /mnt/boot/EFI/BOOT/BOOTX64.EFI   # fallback
   echo "    cmdline: root=UUID=$ROOT_UUID rootflags=subvol=@ rw$KERNEL_EXTRA"
   [[ -n $MICROCODE_LINE ]] && echo "$MICROCODE_LINE"
   echo "    module_path: boot():/initramfs-linux.img"
+  echo
+  echo "/Arch Linux (LTS fallback)"
+  echo "    protocol: linux"
+  echo "    path: boot():/vmlinuz-linux-lts"
+  echo "    cmdline: root=UUID=$ROOT_UUID rootflags=subvol=@ rw$KERNEL_EXTRA"
+  [[ -n $MICROCODE_LINE ]] && echo "$MICROCODE_LINE"
+  echo "    module_path: boot():/initramfs-linux-lts.img"
 } > /mnt/boot/limine.conf
 
 mkdir -p /mnt/etc/pacman.d/hooks
