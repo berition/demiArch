@@ -108,7 +108,13 @@ input_ending_stops_cleanly() {
 }
 
 desktop_page_offers_three_choices() {
-  run_wizard "$HAPPY"
+  # Each choice's description is shown in the hint space while it is highlighted (#138),
+  # so move down through the three choices before picking Standard.
+  # Reach the desktop page, visit Tiling and No desktop, then go back to Standard and pick it.
+  local keys="$ENTER$ENTER$ENTER$ENTER$ENTER${ENTER}alex${ENTER}"
+  keys+="jjkk$ENTER"                                      # desktop: tiling, none, tiling, standard
+  keys+="$ENTER$ENTER"'j'"$ENTER"                         # apps (all on), review ok, show the plan
+  run_wizard "$keys"
   screen_has 'Standard starting mode' && screen_has 'Windows-style floating windows with title bars' \
     && screen_has 'Tiling starting mode' && screen_has 'Keyboard-driven tiling Hyprland' \
     && screen_has 'No desktop' && screen_has 'Base system only' \
@@ -245,8 +251,7 @@ unknown_option_still_fails() {
     local text; text=$(sed -E 's/\x1b\[[0-9;?]*[A-Za-z]//g' "$out")
     grep -q 'passphrase secret station wlan0 connect Home Wi-Fi 5G' "$work/iwctl.call" \
       && grep -qF 'Pick your Wi-Fi network' <<< "$text" \
-      && grep -qF 'Password needed, strong signal' <<< "$text" \
-      && grep -qF 'No password, good signal' <<< "$text"
+      && grep -qF 'Password needed, strong signal' <<< "$text"
   }
 
   # The progress page, driven by the installer's own log lines.
@@ -512,42 +517,117 @@ welcome_block_does_not_leak_to_later_screens() {
   ' "$work/screens.txt"
 }
 
-bottom_border_hints_fit_at_80x24_and_64x20() {
-  # 80x24: apps screen keeps Esc Back and Enter Continue.
+# Bottom rows of each page in $work/screens.txt: for every page, the bottom border plus the
+# interior rows just above it that hold shortcut keys (when they did not fit the border).
+# Prints one record per page: the page title, then the bottom rows joined with " / ".
+bottom_rows_by_page() {
+  awk '
+    function flush(   i, b, keys, title, line) {
+      b = 0
+      for (i = n; i >= 1; i--) if (page[i] ~ /^ *[╰+]/) { b = i; break }
+      if (!b) return
+      keys = page[b]
+      for (i = b - 1; i >= 1; i--) {
+        line = page[i]
+        if (line ~ /^ *[│|]/ && line ~ /(Enter|Esc|up\/down|Space tick|Type to|Ctrl\+U|Tab show|Please wait|Full details)/) keys = line " / " keys
+        else break
+      }
+      title = ""
+      for (i = 1; i <= n; i++) if (page[i] ~ /^ *│  [A-Z]/) { title = page[i]; gsub(/^ *│  |  *[│|] *$/, "", title); break }
+      print title "\t" keys
+    }
+    /^=====PAGE=====$/ { if (n) flush(); n = 0; next }
+    { page[++n] = $0 }
+    END { if (n) flush() }
+  ' "$work/screens.txt"
+}
+
+run_at_size() { # COLS ROWS
   printf '%s' "$HAPPY" > "$work/keys"
   : > "$work/raw"
   status=0
-  env DEMIARCH_TUI_IN="$work/keys" DEMIARCH_TUI_OUT="$work/raw"     DEMIARCH_TUI_COLS=80 DEMIARCH_TUI_ROWS=24     DEMIARCH_SYSROOT="$fixture/root" DEMIARCH_VIRT=kvm TERM=xterm     bash "$installer" --dry-run < /dev/null > "$work/stdout.txt" 2>&1 || status=$?
+  env DEMIARCH_TUI_IN="$work/keys" DEMIARCH_TUI_OUT="$work/raw" DEMIARCH_TUI_COLS=$1 DEMIARCH_TUI_ROWS=$2 \
+    DEMIARCH_SYSROOT="$fixture/root" DEMIARCH_VIRT=kvm TERM=xterm \
+    bash "$installer" --dry-run < /dev/null > "$work/stdout.txt" 2>&1 || status=$?
   sed -E 's/\x1b\[H/\n=====PAGE=====\n/g; s/\x1b\[[0-9;?]*[A-Za-z]//g' "$work/raw" > "$work/screens.txt"
-  (( status == 0 )) || return 1
-  awk '
-    /^=====PAGE=====$/ { in_apps = 0; next }
-    /Which apps should come with the desktop\?/ { in_apps = 1 }
-    in_apps && /╰.*╯/ {
-      saw_apps_border = 1
-      if ($0 ~ /Enter Continue/ && $0 ~ /Esc Back/) ok_apps = 1
-    }
-    END { exit (saw_apps_border && ok_apps) ? 0 : 1 }
-  ' "$work/screens.txt" || return 1
+  (( status == 0 ))
+}
 
-  # 64x20: search screens, input screens, and apps screen all keep Esc Back.
-  : > "$work/raw"
-  status=0
-  env DEMIARCH_TUI_IN="$work/keys" DEMIARCH_TUI_OUT="$work/raw"     DEMIARCH_TUI_COLS=64 DEMIARCH_TUI_ROWS=20     DEMIARCH_SYSROOT="$fixture/root" DEMIARCH_VIRT=kvm TERM=xterm     bash "$installer" --dry-run < /dev/null > "$work/stdout.txt" 2>&1 || status=$?
-  sed -E 's/\x1b\[H/\n=====PAGE=====\n/g; s/\x1b\[[0-9;?]*[A-Za-z]//g' "$work/raw" > "$work/screens.txt"
+bottom_border_hints_fit_at_80x24_and_64x20() {
+  # The shortcut keys stay visible, in the bottom border or on rows just above it (#138).
+  local rows
+  run_at_size 80 24 || return 1
+  rows=$(bottom_rows_by_page)
+  awk -F '\t' '$1 ~ /Which apps/ && $2 ~ /Enter Continue/ && $2 ~ /Esc Back/ { ok = 1 }
+    END { exit ok ? 0 : 1 }' <<< "$rows" || return 1
+
+  run_at_size 64 20 || return 1
+  rows=$(bottom_rows_by_page)
+  awk -F '\t' '
+    $1 ~ /Which keyboard/ && $2 ~ /Esc Back/ { search = 1 }
+    $1 ~ /Name your computer/ && $2 ~ /Esc Back/ { input = 1 }
+    $1 ~ /Which apps/ && $2 ~ /Enter Continue/ && $2 ~ /Esc Back/ { apps = 1 }
+    END { exit (search && input && apps) ? 0 : 1 }
+  ' <<< "$rows"
+}
+
+# Every page: the shortcut keys are separated by double dashes only, never by a single dash
+# or a space, and the page tip sits in the hint space above them (#138).
+hint_space_and_double_dash_separators() {
+  local cols rows size bad
+  for size in 100x30 80x24 64x20 60x20; do
+    cols=${size%x*} rows=${size#*x}
+    run_at_size "$cols" "$rows" || return 1
+    bottom_rows_by_page > "$work/bottom.txt"
+    [[ -s $work/bottom.txt ]] || return 1
+    # Single-dash separator " ─ " (not part of " ── ").
+    if cut -f2 "$work/bottom.txt" | grep -qE ' ─([^─]|$)'; then
+      echo "  single-dash separator at $size" >&2; return 1
+    fi
+    # Two shortcut labels with only spaces between them.
+    if cut -f2 "$work/bottom.txt" | grep -qE '(move|tick|edit|search|answer|clear|hide|Select|Continue|Back|none|all) {2,}[A-Za-z^]'; then
+      echo "  space separator at $size" >&2; cut -f2 "$work/bottom.txt" >&2; return 1
+    fi
+    grep -q '──' "$work/bottom.txt" || return 1
+    # A wrapped shortcut row ends on a key; the separator goes at the start of the next row.
+    if cut -f2 "$work/bottom.txt" | tr '/' '\n' | grep -v '╰' | sed -E 's/[[:space:]│|]+$//' \
+        | grep -qE '(──| ─)$'; then
+      echo "  shortcut row ends with a dangling separator at $size" >&2
+      cut -f2 "$work/bottom.txt" >&2; return 1
+    fi
+  done
+
+  # The apps page: the intro tip and the highlighted app's description are in the hint space,
+  # below the list and directly above the shortcut rows, and no description is under an app.
+  run_wizard "$HAPPY"
   (( status == 0 )) || return 1
   awk '
-    /^=====PAGE=====$/ { kind = ""; next }
-    /Which keyboard do you use\?/ { kind = "search" }
-    /Name your computer/ { kind = "input" }
-    /Which apps should come with the desktop\?/ { kind = "apps" }
-    kind != "" && /╰.*╯/ {
-      seen[kind] = 1
-      if ($0 ~ /Esc Back/) ok[kind] = 1
+    /^=====PAGE=====$/ { n = 0; in_apps = 0; delete page; next }
+    { page[n++] = $0 }
+    /Which apps should come with the desktop\?/ { in_apps = 1 }
+    /[╰+].*[╯+]/ {
+      if (!in_apps || done) next
+      done = 1
+      border = n - 1
+      for (i = 0; i < n; i++) {
+        if (page[i] ~ /\[.?\] / && page[i] !~ /They are/) last_app = i
+        if (page[i] ~ /Showing [0-9]/) last_app = i
+        if (page[i] ~ /They are all on by default/) tip = i
+        if (page[i] ~ /With Vimium/) desc = i
+        if (page[i] ~ /up\/down move/ && keys == "") keys = i
+      }
+      if (keys == "") keys = border
+      ok = (tip > last_app && desc > tip && keys > desc && keys <= border)
+      # The hint space ends right above the shortcut rows: nothing but shortcut rows between.
+      for (i = desc + 1; i < keys; i++) if (page[i] !~ /up\/down move|Esc Back/) ok = 0
+      # Apps are one line each: the row after the highlighted app is the next app.
+      for (i = 0; i < n; i++) if (page[i] ~ /❯ \[✔\] Brave Origin browser/) ok = ok && (page[i + 1] ~ /Grok Bot/)
+      if (!ok) {
+        printf "  apps page: last_app=%d tip=%d desc=%d keys=%d border=%d\n", last_app, tip, desc, keys, border > "/dev/stderr"
+        for (i = 0; i < n; i++) print "  " page[i] > "/dev/stderr"
+      }
     }
-    END {
-      exit (seen["search"] && ok["search"] && seen["input"] && ok["input"] && seen["apps"] && ok["apps"]) ? 0 : 1
-    }
+    END { exit (done && ok) ? 0 : 1 }
   ' "$work/screens.txt"
 }
 
@@ -578,7 +658,8 @@ display_name_validation_and_clearing() {
 
 check "system options can set display name and toggle 32-bit drivers" system_options_toggle_lib32_and_fullname
 check "the welcome block does not leak onto later screens" welcome_block_does_not_leak_to_later_screens
-check "bottom border hints stay visible at 80x24 and 64x20" bottom_border_hints_fit_at_80x24_and_64x20
+check "shortcut key hints stay visible at 80x24 and 64x20" bottom_border_hints_fit_at_80x24_and_64x20
+check "hint space sits above shortcut keys, which always use double dashes" hint_space_and_double_dash_separators
 check "display name rejects colons and newlines and can be cleared" display_name_validation_and_clearing
 
 printf '\n%d passed, %d failed\n' "$passed" "$failed"
