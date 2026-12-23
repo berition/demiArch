@@ -2158,6 +2158,72 @@ PY
 }
 check "notifications: swaync popups top centre, bg < waybar (bottom) < windows < popups (overlay) (#64)" \
   swaync_top_center_layering_ok
+
+# Notifications styling (demiArch #121): full demiArch stylesheet for swaync popups and control
+# center matching the Waybar pill frame and GTK settings controls, with matugen colors and
+# verified symlink + colors.css load path.
+swaync_demiarch_styling_ok() {
+  local css=$repo/desktops/shared/swaync/style.css
+  local colors=$repo/desktops/shared/swaync/colors.css
+  local tpl=$repo/desktops/shared/matugen/templates/swaync.css
+  local d c
+  for d in standard tiling; do
+    [[ " $(desktop_profile_links "$d") " == *" shared/swaync/style.css:swaync/style.css "* ]] || return 1
+    [[ " $(desktop_profile_links "$d") " == *" shared/swaync/config.json:swaync/config.json "* ]] || return 1
+  done
+  grep -q 'swaync/colors.css' "$repo/lib/desktop.sh" || return 1
+  grep -q "output_path = '~/.config/swaync/colors.css'" "$repo/desktops/shared/matugen/config.toml" || return 1
+  for c in surface container text muted primary tertiary urgent; do
+    grep -Eq "^@define-color $c #[0-9a-fA-F]{6};$" "$colors" || return 1
+    grep -Eq "^@define-color $c \{\{colors\." "$tpl" || return 1
+  done
+  python3 - "$css" <<'PY' || return 1
+import os, re, sys, tempfile
+text = open(sys.argv[1], encoding="utf-8").read()
+assert '@import "colors.css";' in text
+def block(selector):
+    m = re.search(re.escape(selector) + r"\s*\{([^}]*)\}", text)
+    assert m, f"missing selector {selector}"
+    return m.group(1)
+cc = block(".control-center")
+assert "background: alpha(@surface, 0.88);" in cc
+assert "border: 2px solid alpha(@primary, 0.35);" in cc
+assert "border-radius: 10px;" in cc
+assert "padding: 12px;" in cc
+popup = block(".notification-row .notification-background .notification")
+assert "background: alpha(@surface, 0.88);" in popup
+assert "border: 2px solid alpha(@primary, 0.35);" in popup
+assert "border-radius: 10px;" in popup
+assert "padding: 8px;" in popup
+assert "background: @container;" in text
+assert "border: 1px solid alpha(@primary, 0.35);" in text
+assert "border-radius: 7px;" in text
+assert "background: alpha(@primary, 0.18);" in text
+try:
+    import gi
+    gi.require_version("Gtk", "3.0")
+    from gi.repository import Gtk
+except Exception:
+    sys.exit(0)
+errors = []
+with tempfile.TemporaryDirectory() as d:
+    cfg = os.path.join(d, "swaync")
+    os.makedirs(cfg)
+    with open(os.path.join(cfg, "colors.css"), "w", encoding="utf-8") as fh:
+        fh.write("@define-color surface #010203;\n@define-color container #040506;\n")
+        fh.write("@define-color text #f1f2f3;\n@define-color muted #808182;\n")
+        fh.write("@define-color primary #a1a2a3;\n@define-color tertiary #b1b2b3;\n")
+        fh.write("@define-color urgent #c1c2c3;\n")
+    os.symlink(os.path.abspath(sys.argv[1]), os.path.join(cfg, "style.css"))
+    p = Gtk.CssProvider()
+    p.connect("parsing-error", lambda _p, _s, err: errors.append(str(err)))
+    p.load_from_path(os.path.join(cfg, "style.css"))
+    assert not errors, f"CSS parse errors: {errors}"
+    assert "rgb(1,2,3)" in p.to_string(), "symlinked style.css must import sibling colors.css"
+PY
+}
+check "notifications: swaync popups and control center use demiArch styling and load shipped files (#121)" \
+  swaync_demiarch_styling_ok
 # matugen post_hooks (#73): every hook runs under a short timeout, so a reload that waits forever
 # (swaync-client -rs without a session bus, as under sudo demiarch update) cannot hang the colors.
 matugen_post_hooks_time_out() {
