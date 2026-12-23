@@ -485,6 +485,24 @@ check "the desktop page offers standard, tiling and none in plain words" desktop
 check "the tiling desktop can be chosen" tiling_can_be_chosen
 check "no desktop can be chosen" no_desktop_can_be_chosen
 check "unticking an app on the apps page leaves it out" apps_page_untick_leaves_the_app_out
+
+# The apps page lists each app on one line, by name, with no description line under it (#137).
+apps_page_lists_names_without_descriptions() {
+  local page
+  run_wizard "$HAPPY"
+  (( status == 0 )) || return 1
+  page=$(awk '/^=====PAGE=====$/ { p = 0 } /Which apps should come with the desktop\?/ { p = 1 } p' "$work/screens.txt")
+  [[ -n $page ]] || return 1
+  local name
+  for name in 'Brave Origin browser' 'Grok Bot' 'Files (GNOME Files)' 'btop system monitor' \
+    'Neovim' 'Spotify' 'Vesktop (Discord)' 'Steam'; do
+    grep -qF -- "$name" <<< "$page" || return 1
+  done
+  ! grep -Eq 'The assistant app|starts at login|With Vimium|Opens with Super\+E|Set up like|Themed by Spicetify|midnight theme|With Millennium|In the wallpaper colors' <<< "$page" || return 1
+  # The descriptions are still in the source, for a later hint area (#138).
+  grep -qF 'The assistant app; starts at login and opens with Super+G' "$tests_directory/../lib/wizard.sh"
+}
+check "the apps page lists each app by name with no description line" apps_page_lists_names_without_descriptions
 check "the old name native still means tiling" native_preset_means_tiling
 check "the review page can change an answer and come back" review_can_change_an_answer
 check "quitting changes nothing" quitting_changes_nothing
