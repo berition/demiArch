@@ -1356,10 +1356,10 @@ wiz_screen_desktop() {
 # in desktop.sh is the list the installer accepts.
 WIZ_APPS=(
   "brave-origin|Brave Origin browser|With Vimium, Enhancer for YouTube and Dark Reader added"
-  "grok-bot|Grok Bot|The assistant app; starts at login and opens with Super+G"
+  "grok-bot|Grok Bot|The assistant app; opens with Super+G"
   "nautilus|Files (GNOME Files)|Opens with Super+E"
   "btop|btop system monitor|In the wallpaper colors"
-  "nvim|Neovim|Set up like berition, in the wallpaper colors"
+  "nvim|Neovim|In the wallpaper colors"
   "spotify|Spotify|Themed by Spicetify in the wallpaper colors"
   "vesktop|Vesktop (Discord)|With the midnight theme in the wallpaper colors"
   "steam|Steam|With Millennium and Material-Theme in the wallpaper colors"
