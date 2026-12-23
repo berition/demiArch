@@ -2219,5 +2219,12 @@ check "scaling: Xft.dpi for Steam and Spotify follow the Hyprland monitor scale 
 check "btop: full portable btop.conf, old 3-line stub upgraded, edited configs kept (#100, mocked)" \
   bash "$repo/tests/test-btop.sh"
 
+# Frozen-screen screenshot: screenshot.sh captures every monitor with grim -o before the
+# selection overlay (screenshot-freeze, built from screenshot-freeze.c beside it into
+# ~/.local/share/demiarch/screenshot-freeze/) starts, instead of slurp on a live screen. The keys
+# still call screenshot.sh, and the overlay is rebuilt only when its source changes.
+check "screenshot: screen frozen before selection, overlay built from source (mocked)" \
+  bash "$repo/tests/test-screenshot.sh"
+
 printf '\n%d passed, %d failed\n' "$passed" "$failed"
 (( failed == 0 ))
