@@ -151,9 +151,12 @@ static gboolean on_release(GtkWidget *widget, GdkEventButton *event, gpointer da
     }
     screen->end_x = event->x;
     screen->end_y = event->y;
-    screen->dragging = 0;
     double left, top, width, height;
-    if (!selection_rect(screen, &left, &top, &width, &height)) {
+    /* Measure the rectangle while the drag is still active: selection_rect()
+       reports no selection once dragging is cleared and nothing is selected. */
+    int valid = selection_rect(screen, &left, &top, &width, &height);
+    screen->dragging = 0;
+    if (!valid) {
         gtk_widget_queue_draw(screen->area);
         return TRUE;
     }

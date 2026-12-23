@@ -17,7 +17,10 @@
 #     runs; the overlay gets the work folder and the Pictures folder;
 #   - a failed first build stops with a message and never starts grim or the overlay;
 #   - when the real compiler and GTK 3 / gtk-layer-shell headers are installed, the source
-#     compiles without warnings (skipped otherwise).
+#     compiles without warnings (skipped otherwise);
+#   - releasing a real drag (also drawn in reverse) saves the crop, copies it, notifies and
+#     closes the overlay, and a click without a drag does not; the overlay's own handlers are
+#     driven with generated events under xvfb-run (skipped without cc, the headers or xvfb-run).
 # ──────────────────────────────────────────────────────────────────────────────────────────────
 set -uo pipefail
 
@@ -193,6 +196,68 @@ real_compile() {
   [[ -x $work/real-freeze ]]
 }
 check "compile: the overlay source builds with cc (when headers exist)" real_compile
+
+# ── releasing a drag ────────────────────────────────────────────────────────────────────────
+# The overlay's own press, motion and release handlers are driven with generated events in a
+# plain GTK window on a virtual X display (screenshot-freeze-release.c includes the overlay
+# source). wl-copy and notify-send are stand-ins on PATH, so a copy is recorded, not made.
+release_harness=$here/screenshot-freeze-release.c
+release_dir=$work/release
+release_mock=$work/release-mock
+mkdir -p "$release_dir" "$release_mock"
+cat > "$release_mock/wl-copy" << 'EOF'
+#!/bin/sh
+echo "wl-copy $*" >> "$LOG"
+cat > /dev/null
+EOF
+cat > "$release_mock/notify-send" << 'EOF'
+#!/bin/sh
+echo "notify-send $*" >> "$LOG"
+EOF
+chmod 755 "$release_mock"/*
+
+release_ready=
+release_build() {
+  if ! command -v cc > /dev/null || ! command -v pkg-config > /dev/null; then echo "  SKIP  no compiler"; return 1; fi
+  if ! pkg-config --exists gtk+-3.0 gtk-layer-shell-0; then echo "  SKIP  no GTK 3 / gtk-layer-shell headers"; return 1; fi
+  if ! command -v xvfb-run > /dev/null; then echo "  SKIP  no xvfb-run"; return 1; fi
+  # shellcheck disable=SC2046
+  cc -O2 -o "$release_dir/harness" "$release_harness" -DSCREENSHOT_FREEZE_SOURCE="\"$source_c\"" \
+    $(pkg-config --cflags --libs gtk+-3.0 gtk-layer-shell-0) || return 2
+  release_ready=yes
+}
+release_build; release_built=$?
+
+run_release() {
+  # run_release CASE EXPECT_SAVE X1 Y1 X2 Y2
+  local name=$1 expect=$2
+  shift 2
+  local d=$release_dir/$name
+  rm -rf "$d"; mkdir -p "$d"
+  : > "$LOG"
+  env PATH="$release_mock:$PATH" LOG="$LOG" timeout 30 xvfb-run -a \
+    "$release_dir/harness" "$d" "$@" "$name" "$expect" > "$release_dir/$name.out" 2> "$release_dir/$name.err"
+  local rc=$?
+  cat "$release_dir/$name.out"
+  (( rc == 0 )) || return 1
+  if (( expect )); then
+    grep -q '^wl-copy --type image/png' "$LOG" && grep -q '^notify-send -i .*Screenshot saved' "$LOG"
+  else
+    ! grep -q '^wl-copy \|^notify-send ' "$LOG"
+  fi
+}
+
+release_case() {
+  (( release_built != 1 )) || return 0
+  [[ $release_ready == yes ]] || return 1
+  run_release "$@"
+}
+check "release drag: releasing a real drag saves the crop, copies it, notifies and closes the overlay" \
+  release_case drag 1 20 15 80 55
+check "release drag: a drag drawn bottom-right to top-left saves the same crop" \
+  release_case reverse 1 80 55 20 15
+check "release click: a click without a drag saves nothing and keeps the overlay open" \
+  release_case click 0 30 30 30 30
 
 printf '  %d passed, %d failed\n' "$passed" "$failed"
 (( failed == 0 ))
