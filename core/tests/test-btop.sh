@@ -69,6 +69,13 @@ theme_name_matches() {
 }
 check "shipped: color_theme names the theme file matugen writes to ~/.config/btop/themes" theme_name_matches
 
+# demiArch #118: the shipped defaults use a single CPU graph and do not mirror the GPU graph.
+graph_defaults() {
+  grep -qxF 'cpu_single_graph = true' "$full" || { echo "missing: cpu_single_graph = true"; return 1; }
+  grep -qxF 'gpu_mirror_graph = false' "$full" || { echo "missing: gpu_mirror_graph = false"; return 1; }
+}
+check "shipped: cpu_single_graph = true and gpu_mirror_graph = false (#118)" graph_defaults
+
 # as_root runs through sudo, which would leave root-owned files the test cannot remove, so a
 # stub sudo on PATH just runs the command.
 mkdir -p "$work/bin"
