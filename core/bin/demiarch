@@ -85,6 +85,10 @@ cmd_menu() {
 case ${1:-} in
   '')              cmd_menu ;;
   help|-h|--help)  cmd_help ;;
-  version|-V|--version) demiarch_version; echo ;;
+  version|-V|--version)
+    demiarch_version; echo
+    snap=$(demiarch_snapshot)
+    [[ -z $snap ]] || printf 'snapshot %s\n' "$snap"
+    ;;
   *)               run_tool "$@" ;;
 esac

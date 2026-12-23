@@ -30,6 +30,8 @@ DEMIARCH_AUR_CACHE=${XDG_CACHE_HOME:-$HOME/.cache}/demiarch/aur
 
 # shellcheck source=core/lib/desktop.sh
 source "$DEMIARCH_ROOT/lib/desktop.sh"
+# shellcheck source=core/lib/snapshot.sh
+source "$DEMIARCH_ROOT/lib/snapshot.sh"
 
 # modules: the name of every module, one per line.
 modules() { local f; for f in "$DEMIARCH_PACKAGES_DIR"/*.conf; do [[ -f $f ]] && basename "$f" .conf; done; }
@@ -103,11 +105,31 @@ aur_cache_dir() {
 # Steam and Wine need) in a pacman.conf. Arch ships its section commented out; a file without
 # one gets it added. Running it again changes nothing.
 pacman_conf_enable_multilib() {
-  local file=$1
+  local file=$1 include tmp
   grep -q '^\[multilib\]' "$file" && return 0
+  include=$(awk '
+    /^[[:space:]]*\[[^]]+\][[:space:]]*$/ {
+      sec = $0; sub(/^[[:space:]]*\[/, "", sec); sub(/\][[:space:]]*$/, "", sec)
+      in_official = (sec == "core" || sec == "extra"); next
+    }
+    in_official && /^[[:space:]]*Include[[:space:]]*=/ {
+      val = $0; sub(/^[[:space:]]*Include[[:space:]]*=[[:space:]]*/, "", val)
+      sub(/[[:space:]]*$/, "", val); print val; exit
+    }' "$file")
+  include=${include:-/etc/pacman.d/mirrorlist}
   sed -i '/^#\[multilib\]$/,/^#Include/ s/^#//' "$file"
-  grep -q '^\[multilib\]' "$file" && return 0
-  printf '\n[multilib]\nInclude = /etc/pacman.d/mirrorlist\n' >> "$file"
+  if grep -q '^\[multilib\]' "$file"; then
+    if [[ $include != /etc/pacman.d/mirrorlist ]]; then
+      tmp=$(mktemp "$file.XXXXXX")
+      awk -v inc="$include" '
+        /^[[:space:]]*\[multilib\][[:space:]]*$/ { in_m = 1; print; next }
+        /^[[:space:]]*\[[^]]+\][[:space:]]*$/     { in_m = 0; print; next }
+        in_m && /^[[:space:]]*Include[[:space:]]*=/ { print "Include = " inc; next }
+        { print }' "$file" > "$tmp" && mv -f "$tmp" "$file"
+    fi
+    return 0
+  fi
+  printf '\n[multilib]\nInclude = %s\n' "$include" >> "$file"
 }
 
 # ensure_multilib: switch multilib on in the system pacman.conf and refresh the databases
@@ -258,7 +280,23 @@ aur_install() {
   else
     mkdir -p "$cache"
   fi
-  if [[ -d $dir/.git ]]; then
+  local pin_commit=""
+  if [[ $(snapshot_mirror_mode) == snapshot ]]; then
+    pin_commit=$(pin_entry_commit "$pkg" 2>/dev/null || pin_entry_commit "$base" 2>/dev/null || true)
+  fi
+  if [[ -n $pin_commit ]]; then
+    if [[ -d $dir/.git ]]; then
+      as_config_user git -C "$dir" fetch --quiet origin
+    else
+      as_config_user git clone --quiet "https://aur.archlinux.org/$base.git" "$dir"
+    fi
+    as_config_user git -C "$dir" checkout --quiet --detach "$pin_commit"
+  elif [[ -d $dir/.git ]]; then
+    if ! as_config_user git -C "$dir" symbolic-ref --quiet HEAD >/dev/null 2>&1; then
+      as_config_user git -C "$dir" fetch --quiet origin
+      as_config_user git -C "$dir" checkout --quiet -B master origin/HEAD 2>/dev/null || \
+        as_config_user git -C "$dir" checkout --quiet master 2>/dev/null || true
+    fi
     as_config_user git -C "$dir" pull --ff-only --quiet
   else
     as_config_user git clone --quiet "https://aur.archlinux.org/$base.git" "$dir"
@@ -357,22 +395,34 @@ aur_vetted_install() {
 # aur_vetted_upgrade PACKAGE...: rebuild installed vetted packages the AUR has a newer
 # version of. pacman -Syu never upgrades AUR packages, so demiarch update does it here.
 aur_vetted_upgrade() {
-  local pkg have want
-  local -a newer=()
+  local pkg have want mode pin_ver cmp
+  local -a newer=() downgrade=() to_build=()
+  mode=$(snapshot_mirror_mode)
   for pkg in "$@"; do
     aur_vetted_maintainer "$pkg" >/dev/null || continue
     have=$(pacman -Q -- "$pkg" 2>/dev/null | awk '{ print $2 }') || continue
     [[ -n $have ]] || continue
-    want=$(aur_rpc_field "$pkg" Version 2>/dev/null || true)
-    [[ -n $want && $(vercmp "$want" "$have" 2>/dev/null || echo 0) -gt 0 ]] && newer+=("$pkg")
+    pin_ver=live
+    [[ $mode == snapshot ]] && pin_ver=$(pin_entry_version "$pkg")
+    if [[ $pin_ver == live ]]; then
+      want=$(aur_rpc_field "$pkg" Version 2>/dev/null || true)
+      [[ -n $want && $(vercmp "$want" "$have" 2>/dev/null || echo 0) -gt 0 ]] && newer+=("$pkg")
+    else
+      cmp=$(vercmp "$pin_ver" "$have" 2>/dev/null || echo 0)
+      if (( cmp > 0 )); then newer+=("$pkg")
+      elif (( cmp < 0 )); then downgrade+=("$pkg")
+      fi
+    fi
   done
-  (( ${#newer[@]} )) || return 0
+  to_build=("${newer[@]}" "${downgrade[@]}")
+  (( ${#to_build[@]} )) || return 0
   if [[ -n ${DEMIARCH_DRY_RUN:-} ]]; then
-    printf 'would rebuild from the AUR (newer version): %s\n' "${newer[*]}"
+    (( ${#newer[@]} ))     && printf 'would rebuild from the AUR (newer version): %s\n' "${newer[*]}"
+    (( ${#downgrade[@]} )) && printf 'would downgrade from the AUR (pinned version): %s\n' "${downgrade[*]}"
     return 0
   fi
-  aur_vetted "${newer[@]}" || { warn "not upgrading ${newer[*]}"; return 0; }
-  aur_vetted_install "${newer[@]}"
+  aur_vetted "${to_build[@]}" || { warn "not upgrading ${to_build[*]}"; return 0; }
+  aur_vetted_install "${to_build[@]}"
 }
 
 # aur_warning PACKAGE...: say plainly what AUR packages are, and ask before going on.

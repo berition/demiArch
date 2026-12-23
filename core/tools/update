@@ -39,6 +39,7 @@
 set -euo pipefail
 source "$DEMIARCH_ROOT/lib/common.sh"
 source "$DEMIARCH_ROOT/lib/state.sh"
+source "$DEMIARCH_ROOT/lib/snapshot.sh"
 
 usage() { awk '/^# ─/ { n++; next } n == 1 { sub(/^# ?/, ""); print } n > 1 { exit }' "$0"; }
 info() { printf '  %s\n' "$*"; }
@@ -134,6 +135,9 @@ tarball_check() {
   for f in VERSION bin/demiarch tools/update tools/converge tools/rebuild lib/common.sh lib/state.sh; do
     [[ -e $src/core/$f ]] || { warn "the download has no core/$f"; return 1; }
   done
+  if [[ -e $src/core/SNAPSHOT ]]; then
+    snapshot_target_date "$src/core" >/dev/null || { warn "core/SNAPSHOT is not a valid YYYY-MM-DD date"; return 1; }
+  fi
   for f in "$src"/core/bin/* "$src"/core/tools/* "$src"/core/lib/*.sh; do
     [[ -f $f ]] || continue
     bash -n "$f" 2>/dev/null || { warn "core/${f#"$src"/core/} does not parse"; return 1; }
@@ -259,35 +263,115 @@ watched_versions() {
     | grep -E "^($kernels|$graphics|systemd|glibc|[a-z]+-ucode) " || true
 }
 
+# snapshot_preview_pending DATE: list package changes against snapshot DATE using a temporary
+# pacman config and database copy (never reading live mirrors).
+snapshot_preview_pending() {
+  local target=$1 tmp conf db
+  conf=$(snapshot_pacman_conf_file)
+  [[ -f $conf ]] || return 1
+  tmp=$(mktemp -d)
+  # shellcheck disable=SC2064
+  trap "rm -rf '$tmp'" RETURN
+  snapshot_make_temp_pacman_conf "$target" "$tmp" "$conf" || return 1
+  db=$tmp/db
+  mkdir -p "$db"
+  if [[ -d /var/lib/pacman/local ]]; then
+    ln -s /var/lib/pacman/local "$db/local"
+    if pacman --config "$tmp/pacman.conf" --dbpath "$db" -Sy --noconfirm >/dev/null 2>&1; then
+      pacman --config "$tmp/pacman.conf" --dbpath "$db" -Qu 2>/dev/null || true
+      return 0
+    fi
+  fi
+  pacman --config "$tmp/pacman.conf" -Sup --print-format "%n %v" 2>/dev/null || true
+}
+
 system_upgrade() {
   log "System upgrade"
-  if [[ -n $DRY_RUN ]]; then
-    local pending
-    if command -v checkupdates >/dev/null; then
-      pending=$(checkupdates 2>/dev/null || true)
-      info "waiting upgrades (checkupdates):"
+  local mode target current keyring_date
+  mode=$(snapshot_mirror_mode)
+  target=$(snapshot_target_date 2>/dev/null || true)
+
+  if [[ $mode == live || -z $target ]]; then
+    if [[ -z $target ]]; then
+      info "This release has no pinned snapshot; using live mirrors."
     else
-      pending=$(pacman -Qu 2>/dev/null || true)
-      info "waiting upgrades (as of the last pacman -Sy):"
+      info "Live mirrors are active (off the tested snapshot set)."
     fi
-    if [[ -n $pending ]]; then printf '    %s\n' "${pending//$'\n'/$'\n'    }"
-    else info "  none"; fi
-    info "would run pacman -Syu${YES:+ --noconfirm}"
+    if [[ -n $DRY_RUN ]]; then
+      local pending
+      if command -v checkupdates >/dev/null; then
+        pending=$(checkupdates 2>/dev/null || true)
+        info "waiting upgrades (checkupdates):"
+      else
+        pending=$(pacman -Qu 2>/dev/null || true)
+        info "waiting upgrades (as of the last pacman -Sy):"
+      fi
+      if [[ -n $pending ]]; then printf '    %s\n' "${pending//$'\n'/$'\n'    }"
+      else info "  none"; fi
+      info "would run pacman -Syu${YES:+ --noconfirm}"
+      return 0
+    fi
+    local -a cmd=(pacman -Syu)
+    if [[ -n $YES ]]; then
+      cmd+=(--noconfirm)
+    elif ! { : < /dev/tty; } 2>/dev/null; then
+      die "pacman needs someone to answer it and there is no terminal. Pass --yes to upgrade \
+without asking."
+    else
+      info "pacman lists what it will upgrade and asks before it changes anything."
+    fi
+    local snap=''
+    [[ -z $SNAPSHOT_PRE ]] || snap="Snapshot $SNAPSHOT_PRE was taken first. "
+    "${cmd[@]}" || die "the system upgrade did not finish, so converge did not run. ${snap}Fix \
+the problem and run demiarch update again."
     return 0
   fi
-  local -a cmd=(pacman -Syu)
+
+  current=$(snapshot_current_date 2>/dev/null || true)
+  keyring_date=$(snapshot_date_newer "${current:-$target}" "$target")
+  info "Snapshot: ${current:-unrecorded} -> $target"
+
+  if [[ -n $DRY_RUN ]]; then
+    local pending
+    pending=$(snapshot_preview_pending "$target" 2>/dev/null || true)
+    info "waiting changes against snapshot $target:"
+    if [[ -n $pending ]]; then printf '    %s\n' "${pending//$'\n'/$'\n'    }"
+    else info "  none"; fi
+    DEMIARCH_DRY_RUN=1 snapshot_apply "$target" | while IFS= read -r line; do info "$line"; done
+    info "would refresh archlinux-keyring from snapshot $keyring_date"
+    info "would run pacman -Syuu${YES:+ --noconfirm}"
+    return 0
+  fi
+
+  local -a cmd=(pacman -Syuu)
   if [[ -n $YES ]]; then
     cmd+=(--noconfirm)
   elif ! { : < /dev/tty; } 2>/dev/null; then
     die "pacman needs someone to answer it and there is no terminal. Pass --yes to upgrade \
 without asking."
   else
-    info "pacman lists what it will upgrade and asks before it changes anything."
+    info "pacman lists what it will upgrade or downgrade and asks before it changes anything."
   fi
+
   local snap=''
   [[ -z $SNAPSHOT_PRE ]] || snap="Snapshot $SNAPSHOT_PRE was taken first. "
+  snapshot_apply "$target"
+  if [[ $keyring_date != "$target" ]]; then
+    local ktmp
+    ktmp=$(mktemp -d)
+    snapshot_make_temp_pacman_conf "$keyring_date" "$ktmp" "$(snapshot_pacman_conf_file)"
+    if ! pacman --config "$ktmp/pacman.conf" -Sy --needed ${YES:+--noconfirm} archlinux-keyring; then
+      rm -rf "$ktmp"
+      die "archlinux-keyring refresh failed, so the upgrade stopped. ${snap}Fix the problem and run demiarch update again."
+    fi
+    rm -rf "$ktmp"
+  else
+    pacman -Sy --needed ${YES:+--noconfirm} archlinux-keyring \
+      || die "archlinux-keyring refresh failed, so the upgrade stopped. ${snap}Fix the problem and run demiarch update again."
+  fi
   "${cmd[@]}" || die "the system upgrade did not finish, so converge did not run. ${snap}Fix \
 the problem and run demiarch update again."
+  state_set DEMIARCH_SNAPSHOT="$target" DEMIARCH_MIRRORS="snapshot"
 }
 
 # ───────────────────────────────────────────────────────────────────────────────── 5. reboot ──

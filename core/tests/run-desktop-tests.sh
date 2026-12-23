@@ -2226,5 +2226,9 @@ check "btop: full portable btop.conf, old 3-line stub upgraded, edited configs k
 check "screenshot: screen frozen before selection, overlay built from source (mocked)" \
   bash "$repo/tests/test-screenshot.sh"
 
+# Tested ALA snapshot pinning and package pin list (demiArch #3).
+check "snapshot pinning: pacman.conf pin, AUR pins, grok-bot live, auto-downgrade, CLI and bar (#3, mocked)" \
+  bash "$repo/tests/test-snapshot.sh"
+
 printf '\n%d passed, %d failed\n' "$passed" "$failed"
 (( failed == 0 ))

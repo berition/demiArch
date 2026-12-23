@@ -19,6 +19,8 @@
 #   DEMIARCH_COMMIT="<sha>"            the commit it came from, when known
 #   DEMIARCH_INSTALLED="2026-12-03T21:00:00-08:00"
 #   DEMIARCH_UPDATED="..."             the last demiarch update
+#   DEMIARCH_SNAPSHOT="2026-12-22"     the Arch Linux Archive snapshot date on this machine
+#   DEMIARCH_MIRRORS="snapshot"      "snapshot" (pinned ALA) or "live" (rolling mirrors)
 #
 # Machines installed before this file existed have none. Then the profile and the account are
 # worked out from the links in the account's ~/.config/hypr, and converge writes the file the
@@ -35,7 +37,7 @@ DEMIARCH_DEFAULT_REF=main
 # The toolbox on an installed system, and the parts of core/ that go into it. tests/ stays in
 # the repo.
 DEMIARCH_TOOLBOX_DIR=${DEMIARCH_TOOLBOX_DIR:-/usr/local/lib/demiarch}
-DEMIARCH_TOOLBOX_PARTS="VERSION CODENAME bin lib tools packages desktops converge.d"
+DEMIARCH_TOOLBOX_PARTS="VERSION CODENAME SNAPSHOT bin lib tools packages desktops converge.d"
 
 state_file() {
   printf '%s' "${DEMIARCH_STATE_FILE:-$DEMIARCH_DESTDIR/etc/demiarch/state.conf}"

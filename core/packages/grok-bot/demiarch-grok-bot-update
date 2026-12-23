@@ -112,8 +112,9 @@ main() {
   local -a fields built=()
   local version commit url cache dir deb sha installed have_version have_release release file tool
 
+  local pin; pin=$(pin_entry_version grok-bot)
   if [[ -n ${DEMIARCH_DRY_RUN:-} ]]; then
-    echo "would check Cursor's release feed and build Grok Bot ($package) if it is missing or older"
+    echo "would check Cursor's release feed and build Grok Bot ($package) if it is missing or older (pin: $pin)"
     adopt_old_updater
     return 0
   fi
@@ -129,7 +130,7 @@ main() {
   have_version=${installed%-*} have_release=${installed##*-}
   if [[ -n $installed && $force -eq 0 ]] \
       && (( $(vercmp "$have_version" "$version") >= 0 )); then
-    ok "Grok Bot $have_version is up to date"
+    ok "Grok Bot $have_version is up to date (pin: $pin)"
     adopt_old_updater
     return 0
   fi
