@@ -922,6 +922,12 @@ desktop_plugins_setup() {
   desktop_plugins_leave_hyprpm "$user" "$home"
   if systemd-detect-virt -q --chroot 2>/dev/null; then
     echo "the Hyprland plugins are built at the first login on the installed system"
+    # A fresh install: first-login.sh may show its "Setting up" screen on the first login. An
+    # install that gets first-login.sh through an update never gets this marker (#144).
+    if ensure_user_dir "$home/.local/state/demiarch" 2>/dev/null; then
+      : > "$home/.local/state/demiarch/first-login-fresh"
+      chown "$user:$(id -gn "$user")" "$home/.local/state/demiarch/first-login-fresh" 2>/dev/null || true
+    fi
     return 0
   fi
   log "Building the Hyprland plugins as $user (no password needed)"

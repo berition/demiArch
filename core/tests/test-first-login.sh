@@ -90,6 +90,7 @@ case $1 in
 esac'
 # The screen: records that it was started, and ends on SIGUSR1 like loading.py.
 stub python3 'echo "python3 $*" >> "$FAKE/calls"
+date +%s.%N > "$FAKE/screen-at"
 trap "echo screen-ended >> \"$FAKE/calls\"; exit 0" USR1
 while :; do sleep 0.05; done'
 
@@ -108,6 +109,8 @@ hyprbars          https://github.com/hyprwm/hyprland-plugins $rev_plugins hyprba
 dynamic-cursors   https://github.com/VirtCode/hypr-dynamic-cursors $rev_cursors . out/dynamic-cursors.so both -
 EOF2
   ln -sfn "$repo/desktops/standard/mode.lua" "$FAKE/home/.config/hypr/mode.lua"
+  # The install writes this marker in the chroot, only for a fresh install.
+  mkdir -p "$(state)"; : > "$(state)/first-login-fresh"
   export FAKE MOCK_LOG=$FAKE/gsettings.log MOCK_VALUE=$FAKE/gsettings.value
   : > "$MOCK_LOG"; echo Adwaita > "$MOCK_VALUE"
 }
@@ -117,6 +120,7 @@ data() { echo "$FAKE/home/.local/share/demiarch/plugins"; }
 fl() {
   env PATH="$stubs:$PATH" HOME="$FAKE/home" FAKE="$FAKE" MOCK_LOG="$MOCK_LOG" MOCK_VALUE="$MOCK_VALUE" \
     DEMIARCH_RUN_USER_ROOT="$work/run" DEMIARCH_PLUGINS_MANIFEST="$FAKE/plugins.manifest" \
+    XDG_RUNTIME_DIR="$work/run/$uid" \
     "${git_env[@]}" "${git_config[@]}" "$script" "$@" > "$FAKE/out" 2>&1 < /dev/null
 }
 built_all() { local n; for n in borders-plus-plus hyprfocus hyprbars dynamic-cursors; do [[ -f $(data)/$n.so ]] || return 1; done; }
@@ -179,7 +183,8 @@ failed_build_retries() {
   : > "$FAKE/make-broken"
   fl start || return 1
   [[ ! -e $(state)/first-login-done ]] && grep -q '^result=retry' "$(state)/first-login-status" || return 1
-  grep -q '^notify-send.*demiarch update' "$FAKE/calls" || return 1   # the existing skipped notice, unchanged
+  ! grep -q '^notify-send' "$FAKE/calls" || return 1   # no "Run: demiarch update" while a retry is left
+  grep -q 'demiarch update' "$(state)/plugins-login.log" || return 1   # still logged
   rm -f "$FAKE/make-broken"
   fl start || return 1
   [[ -e $(state)/first-login-done ]] && built_all && grep -q '^try=2' "$(state)/first-login-status"
@@ -189,8 +194,12 @@ check "failed plugin build: tried again at the next login, done once it builds" 
 gives_up_after_tries() {
   fresh
   : > "$FAKE/make-broken"
-  fl start; fl start; fl start
+  fl start; fl start
+  ! grep -q '^notify-send' "$FAKE/calls" || return 1
+  : > "$FAKE/calls"
+  fl start
   grep -q '^result=gave-up' "$(state)/first-login-status" || return 1
+  grep -q '^notify-send.*demiarch update' "$FAKE/calls" || return 1   # tries used up: the notice is allowed
   : > "$FAKE/calls"
   fl start || return 1
   [[ $(grep -c '^make' "$FAKE/calls" || true) == 0 ]] || return 1
@@ -227,6 +236,70 @@ commands_change_nothing() {
   fl dry-run; grep -q 'first-login setup' "$FAKE/out"
 }
 check "status, dry-run, log and reset report the state and change nothing else" commands_change_nothing
+
+existing_install_missing_plugins_no_screen() {
+  # An existing install that gets first-login.sh through an update: no fresh marker, plugins missing.
+  fresh
+  rm -f "$(state)/first-login-fresh"
+  echo 1 > "$FAKE/make-slow"
+  DEMIARCH_FIRST_LOGIN_SCREEN_AFTER=0 fl start || return 1
+  ! screen_started && built_all && loaded_all && [[ -e $(state)/first-login-done ]] || return 1
+  grep -q '^screen_shown=no' "$(state)/first-login-status"
+}
+check "existing install without the fresh marker: missing plugins are built, with no Setting up screen" existing_install_missing_plugins_no_screen
+
+stubborn_screen_is_closed() {
+  fresh
+  echo 2 > "$FAKE/make-slow"
+  # A screen that ignores USR1 and TERM.
+  printf '#!/usr/bin/env bash\necho "python3 $*" >> "$FAKE/calls"\ntrap "" USR1 TERM\nwhile :; do sleep 0.05; done\n' > "$stubs/python3"
+  chmod +x "$stubs/python3"
+  local t0=$SECONDS
+  DEMIARCH_FIRST_LOGIN_SCREEN_AFTER=0 fl start || return 1
+  screen_started || return 1
+  ! pgrep -f "$stubs/python3" >/dev/null || { pkill -KILL -f "$stubs/python3"; return 1; }
+  (( SECONDS - t0 < 15 ))
+}
+check "a Setting up screen that ignores USR1 is force-closed when the setup ends" stubborn_screen_is_closed
+# put the normal screen stub back
+stub python3 'echo "python3 $*" >> "$FAKE/calls"
+date +%s.%N > "$FAKE/screen-at"
+trap "echo screen-ended >> \"$FAKE/calls\"; exit 0" USR1
+while :; do sleep 0.05; done'
+
+killed_setup_closes_screen() {
+  fresh
+  echo 20 > "$FAKE/make-slow"
+  local pid i
+  env PATH="$stubs:$PATH" HOME="$FAKE/home" FAKE="$FAKE" MOCK_LOG="$MOCK_LOG" MOCK_VALUE="$MOCK_VALUE" \
+    DEMIARCH_RUN_USER_ROOT="$work/run" XDG_RUNTIME_DIR="$work/run/$uid" DEMIARCH_PLUGINS_MANIFEST="$FAKE/plugins.manifest" \
+    DEMIARCH_FIRST_LOGIN_SCREEN_AFTER=0 "${git_env[@]}" "${git_config[@]}" "$script" start > /dev/null 2>&1 < /dev/null &
+  pid=$!
+  for (( i = 0; i < 100; i++ )); do screen_started && break; sleep 0.1; done
+  screen_started || { kill "$pid"; return 1; }
+  grep -q -- "--parent $pid" "$FAKE/calls" || { kill "$pid"; return 1; }
+  kill -TERM "$pid"; wait "$pid"
+  for (( i = 0; i < 50; i++ )); do grep -q '^screen-ended' "$FAKE/calls" && break; sleep 0.1; done
+  pkill -KILL -P "$pid" 2>/dev/null
+  grep -q '^screen-ended' "$FAKE/calls"
+}
+check "first-login.sh killed: the Setting up screen is closed" killed_setup_closes_screen
+
+no_stack_on_login_screen() {
+  fresh
+  echo 1 > "$FAKE/make-slow"
+  local lock=$work/run/$uid/demiarch-loading.$uid.lock released
+  # Hold the login loading screen's lock for 2 s, as loading.sh does while it is up.
+  ( exec 9>"$lock"; flock 9; sleep 2; date +%s.%N > "$FAKE/lock-released" ) &
+  local holder=$!
+  sleep 0.3
+  DEMIARCH_FIRST_LOGIN_SCREEN_AFTER=0 fl start || return 1
+  wait "$holder"
+  screen_started && [[ -f $FAKE/screen-at && -f $FAKE/lock-released ]] || return 1
+  released=$(cat "$FAKE/lock-released")
+  awk -v a="$released" -v b="$(cat "$FAKE/screen-at")" 'BEGIN { exit !(b >= a) }'
+}
+check "the Setting up screen waits until the login loading screen is gone" no_stack_on_login_screen
 
 printf '\n%d passed, %d failed\n' "$passed" "$failed"
 (( failed == 0 ))

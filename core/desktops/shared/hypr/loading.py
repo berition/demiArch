@@ -10,7 +10,9 @@ Needs python-gobject, gtk3 and gtk-layer-shell. Without them it exits at once an
 simply has no loading screen.
 
   --setup             the first-login "Setting up" screen (#144): "Setting up" under the mark,
-                      and up until first-login.sh ends it (1 hour at most, so it cannot stay up)"""
+                      and up until first-login.sh ends it
+  --parent PID        with --setup: end when PID (first-login.sh) is gone, even if it was killed
+  --max-seconds N     with --setup: end after N seconds whatever happens (default 300)"""
 import os
 import re
 import signal
@@ -35,8 +37,22 @@ MARK = ("M112.50,376.56 L45.94,376.56 L0.00,376.56 L39.59,244.60 L39.59,244.60 L
         "M225.47,153.12 L208.85,208.52 L242.09,208.52 Z")
 MARK_W, MARK_H = 338.44, 376.56
 SETUP = "--setup" in sys.argv[1:]
+PARENT = None
 if SETUP:
-    HARD_TIMEOUT_MS = 3600000
+    HARD_TIMEOUT_MS = 300000
+    args = sys.argv[1:]
+    if "--max-seconds" in args:
+        try:
+            seconds = int(args[args.index("--max-seconds") + 1])
+            if seconds > 0:
+                HARD_TIMEOUT_MS = seconds * 1000
+        except (IndexError, ValueError):
+            pass
+    if "--parent" in args:
+        try:
+            PARENT = int(args[args.index("--parent") + 1])
+        except (IndexError, ValueError):
+            PARENT = None
 
 
 def colors():
@@ -143,9 +159,26 @@ def open_window(monitor_index):
     windows.append(window)
 
 
+def parent_gone():
+    """The setup script ended or was killed: do not stay up without it."""
+    if os.getppid() != PARENT:
+        leave()
+        return False
+    try:
+        os.kill(PARENT, 0)
+    except ProcessLookupError:
+        leave()
+        return False
+    except PermissionError:
+        pass
+    return True
+
+
 def main():
     display = Gdk.Display.get_default()
     if display is None or not GtkLayerShell.is_supported():
+        return 0
+    if PARENT is not None and os.getppid() != PARENT:
         return 0
     for index in range(display.get_n_monitors()):
         open_window(index)
@@ -153,6 +186,8 @@ def main():
     GLib.unix_signal_add(GLib.PRIORITY_HIGH, signal.SIGTERM, leave)
     GLib.unix_signal_add(GLib.PRIORITY_HIGH, signal.SIGINT, leave)
     GLib.timeout_add(HARD_TIMEOUT_MS, leave)
+    if PARENT is not None:
+        GLib.timeout_add(500, parent_gone)
     Gtk.main()
     return 0
 
