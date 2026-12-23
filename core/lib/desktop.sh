@@ -901,7 +901,8 @@ desktop_colors_setup() {
 #   - demiarch update / converge / rebuild builds the ones that are missing or stale (a plugin is
 #     stale when its commit, the Hyprland commit or ABI, or the headers' package versions changed);
 #   - at login the ones that match the running Hyprland are loaded, the others are skipped with a
-#     notification. Login never builds and never waits.
+#     notification. Login never builds and never waits, except the first login after a fresh install,
+#     which builds them first (desktops/shared/hypr/first-login.sh, #144).
 # Until they are built the desktop works the same, just without them: plugins.lua and the standard
 # title bars only apply their settings when the plugin is loaded.
 desktop_plugins_setup() {
@@ -920,7 +921,7 @@ desktop_plugins_setup() {
   user=$(config_user); home=$(config_home "$user")
   desktop_plugins_leave_hyprpm "$user" "$home"
   if systemd-detect-virt -q --chroot 2>/dev/null; then
-    echo "the Hyprland plugins are built by the first demiarch update on the installed system"
+    echo "the Hyprland plugins are built at the first login on the installed system"
     return 0
   fi
   log "Building the Hyprland plugins as $user (no password needed)"

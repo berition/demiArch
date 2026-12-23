@@ -3,7 +3,7 @@
 #
 #   plugins.sh build [standard|tiling]  build what plugins.manifest lists for that desktop (default:
 #                                       the one ~/.config/hypr/mode.lua belongs to) as this account
-#   plugins.sh login                    at login (autostart.lua): load the built plugins that match the
+#   plugins.sh login                    at login (via first-login.sh, from autostart.lua): load the built plugins that match the
 #                                       running Hyprland, skip and tell about the others. Never builds,
 #                                       never opens a window, never fails.
 #   plugins.sh list                     what the manifest asks for and what is built

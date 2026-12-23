@@ -43,5 +43,7 @@ hl.on("hyprland.start", function()
   -- Wallpaper and its colors (matugen), then PSY's plugins: loads the ones built for this Hyprland,
   -- skips and notifies about stale ones, never builds and never waits.
   hl.exec_cmd(home .. "/.config/hypr/wallpaper.sh start")
-  hl.exec_cmd(home .. "/.config/hypr/plugins.sh login")
+  -- First login after a fresh install: finish the icon theme and the Hyprland plugins, then load
+  -- the plugins. Later logins only load the plugins (first-login.sh, #144).
+  hl.exec_cmd(home .. "/.config/hypr/first-login.sh start")
 end)

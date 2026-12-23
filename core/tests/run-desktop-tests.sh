@@ -1254,7 +1254,7 @@ plugins_ok() {
   sed -n '/^if mode == "tiling" then$/,/^else$/p' "$common" | grep -q 'enabled = false' || return 1
   sed -n '/^else$/,/^end$/p' "$common" | grep -q 'enabled = true' || return 1
   ! grep -q 'plugin.hyprbars' "$lua" || return 1
-  grep -q 'plugins.sh login' "$repo/desktops/shared/hypr/autostart.lua" || return 1
+  grep -q 'first-login.sh start' "$repo/desktops/shared/hypr/autostart.lua" || return 1
   # The title bar is black with primary (matugen) title text.
   grep -q 'bar_color = "rgba(000000ff)"' "$repo/desktops/shared/hypr/mode-common.lua" || return 1
   grep -q 'col = { text = m_primary or' "$repo/desktops/shared/hypr/mode-common.lua" || return 1
@@ -2260,6 +2260,11 @@ check "sound: IEC958 is not the default output, stuck installs recover on update
 # desktops include it, rofi uses the Papirus-Dark icon theme, and the setup step writes the
 # GTK 3/4 icon theme and sets gsettings once, without touching a theme picked by hand.
 check "icons: papirus-icon-theme and the Papirus-Dark default icon theme (#89, mocked)"   bash "$repo/tests/test-icon-theme.sh"
+
+# First login after a fresh install (demiArch #144): first-login.sh applies the Papirus-Dark icon
+# theme (#142) and builds the Hyprland plugins (#143) on the first login, then loads the plugins;
+# later logins only load them. The Setting up screen appears only if the setup is still going.
+check "first login: icon theme and Hyprland plugins finished on first login (#144, #142, #143, mocked)"   bash "$repo/tests/test-first-login.sh"
 
 # Steam with Millennium and Material-Theme (demiArch #97): on a fresh install the bootstrap is
 # unpacked and Millennium linked before Steam starts, the skin goes to <Steam>/millennium/themes,
