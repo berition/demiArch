@@ -43,10 +43,11 @@
 #                     single  all space usable, no redundancy (default)
 #                     raid0   all space usable, striped for speed, no redundancy
 #                     raid1   mirrored, half the space usable, survives one dead disk
-# DEMIARCH_PROFILE  standard installs the Windows-style Hyprland desktop (floating windows and a
-#                   taskbar; the default a real install offers). tiling installs the
-#                   keyboard-driven tiling desktop (native is its old name). none stops after
-#                   the base system. A dry run uses standard when this is unset, and says so.
+# DEMIARCH_PROFILE  hyprland (or standard) installs the demiArch Hyprland desktop, starting in
+#                   Standard (the default a real install offers). tiling starts that desktop in
+#                   Tiling (native is its old name). minimal (or none) stops after the base
+#                   system, which boots to a text login. A dry run uses standard when this is
+#                   unset, and says so.
 # DEMIARCH_SKIP_APPS
 #                   default apps to leave out, by module name: brave-origin, grok-bot, nautilus,
 #                   btop, nvim, spotify, vesktop, steam
@@ -519,16 +520,21 @@ ask DEMIARCH_TIMEZONE "Time zone" "${timezone_guess:-UTC}" ok_timezone
 ask DEMIARCH_LOCALE   "Language"  "en_US.UTF-8" ok_locale
 ask DEMIARCH_KEYMAP   "Keyboard layout" "us" ok_keymap
 
-# The desktop. A dry run does not ask: it plans the standard desktop unless DEMIARCH_PROFILE
-# was set, and it says so below. native, the old name of the tiling desktop, still works.
+# The desktop. A dry run does not ask: it plans the Hyprland desktop unless DEMIARCH_PROFILE
+# was set, and it says so below. hyprland and minimal are the names the installer offers;
+# standard, tiling, none and native (the old name of tiling) still work.
 PROFILE_WAS_SET=0
 [[ -n ${DEMIARCH_PROFILE:-} ]] && PROFILE_WAS_SET=1
 choose_profile() {
   if [[ -n ${DEMIARCH_PROFILE:-} ]]; then
     DEMIARCH_PROFILE=$(desktop_profile_name "$DEMIARCH_PROFILE")
     case $DEMIARCH_PROFILE in
+      hyprland) DEMIARCH_PROFILE=standard ;;
+      minimal)  DEMIARCH_PROFILE=none ;;
+    esac
+    case $DEMIARCH_PROFILE in
       standard|tiling|none) return 0 ;;
-      *) die "DEMIARCH_PROFILE must be standard, tiling or none" ;;
+      *) die "DEMIARCH_PROFILE must be hyprland, minimal, standard, tiling or none" ;;
     esac
   fi
   if [[ -n $DRY_RUN ]]; then
@@ -538,22 +544,18 @@ choose_profile() {
   echo
   echo "  What should be on the screen after you log in?"
   echo
-  echo "  Standard and Tiling are two modes of one desktop; you can switch any time."
-  echo
-  echo "  1) Standard starting mode. Windows-style floating windows with title bars,"
-  echo "     moved and resized with the mouse."
-  echo "  2) Tiling starting mode. Windows sit side by side, you switch workspaces,"
-  echo "     and the keyboard does most of the work."
-  echo "  3) No desktop. Just the base system, if you want to build the rest yourself."
+  echo "  1) Hyprland. The demiArch desktop, starting in Standard. You can switch"
+  echo "     to Tiling any time after you log in."
+  echo "  2) Minimal. The base system only, with a text login, if you want to build"
+  echo "     the rest yourself."
   echo
   local reply
   while true; do
-    read_answer reply "Choose 1, 2 or 3 [1]: "
+    read_answer reply "Choose 1 or 2 [1]: "
     case ${reply:-1} in
       1) DEMIARCH_PROFILE=standard; return 0 ;;
-      2) DEMIARCH_PROFILE=tiling; return 0 ;;
-      3) DEMIARCH_PROFILE=none; return 0 ;;
-      *) warn "type 1, 2 or 3" ;;
+      2) DEMIARCH_PROFILE=none; return 0 ;;
+      *) warn "type 1 or 2" ;;
     esac
   done
 }
@@ -623,9 +625,9 @@ if [[ -n ${DEMIARCH_FULLNAME:-} ]]; then echo "  Your account:   $DEMIARCH_USER 
 echo "  Time zone:      $DEMIARCH_TIMEZONE"
 echo "  Language:       $DEMIARCH_LOCALE, keyboard $DEMIARCH_KEYMAP"
 case $DEMIARCH_PROFILE in
-  none)     echo "  Desktop:        none, the base system only" ;;
-  standard) echo "  Desktop:        Standard starting mode (Windows-style floating windows)" ;;
-  tiling)   echo "  Desktop:        Tiling starting mode (keyboard-driven Hyprland)" ;;
+  none)     echo "  Desktop:        Minimal, the base system only, with a text login" ;;
+  standard) echo "  Desktop:        Hyprland (the demiArch desktop, starting in Standard)" ;;
+  tiling)   echo "  Desktop:        Hyprland (the demiArch desktop, starting in Tiling)" ;;
 esac
 echo "  This computer:  $HW_CHASSIS, $HW_CPU_VENDOR processor, \
 graphics ${HW_GPU_VENDORS:-none}"
@@ -692,9 +694,13 @@ $HW_NVIDIA_DRIVER"
 ${DEMIARCH_USER:-<asked>}, updates follow ${DEMIARCH_REF:-$DEMIARCH_DEFAULT_REF})"
   echo "  Later: demiarch update brings the toolbox, the system and the desktop up to date"
   if [[ $DEMIARCH_PROFILE == none ]]; then
-    echo "  Desktop: none. The new system boots to a text login."
+    echo "  Desktop: Minimal. The new system boots to a text login."
   else
-    echo "  Desktop: $(desktop_profile_get "$DEMIARCH_PROFILE" title), installed inside the new system"
+    if [[ $DEMIARCH_PROFILE == tiling ]]; then
+      echo "  Desktop: Hyprland (the demiArch desktop, starting in Tiling), installed inside the new system"
+    else
+      echo "  Desktop: Hyprland (the demiArch desktop, starting in Standard), installed inside the new system"
+    fi
     echo "    demiarch install --profile $DEMIARCH_PROFILE --yes"
     echo "    modules: $(desktop_wanted_modules "$DEMIARCH_PROFILE" | tr '\n' ' ')" \
       | fold -s -w 92 | sed '2,$ s/^/    /'

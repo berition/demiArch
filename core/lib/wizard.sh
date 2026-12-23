@@ -1323,11 +1323,10 @@ wiz_screen_password() {
 wiz_screen_desktop() {
   WIZ_CURRENT_STEP=Account
   local sel=0
-  case ${WIZ_PROFILE:-standard} in tiling) sel=1 ;; none) sel=2 ;; esac
-  wiz_menu Account "What should you see after you log in?"     "Standard and Tiling are two modes of one desktop, and you can switch any time. Not sure? Choose the first one." "$sel"     "Standard starting mode|Windows-style floating windows with title bars. Click and drag, like Windows."     "Tiling starting mode|Keyboard-driven tiling Hyprland. Windows sit side by side."     "No desktop|Base system only, if you want to build the rest yourself." || return 1
+  case ${WIZ_PROFILE:-standard} in none) sel=1 ;; esac
+  wiz_menu Account "What should you see after you log in?"     "Hyprland is the demiArch desktop. Minimal is the base system with a text login. Not sure? Choose the first one." "$sel"     "Hyprland|The demiArch desktop, starting in Standard. Switch to Tiling any time after you log in."     "Minimal|The base system only, with a text login, if you want to build the rest yourself." || return 1
   case $WIZ_CHOICE in
-    0) WIZ_PROFILE=standard ;;
-    1) WIZ_PROFILE=tiling ;;
+    0) [[ $WIZ_PROFILE == tiling ]] || WIZ_PROFILE=standard ;;
     *) WIZ_PROFILE=none ;;
   esac
 }
@@ -1416,9 +1415,9 @@ wiz_summary() {
   fi
   local desk_s app_s lib32_s
   case $WIZ_PROFILE in
-    none)   desk_s="None (base system only)" ;;
-    tiling) desk_s="Tiling Hyprland" ;;
-    *)      desk_s="Standard desktop" ;;
+    none)   desk_s="Minimal (base system only, text login)" ;;
+    tiling) desk_s="Hyprland (demiArch desktop, starting in Tiling)" ;;
+    *)      desk_s="Hyprland (demiArch desktop)" ;;
   esac
   if [[ $WIZ_PROFILE != none ]]; then
     if [[ -n ${WIZ_SKIP_APPS:-} ]]; then app_s="skipping ${WIZ_SKIP_APPS// /, }"
@@ -1513,7 +1512,8 @@ wiz_questions() {
     app=${WIZ_APPS[idx]%%|*}
     [[ " ${WIZ_SKIP_APPS//,/ } " == *" $app "* ]] || WIZ_APPS_TICKED+="$idx "
   done
-  [[ $WIZ_PROFILE == native ]] && WIZ_PROFILE=tiling
+  WIZ_PROFILE=$(desktop_profile_name "$WIZ_PROFILE")
+  case $WIZ_PROFILE in hyprland) WIZ_PROFILE=standard ;; minimal) WIZ_PROFILE=none ;; esac
   WIZ_CONFIRMED=0
   while (( i < ${#screens[@]} )); do
     name=${screens[i]}

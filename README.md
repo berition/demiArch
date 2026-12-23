@@ -181,15 +181,11 @@ Standard / Tiling button. The installer only picks which mode the desktop
 starts in, and the mode can be switched at any time with that button,
 `demiarch mode` or Super+Alt+M. The choice is kept across logins.
 
-The installer offers three options:
+The installer offers two options:
 
-- **Standard starting mode** (the default) — floating windows with title
-  bars, Alt+Tab, and windows moved and resized with the mouse. Familiar if
-  you have used Windows or a typical desktop Linux.
-- **Tiling starting mode** — windows arranged side by side and driven from
-  the keyboard. Super+Shift+B hides or shows the panels (Super+B opens
-  Brave Origin).
-- **No desktop** — the base system only, with a text login.
+- **Hyprland** (the default) — the demiArch desktop, starting in Standard.
+  The mode can be switched to Tiling at any time after you log in.
+- **Minimal** — the base system only, with a text login.
 
 The desktop includes the Ghostty terminal, the Brave Origin browser, the Grok Bot
 app, a file manager, a launcher, a lock screen, and notifications. The desktop takes its colors
@@ -337,8 +333,10 @@ bootstrap, which passes its environment on. The ones used most often:
 - `DEMIARCH_DISKS` — space-separated whole disks; the first also holds `/boot`
 - `DEMIARCH_LAYOUT` — `single` (default), `raid0`, or `raid1` when there
   are several disks
-- `DEMIARCH_PROFILE` — `standard` (default), `tiling` (`native` is the old
-  name and still works), or `none`
+- `DEMIARCH_PROFILE` — `hyprland` or `standard` (default) for the demiArch
+  desktop starting in Standard, `tiling` to start it in Tiling (`native` is
+  the old name and still works), or `minimal` or `none` for the base system
+  only
 - `DEMIARCH_YES=yes` — skip the typed `erase` confirmation (this wipes disks)
 - `DEMIARCH_LIB32_DRIVERS=no` — leave out 32-bit graphics drivers and
   multilib

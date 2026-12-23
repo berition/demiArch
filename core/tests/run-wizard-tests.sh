@@ -107,30 +107,48 @@ input_ending_stops_cleanly() {
   (( status == 1 )) && out_has 'the keyboard input ended'
 }
 
-desktop_page_offers_three_choices() {
+desktop_page_offers_hyprland_and_minimal() {
   run_wizard "$HAPPY"
-  screen_has 'Standard starting mode' && screen_has 'Windows-style floating windows with title bars' \
-    && screen_has 'Tiling starting mode' && screen_has 'Keyboard-driven tiling Hyprland' \
-    && screen_has 'No desktop' && screen_has 'Base system only' \
-    && out_has 'Desktop:        Standard starting mode (Windows-style floating windows)' \
+  screen_has 'Hyprland' && screen_has 'The demiArch desktop, starting in Standard' \
+    && screen_has 'Minimal' && screen_has 'The base system only, with a text login' \
+    && ! screen_has 'Standard starting mode' && ! screen_has 'Tiling starting mode' \
+    && ! screen_has 'No desktop' \
+    && out_has 'Desktop:        Hyprland (the demiArch desktop, starting in Standard)' \
     && out_has 'demiarch install --profile standard --yes'
 }
-tiling_can_be_chosen() {
-  local keys="$ENTER$ENTER$ENTER$ENTER$ENTER${ENTER}alex${ENTER}"
-  keys+="j$ENTER"                                         # desktop: tiling
-  keys+="$ENTER"                                          # apps: all on
-  keys+="$ENTER"'j'"$ENTER"                                # review ok, show the plan
-  run_wizard "$keys"
-  (( status == 0 )) && out_has 'Desktop:        Tiling starting mode (keyboard-driven Hyprland)' \
-    && out_has 'demiarch install --profile tiling --yes'
+preset_profile() {  # preset_profile NAME [extra installer args]: every answer preset, dry run
+  status=0
+  env DEMIARCH_SYSROOT="$fixture/root" DEMIARCH_VIRT=kvm DEMIARCH_DISKS=/dev/vda \
+    DEMIARCH_HOSTNAME=h DEMIARCH_USER=u DEMIARCH_TIMEZONE=UTC DEMIARCH_LOCALE=en_US.UTF-8 \
+    DEMIARCH_KEYMAP=us DEMIARCH_PROFILE="$1" \
+    bash "$installer" --dry-run "${@:2}" < /dev/null > "$work/stdout.txt" 2>&1 || status=$?
 }
-no_desktop_can_be_chosen() {
+tiling_preset_still_starts_in_tiling() {
+  preset_profile tiling
+  (( status == 0 )) && out_has 'demiarch install --profile tiling --yes' \
+    && out_has 'Desktop:        Hyprland (the demiArch desktop, starting in Tiling)'
+}
+hyprland_preset_installs_the_desktop() {
+  preset_profile hyprland
+  (( status == 0 )) && out_has 'demiarch install --profile standard --yes' \
+    && out_has 'Desktop:        Hyprland (the demiArch desktop, starting in Standard)'
+}
+minimal_preset_is_the_base_system() {
+  preset_profile minimal
+  (( status == 0 )) && out_has 'Desktop:        Minimal, the base system only, with a text login' \
+    && ! out_has 'demiarch install --profile'
+}
+unknown_preset_is_refused() {
+  preset_profile bogus --plain
+  (( status != 0 )) && out_has 'DEMIARCH_PROFILE must be hyprland, minimal, standard, tiling or none'
+}
+minimal_can_be_chosen() {
   local keys="$ENTER$ENTER$ENTER$ENTER$ENTER${ENTER}alex${ENTER}"
-  keys+="jj$ENTER"                                        # desktop: none
+  keys+="j$ENTER"                                         # desktop: Minimal
   keys+="$ENTER"'j'"$ENTER"
   run_wizard "$keys"
-  (( status == 0 )) && out_has 'Desktop:        none, the base system only' \
-    && out_has 'Desktop: none. The new system boots to a text login.'
+  (( status == 0 )) && out_has 'Desktop:        Minimal, the base system only, with a text login' \
+    && out_has 'Desktop: Minimal. The new system boots to a text login.'
 }
 apps_page_untick_leaves_the_app_out() {
   # On the apps page move to Files and untick it with Space.
@@ -175,7 +193,7 @@ presets_skip_the_pages() {
     DEMIARCH_VIRT=kvm DEMIARCH_DISKS=/dev/vda DEMIARCH_HOSTNAME=h DEMIARCH_USER=u \
     DEMIARCH_TIMEZONE=UTC DEMIARCH_LOCALE=en_US.UTF-8 DEMIARCH_KEYMAP=us DEMIARCH_PROFILE=none \
     bash "$installer" --dry-run < /dev/null > "$work/stdout.txt" 2>&1 || status=$?
-  (( status == 0 )) && [[ ! -s $work/raw3 ]] && out_has 'Desktop: none'
+  (( status == 0 )) && [[ ! -s $work/raw3 ]] && out_has 'Desktop: Minimal'
 }
 yes_flag_is_accepted() {
   status=0
@@ -481,9 +499,12 @@ check "no screen codes leak into the installer's own output" no_screen_codes_lea
 check "Esc goes back a page" esc_goes_back
 check "a bad username is explained in plain words" bad_username_is_explained
 check "the root account name is refused" root_is_refused
-check "the desktop page offers standard, tiling and none in plain words" desktop_page_offers_three_choices
-check "the tiling desktop can be chosen" tiling_can_be_chosen
-check "no desktop can be chosen" no_desktop_can_be_chosen
+check "the desktop page offers Hyprland and Minimal in plain words" desktop_page_offers_hyprland_and_minimal
+check "a tiling preset still starts the desktop in Tiling" tiling_preset_still_starts_in_tiling
+check "a hyprland preset installs the desktop" hyprland_preset_installs_the_desktop
+check "a minimal preset is the base system only" minimal_preset_is_the_base_system
+check "an unknown desktop preset is refused" unknown_preset_is_refused
+check "Minimal can be chosen" minimal_can_be_chosen
 check "unticking an app on the apps page leaves it out" apps_page_untick_leaves_the_app_out
 check "the old name native still means tiling" native_preset_means_tiling
 check "the review page can change an answer and come back" review_can_change_an_answer
