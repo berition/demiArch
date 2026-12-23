@@ -11,7 +11,7 @@
 set -euo pipefail
 unset DEMIARCH_LIB32_DRIVERS DEMIARCH_LOCAL_CONF DEMIARCH_DISKS DEMIARCH_HOSTNAME DEMIARCH_USER \
   DEMIARCH_PASSWORD DEMIARCH_TIMEZONE DEMIARCH_LOCALE DEMIARCH_KEYMAP DEMIARCH_PROFILE \
-  DEMIARCH_LAYOUT DEMIARCH_YES DEMIARCH_PLAIN DEMIARCH_DRY_RUN
+  DEMIARCH_LAYOUT DEMIARCH_YES DEMIARCH_PLAIN DEMIARCH_DRY_RUN DEMIARCH_FULLNAME
 
 tests_directory=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 installer=$tests_directory/../install.sh
@@ -372,7 +372,26 @@ unknown_option_still_fails() {
   check "signal stars become plain words" signal_words
   check "the installer's log lines map to friendly stages" stages_follow_the_installer_log
   check "the Wi-Fi picker lists networks and joins one with its password" wifi_picker_joins_a_network
+  # Progress parsing stays inside the current phase and ignores unrelated "==> " lines.
+  progress_parser_limits_scan_to_current_phase() {
+    local log=$work/phase.log
+    printf '%s\n'       '==> Erasing and partitioning'       '==> Mounting'       '==> Installing the base system'       ':: Processing package changes...'       '( 50/50) installing linux'       ':: Running post-transaction hooks...'       '( 8/8) Updating linux initcpios...'       '==> Generating fstab'       '==> Configuring the new system'       '==> Generating locales'       '==> Some unrelated helper line'       > "$log"
+
+    wiz_parse_progress_log "$log" setup 6
+    [[ $WIZ_STAGE_FRAC == 40 ]] && [[ $WIZ_SUBSTEP == 'Generating system locales' ]] || return 1
+
+    # Before boot logs anything, it must not keep setup's fraction or sub-step.
+    wiz_parse_progress_log "$log" boot 6
+    [[ $WIZ_STAGE_FRAC == 0 ]] && [[ $WIZ_SUBSTEP == 'Installing the boot loader' ]] || return 1
+
+    # Once boot logs its header, a trailing unrelated "==> " line must not clobber it.
+    printf '%s\n' '==> Installing the Limine bootloader' '==> Random extra line' >> "$log"
+    wiz_parse_progress_log "$log" boot 6
+    [[ $WIZ_STAGE_FRAC == 35 ]] && [[ $WIZ_SUBSTEP == 'Installing Limine UEFI bootloader' ]]
+  }
+
   check "the progress page follows the log and keeps full details in the log" progress_page_follows_log_lines
+  check "progress parsing is limited to the current phase" progress_parser_limits_scan_to_current_phase
   check "the log scrubber strips passwords and in-memory secrets" scrubber_strips_secrets
   check "a failure shows a friendly page and says whether drives changed" failure_page_is_friendly
   check "sending the error log prints the short link on the way out" failure_send_prints_the_url
@@ -480,7 +499,87 @@ check "TERM=linux falls back to ASCII border and 16-color cyan" term_linux_falls
 check "language screen searches the full locale list by typing" searchable_locale_filters_full_list
 check "keyboard screen filters layouts by typing" searchable_keymap_filters_list
 check "time zone screen supports searchable all-zones and region/city lists" searchable_timezone_all_and_region_city
+welcome_block_does_not_leak_to_later_screens() {
+  run_wizard "$HAPPY"
+  (( status == 0 )) || return 1
+  awk '
+    /^=====PAGE=====$/ { page++; next }
+    /What this setup covers/ {
+      if (page == 1) saw_welcome = 1
+      else leaked = 1
+    }
+    END { exit (saw_welcome && !leaked) ? 0 : 1 }
+  ' "$work/screens.txt"
+}
+
+bottom_border_hints_fit_at_80x24_and_64x20() {
+  # 80x24: apps screen keeps Esc Back and Enter Continue.
+  printf '%s' "$HAPPY" > "$work/keys"
+  : > "$work/raw"
+  status=0
+  env DEMIARCH_TUI_IN="$work/keys" DEMIARCH_TUI_OUT="$work/raw"     DEMIARCH_TUI_COLS=80 DEMIARCH_TUI_ROWS=24     DEMIARCH_SYSROOT="$fixture/root" DEMIARCH_VIRT=kvm TERM=xterm     bash "$installer" --dry-run < /dev/null > "$work/stdout.txt" 2>&1 || status=$?
+  sed -E 's/\x1b\[H/\n=====PAGE=====\n/g; s/\x1b\[[0-9;?]*[A-Za-z]//g' "$work/raw" > "$work/screens.txt"
+  (( status == 0 )) || return 1
+  awk '
+    /^=====PAGE=====$/ { in_apps = 0; next }
+    /Which apps should come with the desktop\?/ { in_apps = 1 }
+    in_apps && /╰.*╯/ {
+      saw_apps_border = 1
+      if ($0 ~ /Enter Continue/ && $0 ~ /Esc Back/) ok_apps = 1
+    }
+    END { exit (saw_apps_border && ok_apps) ? 0 : 1 }
+  ' "$work/screens.txt" || return 1
+
+  # 64x20: search screens, input screens, and apps screen all keep Esc Back.
+  : > "$work/raw"
+  status=0
+  env DEMIARCH_TUI_IN="$work/keys" DEMIARCH_TUI_OUT="$work/raw"     DEMIARCH_TUI_COLS=64 DEMIARCH_TUI_ROWS=20     DEMIARCH_SYSROOT="$fixture/root" DEMIARCH_VIRT=kvm TERM=xterm     bash "$installer" --dry-run < /dev/null > "$work/stdout.txt" 2>&1 || status=$?
+  sed -E 's/\x1b\[H/\n=====PAGE=====\n/g; s/\x1b\[[0-9;?]*[A-Za-z]//g' "$work/raw" > "$work/screens.txt"
+  (( status == 0 )) || return 1
+  awk '
+    /^=====PAGE=====$/ { kind = ""; next }
+    /Which keyboard do you use\?/ { kind = "search" }
+    /Name your computer/ { kind = "input" }
+    /Which apps should come with the desktop\?/ { kind = "apps" }
+    kind != "" && /╰.*╯/ {
+      seen[kind] = 1
+      if ($0 ~ /Esc Back/) ok[kind] = 1
+    }
+    END {
+      exit (seen["search"] && ok["search"] && seen["input"] && ok["input"] && seen["apps"] && ok["apps"]) ? 0 : 1
+    }
+  ' "$work/screens.txt"
+}
+
+display_name_validation_and_clearing() {
+  # Interactive wizard: reject colon, accept valid name, then clear it with Ctrl+U + Enter.
+  local seq="$ENTER$ENTER$ENTER$ENTER$ENTER${ENTER}alex${ENTER}$ENTER$ENTER"
+  seq+="jjjjjj$ENTER"             # Review -> Change system options
+  seq+="j$ENTER"                  # Account display name
+  seq+="Alex:Smith$ENTER"         # Rejected because of colon
+  seq+=$'\x15'"Alex Smith$ENTER" # Ctrl+U, then valid name
+  seq+="j$ENTER"                  # Re-open Account display name
+  seq+=$'\x15'"$ENTER"           # Ctrl+U + Enter clears it
+  seq+="$ENTER"                   # Done, back to Review
+  seq+="$ENTER"'j'"$ENTER"        # Looks good -> Show me the plan
+  run_wizard "$seq"
+  (( status == 0 )) || return 1
+  screen_has 'cannot contain colons or control characters'     && out_has 'Your account:   alex'     && ! out_has 'Alex Smith'     && ! out_has 'Alex:Smith' || return 1
+
+  # Non-interactive preset: reject colon and newline in DEMIARCH_FULLNAME before install starts.
+  local bad_status=0
+  env DEMIARCH_DISKS=/dev/vda DEMIARCH_HOSTNAME=testbox DEMIARCH_USER=alex     DEMIARCH_TIMEZONE=UTC DEMIARCH_LOCALE=en_US.UTF-8 DEMIARCH_KEYMAP=us     DEMIARCH_FULLNAME='Alex:Smith'     DEMIARCH_SYSROOT="$fixture/root" DEMIARCH_VIRT=kvm     bash "$installer" --dry-run --plain --yes < /dev/null > "$work/badfn1.txt" 2>&1 || bad_status=$?
+  (( bad_status != 0 )) && grep -qF 'DEMIARCH_FULLNAME:' "$work/badfn1.txt"     && ! grep -qF 'Dry run: the full plan' "$work/badfn1.txt" || return 1
+
+  bad_status=0
+  env DEMIARCH_DISKS=/dev/vda DEMIARCH_HOSTNAME=testbox DEMIARCH_USER=alex     DEMIARCH_TIMEZONE=UTC DEMIARCH_LOCALE=en_US.UTF-8 DEMIARCH_KEYMAP=us     DEMIARCH_FULLNAME=$'Alex\nSmith'     DEMIARCH_SYSROOT="$fixture/root" DEMIARCH_VIRT=kvm     bash "$installer" --dry-run --plain --yes < /dev/null > "$work/badfn2.txt" 2>&1 || bad_status=$?
+  (( bad_status != 0 )) && grep -qF 'DEMIARCH_FULLNAME:' "$work/badfn2.txt"     && ! grep -qF 'Dry run: the full plan' "$work/badfn2.txt"
+}
+
 check "system options can set display name and toggle 32-bit drivers" system_options_toggle_lib32_and_fullname
+check "the welcome block does not leak onto later screens" welcome_block_does_not_leak_to_later_screens
+check "bottom border hints stay visible at 80x24 and 64x20" bottom_border_hints_fit_at_80x24_and_64x20
+check "display name rejects colons and newlines and can be cleared" display_name_validation_and_clearing
 
 printf '\n%d passed, %d failed\n' "$passed" "$failed"
 (( failed == 0 ))

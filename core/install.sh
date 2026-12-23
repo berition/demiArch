@@ -211,6 +211,16 @@ ok_user() {
   [[ $1 =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] && return
   echo "use only lowercase letters, numbers and dashes, starting with a letter"; return 1
 }
+ok_fullname() {
+  [[ -z $1 ]] && return 0
+  if [[ $1 == *:* || $1 == *$'\n'* || $1 == *$'\r'* || $1 =~ [[:cntrl:]] ]]; then
+    echo "cannot contain colons or control characters"; return 1
+  fi
+  if (( ${#1} > 128 )); then
+    echo "keep the display name under 128 characters"; return 1
+  fi
+  return 0
+}
 ok_timezone() {
   [[ -f /usr/share/zoneinfo/$1 ]] && return
   echo "unknown time zone; it looks like America/New_York or Europe/Paris"; return 1
@@ -499,6 +509,9 @@ fi
 
 ask DEMIARCH_HOSTNAME "Name for this computer (letters, numbers, dashes)" "demiarch" ok_hostname
 ask DEMIARCH_USER     "Your username (lowercase, like alex)" "" ok_user
+if [[ -n ${DEMIARCH_FULLNAME:-} ]]; then
+  fullname_reason=$(ok_fullname "$DEMIARCH_FULLNAME") || die "DEMIARCH_FULLNAME: $fullname_reason"
+fi
 if [[ -z $DRY_RUN ]]; then
   ask_password DEMIARCH_PASSWORD "Password for $DEMIARCH_USER (also used for admin tasks)"
 fi

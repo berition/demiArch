@@ -262,50 +262,157 @@ wiz_top_border() {
   printf '%s%s%s %s%s%s %s%s%s %s%s%s %s%s%s'     "$C_BORDER" "$B_TL" "$B_H"     "$C_BRAND" "$left" "$C_RESET"     "$C_BORDER" "$(wiz_repeat "$B_H" "$dash_n")" "$C_RESET"     "$C_DIM" "$right" "$C_RESET"     "$C_BORDER" "$B_H$B_TR" "$C_RESET"
 }
 
-# wiz_bottom_border HINT_STR: ╰──── up/down move ── Enter Select ── Esc Back ────╯
-# Accepts segments separated by " • " or " ── " and centers them in the bottom border.
-wiz_bottom_border() {
-  local raw=$1 seg
-  local -a segs=()
-  # Split on " • " (legacy callers) or " | " into clean hint segments.
-  local normalized=${raw// • /$'\x1f'}
-  normalized=${normalized// ── /$'\x1f'}
-  IFS=$'\x1f' read -r -a segs <<< "$normalized"
+# _wiz_shorten_hint SEG: compact label used when full hints exceed the bottom border width.
+_wiz_shorten_hint() {
+  case $1 in
+    "up/down move")   printf 'up/dn' ;;
+    "Type to search") printf 'Type' ;;
+    "Type answer")    printf 'Type' ;;
+    "Backspace edit") printf 'Bksp edit' ;;
+    "Enter Continue") printf 'Enter Next' ;;
+    "Enter Select")   printf 'Enter OK' ;;
+    "Ctrl+U clear")   printf '^U clear' ;;
+    "Tab show/hide")  printf 'Tab view' ;;
+    "Space tick")     printf 'Space' ;;
+    "a all")          printf 'a:all' ;;
+    "n none")         printf 'n:none' ;;
+    *)                printf '%s' "$1" ;;
+  esac
+}
 
-  local joined='' vis=0 i
-  local max_inner=$(( WIZ_BOX_W - 6 ))
-  for i in "${!segs[@]}"; do
-    seg=${segs[i]}
+# _wiz_join_hint_segs SEP_W SEP_STR SEG...: sets WIZ_HINT_JOINED and WIZ_HINT_VIS.
+_wiz_join_hint_segs() {
+  local sep_w=$1 sep_str=$2 seg
+  shift 2
+  WIZ_HINT_JOINED=''
+  WIZ_HINT_VIS=0
+  for seg in "$@"; do
     [[ -n $seg ]] || continue
-    local add_len=${#seg}
-    (( vis > 0 )) && add_len=$(( add_len + 4 ))  # " ── "
-    if (( vis + add_len > max_inner )); then
-      if (( vis == 0 )); then
-        seg=$(wiz_fit "$seg" "$max_inner")
-        joined+="${C_DIM}${seg}${C_RESET}"
-        vis=${#seg}
-      fi
-      break
+    if (( WIZ_HINT_VIS > 0 )); then
+      WIZ_HINT_JOINED+=$sep_str
+      WIZ_HINT_VIS=$(( WIZ_HINT_VIS + sep_w ))
     fi
-    if (( vis > 0 )); then
-      joined+=" ${C_BORDER}${B_H}${B_H}${C_RESET} "
-      vis=$(( vis + 4 ))
-    fi
-    joined+="${C_DIM}${seg}${C_RESET}"
-    vis=$(( vis + ${#seg} ))
+    WIZ_HINT_JOINED+="${C_DIM}${seg}${C_RESET}"
+    WIZ_HINT_VIS=$(( WIZ_HINT_VIS + ${#seg} ))
   done
+}
 
+# _wiz_format_bottom_border JOINED VIS: sets WIZ_BOTTOM_BORDER_LINE at exact WIZ_BOX_W.
+_wiz_format_bottom_border() {
+  local joined=$1 vis=$2
   if (( vis == 0 )); then
-    printf '%s%s%s%s%s' "$C_BORDER" "$B_BL" "$(wiz_repeat "$B_H" "$(( WIZ_BOX_W - 2 ))")" "$B_BR" "$C_RESET"
+    printf -v WIZ_BOTTOM_BORDER_LINE '%s%s%s%s%s' "$C_BORDER" "$B_BL" "$(wiz_repeat "$B_H" "$(( WIZ_BOX_W - 2 ))")" "$B_BR" "$C_RESET"
     return
   fi
-
-  # Format: ╰<left_dashes> <joined> <right_dashes>╯
   local rem=$(( WIZ_BOX_W - 2 - vis - 2 ))
   (( rem < 0 )) && rem=0
   local l_dash=$(( rem / 2 ))
   local r_dash=$(( rem - l_dash ))
-  printf '%s%s%s%s %s %s%s%s%s'     "$C_BORDER" "$B_BL" "$(wiz_repeat "$B_H" "$l_dash")" "$C_RESET"     "$joined"     "$C_BORDER" "$(wiz_repeat "$B_H" "$r_dash")" "$B_BR" "$C_RESET"
+  printf -v WIZ_BOTTOM_BORDER_LINE '%s%s%s%s %s %s%s%s%s' "$C_BORDER" "$B_BL" "$(wiz_repeat "$B_H" "$l_dash")" "$C_RESET" "$joined" "$C_BORDER" "$(wiz_repeat "$B_H" "$r_dash")" "$B_BR" "$C_RESET"
+}
+
+# _wiz_build_bottom_border HINT_STR: populates WIZ_BOTTOM_BORDER_LINE and optional
+# WIZ_HINT_OVERFLOW / WIZ_HINT_OVERFLOW_VIS without silently dropping trailing hints.
+_wiz_build_bottom_border() {
+  local raw=$1 seg
+  local -a raw_segs=() segs=() short_segs=()
+  WIZ_BOTTOM_BORDER_LINE=''
+  WIZ_HINT_OVERFLOW=''
+  WIZ_HINT_OVERFLOW_VIS=0
+
+  local normalized=${raw// • /$'\x1f'}
+  normalized=${normalized// ── /$'\x1f'}
+  IFS=$'\x1f' read -r -a raw_segs <<< "$normalized"
+  for seg in "${raw_segs[@]}"; do
+    [[ -n $seg ]] && segs+=("$seg")
+  done
+
+  if (( ${#segs[@]} == 0 )); then
+    _wiz_format_bottom_border '' 0
+    return
+  fi
+
+  local max_inner=$(( WIZ_BOX_W - 6 ))
+  local sep4=" ${C_BORDER}${B_H}${B_H}${C_RESET} "
+  local sep3=" ${C_BORDER}${B_H}${C_RESET} "
+
+  # Tier 0: full labels with " ── "
+  _wiz_join_hint_segs 4 "$sep4" "${segs[@]}"
+  if (( WIZ_HINT_VIS <= max_inner )); then
+    _wiz_format_bottom_border "$WIZ_HINT_JOINED" "$WIZ_HINT_VIS"
+    return
+  fi
+
+  # Tier 1: full labels with " ─ "
+  if (( ${#segs[@]} > 1 )); then
+    _wiz_join_hint_segs 3 "$sep3" "${segs[@]}"
+    if (( WIZ_HINT_VIS <= max_inner )); then
+      _wiz_format_bottom_border "$WIZ_HINT_JOINED" "$WIZ_HINT_VIS"
+      return
+    fi
+  fi
+
+  for seg in "${segs[@]}"; do
+    short_segs+=("$(_wiz_shorten_hint "$seg")")
+  done
+
+  # Tier 2: compact labels with " ── "
+  _wiz_join_hint_segs 4 "$sep4" "${short_segs[@]}"
+  if (( WIZ_HINT_VIS <= max_inner )); then
+    _wiz_format_bottom_border "$WIZ_HINT_JOINED" "$WIZ_HINT_VIS"
+    return
+  fi
+
+  # Tier 3: compact labels with " ─ "
+  if (( ${#short_segs[@]} > 1 )); then
+    _wiz_join_hint_segs 3 "$sep3" "${short_segs[@]}"
+    if (( WIZ_HINT_VIS <= max_inner )); then
+      _wiz_format_bottom_border "$WIZ_HINT_JOINED" "$WIZ_HINT_VIS"
+      return
+    fi
+    # Tier 4: compact labels with single space
+    _wiz_join_hint_segs 1 " " "${short_segs[@]}"
+    if (( WIZ_HINT_VIS <= max_inner )); then
+      _wiz_format_bottom_border "$WIZ_HINT_JOINED" "$WIZ_HINT_VIS"
+      return
+    fi
+  fi
+
+  # Single overly-long segment: fit cleanly.
+  if (( ${#short_segs[@]} == 1 )); then
+    seg=$(wiz_fit "${short_segs[0]}" "$max_inner")
+    _wiz_format_bottom_border "${C_DIM}${seg}${C_RESET}" "${#seg}"
+    return
+  fi
+
+  # Multi-segment wrap fallback: keep trailing hints (e.g. Enter / Esc Back) in the bottom
+  # border and place leading hints on the interior row immediately above it.
+  local -a top_segs=() bot_segs=()
+  local bot_vis=0 idx
+  for (( idx = ${#short_segs[@]} - 1; idx >= 0; idx-- )); do
+    seg=${short_segs[idx]}
+    local add=${#seg}
+    (( bot_vis > 0 )) && add=$(( add + 3 ))
+    if (( bot_vis + add <= max_inner || ${#bot_segs[@]} == 0 )); then
+      bot_segs=("$seg" "${bot_segs[@]}")
+      bot_vis=$(( bot_vis + add ))
+    else
+      top_segs=("$seg" "${top_segs[@]}")
+    fi
+  done
+  if (( ${#top_segs[@]} > 0 )); then
+    _wiz_join_hint_segs 3 "$sep3" "${top_segs[@]}"
+    WIZ_HINT_OVERFLOW=$WIZ_HINT_JOINED
+    WIZ_HINT_OVERFLOW_VIS=$WIZ_HINT_VIS
+  fi
+  _wiz_join_hint_segs 3 "$sep3" "${bot_segs[@]}"
+  _wiz_format_bottom_border "$WIZ_HINT_JOINED" "$WIZ_HINT_VIS"
+}
+
+# wiz_bottom_border HINT_STR: ╰──── up/down move ── Enter Select ── Esc Back ────╯
+wiz_bottom_border() {
+  _wiz_build_bottom_border "$1"
+  printf '%s' "$WIZ_BOTTOM_BORDER_LINE"
 }
 
 # wiz_progress_row: renders the step breadcrumb row inside the panel.
@@ -408,10 +515,18 @@ wiz_page_end() {
     buf+="${WIZ_PAD}${C_BORDER}${B_V}${C_RESET}$(wiz_repeat ' ' "$(( WIZ_BOX_W - 2 ))")${C_BORDER}${B_V}${C_RESET}"$'\033[K\n'
   done
 
-  # Bottom interior padding row
-  buf+="${WIZ_PAD}${C_BORDER}${B_V}${C_RESET}$(wiz_repeat ' ' "$(( WIZ_BOX_W - 2 ))")${C_BORDER}${B_V}${C_RESET}"$'\033[K\n'
+  # Build bottom border first so any wrapped overflow hints can render on the row above
+  _wiz_build_bottom_border "$hint"
+  if [[ -n ${WIZ_HINT_OVERFLOW:-} ]] && (( WIZ_HINT_OVERFLOW_VIS <= WIZ_BOX_W - 4 )); then
+    local orem=$(( WIZ_BOX_W - 2 - WIZ_HINT_OVERFLOW_VIS ))
+    local ol=$(( orem / 2 ))
+    local or=$(( orem - ol ))
+    buf+="${WIZ_PAD}${C_BORDER}${B_V}${C_RESET}$(wiz_repeat ' ' "$ol")${WIZ_HINT_OVERFLOW}$(wiz_repeat ' ' "$or")${C_BORDER}${B_V}${C_RESET}"$'\033[K\n'
+  else
+    buf+="${WIZ_PAD}${C_BORDER}${B_V}${C_RESET}$(wiz_repeat ' ' "$(( WIZ_BOX_W - 2 ))")${C_BORDER}${B_V}${C_RESET}"$'\033[K\n'
+  fi
   # Bottom border with centered key hints
-  buf+="${WIZ_PAD}$(wiz_bottom_border "$hint")"$'\033[K\033[J'
+  buf+="${WIZ_PAD}${WIZ_BOTTOM_BORDER_LINE}"$'\033[K\033[J'
   printf '%s' "$buf" >&8
 }
 
@@ -707,8 +822,9 @@ wiz_searchable_menu() {
 # MASK=1 hides it by default; Tab toggles visibility on masked inputs.
 # VALIDATOR prints the reason and fails for a bad answer. Sets WIZ_VALUE. 1 on Esc.
 wiz_input() {
-  local step=$1 title=$2 body=$3 label=$4 default=$5 mask=$6 check=$7
+  local step=$1 title=$2 body=$3 label=$4 default=$5 mask=$6 check=$7 allow_empty=${8:-0}
   local buf='' shown note='' reason reveal=0 field_w pad_len pad_s
+  (( allow_empty )) && buf=$default
   while true; do
     wiz_page_start "$step" "$title" "$body"
     field_w=$(( WIZ_INNER_W - 2 ))
@@ -727,7 +843,7 @@ wiz_input() {
     wiz_plain_row "$label" "$C_BOLD"
     local field_txt=" ${shown}_${pad_s}"
     local extra='' extra_len=0
-    if [[ -z $buf && -n $default ]]; then
+    if (( ! allow_empty )) && [[ -z $buf && -n $default ]]; then
       extra="  (Enter uses ${default})"
       extra_len=${#extra}
     elif (( mask )) && (( ${#buf} > 0 )); then
@@ -760,8 +876,10 @@ wiz_input() {
       TAB) (( mask )) && reveal=$(( 1 - reveal )) ;;
       ENTER)
         local answer=$buf
-        [[ -n $answer ]] || answer=$default
-        if [[ -z $answer ]]; then note="Please type something."; continue; fi
+        if (( ! allow_empty )); then
+          [[ -n $answer ]] || answer=$default
+          if [[ -z $answer ]]; then note="Please type something."; continue; fi
+        fi
         if [[ -n $check ]] && ! reason=$($check "$answer"); then note=$reason; continue; fi
         WIZ_VALUE=$answer; return 0 ;;
       SPACE) buf+=' ' ;;
@@ -887,6 +1005,7 @@ wiz_welcome() {
 "Installs Arch Linux with a ready-to-use desktop.
 Nothing is erased or changed until the very last step." \
       0 "Start|Begin the guided setup" "Quit|Close the installer without changing anything" || rc=$?
+    WIZ_MENU_SECTION_TITLE='' WIZ_MENU_SECTION_LINES=() WIZ_MENU_SECTION_COLOR='' WIZ_MENU_SECTION_LINE_COLOR=''
     if (( rc != 0 )); then wiz_quit_prompt || true; continue; fi
     [[ $WIZ_CHOICE == 0 ]] && return 0
     wiz_quit_prompt || true
@@ -1264,7 +1383,7 @@ wiz_screen_options() {
     case $WIZ_CHOICE in
       0) return 0 ;;
       1)
-        if wiz_input Review "Account display name"           "Optional full name shown on login screens and in account settings."           "Display name" "${WIZ_FULLNAME:-}" 0 ''; then
+        if wiz_input Review "Account display name" "Optional full name shown on login screens and in account settings. Leave blank or press Ctrl+U then Enter to clear." "Display name" "${WIZ_FULLNAME:-}" 0 ok_fullname 1; then
           WIZ_FULLNAME=$WIZ_VALUE
         fi ;;
       2)
@@ -1431,7 +1550,7 @@ wiz_questions() {
   (( $(wc -w <<< "$WIZ_DISKS") > 1 )) && DEMIARCH_LAYOUT=$WIZ_LAYOUT
   DEMIARCH_TIMEZONE=$WIZ_TIMEZONE DEMIARCH_KEYMAP=$WIZ_KEYMAP DEMIARCH_LOCALE=$WIZ_LOCALE
   DEMIARCH_HOSTNAME=$WIZ_HOSTNAME DEMIARCH_USER=$WIZ_USER
-  [[ -z $WIZ_FULLNAME ]] || DEMIARCH_FULLNAME=$WIZ_FULLNAME
+  DEMIARCH_FULLNAME=$WIZ_FULLNAME
   [[ -z $WIZ_PASSWORD ]] || DEMIARCH_PASSWORD=$WIZ_PASSWORD
   DEMIARCH_PROFILE=$WIZ_PROFILE
   DEMIARCH_SKIP_APPS=$WIZ_SKIP_APPS
@@ -1502,107 +1621,180 @@ wiz_stage_bounds() {
   fi
 }
 
-# wiz_parse_progress_log LOGFILE STAGE_KEY FEED_MAX:
+# wiz_parse_progress_log LOGFILE STAGE_KEY FEED_MAX [START_LINE]:
 # Parses recent lines of LOGFILE into:
-#   WIZ_SUBSTEP     human-readable active sub-step
-#   WIZ_STAGE_FRAC  0..100 progress within the current stage
+#   WIZ_SUBSTEP     human-readable active sub-step (strictly limited to STAGE_KEY)
+#   WIZ_STAGE_FRAC  0..100 progress within STAGE_KEY
 #   WIZ_FEED_LINES  array of the last FEED_MAX cleaned non-empty log lines
 wiz_parse_progress_log() {
-  local logfile=$1 stage_key=$2 feed_max=${3:-6}
-  local -a lines=()
+  local logfile=$1 stage_key=$2 feed_max=${3:-6} start_line=${4:-0}
+  local -a feed_src=() phase_lines=()
   WIZ_SUBSTEP=''
   WIZ_STAGE_FRAC=0
   WIZ_FEED_LINES=()
   [[ -r $logfile ]] || return 0
 
-  mapfile -t lines < <(tail -n 120 "$logfile" 2>/dev/null     | sed -E 's/\x1b\[[0-9;?]*[A-Za-z]//g; s/\r/\n/g'     | grep -v '^[[:space:]]*$' || true)
-  local count=${#lines[@]}
-  (( count > 0 )) || return 0
+  # Live activity feed: last FEED_MAX cleaned non-empty lines from the log.
+  mapfile -t feed_src < <(tail -n 60 "$logfile" 2>/dev/null \
+    | sed -E 's/\x1b\[[0-9;?]*[A-Za-z]//g; s/\r/\n/g' \
+    | grep -v '^[[:space:]]*$' || true)
+  local fcount=${#feed_src[@]}
+  if (( fcount > 0 )); then
+    local start_feed=$(( fcount - feed_max ))
+    (( start_feed < 0 )) && start_feed=0
+    local fidx
+    for (( fidx = start_feed; fidx < fcount; fidx++ )); do
+      WIZ_FEED_LINES+=("${feed_src[fidx]}")
+    done
+  fi
 
-  local start_feed=$(( count - feed_max ))
-  (( start_feed < 0 )) && start_feed=0
-  local i line frac=0 sub='' dl_count=0 in_hooks=0
-  for (( i = start_feed; i < count; i++ )); do
-    WIZ_FEED_LINES+=("${lines[i]}")
-  done
+  # Collect lines belonging only to STAGE_KEY.
+  local -a raw_lines=()
+  if (( start_line > 0 )); then
+    mapfile -t raw_lines < <(tail -n +"$start_line" "$logfile" 2>/dev/null \
+      | tail -n 120 \
+      | sed -E 's/\x1b\[[0-9;?]*[A-Za-z]//g; s/\r/\n/g' \
+      | grep -v '^[[:space:]]*$' || true)
+  else
+    mapfile -t raw_lines < <(sed -E 's/\x1b\[[0-9;?]*[A-Za-z]//g; s/\r/\n/g' "$logfile" 2>/dev/null \
+      | grep -v '^[[:space:]]*$' || true)
+  fi
 
-  for line in "${lines[@]}"; do
-    case $line in
-      *"==> Erasing and partitioning"*) frac=15; sub="Erasing and partitioning drive(s)" ;;
-      *"==> Formatting"*)               frac=45; sub="Formatting EFI and btrfs partitions" ;;
-      *"==> Creating subvolumes"*)      frac=70; sub="Creating btrfs subvolumes" ;;
-      *"==> Mounting"*)                 frac=90; sub="Mounting target filesystems" ;;
-      *"==> Generating fstab"*)         frac=15; sub="Generating /etc/fstab" ;;
-      *"==> Configuring the new system"*) frac=25; sub="Configuring timezone, locale, and network" ;;
-      *"==> Generating locales"*)       frac=40; sub="Generating system locales" ;;
-      *"==> Building initramfs"*)       frac=55; sub="Building initramfs (mkinitcpio)" ;;
-      *"==> Creating user account"*)    frac=80; sub="Creating user account and admin access" ;;
-      *"==> Saving the hardware file"*) frac=90; sub="Saving hardware config and demiArch toolbox" ;;
-      *"==> Installing the Limine bootloader"*) frac=35; sub="Installing Limine UEFI bootloader" ;;
-      *"==> Setting your password"*)    frac=50; sub="Setting account password" ;;
-      *"==> Installing the desktop"*)   frac=5;  sub="Starting desktop and app setup" ;;
-      *"==> Unmounting"*)               frac=50; sub="Unmounting filesystems" ;;
-      *"==> All done"*)                 frac=100; sub="Installation complete" ;;
-      *":: Synchronizing package databases"*)
-        in_hooks=0
-        (( frac < 5 )) && frac=5
-        sub="Synchronizing package databases" ;;
-      *":: Retrieving packages"*)
-        in_hooks=0
-        (( frac < 12 )) && frac=12
-        sub="Downloading packages" ;;
-      *":: Processing package changes"*)
-        in_hooks=0
-        (( frac < 45 )) && frac=45
-        sub="Processing package changes" ;;
-      *":: Running post-transaction hooks"*)
-        in_hooks=1
-        (( frac < 88 )) && frac=88
-        sub="Running post-transaction hooks" ;;
-      *"downloading "*".pkg.tar"*)
-        dl_count=$(( dl_count + 1 ))
-        local pkg=${line#*downloading }
-        pkg=${pkg%%...*}
-        pkg=${pkg%% *}
-        sub="Downloading ${pkg}"
-        local dl_f=$(( 12 + dl_count * 2 ))
-        (( dl_f > 42 )) && dl_f=42
-        (( dl_f > frac )) && frac=$dl_f ;;
-      *"-> Running build hook: ["*)
-        local hk=${line#*\[}
-        hk=${hk%%\]*}
-        sub="Building initramfs: hook ${hk}"
-        (( frac < 68 )) && frac=68 ;;
-      *"==> Image generation successful"*)
-        sub="Initramfs image built"
-        (( frac < 78 )) && frac=78 ;;
-      *"==> "*)
-        local msg=${line#*==> }
-        [[ -n $msg ]] && sub=$msg ;;
-    esac
-
-    # Match pacman "( 42/145) installing foo" or "( 3/12) Updating linux initcpios..."
-    if [[ $line =~ ^[[:space:]]*\([[:space:]]*([0-9]+)/([0-9]+)\)[[:space:]]+(.+)$ ]]; then
-      local cur=${BASH_REMATCH[1]} tot=${BASH_REMATCH[2]} action=${BASH_REMATCH[3]}
-      if (( tot > 0 )); then
-        local ratio=$(( cur * 100 / tot ))
-        if (( in_hooks )); then
-          local hf=$(( 88 + ratio * 11 / 100 ))
-          (( hf > frac )) && frac=$hf
-          sub="Hook (${cur}/${tot}): ${action}"
-        elif [[ $action == installing\ * || $action == upgrading\ * || $action == reinstalling\ * ]]; then
-          local pf=$(( 48 + ratio * 40 / 100 ))
-          (( pf > frac )) && frac=$pf
-          sub="Package (${cur}/${tot}): ${action}"
-        elif [[ $action == checking* || $action == loading* ]]; then
-          local cf=$(( 40 + ratio * 8 / 100 ))
-          (( cf > frac )) && frac=$cf
-          sub="Verifying (${cur}/${tot}): ${action}"
-        else
-          sub="Step (${cur}/${tot}): ${action}"
+  local saw_any_stage=0 cur_stage='' line msg mapped
+  for line in "${raw_lines[@]}"; do
+    if [[ $line == *"==> "* ]]; then
+      msg=${line#*==> }
+      mapped=$(wiz_stage_of "$msg")
+      if [[ -n $mapped ]]; then
+        saw_any_stage=1
+        if [[ $mapped == "$stage_key" && $cur_stage != "$stage_key" ]]; then
+          phase_lines=()
         fi
+        cur_stage=$mapped
       fi
     fi
+    if [[ $cur_stage == "$stage_key" ]]; then
+      phase_lines+=("$line")
+    fi
+  done
+
+  # If no stage headers appeared at all in the slice (e.g. a stage slice started via
+  # START_LINE before log() wrote "==> ...", or a raw log snippet), scan raw_lines.
+  if (( ! saw_any_stage )); then
+    phase_lines=("${raw_lines[@]}")
+  fi
+
+  # Cap phase scan to the last 120 lines of the current phase.
+  local pcount=${#phase_lines[@]}
+  if (( pcount > 120 )); then
+    phase_lines=("${phase_lines[@]:pcount-120}")
+  fi
+
+  local frac=0 sub='' dl_count=0 in_hooks=0
+  for line in "${phase_lines[@]}"; do
+    case $stage_key in
+      drive)
+        case $line in
+          *"==> Erasing and partitioning"*) frac=15; sub="Erasing and partitioning drive(s)" ;;
+          *"==> Formatting"*)               frac=45; sub="Formatting EFI and btrfs partitions" ;;
+          *"==> Creating subvolumes"*)      frac=70; sub="Creating btrfs subvolumes" ;;
+          *"==> Mounting"*)                 frac=90; sub="Mounting target filesystems" ;;
+        esac
+        ;;
+      setup)
+        case $line in
+          *"==> Generating fstab"*)         frac=15; sub="Generating /etc/fstab" ;;
+          *"==> Configuring the new system"*) frac=25; sub="Configuring timezone, locale, and network" ;;
+          *"==> Generating locales"*)       frac=40; sub="Generating system locales" ;;
+          *"==> Building initramfs"*)       frac=55; sub="Building initramfs (mkinitcpio)" ;;
+          *"-> Running build hook: ["*)
+            local hk=${line#*\[}
+            hk=${hk%%\]*}
+            sub="Building initramfs: hook ${hk}"
+            (( frac < 68 )) && frac=68 ;;
+          *"==> Image generation successful"*)
+            sub="Initramfs image built"
+            (( frac < 78 )) && frac=78 ;;
+          *"==> Creating user account"*)    frac=80; sub="Creating user account and admin access" ;;
+          *"==> Saving the hardware file"*) frac=90; sub="Saving hardware config and demiArch toolbox" ;;
+        esac
+        ;;
+      boot)
+        case $line in
+          *"==> Installing the Limine bootloader"*) frac=35; sub="Installing Limine UEFI bootloader" ;;
+        esac
+        ;;
+      account)
+        case $line in
+          *"==> Setting your password"*)    frac=50; sub="Setting account password" ;;
+        esac
+        ;;
+      finish)
+        case $line in
+          *"==> Unmounting"*)               frac=50; sub="Unmounting filesystems" ;;
+          *"==> All done"*)                 frac=100; sub="Installation complete" ;;
+        esac
+        ;;
+      base|desktop)
+        case $line in
+          *"==> Installing the base system"*) (( frac < 5 )) && frac=5; sub="Starting base system installation" ;;
+          *"==> Installing the desktop"*)     (( frac < 5 )) && frac=5; sub="Starting desktop and app setup" ;;
+          *":: Synchronizing package databases"*)
+            in_hooks=0
+            (( frac < 5 )) && frac=5
+            sub="Synchronizing package databases" ;;
+          *":: Retrieving packages"*)
+            in_hooks=0
+            (( frac < 12 )) && frac=12
+            sub="Downloading packages" ;;
+          *":: Processing package changes"*)
+            in_hooks=0
+            (( frac < 45 )) && frac=45
+            sub="Processing package changes" ;;
+          *":: Running post-transaction hooks"*)
+            in_hooks=1
+            (( frac < 88 )) && frac=88
+            sub="Running post-transaction hooks" ;;
+          *"downloading "*".pkg.tar"*)
+            dl_count=$(( dl_count + 1 ))
+            local pkg=${line#*downloading }
+            pkg=${pkg%%...*}
+            pkg=${pkg%% *}
+            sub="Downloading ${pkg}"
+            local dl_f=$(( 12 + dl_count * 2 ))
+            (( dl_f > 42 )) && dl_f=42
+            (( dl_f > frac )) && frac=$dl_f ;;
+          *"-> Running build hook: ["*)
+            local hk=${line#*\[}
+            hk=${hk%%\]*}
+            sub="Building initramfs: hook ${hk}"
+            (( frac < 92 )) && frac=92 ;;
+        esac
+
+        # Match pacman "( 42/145) installing foo" or "( 3/12) Updating linux initcpios..."
+        if [[ $line =~ ^[[:space:]]*\([[:space:]]*([0-9]+)/([0-9]+)\)[[:space:]]+(.+)$ ]]; then
+          local cur=${BASH_REMATCH[1]} tot=${BASH_REMATCH[2]} action=${BASH_REMATCH[3]}
+          if (( tot > 0 )); then
+            local ratio=$(( cur * 100 / tot ))
+            if (( in_hooks )); then
+              local hf=$(( 88 + ratio * 11 / 100 ))
+              (( hf > frac )) && frac=$hf
+              sub="Hook (${cur}/${tot}): ${action}"
+            elif [[ $action == installing\ * || $action == upgrading\ * || $action == reinstalling\ * ]]; then
+              local pf=$(( 48 + ratio * 40 / 100 ))
+              (( pf > frac )) && frac=$pf
+              sub="Package (${cur}/${tot}): ${action}"
+            elif [[ $action == checking* || $action == loading* ]]; then
+              local cf=$(( 40 + ratio * 8 / 100 ))
+              (( cf > frac )) && frac=$cf
+              sub="Verifying (${cur}/${tot}): ${action}"
+            else
+              sub="Step (${cur}/${tot}): ${action}"
+            fi
+          fi
+        fi
+        ;;
+    esac
   done
 
   [[ -n $sub ]] || sub=$(wiz_stage_label "$stage_key")
@@ -1619,7 +1811,7 @@ wiz_install_begin() {
   WIZ_STAGE_KEYS=("${keys[@]}")
   WIZ_START_TIME=$SECONDS
   WIZ_STATE_FILE=$(mktemp /tmp/demiarch-progress.XXXXXX)
-  printf '0 0 0\n' > "$WIZ_STATE_FILE"
+  printf '0 0 0 1\n' > "$WIZ_STATE_FILE"
   : > "$WIZ_LOG"
   exec >> "$WIZ_LOG" 2>&1
   wiz_draw_progress
@@ -1631,13 +1823,20 @@ wiz_install_begin() {
 
 # wiz_stage_set MESSAGE: called by log. Moves the progress page along.
 wiz_stage_set() {
-  local key index cur_idx=0 cur_pct=0 cur_tick=0
+  local key index cur_idx=0 cur_pct=0 cur_tick=0 cur_line=1 log_lines=0
   key=$(wiz_stage_of "$1")
   [[ -n $key ]] || return 0
-  [[ -r $WIZ_STATE_FILE ]] && read -r cur_idx cur_pct cur_tick < "$WIZ_STATE_FILE" || true
+  [[ -r $WIZ_STATE_FILE ]] && read -r cur_idx cur_pct cur_tick cur_line < "$WIZ_STATE_FILE" || true
+  [[ -n ${cur_line:-} ]] || cur_line=1
   for index in "${!WIZ_STAGE_KEYS[@]}"; do
     if [[ ${WIZ_STAGE_KEYS[index]} == "$key" ]]; then
-      printf '%d %d %d\n' "$index" "$cur_pct" "$cur_tick" > "$WIZ_STATE_FILE"
+      if (( index != cur_idx )); then
+        if [[ -r $WIZ_LOG ]]; then
+          log_lines=$(wc -l < "$WIZ_LOG" 2>/dev/null || echo 0)
+        fi
+        cur_line=$(( log_lines + 1 ))
+      fi
+      printf '%d %d %d %d\n' "$index" "$cur_pct" "$cur_tick" "$cur_line" > "$WIZ_STATE_FILE"
       break
     fi
   done
@@ -1645,10 +1844,11 @@ wiz_stage_set() {
 }
 
 wiz_draw_progress() {
-  local now=0 prev_pct=0 tick=0 i key line bar='' empty='' filled width elapsed
+  local now=0 prev_pct=0 tick=0 stage_line=1 i key line bar='' empty='' filled width elapsed
   local total=${#WIZ_STAGE_KEYS[@]} has_desktop=1 b_start b_end pct spin_char
   [[ ${DEMIARCH_PROFILE:-standard} == none ]] && has_desktop=0
-  [[ -r $WIZ_STATE_FILE ]] && read -r now prev_pct tick < "$WIZ_STATE_FILE" || true
+  [[ -r $WIZ_STATE_FILE ]] && read -r now prev_pct tick stage_line < "$WIZ_STATE_FILE" || true
+  [[ -n ${stage_line:-} ]] || stage_line=1
   (( now >= total )) && now=$(( total - 1 ))
   (( now < 0 )) && now=0
   tick=$(( tick + 1 ))
@@ -1657,12 +1857,11 @@ wiz_draw_progress() {
 
   local feed_max=6
   (( WIZ_INNER_H < 18 )) && feed_max=4
-  wiz_parse_progress_log "$WIZ_LOG" "$key" "$feed_max"
-
+  wiz_parse_progress_log "$WIZ_LOG" "$key" "$feed_max" "$stage_line"
   pct=$(( b_start + (b_end - b_start) * WIZ_STAGE_FRAC / 100 ))
   (( pct < prev_pct )) && pct=$prev_pct
   (( pct > 100 )) && pct=100
-  [[ -w $WIZ_STATE_FILE ]] && printf '%d %d %d\n' "$now" "$pct" "$tick" > "$WIZ_STATE_FILE"
+  [[ -w $WIZ_STATE_FILE ]] && printf '%d %d %d %d\n' "$now" "$pct" "$tick" "$stage_line" > "$WIZ_STATE_FILE"
   WIZ_PCT=$pct
 
   elapsed=$(( SECONDS - WIZ_START_TIME ))
