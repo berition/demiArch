@@ -73,7 +73,7 @@ cmd_live() {
 }
 
 cmd_pin() {
-  local dry=${DEMIARCH_DRY_RUN:-} assume_yes=${DEMIARCH_ASSUME_YES:-} target current keyring_date
+  local dry=${DEMIARCH_DRY_RUN:-} assume_yes=${DEMIARCH_ASSUME_YES:-} target current prev_mode keyring_source
   local -a orig=("$@")
   while (( $# )); do
     case $1 in
@@ -90,31 +90,54 @@ cmd_pin() {
     sudo_run_tool snapshot pin "${orig[@]}"
     return $?
   fi
+  prev_mode=$(snapshot_mirror_mode)
   current=$(snapshot_current_date 2>/dev/null || true)
-  keyring_date=$(snapshot_date_newer "${current:-$target}" "$target")
+  keyring_source=live
+  if [[ -n $current && $prev_mode != live ]]; then
+    keyring_source=$(snapshot_date_newer "$current" "$target")
+  fi
   if [[ -n $dry ]]; then
-    DEMIARCH_DRY_RUN=1 snapshot_apply "$target"
-    printf "would refresh archlinux-keyring from snapshot %s\n" "$keyring_date"
+    if [[ $keyring_source == live ]]; then
+      printf "would refresh archlinux-keyring from live mirrors\n"
+      DEMIARCH_DRY_RUN=1 snapshot_apply "$target"
+    else
+      DEMIARCH_DRY_RUN=1 snapshot_apply "$target"
+      printf "would refresh archlinux-keyring from snapshot %s\n" "$keyring_source"
+    fi
     printf "would run pacman -Syuu%s\n" "${assume_yes:+ --noconfirm}"
     printf "would set DEMIARCH_SNAPSHOT=%s and DEMIARCH_MIRRORS=snapshot\n" "$target"
     return 0
-  fi
-  snapshot_apply "$target"
-  if [[ $keyring_date != "$target" ]]; then
-    local ktmp
-    ktmp=$(mktemp -d)
-    # shellcheck disable=SC2064
-    trap "rm -rf '$ktmp'" RETURN
-    snapshot_make_temp_pacman_conf "$keyring_date" "$ktmp" "$(snapshot_pacman_conf_file)"
-    pacman --config "$ktmp/pacman.conf" -Sy --needed ${assume_yes:+--noconfirm} archlinux-keyring
-  else
-    pacman -Sy --needed ${assume_yes:+--noconfirm} archlinux-keyring
   fi
   local -a cmd=(pacman -Syuu)
   if [[ -n $assume_yes ]]; then
     cmd+=(--noconfirm)
   elif ! { : < /dev/tty; } 2>/dev/null; then
     die "pacman needs a terminal to confirm; pass --yes to run without asking"
+  fi
+  if [[ $keyring_source == live ]]; then
+    if snapshot_pacman_conf_uses_snapshot "$(snapshot_pacman_conf_file)"; then
+      local ktmp
+      ktmp=$(mktemp -d)
+      # shellcheck disable=SC2064
+      trap "rm -rf '$ktmp'" RETURN
+      snapshot_make_temp_live_pacman_conf "$ktmp" "$(snapshot_pacman_conf_file)"
+      pacman --config "$ktmp/pacman.conf" -Sy --needed ${assume_yes:+--noconfirm} archlinux-keyring
+    else
+      pacman -Sy --needed ${assume_yes:+--noconfirm} archlinux-keyring
+    fi
+    snapshot_apply "$target"
+  else
+    snapshot_apply "$target"
+    if [[ $keyring_source != "$target" ]]; then
+      local ktmp
+      ktmp=$(mktemp -d)
+      # shellcheck disable=SC2064
+      trap "rm -rf '$ktmp'" RETURN
+      snapshot_make_temp_pacman_conf "$keyring_source" "$ktmp" "$(snapshot_pacman_conf_file)"
+      pacman --config "$ktmp/pacman.conf" -Sy --needed ${assume_yes:+--noconfirm} archlinux-keyring
+    else
+      pacman -Sy --needed ${assume_yes:+--noconfirm} archlinux-keyring
+    fi
   fi
   "${cmd[@]}"
   state_set DEMIARCH_SNAPSHOT="$target" DEMIARCH_MIRRORS="snapshot"

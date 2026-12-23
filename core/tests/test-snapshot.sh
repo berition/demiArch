@@ -116,15 +116,29 @@ multilib_uses_snapshot_include_ok() {
   [[ $(awk '/^\[multilib\]/{s=1;next}/^\[/{s=0}s&&/^Include/{print}' "$conf2") == "Include = /etc/pacman.d/demiarch-snapshot" ]]
 }
 
-# 5. converge.d/20-snapshot.sh respects DEMIARCH_MIRRORS=live
+# 5. converge.d/20-snapshot.sh respects DEMIARCH_MIRRORS=live, DEMIARCH_NO_PACMAN, and recorded snapshot
 converge_hook_ok() {
-  local dest=$work/dest3
+  local dest=$work/dest3 target
+  target=$(snapshot_target_date "$repo")
   mkdir -p "$dest/etc/demiarch"
   make_pacman_conf "$dest/etc/pacman.conf"
   printf 'DEMIARCH_MIRRORS="live"\n' > "$dest/etc/demiarch/state.conf"
   ( DEMIARCH_DESTDIR=$dest bash "$repo/converge.d/20-snapshot.sh" ) || return 1
   [[ ! -e $dest/etc/pacman.d/demiarch-snapshot ]] || return 1
+  # Unrecorded DEMIARCH_SNAPSHOT: do not move pacman.conf without pacman -Syuu
   printf 'DEMIARCH_MIRRORS="snapshot"\n' > "$dest/etc/demiarch/state.conf"
+  ( DEMIARCH_DESTDIR=$dest bash "$repo/converge.d/20-snapshot.sh" ) || return 1
+  [[ ! -e $dest/etc/pacman.d/demiarch-snapshot ]] || return 1
+  ! snapshot_pacman_conf_uses_snapshot "$dest/etc/pacman.conf" || return 1
+  # Different recorded snapshot: do not move pacman.conf without pacman -Syuu
+  printf 'DEMIARCH_SNAPSHOT="2026-12-25"\nDEMIARCH_MIRRORS="snapshot"\n' > "$dest/etc/demiarch/state.conf"
+  ( DEMIARCH_DESTDIR=$dest bash "$repo/converge.d/20-snapshot.sh" ) || return 1
+  [[ ! -e $dest/etc/pacman.d/demiarch-snapshot ]] || return 1
+  # DEMIARCH_NO_PACMAN=1: leave pacman.conf alone even when matching
+  printf 'DEMIARCH_SNAPSHOT="%s"\nDEMIARCH_MIRRORS="snapshot"\n' "$target" > "$dest/etc/demiarch/state.conf"
+  ( DEMIARCH_DESTDIR=$dest DEMIARCH_NO_PACMAN=1 bash "$repo/converge.d/20-snapshot.sh" ) || return 1
+  [[ ! -e $dest/etc/pacman.d/demiarch-snapshot ]] || return 1
+  # Recorded snapshot matches release target -> syncs pacman.conf and mirrorlist
   ( DEMIARCH_DESTDIR=$dest bash "$repo/converge.d/20-snapshot.sh" ) || return 1
   [[ -f $dest/etc/pacman.d/demiarch-snapshot ]] && snapshot_pacman_conf_uses_snapshot "$dest/etc/pacman.conf"
 }
@@ -202,35 +216,57 @@ snapshot_cli_and_version_ok() {
   out=$(PATH=$mockbin:$PATH DEMIARCH_DESTDIR=$dest "$repo/bin/demiarch" snapshot status)
   [[ $out == *"Mirrors:  snapshot"* && $out == *"grok-bot"* && $out == *"live"* ]] || return 1
 
-  # live switches to live mirrors
-  ( PATH=$mockbin:$PATH DEMIARCH_DESTDIR=$dest "$repo/bin/demiarch" snapshot live >/dev/null ) || return 1
-  [[ $(DEMIARCH_DESTDIR=$dest state_get DEMIARCH_MIRRORS) == live ]] || return 1
-  ! snapshot_pacman_conf_uses_snapshot "$dest/etc/pacman.conf" || return 1
-
-  # pin refreshes keyring from newer date (2026-12-25 via --config) then runs pacman -Syuu
+  # pin from newer recorded snapshot (2026-12-25) refreshes keyring via --config then runs pacman -Syuu
   : > "$work/pacman.log"
   ( PATH=$mockbin:$PATH DEMIARCH_DESTDIR=$dest "$repo/bin/demiarch" snapshot pin --yes >/dev/null ) || return 1
   grep -q -- "--config .* -Sy --needed --noconfirm archlinux-keyring" "$work/pacman.log" || return 1
   grep -qx "pacman -Syuu --noconfirm" "$work/pacman.log" || return 1
   [[ $(DEMIARCH_DESTDIR=$dest state_get DEMIARCH_MIRRORS) == snapshot ]] || return 1
-  [[ $(DEMIARCH_DESTDIR=$dest state_get DEMIARCH_SNAPSHOT) == "$(snapshot_target_date "$repo")" ]]
+  [[ $(DEMIARCH_DESTDIR=$dest state_get DEMIARCH_SNAPSHOT) == "$(snapshot_target_date "$repo")" ]] || return 1
+
+  # live switches to live mirrors
+  ( PATH=$mockbin:$PATH DEMIARCH_DESTDIR=$dest "$repo/bin/demiarch" snapshot live >/dev/null ) || return 1
+  [[ $(DEMIARCH_DESTDIR=$dest state_get DEMIARCH_MIRRORS) == live ]] || return 1
+  ! snapshot_pacman_conf_uses_snapshot "$dest/etc/pacman.conf"
 }
 
-# 9. Waybar updates.sh in pinned mode does not run checkupdates and shows snapshot in tooltip
+# 9. Waybar updates.sh only treats the machine as pinned when state.conf says so
 waybar_pinned_mode_ok() {
-  local w=$work/wb mock=$work/wb-mock
+  local w=$work/wb mock=$work/wb-mock tip
   mkdir -p "$w/bin" "$w/toolbox/packages" "$w/cache" "$mock"
   echo "2026-12-22" > "$w/toolbox/SNAPSHOT"
   echo "0.1.23" > "$w/toolbox/VERSION"
-  printf 'DEMIARCH_VERSION="0.1.23"\nDEMIARCH_SNAPSHOT="2026-12-22"\nDEMIARCH_MIRRORS="snapshot"\n' > "$w/state.conf"
   printf '#!/bin/sh\ntouch %q/checkupdates-ran\necho "linux 1 -> 2"\n' "$mock" > "$w/bin/checkupdates"
   printf '#!/bin/sh\necho "[{\"tag_name\":\"v0.1.23\",\"draft\":false,\"prerelease\":false}]"\n' > "$w/bin/curl"
   printf '#!/bin/sh\nexit 1\n' > "$w/bin/pacman"
   chmod +x "$w/bin/checkupdates" "$w/bin/curl" "$w/bin/pacman"
+
+  # a) Toolbox has SNAPSHOT, but state.conf has no DEMIARCH_SNAPSHOT or DEMIARCH_MIRRORS -> NOT pinned
+  printf 'DEMIARCH_VERSION="0.1.23"\n' > "$w/state.conf"
+  rm -f "$mock/checkupdates-ran"
+  PATH=$w/bin:$PATH XDG_CACHE_HOME=$w/cache DEMIARCH_TOOLBOX_DIR=$w/toolbox DEMIARCH_STATE_FILE=$w/state.conf \
+    bash "$repo/desktops/shared/waybar/updates.sh" refresh
+  [[ -e $mock/checkupdates-ran ]] || return 1
+  tip=$(PATH=$w/bin:$PATH XDG_CACHE_HOME=$w/cache DEMIARCH_TOOLBOX_DIR=$w/toolbox DEMIARCH_STATE_FILE=$w/state.conf \
+    bash "$repo/desktops/shared/waybar/updates.sh" show | jq -r .tooltip)
+  [[ $tip != *"(pinned)"* && $tip == *"System packages: 1 (linux)"* ]] || return 1
+
+  # b) state.conf has DEMIARCH_SNAPSHOT but DEMIARCH_MIRRORS is unset -> NOT pinned
+  printf 'DEMIARCH_VERSION="0.1.23"\nDEMIARCH_SNAPSHOT="2026-12-22"\n' > "$w/state.conf"
+  rm -f "$mock/checkupdates-ran"
+  PATH=$w/bin:$PATH XDG_CACHE_HOME=$w/cache DEMIARCH_TOOLBOX_DIR=$w/toolbox DEMIARCH_STATE_FILE=$w/state.conf \
+    bash "$repo/desktops/shared/waybar/updates.sh" refresh
+  [[ -e $mock/checkupdates-ran ]] || return 1
+  tip=$(PATH=$w/bin:$PATH XDG_CACHE_HOME=$w/cache DEMIARCH_TOOLBOX_DIR=$w/toolbox DEMIARCH_STATE_FILE=$w/state.conf \
+    bash "$repo/desktops/shared/waybar/updates.sh" show | jq -r .tooltip)
+  [[ $tip != *"(pinned)"* && $tip == *"System packages: 1 (linux)"* ]] || return 1
+
+  # c) state.conf has both DEMIARCH_SNAPSHOT and DEMIARCH_MIRRORS="snapshot" -> pinned
+  printf 'DEMIARCH_VERSION="0.1.23"\nDEMIARCH_SNAPSHOT="2026-12-22"\nDEMIARCH_MIRRORS="snapshot"\n' > "$w/state.conf"
+  rm -f "$mock/checkupdates-ran"
   PATH=$w/bin:$PATH XDG_CACHE_HOME=$w/cache DEMIARCH_TOOLBOX_DIR=$w/toolbox DEMIARCH_STATE_FILE=$w/state.conf \
     bash "$repo/desktops/shared/waybar/updates.sh" refresh
   [[ ! -e $mock/checkupdates-ran ]] || return 1
-  local tip
   tip=$(PATH=$w/bin:$PATH XDG_CACHE_HOME=$w/cache DEMIARCH_TOOLBOX_DIR=$w/toolbox DEMIARCH_STATE_FILE=$w/state.conf \
     bash "$repo/desktops/shared/waybar/updates.sh" show | jq -r .tooltip)
   [[ $tip == *"Snapshot: 2026-12-22 (pinned)"* ]]
@@ -253,7 +289,97 @@ check "pins.list pins vetted AUR packages, marks grok-bot live, leaves unlisted 
 check "aur_vetted_upgrade handles pinned upgrade, automatic downgrade, and live" aur_pin_upgrade_and_downgrade_ok
 check "demiarch snapshot status/live/pin and demiarch version work with keyring + Syuu" snapshot_cli_and_version_ok
 check "waybar updates.sh skips live checkupdates and shows snapshot in tooltip when pinned" waybar_pinned_mode_ok
+# 11. Unrecorded machine refreshes archlinux-keyring from live mirrors BEFORE switching pacman.conf
+unrecorded_first_pin_keyring_live_ok() {
+  local target
+  target=$(snapshot_target_date "$repo")
+
+  # a) demiarch snapshot pin on an existing machine with no DEMIARCH_SNAPSHOT
+  local dest1=$work/dest_unrec_pin mock1=$work/mock_unrec_pin log1=$work/unrec_pin.log
+  mkdir -p "$dest1/etc/demiarch" "$mock1"
+  make_pacman_conf "$dest1/etc/pacman.conf"
+  printf 'DEMIARCH_VERSION="0.1.22"\n' > "$dest1/etc/demiarch/state.conf"
+  cat > "$mock1/pacman" <<MOCK
+#!/usr/bin/env bash
+if grep -q "demiarch-snapshot" "$dest1/etc/pacman.conf"; then
+  mode=snapshot
+else
+  mode=live
+fi
+echo "\$mode: pacman \$*" >> "$log1"
+exit 0
+MOCK
+  chmod +x "$mock1/pacman"
+  : > "$log1"
+  ( PATH=$mock1:$PATH DEMIARCH_DESTDIR=$dest1 "$repo/bin/demiarch" snapshot pin --yes >/dev/null ) || return 1
+  grep -qx "live: pacman -Sy --needed --noconfirm archlinux-keyring" "$log1" || return 1
+  grep -qx "snapshot: pacman -Syuu --noconfirm" "$log1" || return 1
+  [[ $(DEMIARCH_DESTDIR=$dest1 state_get DEMIARCH_SNAPSHOT) == "$target" ]] || return 1
+  [[ $(DEMIARCH_DESTDIR=$dest1 state_get DEMIARCH_MIRRORS) == snapshot ]] || return 1
+
+  # b) demiarch update (system_upgrade) on an existing machine with no DEMIARCH_SNAPSHOT
+  local dest2=$work/dest_unrec_upd mock2=$work/mock_unrec_upd log2=$work/unrec_upd.log
+  mkdir -p "$dest2/etc/demiarch" "$mock2"
+  make_pacman_conf "$dest2/etc/pacman.conf"
+  printf 'DEMIARCH_VERSION="0.1.22"\n' > "$dest2/etc/demiarch/state.conf"
+  cat > "$mock2/pacman" <<MOCK
+#!/usr/bin/env bash
+if [[ \${1:-} == -Q ]]; then exit 1; fi
+if grep -q "demiarch-snapshot" "$dest2/etc/pacman.conf"; then
+  mode=snapshot
+else
+  mode=live
+fi
+echo "\$mode: pacman \$*" >> "$log2"
+exit 0
+MOCK
+  chmod +x "$mock2/pacman"
+  : > "$log2"
+  ( PATH=$mock2:$PATH DEMIARCH_DESTDIR=$dest2 DEMIARCH_NO_SUDO=1 \
+    "$repo/bin/demiarch" update --no-sync --no-converge --yes >/dev/null ) || return 1
+  grep -qx "live: pacman -Sy --needed --noconfirm archlinux-keyring" "$log2" || return 1
+  grep -qx "snapshot: pacman -Syuu --noconfirm" "$log2" || return 1
+  [[ $(DEMIARCH_DESTDIR=$dest2 state_get DEMIARCH_SNAPSHOT) == "$target" ]] || return 1
+  [[ $(DEMIARCH_DESTDIR=$dest2 state_get DEMIARCH_MIRRORS) == snapshot ]]
+}
+
+# 12. demiarch update --no-pacman does not move pacman.conf onto a different snapshot
+update_no_pacman_keeps_snapshot_ok() {
+  local dest=$work/dest_nopac mock=$work/mock_nopac home=$work/home_nopac
+  mkdir -p "$dest/etc/demiarch" "$mock" "$home"
+  cat > "$mock/pacman" <<'MOCK'
+#!/usr/bin/env bash
+exit 0
+MOCK
+  cat > "$mock/systemctl" <<'MOCK'
+#!/usr/bin/env bash
+exit 0
+MOCK
+  cat > "$mock/getent" <<MOCK
+#!/usr/bin/env bash
+echo "alex:x:1000:1000::${home}:/bin/bash"
+MOCK
+  chmod +x "$mock/pacman" "$mock/systemctl" "$mock/getent"
+
+  # a) Unrecorded machine on live mirrors: --no-pacman must not rewrite pacman.conf to snapshot
+  make_pacman_conf "$dest/etc/pacman.conf"
+  printf 'DEMIARCH_PROFILE="none"\nDEMIARCH_USER="alex"\nDEMIARCH_VERSION="0.1.22"\n' > "$dest/etc/demiarch/state.conf"
+  ( PATH=$mock:$PATH DEMIARCH_DESTDIR=$dest DEMIARCH_NO_SUDO=1 \
+    "$repo/bin/demiarch" update --no-sync --no-pacman >/dev/null ) || return 1
+  [[ ! -e $dest/etc/pacman.d/demiarch-snapshot ]] || return 1
+  ! snapshot_pacman_conf_uses_snapshot "$dest/etc/pacman.conf" || return 1
+
+  # b) Machine pinned to a different snapshot (2026-12-25): --no-pacman must keep 2026-12-25
+  ( DEMIARCH_DESTDIR=$dest snapshot_apply 2026-12-25 ) || return 1
+  printf 'DEMIARCH_PROFILE="none"\nDEMIARCH_USER="alex"\nDEMIARCH_VERSION="0.1.22"\nDEMIARCH_SNAPSHOT="2026-12-25"\nDEMIARCH_MIRRORS="snapshot"\n' > "$dest/etc/demiarch/state.conf"
+  ( PATH=$mock:$PATH DEMIARCH_DESTDIR=$dest DEMIARCH_NO_SUDO=1 \
+    "$repo/bin/demiarch" update --no-sync --no-pacman >/dev/null ) || return 1
+  grep -q "2026/12/25" "$dest/etc/pacman.d/demiarch-snapshot"
+}
+
 check "RELEASING.md documents 2-week cadence and out-of-cycle security bumps" releasing_docs_ok
+check "unrecorded first pin refreshes archlinux-keyring from live mirrors before switching pacman.conf" unrecorded_first_pin_keyring_live_ok
+check "demiarch update --no-pacman does not move pacman.conf onto a different snapshot" update_no_pacman_keeps_snapshot_ok
 
 printf "\n%d passed, %d failed\n" "$passed" "$failed"
 (( failed == 0 ))

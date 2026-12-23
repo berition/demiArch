@@ -67,7 +67,7 @@ show() {
       dev)     tip="demiArch development build: releases are not counted${c[release_tag]:+ (latest ${c[release_tag]})}" ;;
       *)       tip="demiArch release: installed version unknown${c[release_tag]:+ (latest ${c[release_tag]})}" ;;
     esac
-    if [[ -n ${c[snapshot]:-} && ${c[mirrors]:-} != live ]]; then
+    if [[ -n ${c[snapshot]:-} && ${c[mirrors]:-} == snapshot ]]; then
       tip+=$'\n'"  Snapshot: ${c[snapshot]} (pinned)"
     else
       if [[ ${c[mirrors]:-} == live && -n ${c[snapshot]:-} ]]; then
@@ -99,12 +99,11 @@ refresh() {
   # checkupdates against live mirrors.
   local snap mirrors
   snap=$(sed -n 's/^DEMIARCH_SNAPSHOT="\{0,1\}\([^"]*\)"\{0,1\}$/\1/p' "$state" 2>/dev/null | head -n1)
-  [[ -n $snap ]] || snap=$(head -n1 "$toolbox/SNAPSHOT" 2>/dev/null | tr -d "\r\n " || true)
   mirrors=$(sed -n 's/^DEMIARCH_MIRRORS="\{0,1\}\([^"]*\)"\{0,1\}$/\1/p' "$state" 2>/dev/null | head -n1)
   c[snapshot]=$snap c[mirrors]=$mirrors
 
   # pacman updates
-  if [[ -n $snap && $mirrors != live ]]; then
+  if [[ -n $snap && $mirrors == snapshot ]]; then
     c[pacman]=0 c[pacman_list]=
   elif command -v checkupdates >/dev/null; then
     out=$(timeout 90 checkupdates 2>/dev/null)

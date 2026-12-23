@@ -239,6 +239,15 @@ snapshot_make_temp_pacman_conf() {
   snapshot_pacman_conf_rewrite "$base_conf" "$out_dir/demiarch-snapshot" > "$out_dir/pacman.conf"
 }
 
+# snapshot_make_temp_live_pacman_conf OUT_DIR [BASE_CONF]:
+# Create OUT_DIR/pacman.conf pointing official repos at /etc/pacman.d/mirrorlist.
+snapshot_make_temp_live_pacman_conf() {
+  local out_dir=$1 base_conf=${2:-/etc/pacman.conf}
+  [[ -f $base_conf ]] || return 1
+  mkdir -p "$out_dir"
+  snapshot_pacman_conf_rewrite "$base_conf" "$DEMIARCH_LIVE_MIRRORLIST_REL" > "$out_dir/pacman.conf"
+}
+
 # ────────────────────────────────────────────────────────────────────────────────── pin list ──
 # core/packages/pins.list: package  version  commit
 # Any package not listed (or listed with version "live") is treated as "live".
