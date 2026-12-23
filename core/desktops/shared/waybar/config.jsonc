@@ -208,7 +208,7 @@
       "interval": 300,
       "signal": 8,
       "on-click": "~/.config/waybar/updates.sh update",
-      "on-click-right": "~/.config/waybar/updates.sh roadmap"
+      "on-click-right": "~/.config/waybar/updates.sh releases"
     },
     "pulseaudio": {
       "format": "{icon} {volume}%",

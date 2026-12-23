@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # The bar's update counter. It always shows (an icon alone when nothing is waiting, and the
-# number when something is), so the Roadmap is always one click away.
+# number when something is), so the releases page is always one click away.
 #
 #   updates.sh show      print the bar's JSON from the cache, never waiting on the network
 #   updates.sh refresh   look for updates now and rewrite the cache (show starts this by
 #                        itself in the background when the cache is old)
 #   updates.sh update    left click: run `demiarch update` in a terminal, then look again
-#   updates.sh roadmap   right click: open the Roadmap (issue #1) in the browser
+#   updates.sh releases  right click: open the releases page in the browser ("roadmap" too)
 #
 # The badge and its pending highlight count only how many published demiArch releases are
 # newer than the installed one (issue #35), so the bar does not light up for the constant
@@ -21,7 +21,7 @@
 set -uo pipefail
 export LC_ALL=C
 
-roadmap=https://github.com/berition/demiArch/issues/1
+releases_page=https://github.com/berition/demiArch/releases
 releases="https://api.github.com/repos/berition/demiArch/releases?per_page=100"
 toolbox=${DEMIARCH_TOOLBOX_DIR:-/usr/local/lib/demiarch}
 state=${DEMIARCH_STATE_FILE:-/etc/demiarch/state.conf}
@@ -71,7 +71,7 @@ show() {
     tip+=$'\n'"  Vetted AUR packages: $aur${c[aur_list]:+ (${c[aur_list]})}"
     [[ ${c[failed]:-} == 1 ]] && tip+=$'\n'"(some checks could not reach the network; the last answers are shown)"
   fi
-  tip+=$'\n\n'"Click: run demiarch update"$'\n'"Right click: Roadmap"
+  tip+=$'\n\n'"Click: run demiarch update"$'\n'"Right click: Releases"
   jq -nc --arg text "$text" --arg tooltip "$tip" --arg class "$cls" \
     '{text: $text, tooltip: $tooltip, class: $class}'
 }
@@ -171,6 +171,6 @@ case ${1:-show} in
   update)
     exec ghostty --class=org.demiarch.float --title="demiArch update" -e bash -c \
       'demiarch update; echo; read -rp "Press Enter to close. " _; "$1" refresh' _ "$0" ;;
-  roadmap) exec xdg-open "$roadmap" ;;
+  releases|roadmap) exec xdg-open "$releases_page" ;;
   *)       sed -n '2,12p' "$0" >&2; exit 1 ;;
 esac
