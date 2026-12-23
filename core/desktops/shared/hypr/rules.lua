@@ -125,6 +125,7 @@ hl.window_rule({
   dim_around = true,
 })
 -- Small control windows float: sound, network, the key list, Bluetooth in a terminal.
+-- Tagged "no-place" so windowpos.py leaves them centred instead of cascading or reusing a spot.
 hl.window_rule({
   name = "utilities-float",
   match = { class = "^(org.pulseaudio.pavucontrol|nm-connection-editor|org.demiarch.float|demiarch-float|"
@@ -132,6 +133,7 @@ hl.window_rule({
   float = true,
   center = true,
   size = { "monitor_w*0.45", "monitor_h*0.55" },
+  tag = "+no-place",
 })
 
 -- ── Picture-in-Picture ────────────────────────────────────────────────────────────────────

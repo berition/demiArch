@@ -353,5 +353,107 @@ check "colors hang: browser backgrounds brave-origin with stdin from /dev/null (
   'grep -q "brave-origin --refresh-platform-policy --no-startup-window </dev/null >/dev/null 2>&1 &" "$repo/desktops/shared/hypr/wallpaper.sh"'
 
 
+
+# ───────────────────────────────────────────── GTK3 app id, live matugen, stay open (#120) ──
+check "gallery: demiarch_gtk sets Wayland prgname and X11 program class to org.demiarch.float (#120)"   'python3 -c "import sys; sys.path.insert(0, \"$work/hypr\"); import demiarch_gtk as dg; from gi.repository import Gdk, GLib; dg.init(); assert GLib.get_prgname() == \"org.demiarch.float\", GLib.get_prgname(); assert Gdk.get_program_class() == \"org.demiarch.float\", Gdk.get_program_class()"'
+
+check "rules: utilities-float matches org.demiarch.float with float, center, and no-place (#120)"   'awk "/name = \"utilities-float\"/{f=1} f{print} f && /\}\)/{exit}" "$shared/hypr/rules.lua" | { out=$(cat); grep -q "org.demiarch.float" <<< "$out" && grep -q "float = true" <<< "$out" && grep -q "center = true" <<< "$out" && grep -q "no-place" <<< "$out"; }'
+
+if command -v xvfb-run >/dev/null; then
+  mkdir -p "$XDG_CONFIG_HOME/waybar"
+  cat > "$XDG_CONFIG_HOME/waybar/colors.css" <<'CSS'
+@define-color surface #131318;
+@define-color container #1f1f25;
+@define-color text #e4e1e9;
+@define-color muted #918f9a;
+@define-color primary #c1c1ff;
+@define-color tertiary #e9b9d3;
+@define-color urgent #ffb4ab;
+CSS
+  cat > "$work/bin/matugen" <<'MOCK'
+#!/usr/bin/env bash
+printf 'matugen %s
+' "$*" >> "$MOCK/log"
+mkdir -p "$XDG_CONFIG_HOME/waybar"
+tmp="$XDG_CONFIG_HOME/waybar/.colors.css.tmp.$"
+cat > "$tmp" <<'CSS'
+@define-color surface #223344;
+@define-color container #334455;
+@define-color text #f0f0f5;
+@define-color muted #8899aa;
+@define-color primary #55aaff;
+@define-color tertiary #ff88cc;
+@define-color urgent #ff5566;
+CSS
+mv -f "$tmp" "$XDG_CONFIG_HOME/waybar/colors.css"
+MOCK
+  chmod +x "$work/bin/matugen"
+  reset_mock
+  check "gallery: selecting a wallpaper keeps the window open and recolors live from matugen (#120)"     'xvfb-run -a python3 - "$work/hypr" "$lib" "$lib/enabled/alpha.jpg" "$XDG_CONFIG_HOME/waybar/colors.css" <<"PY"
+import importlib.util, os, sys
+hypr_dir, lib_dir, target, colors_file = sys.argv[1:5]
+sys.path.insert(0, hypr_dir)
+import demiarch_gtk as dg
+import gi
+gi.require_version("Gtk", "3.0")
+from gi.repository import GdkPixbuf, GLib, Gtk
+
+spec = importlib.util.spec_from_file_location("wm", os.path.join(hypr_dir, "wallpaper-manager.py"))
+wm = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(wm)
+
+def bg_hex(widget):
+    rgba = widget.get_style_context().get_background_color(Gtk.StateFlags.NORMAL)
+    return "#{:02x}{:02x}{:02x}".format(
+        int(round(rgba.red * 255)), int(round(rgba.green * 255)), int(round(rgba.blue * 255)))
+
+dg.init()
+app = wm.Gallery(dg, Gtk, GLib, GdkPixbuf, lib_dir)
+app.show_all()
+assert app.win.get_visible(), "window not visible initially"
+assert bg_hex(app.win) == "#131318", f"initial bg {bg_hex(app.win)}"
+
+result = {"ok": False, "err": "timed out"}
+
+def start_apply():
+    app.on_apply(target)
+    return False
+
+def poll_done():
+    if not app.busy and bg_hex(app.win) == "#223344":
+        assert app.win.get_visible(), "window closed after apply"
+        # Also verify in-place write recolors live without atomic rename.
+        with open(colors_file, "w", encoding="utf-8") as fh:
+            fh.write("@define-color surface #332211;\n@define-color primary #ffaa55;\n")
+        GLib.timeout_add(150, finish_inplace)
+        return False
+    return True
+
+def finish_inplace():
+    try:
+        assert app.win.get_visible(), "window closed after live recolor"
+        assert bg_hex(app.win) == "#332211", f"in-place bg {bg_hex(app.win)}"
+        result["ok"] = True
+        result["err"] = None
+    except AssertionError as exc:
+        result["err"] = str(exc)
+    Gtk.main_quit()
+    return False
+
+def fail_timeout():
+    result["err"] = f"timeout: busy={app.busy} visible={app.win.get_visible()} bg={bg_hex(app.win)}"
+    Gtk.main_quit()
+    return False
+
+GLib.timeout_add(50, start_apply)
+GLib.timeout_add(50, poll_done)
+GLib.timeout_add(5000, fail_timeout)
+Gtk.main()
+if not result["ok"]:
+    print(result["err"], file=sys.stderr)
+    sys.exit(1)
+PY'
+fi
+
 printf '\n%d passed, %d failed\n' "$passed" "$failed"
 (( failed == 0 ))

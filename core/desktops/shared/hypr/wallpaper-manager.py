@@ -125,7 +125,8 @@ def main(argv):
               file=sys.stderr)
         return 1
     dg.init()
-    Gallery(dg, Gtk, GLib, GdkPixbuf, folder).show_all()
+    app = Gallery(dg, Gtk, GLib, GdkPixbuf, folder)
+    app.show_all()
     Gtk.main()
     return 0
 
@@ -187,7 +188,7 @@ class Gallery:
             self.win.set_status(f"{on} in rotation · {len(items)} total"
                                 + (f" · showing {active}" if active else
                                    " · showing the demiArch default or another picture"))
-        self.win.show_all()
+        self.scroll.show_all()
 
     def thumbnail(self, it):
         Gtk, GdkPixbuf = self.Gtk, self.GdkPixbuf
@@ -261,7 +262,10 @@ class Gallery:
         self.busy = True
 
         def run():
-            result = work()
+            try:
+                result = work()
+            except Exception as exc:
+                result = subprocess.CompletedProcess([], 1, "", str(exc))
             self.GLib.idle_add(finish, result)
 
         def finish(result):
