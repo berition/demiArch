@@ -116,6 +116,8 @@ _WATCH_EVENTS = {
     Gio.FileMonitorEvent.RENAMED,
 }
 _theme_monitor = None
+_theme_provider = None
+_theme_pending = None
 
 
 def config_home():
@@ -132,7 +134,7 @@ def palette(path=None):
     try:
         with open(path or colors_path(), encoding="utf-8") as fh:
             text = fh.read()
-    except OSError:
+    except (OSError, UnicodeDecodeError):
         return colors
     for name, value in re.findall(r"@define-color\s+([A-Za-z_]+)\s+(#[0-9a-fA-F]{6})\s*;", text):
         if name in colors:
@@ -146,33 +148,41 @@ def stylesheet(colors=None, path=None):
 
 def watch_colors(provider, path=None, debounce_ms=50, initial_css=None):
     """Watch the matugen colors file and reload provider live when it changes."""
-    global _theme_monitor
+    global _theme_monitor, _theme_provider, _theme_pending
+    if _theme_pending is not None:
+        GLib.source_remove(_theme_pending)
+        _theme_pending = None
     if _theme_monitor is not None:
         _theme_monitor.cancel()
         _theme_monitor = None
+    _theme_provider = provider
     target = path or colors_path()
     try:
         monitor = Gio.File.new_for_path(target).monitor_file(
             Gio.FileMonitorFlags.WATCH_MOVES, None)
     except GLib.Error:
         return None
-    pending = [None]
     last_css = [initial_css if initial_css is not None else stylesheet(path=target)]
 
     def reload_css():
-        pending[0] = None
+        global _theme_pending
+        _theme_pending = None
         css = stylesheet(path=target)
         if css != last_css[0]:
-            provider.load_from_data(css.encode("utf-8"))
-            last_css[0] = css
+            try:
+                provider.load_from_data(css.encode("utf-8"))
+                last_css[0] = css
+            except GLib.Error:
+                pass
         return False
 
     def on_changed(_monitor, _file, _other_file, event_type):
+        global _theme_pending
         if event_type not in _WATCH_EVENTS:
             return
-        if pending[0] is not None:
-            GLib.source_remove(pending[0])
-        pending[0] = GLib.timeout_add(debounce_ms, reload_css)
+        if _theme_pending is not None:
+            GLib.source_remove(_theme_pending)
+        _theme_pending = GLib.timeout_add(debounce_ms, reload_css)
 
     monitor.connect("changed", on_changed)
     _theme_monitor = monitor
@@ -183,6 +193,7 @@ def init(wm_class=APP_CLASS):
     """Set the Wayland app id / X11 WM_CLASS, prefer dark theme, load and watch demiArch CSS."""
     # GTK3's Wayland backend uses GLib's prgname (not Gdk's program_class) for xdg_toplevel
     # app_id, which Hyprland matches as window class. Set both so Wayland and X11 match.
+    global _theme_provider
     GLib.set_prgname(wm_class)
     Gdk.set_program_class(wm_class)
     settings = Gtk.Settings.get_default()
@@ -195,6 +206,7 @@ def init(wm_class=APP_CLASS):
     if screen is not None:
         Gtk.StyleContext.add_provider_for_screen(
             screen, provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+    _theme_provider = provider
     watch_colors(provider, initial_css=css)
     return provider
 
