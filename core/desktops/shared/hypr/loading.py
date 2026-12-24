@@ -21,6 +21,19 @@ import sys
 HARD_TIMEOUT_MS = 20000
 FADE_MS = 400
 
+
+# gtk-layer-shell must be loaded before GTK / libwayland-client (demiArch #209).
+try:
+    import ctypes
+    for _ls_name in ("libgtk-layer-shell.so.0", "libgtk-layer-shell.so"):
+        try:
+            ctypes.CDLL(_ls_name, mode=ctypes.RTLD_GLOBAL)
+            break
+        except OSError:
+            continue
+except Exception:
+    pass
+
 try:
     import gi
     gi.require_version("Gtk", "3.0")
