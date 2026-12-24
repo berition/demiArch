@@ -26,7 +26,7 @@ export XDG_RUNTIME_DIR=$work/runtime
 mkdir -p "$XDG_RUNTIME_DIR"; chmod 700 "$XDG_RUNTIME_DIR"
 
 failed=0
-for profile in standard tiling; do
+for profile in floating tiling; do
   for machine in nvidia-desktop:none kvm-virtual-machine:kvm amd-laptop:none; do
     fixture=${machine%%:*} virt=${machine#*:}
     home=$work/$profile-$fixture

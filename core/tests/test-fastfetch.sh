@@ -292,7 +292,7 @@ check "setup in a dry run changes no shell files" setup_dry_run_changes_nothing
 
 profiles_and_links() {
   local d links pair
-  for d in standard tiling; do
+  for d in floating tiling; do
     grep -qE '^modules="(.* )?fastfetch( .*)?"$' "$repo/desktops/$d/profile.conf" || return 1
   done
   links=$(sed -n 's/^links="\(.*\)"$/\1/p' "$repo/packages/fastfetch.conf")
@@ -303,7 +303,7 @@ profiles_and_links() {
   # Ghostty keeps the account's own shell.
   ! grep -qE '^[[:space:]]*command[[:space:]]*=' "$shared/ghostty/demiarch.conf"
 }
-check "fastfetch is in the standard and tiling profiles, links exist, Ghostty sets no command" profiles_and_links
+check "fastfetch is in the floating and tiling profiles, links exist, Ghostty sets no command" profiles_and_links
 
 matugen_base() {
   grep -q 'desktops/shared/matugen/templates/_base.conf:~/.config/matugen/templates/_base.conf' "$repo/packages/matugen.conf" || return 1

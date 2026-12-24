@@ -176,7 +176,7 @@ LUA
 }
 
 check "mode-common.lua: custom start_workspace (2) and workspace_count (7) apply in both modes" '
-  for d in standard tiling; do
+  for d in floating tiling; do
     res=$(probe_lua "$d")
     grep -qx "persistent: 1,2,3,4,5,6,7" <<< "$res" || exit 1
     grep -qx "start: hl.dsp.focus=2" <<< "$res" || exit 1
@@ -233,7 +233,7 @@ run reset
 check "reset: the list is empty, workspace options return to defaults, and the config file is gone"   '[[ ! -e $config ]] && run list && [[ -z $(out) ]] && run start-workspace && [[ $(out) == 3 ]] && run workspace-count && [[ $(out) == 5 ]]'
 check "reset: last action records the reset" 'run last && [[ $(out) == reset ]]'
 check "mode-common.lua: after reset, defaults stay workspace 3 and 5 persistent workspaces" '
-  for d in standard tiling; do
+  for d in floating tiling; do
     res=$(probe_lua "$d")
     grep -qx "persistent: 1,2,3,4,5" <<< "$res" || exit 1
     grep -qx "start: hl.dsp.focus=3" <<< "$res" || exit 1
@@ -247,7 +247,7 @@ run workspace-count 3
 run add Files nautilus 1
 check "settings app: startup-settings.py --dump prints workspace options and items as JSON"   'python3 "$hypr/startup-settings.py" --dump | jq -e ".start_workspace == 4 and .workspace_count == 3 and .items[0].id == \"files\" and .items[0].workspace == \"1\" and .items[0].command == \"nautilus\" and .last == \"add files Files (nautilus) on workspace 1\"" >/dev/null'
 check "settings app: Startup is registered in the dA Settings Hub and starts startup.sh settings"   'f=$repo/desktops/shared/settings-apps/demiarch-startup.desktop; desktop-file-validate "$f" && grep -qx "X-demiArch-Action=startup.sh settings" "$f" && bash "$hypr/settings.sh" list | cut -f1 | grep -qx startup'
-check "settings app: startup.sh and startup-settings.py are linked in both desktop profiles"   'for d in standard tiling; do grep -q "shared/hypr/startup.sh:hypr/startup.sh" "$repo/desktops/$d/profile.conf" && grep -q "shared/hypr/startup-settings.py:hypr/startup-settings.py" "$repo/desktops/$d/profile.conf" || exit 1; done'
+check "settings app: startup.sh and startup-settings.py are linked in both desktop profiles"   'for d in floating tiling; do grep -q "shared/hypr/startup.sh:hypr/startup.sh" "$repo/desktops/$d/profile.conf" && grep -q "shared/hypr/startup-settings.py:hypr/startup-settings.py" "$repo/desktops/$d/profile.conf" || exit 1; done'
 check "settings app: the window uses the shared demiArch GTK look"   'grep -q "import demiarch_gtk" "$hypr/startup-settings.py" && grep -q "org.demiarch.float" "$hypr/demiarch_gtk.py"'
 check "settings app: there is no action that captures the current workspace layout"   '! grep -qiE "capture[-_ ]?(layout|workspace)|save[-_ ]layout|snapshot" "$hypr/startup.sh" "$hypr/startup-settings.py"'
 check "scripts: startup.sh, bar.sh, and this test are ShellCheck-clean at warning level"   'shellcheck -S warning "$st" "$hypr/bar.sh" "$repo/tests/test-startup.sh"'

@@ -121,7 +121,7 @@ tooltip {
   font-weight: bold;
 }
 
-/* Six separate floating pills, the same in Standard and Tiling mode. Waybar gives each bar
+/* Six separate floating pills, the same in Floating and Tiling mode. Waybar gives each bar
    window a class for its "name" (demiarch-top, demiarch-bottom), so the bar windows themselves
    are transparent and each modules-left/center/right group gets the pill's background, border
    and rounding. The bottom centre pill is the modules-center group, which holds the
@@ -330,7 +330,7 @@ window#waybar.demiarch-bottom .modules-center {
   background: transparent;
 }
 
-/* The Standard / Tiling button in the bottom right pill. */
+/* The Floating / Tiling button in the bottom right pill. */
 #custom-mode {
   padding: 0 10px;
   margin: 4px 0;

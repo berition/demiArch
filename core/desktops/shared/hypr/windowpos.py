@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Window placement for the standard desktop (started from mode.lua, one copy per session).
+"""Window placement for the floating desktop (started from mode.lua, one copy per session).
 
 Floating windows would all open in the same place. This listens to Hyprland's event socket and
 

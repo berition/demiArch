@@ -59,7 +59,7 @@ steam_amd_even_when_lib32_off() {
 # Both desktops list real modules, and every link points at a file in core/desktops.
 profiles_ok() {
   local name module pair
-  for name in standard tiling; do
+  for name in floating tiling; do
     desktop_profile_ready "$name" >/dev/null || return 1
     for module in $(desktop_profile_modules "$name"); do
       [[ -f $repo/packages/$module.conf ]] || return 1
@@ -79,7 +79,7 @@ layers_ok() {
   for layer in hardware visuals input binds mode rules plugins autostart; do
     grep -q "^require(\"$layer\")" "$entry" || return 1
   done
-  for name in standard tiling; do
+  for name in floating tiling; do
     links=$(desktop_profile_links "$name")
     for layer in hyprland visuals input binds rules plugins autostart; do
       [[ " $links " == *":hypr/$layer.lua "* ]] || return 1
@@ -91,13 +91,13 @@ layers_ok() {
     && ! find "$repo/desktops" -name 'hyprland.conf' | grep -q .
 }
 
-# Standard is Windows-like, tiling is berition's layout and keys.
+# Floating is Windows-like, tiling is berition's layout and keys.
 modes_differ() {
   local common=$repo/desktops/shared/hypr/mode-common.lua
   local standard tiling
   standard=$(sed -n '/^else$/,/^end$/p' "$common")
   tiling=$(sed -n '/^if mode == "tiling" then$/,/^else$/p' "$common")
-  grep -q 'demiarch_default_mode = "standard"' "$repo/desktops/standard/mode.lua" || return 1
+  grep -q 'demiarch_default_mode = "floating"' "$repo/desktops/floating/mode.lua" || return 1
   grep -q 'demiarch_default_mode = "tiling"' "$repo/desktops/tiling/mode.lua" || return 1
   grep -q 'float = true' <<< "$standard" && grep -q '"ALT + Tab"' <<< "$standard" \
     && grep -q 'window.minimize' <<< "$standard" && grep -q 'layout = "dwindle"' <<< "$standard" \
@@ -142,7 +142,7 @@ terminal_does_not_remember_size() {
 # by either desktop, and the Ghostty classes are valid GTK application ids (they need a dot).
 ghostty_is_the_terminal() {
   local name hits
-  for name in standard tiling; do
+  for name in floating tiling; do
     [[ " $(desktop_profile_modules "$name") " == *" ghostty "* ]] || return 1
     [[ " $(desktop_profile_modules "$name") " != *" kitty "* ]] || return 1
   done
@@ -184,10 +184,10 @@ optional_apps_agree() {
   [[ ${apps% } == "$DEMIARCH_OPTIONAL_APPS" ]] || return 1
   for app in btop nvim spotify vesktop steam; do
     [[ " $DEMIARCH_OPTIONAL_APPS " == *" $app "* ]] || return 1
-    [[ " $(desktop_profile_modules standard) " == *" $app "* ]] || return 1
+    [[ " $(desktop_profile_modules floating) " == *" $app "* ]] || return 1
     [[ " $(desktop_profile_modules tiling) " == *" $app "* ]] || return 1
   done
-  [[ " $(DEMIARCH_SKIP_APPS="spotify,vesktop" desktop_wanted_modules standard | tr '\n' ' ') " != *" spotify "* ]]
+  [[ " $(DEMIARCH_SKIP_APPS="spotify,vesktop" desktop_wanted_modules floating | tr '\n' ' ') " != *" spotify "* ]]
 }
 
 # Every matugen template in config.toml exists and is linked next to it.
@@ -296,7 +296,7 @@ rofi_closes_on_outside_click() {
   for f in launcher.sh power.sh settings.sh display.sh; do
     grep -q 'rofi-backdrop.sh' "$hypr/$f" || return 1
   done
-  for d in standard tiling; do
+  for d in floating tiling; do
     [[ " $(desktop_profile_links "$d") " == *" shared/hypr/rofi-backdrop.py:hypr/rofi-backdrop.py "* ]] || return 1
     [[ " $(desktop_profile_links "$d") " == *" shared/hypr/rofi-backdrop.sh:hypr/rofi-backdrop.sh "* ]] || return 1
   done
@@ -346,7 +346,7 @@ fonts_are_maple_with_standards() {
 # floating windows, so it does nothing while everything is tiled. The module, link and start
 # are there for both; the script's rules and a run against a fake Hyprland pass.
 window_placement_both() {
-  [[ " $(desktop_profile_modules standard) " == *" windowpos "* ]] || return 1
+  [[ " $(desktop_profile_modules floating) " == *" windowpos "* ]] || return 1
   [[ " $(desktop_profile_modules tiling) " == *" windowpos "* ]] || return 1
   [[ $(module_get windowpos links) == "desktops/shared/hypr/windowpos.py:~/.config/hypr/windowpos.py" ]] || return 1
   grep -q 'windowpos.py' "$repo/desktops/shared/hypr/mode-common.lua" || return 1
@@ -503,12 +503,12 @@ berition_keys_shared() {
       '"SUPER + CTRL + L", hl.dsp.window.resize'; do
     grep -qF "$key" <<< "$tiling" || return 1
   done
-  grep -q 'Super + scroll' "$repo/desktops/standard/cheatsheet.txt" && grep -q 'Super + scroll' "$repo/desktops/tiling/cheatsheet.txt"
+  grep -q 'Super + scroll' "$repo/desktops/floating/cheatsheet.txt" && grep -q 'Super + scroll' "$repo/desktops/tiling/cheatsheet.txt"
 }
 
-# Standard mode uses the same Super+H/J/K/L focus keys as Tiling (#170). Lock needs a second
-# modifier: Super+Shift+L in Standard, Super+Alt+L in Tiling. Super+L is focus right in both.
-# Standard keeps cursor.no_warps so taskbar clicks, Alt+Tab and other focus changes leave the
+# Floating mode uses the same Super+H/J/K/L focus keys as Tiling (#170). Lock needs a second
+# modifier: Super+Shift+L in Floating, Super+Alt+L in Tiling. Super+L is focus right in both.
+# Floating keeps cursor.no_warps so taskbar clicks, Alt+Tab and other focus changes leave the
 # pointer; Super+H/J/K/L still move the cursor to the focused window (#168).
 standard_focus_and_lock_keys() {
   local common=$repo/desktops/shared/hypr/mode-common.lua
@@ -534,9 +534,9 @@ standard_focus_and_lock_keys() {
   grep -qF '"SUPER + ALT + L", hl.dsp.exec_cmd("loginctl lock-session")' <<< "$tiling" || return 1
   ! grep -q 'no_warps' <<< "$tiling" || return 1
   ! grep -q 'cursor.move' <<< "$tiling" || return 1
-  grep -q 'Super + H/J/K/L    focus left / down / up / right' "$repo/desktops/standard/cheatsheet.txt" || return 1
-  grep -q 'Super + Shift + L  lock the screen' "$repo/desktops/standard/cheatsheet.txt" || return 1
-  ! grep -q 'Super + L          lock the screen' "$repo/desktops/standard/cheatsheet.txt" || return 1
+  grep -q 'Super + H/J/K/L    focus left / down / up / right' "$repo/desktops/floating/cheatsheet.txt" || return 1
+  grep -q 'Super + Shift + L  lock the screen' "$repo/desktops/floating/cheatsheet.txt" || return 1
+  ! grep -q 'Super + L          lock the screen' "$repo/desktops/floating/cheatsheet.txt" || return 1
   grep -q 'Super + H/J/K/L    focus left / down / up / right' "$repo/desktops/tiling/cheatsheet.txt" || return 1
   grep -q 'Super + Alt + L    lock the screen' "$repo/desktops/tiling/cheatsheet.txt"
 }
@@ -596,14 +596,14 @@ no_gui_app_at_login() {
   local f=$repo/desktops/shared/hypr
   ! grep -q 'grok-bot' "$f/autostart.lua" || return 1
   ! sed -n '/^login() {/,/^}/p' "$f/plugins.sh" | grep -q 'ghostty' || return 1
-  for d in standard tiling; do
+  for d in floating tiling; do
     grep -q 'shared/hypr/autostart.lua:hypr/autostart.lua' "$repo/desktops/$d/profile.conf" || return 1
   done
 }
 
 loading_screen_wired() {
   local name auto=$repo/desktops/shared/hypr/autostart.lua py=$repo/desktops/shared/hypr/loading.py
-  for name in standard tiling; do
+  for name in floating tiling; do
     [[ " $(desktop_profile_modules "$name") " == *" loading "* ]] || return 1
   done
   # first thing started after hyprland.start
@@ -746,7 +746,7 @@ names_dispatch() {
 # packages on the vetted list.
 waybar_replaces_hyprpanel() {
   local name module pkg
-  for name in standard tiling; do
+  for name in floating tiling; do
     modules=$(desktop_profile_modules "$name")
     [[ " $modules " == *" waybar "* && " $modules " == *" swaync "* ]] || return 1
     [[ $modules != *hyprpanel* ]] || return 1
@@ -769,26 +769,26 @@ waybar_replaces_hyprpanel() {
     && grep -q 'bar.hide' "$repo/desktops/shared/hypr/bar.sh" \
     && [[ -x $repo/desktops/shared/hypr/bar.sh && -x $repo/desktops/shared/hypr/power.sh ]] \
     && grep -q 'Super + Shift + B  hide or show the bars' "$repo/desktops/tiling/cheatsheet.txt" \
-    && grep -q 'Super + Shift + B  hide or show the bars' "$repo/desktops/standard/cheatsheet.txt"
+    && grep -q 'Super + Shift + B  hide or show the bars' "$repo/desktops/floating/cheatsheet.txt"
 }
 
 # The shared bar and notification configs are valid JSON, and the bar is the six-panel layout
 # both modes share: top left dA settings + window title, top centre clock, top right power;
 # bottom left Apps, bottom centre workspaces 1-5 with their inline taskbars, bottom right tray
-# and status with the Standard / Tiling button.
+# and status with the Floating / Tiling button.
 bars_ok() {
   local file cfg=$repo/desktops/shared/waybar/config.jsonc
   for file in shared/waybar/config.jsonc shared/swaync/config.json; do
     sed 's|^ *//.*||' < "$repo/desktops/$file" | python3 -m json.tool >/dev/null || return 1
   done
-  for d in standard tiling; do
+  for d in floating tiling; do
     [[ " $(desktop_profile_links "$d") " == *" shared/waybar/config.jsonc:waybar/config.jsonc "* ]] || return 1
     [[ " $(desktop_profile_links "$d") " == *" shared/swaync/config.json:swaync/config.json "* ]] || return 1
     [[ " $(desktop_profile_links "$d") " == *" shared/waybar/taskbar.sh:waybar/taskbar.sh "* ]] || return 1
     [[ " $(desktop_profile_links "$d") " == *" shared/waybar/appmenu.py:waybar/appmenu.py "* ]] || return 1
     [[ " $(desktop_profile_links "$d") " == *" shared/waybar/appmenu-slot.sh:waybar/appmenu-slot.sh "* ]] || return 1
   done
-  [[ ! -e $repo/desktops/standard/waybar.jsonc && ! -e $repo/desktops/tiling/waybar.jsonc ]] || return 1
+  [[ ! -e $repo/desktops/floating/waybar.jsonc && ! -e $repo/desktops/tiling/waybar.jsonc ]] || return 1
   sed 's|^ *//.*||' < "$cfg" | python3 -c '
 import json, sys
 bars = json.load(sys.stdin)
@@ -1204,7 +1204,7 @@ dry_run_links() {
 # ly replaced SDDM: the profiles, package module, service and default theme agree.
 ly_replaces_sddm() {
   local modules
-  modules=$(desktop_profile_modules standard; desktop_profile_modules tiling)
+  modules=$(desktop_profile_modules floating; desktop_profile_modules tiling)
   [[ $modules == *ly* && $modules != *sddm* ]] || return 1
   [[ -f $repo/packages/ly.conf && ! -f $repo/packages/sddm.conf ]] || return 1
   [[ $(module_get ly repo) == ly ]] || return 1
@@ -1228,7 +1228,7 @@ ly_replaces_sddm() {
 # Brave Origin replaced Firefox as the browser both desktops ship, from the vetted AUR package.
 brave_is_the_browser() {
   local name modules
-  for name in standard tiling; do
+  for name in floating tiling; do
     modules=" $(desktop_profile_modules "$name") "
     [[ $modules == *" brave-origin "* && $modules != *" firefox "* ]] || return 1
   done
@@ -1272,7 +1272,7 @@ browser_color_helper() {
 # programs read what it writes.
 wallpaper_colors() {
   local name links t
-  for name in standard tiling; do
+  for name in floating tiling; do
     [[ " $(desktop_profile_modules "$name") " == *" matugen "* ]] || return 1
     links=$(desktop_profile_links "$name")
     [[ $links == *"shared/hypr/wallpaper.sh:hypr/wallpaper.sh"* ]] || return 1
@@ -1296,7 +1296,7 @@ wallpaper_colors() {
   [[ -f $repo/desktops/shared/rofi/colors.rasi ]] || return 1
   grep -q 'click-to-exit: *true' "$repo/desktops/shared/rofi/config.rasi" || return 1
   grep -q 'me-accept-entry: *"MousePrimary"' "$repo/desktops/shared/rofi/config.rasi" || return 1
-  for name in standard tiling; do
+  for name in floating tiling; do
     [[ " $(desktop_profile_modules "$name") " == *" rofi "* && " $(desktop_profile_modules "$name") " != *" wofi "* ]] || return 1
   done
   [[ $(module_get rofi repo) == "rofi" ]] || return 1
@@ -1315,7 +1315,7 @@ wallpaper_colors() {
 # guarded so a machine without them still loads its config.
 plugins_ok() {
   local name script=$repo/desktops/shared/hypr/plugins.sh lua=$repo/desktops/shared/hypr/plugins.lua
-  for name in standard tiling; do
+  for name in floating tiling; do
     [[ " $(desktop_profile_modules "$name") " == *" hyprland-plugins "* ]] || return 1
   done
   # demiArch builds them itself: build tools, no hyprpm; what is built is pinned in the manifest.
@@ -1328,7 +1328,7 @@ plugins_ok() {
   grep -q 'loaded("plugin.dynamic_cursors.enabled")' "$lua" && grep -q 'loaded("plugin.hyprfocus.enable")' "$lua" || return 1
   local common=$repo/desktops/shared/hypr/mode-common.lua
   grep -q 'hl.get_config("plugin.hyprbars.bar_height") ~= nil' "$common" || return 1
-  # Tiling turns the title bars off; Standard turns them on.
+  # Tiling turns the title bars off; Floating turns them on.
   sed -n '/^if mode == "tiling" then$/,/^else$/p' "$common" | grep -q 'enabled = false' || return 1
   sed -n '/^else$/,/^end$/p' "$common" | grep -q 'enabled = true' || return 1
   ! grep -q 'plugin.hyprbars' "$lua" || return 1
@@ -1346,7 +1346,7 @@ plugins_ok() {
 # Idle only starts the screensaver: no auto-lock, screen off or suspend; one lock path only.
 idle_order() {
   local name idle=$repo/desktops/shared/hypr/hypridle.conf
-  for name in standard tiling; do
+  for name in floating tiling; do
     [[ " $(desktop_profile_modules "$name") " == *" screensaver "* ]] || return 1
   done
   [[ $(module_get screensaver aur) == python-terminaltexteffects ]] || return 1
@@ -1380,7 +1380,7 @@ quiet_console() {
 # from converge, an autostart, a workspace 3 rule and Super+G.
 grok_bot_wired() {
   local name dir=$repo/packages/grok-bot dep file binds
-  for name in standard tiling; do
+  for name in floating tiling; do
     [[ " $(desktop_profile_modules "$name") " == *" grok-bot "* ]] || return 1
   done
   [[ $(module_get grok-bot setup) == desktop_grok_bot_setup && -z $(module_get grok-bot aur) ]] || return 1
@@ -1396,11 +1396,11 @@ grok_bot_wired() {
   grep -q '^pkgname=grok-bot-bin$' "$dir/PKGBUILD" && [[ -s $dir/LICENSE ]] || return 1
   binds=$repo/desktops/shared/hypr/binds.lua
   [[ $(grep -c 'SUPER + G"' "$binds") == 1 ]] || return 1
-  ! grep -rn 'SUPER + G"' "$repo"/desktops/standard "$repo"/desktops/tiling "$repo"/desktops/shared/hypr/plugins.lua || return 1
+  ! grep -rn 'SUPER + G"' "$repo"/desktops/floating "$repo"/desktops/tiling "$repo"/desktops/shared/hypr/plugins.lua || return 1
   ! grep -q "command -v grok-bot" "$repo/desktops/shared/hypr/autostart.lua" \
     && grep -q 'class = "^(grok-bot)$"' "$repo/desktops/shared/hypr/rules.lua" \
     && grep -q 'workspace = "3 silent"' "$repo/desktops/shared/hypr/rules.lua" \
-    && grep -q 'Super + G' "$repo/desktops/standard/cheatsheet.txt" \
+    && grep -q 'Super + G' "$repo/desktops/floating/cheatsheet.txt" \
     && grep -q 'Super + G' "$repo/desktops/tiling/cheatsheet.txt"
 }
 
@@ -1449,7 +1449,7 @@ end
 print("start: " .. fire("hyprland.start"))
 print("reload: " .. fire("config.reloaded"))
 LUA
-  for d in standard tiling; do
+  for d in floating tiling; do
     cp "$repo/desktops/$d/mode.lua" "$home/.config/hypr/mode.lua"
     HOME=$home lua "$home/probe.lua" "$home" > "$home/$d.out" 2>&1 || { ok=1; continue; }
     grep -qx 'start: hl.dsp.focus=3' "$home/$d.out" || ok=1
@@ -1571,7 +1571,7 @@ grok_bot_adopts_old_updater() {
 update_counter_ok() {
   local script=$repo/desktops/shared/waybar/updates.sh bin=$work/upd/bin out
   local d
-  for d in standard tiling; do
+  for d in floating tiling; do
     jq -e '[if type == "array" then .[] else . end] | any(.["modules-right"] // [] | index("custom/updates"))' <(sed 's|^ *//.*||' < "$repo/desktops/shared/waybar/config.jsonc") >/dev/null || return 1
     grep -q 'waybar/updates.sh:waybar/updates.sh' "$repo/desktops/$d/profile.conf" || return 1
   done
@@ -1769,11 +1769,11 @@ check "module files have a title and a description" module_files_ok
 check "steam.conf asks for multilib and detected 32-bit graphics" steam_file_ok
 check "steam on the nvidia desktop gets lib32-nvidia-utils" steam_nvidia
 check "steam on the amd laptop gets lib32-vulkan-radeon even with LIB32_DRIVERS=no" steam_amd_even_when_lib32_off
-check "standard and tiling list real modules and real files" profiles_ok
+check "floating and tiling list real modules and real files" profiles_ok
 check "the entry file pulls in every small layer, and each is linked" layers_ok
-check "standard floats with Alt+Tab; tiling uses berition's layout and keys" modes_differ
+check "floating floats with Alt+Tab; tiling uses berition's layout and keys" modes_differ
 check "rules cover games, Steam, dialogs, Picture-in-Picture and Xwayland" rules_cover_everyday_apps
-check "the terminal does not remember a huge size on the standard desktop" terminal_does_not_remember_size
+check "the terminal does not remember a huge size on the floating desktop" terminal_does_not_remember_size
 check "Ghostty is the terminal everywhere (binds, bar, screensaver, update button)" ghostty_is_the_terminal
 check "the Ghostty config is written once and then left alone" ghostty_config_written_once
 check "the default apps page and DEMIARCH_OPTIONAL_APPS agree, and both desktops install them" optional_apps_agree
@@ -1847,7 +1847,7 @@ check "an old hardware layer loses the VM lines on a real NVIDIA desktop" old_vm
 check "NVIDIA keeps video memory over suspend, with the sleep services on" nvidia_sleep_set_up
 check "AMD processors get iommu=pt at install and through converge, once" amd_iommu_pt
 check "berition's keys that fit demiArch are on both desktops" berition_keys_shared
-check "Standard Super+H/J/K/L focuses and warps; lock needs a second modifier (#170)" standard_focus_and_lock_keys
+check "Floating Super+H/J/K/L focuses and warps; lock needs a second modifier (#170)" standard_focus_and_lock_keys
 check "wobbly windows on with berition's settings, tiled windows excluded" wobbly_windows_like_berition
 check "/etc/os-release says demiArch and keeps ID=arch" os_release_is_demiarch
 check "demiarch_codename reads core/CODENAME (Primavera), trimmed or empty" codename_is_read
@@ -1883,6 +1883,7 @@ check "Waybar active workspace pill pops up, number cards only on empty workspac
 check "Waybar pills and workspace cards hide their borders along the screen edges" \
   screen_edge_borders_hidden_ok
 check "native still works and means tiling" native_means_tiling
+
 check "a dry run links every file and writes the hardware layer" dry_run_links
 check "the desktops use ly instead of SDDM" ly_replaces_sddm
 check "Brave Origin is the browser, from the vetted AUR package, with no sudo rules" brave_is_the_browser
@@ -1987,10 +1988,10 @@ check "the Grok Bot updater validates the feed, builds as the user and installs 
 check "a Grok Bot problem is only a warning" grok_bot_failure_is_soft
 check "a hand-copied update-grok-bot is replaced by the demiArch one" grok_bot_adopts_old_updater
 check "matugen colors both desktops from the wallpaper, the default one, or the screen" wallpaper_colors
-check "both desktops get PSY's plugins, standard adds title bars, all guarded" plugins_ok
+check "both desktops get PSY's plugins, floating adds title bars, all guarded" plugins_ok
 
 # #119: windows whose apps draw their own title bar get no second one from hyprbars. The patched
-# hyprbars hides its bar on them (hide_on_csd), turned on in Standard, where the bars are on.
+# hyprbars hides its bar on them (hide_on_csd), turned on in Floating, where the bars are on.
 # No per-app no_bar rules.
 hyprbars_hides_on_own_titlebars() {
   local patch=$repo/desktops/shared/hypr/patches/hyprbars-hide-on-csd.patch
@@ -2000,14 +2001,14 @@ hyprbars_hides_on_own_titlebars() {
   grep -q 'diff --git a/hyprbars/' "$patch" || return 1
   grep -q 'patch_source "$name" "$src"' "$script" && grep -q 'reset -q --hard HEAD' "$script" || return 1
   grep -q "printf 'patch=%s %s" "$script" || return 1
-  # Standard turns it on; Tiling keeps the bars off and does not set it.
+  # Floating turns it on; Tiling keeps the bars off and does not set it.
   sed -n '/^else$/,/^end$/p' "$common" | grep -q 'hide_on_csd = true' || return 1
   ! sed -n '/^if mode == "tiling" then$/,/^else$/p' "$common" | grep -q 'hide_on_csd' || return 1
   ! grep -rq 'hyprbars:no_bar' "$repo/desktops/shared/hypr/rules.lua" || return 1
 }
 check "hyprbars leaves out windows that draw their own title bar (#119)" hyprbars_hides_on_own_titlebars
 
-# demiarch mode: Standard and Tiling are two modes of one desktop. The choice is kept in
+# demiarch mode: Floating and Tiling are two modes of one desktop. The choice is kept in
 # ~/.local/state/demiarch/desktop-mode; switching reloads Hyprland, moves open windows between
 # floating and tiled, and refreshes the bar's mode button (SIGRTMIN+9) without restarting Waybar.
 mode_stubs() {
@@ -2044,8 +2045,8 @@ mode_saved() { cat "$work/mode-home/.local/state/demiarch/desktop-mode" 2>/dev/n
 mode_status_and_toggle() {
   mode_fresh tiling
   [[ $(mode_run status) == tiling && $(mode_run) == tiling ]] || return 1
-  mode_run status --waybar | jq -e '.class == "tiling" and (.tooltip | test("Switch to standard"))' >/dev/null || return 1
-  [[ $(mode_run toggle) == standard && $(mode_saved) == standard ]] || return 1
+  mode_run status --waybar | jq -e '.class == "tiling" and (.tooltip | test("Switch to floating"))' >/dev/null || return 1
+  [[ $(mode_run toggle) == floating && $(mode_saved) == floating ]] || return 1
   grep -qx 'hyprctl reload' "$work/mode-calls" || return 1
   grep -qF 'hyprctl dispatch hl.dsp.window.float({ action = "set", window = "address:0xaaa" })' "$work/mode-calls" || return 1
   ! grep -q 'address:0xbbb' "$work/mode-calls" || return 1
@@ -2058,13 +2059,13 @@ mode_status_and_toggle() {
 }
 
 mode_set_and_persist() {
-  mode_fresh standard
-  [[ $(mode_run status) == standard ]] || return 1
+  mode_fresh floating
+  [[ $(mode_run status) == floating ]] || return 1
   [[ $(mode_run tiling) == tiling && $(mode_saved) == tiling ]] || return 1
   # The saved choice wins over the install's own mode, also for a later status.
   [[ $(mode_run status) == tiling ]] || return 1
   mode_run status --waybar | jq -e '.class == "tiling"' >/dev/null || return 1
-  [[ $(mode_run standard) == standard && $(mode_saved) == standard ]] || return 1
+  [[ $(mode_run standard) == floating && $(mode_saved) == floating ]] || return 1
   ! mode_run sideways >/dev/null 2>&1 || return 1
   # Outside Hyprland the choice is only saved.
   : > "$work/mode-calls"
@@ -2078,7 +2079,7 @@ mode_wired() {
   local common=$repo/desktops/shared/hypr/mode-common.lua
   grep -q 'hl.bind("SUPER + ALT + M", hl.dsp.exec_cmd("demiarch mode toggle"))' "$common" || return 1
   grep -q 'demiarch/desktop-mode' "$common" || return 1
-  for d in standard tiling; do
+  for d in floating tiling; do
     [[ " $(desktop_profile_links "$d") " == *" shared/hypr/mode-common.lua:hypr/mode-common.lua "* ]] || return 1
     grep -q 'mode-common.lua' "$repo/desktops/$d/mode.lua" || return 1
     grep -q 'Super + Alt + M' "$repo/desktops/$d/cheatsheet.txt" || return 1
@@ -2088,10 +2089,30 @@ mode_wired() {
 }
 check "no front-end app opens at login (Grok Bot, plugins offer)" no_gui_app_at_login
 check "demiarch mode: status, toggle, window switching and bar refresh" mode_status_and_toggle
-check "demiarch mode: standard/tiling are saved and win over the install's mode" mode_set_and_persist
+check "demiarch mode: floating/tiling are saved and win over the install's mode" mode_set_and_persist
+
+# standard is the old name of floating and still works.
+standard_means_floating() {
+  [[ $(desktop_profile_name standard) == floating ]] \
+    && [[ $(desktop_profile_get standard title) == "Floating starting mode" ]] \
+    && desktop_profile_ready standard >/dev/null || return 1
+  # A saved desktop-mode of standard is read as floating, and is not rewritten by status.
+  mode_fresh floating
+  mkdir -p "$work/mode-home/.local/state/demiarch"
+  printf '%s\n' standard > "$work/mode-home/.local/state/demiarch/desktop-mode"
+  [[ $(mode_run status) == floating && $(mode_saved) == standard ]] || return 1
+  # From Tiling, demiarch mode standard switches to Floating and saves floating.
+  [[ $(mode_run tiling) == tiling && $(mode_saved) == tiling ]] || return 1
+  [[ $(mode_run standard) == floating && $(mode_saved) == floating ]] || return 1
+  # An old mode.lua link into desktops/standard is the floating desktop.
+  mode_fresh floating
+  ln -sfn "/usr/local/lib/demiarch/desktops/standard/mode.lua" "$work/mode-home/.config/hypr/mode.lua"
+  [[ $(mode_run status) == floating ]]
+}
+check "the old name standard still works and means floating" standard_means_floating
 check "the shared desktop is linked, bound to Super+Alt+M and on both cheatsheets" mode_wired
 
-# Switching into Standard mode sizes the windows it floats (#65). Hyprland gives a window that
+# Switching into Floating mode sizes the windows it floats (#65). Hyprland gives a window that
 # opened tiled its requested or tiled size when it floats, which is huge on a 4K screen and can
 # be bigger than a scaled screen; the standard-size rule only applies to windows as they open.
 # Floated windows get 62% x 68% of their monitor's logical size, capped at 1600x1000 and at the
@@ -2177,9 +2198,9 @@ mode_sizes_small_and_rotated_monitors() {
     HYPRLAND_INSTANCE_SIGNATURE=test "$repo/tools/mode" tiling >/dev/null 2>&1 || return 1
   [[ -z $(mode_sizing_calls) ]]
 }
-check "Standard mode: floated windows get a sensible size on a scaled 4K monitor" mode_sizes_4k_scaled
-check "Standard mode: floated windows are capped so they are not giant on an unscaled 4K monitor" mode_sizes_4k_unscaled_capped
-check "Standard mode: each monitor's logical size, scale and rotation count; Tiling never resizes" mode_sizes_small_and_rotated_monitors
+check "Floating mode: floated windows get a sensible size on a scaled 4K monitor" mode_sizes_4k_scaled
+check "Floating mode: floated windows are capped so they are not giant on an unscaled 4K monitor" mode_sizes_4k_unscaled_capped
+check "Floating mode: each monitor's logical size, scale and rotation count; Tiling never resizes" mode_sizes_small_and_rotated_monitors
 
 # Minimized windows stay on their workspace and in its taskbar (demiArch #19): minimize.sh is
 # linked into ~/.config/hypr for both installs, and the keys, the hyprbars button, the
@@ -2187,10 +2208,10 @@ check "Standard mode: each monitor's logical size, scale and rotation count; Til
 minimized_taskbar_wired() {
   local d common=$repo/desktops/shared/hypr/mode-common.lua
   [[ -x $repo/desktops/shared/hypr/minimize.sh && -x $repo/tests/test-minimize.sh ]] || return 1
-  for d in standard tiling; do
+  for d in floating tiling; do
     [[ " $(desktop_profile_links "$d") " == *" shared/hypr/minimize.sh:hypr/minimize.sh "* ]] || return 1
   done
-  grep -q 'name = "standard-minimized"' "$common" || return 1
+  grep -q 'name = "floating-minimized"' "$common" || return 1
   grep -q 'match = { tag = "demiarch-minimized" }' "$common" || return 1
   grep -q 'opacity = "0"' "$common" || return 1
   grep -q 'hl.bind("SUPER + down", hl.dsp.exec_cmd(minimize_sh .. " minimize"))' "$common" || return 1
@@ -2232,7 +2253,7 @@ display_settings_wired() {
   local d entry=$repo/desktops/shared/hypr/hyprland.lua
   [[ -x $repo/desktops/shared/hypr/display.sh && -x $repo/desktops/shared/hypr/settings.sh ]] || return 1
   [[ -x $repo/tests/test-display.sh ]] || return 1
-  for d in standard tiling; do
+  for d in floating tiling; do
     [[ " $(desktop_profile_links "$d") " == *" shared/hypr/settings.sh:hypr/settings.sh "* ]] || return 1
     [[ " $(desktop_profile_links "$d") " == *" shared/hypr/display.sh:hypr/display.sh "* ]] || return 1
     [[ " $(desktop_profile_links "$d") " != *"display.lua"* ]] || return 1
@@ -2274,7 +2295,7 @@ wallpaper_manager_wired() {
   local d
   [[ -x $repo/desktops/shared/hypr/wallpaper-manager.sh && -x $repo/desktops/shared/hypr/wallpaper.sh ]] || return 1
   [[ -x $repo/tests/test-wallpaper.sh ]] || return 1
-  for d in standard tiling; do
+  for d in floating tiling; do
     [[ " $(desktop_profile_links "$d") " == *" shared/hypr/wallpaper-manager.sh:hypr/wallpaper-manager.sh "* ]] || return 1
   done
   desktop-file-validate "$repo/desktops/shared/settings-apps/demiarch-wallpaper-manager.desktop" || return 1
@@ -2291,7 +2312,7 @@ check "wallpaper manager: enabled/ rotation toggles, image/video preview, rofi U
 # the matugen module, so a fresh install and every converge (demiarch update) install it.
 video_wallpapers_get_mpvpaper() {
   local name
-  for name in standard tiling; do
+  for name in floating tiling; do
     [[ " $(desktop_profile_modules "$name") " == *" matugen "* ]] || return 1
   done
   [[ " $(module_get matugen aur) " == *" mpvpaper "* ]] || return 1
@@ -2353,7 +2374,7 @@ swaync_demiarch_styling_ok() {
   local colors=$repo/desktops/shared/swaync/colors.css
   local tpl=$repo/desktops/shared/matugen/templates/swaync.css
   local d c
-  for d in standard tiling; do
+  for d in floating tiling; do
     [[ " $(desktop_profile_links "$d") " == *" shared/swaync/style.css:swaync/style.css "* ]] || return 1
     [[ " $(desktop_profile_links "$d") " == *" shared/swaync/config.json:swaync/config.json "* ]] || return 1
   done

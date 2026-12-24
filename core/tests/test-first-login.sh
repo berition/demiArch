@@ -31,7 +31,7 @@ wired() {
   [[ -x $script ]] || return 1
   grep -q 'first-login.sh start' "$repo/desktops/shared/hypr/autostart.lua" || return 1
   ! grep -q 'plugins.sh login' "$repo/desktops/shared/hypr/autostart.lua" || return 1
-  for d in standard tiling; do
+  for d in floating tiling; do
     grep -q 'shared/hypr/first-login.sh:hypr/first-login.sh' "$repo/desktops/$d/profile.conf" || return 1
   done
   grep -q -- '--setup' "$repo/desktops/shared/hypr/loading.py" || return 1
@@ -110,7 +110,7 @@ hyprfocus         https://github.com/hyprwm/hyprland-plugins $rev_plugins hyprfo
 hyprbars          https://github.com/hyprwm/hyprland-plugins $rev_plugins hyprbars hyprbars/hyprbars.so standard 0.57.2
 dynamic-cursors   https://github.com/VirtCode/hypr-dynamic-cursors $rev_cursors . out/dynamic-cursors.so both -
 EOF2
-  ln -sfn "$repo/desktops/standard/mode.lua" "$FAKE/home/.config/hypr/mode.lua"
+  ln -sfn "$repo/desktops/floating/mode.lua" "$FAKE/home/.config/hypr/mode.lua"
   # The install writes this marker in the chroot, only for a fresh install.
   mkdir -p "$(state)"; : > "$(state)/first-login-fresh"
   export FAKE MOCK_LOG=$FAKE/gsettings.log MOCK_VALUE=$FAKE/gsettings.value

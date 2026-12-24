@@ -305,8 +305,8 @@ check "settings-apps: Sound and Bluetooth are registered like Network Manager" \
 check "hub launch stays a floating window: settings.sh launch does not pass --anchor" \
   'grep -q "X-demiArch-Action=sound.sh" "$shared/settings-apps/demiarch-sound.desktop" && ! grep -q -- "--anchor" "$shared/settings-apps/demiarch-sound.desktop" "$shared/settings-apps/demiarch-bluetooth.desktop" "$shared/settings-apps/demiarch-network-manager.desktop"'
 
-check "profiles: sound, bluetooth, bar-panel and gtk helper linked in both standard and tiling" \
-  'for d in standard tiling; do
+check "profiles: sound, bluetooth, bar-panel and gtk helper linked in both floating and tiling" \
+  'for d in floating tiling; do
     for f in sound.sh sound.py bluetooth.sh bluetooth.py bar-panel.sh demiarch_gtk.py network-manager.sh network-manager.py; do
       grep -q "shared/hypr/$f:hypr/$f" "$repo/desktops/$d/profile.conf" || exit 1
     done

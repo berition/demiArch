@@ -46,10 +46,10 @@
 #                     single  all space usable, no redundancy (default)
 #                     raid0   all space usable, striped for speed, no redundancy
 #                     raid1   mirrored, half the space usable, survives one dead disk
-# DEMIARCH_PROFILE  hyprland (or standard) installs the demiArch Hyprland desktop, starting in
-#                   Standard (the default a real install offers). tiling starts that desktop in
+# DEMIARCH_PROFILE  hyprland (or floating) installs the demiArch Hyprland desktop, starting in
+#                   Floating (the default a real install offers). tiling starts that desktop in
 #                   Tiling (native is its old name). minimal (or none) stops after the base
-#                   system, which boots to a text login. A dry run uses standard when this is
+#                   system, which boots to a text login. A dry run uses floating when this is
 #                   unset, and says so.
 # DEMIARCH_SKIP_APPS
 #                   default apps to leave out, by module name: brave-origin, grok-bot, nautilus,
@@ -544,29 +544,30 @@ ask DEMIARCH_KEYMAP   "Keyboard layout" "us" ok_keymap
 
 # The desktop. A dry run does not ask: it plans the Hyprland desktop unless DEMIARCH_PROFILE
 # was set, and it says so below. hyprland and minimal are the names the installer offers;
-# standard, tiling, none and native (the old name of tiling) still work.
+# floating, tiling, none, standard (the old name of floating) and native (the old name of
+# tiling) still work.
 PROFILE_WAS_SET=0
 [[ -n ${DEMIARCH_PROFILE:-} ]] && PROFILE_WAS_SET=1
 choose_profile() {
   if [[ -n ${DEMIARCH_PROFILE:-} ]]; then
     DEMIARCH_PROFILE=$(desktop_profile_name "$DEMIARCH_PROFILE")
     case $DEMIARCH_PROFILE in
-      hyprland) DEMIARCH_PROFILE=standard ;;
+      hyprland) DEMIARCH_PROFILE=floating ;;
       minimal)  DEMIARCH_PROFILE=none ;;
     esac
     case $DEMIARCH_PROFILE in
-      standard|tiling|none) return 0 ;;
-      *) die "DEMIARCH_PROFILE must be hyprland, minimal, standard, tiling or none" ;;
+      floating|tiling|none) return 0 ;;
+      *) die "DEMIARCH_PROFILE must be hyprland, minimal, floating, tiling or none" ;;
     esac
   fi
   if [[ -n $DRY_RUN ]]; then
-    DEMIARCH_PROFILE=standard
+    DEMIARCH_PROFILE=floating
     return 0
   fi
   echo
   echo "  What should be on the screen after you log in?"
   echo
-  echo "  1) Hyprland. The demiArch desktop, starting in Standard. You can switch"
+  echo "  1) Hyprland. The demiArch desktop, starting in Floating. You can switch"
   echo "     to Tiling any time after you log in."
   echo "  2) Minimal. The base system only, with a text login, if you want to build"
   echo "     the rest yourself."
@@ -575,7 +576,7 @@ choose_profile() {
   while true; do
     read_answer reply "Choose 1 or 2 [1]: "
     case ${reply:-1} in
-      1) DEMIARCH_PROFILE=standard; return 0 ;;
+      1) DEMIARCH_PROFILE=floating; return 0 ;;
       2) DEMIARCH_PROFILE=none; return 0 ;;
       *) warn "type 1 or 2" ;;
     esac
@@ -648,7 +649,7 @@ echo "  Time zone:      $DEMIARCH_TIMEZONE"
 echo "  Language:       $DEMIARCH_LOCALE, keyboard $DEMIARCH_KEYMAP"
 case $DEMIARCH_PROFILE in
   none)     echo "  Desktop:        Minimal, the base system only, with a text login" ;;
-  standard) echo "  Desktop:        Hyprland (the demiArch desktop, starting in Standard)" ;;
+  floating) echo "  Desktop:        Hyprland (the demiArch desktop, starting in Floating)" ;;
   tiling)   echo "  Desktop:        Hyprland (the demiArch desktop, starting in Tiling)" ;;
 esac
 echo "  This computer:  $HW_CHASSIS, $HW_CPU_VENDOR processor, \
@@ -726,7 +727,7 @@ ${DEMIARCH_USER:-<asked>}, updates follow ${DEMIARCH_REF:-$DEMIARCH_DEFAULT_REF}
     if [[ $DEMIARCH_PROFILE == tiling ]]; then
       echo "  Desktop: Hyprland (the demiArch desktop, starting in Tiling), installed inside the new system"
     else
-      echo "  Desktop: Hyprland (the demiArch desktop, starting in Standard), installed inside the new system"
+      echo "  Desktop: Hyprland (the demiArch desktop, starting in Floating), installed inside the new system"
     fi
     echo "    demiarch install --profile $DEMIARCH_PROFILE --yes"
     echo "    modules: $(desktop_wanted_modules "$DEMIARCH_PROFILE" | tr '\n' ' ')" \
@@ -737,7 +738,7 @@ ${DEMIARCH_USER:-<asked>}, updates follow ${DEMIARCH_REF:-$DEMIARCH_DEFAULT_REF}
     echo "    Hyprland layers: hyprland visuals input binds mode rules plugins autostart (.lua)"
     echo "    hardware layer: generated from the detected monitors and graphics"
     if (( ! PROFILE_WAS_SET )); then
-      echo "    A real install asks which desktop. This dry run assumes the standard one."
+      echo "    A real install asks which desktop. This dry run assumes the floating one."
     fi
   fi
   echo

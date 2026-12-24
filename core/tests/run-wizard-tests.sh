@@ -42,7 +42,7 @@ run_wizard() {
 }
 # Welcome, drive, time zone (best guess), keyboard, language, computer name (default), user.
 HAPPY="$ENTER$ENTER$ENTER$ENTER$ENTER${ENTER}alex${ENTER}"
-# Desktop (standard), apps (all on), review (looks good), then "Show me the plan".
+# Desktop (floating), apps (all on), review (looks good), then "Show me the plan".
 HAPPY+="$ENTER$ENTER$ENTER"'j'"$ENTER"
 screen_has() { grep -qF -- "$1" "$work/screens.txt"; }
 out_has()    { grep -qF -- "$1" "$work/stdout.txt"; }
@@ -114,12 +114,12 @@ desktop_page_offers_hyprland_and_minimal() {
   keys+="jk$ENTER"                                        # desktop: Minimal, then Hyprland
   keys+="$ENTER$ENTER"'j'"$ENTER"                         # apps (all on), review ok, show the plan
   run_wizard "$keys"
-  screen_has 'Hyprland' && screen_has 'The demiArch desktop, starting in Standard' \
+  screen_has 'Hyprland' && screen_has 'The demiArch desktop, starting in Floating' \
     && screen_has 'Minimal' && screen_has 'The base system only, with a text login' \
-    && ! screen_has 'Standard starting mode' && ! screen_has 'Tiling starting mode' \
+    && ! screen_has 'Floating starting mode' && ! screen_has 'Tiling starting mode' \
     && ! screen_has 'No desktop' \
-    && out_has 'Desktop:        Hyprland (the demiArch desktop, starting in Standard)' \
-    && out_has 'demiarch install --profile standard --yes'
+    && out_has 'Desktop:        Hyprland (the demiArch desktop, starting in Floating)' \
+    && out_has 'demiarch install --profile floating --yes'
 }
 preset_profile() {  # preset_profile NAME [extra installer args]: every answer preset, dry run
   status=0
@@ -135,8 +135,8 @@ tiling_preset_still_starts_in_tiling() {
 }
 hyprland_preset_installs_the_desktop() {
   preset_profile hyprland
-  (( status == 0 )) && out_has 'demiarch install --profile standard --yes' \
-    && out_has 'Desktop:        Hyprland (the demiArch desktop, starting in Standard)'
+  (( status == 0 )) && out_has 'demiarch install --profile floating --yes' \
+    && out_has 'Desktop:        Hyprland (the demiArch desktop, starting in Floating)'
 }
 minimal_preset_is_the_base_system() {
   preset_profile minimal
@@ -145,7 +145,7 @@ minimal_preset_is_the_base_system() {
 }
 unknown_preset_is_refused() {
   preset_profile bogus --plain
-  (( status != 0 )) && out_has 'DEMIARCH_PROFILE must be hyprland, minimal, standard, tiling or none'
+  (( status != 0 )) && out_has 'DEMIARCH_PROFILE must be hyprland, minimal, floating, tiling or none'
 }
 minimal_can_be_chosen() {
   local keys="$ENTER$ENTER$ENTER$ENTER$ENTER${ENTER}alex${ENTER}"
@@ -157,7 +157,7 @@ minimal_can_be_chosen() {
 }
 apps_page_untick_leaves_the_app_out() {
   # On the apps page move to Files and untick it with Space.
-  local keys="$ENTER$ENTER$ENTER$ENTER$ENTER${ENTER}alex${ENTER}$ENTER"   # ... desktop: standard
+  local keys="$ENTER$ENTER$ENTER$ENTER$ENTER${ENTER}alex${ENTER}$ENTER"   # ... desktop: floating
   keys+="jj ${ENTER}"                                     # apps: untick Files, continue
   keys+="$ENTER"'j'"$ENTER"                                # review ok, show the plan
   run_wizard "$keys"
@@ -761,6 +761,12 @@ apps_page_lists_names_without_descriptions() {
 }
 check "the apps page lists each app by name with no description line" apps_page_lists_names_without_descriptions
 check "the old name native still means tiling" native_preset_means_tiling
+standard_preset_means_floating() {
+  preset_profile standard
+  (( status == 0 )) && out_has 'demiarch install --profile floating --yes' \
+    && out_has 'Desktop:        Hyprland (the demiArch desktop, starting in Floating)'
+}
+check "the old name standard still means floating" standard_preset_means_floating
 check "the review page can change an answer and come back" review_can_change_an_answer
 check "quitting changes nothing" quitting_changes_nothing
 check "a closed keyboard input stops the installer cleanly" input_ending_stops_cleanly

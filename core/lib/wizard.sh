@@ -1525,10 +1525,10 @@ wiz_screen_password() {
 wiz_screen_desktop() {
   WIZ_CURRENT_STEP=Account
   local sel=0
-  case ${WIZ_PROFILE:-standard} in none) sel=1 ;; esac
-  wiz_menu Account "What should you see after you log in?"     "Hyprland is the demiArch desktop. Minimal is the base system with a text login. Not sure? Choose the first one." "$sel"     "Hyprland|The demiArch desktop, starting in Standard. Switch to Tiling any time after you log in."     "Minimal|The base system only, with a text login, if you want to build the rest yourself." || return 1
+  case ${WIZ_PROFILE:-floating} in none) sel=1 ;; esac
+  wiz_menu Account "What should you see after you log in?"     "Hyprland is the demiArch desktop. Minimal is the base system with a text login. Not sure? Choose the first one." "$sel"     "Hyprland|The demiArch desktop, starting in Floating. Switch to Tiling any time after you log in."     "Minimal|The base system only, with a text login, if you want to build the rest yourself." || return 1
   case $WIZ_CHOICE in
-    0) [[ $WIZ_PROFILE == tiling ]] || WIZ_PROFILE=standard ;;
+    0) [[ $WIZ_PROFILE == tiling ]] || WIZ_PROFILE=floating ;;
     *) WIZ_PROFILE=none ;;
   esac
 }
@@ -1707,7 +1707,7 @@ wiz_questions() {
   WIZ_USER=${DEMIARCH_USER:-}
   WIZ_FULLNAME=${DEMIARCH_FULLNAME:-}
   WIZ_PASSWORD=${DEMIARCH_PASSWORD:-}
-  WIZ_PROFILE=${DEMIARCH_PROFILE:-standard}
+  WIZ_PROFILE=${DEMIARCH_PROFILE:-floating}
   WIZ_SKIP_APPS=${DEMIARCH_SKIP_APPS:-}
   WIZ_LIB32=${DEMIARCH_LIB32_DRIVERS:-${HW_LIB32_DRIVERS:-yes}}
   WIZ_APPS_TICKED=''
@@ -1717,7 +1717,7 @@ wiz_questions() {
     [[ " ${WIZ_SKIP_APPS//,/ } " == *" $app "* ]] || WIZ_APPS_TICKED+="$idx "
   done
   WIZ_PROFILE=$(desktop_profile_name "$WIZ_PROFILE")
-  case $WIZ_PROFILE in hyprland) WIZ_PROFILE=standard ;; minimal) WIZ_PROFILE=none ;; esac
+  case $WIZ_PROFILE in hyprland) WIZ_PROFILE=floating ;; minimal) WIZ_PROFILE=none ;; esac
   WIZ_CONFIRMED=0
   while (( i < ${#screens[@]} )); do
     name=${screens[i]}
@@ -2010,7 +2010,7 @@ wiz_parse_progress_log() {
 # wiz_install_begin: send everything install.sh prints to the log file and show the progress page.
 wiz_install_begin() {
   local -a keys=(drive base setup boot account)
-  [[ ${DEMIARCH_PROFILE:-standard} == none ]] || keys+=(desktop)
+  [[ ${DEMIARCH_PROFILE:-floating} == none ]] || keys+=(desktop)
   keys+=(finish)
   WIZ_STAGE_KEYS=("${keys[@]}")
   WIZ_START_TIME=$SECONDS
@@ -2050,7 +2050,7 @@ wiz_stage_set() {
 wiz_draw_progress() {
   local now=0 prev_pct=0 tick=0 stage_line=1 i key line bar='' empty='' filled width elapsed
   local total=${#WIZ_STAGE_KEYS[@]} has_desktop=1 b_start b_end pct spin_char
-  [[ ${DEMIARCH_PROFILE:-standard} == none ]] && has_desktop=0
+  [[ ${DEMIARCH_PROFILE:-floating} == none ]] && has_desktop=0
   [[ -r $WIZ_STATE_FILE ]] && read -r now prev_pct tick stage_line < "$WIZ_STATE_FILE" || true
   [[ -n ${stage_line:-} ]] || stage_line=1
   (( now >= total )) && now=$(( total - 1 ))

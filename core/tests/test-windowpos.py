@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Checks windowpos.py (the standard desktop's window placement): the placement rules, and one
+"""Checks windowpos.py (the floating desktop's window placement): the placement rules, and one
 run of the daemon against a fake Hyprland (an event socket and a hyprctl that reads files).
 No Hyprland needed:  core/tests/test-windowpos.py"""
 import importlib.util

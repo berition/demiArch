@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # PSY's Hyprland plugins, built by demiArch on this computer. No hyprpm, no root, no password.
 #
-#   plugins.sh build [standard|tiling]  build what plugins.manifest lists for that desktop (default:
+#   plugins.sh build [floating|tiling]  build what plugins.manifest lists for that desktop (default:
 #                                       the one ~/.config/hypr/mode.lua belongs to) as this account,
 #                                       and reload rebuilt plugins in a matching running Hyprland
 #   plugins.sh login                    at login (via first-login.sh, from autostart.lua): load the built plugins that match the
@@ -59,11 +59,12 @@ read_manifest() {
     fi
     if [[ ! $f1 =~ ^[a-z0-9][a-z0-9+_-]*$ || ! $f2 =~ ^https://github\.com/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ \
        || ! $f3 =~ ^[0-9a-f]{40}$ || ! $f4 =~ ^[A-Za-z0-9._/-]+$ || $f4 == *..* \
-       || ! $f5 =~ ^[A-Za-z0-9._/-]+$ || $f5 == *..* || ! $f6 =~ ^(both|standard|tiling)$ \
+       || ! $f5 =~ ^[A-Za-z0-9._/-]+$ || $f5 == *..* || ! $f6 =~ ^(both|floating|standard|tiling)$ \
        || ! ( $f7 == - || $f7 =~ ^[0-9]+(\.[0-9]+)+$ ) || -n $extra ]]; then
-      echo "plugins.manifest:$n: expected: NAME https://github.com/OWNER/REPO REV(40 hex) DIR OUTPUT both|standard|tiling TESTED|-" >&2
+      echo "plugins.manifest:$n: expected: NAME https://github.com/OWNER/REPO REV(40 hex) DIR OUTPUT both|floating|tiling TESTED|-" >&2
       bad=1; continue
     fi
+    [[ $f6 != standard ]] || f6=floating  # standard is the old name of the floating desktop
     P_NAME+=("$f1") P_REPO+=("$f2") P_REV+=("$f3") P_DIR+=("$f4") P_OUT+=("$f5") P_DESK+=("$f6") P_TESTED+=("$f7")
   done < "$manifest"
   [[ -n $MF_VERSION ]] || { echo "plugins.manifest: the 'hyprland VERSION COMMIT' line is missing" >&2; bad=1; }
@@ -80,7 +81,7 @@ read_manifest() {
 profile() {
   case $(readlink "$hypr/mode.lua" 2>/dev/null) in
     */tiling/*) echo tiling ;;
-    *)          echo standard ;;
+    *)          echo floating ;;
   esac
 }
 
@@ -239,6 +240,7 @@ reload_rebuilt() {
 
 build() {
   local desk=${1:-$(profile)} i hl want have built=0 failed=0 current=0 msg rebuilt=()
+  [[ $desk != standard ]] || desk=floating  # standard is the old name of the floating desktop
   [[ ! -e $skip ]] || { echo "plugins: turned off ($skip exists)"; return 0; }
   read_manifest || return 1
   have_tools || return 1

@@ -1,11 +1,11 @@
--- Desktop mode: Standard or Tiling, on one shared desktop. standard/mode.lua and
+-- Desktop mode: Floating or Tiling, on one shared desktop. floating/mode.lua and
 -- tiling/mode.lua only say which mode a fresh install starts in, then load this file, so both
 -- installs are the same desktop and can switch live.
 --
---   Standard  Windows-style: floating windows, hyprbars title bars, click-to-focus, Alt+Tab.
+--   Floating  Windows-style: floating windows, hyprbars title bars, click-to-focus, Alt+Tab.
 --   Tiling    the berition Hyprland setup: centred master layout, focus-follows-mouse, vim keys.
 --
--- The choice is kept in ~/.local/state/demiarch/desktop-mode (one word: standard or tiling),
+-- The choice is kept in ~/.local/state/demiarch/desktop-mode (one word: floating or tiling; standard, the old name of floating, is read as floating),
 -- written by "demiarch mode", the bar's mode button and the Super+Alt+M hotkey. Without that
 -- file the mode is the one the install started with. Switching writes the file and reloads
 -- Hyprland, which reads this file again; Waybar keeps running, so the six panels never change.
@@ -22,11 +22,12 @@ local function saved_mode()
   f:close()
   if line == nil then return nil end
   line = line:match("^%s*(%S*)")
-  if line == "standard" or line == "tiling" then return line end
+  if line == "standard" then return "floating" end
+  if line == "floating" or line == "tiling" then return line end
   return nil
 end
 
-local mode = saved_mode() or demiarch_default_mode or "standard"
+local mode = saved_mode() or demiarch_default_mode or "floating"
 
 -- Switching modes: Super+Alt+M, the same key as the psyberition.dev demo's Alt+M.
 
@@ -123,7 +124,7 @@ if mode == "tiling" then
   end
 
 else
--- ── Standard ────────────────────────────────────────────────────────────────────────────
+-- ── Floating ────────────────────────────────────────────────────────────────────────────
   hl.config({
     general = { layout = "dwindle" },
     dwindle = { preserve_split = true },
@@ -142,10 +143,10 @@ else
   -- Centring is a separate rule that skips untitled windows. Menus and pop-ups of Xwayland apps
   -- such as Steam are untitled windows, and since Hyprland 0.57 a catch-all center rule moves
   -- them to the middle of the screen instead of leaving them at the menu bar or the cursor.
-  hl.window_rule({ name = "standard-float", match = { class = ".*" }, float = true })
-  hl.window_rule({ name = "standard-center", match = { class = ".*", title = "^(.+)$" }, center = true })
+  hl.window_rule({ name = "floating-float", match = { class = ".*" }, float = true })
+  hl.window_rule({ name = "floating-center", match = { class = ".*", title = "^(.+)$" }, center = true })
   hl.window_rule({
-    name = "standard-size",
+    name = "floating-size",
     match = { class = ".*", modal = false, xwayland = false },
     size = { "monitor_w*0.62", "monitor_h*0.68" },
     persistent_size = true,
@@ -199,7 +200,7 @@ else
 
   -- Minimized windows: invisible, and deaf to clicks and focus, but still on their workspace.
   hl.window_rule({
-    name = "standard-minimized",
+    name = "floating-minimized",
     match = { tag = "demiarch-minimized" },
     opacity = "0",
     no_focus = true,
@@ -249,11 +250,11 @@ else
       size = 14, icon = "–",
       action = minimize_sh .. " minimize" })
     -- No bar on games or Picture-in-Picture.
-    hl.window_rule({ name = "standard-no-bar-games", match = { tag = "game" }, ["hyprbars:no_bar"] = true })
+    hl.window_rule({ name = "floating-no-bar-games", match = { tag = "game" }, ["hyprbars:no_bar"] = true })
     -- Minimized windows lose their title bar too.
-    hl.window_rule({ name = "standard-minimized-no-bar", match = { tag = "demiarch-minimized" },
+    hl.window_rule({ name = "floating-minimized-no-bar", match = { tag = "demiarch-minimized" },
       ["hyprbars:no_bar"] = true })
-    hl.window_rule({ name = "standard-no-bar-pip", match = { title = "^Picture-in-Picture$" }, ["hyprbars:no_bar"] = true })
+    hl.window_rule({ name = "floating-no-bar-pip", match = { title = "^Picture-in-Picture$" }, ["hyprbars:no_bar"] = true })
   end
 end
 
@@ -265,7 +266,7 @@ hl.on("hyprland.start", function()
 end)
 
 -- Windows left on special:minimized by an older config come back to the workspace in view,
--- minimized, so they show up in its taskbar (Standard mode only; minimize.sh checks the mode).
+-- minimized, so they show up in its taskbar (Floating mode only; minimize.sh checks the mode).
 hl.on("hyprland.start", function()
   hl.exec_cmd(hypr .. "minimize.sh adopt")
 end)

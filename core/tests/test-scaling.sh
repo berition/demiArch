@@ -286,7 +286,7 @@ t_autostart() { grep -q 'hypr/xdpi.sh' "$repo/desktops/shared/hypr/autostart.lua
 check "autostart.lua runs xdpi.sh at Hyprland start" t_autostart
 t_profiles() {
   local d
-  for d in standard tiling; do
+  for d in floating tiling; do
     [[ " $(grep '^links=' "$repo/desktops/$d/profile.conf") " == *" shared/hypr/xdpi.sh:hypr/xdpi.sh "* ]] || return 1
   done
   [[ -x $xdpi ]]
