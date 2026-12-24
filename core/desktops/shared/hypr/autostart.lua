@@ -33,6 +33,8 @@ hl.on("hyprland.start", function()
   hl.exec_cmd([[sh -c 'theme=Adwaita; [ -f "$HOME/.local/share/icons/GoogleDot-Black/index.theme" ] && theme=GoogleDot-Black; gsettings set org.gnome.desktop.interface cursor-theme "$theme"; gsettings set org.gnome.desktop.interface cursor-size 24']])
   hl.exec_cmd("hyprpolkitagent")
   hl.exec_cmd("swaync")
+  -- Config errors as swaync notifications: checks once now and after every reload (#186).
+  hl.exec_cmd(home .. "/.config/hypr/config-errors.sh watch")
   -- Global app menu registrar and Hyprland watcher, before the bar reads its menu slots.
   hl.exec_cmd(home .. "/.config/waybar/appmenu.py daemon")
   hl.exec_cmd(home .. "/.config/hypr/bar.sh start")
