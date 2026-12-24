@@ -421,24 +421,6 @@ wiz_top_border() {
   printf '%s%s%s %s%s%s %s%s%s %s%s%s %s%s%s'     "$C_BORDER" "$B_TL" "$B_H"     "$C_BRAND" "$left" "$C_RESET"     "$C_BORDER" "$(wiz_repeat "$B_H" "$dash_n")" "$C_RESET"     "$C_DIM" "$right" "$C_RESET"     "$C_BORDER" "$B_H$B_TR" "$C_RESET"
 }
 
-# _wiz_shorten_hint SEG: compact label used when full hints exceed the bottom border width.
-_wiz_shorten_hint() {
-  case $1 in
-    "up/down move")   printf 'up/dn' ;;
-    "Type to search") printf 'Type' ;;
-    "Type answer")    printf 'Type' ;;
-    "Backspace edit") printf 'Bksp edit' ;;
-    "Enter Continue") printf 'Enter Next' ;;
-    "Enter Select")   printf 'Enter OK' ;;
-    "Ctrl+U clear")   printf '^U clear' ;;
-    "Tab show/hide")  printf 'Tab view' ;;
-    "Space tick")     printf 'Space' ;;
-    "a all")          printf 'a:all' ;;
-    "n none")         printf 'n:none' ;;
-    *)                printf '%s' "$1" ;;
-  esac
-}
-
 # _wiz_join_hint_segs SEP_W SEP_STR SEG...: sets WIZ_HINT_JOINED and WIZ_HINT_VIS.
 _wiz_join_hint_segs() {
   local sep_w=$1 sep_str=$2 seg
@@ -470,14 +452,24 @@ _wiz_format_bottom_border() {
   printf -v WIZ_BOTTOM_BORDER_LINE '%s%s%s%s %s %s%s%s%s' "$C_BORDER" "$B_BL" "$(wiz_repeat "$B_H" "$l_dash")" "$C_RESET" "$joined" "$C_BORDER" "$(wiz_repeat "$B_H" "$r_dash")" "$B_BR" "$C_RESET"
 }
 
-# _wiz_build_bottom_border HINT_STR: populates WIZ_BOTTOM_BORDER_LINE and optional
-# WIZ_HINT_OVERFLOW / WIZ_HINT_OVERFLOW_VIS without silently dropping trailing hints.
+# _wiz_center_row JOINED VIS: one interior row with JOINED centered between the side borders.
+_wiz_center_row() {
+  local joined=$1 vis=$2 rem l r
+  rem=$(( WIZ_BOX_W - 2 - vis ))
+  (( rem < 0 )) && rem=0
+  l=$(( rem / 2 )) r=$(( rem - rem / 2 ))
+  printf '%s%s%s%s%s%s%s%s%s' "$C_BORDER" "$B_V" "$C_RESET" "$(wiz_repeat ' ' "$l")" "$joined" "$(wiz_repeat ' ' "$r")" "$C_BORDER" "$B_V" "$C_RESET"
+}
+
+# _wiz_build_bottom_border HINT_STR: lays out the shortcut keys. They are always separated by
+# double dashes (#138). When the row fits the bottom border it goes there; otherwise the whole
+# shortcut row moves to interior rows just above the bottom border, which is then drawn plain.
+# Sets WIZ_BOTTOM_BORDER_LINE and WIZ_KEY_ROWS (interior rows holding the shortcuts, if any).
 _wiz_build_bottom_border() {
   local raw=$1 seg
-  local -a raw_segs=() segs=() short_segs=()
+  local -a raw_segs=() segs=()
   WIZ_BOTTOM_BORDER_LINE=''
-  WIZ_HINT_OVERFLOW=''
-  WIZ_HINT_OVERFLOW_VIS=0
+  WIZ_KEY_ROWS=()
 
   local normalized=${raw// • /$'\x1f'}
   normalized=${normalized// ── /$'\x1f'}
@@ -491,81 +483,64 @@ _wiz_build_bottom_border() {
     return
   fi
 
-  local max_inner=$(( WIZ_BOX_W - 6 ))
   local sep4=" ${C_BORDER}${B_H}${B_H}${C_RESET} "
-  local sep3=" ${C_BORDER}${B_H}${C_RESET} "
-
-  # Tier 0: full labels with " ── "
   _wiz_join_hint_segs 4 "$sep4" "${segs[@]}"
-  if (( WIZ_HINT_VIS <= max_inner )); then
+  if (( WIZ_HINT_VIS <= WIZ_BOX_W - 6 )); then
     _wiz_format_bottom_border "$WIZ_HINT_JOINED" "$WIZ_HINT_VIS"
     return
   fi
 
-  # Tier 1: full labels with " ─ "
-  if (( ${#segs[@]} > 1 )); then
-    _wiz_join_hint_segs 3 "$sep3" "${segs[@]}"
-    if (( WIZ_HINT_VIS <= max_inner )); then
-      _wiz_format_bottom_border "$WIZ_HINT_JOINED" "$WIZ_HINT_VIS"
-      return
-    fi
-  fi
-
-  for seg in "${segs[@]}"; do
-    short_segs+=("$(_wiz_shorten_hint "$seg")")
-  done
-
-  # Tier 2: compact labels with " ── "
-  _wiz_join_hint_segs 4 "$sep4" "${short_segs[@]}"
-  if (( WIZ_HINT_VIS <= max_inner )); then
-    _wiz_format_bottom_border "$WIZ_HINT_JOINED" "$WIZ_HINT_VIS"
-    return
-  fi
-
-  # Tier 3: compact labels with " ─ "
-  if (( ${#short_segs[@]} > 1 )); then
-    _wiz_join_hint_segs 3 "$sep3" "${short_segs[@]}"
-    if (( WIZ_HINT_VIS <= max_inner )); then
-      _wiz_format_bottom_border "$WIZ_HINT_JOINED" "$WIZ_HINT_VIS"
-      return
-    fi
-    # Tier 4: compact labels with single space
-    _wiz_join_hint_segs 1 " " "${short_segs[@]}"
-    if (( WIZ_HINT_VIS <= max_inner )); then
-      _wiz_format_bottom_border "$WIZ_HINT_JOINED" "$WIZ_HINT_VIS"
-      return
-    fi
-  fi
-
-  # Single overly-long segment: fit cleanly.
-  if (( ${#short_segs[@]} == 1 )); then
-    seg=$(wiz_fit "${short_segs[0]}" "$max_inner")
+  # A single long line, such as the progress page's "Full details are saved in …", is
+  # fitted so it stays inside the right border, including at 64x20.
+  if (( ${#segs[@]} == 1 )); then
+    seg=$(wiz_fit "${segs[0]}" "$(( WIZ_BOX_W - 6 ))")
     _wiz_format_bottom_border "${C_DIM}${seg}${C_RESET}" "${#seg}"
     return
   fi
 
-  # Multi-segment wrap fallback: keep trailing hints (e.g. Enter / Esc Back) in the bottom
-  # border and place leading hints on the interior row immediately above it.
-  local -a top_segs=() bot_segs=()
-  local bot_vis=0 idx
-  for (( idx = ${#short_segs[@]} - 1; idx >= 0; idx-- )); do
-    seg=${short_segs[idx]}
-    local add=${#seg}
-    (( bot_vis > 0 )) && add=$(( add + 3 ))
-    if (( bot_vis + add <= max_inner || ${#bot_segs[@]} == 0 )); then
-      bot_segs=("$seg" "${bot_segs[@]}")
-      bot_vis=$(( bot_vis + add ))
+  # Does not fit the bottom border: put the shortcuts on rows above it, still with " ── ".
+  _wiz_format_bottom_border '' 0
+  local row_max=$(( WIZ_BOX_W - 4 ))
+  if (( WIZ_HINT_VIS <= row_max )); then
+    WIZ_KEY_ROWS+=("$(_wiz_center_row "$WIZ_HINT_JOINED" "$WIZ_HINT_VIS")")
+    return
+  fi
+  # Still too wide for one row: wrap between keys. Each row ends on a key. The separator
+  # between the last key of a row and the first key of the next goes at the start of the
+  # next row ("── key"), so no row ends with a dangling double dash.
+  local -a cur=()
+  local cur_vis=0 add lead=0
+  local lead_sep="${C_BORDER}${B_H}${B_H}${C_RESET} "
+  _wiz_flush_key_line() {
+    local joined vis
+    _wiz_join_hint_segs 4 "$sep4" "${cur[@]}"
+    joined=$WIZ_HINT_JOINED vis=$WIZ_HINT_VIS
+    if (( lead )); then
+      joined="$lead_sep$joined"
+      vis=$(( vis + 3 ))
+    fi
+    WIZ_KEY_ROWS+=("$(_wiz_center_row "$joined" "$vis")")
+  }
+  for seg in "${segs[@]}"; do
+    if (( ${#cur[@]} == 0 )); then
+      # First key of a row; a continuation row starts with the "── " separator.
+      cur=("$seg")
+      cur_vis=${#seg}
+      (( lead )) && cur_vis=$(( cur_vis + 3 ))
+      continue
+    fi
+    add=$(( ${#seg} + 4 ))
+    if (( cur_vis + add > row_max )); then
+      _wiz_flush_key_line
+      cur=("$seg")
+      lead=1
+      cur_vis=$(( ${#seg} + 3 ))
     else
-      top_segs=("$seg" "${top_segs[@]}")
+      cur+=("$seg")
+      cur_vis=$(( cur_vis + add ))
     fi
   done
-  if (( ${#top_segs[@]} > 0 )); then
-    _wiz_join_hint_segs 3 "$sep3" "${top_segs[@]}"
-    WIZ_HINT_OVERFLOW=$WIZ_HINT_JOINED
-    WIZ_HINT_OVERFLOW_VIS=$WIZ_HINT_VIS
-  fi
-  _wiz_join_hint_segs 3 "$sep3" "${bot_segs[@]}"
-  _wiz_format_bottom_border "$WIZ_HINT_JOINED" "$WIZ_HINT_VIS"
+  (( ${#cur[@]} > 0 )) && _wiz_flush_key_line
 }
 
 # wiz_bottom_border HINT_STR: ╰──── up/down move ── Enter Select ── Esc Back ────╯
@@ -640,19 +615,60 @@ wiz_page_start() {
   wiz_progress_row
   wiz_blank
   wiz_plain_row "$title" "$C_BOLD"
-  if [[ -n $body ]]; then
-    while IFS= read -r line; do
-      wiz_plain_row "$line" "$C_DIM"
-    done < <(wiz_wrap "$body" "$WIZ_INNER_W")
-  fi
   wiz_blank
+  # The body (the page's description or tip) goes to the hint space above the shortcut keys.
+  WIZ_PAGE_HINT=$body
+  WIZ_ITEM_HINT=''
   WIZ_LINES=${#WIZ_PANEL_ROWS[@]}
 }
 
-# wiz_page_end HINT: renders the centered panel with HINT in the bottom border and flushes it.
+# _wiz_hint_rows: fills WIZ_HINT_ROWS with the wrapped hint space lines: the page body, then
+# the highlighted item's description when it has one. At least one row is kept, so the space
+# is always there, directly above the shortcut keys.
+_wiz_hint_rows() {
+  local text=${WIZ_PAGE_HINT:-} line
+  if [[ -n ${WIZ_ITEM_HINT:-} ]]; then
+    if [[ -n $text ]]; then text+=$'\n'"$WIZ_ITEM_HINT"; else text=$WIZ_ITEM_HINT; fi
+  fi
+  WIZ_HINT_ROWS=()
+  if [[ -n $text ]]; then
+    while IFS= read -r line; do
+      if [[ -z ${line//[[:space:]]/} ]]; then WIZ_HINT_ROWS+=('')
+      else
+        while IFS= read -r piece; do WIZ_HINT_ROWS+=("$piece"); done < <(wiz_wrap "$line" "$WIZ_INNER_W")
+      fi
+    done <<< "$text"
+  fi
+  (( ${#WIZ_HINT_ROWS[@]} > 0 )) || WIZ_HINT_ROWS=('')
+}
+
+# _wiz_layout KEYS: works out the hint space and shortcut rows for this page, and sets
+# WIZ_CONTENT_H, the interior rows left for the page content above them.
+_wiz_layout() {
+  _wiz_hint_rows
+  _wiz_build_bottom_border "$1"
+  local room=$(( WIZ_INNER_H + 1 ))      # content rows plus the old bottom blank row
+  local footer=$(( ${#WIZ_HINT_ROWS[@]} + ${#WIZ_KEY_ROWS[@]} ))
+  # Keep at least 3 content rows on short panels; cut the hint space from the bottom instead.
+  while (( footer > 1 && room - footer < 3 )); do
+    if (( ${#WIZ_HINT_ROWS[@]} > 1 )); then
+      unset 'WIZ_HINT_ROWS[${#WIZ_HINT_ROWS[@]}-1]'
+      WIZ_HINT_ROWS=("${WIZ_HINT_ROWS[@]}")
+    else
+      break
+    fi
+    footer=$(( ${#WIZ_HINT_ROWS[@]} + ${#WIZ_KEY_ROWS[@]} ))
+  done
+  WIZ_CONTENT_H=$(( room - footer ))
+  (( WIZ_CONTENT_H < 1 )) && WIZ_CONTENT_H=1
+}
+
+# wiz_page_end HINT: renders the centered panel with the hint space and the shortcut keys
+# (HINT) at the bottom, and flushes it.
 wiz_page_end() {
   local hint=$1
-  local i buf=$'\033[H'
+  local i buf=$'\033[H' text fitted
+  _wiz_layout "$hint"
   # Top vertical margin
   for (( i = 0; i < WIZ_PAD_Y; i++ )); do
     buf+=$'\033[K\n'
@@ -662,8 +678,8 @@ wiz_page_end() {
   # Top interior padding row
   buf+="${WIZ_PAD}${C_BORDER}${B_V}${C_RESET}$(wiz_repeat ' ' "$(( WIZ_BOX_W - 2 ))")${C_BORDER}${B_V}${C_RESET}"$'\033[K\n'
 
-  # Interior content rows (capped to WIZ_INNER_H so bottom border always stays on screen)
-  local max_rows=$WIZ_INNER_H
+  # Interior content rows (capped so the hint space and borders always stay on screen)
+  local max_rows=$WIZ_CONTENT_H
   local shown=${#WIZ_PANEL_ROWS[@]}
   (( shown > max_rows )) && shown=$max_rows
   for (( i = 0; i < shown; i++ )); do
@@ -674,17 +690,24 @@ wiz_page_end() {
     buf+="${WIZ_PAD}${C_BORDER}${B_V}${C_RESET}$(wiz_repeat ' ' "$(( WIZ_BOX_W - 2 ))")${C_BORDER}${B_V}${C_RESET}"$'\033[K\n'
   done
 
-  # Build bottom border first so any wrapped overflow hints can render on the row above
-  _wiz_build_bottom_border "$hint"
-  if [[ -n ${WIZ_HINT_OVERFLOW:-} ]] && (( WIZ_HINT_OVERFLOW_VIS <= WIZ_BOX_W - 4 )); then
-    local orem=$(( WIZ_BOX_W - 2 - WIZ_HINT_OVERFLOW_VIS ))
-    local ol=$(( orem / 2 ))
-    local or=$(( orem - ol ))
-    buf+="${WIZ_PAD}${C_BORDER}${B_V}${C_RESET}$(wiz_repeat ' ' "$ol")${WIZ_HINT_OVERFLOW}$(wiz_repeat ' ' "$or")${C_BORDER}${B_V}${C_RESET}"$'\033[K\n'
-  else
-    buf+="${WIZ_PAD}${C_BORDER}${B_V}${C_RESET}$(wiz_repeat ' ' "$(( WIZ_BOX_W - 2 ))")${C_BORDER}${B_V}${C_RESET}"$'\033[K\n'
-  fi
-  # Bottom border with centered key hints
+  # Hint space: the page tip and the highlighted item's description, just above the shortcuts
+  local blank_row
+  blank_row="${C_BORDER}${B_V}${C_RESET}$(wiz_repeat ' ' "$(( WIZ_BOX_W - 2 ))")${C_BORDER}${B_V}${C_RESET}"
+  for text in "${WIZ_HINT_ROWS[@]}"; do
+    if [[ -z $text ]]; then
+      buf+="${WIZ_PAD}${blank_row}"$'\033[K\n'
+    else
+      fitted=$(wiz_fit "$text" "$WIZ_INNER_W")
+      local pad_s=''
+      (( WIZ_INNER_W > ${#fitted} )) && printf -v pad_s '%*s' "$(( WIZ_INNER_W - ${#fitted} ))" ''
+      buf+="${WIZ_PAD}${C_BORDER}${B_V}${C_RESET}  ${C_DIM}${fitted}${C_RESET}${pad_s}  ${C_BORDER}${B_V}${C_RESET}"$'\033[K\n'
+    fi
+  done
+  # Shortcut rows, only when the shortcuts did not fit the bottom border with double dashes
+  for text in "${WIZ_KEY_ROWS[@]}"; do
+    buf+="${WIZ_PAD}${text}"$'\033[K\n'
+  done
+  # Bottom border, with the shortcut keys when they fit there
   buf+="${WIZ_PAD}${WIZ_BOTTOM_BORDER_LINE}"$'\033[K\033[J'
   printf '%s' "$buf" >&8
 }
@@ -706,6 +729,7 @@ wiz_message() {
 }
 
 # wiz_menu STEP TITLE BODY DEFAULT_INDEX ITEM...   ITEM is "Label|One line about it".
+# BODY and the highlighted item's line about it are shown in the hint space (#138).
 # With WIZ_MULTI=1 Space ticks items (WIZ_TICKED holds the ticked indexes), a ticks all,
 # n unticks all, and Enter needs at least one unless WIZ_MULTI_NONE_OK is set.
 # Optional WIZ_MENU_SECTION_TITLE / WIZ_MENU_SECTION_LINES render a clean block above the list.
@@ -713,10 +737,10 @@ wiz_message() {
 wiz_menu() {
   local step=$1 title=$2 body=$3 sel=$4; shift 4
   local -a labels=() details=() ticked=()
-  local item i n top=0 per_item=1 avail page note='' count_ticked=0
+  local item i n top=0 avail page note='' count_ticked=0
   for item in "$@"; do
     labels+=("${item%%|*}")
-    if [[ $item == *'|'* ]]; then details+=("${item#*|}"); per_item=2; else details+=(''); fi
+    if [[ $item == *'|'* ]]; then details+=("${item#*|}"); else details+=(''); fi
   done
   n=${#labels[@]}
   (( sel >= n )) && sel=0
@@ -744,10 +768,17 @@ wiz_menu() {
       wiz_plain_row "Selected: ${count_ticked} of ${n}" "$C_DIM"
       WIZ_LINES=${#WIZ_PANEL_ROWS[@]}
     fi
-    avail=$(( WIZ_INNER_H - WIZ_LINES - 2 ))
+    # Descriptions are not drawn under the items; the highlighted item's description goes to
+    # the hint space above the shortcut keys (#138).
+    WIZ_ITEM_HINT=${details[sel]:-}
+    if (( ${WIZ_MULTI:-0} )); then
+      _wiz_layout "up/down move • Space tick • a all • n none • Enter Continue • Esc Back"
+    else
+      _wiz_layout "$wiz_hint_keys"
+    fi
+    avail=$(( WIZ_CONTENT_H - WIZ_LINES - 2 ))
     (( avail < 1 )) && avail=1
-    # On compact panels where 2-line items wouldn't fit at least 2 items, stay clean.
-    page=$(( avail / per_item )); (( page >= 1 )) || page=1
+    page=$avail
     (( sel < top )) && top=$sel
     (( sel >= top + page )) && top=$(( sel - page + 1 ))
     local end=$(( top + page ))
@@ -765,14 +796,6 @@ wiz_menu() {
       else
         row_text=$(wiz_fit "  ${mark}${labels[i]}" "$WIZ_INNER_W")
         wiz_row "${row_text}" "${#row_text}"
-      fi
-      if (( per_item == 2 )); then
-        if [[ -n ${details[i]} ]]; then
-          det=$(wiz_fit "  ${details[i]}" "$WIZ_INNER_W")
-          wiz_row "${C_DIM}${det}${C_RESET}" "${#det}"
-        else
-          wiz_blank
-        fi
       fi
     done
     if (( n > page )); then
@@ -865,7 +888,12 @@ wiz_searchable_menu() {
   while true; do
     wiz_page_start "$step" "$title" "$body"
     # Reserve 2 rows below the list for the search/filter line and optional scroll/error line
-    avail=$(( WIZ_INNER_H - WIZ_LINES - 2 ))
+    if [[ -n $query ]]; then
+      _wiz_layout "up/down move • Backspace edit • Esc Clear • Enter Select"
+    else
+      _wiz_layout "Type to search • up/down move • Enter Select • Esc Back"
+    fi
+    avail=$(( WIZ_CONTENT_H - WIZ_LINES - 2 ))
     page=$avail; (( page >= 1 )) || page=1
 
     if (( m == 0 )); then
@@ -1494,10 +1522,10 @@ wiz_screen_desktop() {
 # in desktop.sh is the list the installer accepts.
 WIZ_APPS=(
   "brave-origin|Brave Origin browser|With Vimium, Enhancer for YouTube and Dark Reader added"
-  "grok-bot|Grok Bot|The assistant app; starts at login and opens with Super+G"
+  "grok-bot|Grok Bot|The assistant app; opens with Super+G"
   "nautilus|Files (GNOME Files)|Opens with Super+E"
   "btop|btop system monitor|In the wallpaper colors"
-  "nvim|Neovim|Set up like berition, in the wallpaper colors"
+  "nvim|Neovim|In the wallpaper colors"
   "spotify|Spotify|Themed by Spicetify in the wallpaper colors"
   "vesktop|Vesktop (Discord)|With the midnight theme in the wallpaper colors"
   "steam|Steam|With Millennium and Material-Theme in the wallpaper colors"
@@ -1510,10 +1538,10 @@ wiz_screen_apps() {
   local item i skip='' items=()
   [[ -n ${WIZ_APPS_TICKED+x} ]] || { WIZ_APPS_TICKED=''; for i in "${!WIZ_APPS[@]}"; do WIZ_APPS_TICKED+="$i "; done; }
   # Only the names are listed (#137): the description lines got in the way of scanning and
-  # some were outdated. The descriptions stay in WIZ_APPS so a later hint area can use them.
+  # some were outdated. The highlighted app's description is shown in the hint space (#138).
   for item in "${WIZ_APPS[@]}"; do
     item=${item#*|}
-    items+=("${item%%|*}")
+    items+=("${item%%|*}|${item#*|}")
   done
   # Not prefix assignments: bash puts those back when the function returns, and the ticks
   # would be lost.
@@ -2017,7 +2045,8 @@ wiz_draw_progress() {
   read -r b_start b_end < <(wiz_stage_bounds "$key" "$has_desktop")
 
   local feed_max=6
-  (( WIZ_INNER_H < 18 )) && feed_max=4
+  _wiz_layout "Full details are saved in $WIZ_LOG"
+  (( WIZ_CONTENT_H < 18 )) && feed_max=4
   wiz_parse_progress_log "$WIZ_LOG" "$key" "$feed_max" "$stage_line"
   pct=$(( b_start + (b_end - b_start) * WIZ_STAGE_FRAC / 100 ))
   (( pct < prev_pct )) && pct=$prev_pct
@@ -2055,7 +2084,7 @@ wiz_draw_progress() {
   wiz_blank
 
   # Phase checklist when panel height allows room for both checklist and activity feed
-  if (( WIZ_INNER_H - ${#WIZ_PANEL_ROWS[@]} - 5 >= total )); then
+  if (( WIZ_CONTENT_H - ${#WIZ_PANEL_ROWS[@]} - 5 >= total )); then
     for i in "${!WIZ_STAGE_KEYS[@]}"; do
       key=${WIZ_STAGE_KEYS[i]}
       if (( i < now )); then
@@ -2073,7 +2102,7 @@ wiz_draw_progress() {
   fi
 
   # Live activity feed
-  local avail_feed=$(( WIZ_INNER_H - ${#WIZ_PANEL_ROWS[@]} - 1 ))
+  local avail_feed=$(( WIZ_CONTENT_H - ${#WIZ_PANEL_ROWS[@]} - 1 ))
   (( avail_feed < 1 )) && avail_feed=1
   (( avail_feed > feed_max )) && avail_feed=$feed_max
   wiz_divider_row "Live activity" "$C_ACCENT"
