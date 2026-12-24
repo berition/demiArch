@@ -418,6 +418,108 @@ unknown_option_still_fails() {
   check "a failure shows a friendly page and says whether drives changed" failure_page_is_friendly
   check "sending the error log prints the short link on the way out" failure_send_prints_the_url
   check "a failed upload keeps the log and explains it stayed local" failure_send_offline_keeps_the_log
+  # Direct calls under set -euo pipefail must not stop at _wiz_layout (#203). These run in a
+  # fresh bash with set -e, and the calls are not guarded by if or ||, as in install.sh.
+  layout_returns_zero_under_set_e() {
+    bash -c '
+      set -euo pipefail
+      export DEMIARCH_TUI_IN=$1/e.keys DEMIARCH_TUI_OUT=$1/e.raw TERM=xterm
+      : > "$1/e.keys"
+      source "$2"
+      wiz_init
+      _wiz_layout "up/down move • Enter Select • Esc Back"
+      (( WIZ_CONTENT_H >= 1 ))
+      echo layout-returned
+    ' _ "$work" "$DEMIARCH_ROOT/lib/wizard.sh" > "$work/e-layout.out" 2>&1 \
+      && grep -q layout-returned "$work/e-layout.out"
+  }
+  draw_progress_survives_set_e() {
+    printf '==> Mounting\n' > "$work/e-progress.log"
+    bash -c '
+      set -euo pipefail
+      export DEMIARCH_TUI_IN=$1/e.keys DEMIARCH_TUI_OUT=$1/e-progress.raw TERM=xterm
+      : > "$1/e.keys"
+      source "$2"
+      WIZ_LOG=$1/e-progress.log
+      wiz_init
+      WIZ_STAGE_KEYS=(drive base setup boot account desktop finish)
+      WIZ_START_TIME=$SECONDS
+      WIZ_STATE_FILE=$1/e.state
+      printf "0 0 0 1\n" > "$WIZ_STATE_FILE"
+      wiz_draw_progress
+      echo progress-returned
+      wiz_leave
+    ' _ "$work" "$DEMIARCH_ROOT/lib/wizard.sh" > "$work/e-progress.out" 2>&1 \
+      && grep -q progress-returned "$work/e-progress.out" \
+      && grep -q 'Installing demiArch' "$work/e-progress.raw"
+  }
+  # wiz_install_begin sends stdout to the log, so "begin-returned" lands in the log.
+  install_begin_survives_set_e() {
+    bash -c '
+      set -euo pipefail
+      export DEMIARCH_TUI_IN=$1/e.keys DEMIARCH_TUI_OUT=$1/e-begin.raw TERM=xterm
+      : > "$1/e.keys"
+      source "$2"
+      WIZ_LOG=$1/e-begin.log
+      wiz_init
+      wiz_install_begin
+      echo begin-returned
+      wiz_leave
+    ' _ "$work" "$DEMIARCH_ROOT/lib/wizard.sh" > "$work/e-begin.out" 2>&1 \
+      && grep -q begin-returned "$work/e-begin.log" \
+      && grep -q 'Installing demiArch' "$work/e-begin.raw"
+  }
+  offer_upload_survives_set_e() {
+    printf 'pacstrap failed\n' > "$work/e-offer.log"
+    printf '\n' > "$work/e.keys"
+    bash -c '
+      set -euo pipefail
+      export DEMIARCH_TUI_IN=$1/e.keys DEMIARCH_TUI_OUT=$1/e-offer.raw TERM=xterm
+      source "$2"
+      WIZ_LOG=$1/e-offer.log
+      wiz_upload_log() { WIZ_UPLOAD_URL=https://dpaste.org/TestLog; }
+      wiz_init
+      wiz_offer_upload 1 0
+      echo offer-returned
+      wiz_leave
+    ' _ "$work" "$DEMIARCH_ROOT/lib/wizard.sh" > "$work/e-offer.out" 2>&1 \
+      && grep -q offer-returned "$work/e-offer.out" \
+      && grep -q 'Sending the error log' "$work/e-offer.raw"
+  }
+  failed_send_choice_survives_set_e() {
+    printf 'pacstrap failed\n' > "$work/e-failed.log"
+    printf '\n\n' > "$work/e.keys"
+    bash -c '
+      set -euo pipefail
+      export DEMIARCH_TUI_IN=$1/e.keys DEMIARCH_TUI_OUT=$1/e-failed.raw TERM=linux
+      source "$2"
+      WIZ_LOG=$1/e-failed.log
+      wiz_upload_log() { WIZ_UPLOAD_URL=https://dpaste.org/TestLog; }
+      wiz_init
+      wiz_failed 1 0 "pacstrap failed"
+      echo failed-returned
+    ' _ "$work" "$DEMIARCH_ROOT/lib/wizard.sh" > "$work/e-failed.out" 2> "$work/e-failed.err" \
+      && grep -q failed-returned "$work/e-failed.out" \
+      && grep -q 'Error log sent' "$work/e-failed.raw"
+  }
+  # The error page says once that passwords and passphrases are stripped, and on the Linux
+  # console the selected row is plain black on cyan (bold would turn the black into gray).
+  failed_page_hint_and_linux_highlight() {
+    local text
+    # Only the error page itself (the first page drawn), not the later "Sending" page.
+    text=$(sed -E 's/\x1b\[H/\n=====PAGE=====\n/g; s/\x1b\[[0-9;?]*[A-Za-z]//g' "$work/e-failed.raw" \
+      | awk '/=====PAGE=====/ { n++; if (n == 2) exit } { print }')
+    grep -qF 'Something went wrong' <<< "$text" || return 1
+    [[ $(grep -oF 'Passwords and Wi-Fi passphrases are stripped first.' <<< "$text" | wc -l) -eq 1 ]] \
+      && grep -qF $'\033[30;46m' "$work/e-failed.raw" \
+      && ! grep -qF $'\033[1;30;46m' "$work/e-failed.raw"
+  }
+  check "_wiz_layout returns 0 under set -euo pipefail" layout_returns_zero_under_set_e
+  check "wiz_draw_progress draws the progress page under set -euo pipefail" draw_progress_survives_set_e
+  check "wiz_install_begin starts the progress page under set -euo pipefail" install_begin_survives_set_e
+  check "wiz_offer_upload shows the sending page under set -euo pipefail" offer_upload_survives_set_e
+  check "choosing Send on the error page reaches the upload under set -euo pipefail" failed_send_choice_survives_set_e
+  check "the error page shows the passphrase note once and a readable Linux highlight" failed_page_hint_and_linux_highlight
   # Live activity and the sub-step under "Phase" must stay inside the panel when log lines hold
   # tabs, wide characters, or emoji with U+FE0F (#139). The right border of every panel row is
   # located in screen columns, as a terminal draws them: tabs advance to the next tab stop,
