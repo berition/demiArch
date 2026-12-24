@@ -2,7 +2,8 @@
 # PSY's Hyprland plugins, built by demiArch on this computer. No hyprpm, no root, no password.
 #
 #   plugins.sh build [standard|tiling]  build what plugins.manifest lists for that desktop (default:
-#                                       the one ~/.config/hypr/mode.lua belongs to) as this account
+#                                       the one ~/.config/hypr/mode.lua belongs to) as this account,
+#                                       and reload rebuilt plugins in a matching running Hyprland
 #   plugins.sh login                    at login (via first-login.sh, from autostart.lua): load the built plugins that match the
 #                                       running Hyprland, skip and tell about the others. Never builds,
 #                                       never opens a window, never fails.
@@ -165,13 +166,84 @@ have_tools() {
   pkg-config --exists hyprland || { echo "plugins: pkg-config cannot find hyprland; the hyprland package provides its headers" >&2; return 1; }
 }
 
+# session_env: fill SESSION_ENV with XDG_RUNTIME_DIR and HYPRLAND_INSTANCE_SIGNATURE for a
+# running Hyprland session, or return 1 when none is present. Works both inside a session and
+# when invoked via runuser / SSH where HYPRLAND_INSTANCE_SIGNATURE is stripped.
+SESSION_ENV=()
+session_env() {
+  local runtime=${XDG_RUNTIME_DIR:-} run_root=${DEMIARCH_RUN_USER_ROOT:-/run/user}
+  local sig=${HYPRLAND_INSTANCE_SIGNATURE:-} inst newest='' newest_sock=''
+  SESSION_ENV=()
+  if [[ -z $runtime || ! -O $runtime ]]; then
+    runtime=''
+    [[ -d $run_root/$(id -u) ]] && runtime=$run_root/$(id -u)
+  fi
+  if [[ -z $sig && -n $runtime && -d $runtime/hypr ]]; then
+    for inst in "$runtime"/hypr/*/; do
+      [[ -d $inst ]] || continue
+      inst=${inst%/}
+      if [[ -S $inst/.socket.sock ]]; then
+        if [[ -z $newest_sock || $inst -nt $newest_sock ]]; then newest_sock=$inst; fi
+      fi
+      if [[ -z $newest || $inst -nt $newest ]]; then newest=$inst; fi
+    done
+    [[ -n $newest_sock ]] && newest=$newest_sock
+    [[ -n $newest ]] && sig=${newest##*/}
+  fi
+  [[ -n $sig ]] || return 1
+  [[ -n $runtime ]] && SESSION_ENV+=("XDG_RUNTIME_DIR=$runtime")
+  SESSION_ENV+=("HYPRLAND_INSTANCE_SIGNATURE=$sig")
+}
+
+# reload_rebuilt HL NAME...: when a Hyprland session with the same commit and ABI as HL is
+# running, unload and reload any rebuilt plugin that is already loaded in that session, then
+# reload the Hyprland config so new plugin keys apply. Never fails the build.
+reload_rebuilt() {
+  local hl=$1; shift
+  local rhl list name reloaded=() failed_reload=()
+  (( $# )) || return 0
+  [[ -z ${DEMIARCH_DRY_RUN:-} && -z ${DEMIARCH_DESTDIR:-} ]] || return 0
+  command -v hyprctl >/dev/null || return 0
+  session_env || return 0
+  rhl=$(env "${SESSION_ENV[@]}" timeout 10 hyprctl version -j 2>/dev/null | jq -r '[.commit, .abiHash] | @tsv' 2>/dev/null)
+  [[ $rhl == *$'\t'* && -n ${rhl%%$'\t'*} && -n ${rhl##*$'\t'} ]] || return 0
+  if [[ $rhl != "$hl" ]]; then
+    echo "Plugins: running Hyprland (${rhl%%$'\t'*}) differs from built (${hl%%$'\t'*}); skipping live reload (will load at next login)."
+    return 0
+  fi
+  if ! list=$(env "${SESSION_ENV[@]}" timeout 10 hyprctl plugin list 2>/dev/null | plain); then
+    echo "Plugins: could not query running Hyprland plugins; skipping live reload (will load at next login)."
+    return 0
+  fi
+  for name in "$@"; do
+    grep -qE "^Plugin $name( |$)" <<< "$list" || continue
+    if env "${SESSION_ENV[@]}" timeout 20 hyprctl plugin unload "$data/$name.so" >/dev/null 2>&1 \
+       && env "${SESSION_ENV[@]}" timeout 20 hyprctl plugin load "$data/$name.so" >/dev/null 2>&1; then
+      reloaded+=("$name")
+    else
+      failed_reload+=("$name")
+    fi
+  done
+  if (( ${#reloaded[@]} )); then
+    if env "${SESSION_ENV[@]}" timeout 10 hyprctl reload >/dev/null 2>&1; then
+      echo "Plugins: reloaded in running Hyprland: ${reloaded[*]}."
+    else
+      echo "Plugins: reloaded ${reloaded[*]}, but hyprctl reload failed (config will apply on next reload or login)."
+    fi
+  fi
+  if (( ${#failed_reload[@]} )); then
+    echo "Plugins: could not reload ${failed_reload[*]} in running Hyprland (will load at next login)."
+  fi
+  return 0
+}
+
 build() {
-  local desk=${1:-$(profile)} i hl want have built=0 failed=0 current=0 msg
+  local desk=${1:-$(profile)} i hl want have built=0 failed=0 current=0 msg rebuilt=()
   [[ ! -e $skip ]] || { echo "plugins: turned off ($skip exists)"; return 0; }
   read_manifest || return 1
   have_tools || return 1
   hl=$(installed_hl)
-  [[ $hl == *$'\t'* && -n ${hl%%$'\t'*} ]] || { echo "plugins: could not read the Hyprland version (Hyprland --version-json)" >&2; return 1; }
+  [[ $hl == *$'\t'* && -n ${hl%%$'\t'*} && -n ${hl##*$'\t'} ]] || { echo "plugins: could not read the Hyprland version (Hyprland --version-json)" >&2; return 1; }
   [[ ${hl%%$'\t'*} == "$MF_COMMIT" ]] \
     || echo "Note: the manifest was checked against Hyprland $MF_VERSION; this is $(pacman -Q hyprland 2>/dev/null | cut -d' ' -f2). The build may fail until the manifest is updated."
   echo "Building PSY's Hyprland plugins for the $desk desktop (as $(id -un), no password needed)."
@@ -183,11 +255,12 @@ build() {
       echo "  ${P_NAME[i]}: up to date"; current=$(( current + 1 )); continue
     fi
     echo "  ${P_NAME[i]}: building ${P_REV[i]:0:10}"
-    if msg=$(build_one "$i" "$hl" "$data"); then built=$(( built + 1 ))
+    if msg=$(build_one "$i" "$hl" "$data"); then built=$(( built + 1 )); rebuilt+=("${P_NAME[i]}")
     else failed=$(( failed + 1 )); echo "  ${P_NAME[i]}: FAILED: $msg"; fi
   done
   prune
-  echo "Plugins: $built built, $current already up to date, $failed failed. They load at the next login."
+  echo "Plugins: $built built, $current already up to date, $failed failed."
+  (( ${#rebuilt[@]} )) && reload_rebuilt "$hl" "${rebuilt[@]}"
   (( failed == 0 ))
 }
 
