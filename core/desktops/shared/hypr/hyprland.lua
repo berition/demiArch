@@ -12,6 +12,10 @@
 --   plugins    settings for the Hyprland plugins demiArch builds (each only when loaded)
 --   autostart  session variables and what starts with the session
 
+-- Config errors go to swaync as notifications instead of Hyprland's top error banner, which
+-- shifts the bar and resizes windows (#186, autostart.lua starts config-errors.sh).
+hl.config({ debug = { suppress_errors = true } })
+
 local home = os.getenv("HOME") or ""
 package.path = home .. "/.config/hypr/?.lua;" .. package.path
 
