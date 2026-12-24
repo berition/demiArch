@@ -842,7 +842,8 @@ bottom_border_hints_fit_at_80x24_and_64x20() {
 }
 
 # Every page: the shortcut keys are separated by double dashes only, never by a single dash
-# or a space, and the page tip sits in the hint space above them (#138).
+# or a space. The page tip sits under the title, and the hint space above the shortcut
+# keys holds only the highlighted item's description (#138, #201).
 hint_space_and_double_dash_separators() {
   local cols rows size bad
   for size in 100x30 80x24 64x20 60x20; do
@@ -867,14 +868,15 @@ hint_space_and_double_dash_separators() {
     fi
   done
 
-  # The apps page: the intro tip and the highlighted app's description are in the hint space,
-  # below the list and directly above the shortcut rows, and no description is under an app.
+  # The apps page: the intro tip is right under the title, and the highlighted app's
+  # description is alone in the hint space, below the list and directly above the
+  # shortcut rows. No description is under an app.
   run_wizard "$HAPPY"
   (( status == 0 )) || return 1
   awk '
     /^=====PAGE=====$/ { n = 0; in_apps = 0; delete page; next }
     { page[n++] = $0 }
-    /Which apps should come with the desktop\?/ { in_apps = 1 }
+    /Which apps should come with the desktop\?/ { in_apps = 1; title = n - 1 }
     /╰.*╯/ {
       if (!in_apps || done) next
       done = 1
@@ -887,13 +889,18 @@ hint_space_and_double_dash_separators() {
         if (page[i] ~ /up\/down move/ && keys == "") keys = i
       }
       if (keys == "") keys = border
-      ok = (tip > last_app && desc > tip && keys > desc && keys <= border)
-      # The hint space ends right above the shortcut rows: nothing but shortcut rows between.
+      # The tip follows the title directly.
+      ok = (tip == title + 1)
+      # The item description is below the list and above the shortcut rows.
+      ok = ok && (desc > last_app && keys > desc && keys <= border)
+      # Nothing but shortcut rows between the hint space and the bottom border.
       for (i = desc + 1; i < keys; i++) if (page[i] !~ /up\/down move|Esc Back/) ok = 0
+      # The page tip is not repeated in the hint space.
+      for (i = last_app + 1; i < border; i++) if (page[i] ~ /They are all on by default|sudo pacman/) ok = 0
       # Apps are one line each: the row after the highlighted app is the next app.
       for (i = 0; i < n; i++) if (page[i] ~ /❯ \[✔\] Brave Origin browser/) ok = ok && (page[i + 1] ~ /Grok Bot/)
       if (!ok) {
-        printf "  apps page: last_app=%d tip=%d desc=%d keys=%d border=%d\n", last_app, tip, desc, keys, border > "/dev/stderr"
+        printf "  apps page: title=%d tip=%d last_app=%d desc=%d keys=%d border=%d\n", title, tip, last_app, desc, keys, border > "/dev/stderr"
         for (i = 0; i < n; i++) print "  " page[i] > "/dev/stderr"
       }
     }
@@ -930,6 +937,109 @@ check "system options can set display name and toggle 32-bit drivers" system_opt
 check "the welcome block does not leak onto later screens" welcome_block_does_not_leak_to_later_screens
 check "shortcut key hints stay visible at 80x24 and 64x20" bottom_border_hints_fit_at_80x24_and_64x20
 check "hint space sits above shortcut keys, which always use double dashes" hint_space_and_double_dash_separators
+
+# Page-level text sits under the title on every kind of page, and the bottom hint space
+# holds only the highlighted item's description (#201).
+page_hints_sit_under_the_title() {
+  local size cols rows
+  for size in 100x30 80x24 64x20; do
+    cols=${size%x*} rows=${size#*x}
+    run_at_size "$cols" "$rows" || return 1
+    awk -v size="$size" '
+      function count_with(text,   i, c) {
+        c = 0
+        for (i = 0; i < n; i++) if (index(page[i], text)) c++
+        return c
+      }
+      function row_with(text,   i) {
+        for (i = 0; i < n; i++) if (index(page[i], text)) return i
+        return -1
+      }
+      # The page tip is on the row right under the title, and appears only once.
+      function tip_under_title(title, tip,   t) {
+        t = row_with(title)
+        return (t >= 0 && index(page[t + 1], tip) && count_with(tip) == 1)
+      }
+      /^=====PAGE=====$/ { n = 0; delete page; next }
+      { page[n++] = $0 }
+      /╰.*╯/ {
+        if (row_with("Welcome to demiArch") >= 0 && row_with("❯ Start") >= 0) {
+          welcome = tip_under_title("Welcome to demiArch", "Installs Arch Linux with a ready-to-use desktop.")
+        }
+        if (row_with("Which keyboard do you use?") >= 0) {
+          keyboard = tip_under_title("Which keyboard do you use?", "Type to search. This sets what the keys type")
+        }
+        if (row_with("Name your computer") >= 0) {
+          input = tip_under_title("Name your computer", "This is the name your computer shows on your network.")
+        }
+      }
+      END {
+        if (welcome && keyboard && input) exit 0
+        printf "  page hints at %s: welcome=%d keyboard=%d input=%d\n", size, welcome, keyboard, input > "/dev/stderr"
+        exit 1
+      }
+    ' "$work/screens.txt" || return 1
+  done
+
+  # On the welcome page the bottom hint space holds only the highlighted choice.
+  awk '
+    /^=====PAGE=====$/ { n = 0; delete page; next }
+    { page[n++] = $0 }
+    /╰.*╯/ {
+      if (done) next
+      for (i = 0; i < n; i++) {
+        if (page[i] ~ /❯ Start/) start = i
+        if (page[i] ~ /Begin the guided setup/) item = i
+      }
+      if (!start) next
+      done = 1
+      ok = (item > start)
+      if (!ok) for (i = 0; i < n; i++) print "  " page[i] > "/dev/stderr"
+    }
+    END { exit (done && ok) ? 0 : 1 }
+  ' "$work/screens.txt" || return 1
+
+  # The error page: its explanation is under the title, and the highlighted choice's
+  # description is the only text in the bottom hint space.
+  local out=$work/hint201.raw
+  printf 'pacstrap failed\n' > "$work/hint201.log"
+  : > "$out"; printf 'j\n' > "$work/hint201.keys"
+  (
+    export DEMIARCH_TUI_IN=$work/hint201.keys DEMIARCH_TUI_OUT=$out TERM=xterm
+    # shellcheck source=core/lib/wizard.sh
+    source "$tests_directory/../lib/wizard.sh"
+    # shellcheck disable=SC2034  # read by the sourced wizard
+    WIZ_LOG=$work/hint201.log
+    wiz_init
+    wiz_failed 1 0 'pacstrap failed'
+  ) > /dev/null 2>&1 || return 1
+  sed -E 's/\x1b\[H/\n=====PAGE=====\n/g; s/\x1b\[[0-9;?]*[A-Za-z]//g' "$out" > "$work/hint201.txt"
+  awk '
+    /^=====PAGE=====$/ { n = 0; delete page; next }
+    { page[n++] = $0 }
+    /╰.*╯/ {
+      if (done) next
+      moved = 0
+      for (i = 0; i < n; i++) if (page[i] ~ /❯ Don.t send, leave the installer/) moved = 1
+      if (!moved) next
+      for (i = 0; i < n; i++) {
+        if (page[i] ~ /Something went wrong/) title = i
+        if (page[i] ~ /pacstrap failed/ && msg == "") msg = i
+        if (page[i] ~ /Don.t send, leave the installer/) dont = i
+        if (page[i] ~ /Nothing is uploaded/) item = i
+        if (page[i] ~ /Passwords and Wi-Fi passphrases/) note = i
+      }
+      done = 1
+      ok = (msg == title + 1 && note > msg && note < dont && item > dont)
+      if (!ok) {
+        printf "  error page: title=%d msg=%d note=%d dont=%d item=%d\n", title, msg, note, dont, item > "/dev/stderr"
+        for (i = 0; i < n; i++) print "  " page[i] > "/dev/stderr"
+      }
+    }
+    END { exit (done && ok) ? 0 : 1 }
+  ' "$work/hint201.txt"
+}
+check "page hints sit under the title and the bottom hint space shows item descriptions" page_hints_sit_under_the_title
 check "display name rejects colons and newlines and can be cleared" display_name_validation_and_clearing
 
 printf '\n%d passed, %d failed\n' "$passed" "$failed"
