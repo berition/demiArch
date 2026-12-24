@@ -458,17 +458,27 @@ class CalendarPanel:
             return True
         return False
 
-    def on_outside(self, _widget, event):
-        # A click on the transparent overlay (outside the card) closes the panel.
-        if event.window == self.panel.get_window():
-            return False
-        alloc = self.panel.get_allocation()
-        x, y = event.x, event.y
-        # Event coordinates are relative to the receiving widget.
-        if _widget is self.overlay:
-            ox, oy = self.panel.translate_coordinates(self.overlay, 0, 0) or (0, 0)
-            if ox <= x <= ox + alloc.width and oy <= y <= oy + alloc.height:
+    def click_inside_card(self, widget, event):
+        """True when the click lands on the calendar card.
+
+        The panel EventBox has no Gdk window of its own (visible_window is False), so
+        event.window cannot tell a card click from an overlay click. Use coordinates.
+        """
+        if widget is self.panel:
+            x, y = event.x, event.y
+        else:
+            translated = widget.translate_coordinates(
+                self.panel, int(event.x), int(event.y))
+            if translated is None:
                 return False
+            x, y = translated
+        alloc = self.panel.get_allocation()
+        return 0 <= x < alloc.width and 0 <= y < alloc.height
+
+    def on_outside(self, widget, event):
+        # A click on the transparent overlay (outside the card) closes the panel.
+        if self.click_inside_card(widget, event):
+            return False
         self.win.close()
         return True
 

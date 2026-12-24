@@ -179,6 +179,62 @@ Gtk.main()
 if not result["ok"]:
     raise SystemExit(result["err"])
 PY'
+  check "outside click closes the panel and inside click keeps it open" \
+    'env -u LC_ALL -u LC_TIME LANG=en_GB.UTF-8 XDG_CONFIG_HOME='"$work"'/home/.config HOME='"$work"'/home xvfb-run -a python3 - "'"$panel"'" "'"$shared"'/hypr" <<"PY"
+import importlib.util, sys
+panel_path, hypr = sys.argv[1:3]
+sys.path.insert(0, hypr)
+import demiarch_gtk as dg
+import gi
+gi.require_version("Gtk", "3.0")
+gi.require_version("Gdk", "3.0")
+from gi.repository import Gdk, GLib, Gtk
+
+spec = importlib.util.spec_from_file_location("calendar_panel", panel_path)
+cp = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(cp)
+
+def pump():
+    while Gtk.events_pending():
+        Gtk.main_iteration()
+
+def send_click(widget, x, y):
+    event = Gdk.Event.new(Gdk.EventType.BUTTON_PRESS)
+    event.window = widget.get_window()
+    event.send_event = True
+    event.time = Gtk.get_current_event_time()
+    event.x = float(x)
+    event.y = float(y)
+    event.button = 1
+    Gtk.main_do_event(event)
+    pump()
+
+def open_panel():
+    dg.init(cp.APP_CLASS)
+    app = cp.CalendarPanel(dg, Gtk, GLib, Gdk)
+    app.win.set_default_size(640, 520)
+    app.show()
+    pump()
+    assert app.panel.get_visible_window() is False
+    assert app.panel.get_window() == app.overlay.get_window(), (
+        "panel EventBox has no Gdk window of its own")
+    return app
+
+# Inside click: a point on the card must leave the panel open.
+inside = open_panel()
+alloc = inside.panel.get_allocation()
+ox, oy = inside.panel.translate_coordinates(inside.overlay, 0, 0)
+assert alloc.width > 0 and alloc.height > 0, (alloc.width, alloc.height)
+send_click(inside.overlay, ox + alloc.width / 2, oy + alloc.height / 2)
+assert inside.win.get_visible(), "inside click closed the panel"
+inside.win.hide()
+pump()
+
+# Outside click: a point on the overlay beside the card must close the panel.
+outside = open_panel()
+send_click(outside.overlay, 4, 4)
+assert not outside.win.get_visible(), "outside click left the panel open"
+PY'
 else
   echo "note calendar: GTK3 or xvfb-run is missing; the live panel was not opened"
 fi
