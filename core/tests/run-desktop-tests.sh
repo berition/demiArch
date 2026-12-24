@@ -498,6 +498,29 @@ berition_keys_shared() {
   grep -q 'Super + scroll' "$repo/desktops/standard/cheatsheet.txt" && grep -q 'Super + scroll' "$repo/desktops/tiling/cheatsheet.txt"
 }
 
+# Standard mode uses the same Super+H/J/K/L focus keys as Tiling (#170). Lock needs a second
+# modifier: Super+Shift+L in Standard, Super+Alt+L in Tiling. Super+L is focus right in both.
+standard_focus_and_lock_keys() {
+  local common=$repo/desktops/shared/hypr/mode-common.lua
+  local standard tiling
+  standard=$(sed -n '/^else$/,/^end$/p' "$common")
+  tiling=$(sed -n '/^if mode == "tiling" then$/,/^else$/p' "$common")
+  grep -qF '"SUPER + H", hl.dsp.focus({ direction = "l" })' <<< "$standard" || return 1
+  grep -qF '"SUPER + J", hl.dsp.focus({ direction = "d" })' <<< "$standard" || return 1
+  grep -qF '"SUPER + K", hl.dsp.focus({ direction = "u" })' <<< "$standard" || return 1
+  grep -qF '"SUPER + L", hl.dsp.focus({ direction = "r" })' <<< "$standard" || return 1
+  grep -qF '"SUPER + SHIFT + L", hl.dsp.exec_cmd("loginctl lock-session")' <<< "$standard" || return 1
+  ! grep -qF '"SUPER + L", hl.dsp.exec_cmd("loginctl lock-session")' <<< "$standard" || return 1
+  grep -qF '"SUPER + H", hl.dsp.focus({ direction = "l" })' <<< "$tiling" || return 1
+  grep -qF '"SUPER + L", hl.dsp.focus({ direction = "r" })' <<< "$tiling" || return 1
+  grep -qF '"SUPER + ALT + L", hl.dsp.exec_cmd("loginctl lock-session")' <<< "$tiling" || return 1
+  grep -q 'Super + H/J/K/L    focus left / down / up / right' "$repo/desktops/standard/cheatsheet.txt" || return 1
+  grep -q 'Super + Shift + L  lock the screen' "$repo/desktops/standard/cheatsheet.txt" || return 1
+  ! grep -q 'Super + L          lock the screen' "$repo/desktops/standard/cheatsheet.txt" || return 1
+  grep -q 'Super + H/J/K/L    focus left / down / up / right' "$repo/desktops/tiling/cheatsheet.txt" || return 1
+  grep -q 'Super + Alt + L    lock the screen' "$repo/desktops/tiling/cheatsheet.txt"
+}
+
 # The loading screen: first in autostart, both desktops install it, it can be turned off, it
 # fades when the desktop is ready or after the timeout, and ends by itself when its overlay does.
 loading_stubs() {
@@ -1712,6 +1735,7 @@ check "an old hardware layer loses the VM lines on a real NVIDIA desktop" old_vm
 check "NVIDIA keeps video memory over suspend, with the sleep services on" nvidia_sleep_set_up
 check "AMD processors get iommu=pt at install and through converge, once" amd_iommu_pt
 check "berition's keys that fit demiArch are on both desktops" berition_keys_shared
+check "Standard Super+H/J/K/L focuses; lock needs a second modifier (#170)" standard_focus_and_lock_keys
 check "wobbly windows on with berition's settings, tiled windows excluded" wobbly_windows_like_berition
 check "/etc/os-release says demiArch and keeps ID=arch" os_release_is_demiarch
 check "demiarch_codename reads core/CODENAME (Primavera), trimmed or empty" codename_is_read

@@ -206,7 +206,8 @@ package, from the files in `core/packages/grok-bot/`, with a tray icon), and
 
 Left alone, the computer shows the animated dAh logo after five minutes
 (like Omarchy's screensaver; any key ends it). Nothing else happens on
-its own: locking is manual (Super+L, or the power menu).
+its own: locking is manual (Super+Shift+L in Standard mode, Super+Alt+L in
+Tiling mode, or the power menu).
 
 Nothing opens a window at login. A few Hyprland plugins (a moving cursor, a
 focus slide, an extra border, and, in Standard mode, title bars with

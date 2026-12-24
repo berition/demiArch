@@ -133,10 +133,15 @@ else
   end)
   hl.bind("SUPER + R", hl.dsp.exec_cmd(home .. "/.config/hypr/launcher.sh"))
   hl.bind("SUPER + E", hl.dsp.exec_cmd("nautilus"))
-  hl.bind("SUPER + L", hl.dsp.exec_cmd("loginctl lock-session"))
+  hl.bind("SUPER + SHIFT + L", hl.dsp.exec_cmd("loginctl lock-session"))
   hl.bind("SUPER + D", hl.dsp.exec_cmd(hypr .. "minimize.sh show-desktop"))
   hl.bind("SUPER + up", hl.dsp.window.fullscreen({ action = "toggle", mode = "maximized" }))
   hl.bind("SUPER + V", hl.dsp.window.float({ action = "toggle" }))
+  -- Focus with H/J/K/L, the same as Tiling.
+  hl.bind("SUPER + H", hl.dsp.focus({ direction = "l" }))
+  hl.bind("SUPER + J", hl.dsp.focus({ direction = "d" }))
+  hl.bind("SUPER + K", hl.dsp.focus({ direction = "u" }))
+  hl.bind("SUPER + L", hl.dsp.focus({ direction = "r" }))
   hl.bind("ALT + mouse:272", hl.dsp.window.drag(), { mouse = true })
 
   -- Minimize: Super+Down, the hyprbars minimize button, an app's own minimize request and the
