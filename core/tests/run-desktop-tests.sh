@@ -2503,5 +2503,9 @@ check "packages: a failed pacman install is reported and fails the profile insta
 check "packages: pacman retries clear stale .part files, ALA mirror list tries archive.archlinux.org first (#212, mocked)" \
   bash "$repo/tests/test-pacman-part-212.sh"
 
+# pacman.conf permissions (demiArch #213).
+check "packages: pacman.conf and snapshot mirror list stay mode 0644 after snapshot/multilib/restore edits (#213, mocked)" \
+  bash "$repo/tests/test-pacman-conf-mode-213.sh"
+
 printf '\n%d passed, %d failed\n' "$passed" "$failed"
 (( failed == 0 ))

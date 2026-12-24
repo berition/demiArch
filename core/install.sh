@@ -826,6 +826,7 @@ if [[ -n $INSTALL_SNAPSHOT ]]; then
 elif [[ $HW_LIB32_DRIVERS == yes ]]; then
   PACMAN_CONF=$(mktemp /tmp/demiarch-pacman.XXXXXX.conf)
   cp /etc/pacman.conf "$PACMAN_CONF"
+  chmod 0644 "$PACMAN_CONF"   # mktemp creates it as 0600
   pacman_conf_enable_multilib "$PACMAN_CONF"
 fi
 # A failed pacstrap is tried again up to twice, after clearing unfinished downloads (*.part)
@@ -988,6 +989,7 @@ Description = Deploying Limine to /boot/EFI/$place after upgrade...
 When = PostTransaction
 Exec = /usr/bin/cp /usr/share/limine/BOOTX64.EFI /boot/EFI/$place/BOOTX64.EFI
 HOOK
+  chmod 0644 "/mnt/etc/pacman.d/hooks/99-limine-${place,,}.hook"
 done
 
 # Limine does not add itself to the firmware boot menu, so register it. Some firmware ignores
