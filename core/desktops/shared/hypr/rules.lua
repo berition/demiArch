@@ -174,6 +174,7 @@ hl.layer_rule({ name = "launcher-dim", match = { namespace = "^rofi$" }, dim_aro
 hl.layer_rule({ name = "launcher-backdrop-dim", match = { namespace = "^demiarch-rofi-backdrop$" }, dim_around = true, blur = true })
 hl.layer_rule({ name = "bar-panel-backdrop-dim", match = { namespace = "^demiarch-bar-panel-backdrop$" }, dim_around = true, blur = true })
 hl.layer_rule({ name = "bar-blur", match = { namespace = "^waybar$" }, blur = true, ignore_alpha = 0.3 })
+hl.layer_rule({ name = "calendar-panel-blur", match = { namespace = "^demiarch-calendar$" }, blur = true, ignore_alpha = 0.3 })
 hl.layer_rule({
   name = "notifications-blur",
   match = { namespace = "^swaync-(control-center|notification-window)$" },

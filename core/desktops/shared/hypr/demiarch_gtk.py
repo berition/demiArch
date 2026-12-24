@@ -191,6 +191,68 @@ window.demiarch-panel, .demiarch-panel {{
   border-radius: 7px;
   padding: 6px 10px;
 }}
+window.demiarch-calendar-overlay {{
+  background-color: transparent;
+}}
+.demiarch-calendar {{
+  background-color: {surface};
+  color: {text};
+  border: 3px solid {primary};
+  border-radius: 7px;
+  padding: 12px 14px 14px 14px;
+  font-family: "Maple Mono NF", "Noto Sans", sans-serif;
+  font-style: italic;
+  font-size: 11pt;
+}}
+.demiarch-calendar .time {{
+  color: {primary};
+  font-size: 22pt;
+  font-weight: bold;
+}}
+.demiarch-calendar .date {{
+  color: {text};
+  font-size: 11pt;
+}}
+.demiarch-calendar .month {{
+  color: {primary};
+  font-weight: bold;
+}}
+.demiarch-calendar .weekday {{
+  color: {muted};
+  font-size: 9pt;
+}}
+.demiarch-calendar button {{
+  background-color: transparent;
+  background-image: none;
+  color: {text};
+  border: 1px solid transparent;
+  border-radius: 7px;
+  padding: 4px 0;
+  min-width: 32px;
+  min-height: 28px;
+  text-shadow: none;
+  box-shadow: none;
+}}
+.demiarch-calendar button:hover {{
+  background-color: alpha({primary}, 0.18);
+  border-color: {primary};
+}}
+.demiarch-calendar button.nav {{
+  color: {primary};
+  min-width: 28px;
+  padding: 2px 8px;
+}}
+.demiarch-calendar button.other-month {{ color: {muted}; }}
+.demiarch-calendar button.today {{
+  border-color: alpha({primary}, 0.55);
+  color: {primary};
+  font-weight: bold;
+}}
+.demiarch-calendar button.selected {{
+  background-color: {primary};
+  color: {surface};
+  border-color: {primary};
+}}
 """
 
 
@@ -203,6 +265,8 @@ _WATCH_EVENTS = {
     Gio.FileMonitorEvent.RENAMED,
 }
 _theme_monitor = None
+_theme_provider = None
+_theme_pending = None
 
 
 def config_home():
@@ -219,7 +283,7 @@ def palette(path=None):
     try:
         with open(path or colors_path(), encoding="utf-8") as fh:
             text = fh.read()
-    except OSError:
+    except (OSError, UnicodeDecodeError):
         return colors
     for name, value in re.findall(r"@define-color\s+([A-Za-z_]+)\s+(#[0-9a-fA-F]{6})\s*;", text):
         if name in colors:
@@ -233,33 +297,41 @@ def stylesheet(colors=None, path=None):
 
 def watch_colors(provider, path=None, debounce_ms=50, initial_css=None):
     """Watch the matugen colors file and reload provider live when it changes."""
-    global _theme_monitor
+    global _theme_monitor, _theme_provider, _theme_pending
+    if _theme_pending is not None:
+        GLib.source_remove(_theme_pending)
+        _theme_pending = None
     if _theme_monitor is not None:
         _theme_monitor.cancel()
         _theme_monitor = None
+    _theme_provider = provider
     target = path or colors_path()
     try:
         monitor = Gio.File.new_for_path(target).monitor_file(
             Gio.FileMonitorFlags.WATCH_MOVES, None)
     except GLib.Error:
         return None
-    pending = [None]
     last_css = [initial_css if initial_css is not None else stylesheet(path=target)]
 
     def reload_css():
-        pending[0] = None
+        global _theme_pending
+        _theme_pending = None
         css = stylesheet(path=target)
         if css != last_css[0]:
-            provider.load_from_data(css.encode("utf-8"))
-            last_css[0] = css
+            try:
+                provider.load_from_data(css.encode("utf-8"))
+                last_css[0] = css
+            except GLib.Error:
+                pass
         return False
 
     def on_changed(_monitor, _file, _other_file, event_type):
+        global _theme_pending
         if event_type not in _WATCH_EVENTS:
             return
-        if pending[0] is not None:
-            GLib.source_remove(pending[0])
-        pending[0] = GLib.timeout_add(debounce_ms, reload_css)
+        if _theme_pending is not None:
+            GLib.source_remove(_theme_pending)
+        _theme_pending = GLib.timeout_add(debounce_ms, reload_css)
 
     monitor.connect("changed", on_changed)
     _theme_monitor = monitor
@@ -270,6 +342,7 @@ def init(wm_class=APP_CLASS):
     """Set the Wayland app id / X11 WM_CLASS, prefer dark theme, load and watch demiArch CSS."""
     # GTK3's Wayland backend uses GLib's prgname (not Gdk's program_class) for xdg_toplevel
     # app_id, which Hyprland matches as window class. Set both so Wayland and X11 match.
+    global _theme_provider
     GLib.set_prgname(wm_class)
     Gdk.set_program_class(wm_class)
     settings = Gtk.Settings.get_default()
@@ -282,6 +355,7 @@ def init(wm_class=APP_CLASS):
     if screen is not None:
         Gtk.StyleContext.add_provider_for_screen(
             screen, provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+    _theme_provider = provider
     watch_colors(provider, initial_css=css)
     return provider
 

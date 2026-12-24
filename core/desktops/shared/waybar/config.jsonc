@@ -125,10 +125,11 @@
     },
     // The date order and 12/24 hour time follow the user's locale (#49): bar.sh starts Waybar
     // with a copy of this file rendered by clock-locale.sh. Started directly, the clock shows
-    // this day-first 24 hour format.
+    // this day-first 24 hour format. Clicking the clock opens the calendar and clock panel (#123).
     "clock": {
       "format": "{:%H:%M  %a %d %b}",
-      "tooltip-format": "<tt>{calendar}</tt>"
+      "tooltip-format": "<tt>{calendar}</tt>",
+      "on-click": "~/.config/hypr/calendar-panel.py"
     },
     "custom/power": {
       "format": "⏻",
