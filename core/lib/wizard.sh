@@ -605,7 +605,8 @@ wiz_progress_row() {
   wiz_row "$out" "$vis"
 }
 
-# wiz_page_start STEP TITLE BODY: starts a centered panel with step bar, title, and body.
+# wiz_page_start STEP TITLE BODY: starts a centered panel with step bar, title, and the
+# page body under the title.
 # Sets WIZ_PANEL_ROWS and WIZ_LINES (interior rows used so far).
 wiz_page_start() {
   WIZ_CURRENT_STEP=$1
@@ -615,21 +616,31 @@ wiz_page_start() {
   wiz_progress_row
   wiz_blank
   wiz_plain_row "$title" "$C_BOLD"
-  wiz_blank
-  # The body (the page's description or tip) goes to the hint space above the shortcut keys.
+  # The body (the page's description or tip) sits right under the title, so the page's
+  # purpose is readable at the top (#201). The bottom hint space is left for the
+  # highlighted item's description.
   WIZ_PAGE_HINT=$body
   WIZ_ITEM_HINT=''
+  if [[ -n $body ]]; then
+    while IFS= read -r line; do
+      if [[ -z ${line//[[:space:]]/} ]]; then
+        wiz_blank
+      else
+        while IFS= read -r piece; do
+          wiz_plain_row "$piece" "$C_DIM"
+        done < <(wiz_wrap "$line" "$WIZ_INNER_W")
+      fi
+    done <<< "$body"
+  fi
+  wiz_blank
   WIZ_LINES=${#WIZ_PANEL_ROWS[@]}
 }
 
-# _wiz_hint_rows: fills WIZ_HINT_ROWS with the wrapped hint space lines: the page body, then
-# the highlighted item's description when it has one. At least one row is kept, so the space
-# is always there, directly above the shortcut keys.
+# _wiz_hint_rows: fills WIZ_HINT_ROWS with the wrapped hint space lines: only the highlighted
+# item's description, when it has one (#201). Page-level text is drawn under the title.
+# At least one row is kept, so the space is always there, directly above the shortcut keys.
 _wiz_hint_rows() {
-  local text=${WIZ_PAGE_HINT:-} line
-  if [[ -n ${WIZ_ITEM_HINT:-} ]]; then
-    if [[ -n $text ]]; then text+=$'\n'"$WIZ_ITEM_HINT"; else text=$WIZ_ITEM_HINT; fi
-  fi
+  local text=${WIZ_ITEM_HINT:-} line
   WIZ_HINT_ROWS=()
   if [[ -n $text ]]; then
     while IFS= read -r line; do
@@ -694,7 +705,7 @@ wiz_page_end() {
     buf+="${WIZ_PAD}${C_BORDER}${B_V}${C_RESET}$(wiz_repeat ' ' "$(( WIZ_BOX_W - 2 ))")${C_BORDER}${B_V}${C_RESET}"$'\033[K\n'
   done
 
-  # Hint space: the page tip and the highlighted item's description, just above the shortcuts
+  # Hint space: the highlighted item's description, just above the shortcuts
   local blank_row
   blank_row="${C_BORDER}${B_V}${C_RESET}$(wiz_repeat ' ' "$(( WIZ_BOX_W - 2 ))")${C_BORDER}${B_V}${C_RESET}"
   for text in "${WIZ_HINT_ROWS[@]}"; do
