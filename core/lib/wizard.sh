@@ -1350,9 +1350,11 @@ wiz_screen_apps() {
   WIZ_CURRENT_STEP=Account
   local item i skip='' items=()
   [[ -n ${WIZ_APPS_TICKED+x} ]] || { WIZ_APPS_TICKED=''; for i in "${!WIZ_APPS[@]}"; do WIZ_APPS_TICKED+="$i "; done; }
+  # Only the names are listed (#137): the description lines got in the way of scanning and
+  # some were outdated. The descriptions stay in WIZ_APPS so a later hint area can use them.
   for item in "${WIZ_APPS[@]}"; do
     item=${item#*|}
-    items+=("${item%%|*}|${item#*|}")
+    items+=("${item%%|*}")
   done
   # Not prefix assignments: bash puts those back when the function returns, and the ticks
   # would be lost.
