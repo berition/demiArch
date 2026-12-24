@@ -196,6 +196,10 @@ else
       bar_padding = 10,
       bar_button_padding = 8,
       bar_precedence_over_border = true,
+      -- Apps that draw their own title bar and buttons (GTK apps, Chromium, Electron, Grok Bot)
+      -- get no hyprbars bar, so each window has one title bar. Steam and other X11 windows keep
+      -- theirs, so they stay draggable. Needs the patched hyprbars that plugins.sh builds.
+      hide_on_csd = true,
       on_double_click = [[hyprctl dispatch 'hl.dsp.window.fullscreen({ action = "toggle", mode = "maximized" })']],
     } } })
     -- Buttons are added right to left: close, maximize, minimize.
