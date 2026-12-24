@@ -455,5 +455,234 @@ if not result["ok"]:
 PY'
 fi
 
+# ───────────────────────────────────────────── overlapping wallpaper changes (#160) ──
+# Two changes at once (a swap and a Wallpaper Manager apply, or the update recolor) used to
+# leave both renderers running, and the earlier, slower matugen run could finish last and put
+# the previous wallpaper's colors back. matugen here records the picture it colored last, and
+# the fire picture takes a moment, so an unlocked earlier run would finish after the later one.
+kill_renderers
+cat > "$work/bin/matugen" <<'MOCK'
+#!/usr/bin/env bash
+printf 'matugen %s\n' "$*" >> "$MOCK/log"
+case $* in *fire*) /bin/sleep 1.5 ;; esac
+printf '%s\n' "$2" > "$MOCK/last-colored"
+MOCK
+chmod +x "$work/bin/matugen"
+printf 'fire' > "$lib/fire.png"
+printf 'couples' > "$lib/couples.png"
+bash "$wp" set "$lib/couples.png" 2>/dev/null
+/bin/sleep 0.2
+: > "$MOCK/log"
+bash "$wp" set "$lib/fire.png" >/dev/null 2>&1 &
+first=$!
+/bin/sleep 0.3
+bash "$wm" apply "$lib/couples.png" >/dev/null 2>&1
+wait "$first"
+/bin/sleep 0.3
+check "overlap: the later change's wallpaper is the one recorded" \
+  '[[ $(cat "$XDG_STATE_HOME/demiarch/wallpaper-current") == "$lib/couples.png" ]]'
+check "overlap: the colors come from the wallpaper recorded as current" \
+  '[[ $(cat "$MOCK/last-colored") == "$lib/couples.png" ]]'
+check "overlap: only one wallpaper renderer is left running" \
+  '[[ $(renderers) == 1 ]] && renderer_args swaybg | grep -q "couples.png"'
+
+# The recolor at the end of an update (theme) waits for a running change and then colors the
+# wallpaper that change recorded, not the one recorded before it.
+kill_renderers
+bash "$wp" set "$lib/fire.png" 2>/dev/null
+/bin/sleep 0.2
+bash "$wp" set "$lib/couples.png" >/dev/null 2>&1 &
+first=$!
+/bin/sleep 0.1
+bash "$wp" theme >/dev/null 2>&1
+wait "$first"
+/bin/sleep 0.3
+check "overlap: theme after a change colors the wallpaper that change recorded" \
+  '[[ $(cat "$XDG_STATE_HOME/demiarch/wallpaper-current") == "$lib/couples.png" && $(cat "$MOCK/last-colored") == "$lib/couples.png" ]]'
+
+# A finished change does not leave its lock held by the renderer it started.
+check "overlap: the wallpaper lock is free once a change is done" \
+  'flock -n "$XDG_STATE_HOME/demiarch/wallpaper.lock" true'
+kill_renderers
+
+# ──────────────────────────────────────── protected/detached colors() & matugen (#160, #192) ──
+# Killing or closing the caller (or sending HUP/INT/TERM or closing stdout/stderr pipes) right
+# after show() switches the wallpaper must not interrupt matugen before all 17 templates finish.
+tpl_dir=$work/matugen-templates
+mkdir -p "$tpl_dir"
+cat > "$work/bin/matugen" <<'MOCK'
+#!/usr/bin/env bash
+printf 'matugen %s\n' "$*" >> "$MOCK/log"
+printf 'started\n' > "$MOCK/matugen-started"
+for i in $(seq 1 17); do
+  printf 'stderr noise %d\n' "$i" >&2
+  printf '%s\n' "$2" > "$TPL_DIR/tpl-$i"
+  /bin/sleep 0.05
+done
+# Verify timeout(1) still stops a hung post_hook inside the detached session (TERM not ignored).
+if timeout 0.3 /bin/sleep 5; then
+  printf 'hung\n' > "$MOCK/hook-timeout"
+else
+  printf 'stopped\n' > "$MOCK/hook-timeout"
+fi
+printf 'done\n' > "$MOCK/matugen-done"
+MOCK
+chmod +x "$work/bin/matugen"
+export TPL_DIR=$tpl_dir
+
+rm -f "$tpl_dir"/tpl-* "$MOCK/matugen-started" "$MOCK/matugen-done" "$MOCK/hook-timeout"
+# Run wallpaper.sh behind a piped caller that exits as soon as matugen starts, while also
+# sending HUP and TERM to wallpaper.sh mid-matugen.
+bash "$wp" set "$lib/fire.png" 2>&1 | {
+  for _ in {1..40}; do
+    [[ -f $MOCK/matugen-started ]] && break
+    /bin/sleep 0.05
+  done
+  exit 0
+} &
+pipe_pid=$!
+for _ in {1..40}; do
+  [[ -f $MOCK/matugen-started ]] && break
+  /bin/sleep 0.05
+done
+wp_pid=$(pgrep -u "$(id -u)" -f "$wp set $lib/fire.png" | head -n 1 || true)
+[[ -n $wp_pid ]] && kill -HUP "$wp_pid" 2>/dev/null || true
+[[ -n $wp_pid ]] && kill -TERM "$wp_pid" 2>/dev/null || true
+wait "$pipe_pid" 2>/dev/null || true
+for _ in {1..60}; do
+  [[ -f $MOCK/matugen-done ]] && break
+  /bin/sleep 0.1
+done
+tpl_count=$(find "$tpl_dir" -maxdepth 1 -name 'tpl-*' | wc -l)
+check "colors protection: killing caller and sending HUP/TERM mid-matugen still writes all 17 templates (#160, #192)" \
+  '[[ $tpl_count == 17 && -f $MOCK/matugen-done ]]'
+check "colors protection: timeout(1) in matugen post_hooks still works inside detached session (#160)" \
+  '[[ $(cat "$MOCK/hook-timeout" 2>/dev/null) == stopped ]]'
+check "colors protection: wallpaper lock is free after protected matugen finishes" \
+  'flock -n "$XDG_STATE_HOME/demiarch/wallpaper.lock" true'
+
+# Direct theme recolor is also protected from HUP/TERM.
+rm -f "$tpl_dir"/tpl-* "$MOCK/matugen-started" "$MOCK/matugen-done"
+bash "$wp" theme >/dev/null 2>&1 &
+theme_pid=$!
+for _ in {1..40}; do
+  [[ -f $MOCK/matugen-started ]] && break
+  /bin/sleep 0.05
+done
+kill -HUP "$theme_pid" 2>/dev/null || true
+kill -TERM "$theme_pid" 2>/dev/null || true
+wait "$theme_pid" 2>/dev/null || true
+tpl_count=$(find "$tpl_dir" -maxdepth 1 -name 'tpl-*' | wc -l)
+check "colors protection: wallpaper.sh theme finishes all 17 templates even on HUP/TERM (#160)" \
+  '[[ $tpl_count == 17 && -f $MOCK/matugen-done ]]'
+kill_renderers
+
+# ──────────────────────────────────────── Wallpaper Manager multi-apply & close (#192) ──
+if command -v xvfb-run >/dev/null; then
+  cat > "$work/bin/matugen" <<'MOCK'
+#!/usr/bin/env bash
+printf 'matugen %s\n' "$*" >> "$MOCK/log"
+printf 'started\n' > "$MOCK/matugen-started"
+mkdir -p "$XDG_CONFIG_HOME/waybar"
+case $* in
+  *fire*)    bg="#441111"; pri="#ff6644" ;;
+  *couples*) bg="#2b193d"; pri="#c988ff" ;;
+  *)         bg="#223344"; pri="#55aaff" ;;
+esac
+for i in $(seq 1 17); do
+  printf '%s\n' "$2" > "$TPL_DIR/tpl-$i"
+  if [[ $i == 5 ]]; then
+    printf '@define-color surface %s;\n@define-color primary %s;\n' "$bg" "$pri" > "$XDG_CONFIG_HOME/waybar/colors.css"
+  fi
+  /bin/sleep 0.02
+done
+printf 'done\n' > "$MOCK/matugen-done"
+MOCK
+  chmod +x "$work/bin/matugen"
+
+  check "gallery: repeated applies, busy clicks, invalid UTF-8 colors.css, and closing mid-apply stay clean (#192)" \
+    'xvfb-run -a python3 - "$work/hypr" "$lib" "$lib/fire.png" "$lib/couples.png" "$XDG_CONFIG_HOME/waybar/colors.css" "$MOCK" "$tpl_dir" <<"PY"
+import glob, importlib.util, os, sys, time
+hypr_dir, lib_dir, fire, couples, colors_file, mock_dir, tpl_dir = sys.argv[1:8]
+sys.path.insert(0, hypr_dir)
+import demiarch_gtk as dg
+import gi
+gi.require_version("Gtk", "3.0")
+from gi.repository import GdkPixbuf, GLib, Gtk
+
+spec = importlib.util.spec_from_file_location("wm", os.path.join(hypr_dir, "wallpaper-manager.py"))
+wm = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(wm)
+
+def bg_hex(widget):
+    rgba = widget.get_style_context().get_background_color(Gtk.StateFlags.NORMAL)
+    return "#{:02x}{:02x}{:02x}".format(
+        int(round(rgba.red * 255)), int(round(rgba.green * 255)), int(round(rgba.blue * 255)))
+
+dg.init()
+app = wm.Gallery(dg, Gtk, GLib, GdkPixbuf, lib_dir)
+app.show_all()
+
+state = {"step": 0, "ok": False, "err": "timed out"}
+
+def tick():
+    s = state["step"]
+    if s == 0:
+        # Apply fire, and immediately try a busy click on couples (must be ignored cleanly).
+        app.on_apply(fire)
+        app.on_apply(couples)
+        assert "fire.png" in app.win.status.get_text(), app.win.status.get_text()
+        state["step"] = 1
+    elif s == 1:
+        if not app.busy and bg_hex(app.win) == "#441111":
+            assert app.win.get_visible(), "window closed after first apply"
+            # Write invalid UTF-8 to colors.css to ensure palette() never crashes the watcher.
+            with open(colors_file, "wb") as fh:
+                fh.write(b"\xff\xfe@define-color surface #000000;\n")
+            app.on_apply(couples)
+            state["step"] = 2
+    elif s == 2:
+        if not app.busy and bg_hex(app.win) == "#2b193d":
+            assert app.win.get_visible(), "window closed after second apply"
+            # Now start a third apply and close the window mid-matugen; matugen must still finish.
+            for p in glob.glob(os.path.join(tpl_dir, "tpl-*")):
+                os.unlink(p)
+            for name in ("matugen-started", "matugen-done"):
+                p = os.path.join(mock_dir, name)
+                if os.path.exists(p):
+                    os.unlink(p)
+            app.on_apply(fire)
+            state["step"] = 3
+    elif s == 3:
+        if os.path.exists(os.path.join(mock_dir, "matugen-started")):
+            app.win.destroy()
+            assert app._destroyed, "destroy flag not set"
+            state["ok"] = True
+            state["err"] = None
+            return False
+    return True
+
+def fail_timeout():
+    state["err"] = f"timeout at step {state['step']}: busy={app.busy} bg={bg_hex(app.win)}"
+    Gtk.main_quit()
+    return False
+
+GLib.timeout_add(50, tick)
+GLib.timeout_add(10000, fail_timeout)
+Gtk.main()
+if not state["ok"]:
+    print(state["err"], file=sys.stderr)
+    sys.exit(1)
+# Wait for detached matugen to finish all 17 templates after the window closed.
+deadline = time.time() + 5
+while time.time() < deadline and not os.path.exists(os.path.join(mock_dir, "matugen-done")):
+    time.sleep(0.05)
+tpls = glob.glob(os.path.join(tpl_dir, "tpl-*"))
+assert os.path.exists(os.path.join(mock_dir, "matugen-done")), "matugen did not finish after window close"
+assert len(tpls) == 17, f"expected 17 templates, got {len(tpls)}"
+PY'
+  kill_renderers
+fi
+
 printf '\n%d passed, %d failed\n' "$passed" "$failed"
 (( failed == 0 ))

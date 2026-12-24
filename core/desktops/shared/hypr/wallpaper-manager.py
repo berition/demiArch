@@ -41,10 +41,11 @@ def library_dir(arg=None):
 THUMB_TIMEOUT = 10
 
 
-def run_manager(args, folder, timeout=None):
+def run_manager(args, folder, timeout=None, detach=False):
     env = dict(os.environ, WALLPAPER_DIR=folder)
-    return subprocess.run([MANAGER] + args, env=env, capture_output=True, text=True,
-                          timeout=timeout)
+    return subprocess.run([MANAGER] + args, env=env, stdin=subprocess.DEVNULL,
+                          capture_output=True, text=True, timeout=timeout,
+                          start_new_session=detach)
 
 
 def gallery(folder):
@@ -124,7 +125,7 @@ def main(argv):
         print("wallpaper-manager: GTK3 (python-gobject, gtk3) is not available",
               file=sys.stderr)
         return 1
-    dg.init()
+    _provider = dg.init()
     app = Gallery(dg, Gtk, GLib, GdkPixbuf, folder)
     app.show_all()
     Gtk.main()
@@ -136,8 +137,11 @@ class Gallery:
         self.dg, self.Gtk, self.GLib, self.GdkPixbuf = dg, Gtk, GLib, GdkPixbuf
         self.folder = folder
         self.busy = False
+        self._destroyed = False
+        self._thumb_cache = {}
         self.win = dg.SettingsWindow("Wallpaper Manager", 1000, 700,
                                      subtitle=folder.replace(os.path.expanduser("~"), "~", 1))
+        self.win.connect("destroy", self._on_destroy)
         self.win.add_header_button("Add Wallpaper", self.on_add, at_start=True)
         self.win.add_header_button("Next in Rotation", self.on_next, suggested=True)
         self.scroll = Gtk.ScrolledWindow()
@@ -145,16 +149,28 @@ class Gallery:
         self.win.content.pack_start(self.scroll, True, True, 0)
         self.reload()
 
+    def _on_destroy(self, _win=None):
+        self._destroyed = True
+
     def show_all(self):
         self.win.show_all()
 
     # ---------------------------------------------------------------- model -> widgets
-    def reload(self):
+    def reload(self, items=None):
+        if self._destroyed:
+            return
+        if items is None:
+            items = gallery(self.folder)
+        self.populate(items)
+
+    def populate(self, items):
+        if self._destroyed:
+            return
         Gtk = self.Gtk
         child = self.scroll.get_child()
         if child is not None:
             self.scroll.remove(child)
-        items = gallery(self.folder)
+            child.destroy()
         if not items:
             box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
             box.set_valign(Gtk.Align.CENTER)
@@ -195,9 +211,14 @@ class Gallery:
         thumb = it["thumb"]
         if thumb and os.path.isfile(thumb):
             try:
-                pb = GdkPixbuf.Pixbuf.new_from_file_at_scale(thumb, CARD_W, CARD_H, True)
+                st = os.stat(thumb)
+                key = (thumb, st.st_mtime_ns, st.st_size)
+                pb = self._thumb_cache.get(key)
+                if pb is None:
+                    pb = GdkPixbuf.Pixbuf.new_from_file_at_scale(thumb, CARD_W, CARD_H, True)
+                    self._thumb_cache[key] = pb
                 return Gtk.Image.new_from_pixbuf(pb)
-            except GLibError:
+            except (GLibError, OSError):
                 pass
         icon = "video-x-generic" if it["kind"] == "video" else "image-x-generic"
         img = Gtk.Image.new_from_icon_name(icon, Gtk.IconSize.DIALOG)
@@ -211,9 +232,13 @@ class Gallery:
         overlay = Gtk.Overlay()
         button = Gtk.Button()
         self.dg.style(button, "flat")
-        button.set_tooltip_text("Set this wallpaper now")
         button.add(self.thumbnail(it))
-        button.connect("clicked", lambda _b, p=it["path"]: self.on_apply(p))
+        if it["active"]:
+            button.set_tooltip_text("Currently showing")
+            button.set_sensitive(False)
+        else:
+            button.set_tooltip_text("Set this wallpaper now")
+            button.connect("clicked", lambda _b, p=it["path"]: self.on_apply(p))
         overlay.add(button)
         if it["active"]:
             badge = Gtk.Label(label="Active")
@@ -257,43 +282,60 @@ class Gallery:
 
     # ---------------------------------------------------------------- actions
     def background(self, work, done):
-        if self.busy:
-            return
+        if self.busy or self._destroyed:
+            return False
         self.busy = True
 
         def run():
             try:
                 result = work()
             except Exception as exc:
-                result = subprocess.CompletedProcess([], 1, "", str(exc))
+                result = (subprocess.CompletedProcess([], 1, "", str(exc)), None)
             self.GLib.idle_add(finish, result)
 
         def finish(result):
             self.busy = False
+            if self._destroyed:
+                return False
             done(result)
             return False
         threading.Thread(target=run, daemon=True).start()
+        return True
 
     def on_apply(self, path):
+        if self.busy or self._destroyed:
+            return
         self.win.set_status(f"Setting {os.path.basename(path)}…")
 
-        def done(res):
-            self.reload()
+        def work():
+            res = run_manager(["apply", path], self.folder, detach=True)
+            return res, gallery(self.folder)
+
+        def done(payload):
+            res, items = payload
+            self.reload(items)
             if res.returncode != 0:
                 msg = (res.stderr.strip().splitlines() or ["could not show it"])[-1]
                 self.win.set_status(f"Could not set {os.path.basename(path)}: {msg}", error=True)
             else:
                 self.win.set_status(f"Showing {os.path.basename(path)}")
-        self.background(lambda: run_manager(["apply", path], self.folder), done)
+        self.background(work, done)
 
     def on_next(self, _b=None):
+        if self.busy or self._destroyed:
+            return
         self.win.set_status("Switching to the next wallpaper in rotation…")
 
-        def done(res):
-            self.reload()
+        def work():
+            res = run_manager(["next"], self.folder, detach=True)
+            return res, gallery(self.folder)
+
+        def done(payload):
+            res, items = payload
+            self.reload(items)
             if res.returncode != 0:
                 self.win.set_status("Could not switch to the next wallpaper", error=True)
-        self.background(lambda: run_manager(["next"], self.folder), done)
+        self.background(work, done)
 
     def on_toggle(self, switch, state, path):
         res = run_manager(["toggle", path], self.folder)
@@ -305,6 +347,8 @@ class Gallery:
         return True
 
     def reload_with_error(self, msg):
+        if self._destroyed:
+            return False
         self.reload()
         self.win.set_status(msg.replace("wallpaper-manager.sh: ", ""), error=True)
         return False
