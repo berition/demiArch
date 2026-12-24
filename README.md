@@ -317,6 +317,22 @@ Then install:
 curl -fsSL https://raw.githubusercontent.com/berition/demiArch/main/install.sh | bash
 ```
 
+To install from the `staging` channel (and have `demiarch update` follow
+`staging` afterward), install a specific release tag, or choose interactively
+before downloading:
+
+```
+curl -fsSL https://raw.githubusercontent.com/berition/demiArch/main/install.sh \
+  | bash -s -- --channel staging
+curl -fsSL https://raw.githubusercontent.com/berition/demiArch/main/install.sh \
+  | bash -s -- --version v0.1.22
+curl -fsSL https://raw.githubusercontent.com/berition/demiArch/main/install.sh \
+  | bash -s -- --choose
+```
+
+`DEMIARCH_CHANNEL` and `DEMIARCH_VERSION` do the same as `--channel` and
+`--version`.
+
 The dry run reads this machine and prints the drives it would erase, the
 partitions, the filesystem, the packages, the desktop, and the hardware
 file, then stops before the `erase` question.

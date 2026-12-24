@@ -29,6 +29,9 @@
 #       --no-tui      the same as --plain
 #   -y, --yes         never ask for the final "type erase" and use the plain questions; for
 #                     unattended installs together with the variables below
+#       --channel NAME
+#                     update channel the installed system follows: main (default) or staging
+#                     ("stable" means main); same as DEMIARCH_CHANNEL
 #   -h, --help        this text
 # The plain questions are also used when there is no terminal (a script, a virtual machine
 # without a console) or when every answer is already preset. For unattended
@@ -59,6 +62,9 @@
 #                   which are installed by default. LIB32_DRIVERS=no in local.conf does the
 #                   same, and DEMIARCH_LOCAL_CONF names a local.conf that is also copied into
 #                   the new system as /etc/demiarch/local.conf.
+# DEMIARCH_CHANNEL  update channel saved in /etc/demiarch/state.conf for demiarch update:
+#                   main (default, latest stable release) or staging (the staging branch).
+#                   "stable" means main.
 # DEMIARCH_DRY_RUN  1 is the same as --dry-run. A dry run stops before the erase confirmation,
 #                   so it never touches a disk. It is the only mode that runs outside the ISO,
 #                   and the only one that accepts DEMIARCH_SYSROOT (a test machine's /sys tree).
@@ -120,6 +126,10 @@ while (( $# )); do
     -n|--dry-run) DRY_RUN=1 ;;
     -p|--plain|--no-tui) NO_TUI=1 ;;
     -y|--yes)     DEMIARCH_YES=yes; NO_TUI=1 ;;
+    --channel)    (( $# >= 2 )) && [[ -n $2 ]] || die "--channel needs a name (for example main or staging)"
+                  DEMIARCH_CHANNEL=$2; shift ;;
+    --channel=*)  DEMIARCH_CHANNEL=${1#--channel=}
+                  [[ -n $DEMIARCH_CHANNEL ]] || die "--channel needs a name (for example main or staging)" ;;
     -h|--help)    awk '/^# ─/ { n++; next } n == 1 { sub(/^# ?/, ""); print } n > 1 { exit }' \
                     "${BASH_SOURCE[0]}"; exit 0 ;;
     *)            die "unknown option $1 (try --help)" ;;
@@ -155,6 +165,14 @@ source "$DEMIARCH_ROOT/lib/packages.sh"
 source "$DEMIARCH_ROOT/lib/state.sh"
 # shellcheck source=core/lib/wizard.sh
 source "$DEMIARCH_ROOT/lib/wizard.sh"
+INSTALL_CHANNEL=''
+if [[ -n ${DEMIARCH_CHANNEL:-} ]]; then
+  INSTALL_CHANNEL=$(channel_name "$DEMIARCH_CHANNEL")
+  channel_valid "$INSTALL_CHANNEL" \
+    || die "DEMIARCH_CHANNEL: $DEMIARCH_CHANNEL is not a valid channel name (use main or staging)"
+elif [[ -z ${DEMIARCH_REF:-} || ${DEMIARCH_REF:-} == main ]]; then
+  INSTALL_CHANNEL=main
+fi
 if [[ -n ${DEMIARCH_LOCAL_CONF:-} ]]; then
   [[ -r $DEMIARCH_LOCAL_CONF ]] || die "DEMIARCH_LOCAL_CONF: can't read $DEMIARCH_LOCAL_CONF"
 fi
@@ -694,8 +712,13 @@ $HW_NVIDIA_DRIVER"
   echo "  Initramfs: the btrfs hook is added"
   echo "  Bootloader: Limine, root=UUID=<new btrfs> rootflags=subvol=@ rw$(kernel_cmdline_extra)"
   echo "  Toolbox: core/ copied to /usr/local/lib/demiarch, demiarch linked into /usr/local/bin"
-  echo "  Machine state: /etc/demiarch/state.conf (desktop $DEMIARCH_PROFILE, account \
+  if [[ -n $INSTALL_CHANNEL ]]; then
+    echo "  Machine state: /etc/demiarch/state.conf (desktop $DEMIARCH_PROFILE, account \
+${DEMIARCH_USER:-<asked>}, channel $INSTALL_CHANNEL, updates follow ${DEMIARCH_REF:-$INSTALL_CHANNEL})"
+  else
+    echo "  Machine state: /etc/demiarch/state.conf (desktop $DEMIARCH_PROFILE, account \
 ${DEMIARCH_USER:-<asked>}, updates follow ${DEMIARCH_REF:-$DEMIARCH_DEFAULT_REF})"
+  fi
   echo "  Later: demiarch update brings the toolbox, the system and the desktop up to date"
   if [[ $DEMIARCH_PROFILE == none ]]; then
     echo "  Desktop: Minimal. The new system boots to a text login."
@@ -882,17 +905,25 @@ install -d /mnt/usr/local/bin
 toolbox_copy "$REPOSITORY_DIRECTORY/core" /mnt/usr/local/lib/demiarch
 ln -sf ../lib/demiarch/bin/demiarch /mnt/usr/local/bin/demiarch
 # What this machine is, for demiarch update and demiarch converge later.
-state_text \
-  DEMIARCH_PROFILE="$DEMIARCH_PROFILE" \
-  DEMIARCH_USER="$DEMIARCH_USER" \
-  DEMIARCH_SKIP_APPS="$DEMIARCH_SKIP_APPS" \
-  DEMIARCH_REPO_URL="${DEMIARCH_REPO_URL:-$DEMIARCH_DEFAULT_REPO_URL}" \
-  DEMIARCH_REF="${DEMIARCH_REF:-$DEMIARCH_DEFAULT_REF}" \
-  DEMIARCH_VERSION="$(tr -d '\n' < "$REPOSITORY_DIRECTORY/core/VERSION")" \
-  DEMIARCH_RELEASE="${DEMIARCH_RELEASE:-}" \
-  DEMIARCH_SNAPSHOT="${INSTALL_SNAPSHOT:-}" \
-  DEMIARCH_MIRRORS="$([[ -n ${INSTALL_SNAPSHOT:-} ]] && echo snapshot || echo live)" \
-  DEMIARCH_INSTALLED="$(date -Iseconds)" > /mnt/etc/demiarch/state.conf
+state_args=(
+  DEMIARCH_PROFILE="$DEMIARCH_PROFILE"
+  DEMIARCH_USER="$DEMIARCH_USER"
+  DEMIARCH_SKIP_APPS="$DEMIARCH_SKIP_APPS"
+  DEMIARCH_REPO_URL="${DEMIARCH_REPO_URL:-$DEMIARCH_DEFAULT_REPO_URL}"
+  DEMIARCH_REF="${DEMIARCH_REF:-$DEMIARCH_DEFAULT_REF}"
+)
+if [[ -n $INSTALL_CHANNEL ]]; then
+  state_args[4]=DEMIARCH_REF="${DEMIARCH_REF:-$INSTALL_CHANNEL}"
+  state_args+=(DEMIARCH_CHANNEL="$INSTALL_CHANNEL")
+fi
+state_args+=(
+  DEMIARCH_VERSION="$(tr -d '\n' < "$REPOSITORY_DIRECTORY/core/VERSION")"
+  DEMIARCH_RELEASE="${DEMIARCH_RELEASE:-}"
+  DEMIARCH_SNAPSHOT="${INSTALL_SNAPSHOT:-}"
+  DEMIARCH_MIRRORS="$([[ -n ${INSTALL_SNAPSHOT:-} ]] && echo snapshot || echo live)"
+  DEMIARCH_INSTALLED="$(date -Iseconds)"
+)
+state_text "${state_args[@]}" > /mnt/etc/demiarch/state.conf
 chmod 644 /mnt/etc/demiarch/state.conf
 
 # ──────────────────────────────────────────────────────────────────────────────── bootloader ──
