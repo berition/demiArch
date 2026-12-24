@@ -228,8 +228,11 @@ ok_timezone() {
 }
 ok_locale() {
   # A dry run on a computer without the Arch locale list (a test machine) goes by the spelling.
-  if [[ ! -f /etc/locale.gen && -n $DRY_RUN && $1 =~ ^[a-z]{2,3}_[A-Z]{2}\.UTF-8$ ]]; then return 0; fi
-  grep -q "^#\?$1 UTF-8" /etc/locale.gen && return
+  # The guided pages can read DEMIARCH_LOCALE_GEN instead of /etc/locale.gen, so a dry run
+  # checks that same list when it is set.
+  local gen=${DEMIARCH_LOCALE_GEN:-/etc/locale.gen}
+  if [[ ! -f $gen && -n $DRY_RUN && $1 =~ ^[a-z]{2,3}_[A-Z]{2}\.UTF-8$ ]]; then return 0; fi
+  grep -q "^#\?$1 UTF-8" "$gen" && return
   echo "unknown language; it looks like en_US.UTF-8 or de_DE.UTF-8"; return 1
 }
 ok_keymap() {

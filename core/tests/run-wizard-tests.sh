@@ -773,7 +773,7 @@ hint_space_and_double_dash_separators() {
     /^=====PAGE=====$/ { n = 0; in_apps = 0; delete page; next }
     { page[n++] = $0 }
     /Which apps should come with the desktop\?/ { in_apps = 1 }
-    /[╰+].*[╯+]/ {
+    /╰.*╯/ {
       if (!in_apps || done) next
       done = 1
       border = n - 1
