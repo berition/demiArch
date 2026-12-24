@@ -2081,6 +2081,10 @@ check "display settings: modes, live apply, persistence, revert and reset (mock 
 # apps, the dA Settings Hub, and the links that put the settings apps in the main launcher.
 check "settings hub and launcher: registry, dA Settings Hub and launcher links (mock rofi, ghostty and display.sh)" \
   bash "$repo/tests/test-settings-hub.sh"
+# Screensaver settings (demiArch #157): the Screensaver settings app in the registry, the
+# command line and saved settings, and the hypridle config written from them (mocked).
+check "screensaver settings: command line, saved settings, generated hypridle config and hub entry (mocked)" \
+  bash "$repo/tests/test-screensaver-settings.sh"
 # The bar's update counter counts only published demiArch releases behind the installed one
 # (demiArch #35); the pacman and vetted AUR counts stay in the tooltip.
 check "update counter: demiArch releases behind on the badge, package breakdown in the tooltip (mocked)" \
