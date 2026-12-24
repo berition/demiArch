@@ -1335,6 +1335,59 @@ grok_bot_wired() {
 }
 
 # The app itself is never in the repo: no .deb, no asar, no package, no compiled program.
+# A session starts on workspace 3 (#141). Each desktop's mode file is loaded with a stub hl
+# that records event handlers and dispatches. The hyprland.start handlers must switch to
+# workspace 3, and a config reload must not switch, so the workspace in view stays.
+starts_on_workspace_3() {
+  local d home ok=0
+  command -v lua >/dev/null || return 1
+  home=$work/ws3
+  mkdir -p "$home/.config/hypr"
+  cp "$repo"/desktops/shared/hypr/*.lua "$home/.config/hypr/"
+  cat > "$home/probe.lua" <<'LUA'
+local handlers, dispatched = {}, {}
+local function stub(name)
+  return setmetatable({}, {
+    __index = function(_, k) return stub(name .. "." .. k) end,
+    __call = function(_, ...) return { call = name, args = { ... } } end,
+  })
+end
+hl = setmetatable({}, {
+  __index = function(_, k)
+    if k == "on" then
+      return function(event, fn) handlers[event] = handlers[event] or {}; table.insert(handlers[event], fn) end
+    elseif k == "dispatch" then
+      return function(d) table.insert(dispatched, d) end
+    elseif k == "get_config" then
+      return function() return nil end
+    end
+    return stub("hl." .. k)
+  end,
+})
+local home = ...
+package.path = home .. "/.config/hypr/?.lua;" .. package.path; require("mode")
+local function fire(ev)
+  dispatched = {}
+  for _, fn in ipairs(handlers[ev] or {}) do fn() end
+  local out = {}
+  for _, d in ipairs(dispatched) do
+    local a = d.args and d.args[1]
+    out[#out+1] = tostring(d.call) .. (type(a) == "table" and a.workspace and ("=" .. tostring(a.workspace)) or "")
+  end
+  return table.concat(out, ",")
+end
+print("start: " .. fire("hyprland.start"))
+print("reload: " .. fire("config.reloaded"))
+LUA
+  for d in standard tiling; do
+    cp "$repo/desktops/$d/mode.lua" "$home/.config/hypr/mode.lua"
+    HOME=$home lua "$home/probe.lua" "$home" > "$home/$d.out" 2>&1 || { ok=1; continue; }
+    grep -qx 'start: hl.dsp.focus=3' "$home/$d.out" || ok=1
+    grep -qx 'reload: ' "$home/$d.out" || ok=1
+  done
+  return $ok
+}
+
 grok_bot_not_shipped() {
   local file
   [[ -z $(find "$repo/.." -path '*/.git' -prune -o \( -name '*.deb' -o -name '*.asar' -o -name '*.pkg.tar.*' -o -name 'chrome-sandbox' \) -print | head -n1) ]] || return 1
@@ -1856,6 +1909,7 @@ check "screensaver, then lock, then screen off; one lock path" idle_order
 check "kernel messages stay off the login console" quiet_console
 check "Grok Bot is a default app on both desktops (module, workspace 3, Super+G, not at login)" grok_bot_wired
 check "the Grok Bot binary is never shipped in the repo" grok_bot_not_shipped
+check "a session starts on workspace 3, and a reload keeps the workspace in view (#141)" starts_on_workspace_3
 check "the Grok Bot updater validates the feed, builds as the user and installs with sudo pacman -U" grok_bot_updater
 check "a Grok Bot problem is only a warning" grok_bot_failure_is_soft
 check "a hand-copied update-grok-bot is replaced by the demiArch one" grok_bot_adopts_old_updater
