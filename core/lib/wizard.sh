@@ -81,7 +81,7 @@ wiz_init() {
     C_STEP_DONE=$'\033[32m'
     C_STEP_NOW=$'\033[1;36m'
     C_ACCENT=$'\033[36m'
-    C_SEL=$'\033[1;30;46m'
+    C_SEL=$'\033[30;46m'
     C_SEL_DIM=$'\033[30;46m'
   else
     B_TL='╭' B_TR='╮' B_BL='╰' B_BR='╯' B_H='─' B_V='│'
@@ -660,7 +660,11 @@ _wiz_layout() {
     footer=$(( ${#WIZ_HINT_ROWS[@]} + ${#WIZ_KEY_ROWS[@]} ))
   done
   WIZ_CONTENT_H=$(( room - footer ))
-  (( WIZ_CONTENT_H < 1 )) && WIZ_CONTENT_H=1
+  # An if block, not &&: a false (( )) test would make this function return 1, which
+  # stops direct callers such as wiz_draw_progress under set -e (#203).
+  if (( WIZ_CONTENT_H < 1 )); then
+    WIZ_CONTENT_H=1
+  fi
 }
 
 # wiz_page_end HINT: renders the centered panel with the hint space and the shortcut keys
@@ -2257,7 +2261,7 @@ wiz_failed() {
 
 $what
 
-If you send the error log, passwords and Wi-Fi passphrases are stripped first, and you get a short link to share. The log stays in $WIZ_LOG either way." 0     "Send scrubbed error log|Passwords and Wi-Fi passphrases are stripped first."     "Don't send, leave the installer|Nothing is uploaded. The log stays on this computer." || rc=$?
+Passwords and Wi-Fi passphrases are stripped first. If you send the error log, you get a short link to share. The log stays in $WIZ_LOG either way." 0     "Send scrubbed error log"     "Don't send, leave the installer|Nothing is uploaded. The log stays on this computer." || rc=$?
   WIZ_MENU_SECTION_TITLE='' WIZ_MENU_SECTION_LINES=() WIZ_MENU_SECTION_LINE_COLOR=''
   if (( rc == 0 && WIZ_CHOICE == 0 )); then
     wiz_offer_upload "$code" "$changed"
