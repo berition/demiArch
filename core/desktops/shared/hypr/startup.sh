@@ -1,0 +1,345 @@
+#!/usr/bin/env bash
+# Startup manager: what Hyprland launches when the session starts, which workspace each item
+# opens on, which workspace the session starts on, and how many workspaces are displayed by
+# default (demiArch #162). Opened from the dA Settings Hub (settings.sh). The window is the
+# native GTK3 app startup-settings.py; this script keeps the saved settings and command line.
+#
+#   startup.sh                     the Startup settings window
+#   startup.sh settings            the Startup settings window
+#   startup.sh status              print workspace options, every startup item and last action
+#   startup.sh list                items as ID<TAB>on|off<TAB>WORKSPACE<TAB>NAME<TAB>COMMAND
+#   startup.sh add NAME COMMAND [WORKSPACE]
+#                                  add an item (WORKSPACE is 1-10 or current; default current)
+#   startup.sh remove ID           drop an item
+#   startup.sh enable ID           launch this item at the next login
+#   startup.sh disable ID          keep the item, but do not launch it
+#   startup.sh workspace ID N|current
+#                                  set the workspace the item opens on
+#   startup.sh start-workspace [N] get or set the workspace the session starts on (1-10; default 3)
+#   startup.sh workspace-count [N] get or set how many workspaces show by default (1-10; default 5)
+#   startup.sh apply [--dry-run|--login]
+#                                  launch enabled items. --dry-run prints the plan and
+#                                  changes no state; --login skips updating last-action
+#   startup.sh last                the last action, as saved after each change
+#   startup.sh reset               reset the list and workspace options to defaults
+#   startup.sh get ID              one item as JSON
+#
+# Settings live in ~/.config/demiarch/startup.json. The last action is written to
+# ~/.local/state/demiarch/startup-last. Session pieces (loading screen, bar, notifications,
+# wallpaper, and so on) stay in autostart.lua; this list is the user-facing startup apps.
+set -uo pipefail
+
+here=$(dirname "$(readlink -f "$0")")
+config=${XDG_CONFIG_HOME:-$HOME/.config}/demiarch/startup.json
+state=${XDG_STATE_HOME:-$HOME/.local/state}/demiarch
+last_file=$state/startup-last
+default_start_workspace=3
+default_workspace_count=5
+
+die() { echo "startup.sh: $*" >&2; exit 1; }
+
+need_jq() { command -v jq >/dev/null || die "jq is needed"; }
+
+# lua_quote STRING: a Lua double-quoted string for hyprctl dispatch.
+lua_quote() {
+  python3 -c 'import sys
+s = sys.argv[1]
+print("\"" + s.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n") + "\"")' "$1"
+}
+
+valid_id() { [[ ${1:-} =~ ^[a-z0-9][a-z0-9-]*$ ]]; }
+
+valid_workspace_num() {
+  local w=${1:-}
+  [[ $w =~ ^[0-9]+$ ]] && (( w >= 1 && w <= 10 ))
+}
+
+valid_workspace() {
+  local w=${1:-}
+  [[ $w == current ]] && return 0
+  valid_workspace_num "$w"
+}
+
+valid_command() {
+  local c=${1:-}
+  [[ -n $c ]] || return 1
+  [[ $c != *$'\n'* && $c != *$'\r'* ]]
+}
+
+# read_int_option KEY DEFAULT: read an integer 1..10 from startup.json, or DEFAULT.
+read_int_option() {
+  local key=$1 fallback=$2 val=""
+  if [[ -f $config ]]; then
+    val=$(jq -r --arg k "$key"       'if type == "object" and (.[$k] | type) == "number" then .[$k] else empty end'       "$config" 2>/dev/null || true)
+  fi
+  if valid_workspace_num "$val"; then
+    printf '%s' "$val"
+  else
+    printf '%s' "$fallback"
+  fi
+}
+
+get_start_workspace() {
+  need_jq
+  read_int_option start_workspace "$default_start_workspace"
+}
+
+get_workspace_count() {
+  need_jq
+  read_int_option workspace_count "$default_workspace_count"
+}
+
+# items_json: the saved list, or [] when nothing is saved yet.
+items_json() {
+  if [[ -f $config ]]; then
+    jq -c 'if type == "object" and (.items | type) == "array" then .items else [] end' "$config" 2>/dev/null       || printf '[]'
+  else
+    printf '[]'
+  fi
+}
+
+write_config() {
+  local start_ws=$1 ws_count=$2 json=$3 tmp
+  mkdir -p "$(dirname "$config")" || die "cannot create $(dirname "$config")"
+  tmp=$(mktemp "$config.XXXXXX") || die "cannot write $config"
+  jq -c --argjson start_ws "$start_ws" --argjson ws_count "$ws_count" --argjson items "$json"     '{start_workspace: $start_ws, workspace_count: $ws_count, items: $items}' <<< '{}' > "$tmp"     || { rm -f "$tmp"; die "cannot write $config"; }
+  mv -f "$tmp" "$config"
+}
+
+write_items() {
+  write_config "$(get_start_workspace)" "$(get_workspace_count)" "$1"
+}
+
+# reload_workspaces: refresh Hyprland persistent rules and Waybar when running live.
+reload_workspaces() {
+  if [[ -n ${HYPRLAND_INSTANCE_SIGNATURE:-} ]] && command -v hyprctl >/dev/null 2>&1; then
+    hyprctl reload >/dev/null 2>&1 || true
+  fi
+  if [[ -x $here/bar.sh ]] && pgrep -x -u "$(id -u)" waybar >/dev/null 2>&1; then
+    "$here/bar.sh" restart >/dev/null 2>&1 || true
+  fi
+}
+
+log_last() {
+  mkdir -p "$state" || return 0
+  printf '%s\n' "$*" > "$last_file"
+}
+
+item_exists() {
+  local id=$1
+  jq -e --arg id "$id" 'map(.id == $id) | any' <<< "$(items_json)" >/dev/null
+}
+
+item_field() {
+  local id=$1 field=$2
+  jq -r --arg id "$id" --arg field "$field" '.[] | select(.id == $id) | .[$field] // empty' <<< "$(items_json)"
+}
+
+slug_for() {
+  local name=$1 slug n=2 base
+  slug=$(printf '%s' "$name" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9]\+/-/g; s/^-//; s/-$//')
+  [[ -n $slug ]] || slug=item
+  base=$slug
+  while item_exists "$slug"; do
+    slug=$base-$n
+    n=$(( n + 1 ))
+  done
+  printf '%s' "$slug"
+}
+
+# ─────────────────────────────────────────────────────────────────────────── commands ──
+status() {
+  local id enabled workspace name command last
+  need_jq
+  printf 'start_workspace: %s\n' "$(get_start_workspace)"
+  printf 'workspace_count: %s\n' "$(get_workspace_count)"
+  if [[ $(jq 'length' <<< "$(items_json)") == 0 ]]; then
+    printf 'items: none\n'
+  else
+    printf 'items:\n'
+    while IFS=$'\t' read -r id enabled workspace name command; do
+      [[ -n $id ]] || continue
+      printf '  %s: %s  workspace %s  %s  %s\n' "$id" "$enabled" "$workspace" "$name" "$command"
+    done < <(list_items)
+  fi
+  last=$(last_action)
+  printf 'last: %s\n' "${last:-none}"
+}
+
+list_items() {
+  need_jq
+  jq -r '.[] | [.id, (if .enabled then "on" else "off" end), .workspace, .name, .command] | @tsv'     <<< "$(items_json)"
+}
+
+add_item() {
+  local name=${1:-} command=${2:-} workspace=${3:-current} id json
+  need_jq
+  [[ -n $name ]] || die "add needs a name and a command"
+  valid_command "$command" || die "add needs a command with no line breaks"
+  valid_workspace "$workspace" || die "workspace must be current or a number from 1 to 10"
+  id=$(slug_for "$name")
+  json=$(jq -c --arg id "$id" --arg name "$name" --arg command "$command" --arg workspace "$workspace"     '. + [{id: $id, name: $name, command: $command, enabled: true, workspace: $workspace}]'     <<< "$(items_json)")
+  write_items "$json"
+  log_last "add $id $name ($command) on workspace $workspace"
+  printf '%s\n' "$id"
+}
+
+remove_item() {
+  local id=${1:-} json
+  need_jq
+  valid_id "$id" || die "remove needs an item id"
+  item_exists "$id" || die "there is no startup item called $id"
+  json=$(jq -c --arg id "$id" 'map(select(.id != $id))' <<< "$(items_json)")
+  write_items "$json"
+  log_last "remove $id"
+}
+
+set_enabled() {
+  local id=${1:-} on=$2 json
+  need_jq
+  valid_id "$id" || die "enable and disable need an item id"
+  item_exists "$id" || die "there is no startup item called $id"
+  json=$(jq -c --arg id "$id" --argjson on "$on"     'map(if .id == $id then .enabled = $on else . end)' <<< "$(items_json)")
+  write_items "$json"
+  if [[ $on == true ]]; then log_last "enable $id"; else log_last "disable $id"; fi
+}
+
+set_workspace() {
+  local id=${1:-} workspace=${2:-} json
+  need_jq
+  valid_id "$id" || die "workspace needs an item id"
+  item_exists "$id" || die "there is no startup item called $id"
+  valid_workspace "$workspace" || die "workspace must be current or a number from 1 to 10"
+  json=$(jq -c --arg id "$id" --arg workspace "$workspace"     'map(if .id == $id then .workspace = $workspace else . end)' <<< "$(items_json)")
+  write_items "$json"
+  log_last "workspace $id $workspace"
+}
+
+start_workspace_cmd() {
+  local ws=${1:-}
+  need_jq
+  if [[ -z $ws ]]; then
+    printf '%s\n' "$(get_start_workspace)"
+    return 0
+  fi
+  valid_workspace_num "$ws" || die "start-workspace must be a number from 1 to 10"
+  write_config "$ws" "$(get_workspace_count)" "$(items_json)"
+  log_last "start-workspace $ws"
+}
+
+workspace_count_cmd() {
+  local count=${1:-}
+  need_jq
+  if [[ -z $count ]]; then
+    printf '%s\n' "$(get_workspace_count)"
+    return 0
+  fi
+  valid_workspace_num "$count" || die "workspace-count must be a number from 1 to 10"
+  write_config "$(get_start_workspace)" "$count" "$(items_json)"
+  reload_workspaces
+  log_last "workspace-count $count"
+}
+
+# launch_one COMMAND WORKSPACE: start COMMAND, on WORKSPACE when one is chosen.
+# silent keeps the session on the workspace it already started on.
+launch_one() {
+  local cmd=$1 workspace=$2 quoted dispatch
+  quoted=$(lua_quote "$cmd") || die "cannot quote the command"
+  if [[ $workspace == current ]]; then
+    dispatch="hl.dsp.exec_cmd($quoted)"
+  else
+    dispatch="hl.dsp.exec_cmd($quoted, { workspace = \"$workspace silent\" })"
+  fi
+  hyprctl dispatch "$dispatch" >/dev/null
+}
+
+apply_items() {
+  local dry=0 login=0 arg id enabled workspace name cmd plan=()
+  need_jq
+  for arg in "$@"; do
+    case $arg in
+      --dry-run) dry=1 ;;
+      --login)   login=1 ;;
+      "")        ;;
+      *)         die "apply: unknown option $arg (--dry-run, --login)" ;;
+    esac
+  done
+  while IFS=$'\t' read -r id enabled workspace name cmd; do
+    [[ -n $id ]] || continue
+    [[ $enabled == on ]] || continue
+    plan+=("$id	$workspace	$cmd")
+  done < <(list_items)
+
+  if (( dry )); then
+    if (( ${#plan[@]} == 0 )); then
+      printf 'dry-run: nothing to launch\n'
+    else
+      printf 'dry-run:\n'
+      local row
+      for row in "${plan[@]}"; do
+        IFS=$'\t' read -r id workspace cmd <<< "$row"
+        printf '  %s on workspace %s: %s\n' "$id" "$workspace" "$cmd"
+      done
+    fi
+    return 0
+  fi
+
+  command -v hyprctl >/dev/null || die "hyprctl is needed to launch startup items"
+  local row launched=0
+  for row in "${plan[@]}"; do
+    IFS=$'\t' read -r id workspace cmd <<< "$row"
+    if launch_one "$cmd" "$workspace"; then
+      launched=$(( launched + 1 ))
+    fi
+  done
+  if (( ! login )); then
+    log_last "apply ($launched items)"
+  fi
+}
+
+reset_items() {
+  need_jq
+  rm -f "$config"
+  reload_workspaces
+  log_last "reset"
+}
+
+get_item() {
+  local id=${1:-}
+  need_jq
+  valid_id "$id" || die "get needs an item id"
+  item_exists "$id" || die "there is no startup item called $id"
+  jq -c --arg id "$id" '.[] | select(.id == $id)' <<< "$(items_json)"
+}
+
+last_action() {
+  if [[ -f $last_file ]]; then cat "$last_file"; else printf 'none\n'; fi
+}
+
+settings_window() {
+  if command -v python3 >/dev/null && [[ -f $here/startup-settings.py ]]; then
+    exec python3 "$here/startup-settings.py"
+  fi
+  die "python3 or startup-settings.py is missing, so the Startup settings window cannot open"
+}
+
+usage() { sed -n '2,/^set /{ /^#/s/^# \{0,1\}//p }' "$0"; }
+
+case ${1:-settings} in
+  settings|"")      settings_window ;;
+  status)           status ;;
+  list)             list_items ;;
+  add)              add_item "${2:-}" "${3:-}" "${4:-current}" ;;
+  remove)           remove_item "${2:-}" ;;
+  enable)           set_enabled "${2:-}" true ;;
+  disable)          set_enabled "${2:-}" false ;;
+  workspace)        set_workspace "${2:-}" "${3:-}" ;;
+  start-workspace)  start_workspace_cmd "${2:-}" ;;
+  workspace-count)  workspace_count_cmd "${2:-}" ;;
+  apply)            shift; apply_items "$@" ;;
+  last)             last_action ;;
+  reset)            reset_items ;;
+  get)              get_item "${2:-}" ;;
+  -h|--help)        usage; exit 0 ;;
+  *) echo "startup.sh: unknown command $1 (settings, status, list, add, remove, enable, disable, workspace, start-workspace, workspace-count, apply, last, reset, get)" >&2; exit 1 ;;
+esac

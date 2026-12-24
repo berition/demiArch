@@ -101,6 +101,29 @@ they read as one piece.
   recolors the desktop to match.
 - **Network Manager** — a native Python + GTK3 window for Wi-Fi, wired
   connections, VPNs, and saved profiles, also opened from the network pill.
+- **Startup** — a native Python + GTK3 window for the apps that launch when
+  the Hyprland session starts, which workspace the session starts on
+  (workspace 3 by default), and how many workspaces are displayed by default
+  (5 by default). Each startup item can be turned on or off, and can open on
+  a chosen workspace (1 to 10, or the current workspace). The same settings are
+  on the command line:
+  `~/.config/hypr/startup.sh status`,
+  `startup.sh list`,
+  `startup.sh add NAME COMMAND [WORKSPACE]`,
+  `startup.sh remove ID`,
+  `startup.sh enable ID`,
+  `startup.sh disable ID`,
+  `startup.sh workspace ID N|current`,
+  `startup.sh start-workspace [N]`,
+  `startup.sh workspace-count [N]`,
+  `startup.sh apply` (and `startup.sh apply --dry-run` to print the plan
+  without launching),
+  `startup.sh last`,
+  `startup.sh reset`,
+  and `startup.sh settings` for the window.
+  Settings live in `~/.config/demiarch/startup.json`. The last action is
+  `~/.local/state/demiarch/startup-last`. Session pieces such as the bar
+  and wallpaper still start from `autostart.lua`.
 
 ### Menus, icons, and polish
 
@@ -316,6 +339,22 @@ Then install:
 ```
 curl -fsSL https://raw.githubusercontent.com/berition/demiArch/main/install.sh | bash
 ```
+
+To install from the `staging` channel (and have `demiarch update` follow
+`staging` afterward), install a specific release tag, or choose interactively
+before downloading:
+
+```
+curl -fsSL https://raw.githubusercontent.com/berition/demiArch/main/install.sh \
+  | bash -s -- --channel staging
+curl -fsSL https://raw.githubusercontent.com/berition/demiArch/main/install.sh \
+  | bash -s -- --version v0.1.22
+curl -fsSL https://raw.githubusercontent.com/berition/demiArch/main/install.sh \
+  | bash -s -- --choose
+```
+
+`DEMIARCH_CHANNEL` and `DEMIARCH_VERSION` do the same as `--channel` and
+`--version`.
 
 The dry run reads this machine and prints the drives it would erase, the
 partitions, the filesystem, the packages, the desktop, and the hardware

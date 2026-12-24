@@ -220,6 +220,90 @@ sync_toolbox() {
   sync_tarball "$SYNC_TARGET" "$url" "$ref"
 }
 
+# ──────────────────────────────────────────────────────────────────────── build display ──
+# demiArch #173: say which channel this run follows, and which build is installed and which
+# build the update would move to.
+#
+# commit_count URL SHA: how many commits are on the history of SHA (the commit count of that
+# build), or nothing. A local repository is counted with git. A GitHub repository is counted
+# from the last page of the commits list (per_page=1), so no history is downloaded.
+commit_count() {
+  local url=$1 sha=$2 path repo headers last n
+  [[ $sha =~ ^[0-9a-f]{7,40}$ ]] || return 1
+  path=$url
+  [[ $path == file://* ]] && path=${path#file://}
+  if [[ -d $path ]] && git -C "$path" rev-parse --git-dir >/dev/null 2>&1; then
+    n=$(git -C "$path" rev-list --count "$sha" 2>/dev/null) || return 1
+    [[ $n =~ ^[0-9]+$ ]] || return 1
+    printf '%s' "$n"
+    return 0
+  fi
+  if [[ -n ${DEMIARCH_COMMITS_API:-} ]]; then
+    repo=''
+  else
+    [[ $url =~ github\.com[:/]+([^/]+/[^/]+?)(\.git)?/?$ ]] || return 1
+    repo=${BASH_REMATCH[1]}
+  fi
+  local api=${DEMIARCH_COMMITS_API:-https://api.github.com/repos/$repo/commits}
+  headers=$(curl -fsSL -D - -o /dev/null --max-time 20 -H 'Accept: application/vnd.github+json' \
+    "$api?sha=$sha&per_page=1" 2>/dev/null) || return 1
+  last=$(printf '%s' "$headers" | tr -d '\r' | sed -n 's/.*[?&]page=\([0-9][0-9]*\)>; rel="last".*/\1/p' | head -n1)
+  if [[ $last =~ ^[0-9]+$ ]]; then printf '%s' "$last"; return 0; fi
+  # No "last" link: the history has at most one page, so it is one commit (or none).
+  n=$(curl -fsSL --max-time 20 -H 'Accept: application/vnd.github+json' "$api?sha=$sha&per_page=1" 2>/dev/null \
+    | grep -c '"sha"') || true
+  [[ $n =~ ^[0-9]+$ ]] && (( n > 0 )) || return 1
+  printf '%s' "$n"
+}
+
+# installed_commit: the commit the installed toolbox came from, when known. DEMIARCH_COMMIT is
+# saved by demiarch update; a toolbox that is a git checkout knows its own HEAD. A fresh
+# install saves no commit.
+installed_commit() {
+  local c top
+  c=$(state_get DEMIARCH_COMMIT || true)
+  if [[ $c =~ ^[0-9a-f]{7,40}$ ]]; then printf '%s' "$c"; return 0; fi
+  if command -v git >/dev/null \
+      && top=$(git -C "$DEMIARCH_ROOT" rev-parse --show-toplevel 2>/dev/null); then
+    git -C "$top" rev-parse HEAD 2>/dev/null
+  fi
+}
+
+# installed_version: the VERSION of the installed toolbox.
+installed_version() {
+  local dir
+  dir=$(readlink -f "$DEMIARCH_TOOLBOX_DIR" 2>/dev/null || true)
+  if [[ -n $dir && -f $dir/VERSION ]]; then tr -d '\n' < "$dir/VERSION"
+  else demiarch_version
+  fi
+}
+
+# show_build URL REF CHANNEL CHOSEN_REF: the channel, then the builds.
+#   A branch (staging):   Channel: staging
+#                         Drift: #155 > #157
+#   A release tag:        Channel: stable
+#                         Version: 0.1.22 > 0.1.23
+# The channel main is shown as "stable". "?" stands for a build that cannot be told.
+show_build() {
+  local url=$1 ref=$2 channel=$3 chosen=$4 label note='' from to target
+  label=$channel
+  [[ $channel != main ]] || label=stable
+  if [[ -n $chosen ]] && ! [[ $chosen == "$channel" && $channel != main ]]; then
+    note=" (--ref $chosen is used for this run)"
+  fi
+  info "Channel: $label$note"
+  if [[ $ref =~ ^v?[0-9]+\.[0-9]+ ]]; then
+    from=$(installed_version)
+    info "Version: ${from#v} > ${ref#v}"
+    return 0
+  fi
+  from=$(installed_commit || true)
+  from=$(commit_count "$url" "$from" 2>/dev/null || true)
+  target=$(remote_commit "$url" "$ref" || true)
+  to=$(commit_count "$url" "$target" 2>/dev/null || true)
+  info "Drift: #${from:-?} > #${to:-?}"
+}
+
 # ─────────────────────────────────────────────────────────────────────────────── 2. snapshot ──
 SNAPSHOT_PRE=''
 snapper_ready() {
@@ -476,18 +560,12 @@ main() {
   fi
   if [[ -z $ref ]]; then
     ref=$(latest_stable_release "$url") || die "could not find the latest stable demiArch release on GitHub (offline?); try again later, or pass --ref TAG"
-    info "Latest stable release: $ref"
   fi
   [[ $ref =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ ]] || die "$ref is not a branch, tag or commit"
   # Only the first process of a run says this: sudo and the hand-over to the new toolbox pass
   # the resolved ref on as --ref, and that is not a choice made on the command line.
   if [[ -z ${DEMIARCH_SUDO_SESSION:-} && -z ${DEMIARCH_UPDATE_REEXEC:-} ]]; then
-    if [[ -n $chosen_ref ]]; then
-      [[ $chosen_ref == "$channel" && $channel != main ]] \
-        || info "Update channel: $channel (--ref $chosen_ref is used for this run)"
-    elif [[ $channel != main ]]; then
-      info "Update channel: $channel (following $ref)"
-    fi
+    show_build "$url" "$ref" "$channel" "$chosen_ref"
   fi
 
   if on_iso; then die "this is the Arch ISO; install demiArch first, then update it"; fi
