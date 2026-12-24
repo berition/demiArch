@@ -2050,6 +2050,23 @@ check "minimized windows: minimize.sh is linked and wired into the keys, hyprbar
 check "minimized windows: minimize, restore, Super+D, adopt and taskbar clicks (mock hyprctl)" \
   bash "$repo/tests/test-minimize.sh"
 
+# Taskbar clicks focus without moving the cursor; Super+H/J/K/L still warp (#168).
+taskbar_click_keeps_cursor() {
+  local tb=$repo/desktops/shared/waybar/taskbar.sh
+  local tiling
+  tiling=$(sed -n '/^if mode == "tiling" then$/,/^else$/p' "$repo/desktops/shared/hypr/mode-common.lua")
+  grep -q 'hyprctl -j cursorpos' "$tb" || return 1
+  grep -q 'hl.dsp.cursor.move' "$tb" || return 1
+  grep -q 'save_cursor' "$tb" && grep -q 'restore_cursor' "$tb" || return 1
+  grep -q '"SUPER + H", hl.dsp.focus({ direction = "l" })' <<< "$tiling" || return 1
+  grep -q '"SUPER + J", hl.dsp.focus({ direction = "d" })' <<< "$tiling" || return 1
+  grep -q '"SUPER + K", hl.dsp.focus({ direction = "u" })' <<< "$tiling" || return 1
+  grep -q '"SUPER + L", hl.dsp.focus({ direction = "r" })' <<< "$tiling" || return 1
+  ! grep -q 'no_warps' <<< "$tiling"
+}
+check "taskbar clicks keep the cursor; Super+H/J/K/L still focus by direction (#168)" \
+  taskbar_click_keeps_cursor
+
 # Display settings for resolution, refresh rate and scale (demiArch #27): the dA button opens
 # the Settings Hub (settings.sh, which lists Display settings from the settings-apps registry,
 # demiArch #34), display.sh is linked for both
