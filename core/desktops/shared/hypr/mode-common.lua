@@ -103,8 +103,8 @@ else
     -- Click to focus, like Windows: moving the mouse over a window does not activate it, but
     -- the window under the pointer still gets the scroll wheel.
     input = { follow_mouse = 2 },
-    -- Only the mouse moves the cursor: focusing a window from the taskbar, Alt+Tab or a key
-    -- never warps it there.
+    -- Only the mouse moves the cursor: focusing a window from the taskbar, Alt+Tab or most
+    -- keys never warps it there. Super+H/J/K/L still move the cursor (see the binds below).
     cursor = { no_warps = true },
   })
 
@@ -137,11 +137,21 @@ else
   hl.bind("SUPER + D", hl.dsp.exec_cmd(hypr .. "minimize.sh show-desktop"))
   hl.bind("SUPER + up", hl.dsp.window.fullscreen({ action = "toggle", mode = "maximized" }))
   hl.bind("SUPER + V", hl.dsp.window.float({ action = "toggle" }))
-  -- Focus with H/J/K/L, the same as Tiling.
-  hl.bind("SUPER + H", hl.dsp.focus({ direction = "l" }))
-  hl.bind("SUPER + J", hl.dsp.focus({ direction = "d" }))
-  hl.bind("SUPER + K", hl.dsp.focus({ direction = "u" }))
-  hl.bind("SUPER + L", hl.dsp.focus({ direction = "r" }))
+  -- Focus with H/J/K/L, the same as Tiling. no_warps stays on so taskbar clicks, Alt+Tab
+  -- and other focus changes leave the pointer; these keys still move it to the window.
+  local function focus_dir_and_warp(direction)
+    hl.dispatch(hl.dsp.focus({ direction = direction }))
+    local w = hl.get_active_window()
+    if w == nil or w.at == nil or w.size == nil then return end
+    hl.dispatch(hl.dsp.cursor.move({
+      x = w.at.x + w.size.x / 2,
+      y = w.at.y + w.size.y / 2,
+    }))
+  end
+  hl.bind("SUPER + H", function() focus_dir_and_warp("l") end)
+  hl.bind("SUPER + J", function() focus_dir_and_warp("d") end)
+  hl.bind("SUPER + K", function() focus_dir_and_warp("u") end)
+  hl.bind("SUPER + L", function() focus_dir_and_warp("r") end)
   hl.bind("ALT + mouse:272", hl.dsp.window.drag(), { mouse = true })
 
   -- Minimize: Super+Down, the hyprbars minimize button, an app's own minimize request and the

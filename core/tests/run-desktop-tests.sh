@@ -500,20 +500,32 @@ berition_keys_shared() {
 
 # Standard mode uses the same Super+H/J/K/L focus keys as Tiling (#170). Lock needs a second
 # modifier: Super+Shift+L in Standard, Super+Alt+L in Tiling. Super+L is focus right in both.
+# Standard keeps cursor.no_warps so taskbar clicks, Alt+Tab and other focus changes leave the
+# pointer; Super+H/J/K/L still move the cursor to the focused window (#168).
 standard_focus_and_lock_keys() {
   local common=$repo/desktops/shared/hypr/mode-common.lua
-  local standard tiling
+  local standard tiling alt_tab
   standard=$(sed -n '/^else$/,/^end$/p' "$common")
   tiling=$(sed -n '/^if mode == "tiling" then$/,/^else$/p' "$common")
-  grep -qF '"SUPER + H", hl.dsp.focus({ direction = "l" })' <<< "$standard" || return 1
-  grep -qF '"SUPER + J", hl.dsp.focus({ direction = "d" })' <<< "$standard" || return 1
-  grep -qF '"SUPER + K", hl.dsp.focus({ direction = "u" })' <<< "$standard" || return 1
-  grep -qF '"SUPER + L", hl.dsp.focus({ direction = "r" })' <<< "$standard" || return 1
+  grep -q 'cursor = { no_warps = true }' <<< "$standard" || return 1
+  grep -q 'local function focus_dir_and_warp(direction)' <<< "$standard" || return 1
+  grep -q 'hl.dsp.focus({ direction = direction })' <<< "$standard" || return 1
+  grep -q 'hl.get_active_window()' <<< "$standard" || return 1
+  grep -q 'hl.dsp.cursor.move' <<< "$standard" || return 1
+  grep -qF 'hl.bind("SUPER + H", function() focus_dir_and_warp("l") end)' <<< "$standard" || return 1
+  grep -qF 'hl.bind("SUPER + J", function() focus_dir_and_warp("d") end)' <<< "$standard" || return 1
+  grep -qF 'hl.bind("SUPER + K", function() focus_dir_and_warp("u") end)' <<< "$standard" || return 1
+  grep -qF 'hl.bind("SUPER + L", function() focus_dir_and_warp("r") end)' <<< "$standard" || return 1
   grep -qF '"SUPER + SHIFT + L", hl.dsp.exec_cmd("loginctl lock-session")' <<< "$standard" || return 1
   ! grep -qF '"SUPER + L", hl.dsp.exec_cmd("loginctl lock-session")' <<< "$standard" || return 1
+  alt_tab=$(awk '/hl.bind\("ALT \+ Tab"/,/^  end\)/' <<< "$standard")
+  grep -q 'cycle_next' <<< "$alt_tab" || return 1
+  ! grep -q 'cursor.move' <<< "$alt_tab" || return 1
   grep -qF '"SUPER + H", hl.dsp.focus({ direction = "l" })' <<< "$tiling" || return 1
   grep -qF '"SUPER + L", hl.dsp.focus({ direction = "r" })' <<< "$tiling" || return 1
   grep -qF '"SUPER + ALT + L", hl.dsp.exec_cmd("loginctl lock-session")' <<< "$tiling" || return 1
+  ! grep -q 'no_warps' <<< "$tiling" || return 1
+  ! grep -q 'cursor.move' <<< "$tiling" || return 1
   grep -q 'Super + H/J/K/L    focus left / down / up / right' "$repo/desktops/standard/cheatsheet.txt" || return 1
   grep -q 'Super + Shift + L  lock the screen' "$repo/desktops/standard/cheatsheet.txt" || return 1
   ! grep -q 'Super + L          lock the screen' "$repo/desktops/standard/cheatsheet.txt" || return 1
@@ -1735,7 +1747,7 @@ check "an old hardware layer loses the VM lines on a real NVIDIA desktop" old_vm
 check "NVIDIA keeps video memory over suspend, with the sleep services on" nvidia_sleep_set_up
 check "AMD processors get iommu=pt at install and through converge, once" amd_iommu_pt
 check "berition's keys that fit demiArch are on both desktops" berition_keys_shared
-check "Standard Super+H/J/K/L focuses; lock needs a second modifier (#170)" standard_focus_and_lock_keys
+check "Standard Super+H/J/K/L focuses and warps; lock needs a second modifier (#170)" standard_focus_and_lock_keys
 check "wobbly windows on with berition's settings, tiled windows excluded" wobbly_windows_like_berition
 check "/etc/os-release says demiArch and keeps ID=arch" os_release_is_demiarch
 check "demiarch_codename reads core/CODENAME (Primavera), trimmed or empty" codename_is_read
