@@ -156,6 +156,43 @@ ensure_multilib() {
   _MULTILIB_SYNCED=1
 }
 
+# pacman_clear_partial_downloads: delete unfinished downloads (*.part) from the pacman package
+# cache before a failed pacman run is tried again (#212). A mirror that fails partway, or sends
+# more than the package size, can leave a .part file that is as large as or larger than the
+# package. The next attempt then resumes it with an HTTP Range request and gets 416 (Range Not
+# Satisfiable) from every mirror, so the retry can never succeed. Finished packages are kept.
+# Cache directories, in order:
+#   DEMIARCH_PACMAN_CACHE_DIR   used alone when set (tests, or a custom CacheDir)
+#   ${DEMIARCH_DESTDIR}/var/cache/pacman/pkg
+#   ${DEMIARCH_DESTDIR}/mnt/var/cache/pacman/pkg   the new system, while the installer has it mounted
+# Never fails the caller: a cache that cannot be cleaned is reported and left alone.
+pacman_clear_partial_downloads() {
+  local -a dirs=() files=()
+  local dir f removed=0
+  if [[ -n ${DEMIARCH_PACMAN_CACHE_DIR:-} ]]; then
+    dirs=("$DEMIARCH_PACMAN_CACHE_DIR")
+  else
+    dirs=("${DEMIARCH_DESTDIR:-}/var/cache/pacman/pkg")
+    [[ -d ${DEMIARCH_DESTDIR:-}/mnt/var/cache/pacman/pkg ]] && dirs+=("${DEMIARCH_DESTDIR:-}/mnt/var/cache/pacman/pkg")
+  fi
+  for dir in "${dirs[@]}"; do
+    [[ -d $dir ]] || continue
+    files=()
+    while IFS= read -r -d '' f; do files+=("$f"); done \
+      < <(find "$dir" -maxdepth 1 -type f -name '*.part' -print0 2>/dev/null)
+    (( ${#files[@]} )) || continue
+    if [[ -w $dir ]] && rm -f -- "${files[@]}" 2>/dev/null; then
+      removed=$((removed + ${#files[@]}))
+    elif as_root rm -f -- "${files[@]}" 2>/dev/null; then
+      removed=$((removed + ${#files[@]}))
+    else
+      warn "could not remove unfinished downloads (*.part) from $dir"
+    fi
+  done
+  (( removed == 0 )) || log "removed $removed unfinished download(s) (*.part) from the package cache"
+  return 0
+}
+
 # ────────────────────────────────────────────────────────────────────────────────── official ──
 repo_install() {
   (( $# )) || return 0
@@ -635,6 +672,7 @@ module_install() {
     for attempt in 1 2; do
       (( ${#still_missing[@]} )) || break
       log "${title:-$name}: trying again to install: ${still_missing[*]} (retry $attempt of 2)"
+      pacman_clear_partial_downloads
       retry_rc=0
       repo_install "${still_missing[@]}" || retry_rc=$?
       repo_rc=$retry_rc

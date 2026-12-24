@@ -69,10 +69,10 @@ mirrorlist_text_ok() {
   out=$(snapshot_mirrorlist_text 2026-12-22)
   grep -qx "Server = https://umea.archive.pkgbuild.com/repos/2026/12/22/\$repo/os/\$arch" <<<"$out" || return 1
   grep -qx "Server = https://archive.archlinux.org/repos/2026/12/22/\$repo/os/\$arch" <<<"$out" || return 1
-  # umea mirror must come before archive.archlinux.org
+  # archive.archlinux.org must come before the umea mirror (#212)
   local l1 l2
-  l1=$(grep -n "umea.archive.pkgbuild.com" <<<"$out" | cut -d: -f1)
-  l2=$(grep -n "archive.archlinux.org" <<<"$out" | cut -d: -f1)
+  l1=$(grep -n "archive.archlinux.org" <<<"$out" | cut -d: -f1)
+  l2=$(grep -n "umea.archive.pkgbuild.com" <<<"$out" | cut -d: -f1)
   (( l1 < l2 ))
 }
 
@@ -281,7 +281,7 @@ releasing_docs_ok() {
 }
 
 check "core/SNAPSHOT is valid and ships with toolbox_copy" snapshot_file_and_dates_ok
-check "snapshot mirrorlist lists umea mirror before archive.archlinux.org" mirrorlist_text_ok
+check "snapshot mirrorlist lists archive.archlinux.org before umea mirror" mirrorlist_text_ok
 check "snapshot_apply rewrites official repos in pacman.conf and keeps custom repos" snapshot_apply_and_restore_ok
 check "pacman_conf_enable_multilib uses snapshot include when pinned" multilib_uses_snapshot_include_ok
 check "converge.d/20-snapshot.sh applies snapshot and respects DEMIARCH_MIRRORS=live" converge_hook_ok

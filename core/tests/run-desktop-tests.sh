@@ -2499,5 +2499,9 @@ check "snapshot pinning: pacman.conf pin, AUR pins, grok-bot live, auto-downgrad
 check "packages: a failed pacman install is reported and fails the profile install (#148, mocked)" \
   bash "$repo/tests/test-rofi-install-148.sh"
 
+# Pacman retries and stale .part files (demiArch #212).
+check "packages: pacman retries clear stale .part files, ALA mirror list tries archive.archlinux.org first (#212, mocked)" \
+  bash "$repo/tests/test-pacman-part-212.sh"
+
 printf '\n%d passed, %d failed\n' "$passed" "$failed"
 (( failed == 0 ))
