@@ -124,7 +124,7 @@ hl.window_rule({
   stay_focused = true,
   dim_around = true,
 })
--- Small control windows float: sound, network, the key list, Bluetooth in a terminal.
+-- Small control windows float: sound, network, Bluetooth, the key list.
 -- Tagged "no-place" so windowpos.py leaves them centred instead of cascading or reusing a spot.
 hl.window_rule({
   name = "utilities-float",
@@ -133,6 +133,15 @@ hl.window_rule({
   float = true,
   center = true,
   size = { "monitor_w*0.45", "monitor_h*0.55" },
+  tag = "+no-place",
+})
+-- Fallback placement when a bar panel cannot use layer-shell: flush in the true corner.
+hl.window_rule({
+  name = "bar-corner-panel",
+  match = { class = "^org.demiarch.panel$" },
+  float = true,
+  pin = true,
+  move = { "monitor_w-window_w", "monitor_h-window_h" },
   tag = "+no-place",
 })
 
@@ -163,6 +172,7 @@ hl.layer_rule({ name = "launcher-dim", match = { namespace = "^rofi$" }, dim_aro
 -- The backdrop rofi-backdrop.py shows on the top layer while rofi is open covers the whole
 -- screen, also behind the bars, which rofi's own surface does not reach (#29).
 hl.layer_rule({ name = "launcher-backdrop-dim", match = { namespace = "^demiarch-rofi-backdrop$" }, dim_around = true, blur = true })
+hl.layer_rule({ name = "bar-panel-backdrop-dim", match = { namespace = "^demiarch-bar-panel-backdrop$" }, dim_around = true, blur = true })
 hl.layer_rule({ name = "bar-blur", match = { namespace = "^waybar$" }, blur = true, ignore_alpha = 0.3 })
 hl.layer_rule({
   name = "notifications-blur",

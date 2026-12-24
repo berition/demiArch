@@ -1,0 +1,355 @@
+#!/usr/bin/env bash
+# Tests for the bottom-right bar panels (demiArch #122): GTK3 Sound and Bluetooth apps,
+# corner placement from the bar, Settings Hub registration, and mocked pactl / bluetoothctl
+# backends. Runs headless with no GTK window and no PipeWire or BlueZ daemon.
+set -uo pipefail
+
+here=$(dirname "$(readlink -f "$0")")
+repo=$(dirname "$here")
+shared=$repo/desktops/shared
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+
+passed=0 failed=0
+check() {
+  local name=$1 cmd=$2
+  if eval "$cmd"; then
+    printf '  PASS  %s\n' "$name"; passed=$((passed + 1))
+  else
+    printf '  FAIL  %s\n' "$name"; failed=$((failed + 1))
+  fi
+}
+
+run_sound_python_tests() {
+  PYTHONDONTWRITEBYTECODE=1 python3 - "$shared/hypr/sound.py" "$work" <<'PY'
+import importlib.util
+import json
+import os
+import stat
+import sys
+import unittest
+
+sound_path = sys.argv[1]
+work = sys.argv[2]
+spec = importlib.util.spec_from_file_location("sound", sound_path)
+sound = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(sound)
+
+
+def make_mock(name, body):
+    path = os.path.join(work, name)
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write("#!/usr/bin/env python3\n" + body)
+    os.chmod(path, os.stat(path).st_mode | stat.S_IEXEC)
+    return path
+
+
+class TestSoundParsing(unittest.TestCase):
+    def test_volume_percent_from_channels(self):
+        self.assertEqual(
+            sound._volume_percent({"front-left": {"value_percent": "40%"},
+                                   "front-right": {"value_percent": "50%"}}),
+            45,
+        )
+
+    def test_short_list(self):
+        items = sound.parse_short_list("0\talsa_output.pci\tPipeWire\ts16le\tRUNNING\n", "sink")
+        self.assertEqual(items[0]["name"], "alsa_output.pci")
+
+    def test_json_devices_mark_default(self):
+        payload = [{
+            "index": 1,
+            "name": "alsa_output.pci",
+            "description": "Speakers",
+            "mute": False,
+            "volume": {"mono": {"value_percent": "70%"}},
+        }]
+        items = sound.parse_json_devices(payload, "sink", "alsa_output.pci")
+        self.assertTrue(items[0]["default"])
+        self.assertEqual(items[0]["volume"], 70)
+        self.assertEqual(items[0]["description"], "Speakers")
+
+
+class TestSoundStateAndActions(unittest.TestCase):
+    def test_collect_state_from_json(self):
+        mock = make_mock("pactl-json", r'''
+import json, sys
+args = sys.argv[1:]
+if args == ["info"]:
+    print("Default Sink: alsa_output.pci")
+    print("Default Source: alsa_input.pci")
+elif args == ["get-default-sink"]:
+    print("alsa_output.pci")
+elif args == ["get-default-source"]:
+    print("alsa_input.pci")
+elif args[:3] == ["-f", "json", "list"] and args[3] == "sinks":
+    print(json.dumps([{
+        "index": 1, "name": "alsa_output.pci", "description": "Speakers",
+        "mute": False, "volume": {"mono": {"value_percent": "55%"}},
+    }]))
+elif args[:3] == ["-f", "json", "list"] and args[3] == "sources":
+    print(json.dumps([{
+        "index": 2, "name": "alsa_input.pci", "description": "Mic",
+        "mute": False, "volume": {"mono": {"value_percent": "30%"}},
+    }]))
+elif args[:3] == ["-f", "json", "list"] and args[3] == "sink-inputs":
+    print(json.dumps([{
+        "index": 9, "mute": False, "volume": {"mono": {"value_percent": "80%"}},
+        "properties": {"application.name": "Spotify", "media.name": "Playback"},
+    }]))
+''')
+        state = sound.collect_state(pactl=mock)
+        self.assertTrue(state["available"])
+        self.assertEqual(state["sinks"][0]["description"], "Speakers")
+        self.assertTrue(state["sinks"][0]["default"])
+        self.assertEqual(state["streams"][0]["name"], "Spotify")
+
+    def test_pactl_missing(self):
+        state = sound.collect_state(pactl=os.path.join(work, "no-pactl"))
+        self.assertFalse(state["available"])
+        self.assertIn("not installed", state["error"])
+
+    def test_actions_record_safe_argv(self):
+        log = os.path.join(work, "pactl-calls.jsonl")
+        mock = make_mock("pactl-log", f'''
+import json, sys
+with open({log!r}, "a", encoding="utf-8") as fh:
+    fh.write(json.dumps(sys.argv[1:]) + "\\n")
+''')
+        self.assertTrue(sound.set_sink_volume("alsa_output.pci", 40, pactl=mock)["ok"])
+        self.assertTrue(sound.set_sink_mute("alsa_output.pci", True, pactl=mock)["ok"])
+        self.assertTrue(sound.set_default_sink("alsa_output.hdmi", pactl=mock)["ok"])
+        self.assertTrue(sound.set_default_source("alsa_input.pci", pactl=mock)["ok"])
+        self.assertTrue(sound.set_stream_volume(9, 25, pactl=mock)["ok"])
+        with open(log, encoding="utf-8") as fh:
+            calls = [json.loads(line) for line in fh]
+        self.assertEqual(calls[0], ["set-sink-volume", "alsa_output.pci", "40%"])
+        self.assertEqual(calls[1], ["set-sink-mute", "alsa_output.pci", "1"])
+        self.assertEqual(calls[2], ["set-default-sink", "alsa_output.hdmi"])
+        self.assertEqual(calls[3], ["set-default-source", "alsa_input.pci"])
+        self.assertEqual(calls[4], ["set-sink-input-volume", "9", "25%"])
+
+
+suite = unittest.defaultTestLoader.loadTestsFromModule(sys.modules[__name__])
+result = unittest.TextTestRunner(verbosity=0).run(suite)
+sys.exit(0 if result.wasSuccessful() else 1)
+PY
+}
+check "sound backend: pactl JSON/short parsing, default devices, volume and mute actions" \
+  run_sound_python_tests
+
+run_bluetooth_python_tests() {
+  PYTHONDONTWRITEBYTECODE=1 python3 - "$shared/hypr/bluetooth.py" "$work" <<'PY'
+import importlib.util
+import json
+import os
+import stat
+import sys
+import unittest
+
+bt_path = sys.argv[1]
+work = sys.argv[2]
+spec = importlib.util.spec_from_file_location("bluetooth_app", bt_path)
+bt = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(bt)
+
+
+def make_mock(name, body):
+    path = os.path.join(work, name)
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write("#!/usr/bin/env python3\n" + body)
+    os.chmod(path, os.stat(path).st_mode | stat.S_IEXEC)
+    return path
+
+
+class TestBluetoothParsing(unittest.TestCase):
+    def test_parse_show(self):
+        info = bt.parse_show("\n".join([
+            "Controller AA:BB:CC:DD:EE:FF (public)",
+            "	Name: demiArch",
+            "	Powered: yes",
+            "	Discoverable: no",
+            "	Pairable: yes",
+            "	Discovering: no",
+        ]))
+        self.assertTrue(info["available"])
+        self.assertTrue(info["powered"])
+        self.assertEqual(info["address"], "AA:BB:CC:DD:EE:FF")
+        self.assertEqual(info["name"], "demiArch")
+
+    def test_parse_devices_sorts_connected_first(self):
+        raw = "\n".join([
+            "Device 11:22:33:44:55:66 Headphones",
+            "Device AA:BB:CC:DD:EE:01 Keyboard",
+            "Device AA:BB:CC:DD:EE:02 Mouse",
+        ])
+        devices = bt.parse_devices(
+            raw,
+            paired={"11:22:33:44:55:66", "AA:BB:CC:DD:EE:01"},
+            connected={"11:22:33:44:55:66"},
+        )
+        self.assertEqual([d["name"] for d in devices], ["Headphones", "Keyboard", "Mouse"])
+        self.assertTrue(devices[0]["connected"])
+        self.assertTrue(devices[1]["paired"])
+        self.assertFalse(devices[2]["paired"])
+
+
+class TestBluetoothStateAndActions(unittest.TestCase):
+    def test_collect_state(self):
+        mock = make_mock("bluetoothctl-state", r'''
+import sys
+args = sys.argv[1:]
+if args == ["show"]:
+    print("Controller AA:BB:CC:DD:EE:FF (public)")
+    print("	Name: Desk")
+    print("	Powered: yes")
+    print("	Discoverable: no")
+    print("	Pairable: yes")
+    print("	Discovering: no")
+elif args == ["devices"]:
+    print("Device 11:22:33:44:55:66 Headphones")
+    print("Device AA:BB:CC:DD:EE:02 Mouse")
+elif args == ["devices", "Paired"]:
+    print("Device 11:22:33:44:55:66 Headphones")
+elif args == ["devices", "Connected"]:
+    print("Device 11:22:33:44:55:66 Headphones")
+''')
+        state = bt.collect_state(ctl=mock)
+        self.assertTrue(state["available"])
+        self.assertTrue(state["adapter"]["powered"])
+        self.assertEqual(len(state["devices"]), 2)
+        self.assertTrue(state["devices"][0]["connected"])
+
+    def test_missing_bluetoothctl(self):
+        state = bt.collect_state(ctl=os.path.join(work, "no-bluetoothctl"))
+        self.assertFalse(state["available"])
+        self.assertIn("not installed", state["error"])
+
+    def test_actions_record_safe_argv(self):
+        log = os.path.join(work, "bt-calls.jsonl")
+        mock = make_mock("bluetoothctl-log", f'''
+import json, sys
+with open({log!r}, "a", encoding="utf-8") as fh:
+    fh.write(json.dumps(sys.argv[1:]) + "\\n")
+''')
+        self.assertTrue(bt.set_powered(True, ctl=mock)["ok"])
+        self.assertTrue(bt.connect_device("11:22:33:44:55:66", ctl=mock)["ok"])
+        self.assertTrue(bt.disconnect_device("11:22:33:44:55:66", ctl=mock)["ok"])
+        self.assertTrue(bt.remove_device("11:22:33:44:55:66", ctl=mock)["ok"])
+        with open(log, encoding="utf-8") as fh:
+            calls = [json.loads(line) for line in fh]
+        self.assertEqual(calls[0], ["power", "on"])
+        self.assertEqual(calls[1], ["connect", "11:22:33:44:55:66"])
+        self.assertEqual(calls[2], ["disconnect", "11:22:33:44:55:66"])
+        self.assertEqual(calls[3], ["remove", "11:22:33:44:55:66"])
+
+
+suite = unittest.defaultTestLoader.loadTestsFromModule(sys.modules[__name__])
+result = unittest.TextTestRunner(verbosity=0).run(suite)
+sys.exit(0 if result.wasSuccessful() else 1)
+PY
+}
+check "bluetooth backend: adapter/device parsing, mocked state, pair/connect/forget argv" \
+  run_bluetooth_python_tests
+
+check_cli_dumps() {
+  local bin=$work/cli-bin
+  mkdir -p "$bin"
+  cat > "$bin/pactl" <<'MOCK'
+#!/usr/bin/env bash
+case "$*" in
+  info) printf 'Default Sink: sink0\nDefault Source: source0\n' ;;
+  get-default-sink) echo sink0 ;;
+  get-default-source) echo source0 ;;
+  "-f json list sinks") echo '[{"index":1,"name":"sink0","description":"Speakers","mute":false,"volume":{"mono":{"value_percent":"40%"}}}]' ;;
+  "-f json list sources") echo '[{"index":2,"name":"source0","description":"Mic","mute":false,"volume":{"mono":{"value_percent":"20%"}}}]' ;;
+  "-f json list sink-inputs") echo '[]' ;;
+esac
+MOCK
+  cat > "$bin/bluetoothctl" <<'MOCK'
+#!/usr/bin/env bash
+case "$*" in
+  show)
+    printf 'Controller AA:BB:CC:DD:EE:FF (public)\n\tName: Desk\n\tPowered: yes\n\tDiscoverable: no\n\tPairable: yes\n\tDiscovering: no\n'
+    ;;
+  devices) echo "Device 11:22:33:44:55:66 Headphones" ;;
+  "devices Paired") echo "Device 11:22:33:44:55:66 Headphones" ;;
+  "devices Connected") ;;
+esac
+MOCK
+  chmod +x "$bin/pactl" "$bin/bluetoothctl"
+  local sound_out bt_out
+  sound_out=$(PATH=$bin:$PATH PYTHONDONTWRITEBYTECODE=1 bash "$shared/hypr/sound.sh" --dump) || return 1
+  bt_out=$(PATH=$bin:$PATH PYTHONDONTWRITEBYTECODE=1 bash "$shared/hypr/bluetooth.sh" --dump) || return 1
+  python3 -c 'import json,sys; d=json.loads(sys.argv[1]); assert d["available"] and d["sinks"][0]["volume"]==40' "$sound_out" || return 1
+  python3 -c 'import json,sys; d=json.loads(sys.argv[1]); assert d["available"] and d["devices"][0]["paired"]' "$bt_out"
+}
+check "wrappers: sound.sh --dump and bluetooth.sh --dump print JSON state" \
+  check_cli_dumps
+
+check "waybar: sound, network and bluetooth open GTK corner panels, not pavucontrol, bluetui or Ghostty" \
+  'python3 - "$shared/waybar/config.jsonc" <<'\''PY'\''
+import json, re, sys
+bars = json.loads(re.sub(r"^ *//.*$", "", open(sys.argv[1]).read(), flags=re.M))
+bottom = next(b for b in bars if "pulseaudio" in b)
+assert bottom["pulseaudio"]["on-click"] == "~/.config/hypr/sound.sh --anchor southeast"
+assert bottom["network"]["on-click"] == "~/.config/hypr/network-manager.sh --anchor southeast"
+assert bottom["bluetooth"]["on-click"] == "~/.config/hypr/bluetooth.sh --anchor southeast"
+assert bottom["custom/notifications"]["on-click"] == "swaync-client -t -sw"
+PY
+! grep -Eq "pavucontrol|bluetui|ghostty --class=org.demiarch.float -e bluetui" "$shared/waybar/config.jsonc"'
+
+check "settings-apps: Sound and Bluetooth are registered like Network Manager" \
+  'desktop-file-validate "$shared/settings-apps/demiarch-sound.desktop" && desktop-file-validate "$shared/settings-apps/demiarch-bluetooth.desktop" && grep -q "^X-demiArch-Action=sound.sh$" "$shared/settings-apps/demiarch-sound.desktop" && grep -q "^X-demiArch-Action=bluetooth.sh$" "$shared/settings-apps/demiarch-bluetooth.desktop"'
+
+check "hub launch stays a floating window: settings.sh launch does not pass --anchor" \
+  'grep -q "X-demiArch-Action=sound.sh" "$shared/settings-apps/demiarch-sound.desktop" && ! grep -q -- "--anchor" "$shared/settings-apps/demiarch-sound.desktop" "$shared/settings-apps/demiarch-bluetooth.desktop" "$shared/settings-apps/demiarch-network-manager.desktop"'
+
+check "profiles: sound, bluetooth, bar-panel and gtk helper linked in both standard and tiling" \
+  'for d in standard tiling; do
+    for f in sound.sh sound.py bluetooth.sh bluetooth.py bar-panel.sh demiarch_gtk.py network-manager.sh network-manager.py; do
+      grep -q "shared/hypr/$f:hypr/$f" "$repo/desktops/$d/profile.conf" || exit 1
+    done
+  done'
+
+check "packages: pavucontrol and bluetui are no longer installed for the bar" \
+  '! grep -q pavucontrol "$repo/packages/waybar.conf" && ! grep -q bluetui "$repo/packages/bluetooth.conf"'
+
+check "corner panel helper: southeast pill look, outside-click backdrop, hold-open for typing" \
+  'grep -q "class CornerPanelWindow" "$shared/hypr/demiarch_gtk.py" && grep -q "demiarch-bar-panel-backdrop" "$shared/hypr/demiarch_gtk.py" && grep -q "border-radius: 7px 0 0 0" "$shared/hypr/demiarch_gtk.py" && grep -q "set_hold_open" "$shared/hypr/demiarch_gtk.py" && grep -q "set_hold_open" "$shared/hypr/network-manager.py" && grep -q "set_hold_open" "$shared/hypr/bluetooth.py"'
+
+check "toggle: bar launchers source bar-panel.sh so the same button closes the panel" \
+  'grep -q "bar-panel.sh" "$shared/hypr/sound.sh" && grep -q "bar-panel.sh" "$shared/hypr/bluetooth.sh" && grep -q "bar-panel.sh" "$shared/hypr/network-manager.sh" && grep -q "bar_panel_toggle" "$shared/hypr/bar-panel.sh"'
+
+check_toggle() {
+  local runtime=$work/run
+  mkdir -p "$runtime"
+  # A fake panel process that stays up until killed.
+  sleep 30 &
+  local pid=$!
+  printf 'sound %s\n' "$pid" > "$runtime/demiarch-bar-panel.$(id -u)"
+  XDG_RUNTIME_DIR=$runtime bash -c 'source "$1"; bar_panel_toggle sound' _ "$shared/hypr/bar-panel.sh"
+  local rc=$?
+  if kill -0 "$pid" 2>/dev/null; then
+    kill "$pid" 2>/dev/null || true
+    return 1
+  fi
+  wait "$pid" 2>/dev/null || true
+  [[ $rc == 0 ]]
+}
+check "toggle: pressing the same bar panel button closes the running panel" \
+  check_toggle
+
+check "keyboard: Super+A opens the GTK Sound window, not pavucontrol" \
+  'grep -q "sound.sh" "$shared/hypr/binds.lua" && ! grep -q pavucontrol "$shared/hypr/binds.lua"'
+
+check "syntax & lint: Python compiles and ShellCheck is clean" \
+  'python3 -c "import py_compile, sys
+for src, dst in zip(sys.argv[1:4], sys.argv[4:]):
+    py_compile.compile(src, cfile=dst, doraise=True)" \
+    "$shared/hypr/sound.py" "$shared/hypr/bluetooth.py" "$shared/hypr/demiarch_gtk.py" \
+    "$work/sound.pyc" "$work/bt.pyc" "$work/gtk.pyc" &&
+   shellcheck -S warning "$shared/hypr/sound.sh" "$shared/hypr/bluetooth.sh" "$shared/hypr/bar-panel.sh" "$shared/hypr/network-manager.sh" "$here/test-bar-panels.sh"'
+
+printf '\n%d passed, %d failed\n' "$passed" "$failed"
+(( failed == 0 ))

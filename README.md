@@ -99,7 +99,15 @@ they read as one piece.
   `mpvpaper`) both work, and [matugen](https://github.com/InioX/matugen)
   recolors the desktop to match.
 - **Network Manager** — a native Python + GTK3 window for Wi-Fi, wired
-  connections, VPNs, and saved profiles, also opened from the network pill.
+  connections, VPNs, and saved profiles. From the network pill it opens as a
+  bottom-right corner panel; from the Settings Hub or the app launcher it
+  stays a floating window.
+- **Sound** — a native Python + GTK3 window for volume, mute, and the
+  default speakers, headphones and microphone, replacing `pavucontrol`.
+  The sound pill opens it in the bottom-right corner.
+- **Bluetooth** — a native Python + GTK3 window to turn Bluetooth on or
+  off and to pair, connect or forget devices, replacing `bluetui`. The
+  Bluetooth pill opens it in the bottom-right corner.
 
 ### Menus, icons, and polish
 

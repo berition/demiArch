@@ -2248,6 +2248,12 @@ check "matugen: every post_hook is bounded by a timeout, swaync-client and hyprc
 check "network manager: native GTK3 app, nmcli backend, Waybar + Settings Hub wiring (mocked)" \
   bash "$repo/tests/test-network-manager.sh"
 
+# Bar corner panels (demiArch #122): Network, Sound and Bluetooth opened from the bottom-right
+# bar sit in the southeast corner and close on a click outside; Sound and Bluetooth are GTK3
+# apps registered in the Settings Hub, replacing pavucontrol and bluetui.
+check "bar panels: Network, Sound and Bluetooth corner panels, GTK3 apps, hub + bar wiring (mocked)" \
+  bash "$repo/tests/test-bar-panels.sh"
+
 # fastfetch: PSY's Dec 12 config with the dA logo, psy-gradient, bash and nushell integration,
 # and the matugen _base.conf palette.
 check "fastfetch: dA logo config, psy-gradient fallbacks, bash/nushell banner, profiles and matugen _base.conf" \
