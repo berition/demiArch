@@ -1109,6 +1109,9 @@ class NetworkManagerWindow:
 
     def _confirm_forget(self, name):
         Gtk = self.Gtk
+        # The modal confirmation takes focus from the corner panel. Without hold-open,
+        # CornerPanelWindow closes on focus-out after 120 ms and takes this dialog with it.
+        self._hold_open(True)
         dialog = Gtk.Dialog(
             title=f"Forget {name}?",
             transient_for=self.win,
@@ -1129,8 +1132,11 @@ class NetworkManagerWindow:
         lbl.set_line_wrap(True)
         box.pack_start(lbl, False, False, 0)
         dialog.show_all()
-        resp = dialog.run()
-        dialog.destroy()
+        try:
+            resp = dialog.run()
+        finally:
+            dialog.destroy()
+            self._hold_open(False)
         return resp == Gtk.ResponseType.OK
 
     # ------------------------------------------------------------------ UI callbacks

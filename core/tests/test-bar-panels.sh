@@ -318,6 +318,49 @@ check "packages: pavucontrol and bluetui are no longer installed for the bar" \
 check "corner panel helper: southeast pill look, outside-click backdrop, hold-open for typing" \
   'grep -q "class CornerPanelWindow" "$shared/hypr/demiarch_gtk.py" && grep -q "demiarch-bar-panel-backdrop" "$shared/hypr/demiarch_gtk.py" && grep -q "border-radius: 7px 0 0 0" "$shared/hypr/demiarch_gtk.py" && grep -q "set_hold_open" "$shared/hypr/demiarch_gtk.py" && grep -q "set_hold_open" "$shared/hypr/network-manager.py" && grep -q "set_hold_open" "$shared/hypr/bluetooth.py"'
 
+check_forget_holds_panel() {
+  PYTHONDONTWRITEBYTECODE=1 python3 - "$shared/hypr/network-manager.py" "$shared/hypr/bluetooth.py" "$shared/hypr/sound.py" "$shared/hypr/demiarch_gtk.py" <<'PY'
+import ast
+import sys
+
+nm_path, bt_path, sound_path, gtk_path = sys.argv[1:]
+
+def function_source(path, name):
+    text = open(path, encoding="utf-8").read()
+    tree = ast.parse(text)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.FunctionDef) and node.name == name:
+            return ast.get_source_segment(text, node) or ""
+    raise AssertionError(f"{path}: missing {name}")
+
+forget = function_source(nm_path, "_confirm_forget")
+assert "_hold_open(True)" in forget, "Forget confirmation must hold the corner panel open"
+assert "dialog.run()" in forget
+assert forget.index("_hold_open(True)") < forget.index("dialog.run()"), \
+    "hold-open must be set before the Forget dialog takes focus"
+assert "_hold_open(False)" in forget, "Forget confirmation must release hold-open afterwards"
+
+for path, name in (
+    (nm_path, "_prompt_wifi_password"),
+    (nm_path, "_prompt_edit_profile"),
+    (bt_path, "_prompt_pin"),
+):
+    src = function_source(path, name)
+    hold = "_hold_open(True)" if path == nm_path else "_hold(True)"
+    assert hold in src, f"{name} must hold the corner panel open"
+    assert src.index(hold) < src.index("dialog.run()")
+
+sound = open(sound_path, encoding="utf-8").read()
+assert "Gtk.Dialog" not in sound and "dialog.run()" not in sound
+
+gtk = open(gtk_path, encoding="utf-8").read()
+assert "timeout_add(120, self._close_if_still_unfocused)" in gtk
+assert "if self.hold_open:" in gtk
+PY
+}
+check "forget confirmation: holds the corner panel open while the modal dialog has focus" \
+  check_forget_holds_panel
+
 check "toggle: bar launchers source bar-panel.sh so the same button closes the panel" \
   'grep -q "bar-panel.sh" "$shared/hypr/sound.sh" && grep -q "bar-panel.sh" "$shared/hypr/bluetooth.sh" && grep -q "bar-panel.sh" "$shared/hypr/network-manager.sh" && grep -q "bar_panel_toggle" "$shared/hypr/bar-panel.sh"'
 
