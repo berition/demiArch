@@ -196,9 +196,11 @@ managed_text() {
 }
 
 # desktop_profile_name NAME: the current name of a profile. native was the tiling desktop.
+# hyprland, the installer's name for the desktop, means standard.
 desktop_profile_name() {
   case $1 in
     native) printf 'tiling' ;;
+    hyprland) printf 'standard' ;;
     *)      printf '%s' "$1" ;;
   esac
 }
