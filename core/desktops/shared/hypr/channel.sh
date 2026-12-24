@@ -4,7 +4,8 @@
 # launcher's theme, like Display settings, listing the known channels with the current one
 # marked.
 #
-#   channel.sh            the menu
+#   channel.sh [--anchor CORNER]
+#                         the menu, centred, or in CORNER with --anchor (#167)
 #   channel.sh current    print the saved update channel (main when none is saved)
 #   channel.sh set NAME   save the update channel NAME (main or staging)
 #
@@ -96,6 +97,22 @@ save() {
   return "$rc"
 }
 
+# --anchor CORNER (#167): the menu opens in the corner of the rofi menu it was opened from,
+# such as the Settings Hub in the top-left corner or the app drawer in the bottom-left
+# corner. settings.sh passes that corner as --anchor; the app drawer leaves it in
+# DEMIARCH_ROFI_ANCHOR, which is used when no --anchor is given. Without either the menu stays centred.
+anchor_given=0
+for arg in "$@"; do
+  [[ $arg == --anchor || $arg == --anchor=* ]] && anchor_given=1
+done
+# shellcheck source=core/desktops/shared/hypr/rofi-anchor.sh
+source "$here/rofi-anchor.sh"
+rofi_anchor_take "$@"
+set -- "${rofi_anchor_rest[@]}"
+if (( ! anchor_given )) && [[ -n ${DEMIARCH_ROFI_ANCHOR:-} ]]; then
+  rofi_anchor_take --anchor "$DEMIARCH_ROFI_ANCHOR"
+fi
+
 case ${1:-menu} in
   current) current; echo; exit ;;
   set)     save "${2:-}"; exit ;;
@@ -116,11 +133,13 @@ while read -r name; do
 done < <(known_channels "$now")
 
 "$here/rofi-backdrop.sh"  # blur and dim behind the bars while rofi is open (#29)
+rofi_anchor_theme
 
 lines=${#names[@]}
 index=$(printf '%s\n' "${rows[@]}" \
   | rofi -dmenu -i -no-custom -format i -p "Update channel: $now" \
-      -theme-str "window { width: 420px; height: 0px; } listview { lines: $lines; fixed-height: false; } inputbar { children: [ prompt, entry ]; spacing: 8px; } prompt { text-color: @primary; }") || exit 0
+      "${rofi_anchor_args[@]}" \
+      -theme-str "window { width: 420px; height: 0px; } listview { lines: $lines; fixed-height: false; } inputbar { children: [ prompt, entry ]; spacing: 8px; } prompt { text-color: @primary; }" "${rofi_anchor_late_args[@]}") || exit 0
 
 [[ $index =~ ^[0-9]+$ && $index -lt ${#names[@]} ]] || exit 0
 pick=${names[$index]}

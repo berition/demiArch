@@ -35,10 +35,13 @@ export MOCK=$work/mock HOME=$work/home XDG_RUNTIME_DIR=$work/run XDG_CONFIG_HOME
 
 cat > "$work/bin/rofi" <<'MOCKROFI'
 #!/usr/bin/env bash
-# Mock rofi: logs its arguments, answers nothing (as Escape does).
+# Mock rofi: logs its arguments and the corner passed on in DEMIARCH_ROFI_ANCHOR, and
+# answers nothing (as Escape does), unless $MOCK/answers has a line, which it picks.
 cat > /dev/null
 printf '%s\n' "$*" >> "$MOCK/rofi-args"
 printf '%s\0' "$@" > "$MOCK/rofi-argv"
+printf '%s\n' "${DEMIARCH_ROFI_ANCHOR-unset}" >> "$MOCK/rofi-env"
+if [[ -s $MOCK/answers ]]; then head -n 1 "$MOCK/answers"; exit 0; fi
 exit 1
 MOCKROFI
 chmod +x "$work/bin/rofi"
@@ -50,6 +53,8 @@ export PATH
 run() {
   : > "$MOCK/rofi-args"
   rm -f "$MOCK/rofi-argv"
+  : > "$MOCK/rofi-env"
+  rm -f "$MOCK/answers"
   rm -f "$work/run"/*.lock
   bash "$installed/$1" "${@:2}" >/dev/null 2>&1
   args=$(cat "$MOCK/rofi-args" 2>/dev/null)
@@ -372,5 +377,48 @@ else
   echo "skip rofi is not installed: bottom-up theme parsing not checked with rofi"
 fi
 
+# Update channel menu from a corner menu (demiArch #167).
+unset DEMIARCH_ROFI_ANCHOR
+chan_log() { grep -- "-p Update channel:" "$MOCK/rofi-args"; }
+run channel.sh
+check "channel: opened on its own, the menu stays centred"   '[[ $args == *"-p Update channel:"* && $args != *location* && $args != *click-to-exit* ]]'
+run channel.sh --anchor northwest
+check "channel --anchor northwest: top-left corner, only the bottom right corner rounded, top and left borders hidden"   '[[ $args == *"-no-click-to-exit -theme-str window { location: northwest; anchor: northwest; x-offset: 0; y-offset: -$height; border-radius: 0 0 7px 0; border: 0 3px 3px 0; } -theme-str window { width: 420px;"* ]]'
+run channel.sh --anchor southwest
+check "channel --anchor southwest: bottom-left corner, bottom-up layout after its own size theme"   '[[ $args == *"-theme-str window { width: 420px;"*" -no-click-to-exit -theme-str window { location: southwest; anchor: southwest; x-offset: 0; y-offset: $height; border-radius: 0 7px 0 0; border: 3px 3px 0 0; } mainbox"* ]]'
+DEMIARCH_ROFI_ANCHOR=southwest run channel.sh
+check "channel: the app drawer's corner in DEMIARCH_ROFI_ANCHOR places the menu"   '[[ $args == *"location: southwest;"* ]]'
+DEMIARCH_ROFI_ANCHOR=southwest run channel.sh --anchor center
+check "channel: an explicit --anchor wins over DEMIARCH_ROFI_ANCHOR"   '[[ $args != *location* ]]'
+out=$(bash "$installed/channel.sh" --anchor northwest current 2>&1)
+check "channel: current still works with --anchor" '[[ $out == main || $out == staging ]]'
+err=$(bash "$installed/channel.sh" bogus 2>&1 >/dev/null); rc=$?
+check "channel: an unknown option is still refused" '[[ $rc != 0 && $err == *"unknown option bogus"* ]]'
+
+# The Settings Hub passes its corner to the Update channel menu.
+hub_picks_channel() {  # settings.sh [ARGS]: open the hub, pick Update channel (row 5)
+  : > "$MOCK/rofi-args"
+  printf '5\n' > "$MOCK/answers"
+  bash "$installed/$1" "${@:2}" >/dev/null 2>&1
+  args=$(chan_log)
+}
+hub_picks_channel settings.sh --anchor northwest
+check "settings hub --anchor northwest: Update channel opens in the top-left corner"   '[[ $args == *"location: northwest;"* ]]'
+hub_picks_channel settings.sh
+check "settings hub opened centred: Update channel stays centred"   '[[ $args == *"-p Update channel:"* && $args != *location* ]]'
+
+# The app drawer starts the desktop entry, "settings.sh launch update-channel".
+run launcher.sh --anchor southwest
+check "launcher --anchor southwest: apps started from the drawer get DEMIARCH_ROFI_ANCHOR=southwest"   '[[ $(cat "$MOCK/rofi-env") == southwest ]]'
+run launcher.sh
+check "launcher opened centred: apps started from the drawer get DEMIARCH_ROFI_ANCHOR=center"   '[[ $(cat "$MOCK/rofi-env") == center ]]'
+: > "$MOCK/rofi-args"; rm -f "$MOCK/answers"
+DEMIARCH_ROFI_ANCHOR=southwest bash "$installed/settings.sh" launch update-channel >/dev/null 2>&1
+args=$(chan_log)
+check "app drawer --anchor southwest: Update channel from its desktop entry opens in the bottom-left corner"   '[[ $args == *"location: southwest;"* ]]'
+: > "$MOCK/rofi-args"
+DEMIARCH_ROFI_ANCHOR=center bash "$installed/settings.sh" launch update-channel >/dev/null 2>&1
+args=$(chan_log)
+check "app drawer opened centred: Update channel from its desktop entry stays centred"   '[[ $args == *"-p Update channel:"* && $args != *location* ]]'
 printf '\n%d passed, %d failed\n' "$passed" "$failed"
 (( failed == 0 ))
