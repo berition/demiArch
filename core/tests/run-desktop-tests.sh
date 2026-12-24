@@ -1850,6 +1850,24 @@ check "a hand-copied update-grok-bot is replaced by the demiArch one" grok_bot_a
 check "matugen colors both desktops from the wallpaper, the default one, or the screen" wallpaper_colors
 check "both desktops get PSY's plugins, standard adds title bars, all guarded" plugins_ok
 
+# #119: windows whose apps draw their own title bar get no second one from hyprbars. The patched
+# hyprbars hides its bar on them (hide_on_csd), turned on in Standard, where the bars are on.
+# No per-app no_bar rules.
+hyprbars_hides_on_own_titlebars() {
+  local patch=$repo/desktops/shared/hypr/patches/hyprbars-hide-on-csd.patch
+  local common=$repo/desktops/shared/hypr/mode-common.lua script=$repo/desktops/shared/hypr/plugins.sh
+  [[ -s $patch ]] || return 1
+  grep -q 'plugin:hyprbars:hide_on_csd' "$patch" && grep -q 'mostRecentlyRequested' "$patch" || return 1
+  grep -q 'diff --git a/hyprbars/' "$patch" || return 1
+  grep -q 'patch_source "$name" "$src"' "$script" && grep -q 'reset -q --hard HEAD' "$script" || return 1
+  grep -q "printf 'patch=%s %s" "$script" || return 1
+  # Standard turns it on; Tiling keeps the bars off and does not set it.
+  sed -n '/^else$/,/^end$/p' "$common" | grep -q 'hide_on_csd = true' || return 1
+  ! sed -n '/^if mode == "tiling" then$/,/^else$/p' "$common" | grep -q 'hide_on_csd' || return 1
+  ! grep -rq 'hyprbars:no_bar' "$repo/desktops/shared/hypr/rules.lua" || return 1
+}
+check "hyprbars leaves out windows that draw their own title bar (#119)" hyprbars_hides_on_own_titlebars
+
 # demiarch mode: Standard and Tiling are two modes of one desktop. The choice is kept in
 # ~/.local/state/demiarch/desktop-mode; switching reloads Hyprland, moves open windows between
 # floating and tiled, and refreshes the bar's mode button (SIGRTMIN+9) without restarting Waybar.
