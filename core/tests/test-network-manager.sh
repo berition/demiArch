@@ -305,12 +305,12 @@ check "wrapper: network-manager.sh --dump runs network-manager.py and outputs va
   check_cli_dump
 
 # ────────────────────────────────────────────────────── 3. Desktop & Hyprland wiring ──
-check "waybar: network module clicks launch ~/.config/hypr/network-manager.sh (not nmtui)" \
+check "waybar: network module clicks launch ~/.config/hypr/network-manager.sh --anchor southeast (not nmtui)" \
   'python3 - "$shared/waybar/config.jsonc" <<'\''PY'\''
 import json, re, sys
 bars = json.loads(re.sub(r"^ *//.*$", "", open(sys.argv[1]).read(), flags=re.M))
 net = next(b["network"] for b in bars if "network" in b)
-assert net["on-click"] == "~/.config/hypr/network-manager.sh", net["on-click"]
+assert net["on-click"] == "~/.config/hypr/network-manager.sh --anchor southeast", net["on-click"]
 PY
 ! grep -q "nmtui" "$shared/waybar/config.jsonc"'
 
@@ -326,6 +326,9 @@ check "profiles: network-manager.sh, network-manager.py, and demiarch_gtk.py lin
 
 check "hyprland & gtk3: uses demiarch_gtk (org.demiarch.float) and rules.lua floats/centers it" \
   'grep -q "import demiarch_gtk" "$shared/hypr/network-manager.py" && grep -q "org.demiarch.float" "$shared/hypr/demiarch_gtk.py" && grep -q "org.demiarch.float" "$shared/hypr/rules.lua"'
+
+check "bar panel: --anchor southeast opens a corner panel and password/edit steps hold it open" \
+  'grep -q -- "--anchor southeast" "$shared/hypr/network-manager.py" && grep -q "set_hold_open" "$shared/hypr/network-manager.py" && grep -q "CornerPanelWindow" "$shared/hypr/demiarch_gtk.py" && grep -q "bar-panel.sh" "$shared/hypr/network-manager.sh"'
 
 check "syntax & lint: python3 compiles cleanly and shellcheck passes with zero warnings" \
   'python3 -c "import py_compile, sys; py_compile.compile(sys.argv[1], cfile=sys.argv[2], doraise=True)" "$shared/hypr/network-manager.py" "$work/nm.pyc" && shellcheck -S warning "$shared/hypr/network-manager.sh" "$here/test-network-manager.sh"'

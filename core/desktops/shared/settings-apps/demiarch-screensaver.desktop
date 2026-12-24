@@ -10,4 +10,4 @@ Keywords=demiarch;settings;screensaver;idle;effects;ascii;art;preview;lock;scree
 Categories=Settings;DesktopSettings;
 StartupNotify=false
 X-demiArch-Action=screensaver.sh settings
-X-demiArch-Order=37
+X-demiArch-Order=39

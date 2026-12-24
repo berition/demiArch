@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Sound
+GenericName=demiArch settings
+Comment=Change the volume, mute, and default speakers, headphones and microphone
+Icon=multimedia-volume-control
+Exec=bash -c "exec ~/.config/hypr/settings.sh launch sound"
+Keywords=demiarch;settings;sound;audio;volume;mute;speakers;headphones;microphone;pulse;pipewire;
+Categories=Settings;DesktopSettings;HardwareSettings;
+StartupNotify=false
+X-demiArch-Action=sound.sh
+X-demiArch-Order=36

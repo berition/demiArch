@@ -223,7 +223,7 @@
         "headphone": ""
       },
       "tooltip-format": "Sound: click for settings, scroll to change the volume",
-      "on-click": "pavucontrol",
+      "on-click": "~/.config/hypr/sound.sh --anchor southeast",
       "on-click-right": "wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle"
     },
     "network": {
@@ -231,7 +231,7 @@
       "format-ethernet": "󰈀 Wired",
       "format-disconnected": "󰖪 Offline",
       "tooltip-format": "{ifname}: {ipaddr}. Click to change the network",
-      "on-click": "~/.config/hypr/network-manager.sh"
+      "on-click": "~/.config/hypr/network-manager.sh --anchor southeast"
     },
     "bluetooth": {
       "format": " {status}",
@@ -239,7 +239,7 @@
       "format-off": "󰂲 Off",
       "format-disabled": "󰂲 Off",
       "tooltip-format": "Bluetooth: click to pair or connect",
-      "on-click": "ghostty --class=org.demiarch.float -e bluetui"
+      "on-click": "~/.config/hypr/bluetooth.sh --anchor southeast"
     },
     "custom/notifications": {
       "tooltip": false,

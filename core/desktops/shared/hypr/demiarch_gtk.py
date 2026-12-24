@@ -16,6 +16,7 @@ Without GTK3 / python-gobject the import raises ImportError; callers fall back g
 """
 import os
 import re
+import sys
 
 import gi
 gi.require_version("Gtk", "3.0")
@@ -23,6 +24,13 @@ gi.require_version("Gdk", "3.0")
 from gi.repository import Gdk, Gio, GLib, Gtk  # noqa: E402
 
 APP_CLASS = "org.demiarch.float"
+PANEL_CLASS = "org.demiarch.panel"
+PANEL_NAMESPACE = "demiarch-bar-panel"
+BACKDROP_NAMESPACE = "demiarch-bar-panel-backdrop"
+ANCHORS = (
+    "center", "north", "south", "east", "west",
+    "northwest", "northeast", "southwest", "southeast",
+)
 
 # PSY's berition palette, the same defaults as waybar/colors.css.
 DEFAULTS = {
@@ -104,6 +112,85 @@ window.demiarch-settings {{
 .demiarch-settings flowboxchild {{ background-color: transparent; }}
 .demiarch-settings flowboxchild {{ padding: 4px; border-radius: 10px; }}
 .demiarch-settings flowboxchild:selected {{ background-color: alpha({primary}, 0.12); }}
+window.demiarch-panel, .demiarch-panel {{
+  background-color: {surface};
+  color: {text};
+  font-family: "Maple Mono NF", "Noto Sans", sans-serif;
+  font-style: italic;
+  font-size: 11pt;
+}}
+.demiarch-panel headerbar {{
+  background-color: {container};
+  background-image: none;
+  color: {text};
+  border-bottom: 2px solid alpha({primary}, 0.35);
+  min-height: 40px;
+  padding: 4px 8px;
+}}
+.demiarch-panel headerbar .title {{ font-weight: bold; color: {primary}; }}
+.demiarch-panel headerbar .subtitle {{ color: {muted}; }}
+.demiarch-panel button {{
+  background-color: {container};
+  background-image: none;
+  color: {text};
+  border: 1px solid alpha({primary}, 0.35);
+  border-radius: 7px;
+  padding: 4px 12px;
+  text-shadow: none;
+  box-shadow: none;
+}}
+.demiarch-panel button:hover {{ background-color: alpha({primary}, 0.18); border-color: {primary}; }}
+.demiarch-panel button.suggested-action {{
+  background-color: {primary};
+  color: {surface};
+  border-color: {primary};
+}}
+.demiarch-panel button.flat {{ background-color: transparent; border-color: transparent; }}
+.demiarch-panel switch {{
+  background-color: {surface};
+  border: 1px solid alpha({primary}, 0.35);
+  border-radius: 12px;
+}}
+.demiarch-panel switch:checked {{ background-color: {primary}; }}
+.demiarch-panel switch slider {{ background-color: {text}; border-radius: 12px; }}
+.demiarch-panel-frame {{
+  background-color: {surface};
+  border-style: solid;
+  border-color: alpha({primary}, 0.55);
+}}
+.demiarch-panel-frame.southeast {{
+  border-radius: 7px 0 0 0;
+  border-width: 3px 0 0 3px;
+}}
+.demiarch-panel-frame.southwest {{
+  border-radius: 0 7px 0 0;
+  border-width: 3px 3px 0 0;
+}}
+.demiarch-panel-frame.northeast {{
+  border-radius: 0 0 0 7px;
+  border-width: 0 0 3px 3px;
+}}
+.demiarch-panel-frame.northwest {{
+  border-radius: 0 0 7px 0;
+  border-width: 0 3px 3px 0;
+}}
+.demiarch-panel scrolledwindow, .demiarch-panel viewport {{ background-color: transparent; }}
+.demiarch-panel scale trough {{
+  background-color: {container};
+  border-radius: 7px;
+  min-height: 8px;
+}}
+.demiarch-panel scale highlight {{
+  background-color: {primary};
+  border-radius: 7px;
+}}
+.demiarch-panel entry {{
+  background-color: {surface};
+  color: {text};
+  border: 1px solid alpha({primary}, 0.40);
+  border-radius: 7px;
+  padding: 6px 10px;
+}}
 window.demiarch-calendar-overlay {{
   background-color: transparent;
 }}
@@ -332,3 +419,308 @@ class SettingsWindow(Gtk.Window):
             ctx.add_class("error")
         else:
             ctx.remove_class("error")
+
+
+def take_anchor(argv):
+    """Split --anchor CORNER from argv. Returns (anchor or None, remaining args)."""
+    rest = []
+    anchor = None
+    args = list(argv)
+    i = 0
+    while i < len(args):
+        item = args[i]
+        if item == "--anchor" and i + 1 < len(args):
+            value = args[i + 1]
+            i += 2
+        elif item.startswith("--anchor="):
+            value = item.split("=", 1)[1]
+            i += 1
+        else:
+            rest.append(item)
+            i += 1
+            continue
+        if value in ANCHORS and value != "center":
+            anchor = value
+        else:
+            print(f"demiarch_gtk: unknown anchor '{value}', opening as a floating window",
+                  file=sys.stderr)
+    return anchor, rest
+
+
+def panel_pidfile():
+    runtime = os.environ.get("XDG_RUNTIME_DIR") or "/tmp"
+    return os.path.join(runtime, f"demiarch-bar-panel.{os.getuid()}")
+
+
+def write_panel_pid(app_id):
+    path = panel_pidfile()
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(f"{app_id} {os.getpid()}\n")
+    return path
+
+
+def clear_panel_pid(app_id=None):
+    path = panel_pidfile()
+    try:
+        with open(path, encoding="utf-8") as fh:
+            line = fh.read().strip()
+    except OSError:
+        return
+    parts = line.split()
+    if len(parts) != 2:
+        return
+    stored_app, stored_pid = parts
+    if app_id and stored_app != app_id:
+        return
+    if stored_pid != str(os.getpid()):
+        return
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+
+
+def _layer_shell():
+    try:
+        gi.require_version("GtkLayerShell", "0.1")
+        from gi.repository import GtkLayerShell
+        return GtkLayerShell
+    except (ImportError, ValueError):
+        return None
+
+
+def _monitor_for_pointer():
+    display = Gdk.Display.get_default()
+    if display is None:
+        return None, 0
+    seat = display.get_default_seat()
+    pointer = seat.get_pointer() if seat is not None else None
+    if pointer is not None:
+        _screen, x, y = pointer.get_position()
+        monitor = display.get_monitor_at_point(x, y)
+        if monitor is not None:
+            geom = monitor.get_geometry()
+            return monitor, display.get_n_monitors()
+    monitor = display.get_primary_monitor() or display.get_monitor(0)
+    return monitor, display.get_n_monitors()
+
+
+class _PanelBackdrop:
+    """Transparent layer covering the screen so a click outside the panel can close it."""
+
+    def __init__(self, on_click):
+        self.on_click = on_click
+        self.windows = []
+        LayerShell = _layer_shell()
+        display = Gdk.Display.get_default()
+        if LayerShell is None or display is None or not LayerShell.is_supported():
+            return
+        for index in range(display.get_n_monitors()):
+            window = Gtk.Window()
+            window.set_app_paintable(True)
+            visual = window.get_screen().get_rgba_visual()
+            if visual:
+                window.set_visual(visual)
+            LayerShell.init_for_window(window)
+            LayerShell.set_namespace(window, BACKDROP_NAMESPACE)
+            LayerShell.set_layer(window, LayerShell.Layer.TOP)
+            LayerShell.set_exclusive_zone(window, -1)
+            LayerShell.set_keyboard_mode(window, LayerShell.KeyboardMode.NONE)
+            for edge in (LayerShell.Edge.TOP, LayerShell.Edge.BOTTOM,
+                         LayerShell.Edge.LEFT, LayerShell.Edge.RIGHT):
+                LayerShell.set_anchor(window, edge, True)
+            monitor = display.get_monitor(index)
+            if monitor is not None:
+                LayerShell.set_monitor(window, monitor)
+            window.add(Gtk.DrawingArea())
+            window.add_events(Gdk.EventMask.BUTTON_PRESS_MASK)
+            window.connect("button-press-event", self._clicked)
+            window.connect("delete-event", lambda *_: True)
+            self.windows.append(window)
+
+    def _clicked(self, *_):
+        self.on_click()
+        return True
+
+    def show(self):
+        for window in self.windows:
+            window.show_all()
+
+    def hide(self):
+        for window in self.windows:
+            window.hide()
+
+    def destroy(self):
+        for window in self.windows:
+            window.destroy()
+        self.windows = []
+
+
+class CornerPanelWindow(Gtk.Window):
+    """A bar panel flush in a screen corner, with the edge-anchored pill look.
+
+    Opened with --anchor from a Waybar button. A quick view closes on a click outside or
+    Esc. Call set_hold_open(True) while a step needs typing so a stray click does not
+    discard what was entered.
+    """
+
+    def __init__(self, title, width=420, height=560, subtitle=None,
+                 anchor="southeast", app_id="panel"):
+        super().__init__(title=title)
+        self.hold_open = False
+        self.anchor = anchor if anchor in ANCHORS else "southeast"
+        self.app_id = app_id
+        self.set_default_size(width, height)
+        self.set_decorated(False)
+        style(self, "demiarch-panel", "demiarch-settings")
+        self._backdrop = None
+        self._placed = False
+
+        header = Gtk.HeaderBar(title=title, show_close_button=True)
+        if subtitle:
+            header.set_subtitle(subtitle)
+        self.set_titlebar(header)
+        self.header = header
+
+        frame = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        style(frame, "demiarch-panel-frame", self.anchor)
+        self.add(frame)
+        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        frame.pack_start(root, True, True, 0)
+        self.content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        self.content.set_border_width(12)
+        root.pack_start(self.content, True, True, 0)
+        self.status = Gtk.Label(label="", xalign=0)
+        self.status.set_ellipsize(3)
+        style(self.status, "demiarch-status")
+        self.status_box = Gtk.Box()
+        self.status_box.pack_start(self.status, True, True, 0)
+        root.pack_start(self.status_box, False, False, 0)
+
+        self.connect("destroy", self._on_destroy)
+        self.connect("key-press-event", self.on_key_press)
+        self.connect("focus-out-event", self._on_focus_out)
+        write_panel_pid(app_id)
+        # gtk-layer-shell requires init before the window is realized.
+        self._place()
+
+    def set_hold_open(self, hold):
+        """Keep the panel open while a typing step is showing."""
+        self.hold_open = bool(hold)
+        if self._backdrop is not None:
+            if self.hold_open:
+                self._backdrop.hide()
+            else:
+                self._backdrop.show()
+
+    def on_key_press(self, _widget, event):
+        if event.keyval == Gdk.KEY_Escape:
+            if self.hold_open:
+                return False
+            self.close()
+            return True
+        return False
+
+    def add_header_button(self, label, callback, suggested=False, at_start=False):
+        button = Gtk.Button(label=label)
+        if suggested:
+            style(button, "suggested-action")
+        button.connect("clicked", callback)
+        if at_start:
+            self.header.pack_start(button)
+        else:
+            self.header.pack_end(button)
+        return button
+
+    def set_status(self, text, error=False):
+        self.status.set_text(text)
+        ctx = self.status.get_style_context()
+        if error:
+            ctx.add_class("error")
+        else:
+            ctx.remove_class("error")
+
+    def show_all(self):
+        super().show_all()
+        self._place()
+        if self._backdrop is None:
+            self._backdrop = _PanelBackdrop(self._outside_click)
+        if not self.hold_open:
+            self._backdrop.show()
+
+    def _outside_click(self):
+        if self.hold_open:
+            return
+        self.close()
+
+    def _on_focus_out(self, *_):
+        if self.hold_open:
+            return False
+        # Layer-shell panels also close from the backdrop; this covers the fallback window.
+        GLib.timeout_add(120, self._close_if_still_unfocused)
+        return False
+
+    def _close_if_still_unfocused(self):
+        if self.hold_open:
+            return False
+        if not self.has_toplevel_focus():
+            self.close()
+        return False
+
+    def _place(self):
+        if self._placed:
+            return
+        LayerShell = _layer_shell()
+        if LayerShell is not None and LayerShell.is_supported():
+            LayerShell.init_for_window(self)
+            LayerShell.set_namespace(self, PANEL_NAMESPACE)
+            LayerShell.set_layer(self, LayerShell.Layer.OVERLAY)
+            LayerShell.set_exclusive_zone(self, -1)
+            LayerShell.set_keyboard_mode(self, LayerShell.KeyboardMode.ON_DEMAND)
+            anchors = {
+                "southeast": (LayerShell.Edge.BOTTOM, LayerShell.Edge.RIGHT),
+                "southwest": (LayerShell.Edge.BOTTOM, LayerShell.Edge.LEFT),
+                "northeast": (LayerShell.Edge.TOP, LayerShell.Edge.RIGHT),
+                "northwest": (LayerShell.Edge.TOP, LayerShell.Edge.LEFT),
+                "south": (LayerShell.Edge.BOTTOM,),
+                "north": (LayerShell.Edge.TOP,),
+                "east": (LayerShell.Edge.RIGHT,),
+                "west": (LayerShell.Edge.LEFT,),
+            }
+            for edge in anchors.get(self.anchor, anchors["southeast"]):
+                LayerShell.set_anchor(self, edge, True)
+            monitor, _ = _monitor_for_pointer()
+            if monitor is not None:
+                LayerShell.set_monitor(self, monitor)
+            self._placed = True
+            return
+        # Fallback when layer-shell is unavailable: a floating window in the corner.
+        self.set_type_hint(Gdk.WindowTypeHint.DIALOG)
+        display = Gdk.Display.get_default()
+        monitor = display.get_primary_monitor() if display is not None else None
+        if monitor is not None:
+            geom = monitor.get_geometry()
+            width, height = self.get_size()
+            x = geom.x + geom.width - width
+            y = geom.y + geom.height - height
+            if "west" in self.anchor or self.anchor == "west":
+                x = geom.x
+            if "north" in self.anchor or self.anchor == "north":
+                y = geom.y
+            self.move(x, y)
+        self._placed = True
+
+    def _on_destroy(self, *_):
+        if self._backdrop is not None:
+            self._backdrop.destroy()
+            self._backdrop = None
+        clear_panel_pid(self.app_id)
+        Gtk.main_quit()
+
+
+def open_settings_window(title, width, height, subtitle=None, anchor=None, app_id="settings"):
+    """A floating SettingsWindow, or a corner panel when opened from the bar."""
+    if anchor:
+        return CornerPanelWindow(title, width=min(width, 460), height=min(height, 640),
+                                 subtitle=subtitle, anchor=anchor, app_id=app_id)
+    return SettingsWindow(title, width, height, subtitle=subtitle)

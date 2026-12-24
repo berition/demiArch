@@ -679,7 +679,7 @@ desktop_pipewire_setup() {
   fi
   desktop_audio_mark audio-iec958-default-cleared
   if [[ $default == *iec958* ]]; then
-    warn "sound: the default output is still optical S/PDIF (IEC958); pick another one in pavucontrol"
+    warn "sound: the default output is still optical S/PDIF (IEC958); pick another one in Sound settings"
   else
     echo "sound: the default output moved off optical S/PDIF (IEC958), now $default"
   fi
