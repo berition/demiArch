@@ -275,9 +275,11 @@ start() {
   focused=$(hyprctl monitors -j | jq -r '.[] | select(.focused) | .name')
   for m in $(hyprctl monitors -j | jq -r '.[].name'); do
     hyprctl dispatch "hl.dsp.focus({ monitor = \"$m\" })" >/dev/null
+    # The terminal grid rarely matches the screen size. Keep explicit padding at zero and
+    # balance the leftover equally, so the gap is the same on opposite sides (#165).
     hyprctl dispatch "hl.dsp.exec_cmd(\"ghostty --class=$class --background=#000000 \
---background-opacity=1 --window-padding-x=0 --window-padding-y=0 --cursor-style-blink=false \
---confirm-close-surface=false --gtk-single-instance=false -e $0 run\")" >/dev/null
+--background-opacity=1 --window-padding-x=0 --window-padding-y=0 --window-padding-balance=equal \
+--cursor-style-blink=false --confirm-close-surface=false --gtk-single-instance=false -e $0 run\")" >/dev/null
   done
   hyprctl dispatch "hl.dsp.focus({ monitor = \"$focused\" })" >/dev/null
 }

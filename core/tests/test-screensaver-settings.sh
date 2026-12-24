@@ -88,6 +88,8 @@ check "off: start (from hypridle) opens nothing" '! grep -q "exec_cmd" "$MOCK/hy
 : > "$MOCK/hyprctl"
 run preview
 check "off: preview still opens the screensaver" 'grep -q "exec_cmd.*--class=org.demiarch.screensaver" "$MOCK/hyprctl"'
+check "preview: Ghostty centers the terminal grid with equal leftover padding (#165)" \
+  'grep -q -- "--window-padding-x=0" "$MOCK/hyprctl" && grep -q -- "--window-padding-y=0" "$MOCK/hyprctl" && grep -q -- "--window-padding-balance=equal" "$MOCK/hyprctl"'
 run enable
 check "on: enable saves enabled=on" 'grep -qx "enabled=on" "$config"'
 bash "$ss" frobnicate >/dev/null 2>&1; rc=$?
