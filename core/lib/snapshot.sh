@@ -6,8 +6,8 @@
 #
 # Official repositories:
 #   - core/SNAPSHOT holds one line: YYYY-MM-DD, the tested ALA snapshot date for this release.
-#   - /etc/pacman.d/demiarch-snapshot holds the dated ALA Server lines (mirror first, then
-#     archive.archlinux.org).
+#   - /etc/pacman.d/demiarch-snapshot holds the dated ALA Server lines (archive.archlinux.org
+#     first, then the pkgbuild.com mirror).
 #   - /etc/pacman.conf switches [core], [extra] and [multilib] from /etc/pacman.d/mirrorlist
 #     to /etc/pacman.d/demiarch-snapshot (leaving custom user repositories alone).
 #   - /etc/demiarch/state.conf records DEMIARCH_SNAPSHOT="YYYY-MM-DD" and
@@ -22,8 +22,10 @@
 
 DEMIARCH_SNAPSHOT_MIRRORLIST_REL=/etc/pacman.d/demiarch-snapshot
 DEMIARCH_LIVE_MIRRORLIST_REL=/etc/pacman.d/mirrorlist
-DEMIARCH_SNAPSHOT_MIRROR_PRIMARY=https://umea.archive.pkgbuild.com
-DEMIARCH_SNAPSHOT_MIRROR_FALLBACK=https://archive.archlinux.org
+# archive.archlinux.org comes first: umea.archive.pkgbuild.com answered 404/503 for many
+# packages and left oversized .part files behind (#212).
+DEMIARCH_SNAPSHOT_MIRROR_PRIMARY=https://archive.archlinux.org
+DEMIARCH_SNAPSHOT_MIRROR_FALLBACK=https://umea.archive.pkgbuild.com
 
 # snapshot_date_valid DATE: true when DATE is a real YYYY-MM-DD calendar date.
 snapshot_date_valid() {

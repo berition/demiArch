@@ -828,7 +828,18 @@ elif [[ $HW_LIB32_DRIVERS == yes ]]; then
   cp /etc/pacman.conf "$PACMAN_CONF"
   pacman_conf_enable_multilib "$PACMAN_CONF"
 fi
-pacstrap -C "$PACMAN_CONF" -K /mnt "${PACKAGES[@]}"
+# A failed pacstrap is tried again up to twice, after clearing unfinished downloads (*.part)
+# from the package caches, so a stale .part file cannot make every retry fail with HTTP 416 (#212).
+pacstrap_rc=0
+pacstrap -C "$PACMAN_CONF" -K /mnt "${PACKAGES[@]}" || pacstrap_rc=$?
+for pacstrap_attempt in 1 2; do
+  (( pacstrap_rc )) || break
+  warn "pacstrap failed (exit $pacstrap_rc); clearing unfinished downloads and trying again (retry $pacstrap_attempt of 2)"
+  pacman_clear_partial_downloads
+  pacstrap_rc=0
+  pacstrap -C "$PACMAN_CONF" -K /mnt "${PACKAGES[@]}" || pacstrap_rc=$?
+done
+(( pacstrap_rc == 0 )) || die "pacstrap failed (exit $pacstrap_rc) after 3 attempts"
 [[ -z $SNAP_TMP ]] || rm -rf "$SNAP_TMP"
 if [[ -n $INSTALL_SNAPSHOT ]]; then
   DEMIARCH_DESTDIR=/mnt snapshot_apply "$INSTALL_SNAPSHOT"
