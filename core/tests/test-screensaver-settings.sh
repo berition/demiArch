@@ -121,7 +121,7 @@ check "effects: random goes back to the random mix" '[[ $(bash "$ss" get effects
 # What run draws: the loop, ended by the mocked focus change (active window is not the screensaver).
 draw() {
   : > "$MOCK/tte"
-  timeout 8 script -qec "stty cols 120 rows 40; bash '$ss' run" /dev/null >/dev/null 2>&1
+  timeout 8 script -qec "stty cols 120 rows 40; bash '$ss' run" "$work/typescript" >/dev/null 2>&1
 }
 if command -v script >/dev/null; then
   run effects beams
@@ -140,6 +140,10 @@ if command -v script >/dev/null; then
   check "art: logo switches back to the demiArch logo" '[[ $(bash "$ss" get art) == logo ]]'
   draw
   check "art: the screensaver draws screensaver.txt again" 'grep -q -- "-i $XDG_CONFIG_HOME/hypr/screensaver.txt " "$MOCK/tte"'
+  check "run: the canvas still uses the full terminal height" \
+    '[[ -s $MOCK/tte ]] && ! grep -qv -- "--canvas-height 40" "$MOCK/tte"'
+  check "run: the screen and scrollback are cleared before each animation" \
+    'clear=$(printf "\033[H\033[2J\033[3J"); (( $(grep -c . "$MOCK/tte") >= 2 )) && (( $(grep -aFo "$clear" "$work/typescript" | wc -l) >= 2 ))'
 else
   echo "skip run/art drawing checks: script (util-linux) is missing"
 fi

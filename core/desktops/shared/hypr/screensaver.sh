@@ -313,8 +313,12 @@ run() {
   hyprctl eval 'hl.config({ cursor = { invisible = true } })' >/dev/null 2>&1
   printf '\e[?25l'
   while true; do
+    # tte prep_canvas writes a full terminal of rows, then a trailing newline. At the
+    # canvas height that reaches the bottom row, each finished effect scrolls into
+    # scrollback. Clear the screen and the scrollback before the next effect.
+    printf '\e[H\e[2J\e[3J'
     effect=${effects[RANDOM % ${#effects[@]}]}
-    tte -i "$file" --frame-rate 120 --canvas-width 0 --canvas-height $(tput lines) \
+    tte -i "$file" --frame-rate 120 --canvas-width 0 --canvas-height "$(tput lines)" \
       --anchor-canvas c --anchor-text c "$effect" --final-gradient-stops "$a" "$b" \
       --final-gradient-direction horizontal 2>/dev/null &
     while pgrep -u "$uid" -x tte >/dev/null; do
