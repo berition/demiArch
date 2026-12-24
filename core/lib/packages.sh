@@ -564,7 +564,7 @@ module_install() {
   links=$(module_get "$name" links)
   setup=$(module_get "$name" setup)
 
-  local old_stack=$_MODULE_STACK
+  local old_stack=$_MODULE_STACK repo_rc=0
   _MODULE_STACK+="$name "
   local dep
   for dep in $depends; do module_install "$dep" $((depth + 1)); done
@@ -595,7 +595,7 @@ module_install() {
     (( ${#need_aur[@]} ))  && printf 'would build from the AUR: %s\n' "${need_aur[*]}"
   else
     [[ $multilib == yes || $gpu32 == yes ]] && ensure_multilib
-    repo_install "${need_repo[@]}"
+    repo_install "${need_repo[@]}" || repo_rc=$?
     if (( ${#need_aur[@]} )); then
       if aur_vetted "${need_aur[@]}"; then
         log "Building from the AUR (vetted, see packages/aur-vetted.list): ${need_aur[*]}"
@@ -624,16 +624,48 @@ module_install() {
     apply_links "${link_list[@]}"
     run_setup "$setup"
   fi
+  # A failed pacman run must not pass as installed (#148). demiarch install --profile calls this
+  # through "|| rc=1", which switches set -e off in here, so the result is checked afterwards:
+  # every repository package of the module has to be installed now. Packages still missing get
+  # up to two more pacman runs, for just those packages, before they count as not installed.
+  if [[ -z ${DEMIARCH_DRY_RUN:-} && -z ${DEMIARCH_SKIP_PACKAGES:-} ]]; then
+    local -a still_missing=()
+    local attempt retry_rc
+    read -ra still_missing < <(missing_list "$repo")
+    for attempt in 1 2; do
+      (( ${#still_missing[@]} )) || break
+      log "${title:-$name}: trying again to install: ${still_missing[*]} (retry $attempt of 2)"
+      retry_rc=0
+      repo_install "${still_missing[@]}" || retry_rc=$?
+      repo_rc=$retry_rc
+      still_missing=()
+      read -ra still_missing < <(missing_list "$repo")
+    done
+    if (( ${#still_missing[@]} )); then
+      local why=''
+      (( repo_rc )) && why=" (pacman exited with $repo_rc)"
+      warn "${title:-$name}: not installed: ${still_missing[*]}$why"
+      return 1
+    fi
+  fi
   if [[ -z ${DEMIARCH_DRY_RUN:-} ]]; then ok "${title:-$name} is installed"; fi
 }
 
 # install_profile NAME: install every module a desktop profile lists, in order.
 install_profile() {
-  local name reason module
+  local name reason module rc=0 failed_modules=()
   name=$(desktop_profile_name "$1")
   reason=$(desktop_profile_ready "$name") || die "$reason"
   log "Desktop: $(desktop_profile_get "$name" title)"
   for module in $(desktop_wanted_modules "$name"); do
-    DEMIARCH_PROFILE=$name module_install "$module"
+    if ! DEMIARCH_PROFILE=$name module_install "$module"; then
+      rc=1
+      failed_modules+=("$module")
+    fi
   done
+  # Report at the end, so the rest of the desktop is still installed, and fail (#148).
+  if (( rc )); then
+    warn "these parts of the desktop were not installed: ${failed_modules[*]}"
+  fi
+  return "$rc"
 }

@@ -2425,5 +2425,11 @@ check "screenshot: screen frozen before selection, overlay built from source (mo
 check "snapshot pinning: pacman.conf pin, AUR pins, grok-bot live, auto-downgrade, CLI and bar (#3, mocked)" \
   bash "$repo/tests/test-snapshot.sh"
 
+# Fresh install without rofi (demiArch #148): when pacman fails to install a repository package
+# of a module, demiarch install --profile reports it and exits non-zero, instead of printing
+# "is installed" and finishing as if it worked.
+check "packages: a failed pacman install is reported and fails the profile install (#148, mocked)" \
+  bash "$repo/tests/test-rofi-install-148.sh"
+
 printf '\n%d passed, %d failed\n' "$passed" "$failed"
 (( failed == 0 ))
