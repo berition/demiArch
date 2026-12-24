@@ -396,11 +396,11 @@ err=$(bash "$installed/channel.sh" bogus 2>&1 >/dev/null); rc=$?
 check "channel: an unknown option is still refused" '[[ $rc != 0 && $err == *"unknown option bogus"* ]]'
 
 # The Settings Hub passes its corner to the Update channel menu.
-hub_picks_channel() {  # settings.sh [ARGS]: open the hub, pick the Update channel row
+hub_picks_channel() {  # settings.sh [ARGS]: open the hub, pick Update channel
+  local row
+  row=$(bash "$installed/settings.sh" list | awk -F'\t' '$1 == "update-channel" { print NR - 1; exit }')
   : > "$MOCK/rofi-args"
-  # Found by name, so entries added to the hub (Sound and Bluetooth, #122) do not shift it.
-  bash "$installed/settings.sh" list | cut -f1 | grep -nx update-channel | cut -d: -f1 \
-    | awk '{ print $1 - 1 }' > "$MOCK/answers"
+  printf '%s\n' "$row" > "$MOCK/answers"
   bash "$installed/$1" "${@:2}" >/dev/null 2>&1
   args=$(chan_log)
 }

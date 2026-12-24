@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Startup
+GenericName=demiArch settings
+Comment=Choose what launches at Hyprland startup and which workspace each item opens on
+Icon=system-run
+Exec=bash -c "exec ~/.config/hypr/settings.sh launch startup"
+Keywords=demiarch;settings;startup;autostart;login;workspace;apps;
+Categories=Settings;DesktopSettings;
+StartupNotify=false
+X-demiArch-Action=startup.sh settings
+X-demiArch-Order=38

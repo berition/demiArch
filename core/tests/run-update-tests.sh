@@ -404,7 +404,7 @@ install_writes_state() {
     || return 1
   grep -q '> /mnt/etc/demiarch/state.conf' "$installer" || return 1
   local key
-  for key in PROFILE USER REPO_URL REF VERSION RELEASE INSTALLED; do
+  for key in PROFILE USER REPO_URL REF CHANNEL VERSION RELEASE INSTALLED; do
     grep -q "DEMIARCH_$key=\"" "$installer" || return 1
   done
   # The text it writes reads back.
@@ -627,9 +627,9 @@ check "update: a changed CODENAME reaches the installed toolbox" update_brings_n
 update_follows_latest_stable() {
   fresh_machine; saved_state standard; make_remote
   update --no-pacman --no-converge || { cat "$FAKE/out"; return 1; }
-  out_has 'Latest stable release: v9.9.9' && grep -q 'releases/latest' "$FAKE/calls" || return 1
+  out_has '^  Version: .* > 9\.9\.9$' && ! out_has 'Latest stable release' && grep -q 'releases/latest' "$FAKE/calls" || return 1
   fresh_machine; saved_state standard; make_remote
-  update rebuild --no-pacman --no-converge && out_has 'Latest stable release: v9.9.9' || return 1
+  update rebuild --no-pacman --no-converge && out_has '^  Version: .* > 9\.9\.9$' || return 1
   fresh_machine; saved_state standard; make_remote
   update --ref main --no-pacman --no-converge || return 1
   ! out_has 'Latest stable release' || return 1
@@ -833,7 +833,7 @@ channel_defaults_to_main() {
   run channel list && out_has '^\* main' && out_has '^  staging' || return 1
   ! state_get_channel_saved || return 1
   update --no-pacman --no-converge || { cat "$FAKE/out"; return 1; }
-  out_has 'Latest stable release: v9.9.9' && ! out_has 'Update channel:' || return 1
+  out_has '^  Channel: stable$' && out_has '^  Version: .* > 9\.9\.9$' && ! out_has 'Update channel:' || return 1
   [[ $(cat "$TOOLBOX/VERSION") == 9.9.9 ]]
 }
 state_get_channel_saved() { grep -q '^DEMIARCH_CHANNEL=' "$FAKE/root/etc/demiarch/state.conf" 2>/dev/null; }
@@ -847,7 +847,7 @@ channel_persists_and_switches_back() {
   run channel && out_has '^Update channel: staging (the staging branch)' || return 1
   run channel list && out_has '^\* staging' || return 1
   update_by_ref --no-pacman --no-converge || { cat "$FAKE/out"; return 1; }
-  out_has 'Update channel: staging (following staging)' || { cat "$FAKE/out"; return 1; }
+  out_has '^  Channel: staging$' && out_has '^  Drift: #[0-9?]#* > #[0-9][0-9]*$' && ! out_has 'following staging' || { cat "$FAKE/out"; return 1; }
   ! out_has 'Latest stable release' || return 1
   [[ $(cat "$TOOLBOX/VERSION") == 9.9.10-staging ]] || { cat "$FAKE/out"; return 1; }
   [[ $(state_of DEMIARCH_COMMIT) == "$(staging_head)" ]] || return 1
@@ -857,7 +857,7 @@ channel_persists_and_switches_back() {
   channel_is main || return 1
   fresh_toolbox_again
   update --no-pacman --no-converge || { cat "$FAKE/out"; return 1; }
-  out_has 'Latest stable release: v9.9.9' || { cat "$FAKE/out"; return 1; }
+  out_has '^  Channel: stable$' && out_has '^  Version: .* > 9\.9\.9$' || { cat "$FAKE/out"; return 1; }
   [[ $(cat "$TOOLBOX/VERSION") == 9.9.9 ]]
 }
 fresh_toolbox_again() { rm -rf "$TOOLBOX" "$TOOLBOX.previous"; toolbox_copy "$repo" "$TOOLBOX"; DEMIARCH_STATE_FILE=$FAKE/root/etc/demiarch/state.conf state_set DEMIARCH_COMMIT=""; }
@@ -866,7 +866,7 @@ channel_ref_flag_overrides() {
   fresh_machine; saved_state standard; make_remote_with_staging
   run channel staging || return 1
   update --ref v9.9.9 --no-pacman --no-converge || { cat "$FAKE/out"; return 1; }
-  out_has 'Update channel: staging (--ref v9.9.9 is used for this run)' || { cat "$FAKE/out"; return 1; }
+  out_has '^  Channel: staging (--ref v9.9.9 is used for this run)$' && out_has '^  Version: .* > 9\.9\.9$' || { cat "$FAKE/out"; return 1; }
   [[ $(cat "$TOOLBOX/VERSION") == 9.9.9 ]] || return 1
   channel_is staging || return 1
   # The DEMIARCH_REF environment variable overrides too.
@@ -890,7 +890,7 @@ channel_saved_main_beats_saved_ref() {
   run channel main || return 1
   fresh_toolbox_again
   update --no-pacman --no-converge || { cat "$FAKE/out"; return 1; }
-  out_has 'Latest stable release: v9.9.9' && [[ $(cat "$TOOLBOX/VERSION") == 9.9.9 ]]
+  out_has '^  Channel: stable$' && out_has '^  Version: .* > 9\.9\.9$' && [[ $(cat "$TOOLBOX/VERSION") == 9.9.9 ]]
 }
 
 channel_stable_alias_and_bad_names() {
@@ -914,7 +914,7 @@ channel_dry_run_update_says_channel() {
   fresh_machine; saved_state standard; make_remote_with_staging
   run channel staging || return 1
   update --dry-run --no-pacman --no-converge || { cat "$FAKE/out"; return 1; }
-  out_has 'Update channel: staging'
+  out_has '^  Channel: staging$' && out_has '^  Drift: '
 }
 
 check "channel: defaults to main, plain update follows the latest stable release" channel_defaults_to_main
@@ -923,6 +923,51 @@ check "channel: --ref and DEMIARCH_REF override the saved channel for one run" c
 check "channel: a saved channel of main follows the latest stable release over a saved DEMIARCH_REF" channel_saved_main_beats_saved_ref
 check "channel: stable means main, names are case-insensitive, bad names change nothing" channel_stable_alias_and_bad_names
 check "channel: a dry-run update names the staging channel" channel_dry_run_update_says_channel
+
+# The builds (#173): on staging, Drift is the commit count of the installed build and of the
+# staging head; on stable, Version is the installed and the latest release version, no v.
+set_state() { DEMIARCH_STATE_FILE=$FAKE/root/etc/demiarch/state.conf state_set "$@"; }
+staging_count() { git -C "$remote" rev-list --count "$1"; }
+
+build_staging_drift_counts() {
+  fresh_machine; saved_state standard; make_remote_with_staging
+  run channel staging || return 1
+  # Two more staging commits, so the installed build is behind.
+  local installed; installed=$(staging_head)
+  git -C "$remote" -c user.name=t -c user.email=t@t checkout -q staging
+  echo a >> "$remote/staging-notes"; git -C "$remote" -c user.name=t -c user.email=t@t add -A
+  git -C "$remote" -c user.name=t -c user.email=t@t commit -qm "staging a"
+  echo b >> "$remote/staging-notes"; git -C "$remote" -c user.name=t -c user.email=t@t commit -qam "staging b"
+  git -C "$remote" -c user.name=t -c user.email=t@t checkout -q main
+  set_state DEMIARCH_COMMIT="$installed"
+  local want_from want_to
+  want_from=$(staging_count "$installed"); want_to=$(staging_count staging)
+  (( want_to == want_from + 2 )) || return 1
+  update_by_ref --dry-run --no-pacman --no-converge || { cat "$FAKE/out"; return 1; }
+  out_has "^  Channel: staging$" && out_has "^  Drift: #$want_from > #$want_to$" || { cat "$FAKE/out"; return 1; }
+  # Already on the staging head: the same number twice.
+  set_state DEMIARCH_COMMIT="$(staging_head)"
+  update_by_ref --dry-run --no-pacman --no-converge || { cat "$FAKE/out"; return 1; }
+  out_has "^  Drift: #$want_to > #$want_to$" || { cat "$FAKE/out"; return 1; }
+  # No saved commit (a fresh install): the installed build is unknown.
+  set_state DEMIARCH_COMMIT=""
+  update_by_ref --dry-run --no-pacman --no-converge || { cat "$FAKE/out"; return 1; }
+  out_has "^  Drift: #[?] > #$want_to$"
+}
+
+build_stable_versions_without_v() {
+  fresh_machine; saved_state standard; make_remote
+  echo 0.1.22 > "$TOOLBOX/VERSION"
+  update --dry-run --no-pacman --no-converge || { cat "$FAKE/out"; return 1; }
+  out_has '^  Channel: stable$' && out_has '^  Version: 0\.1\.22 > 9\.9\.9$' || { cat "$FAKE/out"; return 1; }
+  ! out_has 'Version:.*v' || { cat "$FAKE/out"; return 1; }
+  # The lines are said once: the hand-over to the new toolbox does not repeat them.
+  update --no-pacman --no-converge || { cat "$FAKE/out"; return 1; }
+  [[ $(grep -c '^  Channel: ' "$FAKE/out") == 1 && $(grep -c '^  Version: ' "$FAKE/out") == 1 ]] || { cat "$FAKE/out"; return 1; }
+}
+
+check "builds: staging shows the installed and available commit counts as Drift (#173)" build_staging_drift_counts
+check "builds: stable shows Channel: stable and Version without the v, once (#173)" build_stable_versions_without_v
 
 # mpvpaper (#61): an existing install without it gets it on the next converge, which is what
 # demiarch update runs. A dry run says it would build it from the AUR and install mpv.

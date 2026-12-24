@@ -13,7 +13,9 @@
 #   core/tests/run-bootstrap-tests.sh
 # ──────────────────────────────────────────────────────────────────────────────────────────────
 set -euo pipefail
-unset DEMIARCH_LIB32_DRIVERS DEMIARCH_LOCAL_CONF DEMIARCH_DRY_RUN DEMIARCH_ALLOW_UNVERIFIED
+unset DEMIARCH_LIB32_DRIVERS DEMIARCH_LOCAL_CONF DEMIARCH_DRY_RUN DEMIARCH_ALLOW_UNVERIFIED \
+  DEMIARCH_CHANNEL DEMIARCH_VERSION DEMIARCH_REPO_URL DEMIARCH_TARBALL_URL \
+  DEMIARCH_TARBALL_SHA256 DEMIARCH_BOOTSTRAP_IN DEMIARCH_REF
 
 tests_directory=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 repository_directory=$(cd "$tests_directory/../.." && pwd)
@@ -90,6 +92,92 @@ else
     env DEMIARCH_TARBALL_URL="$tarball_url" DEMIARCH_TARBALL_SHA256="$tarball_sha256" \
     bash -c 'bash < "$1"' _ "$bootstrap"
 fi
+
+
+# Channel and version selection (demiArch #147): mirror the GitHub archive layout locally
+# under DEMIARCH_REPO_URL=file://... so URL construction, channel/version resolution, and
+# forwarding DEMIARCH_CHANNEL to core/install.sh are tested offline.
+fake_repo=$work_directory/repo
+mkdir -p "$fake_repo/archive/refs/heads" "$fake_repo/archive/refs/tags"
+cp "$tarball_path" "$fake_repo/archive/refs/heads/staging.tar.gz"
+cp "$tarball_path" "$fake_repo/archive/refs/tags/v0.1.22.tar.gz"
+cp "$tarball_path" "$fake_repo/archive/refs/tags/v0.1.23.tar.gz"
+fake_repo_url=file://$fake_repo
+
+check "--help prints bootstrap options without downloading" zero '--channel NAME' \
+  bash "$bootstrap" --help
+check "--help works through a pipe" zero '--version TAG' \
+  bash -c 'bash -s -- --help < "$1"' _ "$bootstrap"
+check "--channel staging fetches staging branch and sets channel" zero \
+  'archive/refs/heads/staging\.tar\.gz.*channel staging, updates follow staging' \
+  env DEMIARCH_REPO_URL="$fake_repo_url" \
+  bash -c 'bash "$1" --channel staging --dry-run | tr "\n" " "' _ "$bootstrap"
+check "--channel=staging through a pipe" zero \
+  'channel staging, updates follow staging' \
+  env DEMIARCH_REPO_URL="$fake_repo_url" \
+  bash -c 'bash -s -- --channel=staging --dry-run < "$1"' _ "$bootstrap"
+check "DEMIARCH_CHANNEL=staging through a pipe" zero \
+  'channel staging, updates follow staging' \
+  env DEMIARCH_REPO_URL="$fake_repo_url" DEMIARCH_CHANNEL=staging \
+  bash -c 'bash -s -- --dry-run < "$1"' _ "$bootstrap"
+check "--channel stable normalizes to main and verifies checksum" zero \
+  'Checksum verified.*channel main, updates follow main' \
+  env DEMIARCH_REPO_URL="$fake_repo_url" DEMIARCH_TARBALL_SHA256="$tarball_sha256" \
+  bash -c 'bash "$1" --channel stable --dry-run | tr "\n" " "' _ "$bootstrap"
+check "--version v0.1.22 fetches tag archive on main channel" zero \
+  'archive/refs/tags/v0\.1\.22\.tar\.gz.*channel main, updates follow main' \
+  env DEMIARCH_REPO_URL="$fake_repo_url" \
+  bash -c 'bash "$1" --version v0.1.22 --dry-run | tr "\n" " "' _ "$bootstrap"
+check "--version 0.1.22 normalizes to v0.1.22" zero \
+  'archive/refs/tags/v0\.1\.22\.tar\.gz' \
+  env DEMIARCH_REPO_URL="$fake_repo_url" \
+  bash "$bootstrap" --version 0.1.22 --dry-run
+check "--channel staging --version v0.1.22 fetches tag and follows staging" zero \
+  'archive/refs/tags/v0\.1\.22\.tar\.gz.*channel staging, updates follow staging' \
+  env DEMIARCH_REPO_URL="$fake_repo_url" \
+  bash -c 'bash "$1" --channel staging --version v0.1.22 --dry-run | tr "\n" " "' _ "$bootstrap"
+check "--channel staging still verifies explicit DEMIARCH_TARBALL_SHA256" nonzero \
+  'checksum mismatch' \
+  env DEMIARCH_REPO_URL="$fake_repo_url" DEMIARCH_TARBALL_SHA256="${tarball_sha256//?/0}" \
+  bash "$bootstrap" --channel staging --dry-run
+check "refuses invalid channel name" nonzero 'invalid channel' \
+  env DEMIARCH_REPO_URL="$fake_repo_url" \
+  bash "$bootstrap" --channel 'bad/name' --dry-run
+check "refuses empty --channel" nonzero '--channel needs a name' \
+  env DEMIARCH_REPO_URL="$fake_repo_url" \
+  bash "$bootstrap" --channel= --dry-run
+check "refuses invalid version tag" nonzero 'invalid version' \
+  env DEMIARCH_REPO_URL="$fake_repo_url" \
+  bash "$bootstrap" --version '../evil' --dry-run
+check "refuses empty --version" nonzero '--version needs a release tag' \
+  env DEMIARCH_REPO_URL="$fake_repo_url" \
+  bash "$bootstrap" --version= --dry-run
+
+printf '2\n' > "$work_directory/choose-staging"
+check "--choose option 2 selects staging" zero \
+  'archive/refs/heads/staging\.tar\.gz.*channel staging, updates follow staging' \
+  env DEMIARCH_REPO_URL="$fake_repo_url" DEMIARCH_BOOTSTRAP_IN="$work_directory/choose-staging" \
+  bash -c 'bash "$1" --choose --dry-run | tr "\n" " "' _ "$bootstrap"
+
+printf '3\nv0.1.22\n' > "$work_directory/choose-version"
+check "--choose option 3 selects specific version" zero \
+  'archive/refs/tags/v0\.1\.22\.tar\.gz.*channel main, updates follow main' \
+  env DEMIARCH_REPO_URL="$fake_repo_url" DEMIARCH_BOOTSTRAP_IN="$work_directory/choose-version" \
+  bash -c 'bash "$1" --choose --dry-run | tr "\n" " "' _ "$bootstrap"
+
+printf '\n' > "$work_directory/choose-default"
+check "--choose empty input defaults to main" zero \
+  'Checksum verified.*channel main, updates follow main' \
+  env DEMIARCH_REPO_URL="$fake_repo_url" DEMIARCH_TARBALL_SHA256="$tarball_sha256" \
+  DEMIARCH_BOOTSTRAP_IN="$work_directory/choose-default" \
+  bash -c 'bash "$1" --choose --dry-run | tr "\n" " "' _ "$bootstrap"
+
+check "core/install.sh accepts --channel staging directly" zero \
+  'channel staging, updates follow staging' \
+  bash "$repository_directory/core/install.sh" --channel staging --dry-run
+check "core/install.sh refuses invalid --channel" nonzero \
+  'is not a valid channel name' \
+  bash "$repository_directory/core/install.sh" --channel 'bad/name' --dry-run
 
 echo; echo "$passed passed, $failed failed"
 (( failed == 0 ))
