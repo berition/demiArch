@@ -57,4 +57,7 @@ exec 9>&-
 "$(dirname "$(readlink -f "$0")")/rofi-backdrop.sh"  # blur and dim behind the bars while rofi is open (#29)
 rofi_anchor_theme
 # South anchors put their placement (with the bottom-up layout, #105) in rofi_anchor_late_args.
+# Apps started from the drawer inherit its corner, so a rofi menu among them (Update
+# channel) opens in the same corner (#167).
+export DEMIARCH_ROFI_ANCHOR=$rofi_anchor
 exec rofi -show drun "${rofi_anchor_args[@]}" "${rofi_anchor_late_args[@]}"

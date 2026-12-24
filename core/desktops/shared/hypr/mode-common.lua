@@ -35,6 +35,14 @@ local mode = saved_mode() or demiarch_default_mode or "standard"
 for i = 1, 5 do
   hl.workspace_rule({ workspace = tostring(i), persistent = true })
 end
+
+-- A new session starts on workspace 1, Hyprland's own default. Start on workspace 3 instead,
+-- the middle of the five and where Grok Bot lives (#141). Only at the start of a session, not
+-- on a reload, so switching modes or changing settings keeps the workspace in view. Nothing
+-- restores the workspace of the previous session, so every login starts on workspace 3.
+hl.on("hyprland.start", function()
+  hl.dispatch(hl.dsp.focus({ workspace = 3 }))
+end)
 hl.bind("SUPER + ALT + M", hl.dsp.exec_cmd("demiarch mode toggle"))
 
 if mode == "tiling" then
@@ -103,8 +111,8 @@ else
     -- Click to focus, like Windows: moving the mouse over a window does not activate it, but
     -- the window under the pointer still gets the scroll wheel.
     input = { follow_mouse = 2 },
-    -- Only the mouse moves the cursor: focusing a window from the taskbar, Alt+Tab or a key
-    -- never warps it there.
+    -- Only the mouse moves the cursor: focusing a window from the taskbar, Alt+Tab or most
+    -- keys never warps it there. Super+H/J/K/L still move the cursor (see the binds below).
     cursor = { no_warps = true },
   })
 
@@ -133,10 +141,25 @@ else
   end)
   hl.bind("SUPER + R", hl.dsp.exec_cmd(home .. "/.config/hypr/launcher.sh"))
   hl.bind("SUPER + E", hl.dsp.exec_cmd("nautilus"))
-  hl.bind("SUPER + L", hl.dsp.exec_cmd("loginctl lock-session"))
+  hl.bind("SUPER + SHIFT + L", hl.dsp.exec_cmd("loginctl lock-session"))
   hl.bind("SUPER + D", hl.dsp.exec_cmd(hypr .. "minimize.sh show-desktop"))
   hl.bind("SUPER + up", hl.dsp.window.fullscreen({ action = "toggle", mode = "maximized" }))
   hl.bind("SUPER + V", hl.dsp.window.float({ action = "toggle" }))
+  -- Focus with H/J/K/L, the same as Tiling. no_warps stays on so taskbar clicks, Alt+Tab
+  -- and other focus changes leave the pointer; these keys still move it to the window.
+  local function focus_dir_and_warp(direction)
+    hl.dispatch(hl.dsp.focus({ direction = direction }))
+    local w = hl.get_active_window()
+    if w == nil or w.at == nil or w.size == nil then return end
+    hl.dispatch(hl.dsp.cursor.move({
+      x = w.at.x + w.size.x / 2,
+      y = w.at.y + w.size.y / 2,
+    }))
+  end
+  hl.bind("SUPER + H", function() focus_dir_and_warp("l") end)
+  hl.bind("SUPER + J", function() focus_dir_and_warp("d") end)
+  hl.bind("SUPER + K", function() focus_dir_and_warp("u") end)
+  hl.bind("SUPER + L", function() focus_dir_and_warp("r") end)
   hl.bind("ALT + mouse:272", hl.dsp.window.drag(), { mouse = true })
 
   -- Minimize: Super+Down, the hyprbars minimize button, an app's own minimize request and the
@@ -188,6 +211,10 @@ else
       bar_padding = 10,
       bar_button_padding = 8,
       bar_precedence_over_border = true,
+      -- Apps that draw their own title bar and buttons (GTK apps, Chromium, Electron, Grok Bot)
+      -- get no hyprbars bar, so each window has one title bar. Steam and other X11 windows keep
+      -- theirs, so they stay draggable. Needs the patched hyprbars that plugins.sh builds.
+      hide_on_csd = true,
       on_double_click = [[hyprctl dispatch 'hl.dsp.window.fullscreen({ action = "toggle", mode = "maximized" })']],
     } } })
     -- Buttons are added right to left: close, maximize, minimize.

@@ -702,7 +702,8 @@ desktop_pipewire_setup() {
 #     way the one-time marker ~/.local/state/demiarch/icon-theme-default is written, and
 #     gsettings is never touched again. Every gsettings call runs as the account with its
 #     session bus, under a short timeout, and a problem is never a failed install or update.
-#     The login does not set the icon theme again (autostart.lua), so a later choice stays.
+#     Later logins do not set the icon theme again (autostart.lua), so a later choice stays. The first
+#     login after a fresh install runs this step once more, from a session (first-login.sh, #144).
 desktop_icons_theme=Papirus-Dark
 desktop_icons_timeout=${DEMIARCH_ICONS_TIMEOUT:-10}
 

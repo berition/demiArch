@@ -3,7 +3,7 @@
 #
 #   plugins.sh build [standard|tiling]  build what plugins.manifest lists for that desktop (default:
 #                                       the one ~/.config/hypr/mode.lua belongs to) as this account
-#   plugins.sh login                    at login (autostart.lua): load the built plugins that match the
+#   plugins.sh login                    at login (via first-login.sh, from autostart.lua): load the built plugins that match the
 #                                       running Hyprland, skip and tell about the others. Never builds,
 #                                       never opens a window, never fails.
 #   plugins.sh list                     what the manifest asks for and what is built
@@ -21,6 +21,9 @@
 #   - At login a plugin loads only if its stamp matches the Hyprland that is running. A plugin built for
 #     another Hyprland is skipped with a notification; the desktop starts as usual without it.
 #   - ~/.local/state/demiarch/plugins-skip (a file) turns all of this off.
+#   - demiArch's own changes to a plugin are patches in patches/ beside this file, named
+#     NAME-WHAT.patch, applied to the pinned source before the build. The stamp records them, so a
+#     new or changed patch rebuilds the plugin on computers that already built it.
 set -uo pipefail
 
 here=$(cd "$(dirname "$(readlink -f "$0")")" && pwd)
@@ -32,6 +35,7 @@ cache=${XDG_CACHE_HOME:-$HOME/.cache}/demiarch/plugins
 skip=$state/plugins-skip
 # The packages whose headers the plugins are compiled against.
 header_packages=(hyprland hyprutils hyprlang aquamarine hyprgraphics hyprcursor)
+patches=$here/patches
 
 # ── the manifest ──────────────────────────────────────────────────────────────────────────────
 MF_VERSION='' MF_COMMIT=''
@@ -93,6 +97,23 @@ stamp() {
   local pkgs
   pkgs=$(pacman -Q "${header_packages[@]}" 2>/dev/null | tr ' \n' '=;')
   printf 'rev=%s\nhyprland=%s\nabi=%s\npackages=%s\n' "$2" "${3%%$'\t'*}" "${3##*$'\t'}" "$pkgs"
+  local f
+  for f in "$patches/$1-"*.patch; do
+    [[ -f $f ]] && printf 'patch=%s %s\n' "${f##*/}" "$(sha256sum < "$f" | cut -d' ' -f1)"
+  done
+  return 0
+}
+
+# patch_source NAME SRC: put the cached source back to the pinned commit (an earlier build may have
+# patched it already), then apply demiArch's patches for NAME.
+patch_source() {
+  local name=$1 src=$2 f
+  git -C "$src" reset -q --hard HEAD && git -C "$src" clean -qfdx || return 1
+  for f in "$patches/$name-"*.patch; do
+    [[ -f $f ]] || continue
+    git -C "$src" apply --whitespace=nowarn "$f" || { echo "patch ${f##*/} does not apply to $name" >&2; return 1; }
+  done
+  return 0
 }
 
 plain() { sed 's/\x1b\[[0-9;]*m//g'; }
@@ -120,6 +141,9 @@ build_one() {
   mkdir -p "$state" "$cache/src" "$outdir"
   if ! fetch_source "$name" "${P_REPO[i]}" "${P_REV[i]}" "$src" > "$log" 2>&1; then
     echo "could not fetch ${P_REPO[i]} at ${P_REV[i]:0:10} (see $log)"; return 1
+  fi
+  if ! patch_source "$name" "$src" >> "$log" 2>&1; then
+    echo "could not patch $name (see $log)"; return 1
   fi
   rm -f "$src/${P_OUT[i]}"
   if ! nice -n 10 make -C "$src/${P_DIR[i]}" -j"$(nproc 2>/dev/null || echo 2)" all >> "$log" 2>&1; then
@@ -201,7 +225,8 @@ verify() {
 
 # ── login ─────────────────────────────────────────────────────────────────────────────────────
 notify() {
-  command -v notify-send >/dev/null && timeout 5 notify-send -a demiArch "$1" "$2" >/dev/null 2>&1
+  # DEMIARCH_PLUGINS_QUIET=1 (first-login.sh, while it still retries): log it, but do not notify.
+  [[ ${DEMIARCH_PLUGINS_QUIET:-0} == 1 ]] || { command -v notify-send >/dev/null && timeout 5 notify-send -a demiArch "$1" "$2" >/dev/null 2>&1; }
   echo "$1: $2" >> "$state/plugins-login.log"
 }
 

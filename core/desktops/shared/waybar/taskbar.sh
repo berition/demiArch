@@ -6,7 +6,8 @@
 #
 #   BUTTON 1  left: focus the window (and switch to its workspace). Clicking the focused window
 #             minimizes it in Standard mode, like the old taskbar's activate. Clicking a
-#             minimized window restores it.
+#             minimized window restores it. Focusing from the taskbar leaves the cursor where
+#             it is; Super+H/J/K/L still warps the cursor to the focused window.
 #   BUTTON 2  middle: close the window
 #   BUTTON 3  right: minimize the window, or bring it back when it is minimized (Standard mode)
 #
@@ -40,6 +41,27 @@ current_mode() {
 
 dispatch() { hyprctl dispatch "$1" >/dev/null 2>&1 || true; }
 
+# Hyprland warps the cursor to a window when hl.dsp.focus runs, unless cursor.no_warps is
+# set. Tiling leaves warps on so Super+H/J/K/L still move the cursor; Standard turns warps
+# off. Saving the pointer and putting it back after the click keeps the taskbar from
+# jumping the cursor in either mode, without changing those key binds.
+cursor_x=''
+cursor_y=''
+save_cursor() {
+  local pos
+  pos=$(hyprctl -j cursorpos 2>/dev/null) || return 0
+  cursor_x=$(jq -r '.x // empty' <<< "$pos" 2>/dev/null)
+  cursor_y=$(jq -r '.y // empty' <<< "$pos" 2>/dev/null)
+  [[ $cursor_x =~ ^-?[0-9]+([.][0-9]+)?$ && $cursor_y =~ ^-?[0-9]+([.][0-9]+)?$ ]] || {
+    cursor_x=''
+    cursor_y=''
+  }
+}
+restore_cursor() {
+  [[ -n $cursor_x && -n $cursor_y ]] || return 0
+  dispatch "hl.dsp.cursor.move({ x = $cursor_x, y = $cursor_y })"
+}
+
 clients=$(hyprctl clients -j 2>/dev/null) || exit 0
 workspace=$(jq -r --arg a "$address" '.[] | select(.address == $a) | .workspace.name' <<< "$clients")
 [[ -n $workspace ]] || exit 0
@@ -65,6 +87,8 @@ toggle_minimize() {
   fi
 }
 
+save_cursor
+
 case $button in
   2) dispatch "hl.dsp.window.close({ $sel })" ;;
   3) toggle_minimize ;;
@@ -77,3 +101,5 @@ case $button in
       focus
     fi ;;
 esac
+
+restore_cursor

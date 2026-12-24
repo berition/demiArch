@@ -93,6 +93,11 @@ launch_app() {
   esac
   local -a words
   read -ra words <<< "$action"
+  # The Update channel menu is a rofi too, so it opens in the corner this hub (or the app
+  # drawer that started this launch) opened in (#167). Other settings apps are not rofi menus.
+  if [[ ${words[0]} == channel.sh && $rofi_anchor != center ]]; then
+    words+=(--anchor "$rofi_anchor")
+  fi
   [[ ${words[0]} == /* || ! -e $here/${words[0]} ]] || words[0]=$here/${words[0]}
   exec "${words[@]}"
 }
@@ -105,7 +110,13 @@ set -- "${rofi_anchor_rest[@]}"
 
 case ${1:-hub} in
   list)   list_apps; exit ;;
-  launch) launch_app "${2:-}"; exit ;;
+  launch)
+    # Started by the app drawer through the desktop entry: the drawer left its corner in
+    # DEMIARCH_ROFI_ANCHOR (#167).
+    if [[ $rofi_anchor == center && -n ${DEMIARCH_ROFI_ANCHOR:-} ]]; then
+      rofi_anchor_take --anchor "$DEMIARCH_ROFI_ANCHOR"
+    fi
+    launch_app "${2:-}"; exit ;;
   hub)    ;;
   -h|--help) sed -n '2,/^set /{ /^#/s/^# \{0,1\}//p }' "$0"; exit 0 ;;
   *) echo "settings.sh: unknown option $1 (hub, list, launch ID)" >&2; exit 1 ;;

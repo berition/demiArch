@@ -1,7 +1,7 @@
 intel-ucode
-nvidia-open
+nvidia-open-dkms
 the kms hook is removed
-NVIDIA_DRIVER="nvidia-open"
+NVIDIA_DRIVER="nvidia-open-dkms"
 Dry run: nothing was changed
 Multilib: switched on
 32-bit graphics: lib32-mesa lib32-nvidia-utils

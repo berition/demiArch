@@ -40,6 +40,8 @@ for dir in borders-plus-plus hyprfocus hyprbars; do
   mkdir -p "$work/github/hyprland-plugins/$dir"
   printf 'all:\n# build: echo built-%s > %s.so\n' "$dir" "$dir" > "$work/github/hyprland-plugins/$dir/Makefile"
 done
+# hyprbars as pinned (2e03a09), so demiArch's hyprbars patch applies to it as it does to the real source.
+cp "$tests_directory/fixtures/hyprbars-2e03a09/"* "$work/github/hyprland-plugins/hyprbars/"
 printf 'all:\n# build: mkdir -p out && echo built-cursors > out/dynamic-cursors.so\n' > "$work/github/hypr-dynamic-cursors/Makefile"
 for r in hyprland-plugins hypr-dynamic-cursors; do
   env "${git_env[@]}" git -C "$work/github/$r" init -q -b main
@@ -330,6 +332,36 @@ check "converge's plugin step runs plugins.sh build as the account and nothing p
 check "leaving hyprpm: its cache is removed when it holds only demiArch's two repositories" migration_removes_the_old_cache
 check "leaving hyprpm: other repositories stay, with a warning to disable them" migration_keeps_other_repositories
 check "leaving hyprpm: a linked or missing cache is left alone" migration_ignores_a_link_and_a_missing_cache
+
+# #119: demiArch's hyprbars patch (hide_on_csd) is applied to the pinned source before the build,
+# also when the cached source was already patched by an earlier build, and is in the stamp.
+src_hyprbars() { echo "$FAKE/home/.cache/demiarch/plugins/src/hyprbars"; }
+patched_build_applies_the_hyprbars_patch() {
+  fresh; plug build standard || { cat "$FAKE/out"; return 1; }
+  grep -q 'hideOnCsd' "$(src_hyprbars)/hyprbars/main.cpp" || return 1
+  grep -q '^patch=hyprbars-hide-on-csd.patch [0-9a-f]\{64\}$' "$(data)/hyprbars.stamp" || return 1
+  ! grep -q '^patch=' "$(data)/hyprfocus.stamp" || return 1
+  # A second build from the cached, already patched source patches it once, not twice.
+  rm -f "$(data)/hyprbars.stamp"
+  plug build standard || { cat "$FAKE/out"; return 1; }
+  [[ $(grep -c 'bool CHyprBar::isHidden()' "$(src_hyprbars)/hyprbars/barDeco.cpp") == 1 ]]
+}
+patched_build_is_up_to_date_afterwards() {
+  fresh; plug build standard || return 1
+  plug build standard || return 1
+  grep -q 'hyprbars: up to date' "$FAKE/out"
+}
+stamp_without_the_patch_rebuilds_hyprbars() {  # an install built before the patch existed
+  fresh; plug build standard || return 1
+  sed -i '/^patch=/d' "$(data)/hyprbars.stamp"
+  plug list > /dev/null 2>&1
+  plug build standard || { cat "$FAKE/out"; return 1; }
+  grep -q 'hyprbars: building' "$FAKE/out" && grep -q 'hyprfocus: up to date' "$FAKE/out" \
+    && grep -q '^patch=hyprbars-hide-on-csd.patch ' "$(data)/hyprbars.stamp"
+}
+check "build: demiArch's hyprbars patch is applied, once, to the pinned source (#119)" patched_build_applies_the_hyprbars_patch
+check "build: a patched hyprbars is up to date on the next build" patched_build_is_up_to_date_afterwards
+check "build: a hyprbars built before the patch is rebuilt, the others are not (#119)" stamp_without_the_patch_rebuilds_hyprbars
 
 echo
 echo "$passed passed, $failed failed"
