@@ -1,4 +1,4 @@
-demiArch keys (Standard mode)
+demiArch keys (Floating mode)
 
 The Windows key is called Super. Hold it, then tap the other key.
 
@@ -27,7 +27,7 @@ The Windows key is called Super. Hold it, then tap the other key.
   Super + Alt + B    next wallpaper from Pictures/wallpapers; the colors follow it
                      (empty folder: the demiArch wallpaper)
   Super + Alt + C    take the colors from what is on the screen
-  Super + Alt + M    switch between Standard and Tiling mode; the mode button in the bottom right
+  Super + Alt + M    switch between Floating and Tiling mode; the mode button in the bottom right
                      panel does the same, or run: demiarch mode toggle
   Super + /          show this list
 
@@ -36,5 +36,5 @@ Mouse: drag a window by its title bar, or hold Super (or Alt) and drag anywhere 
 Resize from any edge, or hold Super and drag with the right button.
 Taskbar: click a window to show it, right-click to minimize, middle-click to close.
 
-Standard and Tiling are two modes of one desktop with the same six panels. This list is for
-Standard mode; in Tiling mode some keys differ (this list stays the one of this install).
+Floating and Tiling are two modes of one desktop with the same six panels. This list is for
+Floating mode; in Tiling mode some keys differ (this list stays the one of this install).

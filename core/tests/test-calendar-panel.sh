@@ -44,7 +44,7 @@ check "Waybar clock click opens the panel" \
 check "clock keeps the locale format and calendar tooltip" \
   'grep -q "\"format\": \"{:%H:%M  %a %d %b}\"" "$shared/waybar/config.jsonc" && grep -q "\"tooltip-format\": \"<tt>{calendar}</tt>\"" "$shared/waybar/config.jsonc"'
 
-for d in standard tiling; do
+for d in floating tiling; do
   check "$d profile links calendar-panel.py" \
     'grep -q "shared/hypr/calendar-panel.py:hypr/calendar-panel.py" "$repo/desktops/'"$d"'/profile.conf"'
 done

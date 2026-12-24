@@ -303,7 +303,7 @@ apply_profile() {
   HOME=$work/apply-$d DEMIARCH_USER=$USER desktop_apply "$d" > "$work/apply-$d.log" 2>&1
 }
 
-for d in standard tiling; do
+for d in floating tiling; do
   apply_profile "$d"
   apps=$work/apply-$d/.local/share/applications
   check "launcher ($d): desktop_apply links every registry entry into ~/.local/share/applications" \
@@ -316,25 +316,25 @@ done
 
 # Dry run says what it would do and writes nothing.
 rm -rf "$work/dry"; mkdir -p "$work/dry"
-HOME=$work/dry DEMIARCH_USER=$USER DEMIARCH_DRY_RUN=1 desktop_apply standard > "$work/dry.log" 2>&1
+HOME=$work/dry DEMIARCH_USER=$USER DEMIARCH_DRY_RUN=1 desktop_apply floating > "$work/dry.log" 2>&1
 check "launcher: a dry run reports the settings app links and creates none" \
   'grep -q "would link .*/.local/share/applications/demiarch-display-settings.desktop" "$work/dry.log" && [[ ! -e $work/dry/.local/share/applications ]]'
 
 # A link of ours to a settings app that was removed from the registry is cleaned up; other
 # files with the same prefix are left alone.
-apps=$work/apply-standard/.local/share/applications
+apps=$work/apply-floating/.local/share/applications
 ln -s "$shared/settings-apps/demiarch-old-tool.desktop" "$apps/demiarch-old-tool.desktop"
 printf '[Desktop Entry]\n' > "$apps/demiarch-mine.desktop"
 ln -s /somewhere/else/demiarch-foreign.desktop "$apps/demiarch-foreign.desktop"
-HOME=$work/apply-standard DEMIARCH_USER=$USER desktop_apply standard > "$work/clean.log" 2>&1
+HOME=$work/apply-floating DEMIARCH_USER=$USER desktop_apply floating > "$work/clean.log" 2>&1
 check "launcher: a stale link to a removed settings app is removed, other demiarch-* files stay" \
   '[[ ! -L $apps/demiarch-old-tool.desktop && -f $apps/demiarch-mine.desktop && -L $apps/demiarch-foreign.desktop && -L $apps/demiarch-keys.desktop ]] && grep -q "removed .*demiarch-old-tool.desktop" "$work/clean.log"'
 
 # A person's own file with the name of an entry is backed up, not lost.
 rm -f "$apps/demiarch-keys.desktop"; printf 'mine\n' > "$apps/demiarch-keys.desktop"
-HOME=$work/apply-standard DEMIARCH_USER=$USER desktop_apply standard > /dev/null 2>&1
+HOME=$work/apply-floating DEMIARCH_USER=$USER desktop_apply floating > /dev/null 2>&1
 check "launcher: an existing file of the person's own is backed up before the link replaces it" \
-  '[[ -L $apps/demiarch-keys.desktop ]] && grep -rq "^mine$" "$work/apply-standard/.local/state/demiarch/backups/"'
+  '[[ -L $apps/demiarch-keys.desktop ]] && grep -rq "^mine$" "$work/apply-floating/.local/state/demiarch/backups/"'
 
 check "launcher: the main launcher is rofi drun, which reads ~/.local/share/applications" \
   'grep -q "exec rofi -show drun" "$shared/hypr/launcher.sh" && grep -q "modes: *\"drun\"" "$shared/rofi/config.rasi"'

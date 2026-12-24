@@ -45,7 +45,7 @@ printf '#!/usr/bin/env bash\nexec "$@"\n' > "$work/bin/sudo"
 chmod +x "$work/bin/pacman" "$work/bin/sudo"
 
 passed=0 failed=0
-# run_profile FAIL: install the standard profile with the fake pacman; FAIL names a package
+# run_profile FAIL: install the floating profile with the fake pacman; FAIL names a package
 # whose install fails (empty: none). FAKE_FAIL_TIMES limits how many install attempts of
 # that package fail (unset: every attempt fails).
 run_profile() {

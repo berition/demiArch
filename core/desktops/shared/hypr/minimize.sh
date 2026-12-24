@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Minimize and restore for Standard mode, shared by every trigger: Super+Down, the hyprbars
+# Minimize and restore for Floating mode, shared by every trigger: Super+Down, the hyprbars
 # minimize button, an app's own minimize request, Super+D and clicks in the taskbar
 # (waybar/taskbar.sh).
 #
@@ -46,11 +46,12 @@ current_mode() {
   local saved=''
   [[ -r $state/desktop-mode ]] && saved=$(head -n 1 "$state/desktop-mode" | tr -d '[:space:]')
   case $saved in
-    standard|tiling) echo "$saved"; return ;;
+    floating|standard) echo floating; return ;;
+    tiling)          echo tiling; return ;;
   esac
   case $(readlink "${XDG_CONFIG_HOME:-$HOME/.config}/hypr/mode.lua" 2>/dev/null) in
     */desktops/tiling/*|*/desktops/native/*) echo tiling ;;
-    *)                                      echo standard ;;
+    *)                                      echo floating ;;
   esac
 }
 
@@ -257,7 +258,7 @@ adopt() {
   done
 }
 
-# Switching to Tiling mode: tags survive a reload, so windows minimized in Standard would show
+# Switching to Tiling mode: tags survive a reload, so windows minimized in Floating would show
 # up tiled in Tiling and vanish again on the way back. Un-minimize everything and drop the
 # saved state. Legacy windows on special:minimized go back to their workspace.
 clear_all() {
@@ -289,7 +290,7 @@ load_clients
 
 case $cmd in
   minimize|toggle)
-    [[ $(current_mode) == standard ]] || exit 0
+    [[ $(current_mode) == floating ]] || exit 0
     [[ -n $arg ]] || arg=$(active_address)
     [[ $arg =~ ^0x[0-9a-fA-F]+$ ]] || exit 0
     if [[ $cmd == minimize ]]; then minimize "$arg"; else toggle "$arg"; fi ;;
@@ -297,10 +298,10 @@ case $cmd in
     [[ $arg =~ ^0x[0-9a-fA-F]+$ ]] || exit 1
     restore "$arg" ;;
   show-desktop)
-    [[ $(current_mode) == standard ]] || exit 0
+    [[ $(current_mode) == floating ]] || exit 0
     show_desktop ;;
   adopt)
-    [[ $(current_mode) == standard ]] || exit 0
+    [[ $(current_mode) == floating ]] || exit 0
     adopt ;;
   clear-all)
     clear_all ;;

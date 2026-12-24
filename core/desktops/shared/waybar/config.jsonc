@@ -1,5 +1,5 @@
 // demiArch desktop: two transparent bars whose module groups are styled in style.css as separate
-// floating pills flush against their screen edges (no margins), the same in Standard and Tiling
+// floating pills flush against their screen edges (no margins), the same in Floating and Tiling
 // mode (like the psyberition.dev demo):
 //   top left      the dA settings button, the active window's title (always shown), then the
 //                 focused app's global menu (File, Edit, …) when it exports one
@@ -9,7 +9,7 @@
 //   bottom center workspaces 1 to 5, each with its own inline taskbar of open windows, each
 //                 workspace its own outer pill holding its open windows as cards, or its number
 //                 card when it is empty; the active one pops up 4px above the others
-//   bottom right  system tray and status, with the Standard / Tiling mode button
+//   bottom right  system tray and status, with the Floating / Tiling mode button
 // Switching modes never changes these bars; only the mode button's icon changes.
 [
   {
@@ -172,7 +172,7 @@
     // Workspaces 1 to 5 are always shown, and each one holds its own inline taskbar: the open
     // windows of that workspace, as icon and title, right after its number. Clicking a window
     // focuses it (switching to its workspace), middle-click closes it, right-click minimizes it
-    // in Standard mode (taskbar.sh). Clicking the number switches to that workspace.
+    // in Floating mode (taskbar.sh). Clicking the number switches to that workspace.
     "hyprland/workspaces": {
       "format": "{name}{windows}",
       "sort-by": "number",
@@ -195,7 +195,7 @@
       "icon-size": 18,
       "spacing": 10
     },
-    // The Standard / Tiling button. "demiarch mode" refreshes it with SIGRTMIN+9.
+    // The Floating / Tiling button. "demiarch mode" refreshes it with SIGRTMIN+9.
     "custom/mode": {
       "exec": "demiarch mode status --waybar",
       "return-type": "json",

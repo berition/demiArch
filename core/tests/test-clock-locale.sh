@@ -162,7 +162,7 @@ source "$repo/lib/common.sh"
 source "$repo/lib/packages.sh"
 # shellcheck source=core/lib/desktop.sh
 source "$repo/lib/desktop.sh"
-for d in standard tiling; do
+for d in floating tiling; do
   if [[ " $(desktop_profile_links "$d" | tr -d '"') " == *" shared/waybar/clock-locale.sh:waybar/clock-locale.sh "* ]]; then
     expect "$d profile links clock-locale.sh" linked linked
   else
@@ -173,7 +173,7 @@ done
 # Deploying the links into a home folder, as install and converge do, twice: the second run
 # changes nothing, and the deployed helper renders the locale format.
 deploy() {
-  HOME=$work/deploy XDG_CONFIG_HOME=$work/deploy/.config desktop_link_profile standard >/dev/null
+  HOME=$work/deploy XDG_CONFIG_HOME=$work/deploy/.config desktop_link_profile floating >/dev/null
 }
 mkdir -p "$work/deploy"
 deploy
@@ -184,7 +184,7 @@ else
   expect "deploy links the executable helper into ~/.config/waybar" linked missing
 fi
 before=$(find "$work/deploy" -printf '%p %l\n' | sort | sha256sum)
-again=$(HOME=$work/deploy XDG_CONFIG_HOME=$work/deploy/.config desktop_link_profile standard)
+again=$(HOME=$work/deploy XDG_CONFIG_HOME=$work/deploy/.config desktop_link_profile floating)
 after=$(find "$work/deploy" -printf '%p %l\n' | sort | sha256sum)
 if [[ $before == "$after" && -z $again && ! -e $work/deploy/.local/state/demiarch/backups ]]; then
   expect "deploying again changes nothing (idempotent)" same same

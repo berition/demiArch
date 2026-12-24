@@ -115,7 +115,7 @@ wired() {
   grep -q 'config-errors.sh watch' "$hypr/autostart.lua" || return 1
   # Started after swaync, inside hyprland.start.
   (( $(grep -n '"swaync"' "$hypr/autostart.lua" | cut -d: -f1) < $(grep -n 'config-errors.sh watch' "$hypr/autostart.lua" | cut -d: -f1) )) || return 1
-  for d in standard tiling; do
+  for d in floating tiling; do
     grep -q 'shared/hypr/config-errors.sh:hypr/config-errors.sh' "$repo/desktops/$d/profile.conf" || return 1
   done
 }

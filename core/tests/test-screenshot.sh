@@ -45,7 +45,7 @@ keys_still_call_script() {
   grep -qF 'hl.bind("Print", hl.dsp.exec_cmd(hypr .. "screenshot.sh"))' "$b" &&
   grep -qF 'hl.bind("SUPER + SHIFT + S", hl.dsp.exec_cmd(hypr .. "screenshot.sh"))' "$b" &&
   grep -qF 'hl.bind("SUPER + ALT + S", hl.dsp.exec_cmd(hypr .. "screenshot.sh"))' "$b" &&
-  grep -q 'shared/hypr/screenshot.sh:hypr/screenshot.sh' "$repo/desktops/standard/profile.conf" &&
+  grep -q 'shared/hypr/screenshot.sh:hypr/screenshot.sh' "$repo/desktops/floating/profile.conf" &&
   grep -q 'shared/hypr/screenshot.sh:hypr/screenshot.sh' "$repo/desktops/tiling/profile.conf"
 }
 check "keys: Print, Super+Shift+S and Super+Alt+S run screenshot.sh on both desktops" keys_still_call_script

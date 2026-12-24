@@ -339,7 +339,7 @@ check "gallery: shared helper uses the org.demiarch.float class and the demiArch
 python3 "$wm" 2>/dev/null
 check "gallery: wallpaper-manager.sh menu launches the GTK3 app"  \
   'grep -qF "wallpaper-manager.py" "$work/hypr/wallpaper-manager.sh"'
-for d in standard tiling; do
+for d in floating tiling; do
   links_ok=1
   grep -q 'shared/hypr/wallpaper-manager.py:hypr/wallpaper-manager.py' "$shared/../$d/profile.conf" || links_ok=0
   grep -q 'shared/hypr/demiarch_gtk.py:hypr/demiarch_gtk.py' "$shared/../$d/profile.conf" || links_ok=0

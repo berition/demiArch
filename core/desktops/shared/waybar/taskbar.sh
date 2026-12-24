@@ -5,11 +5,11 @@
 #   taskbar.sh ADDRESS BUTTON
 #
 #   BUTTON 1  left: focus the window (and switch to its workspace). Clicking the focused window
-#             minimizes it in Standard mode, like the old taskbar's activate. Clicking a
+#             minimizes it in Floating mode, like the old taskbar's activate. Clicking a
 #             minimized window restores it. Focusing from the taskbar leaves the cursor where
 #             it is; Super+H/J/K/L still warps the cursor to the focused window.
 #   BUTTON 2  middle: close the window
-#   BUTTON 3  right: minimize the window, or bring it back when it is minimized (Standard mode)
+#   BUTTON 3  right: minimize the window, or bring it back when it is minimized (Floating mode)
 #
 # Minimize and restore go through ~/.config/hypr/minimize.sh, shared with Super+Down, Super+D
 # and the hyprbars minimize button. A minimized window stays on its own workspace, tagged
@@ -31,18 +31,19 @@ current_mode() {
   local saved=''
   [[ -r $state/desktop-mode ]] && saved=$(head -n 1 "$state/desktop-mode" | tr -d '[:space:]')
   case $saved in
-    standard|tiling) echo "$saved"; return ;;
+    floating|standard) echo floating; return ;;
+    tiling)          echo tiling; return ;;
   esac
   case $(readlink "${XDG_CONFIG_HOME:-$HOME/.config}/hypr/mode.lua" 2>/dev/null) in
     */desktops/tiling/*|*/desktops/native/*) echo tiling ;;
-    *)                                      echo standard ;;
+    *)                                      echo floating ;;
   esac
 }
 
 dispatch() { hyprctl dispatch "$1" >/dev/null 2>&1 || true; }
 
 # Hyprland warps the cursor to a window when hl.dsp.focus runs, unless cursor.no_warps is
-# set. Tiling leaves warps on so Super+H/J/K/L still move the cursor; Standard turns warps
+# set. Tiling leaves warps on so Super+H/J/K/L still move the cursor; Floating turns warps
 # off. Saving the pointer and putting it back after the click keeps the taskbar from
 # jumping the cursor in either mode, without changing those key binds.
 cursor_x=''
@@ -82,7 +83,7 @@ restore() { "$minimize_sh" restore "$address"; }
 
 toggle_minimize() {
   if minimized; then restore
-  elif [[ $(current_mode) != standard ]]; then focus
+  elif [[ $(current_mode) != floating ]]; then focus
   else minimize
   fi
 }

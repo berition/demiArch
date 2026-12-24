@@ -16,7 +16,7 @@
 # A name is a module when core/packages/<name>.conf exists: that file says where the package
 # comes from, which services to enable, which files to link and any setup. Steam is one.
 # Anything else is installed from the official repositories, or from the AUR when it is not
-# in them. The AUR is still asked about. --profile standard or --profile tiling installs a
+# in them. The AUR is still asked about. --profile floating or --profile tiling installs a
 # desktop; native is the old name for tiling.
 #
 # --yes never builds anything from the AUR. Without --yes-aur, AUR packages are still asked

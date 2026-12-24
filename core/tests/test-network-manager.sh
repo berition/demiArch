@@ -317,8 +317,8 @@ PY
 check "settings-apps: demiarch-network-manager.desktop is valid and wired to network-manager.sh" \
   'desktop-file-validate "$shared/settings-apps/demiarch-network-manager.desktop" && grep -q "^X-demiArch-Action=network-manager.sh$" "$shared/settings-apps/demiarch-network-manager.desktop"'
 
-check "profiles: network-manager.sh, network-manager.py, and demiarch_gtk.py linked in both standard and tiling" \
-  'for d in standard tiling; do
+check "profiles: network-manager.sh, network-manager.py, and demiarch_gtk.py linked in both floating and tiling" \
+  'for d in floating tiling; do
     grep -q "shared/hypr/network-manager.sh:hypr/network-manager.sh" "$repo/desktops/$d/profile.conf" || exit 1
     grep -q "shared/hypr/network-manager.py:hypr/network-manager.py" "$repo/desktops/$d/profile.conf" || exit 1
     grep -q "shared/hypr/demiarch_gtk.py:hypr/demiarch_gtk.py" "$repo/desktops/$d/profile.conf" || exit 1

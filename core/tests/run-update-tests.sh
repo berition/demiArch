@@ -129,7 +129,7 @@ converge_dry_run_changes_nothing() {
   fresh_machine; saved_state standard
   run converge --dry-run || return 1
   out_has 'would install from the repositories: .*hyprland' || return 1
-  out_has 'would link .*/.config/hypr/mode.lua -> .*/desktops/standard/mode.lua' || return 1
+  out_has 'would link .*/.config/hypr/mode.lua -> .*/desktops/floating/mode.lua' || return 1
   out_has 'would write .*/etc/ly/config.ini' || return 1
   out_has 'Dry run: nothing is changed' || return 1
   ! grep -q '^pacman -S' "$FAKE/calls" && [[ ! -e $FAKE/home/alex/.config ]] \
@@ -140,14 +140,14 @@ converge_brings_machine_in_line() {
   fresh_machine; saved_state standard
   run converge || { cat "$FAKE/out"; return 1; }
   grep -q '^pacman -S --needed --noconfirm -- .*hyprland' "$FAKE/calls" || return 1
-  [[ $(link_of hypr/mode.lua) == "$TOOLBOX/desktops/standard/mode.lua" ]] || return 1
+  [[ $(link_of hypr/mode.lua) == "$TOOLBOX/desktops/floating/mode.lua" ]] || return 1
   [[ $(link_of waybar/config.jsonc) == "$TOOLBOX/desktops/shared/waybar/config.jsonc" ]] || return 1
   [[ -f $FAKE/home/alex/.config/hypr/hardware.lua ]] || return 1
   cmp -s "$FAKE/root/etc/ly/config.ini" "$repo/packages/ly/config.ini" || return 1
   [[ -f $FAKE/root/etc/demiarch/session.env ]] || return 1
   [[ -x $FAKE/root/usr/local/bin/demiarch-session ]] || return 1
   grep -qx 'ly@tty2.service' "$FAKE/enabled" || return 1
-  [[ $(state_of DEMIARCH_PROFILE) == standard && $(state_of DEMIARCH_USER) == alex ]]
+  [[ $(state_of DEMIARCH_PROFILE) == floating && $(state_of DEMIARCH_USER) == alex ]]
 }
 
 converge_second_run_is_quiet() {
@@ -221,7 +221,7 @@ detection_fallbacks() {
   mkdir -p "$FAKE/root/usr/share/wayland-sessions"
   touch "$FAKE/root/usr/share/wayland-sessions/demiarch-hyprland.desktop"
   p=$(PATH="$stubs:$PATH" DEMIARCH_DESTDIR=$FAKE/root state_detect_profile alex)
-  [[ $p == standard ]] || return 1
+  [[ $p == floating ]] || return 1
   mkdir -p "$FAKE/home/alex/.config/hypr"
   ln -s /x/desktops/native/mode.lua "$FAKE/home/alex/.config/hypr/mode.lua"
   p=$(PATH="$stubs:$PATH" DEMIARCH_DESTDIR=$FAKE/root state_detect_profile alex)
@@ -423,7 +423,7 @@ install_plan_mentions_state() {
     DEMIARCH_DISKS=/dev/nvme0n1 DEMIARCH_HOSTNAME=t DEMIARCH_USER=bee DEMIARCH_TIMEZONE=UTC \
     DEMIARCH_LOCALE=en_US.UTF-8 DEMIARCH_KEYMAP=us DEMIARCH_PROFILE=standard \
     bash "$repo/install.sh" --dry-run < /dev/null 2>&1) || true
-  grep -q 'Machine state: /etc/demiarch/state.conf (desktop standard, account bee' <<< "$out" \
+  grep -q 'Machine state: /etc/demiarch/state.conf (desktop floating, account bee' <<< "$out" \
     && grep -q 'demiarch update brings the toolbox' <<< "$out"
 }
 
@@ -594,6 +594,32 @@ check "converge: --profile switches desktop and saves it" converge_switches_prof
 check "converge: --skip-packages and --skip-configs" converge_skip_switches
 check "converge: works out an old install without state.conf" converge_detects_without_state
 check "state: profile and account detection fall back sensibly" detection_fallbacks
+
+# A saved DEMIARCH_PROFILE="standard" is the old name of floating. converge rewrites it.
+# channel set only writes the channel, so it leaves that saved name as it is.
+saved_standard_profile_becomes_floating() {
+  fresh_machine; saved_state standard
+  [[ $(state_of DEMIARCH_PROFILE) == standard ]] || return 1
+  run channel set staging || { cat "$FAKE/out"; return 1; }
+  [[ $(state_of DEMIARCH_PROFILE) == standard && $(state_of DEMIARCH_CHANNEL) == staging ]] || return 1
+  run converge --skip-packages || { cat "$FAKE/out"; return 1; }
+  [[ $(state_of DEMIARCH_PROFILE) == floating ]] || return 1
+  [[ $(link_of hypr/mode.lua) == "$TOOLBOX/desktops/floating/mode.lua" ]]
+}
+
+old_standard_symlink_is_floating() {
+  local p
+  fresh_machine
+  mkdir -p "$FAKE/home/alex/.config/hypr"
+  ln -s /usr/local/lib/demiarch/desktops/standard/mode.lua "$FAKE/home/alex/.config/hypr/mode.lua"
+  p=$(PATH="$stubs:$PATH" DEMIARCH_DESTDIR=$FAKE/root state_detect_profile alex)
+  [[ $p == floating ]] || return 1
+  run converge --skip-packages || { cat "$FAKE/out"; return 1; }
+  [[ $(state_of DEMIARCH_PROFILE) == floating ]] \
+    && [[ $(link_of hypr/mode.lua) == "$TOOLBOX/desktops/floating/mode.lua" ]]
+}
+check "converge rewrites a saved profile standard to floating; channel set leaves it" saved_standard_profile_becomes_floating
+check "an old desktops/standard mode.lua link is detected as floating" old_standard_symlink_is_floating
 check "converge: runs converge.d hooks, carries on past a broken one" converge_runs_hooks
 check "update: syncs the toolbox from the tarball and hands over" update_self_syncs_and_hands_over
 check "update: run from a download, it fixes an install that predates it" update_from_a_download_fixes_an_old_install
@@ -644,7 +670,7 @@ check "rebuild asks for the sudo password once and stops the keepalive" sudo_ask
 check "update rebuild asks for the sudo password once and stops the keepalive" sudo_asked_once_update_rebuild
 check "update runs no hyprpm and makes one sudo call after one prompt" update_runs_no_hyprpm_and_no_second_sudo
 
-# Standard and Tiling became two modes of one desktop: an existing install keeps its mode in
+# Floating and Tiling became two modes of one desktop: an existing install keeps its mode in
 # ~/.local/state/demiarch/desktop-mode, and converge --profile changes it.
 mode_file_of() { cat "$FAKE/home/alex/.local/state/demiarch/desktop-mode" 2>/dev/null; }
 old_install() {  # PROFILE: an install from before the mode file, linked to PROFILE's mode.lua
@@ -664,22 +690,22 @@ mode_migration_keeps_choice() {
   # A later choice made with demiarch mode is never overwritten by converge.
   echo standard > "$FAKE/home/alex/.local/state/demiarch/desktop-mode"
   run converge --skip-packages || return 1
-  [[ $(mode_file_of) == standard ]] || return 1
+  [[ $(mode_file_of) == floating ]] || return 1
   old_install standard
   run converge --skip-packages || return 1
-  [[ $(mode_file_of) == standard ]]
+  [[ $(mode_file_of) == floating ]]
 }
 
 mode_explicit_profile_updates_mode() {
   old_install standard
   run converge --skip-packages || return 1
-  [[ $(mode_file_of) == standard ]] || return 1
+  [[ $(mode_file_of) == floating ]] || return 1
   run converge --profile tiling --skip-packages || return 1
   [[ $(mode_file_of) == tiling && $(state_of DEMIARCH_PROFILE) == tiling ]] || return 1
   run converge --profile standard --skip-packages --dry-run || return 1
   [[ $(mode_file_of) == tiling ]] || return 1
   run converge --profile standard --skip-packages || return 1
-  [[ $(mode_file_of) == standard ]]
+  [[ $(mode_file_of) == floating ]]
 }
 
 mode_fresh_install_writes_nothing() {
@@ -688,7 +714,7 @@ mode_fresh_install_writes_nothing() {
   [[ ! -e $FAKE/home/alex/.local/state/demiarch/desktop-mode ]]
 }
 check "the sudo keepalive stays in the caller's session and is gone afterwards" sudo_keepalive_same_session
-check "update keeps an existing install's Standard/Tiling choice in desktop-mode" mode_migration_keeps_choice
+check "update keeps an existing install's Floating/Tiling choice in desktop-mode" mode_migration_keeps_choice
 check "converge --profile sets the saved desktop mode" mode_explicit_profile_updates_mode
 check "a fresh install leaves the desktop mode to its profile" mode_fresh_install_writes_nothing
 
@@ -719,7 +745,7 @@ converge_migrates_legacy_repo_url() {
     fresh_machine; saved_state standard "$u"
     run converge --skip-packages || { cat "$FAKE/out"; return 1; }
     [[ $(state_of DEMIARCH_REPO_URL) == "$DEMIARCH_DEFAULT_REPO_URL" ]] || { echo "not migrated: $u"; return 1; }
-    [[ $(state_of DEMIARCH_PROFILE) == standard && $(state_of DEMIARCH_REF) == main ]] || return 1
+    [[ $(state_of DEMIARCH_PROFILE) == floating && $(state_of DEMIARCH_REF) == main ]] || return 1
     out_has 'saved URL .* now points at https://github.com/berition/demiArch' || return 1
     # Idempotent: a second run leaves it, and says nothing.
     local before; before=$(state_text_of | grep -v CONVERGED)
@@ -973,7 +999,7 @@ check "builds: stable shows Channel: stable and Version without the v, once (#17
 # demiarch update runs. A dry run says it would build it from the AUR and install mpv.
 converge_plans_mpvpaper_for_video_wallpapers() {
   local profile
-  for profile in standard tiling; do
+  for profile in floating tiling; do
     fresh_machine; saved_state "$profile"
     run converge --dry-run || return 1
     out_has 'would build from the AUR: .*mpvpaper' || { cat "$FAKE/out"; return 1; }
@@ -1094,7 +1120,7 @@ echo
 # Ghostty sets no command, and nushell is not installed for it.
 converge_links_fastfetch() {
   local profile h link
-  for profile in standard tiling; do
+  for profile in floating tiling; do
     fresh_machine; saved_state "$profile"
     h=$FAKE/home/alex
     run converge || { cat "$FAKE/out"; return 1; }
@@ -1126,7 +1152,7 @@ check "converge: fastfetch, the dA logo, psy-gradient and the bash banner are li
 # demiarch update runs. A second converge changes nothing.
 converge_sets_icon_theme() {
   local profile h
-  for profile in standard tiling; do
+  for profile in floating tiling; do
     fresh_machine; saved_state "$profile"
     h=$FAKE/home/alex
     run converge || { cat "$FAKE/out"; return 1; }
@@ -1189,7 +1215,7 @@ check "converge --dry-run: reports papirus-icon-theme and the GTK icon theme and
 # DESTDIR. A dry run reports the Steam files and writes nothing.
 converge_sets_up_steam() {
   local profile h marker
-  for profile in standard tiling; do
+  for profile in floating tiling; do
     fresh_machine; saved_state "$profile"
     h=$FAKE/home/alex
     marker=$FAKE/prepare-called

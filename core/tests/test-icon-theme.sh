@@ -2,7 +2,7 @@
 # ──────────────────────────────────────────────────────────────────────────────────────────────
 # Tests for the Papirus-Dark default icon theme (demiArch #89):
 #   - the icons module installs papirus-icon-theme and runs desktop_icons_setup, and both
-#     desktop profiles (Standard and Tiling) include it;
+#     desktop profiles (Floating and Tiling) include it;
 #   - rofi names the Papirus-Dark icon theme;
 #   - desktop_icons_setup, in a temporary HOME with a mocked gsettings and a fake /run/user:
 #       (a) writes GTK 3 and GTK 4 settings.ini when there are none;
@@ -39,7 +39,7 @@ module_ok() {
 }
 profiles_have_icons() {
   local p
-  for p in standard tiling; do
+  for p in floating tiling; do
     grep -qE '^modules=".*( |^")icons ' "$repo/desktops/$p/profile.conf" || return 1
   done
 }
@@ -51,7 +51,7 @@ login_leaves_icon_theme() {
   ! grep -q 'icon-theme' "$repo/desktops/shared/hypr/autostart.lua"
 }
 check "icons module: installs papirus-icon-theme and runs desktop_icons_setup" module_ok
-check "profiles: Standard and Tiling both include the icons module" profiles_have_icons
+check "profiles: Floating and Tiling both include the icons module" profiles_have_icons
 check "rofi: config.rasi uses the Papirus-Dark icon theme and still shows icons" rofi_icon_theme
 check "login: autostart does not reset the icon theme on every login" login_leaves_icon_theme
 

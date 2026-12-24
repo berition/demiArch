@@ -440,7 +440,7 @@ jq 'map(if .address == "0xd" then .tags = [] | .workspace = {id: -98, name: "spe
 if [[ $(ws 0xd) == 2 ]]; then ok "clear-all brings a legacy special:minimized window back to its workspace"
 else bad "clear-all brings a legacy special:minimized window back to its workspace ($(ws 0xd))"; fi
 
-# core/tools/mode calls clear-all when switching to Tiling, not when switching to Standard.
+# core/tools/mode calls clear-all when switching to Tiling, not when switching to Floating.
 mode_tool=$repo/tools/mode
 if [[ -f $mode_tool ]]; then
   setup standard; windows
@@ -455,8 +455,8 @@ if [[ -f $mode_tool ]]; then
   if [[ $(tags 0xb) == demiarch-minimized ]]; then ok "demiarch mode standard leaves minimized windows minimized"
   else bad "demiarch mode standard leaves minimized windows minimized ($(tags 0xb))"; fi
   runmode tiling
-  if [[ -z $(tags 0xb) && -z $(origins) ]]; then ok "demiarch mode tiling un-minimizes windows minimized in Standard"
-  else bad "demiarch mode tiling un-minimizes windows minimized in Standard ($(tags 0xb))"; fi
+  if [[ -z $(tags 0xb) && -z $(origins) ]]; then ok "demiarch mode tiling un-minimizes windows minimized in Floating"
+  else bad "demiarch mode tiling un-minimizes windows minimized in Floating ($(tags 0xb))"; fi
 fi
 
 printf '\n%d passed, %d failed\n' "$passed" "$failed"

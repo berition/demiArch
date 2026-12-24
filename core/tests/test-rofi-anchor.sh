@@ -264,11 +264,11 @@ check "backdrop: the menus still start rofi-backdrop.sh, and the backdrop is unc
 # Installed by both profiles, and updates ship it.
 links_ok() {
   local d
-  for d in standard tiling; do
+  for d in floating tiling; do
     grep -q 'shared/hypr/rofi-anchor.sh:hypr/rofi-anchor.sh' "$repo/desktops/$d/profile.conf" || return 1
   done
 }
-check "profiles: rofi-anchor.sh is linked into ~/.config/hypr in Standard and Tiling" links_ok
+check "profiles: rofi-anchor.sh is linked into ~/.config/hypr in Floating and Tiling" links_ok
 check "shellcheck: the anchor helper and the menu scripts are clean" \
   '(cd "$repo/.." && shellcheck -S warning core/desktops/shared/hypr/rofi-anchor.sh core/desktops/shared/hypr/launcher.sh core/desktops/shared/hypr/settings.sh core/desktops/shared/hypr/power.sh)'
 

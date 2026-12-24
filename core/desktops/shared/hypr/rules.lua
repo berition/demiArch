@@ -61,17 +61,17 @@ hl.window_rule({
   min_size = { 1, 1 },
   tag = "+no-place",
 })
--- Menus: the standard desktop centres titled windows, and windowpos.py puts windows back where
+-- Menus: the floating desktop centres titled windows, and windowpos.py puts windows back where
 -- the app was closed. Untitled windows are skipped by both. If another app's menu does have a
 -- title and still jumps to the middle or to the app's remembered spot, tag it "no-place" like
 -- steam-menus above (windowpos.py leaves "no-place" windows where the app put them):
 --   hl.window_rule({ name = "myapp-menus", match = { class = "^myapp$", title = "^Menu.*$" }, tag = "+no-place" })
 
 -- ── Terminal ──────────────────────────────────────────────────────────────────────────────
--- The standard desktop remembers each app's size (persistent_size, the "standard-size" rule
+-- The floating desktop remembers each app's size (persistent_size, the "floating-size" rule
 -- in mode.lua). A terminal keeps a huge size if it was ever maximised or stretched, so
 -- Ghostty (and kitty, on installs that still have it) starts at its own default size every
--- time instead. This only turns remembered sizes off; the standard desktop still floats and
+-- time instead. This only turns remembered sizes off; the floating desktop still floats and
 -- centres it. The tiling desktop is unchanged: the terminal still tiles.
 hl.window_rule({
   name = "terminal-fresh-size",
@@ -96,7 +96,7 @@ hl.window_rule({
 })
 
 -- ── Dialogs ───────────────────────────────────────────────────────────────────────────────
--- Tagged "dialog" so the standard desktop's window placement (windowpos.py) leaves them where
+-- Tagged "dialog" so the floating desktop's window placement (windowpos.py) leaves them where
 -- they are centred.
 hl.window_rule({ name = "dialogs-float", match = { modal = true }, float = true, center = true, tag = "+dialog" })
 -- File pickers (GTK portal and in-app), with a comfortable size.

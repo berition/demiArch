@@ -8,7 +8,7 @@
 # config into ~/.config. The hardware layer (~/.config/hypr/hardware.lua) is generated here
 # from detected hardware and is not part of the repo.
 #
-#   standard  Windows-style: floating windows, Alt+Tab, a taskbar along the bottom (default)
+#   floating  Windows-style: floating windows, Alt+Tab, a taskbar along the bottom (default)
 #   tiling    PSY's keyboard-driven tiling Hyprland, with a top bar Super+Shift+B hides
 #   none      no desktop at all (handled by the installer; there is no folder)
 #
@@ -196,11 +196,12 @@ managed_text() {
 }
 
 # desktop_profile_name NAME: the current name of a profile. native was the tiling desktop.
-# hyprland, the installer's name for the desktop, means standard.
+# hyprland, the installer's name for the desktop, means floating. "standard", the old name of
+# the floating mode, still works and means floating.
 desktop_profile_name() {
   case $1 in
     native) printf 'tiling' ;;
-    hyprland) printf 'standard' ;;
+    hyprland|standard) printf 'floating' ;;
     *)      printf '%s' "$1" ;;
   esac
 }
@@ -451,15 +452,15 @@ desktop_link_settings_apps() {
   done
 }
 
-# desktop_mode_migrate NAME: Standard and Tiling are two modes of one desktop, and the mode in
+# desktop_mode_migrate NAME: Floating and Tiling are two modes of one desktop, and the mode in
 # use is kept in the account's ~/.local/state/demiarch/desktop-mode ("demiarch mode" writes it).
 # An install from before that file existed has its choice only in where ~/.config/hypr/mode.lua
 # points, so before the links change that choice is saved there, and never over an existing
-# file. When a desktop was asked for by name (converge --profile standard|tiling, passed on as
+# file. When a desktop was asked for by name (converge --profile floating|tiling, passed on as
 # DEMIARCH_PROFILE_EXPLICIT=1) the saved mode becomes that desktop's mode.
 desktop_mode_migrate() {
   local name=$1 home file target previous='' user group
-  [[ $name == standard || $name == tiling ]] || return 0
+  [[ $name == floating || $name == tiling ]] || return 0
   home=$(config_home)
   # The same place "demiarch mode" and mode-common.lua use.
   file=${XDG_STATE_HOME:-$home/.local/state}/demiarch/desktop-mode
@@ -477,10 +478,23 @@ desktop_mode_migrate() {
     echo "saved the desktop mode $name in $file"
     return 0
   fi
-  [[ -e $file ]] && return 0
+  if [[ -e $file ]]; then
+    # An install from before the rename may have saved the old name "standard": it is Floating now.
+    [[ $(head -n 1 "$file" | tr -d '[:space:]') == standard ]] || return 0
+    if [[ -n ${DEMIARCH_DRY_RUN:-} ]]; then
+      echo "would rename the saved desktop mode standard to floating in $file"
+      return 0
+    fi
+    printf '%s\n' floating > "$file"
+    if [[ $EUID -eq 0 ]]; then
+      user=$(config_user); group=$(id -gn "$user"); chown "$user:$group" "$file"
+    fi
+    echo "renamed the saved desktop mode standard to floating in $file"
+    return 0
+  fi
   target=$(readlink "$home/.config/hypr/mode.lua" 2>/dev/null) || return 0
   case $target in
-    */desktops/standard/*)                   previous=standard ;;
+    */desktops/floating/*|*/desktops/standard/*) previous=floating ;;
     */desktops/tiling/*|*/desktops/native/*) previous=tiling ;;
     *) return 0 ;;
   esac
@@ -580,10 +594,10 @@ EOF
 }
 
 # desktop_install_hyprland: what the hyprland module runs after its packages are in place.
-# Without DEMIARCH_PROFILE it puts the standard desktop in place.
+# Without DEMIARCH_PROFILE it puts the floating desktop in place.
 desktop_install_hyprland() {
   local profile
-  profile=$(desktop_profile_name "${DEMIARCH_PROFILE:-standard}")
+  profile=$(desktop_profile_name "${DEMIARCH_PROFILE:-floating}")
   [[ $profile == none ]] && return 0
   desktop_apply "$profile"
   desktop_nvidia_modeset
@@ -905,11 +919,11 @@ desktop_colors_setup() {
 #   - at login the ones that match the running Hyprland are loaded, the others are skipped with a
 #     notification. Login never builds and never waits, except the first login after a fresh install,
 #     which builds them first (desktops/shared/hypr/first-login.sh, #144).
-# Until they are built the desktop works the same, just without them: plugins.lua and the standard
+# Until they are built the desktop works the same, just without them: plugins.lua and the floating
 # title bars only apply their settings when the plugin is loaded.
 desktop_plugins_setup() {
   local profile script user home
-  profile=$(desktop_profile_name "${DEMIARCH_PROFILE:-standard}")
+  profile=$(desktop_profile_name "${DEMIARCH_PROFILE:-floating}")
   [[ $profile == none ]] && return 0
   script=$DEMIARCH_ROOT/desktops/shared/hypr/plugins.sh
   if [[ -n ${DEMIARCH_DRY_RUN:-} ]]; then

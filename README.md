@@ -53,22 +53,22 @@ machine — before you confirm.
 
 ## What's in v0.1.21
 
-### One desktop, two modes: Standard and Tiling
+### One desktop, two modes: Floating and Tiling
 
-Standard (floating windows, title bars, Alt+Tab, mouse-driven) and Tiling
+Floating (floating windows, title bars, Alt+Tab, mouse-driven) and Tiling
 (windows side by side, keyboard-driven) are two modes of one desktop. Switch
-instantly with **`Super+Alt+M`**, the Standard / Tiling button in the bottom
+instantly with **`Super+Alt+M`**, the Floating / Tiling button in the bottom
 right panel, or `demiarch mode toggle`. The installer offers Hyprland, which
-starts the desktop in Standard, or Minimal, and the mode can still be
+starts the desktop in Floating, or Minimal, and the mode can still be
 switched after login. Your choice is kept across logins. Both modes
 share the same panels, in-place window minimize and restore from the
 taskbar, and the global app menu of the focused app in the top panel.
 
 <p align="center">
-  <img src="docs/images/standard.webp" alt="demiArch in Standard mode with a floating Nautilus window" width="100%">
+  <img src="docs/images/floating.webp" alt="demiArch in Floating mode with a floating Nautilus window" width="100%">
 </p>
 
-<em>Standard mode, with a floating Nautilus window.</em>
+<em>Floating mode, with a floating Nautilus window.</em>
 
 ### Six floating Waybar pills, plus per-workspace taskbar pills
 
@@ -78,7 +78,7 @@ screen edge:
 | | Left | Center | Right |
 | --- | --- | --- | --- |
 | **Top** | `dA` Settings Hub button, window title, global app menu | Clock | Power |
-| **Bottom** | Apps | Workspaces, each in its own pill | Tray, status, Standard / Tiling button |
+| **Bottom** | Apps | Workspaces, each in its own pill | Tray, status, Floating / Tiling button |
 
 Each workspace gets its own outer pill holding its open windows as cards.
 An empty workspace shows its number card instead, and the active workspace
@@ -204,19 +204,19 @@ curl -fsSL https://raw.githubusercontent.com/berition/demiArch/main/install.sh |
 
 ### Desktop choices
 
-Standard and Tiling are two modes of one desktop. Both use the same six
+Floating and Tiling are two modes of one desktop. Both use the same six
 floating panels: along the top, the dA settings button and the window
 title on the left, the clock in the middle and power on the right; along
 the bottom, Apps on the left, workspaces 1 to 5 with each workspace's open
 windows in the middle, and the tray and status on the right, with a
-Standard / Tiling button. The installer offers Hyprland, which starts the desktop
-in Standard, or Minimal. The mode can still be switched at any time after
+Floating / Tiling button. The installer offers Hyprland, which starts the desktop
+in Floating, or Minimal. The mode can still be switched at any time after
 login with that button, `demiarch mode` or Super+Alt+M. The choice is kept
 across logins.
 
 The installer offers two options:
 
-- **Hyprland** (the default) — the demiArch desktop, starting in Standard.
+- **Hyprland** (the default) — the demiArch desktop, starting in Floating.
   The mode can be switched to Tiling at any time after you log in.
 - **Minimal** — the base system only, with a text login.
 
@@ -235,11 +235,11 @@ package, from the files in `core/packages/grok-bot/`, with a tray icon), and
 
 Left alone, the computer shows the animated dAh logo after five minutes
 (like Omarchy's screensaver; any key ends it). Nothing else happens on
-its own: locking is manual (Super+Shift+L in Standard mode, Super+Alt+L in
+its own: locking is manual (Super+Shift+L in Floating mode, Super+Alt+L in
 Tiling mode, or the power menu).
 
 Nothing opens a window at login. A few Hyprland plugins (a moving cursor, a
-focus slide, an extra border, and, in Standard mode, title bars with
+focus slide, an extra border, and, in Floating mode, title bars with
 minimize, maximize, and close) are built by `demiarch update` or `demiarch
 converge` as your own account, with no password. Without them everything
 still works; you can build them any time with `~/.config/hypr/plugins.sh build`.
@@ -253,7 +253,7 @@ them with every one ticked; press Space to untick any you don't want.
 - **Brave Origin** (browser, Super+W). Vimium, Enhancer for YouTube and Dark
   Reader are added to it by a browser policy.
 - **Grok Bot** (Super+G).
-- **GNOME Files** (nautilus, file manager, Super+E on the standard desktop, Super+D on the tiling one).
+- **GNOME Files** (nautilus, file manager, Super+E on the floating desktop, Super+D on the tiling one).
 - **btop** (system monitor), in the wallpaper colors. The launcher opens it
   through Ghostty, and btop reloads its theme when the colors change.
 - **Neovim**, with the berition config (lazy.nvim, base16 colors from the
@@ -383,9 +383,10 @@ bootstrap, which passes its environment on. The ones used most often:
 - `DEMIARCH_DISKS` — space-separated whole disks; the first also holds `/boot`
 - `DEMIARCH_LAYOUT` — `single` (default), `raid0`, or `raid1` when there
   are several disks
-- `DEMIARCH_PROFILE` — `hyprland` or `standard` (default) for the demiArch
-  desktop starting in Standard, `tiling` to start it in Tiling (`native` is
-  the old name and still works), or `minimal` or `none` for the base system
+- `DEMIARCH_PROFILE` — `hyprland` or `floating` (default) for the demiArch
+  desktop starting in Floating, `tiling` to start it in Tiling (`standard` is
+  the old name of Floating and `native` the old name of Tiling; both still
+  work), or `minimal` or `none` for the base system
   only
 - `DEMIARCH_YES=yes` — skip the typed `erase` confirmation (this wipes disks)
 - `DEMIARCH_LIB32_DRIVERS=no` — leave out 32-bit graphics drivers and
@@ -510,7 +511,7 @@ accepts only six hex digits, and writes the policy as root (0644, in root
 0755 folders). No sudo rule is involved.
 
 Hyprland plugins (dynamic cursors, hyprfocus, borders-plus-plus, and
-hyprbars in Standard mode) are built on the machine by demiArch
+hyprbars in Floating mode) are built on the machine by demiArch
 itself, not by hyprpm, and not as root, so they never ask for a password.
 `core/desktops/shared/hypr/plugins.manifest` lists each plugin with the
 exact commit of its repository and the Hyprland version it was checked
@@ -522,7 +523,7 @@ Hyprland's commit and ABI hash, the versions of the header packages).
 plugin is loaded (`hyprctl plugin load`) only if its stamp matches the Hyprland
 that is running; otherwise it is skipped with a notification and the desktop
 starts without it. Login never builds anything. Their settings in
-`plugins.lua` and the standard `mode.lua` only apply when the plugin is loaded,
+`plugins.lua` and the floating `mode.lua` only apply when the plugin is loaded,
 so a machine without them has a working desktop. `plugins.sh verify` builds
 every plugin in the manifest (for a release check), `plugins.sh check` only
 checks the manifest's format, and `~/.local/state/demiarch/plugins-skip` (a
@@ -584,7 +585,7 @@ packages. Anything else from the AUR is always asked about first.
 Package modules live in `core/packages/` as small `key=value` files
 (repository or AUR packages, services, links, setup). `demiarch install`
 uses a module when one exists, and only then falls back to pacman or the
-AUR. Desktop profiles live in `core/desktops/<name>/` (`standard` and
+AUR. Desktop profiles live in `core/desktops/<name>/` (`floating` and
 `tiling`; `none` has no folder). Shared session files are in
 `core/desktops/shared/`.
 
@@ -687,7 +688,7 @@ core/
   lib/                shared helpers (hardware, packages, desktop, state, wizard)
   tools/              one script per tool
   packages/           one .conf module per optional package
-  desktops/           standard/, tiling/, and shared/
+  desktops/           floating/, tiling/, and shared/
   converge.d/         hooks run at the end of demiarch converge
   tests/              quick tests, an optional VM install, and fixtures
 iso/

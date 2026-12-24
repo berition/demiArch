@@ -115,7 +115,7 @@ fresh() {  # a fake standard-desktop machine: the running Hyprland is the instal
   echo c0ffee > "$FAKE/hl-commit"; echo c0ffee > "$FAKE/run-commit"; echo abiA > "$FAKE/hl-abi"; echo 0.57.2-4 > "$FAKE/pkgver"
   : > "$FAKE/calls"
   write_manifest "$FAKE/plugins.manifest"
-  ln -sfn "$repo/desktops/standard/mode.lua" "$FAKE/home/.config/hypr/mode.lua"
+  ln -sfn "$repo/desktops/floating/mode.lua" "$FAKE/home/.config/hypr/mode.lua"
   export FAKE
 }
 # plug ARGS...: plugins.sh on the fake machine (isolated from host Hyprland); output in $FAKE/out
@@ -339,6 +339,14 @@ check "the manifest refuses branches, tags, short or odd revisions and other hos
 check "nothing in the plugin path runs hyprpm, sudo or doas, and the module needs no hyprpm" no_hyprpm_or_sudo_in_the_plugin_path
 check "build: all four plugins are built as the user with no sudo, doas or hyprpm" build_as_user_without_privilege
 check "build: the tiling desktop gets no title bars" tiling_has_no_title_bars
+build_standard_means_floating() {
+  fresh
+  plug build standard || { cat "$FAKE/out"; return 1; }
+  grep -q 'for the floating desktop' "$FAKE/out" || { cat "$FAKE/out"; return 1; }
+  # The test manifest still lists hyprbars for the old desktop name standard.
+  [[ -f $(data)/hyprbars.so ]]
+}
+check "build standard still means the floating desktop, including a manifest entry named standard" build_standard_means_floating
 check "build: the manifest's exact commit is built, not the repository's newest" exact_commit_is_built
 check "build: a second run changes nothing" second_build_changes_nothing
 check "build: a new Hyprland commit, a new ABI or new header packages rebuild everything" hyprland_update_rebuilds
