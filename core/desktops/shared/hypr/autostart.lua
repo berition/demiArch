@@ -44,4 +44,6 @@ hl.on("hyprland.start", function()
   -- skips and notifies about stale ones, never builds and never waits.
   hl.exec_cmd(home .. "/.config/hypr/wallpaper.sh start")
   hl.exec_cmd(home .. "/.config/hypr/plugins.sh login")
+  -- User startup apps, each on the workspace chosen in Startup settings (demiArch #162).
+  hl.exec_cmd(home .. "/.config/hypr/startup.sh apply")
 end)

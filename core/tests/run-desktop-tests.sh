@@ -2085,6 +2085,10 @@ check "settings hub and launcher: registry, dA Settings Hub and launcher links (
 # command line and saved settings, and the hypridle config written from them (mocked).
 check "screensaver settings: command line, saved settings, generated hypridle config and hub entry (mocked)" \
   bash "$repo/tests/test-screensaver-settings.sh"
+# Startup manager (demiArch #162): the Startup settings app in the registry, the command line
+# and saved list, launching each item onto its chosen workspace, the dry run, and the last action.
+check "startup manager: command line, saved items, workspace launch, dry run and hub entry (mocked)" \
+  bash "$repo/tests/test-startup.sh"
 # The bar's update counter counts only published demiArch releases behind the installed one
 # (demiArch #35); the pacman and vetted AUR counts stay in the tooltip.
 check "update counter: demiArch releases behind on the badge, package breakdown in the tooltip (mocked)" \
