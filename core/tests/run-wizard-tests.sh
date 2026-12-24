@@ -414,6 +414,129 @@ unknown_option_still_fails() {
   check "a failure shows a friendly page and says whether drives changed" failure_page_is_friendly
   check "sending the error log prints the short link on the way out" failure_send_prints_the_url
   check "a failed upload keeps the log and explains it stayed local" failure_send_offline_keeps_the_log
+  # Live activity and the sub-step under "Phase" must stay inside the panel when log lines hold
+  # tabs, wide characters, or emoji with U+FE0F (#139). The right border of every panel row is
+  # located in screen columns, as a terminal draws them: tabs advance to the next tab stop,
+  # wide and fullwidth characters and emoji take two columns, combining marks take none, and
+  # U+FE0F makes the character before it two columns wide.
+  progress_lines_stay_inside_the_panel() {
+    command -v python3 > /dev/null || { echo "python3 is needed for this check"; return 1; }
+    # Column counting in bash needs a UTF-8 locale, so draw in one when it is installed.
+    local utf8=''
+    utf8=$(locale -a 2> /dev/null | grep -iE '^(C|en_US)\.utf-?8$' | head -n 1 || true)
+    local cols rows name ok=0
+    local tab=$'\t' cjk wide_emoji hearts i
+    cjk=''; wide_emoji=''; hearts=''
+    for (( i = 0; i < 40; i++ )); do
+      cjk+='日本語'
+      wide_emoji+='😀'
+      hearts+='❤️ '
+    done
+    printf '%s\n' '==> Installing the base system' \
+      "tabs: installing${tab}linux-firmware${tab}base${tab}linux${tab}btrfs-progs${tab}networkmanager${tab}limine" \
+      "wide: ${cjk}" \
+      "emoji: ${wide_emoji}" \
+      "hearts: ${hearts}" \
+      'ascii ascii ascii ascii ascii ascii ascii ascii ascii ascii ascii ascii ascii ascii ascii' \
+      > "$work/bounds-feed.log"
+    printf '%s\n' '==> Installing the base system' \
+      "( 12/40) installing${tab}pkg-aaaaaaaaaa${tab}pkg-bbbbbbbbbb${tab}pkg-cccccccccc${tab}pkg-dddddddddd${tab}pkg-eeeeeeeeee" \
+      > "$work/bounds-sub-tabs.log"
+    printf '%s\n' '==> Installing the base system' "( 12/40) installing ${cjk}" > "$work/bounds-sub-wide.log"
+    printf '%s\n' '==> Installing the base system' "( 12/40) installing ${wide_emoji}" > "$work/bounds-sub-emoji.log"
+    printf '%s\n' '==> Installing the base system' "( 12/40) installing ${hearts}" > "$work/bounds-sub-hearts.log"
+
+    for name in feed sub-tabs sub-wide sub-emoji sub-hearts; do
+      for cols in 100 80 64; do
+        case $cols in
+          100) rows=30 ;;
+          80)  rows=24 ;;
+          *)   rows=20 ;;
+        esac
+        : > "$work/bounds.raw"
+        (
+          export DEMIARCH_TUI_IN=/dev/null DEMIARCH_TUI_OUT=$work/bounds.raw TERM=xterm
+          export DEMIARCH_TUI_COLS=$cols DEMIARCH_TUI_ROWS=$rows
+          [[ -n $utf8 ]] && export LC_ALL=$utf8
+          # shellcheck source=core/lib/wizard.sh
+          source "$DEMIARCH_ROOT/lib/wizard.sh"
+          # shellcheck disable=SC2034  # read by the sourced wizard
+          WIZ_LOG=$work/bounds-$name.log
+          wiz_init
+          # shellcheck disable=SC2034  # read by the sourced wizard
+          WIZ_STAGE_KEYS=(drive base setup boot account desktop finish)
+          # shellcheck disable=SC2034  # read by the sourced wizard
+          WIZ_START_TIME=$SECONDS
+          WIZ_STATE_FILE=$work/bounds.state
+          printf '1 0 0 1\n' > "$WIZ_STATE_FILE"
+          wiz_draw_progress
+          wiz_leave
+        ) > /dev/null 2>&1 || return 1
+        python3 - "$work/bounds.raw" "$name ${cols}x${rows}" <<'PY' || ok=1
+import re, sys, unicodedata
+
+path, label = sys.argv[1], sys.argv[2]
+text = open(path, encoding="utf-8", errors="replace").read()
+pages = [p for p in text.split("\x1b[H") if "\u256d" in p or "\u256e" in p]
+if not pages:
+    print(f"  {label}: no panel drawn")
+    sys.exit(1)
+
+def columns(line):
+    col, prev, borders = 0, 0, []
+    i = 0
+    while i < len(line):
+        ch = line[i]
+        if ch == "\x1b":
+            m = re.match(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[ -/]*[0-~])", line[i:])
+            i += m.end() if m else 1
+            continue
+        if ch == "\t":
+            col = (col // 8 + 1) * 8
+            prev = 0
+            i += 1
+            continue
+        o = ord(ch)
+        if o < 0x20 or o == 0x7F:
+            i += 1
+            continue
+        if o == 0xFE0F:
+            if prev == 1:
+                col += 1
+                prev = 2
+            i += 1
+            continue
+        if unicodedata.combining(ch) or o in (0x200D, 0xFE0E, 0xFEFF) or 0xFE00 <= o <= 0xFE0F:
+            i += 1
+            continue
+        w = 2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1
+        if ch in "\u2502\u256d\u256e\u2570\u256f":
+            borders.append(col)
+        col += w
+        prev = w
+        i += 1
+    return col, borders
+
+lines = pages[-1].split("\n")
+top = next(l for l in lines if "\u256e" in l)
+want = columns(top)[1][-1]
+bad = 0
+for line in lines:
+    if "\u2502" not in line:
+        continue
+    right = columns(line)[1][-1]
+    if right != want:
+        bad += 1
+        plain = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", line).replace("\t", "\\t")
+        print(f"  {label}: right border at column {right}, expected {want}: {plain.strip()[:60]}")
+sys.exit(1 if bad else 0)
+PY
+      done
+    done
+    return "$ok"
+  }
+
+  check "live activity and sub-step lines stay inside the panel with tabs, wide characters and emoji" progress_lines_stay_inside_the_panel
   printf '%s %s\n' "$passed" "$failed" > "$work/library-counts"
 )
 read -r passed failed < "$work/library-counts"
