@@ -88,6 +88,8 @@ check "off: start (from hypridle) opens nothing" '! grep -q "exec_cmd" "$MOCK/hy
 : > "$MOCK/hyprctl"
 run preview
 check "off: preview still opens the screensaver" 'grep -q "exec_cmd.*--class=org.demiarch.screensaver" "$MOCK/hyprctl"'
+check "preview: Ghostty centers the terminal grid with equal leftover padding (#165)" \
+  'grep -q -- "--window-padding-x=0" "$MOCK/hyprctl" && grep -q -- "--window-padding-y=0" "$MOCK/hyprctl" && grep -q -- "--window-padding-balance=equal" "$MOCK/hyprctl"'
 run enable
 check "on: enable saves enabled=on" 'grep -qx "enabled=on" "$config"'
 bash "$ss" frobnicate >/dev/null 2>&1; rc=$?
@@ -121,7 +123,7 @@ check "effects: random goes back to the random mix" '[[ $(bash "$ss" get effects
 # What run draws: the loop, ended by the mocked focus change (active window is not the screensaver).
 draw() {
   : > "$MOCK/tte"
-  timeout 8 script -qec "stty cols 120 rows 40; bash '$ss' run" /dev/null >/dev/null 2>&1
+  timeout 8 script -qec "stty cols 120 rows 40; bash '$ss' run" "$work/typescript" >/dev/null 2>&1
 }
 if command -v script >/dev/null; then
   run effects beams
@@ -140,6 +142,10 @@ if command -v script >/dev/null; then
   check "art: logo switches back to the demiArch logo" '[[ $(bash "$ss" get art) == logo ]]'
   draw
   check "art: the screensaver draws screensaver.txt again" 'grep -q -- "-i $XDG_CONFIG_HOME/hypr/screensaver.txt " "$MOCK/tte"'
+  check "run: the canvas still uses the full terminal height" \
+    '[[ -s $MOCK/tte ]] && ! grep -qv -- "--canvas-height 40" "$MOCK/tte"'
+  check "run: the screen and scrollback are cleared before each animation" \
+    'clear=$(printf "\033[H\033[2J\033[3J"); (( $(grep -c . "$MOCK/tte") >= 2 )) && (( $(grep -aFo "$clear" "$work/typescript" | wc -l) >= 2 ))'
 else
   echo "skip run/art drawing checks: script (util-linux) is missing"
 fi

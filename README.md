@@ -58,8 +58,9 @@ machine — before you confirm.
 Standard (floating windows, title bars, Alt+Tab, mouse-driven) and Tiling
 (windows side by side, keyboard-driven) are two modes of one desktop. Switch
 instantly with **`Super+Alt+M`**, the Standard / Tiling button in the bottom
-right panel, or `demiarch mode toggle`. The installer only picks which mode
-the desktop starts in, and your choice is kept across logins. Both modes
+right panel, or `demiarch mode toggle`. The installer offers Hyprland, which
+starts the desktop in Standard, or Minimal, and the mode can still be
+switched after login. Your choice is kept across logins. Both modes
 share the same panels, in-place window minimize and restore from the
 taskbar, and the global app menu of the focused app in the top panel.
 
@@ -177,19 +178,16 @@ floating panels: along the top, the dA settings button and the window
 title on the left, the clock in the middle and power on the right; along
 the bottom, Apps on the left, workspaces 1 to 5 with each workspace's open
 windows in the middle, and the tray and status on the right, with a
-Standard / Tiling button. The installer only picks which mode the desktop
-starts in, and the mode can be switched at any time with that button,
-`demiarch mode` or Super+Alt+M. The choice is kept across logins.
+Standard / Tiling button. The installer offers Hyprland, which starts the desktop
+in Standard, or Minimal. The mode can still be switched at any time after
+login with that button, `demiarch mode` or Super+Alt+M. The choice is kept
+across logins.
 
-The installer offers three options:
+The installer offers two options:
 
-- **Standard starting mode** (the default) — floating windows with title
-  bars, Alt+Tab, and windows moved and resized with the mouse. Familiar if
-  you have used Windows or a typical desktop Linux.
-- **Tiling starting mode** — windows arranged side by side and driven from
-  the keyboard. Super+Shift+B hides or shows the panels (Super+B opens
-  Brave Origin).
-- **No desktop** — the base system only, with a text login.
+- **Hyprland** (the default) — the demiArch desktop, starting in Standard.
+  The mode can be switched to Tiling at any time after you log in.
+- **Minimal** — the base system only, with a text login.
 
 The desktop includes the Ghostty terminal, the Brave Origin browser, the Grok Bot
 app, a file manager, a launcher, a lock screen, and notifications. The desktop takes its colors
@@ -206,7 +204,8 @@ package, from the files in `core/packages/grok-bot/`, with a tray icon), and
 
 Left alone, the computer shows the animated dAh logo after five minutes
 (like Omarchy's screensaver; any key ends it). Nothing else happens on
-its own: locking is manual (Super+L, or the power menu).
+its own: locking is manual (Super+Shift+L in Standard mode, Super+Alt+L in
+Tiling mode, or the power menu).
 
 Nothing opens a window at login. A few Hyprland plugins (a moving cursor, a
 focus slide, an extra border, and, in Standard mode, title bars with
@@ -337,8 +336,10 @@ bootstrap, which passes its environment on. The ones used most often:
 - `DEMIARCH_DISKS` — space-separated whole disks; the first also holds `/boot`
 - `DEMIARCH_LAYOUT` — `single` (default), `raid0`, or `raid1` when there
   are several disks
-- `DEMIARCH_PROFILE` — `standard` (default), `tiling` (`native` is the old
-  name and still works), or `none`
+- `DEMIARCH_PROFILE` — `hyprland` or `standard` (default) for the demiArch
+  desktop starting in Standard, `tiling` to start it in Tiling (`native` is
+  the old name and still works), or `minimal` or `none` for the base system
+  only
 - `DEMIARCH_YES=yes` — skip the typed `erase` confirmation (this wipes disks)
 - `DEMIARCH_LIB32_DRIVERS=no` — leave out 32-bit graphics drivers and
   multilib

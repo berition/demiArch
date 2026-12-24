@@ -247,6 +247,14 @@ window#waybar.demiarch-bottom .modules-center {
   box-shadow: none;
 }
 
+/* #145: the window cards that are not focused are darkened, so the focused window card stands
+   out as the lighter one. The dark band is drawn over the gradient, not in place of it. The
+   number cards keep the plain gradient. */
+#workspaces .taskbar-window {
+  background-image: linear-gradient(alpha(@surface, 0.4), alpha(@surface, 0.4)),
+    linear-gradient(45deg, @primary, @tertiary);
+}
+
 /* The number card is first in its pill, so its top left corner faces the pill's top left corner.
    By default that corner is the grouped 4px, so the card's corner is square. */
 #workspaces .workspace-label {
@@ -490,14 +498,13 @@ window#waybar.demiarch-bottom .modules-center {
   color: @surface;
 }
 
-/* The focused window in a workspace's taskbar: a translucent dark band and underline instead of
-   the primary tint, which would disappear on the gradient. */
-/* #84: the window is its own gradient card, so the dark band is drawn over its gradient
-   instead of replacing it (the background shorthand would drop the gradient). */
+/* The focused window in a workspace's taskbar: the plain light gradient, lighter than the
+   darkened inactive window cards (#145), with the dark underline kept as a focus marker.
+   Before #145 it had a translucent dark band over its gradient, which made it darker than the
+   inactive cards. */
 #workspaces .taskbar-window.active {
   background-color: transparent;
-  background-image: linear-gradient(alpha(@surface, 0.22), alpha(@surface, 0.22)),
-    linear-gradient(45deg, @primary, @tertiary);
+  background-image: linear-gradient(45deg, @primary, @tertiary);
   box-shadow: inset 0 -2px @surface;
 }
 
@@ -508,7 +515,15 @@ window#waybar.demiarch-bottom .modules-center {
 }
 
 /* Hover swaps the gradient on the window cards, like the other cards. */
+/* #145: an inactive window card keeps its dark band on hover, so hovering it never makes it
+   lighter than the focused card. */
 #workspaces .taskbar-window:hover {
+  background-color: transparent;
+  background-image: linear-gradient(alpha(@surface, 0.4), alpha(@surface, 0.4)),
+    linear-gradient(45deg, @tertiary, @primary);
+}
+
+#workspaces .taskbar-window.active:hover {
   background-color: transparent;
   background-image: linear-gradient(45deg, @tertiary, @primary);
 }
