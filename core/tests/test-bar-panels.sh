@@ -394,5 +394,61 @@ for src, dst in zip(sys.argv[1:4], sys.argv[4:]):
     "$work/sound.pyc" "$work/bt.pyc" "$work/gtk.pyc" &&
    shellcheck -S warning "$shared/hypr/sound.sh" "$shared/hypr/bluetooth.sh" "$shared/hypr/bar-panel.sh" "$shared/hypr/network-manager.sh" "$here/test-bar-panels.sh"'
 
+check "gtk-layer-shell is preloaded with RTLD_GLOBAL before gi / Gtk / Gdk imports" \
+  'python3 - "$shared/hypr/demiarch_gtk.py" "$shared/hypr/calendar-panel.py" "$shared/hypr/loading.py" "$shared/hypr/rofi-backdrop.py" <<'"'"'PY'"'"'
+import ast, sys
+
+def call_name(node):
+    f = node.func
+    if isinstance(f, ast.Attribute):
+        return f.attr
+    return getattr(f, "id", "")
+
+for path in sys.argv[1:]:
+    tree = ast.parse(open(path, encoding="utf-8").read())
+    preload_lines = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and call_name(node) == "CDLL":
+            names = [a.value for a in node.args if isinstance(a, ast.Constant)]
+            glob = any(k.arg == "mode" and isinstance(k.value, ast.Attribute)
+                       and k.value.attr == "RTLD_GLOBAL" for k in node.keywords)
+            # The library name may be a literal or a loop variable.
+            if glob and "libgtk-layer-shell.so" in open(path, encoding="utf-8").read():
+                preload_lines.append(node.lineno)
+    gi_lines = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import) and any(a.name == "gi" or a.name.startswith("gi.") for a in node.names):
+            gi_lines.append(node.lineno)
+        if isinstance(node, ast.ImportFrom) and (node.module or "").startswith("gi"):
+            gi_lines.append(node.lineno)
+    assert preload_lines, f"{path}: no ctypes.CDLL(libgtk-layer-shell, RTLD_GLOBAL)"
+    assert gi_lines, f"{path}: no gi import found"
+    assert min(preload_lines) < min(gi_lines), (
+        f"{path}: preload at line {min(preload_lines)} is after gi import at line {min(gi_lines)}")
+PY'
+
+check_layer_shell_loaded_on_import() {
+  local f
+  for f in demiarch_gtk calendar-panel loading rofi-backdrop; do
+    PYTHONDONTWRITEBYTECODE=1 python3 - "$shared/hypr/$f.py" <<'PY' || return 1
+import importlib.util, sys
+path = sys.argv[1]
+spec = importlib.util.spec_from_file_location("ls_probe", path)
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+loaded = [l for l in open("/proc/self/maps") if "libgtk-layer-shell" in l]
+if not loaded:
+    raise SystemExit(f"{path}: libgtk-layer-shell not loaded after import")
+PY
+  done
+}
+
+if python3 -c 'import ctypes; ctypes.CDLL("libgtk-layer-shell.so.0")' 2>/dev/null; then
+  check "importing each layer-shell consumer loads libgtk-layer-shell before any GtkLayerShell call" \
+    check_layer_shell_loaded_on_import
+else
+  echo "  SKIP  libgtk-layer-shell is not installed; runtime preload check skipped"
+fi
+
 printf '\n%d passed, %d failed\n' "$passed" "$failed"
 (( failed == 0 ))

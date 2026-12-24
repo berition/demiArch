@@ -239,5 +239,133 @@ else
   echo "note calendar: GTK3 or xvfb-run is missing; the live panel was not opened"
 fi
 
+check "gtk-layer-shell is preloaded with RTLD_GLOBAL before gi / Gtk / Gdk imports" \
+  'python3 - "$shared/hypr/demiarch_gtk.py" "$shared/hypr/calendar-panel.py" "$shared/hypr/loading.py" "$shared/hypr/rofi-backdrop.py" <<'"'"'PY'"'"'
+import ast, sys
+
+def call_name(node):
+    f = node.func
+    if isinstance(f, ast.Attribute):
+        return f.attr
+    return getattr(f, "id", "")
+
+for path in sys.argv[1:]:
+    tree = ast.parse(open(path, encoding="utf-8").read())
+    preload_lines = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and call_name(node) == "CDLL":
+            names = [a.value for a in node.args if isinstance(a, ast.Constant)]
+            glob = any(k.arg == "mode" and isinstance(k.value, ast.Attribute)
+                       and k.value.attr == "RTLD_GLOBAL" for k in node.keywords)
+            # The library name may be a literal or a loop variable.
+            if glob and "libgtk-layer-shell.so" in open(path, encoding="utf-8").read():
+                preload_lines.append(node.lineno)
+    gi_lines = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import) and any(a.name == "gi" or a.name.startswith("gi.") for a in node.names):
+            gi_lines.append(node.lineno)
+        if isinstance(node, ast.ImportFrom) and (node.module or "").startswith("gi"):
+            gi_lines.append(node.lineno)
+    assert preload_lines, f"{path}: no ctypes.CDLL(libgtk-layer-shell, RTLD_GLOBAL)"
+    assert gi_lines, f"{path}: no gi import found"
+    assert min(preload_lines) < min(gi_lines), (
+        f"{path}: preload at line {min(preload_lines)} is after gi import at line {min(gi_lines)}")
+PY'
+
+check_layer_shell_loaded_on_import() {
+  local f
+  for f in demiarch_gtk calendar-panel loading rofi-backdrop; do
+    PYTHONDONTWRITEBYTECODE=1 python3 - "$shared/hypr/$f.py" <<'PY' || return 1
+import importlib.util, sys
+path = sys.argv[1]
+spec = importlib.util.spec_from_file_location("ls_probe", path)
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+loaded = [l for l in open("/proc/self/maps") if "libgtk-layer-shell" in l]
+if not loaded:
+    raise SystemExit(f"{path}: libgtk-layer-shell not loaded after import")
+PY
+  done
+}
+
+if python3 -c 'import ctypes; ctypes.CDLL("libgtk-layer-shell.so.0")' 2>/dev/null; then
+  check "importing each layer-shell consumer loads libgtk-layer-shell before any GtkLayerShell call" \
+    check_layer_shell_loaded_on_import
+else
+  echo "note calendar: libgtk-layer-shell is not installed; runtime preload check skipped"
+fi
+
+if command -v xvfb-run >/dev/null && python3 -c 'import gi; gi.require_version("Gtk", "3.0")' 2>/dev/null; then
+  check "startup outside click before the card is ready keeps the panel open, later outside click closes it" \
+    'env -u LC_ALL -u LC_TIME LANG=en_GB.UTF-8 XDG_CONFIG_HOME='"$work"'/home/.config HOME='"$work"'/home xvfb-run -a python3 - '"$panel"' '"$shared"'/hypr <<"PY"
+import importlib.util, sys
+panel_path, hypr = sys.argv[1:3]
+sys.path.insert(0, hypr)
+import demiarch_gtk as dg
+import gi
+gi.require_version("Gtk", "3.0")
+gi.require_version("Gdk", "3.0")
+from gi.repository import Gdk, GLib, Gtk
+
+spec = importlib.util.spec_from_file_location("calendar_panel", panel_path)
+cp = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(cp)
+
+class Ev:
+    def __init__(self, x, y):
+        self.x = float(x)
+        self.y = float(y)
+
+def pump():
+    while Gtk.events_pending():
+        Gtk.main_iteration()
+
+def send_click(widget, x, y):
+    event = Gdk.Event.new(Gdk.EventType.BUTTON_PRESS)
+    event.window = widget.get_window()
+    event.send_event = True
+    event.time = Gtk.get_current_event_time()
+    event.x = float(x)
+    event.y = float(y)
+    event.button = 1
+    Gtk.main_do_event(event)
+    pump()
+
+dg.init(cp.APP_CLASS)
+app = cp.CalendarPanel(dg, Gtk, GLib, Gdk)
+app.win.set_default_size(640, 520)
+
+# Before the window is mapped, an outside click must not dismiss the panel.
+assert app._outside_armed is False, "outside clicks must start disarmed"
+app.on_outside(app.overlay, Ev(4, 4))
+
+app.show()
+pump()
+# Mapped, but pretend the idle arm has not run yet: an outside click is ignored.
+app._outside_armed = False
+send_click(app.overlay, 4, 4)
+assert app.win.get_visible(), "outside click during startup closed the panel"
+
+# An unallocated card is treated as not ready even if armed.
+app._outside_armed = True
+real_alloc = app.panel.get_allocation
+class Zero:
+    width = 0
+    height = 0
+app.panel.get_allocation = lambda: Zero()
+app.on_outside(app.overlay, Ev(4, 4))
+assert app.win.get_visible(), "outside click before allocation closed the panel"
+app.panel.get_allocation = real_alloc
+
+# After startup settles, a real outside click still closes the panel.
+ctx = GLib.MainContext.default()
+for _ in range(50):
+    ctx.iteration(False)
+assert app._outside_armed, "outside clicks were not armed after map"
+send_click(app.overlay, 4, 4)
+assert not app.win.get_visible(), "outside click after startup left the panel open"
+PY'
+fi
+
 printf '\n%d passed, %d failed\n' "$passed" "$failed"
 (( failed == 0 ))
