@@ -46,4 +46,6 @@ hl.on("hyprland.start", function()
   -- First login after a fresh install: finish the icon theme and the Hyprland plugins, then load
   -- the plugins. Later logins only load the plugins (first-login.sh, #144).
   hl.exec_cmd(home .. "/.config/hypr/first-login.sh start")
+  -- User startup apps, each on the workspace chosen in Startup settings (demiArch #162).
+  hl.exec_cmd(home .. "/.config/hypr/startup.sh apply --login")
 end)

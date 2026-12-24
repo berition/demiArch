@@ -30,18 +30,39 @@ local mode = saved_mode() or demiarch_default_mode or "standard"
 
 -- Switching modes: Super+Alt+M, the same key as the psyberition.dev demo's Alt+M.
 
--- Workspaces 1 to 5 always exist, so the bottom centre panel can show them (persistent-workspaces
--- in the Waybar config) even while they are empty and have not been visited yet.
-for i = 1, 5 do
+-- Read workspace options saved by Startup settings (~/.config/demiarch/startup.json, #162).
+-- Defaults stay 5 persistent workspaces and starting on workspace 3 (#141).
+local function startup_option(key, default)
+  local cfg = os.getenv("XDG_CONFIG_HOME")
+  if cfg == nil or cfg == "" then cfg = home .. "/.config" end
+  local f = io.open(cfg .. "/demiarch/startup.json", "r")
+  if f == nil then return default end
+  local raw = f:read("*a")
+  f:close()
+  if raw == nil then return default end
+  local prefix = raw:match('^(.-)"items"%s*:') or raw
+  local val = tonumber(prefix:match('"' .. key .. '"%s*:%s*(%d+)'))
+  if val == nil then val = tonumber(raw:match('"' .. key .. '"%s*:%s*(%d+)')) end
+  if val ~= nil and val >= 1 and val <= 10 and math.floor(val) == val then
+    return val
+  end
+  return default
+end
+
+local workspace_count = startup_option("workspace_count", 5)
+local start_workspace = startup_option("start_workspace", 3)
+
+-- Persistent workspaces always exist, so the bottom centre panel can show them
+-- (persistent-workspaces in the Waybar config) even while they are empty and unvisited.
+for i = 1, workspace_count do
   hl.workspace_rule({ workspace = tostring(i), persistent = true })
 end
 
--- A new session starts on workspace 1, Hyprland's own default. Start on workspace 3 instead,
--- the middle of the five and where Grok Bot lives (#141). Only at the start of a session, not
--- on a reload, so switching modes or changing settings keeps the workspace in view. Nothing
--- restores the workspace of the previous session, so every login starts on workspace 3.
+-- A new session starts on workspace 1, Hyprland's own default. Start on the chosen workspace
+-- instead (workspace 3 by default, #141 / #162). Only at the start of a session, not on a
+-- reload, so switching modes or changing settings keeps the workspace in view.
 hl.on("hyprland.start", function()
-  hl.dispatch(hl.dsp.focus({ workspace = 3 }))
+  hl.dispatch(hl.dsp.focus({ workspace = start_workspace }))
 end)
 hl.bind("SUPER + ALT + M", hl.dsp.exec_cmd("demiarch mode toggle"))
 
