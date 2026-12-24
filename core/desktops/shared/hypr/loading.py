@@ -7,7 +7,12 @@ screen, as a GTK layer-shell overlay. loading.sh starts it and decides when the 
   on its own          fades out after 20 seconds whatever happens (it can never stay up)
 
 Needs python-gobject, gtk3 and gtk-layer-shell. Without them it exits at once and the login
-simply has no loading screen."""
+simply has no loading screen.
+
+  --setup             the first-login "Setting up" screen (#144): "Setting up" under the mark,
+                      and up until first-login.sh ends it
+  --parent PID        with --setup: end when PID (first-login.sh) is gone, even if it was killed
+  --max-seconds N     with --setup: end after N seconds whatever happens (default 300)"""
 import os
 import re
 import signal
@@ -31,6 +36,23 @@ MARK = ("M112.50,376.56 L45.94,376.56 L0.00,376.56 L39.59,244.60 L39.59,244.60 L
         "L198.03,244.60 L158.44,376.56 Z M56.76,340.48 L123.32,340.48 L152.09,244.60 L85.53,244.60 Z "
         "M225.47,153.12 L208.85,208.52 L242.09,208.52 Z")
 MARK_W, MARK_H = 338.44, 376.56
+SETUP = "--setup" in sys.argv[1:]
+PARENT = None
+if SETUP:
+    HARD_TIMEOUT_MS = 300000
+    args = sys.argv[1:]
+    if "--max-seconds" in args:
+        try:
+            seconds = int(args[args.index("--max-seconds") + 1])
+            if seconds > 0:
+                HARD_TIMEOUT_MS = seconds * 1000
+        except (IndexError, ValueError):
+            pass
+    if "--parent" in args:
+        try:
+            PARENT = int(args[args.index("--parent") + 1])
+        except (IndexError, ValueError):
+            PARENT = None
 
 
 def colors():
@@ -78,7 +100,7 @@ def draw(widget, cr):
     cr.set_source_rgb(*PALETTE["text"])
     cr.select_font_face("Sans", 0, 1)
     cr.set_font_size(size * 0.2)
-    text = "demiArch"
+    text = "Setting up" if SETUP else "demiArch"
     extents = cr.text_extents(text)
     cr.move_to((width - extents.width) / 2 - extents.x_bearing, height * 0.42 + size / 2 + size * 0.38)
     cr.show_text(text)
@@ -118,7 +140,7 @@ def open_window(monitor_index):
     if visual:
         window.set_visual(visual)
     GtkLayerShell.init_for_window(window)
-    GtkLayerShell.set_namespace(window, "demiarch-loading")
+    GtkLayerShell.set_namespace(window, "demiarch-setting-up" if SETUP else "demiarch-loading")
     GtkLayerShell.set_layer(window, GtkLayerShell.Layer.OVERLAY)
     GtkLayerShell.set_exclusive_zone(window, -1)
     GtkLayerShell.set_keyboard_mode(window, GtkLayerShell.KeyboardMode.EXCLUSIVE)
@@ -137,9 +159,26 @@ def open_window(monitor_index):
     windows.append(window)
 
 
+def parent_gone():
+    """The setup script ended or was killed: do not stay up without it."""
+    if os.getppid() != PARENT:
+        leave()
+        return False
+    try:
+        os.kill(PARENT, 0)
+    except ProcessLookupError:
+        leave()
+        return False
+    except PermissionError:
+        pass
+    return True
+
+
 def main():
     display = Gdk.Display.get_default()
     if display is None or not GtkLayerShell.is_supported():
+        return 0
+    if PARENT is not None and os.getppid() != PARENT:
         return 0
     for index in range(display.get_n_monitors()):
         open_window(index)
@@ -147,6 +186,8 @@ def main():
     GLib.unix_signal_add(GLib.PRIORITY_HIGH, signal.SIGTERM, leave)
     GLib.unix_signal_add(GLib.PRIORITY_HIGH, signal.SIGINT, leave)
     GLib.timeout_add(HARD_TIMEOUT_MS, leave)
+    if PARENT is not None:
+        GLib.timeout_add(500, parent_gone)
     Gtk.main()
     return 0
 

@@ -3,7 +3,7 @@
 #
 #   plugins.sh build [standard|tiling]  build what plugins.manifest lists for that desktop (default:
 #                                       the one ~/.config/hypr/mode.lua belongs to) as this account
-#   plugins.sh login                    at login (autostart.lua): load the built plugins that match the
+#   plugins.sh login                    at login (via first-login.sh, from autostart.lua): load the built plugins that match the
 #                                       running Hyprland, skip and tell about the others. Never builds,
 #                                       never opens a window, never fails.
 #   plugins.sh list                     what the manifest asks for and what is built
@@ -201,7 +201,8 @@ verify() {
 
 # ── login ─────────────────────────────────────────────────────────────────────────────────────
 notify() {
-  command -v notify-send >/dev/null && timeout 5 notify-send -a demiArch "$1" "$2" >/dev/null 2>&1
+  # DEMIARCH_PLUGINS_QUIET=1 (first-login.sh, while it still retries): log it, but do not notify.
+  [[ ${DEMIARCH_PLUGINS_QUIET:-0} == 1 ]] || { command -v notify-send >/dev/null && timeout 5 notify-send -a demiArch "$1" "$2" >/dev/null 2>&1; }
   echo "$1: $2" >> "$state/plugins-login.log"
 }
 
