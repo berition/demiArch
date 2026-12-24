@@ -27,6 +27,17 @@ state=${XDG_STATE_HOME:-$HOME/.local/state}/demiarch
 cache=${XDG_CACHE_HOME:-$HOME/.cache}/demiarch
 mkdir -p "$state" "$cache"
 
+# One wallpaper change at a time (#160). A swap, a Wallpaper Manager apply, login, and the
+# recolor at the end of demiarch update (theme) can overlap. Without a lock, two switches each
+# see the other's renderer as new and leave both running, and a slower earlier matugen run can
+# finish last and paint the previous wallpaper's colors over the new one's. The lock is fd 9;
+# wallpaper renderers and background jobs close it so they never keep it held.
+lock_wallpaper() {
+  command -v flock >/dev/null 2>&1 || return 0
+  exec 9>"$state/wallpaper.lock" || return 0
+  flock -w 60 9 || true
+}
+
 say() { notify-send -a demiArch "Wallpaper" "$1" 2>/dev/null || echo "$1" >&2; }
 
 is_video() {
@@ -132,6 +143,7 @@ launch() {
   # that and ignore the TERM that stops it later. The subshell puts the defaults back.
   (
   trap - HUP INT TERM
+  exec 9>&-
   if [[ -z ${WALLPAPER_NO_SYSTEMD:-} ]] && command -v systemd-run >/dev/null \
       && [[ -n ${XDG_RUNTIME_DIR:-} && -S $XDG_RUNTIME_DIR/systemd/private ]]; then
     systemd-run --user --quiet --collect "$@" >/dev/null 2>&1 && return 0
@@ -230,9 +242,13 @@ browser() {
     grep -qi "#$hex" "$policy" 2>/dev/null && break
     sleep 0.25
   done
-  brave-origin --refresh-platform-policy --no-startup-window </dev/null >/dev/null 2>&1 &
+  9>&- brave-origin --refresh-platform-policy --no-startup-window </dev/null >/dev/null 2>&1 &
   return 0
 }
+
+case ${1:-next} in
+  start|next|set|screen|colors|theme) lock_wallpaper ;;
+esac
 
 case ${1:-next} in
   start)

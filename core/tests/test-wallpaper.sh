@@ -455,5 +455,55 @@ if not result["ok"]:
 PY'
 fi
 
+# ───────────────────────────────────────────── overlapping wallpaper changes (#160) ──
+# Two changes at once (a swap and a Wallpaper Manager apply, or the update recolor) used to
+# leave both renderers running, and the earlier, slower matugen run could finish last and put
+# the previous wallpaper's colors back. matugen here records the picture it colored last, and
+# the fire picture takes a moment, so an unlocked earlier run would finish after the later one.
+kill_renderers
+cat > "$work/bin/matugen" <<'MOCK'
+#!/usr/bin/env bash
+printf 'matugen %s\n' "$*" >> "$MOCK/log"
+case $* in *fire*) /bin/sleep 1.5 ;; esac
+printf '%s\n' "$2" > "$MOCK/last-colored"
+MOCK
+chmod +x "$work/bin/matugen"
+printf 'fire' > "$lib/fire.png"
+printf 'couples' > "$lib/couples.png"
+bash "$wp" set "$lib/couples.png" 2>/dev/null
+/bin/sleep 0.2
+: > "$MOCK/log"
+bash "$wp" set "$lib/fire.png" >/dev/null 2>&1 &
+first=$!
+/bin/sleep 0.3
+bash "$wm" apply "$lib/couples.png" >/dev/null 2>&1
+wait "$first"
+/bin/sleep 0.3
+check "overlap: the later change's wallpaper is the one recorded" \
+  '[[ $(cat "$XDG_STATE_HOME/demiarch/wallpaper-current") == "$lib/couples.png" ]]'
+check "overlap: the colors come from the wallpaper recorded as current" \
+  '[[ $(cat "$MOCK/last-colored") == "$lib/couples.png" ]]'
+check "overlap: only one wallpaper renderer is left running" \
+  '[[ $(renderers) == 1 ]] && renderer_args swaybg | grep -q "couples.png"'
+
+# The recolor at the end of an update (theme) waits for a running change and then colors the
+# wallpaper that change recorded, not the one recorded before it.
+kill_renderers
+bash "$wp" set "$lib/fire.png" 2>/dev/null
+/bin/sleep 0.2
+bash "$wp" set "$lib/couples.png" >/dev/null 2>&1 &
+first=$!
+/bin/sleep 0.1
+bash "$wp" theme >/dev/null 2>&1
+wait "$first"
+/bin/sleep 0.3
+check "overlap: theme after a change colors the wallpaper that change recorded" \
+  '[[ $(cat "$XDG_STATE_HOME/demiarch/wallpaper-current") == "$lib/couples.png" && $(cat "$MOCK/last-colored") == "$lib/couples.png" ]]'
+
+# A finished change does not leave its lock held by the renderer it started.
+check "overlap: the wallpaper lock is free once a change is done" \
+  'flock -n "$XDG_STATE_HOME/demiarch/wallpaper.lock" true'
+kill_renderers
+
 printf '\n%d passed, %d failed\n' "$passed" "$failed"
 (( failed == 0 ))
