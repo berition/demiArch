@@ -17,8 +17,9 @@
 #                                  set the workspace the item opens on
 #   startup.sh start-workspace [N] get or set the workspace the session starts on (1-10; default 3)
 #   startup.sh workspace-count [N] get or set how many workspaces show by default (1-10; default 5)
-#   startup.sh apply [--dry-run]   launch enabled items (at login). --dry-run prints the
-#                                  plan and starts nothing
+#   startup.sh apply [--dry-run|--login]
+#                                  launch enabled items. --dry-run prints the plan and
+#                                  changes no state; --login skips updating last-action
 #   startup.sh last                the last action, as saved after each change
 #   startup.sh reset               reset the list and workspace options to defaults
 #   startup.sh get ID              one item as JSON
@@ -253,9 +254,16 @@ launch_one() {
 }
 
 apply_items() {
-  local dry=0 id enabled workspace name cmd plan=()
+  local dry=0 login=0 arg id enabled workspace name cmd plan=()
   need_jq
-  [[ ${1:-} == --dry-run ]] && dry=1
+  for arg in "$@"; do
+    case $arg in
+      --dry-run) dry=1 ;;
+      --login)   login=1 ;;
+      "")        ;;
+      *)         die "apply: unknown option $arg (--dry-run, --login)" ;;
+    esac
+  done
   while IFS=$'\t' read -r id enabled workspace name cmd; do
     [[ -n $id ]] || continue
     [[ $enabled == on ]] || continue
@@ -273,7 +281,6 @@ apply_items() {
         printf '  %s on workspace %s: %s\n' "$id" "$workspace" "$cmd"
       done
     fi
-    log_last "apply --dry-run (${#plan[@]} items)"
     return 0
   fi
 
@@ -281,10 +288,13 @@ apply_items() {
   local row launched=0
   for row in "${plan[@]}"; do
     IFS=$'\t' read -r id workspace cmd <<< "$row"
-    launch_one "$cmd" "$workspace" || true
-    launched=$(( launched + 1 ))
+    if launch_one "$cmd" "$workspace"; then
+      launched=$(( launched + 1 ))
+    fi
   done
-  log_last "apply ($launched items)"
+  if (( ! login )); then
+    log_last "apply ($launched items)"
+  fi
 }
 
 reset_items() {
@@ -326,7 +336,7 @@ case ${1:-settings} in
   workspace)        set_workspace "${2:-}" "${3:-}" ;;
   start-workspace)  start_workspace_cmd "${2:-}" ;;
   workspace-count)  workspace_count_cmd "${2:-}" ;;
-  apply)            apply_items "${2:-}" ;;
+  apply)            shift; apply_items "$@" ;;
   last)             last_action ;;
   reset)            reset_items ;;
   get)              get_item "${2:-}" ;;

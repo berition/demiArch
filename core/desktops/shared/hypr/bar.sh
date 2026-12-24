@@ -92,15 +92,17 @@ flip() { pkill -USR1 -x -u "$(id -u)" waybar; }
 
 restart() {
   running || return 0
-  local was_hidden=0
-  [[ -e $state_file ]] && was_hidden=1
+  local should_hide=0
+  if [[ -e $state_file || -e $hide_file ]]; then
+    should_hide=1
+  fi
   pkill -x -u "$(id -u)" waybar 2>/dev/null || true
   for _ in 1 2 3 4 5 6 7 8 9 10; do
     running || break
     sleep 0.1
   done
   start
-  if (( was_hidden )); then
+  if (( should_hide )); then
     sleep 1
     flip && touch "$state_file"
   fi

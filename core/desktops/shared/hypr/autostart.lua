@@ -47,5 +47,5 @@ hl.on("hyprland.start", function()
   -- the plugins. Later logins only load the plugins (first-login.sh, #144).
   hl.exec_cmd(home .. "/.config/hypr/first-login.sh start")
   -- User startup apps, each on the workspace chosen in Startup settings (demiArch #162).
-  hl.exec_cmd(home .. "/.config/hypr/startup.sh apply")
+  hl.exec_cmd(home .. "/.config/hypr/startup.sh apply --login")
 end)

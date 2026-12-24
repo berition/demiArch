@@ -51,7 +51,7 @@ check "defaults: workspace-count defaults to 5" 'run workspace-count && [[ $(out
 check "defaults: nothing is written until a setting or item is changed" '[[ ! -e $config ]]'
 check "defaults: list is empty" 'run list && [[ -z $(out) ]]'
 check "defaults: last prints none" 'run last && [[ $(out) == none ]]'
-check "login: autostart runs startup.sh apply after the session pieces"   'grep -q "startup.sh apply" "$hypr/autostart.lua" && grep -q "wallpaper.sh start" "$hypr/autostart.lua"'
+check "login: autostart runs startup.sh apply --login after the session pieces"   'grep -q "startup.sh apply --login" "$hypr/autostart.lua" && grep -q "wallpaper.sh start" "$hypr/autostart.lua"'
 check "login: autostart does not switch the session onto a workspace"   '! grep -q "dsp.focus" "$hypr/autostart.lua" && ! grep -q "workspace 3" "$hypr/autostart.lua"'
 
 # ────────────────────────────────────────────────────────────────────────── add / list ──
@@ -100,17 +100,33 @@ check "workspace: an unknown id is refused" '[[ $rc == 1 ]]'
 # ────────────────────────────────────────────────────────────────────────── apply ──
 run disable terminal
 : > "$MOCK/hyprctl"
+before_last=$(cat "$last_file")
 run apply --dry-run
 check "dry-run: prints the enabled items and starts nothing"   'out | grep -q "dry-run:" && out | grep -q "firefox on workspace 5: firefox" && out | grep -q "firefox-2 on workspace 2: firefox-esr" && ! out | grep -q terminal && [[ ! -s $MOCK/hyprctl ]]'
-check "dry-run: last action records the dry run" 'run last && [[ $(out) == "apply --dry-run (2 items)" ]]'
+check "dry-run: does not overwrite last action or mutate state" 'run last && [[ $(out) == "$before_last" ]]'
 : > "$MOCK/hyprctl"
-run apply
-check "apply: launches each enabled item, with a silent workspace rule when one is set"   'grep -q "hl.dsp.exec_cmd(\"firefox\", { workspace = \"5 silent\" })" "$MOCK/hyprctl" && grep -q "hl.dsp.exec_cmd(\"firefox-esr\", { workspace = \"2 silent\" })" "$MOCK/hyprctl" && ! grep -q btop "$MOCK/hyprctl"'
+run apply --login
+check "apply --login: launches each enabled item without overwriting last action"   'grep -q "hl.dsp.exec_cmd(\"firefox\", { workspace = \"5 silent\" })" "$MOCK/hyprctl" && grep -q "hl.dsp.exec_cmd(\"firefox-esr\", { workspace = \"2 silent\" })" "$MOCK/hyprctl" && ! grep -q btop "$MOCK/hyprctl" && run last && [[ $(out) == "$before_last" ]]'
 run enable terminal
 : > "$MOCK/hyprctl"
 run apply
 check "apply: an item on the current workspace is launched with no workspace rule"   'grep -q "hl.dsp.exec_cmd(\"ghostty -e btop\")" "$MOCK/hyprctl" && ! grep -q "ghostty -e btop\", { workspace" "$MOCK/hyprctl"'
 check "apply: last action records the launch" 'run last && [[ $(out) == "apply (3 items)" ]]'
+cat > "$work/bin/hyprctl" <<'MOCK'
+#!/usr/bin/env bash
+printf 'hyprctl %s\n' "$*" >> "$MOCK/hyprctl"
+[[ $* == *firefox-esr* ]] && exit 1
+exit 0
+MOCK
+chmod +x "$work/bin/hyprctl"
+: > "$MOCK/hyprctl"
+run apply
+check "apply: failed launches are not counted in the launch total" 'run last && [[ $(out) == "apply (2 items)" ]]'
+cat > "$work/bin/hyprctl" <<'MOCK'
+#!/usr/bin/env bash
+printf 'hyprctl %s\n' "$*" >> "$MOCK/hyprctl"
+MOCK
+chmod +x "$work/bin/hyprctl"
 
 # ──────────────────────────────────────────────────────────── mode-common.lua & bar.sh ──
 probe_lua() {
@@ -182,6 +198,32 @@ check "bar.sh: renders persistent-workspaces for custom workspace_count (7) as v
   sleep 0.3
   grep -q -- "-c $work/run/demiarch-waybar-config.jsonc" "$work/waybar-args" &&
   sed "s|^ *//.*||" "$work/run/demiarch-waybar-config.jsonc" | jq -e ".[1][\"hyprland/workspaces\"][\"persistent-workspaces\"][\"*\"] == [1,2,3,4,5,6,7]" >/dev/null
+'
+
+check "bar.sh: restart respects bar.hide even when runtime hidden state is absent" '
+  : > "$work/pkill-log"
+  printf "running\n" > "$work/waybar-running"
+  cat > "$work/bin/pgrep" <<PGREP
+#!/bin/sh
+[ -f "$work/waybar-running" ]
+PGREP
+  cat > "$work/bin/pkill" <<PKILL
+#!/bin/sh
+printf "%s\n" "\$*" >> "$work/pkill-log"
+case "\$*" in
+  *-USR1*) exit 0 ;;
+  *) rm -f "$work/waybar-running"; exit 0 ;;
+esac
+PKILL
+  chmod +x "$work/bin/pgrep" "$work/bin/pkill"
+  rm -f "$work/run/demiarch-bar.hidden"
+  touch "$work/home/.config/hypr/bar.hide"
+  bash "$hypr/bar.sh" restart
+  rc=$?
+  rm -f "$work/home/.config/hypr/bar.hide" "$work/waybar-running" "$work/bin/pkill"
+  printf "#!/bin/sh\nexit 1\n" > "$work/bin/pgrep"
+  chmod +x "$work/bin/pgrep"
+  [[ $rc == 0 ]] && grep -q -- "-USR1" "$work/pkill-log" && [[ -e "$work/run/demiarch-bar.hidden" ]]
 '
 
 # ────────────────────────────────────────────────────────────────────────── remove / reset ──
