@@ -1,6 +1,6 @@
 intel-ucode
 vulkan-intel
-nvidia-open
+nvidia-open-dkms
 nvidia-prime
 GPU_HYBRID="yes"
 STORAGE_DISKS="/dev/nvme0n1"

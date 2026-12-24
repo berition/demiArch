@@ -470,12 +470,20 @@ amd_iommu_pt() {
   grep -q 'rootflags=subvol=@ rw$KERNEL_EXTRA' "$repo/install.sh" || return 1
   local dest=$work/limine-root i
   mkdir -p "$dest/boot"
-  printf 'timeout: 5\n\n/Arch Linux\n    protocol: linux\n    cmdline: root=UUID=x rootflags=subvol=@ rw\n' > "$dest/boot/limine.conf"
+  printf 'timeout: 5\n\n/Arch Linux\n    protocol: linux\n    cmdline: root=UUID=x rootflags=subvol=@ rw\n    module_path: boot():/initramfs-linux.img\n\n/Arch Linux (LTS fallback)\n    protocol: linux\n    cmdline: root=UUID=x rootflags=subvol=@ rw\n    module_path: boot():/initramfs-linux-lts.img\n' > "$dest/boot/limine.conf"
   for i in 1 2; do
     PATH=$work/stubs:$PATH DEMIARCH_ROOT=$repo DEMIARCH_DESTDIR=$dest DEMIARCH_SYSROOT=$fixtures/amd-desktop/root \
       DEMIARCH_VIRT=none DEMIARCH_USER=$(id -un) HOME=$work/limine-home bash "$repo/converge.d/30-kernel-options.sh" >/dev/null || return 1
   done
-  grep -qx '    cmdline: root=UUID=x rootflags=subvol=@ rw iommu=pt' "$dest/boot/limine.conf"
+  # Both entries, the main kernel and the LTS fallback, get the option exactly once.
+  [[ $(grep -cx '    cmdline: root=UUID=x rootflags=subvol=@ rw iommu=pt' "$dest/boot/limine.conf") == 2 ]] || return 1
+  grep -qx '/Arch Linux (LTS fallback)' "$dest/boot/limine.conf" || return 1
+  grep -qx '    module_path: boot():/initramfs-linux-lts.img' "$dest/boot/limine.conf" || return 1
+  # A third run changes nothing.
+  cp "$dest/boot/limine.conf" "$work/limine.before"
+  PATH=$work/stubs:$PATH DEMIARCH_ROOT=$repo DEMIARCH_DESTDIR=$dest DEMIARCH_SYSROOT=$fixtures/amd-desktop/root \
+    DEMIARCH_VIRT=none DEMIARCH_USER=$(id -un) HOME=$work/limine-home bash "$repo/converge.d/30-kernel-options.sh" >/dev/null || return 1
+  cmp -s "$work/limine.before" "$dest/boot/limine.conf"
 }
 
 # PSY's berition keys (psyland/keybinds.lua) that fit demiArch's apps, on both desktops.
@@ -1254,7 +1262,7 @@ plugins_ok() {
   sed -n '/^if mode == "tiling" then$/,/^else$/p' "$common" | grep -q 'enabled = false' || return 1
   sed -n '/^else$/,/^end$/p' "$common" | grep -q 'enabled = true' || return 1
   ! grep -q 'plugin.hyprbars' "$lua" || return 1
-  grep -q 'plugins.sh login' "$repo/desktops/shared/hypr/autostart.lua" || return 1
+  grep -q 'first-login.sh start' "$repo/desktops/shared/hypr/autostart.lua" || return 1
   # The title bar is black with primary (matugen) title text.
   grep -q 'bar_color = "rgba(000000ff)"' "$repo/desktops/shared/hypr/mode-common.lua" || return 1
   grep -q 'col = { text = m_primary or' "$repo/desktops/shared/hypr/mode-common.lua" || return 1
@@ -1327,6 +1335,59 @@ grok_bot_wired() {
 }
 
 # The app itself is never in the repo: no .deb, no asar, no package, no compiled program.
+# A session starts on workspace 3 (#141). Each desktop's mode file is loaded with a stub hl
+# that records event handlers and dispatches. The hyprland.start handlers must switch to
+# workspace 3, and a config reload must not switch, so the workspace in view stays.
+starts_on_workspace_3() {
+  local d home ok=0
+  command -v lua >/dev/null || return 1
+  home=$work/ws3
+  mkdir -p "$home/.config/hypr"
+  cp "$repo"/desktops/shared/hypr/*.lua "$home/.config/hypr/"
+  cat > "$home/probe.lua" <<'LUA'
+local handlers, dispatched = {}, {}
+local function stub(name)
+  return setmetatable({}, {
+    __index = function(_, k) return stub(name .. "." .. k) end,
+    __call = function(_, ...) return { call = name, args = { ... } } end,
+  })
+end
+hl = setmetatable({}, {
+  __index = function(_, k)
+    if k == "on" then
+      return function(event, fn) handlers[event] = handlers[event] or {}; table.insert(handlers[event], fn) end
+    elseif k == "dispatch" then
+      return function(d) table.insert(dispatched, d) end
+    elseif k == "get_config" then
+      return function() return nil end
+    end
+    return stub("hl." .. k)
+  end,
+})
+local home = ...
+package.path = home .. "/.config/hypr/?.lua;" .. package.path; require("mode")
+local function fire(ev)
+  dispatched = {}
+  for _, fn in ipairs(handlers[ev] or {}) do fn() end
+  local out = {}
+  for _, d in ipairs(dispatched) do
+    local a = d.args and d.args[1]
+    out[#out+1] = tostring(d.call) .. (type(a) == "table" and a.workspace and ("=" .. tostring(a.workspace)) or "")
+  end
+  return table.concat(out, ",")
+end
+print("start: " .. fire("hyprland.start"))
+print("reload: " .. fire("config.reloaded"))
+LUA
+  for d in standard tiling; do
+    cp "$repo/desktops/$d/mode.lua" "$home/.config/hypr/mode.lua"
+    HOME=$home lua "$home/probe.lua" "$home" > "$home/$d.out" 2>&1 || { ok=1; continue; }
+    grep -qx 'start: hl.dsp.focus=3' "$home/$d.out" || ok=1
+    grep -qx 'reload: ' "$home/$d.out" || ok=1
+  done
+  return $ok
+}
+
 grok_bot_not_shipped() {
   local file
   [[ -z $(find "$repo/.." -path '*/.git' -prune -o \( -name '*.deb' -o -name '*.asar' -o -name '*.pkg.tar.*' -o -name 'chrome-sandbox' \) -print | head -n1) ]] || return 1
@@ -1444,7 +1505,11 @@ update_counter_ok() {
     jq -e '[if type == "array" then .[] else . end] | any(.["modules-right"] // [] | index("custom/updates"))' <(sed 's|^ *//.*||' < "$repo/desktops/shared/waybar/config.jsonc") >/dev/null || return 1
     grep -q 'waybar/updates.sh:waybar/updates.sh' "$repo/desktops/$d/profile.conf" || return 1
   done
-  grep -q 'issues/1' "$script" && grep -q 'Roadmap' "$script" || return 1
+  # Right click opens the releases page, and the tooltip says so (demiArch #128).
+  grep -q 'releases_page=https://github.com/berition/demiArch/releases$' "$script" || return 1
+  grep -q '"Right click: Releases"' "$script" || return 1
+  ! grep -q 'issues/1\|Roadmap' "$script" || return 1
+  grep -q '"on-click-right": "~/.config/waybar/updates.sh releases"' "$repo/desktops/shared/waybar/config.jsonc" || return 1
   grep -q 'pacman-contrib' "$repo/packages/utilities.conf" || return 1
   mkdir -p "$bin" "$work/upd/tb/packages" "$work/upd/cache"
   printf 'foo  someone  vetted\n' > "$work/upd/tb/packages/aur-vetted.list"
@@ -1844,6 +1909,7 @@ check "screensaver, then lock, then screen off; one lock path" idle_order
 check "kernel messages stay off the login console" quiet_console
 check "Grok Bot is a default app on both desktops (module, workspace 3, Super+G, not at login)" grok_bot_wired
 check "the Grok Bot binary is never shipped in the repo" grok_bot_not_shipped
+check "a session starts on workspace 3, and a reload keeps the workspace in view (#141)" starts_on_workspace_3
 check "the Grok Bot updater validates the feed, builds as the user and installs with sudo pacman -U" grok_bot_updater
 check "a Grok Bot problem is only a warning" grok_bot_failure_is_soft
 check "a hand-copied update-grok-bot is replaced by the demiArch one" grok_bot_adopts_old_updater
@@ -2050,6 +2116,23 @@ check "minimized windows: minimize.sh is linked and wired into the keys, hyprbar
 check "minimized windows: minimize, restore, Super+D, adopt and taskbar clicks (mock hyprctl)" \
   bash "$repo/tests/test-minimize.sh"
 
+# Taskbar clicks focus without moving the cursor; Super+H/J/K/L still warp (#168).
+taskbar_click_keeps_cursor() {
+  local tb=$repo/desktops/shared/waybar/taskbar.sh
+  local tiling
+  tiling=$(sed -n '/^if mode == "tiling" then$/,/^else$/p' "$repo/desktops/shared/hypr/mode-common.lua")
+  grep -q 'hyprctl -j cursorpos' "$tb" || return 1
+  grep -q 'hl.dsp.cursor.move' "$tb" || return 1
+  grep -q 'save_cursor' "$tb" && grep -q 'restore_cursor' "$tb" || return 1
+  grep -q '"SUPER + H", hl.dsp.focus({ direction = "l" })' <<< "$tiling" || return 1
+  grep -q '"SUPER + J", hl.dsp.focus({ direction = "d" })' <<< "$tiling" || return 1
+  grep -q '"SUPER + K", hl.dsp.focus({ direction = "u" })' <<< "$tiling" || return 1
+  grep -q '"SUPER + L", hl.dsp.focus({ direction = "r" })' <<< "$tiling" || return 1
+  ! grep -q 'no_warps' <<< "$tiling"
+}
+check "taskbar clicks keep the cursor; Super+H/J/K/L still focus by direction (#168)" \
+  taskbar_click_keeps_cursor
+
 # Display settings for resolution, refresh rate and scale (demiArch #27): the dA button opens
 # the Settings Hub (settings.sh, which lists Display settings from the settings-apps registry,
 # demiArch #34), display.sh is linked for both
@@ -2081,6 +2164,10 @@ check "display settings: modes, live apply, persistence, revert and reset (mock 
 # apps, the dA Settings Hub, and the links that put the settings apps in the main launcher.
 check "settings hub and launcher: registry, dA Settings Hub and launcher links (mock rofi, ghostty and display.sh)" \
   bash "$repo/tests/test-settings-hub.sh"
+# Screensaver settings (demiArch #157): the Screensaver settings app in the registry, the
+# command line and saved settings, and the hypridle config written from them (mocked).
+check "screensaver settings: command line, saved settings, generated hypridle config and hub entry (mocked)" \
+  bash "$repo/tests/test-screensaver-settings.sh"
 # The bar's update counter counts only published demiArch releases behind the installed one
 # (demiArch #35); the pacman and vetted AUR counts stay in the tooltip.
 check "update counter: demiArch releases behind on the badge, package breakdown in the tooltip (mocked)" \
@@ -2260,6 +2347,11 @@ check "sound: IEC958 is not the default output, stuck installs recover on update
 # desktops include it, rofi uses the Papirus-Dark icon theme, and the setup step writes the
 # GTK 3/4 icon theme and sets gsettings once, without touching a theme picked by hand.
 check "icons: papirus-icon-theme and the Papirus-Dark default icon theme (#89, mocked)"   bash "$repo/tests/test-icon-theme.sh"
+
+# First login after a fresh install (demiArch #144): first-login.sh applies the Papirus-Dark icon
+# theme (#142) and builds the Hyprland plugins (#143) on the first login, then loads the plugins;
+# later logins only load them. The Setting up screen appears only if the setup is still going.
+check "first login: icon theme and Hyprland plugins finished on first login (#144, #142, #143, mocked)"   bash "$repo/tests/test-first-login.sh"
 
 # Steam with Millennium and Material-Theme (demiArch #97): on a fresh install the bootstrap is
 # unpacked and Millennium linked before Steam starts, the skin goes to <Steam>/millennium/themes,

@@ -107,36 +107,53 @@ input_ending_stops_cleanly() {
   (( status == 1 )) && out_has 'the keyboard input ended'
 }
 
-desktop_page_offers_three_choices() {
+desktop_page_offers_hyprland_and_minimal() {
   # Each choice's description is shown in the hint space while it is highlighted (#138),
-  # so move down through the three choices before picking Standard.
-  # Reach the desktop page, visit Tiling and No desktop, then go back to Standard and pick it.
+  # so visit Minimal and then Hyprland before picking Hyprland.
   local keys="$ENTER$ENTER$ENTER$ENTER$ENTER${ENTER}alex${ENTER}"
-  keys+="jjkk$ENTER"                                      # desktop: tiling, none, tiling, standard
+  keys+="jk$ENTER"                                        # desktop: Minimal, then Hyprland
   keys+="$ENTER$ENTER"'j'"$ENTER"                         # apps (all on), review ok, show the plan
   run_wizard "$keys"
-  screen_has 'Standard starting mode' && screen_has 'Windows-style floating windows with title bars' \
-    && screen_has 'Tiling starting mode' && screen_has 'Keyboard-driven tiling Hyprland' \
-    && screen_has 'No desktop' && screen_has 'Base system only' \
-    && out_has 'Desktop:        Standard starting mode (Windows-style floating windows)' \
+  screen_has 'Hyprland' && screen_has 'The demiArch desktop, starting in Standard' \
+    && screen_has 'Minimal' && screen_has 'The base system only, with a text login' \
+    && ! screen_has 'Standard starting mode' && ! screen_has 'Tiling starting mode' \
+    && ! screen_has 'No desktop' \
+    && out_has 'Desktop:        Hyprland (the demiArch desktop, starting in Standard)' \
     && out_has 'demiarch install --profile standard --yes'
 }
-tiling_can_be_chosen() {
-  local keys="$ENTER$ENTER$ENTER$ENTER$ENTER${ENTER}alex${ENTER}"
-  keys+="j$ENTER"                                         # desktop: tiling
-  keys+="$ENTER"                                          # apps: all on
-  keys+="$ENTER"'j'"$ENTER"                                # review ok, show the plan
-  run_wizard "$keys"
-  (( status == 0 )) && out_has 'Desktop:        Tiling starting mode (keyboard-driven Hyprland)' \
-    && out_has 'demiarch install --profile tiling --yes'
+preset_profile() {  # preset_profile NAME [extra installer args]: every answer preset, dry run
+  status=0
+  env DEMIARCH_SYSROOT="$fixture/root" DEMIARCH_VIRT=kvm DEMIARCH_DISKS=/dev/vda \
+    DEMIARCH_HOSTNAME=h DEMIARCH_USER=u DEMIARCH_TIMEZONE=UTC DEMIARCH_LOCALE=en_US.UTF-8 \
+    DEMIARCH_KEYMAP=us DEMIARCH_PROFILE="$1" \
+    bash "$installer" --dry-run "${@:2}" < /dev/null > "$work/stdout.txt" 2>&1 || status=$?
 }
-no_desktop_can_be_chosen() {
+tiling_preset_still_starts_in_tiling() {
+  preset_profile tiling
+  (( status == 0 )) && out_has 'demiarch install --profile tiling --yes' \
+    && out_has 'Desktop:        Hyprland (the demiArch desktop, starting in Tiling)'
+}
+hyprland_preset_installs_the_desktop() {
+  preset_profile hyprland
+  (( status == 0 )) && out_has 'demiarch install --profile standard --yes' \
+    && out_has 'Desktop:        Hyprland (the demiArch desktop, starting in Standard)'
+}
+minimal_preset_is_the_base_system() {
+  preset_profile minimal
+  (( status == 0 )) && out_has 'Desktop:        Minimal, the base system only, with a text login' \
+    && ! out_has 'demiarch install --profile'
+}
+unknown_preset_is_refused() {
+  preset_profile bogus --plain
+  (( status != 0 )) && out_has 'DEMIARCH_PROFILE must be hyprland, minimal, standard, tiling or none'
+}
+minimal_can_be_chosen() {
   local keys="$ENTER$ENTER$ENTER$ENTER$ENTER${ENTER}alex${ENTER}"
-  keys+="jj$ENTER"                                        # desktop: none
+  keys+="j$ENTER"                                         # desktop: Minimal
   keys+="$ENTER"'j'"$ENTER"
   run_wizard "$keys"
-  (( status == 0 )) && out_has 'Desktop:        none, the base system only' \
-    && out_has 'Desktop: none. The new system boots to a text login.'
+  (( status == 0 )) && out_has 'Desktop:        Minimal, the base system only, with a text login' \
+    && out_has 'Desktop: Minimal. The new system boots to a text login.'
 }
 apps_page_untick_leaves_the_app_out() {
   # On the apps page move to Files and untick it with Space.
@@ -181,7 +198,7 @@ presets_skip_the_pages() {
     DEMIARCH_VIRT=kvm DEMIARCH_DISKS=/dev/vda DEMIARCH_HOSTNAME=h DEMIARCH_USER=u \
     DEMIARCH_TIMEZONE=UTC DEMIARCH_LOCALE=en_US.UTF-8 DEMIARCH_KEYMAP=us DEMIARCH_PROFILE=none \
     bash "$installer" --dry-run < /dev/null > "$work/stdout.txt" 2>&1 || status=$?
-  (( status == 0 )) && [[ ! -s $work/raw3 ]] && out_has 'Desktop: none'
+  (( status == 0 )) && [[ ! -s $work/raw3 ]] && out_has 'Desktop: Minimal'
 }
 yes_flag_is_accepted() {
   status=0
@@ -401,6 +418,129 @@ unknown_option_still_fails() {
   check "a failure shows a friendly page and says whether drives changed" failure_page_is_friendly
   check "sending the error log prints the short link on the way out" failure_send_prints_the_url
   check "a failed upload keeps the log and explains it stayed local" failure_send_offline_keeps_the_log
+  # Live activity and the sub-step under "Phase" must stay inside the panel when log lines hold
+  # tabs, wide characters, or emoji with U+FE0F (#139). The right border of every panel row is
+  # located in screen columns, as a terminal draws them: tabs advance to the next tab stop,
+  # wide and fullwidth characters and emoji take two columns, combining marks take none, and
+  # U+FE0F makes the character before it two columns wide.
+  progress_lines_stay_inside_the_panel() {
+    command -v python3 > /dev/null || { echo "python3 is needed for this check"; return 1; }
+    # Column counting in bash needs a UTF-8 locale, so draw in one when it is installed.
+    local utf8=''
+    utf8=$(locale -a 2> /dev/null | grep -iE '^(C|en_US)\.utf-?8$' | head -n 1 || true)
+    local cols rows name ok=0
+    local tab=$'\t' cjk wide_emoji hearts i
+    cjk=''; wide_emoji=''; hearts=''
+    for (( i = 0; i < 40; i++ )); do
+      cjk+='日本語'
+      wide_emoji+='😀'
+      hearts+='❤️ '
+    done
+    printf '%s\n' '==> Installing the base system' \
+      "tabs: installing${tab}linux-firmware${tab}base${tab}linux${tab}btrfs-progs${tab}networkmanager${tab}limine" \
+      "wide: ${cjk}" \
+      "emoji: ${wide_emoji}" \
+      "hearts: ${hearts}" \
+      'ascii ascii ascii ascii ascii ascii ascii ascii ascii ascii ascii ascii ascii ascii ascii' \
+      > "$work/bounds-feed.log"
+    printf '%s\n' '==> Installing the base system' \
+      "( 12/40) installing${tab}pkg-aaaaaaaaaa${tab}pkg-bbbbbbbbbb${tab}pkg-cccccccccc${tab}pkg-dddddddddd${tab}pkg-eeeeeeeeee" \
+      > "$work/bounds-sub-tabs.log"
+    printf '%s\n' '==> Installing the base system' "( 12/40) installing ${cjk}" > "$work/bounds-sub-wide.log"
+    printf '%s\n' '==> Installing the base system' "( 12/40) installing ${wide_emoji}" > "$work/bounds-sub-emoji.log"
+    printf '%s\n' '==> Installing the base system' "( 12/40) installing ${hearts}" > "$work/bounds-sub-hearts.log"
+
+    for name in feed sub-tabs sub-wide sub-emoji sub-hearts; do
+      for cols in 100 80 64; do
+        case $cols in
+          100) rows=30 ;;
+          80)  rows=24 ;;
+          *)   rows=20 ;;
+        esac
+        : > "$work/bounds.raw"
+        (
+          export DEMIARCH_TUI_IN=/dev/null DEMIARCH_TUI_OUT=$work/bounds.raw TERM=xterm
+          export DEMIARCH_TUI_COLS=$cols DEMIARCH_TUI_ROWS=$rows
+          [[ -n $utf8 ]] && export LC_ALL=$utf8
+          # shellcheck source=core/lib/wizard.sh
+          source "$DEMIARCH_ROOT/lib/wizard.sh"
+          # shellcheck disable=SC2034  # read by the sourced wizard
+          WIZ_LOG=$work/bounds-$name.log
+          wiz_init
+          # shellcheck disable=SC2034  # read by the sourced wizard
+          WIZ_STAGE_KEYS=(drive base setup boot account desktop finish)
+          # shellcheck disable=SC2034  # read by the sourced wizard
+          WIZ_START_TIME=$SECONDS
+          WIZ_STATE_FILE=$work/bounds.state
+          printf '1 0 0 1\n' > "$WIZ_STATE_FILE"
+          wiz_draw_progress
+          wiz_leave
+        ) > /dev/null 2>&1 || return 1
+        python3 - "$work/bounds.raw" "$name ${cols}x${rows}" <<'PY' || ok=1
+import re, sys, unicodedata
+
+path, label = sys.argv[1], sys.argv[2]
+text = open(path, encoding="utf-8", errors="replace").read()
+pages = [p for p in text.split("\x1b[H") if "\u256d" in p or "\u256e" in p]
+if not pages:
+    print(f"  {label}: no panel drawn")
+    sys.exit(1)
+
+def columns(line):
+    col, prev, borders = 0, 0, []
+    i = 0
+    while i < len(line):
+        ch = line[i]
+        if ch == "\x1b":
+            m = re.match(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[ -/]*[0-~])", line[i:])
+            i += m.end() if m else 1
+            continue
+        if ch == "\t":
+            col = (col // 8 + 1) * 8
+            prev = 0
+            i += 1
+            continue
+        o = ord(ch)
+        if o < 0x20 or o == 0x7F:
+            i += 1
+            continue
+        if o == 0xFE0F:
+            if prev == 1:
+                col += 1
+                prev = 2
+            i += 1
+            continue
+        if unicodedata.combining(ch) or o in (0x200D, 0xFE0E, 0xFEFF) or 0xFE00 <= o <= 0xFE0F:
+            i += 1
+            continue
+        w = 2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1
+        if ch in "\u2502\u256d\u256e\u2570\u256f":
+            borders.append(col)
+        col += w
+        prev = w
+        i += 1
+    return col, borders
+
+lines = pages[-1].split("\n")
+top = next(l for l in lines if "\u256e" in l)
+want = columns(top)[1][-1]
+bad = 0
+for line in lines:
+    if "\u2502" not in line:
+        continue
+    right = columns(line)[1][-1]
+    if right != want:
+        bad += 1
+        plain = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", line).replace("\t", "\\t")
+        print(f"  {label}: right border at column {right}, expected {want}: {plain.strip()[:60]}")
+sys.exit(1 if bad else 0)
+PY
+      done
+    done
+    return "$ok"
+  }
+
+  check "live activity and sub-step lines stay inside the panel with tabs, wide characters and emoji" progress_lines_stay_inside_the_panel
   printf '%s %s\n' "$passed" "$failed" > "$work/library-counts"
 )
 read -r passed failed < "$work/library-counts"
@@ -486,10 +626,38 @@ check "no screen codes leak into the installer's own output" no_screen_codes_lea
 check "Esc goes back a page" esc_goes_back
 check "a bad username is explained in plain words" bad_username_is_explained
 check "the root account name is refused" root_is_refused
-check "the desktop page offers standard, tiling and none in plain words" desktop_page_offers_three_choices
-check "the tiling desktop can be chosen" tiling_can_be_chosen
-check "no desktop can be chosen" no_desktop_can_be_chosen
+check "the desktop page offers Hyprland and Minimal in plain words" desktop_page_offers_hyprland_and_minimal
+check "a tiling preset still starts the desktop in Tiling" tiling_preset_still_starts_in_tiling
+check "a hyprland preset installs the desktop" hyprland_preset_installs_the_desktop
+check "a minimal preset is the base system only" minimal_preset_is_the_base_system
+check "an unknown desktop preset is refused" unknown_preset_is_refused
+check "Minimal can be chosen" minimal_can_be_chosen
 check "unticking an app on the apps page leaves it out" apps_page_untick_leaves_the_app_out
+
+# The apps page lists each app on one line, by name, with no description line under it (#137).
+apps_page_lists_names_without_descriptions() {
+  local page
+  run_wizard "$HAPPY"
+  (( status == 0 )) || return 1
+  page=$(awk '/^=====PAGE=====$/ { p = 0 } /Which apps should come with the desktop\?/ { p = 1 } p' "$work/screens.txt")
+  [[ -n $page ]] || return 1
+  local name
+  for name in 'Brave Origin browser' 'Grok Bot' 'Files (GNOME Files)' 'btop system monitor' \
+    'Neovim' 'Spotify' 'Vesktop (Discord)' 'Steam'; do
+    grep -qF -- "$name" <<< "$page" || return 1
+  done
+  # Descriptions are not listed under the apps. The highlighted app's description may
+  # appear in the hint space (#138); other apps' descriptions stay off the page.
+  ! grep -Eq 'The assistant app|Opens with Super\+E|Themed by Spicetify|midnight theme|With Millennium|In the wallpaper colors' <<< "$page" || return 1
+  awk '
+    /❯ \[✔\] Brave Origin browser/ { brave = 1; next }
+    brave { exit ($0 ~ /Grok Bot/) ? 0 : 1 }
+    END { if (!brave) exit 1 }
+  ' <<< "$page" || return 1
+  # The descriptions are still in the source, for the hint space (#138).
+  grep -qF 'The assistant app; opens with Super+G' "$tests_directory/../lib/wizard.sh"
+}
+check "the apps page lists each app by name with no description line" apps_page_lists_names_without_descriptions
 check "the old name native still means tiling" native_preset_means_tiling
 check "the review page can change an answer and come back" review_can_change_an_answer
 check "quitting changes nothing" quitting_changes_nothing

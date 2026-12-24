@@ -20,7 +20,7 @@ import re
 import gi
 gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
-from gi.repository import Gdk, Gtk  # noqa: E402
+from gi.repository import Gdk, Gio, GLib, Gtk  # noqa: E402
 
 APP_CLASS = "org.demiarch.float"
 
@@ -107,15 +107,30 @@ window.demiarch-settings {{
 """
 
 
+_WATCH_EVENTS = {
+    Gio.FileMonitorEvent.CHANGED,
+    Gio.FileMonitorEvent.CHANGES_DONE_HINT,
+    Gio.FileMonitorEvent.CREATED,
+    Gio.FileMonitorEvent.DELETED,
+    Gio.FileMonitorEvent.MOVED_IN,
+    Gio.FileMonitorEvent.RENAMED,
+}
+_theme_monitor = None
+
+
 def config_home():
     return os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
 
 
-def palette():
+def colors_path():
+    return os.path.join(config_home(), "waybar", "colors.css")
+
+
+def palette(path=None):
     """The named colors from ~/.config/waybar/colors.css, defaults for missing ones."""
     colors = dict(DEFAULTS)
     try:
-        with open(os.path.join(config_home(), "waybar", "colors.css"), encoding="utf-8") as fh:
+        with open(path or colors_path(), encoding="utf-8") as fh:
             text = fh.read()
     except OSError:
         return colors
@@ -125,22 +140,62 @@ def palette():
     return colors
 
 
-def stylesheet(colors=None):
-    return CSS.format(**(colors or palette()))
+def stylesheet(colors=None, path=None):
+    return CSS.format(**(colors or palette(path)))
+
+
+def watch_colors(provider, path=None, debounce_ms=50, initial_css=None):
+    """Watch the matugen colors file and reload provider live when it changes."""
+    global _theme_monitor
+    if _theme_monitor is not None:
+        _theme_monitor.cancel()
+        _theme_monitor = None
+    target = path or colors_path()
+    try:
+        monitor = Gio.File.new_for_path(target).monitor_file(
+            Gio.FileMonitorFlags.WATCH_MOVES, None)
+    except GLib.Error:
+        return None
+    pending = [None]
+    last_css = [initial_css if initial_css is not None else stylesheet(path=target)]
+
+    def reload_css():
+        pending[0] = None
+        css = stylesheet(path=target)
+        if css != last_css[0]:
+            provider.load_from_data(css.encode("utf-8"))
+            last_css[0] = css
+        return False
+
+    def on_changed(_monitor, _file, _other_file, event_type):
+        if event_type not in _WATCH_EVENTS:
+            return
+        if pending[0] is not None:
+            GLib.source_remove(pending[0])
+        pending[0] = GLib.timeout_add(debounce_ms, reload_css)
+
+    monitor.connect("changed", on_changed)
+    _theme_monitor = monitor
+    return monitor
 
 
 def init(wm_class=APP_CLASS):
-    """Set the WM_CLASS / Wayland app id, prefer the dark theme, load the demiArch CSS."""
+    """Set the Wayland app id / X11 WM_CLASS, prefer dark theme, load and watch demiArch CSS."""
+    # GTK3's Wayland backend uses GLib's prgname (not Gdk's program_class) for xdg_toplevel
+    # app_id, which Hyprland matches as window class. Set both so Wayland and X11 match.
+    GLib.set_prgname(wm_class)
     Gdk.set_program_class(wm_class)
     settings = Gtk.Settings.get_default()
     if settings is not None:
         settings.set_property("gtk-application-prefer-dark-theme", True)
     provider = Gtk.CssProvider()
-    provider.load_from_data(stylesheet().encode("utf-8"))
+    css = stylesheet()
+    provider.load_from_data(css.encode("utf-8"))
     screen = Gdk.Screen.get_default()
     if screen is not None:
         Gtk.StyleContext.add_provider_for_screen(
             screen, provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+    watch_colors(provider, initial_css=css)
     return provider
 
 

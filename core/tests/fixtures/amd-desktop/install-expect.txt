@@ -1,4 +1,4 @@
-pacstrap -C <copy with multilib> -K /mnt base linux
+pacstrap -C <copy with multilib> -K /mnt base linux linux-lts linux-lts-headers
 amd-ucode
 vulkan-radeon
 the btrfs hook is added
