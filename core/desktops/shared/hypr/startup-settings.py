@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """Startup settings: a native GTK3 window (demiArch #162).
 
-Choose which apps launch when the Hyprland session starts, and which workspace each
-one opens on. Every change goes through startup.sh, so the window and the command
-line behave the same.
+Choose which apps launch when the Hyprland session starts, which workspace each one opens
+on, which workspace the session starts on, and how many workspaces are displayed by default.
+Every change goes through startup.sh, so the window and the command line behave the same.
 
   startup-settings.py          the settings window
-  startup-settings.py --dump   print the current items as JSON (tests, no display needed)
+  startup-settings.py --dump   print the current settings as JSON (tests, no display needed)
 """
 import json
 import os
@@ -17,10 +17,29 @@ HERE = os.path.dirname(os.path.realpath(__file__))
 SCRIPT = os.path.join(HERE, "startup.sh")
 
 WORKSPACES = ("current",) + tuple(str(n) for n in range(1, 11))
+WORKSPACE_NUMS = tuple(str(n) for n in range(1, 11))
+DEFAULT_START_WORKSPACE = 3
+DEFAULT_WORKSPACE_COUNT = 5
 
 
 def run_script(args):
     return subprocess.run(["bash", SCRIPT, *args], capture_output=True, text=True, timeout=30)
+
+
+def read_int_setting(cmd, default):
+    res = run_script([cmd])
+    text = res.stdout.strip()
+    if text.isdigit() and 1 <= int(text) <= 10:
+        return int(text)
+    return default
+
+
+def read_start_workspace():
+    return read_int_setting("start-workspace", DEFAULT_START_WORKSPACE)
+
+
+def read_workspace_count():
+    return read_int_setting("workspace-count", DEFAULT_WORKSPACE_COUNT)
 
 
 def read_items():
@@ -68,6 +87,24 @@ class StartupSettings:
         dg.style(hint, "demiarch-empty")
         box.pack_start(hint, False, False, 0)
 
+        ws_card = self.card(box)
+        ws_card.pack_start(Gtk.Label(label="Workspaces", xalign=0), False, False, 0)
+
+        start_row = Gtk.Box(spacing=8)
+        start_row.pack_start(Gtk.Label(label="Start session on", xalign=0), True, True, 0)
+        self.start_ws_combo = self.number_combo(
+            str(DEFAULT_START_WORKSPACE), prefix="Workspace ")
+        self.start_ws_combo.connect("changed", self.on_start_workspace)
+        start_row.pack_end(self.start_ws_combo, False, False, 0)
+        ws_card.pack_start(start_row, False, False, 0)
+
+        count_row = Gtk.Box(spacing=8)
+        count_row.pack_start(Gtk.Label(label="Workspaces shown by default", xalign=0), True, True, 0)
+        self.ws_count_combo = self.number_combo(str(DEFAULT_WORKSPACE_COUNT))
+        self.ws_count_combo.connect("changed", self.on_workspace_count)
+        count_row.pack_end(self.ws_count_combo, False, False, 0)
+        ws_card.pack_start(count_row, False, False, 0)
+
         self.list_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         box.pack_start(self.list_box, False, False, 0)
 
@@ -95,6 +132,13 @@ class StartupSettings:
         parent.pack_start(card, False, False, 0)
         return card
 
+    def number_combo(self, active, prefix=""):
+        combo = self.Gtk.ComboBoxText()
+        for n in range(1, 11):
+            combo.append(str(n), f"{prefix}{n}")
+        combo.set_active_id(active if active in WORKSPACE_NUMS else "1")
+        return combo
+
     def workspace_combo(self, active):
         combo = self.Gtk.ComboBoxText()
         combo.append("current", "Current workspace")
@@ -109,6 +153,8 @@ class StartupSettings:
 
     def reload(self):
         self.loading = True
+        self.start_ws_combo.set_active_id(str(read_start_workspace()))
+        self.ws_count_combo.set_active_id(str(read_workspace_count()))
         self.clear_list()
         items = read_items()
         if not items:
@@ -164,6 +210,19 @@ class StartupSettings:
         self.reload()
         return res.returncode == 0
 
+    def on_start_workspace(self, combo):
+        if self.loading:
+            return
+        ws = combo.get_active_id() or str(DEFAULT_START_WORKSPACE)
+        self.apply(["start-workspace", ws], f"Session starts on workspace {ws}")
+
+    def on_workspace_count(self, combo):
+        if self.loading:
+            return
+        count = combo.get_active_id() or str(DEFAULT_WORKSPACE_COUNT)
+        noun = "workspace" if count == "1" else "workspaces"
+        self.apply(["workspace-count", count], f"Showing {count} {noun} by default")
+
     def on_enabled(self, _s, state, item_id):
         if not self.loading:
             self.apply(["enable" if state else "disable", item_id],
@@ -198,7 +257,12 @@ class StartupSettings:
 
 def main(argv):
     if "--dump" in argv[1:]:
-        print(json.dumps({"items": read_items(), "last": last_action()}, indent=2))
+        print(json.dumps({
+            "start_workspace": read_start_workspace(),
+            "workspace_count": read_workspace_count(),
+            "items": read_items(),
+            "last": last_action(),
+        }, indent=2))
         return 0
     if HERE not in sys.path:
         sys.path.insert(0, HERE)
