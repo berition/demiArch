@@ -470,12 +470,20 @@ amd_iommu_pt() {
   grep -q 'rootflags=subvol=@ rw$KERNEL_EXTRA' "$repo/install.sh" || return 1
   local dest=$work/limine-root i
   mkdir -p "$dest/boot"
-  printf 'timeout: 5\n\n/Arch Linux\n    protocol: linux\n    cmdline: root=UUID=x rootflags=subvol=@ rw\n' > "$dest/boot/limine.conf"
+  printf 'timeout: 5\n\n/Arch Linux\n    protocol: linux\n    cmdline: root=UUID=x rootflags=subvol=@ rw\n    module_path: boot():/initramfs-linux.img\n\n/Arch Linux (LTS fallback)\n    protocol: linux\n    cmdline: root=UUID=x rootflags=subvol=@ rw\n    module_path: boot():/initramfs-linux-lts.img\n' > "$dest/boot/limine.conf"
   for i in 1 2; do
     PATH=$work/stubs:$PATH DEMIARCH_ROOT=$repo DEMIARCH_DESTDIR=$dest DEMIARCH_SYSROOT=$fixtures/amd-desktop/root \
       DEMIARCH_VIRT=none DEMIARCH_USER=$(id -un) HOME=$work/limine-home bash "$repo/converge.d/30-kernel-options.sh" >/dev/null || return 1
   done
-  grep -qx '    cmdline: root=UUID=x rootflags=subvol=@ rw iommu=pt' "$dest/boot/limine.conf"
+  # Both entries, the main kernel and the LTS fallback, get the option exactly once.
+  [[ $(grep -cx '    cmdline: root=UUID=x rootflags=subvol=@ rw iommu=pt' "$dest/boot/limine.conf") == 2 ]] || return 1
+  grep -qx '/Arch Linux (LTS fallback)' "$dest/boot/limine.conf" || return 1
+  grep -qx '    module_path: boot():/initramfs-linux-lts.img' "$dest/boot/limine.conf" || return 1
+  # A third run changes nothing.
+  cp "$dest/boot/limine.conf" "$work/limine.before"
+  PATH=$work/stubs:$PATH DEMIARCH_ROOT=$repo DEMIARCH_DESTDIR=$dest DEMIARCH_SYSROOT=$fixtures/amd-desktop/root \
+    DEMIARCH_VIRT=none DEMIARCH_USER=$(id -un) HOME=$work/limine-home bash "$repo/converge.d/30-kernel-options.sh" >/dev/null || return 1
+  cmp -s "$work/limine.before" "$dest/boot/limine.conf"
 }
 
 # PSY's berition keys (psyland/keybinds.lua) that fit demiArch's apps, on both desktops.
@@ -496,6 +504,41 @@ berition_keys_shared() {
     grep -qF "$key" <<< "$tiling" || return 1
   done
   grep -q 'Super + scroll' "$repo/desktops/standard/cheatsheet.txt" && grep -q 'Super + scroll' "$repo/desktops/tiling/cheatsheet.txt"
+}
+
+# Standard mode uses the same Super+H/J/K/L focus keys as Tiling (#170). Lock needs a second
+# modifier: Super+Shift+L in Standard, Super+Alt+L in Tiling. Super+L is focus right in both.
+# Standard keeps cursor.no_warps so taskbar clicks, Alt+Tab and other focus changes leave the
+# pointer; Super+H/J/K/L still move the cursor to the focused window (#168).
+standard_focus_and_lock_keys() {
+  local common=$repo/desktops/shared/hypr/mode-common.lua
+  local standard tiling alt_tab
+  standard=$(sed -n '/^else$/,/^end$/p' "$common")
+  tiling=$(sed -n '/^if mode == "tiling" then$/,/^else$/p' "$common")
+  grep -q 'cursor = { no_warps = true }' <<< "$standard" || return 1
+  grep -q 'local function focus_dir_and_warp(direction)' <<< "$standard" || return 1
+  grep -q 'hl.dsp.focus({ direction = direction })' <<< "$standard" || return 1
+  grep -q 'hl.get_active_window()' <<< "$standard" || return 1
+  grep -q 'hl.dsp.cursor.move' <<< "$standard" || return 1
+  grep -qF 'hl.bind("SUPER + H", function() focus_dir_and_warp("l") end)' <<< "$standard" || return 1
+  grep -qF 'hl.bind("SUPER + J", function() focus_dir_and_warp("d") end)' <<< "$standard" || return 1
+  grep -qF 'hl.bind("SUPER + K", function() focus_dir_and_warp("u") end)' <<< "$standard" || return 1
+  grep -qF 'hl.bind("SUPER + L", function() focus_dir_and_warp("r") end)' <<< "$standard" || return 1
+  grep -qF '"SUPER + SHIFT + L", hl.dsp.exec_cmd("loginctl lock-session")' <<< "$standard" || return 1
+  ! grep -qF '"SUPER + L", hl.dsp.exec_cmd("loginctl lock-session")' <<< "$standard" || return 1
+  alt_tab=$(awk '/hl.bind\("ALT \+ Tab"/,/^  end\)/' <<< "$standard")
+  grep -q 'cycle_next' <<< "$alt_tab" || return 1
+  ! grep -q 'cursor.move' <<< "$alt_tab" || return 1
+  grep -qF '"SUPER + H", hl.dsp.focus({ direction = "l" })' <<< "$tiling" || return 1
+  grep -qF '"SUPER + L", hl.dsp.focus({ direction = "r" })' <<< "$tiling" || return 1
+  grep -qF '"SUPER + ALT + L", hl.dsp.exec_cmd("loginctl lock-session")' <<< "$tiling" || return 1
+  ! grep -q 'no_warps' <<< "$tiling" || return 1
+  ! grep -q 'cursor.move' <<< "$tiling" || return 1
+  grep -q 'Super + H/J/K/L    focus left / down / up / right' "$repo/desktops/standard/cheatsheet.txt" || return 1
+  grep -q 'Super + Shift + L  lock the screen' "$repo/desktops/standard/cheatsheet.txt" || return 1
+  ! grep -q 'Super + L          lock the screen' "$repo/desktops/standard/cheatsheet.txt" || return 1
+  grep -q 'Super + H/J/K/L    focus left / down / up / right' "$repo/desktops/tiling/cheatsheet.txt" || return 1
+  grep -q 'Super + Alt + L    lock the screen' "$repo/desktops/tiling/cheatsheet.txt"
 }
 
 # The loading screen: first in autostart, both desktops install it, it can be turned off, it
@@ -876,9 +919,44 @@ workspace_cards_ok() {
   grep -qx '  background-image: linear-gradient(45deg, @tertiary, @primary);' <<< "$active" || return 1
   grep -qx '  font-weight: bold;' <<< "$active" || return 1
   ! grep -q 'margin\|padding\|border' <<< "$active" || return 1
-  # The focused window keeps its dark band and underline, drawn over its card gradient.
+  # The focused window keeps its dark underline (#145 moved the dark band to the inactive cards).
   grep -qx '  box-shadow: inset 0 -2px @surface;' <<< "$(css_last_rule '#workspaces .taskbar-window.active')" || return 1
   grep -q 'linear-gradient(45deg, @primary, @tertiary);' <<< "$(css_last_rule '#workspaces .taskbar-window.active')" || return 1
+}
+
+# Taskbar card colors (#145): the focused window card is the lighter one. The inactive window
+# cards draw a dark band over the dA gradient that is stronger than the band the focused card
+# used to have, the focused card has no dark band, and hovering an inactive card keeps its band.
+taskbar_card_colors_ok() {
+  local css=$repo/desktops/shared/waybar/style.css
+  local inactive active hover active_hover band band_alpha active_alpha
+  inactive=$(css_last_rule '#workspaces .taskbar-window')
+  active=$(css_last_rule '#workspaces .taskbar-window.active')
+  hover=$(css_last_rule '#workspaces .taskbar-window:hover')
+  active_hover=$(css_last_rule '#workspaces .taskbar-window.active:hover')
+  band='linear-gradient(alpha(@surface, '
+  # Inactive window cards: a dark band over the gradient.
+  grep -qF "$band" <<< "$inactive" || return 1
+  grep -qx '    linear-gradient(45deg, @primary, @tertiary);' <<< "$inactive" || return 1
+  band_alpha=$(sed -n 's/.*linear-gradient(alpha(@surface, \([0-9.]*\)).*/\1/p' <<< "$inactive" | head -1)
+  # Focused window card: the plain gradient, with no dark band of its own.
+  ! grep -qF 'alpha(@surface' <<< "$active" || return 1
+  grep -qx '  background-image: linear-gradient(45deg, @primary, @tertiary);' <<< "$active" || return 1
+  # Any dark band left on the focused card must be weaker than the inactive one.
+  active_alpha=$(sed -n 's/.*linear-gradient(alpha(@surface, \([0-9.]*\)).*/\1/p' <<< "$active" | head -1)
+  awk -v i="$band_alpha" -v a="${active_alpha:-0}" 'BEGIN { exit !(i > a && i > 0) }' || return 1
+  # The inactive rule comes after the shared card rule, and the focused rule after the inactive one.
+  [[ $(grep -n '^#workspaces .taskbar-window {$' "$css" | tail -1 | cut -d: -f1) -gt \
+     $(grep -n '^#workspaces .workspace-label,$' "$css" | cut -d: -f1) ]] || return 1
+  [[ $(grep -n '^#workspaces .taskbar-window.active {$' "$css" | tail -1 | cut -d: -f1) -gt \
+     $(grep -n '^#workspaces .taskbar-window {$' "$css" | tail -1 | cut -d: -f1) ]] || return 1
+  # Hover: an inactive card keeps the dark band; the focused card stays plain.
+  grep -qF "$band" <<< "$hover" || return 1
+  ! grep -qF 'alpha(@surface' <<< "$active_hover" || return 1
+  [[ $(grep -n '^#workspaces .taskbar-window.active:hover {$' "$css" | cut -d: -f1) -gt \
+     $(grep -n '^#workspaces .taskbar-window:hover {$' "$css" | cut -d: -f1) ]] || return 1
+  # The number cards keep the plain gradient.
+  ! grep -qF 'alpha(@surface' <<< "$(awk '/^#workspaces .workspace-label,$/ { on = 1 } on { print } on && /^}/ { exit }' "$css")"
 }
 
 # Waybar taskbar follow-up (#88): the active workspace pill pops up again, a workspace with open
@@ -1254,7 +1332,7 @@ plugins_ok() {
   sed -n '/^if mode == "tiling" then$/,/^else$/p' "$common" | grep -q 'enabled = false' || return 1
   sed -n '/^else$/,/^end$/p' "$common" | grep -q 'enabled = true' || return 1
   ! grep -q 'plugin.hyprbars' "$lua" || return 1
-  grep -q 'plugins.sh login' "$repo/desktops/shared/hypr/autostart.lua" || return 1
+  grep -q 'first-login.sh start' "$repo/desktops/shared/hypr/autostart.lua" || return 1
   # The title bar is black with primary (matugen) title text.
   grep -q 'bar_color = "rgba(000000ff)"' "$repo/desktops/shared/hypr/mode-common.lua" || return 1
   grep -q 'col = { text = m_primary or' "$repo/desktops/shared/hypr/mode-common.lua" || return 1
@@ -1327,6 +1405,59 @@ grok_bot_wired() {
 }
 
 # The app itself is never in the repo: no .deb, no asar, no package, no compiled program.
+# A session starts on workspace 3 (#141). Each desktop's mode file is loaded with a stub hl
+# that records event handlers and dispatches. The hyprland.start handlers must switch to
+# workspace 3, and a config reload must not switch, so the workspace in view stays.
+starts_on_workspace_3() {
+  local d home ok=0
+  command -v lua >/dev/null || return 1
+  home=$work/ws3
+  mkdir -p "$home/.config/hypr"
+  cp "$repo"/desktops/shared/hypr/*.lua "$home/.config/hypr/"
+  cat > "$home/probe.lua" <<'LUA'
+local handlers, dispatched = {}, {}
+local function stub(name)
+  return setmetatable({}, {
+    __index = function(_, k) return stub(name .. "." .. k) end,
+    __call = function(_, ...) return { call = name, args = { ... } } end,
+  })
+end
+hl = setmetatable({}, {
+  __index = function(_, k)
+    if k == "on" then
+      return function(event, fn) handlers[event] = handlers[event] or {}; table.insert(handlers[event], fn) end
+    elseif k == "dispatch" then
+      return function(d) table.insert(dispatched, d) end
+    elseif k == "get_config" then
+      return function() return nil end
+    end
+    return stub("hl." .. k)
+  end,
+})
+local home = ...
+package.path = home .. "/.config/hypr/?.lua;" .. package.path; require("mode")
+local function fire(ev)
+  dispatched = {}
+  for _, fn in ipairs(handlers[ev] or {}) do fn() end
+  local out = {}
+  for _, d in ipairs(dispatched) do
+    local a = d.args and d.args[1]
+    out[#out+1] = tostring(d.call) .. (type(a) == "table" and a.workspace and ("=" .. tostring(a.workspace)) or "")
+  end
+  return table.concat(out, ",")
+end
+print("start: " .. fire("hyprland.start"))
+print("reload: " .. fire("config.reloaded"))
+LUA
+  for d in standard tiling; do
+    cp "$repo/desktops/$d/mode.lua" "$home/.config/hypr/mode.lua"
+    HOME=$home lua "$home/probe.lua" "$home" > "$home/$d.out" 2>&1 || { ok=1; continue; }
+    grep -qx 'start: hl.dsp.focus=3' "$home/$d.out" || ok=1
+    grep -qx 'reload: ' "$home/$d.out" || ok=1
+  done
+  return $ok
+}
+
 grok_bot_not_shipped() {
   local file
   [[ -z $(find "$repo/.." -path '*/.git' -prune -o \( -name '*.deb' -o -name '*.asar' -o -name '*.pkg.tar.*' -o -name 'chrome-sandbox' \) -print | head -n1) ]] || return 1
@@ -1444,7 +1575,11 @@ update_counter_ok() {
     jq -e '[if type == "array" then .[] else . end] | any(.["modules-right"] // [] | index("custom/updates"))' <(sed 's|^ *//.*||' < "$repo/desktops/shared/waybar/config.jsonc") >/dev/null || return 1
     grep -q 'waybar/updates.sh:waybar/updates.sh' "$repo/desktops/$d/profile.conf" || return 1
   done
-  grep -q 'issues/1' "$script" && grep -q 'Roadmap' "$script" || return 1
+  # Right click opens the releases page, and the tooltip says so (demiArch #128).
+  grep -q 'releases_page=https://github.com/berition/demiArch/releases$' "$script" || return 1
+  grep -q '"Right click: Releases"' "$script" || return 1
+  ! grep -q 'issues/1\|Roadmap' "$script" || return 1
+  grep -q '"on-click-right": "~/.config/waybar/updates.sh releases"' "$repo/desktops/shared/waybar/config.jsonc" || return 1
   grep -q 'pacman-contrib' "$repo/packages/utilities.conf" || return 1
   mkdir -p "$bin" "$work/upd/tb/packages" "$work/upd/cache"
   printf 'foo  someone  vetted\n' > "$work/upd/tb/packages/aur-vetted.list"
@@ -1712,6 +1847,7 @@ check "an old hardware layer loses the VM lines on a real NVIDIA desktop" old_vm
 check "NVIDIA keeps video memory over suspend, with the sleep services on" nvidia_sleep_set_up
 check "AMD processors get iommu=pt at install and through converge, once" amd_iommu_pt
 check "berition's keys that fit demiArch are on both desktops" berition_keys_shared
+check "Standard Super+H/J/K/L focuses and warps; lock needs a second modifier (#170)" standard_focus_and_lock_keys
 check "wobbly windows on with berition's settings, tiled windows excluded" wobbly_windows_like_berition
 check "/etc/os-release says demiArch and keeps ID=arch" os_release_is_demiarch
 check "demiarch_codename reads core/CODENAME (Primavera), trimmed or empty" codename_is_read
@@ -1740,6 +1876,8 @@ global_app_menu_ok() {
 check "the shared bar config is valid: six panels, workspaces 1-5 with inline taskbars" bars_ok
 check "global app menu registrar, slots, title fallback and unit tests" global_app_menu_ok
 check "both bars are transparent with edge-anchored floating pills and grouped workspace cards" floating_pills_ok
+check "taskbar: the focused window card is lighter than the inactive window cards (#145)" \
+  taskbar_card_colors_ok
 check "Waybar active workspace pill pops up, number cards only on empty workspaces, grouped card corners (#88)" \
   waybar_88_ok
 check "Waybar pills and workspace cards hide their borders along the screen edges" \
@@ -1844,11 +1982,30 @@ check "screensaver, then lock, then screen off; one lock path" idle_order
 check "kernel messages stay off the login console" quiet_console
 check "Grok Bot is a default app on both desktops (module, workspace 3, Super+G, not at login)" grok_bot_wired
 check "the Grok Bot binary is never shipped in the repo" grok_bot_not_shipped
+check "a session starts on workspace 3, and a reload keeps the workspace in view (#141)" starts_on_workspace_3
 check "the Grok Bot updater validates the feed, builds as the user and installs with sudo pacman -U" grok_bot_updater
 check "a Grok Bot problem is only a warning" grok_bot_failure_is_soft
 check "a hand-copied update-grok-bot is replaced by the demiArch one" grok_bot_adopts_old_updater
 check "matugen colors both desktops from the wallpaper, the default one, or the screen" wallpaper_colors
 check "both desktops get PSY's plugins, standard adds title bars, all guarded" plugins_ok
+
+# #119: windows whose apps draw their own title bar get no second one from hyprbars. The patched
+# hyprbars hides its bar on them (hide_on_csd), turned on in Standard, where the bars are on.
+# No per-app no_bar rules.
+hyprbars_hides_on_own_titlebars() {
+  local patch=$repo/desktops/shared/hypr/patches/hyprbars-hide-on-csd.patch
+  local common=$repo/desktops/shared/hypr/mode-common.lua script=$repo/desktops/shared/hypr/plugins.sh
+  [[ -s $patch ]] || return 1
+  grep -q 'plugin:hyprbars:hide_on_csd' "$patch" && grep -q 'mostRecentlyRequested' "$patch" || return 1
+  grep -q 'diff --git a/hyprbars/' "$patch" || return 1
+  grep -q 'patch_source "$name" "$src"' "$script" && grep -q 'reset -q --hard HEAD' "$script" || return 1
+  grep -q "printf 'patch=%s %s" "$script" || return 1
+  # Standard turns it on; Tiling keeps the bars off and does not set it.
+  sed -n '/^else$/,/^end$/p' "$common" | grep -q 'hide_on_csd = true' || return 1
+  ! sed -n '/^if mode == "tiling" then$/,/^else$/p' "$common" | grep -q 'hide_on_csd' || return 1
+  ! grep -rq 'hyprbars:no_bar' "$repo/desktops/shared/hypr/rules.lua" || return 1
+}
+check "hyprbars leaves out windows that draw their own title bar (#119)" hyprbars_hides_on_own_titlebars
 
 # demiarch mode: Standard and Tiling are two modes of one desktop. The choice is kept in
 # ~/.local/state/demiarch/desktop-mode; switching reloads Hyprland, moves open windows between
@@ -2049,6 +2206,23 @@ minimized_taskbar_wired() {
 check "minimized windows: minimize.sh is linked and wired into the keys, hyprbars and the taskbar" minimized_taskbar_wired
 check "minimized windows: minimize, restore, Super+D, adopt and taskbar clicks (mock hyprctl)" \
   bash "$repo/tests/test-minimize.sh"
+
+# Taskbar clicks focus without moving the cursor; Super+H/J/K/L still warp (#168).
+taskbar_click_keeps_cursor() {
+  local tb=$repo/desktops/shared/waybar/taskbar.sh
+  local tiling
+  tiling=$(sed -n '/^if mode == "tiling" then$/,/^else$/p' "$repo/desktops/shared/hypr/mode-common.lua")
+  grep -q 'hyprctl -j cursorpos' "$tb" || return 1
+  grep -q 'hl.dsp.cursor.move' "$tb" || return 1
+  grep -q 'save_cursor' "$tb" && grep -q 'restore_cursor' "$tb" || return 1
+  grep -q '"SUPER + H", hl.dsp.focus({ direction = "l" })' <<< "$tiling" || return 1
+  grep -q '"SUPER + J", hl.dsp.focus({ direction = "d" })' <<< "$tiling" || return 1
+  grep -q '"SUPER + K", hl.dsp.focus({ direction = "u" })' <<< "$tiling" || return 1
+  grep -q '"SUPER + L", hl.dsp.focus({ direction = "r" })' <<< "$tiling" || return 1
+  ! grep -q 'no_warps' <<< "$tiling"
+}
+check "taskbar clicks keep the cursor; Super+H/J/K/L still focus by direction (#168)" \
+  taskbar_click_keeps_cursor
 
 # Display settings for resolution, refresh rate and scale (demiArch #27): the dA button opens
 # the Settings Hub (settings.sh, which lists Display settings from the settings-apps registry,
@@ -2269,6 +2443,11 @@ check "sound: IEC958 is not the default output, stuck installs recover on update
 # GTK 3/4 icon theme and sets gsettings once, without touching a theme picked by hand.
 check "icons: papirus-icon-theme and the Papirus-Dark default icon theme (#89, mocked)"   bash "$repo/tests/test-icon-theme.sh"
 
+# First login after a fresh install (demiArch #144): first-login.sh applies the Papirus-Dark icon
+# theme (#142) and builds the Hyprland plugins (#143) on the first login, then loads the plugins;
+# later logins only load them. The Setting up screen appears only if the setup is still going.
+check "first login: icon theme and Hyprland plugins finished on first login (#144, #142, #143, mocked)"   bash "$repo/tests/test-first-login.sh"
+
 # Steam with Millennium and Material-Theme (demiArch #97): on a fresh install the bootstrap is
 # unpacked and Millennium linked before Steam starts, the skin goes to <Steam>/millennium/themes,
 # Material-Theme with the matugen colors is turned on once, the watcher re-links after a Steam
@@ -2303,6 +2482,12 @@ check "screenshot: screen frozen before selection, overlay built from source (mo
 # Tested ALA snapshot pinning and package pin list (demiArch #3).
 check "snapshot pinning: pacman.conf pin, AUR pins, grok-bot live, auto-downgrade, CLI and bar (#3, mocked)" \
   bash "$repo/tests/test-snapshot.sh"
+
+# Fresh install without rofi (demiArch #148): when pacman fails to install a repository package
+# of a module, demiarch install --profile reports it and exits non-zero, instead of printing
+# "is installed" and finishing as if it worked.
+check "packages: a failed pacman install is reported and fails the profile install (#148, mocked)" \
+  bash "$repo/tests/test-rofi-install-148.sh"
 
 printf '\n%d passed, %d failed\n' "$passed" "$failed"
 (( failed == 0 ))

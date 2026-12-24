@@ -196,9 +196,11 @@ managed_text() {
 }
 
 # desktop_profile_name NAME: the current name of a profile. native was the tiling desktop.
+# hyprland, the installer's name for the desktop, means standard.
 desktop_profile_name() {
   case $1 in
     native) printf 'tiling' ;;
+    hyprland) printf 'standard' ;;
     *)      printf '%s' "$1" ;;
   esac
 }
@@ -901,7 +903,8 @@ desktop_colors_setup() {
 #   - demiarch update / converge / rebuild builds the ones that are missing or stale (a plugin is
 #     stale when its commit, the Hyprland commit or ABI, or the headers' package versions changed);
 #   - at login the ones that match the running Hyprland are loaded, the others are skipped with a
-#     notification. Login never builds and never waits.
+#     notification. Login never builds and never waits, except the first login after a fresh install,
+#     which builds them first (desktops/shared/hypr/first-login.sh, #144).
 # Until they are built the desktop works the same, just without them: plugins.lua and the standard
 # title bars only apply their settings when the plugin is loaded.
 desktop_plugins_setup() {
@@ -920,7 +923,13 @@ desktop_plugins_setup() {
   user=$(config_user); home=$(config_home "$user")
   desktop_plugins_leave_hyprpm "$user" "$home"
   if systemd-detect-virt -q --chroot 2>/dev/null; then
-    echo "the Hyprland plugins are built by the first demiarch update on the installed system"
+    echo "the Hyprland plugins are built at the first login on the installed system"
+    # A fresh install: first-login.sh may show its "Setting up" screen on the first login. An
+    # install that gets first-login.sh through an update never gets this marker (#144).
+    if ensure_user_dir "$home/.local/state/demiarch" 2>/dev/null; then
+      : > "$home/.local/state/demiarch/first-login-fresh"
+      chown "$user:$(id -gn "$user")" "$home/.local/state/demiarch/first-login-fresh" 2>/dev/null || true
+    fi
     return 0
   fi
   log "Building the Hyprland plugins as $user (no password needed)"

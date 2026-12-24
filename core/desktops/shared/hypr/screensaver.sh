@@ -275,9 +275,11 @@ start() {
   focused=$(hyprctl monitors -j | jq -r '.[] | select(.focused) | .name')
   for m in $(hyprctl monitors -j | jq -r '.[].name'); do
     hyprctl dispatch "hl.dsp.focus({ monitor = \"$m\" })" >/dev/null
+    # The terminal grid rarely matches the screen size. Keep explicit padding at zero and
+    # balance the leftover equally, so the gap is the same on opposite sides (#165).
     hyprctl dispatch "hl.dsp.exec_cmd(\"ghostty --class=$class --background=#000000 \
---background-opacity=1 --window-padding-x=0 --window-padding-y=0 --cursor-style-blink=false \
---confirm-close-surface=false --gtk-single-instance=false -e $0 run\")" >/dev/null
+--background-opacity=1 --window-padding-x=0 --window-padding-y=0 --window-padding-balance=equal \
+--cursor-style-blink=false --confirm-close-surface=false --gtk-single-instance=false -e $0 run\")" >/dev/null
   done
   hyprctl dispatch "hl.dsp.focus({ monitor = \"$focused\" })" >/dev/null
 }
@@ -313,8 +315,12 @@ run() {
   hyprctl eval 'hl.config({ cursor = { invisible = true } })' >/dev/null 2>&1
   printf '\e[?25l'
   while true; do
+    # tte prep_canvas writes a full terminal of rows, then a trailing newline. At the
+    # canvas height that reaches the bottom row, each finished effect scrolls into
+    # scrollback. Clear the screen and the scrollback before the next effect.
+    printf '\e[H\e[2J\e[3J'
     effect=${effects[RANDOM % ${#effects[@]}]}
-    tte -i "$file" --frame-rate 120 --canvas-width 0 --canvas-height $(tput lines) \
+    tte -i "$file" --frame-rate 120 --canvas-width 0 --canvas-height "$(tput lines)" \
       --anchor-canvas c --anchor-text c "$effect" --final-gradient-stops "$a" "$b" \
       --final-gradient-direction horizontal 2>/dev/null &
     while pgrep -u "$uid" -x tte >/dev/null; do

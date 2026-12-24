@@ -10,13 +10,14 @@ The Windows key is called Super. Hold it, then tap the other key.
   Super + D          show or hide the minimized windows
   Super + F          fullscreen
   Super + V          stop floating this window (or float it again)
+  Super + H/J/K/L    focus left / down / up / right
   Super + E          open the file manager
   Super + W          open the web browser (Brave Origin; Super + B too)
   Super + G          Grok Bot (opens on workspace 3)
   Super + T          open a terminal
   Super + A          sound settings
   Super + N          notifications
-  Super + L          lock the screen
+  Super + Shift + L  lock the screen
   Super + Escape     lock, log out, restart or shut down
   Super + Shift + B  hide or show the bars
   Super + 1 to 0     switch desktop;  Super + Shift + number (or Super + F1 to F10)

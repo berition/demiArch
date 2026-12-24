@@ -132,8 +132,16 @@ else esp=${disk}1; rootpart=${disk}2; fi
 mkdir -p /mnt
 mount -o subvol=@ "$rootpart" /mnt
 mount "$esp" /mnt/boot
-sed -i 's/ rw$/ rw console=tty0 console=ttyS0,115200/' /mnt/boot/limine.conf
+# Every cmdline, the main kernel and the LTS fallback, gets the serial console.
+sed -i '/^[[:space:]]*cmdline:/ s/ rw\( \|$\)/ rw console=tty0 console=ttyS0,115200\1/' /mnt/boot/limine.conf
 grep -n cmdline /mnt/boot/limine.conf
+echo "guest: checking the kernels and Limine entries"
+arch-chroot /mnt pacman -Q linux linux-lts linux-lts-headers
+grep -qx '/Arch Linux' /mnt/boot/limine.conf
+grep -qx '/Arch Linux (LTS fallback)' /mnt/boot/limine.conf
+grep -qx '    path: boot():/vmlinuz-linux-lts' /mnt/boot/limine.conf
+grep -qx '    module_path: boot():/initramfs-linux-lts.img' /mnt/boot/limine.conf
+[[ $(grep -c 'console=ttyS0' /mnt/boot/limine.conf) == 2 ]]
 arch-chroot /mnt systemctl enable serial-getty@ttyS0.service
 umount -R /mnt
 echo DEMIARCH_INSTALL_OK

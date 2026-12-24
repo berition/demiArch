@@ -43,10 +43,11 @@
 #                     single  all space usable, no redundancy (default)
 #                     raid0   all space usable, striped for speed, no redundancy
 #                     raid1   mirrored, half the space usable, survives one dead disk
-# DEMIARCH_PROFILE  standard installs the Windows-style Hyprland desktop (floating windows and a
-#                   taskbar; the default a real install offers). tiling installs the
-#                   keyboard-driven tiling desktop (native is its old name). none stops after
-#                   the base system. A dry run uses standard when this is unset, and says so.
+# DEMIARCH_PROFILE  hyprland (or standard) installs the demiArch Hyprland desktop, starting in
+#                   Standard (the default a real install offers). tiling starts that desktop in
+#                   Tiling (native is its old name). minimal (or none) stops after the base
+#                   system, which boots to a text login. A dry run uses standard when this is
+#                   unset, and says so.
 # DEMIARCH_SKIP_APPS
 #                   default apps to leave out, by module name: brave-origin, grok-bot, nautilus,
 #                   btop, nvim, spotify, vesktop, steam
@@ -227,8 +228,11 @@ ok_timezone() {
 }
 ok_locale() {
   # A dry run on a computer without the Arch locale list (a test machine) goes by the spelling.
-  if [[ ! -f /etc/locale.gen && -n $DRY_RUN && $1 =~ ^[a-z]{2,3}_[A-Z]{2}\.UTF-8$ ]]; then return 0; fi
-  grep -q "^#\?$1 UTF-8" /etc/locale.gen && return
+  # The guided pages can read DEMIARCH_LOCALE_GEN instead of /etc/locale.gen, so a dry run
+  # checks that same list when it is set.
+  local gen=${DEMIARCH_LOCALE_GEN:-/etc/locale.gen}
+  if [[ ! -f $gen && -n $DRY_RUN && $1 =~ ^[a-z]{2,3}_[A-Z]{2}\.UTF-8$ ]]; then return 0; fi
+  grep -q "^#\?$1 UTF-8" "$gen" && return
   echo "unknown language; it looks like en_US.UTF-8 or de_DE.UTF-8"; return 1
 }
 ok_keymap() {
@@ -324,9 +328,10 @@ log "Checking your computer"
   || die "this has to run as root, which is what the Arch installer USB gives you"
 
 hardware_detect
-# The new system runs the stock linux kernel, so drivers are chosen for that kernel.
-HW_KERNELS=linux
-hardware_choose_gpu_packages linux
+# The new system runs the stock linux kernel, with linux-lts installed beside it as a fallback.
+# Drivers are chosen for both kernels, so NVIDIA gets the DKMS driver built for each of them.
+HW_KERNELS="linux linux-lts"
+hardware_choose_gpu_packages "$HW_KERNELS"
 
 # Verify the boot mode. This script supports 64-bit UEFI only for now.
 [[ $HW_BOOT_MODE == uefi ]] || die "this computer started in the old BIOS mode, which isn't \
@@ -427,7 +432,7 @@ pick_drives() {
 # variables the plain questions below would. From then on the two ways are the same script.
 if (( WIZ_ACTIVE )); then
   wiz_questions
-  hardware_choose_gpu_packages linux
+  hardware_choose_gpu_packages "$HW_KERNELS"
   if [[ -n $DRY_RUN ]]; then wiz_leave; else wiz_install_begin; fi
 fi
 [[ -n ${DEMIARCH_DISKS:-} ]] || pick_drives
@@ -519,16 +524,21 @@ ask DEMIARCH_TIMEZONE "Time zone" "${timezone_guess:-UTC}" ok_timezone
 ask DEMIARCH_LOCALE   "Language"  "en_US.UTF-8" ok_locale
 ask DEMIARCH_KEYMAP   "Keyboard layout" "us" ok_keymap
 
-# The desktop. A dry run does not ask: it plans the standard desktop unless DEMIARCH_PROFILE
-# was set, and it says so below. native, the old name of the tiling desktop, still works.
+# The desktop. A dry run does not ask: it plans the Hyprland desktop unless DEMIARCH_PROFILE
+# was set, and it says so below. hyprland and minimal are the names the installer offers;
+# standard, tiling, none and native (the old name of tiling) still work.
 PROFILE_WAS_SET=0
 [[ -n ${DEMIARCH_PROFILE:-} ]] && PROFILE_WAS_SET=1
 choose_profile() {
   if [[ -n ${DEMIARCH_PROFILE:-} ]]; then
     DEMIARCH_PROFILE=$(desktop_profile_name "$DEMIARCH_PROFILE")
     case $DEMIARCH_PROFILE in
+      hyprland) DEMIARCH_PROFILE=standard ;;
+      minimal)  DEMIARCH_PROFILE=none ;;
+    esac
+    case $DEMIARCH_PROFILE in
       standard|tiling|none) return 0 ;;
-      *) die "DEMIARCH_PROFILE must be standard, tiling or none" ;;
+      *) die "DEMIARCH_PROFILE must be hyprland, minimal, standard, tiling or none" ;;
     esac
   fi
   if [[ -n $DRY_RUN ]]; then
@@ -538,22 +548,18 @@ choose_profile() {
   echo
   echo "  What should be on the screen after you log in?"
   echo
-  echo "  Standard and Tiling are two modes of one desktop; you can switch any time."
-  echo
-  echo "  1) Standard starting mode. Windows-style floating windows with title bars,"
-  echo "     moved and resized with the mouse."
-  echo "  2) Tiling starting mode. Windows sit side by side, you switch workspaces,"
-  echo "     and the keyboard does most of the work."
-  echo "  3) No desktop. Just the base system, if you want to build the rest yourself."
+  echo "  1) Hyprland. The demiArch desktop, starting in Standard. You can switch"
+  echo "     to Tiling any time after you log in."
+  echo "  2) Minimal. The base system only, with a text login, if you want to build"
+  echo "     the rest yourself."
   echo
   local reply
   while true; do
-    read_answer reply "Choose 1, 2 or 3 [1]: "
+    read_answer reply "Choose 1 or 2 [1]: "
     case ${reply:-1} in
       1) DEMIARCH_PROFILE=standard; return 0 ;;
-      2) DEMIARCH_PROFILE=tiling; return 0 ;;
-      3) DEMIARCH_PROFILE=none; return 0 ;;
-      *) warn "type 1, 2 or 3" ;;
+      2) DEMIARCH_PROFILE=none; return 0 ;;
+      *) warn "type 1 or 2" ;;
     esac
   done
 }
@@ -593,7 +599,7 @@ SUBVOLUMES=(@ @home @log @pkg @snapshots)
 # Only what is needed to boot and to log in comfortably goes in here, plus the microcode and
 # graphics drivers this computer needs. Everything else is installed later by demiArch itself.
 PACKAGES=(
-  base linux
+  base linux linux-lts linux-lts-headers
   limine efibootmgr
   networkmanager
   btrfs-progs snapper snap-pac
@@ -623,9 +629,9 @@ if [[ -n ${DEMIARCH_FULLNAME:-} ]]; then echo "  Your account:   $DEMIARCH_USER 
 echo "  Time zone:      $DEMIARCH_TIMEZONE"
 echo "  Language:       $DEMIARCH_LOCALE, keyboard $DEMIARCH_KEYMAP"
 case $DEMIARCH_PROFILE in
-  none)     echo "  Desktop:        none, the base system only" ;;
-  standard) echo "  Desktop:        Standard starting mode (Windows-style floating windows)" ;;
-  tiling)   echo "  Desktop:        Tiling starting mode (keyboard-driven Hyprland)" ;;
+  none)     echo "  Desktop:        Minimal, the base system only, with a text login" ;;
+  standard) echo "  Desktop:        Hyprland (the demiArch desktop, starting in Standard)" ;;
+  tiling)   echo "  Desktop:        Hyprland (the demiArch desktop, starting in Tiling)" ;;
 esac
 echo "  This computer:  $HW_CHASSIS, $HW_CPU_VENDOR processor, \
 graphics ${HW_GPU_VENDORS:-none}"
@@ -692,15 +698,19 @@ $HW_NVIDIA_DRIVER"
 ${DEMIARCH_USER:-<asked>}, updates follow ${DEMIARCH_REF:-$DEMIARCH_DEFAULT_REF})"
   echo "  Later: demiarch update brings the toolbox, the system and the desktop up to date"
   if [[ $DEMIARCH_PROFILE == none ]]; then
-    echo "  Desktop: none. The new system boots to a text login."
+    echo "  Desktop: Minimal. The new system boots to a text login."
   else
-    echo "  Desktop: $(desktop_profile_get "$DEMIARCH_PROFILE" title), installed inside the new system"
+    if [[ $DEMIARCH_PROFILE == tiling ]]; then
+      echo "  Desktop: Hyprland (the demiArch desktop, starting in Tiling), installed inside the new system"
+    else
+      echo "  Desktop: Hyprland (the demiArch desktop, starting in Standard), installed inside the new system"
+    fi
     echo "    demiarch install --profile $DEMIARCH_PROFILE --yes"
     echo "    modules: $(desktop_wanted_modules "$DEMIARCH_PROFILE" | tr '\n' ' ')" \
       | fold -s -w 92 | sed '2,$ s/^/    /'
     [[ -z $DEMIARCH_SKIP_APPS ]] || echo "    default apps turned off: $DEMIARCH_SKIP_APPS"
     echo "    Official repositories, plus vetted AUR packages (packages/aur-vetted.list: brave-origin-bin)."
-    echo "    Hyprland plugins are built by the first demiarch update (no password needed)."
+    echo "    Hyprland plugins are built at the first login (no password needed)."
     echo "    Hyprland layers: hyprland visuals input binds mode rules plugins autostart (.lua)"
     echo "    hardware layer: generated from the detected monitors and graphics"
     if (( ! PROFILE_WAS_SET )); then
@@ -892,6 +902,8 @@ chmod 644 /mnt/etc/demiarch/state.conf
 log "Installing the Limine bootloader"
 ROOT_UUID=$(blkid -s UUID -o value "$ROOT")
 MICROCODE_LINE=''
+# The fallback entry below uses the LTS kernel, for when an update leaves the main kernel
+# unable to boot. Limine starts the first entry, so /Arch Linux stays the default.
 # AMD processors: the IOMMU in passthrough mode, or the log fills with AMD-Vi
 # INVALID_DEVICE_REQUEST every few seconds on some boards. See kernel_cmdline_extra.
 KERNEL_EXTRA=$(kernel_cmdline_extra)
@@ -910,6 +922,13 @@ cp /mnt/usr/share/limine/BOOTX64.EFI /mnt/boot/EFI/BOOT/BOOTX64.EFI   # fallback
   echo "    cmdline: root=UUID=$ROOT_UUID rootflags=subvol=@ rw$KERNEL_EXTRA"
   [[ -n $MICROCODE_LINE ]] && echo "$MICROCODE_LINE"
   echo "    module_path: boot():/initramfs-linux.img"
+  echo
+  echo "/Arch Linux (LTS fallback)"
+  echo "    protocol: linux"
+  echo "    path: boot():/vmlinuz-linux-lts"
+  echo "    cmdline: root=UUID=$ROOT_UUID rootflags=subvol=@ rw$KERNEL_EXTRA"
+  [[ -n $MICROCODE_LINE ]] && echo "$MICROCODE_LINE"
+  echo "    module_path: boot():/initramfs-linux-lts.img"
 } > /mnt/boot/limine.conf
 
 mkdir -p /mnt/etc/pacman.d/hooks

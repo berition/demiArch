@@ -1,4 +1,4 @@
-pacstrap -C <copy with multilib> -K /mnt base linux
+pacstrap -C <copy with multilib> -K /mnt base linux linux-lts linux-lts-headers
 zram-generator mesa
 MICROCODE=""
 Dry run: nothing was changed
