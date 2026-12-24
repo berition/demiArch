@@ -55,6 +55,11 @@ cat > "$bin/notify-send" <<'MOCK'
 #!/usr/bin/env bash
 echo "notify-send $*" >> "$LOG"
 MOCK
+cat > "$bin/xdotool" <<'MOCK'
+#!/usr/bin/env bash
+echo "xdotool $*" >> "$LOG"
+exit 1
+MOCK
 chmod +x "$bin"/*
 
 # fresh: a new fake home.
@@ -224,6 +229,57 @@ t_colors_refresh() {
   logged 'spicetify -q refresh' && not_launched_by_launcher && prefs_kept
 }
 check "colors with Spotify set up: refreshes the theme without starting Spotify" t_colors_refresh
+
+# 8. colors and the Spicetify backup version (demiArch #135). The prefs file seeded before the
+# first start is empty, so the first backup records an empty [Backup] version, and once Spotify
+# has written its version "spicetify refresh" fails with a version mismatch.
+spice_config() { printf '%s\n' "${XDG_CONFIG_HOME:-$HOME/.config}/spicetify/config-xpui.ini"; }
+write_spice_config() {
+  mkdir -p "$(dirname "$(spice_config)")"
+  printf '[Setting]\ncurrent_theme = demiarch\n\n[Backup]\nversion = %s\nwith    = 2.46.7\n' "$1" > "$(spice_config)"
+}
+backup_version() {
+  awk '/^\[/ { inb = ($0 ~ /^\[Backup\]$/); next } inb && /^version/ { sub(/^[^=]*=[[:space:]]*/, ""); print; exit }' "$(spice_config)"
+}
+colors_setup() {
+  fresh; install_spotify
+  mkdir -p "$(dirname "$(prefs_file)")"
+  printf 'app.last-launched-version="1.2.3.4.gabc"\nuser=keep-me\n' > "$(prefs_file)"
+}
+
+t_colors_repairs_empty_backup_version() {
+  colors_setup; write_spice_config ''
+  run colors || return 1
+  [[ $(backup_version) == 1.2.3.4.gabc ]] && logged 'spicetify -q refresh' && prefs_kept
+}
+check "colors: an empty Spicetify backup version is set to the version Spotify wrote, then the theme is refreshed" \
+  t_colors_repairs_empty_backup_version
+
+t_colors_keeps_other_backup_version() {
+  colors_setup; write_spice_config '1.0.0.0.gold'
+  run colors || return 1
+  [[ $(backup_version) == 1.0.0.0.gold ]] && logged 'spicetify -q refresh'
+}
+check "colors: a backup version that is set but different (Spotify updated) is left alone" \
+  t_colors_keeps_other_backup_version
+
+t_colors_no_prefs_version() {
+  fresh; install_spotify
+  mkdir -p "$(dirname "$(prefs_file)")"; : > "$(prefs_file)"
+  write_spice_config ''
+  run colors || return 1
+  [[ -z $(backup_version) ]] && [[ ! -s $(prefs_file) ]]
+}
+check "colors: prefs without a Spotify version yet: the empty backup version stays empty" \
+  t_colors_no_prefs_version
+
+t_colors_no_reload_without_spotify() {
+  colors_setup; write_spice_config ''
+  DISPLAY=:0 run colors || return 1
+  not_logged 'xdotool key' && not_launched_by_launcher
+}
+check "colors: no Spotify running, no reload key is sent and Spotify is not started" \
+  t_colors_no_reload_without_spotify
 
 printf '\n%d passed, %d failed\n' "$passed" "$failed"
 (( failed == 0 ))
