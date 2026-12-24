@@ -168,10 +168,13 @@ snapshot_pacman_conf_include_path() {
 }
 
 # snapshot_write_file DEST CONTENT MODE: write CONTENT to DEST atomically when changed.
+# DEST ends up with MODE (0644 by default), so included pacman files stay world-readable (#213).
 # Honours DEMIARCH_DRY_RUN.
 snapshot_write_file() {
   local dest=$1 content=$2 mode=${3:-644} tmp
   if [[ -f $dest ]] && [[ $(< "$dest") == "$content" ]]; then
+    # Unchanged content still gets the mode set, so a file left unreadable earlier is repaired.
+    [[ -n ${DEMIARCH_DRY_RUN:-} ]] || chmod "$mode" "$dest"
     return 0
   fi
   if [[ -n ${DEMIARCH_DRY_RUN:-} ]]; then
@@ -201,6 +204,8 @@ snapshot_apply() {
   [[ -f $conf_file ]] || return 0
   rewritten=$(snapshot_pacman_conf_rewrite "$conf_file" "$DEMIARCH_SNAPSHOT_MIRRORLIST_REL")
   if [[ $(< "$conf_file") == "$rewritten" ]]; then
+    # Already pointing at the right list; still make sure it is world-readable (#213).
+    [[ -n ${DEMIARCH_DRY_RUN:-} ]] || chmod 0644 "$conf_file"
     return 0
   fi
   if [[ -n ${DEMIARCH_DRY_RUN:-} ]]; then
@@ -221,6 +226,8 @@ snapshot_restore_live() {
   [[ -f $conf_file ]] || return 0
   rewritten=$(snapshot_pacman_conf_rewrite "$conf_file" "$DEMIARCH_LIVE_MIRRORLIST_REL")
   if [[ $(< "$conf_file") == "$rewritten" ]]; then
+    # Already pointing at the right list; still make sure it is world-readable (#213).
+    [[ -n ${DEMIARCH_DRY_RUN:-} ]] || chmod 0644 "$conf_file"
     return 0
   fi
   if [[ -n ${DEMIARCH_DRY_RUN:-} ]]; then
@@ -239,6 +246,7 @@ snapshot_make_temp_pacman_conf() {
   mkdir -p "$out_dir"
   snapshot_mirrorlist_text "$d" > "$out_dir/demiarch-snapshot"
   snapshot_pacman_conf_rewrite "$base_conf" "$out_dir/demiarch-snapshot" > "$out_dir/pacman.conf"
+  chmod 0644 "$out_dir/demiarch-snapshot" "$out_dir/pacman.conf"
 }
 
 # snapshot_make_temp_live_pacman_conf OUT_DIR [BASE_CONF]:
@@ -248,6 +256,7 @@ snapshot_make_temp_live_pacman_conf() {
   [[ -f $base_conf ]] || return 1
   mkdir -p "$out_dir"
   snapshot_pacman_conf_rewrite "$base_conf" "$DEMIARCH_LIVE_MIRRORLIST_REL" > "$out_dir/pacman.conf"
+  chmod 0644 "$out_dir/pacman.conf"
 }
 
 # ────────────────────────────────────────────────────────────────────────────────── pin list ──

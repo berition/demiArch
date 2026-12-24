@@ -104,9 +104,13 @@ aur_cache_dir() {
 # pacman_conf_enable_multilib FILE: switch on the multilib repository (the 32-bit packages that
 # Steam and Wine need) in a pacman.conf. Arch ships its section commented out; a file without
 # one gets it added. Running it again changes nothing.
+# The file is left mode 0644, so makepkg can read it as the build user (#213).
 pacman_conf_enable_multilib() {
   local file=$1 include tmp
-  grep -q '^\[multilib\]' "$file" && return 0
+  if grep -q '^\[multilib\]' "$file"; then
+    chmod 0644 "$file"
+    return 0
+  fi
   include=$(awk '
     /^[[:space:]]*\[[^]]+\][[:space:]]*$/ {
       sec = $0; sub(/^[[:space:]]*\[/, "", sec); sub(/\][[:space:]]*$/, "", sec)
@@ -125,11 +129,14 @@ pacman_conf_enable_multilib() {
         /^[[:space:]]*\[multilib\][[:space:]]*$/ { in_m = 1; print; next }
         /^[[:space:]]*\[[^]]+\][[:space:]]*$/     { in_m = 0; print; next }
         in_m && /^[[:space:]]*Include[[:space:]]*=/ { print "Include = " inc; next }
-        { print }' "$file" > "$tmp" && mv -f "$tmp" "$file"
+        { print }' "$file" > "$tmp" && chmod 0644 "$tmp" && mv -f "$tmp" "$file"
     fi
+    chmod 0644 "$file"
     return 0
   fi
   printf '\n[multilib]\nInclude = %s\n' "$include" >> "$file"
+  # sed -i keeps the old mode, so a file that was already unreadable stays that way unless set.
+  chmod 0644 "$file"
 }
 
 # ensure_multilib: switch multilib on in the system pacman.conf and refresh the databases
