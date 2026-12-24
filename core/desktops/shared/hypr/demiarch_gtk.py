@@ -104,6 +104,68 @@ window.demiarch-settings {{
 .demiarch-settings flowboxchild {{ background-color: transparent; }}
 .demiarch-settings flowboxchild {{ padding: 4px; border-radius: 10px; }}
 .demiarch-settings flowboxchild:selected {{ background-color: alpha({primary}, 0.12); }}
+window.demiarch-calendar-overlay {{
+  background-color: transparent;
+}}
+.demiarch-calendar {{
+  background-color: {surface};
+  color: {text};
+  border: 3px solid {primary};
+  border-radius: 7px;
+  padding: 12px 14px 14px 14px;
+  font-family: "Maple Mono NF", "Noto Sans", sans-serif;
+  font-style: italic;
+  font-size: 11pt;
+}}
+.demiarch-calendar .time {{
+  color: {primary};
+  font-size: 22pt;
+  font-weight: bold;
+}}
+.demiarch-calendar .date {{
+  color: {text};
+  font-size: 11pt;
+}}
+.demiarch-calendar .month {{
+  color: {primary};
+  font-weight: bold;
+}}
+.demiarch-calendar .weekday {{
+  color: {muted};
+  font-size: 9pt;
+}}
+.demiarch-calendar button {{
+  background-color: transparent;
+  background-image: none;
+  color: {text};
+  border: 1px solid transparent;
+  border-radius: 7px;
+  padding: 4px 0;
+  min-width: 32px;
+  min-height: 28px;
+  text-shadow: none;
+  box-shadow: none;
+}}
+.demiarch-calendar button:hover {{
+  background-color: alpha({primary}, 0.18);
+  border-color: {primary};
+}}
+.demiarch-calendar button.nav {{
+  color: {primary};
+  min-width: 28px;
+  padding: 2px 8px;
+}}
+.demiarch-calendar button.other-month {{ color: {muted}; }}
+.demiarch-calendar button.today {{
+  border-color: alpha({primary}, 0.55);
+  color: {primary};
+  font-weight: bold;
+}}
+.demiarch-calendar button.selected {{
+  background-color: {primary};
+  color: {surface};
+  border-color: {primary};
+}}
 """
 
 

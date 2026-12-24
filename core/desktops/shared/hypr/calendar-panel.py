@@ -1,0 +1,551 @@
+#!/usr/bin/env python3
+"""Calendar and clock panel opened by clicking the Waybar clock (demiArch #123).
+
+A native GTK3 panel on the shared demiarch_gtk.py helper. It opens under the clock in the
+same card style as the bar menus, follows the user's locale for date order, 12/24 hour time
+and the first day of the week (the same locale the clock uses, #49), and recolors live when
+matugen writes new wallpaper colors (#120). Clicking outside the panel, pressing Esc, or
+clicking the clock again closes it.
+
+  calendar-panel.py              toggle the panel (Waybar clock on-click)
+  calendar-panel.py --dump       print the locale model and this month as JSON (tests)
+  calendar-panel.py --dump --now 2026-12-24T15:04:00 --month 2026-12
+"""
+import calendar
+import datetime
+import fcntl
+import json
+import locale
+import os
+import signal
+import subprocess
+import sys
+import time
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
+
+BAR_HEIGHT = 44
+PANEL_GAP = 4
+PANEL_WIDTH = 308
+NAMESPACE = "demiarch-calendar"
+APP_CLASS = "org.demiarch.calendar"
+DEFAULT_DATE_ORDER = "day"  # shipped clock is day-first when no locale is set (#49)
+DEFAULT_HOUR_12 = False
+DEFAULT_FIRST_WEEKDAY = 2  # Monday: day-first locales; C/POSIX have no user locale
+
+
+def runtime_dir():
+    return os.environ.get("XDG_RUNTIME_DIR") or "/tmp"
+
+
+def state_dir():
+    path = os.path.join(runtime_dir(), "demiarch-calendar")
+    os.makedirs(path, exist_ok=True)
+    return path
+
+
+def locale_conf_path():
+    return os.environ.get("DEMIARCH_LOCALE_CONF") or "/etc/locale.conf"
+
+
+def conf_value(key, path=None):
+    path = path or locale_conf_path()
+    try:
+        with open(path, encoding="utf-8") as handle:
+            lines = handle.readlines()
+    except OSError:
+        return ""
+    value = ""
+    prefix = key + "="
+    for raw in lines:
+        stripped = raw.lstrip()
+        if stripped.startswith("#") or not stripped.startswith(prefix):
+            continue
+        value = stripped.split("=", 1)[1].rstrip("\r\n")
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+            value = value[1:-1]
+    return value
+
+
+def clock_locale():
+    """The locale glibc uses for dates, same order as clock-locale.sh (#49)."""
+    value = os.environ.get("LC_ALL") or ""
+    if not value:
+        value = os.environ.get("LC_TIME") or ""
+    if not value:
+        value = os.environ.get("LANG") or ""
+    if not value:
+        value = conf_value("LC_ALL") or conf_value("LC_TIME") or conf_value("LANG")
+    return value
+
+
+def locale_generated(name):
+    want = name.lower().replace("-", "")
+    try:
+        out = subprocess.run(["locale", "-a"], capture_output=True, text=True, timeout=2)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    for have in out.stdout.splitlines():
+        if have.lower().replace("-", "") == want:
+            return True
+    return False
+
+
+def is_c_locale(name):
+    if not name:
+        return True
+    upper = name.upper()
+    return upper in ("C", "POSIX") or upper.startswith("C.") or upper.startswith("C_") or upper.startswith("POSIX.")
+
+
+def locale_keyword(loc, keyword):
+    env = dict(os.environ, LC_ALL=loc)
+    try:
+        out = subprocess.run(
+            ["locale", keyword], env=env, capture_output=True, text=True, timeout=2)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return (out.stdout or "").strip()
+
+
+def first_of(fmt, tokens):
+    best = None
+    for token in tokens:
+        pos = fmt.find(token)
+        if pos < 0:
+            continue
+        if best is None or pos < best:
+            best = pos
+    return best
+
+
+def apply_time_locale(loc):
+    if not loc or is_c_locale(loc) or not locale_generated(loc):
+        try:
+            locale.setlocale(locale.LC_TIME, "C")
+        except locale.Error:
+            pass
+        return
+    for candidate in (loc, loc.replace("UTF-8", "utf8"), loc.replace("utf8", "UTF-8")):
+        try:
+            locale.setlocale(locale.LC_TIME, candidate)
+            return
+        except locale.Error:
+            continue
+
+
+def locale_model(loc=None):
+    """Date order, 12/24 hour time and first weekday for the resolved locale."""
+    loc = clock_locale() if loc is None else loc
+    model = {
+        "locale": loc,
+        "date_order": DEFAULT_DATE_ORDER,
+        "hour_12": DEFAULT_HOUR_12,
+        "first_weekday": DEFAULT_FIRST_WEEKDAY,
+        "month_first": False,
+    }
+    if is_c_locale(loc) or not locale_generated(loc):
+        apply_time_locale("C")
+        model["weekdays"] = weekday_labels(model["first_weekday"])
+        return model
+    apply_time_locale(loc)
+    d_fmt = locale_keyword(loc, "d_fmt")
+    t_fmt = locale_keyword(loc, "t_fmt")
+    month = first_of(d_fmt, ("%m", "%b", "%B", "%h"))
+    day = first_of(d_fmt, ("%d", "%e"))
+    if month is not None and day is not None and month < day:
+        model["date_order"] = "month"
+        model["month_first"] = True
+    if any(token in t_fmt for token in ("%r", "%I", "%l")):
+        model["hour_12"] = True
+    raw = locale_keyword(loc, "first_weekday")
+    if raw.isdigit() and 1 <= int(raw) <= 7:
+        model["first_weekday"] = int(raw)
+    model["weekdays"] = weekday_labels(model["first_weekday"])
+    return model
+
+
+def weekday_labels(first_weekday):
+    """Abbreviated weekday names starting at first_weekday (glibc: 1 = Sunday)."""
+    # locale.DAY_1 / ABDAY_1 is Sunday in glibc.
+    names = []
+    for i in range(7):
+        try:
+            names.append(locale.nl_langinfo(getattr(locale, "ABDAY_%d" % (i + 1))))
+        except (AttributeError, locale.Error):
+            names.append(calendar.day_abbr[(i + 6) % 7])
+    start = (int(first_weekday) - 1) % 7
+    return names[start:] + names[:start]
+
+
+def python_firstweekday(glibc_first):
+    """calendar.Calendar firstweekday: 0 = Monday. glibc first_weekday: 1 = Sunday."""
+    return (int(glibc_first) + 5) % 7
+
+
+def format_time(when, hour_12):
+    if hour_12:
+        return when.strftime("%I:%M %p").lstrip("0")
+    return when.strftime("%H:%M")
+
+
+def format_date(when, date_order):
+    if date_order == "month":
+        return when.strftime("%a, %b %d, %Y")
+    return when.strftime("%a %d %b %Y")
+
+
+def format_month(when):
+    return when.strftime("%B %Y")
+
+
+def month_grid(year, month, first_weekday):
+    """Six weeks of days covering YEAR-MONTH, each cell {day, month, year, in_month}."""
+    cal = calendar.Calendar(firstweekday=python_firstweekday(first_weekday))
+    weeks = []
+    for week in cal.monthdatescalendar(year, month):
+        weeks.append([
+            {"day": d.day, "month": d.month, "year": d.year, "in_month": d.month == month}
+            for d in week
+        ])
+    while len(weeks) < 6:
+        last = datetime.date(weeks[-1][-1]["year"], weeks[-1][-1]["month"], weeks[-1][-1]["day"])
+        extra = []
+        for i in range(1, 8):
+            d = last + datetime.timedelta(days=i)
+            extra.append({"day": d.day, "month": d.month, "year": d.year, "in_month": False})
+        weeks.append(extra)
+    return weeks[:6]
+
+
+def parse_now(text):
+    if not text:
+        return datetime.datetime.now()
+    for fmt in ("%Y-%m-%dT%H:%M:%S", "%Y-%m-%dT%H:%M", "%Y-%m-%d"):
+        try:
+            return datetime.datetime.strptime(text, fmt)
+        except ValueError:
+            continue
+    raise ValueError("not a date: %s" % text)
+
+
+def dump_model(now=None, month=None):
+    now = now or datetime.datetime.now()
+    model = locale_model()
+    year, mon = now.year, now.month
+    if month:
+        year, mon = [int(part) for part in month.split("-")[:2]]
+    model.update({
+        "time": format_time(now, model["hour_12"]),
+        "date": format_date(now, model["date_order"]),
+        "month_label": format_month(datetime.datetime(year, mon, 1)),
+        "year": year,
+        "month": mon,
+        "today": {"year": now.year, "month": now.month, "day": now.day},
+        "grid": month_grid(year, mon, model["first_weekday"]),
+    })
+    return model
+
+
+# ── Single-instance toggle ────────────────────────────────────────────────────────────────
+def panel_is_alive(pid):
+    try:
+        pid = int(pid)
+        if pid <= 0 or pid == os.getpid():
+            return False
+        os.kill(pid, 0)
+    except (TypeError, ValueError, ProcessLookupError, PermissionError):
+        return False
+    try:
+        with open("/proc/%d/cmdline" % pid, "rb") as handle:
+            args = handle.read().split(b"\0")
+    except OSError:
+        return False
+    return any(a.endswith(b"calendar-panel.py") for a in args)
+
+
+def read_pid(path):
+    try:
+        with open(path, encoding="utf-8") as handle:
+            return int(handle.read().split()[0])
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def terminate_panel(pid, timeout=1.0):
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except OSError:
+        return
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline and panel_is_alive(pid):
+        time.sleep(0.02)
+
+
+def claim_panel(directory):
+    """Register this process as the open panel. Returns "open" or "toggle".
+
+    A live panel is closed and this click opens nothing, so the clock button toggles.
+    """
+    os.makedirs(directory, exist_ok=True)
+    pid_path = os.path.join(directory, "panel.pid")
+    with open(os.path.join(directory, "panel.lock"), "w", encoding="utf-8") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        existing = read_pid(pid_path)
+        if existing and panel_is_alive(existing):
+            terminate_panel(existing)
+            try:
+                os.unlink(pid_path)
+            except OSError:
+                pass
+            return "toggle"
+        with open(pid_path, "w", encoding="utf-8") as handle:
+            handle.write("%d\n" % os.getpid())
+        return "open"
+
+
+def release_panel(directory):
+    pid_path = os.path.join(directory, "panel.pid")
+    try:
+        with open(os.path.join(directory, "panel.lock"), "w", encoding="utf-8") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            if read_pid(pid_path) == os.getpid():
+                os.unlink(pid_path)
+    except OSError:
+        pass
+
+
+class CalendarPanel:
+    def __init__(self, dg, Gtk, GLib, Gdk, now=None):
+        self.dg, self.Gtk, self.GLib, self.Gdk = dg, Gtk, GLib, Gdk
+        self.now = now or datetime.datetime.now()
+        self.model = locale_model()
+        self.view = datetime.date(self.now.year, self.now.month, 1)
+        self.selected = datetime.date(self.now.year, self.now.month, self.now.day)
+        self.win = Gtk.Window(type=Gtk.WindowType.TOPLEVEL)
+        self.win.set_title("Calendar")
+        self.win.set_decorated(False)
+        self.win.set_app_paintable(True)
+        dg.style(self.win, "demiarch-calendar-overlay")
+        visual = self.win.get_screen().get_rgba_visual()
+        if visual is not None:
+            self.win.set_visual(visual)
+
+        self.overlay = Gtk.EventBox()
+        self.overlay.set_visible_window(True)
+        self.overlay.connect("button-press-event", self.on_outside)
+        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        self.overlay.add(root)
+
+        self.panel = Gtk.EventBox()
+        self.panel.set_visible_window(False)
+        self.panel.connect("button-press-event", lambda *_a: True)
+        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        card.set_size_request(PANEL_WIDTH, -1)
+        dg.style(card, "demiarch-calendar")
+        self.panel.add(card)
+
+        self.time_label = Gtk.Label()
+        dg.style(self.time_label, "time")
+        self.date_label = Gtk.Label()
+        dg.style(self.date_label, "date")
+        card.pack_start(self.time_label, False, False, 0)
+        card.pack_start(self.date_label, False, False, 0)
+
+        nav = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        prev_btn = Gtk.Button(label="‹")
+        next_btn = Gtk.Button(label="›")
+        dg.style(prev_btn, "nav")
+        dg.style(next_btn, "nav")
+        prev_btn.connect("clicked", lambda *_a: self.shift_month(-1))
+        next_btn.connect("clicked", lambda *_a: self.shift_month(1))
+        self.month_label = Gtk.Label()
+        dg.style(self.month_label, "month")
+        nav.pack_start(prev_btn, False, False, 0)
+        nav.pack_start(self.month_label, True, True, 0)
+        nav.pack_start(next_btn, False, False, 0)
+        card.pack_start(nav, False, False, 4)
+
+        self.week_row = Gtk.Grid()
+        self.week_row.set_column_homogeneous(True)
+        self.week_row.set_column_spacing(2)
+        card.pack_start(self.week_row, False, False, 0)
+
+        self.day_grid = Gtk.Grid()
+        self.day_grid.set_column_homogeneous(True)
+        self.day_grid.set_row_spacing(2)
+        self.day_grid.set_column_spacing(2)
+        card.pack_start(self.day_grid, False, False, 0)
+
+        align = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
+        align.set_halign(Gtk.Align.CENTER)
+        align.pack_start(self.panel, False, False, 0)
+        root.pack_start(align, False, False, 0)
+        root.set_margin_top(BAR_HEIGHT + PANEL_GAP)
+        spacer = Gtk.Box()
+        root.pack_start(spacer, True, True, 0)
+
+        self.win.add(self.overlay)
+        self.win.connect("destroy", Gtk.main_quit)
+        self.win.connect("key-press-event", self.on_key)
+        self.win.connect("button-press-event", self.on_outside)
+        self.refresh()
+        GLib.timeout_add_seconds(1, self.tick)
+
+    def tick(self):
+        self.now = datetime.datetime.now()
+        today = datetime.date(self.now.year, self.now.month, self.now.day)
+        self.time_label.set_text(format_time(self.now, self.model["hour_12"]))
+        if today != getattr(self, "_shown_today", None):
+            self._shown_today = today
+            self.date_label.set_text(format_date(self.now, self.model["date_order"]))
+            if self.view.year == today.year and self.view.month == today.month:
+                self.refresh_days()
+        return True
+
+    def refresh(self):
+        self.time_label.set_text(format_time(self.now, self.model["hour_12"]))
+        self.date_label.set_text(format_date(self.now, self.model["date_order"]))
+        self._shown_today = datetime.date(self.now.year, self.now.month, self.now.day)
+        for child in list(self.week_row.get_children()):
+            self.week_row.remove(child)
+        for i, name in enumerate(self.model["weekdays"]):
+            label = self.Gtk.Label(label=name)
+            self.dg.style(label, "weekday")
+            self.week_row.attach(label, i, 0, 1, 1)
+        self.week_row.show_all()
+        self.refresh_days()
+
+    def refresh_days(self):
+        for child in list(self.day_grid.get_children()):
+            self.day_grid.remove(child)
+        shown = datetime.datetime(self.view.year, self.view.month, 1)
+        self.month_label.set_text(format_month(shown))
+        today = datetime.date(self.now.year, self.now.month, self.now.day)
+        grid = month_grid(self.view.year, self.view.month, self.model["first_weekday"])
+        for r, week in enumerate(grid):
+            for c, cell in enumerate(week):
+                button = self.Gtk.Button(label=str(cell["day"]))
+                date = datetime.date(cell["year"], cell["month"], cell["day"])
+                if not cell["in_month"]:
+                    self.dg.style(button, "other-month")
+                if date == today:
+                    self.dg.style(button, "today")
+                if date == self.selected:
+                    self.dg.style(button, "selected")
+                button.connect("clicked", self.on_day, date)
+                self.day_grid.attach(button, c, r, 1, 1)
+        self.day_grid.show_all()
+
+    def shift_month(self, delta):
+        month = self.view.month - 1 + delta
+        year = self.view.year + month // 12
+        month = month % 12 + 1
+        self.view = datetime.date(year, month, 1)
+        self.refresh_days()
+
+    def on_day(self, _button, date):
+        self.selected = date
+        if date.month != self.view.month or date.year != self.view.year:
+            self.view = datetime.date(date.year, date.month, 1)
+        self.refresh_days()
+
+    def on_key(self, _widget, event):
+        if event.keyval == self.Gdk.KEY_Escape:
+            self.win.close()
+            return True
+        return False
+
+    def on_outside(self, _widget, event):
+        # A click on the transparent overlay (outside the card) closes the panel.
+        if event.window == self.panel.get_window():
+            return False
+        alloc = self.panel.get_allocation()
+        x, y = event.x, event.y
+        # Event coordinates are relative to the receiving widget.
+        if _widget is self.overlay:
+            ox, oy = self.panel.translate_coordinates(self.overlay, 0, 0) or (0, 0)
+            if ox <= x <= ox + alloc.width and oy <= y <= oy + alloc.height:
+                return False
+        self.win.close()
+        return True
+
+    def show(self):
+        self.win.show_all()
+
+
+def setup_layer_shell(win):
+    try:
+        import gi
+        gi.require_version("GtkLayerShell", "0.1")
+        from gi.repository import GtkLayerShell
+    except (ImportError, ValueError):
+        return False
+    if not GtkLayerShell.is_supported():
+        return False
+    GtkLayerShell.init_for_window(win)
+    GtkLayerShell.set_layer(win, GtkLayerShell.Layer.OVERLAY)
+    GtkLayerShell.set_namespace(win, NAMESPACE)
+    GtkLayerShell.set_exclusive_zone(win, -1)
+    GtkLayerShell.set_keyboard_mode(win, GtkLayerShell.KeyboardMode.ON_DEMAND)
+    for edge in (
+        GtkLayerShell.Edge.TOP,
+        GtkLayerShell.Edge.BOTTOM,
+        GtkLayerShell.Edge.LEFT,
+        GtkLayerShell.Edge.RIGHT,
+    ):
+        GtkLayerShell.set_anchor(win, edge, True)
+    return True
+
+
+def run_panel():
+    try:
+        import demiarch_gtk as dg
+        import gi
+        gi.require_version("Gtk", "3.0")
+        gi.require_version("Gdk", "3.0")
+        from gi.repository import Gdk, GLib, Gtk
+    except (ImportError, ValueError) as err:
+        sys.stderr.write("calendar-panel.py: GTK3 is not available (%s)\n" % err)
+        return 1
+
+    directory = state_dir()
+    if claim_panel(directory) == "toggle":
+        return 0
+    try:
+        dg.init(APP_CLASS)
+        panel = CalendarPanel(dg, Gtk, GLib, Gdk)
+        layered = setup_layer_shell(panel.win)
+        GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGTERM, lambda *_a: Gtk.main_quit() or False)
+        panel.show()
+        if not layered:
+            panel.win.set_default_size(640, 520)
+            panel.win.set_position(Gtk.WindowPosition.CENTER)
+        Gtk.main()
+        return 0
+    finally:
+        release_panel(directory)
+
+
+def main(argv=None):
+    args = sys.argv[1:] if argv is None else list(argv)
+    if "--dump" in args:
+        now = None
+        month = None
+        if "--now" in args:
+            now = parse_now(args[args.index("--now") + 1])
+        if "--month" in args:
+            month = args[args.index("--month") + 1]
+        json.dump(dump_model(now=now, month=month), sys.stdout, indent=2)
+        sys.stdout.write("\n")
+        return 0
+    if args and args[0] in ("-h", "--help"):
+        sys.stdout.write(__doc__)
+        return 0
+    return run_panel()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

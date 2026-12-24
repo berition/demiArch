@@ -2133,6 +2133,10 @@ check "rofi anchoring: keybinds centred, Waybar corner buttons anchored, backdro
 check "clock locale: locale date order, 12/24 hour time, bar.sh render and deploy (mocked)" \
   bash "$repo/tests/test-clock-locale.sh"
 
+# Clicking the clock opens a GTK3 calendar and clock panel (demiArch #123).
+check "calendar panel: clock click, locale week, live matugen colors and toggle (mocked)" \
+  bash "$repo/tests/test-calendar-panel.sh"
+
 # Notifications (demiArch #64): swaync popups drop down centred at the top, while the control
 # center stays bottom right by its bar button. Layer stack: wallpaper (background) < Waybar
 # (bottom) < windows < swaync popups (overlay), so floating windows cover the bars and popups
