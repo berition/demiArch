@@ -47,6 +47,8 @@ for dir in borders-plus-plus hyprfocus hyprbars; do
   mkdir -p "$work/github/hyprland-plugins/$dir"
   printf 'all:\n# build: echo built-%s > %s.so\n' "$dir" "$dir" > "$work/github/hyprland-plugins/$dir/Makefile"
 done
+# hyprbars as pinned (2e03a09), so demiArch's hyprbars patch applies to it as it does to the real source.
+cp "$here/fixtures/hyprbars-2e03a09/"* "$work/github/hyprland-plugins/hyprbars/"
 printf 'all:\n# build: mkdir -p out && echo built-cursors > out/dynamic-cursors.so\n' > "$work/github/hypr-dynamic-cursors/Makefile"
 for r in hyprland-plugins hypr-dynamic-cursors; do
   env "${git_env[@]}" git -C "$work/github/$r" init -q -b main
