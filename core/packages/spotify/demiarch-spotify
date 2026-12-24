@@ -232,41 +232,51 @@ spotify_window() {
 }
 
 # reload_spotify: after the theme was refreshed, reload the page of a running Spotify so it
-# shows the new colors, without quitting Spotify. Spotify reloads its page on Ctrl+Shift+R,
-# but only while its window has focus, so when another window has focus, Spotify is focused
-# for the key press and the focus goes back to the window that had it. Under Hyprland the
-# focus is moved with hyprctl, otherwise with xdotool. Nothing is done when Spotify is not
-# running, when xdotool is missing, or outside X11/XWayland.
+# shows the new colors, without quitting Spotify. Spotify reloads its page on Ctrl+Shift+R.
+# Under Hyprland the shortcut is sent to Spotify's own window with Hyprland's send_shortcut,
+# so it reaches Spotify even when another window has focus, focus does not move, and no extra
+# tool is needed. Outside Hyprland, on X11, xdotool sends the key, but only after Spotify's
+# window is confirmed focused; the window that had focus gets it back afterwards. Nothing is
+# done when Spotify is not running, or when neither way is available.
 reload_spotify() {
-  local win active='' prev_addr='' win_addr='' hypr=''
-  command -v xdotool >/dev/null 2>&1 && [[ -n ${DISPLAY:-} ]] || return 0
+  local clients addr=''
   spotify_running || return 0
+  if [[ -n ${HYPRLAND_INSTANCE_SIGNATURE:-} ]] && command -v hyprctl >/dev/null 2>&1 && command -v jq >/dev/null 2>&1; then
+    clients=$(hyprctl clients -j 2>/dev/null) || return 0
+    # The largest mapped Spotify window (not a small helper window).
+    addr=$(jq -r '[.[] | select(((.class // "") + " " + (.initialClass // "")) | test("spotify"; "i"))
+        | select(.mapped != false)] | sort_by(-(.size[0] * .size[1])) | .[0].address // empty' \
+      <<<"$clients" 2>/dev/null)
+    [[ $addr =~ ^0x[0-9a-fA-F]+$ ]] || return 0
+    hyprctl dispatch "hl.dsp.send_shortcut({ mods = \"CTRL SHIFT\", key = \"R\", window = \"address:$addr\" })" >/dev/null 2>&1
+    return 0
+  fi
+  reload_spotify_x11
+}
+
+# reload_spotify_x11: the X11 path, with xdotool. The key is sent only when Spotify's window
+# is the active window.
+reload_spotify_x11() {
+  local win active='' now=''
+  command -v xdotool >/dev/null 2>&1 && [[ -n ${DISPLAY:-} ]] || return 0
   win=$(spotify_window)
   [[ -n $win ]] || return 0
-  if [[ -n ${HYPRLAND_INSTANCE_SIGNATURE:-} ]] && command -v hyprctl >/dev/null 2>&1 && command -v jq >/dev/null 2>&1; then
-    hypr=1
-    prev_addr=$(hyprctl activewindow -j 2>/dev/null | jq -r '.address // empty' 2>/dev/null)
-    win_addr=$(hyprctl clients -j 2>/dev/null | jq -r --arg pid "$(xdotool getwindowpid "$win" 2>/dev/null)"       '[.[] | select((.pid | tostring) == $pid)] | sort_by(-(.size[0] * .size[1])) | .[0].address // empty' 2>/dev/null)
-    [[ $prev_addr == 0x0 ]] && prev_addr=''
-    if [[ -n $win_addr && $prev_addr != "$win_addr" ]]; then
-      hyprctl dispatch "hl.dsp.focus({ window = \"address:$win_addr\" })" >/dev/null 2>&1
-      sleep 0.2
-    fi
-  else
-    active=$(xdotool getactivewindow 2>/dev/null) || active=''
-    if [[ $active != "$win" ]]; then
-      xdotool windowactivate --sync "$win" >/dev/null 2>&1 || xdotool windowfocus --sync "$win" >/dev/null 2>&1
-      sleep 0.2
-    fi
+  active=$(xdotool getactivewindow 2>/dev/null) || active=''
+  if [[ $active != "$win" ]]; then
+    xdotool windowactivate --sync "$win" >/dev/null 2>&1 || xdotool windowfocus --sync "$win" >/dev/null 2>&1
+    sleep 0.2
   fi
-  xdotool key --clearmodifiers ctrl+shift+r >/dev/null 2>&1
-  sleep 0.3
-  if [[ -n $hypr ]]; then
-    if [[ -n $win_addr && -n $prev_addr && $prev_addr != "$win_addr" ]]; then
-      hyprctl dispatch "hl.dsp.focus({ window = \"address:$prev_addr\" })" >/dev/null 2>&1
+  now=$(xdotool getactivewindow 2>/dev/null) || now=''
+  if [[ $now == "$win" ]]; then
+    xdotool key --clearmodifiers ctrl+shift+r >/dev/null 2>&1
+    sleep 0.3
+  fi
+  if [[ -n $active && $active != "$win" ]]; then
+    now=$(xdotool getactivewindow 2>/dev/null) || now=''
+    # Only give focus back while Spotify still has it; never take it from another window.
+    if [[ $now == "$win" ]]; then
+      xdotool windowactivate --sync "$active" >/dev/null 2>&1 || xdotool windowfocus --sync "$active" >/dev/null 2>&1
     fi
-  elif [[ -n $active && $active != "$win" ]]; then
-    xdotool windowactivate --sync "$active" >/dev/null 2>&1 || xdotool windowfocus --sync "$active" >/dev/null 2>&1
   fi
   return 0
 }

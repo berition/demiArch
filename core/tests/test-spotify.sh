@@ -281,5 +281,103 @@ t_colors_no_reload_without_spotify() {
 check "colors: no Spotify running, no reload key is sent and Spotify is not started" \
   t_colors_no_reload_without_spotify
 
+# 9. colors reloads a running Spotify (demiArch #135 review). Under Hyprland the shortcut goes
+# to Spotify's window through hyprctl, without xdotool. On X11 outside Hyprland, xdotool sends
+# the key only when Spotify's window is confirmed active.
+cat > "$bin/pgrep" <<'MOCK'
+#!/usr/bin/env bash
+[[ -n ${FAKE_SPOTIFY_RUNNING:-} ]] && exit 0
+exit 1
+MOCK
+cat > "$bin/hyprctl" <<'MOCK'
+#!/usr/bin/env bash
+echo "hyprctl $*" >> "$LOG"
+[[ ${1:-} == clients ]] && cat "$FAKE_CLIENTS"
+exit 0
+MOCK
+# xdotool: FAKE_XDOTOOL=focused (Spotify already active), activates (Spotify becomes active
+# after windowactivate), or stuck (Spotify never becomes active).
+cat > "$bin/xdotool" <<'MOCK'
+#!/usr/bin/env bash
+echo "xdotool $*" >> "$LOG"
+activated=0
+grep -q 'windowactivate\|windowfocus' "$LOG" && activated=1
+case ${1:-} in
+  search) echo 111 ;;
+  getwindowgeometry) printf '  Position: 0,0 (screen: 0)\n  Geometry: 1000x700\n' ;;
+  getactivewindow)
+    case ${FAKE_XDOTOOL:-stuck} in
+      focused) echo 111 ;;
+      activates) (( activated )) && echo 111 || echo 222 ;;
+      *) echo 222 ;;
+    esac ;;
+esac
+exit 0
+MOCK
+chmod +x "$bin"/*
+noxdo=$work/noxdotool
+rm -rf "$noxdo"; mkdir -p "$noxdo"
+for c in "$bin"/*; do [[ ${c##*/} == xdotool ]] || ln -sf "$c" "$noxdo/"; done
+for c in bash env mkdir chmod timeout cat sha256sum awk sleep grep sed head jq id rm; do
+  p=$(command -v $c) && [[ -e $noxdo/$c ]] || ln -sf "$p" "$noxdo/$c"
+done
+clients_json() {
+  export FAKE_CLIENTS=$work/clients.json
+  printf '%s\n' "$1" > "$FAKE_CLIENTS"
+}
+reload_setup() { colors_setup; write_spice_config ''; export FAKE_SPOTIFY_RUNNING=1; }
+
+t_hypr_without_xdotool() {
+  reload_setup
+  clients_json '[{"address":"0xabc1","class":"spotify","initialClass":"spotify","mapped":true,"size":[1000,700]},{"address":"0xdef","class":"kitty","mapped":true,"size":[1200,800]}]'
+  HYPRLAND_INSTANCE_SIGNATURE=fake DISPLAY=:0 PATH=$noxdo bash "$wrapper" colors || return 1
+  logged 'hyprctl dispatch hl.dsp.send_shortcut({ mods = "CTRL SHIFT", key = "R", window = "address:0xabc1" })' \
+    && not_logged 'hl.dsp.focus' && not_logged 'xdotool'
+}
+check "colors under Hyprland without xdotool: the reload shortcut is sent to Spotify's window, focus is not moved" \
+  t_hypr_without_xdotool
+
+t_hypr_no_spotify_window() {
+  reload_setup
+  clients_json '[{"address":"0xdef","class":"kitty","mapped":true,"size":[1200,800]}]'
+  HYPRLAND_INSTANCE_SIGNATURE=fake DISPLAY=:0 run colors || return 1
+  not_logged 'send_shortcut' && not_logged 'xdotool key'
+}
+check "colors under Hyprland with no Spotify window listed: no shortcut and no key is sent" \
+  t_hypr_no_spotify_window
+
+t_hypr_spotify_not_running() {
+  colors_setup; write_spice_config ''
+  unset FAKE_SPOTIFY_RUNNING
+  clients_json '[{"address":"0xabc1","class":"spotify","mapped":true,"size":[1000,700]}]'
+  HYPRLAND_INSTANCE_SIGNATURE=fake DISPLAY=:0 run colors || return 1
+  not_logged 'send_shortcut' && not_logged 'hyprctl'
+}
+check "colors under Hyprland, Spotify not running: nothing is sent" t_hypr_spotify_not_running
+
+t_x11_not_focused() {
+  reload_setup
+  FAKE_XDOTOOL=stuck HYPRLAND_INSTANCE_SIGNATURE='' DISPLAY=:0 run colors || return 1
+  logged 'xdotool windowactivate' && not_logged 'xdotool key'
+}
+check "colors on X11 outside Hyprland: Spotify does not become active, so the reload key is not sent" \
+  t_x11_not_focused
+
+t_x11_activated() {
+  reload_setup
+  FAKE_XDOTOOL=activates HYPRLAND_INSTANCE_SIGNATURE='' DISPLAY=:0 run colors || return 1
+  logged 'xdotool key --clearmodifiers ctrl+shift+r' && logged 'xdotool windowactivate --sync 222'
+}
+check "colors on X11 outside Hyprland: Spotify becomes active, the reload key is sent, focus goes back" \
+  t_x11_activated
+
+t_x11_already_focused() {
+  reload_setup
+  FAKE_XDOTOOL=focused HYPRLAND_INSTANCE_SIGNATURE='' DISPLAY=:0 run colors || return 1
+  logged 'xdotool key --clearmodifiers ctrl+shift+r' && not_logged 'windowactivate'
+}
+check "colors on X11 outside Hyprland: Spotify already active, the reload key is sent and focus stays" \
+  t_x11_already_focused
+
 printf '\n%d passed, %d failed\n' "$passed" "$failed"
 (( failed == 0 ))
