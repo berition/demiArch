@@ -513,6 +513,23 @@ starts the new one")
   fi
 }
 
+# confirm_before_sudo: after the channel and build are shown, ask whether to go on, before sudo
+# asks for the password (#207). Skipped with --yes, and when there is no terminal to answer on
+# (an unattended run goes on as before). Returns 1 when the answer is no or the input ends.
+confirm_before_sudo() {
+  local reply
+  [[ -z $YES && -z ${DEMIARCH_ASSUME_YES:-} ]] || return 0
+  [[ -t 0 && -r /dev/tty ]] || return 0
+  if ! read -r -p "Proceed with the update? [y/N] " reply </dev/tty; then
+    printf '\n'
+    info "stopped before asking for the sudo password; nothing was changed"
+    return 1
+  fi
+  if [[ $reply == [yY] || $reply == [yY][eE][sS] ]]; then return 0; fi
+  info "stopped before asking for the sudo password; nothing was changed"
+  return 1
+}
+
 # ────────────────────────────────────────────────────────────────────────────────────── main ──
 main() {
   local -a args=("$@")
@@ -570,6 +587,9 @@ main() {
 
   if on_iso; then die "this is the Arch ISO; install demiArch first, then update it"; fi
   if [[ $EUID -ne 0 && -z $DRY_RUN && -z ${DEMIARCH_NO_SUDO:-} && -z ${DEMIARCH_SUDO_SESSION:-} ]]; then
+    # Ask before sudo (#207): backing out here, or pressing Ctrl+C, never reaches sudo, so a
+    # cancelled password prompt cannot count toward a pam_faillock lockout.
+    confirm_before_sudo || return 0
     # One password prompt here; the timestamp is kept fresh for the whole run (sudo_run_tool).
     # sudo drops the environment, so the ref and repo go along as options.
     sudo_run_tool update --ref "$ref" --repo "$url" "${args[@]}"
