@@ -404,7 +404,7 @@ install_writes_state() {
     || return 1
   grep -q '> /mnt/etc/demiarch/state.conf' "$installer" || return 1
   local key
-  for key in PROFILE USER REPO_URL REF VERSION RELEASE INSTALLED; do
+  for key in PROFILE USER REPO_URL REF CHANNEL VERSION RELEASE INSTALLED; do
     grep -q "DEMIARCH_$key=\"" "$installer" || return 1
   done
   # The text it writes reads back.
