@@ -168,5 +168,20 @@ check "an old cache with release=0 and package updates stays idle" '[[ $(field .
 reset
 check "with no cache the badge answers at once with the icon only" '[[ $(field .text) == "$icon" && $(field .tooltip) == "Looking for updates…"* ]]'
 
+# Right click (demiArch #128): opens the releases page, and the tooltip says so. xdg-open is
+# mocked and records the URL it was given.
+printf '#!/bin/sh\nprintf "%%s\\n" "$@" > "$MOCK/xdg-open.log"\n' > "$bin/xdg-open"
+chmod +x "$bin/xdg-open"
+reset; installed 0.1.5; releases "${all[@]}"; pacman_updates ''; aur_update no
+refresh
+check "the tooltip says right click opens the releases" '[[ $(field .tooltip) == *"Right click: Releases"* && $(field .tooltip) != *"Roadmap"* ]]'
+rm -f "$mock/xdg-open.log"
+"${run_env[@]}" bash "$script" releases
+check "right click (releases) opens the releases page" '[[ $(cat "$mock/xdg-open.log" 2>/dev/null) == "https://github.com/berition/demiArch/releases" ]]'
+rm -f "$mock/xdg-open.log"
+"${run_env[@]}" bash "$script" roadmap
+check "the old right-click name (roadmap) also opens the releases page" '[[ $(cat "$mock/xdg-open.log" 2>/dev/null) == "https://github.com/berition/demiArch/releases" ]]'
+check "the bar's right click calls updates.sh releases" 'grep -q "\"on-click-right\": \"~/.config/waybar/updates.sh releases\"" "$repo/desktops/shared/waybar/config.jsonc"'
+
 printf '\n%d passed, %d failed\n' "$passed" "$failed"
 (( failed == 0 ))
