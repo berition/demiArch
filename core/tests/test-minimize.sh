@@ -22,8 +22,10 @@ cp /dev/null "$work/bin/.keep" && rm "$work/bin/.keep"
 cat > "$work/bin/hyprctl" <<'MOCK'
 #!/usr/bin/env bash
 # Mock hyprctl: windows in $MOCK/clients.json, focused window in $MOCK/active, active workspace
-# in $MOCK/workspace; every dispatch is logged to $MOCK/log.
+# in $MOCK/workspace, cursor in $MOCK/cursor.json; every dispatch is logged to $MOCK/log.
+# Focusing a window warps the cursor to 800,600, like Hyprland with cursor.no_warps off.
 set -u
+if [[ ${1:-} == -j ]]; then shift; fi
 case ${1:-} in
   clients) cat "$MOCK/clients.json" ;;
   activewindow)
@@ -31,6 +33,9 @@ case ${1:-} in
     if [[ -n $a ]]; then jq --arg a "$a" '[.[] | select(.address == $a)][0] // {}' "$MOCK/clients.json"
     else echo '{}'; fi ;;
   activeworkspace) printf '{"name":"%s","id":%s}\n' "$(cat "$MOCK/workspace")" "$(cat "$MOCK/workspace")" ;;
+  cursorpos)
+    if [[ -f $MOCK/cursor.json ]]; then cat "$MOCK/cursor.json"
+    else echo '{"x":40,"y":50}'; fi ;;
   dispatch)
     shift; d=$*
     echo "$d" >> "$MOCK/log"
@@ -74,6 +79,13 @@ if f:
         order = sorted(cl, key=lambda c: c.get("focusHistoryID", 0))
         order.remove(tgt); order.insert(0, tgt)
         for i, c in enumerate(order): c["focusHistoryID"] = i
+    json.dump({"x": 800, "y": 600}, open(m + "/cursor.json", "w"))
+mvcur = re.search(r'cursor\.move\(\{ x = (-?[0-9.]+), y = (-?[0-9.]+)', d)
+if mvcur:
+    def num(s):
+        v = float(s)
+        return int(v) if v.is_integer() else v
+    json.dump({"x": num(mvcur.group(1)), "y": num(mvcur.group(2))}, open(m + "/cursor.json", "w"))
 json.dump(cl, open(path, "w"))
 PY
     ;;
@@ -94,6 +106,7 @@ setup() {
   if [[ ${2:-1} == 1 ]]; then export XDG_RUNTIME_DIR=$work/run; run_dir=$work/run/demiarch
   else unset XDG_RUNTIME_DIR; run_dir=$work/state/demiarch/runtime; fi
   echo 1 > "$MOCK/workspace"
+  echo '{"x":40,"y":50}' > "$MOCK/cursor.json"
   : > "$MOCK/log"
 }
 
@@ -116,6 +129,7 @@ tb=${desktops}/shared/waybar/taskbar.sh
 tags() { jq -r --arg a "$1" '.[] | select(.address == $a) | (.tags // []) | join(" ")' "$MOCK/clients.json"; }
 ws() { jq -r --arg a "$1" '.[] | select(.address == $a) | .workspace.name' "$MOCK/clients.json"; }
 active() { cat "$MOCK/active"; }
+cursor() { jq -r '"\(.x),\(.y)"' "$MOCK/cursor.json"; }
 origins() { cat "$run_dir/minimized-origins" 2>/dev/null; }
 fsstate() { cat "$run_dir/minimized-fullscreen" 2>/dev/null; }
 fs() { jq -r --arg a "$1" '.[] | select(.address == $a) | .fullscreen // 0' "$MOCK/clients.json"; }
@@ -265,6 +279,31 @@ setup tiling; windows
 if [[ -z $(tags 0xa) && -z $(tags 0xb) && $(active) == 0xb ]] && ! grep -q 'tag' "$MOCK/log"; then
   ok "taskbar: Tiling mode only focuses, never minimizes"
 else bad "taskbar: Tiling mode only focuses, never minimizes"; fi
+
+# Taskbar clicks must not warp the cursor (#168). Hyprland's focus dispatcher warps unless
+# cursor.no_warps is set; Super+H/J/K/L still rely on that warp, so the taskbar puts the
+# pointer back after focusing.
+for mode in standard tiling; do
+  setup "$mode"; windows
+  "$tb" 0xc 1
+  if [[ $(active) == 0xc && $(cursor) == 40,50 ]]; then
+    ok "taskbar: clicking a window in $mode focuses it and leaves the cursor"
+  else bad "taskbar: clicking a window in $mode focuses it and leaves the cursor (active $(active), cursor $(cursor))"; fi
+done
+
+setup standard; windows
+"$min" minimize 0xb
+echo '{"x":40,"y":50}' > "$MOCK/cursor.json"
+"$tb" 0xb 1
+if [[ -z $(tags 0xb) && $(active) == 0xb && $(cursor) == 40,50 ]]; then
+  ok "taskbar: restoring a minimized window leaves the cursor"
+else bad "taskbar: restoring a minimized window leaves the cursor (cursor $(cursor))"; fi
+
+setup tiling; windows
+"$tb" 0xb 3
+if [[ $(active) == 0xb && $(cursor) == 40,50 ]]; then
+  ok "taskbar: right-click focus in Tiling leaves the cursor"
+else bad "taskbar: right-click focus in Tiling leaves the cursor (cursor $(cursor))"; fi
 
 # ── state directories ────────────────────────────────────────────────────────────────────
 setup standard 0; windows
