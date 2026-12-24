@@ -14,9 +14,31 @@ Hyprland floats and centers the window (rules.lua, "utilities-float").
 
 Without GTK3 / python-gobject the import raises ImportError; callers fall back gracefully.
 """
+import ctypes
 import os
 import re
 import sys
+
+
+def preload_gtk_layer_shell():
+    """Load libgtk-layer-shell before GTK and libwayland-client are imported.
+
+    The GObject introspection bindings load libgtk-layer-shell lazily, on the first
+    GtkLayerShell call, which is after gi.repository.Gtk has loaded GTK and
+    libwayland-client. gtk-layer-shell only works as a layer surface when its library
+    is loaded first, so load it here with RTLD_GLOBAL (the same global symbol scope
+    LD_PRELOAD uses). Missing library: the panels keep their floating fallback.
+    """
+    for name in ("libgtk-layer-shell.so.0", "libgtk-layer-shell.so"):
+        try:
+            ctypes.CDLL(name, mode=ctypes.RTLD_GLOBAL)
+            return True
+        except OSError:
+            continue
+    return False
+
+
+LAYER_SHELL_PRELOADED = preload_gtk_layer_shell()
 
 import gi
 gi.require_version("Gtk", "3.0")

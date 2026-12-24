@@ -12,6 +12,7 @@ clicking the clock again closes it.
   calendar-panel.py --dump --now 2026-12-24T15:04:00 --month 2026-12
 """
 import calendar
+import ctypes
 import datetime
 import fcntl
 import json
@@ -21,6 +22,24 @@ import signal
 import subprocess
 import sys
 import time
+
+
+def preload_gtk_layer_shell():
+    """Load libgtk-layer-shell before GTK / libwayland-client (see demiarch_gtk.py).
+
+    Done at import, before run_panel imports demiarch_gtk and Gtk, so the clock panel
+    is a layer-shell overlay even if the shared helper is imported later.
+    """
+    for name in ("libgtk-layer-shell.so.0", "libgtk-layer-shell.so"):
+        try:
+            ctypes.CDLL(name, mode=ctypes.RTLD_GLOBAL)
+            return True
+        except OSError:
+            continue
+    return False
+
+
+LAYER_SHELL_PRELOADED = preload_gtk_layer_shell()
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 if HERE not in sys.path:
@@ -391,6 +410,12 @@ class CalendarPanel:
         self.win.connect("destroy", Gtk.main_quit)
         self.win.connect("key-press-event", self.on_key)
         self.win.connect("button-press-event", self.on_outside)
+        # Ignore outside clicks until the window is mapped and the card is allocated.
+        # A click delivered while the overlay is mapping, before the card has an
+        # allocation, would otherwise look like an outside click and close the panel
+        # immediately (a brief flash).
+        self._outside_armed = False
+        self.win.connect("map-event", self._on_map)
         self.refresh()
         GLib.timeout_add_seconds(1, self.tick)
 
@@ -475,8 +500,22 @@ class CalendarPanel:
         alloc = self.panel.get_allocation()
         return 0 <= x < alloc.width and 0 <= y < alloc.height
 
+    def _on_map(self, *_args):
+        # After the map settles and the card is allocated, not a fixed delay.
+        self.GLib.idle_add(self._arm_outside)
+        return False
+
+    def _arm_outside(self):
+        self._outside_armed = True
+        return False
+
     def on_outside(self, widget, event):
         # A click on the transparent overlay (outside the card) closes the panel.
+        if not self._outside_armed:
+            return False
+        alloc = self.panel.get_allocation()
+        if alloc.width <= 1 or alloc.height <= 1:
+            return False
         if self.click_inside_card(widget, event):
             return False
         self.win.close()
