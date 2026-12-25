@@ -626,5 +626,186 @@ class TestPillFrameLook(unittest.TestCase):
         self.assertIn("self._active_menu = menu", src)
 
 
+
+
+class TestAuditFixesVisualAndFunctional(unittest.TestCase):
+    def test_css_visual_fixes_clock_apps_typography_tooltips_and_min_height(self):
+        css = bar.build_bar_css(bar.DEFAULT_PALETTE)
+        # @on_primary and @on_tertiary exported
+        self.assertIn("@define-color on_primary", css)
+        self.assertIn("@define-color on_tertiary", css)
+        # Waybar-matched typography & GTK3 min-height reset
+        self.assertIn("font-style: italic;", css)
+        self.assertIn("font-size: 14px;", css)
+        self.assertIn("min-height: 0;", css)
+        # Dark matugen tooltips
+        self.assertIn("tooltip {", css)
+        self.assertIn("background-color: @container;", css)
+        # Clock/date cards suppress Adwaita white button chrome
+        self.assertIn(".demiarch-clock-date,\n.demiarch-clock-time {", css)
+        self.assertIn("background-image: none;", css)
+        self.assertIn("box-shadow: none;", css)
+        # Apps button: 51px wide, 0 padding, concentric top-right 4px radius
+        self.assertIn("min-width: 51px;", css)
+        self.assertIn("border-radius: 0 4px 0 0;", css)
+
+    def test_pill_base_margins_clear_border_ring_and_keep_workspace_pills_flush(self):
+        top_left = bar.compute_pill_base_margins("top", "left", edge_flush=True, border_w=3.0, outer_ring=True)
+        # Visible bottom & right sides clear 3px ring + 3px border = 6px (+2px gap = 8px)
+        self.assertGreaterEqual(top_left["bottom"], 8)
+        self.assertGreaterEqual(top_left["end"], 8)
+        self.assertLessEqual(top_left["top"], 2)
+
+        bot_right = bar.compute_pill_base_margins("bottom", "right", edge_flush=True, border_w=3.0, outer_ring=True)
+        self.assertGreaterEqual(bot_right["top"], 8)
+        self.assertGreaterEqual(bot_right["start"], 8)
+        self.assertLessEqual(bot_right["bottom"], 2)
+
+        # Bottom-center container has 0 margins so WorkspacePills sit flush on bottom screen edge
+        bot_center = bar.compute_pill_base_margins("bottom", "center", edge_flush=True, border_w=3.0, outer_ring=True)
+        self.assertEqual(bot_center, {"start": 0, "end": 0, "top": 0, "bottom": 0})
+
+    def test_oled_shift_clamps_vertical_budget_inside_fixed_bar_height(self):
+        m = bar.compute_oled_margins(
+            7, -7, enabled=True, amplitude_px=7, padding_budget_px=8,
+            base_start=4, base_end=8, base_top=1, base_bottom=8,
+            max_h_budget=6, max_v_budget=2,
+        )
+        self.assertEqual(m["budget_x"], 6)
+        self.assertEqual(m["budget_y"], 2)
+        self.assertEqual(m["dx"], 6)
+        self.assertEqual(m["dy"], -2)
+        # Total vertical margins = 1 + 8 + 2*2 = 13px -> leaves 31px for 24-28px controls inside 44px
+        self.assertEqual(m["margin_top"] + m["margin_bottom"], 13)
+
+    def test_taskbar_card_max_chars_prevents_horizontal_overflow(self):
+        normal = bar.compute_taskbar_card_max_chars(5, monitor_width=1920, workspace_count=5)
+        self.assertGreaterEqual(normal, 10)
+        self.assertLessEqual(normal, 16)
+        crowded = bar.compute_taskbar_card_max_chars(20, monitor_width=1920, workspace_count=5)
+        self.assertEqual(crowded, 0)  # collapses cleanly to icon-only
+
+    def test_resolve_monitor_name_scaled_and_connector_without_bogus_model_fallback(self):
+        hypr_mons = {
+            "DP-1": {"id": 0, "name": "DP-1", "width": 1920, "height": 1080, "x": 0, "y": 0, "scale": 1.0, "model": "U2720Q"},
+            "HDMI-A-1": {"id": 1, "name": "HDMI-A-1", "width": 3840, "height": 2160, "x": 1920, "y": 0, "scale": 1.5, "model": "LG 4K"},
+        }
+
+        class Geo:
+            def __init__(self, x, y, w, h):
+                self.x, self.y, self.width, self.height = x, y, w, h
+
+        class Mon:
+            def __init__(self, x, y, w, h, model="", connector=None):
+                self._geo = Geo(x, y, w, h)
+                self._model = model
+                self._conn = connector
+
+            def get_geometry(self):
+                return self._geo
+
+            def get_model(self):
+                return self._model
+
+            def get_connector(self):
+                return self._conn
+
+        # Connector direct match
+        self.assertEqual(bar.resolve_monitor_name(Mon(999, 999, 100, 100, connector="HDMI-A-1"), hypr_mons), "HDMI-A-1")
+        # Scaled 1.5x monitor with shifted x (matches logical 2560x1440 size)
+        self.assertEqual(bar.resolve_monitor_name(Mon(1280, 0, 2560, 1440, model="Unknown"), hypr_mons), "HDMI-A-1")
+        # Unmatched geometry falls back to focused_monitor, never raw hardware model string
+        self.assertEqual(bar.resolve_monitor_name(Mon(9999, 9999, 800, 600, model="Bogus Hardware Model"), hypr_mons, "DP-1"), "DP-1")
+
+    def test_filter_clients_for_monitor_avoids_multi_monitor_duplication(self):
+        mons = {"DP-1": {"id": 0}, "HDMI-A-1": {"id": 1}}
+        clients = [
+            {"address": "0x1", "monitor": 0},
+            {"address": "0x2", "monitor": 1},
+        ]
+        # Single active bar shows all clients
+        self.assertEqual(len(bar.filter_clients_for_monitor(clients, "DP-1", mons, active_monitor_count=1)), 2)
+        # Multiple active bars filter per monitor
+        dp1 = bar.filter_clients_for_monitor(clients, "DP-1", mons, active_monitor_count=2)
+        hdmi = bar.filter_clients_for_monitor(clients, "HDMI-A-1", mons, active_monitor_count=2)
+        self.assertEqual([c["address"] for c in dp1], ["0x1"])
+        self.assertEqual([c["address"] for c in hdmi], ["0x2"])
+
+    def test_preview_position_clamps_within_monitor(self):
+        self.assertEqual(bar.compute_preview_position(100, 120, 240, 1920, 44, gap=8), (40, 52))
+        self.assertEqual(bar.compute_preview_position(0, 40, 300, 1920, 44, gap=8), (4, 52))
+        self.assertEqual(bar.compute_preview_position(1850, 60, 300, 1920, 44, gap=8), (1616, 52))
+
+    def test_coalescing_background_worker_offloads_and_coalesces(self):
+        import threading
+        import time
+
+        started = threading.Event()
+        release = threading.Event()
+        calls = []
+        applied = []
+
+        def fetch():
+            calls.append(threading.current_thread().name)
+            started.set()
+            release.wait(timeout=2.0)
+            return len(calls)
+
+        def dispatch(fn, arg):
+            fn(arg)
+
+        worker = bar.CoalescingBackgroundWorker(fetch, applied.append, dispatch)
+        self.assertTrue(worker.trigger())
+        self.assertTrue(started.wait(timeout=2.0))
+        # Overlapping triggers while running coalesce into a single follow-up pass
+        self.assertFalse(worker.trigger())
+        self.assertFalse(worker.trigger())
+        release.set()
+        deadline = time.monotonic() + 2.0
+        while len(applied) < 2 and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(applied, [1, 2])
+        self.assertNotIn(threading.current_thread().name, calls)
+
+    def test_hyprland_fullscreen_minimized_events_and_nmcli_externally_connected(self):
+        st = bar.HyprlandState()
+        for line in ("fullscreen>>1", "fullscreenv2>>1,0xabc", "minimized>>0xabc,1", "changetags>>0xabc,demiarch-minimized"):
+            dirty = st.apply_event(line)
+            self.assertIn("clients", dirty)
+            self.assertIn("workspaces", dirty)
+
+        from unittest import mock
+
+        fake_proc = mock.Mock(returncode=0, stdout="ethernet:connected (externally):enp3s0\n")
+        with mock.patch.object(bar.subprocess, "run", return_value=fake_proc):
+            net = bar.read_network_status()
+        self.assertEqual(net["state"], "ethernet")
+        self.assertIn("Wired", net["text"])
+
+    def test_taskbar_transition_has_active_and_source_invariants(self):
+        tr = bar.TaskbarTransitionState()
+        tr.sync(["0x1"])
+        self.assertTrue(tr.has_active())
+        for _ in range(80):
+            tr.tick(0.05)
+        self.assertFalse(tr.has_active())
+
+        with open(BAR_PY, "r", encoding="utf-8") as fh:
+            src = fh.read()
+        # Visual & functional wiring invariants
+        self.assertIn("card_ev.set_visible_window(False)", src)
+        self.assertIn("ev.set_visible_window(False)", src)
+        self.assertIn("menu_box.set_no_show_all(True)", src)
+        self.assertIn("tray_box.set_no_show_all(True)", src)
+        self.assertIn("win._monitor = monitor", src)
+        self.assertIn("GtkLayerShell.Layer.OVERLAY", src)
+        self.assertIn("self._clear_drag_visuals(bw)", src)
+        self.assertIn("def _window_rect_for_widget", src)
+        self.assertIn("def _ensure_anim_timer", src)
+        # Keep Layer.BOTTOM for rofi-backdrop.py (Layer.TOP)
+        self.assertIn("GtkLayerShell.Layer.BOTTOM", src)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
