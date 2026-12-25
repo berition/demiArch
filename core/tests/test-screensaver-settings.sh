@@ -219,6 +219,96 @@ check "scripts: screensaver.sh and this test are ShellCheck-clean at warning lev
   'shellcheck -S warning "$ss" "$repo/tests/test-screensaver-settings.sh"'
 check "settings app: screensaver-settings.py compiles" 'python3 -m py_compile "$hypr/screensaver-settings.py"'
 
+# ─────────────────────────────────────────────────────────── rofi open (#239) ──
+# An open rofi menu keeps keyboard focus, so the screensaver never becomes the active window
+# and used to close itself after a moment; hypridle then started it again on the next idle.
+# start and preview close this account's rofi first, and run does not treat an open rofi as
+# the user moving focus away. Mock pgrep/pkill track a fake rofi through $MOCK/rofi-open.
+mkdir -p "$work/bin3"
+cat > "$work/bin3/pgrep" <<'MOCK'
+#!/usr/bin/env bash
+if [[ " $* " == *" -x rofi "* ]]; then [[ -e $MOCK/rofi-open ]] && exit 0; exit 1; fi
+if [[ " $* " == *"--class=org.demiarch.screensaver"* ]]; then [[ -e $MOCK/screensaver-up ]] && exit 0; exit 1; fi
+exec /usr/bin/pgrep "$@"
+MOCK
+cat > "$work/bin3/pkill" <<'MOCK'
+#!/usr/bin/env bash
+printf 'pkill %s\n' "$*" >> "$MOCK/pkill"
+if [[ " $* " == *" -x rofi "* ]]; then rm -f "$MOCK/rofi-open"; exit 0; fi
+exit 0
+MOCK
+chmod +x "$work/bin3/"*
+path3=$work/bin3:$PATH
+: > "$MOCK/pkill"
+
+# start with rofi open: rofi is closed before the screensaver windows are launched.
+touch "$MOCK/rofi-open"; : > "$MOCK/hyprctl"; : > "$MOCK/pkill"
+PATH=$path3 bash "$ss" start >/dev/null 2>&1
+check "rofi open: start closes this account's rofi (#239)" '! [[ -e $MOCK/rofi-open ]] && grep -q -- "-x rofi" "$MOCK/pkill"'
+check "rofi open: start still launches the screensaver" 'grep -q "exec_cmd.*--class=org.demiarch.screensaver" "$MOCK/hyprctl"'
+
+# preview with rofi open does the same.
+touch "$MOCK/rofi-open"; : > "$MOCK/pkill"
+PATH=$path3 bash "$ss" preview >/dev/null 2>&1
+check "rofi open: preview closes rofi too (#239)" '! [[ -e $MOCK/rofi-open ]] && grep -q -- "-x rofi" "$MOCK/pkill"'
+
+# no rofi open: nothing is killed.
+rm -f "$MOCK/rofi-open"; : > "$MOCK/pkill"
+PATH=$path3 bash "$ss" start >/dev/null 2>&1
+check "no rofi: start does not call pkill for rofi" '! grep -q -- "-x rofi" "$MOCK/pkill"'
+
+# turned off: start from hypridle opens nothing and leaves an open rofi alone.
+bash "$ss" disable >/dev/null 2>&1
+touch "$MOCK/rofi-open"; : > "$MOCK/pkill"; : > "$MOCK/hyprctl"
+PATH=$path3 bash "$ss" start >/dev/null 2>&1
+check "off: start leaves an open rofi alone and opens nothing" '[[ -e $MOCK/rofi-open ]] && ! grep -q -- "-x rofi" "$MOCK/pkill" && ! grep -q "exec_cmd" "$MOCK/hyprctl"'
+bash "$ss" enable >/dev/null 2>&1
+
+# already running: start does nothing and leaves rofi alone.
+touch "$MOCK/screensaver-up" "$MOCK/rofi-open"; : > "$MOCK/pkill"; : > "$MOCK/hyprctl"
+PATH=$path3 bash "$ss" start >/dev/null 2>&1
+check "already running: start leaves rofi alone and opens no second screensaver" '[[ -e $MOCK/rofi-open ]] && ! grep -q -- "-x rofi" "$MOCK/pkill" && ! grep -q "exec_cmd" "$MOCK/hyprctl"'
+rm -f "$MOCK/screensaver-up" "$MOCK/rofi-open"
+
+# run: the mocked active window is "other". Without rofi the screensaver ends (as before);
+# with rofi open it keeps drawing until the timeout ends it.
+# The mock tte above is a bash script, so pgrep -x tte never sees it and run never reaches its
+# focus check. For these checks tte is a small binary named tte that logs and stays up 1.5 s.
+if command -v script >/dev/null && command -v gcc >/dev/null; then
+  cat > "$work/fake-tte.c" <<'C'
+#include <stdio.h>
+#include <stdlib.h>
+#include <unistd.h>
+int main(int argc, char **argv) {
+  const char *dir = getenv("MOCK");
+  char path[4096];
+  if (dir) {
+    snprintf(path, sizeof path, "%s/tte", dir);
+    FILE *f = fopen(path, "a");
+    if (f) { for (int i = 1; i < argc; i++) fprintf(f, "%s%s", argv[i], i + 1 < argc ? " " : ""); fputc('\n', f); fclose(f); }
+  }
+  usleep(1500 * 1000);
+  return 0;
+}
+C
+  gcc -O0 -o "$work/bin3/tte" "$work/fake-tte.c"
+  draw3() {  # $1: seconds before timeout kills it
+    : > "$MOCK/tte"
+    timeout "$1" script -qec "stty cols 120 rows 40; PATH=\"$path3\" bash '$ss' run" "$work/typescript3" >/dev/null 2>&1
+  }
+  rm -f "$MOCK/rofi-open"
+  draw3 8; rc_none=$?
+  n_none=$(grep -c . "$MOCK/tte")
+  check "run: without rofi, focus on another window still ends the screensaver" '[[ $rc_none != 124 ]] && (( n_none >= 1 ))'
+  touch "$MOCK/rofi-open"
+  draw3 6; rc_rofi=$?
+  n_rofi=$(grep -c . "$MOCK/tte")
+  check "run: with rofi open, the screensaver keeps drawing instead of closing (#239)" '[[ $rc_rofi == 124 ]] && (( n_rofi > n_none ))'
+  rm -f "$MOCK/rofi-open"
+else
+  echo "skip run focus checks for rofi: script (util-linux) or gcc is missing"
+fi
+
 echo
 echo "$passed passed, $failed failed"
 (( failed == 0 ))

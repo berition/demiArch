@@ -268,10 +268,25 @@ settings_window() {
 usage() { sed -n '2,/^set /{ /^#/s/^# \{0,1\}//p }' "$0"; }
 
 # ─────────────────────────────────────────────────────────────────────────── screensaver ──
+# close_rofi: an open rofi menu is a layer-shell surface that keeps keyboard focus, so the
+# screensaver window never becomes the active window and the focus check in run ends it after
+# a moment. Close this account's rofi first, and give it a moment to go away (#239).
+close_rofi() {
+  pgrep -u "$uid" -x rofi >/dev/null || return 0
+  pkill -u "$uid" -x rofi 2>/dev/null
+  local _
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    pgrep -u "$uid" -x rofi >/dev/null || return 0
+    sleep 0.05
+  done
+  return 0
+}
+
 start() {
   command -v tte >/dev/null || exit 0
   pgrep -u "$uid" -f -- "--class=$class" >/dev/null && exit 0
   local focused m
+  close_rofi
   focused=$(hyprctl monitors -j | jq -r '.[] | select(.focused) | .name')
   for m in $(hyprctl monitors -j | jq -r '.[].name'); do
     hyprctl dispatch "hl.dsp.focus({ monitor = \"$m\" })" >/dev/null
@@ -291,7 +306,14 @@ color() {
   printf '%s' "${hex:-$2}"
 }
 
-in_focus() { hyprctl activewindow -j 2>/dev/null | jq -e ".class == \"$class\"" >/dev/null; }
+# in_focus: the screensaver window is the active window. When it is not, but a rofi menu of
+# this account is open (opened while the screensaver runs, or not closed yet), the layer-shell
+# menu holds keyboard focus and the active window is whatever was focused before. That is not
+# the user moving to another window, so the screensaver stays (#239).
+in_focus() {
+  hyprctl activewindow -j 2>/dev/null | jq -e ".class == \"$class\"" >/dev/null && return 0
+  pgrep -u "$uid" -x rofi >/dev/null
+}
 
 stop() {
   hyprctl eval 'hl.config({ cursor = { invisible = false } })' >/dev/null 2>&1
