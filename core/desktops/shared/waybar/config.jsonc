@@ -3,7 +3,7 @@
 // mode (like the psyberition.dev demo):
 //   top left      the dA settings button, the active window's title (always shown), then the
 //                 focused app's global menu (File, Edit, …) when it exports one
-//   top center    clock
+//   top center    clock: a date card and a time card (#282)
 //   top right     power button
 //   bottom left   Apps (the rofi drawer)
 //   bottom center workspaces 1 to 5, each with its own inline taskbar of open windows, each
@@ -35,7 +35,8 @@
       "custom/menu-7"
     ],
     "modules-center": [
-      "clock"
+      "custom/date",
+      "custom/clock"
     ],
     "modules-right": [
       "custom/power"
@@ -123,11 +124,20 @@
       "signal": 10,
       "escape": true
     },
-    // The date order and 12/24 hour time follow the user's locale (#49): bar.sh starts Waybar
-    // with a copy of this file rendered by clock-locale.sh. Started directly, the clock shows
-    // this day-first 24 hour format. Clicking the clock opens the calendar and clock panel (#123).
-    "clock": {
-      "format": "{:%H:%M  %a %d %b}",
+    // The top centre clock pill holds two inner cards (#282): the date card
+    // ("Friday, December 25th, 2026") and the time card ("HH:MM:SS", 24 hour, every second).
+    // Waybar's clock module cannot add ordinal suffixes, so both are custom modules run by
+    // clock-cards.sh, always in English and 24 hour whatever the locale. Clicking either card
+    // opens the calendar and clock panel (#123).
+    "custom/date": {
+      "exec": "~/.config/waybar/clock-cards.sh date",
+      "interval": 60,
+      "tooltip": false,
+      "on-click": "~/.config/hypr/calendar-panel.py"
+    },
+    "custom/clock": {
+      "exec": "~/.config/waybar/clock-cards.sh time",
+      "interval": 1,
       "tooltip": false,
       "on-click": "~/.config/hypr/calendar-panel.py"
     },

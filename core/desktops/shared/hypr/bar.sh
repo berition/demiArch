@@ -54,7 +54,8 @@ start() {
   default=$(dirname "$(readlink -f "${XDG_CONFIG_HOME:-$HOME/.config}/waybar/style.css")")/colors.css
   [[ -e $colors || ! -f $default ]] || cp "$default" "$colors"
   rm -f "$state_file"
-  # The clock follows the user's locale (#49) and persistent workspaces follow Startup settings
+  # clock-locale.sh passes the config through since #282 (the clock cards are fixed English
+  # and 24 hour), and persistent workspaces follow Startup settings
   # (#162): start Waybar with a copy of its config rendered fresh on every start. Without the
   # helper and at the default 5 workspaces, Waybar starts with its own config as before.
   local config=${XDG_CONFIG_HOME:-$HOME/.config}/waybar/config.jsonc
