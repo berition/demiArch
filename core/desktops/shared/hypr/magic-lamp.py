@@ -23,6 +23,7 @@ CLI:
 
 import argparse
 import copy
+import datetime
 import json
 import math
 import os
@@ -112,7 +113,10 @@ def last_action_file_path():
 
 
 def bar_geometry_file_path():
-    return os.path.join(runtime_root(), "bar", "geometry.json")
+    # Must match demiarch-bar.py's geometry_file_path(): $XDG_RUNTIME_DIR/demiarch-bar/geometry.json,
+    # falling back to /tmp/demiarch-bar/geometry.json when XDG_RUNTIME_DIR is unset.
+    runtime = os.environ.get("XDG_RUNTIME_DIR") or "/tmp"
+    return os.path.join(runtime, "demiarch-bar", "geometry.json")
 
 
 def _atomic_write_json(path, payload):
@@ -536,11 +540,44 @@ def read_bar_geometry(path=None):
 def _entry_to_rect(entry):
     if not isinstance(entry, dict):
         return None
+    # demiarch-bar.py writes "width"/"height"; accept "w"/"h" only as a fallback.
+    width = entry.get("width", entry.get("w"))
+    height = entry.get("height", entry.get("h"))
     try:
-        rect = Rect(float(entry["x"]), float(entry["y"]), float(entry["w"]), float(entry["h"]))
+        rect = Rect(float(entry["x"]), float(entry["y"]), float(width), float(height))
     except (KeyError, TypeError, ValueError):
         return None
     return rect if rect.is_valid() else None
+
+
+def _parse_updated_at(value):
+    """Return updated_at as epoch seconds, or None when absent/unparseable.
+
+    Accepts numeric epoch values and ISO-8601 strings (demiarch-bar.py writes
+    e.g. "2026-12-25T11:27:00Z"). Naive ISO timestamps are treated as UTC.
+    """
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, (int, float)):
+        return float(value)
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if not text:
+        return None
+    try:
+        return float(text)
+    except ValueError:
+        pass
+    if text.endswith(("Z", "z")):
+        text = text[:-1] + "+00:00"
+    try:
+        parsed = datetime.datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=datetime.timezone.utc)
+    return parsed.timestamp()
 
 
 def lookup_pill_geometry(address, *, workspace=None, geometry_path=None, max_age_s=86400.0):
@@ -553,9 +590,9 @@ def lookup_pill_geometry(address, *, workspace=None, geometry_path=None, max_age
     if not data:
         return None, None, None
 
-    updated = data.get("updated_at")
-    if isinstance(updated, (int, float)) and max_age_s is not None:
-        if (time.time() - float(updated)) > max_age_s:
+    if max_age_s is not None:
+        updated = _parse_updated_at(data.get("updated_at"))
+        if updated is not None and (time.time() - updated) > max_age_s:
             return None, None, None
 
     addr = normalize_address(address)
@@ -764,6 +801,21 @@ def _pid_alive(pid):
         return False
 
 
+def _pid_is_magic_lamp(pid):
+    """True only when /proc/<pid>/cmdline shows the process is magic-lamp.py.
+
+    Guards against PID reuse: a stale pidfile must never SIGTERM an unrelated process.
+    A missing or unreadable /proc/<pid> counts as not magic-lamp.
+    """
+    try:
+        with open(f"/proc/{int(pid)}/cmdline", "rb") as fh:
+            raw = fh.read()
+    except (OSError, ValueError):
+        return False
+    args = [a.decode("utf-8", "replace") for a in raw.split(b"\0") if a]
+    return any(os.path.basename(a) == "magic-lamp.py" for a in args)
+
+
 def cancel_active_animation(address):
     """Stop any in-flight overlay animation for this window address."""
     pf = _pid_file_for(address)
@@ -773,7 +825,7 @@ def cancel_active_animation(address):
     try:
         with open(pf, "r", encoding="utf-8") as fh:
             pid = int(fh.read().strip())
-        if pid != os.getpid() and _pid_alive(pid):
+        if pid != os.getpid() and _pid_alive(pid) and _pid_is_magic_lamp(pid):
             os.kill(pid, signal.SIGTERM)
             cancelled = True
     except (OSError, ValueError):

@@ -262,7 +262,13 @@ restore() {
     if [[ -n $rect ]]; then
       local -a lamp_args=(animate restore "$address" --source "$rect")
       [[ -n $ws_id ]] && lamp_args+=(--workspace "$ws_id")
-      "$lamp" "${lamp_args[@]}" >/dev/null 2>&1 || true
+      # Bound the synchronous restore animation so a hung overlay can never block
+      # un-minimizing the window or hold minimize.lock (max duration_ms is 1200).
+      if command -v timeout >/dev/null 2>&1; then
+        timeout 3 "$lamp" "${lamp_args[@]}" >/dev/null 2>&1 || true
+      else
+        "$lamp" "${lamp_args[@]}" >/dev/null 2>&1 || true
+      fi
     fi
   fi
   tag "$address" "-$MIN_TAG"

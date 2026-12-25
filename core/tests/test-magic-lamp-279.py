@@ -19,6 +19,7 @@ FLOATING_PROFILE = os.path.join(REPO_ROOT, "core", "desktops", "floating", "prof
 TILING_PROFILE = os.path.join(REPO_ROOT, "core", "desktops", "tiling", "profile.conf")
 DOCS_PATH = os.path.join(REPO_ROOT, "docs", "magic-lamp.md")
 DOCS_README = os.path.join(REPO_ROOT, "docs", "README.md")
+BAR_PATH = os.path.join(REPO_ROOT, "core", "desktops", "shared", "hypr", "demiarch-bar.py")
 
 
 def load_magic_lamp():
@@ -31,6 +32,18 @@ def load_magic_lamp():
 
 
 ml = load_magic_lamp()
+
+
+def load_bar():
+    loader = importlib.machinery.SourceFileLoader("demiarch_bar", BAR_PATH)
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[loader.name] = mod
+    loader.exec_module(mod)
+    return mod
+
+
+bar = load_bar()
 
 
 class TestFunnelMath(unittest.TestCase):
@@ -158,7 +171,7 @@ class TestGeometryAndCli(unittest.TestCase):
         self.env["XDG_RUNTIME_DIR"] = os.path.join(self.tmp.name, "run")
         self.env["XDG_STATE_HOME"] = os.path.join(self.tmp.name, "state")
         self.env.pop("WAYLAND_DISPLAY", None)
-        self.geom_path = os.path.join(self.env["XDG_RUNTIME_DIR"], "demiarch", "bar", "geometry.json")
+        self.geom_path = os.path.join(self.env["XDG_RUNTIME_DIR"], "demiarch-bar", "geometry.json")
         os.makedirs(os.path.dirname(self.geom_path), exist_ok=True)
 
     def tearDown(self):
@@ -204,6 +217,108 @@ class TestGeometryAndCli(unittest.TestCase):
 
         os.unlink(self.geom_path)
         self.assertEqual(ml.lookup_pill_geometry("0xabc1", geometry_path=self.geom_path), (None, None, None))
+
+
+    def test_geometry_path_matches_demiarch_bar(self):
+        old = {k: os.environ.get(k) for k in ("XDG_RUNTIME_DIR",)}
+        try:
+            os.environ["XDG_RUNTIME_DIR"] = self.env["XDG_RUNTIME_DIR"]
+            self.assertEqual(ml.bar_geometry_file_path(), bar.geometry_file_path())
+            self.assertEqual(
+                ml.bar_geometry_file_path(),
+                os.path.join(self.env["XDG_RUNTIME_DIR"], "demiarch-bar", "geometry.json"),
+            )
+            os.environ.pop("XDG_RUNTIME_DIR", None)
+            self.assertEqual(ml.bar_geometry_file_path(), bar.geometry_file_path())
+            self.assertEqual(ml.bar_geometry_file_path(), "/tmp/demiarch-bar/geometry.json")
+        finally:
+            if old["XDG_RUNTIME_DIR"] is None:
+                os.environ.pop("XDG_RUNTIME_DIR", None)
+            else:
+                os.environ["XDG_RUNTIME_DIR"] = old["XDG_RUNTIME_DIR"]
+
+    def test_width_height_fields_preferred_over_w_h(self):
+        self._write_geometry(
+            {
+                "updated_at": time.time(),
+                "windows": {
+                    "0xabc1": {
+                        "x": 10, "y": 20, "width": 140, "height": 36,
+                        "w": 1, "h": 1, "monitor": "DP-1",
+                    }
+                },
+            }
+        )
+        rect, _, kind = ml.lookup_pill_geometry("0xabc1", geometry_path=self.geom_path)
+        self.assertEqual(kind, "window")
+        self.assertEqual((rect.w, rect.h), (140, 36))
+
+    def test_iso8601_updated_at_staleness(self):
+        import datetime
+
+        fresh = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        stale = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=3)).strftime(
+            "%Y-%m-%dT%H:%M:%SZ"
+        )
+        entry = {"x": 5, "y": 6, "width": 100, "height": 30}
+        self._write_geometry({"updated_at": fresh, "windows": {"0xabc1": entry}})
+        rect, _, kind = ml.lookup_pill_geometry("0xabc1", geometry_path=self.geom_path)
+        self.assertEqual(kind, "window")
+        self.assertEqual((rect.w, rect.h), (100, 30))
+
+        self._write_geometry({"updated_at": stale, "windows": {"0xabc1": entry}})
+        self.assertEqual(ml.lookup_pill_geometry("0xabc1", geometry_path=self.geom_path), (None, None, None))
+
+        stale_offset = (
+            datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=3)
+        ).isoformat()
+        self._write_geometry({"updated_at": stale_offset, "windows": {"0xabc1": entry}})
+        self.assertEqual(ml.lookup_pill_geometry("0xabc1", geometry_path=self.geom_path), (None, None, None))
+
+        naive_stale = (
+            datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=3)
+        ).replace(tzinfo=None).isoformat()
+        self._write_geometry({"updated_at": naive_stale, "windows": {"0xabc1": entry}})
+        self.assertEqual(ml.lookup_pill_geometry("0xabc1", geometry_path=self.geom_path), (None, None, None))
+
+    def test_bar_registry_geometry_contract(self):
+        """Write geometry.json through demiarch-bar's TaskbarGeometryRegistry and read it back."""
+        old_rt = os.environ.get("XDG_RUNTIME_DIR")
+        os.environ["XDG_RUNTIME_DIR"] = self.env["XDG_RUNTIME_DIR"]
+        try:
+            reg = bar.TaskbarGeometryRegistry()
+            reg.set_window_rect("0xabc1", 800, 1040, 140, 36, monitor="DP-1", workspace=1)
+            reg.set_workspace_rect(2, 960, 1040, 40, 36, monitor="DP-1")
+            reg.save()
+            written = bar.geometry_file_path()
+            self.assertEqual(written, ml.bar_geometry_file_path())
+            with open(written, encoding="utf-8") as fh:
+                payload = json.load(fh)
+            self.assertIsInstance(payload["updated_at"], str)
+            self.assertIn("width", payload["windows"]["0xabc1"])
+
+            rect, mon, kind = ml.lookup_pill_geometry("0xabc1", workspace=1)
+            self.assertEqual(kind, "window")
+            self.assertEqual(mon, "DP-1")
+            self.assertEqual((rect.x, rect.y, rect.w, rect.h), (800, 1040, 140, 36))
+
+            rect2, _, kind2 = ml.lookup_pill_geometry("0xdead", workspace=2)
+            self.assertEqual(kind2, "workspace")
+            self.assertEqual((rect2.x, rect2.y, rect2.w, rect2.h), (960, 1040, 40, 36))
+
+            import datetime
+
+            payload["updated_at"] = (
+                datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=3)
+            ).strftime("%Y-%m-%dT%H:%M:%SZ")
+            with open(written, "w", encoding="utf-8") as fh:
+                json.dump(payload, fh)
+            self.assertEqual(ml.lookup_pill_geometry("0xabc1", workspace=1), (None, None, None))
+        finally:
+            if old_rt is None:
+                os.environ.pop("XDG_RUNTIME_DIR", None)
+            else:
+                os.environ["XDG_RUNTIME_DIR"] = old_rt
 
     def test_cli_status_config_toggle_set_and_last(self):
         r = self._run_cli("status", "--json")
@@ -286,7 +401,10 @@ class TestGeometryAndCli(unittest.TestCase):
         old_rt = os.environ.get("XDG_RUNTIME_DIR")
         os.environ["XDG_RUNTIME_DIR"] = self.env["XDG_RUNTIME_DIR"]
         try:
-            sleeper = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+            lamp_copy = os.path.join(self.tmp.name, "magic-lamp.py")
+            with open(lamp_copy, "w", encoding="utf-8") as fh:
+                fh.write("import time\ntime.sleep(30)\n")
+            sleeper = subprocess.Popen([sys.executable, lamp_copy])
             try:
                 ml.register_active_animation("0xbeef", pid=sleeper.pid)
                 self.assertEqual(ml.count_active_animations(), 1)
@@ -298,6 +416,43 @@ class TestGeometryAndCli(unittest.TestCase):
                 if sleeper.poll() is None:
                     sleeper.kill()
                     sleeper.wait()
+        finally:
+            if old_rt is None:
+                os.environ.pop("XDG_RUNTIME_DIR", None)
+            else:
+                os.environ["XDG_RUNTIME_DIR"] = old_rt
+
+
+
+    def test_cancel_does_not_signal_unrelated_reused_pid(self):
+        old_rt = os.environ.get("XDG_RUNTIME_DIR")
+        os.environ["XDG_RUNTIME_DIR"] = self.env["XDG_RUNTIME_DIR"]
+        try:
+            unrelated = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+            lamp_copy = os.path.join(self.tmp.name, "magic-lamp.py")
+            with open(lamp_copy, "w", encoding="utf-8") as fh:
+                fh.write("import time\ntime.sleep(30)\n")
+            matching = subprocess.Popen([sys.executable, lamp_copy])
+            try:
+                time.sleep(0.2)
+                self.assertFalse(ml._pid_is_magic_lamp(unrelated.pid))
+                self.assertTrue(ml._pid_is_magic_lamp(matching.pid))
+                self.assertFalse(ml._pid_is_magic_lamp(99999999))
+
+                ml.register_active_animation("0xaaa1", pid=unrelated.pid)
+                self.assertFalse(ml.cancel_active_animation("0xaaa1"))
+                time.sleep(0.2)
+                self.assertIsNone(unrelated.poll(), "unrelated process must not be signaled")
+
+                ml.register_active_animation("0xaaa2", pid=matching.pid)
+                self.assertTrue(ml.cancel_active_animation("0xaaa2"))
+                matching.wait(timeout=3)
+                self.assertIsNotNone(matching.poll())
+            finally:
+                for proc in (unrelated, matching):
+                    if proc.poll() is None:
+                        proc.kill()
+                        proc.wait()
         finally:
             if old_rt is None:
                 os.environ.pop("XDG_RUNTIME_DIR", None)
@@ -429,6 +584,59 @@ class TestMinimizeShIntegration(unittest.TestCase):
         with open(os.path.join(self.mock_dir, "clients.json"), encoding="utf-8") as fh:
             cl2 = json.load(fh)
         self.assertNotIn("demiarch-minimized", cl2[0]["tags"])
+
+
+    def test_restore_animation_is_bounded_by_timeout(self):
+        timeout_log = os.path.join(self.tmp.name, "timeout.log")
+        fake_timeout = os.path.join(self.bin_dir, "timeout")
+        with open(fake_timeout, "w", encoding="utf-8") as fh:
+            fh.write(
+                "#!/usr/bin/env bash\n"
+                "echo \"TIMEOUT:$*\" >> \"$TIMEOUT_LOG\"\n"
+                "shift\n"
+                "exec \"$@\"\n"
+            )
+        os.chmod(fake_timeout, 0o755)
+        self.env["TIMEOUT_LOG"] = timeout_log
+
+        subprocess.run([MINIMIZE_SH_PATH, "minimize", "0xa"], env=self.env, check=False)
+        for _ in range(30):
+            if any("LAMP:animate minimize" in e for e in self._read_events()):
+                break
+            time.sleep(0.02)
+        r2 = subprocess.run([MINIMIZE_SH_PATH, "restore", "0xa"], env=self.env, check=False, timeout=10)
+        self.assertEqual(r2.returncode, 0)
+        with open(timeout_log, encoding="utf-8") as fh:
+            logged = fh.read()
+        self.assertIn("TIMEOUT:3 ", logged)
+        self.assertIn("animate restore 0xa", logged)
+        self.assertNotIn("animate minimize", logged)
+        with open(os.path.join(self.mock_dir, "clients.json"), encoding="utf-8") as fh:
+            cl = json.load(fh)
+        self.assertNotIn("demiarch-minimized", cl[0]["tags"])
+
+    def test_hung_restore_animation_does_not_block_restore(self):
+        with open(self.stub_lamp, "w", encoding="utf-8") as fh:
+            fh.write(
+                "#!/usr/bin/env bash\n"
+                "echo \"LAMP:$*\" >> \"$EVENT_LOG\"\n"
+                "if [[ ${1:-} == animate && ${2:-} == restore ]]; then sleep 30; fi\n"
+                "exit 0\n"
+            )
+        os.chmod(self.stub_lamp, 0o755)
+        subprocess.run([MINIMIZE_SH_PATH, "minimize", "0xa"], env=self.env, check=False)
+        for _ in range(30):
+            if any("LAMP:animate minimize" in e for e in self._read_events()):
+                break
+            time.sleep(0.02)
+        started = time.time()
+        r2 = subprocess.run([MINIMIZE_SH_PATH, "restore", "0xa"], env=self.env, check=False, timeout=8)
+        elapsed = time.time() - started
+        self.assertEqual(r2.returncode, 0)
+        self.assertLess(elapsed, 6)
+        with open(os.path.join(self.mock_dir, "clients.json"), encoding="utf-8") as fh:
+            cl = json.load(fh)
+        self.assertNotIn("demiarch-minimized", cl[0]["tags"])
 
     def test_disable_env_skips_magic_lamp(self):
         self.env["DEMIARCH_MAGIC_LAMP_DISABLE"] = "1"

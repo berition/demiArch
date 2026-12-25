@@ -4,7 +4,7 @@ Funnel-warp minimize and restore animation for Hyprland (`~/.config/hypr/magic-l
 
 ## How it works
 
-- **Minimize:** Before hiding a window, `minimize.sh` captures a quick frame of the window and caches it in `$XDG_RUNTIME_DIR/demiarch/magic-lamp/frames/`. After tagging the window `demiarch-minimized`, `magic-lamp.py` reads the window's taskbar pill coordinates from `demiarch-bar`'s `geometry.json` and plays a click-through `gtk-layer-shell` funnel animation pouring into that pill.
+- **Minimize:** Before hiding a window, `minimize.sh` captures a quick frame of the window and caches it in `$XDG_RUNTIME_DIR/demiarch/magic-lamp/frames/`. After tagging the window `demiarch-minimized`, `magic-lamp.py` reads the window's taskbar pill coordinates from `demiarch-bar`'s `geometry.json` (`$XDG_RUNTIME_DIR/demiarch-bar/geometry.json`, or `/tmp/demiarch-bar/geometry.json` when `XDG_RUNTIME_DIR` is unset) and plays a click-through `gtk-layer-shell` funnel animation pouring into that pill.
 - **Restore:** Before unhiding the window, `magic-lamp.py` reverses the funnel animation out of the taskbar pill to the window's geometry using the cached frame, then `minimize.sh` reveals and focuses the live window.
 - **Graceful fallback:** If disabled, if Hyprland's `animations:enabled` is off, if taskbar pill geometry is unavailable, or if frame capture fails or times out, `magic-lamp.py` exits cleanly and normal minimize/restore proceeds without delay.
 - **Rapid toggles:** Starting a new animation for a window address automatically cancels any in-flight overlay for that same address.
