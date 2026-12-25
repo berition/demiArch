@@ -370,7 +370,36 @@ def detect_hdr_support(raw):
     return False
 
 
-def monitor_to_config(raw):
+def resolve_mirror_target(mirror_of, raw_monitors):
+    """Map Hyprland's mirrorOf (numeric monitor id, or "none") to the mirrored monitor's name.
+
+    Accepts int or numeric-string ids and passes through a value that is already a known
+    monitor name. Returns None for "none", empty, or unresolved values.
+    """
+    if mirror_of is None or isinstance(mirror_of, bool):
+        return None
+    text = str(mirror_of).strip()
+    if not text or text.lower() == "none":
+        return None
+    names = [str(m.get("name")) for m in raw_monitors or [] if m.get("name")]
+    if text in names:
+        return text
+    if re.fullmatch(r"-?\d+", text):
+        wanted = int(text)
+        for m in raw_monitors or []:
+            if m.get("id") is None or not m.get("name"):
+                continue
+            try:
+                if int(m["id"]) == wanted:
+                    return str(m["name"])
+            except (TypeError, ValueError):
+                continue
+        return None
+    # Non-numeric value that is not currently connected: keep it as a name.
+    return text
+
+
+def monitor_to_config(raw, raw_monitors=None):
     """Convert a raw Hyprland monitor dict into a normalized monitor config dict."""
     w = int(raw.get("width") or 0)
     h = int(raw.get("height") or 0)
@@ -379,9 +408,7 @@ def monitor_to_config(raw):
     mode = f"{w}x{h}@{fmt_rate(r)}" if (w > 0 and h > 0) else "preferred"
     scale_raw = raw.get("scale", 1)
     scale = float(scale_raw) if scale_raw not in (None, "", "auto") else 1.0
-    mirror = raw.get("mirrorOf")
-    if not mirror or mirror == "none":
-        mirror = None
+    mirror = resolve_mirror_target(raw.get("mirrorOf"), raw_monitors if raw_monitors is not None else [raw])
     vrr_raw = raw.get("vrr", 0)
     vrr = 1 if vrr_raw is True else (0 if vrr_raw is False else int(vrr_raw or 0))
     cm = str(raw.get("colorManagementPreset") or raw.get("cm") or "auto").lower()
@@ -412,8 +439,34 @@ def monitor_to_config(raw):
     }
 
 
+def configured_vrr_for(name, saved_monitors, profile_monitors):
+    """Return the explicitly configured vrr (0/1/2) for a monitor, or None.
+
+    display.lua wins over the matched hardware-set profile.
+    """
+    for source in (saved_monitors or {}, profile_monitors or {}):
+        entry = source.get(name)
+        if isinstance(entry, dict) and "vrr" in entry and not entry.get("disabled"):
+            try:
+                return normalize_vrr(entry["vrr"])
+            except ValueError:
+                continue
+    return None
+
+
 def load_monitors():
-    return [monitor_to_config(m) for m in load_monitors_raw() if m.get("name")]
+    raw = [m for m in load_monitors_raw() if m.get("name")]
+    configs = [monitor_to_config(m, raw) for m in raw]
+    # Hyprland reports vrr as the currently active adaptive-sync boolean, not the configured
+    # 0/1/2, so keep an explicit configured value from display.lua or the matched profile.
+    saved = read_display_lua().get("monitors") or {}
+    matched = match_profile(configs) if configs else None
+    prof = (matched or {}).get("monitors") or {}
+    for cfg in configs:
+        explicit = configured_vrr_for(cfg["name"], saved, prof)
+        if explicit is not None:
+            cfg["vrr"] = explicit
+    return configs
 
 
 # ────────────────────────────────────────────────────────── display.lua serialization ──
@@ -853,6 +906,46 @@ def apply_configs_live(configs, primary=None, dry_run=False):
     return calls
 
 
+LAST_OUTPUT_ERROR = "refusing to leave no enabled, non-mirrored display"
+
+
+def _config_items(configs):
+    if isinstance(configs, dict):
+        items = []
+        for key, val in configs.items():
+            if isinstance(val, dict):
+                item = dict(val)
+                item.setdefault("name", key)
+                items.append(item)
+        return items
+    return [c for c in (configs or []) if isinstance(c, dict)]
+
+
+def has_active_output(configs):
+    """True if at least one monitor is enabled and not mirroring another."""
+    return any(not c.get("disabled") and not c.get("mirror") for c in _config_items(configs))
+
+
+def leaves_no_active_output(current, updates):
+    """True if applying updates (list or name->config dict) onto current monitors would
+    leave zero enabled, non-mirrored outputs."""
+    merged = {}
+    for c in _config_items(current):
+        if c.get("name"):
+            merged[c["name"]] = copy.deepcopy(c)
+    for c in _config_items(updates):
+        name = c.get("name")
+        if not name:
+            continue
+        if name in merged:
+            merged[name].update(copy.deepcopy(c))
+        else:
+            merged[name] = copy.deepcopy(c)
+    if not merged:
+        return False
+    return not has_active_output(merged)
+
+
 def effective_primary(monitors, saved=None):
     saved_data = saved if saved is not None else read_display_lua()
     names = {m["name"] for m in monitors if not m.get("disabled")}
@@ -886,9 +979,23 @@ class SafeApplyTransaction:
         self.finished = False
 
     def apply(self):
-        calls = apply_configs_live(self.new_configs, primary=self.new_primary, dry_run=False)
+        try:
+            calls = apply_configs_live(self.new_configs, primary=self.new_primary, dry_run=False)
+        except Exception:
+            # A multi-monitor apply may have changed earlier outputs before failing; restore them.
+            self.rollback_live()
+            raise
         self.applied = True
         return calls
+
+    def rollback_live(self):
+        """Best-effort restore of the live monitor state captured before apply."""
+        if not self.previous_monitors:
+            return
+        try:
+            apply_configs_live(self.previous_monitors, primary=self.previous_primary, dry_run=False)
+        except (RuntimeError, OSError, subprocess.SubprocessError):
+            pass
 
     def commit(self):
         if self.finished:
@@ -902,11 +1009,7 @@ class SafeApplyTransaction:
     def revert(self):
         if self.finished:
             return
-        if self.previous_monitors:
-            try:
-                apply_configs_live(self.previous_monitors, primary=self.previous_primary, dry_run=False)
-            except RuntimeError:
-                pass
+        self.rollback_live()
         if self.previous_lua_exists and self.previous_lua_text is not None:
             atomic_write(self.lua_path, self.previous_lua_text)
         elif os.path.exists(self.lua_path):
@@ -1016,6 +1119,10 @@ def cli_confirm_countdown(seconds):
 
 
 def run_safe_cli_apply(monitors, updated_configs, primary, summary, dry_run=False, no_confirm=True):
+    if leaves_no_active_output(monitors, updated_configs):
+        print(f"displays.py: {LAST_OUTPUT_ERROR}", file=sys.stderr)
+        return 1
+
     calls = apply_configs_live(updated_configs, primary=primary, dry_run=True)
     if dry_run:
         print(f"dry-run: {summary}")
@@ -1491,7 +1598,12 @@ def run_hotplug_watcher():
                         cur_sig, _ = hardware_set_signature(monitors)
                         if cur_sig != last_sig_applied:
                             matched = match_profile(monitors)
-                            if matched:
+                            if matched and leaves_no_active_output(monitors, matched.get("monitors") or {}):
+                                record_last_action(
+                                    f"hotplug refused {matched['name']} ({matched['id']}): {LAST_OUTPUT_ERROR}"
+                                )
+                                last_sig_applied = cur_sig
+                            elif matched:
                                 try:
                                     apply_configs_live(matched.get("monitors") or {}, primary=matched.get("primary"))
                                     write_display_lua(matched.get("monitors") or {}, primary=matched.get("primary"))
@@ -2334,7 +2446,24 @@ def run_gui():
             cfg = self._current_cfg()
             if cfg is None:
                 return
-            cfg["disabled"] = not sw.get_active()
+            want_disabled = not sw.get_active()
+            if want_disabled == bool(cfg.get("disabled")):
+                # Switch already matches the draft (e.g. restored after a refusal); nothing to do.
+                return
+            if want_disabled and not cfg.get("disabled"):
+                trial = copy.deepcopy(self.draft)
+                trial[cfg["name"]]["disabled"] = True
+                if not has_active_output(trial):
+                    self._updating_ui = True
+                    try:
+                        sw.set_active(True)
+                    finally:
+                        self._updating_ui = False
+                    self.status_label.set_text(
+                        f"Cannot disable {cfg['name']}: at least one display must stay enabled and extended"
+                    )
+                    return
+            cfg["disabled"] = want_disabled
             self.populate_inspector()
             self.rebuild_selector_strip()
             self.update_dirty_state()
@@ -2402,7 +2531,17 @@ def run_gui():
             if cfg is None:
                 return
             mid = self.mirror_combo.get_active_id()
-            cfg["mirror"] = None if (not mid or mid == "none") else mid
+            new_mirror = None if (not mid or mid == "none") else mid
+            if new_mirror and new_mirror != cfg.get("mirror"):
+                trial = copy.deepcopy(self.draft)
+                trial[cfg["name"]]["mirror"] = new_mirror
+                if not has_active_output(trial):
+                    self.populate_inspector()
+                    self.status_label.set_text(
+                        f"Cannot mirror {cfg['name']}: at least one display must stay enabled and extended"
+                    )
+                    return
+            cfg["mirror"] = new_mirror
             self.populate_inspector()
             self.rebuild_selector_strip()
             self.update_dirty_state()
@@ -2471,6 +2610,11 @@ def run_gui():
 
         def on_apply(self, _btn):
             if self._tx is not None:
+                return
+            if leaves_no_active_output(self.live_monitors, self.draft):
+                self.status_label.set_text(
+                    "Cannot apply: at least one display must stay enabled and extended"
+                )
                 return
             tx = SafeApplyTransaction(
                 self.live_monitors,
@@ -2584,6 +2728,15 @@ def run_gui():
             self.profiles_popover.popdown()
             if not prof:
                 return
+            trial = copy.deepcopy(self.draft)
+            for name, cfg in (prof.get("monitors") or {}).items():
+                if name in trial:
+                    trial[name].update(cfg)
+            if not has_active_output(trial):
+                self.status_label.set_text(
+                    f"Cannot apply profile {prof.get('name', pid)}: it would leave no enabled, extended display"
+                )
+                return
             for name, cfg in (prof.get("monitors") or {}).items():
                 if name in self.draft:
                     self.draft[name].update(cfg)
@@ -2611,9 +2764,19 @@ def run_gui():
             Gtk.main_quit()
             return False
 
-    DisplaysWindow()
-    signal.signal(signal.SIGTERM, lambda *_: Gtk.main_quit())
-    signal.signal(signal.SIGINT, lambda *_: Gtk.main_quit())
+    app_win = DisplaysWindow()
+
+    def _on_quit_signal(_signum, _frame):
+        # Revert an unconfirmed preview before exiting so a killed window never leaves it applied.
+        if app_win._tx is not None:
+            try:
+                app_win.finish_safe_apply(keep=False)
+            except Exception:
+                pass
+        Gtk.main_quit()
+
+    signal.signal(signal.SIGTERM, _on_quit_signal)
+    signal.signal(signal.SIGINT, _on_quit_signal)
     Gtk.main()
     return 0
 

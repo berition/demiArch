@@ -471,5 +471,348 @@ class TestWiringAndTheme(unittest.TestCase):
         self.assertFalse(any("rofi" in l for l in lines))
 
 
+def _with_ids(monitors, **overrides_by_name):
+    out = []
+    for idx, m in enumerate(monitors):
+        item = json.loads(json.dumps(m))
+        item["id"] = idx
+        item.update(overrides_by_name.get(item["name"], {}))
+        out.append(item)
+    return out
+
+
+class _EnvMixin:
+    """Isolated HOME/XDG dirs plus mock hyprctl that logs eval calls and can fail selected ones."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="test-displays-289-review-")
+        self.bin_dir = os.path.join(self.tmp, "bin")
+        self.home_dir = os.path.join(self.tmp, "home")
+        self.mock_dir = os.path.join(self.tmp, "mock")
+        os.makedirs(self.bin_dir)
+        os.makedirs(os.path.join(self.home_dir, ".config", "hypr"))
+        os.makedirs(self.mock_dir)
+        self.monitors_json = os.path.join(self.mock_dir, "monitors.json")
+        self.hypr_log = os.path.join(self.mock_dir, "hyprctl.log")
+        self.fail_pattern = os.path.join(self.mock_dir, "fail-pattern")
+        self.lua_path = os.path.join(self.home_dir, ".config", "hypr", "display.lua")
+        self.profiles_file = os.path.join(self.home_dir, ".config", "demiarch", "display-profiles.json")
+        self.set_monitors(MOCK_MONITORS)
+
+        def write_mock(name, body):
+            pth = os.path.join(self.bin_dir, name)
+            with open(pth, "w", encoding="utf-8") as fh:
+                fh.write("#!/usr/bin/env bash\n" + body)
+            os.chmod(pth, os.stat(pth).st_mode | stat.S_IXUSR)
+
+        write_mock("hyprctl", f"""
+if [[ "$*" == "monitors all -j" || "$*" == "monitors -j" ]]; then
+  cat "{self.monitors_json}"
+  exit 0
+fi
+printf '%s\n' "$*" >> "{self.hypr_log}"
+if [[ -f "{self.fail_pattern}" ]] && [[ "$*" == *"$(cat "{self.fail_pattern}")"* ]]; then
+  echo "mock failure" >&2
+  exit 1
+fi
+exit 0
+""")
+        write_mock("xrandr", "exit 0\n")
+        write_mock("xrdb", "cat > /dev/null\n")
+        write_mock("notify-send", "exit 0\n")
+
+        self.saved_env = dict(os.environ)
+        os.environ["PATH"] = f"{self.bin_dir}:{self.saved_env.get('PATH', '')}"
+        os.environ["HOME"] = self.home_dir
+        os.environ["XDG_CONFIG_HOME"] = os.path.join(self.home_dir, ".config")
+        os.environ["XDG_STATE_HOME"] = os.path.join(self.home_dir, ".local", "state")
+        os.environ["XDG_RUNTIME_DIR"] = os.path.join(self.tmp, "run")
+        os.environ["DISPLAY"] = os.environ.get("DISPLAY") or ":99"
+        os.environ["DEMIARCH_DISPLAY_CONFIRM_SECONDS"] = "2"
+        os.makedirs(os.environ["XDG_RUNTIME_DIR"], exist_ok=True)
+        self.display_sh = os.path.join(HYPR_DIR, "display.sh")
+
+    def tearDown(self):
+        os.environ.clear()
+        os.environ.update(self.saved_env)
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def set_monitors(self, monitors):
+        with open(self.monitors_json, "w", encoding="utf-8") as fh:
+            json.dump(monitors, fh)
+
+    def run_cli(self, *args):
+        return subprocess.run(
+            ["bash", self.display_sh, *args],
+            env=os.environ.copy(),
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+
+    def hypr_calls(self):
+        if not os.path.exists(self.hypr_log):
+            return []
+        with open(self.hypr_log, encoding="utf-8") as fh:
+            return [line.strip() for line in fh if line.strip()]
+
+    def clear_hypr_log(self):
+        if os.path.exists(self.hypr_log):
+            os.unlink(self.hypr_log)
+
+    def write_lua(self, text):
+        with open(self.lua_path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+
+    def read_lua(self):
+        if not os.path.exists(self.lua_path):
+            return None
+        with open(self.lua_path, encoding="utf-8") as fh:
+            return fh.read()
+
+
+class TestReviewMirrorAndVrr(_EnvMixin, unittest.TestCase):
+    def test_numeric_mirror_of_id_resolves_to_name(self):
+        # HDMI-A-1 (id 1) mirrors DP-1 (id 0); Hyprland reports mirrorOf as the numeric id.
+        raw = _with_ids(MOCK_MONITORS, **{"HDMI-A-1": {"mirrorOf": "0"}})
+        cfgs = [displays.monitor_to_config(m, raw) for m in raw]
+        by_name = {c["name"]: c for c in cfgs}
+        self.assertEqual(by_name["HDMI-A-1"]["mirror"], "DP-1")
+        self.assertIsNone(by_name["DP-1"]["mirror"])
+        lua = displays.render_display_lua(cfgs)
+        self.assertIn('mirror = "DP-1"', lua)
+        self.assertNotIn('mirror = "0"', lua)
+
+        # int id, numeric id of a later monitor, and an already-valid name
+        raw_int = _with_ids(MOCK_MONITORS, **{"DP-1": {"mirrorOf": 1}})
+        self.assertEqual(displays.monitor_to_config(raw_int[0], raw_int)["mirror"], "HDMI-A-1")
+        raw_name = _with_ids(MOCK_MONITORS, **{"HDMI-A-1": {"mirrorOf": "DP-1"}})
+        self.assertEqual(displays.monitor_to_config(raw_name[1], raw_name)["mirror"], "DP-1")
+
+        # unresolved numeric id, "none", and missing -> unset
+        raw_bad = _with_ids(MOCK_MONITORS, **{"HDMI-A-1": {"mirrorOf": "7"}, "DP-1": {"mirrorOf": 9}})
+        self.assertIsNone(displays.monitor_to_config(raw_bad[1], raw_bad)["mirror"])
+        self.assertIsNone(displays.monitor_to_config(raw_bad[0], raw_bad)["mirror"])
+        self.assertIsNone(displays.resolve_mirror_target("none", raw))
+        self.assertIsNone(displays.resolve_mirror_target(None, raw))
+        self.assertIsNone(displays.resolve_mirror_target("", raw))
+
+    def test_mirror_round_trip_through_load_lua_and_revert_snapshot(self):
+        raw = _with_ids(MOCK_MONITORS, **{"HDMI-A-1": {"mirrorOf": "0"}})
+        self.set_monitors(raw)
+        live = displays.load_monitors()
+        hdmi = next(m for m in live if m["name"] == "HDMI-A-1")
+        self.assertEqual(hdmi["mirror"], "DP-1")
+
+        tx = displays.SafeApplyTransaction(live, live, action_summary="test")
+        prev = {m["name"]: m for m in tx.previous_monitors}
+        self.assertEqual(prev["HDMI-A-1"]["mirror"], "DP-1")
+        tx.revert()
+        calls = self.hypr_calls()
+        self.assertTrue(any('output = "HDMI-A-1"' in c and 'mirror = "DP-1"' in c for c in calls), calls)
+        self.assertFalse(any('mirror = "0"' in c for c in calls), calls)
+
+        r = self.run_cli("status", "--json")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        data = json.loads(r.stdout)
+        self.assertEqual(next(m for m in data["monitors"] if m["name"] == "HDMI-A-1")["mirror"], "DP-1")
+
+    def test_vrr_fullscreen_preserved_on_reload_and_revert_snapshot(self):
+        # JSON reports vrr as active-state boolean (false here), config says fullscreen-only.
+        self.write_lua(
+            "-- primary: DP-1\n"
+            'hl.monitor({ output = "DP-1", mode = "3840x2160@60.00", position = "0x0", scale = 1, transform = 0, vrr = 2 })\n'
+        )
+        live = {m["name"]: m for m in displays.load_monitors()}
+        self.assertEqual(live["DP-1"]["vrr"], 2)
+        # HDMI-A-1 has no configured vrr: falls back to the JSON boolean (true -> 1)
+        self.assertEqual(live["HDMI-A-1"]["vrr"], 1)
+
+        r = self.run_cli("status")
+        self.assertIn("vrr:fullscreen", r.stdout)
+
+        tx = displays.SafeApplyTransaction(list(live.values()), list(live.values()), action_summary="test")
+        prev = {m["name"]: m for m in tx.previous_monitors}
+        self.assertEqual(prev["DP-1"]["vrr"], 2)
+        tx.revert()
+        self.assertTrue(any('output = "DP-1"' in c and "vrr = 2" in c for c in self.hypr_calls()), self.hypr_calls())
+        self.assertIn("vrr = 2", self.read_lua())
+
+        # Changing an unrelated setting keeps vrr = 2 in the persisted file.
+        r2 = self.run_cli("set", "DP-1", "--scale", "1.25")
+        self.assertEqual(r2.returncode, 0, r2.stderr)
+        self.assertIn("vrr = 2", self.read_lua())
+
+    def test_vrr_from_matched_profile_when_not_in_display_lua(self):
+        mons = [displays.monitor_to_config(m) for m in MOCK_MONITORS]
+        sig_id, tokens = displays.hardware_set_signature(mons)
+        os.makedirs(os.path.dirname(self.profiles_file), exist_ok=True)
+        prof_mons = {m["name"]: displays.strip_runtime_fields(m) for m in mons}
+        prof_mons["DP-1"]["vrr"] = 2
+        with open(self.profiles_file, "w", encoding="utf-8") as fh:
+            json.dump({"version": 1, "profiles": [
+                {"id": sig_id, "name": "Desk", "hardware_set": tokens, "primary": "DP-1", "monitors": prof_mons}
+            ]}, fh)
+        live = {m["name"]: m for m in displays.load_monitors()}
+        self.assertEqual(live["DP-1"]["vrr"], 2)
+
+        # display.lua wins over the profile when it configures the monitor.
+        self.write_lua('hl.monitor({ output = "DP-1", mode = "3840x2160@60.00", position = "0x0", scale = 1, transform = 0 })\n')
+        live = {m["name"]: m for m in displays.load_monitors()}
+        self.assertEqual(live["DP-1"]["vrr"], 0)
+
+
+class TestReviewLastActiveOutput(_EnvMixin, unittest.TestCase):
+    def assert_refused(self, result):
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("no enabled, non-mirrored display", result.stderr)
+        self.assertEqual(self.hypr_calls(), [])
+        self.assertIsNone(self.read_lua())
+
+    def test_cli_disable_last_active_refused(self):
+        self.assertEqual(self.run_cli("disable", "HDMI-A-1").returncode, 0)
+        self.clear_hypr_log()
+        os.unlink(self.lua_path)
+        self.set_monitors(_with_ids(MOCK_MONITORS, **{"HDMI-A-1": {"disabled": True}}))
+
+        self.assert_refused(self.run_cli("disable", "DP-1"))
+        self.assert_refused(self.run_cli("set", "DP-1", "--disable"))
+        self.assert_refused(self.run_cli("set", "DP-1", "--disable", "--dry-run"))
+
+        # Mirroring the last extended output onto the disabled one also leaves nothing extended.
+        self.assert_refused(self.run_cli("mirror", "DP-1", "HDMI-A-1"))
+
+    def test_cli_mirror_cycle_leaving_no_extended_output_refused(self):
+        raw = _with_ids(MOCK_MONITORS, **{"HDMI-A-1": {"mirrorOf": "0"}})
+        self.set_monitors(raw)
+        self.assert_refused(self.run_cli("mirror", "DP-1", "HDMI-A-1"))
+        self.assert_refused(self.run_cli("set", "DP-1", "--mirror", "HDMI-A-1"))
+
+    def test_cli_disable_allowed_when_other_extended_output_remains(self):
+        r = self.run_cli("disable", "DP-1")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn('output = "DP-1", disabled = true', "\n".join(self.hypr_calls()))
+
+    def _save_profile_with(self, mutate):
+        mons = [displays.monitor_to_config(m) for m in MOCK_MONITORS]
+        sig_id, tokens = displays.hardware_set_signature(mons)
+        prof_mons = {m["name"]: displays.strip_runtime_fields(m) for m in mons}
+        mutate(prof_mons)
+        os.makedirs(os.path.dirname(self.profiles_file), exist_ok=True)
+        with open(self.profiles_file, "w", encoding="utf-8") as fh:
+            json.dump({"version": 1, "profiles": [
+                {"id": sig_id, "name": "Blank", "hardware_set": tokens, "primary": None, "monitors": prof_mons}
+            ]}, fh)
+        return sig_id
+
+    def test_profile_and_hotplug_apply_refused(self):
+        def disable_all(pm):
+            for cfg in pm.values():
+                cfg["disabled"] = True
+        self._save_profile_with(disable_all)
+        self.assert_refused(self.run_cli("profiles", "apply", "Blank"))
+        self.assert_refused(self.run_cli("hotplug", "apply"))
+        self.assert_refused(self.run_cli("hotplug", "apply", "--dry-run"))
+
+        def mirror_all(pm):
+            pm["DP-1"]["mirror"] = "HDMI-A-1"
+            pm["HDMI-A-1"]["mirror"] = "DP-1"
+            pm["eDP-1"]["disabled"] = True
+        self._save_profile_with(mirror_all)
+        self.assert_refused(self.run_cli("profiles", "apply", "Blank"))
+        self.assert_refused(self.run_cli("hotplug", "apply"))
+
+    def _gui_window(self):
+        import gi
+        gi.require_version("Gtk", "3.0")
+        from gi.repository import Gtk
+
+        captured = {}
+        orig_main = Gtk.main
+
+        def fake_main():
+            captured["app"] = sys._getframe(1).f_locals.get("app_win")
+
+        Gtk.main = fake_main
+        try:
+            self.assertEqual(displays.run_gui(), 0)
+        finally:
+            Gtk.main = orig_main
+        return captured["app"]
+
+    def test_gui_disable_and_mirror_last_active_refused(self):
+        self.set_monitors(_with_ids(MOCK_MONITORS, **{"HDMI-A-1": {"disabled": True}}))
+        app = self._gui_window()
+        app.select_monitor("DP-1")
+        self.assertTrue(app.enable_switch.get_active())
+        app.enable_switch.set_active(False)
+        self.assertTrue(app.enable_switch.get_active())
+        self.assertFalse(app.draft["DP-1"]["disabled"])
+        self.assertIn("at least one display", app.status_label.get_text())
+
+        # Apply guard refuses a draft that has no enabled extended output.
+        app.draft["DP-1"]["disabled"] = True
+        app.on_apply(None)
+        self.assertIsNone(app._tx)
+        self.assertIn("Cannot apply", app.status_label.get_text())
+        self.assertEqual(self.hypr_calls(), [])
+        self.assertIsNone(self.read_lua())
+
+    def test_gui_mirror_last_extended_refused(self):
+        self.set_monitors(_with_ids(MOCK_MONITORS, **{"HDMI-A-1": {"mirrorOf": "0"}}))
+        app = self._gui_window()
+        app.select_monitor("DP-1")
+        app.mirror_combo.set_active_id("HDMI-A-1")
+        self.assertIsNone(app.draft["DP-1"]["mirror"])
+        self.assertEqual(app.mirror_combo.get_active_id(), "none")
+        self.assertIn("at least one display", app.status_label.get_text())
+
+    def test_gui_signal_reverts_pending_safe_apply(self):
+        import signal as sigmod
+        import gi
+        gi.require_version("Gtk", "3.0")
+        from gi.repository import Gtk
+
+        old_term = sigmod.getsignal(sigmod.SIGTERM)
+        old_int = sigmod.getsignal(sigmod.SIGINT)
+        try:
+            app = self._gui_window()
+            handler = sigmod.getsignal(sigmod.SIGTERM)
+            app.draft["DP-1"]["scale"] = 1.5
+            app.on_apply(None)
+            self.assertIsNotNone(app._tx)
+            self.clear_hypr_log()
+            handler(sigmod.SIGTERM, None)
+            self.assertIsNone(app._tx)
+            calls = self.hypr_calls()
+            self.assertTrue(any('output = "DP-1"' in c and "scale = 1," in c for c in calls), calls)
+            self.assertIsNone(self.read_lua())
+        finally:
+            sigmod.signal(sigmod.SIGTERM, old_term)
+            sigmod.signal(sigmod.SIGINT, old_int)
+
+
+class TestReviewSafeApplyRollback(_EnvMixin, unittest.TestCase):
+    def test_mid_apply_failure_rolls_back_earlier_monitors(self):
+        live = displays.load_monitors()
+        new = [dict(m) for m in live]
+        for m in new:
+            if m["name"] in ("DP-1", "HDMI-A-1"):
+                m["scale"] = 1.5
+        tx = displays.SafeApplyTransaction(live, new, action_summary="test")
+        # Fail the eval for HDMI-A-1 (applied second alphabetically after DP-1).
+        with open(self.fail_pattern, "w", encoding="utf-8") as fh:
+            fh.write('output = "HDMI-A-1"')
+        with self.assertRaises(RuntimeError):
+            tx.apply()
+        self.assertFalse(tx.applied)
+        calls = self.hypr_calls()
+        dp_calls = [c for c in calls if 'output = "DP-1"' in c]
+        self.assertGreaterEqual(len(dp_calls), 2, calls)
+        self.assertIn("scale = 1.5", dp_calls[0])
+        self.assertIn("scale = 1,", dp_calls[-1])
+        self.assertIsNone(self.read_lua())
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
