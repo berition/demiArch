@@ -219,7 +219,7 @@ PKILL
   rm -f "$work/home/.config/hypr/bar.hide" "$work/waybar-running" "$work/bin/pkill"
   printf "#!/bin/sh\nexit 1\n" > "$work/bin/pgrep"
   chmod +x "$work/bin/pgrep"
-  [[ $rc == 0 ]] && grep -q -- "-USR1" "$work/pkill-log" && [[ -e "$work/run/demiarch-bar.hidden" ]]
+  [[ $rc == 0 ]] && ! grep -q -- "-USR1" "$work/pkill-log" && [[ -e "$work/run/demiarch-bar.hidden" ]]
 '
 
 # ────────────────────────────────────────────────────────────────────────── remove / reset ──

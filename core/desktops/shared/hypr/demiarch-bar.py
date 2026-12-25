@@ -191,6 +191,44 @@ def mark_svg_path():
     return os.path.join(config_home(), "waybar", "mark.svg")
 
 
+def resolve_mark_svg_path():
+    primary = mark_svg_path()
+    if os.path.isfile(primary):
+        return primary
+    repo_fallback = os.path.normpath(os.path.join(HERE, "..", "waybar", "mark.svg"))
+    if os.path.isfile(repo_fallback):
+        return repo_fallback
+    return None
+
+
+def minimized_origins_path():
+    xdg_run = os.environ.get("XDG_RUNTIME_DIR")
+    if xdg_run:
+        return os.path.join(xdg_run, "demiarch", "minimized-origins")
+    return os.path.join(state_home(), "demiarch", "runtime", "minimized-origins")
+
+
+def read_minimized_origins(path=None):
+    """Read address -> workspace_id mapping written by minimize.sh."""
+    target = path or minimized_origins_path()
+    origins = {}
+    try:
+        with open(target, "r", encoding="utf-8") as fh:
+            for line in fh:
+                parts = line.strip().split()
+                if len(parts) >= 2:
+                    addr = parts[0]
+                    try:
+                        ws_id = int(parts[1])
+                    except ValueError:
+                        continue
+                    if ws_id > 0:
+                        origins[addr] = ws_id
+    except OSError:
+        pass
+    return origins
+
+
 def hide_file_path():
     return os.path.join(config_home(), "hypr", "bar.hide")
 
@@ -478,6 +516,72 @@ window.demiarch-bar-window {{
   color: @urgent;
   font-weight: 700;
 }}
+
+.demiarch-apps-btn {{
+  min-width: 51px;
+  padding: 0 12px;
+  margin: 4px 2px;
+  border-radius: 0px;
+  color: @surface;
+  background-image: linear-gradient(45deg, @primary, @tertiary);
+  font-weight: 700;
+}}
+
+.demiarch-apps-btn:hover {{
+  background-image: linear-gradient(45deg, @tertiary, @primary);
+}}
+
+.demiarch-appmenu-btn {{
+  padding: 0 8px;
+}}
+
+.demiarch-ws-group {{
+  margin: 0 2px;
+}}
+
+.demiarch-ws-group.drag-hover {{
+  background-color: alpha(@primary, 0.20);
+}}
+
+.demiarch-ws-drop-new.hover {{
+  color: @primary;
+  border-color: @primary;
+  background-color: alpha(@primary, 0.18);
+}}
+
+.demiarch-tray-item {{
+  padding: 0 4px;
+}}
+
+.demiarch-notif-dnd {{
+  color: @muted;
+}}
+
+.demiarch-notif-unread {{
+  color: @primary;
+  font-weight: 700;
+}}
+
+window.demiarch-preview-window {{
+  background-color: alpha(@surface, 0.96);
+  color: @text;
+  border: 1px solid alpha(@primary, 0.75);
+  border-radius: 4px;
+}}
+
+.demiarch-preview-box {{
+  padding: 8px 12px;
+}}
+
+.demiarch-preview-title {{
+  font-weight: 700;
+  color: @text;
+}}
+
+.demiarch-preview-meta {{
+  color: @muted;
+  font-size: 11px;
+}}
 """
 
 
@@ -720,15 +824,37 @@ def sort_windows_spatially(clients):
     return sorted(clients, key=key)
 
 
-def group_clients_by_workspace(clients, workspace_count=DEFAULT_WORKSPACE_COUNT, spatial=True):
-    """Group taskbar clients into ordered workspace buckets {ws_id: [clients...]}."""
+def group_clients_by_workspace(
+    clients,
+    workspace_count=DEFAULT_WORKSPACE_COUNT,
+    spatial=True,
+    remembered_workspaces=None,
+    default_minimized_workspace=1,
+):
+    """Group taskbar clients into ordered workspace buckets {ws_id: [clients...]}.
+
+    Preserves legacy special:minimized windows (ws_id <= 0) by placing them in their
+    remembered workspace (falling back to default_minimized_workspace) so is_window_minimized
+    windows never disappear from the taskbar.
+    """
     filtered = filter_taskbar_clients(clients)
     buckets = {i: [] for i in range(1, max(1, int(workspace_count)) + 1)}
+    remembered = remembered_workspaces or {}
+    fallback_ws = max(1, int(default_minimized_workspace or 1))
     for c in filtered:
         ws = c.get("workspace") or {}
         ws_id = ws.get("id")
+        ws_name = str(ws.get("name") or "")
         if not isinstance(ws_id, int) or ws_id <= 0:
-            continue
+            if ws_name == "special:minimized":
+                addr = str(c.get("address") or "")
+                target = remembered.get(addr)
+                if not isinstance(target, int) or target <= 0:
+                    raw_rem = c.get("remembered_workspace") or c.get("origin_workspace")
+                    target = int(raw_rem) if isinstance(raw_rem, int) and raw_rem > 0 else fallback_ws
+                ws_id = target
+            else:
+                continue
         buckets.setdefault(ws_id, []).append(c)
     if spatial:
         for ws_id in list(buckets.keys()):
@@ -1370,6 +1496,40 @@ def _parse_scalar(raw):
     return str(raw)
 
 
+def _coerce_for_type(raw_value, existing, key):
+    """Coerce raw_value based on the target config field's expected type."""
+    if isinstance(existing, bool):
+        if isinstance(raw_value, bool):
+            return raw_value
+        low = str(raw_value).strip().lower()
+        if low in ("true", "on", "yes", "1"):
+            return True
+        if low in ("false", "off", "no", "0"):
+            return False
+        raise ValueError(f"{key} expects a boolean (true/false/on/off)")
+    if isinstance(existing, int):
+        if isinstance(raw_value, bool):
+            raise ValueError(f"{key} expects an integer")
+        if isinstance(raw_value, int):
+            return raw_value
+        text = str(raw_value).strip()
+        try:
+            return int(text)
+        except ValueError as exc:
+            raise ValueError(f"{key} expects an integer") from exc
+    if isinstance(existing, float):
+        if isinstance(raw_value, bool):
+            raise ValueError(f"{key} expects a number")
+        if isinstance(raw_value, (int, float)):
+            return float(raw_value)
+        text = str(raw_value).strip()
+        try:
+            return float(text)
+        except ValueError as exc:
+            raise ValueError(f"{key} expects a number") from exc
+    return str(raw_value)
+
+
 def set_config_key(cfg, key, raw_value):
     """Set a top-level or dotted config key (e.g. 'oled.enabled', 'bar_height')."""
     updated = copy.deepcopy(cfg)
@@ -1385,19 +1545,7 @@ def set_config_key(cfg, key, raw_value):
     if leaf not in cur:
         raise KeyError(f"unknown config key: {key}")
     existing = cur[leaf]
-    val = _parse_scalar(raw_value)
-    if isinstance(existing, bool):
-        if not isinstance(val, bool):
-            raise ValueError(f"{key} expects a boolean (true/false/on/off)")
-    elif isinstance(existing, int):
-        if isinstance(val, bool):
-            raise ValueError(f"{key} expects an integer")
-        val = int(val)
-    elif isinstance(existing, float):
-        if isinstance(val, bool):
-            raise ValueError(f"{key} expects a number")
-        val = float(val)
-    cur[leaf] = val
+    cur[leaf] = _coerce_for_type(raw_value, existing, key)
     return validate_config(updated)
 
 
@@ -1435,15 +1583,353 @@ def collect_status():
     }
 
 
+# ────────────────────────────────────────── Runtime Helpers (Testable Headless) ──
+
+
+SWAYNC_ICONS = {
+    "notification": "󰂚",
+    "none": "󰂜",
+    "dnd-notification": "󰂛",
+    "dnd-none": "󰂛",
+    "inhibited-notification": "󰂚",
+    "inhibited-none": "󰂜",
+    "dnd-inhibited-notification": "󰂛",
+    "dnd-inhibited-none": "󰂛",
+}
+
+
+def parse_swaync_line(line):
+    """Parse one JSON line from 'swaync-client -swb' into bar notification state."""
+    raw = (line or "").strip()
+    if not raw:
+        return {
+            "icon": SWAYNC_ICONS["none"],
+            "label": SWAYNC_ICONS["none"],
+            "count": 0,
+            "dnd": False,
+            "tooltip": "Notifications",
+            "css_class": "none",
+        }
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        return {
+            "icon": SWAYNC_ICONS["none"],
+            "label": SWAYNC_ICONS["none"],
+            "count": 0,
+            "dnd": False,
+            "tooltip": "Notifications",
+            "css_class": "none",
+        }
+    alt = str(data.get("alt") or "none").strip()
+    text_val = str(data.get("text") or "").strip()
+    try:
+        count = max(0, int(text_val)) if text_val else 0
+    except ValueError:
+        count = 0
+    dnd = "dnd" in alt or "dnd" in str(data.get("class") or "")
+    icon = SWAYNC_ICONS.get(alt, SWAYNC_ICONS["dnd-none" if dnd else "none"])
+    label = f"{icon} {count}" if count > 0 else icon
+    tooltip = str(data.get("tooltip") or (f"{count} unread notifications" if count else "No notifications"))
+    css_class = str(data.get("class") or alt or "none")
+    return {
+        "icon": icon,
+        "label": label,
+        "count": count,
+        "dnd": dnd,
+        "tooltip": tooltip,
+        "css_class": css_class,
+    }
+
+
+def parse_sni_item_id(raw_id, sender=None):
+    """Parse an SNI registration string into (bus_name, object_path)."""
+    text = str(raw_id or "").strip()
+    if not text:
+        return (None, None)
+    if text.startswith("/"):
+        return (str(sender).strip() if sender else None, text)
+    if "/" in text:
+        service, path = text.split("/", 1)
+        return (service.strip(), "/" + path.lstrip("/"))
+    return (text, "/StatusNotifierItem")
+
+
+def sni_pixmap_to_rgba(width, height, argb_bytes):
+    """Convert StatusNotifierItem IconPixmap network-order ARGB32 bytes to RGBA."""
+    w, h = int(width), int(height)
+    expected = w * h * 4
+    if w <= 0 or h <= 0 or len(argb_bytes) < expected:
+        return b""
+    out = bytearray(expected)
+    for i in range(0, expected, 4):
+        a = argb_bytes[i]
+        r = argb_bytes[i + 1]
+        g = argb_bytes[i + 2]
+        b = argb_bytes[i + 3]
+        out[i] = r
+        out[i + 1] = g
+        out[i + 2] = b
+        out[i + 3] = a
+    return bytes(out)
+
+
+class SniWatcherState:
+    """Pure state tracker for org.kde.StatusNotifierWatcher items and hosts."""
+
+    def __init__(self):
+        self.items = {}
+        self.hosts = set()
+
+    def register_item(self, raw_id, sender=None):
+        service, path = parse_sni_item_id(raw_id, sender=sender)
+        if not service or not path:
+            return None
+        key = f"{service}{path}"
+        if key in self.items:
+            return None
+        self.items[key] = {"key": key, "service": service, "path": path, "sender": sender or service}
+        return self.items[key]
+
+    def unregister_item(self, key):
+        return self.items.pop(key, None)
+
+    def remove_by_owner(self, owner):
+        removed = []
+        for key, info in list(self.items.items()):
+            if info.get("service") == owner or info.get("sender") == owner:
+                removed.append(self.items.pop(key))
+        self.hosts.discard(owner)
+        return removed
+
+    def register_host(self, host_service):
+        if host_service:
+            self.hosts.add(str(host_service))
+
+    @property
+    def registered_item_ids(self):
+        return list(self.items.keys())
+
+
+def compute_bar_visibility(hidden, cfg):
+    """Return (top_visible, bottom_visible) respecting hidden state and show_top/show_bottom."""
+    if hidden:
+        return (False, False)
+    return (bool(cfg.get("show_top", True)), bool(cfg.get("show_bottom", True)))
+
+
+def compute_pill_draw_rect(
+    alloc_w,
+    alloc_h,
+    visible_edges,
+    border_w,
+    outer_ring=True,
+    outer_ring_size=BORDERS_PLUS_PLUS_SIZE,
+):
+    """Compute inset pill (x, y, w, h) inside [0, alloc_w] x [0, alloc_h] so borders never clip."""
+    inset = (float(outer_ring_size) if outer_ring else 0.0) + (max(0.0, float(border_w)) / 2.0)
+    ve = visible_edges or {}
+    inset_l = inset if ve.get("left", True) else 0.0
+    inset_r = inset if ve.get("right", True) else 0.0
+    inset_t = inset if ve.get("top", True) else 0.0
+    inset_b = inset if ve.get("bottom", True) else 0.0
+    pw = max(2.0, float(alloc_w) - inset_l - inset_r)
+    ph = max(2.0, float(alloc_h) - inset_t - inset_b)
+    return (inset_l, inset_t, pw, ph)
+
+
+def compute_oled_margins(
+    dx,
+    dy,
+    enabled=False,
+    amplitude_px=0,
+    padding_budget_px=8,
+    base_h=6,
+    base_v=2,
+):
+    """Compute child widget margins and pill draw offset for OLED pixel shift without shrinking.
+
+    Returns dict with margin_start, margin_end, margin_top, margin_bottom, budget_x, budget_y,
+    dx, dy. Total horizontal and vertical margins stay constant across all shifts so child
+    widgets and the pill frame translate together without shrinking or jittering layout.
+    """
+    if not enabled:
+        return {
+            "margin_start": int(base_h),
+            "margin_end": int(base_h),
+            "margin_top": int(base_v),
+            "margin_bottom": int(base_v),
+            "budget_x": 0,
+            "budget_y": 0,
+            "dx": 0,
+            "dy": 0,
+        }
+    budget = max(0, min(int(padding_budget_px), int(amplitude_px)))
+    eff_dx = max(-budget, min(budget, int(dx)))
+    eff_dy = max(-budget, min(budget, int(dy)))
+    return {
+        "margin_start": int(base_h) + budget + eff_dx,
+        "margin_end": int(base_h) + budget - eff_dx,
+        "margin_top": int(base_v) + budget + eff_dy,
+        "margin_bottom": int(base_v) + budget - eff_dy,
+        "budget_x": budget,
+        "budget_y": budget,
+        "dx": eff_dx,
+        "dy": eff_dy,
+    }
+
+
+def compute_input_rects(pill_allocations, extra_rects=None):
+    """Compute list of valid (x, y, w, h) integer rects for window input_shape_combine_region."""
+    rects = []
+    for item in pill_allocations or ():
+        if len(item) == 5:
+            visible, x, y, w, h = item
+            if not visible:
+                continue
+        else:
+            x, y, w, h = item
+        iw, ih = int(round(w)), int(round(h))
+        if iw > 0 and ih > 0:
+            rects.append((int(round(x)), int(round(y)), iw, ih))
+    for rect in extra_rects or ():
+        if rect is None:
+            continue
+        x, y, w, h = rect
+        iw, ih = int(round(w)), int(round(h))
+        if iw > 0 and ih > 0:
+            rects.append((int(round(x)), int(round(y)), iw, ih))
+    return rects
+
+
+class RealtimeSignalBridge:
+    """Async-signal-safe bridge for POSIX realtime signals (SIGRTMIN+8/9/10).
+
+    GLib.unix_signal_add only accepts SIGHUP/SIGINT/SIGTERM/SIGUSR1/SIGUSR2/SIGWINCH.
+    This bridge installs Python signal handlers that write a single byte into a
+    non-blocking self-pipe so GLib's IO watch (or manual drain() in tests) wakes
+    immediately and runs callbacks on the main thread.
+    """
+
+    def __init__(self):
+        self._r_fd, self._w_fd = os.pipe()
+        os.set_blocking(self._r_fd, False)
+        os.set_blocking(self._w_fd, False)
+        self._callbacks = {}
+        self._sig_to_code = {}
+        self._prev_handlers = {}
+        self._closed = False
+
+    @property
+    def read_fd(self):
+        return self._r_fd
+
+    def register(self, sig, callback):
+        code = len(self._callbacks) + 1
+        if code > 255:
+            raise ValueError("too many registered signals")
+        self._callbacks[code] = callback
+        self._sig_to_code[sig] = code
+        byte_payload = bytes([code])
+
+        def _handler(_signum, _frame):
+            if self._closed:
+                return
+            try:
+                os.write(self._w_fd, byte_payload)
+            except OSError:
+                pass
+
+        self._prev_handlers[sig] = signal.signal(sig, _handler)
+
+    def drain(self):
+        """Read pending signal bytes and invoke their callbacks once per batch."""
+        if self._closed:
+            return 0
+        codes = []
+        while True:
+            try:
+                chunk = os.read(self._r_fd, 64)
+            except BlockingIOError:
+                break
+            except OSError:
+                break
+            if not chunk:
+                break
+            codes.extend(chunk)
+        ran = 0
+        for code in dict.fromkeys(codes):
+            cb = self._callbacks.get(code)
+            if cb is not None:
+                cb()
+                ran += 1
+        return ran
+
+    def close(self):
+        if self._closed:
+            return
+        self._closed = True
+        for sig, prev in self._prev_handlers.items():
+            try:
+                signal.signal(sig, prev)
+            except (OSError, ValueError):
+                pass
+        self._prev_handlers.clear()
+        for fd in (self._r_fd, self._w_fd):
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+
+class MonitorWindowRegistry:
+    """Retains Gdk.Monitor wrappers alongside their (top_w, bot_w) windows to prevent leaks."""
+
+    def __init__(self):
+        self._entries = {}
+
+    def attach(self, monitor, top_w, bot_w):
+        if monitor in self._entries:
+            return False
+        self._entries[monitor] = (monitor, top_w, bot_w)
+        return True
+
+    def detach(self, monitor):
+        entry = self._entries.pop(monitor, None)
+        if entry is None:
+            return None
+        _mon, top_w, bot_w = entry
+        for w in (top_w, bot_w):
+            if w is not None and hasattr(w, "destroy"):
+                w.destroy()
+        return (top_w, bot_w)
+
+    def contains(self, monitor):
+        return monitor in self._entries
+
+    def pairs(self):
+        return [(top_w, bot_w) for (_m, top_w, bot_w) in self._entries.values()]
+
+    def items(self):
+        return list(self._entries.values())
+
+    def __len__(self):
+        return len(self._entries)
+
+
 # ────────────────────────────────────────── GTK3 + gtk-layer-shell + Cairo Runtime ──
 
 
 def _draw_superellipse_pill(cr, x, y, w, h, radii, visible_edges, cfg, palette, border_angle_deg):
-    """Draw a Hyprland-matched superellipse pill with matugen border gradient & outer ring."""
+    """Draw a Hyprland-matched superellipse pill with matugen border gradient & outer ring.
+
+    (x, y, w, h) should already be inset via compute_pill_draw_rect so the outer ring and
+    border stroke stay completely inside the widget allocation with zero clipping.
+    """
     import cairo  # imported lazily so CLI/unit tests never require pycairo on headless hosts
 
     power = float(cfg.get("rounding_power", SUPER_ROUNDING_POWER))
-    border_w = float(cfg.get("border_size", BORDER_SIZE))
+    border_w = max(0.0, float(cfg.get("border_size", BORDER_SIZE)))
     pts = rounded_rect_points(x, y, w, h, radii, power=power, segments=10)
     if not pts:
         return
@@ -1461,19 +1947,23 @@ def _draw_superellipse_pill(cr, x, y, w, h, radii, visible_edges, cfg, palette, 
     cr.fill()
 
     cr.save()
-    clip_x = x - 4.0 if visible_edges.get("left", True) else x + border_w
-    clip_y = y - 4.0 if visible_edges.get("top", True) else y + border_w
-    clip_r = (x + w + 4.0) if visible_edges.get("right", True) else (x + w - border_w)
-    clip_b = (y + h + 4.0) if visible_edges.get("bottom", True) else (y + h - border_w)
+    outer_pad = (BORDERS_PLUS_PLUS_SIZE if cfg.get("outer_border_ring", True) else 0.0) + (
+        border_w / 2.0
+    )
+    clip_x = x - outer_pad if visible_edges.get("left", True) else x + border_w
+    clip_y = y - outer_pad if visible_edges.get("top", True) else y + border_w
+    clip_r = (x + w + outer_pad) if visible_edges.get("right", True) else (x + w - border_w)
+    clip_b = (y + h + outer_pad) if visible_edges.get("bottom", True) else (y + h - border_w)
     cr.rectangle(clip_x, clip_y, max(0.0, clip_r - clip_x), max(0.0, clip_b - clip_y))
     cr.clip()
 
     if cfg.get("outer_border_ring", True):
+        ring_offset = (border_w / 2.0) + (BORDERS_PLUS_PLUS_SIZE / 2.0)
         outer_pts = rounded_rect_points(
-            x - BORDERS_PLUS_PLUS_SIZE,
-            y - BORDERS_PLUS_PLUS_SIZE,
-            w + 2.0 * BORDERS_PLUS_PLUS_SIZE,
-            h + 2.0 * BORDERS_PLUS_PLUS_SIZE,
+            x - ring_offset,
+            y - ring_offset,
+            w + 2.0 * ring_offset,
+            h + 2.0 * ring_offset,
             radii,
             power=power,
             segments=10,
@@ -1499,14 +1989,47 @@ def _draw_superellipse_pill(cr, x, y, w, h, radii, visible_edges, cfg, palette, 
     cr.restore()
 
 
+SNI_WATCHER_BUS_NAME = "org.kde.StatusNotifierWatcher"
+SNI_WATCHER_OBJ_PATH = "/StatusNotifierWatcher"
+SNI_WATCHER_XML = """
+<node>
+  <interface name="org.kde.StatusNotifierWatcher">
+    <method name="RegisterStatusNotifierItem">
+      <arg name="service" type="s" direction="in"/>
+    </method>
+    <method name="RegisterStatusNotifierHost">
+      <arg name="service" type="s" direction="in"/>
+    </method>
+    <property name="RegisteredStatusNotifierItems" type="as" access="read"/>
+    <property name="IsStatusNotifierHostRegistered" type="b" access="read"/>
+    <property name="ProtocolVersion" type="i" access="read"/>
+    <signal name="StatusNotifierItemRegistered">
+      <arg name="service" type="s"/>
+    </signal>
+    <signal name="StatusNotifierItemUnregistered">
+      <arg name="service" type="s"/>
+    </signal>
+    <signal name="StatusNotifierHostRegistered"/>
+  </interface>
+</node>
+"""
+
+
 def run_bar_daemon():
     """Run the native GTK3 + gtk-layer-shell bar across all connected monitors."""
     import gi
 
     gi.require_version("Gtk", "3.0")
     gi.require_version("Gdk", "3.0")
+    gi.require_version("GdkPixbuf", "2.0")
     gi.require_version("GtkLayerShell", "0.1")
-    from gi.repository import Gdk, Gio, GLib, Gtk, GtkLayerShell
+    from gi.repository import Gdk, GdkPixbuf, Gio, GLib, Gtk, GtkLayerShell
+
+    try:
+        gi.require_version("DbusmenuGtk3", "0.4")
+        from gi.repository import DbusmenuGtk3
+    except (ValueError, ImportError):
+        DbusmenuGtk3 = None
 
     if Gdk.Display.get_default() is None:
         print("demiarch-bar: no graphical display available", file=sys.stderr)
@@ -1522,6 +2045,7 @@ def run_bar_daemon():
             self.edge = edge
             self.slot = slot
             self.app = app_ref
+            self._oled_state = compute_oled_margins(0, 0, enabled=False)
             self.set_app_paintable(True)
             self.set_visible_window(False)
             self.inner = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
@@ -1533,12 +2057,32 @@ def run_bar_daemon():
             self.add(self.inner)
             self.connect("draw", self._on_draw)
 
+        def apply_oled_shift(self, dx, dy):
+            oled_cfg = self.app.cfg.get("oled") or {}
+            state = compute_oled_margins(
+                dx,
+                dy,
+                enabled=bool(oled_cfg.get("enabled", False)),
+                amplitude_px=int(oled_cfg.get("amplitude_px", 7)),
+                padding_budget_px=int(oled_cfg.get("padding_budget_px", 8)),
+                base_h=6,
+                base_v=2,
+            )
+            if state == self._oled_state:
+                return False
+            self._oled_state = state
+            self.inner.set_margin_start(state["margin_start"])
+            self.inner.set_margin_end(state["margin_end"])
+            self.inner.set_margin_top(state["margin_top"])
+            self.inner.set_margin_bottom(state["margin_bottom"])
+            self.queue_draw()
+            return True
+
         def _on_draw(self, widget, cr):
             alloc = widget.get_allocation()
             w, h = float(alloc.width), float(alloc.height)
             if w <= 1 or h <= 1:
                 return False
-            dx, dy = self.app.shifter.offset_for_time(time.monotonic())
             radii = pill_corner_radii(
                 self.edge,
                 self.slot,
@@ -1549,12 +2093,25 @@ def run_bar_daemon():
             edges = pill_visible_edges(
                 self.edge, self.slot, edge_flush=self.app.cfg["edge_flush"]
             )
+            bx = float(self._oled_state["budget_x"])
+            by = float(self._oled_state["budget_y"])
+            dx = float(self._oled_state["dx"])
+            dy = float(self._oled_state["dy"])
+            frame_w = max(2.0, w - 2.0 * bx)
+            frame_h = max(2.0, h - 2.0 * by)
+            px, py, pw, ph = compute_pill_draw_rect(
+                frame_w,
+                frame_h,
+                edges,
+                self.app.cfg.get("border_size", BORDER_SIZE),
+                outer_ring=bool(self.app.cfg.get("outer_border_ring", True)),
+            )
             _draw_superellipse_pill(
                 cr,
-                dx,
-                dy,
-                max(2.0, w - abs(dx)),
-                max(2.0, h - abs(dy)),
+                px + bx + dx,
+                py + by + dy,
+                pw,
+                ph,
                 radii,
                 edges,
                 self.app.cfg,
@@ -1562,6 +2119,301 @@ def run_bar_daemon():
                 self.app.border_angle_deg,
             )
             return False
+
+    class SniTrayHost:
+        """Session D-Bus StatusNotifierWatcher + StatusNotifierHost for tray_box."""
+
+        def __init__(self, app_ref):
+            self.app = app_ref
+            self.state = SniWatcherState()
+            self.conn = None
+            self._own_id = 0
+            self._reg_id = 0
+            self._host_name = f"org.kde.StatusNotifierHost-{os.getpid()}"
+            self._sub_ids = []
+            self._item_sub_ids = {}
+            self.start()
+
+        def start(self):
+            try:
+                self.conn = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+            except GLib.Error:
+                return
+            self.state.register_host(self._host_name)
+            self._sub_ids.append(
+                self.conn.signal_subscribe(
+                    "org.freedesktop.DBus",
+                    "org.freedesktop.DBus",
+                    "NameOwnerChanged",
+                    "/org/freedesktop/DBus",
+                    None,
+                    Gio.DBusSignalFlags.NONE,
+                    self._on_name_owner_changed,
+                )
+            )
+            Gio.bus_own_name_on_connection(
+                self.conn, self._host_name, Gio.BusNameOwnerFlags.NONE, None, None
+            )
+            self._own_id = Gio.bus_own_name_on_connection(
+                self.conn,
+                SNI_WATCHER_BUS_NAME,
+                Gio.BusNameOwnerFlags.NONE,
+                self._on_watcher_acquired,
+                self._on_watcher_lost,
+            )
+
+        def _on_watcher_acquired(self, conn, _name):
+            node = Gio.DBusNodeInfo.new_for_xml(SNI_WATCHER_XML)
+            self._reg_id = conn.register_object(
+                SNI_WATCHER_OBJ_PATH,
+                node.interfaces[0],
+                self._on_watcher_method_call,
+                self._on_watcher_get_property,
+                None,
+            )
+
+        def _on_watcher_lost(self, conn, _name):
+            # Another StatusNotifierWatcher owns the name; attach as a host client.
+            self._sub_ids.append(
+                conn.signal_subscribe(
+                    SNI_WATCHER_BUS_NAME,
+                    SNI_WATCHER_BUS_NAME,
+                    "StatusNotifierItemRegistered",
+                    SNI_WATCHER_OBJ_PATH,
+                    None,
+                    Gio.DBusSignalFlags.NONE,
+                    lambda _c, _s, _p, _i, _sig, params: self._add_item(params.unpack()[0], None),
+                )
+            )
+            self._sub_ids.append(
+                conn.signal_subscribe(
+                    SNI_WATCHER_BUS_NAME,
+                    SNI_WATCHER_BUS_NAME,
+                    "StatusNotifierItemUnregistered",
+                    SNI_WATCHER_OBJ_PATH,
+                    None,
+                    Gio.DBusSignalFlags.NONE,
+                    lambda _c, _s, _p, _i, _sig, params: self._remove_item(params.unpack()[0]),
+                )
+            )
+            try:
+                conn.call_sync(
+                    SNI_WATCHER_BUS_NAME,
+                    SNI_WATCHER_OBJ_PATH,
+                    SNI_WATCHER_BUS_NAME,
+                    "RegisterStatusNotifierHost",
+                    GLib.Variant("(s)", (self._host_name,)),
+                    None,
+                    Gio.DBusCallFlags.NONE,
+                    1000,
+                    None,
+                )
+                res = conn.call_sync(
+                    SNI_WATCHER_BUS_NAME,
+                    SNI_WATCHER_OBJ_PATH,
+                    "org.freedesktop.DBus.Properties",
+                    "Get",
+                    GLib.Variant("(ss)", (SNI_WATCHER_BUS_NAME, "RegisteredStatusNotifierItems")),
+                    GLib.VariantType("(v)"),
+                    Gio.DBusCallFlags.NONE,
+                    1000,
+                    None,
+                )
+                for raw_id in res.unpack()[0] or ():
+                    self._add_item(raw_id, None)
+            except GLib.Error:
+                pass
+
+        def _on_watcher_method_call(
+            self, _conn, sender, _obj_path, _iface, method_name, parameters, invocation
+        ):
+            if method_name == "RegisterStatusNotifierItem":
+                raw_id = parameters.unpack()[0]
+                self._add_item(raw_id, sender)
+                invocation.return_value(None)
+            elif method_name == "RegisterStatusNotifierHost":
+                host = parameters.unpack()[0]
+                self.state.register_host(host)
+                try:
+                    self.conn.emit_signal(
+                        None,
+                        SNI_WATCHER_OBJ_PATH,
+                        SNI_WATCHER_BUS_NAME,
+                        "StatusNotifierHostRegistered",
+                        None,
+                    )
+                except GLib.Error:
+                    pass
+                invocation.return_value(None)
+            else:
+                invocation.return_dbus_error(
+                    "org.freedesktop.DBus.Error.UnknownMethod", f"Unknown method {method_name}"
+                )
+
+        def _on_watcher_get_property(self, _conn, _sender, _obj_path, _iface, prop_name):
+            if prop_name == "RegisteredStatusNotifierItems":
+                return GLib.Variant("as", self.state.registered_item_ids)
+            if prop_name == "IsStatusNotifierHostRegistered":
+                return GLib.Variant("b", bool(self.state.hosts))
+            if prop_name == "ProtocolVersion":
+                return GLib.Variant("i", 0)
+            return None
+
+        def _on_name_owner_changed(self, _conn, _sender, _path, _iface, _sig, params):
+            name, _old_owner, new_owner = params.unpack()
+            if new_owner:
+                return
+            removed = self.state.remove_by_owner(name)
+            for item in removed:
+                self._cleanup_item_subs(item["key"])
+                self.app.sni_items.pop(item["key"], None)
+            if removed:
+                GLib.idle_add(self.app._rebuild_tray)
+
+        def _cleanup_item_subs(self, key):
+            for sid in self._item_sub_ids.pop(key, ()):
+                try:
+                    self.conn.signal_unsubscribe(sid)
+                except GLib.Error:
+                    pass
+
+        def _add_item(self, raw_id, sender):
+            entry = self.state.register_item(raw_id, sender=sender)
+            if not entry:
+                return
+            key = entry["key"]
+            self.app.sni_items[key] = dict(entry)
+            if self._reg_id and self.conn:
+                try:
+                    self.conn.emit_signal(
+                        None,
+                        SNI_WATCHER_OBJ_PATH,
+                        SNI_WATCHER_BUS_NAME,
+                        "StatusNotifierItemRegistered",
+                        GLib.Variant("(s)", (key,)),
+                    )
+                except GLib.Error:
+                    pass
+            subs = []
+            for sig_name in ("NewIcon", "NewTitle", "NewStatus", "NewToolTip"):
+                subs.append(
+                    self.conn.signal_subscribe(
+                        entry["service"],
+                        "org.kde.StatusNotifierItem",
+                        sig_name,
+                        entry["path"],
+                        None,
+                        Gio.DBusSignalFlags.NONE,
+                        lambda *_a, k=key: self._fetch_item_props(k),
+                    )
+                )
+            self._item_sub_ids[key] = subs
+            self._fetch_item_props(key)
+
+        def _remove_item(self, key):
+            removed = self.state.unregister_item(key)
+            self._cleanup_item_subs(key)
+            self.app.sni_items.pop(key, None)
+            if removed:
+                if self._reg_id and self.conn:
+                    try:
+                        self.conn.emit_signal(
+                            None,
+                            SNI_WATCHER_OBJ_PATH,
+                            SNI_WATCHER_BUS_NAME,
+                            "StatusNotifierItemUnregistered",
+                            GLib.Variant("(s)", (key,)),
+                        )
+                    except GLib.Error:
+                        pass
+                GLib.idle_add(self.app._rebuild_tray)
+
+        def _fetch_item_props(self, key):
+            info = self.app.sni_items.get(key)
+            if not info or not self.conn:
+                return
+
+            def _done(conn, result):
+                try:
+                    res = conn.call_finish(result)
+                    props = res.unpack()[0]
+                except GLib.Error:
+                    return
+                cur = self.app.sni_items.get(key)
+                if cur is None:
+                    return
+                cur["id"] = str(props.get("Id") or "")
+                cur["title"] = str(props.get("Title") or cur["id"] or cur["service"])
+                cur["status"] = str(props.get("Status") or "Active")
+                cur["icon_name"] = str(props.get("IconName") or "")
+                cur["icon_theme_path"] = str(props.get("IconThemePath") or "")
+                cur["icon_pixmap"] = props.get("IconPixmap") or []
+                cur["menu_path"] = str(props.get("Menu") or "")
+                cur["item_is_menu"] = bool(props.get("ItemIsMenu", False))
+                tt = props.get("ToolTip")
+                if isinstance(tt, (list, tuple)) and len(tt) >= 3:
+                    cur["tooltip"] = str(tt[2] or tt[3] if len(tt) > 3 else tt[2] or cur["title"])
+                else:
+                    cur["tooltip"] = cur["title"]
+                self.app._rebuild_tray()
+
+            self.conn.call(
+                info["service"],
+                info["path"],
+                "org.freedesktop.DBus.Properties",
+                "GetAll",
+                GLib.Variant("(s)", ("org.kde.StatusNotifierItem",)),
+                GLib.VariantType("(a{sv})"),
+                Gio.DBusCallFlags.NONE,
+                1500,
+                None,
+                _done,
+            )
+
+        def activate_item(self, info, method, x, y):
+            if not self.conn:
+                return
+            self.conn.call(
+                info["service"],
+                info["path"],
+                "org.kde.StatusNotifierItem",
+                method,
+                GLib.Variant("(ii)", (int(x), int(y))),
+                None,
+                Gio.DBusCallFlags.NONE,
+                1000,
+                None,
+                None,
+            )
+
+        def scroll_item(self, info, delta, orientation):
+            if not self.conn:
+                return
+            self.conn.call(
+                info["service"],
+                info["path"],
+                "org.kde.StatusNotifierItem",
+                "Scroll",
+                GLib.Variant("(is)", (int(delta), str(orientation))),
+                None,
+                Gio.DBusCallFlags.NONE,
+                1000,
+                None,
+                None,
+            )
+
+        def popup_menu(self, info, event):
+            menu_path = info.get("menu_path") or ""
+            if DbusmenuGtk3 is not None and menu_path:
+                try:
+                    menu = DbusmenuGtk3.Menu.new(info["service"], menu_path)
+                    menu.show_all()
+                    menu.popup_at_pointer(event)
+                    return True
+                except Exception:
+                    pass
+            self.activate_item(info, "ContextMenu", event.x_root, event.y_root)
+            return True
 
     class DemiArchBarApp:
         def __init__(self):
@@ -1571,15 +2423,27 @@ def run_bar_daemon():
             self.hypr = HyprlandState(workspace_count=load_workspace_count())
             self.geom = TaskbarGeometryRegistry()
             self.drag = ChromeDragController()
+            self.transitions_by_ws = {}
             self.border_angle_deg = 45.0
-            self.hidden = os.path.exists(hide_file_path())
+            # Single owner of initial hidden state (no bar.sh double-toggle).
+            self.hidden = os.path.exists(hide_file_path()) or os.path.exists(hidden_state_path())
+            if self.hidden:
+                _atomic_write_text(hidden_state_path(), "hidden\n")
             self.css_provider = Gtk.CssProvider()
-            self.windows_by_monitor = {}
+            self.windows_by_monitor = MonitorWindowRegistry()
             self.sni_items = {}
+            self.swaync_state = parse_swaync_line("")
+            self._rt_bridge = RealtimeSignalBridge()
+            self._preview_win = None
+            self._preview_hide_id = 0
+            self._pending_input_wins = set()
             self._apply_css()
             self._setup_signals()
             self._setup_monitors()
+            self.sni_host = SniTrayHost(self)
+            self._refresh_hyprland_snapshot()
             self._start_hyprland_socket_thread()
+            self._start_swaync_thread()
             self._start_timers()
 
         def _apply_css(self):
@@ -1594,26 +2458,44 @@ def run_bar_daemon():
         def _setup_signals(self):
             GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGUSR1, self._on_toggle_signal)
             GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGUSR2, self._on_reload_signal)
-            GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, SIG_UPDATES, self._on_updates_signal)
-            GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, SIG_MODE, self._on_mode_signal)
-            GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, SIG_APPMENU, self._on_appmenu_signal)
             GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGTERM, self._on_quit_signal)
             GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGINT, self._on_quit_signal)
+            # GLib.unix_signal_add rejects SIGRTMIN+8/9/10; use RealtimeSignalBridge + IO watch.
+            self._rt_bridge.register(SIG_UPDATES, self._on_updates_signal)
+            self._rt_bridge.register(SIG_MODE, self._on_mode_signal)
+            self._rt_bridge.register(SIG_APPMENU, self._on_appmenu_signal)
+            GLib.io_add_watch(
+                self._rt_bridge.read_fd,
+                GLib.PRIORITY_DEFAULT,
+                GLib.IO_IN,
+                self._on_rt_pipe_ready,
+            )
+
+        def _on_rt_pipe_ready(self, _fd, _condition):
+            self._rt_bridge.drain()
+            return GLib.SOURCE_CONTINUE
 
         def _on_toggle_signal(self):
             self.hidden = not self.hidden
-            for top_w, bot_w in self.windows_by_monitor.values():
-                for w in (top_w, bot_w):
-                    if w is None:
-                        continue
-                    w.set_visible(not self.hidden)
+            top_vis, bot_vis = compute_bar_visibility(self.hidden, self.cfg)
+            for top_w, bot_w in self.windows_by_monitor.pairs():
+                if top_w is not None:
+                    top_w.set_visible(top_vis)
+                if bot_w is not None:
+                    bot_w.set_visible(bot_vis)
             if self.hidden:
+                self._hide_hover_preview()
                 _atomic_write_text(hidden_state_path(), "hidden\n")
             else:
                 try:
                     os.unlink(hidden_state_path())
                 except OSError:
                     pass
+                for top_w, bot_w in self.windows_by_monitor.pairs():
+                    if top_w is not None and top_vis:
+                        self._schedule_input_shape(top_w)
+                    if bot_w is not None and bot_vis:
+                        self._schedule_input_shape(bot_w)
             record_last_action("hide" if self.hidden else "show")
             return GLib.SOURCE_CONTINUE
 
@@ -1623,6 +2505,15 @@ def run_bar_daemon():
             self.shifter = OledPixelShifter.from_config(self.cfg)
             self.hypr.workspace_count = load_workspace_count()
             self._apply_css()
+            top_vis, bot_vis = compute_bar_visibility(self.hidden, self.cfg)
+            for top_w, bot_w in self.windows_by_monitor.pairs():
+                if top_w is not None:
+                    top_w.set_visible(top_vis)
+                if bot_w is not None:
+                    bot_w.set_visible(bot_vis)
+            self._apply_oled_to_all()
+            self._rebuild_workspaces()
+            self._refresh_top_left()
             self._queue_redraw_all()
             record_last_action("reload in-place")
             return GLib.SOURCE_CONTINUE
@@ -1640,12 +2531,47 @@ def run_bar_daemon():
             return GLib.SOURCE_CONTINUE
 
         def _on_quit_signal(self):
+            self._rt_bridge.close()
             try:
                 os.unlink(pid_file_path())
             except OSError:
                 pass
             Gtk.main_quit()
             return GLib.SOURCE_REMOVE
+
+        def _schedule_input_shape(self, win):
+            if win is None or win in self._pending_input_wins:
+                return
+            self._pending_input_wins.add(win)
+
+            def _apply():
+                self._pending_input_wins.discard(win)
+                self._update_window_input_shape(win)
+                return GLib.SOURCE_REMOVE
+
+            GLib.idle_add(_apply)
+
+        def _update_window_input_shape(self, win):
+            if win is None or not win.get_realized():
+                return
+            try:
+                import cairo
+            except ImportError:
+                return
+            pill_allocs = []
+            for pill in getattr(win, "_pills", ()):
+                if not pill.get_visible():
+                    continue
+                coords = pill.translate_coordinates(win, 0, 0)
+                if coords is None:
+                    continue
+                alloc = pill.get_allocation()
+                pill_allocs.append((True, coords[0], coords[1], alloc.width, alloc.height))
+            rects = compute_input_rects(pill_allocs)
+            region = cairo.Region()
+            for rx, ry, rw, rh in rects:
+                region.union(cairo.RectangleInt(rx, ry, rw, rh))
+            win.input_shape_combine_region(region)
 
         def _configure_layer_window(self, win, monitor, edge):
             GtkLayerShell.init_for_window(win)
@@ -1668,6 +2594,34 @@ def run_bar_daemon():
             visual = win.get_screen().get_rgba_visual()
             if visual:
                 win.set_visual(visual)
+            win.connect("size-allocate", lambda w, _a: self._schedule_input_shape(w))
+            win.connect("configure-event", lambda w, _e: (self._schedule_input_shape(w), False)[1])
+
+        def _make_apps_button(self):
+            apps_btn = Gtk.Button()
+            apps_btn.get_style_context().add_class("demiarch-btn")
+            apps_btn.get_style_context().add_class("demiarch-apps-btn")
+            apps_btn.set_tooltip_text("All your programs (Super+Space)")
+            svg = resolve_mark_svg_path()
+            loaded = False
+            if svg:
+                try:
+                    pixbuf = GdkPixbuf.Pixbuf.new_from_file_at_scale(svg, 23, 26, True)
+                    img = Gtk.Image.new_from_pixbuf(pixbuf)
+                    apps_btn.set_image(img)
+                    apps_btn.set_always_show_image(True)
+                    loaded = True
+                except GLib.Error:
+                    loaded = False
+            if not loaded:
+                apps_btn.set_label("dA")
+            apps_btn.connect(
+                "clicked",
+                lambda *_: _spawn_detached(
+                    [os.path.join(config_home(), "hypr", "launcher.sh"), "--anchor", "southwest"]
+                ),
+            )
+            return apps_btn
 
         def _build_top_bar(self, monitor):
             win = Gtk.Window(type=Gtk.WindowType.TOPLEVEL)
@@ -1733,13 +2687,17 @@ def run_bar_daemon():
             root.set_center_widget(center_pill)
             root.pack_end(right_pill, False, False, 0)
             win.add(root)
+            win._pills = (left_pill, center_pill, right_pill)
+            for p in win._pills:
+                p.connect("size-allocate", lambda _p, _a, w=win: self._schedule_input_shape(w))
             win._widgets = {
                 "title": title_lbl,
                 "menu_box": menu_box,
                 "date": date_btn,
                 "time": time_btn,
             }
-            if not self.hidden and self.cfg["show_top"]:
+            top_vis, _bot_vis = compute_bar_visibility(self.hidden, self.cfg)
+            if top_vis:
                 win.show_all()
             return win
 
@@ -1754,21 +2712,13 @@ def run_bar_daemon():
             center_pill = PillFrame("bottom", "center", self)
             right_pill = PillFrame("bottom", "right", self)
 
-            apps_btn = Gtk.Button(label="dA")
-            apps_btn.get_style_context().add_class("demiarch-btn")
-            apps_btn.set_tooltip_text("All your programs (Super+Space)")
-            apps_btn.connect(
-                "clicked",
-                lambda *_: _spawn_detached(
-                    [os.path.join(config_home(), "hypr", "launcher.sh"), "--anchor", "southwest"]
-                ),
-            )
+            apps_btn = self._make_apps_button()
             left_pill.inner.pack_start(apps_btn, False, False, 0)
 
             ws_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
             center_pill.inner.pack_start(ws_box, False, False, 0)
 
-            tray_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+            tray_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
             mode_btn = Gtk.Button(label="Float")
             mode_btn.get_style_context().add_class("demiarch-btn")
             mode_btn.connect("clicked", lambda *_: _spawn_detached(["demiarch", "mode", "toggle"]))
@@ -1781,6 +2731,7 @@ def run_bar_daemon():
                     [os.path.join(config_home(), "waybar", "updates.sh"), "update"]
                 ),
             )
+            upd_btn.connect("button-press-event", self._on_updates_button_press)
 
             audio_btn = Gtk.Button(label="󰕾 --")
             audio_btn.get_style_context().add_class("demiarch-btn")
@@ -1790,6 +2741,7 @@ def run_bar_daemon():
                     [os.path.join(config_home(), "hypr", "sound.sh"), "--anchor", "southeast"]
                 ),
             )
+            audio_btn.connect("button-press-event", self._on_audio_button_press)
 
             net_btn = Gtk.Button(label="󰖪 Offline")
             net_btn.get_style_context().add_class("demiarch-btn")
@@ -1813,9 +2765,10 @@ def run_bar_daemon():
                 ),
             )
 
-            notif_btn = Gtk.Button(label="󰂜")
+            notif_btn = Gtk.Button(label=self.swaync_state["label"])
             notif_btn.get_style_context().add_class("demiarch-btn")
             notif_btn.connect("clicked", lambda *_: _spawn_detached(["swaync-client", "-t", "-sw"]))
+            notif_btn.connect("button-press-event", self._on_notif_button_press)
 
             for w in (tray_box, mode_btn, upd_btn, audio_btn, net_btn, bt_btn, notif_btn):
                 right_pill.inner.pack_start(w, False, False, 0)
@@ -1824,7 +2777,16 @@ def run_bar_daemon():
             root.set_center_widget(center_pill)
             root.pack_end(right_pill, False, False, 0)
             win.add(root)
+            win._pills = (left_pill, center_pill, right_pill)
+            for p in win._pills:
+                p.connect("size-allocate", lambda _p, _a, w=win: self._schedule_input_shape(w))
+            win._monitor = monitor
+            win._ws_widgets = {}
+            win._card_widgets = {}
+            win._new_ws_widget = None
+            ws_box.connect("size-allocate", lambda *_a: GLib.idle_add(self._sync_taskbar_geometry))
             win._widgets = {
+                "apps_btn": apps_btn,
                 "ws_box": ws_box,
                 "tray_box": tray_box,
                 "mode": mode_btn,
@@ -1834,9 +2796,43 @@ def run_bar_daemon():
                 "bluetooth": bt_btn,
                 "notifications": notif_btn,
             }
-            if not self.hidden and self.cfg["show_bottom"]:
+            _top_vis, bot_vis = compute_bar_visibility(self.hidden, self.cfg)
+            if bot_vis:
                 win.show_all()
             return win
+
+        def _on_updates_button_press(self, _widget, event):
+            if event.button == 3:
+                _spawn_detached(
+                    [
+                        os.path.join(config_home(), "waybar", "updates.sh"),
+                        "menu",
+                        "--anchor",
+                        "southeast",
+                    ]
+                )
+                return True
+            return False
+
+        def _on_audio_button_press(self, _widget, event):
+            if event.button == 3:
+                _spawn_detached(["wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"])
+                GLib.timeout_add(120, self._refresh_audio_once)
+                return True
+            return False
+
+        def _refresh_audio_once(self):
+            audio = read_audio_status()
+            for _top_w, bot_w in self.windows_by_monitor.pairs():
+                if bot_w and hasattr(bot_w, "_widgets"):
+                    bot_w._widgets["audio"].set_label(audio.get("text") or "󰕾 --")
+            return GLib.SOURCE_REMOVE
+
+        def _on_notif_button_press(self, _widget, event):
+            if event.button == 3:
+                _spawn_detached(["swaync-client", "-d", "-sw"])
+                return True
+            return False
 
         def _setup_monitors(self):
             display = Gdk.Display.get_default()
@@ -1849,41 +2845,535 @@ def run_bar_daemon():
             display.connect("monitor-removed", lambda _d, m: self._detach_monitor(m))
 
         def _attach_monitor(self, monitor):
-            key = id(monitor)
-            if key in self.windows_by_monitor:
+            if self.windows_by_monitor.contains(monitor):
                 return
             top_w = self._build_top_bar(monitor)
             bot_w = self._build_bottom_bar(monitor)
-            self.windows_by_monitor[key] = (top_w, bot_w)
+            self.windows_by_monitor.attach(monitor, top_w, bot_w)
+            self._apply_oled_to_all()
+            self._refresh_top_left()
+            self._rebuild_workspaces()
+            self._rebuild_tray()
 
         def _detach_monitor(self, monitor):
-            key = id(monitor)
-            pair = self.windows_by_monitor.pop(key, None)
-            if pair:
-                for w in pair:
-                    if w is not None:
-                        w.destroy()
+            self.windows_by_monitor.detach(monitor)
+
+        def _monitor_name(self, monitor):
+            if monitor is None:
+                return self.hypr.focused_monitor or ""
+            try:
+                conn = monitor.get_model() or ""
+            except Exception:
+                conn = ""
+            geo = monitor.get_geometry() if hasattr(monitor, "get_geometry") else None
+            if geo is not None:
+                for name, info in self.hypr.monitors.items():
+                    if int(info.get("x", -1)) == geo.x and int(info.get("y", -1)) == geo.y:
+                        return name
+            return conn or self.hypr.focused_monitor or ""
 
         def _queue_redraw_all(self):
-            for top_w, bot_w in self.windows_by_monitor.values():
+            for top_w, bot_w in self.windows_by_monitor.pairs():
                 for w in (top_w, bot_w):
-                    if w is not None:
+                    if w is not None and w.get_visible():
                         w.queue_draw()
+
+        def _apply_oled_to_all(self):
+            dx, dy = self.shifter.offset_for_time(time.monotonic())
+            for top_w, bot_w in self.windows_by_monitor.pairs():
+                for w in (top_w, bot_w):
+                    if w is None:
+                        continue
+                    for pill in getattr(w, "_pills", ()):
+                        pill.apply_oled_shift(dx, dy)
 
         def _refresh_clock(self):
             date_txt, time_txt = format_clock_cards()
-            for top_w, _bot_w in self.windows_by_monitor.values():
+            for top_w, _bot_w in self.windows_by_monitor.pairs():
                 if top_w and hasattr(top_w, "_widgets"):
                     top_w._widgets["date"].set_label(date_txt)
                     top_w._widgets["time"].set_label(time_txt)
+            self._apply_oled_to_all()
             return GLib.SOURCE_CONTINUE
 
         def _refresh_top_left(self):
             slot = read_appmenu_slot("title")
             title = slot.get("text") or truncate_title(self.hypr.active_window_title, MAX_TITLE_LEN)
-            for top_w, _bot_w in self.windows_by_monitor.values():
-                if top_w and hasattr(top_w, "_widgets"):
-                    top_w._widgets["title"].set_text(title)
+            appmenu_slots = []
+            for idx in range(MAX_APPMENU_SLOTS):
+                sdata = read_appmenu_slot(idx)
+                text = (sdata.get("text") or "").strip()
+                if text:
+                    appmenu_slots.append((idx, text, sdata.get("tooltip") or ""))
+            appmenu_py = os.path.join(config_home(), "waybar", "appmenu.py")
+            for top_w, _bot_w in self.windows_by_monitor.pairs():
+                if not (top_w and hasattr(top_w, "_widgets")):
+                    continue
+                top_w._widgets["title"].set_text(title)
+                menu_box = top_w._widgets["menu_box"]
+                for child in list(menu_box.get_children()):
+                    menu_box.remove(child)
+                for idx, text, tip in appmenu_slots:
+                    btn = Gtk.Button(label=text)
+                    btn.get_style_context().add_class("demiarch-btn")
+                    btn.get_style_context().add_class("demiarch-appmenu-btn")
+                    if tip:
+                        btn.set_tooltip_text(tip)
+                    btn.connect(
+                        "clicked",
+                        lambda _b, slot_i=idx: _spawn_detached(
+                            ["python3", appmenu_py, "popup", str(slot_i)]
+                        ),
+                    )
+                    menu_box.pack_start(btn, False, False, 0)
+                menu_box.set_visible(bool(appmenu_slots))
+                if top_w.get_visible():
+                    menu_box.show_all()
+                    self._schedule_input_shape(top_w)
+
+        def _resolve_app_icon_pixbuf(self, app_class, size=16):
+            theme = Gtk.IconTheme.get_default()
+            if not theme:
+                return None
+            raw = (app_class or "").strip()
+            candidates = []
+            if raw:
+                candidates.extend([raw, raw.lower(), raw.split(".")[-1].lower()])
+            candidates.append("application-x-executable")
+            for name in candidates:
+                if not name:
+                    continue
+                try:
+                    if theme.has_icon(name):
+                        return theme.load_icon(name, size, Gtk.IconLookupFlags.FORCE_SIZE)
+                except GLib.Error:
+                    continue
+            return None
+
+        def _screen_rect_for_widget(self, win, widget):
+            if win is None or widget is None or not widget.get_visible():
+                return None
+            coords = widget.translate_coordinates(win, 0, 0)
+            if coords is None:
+                return None
+            alloc = widget.get_allocation()
+            mon = getattr(win, "_monitor", None)
+            if mon is not None and hasattr(mon, "get_geometry"):
+                geo = mon.get_geometry()
+                ox = geo.x
+                oy = geo.y + geo.height - int(self.cfg["bar_height"])
+            else:
+                ox, oy = 0, 0
+            return (ox + coords[0], oy + coords[1], alloc.width, alloc.height)
+
+        def _sync_taskbar_geometry(self):
+            self.geom.windows.clear()
+            self.geom.workspaces.clear()
+            for _mon, _top_w, bot_w in self.windows_by_monitor.items():
+                if bot_w is None or not bot_w.get_realized():
+                    continue
+                mon_name = self._monitor_name(getattr(bot_w, "_monitor", None))
+                for ws_id, ws_widget in getattr(bot_w, "_ws_widgets", {}).items():
+                    rect = self._screen_rect_for_widget(bot_w, ws_widget)
+                    if rect:
+                        self.geom.set_workspace_rect(
+                            ws_id, rect[0], rect[1], rect[2], rect[3], monitor=mon_name
+                        )
+                for addr, (ws_id, card_widget) in getattr(bot_w, "_card_widgets", {}).items():
+                    rect = self._screen_rect_for_widget(bot_w, card_widget)
+                    if rect:
+                        self.geom.set_window_rect(
+                            addr, rect[0], rect[1], rect[2], rect[3], monitor=mon_name, workspace=ws_id
+                        )
+            try:
+                self.geom.save()
+            except OSError:
+                pass
+            return GLib.SOURCE_REMOVE
+
+        def _show_hover_preview(self, client, bot_w, card_widget):
+            if not self.cfg.get("hover_previews", True) or self.hidden:
+                return
+            if self._preview_hide_id:
+                GLib.source_remove(self._preview_hide_id)
+                self._preview_hide_id = 0
+            if self._preview_win is None:
+                pw = Gtk.Window(type=Gtk.WindowType.POPUP)
+                pw.set_decorated(False)
+                pw.get_style_context().add_class("demiarch-preview-window")
+                box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+                box.get_style_context().add_class("demiarch-preview-box")
+                t_lbl = Gtk.Label(xalign=0.0)
+                t_lbl.get_style_context().add_class("demiarch-preview-title")
+                t_lbl.set_max_width_chars(44)
+                t_lbl.set_ellipsize(3)
+                m_lbl = Gtk.Label(xalign=0.0)
+                m_lbl.get_style_context().add_class("demiarch-preview-meta")
+                box.pack_start(t_lbl, False, False, 0)
+                box.pack_start(m_lbl, False, False, 0)
+                pw.add(box)
+                pw._title_lbl = t_lbl
+                pw._meta_lbl = m_lbl
+                self._preview_win = pw
+            title = (client.get("title") or client.get("class") or "Window").strip()
+            cls = (client.get("class") or "").strip()
+            ws_id = (client.get("workspace") or {}).get("id", "")
+            status = "minimized" if is_window_minimized(client) else f"workspace {ws_id}"
+            self._preview_win._title_lbl.set_text(title)
+            self._preview_win._meta_lbl.set_text(f"{cls} · {status}" if cls else status)
+            rect = self._screen_rect_for_widget(bot_w, card_widget)
+            self._preview_win.show_all()
+            if rect:
+                pw_w, pw_h = self._preview_win.get_size()
+                px = max(0, int(rect[0] + (rect[2] - pw_w) / 2))
+                py = max(0, int(rect[1] - pw_h - 8))
+                self._preview_win.move(px, py)
+
+        def _schedule_hide_hover_preview(self):
+            if self._preview_hide_id:
+                GLib.source_remove(self._preview_hide_id)
+            self._preview_hide_id = GLib.timeout_add(150, self._hide_hover_preview)
+
+        def _hide_hover_preview(self):
+            self._preview_hide_id = 0
+            if self._preview_win is not None:
+                self._preview_win.hide()
+            return GLib.SOURCE_REMOVE
+
+        def _rebuild_workspaces(self):
+            remembered = read_minimized_origins()
+            for mon, _top_w, bot_w in self.windows_by_monitor.items():
+                if not (bot_w and hasattr(bot_w, "_widgets")):
+                    continue
+                mon_name = self._monitor_name(mon)
+                active_ws = self.hypr.active_workspace_by_monitor.get(mon_name, 1)
+                grouped = group_clients_by_workspace(
+                    self.hypr.clients,
+                    workspace_count=self.hypr.workspace_count,
+                    spatial=bool(self.cfg.get("spatial_taskbar_order", True)),
+                    remembered_workspaces=remembered,
+                    default_minimized_workspace=active_ws,
+                )
+                ws_box = bot_w._widgets["ws_box"]
+                for child in list(ws_box.get_children()):
+                    ws_box.remove(child)
+                bot_w._ws_widgets = {}
+                bot_w._card_widgets = {}
+                taskbar_sh = os.path.join(config_home(), "waybar", "taskbar.sh")
+
+                for ws_id, ws_clients in grouped.items():
+                    tr = self.transitions_by_ws.setdefault(ws_id, TaskbarTransitionState())
+                    tr.sync([str(c.get("address")) for c in ws_clients])
+
+                    ws_group = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
+                    ws_group.get_style_context().add_class("demiarch-ws-group")
+                    ws_btn = Gtk.Button(label=str(ws_id))
+                    ws_btn.get_style_context().add_class("demiarch-btn")
+                    ws_btn.get_style_context().add_class("demiarch-ws-num")
+                    if ws_id == active_ws:
+                        ws_btn.get_style_context().add_class("active")
+                    ws_btn.connect(
+                        "clicked",
+                        lambda _b, wid=ws_id: hyprctl_dispatch("workspace", str(wid)),
+                    )
+                    ws_group.pack_start(ws_btn, False, False, 0)
+
+                    for client in ws_clients:
+                        addr = str(client.get("address") or "")
+                        card_ev = Gtk.EventBox()
+                        card_ev.add_events(
+                            Gdk.EventMask.BUTTON_PRESS_MASK
+                            | Gdk.EventMask.BUTTON_RELEASE_MASK
+                            | Gdk.EventMask.POINTER_MOTION_MASK
+                            | Gdk.EventMask.ENTER_NOTIFY_MASK
+                            | Gdk.EventMask.LEAVE_NOTIFY_MASK
+                        )
+                        card_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+                        card_box.get_style_context().add_class("demiarch-card")
+                        if addr == self.hypr.active_window_address:
+                            card_box.get_style_context().add_class("active")
+                        if is_window_minimized(client):
+                            card_box.get_style_context().add_class("minimized")
+                        if addr in self.hypr.urgent_addresses:
+                            card_box.get_style_context().add_class("urgent")
+
+                        pixbuf = self._resolve_app_icon_pixbuf(
+                            client.get("class") or client.get("initialClass") or "", 16
+                        )
+                        if pixbuf is not None:
+                            card_box.pack_start(Gtk.Image.new_from_pixbuf(pixbuf), False, False, 0)
+                        lbl = Gtk.Label(
+                            label=truncate_title(
+                                client.get("title") or client.get("class") or addr,
+                                MAX_TASKBAR_TITLE_LEN,
+                            )
+                        )
+                        lbl.set_ellipsize(3)
+                        lbl.set_max_width_chars(MAX_TASKBAR_TITLE_LEN)
+                        card_box.pack_start(lbl, False, False, 0)
+                        card_ev.add(card_box)
+
+                        def _on_press(_w, ev, a=addr, wid=ws_id):
+                            self._hide_hover_preview()
+                            if ev.button == 1 and self.cfg.get("chrome_dnd", True):
+                                self.drag.begin(a, wid, ev.x_root, ev.y_root)
+                            return True
+
+                        def _on_motion(_w, ev, bw=bot_w):
+                            if not self.drag.active:
+                                return False
+                            ws_rects = {
+                                wid: self._screen_rect_for_widget(bw, wdg)
+                                for wid, wdg in bw._ws_widgets.items()
+                            }
+                            ws_rects = {k: v for k, v in ws_rects.items() if v}
+                            card_rects = {
+                                a: self._screen_rect_for_widget(bw, c_wdg)
+                                for a, (_wid, c_wdg) in bw._card_widgets.items()
+                            }
+                            card_rects = {k: v for k, v in card_rects.items() if v}
+                            new_rect = self._screen_rect_for_widget(bw, bw._new_ws_widget)
+                            self.drag.update(ev.x_root, ev.y_root, ws_rects, card_rects, new_rect)
+                            if bw._new_ws_widget is not None:
+                                bw._new_ws_widget.set_visible(self.drag.dragging)
+                                ctx = bw._new_ws_widget.get_style_context()
+                                if self.drag.hover_new_workspace:
+                                    ctx.add_class("hover")
+                                else:
+                                    ctx.remove_class("hover")
+                            for wid, wdg in bw._ws_widgets.items():
+                                ctx = wdg.get_style_context()
+                                if self.drag.hover_workspace == wid:
+                                    ctx.add_class("drag-hover")
+                                else:
+                                    ctx.remove_class("drag-hover")
+                            return True
+
+                        def _on_release(_w, ev, a=addr, bw=bot_w, sh=taskbar_sh):
+                            was_dragging = self.drag.active and self.drag.dragging
+                            if was_dragging:
+                                action = self.drag.finish(list(bw._ws_widgets.keys()))
+                                if bw._new_ws_widget is not None:
+                                    bw._new_ws_widget.set_visible(False)
+                                for cmd in action.hyprctl_commands():
+                                    hyprctl_dispatch(cmd[0], cmd[1] if len(cmd) > 1 else "")
+                                if action.kind != "none":
+                                    record_last_action(f"drag {action.kind} {a}")
+                                    GLib.timeout_add(80, self._refresh_hyprland_snapshot_once)
+                                return True
+                            self.drag.cancel()
+                            if ev.button in (1, 2, 3):
+                                _spawn_detached([sh, a, str(ev.button)])
+                            return True
+
+                        card_ev.connect("button-press-event", _on_press)
+                        card_ev.connect("motion-notify-event", _on_motion)
+                        card_ev.connect("button-release-event", _on_release)
+                        card_ev.connect(
+                            "enter-notify-event",
+                            lambda _w, _e, c=client, bw=bot_w, cw=card_ev: (
+                                self._show_hover_preview(c, bw, cw),
+                                False,
+                            )[1],
+                        )
+                        card_ev.connect(
+                            "leave-notify-event",
+                            lambda _w, _e: (self._schedule_hide_hover_preview(), False)[1],
+                        )
+                        ws_group.pack_start(card_ev, False, False, 0)
+                        bot_w._card_widgets[addr] = (ws_id, card_ev)
+
+                    ws_box.pack_start(ws_group, False, False, 0)
+                    bot_w._ws_widgets[ws_id] = ws_group
+
+                new_slot = Gtk.Label(label="+")
+                new_slot.get_style_context().add_class("demiarch-ws-drop-new")
+                new_slot.set_tooltip_text("Drop window here to move to a new workspace")
+                new_slot.set_no_show_all(True)
+                new_slot.set_visible(False)
+                ws_box.pack_start(new_slot, False, False, 0)
+                bot_w._new_ws_widget = new_slot
+
+                if bot_w.get_visible():
+                    ws_box.show_all()
+                    new_slot.set_visible(False)
+                    self._schedule_input_shape(bot_w)
+            GLib.idle_add(self._sync_taskbar_geometry)
+
+        def _make_sni_icon(self, info, size=18):
+            icon_name = info.get("icon_name") or ""
+            theme_path = info.get("icon_theme_path") or ""
+            if icon_name:
+                if os.path.isfile(icon_name):
+                    try:
+                        pb = GdkPixbuf.Pixbuf.new_from_file_at_scale(icon_name, size, size, True)
+                        return Gtk.Image.new_from_pixbuf(pb)
+                    except GLib.Error:
+                        pass
+                themes = []
+                if theme_path and os.path.isdir(theme_path):
+                    custom_theme = Gtk.IconTheme()
+                    custom_theme.prepend_search_path(theme_path)
+                    themes.append(custom_theme)
+                default_theme = Gtk.IconTheme.get_default()
+                if default_theme:
+                    themes.append(default_theme)
+                for theme in themes:
+                    if theme.has_icon(icon_name):
+                        try:
+                            pb = theme.load_icon(icon_name, size, Gtk.IconLookupFlags.FORCE_SIZE)
+                            return Gtk.Image.new_from_pixbuf(pb)
+                        except GLib.Error:
+                            continue
+            pixmaps = info.get("icon_pixmap") or []
+            if pixmaps:
+                best = sorted(pixmaps, key=lambda p: abs(int(p[0]) - size))[0]
+                pw, ph, raw = int(best[0]), int(best[1]), bytes(best[2])
+                rgba = sni_pixmap_to_rgba(pw, ph, raw)
+                if rgba:
+                    pb = GdkPixbuf.Pixbuf.new_from_bytes(
+                        GLib.Bytes.new(rgba), GdkPixbuf.Colorspace.RGB, True, 8, pw, ph, pw * 4
+                    )
+                    if pw != size or ph != size:
+                        pb = pb.scale_simple(size, size, GdkPixbuf.InterpType.BILINEAR)
+                    return Gtk.Image.new_from_pixbuf(pb)
+            return Gtk.Image.new_from_icon_name("application-x-executable", Gtk.IconSize.MENU)
+
+        def _rebuild_tray(self):
+            items = [
+                info
+                for info in self.sni_items.values()
+                if str(info.get("status") or "Active") != "Passive"
+            ]
+            for _top_w, bot_w in self.windows_by_monitor.pairs():
+                if not (bot_w and hasattr(bot_w, "_widgets")):
+                    continue
+                tray_box = bot_w._widgets["tray_box"]
+                for child in list(tray_box.get_children()):
+                    tray_box.remove(child)
+                for info in items:
+                    ev = Gtk.EventBox()
+                    ev.get_style_context().add_class("demiarch-tray-item")
+                    ev.add_events(Gdk.EventMask.BUTTON_PRESS_MASK | Gdk.EventMask.SCROLL_MASK)
+                    ev.set_tooltip_text(info.get("tooltip") or info.get("title") or "")
+                    ev.add(self._make_sni_icon(info, size=18))
+
+                    def _on_tray_click(_w, event, item_info=info):
+                        if event.button == 1:
+                            if item_info.get("item_is_menu") and item_info.get("menu_path"):
+                                return self.sni_host.popup_menu(item_info, event)
+                            self.sni_host.activate_item(
+                                item_info, "Activate", event.x_root, event.y_root
+                            )
+                            return True
+                        if event.button == 2:
+                            self.sni_host.activate_item(
+                                item_info, "SecondaryActivate", event.x_root, event.y_root
+                            )
+                            return True
+                        if event.button == 3:
+                            return self.sni_host.popup_menu(item_info, event)
+                        return False
+
+                    def _on_tray_scroll(_w, event, item_info=info):
+                        if event.direction == Gdk.ScrollDirection.UP:
+                            self.sni_host.scroll_item(item_info, 1, "vertical")
+                        elif event.direction == Gdk.ScrollDirection.DOWN:
+                            self.sni_host.scroll_item(item_info, -1, "vertical")
+                        elif event.direction == Gdk.ScrollDirection.LEFT:
+                            self.sni_host.scroll_item(item_info, -1, "horizontal")
+                        elif event.direction == Gdk.ScrollDirection.RIGHT:
+                            self.sni_host.scroll_item(item_info, 1, "horizontal")
+                        return True
+
+                    ev.connect("button-press-event", _on_tray_click)
+                    ev.connect("scroll-event", _on_tray_scroll)
+                    tray_box.pack_start(ev, False, False, 0)
+                tray_box.set_visible(bool(items))
+                if bot_w.get_visible():
+                    tray_box.show_all()
+                    self._schedule_input_shape(bot_w)
+            return GLib.SOURCE_REMOVE
+
+        def _apply_swaync_state(self, state):
+            self.swaync_state = state
+            for _top_w, bot_w in self.windows_by_monitor.pairs():
+                if not (bot_w and hasattr(bot_w, "_widgets")):
+                    continue
+                btn = bot_w._widgets["notifications"]
+                btn.set_label(state["label"])
+                btn.set_tooltip_text(state["tooltip"])
+                ctx = btn.get_style_context()
+                if state["dnd"]:
+                    ctx.add_class("demiarch-notif-dnd")
+                else:
+                    ctx.remove_class("demiarch-notif-dnd")
+                if state["count"] > 0 and not state["dnd"]:
+                    ctx.add_class("demiarch-notif-unread")
+                else:
+                    ctx.remove_class("demiarch-notif-unread")
+            return GLib.SOURCE_REMOVE
+
+        def _start_swaync_thread(self):
+            def worker():
+                backoff = 1.0
+                while True:
+                    proc = None
+                    try:
+                        proc = subprocess.Popen(
+                            ["swaync-client", "-swb"],
+                            stdout=subprocess.PIPE,
+                            stderr=subprocess.DEVNULL,
+                            text=True,
+                            bufsize=1,
+                        )
+                        backoff = 1.0
+                        if proc.stdout is not None:
+                            for line in proc.stdout:
+                                st = parse_swaync_line(line)
+                                GLib.idle_add(self._apply_swaync_state, st)
+                    except OSError:
+                        pass
+                    finally:
+                        if proc is not None and proc.poll() is None:
+                            try:
+                                proc.terminate()
+                            except OSError:
+                                pass
+                    time.sleep(backoff)
+                    backoff = min(10.0, backoff * 2.0)
+
+            threading.Thread(target=worker, daemon=True).start()
+
+        def _refresh_hyprland_snapshot(self):
+            monitors = hyprctl_json(["monitors"])
+            clients = hyprctl_json(["clients"])
+            active = hyprctl_json(["activewindow"])
+            self.hypr.apply_snapshot(
+                monitors=monitors if isinstance(monitors, list) else None,
+                clients=clients if isinstance(clients, list) else None,
+                active_window=active if isinstance(active, dict) else None,
+            )
+            self._refresh_top_left()
+            self._rebuild_workspaces()
+
+        def _refresh_hyprland_snapshot_once(self):
+            self._refresh_hyprland_snapshot()
+            return GLib.SOURCE_REMOVE
+
+        def _handle_hyprland_event(self, line):
+            # Runs strictly on the GTK main thread via GLib.idle_add.
+            dirty = self.hypr.apply_event(line)
+            if not dirty:
+                return GLib.SOURCE_REMOVE
+            if "monitors" in dirty or "clients" in dirty:
+                self._refresh_hyprland_snapshot()
+            else:
+                if "title" in dirty:
+                    self._refresh_top_left()
+                if "workspaces" in dirty:
+                    self._rebuild_workspaces()
+            return GLib.SOURCE_REMOVE
 
         def _refresh_status_modules(self):
             mode = read_mode_status()
@@ -1891,7 +3381,7 @@ def run_bar_daemon():
             audio = read_audio_status()
             net = read_network_status()
             bt = read_bluetooth_status()
-            for _top_w, bot_w in self.windows_by_monitor.values():
+            for _top_w, bot_w in self.windows_by_monitor.pairs():
                 if not (bot_w and hasattr(bot_w, "_widgets")):
                     continue
                 w = bot_w._widgets
@@ -1901,9 +3391,14 @@ def run_bar_daemon():
                 w["audio"].set_label(audio.get("text") or "󰕾 --")
                 w["network"].set_label(net.get("text") or "󰖪 Offline")
                 w["bluetooth"].set_label(bt.get("text") or "󰂲 Off")
+                self._schedule_input_shape(bot_w)
             return GLib.SOURCE_CONTINUE
 
         def _tick_border_angle(self):
+            if self.hidden:
+                return GLib.SOURCE_CONTINUE
+            for tr in self.transitions_by_ws.values():
+                tr.tick(0.033)
             if self.cfg.get("animate_border_angle", True):
                 self.border_angle_deg = (self.border_angle_deg + 1.8) % 360.0
                 self._queue_redraw_all()
@@ -1938,9 +3433,8 @@ def run_bar_daemon():
                                 buf += chunk.decode("utf-8", errors="replace")
                                 while "\n" in buf:
                                     line, buf = buf.split("\n", 1)
-                                    dirty = self.hypr.apply_event(line)
-                                    if dirty:
-                                        GLib.idle_add(self._refresh_top_left)
+                                    # Never mutate self.hypr off the GTK thread.
+                                    GLib.idle_add(self._handle_hyprland_event, line)
                     except OSError:
                         time.sleep(backoff)
                         backoff = min(5.0, backoff * 2.0)

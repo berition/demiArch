@@ -299,5 +299,244 @@ class TestLowUsageCliAndBarSh(unittest.TestCase):
         self.assertFalse(data["oled"]["enabled"])
 
 
+
+class TestAuditFixes292(unittest.TestCase):
+    def test_set_config_key_allows_zero_and_one_for_numeric_fields(self):
+        cfg = bar.validate_config({})
+        cfg2 = bar.set_config_key(cfg, "border_size", "0")
+        self.assertEqual(cfg2["border_size"], 0.0)
+        cfg3 = bar.set_config_key(cfg2, "border_size", "1")
+        self.assertEqual(cfg3["border_size"], 1.0)
+        cfg4 = bar.set_config_key(cfg3, "oled.amplitude_px", "1")
+        self.assertEqual(cfg4["oled"]["amplitude_px"], 1)
+        cfg5 = bar.set_config_key(cfg4, "oled.amplitude_px", "0")
+        # validate_config clamps amplitude_px to >= 1, proving "0" parsed as int (not bool)
+        self.assertEqual(cfg5["oled"]["amplitude_px"], 1)
+        cfg5b = bar.set_config_key(cfg5, "rounding", "0")
+        self.assertEqual(cfg5b["rounding"], 0.0)
+        cfg6 = bar.set_config_key(cfg5, "oled.enabled", "1")
+        self.assertTrue(cfg6["oled"]["enabled"])
+        cfg7 = bar.set_config_key(cfg6, "oled.enabled", "0")
+        self.assertFalse(cfg7["oled"]["enabled"])
+        with self.assertRaises(ValueError):
+            bar.set_config_key(cfg, "oled.amplitude_px", True)
+        with self.assertRaises(ValueError):
+            bar.set_config_key(cfg, "oled.enabled", "maybe")
+
+    def test_group_clients_preserves_special_minimized_windows(self):
+        clients = [
+            {
+                "address": "0x10",
+                "at": [100, 100],
+                "workspace": {"id": -98, "name": "special:minimized"},
+                "class": "firefox",
+                "mapped": True,
+                "tags": [],
+            },
+            {
+                "address": "0x20",
+                "at": [50, 100],
+                "workspace": {"id": -98, "name": "special:minimized"},
+                "class": "kitty",
+                "mapped": True,
+                "tags": [],
+            },
+            {
+                "address": "0x30",
+                "at": [10, 10],
+                "workspace": {"id": -99, "name": "special:scratchpad"},
+                "class": "ghostty",
+                "mapped": True,
+                "tags": [],
+            },
+            {
+                "address": "0x40",
+                "at": [200, 100],
+                "workspace": {"id": 2, "name": "2"},
+                "class": "code",
+                "mapped": True,
+                "tags": [],
+            },
+        ]
+        grouped = bar.group_clients_by_workspace(
+            clients,
+            workspace_count=5,
+            spatial=True,
+            remembered_workspaces={"0x10": 2},
+            default_minimized_workspace=1,
+        )
+        self.assertEqual([c["address"] for c in grouped[2]], ["0x10", "0x40"])
+        self.assertEqual([c["address"] for c in grouped[1]], ["0x20"])
+        all_addrs = [c["address"] for ws in grouped.values() for c in ws]
+        self.assertNotIn("0x30", all_addrs)
+
+    def test_read_minimized_origins(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            orig_file = os.path.join(tmp, "minimized-origins")
+            with open(orig_file, "w", encoding="utf-8") as fh:
+                fh.write("0xabc\t3\n0xdef\t1\ninvalid line\n")
+            parsed = bar.read_minimized_origins(orig_file)
+            self.assertEqual(parsed, {"0xabc": 3, "0xdef": 1})
+
+    def test_bar_hide_no_double_toggle_and_visibility_flags(self):
+        with open(BAR_SH, "r", encoding="utf-8") as fh:
+            sh_text = fh.read()
+        self.assertNotIn("sleep 1\n      flip", sh_text)
+        self.assertNotIn("sleep 1\n    flip", sh_text)
+        self.assertEqual(bar.compute_bar_visibility(True, {"show_top": True, "show_bottom": True}), (False, False))
+        self.assertEqual(bar.compute_bar_visibility(False, {"show_top": True, "show_bottom": False}), (True, False))
+        self.assertEqual(bar.compute_bar_visibility(False, {"show_top": False, "show_bottom": True}), (False, True))
+        self.assertEqual(bar.compute_bar_visibility(False, {"show_top": False, "show_bottom": False}), (False, False))
+
+    def test_oled_margins_shift_children_without_shrinking_frame(self):
+        off = bar.compute_oled_margins(5, -3, enabled=False, amplitude_px=7, padding_budget_px=8)
+        self.assertEqual((off["margin_start"], off["margin_end"], off["dx"], off["dy"]), (6, 6, 0, 0))
+
+        m_pos = bar.compute_oled_margins(5, 3, enabled=True, amplitude_px=7, padding_budget_px=8)
+        m_neg = bar.compute_oled_margins(-5, -3, enabled=True, amplitude_px=7, padding_budget_px=8)
+        # Child margins actually shift by dx/dy
+        self.assertGreater(m_pos["margin_start"], m_neg["margin_start"])
+        self.assertLess(m_pos["margin_end"], m_neg["margin_end"])
+        self.assertGreater(m_pos["margin_top"], m_neg["margin_top"])
+        # Total horizontal and vertical margins remain invariant (zero frame shrinking)
+        self.assertEqual(m_pos["margin_start"] + m_pos["margin_end"], m_neg["margin_start"] + m_neg["margin_end"])
+        self.assertEqual(m_pos["margin_top"] + m_pos["margin_bottom"], m_neg["margin_top"] + m_neg["margin_bottom"])
+        # Clamped within padding_budget_px
+        m_clamp = bar.compute_oled_margins(99, -99, enabled=True, amplitude_px=12, padding_budget_px=8)
+        self.assertEqual((m_clamp["dx"], m_clamp["dy"]), (8, -8))
+
+    def test_cairo_pill_inset_bounds_prevent_clipping(self):
+        edges = bar.pill_visible_edges("top", "left", edge_flush=True)
+        px, py, pw, ph = bar.compute_pill_draw_rect(
+            200.0, 44.0, edges, border_w=3.0, outer_ring=True, outer_ring_size=1.0
+        )
+        # Flush top & left edges have 0 inset; visible right & bottom edges inset by 1.0 + 1.5 = 2.5
+        self.assertEqual(px, 0.0)
+        self.assertEqual(py, 0.0)
+        self.assertAlmostEqual(pw, 197.5)
+        self.assertAlmostEqual(ph, 41.5)
+        # Outer ring outermost edge on visible sides stays exactly within [0, alloc]
+        outer_reach = 3.0 / 2.0 + 1.0
+        self.assertLessEqual(px + pw + outer_reach, 200.0 + 1e-9)
+        self.assertLessEqual(py + ph + outer_reach, 44.0 + 1e-9)
+
+        all_vis = bar.pill_visible_edges("bottom", "center", edge_flush=False)
+        px2, py2, pw2, ph2 = bar.compute_pill_draw_rect(
+            300.0, 44.0, all_vis, border_w=3.0, outer_ring=True, outer_ring_size=1.0
+        )
+        self.assertGreaterEqual(px2 - outer_reach, 0.0)
+        self.assertGreaterEqual(py2 - outer_reach, 0.0)
+        self.assertLessEqual(px2 + pw2 + outer_reach, 300.0)
+        self.assertLessEqual(py2 + ph2 + outer_reach, 44.0)
+
+    def test_realtime_signal_bridge_handles_sigrtmin(self):
+        hits = []
+        bridge = bar.RealtimeSignalBridge()
+        try:
+            bridge.register(bar.SIG_UPDATES, lambda: hits.append("updates"))
+            bridge.register(bar.SIG_MODE, lambda: hits.append("mode"))
+            bridge.register(bar.SIG_APPMENU, lambda: hits.append("appmenu"))
+            os.kill(os.getpid(), bar.SIG_UPDATES)
+            os.kill(os.getpid(), bar.SIG_APPMENU)
+            ran = bridge.drain()
+            self.assertEqual(ran, 2)
+            self.assertEqual(hits, ["updates", "appmenu"])
+        finally:
+            bridge.close()
+
+    def test_compute_input_rects_unions_only_visible_pills(self):
+        rects = bar.compute_input_rects(
+            [
+                (True, 0, 0, 220, 44),
+                (False, 500, 0, 300, 44),
+                (True, 1700, 0, 220, 44),
+                (True, 100, 0, 0, 44),
+            ],
+            extra_rects=[(400, 10, 120, 30)],
+        )
+        self.assertEqual(rects, [(0, 0, 220, 44), (1700, 0, 220, 44), (400, 10, 120, 30)])
+
+    def test_sni_item_parsing_pixmap_and_watcher_state(self):
+        self.assertEqual(bar.parse_sni_item_id(":1.42/StatusNotifierItem"), (":1.42", "/StatusNotifierItem"))
+        self.assertEqual(bar.parse_sni_item_id("/org/ayatana/item", sender=":1.99"), (":1.99", "/org/ayatana/item"))
+        self.assertEqual(bar.parse_sni_item_id("org.kde.StatusNotifierItem-123-1"), ("org.kde.StatusNotifierItem-123-1", "/StatusNotifierItem"))
+
+        # ARGB32 (A=0x80, R=0x11, G=0x22, B=0x33) -> RGBA (R=0x11, G=0x22, B=0x33, A=0x80)
+        rgba = bar.sni_pixmap_to_rgba(1, 1, bytes([0x80, 0x11, 0x22, 0x33]))
+        self.assertEqual(rgba, bytes([0x11, 0x22, 0x33, 0x80]))
+
+        watcher = bar.SniWatcherState()
+        watcher.register_host("org.kde.StatusNotifierHost-1")
+        e1 = watcher.register_item("/StatusNotifierItem", sender=":1.50")
+        self.assertIsNotNone(e1)
+        self.assertEqual(watcher.registered_item_ids, [":1.50/StatusNotifierItem"])
+        # Duplicate registration is ignored
+        self.assertIsNone(watcher.register_item("/StatusNotifierItem", sender=":1.50"))
+        # Owner exit removes item cleanly
+        removed = watcher.remove_by_owner(":1.50")
+        self.assertEqual(len(removed), 1)
+        self.assertEqual(watcher.registered_item_ids, [])
+
+    def test_swaync_line_parsing(self):
+        unread = bar.parse_swaync_line('{"text":"3","alt":"notification","tooltip":"3 notifications","class":"notification"}')
+        self.assertEqual(unread["icon"], "󰂚")
+        self.assertEqual(unread["label"], "󰂚 3")
+        self.assertEqual(unread["count"], 3)
+        self.assertFalse(unread["dnd"])
+
+        dnd = bar.parse_swaync_line('{"text":"0","alt":"dnd-none","tooltip":"DND","class":"dnd-none"}')
+        self.assertEqual(dnd["icon"], "󰂛")
+        self.assertEqual(dnd["label"], "󰂛")
+        self.assertTrue(dnd["dnd"])
+
+        empty = bar.parse_swaync_line("not-json")
+        self.assertEqual(empty["icon"], "󰂜")
+        self.assertEqual(empty["count"], 0)
+
+    def test_monitor_window_registry_retains_and_destroys_without_leaking(self):
+        class FakeMon:
+            pass
+
+        class FakeWin:
+            def __init__(self):
+                self.destroyed = False
+
+            def destroy(self):
+                self.destroyed = True
+
+        reg = bar.MonitorWindowRegistry()
+        mon = FakeMon()
+        top_w, bot_w = FakeWin(), FakeWin()
+        self.assertTrue(reg.attach(mon, top_w, bot_w))
+        self.assertFalse(reg.attach(mon, top_w, bot_w))
+        self.assertEqual(len(reg), 1)
+        self.assertTrue(reg.contains(mon))
+        reg.detach(mon)
+        self.assertEqual(len(reg), 0)
+        self.assertTrue(top_w.destroyed)
+        self.assertTrue(bot_w.destroyed)
+
+    def test_runtime_wiring_parity_and_thread_safety(self):
+        with open(BAR_PY, "r", encoding="utf-8") as fh:
+            py_text = fh.read()
+        # No GLib.unix_signal_add on SIGRTMIN signals
+        self.assertNotIn("GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, SIG_UPDATES", py_text)
+        self.assertNotIn("GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, SIG_MODE", py_text)
+        self.assertNotIn("GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, SIG_APPMENU", py_text)
+        # Click-through input shape, Waybar click parity, mark.svg, SNI, SwayNC, GTK-thread socket dispatch
+        self.assertIn("input_shape_combine_region", py_text)
+        self.assertIn('"updates.sh"', py_text)
+        self.assertIn('"menu"', py_text)
+        self.assertIn('"--anchor"', py_text)
+        self.assertIn('"southeast"', py_text)
+        self.assertIn('"wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"', py_text)
+        self.assertIn('"swaync-client", "-d", "-sw"', py_text)
+        self.assertIn('"swaync-client", "-swb"', py_text)
+        self.assertIn("resolve_mark_svg_path", py_text)
+        self.assertIn("DbusmenuGtk3", py_text)
+        self.assertIn("GLib.idle_add(self._handle_hyprland_event, line)", py_text)
+        self.assertIn("if self.hidden:\n                return GLib.SOURCE_CONTINUE", py_text)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

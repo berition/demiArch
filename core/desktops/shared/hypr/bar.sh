@@ -14,7 +14,8 @@
 #   bar.sh get|set|geometry|reset [...]  inspect or change bar settings via CLI
 #
 # Create the empty file ~/.config/hypr/bar.hide to start with the bar hidden. demiarch-bar
-# hides and shows itself on SIGUSR1, so the bar keeps running while hidden.
+# owns the initial bar.hide check on startup and toggles visibility on SIGUSR1, so the bar
+# keeps running while hidden without any post-launch double-toggle.
 set -euo pipefail
 
 script_dir=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)
@@ -48,6 +49,7 @@ signal_bar() {
 }
 
 start() {
+  local preserve_hidden=${1:-0}
   local py
   py=$(bar_py)
   [[ -r $py ]] || { echo "demiarch-bar.py not found" >&2; return 1; }
@@ -64,7 +66,11 @@ start() {
     mkdir -p "$(dirname "$colors")"
     cp "$default" "$colors"
   fi
-  rm -f "$state_file"
+  if (( preserve_hidden )); then
+    touch "$state_file"
+  elif [[ ! -e $hide_file ]]; then
+    rm -f "$state_file"
+  fi
 
   local preload=""
   if [[ -f /usr/lib/libgtk-layer-shell.so ]]; then
@@ -100,23 +106,15 @@ restart() {
     sleep 0.1
   done
   rm -f "$pid_file"
-  start
-  if (( should_hide )); then
-    sleep 1
-    flip && touch "$state_file"
-  fi
+  start "$should_hide"
 }
 
 case ${1:-toggle} in
   start)
-    start
-    if [[ -e $hide_file ]]; then
-      sleep 1
-      flip && touch "$state_file"
-    fi ;;
+    start 0 ;;
   toggle)
     if ! running; then
-      start
+      start 0
     elif [[ -e $state_file ]]; then
       flip && rm -f "$state_file"
     else
@@ -124,7 +122,7 @@ case ${1:-toggle} in
     fi ;;
   show)
     if ! running; then
-      start
+      start 0
     elif [[ -e $state_file ]]; then
       flip && rm -f "$state_file"
     fi ;;
