@@ -179,6 +179,7 @@ hl.layer_rule({ name = "bar-panel-backdrop-dim", match = { namespace = "^demiarc
 hl.layer_rule({ name = "bar-blur", match = { namespace = "^(demiarch-bar(-top|-bottom)?|waybar)$" }, blur = true, ignore_alpha = 0.3, animation = "fade" })
 hl.layer_rule({ name = "calendar-panel-blur", match = { namespace = "^demiarch-calendar$" }, blur = true, ignore_alpha = 0.3 })
 hl.layer_rule({ name = "display-identify-overlay", match = { namespace = "^demiarch-display-identify$" }, blur = true, ignore_alpha = 0.2 })
+hl.layer_rule({ name = "magic-lamp-overlay", match = { namespace = "^demiarch-magic-lamp$" }, no_anim = true, blur = false })
 hl.layer_rule({
   name = "notifications-blur",
   match = { namespace = "^swaync-(control-center|notification-window)$" },

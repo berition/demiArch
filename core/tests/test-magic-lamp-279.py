@@ -1,0 +1,463 @@
+#!/usr/bin/env python3
+"""Automated test suite for magic-lamp minimize/restore animation (#279)."""
+
+import importlib.machinery
+import importlib.util
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+
+REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+MAGIC_LAMP_PATH = os.path.join(REPO_ROOT, "core", "desktops", "shared", "hypr", "magic-lamp.py")
+MINIMIZE_SH_PATH = os.path.join(REPO_ROOT, "core", "desktops", "shared", "hypr", "minimize.sh")
+RULES_LUA_PATH = os.path.join(REPO_ROOT, "core", "desktops", "shared", "hypr", "rules.lua")
+FLOATING_PROFILE = os.path.join(REPO_ROOT, "core", "desktops", "floating", "profile.conf")
+TILING_PROFILE = os.path.join(REPO_ROOT, "core", "desktops", "tiling", "profile.conf")
+DOCS_PATH = os.path.join(REPO_ROOT, "docs", "magic-lamp.md")
+DOCS_README = os.path.join(REPO_ROOT, "docs", "README.md")
+
+
+def load_magic_lamp():
+    loader = importlib.machinery.SourceFileLoader("magic_lamp", MAGIC_LAMP_PATH)
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[loader.name] = mod
+    loader.exec_module(mod)
+    return mod
+
+
+ml = load_magic_lamp()
+
+
+class TestFunnelMath(unittest.TestCase):
+    def setUp(self):
+        self.src = ml.Rect(200, 120, 800, 500)
+        self.bounds = ml.Rect(0, 0, 1920, 1080)
+        self.bottom_pill = ml.Rect(900, 1040, 120, 36)
+        self.top_pill = ml.Rect(900, 4, 120, 36)
+        self.left_pill = ml.Rect(4, 500, 36, 120)
+        self.right_pill = ml.Rect(1880, 500, 36, 120)
+
+    def test_all_curves_bounds_and_monotonicity(self):
+        for curve in ml.VALID_CURVES:
+            self.assertAlmostEqual(ml.ease(0.0, curve), 0.0, places=6)
+            self.assertAlmostEqual(ml.ease(1.0, curve), 1.0, places=6)
+            prev = -1.0
+            for step in range(21):
+                val = ml.ease(step / 20.0, curve)
+                self.assertGreaterEqual(val, prev - 1e-9, msg=f"{curve} non-monotonic")
+                self.assertGreaterEqual(val, 0.0)
+                self.assertLessEqual(val, 1.0)
+                prev = val
+
+    def test_minimize_endpoints_bottom_edge(self):
+        f0 = ml.compute_funnel_frame(
+            self.src, self.bottom_pill, 0.0, direction="minimize", slices=20, edge="bottom"
+        )
+        self.assertEqual(f0["edge"], "bottom")
+        self.assertAlmostEqual(f0["alpha"], 1.0)
+        self.assertAlmostEqual(f0["slices"][0]["dst"][0], self.src.x, places=3)
+        self.assertAlmostEqual(f0["slices"][0]["dst"][1], self.src.y, places=3)
+        self.assertAlmostEqual(f0["slices"][0]["dst"][2], self.src.w, places=3)
+        last = f0["slices"][-1]["dst"]
+        self.assertAlmostEqual(last[1] + last[3], self.src.bottom, places=3)
+
+        f1 = ml.compute_funnel_frame(
+            self.src, self.bottom_pill, 1.0, direction="minimize", slices=20, edge="bottom"
+        )
+        self.assertAlmostEqual(f1["alpha"], 0.0)
+        self.assertAlmostEqual(f1["slices"][0]["dst"][0], self.bottom_pill.x, places=3)
+        self.assertAlmostEqual(f1["slices"][0]["dst"][1], self.bottom_pill.y, places=3)
+        self.assertAlmostEqual(f1["slices"][0]["dst"][2], self.bottom_pill.w, places=3)
+        last1 = f1["slices"][-1]["dst"]
+        self.assertAlmostEqual(last1[1] + last1[3], self.bottom_pill.bottom, places=3)
+
+    def test_funnel_pinches_near_pill_narrower_than_far_edge(self):
+        mid = ml.compute_funnel_frame(
+            self.src,
+            self.bottom_pill,
+            0.45,
+            direction="minimize",
+            slices=24,
+            style="funnel",
+            edge="bottom",
+        )
+        far_w = mid["slices"][0]["dst"][2]
+        near_w = mid["slices"][-1]["dst"][2]
+        self.assertLess(near_w, far_w)
+        self.assertGreater(near_w, self.bottom_pill.w - 1.0)
+        self.assertLess(far_w, self.src.w + 1.0)
+
+    def test_restore_is_reverse_of_minimize(self):
+        f_start = ml.compute_funnel_frame(
+            self.src, self.bottom_pill, 0.0, direction="restore", slices=16, edge="bottom"
+        )
+        f_end = ml.compute_funnel_frame(
+            self.src, self.bottom_pill, 1.0, direction="restore", slices=16, edge="bottom"
+        )
+        self.assertAlmostEqual(f_start["effective_progress"], 1.0, places=6)
+        self.assertAlmostEqual(f_end["effective_progress"], 0.0, places=6)
+        self.assertAlmostEqual(f_start["slices"][0]["dst"][2], self.bottom_pill.w, places=3)
+        self.assertAlmostEqual(f_end["slices"][0]["dst"][2], self.src.w, places=3)
+
+    def test_all_four_edges_and_auto_inference(self):
+        cases = [
+            ("bottom", self.bottom_pill),
+            ("top", self.top_pill),
+            ("left", self.left_pill),
+            ("right", self.right_pill),
+        ]
+        for expected_edge, pill in cases:
+            inferred = ml.infer_edge(self.src, pill, self.bounds)
+            self.assertEqual(inferred, expected_edge)
+            mid = ml.compute_funnel_frame(
+                self.src, pill, 0.5, direction="minimize", slices=16, edge="auto", bounds=self.bounds
+            )
+            self.assertEqual(mid["edge"], expected_edge)
+            self.assertEqual(len(mid["slices"]), 16)
+            for sl in mid["slices"]:
+                dx, dy, dw, dh = sl["dst"]
+                self.assertGreaterEqual(dx, self.bounds.x - 1e-6)
+                self.assertGreaterEqual(dy, self.bounds.y - 1e-6)
+                self.assertLessEqual(dx + dw, self.bounds.right + 1e-6)
+                self.assertLessEqual(dy + dh, self.bounds.bottom + 1e-6)
+                self.assertGreaterEqual(dw, 0.0)
+                self.assertGreaterEqual(dh, 0.0)
+
+    def test_bounds_clamping_with_offscreen_window(self):
+        offscreen = ml.Rect(-300, -100, 900, 700)
+        frame = ml.compute_funnel_frame(
+            offscreen, self.bottom_pill, 0.2, direction="minimize", slices=16, bounds=self.bounds
+        )
+        for sl in frame["slices"]:
+            dx, dy, dw, dh = sl["dst"]
+            self.assertGreaterEqual(dx, self.bounds.x)
+            self.assertGreaterEqual(dy, self.bounds.y)
+            self.assertLessEqual(dx + dw, self.bounds.right)
+            self.assertLessEqual(dy + dh, self.bounds.bottom)
+
+    def test_all_styles_differ_mid_animation(self):
+        widths = {}
+        for style in ml.VALID_STYLES:
+            f = ml.compute_funnel_frame(
+                self.src, self.bottom_pill, 0.4, slices=20, style=style, edge="bottom"
+            )
+            widths[style] = round(f["slices"][5]["dst"][2], 4)
+        self.assertEqual(len(set(widths.values())), len(ml.VALID_STYLES))
+
+
+class TestGeometryAndCli(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.env = os.environ.copy()
+        self.env["XDG_CONFIG_HOME"] = os.path.join(self.tmp.name, "config")
+        self.env["XDG_RUNTIME_DIR"] = os.path.join(self.tmp.name, "run")
+        self.env["XDG_STATE_HOME"] = os.path.join(self.tmp.name, "state")
+        self.env.pop("WAYLAND_DISPLAY", None)
+        self.geom_path = os.path.join(self.env["XDG_RUNTIME_DIR"], "demiarch", "bar", "geometry.json")
+        os.makedirs(os.path.dirname(self.geom_path), exist_ok=True)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _run_cli(self, *args):
+        return subprocess.run(
+            [sys.executable, MAGIC_LAMP_PATH, *args],
+            env=self.env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    def _write_geometry(self, payload):
+        with open(self.geom_path, "w", encoding="utf-8") as fh:
+            json.dump(payload, fh)
+
+    def test_pill_geometry_lookup_and_fallbacks(self):
+        self._write_geometry(
+            {
+                "updated_at": time.time(),
+                "windows": {
+                    "0xabc1": {"x": 800, "y": 1040, "w": 140, "h": 36, "monitor": "DP-1", "workspace": 1}
+                },
+                "workspaces": {
+                    "1": {"x": 760, "y": 1040, "w": 40, "h": 36, "monitor": "DP-1"},
+                    "2": {"x": 960, "y": 1040, "w": 40, "h": 36, "monitor": "DP-1"},
+                },
+            }
+        )
+        rect, mon, kind = ml.lookup_pill_geometry("0xABC1", workspace=1, geometry_path=self.geom_path)
+        self.assertEqual(kind, "window")
+        self.assertEqual(mon, "DP-1")
+        self.assertEqual((rect.x, rect.y, rect.w, rect.h), (800, 1040, 140, 36))
+
+        rect2, mon2, kind2 = ml.lookup_pill_geometry("0xdead", workspace=2, geometry_path=self.geom_path)
+        self.assertEqual(kind2, "workspace")
+        self.assertEqual((rect2.x, rect2.y, rect2.w, rect2.h), (960, 1040, 40, 36))
+
+        self._write_geometry({"updated_at": time.time() - 200000, "windows": {"0xabc1": {"x": 1, "y": 1, "w": 10, "h": 10}}})
+        self.assertEqual(ml.lookup_pill_geometry("0xabc1", geometry_path=self.geom_path), (None, None, None))
+
+        os.unlink(self.geom_path)
+        self.assertEqual(ml.lookup_pill_geometry("0xabc1", geometry_path=self.geom_path), (None, None, None))
+
+    def test_cli_status_config_toggle_set_and_last(self):
+        r = self._run_cli("status", "--json")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        st = json.loads(r.stdout)
+        self.assertTrue(st["enabled"])
+        self.assertEqual(st["duration_ms"], 260)
+        self.assertFalse(st["geometry_available"])
+
+        r_plain = self._run_cli("status")
+        self.assertEqual(r_plain.returncode, 0)
+        self.assertIn("magic-lamp: enabled", r_plain.stdout)
+
+        self.assertEqual(self._run_cli("disable").returncode, 0)
+        self.assertFalse(json.loads(self._run_cli("config", "--json").stdout)["enabled"])
+        self.assertEqual(self._run_cli("toggle").returncode, 0)
+        self.assertTrue(json.loads(self._run_cli("config", "--json").stdout)["enabled"])
+
+        self.assertEqual(self._run_cli("set", "duration_ms", "180").returncode, 0)
+        self.assertEqual(self._run_cli("set", "style", "suction").returncode, 0)
+        self.assertEqual(self._run_cli("set", "curve", "ease_out_quint").returncode, 0)
+        cfg = json.loads(self._run_cli("config", "--json").stdout)
+        self.assertEqual(cfg["duration_ms"], 180)
+        self.assertEqual(cfg["style"], "suction")
+        self.assertEqual(cfg["curve"], "ease_out_quint")
+
+        self.assertNotEqual(self._run_cli("set", "duration_ms", "10").returncode, 0)
+        self.assertNotEqual(self._run_cli("set", "bogus_key", "1").returncode, 0)
+
+        last = json.loads(self._run_cli("last", "--json").stdout)
+        self.assertEqual(last["action"], "set")
+        self.assertEqual(last["status"], "error")
+
+        self.assertEqual(self._run_cli("reset").returncode, 0)
+        self.assertEqual(json.loads(self._run_cli("config", "--json").stdout)["duration_ms"], 260)
+
+    def test_cli_animate_dry_run_with_geometry_and_fallback(self):
+        self._write_geometry(
+            {
+                "updated_at": time.time(),
+                "windows": {
+                    "0x1234": {"x": 850, "y": 1040, "w": 110, "h": 36, "monitor": "DP-1", "workspace": 1}
+                },
+                "workspaces": {},
+            }
+        )
+        r = self._run_cli(
+            "animate", "minimize", "0x1234",
+            "--source", "100,100,800,600",
+            "--dry-run", "--json",
+        )
+        self.assertEqual(r.returncode, 0, r.stderr)
+        data = json.loads(r.stdout)
+        self.assertTrue(data["ok"])
+        self.assertTrue(data["dry_run"])
+        self.assertEqual(data["pill_source"], "window")
+        self.assertEqual(data["edge"], "bottom")
+        self.assertIn("0.50", data["samples"])
+
+        r_fb = self._run_cli(
+            "animate", "restore", "0x9999",
+            "--source", "100,100,800,600",
+            "--dry-run", "--json",
+        )
+        self.assertEqual(r_fb.returncode, 0)
+        fb = json.loads(r_fb.stdout)
+        self.assertFalse(fb["ok"])
+        self.assertEqual(fb["reason"], "pill_geometry_unavailable")
+
+        self._run_cli("disable")
+        r_dis = self._run_cli(
+            "animate", "minimize", "0x1234",
+            "--source", "100,100,800,600",
+            "--dry-run", "--json",
+        )
+        self.assertEqual(r_dis.returncode, 0)
+        self.assertEqual(json.loads(r_dis.stdout)["reason"], "disabled")
+
+    def test_active_animation_cancel_and_cleanup(self):
+        old_rt = os.environ.get("XDG_RUNTIME_DIR")
+        os.environ["XDG_RUNTIME_DIR"] = self.env["XDG_RUNTIME_DIR"]
+        try:
+            sleeper = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+            try:
+                ml.register_active_animation("0xbeef", pid=sleeper.pid)
+                self.assertEqual(ml.count_active_animations(), 1)
+                cancelled = ml.cancel_active_animation("0xbeef")
+                self.assertTrue(cancelled)
+                sleeper.wait(timeout=3)
+                self.assertEqual(ml.count_active_animations(), 0)
+            finally:
+                if sleeper.poll() is None:
+                    sleeper.kill()
+                    sleeper.wait()
+        finally:
+            if old_rt is None:
+                os.environ.pop("XDG_RUNTIME_DIR", None)
+            else:
+                os.environ["XDG_RUNTIME_DIR"] = old_rt
+
+
+class TestMinimizeShIntegration(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.bin_dir = os.path.join(self.tmp.name, "bin")
+        self.mock_dir = os.path.join(self.tmp.name, "mock")
+        os.makedirs(self.bin_dir, exist_ok=True)
+        os.makedirs(self.mock_dir, exist_ok=True)
+        self.event_log = os.path.join(self.mock_dir, "events.log")
+
+        hyprctl = os.path.join(self.bin_dir, "hyprctl")
+        with open(hyprctl, "w", encoding="utf-8") as fh:
+            fh.write(
+                "#!/usr/bin/env bash\n"
+                "set -u\n"
+                "if [[ ${1:-} == -j ]]; then shift; fi\n"
+                "case ${1:-} in\n"
+                "  clients) cat \"$MOCK/clients.json\" ;;\n"
+                "  activewindow)\n"
+                "    a=$(cat \"$MOCK/active\" 2>/dev/null || true)\n"
+                "    if [[ -n $a ]]; then jq --arg a \"$a\" '[.[] | select(.address == $a)][0] // {}' \"$MOCK/clients.json\"\n"
+                "    else echo '{}'; fi ;;\n"
+                "  activeworkspace) echo '{\"name\":\"1\",\"id\":1}' ;;\n"
+                "  dispatch)\n"
+                "    shift; d=$*\n"
+                "    echo \"HYPR:$d\" >> \"$EVENT_LOG\"\n"
+                "    python3 - \"$MOCK\" \"$d\" <<'PY'\n"
+                "import json, re, sys\n"
+                "m, d = sys.argv[1], sys.argv[2]\n"
+                "path = m + \"/clients.json\"\n"
+                "cl = json.load(open(path))\n"
+                "def find(a): return next((c for c in cl if c[\"address\"] == a), None)\n"
+                "t = re.search(r'window\\.tag\\(\\{ window = \"address:(0x[0-9a-fA-F]+)\", tag = \"([-+])([^\"]+)\"', d)\n"
+                "if t:\n"
+                "    c = find(t.group(1))\n"
+                "    if c is not None:\n"
+                "        tags = c.setdefault(\"tags\", [])\n"
+                "        if t.group(2) == \"+\" and t.group(3) not in tags: tags.append(t.group(3))\n"
+                "        elif t.group(2) == \"-\" and t.group(3) in tags: tags.remove(t.group(3))\n"
+                "json.dump(cl, open(path, \"w\"))\n"
+                "PY\n"
+                "    ;;\n"
+                "esac\n"
+            )
+        os.chmod(hyprctl, 0o755)
+
+        self.stub_lamp = os.path.join(self.bin_dir, "stub-magic-lamp")
+        with open(self.stub_lamp, "w", encoding="utf-8") as fh:
+            fh.write(
+                "#!/usr/bin/env bash\n"
+                "echo \"LAMP:$*\" >> \"$EVENT_LOG\"\n"
+                "exit \"${STUB_LAMP_EXIT:-0}\"\n"
+            )
+        os.chmod(self.stub_lamp, 0o755)
+
+        with open(os.path.join(self.mock_dir, "clients.json"), "w", encoding="utf-8") as fh:
+            json.dump(
+                [
+                    {
+                        "address": "0xa",
+                        "workspace": {"id": 1, "name": "1"},
+                        "tags": [],
+                        "at": [120, 80],
+                        "size": [900, 600],
+                        "floating": True,
+                        "fullscreen": 0,
+                        "focusHistoryID": 0,
+                    }
+                ],
+                fh,
+            )
+        with open(os.path.join(self.mock_dir, "active"), "w", encoding="utf-8") as fh:
+            fh.write("0xa")
+
+        self.env = os.environ.copy()
+        self.env["PATH"] = f"{self.bin_dir}:{self.env.get('PATH', '')}"
+        self.env["MOCK"] = self.mock_dir
+        self.env["EVENT_LOG"] = self.event_log
+        self.env["XDG_RUNTIME_DIR"] = os.path.join(self.tmp.name, "run")
+        self.env["DEMIARCH_MAGIC_LAMP_BIN"] = self.stub_lamp
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _read_events(self):
+        if not os.path.isfile(self.event_log):
+            return []
+        with open(self.event_log, "r", encoding="utf-8") as fh:
+            return [line.strip() for line in fh if line.strip()]
+
+    def test_minimize_and_restore_hook_ordering(self):
+        r1 = subprocess.run([MINIMIZE_SH_PATH, "minimize", "0xa"], env=self.env, check=False)
+        self.assertEqual(r1.returncode, 0)
+        for _ in range(30):
+            ev = self._read_events()
+            if any("LAMP:animate minimize 0xa" in e for e in ev):
+                break
+            time.sleep(0.02)
+        ev = self._read_events()
+        cap_idx = next(i for i, e in enumerate(ev) if e.startswith("LAMP:capture 0xa --rect 120,80,900,600"))
+        tag_idx = next(i for i, e in enumerate(ev) if "+demiarch-minimized" in e)
+        anim_idx = next(i for i, e in enumerate(ev) if "LAMP:animate minimize 0xa --source 120,80,900,600 --workspace 1" in e)
+        self.assertLess(cap_idx, tag_idx)
+        self.assertLess(tag_idx, anim_idx)
+
+        r2 = subprocess.run([MINIMIZE_SH_PATH, "restore", "0xa"], env=self.env, check=False)
+        self.assertEqual(r2.returncode, 0)
+        ev2 = self._read_events()
+        rest_anim_idx = next(i for i, e in enumerate(ev2) if "LAMP:animate restore 0xa --source 120,80,900,600 --workspace 1" in e)
+        untag_idx = next(i for i, e in enumerate(ev2) if "-demiarch-minimized" in e)
+        self.assertLess(rest_anim_idx, untag_idx)
+
+    def test_failing_magic_lamp_does_not_break_minimize_or_restore(self):
+        self.env["STUB_LAMP_EXIT"] = "1"
+        r1 = subprocess.run([MINIMIZE_SH_PATH, "minimize", "0xa"], env=self.env, check=False)
+        self.assertEqual(r1.returncode, 0)
+        with open(os.path.join(self.mock_dir, "clients.json"), encoding="utf-8") as fh:
+            cl = json.load(fh)
+        self.assertIn("demiarch-minimized", cl[0]["tags"])
+
+        r2 = subprocess.run([MINIMIZE_SH_PATH, "restore", "0xa"], env=self.env, check=False)
+        self.assertEqual(r2.returncode, 0)
+        with open(os.path.join(self.mock_dir, "clients.json"), encoding="utf-8") as fh:
+            cl2 = json.load(fh)
+        self.assertNotIn("demiarch-minimized", cl2[0]["tags"])
+
+    def test_disable_env_skips_magic_lamp(self):
+        self.env["DEMIARCH_MAGIC_LAMP_DISABLE"] = "1"
+        r1 = subprocess.run([MINIMIZE_SH_PATH, "minimize", "0xa"], env=self.env, check=False)
+        self.assertEqual(r1.returncode, 0)
+        ev = self._read_events()
+        self.assertFalse(any(e.startswith("LAMP:") for e in ev))
+
+
+class TestWiringAndDocs(unittest.TestCase):
+    def test_profiles_link_magic_lamp(self):
+        for prof in (FLOATING_PROFILE, TILING_PROFILE):
+            with open(prof, encoding="utf-8") as fh:
+                text = fh.read()
+            self.assertIn("shared/hypr/magic-lamp.py:hypr/magic-lamp.py", text)
+
+    def test_rules_lua_has_magic_lamp_layer_rule(self):
+        with open(RULES_LUA_PATH, encoding="utf-8") as fh:
+            text = fh.read()
+        self.assertIn('name = "magic-lamp-overlay"', text)
+        self.assertIn('namespace = "^demiarch-magic-lamp$"', text)
+        self.assertIn("no_anim = true", text)
+
+    def test_docs_exist_and_linked(self):
+        self.assertTrue(os.path.isfile(DOCS_PATH))
+        with open(DOCS_README, encoding="utf-8") as fh:
+            readme = fh.read()
+        self.assertIn("magic-lamp.md", readme)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
