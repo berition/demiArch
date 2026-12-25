@@ -1754,5 +1754,15 @@ check "update: no relog prompt when the session matches or none is running (#187
 check "update: a dry run shows the relog prompt but sends no notification (#187)" \
   prompt_dry_run_sends_no_notification
 
+# demiarch update --choose-branch lists main, then staging, then the other branches by recency
+# (demiArch #181, #271).
+branch_tests() {
+  local out rc=0
+  out=$(bash "$repo/tests/test-update-branch-181.sh" 2>&1) || rc=$?
+  printf '%s\n' "$out" | grep -v '^ok ' || true
+  (( rc == 0 ))
+}
+check "update --choose-branch: branch list order and picks (#181, #271)" branch_tests
+
 echo "$passed passed, $failed failed"
 (( failed == 0 ))

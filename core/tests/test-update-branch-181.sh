@@ -102,7 +102,7 @@ pick_by_number_follows_branch() {
   fresh_machine
   local before; before=$(state_text)
   run_update 1 3 --choose-branch || { cat "$FAKE/out"; return 1; }
-  [[ $(listed_order) == "staging main feat/try-this fix-other " ]] || { listed_order; return 1; }
+  [[ $(listed_order) == "main staging feat/try-this fix-other " ]] || { listed_order; return 1; }
   follows feat/try-this || { cat "$FAKE/out"; return 1; }
   out_has -- '--ref feat/try-this is used for this run' || { cat "$FAKE/out"; return 1; }
   [[ $(state_text) == "$before" ]]
@@ -117,7 +117,7 @@ pick_by_name_with_slash() {
 
 pick_staging_by_number() {
   fresh_machine
-  run_update 1 1 --choose-branch || { cat "$FAKE/out"; return 1; }
+  run_update 1 2 --choose-branch || { cat "$FAKE/out"; return 1; }
   follows staging || { cat "$FAKE/out"; return 1; }
 }
 
@@ -148,7 +148,7 @@ no_terminal_lists_and_stops() {
   local rc=0
   run_update 0 '' --choose-branch || rc=$?
   (( rc != 0 )) || { cat "$FAKE/out"; return 1; }
-  [[ $(listed_order) == "staging main feat/try-this fix-other " ]] || { cat "$FAKE/out"; return 1; }
+  [[ $(listed_order) == "main staging feat/try-this fix-other " ]] || { cat "$FAKE/out"; return 1; }
   out_has 'no terminal to choose a branch; run demiarch update --ref BRANCH' || return 1
   ! out_has 'would download'
 }
@@ -184,7 +184,7 @@ unreachable_repo_stops() {
 
 check "--choose-branch: a number picks that branch for this run, state unchanged" pick_by_number_follows_branch
 check "--choose-branch: a branch name with a slash can be typed" pick_by_name_with_slash
-check "--choose-branch: staging is listed first and can be picked" pick_staging_by_number
+check "--choose-branch: main is listed first, then staging, and staging can be picked" pick_staging_by_number
 check "--choose-branch: Enter cancels and changes nothing" enter_cancels
 check "--choose-branch: a number out of range or an unknown name changes nothing" bad_pick_changes_nothing
 check "--choose-branch: without a terminal it lists the branches and stops" no_terminal_lists_and_stops
@@ -192,6 +192,84 @@ check "--choose-branch with --ref is refused" ref_together_is_refused
 check "plain update does not ask for a branch" plain_update_asks_nothing
 check "update --help mentions --choose-branch" help_names_choose_branch
 check "--choose-branch: an unreachable repository stops before changing anything" unreachable_repo_stops
+
+
+# ─────────────────────────────────────────────── branch order: main, staging, then recency (#271) ──
+# dated_branch REPO BRANCH DATE: a branch whose tip commit has committer date DATE.
+dated_branch() {
+  local r=$1 b=$2 d=$3
+  git -C "$r" -c user.name=t -c user.email=t@t checkout -q -b "$b" main
+  echo "branch $b" > "$r/BRANCH"
+  git -C "$r" -c user.name=t -c user.email=t@t add -A
+  GIT_AUTHOR_DATE="$d" GIT_COMMITTER_DATE="$d" \
+    git -C "$r" -c user.name=t -c user.email=t@t commit -qm "$b"
+}
+
+# list_branches REPO: the branch list --choose-branch prints without a terminal, in order.
+list_branches() {
+  local saved=$remote
+  remote=$1
+  fresh_machine
+  run_update 0 '' --choose-branch || true
+  remote=$saved
+  listed_order
+}
+
+order_repo=$work/order-remote
+mkdir -p "$order_repo"
+cp -a "$repo" "$order_repo/core"
+git -C "$order_repo" init -q -b main
+git -C "$order_repo" -c user.name=t -c user.email=t@t add -A
+GIT_AUTHOR_DATE='2026-01-01T00:00:00Z' GIT_COMMITTER_DATE='2026-01-01T00:00:00Z' \
+  git -C "$order_repo" -c user.name=t -c user.email=t@t commit -qm main
+dated_branch "$order_repo" staging '2026-06-01T00:00:00Z'
+# Names run opposite to recency, so an alphabetical list would be caught.
+dated_branch "$order_repo" alpha-old '2026-02-01T00:00:00Z'
+dated_branch "$order_repo" mid-branch '2026-03-01T00:00:00Z'
+dated_branch "$order_repo" zeta-new '2026-04-01T00:00:00Z'
+# Two branches updated at the same moment: the tie goes by name.
+dated_branch "$order_repo" tie-b '2026-03-15T00:00:00Z'
+dated_branch "$order_repo" tie-a '2026-03-15T00:00:00Z'
+git -C "$order_repo" -c user.name=t -c user.email=t@t checkout -q main
+
+recency_order() {
+  [[ $(list_branches "$order_repo") == "main staging zeta-new tie-a tie-b mid-branch alpha-old " ]] \
+    || { list_branches "$order_repo"; return 1; }
+}
+
+missing_main_or_staging() {
+  local r=$work/no-main
+  rm -rf "$r"; cp -a "$order_repo" "$r"
+  git -C "$r" update-ref -d refs/heads/main
+  [[ $(list_branches "$r") == "staging zeta-new tie-a tie-b mid-branch alpha-old " ]] \
+    || { list_branches "$r"; return 1; }
+  r=$work/no-staging
+  rm -rf "$r"; cp -a "$order_repo" "$r"
+  git -C "$r" update-ref -d refs/heads/staging
+  [[ $(list_branches "$r") == "main zeta-new tie-a tie-b mid-branch alpha-old " ]] \
+    || { list_branches "$r"; return 1; }
+}
+
+# When the commit dates cannot be read (the shallow fetch fails) the list still shows main,
+# then staging, then the other branches by name.
+dates_unavailable_falls_back_to_names() {
+  local stubdir=$work/git-stub real
+  real=$(command -v git)
+  mkdir -p "$stubdir"
+  cat > "$stubdir/git" <<EOF
+#!/usr/bin/env bash
+for a in "\$@"; do [[ \$a == --depth=1 ]] && exit 1; done
+exec "$real" "\$@"
+EOF
+  chmod +x "$stubdir/git"
+  local got
+  got=$(PATH="$stubdir:$PATH" list_branches "$order_repo")
+  [[ $got == "main staging alpha-old mid-branch tie-a tie-b zeta-new " ]] || { echo "$got"; return 1; }
+}
+
+check "--choose-branch: main, then staging, then the other branches newest first, ties by name (#271)" recency_order
+check "--choose-branch: a missing main or staging keeps the rest in recency order (#271)" missing_main_or_staging
+check "--choose-branch: without commit dates the other branches fall back to name order (#271)" dates_unavailable_falls_back_to_names
 
 echo "$passed passed, $failed failed"
 (( failed == 0 ))
