@@ -737,11 +737,14 @@ A reboot is needed so the system does not keep running mismatched versions. Rest
 }
 
 # ──────────────────────────────────────────────────────────────────── branch picker (#181) ──
-# remote_branches URL: the repository's branch names, one per line: staging first, then main,
-# then the others by name.
+# remote_branches URL: the repository's branch names, one per line: main first, then staging,
+# then the others by most recently updated commit first (ties by name) (#271). The commit dates
+# come from a shallow fetch of the branch tips into a temporary bare repository, so no GitHub
+# API calls are needed. When the dates cannot be read, the others stay in name order.
 remote_branches() {
-  local url=$1 out name b
-  local -a branches=()
+  local url=$1 out name b tmp='' dates_ok=''
+  local -a branches=() rest=()
+  local -A dates=()
   command -v git >/dev/null || return 1
   out=$(GIT_TERMINAL_PROMPT=0 git ls-remote --heads "$url" 2>/dev/null) || return 1
   while read -r _ name; do
@@ -751,11 +754,33 @@ remote_branches() {
     branches+=("$name")
   done <<< "$out"
   (( ${#branches[@]} )) || return 1
-  for b in "${branches[@]}"; do [[ $b == staging ]] && printf '%s\n' "$b"; done
-  for b in "${branches[@]}"; do [[ $b == main ]] && printf '%s\n' "$b"; done
-  while IFS= read -r b; do
-    [[ $b == staging || $b == main ]] || printf '%s\n' "$b"
-  done < <(printf '%s\n' "${branches[@]}" | LC_ALL=C sort)
+
+  if tmp=$(mktemp -d 2>/dev/null) && GIT_TERMINAL_PROMPT=0 git init -q --bare "$tmp" 2>/dev/null \
+      && GIT_TERMINAL_PROMPT=0 git -C "$tmp" fetch -q --depth=1 --no-tags "$url" \
+        '+refs/heads/*:refs/heads/*' 2>/dev/null; then
+    while read -r name b; do
+      [[ $name =~ ^[0-9]+$ ]] || continue
+      dates[$b]=$name
+    done < <(git -C "$tmp" for-each-ref --format='%(committerdate:unix) %(refname:strip=2)' refs/heads 2>/dev/null)
+    (( ${#dates[@]} )) && dates_ok=1
+  fi
+  [[ -n $tmp ]] && rm -rf "$tmp"
+
+  for b in main staging; do
+    for name in "${branches[@]}"; do [[ $name == "$b" ]] && printf '%s\n' "$b"; done
+  done
+  for b in "${branches[@]}"; do
+    [[ $b == main || $b == staging ]] && continue
+    rest+=("$b")
+  done
+  (( ${#rest[@]} )) || return 0
+  if [[ -n $dates_ok ]]; then
+    # A branch whose date is missing sorts after the dated ones, then by name.
+    for b in "${rest[@]}"; do printf '%s\t%s\n' "${dates[$b]:-0}" "$b"; done \
+      | LC_ALL=C sort -t $'\t' -k1,1nr -k2,2 | cut -f2-
+  else
+    printf '%s\n' "${rest[@]}" | LC_ALL=C sort
+  fi
   return 0
 }
 
