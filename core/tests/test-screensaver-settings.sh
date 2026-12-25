@@ -59,10 +59,11 @@ export XDG_RUNTIME_DIR=$work/run PATH=$work/bin:$PATH
 
 run() { bash "$ss" "$@" > "$work/out" 2> "$work/err"; }
 out() { cat "$work/out"; }
-defaults=$'enabled: on\ntimeout: 5m (300 seconds)\neffects: random\nart: logo\nscreen-off: off\nlock: off'
+defaults=$'enabled: on\ntimeout: 5m (300 seconds)\neffects: random\nart: logo\nscreen-off: off\nlock: off
+mouse-dismiss: on'
 
 # ─────────────────────────────────────────────────────────────────────────── defaults ──
-check "defaults: status prints on, 5 minutes, random effects, the logo, no screen off, no lock" \
+check "defaults: status prints on, 5 minutes, random effects, the logo, no screen off, no lock, mouse dismiss on" \
   'run status && [[ $(out) == "$defaults" ]]'
 check "defaults: nothing is written until a setting changes" '[[ ! -e $config ]]'
 run write-idle-config
@@ -274,8 +275,9 @@ PATH=$path3 bash "$ss" start >/dev/null 2>&1
 check "already running: start leaves rofi alone and opens no second screensaver" '[[ -e $MOCK/rofi-open ]] && ! grep -q -- "-x rofi" "$MOCK/pkill" && ! grep -q "exec_cmd" "$MOCK/hyprctl"'
 rm -f "$MOCK/screensaver-up" "$MOCK/rofi-open"
 
-# run: the mocked active window is "other". Without rofi the screensaver ends (as before);
-# with rofi open it keeps drawing until the timeout ends it.
+# run: the mocked active window is "other". Without rofi the screensaver ends (as before).
+# With rofi open it ends too: an open rofi no longer keeps the screensaver running in the
+# background with the cursor hidden (#280).
 # The mock tte above is a bash script, so pgrep -x tte never sees it and run never reaches its
 # focus check. For these checks tte is a small binary named tte that logs and stays up 1.5 s.
 if command -v script >/dev/null && command -v gcc >/dev/null; then
@@ -307,11 +309,34 @@ C
   touch "$MOCK/rofi-open"
   draw3 6; rc_rofi=$?
   n_rofi=$(grep -c . "$MOCK/tte")
-  check "run: with rofi open, the screensaver keeps drawing instead of closing (#239)" '[[ $rc_rofi == 124 ]] && (( n_rofi > n_none ))'
+  check "run: with rofi open and another window active, the screensaver ends (#280)" '[[ $rc_rofi != 124 ]] && (( n_rofi >= 1 ))'
   rm -f "$MOCK/rofi-open"
 else
   echo "skip run focus checks for rofi: script (util-linux) or gcc is missing"
 fi
+
+# mouse-dismiss setting (#280)
+bash "$ss" reset >/dev/null 2>&1
+check "mouse-dismiss: on by default" '[[ $(bash "$ss" get mouse-dismiss) == on ]] && bash "$ss" status | grep -qx "mouse-dismiss: on"'
+bash "$ss" mouse-dismiss off >/dev/null 2>&1
+check "mouse-dismiss: off is saved in screensaver.conf and shown by get and status" \
+  'grep -qx "mouse-dismiss=off" "$config" && [[ $(bash "$ss" get mouse-dismiss) == off ]] && bash "$ss" status | grep -qx "mouse-dismiss: off"'
+bash "$ss" lock on >/dev/null 2>&1
+check "mouse-dismiss: saving another setting keeps mouse-dismiss=off" 'grep -qx "mouse-dismiss=off" "$config" && grep -qx "lock=on" "$config"'
+bash "$ss" mouse-dismiss maybe >/dev/null 2>&1; rc=$?
+check "mouse-dismiss: a value other than on or off is refused" '[[ $rc == 1 ]] && grep -qx "mouse-dismiss=off" "$config"'
+bash "$ss" mouse-dismiss on >/dev/null 2>&1
+check "mouse-dismiss: on again" '[[ $(bash "$ss" get mouse-dismiss) == on ]]'
+bash "$ss" mouse-dismiss off >/dev/null 2>&1
+bash "$ss" reset >/dev/null 2>&1
+check "mouse-dismiss: reset goes back to on" '[[ $(bash "$ss" get mouse-dismiss) == on ]]'
+printf 'mouse-dismiss=maybe\n' >> "$config"
+check "mouse-dismiss: an invalid saved value falls back to on" '[[ $(bash "$ss" get mouse-dismiss) == on ]]'
+bash "$ss" reset >/dev/null 2>&1
+check "settings app: --dump includes mouse-dismiss" \
+  'python3 "$hypr/screensaver-settings.py" --dump | jq -e ".\"mouse-dismiss\" == \"on\"" >/dev/null'
+check "settings app: the window has the End on mouse movement switch, which runs screensaver.sh mouse-dismiss" \
+  'grep -q "End on mouse movement" "$hypr/screensaver-settings.py" && grep -qF "[\"mouse-dismiss\", \"on\" if state else \"off\"]" "$hypr/screensaver-settings.py"'
 
 echo
 echo "$passed passed, $failed failed"
