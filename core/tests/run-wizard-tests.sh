@@ -643,6 +643,84 @@ PY
   }
 
   check "live activity and sub-step lines stay inside the panel with tabs, wide characters and emoji" progress_lines_stay_inside_the_panel
+
+  # The desktop stage keeps moving across the desktop parts, and names the part being
+  # installed and any AUR or package build running in it (#22). Before, the first part's
+  # post-transaction hooks took the bar to the end of the desktop stage, and the sub-step
+  # stayed on that hook while the other parts and the AUR builds ran.
+  desktop_progress_follows_desktop_parts() {
+    local log=$work/desktop-parts.log after_fonts browser_hooks aur_build later steam n k
+    # shellcheck source=core/lib/packages.sh
+    source "$DEMIARCH_ROOT/lib/packages.sh"
+    DEMIARCH_PROFILE=floating
+    n=$(wiz_desktop_parts | sort -u | wc -l)
+    (( n >= 20 )) || { echo "  expected the floating desktop parts, got $n"; return 1; }
+
+    printf '%s\n' '==> Installing the desktop' '' '==> Desktop: Floating starting mode' > "$log"
+    wiz_parse_progress_log "$log" desktop 6 1
+    [[ $WIZ_STAGE_FRAC == 5 && $WIZ_SUBSTEP == 'Starting desktop and app setup' ]] || return 1
+
+    printf '%s\n' '' '==> Fonts' ':: Retrieving packages...' \
+      ' downloading noto-fonts-1-1-any.pkg.tar.zst...' ':: Processing package changes...' \
+      '(1/4) installing noto-fonts' '(4/4) installing ttf-dejavu' \
+      ':: Running post-transaction hooks...' '(2/2) Updating fontconfig cache...' >> "$log"
+    wiz_parse_progress_log "$log" desktop 6 1
+    after_fonts=$WIZ_STAGE_FRAC
+    [[ $WIZ_SUBSTEP == 'Fonts: Hook (2/2): Updating fontconfig cache...' ]] || { echo "  sub [$WIZ_SUBSTEP]"; return 1; }
+    # The first part's hooks finish the first part, not the whole desktop stage.
+    (( after_fonts > 5 && after_fonts < 15 )) || { echo "  after Fonts: frac $after_fonts"; return 1; }
+
+    printf '%s\n' '' '==> Browser' ':: Retrieving packages...' '(1/2) installing base-devel' \
+      ':: Running post-transaction hooks...' '(1/1) Arming ConditionNeedsUpdate...' >> "$log"
+    wiz_parse_progress_log "$log" desktop 6 1
+    browser_hooks=$WIZ_STAGE_FRAC
+    (( browser_hooks > after_fonts + 20 )) || { echo "  after Browser hooks: frac $browser_hooks"; return 1; }
+    [[ $WIZ_SUBSTEP == 'Browser: Hook (1/1): Arming ConditionNeedsUpdate...' ]] || { echo "  sub [$WIZ_SUBSTEP]"; return 1; }
+
+    printf '%s\n' '' '==> Building from the AUR (vetted, see packages/aur-vetted.list): brave-origin-bin' \
+      '' '==> Building brave-origin-bin' '==> Making package: brave-origin-bin 1.2.3-1 (Thu Dec 24 12:00:00 2026)' \
+      '==> Starting build()...' >> "$log"
+    wiz_parse_progress_log "$log" desktop 6 1
+    aur_build=$WIZ_STAGE_FRAC
+    [[ $WIZ_SUBSTEP == 'Browser: Building brave-origin-bin from the AUR: Starting build()' ]] || { echo "  sub [$WIZ_SUBSTEP]"; return 1; }
+    (( aur_build >= browser_hooks )) || return 1
+
+    # Later parts keep moving the bar, and a long build log does not hide the current part.
+    printf '%s\n' '' '==> Files' ':: Retrieving packages...' '(1/3) installing nautilus' >> "$log"
+    for (( k = 0; k < 150; k++ )); do printf 'build output line %d\n' "$k" >> "$log"; done
+    wiz_parse_progress_log "$log" desktop 6 1
+    later=$WIZ_STAGE_FRAC
+    [[ $WIZ_SUBSTEP == 'Files: Package (1/3): installing nautilus' ]] || { echo "  sub [$WIZ_SUBSTEP]"; return 1; }
+    (( later > aur_build )) || { echo "  files: frac $later, before $aur_build"; return 1; }
+
+    # Wallpaper colors and the terminal are installed early for fastfetch. Their headers
+    # appear again later and must not send the progress back to them.
+    printf '%s\n' '(3/3) installing gvfs-mtp' ':: Running post-transaction hooks...' \
+      '' '==> Terminal' 'already installed' '' '==> Steam' '(1/1) installing steam' >> "$log"
+    wiz_parse_progress_log "$log" desktop 6 1
+    steam=$WIZ_STAGE_FRAC
+    [[ $WIZ_SUBSTEP == 'Steam: Package (1/1): installing steam' ]] || { echo "  sub [$WIZ_SUBSTEP]"; return 1; }
+    (( steam > later && steam <= 95 )) || { echo "  steam: frac $steam"; return 1; }
+
+    # The live activity feed still shows the latest log lines.
+    [[ ${WIZ_FEED_LINES[*]-} == *'(1/1) installing steam' ]]
+  }
+
+  # Without the desktop profiles (wizard.sh sourced on its own) the desktop stage keeps the
+  # plain package progress.
+  desktop_progress_without_profiles_keeps_package_progress() {
+    bash -c '
+      set -euo pipefail
+      source "$1/lib/wizard.sh"
+      printf "%s\n" "==> Installing the desktop" "==> Fonts" ":: Running post-transaction hooks..." \
+        "(2/2) Updating fontconfig cache..." > "$2"
+      wiz_parse_progress_log "$2" desktop 6 1
+      [[ $WIZ_STAGE_FRAC == 99 && $WIZ_SUBSTEP == "Hook (2/2): Updating fontconfig cache..." ]]
+    ' _ "$DEMIARCH_ROOT" "$work/desktop-plain.log"
+  }
+
+  check "desktop progress follows the desktop parts and names AUR builds" desktop_progress_follows_desktop_parts
+  check "desktop progress without the profiles keeps plain package progress" desktop_progress_without_profiles_keeps_package_progress
   printf '%s %s\n' "$passed" "$failed" > "$work/library-counts"
 )
 read -r passed failed < "$work/library-counts"
