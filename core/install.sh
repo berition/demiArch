@@ -117,6 +117,8 @@ on_exit() {
 }
 trap on_exit EXIT
 
+INSTALL_ARGS=("$@")
+CHANNEL_FLAG_GIVEN=''
 DRY_RUN=${DEMIARCH_DRY_RUN:-}
 [[ $DRY_RUN == 0 ]] && DRY_RUN=''
 NO_TUI=${DEMIARCH_PLAIN:-}
@@ -127,9 +129,10 @@ while (( $# )); do
     -p|--plain|--no-tui) NO_TUI=1 ;;
     -y|--yes)     DEMIARCH_YES=yes; NO_TUI=1 ;;
     --channel)    (( $# >= 2 )) && [[ -n $2 ]] || die "--channel needs a name (for example main or staging)"
-                  DEMIARCH_CHANNEL=$2; shift ;;
+                  DEMIARCH_CHANNEL=$2; CHANNEL_FLAG_GIVEN=1; shift ;;
     --channel=*)  DEMIARCH_CHANNEL=${1#--channel=}
-                  [[ -n $DEMIARCH_CHANNEL ]] || die "--channel needs a name (for example main or staging)" ;;
+                  [[ -n $DEMIARCH_CHANNEL ]] || die "--channel needs a name (for example main or staging)"
+                  CHANNEL_FLAG_GIVEN=1 ;;
     -h|--help)    awk '/^# ─/ { n++; next } n == 1 { sub(/^# ?/, ""); print } n > 1 { exit }' \
                     "${BASH_SOURCE[0]}"; exit 0 ;;
     *)            die "unknown option $1 (try --help)" ;;
@@ -173,6 +176,192 @@ if [[ -n ${DEMIARCH_CHANNEL:-} ]]; then
 elif [[ -z ${DEMIARCH_REF:-} || ${DEMIARCH_REF:-} == main ]]; then
   INSTALL_CHANNEL=main
 fi
+# ───────────────────────────────────────────────────────────── channel and version (#200) ──
+# The guided installer asks which channel or version to install, unless it was already chosen
+# with --channel, --version or --choose (the bootstrap then sets DEMIARCH_CHANNEL_CHOSEN=1),
+# or this installer was started by that page after switching to the chosen ref.
+# When the choice is not what this copy is, the chosen branch or release tag is downloaded and
+# its core/install.sh takes over, with the choice marked as made so it is not asked again.
+
+# install_pinned_release: the stable release the bootstrap at the repo root pins, or empty.
+install_pinned_release() {
+  local file=$REPOSITORY_DIRECTORY/install.sh
+  [[ -r $file ]] || return 0
+  sed -n 's/^[[:space:]]*local -r release_tag=\([^[:space:]]*\).*/\1/p' "$file" | head -n1
+}
+
+# install_pinned_sha256: the SHA-256 the bootstrap pins for that release, or empty.
+install_pinned_sha256() {
+  local file=$REPOSITORY_DIRECTORY/install.sh
+  [[ -r $file ]] || return 0
+  awk '/local -r pinned_tarball_sha256=/ { getline; gsub(/[^0-9a-fA-F]/, ""); print; exit }' "$file"
+}
+
+# install_running_source: what this copy of the installer is, as "tag:TAG", "branch:NAME" or
+# "current" (a checkout, or a copy the bootstrap did not describe).
+install_running_source() {
+  if [[ -n ${DEMIARCH_RELEASE:-} ]]; then
+    printf 'tag:%s' "$DEMIARCH_RELEASE"
+  elif [[ -n $INSTALL_CHANNEL && $INSTALL_CHANNEL != main ]]; then
+    printf 'branch:%s' "$INSTALL_CHANNEL"
+  else
+    printf 'current'
+  fi
+}
+
+# install_choice_source CHANNEL RELEASE: the source a choice installs from. Stable (main with
+# no release tag) is the pinned release, as the bootstrap downloads it.
+install_choice_source() {
+  local channel=$1 release=$2 pinned
+  if [[ -n $release ]]; then
+    printf 'tag:%s' "$release"
+  elif [[ $channel != main ]]; then
+    printf 'branch:%s' "$channel"
+  else
+    pinned=$(install_pinned_release)
+    if [[ -n $pinned ]]; then printf 'tag:%s' "$pinned"; else printf 'branch:main'; fi
+  fi
+}
+
+# install_choice_matches SOURCE RUNNING: true when SOURCE is what is already running.
+install_choice_matches() {
+  local source=$1 running=$2 pinned
+  [[ $source == "$running" ]] && return 0
+  # Without a release or channel from the bootstrap, this copy is taken as it is: choosing
+  # stable keeps it.
+  pinned=$(install_pinned_release)
+  if [[ $running == current && -n $pinned && $source == "tag:$pinned" ]]; then
+    return 0
+  fi
+  return 1
+}
+
+# install_fetch_source SOURCE DEST: download and unpack SOURCE into DEST/demiarch.
+# Prints the reason and returns 1 on failure.
+install_fetch_source() {
+  local source=$1 dest=$2 repo url expected='' actual kind=${1%%:*} name=${1#*:}
+  repo=${DEMIARCH_REPO_URL:-https://github.com/berition/demiArch}
+  repo=${repo%/}
+  if [[ $kind == tag ]]; then url=$repo/archive/refs/tags/$name.tar.gz
+  else url=$repo/archive/refs/heads/$name.tar.gz; fi
+  curl -fsSL --proto '=https,file' --retry 3 -o "$dest/demiarch.tar.gz" "$url" || {
+    printf 'could not download %s' "$url"; return 1; }
+  if [[ $kind == tag && $name == "$(install_pinned_release)" && $url != file://* ]]; then
+    expected=$(install_pinned_sha256)
+    actual=$(sha256sum "$dest/demiarch.tar.gz" | cut -d' ' -f1)
+    if [[ -n $expected && ${expected,,} != "$actual" ]]; then
+      printf 'checksum mismatch for %s' "$url"; return 1
+    fi
+  fi
+  mkdir -p "$dest/demiarch"
+  tar -xzf "$dest/demiarch.tar.gz" -C "$dest/demiarch" --strip-components=1 || {
+    printf 'could not unpack %s' "$url"; return 1; }
+  [[ -r $dest/demiarch/core/install.sh ]] || {
+    printf '%s does not contain core/install.sh' "$url"; return 1; }
+}
+
+# install_switch_source SOURCE CHANNEL RELEASE: hand over to SOURCE's installer. The choice
+# travels in the environment (DEMIARCH_CHANNEL, DEMIARCH_RELEASE, DEMIARCH_CHANNEL_CHOSEN),
+# never as a new option, so an older release that does not know this page still installs it.
+install_switch_source() {
+  local source=$1 channel=$2 release=$3 work reason=''
+  work=$(mktemp -d "${TMPDIR:-/tmp}/demiarch-switch.XXXXXX")
+  if (( WIZ_ACTIVE )); then wiz_leave; fi
+  printf '\n\033[1;34m==>\033[0m Switching the installer to %s\n' "${source#*:}"
+  if ! reason=$(install_fetch_source "$source" "$work"); then
+    printf '\033[1;31merror:\033[0m %s. Nothing on your drives was changed.\n' "$reason" >&2
+    rm -rf "$work"
+    exit 1
+  fi
+  export DEMIARCH_CHANNEL=$channel
+  export DEMIARCH_CHANNEL_CHOSEN=1
+  if [[ -n $release ]]; then
+    export DEMIARCH_RELEASE=$release
+  elif [[ $channel == main ]]; then
+    release=$(install_pinned_release)
+    if [[ -n $release ]]; then export DEMIARCH_RELEASE=$release; else unset DEMIARCH_RELEASE; fi
+  else
+    unset DEMIARCH_RELEASE
+  fi
+  # A DEMIARCH_REF from the environment would override the chosen channel in state.conf.
+  unset DEMIARCH_REF
+  # The download stays in place: the new installer runs from it.
+  trap - EXIT
+  exec bash "$work/demiarch/core/install.sh" "${INSTALL_ARGS[@]}"
+}
+
+# install_apply_choice CHANNEL RELEASE: keep this copy, or switch to the chosen source.
+install_apply_choice() {
+  local channel=$1 release=$2 source running
+  source=$(install_choice_source "$channel" "$release")
+  running=$(install_running_source)
+  INSTALL_CHANNEL=$channel
+  if [[ -n $release ]]; then
+    DEMIARCH_RELEASE=$release
+  elif [[ $channel != main ]]; then
+    unset DEMIARCH_RELEASE
+  fi
+  install_choice_matches "$source" "$running" && return 0
+  install_switch_source "$source" "$channel" "$release"
+}
+
+# wiz_screen_channel: ask for stable, staging, or a release tag. Sets INSTALL_CHOICE_CHANNEL
+# and INSTALL_CHOICE_RELEASE. Returns 1 when the person backs out.
+wiz_screen_channel() {
+  local sel=0 pinned running tag rc
+  pinned=$(install_pinned_release)
+  running=$(install_running_source)
+  local tag_default=$pinned
+  case $running in
+    branch:main|current) sel=0 ;;
+    branch:*) sel=1 ;;
+    tag:*) if [[ -z $pinned || $running == "tag:$pinned" ]]; then sel=0
+           else sel=2; tag_default=${running#tag:}; fi ;;
+  esac
+  while true; do
+    rc=0
+    wiz_menu Welcome "Which demiArch do you want to install?" \
+      "Stable is the latest release. Staging follows the testing branch. Nothing is downloaded unless you pick something other than what is running now." \
+      "$sel" \
+      "Stable|The latest stable release${pinned:+ ($pinned)}, update channel main" \
+      "Staging|The staging branch, for testing what comes next" \
+      "A specific release|Type a release tag, for example ${pinned:-v0.1.22}" || rc=$?
+    (( rc == 0 )) || return 1
+    case $WIZ_CHOICE in
+      0) INSTALL_CHOICE_CHANNEL=main INSTALL_CHOICE_RELEASE=''; return 0 ;;
+      1) INSTALL_CHOICE_CHANNEL=staging INSTALL_CHOICE_RELEASE=''; return 0 ;;
+      2)
+        if wiz_input Welcome "Which release?" \
+          "Type the release tag to install, for example ${pinned:-v0.1.22}." \
+          "Release tag" "$tag_default" 0 '' 0; then
+          tag=$WIZ_VALUE
+          [[ $tag =~ ^[0-9]+\.[0-9] ]] && tag=v$tag
+          if [[ $tag =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ && $tag != *..* ]]; then
+            INSTALL_CHOICE_CHANNEL=main INSTALL_CHOICE_RELEASE=$tag
+            return 0
+          fi
+          wiz_message Welcome "That isn't a release tag" \
+            "A release tag looks like ${pinned:-v0.1.22}. Nothing was changed." Back || true
+        fi
+        sel=2
+        ;;
+    esac
+  done
+}
+
+# install_maybe_choose_channel: the wizard page, when the channel or version is not chosen yet.
+install_maybe_choose_channel() {
+  (( WIZ_ACTIVE )) || return 0
+  [[ -z ${DEMIARCH_CHANNEL_CHOSEN:-} && -z $CHANNEL_FLAG_GIVEN ]] || return 0
+  if wiz_screen_channel; then
+    install_apply_choice "$INSTALL_CHOICE_CHANNEL" "$INSTALL_CHOICE_RELEASE"
+    export DEMIARCH_CHANNEL_CHOSEN=1
+  else
+    wiz_quit_prompt || true
+    install_maybe_choose_channel
+  fi
+}
+
 if [[ -n ${DEMIARCH_LOCAL_CONF:-} ]]; then
   [[ -r $DEMIARCH_LOCAL_CONF ]] || die "DEMIARCH_LOCAL_CONF: can't read $DEMIARCH_LOCAL_CONF"
 fi
@@ -449,6 +638,7 @@ pick_drives() {
 # The guided pages ask every question here, with Back and a review page, and set the same
 # variables the plain questions below would. From then on the two ways are the same script.
 if (( WIZ_ACTIVE )); then
+  install_maybe_choose_channel
   wiz_questions
   hardware_choose_gpu_packages "$HW_KERNELS"
   if [[ -n $DRY_RUN ]]; then wiz_leave; else wiz_install_begin; fi

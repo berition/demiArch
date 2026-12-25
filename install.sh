@@ -110,6 +110,11 @@ EOF
   local channel=${DEMIARCH_CHANNEL:-}
   local version=${DEMIARCH_VERSION:-}
   local choose=''
+  # 1 when the channel or version was named before the installer starts (--channel,
+  # --version, --choose, or DEMIARCH_CHANNEL / DEMIARCH_VERSION). The installer wizard then
+  # does not ask for it again (#200).
+  local choice_explicit=''
+  [[ -n $channel || -n $version ]] && choice_explicit=1
   local -a forward_args=()
 
   while (( $# )); do
@@ -125,20 +130,24 @@ EOF
       --channel)
         (( $# >= 2 )) && [[ -n $2 ]] || die "--channel needs a name (for example main or staging)"
         channel=$2
+        choice_explicit=1
         shift
         ;;
       --channel=*)
         channel=${1#--channel=}
         [[ -n $channel ]] || die "--channel needs a name (for example main or staging)"
+        choice_explicit=1
         ;;
       --version)
         (( $# >= 2 )) && [[ -n $2 ]] || die "--version needs a release tag (for example $release_tag)"
         version=$2
+        choice_explicit=1
         shift
         ;;
       --version=*)
         version=${1#--version=}
         [[ -n $version ]] || die "--version needs a release tag (for example $release_tag)"
+        choice_explicit=1
         ;;
       --choose)
         choose=1
@@ -164,6 +173,7 @@ touched. (A dry run works anywhere: add --dry-run.)"
   fi
 
   if [[ -n $choose ]]; then
+    choice_explicit=1
     local prompt_in=${DEMIARCH_BOOTSTRAP_IN:-/dev/tty}
     { exec 3< "$prompt_in"; } 2>/dev/null \
       || die "--choose needs a terminal; pass --channel or --version instead"
@@ -272,6 +282,11 @@ $actual_sha256. Nothing was changed."
   # Tell core/install.sh which update channel the installed system should follow, and which
   # release tag it came from when installing a tagged release.
   export DEMIARCH_CHANNEL=$channel
+  if [[ -n $choice_explicit ]]; then
+    export DEMIARCH_CHANNEL_CHOSEN=1
+  else
+    unset DEMIARCH_CHANNEL_CHOSEN
+  fi
   if [[ -z ${DEMIARCH_TARBALL_URL:-} ]]; then
     if [[ -n $version ]]; then
       export DEMIARCH_RELEASE=$version
