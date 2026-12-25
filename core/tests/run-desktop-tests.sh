@@ -2572,5 +2572,9 @@ check "packages: pacman.conf and snapshot mirror list stay mode 0644 after snaps
 check "Waybar pill corners match Hyprland's squircle rounding (#190)" \
   bash "$repo/tests/test-waybar-rounding-190.sh"
 
+# Waybar restart animation (demiArch #273).
+check "Waybar opens and closes with a fade, with slightly slower layer fades (#273)" \
+  bash "$repo/tests/test-waybar-restart-animation-273.sh"
+
 printf '\n%d passed, %d failed\n' "$passed" "$failed"
 (( failed == 0 ))
