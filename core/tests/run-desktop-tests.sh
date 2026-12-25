@@ -2306,6 +2306,11 @@ check "screensaver settings: command line, saved settings, generated hypridle co
 # and keeps no scrollback, through flags on its own command line only (mocked).
 check "screensaver terminal: no scrollbar and no scrollback, normal terminal config untouched (mocked)" \
   bash "$repo/tests/test-screensaver-scroll-194.sh"
+# Screensaver with rofi open, fullscreen, cursor restore and mouse dismiss (demiArch #280):
+# rofi is closed (SIGKILL when it ignores SIGTERM), the screensaver windows are made fullscreen
+# and focused, the cursor is restored on exit, and mouse movement ends it (mocked).
+check "screensaver with rofi, fullscreen, cursor restore and mouse dismiss (mocked)" \
+  bash "$repo/tests/test-screensaver-rofi-280.sh"
 # Startup manager (demiArch #162): the Startup settings app in the registry, the command line
 # and saved list, launching each item onto its chosen workspace, the dry run, and the last action.
 check "startup manager: command line, saved items, workspace launch, dry run and hub entry (mocked)" \

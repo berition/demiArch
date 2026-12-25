@@ -3,8 +3,8 @@
 
 Turn the screensaver on or off, set the idle time before it starts, choose which effects
 play (or the random mix), use custom ASCII art instead of the demiArch logo (or switch back),
-preview it, optionally turn the screen off a while after it starts, and optionally lock when
-it starts (off by default).
+preview it, optionally turn the screen off a while after it starts, optionally lock when
+it starts (off by default), and choose whether moving the mouse ends it (on by default).
 
 Every change goes through screensaver.sh, so the window and the command line behave the same.
 
@@ -29,7 +29,7 @@ def run_script(args):
 def read_settings():
     """The settings as {key: value}, values as screensaver.sh get prints them."""
     out = {}
-    for key in ("enabled", "timeout", "effects", "art", "screen-off", "lock"):
+    for key in ("enabled", "timeout", "effects", "art", "screen-off", "lock", "mouse-dismiss"):
         res = run_script(["get", key])
         out[key] = res.stdout.strip()
     return out
@@ -146,6 +146,11 @@ class ScreensaverSettings:
         self.lock = self.switch_row(card, "Lock when the screensaver starts",
                                     "Off by default: idle does not lock", self.on_lock)
 
+        card = self.card(box)
+        self.mouse_dismiss = self.switch_row(card, "End on mouse movement",
+                                             "Moving the mouse ends the screensaver (on by default)",
+                                             self.on_mouse_dismiss)
+
         self.reload()
 
     # ------------------------------------------------------------------ widgets
@@ -201,6 +206,7 @@ class ScreensaverSettings:
         self.off_amount.set_sensitive(off != "off")
         self.off_unit.set_sensitive(off != "off")
         self.lock.set_active(s["lock"] == "on")
+        self.mouse_dismiss.set_active(s["mouse-dismiss"] == "on")
         self.loading = False
 
     def apply(self, args, ok_text):
@@ -288,9 +294,16 @@ class ScreensaverSettings:
                        "Locks when the screensaver starts" if state else "Does not lock on idle")
         return False
 
+    def on_mouse_dismiss(self, _s, state):
+        if not self.loading:
+            self.apply(["mouse-dismiss", "on" if state else "off"],
+                       "Moving the mouse ends the screensaver" if state
+                       else "Moving the mouse does not end the screensaver")
+        return False
+
     def on_preview(self, _b=None):
         subprocess.Popen(["bash", SCRIPT, "preview"])
-        self.win.set_status("Preview started. Press any key to end it.")
+        self.win.set_status("Preview started. Press any key or move the mouse to end it.")
 
     def on_reset(self, _b=None):
         self.apply(["reset"], "Back to the defaults")

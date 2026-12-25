@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The screensaver, the way Omarchy does it: the demiArch logo drawn by terminaltexteffects
 # (tte) in a fullscreen Ghostty on every screen. hypridle starts it after five minutes; any key,
-# or moving focus away, ends it. Nothing locks on idle; locking is manual.
+# moving the mouse, or moving focus away, ends it. Nothing locks on idle; locking is manual.
 #
 #   screensaver.sh start   one Ghostty per screen (does nothing if one is already up, or if
 #                          the screensaver is turned off)
@@ -21,8 +21,11 @@
 #   screensaver.sh art FILE|logo       custom ASCII art instead of the demiArch logo, or back
 #   screensaver.sh screen-off TIME|off turn the screen off this long after it starts (default off)
 #   screensaver.sh lock on|off         lock when it starts (default off)
+#   screensaver.sh mouse-dismiss on|off
+#                                      moving the mouse ends it (default on)
 #   screensaver.sh reset               back to the defaults
-#   screensaver.sh get KEY             one value (enabled, timeout, effects, art, screen-off, lock)
+#   screensaver.sh get KEY             one value (enabled, timeout, effects, art, screen-off, lock,
+#                                      mouse-dismiss)
 #
 # The logo is the dA mark, ~/.config/hypr/screensaver.txt (screensaver-small.txt on small
 # screens). It fades from the wallpaper's primary color (matugen) into the demiArch cyan.
@@ -45,7 +48,8 @@ all_effects=(beams binarypath blackhole bouncyballs bubbles burn colorshift crum
   print rain randomsequence rings scattered slice slide spotlights spray swarm sweep
   unstable vhstape waves wipe)
 
-# Defaults: on, after 5 minutes, the demiArch logo, random effects, no screen off, no lock.
+# Defaults: on, after 5 minutes, the demiArch logo, random effects, no screen off, no lock,
+# mouse movement ends it.
 default_for() {
   case $1 in
     enabled)    printf on ;;
@@ -54,9 +58,10 @@ default_for() {
     art)        printf logo ;;
     screen-off) printf off ;;
     lock)       printf off ;;
+    mouse-dismiss) printf on ;;
   esac
 }
-keys=(enabled timeout effects art screen-off lock)
+keys=(enabled timeout effects art screen-off lock mouse-dismiss)
 
 die() { echo "screensaver.sh: $*" >&2; exit 1; }
 
@@ -66,7 +71,7 @@ known_effect() { local e; for e in "${all_effects[@]}"; do [[ $e == "$1" ]] && r
 valid() {
   local key=$1 v=$2 e
   case $key in
-    enabled|lock) [[ $v == on || $v == off ]] ;;
+    enabled|lock|mouse-dismiss) [[ $v == on || $v == off ]] ;;
     timeout)      [[ $v =~ ^[0-9]+$ ]] && (( v >= 10 && v <= 86400 )) ;;
     screen-off)   [[ $v == off ]] || { [[ $v =~ ^[0-9]+$ ]] && (( v >= 10 && v <= 86400 )); } ;;
     art)          [[ $v == logo || ( $v == /* && -s $v ) ]] ;;
@@ -184,6 +189,7 @@ status() {
   t=$(get screen-off)
   if [[ $t == off ]]; then printf 'screen-off: off\n'; else printf 'screen-off: %s (%s seconds)\n' "$(show_time "$t")" "$t"; fi
   printf 'lock: %s\n' "$(get lock)"
+  printf 'mouse-dismiss: %s\n' "$(get mouse-dismiss)"
 }
 
 set_enabled() {
@@ -247,6 +253,11 @@ set_lock() {
   save lock "$v"; apply_idle
 }
 
+set_mouse_dismiss() {
+  local v; v=$(on_off "${1:-}") || die "mouse-dismiss needs on or off"
+  save mouse-dismiss "$v"
+}
+
 reset() {
   rm -f "$config" "$art_copy"
   apply_idle
@@ -268,17 +279,90 @@ settings_window() {
 usage() { sed -n '2,/^set /{ /^#/s/^# \{0,1\}//p }' "$0"; }
 
 # ─────────────────────────────────────────────────────────────────────────── screensaver ──
-# close_rofi: an open rofi menu is a layer-shell surface that keeps keyboard focus, so the
-# screensaver window never becomes the active window and the focus check in run ends it after
-# a moment. Close this account's rofi first, and give it a moment to go away (#239).
-close_rofi() {
-  pgrep -u "$uid" -x rofi >/dev/null || return 0
-  pkill -u "$uid" -x rofi 2>/dev/null
+# rofi_pids: pids of this account's open rofi menus, as far as they can be listed. Every menu in
+# demiArch (the app drawer, the power menu, Settings, Update channel, ...) runs the rofi binary,
+# so its process name is "rofi". A rofi layer (namespace "rofi") whose process has another name
+# is found through the pid hyprctl layers reports. The backdrop (namespace
+# "demiarch-rofi-backdrop") is not a menu: its watcher, rofi-backdrop.py, runs for the whole
+# session and hides the backdrop by itself once no rofi is open, so it is left alone.
+rofi_pids() {
+  local pid layers
+  {
+    pgrep -u "$uid" -x rofi 2>/dev/null
+    layers=$(hyprctl layers -j 2>/dev/null)
+    if [[ -n $layers ]]; then
+      for pid in $(jq -r '.. | objects | select(.namespace? == "rofi") | .pid // empty' <<< "$layers" 2>/dev/null); do
+        [[ $pid =~ ^[0-9]+$ ]] && (( pid > 1 )) && [[ $(stat -c %u "/proc/$pid" 2>/dev/null) == "$uid" ]] && echo "$pid"
+      done
+    fi
+  } | sort -un
+  return 0
+}
+
+rofi_open() {
+  pgrep -u "$uid" -x rofi >/dev/null 2>&1 && return 0
+  [[ -n $(rofi_pids) ]]
+}
+
+# signal_rofi TERM|KILL: send the signal to every open rofi of this account.
+signal_rofi() {
+  local pid
+  pkill "-$1" -u "$uid" -x rofi 2>/dev/null
+  for pid in $(rofi_pids); do kill "-$1" "$pid" 2>/dev/null; done
+  return 0
+}
+
+# wait_rofi_gone TRIES: wait up to TRIES * 0.05 s for every rofi to exit.
+wait_rofi_gone() {
   local _
-  for _ in 1 2 3 4 5 6 7 8 9 10; do
-    pgrep -u "$uid" -x rofi >/dev/null || return 0
+  for (( _ = 0; _ < $1; _++ )); do
+    rofi_open || return 0
     sleep 0.05
   done
+  ! rofi_open
+}
+
+# close_rofi: an open rofi menu is a layer-shell surface that keeps keyboard focus. While such a
+# layer has focus, Hyprland gives a newly opened window no initial focus, and it skips the
+# window's fullscreen rule in that case, so in Tiling mode the screensaver opened as a tiled
+# window in the background (#280). Close this account's rofi before the screensaver windows
+# open, and wait until it is gone. SIGTERM first; if rofi is still there after about 0.5 s,
+# SIGKILL, and wait again (#239, #280).
+close_rofi() {
+  rofi_open || return 0
+  signal_rofi TERM
+  wait_rofi_gone 10 && return 0
+  signal_rofi KILL
+  wait_rofi_gone 10 || echo "screensaver.sh: rofi did not close" >&2
+  return 0
+}
+
+# screensaver_windows: addresses of the screensaver windows (clients -j).
+screensaver_windows() {
+  hyprctl clients -j 2>/dev/null | jq -r --arg c "$class" \
+    '.[] | select(.class == $c or .initialClass == $c) | .address' 2>/dev/null
+}
+
+# show_on_top [TRIES]: make every screensaver window fullscreen and focus one of them. The
+# "screensaver" window rule (rules.lua) already asks for fullscreen, but Hyprland does not
+# apply it when the window opens without initial focus, for example while a rofi layer still
+# holds the keyboard. Setting fullscreen and focus here covers that case too (#280). Without
+# TRIES it returns at once when no screensaver window is listed yet.
+show_on_top() {
+  local tries=${1:-0} addr first="" _ clients
+  for (( _ = 0; ; _++ )); do
+    clients=$(hyprctl clients -j 2>/dev/null)
+    # No window list (hyprctl missing or failing): nothing to do.
+    jq -e 'type == "array"' <<< "$clients" >/dev/null 2>&1 || return 0
+    first=$(screensaver_windows | head -n1)
+    [[ -n $first ]] && break
+    (( _ < tries )) || return 0
+    sleep 0.05
+  done
+  for addr in $(screensaver_windows); do
+    hyprctl dispatch "hl.dsp.window.fullscreen({ window = \"address:$addr\", mode = \"fullscreen\", action = \"set\" })" >/dev/null 2>&1
+  done
+  hyprctl dispatch "hl.dsp.focus({ window = \"address:$first\" })" >/dev/null 2>&1
   return 0
 }
 
@@ -305,6 +389,8 @@ start() {
 --scrollbar=never --scrollback-limit=0 -e $0 run\")" >/dev/null
   done
   hyprctl dispatch "hl.dsp.focus({ monitor = \"$focused\" })" >/dev/null
+  # Give the windows up to about 2 s to map, then put them fullscreen and on top.
+  show_on_top 40
 }
 
 # color NAME DEFAULT: a six-digit hex color from the matugen Hyprland colors, or DEFAULT.
@@ -314,17 +400,59 @@ color() {
   printf '%s' "${hex:-$2}"
 }
 
-# in_focus: the screensaver window is the active window. When it is not, but a rofi menu of
-# this account is open (opened while the screensaver runs, or not closed yet), the layer-shell
-# menu holds keyboard focus and the active window is whatever was focused before. That is not
-# the user moving to another window, so the screensaver stays (#239).
+# in_focus: the screensaver window is the active window. Anything else, an open rofi menu
+# included, ends the screensaver: an open rofi used to keep it running in the background with
+# the cursor hidden (#280).
 in_focus() {
-  hyprctl activewindow -j 2>/dev/null | jq -e ".class == \"$class\"" >/dev/null && return 0
-  pgrep -u "$uid" -x rofi >/dev/null
+  hyprctl activewindow -j 2>/dev/null | jq -e ".class == \"$class\"" >/dev/null
+}
+
+# show_cursor: the pointer is visible again.
+show_cursor() {
+  hyprctl eval 'hl.config({ cursor = { invisible = false } })' >/dev/null 2>&1
+}
+
+# Mouse movement (#280). mouse_dismiss is on or off; the pointer position is read with
+# hyprctl cursorpos. For mouse_grace seconds after the screensaver starts, movement only moves
+# the reference point, so the click that opened Preview does not end it. After that, moving
+# more than mouse_threshold pixels (Manhattan distance) from the reference point ends it;
+# smaller jitter does not.
+mouse_grace=1
+mouse_threshold=10
+mouse_dismiss=on
+mouse_ref=""
+mouse_started=0
+
+cursor_pos() {
+  local pos
+  pos=$(hyprctl cursorpos 2>/dev/null) || return 1
+  pos=${pos// /}
+  [[ $pos =~ ^-?[0-9]+,-?[0-9]+$ ]] || return 1
+  printf '%s' "$pos"
+}
+
+now_ms() {
+  local t=${EPOCHREALTIME/[^0-9]/}
+  printf '%s' "$(( 10#$t / 1000 ))"
+}
+
+mouse_moved() {
+  local pos dx dy
+  [[ $mouse_dismiss == on ]] || return 1
+  pos=$(cursor_pos) || return 1
+  if [[ -z $mouse_ref ]] || (( $(now_ms) - mouse_started < mouse_grace * 1000 )); then
+    mouse_ref=$pos
+    return 1
+  fi
+  dx=$(( ${pos%,*} - ${mouse_ref%,*} ))
+  dy=$(( ${pos#*,} - ${mouse_ref#*,} ))
+  (( dx < 0 )) && dx=$(( -dx ))
+  (( dy < 0 )) && dy=$(( -dy ))
+  (( dx + dy > mouse_threshold ))
 }
 
 stop() {
-  hyprctl eval 'hl.config({ cursor = { invisible = false } })' >/dev/null 2>&1
+  show_cursor
   pkill -u "$uid" -x tte 2>/dev/null
   pkill -u "$uid" -f -- "--class=$class" 2>/dev/null
   exit 0
@@ -335,6 +463,8 @@ run() {
   local a b effect file=$logo art choice
   a=$(color m_primary b9a8f7) b=4fd8ff   # lavender from the wallpaper colors into demiArch cyan
   trap stop INT TERM HUP QUIT
+  # However run ends (stop, a signal, the terminal closing, an error), the cursor comes back.
+  trap show_cursor EXIT
   choice=$(get effects)
   if [[ $choice == random ]]; then effects=("${all_effects[@]}"); else read -ra effects <<< "$choice"; fi
   art=$(get art)
@@ -344,6 +474,12 @@ run() {
   elif (( $(tput cols) < 46 || $(tput lines) < 26 )) && [[ -f $small ]]; then file=$small; fi
   hyprctl eval 'hl.config({ cursor = { invisible = true } })' >/dev/null 2>&1
   printf '\e[?25l'
+  mouse_dismiss=$(get mouse-dismiss)
+  mouse_started=$(now_ms)
+  mouse_ref=$(cursor_pos) || mouse_ref=""
+  # The window rule may not have made this window fullscreen (see show_on_top).
+  show_on_top
+  local checked=0
   while true; do
     # tte prep_canvas writes a full terminal of rows, then a trailing newline. At the
     # canvas height that reaches the bottom row, each finished effect scrolls into
@@ -354,7 +490,10 @@ run() {
       --anchor-canvas c --anchor-text c "$effect" --final-gradient-stops "$a" "$b" \
       --final-gradient-direction horizontal 2>/dev/null &
     while pgrep -u "$uid" -x tte >/dev/null; do
-      if read -rsn 1 -t 2 || ! in_focus; then stop; fi
+      # Short waits, so mouse movement is noticed quickly.
+      if read -rsn 1 -t 0.2 || ! in_focus || mouse_moved; then stop; fi
+      # For the first seconds, keep checking that the window is fullscreen and focused.
+      if (( checked < 15 )); then checked=$(( checked + 1 )); show_on_top; fi
     done
   done
 }
@@ -374,6 +513,7 @@ case ${1:-start} in
   art)       set_art "${2:-}" ;;
   screen-off) set_screen_off "${2:-}" ;;
   lock)      set_lock "${2:-}" ;;
+  mouse-dismiss) set_mouse_dismiss "${2:-}" ;;
   reset)     reset ;;
   get)       get_cmd "${2:-}" ;;
   write-idle-config) write_idle_conf ;;
