@@ -290,10 +290,13 @@ start() {
   focused=$(hyprctl monitors -j | jq -r '.[] | select(.focused) | .name')
   for m in $(hyprctl monitors -j | jq -r '.[].name'); do
     hyprctl dispatch "hl.dsp.focus({ monitor = \"$m\" })" >/dev/null
-    # The terminal grid rarely matches the screen size. Keep explicit padding at zero and
-    # balance the leftover equally, so the gap is the same on opposite sides (#165).
+    # The terminal grid rarely matches the screen size. With no explicit padding, a grid that
+    # fills the width leaves the leftover only above and below, which looks accidental. Give
+    # every edge the same explicit padding (in points, so it scales with the display), and
+    # still balance the leftover equally, so all four sides have a clear, even margin (#195).
     hyprctl dispatch "hl.dsp.exec_cmd(\"ghostty --class=$class --background=#000000 \
---background-opacity=1 --window-padding-x=0 --window-padding-y=0 --window-padding-balance=equal \
+--background-opacity=1 --window-padding-x=32 --window-padding-y=32 --window-padding-balance=equal \
+--window-padding-color=background \
 --cursor-style-blink=false --confirm-close-surface=false --gtk-single-instance=false -e $0 run\")" >/dev/null
   done
   hyprctl dispatch "hl.dsp.focus({ monitor = \"$focused\" })" >/dev/null

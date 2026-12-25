@@ -89,7 +89,11 @@ check "off: start (from hypridle) opens nothing" '! grep -q "exec_cmd" "$MOCK/hy
 run preview
 check "off: preview still opens the screensaver" 'grep -q "exec_cmd.*--class=org.demiarch.screensaver" "$MOCK/hyprctl"'
 check "preview: Ghostty centers the terminal grid with equal leftover padding (#165)" \
-  'grep -q -- "--window-padding-x=0" "$MOCK/hyprctl" && grep -q -- "--window-padding-y=0" "$MOCK/hyprctl" && grep -q -- "--window-padding-balance=equal" "$MOCK/hyprctl"'
+  'grep -q -- "--window-padding-balance=equal" "$MOCK/hyprctl"'
+check "preview: Ghostty keeps the same explicit padding on all four sides of the grid (#195)" \
+  'px=$(grep -o -- "--window-padding-x=[0-9]*" "$MOCK/hyprctl" | head -n1 | cut -d= -f2); py=$(grep -o -- "--window-padding-y=[0-9]*" "$MOCK/hyprctl" | head -n1 | cut -d= -f2); [[ -n $px && $px == "$py" ]] && (( px > 0 )) && ! grep -qE -- "--window-padding-[xy]=0( |$)" "$MOCK/hyprctl"'
+check "preview: the screensaver padding uses the black background color (#195)" \
+  'grep -q -- "--window-padding-color=background" "$MOCK/hyprctl" && grep -q -- "--background=#000000" "$MOCK/hyprctl"'
 run enable
 check "on: enable saves enabled=on" 'grep -qx "enabled=on" "$config"'
 bash "$ss" frobnicate >/dev/null 2>&1; rc=$?
