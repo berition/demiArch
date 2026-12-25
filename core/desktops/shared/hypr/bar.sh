@@ -1,95 +1,98 @@
 #!/usr/bin/env bash
-# Start, show, hide, toggle or restart the Waybar bar. Super+Shift+B toggles it.
+# Start, show, hide, toggle, reload, restart, or configure demiarch-bar (demiArch #278).
+# Super+Shift+B toggles it.
 #
-#   bar.sh start    start the bar (hidden if ~/.config/hypr/bar.hide exists)
-#   bar.sh toggle   hide or show the bar, starting it if needed
-#   bar.sh show     make sure the bar is visible
-#   bar.sh hide     hide the bar
-#   bar.sh restart  restart a running bar so rendered config changes take effect
+#   bar.sh start            start demiarch-bar (hidden if ~/.config/hypr/bar.hide exists)
+#   bar.sh toggle           hide or show the bar, starting it if needed
+#   bar.sh show             make sure the bar is visible
+#   bar.sh hide             hide the bar
+#   bar.sh reload           reload matugen colors & settings in-place (SIGUSR2)
+#   bar.sh restart          restart a running bar (fades out and back in)
+#   bar.sh status [--json]  show current bar state, config, and last action
+#   bar.sh last             print the last recorded action
+#   bar.sh oled [...]       inspect or toggle OLED pixel-shift mode (off by default)
+#   bar.sh get|set|geometry|reset [...]  inspect or change bar settings via CLI
 #
-# Create the empty file ~/.config/hypr/bar.hide to start with the bar hidden. Waybar hides
-# and shows itself on SIGUSR1, so the bar keeps running while it is hidden.
+# Create the empty file ~/.config/hypr/bar.hide to start with the bar hidden. demiarch-bar
+# owns the initial bar.hide check on startup and toggles visibility on SIGUSR1, so the bar
+# keeps running while hidden without any post-launch double-toggle.
 set -euo pipefail
 
+script_dir=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)
 hide_file=${XDG_CONFIG_HOME:-$HOME/.config}/hypr/bar.hide
 state_file=${XDG_RUNTIME_DIR:-/tmp}/demiarch-bar.hidden
+pid_file=${XDG_RUNTIME_DIR:-/tmp}/demiarch-bar/pid
 
-running() { pgrep -x -u "$(id -u)" waybar >/dev/null; }
-
-workspace_count() {
-  local cfg=${XDG_CONFIG_HOME:-$HOME/.config}/demiarch/startup.json n=""
-  if [[ -f $cfg ]] && command -v jq >/dev/null 2>&1; then
-    n=$(jq -r 'if type == "object" and (.workspace_count | type) == "number" then .workspace_count else empty end' "$cfg" 2>/dev/null || true)
-  fi
-  if [[ $n =~ ^[0-9]+$ ]] && (( n >= 1 && n <= 10 )); then
-    printf '%s' "$n"
+bar_py() {
+  local installed=${XDG_CONFIG_HOME:-$HOME/.config}/hypr/demiarch-bar.py
+  if [[ -r $installed ]]; then
+    printf '%s' "$installed"
   else
-    printf '5'
+    printf '%s' "$script_dir/demiarch-bar.py"
   fi
 }
 
-render_workspaces() {
-  local src=$1 count=$2 list="" i
-  for (( i = 1; i <= count; i++ )); do
-    list="${list:+$list, }$i"
-  done
-  awk -v list="$list" '
-    !done {
-      needle = "\"*\": [1, 2, 3, 4, 5]"
-      pos = index($0, needle)
-      if (pos) {
-        $0 = substr($0, 1, pos - 1) "\"*\": [" list "]" substr($0, pos + length(needle))
-        done = 1
-      }
-    }
-    { print }
-  ' "$src"
+running() {
+  if [[ -r $pid_file ]]; then
+    local pid
+    read -r pid < "$pid_file" 2>/dev/null || pid=""
+    if [[ $pid =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null; then
+      return 0
+    fi
+  fi
+  pgrep -f -u "$(id -u)" 'demiarch-bar\.py run' >/dev/null 2>&1
+}
+
+signal_bar() {
+  local sig=$1
+  pkill "-$sig" -f -u "$(id -u)" 'demiarch-bar\.py run' 2>/dev/null || true
 }
 
 start() {
-  command -v waybar >/dev/null || { echo "waybar is not installed" >&2; return 1; }
+  local preserve_hidden=${1:-0}
+  local py
+  py=$(bar_py)
+  [[ -r $py ]] || { echo "demiarch-bar.py not found" >&2; return 1; }
+  command -v python3 >/dev/null || { echo "python3 is not installed" >&2; return 1; }
   running && return 0
-  # style.css imports the wallpaper colors; without the file Waybar would refuse the style.
-  local colors=${XDG_CONFIG_HOME:-$HOME/.config}/waybar/colors.css default
-  default=$(dirname "$(readlink -f "${XDG_CONFIG_HOME:-$HOME/.config}/waybar/style.css")")/colors.css
-  [[ -e $colors || ! -f $default ]] || cp "$default" "$colors"
-  rm -f "$state_file"
-  # clock-locale.sh passes the config through since #282 (the clock cards are fixed English
-  # and 24 hour), and persistent workspaces follow Startup settings
-  # (#162): start Waybar with a copy of its config rendered fresh on every start. Without the
-  # helper and at the default 5 workspaces, Waybar starts with its own config as before.
-  local config=${XDG_CONFIG_HOME:-$HOME/.config}/waybar/config.jsonc
-  local helper=${XDG_CONFIG_HOME:-$HOME/.config}/waybar/clock-locale.sh
-  local rendered=${XDG_RUNTIME_DIR:-/tmp}/demiarch-waybar-config.jsonc
-  local ws_count have_rendered=0
-  ws_count=$(workspace_count)
-  local -a options=()
-  if [[ -x $helper && -f $config ]] && "$helper" render "$config" > "$rendered.tmp" 2>/dev/null &&
-      [[ -s $rendered.tmp ]]; then
-    have_rendered=1
+
+  # Ensure the matugen palette file exists so the bar and panels share colors immediately.
+  local colors=${XDG_CONFIG_HOME:-$HOME/.config}/waybar/colors.css default=""
+  local style=${XDG_CONFIG_HOME:-$HOME/.config}/waybar/style.css
+  if [[ -e $style ]]; then
+    default=$(dirname "$(readlink -f "$style")")/colors.css
+  fi
+  if [[ ! -e $colors && -n $default && -f $default ]]; then
+    mkdir -p "$(dirname "$colors")"
+    cp "$default" "$colors"
+  fi
+  if (( preserve_hidden )); then
+    touch "$state_file"
+  elif [[ ! -e $hide_file ]]; then
+    rm -f "$state_file"
+  fi
+
+  local preload=""
+  if [[ -f /usr/lib/libgtk-layer-shell.so ]]; then
+    preload="/usr/lib/libgtk-layer-shell.so"
+  elif [[ -f /usr/lib/libgtk-layer-shell.so.0 ]]; then
+    preload="/usr/lib/libgtk-layer-shell.so.0"
+  fi
+
+  if [[ -n $preload ]]; then
+    LD_PRELOAD="${preload}${LD_PRELOAD:+:$LD_PRELOAD}" python3 "$py" run >/dev/null 2>&1 &
   else
-    rm -f "$rendered.tmp"
+    python3 "$py" run >/dev/null 2>&1 &
   fi
-  if (( ws_count != 5 )) && [[ -f $config ]]; then
-    local ws_src=$config
-    (( have_rendered )) && ws_src=$rendered.tmp
-    if render_workspaces "$ws_src" "$ws_count" > "$rendered.ws" 2>/dev/null && [[ -s $rendered.ws ]]; then
-      mv -f "$rendered.ws" "$rendered.tmp"
-      have_rendered=1
-    else
-      rm -f "$rendered.ws"
-    fi
-  fi
-  if (( have_rendered )); then
-    mv -f "$rendered.tmp" "$rendered"
-    # The style is looked up next to the config, so name it explicitly.
-    options=(-c "$rendered" -s "${XDG_CONFIG_HOME:-$HOME/.config}/waybar/style.css")
-  fi
-  waybar "${options[@]}" >/dev/null 2>&1 &
   disown
 }
 
-flip() { pkill -USR1 -x -u "$(id -u)" waybar; }
+flip() { signal_bar USR1; }
+
+reload_bar() {
+  running || return 0
+  signal_bar USR2
+}
 
 restart() {
   running || return 0
@@ -97,44 +100,43 @@ restart() {
   if [[ -e $state_file || -e $hide_file ]]; then
     should_hide=1
   fi
-  pkill -x -u "$(id -u)" waybar 2>/dev/null || true
+  signal_bar TERM
   for _ in 1 2 3 4 5 6 7 8 9 10; do
     running || break
     sleep 0.1
   done
-  start
-  if (( should_hide )); then
-    sleep 1
-    flip && touch "$state_file"
-  fi
+  rm -f "$pid_file"
+  start "$should_hide"
 }
 
 case ${1:-toggle} in
   start)
-    start
-    if [[ -e $hide_file ]]; then
-      sleep 1
-      flip && touch "$state_file"
-    fi
-    ;;
+    start 0 ;;
   toggle)
-    if ! running; then start; exit 0; fi
-    flip
-    if [[ -e $state_file ]]; then rm -f "$state_file"; else touch "$state_file"; fi
-    ;;
+    if ! running; then
+      start 0
+    elif [[ -e $state_file ]]; then
+      flip && rm -f "$state_file"
+    else
+      flip && touch "$state_file"
+    fi ;;
   show)
-    if ! running; then start; exit 0; fi
-    if [[ -e $state_file ]]; then flip; rm -f "$state_file"; fi
-    ;;
+    if ! running; then
+      start 0
+    elif [[ -e $state_file ]]; then
+      flip && rm -f "$state_file"
+    fi ;;
   hide)
-    running || exit 0
-    if [[ ! -e $state_file ]]; then flip; touch "$state_file"; fi
-    ;;
+    if running && [[ ! -e $state_file ]]; then
+      flip && touch "$state_file"
+    fi ;;
+  reload)
+    reload_bar ;;
   restart)
-    restart
-    ;;
+    restart ;;
+  status|last|get|set|oled|geometry|reset)
+    exec python3 "$(bar_py)" "$@" ;;
   *)
-    echo "Usage: ${0##*/} {start|toggle|show|hide|restart}" >&2
-    exit 1
-    ;;
+    echo "Usage: ${0##*/} start|toggle|show|hide|reload|restart|status|last|get|set|oled|geometry|reset" >&2
+    exit 1 ;;
 esac

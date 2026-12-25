@@ -192,12 +192,8 @@ MOCK
 printf '#!/bin/sh\nexit 1\n' > "$work/bin/pgrep"
 chmod +x "$work/bin/waybar" "$work/bin/pgrep"
 
-check "bar.sh: renders persistent-workspaces for custom workspace_count (7) as valid JSON" '
-  rm -f "$work/waybar-args" "$work/run/demiarch-waybar-config.jsonc"
-  bash "$hypr/bar.sh" start
-  sleep 0.3
-  grep -q -- "-c $work/run/demiarch-waybar-config.jsonc" "$work/waybar-args" &&
-  sed "s|^ *//.*||" "$work/run/demiarch-waybar-config.jsonc" | jq -e ".[1][\"hyprland/workspaces\"][\"persistent-workspaces\"][\"*\"] == [1,2,3,4,5,6,7]" >/dev/null
+check "bar.sh: status reports custom workspace_count (7) from startup.json" '
+  bash "$hypr/bar.sh" status --json | jq -e ".workspace_count == 7 and .bar_height == 44" >/dev/null
 '
 
 check "bar.sh: restart respects bar.hide even when runtime hidden state is absent" '
@@ -223,7 +219,7 @@ PKILL
   rm -f "$work/home/.config/hypr/bar.hide" "$work/waybar-running" "$work/bin/pkill"
   printf "#!/bin/sh\nexit 1\n" > "$work/bin/pgrep"
   chmod +x "$work/bin/pgrep"
-  [[ $rc == 0 ]] && grep -q -- "-USR1" "$work/pkill-log" && [[ -e "$work/run/demiarch-bar.hidden" ]]
+  [[ $rc == 0 ]] && ! grep -q -- "-USR1" "$work/pkill-log" && [[ -e "$work/run/demiarch-bar.hidden" ]]
 '
 
 # ────────────────────────────────────────────────────────────────────────── remove / reset ──

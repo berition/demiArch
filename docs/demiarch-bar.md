@@ -1,0 +1,98 @@
+# demiarch-bar
+
+Native GTK3 + `gtk-layer-shell` desktop bar for Hyprland (`demiarch-bar.py`, controlled via `~/.config/hypr/bar.sh`).
+
+## Layout and visuals
+
+Six edge-anchored pills sit flush against the screen edges at a fixed `44px` bar height (exclusive zone):
+
+- **Top-left:** Settings Hub button (`dA`), active window title, and global app menu slots (`0..7`).
+- **Top-center:** Split date and 24-hour time cards; clicking either opens `calendar-panel.py`.
+- **Top-right:** Power button.
+- **Bottom-left:** Apps button.
+- **Bottom-center:** Persistent workspaces `1..N` (from `~/.config/demiarch/startup.json`, default `5`) with inline taskbar cards sorted spatially by Hyprland window geometry (`at: [x, y]`, left-to-right then top-to-bottom), smooth open/close/reorder transitions, Chrome-style drag-and-drop to reorder/swap or move windows across workspaces, and expanding upward hover previews inside transparent click-through headroom.
+- **Bottom-right:** System tray (`StatusNotifierItem` + `libdbusmenu-gtk3`), Floating/Tiling mode toggle, update badge, audio, network, Bluetooth, and notifications.
+
+Pills are drawn with Cairo superellipse corners (`rounding = 7`, `rounding_power = 10`), a `3px` matugen gradient border with animated `borderangle` rotation, and a `3px` outer ring in `rgba(0, 0, 0, 0.933)`, matching the `borders-plus-plus` frame. Inactive pills use the `on_primary` to `on_tertiary` gradient; the active workspace pill uses `primary` to `tertiary`. Each workspace in the bottom centre is its own pill: inactive pills sit `4px` lower with `3px` grouped corners facing a neighbour, and the active one rises to the full bar height with `7px` top corners.
+
+## CLI commands
+
+All commands work through `~/.config/hypr/bar.sh` or `~/.config/hypr/demiarch-bar.py`:
+
+```bash
+# Lifecycle and visibility
+~/.config/hypr/bar.sh start
+~/.config/hypr/bar.sh toggle
+~/.config/hypr/bar.sh show
+~/.config/hypr/bar.sh hide
+~/.config/hypr/bar.sh reload             # in-place palette & settings reload (SIGUSR2)
+~/.config/hypr/bar.sh restart            # full stop/start with fade animation
+
+# Inspect state and last action
+~/.config/hypr/bar.sh status
+~/.config/hypr/bar.sh status --json
+~/.config/hypr/bar.sh last
+
+# Read and update settings without hand-editing config files
+~/.config/hypr/bar.sh get
+~/.config/hypr/bar.sh get oled.enabled
+~/.config/hypr/bar.sh set bar_height 44 --dry-run
+~/.config/hypr/bar.sh set hover_previews false
+
+# OLED pixel-shift burn-in protection (off by default)
+~/.config/hypr/bar.sh oled status
+~/.config/hypr/bar.sh oled on --amplitude 7 --interval 60
+~/.config/hypr/bar.sh oled off --dry-run
+
+# Query taskbar pill screen geometry (for minimize animations)
+~/.config/hypr/bar.sh geometry --json
+~/.config/hypr/bar.sh geometry --address 0x1234 --json
+~/.config/hypr/bar.sh geometry --workspace 1 --json
+
+# Reset settings to defaults
+~/.config/hypr/bar.sh reset --dry-run
+```
+
+## Config and state files
+
+### `~/.config/demiarch/bar.json`
+
+Stores bar settings. Missing keys fall back to defaults (including `oled.enabled: false`).
+
+```json
+{
+  "version": 1,
+  "bar_height": 44,
+  "visible": true,
+  "show_top": true,
+  "show_bottom": true,
+  "edge_flush": true,
+  "rounding": 7.0,
+  "rounding_power": 10.0,
+  "border_size": 3.0,
+  "outer_border_ring": true,
+  "animate_border_angle": true,
+  "hover_previews": true,
+  "preview_headroom": 196,
+  "spatial_taskbar_order": true,
+  "chrome_dnd": true,
+  "oled": {
+    "enabled": false,
+    "amplitude_px": 7,
+    "interval_sec": 60,
+    "padding_budget_px": 8
+  }
+}
+```
+
+### `~/.config/waybar/colors.css`
+
+Active matugen palette shared by `demiarch-bar` and the GTK3 corner panels. Sending `SIGUSR2` (or running `bar.sh reload`) reloads colors in-place without restarting the bar.
+
+### `~/.local/state/demiarch/bar-last`
+
+Single-line UTC timestamp and summary of the most recent bar action (shown by `bar.sh last` and `bar.sh status`).
+
+### `$XDG_RUNTIME_DIR/demiarch-bar/geometry.json`
+
+Live screen coordinates (`x`, `y`, `width`, `height`, `monitor`, `workspace`) of taskbar window cards and workspace pills, readable directly or via `bar.sh geometry --json`.

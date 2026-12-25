@@ -529,15 +529,19 @@ def hyprctl_activewindow():
 
 
 def signal_waybar():
-    try:
-        subprocess.run(
-            ["pkill", f"-RTMIN+{WAYBAR_SIGNAL}", "-x", "-u", str(os.getuid()), "waybar"],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            timeout=2,
-        )
-    except (OSError, subprocess.SubprocessError):
-        pass
+    for cmd in (
+        ["pkill", f"-RTMIN+{WAYBAR_SIGNAL}", "-f", "-u", str(os.getuid()), r"demiarch-bar\.py run"],
+        ["pkill", f"-RTMIN+{WAYBAR_SIGNAL}", "-x", "-u", str(os.getuid()), "waybar"],
+    ):
+        try:
+            subprocess.run(
+                cmd,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=2,
+            )
+        except (OSError, subprocess.SubprocessError):
+            pass
 
 
 def _dbus_call(bus, service, path, iface, method, params=None, reply_type=None, timeout_ms=1000):

@@ -42,13 +42,13 @@ post_hook = 'timeout 5 pkill -USR1 -x kitty || true'
 [templates.waybar]
 input_path = './templates/waybar.css'
 output_path = '~/.config/waybar/colors.css'
-post_hook = 'timeout 5 pkill -USR2 -x waybar || true'
+post_hook = 'timeout 5 pkill -USR2 -f "demiarch-bar\\.py run" || timeout 5 pkill -USR2 -x waybar || true'
 
 # The dA mark on the Apps button, in the bar's button text color.
 [templates.mark]
 input_path = './templates/mark.svg'
 output_path = '~/.config/waybar/mark.svg'
-post_hook = 'timeout 5 pkill -USR2 -x waybar || true'
+post_hook = 'timeout 5 pkill -USR2 -f "demiarch-bar\\.py run" || timeout 5 pkill -USR2 -x waybar || true'
 
 [templates.swaync]
 input_path = './templates/swaync.css'

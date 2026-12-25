@@ -218,7 +218,7 @@ restore_floating_geometry() {
 }
 
 refresh_bar() {
-  pkill -RTMIN+9 -x -u "$(id -u)" waybar >/dev/null 2>&1 || true
+  pkill -RTMIN+9 -f -u "$(id -u)" "demiarch-bar\.py run" >/dev/null 2>&1 || pkill -RTMIN+9 -x -u "$(id -u)" waybar >/dev/null 2>&1 || true
 }
 
 show_waybar() {
