@@ -1825,6 +1825,30 @@ wiz_stage_bounds() {
   fi
 }
 
+# wiz_desktop_parts: lists the desktop parts "demiarch install --profile" installs, in order,
+# one "module<TAB>title" line each. A module's dependencies come first, as module_install
+# installs them. Prints nothing when the desktop profiles cannot be read (for example when
+# wizard.sh is sourced on its own), and the desktop stage then keeps plain package progress.
+wiz_desktop_parts() {
+  declare -F desktop_wanted_modules > /dev/null && declare -F module_get > /dev/null || return 0
+  local profile=${DEMIARCH_PROFILE:-floating} module
+  [[ $profile == none ]] && return 0
+  local -a stack=()
+  _wiz_desktop_part() {
+    local name=$1 title d
+    [[ " ${stack[*]-} " != *" $name "* ]] || return 0
+    stack+=("$name")
+    for d in $(module_get "$name" depends 2> /dev/null); do _wiz_desktop_part "$d"; done
+    title=$(module_get "$name" title 2> /dev/null) || title=''
+    printf '%s\t%s\n' "$name" "${title:-$name}"
+  }
+  for module in $(desktop_wanted_modules "$profile" 2> /dev/null); do
+    stack=()
+    _wiz_desktop_part "$module"
+  done
+  unset -f _wiz_desktop_part
+}
+
 # wiz_parse_progress_log LOGFILE STAGE_KEY FEED_MAX [START_LINE]:
 # Parses recent lines of LOGFILE into:
 #   WIZ_SUBSTEP     human-readable active sub-step (strictly limited to STAGE_KEY)
@@ -1854,9 +1878,12 @@ wiz_parse_progress_log() {
 
   # Collect lines belonging only to STAGE_KEY.
   local -a raw_lines=()
+  local slice_lines=120
+  # The desktop stage is split across its parts below, which needs every part header.
+  [[ $stage_key == desktop ]] && slice_lines=100000
   if (( start_line > 0 )); then
     mapfile -t raw_lines < <(tail -n +"$start_line" "$logfile" 2>/dev/null \
-      | tail -n 120 \
+      | tail -n "$slice_lines" \
       | sed -E 's/\x1b\[[0-9;?]*[A-Za-z]//g; s/\r/\n/g' \
       | grep -v '^[[:space:]]*$' || true)
   else
@@ -1890,12 +1917,95 @@ wiz_parse_progress_log() {
 
   # Cap phase scan to the last 120 lines of the current phase.
   local pcount=${#phase_lines[@]}
-  if (( pcount > 120 )); then
+  if [[ $stage_key != desktop ]] && (( pcount > 120 )); then
     phase_lines=("${phase_lines[@]:pcount-120}")
   fi
 
   local frac=0 sub='' dl_count=0 in_hooks=0
+
+  # Desktop parts (#22). Each part of the desktop gets an equal share of the desktop stage,
+  # and the package steps of that part move the bar inside its share, so the bar keeps moving
+  # through the whole desktop install instead of reaching the end of the stage after the
+  # first part's post-transaction hooks. The part being installed, and an AUR or package
+  # build running inside it, is named in the sub-step.
+  local -a part_names=() part_titles=()
+  local parts_on=0 part_idx=-1 part_pos=0 part_build='' part_base='' part_title=''
+  local part_module='' part_line='' msg2='' i
+  local -A part_seen=()
+  if [[ $stage_key == desktop ]]; then
+    while IFS=$'\t' read -r part_module part_line; do
+      [[ -n $part_module && -z ${part_seen[$part_module]:-} ]] || continue
+      part_seen[$part_module]=1
+      part_names+=("$part_module")
+      part_titles+=("$part_line")
+    done < <(wiz_desktop_parts)
+    (( ${#part_names[@]} > 0 )) && parts_on=1
+  fi
+
   for line in "${phase_lines[@]}"; do
+    if (( parts_on )); then
+      if [[ $line == *"==> "* ]]; then
+        msg2=${line#*==> }
+        msg2=${msg2%"${msg2##*[![:space:]]}"}
+        for i in "${!part_titles[@]}"; do
+          if [[ ${part_titles[i]} == "$msg2" ]]; then
+            # Parts only move forward. A part that a later module depends on is installed
+            # early, and its header can appear again later; that repeat changes nothing.
+            if (( i > part_idx )); then
+              part_idx=$i
+              part_title=$msg2
+              part_pos=0; part_build=''; part_base=''; in_hooks=0; dl_count=0
+              sub="Installing $part_title (desktop part $(( part_idx + 1 )) of ${#part_names[@]})"
+            fi
+            break
+          fi
+        done
+      fi
+      if (( part_idx >= 0 )); then
+        case $line in
+          *"==> Building from the AUR"*|*"==> Building "*|*"==> Making package: "*|\
+          *"==> Retrieving sources..."*|*"==> Starting build()"*|*"==> Starting package()"*|\
+          *"==> Creating package"*|*"==> Finished making: "*|\
+          *"==> Downloading Grok Bot"*|*"==> Installing Grok Bot"*)
+            case $line in
+              *"==> Building from the AUR"*)
+                part_build=aur
+                sub="$part_title: building from the AUR"
+                (( part_pos < 75 )) && part_pos=75 ;;
+              *"==> Building Grok Bot"*)
+                part_build=local
+                sub="${line#*==> }"
+                (( part_pos < 76 )) && part_pos=76 ;;
+              *"==> Building "*)
+                part_base=${line#*==> Building }
+                part_base=${part_base%% *}
+                part_build=aur
+                sub="Building $part_base from the AUR"
+                (( part_pos < 76 )) && part_pos=76 ;;
+              *"==> Making package: "*)
+                if [[ $part_build != aur ]]; then
+                  part_build=local
+                  sub="Building $part_title"
+                fi
+                (( part_pos < 78 )) && part_pos=78 ;;
+              *"==> Downloading Grok Bot"*|*"==> Installing Grok Bot"*)
+                sub="${line#*==> }"
+                (( part_pos < 72 )) && part_pos=72 ;;
+              *)
+                if [[ -n $part_build ]]; then
+                  msg2=${line#*==> }
+                  msg2=${msg2%...}
+                  if [[ $part_build == local ]]; then
+                    sub="Building $part_title: $msg2"
+                  else
+                    sub="Building ${part_base:-$part_title} from the AUR: $msg2"
+                  fi
+                  (( part_pos < 84 )) && part_pos=84
+                fi ;;
+            esac ;;
+        esac
+      fi
+    fi
     case $stage_key in
       drive)
         case $line in
@@ -1940,24 +2050,27 @@ wiz_parse_progress_log() {
         esac
         ;;
       base|desktop)
+        # Inside a desktop part, package steps fill that part's share (see below).
+        local -n prog=frac
+        if (( parts_on && part_idx >= 0 )); then local -n prog=part_pos; fi
         case $line in
-          *"==> Installing the base system"*) (( frac < 5 )) && frac=5; sub="Starting base system installation" ;;
-          *"==> Installing the desktop"*)     (( frac < 5 )) && frac=5; sub="Starting desktop and app setup" ;;
+          *"==> Installing the base system"*) (( prog < 5 )) && prog=5; sub="Starting base system installation" ;;
+          *"==> Installing the desktop"*)     (( prog < 5 )) && prog=5; sub="Starting desktop and app setup" ;;
           *":: Synchronizing package databases"*)
             in_hooks=0
-            (( frac < 5 )) && frac=5
+            (( prog < 5 )) && prog=5
             sub="Synchronizing package databases" ;;
           *":: Retrieving packages"*)
             in_hooks=0
-            (( frac < 12 )) && frac=12
+            (( prog < 12 )) && prog=12
             sub="Downloading packages" ;;
           *":: Processing package changes"*)
             in_hooks=0
-            (( frac < 45 )) && frac=45
+            (( prog < 45 )) && prog=45
             sub="Processing package changes" ;;
           *":: Running post-transaction hooks"*)
             in_hooks=1
-            (( frac < 88 )) && frac=88
+            (( prog < 88 )) && prog=88
             sub="Running post-transaction hooks" ;;
           *"downloading "*".pkg.tar"*)
             dl_count=$(( dl_count + 1 ))
@@ -1967,12 +2080,12 @@ wiz_parse_progress_log() {
             sub="Downloading ${pkg}"
             local dl_f=$(( 12 + dl_count * 2 ))
             (( dl_f > 42 )) && dl_f=42
-            (( dl_f > frac )) && frac=$dl_f ;;
+            (( dl_f > prog )) && prog=$dl_f ;;
           *"-> Running build hook: ["*)
             local hk=${line#*\[}
             hk=${hk%%\]*}
             sub="Building initramfs: hook ${hk}"
-            (( frac < 92 )) && frac=92 ;;
+            (( prog < 92 )) && prog=92 ;;
         esac
 
         # Match pacman "( 42/145) installing foo" or "( 3/12) Updating linux initcpios..."
@@ -1982,15 +2095,15 @@ wiz_parse_progress_log() {
             local ratio=$(( cur * 100 / tot ))
             if (( in_hooks )); then
               local hf=$(( 88 + ratio * 11 / 100 ))
-              (( hf > frac )) && frac=$hf
+              (( hf > prog )) && prog=$hf
               sub="Hook (${cur}/${tot}): ${action}"
             elif [[ $action == installing\ * || $action == upgrading\ * || $action == reinstalling\ * ]]; then
               local pf=$(( 48 + ratio * 40 / 100 ))
-              (( pf > frac )) && frac=$pf
+              (( pf > prog )) && prog=$pf
               sub="Package (${cur}/${tot}): ${action}"
             elif [[ $action == checking* || $action == loading* ]]; then
               local cf=$(( 40 + ratio * 8 / 100 ))
-              (( cf > frac )) && frac=$cf
+              (( cf > prog )) && prog=$cf
               sub="Verifying (${cur}/${tot}): ${action}"
             else
               sub="Step (${cur}/${tot}): ${action}"
@@ -2000,6 +2113,16 @@ wiz_parse_progress_log() {
         ;;
     esac
   done
+
+  if (( parts_on && part_idx >= 0 )); then
+    (( part_pos > 100 )) && part_pos=100
+    frac=$(( 5 + (part_idx * 100 + part_pos) * 90 / (${#part_names[@]} * 100) ))
+    (( frac > 95 )) && frac=95
+    # Name the part next to its package or hook step.
+    if [[ -n $sub && $sub != "$part_title"* && $sub != *"desktop part "* && $sub != "Starting desktop and app setup" ]]; then
+      sub="$part_title: $sub"
+    fi
+  fi
 
   [[ -n $sub ]] || sub=$(wiz_stage_label "$stage_key")
   (( frac > 100 )) && frac=100
