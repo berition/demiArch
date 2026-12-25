@@ -693,3 +693,63 @@ window#waybar.demiarch-bottom .modules-right {
   padding-left: 2px;
   padding-right: 2px;
 }
+
+/* Tray context menus (#189), such as Steam's tray menu. Waybar is a GTK3 program, and these
+   menus are GTK3 menus: the light Adwaita theme paints them white (#ffffff) with dark text,
+   and nothing above styles them. They follow the bar's wallpaper colors instead. */
+menu,
+.menu,
+.context-menu {
+  background-color: @container;
+  color: @text;
+  border: 1px solid alpha(@primary, 0.35);
+  border-radius: 8px;
+  padding: 4px 0;
+}
+
+menu menuitem,
+.menu menuitem,
+.context-menu menuitem,
+menuitem {
+  background-color: transparent;
+  color: @text;
+  padding: 4px 10px;
+}
+
+menu menuitem:hover,
+.menu menuitem:hover,
+.context-menu menuitem:hover,
+menuitem:hover,
+menuitem:selected {
+  background-color: alpha(@primary, 0.25);
+  color: @text;
+}
+
+menu menuitem:disabled,
+.menu menuitem:disabled,
+.context-menu menuitem:disabled,
+menuitem:disabled {
+  background-color: transparent;
+  color: @muted;
+}
+
+menu menuitem label,
+menuitem label {
+  color: inherit;
+}
+
+menu separator,
+.menu separator,
+.context-menu separator,
+separator {
+  background-color: alpha(@text, 0.2);
+  min-height: 1px;
+  margin: 4px 6px;
+}
+
+menu menuitem check,
+menu menuitem radio,
+menuitem check,
+menuitem radio {
+  color: inherit;
+}

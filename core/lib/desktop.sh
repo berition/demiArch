@@ -977,6 +977,62 @@ desktop_colors_setup() {
     ensure_user_dir "$home/.config/gtk-4.0"
     ensure_user_dir "$home/.config/gtk-3.0"
   fi
+  # Dark GTK menus and file pickers, also for programs that do not see gsettings (#189).
+  desktop_gtk_dark_settings "$home"
+}
+
+# desktop_gtk_dark_settings HOME: GTK 3 and GTK 4 programs prefer the dark theme, also when they
+# start outside the session's gsettings (the xdg-desktop-portal-gtk file chooser, a program
+# started before the login set Adwaita-dark) (#189). ~/.config/gtk-3.0/settings.ini gets
+# gtk-theme-name=Adwaita-dark and gtk-application-prefer-dark-theme=1, and
+# ~/.config/gtk-4.0/settings.ini gets gtk-application-prefer-dark-theme=1, each only when the
+# file does not set that key yet. A theme or dark preference set by hand stays, and other
+# settings (the icon theme, #89) stay as they are. Runs on install and on every converge.
+desktop_gtk_dark_key() {
+  local file=$1 key=$2 value=$3 tmp real
+  if [[ -e $file || -L $file ]]; then
+    if grep -qiE "^[[:space:]]*${key}[[:space:]]*=" "$file" 2>/dev/null; then
+      return 0
+    fi
+    if [[ -n ${DEMIARCH_DRY_RUN:-} ]]; then
+      echo "would add ${key}=${value} to $file"
+      return 0
+    fi
+    # Edit a linked file in place of its target, so the link stays.
+    real=$(readlink -f "$file")
+    tmp=$(mktemp "${TMPDIR:-/tmp}/demiarch-gtk.XXXXXX") || return 0
+    if grep -qiE '^[[:space:]]*\[Settings\][[:space:]]*$' "$real"; then
+      awk -v line="${key}=${value}" '
+        { print }
+        !done && tolower($0) ~ /^[[:space:]]*\[settings\][[:space:]]*$/ {
+          print line; done = 1
+        }' "$real" > "$tmp"
+    else
+      { printf '[Settings]\n%s=%s\n' "$key" "$value"; cat "$real"; } > "$tmp"
+    fi
+    cat "$tmp" > "$real" && rm -f "$tmp"
+    return 0
+  fi
+  if [[ -n ${DEMIARCH_DRY_RUN:-} ]]; then
+    echo "would write $file with ${key}=${value}"
+    return 0
+  fi
+  ensure_user_dir "$(dirname "$file")"
+  printf '[Settings]\n%s=%s\n' "$key" "$value" > "$file"
+  chmod 644 "$file"
+  if [[ $EUID -eq 0 ]]; then
+    chown "$(config_user):$(id -gn "$(config_user)")" "$file"
+  fi
+  return 0
+}
+
+desktop_gtk_dark_settings() {
+  local home=$1 gtk3 gtk4
+  gtk3=$home/.config/gtk-3.0/settings.ini
+  gtk4=$home/.config/gtk-4.0/settings.ini
+  desktop_gtk_dark_key "$gtk3" gtk-theme-name Adwaita-dark
+  desktop_gtk_dark_key "$gtk3" gtk-application-prefer-dark-theme 1
+  desktop_gtk_dark_key "$gtk4" gtk-application-prefer-dark-theme 1
 }
 
 # ────────────────────────────────────────────────────────────────────────── hyprland plugins ──

@@ -2338,6 +2338,11 @@ check "wallpaper manager: enabled/ rotation toggles, image/video preview, rofi U
 check "GTK colors: GTK3 gtk.css from matugen parses with zero warnings, GTK4 keeps :root (#210)" \
   bash "$repo/tests/test-gtk-css.sh"
 
+# GTK context menus and file pickers (demiArch #189): Waybar tray menus, the matugen GTK3/GTK4
+# stylesheets and the dark GTK settings.ini defaults follow the dark matugen theme.
+check "GTK menus and file pickers: Waybar tray menus, matugen GTK styles and dark settings (#189)" \
+  bash "$repo/tests/test-gtk-menu-theme-189.sh"
+
 # Video wallpapers play with mpvpaper (demiArch #61). mpvpaper is only in the AUR, so the
 # matugen module lists it as a vetted AUR package, with mpv for its libmpv. Both desktops use
 # the matugen module, so a fresh install and every converge (demiarch update) install it.
