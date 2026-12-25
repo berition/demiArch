@@ -6,6 +6,7 @@
 #   updates.sh refresh   look for updates now and rewrite the cache (show starts this by
 #                        itself in the background when the cache is old)
 #   updates.sh update    left click: run `demiarch update` in a terminal, then look again
+#   updates.sh finish    the update window's end prompt: Exit, Relog or Reboot (#272)
 #   updates.sh menu      right click: a small rofi menu in the bottom-right corner, with the
 #                        releases page and the update channel setting (demiArch #182)
 #   updates.sh releases  open the releases page in the browser ("roadmap" too)
@@ -229,6 +230,64 @@ menu() {
   esac
 }
 
+# finish: what the update window offers once demiarch update has finished, whether it
+# succeeded or failed (demiArch #272). It replaces the old "Press Enter to close." prompt with
+# three choices: Exit (close the window), Relog (log out of the session) and Reboot. Exit is
+# the safe default: Enter, Esc, q, Ctrl+D or the end of input all exit, and so does anything
+# that is not clearly Relog or Reboot. Relog and Reboot use the same commands as the power
+# menu (hyprctl dispatch 'hl.dsp.exit()' and systemctl reboot). Without a terminal on stdin
+# nothing is asked and nothing is done, so a non-interactive run never waits here.
+finish_choice() {
+  local key rest answer=''
+  while true; do
+    key=''
+    IFS= read -rsn1 key || { printf '\n'; FINISH_ANSWER="exit"; return 0; }
+    case $key in
+      '')  # Enter
+        printf '\n'; FINISH_ANSWER=${answer:-exit}; return 0 ;;
+      $'\e')
+        rest=''
+        IFS= read -rsn2 -t 0.1 rest || true
+        # A lone Esc exits; arrow keys and other sequences are ignored.
+        if [[ -z $rest ]]; then printf '\n'; FINISH_ANSWER="exit"; return 0; fi ;;
+      $'\177'|$'\b')
+        if [[ -n $answer ]]; then answer=${answer%?}; printf '\b \b'; fi ;;
+      $'\004')  # Ctrl+D
+        printf '\n'; FINISH_ANSWER="exit"; return 0 ;;
+      q|Q)
+        if [[ -z $answer ]]; then printf 'q\n'; FINISH_ANSWER="exit"; return 0; fi
+        answer+=$key; printf '%s' "$key" ;;
+      [[:print:]])
+        answer+=$key; printf '%s' "$key" ;;
+    esac
+  done
+}
+
+finish() {
+  [[ -t 0 ]] || return 0
+  local FINISH_ANSWER='' reply
+  printf '\n  What next?\n'
+  printf '    1) Exit    2) Relog (log out)    3) Reboot\n'
+  while true; do
+    printf '  Choose [1] Exit: '
+    finish_choice
+    reply=${FINISH_ANSWER,,}
+    reply=${reply#"${reply%%[![:space:]]*}"}
+    reply=${reply%"${reply##*[![:space:]]}"}
+    case $reply in
+      exit|1|e) return 0 ;;
+      relog|relogin|log\ out|logout|2|l)
+        hyprctl dispatch 'hl.dsp.exit()' >/dev/null 2>&1 \
+          || echo "  Could not log out: hyprctl did not answer. Log out with Super+Escape, then Log out."
+        return 0 ;;
+      reboot|restart|3|r)
+        systemctl reboot || echo "  Could not reboot: systemctl reboot failed. Restart with Super+Escape, then Restart."
+        return 0 ;;
+      *) printf '  Please choose 1 (Exit), 2 (Relog) or 3 (Reboot).\n' ;;
+    esac
+  done
+}
+
 case ${1:-show} in
   show)    show ;;
   refresh) refresh ;;
@@ -237,7 +296,7 @@ case ${1:-show} in
     # that runs in single-instance mode (gtk-single-instance = true, or detect when it
     # decides the launch is not from a terminal) hands the click to the Ghostty that owns
     # org.demiarch.float. That request carries no command, so it only brings back the
-    # previous update window sitting at "Press Enter to close." and demiarch update never
+    # previous update window waiting at its end prompt and demiarch update never
     # runs again. The badge is refreshed as soon as demiarch update finishes, and again
     # when the window goes away, so closing it with Super+Q or the close button (which
     # skips the read) still refreshes the badge. The EXIT trap runs on that hangup too.
@@ -245,9 +304,9 @@ case ${1:-show} in
       'trap '\''"$1" refresh >/dev/null 2>&1 || true'\'' EXIT
        demiarch update
        "$1" refresh || true
-       echo
-       read -rp "Press Enter to close. " _ || true' _ "$0" ;;
+       "$1" finish' _ "$0" ;;
+  finish)  finish ;;
   menu)    shift; menu "$@" ;;
   releases|roadmap) exec xdg-open "$releases_page" ;;
-  *)       sed -n '2,12p' "$0" >&2; exit 1 ;;
+  *)       sed -n '2,13p' "$0" >&2; exit 1 ;;
 esac

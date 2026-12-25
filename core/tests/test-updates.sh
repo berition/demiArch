@@ -250,15 +250,59 @@ check "a second right click while the menu is open closes it" \
 
 # Left click opens a fresh update terminal (#246). The mocked Ghostty records its arguments
 # one per line and then runs the -e command, like a Ghostty that is not in single-instance
-# mode. Its stdin is a fifo held open, like a window waiting at "Press Enter to close.".
+# mode. Its stdin is a fifo held open, like a window waiting at its end prompt.
 cat > "$bin/ghostty" <<'MOCK'
-#!/bin/sh
-printf '%s\n' "$@" > "$MOCK/ghostty.args"
-printf '%s\n' "$*" >> "$MOCK/ghostty.launches"
-while [ $# -gt 0 ]; do
-  if [ "$1" = -e ]; then shift; exec "$@"; fi
-  shift
-done
+#!/usr/bin/env python3
+# A Ghostty window is a terminal, and the end prompt only asks on a terminal (#272), so the
+# mocked window runs the command on a pty and passes the fifo's input on to it.
+import os, pty, sys, select, signal
+args = sys.argv[1:]
+mock = os.environ["MOCK"]
+with open(os.path.join(mock, "ghostty.args"), "w") as f:
+    f.write("".join(a + "\n" for a in args))
+with open(os.path.join(mock, "ghostty.launches"), "a") as f:
+    f.write(" ".join(args) + "\n")
+cmd = args[args.index("-e") + 1:]
+pid, fd = pty.fork()
+if pid == 0:
+    os.execvp(cmd[0], cmd)
+
+def hangup(signum, frame):
+    try:
+        os.kill(pid, signal.SIGHUP)
+    except ProcessLookupError:
+        pass
+    # Keep the pty open until the command (and its EXIT trap) has finished, like a window
+    # whose processes end on the hangup; closing it now would hang up the trap's refresh.
+signal.signal(signal.SIGHUP, hangup)
+
+stdin_open = True
+status = 0
+while True:
+    watch = [fd] + ([0] if stdin_open else [])
+    r, _, _ = select.select(watch, [], [], 0.2)
+    if 0 in r:
+        data = os.read(0, 1024)
+        if data:
+            os.write(fd, data)
+        else:
+            stdin_open = False
+            try:
+                os.write(fd, b"\x04")  # the window's input ended: Ctrl+D
+            except OSError:
+                pass
+    if fd in r:
+        try:
+            data = os.read(fd, 4096)
+        except OSError:
+            data = b""
+        if data:
+            os.write(1, data)
+    w, st = os.waitpid(pid, os.WNOHANG)
+    if w:
+        status = os.waitstatus_to_exitcode(st)
+        break
+sys.exit(status if status >= 0 else 128 - status)
 MOCK
 chmod +x "$bin/ghostty"
 printf '#!/bin/sh\nprintf "demiarch %%s\\n" "$*" >> "$MOCK/order"\n' > "$bin/demiarch"
@@ -271,7 +315,8 @@ cache_changed() { for _ in $(seq 80); do [[ $(cache_stamp) != "$1" ]] && return 
 # would be reported by the shell).
 hold_fifo() { exec 8<> "$1"; }  # fd 8: first window, fd 9: second
 hold_open() { exec 9<> "$1"; }
-waiting_at_prompt() { for _ in $(seq 50); do [[ $(cat "/proc/$1/wchan" 2>/dev/null) == *read* ]] && return 0; sleep 0.1; done; return 1; }
+# The window waits at its end prompt once "Choose [1] Exit:" is on screen (#272).
+waiting_at_prompt() { local out=$2; for _ in $(seq 50); do grep -q 'Choose \[1\] Exit:' "$out" 2>/dev/null && kill -0 "$1" 2>/dev/null && return 0; sleep 0.1; done; return 1; }
 
 rm -f "$mock/ghostty.args" "$mock/ghostty.launches" "$mock/order"
 before=$(cache_stamp)
@@ -290,8 +335,8 @@ check "the update terminal keeps its floating class and title" \
 check "demiarch update runs in that terminal" \
   'for _ in $(seq 50); do grep -qx "demiarch update" "$mock/order" 2>/dev/null && break; sleep 0.1; done
    grep -qx "demiarch update" "$mock/order"'
-check "the badge refreshes once demiarch update finishes, while the window still waits for Enter" \
-  'cache_changed "$before" && waiting_at_prompt "$update_pid" && kill -0 "$update_pid" 2>/dev/null'
+check "the badge refreshes once demiarch update finishes, while the window still waits at its end prompt" \
+  'cache_changed "$before" && waiting_at_prompt "$update_pid" "$mock/update.out" && kill -0 "$update_pid" 2>/dev/null'
 
 # A second click while the first window sits at the prompt launches Ghostty again, the same way.
 rm -f "$mock/ghostty.args"
@@ -305,20 +350,20 @@ check "a second click launches another fresh Ghostty with --gtk-single-instance=
    grep -qx -- "--gtk-single-instance=false" "$mock/ghostty.args" && [[ $(grep -c -- "--gtk-single-instance=false" "$mock/ghostty.launches") -eq 2 ]]'
 check "the second click runs demiarch update again" \
   'for _ in $(seq 50); do [[ $(grep -cx "demiarch update" "$mock/order") -eq 2 ]] && break; sleep 0.1; done
-   [[ $(grep -cx "demiarch update" "$mock/order") -eq 2 ]] && waiting_at_prompt "$update_pid2"'
+   [[ $(grep -cx "demiarch update" "$mock/order") -eq 2 ]] && waiting_at_prompt "$update_pid2" "$mock/update2.out"'
 
 # Closing the window instead of pressing Enter hangs up the command; the badge still refreshes.
-waiting_at_prompt "$update_pid2" || true
+waiting_at_prompt "$update_pid2" "$mock/update2.out" || true
 sleep 0.2
 before=$(cache_stamp)
 kill -HUP "$update_pid2" 2>/dev/null || true
 check "closing the update window without pressing Enter still refreshes the badge" \
   'cache_changed "$before"'
 
-# Enter closes the first window normally.
+# Enter chooses Exit, the default, and closes the first window normally.
 printf '\n' >&8
 for _ in $(seq 50); do kill -0 "$update_pid" 2>/dev/null || break; sleep 0.1; done
-check "pressing Enter closes the update terminal" '! kill -0 "$update_pid" 2>/dev/null'
+check "pressing Enter chooses Exit and closes the update terminal (#272)" '! kill -0 "$update_pid" 2>/dev/null'
 wait "$update_pid2" 2>/dev/null || true
 
 printf '\n%d passed, %d failed\n' "$passed" "$failed"
