@@ -841,11 +841,11 @@ adaptive_pill_corners_ok() {
     [[ $(sed -n "/^$selector {/,/^}/p" "$css" | sed -n 's/^  border-radius: \(.*\);$/\1/p') == "$radii" ]] \
       || return 1
   done <<'EOF'
-window#waybar\.demiarch-top \.modules-left|0 0 10px 0
-window#waybar\.demiarch-top \.modules-center|0 0 10px 10px
-window#waybar\.demiarch-top \.modules-right|0 0 0 10px
-window#waybar\.demiarch-bottom \.modules-left|0 10px 0 0
-window#waybar\.demiarch-bottom \.modules-right|10px 0 0 0
+window#waybar\.demiarch-top \.modules-left|0 0 2px 0
+window#waybar\.demiarch-top \.modules-center|0 0 2px 2px
+window#waybar\.demiarch-top \.modules-right|0 0 0 2px
+window#waybar\.demiarch-bottom \.modules-left|0 2px 0 0
+window#waybar\.demiarch-bottom \.modules-right|2px 0 0 0
 EOF
   # None of the old 4px floating-gap radii remain.
   ! grep -Eq 'border-radius:[^;]*\b4px 4px 10px|border-radius: (4px 10px|10px 10px 4px|10px 4px)' "$css"
@@ -884,13 +884,13 @@ workspace_cards_ok() {
   grep -qx '  border: 2px solid alpha(@primary, 0.35);' <<< "$cards" || return 1
   grep -qx '  border-bottom: none;' <<< "$cards" || return 1
   # #102: grouped outer corners again (#45): 4px top corners where pills face each other.
-  grep -qx '  border-radius: 4px 4px 0 0;' <<< "$cards" || return 1
+  grep -qx '  border-radius: 1px 1px 0 0;' <<< "$cards" || return 1
   # Inside each pill, the workspace number and each window are separate gradient cards, inset
   # 4px (margin: 4px 2px plus the pill's 2px side padding), 4px apart, square at the bottom.
   inner=$(awk '/^#workspaces .workspace-label,$/ { on = 1 } on { print } on && /^}/ { exit }' "$repo/desktops/shared/waybar/style.css")
   grep -qx '#workspaces .taskbar-window {' <<< "$inner" || return 1
   grep -qx '  margin: 4px 2px;' <<< "$inner" || return 1
-  grep -qx '  border-radius: 2px 2px 0 0;' <<< "$inner" || return 1
+  grep -qx '  border-radius: 0;' <<< "$inner" || return 1
   grep -qx '  background-image: linear-gradient(45deg, @primary, @tertiary);' <<< "$inner" || return 1
   grep -qx '  color: @surface;' <<< "$inner" || return 1
   # #102: the inner ends are square by default, next to the grouped 4px outer corners.
@@ -969,7 +969,7 @@ waybar_88_ok() {
   ! grep -qE '^#workspaces button\.active(:[a-z-]+)?[[:space:]]*[,{]' "$css" || return 1
   # The active pill keeps its frame: the pop-up rule only changes the top margin and, since #102,
   # the border color and the top corners.
-  [[ $(grep -vc '^#workspaces > button.active {$\|^  margin-top: 0;$\|^  border-color: @primary;$\|^  border-radius: 10px 10px 0 0;$\|^}$' <<< "$active") == 0 ]] || return 1
+  [[ $(grep -vc '^#workspaces > button.active {$\|^  margin-top: 0;$\|^  border-color: @primary;$\|^  border-radius: 2px 2px 0 0;$\|^}$' <<< "$active") == 0 ]] || return 1
   waybar_102_ok || return 1
   # No later rule moves the workspace pills' top margin back.
   # Later rules that list the workspace pills (the #80 side margins) do not change their top margin.
@@ -1000,7 +1000,7 @@ waybar_88_ok() {
   # 3. Grouped corners: 2px where cards face a neighbour; #102: the outer ends are square by
   # default (next to the grouped 4px outer corners) and 4px on the first pill, the last pill and
   # the active pill. With the number card hidden, the first window card is the left end.
-  grep -qx '  border-radius: 2px 2px 0 0;' <<< "$(awk '/^#workspaces .workspace-label,$/ { on = 1 } on { print } on && /^}/ { exit }' "$css")" || return 1
+  grep -qx '  border-radius: 0;' <<< "$(awk '/^#workspaces .workspace-label,$/ { on = 1 } on { print } on && /^}/ { exit }' "$css")" || return 1
   first=$(css_rule '#workspaces .workspace-label + .taskbar-window')
   grep -qx '  border-top-left-radius: 0;' <<< "$first" || return 1
   grep -qx '  margin-left: 2px;' <<< "$first" || return 1
@@ -1024,15 +1024,15 @@ waybar_102_ok() {
   # Active pill: solid @primary border, defined by matugen's colors and the default palette.
   active=$(css_rule '#workspaces > button.active')
   grep -qx '  border-color: @primary;' <<< "$active" || return 1
-  grep -qx '  border-radius: 10px 10px 0 0;' <<< "$active" || return 1
+  grep -qx '  border-radius: 2px 2px 0 0;' <<< "$active" || return 1
   grep -q '^@define-color primary ' "$repo/desktops/shared/matugen/templates/waybar.css" || return 1
   grep -q '^@define-color primary ' "$repo/desktops/shared/waybar/colors.css" || return 1
   grep -qx '  border-color:     @primary;' "$repo/desktops/shared/rofi/theme.rasi" || return 1
   # Grouped outer corners on the inactive pills, between the pill rule and the active rule.
-  grep -qx '  border-radius: 4px 4px 0 0;' <<< "$(css_rule '#workspaces button')" || return 1
-  grep -qx '  border-top-left-radius: 10px;' <<< "$(css_rule '#workspaces button:first-child')" || return 1
-  grep -qx '  border-top-right-radius: 10px;' <<< "$(css_rule '#workspaces button:last-child')" || return 1
-  grep -qx '  border-radius: 10px 10px 0 0;' <<< "$(css_rule '#workspaces button:first-child:last-child')" || return 1
+  grep -qx '  border-radius: 1px 1px 0 0;' <<< "$(css_rule '#workspaces button')" || return 1
+  grep -qx '  border-top-left-radius: 2px;' <<< "$(css_rule '#workspaces button:first-child')" || return 1
+  grep -qx '  border-top-right-radius: 2px;' <<< "$(css_rule '#workspaces button:last-child')" || return 1
+  grep -qx '  border-radius: 2px 2px 0 0;' <<< "$(css_rule '#workspaces button:first-child:last-child')" || return 1
   line_base=$(grep -n '^#workspaces button {$' "$css" | head -1 | cut -d: -f1)
   line_first=$(grep -n '^#workspaces button:first-child {$' "$css" | cut -d: -f1)
   line_last=$(grep -n '^#workspaces button:last-child {$' "$css" | cut -d: -f1)
@@ -1046,23 +1046,23 @@ waybar_102_ok() {
   grep -qx '#workspaces > button.active:last-child {' <<< "$ends" || return 1
   grep -qx '  margin-top: 0;' <<< "$ends" || return 1
   grep -qx '  border-color: @primary;' <<< "$ends" || return 1
-  grep -qx '  border-radius: 10px 10px 0 0;' <<< "$ends" || return 1
+  grep -qx '  border-radius: 2px 2px 0 0;' <<< "$ends" || return 1
   line_active_ends=$(grep -n '^#workspaces > button.active:first-child,$' "$css" | cut -d: -f1)
   [[ -n $line_active_ends && $line_active_ends -gt $line_last && $line_active_ends -gt $line_first ]] || return 1
   # Concentric inner ends: 4px on the first pill's left end, the last pill's right end, and both
   # ends of the active pill.
   rule=$(awk '/^#workspaces button:first-child .workspace-label,$/ { on = 1 } on { print } on && /^}/ { exit }' "$css")
   grep -qx '#workspaces > button.active .workspace-label {' <<< "$rule" || return 1
-  grep -qx '  border-top-left-radius: 4px;' <<< "$rule" || return 1
+  grep -qx '  border-top-left-radius: 0;' <<< "$rule" || return 1
   rule=$(awk '/^#workspaces button:first-child .workspace-label \+ .taskbar-window,$/ { on = 1 } on { print } on && /^}/ { exit }' "$css")
   grep -qx '#workspaces > button.active .workspace-label + .taskbar-window {' <<< "$rule" || return 1
-  grep -qx '  border-top-left-radius: 4px;' <<< "$rule" || return 1
+  grep -qx '  border-top-left-radius: 0;' <<< "$rule" || return 1
   rule=$(awk '/^#workspaces button:last-child .workspace-label:only-child,$/ { on = 1 } on { print } on && /^}/ { exit }' "$css")
   grep -qx '#workspaces > button.active .workspace-label:only-child {' <<< "$rule" || return 1
-  grep -qx '  border-top-right-radius: 4px;' <<< "$rule" || return 1
+  grep -qx '  border-top-right-radius: 0;' <<< "$rule" || return 1
   rule=$(awk '/^#workspaces button:last-child .taskbar-window:last-child,$/ { on = 1 } on { print } on && /^}/ { exit }' "$css")
   grep -qx '#workspaces > button.active .taskbar-window:last-child {' <<< "$rule" || return 1
-  grep -qx '  border-top-right-radius: 4px;' <<< "$rule" || return 1
+  grep -qx '  border-top-right-radius: 0;' <<< "$rule" || return 1
   # The inner end rules come after the rules that set the default square ends.
   first=$(grep -n '^#workspaces button:first-child .workspace-label,$' "$css" | cut -d: -f1)
   [[ -n $first && $first -gt $(grep -n '^#workspaces .workspace-label {$' "$css" | head -1 | cut -d: -f1) ]] || return 1
@@ -1649,10 +1649,10 @@ waybar_pill_polish_ok() {
   # 2. Grouped corners.
   # #80 adds a later margin-only rule that also lists these cards, so take the last rule with a radius.
   tl=$(css_group_last_with '#custom-window-title,' '^  border-radius:')
-  grep -qx '  border-radius: 0 0 2px 2px;' <<< "$tl" || return 1
+  grep -qx '  border-radius: 0;' <<< "$tl" || return 1
   for i in 0 1 2 3 4 5 6 7; do grep -qxE "#custom-menu-$i(,| \{)" <<< "$tl" || return 1; done
   sel=$(awk '/^window#waybar\.demiarch-top \.modules-left > widget:last-child > #custom-settings,$/ { on = 1 } on { print } on && /^}/ { exit }' "$css")
-  grep -qx '  border-bottom-right-radius: 4px;' <<< "$sel" || return 1
+  grep -qx '  border-bottom-right-radius: 0;' <<< "$sel" || return 1
   grep -qx 'window#waybar.demiarch-top .modules-left > widget:last-child > #custom-window-title,' <<< "$sel" || return 1
   for i in 0 1 2 3 4 5 6 7; do
     grep -qxE "window#waybar.demiarch-top \.modules-left > widget:last-child > #custom-menu-$i(,| \{)" <<< "$sel" || return 1
@@ -1663,14 +1663,14 @@ waybar_pill_polish_ok() {
       grep -qE "> #${m}(,| \{)" <<< "$sel" || return 1
     done
     if [[ $end == first-child ]]; then
-      grep -qx '  border-top-left-radius: 4px;' <<< "$sel" || return 1
+      grep -qx '  border-top-left-radius: 0;' <<< "$sel" || return 1
     else
       grep -qx '  border-top-right-radius: 0;' <<< "$sel" || return 1
     fi
   done
   # #84: the number and window cards inside each workspace pill keep grouped corners (2px where
   # they face a neighbour, 4px at the pill's ends).
-  grep -q '^  border-radius: 2px 2px 0 0;$' <<< "$(awk '/^#workspaces .workspace-label,$/ { on = 1 } on { print } on && /^}/ { exit }' "$css")" || return 1
+  grep -q '^  border-radius: 0;$' <<< "$(awk '/^#workspaces .workspace-label,$/ { on = 1 } on { print } on && /^}/ { exit }' "$css")" || return 1
   # #102: square by default, 4px where the outer corner is 10px (see waybar_102_ok).
   grep -q '^  border-top-left-radius: 0;$' <<< "$(css_rule '#workspaces .workspace-label')" || return 1
   grep -q '^  border-top-right-radius: 0;$' <<< "$(css_rule '#workspaces .taskbar-window:last-child')" || return 1
@@ -1706,12 +1706,12 @@ pill_standard_ok() {
   grep -q 'fill="{{colors.surface.default.hex}}"' "$repo/desktops/shared/matugen/templates/mark.svg" || return 1
   # Concentric inner corners per pill.
   # #75: grouped corners, tighter (2px) where cards face a neighbour.
-  [[ $(css_last_rule '#custom-settings' | sed -n 's/^  border-radius: \(.*\);$/\1/p') == '0 0 2px 0' ]] || return 1
-  [[ $(css_last_rule '#clock' | sed -n 's/^  border-radius: \(.*\);$/\1/p') == '0 0 4px 4px' ]] || return 1
-  [[ $(css_last_rule '#custom-power' | sed -n 's/^  border-radius: \(.*\);$/\1/p') == '0 0 0 4px' ]] || return 1
+  [[ $(css_last_rule '#custom-settings' | sed -n 's/^  border-radius: \(.*\);$/\1/p') == '0' ]] || return 1
+  [[ $(css_last_rule '#clock' | sed -n 's/^  border-radius: \(.*\);$/\1/p') == '0' ]] || return 1
+  [[ $(css_last_rule '#custom-power' | sed -n 's/^  border-radius: \(.*\);$/\1/p') == '0' ]] || return 1
   # #75: the notifications card is square on the right edge only when it is the last visible one.
-  [[ $(css_last_rule '#custom-notifications' | sed -n 's/^  border-radius: \(.*\);$/\1/p') == '2px 2px 0 0' ]] || return 1
-  css_group_last_with '#tray,' '^  border-radius:' | grep -qx '  border-radius: 2px 2px 0 0;' || return 1
+  [[ $(css_last_rule '#custom-notifications' | sed -n 's/^  border-radius: \(.*\);$/\1/p') == '0' ]] || return 1
+  css_group_last_with '#tray,' '^  border-radius:' | grep -qx '  border-radius: 0;' || return 1
   waybar_pill_polish_ok || return 1
   # Power and mode buttons no longer use their own accent colors.
   grep -qx '  color: @surface;' <<< "$(css_last_rule '#custom-power')" || return 1
@@ -1751,11 +1751,11 @@ start_button_spacing_ok() {
   grep -qx '  margin: 4px;' <<<"$start" || return 1
   grep -qx '  padding: 0;' <<<"$start" || return 1
   ! grep -q 'padding: 0 14px;' <<<"$start" || return 1
-  grep -qx '  border-radius: 0 4px 0 0;' <<<"$start" || return 1
+  grep -qx '  border-radius: 0;' <<<"$start" || return 1
   grep -qx '  background-position: center, 0 0;' <<<"$start" || return 1
   grep -qx '  background-size: 23px 26px, 100% 100%;' <<<"$start" || return 1
   grep -qx '  font-size: 0;' <<<"$start" || return 1
-  grep -q 'border-radius: 0 10px 0 0;' <<<"$(sed -n '/^window#waybar.demiarch-bottom .modules-left {/,/^}/p' "$css")" || return 1
+  grep -q 'border-radius: 0 2px 0 0;' <<<"$(sed -n '/^window#waybar.demiarch-bottom .modules-left {/,/^}/p' "$css")" || return 1
   grep -qF '"format": "\u200b",' "$jsonc" || return 1
   ! grep -qF '"format": " ",' "$jsonc"
 }
@@ -1932,7 +1932,7 @@ waybar_tray_transparent_ok() {
     return 1
   # The tray keeps its place inside the pill: same side margins as the other cards, grouped corners.
   grep -qx '#tray,' <<< "$(css_group_last '#workspaces button,')" || return 1
-  css_group_last_with '#tray,' '^  border-radius:' | grep -qx '  border-radius: 2px 2px 0 0;' || return 1
+  css_group_last_with '#tray,' '^  border-radius:' | grep -qx '  border-radius: 0;' || return 1
 }
 check "Waybar tray background is transparent with no gradient card, normally and on hover (#108)" \
   waybar_tray_transparent_ok
@@ -2567,6 +2567,10 @@ check "packages: pacman retries clear stale .part files, ALA mirror list tries a
 # pacman.conf permissions (demiArch #213).
 check "packages: pacman.conf and snapshot mirror list stay mode 0644 after snapshot/multilib/restore edits (#213, mocked)" \
   bash "$repo/tests/test-pacman-conf-mode-213.sh"
+
+# Waybar corner rounding (#190).
+check "Waybar pill corners match Hyprland's squircle rounding (#190)" \
+  bash "$repo/tests/test-waybar-rounding-190.sh"
 
 printf '\n%d passed, %d failed\n' "$passed" "$failed"
 (( failed == 0 ))
