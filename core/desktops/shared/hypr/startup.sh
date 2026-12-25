@@ -382,6 +382,58 @@ place_windows() {
   done
 }
 
+# ───────────────────────────────────────────────────────── login theme readiness (#243) ──
+# autostart.lua starts "startup.sh apply --login" alongside "systemctl --user import-environment",
+# the gsettings dark theme, and the desktop portal. An app that follows the system theme (Electron
+# apps, for one) reads it from org.freedesktop.portal.Desktop when it starts, so one launched
+# before the portal is up, or before the portal sees prefer-dark, can open in light mode.
+# wait_for_login_theme waits, for at most DEMIARCH_STARTUP_READY_TIMEOUT seconds (default 5), until:
+#   - the systemd user environment has WAYLAND_DISPLAY (import-environment has run),
+#   - gsettings color-scheme is prefer-dark,
+#   - org.freedesktop.portal.Desktop answers, and its appearance color-scheme is prefer dark (1).
+# A check whose tool is missing is skipped. When the time is up the items launch anyway, so a
+# missing portal or theme setting never keeps startup apps from launching.
+login_ready_timeout=${DEMIARCH_STARTUP_READY_TIMEOUT:-5}
+
+environment_imported() {
+  local env
+  command -v systemctl >/dev/null 2>&1 || return 0
+  env=$(systemctl --user show-environment 2>/dev/null) || return 1
+  grep -q '^WAYLAND_DISPLAY=.' <<< "$env"
+}
+
+dark_theme_set() {
+  local scheme
+  command -v gsettings >/dev/null 2>&1 || return 0
+  scheme=$(gsettings get org.gnome.desktop.interface color-scheme 2>/dev/null) || return 0
+  scheme=${scheme//\'/}
+  [[ $scheme == prefer-dark ]]
+}
+
+# portal_reports_dark: the portal answers the appearance color-scheme read (which also starts it
+# when it is D-Bus activated) with 1, prefer dark.
+portal_reports_dark() {
+  local reply
+  command -v busctl >/dev/null 2>&1 || return 0
+  reply=$(busctl --user call org.freedesktop.portal.Desktop /org/freedesktop/portal/desktop \
+    org.freedesktop.portal.Settings Read ss org.freedesktop.appearance color-scheme 2>/dev/null) || return 1
+  [[ $reply =~ (^|[^0-9])1[[:space:]]*$ ]]
+}
+
+login_theme_ready() {
+  environment_imported && dark_theme_set && portal_reports_dark
+}
+
+wait_for_login_theme() {
+  local i
+  [[ $login_ready_timeout =~ ^[0-9]+$ ]] || login_ready_timeout=5
+  for (( i = 0; i < login_ready_timeout * 10; i++ )); do
+    login_theme_ready && return 0
+    sleep 0.1
+  done
+  login_theme_ready
+}
+
 apply_items() {
   local dry=0 login=0 arg id enabled workspace name cmd plan=()
   need_jq
@@ -414,6 +466,11 @@ apply_items() {
   fi
 
   command -v hyprctl >/dev/null || die "hyprctl is needed to launch startup items"
+  # At login, launch only once the imported environment, the dark theme and the portal are
+  # ready, so system-themed apps open in dark mode (#243). Nothing to launch means no wait.
+  if (( login )) && (( ${#plan[@]} > 0 )); then
+    wait_for_login_theme
+  fi
   local row launched=0 nonce='' before=''
   # Items on a chosen workspace get a marker, and a short-lived watcher places the windows of
   # apps whose child processes open them (#242). The windows open beforehand are noted first.
