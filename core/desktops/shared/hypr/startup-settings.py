@@ -356,6 +356,13 @@ class StartupSettings:
         self.loading = True
         self.win = dg.SettingsWindow("Startup", 720, 760,
                                      subtitle="What launches when the Hyprland session starts")
+        # demiArch #240: the Add buttons live in the top bar, and the add forms (including
+        # the application search) stay hidden until one of them is pressed.
+        self.adding = None
+        self.add_app_button = self.win.add_header_button("Add app", self.on_add_app_button,
+                                                        at_start=True)
+        self.add_command_button = self.win.add_header_button(
+            "Add command", self.on_add_command_button, at_start=True)
         self.win.add_header_button("Reset to defaults", self.on_reset)
 
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
@@ -405,10 +412,12 @@ class StartupSettings:
         self.apps_list = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         apps_card.pack_start(self.apps_list, False, False, 0)
 
+        self.app_add_panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         self.app_search = Gtk.SearchEntry()
         self.app_search.set_placeholder_text("Search installed applications")
         self.app_search.connect("search-changed", self.on_app_search)
-        apps_card.pack_start(self.app_search, False, False, 0)
+        self.app_search.connect("activate", self.on_add_app)
+        self.app_add_panel.pack_start(self.app_search, False, False, 0)
 
         self.installed = installed_apps()
         self.picker = Gtk.ListBox()
@@ -422,16 +431,15 @@ class StartupSettings:
         picker_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         picker_scroll.set_min_content_height(220)
         picker_scroll.add(self.picker)
-        apps_card.pack_start(picker_scroll, False, False, 0)
+        self.app_add_panel.pack_start(picker_scroll, False, False, 0)
 
         self.app_workspace = self.workspace_combo("current")
-        add_app = Gtk.Button(label="Add app")
-        add_app.connect("clicked", self.on_add_app)
         app_row = Gtk.Box(spacing=8)
         app_row.pack_start(Gtk.Label(label="Open on", xalign=0), False, False, 0)
         app_row.pack_start(self.app_workspace, False, False, 0)
-        app_row.pack_end(add_app, False, False, 0)
-        apps_card.pack_start(app_row, False, False, 0)
+        self.app_add_panel.pack_start(app_row, False, False, 0)
+        self.app_add_panel.set_no_show_all(True)
+        apps_card.pack_start(self.app_add_panel, False, False, 0)
 
         # ─────────────────────────────────────────────────────── Startup commands ──
         commands_card = self.card(box)
@@ -448,14 +456,12 @@ class StartupSettings:
         self.add_command.set_placeholder_text("Command")
         self.add_command.connect("activate", self.on_add)
         self.add_workspace = self.workspace_combo("current")
-        row = Gtk.Box(spacing=8)
-        row.pack_start(self.add_name, True, True, 0)
-        row.pack_start(self.add_command, True, True, 0)
-        row.pack_start(self.add_workspace, False, False, 0)
-        add = Gtk.Button(label="Add command")
-        add.connect("clicked", self.on_add)
-        row.pack_start(add, False, False, 0)
-        commands_card.pack_start(row, False, False, 0)
+        self.command_add_panel = Gtk.Box(spacing=8)
+        self.command_add_panel.pack_start(self.add_name, True, True, 0)
+        self.command_add_panel.pack_start(self.add_command, True, True, 0)
+        self.command_add_panel.pack_start(self.add_workspace, False, False, 0)
+        self.command_add_panel.set_no_show_all(True)
+        commands_card.pack_start(self.command_add_panel, False, False, 0)
 
         self.reload()
 
@@ -492,13 +498,13 @@ class StartupSettings:
         self.clear(self.commands_list)
         apps, commands = split_items(read_items())
         if not apps:
-            empty = self.Gtk.Label(label="No startup apps yet. Pick one below.", xalign=0)
+            empty = self.Gtk.Label(label="No startup apps yet. Use Add app in the top bar.", xalign=0)
             self.dg.style(empty, "demiarch-empty")
             self.apps_list.pack_start(empty, False, False, 0)
         for item in apps:
             self.apps_list.pack_start(self.item_card(item), False, False, 0)
         if not commands:
-            empty = self.Gtk.Label(label="No startup commands yet. Add one below.", xalign=0)
+            empty = self.Gtk.Label(label="No startup commands yet. Use Add command in the top bar.", xalign=0)
             self.dg.style(empty, "demiarch-empty")
             self.commands_list.pack_start(empty, False, False, 0)
         for item in commands:
@@ -624,6 +630,41 @@ class StartupSettings:
         if self.apply(["add-app", app["desktop"], workspace], f"Added {app['name']}"):
             self.picker.unselect_all()
             self.app_workspace.set_active_id("current")
+            self.app_search.set_text("")
+            self.set_adding(None)
+
+    def set_adding(self, mode):
+        """Show the add form for mode ("app" or "command"), or hide both when mode is None."""
+        self.adding = mode
+        for panel, shown in ((self.app_add_panel, mode == "app"),
+                             (self.command_add_panel, mode == "command")):
+            panel.set_no_show_all(not shown)
+            if shown:
+                panel.show_all()
+            else:
+                panel.hide()
+        if mode == "app":
+            self.app_search.grab_focus()
+        elif mode == "command":
+            self.add_name.grab_focus()
+
+    def on_add_app_button(self, _b=None):
+        """Top bar Add app: open the app picker, add the picked app, or close an empty picker."""
+        if self.adding != "app":
+            self.set_adding("app")
+        elif self.selected_app() is not None:
+            self.on_add_app()
+        else:
+            self.set_adding(None)
+
+    def on_add_command_button(self, _b=None):
+        """Top bar Add command: open the command form, save a filled form, or close an empty one."""
+        if self.adding != "command":
+            self.set_adding("command")
+        elif self.add_name.get_text().strip() or self.add_command.get_text().strip():
+            self.on_add()
+        else:
+            self.set_adding(None)
 
     def on_add_app(self, _b=None):
         app = self.selected_app()
@@ -691,6 +732,7 @@ class StartupSettings:
             self.add_name.set_text("")
             self.add_command.set_text("")
             self.add_workspace.set_active_id("current")
+            self.set_adding(None)
 
     def on_reset(self, _b=None):
         self.apply(["reset"], "Back to the defaults")
