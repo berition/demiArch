@@ -11,15 +11,24 @@ if [[ $- == *i* ]]; then
   case :$PATH: in *":$HOME/.local/bin:"*) ;; *) PATH="$HOME/.local/bin:$PATH" ;; esac
 
   # ────────────────────────────────────────────────────────────────────────────────────────────
-  # The dA logo comes in two heights, picked by how many of config.jsonc's top-section rows
-  # (cpu, gpu with "hideType": "integrated", host) fastfetch shows. With all three (CPU,
-  # discrete GPU, Host) there are 9 info rows, and logo.ascii's middle ─ on row 5 and bottom ─
-  # on row 9 line up with the separators. With two or fewer (no discrete GPU, or no Host row,
-  # as in a container or VM) there are 8 or fewer, so logo-short.ascii, with its ─ on rows
-  # 1/4/8, is used. Asking fastfetch itself for those modules matches its own output.
-  # Prints the short logo's path when it should be used, nothing otherwise (the default).
-  _demiarch_fastfetch_short_logo() {
-    local dir="${XDG_CONFIG_HOME:-$HOME/.config}/fastfetch" top rows
+  # The dA logo comes in three heights, picked to match how tall the info block is.
+  # First the banner asks fastfetch for config.jsonc's modules with no logo, which is the
+  # info block itself. When that is 7 lines tall (a TTY shell without a graphical session
+  # or WM, with two or fewer top-section rows), logo-7.ascii, with its ─ on rows 1/4/7, is
+  # used. Otherwise it asks fastfetch for the top-section rows (cpu, gpu with "hideType":
+  # "integrated", host). With all three (CPU, discrete GPU, Host) there are 9 info rows,
+  # and logo.ascii's middle ─ on row 5 and bottom ─ on row 9 line up with the separators.
+  # With two or fewer (no discrete GPU, or no Host row, as in a container or VM) there are
+  # 8 or fewer, so logo-short.ascii, with its ─ on rows 1/4/8, is used. Asking fastfetch
+  # itself matches its own output.
+  # Prints the logo's path when a non-default one should be used, nothing for logo.ascii.
+  _demiarch_fastfetch_logo() {
+    local dir="${XDG_CONFIG_HOME:-$HOME/.config}/fastfetch" top info rows
+    if [[ -r $dir/logo-7.ascii && -r $dir/height-detect.jsonc ]]; then
+      info=$(fastfetch -c "$dir/height-detect.jsonc" 2>/dev/null) || info=
+      rows=$(grep -c '[^[:space:]]' <<< "$info")
+      if (( rows == 7 )); then printf '%s' "$dir/logo-7.ascii"; return 0; fi
+    fi
     [[ -r $dir/logo-short.ascii && -r $dir/top-detect.jsonc ]] || return 0
     top=$(fastfetch -c "$dir/top-detect.jsonc" 2>/dev/null) || return 0
     rows=$(grep -c '[^[:space:]]' <<< "$top")
@@ -29,7 +38,7 @@ if [[ $- == *i* ]]; then
   # shellcheck disable=SC2317  # called by name, from the banner
   _demiarch_fastfetch_banner() {
     local logo
-    logo=$(_demiarch_fastfetch_short_logo)
+    logo=$(_demiarch_fastfetch_logo)
     printf '\e[?7l'
     if [[ -n $logo ]]; then fastfetch --logo "$logo" | head -n -1 | psy-gradient
     else fastfetch | head -n -1 | psy-gradient; fi
