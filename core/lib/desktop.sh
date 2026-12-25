@@ -618,7 +618,12 @@ if [[ -x /usr/bin/start-hyprland ]]; then exec /usr/bin/start-hyprland "$@"
 else exec /usr/bin/Hyprland "$@"
 fi
 EOF
-  managed_text "$dest/usr/share/wayland-sessions/demiarch-hyprland.desktop" 644 <<'EOF'
+  desktop_hyprland_entry | managed_text "$dest/usr/share/wayland-sessions/demiarch-hyprland.desktop" 644
+}
+
+# desktop_hyprland_entry: the login screen entry that starts demiArch's Hyprland session.
+desktop_hyprland_entry() {
+  cat <<'EOF'
 [Desktop Entry]
 Name=Hyprland
 Comment=demiArch desktop
@@ -728,12 +733,14 @@ desktop_cursor_setup() {
 # desktop_ly_setup: a TUI login that offers the Hyprland session.
 # Arch's ly package ships ly@.service. Upstream and the ArchWiki enable it on tty2 and
 # disable getty@tty2.service, because both would otherwise own that TTY. Sessions in
-# /usr/share/wayland-sessions (including demiarch-hyprland.desktop) are picked up automatically.
+# /usr/share/wayland-sessions also holds the hyprland package's own entries, so the config
+# points ly at /etc/ly/wayland-sessions instead, which holds only demiarch-hyprland.desktop.
 desktop_ly_setup() {
   local src=$DEMIARCH_ROOT/packages/ly/config.ini
   [[ -f $src ]] || die "missing the default ly config: $src"
   # The violet colormix login, in the wallpaper palette.
   managed_file "$src" "$DEMIARCH_DESTDIR/etc/ly/config.ini" 644
+  desktop_ly_sessions
   # ly@tty2.service already Conflicts= with getty on the same TTY; disabling getty avoids a
   # race. Disable a leftover sddm unit if an older install still has it, so only ly greets.
   desktop_disable_unit getty@tty2.service
@@ -741,6 +748,34 @@ desktop_ly_setup() {
     desktop_disable_unit sddm.service
   fi
   desktop_quiet_console
+}
+
+# desktop_ly_sessions: the folder ly reads its Wayland sessions from, holding only
+# demiarch-hyprland.desktop. /usr/share/wayland-sessions also has the hyprland package's
+# hyprland.desktop and hyprland-uwsm.desktop, and package upgrades put those back, so ly is
+# pointed here instead and lists one Hyprland (#236). Anything else in the folder is removed,
+# and a link or file in its place is replaced by the folder. The entry in
+# /usr/share/wayland-sessions stays, for other login screens and for detecting the desktop.
+desktop_ly_sessions() {
+  local dir=$DEMIARCH_DESTDIR/etc/ly/wayland-sessions entry
+  if [[ -L $dir || ( -e $dir && ! -d $dir ) ]]; then
+    if [[ -n ${DEMIARCH_DRY_RUN:-} ]]; then
+      printf 'would replace %s with a folder\n' "$dir"
+    else
+      managed_backup "$dir"
+    fi
+  fi
+  desktop_hyprland_entry | managed_text "$dir/demiarch-hyprland.desktop" 644
+  [[ -d $dir && ! -L $dir ]] || return 0
+  while IFS= read -r -d '' entry; do
+    [[ ${entry##*/} != demiarch-hyprland.desktop ]] || continue
+    if [[ -n ${DEMIARCH_DRY_RUN:-} ]]; then
+      printf 'would remove %s\n' "$entry"
+      continue
+    fi
+    as_root rm -rf -- "$entry"
+    printf 'removed %s\n' "$entry"
+  done < <(find "$dir" -mindepth 1 -maxdepth 1 -print0)
 }
 
 # desktop_quiet_console: kernel messages (an AMD-Vi or USB notice, say) stay in the journal
