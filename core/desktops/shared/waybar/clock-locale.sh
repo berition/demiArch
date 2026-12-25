@@ -1,19 +1,16 @@
 #!/usr/bin/env bash
-# Give the Waybar clock the date (and 12/24 hour) order of the user's locale (demiArch #49).
+# Locale helper for the Waybar clock (demiArch #49), kept for bar.sh and older installs.
 #
-#   clock-locale.sh            print the clock "format" for the locale, e.g. {:%I:%M %p  %a %b %d}
+#   clock-locale.sh            print the clock "format" the locale would have used before #282
 #   clock-locale.sh locale     print the locale the clock follows
-#   clock-locale.sh render SRC write the Waybar config SRC with the clock format set for the locale
+#   clock-locale.sh render SRC write the Waybar config SRC unchanged
 #
-# ~/.config/waybar/config.jsonc is a link into the demiArch files, shared by every account, so
-# bar.sh calls "render" each time it starts Waybar and starts it with the rendered copy. The
-# locale is the one glibc uses for dates: LC_ALL, else LC_TIME, else LANG, else the same keys in
-# /etc/locale.conf. When no locale is set anywhere, or it is C or POSIX, the clock keeps the
-# shipped day-first 24 hour format. The date order comes from the locale's own date format
-# (LC_TIME d_fmt): month before day (en_US: %m/%d/%Y) gives "Thu Dec 17", day before month
-# (en_GB, de_DE: %d/%m/%Y) gives "Thu 17 Dec"; year-first locales with the month before the day
-# (sv_SE, ja_JP: %Y-%m-%d) count as month first. A 12 hour locale time format (t_fmt with %r, %I
-# or %l, as in en_US) gives "03:51 PM" instead of "15:51".
+# Since #282 the top centre clock pill is two custom modules, custom/date and custom/clock, run
+# by clock-cards.sh: an English ordinal date ("Friday, December 25th,
+# 2026") and a 24 hour HH:MM:SS time, whatever the locale. The built-in clock module and its
+# locale format are gone, so "render" no longer rewrites anything and only passes the config
+# through. bar.sh still calls it on every start, before it renders the workspace count (#162).
+# "format" still reports the #49 locale format for compatibility.
 set -euo pipefail
 
 locale_conf=${DEMIARCH_LOCALE_CONF:-/etc/locale.conf}
@@ -83,29 +80,9 @@ clock_format() {
   printf '{:%s  %s}' "$time" "$date"
 }
 
-render() {
-  local src=$1 format
-  format=$(clock_format)
-  # Only the clock module's format line carries the shipped default.
-  # Literal replacement with index()/substr() (#60): sub() would read the shipped format's "{"
-  # as a regex and "&" in the replacement as the matched text, and gawk refuses an awk variable
-  # named "default" (a gawk builtin), so the shipped format is passed as "shipped".
-  awk -v format="$format" -v shipped="$default_format" '
-    !done {
-      needle = "\"format\": \"" shipped "\""
-      pos = index($0, needle)
-      if (pos) {
-        $0 = substr($0, 1, pos - 1) "\"format\": \"" format "\"" substr($0, pos + length(needle))
-        done = 1
-      }
-    }
-    { print }
-  ' "$src"
-}
-
 case ${1:-format} in
   format) clock_format; echo ;;
   locale) clock_locale; echo ;;
-  render) [[ -f ${2:-} ]] || { echo "Usage: ${0##*/} render CONFIG" >&2; exit 1; }; render "$2" ;;
+  render) [[ -f ${2:-} ]] || { echo "Usage: ${0##*/} render CONFIG" >&2; exit 1; }; cat "$2" ;;
   *) echo "Usage: ${0##*/} [format|locale|render CONFIG]" >&2; exit 1 ;;
 esac

@@ -32,7 +32,8 @@ tooltip {
 #network,
 #bluetooth,
 #custom-notifications,
-#clock,
+#custom-date,
+#custom-clock,
 #custom-updates,
 #custom-power,
 #window {
@@ -437,7 +438,8 @@ window#waybar.demiarch-bottom .modules-center {
 #custom-menu-5,
 #custom-menu-6,
 #custom-menu-7,
-#clock,
+#custom-date,
+#custom-clock,
 #custom-power,
 #custom-mode,
 #custom-updates,
@@ -470,8 +472,9 @@ window#waybar.demiarch-bottom .modules-center {
   border-radius: 0;
 }
 
-/* Top centre clock (outer 0 0 2px 2px). */
-#clock {
+/* Top centre clock (outer 0 0 2px 2px): the date card and the time card (#282). */
+#custom-date,
+#custom-clock {
   border-radius: 0;
 }
 
@@ -571,7 +574,8 @@ window#waybar.demiarch-bottom .modules-center {
 #custom-menu-5:hover,
 #custom-menu-6:hover,
 #custom-menu-7:hover,
-#clock:hover,
+#custom-date:hover,
+#custom-clock:hover,
 #custom-power:hover,
 #custom-mode:hover,
 #custom-updates:hover,
@@ -682,7 +686,8 @@ window#waybar.demiarch-bottom .modules-right > widget:last-child > #custom-notif
 #custom-menu-5,
 #custom-menu-6,
 #custom-menu-7,
-#clock,
+#custom-date,
+#custom-clock,
 #custom-power,
 #tray,
 #custom-mode,
@@ -765,4 +770,28 @@ menu menuitem radio,
 menuitem check,
 menuitem radio {
   color: inherit;
+}
+
+/* Top centre clock cards (#282): the date card (custom/date) and the time card (custom/clock)
+   sit side by side in the top centre pill. They take the inner card look from the shared card
+   rules above (gradient, 4px inset, 2px side margins, so 4px between the two cards). This block
+   only sets their corners, so it stays self-contained if the pill radii change: the pill is
+   flush with the top edge (outer 0 0 2px 2px), so both cards' top corners are square; the date
+   card's bottom left and the time card's bottom right are the outer ends, concentric with the
+   pill's bottom corners (square since #190); the date card's bottom right and the time card's
+   bottom left face each other and are the grouped inner corners (square since #190). */
+window#waybar.demiarch-top .modules-center > widget > #custom-date {
+  border-radius: 0;
+  border-top-left-radius: 0;
+  border-top-right-radius: 0;
+  border-bottom-left-radius: 0;
+  border-bottom-right-radius: 0;
+}
+
+window#waybar.demiarch-top .modules-center > widget > #custom-clock {
+  border-radius: 0;
+  border-top-left-radius: 0;
+  border-top-right-radius: 0;
+  border-bottom-left-radius: 0;
+  border-bottom-right-radius: 0;
 }

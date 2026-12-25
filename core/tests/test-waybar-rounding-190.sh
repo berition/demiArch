@@ -79,7 +79,7 @@ no_rounder_corners_ok() {
 # Inner cards and the Apps button: the last radius set on each is square.
 inner_cards_square_ok() {
   local selector value
-  for selector in '#custom-start' '#custom-settings' '#clock' '#custom-power' \
+  for selector in '#custom-start' '#custom-settings' '#custom-date' '#custom-clock' '#custom-power' \
     '#custom-notifications' '#custom-window-title' '#custom-mode' '#tray'; do
     value=$(awk -v sel="$selector" '
       $0 == sel " {" || $0 == sel "," { on = 1; buf = "" }

@@ -41,8 +41,8 @@ check "uses the shared demiArch GTK helper" \
   'grep -q "import demiarch_gtk" "$panel" && grep -q "dg.init" "$panel"'
 check "Waybar clock click opens the panel" \
   'grep -q "\"on-click\": \"~/.config/hypr/calendar-panel.py\"" "$shared/waybar/config.jsonc"'
-check "clock keeps the locale format with its hover tooltip disabled" \
-  'clock=$(sed -n "/^    \"clock\": {/,/^    },/p" "$shared/waybar/config.jsonc") && grep -q "\"format\": \"{:%H:%M  %a %d %b}\"" <<<"$clock" && grep -q "\"tooltip\": false" <<<"$clock" && ! grep -q "tooltip-format" <<<"$clock"'
+check "both clock cards (#282) open the panel and keep their hover tooltip disabled" \
+  'cfg=$(sed "s|^ *//.*||" "$shared/waybar/config.jsonc") && jq -e ".[0][\"custom/date\"].tooltip == false and .[0][\"custom/date\"][\"on-click\"] == \"~/.config/hypr/calendar-panel.py\" and (.[0][\"custom/date\"] | has(\"tooltip-format\") | not) and .[0][\"custom/clock\"].tooltip == false and .[0][\"custom/clock\"][\"on-click\"] == \"~/.config/hypr/calendar-panel.py\" and (.[0][\"custom/clock\"] | has(\"tooltip-format\") | not)" <<<"$cfg" >/dev/null'
 
 for d in floating tiling; do
   check "$d profile links calendar-panel.py" \

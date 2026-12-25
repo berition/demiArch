@@ -798,7 +798,7 @@ for i in range(8):
 wt_mod = top["custom/window-title"]
 assert wt_mod["exec"] == "~/.config/waybar/appmenu-slot.sh title" and wt_mod["return-type"] == "json"
 assert wt_mod["signal"] == 10 and wt_mod["escape"] is True
-assert top["modules-center"] == ["clock"] and top["modules-right"] == ["custom/power"]
+assert top["modules-center"] == ["custom/date", "custom/clock"] and top["modules-right"] == ["custom/power"]
 assert bottom["modules-left"] == ["custom/start"]
 assert bottom["modules-center"] == ["hyprland/workspaces"]
 assert bottom["modules-right"] == ["tray", "custom/mode", "custom/updates", "pulseaudio", "network", "bluetooth", "custom/notifications"]
@@ -1694,7 +1694,7 @@ pill_standard_ok() {
   local cards settings
   cards=$(awk '/^#custom-settings,$/ { on = 1 } on { print } on && /^}/ { exit }' "$css")
   # #108: the tray is no longer a gradient card (see waybar_tray_transparent_ok).
-  for sel in '#custom-window-title,' '#clock,' '#custom-power,' '#custom-mode,'     '#custom-updates,' '#pulseaudio,' '#network,' '#bluetooth,' '#custom-notifications {'     '#custom-menu-0,' '#custom-menu-7,'; do
+  for sel in '#custom-window-title,' '#custom-date,' '#custom-clock,' '#custom-power,' '#custom-mode,'     '#custom-updates,' '#pulseaudio,' '#network,' '#bluetooth,' '#custom-notifications {'     '#custom-menu-0,' '#custom-menu-7,'; do
     grep -qxF "$sel" <<< "$cards" || return 1
   done
   grep -qx '  margin: 4px;' <<< "$cards" || return 1
@@ -1707,7 +1707,7 @@ pill_standard_ok() {
   # Concentric inner corners per pill.
   # #75: grouped corners, tighter (2px) where cards face a neighbour.
   [[ $(css_last_rule '#custom-settings' | sed -n 's/^  border-radius: \(.*\);$/\1/p') == '0' ]] || return 1
-  [[ $(css_last_rule '#clock' | sed -n 's/^  border-radius: \(.*\);$/\1/p') == '0' ]] || return 1
+  [[ $(css_last_rule '#custom-clock' | sed -n 's/^  border-radius: \(.*\);$/\1/p') == '0' ]] || return 1
   [[ $(css_last_rule '#custom-power' | sed -n 's/^  border-radius: \(.*\);$/\1/p') == '0' ]] || return 1
   # #75: the notifications card is square on the right edge only when it is the last visible one.
   [[ $(css_last_rule '#custom-notifications' | sed -n 's/^  border-radius: \(.*\);$/\1/p') == '0' ]] || return 1
@@ -1956,7 +1956,7 @@ waybar_inset_pill_ok() {
   gaps=$(css_group_last '#workspaces button,')
   grep -qx '  margin-left: 2px;' <<< "$gaps" || return 1
   grep -qx '  margin-right: 2px;' <<< "$gaps" || return 1
-  for m in custom-start custom-settings custom-window-title custom-menu-0 custom-menu-7 clock \
+  for m in custom-start custom-settings custom-window-title custom-menu-0 custom-menu-7 custom-date custom-clock \
     custom-power tray custom-mode custom-updates pulseaudio network bluetooth custom-notifications; do
     grep -qxE "#$m(,| \{)" <<< "$gaps" || return 1
   done
@@ -2378,10 +2378,14 @@ check "video wallpapers: mpvpaper (vetted AUR) and mpv are in the matugen module
 check "rofi anchoring: keybinds centred, Waybar corner buttons anchored, backdrop kept (mock rofi)" \
   bash "$repo/tests/test-rofi-anchor.sh"
 
-# The Waybar clock follows the user's locale (demiArch #49): date order and 12/24 hour time from
-# LC_ALL / LC_TIME / LANG / /etc/locale.conf, rendered by clock-locale.sh when bar.sh starts Waybar.
-check "clock locale: locale date order, 12/24 hour time, bar.sh render and deploy (mocked)" \
+# The Waybar clock locale helper (demiArch #49): clock-locale.sh still reports the locale format,
+# and since #282 its render passes the two-card config through when bar.sh starts Waybar.
+check "clock locale: locale format helper, bar.sh pass-through render and deploy (mocked)" \
   bash "$repo/tests/test-clock-locale.sh"
+
+# The top centre clock pill is a date card and a time card (demiArch #282).
+check "clock cards: ordinal date 1 to 31, 24 hour HH:MM:SS, config, CSS cards and profile links (#282)" \
+  bash "$repo/tests/test-clock-cards-282.sh"
 
 # Clicking the clock opens a GTK3 calendar and clock panel (demiArch #123).
 check "calendar panel: clock click, locale week, live matugen colors and toggle (mocked)" \
