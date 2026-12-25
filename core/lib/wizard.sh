@@ -462,8 +462,12 @@ _wiz_center_row() {
 }
 
 # _wiz_build_bottom_border HINT_STR: lays out the shortcut keys. They are always separated by
-# double dashes (#138). When the row fits the bottom border it goes there; otherwise the whole
-# shortcut row moves to interior rows just above the bottom border, which is then drawn plain.
+# double dashes (#138). When the row fits the bottom border it goes there. When it is too wide
+# for the border but fits one interior row, that row goes just above a plain bottom border.
+# When it wraps onto several rows, the rows are filled bottom-up: the bottom border takes the
+# longest run of leading keys that fits it, and the remaining keys go on the lines just
+# above it, so a single key is never stranded in the bottom border under a full row. Every
+# row starts on a key, with no leading separator (#227).
 # Sets WIZ_BOTTOM_BORDER_LINE and WIZ_KEY_ROWS (interior rows holding the shortcuts, if any).
 _wiz_build_bottom_border() {
   local raw=$1 seg
@@ -498,49 +502,60 @@ _wiz_build_bottom_border() {
     return
   fi
 
-  # Does not fit the bottom border: put the shortcuts on rows above it, still with " ── ".
-  _wiz_format_bottom_border '' 0
+  # Does not fit the bottom border but fits one interior row: keep it above a plain border.
   local row_max=$(( WIZ_BOX_W - 4 ))
   if (( WIZ_HINT_VIS <= row_max )); then
+    _wiz_format_bottom_border '' 0
     WIZ_KEY_ROWS+=("$(_wiz_center_row "$WIZ_HINT_JOINED" "$WIZ_HINT_VIS")")
     return
   fi
-  # Still too wide for one row: wrap between keys. Each row ends on a key. The separator
-  # between the last key of a row and the first key of the next goes at the start of the
-  # next row ("── key"), so no row ends with a dangling double dash.
-  local -a cur=()
-  local cur_vis=0 add lead=0
-  local lead_sep="${C_BORDER}${B_H}${B_H}${C_RESET} "
-  _wiz_flush_key_line() {
-    local joined vis
-    _wiz_join_hint_segs 4 "$sep4" "${cur[@]}"
-    joined=$WIZ_HINT_JOINED vis=$WIZ_HINT_VIS
-    if (( lead )); then
-      joined="$lead_sep$joined"
-      vis=$(( vis + 3 ))
-    fi
-    WIZ_KEY_ROWS+=("$(_wiz_center_row "$joined" "$vis")")
-  }
-  for seg in "${segs[@]}"; do
-    if (( ${#cur[@]} == 0 )); then
-      # First key of a row; a continuation row starts with the "── " separator.
-      cur=("$seg")
-      cur_vis=${#seg}
-      (( lead )) && cur_vis=$(( cur_vis + 3 ))
-      continue
-    fi
-    add=$(( ${#seg} + 4 ))
-    if (( cur_vis + add > row_max )); then
-      _wiz_flush_key_line
-      cur=("$seg")
-      lead=1
-      cur_vis=$(( ${#seg} + 3 ))
-    else
-      cur+=("$seg")
-      cur_vis=$(( cur_vis + add ))
-    fi
+
+  # Wraps onto several rows: fill bottom-up (#227). The bottom border takes the longest run
+  # of leading keys that fits it, and the remaining keys go on the lines above it, so the
+  # bottom border is never left with a lone key under a full row.
+  local border_max=$(( WIZ_BOX_W - 6 ))
+  local n=${#segs[@]} k vis=0 prefix_end=-1
+  for (( k = 0; k < n; k++ )); do
+    if (( k == 0 )); then vis=${#segs[k]}
+    else vis=$(( vis + ${#segs[k]} + 4 )); fi
+    (( vis > border_max )) && break
+    prefix_end=$k
   done
-  (( ${#cur[@]} > 0 )) && _wiz_flush_key_line
+
+  # A single leading key wider than the border cannot be embedded; keep a plain border
+  # and put every wrapped row above it.
+  local above_start=$(( prefix_end + 1 ))
+  if (( prefix_end < 0 )); then
+    above_start=0
+  fi
+
+  # Remaining keys fill the rows above from the bottom: the row right above the border
+  # takes the leading remaining keys, and any further overflow goes on the rows above it.
+  local -a starts=() counts=()
+  local start=$above_start end
+  while (( start < n )); do
+    end=$start
+    vis=${#segs[start]}
+    while (( end + 1 < n && vis + ${#segs[end+1]} + 4 <= row_max )); do
+      end=$(( end + 1 ))
+      vis=$(( vis + ${#segs[end]} + 4 ))
+    done
+    starts+=("$start")
+    counts+=("$(( end - start + 1 ))")
+    start=$(( end + 1 ))
+  done
+  local i
+  for i in "${!starts[@]}"; do
+    _wiz_join_hint_segs 4 "$sep4" "${segs[@]:starts[i]:counts[i]}"
+    WIZ_KEY_ROWS+=("$(_wiz_center_row "$WIZ_HINT_JOINED" "$WIZ_HINT_VIS")")
+  done
+
+  if (( prefix_end >= 0 )); then
+    _wiz_join_hint_segs 4 "$sep4" "${segs[@]:0:prefix_end+1}"
+    _wiz_format_bottom_border "$WIZ_HINT_JOINED" "$WIZ_HINT_VIS"
+  else
+    _wiz_format_bottom_border '' 0
+  fi
 }
 
 # wiz_bottom_border HINT_STR: ╰──── up/down move ── Enter Select ── Esc Back ────╯
@@ -651,6 +666,11 @@ _wiz_hint_rows() {
     done <<< "$text"
   fi
   (( ${#WIZ_HINT_ROWS[@]} > 0 )) || WIZ_HINT_ROWS=('')
+  # A blank line separates the highlighted item's description from the shortcut keys
+  # below it (#227). With no description the hint space is already blank.
+  if [[ -n ${WIZ_HINT_ROWS[*]//[[:space:]]/} ]]; then
+    WIZ_HINT_ROWS+=('')
+  fi
 }
 
 # _wiz_layout KEYS: works out the hint space and shortcut rows for this page, and sets
