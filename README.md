@@ -372,6 +372,12 @@ curl -fsSL https://raw.githubusercontent.com/berition/demiArch/main/install.sh \
 `DEMIARCH_CHANNEL` and `DEMIARCH_VERSION` do the same as `--channel` and
 `--version`.
 
+Without any of these flags, the plain one-liner asks inside the installer
+wizard, right after the welcome page, whether to install stable (the latest
+release), staging, or a specific release tag. If you pick something other
+than what is running, the installer downloads it and continues from there.
+Passing `--channel`, `--version` or `--choose` skips that page.
+
 The dry run reads this machine and prints the drives it would erase, the
 partitions, the filesystem, the packages, the desktop, and the hardware
 file, then stops before the `erase` question.

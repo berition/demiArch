@@ -31,7 +31,11 @@ ESC=$'\x1d' ENTER=$'\n'
 # run_wizard KEYS: run the dry run with these keys. Pages go to $work/screens.txt (plain text,
 # one page after the other), everything else the installer printed to $work/stdout.txt.
 run_wizard() {
-  printf '%s' "$1" > "$work/keys"
+  # The channel page (#200) comes right after Welcome. A flow that starts with Enter (Start)
+  # presses Enter once more there, which keeps what is running (stable).
+  local keys=$1
+  [[ $keys == "$ENTER"* ]] && keys=${keys:0:1}$ENTER${keys:1}
+  printf '%s' "$keys" > "$work/keys"
   : > "$work/raw"
   status=0
   env DEMIARCH_TUI_IN="$work/keys" DEMIARCH_TUI_OUT="$work/raw" \
@@ -41,7 +45,7 @@ run_wizard() {
   return 0
 }
 # Welcome, drive, time zone (best guess), keyboard, language, computer name (default), user.
-HAPPY="$ENTER$ENTER$ENTER$ENTER$ENTER${ENTER}alex${ENTER}"
+HAPPY="$ENTER$ENTER$ENTER$ENTER$ENTER$ENTER${ENTER}alex${ENTER}"
 # Desktop (floating), apps (all on), review (looks good), then "Show me the plan".
 HAPPY+="$ENTER$ENTER$ENTER"'j'"$ENTER"
 screen_has() { grep -qF -- "$1" "$work/screens.txt"; }
@@ -741,7 +745,7 @@ term_linux_falls_back_to_ascii_border() {
 searchable_locale_filters_full_list() {
   printf '%s\n' '#en_US.UTF-8 UTF-8' '#de_DE.UTF-8 UTF-8' '#ja_JP.UTF-8 UTF-8' '#fr_CA.UTF-8 UTF-8' > "$work/locale.gen"
   # Welcome, drive, timezone(guess), keymap(default), language(type "Japanese"+Enter), hostname, user, desktop, apps, review, confirm
-  local seq="$ENTER$ENTER$ENTER$ENTER"
+  local seq="$ENTER$ENTER$ENTER$ENTER$ENTER"   # Welcome, channel (stable), drive, time zone
   seq+="Japanese$ENTER"
   seq+="${ENTER}alex${ENTER}$ENTER$ENTER$ENTER"'j'"$ENTER"
   printf '%s' "$seq" > "$work/keys"
