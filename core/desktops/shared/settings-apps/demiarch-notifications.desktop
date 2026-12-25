@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Notifications
+GenericName=Settings
+Comment=Choose the screen corner where notification popups appear
+Icon=preferences-system-notifications
+Exec=bash -c "exec ~/.config/hypr/settings.sh launch notifications"
+Keywords=settings;notifications;popups;position;corner;swaync;
+Categories=Settings;DesktopSettings;
+StartupNotify=false
+X-demiArch-Action=notifications.sh
+X-demiArch-Order=26
