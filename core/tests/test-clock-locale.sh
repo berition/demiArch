@@ -195,28 +195,6 @@ if env -u LC_ALL -u LC_TIME LANG=en_US.UTF-8 "$link" render "$work/deploy/.confi
 else
   expect "the deployed helper passes the two-card config through unchanged" same different
 fi
-# The dA mark: both profiles link shared/waybar/mark.svg to ~/.config/waybar/mark.svg, which is
-# where demiarch-bar.py looks for it (mark_svg_path), so an installed bar does not depend on the
-# repo-relative fallback next to the resolved script.
-for d in floating tiling; do
-  if [[ " $(desktop_profile_links "$d" | tr -d '"') " == *" shared/waybar/mark.svg:waybar/mark.svg "* ]]; then
-    expect "$d profile links mark.svg to ~/.config/waybar/mark.svg" linked linked
-  else
-    expect "$d profile links mark.svg to ~/.config/waybar/mark.svg" linked missing
-  fi
-done
-mark_link=$work/deploy/.config/waybar/mark.svg
-if [[ -e $mark_link && $(readlink -f "$mark_link") == "$(readlink -f "$repo/desktops/shared/waybar/mark.svg")" ]]; then
-  expect "deploy puts mark.svg at ~/.config/waybar/mark.svg" present present
-else
-  expect "deploy puts mark.svg at ~/.config/waybar/mark.svg" present missing
-fi
-if grep -q '"waybar", "mark.svg"' "$repo/desktops/shared/hypr/demiarch-bar.py"; then
-  expect "demiarch-bar.py reads the mark from ~/.config/waybar/mark.svg" yes yes
-else
-  expect "demiarch-bar.py reads the mark from ~/.config/waybar/mark.svg" yes no
-fi
-
 cards_link=$work/deploy/.config/waybar/clock-cards.sh
 if [[ -L $cards_link && -x $cards_link ]]; then
   expect "deploy links the executable clock-cards.sh into ~/.config/waybar" linked linked

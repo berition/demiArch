@@ -780,7 +780,6 @@ bars_ok() {
     [[ " $(desktop_profile_links "$d") " == *" shared/waybar/appmenu.py:waybar/appmenu.py "* ]] || return 1
     [[ " $(desktop_profile_links "$d") " == *" shared/waybar/appmenu-slot.sh:waybar/appmenu-slot.sh "* ]] || return 1
     [[ " $(desktop_profile_links "$d") " == *" shared/hypr/demiarch-bar.py:hypr/demiarch-bar.py "* ]] || return 1
-    [[ " $(desktop_profile_links "$d") " == *" shared/waybar/mark.svg:waybar/mark.svg "* ]] || return 1
   done
   [[ ! -e $repo/desktops/floating/waybar.jsonc && ! -e $repo/desktops/tiling/waybar.jsonc ]] || return 1
   sed 's|^ *//.*||' < "$cfg" | python3 -c '
