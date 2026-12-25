@@ -163,7 +163,7 @@ main() {
 
   log "Building Grok Bot $version"
   # shellcheck disable=SC2016
-  as_config_user bash -c 'cd "$1" && makepkg -f --noconfirm' bash "$dir" \
+  hide_noconfirm_prompts as_config_user bash -c 'cd "$1" && makepkg -f --noconfirm' bash "$dir" \
     || fail "the build failed"
   # shellcheck disable=SC2016  # $1 is expanded by the inner bash
   mapfile -t built < <(as_config_user bash -c 'cd "$1" && makepkg --packagelist' bash "$dir") || true
@@ -178,7 +178,11 @@ main() {
   log "Installing Grok Bot $version (pacman asks first)"
   local -a yes=()
   [[ -n ${DEMIARCH_ASSUME_YES:-} ]] && yes=(--noconfirm)
-  as_root pacman -U "${yes[@]}" -- "$file" || fail "pacman could not install $file"
+  if (( ${#yes[@]} )); then
+    hide_noconfirm_prompts as_root pacman -U "${yes[@]}" -- "$file" || fail "pacman could not install $file"
+  else
+    as_root pacman -U -- "$file" || fail "pacman could not install $file"
+  fi
   ok "Grok Bot $version is installed"
   adopt_old_updater
 }

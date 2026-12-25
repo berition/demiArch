@@ -115,7 +115,7 @@ else
 fi
 
 # 3. The installer retries a failed pacstrap after clearing partial downloads.
-if awk '/^[[:space:]]*pacstrap -C /{n++} /^[[:space:]]*pacman_clear_partial_downloads$/{c=1} END{exit !(n==2 && c)}' "$repo/install.sh"; then
+if awk '/^[[:space:]]*(hide_noconfirm_prompts )?pacstrap -C /{n++} /^[[:space:]]*pacman_clear_partial_downloads$/{c=1} END{exit !(n==2 && c)}' "$repo/install.sh"; then
   ok "installer: pacstrap is retried, with partial downloads cleared before each retry"
 else
   bad "installer: pacstrap retry with partial download cleanup not found"

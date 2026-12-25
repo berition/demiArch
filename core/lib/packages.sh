@@ -32,6 +32,8 @@ DEMIARCH_AUR_CACHE=${XDG_CACHE_HOME:-$HOME/.cache}/demiarch/aur
 source "$DEMIARCH_ROOT/lib/desktop.sh"
 # shellcheck source=core/lib/snapshot.sh
 source "$DEMIARCH_ROOT/lib/snapshot.sh"
+# shellcheck source=core/lib/noconfirm.sh
+source "$DEMIARCH_ROOT/lib/noconfirm.sh"
 
 # modules: the name of every module, one per line.
 modules() { local f; for f in "$DEMIARCH_PACKAGES_DIR"/*.conf; do [[ -f $f ]] && basename "$f" .conf; done; }
@@ -159,7 +161,7 @@ ensure_multilib() {
     fi
   fi
   [[ -n ${_MULTILIB_SYNCED:-} ]] && return 0
-  as_root pacman -Sy --noconfirm
+  hide_noconfirm_prompts as_root pacman -Sy --noconfirm
   _MULTILIB_SYNCED=1
 }
 
@@ -204,7 +206,11 @@ pacman_clear_partial_downloads() {
 repo_install() {
   (( $# )) || return 0
   local -a yes=(); [[ -n ${DEMIARCH_ASSUME_YES:-} ]] && yes=(--noconfirm)
-  as_root pacman -S --needed "${yes[@]}" -- "$@"
+  if (( ${#yes[@]} )); then
+    hide_noconfirm_prompts as_root pacman -S --needed "${yes[@]}" -- "$@"
+  else
+    as_root pacman -S --needed -- "$@"
+  fi
 }
 
 # ─────────────────────────────────────────────────────────────────────────────────────── AUR ──
@@ -366,7 +372,11 @@ aur_install() {
     repo_install "${need_repo[@]}"
     # $1 / $@ are expanded by the inner bash, not this one.
     # shellcheck disable=SC2016
-    as_config_user bash -c 'cd "$1" && shift && makepkg --needed "$@"' bash "$dir" "${yes[@]}"
+    if (( ${#yes[@]} )); then
+      hide_noconfirm_prompts as_config_user bash -c 'cd "$1" && shift && makepkg --needed "$@"' bash "$dir" "${yes[@]}"
+    else
+      as_config_user bash -c 'cd "$1" && shift && makepkg --needed "$@"' bash "$dir"
+    fi
     # shellcheck disable=SC2016
     mapfile -t built < <(as_config_user bash -c 'cd "$1" && makepkg --packagelist' bash "$dir")
     # A split package lists every subpackage; install the ones that were built (debug packages
@@ -375,9 +385,17 @@ aur_install() {
       [[ -f $file && $file != *-debug-* ]] && existing+=("$file")
     done
     (( ${#existing[@]} )) || die "makepkg built no package for $base"
-    as_root pacman -U --needed "${yes[@]}" -- "${existing[@]}"
+    if (( ${#yes[@]} )); then
+      hide_noconfirm_prompts as_root pacman -U --needed "${yes[@]}" -- "${existing[@]}"
+    else
+      as_root pacman -U --needed -- "${existing[@]}"
+    fi
   else
-    (cd "$dir" && makepkg -si --needed "${yes[@]}")
+    if (( ${#yes[@]} )); then
+      hide_noconfirm_prompts bash -c 'cd "$1" && shift && makepkg -si --needed "$@"' bash "$dir" "${yes[@]}"
+    else
+      (cd "$dir" && makepkg -si --needed)
+    fi
   fi
   _AUR_BUILT+="$base "
 }
