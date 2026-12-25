@@ -378,13 +378,14 @@ update_reboot_advice() {
   printf 'linux 6.12.1.arch1-1\nnvidia-utils 570.1-1\nsystemd 258-1\n' > "$FAKE/versions"
   cp "$FAKE/versions" "$FAKE/versions.after"
   update --no-sync --no-converge --yes || return 1
-  out_has 'no reboot needed' || return 1
+  out_has 'no restart or log out needed' || return 1
   # A new kernel takes the running one's modules away; a new driver needs a fresh start too.
   printf 'linux 6.12.2.arch1-1\nnvidia-utils 575.1-1\nsystemd 258-1\n' > "$FAKE/versions.after"
   rm -rf "$FAKE/root/usr/lib/modules/6.12.1-arch1-1"
   mkdir -p "$FAKE/root/usr/lib/modules/6.12.2-arch1-1"
   update --no-sync --no-converge --yes || return 1
-  out_has 'Reboot recommended' || return 1
+  out_has 'RESTART REQUIRED' || return 1
+  out_has 'does not keep running' || return 1
   out_has 'the running kernel (6.12.1-arch1-1) is no longer installed' || return 1
   out_has 'graphics driver nvidia-utils 570.1-1 -> 575.1-1' || return 1
   ! out_has 'systemd 258-1'
@@ -1604,6 +1605,152 @@ check "live refresh: skipped on a dry run, with --skip-configs, with DEMIARCH_DE
 check "live refresh: failing or hanging commands never fail it (#223)" \
   live_refresh_failures_are_harmless
 check "converge: refreshes the live session after its config steps (#223)" converge_calls_live_refresh
+
+# ──────────────────────────────────────────── relog and restart prompts (#187) ──
+# prompt_setup: the fake account is this user, with hyprctl, Hyprland and notify-send stubs.
+# hyprctl answers with the running Hyprland in $FAKE/running-*; Hyprland --version-json with
+# the installed one in $FAKE/installed-*. notify-send records its arguments and answers the
+# relog notification with $FAKE/notify-answer.
+prompt_setup() {
+  live_setup
+  saved_state floating "$remote"
+  DEMIARCH_STATE_FILE=$FAKE/root/etc/demiarch/state.conf state_set DEMIARCH_USER="$(id -un)"
+  stub hyprctl 'printf "hyprctl %s sig=%s\n" "$*" "${HYPRLAND_INSTANCE_SIGNATURE-unset}" >> "$FAKE/session-calls"
+if [[ $1 == version ]]; then
+  printf "{\\n    \"commit\": \"%s\",\\n    \"abiHash\": \"%s\"\\n}\\n" "$(cat "$FAKE/running-commit")" "$(cat "$FAKE/running-abi")"
+fi'
+  stub Hyprland 'printf "{\\n    \"commit\": \"%s\",\\n    \"abiHash\": \"%s\"\\n}\\n" "$(cat "$FAKE/installed-commit")" "$(cat "$FAKE/installed-abi")"'
+  stub notify-send 'printf "%s\n" "$*" >> "$FAKE/notify-calls"
+for a in "$@"; do [[ $a == --wait ]] && cat "$FAKE/notify-answer" 2>/dev/null; done
+exit 0'
+  echo aaaaaaa1111 > "$FAKE/running-commit"; echo abi-1 > "$FAKE/running-abi"
+  echo aaaaaaa1111 > "$FAKE/installed-commit"; echo abi-1 > "$FAKE/installed-abi"
+  printf 'linux 6.12.1.arch1-1\nhyprland 0.57.2-1\nxdg-desktop-portal-hyprland 1.3.0-1\n' > "$FAKE/versions"
+  cp "$FAKE/versions" "$FAKE/versions.after"
+  rm -f "$FAKE/session-calls" "$FAKE/notify-calls" "$FAKE/notify-answer"
+}
+
+# prompt_update [NAME=VALUE...]: demiarch update on the fake machine, looking for the session
+# under the fake $FAKE/run.
+prompt_update() {
+  local rc=0
+  env -u XDG_RUNTIME_DIR -u HYPRLAND_INSTANCE_SIGNATURE -u WAYLAND_DISPLAY \
+    PATH="$stubs:$PATH" HOME="$FAKE/home/alex" USER="$(id -un)" \
+    DEMIARCH_RELEASES_API=https://api.github.com/repos/test/test/releases/latest \
+    DEMIARCH_REPO_URL="$remote" DEMIARCH_DESTDIR="$FAKE/root" DEMIARCH_NO_SUDO=1 \
+    DEMIARCH_MODULES_DIR="$FAKE/root/usr/lib/modules" DEMIARCH_RUN_USER_ROOT="$FAKE/run" \
+    NO_COLOR=1 FAKE="$FAKE" "$@" \
+    "$TOOLBOX/bin/demiarch" update --no-sync --no-converge --yes > "$FAKE/out" 2>&1 < /dev/null || rc=$?
+  return "$rc"
+}
+
+prompt_wait_notify() {
+  local i
+  for (( i = 0; i < 50; i++ )); do
+    [[ -s $FAKE/notify-calls ]] && return 0
+    sleep 0.1
+  done
+  return 1
+}
+
+prompt_hyprland_updated_asks_for_relog() {
+  prompt_setup; live_session
+  echo bbbbbbb2222 > "$FAKE/installed-commit"
+  prompt_update || { cat "$FAKE/out"; return 1; }
+  out_has 'LOG OUT AND BACK IN REQUIRED' || { cat "$FAKE/out"; return 1; }
+  out_has 'this session still runs the old Hyprland (aaaaaaa, installed bbbbbbb)' || { cat "$FAKE/out"; return 1; }
+  out_has 'Super+Escape, then Log out' || return 1
+  ! out_has 'RESTART REQUIRED' || return 1
+  prompt_wait_notify || { echo "no notification"; return 1; }
+  grep -q -- '--wait -A logout=Log out -A later=Later -- Log out and back in required' "$FAKE/notify-calls" || { cat "$FAKE/notify-calls"; return 1; }
+  grep -q 'sig=sig-live' "$FAKE/session-calls" || { cat "$FAKE/session-calls"; return 1; }
+  # The notification was not answered with Log out, so nothing logged out.
+  sleep 0.3
+  ! grep -q 'dispatch' "$FAKE/session-calls"
+}
+
+prompt_relog_notification_logs_out_only_when_chosen() {
+  prompt_setup; live_session
+  echo abi-2 > "$FAKE/installed-abi"
+  echo logout > "$FAKE/notify-answer"
+  prompt_update || { cat "$FAKE/out"; return 1; }
+  out_has 'LOG OUT AND BACK IN REQUIRED' || { cat "$FAKE/out"; return 1; }
+  out_has 'plugin ABI changed' || { cat "$FAKE/out"; return 1; }
+  local i
+  for (( i = 0; i < 50; i++ )); do
+    grep -q 'dispatch hl.dsp.exit()' "$FAKE/session-calls" 2>/dev/null && break
+    sleep 0.1
+  done
+  grep -q 'hyprctl dispatch hl.dsp.exit() sig=sig-live' "$FAKE/session-calls" || { cat "$FAKE/session-calls"; return 1; }
+  # Later leaves the session alone.
+  prompt_setup; live_session
+  echo abi-2 > "$FAKE/installed-abi"
+  echo later > "$FAKE/notify-answer"
+  prompt_update || return 1
+  prompt_wait_notify || return 1
+  sleep 0.3
+  ! grep -q 'dispatch' "$FAKE/session-calls"
+}
+
+prompt_portal_update_asks_for_relog() {
+  prompt_setup; live_session
+  printf 'linux 6.12.1.arch1-1\nhyprland 0.57.2-1\nxdg-desktop-portal-hyprland 1.3.1-1\n' > "$FAKE/versions.after"
+  prompt_update || { cat "$FAKE/out"; return 1; }
+  out_has 'LOG OUT AND BACK IN REQUIRED' || { cat "$FAKE/out"; return 1; }
+  out_has 'xdg-desktop-portal-hyprland 1.3.0-1 -> 1.3.1-1'
+}
+
+prompt_restart_is_more_prominent_and_wins_over_relog() {
+  prompt_setup; live_session
+  echo bbbbbbb2222 > "$FAKE/installed-commit"
+  printf 'linux 6.12.2.arch1-1\nhyprland 0.58.0-1\nxdg-desktop-portal-hyprland 1.3.0-1\n' > "$FAKE/versions.after"
+  rm -rf "$FAKE/root/usr/lib/modules/6.12.1-arch1-1"
+  mkdir -p "$FAKE/root/usr/lib/modules/6.12.2-arch1-1"
+  prompt_update || { cat "$FAKE/out"; return 1; }
+  out_has 'RESTART REQUIRED' || { cat "$FAKE/out"; return 1; }
+  out_has 'mismatched versions' || return 1
+  ! out_has 'LOG OUT AND BACK IN REQUIRED' || return 1
+  prompt_wait_notify || { echo "no notification"; return 1; }
+  grep -q -- '-u critical -- Restart required' "$FAKE/notify-calls" || { cat "$FAKE/notify-calls"; return 1; }
+  ! grep -q 'Log out' "$FAKE/notify-calls"
+}
+
+prompt_nothing_when_session_matches_or_no_session() {
+  # Running Hyprland is the installed one: nothing to do.
+  prompt_setup; live_session
+  prompt_update || { cat "$FAKE/out"; return 1; }
+  out_has 'no restart or log out needed' || { cat "$FAKE/out"; return 1; }
+  sleep 0.3
+  [[ ! -s $FAKE/notify-calls ]] || return 1
+  # Hyprland updated, but no running session: the next login starts the new one.
+  prompt_setup
+  echo bbbbbbb2222 > "$FAKE/installed-commit"
+  prompt_update || return 1
+  out_has 'no restart or log out needed' || { cat "$FAKE/out"; return 1; }
+  ! out_has 'LOG OUT'
+}
+
+prompt_dry_run_sends_no_notification() {
+  prompt_setup; live_session
+  echo bbbbbbb2222 > "$FAKE/installed-commit"
+  prompt_update DEMIARCH_DRY_RUN=1 || { cat "$FAKE/out"; return 1; }
+  out_has 'LOG OUT AND BACK IN REQUIRED' || { cat "$FAKE/out"; return 1; }
+  sleep 0.3
+  [[ ! -s $FAKE/notify-calls ]]
+}
+
+check "update: a Hyprland upgrade in a running session asks to log out and back in, with a Log out notification (#187)" \
+  prompt_hyprland_updated_asks_for_relog
+check "update: the relog notification logs out only when Log out is chosen (#187)" \
+  prompt_relog_notification_logs_out_only_when_chosen
+check "update: a Hyprland portal update in a running session asks to log out and back in (#187)" \
+  prompt_portal_update_asks_for_relog
+check "update: a restart is asked for prominently and replaces the relog prompt (#187)" \
+  prompt_restart_is_more_prominent_and_wins_over_relog
+check "update: no relog prompt when the session matches or none is running (#187)" \
+  prompt_nothing_when_session_matches_or_no_session
+check "update: a dry run shows the relog prompt but sends no notification (#187)" \
+  prompt_dry_run_sends_no_notification
 
 echo "$passed passed, $failed failed"
 (( failed == 0 ))
