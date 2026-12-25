@@ -2,11 +2,11 @@
 Type=Application
 Version=1.0
 Name=Bluetooth
-GenericName=demiArch settings
+GenericName=Settings
 Comment=Turn Bluetooth on or off, and pair, connect or forget devices
 Icon=bluetooth
 Exec=bash -c "exec ~/.config/hypr/settings.sh launch bluetooth"
-Keywords=demiarch;settings;bluetooth;pair;devices;wireless;
+Keywords=settings;bluetooth;pair;devices;wireless;
 Categories=Settings;DesktopSettings;HardwareSettings;
 StartupNotify=false
 X-demiArch-Action=bluetooth.sh
