@@ -56,11 +56,11 @@ expect "no locale anywhere keeps the shipped format" "$day" "$(format)"
 expect "the C locale keeps the shipped format" "$day" "$(format LANG=C.UTF-8)"
 expect "a locale that is not generated keeps the shipped format" "$day" "$(format LANG=xx_YY.UTF-8)"
 
-# render changes only the clock format and keeps valid JSON with the calendar tooltip.
+# render changes only the clock format and keeps valid JSON with the clock tooltip disabled.
 env -u LC_ALL -u LC_TIME LANG=en_US.UTF-8 "$helper" render "$repo/desktops/shared/waybar/config.jsonc" > "$work/us.jsonc"
 if { diff "$repo/desktops/shared/waybar/config.jsonc" "$work/us.jsonc" || true; } | grep -c '^[<>]' | grep -qx 2 \
     && grep -q "\"format\": \"$us\"" "$work/us.jsonc" \
-    && grep -q '"tooltip-format": "<tt>{calendar}</tt>"' "$work/us.jsonc" \
+    && clock=$(sed -n '/^    "clock": {/,/^    },/p' "$work/us.jsonc") && grep -q '"tooltip": false' <<<"$clock" && ! grep -q 'tooltip-format' <<<"$clock" \
     && sed 's|^ *//.*||' "$work/us.jsonc" | jq empty; then
   expect "render for en_US changes only the clock format" same same
 else

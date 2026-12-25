@@ -41,8 +41,8 @@ check "uses the shared demiArch GTK helper" \
   'grep -q "import demiarch_gtk" "$panel" && grep -q "dg.init" "$panel"'
 check "Waybar clock click opens the panel" \
   'grep -q "\"on-click\": \"~/.config/hypr/calendar-panel.py\"" "$shared/waybar/config.jsonc"'
-check "clock keeps the locale format and calendar tooltip" \
-  'grep -q "\"format\": \"{:%H:%M  %a %d %b}\"" "$shared/waybar/config.jsonc" && grep -q "\"tooltip-format\": \"<tt>{calendar}</tt>\"" "$shared/waybar/config.jsonc"'
+check "clock keeps the locale format with its hover tooltip disabled" \
+  'clock=$(sed -n "/^    \"clock\": {/,/^    },/p" "$shared/waybar/config.jsonc") && grep -q "\"format\": \"{:%H:%M  %a %d %b}\"" <<<"$clock" && grep -q "\"tooltip\": false" <<<"$clock" && ! grep -q "tooltip-format" <<<"$clock"'
 
 for d in floating tiling; do
   check "$d profile links calendar-panel.py" \
