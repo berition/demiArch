@@ -99,6 +99,11 @@ launch_app() {
     words+=(--anchor "$rofi_anchor")
   fi
   [[ ${words[0]} == /* || ! -e $here/${words[0]} ]] || words[0]=$here/${words[0]}
+  # Keep the rofi backdrop up while the Update channel menu replaces this rofi menu, so the
+  # blur and dim do not drop for a moment between the two (#196).
+  if [[ ${words[0]##*/} == channel.sh ]]; then
+    : > "${XDG_RUNTIME_DIR:-/tmp}/demiarch-rofi-handoff.$uid"
+  fi
   exec "${words[@]}"
 }
 

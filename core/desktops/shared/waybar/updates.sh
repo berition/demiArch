@@ -219,7 +219,9 @@ menu() {
 
   case $choice in
     0) exec xdg-open "$releases_page" ;;
-    1) if [[ $rofi_anchor != center ]]; then
+    1) # Keep the rofi backdrop up until the Update channel menu is open (#196).
+       : > "${XDG_RUNTIME_DIR:-/tmp}/demiarch-rofi-handoff.$(id -u)"
+       if [[ $rofi_anchor != center ]]; then
          exec "$hypr/channel.sh" --anchor "$rofi_anchor"
        else
          exec "$hypr/channel.sh"

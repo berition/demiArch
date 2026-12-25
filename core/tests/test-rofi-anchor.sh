@@ -41,6 +41,8 @@ cat > /dev/null
 printf '%s\n' "$*" >> "$MOCK/rofi-args"
 printf '%s\0' "$@" > "$MOCK/rofi-argv"
 printf '%s\n' "${DEMIARCH_ROFI_ANCHOR-unset}" >> "$MOCK/rofi-env"
+# Whether the backdrop handoff marker (#196) exists while this rofi runs.
+if [[ -e ${XDG_RUNTIME_DIR:-/tmp}/demiarch-rofi-handoff.$(id -u) ]]; then echo yes; else echo no; fi >> "$MOCK/rofi-handoff"
 if [[ -s $MOCK/answers ]]; then head -n 1 "$MOCK/answers"; exit 0; fi
 exit 1
 MOCKROFI
@@ -422,5 +424,88 @@ check "app drawer --anchor southwest: Update channel from its desktop entry open
 DEMIARCH_ROFI_ANCHOR=center bash "$installed/settings.sh" launch update-channel >/dev/null 2>&1
 args=$(chan_log)
 check "app drawer opened centred: Update channel from its desktop entry stays centred"   '[[ $args == *"-p Update channel:"* && $args != *location* ]]'
+# Backdrop handoff when switching to the Update channel menu (demiArch #196).
+# The menu being left writes a marker, the backdrop stays up while it is fresh, and
+# channel.sh removes it once the Update channel menu has closed.
+handoff=$work/run/demiarch-rofi-handoff.$(id -u)
+handoff_log() { tr '\n' ' ' < "$MOCK/rofi-handoff"; }
+rm -f "$handoff"; : > "$MOCK/rofi-handoff"
+hub_picks_channel settings.sh --anchor northwest
+check "handoff: the Settings Hub marks the switch before the Update channel menu opens"   '[[ $(handoff_log) == "no yes " ]]'
+check "handoff: the marker is gone after the Update channel menu closes"   '[[ ! -e $handoff ]]'
+rm -f "$handoff"; : > "$MOCK/rofi-handoff"
+DEMIARCH_ROFI_ANCHOR=southwest bash "$installed/settings.sh" launch update-channel >/dev/null 2>&1
+check "handoff: the app drawer's Update channel entry marks the switch before the menu opens"   '[[ $(handoff_log) == "yes " ]]'
+check "handoff: the marker from the app drawer is gone after the Update channel menu closes"   '[[ ! -e $handoff ]]'
+rm -f "$handoff"; : > "$MOCK/rofi-handoff"
+run channel.sh
+check "handoff: opening the Update channel menu on its own leaves no marker"   '[[ $(handoff_log) == "no " && ! -e $handoff ]]'
+: > "$handoff"
+bash "$installed/channel.sh" current >/dev/null 2>&1
+check "handoff: channel.sh current does not remove a marker"   '[[ -e $handoff ]]'
+rm -f "$handoff"
+
+check "handoff: the backdrop watcher keeps the backdrop up while the marker is fresh" 'PYTHONDONTWRITEBYTECODE=1 python3 - "$hypr/rofi-backdrop.py" "$work/run" <<'PY'
+import importlib.util, os, sys, time
+path, runtime = sys.argv[1], sys.argv[2]
+os.environ["XDG_RUNTIME_DIR"] = runtime
+spec = importlib.util.spec_from_file_location("rofi_backdrop", path)
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+if not hasattr(mod, "handoff_pending"):
+    sys.exit(1)
+marker = os.path.join(runtime, f"demiarch-rofi-handoff.{os.getuid()}")
+if os.path.exists(marker):
+    os.unlink(marker)
+if mod.handoff_pending():
+    sys.exit(1)
+open(marker, "w").close()
+fresh = mod.handoff_pending()
+old = time.time() - mod.HANDOFF_S - 1
+os.utime(marker, (old, old))
+stale = mod.handoff_pending()
+os.unlink(marker)
+sys.exit(0 if fresh and not stale else 1)
+PY'
+
+check "handoff: the backdrop stays through the gap and the marker, and hides once the marker is gone" 'PYTHONDONTWRITEBYTECODE=1 python3 - "$hypr/rofi-backdrop.py" "$work/run" <<'PY'
+import importlib.util, os, sys, time
+path, runtime = sys.argv[1], sys.argv[2]
+os.environ["XDG_RUNTIME_DIR"] = runtime
+spec = importlib.util.spec_from_file_location("rofi_backdrop", path)
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+marker = os.path.join(runtime, f"demiarch-rofi-handoff.{os.getuid()}")
+if os.path.exists(marker):
+    os.unlink(marker)
+state = {"open": True}
+mod.rofi_pids = lambda: [1] if state["open"] else []
+b = mod.Backdrop()
+calls = []
+def update(want):
+    calls.append(want)
+    b.shown = {0} if want else set()
+b.update = update
+b.poll()                      # rofi open: backdrop shown
+state["open"] = False
+b.poll()                      # just closed, no marker: held for the grace time
+held_in_grace = b.shown == {0}
+time.sleep(mod.GRACE_S + 0.05)
+b.poll()                      # grace over, no marker: hidden
+hidden_after_grace = b.shown == set()
+state["open"] = True
+b.poll()
+state["open"] = False
+b.poll()
+open(marker, "w").close()
+time.sleep(mod.GRACE_S + 0.05)
+b.poll()                      # grace over, fresh marker: still held
+held_by_marker = b.shown == {0}
+os.unlink(marker)
+b.poll()                      # marker gone: hidden
+hidden_after_marker = b.shown == set()
+sys.exit(0 if held_in_grace and hidden_after_grace and held_by_marker and hidden_after_marker else 1)
+PY'
+
 printf '\n%d passed, %d failed\n' "$passed" "$failed"
 (( failed == 0 ))

@@ -216,12 +216,15 @@ check "the menu opens in the bottom-right corner, over the bar" \
 check "choosing Releases opens the releases page" \
   '[[ $(cat "$mock/xdg-open.log" 2>/dev/null) == "https://github.com/berition/demiArch/releases" ]]'
 check "choosing Releases does not open the update channel" '[[ ! -e $channel_log ]]'
+check "choosing Releases does not mark a backdrop handoff (#196)" '[[ ! -e $work/run/demiarch-rofi-handoff.$(id -u) ]]'
 
 printf '1\n' > "$mock/rofi.choice"
 menu --anchor southeast
 check "choosing Update channel opens the update channel setting in the same corner" \
   '[[ $(cat "$channel_log" 2>/dev/null) == "--anchor southeast" ]]'
 check "choosing Update channel does not open the releases page" '[[ ! -e $mock/xdg-open.log ]]'
+check "choosing Update channel marks the backdrop handoff so the backdrop stays up (#196)"   '[[ -e $work/run/demiarch-rofi-handoff.$(id -u) ]]'
+rm -f "$work/run/demiarch-rofi-handoff.$(id -u)"
 
 rm -f "$mock/rofi.choice"
 menu --anchor southeast
