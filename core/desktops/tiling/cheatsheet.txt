@@ -36,7 +36,7 @@ The Windows key is called Super. Hold it, then tap the other key.
                      panel does the same, or run: demiarch mode toggle
   Super + /          show this list
 
-Title bars: configurable in Settings -> Title bars (floating, tiling, both, or never; default
+Title bars: configurable in Settings -> Windows -> Title bars (floating, tiling, both, or never; default
 floating). When shown, the buttons minimize, maximize and close; double-click maximizes.
 Mouse: drag a window by its title bar, or hold Super (or Alt) and drag anywhere in it.
 Resize from any edge, or hold Super and drag with the right button.

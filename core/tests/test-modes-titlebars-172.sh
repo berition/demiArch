@@ -109,7 +109,8 @@ modes_identical_except_float() {
   local f t
   f=$(eval_mode_common floating never) || return 1
   t=$(eval_mode_common tiling never) || return 1
-  for key in BINDS LAYOUT FOLLOW_MOUSE NO_WARPS HIDE_ON_KEY NO_FOCUS_FALLBACK FOCUS_ON_ACTIVATE; do
+  # FOLLOW_MOUSE is left out: since #274 the default Focus on hover (tiling) differs by mode.
+  for key in BINDS LAYOUT NO_WARPS HIDE_ON_KEY NO_FOCUS_FALLBACK FOCUS_ON_ACTIVATE; do
     [[ $(grep "^$key=" <<< "$f") == $(grep "^$key=" <<< "$t") ]] || return 1
   done
   grep -q 'floating-float' <<< "$(grep '^RULES=' <<< "$f")" || return 1
@@ -117,7 +118,7 @@ modes_identical_except_float() {
   grep -q 'floating-minimized' <<< "$(grep '^RULES=' <<< "$f")" || return 1
   grep -q 'floating-minimized' <<< "$(grep '^RULES=' <<< "$t")"
 }
-check "Floating and Tiling share identical binds/layout/focus/input and differ only in default-floating rules (#172)"   modes_identical_except_float
+check "Floating and Tiling share identical binds/layout/cursor/focus behavior and differ only in default-floating rules (#172)"   modes_identical_except_float
 
 check_hyprbars_matrix() {
   local mode=$1 setting=$2 want=$3 out
