@@ -119,16 +119,19 @@ no_window_does_not_raise() {
 }
 check "Floating Super+H with no active window focuses and does not raise (#197)" no_window_does_not_raise
 
-tiling_does_not_raise() {
+tiling_also_raises() {
   local key=$1 dir=$2 out
   out=$(probe tiling "$key") || return 1
-  [[ $out == "hl.dsp.focus direction=$dir" ]]
+  [[ $(sed -n '1p' <<< "$out") == "hl.dsp.focus direction=$dir" ]] || return 1
+  [[ $(sed -n '2p' <<< "$out") == "hl.dsp.window.alter_zorder mode=top" ]] || return 1
+  [[ $(sed -n '3p' <<< "$out") == hl.dsp.cursor.move* ]] || return 1
+  [[ $(wc -l <<< "$out") -eq 3 ]]
 }
 
-check "Tiling Super+H still only focuses left (#197)" tiling_does_not_raise "SUPER + H" l
-check "Tiling Super+J still only focuses down (#197)" tiling_does_not_raise "SUPER + J" d
-check "Tiling Super+K still only focuses up (#197)" tiling_does_not_raise "SUPER + K" u
-check "Tiling Super+L still only focuses right (#197)" tiling_does_not_raise "SUPER + L" r
+check "Tiling Super+H shares unified focus, raise and warp (#197, #172)" tiling_also_raises "SUPER + H" l
+check "Tiling Super+J shares unified focus, raise and warp (#197, #172)" tiling_also_raises "SUPER + J" d
+check "Tiling Super+K shares unified focus, raise and warp (#197, #172)" tiling_also_raises "SUPER + K" u
+check "Tiling Super+L shares unified focus, raise and warp (#197, #172)" tiling_also_raises "SUPER + L" r
 
 alt_tab_still_raises() {
   local out
