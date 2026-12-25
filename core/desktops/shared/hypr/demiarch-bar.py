@@ -452,13 +452,32 @@ def build_bar_css(palette):
 @define-color muted {p['muted']};
 @define-color primary {p['primary']};
 @define-color tertiary {p['tertiary']};
+@define-color on_primary {p['on_primary']};
+@define-color on_tertiary {p['on_tertiary']};
 @define-color urgent {p['urgent']};
+
+* {{
+  font-family: "Maple Mono NF", "JetBrainsMono Nerd Font", "Noto Sans", sans-serif;
+  font-style: italic;
+  font-size: 14px;
+  min-height: 0;
+  min-width: 0;
+}}
 
 window.demiarch-bar-window {{
   background-color: transparent;
   color: @text;
-  font-family: "Maple Mono NF", "JetBrainsMono Nerd Font", monospace;
-  font-size: 13px;
+}}
+
+tooltip {{
+  background-color: @container;
+  color: @text;
+  border: 1px solid @primary;
+  border-radius: 8px;
+}}
+
+tooltip label {{
+  color: @text;
 }}
 
 .demiarch-pill-content {{
@@ -468,11 +487,14 @@ window.demiarch-bar-window {{
 
 .demiarch-card {{
   background-color: alpha(@container, 0.90);
+  background-image: none;
+  box-shadow: none;
   color: @text;
   border: 1px solid alpha(@primary, 0.25);
   border-radius: 0px;
-  padding: 2px 10px;
-  margin: 4px 2px;
+  padding: 1px 8px;
+  margin: 1px 2px;
+  min-height: 22px;
 }}
 
 .demiarch-card.active {{
@@ -495,12 +517,15 @@ window.demiarch-bar-window {{
 }}
 
 .demiarch-btn {{
-  background: transparent;
+  background-color: transparent;
+  background-image: none;
   border: none;
   box-shadow: none;
+  text-shadow: none;
   color: @text;
   padding: 0 8px;
-  min-height: 26px;
+  margin: 0;
+  min-height: 24px;
   min-width: 0;
 }}
 
@@ -516,11 +541,22 @@ window.demiarch-bar-window {{
 .demiarch-clock-date,
 .demiarch-clock-time {{
   background-color: alpha(@container, 0.92);
+  background-image: none;
+  box-shadow: none;
+  text-shadow: none;
   color: @text;
-  border: 1px solid alpha(@primary, 0.25);
+  border: 1px solid alpha(@primary, 0.28);
   border-radius: 0px;
-  padding: 2px 10px;
-  margin: 4px 2px;
+  padding: 1px 10px;
+  margin: 1px 2px;
+  min-height: 24px;
+  min-width: 0;
+}}
+
+.demiarch-clock-date:hover,
+.demiarch-clock-time:hover {{
+  background-color: alpha(@primary, 0.18);
+  background-image: none;
 }}
 
 .demiarch-clock-time {{
@@ -530,7 +566,8 @@ window.demiarch-bar-window {{
 .demiarch-ws-num {{
   font-weight: 700;
   color: @muted;
-  padding: 0 8px;
+  padding: 0 6px;
+  min-height: 22px;
 }}
 
 .demiarch-ws-num.active {{
@@ -541,7 +578,7 @@ window.demiarch-bar-window {{
   color: @muted;
   border: 1px dashed alpha(@primary, 0.45);
   padding: 0 8px;
-  margin: 4px 2px;
+  margin: 1px 2px;
 }}
 
 .demiarch-status-muted {{
@@ -555,10 +592,15 @@ window.demiarch-bar-window {{
 
 .demiarch-apps-btn {{
   min-width: 51px;
-  padding: 0 12px;
-  margin: 4px 2px;
-  border-radius: 0px;
+  min-height: 26px;
+  padding: 0;
+  margin: 1px 0;
+  border: none;
+  border-radius: 0 4px 0 0;
+  box-shadow: none;
+  text-shadow: none;
   color: @surface;
+  background-color: transparent;
   background-image: linear-gradient(45deg, @primary, @tertiary);
   font-weight: 700;
 }}
@@ -573,8 +615,8 @@ window.demiarch-bar-window {{
 
 .demiarch-ws-group {{
   margin: 0;
-  /* Content stays clear of the outer ring and gradient border on the top and sides. */
-  padding: 6px 6px 2px 6px;
+  /* Content stays clear of the 3px outer ring + 3px gradient border on top and sides. */
+  padding: 7px 7px 2px 7px;
 }}
 
 .demiarch-ws-group.drag-hover {{
@@ -604,7 +646,7 @@ window.demiarch-preview-window {{
   background-color: alpha(@surface, 0.96);
   color: @text;
   border: 1px solid alpha(@primary, 0.75);
-  border-radius: 4px;
+  border-radius: 6px;
 }}
 
 .demiarch-preview-box {{
@@ -953,6 +995,41 @@ def truncate_title(title, max_len=MAX_TASKBAR_TITLE_LEN):
     return text[: max(1, max_len - 1)] + "…"
 
 
+def compute_taskbar_card_max_chars(total_cards, monitor_width=1920, workspace_count=5):
+    """Compute a per-card label character cap so crowded workspaces stay within monitor_width.
+
+    Returns 0 when cards should collapse to icon-only to avoid horizontal overflow.
+    """
+    mon_w = max(640, int(monitor_width or 1920))
+    ws_n = max(1, int(workspace_count or 1))
+    cards_n = max(1, int(total_cards or 1))
+    # Reserve space for bottom-left Apps pill (~76px), bottom-right status/tray pill (~600px),
+    # inter-pill breathing room (~84px), and per-workspace pill border/padding chrome (~26px each).
+    avail_w = max(200, mon_w - 760 - 26 * ws_n)
+    per_card_px = avail_w / float(cards_n)
+    if per_card_px < 78.0:
+        return 0
+    chars = int((per_card_px - 44.0) / 9.5)
+    return max(4, min(16, chars))
+
+
+def filter_clients_for_monitor(clients, monitor_name, hypr_monitors, active_monitor_count=1):
+    """Filter Hyprland clients to those belonging to monitor_name when multiple bars are active."""
+    if not clients:
+        return []
+    if active_monitor_count <= 1 or not monitor_name or not hypr_monitors:
+        return list(clients)
+    info = hypr_monitors.get(monitor_name)
+    if not isinstance(info, dict):
+        return list(clients)
+    mon_id = info.get("id")
+    if mon_id is None:
+        return list(clients)
+    if not any(isinstance(c.get("monitor"), int) for c in clients):
+        return list(clients)
+    return [c for c in clients if c.get("monitor") == mon_id]
+
+
 class TaskbarCardAnim:
     """Smooth open/close width & opacity and horizontal slide transition state for one card."""
 
@@ -1020,6 +1097,15 @@ class TaskbarTransitionState:
             if card.closing and card.width_factor <= 0.01 and card.opacity <= 0.01:
                 del self.cards[addr]
         return active
+
+    def has_active(self):
+        return any(
+            card.closing
+            or card.display_x != card.target_x
+            or card.width_factor != 1.0
+            or card.opacity != 1.0
+            for card in self.cards.values()
+        )
 
 
 # ────────────────────────────────────────── Chrome-Style Drag and Drop Controller ──
@@ -1329,6 +1415,10 @@ class HyprlandState:
             "windowtitle",
             "windowtitlev2",
             "changefloatingmode",
+            "fullscreen",
+            "fullscreenv2",
+            "minimized",
+            "changetags",
             "createworkspace",
             "destroyworkspace",
         ):
@@ -1486,7 +1576,7 @@ def read_network_status():
         if proc.returncode == 0:
             for line in proc.stdout.splitlines():
                 parts = line.split(":", 2)
-                if len(parts) == 3 and parts[1] == "connected":
+                if len(parts) == 3 and parts[1].startswith("connected"):
                     if parts[0] == "wifi":
                         return {"text": f"󰤨 {parts[2]}", "state": "wifi", "name": parts[2]}
                     if parts[0] == "ethernet":
@@ -1831,6 +1921,33 @@ def compute_pill_draw_rect(
     return (inset_l, inset_t, pw, ph)
 
 
+def compute_pill_base_margins(
+    edge,
+    slot,
+    edge_flush=True,
+    border_w=BORDER_SIZE,
+    outer_ring=True,
+    outer_ring_size=None,
+):
+    """Compute inward-facing base margins for PillFrame.inner so children clear border + ring.
+
+    On bottom/center, returns zeros because each WorkspacePill renders its own frame and must
+    sit flush on the bottom screen edge.
+    """
+    if edge == "bottom" and slot == "center":
+        return {"start": 0, "end": 0, "top": 0, "bottom": 0}
+    edges = pill_visible_edges(edge, slot, edge_flush=edge_flush)
+    bw = max(0.0, float(border_w))
+    rw = max(0.0, float(bw if outer_ring_size is None else outer_ring_size)) if outer_ring else 0.0
+    bordered_pad = int(math.ceil(bw + rw)) + 2
+    return {
+        "start": bordered_pad if edges.get("left", True) else 4,
+        "end": bordered_pad if edges.get("right", True) else 4,
+        "top": bordered_pad if edges.get("top", True) else 1,
+        "bottom": bordered_pad if edges.get("bottom", True) else 1,
+    }
+
+
 def compute_oled_margins(
     dx,
     dy,
@@ -1839,37 +1956,174 @@ def compute_oled_margins(
     padding_budget_px=8,
     base_h=6,
     base_v=2,
+    base_start=None,
+    base_end=None,
+    base_top=None,
+    base_bottom=None,
+    max_h_budget=None,
+    max_v_budget=None,
 ):
     """Compute child widget margins and pill draw offset for OLED pixel shift without shrinking.
 
     Returns dict with margin_start, margin_end, margin_top, margin_bottom, budget_x, budget_y,
     dx, dy. Total horizontal and vertical margins stay constant across all shifts so child
-    widgets and the pill frame translate together without shrinking or jittering layout.
+    widgets translate smoothly without shrinking or bloating the fixed bar height.
     """
+    b_start = int(base_h if base_start is None else base_start)
+    b_end = int(base_h if base_end is None else base_end)
+    b_top = int(base_v if base_top is None else base_top)
+    b_bot = int(base_v if base_bottom is None else base_bottom)
     if not enabled:
         return {
-            "margin_start": int(base_h),
-            "margin_end": int(base_h),
-            "margin_top": int(base_v),
-            "margin_bottom": int(base_v),
+            "margin_start": b_start,
+            "margin_end": b_end,
+            "margin_top": b_top,
+            "margin_bottom": b_bot,
             "budget_x": 0,
             "budget_y": 0,
             "dx": 0,
             "dy": 0,
         }
     budget = max(0, min(int(padding_budget_px), int(amplitude_px)))
-    eff_dx = max(-budget, min(budget, int(dx)))
-    eff_dy = max(-budget, min(budget, int(dy)))
+    budget_x = budget if max_h_budget is None else max(0, min(budget, int(max_h_budget)))
+    budget_y = budget if max_v_budget is None else max(0, min(budget, int(max_v_budget)))
+    eff_dx = max(-budget_x, min(budget_x, int(dx)))
+    eff_dy = max(-budget_y, min(budget_y, int(dy)))
     return {
-        "margin_start": int(base_h) + budget + eff_dx,
-        "margin_end": int(base_h) + budget - eff_dx,
-        "margin_top": int(base_v) + budget + eff_dy,
-        "margin_bottom": int(base_v) + budget - eff_dy,
-        "budget_x": budget,
-        "budget_y": budget,
+        "margin_start": b_start + budget_x + eff_dx,
+        "margin_end": b_end + budget_x - eff_dx,
+        "margin_top": b_top + budget_y + eff_dy,
+        "margin_bottom": b_bot + budget_y - eff_dy,
+        "budget_x": budget_x,
+        "budget_y": budget_y,
         "dx": eff_dx,
         "dy": eff_dy,
     }
+
+
+def resolve_monitor_name(monitor, hypr_monitors, focused_monitor=""):
+    """Match a GdkMonitor to its Hyprland monitor name, handling fractional/scaled outputs."""
+    mons = hypr_monitors or {}
+    if monitor is None:
+        return focused_monitor or next(iter(mons), "")
+
+    if hasattr(monitor, "get_connector"):
+        try:
+            cname = monitor.get_connector() or ""
+        except Exception:
+            cname = ""
+        if cname and cname in mons:
+            return cname
+
+    geo = None
+    if hasattr(monitor, "get_geometry"):
+        try:
+            geo = monitor.get_geometry()
+        except Exception:
+            geo = None
+    if geo is not None and mons:
+        best_name = ""
+        best_score = None
+        for name, info in mons.items():
+            if not isinstance(info, dict):
+                continue
+            hx = int(info.get("x", 0))
+            hy = int(info.get("y", 0))
+            scale = float(info.get("scale") or 1.0)
+            if scale <= 0.0:
+                scale = 1.0
+            hw = float(info.get("width") or 0)
+            hh = float(info.get("height") or 0)
+            transform = int(info.get("transform") or 0)
+            if transform in (1, 3, 5, 7):
+                hw, hh = hh, hw
+            lw = int(round(hw / scale)) if hw > 0 else 0
+            lh = int(round(hh / scale)) if hh > 0 else 0
+
+            dx = abs(hx - int(geo.x))
+            dy = abs(hy - int(geo.y))
+            pos_exact = dx <= 2 and dy <= 2
+            size_match = lw > 0 and abs(lw - int(geo.width)) <= 4 and abs(lh - int(geo.height)) <= 4
+            if pos_exact and size_match:
+                return name
+            if pos_exact:
+                score = (0, dx + dy)
+            elif size_match:
+                score = (1, dx + dy)
+            else:
+                continue
+            if best_score is None or score < best_score:
+                best_score = score
+                best_name = name
+        if best_name:
+            return best_name
+
+    model = ""
+    if hasattr(monitor, "get_model"):
+        try:
+            model = (monitor.get_model() or "").strip()
+        except Exception:
+            model = ""
+    if model:
+        if model in mons:
+            return model
+        for name, info in mons.items():
+            if not isinstance(info, dict):
+                continue
+            if model == (info.get("model") or "").strip() or model == (info.get("description") or "").strip():
+                return name
+
+    return focused_monitor or next(iter(mons), "")
+
+
+def compute_preview_position(card_local_x, card_w, preview_w, monitor_w, bar_height, gap=8):
+    """Compute (margin_left, margin_bottom) for a Wayland overlay hover preview."""
+    mon_w = max(1, int(monitor_w or 1920))
+    pw = max(1, int(preview_w or 200))
+    raw_left = int(round(float(card_local_x) + (float(card_w) - float(pw)) / 2.0))
+    margin_left = max(4, min(max(4, mon_w - pw - 4), raw_left))
+    margin_bottom = max(0, int(bar_height)) + max(0, int(gap))
+    return (margin_left, margin_bottom)
+
+
+class CoalescingBackgroundWorker:
+    """Runs a blocking fetch function on a daemon thread and coalesces overlapping requests."""
+
+    def __init__(self, fetch_fn, apply_fn, dispatch_fn):
+        self._fetch_fn = fetch_fn
+        self._apply_fn = apply_fn
+        self._dispatch_fn = dispatch_fn
+        self._lock = threading.Lock()
+        self._running = False
+        self._pending = False
+
+    def trigger(self):
+        with self._lock:
+            if self._running:
+                self._pending = True
+                return False
+            self._running = True
+            self._pending = False
+        threading.Thread(target=self._run, daemon=True).start()
+        return True
+
+    def _run(self):
+        while True:
+            try:
+                result = self._fetch_fn()
+            except Exception:
+                result = None
+            if result is not None:
+                try:
+                    self._dispatch_fn(self._apply_fn, result)
+                except Exception:
+                    pass
+            with self._lock:
+                if self._pending:
+                    self._pending = False
+                    continue
+                self._running = False
+                return
 
 
 def compute_input_rects(pill_allocations, extra_rects=None):
@@ -2043,21 +2297,35 @@ def _draw_superellipse_pill(
     cr.fill()
 
     cr.save()
+    vis_l = bool(visible_edges.get("left", True))
+    vis_r = bool(visible_edges.get("right", True))
+    vis_t = bool(visible_edges.get("top", True))
+    vis_b = bool(visible_edges.get("bottom", True))
     outer_pad = (ring_w if cfg.get("outer_border_ring", True) else 0.0) + (border_w / 2.0)
-    clip_x = x - outer_pad if visible_edges.get("left", True) else x + border_w
-    clip_y = y - outer_pad if visible_edges.get("top", True) else y + border_w
-    clip_r = (x + w + outer_pad) if visible_edges.get("right", True) else (x + w - border_w)
-    clip_b = (y + h + outer_pad) if visible_edges.get("bottom", True) else (y + h - border_w)
+    # Clip right at the pill boundary on screen-flush edges (never inset by border_w), and extend
+    # the stroked paths outward past hidden edges so vertical strokes & outer ring reach 100% flush
+    # to the screen edge with zero 3px corner notches while suppressing the hidden edge's stroke.
+    clip_x = (x - outer_pad) if vis_l else x
+    clip_y = (y - outer_pad) if vis_t else y
+    clip_r = (x + w + outer_pad) if vis_r else (x + w)
+    clip_b = (y + h + outer_pad) if vis_b else (y + h)
     cr.rectangle(clip_x, clip_y, max(0.0, clip_r - clip_x), max(0.0, clip_b - clip_y))
     cr.clip()
+
+    ext = outer_pad + border_w + 4.0
+    sx = x - (0.0 if vis_l else ext)
+    sy = y - (0.0 if vis_t else ext)
+    sw = w + (0.0 if vis_l else ext) + (0.0 if vis_r else ext)
+    sh = h + (0.0 if vis_t else ext) + (0.0 if vis_b else ext)
+    stroke_pts = rounded_rect_points(sx, sy, sw, sh, radii, power=power, segments=10)
 
     if cfg.get("outer_border_ring", True) and ring_w > 0:
         ring_offset = (border_w / 2.0) + (ring_w / 2.0)
         outer_pts = rounded_rect_points(
-            x - ring_offset,
-            y - ring_offset,
-            w + 2.0 * ring_offset,
-            h + 2.0 * ring_offset,
+            sx - ring_offset,
+            sy - ring_offset,
+            sw + 2.0 * ring_offset,
+            sh + 2.0 * ring_offset,
             concentric_outer_radii(radii, ring_offset),
             power=power,
             segments=10,
@@ -2075,7 +2343,7 @@ def _draw_superellipse_pill(
         tr, tg, tb, ta = hex_to_rgba(end_color, 0.92)
         grad.add_color_stop_rgba(0.0, pr, pg, pb, pa)
         grad.add_color_stop_rgba(1.0, tr, tg, tb, ta)
-        trace_path(pts)
+        trace_path(stroke_pts)
         cr.set_source(grad)
         cr.set_line_width(border_w)
         cr.stroke()
@@ -2139,28 +2407,55 @@ def run_bar_daemon():
             self.edge = edge
             self.slot = slot
             self.app = app_ref
-            self._oled_state = compute_oled_margins(0, 0, enabled=False)
             self.set_app_paintable(True)
             self.set_visible_window(False)
             self.inner = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
             self.inner.get_style_context().add_class("demiarch-pill-content")
-            self.inner.set_margin_start(6)
-            self.inner.set_margin_end(6)
-            self.inner.set_margin_top(2)
-            self.inner.set_margin_bottom(2)
+            base = self._base_margins()
+            self._oled_state = compute_oled_margins(
+                0,
+                0,
+                enabled=False,
+                base_start=base["start"],
+                base_end=base["end"],
+                base_top=base["top"],
+                base_bottom=base["bottom"],
+            )
+            self.inner.set_margin_start(self._oled_state["margin_start"])
+            self.inner.set_margin_end(self._oled_state["margin_end"])
+            self.inner.set_margin_top(self._oled_state["margin_top"])
+            self.inner.set_margin_bottom(self._oled_state["margin_bottom"])
             self.add(self.inner)
             self.connect("draw", self._on_draw)
 
+        def _base_margins(self):
+            cfg = self.app.cfg
+            return compute_pill_base_margins(
+                self.edge,
+                self.slot,
+                edge_flush=bool(cfg.get("edge_flush", True)),
+                border_w=cfg.get("border_size", BORDER_SIZE),
+                outer_ring=bool(cfg.get("outer_border_ring", True)),
+                outer_ring_size=outer_ring_width(cfg),
+            )
+
         def apply_oled_shift(self, dx, dy):
+            if self.edge == "bottom" and self.slot == "center":
+                return False
             oled_cfg = self.app.cfg.get("oled") or {}
+            base = self._base_margins()
             state = compute_oled_margins(
                 dx,
                 dy,
                 enabled=bool(oled_cfg.get("enabled", False)),
                 amplitude_px=int(oled_cfg.get("amplitude_px", 7)),
                 padding_budget_px=int(oled_cfg.get("padding_budget_px", 8)),
-                base_h=6,
-                base_v=2,
+                base_start=base["start"],
+                base_end=base["end"],
+                base_top=base["top"],
+                base_bottom=base["bottom"],
+                max_h_budget=6,
+                max_v_budget=2,
             )
             if state == self._oled_state:
                 return False
@@ -2177,6 +2472,9 @@ def run_bar_daemon():
             w, h = float(alloc.width), float(alloc.height)
             if w <= 1 or h <= 1:
                 return False
+            if self.edge == "bottom" and self.slot == "center":
+                # Each workspace draws its own pill (WorkspacePill); the container stays clear.
+                return False
             radii = pill_corner_radii(
                 self.edge,
                 self.slot,
@@ -2187,19 +2485,12 @@ def run_bar_daemon():
             edges = pill_visible_edges(
                 self.edge, self.slot, edge_flush=self.app.cfg["edge_flush"]
             )
-            bx = float(self._oled_state["budget_x"])
-            by = float(self._oled_state["budget_y"])
-            dx = float(self._oled_state["dx"])
-            dy = float(self._oled_state["dy"])
-            frame_w = max(2.0, w - 2.0 * bx)
-            frame_h = max(2.0, h - 2.0 * by)
-            if self.edge == "bottom" and self.slot == "center":
-                # Each workspace draws its own pill (WorkspacePill); the container stays clear.
-                return False
             border_w = self.app.cfg.get("border_size", BORDER_SIZE)
+            # Keep edge-flush pill frames flush against the screen edges while self.inner shifts
+            # smoothly inside the fixed 44px bar budget.
             px, py, pw, ph = compute_pill_draw_rect(
-                frame_w,
-                frame_h,
+                w,
+                h,
                 edges,
                 border_w,
                 outer_ring=bool(self.app.cfg.get("outer_border_ring", True)),
@@ -2207,8 +2498,8 @@ def run_bar_daemon():
             )
             _draw_superellipse_pill(
                 cr,
-                px + bx + dx,
-                py + by + dy,
+                px,
+                py,
                 pw,
                 ph,
                 radii,
@@ -2223,7 +2514,7 @@ def run_bar_daemon():
         """One per-workspace pill (number + inline taskbar cards) with its own Cairo frame."""
 
         def __init__(self, app_ref, ws_id, index, count, active):
-            super().__init__(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
+            super().__init__(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
             self.app = app_ref
             self.ws_id = ws_id
             self.index = index
@@ -2234,11 +2525,41 @@ def run_bar_daemon():
                 self.get_style_context().add_class("active")
             self.set_app_paintable(True)
             # Inactive pills start ACTIVE_WORKSPACE_LIFT_PX below the top so the active one
-            # can rise into that headroom.
+            # can rise into that headroom; bottom margin stays 0 so pills sit flush on bottom edge.
             self.set_margin_top(0 if self.active else ACTIVE_WORKSPACE_LIFT_PX)
+            self.set_margin_bottom(0)
             self.set_margin_start(2)
             self.set_margin_end(2)
+            self.inner = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
+            self._oled_state = compute_oled_margins(0, 0, enabled=False, base_h=0, base_v=0)
+            super().pack_start(self.inner, False, False, 0)
             self.connect("draw", self._on_draw)
+
+        def pack_item(self, child):
+            self.inner.pack_start(child, False, False, 0)
+
+        def apply_oled_shift(self, dx, dy):
+            oled_cfg = self.app.cfg.get("oled") or {}
+            state = compute_oled_margins(
+                dx,
+                dy,
+                enabled=bool(oled_cfg.get("enabled", False)),
+                amplitude_px=int(oled_cfg.get("amplitude_px", 7)),
+                padding_budget_px=int(oled_cfg.get("padding_budget_px", 8)),
+                base_h=0,
+                base_v=0,
+                max_h_budget=3,
+                max_v_budget=1,
+            )
+            if state == self._oled_state:
+                return False
+            self._oled_state = state
+            self.inner.set_margin_start(state["margin_start"])
+            self.inner.set_margin_end(state["margin_end"])
+            self.inner.set_margin_top(state["margin_top"])
+            self.inner.set_margin_bottom(state["margin_bottom"])
+            self.queue_draw()
+            return True
 
         def _on_draw(self, widget, cr):
             alloc = widget.get_allocation()
@@ -2603,6 +2924,16 @@ def run_bar_daemon():
             self._preview_win = None
             self._preview_hide_id = 0
             self._pending_input_wins = set()
+            self._anim_timer_id = 0
+            self._status_worker = CoalescingBackgroundWorker(
+                self._fetch_status_modules_bg, self._apply_status_modules, GLib.idle_add
+            )
+            self._audio_worker = CoalescingBackgroundWorker(
+                read_audio_status, self._apply_audio_status, GLib.idle_add
+            )
+            self._hypr_worker = CoalescingBackgroundWorker(
+                self._fetch_hyprland_snapshot_bg, self._apply_hyprland_snapshot, GLib.idle_add
+            )
             self._apply_css()
             self._setup_signals()
             self._setup_monitors()
@@ -2641,27 +2972,34 @@ def run_bar_daemon():
             self._rt_bridge.drain()
             return GLib.SOURCE_CONTINUE
 
+        def _set_bar_window_visible(self, win, visible):
+            if win is None:
+                return
+            if visible:
+                child = win.get_child()
+                if child is not None:
+                    child.show_all()
+                win.show()
+                self._schedule_input_shape(win)
+            else:
+                win.hide()
+
         def _on_toggle_signal(self):
             self.hidden = not self.hidden
             top_vis, bot_vis = compute_bar_visibility(self.hidden, self.cfg)
             for top_w, bot_w in self.windows_by_monitor.pairs():
-                if top_w is not None:
-                    top_w.set_visible(top_vis)
-                if bot_w is not None:
-                    bot_w.set_visible(bot_vis)
+                self._set_bar_window_visible(top_w, top_vis)
+                self._set_bar_window_visible(bot_w, bot_vis)
             if self.hidden:
                 self._hide_hover_preview()
+                self._stop_anim_timer()
                 _atomic_write_text(hidden_state_path(), "hidden\n")
             else:
                 try:
                     os.unlink(hidden_state_path())
                 except OSError:
                     pass
-                for top_w, bot_w in self.windows_by_monitor.pairs():
-                    if top_w is not None and top_vis:
-                        self._schedule_input_shape(top_w)
-                    if bot_w is not None and bot_vis:
-                        self._schedule_input_shape(bot_w)
+                self._ensure_anim_timer()
             record_last_action("hide" if self.hidden else "show")
             return GLib.SOURCE_CONTINUE
 
@@ -2673,13 +3011,12 @@ def run_bar_daemon():
             self._apply_css()
             top_vis, bot_vis = compute_bar_visibility(self.hidden, self.cfg)
             for top_w, bot_w in self.windows_by_monitor.pairs():
-                if top_w is not None:
-                    top_w.set_visible(top_vis)
-                if bot_w is not None:
-                    bot_w.set_visible(bot_vis)
+                self._set_bar_window_visible(top_w, top_vis)
+                self._set_bar_window_visible(bot_w, bot_vis)
             self._apply_oled_to_all()
             self._rebuild_workspaces()
             self._refresh_top_left()
+            self._ensure_anim_timer()
             self._queue_redraw_all()
             record_last_action("reload in-place")
             return GLib.SOURCE_CONTINUE
@@ -2741,6 +3078,8 @@ def run_bar_daemon():
 
         def _configure_layer_window(self, win, monitor, edge):
             GtkLayerShell.init_for_window(win)
+            # Keep Layer.BOTTOM so rofi-backdrop.py (Layer.TOP) blurs/dims and catches clicks
+            # over the bar strips while rofi (Layer.OVERLAY) is open.
             GtkLayerShell.set_layer(win, GtkLayerShell.Layer.BOTTOM)
             GtkLayerShell.set_namespace(
                 win, NAMESPACE_TOP if edge == "top" else NAMESPACE_BOTTOM
@@ -2767,6 +3106,7 @@ def run_bar_daemon():
             apps_btn = Gtk.Button()
             apps_btn.get_style_context().add_class("demiarch-btn")
             apps_btn.get_style_context().add_class("demiarch-apps-btn")
+            apps_btn.set_size_request(51, -1)
             apps_btn.set_tooltip_text("All your programs (Super+Space)")
             svg = resolve_mark_svg_path()
             loaded = False
@@ -2817,9 +3157,12 @@ def run_bar_daemon():
             left_pill.inner.pack_start(title_lbl, False, False, 4)
 
             menu_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
+            menu_box.set_no_show_all(True)
+            menu_box.set_visible(False)
             left_pill.inner.pack_start(menu_box, False, False, 0)
 
             date_btn = Gtk.Button(label=format_date_card())
+            date_btn.get_style_context().add_class("demiarch-btn")
             date_btn.get_style_context().add_class("demiarch-clock-date")
             date_btn.connect(
                 "clicked",
@@ -2828,6 +3171,7 @@ def run_bar_daemon():
                 ),
             )
             time_btn = Gtk.Button(label=format_time_card())
+            time_btn.get_style_context().add_class("demiarch-btn")
             time_btn.get_style_context().add_class("demiarch-clock-time")
             time_btn.connect(
                 "clicked",
@@ -2853,6 +3197,7 @@ def run_bar_daemon():
             root.set_center_widget(center_pill)
             root.pack_end(right_pill, False, False, 0)
             win.add(root)
+            win._monitor = monitor
             win._pills = (left_pill, center_pill, right_pill)
             for p in win._pills:
                 p.connect("size-allocate", lambda _p, _a, w=win: self._schedule_input_shape(w))
@@ -2862,9 +3207,10 @@ def run_bar_daemon():
                 "date": date_btn,
                 "time": time_btn,
             }
+            root.show_all()
             top_vis, _bot_vis = compute_bar_visibility(self.hidden, self.cfg)
             if top_vis:
-                win.show_all()
+                win.show()
             return win
 
         def _build_bottom_bar(self, monitor):
@@ -2885,12 +3231,16 @@ def run_bar_daemon():
             center_pill.inner.pack_start(ws_box, False, False, 0)
 
             tray_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+            tray_box.set_no_show_all(True)
+            tray_box.set_visible(False)
             mode_btn = Gtk.Button(label="Float")
             mode_btn.get_style_context().add_class("demiarch-btn")
             mode_btn.connect("clicked", lambda *_: _spawn_detached(["demiarch", "mode", "toggle"]))
 
             upd_btn = Gtk.Button(label="")
             upd_btn.get_style_context().add_class("demiarch-btn")
+            upd_btn.set_no_show_all(True)
+            upd_btn.set_visible(False)
             upd_btn.connect(
                 "clicked",
                 lambda *_: _spawn_detached(
@@ -2962,9 +3312,10 @@ def run_bar_daemon():
                 "bluetooth": bt_btn,
                 "notifications": notif_btn,
             }
+            root.show_all()
             _top_vis, bot_vis = compute_bar_visibility(self.hidden, self.cfg)
             if bot_vis:
-                win.show_all()
+                win.show()
             return win
 
         def _on_updates_button_press(self, _widget, event):
@@ -2987,11 +3338,16 @@ def run_bar_daemon():
                 return True
             return False
 
-        def _refresh_audio_once(self):
-            audio = read_audio_status()
+        def _apply_audio_status(self, audio):
+            text = (audio or {}).get("text") or "󰕾 --"
             for _top_w, bot_w in self.windows_by_monitor.pairs():
                 if bot_w and hasattr(bot_w, "_widgets"):
-                    bot_w._widgets["audio"].set_label(audio.get("text") or "󰕾 --")
+                    bot_w._widgets["audio"].set_label(text)
+                    self._schedule_input_shape(bot_w)
+            return GLib.SOURCE_REMOVE
+
+        def _refresh_audio_once(self):
+            self._audio_worker.trigger()
             return GLib.SOURCE_REMOVE
 
         def _on_notif_button_press(self, _widget, event):
@@ -3025,18 +3381,7 @@ def run_bar_daemon():
             self.windows_by_monitor.detach(monitor)
 
         def _monitor_name(self, monitor):
-            if monitor is None:
-                return self.hypr.focused_monitor or ""
-            try:
-                conn = monitor.get_model() or ""
-            except Exception:
-                conn = ""
-            geo = monitor.get_geometry() if hasattr(monitor, "get_geometry") else None
-            if geo is not None:
-                for name, info in self.hypr.monitors.items():
-                    if int(info.get("x", -1)) == geo.x and int(info.get("y", -1)) == geo.y:
-                        return name
-            return conn or self.hypr.focused_monitor or ""
+            return resolve_monitor_name(monitor, self.hypr.monitors, self.hypr.focused_monitor)
 
         def _queue_redraw_all(self):
             for top_w, bot_w in self.windows_by_monitor.pairs():
@@ -3050,15 +3395,29 @@ def run_bar_daemon():
                 for w in (top_w, bot_w):
                     if w is None:
                         continue
+                    changed = False
                     for pill in getattr(w, "_pills", ()):
-                        pill.apply_oled_shift(dx, dy)
+                        if pill.apply_oled_shift(dx, dy):
+                            changed = True
+                    for ws_pill in getattr(w, "_ws_widgets", {}).values():
+                        if hasattr(ws_pill, "apply_oled_shift") and ws_pill.apply_oled_shift(dx, dy):
+                            changed = True
+                    if changed and w.get_visible():
+                        self._schedule_input_shape(w)
 
         def _refresh_clock(self):
             date_txt, time_txt = format_clock_cards()
             for top_w, _bot_w in self.windows_by_monitor.pairs():
                 if top_w and hasattr(top_w, "_widgets"):
-                    top_w._widgets["date"].set_label(date_txt)
-                    top_w._widgets["time"].set_label(time_txt)
+                    date_btn = top_w._widgets["date"]
+                    time_btn = top_w._widgets["time"]
+                    changed = (
+                        date_btn.get_label() != date_txt or time_btn.get_label() != time_txt
+                    )
+                    date_btn.set_label(date_txt)
+                    time_btn.set_label(time_txt)
+                    if changed and top_w.get_visible():
+                        self._schedule_input_shape(top_w)
             self._apply_oled_to_all()
             return GLib.SOURCE_CONTINUE
 
@@ -3091,10 +3450,10 @@ def run_bar_daemon():
                             ["python3", appmenu_py, "popup", str(slot_i)]
                         ),
                     )
+                    btn.show()
                     menu_box.pack_start(btn, False, False, 0)
                 menu_box.set_visible(bool(appmenu_slots))
                 if top_w.get_visible():
-                    menu_box.show_all()
                     self._schedule_input_shape(top_w)
 
         def _resolve_app_icon_pixbuf(self, app_class, size=16):
@@ -3116,13 +3475,19 @@ def run_bar_daemon():
                     continue
             return None
 
-        def _screen_rect_for_widget(self, win, widget):
+        def _window_rect_for_widget(self, win, widget):
             if win is None or widget is None or not widget.get_visible():
                 return None
             coords = widget.translate_coordinates(win, 0, 0)
             if coords is None:
                 return None
             alloc = widget.get_allocation()
+            return (coords[0], coords[1], alloc.width, alloc.height)
+
+        def _screen_rect_for_widget(self, win, widget):
+            local = self._window_rect_for_widget(win, widget)
+            if local is None:
+                return None
             mon = getattr(win, "_monitor", None)
             if mon is not None and hasattr(mon, "get_geometry"):
                 geo = mon.get_geometry()
@@ -3130,7 +3495,16 @@ def run_bar_daemon():
                 oy = geo.y + geo.height - int(self.cfg["bar_height"])
             else:
                 ox, oy = 0, 0
-            return (ox + coords[0], oy + coords[1], alloc.width, alloc.height)
+            return (ox + local[0], oy + local[1], local[2], local[3])
+
+        def _clear_drag_visuals(self, bw):
+            if bw is None:
+                return
+            if getattr(bw, "_new_ws_widget", None) is not None:
+                bw._new_ws_widget.set_visible(False)
+                bw._new_ws_widget.get_style_context().remove_class("hover")
+            for wdg in getattr(bw, "_ws_widgets", {}).values():
+                wdg.get_style_context().remove_class("drag-hover")
 
         def _sync_taskbar_geometry(self):
             self.geom.windows.clear()
@@ -3157,6 +3531,26 @@ def run_bar_daemon():
                 pass
             return GLib.SOURCE_REMOVE
 
+        def _configure_preview_window(self, pw):
+            pw.set_decorated(False)
+            pw.get_style_context().add_class("demiarch-preview-window")
+            use_layer_shell = False
+            try:
+                if hasattr(GtkLayerShell, "is_supported") and GtkLayerShell.is_supported():
+                    GtkLayerShell.init_for_window(pw)
+                    GtkLayerShell.set_layer(pw, GtkLayerShell.Layer.OVERLAY)
+                    GtkLayerShell.set_namespace(pw, "demiarch-bar-preview")
+                    GtkLayerShell.set_keyboard_mode(pw, GtkLayerShell.KeyboardMode.NONE)
+                    GtkLayerShell.set_exclusive_zone(pw, -1)
+                    GtkLayerShell.set_anchor(pw, GtkLayerShell.Edge.BOTTOM, True)
+                    GtkLayerShell.set_anchor(pw, GtkLayerShell.Edge.LEFT, True)
+                    use_layer_shell = True
+            except Exception:
+                use_layer_shell = False
+            if not use_layer_shell:
+                pw.set_type_hint(Gdk.WindowTypeHint.TOOLTIP)
+            pw._use_layer_shell = use_layer_shell
+
         def _show_hover_preview(self, client, bot_w, card_widget):
             if not self.cfg.get("hover_previews", True) or self.hidden:
                 return
@@ -3164,9 +3558,8 @@ def run_bar_daemon():
                 GLib.source_remove(self._preview_hide_id)
                 self._preview_hide_id = 0
             if self._preview_win is None:
-                pw = Gtk.Window(type=Gtk.WindowType.POPUP)
-                pw.set_decorated(False)
-                pw.get_style_context().add_class("demiarch-preview-window")
+                pw = Gtk.Window(type=Gtk.WindowType.TOPLEVEL)
+                self._configure_preview_window(pw)
                 box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
                 box.get_style_context().add_class("demiarch-preview-box")
                 t_lbl = Gtk.Label(xalign=0.0)
@@ -3187,13 +3580,34 @@ def run_bar_daemon():
             status = "minimized" if is_window_minimized(client) else f"workspace {ws_id}"
             self._preview_win._title_lbl.set_text(title)
             self._preview_win._meta_lbl.set_text(f"{cls} · {status}" if cls else status)
-            rect = self._screen_rect_for_widget(bot_w, card_widget)
-            self._preview_win.show_all()
-            if rect:
-                pw_w, pw_h = self._preview_win.get_size()
-                px = max(0, int(rect[0] + (rect[2] - pw_w) / 2))
-                py = max(0, int(rect[1] - pw_h - 8))
-                self._preview_win.move(px, py)
+            mon = getattr(bot_w, "_monitor", None)
+            mon_w = 1920
+            if mon is not None and hasattr(mon, "get_geometry"):
+                try:
+                    mon_w = int(mon.get_geometry().width) or 1920
+                except Exception:
+                    mon_w = 1920
+            local_rect = self._window_rect_for_widget(bot_w, card_widget)
+            if getattr(self._preview_win, "_use_layer_shell", False):
+                if mon is not None:
+                    GtkLayerShell.set_monitor(self._preview_win, mon)
+                _min_req, nat_req = self._preview_win.get_preferred_size()
+                pw_w = max(nat_req.width, 120)
+                if local_rect:
+                    margin_left, margin_bottom = compute_preview_position(
+                        local_rect[0], local_rect[2], pw_w, mon_w, int(self.cfg["bar_height"]), gap=8
+                    )
+                    GtkLayerShell.set_margin(self._preview_win, GtkLayerShell.Edge.LEFT, margin_left)
+                    GtkLayerShell.set_margin(self._preview_win, GtkLayerShell.Edge.BOTTOM, margin_bottom)
+                self._preview_win.show_all()
+            else:
+                rect = self._screen_rect_for_widget(bot_w, card_widget)
+                self._preview_win.show_all()
+                if rect:
+                    pw_w, pw_h = self._preview_win.get_size()
+                    px = max(0, int(rect[0] + (rect[2] - pw_w) / 2))
+                    py = max(0, int(rect[1] - pw_h - 8))
+                    self._preview_win.move(px, py)
 
         def _schedule_hide_hover_preview(self):
             if self._preview_hide_id:
@@ -3208,13 +3622,21 @@ def run_bar_daemon():
 
         def _rebuild_workspaces(self):
             remembered = read_minimized_origins()
+            active_mon_count = len(self.windows_by_monitor)
+            dx, dy = self.shifter.offset_for_time(time.monotonic())
             for mon, _top_w, bot_w in self.windows_by_monitor.items():
                 if not (bot_w and hasattr(bot_w, "_widgets")):
                     continue
                 mon_name = self._monitor_name(mon)
                 active_ws = self.hypr.active_workspace_by_monitor.get(mon_name, 1)
-                grouped = group_clients_by_workspace(
+                mon_clients = filter_clients_for_monitor(
                     self.hypr.clients,
+                    mon_name,
+                    self.hypr.monitors,
+                    active_monitor_count=active_mon_count,
+                )
+                grouped = group_clients_by_workspace(
+                    mon_clients,
                     workspace_count=self.hypr.workspace_count,
                     spatial=bool(self.cfg.get("spatial_taskbar_order", True)),
                     remembered_workspaces=remembered,
@@ -3227,7 +3649,18 @@ def run_bar_daemon():
                 bot_w._card_widgets = {}
                 taskbar_sh = os.path.join(config_home(), "waybar", "taskbar.sh")
 
+                mon_w = 1920
+                if mon is not None and hasattr(mon, "get_geometry"):
+                    try:
+                        mon_w = int(mon.get_geometry().width) or 1920
+                    except Exception:
+                        mon_w = 1920
                 ws_items = list(grouped.items())
+                total_cards = sum(len(cs) for _wid, cs in ws_items)
+                card_max_chars = compute_taskbar_card_max_chars(
+                    total_cards, monitor_width=mon_w, workspace_count=len(ws_items)
+                )
+
                 for ws_index, (ws_id, ws_clients) in enumerate(ws_items):
                     tr = self.transitions_by_ws.setdefault(ws_id, TaskbarTransitionState())
                     tr.sync([str(c.get("address")) for c in ws_clients])
@@ -3235,20 +3668,23 @@ def run_bar_daemon():
                     ws_group = WorkspacePill(
                         self, ws_id, ws_index, len(ws_items), active=(ws_id == active_ws)
                     )
-                    ws_btn = Gtk.Button(label=str(ws_id))
-                    ws_btn.get_style_context().add_class("demiarch-btn")
-                    ws_btn.get_style_context().add_class("demiarch-ws-num")
-                    if ws_id == active_ws:
-                        ws_btn.get_style_context().add_class("active")
-                    ws_btn.connect(
-                        "clicked",
-                        lambda _b, wid=ws_id: hyprctl_dispatch("workspace", str(wid)),
-                    )
-                    ws_group.pack_start(ws_btn, False, False, 0)
+                    # Match Waybar: show the workspace number button only on empty workspaces.
+                    if not ws_clients:
+                        ws_btn = Gtk.Button(label=str(ws_id))
+                        ws_btn.get_style_context().add_class("demiarch-btn")
+                        ws_btn.get_style_context().add_class("demiarch-ws-num")
+                        if ws_id == active_ws:
+                            ws_btn.get_style_context().add_class("active")
+                        ws_btn.connect(
+                            "clicked",
+                            lambda _b, wid=ws_id: hyprctl_dispatch("workspace", str(wid)),
+                        )
+                        ws_group.pack_item(ws_btn)
 
                     for client in ws_clients:
                         addr = str(client.get("address") or "")
                         card_ev = Gtk.EventBox()
+                        card_ev.set_visible_window(False)
                         card_ev.add_events(
                             Gdk.EventMask.BUTTON_PRESS_MASK
                             | Gdk.EventMask.BUTTON_RELEASE_MASK
@@ -3270,38 +3706,48 @@ def run_bar_daemon():
                         )
                         if pixbuf is not None:
                             card_box.pack_start(Gtk.Image.new_from_pixbuf(pixbuf), False, False, 0)
-                        lbl = Gtk.Label(
-                            label=truncate_title(
-                                client.get("title") or client.get("class") or addr,
-                                MAX_TASKBAR_TITLE_LEN,
+                        if card_max_chars > 0 or pixbuf is None:
+                            eff_chars = max(5, card_max_chars)
+                            lbl = Gtk.Label(
+                                label=truncate_title(
+                                    client.get("title") or client.get("class") or addr,
+                                    eff_chars,
+                                )
                             )
-                        )
-                        lbl.set_ellipsize(3)
-                        lbl.set_max_width_chars(MAX_TASKBAR_TITLE_LEN)
-                        card_box.pack_start(lbl, False, False, 0)
+                            lbl.set_ellipsize(3)
+                            lbl.set_max_width_chars(eff_chars)
+                            card_box.pack_start(lbl, False, False, 0)
                         card_ev.add(card_box)
 
-                        def _on_press(_w, ev, a=addr, wid=ws_id):
+                        def _event_to_win(widget, ev, bw=bot_w):
+                            coords = widget.translate_coordinates(bw, int(ev.x), int(ev.y))
+                            if coords is not None:
+                                return (float(coords[0]), float(coords[1]))
+                            return (float(ev.x), float(ev.y))
+
+                        def _on_press(widget, ev, a=addr, wid=ws_id, bw=bot_w):
                             self._hide_hover_preview()
                             if ev.button == 1 and self.cfg.get("chrome_dnd", True):
-                                self.drag.begin(a, wid, ev.x_root, ev.y_root)
+                                lx, ly = _event_to_win(widget, ev, bw)
+                                self.drag.begin(a, wid, lx, ly)
                             return True
 
-                        def _on_motion(_w, ev, bw=bot_w):
+                        def _on_motion(widget, ev, bw=bot_w):
                             if not self.drag.active:
                                 return False
+                            lx, ly = _event_to_win(widget, ev, bw)
                             ws_rects = {
-                                wid: self._screen_rect_for_widget(bw, wdg)
+                                wid: self._window_rect_for_widget(bw, wdg)
                                 for wid, wdg in bw._ws_widgets.items()
                             }
                             ws_rects = {k: v for k, v in ws_rects.items() if v}
                             card_rects = {
-                                a: self._screen_rect_for_widget(bw, c_wdg)
+                                a: self._window_rect_for_widget(bw, c_wdg)
                                 for a, (_wid, c_wdg) in bw._card_widgets.items()
                             }
                             card_rects = {k: v for k, v in card_rects.items() if v}
-                            new_rect = self._screen_rect_for_widget(bw, bw._new_ws_widget)
-                            self.drag.update(ev.x_root, ev.y_root, ws_rects, card_rects, new_rect)
+                            new_rect = self._window_rect_for_widget(bw, bw._new_ws_widget)
+                            self.drag.update(lx, ly, ws_rects, card_rects, new_rect)
                             if bw._new_ws_widget is not None:
                                 bw._new_ws_widget.set_visible(self.drag.dragging)
                                 ctx = bw._new_ws_widget.get_style_context()
@@ -3321,8 +3767,7 @@ def run_bar_daemon():
                             was_dragging = self.drag.active and self.drag.dragging
                             if was_dragging:
                                 action = self.drag.finish(list(bw._ws_widgets.keys()))
-                                if bw._new_ws_widget is not None:
-                                    bw._new_ws_widget.set_visible(False)
+                                self._clear_drag_visuals(bw)
                                 for cmd in action.hyprctl_commands():
                                     hyprctl_dispatch(cmd[0], cmd[1] if len(cmd) > 1 else "")
                                 if action.kind != "none":
@@ -3330,6 +3775,7 @@ def run_bar_daemon():
                                     GLib.timeout_add(80, self._refresh_hyprland_snapshot_once)
                                 return True
                             self.drag.cancel()
+                            self._clear_drag_visuals(bw)
                             if ev.button in (1, 2, 3):
                                 _spawn_detached([sh, a, str(ev.button)])
                             return True
@@ -3348,9 +3794,10 @@ def run_bar_daemon():
                             "leave-notify-event",
                             lambda _w, _e: (self._schedule_hide_hover_preview(), False)[1],
                         )
-                        ws_group.pack_start(card_ev, False, False, 0)
+                        ws_group.pack_item(card_ev)
                         bot_w._card_widgets[addr] = (ws_id, card_ev)
 
+                    ws_group.apply_oled_shift(dx, dy)
                     ws_box.pack_start(ws_group, False, False, 0)
                     bot_w._ws_widgets[ws_id] = ws_group
 
@@ -3362,10 +3809,11 @@ def run_bar_daemon():
                 ws_box.pack_start(new_slot, False, False, 0)
                 bot_w._new_ws_widget = new_slot
 
+                ws_box.show_all()
+                new_slot.set_visible(False)
                 if bot_w.get_visible():
-                    ws_box.show_all()
-                    new_slot.set_visible(False)
                     self._schedule_input_shape(bot_w)
+            self._ensure_anim_timer()
             GLib.idle_add(self._sync_taskbar_geometry)
 
         def _make_sni_icon(self, info, size=18):
@@ -3421,6 +3869,7 @@ def run_bar_daemon():
                     tray_box.remove(child)
                 for info in items:
                     ev = Gtk.EventBox()
+                    ev.set_visible_window(False)
                     ev.get_style_context().add_class("demiarch-tray-item")
                     ev.add_events(Gdk.EventMask.BUTTON_PRESS_MASK | Gdk.EventMask.SCROLL_MASK)
                     ev.set_tooltip_text(info.get("tooltip") or info.get("title") or "")
@@ -3456,10 +3905,10 @@ def run_bar_daemon():
 
                     ev.connect("button-press-event", _on_tray_click)
                     ev.connect("scroll-event", _on_tray_scroll)
+                    ev.show_all()
                     tray_box.pack_start(ev, False, False, 0)
                 tray_box.set_visible(bool(items))
                 if bot_w.get_visible():
-                    tray_box.show_all()
                     self._schedule_input_shape(bot_w)
             return GLib.SOURCE_REMOVE
 
@@ -3480,6 +3929,8 @@ def run_bar_daemon():
                     ctx.add_class("demiarch-notif-unread")
                 else:
                     ctx.remove_class("demiarch-notif-unread")
+                if bot_w.get_visible():
+                    self._schedule_input_shape(bot_w)
             return GLib.SOURCE_REMOVE
 
         def _start_swaync_thread(self):
@@ -3513,17 +3964,29 @@ def run_bar_daemon():
 
             threading.Thread(target=worker, daemon=True).start()
 
-        def _refresh_hyprland_snapshot(self):
+        def _fetch_hyprland_snapshot_bg(self):
             monitors = hyprctl_json(["monitors"])
             clients = hyprctl_json(["clients"])
             active = hyprctl_json(["activewindow"])
+            return (
+                monitors if isinstance(monitors, list) else None,
+                clients if isinstance(clients, list) else None,
+                active if isinstance(active, dict) else None,
+            )
+
+        def _apply_hyprland_snapshot(self, snapshot):
+            monitors, clients, active = snapshot
             self.hypr.apply_snapshot(
-                monitors=monitors if isinstance(monitors, list) else None,
-                clients=clients if isinstance(clients, list) else None,
-                active_window=active if isinstance(active, dict) else None,
+                monitors=monitors,
+                clients=clients,
+                active_window=active,
             )
             self._refresh_top_left()
             self._rebuild_workspaces()
+            return GLib.SOURCE_REMOVE
+
+        def _refresh_hyprland_snapshot(self):
+            self._hypr_worker.trigger()
 
         def _refresh_hyprland_snapshot_once(self):
             self._refresh_hyprland_snapshot()
@@ -3543,39 +4006,79 @@ def run_bar_daemon():
                     self._rebuild_workspaces()
             return GLib.SOURCE_REMOVE
 
-        def _refresh_status_modules(self):
-            mode = read_mode_status()
-            upd = read_updates_status()
-            audio = read_audio_status()
-            net = read_network_status()
-            bt = read_bluetooth_status()
+        def _fetch_status_modules_bg(self):
+            return {
+                "mode": read_mode_status(),
+                "updates": read_updates_status(),
+                "audio": read_audio_status(),
+                "network": read_network_status(),
+                "bluetooth": read_bluetooth_status(),
+            }
+
+        def _apply_status_modules(self, data):
+            mode = data.get("mode") or {}
+            upd = data.get("updates") or {}
+            audio = data.get("audio") or {}
+            net = data.get("network") or {}
+            bt = data.get("bluetooth") or {}
             for _top_w, bot_w in self.windows_by_monitor.pairs():
                 if not (bot_w and hasattr(bot_w, "_widgets")):
                     continue
                 w = bot_w._widgets
                 w["mode"].set_label(mode.get("text") or "Float")
-                w["updates"].set_label(upd.get("text") or "")
-                w["updates"].set_visible(bool(upd.get("text")))
+                upd_text = upd.get("text") or ""
+                w["updates"].set_label(upd_text)
+                w["updates"].set_visible(bool(upd_text))
                 w["audio"].set_label(audio.get("text") or "󰕾 --")
                 w["network"].set_label(net.get("text") or "󰖪 Offline")
                 w["bluetooth"].set_label(bt.get("text") or "󰂲 Off")
-                self._schedule_input_shape(bot_w)
+                if bot_w.get_visible():
+                    self._schedule_input_shape(bot_w)
+            return GLib.SOURCE_REMOVE
+
+        def _refresh_status_modules(self):
+            self._status_worker.trigger()
             return GLib.SOURCE_CONTINUE
+
+        def _needs_anim_tick(self):
+            if self.hidden:
+                return False
+            if self.cfg.get("animate_border_angle", True):
+                return True
+            return any(tr.has_active() for tr in self.transitions_by_ws.values())
+
+        def _ensure_anim_timer(self):
+            if self._needs_anim_tick():
+                if self._anim_timer_id == 0:
+                    self._anim_timer_id = GLib.timeout_add(33, self._tick_border_angle)
+            else:
+                self._stop_anim_timer()
+
+        def _stop_anim_timer(self):
+            if self._anim_timer_id:
+                GLib.source_remove(self._anim_timer_id)
+                self._anim_timer_id = 0
 
         def _tick_border_angle(self):
             if self.hidden:
                 return GLib.SOURCE_CONTINUE
+            any_moving = False
             for tr in self.transitions_by_ws.values():
-                tr.tick(0.033)
-            if self.cfg.get("animate_border_angle", True):
+                if tr.tick(0.033):
+                    any_moving = True
+            animate_border = bool(self.cfg.get("animate_border_angle", True))
+            if animate_border:
                 self.border_angle_deg = (self.border_angle_deg + 1.8) % 360.0
+            if animate_border or any_moving:
                 self._queue_redraw_all()
-            return GLib.SOURCE_CONTINUE
+                return GLib.SOURCE_CONTINUE
+            self._anim_timer_id = 0
+            return GLib.SOURCE_REMOVE
 
         def _start_timers(self):
             GLib.timeout_add(1000, self._refresh_clock)
             GLib.timeout_add(5000, self._refresh_status_modules)
-            GLib.timeout_add(33, self._tick_border_angle)
+            self._ensure_anim_timer()
             self._refresh_clock()
             self._refresh_top_left()
             self._refresh_status_modules()
