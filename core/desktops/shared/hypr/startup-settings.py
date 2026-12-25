@@ -5,11 +5,19 @@ Choose which apps launch when the Hyprland session starts, which workspace each 
 on, which workspace the session starts on, and how many workspaces are displayed by default.
 Every change goes through startup.sh, so the window and the command line behave the same.
 
+The window has two parts (demiArch #205): Startup apps, which picks from the installed
+applications (.desktop entries, like the rofi app drawer), and Startup commands, which keeps
+the raw command entries. Items saved before the split have no kind and stay Startup commands.
+
   startup-settings.py          the settings window
   startup-settings.py --dump   print the current settings as JSON (tests, no display needed)
+  startup-settings.py --apps   installed applications as DESKTOP-ID<TAB>NAME<TAB>COMMAND
+  startup-settings.py --app ID one installed application as DESKTOP-ID<TAB>NAME<TAB>COMMAND
 """
 import json
 import os
+import shlex
+import shutil
 import subprocess
 import sys
 
@@ -42,21 +50,298 @@ def read_workspace_count():
     return read_int_setting("workspace-count", DEFAULT_WORKSPACE_COUNT)
 
 
-def read_items():
-    """The saved items as a list of dicts."""
-    res = run_script(["list"])
-    items = []
-    for line in res.stdout.splitlines():
-        parts = line.split("\t")
-        if len(parts) < 5:
+# ─────────────────────────────────────────────── installed applications (demiArch #205) ──
+# The Startup apps picker lists installed .desktop entries, like the rofi app drawer (drun).
+# Hidden, NoDisplay, other-desktop and missing-program entries are left out. The launch
+# command comes from the entry's Exec line, with the field codes (%U, %f, %i and so on)
+# removed, so the entry's own flags are kept without guessing.
+
+TERMINAL = "ghostty"  # the desktop terminal (binds.lua); Terminal=true entries run inside it
+FIELD_CODES = set("fFuUdDnNvm")
+DESKTOP_ESCAPES = {"s": " ", "n": "\n", "t": "\t", "r": "\r", "\\": "\\"}
+
+
+def application_dirs():
+    """applications/ directories in desktop-entry precedence order (user first)."""
+    home = os.path.expanduser("~")
+    data_home = os.environ.get("XDG_DATA_HOME") or os.path.join(home, ".local", "share")
+    data_dirs = os.environ.get("XDG_DATA_DIRS") or "/usr/local/share:/usr/share"
+    roots = [data_home] + [d for d in data_dirs.split(":") if d]
+    roots += [os.path.join(data_home, "flatpak", "exports", "share"),
+              "/var/lib/flatpak/exports/share"]
+    dirs = []
+    for root in roots:
+        path = os.path.join(root, "applications")
+        if path not in dirs:
+            dirs.append(path)
+    return dirs
+
+
+def read_desktop_entry(path):
+    """The [Desktop Entry] group as a dict of raw values, or None."""
+    values = {}
+    in_group = False
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            for raw in fh:
+                line = raw.strip()
+                if not line or line.startswith("#"):
+                    continue
+                if line.startswith("["):
+                    if in_group:
+                        break
+                    in_group = line == "[Desktop Entry]"
+                    continue
+                if in_group and "=" in line:
+                    key, value = line.split("=", 1)
+                    values.setdefault(key.strip(), value.strip())
+    except OSError:
+        return None
+    return values if in_group or values else None
+
+
+def desktop_unescape(value, keep_other_escapes=False):
+    """Undo the desktop-entry string escapes (\\s \\n \\t \\r and \\\\).
+
+    With keep_other_escapes, any other backslash pair (such as \\" inside an Exec
+    argument) is left as written, so the Exec quoting rules can handle it afterwards.
+    """
+    out, i = [], 0
+    while i < len(value):
+        ch = value[i]
+        if ch == "\\" and i + 1 < len(value):
+            nxt = value[i + 1]
+            if nxt in DESKTOP_ESCAPES:
+                out.append(DESKTOP_ESCAPES[nxt])
+            elif keep_other_escapes:
+                out.append(ch + nxt)
+            else:
+                out.append(nxt)
+            i += 2
             continue
-        item_id, enabled, workspace, name, command = parts[0], parts[1], parts[2], parts[3], parts[4]
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def localized_name(entry):
+    locales = []
+    for var in ("LC_ALL", "LC_MESSAGES", "LANG"):
+        loc = os.environ.get(var)
+        if loc and loc not in ("C", "POSIX"):
+            locales.append(loc.split(".")[0].split("@")[0])
+            break
+    candidates = []
+    for loc in locales:
+        lang = loc.split("_")[0]
+        candidates += [loc, lang]
+    for cand in candidates:
+        if entry.get(f"Name[{cand}]"):
+            return desktop_unescape(entry[f"Name[{cand}]"])
+    return desktop_unescape(entry.get("Name", ""))
+
+
+def is_true(value):
+    return (value or "").strip().lower() == "true"
+
+
+def program_available(program):
+    if not program:
+        return False
+    if "/" in program:
+        return os.path.isfile(program) and os.access(program, os.X_OK)
+    return shutil.which(program) is not None
+
+
+def shown_in_desktop(entry):
+    current = [d for d in (os.environ.get("XDG_CURRENT_DESKTOP") or "").split(":") if d]
+    if not current:
+        return True
+    only = [d for d in (entry.get("OnlyShowIn") or "").split(";") if d]
+    if only and not any(d in current for d in only):
+        return False
+    not_show = [d for d in (entry.get("NotShowIn") or "").split(";") if d]
+    return not any(d in current for d in not_show)
+
+
+def split_exec(exec_line):
+    """Split a desktop entry Exec value into arguments (desktop-entry quoting rules)."""
+    args, cur, in_arg, quoted, i = [], [], False, False, 0
+    while i < len(exec_line):
+        ch = exec_line[i]
+        if quoted:
+            if ch == "\\" and i + 1 < len(exec_line) and exec_line[i + 1] in '"`$\\':
+                cur.append(exec_line[i + 1])
+                i += 2
+                continue
+            if ch == '"':
+                quoted = False
+                i += 1
+                continue
+            cur.append(ch)
+        elif ch == '"':
+            quoted = True
+            in_arg = True
+        elif ch in " \t":
+            if in_arg:
+                args.append("".join(cur))
+                cur, in_arg = [], False
+        else:
+            cur.append(ch)
+            in_arg = True
+        i += 1
+    if in_arg:
+        args.append("".join(cur))
+    return args
+
+
+def expand_exec(args, entry, path):
+    """Drop or expand Exec field codes. No files or URLs are passed at startup."""
+    out = []
+    for arg in args:
+        if len(arg) == 2 and arg[0] == "%":
+            if arg[1] in FIELD_CODES:
+                continue
+            if arg[1] == "i":
+                icon = entry.get("Icon")
+                if icon:
+                    out += ["--icon", icon]
+                continue
+            if arg[1] == "c":
+                out.append(localized_name(entry))
+                continue
+            if arg[1] == "k":
+                out.append(path)
+                continue
+        res, i = [], 0
+        while i < len(arg):
+            if arg[i] == "%" and i + 1 < len(arg):
+                nxt = arg[i + 1]
+                if nxt == "%":
+                    res.append("%")
+                    i += 2
+                    continue
+                if nxt in FIELD_CODES or nxt in "ick":
+                    i += 2
+                    continue
+            res.append(arg[i])
+            i += 1
+        out.append("".join(res))
+    return out
+
+
+def launch_command(entry, path):
+    """The shell command that starts this desktop entry, or "" when it has none."""
+    execline = desktop_unescape(entry.get("Exec", ""), keep_other_escapes=True)
+    args = expand_exec(split_exec(execline), entry, path) if execline else []
+    # Flatpak entries wrap forwarded files in @@u ... @@ or @@f ... @@; drop the markers.
+    args = [a for a in args if a not in ("@@", "@@u", "@@U", "@@f", "@@F")]
+    if not args:
+        if is_true(entry.get("DBusActivatable")) and shutil.which("gio"):
+            args = ["gio", "launch", path]
+        else:
+            return ""
+    if is_true(entry.get("Terminal")):
+        args = [TERMINAL, "-e"] + args
+    return " ".join(shlex.quote(a) for a in args)
+
+
+def desktop_files(directory):
+    found = []
+    for root, dirs, files in os.walk(directory):
+        dirs.sort()
+        for name in sorted(files):
+            if name.endswith(".desktop"):
+                full = os.path.join(root, name)
+                rel = os.path.relpath(full, directory)
+                found.append((rel.replace(os.sep, "-"), full))
+    return found
+
+
+def installed_apps():
+    """Installed applications for the Startup apps picker, sorted by name.
+
+    Each app is {"desktop": ID, "name": NAME, "command": COMMAND, "icon": ICON}.
+    """
+    seen, apps = set(), []
+    for directory in application_dirs():
+        if not os.path.isdir(directory):
+            continue
+        for desktop_id, path in desktop_files(directory):
+            if desktop_id in seen:
+                continue
+            seen.add(desktop_id)  # an earlier directory hides later entries with the same id
+            entry = read_desktop_entry(path)
+            if not entry or entry.get("Type", "Application") != "Application":
+                continue
+            if is_true(entry.get("Hidden")) or is_true(entry.get("NoDisplay")):
+                continue
+            if not shown_in_desktop(entry):
+                continue
+            try_exec = desktop_unescape(entry.get("TryExec", ""))
+            if try_exec and not program_available(try_exec):
+                continue
+            command = launch_command(entry, path)
+            if not command:
+                continue
+            if not try_exec:
+                first = split_exec(desktop_unescape(entry.get("Exec", ""), keep_other_escapes=True))
+                program = first[0] if first else ""
+                if program and not program_available(program):
+                    if not (is_true(entry.get("DBusActivatable")) and shutil.which("gio")):
+                        continue
+            name = localized_name(entry) or desktop_id[:-len(".desktop")]
+            apps.append({
+                "desktop": desktop_id,
+                "name": name,
+                "command": command,
+                "icon": entry.get("Icon", ""),
+            })
+    apps.sort(key=lambda a: (a["name"].casefold(), a["desktop"]))
+    return apps
+
+
+def find_app(desktop_id):
+    wanted = desktop_id if desktop_id.endswith(".desktop") else desktop_id + ".desktop"
+    for app in installed_apps():
+        if app["desktop"] == wanted:
+            return app
+    return None
+
+
+def app_matches(app, query):
+    """Picker search: every word of the query is in the name, id or command."""
+    words = (query or "").casefold().split()
+    haystack = " ".join((app["name"], app["desktop"], app["command"])).casefold()
+    return all(word in haystack for word in words)
+
+
+def split_items(items):
+    """Saved items as (startup apps, startup commands). Items saved before #205 are commands."""
+    apps = [i for i in items if i.get("kind") == "app"]
+    commands = [i for i in items if i.get("kind") != "app"]
+    return apps, commands
+
+
+def read_items():
+    """The saved items as a list of dicts (kind is "app" or "command")."""
+    res = run_script(["items"])
+    try:
+        saved = json.loads(res.stdout or "[]")
+    except ValueError:
+        saved = []
+    items = []
+    for item in saved if isinstance(saved, list) else []:
+        if not isinstance(item, dict) or not item.get("id"):
+            continue
         items.append({
-            "id": item_id,
-            "enabled": enabled == "on",
-            "workspace": workspace,
-            "name": name,
-            "command": command,
+            "id": str(item.get("id")),
+            "enabled": item.get("enabled") is not False,
+            "workspace": str(item.get("workspace") or "current"),
+            "name": str(item.get("name") or ""),
+            "command": str(item.get("command") or ""),
+            "kind": "app" if item.get("kind") == "app" else "command",
+            "desktop_id": str(item.get("desktop") or ""),
         })
     return items
 
@@ -69,7 +354,7 @@ class StartupSettings:
     def __init__(self, dg, Gtk):
         self.dg, self.Gtk = dg, Gtk
         self.loading = True
-        self.win = dg.SettingsWindow("Startup", 680, 640,
+        self.win = dg.SettingsWindow("Startup", 720, 760,
                                      subtitle="What launches when the Hyprland session starts")
         self.win.add_header_button("Reset to defaults", self.on_reset)
 
@@ -81,7 +366,9 @@ class StartupSettings:
 
         hint = Gtk.Label(
             label="Each item can be turned on or off, and can open on a chosen workspace. "
-                  "The session pieces (bar, notifications, wallpaper) stay as they are.",
+                  "Startup apps are picked from the installed applications; Startup commands "
+                  "are raw commands. The session pieces (bar, notifications, wallpaper) stay "
+                  "as they are.",
             xalign=0)
         hint.set_line_wrap(True)
         dg.style(hint, "demiarch-empty")
@@ -105,24 +392,70 @@ class StartupSettings:
         count_row.pack_end(self.ws_count_combo, False, False, 0)
         ws_card.pack_start(count_row, False, False, 0)
 
-        self.list_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
-        box.pack_start(self.list_box, False, False, 0)
+        # ─────────────────────────────────────────────────────────── Startup apps ──
+        apps_card = self.card(box)
+        apps_card.pack_start(Gtk.Label(label="Startup apps", xalign=0), False, False, 0)
+        apps_hint = Gtk.Label(
+            label="Pick from the installed applications. The launch command and flags come "
+                  "from the application's .desktop entry.",
+            xalign=0)
+        apps_hint.set_line_wrap(True)
+        dg.style(apps_hint, "demiarch-empty")
+        apps_card.pack_start(apps_hint, False, False, 0)
+        self.apps_list = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        apps_card.pack_start(self.apps_list, False, False, 0)
 
-        card = self.card(box)
-        card.pack_start(Gtk.Label(label="Add a startup item", xalign=0), False, False, 0)
+        self.app_search = Gtk.SearchEntry()
+        self.app_search.set_placeholder_text("Search installed applications")
+        self.app_search.connect("search-changed", self.on_app_search)
+        apps_card.pack_start(self.app_search, False, False, 0)
+
+        self.installed = installed_apps()
+        self.picker = Gtk.ListBox()
+        self.picker.set_selection_mode(Gtk.SelectionMode.SINGLE)
+        self.picker.set_activate_on_single_click(False)
+        self.picker.set_filter_func(self.picker_filter)
+        self.picker.connect("row-activated", self.on_app_activated)
+        for app in self.installed:
+            self.picker.add(self.picker_row(app))
+        picker_scroll = Gtk.ScrolledWindow()
+        picker_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        picker_scroll.set_min_content_height(220)
+        picker_scroll.add(self.picker)
+        apps_card.pack_start(picker_scroll, False, False, 0)
+
+        self.app_workspace = self.workspace_combo("current")
+        add_app = Gtk.Button(label="Add app")
+        add_app.connect("clicked", self.on_add_app)
+        app_row = Gtk.Box(spacing=8)
+        app_row.pack_start(Gtk.Label(label="Open on", xalign=0), False, False, 0)
+        app_row.pack_start(self.app_workspace, False, False, 0)
+        app_row.pack_end(add_app, False, False, 0)
+        apps_card.pack_start(app_row, False, False, 0)
+
+        # ─────────────────────────────────────────────────────── Startup commands ──
+        commands_card = self.card(box)
+        commands_card.pack_start(Gtk.Label(label="Startup commands", xalign=0), False, False, 0)
+        commands_hint = Gtk.Label(label="Custom commands, typed as they should run.", xalign=0)
+        dg.style(commands_hint, "demiarch-empty")
+        commands_card.pack_start(commands_hint, False, False, 0)
+        self.commands_list = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        commands_card.pack_start(self.commands_list, False, False, 0)
+
         self.add_name = Gtk.Entry()
         self.add_name.set_placeholder_text("Name")
         self.add_command = Gtk.Entry()
         self.add_command.set_placeholder_text("Command")
+        self.add_command.connect("activate", self.on_add)
         self.add_workspace = self.workspace_combo("current")
         row = Gtk.Box(spacing=8)
         row.pack_start(self.add_name, True, True, 0)
         row.pack_start(self.add_command, True, True, 0)
         row.pack_start(self.add_workspace, False, False, 0)
-        add = Gtk.Button(label="Add")
+        add = Gtk.Button(label="Add command")
         add.connect("clicked", self.on_add)
         row.pack_start(add, False, False, 0)
-        card.pack_start(row, False, False, 0)
+        commands_card.pack_start(row, False, False, 0)
 
         self.reload()
 
@@ -147,26 +480,34 @@ class StartupSettings:
         combo.set_active_id(active if active in WORKSPACES else "current")
         return combo
 
-    def clear_list(self):
-        for child in list(self.list_box.get_children()):
-            self.list_box.remove(child)
+    def clear(self, container):
+        for child in list(container.get_children()):
+            container.remove(child)
 
     def reload(self):
         self.loading = True
         self.start_ws_combo.set_active_id(str(read_start_workspace()))
         self.ws_count_combo.set_active_id(str(read_workspace_count()))
-        self.clear_list()
-        items = read_items()
-        if not items:
-            empty = self.Gtk.Label(label="No startup apps yet. Add one below.", xalign=0)
+        self.clear(self.apps_list)
+        self.clear(self.commands_list)
+        apps, commands = split_items(read_items())
+        if not apps:
+            empty = self.Gtk.Label(label="No startup apps yet. Pick one below.", xalign=0)
             self.dg.style(empty, "demiarch-empty")
-            self.list_box.pack_start(empty, False, False, 0)
-        for item in items:
-            self.list_box.pack_start(self.item_card(item), False, False, 0)
+            self.apps_list.pack_start(empty, False, False, 0)
+        for item in apps:
+            self.apps_list.pack_start(self.item_card(item), False, False, 0)
+        if not commands:
+            empty = self.Gtk.Label(label="No startup commands yet. Add one below.", xalign=0)
+            self.dg.style(empty, "demiarch-empty")
+            self.commands_list.pack_start(empty, False, False, 0)
+        for item in commands:
+            self.commands_list.pack_start(self.item_card(item), False, False, 0)
         last = last_action()
         if last and last != "none":
             self.win.set_status(f"Last action: {last}")
-        self.list_box.show_all()
+        self.apps_list.show_all()
+        self.commands_list.show_all()
         self.loading = False
 
     def item_card(self, item):
@@ -177,7 +518,10 @@ class StartupSettings:
         head = Gtk.Box(spacing=8)
         texts = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         texts.pack_start(Gtk.Label(label=item["name"], xalign=0), False, False, 0)
-        cmd = Gtk.Label(label=item["command"], xalign=0)
+        detail = item["command"]
+        if item.get("kind") == "app" and item.get("desktop_id"):
+            detail = f"{item['desktop_id']}  ·  {item['command']}"
+        cmd = Gtk.Label(label=detail, xalign=0)
         cmd.set_ellipsize(3)
         self.dg.style(cmd, "demiarch-empty")
         texts.pack_start(cmd, False, False, 0)
@@ -197,8 +541,99 @@ class StartupSettings:
         remove = Gtk.Button(label="Remove")
         remove.connect("clicked", self.on_remove, item["id"])
         row.pack_end(remove, False, False, 0)
+        if item.get("kind") != "app":
+            edit = Gtk.Button(label="Edit")
+            row.pack_end(edit, False, False, 0)
         card.pack_start(row, False, False, 0)
+
+        if item.get("kind") != "app":
+            editor = Gtk.Box(spacing=8)
+            name_entry = Gtk.Entry()
+            name_entry.set_text(item["name"])
+            name_entry.set_placeholder_text("Name")
+            command_entry = Gtk.Entry()
+            command_entry.set_text(item["command"])
+            command_entry.set_placeholder_text("Command")
+            save = Gtk.Button(label="Save")
+            cancel = Gtk.Button(label="Cancel")
+            editor.pack_start(name_entry, True, True, 0)
+            editor.pack_start(command_entry, True, True, 0)
+            editor.pack_start(save, False, False, 0)
+            editor.pack_start(cancel, False, False, 0)
+            editor.set_no_show_all(True)
+            card.pack_start(editor, False, False, 0)
+            edit.connect("clicked", self.on_edit_toggle, editor)
+            cancel.connect("clicked", self.on_edit_toggle, editor)
+            save.connect("clicked", self.on_edit_save, item["id"], name_entry, command_entry)
+            command_entry.connect("activate", self.on_edit_save, item["id"], name_entry,
+                                  command_entry)
+            name_entry.connect("activate", self.on_edit_save, item["id"], name_entry,
+                               command_entry)
         return card
+
+    def on_edit_toggle(self, _b, editor):
+        if editor.get_visible():
+            editor.hide()
+        else:
+            editor.set_no_show_all(False)
+            editor.show_all()
+
+    def on_edit_save(self, _w, item_id, name_entry, command_entry):
+        name = name_entry.get_text().strip()
+        command = command_entry.get_text().strip()
+        if not name or not command:
+            self.win.set_status("A name and a command are needed", error=True)
+            return
+        self.apply(["edit", item_id, name, command], f"Updated {name}")
+
+    def picker_row(self, app):
+        Gtk = self.Gtk
+        row = Gtk.ListBoxRow()
+        row.app = app
+        line = Gtk.Box(spacing=8)
+        line.set_margin_top(4)
+        line.set_margin_bottom(4)
+        line.set_margin_start(6)
+        line.set_margin_end(6)
+        if app.get("icon"):
+            line.pack_start(Gtk.Image.new_from_icon_name(app["icon"], Gtk.IconSize.MENU),
+                            False, False, 0)
+        line.pack_start(Gtk.Label(label=app["name"], xalign=0), False, False, 0)
+        detail = Gtk.Label(label=app["command"], xalign=1)
+        detail.set_ellipsize(3)
+        self.dg.style(detail, "demiarch-empty")
+        line.pack_end(detail, True, True, 0)
+        row.add(line)
+        return row
+
+    def picker_filter(self, row):
+        return app_matches(row.app, self.app_search.get_text())
+
+    def on_app_search(self, _entry):
+        self.picker.invalidate_filter()
+        selected = self.picker.get_selected_row()
+        if selected is not None and not self.picker_filter(selected):
+            self.picker.unselect_all()
+
+    def selected_app(self):
+        row = self.picker.get_selected_row()
+        return row.app if row is not None else None
+
+    def add_app(self, app):
+        workspace = self.app_workspace.get_active_id() or "current"
+        if self.apply(["add-app", app["desktop"], workspace], f"Added {app['name']}"):
+            self.picker.unselect_all()
+            self.app_workspace.set_active_id("current")
+
+    def on_add_app(self, _b=None):
+        app = self.selected_app()
+        if app is None:
+            self.win.set_status("Pick an application from the list first", error=True)
+            return
+        self.add_app(app)
+
+    def on_app_activated(self, _list, row):
+        self.add_app(row.app)
 
     def apply(self, args, ok_text):
         res = run_script(args)
@@ -208,6 +643,12 @@ class StartupSettings:
         else:
             self.win.set_status(ok_text)
         self.reload()
+        # reload() shows the last action; keep this change's result or error visible.
+        if res.returncode != 0:
+            msg = (res.stderr.strip().splitlines() or ["could not save"])[-1]
+            self.win.set_status(msg.replace("startup.sh: ", ""), error=True)
+        else:
+            self.win.set_status(ok_text)
         return res.returncode == 0
 
     def on_start_workspace(self, combo):
@@ -263,6 +704,20 @@ def main(argv):
             "items": read_items(),
             "last": last_action(),
         }, indent=2))
+        return 0
+    if "--apps" in argv[1:]:
+        for app in installed_apps():
+            print("\t".join((app["desktop"], app["name"], app["command"])))
+        return 0
+    if "--app" in argv[1:]:
+        index = argv.index("--app")
+        desktop_id = argv[index + 1] if index + 1 < len(argv) else ""
+        app = find_app(desktop_id) if desktop_id else None
+        if app is None:
+            print(f"startup-settings.py: no installed application called {desktop_id}",
+                  file=sys.stderr)
+            return 1
+        print("\t".join((app["desktop"], app["name"], app["command"])))
         return 0
     if HERE not in sys.path:
         sys.path.insert(0, HERE)

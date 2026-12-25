@@ -113,11 +113,20 @@ they read as one piece.
   the Hyprland session starts, which workspace the session starts on
   (workspace 3 by default), and how many workspaces are displayed by default
   (5 by default). Each startup item can be turned on or off, and can open on
-  a chosen workspace (1 to 10, or the current workspace). The same settings are
+  a chosen workspace (1 to 10, or the current workspace). The window has two
+  parts: **Startup apps**, which picks from the installed applications
+  (`.desktop` entries, like the rofi app drawer, so the launch command and its
+  flags come from the entry), and **Startup commands**, which keeps raw
+  command entries that can be added, edited, turned on or off, and removed.
+  Items saved before the split stay Startup commands. The same settings are
   on the command line:
   `~/.config/hypr/startup.sh status`,
   `startup.sh list`,
   `startup.sh add NAME COMMAND [WORKSPACE]`,
+  `startup.sh apps`,
+  `startup.sh add-app DESKTOP-ID [WORKSPACE]`,
+  `startup.sh edit ID NAME COMMAND`,
+  `startup.sh items`,
   `startup.sh remove ID`,
   `startup.sh enable ID`,
   `startup.sh disable ID`,

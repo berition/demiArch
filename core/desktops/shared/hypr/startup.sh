@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Startup manager: what Hyprland launches when the session starts, which workspace each item
 # opens on, which workspace the session starts on, and how many workspaces are displayed by
-# default (demiArch #162). Opened from the dA Settings Hub (settings.sh). The window is the
+# default (demiArch #162, split into Startup apps and Startup commands in #205). Opened from
+# the dA Settings Hub (settings.sh). The window is the
 # native GTK3 app startup-settings.py; this script keeps the saved settings and command line.
 #
 #   startup.sh                     the Startup settings window
@@ -9,7 +10,16 @@
 #   startup.sh status              print workspace options, every startup item and last action
 #   startup.sh list                items as ID<TAB>on|off<TAB>WORKSPACE<TAB>NAME<TAB>COMMAND
 #   startup.sh add NAME COMMAND [WORKSPACE]
-#                                  add an item (WORKSPACE is 1-10 or current; default current)
+#                                  add a startup command (WORKSPACE is 1-10 or current;
+#                                  default current)
+#   startup.sh apps                installed applications for Startup apps, as
+#                                  DESKTOP-ID<TAB>NAME<TAB>COMMAND
+#   startup.sh add-app DESKTOP-ID [WORKSPACE]
+#                                  add a startup app from its installed .desktop entry; the
+#                                  name and launch command come from the entry
+#   startup.sh edit ID NAME COMMAND
+#                                  change the name and command of a startup command
+#   startup.sh items               the saved items as a JSON array (kind is app or command)
 #   startup.sh remove ID           drop an item
 #   startup.sh enable ID           launch this item at the next login
 #   startup.sh disable ID          keep the item, but do not launch it
@@ -147,6 +157,69 @@ slug_for() {
   printf '%s' "$slug"
 }
 
+# items_normalized: the saved items as JSON, with kind (app or command) on every item.
+# Items saved before the Startup apps / Startup commands split have no kind; they are commands.
+items_normalized() {
+  jq -c '[.[] | .kind = (if .kind == "app" then "app" else "command" end)]' <<< "$(items_json)"
+}
+
+items_command() {
+  need_jq
+  items_normalized
+  printf '\n'
+}
+
+item_kind() {
+  jq -r --arg id "$1" '.[] | select(.id == $id) | if .kind == "app" then "app" else "command" end' \
+    <<< "$(items_json)"
+}
+
+list_apps() {
+  command -v python3 >/dev/null || die "python3 is needed to list installed applications"
+  python3 "$here/startup-settings.py" --apps
+}
+
+add_app() {
+  local desktop=${1:-} workspace=${2:-current} line app_id name command id json
+  need_jq
+  [[ -n $desktop ]] || die "add-app needs the desktop id of an installed application"
+  valid_workspace "$workspace" || die "workspace must be current or a number from 1 to 10"
+  command -v python3 >/dev/null || die "python3 is needed to read installed applications"
+  line=$(python3 "$here/startup-settings.py" --app "$desktop" 2>/dev/null) \
+    || die "there is no installed application called $desktop (see startup.sh apps)"
+  IFS=$'\t' read -r app_id name command <<< "$line"
+  [[ -n $app_id && -n $command ]] || die "there is no installed application called $desktop"
+  if jq -e --arg d "$app_id" 'map(.kind == "app" and .desktop == $d) | any' \
+      <<< "$(items_json)" >/dev/null; then
+    die "$name is already a startup app"
+  fi
+  valid_command "$command" || die "the launch command of $app_id cannot be used"
+  id=$(slug_for "$name")
+  json=$(jq -c --arg id "$id" --arg name "$name" --arg command "$command" \
+    --arg workspace "$workspace" --arg desktop "$app_id" \
+    '. + [{id: $id, name: $name, command: $command, enabled: true, workspace: $workspace, kind: "app", desktop: $desktop}]' \
+    <<< "$(items_json)")
+  write_items "$json"
+  log_last "add-app $id $name ($app_id) on workspace $workspace"
+  printf '%s\n' "$id"
+}
+
+edit_item() {
+  local id=${1:-} name=${2:-} command=${3:-} json
+  need_jq
+  valid_id "$id" || die "edit needs an item id"
+  item_exists "$id" || die "there is no startup item called $id"
+  [[ $(item_kind "$id") == command ]] \
+    || die "$id is a startup app; its command comes from its .desktop entry"
+  [[ -n $name ]] || die "edit needs a name and a command"
+  valid_command "$command" || die "edit needs a command with no line breaks"
+  json=$(jq -c --arg id "$id" --arg name "$name" --arg command "$command" \
+    'map(if .id == $id then .name = $name | .command = $command | .kind = "command" else . end)' \
+    <<< "$(items_json)")
+  write_items "$json"
+  log_last "edit $id $name ($command)"
+}
+
 # ─────────────────────────────────────────────────────────────────────────── commands ──
 status() {
   local id enabled workspace name command last
@@ -178,7 +251,7 @@ add_item() {
   valid_command "$command" || die "add needs a command with no line breaks"
   valid_workspace "$workspace" || die "workspace must be current or a number from 1 to 10"
   id=$(slug_for "$name")
-  json=$(jq -c --arg id "$id" --arg name "$name" --arg command "$command" --arg workspace "$workspace"     '. + [{id: $id, name: $name, command: $command, enabled: true, workspace: $workspace}]'     <<< "$(items_json)")
+  json=$(jq -c --arg id "$id" --arg name "$name" --arg command "$command" --arg workspace "$workspace"     '. + [{id: $id, name: $name, command: $command, enabled: true, workspace: $workspace, kind: "command"}]'     <<< "$(items_json)")
   write_items "$json"
   log_last "add $id $name ($command) on workspace $workspace"
   printf '%s\n' "$id"
@@ -330,6 +403,10 @@ case ${1:-settings} in
   status)           status ;;
   list)             list_items ;;
   add)              add_item "${2:-}" "${3:-}" "${4:-current}" ;;
+  apps)             list_apps ;;
+  add-app)          add_app "${2:-}" "${3:-current}" ;;
+  edit)             edit_item "${2:-}" "${3:-}" "${4:-}" ;;
+  items)            items_command ;;
   remove)           remove_item "${2:-}" ;;
   enable)           set_enabled "${2:-}" true ;;
   disable)          set_enabled "${2:-}" false ;;
@@ -341,5 +418,5 @@ case ${1:-settings} in
   reset)            reset_items ;;
   get)              get_item "${2:-}" ;;
   -h|--help)        usage; exit 0 ;;
-  *) echo "startup.sh: unknown command $1 (settings, status, list, add, remove, enable, disable, workspace, start-workspace, workspace-count, apply, last, reset, get)" >&2; exit 1 ;;
+  *) echo "startup.sh: unknown command $1 (settings, status, list, add, remove, enable, disable, workspace, start-workspace, workspace-count, apply, last, reset, get, apps, add-app, edit, items)" >&2; exit 1 ;;
 esac
