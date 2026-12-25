@@ -1575,11 +1575,12 @@ update_counter_ok() {
     jq -e '[if type == "array" then .[] else . end] | any(.["modules-right"] // [] | index("custom/updates"))' <(sed 's|^ *//.*||' < "$repo/desktops/shared/waybar/config.jsonc") >/dev/null || return 1
     grep -q 'waybar/updates.sh:waybar/updates.sh' "$repo/desktops/$d/profile.conf" || return 1
   done
-  # Right click opens the releases page, and the tooltip says so (demiArch #128).
+  # Right click opens a menu with the releases page and the update channel (demiArch #182).
   grep -q 'releases_page=https://github.com/berition/demiArch/releases$' "$script" || return 1
-  grep -q '"Right click: Releases"' "$script" || return 1
+  grep -q '"Right click: Releases, update channel"' "$script" || return 1
   ! grep -q 'issues/1\|Roadmap' "$script" || return 1
-  grep -q '"on-click-right": "~/.config/waybar/updates.sh releases"' "$repo/desktops/shared/waybar/config.jsonc" || return 1
+  grep -q '"on-click-right": "~/.config/waybar/updates.sh menu --anchor southeast"' "$repo/desktops/shared/waybar/config.jsonc" || return 1
+  grep -q '"Releases" "Update channel"' "$script" || return 1
   grep -q 'pacman-contrib' "$repo/packages/utilities.conf" || return 1
   mkdir -p "$bin" "$work/upd/tb/packages" "$work/upd/cache"
   printf 'foo  someone  vetted\n' > "$work/upd/tb/packages/aur-vetted.list"
