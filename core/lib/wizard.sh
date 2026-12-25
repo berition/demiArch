@@ -1,5 +1,11 @@
 # shellcheck shell=bash
 # shellcheck disable=SC2034  # WIZ_* results are read by install.sh
+# The question-line filter (#229), when it is beside this file. The live stick carries only
+# wizard.sh, and does not show the install log, so a missing filter just shows every line.
+if [[ -r ${BASH_SOURCE[0]%/*}/noconfirm.sh ]]; then
+  # shellcheck source=core/lib/noconfirm.sh
+  source "${BASH_SOURCE[0]%/*}/noconfirm.sh"
+fi
 # ──────────────────────────────────────────────────────────────────────────────────────────────
 # demiArch guided installer screens. Plain bash and ANSI codes: the stock Arch ISO has no
 # dialog, whiptail, jq or Python. The questions themselves need no network. If an install
@@ -1883,9 +1889,11 @@ wiz_parse_progress_log() {
   [[ -r $logfile ]] || return 0
 
   # Live activity feed: last FEED_MAX cleaned non-empty lines from the log.
-  mapfile -t feed_src < <(tail -n 60 "$logfile" 2>/dev/null \
+  mapfile -t feed_src < <(tail -n 200 "$logfile" 2>/dev/null \
     | sed -E 's/\x1b\[[0-9;?]*[A-Za-z]//g; s/\r/\n/g' \
-    | grep -v '^[[:space:]]*$' || true)
+    | grep -v '^[[:space:]]*$' \
+    | { if declare -F hide_noconfirm_lines > /dev/null; then hide_noconfirm_lines; else cat; fi; } \
+    | tail -n 60 || true)
   local fcount=${#feed_src[@]}
   if (( fcount > 0 )); then
     local start_feed=$(( fcount - feed_max ))
@@ -2394,7 +2402,7 @@ wiz_failed() {
   WIZ_UPLOAD_URL=''
   [[ -n $WIZ_TICKER_PID ]] && { kill "$WIZ_TICKER_PID" 2>/dev/null || true; WIZ_TICKER_PID=''; }
   if [[ -r $WIZ_LOG ]]; then
-    tail_lines=$(tail -n 40 "$WIZ_LOG" | sed -E 's/\x1b\[[0-9;]*[A-Za-z]//g' | grep -v '^[[:space:]]*$' | tail -n 5       | cut -c "1-$(( WIZ_INNER_W - 2 ))" || true)
+    tail_lines=$(tail -n 80 "$WIZ_LOG" | sed -E 's/\x1b\[[0-9;]*[A-Za-z]//g' | grep -v '^[[:space:]]*$' | { if declare -F hide_noconfirm_lines > /dev/null; then hide_noconfirm_lines; else cat; fi; } | tail -n 5       | cut -c "1-$(( WIZ_INNER_W - 2 ))" || true)
     [[ -n $tail_lines ]] && mapfile -t tail_arr <<< "$tail_lines"
   fi
   if [[ $changed == 1 ]]; then

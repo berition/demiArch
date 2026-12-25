@@ -48,6 +48,8 @@ set -euo pipefail
 source "$DEMIARCH_ROOT/lib/common.sh"
 source "$DEMIARCH_ROOT/lib/state.sh"
 source "$DEMIARCH_ROOT/lib/snapshot.sh"
+# shellcheck source=core/lib/noconfirm.sh
+source "$DEMIARCH_ROOT/lib/noconfirm.sh"
 
 usage() { awk '/^# ─/ { n++; next } n == 1 { sub(/^# ?/, ""); print } n > 1 { exit }' "$0"; }
 info() { printf '  %s\n' "$*"; }
@@ -415,8 +417,13 @@ without asking."
     fi
     local snap=''
     [[ -z $SNAPSHOT_PRE ]] || snap="Snapshot $SNAPSHOT_PRE was taken first. "
-    "${cmd[@]}" || die "the system upgrade did not finish, so converge did not run. ${snap}Fix \
+    if [[ -n $YES ]]; then
+      run_noconfirm_pacman "${cmd[@]}" || die "the system upgrade did not finish, so converge did not run. ${snap}Fix \
 the problem and run demiarch update again."
+    else
+      "${cmd[@]}" || die "the system upgrade did not finish, so converge did not run. ${snap}Fix \
+the problem and run demiarch update again."
+    fi
     return 0
   fi
 
@@ -461,13 +468,13 @@ without asking."
       local ktmp
       ktmp=$(mktemp -d)
       snapshot_make_temp_live_pacman_conf "$ktmp" "$(snapshot_pacman_conf_file)"
-      if ! pacman --config "$ktmp/pacman.conf" -Sy --needed ${YES:+--noconfirm} archlinux-keyring; then
+      if ! run_noconfirm_pacman pacman --config "$ktmp/pacman.conf" -Sy --needed ${YES:+--noconfirm} archlinux-keyring; then
         rm -rf "$ktmp"
         die "archlinux-keyring refresh failed, so the upgrade stopped. ${snap}Fix the problem and run demiarch update again."
       fi
       rm -rf "$ktmp"
     else
-      pacman -Sy --needed ${YES:+--noconfirm} archlinux-keyring \
+      run_noconfirm_pacman pacman -Sy --needed ${YES:+--noconfirm} archlinux-keyring \
         || die "archlinux-keyring refresh failed, so the upgrade stopped. ${snap}Fix the problem and run demiarch update again."
     fi
     snapshot_apply "$target"
@@ -477,17 +484,17 @@ without asking."
       local ktmp
       ktmp=$(mktemp -d)
       snapshot_make_temp_pacman_conf "$keyring_source" "$ktmp" "$(snapshot_pacman_conf_file)"
-      if ! pacman --config "$ktmp/pacman.conf" -Sy --needed ${YES:+--noconfirm} archlinux-keyring; then
+      if ! run_noconfirm_pacman pacman --config "$ktmp/pacman.conf" -Sy --needed ${YES:+--noconfirm} archlinux-keyring; then
         rm -rf "$ktmp"
         die "archlinux-keyring refresh failed, so the upgrade stopped. ${snap}Fix the problem and run demiarch update again."
       fi
       rm -rf "$ktmp"
     else
-      pacman -Sy --needed ${YES:+--noconfirm} archlinux-keyring \
+      run_noconfirm_pacman pacman -Sy --needed ${YES:+--noconfirm} archlinux-keyring \
         || die "archlinux-keyring refresh failed, so the upgrade stopped. ${snap}Fix the problem and run demiarch update again."
     fi
   fi
-  "${cmd[@]}" || die "the system upgrade did not finish, so converge did not run. ${snap}Fix \
+  run_noconfirm_pacman "${cmd[@]}" || die "the system upgrade did not finish, so converge did not run. ${snap}Fix \
 the problem and run demiarch update again."
   state_set DEMIARCH_SNAPSHOT="$target" DEMIARCH_MIRRORS="snapshot"
 }

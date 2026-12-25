@@ -13,6 +13,8 @@ set -euo pipefail
 source "$DEMIARCH_ROOT/lib/common.sh"
 source "$DEMIARCH_ROOT/lib/state.sh"
 source "$DEMIARCH_ROOT/lib/snapshot.sh"
+# shellcheck source=core/lib/noconfirm.sh
+source "$DEMIARCH_ROOT/lib/noconfirm.sh"
 
 usage() { awk '/^# ─/ { n++; next } n == 1 { sub(/^# ?/, ""); print } n > 1 { exit }' "$0"; }
 
@@ -121,9 +123,9 @@ cmd_pin() {
       # shellcheck disable=SC2064
       trap "rm -rf '$ktmp'" RETURN
       snapshot_make_temp_live_pacman_conf "$ktmp" "$(snapshot_pacman_conf_file)"
-      pacman --config "$ktmp/pacman.conf" -Sy --needed ${assume_yes:+--noconfirm} archlinux-keyring
+      run_noconfirm_pacman pacman --config "$ktmp/pacman.conf" -Sy --needed ${assume_yes:+--noconfirm} archlinux-keyring
     else
-      pacman -Sy --needed ${assume_yes:+--noconfirm} archlinux-keyring
+      run_noconfirm_pacman pacman -Sy --needed ${assume_yes:+--noconfirm} archlinux-keyring
     fi
     snapshot_apply "$target"
   else
@@ -134,12 +136,12 @@ cmd_pin() {
       # shellcheck disable=SC2064
       trap "rm -rf '$ktmp'" RETURN
       snapshot_make_temp_pacman_conf "$keyring_source" "$ktmp" "$(snapshot_pacman_conf_file)"
-      pacman --config "$ktmp/pacman.conf" -Sy --needed ${assume_yes:+--noconfirm} archlinux-keyring
+      run_noconfirm_pacman pacman --config "$ktmp/pacman.conf" -Sy --needed ${assume_yes:+--noconfirm} archlinux-keyring
     else
-      pacman -Sy --needed ${assume_yes:+--noconfirm} archlinux-keyring
+      run_noconfirm_pacman pacman -Sy --needed ${assume_yes:+--noconfirm} archlinux-keyring
     fi
   fi
-  "${cmd[@]}"
+  run_noconfirm_pacman "${cmd[@]}"
   state_set DEMIARCH_SNAPSHOT="$target" DEMIARCH_MIRRORS="snapshot"
   ok "pinned to Arch Linux Archive snapshot $target"
 }
