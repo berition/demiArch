@@ -754,7 +754,7 @@ waybar_replaces_hyprpanel() {
   ! grep -Rqs 'hyprpanel\|HyprPanel' "$repo/desktops" "$repo/packages" "$repo/lib/desktop.sh" \
     || return 1
   grep -q 'bar.sh start' "$repo/desktops/shared/hypr/autostart.lua" \
-    && grep -q '"swaync"' "$repo/desktops/shared/hypr/autostart.lua" \
+    && grep -q 'notifications.sh start' "$repo/desktops/shared/hypr/autostart.lua" \
     && grep -q '"SUPER + SHIFT + B".*bar.sh toggle' "$repo/desktops/shared/hypr/binds.lua" \
     && grep -q '"SUPER + B".*brave-origin' "$repo/desktops/shared/hypr/binds.lua" \
     && grep -q 'pkill -USR1' "$repo/desktops/shared/hypr/bar.sh" \
@@ -1851,6 +1851,8 @@ check "Floating and Tiling unified behavior, Title bars setting, and Floating in
   bash "$repo/tests/test-modes-titlebars-172.sh"
 check "Windows settings page with Title bars and Focus on hover (#274)" \
   bash "$repo/tests/test-windows-settings-274.sh"
+check "Notifications: swaync popup position setting, bottom right by default (#287)" \
+  bash "$repo/tests/test-swaync-position-287.sh"
 check "Floating windows remember their position and size when switching to Tiling and back (#179, mock hyprctl)" \
   bash "$repo/tests/test-floating-geometry-179.sh"
 check "wobbly windows on with berition's settings, tiled windows excluded" wobbly_windows_like_berition
@@ -2391,7 +2393,8 @@ check "clock cards: ordinal date 1 to 31, 24 hour HH:MM:SS, config, CSS cards an
 check "calendar panel: clock click, locale week, live matugen colors and toggle (mocked)" \
   bash "$repo/tests/test-calendar-panel.sh"
 
-# Notifications (demiArch #64): swaync popups drop down centred at the top, while the control
+# Notifications (demiArch #64, #287): swaync popups sit in the bottom right corner by default
+# (#287; centred at the top before), while the control
 # center stays bottom right by its bar button. Layer stack: wallpaper (background) < Waybar
 # (bottom) < windows < swaync popups (overlay), so floating windows cover the bars and popups
 # cover windows. The control center, rofi and its backdrop keep their layers: the backdrop on
@@ -2402,7 +2405,7 @@ swaync_top_center_layering_ok() {
 import json, re, sys
 nc = json.load(open(sys.argv[1]))
 bars = json.loads(re.sub(r"^ *//.*$", "", open(sys.argv[2]).read(), flags=re.M))
-assert nc["positionX"] == "center" and nc["positionY"] == "top", "popups top centre"
+assert nc["positionX"] == "right" and nc["positionY"] == "bottom", "popups bottom right (#287)"
 assert nc.get("control-center-positionX", nc["positionX"]) == "right", "control center stays right"
 assert nc.get("control-center-positionY", nc["positionY"]) == "bottom", "control center stays bottom"
 assert nc.get("layer-shell", True) is True, "popups must be layer-shell surfaces"
@@ -2412,13 +2415,14 @@ for bar in bars:
     assert bar.get("layer", "bottom") == "bottom", "%s: bar below windows" % bar.get("name")
 PY
   grep -q 'padding-top: 8px;' "$repo/desktops/shared/swaync/style.css" || return 1
+  grep -q 'padding-bottom: 8px;' "$repo/desktops/shared/swaync/style.css" || return 1
   # Hyprland never moves these surfaces to another layer.
   ! grep -Eq 'layer_rule\(\{[^}]*(^|[^a-z_])layer *=' "$rules" || return 1
   grep -q 'namespace = "\^swaync-(control-center|notification-window)\$"' "$rules" || return 1
   grep -q 'namespace = "\^demiarch-rofi-backdrop\$"' "$rules" || return 1
   grep -q 'GtkLayerShell.set_layer(window, GtkLayerShell.Layer.TOP)' "$backdrop"
 }
-check "notifications: swaync popups top centre, bg < waybar (bottom) < windows < popups (overlay) (#64)" \
+check "notifications: swaync popups bottom right, bg < waybar (bottom) < windows < popups (overlay) (#64, #287)" \
   swaync_top_center_layering_ok
 
 # Notifications styling (demiArch #121): full demiArch stylesheet for swaync popups and control
