@@ -173,7 +173,10 @@ hl.layer_rule({ name = "launcher-dim", match = { namespace = "^rofi$" }, dim_aro
 -- screen, also behind the bars, which rofi's own surface does not reach (#29).
 hl.layer_rule({ name = "launcher-backdrop-dim", match = { namespace = "^demiarch-rofi-backdrop$" }, dim_around = true, blur = true })
 hl.layer_rule({ name = "bar-panel-backdrop-dim", match = { namespace = "^demiarch-bar-panel-backdrop$" }, dim_around = true, blur = true })
-hl.layer_rule({ name = "bar-blur", match = { namespace = "^waybar$" }, blur = true, ignore_alpha = 0.3 })
+-- The bar opens and closes with a fade (layersIn/layersOut in visuals.lua). Naming the style on
+-- the bar's own rule keeps it a fade if the shared layer style ever changes, so a restart
+-- ("bar.sh restart", which demiarch update runs) fades the old bars out and the new ones in (#273).
+hl.layer_rule({ name = "bar-blur", match = { namespace = "^waybar$" }, blur = true, ignore_alpha = 0.3, animation = "fade" })
 hl.layer_rule({ name = "calendar-panel-blur", match = { namespace = "^demiarch-calendar$" }, blur = true, ignore_alpha = 0.3 })
 hl.layer_rule({
   name = "notifications-blur",
