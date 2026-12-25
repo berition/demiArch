@@ -522,6 +522,96 @@ check "settings app: a Startup app card shows its desktop_id next to the command
 check "settings app: a Startup command card shows only its command" \
   'grep -q "^legacy: Legacy Edited | legacy-cmd --new |" "$work/cards"'
 
+# demiArch #240: the Add buttons are in the top bar, and the search box and add forms are
+# hidden until an Add button is pressed. Build the window headless and drive the buttons.
+ui_240() {
+  python3 - "$hypr" "$config" <<'PY'
+import importlib.util, json, sys
+hypr, config = sys.argv[1], sys.argv[2]
+sys.path.insert(0, hypr)
+import gi
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gtk
+import demiarch_gtk as dg
+spec = importlib.util.spec_from_file_location("startup_settings", hypr + "/startup-settings.py")
+ss = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(ss)
+dg.init()
+app = ss.StartupSettings(dg, Gtk)
+app.win.show_all()
+
+def buttons(widget, out):
+    if isinstance(widget, Gtk.Button):
+        out.append(widget.get_label())
+    if isinstance(widget, Gtk.Container):
+        for child in widget.get_children():
+            buttons(child, out)
+    return out
+
+def state(step):
+    header = [b.get_label() for b in app.win.header.get_children() if isinstance(b, Gtk.Button)]
+    content = buttons(app.win.content, [])
+    print(f"{step}: header={','.join(header)} content_add_buttons="
+          f"{sum(1 for b in content if b in ('Add app', 'Add command'))}"
+          f" search={app.app_search.is_visible()} picker={app.picker.is_visible()}"
+          f" command_form={app.add_name.is_visible()}")
+
+def saved_ids():
+    try:
+        with open(config) as fh:
+            return [i.get("id") for i in json.load(fh).get("items", [])]
+    except (OSError, ValueError):
+        return []
+
+state("default")
+app.add_app_button.clicked()
+state("add-app-open")
+app.add_command_button.clicked()
+state("add-command-open")
+app.add_command_button.clicked()
+state("add-command-closed-empty")
+
+app.add_app_button.clicked()
+row = next((r for r in app.picker.get_children()
+            if r.app["desktop"] == "da205-system-only.desktop"), None)
+if row is not None:
+    app.picker.select_row(row)
+app.add_app_button.clicked()
+state("app-added")
+print("app-added: saved=" + str("system-only" in saved_ids()))
+
+app.add_command_button.clicked()
+app.add_name.set_text("UI command")
+app.add_command.set_text("echo ui")
+app.add_command_button.clicked()
+state("command-added")
+print("command-added: saved=" + str("ui-command" in saved_ids()))
+PY
+}
+# Keep the system data dirs so GTK still finds its icons and pixbuf loaders.
+ui_data_dirs=$apps_root/system:/usr/local/share:/usr/share
+if [[ -n ${DISPLAY:-} ]] && python3 -c 'import gi; gi.require_version("Gtk", "3.0")' 2>/dev/null; then
+  env XDG_DATA_HOME="$apps_root/user" XDG_DATA_DIRS="$ui_data_dirs" XDG_CURRENT_DESKTOP=Hyprland bash -c "$(declare -f ui_240); hypr=$hypr; config=$config; ui_240" > "$work/ui240" 2>/dev/null
+elif command -v xvfb-run >/dev/null && python3 -c 'import gi; gi.require_version("Gtk", "3.0")' 2>/dev/null; then
+  xvfb-run -a env XDG_DATA_HOME="$apps_root/user" XDG_DATA_DIRS="$ui_data_dirs" XDG_CURRENT_DESKTOP=Hyprland bash -c "$(declare -f ui_240); hypr=$hypr; config=$config; ui_240" > "$work/ui240" 2>/dev/null
+else
+  : > "$work/ui240"
+fi
+check "ui #240: Add app and Add command are in the top bar, not in the page" \
+  'grep -q "^default: header=Add app,Add command,Reset to defaults content_add_buttons=0 " "$work/ui240"'
+check "ui #240: the search box, app picker, and command form are hidden by default" \
+  'grep -q "^default: .* search=False picker=False command_form=False$" "$work/ui240"'
+check "ui #240: Add app shows the search box and app picker" \
+  'grep -q "^add-app-open: .* search=True picker=True command_form=False$" "$work/ui240"'
+check "ui #240: Add command shows the command form and hides the search box" \
+  'grep -q "^add-command-open: .* search=False picker=False command_form=True$" "$work/ui240"'
+check "ui #240: pressing Add command again on an empty form closes it" \
+  'grep -q "^add-command-closed-empty: .* search=False picker=False command_form=False$" "$work/ui240"'
+check "ui #240: Add app adds the picked application and hides the search box again" \
+  'grep -q "^app-added: .* search=False picker=False command_form=False$" "$work/ui240" && grep -qx "app-added: saved=True" "$work/ui240"'
+check "ui #240: Add command saves the filled form and hides it again" \
+  'grep -q "^command-added: .* search=False picker=False command_form=False$" "$work/ui240" && grep -qx "command-added: saved=True" "$work/ui240"'
+
 echo
 echo "$passed passed, $failed failed"
 (( failed == 0 ))
