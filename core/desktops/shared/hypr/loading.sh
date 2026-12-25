@@ -6,7 +6,8 @@
 #   loading.sh off     never show it again (creates ~/.config/hypr/loading.disable)
 #   loading.sh on      show it at every login again
 #
-# Ready means: the wallpaper is set (swaybg), waybar and swaync run, the tray is up
+# Ready means: the wallpaper is set (swaybg), the bar (demiarch-bar, or Waybar before
+# an upgrade replaces it) and swaync run, the tray is up
 # (StatusNotifierWatcher), and, when the Hyprland plugins are built, they are loaded. Once the
 # desktop is ready it also waits until every enabled Startup Manager app (kind "app") has a
 # window, matched in "hyprctl clients" by window class or by the window process (#243). Startup
@@ -25,7 +26,10 @@ uid=$(id -u)
 startup_config=$config/demiarch/startup.json
 
 ready_wallpaper() { pgrep -u "$uid" -x swaybg >/dev/null; }
-ready_bar()       { pgrep -u "$uid" -x waybar >/dev/null && pgrep -u "$uid" -x swaync >/dev/null; }
+ready_bar() {
+  { pgrep -u "$uid" -f 'demiarch-bar\.py run' >/dev/null || pgrep -u "$uid" -x waybar >/dev/null; } &&
+    pgrep -u "$uid" -x swaync >/dev/null
+}
 ready_tray()      { busctl --user list 2>/dev/null | grep -q 'org.kde.StatusNotifierWatcher'; }
 # Only when the plugins were built here, and not skipped: otherwise there is nothing to wait for.
 ready_plugins() {
