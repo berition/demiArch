@@ -2,11 +2,11 @@
 Type=Application
 Version=1.0
 Name=Update channel
-GenericName=demiArch settings
+GenericName=Settings
 Comment=Follow the stable releases (main) or the staging branch when updating
 Icon=system-software-update
 Exec=bash -c "exec ~/.config/hypr/settings.sh launch update-channel"
-Keywords=demiarch;settings;update;channel;staging;debug;release;branch;
+Keywords=settings;update;channel;staging;debug;release;branch;
 Categories=Settings;DesktopSettings;
 StartupNotify=false
 X-demiArch-Action=channel.sh

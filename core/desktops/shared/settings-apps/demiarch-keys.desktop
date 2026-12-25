@@ -2,11 +2,11 @@
 Type=Application
 Version=1.0
 Name=Keys / Cheatsheet
-GenericName=demiArch settings
-Comment=Every keyboard shortcut of the demiArch desktop
+GenericName=Settings
+Comment=Every keyboard shortcut of the desktop
 Icon=input-keyboard
 Exec=bash -c "exec ~/.config/hypr/settings.sh launch keys"
-Keywords=demiarch;settings;keys;keybindings;shortcuts;cheatsheet;help;
+Keywords=settings;keys;keybindings;shortcuts;cheatsheet;help;
 Categories=Settings;DesktopSettings;
 StartupNotify=false
 X-demiArch-Action=keys
