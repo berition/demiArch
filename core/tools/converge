@@ -131,6 +131,9 @@ main() {
   fi
   run_hooks || rc=1
 
+  # A running Hyprland session gets the new bar and session daemons now (#223).
+  desktop_refresh_live_session || true
+
   # Save what this machine is, so the next run does not have to guess.
   if [[ -z ${DEMIARCH_DRY_RUN:-} ]]; then
     local -a keep=()
