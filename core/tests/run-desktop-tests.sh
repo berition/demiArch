@@ -1851,6 +1851,10 @@ check "NVIDIA keeps video memory over suspend, with the sleep services on" nvidi
 check "AMD processors get iommu=pt at install and through converge, once" amd_iommu_pt
 check "berition's keys that fit demiArch are on both desktops" berition_keys_shared
 check "Floating Super+H/J/K/L focuses and warps; lock needs a second modifier (#170)" standard_focus_and_lock_keys
+
+# Floating Super+H/J/K/L also raises the newly focused window (#197).
+check "Floating Super+H/J/K/L raises the newly focused window; Tiling focus is unchanged (#197)" \
+  bash "$repo/tests/test-floating-raise-197.sh"
 check "wobbly windows on with berition's settings, tiled windows excluded" wobbly_windows_like_berition
 check "/etc/os-release says demiArch and keeps ID=arch" os_release_is_demiarch
 check "demiarch_codename reads core/CODENAME (Primavera), trimmed or empty" codename_is_read
