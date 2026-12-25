@@ -1849,6 +1849,8 @@ check "Super+H/J/K/L focuses, raises the newly focused window, and warps in both
   bash "$repo/tests/test-floating-raise-197.sh"
 check "Floating and Tiling unified behavior, Title bars setting, and Floating install default (#172)" \
   bash "$repo/tests/test-modes-titlebars-172.sh"
+check "Floating windows remember their position and size when switching to Tiling and back (#179, mock hyprctl)" \
+  bash "$repo/tests/test-floating-geometry-179.sh"
 check "wobbly windows on with berition's settings, tiled windows excluded" wobbly_windows_like_berition
 check "/etc/os-release says demiArch and keeps ID=arch" os_release_is_demiarch
 check "demiarch_codename reads core/CODENAME (Primavera), trimmed or empty" codename_is_read

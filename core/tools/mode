@@ -20,6 +20,7 @@
 #
 # Switching writes the file and reloads Hyprland, which reads it again (mode-common.lua).
 # Windows floated on the way into Floating mode are then sized to fit their monitor (#65).
+# Windows that were floating before the last switch to Tiling go back to where they were (#179).
 # Windows that are already open keep their floating or tiled state through a reload, so they
 # are switched one by one with hyprctl (Hyprland 0.57 Lua dispatchers). Waybar keeps running:
 # the mode button is refreshed with SIGRTMIN+9 (signal 9 in the Waybar config).
@@ -133,6 +134,89 @@ fit_floated_windows() {
   done <<< "$plan"
 }
 
+
+# ── floating geometry across mode switches (#179) ─────────────────────────────────────────
+# Leaving Floating for Tiling tiles the windows, and Hyprland forgets where the floating ones
+# were, so coming back to Floating gave every window the default Floating size and place (#65).
+# The floating position and size of each window are saved when leaving Floating, in
+# $XDG_RUNTIME_DIR/demiarch/floating-geometry.json (session state, next to minimize.sh's files),
+# and put back when returning to Floating.
+if [[ -n ${XDG_RUNTIME_DIR:-} ]]; then
+  run_dir=$XDG_RUNTIME_DIR/demiarch
+else
+  run_dir=$state_dir/runtime
+fi
+geometry_file=$run_dir/floating-geometry.json
+
+# save_floating_geometry: snapshot the floating windows before they are tiled. Each later trip
+# out of Floating replaces the snapshot, so windows closed in the meantime drop out. Saved:
+# mapped, floating windows on a normal workspace with a real size. Skipped: tiled windows
+# (they get the default Floating placement when they float), maximized or fullscreen windows
+# (their reported geometry is the screen, not their floating geometry), special workspaces,
+# and windows that were tiled before they were minimized (minimize.sh floats those while they
+# are hidden and lists them in minimized-tiled). Other minimized windows were floating and
+# keep their floating geometry, so they are saved.
+save_floating_geometry() {
+  local clients tiled='[]' snapshot tmp
+  clients=$(hyprctl clients -j 2>/dev/null) || return 0
+  if [[ -r $run_dir/minimized-tiled ]]; then
+    tiled=$(awk 'NF { print $1 }' "$run_dir/minimized-tiled" | jq -R . | jq -sc . 2>/dev/null) || tiled='[]'
+    [[ -n $tiled ]] || tiled='[]'
+  fi
+  snapshot=$(jq -c --argjson tiled "$tiled" '
+    [ .[]
+      | select(.mapped != false and .hidden != true and .floating == true)
+      | select((.fullscreen // 0) == 0)
+      | select(((.workspace.name // "") | startswith("special")) | not)
+      | select((.address // "") | test("^0x[0-9a-fA-F]+$"))
+      | select((.at | type) == "array" and (.size | type) == "array")
+      | select(.address as $a | $tiled | index($a) | not)
+      | { key: .address, value: { x: .at[0], y: .at[1], w: .size[0], h: .size[1] } } ]
+    | from_entries
+    | with_entries(select(
+        ([.value.x, .value.y, .value.w, .value.h] | all(type == "number"))
+        and .value.w > 0 and .value.h > 0))
+  ' <<< "$clients" 2>/dev/null) || return 0
+  [[ -n $snapshot ]] || return 0
+  mkdir -p "$run_dir" 2>/dev/null || return 0
+  tmp=$(mktemp "$geometry_file.XXXXXX" 2>/dev/null) || return 0
+  printf '%s\n' "$snapshot" > "$tmp"
+  mv -f "$tmp" "$geometry_file"
+}
+
+# restore_floating_geometry: after the windows are floating again and the ones that were tiled
+# got the default Floating placement, every window in the snapshot goes back to its saved size
+# and position. Addresses that closed in the meantime are ignored; windows opened in Tiling
+# are not in the snapshot and keep the default placement. Maximized, fullscreen and
+# special-workspace windows are left alone. A missing or corrupt snapshot changes nothing.
+restore_floating_geometry() {
+  local saved clients plan address w h x y
+  [[ -r $geometry_file ]] || return 0
+  saved=$(jq -c 'if type == "object" then . else empty end' "$geometry_file" 2>/dev/null) || return 0
+  [[ -n $saved ]] || return 0
+  clients=$(hyprctl clients -j 2>/dev/null) || return 0
+  plan=$(jq -rn --argjson saved "$saved" '
+    input as $clients
+    | $clients[]
+    | select(.mapped != false and .floating == true and ((.fullscreen // 0) == 0))
+    | select(((.workspace.name // "") | startswith("special")) | not)
+    | .address as $a
+    | select(($a | type) == "string" and ($saved | has($a)))
+    | $saved[$a] as $g
+    | select(($g | type) == "object")
+    | select([$g.x, $g.y, $g.w, $g.h] | all(type == "number"))
+    | select($g.w > 0 and $g.h > 0)
+    | "\($a)\t\($g.w | floor)\t\($g.h | floor)\t\($g.x | floor)\t\($g.y | floor)"
+  ' <<< "$clients" 2>/dev/null) || return 0
+  while IFS=$'\t' read -r address w h x y; do
+    [[ $address =~ ^0x[0-9a-fA-F]+$ && $w =~ ^[0-9]+$ && $h =~ ^[0-9]+$ ]] || continue
+    [[ $x =~ ^-?[0-9]+$ && $y =~ ^-?[0-9]+$ ]] || continue
+    (( w > 0 && h > 0 )) || continue
+    hyprctl dispatch "hl.dsp.window.resize({ x = $w, y = $h, window = \"address:$address\" })" >/dev/null 2>&1 || true
+    hyprctl dispatch "hl.dsp.window.move({ x = $x, y = $y, window = \"address:$address\" })" >/dev/null 2>&1 || true
+  done <<< "$plan"
+}
+
 refresh_bar() {
   pkill -RTMIN+9 -x -u "$(id -u)" waybar >/dev/null 2>&1 || true
 }
@@ -150,11 +234,15 @@ show_waybar() {
 }
 
 apply_mode() {
-  local mode=$1
+  local mode=$1 previous
+  previous=$(current_mode)
   save_mode "$mode"
   if in_hyprland; then
+    # Before the reload and before the windows are tiled, while they still sit where they were.
+    if [[ $previous == floating && $mode == tiling ]]; then save_floating_geometry; fi
     hyprctl reload >/dev/null 2>&1 || warn "Hyprland did not reload; the new mode starts at the next login"
     switch_windows "$mode"
+    if [[ $previous == tiling && $mode == floating ]]; then restore_floating_geometry; fi
   fi
   refresh_bar
   echo "$mode"
