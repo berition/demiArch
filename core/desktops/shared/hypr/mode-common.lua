@@ -172,6 +172,11 @@ else
   local function focus_dir_and_warp(direction)
     hl.dispatch(hl.dsp.focus({ direction = direction }))
     local w = hl.get_active_window()
+    -- Focusing a window does not change the stacking order, so a window that was behind
+    -- another stays behind. Raise the newly focused window, the same way Alt+Tab does (#197).
+    if w ~= nil then
+      hl.dispatch(hl.dsp.window.alter_zorder({ mode = "top" }))
+    end
     if w == nil or w.at == nil or w.size == nil then return end
     hl.dispatch(hl.dsp.cursor.move({
       x = w.at.x + w.size.x / 2,
