@@ -885,10 +885,11 @@ workspace_cards_ok() {
   # #102: grouped outer corners again (#45): 4px top corners where pills face each other.
   grep -qx '  border-radius: 3px 3px 0 0;' <<< "$cards" || return 1
   # Inside each pill, the workspace number and each window are separate gradient cards, inset
-  # 4px (margin: 4px 2px plus the pill's 2px side padding), 4px apart, square at the bottom.
+  # 4px from the pill's frame on every side (margin: 4px 2px, and 4px side margins on the cards
+  # at the pill's ends since #275), 4px apart, square at the bottom.
   inner=$(awk '/^#workspaces .workspace-label,$/ { on = 1 } on { print } on && /^}/ { exit }' "$repo/desktops/shared/waybar/style.css")
   grep -qx '#workspaces .taskbar-window {' <<< "$inner" || return 1
-  grep -qx '  margin: 0 2px 4px 2px;' <<< "$inner" || return 1
+  grep -qx '  margin: 4px 2px 4px 2px;' <<< "$inner" || return 1
   grep -qx '  border-radius: 2px 2px 0 0;' <<< "$inner" || return 1
   grep -qx '  background-image: linear-gradient(45deg, @primary, @tertiary);' <<< "$inner" || return 1
   grep -qx '  color: @surface;' <<< "$inner" || return 1
@@ -898,11 +899,17 @@ workspace_cards_ok() {
   grep -qx '  border-top-right-radius: 0;' <<< "$(css_rule '#workspaces .taskbar-window:last-child')" || return 1
   # No later rule gives the taskbar windows a different margin or padding that breaks the gaps.
   later=$(awk 'f && /^}/ { f = 0; started = 1; next } /^#workspaces .workspace-label,$/ { f = 1 } started' "$repo/desktops/shared/waybar/style.css")
-  awk '/^[^ }\/*].*\.taskbar-window/ { on = 1; keep = ($0 == "#workspaces .workspace-label + .taskbar-window {") }
-    on && /^  (margin|padding)/ && !(keep && $0 == "  margin-left: 2px;") { bad = 1 }
+  awk '/^[^ }\/*].*\.taskbar-window/ { on = 1; last = $0; keep = ($0 == "#workspaces .workspace-label + .taskbar-window {" ||
+        $0 == "#workspaces button .workspace-label + .taskbar-window {") }
+    on && /^  (margin|padding)/ && !(keep && $0 == "  margin-left: 2px;") &&
+      !(keep && $0 == "  margin-left: 4px;") &&
+      !($0 == "  margin-right: 4px;" && last == "#workspaces button .taskbar-window:last-child {") { bad = 1 }
     /^}/ { on = 0 } END { exit bad ? 1 : 0 }' <<< "$later" || return 1
   # The first window keeps the 2px left margin of the other cards (#75), so it is 4px from the number.
   grep -qx '  margin-left: 2px;' <<< "$(css_rule '#workspaces .workspace-label + .taskbar-window')" || return 1
+  # #275: with the number card collapsed, the first window card is the pill's left end, 4px from
+  # the side frame.
+  grep -qx '  margin-left: 4px;' <<< "$(css_rule '#workspaces button .workspace-label + .taskbar-window')" || return 1
   # Both inner card kinds use the same 10px side padding.
   grep -qx '  padding: 0 10px;' <<< "$(awk '/^#workspaces .workspace-label,$/ { on = 1 } on { print } on && /^}/ { exit }' "$repo/desktops/shared/waybar/style.css")" || return 1
   waybar_88_ok || return 1
@@ -1637,7 +1644,7 @@ waybar_pill_polish_ok() {
   grep -qx '  margin: 4px 2px 0 2px;' <<< "$cards" || return 1
   grep -qx '  min-width: 0;' <<< "$cards" || return 1
   # Its inner cards (number and windows) have 2px side margins and 4px above and below.
-  grep -qx '  margin: 0 2px 4px 2px;' <<< "$(awk '/^#workspaces .workspace-label,$/ { on = 1 } on { print } on && /^}/ { exit }' "$css")" || return 1
+  grep -qx '  margin: 4px 2px 4px 2px;' <<< "$(awk '/^#workspaces .workspace-label,$/ { on = 1 } on { print } on && /^}/ { exit }' "$css")" || return 1
   # The other pills' cards: margin 4px (sides 2px since #80), bar spacing 0 since #80.
   grep -qx '  margin: 4px;' <<< "$(awk '/^#custom-settings,$/ { on = 1 } on { print } on && /^}/ { exit }' "$css")" || return 1
   [[ $(sed 's|^ *//.*||' "$jsonc" | jq -r '[.[].spacing] | unique | join(",")') == 0 ]] || return 1
@@ -1749,7 +1756,7 @@ start_button_spacing_ok() {
   local css=$repo/desktops/shared/waybar/style.css jsonc=$repo/desktops/shared/waybar/config.jsonc
   local start
   start=$(sed -n '/^#custom-start {/,/^}/p' "$css")
-  grep -qx '  margin: 0 4px 4px 4px;' <<<"$start" || return 1
+  grep -qx '  margin: 4px;' <<<"$start" || return 1
   grep -qx '  padding: 0;' <<<"$start" || return 1
   ! grep -q 'padding: 0 14px;' <<<"$start" || return 1
   grep -qx '  border-radius: 0 4px 0 0;' <<<"$start" || return 1
@@ -1985,6 +1992,46 @@ EOF
   ! grep -q '> widget:first-child,$\|> widget:last-child {$' <<< "$(sed -n '/Card gaps (#80)/,$p' "$css")" || return 1
   # Vertical inset unchanged: 4px above and below the inner cards.
   grep -qx '  margin: 4px;' <<< "$(awk '/^#custom-settings,$/ { on = 1 } on { print } on && /^}/ { exit }' "$css")" || return 1
+  # #275: the side facing into the screen keeps the 4px dark gap between the inner cards and the
+  # 6px frame (3px outer ring + 3px gradient border), on the top bar (bottom side), the bottom
+  # bar (top side) and the Apps button.
+  grep -qx '  margin-bottom: 4px;' <<< "$(awk '/^#custom-settings,$/ && seen { on = 1 } /^#custom-settings,$/ { seen = 1 } on { print } on && /^}/ { exit }' "$css")" || return 1
+  grep -qx '  margin-top: 4px;' <<< "$(sed -n '/^#tray,$/,/^}/p' "$css" | awk '/^#tray,$/ { n++ } n == 2' )" || return 1
+  grep -qx '  margin: 4px;' <<< "$(css_rule '#custom-start')" || return 1
+  # #275: the first and last visible card of each pill have 4px side margins, so they sit 4px
+  # from the gradient on an inward side and 4px from the screen edge on a screen-edge side.
+  # These rules come after the #80 2px side margins, so they win.
+  local ends_left ends_right ws_left ws_right m
+  ends_left=$(css_group_last 'window#waybar.demiarch-top .modules-left > widget:first-child > #custom-settings,')
+  ends_right=$(css_group_last 'window#waybar.demiarch-top .modules-left > widget:last-child > #custom-settings,')
+  grep -qx '  margin-left: 4px;' <<< "$ends_left" || return 1
+  grep -qx '  margin-right: 4px;' <<< "$ends_right" || return 1
+  for m in custom-window-title custom-menu-0 custom-menu-7; do
+    grep -qx "window#waybar.demiarch-top .modules-left > widget:first-child > #$m," <<< "$ends_left" || return 1
+    grep -qx "window#waybar.demiarch-top .modules-left > widget:last-child > #$m," <<< "$ends_right" || return 1
+  done
+  for m in custom-date custom-clock; do
+    grep -qx "window#waybar.demiarch-top .modules-center > widget:first-child > #$m," <<< "$ends_left" || return 1
+    grep -qx "window#waybar.demiarch-top .modules-center > widget:last-child > #$m," <<< "$ends_right" || return 1
+  done
+  grep -qx 'window#waybar.demiarch-top .modules-right > widget:first-child > #custom-power,' <<< "$ends_left" || return 1
+  grep -qx 'window#waybar.demiarch-top .modules-right > widget:last-child > #custom-power,' <<< "$ends_right" || return 1
+  grep -qx 'window#waybar.demiarch-bottom .modules-left > widget:first-child > #custom-start,' <<< "$ends_left" || return 1
+  grep -qx 'window#waybar.demiarch-bottom .modules-left > widget:last-child > #custom-start,' <<< "$ends_right" || return 1
+  for m in tray custom-mode custom-updates pulseaudio network bluetooth custom-notifications; do
+    grep -qxE "window#waybar\.demiarch-bottom \.modules-right > widget:first-child > #$m(,| \{)" <<< "$ends_left" || return 1
+    grep -qxE "window#waybar\.demiarch-bottom \.modules-right > widget:last-child > #$m(,| \{)" <<< "$ends_right" || return 1
+  done
+  ! grep -q 'modules-center > widget:first-child > #workspaces\|bottom .modules-center' <<< "$ends_left$ends_right" || return 1
+  [[ $(grep -n '^window#waybar.demiarch-top .modules-left > widget:first-child > #custom-settings,$' "$css" | cut -d: -f1) -gt      $(grep -n '^#workspaces button,$' "$css" | tail -1 | cut -d: -f1) ]] || return 1
+  ws_left=$(css_group_last '#workspaces button .workspace-label,')
+  grep -qx '  margin-left: 4px;' <<< "$ws_left" || return 1
+  ws_right=$(css_group_last '#workspaces button .workspace-label:only-child,')
+  grep -qx "#workspaces button .taskbar-window:last-child {" <<< "$ws_right" || return 1
+  grep -qx '  margin-right: 4px;' <<< "$ws_right" || return 1
+  # The collapsed number card of a workspace with windows keeps no margins: its rule is more
+  # specific than the #275 end rule, so it wins wherever it sits.
+  grep -qx '  margin: 0;' <<< "$(css_rule '#workspaces button:not(.empty) .workspace-label')" || return 1
 }
 check "Waybar taskbar is an inset pill like the other pills, and card gaps match the 4px inset (#80)" \
   waybar_inset_pill_ok

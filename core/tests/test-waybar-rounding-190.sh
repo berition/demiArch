@@ -272,6 +272,299 @@ check "inner cards keep visible 4px concentric and 2px grouped corners (#275)" i
 check "pills have a 3px outer ring and a 3px 45 degree gradient border (#275)" frame_ok
 check "on_primary and on_tertiary are exported, with fallbacks before the import (#275)" colors_ok
 check "GTK 3 parses and renders the pill frame, screen edges and color fallbacks (#275)" gtk_render_ok
+# Inner cards inside the pills (#275 review): renders a mock top bar and bottom bar with inner
+# cards and checks the rendered pixels. On the sides facing into the screen, each pill keeps its
+# 3px outer ring and 3px gradient border, with a 4px dark gap between the gradient and the inner
+# card. The first and last cards sit 4px from the screen edge on the screen-edge sides, and those
+# sides stay flush and borderless. The bars stay 44px tall. The bottom right pill starts with the
+# mode card here, because the tray has no gradient card and paints no pixels of its own.
+gtk_card_gaps_ok() {
+  python3 -c 'import gi; gi.require_version("Gtk", "3.0")' 2>/dev/null || return 0
+  command -v xvfb-run >/dev/null || return 0
+  xvfb-run -a python3 - "$css" "$colors" <<'PY'
+import os, shutil, sys, tempfile
+import gi
+gi.require_version("Gtk", "3.0")
+gi.require_version("GdkPixbuf", "2.0")
+from gi.repository import Gtk, Gdk, GdkPixbuf
+
+css, colors = sys.argv[1], sys.argv[2]
+problems = []
+
+
+
+def module(name):
+    widget = Gtk.EventBox()
+    widget.get_style_context().add_class("widget")
+    label = Gtk.Label(label="")
+    label.set_name(name)
+    widget.add(label)
+    return widget
+
+def workspace(active, empty, windows):
+    button = Gtk.Button()
+    button.set_relief(Gtk.ReliefStyle.NONE)
+    if active:
+        button.get_style_context().add_class("active")
+    if empty:
+        button.get_style_context().add_class("empty")
+    box = Gtk.Box()
+    label = Gtk.Label(label="")
+    label.get_style_context().add_class("workspace-label")
+    box.pack_start(label, False, False, 0)
+    for _ in range(windows):
+        window = Gtk.Label(label="")
+        window.get_style_context().add_class("taskbar-window")
+        box.pack_start(window, False, False, 0)
+    button.add(box)
+    return button
+
+def render_cards(kind, groups, path):
+    d = tempfile.mkdtemp()
+    shutil.copy(css, os.path.join(d, "style.css"))
+    shutil.copy(colors, os.path.join(d, "colors.css"))
+    provider = Gtk.CssProvider()
+    provider.load_from_path(os.path.join(d, "style.css"))
+    Gtk.StyleContext.add_provider_for_screen(
+        Gdk.Screen.get_default(), provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 1)
+    win = Gtk.OffscreenWindow()
+    win.set_name("waybar")
+    win.get_style_context().add_class(kind)
+    row = Gtk.Box(spacing=0)
+    win.add(row)
+    for cls, mods in zip(("modules-left", "modules-center", "modules-right"), groups):
+        box = Gtk.Box()
+        box.get_style_context().add_class(cls)
+        for m in mods:
+            box.pack_start(m, False, False, 0)
+        row.pack_start(box, False, False, 0)
+        if cls == "modules-center":
+            spacer = Gtk.Box()
+            row.pack_start(spacer, True, True, 0)
+    win.set_size_request(900, 44)
+    win.show_all()
+    for _ in range(8):
+        while Gtk.events_pending():
+            Gtk.main_iteration()
+    win.get_pixbuf().savev(path, "png", [], [])
+    Gtk.StyleContext.remove_provider_for_screen(Gdk.Screen.get_default(), provider)
+    win.destroy()
+    shutil.rmtree(d)
+
+def workspaces():
+    widget = Gtk.EventBox()
+    widget.get_style_context().add_class("widget")
+    box = Gtk.Box()
+    box.set_name("workspaces")
+    widget.add(box)
+    # 1 inactive empty, 2 active empty, 3 inactive with two windows, 4 and 5 inactive empty.
+    for i in range(5):
+        box.pack_start(workspace(i == 1, i != 2, 2 if i == 2 else 0), False, False, 0)
+    return widget
+
+def pixels(path):
+    pb = GdkPixbuf.Pixbuf.new_from_file(path)
+    w, h, n, rs = pb.get_width(), pb.get_height(), pb.get_n_channels(), pb.get_rowstride()
+    data = pb.get_pixels()
+    return w, h, lambda x, y: tuple(data[y * rs + x * n:y * rs + x * n + 3])
+
+def kind_of(p):
+    if max(p) < 8:
+        return "K"          # outer ring
+    if min(p) > 140:
+        return "C"          # light: inner card, or the active workspace gradient border
+    if max(p) <= 60:
+        return "."          # dark pill fill
+    if min(p) >= 90:
+        return "W"          # darkened window card
+    return "B"              # inactive gradient border
+
+def runs_of(seq):
+    out = []
+    for v in seq:
+        if out and out[-1][0] == v:
+            out[-1][1] += 1
+        else:
+            out.append([v, 1])
+    return out
+
+def show(seq):
+    return " ".join(f"{c}{n}" for c, n in runs_of(seq))
+
+work = tempfile.mkdtemp()
+top = os.path.join(work, "top.png")
+bottom = os.path.join(work, "bottom.png")
+render_cards("demiarch-top", (
+    [module("custom-settings"), module("custom-window-title")],
+    [module("custom-date"), module("custom-clock")],
+    [module("custom-power")]), top)
+render_cards("demiarch-bottom", (
+    [module("custom-start")],
+    [workspaces()],
+    [module("custom-mode"), module("pulseaudio"), module("custom-notifications")]),
+    bottom)
+
+def is_card(c):
+    return c in ("C", "W")
+
+# Horizontal: split the row into pills. A pill boundary is a ring run (K) that is followed by
+# background/ring until the next pill, or the image edge. Simpler: pills are separated by runs
+# of K. Walk runs and group.
+def check_horizontal(name, px, y, w, ends):
+    seq = [kind_of(px(x, y)) for x in range(w)]
+    # Build pills: scan, a pill starts at x=0 or after a gap of K that is outside pills.
+    # Use the known structure: split on K runs, but a pill's own side ring is K too.
+    # Instead find card runs wider than 6 and look outward.
+    runs = runs_of(seq)
+    # positions
+    pos = []
+    x = 0
+    for c, n in runs:
+        pos.append((c, x, x + n))
+        x += n
+    cards = [i for i, (c, a, b) in enumerate(pos) if is_card(c) and b - a > 6]
+    if not cards:
+        problems.append(f"{name}: no inner cards on row {y}: {show(seq)}")
+        return
+    # group cards into pills: neighbouring cards separated by a 4px fill gap belong together
+    groups = [[cards[0]]]
+    for prev, cur in zip(cards, cards[1:]):
+        between = pos[prev + 1:cur]
+        if len(between) == 1 and between[0][0] == ".":
+            groups[-1].append(cur)
+        else:
+            groups.append([cur])
+    if len(groups) != len(ends):
+        problems.append(f"{name}: expected {len(ends)} pills with cards, found {len(groups)}: {show(seq)}")
+        return
+    for group, (edge_left, edge_right) in zip(groups, ends):
+        first, last = group[0], group[-1]
+        # left of first card
+        left = []
+        i = first - 1
+        while i >= 0 and pos[i][0] != "K":
+            left.append(pos[i])
+            i -= 1
+        left.reverse()
+        left_edge_of_image = i < 0
+        if edge_left:
+            if not left_edge_of_image or [(c, b - a) for c, a, b in left] != [(".", 4)]:
+                problems.append(f"{name}: left screen-edge inset is not 4px dark fill: {show(seq)}")
+        else:
+            kinds = [c for c, a, b in left]
+            lens = [b - a for c, a, b in left]
+            # inward: [ring is before] border 3, fill 4. Active border is light (C) and 3px.
+            if len(left) < 2 or left[-1][0] != "." or left[-1][2] - left[-1][1] != 4 or \
+                    left[-2][0] not in ("B", "C") or left[-2][2] - left[-2][1] != 3:
+                problems.append(f"{name}: left inward side is not 3px gradient, 4px dark gap: {show(seq)}")
+            elif i < 0 or pos[i][2] - pos[i][1] < 3:
+                problems.append(f"{name}: left inward side has no 3px outer ring: {show(seq)}")
+        right = []
+        i = last + 1
+        while i < len(pos) and pos[i][0] != "K":
+            right.append(pos[i])
+            i += 1
+        right_edge_of_image = i >= len(pos)
+        if edge_right:
+            if not right_edge_of_image or [(c, b - a) for c, a, b in right] != [(".", 4)]:
+                problems.append(f"{name}: right screen-edge inset is not 4px dark fill: {show(seq)}")
+        else:
+            if len(right) < 2 or right[0][0] != "." or right[0][2] - right[0][1] != 4 or \
+                    right[1][0] not in ("B", "C") or right[1][2] - right[1][1] != 3:
+                problems.append(f"{name}: right inward side is not 4px dark gap, 3px gradient: {show(seq)}")
+            elif i >= len(pos) or pos[i][2] - pos[i][1] < 3:
+                problems.append(f"{name}: right inward side has no 3px outer ring: {show(seq)}")
+        for a, b in zip(group, group[1:]):
+            gap = pos[a + 1:b]
+            if [(c, e - s) for c, s, e in gap] != [(".", 4)]:
+                problems.append(f"{name}: gap between neighbouring cards is not 4px dark fill: {show(seq)}")
+
+def check_vertical(name, px, x, h, screen_top):
+    seq = [kind_of(px(x, y)) for y in range(h)]
+    runs = runs_of(seq)
+    pos = []
+    y = 0
+    for c, n in runs:
+        pos.append((c, y, y + n))
+        y += n
+    cards = [i for i, (c, a, b) in enumerate(pos) if is_card(c) and b - a > 6]
+    if len(cards) != 1:
+        problems.append(f"{name}: expected one inner card in column {x}: {show(seq)}")
+        return
+    i = cards[0]
+    above = pos[:i]
+    below = pos[i + 1:]
+    def lens(rs):
+        return [(c, b - a) for c, a, b in rs]
+    if screen_top:
+        if lens(above) != [(".", 4)]:
+            problems.append(f"{name}: top screen-edge inset is not 4px dark fill: {show(seq)}")
+        b = lens(below)
+        if len(b) != 3 or b[0] != (".", 4) or b[1][0] != "B" or b[1][1] != 3 or b[2][0] != "K" or b[2][1] != 3:
+            problems.append(f"{name}: bottom inward side is not 4px dark gap, 3px gradient, 3px ring: {show(seq)}")
+    else:
+        a = lens(above)
+        # optional headroom K before the ring (inactive workspace pills)
+        rest = list(a)
+        if rest and rest[0][0] == "K" and rest[0][1] > 3:
+            # Inactive workspace pills start below the top of the bar (#88): headroom, then ring.
+            rest[0] = ("K", 3)
+        if len(rest) != 3 or rest[0][0] != "K" or rest[0][1] != 3 or rest[1][0] not in ("B", "C") or \
+                rest[1][1] != 3 or rest[2] != (".", 4):
+            problems.append(f"{name}: top inward side is not 3px ring, 3px gradient, 4px dark gap: {show(seq)}")
+        if lens(below) != [(".", 4)]:
+            problems.append(f"{name}: bottom screen-edge inset is not 4px dark fill: {show(seq)}")
+
+tw, th, tpx = pixels(top)
+bw, bh, bpx = pixels(bottom)
+if th != 44 or bh != 44:
+    problems.append(f"bars are not 44px tall: top {th}, bottom {bh}")
+
+# Top: left pill touches the left screen edge, centre pill faces inward on both sides, right pill
+# touches the right screen edge.
+check_horizontal("top bar", tpx, 20, tw, [(True, False), (False, False), (False, True)])
+# Bottom: left pill touches the left edge, five workspace pills face inward on both sides, right
+# pill touches the right edge.
+check_horizontal("bottom bar", bpx, 20, bw,
+                 [(True, False)] + [(False, False)] * 5 + [(False, True)])
+
+def card_columns(px, w, y):
+    cols = []
+    for x in range(w):
+        if is_card(kind_of(px(x, y))):
+            cols.append(x)
+    groups = []
+    for x in cols:
+        if groups and x - groups[-1][-1] <= 1:
+            groups[-1].append(x)
+        else:
+            groups.append([x])
+    return [g[len(g) // 2] for g in groups if len(g) > 6]
+
+for x in card_columns(tpx, tw, 20)[:1] + card_columns(tpx, tw, 20)[-1:]:
+    check_vertical("top bar card", tpx, x, th, True)
+mids = card_columns(tpx, tw, 20)
+if len(mids) >= 3:
+    check_vertical("top centre card", tpx, mids[len(mids) // 2], th, True)
+
+bcols = card_columns(bpx, bw, 20)
+for x in bcols:
+    check_vertical("bottom bar card", bpx, x, bh, False)
+
+# Screen-edge sides stay flush and borderless: the left edge of the bottom left pill and the
+# right edge of the bottom right pill are dark fill beside the cards, not ring or border.
+if kind_of(bpx(0, 20)) != "." or kind_of(bpx(bw - 1, 20)) != ".":
+    problems.append(f"screen edge sides are not flush: {bpx(0, 20)}, {bpx(bw - 1, 20)}")
+if kind_of(tpx(0, 20)) != "." or kind_of(tpx(tw - 1, 20)) != ".":
+    problems.append(f"top screen edge sides are not flush: {tpx(0, 20)}, {tpx(tw - 1, 20)}")
+if problems:
+  print("\n".join(problems), file=sys.stderr)
+sys.exit(1 if problems else 0)
+PY
+}
+
+check "GTK 3 renders inner cards with a 4px dark gap to the frame and 4px screen-edge insets (#275)" \
+  gtk_card_gaps_ok
 
 printf '\n%d passed, %d failed\n' "$passed" "$failed"
 (( failed == 0 ))

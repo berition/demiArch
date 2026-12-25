@@ -59,10 +59,11 @@ tooltip {
    Inner corners follow the outer pill's edge-anchored corners (0 2px 0 0): square where the
    outer pill is square, and the top right corner is concentric with the pill's 7px corner
    (#275; it was 4px while the outer corners were 10px, and square since #190). The top margin
-   is 0 because the pill's 3px outer ring and 3px gradient border take that side (#275). */
+   is 4px, the dark gap between the card and the pill's 3px outer ring and 3px gradient border
+   on that side (#275). The side margins are set with the other card ends below. */
 #custom-start {
   color: @surface;
-  margin: 0 4px 4px 4px;
+  margin: 4px;
   padding: 0;
   min-width: 51px;
   border-radius: 0 4px 0 0;
@@ -154,8 +155,8 @@ window#waybar.demiarch-bottom {
    - the dark fill is clipped to content-box.
    The frame stays inside the pill, so the bar window never clips it, and the bar keeps its
    44px height. Sides against a screen edge get neither border nor padding, so they stay flush
-   and borderless, and the inner cards give back the 4px margin on the inward side so they keep
-   their distance from the frame (see the card rules). */
+   and borderless. The inner cards keep a 4px dark gap to the frame on the sides facing into
+   the screen and a 4px dark inset from the screen-edge sides (see the card rules). */
 window#waybar.demiarch-top .modules-left,
 window#waybar.demiarch-top .modules-center,
 window#waybar.demiarch-top .modules-right,
@@ -284,11 +285,12 @@ window#waybar.demiarch-bottom .modules-center {
    the pill's top corner (#102): 4px where that corner is 7px, and square where it is the
    grouped 3px.
    The bottom corners are square like the inner cards of the bottom right pill.
-   #275: the top margin is 0, because the pill's 3px outer ring and 3px gradient border on top
-   take the place of the old 2px border plus 4px margin. */
+   #275: the top margin stays 4px, the dark gap between the card and the pill's 3px outer ring
+   and 3px gradient border on top. The cards at the pill's sides get 4px side margins below, so
+   the dark gap to the side frame is 4px too. */
 #workspaces .workspace-label,
 #workspaces .taskbar-window {
-  margin: 0 2px 4px 2px;
+  margin: 4px 2px 4px 2px;
   padding: 0 10px;
   border: none;
   border-radius: 2px 2px 0 0;
@@ -469,8 +471,8 @@ window#waybar.demiarch-bottom .modules-center {
    wallpaper). Inner corners are concentric with the outer pill: square where the outer pill's
    corner is square against a screen edge, and 4px where it is rounded (7px), as before #190
    (#275).
-   #275: the margin on the side facing into the screen is 0, because the pill's 3px outer ring
-   and 3px gradient border there take the place of the old 2px border plus 4px margin.
+   #275: the margin on the side facing into the screen stays 4px, the dark gap between the card
+   and the pill's 3px outer ring and 3px gradient border there.
    The edge-anchored outer pills (#45) and the grouped workspace cards (#45) keep their
    own shape; the workspace cards take the gradient and the mark's color for their text. */
 #custom-settings,
@@ -499,7 +501,7 @@ window#waybar.demiarch-bottom .modules-center {
   background-image: linear-gradient(45deg, @primary, @tertiary);
 }
 
-/* Top bar cards: the bottom side faces into the screen. */
+/* Top bar cards: the bottom side faces into the screen; 4px dark gap to the frame. */
 #custom-settings,
 #custom-window-title,
 #custom-menu-0,
@@ -513,10 +515,10 @@ window#waybar.demiarch-bottom .modules-center {
 #custom-date,
 #custom-clock,
 #custom-power {
-  margin-bottom: 0;
+  margin-bottom: 4px;
 }
 
-/* Bottom bar cards: the top side faces into the screen. */
+/* Bottom bar cards: the top side faces into the screen; 4px dark gap to the frame. */
 #tray,
 #custom-mode,
 #custom-updates,
@@ -524,7 +526,7 @@ window#waybar.demiarch-bottom .modules-center {
 #network,
 #bluetooth,
 #custom-notifications {
-  margin-top: 0;
+  margin-top: 4px;
 }
 
 /* Top left pill (outer 0 0 7px 0): every card touches the top edge, so its top corners are
@@ -783,10 +785,12 @@ window#waybar.demiarch-bottom .modules-right > widget:last-child > #custom-notif
   margin-right: 2px;
 }
 
-/* The outer ends get 2px more from the pill itself (padding), because GTK 3 ignores margins on
-   the modules' widget event boxes. #275: a side facing into the screen uses its padding for the
-   3px gradient border, so it is 3px; a side against a screen edge has no padding, because the
-   gradient layer would show in it. */
+/* GTK 3 ignores margins on the modules' widget event boxes, so the outer ends are spaced by the
+   pill's padding and the end cards' own margins. #275: a side facing into the screen uses its
+   padding for the 3px gradient border, so it is 3px; a side against a screen edge has no
+   padding, because the gradient layer would show in it. The end cards' 4px side margins (below)
+   give the 4px dark gap to the gradient on the inward sides and the 4px inset from the screen
+   edge on the screen-edge sides. */
 window#waybar.demiarch-top .modules-left {
   padding-left: 0;
   padding-right: 3px;
@@ -894,4 +898,71 @@ window#waybar.demiarch-top .modules-center > widget > #custom-clock {
   border-top-right-radius: 0;
   border-bottom-left-radius: 2px;
   border-bottom-right-radius: 4px;
+}
+
+/* Card ends (#275): the first and last visible card of each pill sit 4px from the pill's sides:
+   4px of dark fill between the card and the 3px gradient border on a side facing into the
+   screen, and 4px from the screen edge on a side against a screen edge. The other cards keep
+   the 2px side margins, so neighbouring cards stay 4px apart. Waybar puts each module in a
+   `widget` node, and widget:first-child / widget:last-child skip hidden modules at the ends.
+   The bottom centre group holds the workspace pills, whose card ends are set separately. */
+window#waybar.demiarch-top .modules-left > widget:first-child > #custom-settings,
+window#waybar.demiarch-top .modules-left > widget:first-child > #custom-window-title,
+window#waybar.demiarch-top .modules-left > widget:first-child > #custom-menu-0,
+window#waybar.demiarch-top .modules-left > widget:first-child > #custom-menu-1,
+window#waybar.demiarch-top .modules-left > widget:first-child > #custom-menu-2,
+window#waybar.demiarch-top .modules-left > widget:first-child > #custom-menu-3,
+window#waybar.demiarch-top .modules-left > widget:first-child > #custom-menu-4,
+window#waybar.demiarch-top .modules-left > widget:first-child > #custom-menu-5,
+window#waybar.demiarch-top .modules-left > widget:first-child > #custom-menu-6,
+window#waybar.demiarch-top .modules-left > widget:first-child > #custom-menu-7,
+window#waybar.demiarch-top .modules-center > widget:first-child > #custom-date,
+window#waybar.demiarch-top .modules-center > widget:first-child > #custom-clock,
+window#waybar.demiarch-top .modules-right > widget:first-child > #custom-power,
+window#waybar.demiarch-bottom .modules-left > widget:first-child > #custom-start,
+window#waybar.demiarch-bottom .modules-right > widget:first-child > #tray,
+window#waybar.demiarch-bottom .modules-right > widget:first-child > #custom-mode,
+window#waybar.demiarch-bottom .modules-right > widget:first-child > #custom-updates,
+window#waybar.demiarch-bottom .modules-right > widget:first-child > #pulseaudio,
+window#waybar.demiarch-bottom .modules-right > widget:first-child > #network,
+window#waybar.demiarch-bottom .modules-right > widget:first-child > #bluetooth,
+window#waybar.demiarch-bottom .modules-right > widget:first-child > #custom-notifications {
+  margin-left: 4px;
+}
+
+window#waybar.demiarch-top .modules-left > widget:last-child > #custom-settings,
+window#waybar.demiarch-top .modules-left > widget:last-child > #custom-window-title,
+window#waybar.demiarch-top .modules-left > widget:last-child > #custom-menu-0,
+window#waybar.demiarch-top .modules-left > widget:last-child > #custom-menu-1,
+window#waybar.demiarch-top .modules-left > widget:last-child > #custom-menu-2,
+window#waybar.demiarch-top .modules-left > widget:last-child > #custom-menu-3,
+window#waybar.demiarch-top .modules-left > widget:last-child > #custom-menu-4,
+window#waybar.demiarch-top .modules-left > widget:last-child > #custom-menu-5,
+window#waybar.demiarch-top .modules-left > widget:last-child > #custom-menu-6,
+window#waybar.demiarch-top .modules-left > widget:last-child > #custom-menu-7,
+window#waybar.demiarch-top .modules-center > widget:last-child > #custom-date,
+window#waybar.demiarch-top .modules-center > widget:last-child > #custom-clock,
+window#waybar.demiarch-top .modules-right > widget:last-child > #custom-power,
+window#waybar.demiarch-bottom .modules-left > widget:last-child > #custom-start,
+window#waybar.demiarch-bottom .modules-right > widget:last-child > #tray,
+window#waybar.demiarch-bottom .modules-right > widget:last-child > #custom-mode,
+window#waybar.demiarch-bottom .modules-right > widget:last-child > #custom-updates,
+window#waybar.demiarch-bottom .modules-right > widget:last-child > #pulseaudio,
+window#waybar.demiarch-bottom .modules-right > widget:last-child > #network,
+window#waybar.demiarch-bottom .modules-right > widget:last-child > #bluetooth,
+window#waybar.demiarch-bottom .modules-right > widget:last-child > #custom-notifications {
+  margin-right: 4px;
+}
+
+/* Workspace card ends (#275): the number card is the left end of its pill when the workspace is
+   empty; otherwise it is collapsed and the first window card is the left end. The right end is
+   the number card of an empty workspace or the last window card. */
+#workspaces button .workspace-label,
+#workspaces button .workspace-label + .taskbar-window {
+  margin-left: 4px;
+}
+
+#workspaces button .workspace-label:only-child,
+#workspaces button .taskbar-window:last-child {
+  margin-right: 4px;
 }
