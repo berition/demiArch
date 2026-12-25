@@ -164,11 +164,14 @@ class TestClockAndVisuals(unittest.TestCase):
         self.assertEqual(time_s, "14:05:09")
 
     def test_superellipse_and_edge_flush_corners(self):
-        self.assertEqual(bar.pill_corner_radii("top", "left", 7.0, True), (0.0, 0.0, 7.0, 0.0))
-        self.assertEqual(bar.pill_corner_radii("top", "center", 7.0, True, grouped=True), (0.0, 0.0, 3.0, 3.0))
-        self.assertEqual(bar.pill_corner_radii("top", "right", 7.0, True), (0.0, 0.0, 0.0, 7.0))
-        self.assertEqual(bar.pill_corner_radii("bottom", "left", 7.0, True), (0.0, 7.0, 0.0, 0.0))
-        self.assertEqual(bar.pill_corner_radii("bottom", "right", 7.0, True), (7.0, 0.0, 0.0, 0.0))
+        r = bar.SUPER_ROUNDING
+        g = bar.GROUPED_INNER_RADIUS
+        self.assertEqual(bar.pill_corner_radii("top", "left", r, True), (0.0, 0.0, r, 0.0))
+        self.assertEqual(bar.pill_corner_radii("top", "center", r, True, grouped=False), (0.0, 0.0, r, r))
+        self.assertEqual(bar.pill_corner_radii("top", "center", r, True, grouped=True), (0.0, 0.0, g, g))
+        self.assertEqual(bar.pill_corner_radii("top", "right", r, True), (0.0, 0.0, 0.0, r))
+        self.assertEqual(bar.pill_corner_radii("bottom", "left", r, True), (0.0, r, 0.0, 0.0))
+        self.assertEqual(bar.pill_corner_radii("bottom", "right", r, True), (r, 0.0, 0.0, 0.0))
 
         self.assertEqual(bar.pill_visible_edges("top", "left", True), {"top": False, "bottom": True, "left": False, "right": True})
         self.assertEqual(bar.pill_visible_edges("bottom", "center", True), {"top": True, "bottom": False, "left": True, "right": True})
@@ -570,26 +573,39 @@ class TestPillFrameLook(unittest.TestCase):
         self.assertAlmostEqual(px4, 1.5)
 
     def test_concentric_outer_radii_and_grouped_corners(self):
-        self.assertEqual(bar.GROUPED_INNER_RADIUS, 3.0)
+        self.assertEqual(bar.SUPER_ROUNDING, 11.5)
+        self.assertEqual(bar.GROUPED_INNER_RADIUS, 5.5)
+        self.assertEqual(bar.SUPER_ROUNDING_POWER, 2.0)
+        self.assertEqual(bar.INNER_CARD_BIG_RADIUS, 6)
+        self.assertEqual(bar.INNER_CARD_GROUPED_RADIUS, 3)
+        self.assertEqual(bar.INNER_CARD_WS_GROUPED_RADIUS, 2)
+        # Outer ring edge (centerline + 4.5) minus 6px frame minus 4px dark gap == inner card big radius
+        self.assertAlmostEqual((bar.SUPER_ROUNDING + 4.5) - 6.0 - 4.0, bar.INNER_CARD_BIG_RADIUS)
+        # Small/grouped corners stay visibly rounded inside the 6px frame (inner curve > 0)
+        self.assertGreater(bar.GROUPED_INNER_RADIUS - 1.5, 3.0)
+        self.assertGreater(bar.SUPER_ROUNDING, bar.GROUPED_INNER_RADIUS)
         ring_offset = 3.0 / 2.0 + 3.0 / 2.0
         self.assertEqual(
-            bar.concentric_outer_radii((0.0, 0.0, 7.0, 0.0), ring_offset), (0.0, 0.0, 10.0, 0.0)
+            bar.concentric_outer_radii((0.0, 0.0, 11.5, 0.0), ring_offset), (0.0, 0.0, 14.5, 0.0)
         )
         self.assertEqual(
-            bar.concentric_outer_radii((7.0, 3.0, 0.0, 0.0), ring_offset), (10.0, 6.0, 0.0, 0.0)
+            bar.concentric_outer_radii((11.5, 5.5, 0.0, 0.0), ring_offset), (14.5, 8.5, 0.0, 0.0)
         )
         with open(BAR_PY, encoding="utf-8") as fh:
             src = fh.read()
         self.assertIn("concentric_outer_radii(radii, ring_offset)", src)
+        self.assertIn("grouped=False,", src)
 
     def test_workspace_pill_corner_radii(self):
-        # Row of three: ends 7px, grouped neighbours 3px, bottom square.
-        self.assertEqual(bar.workspace_pill_corner_radii(0, 3), (7.0, 3.0, 0.0, 0.0))
-        self.assertEqual(bar.workspace_pill_corner_radii(1, 3), (3.0, 3.0, 0.0, 0.0))
-        self.assertEqual(bar.workspace_pill_corner_radii(2, 3), (3.0, 7.0, 0.0, 0.0))
-        # Active pill is lifted, so both top corners are 7px wherever it sits.
-        self.assertEqual(bar.workspace_pill_corner_radii(1, 3, active=True), (7.0, 7.0, 0.0, 0.0))
-        self.assertEqual(bar.workspace_pill_corner_radii(0, 1), (7.0, 7.0, 0.0, 0.0))
+        r = bar.SUPER_ROUNDING
+        g = bar.GROUPED_INNER_RADIUS
+        # Row of three: ends big (11.5), grouped neighbours small (5.5), bottom square.
+        self.assertEqual(bar.workspace_pill_corner_radii(0, 3), (r, g, 0.0, 0.0))
+        self.assertEqual(bar.workspace_pill_corner_radii(1, 3), (g, g, 0.0, 0.0))
+        self.assertEqual(bar.workspace_pill_corner_radii(2, 3), (g, r, 0.0, 0.0))
+        # Active pill is lifted, so both top corners use the big radius wherever it sits.
+        self.assertEqual(bar.workspace_pill_corner_radii(1, 3, active=True), (r, r, 0.0, 0.0))
+        self.assertEqual(bar.workspace_pill_corner_radii(0, 1), (r, r, 0.0, 0.0))
 
     def test_on_primary_on_tertiary_loading_and_fallbacks(self):
         self.assertEqual(bar.DEFAULT_PALETTE["on_primary"], "#292a60")
@@ -645,21 +661,33 @@ class TestAuditFixesVisualAndFunctional(unittest.TestCase):
         self.assertIn(".demiarch-clock-date,\n.demiarch-clock-time {", css)
         self.assertIn("background-image: none;", css)
         self.assertIn("box-shadow: none;", css)
-        # Apps button: 51px wide, 0 padding, concentric top-right 4px radius
+        # Apps button: 51px wide, 0 padding, concentric top-right 6px radius
         self.assertIn("min-width: 51px;", css)
-        self.assertIn("border-radius: 0 4px 0 0;", css)
+        self.assertIn("border-radius: 0 6px 0 0;", css)
+        # Waybar parity: pastel gradient inner cards, dimmed inactive taskbar, active underline, transparent tray, dark menus
+        self.assertIn(".demiarch-grad-card {", css)
+        self.assertIn("linear-gradient(45deg, @primary, @tertiary)", css)
+        self.assertIn("linear-gradient(alpha(@surface, 0.4), alpha(@surface, 0.4))", css)
+        self.assertIn("box-shadow: inset 0 -2px @surface;", css)
+        self.assertIn(".demiarch-tray-box,", css)
+        self.assertIn(".context-menu {", css)
+        self.assertIn("border-radius: 0 0 3px 6px;", css)
+        self.assertIn("border-radius: 0 0 6px 3px;", css)
+        self.assertIn("border-radius: 0 0 0 6px;", css)
 
     def test_pill_base_margins_clear_border_ring_and_keep_workspace_pills_flush(self):
         top_left = bar.compute_pill_base_margins("top", "left", edge_flush=True, border_w=3.0, outer_ring=True)
-        # Visible bottom & right sides clear 3px ring + 3px border = 6px (+2px gap = 8px)
-        self.assertGreaterEqual(top_left["bottom"], 8)
-        self.assertGreaterEqual(top_left["end"], 8)
-        self.assertLessEqual(top_left["top"], 2)
+        # Visible bottom & right sides clear 3px ring + 3px border + 4px dark gap = 10px; screen-edge sides keep 4px dark gap
+        self.assertEqual(top_left["bottom"], 10)
+        self.assertEqual(top_left["end"], 10)
+        self.assertEqual(top_left["top"], 4)
+        self.assertEqual(top_left["start"], 4)
 
         bot_right = bar.compute_pill_base_margins("bottom", "right", edge_flush=True, border_w=3.0, outer_ring=True)
-        self.assertGreaterEqual(bot_right["top"], 8)
-        self.assertGreaterEqual(bot_right["start"], 8)
-        self.assertLessEqual(bot_right["bottom"], 2)
+        self.assertEqual(bot_right["top"], 10)
+        self.assertEqual(bot_right["start"], 10)
+        self.assertEqual(bot_right["bottom"], 4)
+        self.assertEqual(bot_right["end"], 4)
 
         # Bottom-center container has 0 margins so WorkspacePills sit flush on bottom screen edge
         bot_center = bar.compute_pill_base_margins("bottom", "center", edge_flush=True, border_w=3.0, outer_ring=True)
