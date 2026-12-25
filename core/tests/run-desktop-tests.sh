@@ -2318,6 +2318,10 @@ check "loading screen: waits for enabled Startup Manager app windows, ignores St
 # (demiArch #35); the pacman and vetted AUR counts stay in the tooltip.
 check "update counter: demiArch releases behind on the badge, package breakdown in the tooltip (mocked)" \
   bash "$repo/tests/test-updates.sh"
+# The update window's end prompt (demiArch #272): Exit, Relog and Reboot, with Exit as the
+# safe default for Enter, Esc, q, Ctrl+D and non-TTY stdin (mocked).
+check "update end prompt: Exit, Relog and Reboot with a safe default (#272, mocked)" \
+  bash "$repo/tests/test-update-finish-272.sh"
 
 # Wallpaper Manager (demiArch #32): registered in settings-apps, linked in both desktop
 # profiles, non-fullscreen rofi with backdrop, and ShellCheck-clean.
