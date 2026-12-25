@@ -977,8 +977,10 @@ hint_space_and_double_dash_separators() {
       ok = (tip == title + 1)
       # The item description is below the list and above the shortcut rows.
       ok = ok && (desc > last_app && keys > desc && keys <= border)
-      # Nothing but shortcut rows between the hint space and the bottom border.
-      for (i = desc + 1; i < keys; i++) if (page[i] !~ /up\/down move|Esc Back/) ok = 0
+      # A blank line follows the item hint, then nothing but shortcut rows down to the
+      # bottom border (#227).
+      if (page[desc + 1] !~ /^ *│ +│ *$/) ok = 0
+      for (i = desc + 2; i < keys; i++) if (page[i] !~ /up\/down move|Esc Back/) ok = 0
       # The page tip is not repeated in the hint space.
       for (i = last_app + 1; i < border; i++) if (page[i] ~ /They are all on by default|sudo pacman/) ok = 0
       # Apps are one line each: the row after the highlighted app is the next app.
@@ -1021,6 +1023,74 @@ check "system options can set display name and toggle 32-bit drivers" system_opt
 check "the welcome block does not leak onto later screens" welcome_block_does_not_leak_to_later_screens
 check "shortcut key hints stay visible at 80x24 and 64x20" bottom_border_hints_fit_at_80x24_and_64x20
 check "hint space sits above shortcut keys, which always use double dashes" hint_space_and_double_dash_separators
+
+# When the shortcut keys wrap onto two rows, a blank line follows the item hint, the rows
+# are filled bottom-up (the bottom border holds the leading keys, starting with
+# "up/down move", and the remaining keys sit on the line right above it), and no wrapped
+# row starts with a separator (#227). Every panel row keeps one width.
+wrapped_footer_embedded_in_bottom_border() {
+  local size term cols rows
+  for term in xterm linux; do
+    for size in 100x30 80x24 64x20 60x20; do
+      cols=${size%x*} rows=${size#*x}
+      printf '%s' "$HAPPY" > "$work/keys"
+      : > "$work/raw"
+      env DEMIARCH_TUI_IN="$work/keys" DEMIARCH_TUI_OUT="$work/raw" DEMIARCH_TUI_COLS="$cols" DEMIARCH_TUI_ROWS="$rows" \
+        DEMIARCH_SYSROOT="$fixture/root" DEMIARCH_VIRT=kvm TERM="$term" \
+        bash "$installer" --dry-run < /dev/null > "$work/stdout.txt" 2>&1 || return 1
+      sed -E 's/\x1b\[H/\n=====PAGE=====\n/g; s/\x1b\[[0-9;?]*[A-Za-z]//g' "$work/raw" > "$work/screens.txt"
+      awk -v size="$size" -v term="$term" -v rows="$rows" '
+        function border_line(l) { return l ~ /^ *(╰|\+)/ }
+        function trim(s) { sub(/^ +/, "", s); sub(/ +$/, "", s); return s }
+        /^=====PAGE=====$/ { n = 0; delete page; next }
+        { page[n++] = $0 }
+        border_line($0) {
+          if (done) next
+          apps = 0
+          for (i = 0; i < n; i++) if (page[i] ~ /Which apps should come with the desktop\?/) apps = 1
+          if (!apps) next
+          done = 1
+          border = n - 1
+          for (i = 0; i < n; i++) if (page[i] ~ /With Vimium/) desc = i
+          over = border - 1
+          ok = (desc > 0)
+          # Blank line right after the item hint.
+          # The item hint may wrap (60x20); the blank line follows its last line.
+          ok = ok && (page[over - 1] ~ /^ *[│|] +[│|] *$/) && (over - 1 > desc)
+          # Overflow row right above the bottom border: the remaining (trailing) keys,
+          # starting on a key with no leading separator, and ending with "Esc Back".
+          inner = page[over]
+          sub(/^ *[│|] ?/, "", inner); sub(/ ?[│|] *$/, "", inner); inner = trim(inner)
+          ok = ok && (inner ~ /^(Esc Back|Enter Continue (──|--) Esc Back)$/)
+          # Bottom border filled first with the leading keys, starting with "up/down move".
+          bin = page[border]
+          sub(/^ *(╰|\+)[─-]+ /, "", bin); sub(/ [─-]+(╯|\+) *$/, "", bin)
+          ok = ok && (bin ~ /^up\/down move (──|--) Space tick (──|--) a all/)
+          ok = ok && (bin !~ /Esc Back/)
+          if (size == "100x30" || size == "80x24")
+            ok = ok && (bin ~ /n none (──|--) Enter Continue$/) && (inner == "Esc Back")
+          else
+            ok = ok && (bin ~ /a all (──|--) n none$/) && (inner ~ /^Enter Continue (──|--) Esc Back$/)
+          # Every panel row has the same width.
+          width = length(page[border]) - length(substr(page[border], 1, match(page[border], /[^ ]/) - 1))
+          for (i = 0; i < n; i++) {
+            line = page[i]
+            if (line ~ /^ *$/) continue   # vertical margin above the panel
+            sub(/^ +/, "", line)
+            if (length(line) != width) ok = 0
+          }
+          if (n > rows) ok = 0
+          if (!ok) {
+            printf "  wrapped footer %s %s: desc=%d over=%d border=%d\n", term, size, desc, over, border > "/dev/stderr"
+            for (i = 0; i < n; i++) print "  " page[i] > "/dev/stderr"
+          }
+        }
+        END { exit (done && ok) ? 0 : 1 }
+      ' "$work/screens.txt" || { echo "  wrapped footer check failed at $term $size" >&2; return 1; }
+    done
+  done
+}
+check "wrapped shortcut footer fills the bottom border first, with a blank line after the hint" wrapped_footer_embedded_in_bottom_border
 
 # Page-level text sits under the title on every kind of page, and the bottom hint space
 # holds only the highlighted item's description (#201).
