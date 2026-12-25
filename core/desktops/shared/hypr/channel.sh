@@ -120,6 +120,12 @@ case ${1:-menu} in
   *) echo "channel.sh: unknown option $1 (menu, current, set NAME)" >&2; exit 1 ;;
 esac
 
+# The menu this one replaces (the Settings Hub, the app drawer or the updates menu) leaves
+# a handoff marker so the backdrop stays up in the gap between the two (#196). Once this
+# menu has closed, the marker is no longer needed.
+handoff=${XDG_RUNTIME_DIR:-/tmp}/demiarch-rofi-handoff.$(id -u)
+trap 'rm -f "$handoff"' EXIT
+
 command -v rofi >/dev/null || { echo "channel.sh: rofi is not installed" >&2; exit 1; }
 
 now=$(current)

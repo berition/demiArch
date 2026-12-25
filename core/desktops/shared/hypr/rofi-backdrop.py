@@ -23,12 +23,24 @@ exits at once: rofi still closes on an outside click, only the strips behind the
 unblurred."""
 import fcntl
 import json
+import time
 import os
 import signal
 import subprocess
 import sys
 
 POLL_MS = 40
+# Switching to the Update channel menu closes one rofi and opens the next a moment later
+# (#196). The menu being left marks that handoff with this file, and the backdrop then stays
+# up while no rofi is open, so the blur and dim behind the bars do not drop and come back
+# between the two menus. The marker counts for HANDOFF_S at most, so a menu that never opens
+# cannot keep the backdrop up; channel.sh removes it when the Update channel menu closes.
+HANDOFF_S = 1.0
+# The app drawer starts Update channel through its desktop entry, which takes a moment before
+# settings.sh writes the marker. So after rofi is gone the backdrop also stays up this long,
+# and a marker written within that time keeps it up. Closing a menu for good hides the
+# backdrop this much later, which is short next to its fade-out.
+GRACE_S = 0.15
 
 
 # gtk-layer-shell must be loaded before GTK / libwayland-client (demiArch #209).
@@ -89,6 +101,16 @@ def rofi_outputs():
     return found or None
 
 
+def handoff_pending():
+    """True while a rofi menu is handing over to the Update channel menu (#196)."""
+    runtime = os.environ.get("XDG_RUNTIME_DIR") or "/tmp"
+    try:
+        age = time.time() - os.stat(os.path.join(runtime, f"demiarch-rofi-handoff.{UID}")).st_mtime
+    except OSError:
+        return False
+    return age < HANDOFF_S
+
+
 def close_rofi(*_):
     for pid in rofi_pids():
         try:
@@ -102,6 +124,7 @@ class Backdrop:
     def __init__(self):
         self.windows = {}   # monitor index -> window
         self.shown = set()
+        self.gone_since = None   # when rofi was last seen gone while the backdrop was up
 
     def window(self, index):
         if index in self.windows:
@@ -155,7 +178,17 @@ class Backdrop:
         return True
 
     def poll(self):
-        self.update(bool(rofi_pids()))
+        if rofi_pids():
+            self.gone_since = None
+            self.update(True)
+        elif self.shown:
+            now = time.monotonic()
+            if self.gone_since is None:
+                self.gone_since = now
+            if now - self.gone_since < GRACE_S or handoff_pending():
+                return True  # hold the backdrop across a switch to the Update channel menu
+            self.gone_since = None
+            self.update(False)
         return True
 
 
