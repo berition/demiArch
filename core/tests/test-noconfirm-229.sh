@@ -123,11 +123,37 @@ interactive_pacman_is_not_wrapped() {
 }
 
 as_root_function_runs_under_the_wrapper() {
-  on_tty env PATH="$work/bin:$PATH" bash -c 'source "$1/lib/noconfirm.sh"; as_root() { "$@"; }; hide_noconfirm_prompts as_root pacman -S --noconfirm demo' _ "$repo"
+  # Real as_root from packages.sh, as root, so it runs pacman directly.
+  on_tty unshare -r env DEMIARCH_ROOT="$repo" PATH="$work/bin:$PATH" bash -c 'source "$1/lib/packages.sh"; hide_noconfirm_prompts as_root pacman -S --noconfirm demo' _ "$repo"
   local rc=$?
+  (( rc == 0 )) || { cat "$work/tty.out"; return 1; }
+  ! grep -q 'command not found' "$work/tty.out" || { cat "$work/tty.out"; return 1; }
+  ! grep -q 'Proceed with installation?' "$work/tty.out" || { cat "$work/tty.out"; return 1; }
+  grep -q '(1/1) installing demo' "$work/tty.out"
+}
+
+as_config_user_real_helpers_are_loaded() {
+  # Real as_config_user as root calls config_user, config_home and die. With DEMIARCH_USER=root
+  # it stops in die, which only works when those helpers were loaded in the script shell.
+  local rc=0
+  on_tty unshare -r env DEMIARCH_ROOT="$repo" PATH="$work/bin:$PATH" DEMIARCH_USER=root bash -c 'source "$1/lib/packages.sh"; hide_noconfirm_prompts as_config_user pacman -S --noconfirm demo' _ "$repo" || rc=$?
+  (( rc != 0 )) || { cat "$work/tty.out"; return 1; }
+  ! grep -q 'command not found' "$work/tty.out" || { cat "$work/tty.out"; return 1; }
+  grep -q 'AUR packages are built as a normal user' "$work/tty.out" || { cat "$work/tty.out"; return 1; }
+  # As a normal user, the real as_config_user runs the command itself.
+  on_tty env DEMIARCH_ROOT="$repo" PATH="$work/bin:$PATH" bash -c 'source "$1/lib/packages.sh"; hide_noconfirm_prompts as_config_user pacman -S --noconfirm demo' _ "$repo"
+  rc=$?
   (( rc == 0 )) || { cat "$work/tty.out"; return 1; }
   ! grep -q 'Proceed with installation?' "$work/tty.out" || { cat "$work/tty.out"; return 1; }
   grep -q '(1/1) installing demo' "$work/tty.out"
+}
+
+bash_runs_the_command_and_keeps_arguments() {
+  # script -c uses /bin/sh. The wrapper must run bash, and keep arguments with spaces,
+  # quotes and $ intact.
+  on_tty bash -c 'source "$1/lib/noconfirm.sh"; hide_noconfirm_prompts bash -c '\''[[ -n ${BASH_VERSION:-} ]] && printf "bash:%s|%s|%s\\n" "$1" "$2" "$3"'\'' bash "a b" "it'\''s" '\''$HOME'\''' _ "$repo"
+  grep -q 'bash:' "$work/tty.out" || { cat "$work/tty.out"; return 1; }
+  grep -qF 'bash:a b|it'\''s|$HOME' "$work/tty.out" || { cat "$work/tty.out"; return 1; }
 }
 
 wizard_feed_and_error_tail_hide_questions() {
@@ -172,7 +198,9 @@ check "on a terminal, a failed wrapped pacman keeps its exit status and errors" 
 check "on a terminal, wrapped pacstrap hides the question and keeps its exit status" tty_hides_pacstrap_questions
 check "when output is not a terminal, the question lines stay (logs keep everything)" not_a_terminal_keeps_log_lines
 check "pacman without --noconfirm is not filtered" interactive_pacman_is_not_wrapped
-check "as_root still runs when passed through the wrapper" as_root_function_runs_under_the_wrapper
+check "real as_root still runs when passed through the wrapper" as_root_function_runs_under_the_wrapper
+check "real as_config_user and the helpers it calls are loaded in the wrapper" as_config_user_real_helpers_are_loaded
+check "the wrapper runs bash and keeps arguments with spaces, quotes and $ intact" bash_runs_the_command_and_keeps_arguments
 check "guided installer feed hides the questions and the log keeps them" wizard_feed_and_error_tail_hide_questions
 check "demiarch update still asks Proceed with the update? [y/N]" update_confirmation_still_shown
 

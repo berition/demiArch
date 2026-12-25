@@ -42,32 +42,47 @@ hide_noconfirm_lines() {
   ' RS='\r\n|\n|\r'
 }
 
+# noconfirm_sh_quote STRING: STRING in single quotes, safe for the POSIX shell that
+# script -c uses (/bin/sh, which is dash on some systems). Bash's printf %q can write $'...'
+# quoting, which dash does not understand.
+noconfirm_sh_quote() {
+  local s=${1//\'/\'\\\'\'}
+  printf "'%s'" "$s"
+}
+
 # hide_noconfirm_prompts COMMAND...: run a --noconfirm pacman, pacstrap or makepkg command.
 # On a terminal the command runs on a pseudo-terminal, so it still draws colors and progress
 # bars, and its output is shown without the question lines. Otherwise it runs unchanged.
 # Returns the command's exit status.
+#
+# script -c hands its command to /bin/sh, so the command is an explicit bash -c. When COMMAND
+# starts with as_root or as_config_user, that new bash loads common.sh and packages.sh, which
+# define those functions and everything they call (config_user, config_home, die).
 hide_noconfirm_prompts() {
   if [[ ! -t 1 ]] || ! command -v script > /dev/null 2>&1 || ! command -v gawk > /dev/null 2>&1; then
     "$@"
     return
   fi
-  local command rc=0 defs='' fn
-  local had_pipefail=''
+  local rc=0 had_pipefail='' lib command arg inner
+  local -a runner=()
   [[ -o pipefail ]] && had_pipefail=1
   set -o pipefail
-  # script starts a new shell, which does not know this shell's functions. When the command
-  # starts with as_root or as_config_user, hand that function over, with the helpers it calls.
-  case $1 in
+  lib=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+  case ${1:-} in
     as_root|as_config_user)
-      for fn in "$1" config_user config_home die; do
-        if declare -F "$fn" > /dev/null; then
-          defs+="$(declare -f "$fn")"$'\n'
-        fi
-      done ;;
+      inner='lib=$1; shift
+'
+      inner+=$'source "$lib/common.sh" || exit 127\n'
+      inner+=$'source "$lib/packages.sh" || exit 127\n'
+      inner+='"$@"'
+      runner=("$lib") ;;
+    *)
+      inner='"$@"' ;;
   esac
-  local quoted
-  printf -v quoted '%q ' "$@"
-  command=$defs$quoted
+  command="exec bash -c $(noconfirm_sh_quote "$inner") bash"
+  for arg in "${runner[@]}" "$@"; do
+    command+=" $(noconfirm_sh_quote "$arg")"
+  done
   # script copies the terminal size from its standard input; keep that on the terminal.
   if [[ -t 0 ]]; then
     script -qefc "$command" /dev/null | hide_noconfirm_lines || rc=${PIPESTATUS[0]}
