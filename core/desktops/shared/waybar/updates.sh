@@ -231,8 +231,20 @@ case ${1:-show} in
   show)    show ;;
   refresh) refresh ;;
   update)
-    exec ghostty --class=org.demiarch.float --title="demiArch update" -e bash -c \
-      'demiarch update; echo; read -rp "Press Enter to close. " _; "$1" refresh' _ "$0" ;;
+    # Always a new Ghostty process (#246). Without --gtk-single-instance=false, a Ghostty
+    # that runs in single-instance mode (gtk-single-instance = true, or detect when it
+    # decides the launch is not from a terminal) hands the click to the Ghostty that owns
+    # org.demiarch.float. That request carries no command, so it only brings back the
+    # previous update window sitting at "Press Enter to close." and demiarch update never
+    # runs again. The badge is refreshed as soon as demiarch update finishes, and again
+    # when the window goes away, so closing it with Super+Q or the close button (which
+    # skips the read) still refreshes the badge. The EXIT trap runs on that hangup too.
+    exec ghostty --class=org.demiarch.float --title="demiArch update" --gtk-single-instance=false -e bash -c \
+      'trap '\''"$1" refresh >/dev/null 2>&1 || true'\'' EXIT
+       demiarch update
+       "$1" refresh || true
+       echo
+       read -rp "Press Enter to close. " _ || true' _ "$0" ;;
   menu)    shift; menu "$@" ;;
   releases|roadmap) exec xdg-open "$releases_page" ;;
   *)       sed -n '2,12p' "$0" >&2; exit 1 ;;
