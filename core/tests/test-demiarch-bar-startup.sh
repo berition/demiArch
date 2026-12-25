@@ -273,7 +273,7 @@ done < "$work/signals.out"
 check "signals: signal helper checks exit cleanly" '[[ $sig_rc == 0 ]]'
 
 check "scripts: bar.sh and this test are ShellCheck-clean" \
-  '/home/box/.local/bin/shellcheck -x "$bar" "$tests_directory/test-demiarch-bar-startup.sh" 2>/dev/null || shellcheck -x "$bar" "$tests_directory/test-demiarch-bar-startup.sh"'
+  'shellcheck -x "$bar" "$tests_directory/test-demiarch-bar-startup.sh"'
 
 printf '\n%d passed, %d failed\n' "$passed" "$failed"
 (( failed == 0 ))

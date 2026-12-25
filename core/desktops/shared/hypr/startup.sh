@@ -120,12 +120,14 @@ write_items() {
   write_config "$(get_start_workspace)" "$(get_workspace_count)" "$1"
 }
 
-# reload_workspaces: refresh Hyprland persistent rules and Waybar when running live.
+# reload_workspaces: refresh Hyprland persistent rules and the bar when running live.
+# demiarch-bar reloads its workspace count on restart; a session still on Waybar is
+# replaced by demiarch-bar through "bar.sh restart".
 reload_workspaces() {
   if [[ -n ${HYPRLAND_INSTANCE_SIGNATURE:-} ]] && command -v hyprctl >/dev/null 2>&1; then
     hyprctl reload >/dev/null 2>&1 || true
   fi
-  if [[ -x $here/bar.sh ]] && pgrep -x -u "$(id -u)" waybar >/dev/null 2>&1; then
+  if [[ -x $here/bar.sh ]] && { pgrep -f -u "$(id -u)" 'demiarch-bar\.py run' >/dev/null 2>&1 || pgrep -x -u "$(id -u)" waybar >/dev/null 2>&1; }; then
     "$here/bar.sh" restart >/dev/null 2>&1 || true
   fi
 }

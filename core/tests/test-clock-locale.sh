@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# The Waybar clock locale helper (demiArch #49) and the two clock cards (demiArch #282).
-# clock-locale.sh still reports the #49 locale format, but since #282 the clock pill is the
-# custom/date and custom/clock cards from clock-cards.sh, so "render" passes the config through
-# unchanged and bar.sh starts Waybar with that copy (workspace rendering, #162, builds on it).
+# The clock locale helper (demiArch #49) and the two clock cards (demiArch #282).
+# clock-locale.sh still reports the #49 locale format, but since #282 the clock pill is two
+# cards, so "render" passes the config through unchanged. Since #278 bar.sh starts demiarch-bar,
+# which draws those cards itself, always in English with a 24 hour time.
 set -euo pipefail
 
 tests_directory=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -75,45 +75,64 @@ else
   expect "render of a missing config fails" fails fails
 fi
 
-# bar.sh start renders the config and starts Waybar with it (a mock waybar records its arguments).
-mkdir -p "$work/bin" "$work/home/.config/waybar" "$work/run"
+# Since #278 bar.sh starts demiarch-bar, not Waybar. demiarch-bar draws the two clock cards
+# itself (always English, 24 hour), so start must launch "demiarch-bar.py run" and must not
+# launch Waybar or write a rendered Waybar config. A mock python3 records its arguments.
+mkdir -p "$work/bin" "$work/home/.config/waybar" "$work/home/.config/hypr" "$work/run"
 cp "$repo/desktops/shared/waybar/config.jsonc" "$repo/desktops/shared/waybar/clock-locale.sh" \
   "$repo/desktops/shared/waybar/style.css" "$work/home/.config/waybar/"
+ln -s "$repo/desktops/shared/hypr/demiarch-bar.py" "$work/home/.config/hypr/demiarch-bar.py"
 cat > "$work/bin/waybar" <<MOCK
 #!/bin/sh
-printf '%s\\n' "\$*" > "$work/args"
+printf '%s\\n' "\$*" > "$work/waybar-args"
+MOCK
+cat > "$work/bin/python3" <<MOCK
+#!/bin/sh
+printf '%s\\n' "\$*" >> "$work/python-args"
 MOCK
 printf '#!/bin/sh\nexit 1\n' > "$work/bin/pgrep"
-chmod +x "$work/bin/waybar" "$work/bin/pgrep"
+chmod +x "$work/bin/waybar" "$work/bin/python3" "$work/bin/pgrep"
 
 start_bar() {
-  rm -f "$work/args" "$work/run/demiarch-waybar-config.jsonc"
+  rm -f "$work/waybar-args" "$work/python-args" "$work/run/demiarch-waybar-config.jsonc"
   env -u LC_ALL -u LC_TIME -u XDG_CONFIG_HOME HOME=$work/home XDG_RUNTIME_DIR=$work/run \
     PATH=$work/bin:$PATH DEMIARCH_LOCALE_CONF=$work/none "$@" bash "$repo/desktops/shared/hypr/bar.sh" start
   sleep 0.3
 }
-cards_in_rendered() { sed 's|^ *//.*||' "$work/run/demiarch-waybar-config.jsonc" 2>/dev/null | jq -c '.[0]["modules-center"]' 2>/dev/null || true; }
-cards='["custom/date","custom/clock"]'
-same_as_shipped() { cmp -s "$repo/desktops/shared/waybar/config.jsonc" "$work/run/demiarch-waybar-config.jsonc" && echo same || echo different; }
+started_demiarch_bar() { grep -q 'demiarch-bar\.py run' "$work/python-args" 2>/dev/null && echo yes || echo no; }
+started_waybar() { [[ -e $work/waybar-args ]] && echo yes || echo no; }
+rendered_config() { [[ -e $work/run/demiarch-waybar-config.jsonc ]] && echo yes || echo no; }
 
 start_bar LANG=en_US.UTF-8
-expect "bar.sh start passes the rendered config and the style to Waybar" \
-  "-c $work/run/demiarch-waybar-config.jsonc -s $work/home/.config/waybar/style.css" "$(cat "$work/args" 2>/dev/null)"
-expect "bar.sh start keeps the date and time cards for en_US" "$cards" "$(cards_in_rendered)"
-expect "bar.sh start renders the shipped config unchanged for en_US" same "$(same_as_shipped)"
+expect "bar.sh start launches demiarch-bar" yes "$(started_demiarch_bar)"
+expect "bar.sh start does not launch Waybar" no "$(started_waybar)"
+expect "bar.sh start does not write a rendered Waybar config" no "$(rendered_config)"
 start_bar LANG=de_DE.UTF-8
-expect "bar.sh start keeps the date and time cards for de_DE" "$cards" "$(cards_in_rendered)"
+expect "bar.sh start launches demiarch-bar for de_DE" yes "$(started_demiarch_bar)"
+expect "bar.sh start does not launch Waybar for de_DE" no "$(started_waybar)"
 start_bar LANG=en_GB.UTF-8 LC_TIME=en_US.UTF-8
-expect "bar.sh start keeps the date and time cards with LC_TIME=en_US" "$cards" "$(cards_in_rendered)"
-# A locale change shows after the bar starts again: the same rendered file is rewritten.
-start_bar LANG=en_US.UTF-8
-start_bar LANG=en_GB.UTF-8
-expect "bar.sh start renders again after a locale change, still unchanged" same "$(same_as_shipped)"
-# Without the helper (an install from before #49 until converge links it) Waybar starts as before.
+expect "bar.sh start launches demiarch-bar with LC_TIME=en_US" yes "$(started_demiarch_bar)"
+# Without the helper (an install from before #49 until converge links it) demiarch-bar still starts.
 mv "$work/home/.config/waybar/clock-locale.sh" "$work/helper.saved"
 start_bar LANG=en_US.UTF-8
-expect "bar.sh start without the helper starts Waybar with its own config" "" "$(cat "$work/args" 2>/dev/null)"
+expect "bar.sh start without the helper still launches demiarch-bar" yes "$(started_demiarch_bar)"
+expect "bar.sh start without the helper does not launch Waybar" no "$(started_waybar)"
 mv "$work/helper.saved" "$work/home/.config/waybar/clock-locale.sh"
+
+# The clock cards demiarch-bar draws stay English and 24 hour whatever the locale.
+bar_py=$repo/desktops/shared/hypr/demiarch-bar.py
+for loc in en_US.UTF-8 de_DE.UTF-8 en_GB.UTF-8; do
+  cards=$(env -u LC_ALL LC_TIME=$loc LANG=$loc DEMIARCH_CLOCK_NOW=2026-12-25T13:04:09 python3 - "$bar_py" <<'PY'
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("demiarch_bar", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+print(" | ".join(mod.format_clock_cards()))
+PY
+)
+  expect "demiarch-bar clock cards stay English and 24 hour for $loc" \
+    "Friday, December 25th, 2026 | 13:04:09" "$cards"
+done
 
 # Render does not depend on the awk implementation any more (#60 was about the old awk rewrite).
 mkdir -p "$work/awk"
@@ -133,13 +152,6 @@ for awk_impl in "${awks[@]}"; do
   else
     expect "render under $awk_impl passes the two-card config through unchanged" same "different $(cat "$work/awk.err")"
   fi
-  rm -f "$work/args" "$work/run/demiarch-waybar-config.jsonc"
-  env -u LC_ALL -u LC_TIME -u XDG_CONFIG_HOME HOME=$work/home XDG_RUNTIME_DIR=$work/run \
-    PATH=$work/awk:$work/bin:$PATH DEMIARCH_LOCALE_CONF=$work/none LANG=en_US.UTF-8 bash "$repo/desktops/shared/hypr/bar.sh" start
-  sleep 0.3
-  expect "bar.sh start under $awk_impl passes the rendered config to Waybar" \
-    "-c $work/run/demiarch-waybar-config.jsonc -s $work/home/.config/waybar/style.css" "$(cat "$work/args" 2>/dev/null)"
-  expect "bar.sh start under $awk_impl keeps the date and time cards" "$cards" "$(cards_in_rendered)"
 done
 
 # Both profiles link the helper, so demiarch update / converge puts it in ~/.config/waybar.
@@ -183,6 +195,28 @@ if env -u LC_ALL -u LC_TIME LANG=en_US.UTF-8 "$link" render "$work/deploy/.confi
 else
   expect "the deployed helper passes the two-card config through unchanged" same different
 fi
+# The dA mark: both profiles link shared/waybar/mark.svg to ~/.config/waybar/mark.svg, which is
+# where demiarch-bar.py looks for it (mark_svg_path), so an installed bar does not depend on the
+# repo-relative fallback next to the resolved script.
+for d in floating tiling; do
+  if [[ " $(desktop_profile_links "$d" | tr -d '"') " == *" shared/waybar/mark.svg:waybar/mark.svg "* ]]; then
+    expect "$d profile links mark.svg to ~/.config/waybar/mark.svg" linked linked
+  else
+    expect "$d profile links mark.svg to ~/.config/waybar/mark.svg" linked missing
+  fi
+done
+mark_link=$work/deploy/.config/waybar/mark.svg
+if [[ -e $mark_link && $(readlink -f "$mark_link") == "$(readlink -f "$repo/desktops/shared/waybar/mark.svg")" ]]; then
+  expect "deploy puts mark.svg at ~/.config/waybar/mark.svg" present present
+else
+  expect "deploy puts mark.svg at ~/.config/waybar/mark.svg" present missing
+fi
+if grep -q '"waybar", "mark.svg"' "$repo/desktops/shared/hypr/demiarch-bar.py"; then
+  expect "demiarch-bar.py reads the mark from ~/.config/waybar/mark.svg" yes yes
+else
+  expect "demiarch-bar.py reads the mark from ~/.config/waybar/mark.svg" yes no
+fi
+
 cards_link=$work/deploy/.config/waybar/clock-cards.sh
 if [[ -L $cards_link && -x $cards_link ]]; then
   expect "deploy links the executable clock-cards.sh into ~/.config/waybar" linked linked
