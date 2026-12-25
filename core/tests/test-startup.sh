@@ -522,9 +522,10 @@ check "settings app: a Startup app card shows its desktop_id next to the command
 check "settings app: a Startup command card shows only its command" \
   'grep -q "^legacy: Legacy Edited | legacy-cmd --new |" "$work/cards"'
 
-# demiArch #240: the Add buttons are in the top bar, and the search box and add forms are
-# hidden until an Add button is pressed. Build the window headless and drive the buttons.
-ui_240() {
+# demiArch #253: the two top add buttons are replaced by + buttons at the bottom of the
+# Startup apps and Startup commands sections, and each add form has an Add button across
+# from its workspace selector that saves the new item. Build the window headless and drive it.
+ui_253() {
   python3 - "$hypr" "$config" <<'PY'
 import importlib.util, json, sys
 hypr, config = sys.argv[1], sys.argv[2]
@@ -542,75 +543,191 @@ app.win.show_all()
 
 def buttons(widget, out):
     if isinstance(widget, Gtk.Button):
-        out.append(widget.get_label())
+        out.append(widget)
     if isinstance(widget, Gtk.Container):
         for child in widget.get_children():
             buttons(child, out)
     return out
 
+def descendants(widget):
+    out = [widget]
+    if isinstance(widget, Gtk.Container):
+        for child in widget.get_children():
+            out += descendants(child)
+    return out
+
+def card_of(widget):
+    parent = widget.get_parent()
+    while parent is not None:
+        if parent.get_style_context().has_class("demiarch-card"):
+            return parent
+        parent = parent.get_parent()
+    return None
+
+def section_title(card):
+    for child in card.get_children():
+        if isinstance(child, Gtk.Label):
+            return child.get_text()
+    return ""
+
+def bottom_of_section(button, title):
+    card = card_of(button)
+    if card is None or section_title(card) != title:
+        return False
+    return card.get_children()[-1] is button
+
+def across_from(combo, button):
+    row = combo.get_parent()
+    if row is None or button.get_parent() is not row:
+        return False
+    kids = row.get_children()
+    return (kids.index(button) > kids.index(combo)
+            and row.child_get_property(button, "pack-type") == Gtk.PackType.END)
+
 def state(step):
     header = [b.get_label() for b in app.win.header.get_children() if isinstance(b, Gtk.Button)]
-    content = buttons(app.win.content, [])
-    print(f"{step}: header={','.join(header)} content_add_buttons="
-          f"{sum(1 for b in content if b in ('Add app', 'Add command'))}"
+    content = [b.get_label() for b in buttons(app.win.content, [])]
+    print(f"{step}: header={','.join(header)}"
+          f" plus={content.count('+')}"
+          f" top_add_labels={sum(1 for b in content + header if b in ('Add app', 'Add command'))}"
           f" search={app.app_search.is_visible()} picker={app.picker.is_visible()}"
-          f" command_form={app.add_name.is_visible()}")
+          f" command_form={app.add_name.is_visible()}"
+          f" app_add={app.app_add_confirm.is_visible()}"
+          f" command_add={app.command_add_confirm.is_visible()}")
 
-def saved_ids():
+def saved():
     try:
         with open(config) as fh:
-            return [i.get("id") for i in json.load(fh).get("items", [])]
+            return {i.get("id"): i for i in json.load(fh).get("items", [])}
     except (OSError, ValueError):
-        return []
+        return {}
 
 state("default")
-app.add_app_button.clicked()
-state("add-app-open")
-app.add_command_button.clicked()
-state("add-command-open")
-app.add_command_button.clicked()
-state("add-command-closed-empty")
+print("default: app_plus_bottom=" + str(bottom_of_section(app.add_app_button, "Startup apps"))
+      + " app_plus_label=" + str(app.add_app_button.get_label())
+      + " command_plus_bottom=" + str(bottom_of_section(app.add_command_button, "Startup commands"))
+      + " command_plus_label=" + str(app.add_command_button.get_label()))
 
 app.add_app_button.clicked()
+state("app-open")
+print("app-open: add_across=" + str(across_from(app.app_workspace, app.app_add_confirm))
+      + " add_label=" + str(app.app_add_confirm.get_label())
+      + " plus_still_bottom=" + str(bottom_of_section(app.add_app_button, "Startup apps")))
 row = next((r for r in app.picker.get_children()
             if r.app["desktop"] == "da205-system-only.desktop"), None)
 if row is not None:
     app.picker.select_row(row)
-app.add_app_button.clicked()
+    app.on_app_activated(app.picker, row)
+app.app_search.emit("activate")
+before = set(saved())
+state("app-selected")
+print("app-selected: selected=" + str(app.selected_app() is not None)
+      + " saved=" + str("system-only" in saved())
+      + " picker_open=" + str(app.picker.is_visible()))
+app.app_workspace.set_active_id("4")
+app.app_add_confirm.clicked()
 state("app-added")
-print("app-added: saved=" + str("system-only" in saved_ids()))
+item = saved().get("system-only", {})
+print("app-added: saved=" + str("system-only" in saved())
+      + " workspace=" + str(item.get("workspace"))
+      + " new=" + str(set(saved()) - before == {"system-only"}))
+
+app.add_app_button.clicked()
+state("app-reopen")
+app.add_app_button.clicked()
+state("app-closed-again")
 
 app.add_command_button.clicked()
+state("command-open")
+print("command-open: add_across=" + str(across_from(app.add_workspace, app.command_add_confirm))
+      + " add_label=" + str(app.command_add_confirm.get_label())
+      + " plus_still_bottom=" + str(bottom_of_section(app.add_command_button, "Startup commands")))
 app.add_name.set_text("UI command")
 app.add_command.set_text("echo ui")
-app.add_command_button.clicked()
+app.add_workspace.set_active_id("6")
+state("command-filled")
+print("command-filled: saved=" + str("ui-command" in saved()))
+app.command_add_confirm.clicked()
 state("command-added")
-print("command-added: saved=" + str("ui-command" in saved_ids()))
+item = saved().get("ui-command", {})
+print("command-added: saved=" + str("ui-command" in saved())
+      + " workspace=" + str(item.get("workspace")))
+
+app.add_command_button.clicked()
+app.add_name.set_text("Discard me")
+app.add_command.set_text("echo discard")
+app.add_command_button.clicked()
+state("command-closed-filled")
+print("command-closed-filled: saved=" + str("discard-me" in saved()))
+
+# Edit and cancel on a saved command still work.
+card = None
+for child in app.commands_list.get_children():
+    labels = [w.get_text() for w in descendants(child) if isinstance(w, Gtk.Label)]
+    if "UI command" in labels:
+        card = child
+        break
+edit = next((b for b in buttons(card, []) if b.get_label() == "Edit"), None) if card else None
+if edit is not None:
+    edit.clicked()
+    entries = [w for w in descendants(card) if isinstance(w, Gtk.Entry)]
+    cancel = next(b for b in buttons(card, []) if b.get_label() == "Cancel")
+    save = next(b for b in buttons(card, []) if b.get_label() == "Save")
+    entries[0].set_text("UI command changed")
+    cancel.clicked()
+    print("edit-cancel: name=" + str(saved().get("ui-command", {}).get("name"))
+          + " editor_visible=" + str(entries[0].get_parent().get_visible()))
+    edit.clicked()
+    entries[0].set_text("UI command edited")
+    save.clicked()
+    names = [i.get("name") for i in saved().values()]
+    print("edit-save: edited=" + str("UI command edited" in names)
+          + " old=" + str("UI command" in names))
+else:
+    print("edit-cancel: missing edit button")
 PY
 }
 # Keep the system data dirs so GTK still finds its icons and pixbuf loaders.
 ui_data_dirs=$apps_root/system:/usr/local/share:/usr/share
 if [[ -n ${DISPLAY:-} ]] && python3 -c 'import gi; gi.require_version("Gtk", "3.0")' 2>/dev/null; then
-  env XDG_DATA_HOME="$apps_root/user" XDG_DATA_DIRS="$ui_data_dirs" XDG_CURRENT_DESKTOP=Hyprland bash -c "$(declare -f ui_240); hypr=$hypr; config=$config; ui_240" > "$work/ui240" 2>/dev/null
+  env XDG_DATA_HOME="$apps_root/user" XDG_DATA_DIRS="$ui_data_dirs" XDG_CURRENT_DESKTOP=Hyprland bash -c "$(declare -f ui_253); hypr=$hypr; config=$config; ui_253" > "$work/ui253" 2>"$work/ui253.err"
 elif command -v xvfb-run >/dev/null && python3 -c 'import gi; gi.require_version("Gtk", "3.0")' 2>/dev/null; then
-  xvfb-run -a env XDG_DATA_HOME="$apps_root/user" XDG_DATA_DIRS="$ui_data_dirs" XDG_CURRENT_DESKTOP=Hyprland bash -c "$(declare -f ui_240); hypr=$hypr; config=$config; ui_240" > "$work/ui240" 2>/dev/null
+  xvfb-run -a env XDG_DATA_HOME="$apps_root/user" XDG_DATA_DIRS="$ui_data_dirs" XDG_CURRENT_DESKTOP=Hyprland bash -c "$(declare -f ui_253); hypr=$hypr; config=$config; ui_253" > "$work/ui253" 2>"$work/ui253.err"
 else
-  : > "$work/ui240"
+  : > "$work/ui253"
 fi
-check "ui #240: Add app and Add command are in the top bar, not in the page" \
-  'grep -q "^default: header=Add app,Add command,Reset to defaults content_add_buttons=0 " "$work/ui240"'
-check "ui #240: the search box, app picker, and command form are hidden by default" \
-  'grep -q "^default: .* search=False picker=False command_form=False$" "$work/ui240"'
-check "ui #240: Add app shows the search box and app picker" \
-  'grep -q "^add-app-open: .* search=True picker=True command_form=False$" "$work/ui240"'
-check "ui #240: Add command shows the command form and hides the search box" \
-  'grep -q "^add-command-open: .* search=False picker=False command_form=True$" "$work/ui240"'
-check "ui #240: pressing Add command again on an empty form closes it" \
-  'grep -q "^add-command-closed-empty: .* search=False picker=False command_form=False$" "$work/ui240"'
-check "ui #240: Add app adds the picked application and hides the search box again" \
-  'grep -q "^app-added: .* search=False picker=False command_form=False$" "$work/ui240" && grep -qx "app-added: saved=True" "$work/ui240"'
-check "ui #240: Add command saves the filled form and hides it again" \
-  'grep -q "^command-added: .* search=False picker=False command_form=False$" "$work/ui240" && grep -qx "command-added: saved=True" "$work/ui240"'
+check "ui #253: the top bar only keeps Reset to defaults, and no Add app or Add command buttons remain" \
+  'grep -q "^default: header=Reset to defaults plus=2 top_add_labels=0 " "$work/ui253"'
+check "ui #253: a + button sits at the bottom of the Startup apps section" \
+  'grep -q "^default: app_plus_bottom=True app_plus_label=+ " "$work/ui253"'
+check "ui #253: a + button sits at the bottom of the Startup commands section" \
+  'grep -q "^default: .* command_plus_bottom=True command_plus_label=+$" "$work/ui253"'
+check "ui #253: the search box, app picker, and command form are hidden by default" \
+  'grep -q "^default: .* search=False picker=False command_form=False app_add=False command_add=False$" "$work/ui253"'
+check "ui #253: + under Startup apps shows the search box, picker, and Add button" \
+  'grep -q "^app-open: .* search=True picker=True command_form=False app_add=True " "$work/ui253"'
+check "ui #253: the app Add button is across from the workspace selector, and + stays at the bottom" \
+  'grep -qx "app-open: add_across=True add_label=Add plus_still_bottom=True" "$work/ui253"'
+check "ui #253: selecting an app, activating its row, or Enter in the search does not save it" \
+  'grep -qx "app-selected: selected=True saved=False picker_open=True" "$work/ui253"'
+check "ui #253: Add saves the picked app on the chosen workspace and closes the picker" \
+  'grep -q "^app-added: .* search=False picker=False " "$work/ui253" && grep -qx "app-added: saved=True workspace=4 new=True" "$work/ui253"'
+check "ui #253: + under Startup apps opens the picker again and closes it when pressed again" \
+  'grep -q "^app-reopen: .* search=True picker=True " "$work/ui253" && grep -q "^app-closed-again: .* search=False picker=False " "$work/ui253"'
+check "ui #253: + under Startup commands shows the command form and its Add button" \
+  'grep -q "^command-open: .* search=False picker=False command_form=True app_add=False command_add=True$" "$work/ui253"'
+check "ui #253: the command Add button is across from the workspace selector, and + stays at the bottom" \
+  'grep -qx "command-open: add_across=True add_label=Add plus_still_bottom=True" "$work/ui253"'
+check "ui #253: filling the command form does not save it before Add" \
+  'grep -qx "command-filled: saved=False" "$work/ui253"'
+check "ui #253: Add saves the command on the chosen workspace and hides the form" \
+  'grep -q "^command-added: .* command_form=False .* command_add=False$" "$work/ui253" && grep -qx "command-added: saved=True workspace=6" "$work/ui253"'
+check "ui #253: + closes a filled command form without saving it" \
+  'grep -q "^command-closed-filled: .* command_form=False " "$work/ui253" && grep -qx "command-closed-filled: saved=False" "$work/ui253"'
+check "ui #253: Cancel leaves a saved command unchanged and hides its editor" \
+  'grep -qx "edit-cancel: name=UI command editor_visible=False" "$work/ui253"'
+check "ui #253: Save updates a saved command" \
+  'grep -qx "edit-save: edited=True old=False" "$work/ui253"'
 # ───────────────────────────────────────────── workspace placement of child-process apps (#242) ──
 # Hyprland's exec workspace rule only follows the process it started, so wrapper, splash and
 # Electron apps open on the active workspace. apply marks each item on a chosen workspace with
