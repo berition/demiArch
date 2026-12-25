@@ -61,8 +61,12 @@ PREVIEW_HEADROOM = 196
 SUPER_ROUNDING = 7.0
 SUPER_ROUNDING_POWER = 10.0
 BORDER_SIZE = 3.0
-BORDERS_PLUS_PLUS_SIZE = 1.0
-GROUPED_INNER_RADIUS = 1.0
+# borders-plus-plus draws its extra border at the general border_size (border_size_1 = -1),
+# so the outer ring follows the configured border_size (3px by default).
+BORDERS_PLUS_PLUS_SIZE = BORDER_SIZE
+GROUPED_INNER_RADIUS = 3.0
+# borders-plus-plus default extra border color, 0xee000000.
+OUTER_RING_COLOR = (0.0, 0.0, 0.0, 0.933)
 ACTIVE_WORKSPACE_LIFT_PX = 4
 BORDER_ANGLE_SPEED = 1.0
 DEFAULT_WORKSPACE_COUNT = 5
@@ -85,6 +89,8 @@ DEFAULT_PALETTE = {
     "muted": "#928f99",
     "primary": "#c1c1ff",
     "tertiary": "#e9b9d3",
+    "on_primary": "#292a60",
+    "on_tertiary": "#46263a",
     "urgent": "#ffb4ab",
 }
 
@@ -536,7 +542,9 @@ window.demiarch-bar-window {{
 }}
 
 .demiarch-ws-group {{
-  margin: 0 2px;
+  margin: 0;
+  /* Content stays clear of the outer ring and gradient border on the top and sides. */
+  padding: 6px 6px 2px 6px;
 }}
 
 .demiarch-ws-group.drag-hover {{
@@ -709,6 +717,52 @@ def pill_corner_radii(edge, slot, rounding=SUPER_ROUNDING, edge_flush=True, grou
         if slot == "right":
             return (r, 0.0, 0.0, 0.0)
     return (r, r, r, r)
+
+
+def workspace_pill_corner_radii(
+    index, count, active=False, rounding=SUPER_ROUNDING, edge_flush=True
+):
+    """Return (tl, tr, br, bl) radii for one per-workspace pill in the bottom centre row.
+
+    Bottom corners stay square when edge_flush is True. Inactive pills use the tighter
+    GROUPED_INNER_RADIUS on top corners facing a neighbouring pill and the normal rounding
+    on the ends of the row; the active pill is lifted above its neighbours, so both of its
+    top corners use the normal rounding.
+    """
+    r = float(rounding)
+    g = min(r, GROUPED_INNER_RADIUS)
+    first = index <= 0
+    last = index >= count - 1
+    tl = r if (active or first) else g
+    tr = r if (active or last) else g
+    if not edge_flush:
+        return (tl, tr, r, r)
+    return (tl, tr, 0.0, 0.0)
+
+
+def concentric_outer_radii(radii, ring_offset):
+    """Expand each non-zero corner radius by ring_offset so the outer ring stays concentric."""
+    off = max(0.0, float(ring_offset))
+    return tuple((float(r) + off) if float(r) > 0.0 else 0.0 for r in radii)
+
+
+def outer_ring_width(cfg):
+    """Outer borders-plus-plus ring width: the configured border_size."""
+    return max(0.0, float((cfg or {}).get("border_size", BORDER_SIZE)))
+
+
+def pill_border_gradient_colors(palette, active=False):
+    """Gradient endpoints for a pill's border: primary/tertiary when active, else on_primary/on_tertiary."""
+    pal = palette or {}
+    if active:
+        return (
+            pal.get("primary", DEFAULT_PALETTE["primary"]),
+            pal.get("tertiary", DEFAULT_PALETTE["tertiary"]),
+        )
+    return (
+        pal.get("on_primary", DEFAULT_PALETTE["on_primary"]),
+        pal.get("on_tertiary", DEFAULT_PALETTE["on_tertiary"]),
+    )
 
 
 def pill_visible_edges(edge, slot, edge_flush=True):
@@ -1724,10 +1778,19 @@ def compute_pill_draw_rect(
     visible_edges,
     border_w,
     outer_ring=True,
-    outer_ring_size=BORDERS_PLUS_PLUS_SIZE,
+    outer_ring_size=None,
 ):
-    """Compute inset pill (x, y, w, h) inside [0, alloc_w] x [0, alloc_h] so borders never clip."""
-    inset = (float(outer_ring_size) if outer_ring else 0.0) + (max(0.0, float(border_w)) / 2.0)
+    """Compute inset pill (x, y, w, h) inside [0, alloc_w] x [0, alloc_h] so borders never clip.
+
+    The gradient border stroke is centred on the pill path and the outer ring sits just
+    outside it, so each visible edge reserves outer_ring_size + border_w / 2 (3 + 1.5 = 4.5px
+    by default, covering the full 3px ring plus the outer half of the 3px border).
+    outer_ring_size defaults to the border width, matching borders-plus-plus.
+    """
+    border_w = max(0.0, float(border_w))
+    if outer_ring_size is None:
+        outer_ring_size = border_w
+    inset = (max(0.0, float(outer_ring_size)) if outer_ring else 0.0) + (border_w / 2.0)
     ve = visible_edges or {}
     inset_l = inset if ve.get("left", True) else 0.0
     inset_r = inset if ve.get("right", True) else 0.0
@@ -1920,7 +1983,9 @@ class MonitorWindowRegistry:
 # ────────────────────────────────────────── GTK3 + gtk-layer-shell + Cairo Runtime ──
 
 
-def _draw_superellipse_pill(cr, x, y, w, h, radii, visible_edges, cfg, palette, border_angle_deg):
+def _draw_superellipse_pill(
+    cr, x, y, w, h, radii, visible_edges, cfg, palette, border_angle_deg, active=False
+):
     """Draw a Hyprland-matched superellipse pill with matugen border gradient & outer ring.
 
     (x, y, w, h) should already be inset via compute_pill_draw_rect so the outer ring and
@@ -1930,6 +1995,7 @@ def _draw_superellipse_pill(cr, x, y, w, h, radii, visible_edges, cfg, palette, 
 
     power = float(cfg.get("rounding_power", SUPER_ROUNDING_POWER))
     border_w = max(0.0, float(cfg.get("border_size", BORDER_SIZE)))
+    ring_w = outer_ring_width(cfg)
     pts = rounded_rect_points(x, y, w, h, radii, power=power, segments=10)
     if not pts:
         return
@@ -1947,9 +2013,7 @@ def _draw_superellipse_pill(cr, x, y, w, h, radii, visible_edges, cfg, palette, 
     cr.fill()
 
     cr.save()
-    outer_pad = (BORDERS_PLUS_PLUS_SIZE if cfg.get("outer_border_ring", True) else 0.0) + (
-        border_w / 2.0
-    )
+    outer_pad = (ring_w if cfg.get("outer_border_ring", True) else 0.0) + (border_w / 2.0)
     clip_x = x - outer_pad if visible_edges.get("left", True) else x + border_w
     clip_y = y - outer_pad if visible_edges.get("top", True) else y + border_w
     clip_r = (x + w + outer_pad) if visible_edges.get("right", True) else (x + w - border_w)
@@ -1957,28 +2021,28 @@ def _draw_superellipse_pill(cr, x, y, w, h, radii, visible_edges, cfg, palette, 
     cr.rectangle(clip_x, clip_y, max(0.0, clip_r - clip_x), max(0.0, clip_b - clip_y))
     cr.clip()
 
-    if cfg.get("outer_border_ring", True):
-        ring_offset = (border_w / 2.0) + (BORDERS_PLUS_PLUS_SIZE / 2.0)
+    if cfg.get("outer_border_ring", True) and ring_w > 0:
+        ring_offset = (border_w / 2.0) + (ring_w / 2.0)
         outer_pts = rounded_rect_points(
             x - ring_offset,
             y - ring_offset,
             w + 2.0 * ring_offset,
             h + 2.0 * ring_offset,
-            radii,
+            concentric_outer_radii(radii, ring_offset),
             power=power,
             segments=10,
         )
         trace_path(outer_pts)
-        mr, mg, mb, ma = hex_to_rgba(palette.get("muted", DEFAULT_PALETTE["muted"]), 0.45)
-        cr.set_source_rgba(mr, mg, mb, ma)
-        cr.set_line_width(BORDERS_PLUS_PLUS_SIZE)
+        cr.set_source_rgba(*OUTER_RING_COLOR)
+        cr.set_line_width(ring_w)
         cr.stroke()
 
     if border_w > 0:
         x0, y0, x1, y1 = border_gradient_endpoints(w, h, border_angle_deg)
         grad = cairo.LinearGradient(x + x0, y + y0, x + x1, y + y1)
-        pr, pg, pb, pa = hex_to_rgba(palette.get("primary", DEFAULT_PALETTE["primary"]), 0.92)
-        tr, tg, tb, ta = hex_to_rgba(palette.get("tertiary", DEFAULT_PALETTE["tertiary"]), 0.92)
+        start_color, end_color = pill_border_gradient_colors(palette, active=active)
+        pr, pg, pb, pa = hex_to_rgba(start_color, 0.92)
+        tr, tg, tb, ta = hex_to_rgba(end_color, 0.92)
         grad.add_color_stop_rgba(0.0, pr, pg, pb, pa)
         grad.add_color_stop_rgba(1.0, tr, tg, tb, ta)
         trace_path(pts)
@@ -2099,12 +2163,17 @@ def run_bar_daemon():
             dy = float(self._oled_state["dy"])
             frame_w = max(2.0, w - 2.0 * bx)
             frame_h = max(2.0, h - 2.0 * by)
+            if self.edge == "bottom" and self.slot == "center":
+                # Each workspace draws its own pill (WorkspacePill); the container stays clear.
+                return False
+            border_w = self.app.cfg.get("border_size", BORDER_SIZE)
             px, py, pw, ph = compute_pill_draw_rect(
                 frame_w,
                 frame_h,
                 edges,
-                self.app.cfg.get("border_size", BORDER_SIZE),
+                border_w,
                 outer_ring=bool(self.app.cfg.get("outer_border_ring", True)),
+                outer_ring_size=outer_ring_width(self.app.cfg),
             )
             _draw_superellipse_pill(
                 cr,
@@ -2120,6 +2189,70 @@ def run_bar_daemon():
             )
             return False
 
+    class WorkspacePill(Gtk.Box):
+        """One per-workspace pill (number + inline taskbar cards) with its own Cairo frame."""
+
+        def __init__(self, app_ref, ws_id, index, count, active):
+            super().__init__(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
+            self.app = app_ref
+            self.ws_id = ws_id
+            self.index = index
+            self.count = count
+            self.active = bool(active)
+            self.get_style_context().add_class("demiarch-ws-group")
+            if self.active:
+                self.get_style_context().add_class("active")
+            self.set_app_paintable(True)
+            # Inactive pills start ACTIVE_WORKSPACE_LIFT_PX below the top so the active one
+            # can rise into that headroom.
+            self.set_margin_top(0 if self.active else ACTIVE_WORKSPACE_LIFT_PX)
+            self.set_margin_start(2)
+            self.set_margin_end(2)
+            self.connect("draw", self._on_draw)
+
+        def _on_draw(self, widget, cr):
+            alloc = widget.get_allocation()
+            w, h = float(alloc.width), float(alloc.height)
+            if w <= 1 or h <= 1:
+                return False
+            cfg = self.app.cfg
+            radii = workspace_pill_corner_radii(
+                self.index,
+                self.count,
+                active=self.active,
+                rounding=cfg["rounding"],
+                edge_flush=cfg["edge_flush"],
+            )
+            edges = pill_visible_edges("bottom", "center", edge_flush=cfg["edge_flush"])
+            # Side edges between neighbouring workspace pills are always drawn.
+            edges = dict(edges)
+            edges["left"] = True
+            edges["right"] = True
+            edges["top"] = True
+            border_w = cfg.get("border_size", BORDER_SIZE)
+            px, py, pw, ph = compute_pill_draw_rect(
+                w,
+                h,
+                edges,
+                border_w,
+                outer_ring=bool(cfg.get("outer_border_ring", True)),
+                outer_ring_size=outer_ring_width(cfg),
+            )
+            _draw_superellipse_pill(
+                cr,
+                px,
+                py,
+                pw,
+                ph,
+                radii,
+                edges,
+                cfg,
+                self.app.palette,
+                self.app.border_angle_deg,
+                active=self.active,
+            )
+            return False
+
     class SniTrayHost:
         """Session D-Bus StatusNotifierWatcher + StatusNotifierHost for tray_box."""
 
@@ -2128,6 +2261,7 @@ def run_bar_daemon():
             self.state = SniWatcherState()
             self.conn = None
             self._own_id = 0
+            self._active_menu = None
             self._reg_id = 0
             self._host_name = f"org.kde.StatusNotifierHost-{os.getpid()}"
             self._sub_ids = []
@@ -2407,6 +2541,8 @@ def run_bar_daemon():
             if DbusmenuGtk3 is not None and menu_path:
                 try:
                     menu = DbusmenuGtk3.Menu.new(info["service"], menu_path)
+                    # Keep a reference so PyGObject does not collect the menu while it is open.
+                    self._active_menu = menu
                     menu.show_all()
                     menu.popup_at_pointer(event)
                     return True
@@ -3061,12 +3197,14 @@ def run_bar_daemon():
                 bot_w._card_widgets = {}
                 taskbar_sh = os.path.join(config_home(), "waybar", "taskbar.sh")
 
-                for ws_id, ws_clients in grouped.items():
+                ws_items = list(grouped.items())
+                for ws_index, (ws_id, ws_clients) in enumerate(ws_items):
                     tr = self.transitions_by_ws.setdefault(ws_id, TaskbarTransitionState())
                     tr.sync([str(c.get("address")) for c in ws_clients])
 
-                    ws_group = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
-                    ws_group.get_style_context().add_class("demiarch-ws-group")
+                    ws_group = WorkspacePill(
+                        self, ws_id, ws_index, len(ws_items), active=(ws_id == active_ws)
+                    )
                     ws_btn = Gtk.Button(label=str(ws_id))
                     ws_btn.get_style_context().add_class("demiarch-btn")
                     ws_btn.get_style_context().add_class("demiarch-ws-num")
