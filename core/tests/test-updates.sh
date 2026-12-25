@@ -168,20 +168,82 @@ check "an old cache with release=0 and package updates stays idle" '[[ $(field .
 reset
 check "with no cache the badge answers at once with the icon only" '[[ $(field .text) == "$icon" && $(field .tooltip) == "Looking for updates…"* ]]'
 
-# Right click (demiArch #128): opens the releases page, and the tooltip says so. xdg-open is
+# Right click opens the releases page through the menu (demiArch #128, #182). xdg-open is
 # mocked and records the URL it was given.
 printf '#!/bin/sh\nprintf "%%s\\n" "$@" > "$MOCK/xdg-open.log"\n' > "$bin/xdg-open"
 chmod +x "$bin/xdg-open"
 reset; installed 0.1.5; releases "${all[@]}"; pacman_updates ''; aur_update no
 refresh
-check "the tooltip says right click opens the releases" '[[ $(field .tooltip) == *"Right click: Releases"* && $(field .tooltip) != *"Roadmap"* ]]'
+check "the tooltip says right click opens Releases and the update channel" '[[ $(field .tooltip) == *"Right click: Releases, update channel"* && $(field .tooltip) != *"Roadmap"* ]]'
 rm -f "$mock/xdg-open.log"
 "${run_env[@]}" bash "$script" releases
 check "right click (releases) opens the releases page" '[[ $(cat "$mock/xdg-open.log" 2>/dev/null) == "https://github.com/berition/demiArch/releases" ]]'
 rm -f "$mock/xdg-open.log"
 "${run_env[@]}" bash "$script" roadmap
 check "the old right-click name (roadmap) also opens the releases page" '[[ $(cat "$mock/xdg-open.log" 2>/dev/null) == "https://github.com/berition/demiArch/releases" ]]'
-check "the bar's right click calls updates.sh releases" 'grep -q "\"on-click-right\": \"~/.config/waybar/updates.sh releases\"" "$repo/desktops/shared/waybar/config.jsonc"'
+check "the bar's right click opens the updates menu in the bottom-right corner" 'grep -q "\"on-click-right\": \"~/.config/waybar/updates.sh menu --anchor southeast\"" "$repo/desktops/shared/waybar/config.jsonc"'
+
+
+# Right-click menu (demiArch #182): Releases and Update channel. The script runs from a copy
+# of the shared desktop folders, so the mocked channel menu never replaces the checkout's
+# channel.sh. rofi and xdg-open are mocked; no network, no real desktop.
+lay=$work/layout
+mkdir -p "$lay/waybar" "$lay/hypr" "$work/run"
+cp "$script" "$lay/waybar/updates.sh"
+cp "$repo/desktops/shared/waybar/config.jsonc" "$lay/waybar/config.jsonc"
+cp "$repo/desktops/shared/hypr/rofi-anchor.sh" "$repo/desktops/shared/hypr/launcher.sh" \
+  "$repo/desktops/shared/hypr/rofi-backdrop.sh" "$lay/hypr/"
+printf '#!/bin/sh\nprintf "%%s\\n" "$*" > "$MOCK/channel.log"\n' > "$lay/hypr/channel.sh"
+chmod +x "$lay/hypr/channel.sh"
+menu_script=$lay/waybar/updates.sh
+channel_log=$mock/channel.log
+
+# rofi records its arguments and its rows, then answers with $MOCK/rofi.choice (exit 1, as
+# when the menu is closed, when there is none).
+printf '#!/bin/sh\nprintf "%%s\\n" "$@" > "$MOCK/rofi.args"\ncat > "$MOCK/rofi.in"\nif [ -f "$MOCK/rofi.choice" ]; then cat "$MOCK/rofi.choice"; exit 0; fi\nexit 1\n' > "$bin/rofi"
+chmod +x "$bin/rofi"
+menu_env=(env "PATH=$bin:$PATH" "XDG_CACHE_HOME=$work/cache" "XDG_RUNTIME_DIR=$work/run" "DEMIARCH_TOOLBOX_DIR=$tb" "DEMIARCH_STATE_FILE=$work/state.conf")
+menu() { rm -f "$mock/rofi.args" "$mock/rofi.in" "$mock/xdg-open.log" "$channel_log"; "${menu_env[@]}" bash "$menu_script" menu "$@"; }
+rows() { tr '\n' '|' < "$mock/rofi.in" 2>/dev/null; }
+
+printf '0\n' > "$mock/rofi.choice"
+menu --anchor southeast
+check "the menu lists Releases and Update channel" '[[ $(rows) == "Releases|Update channel|" ]]'
+check "the menu uses the Updates prompt and returns the row number" \
+  'grep -qx -- "-p" "$mock/rofi.args" && grep -qx -- "Updates" "$mock/rofi.args" && grep -qx -- "-format" "$mock/rofi.args" && grep -qx -- "i" "$mock/rofi.args"'
+check "the menu opens in the bottom-right corner, over the bar" \
+  'grep -q "location: southeast" "$mock/rofi.args" && grep -q "anchor: southeast" "$mock/rofi.args" && grep -q -- "-no-click-to-exit" "$mock/rofi.args"'
+check "choosing Releases opens the releases page" \
+  '[[ $(cat "$mock/xdg-open.log" 2>/dev/null) == "https://github.com/berition/demiArch/releases" ]]'
+check "choosing Releases does not open the update channel" '[[ ! -e $channel_log ]]'
+
+printf '1\n' > "$mock/rofi.choice"
+menu --anchor southeast
+check "choosing Update channel opens the update channel setting in the same corner" \
+  '[[ $(cat "$channel_log" 2>/dev/null) == "--anchor southeast" ]]'
+check "choosing Update channel does not open the releases page" '[[ ! -e $mock/xdg-open.log ]]'
+
+rm -f "$mock/rofi.choice"
+menu --anchor southeast
+check "closing the menu without a choice opens nothing" \
+  '[[ -s $mock/rofi.args && ! -e $mock/xdg-open.log && ! -e $channel_log ]]'
+
+printf '0\n' > "$mock/rofi.choice"
+menu
+check "the menu defaults to the bottom-right corner" 'grep -q "location: southeast" "$mock/rofi.args"'
+menu --anchor center
+check "--anchor center opens the menu centred" '! grep -q "location:" "$mock/rofi.args"'
+
+# Left click is unchanged: it still runs demiarch update in a terminal.
+printf '#!/bin/sh\nprintf "%%s\\n" "$*" > "$MOCK/ghostty.log"\n' > "$bin/ghostty"
+chmod +x "$bin/ghostty"
+"${menu_env[@]}" bash "$script" update
+check "left click still runs demiarch update in a terminal" \
+  'grep -q -- "--title=demiArch update" "$mock/ghostty.log" && grep -q "demiarch update" "$repo/desktops/shared/waybar/updates.sh" && grep -q "\"on-click\": \"~/.config/waybar/updates.sh update\"" "$repo/desktops/shared/waybar/config.jsonc"'
+
+# A second right click while the menu is open closes it (a toggle, like the power menu).
+check "a second right click while the menu is open closes it" \
+  'grep -q "launcher.sh\" running \"-dmenu -p Updates\"" "$script"'
 
 printf '\n%d passed, %d failed\n' "$passed" "$failed"
 (( failed == 0 ))

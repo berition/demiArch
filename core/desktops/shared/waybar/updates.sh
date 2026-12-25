@@ -6,7 +6,9 @@
 #   updates.sh refresh   look for updates now and rewrite the cache (show starts this by
 #                        itself in the background when the cache is old)
 #   updates.sh update    left click: run `demiarch update` in a terminal, then look again
-#   updates.sh releases  right click: open the releases page in the browser ("roadmap" too)
+#   updates.sh menu      right click: a small rofi menu in the bottom-right corner, with the
+#                        releases page and the update channel setting (demiArch #182)
+#   updates.sh releases  open the releases page in the browser ("roadmap" too)
 #
 # The badge and its pending highlight count only how many published demiArch releases are
 # newer than the installed one (issue #35), so the bar does not light up for the constant
@@ -78,7 +80,7 @@ show() {
     tip+=$'\n'"  Vetted AUR packages: $aur${c[aur_list]:+ (${c[aur_list]})}"
     [[ ${c[failed]:-} == 1 ]] && tip+=$'\n'"(some checks could not reach the network; the last answers are shown)"
   fi
-  tip+=$'\n\n'"Click: run demiarch update"$'\n'"Right click: Releases"
+  tip+=$'\n\n'"Click: run demiarch update"$'\n'"Right click: Releases, update channel"
   jq -nc --arg text "$text" --arg tooltip "$tip" --arg class "$cls" \
     '{text: $text, tooltip: $tooltip, class: $class}'
 }
@@ -181,12 +183,57 @@ refresh() {
   pkill -RTMIN+8 -x waybar 2>/dev/null || true
 }
 
+# menu [--anchor CORNER]: the right-click menu (demiArch #182). A rofi dmenu in the launcher's
+# theme, like the power menu, flush in the bottom-right corner over the bar by default (the
+# update badge sits there). It is a toggle: a second right click while it is open closes it.
+# An open app drawer or other rofi menu is replaced by it.
+menu() {
+  local uid hypr choice
+  uid=$(id -u)
+  # The hypr scripts sit next to this folder in the toolbox (shared/waybar, shared/hypr).
+  hypr=$(dirname "$(readlink -f "$0")")/../hypr
+  [[ -f $hypr/rofi-anchor.sh ]] || hypr=${XDG_CONFIG_HOME:-$HOME/.config}/hypr
+
+  # shellcheck source=core/desktops/shared/hypr/rofi-anchor.sh
+  source "$hypr/rofi-anchor.sh"
+  rofi_anchor_take --anchor southeast "$@"
+
+  command -v rofi >/dev/null || { echo "updates.sh: rofi is not installed" >&2; return 1; }
+
+  exec 9>"${XDG_RUNTIME_DIR:-/tmp}/demiarch-launcher.$uid.lock"
+  flock -n 9 || exit 0
+  if "$hypr/launcher.sh" running "-dmenu -p Updates"; then
+    pkill -u "$uid" -x rofi 2>/dev/null
+    exit 0
+  fi
+  pkill -u "$uid" -x rofi 2>/dev/null
+  exec 9>&-
+
+  "$hypr/rofi-backdrop.sh"  # blur and dim behind the bars while rofi is open (#29)
+  rofi_anchor_theme
+
+  # -format i gives the row number, so the labels never have to be matched back.
+  choice=$(printf '%s\n' "Releases" "Update channel" \
+    | rofi -dmenu -p Updates -no-custom -i -format i "${rofi_anchor_args[@]}" \
+        -theme-str 'window { width: 280px; height: 0px; } listview { lines: 2; fixed-height: false; } inputbar { children: [ prompt, entry ]; spacing: 8px; } prompt { text-color: @primary; } entry { placeholder: ""; }' "${rofi_anchor_late_args[@]}") || exit 0
+
+  case $choice in
+    0) exec xdg-open "$releases_page" ;;
+    1) if [[ $rofi_anchor != center ]]; then
+         exec "$hypr/channel.sh" --anchor "$rofi_anchor"
+       else
+         exec "$hypr/channel.sh"
+       fi ;;
+  esac
+}
+
 case ${1:-show} in
   show)    show ;;
   refresh) refresh ;;
   update)
     exec ghostty --class=org.demiarch.float --title="demiArch update" -e bash -c \
       'demiarch update; echo; read -rp "Press Enter to close. " _; "$1" refresh' _ "$0" ;;
+  menu)    shift; menu "$@" ;;
   releases|roadmap) exec xdg-open "$releases_page" ;;
   *)       sed -n '2,12p' "$0" >&2; exit 1 ;;
 esac
