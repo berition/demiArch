@@ -688,6 +688,119 @@ check "placement: a dry run launches nothing and starts no watcher" '[[ ! -s $MO
 kill "${pids[@]}" 2>/dev/null || true
 wait "${pids[@]}" 2>/dev/null || true
 
+
+# ───────────────────────────────────────── login theme readiness before startup apps (#243) ──
+# apply --login waits until the systemd user environment has WAYLAND_DISPLAY, gsettings
+# color-scheme is prefer-dark, and the desktop portal reports prefer dark, then launches.
+# Mock systemctl, gsettings and busctl; each becomes ready when its file exists.
+mkdir -p "$work/gate-bin"
+cat > "$work/gate-bin/systemctl" <<'MOCK'
+#!/usr/bin/env bash
+printf 'systemctl %s\n' "$*" >> "$MOCK/gate-calls"
+[[ -e $MOCK/env-ready ]] || { echo "Failed to connect to user scope bus" >&2; exit 1; }
+printf 'HOME=/home/test\nWAYLAND_DISPLAY=wayland-1\n'
+MOCK
+cat > "$work/gate-bin/gsettings" <<'MOCK'
+#!/usr/bin/env bash
+printf 'gsettings %s\n' "$*" >> "$MOCK/gate-calls"
+if [[ -e $MOCK/theme-ready ]]; then echo "'prefer-dark'"; else echo "'default'"; fi
+MOCK
+cat > "$work/gate-bin/busctl" <<'MOCK'
+#!/usr/bin/env bash
+printf 'busctl %s\n' "$*" >> "$MOCK/gate-calls"
+[[ -e $MOCK/portal-ready ]] || { echo "Call failed: not provided" >&2; exit 1; }
+if [[ -e $MOCK/portal-light ]]; then echo "v v u 2"; else echo "v v u 1"; fi
+MOCK
+chmod +x "$work/gate-bin/"*
+gate_path=$work/gate-bin:$work/bin:$PATH
+gate_run() { PATH=$gate_path bash "$st" "$@" > "$work/out" 2> "$work/err"; }
+ms_since() { echo $(( ($(date +%s%N) - $1) / 1000000 )); }
+
+# The placement tests left their own items; start from two enabled items again.
+rm -f "$config"
+run add Firefox firefox 5
+run add Terminal "ghostty -e btop" current
+
+rm -f "$MOCK/env-ready" "$MOCK/theme-ready" "$MOCK/portal-ready" "$MOCK/portal-light"
+: > "$MOCK/gate-calls"
+: > "$MOCK/hyprctl"
+start=$(date +%s%N)
+DEMIARCH_STARTUP_READY_TIMEOUT=1 gate_run apply --login
+elapsed=$(ms_since "$start")
+check "login gate: nothing ready, apply --login still launches after the timeout (#243)" \
+  'grep -q "firefox" "$MOCK/hyprctl" && grep -q "ghostty -e btop" "$MOCK/hyprctl" && (( elapsed >= 900 && elapsed < 4000 ))'
+check "login gate: the wait checks the user environment (#243)" \
+  'grep -q "^systemctl --user show-environment" "$MOCK/gate-calls"'
+
+: > "$MOCK/env-ready"; : > "$MOCK/theme-ready"; : > "$MOCK/portal-ready"
+: > "$MOCK/gate-calls"
+: > "$MOCK/hyprctl"
+start=$(date +%s%N)
+DEMIARCH_STARTUP_READY_TIMEOUT=5 gate_run apply --login
+elapsed=$(ms_since "$start")
+check "login gate: all ready, apply --login launches without waiting (#243)" \
+  'grep -q "firefox" "$MOCK/hyprctl" && (( elapsed < 900 ))'
+check "login gate: once ready, the dark theme and the portal appearance were read (#243)" \
+  'grep -q "^gsettings get org.gnome.desktop.interface color-scheme" "$MOCK/gate-calls" && grep -q "^busctl --user call org.freedesktop.portal.Desktop /org/freedesktop/portal/desktop org.freedesktop.portal.Settings Read ss org.freedesktop.appearance color-scheme" "$MOCK/gate-calls"'
+
+# Ready later: the portal reports light until it is switched to dark after about 0.6 s.
+: > "$MOCK/portal-light"
+: > "$MOCK/hyprctl"
+( sleep 0.6; rm -f "$MOCK/portal-light" ) &
+start=$(date +%s%N)
+DEMIARCH_STARTUP_READY_TIMEOUT=5 gate_run apply --login
+elapsed=$(ms_since "$start")
+wait
+check "login gate: apply --login waits while the portal still reports light, then launches (#243)" \
+  'grep -q "firefox" "$MOCK/hyprctl" && (( elapsed >= 500 && elapsed < 4000 ))'
+
+# The dark theme not set yet holds the launch too.
+rm -f "$MOCK/theme-ready"
+: > "$MOCK/hyprctl"
+( sleep 0.6; : > "$MOCK/theme-ready" ) &
+start=$(date +%s%N)
+DEMIARCH_STARTUP_READY_TIMEOUT=5 gate_run apply --login
+elapsed=$(ms_since "$start")
+wait
+check "login gate: apply --login waits until gsettings color-scheme is prefer-dark (#243)" \
+  'grep -q "firefox" "$MOCK/hyprctl" && (( elapsed >= 500 && elapsed < 4000 ))'
+
+# The imported environment not there yet holds the launch too.
+rm -f "$MOCK/env-ready"
+: > "$MOCK/hyprctl"
+( sleep 0.6; : > "$MOCK/env-ready" ) &
+start=$(date +%s%N)
+DEMIARCH_STARTUP_READY_TIMEOUT=5 gate_run apply --login
+elapsed=$(ms_since "$start")
+wait
+check "login gate: apply --login waits until the user environment has WAYLAND_DISPLAY (#243)" \
+  'grep -q "firefox" "$MOCK/hyprctl" && (( elapsed >= 500 && elapsed < 4000 ))'
+
+# apply without --login, and a dry run, never wait.
+rm -f "$MOCK/env-ready" "$MOCK/theme-ready" "$MOCK/portal-ready"
+: > "$MOCK/hyprctl"
+start=$(date +%s%N)
+DEMIARCH_STARTUP_READY_TIMEOUT=3 gate_run apply
+elapsed=$(ms_since "$start")
+check "login gate: apply without --login does not wait (#243)" \
+  'grep -q "firefox" "$MOCK/hyprctl" && (( elapsed < 900 ))'
+: > "$MOCK/hyprctl"
+start=$(date +%s%N)
+DEMIARCH_STARTUP_READY_TIMEOUT=3 gate_run apply --dry-run --login
+elapsed=$(ms_since "$start")
+check "login gate: a dry run does not wait and launches nothing (#243)" \
+  '! grep -q "exec_cmd" "$MOCK/hyprctl" && (( elapsed < 900 ))'
+
+# Nothing enabled: no wait.
+run disable firefox
+run disable terminal
+start=$(date +%s%N)
+DEMIARCH_STARTUP_READY_TIMEOUT=3 gate_run apply --login
+elapsed=$(ms_since "$start")
+check "login gate: apply --login with nothing enabled does not wait (#243)" '(( elapsed < 900 ))'
+run enable firefox
+run enable terminal
+
 echo
 echo "$passed passed, $failed failed"
 (( failed == 0 ))

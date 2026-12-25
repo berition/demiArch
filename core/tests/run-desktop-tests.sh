@@ -2306,6 +2306,10 @@ check "screensaver settings: command line, saved settings, generated hypridle co
 # and saved list, launching each item onto its chosen workspace, the dry run, and the last action.
 check "startup manager: command line, saved items, workspace launch, dry run and hub entry (mocked)" \
   bash "$repo/tests/test-startup.sh"
+# Login loading screen and startup apps (demiArch #243): apply --login waits for the imported
+# environment, the dark theme and the portal (in test-startup.sh), and the loading screen waits
+# for enabled Startup Manager app windows.
+check "loading screen: waits for enabled Startup Manager app windows, ignores Startup commands (#243, mocked)"   bash "$repo/tests/test-loading-startup-243.sh"
 # The bar's update counter counts only published demiArch releases behind the installed one
 # (demiArch #35); the pacman and vetted AUR counts stay in the tooltip.
 check "update counter: demiArch releases behind on the badge, package breakdown in the tooltip (mocked)" \
