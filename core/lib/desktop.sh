@@ -575,12 +575,47 @@ desktop_session_env() {
   managed_text "$dest/usr/local/bin/demiarch-session" 755 <<'EOF'
 #!/bin/bash
 # Start Hyprland with the graphics settings detected for this computer.
+#
+# ly sends a Wayland session's standard output to its session log, but leaves standard error
+# on the login terminal. On logout Xwayland then prints harmless lines there, such as xkbcomp
+# warnings and "(EE) could not connect to wayland server". Both streams go to the journal
+# instead (systemd-cat -t demiarch-hyprland), or to a log file when the journal cannot be
+# reached. The wrapper then replaces itself with Hyprland, so the session keeps the same
+# process id, signals and exit status. Standard input stays on the terminal.
 set -a
 # shellcheck disable=SC1091
 [[ -f /etc/demiarch/session.env ]] && source /etc/demiarch/session.env
 set +a
-if [[ -x /usr/bin/start-hyprland ]]; then exec /usr/bin/start-hyprland
-else exec /usr/bin/Hyprland
+
+# journal_takes_logs: systemd-cat is installed and can reach the journal. Without a journal it
+# fails and prints an error, which would land on the terminal, so it is tried once quietly.
+journal_takes_logs() {
+  command -v systemd-cat >/dev/null 2>&1 || return 1
+  systemd-cat -t demiarch-hyprland </dev/null >/dev/null 2>&1
+}
+
+# session_log_file: the fallback log, STATE/demiarch/session.log, where STATE is
+# XDG_STATE_HOME or HOME/.local/state. Printed when its folder can be made and written to.
+session_log_file() {
+  local state=${XDG_STATE_HOME:-}
+  if [[ -z $state ]]; then
+    [[ -n ${HOME:-} ]] || return 1
+    state=${HOME:-}/.local/state
+  fi
+  mkdir -p -- "$state/demiarch" 2>/dev/null || return 1
+  [[ -w $state/demiarch ]] || return 1
+  printf '%s\n' "$state/demiarch/session.log"
+}
+
+if journal_takes_logs; then
+  # The process substitution keeps running after the exec below and passes everything on.
+  exec > >(exec systemd-cat -t demiarch-hyprland) 2>&1
+elif log_file=$(session_log_file) && [[ -n $log_file ]]; then
+  exec >>"$log_file" 2>&1
+fi
+
+if [[ -x /usr/bin/start-hyprland ]]; then exec /usr/bin/start-hyprland "$@"
+else exec /usr/bin/Hyprland "$@"
 fi
 EOF
   managed_text "$dest/usr/share/wayland-sessions/demiarch-hyprland.desktop" 644 <<'EOF'
