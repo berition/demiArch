@@ -207,6 +207,49 @@ replace_when_plain() {
 }
 check "live apply: a swaync started without the rendered config is replaced by one started with it" replace_when_plain
 
+# timeout records its arguments, then runs the command as timeout would.
+cat > "$work/bin/timeout" <<'MOCK'
+#!/usr/bin/env bash
+printf 'timeout %s\n' "$*" >> "$MOCK/log"
+shift
+exec "$@"
+MOCK
+chmod +x "$work/bin/timeout"
+
+replace_not_timed() {
+  start_fake
+  pgrep -u "$(id -u)" -x swaync >/dev/null || return 1
+  : > "$mock/log"
+  run set top-center >/dev/null || return 1
+  for _ in 1 2 3 4 5 6 7 8 9 10; do grep -q -- '--replace' "$mock/log" && break; sleep 0.1; done
+  stop_fake
+  grep -qx "swaync --replace -c $rendered -s $home/.config/swaync/style.css" "$mock/log" \
+    && ! grep -q '^timeout .*swaync --replace' "$mock/log" \
+    && ! grep -Eq '(^|[[:space:]])bounded[[:space:]]+swaync[[:space:]]+--replace' "$script"
+}
+check "live apply: swaync --replace is not wrapped in timeout" replace_not_timed
+
+replace_without_client() {
+  mv "$work/bin/swaync-client" "$work/swaync-client.hidden"
+  local absent=1
+  PATH=$work/bin:/usr/bin:/bin command -v swaync-client >/dev/null && absent=0
+  start_fake
+  if ! pgrep -u "$(id -u)" -x swaync >/dev/null; then
+    mv "$work/swaync-client.hidden" "$work/bin/swaync-client"
+    return 1
+  fi
+  : > "$mock/log"
+  local rc=0
+  PATH=$work/bin:/usr/bin:/bin run set bottom-right >/dev/null || rc=$?
+  for _ in 1 2 3 4 5 6 7 8 9 10; do grep -q -- '--replace' "$mock/log" && break; sleep 0.1; done
+  stop_fake
+  mv "$work/swaync-client.hidden" "$work/bin/swaync-client"
+  (( rc == 0 && absent )) || return 1
+  grep -qx "swaync --replace -c $rendered -s $home/.config/swaync/style.css" "$mock/log" \
+    && ! grep -q 'swaync-client' "$mock/log" && pos_is right bottom
+}
+check "live apply: without swaync-client, a swaync started without the rendered config is still replaced" replace_without_client
+
 no_reload_when_stopped() {
   : > "$mock/log"
   run set top-left >/dev/null || return 1

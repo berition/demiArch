@@ -144,16 +144,18 @@ apply() {
     runs_rendered "$pid" || uses_rendered=0
   done
   (( any )) || return 0
-  command -v swaync-client >/dev/null || return 0
   if (( uses_rendered )); then
+    command -v swaync-client >/dev/null || return 0
     bounded swaync-client -R >/dev/null 2>&1 || true
     return 0
   fi
+  # swaync --replace stays running as the new daemon, so it is detached like start_swaync and
+  # never put under bounded (timeout 5 would stop it after 5 seconds).
   command -v swaync >/dev/null || return 0
   if [[ -f $style ]]; then
-    bounded swaync --replace -c "$rendered" -s "$style" >/dev/null 2>&1 9>&- &
+    setsid swaync --replace -c "$rendered" -s "$style" >/dev/null 2>&1 9>&- &
   else
-    bounded swaync --replace -c "$rendered" >/dev/null 2>&1 9>&- &
+    setsid swaync --replace -c "$rendered" >/dev/null 2>&1 9>&- &
   fi
 }
 
