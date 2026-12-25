@@ -519,8 +519,8 @@ class StartupSettings:
         texts = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         texts.pack_start(Gtk.Label(label=item["name"], xalign=0), False, False, 0)
         detail = item["command"]
-        if item.get("kind") == "app" and item.get("desktop"):
-            detail = f"{item['desktop']}  ·  {item['command']}"
+        if item.get("kind") == "app" and item.get("desktop_id"):
+            detail = f"{item['desktop_id']}  ·  {item['command']}"
         cmd = Gtk.Label(label=detail, xalign=0)
         cmd.set_ellipsize(3)
         self.dg.style(cmd, "demiarch-empty")

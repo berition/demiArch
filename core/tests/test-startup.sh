@@ -480,6 +480,48 @@ check "settings app: the window has Startup apps and Startup commands sections" 
 check "help: startup.sh --help names apps, add-app, edit, and items" \
   'run --help && out | grep -q "startup.sh apps" && out | grep -q "startup.sh add-app" && out | grep -q "startup.sh edit" && out | grep -q "startup.sh items"'
 
+# The Startup app card shows the desktop id next to the command. item_card reads the
+# normalized item from read_items(), so build one card headless and read its labels.
+card_labels() {
+  python3 - "$hypr" <<'PY'
+import importlib.util, sys
+hypr = sys.argv[1]
+sys.path.insert(0, hypr)
+import gi
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gtk
+import demiarch_gtk as dg
+spec = importlib.util.spec_from_file_location("startup_settings", hypr + "/startup-settings.py")
+ss = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(ss)
+dg.init()
+app = ss.StartupSettings.__new__(ss.StartupSettings)
+app.dg, app.Gtk = dg, Gtk
+app.loading = True
+items = {i["id"]: i for i in ss.read_items()}
+def labels(widget, out):
+    if isinstance(widget, Gtk.Label):
+        out.append(widget.get_text())
+    if isinstance(widget, Gtk.Container):
+        for child in widget.get_children():
+            labels(child, out)
+    return out
+for item_id in ("music-player", "legacy"):
+    print(item_id + ": " + " | ".join(labels(app.item_card(items[item_id]), [])))
+PY
+}
+if [[ -n ${DISPLAY:-} ]] && python3 -c 'import gi; gi.require_version("Gtk", "3.0")' 2>/dev/null; then
+  card_labels > "$work/cards" 2>/dev/null
+elif command -v xvfb-run >/dev/null && python3 -c 'import gi; gi.require_version("Gtk", "3.0")' 2>/dev/null; then
+  xvfb-run -a bash -c "$(declare -f card_labels); hypr=$hypr; card_labels" > "$work/cards" 2>/dev/null
+else
+  : > "$work/cards"
+fi
+check "settings app: a Startup app card shows its desktop_id next to the command" \
+  'grep -qF "music-player: Music Player | da205-music.desktop  ·  da205-tool --user-override" "$work/cards"'
+check "settings app: a Startup command card shows only its command" \
+  'grep -q "^legacy: Legacy Edited | legacy-cmd --new |" "$work/cards"'
+
 echo
 echo "$passed passed, $failed failed"
 (( failed == 0 ))
