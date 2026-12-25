@@ -1,6 +1,11 @@
 /* demiArch bar. The colors come from the wallpaper: matugen writes colors.css next to this
    file (~/.config/waybar/colors.css). Until it first runs, colors.css holds PSY's berition
    palette, lavender and pink on a deep violet-grey. */
+/* Fallbacks for colors.css files written before #275, which do not define these two yet.
+   GTK 3 accepts @define-color before @import, and the colors.css imported below overrides
+   them once matugen has written them (or on a fresh copy of the default palette). */
+@define-color on_primary #292a60;
+@define-color on_tertiary #46263a;
 @import "colors.css";
 
 * {
@@ -14,8 +19,8 @@
 window#waybar {
   background: alpha(@surface, 0.88);
   color: @text;
-  border: 2px solid alpha(@primary, 0.35);
-  border-radius: 2px;
+  border: 3px solid @on_primary;
+  border-radius: 7px;
 }
 
 tooltip {
@@ -52,14 +57,15 @@ tooltip {
    min-width: 51px and, with the mark placed 14px from the left, left a wide empty gap on the
    right. Now the button is exactly 51px wide (23px mark + 2 x 14px) and the mark is centered.
    Inner corners follow the outer pill's edge-anchored corners (0 2px 0 0): square where the
-   outer pill is square, and the top right corner is concentric, 2px minus the 4px margin and
-   the 2px border, which is below 0, so square too (#190). */
+   outer pill is square, and the top right corner is concentric with the pill's 7px corner
+   (#275; it was 4px while the outer corners were 10px, and square since #190). The top margin
+   is 0 because the pill's 3px outer ring and 3px gradient border take that side (#275). */
 #custom-start {
   color: @surface;
-  margin: 4px;
+  margin: 0 4px 4px 4px;
   padding: 0;
   min-width: 51px;
-  border-radius: 0;
+  border-radius: 0 4px 0 0;
   background-image: url("mark.svg"), linear-gradient(45deg, @primary, @tertiary);
   background-repeat: no-repeat, no-repeat;
   background-position: center, 0 0;
@@ -134,63 +140,90 @@ window#waybar.demiarch-bottom {
   border: none;
 }
 
+/* Pill frame (#275): the pills match the Hyprland window look from visuals.lua and the
+   borders-plus-plus plugin. From the outside in, on every side that faces into the screen:
+   - a 3px outer ring in borders-plus-plus's default color, rgba(0, 0, 0, 0.933) (0xee000000).
+     The plugin draws add_borders = 1 extra border, and its border_size_1 = -1 means the
+     general border_size, 3px here.
+   - a 3px border (border_size = 3) with the 45 degree gradient of inactive windows,
+     @on_primary to @on_tertiary.
+   GTK 3 CSS has no gradient borders that follow border-radius (border-image ignores it), so
+   the frame is three background layers, all placed from the border box:
+   - the ring is the 3px transparent border, painted by the bottom layer clipped to border-box;
+   - the gradient border is 3px of padding, painted by the middle layer clipped to padding-box;
+   - the dark fill is clipped to content-box.
+   The frame stays inside the pill, so the bar window never clips it, and the bar keeps its
+   44px height. Sides against a screen edge get neither border nor padding, so they stay flush
+   and borderless, and the inner cards give back the 4px margin on the inward side so they keep
+   their distance from the frame (see the card rules). */
 window#waybar.demiarch-top .modules-left,
 window#waybar.demiarch-top .modules-center,
 window#waybar.demiarch-top .modules-right,
 window#waybar.demiarch-bottom .modules-left,
 window#waybar.demiarch-bottom .modules-center,
 window#waybar.demiarch-bottom .modules-right {
-  background: alpha(@surface, 0.88);
-  border: 2px solid alpha(@primary, 0.35);
+  border: 3px solid transparent;
+  padding: 3px;
+  background-color: transparent;
+  background-image: linear-gradient(alpha(@surface, 0.88), alpha(@surface, 0.88)),
+    linear-gradient(45deg, @on_primary, @on_tertiary),
+    linear-gradient(rgba(0, 0, 0, 0.933), rgba(0, 0, 0, 0.933));
+  background-origin: border-box;
+  background-clip: content-box, padding-box, border-box;
 }
 
-/* Corner rounding (#190): Hyprland windows use rounding = 7 with rounding_power = 10, a
-   superellipse so close to a square corner that its curve cuts only about 0.47px in along the
-   corner diagonal. GTK 3 CSS can only draw circular border-radius, and Hyprland layer rules
-   have no rounding, so the pills use the circular radius whose diagonal cut is closest: 2px
-   cuts about 0.59px, while the old 10px cut about 2.93px. Inner cards sit 6px inside the outer
-   edge (4px margin + 2px border), past that 2px curve, so their concentric corners are square.
-   The grouped corners that face a neighbouring pill or card stay tighter than the outer ones:
-   1px on the workspace pills, square on the inner cards.
+/* Corner rounding (#275): the pill corners facing into the screen use 7px, matching Hyprland's
+   rounding = 7 (GTK 3 CSS draws circular corners). #190 had shrunk them to 2px to match the
+   squircle's diagonal cut, which made them look tiny. The grouped corners that face a
+   neighbouring workspace pill are 3px, and the inner cards get visible grouped corners again.
 
    Edge-anchored pill corners (#45): both bars sit flush against the screen edges (no margins in
    config.jsonc), so every corner of a pill that touches a screen edge is square (0px) and only
-   the corners facing into the screen keep the normal 2px pill rounding. The pills stay separate
+   the corners facing into the screen keep the normal 7px pill rounding. The pills stay separate
    from each other. Clockwise from the top left: top-left top-right bottom-right bottom-left.
-   The pill borders along the screen edges are hidden too, so only the sides facing into the
-   screen keep their border. */
-/* Top left pill: flush with the top and left edges, so only its bottom right corner is 2px. */
+   The pill frame along the screen edges is hidden too, so only the sides facing into the
+   screen keep their ring and border. */
+/* Top left pill: flush with the top and left edges, so only its bottom right corner is 7px. */
 window#waybar.demiarch-top .modules-left {
-  border-radius: 0 0 2px 0;
+  border-radius: 0 0 7px 0;
   border-top: none;
   border-left: none;
+  padding-top: 0;
+  padding-left: 0;
 }
 
-/* Top centre pill: flush with the top edge, so both bottom corners are 2px. */
+/* Top centre pill: flush with the top edge, so both bottom corners are 7px. */
 window#waybar.demiarch-top .modules-center {
-  border-radius: 0 0 2px 2px;
+  border-radius: 0 0 7px 7px;
   border-top: none;
+  padding-top: 0;
 }
 
-/* Top right pill: flush with the top and right edges, so only its bottom left corner is 2px. */
+/* Top right pill: flush with the top and right edges, so only its bottom left corner is 7px. */
 window#waybar.demiarch-top .modules-right {
-  border-radius: 0 0 0 2px;
+  border-radius: 0 0 0 7px;
   border-top: none;
   border-right: none;
+  padding-top: 0;
+  padding-right: 0;
 }
 
-/* Bottom left pill: flush with the bottom and left edges, so only its top right corner is 2px. */
+/* Bottom left pill: flush with the bottom and left edges, so only its top right corner is 7px. */
 window#waybar.demiarch-bottom .modules-left {
-  border-radius: 0 2px 0 0;
+  border-radius: 0 7px 0 0;
   border-bottom: none;
   border-left: none;
+  padding-bottom: 0;
+  padding-left: 0;
 }
 
-/* Bottom right pill: flush with the bottom and right edges, so only its top left corner is 2px. */
+/* Bottom right pill: flush with the bottom and right edges, so only its top left corner is 7px. */
 window#waybar.demiarch-bottom .modules-right {
-  border-radius: 2px 0 0 0;
+  border-radius: 7px 0 0 0;
   border-bottom: none;
   border-right: none;
+  padding-bottom: 0;
+  padding-right: 0;
 }
 
 /* Bottom centre (#84): not one pill any more. The group is transparent with no border or side
@@ -199,8 +232,7 @@ window#waybar.demiarch-bottom .modules-right {
 window#waybar.demiarch-bottom .modules-center {
   background: transparent;
   border: none;
-  padding-left: 0;
-  padding-right: 0;
+  padding: 0;
 }
 
 /* Per-workspace pills (#84): each workspace (its button, which holds its number and its inline
@@ -214,44 +246,52 @@ window#waybar.demiarch-bottom .modules-center {
    active one can pop up into that headroom (below). */
 #workspaces button {
   margin: 4px 2px 0 2px;
-  padding: 0 2px;
+  /* 3px gradient border on the top and sides, inside the 3px outer ring (#275). */
+  padding: 3px 3px 0 3px;
   min-width: 0;
-  background: alpha(@surface, 0.88);
-  background-image: none;
-  border: 2px solid alpha(@primary, 0.35);
+  background-color: transparent;
+  background-image: linear-gradient(alpha(@surface, 0.88), alpha(@surface, 0.88)),
+    linear-gradient(45deg, @on_primary, @on_tertiary),
+    linear-gradient(rgba(0, 0, 0, 0.933), rgba(0, 0, 0, 0.933));
+  background-origin: border-box;
+  background-clip: content-box, padding-box, border-box;
+  border: 3px solid transparent;
   border-bottom: none;
-  border-radius: 1px 1px 0 0;
+  border-radius: 3px 3px 0 0;
 }
 
 /* Grouped outer corners (#45, restored in #102; #84 had made both top corners of every pill the
-   normal 10px, now 2px since #190): the inactive pills have tighter 1px top corners where they
-   face a neighbouring pill, and the normal 2px only on the top corners at the ends of the row. */
+   normal 10px, 2px after #190, 7px since #275): the inactive pills have tighter 3px top corners
+   where they face a neighbouring pill, and the normal 7px only on the top corners at the ends
+   of the row. */
 #workspaces button:first-child {
-  border-top-left-radius: 2px;
+  border-top-left-radius: 7px;
 }
 
 #workspaces button:last-child {
-  border-top-right-radius: 2px;
+  border-top-right-radius: 7px;
 }
 
-/* A single workspace pill is both ends of the row, so both of its top corners are 2px. */
+/* A single workspace pill is both ends of the row, so both of its top corners are 7px. */
 #workspaces button:first-child:last-child {
-  border-radius: 2px 2px 0 0;
+  border-radius: 7px 7px 0 0;
 }
 
 /* Inside each workspace pill, the workspace number and each open window are separate gradient
    cards, inset 4px from the pill on every side (margin: 4px 2px), 4px apart from each other.
-   Grouped corners like the other pills' cards: square top corners where a card faces a
-   neighbouring card (#190; they were 2px while the outer corners were 10px). The cards at the
-   pill's ends are concentric with the pill's top corner (#102), which is also square since #190:
-   the 2px outer corner minus the 4px inset and the 2px border is below 0.
-   The bottom corners are square like the inner cards of the bottom right pill. */
+   Grouped corners like the other pills' cards: 2px top corners where a card faces a
+   neighbouring card (#275, as before #190). The cards at the pill's ends are concentric with
+   the pill's top corner (#102): 4px where that corner is 7px, and square where it is the
+   grouped 3px.
+   The bottom corners are square like the inner cards of the bottom right pill.
+   #275: the top margin is 0, because the pill's 3px outer ring and 3px gradient border on top
+   take the place of the old 2px border plus 4px margin. */
 #workspaces .workspace-label,
 #workspaces .taskbar-window {
-  margin: 4px 2px;
+  margin: 0 2px 4px 2px;
   padding: 0 10px;
   border: none;
-  border-radius: 0;
+  border-radius: 2px 2px 0 0;
   color: @surface;
   background-color: transparent;
   background-image: linear-gradient(45deg, @primary, @tertiary);
@@ -267,7 +307,7 @@ window#waybar.demiarch-bottom .modules-center {
 }
 
 /* The number card is first in its pill, so its top left corner faces the pill's top left corner.
-   By default that corner is the grouped 4px, so the card's corner is square. */
+   By default that corner is the grouped 3px, so the card's corner is square. */
 #workspaces .workspace-label {
   border-top-left-radius: 0;
 }
@@ -289,42 +329,45 @@ window#waybar.demiarch-bottom .modules-center {
    workspace buttons themselves, not the focused window card (.taskbar-window.active) inside one.
    An empty active workspace is also shown on its number card: the gradient runs the other way
    (tertiary to primary) and the number is bold.
-   #102: the active pill's border is solid @primary, the same color as the border of open Rofi
-   windows, instead of the 35% @primary of the inactive pills. The 2px width and the hidden
-   bottom border along the screen edge (#69) stay as they are.
-   It rises above its neighbours, so both of its top corners are exposed and get the normal 2px
+   #275: the active pill's border is the 45 degree gradient of active Hyprland windows,
+   @primary to @tertiary, instead of the inactive @on_primary to @on_tertiary. The 3px width,
+   the 3px outer ring and the hidden bottom edge along the screen (#69) stay as they are.
+   It rises above its neighbours, so both of its top corners are exposed and get the normal 7px
    rounding wherever it sits in the row (#45). The :first-child and :last-child forms are
    repeated below so the active pill is more specific than the grouped corner rules above. */
 #workspaces > button.active {
   margin-top: 0;
-  border-color: @primary;
-  border-radius: 2px 2px 0 0;
+  background-image: linear-gradient(alpha(@surface, 0.88), alpha(@surface, 0.88)),
+    linear-gradient(45deg, @primary, @tertiary),
+    linear-gradient(rgba(0, 0, 0, 0.933), rgba(0, 0, 0, 0.933));
+  border-radius: 7px 7px 0 0;
 }
 
 #workspaces > button.active:first-child,
 #workspaces > button.active:last-child {
   margin-top: 0;
-  border-color: @primary;
-  border-radius: 2px 2px 0 0;
+  background-image: linear-gradient(alpha(@surface, 0.88), alpha(@surface, 0.88)),
+    linear-gradient(45deg, @primary, @tertiary),
+    linear-gradient(rgba(0, 0, 0, 0.933), rgba(0, 0, 0, 0.933));
+  border-radius: 7px 7px 0 0;
 }
 
 /* Concentric inner ends (#102): the first pill in the row, the last one, and the active pill
-   (wherever it sits) have a 2px outer top corner, so the inner cards at those pill ends get
-   the concentric radius, square since #190. On the other inactive pills the ends stay square,
-   as set above. */
+   (wherever it sits) have a 7px outer top corner, so the inner cards at those pill ends get
+   the concentric 4px (#275). On the other inactive pills the ends stay square, as set above. */
 #workspaces button:first-child .workspace-label,
 #workspaces > button.active .workspace-label {
-  border-top-left-radius: 0;
+  border-top-left-radius: 4px;
 }
 
 #workspaces button:last-child .workspace-label:only-child,
 #workspaces > button.active .workspace-label:only-child {
-  border-top-right-radius: 0;
+  border-top-right-radius: 4px;
 }
 
 #workspaces button:last-child .taskbar-window:last-child,
 #workspaces > button.active .taskbar-window:last-child {
-  border-top-right-radius: 0;
+  border-top-right-radius: 4px;
 }
 
 #workspaces button.active .workspace-label {
@@ -391,7 +434,7 @@ window#waybar.demiarch-bottom .modules-center {
 
 #workspaces button:first-child .workspace-label + .taskbar-window,
 #workspaces > button.active .workspace-label + .taskbar-window {
-  border-top-left-radius: 0;
+  border-top-left-radius: 4px;
 }
 
 /* Global app menu labels in the top left pill (#16), after the dA button and window title. */
@@ -424,8 +467,10 @@ window#waybar.demiarch-bottom .modules-center {
    on all four sides inside its outer pill (6px from the outer edge, counting the 2px border),
    and text and icons in @surface, the color of the dA mark (matugen writes it from the
    wallpaper). Inner corners are concentric with the outer pill: square where the outer pill's
-   corner is square against a screen edge, and square since #190 where it is rounded too: the
-   2px outer corner minus the 4px margin and the 2px border is below 0.
+   corner is square against a screen edge, and 4px where it is rounded (7px), as before #190
+   (#275).
+   #275: the margin on the side facing into the screen is 0, because the pill's 3px outer ring
+   and 3px gradient border there take the place of the old 2px border plus 4px margin.
    The edge-anchored outer pills (#45) and the grouped workspace cards (#45) keep their
    own shape; the workspace cards take the gradient and the mark's color for their text. */
 #custom-settings,
@@ -454,10 +499,38 @@ window#waybar.demiarch-bottom .modules-center {
   background-image: linear-gradient(45deg, @primary, @tertiary);
 }
 
-/* Top left pill (outer 0 0 2px 0): every card touches the top edge, so its top corners are
+/* Top bar cards: the bottom side faces into the screen. */
+#custom-settings,
+#custom-window-title,
+#custom-menu-0,
+#custom-menu-1,
+#custom-menu-2,
+#custom-menu-3,
+#custom-menu-4,
+#custom-menu-5,
+#custom-menu-6,
+#custom-menu-7,
+#custom-date,
+#custom-clock,
+#custom-power {
+  margin-bottom: 0;
+}
+
+/* Bottom bar cards: the top side faces into the screen. */
+#tray,
+#custom-mode,
+#custom-updates,
+#pulseaudio,
+#network,
+#bluetooth,
+#custom-notifications {
+  margin-top: 0;
+}
+
+/* Top left pill (outer 0 0 7px 0): every card touches the top edge, so its top corners are
    square; the dA settings card also touches the left edge, so its bottom left is square too. */
 #custom-settings {
-  border-radius: 0;
+  border-radius: 0 0 4px 0;
 }
 
 #custom-window-title,
@@ -469,22 +542,22 @@ window#waybar.demiarch-bottom .modules-center {
 #custom-menu-5,
 #custom-menu-6,
 #custom-menu-7 {
-  border-radius: 0;
+  border-radius: 0 0 4px 4px;
 }
 
-/* Top centre clock (outer 0 0 2px 2px): the date card and the time card (#282). */
+/* Top centre clock (outer 0 0 7px 7px): the date card and the time card (#282). */
 #custom-date,
 #custom-clock {
-  border-radius: 0;
+  border-radius: 0 0 4px 4px;
 }
 
-/* Top right power button (outer 0 0 0 2px). */
+/* Top right power button (outer 0 0 0 7px). */
 #custom-power {
   color: @surface;
-  border-radius: 0;
+  border-radius: 0 0 0 4px;
 }
 
-/* Bottom right pill (outer 2px 0 0 0): bottom corners are square against the bottom edge and
+/* Bottom right pill (outer 7px 0 0 0): bottom corners are square against the bottom edge and
    the right side is square against the right edge. The tray card is first, so its top left is
    4px; the cards after it have 4px top corners facing into the pill, and the notifications card
    is last, so its top right is square. */
@@ -494,11 +567,11 @@ window#waybar.demiarch-bottom .modules-center {
 #pulseaudio,
 #network,
 #bluetooth {
-  border-radius: 0;
+  border-radius: 4px 4px 0 0;
 }
 
 #custom-notifications {
-  border-radius: 0;
+  border-radius: 4px 0 0 0;
 }
 
 #custom-mode,
@@ -523,10 +596,19 @@ window#waybar.demiarch-bottom .modules-center {
   box-shadow: inset 0 -2px @surface;
 }
 
-/* Hover keeps the workspace pill's dark frame (the shared hover rule above would tint it). */
+/* Hover keeps the workspace pill's dark frame and gradient border (the shared hover rule above
+   would tint it). The active pill keeps its active gradient border. */
 #workspaces button:hover {
-  background: alpha(@surface, 0.88);
-  background-image: none;
+  background-color: transparent;
+  background-image: linear-gradient(alpha(@surface, 0.88), alpha(@surface, 0.88)),
+    linear-gradient(45deg, @on_primary, @on_tertiary),
+    linear-gradient(rgba(0, 0, 0, 0.933), rgba(0, 0, 0, 0.933));
+}
+
+#workspaces > button.active:hover {
+  background-image: linear-gradient(alpha(@surface, 0.88), alpha(@surface, 0.88)),
+    linear-gradient(45deg, @primary, @tertiary),
+    linear-gradient(rgba(0, 0, 0, 0.933), rgba(0, 0, 0, 0.933));
 }
 
 /* Hover swaps the gradient on the window cards, like the other cards. */
@@ -600,11 +682,11 @@ window#waybar.demiarch-bottom .modules-center {
 
 /* Grouped corners (#75): neighbouring cards inside the same outer pill have tighter corners
    where they face each other, and the concentric rounding only on the corners that face the
-   outer pill's rounded corner. Since #190 both are square.
+   outer pill's rounded corner. #275 restores 2px and 4px, as before #190.
    Waybar puts each module in a `widget` node (its event box), and
    widget:first-child / widget:last-child skip hidden modules at the ends (empty global menu
    slots, a hidden tray or update counter), so the visible outer ends keep the outer rounding. */
-/* Top left pill (outer 0 0 2px 0): bottom corners face into the screen. */
+/* Top left pill (outer 0 0 7px 0): bottom corners face into the screen. */
 #custom-window-title,
 #custom-menu-0,
 #custom-menu-1,
@@ -614,13 +696,13 @@ window#waybar.demiarch-bottom .modules-center {
 #custom-menu-5,
 #custom-menu-6,
 #custom-menu-7 {
-  border-radius: 0;
+  border-radius: 0 0 2px 2px;
 }
 
 /* The dA settings card is always first and touches the left edge, so its bottom left stays
    square; its bottom right faces the window title. */
 #custom-settings {
-  border-radius: 0;
+  border-radius: 0 0 2px 0;
 }
 
 window#waybar.demiarch-top .modules-left > widget:last-child > #custom-settings,
@@ -633,10 +715,10 @@ window#waybar.demiarch-top .modules-left > widget:last-child > #custom-menu-4,
 window#waybar.demiarch-top .modules-left > widget:last-child > #custom-menu-5,
 window#waybar.demiarch-top .modules-left > widget:last-child > #custom-menu-6,
 window#waybar.demiarch-top .modules-left > widget:last-child > #custom-menu-7 {
-  border-bottom-right-radius: 0;
+  border-bottom-right-radius: 4px;
 }
 
-/* Bottom right pill (outer 2px 0 0 0): top corners face into the screen, the right side is
+/* Bottom right pill (outer 7px 0 0 0): top corners face into the screen, the right side is
    square against the right edge. */
 #tray,
 #custom-mode,
@@ -645,7 +727,7 @@ window#waybar.demiarch-top .modules-left > widget:last-child > #custom-menu-7 {
 #network,
 #bluetooth,
 #custom-notifications {
-  border-radius: 0;
+  border-radius: 2px 2px 0 0;
 }
 
 window#waybar.demiarch-bottom .modules-right > widget:first-child > #tray,
@@ -655,7 +737,7 @@ window#waybar.demiarch-bottom .modules-right > widget:first-child > #pulseaudio,
 window#waybar.demiarch-bottom .modules-right > widget:first-child > #network,
 window#waybar.demiarch-bottom .modules-right > widget:first-child > #bluetooth,
 window#waybar.demiarch-bottom .modules-right > widget:first-child > #custom-notifications {
-  border-top-left-radius: 0;
+  border-top-left-radius: 4px;
 }
 
 window#waybar.demiarch-bottom .modules-right > widget:last-child > #tray,
@@ -702,14 +784,32 @@ window#waybar.demiarch-bottom .modules-right > widget:last-child > #custom-notif
 }
 
 /* The outer ends get 2px more from the pill itself (padding), because GTK 3 ignores margins on
-   the modules' widget event boxes. */
-window#waybar.demiarch-top .modules-left,
-window#waybar.demiarch-top .modules-center,
-window#waybar.demiarch-top .modules-right,
-window#waybar.demiarch-bottom .modules-left,
+   the modules' widget event boxes. #275: a side facing into the screen uses its padding for the
+   3px gradient border, so it is 3px; a side against a screen edge has no padding, because the
+   gradient layer would show in it. */
+window#waybar.demiarch-top .modules-left {
+  padding-left: 0;
+  padding-right: 3px;
+}
+
+window#waybar.demiarch-top .modules-center {
+  padding-left: 3px;
+  padding-right: 3px;
+}
+
+window#waybar.demiarch-top .modules-right {
+  padding-left: 3px;
+  padding-right: 0;
+}
+
+window#waybar.demiarch-bottom .modules-left {
+  padding-left: 0;
+  padding-right: 3px;
+}
+
 window#waybar.demiarch-bottom .modules-right {
-  padding-left: 2px;
-  padding-right: 2px;
+  padding-left: 3px;
+  padding-right: 0;
 }
 
 /* Tray context menus (#189), such as Steam's tray menu. Waybar is a GTK3 program, and these
@@ -776,22 +876,22 @@ menuitem radio {
    sit side by side in the top centre pill. They take the inner card look from the shared card
    rules above (gradient, 4px inset, 2px side margins, so 4px between the two cards). This block
    only sets their corners, so it stays self-contained if the pill radii change: the pill is
-   flush with the top edge (outer 0 0 2px 2px), so both cards' top corners are square; the date
+   flush with the top edge (outer 0 0 7px 7px), so both cards' top corners are square; the date
    card's bottom left and the time card's bottom right are the outer ends, concentric with the
-   pill's bottom corners (square since #190); the date card's bottom right and the time card's
-   bottom left face each other and are the grouped inner corners (square since #190). */
+   pill's bottom corners (4px since #275); the date card's bottom right and the time card's
+   bottom left face each other and are the grouped inner corners (2px since #275). */
 window#waybar.demiarch-top .modules-center > widget > #custom-date {
   border-radius: 0;
   border-top-left-radius: 0;
   border-top-right-radius: 0;
-  border-bottom-left-radius: 0;
-  border-bottom-right-radius: 0;
+  border-bottom-left-radius: 4px;
+  border-bottom-right-radius: 2px;
 }
 
 window#waybar.demiarch-top .modules-center > widget > #custom-clock {
   border-radius: 0;
   border-top-left-radius: 0;
   border-top-right-radius: 0;
-  border-bottom-left-radius: 0;
-  border-bottom-right-radius: 0;
+  border-bottom-left-radius: 2px;
+  border-bottom-right-radius: 4px;
 }

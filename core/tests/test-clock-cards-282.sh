@@ -95,10 +95,16 @@ date_rule=$(rule 'window#waybar.demiarch-top .modules-center > widget > #custom-
 time_rule=$(rule 'window#waybar.demiarch-top .modules-center > widget > #custom-clock')
 expect "date card corner rule is scoped to the top centre pill" yes "$([[ -n $date_rule ]] && echo yes || echo no)"
 expect "time card corner rule is scoped to the top centre pill" yes "$([[ -n $time_rule ]] && echo yes || echo no)"
-for corner in top-left top-right bottom-left bottom-right; do
+# #275: top corners stay square against the top screen edge; the outer bottom ends are the
+# concentric 4px, and the bottom corners facing the other card are the grouped 2px.
+for corner in top-left top-right; do
   expect "date card $corner corner is set explicitly" yes "$(grep -qx "  border-$corner-radius: 0;" <<<"$date_rule" && echo yes || echo no)"
   expect "time card $corner corner is set explicitly" yes "$(grep -qx "  border-$corner-radius: 0;" <<<"$time_rule" && echo yes || echo no)"
 done
+expect "date card bottom left corner is the concentric 4px (#275)" yes "$(grep -qx '  border-bottom-left-radius: 4px;' <<<"$date_rule" && echo yes || echo no)"
+expect "date card bottom right corner is the grouped 2px (#275)" yes "$(grep -qx '  border-bottom-right-radius: 2px;' <<<"$date_rule" && echo yes || echo no)"
+expect "time card bottom left corner is the grouped 2px (#275)" yes "$(grep -qx '  border-bottom-left-radius: 2px;' <<<"$time_rule" && echo yes || echo no)"
+expect "time card bottom right corner is the concentric 4px (#275)" yes "$(grep -qx '  border-bottom-right-radius: 4px;' <<<"$time_rule" && echo yes || echo no)"
 expect "the clock card rules come after the shared card rules" yes \
   "$([[ $(grep -n '^window#waybar.demiarch-top .modules-center > widget > #custom-date {' "$css" | cut -d: -f1) -gt $(grep -n '^#custom-settings,$' "$css" | head -1 | cut -d: -f1) ]] && echo yes || echo no)"
 expect "no #clock selector is left" 0 "$(grep -c '#clock' "$css" || true)"
