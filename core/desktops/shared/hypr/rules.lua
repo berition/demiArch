@@ -178,7 +178,7 @@ hl.layer_rule({ name = "bar-panel-backdrop-dim", match = { namespace = "^demiarc
 -- ("bar.sh restart", which demiarch update runs) fades the old bars out and the new ones in (#273).
 hl.layer_rule({ name = "bar-blur", match = { namespace = "^waybar$" }, blur = true, ignore_alpha = 0.3, animation = "fade" })
 hl.layer_rule({ name = "calendar-panel-blur", match = { namespace = "^demiarch-calendar$" }, blur = true, ignore_alpha = 0.3 })
-hl.layer_rule({ name = "display-identify-overlay", match = { namespace = "^demiarch-display-identify$" }, blur = true, ignore_alpha = 0.2, animation = "fade" })
+hl.layer_rule({ name = "display-identify-overlay", match = { namespace = "^demiarch-display-identify$" }, blur = true, ignore_alpha = 0.2 })
 hl.layer_rule({
   name = "notifications-blur",
   match = { namespace = "^swaync-(control-center|notification-window)$" },
