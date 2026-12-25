@@ -243,6 +243,36 @@ def bar_runtime_dir():
     return os.path.join(runtime_dir(), "demiarch-bar")
 
 
+def unix_signal_add(priority, signum, handler):
+    """Register a Unix signal handler on the GLib main loop.
+
+    GLib.unix_signal_add is deprecated in favor of GLibUnix. Depending on the GLib and
+    PyGObject versions, GLibUnix exposes the priority-taking call as signal_add or only as
+    signal_add_full (signal_add itself takes no priority and is not introspectable).
+    Fall back to GLib.unix_signal_add when GLibUnix is unavailable.
+    """
+    glib_unix = None
+    try:
+        import gi
+
+        gi.require_version("GLibUnix", "2.0")
+        from gi.repository import GLibUnix as glib_unix
+    except (ImportError, ValueError):
+        glib_unix = None
+    if glib_unix is not None:
+        for name in ("signal_add", "signal_add_full"):
+            add = getattr(glib_unix, name, None)
+            if not callable(add):
+                continue
+            try:
+                return add(priority, signum, handler)
+            except TypeError:
+                continue
+    from gi.repository import GLib
+
+    return GLib.unix_signal_add(priority, signum, handler)
+
+
 def pid_file_path():
     return os.path.join(bar_runtime_dir(), "pid")
 
@@ -2592,10 +2622,10 @@ def run_bar_daemon():
                 )
 
         def _setup_signals(self):
-            GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGUSR1, self._on_toggle_signal)
-            GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGUSR2, self._on_reload_signal)
-            GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGTERM, self._on_quit_signal)
-            GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGINT, self._on_quit_signal)
+            unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGUSR1, self._on_toggle_signal)
+            unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGUSR2, self._on_reload_signal)
+            unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGTERM, self._on_quit_signal)
+            unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGINT, self._on_quit_signal)
             # GLib.unix_signal_add rejects SIGRTMIN+8/9/10; use RealtimeSignalBridge + IO watch.
             self._rt_bridge.register(SIG_UPDATES, self._on_updates_signal)
             self._rt_bridge.register(SIG_MODE, self._on_mode_signal)
