@@ -453,11 +453,14 @@ fi
 check_corner_panel_height() {
   local runtime=$work/corner-height
   mkdir -p "$runtime"
-  PYTHONDONTWRITEBYTECODE=1 XDG_RUNTIME_DIR=$runtime timeout 60 xvfb-run -a python3 - \
+  # A tall screen so content can grow past the old fixed 620/640px cap (#247).
+  PYTHONDONTWRITEBYTECODE=1 XDG_RUNTIME_DIR=$runtime timeout 120 \
+    xvfb-run -a -s '-screen 0 1280x1024x24' python3 - \
     "$shared/hypr" <<'PY'
 import importlib.util
 import os
 import sys
+import time
 
 here = sys.argv[1]
 sys.path.insert(0, here)
@@ -477,51 +480,133 @@ def load(name):
     return module
 
 
-def pump():
-    for _ in range(20):
-        while Gtk.events_pending():
-            Gtk.main_iteration_do(False)
+def pump(seconds=0.4):
+    # Process idle handlers too: refits and async renders run from idle callbacks.
+    end = time.monotonic() + seconds
+    context = GLib.MainContext.default()
+    while time.monotonic() < end:
+        while context.pending():
+            context.iteration(False)
+        time.sleep(0.005)
 
 
-# Intended corner sizes after open_settings_window caps width at 460 and height at 640.
+def args_for(name):
+    if name == "bluetooth":
+        return (dg, Gtk, GLib)
+    if name == "network-manager":
+        return (dg, Gtk, Gdk, GLib)
+    return (dg, Gtk, Gdk)
+
+
+def add_rows(app, count, height=60):
+    rows = []
+    for i in range(count):
+        row = Gtk.Button(label=f"row {i}")
+        row.set_size_request(-1, height)
+        app.body.pack_start(row, False, False, 0)
+        row.show_all()
+        rows.append(row)
+    return rows
+
+
+def remove_rows(app, rows):
+    for row in rows:
+        app.body.remove(row)
+
+
+screen_h = Gdk.Screen.get_default().get_height()
+avail = screen_h - dg.BAR_HEIGHT
+assert avail > 640, f"test screen is too short: available height {avail}"
+
+# Corner widths after open_settings_window caps width at 460. Height follows the
+# content up to the active monitor's available height (#247).
 panels = (
     ("sound", "SoundWindow", 440, 620),
     ("network-manager", "NetworkManagerWindow", 460, 640),
     ("bluetooth", "BluetoothWindow", 440, 620),
 )
 
-for name, cls_name, want_w, want_h in panels:
-    module = load(name)
-    cls = getattr(module, cls_name)
-    if name == "bluetooth":
-        args = (dg, Gtk, GLib)
-    elif name == "network-manager":
-        args = (dg, Gtk, Gdk, GLib)
-    else:
-        args = (dg, Gtk, Gdk)
+for name, cls_name, want_w, old_h in panels:
+    cls = getattr(load(name), cls_name)
+    args = args_for(name)
 
     app = cls(*args, anchor="southeast")
     win = app.win
     assert isinstance(win, dg.CornerPanelWindow), f"{name}: anchored launch is not a corner panel"
     win.show_all()
-    pump()
+    pump(0.8)
     # gtk-layer-shell sizes the surface from the size request. xvfb is X11, so
     # layer-shell is not active, but the request is what the Wayland surface uses.
-    pref_h = tuple(win.get_preferred_height())
-    pref_w = tuple(win.get_preferred_width())
     req = tuple(win.get_size_request())
-    assert req == (want_w, want_h), f"{name}: size request {req}, expected {(want_w, want_h)}"
-    assert pref_h[0] >= want_h and pref_h[1] >= want_h, (
-        f"{name}: anchored preferred height {pref_h} is below {want_h}")
-    assert pref_w[0] >= want_w, (
-        f"{name}: anchored preferred width {pref_w} is below {want_w}")
-    alloc = win.get_allocation()
-    assert alloc.height >= want_h, f"{name}: allocated height {alloc.height} is below {want_h}"
-    scroll_h = app.scroll.get_allocation().height
-    assert scroll_h >= want_h - 120, (
-        f"{name}: scrolled body height {scroll_h} is clipped (panel wants {want_h})")
+    size = tuple(win.get_size())
+    compact_h = size[1]
+    child_nat = win.get_child().get_preferred_height()[1]
+    assert req[0] == want_w, f"{name}: width request {req}, expected {want_w}"
+    assert size[0] == want_w, f"{name}: width {size[0]}, expected {want_w}"
+    # (a) compact content stays compact, and the panel still does not collapse (#225).
+    assert compact_h < old_h - 200, (
+        f"{name}: compact panel height {compact_h} is not well below the old {old_h}")
+    assert compact_h >= 80, f"{name}: compact panel collapsed to {compact_h}"
+    assert req[1] == compact_h, f"{name}: size request {req} does not match height {compact_h}"
+    assert compact_h == child_nat, (
+        f"{name}: compact panel height {compact_h} does not fit its content {child_nat}")
+    assert win.get_allocation().height == compact_h, (
+        f"{name}: allocated height {win.get_allocation().height} != {compact_h}")
+
+    # (c) rows added after opening grow the panel past the old fixed cap.
+    rows = add_rows(app, 8)
+    pump()
+    grown_h = win.get_size()[1]
+    assert grown_h > old_h, (
+        f"{name}: panel stayed at {grown_h} after rows were added (old cap {old_h})")
+    assert grown_h > compact_h, f"{name}: panel did not grow from {compact_h}"
+    assert grown_h <= avail, f"{name}: panel height {grown_h} exceeds available {avail}"
+    assert tuple(win.get_size_request()) == (want_w, grown_h), (
+        f"{name}: size request {tuple(win.get_size_request())} does not match grown height {grown_h}")
+    assert grown_h == win.get_child().get_preferred_height()[1], (
+        f"{name}: grown panel height {grown_h} does not fit its content")
+
+    # (d) content taller than the screen caps at the available monitor height and scrolls.
+    rows += add_rows(app, 30)
+    pump()
+    capped_h = win.get_size()[1]
+    assert capped_h == avail, (
+        f"{name}: tall panel height {capped_h}, expected available height {avail}")
+    assert tuple(win.get_size_request()) == (want_w, avail), (
+        f"{name}: capped size request {tuple(win.get_size_request())}, expected {(want_w, avail)}")
+    vadj = app.scroll.get_vadjustment()
+    assert vadj.get_upper() > vadj.get_page_size() + 1, (
+        f"{name}: tall content does not scroll (upper {vadj.get_upper()}, page {vadj.get_page_size()})")
+    assert app.scroll.get_max_content_height() > 0, f"{name}: scrolled body was not capped"
+
+    # Removing rows shrinks the panel back: first below the cap, then to compact.
+    remove_rows(app, rows[8:])
+    pump()
+    back_h = win.get_size()[1]
+    assert back_h == grown_h, f"{name}: panel height {back_h} did not return to {grown_h}"
+    remove_rows(app, rows[:8])
+    pump()
+    shrunk_h = win.get_size()[1]
+    assert shrunk_h == compact_h, (
+        f"{name}: panel height {shrunk_h} did not shrink back to compact {compact_h}")
+    assert tuple(win.get_size_request()) == (want_w, compact_h), (
+        f"{name}: size request {tuple(win.get_size_request())} did not shrink back")
+    assert app.scroll.get_max_content_height() == -1, f"{name}: scrolled body stayed capped"
     win.hide()
 
+    # (b) content that is already tall before opening grows past the old cap on open.
+    app = cls(*args, anchor="southeast")
+    win = app.win
+    pump(0.8)  # let the asynchronous first refresh render before adding rows
+    add_rows(app, 8)
+    win.show_all()
+    pump(0.8)
+    open_h = win.get_size()[1]
+    assert old_h < open_h <= avail, (
+        f"{name}: panel opened at {open_h}, expected between {old_h} and {avail}")
+    win.hide()
+
+    # (e) floating windows are unaffected.
     floating = cls(*args, anchor=None)
     fwin = floating.win
     assert isinstance(fwin, dg.SettingsWindow), f"{name}: unanchored launch is not a floating window"
@@ -529,9 +614,16 @@ for name, cls_name, want_w, want_h in panels:
     assert tuple(fwin.get_size_request()) == (-1, -1), (
         f"{name}: floating window gained a size request {tuple(fwin.get_size_request())}")
     fwin.show_all()
+    pump(0.8)
+    fsize = tuple(fwin.get_size())
+    add_rows(floating, 30)
     pump()
+    assert tuple(fwin.get_size()) == fsize, (
+        f"{name}: floating window resized from {fsize} to {tuple(fwin.get_size())}")
+    assert tuple(fwin.get_size_request()) == (-1, -1), (
+        f"{name}: floating window gained a size request {tuple(fwin.get_size_request())}")
     fpref = tuple(fwin.get_preferred_height())
-    assert fpref[0] < want_h, (
+    assert fpref[0] < old_h, (
         f"{name}: floating window preferred height {fpref} was forced to the corner size")
     fwin.hide()
 
@@ -540,7 +632,7 @@ PY
 }
 
 if command -v xvfb-run >/dev/null && python3 -c 'import gi; gi.require_version("Gtk", "3.0")' 2>/dev/null; then
-  check "corner panels: anchored Sound, Network and Bluetooth keep their intended height (#225)" \
+  check "corner panels: anchored Sound, Network and Bluetooth fit their content up to the screen height (#225, #247)" \
     check_corner_panel_height
 else
   echo "  SKIP  xvfb-run or GTK3 is missing; anchored corner panel height was not checked"

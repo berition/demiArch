@@ -47,6 +47,7 @@ from gi.repository import Gdk, Gio, GLib, Gtk  # noqa: E402
 
 APP_CLASS = "org.demiarch.float"
 PANEL_CLASS = "org.demiarch.panel"
+BAR_HEIGHT = 44  # both Waybar bars are 44px tall
 PANEL_NAMESPACE = "demiarch-bar-panel"
 BACKDROP_NAMESPACE = "demiarch-bar-panel-backdrop"
 ANCHORS = (
@@ -593,12 +594,18 @@ class CornerPanelWindow(Gtk.Window):
         self.anchor = anchor if anchor in ANCHORS else "southeast"
         self.app_id = app_id
         self.set_default_size(width, height)
-        # gtk-layer-shell sizes the layer surface from the window's size request, not
-        # from set_default_size. The scrolled body asks for only its minimum height, so
-        # without an explicit request the anchored panel collapses to a short strip.
-        # A normal floating window still honours set_default_size; this request only
-        # sets the minimum, so the fallback corner window keeps the same size.
-        self.set_size_request(width, height)
+        self._panel_width = width
+        self._fit_pending = False
+        self._fitting = False
+        self._fitted_height = None
+        self._watched_scrolls = set()
+        # gtk-layer-shell sizes the layer surface from the window's allocation, which
+        # follows the size request rather than set_default_size. The scrolled body asks
+        # for only its minimum height, so without an explicit request the anchored panel
+        # collapses to a short strip (#225). Keep the width request, and set the height
+        # request from the content in _fit_height: compact when the content is short,
+        # growing up to the active monitor's available height, then scrolling (#247).
+        self.set_size_request(width, -1)
         self.set_decorated(False)
         style(self, "demiarch-panel", "demiarch-settings")
         self._backdrop = None
@@ -628,9 +635,143 @@ class CornerPanelWindow(Gtk.Window):
         self.connect("destroy", self._on_destroy)
         self.connect("key-press-event", self.on_key_press)
         self.connect("focus-out-event", self._on_focus_out)
+        self.connect("check-resize", self._on_check_resize)
         write_panel_pid(app_id)
         # gtk-layer-shell requires init before the window is realized.
         self._place()
+
+    def _show_descendants(self, widget):
+        """Show every child without mapping the panel itself."""
+        if isinstance(widget, Gtk.Container):
+            for child in widget.get_children():
+                child.show_all()
+        titlebar = self.get_titlebar() if widget is self else None
+        if titlebar is not None:
+            titlebar.show_all()
+
+    def _scrolled_windows(self, widget, found):
+        if isinstance(widget, Gtk.ScrolledWindow):
+            found.append(widget)
+        if isinstance(widget, Gtk.Container):
+            for child in widget.get_children():
+                self._scrolled_windows(child, found)
+        return found
+
+    def available_height(self):
+        """Active monitor height minus the bar on the opposite edge."""
+        monitor, _ = _monitor_for_pointer()
+        height = monitor.get_geometry().height if monitor is not None else 0
+        if height <= 0:
+            screen = self.get_screen() or Gdk.Screen.get_default()
+            height = screen.get_height() if screen is not None else 0
+        if height <= 0:
+            return 640
+        return max(1, height - BAR_HEIGHT)
+
+    def _fit_height(self):
+        """Size the panel to its content, capped at the active monitor's available height.
+
+        The scrolled areas propagate their natural height, so the panel's natural height
+        follows its content. The size request is set to that height (never above the
+        available monitor height), which keeps the layer surface from collapsing (#225)
+        without forcing the old fixed height. Taller content is capped and scrolls.
+
+        Properties are only changed when the fitted result differs, so fitting does not
+        queue another resize and refit in a loop while the panel is open.
+        """
+        if self._fitting:
+            return
+        self._fitting = True
+        try:
+            width = self._panel_width
+            scrolls = self._scrolled_windows(self, [])
+            for scroll in scrolls:
+                if not scroll.get_propagate_natural_height():
+                    scroll.set_propagate_natural_height(True)
+            # The window's own preferred height is at least its height size request, so
+            # it cannot report a shrink. The child box follows the content instead.
+            child = self.get_child()
+            if child is None:
+                return
+            natural = child.get_preferred_height()[1]
+            if natural <= 0:
+                return
+            # A capped scrolled area reports the capped height; add back what its
+            # content still needs so the unconstrained height is known.
+            unconstrained = {}
+            for scroll in scrolls:
+                inner = scroll.get_child()
+                inner_nat = inner.get_preferred_height()[1] if inner is not None else 0
+                scroll_nat = scroll.get_preferred_height()[1]
+                unconstrained[scroll] = max(scroll_nat, inner_nat)
+                natural += max(0, inner_nat - scroll_nat)
+            avail = self.available_height()
+            if natural <= avail:
+                # Content fits: let the scrolled areas ask for their full height again.
+                for scroll in scrolls:
+                    if scroll.get_max_content_height() != -1:
+                        scroll.set_max_content_height(-1)
+            elif scrolls:
+                overflow = natural - avail
+                for scroll in scrolls:
+                    wanted = max(1, unconstrained[scroll] - overflow)
+                    if scroll.get_max_content_height() != wanted:
+                        scroll.set_max_content_height(wanted)
+                natural = child.get_preferred_height()[1]
+                for scroll in scrolls:
+                    inner = scroll.get_child()
+                    inner_nat = inner.get_preferred_height()[1] if inner is not None else 0
+                    natural += max(0, inner_nat - scroll.get_preferred_height()[1])
+            target = max(1, min(natural, avail))
+            if tuple(self.get_size_request()) != (width, target):
+                self.set_size_request(width, target)
+            if self._fitted_height != target:
+                self._fitted_height = target
+                self.set_default_size(width, target)
+            if self.get_mapped() and self.get_size()[1] != target:
+                self.resize(width, target)
+        finally:
+            self._fitting = False
+
+    def _schedule_refit(self):
+        if self._fitting or self._fit_pending:
+            return
+        self._fit_pending = True
+        GLib.idle_add(self._refit)
+
+    def _on_check_resize(self, *_):
+        if not self.get_mapped():
+            return
+        self._schedule_refit()
+
+    def _on_content_changed(self, *_):
+        """Refit when a scrolled area's content grows or shrinks after opening.
+
+        Rows added with Gtk.Box.pack_start change the scrolled window's adjustment
+        without necessarily resizing the panel, so the adjustment change is the
+        reliable signal for content that arrives asynchronously (#247).
+        """
+        if not self.get_mapped():
+            return
+        self._schedule_refit()
+
+    def _watch_scroll(self, scroll):
+        if scroll in self._watched_scrolls:
+            return
+        self._watched_scrolls.add(scroll)
+        scroll.get_vadjustment().connect("changed", self._on_content_changed)
+        scroll.connect("check-resize", self._on_content_changed)
+
+    def _watch_scrolls(self):
+        for scroll in self._scrolled_windows(self, []):
+            self._watch_scroll(scroll)
+
+    def _refit(self):
+        self._fit_pending = False
+        if self.get_mapped():
+            self._watch_scrolls()
+            self._fit_height()
+        return False
 
     def set_hold_open(self, hold):
         """Keep the panel open while a typing step is showing."""
@@ -669,6 +810,11 @@ class CornerPanelWindow(Gtk.Window):
             ctx.remove_class("error")
 
     def show_all(self):
+        if not self.get_mapped():
+            # Measure before the window is mapped so it opens at the fitted height.
+            self._show_descendants(self)
+            self._watch_scrolls()
+            self._fit_height()
         super().show_all()
         self._place()
         if self._backdrop is None:
@@ -749,6 +895,8 @@ class CornerPanelWindow(Gtk.Window):
 def open_settings_window(title, width, height, subtitle=None, anchor=None, app_id="settings"):
     """A floating SettingsWindow, or a corner panel when opened from the bar."""
     if anchor:
-        return CornerPanelWindow(title, width=min(width, 460), height=min(height, 640),
+        # Height is fitted to the content up to the monitor height (#247); the passed
+        # height is only the initial default before the panel is shown.
+        return CornerPanelWindow(title, width=min(width, 460), height=height,
                                  subtitle=subtitle, anchor=anchor, app_id=app_id)
     return SettingsWindow(title, width, height, subtitle=subtitle)
