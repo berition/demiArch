@@ -1408,5 +1408,202 @@ converge_ge_proton_failures_and_foreign() {
 check "converge: a failed GE-Proton download or bad checksum changes nothing; a foreign folder of the pinned version is kept (#111)" \
   converge_ge_proton_failures_and_foreign
 
+# ──────────────────────────────────────────── live session refresh on converge (#223) ──
+# live_setup: a fake account that is this user (so "id -u NAME" works), with stub bar.sh and
+# config-errors.sh linked into its ~/.config/hypr that record their arguments and environment.
+live_setup() {
+  fresh_machine
+  DEMIARCH_STATE_FILE=$FAKE/root/etc/demiarch/state.conf state_set DEMIARCH_USER="$(id -un)"
+  printf '%s:x:%s:%s::%s:/bin/bash\n' "$(id -un)" "$(id -u)" "$(id -g)" "$FAKE/home/alex" > "$FAKE/passwd"
+  mkdir -p "$FAKE/home/alex/.config/hypr" "$FAKE/roots"
+  cat > "$TOOLBOX/desktops/shared/hypr/bar.sh" <<'STUB'
+#!/usr/bin/env bash
+echo "bar $*" >> "$FAKE/live-calls"
+{
+  printf 'HOME=%s\nUSER=%s\nLOGNAME=%s\n' "$HOME" "$USER" "${LOGNAME-unset}"
+  printf 'XDG_RUNTIME_DIR=%s\n' "${XDG_RUNTIME_DIR-unset}"
+  printf 'WAYLAND_DISPLAY=%s\n' "${WAYLAND_DISPLAY-unset}"
+  printf 'HYPRLAND_INSTANCE_SIGNATURE=%s\n' "${HYPRLAND_INSTANCE_SIGNATURE-unset}"
+  printf 'DBUS_SESSION_BUS_ADDRESS=%s\n' "${DBUS_SESSION_BUS_ADDRESS-unset}"
+} > "$FAKE/bar-env"
+[[ -z ${LIVE_BAR_FAIL:-} ]] || exit 1
+[[ -z ${LIVE_BAR_HANG:-} ]] || exec sleep 300
+STUB
+  cat > "$TOOLBOX/desktops/shared/hypr/config-errors.sh" <<'STUB'
+#!/usr/bin/env bash
+echo "config-errors $*" >> "$FAKE/live-calls"
+echo "$$" >> "$FAKE/watch-pids"
+{
+  printf 'HOME=%s\nUSER=%s\n' "$HOME" "$USER"
+  printf 'XDG_RUNTIME_DIR=%s\n' "${XDG_RUNTIME_DIR-unset}"
+  printf 'HYPRLAND_INSTANCE_SIGNATURE=%s\n' "${HYPRLAND_INSTANCE_SIGNATURE-unset}"
+} > "$FAKE/watch-env"
+[[ -z ${LIVE_WATCH_FAIL:-} ]] || exit 1
+exec sleep 60
+STUB
+  chmod +x "$TOOLBOX/desktops/shared/hypr/bar.sh" "$TOOLBOX/desktops/shared/hypr/config-errors.sh"
+  ln -s "$TOOLBOX/desktops/shared/hypr/bar.sh" "$FAKE/home/alex/.config/hypr/bar.sh"
+  ln -s "$TOOLBOX/desktops/shared/hypr/config-errors.sh" "$FAKE/home/alex/.config/hypr/config-errors.sh"
+  # runuser stub: records the call and runs the command as this user.
+  cat > "$FAKE/roots/runuser" <<'STUB'
+#!/usr/bin/env bash
+printf 'runuser %s\n' "$*" >> "$FAKE/runuser-calls"
+[[ $1 == -u && $3 == -- ]] || exit 1
+shift 3
+exec "$@"
+STUB
+  chmod +x "$FAKE/roots/runuser"
+  rm -f "$FAKE"/live-calls "$FAKE"/bar-env "$FAKE"/watch-env "$FAKE"/watch-pids "$FAKE"/runuser-calls
+}
+
+# live_session: a runtime directory of this user with a bus, a Wayland socket and a Hyprland instance.
+live_session() {
+  local rt
+  rt=$FAKE/run/$(id -u)
+  mkdir -p "$rt/hypr/sig-live"
+  python3 -c 'import socket,sys
+for p in sys.argv[1:]:
+    s = socket.socket(socket.AF_UNIX); s.bind(p); s.close()' \
+    "$rt/bus" "$rt/wayland-1" "$rt/hypr/sig-live/.socket.sock"
+}
+
+# live_refresh [NAME=VALUE...]: call desktop_refresh_live_session the way converge does after it
+# has put the config in place: DEMIARCH_DESTDIR empty, the session environment stripped as sudo
+# leaves it, and the runtime directories under the fake $FAKE/run. ROOT=1 runs it as root would
+# (inside "unshare -r", as the rebuild tests do), where it goes through the mocked runuser.
+live_refresh() {
+  local rc=0
+  local -a as_root=()
+  if [[ ${ROOT:-} == 1 ]]; then as_root=(unshare -r); fi
+  env -u XDG_RUNTIME_DIR -u DBUS_SESSION_BUS_ADDRESS -u WAYLAND_DISPLAY -u HYPRLAND_INSTANCE_SIGNATURE \
+    PATH="$FAKE/roots:$stubs:$PATH" HOME="$FAKE/home/alex" USER="$(id -un)" \
+    DEMIARCH_ROOT="$TOOLBOX" DEMIARCH_DESTDIR= DEMIARCH_USER="$(id -un)" DEMIARCH_PROFILE=floating \
+    DEMIARCH_RUN_USER_ROOT="$FAKE/run" NO_COLOR=1 FAKE="$FAKE" "$@" \
+    "${as_root[@]}" bash -c 'source "$DEMIARCH_ROOT/lib/common.sh"; source "$DEMIARCH_ROOT/lib/desktop.sh"; desktop_refresh_live_session' \
+    > "$FAKE/out" 2>&1 < /dev/null || rc=$?
+  return "$rc"
+}
+
+live_cleanup() {
+  local p
+  for p in $(cat "$FAKE/watch-pids" 2>/dev/null); do kill "$p" 2>/dev/null || true; done
+}
+
+live_wait_for_watch() {
+  local i
+  for (( i = 0; i < 50; i++ )); do
+    grep -q '^config-errors watch' "$FAKE/live-calls" 2>/dev/null && return 0
+    sleep 0.1
+  done
+  return 1
+}
+
+live_refresh_active_session() {
+  local rc=0 start elapsed root
+  for root in 0 1; do
+    if (( root )) && ! unshare -r true 2>/dev/null; then echo "skipped root case: unshare -r unavailable"; continue; fi
+    live_setup; live_session
+    start=$SECONDS
+    rc=0; ROOT=$root live_refresh || rc=$?
+    elapsed=$(( SECONDS - start ))
+    (( rc == 0 )) || { cat "$FAKE/out"; live_cleanup; return 1; }
+    live_wait_for_watch || { echo "root=$root: watcher not started"; cat "$FAKE/out" "$FAKE/live-calls" 2>/dev/null; live_cleanup; return 1; }
+    grep -qx 'bar restart' "$FAKE/live-calls" || { cat "$FAKE/live-calls"; live_cleanup; return 1; }
+    if (( root )); then
+      [[ $(grep -c "^runuser -u $(id -un) -- " "$FAKE/runuser-calls") == 2 ]] || { cat "$FAKE/runuser-calls"; live_cleanup; return 1; }
+    else
+      [[ ! -e $FAKE/runuser-calls ]] || { live_cleanup; return 1; }
+    fi
+    grep -qx "HOME=$FAKE/home/alex" "$FAKE/bar-env" || { cat "$FAKE/bar-env"; live_cleanup; return 1; }
+    grep -qx "USER=$(id -un)" "$FAKE/bar-env" || { cat "$FAKE/bar-env"; live_cleanup; return 1; }
+    grep -qx "XDG_RUNTIME_DIR=$FAKE/run/$(id -u)" "$FAKE/bar-env" || { cat "$FAKE/bar-env"; live_cleanup; return 1; }
+    grep -qx 'WAYLAND_DISPLAY=wayland-1' "$FAKE/bar-env" || { cat "$FAKE/bar-env"; live_cleanup; return 1; }
+    grep -qx 'HYPRLAND_INSTANCE_SIGNATURE=sig-live' "$FAKE/bar-env" || { cat "$FAKE/bar-env"; live_cleanup; return 1; }
+    grep -qx "DBUS_SESSION_BUS_ADDRESS=unix:path=$FAKE/run/$(id -u)/bus" "$FAKE/bar-env" || { cat "$FAKE/bar-env"; live_cleanup; return 1; }
+    grep -qx "XDG_RUNTIME_DIR=$FAKE/run/$(id -u)" "$FAKE/watch-env" || { cat "$FAKE/watch-env"; live_cleanup; return 1; }
+    grep -qx 'HYPRLAND_INSTANCE_SIGNATURE=sig-live' "$FAKE/watch-env" || { cat "$FAKE/watch-env"; live_cleanup; return 1; }
+    # the watcher keeps running, detached, and the refresh did not wait for it
+    (( elapsed < 30 )) || { live_cleanup; return 1; }
+    kill -0 "$(tail -n1 "$FAKE/watch-pids")" 2>/dev/null || { live_cleanup; return 1; }
+    live_cleanup
+  done
+}
+
+live_refresh_skips() {
+  local rc=0
+  # dry run
+  live_setup; live_session
+  live_refresh DEMIARCH_DRY_RUN=1 || rc=$?
+  (( rc == 0 )) || { cat "$FAKE/out"; return 1; }
+  sleep 0.5; [[ ! -e $FAKE/live-calls ]] || { echo "dry run refreshed"; live_cleanup; return 1; }
+  # --skip-configs
+  live_setup; live_session
+  live_refresh DEMIARCH_SKIP_CONFIGS=1 || { cat "$FAKE/out"; return 1; }
+  sleep 0.5; [[ ! -e $FAKE/live-calls ]] || { echo "skip-configs refreshed"; live_cleanup; return 1; }
+  # DEMIARCH_DESTDIR
+  live_setup; live_session
+  live_refresh DEMIARCH_DESTDIR="$FAKE/root" || { cat "$FAKE/out"; return 1; }
+  sleep 0.5; [[ ! -e $FAKE/live-calls ]] || { echo "destdir refreshed"; live_cleanup; return 1; }
+  # no desktop
+  live_setup; live_session
+  live_refresh DEMIARCH_PROFILE=none || { cat "$FAKE/out"; return 1; }
+  sleep 0.5; [[ ! -e $FAKE/live-calls ]] || { echo "profile none refreshed"; live_cleanup; return 1; }
+  # no running Hyprland: runtime directory without an instance socket
+  live_setup
+  mkdir -p "$FAKE/run/$(id -u)/hypr/sig-dead"
+  live_refresh || { cat "$FAKE/out"; return 1; }
+  sleep 0.5; [[ ! -e $FAKE/live-calls ]] || { echo "dead session refreshed"; live_cleanup; return 1; }
+  # no runtime directory at all
+  live_setup
+  live_refresh || { cat "$FAKE/out"; return 1; }
+  sleep 0.5; [[ ! -e $FAKE/live-calls ]] || { echo "no session refreshed"; live_cleanup; return 1; }
+}
+
+live_refresh_failures_are_harmless() {
+  local rc=0 start elapsed
+  live_setup; live_session
+  LIVE_BAR_FAIL=1 LIVE_WATCH_FAIL=1 live_refresh || rc=$?
+  (( rc == 0 )) || { cat "$FAKE/out"; live_cleanup; return 1; }
+  out_has 'Waybar was not restarted' || { cat "$FAKE/out"; live_cleanup; return 1; }
+  live_cleanup
+  # a hanging bar restart is given up on, and the watcher is still started
+  live_setup; live_session
+  start=$SECONDS
+  rc=0; LIVE_BAR_HANG=1 live_refresh DEMIARCH_LIVE_REFRESH_TIMEOUT=2 || rc=$?
+  elapsed=$(( SECONDS - start ))
+  (( rc == 0 )) || { cat "$FAKE/out"; live_cleanup; return 1; }
+  (( elapsed < 30 )) || { live_cleanup; return 1; }
+  live_wait_for_watch || { live_cleanup; return 1; }
+  live_cleanup
+  # as root without runuser: nothing runs and the refresh still succeeds
+  if unshare -r true 2>/dev/null; then
+    live_setup; live_session
+    rm -f "$FAKE/roots/runuser"
+    rc=0; ROOT=1 live_refresh PATH="$FAKE/roots:$stubs:/usr/bin:/bin" || rc=$?
+    (( rc == 0 )) || { cat "$FAKE/out"; return 1; }
+    sleep 0.5; [[ ! -e $FAKE/live-calls ]] || { echo "refreshed without runuser"; live_cleanup; return 1; }
+  fi
+}
+
+# converge calls the refresh after the config is in place, and the refresh itself skips a dry
+# run, --skip-configs and DEMIARCH_DESTDIR (checked above). The ordinary converge runs of this
+# suite all set DEMIARCH_DESTDIR, so none of them touches a real session.
+converge_calls_live_refresh() {
+  grep -q '^  desktop_refresh_live_session || true$' "$repo/tools/converge" || return 1
+  local hooks refresh
+  hooks=$(grep -n '^  run_hooks || rc=1$' "$repo/tools/converge" | cut -d: -f1)
+  refresh=$(grep -n 'desktop_refresh_live_session' "$repo/tools/converge" | cut -d: -f1)
+  (( refresh > hooks )) || return 1
+  grep -q 'DEMIARCH_DRY_RUN:-} && -z ${DEMIARCH_DESTDIR:-} && -z ${DEMIARCH_SKIP_CONFIGS:-}' "$repo/lib/desktop.sh"
+}
+
+check "live refresh: an active Hyprland session gets Waybar restarted and config-errors watch started as the account (#223)" \
+  live_refresh_active_session
+check "live refresh: skipped on a dry run, with --skip-configs, with DEMIARCH_DESTDIR, without a desktop and without a running Hyprland (#223)" \
+  live_refresh_skips
+check "live refresh: failing or hanging commands never fail it (#223)" \
+  live_refresh_failures_are_harmless
+check "converge: refreshes the live session after its config steps (#223)" converge_calls_live_refresh
+
 echo "$passed passed, $failed failed"
 (( failed == 0 ))

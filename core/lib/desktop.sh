@@ -980,6 +980,107 @@ desktop_plugins_leave_hyprpm() {
   rm -rf --one-file-system -- "$dir"
 }
 
+
+# ─────────────────────────────────────────────────────────────── live session refresh (#223) ──
+# desktop_refresh_live_session: after converge has put the desktop config in place, a running
+# Hyprland session still has the old Waybar (its rendered config is written when Waybar starts),
+# and a daemon added to autostart, such as "config-errors.sh watch", is not running until the
+# next login. When DEMIARCH_USER has an active Hyprland session, restart Waybar with
+# "bar.sh restart" and start "config-errors.sh watch", both as that account with its session
+# environment (found under /run/user/UID, also when sudo or runuser stripped it). The watcher
+# keeps its own single-instance lock, so starting it again does nothing.
+# Does nothing on a dry run, with DEMIARCH_DESTDIR, with --skip-configs, without a desktop, or
+# when the account has no running Hyprland. Never fails converge.
+desktop_refresh_live_session() {
+  local user home uid runtime='' run_root inst newest='' sig='' wayland='' bar errors limit
+  local -a session=() prefix=()
+  [[ -z ${DEMIARCH_DRY_RUN:-} && -z ${DEMIARCH_DESTDIR:-} && -z ${DEMIARCH_SKIP_CONFIGS:-} ]] || return 0
+  [[ ${DEMIARCH_PROFILE:-} != none ]] || return 0
+  user=${DEMIARCH_USER:-}
+  [[ -n $user ]] || return 0
+  home=$(getent passwd "$user" 2>/dev/null | cut -d: -f6) || return 0
+  [[ -n $home && -d $home ]] || return 0
+  uid=$(id -u "$user" 2>/dev/null) || return 0
+  # Only root (sudo demiarch update) or the account itself may act in its session.
+  if [[ $EUID -ne 0 && $(id -u) != "$uid" ]]; then return 0; fi
+
+  run_root=${DEMIARCH_RUN_USER_ROOT:-/run/user}
+  if [[ -d $run_root/$uid ]]; then
+    runtime=$run_root/$uid
+  elif [[ -n ${XDG_RUNTIME_DIR:-} && -d $XDG_RUNTIME_DIR && $(stat -c %u "$XDG_RUNTIME_DIR" 2>/dev/null) == "$uid" ]]; then
+    runtime=$XDG_RUNTIME_DIR
+  fi
+  [[ -n $runtime && -d $runtime/hypr ]] || return 0
+
+  # An active session: a Hyprland instance of this account that still has its socket.
+  sig=${HYPRLAND_INSTANCE_SIGNATURE:-}
+  if [[ -n $sig ]] && ! [[ -S $runtime/hypr/$sig/.socket.sock || -S $runtime/hypr/$sig/.socket2.sock ]]; then
+    sig=''
+  fi
+  if [[ -z $sig ]]; then
+    for inst in "$runtime"/hypr/*/; do
+      [[ -d $inst ]] || continue
+      inst=${inst%/}
+      [[ -S $inst/.socket.sock || -S $inst/.socket2.sock ]] || continue
+      if [[ -z $newest || $inst -nt $newest ]]; then newest=$inst; fi
+    done
+    [[ -n $newest ]] || return 0
+    sig=${newest##*/}
+  fi
+
+  session+=("XDG_RUNTIME_DIR=$runtime" "HYPRLAND_INSTANCE_SIGNATURE=$sig")
+  [[ ! -S $runtime/bus ]] || session+=("DBUS_SESSION_BUS_ADDRESS=unix:path=$runtime/bus")
+  if [[ -n ${WAYLAND_DISPLAY:-} && -S $runtime/$WAYLAND_DISPLAY ]]; then
+    wayland=$WAYLAND_DISPLAY
+  else
+    for inst in "$runtime"/wayland-*; do
+      [[ -S $inst ]] || continue
+      wayland=${inst##*/}
+      break
+    done
+  fi
+  [[ -z $wayland ]] || session+=("WAYLAND_DISPLAY=$wayland")
+  session+=("XDG_CONFIG_HOME=$home/.config")
+
+  bar=$home/.config/hypr/bar.sh
+  [[ -x $bar ]] || bar=$DEMIARCH_ROOT/desktops/shared/hypr/bar.sh
+  errors=$home/.config/hypr/config-errors.sh
+  [[ -x $errors ]] || errors=$DEMIARCH_ROOT/desktops/shared/hypr/config-errors.sh
+
+  if [[ $EUID -eq 0 && $user != root ]]; then
+    command -v runuser >/dev/null 2>&1 || return 0
+    prefix=(runuser -u "$user" --)
+  fi
+  limit=${DEMIARCH_LIVE_REFRESH_TIMEOUT:-15}
+
+  if [[ -x $bar ]]; then
+    if command -v timeout >/dev/null 2>&1; then
+      timeout --kill-after=2 "$limit" "${prefix[@]}" env HOME="$home" USER="$user" LOGNAME="$user" \
+        "${session[@]}" "$bar" restart </dev/null >/dev/null 2>&1 || bar_failed=1
+    else
+      "${prefix[@]}" env HOME="$home" USER="$user" LOGNAME="$user" \
+        "${session[@]}" "$bar" restart </dev/null >/dev/null 2>&1 || bar_failed=1
+    fi
+    if [[ -n ${bar_failed:-} ]]; then
+      warn "Waybar was not restarted; it picks up the new config when it is restarted or at the next login"
+    fi
+  fi
+
+  # Detached, with no inherited input or output, so converge never waits for the watcher.
+  if [[ -x $errors ]]; then
+    if command -v setsid >/dev/null 2>&1; then
+      "${prefix[@]}" setsid -f env HOME="$home" USER="$user" LOGNAME="$user" \
+        "${session[@]}" "$errors" watch </dev/null >/dev/null 2>&1 \
+        || warn "the config error watcher was not started; it starts at the next login"
+    else
+      "${prefix[@]}" env HOME="$home" USER="$user" LOGNAME="$user" \
+        "${session[@]}" "$errors" watch </dev/null >/dev/null 2>&1 &
+      disown || true
+    fi
+  fi
+  return 0
+}
+
 # The default apps' own setup (the terminal, btop, Neovim, Spotify, Vesktop, Steam).
 # shellcheck source=core/lib/apps.sh
 source "$DEMIARCH_ROOT/lib/apps.sh"
