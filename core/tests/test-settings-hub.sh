@@ -81,7 +81,11 @@ cat > "$desk/hypr/windows.sh" <<'MOCK'
 #!/usr/bin/env bash
 printf 'windows.sh %s\n' "$*" >> "$MOCK/log"
 MOCK
-chmod +x "$desk/hypr/display.sh" "$desk/hypr/windows.sh" "$desk/hypr/wallpaper-manager.sh" "$desk/hypr/network-manager.sh" \
+cat > "$desk/hypr/notifications.sh" <<'MOCK'
+#!/usr/bin/env bash
+printf 'notifications.sh %s\n' "$*" >> "$MOCK/log"
+MOCK
+chmod +x "$desk/hypr/display.sh" "$desk/hypr/windows.sh" "$desk/hypr/notifications.sh" "$desk/hypr/wallpaper-manager.sh" "$desk/hypr/network-manager.sh" \
   "$desk/hypr/sound.sh" "$desk/hypr/bluetooth.sh"
 
 export MOCK=$work/mock HOME=$work/home XDG_CONFIG_HOME=$work/home/.config XDG_RUNTIME_DIR=$work/run
@@ -92,8 +96,8 @@ answers() { printf '%s\n' "$@" > "$MOCK/answers"; }
 rows_text() { tr '\0\037' '|' < "$MOCK/rofi-rows"; }
 
 # ─────────────────────────────────────────────────────────────────────── registry ──
-check "registry: list shows Keys / Cheatsheet, Displays, Windows, Wallpaper Manager, Network Manager, Sound, Bluetooth, Startup, Screensaver, and Update channel in order, with descriptions and icons" \
-  '[[ $(bash "$settings" list) == "$(printf "keys\tKeys / Cheatsheet\tEvery keyboard shortcut of the desktop\tinput-keyboard\tsettings;keys;keybindings;shortcuts;cheatsheet;help;\ndisplay-settings\tDisplays\tArrange monitors and configure resolution, refresh rate, scale, rotation, VRR, HDR and profiles\tpreferences-desktop-display\tsettings;displays;display;monitor;screen;resolution;refresh;scale;rotation;mirror;vrr;hdr;profiles;\nwindows\tWindows\tTitle bars and focus on hover for Floating and Tiling modes\tpreferences-system-windows\tsettings;windows;title;bars;titlebars;hyprbars;focus;hover;follow;mouse;floating;tiling;\nwallpaper-manager\tWallpaper Manager\tToggle wallpapers in rotation and preview them\tpreferences-desktop-wallpaper\tsettings;wallpaper;background;rotation;theme;video;\nnetwork-manager\tNetwork Manager\tManage Wi-Fi, wired connections, VPNs and saved profiles\tnetwork-workgroup\tsettings;network;wifi;ethernet;vpn;internet;connections;\nsound\tSound\tChange the volume, mute, and default speakers, headphones and microphone\tmultimedia-volume-control\tsettings;sound;audio;volume;mute;speakers;headphones;microphone;pulse;pipewire;\nbluetooth\tBluetooth\tTurn Bluetooth on or off, and pair, connect or forget devices\tbluetooth\tsettings;bluetooth;pair;devices;wireless;\nstartup\tStartup\tChoose what launches at Hyprland startup and which workspace each item opens on\tsystem-run\tsettings;startup;autostart;login;workspace;apps;\nscreensaver\tScreensaver\tTurn the screensaver on or off, its idle time, effects, ASCII art and preview\tpreferences-desktop-screensaver\tsettings;screensaver;idle;effects;ascii;art;preview;lock;screen;\nupdate-channel\tUpdate channel\tFollow the stable releases (main) or the staging branch when updating\tsystem-software-update\tsettings;update;channel;staging;debug;release;branch;")" ]]'
+check "registry: list shows Keys / Cheatsheet, Displays, Windows, Notifications, Wallpaper Manager, Network Manager, Sound, Bluetooth, Startup, Screensaver, and Update channel in order, with descriptions and icons" \
+  '[[ $(bash "$settings" list) == "$(printf "keys\tKeys / Cheatsheet\tEvery keyboard shortcut of the desktop\tinput-keyboard\tsettings;keys;keybindings;shortcuts;cheatsheet;help;\ndisplay-settings\tDisplays\tArrange monitors and configure resolution, refresh rate, scale, rotation, VRR, HDR and profiles\tpreferences-desktop-display\tsettings;displays;display;monitor;screen;resolution;refresh;scale;rotation;mirror;vrr;hdr;profiles;\nwindows\tWindows\tTitle bars and focus on hover for Floating and Tiling modes\tpreferences-system-windows\tsettings;windows;title;bars;titlebars;hyprbars;focus;hover;follow;mouse;floating;tiling;\nnotifications\tNotifications\tChoose the screen corner where notification popups appear\tpreferences-system-notifications\tsettings;notifications;popups;position;corner;swaync;\nwallpaper-manager\tWallpaper Manager\tToggle wallpapers in rotation and preview them\tpreferences-desktop-wallpaper\tsettings;wallpaper;background;rotation;theme;video;\nnetwork-manager\tNetwork Manager\tManage Wi-Fi, wired connections, VPNs and saved profiles\tnetwork-workgroup\tsettings;network;wifi;ethernet;vpn;internet;connections;\nsound\tSound\tChange the volume, mute, and default speakers, headphones and microphone\tmultimedia-volume-control\tsettings;sound;audio;volume;mute;speakers;headphones;microphone;pulse;pipewire;\nbluetooth\tBluetooth\tTurn Bluetooth on or off, and pair, connect or forget devices\tbluetooth\tsettings;bluetooth;pair;devices;wireless;\nstartup\tStartup\tChoose what launches at Hyprland startup and which workspace each item opens on\tsystem-run\tsettings;startup;autostart;login;workspace;apps;\nscreensaver\tScreensaver\tTurn the screensaver on or off, its idle time, effects, ASCII art and preview\tpreferences-desktop-screensaver\tsettings;screensaver;idle;effects;ascii;art;preview;lock;screen;\nupdate-channel\tUpdate channel\tFollow the stable releases (main) or the staging branch when updating\tsystem-software-update\tsettings;update;channel;staging;debug;release;branch;")" ]]'
 
 registry_valid() {
   local f id
@@ -161,7 +165,7 @@ Hidden=true
 X-demiArch-Action=keys
 EOF
 check "registry: a new entry appears in list without an order, after the ordered ones; Hidden=true entries stay out" \
-  '[[ $(bash "$settings" list | cut -f1 | tr "\n" " ") == "keys display-settings windows wallpaper-manager network-manager sound bluetooth startup screensaver update-channel sample-tool " ]]'
+  '[[ $(bash "$settings" list | cut -f1 | tr "\n" " ") == "keys display-settings windows notifications wallpaper-manager network-manager sound bluetooth startup screensaver update-channel sample-tool " ]]'
 reset_state
 bash "$settings" launch wallpaper-manager
 check "registry: launch wallpaper-manager starts wallpaper-manager.sh" 'grep -qx "wallpaper-manager.sh " "$MOCK/log"'
@@ -185,7 +189,7 @@ bash "$settings"
 check "hub: rofi gets a searchable dmenu (-i, -no-custom, icons, -format i, prompt Settings)" \
   'grep -q -- "-dmenu -i -no-custom -show-icons -format i -p Settings" "$MOCK/rofi-args" && grep -q "Search settings" "$MOCK/rofi-args"'
 check "hub: the rows are the registry entries in order, with description, icon and searchable keywords" \
-  '[[ $(rows_text) == "$(printf "Keys / Cheatsheet   Every keyboard shortcut of the desktop|icon|input-keyboard|meta|settings,keys,keybindings,shortcuts,cheatsheet,help,\nDisplays   Arrange monitors and configure resolution, refresh rate, scale, rotation, VRR, HDR and profiles|icon|preferences-desktop-display|meta|settings,displays,display,monitor,screen,resolution,refresh,scale,rotation,mirror,vrr,hdr,profiles,\nWindows   Title bars and focus on hover for Floating and Tiling modes|icon|preferences-system-windows|meta|settings,windows,title,bars,titlebars,hyprbars,focus,hover,follow,mouse,floating,tiling,\nWallpaper Manager   Toggle wallpapers in rotation and preview them|icon|preferences-desktop-wallpaper|meta|settings,wallpaper,background,rotation,theme,video,\nNetwork Manager   Manage Wi-Fi, wired connections, VPNs and saved profiles|icon|network-workgroup|meta|settings,network,wifi,ethernet,vpn,internet,connections,\nSound   Change the volume, mute, and default speakers, headphones and microphone|icon|multimedia-volume-control|meta|settings,sound,audio,volume,mute,speakers,headphones,microphone,pulse,pipewire,\nBluetooth   Turn Bluetooth on or off, and pair, connect or forget devices|icon|bluetooth|meta|settings,bluetooth,pair,devices,wireless,\nStartup   Choose what launches at Hyprland startup and which workspace each item opens on|icon|system-run|meta|settings,startup,autostart,login,workspace,apps,\nScreensaver   Turn the screensaver on or off, its idle time, effects, ASCII art and preview|icon|preferences-desktop-screensaver|meta|settings,screensaver,idle,effects,ascii,art,preview,lock,screen,\nUpdate channel   Follow the stable releases (main) or the staging branch when updating|icon|system-software-update|meta|settings,update,channel,staging,debug,release,branch,\nSample Tool   Example future settings app|icon|preferences-other|meta|sample,future,tool,\n")" ]]'
+  '[[ $(rows_text) == "$(printf "Keys / Cheatsheet   Every keyboard shortcut of the desktop|icon|input-keyboard|meta|settings,keys,keybindings,shortcuts,cheatsheet,help,\nDisplays   Arrange monitors and configure resolution, refresh rate, scale, rotation, VRR, HDR and profiles|icon|preferences-desktop-display|meta|settings,displays,display,monitor,screen,resolution,refresh,scale,rotation,mirror,vrr,hdr,profiles,\nWindows   Title bars and focus on hover for Floating and Tiling modes|icon|preferences-system-windows|meta|settings,windows,title,bars,titlebars,hyprbars,focus,hover,follow,mouse,floating,tiling,\nNotifications   Choose the screen corner where notification popups appear|icon|preferences-system-notifications|meta|settings,notifications,popups,position,corner,swaync,\nWallpaper Manager   Toggle wallpapers in rotation and preview them|icon|preferences-desktop-wallpaper|meta|settings,wallpaper,background,rotation,theme,video,\nNetwork Manager   Manage Wi-Fi, wired connections, VPNs and saved profiles|icon|network-workgroup|meta|settings,network,wifi,ethernet,vpn,internet,connections,\nSound   Change the volume, mute, and default speakers, headphones and microphone|icon|multimedia-volume-control|meta|settings,sound,audio,volume,mute,speakers,headphones,microphone,pulse,pipewire,\nBluetooth   Turn Bluetooth on or off, and pair, connect or forget devices|icon|bluetooth|meta|settings,bluetooth,pair,devices,wireless,\nStartup   Choose what launches at Hyprland startup and which workspace each item opens on|icon|system-run|meta|settings,startup,autostart,login,workspace,apps,\nScreensaver   Turn the screensaver on or off, its idle time, effects, ASCII art and preview|icon|preferences-desktop-screensaver|meta|settings,screensaver,idle,effects,ascii,art,preview,lock,screen,\nUpdate channel   Follow the stable releases (main) or the staging branch when updating|icon|system-software-update|meta|settings,update,channel,staging,debug,release,branch,\nSample Tool   Example future settings app|icon|preferences-other|meta|sample,future,tool,\n")" ]]'
 check "hub: choosing row 1 starts Displays" 'grep -qx "display.sh " "$MOCK/log"'
 reset_state; answers 0
 bash "$settings"
@@ -195,23 +199,26 @@ bash "$settings"
 check "hub: choosing row 2 starts Windows" 'grep -qx "windows.sh " "$MOCK/log"'
 reset_state; answers 3
 bash "$settings"
-check "hub: choosing row 3 starts Wallpaper Manager" 'grep -qx "wallpaper-manager.sh " "$MOCK/log"'
+check "hub: choosing row 3 starts Notifications" 'grep -qx "notifications.sh " "$MOCK/log"'
 reset_state; answers 4
 bash "$settings"
-check "hub: choosing row 4 starts Network Manager" 'grep -qx "network-manager.sh " "$MOCK/log"'
+check "hub: choosing row 4 starts Wallpaper Manager" 'grep -qx "wallpaper-manager.sh " "$MOCK/log"'
 reset_state; answers 5
 bash "$settings"
-check "hub: choosing row 5 starts Sound" 'grep -qx "sound.sh " "$MOCK/log"'
+check "hub: choosing row 5 starts Network Manager" 'grep -qx "network-manager.sh " "$MOCK/log"'
 reset_state; answers 6
 bash "$settings"
-check "hub: choosing row 6 starts Bluetooth" 'grep -qx "bluetooth.sh " "$MOCK/log"'
-reset_state; answers 10
+check "hub: choosing row 6 starts Sound" 'grep -qx "sound.sh " "$MOCK/log"'
+reset_state; answers 7
+bash "$settings"
+check "hub: choosing row 7 starts Bluetooth" 'grep -qx "bluetooth.sh " "$MOCK/log"'
+reset_state; answers 11
 bash "$settings"
 check "hub: choosing the new entry starts it" 'grep -qx "sample-tool.sh --open" "$MOCK/log"'
 reset_state
 bash "$settings"
 check "hub: Escape (no choice) starts nothing" '! grep -qv "^pkill " "$MOCK/log"'
-reset_state; answers 11
+reset_state; answers 12
 bash "$settings"
 check "hub: a row number out of range starts nothing" '! grep -qv "^pkill " "$MOCK/log"'
 reset_state; answers ""

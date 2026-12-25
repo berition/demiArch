@@ -1,7 +1,7 @@
 {
   "ignore-gtk-theme": true,
-  "positionX": "center",
-  "positionY": "top",
+  "positionX": "right",
+  "positionY": "bottom",
   "control-center-positionX": "right",
   "control-center-positionY": "bottom",
   "layer": "overlay",
