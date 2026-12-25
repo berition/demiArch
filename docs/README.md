@@ -15,6 +15,8 @@ overview; these pages go into more detail where a guide needs it.
 
 ## After install
 
+- [Displays](displays.md) — multi-monitor arrangement, settings, hotplug
+  profiles, and CLI reference.
 - [Keeping the system current](../README.md#after-install) — `demiarch update`
   and the other `demiarch` tools.
 - [If something goes wrong](../README.md#if-something-goes-wrong) — install
