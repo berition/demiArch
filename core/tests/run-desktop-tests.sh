@@ -2307,6 +2307,11 @@ check "wallpaper manager: settings-apps entry, linked in both profiles, ShellChe
 check "wallpaper manager: enabled/ rotation toggles, image/video preview, rofi UI (mocked)" \
   bash "$repo/tests/test-wallpaper.sh"
 
+# GTK colors (demiArch #210): GTK3 gets its own matugen template without the :root block and
+# CSS Color 4 syntax, and GTK3 loads the rendered gtk-3.0/gtk.css with zero parsing warnings.
+check "GTK colors: GTK3 gtk.css from matugen parses with zero warnings, GTK4 keeps :root (#210)" \
+  bash "$repo/tests/test-gtk-css.sh"
+
 # Video wallpapers play with mpvpaper (demiArch #61). mpvpaper is only in the AUR, so the
 # matugen module lists it as a vetted AUR package, with mpv for its libmpv. Both desktops use
 # the matugen module, so a fresh install and every converge (demiarch update) install it.
