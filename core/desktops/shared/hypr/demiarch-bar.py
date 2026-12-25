@@ -55,16 +55,26 @@ HERE = os.path.dirname(os.path.realpath(__file__))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
-# Visual constants matching Hyprland visuals.lua & plugins.lua.
+# Visual constants matching Waybar parity with generous, concentric corner radii.
 BAR_HEIGHT = 44
 PREVIEW_HEADROOM = 196
-SUPER_ROUNDING = 7.0
-SUPER_ROUNDING_POWER = 10.0
+# Gradient border centerline radius: with 3px outer ring + 3px gradient border, outer ring edge
+# is 11.5 + 4.5 = 16.0px and inner pill edge is 11.5 - 1.5 = 10.0px (concentric with 6px inner
+# card corners across the 4px dark gap).
+SUPER_ROUNDING = 11.5
+# Circular arcs (power=2.0) match GTK3 CSS border-radius so pill frames and inner cards stay
+# genuinely rounded and geometrically concentric.
+SUPER_ROUNDING_POWER = 2.0
 BORDER_SIZE = 3.0
 # borders-plus-plus draws its extra border at the general border_size (border_size_1 = -1),
 # so the outer ring follows the configured border_size (3px by default).
 BORDERS_PLUS_PLUS_SIZE = BORDER_SIZE
-GROUPED_INNER_RADIUS = 3.0
+# Inactive workspace pills facing a neighbour: 5.5 + 4.5 = 10.0px outer ring edge,
+# 5.5 - 1.5 = 4.0px inner pill edge (visibly rounded, never 90° square).
+GROUPED_INNER_RADIUS = 5.5
+INNER_CARD_BIG_RADIUS = 6
+INNER_CARD_GROUPED_RADIUS = 3
+INNER_CARD_WS_GROUPED_RADIUS = 2
 # borders-plus-plus default extra border color, 0xee000000.
 OUTER_RING_COLOR = (0.0, 0.0, 0.0, 0.933)
 ACTIVE_WORKSPACE_LIFT_PX = 4
@@ -86,7 +96,7 @@ DEFAULT_PALETTE = {
     "surface": "#131318",
     "container": "#1f1f25",
     "text": "#e4e1e9",
-    "muted": "#928f99",
+    "muted": "#918f9a",
     "primary": "#c1c1ff",
     "tertiary": "#e9b9d3",
     "on_primary": "#292a60",
@@ -442,9 +452,12 @@ def hex_to_rgba(color_str, alpha=1.0):
 
 
 def build_bar_css(palette):
-    """Generate GTK3 CSS for bar widgets using the active matugen palette."""
+    """Generate GTK3 CSS matching Waybar styling with generous concentric inner card corners."""
     p = dict(DEFAULT_PALETTE)
     p.update(palette or {})
+    r_big = int(INNER_CARD_BIG_RADIUS)
+    r_grp = int(INNER_CARD_GROUPED_RADIUS)
+    r_ws = int(INNER_CARD_WS_GROUPED_RADIUS)
     return f"""
 @define-color surface {p['surface']};
 @define-color container {p['container']};
@@ -480,123 +493,153 @@ tooltip label {{
   color: @text;
 }}
 
+menu,
+.menu,
+.context-menu {{
+  background-color: @container;
+  color: @text;
+  border: 1px solid alpha(@primary, 0.35);
+  border-radius: 8px;
+  padding: 4px 0;
+}}
+
+menu menuitem,
+.menu menuitem,
+.context-menu menuitem,
+menuitem {{
+  background-color: transparent;
+  color: @text;
+  padding: 4px 10px;
+}}
+
+menu menuitem:hover,
+.menu menuitem:hover,
+.context-menu menuitem:hover,
+menuitem:hover,
+menuitem:selected {{
+  background-color: alpha(@primary, 0.25);
+  color: @text;
+}}
+
+menu menuitem:disabled,
+.menu menuitem:disabled,
+.context-menu menuitem:disabled,
+menuitem:disabled {{
+  background-color: transparent;
+  color: @muted;
+}}
+
+menu separator,
+.menu separator,
+.context-menu separator,
+separator {{
+  background-color: alpha(@text, 0.2);
+  min-height: 1px;
+  margin: 4px 6px;
+}}
+
 .demiarch-pill-content {{
   background-color: transparent;
   color: @text;
 }}
 
-.demiarch-card {{
-  background-color: alpha(@container, 0.90);
-  background-image: none;
-  box-shadow: none;
-  color: @text;
-  border: 1px solid alpha(@primary, 0.25);
-  border-radius: 0px;
-  padding: 1px 8px;
-  margin: 1px 2px;
-  min-height: 22px;
-}}
-
-.demiarch-card.active {{
-  background-color: alpha(@primary, 0.22);
-  border-color: alpha(@primary, 0.85);
-  color: @text;
-}}
-
-.demiarch-card.urgent {{
-  background-color: alpha(@urgent, 0.25);
-  border-color: @urgent;
-}}
-
-.demiarch-card.minimized {{
-  opacity: 0.62;
-}}
-
-.demiarch-card:hover {{
-  background-color: alpha(@primary, 0.16);
-}}
-
+/* Base button reset */
 .demiarch-btn {{
   background-color: transparent;
   background-image: none;
   border: none;
   box-shadow: none;
   text-shadow: none;
-  color: @text;
-  padding: 0 8px;
+  color: @surface;
+  padding: 0 10px;
   margin: 0;
-  min-height: 24px;
+  min-height: 22px;
   min-width: 0;
 }}
 
-.demiarch-btn:hover {{
-  background-color: alpha(@primary, 0.16);
+/* Waybar pastel gradient inner card */
+.demiarch-grad-card {{
+  background-color: transparent;
+  background-image: linear-gradient(45deg, @primary, @tertiary);
+  color: @surface;
+  border: none;
+  box-shadow: none;
+  text-shadow: none;
+  padding: 0 10px;
+  margin: 0;
+  min-height: 22px;
+  min-width: 0;
+}}
+
+.demiarch-grad-card label {{
+  color: inherit;
+}}
+
+.demiarch-btn.demiarch-grad-card:hover {{
+  background-color: transparent;
+  background-image: linear-gradient(45deg, @tertiary, @primary);
+}}
+
+/* Top-left pill cards (settings, window title, global app menu) */
+.demiarch-top-left-card {{
+  border-radius: 0 0 {r_grp}px {r_grp}px;
+}}
+
+.demiarch-top-left-card.card-pos-first {{
+  border-radius: 0 0 {r_grp}px 0;
+}}
+
+.demiarch-top-left-card.card-pos-last {{
+  border-radius: 0 0 {r_big}px {r_grp}px;
+}}
+
+.demiarch-top-left-card.card-pos-single {{
+  border-radius: 0 0 {r_big}px 0;
 }}
 
 .demiarch-settings-btn {{
   font-weight: 700;
-  color: @primary;
+  color: @surface;
 }}
 
+.demiarch-title-card {{
+  padding: 0 10px;
+}}
+
+.demiarch-appmenu-btn {{
+  padding: 0 8px;
+}}
+
+/* Top-center split clock cards */
 .demiarch-clock-date,
 .demiarch-clock-time {{
-  background-color: alpha(@container, 0.92);
-  background-image: none;
-  box-shadow: none;
-  text-shadow: none;
-  color: @text;
-  border: 1px solid alpha(@primary, 0.28);
-  border-radius: 0px;
-  padding: 1px 10px;
-  margin: 1px 2px;
-  min-height: 24px;
+  padding: 0 10px;
+  margin: 0;
+  min-height: 22px;
   min-width: 0;
 }}
 
-.demiarch-clock-date:hover,
-.demiarch-clock-time:hover {{
-  background-color: alpha(@primary, 0.18);
-  background-image: none;
+.demiarch-clock-date {{
+  border-radius: 0 0 {r_grp}px {r_big}px;
 }}
 
 .demiarch-clock-time {{
-  font-weight: 700;
+  border-radius: 0 0 {r_big}px {r_grp}px;
 }}
 
-.demiarch-ws-num {{
-  font-weight: 700;
-  color: @muted;
-  padding: 0 6px;
-  min-height: 22px;
+/* Top-right power card */
+.demiarch-power-btn {{
+  border-radius: 0 0 0 {r_big}px;
 }}
 
-.demiarch-ws-num.active {{
-  color: @primary;
-}}
-
-.demiarch-ws-drop-new {{
-  color: @muted;
-  border: 1px dashed alpha(@primary, 0.45);
-  padding: 0 8px;
-  margin: 1px 2px;
-}}
-
-.demiarch-status-muted {{
-  color: @muted;
-}}
-
-.demiarch-status-urgent {{
-  color: @urgent;
-  font-weight: 700;
-}}
-
+/* Bottom-left Apps button */
 .demiarch-apps-btn {{
   min-width: 51px;
-  min-height: 26px;
+  min-height: 22px;
   padding: 0;
-  margin: 1px 0;
+  margin: 0;
   border: none;
-  border-radius: 0 4px 0 0;
+  border-radius: 0 {r_big}px 0 0;
   box-shadow: none;
   text-shadow: none;
   color: @surface;
@@ -609,18 +652,119 @@ tooltip label {{
   background-image: linear-gradient(45deg, @tertiary, @primary);
 }}
 
-.demiarch-appmenu-btn {{
-  padding: 0 8px;
-}}
-
+/* Bottom-center per-workspace pills: 6px frame + 4px dark gap on top/sides, 4px gap on bottom */
 .demiarch-ws-group {{
   margin: 0;
-  /* Content stays clear of the 3px outer ring + 3px gradient border on top and sides. */
-  padding: 7px 7px 2px 7px;
+  padding: 10px 10px 4px 10px;
 }}
 
 .demiarch-ws-group.drag-hover {{
   background-color: alpha(@primary, 0.20);
+}}
+
+/* Empty workspace number card */
+.demiarch-ws-num {{
+  background-color: transparent;
+  background-image: linear-gradient(45deg, @primary, @tertiary);
+  color: @container;
+  padding: 0 10px;
+  margin: 0;
+  min-height: 22px;
+  border-radius: {r_ws}px {r_ws}px 0 0;
+}}
+
+.demiarch-ws-num:hover {{
+  background-image: linear-gradient(45deg, @tertiary, @primary);
+}}
+
+.demiarch-ws-num.active {{
+  background-image: linear-gradient(45deg, @tertiary, @primary);
+  color: @surface;
+  font-weight: 700;
+}}
+
+.demiarch-ws-num.urgent {{
+  color: @urgent;
+  font-weight: 700;
+}}
+
+/* Inline taskbar window cards: inactive cards dimmed 40% toward @surface, active card full bright */
+.demiarch-card {{
+  background-color: transparent;
+  background-image: linear-gradient(alpha(@surface, 0.4), alpha(@surface, 0.4)),
+    linear-gradient(45deg, @primary, @tertiary);
+  box-shadow: none;
+  color: @surface;
+  border: none;
+  border-radius: {r_grp}px {r_grp}px 0 0;
+  padding: 0 10px;
+  margin: 0;
+  min-height: 22px;
+}}
+
+.demiarch-card label {{
+  color: inherit;
+}}
+
+.demiarch-card:hover {{
+  background-color: transparent;
+  background-image: linear-gradient(alpha(@surface, 0.4), alpha(@surface, 0.4)),
+    linear-gradient(45deg, @tertiary, @primary);
+}}
+
+.demiarch-card.active {{
+  background-color: transparent;
+  background-image: linear-gradient(45deg, @primary, @tertiary);
+  box-shadow: inset 0 -2px @surface;
+  color: @surface;
+}}
+
+.demiarch-card.active:hover {{
+  background-color: transparent;
+  background-image: linear-gradient(45deg, @tertiary, @primary);
+  box-shadow: inset 0 -2px @surface;
+}}
+
+.demiarch-card.urgent {{
+  color: @urgent;
+  font-weight: 700;
+}}
+
+.demiarch-card.minimized {{
+  opacity: 0.62;
+}}
+
+/* Per-corner rounding for workspace number & taskbar window cards */
+.ws-card-tl-big {{
+  border-top-left-radius: {r_big}px;
+}}
+
+.ws-card-tl-ws {{
+  border-top-left-radius: {r_ws}px;
+}}
+
+.ws-card-tl-mid {{
+  border-top-left-radius: {r_grp}px;
+}}
+
+.ws-card-tr-big {{
+  border-top-right-radius: {r_big}px;
+}}
+
+.ws-card-tr-ws {{
+  border-top-right-radius: {r_ws}px;
+}}
+
+.ws-card-tr-mid {{
+  border-top-right-radius: {r_grp}px;
+}}
+
+.demiarch-ws-drop-new {{
+  color: @muted;
+  border: 1px dashed alpha(@primary, 0.45);
+  border-radius: {r_grp}px {r_grp}px 0 0;
+  padding: 0 8px;
+  margin: 0;
 }}
 
 .demiarch-ws-drop-new.hover {{
@@ -629,16 +773,53 @@ tooltip label {{
   background-color: alpha(@primary, 0.18);
 }}
 
-.demiarch-tray-item {{
-  padding: 0 4px;
+/* Bottom-right status cards */
+.demiarch-bot-right-card {{
+  border-radius: {r_grp}px {r_grp}px 0 0;
+}}
+
+.demiarch-bot-right-card.card-pos-first {{
+  border-radius: {r_big}px {r_grp}px 0 0;
+}}
+
+.demiarch-bot-right-card.card-pos-last {{
+  border-radius: {r_grp}px 0 0 0;
+}}
+
+.demiarch-bot-right-card.card-pos-single {{
+  border-radius: {r_big}px 0 0 0;
+}}
+
+.demiarch-status-muted {{
+  color: @container;
+}}
+
+.demiarch-status-pending {{
+  color: @surface;
+  font-weight: 700;
+}}
+
+.demiarch-status-urgent {{
+  color: @urgent;
+  font-weight: 700;
+}}
+
+/* Tray sits transparent directly on the dark outer pill, matching Waybar */
+.demiarch-tray-box,
+.demiarch-tray-box:hover,
+.demiarch-tray-item,
+.demiarch-tray-item:hover {{
+  background-color: transparent;
+  background-image: none;
+  padding: 0 2px;
 }}
 
 .demiarch-notif-dnd {{
-  color: @muted;
+  color: @container;
 }}
 
 .demiarch-notif-unread {{
-  color: @primary;
+  color: @surface;
   font-weight: 700;
 }}
 
@@ -1939,12 +2120,14 @@ def compute_pill_base_margins(
     edges = pill_visible_edges(edge, slot, edge_flush=edge_flush)
     bw = max(0.0, float(border_w))
     rw = max(0.0, float(bw if outer_ring_size is None else outer_ring_size)) if outer_ring else 0.0
-    bordered_pad = int(math.ceil(bw + rw)) + 2
+    # 4px dark gap between inner cards and the 6px pill frame (or screen edge), matching Waybar.
+    bordered_pad = int(math.ceil(bw + rw)) + 4
+    flush_pad = 4
     return {
-        "start": bordered_pad if edges.get("left", True) else 4,
-        "end": bordered_pad if edges.get("right", True) else 4,
-        "top": bordered_pad if edges.get("top", True) else 1,
-        "bottom": bordered_pad if edges.get("bottom", True) else 1,
+        "start": bordered_pad if edges.get("left", True) else flush_pad,
+        "end": bordered_pad if edges.get("right", True) else flush_pad,
+        "top": bordered_pad if edges.get("top", True) else flush_pad,
+        "bottom": bordered_pad if edges.get("bottom", True) else flush_pad,
     }
 
 
@@ -2480,7 +2663,7 @@ def run_bar_daemon():
                 self.slot,
                 rounding=self.app.cfg["rounding"],
                 edge_flush=self.app.cfg["edge_flush"],
-                grouped=(self.slot == "center"),
+                grouped=False,
             )
             edges = pill_visible_edges(
                 self.edge, self.slot, edge_flush=self.app.cfg["edge_flush"]
@@ -2530,7 +2713,7 @@ def run_bar_daemon():
             self.set_margin_bottom(0)
             self.set_margin_start(2)
             self.set_margin_end(2)
-            self.inner = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
+            self.inner = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
             self._oled_state = compute_oled_margins(0, 0, enabled=False, base_h=0, base_v=0)
             super().pack_start(self.inner, False, False, 0)
             self.connect("draw", self._on_draw)
@@ -3141,6 +3324,8 @@ def run_bar_daemon():
 
             settings_btn = Gtk.Button(label="  dA")
             settings_btn.get_style_context().add_class("demiarch-btn")
+            settings_btn.get_style_context().add_class("demiarch-grad-card")
+            settings_btn.get_style_context().add_class("demiarch-top-left-card")
             settings_btn.get_style_context().add_class("demiarch-settings-btn")
             settings_btn.set_tooltip_text("demiArch settings")
             settings_btn.connect(
@@ -3151,18 +3336,26 @@ def run_bar_daemon():
             )
             left_pill.inner.pack_start(settings_btn, False, False, 0)
 
+            title_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
+            title_box.get_style_context().add_class("demiarch-grad-card")
+            title_box.get_style_context().add_class("demiarch-top-left-card")
+            title_box.get_style_context().add_class("demiarch-title-card")
             title_lbl = Gtk.Label(label="")
             title_lbl.set_ellipsize(3)
             title_lbl.set_max_width_chars(MAX_TITLE_LEN)
-            left_pill.inner.pack_start(title_lbl, False, False, 4)
+            title_box.pack_start(title_lbl, False, False, 0)
+            title_box.set_no_show_all(True)
+            title_box.set_visible(False)
+            left_pill.inner.pack_start(title_box, False, False, 0)
 
-            menu_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
+            menu_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
             menu_box.set_no_show_all(True)
             menu_box.set_visible(False)
             left_pill.inner.pack_start(menu_box, False, False, 0)
 
             date_btn = Gtk.Button(label=format_date_card())
             date_btn.get_style_context().add_class("demiarch-btn")
+            date_btn.get_style_context().add_class("demiarch-grad-card")
             date_btn.get_style_context().add_class("demiarch-clock-date")
             date_btn.connect(
                 "clicked",
@@ -3172,6 +3365,7 @@ def run_bar_daemon():
             )
             time_btn = Gtk.Button(label=format_time_card())
             time_btn.get_style_context().add_class("demiarch-btn")
+            time_btn.get_style_context().add_class("demiarch-grad-card")
             time_btn.get_style_context().add_class("demiarch-clock-time")
             time_btn.connect(
                 "clicked",
@@ -3184,6 +3378,8 @@ def run_bar_daemon():
 
             power_btn = Gtk.Button(label="⏻")
             power_btn.get_style_context().add_class("demiarch-btn")
+            power_btn.get_style_context().add_class("demiarch-grad-card")
+            power_btn.get_style_context().add_class("demiarch-power-btn")
             power_btn.set_tooltip_text("Lock, log out, restart or shut down")
             power_btn.connect(
                 "clicked",
@@ -3202,11 +3398,14 @@ def run_bar_daemon():
             for p in win._pills:
                 p.connect("size-allocate", lambda _p, _a, w=win: self._schedule_input_shape(w))
             win._widgets = {
+                "settings": settings_btn,
+                "title_box": title_box,
                 "title": title_lbl,
                 "menu_box": menu_box,
                 "date": date_btn,
                 "time": time_btn,
             }
+            self._update_card_position_classes([settings_btn])
             root.show_all()
             top_vis, _bot_vis = compute_bar_visibility(self.hidden, self.cfg)
             if top_vis:
@@ -3227,18 +3426,22 @@ def run_bar_daemon():
             apps_btn = self._make_apps_button()
             left_pill.inner.pack_start(apps_btn, False, False, 0)
 
-            ws_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+            ws_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
             center_pill.inner.pack_start(ws_box, False, False, 0)
 
-            tray_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+            tray_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+            tray_box.get_style_context().add_class("demiarch-tray-box")
             tray_box.set_no_show_all(True)
             tray_box.set_visible(False)
+
             mode_btn = Gtk.Button(label="Float")
-            mode_btn.get_style_context().add_class("demiarch-btn")
+            for cls in ("demiarch-btn", "demiarch-grad-card", "demiarch-bot-right-card"):
+                mode_btn.get_style_context().add_class(cls)
             mode_btn.connect("clicked", lambda *_: _spawn_detached(["demiarch", "mode", "toggle"]))
 
             upd_btn = Gtk.Button(label="")
-            upd_btn.get_style_context().add_class("demiarch-btn")
+            for cls in ("demiarch-btn", "demiarch-grad-card", "demiarch-bot-right-card"):
+                upd_btn.get_style_context().add_class(cls)
             upd_btn.set_no_show_all(True)
             upd_btn.set_visible(False)
             upd_btn.connect(
@@ -3250,7 +3453,11 @@ def run_bar_daemon():
             upd_btn.connect("button-press-event", self._on_updates_button_press)
 
             audio_btn = Gtk.Button(label="󰕾 --")
-            audio_btn.get_style_context().add_class("demiarch-btn")
+            for cls in ("demiarch-btn", "demiarch-grad-card", "demiarch-bot-right-card"):
+                audio_btn.get_style_context().add_class(cls)
+            audio_btn.set_tooltip_text(
+                "Sound: click for settings, scroll to change the volume"
+            )
             audio_btn.connect(
                 "clicked",
                 lambda *_: _spawn_detached(
@@ -3260,7 +3467,14 @@ def run_bar_daemon():
             audio_btn.connect("button-press-event", self._on_audio_button_press)
 
             net_btn = Gtk.Button(label="󰖪 Offline")
-            net_btn.get_style_context().add_class("demiarch-btn")
+            for cls in (
+                "demiarch-btn",
+                "demiarch-grad-card",
+                "demiarch-bot-right-card",
+                "demiarch-status-muted",
+            ):
+                net_btn.get_style_context().add_class(cls)
+            net_btn.set_tooltip_text("Click to change the network")
             net_btn.connect(
                 "clicked",
                 lambda *_: _spawn_detached(
@@ -3273,7 +3487,14 @@ def run_bar_daemon():
             )
 
             bt_btn = Gtk.Button(label="󰂲 Off")
-            bt_btn.get_style_context().add_class("demiarch-btn")
+            for cls in (
+                "demiarch-btn",
+                "demiarch-grad-card",
+                "demiarch-bot-right-card",
+                "demiarch-status-muted",
+            ):
+                bt_btn.get_style_context().add_class(cls)
+            bt_btn.set_tooltip_text("Bluetooth: click to pair or connect")
             bt_btn.connect(
                 "clicked",
                 lambda *_: _spawn_detached(
@@ -3282,7 +3503,8 @@ def run_bar_daemon():
             )
 
             notif_btn = Gtk.Button(label=self.swaync_state["label"])
-            notif_btn.get_style_context().add_class("demiarch-btn")
+            for cls in ("demiarch-btn", "demiarch-grad-card", "demiarch-bot-right-card"):
+                notif_btn.get_style_context().add_class(cls)
             notif_btn.connect("clicked", lambda *_: _spawn_detached(["swaync-client", "-t", "-sw"]))
             notif_btn.connect("button-press-event", self._on_notif_button_press)
 
@@ -3313,6 +3535,7 @@ def run_bar_daemon():
                 "notifications": notif_btn,
             }
             root.show_all()
+            self._update_bottom_right_card_positions(win)
             _top_vis, bot_vis = compute_bar_visibility(self.hidden, self.cfg)
             if bot_vis:
                 win.show()
@@ -3340,9 +3563,16 @@ def run_bar_daemon():
 
         def _apply_audio_status(self, audio):
             text = (audio or {}).get("text") or "󰕾 --"
+            muted = bool((audio or {}).get("muted", False))
             for _top_w, bot_w in self.windows_by_monitor.pairs():
                 if bot_w and hasattr(bot_w, "_widgets"):
-                    bot_w._widgets["audio"].set_label(text)
+                    btn = bot_w._widgets["audio"]
+                    btn.set_label(text)
+                    ctx = btn.get_style_context()
+                    if muted:
+                        ctx.add_class("demiarch-status-muted")
+                    else:
+                        ctx.remove_class("demiarch-status-muted")
                     self._schedule_input_shape(bot_w)
             return GLib.SOURCE_REMOVE
 
@@ -3421,6 +3651,40 @@ def run_bar_daemon():
             self._apply_oled_to_all()
             return GLib.SOURCE_CONTINUE
 
+        @staticmethod
+        def _update_card_position_classes(visible_widgets):
+            """Tag visible cards in a pill with first/last/single classes for concentric corners."""
+            pos_classes = ("card-pos-single", "card-pos-first", "card-pos-mid", "card-pos-last")
+            n = len(visible_widgets)
+            for idx, widget in enumerate(visible_widgets):
+                ctx = widget.get_style_context()
+                for c in pos_classes:
+                    ctx.remove_class(c)
+                if n == 1:
+                    ctx.add_class("card-pos-single")
+                elif idx == 0:
+                    ctx.add_class("card-pos-first")
+                elif idx == n - 1:
+                    ctx.add_class("card-pos-last")
+                else:
+                    ctx.add_class("card-pos-mid")
+
+        def _update_bottom_right_card_positions(self, bot_w):
+            if not (bot_w and hasattr(bot_w, "_widgets")):
+                return
+            w = bot_w._widgets
+            ordered = [
+                w["tray_box"],
+                w["mode"],
+                w["updates"],
+                w["audio"],
+                w["network"],
+                w["bluetooth"],
+                w["notifications"],
+            ]
+            visible = [wdg for wdg in ordered if wdg.get_visible()]
+            self._update_card_position_classes(visible)
+
         def _refresh_top_left(self):
             slot = read_appmenu_slot("title")
             title = slot.get("text") or truncate_title(self.hypr.active_window_title, MAX_TITLE_LEN)
@@ -3435,12 +3699,19 @@ def run_bar_daemon():
                 if not (top_w and hasattr(top_w, "_widgets")):
                     continue
                 top_w._widgets["title"].set_text(title)
+                title_box = top_w._widgets["title_box"]
+                title_box.set_visible(bool(title))
+                if title:
+                    top_w._widgets["title"].show()
                 menu_box = top_w._widgets["menu_box"]
                 for child in list(menu_box.get_children()):
                     menu_box.remove(child)
+                menu_btns = []
                 for idx, text, tip in appmenu_slots:
                     btn = Gtk.Button(label=text)
                     btn.get_style_context().add_class("demiarch-btn")
+                    btn.get_style_context().add_class("demiarch-grad-card")
+                    btn.get_style_context().add_class("demiarch-top-left-card")
                     btn.get_style_context().add_class("demiarch-appmenu-btn")
                     if tip:
                         btn.set_tooltip_text(tip)
@@ -3452,7 +3723,13 @@ def run_bar_daemon():
                     )
                     btn.show()
                     menu_box.pack_start(btn, False, False, 0)
+                    menu_btns.append(btn)
                 menu_box.set_visible(bool(appmenu_slots))
+                visible_top_left = [top_w._widgets["settings"]]
+                if title:
+                    visible_top_left.append(title_box)
+                visible_top_left.extend(menu_btns)
+                self._update_card_position_classes(visible_top_left)
                 if top_w.get_visible():
                     self._schedule_input_shape(top_w)
 
@@ -3668,12 +3945,20 @@ def run_bar_daemon():
                     ws_group = WorkspacePill(
                         self, ws_id, ws_index, len(ws_items), active=(ws_id == active_ws)
                     )
+                    ws_is_active = ws_id == active_ws
+                    ws_is_first = ws_index == 0
+                    ws_is_last = ws_index == len(ws_items) - 1
+                    tl_outer_cls = "ws-card-tl-big" if (ws_is_active or ws_is_first) else "ws-card-tl-ws"
+                    tr_outer_cls = "ws-card-tr-big" if (ws_is_active or ws_is_last) else "ws-card-tr-ws"
+
                     # Match Waybar: show the workspace number button only on empty workspaces.
                     if not ws_clients:
                         ws_btn = Gtk.Button(label=str(ws_id))
                         ws_btn.get_style_context().add_class("demiarch-btn")
                         ws_btn.get_style_context().add_class("demiarch-ws-num")
-                        if ws_id == active_ws:
+                        ws_btn.get_style_context().add_class(tl_outer_cls)
+                        ws_btn.get_style_context().add_class(tr_outer_cls)
+                        if ws_is_active:
                             ws_btn.get_style_context().add_class("active")
                         ws_btn.connect(
                             "clicked",
@@ -3681,7 +3966,8 @@ def run_bar_daemon():
                         )
                         ws_group.pack_item(ws_btn)
 
-                    for client in ws_clients:
+                    n_ws_clients = len(ws_clients)
+                    for c_idx, client in enumerate(ws_clients):
                         addr = str(client.get("address") or "")
                         card_ev = Gtk.EventBox()
                         card_ev.set_visible_window(False)
@@ -3693,13 +3979,18 @@ def run_bar_daemon():
                             | Gdk.EventMask.LEAVE_NOTIFY_MASK
                         )
                         card_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
-                        card_box.get_style_context().add_class("demiarch-card")
+                        card_ctx = card_box.get_style_context()
+                        card_ctx.add_class("demiarch-card")
+                        card_ctx.add_class(tl_outer_cls if c_idx == 0 else "ws-card-tl-mid")
+                        card_ctx.add_class(
+                            tr_outer_cls if c_idx == n_ws_clients - 1 else "ws-card-tr-mid"
+                        )
                         if addr == self.hypr.active_window_address:
-                            card_box.get_style_context().add_class("active")
+                            card_ctx.add_class("active")
                         if is_window_minimized(client):
-                            card_box.get_style_context().add_class("minimized")
+                            card_ctx.add_class("minimized")
                         if addr in self.hypr.urgent_addresses:
-                            card_box.get_style_context().add_class("urgent")
+                            card_ctx.add_class("urgent")
 
                         pixbuf = self._resolve_app_icon_pixbuf(
                             client.get("class") or client.get("initialClass") or "", 16
@@ -3908,6 +4199,7 @@ def run_bar_daemon():
                     ev.show_all()
                     tray_box.pack_start(ev, False, False, 0)
                 tray_box.set_visible(bool(items))
+                self._update_bottom_right_card_positions(bot_w)
                 if bot_w.get_visible():
                     self._schedule_input_shape(bot_w)
             return GLib.SOURCE_REMOVE
@@ -4026,12 +4318,44 @@ def run_bar_daemon():
                     continue
                 w = bot_w._widgets
                 w["mode"].set_label(mode.get("text") or "Float")
+                if mode.get("tooltip"):
+                    w["mode"].set_tooltip_text(mode["tooltip"])
+
                 upd_text = upd.get("text") or ""
                 w["updates"].set_label(upd_text)
                 w["updates"].set_visible(bool(upd_text))
+                if upd.get("tooltip"):
+                    w["updates"].set_tooltip_text(upd["tooltip"])
+                upd_ctx = w["updates"].get_style_context()
+                if upd.get("class") == "pending":
+                    upd_ctx.add_class("demiarch-status-pending")
+                    upd_ctx.remove_class("demiarch-status-muted")
+                else:
+                    upd_ctx.remove_class("demiarch-status-pending")
+                    upd_ctx.add_class("demiarch-status-muted")
+
                 w["audio"].set_label(audio.get("text") or "󰕾 --")
+                a_ctx = w["audio"].get_style_context()
+                if audio.get("muted"):
+                    a_ctx.add_class("demiarch-status-muted")
+                else:
+                    a_ctx.remove_class("demiarch-status-muted")
+
                 w["network"].set_label(net.get("text") or "󰖪 Offline")
+                n_ctx = w["network"].get_style_context()
+                if net.get("state") == "disconnected":
+                    n_ctx.add_class("demiarch-status-muted")
+                else:
+                    n_ctx.remove_class("demiarch-status-muted")
+
                 w["bluetooth"].set_label(bt.get("text") or "󰂲 Off")
+                b_ctx = w["bluetooth"].get_style_context()
+                if not bt.get("powered"):
+                    b_ctx.add_class("demiarch-status-muted")
+                else:
+                    b_ctx.remove_class("demiarch-status-muted")
+
+                self._update_bottom_right_card_positions(bot_w)
                 if bot_w.get_visible():
                     self._schedule_input_shape(bot_w)
             return GLib.SOURCE_REMOVE
