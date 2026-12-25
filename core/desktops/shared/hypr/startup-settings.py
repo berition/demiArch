@@ -356,13 +356,10 @@ class StartupSettings:
         self.loading = True
         self.win = dg.SettingsWindow("Startup", 720, 760,
                                      subtitle="What launches when the Hyprland session starts")
-        # demiArch #240: the Add buttons live in the top bar, and the add forms (including
-        # the application search) stay hidden until one of them is pressed.
+        # demiArch #253: each section has a + button at its bottom that opens its add form
+        # (including the application search). The forms stay hidden until then, and a
+        # separate Add button next to the workspace selector saves the new item.
         self.adding = None
-        self.add_app_button = self.win.add_header_button("Add app", self.on_add_app_button,
-                                                        at_start=True)
-        self.add_command_button = self.win.add_header_button(
-            "Add command", self.on_add_command_button, at_start=True)
         self.win.add_header_button("Reset to defaults", self.on_reset)
 
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
@@ -416,7 +413,7 @@ class StartupSettings:
         self.app_search = Gtk.SearchEntry()
         self.app_search.set_placeholder_text("Search installed applications")
         self.app_search.connect("search-changed", self.on_app_search)
-        self.app_search.connect("activate", self.on_add_app)
+        self.app_search.connect("activate", self.on_app_search_activate)
         self.app_add_panel.pack_start(self.app_search, False, False, 0)
 
         self.installed = installed_apps()
@@ -434,12 +431,17 @@ class StartupSettings:
         self.app_add_panel.pack_start(picker_scroll, False, False, 0)
 
         self.app_workspace = self.workspace_combo("current")
+        self.app_add_confirm = self.add_confirm_button(self.on_add_app)
         app_row = Gtk.Box(spacing=8)
         app_row.pack_start(Gtk.Label(label="Open on", xalign=0), False, False, 0)
         app_row.pack_start(self.app_workspace, False, False, 0)
+        app_row.pack_end(self.app_add_confirm, False, False, 0)
         self.app_add_panel.pack_start(app_row, False, False, 0)
         self.app_add_panel.set_no_show_all(True)
         apps_card.pack_start(self.app_add_panel, False, False, 0)
+        self.add_app_button = self.plus_button("Add a startup app")
+        self.add_app_button.connect("clicked", self.on_add_app_button)
+        apps_card.pack_start(self.add_app_button, False, False, 0)
 
         # ─────────────────────────────────────────────────────── Startup commands ──
         commands_card = self.card(box)
@@ -456,12 +458,22 @@ class StartupSettings:
         self.add_command.set_placeholder_text("Command")
         self.add_command.connect("activate", self.on_add)
         self.add_workspace = self.workspace_combo("current")
-        self.command_add_panel = Gtk.Box(spacing=8)
-        self.command_add_panel.pack_start(self.add_name, True, True, 0)
-        self.command_add_panel.pack_start(self.add_command, True, True, 0)
-        self.command_add_panel.pack_start(self.add_workspace, False, False, 0)
+        self.command_add_confirm = self.add_confirm_button(self.on_add)
+        self.command_add_panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        command_fields = Gtk.Box(spacing=8)
+        command_fields.pack_start(self.add_name, True, True, 0)
+        command_fields.pack_start(self.add_command, True, True, 0)
+        self.command_add_panel.pack_start(command_fields, False, False, 0)
+        command_row = Gtk.Box(spacing=8)
+        command_row.pack_start(Gtk.Label(label="Open on", xalign=0), False, False, 0)
+        command_row.pack_start(self.add_workspace, False, False, 0)
+        command_row.pack_end(self.command_add_confirm, False, False, 0)
+        self.command_add_panel.pack_start(command_row, False, False, 0)
         self.command_add_panel.set_no_show_all(True)
         commands_card.pack_start(self.command_add_panel, False, False, 0)
+        self.add_command_button = self.plus_button("Add a startup command")
+        self.add_command_button.connect("clicked", self.on_add_command_button)
+        commands_card.pack_start(self.add_command_button, False, False, 0)
 
         self.reload()
 
@@ -470,6 +482,21 @@ class StartupSettings:
         self.dg.style(card, "demiarch-card")
         parent.pack_start(card, False, False, 0)
         return card
+
+    def plus_button(self, tooltip):
+        """A + button that opens a section's add form (demiArch #253)."""
+        button = self.Gtk.Button(label="+")
+        button.set_tooltip_text(tooltip)
+        button.get_accessible().set_name(tooltip)
+        button.set_halign(self.Gtk.Align.START)
+        return button
+
+    def add_confirm_button(self, callback):
+        """The Add button across from the workspace selector that saves the new item."""
+        button = self.Gtk.Button(label="Add")
+        self.dg.style(button, "suggested-action")
+        button.connect("clicked", callback)
+        return button
 
     def number_combo(self, active, prefix=""):
         combo = self.Gtk.ComboBoxText()
@@ -498,13 +525,13 @@ class StartupSettings:
         self.clear(self.commands_list)
         apps, commands = split_items(read_items())
         if not apps:
-            empty = self.Gtk.Label(label="No startup apps yet. Use Add app in the top bar.", xalign=0)
+            empty = self.Gtk.Label(label="No startup apps yet. Use the + button below.", xalign=0)
             self.dg.style(empty, "demiarch-empty")
             self.apps_list.pack_start(empty, False, False, 0)
         for item in apps:
             self.apps_list.pack_start(self.item_card(item), False, False, 0)
         if not commands:
-            empty = self.Gtk.Label(label="No startup commands yet. Use Add command in the top bar.", xalign=0)
+            empty = self.Gtk.Label(label="No startup commands yet. Use the + button below.", xalign=0)
             self.dg.style(empty, "demiarch-empty")
             self.commands_list.pack_start(empty, False, False, 0)
         for item in commands:
@@ -649,22 +676,12 @@ class StartupSettings:
             self.add_name.grab_focus()
 
     def on_add_app_button(self, _b=None):
-        """Top bar Add app: open the app picker, add the picked app, or close an empty picker."""
-        if self.adding != "app":
-            self.set_adding("app")
-        elif self.selected_app() is not None:
-            self.on_add_app()
-        else:
-            self.set_adding(None)
+        """+ under Startup apps: open the app picker, or close it again. Saving is the Add button."""
+        self.set_adding(None if self.adding == "app" else "app")
 
     def on_add_command_button(self, _b=None):
-        """Top bar Add command: open the command form, save a filled form, or close an empty one."""
-        if self.adding != "command":
-            self.set_adding("command")
-        elif self.add_name.get_text().strip() or self.add_command.get_text().strip():
-            self.on_add()
-        else:
-            self.set_adding(None)
+        """+ under Startup commands: open the command form, or close it again."""
+        self.set_adding(None if self.adding == "command" else "command")
 
     def on_add_app(self, _b=None):
         app = self.selected_app()
@@ -673,8 +690,21 @@ class StartupSettings:
             return
         self.add_app(app)
 
+    def on_app_search_activate(self, _entry):
+        """Enter in the search box selects the first match; the Add button saves it."""
+        if self.selected_app() is None:
+            for row in self.picker.get_children():
+                if row.get_visible() and self.picker_filter(row):
+                    self.picker.select_row(row)
+                    break
+        row = self.picker.get_selected_row()
+        if row is not None:
+            row.grab_focus()
+
     def on_app_activated(self, _list, row):
-        self.add_app(row.app)
+        # Double-click or Enter on a row only selects it; the Add button saves it, so the
+        # workspace can be chosen first (demiArch #253).
+        self.picker.select_row(row)
 
     def apply(self, args, ok_text):
         res = run_script(args)
