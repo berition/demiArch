@@ -184,19 +184,124 @@ for _ in 1 2 3 4 5 6; do
 done
 check "wallpaper.sh next: picks only from enabled/ when enabled/ exists" '[[ $picked_outside == 0 ]]'
 
+# ───────────────────────────────────────────── Super+Alt+B and the rotation list (#193) ──
+state_dir=$XDG_STATE_HOME/demiarch
+default_wp=$XDG_CONFIG_HOME/hypr/wallpapers/demiarch-default.jpg
+
 mkdir -p "$work/empty-enabled-lib/enabled"
 printf 'disabled-only' > "$work/empty-enabled-lib/disabled.jpg"
+printf '%s\n' "$work/empty-enabled-lib/disabled.jpg" > "$state_dir/wallpaper-current"
 reset_mock
 bash "$wp" next "$work/empty-enabled-lib"
-check "wallpaper.sh next: when enabled/ exists and is empty, falls back to default (never disabled files)" \
-  '[[ $(cat "$XDG_STATE_HOME/demiarch/wallpaper-current") == "$XDG_CONFIG_HOME/hypr/wallpapers/demiarch-default.jpg" ]]'
+check "#193 next: enabled/ exists but is empty, so the active wallpaper is shown again (never a disabled one)" \
+  '[[ $(cat "$state_dir/wallpaper-current") == "$work/empty-enabled-lib/disabled.jpg" ]] && grep -q "^swaybg -m fill -i $work/empty-enabled-lib/disabled.jpg$" "$MOCK/log"'
+check "#193 next: enabled/ exists but is empty, so the active wallpaper's colors are taken again" \
+  'grep -q "^matugen image $work/empty-enabled-lib/disabled.jpg --source-color-index 0$" "$MOCK/log"'
 
 mkdir -p "$work/flat-lib"
 printf 'flat' > "$work/flat-lib/only.jpg"
+printf 'flat2' > "$work/flat-lib/other.png"
+printf '%s\n' "$default_wp" > "$state_dir/wallpaper-current"
 reset_mock
-bash "$wp" next "$work/flat-lib"
-check "wallpaper.sh next: flat folder without enabled/ keeps rotating directly" \
-  '[[ $(cat "$XDG_STATE_HOME/demiarch/wallpaper-current") == "$work/flat-lib/only.jpg" ]]'
+flat_changed=0
+for _ in 1 2 3 4; do
+  bash "$wp" next "$work/flat-lib"
+  [[ $(cat "$state_dir/wallpaper-current") == "$default_wp" ]] || flat_changed=1
+done
+check "#193 next: no enabled/ folder means 0 in rotation, so the active wallpaper stays (no random pick)" \
+  '[[ $flat_changed == 0 ]] && ! grep -q "$work/flat-lib/" "$MOCK/log"'
+check "#193 next: no enabled/ folder refreshes the active wallpaper's colors" \
+  '[[ $(grep -c "^matugen image $default_wp --source-color-index 0$" "$MOCK/log") == 4 ]]'
+
+mkdir -p "$work/rot-lib/enabled"
+printf 'a' > "$work/rot-lib/enabled/one.jpg"
+printf 'b' > "$work/rot-lib/enabled/two.png"
+printf 'c' > "$work/rot-lib/enabled/three.webp"
+printf 'off' > "$work/rot-lib/off.jpg"
+printf '%s\n' "$work/rot-lib/off.jpg" > "$state_dir/wallpaper-current"
+reset_mock
+rot_outside=0
+declare -A rot_seen=()
+bash "$wp" next "$work/rot-lib"
+first=$(cat "$state_dir/wallpaper-current")
+[[ $first == "$work/rot-lib/enabled/"* ]] || rot_outside=1
+for _ in 1 2 3 4 5 6 7 8; do
+  bash "$wp" next "$work/rot-lib"
+  cur=$(cat "$state_dir/wallpaper-current")
+  [[ $cur == "$work/rot-lib/enabled/"* ]] || rot_outside=1
+  rot_seen[$cur]=1
+done
+check "#193 next: 3 in rotation, active not in rotation: moves into the rotation list and stays there" \
+  '[[ $rot_outside == 0 ]]'
+check "#193 next: 3 in rotation cycles through every rotation wallpaper" '[[ ${#rot_seen[@]} == 3 ]]'
+check "#193 next: rotation never shows the wallpaper that is out of rotation" '! grep -q "off.jpg" "$MOCK/log"'
+
+# Stale queue entries: a wallpaper removed from enabled/ after it was queued is skipped.
+key=$(realpath "$work/rot-lib/enabled" | sha256sum | cut -c1-12)
+printf '%s\n' "$work/rot-lib/enabled/gone.jpg" "$work/rot-lib/enabled/two.png" > "$state_dir/wallpapers-$key.queue"
+reset_mock
+stale_bad=0
+for _ in 1 2 3 4; do
+  bash "$wp" next "$work/rot-lib"
+  cur=$(cat "$state_dir/wallpaper-current")
+  [[ -f $cur && $cur == "$work/rot-lib/enabled/"* ]] || stale_bad=1
+done
+check "#193 next: stale queue entries for deleted rotation wallpapers are skipped" '[[ $stale_bad == 0 ]] && ! grep -q "gone.jpg" "$MOCK/log"'
+
+mkdir -p "$work/one-lib/enabled"
+printf 'solo' > "$work/one-lib/enabled/solo.jpg"
+printf 'off' > "$work/one-lib/solo-off.png"
+printf '%s\n' "$work/one-lib/solo-off.png" > "$state_dir/wallpaper-current"
+reset_mock
+bash "$wp" next "$work/one-lib"
+check "#193 next: 1 in rotation, active elsewhere: switches to the rotation wallpaper" \
+  '[[ $(cat "$state_dir/wallpaper-current") == "$work/one-lib/enabled/solo.jpg" ]]'
+reset_mock
+bash "$wp" next "$work/one-lib"
+bash "$wp" next "$work/one-lib"
+check "#193 next: 1 in rotation re-applies that wallpaper" \
+  '[[ $(cat "$state_dir/wallpaper-current") == "$work/one-lib/enabled/solo.jpg" ]] && [[ $(grep -c "^swaybg -m fill -i $work/one-lib/enabled/solo.jpg$" "$MOCK/log") == 2 ]]'
+check "#193 next: 1 in rotation takes that wallpaper's colors again" \
+  '[[ $(grep -c "^matugen image $work/one-lib/enabled/solo.jpg --source-color-index 0$" "$MOCK/log") == 2 ]]'
+
+# The rotation wallpaper itself was taken out of rotation and is still active: refresh it.
+WALLPAPER_DIR=$work/one-lib bash "$wm" disable "$work/one-lib/enabled/solo.jpg" >/dev/null
+reset_mock
+bash "$wp" next "$work/one-lib"
+check "#193 next: rotation emptied, active is the former rotation wallpaper: it is refreshed" \
+  '[[ $(cat "$state_dir/wallpaper-current") == "$work/one-lib/solo.jpg" ]] && grep -q "^matugen image $work/one-lib/solo.jpg --source-color-index 0$" "$MOCK/log"'
+
+mkdir -p "$work/none-lib"
+rm -f "$state_dir/wallpaper-current"
+reset_mock
+bash "$wp" next "$work/none-lib"
+rc=$?
+check "#193 next: 0 in rotation and nothing recorded yet falls back to the default wallpaper" \
+  '[[ $rc == 0 && $(cat "$state_dir/wallpaper-current") == "$default_wp" ]]'
+printf '%s\n' "$work/none-lib/deleted.jpg" > "$state_dir/wallpaper-current"
+reset_mock
+bash "$wp" next "$work/none-lib"
+rc=$?
+check "#193 next: 0 in rotation and the recorded wallpaper is gone falls back to the default" \
+  '[[ $rc == 0 && $(cat "$state_dir/wallpaper-current") == "$default_wp" ]]'
+mv "$default_wp" "$work/default-saved.jpg"
+rm -f "$state_dir/wallpaper-current"
+reset_mock
+bash "$wp" next "$work/none-lib"
+rc=$?
+check "#193 next: 0 in rotation, nothing recorded, no default: succeeds without changing anything" \
+  '[[ $rc == 0 && ! -e $state_dir/wallpaper-current ]] && ! grep -q "^swaybg" "$MOCK/log"'
+mv "$work/default-saved.jpg" "$default_wp"
+
+# Login keeps its own behavior: without enabled/, start still picks from the folder.
+rm -rf "$state_dir"/wallpapers-*.queue "$state_dir"/wallpapers-*.last
+reset_mock
+bash "$wp" start
+check "#193 start: login without enabled/ still picks a wallpaper from the folder" \
+  '[[ $(cat "$state_dir/wallpaper-current") == "$lib/"* ]]'
+
+check "#193 binds: Super+Alt+B still runs wallpaper.sh next" \
+  'grep -q '\''"SUPER + ALT + B", hl.dsp.exec_cmd(hypr .. "wallpaper.sh next")'\'' "$shared/hypr/binds.lua"'
 
 reset_mock
 bash "$wp" set "$lib/My Space Pic.png"

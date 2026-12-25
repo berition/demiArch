@@ -5,7 +5,9 @@
 #
 #   wallpaper.sh start        at login: the next wallpaper from the folder, or, with an empty
 #                             folder, the demiArch default wallpaper and its colors
-#   wallpaper.sh next [DIR]   show the next wallpaper and take its colors (Super+Alt+B)
+#   wallpaper.sh next [DIR]   show the next wallpaper in rotation (DIR/enabled) and take its
+#                             colors; with none in rotation, show the active wallpaper again
+#                             and take its colors again (Super+Alt+B)
 #   wallpaper.sh set FILE     show one specific picture or video and take its colors
 #   wallpaper.sh screen       take the colors from a picture of the screen (Super+Alt+C)
 #   wallpaper.sh colors FILE  take the colors from one picture or video
@@ -16,7 +18,9 @@
 # is installed; without it a video shows its first frame). When an enabled/ subfolder exists,
 # rotation picks only from enabled/ so toggled-off wallpapers stay in the library folder without
 # being deleted (managed by wallpaper-manager.sh). Each wallpaper in rotation is shown once before
-# any repeats. A different folder: wallpaper.sh next /some/folder. The default wallpaper is
+# any repeats. Super+Alt+B only uses wallpapers in enabled/; with none there it refreshes the
+# active wallpaper instead (#193). Login (start) still picks from the folder itself when there is
+# no enabled/ folder. A different folder: wallpaper.sh next /some/folder. The default wallpaper is
 # ~/.config/hypr/wallpapers/demiarch-default.jpg; your own folder is never written to.
 set -uo pipefail
 
@@ -287,13 +291,32 @@ apply() {
   return "$rc"
 }
 
-next() {
-  local dir=${1:-$folder} file
-  if ! file=$(pick "$dir"); then
-    [[ -f $default ]] || { say "No wallpapers in $dir yet. Add pictures there, then press Super+Alt+B."; return 1; }
+# refresh_active: show the wallpaper recorded as current again and take its colors again (#193).
+# When nothing is recorded yet, or the recorded file is gone, the demiArch default wallpaper is
+# used; with no default either, nothing changes and the command still succeeds.
+refresh_active() {
+  local file
+  file=$(head -n 1 "$state/wallpaper-current" 2>/dev/null || true)
+  if [[ -z $file || ! -f $file ]]; then
     file=$default
   fi
+  [[ -f $file ]] || return 0
   apply "$file"
+}
+
+# next DIR: Super+Alt+B and the Wallpaper Manager's "Next in Rotation" (#193). Wallpapers in
+# rotation are the ones in DIR/enabled. With one or more there, show the next of them (one
+# re-applies itself). With none there, or no enabled/ folder at all, refresh the active
+# wallpaper and its colors instead of picking a wallpaper that is not in rotation.
+next() {
+  local dir=${1:-$folder} file
+  dir=${dir%/}
+  [[ -n $dir ]] || dir=/
+  if [[ -d $dir/enabled ]] && file=$(pick "$dir"); then
+    apply "$file"
+    return
+  fi
+  refresh_active
 }
 
 # browser: matugen has written the toolbar color to ~/.local/state/demiarch/brave-color. A root
