@@ -136,8 +136,11 @@ refresh_bar() {
 
 show_waybar() {
   local mode=$1 other icon
-  if [[ $mode == tiling ]]; then other=floating; icon=$'\uf00a'
-  else other=tiling; icon=$'\uf2d0'; fi
+  # The icons are written as their UTF-8 bytes, not as $'\u...' escapes: bash only decodes
+  # those escapes in a UTF-8 locale, and under LC_ALL=C or POSIX it prints the text \uF00A
+  # instead, so the mode pill would show that text (#232).
+  if [[ $mode == tiling ]]; then other=floating; icon=$'\xef\x80\x8a'   # U+F00A
+  else other=tiling; icon=$'\xef\x8b\x90'; fi                          # U+F2D0
   jq -cn --arg text "$icon" --arg class "$mode" \
     --arg tooltip "Desktop: $mode. Switch to $other (Super+Alt+M)" \
     '{text: $text, class: $class, tooltip: $tooltip}'

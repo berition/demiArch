@@ -2112,6 +2112,27 @@ standard_means_floating() {
 check "the old name standard still works and means floating" standard_means_floating
 check "the shared desktop is linked, bound to Super+Alt+M and on both cheatsheets" mode_wired
 
+# The Waybar mode pill icons are UTF-8 bytes whatever the locale (demiArch #232). Under LC_ALL=C
+# or POSIX, bash leaves $'\u...' escapes as the literal text \uF00A / \uF2D0.
+mode_waybar_icons_utf8() {  # LOCALE
+  local out text
+  mode_fresh tiling
+  out=$(LC_ALL=$1 mode_run status --waybar) || return 1
+  [[ $out != *'\u'* ]] || return 1
+  text=$(jq -r .text <<< "$out") || return 1
+  [[ $text == $'\xef\x80\x8a' && $(jq -r .class <<< "$out") == tiling ]] || return 1
+  printf '%s' "$out" | iconv -f UTF-8 -t UTF-8 >/dev/null || return 1
+  mode_fresh floating
+  out=$(LC_ALL=$1 mode_run status --waybar) || return 1
+  [[ $out != *'\u'* ]] || return 1
+  text=$(jq -r .text <<< "$out") || return 1
+  [[ $text == $'\xef\x8b\x90' && $(jq -r .class <<< "$out") == floating ]] || return 1
+  printf '%s' "$out" | iconv -f UTF-8 -t UTF-8 >/dev/null
+}
+check "demiarch mode: the Waybar mode pill icons are UTF-8 bytes under LC_ALL=C (#232)" mode_waybar_icons_utf8 C
+check "demiarch mode: the Waybar mode pill icons are UTF-8 bytes under LC_ALL=POSIX (#232)" mode_waybar_icons_utf8 POSIX
+check "demiarch mode: the Waybar mode pill icons are UTF-8 bytes under LC_ALL=C.UTF-8 (#232)" mode_waybar_icons_utf8 C.UTF-8
+
 # Switching into Floating mode sizes the windows it floats (#65). Hyprland gives a window that
 # opened tiled its requested or tiled size when it floats, which is huge on a 4K screen and can
 # be bigger than a scaled screen; the standard-size rule only applies to windows as they open.
