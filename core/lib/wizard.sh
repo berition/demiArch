@@ -1559,7 +1559,8 @@ wiz_screen_desktop() {
   esac
 }
 
-# The default apps, each on unless unticked: "module|Name|what it is". DEMIARCH_OPTIONAL_APPS
+# The default apps, "module|Name|what it is". Brave Origin, Files, btop and Neovim start
+# ticked; the others start unticked (#183). DEMIARCH_OPTIONAL_APPS
 # in desktop.sh is the list the installer accepts.
 WIZ_APPS=(
   "brave-origin|Brave Origin browser|With Vimium, Enhancer for YouTube and Dark Reader added"
@@ -1572,12 +1573,17 @@ WIZ_APPS=(
   "steam|Steam|With Millennium and Material-Theme in the wallpaper colors"
 )
 
-# wiz_screen_apps: which default apps to install. All are ticked; Space turns one off. Not
+# wiz_screen_apps: which default apps to install. Space ticks or unticks one. Not
 # asked with no desktop. Sets WIZ_SKIP_APPS (module names, space between).
 wiz_screen_apps() {
   WIZ_CURRENT_STEP=Account
   local item i skip='' items=()
-  [[ -n ${WIZ_APPS_TICKED+x} ]] || { WIZ_APPS_TICKED=''; for i in "${!WIZ_APPS[@]}"; do WIZ_APPS_TICKED+="$i "; done; }
+  if [[ ! -v WIZ_APPS_TICKED ]]; then
+    WIZ_APPS_TICKED=''
+    for i in "${!WIZ_APPS[@]}"; do
+      [[ " $DEMIARCH_DEFAULT_OFF_APPS " == *" ${WIZ_APPS[i]%%|*} "* ]] || WIZ_APPS_TICKED+="$i "
+    done
+  fi
   # Only the names are listed (#137): the description lines got in the way of scanning and
   # some were outdated. The highlighted app's description is shown in the hint space (#138).
   for item in "${WIZ_APPS[@]}"; do
@@ -1588,7 +1594,7 @@ wiz_screen_apps() {
   # would be lost.
   local rc=0
   WIZ_MULTI=1 WIZ_MULTI_NONE_OK=1 WIZ_TICKED=$WIZ_APPS_TICKED
-  wiz_menu Account "Which apps should come with the desktop?"     "They are all on by default. Press Space to toggle an app (a = all, n = none), then Enter. You can add any of them later with sudo pacman." 0     "${items[@]}" || rc=$?
+  wiz_menu Account "Which apps should come with the desktop?"     "Brave Origin, Files, btop and Neovim are on by default. Press Space to toggle an app (a = all, n = none), then Enter. You can add any of them later with sudo pacman." 0     "${items[@]}" || rc=$?
   WIZ_MULTI=0 WIZ_MULTI_NONE_OK=
   (( rc == 0 )) || return 1
   WIZ_APPS_TICKED=$WIZ_TICKED
@@ -1734,7 +1740,9 @@ wiz_questions() {
   WIZ_FULLNAME=${DEMIARCH_FULLNAME:-}
   WIZ_PASSWORD=${DEMIARCH_PASSWORD:-}
   WIZ_PROFILE=${DEMIARCH_PROFILE:-floating}
-  WIZ_SKIP_APPS=${DEMIARCH_SKIP_APPS:-}
+  # Not set: the new-install defaults. Set, even empty: exactly the apps named are left out.
+  if [[ -v DEMIARCH_SKIP_APPS ]]; then WIZ_SKIP_APPS=$DEMIARCH_SKIP_APPS
+  else WIZ_SKIP_APPS=$DEMIARCH_DEFAULT_OFF_APPS; fi
   WIZ_LIB32=${DEMIARCH_LIB32_DRIVERS:-${HW_LIB32_DRIVERS:-yes}}
   WIZ_APPS_TICKED=''
   local idx app
