@@ -2302,6 +2302,10 @@ check "settings hub and launcher: registry, dA Settings Hub and launcher links (
 # command line and saved settings, and the hypridle config written from them (mocked).
 check "screensaver settings: command line, saved settings, generated hypridle config and hub entry (mocked)" \
   bash "$repo/tests/test-screensaver-settings.sh"
+# Screensaver terminal scrolling (demiArch #194): the screensaver Ghostty hides its scrollbar
+# and keeps no scrollback, through flags on its own command line only (mocked).
+check "screensaver terminal: no scrollbar and no scrollback, normal terminal config untouched (mocked)" \
+  bash "$repo/tests/test-screensaver-scroll-194.sh"
 # Startup manager (demiArch #162): the Startup settings app in the registry, the command line
 # and saved list, launching each item onto its chosen workspace, the dry run, and the last action.
 check "startup manager: command line, saved items, workspace launch, dry run and hub entry (mocked)" \
