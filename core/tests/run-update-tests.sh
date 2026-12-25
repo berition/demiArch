@@ -1147,6 +1147,24 @@ converge_links_fastfetch() {
 check "converge: fastfetch, the dA logo, psy-gradient and the bash banner are linked and wired on both desktops" \
   converge_links_fastfetch
 
+# GTK3 colors (demiArch #210): an existing install gets the GTK3 matugen template linked on the
+# next converge, and the linked matugen config writes GTK3 from it. The rebuild that follows
+# (demiarch update) runs matugen again, which rewrites ~/.config/gtk-3.0/gtk.css.
+converge_links_gtk3_template() {
+  local profile h
+  for profile in floating tiling; do
+    fresh_machine; saved_state "$profile"
+    h=$FAKE/home/alex
+    run converge || { cat "$FAKE/out"; return 1; }
+    [[ $(link_of matugen/templates/gtk-3.css) == "$TOOLBOX/desktops/shared/matugen/templates/gtk-3.css" ]] || return 1
+    [[ $(link_of matugen/templates/gtk.css) == "$TOOLBOX/desktops/shared/matugen/templates/gtk.css" ]] || return 1
+    [[ $(sed -n '/^\[templates.gtk3\]/,/^\[/s|^input_path = ||p' "$h/.config/matugen/config.toml") == "'./templates/gtk-3.css'" ]] || return 1
+    [[ -d $h/.config/gtk-3.0 ]] || return 1
+  done
+}
+check "converge: existing installs get the GTK3 matugen template linked, and GTK3 is written from it (#210)" \
+  converge_links_gtk3_template
+
 # Icons (demiArch #89): an existing install gets papirus-icon-theme and the Papirus-Dark
 # default icon theme in the GTK 3 and GTK 4 settings on the next converge, which is what
 # demiarch update runs. A second converge changes nothing.

@@ -1,5 +1,6 @@
 /* Wallpaper colors for GTK apps, written by matugen: GNOME Files and other libadwaita/GTK4 apps
-   read ~/.config/gtk-4.0/gtk.css, GTK3 apps read ~/.config/gtk-3.0/gtk.css (the same file).
+   read ~/.config/gtk-4.0/gtk.css. GTK3 apps read ~/.config/gtk-3.0/gtk.css, written from
+   gtk-3.css (this file without the :root block, which GTK3 cannot parse, #210).
    libadwaita turns these named colors into its --*-color variables, so redefining them here
    recolors the whole app. Dark Material roles: surfaces from dark to light are
    surface_container_lowest < surface < surface_container_low < surface_container < high. */
