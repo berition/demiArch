@@ -18,12 +18,16 @@ import shutil
 import subprocess
 import sys
 import threading
+from urllib.parse import unquote, urlparse
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 MANAGER = os.path.join(HERE, "wallpaper-manager.sh")
 IMAGE_EXT = (".png", ".jpg", ".jpeg", ".webp")
 VIDEO_EXT = (".mp4", ".mov", ".webm", ".mkv")
 CARD_W, CARD_H = 300, 170
+# Neutral outside link (#198): the button shows the site's domain and nothing else.
+MOTIONBGS_URL = "https://motionbgs.com"
+DROP_TARGET_URI_LIST = 0
 
 
 def library_dir(arg=None):
@@ -104,6 +108,39 @@ def import_files(folder, files):
     return done, errors
 
 
+def open_url(url):
+    """Open url in the default browser without waiting for it. Returns True if a launcher
+    started. WALLPAPER_URL_OPENER overrides the launcher (tests point it at a mock)."""
+    opener = os.environ.get("WALLPAPER_URL_OPENER") or "xdg-open"
+    try:
+        subprocess.Popen([opener, url], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, start_new_session=True)
+        return True
+    except OSError:
+        return False
+
+
+def paths_from_uris(uris):
+    """Local file paths from dropped URIs (#198). Returns (paths, skipped URIs): only file://
+    URIs on this machine are kept, percent-escapes decoded; http(s) links, remote file hosts
+    and anything else are skipped."""
+    paths, skipped = [], []
+    for uri in uris or []:
+        uri = (uri or "").strip()
+        if not uri or uri.startswith("#"):
+            continue
+        parsed = urlparse(uri)
+        if parsed.scheme.lower() != "file" or parsed.netloc.lower() not in ("", "localhost"):
+            skipped.append(uri)
+            continue
+        path = unquote(parsed.path)
+        if not path:
+            skipped.append(uri)
+            continue
+        paths.append(path)
+    return paths, skipped
+
+
 def main(argv):
     args = argv[1:]
     if args and args[0] == "--dump":
@@ -143,10 +180,14 @@ class Gallery:
                                      subtitle=folder.replace(os.path.expanduser("~"), "~", 1))
         self.win.connect("destroy", self._on_destroy)
         self.win.add_header_button("Add Wallpaper", self.on_add, at_start=True)
+        self.link_button = self.win.add_header_button("motionbgs.com", self.on_open_motionbgs,
+                                                      at_start=True)
+        self.link_button.set_tooltip_text(f"Open {MOTIONBGS_URL} in the default browser")
         self.win.add_header_button("Next in Rotation", self.on_next, suggested=True)
         self.scroll = Gtk.ScrolledWindow()
         self.scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         self.win.content.pack_start(self.scroll, True, True, 0)
+        self._setup_drop()
         self.reload()
 
     def _on_destroy(self, _win=None):
@@ -174,8 +215,9 @@ class Gallery:
         if not items:
             box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
             box.set_valign(Gtk.Align.CENTER)
-            label = Gtk.Label(label="No wallpapers yet.\nUse \"Add Wallpaper\" to add pictures"
-                                    " or videos (.png, .jpg, .webp, .mp4, .mov, .webm, .mkv).",
+            label = Gtk.Label(label="No wallpapers yet.\nUse \"Add Wallpaper\" or drop pictures"
+                                    " or videos here (.png, .jpg, .webp, .mp4, .mov, .webm,"
+                                    " .mkv).",
                               justify=Gtk.Justification.CENTER)
             self.dg.style(label, "demiarch-empty")
             box.pack_start(label, False, False, 0)
@@ -280,7 +322,75 @@ class Gallery:
         frame.pack_start(row, False, False, 0)
         return frame
 
+    # ---------------------------------------------------------------- drag and drop (#198)
+    def _setup_drop(self):
+        Gtk = self.Gtk
+        from gi.repository import Gdk
+        self.Gdk = Gdk
+        # DestDefaults.MOTION | HIGHLIGHT, without DROP: the drop is finished by hand below.
+        flags = Gtk.DestDefaults.MOTION | Gtk.DestDefaults.HIGHLIGHT
+        self.drop_targets = [Gtk.TargetEntry.new("text/uri-list", 0, DROP_TARGET_URI_LIST)]
+        for widget in (self.win, self.scroll):
+            widget.drag_dest_set(flags, self.drop_targets, Gdk.DragAction.COPY)
+            widget.connect("drag-drop", self.on_drag_drop)
+            widget.connect("drag-data-received", self.on_drop)
+            widget.connect("drag-motion", self.on_drag_motion)
+            widget.connect("drag-leave", self.on_drag_leave)
+        provider = Gtk.CssProvider()
+        provider.load_from_data(b"window.demiarch-settings.wallpaper-drop,"
+                                b" window.demiarch-settings.wallpaper-drop scrolledwindow {"
+                                b" border: 2px dashed alpha(currentColor, 0.6); }")
+        Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), provider,
+                                                 Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 1)
+
+    def on_drag_motion(self, _widget, context, _x, _y, time):
+        self.Gdk.drag_status(context, self.Gdk.DragAction.COPY, time)
+        self.dg.style(self.win, "wallpaper-drop")
+        return True
+
+    def on_drag_leave(self, _widget, _context, _time):
+        self.win.get_style_context().remove_class("wallpaper-drop")
+
+    def on_drag_drop(self, widget, context, _x, _y, time):
+        target = widget.drag_dest_find_target(context, None)
+        if target is None:
+            self.Gtk.drag_finish(context, False, False, time)
+            return True
+        widget.drag_get_data(context, target, time)
+        return True
+
+    def on_drop(self, _widget, context, _x, _y, data, _info, time):
+        self.win.get_style_context().remove_class("wallpaper-drop")
+        uris = list(data.get_uris() or [])
+        if not uris and data.get_data():
+            uris = data.get_data().decode("utf-8", "replace").splitlines()
+        imported = self.import_dropped(uris)
+        self.Gtk.drag_finish(context, imported, False, time)
+
+    def import_dropped(self, uris):
+        """Import dropped URIs exactly like "Add Wallpaper". Returns True if anything was
+        imported."""
+        if self._destroyed:
+            return False
+        paths, skipped = paths_from_uris(uris)
+        done, errors = import_files(self.folder, paths) if paths else ([], [])
+        errors += [f"{u}: not a local file" for u in skipped]
+        self.reload()
+        if errors:
+            prefix = f"Added {len(done)} wallpaper(s). " if done else ""
+            self.win.set_status(prefix + "Could not add: " + "; ".join(errors), error=True)
+        elif done:
+            self.win.set_status(f"Added {len(done)} wallpaper(s). Switch on \"In Rotation\" to"
+                                " rotate them.")
+        else:
+            self.win.set_status("Nothing dropped to add.", error=True)
+        return bool(done)
+
     # ---------------------------------------------------------------- actions
+    def on_open_motionbgs(self, _b=None):
+        if not open_url(MOTIONBGS_URL):
+            self.win.set_status(f"Could not open {MOTIONBGS_URL}: no URL opener found",
+                                error=True)
     def background(self, work, done):
         if self.busy or self._destroyed:
             return False

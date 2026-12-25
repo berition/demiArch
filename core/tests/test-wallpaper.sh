@@ -684,5 +684,119 @@ PY'
   kill_renderers
 fi
 
+# ─────────────────────────────────── motionbgs.com link and drag-and-drop import (#198) ──
+dnd=$work/dnd
+mkdir -p "$dnd/drop" "$dnd/lib" "$dnd/bin"
+printf 'pic' > "$dnd/drop/My Pic.png"
+printf 'clip' > "$dnd/drop/loop.mp4"
+printf 'txt' > "$dnd/drop/notes.txt"
+cat > "$dnd/bin/mock-open" <<'MOCK'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$MOCK_OPEN_LOG"
+MOCK
+chmod +x "$dnd/bin/mock-open"
+check "link: dropped file:// URIs decode to local paths and non-local URIs are skipped (#198)" \
+  'python3 - "$work/hypr" <<"PY"
+import importlib.util, os, sys
+spec = importlib.util.spec_from_file_location("wm", os.path.join(sys.argv[1], "wallpaper-manager.py"))
+wm = importlib.util.module_from_spec(spec); spec.loader.exec_module(wm)
+paths, skipped = wm.paths_from_uris(["file:///tmp/My%20Pic.png", "file://localhost/tmp/a%23b.mp4",
+                                     "https://example.com/x.png", "file://otherhost/tmp/y.jpg",
+                                     "", "# comment"])
+assert paths == ["/tmp/My Pic.png", "/tmp/a#b.mp4"], paths
+assert skipped == ["https://example.com/x.png", "file://otherhost/tmp/y.jpg"], skipped
+PY'
+if command -v xvfb-run >/dev/null; then
+  check "link: motionbgs.com header button renders and opens https://motionbgs.com (#198)" \
+    'MOCK_OPEN_LOG="$dnd/open.log" WALLPAPER_URL_OPENER="$dnd/bin/mock-open" xvfb-run -a python3 - "$work/hypr" "$dnd/lib" <<"PY"
+import importlib.util, os, sys, time
+hypr_dir, lib = sys.argv[1:3]
+sys.path.insert(0, hypr_dir)
+import demiarch_gtk as dg
+import gi
+gi.require_version("Gtk", "3.0")
+from gi.repository import GdkPixbuf, GLib, Gtk
+spec = importlib.util.spec_from_file_location("wm", os.path.join(hypr_dir, "wallpaper-manager.py"))
+wm = importlib.util.module_from_spec(spec); spec.loader.exec_module(wm)
+dg.init()
+app = wm.Gallery(dg, Gtk, GLib, GdkPixbuf, lib)
+app.show_all()
+b = app.link_button
+assert b.get_visible() and b.get_label() == "motionbgs.com", b.get_label()
+assert b.get_parent() is app.win.header, "button is not in the header bar"
+tip = b.get_tooltip_text() or ""
+assert "motionbgs.com" in tip and "affiliat" not in tip.lower(), tip
+b.clicked()
+log = os.environ["MOCK_OPEN_LOG"]
+deadline = time.time() + 5
+while time.time() < deadline and not os.path.exists(log):
+    time.sleep(0.05)
+with open(log, encoding="utf-8") as fh:
+    assert fh.read().split() == ["https://motionbgs.com"], "opener args"
+PY'
+  check "drop: window accepts text/uri-list drops and imports dropped pictures and videos (#198)" \
+    'xvfb-run -a python3 - "$work/hypr" "$dnd/lib" "$dnd/drop" <<"PY"
+import importlib.util, os, sys
+from urllib.parse import quote
+hypr_dir, lib, drop = sys.argv[1:4]
+sys.path.insert(0, hypr_dir)
+import demiarch_gtk as dg
+import gi
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gdk, GdkPixbuf, GLib, Gtk
+spec = importlib.util.spec_from_file_location("wm", os.path.join(hypr_dir, "wallpaper-manager.py"))
+wm = importlib.util.module_from_spec(spec); spec.loader.exec_module(wm)
+dg.init()
+app = wm.Gallery(dg, Gtk, GLib, GdkPixbuf, lib)
+app.show_all()
+for w in (app.win, app.scroll):
+    targets = w.drag_dest_get_target_list()
+    assert targets is not None, "no drop target list"
+    found, _info = targets.find(Gdk.Atom.intern("text/uri-list", False))
+    assert found, "text/uri-list missing"
+
+def uri(name):
+    return "file://" + quote(os.path.join(drop, name))
+
+def cards():
+    child = app.scroll.get_child()
+    if isinstance(child, Gtk.Viewport):
+        child = child.get_child()
+    return len(child.get_children()) if isinstance(child, Gtk.FlowBox) else 0
+
+before = cards()
+assert app.import_dropped([uri("My Pic.png"), uri("loop.mp4")])
+assert os.path.isfile(os.path.join(lib, "My Pic.png")), "picture not imported"
+assert os.path.isfile(os.path.join(lib, "loop.mp4")), "video not imported"
+assert cards() == before + 2, f"grid not refreshed: {before} -> {cards()}"
+status = app.win.status.get_text()
+assert status.startswith("Added 2 wallpaper(s)."), status
+
+# Same name again: numbered copy, like Add Wallpaper.
+assert app.import_dropped([uri("My Pic.png")])
+assert os.path.isfile(os.path.join(lib, "My Pic (2).png")), "collision handling differs"
+
+# Unsupported, missing and non-local drops are refused with an error status.
+n = cards()
+assert not app.import_dropped([uri("notes.txt"), uri("missing.png"), "https://example.com/a.png"])
+assert not os.path.exists(os.path.join(lib, "notes.txt"))
+assert cards() == n, "grid changed on a rejected drop"
+status = app.win.status.get_text()
+assert status.startswith("Could not add: "), status
+assert "notes.txt: not a supported picture or video" in status, status
+assert "missing.png: not a file" in status, status
+assert "https://example.com/a.png: not a local file" in status, status
+assert app.win.status.get_style_context().has_class("error"), "error status not marked"
+
+# Mixed drop: good file imported, bad one reported.
+assert app.import_dropped([uri("loop.mp4"), "https://example.com/b.mp4"])
+assert os.path.isfile(os.path.join(lib, "loop (2).mp4"))
+status = app.win.status.get_text()
+assert status.startswith("Added 1 wallpaper(s). Could not add: "), status
+PY'
+else
+  echo "skip xvfb-run not installed: #198 GTK checks"
+fi
+
 printf '\n%d passed, %d failed\n' "$passed" "$failed"
 (( failed == 0 ))
