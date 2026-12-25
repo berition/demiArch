@@ -16,12 +16,14 @@ blankwindow,
   background: transparent;
 }
 
-/* Notification popups drop down centred at the top of the screen (#64). The notification
-   window keeps out of the bars' reserved strips, so this small gap sits just below the top
-   bar and its clock. */
+/* Notification popups sit in the bottom right corner by default (#287; they dropped down
+   centred at the top before, #64). The notification window keeps out of the bars' reserved
+   strips, so this small gap sits just below the top bar or just above the bottom bar,
+   whichever edge the chosen position uses. */
 .floating-notifications {
   background: transparent;
   padding-top: 8px;
+  padding-bottom: 8px;
 }
 
 /* Control center: floating panel using the Waybar pill frame and GTK settings content padding. */

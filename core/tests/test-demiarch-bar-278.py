@@ -165,7 +165,7 @@ class TestClockAndVisuals(unittest.TestCase):
 
     def test_superellipse_and_edge_flush_corners(self):
         self.assertEqual(bar.pill_corner_radii("top", "left", 7.0, True), (0.0, 0.0, 7.0, 0.0))
-        self.assertEqual(bar.pill_corner_radii("top", "center", 7.0, True, grouped=True), (0.0, 0.0, 1.0, 1.0))
+        self.assertEqual(bar.pill_corner_radii("top", "center", 7.0, True, grouped=True), (0.0, 0.0, 3.0, 3.0))
         self.assertEqual(bar.pill_corner_radii("top", "right", 7.0, True), (0.0, 0.0, 0.0, 7.0))
         self.assertEqual(bar.pill_corner_radii("bottom", "left", 7.0, True), (0.0, 7.0, 0.0, 0.0))
         self.assertEqual(bar.pill_corner_radii("bottom", "right", 7.0, True), (7.0, 0.0, 0.0, 0.0))
@@ -408,21 +408,21 @@ class TestAuditFixes292(unittest.TestCase):
     def test_cairo_pill_inset_bounds_prevent_clipping(self):
         edges = bar.pill_visible_edges("top", "left", edge_flush=True)
         px, py, pw, ph = bar.compute_pill_draw_rect(
-            200.0, 44.0, edges, border_w=3.0, outer_ring=True, outer_ring_size=1.0
+            200.0, 44.0, edges, border_w=3.0, outer_ring=True
         )
-        # Flush top & left edges have 0 inset; visible right & bottom edges inset by 1.0 + 1.5 = 2.5
+        # Flush top & left edges have 0 inset; visible right & bottom edges inset by 3.0 + 1.5 = 4.5
         self.assertEqual(px, 0.0)
         self.assertEqual(py, 0.0)
-        self.assertAlmostEqual(pw, 197.5)
-        self.assertAlmostEqual(ph, 41.5)
+        self.assertAlmostEqual(pw, 195.5)
+        self.assertAlmostEqual(ph, 39.5)
         # Outer ring outermost edge on visible sides stays exactly within [0, alloc]
-        outer_reach = 3.0 / 2.0 + 1.0
+        outer_reach = 3.0 / 2.0 + 3.0
         self.assertLessEqual(px + pw + outer_reach, 200.0 + 1e-9)
         self.assertLessEqual(py + ph + outer_reach, 44.0 + 1e-9)
 
         all_vis = bar.pill_visible_edges("bottom", "center", edge_flush=False)
         px2, py2, pw2, ph2 = bar.compute_pill_draw_rect(
-            300.0, 44.0, all_vis, border_w=3.0, outer_ring=True, outer_ring_size=1.0
+            300.0, 44.0, all_vis, border_w=3.0, outer_ring=True
         )
         self.assertGreaterEqual(px2 - outer_reach, 0.0)
         self.assertGreaterEqual(py2 - outer_reach, 0.0)
@@ -536,6 +536,94 @@ class TestAuditFixes292(unittest.TestCase):
         self.assertIn("DbusmenuGtk3", py_text)
         self.assertIn("GLib.idle_add(self._handle_hyprland_event, line)", py_text)
         self.assertIn("if self.hidden:\n                return GLib.SOURCE_CONTINUE", py_text)
+
+
+class TestPillFrameLook(unittest.TestCase):
+    def test_outer_ring_matches_border_size_and_plugin_color(self):
+        self.assertEqual(bar.BORDERS_PLUS_PLUS_SIZE, 3.0)
+        self.assertEqual(bar.BORDERS_PLUS_PLUS_SIZE, bar.BORDER_SIZE)
+        self.assertEqual(bar.outer_ring_width({}), 3.0)
+        self.assertEqual(bar.outer_ring_width({"border_size": 2.0}), 2.0)
+        self.assertEqual(bar.OUTER_RING_COLOR, (0.0, 0.0, 0.0, 0.933))
+        self.assertEqual(round(0.933 * 255), 0xEE)
+        with open(BAR_PY, encoding="utf-8") as fh:
+            src = fh.read()
+        self.assertIn("cr.set_source_rgba(*OUTER_RING_COLOR)", src)
+        self.assertNotIn('palette.get("muted", DEFAULT_PALETTE["muted"]), 0.45', src)
+
+    def test_visible_edges_reserve_full_ring_and_border(self):
+        edges = bar.pill_visible_edges("top", "right", edge_flush=True)
+        px, py, pw, ph = bar.compute_pill_draw_rect(200.0, 44.0, edges, border_w=3.0, outer_ring=True)
+        # Visible left & bottom edges reserve the 3px ring plus the outer half of the 3px border.
+        self.assertAlmostEqual(px, 4.5)
+        self.assertEqual(py, 0.0)
+        self.assertGreaterEqual(px - (3.0 + 3.0 / 2.0), 0.0)
+        self.assertAlmostEqual(py + ph + 3.0 + 3.0 / 2.0, 44.0)
+        # A configured border_size of 2 makes the ring 2px too: inset 2 + 1 = 3.
+        ring = bar.outer_ring_width({"border_size": 2.0})
+        px3, _, _, _ = bar.compute_pill_draw_rect(
+            200.0, 44.0, edges, border_w=2.0, outer_ring=True, outer_ring_size=ring
+        )
+        self.assertAlmostEqual(px3, 3.0)
+        # Without the ring only the outer half of the border is reserved.
+        px4, _, _, _ = bar.compute_pill_draw_rect(200.0, 44.0, edges, border_w=3.0, outer_ring=False)
+        self.assertAlmostEqual(px4, 1.5)
+
+    def test_concentric_outer_radii_and_grouped_corners(self):
+        self.assertEqual(bar.GROUPED_INNER_RADIUS, 3.0)
+        ring_offset = 3.0 / 2.0 + 3.0 / 2.0
+        self.assertEqual(
+            bar.concentric_outer_radii((0.0, 0.0, 7.0, 0.0), ring_offset), (0.0, 0.0, 10.0, 0.0)
+        )
+        self.assertEqual(
+            bar.concentric_outer_radii((7.0, 3.0, 0.0, 0.0), ring_offset), (10.0, 6.0, 0.0, 0.0)
+        )
+        with open(BAR_PY, encoding="utf-8") as fh:
+            src = fh.read()
+        self.assertIn("concentric_outer_radii(radii, ring_offset)", src)
+
+    def test_workspace_pill_corner_radii(self):
+        # Row of three: ends 7px, grouped neighbours 3px, bottom square.
+        self.assertEqual(bar.workspace_pill_corner_radii(0, 3), (7.0, 3.0, 0.0, 0.0))
+        self.assertEqual(bar.workspace_pill_corner_radii(1, 3), (3.0, 3.0, 0.0, 0.0))
+        self.assertEqual(bar.workspace_pill_corner_radii(2, 3), (3.0, 7.0, 0.0, 0.0))
+        # Active pill is lifted, so both top corners are 7px wherever it sits.
+        self.assertEqual(bar.workspace_pill_corner_radii(1, 3, active=True), (7.0, 7.0, 0.0, 0.0))
+        self.assertEqual(bar.workspace_pill_corner_radii(0, 1), (7.0, 7.0, 0.0, 0.0))
+
+    def test_on_primary_on_tertiary_loading_and_fallbacks(self):
+        self.assertEqual(bar.DEFAULT_PALETTE["on_primary"], "#292a60")
+        self.assertEqual(bar.DEFAULT_PALETTE["on_tertiary"], "#46263a")
+        missing = os.path.join(tempfile.gettempdir(), "demiarch-bar-no-such-colors.css")
+        pal = bar.load_palette(missing)
+        self.assertEqual(pal["on_primary"], "#292a60")
+        self.assertEqual(pal["on_tertiary"], "#46263a")
+        with tempfile.TemporaryDirectory() as tmp:
+            css_path = os.path.join(tmp, "colors.css")
+            with open(css_path, "w", encoding="utf-8") as fh:
+                fh.write("@define-color on_primary #112233;\n@define-color on_tertiary #445566;\n")
+            pal = bar.load_palette(css_path)
+        self.assertEqual(pal["on_primary"], "#112233")
+        self.assertEqual(pal["on_tertiary"], "#445566")
+
+    def test_active_vs_inactive_pill_border_gradient(self):
+        pal = dict(bar.DEFAULT_PALETTE)
+        self.assertEqual(bar.pill_border_gradient_colors(pal, active=False), ("#292a60", "#46263a"))
+        self.assertEqual(bar.pill_border_gradient_colors(pal, active=True), ("#c1c1ff", "#e9b9d3"))
+        pal.update({"on_primary": "#010203", "primary": "#aabbcc"})
+        self.assertEqual(bar.pill_border_gradient_colors(pal, active=False)[0], "#010203")
+        self.assertEqual(bar.pill_border_gradient_colors(pal, active=True)[0], "#aabbcc")
+        with open(BAR_PY, encoding="utf-8") as fh:
+            src = fh.read()
+        # Only the active workspace pill asks for the active gradient.
+        self.assertIn("active=self.active,", src)
+        self.assertIn("active=(ws_id == active_ws)", src)
+        self.assertIn('if self.edge == "bottom" and self.slot == "center":', src)
+
+    def test_tray_popup_menu_is_retained(self):
+        with open(BAR_PY, encoding="utf-8") as fh:
+            src = fh.read()
+        self.assertIn("self._active_menu = menu", src)
 
 
 if __name__ == "__main__":

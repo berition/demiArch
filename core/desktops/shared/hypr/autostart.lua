@@ -34,7 +34,8 @@ hl.on("hyprland.start", function()
   -- GTK programs use the same cursor as Hyprland (see visuals.lua).
   hl.exec_cmd([[sh -c 'theme=Adwaita; [ -f "$HOME/.local/share/icons/GoogleDot-Black/index.theme" ] && theme=GoogleDot-Black; gsettings set org.gnome.desktop.interface cursor-theme "$theme"; gsettings set org.gnome.desktop.interface cursor-size 24']])
   hl.exec_cmd("hyprpolkitagent")
-  hl.exec_cmd("swaync")
+  -- swaync with the saved notification position (#287, notifications.sh).
+  hl.exec_cmd(home .. "/.config/hypr/notifications.sh start")
   -- Config errors as swaync notifications: checks once now and after every reload (#186).
   hl.exec_cmd(home .. "/.config/hypr/config-errors.sh watch")
   -- Global app menu registrar and Hyprland watcher, before the bar reads its menu slots.
