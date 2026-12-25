@@ -450,5 +450,101 @@ else
   echo "  SKIP  libgtk-layer-shell is not installed; runtime preload check skipped"
 fi
 
+check_corner_panel_height() {
+  local runtime=$work/corner-height
+  mkdir -p "$runtime"
+  PYTHONDONTWRITEBYTECODE=1 XDG_RUNTIME_DIR=$runtime timeout 60 xvfb-run -a python3 - \
+    "$shared/hypr" <<'PY'
+import importlib.util
+import os
+import sys
+
+here = sys.argv[1]
+sys.path.insert(0, here)
+import demiarch_gtk as dg
+import gi
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gdk, GLib, Gtk
+
+dg.init(dg.PANEL_CLASS)
+
+
+def load(name):
+    spec = importlib.util.spec_from_file_location(
+        name.replace("-", "_"), os.path.join(here, name + ".py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def pump():
+    for _ in range(20):
+        while Gtk.events_pending():
+            Gtk.main_iteration_do(False)
+
+
+# Intended corner sizes after open_settings_window caps width at 460 and height at 640.
+panels = (
+    ("sound", "SoundWindow", 440, 620),
+    ("network-manager", "NetworkManagerWindow", 460, 640),
+    ("bluetooth", "BluetoothWindow", 440, 620),
+)
+
+for name, cls_name, want_w, want_h in panels:
+    module = load(name)
+    cls = getattr(module, cls_name)
+    if name == "bluetooth":
+        args = (dg, Gtk, GLib)
+    elif name == "network-manager":
+        args = (dg, Gtk, Gdk, GLib)
+    else:
+        args = (dg, Gtk, Gdk)
+
+    app = cls(*args, anchor="southeast")
+    win = app.win
+    assert isinstance(win, dg.CornerPanelWindow), f"{name}: anchored launch is not a corner panel"
+    win.show_all()
+    pump()
+    # gtk-layer-shell sizes the surface from the size request. xvfb is X11, so
+    # layer-shell is not active, but the request is what the Wayland surface uses.
+    pref_h = tuple(win.get_preferred_height())
+    pref_w = tuple(win.get_preferred_width())
+    req = tuple(win.get_size_request())
+    assert req == (want_w, want_h), f"{name}: size request {req}, expected {(want_w, want_h)}"
+    assert pref_h[0] >= want_h and pref_h[1] >= want_h, (
+        f"{name}: anchored preferred height {pref_h} is below {want_h}")
+    assert pref_w[0] >= want_w, (
+        f"{name}: anchored preferred width {pref_w} is below {want_w}")
+    alloc = win.get_allocation()
+    assert alloc.height >= want_h, f"{name}: allocated height {alloc.height} is below {want_h}"
+    scroll_h = app.scroll.get_allocation().height
+    assert scroll_h >= want_h - 120, (
+        f"{name}: scrolled body height {scroll_h} is clipped (panel wants {want_h})")
+    win.hide()
+
+    floating = cls(*args, anchor=None)
+    fwin = floating.win
+    assert isinstance(fwin, dg.SettingsWindow), f"{name}: unanchored launch is not a floating window"
+    assert not isinstance(fwin, dg.CornerPanelWindow)
+    assert tuple(fwin.get_size_request()) == (-1, -1), (
+        f"{name}: floating window gained a size request {tuple(fwin.get_size_request())}")
+    fwin.show_all()
+    pump()
+    fpref = tuple(fwin.get_preferred_height())
+    assert fpref[0] < want_h, (
+        f"{name}: floating window preferred height {fpref} was forced to the corner size")
+    fwin.hide()
+
+print("corner panel heights ok")
+PY
+}
+
+if command -v xvfb-run >/dev/null && python3 -c 'import gi; gi.require_version("Gtk", "3.0")' 2>/dev/null; then
+  check "corner panels: anchored Sound, Network and Bluetooth keep their intended height (#225)" \
+    check_corner_panel_height
+else
+  echo "  SKIP  xvfb-run or GTK3 is missing; anchored corner panel height was not checked"
+fi
+
 printf '\n%d passed, %d failed\n' "$passed" "$failed"
 (( failed == 0 ))
