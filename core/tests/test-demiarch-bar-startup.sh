@@ -22,6 +22,8 @@ fail_() { echo "FAIL $1"; failed=$(( failed + 1 )); }
 check() { if eval "$2"; then pass_ "$1"; else fail_ "$1"; fi; }
 
 mkdir -p "$work/bin" "$work/home/.config/hypr" "$work/run/demiarch-bar"
+# A caller stdin that is not /dev/null, so the detached-launch checks can see the redirect.
+: > "$work/caller-stdin"
 state=$work/run/demiarch-bar.hidden
 hide=$work/home/.config/hypr/bar.hide
 log=$work/run/demiarch-bar/bar.log
@@ -60,7 +62,7 @@ chmod +x "$work/bin/pgrep" "$work/bin/pkill" "$work/bin/python3"
 
 run_bar() {
   env HOME="$work/home" XDG_CONFIG_HOME="$work/home/.config" XDG_RUNTIME_DIR="$work/run" \
-    PATH="$work/bin:$PATH" bash "$bar" "$@" > "$work/out" 2> "$work/err"
+    PATH="$work/bin:$PATH" bash "$bar" "$@" < "$work/caller-stdin" > "$work/out" 2> "$work/err"
 }
 
 reset_case() {
@@ -153,6 +155,112 @@ printf '%s\n' 999999 > "$work/run/demiarch-bar/pid"
 run_bar start; rc=$?
 sleep 0.3
 check "start: a stale pid file does not stop the bar from starting" '[[ $rc == 0 ]] && launched'
+
+# ── Waybar handoff with a stale hidden marker ──
+reset_case
+touch "$work/waybar-running" "$state"
+run_bar restart; rc=$?
+sleep 0.3
+check "restart: replacing a visible Waybar ignores a stale runtime hidden marker and starts visible" \
+  '[[ $rc == 0 ]] && [[ ! -e $work/waybar-running ]] && launched && [[ ! -e $state ]]'
+
+reset_case
+touch "$work/waybar-running" "$state" "$hide"
+run_bar restart; rc=$?
+sleep 0.3
+check "restart: replacing Waybar with bar.hide present still starts hidden, even with a stale marker" \
+  '[[ $rc == 0 ]] && [[ ! -e $work/waybar-running ]] && launched && [[ -e $state ]]'
+
+reset_case
+touch "$work/waybar-running" "$work/bar-running" "$state"
+run_bar restart; rc=$?
+sleep 0.3
+check "restart: a hidden demiarch-bar stays hidden on restart even when Waybar is also running" \
+  '[[ $rc == 0 ]] && launched && [[ -e $state ]]'
+
+# ── detached launch (survives the caller's terminal closing / SIGHUP) ──
+# A long-running mock records its session id and stdin target.
+cat > "$work/bin/python3" <<MOCK
+#!/bin/sh
+printf '%s\n' "\$*" >> "$work/python-log"
+echo \$\$ > "$work/child-pid"
+ps -o sid= -p \$\$ | tr -d ' ' > "$work/child-sid"
+readlink /proc/\$\$/fd/0 > "$work/child-stdin"
+touch "$work/bar-running"
+exec sleep 30
+MOCK
+chmod +x "$work/bin/python3"
+
+stop_child() {
+  if [[ -s $work/child-pid ]]; then
+    kill "$(cat "$work/child-pid")" 2>/dev/null || true
+  fi
+  rm -f "$work/child-pid" "$work/child-sid" "$work/child-stdin"
+}
+
+wait_child() {
+  for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+    [[ -s $work/child-sid && -s $work/child-stdin ]] && return 0
+    sleep 0.1
+  done
+  return 1
+}
+
+# Hang up the "terminal": run bar.sh start inside its own session, then send SIGHUP to that
+# whole session's process group, the way a closing terminal does, and see if the bar lives.
+hangup_start() {
+  local launcher
+  setsid bash -c '
+    env HOME="$1/home" XDG_CONFIG_HOME="$1/home/.config" XDG_RUNTIME_DIR="$1/run" \
+      PATH="$2" bash "$3" start < "$1/caller-stdin" > "$1/out" 2> "$1/err"
+    echo $$ > "$1/launcher-pid"
+    exec sleep 30
+  ' _ "$work" "$1" "$bar" &
+  launcher=$!
+  disown "$launcher" 2>/dev/null || true
+  wait_child || true
+  sleep 0.2
+  kill -HUP -- "-$launcher" 2>/dev/null || true
+  sleep 0.3
+  kill "$(cat "$work/launcher-pid" 2>/dev/null)" 2>/dev/null || true
+}
+
+child_alive() { [[ -s $work/child-pid ]] && kill -0 "$(cat "$work/child-pid")" 2>/dev/null; }
+
+reset_case
+stop_child
+caller_sid=$(ps -o sid= -p $$ | tr -d ' ')
+run_bar start; rc=$?
+wait_child || true
+check "start: setsid launches demiarch-bar in its own session" \
+  '[[ $rc == 0 ]] && [[ -s $work/child-sid ]] && [[ $(cat "$work/child-sid") != "$caller_sid" ]] && [[ $(cat "$work/child-sid") == $(cat "$work/child-pid") ]]'
+check "start: demiarch-bar gets stdin from /dev/null" '[[ $(cat "$work/child-stdin" 2>/dev/null) == /dev/null ]]'
+stop_child
+
+reset_case
+stop_child
+rm -f "$work/launcher-pid"
+hangup_start "$work/bin:$PATH"
+check "start: demiarch-bar survives SIGHUP to the session that started it (setsid)" 'launched && child_alive'
+stop_child
+
+# Without setsid on PATH, fall back to nohup.
+mkdir -p "$work/nosetsid"
+for c in bash sh env ps tr readlink sleep mkdir rm rmdir dirname id cat grep touch cp kill ln; do
+  if p=$(command -v "$c"); then ln -sf "$p" "$work/nosetsid/$c"; fi
+done
+ln -sf "$(command -v nohup)" "$work/nosetsid/nohup"
+check "fallback: the no-setsid PATH really has no setsid but has nohup" \
+  '! PATH="$work/bin:$work/nosetsid" command -v setsid >/dev/null 2>&1 && PATH="$work/bin:$work/nosetsid" command -v nohup >/dev/null 2>&1'
+
+reset_case
+stop_child
+rm -f "$work/launcher-pid"
+hangup_start "$work/bin:$work/nosetsid"
+check "start: without setsid, nohup keeps demiarch-bar alive through SIGHUP" 'launched && child_alive'
+check "start: without setsid, stdin still comes from /dev/null" '[[ $(cat "$work/child-stdin" 2>/dev/null) == /dev/null ]]'
+stop_child
+rm -f "$work/launcher-pid"
 
 # ── signals ──
 check "signals: _setup_signals no longer calls GLib.unix_signal_add directly" \
