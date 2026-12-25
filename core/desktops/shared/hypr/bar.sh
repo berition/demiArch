@@ -91,10 +91,16 @@ start() {
     preload="/usr/lib/libgtk-layer-shell.so.0"
   fi
 
+  # Detach from the caller's terminal (new session via setsid, or nohup) with stdin from
+  # /dev/null, so the bar survives when the terminal that ran "demiarch update" closes (SIGHUP).
+  local -a detach=(nohup)
+  if command -v setsid >/dev/null 2>&1; then
+    detach=(setsid)
+  fi
   if [[ -n $preload ]]; then
-    LD_PRELOAD="${preload}${LD_PRELOAD:+:$LD_PRELOAD}" python3 "$py" run >>"$log" 2>&1 &
+    LD_PRELOAD="${preload}${LD_PRELOAD:+:$LD_PRELOAD}" "${detach[@]}" python3 "$py" run </dev/null >>"$log" 2>&1 &
   else
-    python3 "$py" run >>"$log" 2>&1 &
+    "${detach[@]}" python3 "$py" run </dev/null >>"$log" 2>&1 &
   fi
   disown
 }
@@ -135,7 +141,11 @@ restart() {
   local bar_was=0 waybar_was=0 should_hide=0
   running && bar_was=1
   waybar_running && waybar_was=1
-  if [[ -e $state_file || -e $hide_file ]]; then
+  if [[ -e $hide_file ]]; then
+    should_hide=1
+  elif [[ -e $state_file ]] && (( bar_was || ! waybar_was )); then
+    # Replacing a visible Waybar ignores a stale runtime hidden marker left by an earlier
+    # session; start() clears it. Restarting a hidden demiarch-bar keeps it hidden.
     should_hide=1
   fi
   if (( ! bar_was && ! waybar_was && should_hide )); then
