@@ -166,7 +166,7 @@ apps_page_untick_leaves_the_app_out() {
   keys+="$ENTER"'j'"$ENTER"                                # review ok, show the plan
   run_wizard "$keys"
   (( status == 0 )) && screen_has 'Which apps should come with the desktop?' \
-    && out_has 'default apps turned off: nautilus' \
+    && out_has 'default apps turned off: grok-bot nautilus spotify vesktop steam' \
     && ! grep -A3 'modules:' "$work/stdout.txt" | sed '/default apps turned off/,$d' | grep -qw nautilus
 }
 
@@ -972,7 +972,7 @@ hint_space_and_double_dash_separators() {
       for (i = 0; i < n; i++) {
         if (page[i] ~ /\[.?\] / && page[i] !~ /They are/) last_app = i
         if (page[i] ~ /Showing [0-9]/) last_app = i
-        if (page[i] ~ /They are all on by default/) tip = i
+        if (page[i] ~ /are on by default/) tip = i
         if (page[i] ~ /With Vimium/) desc = i
         if (page[i] ~ /up\/down move/ && keys == "") keys = i
       }
@@ -986,7 +986,7 @@ hint_space_and_double_dash_separators() {
       if (page[desc + 1] !~ /^ *│ +│ *$/) ok = 0
       for (i = desc + 2; i < keys; i++) if (page[i] !~ /up\/down move|Esc Back/) ok = 0
       # The page tip is not repeated in the hint space.
-      for (i = last_app + 1; i < border; i++) if (page[i] ~ /They are all on by default|sudo pacman/) ok = 0
+      for (i = last_app + 1; i < border; i++) if (page[i] ~ /are on by default|sudo pacman/) ok = 0
       # Apps are one line each: the row after the highlighted app is the next app.
       for (i = 0; i < n; i++) if (page[i] ~ /❯ \[✔\] Brave Origin browser/) ok = ok && (page[i + 1] ~ /Grok Bot/)
       if (!ok) {
@@ -1197,6 +1197,89 @@ page_hints_sit_under_the_title() {
     END { exit (done && ok) ? 0 : 1 }
   ' "$work/hint201.txt"
 }
+# The apps page starts with Brave Origin, Files, btop and Neovim ticked, and Grok Bot,
+# Spotify, Vesktop and Steam unticked (#183). The same defaults apply without the pages.
+apps_page_rows() {  # the rows of the apps page, from its title to the bottom border
+  awk '/^=====PAGE=====$/ { p = 0 } /Which apps should come with the desktop\?/ { p = 1 } p { print } p && /╰.*╯/ { exit }' "$work/screens.txt"
+}
+row_marked() {  # row_marked ON|OFF NAME: the apps page row for NAME has that mark
+  local mark='[ ]' page
+  [[ $1 == ON ]] && mark='[✔]'
+  page=$(apps_page_rows)
+  grep -qF -- "$mark $2" <<< "$page"
+}
+apps_page_default_ticks() {
+  run_wizard "$HAPPY"
+  (( status == 0 )) || return 1
+  local name app modules
+  for name in 'Brave Origin browser' 'Files (GNOME Files)' 'btop system monitor' 'Neovim'; do
+    row_marked ON "$name" || { echo "  not ticked by default: $name"; apps_page_rows >&2; return 1; }
+  done
+  for name in 'Grok Bot' 'Spotify' 'Vesktop (Discord)' 'Steam'; do
+    row_marked OFF "$name" || { echo "  ticked by default: $name"; apps_page_rows >&2; return 1; }
+  done
+  screen_has 'Brave Origin, Files, btop and Neovim are on by default.' \
+    && ! screen_has 'They are all on by default' \
+    && out_has 'default apps turned off: grok-bot spotify vesktop steam' || return 1
+  modules=$(grep -A3 'modules:' "$work/stdout.txt" | sed '/default apps turned off/,$d' | tr '\n' ' ')
+  for app in brave-origin nautilus btop nvim; do [[ " $modules " == *" $app "* ]] || { echo "  missing module $app: $modules"; return 1; }; done
+  for app in grok-bot spotify vesktop steam; do [[ " $modules " != *" $app "* ]] || { echo "  module installed by default: $app"; return 1; }; done
+}
+# Ticking Steam on the apps page installs it; the other apps left unticked stay out.
+apps_page_tick_steam_installs_it() {
+  local keys="$ENTER$ENTER$ENTER$ENTER$ENTER${ENTER}alex$ENTER$ENTER"   # ... desktop: floating
+  keys+="jjjjjjj $ENTER"                                # apps: down to Steam, tick it, continue
+  keys+="$ENTER"'j'"$ENTER"                                # review ok, show the plan
+  run_wizard "$keys"
+  (( status == 0 )) && out_has 'default apps turned off: grok-bot spotify vesktop' \
+    && ! out_has 'default apps turned off: grok-bot spotify vesktop steam'
+}
+preset_skip_env() {  # preset_skip_env [VAR=value...]: every answer preset, dry run, plain output
+  status=0
+  env DEMIARCH_SYSROOT="$fixture/root" DEMIARCH_VIRT=kvm DEMIARCH_DISKS=/dev/vda \
+    DEMIARCH_HOSTNAME=h DEMIARCH_USER=u DEMIARCH_TIMEZONE=UTC DEMIARCH_LOCALE=en_US.UTF-8 \
+    DEMIARCH_KEYMAP=us DEMIARCH_PROFILE=floating \
+    "$@" bash "$installer" --dry-run < /dev/null > "$work/stdout.txt" 2>&1 || status=$?
+}
+unattended_uses_the_same_defaults() {
+  preset_skip_env
+  (( status == 0 )) && out_has 'default apps turned off: grok-bot spotify vesktop steam' || return 1
+  # An empty DEMIARCH_SKIP_APPS installs every app.
+  preset_skip_env DEMIARCH_SKIP_APPS=
+  (( status == 0 )) && ! out_has 'default apps turned off' || return 1
+  # A named list leaves out exactly those apps.
+  preset_skip_env DEMIARCH_SKIP_APPS=spotify
+  (( status == 0 )) && out_has 'default apps turned off: spotify' || return 1
+  # --plain without the pages uses the defaults too.
+  status=0
+  env DEMIARCH_SYSROOT="$fixture/root" DEMIARCH_VIRT=kvm DEMIARCH_DISKS=/dev/vda \
+    DEMIARCH_HOSTNAME=h DEMIARCH_USER=u DEMIARCH_TIMEZONE=UTC DEMIARCH_LOCALE=en_US.UTF-8 \
+    DEMIARCH_KEYMAP=us DEMIARCH_PROFILE=floating \
+    bash "$installer" --dry-run --plain < /dev/null > "$work/stdout.txt" 2>&1 || status=$?
+  (( status == 0 )) && out_has 'default apps turned off: grok-bot spotify vesktop steam'
+}
+# With DEMIARCH_SKIP_APPS empty, the apps page starts with every app ticked.
+apps_page_empty_skip_ticks_all() {
+  printf '%s' "$HAPPY" > "$work/keys"
+  : > "$work/raw"
+  status=0
+  env DEMIARCH_SKIP_APPS= DEMIARCH_TUI_IN="$work/keys" DEMIARCH_TUI_OUT="$work/raw" \
+    DEMIARCH_SYSROOT="$fixture/root" DEMIARCH_VIRT=kvm TERM=xterm \
+    bash "$installer" --dry-run < /dev/null > "$work/stdout.txt" 2>&1 || status=$?
+  sed -E 's/\x1b\[H/\n=====PAGE=====\n/g; s/\x1b\[[0-9;?]*[A-Za-z]//g' "$work/raw" > "$work/screens.txt"
+  (( status == 0 )) || return 1
+  local name
+  for name in 'Brave Origin browser' 'Grok Bot' 'Files (GNOME Files)' 'btop system monitor' \
+    'Neovim' 'Spotify' 'Vesktop (Discord)' 'Steam'; do
+    row_marked ON "$name" || { echo "  not ticked with an empty skip list: $name"; return 1; }
+  done
+  ! out_has 'default apps turned off'
+}
+check "the apps page ticks Brave, Files, btop and Neovim by default and leaves the rest unticked" apps_page_default_ticks
+check "ticking Steam on the apps page installs it" apps_page_tick_steam_installs_it
+check "unattended, --plain and preset runs use the same app defaults" unattended_uses_the_same_defaults
+check "an empty DEMIARCH_SKIP_APPS ticks every app on the apps page" apps_page_empty_skip_ticks_all
+
 check "page hints sit under the title and the bottom hint space shows item descriptions" page_hints_sit_under_the_title
 check "display name rejects colons and newlines and can be cleared" display_name_validation_and_clearing
 

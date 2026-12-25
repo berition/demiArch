@@ -220,8 +220,16 @@ desktop_profile_modules() { desktop_profile_get "$1" modules; }
 # The default apps a person may turn off. Everything else in a profile is part of the desktop.
 # DEMIARCH_SKIP_APPS (words or commas, from the installer's apps page or the environment, and
 # kept in /etc/demiarch/state.conf so demiarch update does not bring them back) names the ones
-# to leave out. All of them are on by default.
+# to leave out. On an installed machine, none left out means all of them.
 DEMIARCH_OPTIONAL_APPS="brave-origin grok-bot nautilus btop nvim spotify vesktop steam"
+
+# A new install leaves these out unless they are chosen (#183): Brave Origin, Files, btop and
+# Neovim start on; Grok Bot, Spotify, Vesktop and Steam start off, so nothing that needs a
+# login is installed by default. The installer uses this only when DEMIARCH_SKIP_APPS is not
+# set. On an installed machine a missing DEMIARCH_SKIP_APPS in state.conf still means every
+# app, so installs from before this keep what they have.
+# shellcheck disable=SC2034  # used by install.sh and wizard.sh
+DEMIARCH_DEFAULT_OFF_APPS="grok-bot spotify vesktop steam"
 
 # desktop_skipped_apps: the optional apps turned off, one word each (unknown names ignored).
 desktop_skipped_apps() {

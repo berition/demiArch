@@ -254,9 +254,13 @@ still works; you can build them any time with `~/.config/hypr/plugins.sh build`.
 
 ### Default apps you can turn off
 
-Both desktops install these apps by default. The installer's "Which apps
-should come with the desktop?" page (right after the desktop choice) lists
-them with every one ticked; press Space to untick any you don't want.
+The installer's "Which apps should come with the desktop?" page (right after
+the desktop choice) lists these apps. Brave Origin, Files (GNOME Files), btop
+and Neovim are ticked by default; Grok Bot, Spotify, Vesktop (Discord) and
+Steam are listed but unticked, so nothing you have to log in to is installed
+unless you choose it. Press Space to tick or untick any of them. An install
+that does not use the pages (unattended, `--plain`, or `--yes`) uses the same
+defaults when `DEMIARCH_SKIP_APPS` is not set.
 
 - **Brave Origin** (browser, Super+W). Vimium, Enhancer for YouTube and Dark
   Reader are added to it by a browser policy.
@@ -283,7 +287,9 @@ Everything else the desktop needs (terminal, launcher, bar, notifications,
 lock screen, and so on) is always installed. The apps you turned off are
 remembered in `/etc/demiarch/state.conf` (`DEMIARCH_SKIP_APPS`), so
 `demiarch update` does not bring them back. To leave apps out without the
-pages, set `DEMIARCH_SKIP_APPS` (for example `DEMIARCH_SKIP_APPS=nautilus`).
+pages, set `DEMIARCH_SKIP_APPS` to the apps to leave out (for example
+`DEMIARCH_SKIP_APPS=nautilus`); every app you don't name is installed then.
+Set it empty (`DEMIARCH_SKIP_APPS=`) to install all of them.
 
 ## After install
 

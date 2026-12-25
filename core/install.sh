@@ -54,7 +54,9 @@
 # DEMIARCH_SKIP_APPS
 #                   default apps to leave out, by module name: brave-origin, grok-bot, nautilus,
 #                   btop, nvim, spotify, vesktop, steam
-#                   (words or commas). Every default app is installed unless it is named here.
+#                   (words or commas). When it is not set, a new install leaves out grok-bot,
+#                   spotify, vesktop and steam, and installs brave-origin, nautilus, btop and
+#                   nvim. Set it empty (DEMIARCH_SKIP_APPS=) to install every one of them.
 #                   The guided pages ask this on the "apps" page. Kept in state.conf, so
 #                   demiarch update does not bring them back.
 # DEMIARCH_LIB32_DRIVERS
@@ -774,6 +776,10 @@ choose_profile() {
 }
 choose_profile
 # The default apps left out, by module name; unknown names are an error, not ignored.
+# Not set at all: the new-install defaults (#183). Set, even empty: exactly the apps named.
+if [[ ! -v DEMIARCH_SKIP_APPS ]]; then
+  DEMIARCH_SKIP_APPS=$DEMIARCH_DEFAULT_OFF_APPS
+fi
 if [[ -n ${DEMIARCH_SKIP_APPS:-} ]]; then
   for app in ${DEMIARCH_SKIP_APPS//,/ }; do
     [[ " $DEMIARCH_OPTIONAL_APPS " == *" $app "* ]] \
