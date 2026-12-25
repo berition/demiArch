@@ -552,10 +552,13 @@ def parse_display_lua(text):
             "scale": fields.get("scale", 1),
             "transform": int(fields.get("transform", 0)),
             "mirror": fields.get("mirror") or None,
-            "vrr": int(fields.get("vrr", 0)),
             "bitdepth": int(fields.get("bitdepth", 8)),
             "cm": str(fields.get("cm", "auto")),
         }
+        # Only record vrr when the line sets it, so older entries without vrr
+        # fall through to the matched profile or the live adaptive-sync state.
+        if "vrr" in fields:
+            entry["vrr"] = int(fields["vrr"])
         monitors[out] = entry
     return {"primary": primary, "monitors": monitors}
 

@@ -656,10 +656,31 @@ class TestReviewMirrorAndVrr(_EnvMixin, unittest.TestCase):
         live = {m["name"]: m for m in displays.load_monitors()}
         self.assertEqual(live["DP-1"]["vrr"], 2)
 
-        # display.lua wins over the profile when it configures the monitor.
+        # An older display.lua entry for the monitor without vrr does not override the profile.
         self.write_lua('hl.monitor({ output = "DP-1", mode = "3840x2160@60.00", position = "0x0", scale = 1, transform = 0 })\n')
+        self.assertNotIn("vrr", displays.parse_display_lua(self.read_lua())["monitors"]["DP-1"])
+        live = {m["name"]: m for m in displays.load_monitors()}
+        self.assertEqual(live["DP-1"]["vrr"], 2)
+
+        # display.lua wins over the profile when it explicitly configures vrr.
+        self.write_lua('hl.monitor({ output = "DP-1", mode = "3840x2160@60.00", position = "0x0", scale = 1, transform = 0, vrr = 1 })\n')
+        live = {m["name"]: m for m in displays.load_monitors()}
+        self.assertEqual(live["DP-1"]["vrr"], 1)
+
+        self.write_lua('hl.monitor({ output = "DP-1", mode = "3840x2160@60.00", position = "0x0", scale = 1, transform = 0, vrr = 0 })\n')
         live = {m["name"]: m for m in displays.load_monitors()}
         self.assertEqual(live["DP-1"]["vrr"], 0)
+
+    def test_older_display_lua_without_vrr_preserves_live_vrr_on(self):
+        # HDMI-A-1 reports adaptive sync active (vrr: true); an older entry without vrr keeps it on.
+        self.write_lua('hl.monitor({ output = "HDMI-A-1", mode = "2560x1440@144.00", position = "3840x0", scale = 1, transform = 0 })\n')
+        self.assertNotIn("vrr", displays.parse_display_lua(self.read_lua())["monitors"]["HDMI-A-1"])
+        live = {m["name"]: m for m in displays.load_monitors()}
+        self.assertEqual(live["HDMI-A-1"]["vrr"], 1)
+
+        r = self.run_cli("status")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("vrr:on", r.stdout)
 
 
 class TestReviewLastActiveOutput(_EnvMixin, unittest.TestCase):
