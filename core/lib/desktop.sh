@@ -1120,14 +1120,33 @@ desktop_plugins_leave_hyprpm() {
 # Hyprland session still has the old Waybar (its rendered config is written when Waybar starts),
 # and a daemon added to autostart, such as "config-errors.sh watch", is not running until the
 # next login. When DEMIARCH_USER has an active Hyprland session, restart Waybar with
-# "bar.sh restart" and start "config-errors.sh watch", both as that account with its session
-# environment (found under /run/user/UID, also when sudo or runuser stripped it). The watcher
+# "bar.sh restart" and start "config-errors.sh watch".
+#
+# Both are started by Hyprland itself (hyprctl dispatch hl.dsp.exec_cmd), not spawned under
+# runuser. A process started by runuser lands in a seatless background logind session, and
+# everything Waybar later launches (power.sh: Restart, Shut down, Sleep) inherits it, where
+# polkit refuses the logind actions (#284). hyprctl only asks the compositor, so it is
+# short-lived and may run through runuser; the command Hyprland starts inherits the active
+# seat0 session. The session environment is found under /run/user/UID, also when sudo or
+# runuser stripped it, and handed to hyprctl and, with env, to the started command. The watcher
 # keeps its own single-instance lock, so starting it again does nothing.
-# Does nothing on a dry run, with DEMIARCH_DESTDIR, with --skip-configs, without a desktop, or
-# when the account has no running Hyprland. Never fails converge.
+# Does nothing on a dry run, with DEMIARCH_DESTDIR, with --skip-configs, without a desktop,
+# when the account has no running Hyprland, or when hyprctl is missing. It never starts these
+# daemons directly, and never fails converge.
+
+# desktop_lua_quote STRING: STRING as a Lua double-quoted string for hyprctl dispatch.
+desktop_lua_quote() {
+  local s=$1
+  s=${s//\\/\\\\}
+  s=${s//\"/\\\"}
+  s=${s//$'\n'/\\n}
+  printf '"%s"' "$s"
+}
+
 desktop_refresh_live_session() {
   local user home uid runtime='' run_root inst newest='' sig='' wayland='' bar errors limit
-  local -a session=() prefix=()
+  local bar_failed='' watch_failed=''
+  local -a session=() prefix=() start_env=()
   [[ -z ${DEMIARCH_DRY_RUN:-} && -z ${DEMIARCH_DESTDIR:-} && -z ${DEMIARCH_SKIP_CONFIGS:-} ]] || return 0
   [[ ${DEMIARCH_PROFILE:-} != none ]] || return 0
   user=${DEMIARCH_USER:-}
@@ -1185,34 +1204,46 @@ desktop_refresh_live_session() {
     command -v runuser >/dev/null 2>&1 || return 0
     prefix=(runuser -u "$user" --)
   fi
+  # Without hyprctl the daemons cannot be started by Hyprland. Do not fall back to spawning
+  # them here: that would put them in a seatless session again.
+  command -v hyprctl >/dev/null 2>&1 || return 0
   limit=${DEMIARCH_LIVE_REFRESH_TIMEOUT:-15}
 
+  start_env=(env HOME="$home" USER="$user" LOGNAME="$user" "${session[@]}")
+
   if [[ -x $bar ]]; then
-    if command -v timeout >/dev/null 2>&1; then
-      timeout --kill-after=2 "$limit" "${prefix[@]}" env HOME="$home" USER="$user" LOGNAME="$user" \
-        "${session[@]}" "$bar" restart </dev/null >/dev/null 2>&1 || bar_failed=1
-    else
-      "${prefix[@]}" env HOME="$home" USER="$user" LOGNAME="$user" \
-        "${session[@]}" "$bar" restart </dev/null >/dev/null 2>&1 || bar_failed=1
-    fi
-    if [[ -n ${bar_failed:-} ]]; then
+    desktop_hyprland_exec "${start_env[@]}" "$bar" restart || bar_failed=1
+    if [[ -n $bar_failed ]]; then
       warn "Waybar was not restarted; it picks up the new config when it is restarted or at the next login"
     fi
   fi
 
-  # Detached, with no inherited input or output, so converge never waits for the watcher.
   if [[ -x $errors ]]; then
-    if command -v setsid >/dev/null 2>&1; then
-      "${prefix[@]}" setsid -f env HOME="$home" USER="$user" LOGNAME="$user" \
-        "${session[@]}" "$errors" watch </dev/null >/dev/null 2>&1 \
-        || warn "the config error watcher was not started; it starts at the next login"
-    else
-      "${prefix[@]}" env HOME="$home" USER="$user" LOGNAME="$user" \
-        "${session[@]}" "$errors" watch </dev/null >/dev/null 2>&1 &
-      disown || true
+    desktop_hyprland_exec "${start_env[@]}" "$errors" watch || watch_failed=1
+    if [[ -n $watch_failed ]]; then
+      warn "the config error watcher was not started; it starts at the next login"
     fi
   fi
   return 0
+}
+
+# desktop_hyprland_exec COMMAND...: ask the running Hyprland found by
+# desktop_refresh_live_session to start COMMAND, so COMMAND inherits that session.
+# Uses the caller's prefix, session, home, user and limit.
+desktop_hyprland_exec() {
+  local rc=0 line quoted dispatch
+  line=$(printf '%q ' "$@")
+  line=${line% }
+  quoted=$(desktop_lua_quote "$line")
+  dispatch="hl.dsp.exec_cmd($quoted)"
+  if command -v timeout >/dev/null 2>&1; then
+    timeout --kill-after=2 "$limit" "${prefix[@]}" env HOME="$home" USER="$user" LOGNAME="$user" \
+      "${session[@]}" hyprctl dispatch "$dispatch" </dev/null >/dev/null 2>&1 || rc=$?
+  else
+    "${prefix[@]}" env HOME="$home" USER="$user" LOGNAME="$user" \
+      "${session[@]}" hyprctl dispatch "$dispatch" </dev/null >/dev/null 2>&1 || rc=$?
+  fi
+  return "$rc"
 }
 
 # The default apps' own setup (the terminal, btop, Neovim, Spotify, Vesktop, Steam).

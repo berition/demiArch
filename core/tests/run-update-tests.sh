@@ -1456,7 +1456,23 @@ shift 3
 exec "$@"
 STUB
   chmod +x "$FAKE/roots/runuser"
-  rm -f "$FAKE"/live-calls "$FAKE"/bar-env "$FAKE"/watch-env "$FAKE"/watch-pids "$FAKE"/runuser-calls
+  # hyprctl stub: records each call. "dispatch hl.dsp.exec_cmd(...)" starts the command the way
+  # Hyprland does, detached, and answers "ok" unless HYPRCTL_DISPATCH_FAIL is set.
+  cat > "$FAKE/roots/hyprctl" <<'STUB'
+#!/usr/bin/env bash
+printf 'hyprctl %s sig=%s runtime=%s\n' "$*" "${HYPRLAND_INSTANCE_SIGNATURE-unset}" "${XDG_RUNTIME_DIR-unset}" >> "$FAKE/hyprctl-calls"
+if [[ $1 == dispatch && $2 == hl.dsp.exec_cmd\(* ]]; then
+  [[ -z ${HYPRCTL_DISPATCH_FAIL:-} ]] || { echo error; exit 1; }
+  python3 -c 'import ast, subprocess, sys
+s = sys.argv[1]
+cmd = ast.literal_eval(s[len("hl.dsp.exec_cmd("):-1])
+subprocess.Popen(["bash", "-c", cmd], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                 stderr=subprocess.DEVNULL, start_new_session=True)' "$2"
+  echo ok
+fi
+STUB
+  chmod +x "$FAKE/roots/hyprctl"
+  rm -f "$FAKE"/live-calls "$FAKE"/hyprctl-calls "$FAKE"/bar-env "$FAKE"/watch-env "$FAKE"/watch-pids "$FAKE"/runuser-calls
 }
 
 # live_session: a runtime directory of this user with a bus, a Wayland socket and a Hyprland instance.
@@ -1492,6 +1508,15 @@ live_cleanup() {
   for p in $(cat "$FAKE/watch-pids" 2>/dev/null); do kill "$p" 2>/dev/null || true; done
 }
 
+live_wait_for_bar() {
+  local i
+  for (( i = 0; i < 50; i++ )); do
+    grep -q '^bar restart' "$FAKE/live-calls" 2>/dev/null && return 0
+    sleep 0.1
+  done
+  return 1
+}
+
 live_wait_for_watch() {
   local i
   for (( i = 0; i < 50; i++ )); do
@@ -1512,8 +1537,15 @@ live_refresh_active_session() {
     (( rc == 0 )) || { cat "$FAKE/out"; live_cleanup; return 1; }
     live_wait_for_watch || { echo "root=$root: watcher not started"; cat "$FAKE/out" "$FAKE/live-calls" 2>/dev/null; live_cleanup; return 1; }
     grep -qx 'bar restart' "$FAKE/live-calls" || { cat "$FAKE/live-calls"; live_cleanup; return 1; }
+    live_wait_for_bar || { echo "root=$root: bar not restarted"; cat "$FAKE/live-calls" "$FAKE/hyprctl-calls" 2>/dev/null; live_cleanup; return 1; }
+    # Both daemons are started by Hyprland (hl.dsp.exec_cmd), and runuser only runs hyprctl (#284).
+    [[ $(grep -c '^hyprctl dispatch hl.dsp.exec_cmd(' "$FAKE/hyprctl-calls") == 2 ]] || { cat "$FAKE/hyprctl-calls"; live_cleanup; return 1; }
+    grep -q 'hl.dsp.exec_cmd(.*bar\.sh restart")' "$FAKE/hyprctl-calls" || { cat "$FAKE/hyprctl-calls"; live_cleanup; return 1; }
+    grep -q 'hl.dsp.exec_cmd(.*config-errors\.sh watch")' "$FAKE/hyprctl-calls" || { cat "$FAKE/hyprctl-calls"; live_cleanup; return 1; }
+    grep -q "sig=sig-live runtime=$FAKE/run/$(id -u)$" "$FAKE/hyprctl-calls" || { cat "$FAKE/hyprctl-calls"; live_cleanup; return 1; }
     if (( root )); then
       [[ $(grep -c "^runuser -u $(id -un) -- " "$FAKE/runuser-calls") == 2 ]] || { cat "$FAKE/runuser-calls"; live_cleanup; return 1; }
+      ! grep -v ' hyprctl dispatch ' "$FAKE/runuser-calls" | grep -q . || { echo "runuser ran something other than hyprctl"; cat "$FAKE/runuser-calls"; live_cleanup; return 1; }
     else
       [[ ! -e $FAKE/runuser-calls ]] || { live_cleanup; return 1; }
     fi
@@ -1560,6 +1592,29 @@ live_refresh_skips() {
   live_setup
   live_refresh || { cat "$FAKE/out"; return 1; }
   sleep 0.5; [[ ! -e $FAKE/live-calls ]] || { echo "no session refreshed"; live_cleanup; return 1; }
+  [[ ! -e $FAKE/hyprctl-calls ]] || { echo "hyprctl called without a session"; return 1; }
+  # a session, but no hyprctl: nothing is started directly under runuser or otherwise (#284)
+  live_setup; live_session
+  mv "$FAKE/roots/hyprctl" "$FAKE/roots/hyprctl.saved"
+  live_refresh PATH="$FAKE/roots:$stubs:/usr/bin:/bin" || { cat "$FAKE/out"; return 1; }
+  sleep 0.5; [[ ! -e $FAKE/live-calls ]] || { echo "started without hyprctl"; cat "$FAKE/live-calls"; live_cleanup; return 1; }
+  [[ ! -e $FAKE/runuser-calls ]] || { echo "runuser used without hyprctl"; cat "$FAKE/runuser-calls"; return 1; }
+}
+
+# Paths with spaces and quotes survive the shell and Lua quoting of the dispatched command.
+live_refresh_quotes_paths() {
+  local dir rc=0
+  live_setup; live_session
+  dir="$FAKE/home/al ex's"
+  mkdir -p "$dir/.config/hypr"
+  printf '%s:x:%s:%s::%s:/bin/bash\n' "$(id -un)" "$(id -u)" "$(id -g)" "$dir" > "$FAKE/passwd"
+  cp "$TOOLBOX/desktops/shared/hypr/bar.sh" "$dir/.config/hypr/bar.sh"
+  cp "$TOOLBOX/desktops/shared/hypr/config-errors.sh" "$dir/.config/hypr/config-errors.sh"
+  live_refresh || rc=$?
+  (( rc == 0 )) || { cat "$FAKE/out"; live_cleanup; return 1; }
+  live_wait_for_bar || { echo "bar not restarted from a quoted path"; cat "$FAKE/hyprctl-calls"; live_cleanup; return 1; }
+  live_wait_for_watch || { echo "watcher not started from a quoted path"; cat "$FAKE/hyprctl-calls"; live_cleanup; return 1; }
+  live_cleanup
 }
 
 live_refresh_failures_are_harmless() {
@@ -1567,7 +1622,16 @@ live_refresh_failures_are_harmless() {
   live_setup; live_session
   LIVE_BAR_FAIL=1 LIVE_WATCH_FAIL=1 live_refresh || rc=$?
   (( rc == 0 )) || { cat "$FAKE/out"; live_cleanup; return 1; }
+  # The dispatched commands fail on their own; Hyprland accepted both dispatches.
+  live_wait_for_watch || { live_cleanup; return 1; }
+  live_cleanup
+  # Hyprland refuses the dispatch: warn, and never start the bar or the watcher directly.
+  live_setup; live_session
+  rc=0; HYPRCTL_DISPATCH_FAIL=1 live_refresh || rc=$?
+  (( rc == 0 )) || { cat "$FAKE/out"; live_cleanup; return 1; }
   out_has 'Waybar was not restarted' || { cat "$FAKE/out"; live_cleanup; return 1; }
+  out_has 'the config error watcher was not started' || { cat "$FAKE/out"; live_cleanup; return 1; }
+  sleep 0.5; [[ ! -e $FAKE/live-calls ]] || { echo "started directly after a failed dispatch"; cat "$FAKE/live-calls"; live_cleanup; return 1; }
   live_cleanup
   # a hanging bar restart is given up on, and the watcher is still started
   live_setup; live_session
@@ -1606,6 +1670,8 @@ check "live refresh: skipped on a dry run, with --skip-configs, with DEMIARCH_DE
   live_refresh_skips
 check "live refresh: failing or hanging commands never fail it (#223)" \
   live_refresh_failures_are_harmless
+check "live refresh: paths with spaces and quotes are dispatched intact (#284)" \
+  live_refresh_quotes_paths
 check "converge: refreshes the live session after its config steps (#223)" converge_calls_live_refresh
 
 # ──────────────────────────────────────────── relog and restart prompts (#187) ──
