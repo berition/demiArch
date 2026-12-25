@@ -15,6 +15,7 @@ overview; these pages go into more detail where a guide needs it.
 
 ## After install
 
+- [Magic-Lamp Minimize Animation](magic-lamp.md) — funnel minimize/restore animation into taskbar pills, settings, and CLI reference.
 - [Displays](displays.md) — multi-monitor arrangement, settings, hotplug
   profiles, and CLI reference.
 - [Keeping the system current](../README.md#after-install) — `demiarch update`

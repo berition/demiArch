@@ -1,0 +1,1660 @@
+#!/usr/bin/env python3
+"""Magic-lamp funnel minimize and restore animation for Hyprland (#279).
+
+Captures a window frame, reads the window's exact taskbar pill coordinates from
+demiarch-bar's geometry.json, and plays a click-through gtk-layer-shell funnel-warp
+animation pouring into (minimize) or emerging from (restore) that taskbar pill.
+
+Falls back cleanly to normal minimize/restore whenever disabled, Hyprland animations
+are off, pill geometry is unavailable, or frame capture fails.
+
+CLI:
+  magic-lamp.py status [--json]
+  magic-lamp.py last [--json]
+  magic-lamp.py config [--json]
+  magic-lamp.py enable | disable | toggle
+  magic-lamp.py set <key> <value>
+  magic-lamp.py reset
+  magic-lamp.py capture <address> [--rect X,Y,W,H] [--output PATH] [--dry-run] [--json]
+  magic-lamp.py animate <minimize|restore> <address> [--source X,Y,W,H] [--target X,Y,W,H]
+                        [--workspace WS] [--monitor NAME] [--image PATH] [--dry-run] [--json]
+  magic-lamp.py clear-cache [--address ADDR]
+"""
+
+import argparse
+import copy
+import datetime
+import json
+import math
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+from dataclasses import dataclass
+
+APP_NAME = "demiarch-magic-lamp"
+LAYER_NAMESPACE = "demiarch-magic-lamp"
+ADDR_RE = re.compile(r"^0x[0-9a-fA-F]+$")
+
+VALID_CURVES = (
+    "ease_in_out_cubic",
+    "ease_out_quint",
+    "ease_in_out_sine",
+    "linear",
+)
+VALID_STYLES = ("funnel", "taper", "suction")
+VALID_EDGES = ("auto", "bottom", "top", "left", "right")
+
+DEFAULT_CONFIG = {
+    "enabled": True,
+    "duration_ms": 260,
+    "fps": 60,
+    "slices": 32,
+    "curve": "ease_in_out_cubic",
+    "style": "funnel",
+    "edge": "auto",
+    "capture_timeout_ms": 180,
+    "cache_frames": True,
+    "respect_hyprland_animations": True,
+}
+
+CONFIG_SCHEMA = {
+    "enabled": ("bool", None),
+    "duration_ms": ("int", (80, 1200)),
+    "fps": ("int", (24, 240)),
+    "slices": ("int", (8, 96)),
+    "curve": ("choice", VALID_CURVES),
+    "style": ("choice", VALID_STYLES),
+    "edge": ("choice", VALID_EDGES),
+    "capture_timeout_ms": ("int", (50, 2000)),
+    "cache_frames": ("bool", None),
+    "respect_hyprland_animations": ("bool", None),
+}
+
+
+# ── Paths & storage ────────────────────────────────────────────────────────────────────────
+
+
+def config_dir():
+    base = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
+    return os.path.join(base, "demiarch")
+
+
+def config_file_path():
+    return os.path.join(config_dir(), "magic-lamp.json")
+
+
+def runtime_root():
+    xdg_rt = os.environ.get("XDG_RUNTIME_DIR")
+    if xdg_rt:
+        return os.path.join(xdg_rt, "demiarch")
+    state = os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state")
+    return os.path.join(state, "demiarch", "runtime")
+
+
+def magic_lamp_runtime_dir():
+    return os.path.join(runtime_root(), "magic-lamp")
+
+
+def frames_cache_dir():
+    return os.path.join(magic_lamp_runtime_dir(), "frames")
+
+
+def active_pids_dir():
+    return os.path.join(magic_lamp_runtime_dir(), "active")
+
+
+def last_action_file_path():
+    return os.path.join(magic_lamp_runtime_dir(), "last-action.json")
+
+
+def bar_geometry_file_path():
+    # Must match demiarch-bar.py's geometry_file_path(): $XDG_RUNTIME_DIR/demiarch-bar/geometry.json,
+    # falling back to /tmp/demiarch-bar/geometry.json when XDG_RUNTIME_DIR is unset.
+    runtime = os.environ.get("XDG_RUNTIME_DIR") or "/tmp"
+    return os.path.join(runtime, "demiarch-bar", "geometry.json")
+
+
+def _atomic_write_json(path, payload):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=".tmp-", dir=os.path.dirname(path))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(payload, fh, indent=2, sort_keys=True)
+            fh.write("\n")
+        os.replace(tmp, path)
+    except Exception:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def normalize_address(address):
+    if not isinstance(address, str):
+        return ""
+    addr = address.strip().lower()
+    if addr and not addr.startswith("0x") and re.match(r"^[0-9a-f]+$", addr):
+        addr = "0x" + addr
+    return addr if ADDR_RE.match(addr) else ""
+
+
+def cached_frame_path(address):
+    addr = normalize_address(address)
+    if not addr:
+        return None
+    return os.path.join(frames_cache_dir(), f"{addr}.png")
+
+
+# ── Configuration ──────────────────────────────────────────────────────────────────────────
+
+
+def _coerce_value(key, raw):
+    if key not in CONFIG_SCHEMA:
+        raise ValueError(f"unknown config key: {key}")
+    kind, constraint = CONFIG_SCHEMA[key]
+    if kind == "bool":
+        if isinstance(raw, bool):
+            return raw
+        s = str(raw).strip().lower()
+        if s in ("true", "1", "yes", "on"):
+            return True
+        if s in ("false", "0", "no", "off"):
+            return False
+        raise ValueError(f"{key} expects a boolean (true/false), got {raw!r}")
+    if kind == "int":
+        if isinstance(raw, bool):
+            raise ValueError(f"{key} expects an integer, got boolean {raw!r}")
+        try:
+            val = int(str(raw).strip())
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"{key} expects an integer, got {raw!r}") from exc
+        lo, hi = constraint
+        if val < lo or val > hi:
+            raise ValueError(f"{key} must be between {lo} and {hi}, got {val}")
+        return val
+    if kind == "choice":
+        val = str(raw).strip().lower()
+        if val not in constraint:
+            raise ValueError(f"{key} must be one of {', '.join(constraint)}, got {raw!r}")
+        return val
+    raise ValueError(f"unsupported schema kind for {key}: {kind}")
+
+
+def load_config(path=None):
+    cfg = copy.deepcopy(DEFAULT_CONFIG)
+    target = path or config_file_path()
+    if not os.path.isfile(target):
+        return cfg
+    try:
+        with open(target, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, json.JSONDecodeError):
+        return cfg
+    if not isinstance(data, dict):
+        return cfg
+    for key, val in data.items():
+        if key in CONFIG_SCHEMA:
+            try:
+                cfg[key] = _coerce_value(key, val)
+            except ValueError:
+                pass
+    return cfg
+
+
+def save_config(cfg, path=None):
+    target = path or config_file_path()
+    clean = {}
+    for key in DEFAULT_CONFIG:
+        clean[key] = _coerce_value(key, cfg.get(key, DEFAULT_CONFIG[key]))
+    _atomic_write_json(target, clean)
+    return clean
+
+
+def set_config_key(key, raw_value, path=None):
+    cfg = load_config(path=path)
+    cfg[key] = _coerce_value(key, raw_value)
+    return save_config(cfg, path=path)
+
+
+def record_last_action(action, status, **details):
+    entry = {
+        "timestamp": round(time.time(), 3),
+        "action": action,
+        "status": status,
+    }
+    for k, v in details.items():
+        if v is not None:
+            entry[k] = v
+    try:
+        _atomic_write_json(last_action_file_path(), entry)
+    except OSError:
+        pass
+    return entry
+
+
+def read_last_action(path=None):
+    target = path or last_action_file_path()
+    if not os.path.isfile(target):
+        return None
+    try:
+        with open(target, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+        return data if isinstance(data, dict) else None
+    except (OSError, json.JSONDecodeError):
+        return None
+
+
+# ── Geometry & Magic-Lamp Funnel Math ──────────────────────────────────────────────────────
+
+
+@dataclass(frozen=True)
+class Rect:
+    x: float
+    y: float
+    w: float
+    h: float
+
+    @property
+    def right(self):
+        return self.x + self.w
+
+    @property
+    def bottom(self):
+        return self.y + self.h
+
+    @property
+    def cx(self):
+        return self.x + self.w * 0.5
+
+    @property
+    def cy(self):
+        return self.y + self.h * 0.5
+
+    def is_valid(self):
+        return (
+            math.isfinite(self.x)
+            and math.isfinite(self.y)
+            and math.isfinite(self.w)
+            and math.isfinite(self.h)
+            and self.w > 0.0
+            and self.h > 0.0
+        )
+
+    def clamp(self, bounds):
+        if bounds is None:
+            return self
+        x0 = max(bounds.x, min(bounds.right, self.x))
+        y0 = max(bounds.y, min(bounds.bottom, self.y))
+        x1 = max(x0, min(bounds.right, self.right))
+        y1 = max(y0, min(bounds.bottom, self.bottom))
+        return Rect(x0, y0, x1 - x0, y1 - y0)
+
+    def to_dict(self):
+        return {
+            "x": round(self.x, 2),
+            "y": round(self.y, 2),
+            "w": round(self.w, 2),
+            "h": round(self.h, 2),
+        }
+
+    def to_grim_region(self):
+        return f"{int(round(self.x))},{int(round(self.y))} {max(1, int(round(self.w)))}x{max(1, int(round(self.h)))}"
+
+
+def parse_rect(text):
+    if not text:
+        return None
+    parts = [p.strip() for p in str(text).split(",")]
+    if len(parts) != 4:
+        raise ValueError(f"rect must be X,Y,W,H, got {text!r}")
+    x, y, w, h = (float(p) for p in parts)
+    rect = Rect(x, y, w, h)
+    if not rect.is_valid():
+        raise ValueError(f"rect must have positive width and height, got {text!r}")
+    return rect
+
+
+def _clamp01(v):
+    if v <= 0.0:
+        return 0.0
+    if v >= 1.0:
+        return 1.0
+    return float(v)
+
+
+def _lerp(a, b, t):
+    return a + (b - a) * t
+
+
+def _smoothstep(u):
+    u = _clamp01(u)
+    return u * u * (3.0 - 2.0 * u)
+
+
+def ease(t, curve="ease_in_out_cubic"):
+    """Evaluate easing curve for t in [0, 1]."""
+    t = _clamp01(t)
+    if curve == "linear":
+        return t
+    if curve == "ease_in_out_cubic":
+        if t < 0.5:
+            return 4.0 * t * t * t
+        return 1.0 - ((-2.0 * t + 2.0) ** 3) * 0.5
+    if curve == "ease_out_quint":
+        return 1.0 - ((1.0 - t) ** 5)
+    if curve == "ease_in_out_sine":
+        return -(math.cos(math.pi * t) - 1.0) * 0.5
+    raise ValueError(f"unknown curve: {curve}")
+
+
+def infer_edge(source, target, bounds=None):
+    """Infer which screen edge the taskbar pill sits on."""
+    if bounds is not None and bounds.is_valid():
+        margin_y = bounds.h * 0.15
+        margin_x = bounds.w * 0.15
+        d_bottom = abs(bounds.bottom - target.bottom)
+        d_top = abs(target.y - bounds.y)
+        d_left = abs(target.x - bounds.x)
+        d_right = abs(bounds.right - target.right)
+        best_d, best_edge = min(
+            (d_bottom, "bottom"),
+            (d_top, "top"),
+            (d_left, "left"),
+            (d_right, "right"),
+            key=lambda item: item[0],
+        )
+        threshold = margin_y if best_edge in ("bottom", "top") else margin_x
+        if best_d <= threshold:
+            return best_edge
+
+    dx = target.cx - source.cx
+    dy = target.cy - source.cy
+    if abs(dy) >= abs(dx):
+        return "bottom" if dy >= 0.0 else "top"
+    return "right" if dx >= 0.0 else "left"
+
+
+def _funnel_profile(u, style):
+    u = _clamp01(u)
+    if style == "funnel":
+        return _smoothstep(u)
+    if style == "taper":
+        return u
+    if style == "suction":
+        return u ** 0.55
+    raise ValueError(f"unknown style: {style}")
+
+
+def compute_funnel_frame(
+    source,
+    target,
+    progress,
+    *,
+    direction="minimize",
+    slices=32,
+    curve="ease_in_out_cubic",
+    style="funnel",
+    edge="auto",
+    bounds=None,
+):
+    """Compute warped source->destination strip geometry for one animation frame.
+
+    Returns a dict with:
+      direction, progress, effective_progress, edge, alpha, slices
+    where each slice has:
+      index, src: (sx, sy, sw, sh), dst: (dx, dy, dw, dh)
+    """
+    if direction not in ("minimize", "restore"):
+        raise ValueError(f"direction must be minimize or restore, got {direction!r}")
+    if not source.is_valid():
+        raise ValueError("source rect must be valid")
+    if not target.is_valid():
+        raise ValueError("target rect must be valid")
+    n = max(1, int(slices))
+
+    raw_p = _clamp01(progress)
+    eased_p = ease(raw_p, curve)
+    eff_p = eased_p if direction == "minimize" else (1.0 - eased_p)
+
+    resolved_edge = infer_edge(source, target, bounds) if edge == "auto" else edge
+    if resolved_edge not in ("bottom", "top", "left", "right"):
+        raise ValueError(f"invalid edge: {resolved_edge!r}")
+
+    near_t = _smoothstep(min(1.0, eff_p / 0.55)) if eff_p < 0.55 else 1.0
+    slide_raw = _clamp01((eff_p - 0.15) / 0.85)
+    far_t = _smoothstep(slide_raw)
+    pinch = min(1.0, eff_p * 1.65)
+    collapse = slide_raw ** 1.4
+
+    slice_list = []
+
+    if resolved_edge == "bottom":
+        y_near = _lerp(source.bottom, target.bottom, near_t)
+        y_far = _lerp(source.y, target.y, far_t)
+        if y_near < y_far:
+            y_near = y_far
+        for i in range(n):
+            u0 = i / n
+            u1 = (i + 1) / n
+            u_mid = (i + 0.5) / n
+            k_base = _funnel_profile(u_mid, style) * pinch
+            k = k_base + (1.0 - k_base) * collapse
+            dx0 = _lerp(source.x, target.x, k)
+            dx1 = _lerp(source.right, target.right, k)
+            dy0 = _lerp(y_far, y_near, u0)
+            dy1 = _lerp(y_far, y_near, u1)
+            dst = Rect(dx0, dy0, max(0.0, dx1 - dx0), max(0.0, dy1 - dy0)).clamp(bounds)
+            src = (0.0, u0 * source.h, source.w, (u1 - u0) * source.h)
+            slice_list.append({"index": i, "src": src, "dst": (dst.x, dst.y, dst.w, dst.h)})
+
+    elif resolved_edge == "top":
+        y_near = _lerp(source.y, target.y, near_t)
+        y_far = _lerp(source.bottom, target.bottom, far_t)
+        if y_far < y_near:
+            y_far = y_near
+        for i in range(n):
+            v0 = i / n
+            v1 = (i + 1) / n
+            u_mid = 1.0 - (i + 0.5) / n
+            k_base = _funnel_profile(u_mid, style) * pinch
+            k = k_base + (1.0 - k_base) * collapse
+            dx0 = _lerp(source.x, target.x, k)
+            dx1 = _lerp(source.right, target.right, k)
+            dy0 = _lerp(y_near, y_far, v0)
+            dy1 = _lerp(y_near, y_far, v1)
+            dst = Rect(dx0, dy0, max(0.0, dx1 - dx0), max(0.0, dy1 - dy0)).clamp(bounds)
+            src = (0.0, v0 * source.h, source.w, (v1 - v0) * source.h)
+            slice_list.append({"index": i, "src": src, "dst": (dst.x, dst.y, dst.w, dst.h)})
+
+    elif resolved_edge == "right":
+        x_near = _lerp(source.right, target.right, near_t)
+        x_far = _lerp(source.x, target.x, far_t)
+        if x_near < x_far:
+            x_near = x_far
+        for i in range(n):
+            u0 = i / n
+            u1 = (i + 1) / n
+            u_mid = (i + 0.5) / n
+            k_base = _funnel_profile(u_mid, style) * pinch
+            k = k_base + (1.0 - k_base) * collapse
+            dx0 = _lerp(x_far, x_near, u0)
+            dx1 = _lerp(x_far, x_near, u1)
+            dy0 = _lerp(source.y, target.y, k)
+            dy1 = _lerp(source.bottom, target.bottom, k)
+            dst = Rect(dx0, dy0, max(0.0, dx1 - dx0), max(0.0, dy1 - dy0)).clamp(bounds)
+            src = (u0 * source.w, 0.0, (u1 - u0) * source.w, source.h)
+            slice_list.append({"index": i, "src": src, "dst": (dst.x, dst.y, dst.w, dst.h)})
+
+    else:  # left
+        x_near = _lerp(source.x, target.x, near_t)
+        x_far = _lerp(source.right, target.right, far_t)
+        if x_far < x_near:
+            x_far = x_near
+        for i in range(n):
+            v0 = i / n
+            v1 = (i + 1) / n
+            u_mid = 1.0 - (i + 0.5) / n
+            k_base = _funnel_profile(u_mid, style) * pinch
+            k = k_base + (1.0 - k_base) * collapse
+            dx0 = _lerp(x_near, x_far, v0)
+            dx1 = _lerp(x_near, x_far, v1)
+            dy0 = _lerp(source.y, target.y, k)
+            dy1 = _lerp(source.bottom, target.bottom, k)
+            dst = Rect(dx0, dy0, max(0.0, dx1 - dx0), max(0.0, dy1 - dy0)).clamp(bounds)
+            src = (v0 * source.w, 0.0, (v1 - v0) * source.w, source.h)
+            slice_list.append({"index": i, "src": src, "dst": (dst.x, dst.y, dst.w, dst.h)})
+
+    alpha = 1.0 if eff_p <= 0.88 else max(0.0, (1.0 - eff_p) / 0.12)
+
+    return {
+        "direction": direction,
+        "progress": raw_p,
+        "effective_progress": eff_p,
+        "edge": resolved_edge,
+        "alpha": round(alpha, 4),
+        "slices": slice_list,
+    }
+
+
+# ── Taskbar Pill Geometry Registry Lookup ──────────────────────────────────────────────────
+
+
+def read_bar_geometry(path=None):
+    target = path or bar_geometry_file_path()
+    if not os.path.isfile(target):
+        return None
+    try:
+        with open(target, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+        return data if isinstance(data, dict) else None
+    except (OSError, json.JSONDecodeError):
+        return None
+
+
+def _entry_to_rect(entry):
+    if not isinstance(entry, dict):
+        return None
+    # demiarch-bar.py writes "width"/"height"; accept "w"/"h" only as a fallback.
+    width = entry.get("width", entry.get("w"))
+    height = entry.get("height", entry.get("h"))
+    try:
+        rect = Rect(float(entry["x"]), float(entry["y"]), float(width), float(height))
+    except (KeyError, TypeError, ValueError):
+        return None
+    return rect if rect.is_valid() else None
+
+
+def _parse_updated_at(value):
+    """Return updated_at as epoch seconds, or None when absent/unparseable.
+
+    Accepts numeric epoch values and ISO-8601 strings (demiarch-bar.py writes
+    e.g. "2026-12-25T11:27:00Z"). Naive ISO timestamps are treated as UTC.
+    """
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, (int, float)):
+        return float(value)
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if not text:
+        return None
+    try:
+        return float(text)
+    except ValueError:
+        pass
+    if text.endswith(("Z", "z")):
+        text = text[:-1] + "+00:00"
+    try:
+        parsed = datetime.datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=datetime.timezone.utc)
+    return parsed.timestamp()
+
+
+def lookup_pill_geometry(address, *, workspace=None, geometry_path=None, max_age_s=86400.0):
+    """Look up a window's taskbar pill rect from demiarch-bar's geometry.json.
+
+    Returns (Rect | None, monitor_name | None, source_kind | None) where source_kind is
+    "window" or "workspace". Returns (None, None, None) when geometry is unavailable.
+    """
+    data = read_bar_geometry(path=geometry_path)
+    if not data:
+        return None, None, None
+
+    if max_age_s is not None:
+        updated = _parse_updated_at(data.get("updated_at"))
+        if updated is not None and (time.time() - updated) > max_age_s:
+            return None, None, None
+
+    addr = normalize_address(address)
+    windows = data.get("windows")
+    if addr and isinstance(windows, dict):
+        entry = windows.get(addr)
+        if entry is None:
+            for k, v in windows.items():
+                if normalize_address(k) == addr:
+                    entry = v
+                    break
+        rect = _entry_to_rect(entry)
+        if rect is not None:
+            return rect, entry.get("monitor") or None, "window"
+
+    if workspace is not None:
+        workspaces = data.get("workspaces")
+        if isinstance(workspaces, dict):
+            entry = workspaces.get(str(workspace))
+            rect = _entry_to_rect(entry)
+            if rect is not None:
+                return rect, entry.get("monitor") or None, "workspace"
+
+    return None, None, None
+
+
+# ── Hyprland Queries & Capture ─────────────────────────────────────────────────────────────
+
+
+def _hyprctl_json(args, timeout=0.35):
+    if not shutil.which("hyprctl"):
+        return None
+    try:
+        res = subprocess.run(
+            ["hyprctl", *args, "-j"],
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+        if res.returncode != 0 or not res.stdout.strip():
+            return None
+        return json.loads(res.stdout)
+    except (OSError, subprocess.SubprocessError, json.JSONDecodeError):
+        return None
+
+
+def hyprland_animations_enabled():
+    """Return False only when Hyprland explicitly reports animations:enabled == 0."""
+    data = _hyprctl_json(["getoption", "animations:enabled"])
+    if isinstance(data, dict) and "int" in data:
+        try:
+            return int(data["int"]) != 0
+        except (TypeError, ValueError):
+            return True
+    return True
+
+
+def query_window_info(address):
+    """Query Hyprland clients -j for a window's rect, workspace id, and monitor name."""
+    addr = normalize_address(address)
+    if not addr:
+        return None
+    clients = _hyprctl_json(["clients"])
+    if not isinstance(clients, list):
+        return None
+    monitors = _hyprctl_json(["monitors"])
+    mon_by_id = {}
+    if isinstance(monitors, list):
+        for m in monitors:
+            if isinstance(m, dict) and "id" in m and "name" in m:
+                mon_by_id[m["id"]] = m
+    for client in clients:
+        if normalize_address(client.get("address", "")) != addr:
+            continue
+        at = client.get("at") or [0, 0]
+        size = client.get("size") or [0, 0]
+        rect = None
+        if len(at) == 2 and len(size) == 2:
+            cand = Rect(float(at[0]), float(at[1]), float(size[0]), float(size[1]))
+            if cand.is_valid():
+                rect = cand
+        ws = (client.get("workspace") or {}).get("id")
+        mon_obj = mon_by_id.get(client.get("monitor"))
+        mon_name = mon_obj.get("name") if mon_obj else None
+        bounds = None
+        if mon_obj:
+            try:
+                scale = float(mon_obj.get("scale") or 1.0) or 1.0
+                mw = float(mon_obj.get("width", 0)) / scale
+                mh = float(mon_obj.get("height", 0)) / scale
+                bounds = Rect(float(mon_obj.get("x", 0)), float(mon_obj.get("y", 0)), mw, mh)
+                if not bounds.is_valid():
+                    bounds = None
+            except (TypeError, ValueError):
+                bounds = None
+        return {
+            "address": addr,
+            "rect": rect,
+            "workspace": ws,
+            "monitor": mon_name,
+            "bounds": bounds,
+        }
+    return None
+
+
+def query_monitor_bounds(monitor_name=None):
+    monitors = _hyprctl_json(["monitors"])
+    if not isinstance(monitors, list) or not monitors:
+        return None
+    chosen = None
+    if monitor_name:
+        for m in monitors:
+            if isinstance(m, dict) and m.get("name") == monitor_name:
+                chosen = m
+                break
+    if chosen is None:
+        for m in monitors:
+            if isinstance(m, dict) and m.get("focused"):
+                chosen = m
+                break
+    if chosen is None:
+        chosen = monitors[0]
+    if not isinstance(chosen, dict):
+        return None
+    try:
+        scale = float(chosen.get("scale") or 1.0) or 1.0
+        mw = float(chosen.get("width", 0)) / scale
+        mh = float(chosen.get("height", 0)) / scale
+        rect = Rect(float(chosen.get("x", 0)), float(chosen.get("y", 0)), mw, mh)
+        return rect if rect.is_valid() else None
+    except (TypeError, ValueError):
+        return None
+
+
+def detect_capture_backend():
+    """Detect available Wayland frame-capture backend (ext-image-copy-capture / screencopy)."""
+    for tool in ("grim", "wayshot"):
+        if shutil.which(tool):
+            return tool
+    return "none"
+
+
+def capture_window_frame(address, rect, *, output_path=None, timeout_ms=180, backend=None):
+    """Capture a window's region to a PNG file. Returns (ok, path_or_none, method_or_reason)."""
+    if not rect or not rect.is_valid():
+        return False, None, "invalid_rect"
+    if not os.environ.get("WAYLAND_DISPLAY"):
+        return False, None, "no_wayland_display"
+    tool = backend or detect_capture_backend()
+    if tool == "none" or not shutil.which(tool):
+        return False, None, "no_capture_backend"
+
+    dest = output_path or cached_frame_path(address)
+    if not dest:
+        return False, None, "invalid_address"
+    os.makedirs(os.path.dirname(dest), exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=".cap-", suffix=".png", dir=os.path.dirname(dest))
+    os.close(fd)
+
+    region = rect.to_grim_region()
+    if tool == "grim":
+        cmd = ["grim", "-g", region, "-t", "png", tmp]
+    else:
+        cmd = ["wayshot", "-s", region, "-f", tmp]
+
+    try:
+        res = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            timeout=max(0.05, float(timeout_ms) / 1000.0),
+            check=False,
+        )
+        if res.returncode != 0 or not os.path.isfile(tmp) or os.path.getsize(tmp) == 0:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            return False, None, f"capture_failed:{tool}"
+        os.replace(tmp, dest)
+        return True, dest, tool
+    except (OSError, subprocess.SubprocessError):
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        return False, None, f"capture_timeout:{tool}"
+
+
+# ── Per-Address Active Animation Tracking (Rapid Minimize Safety) ──────────────────────────
+
+
+def _pid_file_for(address):
+    addr = normalize_address(address)
+    if not addr:
+        return None
+    return os.path.join(active_pids_dir(), f"{addr}.pid")
+
+
+def _pid_alive(pid):
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
+def _pid_is_magic_lamp(pid):
+    """True only when /proc/<pid>/cmdline shows the process is magic-lamp.py.
+
+    Guards against PID reuse: a stale pidfile must never SIGTERM an unrelated process.
+    A missing or unreadable /proc/<pid> counts as not magic-lamp.
+    """
+    try:
+        with open(f"/proc/{int(pid)}/cmdline", "rb") as fh:
+            raw = fh.read()
+    except (OSError, ValueError):
+        return False
+    args = [a.decode("utf-8", "replace") for a in raw.split(b"\0") if a]
+    return any(os.path.basename(a) == "magic-lamp.py" for a in args)
+
+
+def cancel_active_animation(address):
+    """Stop any in-flight overlay animation for this window address."""
+    pf = _pid_file_for(address)
+    if not pf or not os.path.isfile(pf):
+        return False
+    cancelled = False
+    try:
+        with open(pf, "r", encoding="utf-8") as fh:
+            pid = int(fh.read().strip())
+        if pid != os.getpid() and _pid_alive(pid) and _pid_is_magic_lamp(pid):
+            os.kill(pid, signal.SIGTERM)
+            cancelled = True
+    except (OSError, ValueError):
+        pass
+    try:
+        os.unlink(pf)
+    except OSError:
+        pass
+    return cancelled
+
+
+def register_active_animation(address, pid=None):
+    pf = _pid_file_for(address)
+    if not pf:
+        return
+    os.makedirs(os.path.dirname(pf), exist_ok=True)
+    with open(pf, "w", encoding="utf-8") as fh:
+        fh.write(f"{pid or os.getpid()}\n")
+
+
+def unregister_active_animation(address, pid=None):
+    pf = _pid_file_for(address)
+    if not pf or not os.path.isfile(pf):
+        return
+    try:
+        with open(pf, "r", encoding="utf-8") as fh:
+            cur = int(fh.read().strip())
+        if cur == (pid or os.getpid()):
+            os.unlink(pf)
+    except (OSError, ValueError):
+        pass
+
+
+def count_active_animations():
+    d = active_pids_dir()
+    if not os.path.isdir(d):
+        return 0
+    alive = 0
+    for name in os.listdir(d):
+        if not name.endswith(".pid"):
+            continue
+        p = os.path.join(d, name)
+        try:
+            with open(p, "r", encoding="utf-8") as fh:
+                pid = int(fh.read().strip())
+            if _pid_alive(pid):
+                alive += 1
+            else:
+                os.unlink(p)
+        except (OSError, ValueError):
+            try:
+                os.unlink(p)
+            except OSError:
+                pass
+    return alive
+
+
+def count_cached_frames():
+    d = frames_cache_dir()
+    if not os.path.isdir(d):
+        return 0
+    return sum(1 for name in os.listdir(d) if name.endswith(".png"))
+
+
+def clear_frame_cache(address=None):
+    removed = 0
+    if address:
+        path = cached_frame_path(address)
+        if path and os.path.isfile(path):
+            try:
+                os.unlink(path)
+                removed = 1
+            except OSError:
+                pass
+        return removed
+    d = frames_cache_dir()
+    if not os.path.isdir(d):
+        return 0
+    for name in os.listdir(d):
+        if name.endswith(".png"):
+            try:
+                os.unlink(os.path.join(d, name))
+                removed += 1
+            except OSError:
+                pass
+    return removed
+
+
+# ── Transparent Click-Through GTK3 + gtk-layer-shell Overlay ───────────────────────────────
+
+
+def _preload_layer_shell():
+    try:
+        import ctypes
+
+        for lib_name in ("libgtk-layer-shell.so.0", "libgtk-layer-shell.so"):
+            try:
+                ctypes.CDLL(lib_name, mode=ctypes.RTLD_GLOBAL)
+                return True
+            except OSError:
+                continue
+    except Exception:
+        pass
+    return False
+
+
+def play_gtk_overlay(
+    address,
+    direction,
+    source,
+    target,
+    image_path,
+    cfg,
+    *,
+    monitor_name=None,
+    bounds=None,
+):
+    """Play the funnel animation on a transparent, click-through gtk-layer-shell overlay."""
+    if not os.environ.get("WAYLAND_DISPLAY"):
+        return False, "no_wayland_display"
+    if not image_path or not os.path.isfile(image_path):
+        return False, "no_frame_image"
+
+    _preload_layer_shell()
+    try:
+        import cairo
+        import gi
+
+        gi.require_version("Gtk", "3.0")
+        gi.require_version("Gdk", "3.0")
+        gi.require_version("GtkLayerShell", "0.1")
+        from gi.repository import Gdk, GLib, Gtk, GtkLayerShell
+    except (ImportError, ValueError) as exc:
+        return False, f"gtk_unavailable:{exc}"
+
+    try:
+        surface = cairo.ImageSurface.create_from_png(image_path)
+    except Exception as exc:
+        return False, f"image_load_failed:{exc}"
+
+    img_w = surface.get_width()
+    img_h = surface.get_height()
+    if img_w <= 0 or img_h <= 0:
+        return False, "empty_image"
+
+    cancel_active_animation(address)
+    register_active_animation(address)
+
+    try:
+        display = Gdk.Display.get_default()
+        if display is None:
+            return False, "no_gdk_display"
+
+        gdk_monitor = None
+        mon_geo = None
+        n_mons = display.get_n_monitors()
+        for idx in range(n_mons):
+            m = display.get_monitor(idx)
+            if m is None:
+                continue
+            geo = m.get_geometry()
+            if monitor_name and hasattr(m, "get_model"):
+                if getattr(m, "get_connector", lambda: None)() == monitor_name:
+                    gdk_monitor = m
+                    mon_geo = geo
+                    break
+            if (
+                geo.x <= source.cx <= geo.x + geo.width
+                and geo.y <= source.cy <= geo.y + geo.height
+            ):
+                gdk_monitor = m
+                mon_geo = geo
+        if gdk_monitor is None and n_mons > 0:
+            gdk_monitor = display.get_monitor(0)
+            mon_geo = gdk_monitor.get_geometry()
+
+        offset_x = float(mon_geo.x) if mon_geo is not None else 0.0
+        offset_y = float(mon_geo.y) if mon_geo is not None else 0.0
+        local_bounds = (
+            Rect(0.0, 0.0, float(mon_geo.width), float(mon_geo.height))
+            if mon_geo is not None
+            else bounds
+        )
+        local_src = Rect(source.x - offset_x, source.y - offset_y, source.w, source.h)
+        local_tgt = Rect(target.x - offset_x, target.y - offset_y, target.w, target.h)
+
+        scale_x = img_w / max(1.0, local_src.w)
+        scale_y = img_h / max(1.0, local_src.h)
+
+        win = Gtk.Window(type=Gtk.WindowType.TOPLEVEL)
+        win.set_decorated(False)
+        win.set_app_paintable(True)
+        screen = win.get_screen()
+        visual = screen.get_rgba_visual()
+        if visual is not None:
+            win.set_visual(visual)
+
+        GtkLayerShell.init_for_window(win)
+        GtkLayerShell.set_layer(win, GtkLayerShell.Layer.OVERLAY)
+        GtkLayerShell.set_namespace(win, LAYER_NAMESPACE)
+        GtkLayerShell.set_exclusive_zone(win, -1)
+        GtkLayerShell.set_keyboard_mode(win, GtkLayerShell.KeyboardMode.NONE)
+        if gdk_monitor is not None:
+            GtkLayerShell.set_monitor(win, gdk_monitor)
+        for edge_enum in (
+            GtkLayerShell.Edge.TOP,
+            GtkLayerShell.Edge.BOTTOM,
+            GtkLayerShell.Edge.LEFT,
+            GtkLayerShell.Edge.RIGHT,
+        ):
+            GtkLayerShell.set_anchor(win, edge_enum, True)
+
+        def apply_click_through(widget, *_args):
+            widget.input_shape_combine_region(cairo.Region())
+
+        win.connect("realize", apply_click_through)
+        win.connect("size-allocate", apply_click_through)
+
+        duration_s = max(0.05, float(cfg["duration_ms"]) / 1000.0)
+        fps = max(24, int(cfg["fps"]))
+        interval_ms = max(4, int(round(1000.0 / fps)))
+        start_time = [time.monotonic()]
+        current_frame = [
+            compute_funnel_frame(
+                local_src,
+                local_tgt,
+                0.0,
+                direction=direction,
+                slices=cfg["slices"],
+                curve=cfg["curve"],
+                style=cfg["style"],
+                edge=cfg["edge"],
+                bounds=local_bounds,
+            )
+        ]
+
+        def on_draw(_widget, ctx):
+            ctx.set_operator(cairo.OPERATOR_SOURCE)
+            ctx.set_source_rgba(0.0, 0.0, 0.0, 0.0)
+            ctx.paint()
+            ctx.set_operator(cairo.OPERATOR_OVER)
+
+            frame = current_frame[0]
+            alpha = frame["alpha"]
+            if alpha <= 0.0:
+                return False
+
+            for sl in frame["slices"]:
+                sx, sy, sw, sh = sl["src"]
+                dx, dy, dw, dh = sl["dst"]
+                if dw <= 0.5 or dh <= 0.5 or sw <= 0.0 or sh <= 0.0:
+                    continue
+                isx = sx * scale_x
+                isy = sy * scale_y
+                isw = sw * scale_x
+                ish = sh * scale_y
+                ctx.save()
+                ctx.rectangle(dx, dy, dw, dh + 0.5)
+                ctx.clip()
+                ctx.translate(dx, dy)
+                ctx.scale(dw / max(0.001, isw), dh / max(0.001, ish))
+                ctx.set_source_surface(surface, -isx, -isy)
+                pat = ctx.get_source()
+                if pat is not None and hasattr(pat, "set_filter"):
+                    pat.set_filter(cairo.FILTER_BILINEAR)
+                ctx.paint_with_alpha(alpha)
+                ctx.restore()
+            return False
+
+        win.connect("draw", on_draw)
+
+        def on_tick():
+            elapsed = time.monotonic() - start_time[0]
+            progress = min(1.0, elapsed / duration_s)
+            current_frame[0] = compute_funnel_frame(
+                local_src,
+                local_tgt,
+                progress,
+                direction=direction,
+                slices=cfg["slices"],
+                curve=cfg["curve"],
+                style=cfg["style"],
+                edge=cfg["edge"],
+                bounds=local_bounds,
+            )
+            win.queue_draw()
+            if progress >= 1.0:
+                Gtk.main_quit()
+                return False
+            return True
+
+        def on_signal(_signum, _frame):
+            GLib.idle_add(Gtk.main_quit)
+
+        signal.signal(signal.SIGTERM, on_signal)
+        signal.signal(signal.SIGINT, on_signal)
+
+        win.show_all()
+        apply_click_through(win)
+        start_time[0] = time.monotonic()
+        GLib.timeout_add(interval_ms, on_tick)
+        Gtk.main()
+        win.destroy()
+        return True, "played"
+    finally:
+        unregister_active_animation(address)
+
+
+# ── High-Level Animation Plan & Execution ──────────────────────────────────────────────────
+
+
+def plan_animation(
+    direction,
+    address,
+    cfg,
+    *,
+    source_rect=None,
+    target_rect=None,
+    workspace=None,
+    monitor_name=None,
+    bounds=None,
+    image_path=None,
+    geometry_path=None,
+    dry_run=False,
+):
+    """Resolve geometry, preferences, and capture plan for an animation."""
+    addr = normalize_address(address)
+    if not addr:
+        return {"ok": False, "reason": "invalid_address"}
+
+    if not cfg.get("enabled", True):
+        return {"ok": False, "reason": "disabled"}
+
+    if cfg.get("respect_hyprland_animations", True) and not dry_run:
+        if not hyprland_animations_enabled():
+            return {"ok": False, "reason": "hyprland_animations_disabled"}
+
+    win_info = None
+    if source_rect is None or workspace is None or monitor_name is None:
+        win_info = query_window_info(addr)
+        if win_info:
+            if source_rect is None:
+                source_rect = win_info.get("rect")
+            if workspace is None:
+                workspace = win_info.get("workspace")
+            if monitor_name is None:
+                monitor_name = win_info.get("monitor")
+            if bounds is None:
+                bounds = win_info.get("bounds")
+
+    if source_rect is None or not source_rect.is_valid():
+        return {"ok": False, "reason": "source_geometry_unavailable"}
+
+    pill_source = "explicit"
+    if target_rect is None:
+        pill_rect, pill_mon, pill_kind = lookup_pill_geometry(
+            addr, workspace=workspace, geometry_path=geometry_path
+        )
+        if pill_rect is None:
+            return {"ok": False, "reason": "pill_geometry_unavailable"}
+        target_rect = pill_rect
+        pill_source = pill_kind
+        if monitor_name is None:
+            monitor_name = pill_mon
+
+    if bounds is None and monitor_name:
+        bounds = query_monitor_bounds(monitor_name)
+
+    resolved_edge = (
+        infer_edge(source_rect, target_rect, bounds)
+        if cfg["edge"] == "auto"
+        else cfg["edge"]
+    )
+    frame_count = max(2, int(round(cfg["duration_ms"] * cfg["fps"] / 1000.0)))
+
+    chosen_image = image_path
+    if not chosen_image:
+        cand = cached_frame_path(addr)
+        if cand and os.path.isfile(cand):
+            chosen_image = cand
+
+    return {
+        "ok": True,
+        "address": addr,
+        "direction": direction,
+        "source": source_rect,
+        "target": target_rect,
+        "bounds": bounds,
+        "monitor": monitor_name,
+        "workspace": workspace,
+        "pill_source": pill_source,
+        "edge": resolved_edge,
+        "duration_ms": cfg["duration_ms"],
+        "fps": cfg["fps"],
+        "frame_count": frame_count,
+        "slices": cfg["slices"],
+        "curve": cfg["curve"],
+        "style": cfg["style"],
+        "image_path": chosen_image,
+    }
+
+
+# ── CLI Commands ───────────────────────────────────────────────────────────────────────────
+
+
+def build_status(cfg):
+    geom = read_bar_geometry()
+    geom_windows = len(geom.get("windows", {})) if isinstance(geom, dict) else 0
+    geom_workspaces = len(geom.get("workspaces", {})) if isinstance(geom, dict) else 0
+    last = read_last_action()
+    return {
+        "enabled": cfg["enabled"],
+        "duration_ms": cfg["duration_ms"],
+        "fps": cfg["fps"],
+        "slices": cfg["slices"],
+        "curve": cfg["curve"],
+        "style": cfg["style"],
+        "edge": cfg["edge"],
+        "capture_timeout_ms": cfg["capture_timeout_ms"],
+        "cache_frames": cfg["cache_frames"],
+        "respect_hyprland_animations": cfg["respect_hyprland_animations"],
+        "capture_backend": detect_capture_backend(),
+        "geometry_available": geom is not None and (geom_windows > 0 or geom_workspaces > 0),
+        "geometry_windows": geom_windows,
+        "geometry_workspaces": geom_workspaces,
+        "cached_frames": count_cached_frames(),
+        "active_animations": count_active_animations(),
+        "config_path": config_file_path(),
+        "last_action": last,
+    }
+
+
+def cmd_status(args):
+    cfg = load_config()
+    st = build_status(cfg)
+    if args.json:
+        print(json.dumps(st, indent=2, sort_keys=True))
+        return 0
+    state_str = "enabled" if st["enabled"] else "disabled"
+    print(f"magic-lamp: {state_str}")
+    print(
+        f"animation:  {st['duration_ms']}ms @ {st['fps']}fps "
+        f"(slices={st['slices']}, style={st['style']}, curve={st['curve']}, edge={st['edge']})"
+    )
+    print(
+        f"capture:    backend={st['capture_backend']} timeout={st['capture_timeout_ms']}ms "
+        f"cached_frames={st['cached_frames']}"
+    )
+    print(
+        f"geometry:   {'ready' if st['geometry_available'] else 'unavailable'} "
+        f"(windows={st['geometry_windows']}, workspaces={st['geometry_workspaces']})"
+    )
+    print(f"active:     {st['active_animations']}")
+    if st["last_action"]:
+        la = st["last_action"]
+        detail = f" ({la['reason']})" if la.get("reason") else ""
+        print(f"last:       {la.get('action', '?')} -> {la.get('status', '?')}{detail}")
+    else:
+        print("last:       none")
+    return 0
+
+
+def cmd_last(args):
+    last = read_last_action()
+    if args.json:
+        print(json.dumps(last or {}, indent=2, sort_keys=True))
+        return 0
+    if not last:
+        print("no actions recorded")
+        return 0
+    parts = [f"{last.get('action', '?')}: {last.get('status', '?')}"]
+    for k in ("address", "direction", "edge", "reason", "capture_method", "dry_run"):
+        if k in last:
+            parts.append(f"{k}={last[k]}")
+    print(" ".join(parts))
+    return 0
+
+
+def cmd_config(args):
+    cfg = load_config()
+    if args.json:
+        print(json.dumps(cfg, indent=2, sort_keys=True))
+        return 0
+    for k in sorted(cfg):
+        print(f"{k}={cfg[k]}")
+    return 0
+
+
+def cmd_enable(_args):
+    cfg = set_config_key("enabled", True)
+    record_last_action("enable", "ok", enabled=True)
+    print(f"enabled={cfg['enabled']}")
+    return 0
+
+
+def cmd_disable(_args):
+    cfg = set_config_key("enabled", False)
+    record_last_action("disable", "ok", enabled=False)
+    print(f"enabled={cfg['enabled']}")
+    return 0
+
+
+def cmd_toggle(_args):
+    cur = load_config()
+    new_val = not cur["enabled"]
+    cfg = set_config_key("enabled", new_val)
+    record_last_action("toggle", "ok", enabled=new_val)
+    print(f"enabled={cfg['enabled']}")
+    return 0
+
+
+def cmd_set(args):
+    try:
+        cfg = set_config_key(args.key, args.value)
+    except ValueError as exc:
+        record_last_action("set", "error", key=args.key, reason=str(exc))
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    record_last_action("set", "ok", key=args.key, value=cfg[args.key])
+    print(f"{args.key}={cfg[args.key]}")
+    return 0
+
+
+def cmd_reset(_args):
+    cfg = save_config(copy.deepcopy(DEFAULT_CONFIG))
+    record_last_action("reset", "ok")
+    print(f"reset to defaults (enabled={cfg['enabled']}, duration_ms={cfg['duration_ms']})")
+    return 0
+
+
+def cmd_clear_cache(args):
+    removed = clear_frame_cache(address=args.address)
+    record_last_action("clear-cache", "ok", removed=removed, address=args.address)
+    print(f"removed={removed}")
+    return 0
+
+
+def cmd_capture(args):
+    cfg = load_config()
+    addr = normalize_address(args.address)
+    if not addr:
+        print(f"error: invalid address {args.address!r}", file=sys.stderr)
+        return 2
+    if not cfg.get("enabled", True) and not args.force:
+        record_last_action("capture", "skipped", address=addr, reason="disabled")
+        if args.json:
+            print(json.dumps({"ok": False, "address": addr, "reason": "disabled"}))
+        return 0
+    if cfg.get("respect_hyprland_animations", True) and not args.dry_run and not args.force:
+        if not hyprland_animations_enabled():
+            record_last_action(
+                "capture", "skipped", address=addr, reason="hyprland_animations_disabled"
+            )
+            if args.json:
+                print(
+                    json.dumps(
+                        {"ok": False, "address": addr, "reason": "hyprland_animations_disabled"}
+                    )
+                )
+            return 0
+
+    rect = parse_rect(args.rect) if args.rect else None
+    if rect is None:
+        info = query_window_info(addr)
+        rect = info.get("rect") if info else None
+
+    if rect is None:
+        record_last_action("capture", "fallback", address=addr, reason="source_geometry_unavailable")
+        if args.json:
+            print(json.dumps({"ok": False, "address": addr, "reason": "source_geometry_unavailable"}))
+        return 0
+
+    out_path = args.output or cached_frame_path(addr)
+    if args.dry_run:
+        payload = {
+            "ok": True,
+            "dry_run": True,
+            "address": addr,
+            "rect": rect.to_dict(),
+            "output": out_path,
+            "backend": detect_capture_backend(),
+        }
+        record_last_action("capture", "dry-run", address=addr, dry_run=True, rect=rect.to_dict())
+        if args.json:
+            print(json.dumps(payload, indent=2, sort_keys=True))
+        else:
+            print(f"dry-run capture {addr} {rect.to_grim_region()} -> {out_path}")
+        return 0
+
+    ok, saved, method = capture_window_frame(
+        addr, rect, output_path=out_path, timeout_ms=cfg["capture_timeout_ms"]
+    )
+    record_last_action(
+        "capture",
+        "ok" if ok else "fallback",
+        address=addr,
+        capture_method=method if ok else None,
+        reason=None if ok else method,
+    )
+    if args.json:
+        print(
+            json.dumps(
+                {"ok": ok, "address": addr, "path": saved, "method": method},
+                indent=2,
+                sort_keys=True,
+            )
+        )
+    return 0
+
+
+def cmd_animate(args):
+    cfg = load_config()
+    try:
+        src = parse_rect(args.source) if args.source else None
+        tgt = parse_rect(args.target) if args.target else None
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+
+    plan = plan_animation(
+        args.direction,
+        args.address,
+        cfg,
+        source_rect=src,
+        target_rect=tgt,
+        workspace=args.workspace,
+        monitor_name=args.monitor,
+        image_path=args.image,
+        dry_run=args.dry_run,
+    )
+
+    if not plan["ok"]:
+        record_last_action(
+            "animate",
+            "fallback",
+            direction=args.direction,
+            address=normalize_address(args.address) or args.address,
+            reason=plan["reason"],
+            dry_run=bool(args.dry_run),
+        )
+        if args.json:
+            print(json.dumps(plan, indent=2, sort_keys=True))
+        elif args.dry_run:
+            print(f"fallback ({plan['reason']})")
+        return 0
+
+    if args.dry_run:
+        samples = {}
+        for t in (0.0, 0.25, 0.5, 0.75, 1.0):
+            frame = compute_funnel_frame(
+                plan["source"],
+                plan["target"],
+                t,
+                direction=plan["direction"],
+                slices=plan["slices"],
+                curve=plan["curve"],
+                style=plan["style"],
+                edge=plan["edge"],
+                bounds=plan["bounds"],
+            )
+            samples[f"{t:.2f}"] = {
+                "effective_progress": round(frame["effective_progress"], 4),
+                "alpha": frame["alpha"],
+                "first_slice_dst": [round(v, 2) for v in frame["slices"][0]["dst"]],
+                "last_slice_dst": [round(v, 2) for v in frame["slices"][-1]["dst"]],
+            }
+        out = {
+            "ok": True,
+            "dry_run": True,
+            "direction": plan["direction"],
+            "address": plan["address"],
+            "edge": plan["edge"],
+            "pill_source": plan["pill_source"],
+            "duration_ms": plan["duration_ms"],
+            "fps": plan["fps"],
+            "frame_count": plan["frame_count"],
+            "slices": plan["slices"],
+            "curve": plan["curve"],
+            "style": plan["style"],
+            "source": plan["source"].to_dict(),
+            "target": plan["target"].to_dict(),
+            "image_available": bool(plan["image_path"]),
+            "samples": samples,
+        }
+        record_last_action(
+            "animate",
+            "dry-run",
+            direction=plan["direction"],
+            address=plan["address"],
+            edge=plan["edge"],
+            duration_ms=plan["duration_ms"],
+            source_rect=plan["source"].to_dict(),
+            target_rect=plan["target"].to_dict(),
+            dry_run=True,
+        )
+        if args.json:
+            print(json.dumps(out, indent=2, sort_keys=True))
+        else:
+            print(
+                f"dry-run {plan['direction']} {plan['address']} edge={plan['edge']} "
+                f"pill={plan['pill_source']} {plan['duration_ms']}ms/{plan['frame_count']}f "
+                f"slices={plan['slices']} style={plan['style']} curve={plan['curve']}"
+            )
+        return 0
+
+    img = plan["image_path"]
+    capture_method = "cache" if img else None
+    if not img and plan["direction"] == "minimize":
+        ok_cap, saved, method = capture_window_frame(
+            plan["address"],
+            plan["source"],
+            timeout_ms=cfg["capture_timeout_ms"],
+        )
+        if ok_cap:
+            img = saved
+            capture_method = method
+
+    if not img:
+        record_last_action(
+            "animate",
+            "fallback",
+            direction=plan["direction"],
+            address=plan["address"],
+            edge=plan["edge"],
+            reason="no_captured_frame",
+        )
+        if args.json:
+            print(json.dumps({"ok": False, "reason": "no_captured_frame"}))
+        return 0
+
+    played, reason = play_gtk_overlay(
+        plan["address"],
+        plan["direction"],
+        plan["source"],
+        plan["target"],
+        img,
+        cfg,
+        monitor_name=plan["monitor"],
+        bounds=plan["bounds"],
+    )
+    if played and plan["direction"] == "restore" and not cfg.get("cache_frames", True):
+        clear_frame_cache(address=plan["address"])
+
+    record_last_action(
+        "animate",
+        "ok" if played else "fallback",
+        direction=plan["direction"],
+        address=plan["address"],
+        edge=plan["edge"],
+        duration_ms=plan["duration_ms"],
+        capture_method=capture_method,
+        reason=None if played else reason,
+        source_rect=plan["source"].to_dict(),
+        target_rect=plan["target"].to_dict(),
+    )
+    if args.json:
+        print(json.dumps({"ok": played, "reason": reason}, indent=2, sort_keys=True))
+    return 0
+
+
+def build_parser():
+    parser = argparse.ArgumentParser(
+        prog="magic-lamp.py",
+        description="Magic-lamp funnel minimize/restore animation for Hyprland",
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_st = sub.add_parser("status", help="Show current magic-lamp state")
+    p_st.add_argument("--json", action="store_true", help="Output JSON")
+    p_st.set_defaults(func=cmd_status)
+
+    p_last = sub.add_parser("last", help="Show the last recorded action")
+    p_last.add_argument("--json", action="store_true", help="Output JSON")
+    p_last.set_defaults(func=cmd_last)
+
+    p_cfg = sub.add_parser("config", help="Show effective configuration")
+    p_cfg.add_argument("--json", action="store_true", help="Output JSON")
+    p_cfg.set_defaults(func=cmd_config)
+
+    p_en = sub.add_parser("enable", help="Enable magic-lamp animation")
+    p_en.set_defaults(func=cmd_enable)
+
+    p_dis = sub.add_parser("disable", help="Disable magic-lamp animation")
+    p_dis.set_defaults(func=cmd_disable)
+
+    p_tog = sub.add_parser("toggle", help="Toggle magic-lamp animation on/off")
+    p_tog.set_defaults(func=cmd_toggle)
+
+    p_set = sub.add_parser("set", help="Set one configuration key")
+    p_set.add_argument("key", help="Config key name")
+    p_set.add_argument("value", help="New value")
+    p_set.set_defaults(func=cmd_set)
+
+    p_rst = sub.add_parser("reset", help="Reset configuration to defaults")
+    p_rst.set_defaults(func=cmd_reset)
+
+    p_cc = sub.add_parser("clear-cache", help="Clear cached window frames")
+    p_cc.add_argument("--address", help="Clear only one window address")
+    p_cc.set_defaults(func=cmd_clear_cache)
+
+    p_cap = sub.add_parser("capture", help="Capture and cache a window frame")
+    p_cap.add_argument("address", help="Window address (0x...)")
+    p_cap.add_argument("--rect", help="Window screen rect X,Y,W,H")
+    p_cap.add_argument("--output", help="Output PNG path")
+    p_cap.add_argument("--dry-run", action="store_true", help="Plan capture without executing")
+    p_cap.add_argument("--force", action="store_true", help="Capture even when disabled")
+    p_cap.add_argument("--json", action="store_true", help="Output JSON")
+    p_cap.set_defaults(func=cmd_capture)
+
+    p_anim = sub.add_parser("animate", help="Play or dry-run a funnel minimize/restore animation")
+    p_anim.add_argument("direction", choices=("minimize", "restore"))
+    p_anim.add_argument("address", help="Window address (0x...)")
+    p_anim.add_argument("--source", help="Window screen rect X,Y,W,H")
+    p_anim.add_argument("--target", help="Taskbar pill screen rect X,Y,W,H")
+    p_anim.add_argument("--workspace", help="Workspace id for pill fallback lookup")
+    p_anim.add_argument("--monitor", help="Target monitor connector name")
+    p_anim.add_argument("--image", help="Pre-captured window PNG path")
+    p_anim.add_argument("--dry-run", action="store_true", help="Compute funnel frames without GUI")
+    p_anim.add_argument("--json", action="store_true", help="Output JSON")
+    p_anim.set_defaults(func=cmd_animate)
+
+    return parser
+
+
+def main(argv=None):
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    return int(args.func(args) or 0)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

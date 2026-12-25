@@ -167,13 +167,48 @@ show_tiled() {
 
 revealed() { [[ -e $revealed_flag ]]; }
 
+# Optional magic-lamp funnel animation into taskbar pills (#279).
+# Skipped when disabled, when no Wayland session is active, or when magic-lamp.py is absent;
+# normal minimize and restore always run unchanged.
+magic_lamp_bin() {
+  [[ ${DEMIARCH_MAGIC_LAMP_DISABLE:-0} == 1 ]] && return 1
+  if [[ -n ${DEMIARCH_MAGIC_LAMP_BIN:-} && -x ${DEMIARCH_MAGIC_LAMP_BIN} ]]; then
+    printf '%s' "$DEMIARCH_MAGIC_LAMP_BIN"
+    return 0
+  fi
+  [[ -n ${WAYLAND_DISPLAY:-} ]] || return 1
+  local here installed
+  here=$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/magic-lamp.py
+  installed=${XDG_CONFIG_HOME:-$HOME/.config}/hypr/magic-lamp.py
+  if [[ -x $installed ]]; then
+    printf '%s' "$installed"
+    return 0
+  elif [[ -x $here ]]; then
+    printf '%s' "$here"
+    return 0
+  fi
+  return 1
+}
+
+window_rect() {
+  field "$1" 'if (.at | length) == 2 and (.size | length) == 2 and (.size[0] > 0) and (.size[1] > 0) then "\(.at[0]),\(.at[1]),\(.size[0]),\(.size[1])" else empty end'
+}
+
+window_workspace_id() { field "$1" '.workspace.id // empty'; }
+
+
 # ── actions ──────────────────────────────────────────────────────────────────────────────
 minimize() {
-  local address=$1 ws active next
+  local address=$1 ws active next lamp='' rect='' ws_id=''
   window_exists "$address" || return 0
   is_minimized "$address" && return 0
   ws=$(window_workspace "$address")
   [[ $ws == special:* ]] && return 0
+  if ! revealed && lamp=$(magic_lamp_bin); then
+    rect=$(window_rect "$address")
+    ws_id=$(window_workspace_id "$address")
+    [[ -n $rect ]] && "$lamp" capture "$address" --rect "$rect" >/dev/null 2>&1 || true
+  fi
   remember_origin "$address" "$ws"
   local fs
   fs=$(fullscreen_mode "$address")
@@ -202,12 +237,17 @@ minimize() {
       | sort_by(.focusHistoryID // 1000000) | .[0].address // empty' <<< "$clients" 2>/dev/null)
     [[ -n $next ]] && focus "$next"
   fi
+  if ! revealed && [[ -n $lamp && -n $rect ]]; then
+    local -a lamp_args=(animate minimize "$address" --source "$rect")
+    [[ -n $ws_id ]] && lamp_args+=(--workspace "$ws_id")
+    "$lamp" "${lamp_args[@]}" >/dev/null 2>&1 &
+  fi
   load_clients
   prune_origins
 }
 
 restore() {
-  local address=$1 ws origin
+  local address=$1 ws origin lamp='' rect='' ws_id=''
   window_exists "$address" || { forget_origin "$address"; forget "$fullscreen_states" "$address"; forget "$tiled_states" "$address"; return 0; }
   ws=$(window_workspace "$address")
   if [[ $ws == special:minimized ]]; then
@@ -215,6 +255,21 @@ restore() {
     origin=$(origin_of "$address")
     [[ $origin =~ ^[0-9]+$ ]] || origin=$(hyprctl activeworkspace -j 2>/dev/null | jq -r '.name // empty')
     [[ -n $origin ]] && dispatch "hl.dsp.window.move({ $(sel "$address"), workspace = \"$origin\", follow = false })"
+  fi
+  if ! revealed && has_tag "$address" "$MIN_TAG" && lamp=$(magic_lamp_bin); then
+    rect=$(window_rect "$address")
+    ws_id=$(window_workspace_id "$address")
+    if [[ -n $rect ]]; then
+      local -a lamp_args=(animate restore "$address" --source "$rect")
+      [[ -n $ws_id ]] && lamp_args+=(--workspace "$ws_id")
+      # Bound the synchronous restore animation so a hung overlay can never block
+      # un-minimizing the window or hold minimize.lock (max duration_ms is 1200).
+      if command -v timeout >/dev/null 2>&1; then
+        timeout 3 "$lamp" "${lamp_args[@]}" >/dev/null 2>&1 || true
+      else
+        "$lamp" "${lamp_args[@]}" >/dev/null 2>&1 || true
+      fi
+    fi
   fi
   tag "$address" "-$MIN_TAG"
   tag "$address" "-$SHOW_TAG"
@@ -292,6 +347,10 @@ clear_all() {
     fi
   done
   rm -f "$origins" "$fullscreen_states" "$tiled_states" "$revealed_flag"
+  local lamp=''
+  if lamp=$(magic_lamp_bin); then
+    "$lamp" clear-cache >/dev/null 2>&1 || true
+  fi
 }
 
 cmd=${1:-}

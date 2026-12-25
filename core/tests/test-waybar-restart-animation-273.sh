@@ -33,7 +33,7 @@ waybar_rule_fade_ok() {
   [[ $rule == *'namespace = "^(demiarch-bar(-top|-bottom)?|waybar)$"'* && $rule == *'animation = "fade"'* ]] || return 1
   [[ $rule == *'blur = true'* && $rule == *'ignore_alpha = 0.3'* ]] || return 1
   # No other layer rule sets an animation style or turns layer animations off.
-  ! grep -E '^hl\.layer_rule' "$rules" | grep -v 'name = "bar-blur"' | grep -Eq 'animation|no_anim'
+  ! grep -E '^hl\.layer_rule' "$rules" | grep -Ev 'name = "(bar-blur|magic-lamp-overlay)"' | grep -Eq 'animation|no_anim'
 }
 
 animations_enabled_ok() {
