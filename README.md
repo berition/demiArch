@@ -247,7 +247,7 @@ Left alone, the computer shows the animated dAh logo after five minutes
 its own: locking is manual (Super+Shift+L, Super+Alt+L, or the power menu).
 
 Nothing opens a window at login. A few Hyprland plugins (a moving cursor, a
-focus slide, an extra border, and optional title bars (defaulting to Floating mode, configurable in Settings -> Title bars as floating, tiling, both, or never) with
+focus slide, an extra border, and optional title bars (defaulting to Floating mode, configurable in Settings -> Windows -> Title bars as floating, tiling, both, or never) with
 minimize, maximize, and close) are built by `demiarch update` or `demiarch
 converge` as your own account, with no password. Without them everything
 still works; you can build them any time with `~/.config/hypr/plugins.sh build`.

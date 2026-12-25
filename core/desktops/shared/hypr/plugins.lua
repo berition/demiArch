@@ -1,6 +1,6 @@
 -- Plugins built on this computer by demiArch (demiarch update / converge; see plugins.sh and
 -- plugins.manifest). Both modes load dynamic cursors, hyprfocus, borders-plus-plus, and
--- hyprbars (controlled by Settings -> Title bars in mode-common.lua, defaulting to floating).
+-- hyprbars (controlled by Settings -> Windows -> Title bars in mode-common.lua, defaulting to floating).
 --
 -- plugins.sh login loads the plugins that match the running Hyprland just after login, then
 -- Hyprland reads this file again. Before that, and on a computer where they were not built or

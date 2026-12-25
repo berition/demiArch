@@ -1849,6 +1849,8 @@ check "Super+H/J/K/L focuses, raises the newly focused window, and warps in both
   bash "$repo/tests/test-floating-raise-197.sh"
 check "Floating and Tiling unified behavior, Title bars setting, and Floating install default (#172)" \
   bash "$repo/tests/test-modes-titlebars-172.sh"
+check "Windows settings page with Title bars and Focus on hover (#274)" \
+  bash "$repo/tests/test-windows-settings-274.sh"
 check "Floating windows remember their position and size when switching to Tiling and back (#179, mock hyprctl)" \
   bash "$repo/tests/test-floating-geometry-179.sh"
 check "wobbly windows on with berition's settings, tiled windows excluded" wobbly_windows_like_berition

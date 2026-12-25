@@ -4,7 +4,8 @@
 --
 -- Floating and Tiling differ only in whether windows float by default (#172). Title bars
 -- (hyprbars) are controlled independently by ~/.config/demiarch/hyprbars (both, tiling,
--- floating, or never; default floating).
+-- floating, or never; default floating). Focus on hover (input:follow_mouse) is controlled
+-- by ~/.config/demiarch/focus-on-hover (both, tiling, floating, or never; default tiling), #274.
 --
 -- The desktop mode choice is kept in ~/.local/state/demiarch/desktop-mode (one word: floating
 -- or tiling; standard, the old name of floating, is read as floating), written by "demiarch mode",
@@ -44,9 +45,30 @@ local function saved_hyprbars()
   return "floating"
 end
 
+-- Focus on hover (#274): the modes where moving the mouse over a window focuses it.
+local function saved_focus_on_hover()
+  local cfg = os.getenv("XDG_CONFIG_HOME")
+  if cfg == nil or cfg == "" then cfg = home .. "/.config" end
+  local f = io.open(cfg .. "/demiarch/focus-on-hover", "r")
+  if f == nil then return "tiling" end
+  local line = f:read("*l")
+  f:close()
+  if line == nil then return "tiling" end
+  line = line:match("^%s*(%S*)")
+  if line == "both" or line == "tiling" or line == "floating" or line == "never" then
+    return line
+  end
+  return "tiling"
+end
+
 local mode = saved_mode() or demiarch_default_mode or "floating"
 local hyprbars_setting = saved_hyprbars()
 local hyprbars_enabled = (hyprbars_setting == "both") or (hyprbars_setting == mode)
+local focus_setting = saved_focus_on_hover()
+local hover_focus = (focus_setting == "both") or (focus_setting == mode)
+-- 1: hover-focus (focus follows the mouse). 2: click-to-focus (moving the mouse over a
+-- window does not activate it, while the window under the pointer still gets the scroll wheel).
+local follow_mouse = hover_focus and 1 or 2
 
 -- Switching modes: Super+Alt+M, the same key as the psyberition.dev demo's Alt+M.
 
@@ -101,9 +123,10 @@ hl.config({
   },
   -- New windows get the focus.
   misc = { focus_on_activate = true },
-  -- Click to focus: moving the mouse over a window does not activate it, while the window
-  -- under the pointer still gets the scroll wheel.
-  input = { follow_mouse = 2 },
+  -- Focus on hover (#274, Settings -> Windows): hover-focus (1) in the modes the setting
+  -- names, click-to-focus (2) in the others. Default tiling: hover-focus in Tiling mode,
+  -- click-to-focus in Floating mode. Read again on every reload, so a mode switch applies it.
+  input = { follow_mouse = follow_mouse },
   -- Hide cursor while typing; only the mouse (and Super+H/J/K/L below) moves the cursor, so
   -- taskbar clicks, Alt+Tab and other focus changes never warp it.
   cursor = {
@@ -211,7 +234,7 @@ hl.on("hyprland.start", function()
   hl.exec_cmd([[sh -c 'sleep 2; notify-send demiArch "Click Apps or press Super+Space to open programs. Super+/ lists the keys."']])
 end)
 
--- ── Title bars (hyprbars plugin, optional via Settings -> Title bars, #172) ──────────────
+-- ── Title bars (hyprbars plugin, optional via Settings -> Windows, #172, #274) ───────────
 -- Controlled by ~/.config/demiarch/hyprbars: both, tiling, floating (default), or never.
 if hl.get_config("plugin.hyprbars.bar_height") ~= nil then
   if hyprbars_enabled then

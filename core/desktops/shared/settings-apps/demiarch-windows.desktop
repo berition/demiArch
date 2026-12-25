@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Windows
+GenericName=Settings
+Comment=Title bars and focus on hover for Floating and Tiling modes
+Icon=preferences-system-windows
+Exec=bash -c "exec ~/.config/hypr/settings.sh launch windows"
+Keywords=settings;windows;title;bars;titlebars;hyprbars;focus;hover;follow;mouse;floating;tiling;
+Categories=Settings;DesktopSettings;
+StartupNotify=false
+X-demiArch-Action=windows.sh
+X-demiArch-Order=25
