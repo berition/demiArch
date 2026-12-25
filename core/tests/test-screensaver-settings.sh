@@ -95,6 +95,8 @@ check "preview: Ghostty keeps the same explicit padding on all four sides of the
   'px=$(grep -o -- "--window-padding-x=[0-9]*" "$MOCK/hyprctl" | head -n1 | cut -d= -f2); py=$(grep -o -- "--window-padding-y=[0-9]*" "$MOCK/hyprctl" | head -n1 | cut -d= -f2); [[ -n $px && $px == "$py" ]] && (( px > 0 )) && ! grep -qE -- "--window-padding-[xy]=0( |$)" "$MOCK/hyprctl"'
 check "preview: the screensaver padding uses the black background color (#195)" \
   'grep -q -- "--window-padding-color=background" "$MOCK/hyprctl" && grep -q -- "--background=#000000" "$MOCK/hyprctl"'
+check "preview: the screensaver padding is 16 points, about one row less on each side (#295)" \
+  'grep -q -- "--window-padding-x=16 " "$MOCK/hyprctl" && grep -q -- "--window-padding-y=16 " "$MOCK/hyprctl"'
 run enable
 check "on: enable saves enabled=on" 'grep -qx "enabled=on" "$config"'
 bash "$ss" frobnicate >/dev/null 2>&1; rc=$?

@@ -378,12 +378,14 @@ start() {
     # fills the width leaves the leftover only above and below, which looks accidental. Give
     # every edge the same explicit padding (in points, so it scales with the display), and
     # still balance the leftover equally, so all four sides have a clear, even margin (#195).
+    # That padding is 16 points, about one terminal row of Maple Mono NF at Ghostty's default
+    # 12 point size, down from 32 so the outer margin is tighter (#295).
     # The flags are for this Ghostty process only, so the normal terminal keeps its own
     # settings. --scrollbar=never hides the scrollbar. --scrollback-limit=0 (Ghostty 1.4 calls
     # it --scrollback-limit-bytes, and still accepts the old name) keeps no scrollback at all,
     # so the wheel, keys and scrollbar cannot scroll the screensaver up or down (#194).
     hyprctl dispatch "hl.dsp.exec_cmd(\"ghostty --class=$class --background=#000000 \
---background-opacity=1 --window-padding-x=32 --window-padding-y=32 --window-padding-balance=equal \
+--background-opacity=1 --window-padding-x=16 --window-padding-y=16 --window-padding-balance=equal \
 --window-padding-color=background \
 --cursor-style-blink=false --confirm-close-surface=false --gtk-single-instance=false \
 --scrollbar=never --scrollback-limit=0 -e $0 run\")" >/dev/null
