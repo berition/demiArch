@@ -73,7 +73,10 @@ switch_windows() {
     [[ $floating == "$want" ]] && continue
     hyprctl dispatch "hl.dsp.window.float({ action = \"$action\", window = \"address:$address\" })" \
       >/dev/null 2>&1 || true
-  done < <(jq -r '.[] | select(.mapped != false) | "\(.address)\t\(.floating)"' <<< "$clients" 2>/dev/null || true)
+  done < <(jq -r --arg mode "$mode" '.[]
+    | select(.mapped != false)
+    | select($mode != "tiling" or (([(.tags // [])[] | sub("\\*$"; "")] | index("demiarch-minimized")) | not))
+    | "\(.address)\t\(.floating)"' <<< "$clients" 2>/dev/null || true)
   # Windows floated just now get Hyprland's floating size, which for a window that opened
   # tiled is often its requested or tiled size: on a big screen that is huge, and on a scaled
   # one it can be bigger than the screen (#65). The floating-size rule only sizes windows as
@@ -152,13 +155,6 @@ apply_mode() {
   if in_hyprland; then
     hyprctl reload >/dev/null 2>&1 || warn "Hyprland did not reload; the new mode starts at the next login"
     switch_windows "$mode"
-    # Tags survive a reload, so windows minimized in Floating would show up tiled in Tiling
-    # and disappear again on the way back. Un-minimize them when switching to Tiling.
-    if [[ $mode == tiling ]]; then
-      minimize_sh=${XDG_CONFIG_HOME:-$HOME/.config}/hypr/minimize.sh
-      [[ -x $minimize_sh ]] || minimize_sh=$DEMIARCH_ROOT/desktops/shared/hypr/minimize.sh
-      [[ -x $minimize_sh ]] && "$minimize_sh" clear-all >/dev/null 2>&1 || true
-    fi
   fi
   refresh_bar
   echo "$mode"

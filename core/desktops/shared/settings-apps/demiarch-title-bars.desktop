@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Title bars
+GenericName=Settings
+Comment=Show window title bars in Floating, Tiling, both, or never
+Icon=preferences-system-windows
+Exec=bash -c "exec ~/.config/hypr/settings.sh launch title-bars"
+Keywords=settings;title;bars;titlebars;hyprbars;windows;decorations;floating;tiling;
+Categories=Settings;DesktopSettings;
+StartupNotify=false
+X-demiArch-Action=titlebars.sh
+X-demiArch-Order=25

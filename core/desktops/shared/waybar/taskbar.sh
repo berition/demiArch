@@ -5,17 +5,16 @@
 #   taskbar.sh ADDRESS BUTTON
 #
 #   BUTTON 1  left: focus the window (and switch to its workspace). Clicking the focused window
-#             minimizes it in Floating mode, like the old taskbar's activate. Clicking a
-#             minimized window restores it. Focusing from the taskbar leaves the cursor where
-#             it is; Super+H/J/K/L still warps the cursor to the focused window.
+#             minimizes it. Clicking a minimized window restores it. Focusing from the taskbar
+#             leaves the cursor where it is; Super+H/J/K/L still warps the cursor to the focused
+#             window.
 #   BUTTON 2  middle: close the window
-#   BUTTON 3  right: minimize the window, or bring it back when it is minimized (Floating mode)
+#   BUTTON 3  right: minimize the window, or bring it back when it is minimized
 #
 # Minimize and restore go through ~/.config/hypr/minimize.sh, shared with Super+Down, Super+D
 # and the hyprbars minimize button. A minimized window stays on its own workspace, tagged
 # "demiarch-minimized" (or "demiarch-revealed" while Super+D shows it); windows left on
-# special:minimized by an older config count as minimized too. In Tiling mode a right-click, or
-# a click on the focused window, only focuses the window.
+# special:minimized by an older config count as minimized too.
 set -uo pipefail
 
 address=${1:-}
@@ -23,22 +22,7 @@ button=${2:-1}
 [[ $address =~ ^0x[0-9a-fA-F]+$ ]] || exit 1
 command -v hyprctl >/dev/null || exit 0
 
-state=${XDG_STATE_HOME:-$HOME/.local/state}/demiarch
 minimize_sh=${XDG_CONFIG_HOME:-$HOME/.config}/hypr/minimize.sh
-
-# current_mode: the saved choice, else the mode this install started with.
-current_mode() {
-  local saved=''
-  [[ -r $state/desktop-mode ]] && saved=$(head -n 1 "$state/desktop-mode" | tr -d '[:space:]')
-  case $saved in
-    floating|standard) echo floating; return ;;
-    tiling)          echo tiling; return ;;
-  esac
-  case $(readlink "${XDG_CONFIG_HOME:-$HOME/.config}/hypr/mode.lua" 2>/dev/null) in
-    */desktops/tiling/*|*/desktops/native/*) echo tiling ;;
-    *)                                      echo floating ;;
-  esac
-}
 
 dispatch() { hyprctl dispatch "$1" >/dev/null 2>&1 || true; }
 
@@ -83,7 +67,6 @@ restore() { "$minimize_sh" restore "$address"; }
 
 toggle_minimize() {
   if minimized; then restore
-  elif [[ $(current_mode) != floating ]]; then focus
   else minimize
   fi
 }

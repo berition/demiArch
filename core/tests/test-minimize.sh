@@ -168,11 +168,18 @@ echo 0xa > "$MOCK/active"
 if [[ $(tags 0xa) == demiarch-minimized ]] && ! grep -q 'focus' "$MOCK/log"; then ok "minimizing the only window does not focus anything else"
 else bad "minimizing the only window does not focus anything else"; fi
 
-# Tiling mode does not minimize.
+# Tiling mode minimizes just like Floating mode (#172), floating a tiled window while hidden
+# and restoring its tiled state when un-minimized.
 setup tiling; windows
+jq 'map(if .address == "0xa" then .floating = false else . end)' "$MOCK/clients.json" > "$MOCK/c" && mv "$MOCK/c" "$MOCK/clients.json"
 "$min" minimize
-if [[ -z $(tags 0xa) ]]; then ok "minimize does nothing in Tiling mode"
-else bad "minimize does nothing in Tiling mode"; fi
+if [[ $(tags 0xa) == demiarch-minimized ]] && grep -q 'window.float.*action = "set"' "$MOCK/log"; then
+  ok "minimize works in Tiling mode and floats tiled windows while hidden (#172)"
+else bad "minimize works in Tiling mode and floats tiled windows while hidden (#172)"; fi
+"$min" restore 0xa
+if [[ -z $(tags 0xa) ]] && grep -q 'window.float.*action = "unset"' "$MOCK/log"; then
+  ok "restore in Tiling mode puts a previously tiled window back into tiles (#172)"
+else bad "restore in Tiling mode puts a previously tiled window back into tiles (#172)"; fi
 
 # ── restore ──────────────────────────────────────────────────────────────────────────────
 setup standard; windows
@@ -276,9 +283,9 @@ else bad "taskbar: middle-click closes the window"; fi
 setup tiling; windows
 "$tb" 0xa 1
 "$tb" 0xb 3
-if [[ -z $(tags 0xa) && -z $(tags 0xb) && $(active) == 0xb ]] && ! grep -q 'tag' "$MOCK/log"; then
-  ok "taskbar: Tiling mode only focuses, never minimizes"
-else bad "taskbar: Tiling mode only focuses, never minimizes"; fi
+if [[ $(tags 0xa) == demiarch-minimized && $(tags 0xb) == demiarch-minimized ]]; then
+  ok "taskbar: Tiling mode minimizes on active left-click and right-click, same as Floating (#172)"
+else bad "taskbar: Tiling mode minimizes on active left-click and right-click, same as Floating (#172) (0xa=$(tags 0xa) 0xb=$(tags 0xb))"; fi
 
 # Taskbar clicks must not warp the cursor (#168). Hyprland's focus dispatcher warps unless
 # cursor.no_warps is set; Super+H/J/K/L still rely on that warp, so the taskbar puts the
@@ -301,9 +308,9 @@ else bad "taskbar: restoring a minimized window leaves the cursor (cursor $(curs
 
 setup tiling; windows
 "$tb" 0xb 3
-if [[ $(active) == 0xb && $(cursor) == 40,50 ]]; then
-  ok "taskbar: right-click focus in Tiling leaves the cursor"
-else bad "taskbar: right-click focus in Tiling leaves the cursor (cursor $(cursor))"; fi
+if [[ $(tags 0xb) == demiarch-minimized && $(cursor) == 40,50 ]]; then
+  ok "taskbar: right-click minimize in Tiling leaves the cursor"
+else bad "taskbar: right-click minimize in Tiling leaves the cursor (tags $(tags 0xb), cursor $(cursor))"; fi
 
 # ── state directories ────────────────────────────────────────────────────────────────────
 setup standard 0; windows
@@ -455,8 +462,8 @@ if [[ -f $mode_tool ]]; then
   if [[ $(tags 0xb) == demiarch-minimized ]]; then ok "demiarch mode standard leaves minimized windows minimized"
   else bad "demiarch mode standard leaves minimized windows minimized ($(tags 0xb))"; fi
   runmode tiling
-  if [[ -z $(tags 0xb) && -z $(origins) ]]; then ok "demiarch mode tiling un-minimizes windows minimized in Floating"
-  else bad "demiarch mode tiling un-minimizes windows minimized in Floating ($(tags 0xb))"; fi
+  if [[ $(tags 0xb) == demiarch-minimized ]]; then ok "demiarch mode tiling keeps minimized windows minimized (#172)"
+  else bad "demiarch mode tiling keeps minimized windows minimized (#172) ($(tags 0xb))"; fi
 fi
 
 printf '\n%d passed, %d failed\n' "$passed" "$failed"

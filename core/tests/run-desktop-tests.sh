@@ -94,16 +94,16 @@ layers_ok() {
 # Floating is Windows-like, tiling is berition's layout and keys.
 modes_differ() {
   local common=$repo/desktops/shared/hypr/mode-common.lua
-  local standard tiling
-  standard=$(sed -n '/^else$/,/^end$/p' "$common")
-  tiling=$(sed -n '/^if mode == "tiling" then$/,/^else$/p' "$common")
+  local floating_only
+  floating_only=$(sed -n '/^if mode == "floating" then$/,/^end$/p' "$common")
   grep -q 'demiarch_default_mode = "floating"' "$repo/desktops/floating/mode.lua" || return 1
   grep -q 'demiarch_default_mode = "tiling"' "$repo/desktops/tiling/mode.lua" || return 1
-  grep -q 'float = true' <<< "$standard" && grep -q '"ALT + Tab"' <<< "$standard" \
-    && grep -q 'window.minimize' <<< "$standard" && grep -q 'layout = "dwindle"' <<< "$standard" \
-    && grep -q 'layout = "master"' <<< "$tiling" && grep -q 'orientation = "center"' <<< "$tiling" \
-    && grep -q '"SUPER + H"' <<< "$tiling" && grep -q 'suppress_event = "maximize"' <<< "$tiling" \
-    && ! grep -q 'suppress_event' <<< "$standard"
+  # Only default-floating window rules live inside the mode branch (#172).
+  grep -q 'float = true' <<< "$floating_only" && grep -q 'persistent_size = true' <<< "$floating_only" \
+    && ! grep -q 'hl.bind' <<< "$floating_only" && ! grep -q 'if mode == "tiling"' "$common" \
+    && grep -q 'layout = "master"' "$common" && grep -q 'orientation = "center"' "$common" \
+    && grep -q '"ALT + Tab"' "$common" && grep -q 'window.minimize' "$common" \
+    && grep -q '"SUPER + H"' "$common"
 }
 
 # Games, Steam, dialogs and Picture-in-Picture have rules both desktops share.
@@ -119,8 +119,7 @@ terminal_does_not_remember_size() {
     && grep -qx 'keybind = ctrl+v=paste_from_clipboard' "$ghostty" || return 1
   local rules=$repo/desktops/shared/hypr/rules.lua
   local common=$repo/desktops/shared/hypr/mode-common.lua
-  sed -n '/^else$/,/^end$/p' "$common" | grep -q 'persistent_size = true' || return 1
-  ! sed -n '/^if mode == "tiling" then$/,/^else$/p' "$common" | grep -q 'persistent_size' || return 1
+  sed -n '/^if mode == "floating" then$/,/^end$/p' "$common" | grep -q 'persistent_size = true' || return 1
   # One shared rule, for Ghostty and kitty, turns remembered sizes off and does not
   # float or size the window, so the tiling desktop still tiles it.
   awk '
@@ -489,8 +488,7 @@ amd_iommu_pt() {
 # PSY's berition keys (psyland/keybinds.lua) that fit demiArch's apps, on both desktops.
 berition_keys_shared() {
   local b=$repo/desktops/shared/hypr/binds.lua key
-  local tiling
-  tiling=$(sed -n '/^if mode == "tiling" then$/,/^else$/p' "$repo/desktops/shared/hypr/mode-common.lua")
+  local common=$repo/desktops/shared/hypr/mode-common.lua
   for key in '"SUPER + T", hl.dsp.exec_cmd(term)' '"SUPER + B", hl.dsp.exec_cmd("brave-origin --new-window")' \
       '"SUPER + W", hl.dsp.exec_cmd("brave-origin --new-window")' '"SUPER + SHIFT + B", hl.dsp.exec_cmd(hypr .. "bar.sh toggle")' \
       '"SUPER + G", hl.dsp.exec_cmd("grok-bot")' '"SUPER + Q", hl.dsp.window.close()' '"SUPER + ALT + S"' '"SUPER + ALT + B"' \
@@ -498,10 +496,10 @@ berition_keys_shared() {
     grep -qF "$key" "$b" || return 1
   done
   grep -q 'input = { sensitivity = sensitivity }' "$b" || return 1
-  for key in '"SUPER + E", hl.dsp.window.float' '"SUPER + M", hl.dsp.layout("addmaster")' \
-      '"SUPER + CTRL + M", hl.dsp.layout("removemaster")' '"SUPER + H", hl.dsp.focus' '"SUPER + left", hl.dsp.window.swap' \
-      '"SUPER + CTRL + L", hl.dsp.window.resize'; do
-    grep -qF "$key" <<< "$tiling" || return 1
+  for key in '"SUPER + V", hl.dsp.window.float' '"SUPER + M", hl.dsp.layout("addmaster")' \
+      '"SUPER + CTRL + M", hl.dsp.layout("removemaster")' '"SUPER + H", function() focus_dir_and_warp("l")' \
+      '"SUPER + SHIFT + left", hl.dsp.window.swap' '"SUPER + CTRL + L", hl.dsp.window.resize'; do
+    grep -qF "$key" "$common" || return 1
   done
   grep -q 'Super + scroll' "$repo/desktops/floating/cheatsheet.txt" && grep -q 'Super + scroll' "$repo/desktops/tiling/cheatsheet.txt"
 }
@@ -512,33 +510,27 @@ berition_keys_shared() {
 # pointer; Super+H/J/K/L still move the cursor to the focused window (#168).
 standard_focus_and_lock_keys() {
   local common=$repo/desktops/shared/hypr/mode-common.lua
-  local standard tiling alt_tab
-  standard=$(sed -n '/^else$/,/^end$/p' "$common")
-  tiling=$(sed -n '/^if mode == "tiling" then$/,/^else$/p' "$common")
-  grep -q 'cursor = { no_warps = true }' <<< "$standard" || return 1
-  grep -q 'local function focus_dir_and_warp(direction)' <<< "$standard" || return 1
-  grep -q 'hl.dsp.focus({ direction = direction })' <<< "$standard" || return 1
-  grep -q 'hl.get_active_window()' <<< "$standard" || return 1
-  grep -q 'hl.dsp.cursor.move' <<< "$standard" || return 1
-  grep -qF 'hl.bind("SUPER + H", function() focus_dir_and_warp("l") end)' <<< "$standard" || return 1
-  grep -qF 'hl.bind("SUPER + J", function() focus_dir_and_warp("d") end)' <<< "$standard" || return 1
-  grep -qF 'hl.bind("SUPER + K", function() focus_dir_and_warp("u") end)' <<< "$standard" || return 1
-  grep -qF 'hl.bind("SUPER + L", function() focus_dir_and_warp("r") end)' <<< "$standard" || return 1
-  grep -qF '"SUPER + SHIFT + L", hl.dsp.exec_cmd("loginctl lock-session")' <<< "$standard" || return 1
-  ! grep -qF '"SUPER + L", hl.dsp.exec_cmd("loginctl lock-session")' <<< "$standard" || return 1
-  alt_tab=$(awk '/hl.bind\("ALT \+ Tab"/,/^  end\)/' <<< "$standard")
+  local alt_tab
+  grep -q 'no_warps = true' "$common" || return 1
+  grep -q 'local function focus_dir_and_warp(direction)' "$common" || return 1
+  grep -q 'hl.dsp.focus({ direction = direction })' "$common" || return 1
+  grep -q 'hl.get_active_window()' "$common" || return 1
+  grep -q 'hl.dsp.cursor.move' "$common" || return 1
+  grep -qF 'hl.bind("SUPER + H", function() focus_dir_and_warp("l") end)' "$common" || return 1
+  grep -qF 'hl.bind("SUPER + J", function() focus_dir_and_warp("d") end)' "$common" || return 1
+  grep -qF 'hl.bind("SUPER + K", function() focus_dir_and_warp("u") end)' "$common" || return 1
+  grep -qF 'hl.bind("SUPER + L", function() focus_dir_and_warp("r") end)' "$common" || return 1
+  grep -qF '"SUPER + SHIFT + L", hl.dsp.exec_cmd("loginctl lock-session")' "$common" || return 1
+  grep -qF '"SUPER + ALT + L", hl.dsp.exec_cmd("loginctl lock-session")' "$common" || return 1
+  ! grep -qF '"SUPER + L", hl.dsp.exec_cmd("loginctl lock-session")' "$common" || return 1
+  alt_tab=$(awk '/hl.bind\("ALT \+ Tab"/,/^end\)/' "$common")
   grep -q 'cycle_next' <<< "$alt_tab" || return 1
   ! grep -q 'cursor.move' <<< "$alt_tab" || return 1
-  grep -qF '"SUPER + H", hl.dsp.focus({ direction = "l" })' <<< "$tiling" || return 1
-  grep -qF '"SUPER + L", hl.dsp.focus({ direction = "r" })' <<< "$tiling" || return 1
-  grep -qF '"SUPER + ALT + L", hl.dsp.exec_cmd("loginctl lock-session")' <<< "$tiling" || return 1
-  ! grep -q 'no_warps' <<< "$tiling" || return 1
-  ! grep -q 'cursor.move' <<< "$tiling" || return 1
-  grep -q 'Super + H/J/K/L    focus left / down / up / right' "$repo/desktops/floating/cheatsheet.txt" || return 1
-  grep -q 'Super + Shift + L  lock the screen' "$repo/desktops/floating/cheatsheet.txt" || return 1
-  ! grep -q 'Super + L          lock the screen' "$repo/desktops/floating/cheatsheet.txt" || return 1
-  grep -q 'Super + H/J/K/L    focus left / down / up / right' "$repo/desktops/tiling/cheatsheet.txt" || return 1
-  grep -q 'Super + Alt + L    lock the screen' "$repo/desktops/tiling/cheatsheet.txt"
+  for d in floating tiling; do
+    grep -q 'Super + H/J/K/L    focus left / down / up / right' "$repo/desktops/$d/cheatsheet.txt" || return 1
+    grep -q 'Super + Shift + L  lock the screen (Super + Alt + L too)' "$repo/desktops/$d/cheatsheet.txt" || return 1
+    ! grep -q 'Super + L          lock the screen' "$repo/desktops/$d/cheatsheet.txt" || return 1
+  done
 }
 
 # The loading screen: first in autostart, both desktops install it, it can be turned off, it
@@ -1330,9 +1322,9 @@ plugins_ok() {
   grep -q 'loaded("plugin.dynamic_cursors.enabled")' "$lua" && grep -q 'loaded("plugin.hyprfocus.enable")' "$lua" || return 1
   local common=$repo/desktops/shared/hypr/mode-common.lua
   grep -q 'hl.get_config("plugin.hyprbars.bar_height") ~= nil' "$common" || return 1
-  # Tiling turns the title bars off; Floating turns them on.
-  sed -n '/^if mode == "tiling" then$/,/^else$/p' "$common" | grep -q 'enabled = false' || return 1
-  sed -n '/^else$/,/^end$/p' "$common" | grep -q 'enabled = true' || return 1
+  # Title bars are controlled by saved_hyprbars() (default floating), turning hyprbars on or off.
+  grep -q 'local hyprbars_enabled = (hyprbars_setting == "both") or (hyprbars_setting == mode)' "$common" || return 1
+  grep -q 'enabled = true' "$common" && grep -q 'enabled = false' "$common" || return 1
   ! grep -q 'plugin.hyprbars' "$lua" || return 1
   grep -q 'first-login.sh start' "$repo/desktops/shared/hypr/autostart.lua" || return 1
   # The title bar is black with primary (matugen) title text.
@@ -1853,8 +1845,10 @@ check "berition's keys that fit demiArch are on both desktops" berition_keys_sha
 check "Floating Super+H/J/K/L focuses and warps; lock needs a second modifier (#170)" standard_focus_and_lock_keys
 
 # Floating Super+H/J/K/L also raises the newly focused window (#197).
-check "Floating Super+H/J/K/L raises the newly focused window; Tiling focus is unchanged (#197)" \
+check "Super+H/J/K/L focuses, raises the newly focused window, and warps in both modes (#197, #172)" \
   bash "$repo/tests/test-floating-raise-197.sh"
+check "Floating and Tiling unified behavior, Title bars setting, and Floating install default (#172)" \
+  bash "$repo/tests/test-modes-titlebars-172.sh"
 check "wobbly windows on with berition's settings, tiled windows excluded" wobbly_windows_like_berition
 check "/etc/os-release says demiArch and keeps ID=arch" os_release_is_demiarch
 check "demiarch_codename reads core/CODENAME (Primavera), trimmed or empty" codename_is_read
@@ -2008,9 +2002,8 @@ hyprbars_hides_on_own_titlebars() {
   grep -q 'diff --git a/hyprbars/' "$patch" || return 1
   grep -q 'patch_source "$name" "$src"' "$script" && grep -q 'reset -q --hard HEAD' "$script" || return 1
   grep -q "printf 'patch=%s %s" "$script" || return 1
-  # Floating turns it on; Tiling keeps the bars off and does not set it.
-  sed -n '/^else$/,/^end$/p' "$common" | grep -q 'hide_on_csd = true' || return 1
-  ! sed -n '/^if mode == "tiling" then$/,/^else$/p' "$common" | grep -q 'hide_on_csd' || return 1
+  # Enabled whenever hyprbars is turned on (controlled by the Title bars setting).
+  sed -n '/^  if hyprbars_enabled then$/,/^  else$/p' "$common" | grep -q 'hide_on_csd = true' || return 1
   ! grep -rq 'hyprbars:no_bar' "$repo/desktops/shared/hypr/rules.lua" || return 1
 }
 check "hyprbars leaves out windows that draw their own title bar (#119)" hyprbars_hides_on_own_titlebars
@@ -2243,7 +2236,7 @@ minimized_taskbar_wired() {
   grep -q 'match = { tag = "demiarch-minimized" }' "$common" || return 1
   grep -q 'opacity = "0"' "$common" || return 1
   grep -q 'hl.bind("SUPER + down", hl.dsp.exec_cmd(minimize_sh .. " minimize"))' "$common" || return 1
-  grep -q 'hl.bind("SUPER + D", hl.dsp.exec_cmd(hypr .. "minimize.sh show-desktop"))' "$common" || return 1
+  grep -q 'hl.bind("SUPER + D", hl.dsp.exec_cmd(minimize_sh .. " show-desktop"))' "$common" || return 1
   grep -q 'action = minimize_sh .. " minimize" })' "$common" || return 1
   grep -q 'minimize.sh adopt' "$common" || return 1
   ! grep -v '^\s*--' "$common" | grep -q 'special:minimized' || return 1
@@ -2259,16 +2252,15 @@ check "minimized windows: minimize, restore, Super+D, adopt and taskbar clicks (
 # Taskbar clicks focus without moving the cursor; Super+H/J/K/L still warp (#168).
 taskbar_click_keeps_cursor() {
   local tb=$repo/desktops/shared/waybar/taskbar.sh
-  local tiling
-  tiling=$(sed -n '/^if mode == "tiling" then$/,/^else$/p' "$repo/desktops/shared/hypr/mode-common.lua")
+  local common=$repo/desktops/shared/hypr/mode-common.lua
   grep -q 'hyprctl -j cursorpos' "$tb" || return 1
   grep -q 'hl.dsp.cursor.move' "$tb" || return 1
   grep -q 'save_cursor' "$tb" && grep -q 'restore_cursor' "$tb" || return 1
-  grep -q '"SUPER + H", hl.dsp.focus({ direction = "l" })' <<< "$tiling" || return 1
-  grep -q '"SUPER + J", hl.dsp.focus({ direction = "d" })' <<< "$tiling" || return 1
-  grep -q '"SUPER + K", hl.dsp.focus({ direction = "u" })' <<< "$tiling" || return 1
-  grep -q '"SUPER + L", hl.dsp.focus({ direction = "r" })' <<< "$tiling" || return 1
-  ! grep -q 'no_warps' <<< "$tiling"
+  grep -q 'no_warps = true' "$common" || return 1
+  grep -qF 'hl.bind("SUPER + H", function() focus_dir_and_warp("l") end)' "$common" || return 1
+  grep -qF 'hl.bind("SUPER + J", function() focus_dir_and_warp("d") end)' "$common" || return 1
+  grep -qF 'hl.bind("SUPER + K", function() focus_dir_and_warp("u") end)' "$common" || return 1
+  grep -qF 'hl.bind("SUPER + L", function() focus_dir_and_warp("r") end)' "$common" || return 1
 }
 check "taskbar clicks keep the cursor; Super+H/J/K/L still focus by direction (#168)" \
   taskbar_click_keeps_cursor

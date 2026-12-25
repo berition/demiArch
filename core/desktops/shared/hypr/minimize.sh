@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Minimize and restore for Floating mode, shared by every trigger: Super+Down, the hyprbars
+# Minimize and restore for both Floating and Tiling modes, shared by every trigger: Super+Down, the hyprbars
 # minimize button, an app's own minimize request, Super+D and clicks in the taskbar
 # (waybar/taskbar.sh).
 #
@@ -37,23 +37,9 @@ fi
 origins=$run_dir/minimized-origins
 revealed_flag=$run_dir/minimized-revealed
 fullscreen_states=$run_dir/minimized-fullscreen
-state=${XDG_STATE_HOME:-$HOME/.local/state}/demiarch
+tiled_states=$run_dir/minimized-tiled
 
 command -v hyprctl >/dev/null && command -v jq >/dev/null || exit 0
-
-# current_mode: the saved choice, else the mode this install started with.
-current_mode() {
-  local saved=''
-  [[ -r $state/desktop-mode ]] && saved=$(head -n 1 "$state/desktop-mode" | tr -d '[:space:]')
-  case $saved in
-    floating|standard) echo floating; return ;;
-    tiling)          echo tiling; return ;;
-  esac
-  case $(readlink "${XDG_CONFIG_HOME:-$HOME/.config}/hypr/mode.lua" 2>/dev/null) in
-    */desktops/tiling/*|*/desktops/native/*) echo tiling ;;
-    *)                                      echo floating ;;
-  esac
-}
 
 dispatch() { hyprctl dispatch "$1" >/dev/null 2>&1 || true; }
 
@@ -120,7 +106,7 @@ prune() {
 remember_origin() { remember "$origins" "$1" "$2"; }
 origin_of() { recall "$origins" "$1"; }
 forget_origin() { forget "$origins" "$1"; }
-prune_origins() { prune "$origins"; prune "$fullscreen_states"; }
+prune_origins() { prune "$origins"; prune "$fullscreen_states"; prune "$tiled_states"; }
 
 # ── maximized / fullscreen ───────────────────────────────────────────────────────────────
 # fullscreen_mode ADDRESS: 1 maximized, 2 fullscreen, 0 otherwise (hyprctl clients -j).
@@ -161,6 +147,24 @@ show_fullscreen() {
   return 0
 }
 
+# Tiled windows float while hidden so they vacate their tile slot, then tile again when
+# restored or revealed by Super+D.
+is_floating() { [[ $(field "$1" '.floating // false') == true ]]; }
+set_float() { dispatch "hl.dsp.window.float({ $(sel "$1"), action = \"$2\" })"; }
+hide_tiled() {
+  if ! is_floating "$1"; then
+    remember "$tiled_states" "$1" 1
+    set_float "$1" set
+  else
+    forget "$tiled_states" "$1"
+  fi
+  return 0
+}
+show_tiled() {
+  [[ -n $(recall "$tiled_states" "$1") ]] && set_float "$1" unset
+  return 0
+}
+
 revealed() { [[ -e $revealed_flag ]]; }
 
 # ── actions ──────────────────────────────────────────────────────────────────────────────
@@ -178,6 +182,12 @@ minimize() {
     revealed || set_fullscreen "$address" "$fs" unset
   else
     forget "$fullscreen_states" "$address"
+  fi
+  if ! is_floating "$address"; then
+    remember "$tiled_states" "$address" 1
+    revealed || set_float "$address" set
+  else
+    forget "$tiled_states" "$address"
   fi
   active=$(active_address)
   if revealed; then tag "$address" "+$SHOW_TAG"; else tag "$address" "+$MIN_TAG"; fi
@@ -198,7 +208,7 @@ minimize() {
 
 restore() {
   local address=$1 ws origin
-  window_exists "$address" || { forget_origin "$address"; forget "$fullscreen_states" "$address"; return 0; }
+  window_exists "$address" || { forget_origin "$address"; forget "$fullscreen_states" "$address"; forget "$tiled_states" "$address"; return 0; }
   ws=$(window_workspace "$address")
   if [[ $ws == special:minimized ]]; then
     # Minimized by an older config: put it back on the workspace it came from.
@@ -209,6 +219,8 @@ restore() {
   tag "$address" "-$MIN_TAG"
   tag "$address" "-$SHOW_TAG"
   forget_origin "$address"
+  show_tiled "$address"
+  forget "$tiled_states" "$address"
   focus "$address"
   show_fullscreen "$address"
   forget "$fullscreen_states" "$address"
@@ -231,6 +243,7 @@ show_desktop() {
         tag "$address" "-$SHOW_TAG"
         tag "$address" "+$MIN_TAG"
         hide_fullscreen "$address"
+        hide_tiled "$address"
       fi
     done
   else
@@ -239,6 +252,7 @@ show_desktop() {
       if has_tag "$address" "$MIN_TAG"; then
         tag "$address" "-$MIN_TAG"
         tag "$address" "+$SHOW_TAG"
+        show_tiled "$address"
         show_fullscreen "$address"
       fi
     done
@@ -269,6 +283,7 @@ clear_all() {
       [[ $origin =~ ^[0-9]+$ ]] || origin=$(hyprctl activeworkspace -j 2>/dev/null | jq -r '.name // empty')
       [[ -n $origin ]] && dispatch "hl.dsp.window.move({ $(sel "$address"), workspace = \"$origin\", follow = false })"
     elif has_tag "$address" "$MIN_TAG"; then
+      show_tiled "$address"
       show_fullscreen "$address"
     fi
     if has_tag "$address" "$MIN_TAG" || has_tag "$address" "$SHOW_TAG"; then
@@ -276,7 +291,7 @@ clear_all() {
       tag "$address" "-$SHOW_TAG"
     fi
   done
-  rm -f "$origins" "$fullscreen_states" "$revealed_flag"
+  rm -f "$origins" "$fullscreen_states" "$tiled_states" "$revealed_flag"
 }
 
 cmd=${1:-}
@@ -290,7 +305,6 @@ load_clients
 
 case $cmd in
   minimize|toggle)
-    [[ $(current_mode) == floating ]] || exit 0
     [[ -n $arg ]] || arg=$(active_address)
     [[ $arg =~ ^0x[0-9a-fA-F]+$ ]] || exit 0
     if [[ $cmd == minimize ]]; then minimize "$arg"; else toggle "$arg"; fi ;;
@@ -298,10 +312,8 @@ case $cmd in
     [[ $arg =~ ^0x[0-9a-fA-F]+$ ]] || exit 1
     restore "$arg" ;;
   show-desktop)
-    [[ $(current_mode) == floating ]] || exit 0
     show_desktop ;;
   adopt)
-    [[ $(current_mode) == floating ]] || exit 0
     adopt ;;
   clear-all)
     clear_all ;;
