@@ -106,7 +106,7 @@ check "dry-run: prints the enabled items and starts nothing"   'out | grep -q "d
 check "dry-run: does not overwrite last action or mutate state" 'run last && [[ $(out) == "$before_last" ]]'
 : > "$MOCK/hyprctl"
 run apply --login
-check "apply --login: launches each enabled item without overwriting last action"   'grep -q "hl.dsp.exec_cmd(\"firefox\", { workspace = \"5 silent\" })" "$MOCK/hyprctl" && grep -q "hl.dsp.exec_cmd(\"firefox-esr\", { workspace = \"2 silent\" })" "$MOCK/hyprctl" && ! grep -q btop "$MOCK/hyprctl" && run last && [[ $(out) == "$before_last" ]]'
+check "apply --login: launches each enabled item without overwriting last action"   'grep -q "hl.dsp.exec_cmd(\"env DEMIARCH_STARTUP_PLACE=5:[0-9]* firefox\", { workspace = \"5 silent\" })" "$MOCK/hyprctl" && grep -q "hl.dsp.exec_cmd(\"env DEMIARCH_STARTUP_PLACE=2:[0-9]* firefox-esr\", { workspace = \"2 silent\" })" "$MOCK/hyprctl" && ! grep -q btop "$MOCK/hyprctl" && run last && [[ $(out) == "$before_last" ]]'
 run enable terminal
 : > "$MOCK/hyprctl"
 run apply
@@ -611,6 +611,82 @@ check "ui #240: Add app adds the picked application and hides the search box aga
   'grep -q "^app-added: .* search=False picker=False command_form=False$" "$work/ui240" && grep -qx "app-added: saved=True" "$work/ui240"'
 check "ui #240: Add command saves the filled form and hides it again" \
   'grep -q "^command-added: .* search=False picker=False command_form=False$" "$work/ui240" && grep -qx "command-added: saved=True" "$work/ui240"'
+# ───────────────────────────────────────────── workspace placement of child-process apps (#242) ──
+# Hyprland's exec workspace rule only follows the process it started, so wrapper, splash and
+# Electron apps open on the active workspace. apply marks each item on a chosen workspace with
+# DEMIARCH_STARTUP_PLACE=<workspace>:<nonce>, and place-windows moves new windows whose process
+# carries that marker. Mock hyprctl clients and real processes that carry (or lack) the marker.
+export DEMIARCH_STARTUP_PLACE_SECONDS=0
+run add "Placement current" "placement-current --flag" current
+: > "$MOCK/hyprctl"
+run apply
+check "placement: items on a chosen workspace launch with this apply's marker and keep the exec rule" \
+  'grep -Eq "DEMIARCH_STARTUP_PLACE=4:[0-9]+ legacy-cmd --new.*, \{ workspace = .4 silent. \}\)" "$MOCK/hyprctl" && grep -Eq "DEMIARCH_STARTUP_PLACE=1:[0-9]+ echo two.*, \{ workspace = .1 silent. \}\)" "$MOCK/hyprctl"'
+check "placement: marked items of one apply carry the same nonce" \
+  '[[ $(grep -o "DEMIARCH_STARTUP_PLACE=[0-9]*:[0-9]*" "$MOCK/hyprctl" | cut -d: -f2 | sort -u | wc -l) == 1 ]]'
+check "placement: an item on the current workspace is launched without a marker" \
+  'grep -q "placement-current --flag" "$MOCK/hyprctl" && ! grep "placement-current" "$MOCK/hyprctl" | grep -q DEMIARCH_STARTUP_PLACE'
+
+# Processes standing in for app windows: a Vesktop-like child on workspace 1, a Steam-like child
+# on workspace 4, a marked window already on its workspace, a window open before the launch,
+# an unmarked window, and a window marked by an earlier apply.
+nonce=4242
+start_marked() { env "DEMIARCH_STARTUP_PLACE=$1" sleep 60 >/dev/null 2>&1 & echo $!; }
+pids=()
+vesktop_pid=$(start_marked "1:$nonce"); pids+=("$vesktop_pid")
+steam_pid=$(start_marked "4:$nonce"); pids+=("$steam_pid")
+placed_pid=$(start_marked "2:$nonce"); pids+=("$placed_pid")
+before_pid=$(start_marked "1:$nonce"); pids+=("$before_pid")
+stale_pid=$(start_marked "1:1111"); pids+=("$stale_pid")
+sleep 60 >/dev/null 2>&1 & plain_pid=$!; pids+=("$plain_pid")
+
+cat > "$work/bin/hyprctl" <<'MOCK'
+#!/usr/bin/env bash
+printf 'hyprctl %s\n' "$*" >> "$MOCK/hyprctl"
+if [[ ${1:-} == clients ]]; then cat "$MOCK/clients"; fi
+MOCK
+chmod +x "$work/bin/hyprctl"
+cat > "$MOCK/clients" <<JSON
+[
+  {"address": "0xb0", "pid": $before_pid, "workspace": {"id": 3, "name": "3"}},
+  {"address": "0xb1", "pid": $vesktop_pid, "workspace": {"id": 3, "name": "3"}},
+  {"address": "0xb2", "pid": $steam_pid, "workspace": {"id": 3, "name": "3"}},
+  {"address": "0xb3", "pid": $placed_pid, "workspace": {"id": 2, "name": "2"}},
+  {"address": "0xb4", "pid": $plain_pid, "workspace": {"id": 3, "name": "3"}},
+  {"address": "0xb5", "pid": $stale_pid, "workspace": {"id": 3, "name": "3"}}
+]
+JSON
+: > "$MOCK/hyprctl"
+bash "$st" place-windows "$nonce" "0xb0"
+moves() { grep '^hyprctl dispatch hl.dsp.window.move' "$MOCK/hyprctl" || true; }
+check "placement: a marked child window on the active workspace moves to its workspace, silently" \
+  'moves | grep -qF "hl.dsp.window.move({ window = \"address:0xb1\", workspace = \"1\", follow = false })"'
+check "placement: a second marked app moves to its own workspace" \
+  'moves | grep -qF "hl.dsp.window.move({ window = \"address:0xb2\", workspace = \"4\", follow = false })"'
+check "placement: only those two windows are moved" '[[ $(moves | wc -l) == 2 ]]'
+check "placement: a window open before the launch is left alone" '! moves | grep -q 0xb0'
+check "placement: a marked window already on its workspace is not moved" '! moves | grep -q 0xb3'
+check "placement: an unmarked window is left alone" '! moves | grep -q 0xb4'
+check "placement: a window marked by an earlier apply is left alone" '! moves | grep -q 0xb5'
+
+# The same window is placed once: if it is moved away afterwards, it is not pulled back.
+: > "$MOCK/hyprctl"
+DEMIARCH_STARTUP_PLACE_SECONDS=1 bash "$st" place-windows "$nonce" "0xb0" &
+watcher=$!
+sleep 0.3
+wait "$watcher"
+check "placement: a placed window is not moved again after it moves elsewhere" \
+  '[[ $(moves | grep -c 0xb1) == 1 ]]'
+
+: > "$MOCK/hyprctl"
+bash "$st" place-windows "not-a-nonce" ""
+check "placement: an invalid nonce moves nothing" '[[ -z $(moves) ]]'
+
+: > "$MOCK/hyprctl"
+run apply --dry-run
+check "placement: a dry run launches nothing and starts no watcher" '[[ ! -s $MOCK/hyprctl ]]'
+kill "${pids[@]}" 2>/dev/null || true
+wait "${pids[@]}" 2>/dev/null || true
 
 echo
 echo "$passed passed, $failed failed"

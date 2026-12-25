@@ -313,10 +313,19 @@ workspace_count_cmd() {
   log_last "workspace-count $count"
 }
 
-# launch_one COMMAND WORKSPACE: start COMMAND, on WORKSPACE when one is chosen.
+# launch_one COMMAND WORKSPACE [NONCE]: start COMMAND, on WORKSPACE when one is chosen.
 # silent keeps the session on the workspace it already started on.
+# Hyprland's exec workspace rule follows only the process it started, so an app that opens its
+# window from a child process (a wrapper script, a splash or updater, Electron) misses it and
+# opens on the active workspace (#242). With NONCE, the command runs with
+# DEMIARCH_STARTUP_PLACE=<workspace>:<nonce> in its environment. Child processes inherit it, and
+# place_windows moves the windows of processes that carry this nonce.
 launch_one() {
-  local cmd=$1 workspace=$2 quoted dispatch
+  local cmd=$1 workspace=$2 nonce=${3:-} quoted dispatch
+  if [[ $workspace != current && -n $nonce ]]; then
+    # env runs the command itself, so the process Hyprland starts stays the same one.
+    cmd="env DEMIARCH_STARTUP_PLACE=$workspace:$nonce $cmd"
+  fi
   quoted=$(lua_quote "$cmd") || die "cannot quote the command"
   if [[ $workspace == current ]]; then
     dispatch="hl.dsp.exec_cmd($quoted)"
@@ -324,6 +333,53 @@ launch_one() {
     dispatch="hl.dsp.exec_cmd($quoted, { workspace = \"$workspace silent\" })"
   fi
   hyprctl dispatch "$dispatch" >/dev/null
+}
+
+# client_addresses: the addresses of the windows open now, one per line.
+client_addresses() {
+  hyprctl clients -j 2>/dev/null | jq -r '.[] | .address // empty' 2>/dev/null || true
+}
+
+# marked_workspace PID NONCE: the workspace in PID's DEMIARCH_STARTUP_PLACE=<workspace>:<nonce>
+# marker, when the marker carries NONCE. Fails when the process has no such marker.
+marked_workspace() {
+  local pid=$1 nonce=$2 entry value ws
+  [[ $pid =~ ^[0-9]+$ && -r /proc/$pid/environ ]] || return 1
+  while IFS= read -r -d '' entry; do
+    [[ $entry == DEMIARCH_STARTUP_PLACE=* ]] || continue
+    value=${entry#DEMIARCH_STARTUP_PLACE=}
+    ws=${value%%:*}
+    [[ ${value#*:} == "$nonce" ]] && valid_workspace_num "$ws" && { printf '%s' "$ws"; return 0; }
+  done < "/proc/$pid/environ" 2>/dev/null
+  return 1
+}
+
+# place_windows NONCE BEFORE: for a while after startup items launch, move each new window whose
+# process carries this launch's marker onto the marker's workspace, without switching to it.
+# Windows open before the launch, and windows without the marker, are left alone. Each window is
+# placed at most once, so moving it afterwards sticks. The watch ends after
+# DEMIARCH_STARTUP_PLACE_SECONDS (default 120), so windows the apps open later are not moved.
+place_windows() {
+  local nonce=$1 before=$2 seconds=${DEMIARCH_STARTUP_PLACE_SECONDS:-120}
+  local deadline clients address pid ws current seen placed=$'\n'
+  [[ $nonce =~ ^[0-9]+$ ]] || return 0
+  [[ $seconds =~ ^[0-9]+$ ]] || seconds=120
+  command -v hyprctl >/dev/null && command -v jq >/dev/null || return 0
+  seen=$'\n'$before$'\n'
+  deadline=$(( SECONDS + seconds ))
+  while :; do
+    clients=$(hyprctl clients -j 2>/dev/null) || clients='[]'
+    while IFS=$'\t' read -r address pid current; do
+      [[ $address =~ ^0x[0-9a-fA-F]+$ ]] || continue
+      [[ $seen == *$'\n'"$address"$'\n'* || $placed == *$'\n'"$address"$'\n'* ]] && continue
+      ws=$(marked_workspace "$pid" "$nonce") || continue
+      placed+="$address"$'\n'
+      [[ $current == "$ws" ]] && continue
+      hyprctl dispatch "hl.dsp.window.move({ window = \"address:$address\", workspace = \"$ws\", follow = false })" >/dev/null 2>&1 || true
+    done < <(jq -r '.[] | [.address // "", .pid // 0, (.workspace.id // "")] | @tsv' <<< "$clients" 2>/dev/null)
+    (( SECONDS < deadline )) || break
+    sleep 0.5
+  done
 }
 
 apply_items() {
@@ -358,13 +414,26 @@ apply_items() {
   fi
 
   command -v hyprctl >/dev/null || die "hyprctl is needed to launch startup items"
-  local row launched=0
+  local row launched=0 nonce='' before=''
+  # Items on a chosen workspace get a marker, and a short-lived watcher places the windows of
+  # apps whose child processes open them (#242). The windows open beforehand are noted first.
   for row in "${plan[@]}"; do
-    IFS=$'\t' read -r id workspace cmd <<< "$row"
-    if launch_one "$cmd" "$workspace"; then
+    IFS=$'	' read -r id workspace cmd <<< "$row"
+    if [[ $workspace != current ]]; then
+      nonce=$$
+      before=$(client_addresses)
+      break
+    fi
+  done
+  for row in "${plan[@]}"; do
+    IFS=$'	' read -r id workspace cmd <<< "$row"
+    if launch_one "$cmd" "$workspace" "$nonce"; then
       launched=$(( launched + 1 ))
     fi
   done
+  if [[ -n $nonce ]]; then
+    nohup bash "$here/startup.sh" place-windows "$nonce" "$before" >/dev/null 2>&1 &
+  fi
   if (( ! login )); then
     log_last "apply ($launched items)"
   fi
@@ -414,6 +483,7 @@ case ${1:-settings} in
   start-workspace)  start_workspace_cmd "${2:-}" ;;
   workspace-count)  workspace_count_cmd "${2:-}" ;;
   apply)            shift; apply_items "$@" ;;
+  place-windows)    place_windows "${2:-}" "${3:-}" ;;
   last)             last_action ;;
   reset)            reset_items ;;
   get)              get_item "${2:-}" ;;
