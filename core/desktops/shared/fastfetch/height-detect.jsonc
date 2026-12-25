@@ -1,0 +1,2 @@
+{"logo":{"type":"none"},"display":{"pipe":true},
+ "modules":[{"type":"separator","string":"─"},{"type":"cpu"},{"type":"gpu","hideType":"integrated"},{"type":"host"},{"type":"separator","string":"─"},{"type":"wm"},{"type":"kernel"},{"type":"os"},{"type":"separator","string":"─"}]}

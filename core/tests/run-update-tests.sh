@@ -1130,6 +1130,8 @@ converge_links_fastfetch() {
     for link in fastfetch/config.jsonc:desktops/shared/fastfetch/config.jsonc \
       fastfetch/logo.ascii:desktops/shared/fastfetch/logo.ascii \
       fastfetch/logo-short.ascii:desktops/shared/fastfetch/logo-short.ascii \
+      fastfetch/logo-7.ascii:desktops/shared/fastfetch/logo-7.ascii \
+      fastfetch/height-detect.jsonc:desktops/shared/fastfetch/height-detect.jsonc \
       fastfetch/top-detect.jsonc:desktops/shared/fastfetch/top-detect.jsonc \
       demiarch/fastfetch.sh:desktops/shared/demiarch/fastfetch.sh \
       nushell/demiarch.nu:desktops/shared/nushell/demiarch.nu \
