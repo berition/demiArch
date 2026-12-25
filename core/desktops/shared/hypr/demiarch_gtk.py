@@ -593,6 +593,12 @@ class CornerPanelWindow(Gtk.Window):
         self.anchor = anchor if anchor in ANCHORS else "southeast"
         self.app_id = app_id
         self.set_default_size(width, height)
+        # gtk-layer-shell sizes the layer surface from the window's size request, not
+        # from set_default_size. The scrolled body asks for only its minimum height, so
+        # without an explicit request the anchored panel collapses to a short strip.
+        # A normal floating window still honours set_default_size; this request only
+        # sets the minimum, so the fallback corner window keeps the same size.
+        self.set_size_request(width, height)
         self.set_decorated(False)
         style(self, "demiarch-panel", "demiarch-settings")
         self._backdrop = None
