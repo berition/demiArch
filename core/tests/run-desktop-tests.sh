@@ -292,7 +292,7 @@ rofi_closes_on_outside_click() {
   grep -q 'namespace = "^demiarch-rofi-backdrop$" }, dim_around = true, blur = true' "$hypr/rules.lua" || return 1
   grep -q 'namespace = "^rofi$" }, dim_around = true, blur = true' "$hypr/rules.lua" || return 1
   grep -q 'rofi-backdrop.sh' "$hypr/autostart.lua" || return 1
-  for f in launcher.sh power.sh settings.sh display.sh; do
+  for f in launcher.sh power.sh settings.sh; do
     grep -q 'rofi-backdrop.sh' "$hypr/$f" || return 1
   done
   for d in floating tiling; do
@@ -2280,6 +2280,7 @@ display_settings_wired() {
   for d in floating tiling; do
     [[ " $(desktop_profile_links "$d") " == *" shared/hypr/settings.sh:hypr/settings.sh "* ]] || return 1
     [[ " $(desktop_profile_links "$d") " == *" shared/hypr/display.sh:hypr/display.sh "* ]] || return 1
+    [[ " $(desktop_profile_links "$d") " == *" shared/hypr/displays.py:hypr/displays.py "* ]] || return 1
     [[ " $(desktop_profile_links "$d") " != *"display.lua"* ]] || return 1
   done
   grep -q '"on-click": "~/.config/hypr/settings.sh --anchor northwest"' "$repo/desktops/shared/waybar/config.jsonc" || return 1

@@ -24,6 +24,8 @@ hl.on("hyprland.start", function()
   hl.exec_cmd("systemctl --user import-environment WAYLAND_DISPLAY XDG_CURRENT_DESKTOP HYPRLAND_INSTANCE_SIGNATURE")
   -- XWayland DPI from the monitor scale, so Steam and other XWayland apps scale (#110, xdpi.sh).
   hl.exec_cmd(home .. "/.config/hypr/xdpi.sh")
+  -- Re-apply saved per-hardware-set monitor profiles on hotplug (#289, displays.py).
+  hl.exec_cmd(home .. "/.config/hypr/display.sh hotplug watch")
   -- Sound. The sockets are also enabled for the account; this covers the first login.
   hl.exec_cmd("systemctl --user start pipewire.socket pipewire-pulse.socket wireplumber.service")
   -- Dark GTK programs, like berition.
