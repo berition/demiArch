@@ -245,5 +245,78 @@ check "left click still runs demiarch update in a terminal" \
 check "a second right click while the menu is open closes it" \
   'grep -q "launcher.sh\" running \"-dmenu -p Updates\"" "$script"'
 
+# Left click opens a fresh update terminal (#246). The mocked Ghostty records its arguments
+# one per line and then runs the -e command, like a Ghostty that is not in single-instance
+# mode. Its stdin is a fifo held open, like a window waiting at "Press Enter to close.".
+cat > "$bin/ghostty" <<'MOCK'
+#!/bin/sh
+printf '%s\n' "$@" > "$MOCK/ghostty.args"
+printf '%s\n' "$*" >> "$MOCK/ghostty.launches"
+while [ $# -gt 0 ]; do
+  if [ "$1" = -e ]; then shift; exec "$@"; fi
+  shift
+done
+MOCK
+chmod +x "$bin/ghostty"
+printf '#!/bin/sh\nprintf "demiarch %%s\\n" "$*" >> "$MOCK/order"\n' > "$bin/demiarch"
+chmod +x "$bin/demiarch"
+
+# refresh rewrites the cache; a changed timestamp (nanoseconds) means it ran.
+cache_stamp() { stat -c '%y' "$work/cache/demiarch/updates.cache" 2>/dev/null || echo none; }
+cache_changed() { for _ in $(seq 80); do [[ $(cache_stamp) != "$1" ]] && return 0; sleep 0.1; done; return 1; }
+# Hold a fifo open for writing without keeping a background job (a job that dies of SIGHUP
+# would be reported by the shell).
+hold_fifo() { exec 8<> "$1"; }  # fd 8: first window, fd 9: second
+hold_open() { exec 9<> "$1"; }
+waiting_at_prompt() { for _ in $(seq 50); do [[ $(cat "/proc/$1/wchan" 2>/dev/null) == *read* ]] && return 0; sleep 0.1; done; return 1; }
+
+rm -f "$mock/ghostty.args" "$mock/ghostty.launches" "$mock/order"
+before=$(cache_stamp)
+mkfifo "$work/enter"
+hold_fifo "$work/enter"
+"${menu_env[@]}" bash "$script" update < "$work/enter" > "$mock/update.out" 2>&1 &
+update_pid=$!
+disown "$update_pid" 2>/dev/null || true
+
+check "left click starts Ghostty as its own instance (--gtk-single-instance=false)" \
+  'for _ in $(seq 50); do [[ -s $mock/ghostty.args ]] && break; sleep 0.1; done
+   grep -qx -- "--gtk-single-instance=false" "$mock/ghostty.args" &&
+   [[ $(grep -nx -- "-e" "$mock/ghostty.args" | cut -d: -f1) -gt $(grep -nx -- "--gtk-single-instance=false" "$mock/ghostty.args" | cut -d: -f1) ]]'
+check "the update terminal keeps its floating class and title" \
+  'grep -qx -- "--class=org.demiarch.float" "$mock/ghostty.args" && grep -qx -- "--title=demiArch update" "$mock/ghostty.args"'
+check "demiarch update runs in that terminal" \
+  'for _ in $(seq 50); do grep -qx "demiarch update" "$mock/order" 2>/dev/null && break; sleep 0.1; done
+   grep -qx "demiarch update" "$mock/order"'
+check "the badge refreshes once demiarch update finishes, while the window still waits for Enter" \
+  'cache_changed "$before" && waiting_at_prompt "$update_pid" && kill -0 "$update_pid" 2>/dev/null'
+
+# A second click while the first window sits at the prompt launches Ghostty again, the same way.
+rm -f "$mock/ghostty.args"
+mkfifo "$work/enter2"
+hold_open "$work/enter2"
+"${menu_env[@]}" bash "$script" update < "$work/enter2" > "$mock/update2.out" 2>&1 &
+update_pid2=$!
+disown "$update_pid2" 2>/dev/null || true
+check "a second click launches another fresh Ghostty with --gtk-single-instance=false" \
+  'for _ in $(seq 50); do [[ -s $mock/ghostty.args ]] && break; sleep 0.1; done
+   grep -qx -- "--gtk-single-instance=false" "$mock/ghostty.args" && [[ $(grep -c -- "--gtk-single-instance=false" "$mock/ghostty.launches") -eq 2 ]]'
+check "the second click runs demiarch update again" \
+  'for _ in $(seq 50); do [[ $(grep -cx "demiarch update" "$mock/order") -eq 2 ]] && break; sleep 0.1; done
+   [[ $(grep -cx "demiarch update" "$mock/order") -eq 2 ]] && waiting_at_prompt "$update_pid2"'
+
+# Closing the window instead of pressing Enter hangs up the command; the badge still refreshes.
+waiting_at_prompt "$update_pid2" || true
+sleep 0.2
+before=$(cache_stamp)
+kill -HUP "$update_pid2" 2>/dev/null || true
+check "closing the update window without pressing Enter still refreshes the badge" \
+  'cache_changed "$before"'
+
+# Enter closes the first window normally.
+printf '\n' >&8
+for _ in $(seq 50); do kill -0 "$update_pid" 2>/dev/null || break; sleep 0.1; done
+check "pressing Enter closes the update terminal" '! kill -0 "$update_pid" 2>/dev/null'
+wait "$update_pid2" 2>/dev/null || true
+
 printf '\n%d passed, %d failed\n' "$passed" "$failed"
 (( failed == 0 ))
