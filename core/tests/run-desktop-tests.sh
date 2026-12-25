@@ -749,7 +749,7 @@ waybar_replaces_hyprpanel() {
     done
   done
   [[ ! -f $repo/packages/hyprpanel.conf ]] || return 1
-  [[ $(module_get waybar repo) == *waybar* && $(module_get swaync repo) == swaync ]] || return 1
+  [[ $(module_get waybar repo) == *gtk-layer-shell* && $(module_get swaync repo) == swaync ]] || return 1
   [[ $(module_get bluetooth repo) != *blueman* ]] || return 1
   ! grep -Rqs 'hyprpanel\|HyprPanel' "$repo/desktops" "$repo/packages" "$repo/lib/desktop.sh" \
     || return 1
@@ -757,7 +757,7 @@ waybar_replaces_hyprpanel() {
     && grep -q '"swaync"' "$repo/desktops/shared/hypr/autostart.lua" \
     && grep -q '"SUPER + SHIFT + B".*bar.sh toggle' "$repo/desktops/shared/hypr/binds.lua" \
     && grep -q '"SUPER + B".*brave-origin' "$repo/desktops/shared/hypr/binds.lua" \
-    && grep -q 'pkill -USR1' "$repo/desktops/shared/hypr/bar.sh" \
+    && grep -q 'signal_bar USR1' "$repo/desktops/shared/hypr/bar.sh" \
     && grep -q 'bar.hide' "$repo/desktops/shared/hypr/bar.sh" \
     && [[ -x $repo/desktops/shared/hypr/bar.sh && -x $repo/desktops/shared/hypr/power.sh ]] \
     && grep -q 'Super + Shift + B  hide or show the bars' "$repo/desktops/tiling/cheatsheet.txt" \
@@ -779,6 +779,7 @@ bars_ok() {
     [[ " $(desktop_profile_links "$d") " == *" shared/waybar/taskbar.sh:waybar/taskbar.sh "* ]] || return 1
     [[ " $(desktop_profile_links "$d") " == *" shared/waybar/appmenu.py:waybar/appmenu.py "* ]] || return 1
     [[ " $(desktop_profile_links "$d") " == *" shared/waybar/appmenu-slot.sh:waybar/appmenu-slot.sh "* ]] || return 1
+    [[ " $(desktop_profile_links "$d") " == *" shared/hypr/demiarch-bar.py:hypr/demiarch-bar.py "* ]] || return 1
   done
   [[ ! -e $repo/desktops/floating/waybar.jsonc && ! -e $repo/desktops/tiling/waybar.jsonc ]] || return 1
   sed 's|^ *//.*||' < "$cfg" | python3 -c '
@@ -2054,7 +2055,7 @@ mode_status_and_toggle() {
   grep -qx 'hyprctl reload' "$work/mode-calls" || return 1
   grep -qF 'hyprctl dispatch hl.dsp.window.float({ action = "set", window = "address:0xaaa" })' "$work/mode-calls" || return 1
   ! grep -q 'address:0xbbb' "$work/mode-calls" || return 1
-  grep -q '^pkill -RTMIN+9 -x -u [0-9]* waybar' "$work/mode-calls" || return 1
+  grep -q '^pkill -RTMIN+9 -f -u [0-9]* demiarch-bar' "$work/mode-calls" || return 1
   ! grep -qE 'pkill -(x|-exact)|(^| )kill ' "$work/mode-calls" || return 1
   : > "$work/mode-calls"
   [[ $(mode_run toggle) == tiling && $(mode_saved) == tiling ]] || return 1

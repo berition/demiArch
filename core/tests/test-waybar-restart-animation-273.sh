@@ -30,7 +30,7 @@ anim_field() {
 waybar_rule_fade_ok() {
   local rule
   rule=$(grep -E '^hl\.layer_rule\(\{ name = "bar-blur"' "$rules") || return 1
-  [[ $rule == *'namespace = "^waybar$"'* && $rule == *'animation = "fade"'* ]] || return 1
+  [[ $rule == *'namespace = "^(demiarch-bar(-top|-bottom)?|waybar)$"'* && $rule == *'animation = "fade"'* ]] || return 1
   [[ $rule == *'blur = true'* && $rule == *'ignore_alpha = 0.3'* ]] || return 1
   # No other layer rule sets an animation style or turns layer animations off.
   ! grep -E '^hl\.layer_rule' "$rules" | grep -v 'name = "bar-blur"' | grep -Eq 'animation|no_anim'
@@ -60,7 +60,7 @@ layer_fades_softer_ok() {
 
 # The restart path the update uses still stops and starts the bar (so it closes and opens).
 restart_path_ok() {
-  grep -q 'pkill -x -u "$(id -u)" waybar' "$bar" &&
+  grep -q 'signal_bar TERM' "$bar" && grep -q 'demiarch-bar' "$bar" &&
     grep -Eq '^[[:space:]]+restart\)$' "$bar" &&
     grep -q 'desktop_refresh_live_session' "$repo/tools/converge"
 }

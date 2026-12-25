@@ -24,7 +24,7 @@ hyprland_squircle_ok() {
 }
 
 waybar_layer_rule_ok() {
-  grep -q 'name = "bar-blur", match = { namespace = "\^waybar\$" }, blur = true' "$rules" &&
+  grep -q 'name = "bar-blur", match = { namespace = "\^(demiarch-bar(-top|-bottom)?|waybar)\$" }, blur = true' "$rules" &&
     ! grep -E 'layer_rule' "$rules" | grep -q 'rounding'
 }
 

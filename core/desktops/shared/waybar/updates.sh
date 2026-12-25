@@ -181,7 +181,7 @@ refresh() {
     printf '%s=%s\n' "$key" "${c[$key]:-}"
   done > "$tmp"
   mv -f "$tmp" "$cache"
-  pkill -RTMIN+8 -x waybar 2>/dev/null || true
+  pkill -RTMIN+8 -f "demiarch-bar\.py run" 2>/dev/null || pkill -RTMIN+8 -x waybar 2>/dev/null || true
 }
 
 # menu [--anchor CORNER]: the right-click menu (demiArch #182). A rofi dmenu in the launcher's
