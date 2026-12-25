@@ -254,6 +254,232 @@ check "scripts: startup.sh, bar.sh, and this test are ShellCheck-clean at warnin
 check "settings app: startup-settings.py compiles" 'python3 -m py_compile "$hypr/startup-settings.py"'
 check "help: startup.sh --help names the command line"   'run --help && out | grep -q "startup.sh status" && out | grep -q "startup.sh start-workspace" && out | grep -q "startup.sh workspace-count" && out | grep -q "startup.sh apply" && out | grep -q "startup.sh last"'
 
+# ───────────────────────────────────────── Startup apps / Startup commands (#205) ──
+# Isolated application directories: user, system, and the user Flatpak exports.
+apps_root=$work/apps
+user_apps=$apps_root/user/applications
+sys_apps=$apps_root/system/applications
+flatpak_apps=$apps_root/user/flatpak/exports/share/applications
+mkdir -p "$user_apps/kde" "$sys_apps" "$flatpak_apps" "$apps_root/bin"
+printf '#!/bin/sh\nexit 0\n' > "$apps_root/bin/da205-tool"
+chmod +x "$apps_root/bin/da205-tool"
+export PATH=$apps_root/bin:$PATH
+desktop() { # desktop FILE  then lines on stdin
+  cat > "$1"
+}
+desktop "$sys_apps/da205-music.desktop" <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=Music Player
+Exec=da205-tool --play --flag %U
+Icon=music
+EOF
+desktop "$user_apps/da205-music.desktop" <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=Music Player
+Exec=da205-tool --user-override %U
+EOF
+desktop "$sys_apps/da205-system-only.desktop" <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=System Only
+Exec=da205-tool --system
+EOF
+desktop "$user_apps/da205-hidden.desktop" <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=Hidden App
+Exec=da205-tool
+Hidden=true
+EOF
+desktop "$sys_apps/da205-hidden.desktop" <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=Hidden App System
+Exec=da205-tool
+EOF
+desktop "$user_apps/da205-nodisplay.desktop" <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=No Display
+Exec=da205-tool
+NoDisplay=true
+EOF
+desktop "$user_apps/da205-quoted.desktop" <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=Quoted Args
+Exec=da205-tool "two words" "say \"hi\"" 100%% %f --file=%F end
+EOF
+desktop "$user_apps/da205-icon.desktop" <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=Icon Code
+Icon=my-icon
+Exec=da205-tool %i %c %k
+EOF
+desktop "$user_apps/da205-term.desktop" <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=Terminal App
+Exec=da205-tool --tui "a b"
+Terminal=true
+EOF
+desktop "$user_apps/da205-tryexec-missing.desktop" <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=TryExec Missing
+Exec=da205-tool
+TryExec=da205-not-installed
+EOF
+desktop "$user_apps/da205-binary-missing.desktop" <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=Binary Missing
+Exec=da205-not-installed --x
+EOF
+desktop "$user_apps/da205-gnome-only.desktop" <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=GNOME Only
+Exec=da205-tool
+OnlyShowIn=GNOME;
+EOF
+desktop "$user_apps/da205-hypr-only.desktop" <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=Hyprland Only
+Exec=da205-tool
+OnlyShowIn=Hyprland;
+EOF
+desktop "$user_apps/da205-not-hypr.desktop" <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=Not In Hyprland
+Exec=da205-tool
+NotShowIn=Hyprland;
+EOF
+desktop "$user_apps/da205-link.desktop" <<'EOF'
+[Desktop Entry]
+Type=Link
+Name=A Link
+URL=https://example.com
+EOF
+desktop "$user_apps/kde/da205-nested.desktop" <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=Nested App
+Exec=da205-tool --nested
+EOF
+desktop "$flatpak_apps/org.example.Flat.desktop" <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=Flatpak App
+Exec=da205-tool run --branch=stable org.example.Flat @@u %u @@
+EOF
+
+apps_env() {
+  XDG_DATA_HOME=$apps_root/user XDG_DATA_DIRS=$apps_root/system XDG_CURRENT_DESKTOP=Hyprland \
+    bash "$st" "$@" > "$work/out" 2> "$work/err"
+}
+apps_env apps
+check "apps: lists user, system, nested, and Flatpak export entries" \
+  'out | grep -q "^da205-music.desktop	" && out | grep -q "^da205-system-only.desktop	System Only	da205-tool --system$" && out | grep -q "^kde-da205-nested.desktop	Nested App	da205-tool --nested$" && out | grep -q "^org.example.Flat.desktop	Flatpak App	"'
+check "apps: the user entry overrides the system entry with the same id" \
+  'out | grep -q "^da205-music.desktop	Music Player	da205-tool --user-override$" && [[ $(out | grep -c "^da205-music.desktop	") == 1 ]]'
+check "apps: a Hidden user entry hides the system entry with the same id" '! out | grep -q "da205-hidden"'
+check "apps: NoDisplay entries are left out" '! out | grep -q "da205-nodisplay"'
+check "apps: entries whose TryExec program is missing are left out" '! out | grep -q "da205-tryexec-missing"'
+check "apps: entries whose executable is missing are left out" '! out | grep -q "da205-binary-missing"'
+check "apps: OnlyShowIn for another desktop is left out, OnlyShowIn=Hyprland is kept" \
+  '! out | grep -q "da205-gnome-only" && out | grep -q "^da205-hypr-only.desktop	"'
+check "apps: NotShowIn=Hyprland is left out" '! out | grep -q "da205-not-hypr"'
+check "apps: entries that are not Type=Application are left out" '! out | grep -q "da205-link"'
+check "apps: field codes are removed and quoted arguments keep their spaces" \
+  'out | grep -qxF "da205-quoted.desktop	Quoted Args	da205-tool '\''two words'\'' '\''say \"hi\"'\'' 100% --file= end"'
+check "apps: %i, %c, and %k expand to the icon, name, and desktop file" \
+  'out | grep -qF "da205-icon.desktop	Icon Code	da205-tool --icon my-icon '\''Icon Code'\'' $user_apps/da205-icon.desktop"'
+check "apps: Terminal=true entries run inside ghostty" \
+  'out | grep -qxF "da205-term.desktop	Terminal App	ghostty -e da205-tool --tui '\''a b'\''"'
+check "apps: Flatpak field codes (@@u, %u, @@) are removed" \
+  'out | grep -qxF "org.example.Flat.desktop	Flatpak App	da205-tool run --branch=stable org.example.Flat"'
+check "apps: sorted by name" '[[ $(out | cut -f2) == "$(out | cut -f2 | sort -f)" ]]'
+XDG_DATA_HOME=$apps_root/user XDG_DATA_DIRS=$apps_root/system XDG_CURRENT_DESKTOP='' python3 "$hypr/startup-settings.py" --apps > "$work/out"
+check "apps: with no current desktop set, OnlyShowIn entries are still listed" 'grep -q "^da205-gnome-only.desktop	" "$work/out"'
+
+# Legacy config written before the split: no kind on its items.
+rm -f "$config"
+mkdir -p "$(dirname "$config")"
+cat > "$config" <<'EOF'
+{"start_workspace":3,"workspace_count":5,"items":[{"id":"legacy","name":"Legacy","command":"legacy-cmd","enabled":true,"workspace":"4"},{"id":"legacy-off","name":"Legacy Off","command":"legacy-off","enabled":false,"workspace":"current"}]}
+EOF
+run list
+check "legacy: list output is unchanged for entries saved before the split" \
+  '[[ $(out) == "$(printf "legacy\ton\t4\tLegacy\tlegacy-cmd\nlegacy-off\toff\tcurrent\tLegacy Off\tlegacy-off")" ]]'
+run items
+check "legacy: items reports entries without a kind as commands" \
+  'jq -e "length == 2 and all(.[]; .kind == \"command\")" "$work/out" >/dev/null'
+python3 "$hypr/startup-settings.py" --dump > "$work/dump"
+check "legacy: --dump shows entries without a kind as Startup commands" \
+  'jq -e ".items[0].id == \"legacy\" and .items[0].kind == \"command\" and .items[0].desktop_id == \"\" and .items[0].workspace == \"4\" and .items[1].enabled == false" "$work/dump" >/dev/null'
+run edit legacy "Legacy Edited" "legacy-cmd --new"
+check "legacy: a legacy entry can be edited as a startup command" \
+  'jq -e ".items[0].name == \"Legacy Edited\" and .items[0].command == \"legacy-cmd --new\" and .items[0].kind == \"command\" and .items[0].workspace == \"4\" and .items[0].id == \"legacy\"" "$config" >/dev/null'
+
+apps_env add-app da205-music 2
+check "add-app: saves the app name and the command from its .desktop entry" \
+  '[[ $(out) == music-player ]] && jq -e ".items[2].id == \"music-player\" and .items[2].kind == \"app\" and .items[2].desktop == \"da205-music.desktop\" and .items[2].command == \"da205-tool --user-override\" and .items[2].workspace == \"2\" and .items[2].enabled == true" "$config" >/dev/null'
+check "add-app: last action records the app" 'run last && [[ $(out) == "add-app music-player Music Player (da205-music.desktop) on workspace 2" ]]'
+apps_env add-app da205-music.desktop; rc=$?
+check "add-app: adding the same app twice is refused" '[[ $rc == 1 ]] && err | grep -q "already a startup app" && jq -e ".items | length == 3" "$config" >/dev/null'
+apps_env add-app da205-does-not-exist; rc=$?
+check "add-app: an unknown desktop id is refused" '[[ $rc == 1 ]] && err | grep -q "no installed application"'
+apps_env add-app da205-hidden; rc=$?
+check "add-app: a hidden application is refused" '[[ $rc == 1 ]]'
+apps_env add-app ""; rc=$?
+check "add-app: a missing desktop id is refused" '[[ $rc == 1 ]] && err | grep -q "needs the desktop id"'
+apps_env add-app da205-term 11; rc=$?
+check "add-app: an invalid workspace is refused" '[[ $rc == 1 ]] && err | grep -q "1 to 10"'
+apps_env add-app da205-term
+check "add-app: defaults to the current workspace and keeps the terminal wrapper" \
+  '[[ $(out) == terminal-app ]] && jq -e ".items[3].workspace == \"current\" and .items[3].command == \"ghostty -e da205-tool --tui '\''a b'\''\"" "$config" >/dev/null'
+apps_env add-app org.example.Flat 5
+check "add-app: a Flatpak export can be added by id without .desktop" \
+  'jq -e ".items[4].kind == \"app\" and .items[4].desktop == \"org.example.Flat.desktop\" and .items[4].workspace == \"5\"" "$config" >/dev/null'
+
+run edit terminal-app X Y; rc=$?
+check "edit: a startup app cannot be edited as a command" '[[ $rc == 1 ]] && err | grep -q "startup app"'
+run add Script "echo one" 1
+run edit script "Script Two" "echo two"
+check "edit: changes the name and command of a startup command and keeps its id and workspace" \
+  'jq -e ".items[] | select(.id == \"script\") | .name == \"Script Two\" and .command == \"echo two\" and .workspace == \"1\" and .kind == \"command\"" "$config" >/dev/null'
+check "edit: last action records the edit" 'run last && [[ $(out) == "edit script Script Two (echo two)" ]]'
+run edit script "" "echo three"; rc=$?
+check "edit: an empty name is refused" '[[ $rc == 1 ]]'
+run edit script "Script" ""; rc=$?
+check "edit: an empty command is refused" '[[ $rc == 1 ]]'
+run edit missing A B; rc=$?
+check "edit: an unknown id is refused" '[[ $rc == 1 ]]'
+run disable music-player
+run workspace terminal-app 7
+run remove flatpak-app
+check "toggle/workspace/remove: startup apps can be turned off, moved, and removed" \
+  'jq -e "(.items[] | select(.id == \"music-player\") | .enabled == false) and (.items[] | select(.id == \"terminal-app\") | .workspace == \"7\") and (.items | map(.id == \"flatpak-app\") | any | not)" "$config" >/dev/null'
+run apply --dry-run
+check "apply: dry run plans startup apps and commands together" \
+  'out | grep -q "terminal-app on workspace 7: ghostty -e da205-tool --tui" && out | grep -q "script on workspace 1: echo two" && ! out | grep -q music-player'
+python3 "$hypr/startup-settings.py" --dump > "$work/dump"
+check "dump: items carry kind and desktop_id, and legacy entries stay commands" \
+  'jq -e "(.items[] | select(.id == \"music-player\") | .kind == \"app\" and .desktop_id == \"da205-music.desktop\" and .enabled == false) and (.items[] | select(.id == \"script\") | .kind == \"command\" and .desktop_id == \"\") and (.items[] | select(.id == \"legacy\") | .kind == \"command\")" "$work/dump" >/dev/null'
+run list
+check "list: still five tab-separated columns with apps and commands" '[[ $(out | awk -F "\t" "{ print NF }" | sort -u) == 5 ]]'
+
+check "settings app: the window has Startup apps and Startup commands sections" \
+  'grep -q "label=\"Startup apps\"" "$hypr/startup-settings.py" && grep -q "label=\"Startup commands\"" "$hypr/startup-settings.py" && grep -q "\"add-app\"" "$hypr/startup-settings.py" && grep -q "\"edit\"" "$hypr/startup-settings.py"'
+check "help: startup.sh --help names apps, add-app, edit, and items" \
+  'run --help && out | grep -q "startup.sh apps" && out | grep -q "startup.sh add-app" && out | grep -q "startup.sh edit" && out | grep -q "startup.sh items"'
+
 echo
 echo "$passed passed, $failed failed"
 (( failed == 0 ))
