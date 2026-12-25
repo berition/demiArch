@@ -90,10 +90,14 @@ they read as one piece.
 - **`dA` Settings Hub** — click the `dA` button in the top left to open a
   searchable list of every built-in settings app. The same apps also show
   up in the app launcher.
-- **Display Settings** — resolution, refresh rate, and scale for each
-  monitor, applied live with a "Keep these display settings?" countdown that
-  reverts on its own, and a reset back to the auto-detected settings
-  (highest refresh rate, detected scale).
+- **Displays** — a native Python + GTK3 multi-monitor window with a
+  drag-and-drop 2D arrangement canvas (edge snapping, alignment guides, and
+  on-screen **Identify** overlays), per-monitor enable/disable, resolution,
+  refresh rate, integer and fractional scaling, rotation, extended or mirrored
+  mode, adaptive sync (VRR), bit depth / HDR, primary monitor selection,
+  a "Keep changes / Revert" countdown timer, saved per-hardware-set hotplug
+  profiles, and a scriptable CLI (`display.sh status`, `set`, `profiles`,
+  `--dry-run`). See [Displays](docs/displays.md).
 - **Wallpaper Manager** — a native Python + GTK3 thumbnail gallery: preview
   or set any wallpaper, choose which ones rotate, and import new ones.
   Pictures and videos (`.mp4`, `.mov`, `.webm`, `.mkv`, played by

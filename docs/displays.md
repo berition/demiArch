@@ -1,0 +1,114 @@
+# Displays
+
+Native GTK3 multi-monitor settings app and command-line tool for Hyprland.
+
+Open **Displays** from the `dA` Settings Hub or the app launcher, or run
+`~/.config/hypr/display.sh`.
+
+## Capabilities
+
+- **2D arrangement canvas:** Drag monitors into place with edge and center
+  snapping, dashed alignment guides, arrow-key nudging, overlap highlighting,
+  and a **Normalize** action to shift the layout to `0x0`.
+- **Identify overlays:** Click **Identify** (or run `display.sh identify`) to
+  show temporary numbered badges on each active monitor.
+- **Per-monitor controls:** Enable/disable outputs, resolution, refresh rate,
+  integer and fractional scaling (`1`–`3` or `auto`), rotation/flip
+  (`0`–`7`), extended vs mirrored mode, adaptive sync (VRR: off, on,
+  fullscreen only), bit depth (8-bit / 10-bit), color management / HDR presets,
+  and primary monitor selection.
+- **Safe apply with revert timer:** Live changes start a 15-second countdown
+  (**Keep changes** / **Revert**). Unconfirmed changes roll back automatically.
+- **Saved hotplug profiles:** Save layouts keyed by the connected monitor
+  hardware set (EDID make, model, and serial) and auto-apply them when monitors
+  are plugged in or unplugged.
+
+## Command-line interface
+
+All commands are available through `~/.config/hypr/display.sh` (or
+`~/.config/hypr/displays.py`):
+
+```bash
+# Inspect current monitors, hardware-set ID, matched profile, config path, and last action
+~/.config/hypr/display.sh status
+~/.config/hypr/display.sh status --json
+~/.config/hypr/display.sh last
+
+# Query available modes
+~/.config/hypr/display.sh list
+~/.config/hypr/display.sh resolutions DP-1
+~/.config/hypr/display.sh rates DP-1 3840x2160
+
+# Preview changes without applying or writing config
+~/.config/hypr/display.sh set DP-1 --mode 3840x2160@120.00 --scale 1.5 --vrr 1 --dry-run
+
+# Apply per-monitor settings
+~/.config/hypr/display.sh set DP-1 --resolution 3840x2160 --rate 120 --scale 1.5 --vrr fullscreen --hdr on --primary
+~/.config/hypr/display.sh set HDMI-A-1 --position 2560x0 --transform 1
+~/.config/hypr/display.sh disable HDMI-A-1
+~/.config/hypr/display.sh enable HDMI-A-1
+~/.config/hypr/display.sh mirror HDMI-A-1 DP-1
+~/.config/hypr/display.sh extend HDMI-A-1
+~/.config/hypr/display.sh arrange DP-1=0x0 HDMI-A-1=2560x0 --normalize
+
+# Identify monitors on screen (or inspect the overlay plan)
+~/.config/hypr/display.sh identify --seconds 3
+~/.config/hypr/display.sh identify --dry-run
+
+# Hardware-set hotplug profiles
+~/.config/hypr/display.sh profiles save "Desk Dual"
+~/.config/hypr/display.sh profiles list --json
+~/.config/hypr/display.sh profiles match
+~/.config/hypr/display.sh profiles apply "Desk Dual"
+~/.config/hypr/display.sh profiles delete "Desk Dual"
+~/.config/hypr/display.sh hotplug apply --dry-run
+
+# Reset saved overrides back to hardware.lua defaults
+~/.config/hypr/display.sh reset DP-1 --no-confirm
+~/.config/hypr/display.sh reset --no-confirm
+```
+
+## Config and state files
+
+### `~/.config/hypr/display.lua`
+
+Loaded by `hyprland.lua` right after `hardware.lua`, so saved choices win
+over auto-detected defaults and survive updates.
+
+```lua
+-- Saved by Displays (display.sh / displays.py). Loaded by hyprland.lua right after
+-- hardware.lua, so these win over the auto-detected settings. Delete this file, or use
+-- Reset in Displays, to go back to hardware.lua.
+-- primary: DP-1
+
+hl.monitor({ output = "DP-1", mode = "3840x2160@120.00", position = "0x0", scale = 1.5, transform = 0, vrr = 2, bitdepth = 10, cm = "hdr" })
+hl.monitor({ output = "HDMI-A-1", mode = "2560x1440@144.00", position = "2560x0", scale = 1, transform = 0 })
+```
+
+### `~/.config/demiarch/display-profiles.json`
+
+Stores saved per-hardware-set profiles keyed by the sorted EDID hardware tokens
+(`make|model|serial`, falling back to description or connector name):
+
+```json
+{
+  "version": 1,
+  "profiles": [
+    {
+      "id": "a1b2c3d4e5f6",
+      "name": "Desk Dual",
+      "hardware_set": ["Dell Inc.|U2723QE|ABC123", "LG Electronics|27GL850|XYZ789"],
+      "primary": "DP-1",
+      "monitors": {
+        "DP-1": { "name": "DP-1", "disabled": false, "mode": "3840x2160@120.00", "x": 0, "y": 0, "scale": 1.5, "transform": 0, "mirror": null, "vrr": 2, "bitdepth": 10, "cm": "hdr" }
+      },
+      "updated_at": "2026-12-25T10:00:00Z"
+    }
+  ]
+}
+```
+
+### `~/.local/state/demiarch/displays-last`
+
+Single-line UTC timestamp and summary of the most recent applied, reverted, or
+profile action (shown by `display.sh last` and `display.sh status`).

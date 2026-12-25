@@ -1,12 +1,12 @@
 [Desktop Entry]
 Type=Application
 Version=1.0
-Name=Display settings
+Name=Displays
 GenericName=Settings
-Comment=Resolution, refresh rate and scale for each monitor
+Comment=Arrange monitors and configure resolution, refresh rate, scale, rotation, VRR, HDR and profiles
 Icon=preferences-desktop-display
 Exec=bash -c "exec ~/.config/hypr/settings.sh launch display-settings"
-Keywords=settings;display;monitor;screen;resolution;refresh;scale;
+Keywords=settings;displays;display;monitor;screen;resolution;refresh;scale;rotation;mirror;vrr;hdr;profiles;
 Categories=Settings;DesktopSettings;HardwareSettings;
 StartupNotify=false
 X-demiArch-Action=display.sh
