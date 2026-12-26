@@ -132,6 +132,153 @@ class TestChromeDragAndDrop(unittest.TestCase):
         )
 
 
+class TestHeldCardDragAnimation(unittest.TestCase):
+    """Held taskbar card smooth drag tracking, clamping, drop settle, and cancel spring-back."""
+
+    def test_threshold_gates_animator_activation(self):
+        dnd = bar.ChromeDragController()
+        anim = bar.HeldCardDragAnimator()
+        ws_rects = {1: (100, 4, 240, 40), 2: (350, 4, 140, 40)}
+        card_rects = {"0x1": (110, 12, 120, 28)}
+        dnd.begin("0x1", 1, 160, 24)
+        dnd.update(164, 24, ws_rects, card_rects)
+        self.assertFalse(dnd.dragging)
+        self.assertFalse(anim.is_active)
+
+        dnd.update(175, 24, ws_rects, card_rects)
+        self.assertTrue(dnd.dragging)
+        anim.start_drag(
+            "0x1", 1, card_rects["0x1"], 175, 24, 1920, 44,
+            label="Browser", icon_class="brave-browser", active_window=True,
+            press_x=dnd.start_x, press_y=dnd.start_y,
+        )
+        self.assertTrue(anim.is_active)
+        self.assertEqual(anim.phase, "dragging")
+        self.assertEqual(anim.address, "0x1")
+        self.assertEqual(anim.source_workspace, 1)
+        self.assertEqual(anim.label, "Browser")
+        self.assertAlmostEqual(anim.grab_offset_x, 50.0)
+
+    def test_bounds_clamping_keeps_card_inside_bar(self):
+        cx, cy = bar.clamp_held_card_position(-200, -50, 140, 28, 1920, 44)
+        self.assertEqual(cx, 4.0)
+        self.assertEqual(cy, 2.0)
+
+        cx2, cy2 = bar.clamp_held_card_position(2500, 120, 140, 28, 1920, 44)
+        self.assertEqual(cx2, 1920.0 - 140.0 - 4.0)
+        self.assertEqual(cy2, 44.0 - 28.0 - 2.0)
+
+    def test_smooth_damped_tracking_and_lift(self):
+        anim = bar.HeldCardDragAnimator()
+        anim.start_drag(
+            "0x1", 1, (200, 12, 140, 28), 260, 24, 1920, 44,
+            label="Editor", press_x=260, press_y=24,
+        )
+        anim.update_pointer(560, 24, hover_workspace=2)
+        self.assertEqual(anim.hover_workspace, 2)
+        prev_x = anim.current_x
+        prev_lift = anim.lift
+        # First step moves partially (smooth, never an instant jump)
+        self.assertTrue(anim.step(0.016))
+        self.assertGreater(anim.current_x, prev_x)
+        self.assertLess(anim.current_x, anim.target_x)
+        self.assertGreater(anim.lift, prev_lift)
+        self.assertLess(anim.lift, 1.0)
+        # Converges smoothly over ~300ms
+        for _ in range(25):
+            anim.step(0.016)
+        self.assertAlmostEqual(anim.current_x, anim.target_x, delta=1.5)
+        self.assertGreater(anim.lift, 0.95)
+
+    def test_drop_target_highlights_workspace_new_slot_and_reorder(self):
+        dnd = bar.ChromeDragController()
+        anim = bar.HeldCardDragAnimator()
+        ws_rects = {1: (100, 4, 260, 40), 2: (370, 4, 140, 40)}
+        card_rects = {"0x1": (110, 12, 110, 28), "0x2": (230, 12, 110, 28)}
+        new_slot = (520, 0, 26, 44)
+        dnd.begin("0x1", 1, 150, 24)
+        dnd.update(410, 24, ws_rects, card_rects, new_slot)
+        anim.start_drag("0x1", 1, card_rects["0x1"], 410, 24, 1920, 44, press_x=150, press_y=24)
+        anim.update_pointer(410, 24, hover_workspace=dnd.hover_workspace)
+        self.assertEqual(anim.hover_workspace, 2)
+        self.assertFalse(anim.hover_new_workspace)
+        self.assertIsNone(anim.insertion_x)
+
+        dnd.update(530, 24, ws_rects, card_rects, new_slot)
+        anim.update_pointer(530, 24, hover_new_workspace=dnd.hover_new_workspace)
+        self.assertTrue(anim.hover_new_workspace)
+        self.assertIsNone(anim.hover_workspace)
+
+        dnd.update(310, 24, ws_rects, card_rects, new_slot)
+        self.assertEqual(dnd.hover_swap_direction, "r")
+        self.assertEqual(dnd.hover_swap_address, "0x2")
+        anim.update_pointer(
+            310, 24,
+            hover_swap_direction=dnd.hover_swap_direction,
+            insertion_rect=card_rects[dnd.hover_swap_address],
+        )
+        self.assertEqual(anim.hover_swap_direction, "r")
+        self.assertEqual(anim.insertion_x, 340.0)
+
+    def test_release_settle_completes_cleanly_and_preserves_lua_dispatch(self):
+        dnd = bar.ChromeDragController()
+        anim = bar.HeldCardDragAnimator()
+        ws_rects = {1: (100, 4, 160, 40), 2: (270, 4, 140, 40)}
+        card_rects = {"0xabc": (110, 12, 120, 28)}
+        dnd.begin("0xabc", 1, 150, 24)
+        dnd.update(330, 24, ws_rects, card_rects)
+        anim.start_drag("0xabc", 1, card_rects["0xabc"], 330, 24, 1920, 44, press_x=150, press_y=24)
+        for _ in range(10):
+            anim.step(0.016)
+
+        action = dnd.finish([1, 2, 3], silent=True)
+        self.assertEqual(action.kind, "move_workspace")
+        self.assertEqual(action.target_workspace, 2)
+        self.assertEqual(
+            action.hyprctl_commands(),
+            [['hl.dsp.window.move({ window = "address:0xabc", workspace = 2, follow = false })']],
+        )
+
+        anim.begin_settle(ws_rects[2])
+        self.assertEqual(anim.phase, "settling")
+        for _ in range(40):
+            if not anim.step(0.016):
+                break
+        self.assertFalse(anim.is_active)
+        self.assertEqual(anim.phase, "idle")
+        self.assertIsNone(anim.address)
+        self.assertEqual(anim.lift, 0.0)
+
+    def test_cancel_springs_back_to_origin_and_clears_state(self):
+        dnd = bar.ChromeDragController()
+        anim = bar.HeldCardDragAnimator()
+        origin = (120.0, 12.0, 120.0, 28.0)
+        dnd.begin("0x1", 1, 160, 24)
+        dnd.update(520, 24, {1: (100, 4, 160, 40), 2: (480, 4, 140, 40)}, {"0x1": origin})
+        anim.start_drag("0x1", 1, origin, 520, 24, 1920, 44, press_x=160, press_y=24)
+        for _ in range(12):
+            anim.step(0.016)
+        self.assertGreater(anim.current_x, origin[0] + 150.0)
+
+        dnd.cancel()
+        anim.begin_cancel()
+        self.assertEqual(anim.phase, "canceling")
+        self.assertAlmostEqual(anim.target_x, origin[0])
+        self.assertAlmostEqual(anim.target_y, origin[1])
+        # Intermediate frame is moving back toward origin
+        self.assertTrue(anim.step(0.016))
+        self.assertGreater(anim.current_x, origin[0])
+        # Finishes cleanly with zero stuck state
+        for _ in range(45):
+            if not anim.step(0.016):
+                break
+        self.assertFalse(anim.is_active)
+        self.assertEqual(anim.phase, "idle")
+        self.assertIsNone(anim.address)
+        self.assertEqual(anim.lift, 0.0)
+        self.assertEqual(anim.opacity, 0.0)
+
+
 class TestHyprlandLuaDispatchers(unittest.TestCase):
     """Workspace clicks and drags must use Hyprland 0.57 hl.dsp.* Lua dispatchers."""
 
@@ -1004,3 +1151,4 @@ class TestClickLaunchEnvironment(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+
