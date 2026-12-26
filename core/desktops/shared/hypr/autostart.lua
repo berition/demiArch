@@ -44,6 +44,9 @@ hl.on("hyprland.start", function()
   -- Pre-warm the resident app launcher daemon, so the first open of the drawer is instant
   -- (launcher.sh --daemon; does nothing when the daemon is already running).
   hl.exec_cmd(home .. "/.config/hypr/launcher.sh --daemon")
+  -- Pre-warm the resident native GTK menu daemon, so the first open of the Power, Settings
+  -- and submenu menus is instant (demiarch_menu.py daemon; exits quietly when already running).
+  hl.exec_cmd("python3 " .. home .. "/.config/hypr/demiarch_menu.py daemon")
   -- Blur and dim behind the bars while a rofi menu is open (#29, rofi-backdrop.py).
   hl.exec_cmd(home .. "/.config/hypr/rofi-backdrop.sh")
   hl.exec_cmd("nm-applet --indicator")
