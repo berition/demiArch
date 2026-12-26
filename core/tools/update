@@ -996,7 +996,7 @@ update_path_trusted() {
 # DEMIARCH_ALLOW_UNTRUSTED_ROOT=1 is an explicit test seam for non-root stubbed-sudo tests.
 update_require_trusted_root() {
   local path=$1
-  [[ -z ${DEMIARCH_ALLOW_UNTRUSTED_ROOT:-} ]] || return 0
+  [[ $EUID -ne 0 && -n ${DEMIARCH_ALLOW_UNTRUSTED_ROOT:-} ]] && return 0
   update_path_trusted "$path" && return 0
   die "refusing root re-exec from untrusted toolbox $path: the toolbox and every folder above it must be owned by root and not writable by group or others (use the installed toolbox at $DEMIARCH_TOOLBOX_DIR)"
 }
