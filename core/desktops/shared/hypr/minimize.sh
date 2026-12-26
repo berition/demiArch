@@ -168,10 +168,23 @@ show_tiled() {
 revealed() { [[ -e $revealed_flag ]]; }
 
 # Optional magic-lamp funnel animation into taskbar pills (#279).
-# Skipped when disabled, when no Wayland session is active, or when magic-lamp.py is absent;
-# normal minimize and restore always run unchanged.
+# Disabled by default for v0.1.24: magic-lamp.py is only looked up (and so only spawned) when
+# explicitly opted in with DEMIARCH_MAGIC_LAMP=1 or "enabled": true in
+# $XDG_CONFIG_HOME/demiarch/magic-lamp.json (written by `magic-lamp.py enable`).
+# Also skipped when DEMIARCH_MAGIC_LAMP_DISABLE=1, when no Wayland session is active, or when
+# magic-lamp.py is absent; normal minimize and restore always run unchanged.
+magic_lamp_opted_in() {
+  case ${DEMIARCH_MAGIC_LAMP:-} in
+    1|true|yes|on) return 0 ;;
+    0|false|no|off) return 1 ;;
+  esac
+  local cfg=${XDG_CONFIG_HOME:-$HOME/.config}/demiarch/magic-lamp.json
+  [[ -r $cfg ]] && jq -e '.enabled == true' "$cfg" >/dev/null 2>&1
+}
+
 magic_lamp_bin() {
   [[ ${DEMIARCH_MAGIC_LAMP_DISABLE:-0} == 1 ]] && return 1
+  magic_lamp_opted_in || return 1
   if [[ -n ${DEMIARCH_MAGIC_LAMP_BIN:-} && -x ${DEMIARCH_MAGIC_LAMP_BIN} ]]; then
     printf '%s' "$DEMIARCH_MAGIC_LAMP_BIN"
     return 0
