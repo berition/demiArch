@@ -20,7 +20,7 @@ desktop setting back in line with the current release.
 [![ISO build](https://img.shields.io/github/actions/workflow/status/berition/demiArch/build-iso.yml?branch=main&label=ISO%20build)](https://github.com/berition/demiArch/actions/workflows/build-iso.yml)
 
 <p align="center">
-  <img src="docs/images/tiling.webp" alt="demiArch in Tiling mode: Ghostty with fastfetch, Nautilus, and btop" width="100%">
+  <img src="docs/images/desktop.webp" alt="Bare demiArch desktop with the default dA wallpaper and the native GTK3 demiarch-bar" width="100%">
 </p>
 
 > **This always erases every disk you choose, completely.** demiArch does not
@@ -65,10 +65,16 @@ share the same panels, in-place window minimize and restore from the
 taskbar, and the global app menu of the focused app in the top panel.
 
 <p align="center">
-  <img src="docs/images/floating.webp" alt="demiArch in Floating mode with a floating Nautilus window" width="100%">
+  <img src="docs/images/tiling.webp" alt="demiArch in Tiling mode: GNOME Files beside Ghostty running fastfetch" width="100%">
 </p>
 
-<em>Floating mode, with a floating Nautilus window.</em>
+<em>Tiling mode, with Files and Ghostty side by side.</em>
+
+<p align="center">
+  <img src="docs/images/steam.webp" alt="demiArch in Floating mode with the Steam Library open" width="100%">
+</p>
+
+<em>Floating mode, with the Steam Library.</em>
 
 ### Six floating `demiarch-bar` pills, plus per-workspace taskbar pills
 
@@ -84,6 +90,12 @@ Each workspace gets its own outer pill holding its open windows as cards.
 An empty workspace shows its number card instead, and the active workspace
 pops up above the others. The cards inside a pill share grouped corners, so
 they read as one piece.
+
+<p align="center">
+  <img src="docs/images/power.webp" alt="The demiArch Power menu: Lock, Log out, Restart, Shut down, and Sleep" width="425">
+</p>
+
+<em>The Power menu: Lock, Log out, Restart, Shut down, and Sleep.</em>
 
 ### Settings without a terminal
 
@@ -170,6 +182,12 @@ they read as one piece.
   by `updater.sh`). The Settings Hub opens it centered; the bar's update
   badge opens it anchored next to the tray.
 
+<p align="center">
+  <img src="docs/images/updater.webp" alt="The demiArch Updater showing the update channel, build drift, ALA snapshot pin, and vetted AUR status" width="100%">
+</p>
+
+<em>The demiArch Updater, with the channel, build drift, ALA snapshot pin, and vetted AUR status.</em>
+
 ### Login loading screen
 
 At every login, one animated loading screen (`loading.py`, started by
@@ -191,17 +209,18 @@ place. `loading.sh off` turns it off, and `loading.sh on` turns it back on.
   selected row is filled with the matugen accent gradient, from `primary`
   to `tertiary`, with dark text, so it is easy to spot.
 
-<p align="center">
-  <img src="docs/images/rofi.webp" alt="The dA Settings Hub as a corner-anchored native GTK3 menu" width="100%">
-</p>
-
-<em>The `dA` Settings Hub, opened as a corner-anchored native GTK3 menu.</em>
-
 - **Wallpaper-driven colors.** matugen generates the palette from the
   current wallpaper for Hyprland, the bar, the GTK3 menus, SwayNC, Ghostty,
   and more.
   `Super+Alt+B` goes to the next wallpaper, `Super+Alt+C` takes colors from
   what is on the screen.
+
+<p align="center">
+  <img src="docs/images/btop.webp" alt="Full-screen btop system monitor themed with matugen colors from the wallpaper" width="100%">
+</p>
+
+<em>Full-screen `btop`, themed from the wallpaper.</em>
+
 - **`Papirus-Dark` icons** for GTK 3/4 apps and gsettings.
 - **Maple Mono NF**, in its cursive (italic) face across the desktop UI,
   upright in terminals.
