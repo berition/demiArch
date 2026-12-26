@@ -466,6 +466,37 @@ def secure_runtime_dir(environ=None):
     return fallback
 
 
+_clearance_module = None
+
+
+def track_panel_clearance(window, anchor, widget=None, enabled=True):
+    """Report a panel's covered rectangle so notifications move clear of it (#384).
+
+    Loads notification-clearance.py next to this file once and calls its track(). Does
+    nothing, and never raises, when that helper is missing or fails.
+    """
+    global _clearance_module
+    try:
+        if _clearance_module is None:
+            import importlib.machinery
+            import importlib.util
+            path = os.path.join(os.path.dirname(os.path.realpath(__file__)),
+                                "notification-clearance.py")
+            if not os.path.isfile(path):
+                _clearance_module = False
+            else:
+                loader = importlib.machinery.SourceFileLoader(
+                    "demiarch_notification_clearance", path)
+                spec = importlib.util.spec_from_loader(loader.name, loader)
+                module = importlib.util.module_from_spec(spec)
+                loader.exec_module(module)
+                _clearance_module = module
+        if _clearance_module:
+            _clearance_module.track(window, anchor, widget=widget, enabled=enabled)
+    except Exception:  # noqa: BLE001 - clearance is best effort
+        pass
+
+
 def panel_pidfile():
     runtime = secure_runtime_dir()
     return os.path.join(runtime, f"demiarch-bar-panel.{os.getuid()}")
@@ -635,6 +666,8 @@ class CornerPanelWindow(Gtk.Window):
         write_panel_pid(app_id)
         # gtk-layer-shell requires init before the window is realized.
         self._place()
+        # Notifications in the same corner move clear of this panel while it is open (#384).
+        track_panel_clearance(self, lambda: self.anchor)
 
     def _show_descendants(self, widget):
         """Show every child without mapping the panel itself."""

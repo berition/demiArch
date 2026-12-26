@@ -1335,6 +1335,8 @@ check "Windows settings page with Title bars and Focus on hover (#274)" \
   bash "$repo/tests/test-windows-settings-274.sh"
 check "Notifications: swaync popup position setting, bottom right by default (#287)" \
   bash "$repo/tests/test-swaync-position-287.sh"
+check "Notifications: shift clear of a panel open in the same corner (#384, mocked)" \
+  bash "$repo/tests/test-notification-clearance-384.sh"
 check "Floating windows remember their position and size when switching to Tiling and back (#179, mock hyprctl)" \
   bash "$repo/tests/test-floating-geometry-179.sh"
 check "wobbly windows on with berition's settings, tiled windows excluded" wobbly_windows_like_berition

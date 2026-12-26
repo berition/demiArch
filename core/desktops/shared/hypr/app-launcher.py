@@ -1027,6 +1027,10 @@ def create_launcher_window(
             super().__init__(title="App Launcher")
             self.anchor = anchor
             self.bottom_up = bottom_up
+            if dg is not None and hasattr(dg, "track_panel_clearance"):
+                # Reported while shown in a corner; hiding the drawer unmaps it and clears
+                # the report, and showing it again reports the current anchor (#384).
+                dg.track_panel_clearance(self, lambda: self.anchor)
             self.palette = dict(pal)
             self.all_apps = list(apps) if apps is not None else discover_apps()
             self.filtered_apps = []
@@ -1165,6 +1169,10 @@ def create_launcher_window(
             self.set_size_request(self._width, self._height)
             self.resize(self._width, self._height)
             self._place()
+            refresh = getattr(self, "_demiarch_clearance_refresh", None)
+            if refresh is not None and self.get_mapped():
+                # Report the drawer again at its new corner while it stays open (#384).
+                refresh()
 
         def prewarm_icons(self):
             for app in self.all_apps:

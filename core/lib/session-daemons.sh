@@ -332,6 +332,7 @@ menu daemon|script|demiarch_menu.py|daemon|hypr/demiarch_menu.py hypr/demiarch_g
 app launcher daemon|script|app-launcher.py|--daemon|hypr/app-launcher.py hypr/demiarch_gtk.py hypr/launcher.sh|hypr/launcher.sh --daemon
 global app menu daemon|script|appmenu.py|daemon|waybar/appmenu.py|waybar/appmenu.py daemon
 config error watcher|script|config-errors.sh|watch|hypr/config-errors.sh|hypr/config-errors.sh watch
+notification clearance watcher|script|notification-clearance.py|watch|hypr/notification-clearance.py|python3 hypr/notification-clearance.py watch
 display hotplug watcher|script|displays.py|watch|hypr/displays.py hypr/display.sh|hypr/display.sh hotplug watch
 window placement daemon|script|windowpos.py||hypr/windowpos.py|hypr/windowpos.py
 bar|script|demiarch-bar.py|run|hypr/demiarch-bar.py hypr/bar.sh|hypr/bar.sh restart

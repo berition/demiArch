@@ -1104,6 +1104,9 @@ def _define_menu_window(dg, Gdk, GLib, Gtk, Pango):
             self.connect("key-press-event", self._on_key_press)
             self.connect("focus-out-event", self._on_focus_out)
             self.connect("destroy", self._on_destroy)
+            if dg is not None and hasattr(dg, "track_panel_clearance"):
+                # Notifications in the same corner move clear of this menu (#384).
+                dg.track_panel_clearance(self, lambda: self.anchor)
 
             self._populate(self.all_items)
 

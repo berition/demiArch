@@ -309,3 +309,8 @@ blankwindow,
   border-radius: 7px;
   box-shadow: none;
 }
+
+/* Panel clearance (#384): notification-clearance.py writes this file next to the
+   ~/.config/swaync/style.css link while a panel is open in the notification corner, so the
+   popups move clear of it. It is empty otherwise. */
+@import "demiarch-panel-offset.css";
