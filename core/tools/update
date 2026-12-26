@@ -325,11 +325,11 @@ snapper_ready() {
 snapshot_pre() {
   log "Snapshot"
   if ! command -v snapper >/dev/null; then
-    info "snapper isn't installed, so no snapshot is taken (snapshots come with DEV-32)."
+    info "snapper isn't installed; skipping snapshot."
     return 0
   fi
   if ! snapper_ready; then
-    info "snapper has no root config, so no snapshot is taken (snapshots come with DEV-32)."
+    info "snapper has no root config; skipping snapshot."
     return 0
   fi
   if [[ -n $DRY_RUN ]]; then info "would take a snapper snapshot of / first"; return 0; fi
@@ -378,6 +378,112 @@ snapshot_preview_pending() {
     fi
   fi
   pacman --config "$tmp/pacman.conf" -Sup --print-format "%n %v" 2>/dev/null || true
+}
+
+# sync_databases_once: refresh the package databases once, from the mirrors pacman.conf names now.
+sync_databases_once() {
+  run_noconfirm_pacman pacman -Sy --noconfirm
+}
+
+# keyring_upgrade_in_synced_db: true when the synced databases offer a newer archlinux-keyring
+# than the installed one, or when archlinux-keyring is not installed.
+keyring_upgrade_in_synced_db() {
+  local installed
+  installed=$(pacman -Q archlinux-keyring 2>/dev/null || true)
+  [[ $installed == archlinux-keyring\ * ]] || return 0
+  [[ -n $(pacman -Qu archlinux-keyring 2>/dev/null || true) ]]
+}
+
+# install_keyring_from_synced_db: upgrade archlinux-keyring from the databases already synced,
+# without refreshing them again. Does nothing when it is already current.
+install_keyring_from_synced_db() {
+  keyring_upgrade_in_synced_db || return 0
+  info "archlinux-keyring has an update; installing it before the system upgrade"
+  run_noconfirm_pacman pacman -S --needed ${YES:+--noconfirm} archlinux-keyring
+}
+
+# mirror_servers FILE: the Server lines of a pacman mirror list, in order.
+mirror_servers() {
+  local file=$1
+  [[ -r $file ]] || return 0
+  awk '/^[[:space:]]*Server[[:space:]]*=/ {
+    sub(/^[[:space:]]*Server[[:space:]]*=[[:space:]]*/, "")
+    sub(/[[:space:]]*$/, "")
+    print
+  }' "$file"
+}
+
+# keyring_source_servers SOURCE: servers that carry archlinux-keyring for SOURCE, which is
+# "live" or a snapshot date.
+keyring_source_servers() {
+  local source=$1 list
+  if [[ $source == live ]]; then
+    list=${DEMIARCH_DESTDIR:-}/etc/pacman.d/mirrorlist
+    mirror_servers "$list"
+  else
+    snapshot_mirrorlist_text "$source" | mirror_servers /dev/stdin
+  fi
+}
+
+# keyring_desc_field FILE FIELD: the value under %FIELD% in a pacman database desc file.
+keyring_desc_field() {
+  awk -v f="%$2%" '$0 == f { getline; print; exit }' "$1"
+}
+
+# foreign_keyring SOURCE: print "VERSION FILENAME URL" for archlinux-keyring on SOURCE without
+# touching the system package databases. Returns 1 when no server could be read.
+foreign_keyring() {
+  local source=$1 tmp server url arch db desc version filename
+  arch=$(uname -m)
+  tmp=$(mktemp -d)
+  while IFS= read -r server; do
+    [[ -n $server ]] || continue
+    url=${server//\$repo/core}
+    url=${url//\$arch/$arch}
+    db=$tmp/core.db
+    rm -rf "$db" "$tmp/x"
+    curl -fsSL --proto '=https,file' --max-time 20 -o "$db" "$url/core.db" 2>/dev/null || continue
+    mkdir -p "$tmp/x"
+    tar -xf "$db" -C "$tmp/x" 2>/dev/null || continue
+    desc=$(echo "$tmp"/x/archlinux-keyring-*/desc)
+    [[ -f $desc ]] || continue
+    version=$(keyring_desc_field "$desc" VERSION)
+    filename=$(keyring_desc_field "$desc" FILENAME)
+    [[ -n $version && -n $filename ]] || continue
+    printf '%s %s %s\n' "$version" "$filename" "$url"
+    rm -rf "$tmp"
+    return 0
+  done < <(keyring_source_servers "$source" | head -n 3)
+  rm -rf "$tmp"
+  return 1
+}
+
+# install_keyring_from_foreign_source SOURCE: when SOURCE (the live mirrors, or a newer snapshot
+# than the one being moved to) has a newer archlinux-keyring, download that package and install
+# it with pacman -U. This does not refresh the system databases, so the single pacman -Sy that
+# follows still reads the target snapshot.
+install_keyring_from_foreign_source() {
+  local source=$1 found version filename url tmp pkg installed label
+  label=$source
+  [[ $source != live ]] || label="the live mirrors"
+  if ! found=$(foreign_keyring "$source"); then
+    warn "could not read archlinux-keyring from $label; continuing with the installed keyring"
+    return 0
+  fi
+  read -r version filename url <<< "$found"
+  installed=$(pacman -Q archlinux-keyring 2>/dev/null || true)
+  if [[ $installed == archlinux-keyring\ * ]] && pacman -T "archlinux-keyring>=$version" >/dev/null 2>&1; then
+    return 0
+  fi
+  info "archlinux-keyring $version is newer; installing it from $label"
+  tmp=$(mktemp -d)
+  pkg=$tmp/$filename
+  if ! curl -fsSL --proto '=https,file' --max-time 60 -o "$pkg" "$url/$filename"; then
+    rm -rf "$tmp"
+    return 1
+  fi
+  run_noconfirm_pacman pacman -U --needed ${YES:+--noconfirm} "$pkg" || { rm -rf "$tmp"; return 1; }
+  rm -rf "$tmp"
 }
 
 system_upgrade() {
@@ -447,11 +553,11 @@ the problem and run demiarch update again."
       DEMIARCH_DRY_RUN=1 snapshot_apply "$target" | while IFS= read -r line; do info "$line"; done
       info "would refresh archlinux-keyring from snapshot $keyring_source"
     fi
-    info "would run pacman -Syuu${YES:+ --noconfirm}"
+    info "would sync the package databases once, then run pacman -Suu${YES:+ --noconfirm}"
     return 0
   fi
 
-  local -a cmd=(pacman -Syuu)
+  local -a cmd=(pacman -Suu)
   if [[ -n $YES ]]; then
     cmd+=(--noconfirm)
   elif ! { : < /dev/tty; } 2>/dev/null; then
@@ -463,36 +569,16 @@ without asking."
 
   local snap=''
   [[ -z $SNAPSHOT_PRE ]] || snap="Snapshot $SNAPSHOT_PRE was taken first. "
-  if [[ $keyring_source == live ]]; then
-    if snapshot_pacman_conf_uses_snapshot "$(snapshot_pacman_conf_file)"; then
-      local ktmp
-      ktmp=$(mktemp -d)
-      snapshot_make_temp_live_pacman_conf "$ktmp" "$(snapshot_pacman_conf_file)"
-      if ! run_noconfirm_pacman pacman --config "$ktmp/pacman.conf" -Sy --needed ${YES:+--noconfirm} archlinux-keyring; then
-        rm -rf "$ktmp"
-        die "archlinux-keyring refresh failed, so the upgrade stopped. ${snap}Fix the problem and run demiarch update again."
-      fi
-      rm -rf "$ktmp"
-    else
-      run_noconfirm_pacman pacman -Sy --needed ${YES:+--noconfirm} archlinux-keyring \
-        || die "archlinux-keyring refresh failed, so the upgrade stopped. ${snap}Fix the problem and run demiarch update again."
-    fi
-    snapshot_apply "$target"
-  else
-    snapshot_apply "$target"
-    if [[ $keyring_source != "$target" ]]; then
-      local ktmp
-      ktmp=$(mktemp -d)
-      snapshot_make_temp_pacman_conf "$keyring_source" "$ktmp" "$(snapshot_pacman_conf_file)"
-      if ! run_noconfirm_pacman pacman --config "$ktmp/pacman.conf" -Sy --needed ${YES:+--noconfirm} archlinux-keyring; then
-        rm -rf "$ktmp"
-        die "archlinux-keyring refresh failed, so the upgrade stopped. ${snap}Fix the problem and run demiarch update again."
-      fi
-      rm -rf "$ktmp"
-    else
-      run_noconfirm_pacman pacman -Sy --needed ${YES:+--noconfirm} archlinux-keyring \
-        || die "archlinux-keyring refresh failed, so the upgrade stopped. ${snap}Fix the problem and run demiarch update again."
-    fi
+  snapshot_apply "$target"
+  if [[ $keyring_source != "$target" ]]; then
+    install_keyring_from_foreign_source "$keyring_source" \
+      || die "archlinux-keyring refresh failed, so the upgrade stopped. ${snap}Fix the problem and run demiarch update again."
+  fi
+  sync_databases_once \
+    || die "could not refresh the package databases, so the upgrade stopped. ${snap}Fix the problem and run demiarch update again."
+  if [[ $keyring_source == "$target" ]]; then
+    install_keyring_from_synced_db \
+      || die "archlinux-keyring refresh failed, so the upgrade stopped. ${snap}Fix the problem and run demiarch update again."
   fi
   run_noconfirm_pacman "${cmd[@]}" || die "the system upgrade did not finish, so converge did not run. ${snap}Fix \
 the problem and run demiarch update again."
