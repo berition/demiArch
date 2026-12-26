@@ -3,14 +3,28 @@
 #
 # Opens the native Python + GTK3 Sound window (sound.py) backed by pactl / PipeWire.
 # From the bar: sound.sh --anchor southeast  (corner panel, click-outside to close).
-# From the Settings Hub, the app launcher, or Super+A: a normal floating window.
+# From the Settings Hub, the app launcher, or Super+Alt+A: a normal floating window.
+#
+#   sound.sh cycle-output      Super+A: switch to the next audio output and say which one
 set -euo pipefail
 
 here=$(dirname "$(readlink -f "$0")")
 
-notify() { command -v notify-send >/dev/null && notify-send -a demiArch "Sound" "$1" || true; }
 die() { echo "sound.sh: $*" >&2; notify "$*"; exit 1; }
 
+notify() { command -v notify-send >/dev/null && notify-send -a demiArch "Sound" "$1" || true; }
+
+if [[ ${1:-} == cycle-output ]]; then
+  if command -v python3 >/dev/null && [[ -f $here/sound.py ]]; then
+    if msg=$(PYTHONDONTWRITEBYTECODE=1 python3 "$here/sound.py" --cycle-output 2>&1); then
+      notify "$msg"
+      printf '%s\n' "$msg"
+      exit 0
+    fi
+    die "${msg:-could not switch the audio output}"
+  fi
+  die "python3 or sound.py is missing, so the audio output cannot be switched"
+fi
 # shellcheck source=core/desktops/shared/hypr/bar-panel.sh
 source "$here/bar-panel.sh"
 bar_panel_prepare sound "$@"

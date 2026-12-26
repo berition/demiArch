@@ -7,6 +7,7 @@ southeast corner panel when opened from the bar with --anchor southeast.
   sound.py                     open the GTK3 Sound window
   sound.py --anchor southeast  open the bar corner panel
   sound.py --dump              print sinks, sources and streams as JSON (tests, headless)
+  sound.py --cycle-output      switch to the next audio output (Super+A) and print its name
 """
 import json
 import os
@@ -444,11 +445,44 @@ def _take_anchor(argv):
     return anchor, rest
 
 
+
+def cycle_output(pactl=None):
+    """Switch the default output to the next sink, and move playback there (Super+A).
+
+    Returns (ok, message). The message names the new output, or says why nothing changed.
+    """
+    state = collect_state(pactl=pactl)
+    if state.get("error"):
+        return False, state["error"]
+    sinks = [s for s in state.get("sinks", []) if s.get("name")]
+    if not sinks:
+        return False, "No audio output found"
+    if len(sinks) == 1:
+        return True, "Only one audio output: " + (sinks[0].get("description") or sinks[0]["name"])
+    current = state.get("default_sink") or ""
+    index = next((i for i, s in enumerate(sinks) if s["name"] == current), -1)
+    nxt = sinks[(index + 1) % len(sinks)]
+    result = set_default_sink(nxt["name"], pactl=pactl)
+    if not result["ok"]:
+        return False, result["error"] or "Could not switch the audio output"
+    # Streams already playing stay on the old output unless they are moved.
+    rc, out, _ = run_pactl(["list", "sink-inputs", "short"], pactl=pactl)
+    if rc == 0:
+        for line in out.splitlines():
+            stream = line.split("\t", 1)[0].strip()
+            if stream.isdigit():
+                run_pactl(["move-sink-input", stream, nxt["name"]], pactl=pactl)
+    return True, "Output: " + (nxt.get("description") or nxt["name"])
+
 def main(argv):
     anchor, rest = _take_anchor(argv)
     if "--dump" in rest:
         print(json.dumps(collect_state(), indent=2))
         return 0
+    if "--cycle-output" in rest:
+        ok, message = cycle_output()
+        print(message)
+        return 0 if ok else 1
     return run_gui(anchor=anchor)
 
 

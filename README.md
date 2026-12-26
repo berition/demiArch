@@ -310,7 +310,7 @@ defaults when `DEMIARCH_SKIP_APPS` is not set.
 - **Brave Origin** (browser, Super+W). Vimium, Enhancer for YouTube and Dark
   Reader are added to it by a browser policy.
 - **Grok Bot** (Super+G).
-- **GNOME Files** (nautilus, file manager, Super+E).
+- **GNOME Files** (nautilus, file manager, Super+D).
 - **btop** (system monitor), in the wallpaper colors. The launcher opens it
   through Ghostty, and btop reloads its theme when the colors change.
 - **Neovim**, with the berition config (lazy.nvim, base16 colors from the

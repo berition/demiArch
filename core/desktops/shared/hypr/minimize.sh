@@ -1,28 +1,28 @@
 #!/usr/bin/env bash
-# Minimize and restore for both Floating and Tiling modes, shared by every trigger: Super+Down, the hyprbars
-# minimize button, an app's own minimize request, Super+D and clicks in the taskbar
+# Minimize and restore for both Floating and Tiling modes, shared by every trigger: the hyprbars
+# minimize button, an app's own minimize request and clicks in the taskbar
 # (waybar/taskbar.sh).
 #
 #   minimize.sh minimize [ADDRESS]   minimize the window (default: the focused one)
 #   minimize.sh restore ADDRESS      bring a minimized window back and focus it
 #   minimize.sh toggle [ADDRESS]     minimize it, or restore it when it is minimized
-#   minimize.sh show-desktop         Super+D: show or hide the minimized windows
+#   minimize.sh show-desktop         show or hide the minimized windows (no key binding)
 #   minimize.sh adopt                tag windows left on special:minimized (older sessions)
 #   minimize.sh clear-all            un-minimize every window (switching to Tiling mode)
 #
 # A minimized window stays on its own workspace, so it stays in that workspace's inline
 # taskbar. It is tagged "demiarch-minimized"; a window rule in mode-common.lua makes tagged
-# windows invisible and deaf to clicks and focus. Super+D swaps the tag for
+# windows invisible and deaf to clicks and focus. show-desktop swaps the tag for
 # "demiarch-revealed", which shows them again, still minimized.
 #
 # The workspace each window was minimized from, the maximized or fullscreen state it had, and
-# whether Super+D is showing them, are kept in $XDG_RUNTIME_DIR/demiarch (session state; falls
+# whether show-desktop is showing them, are kept in $XDG_RUNTIME_DIR/demiarch (session state; falls
 # back to the state directory).
 #
 # Hyprland 0.57.2 hit-tests a workspace's maximized or fullscreen window before it looks at
 # no_focus (ViewHitTester.cpp), so a minimized window that is still maximized or fullscreen
 # would swallow clicks and scrolls. Minimizing therefore saves that state and takes the window
-# out of it; restoring puts it back. While Super+D shows the minimized windows they get their
+# out of it; restoring puts it back. While show-desktop shows the minimized windows they get their
 # state back, and lose it again when they are hidden.
 set -uo pipefail
 
@@ -177,7 +177,7 @@ show_fullscreen() {
 }
 
 # Tiled windows float while hidden so they vacate their tile slot, then tile again when
-# restored or revealed by Super+D.
+# restored or revealed by show-desktop.
 is_floating() { [[ $(field "$1" '.floating // false') == true ]]; }
 set_float() { dispatch "hl.dsp.window.float({ $(sel "$1"), action = \"$2\" })"; }
 hide_tiled() {
@@ -406,7 +406,7 @@ toggle() {
   if is_minimized "$1"; then restore "$1"; else minimize "$1"; fi
 }
 
-# Super+D: show the minimized windows where they are, or hide them again.
+# show-desktop: show the minimized windows where they are, or hide them again.
 show_desktop() {
   local address
   mkdir -p "$run_dir"

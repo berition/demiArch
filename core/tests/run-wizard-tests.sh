@@ -832,7 +832,7 @@ apps_page_lists_names_without_descriptions() {
   done
   # Descriptions are not listed under the apps. The highlighted app's description may
   # appear in the hint space (#138); other apps' descriptions stay off the page.
-  ! grep -Eq 'The assistant app|Opens with Super\+E|Themed by Spicetify|midnight theme|With Millennium|In the wallpaper colors' <<< "$page" || return 1
+  ! grep -Eq 'The assistant app|Opens with Super\+D|Themed by Spicetify|midnight theme|With Millennium|In the wallpaper colors' <<< "$page" || return 1
   awk '
     /❯ \[✔\] Brave Origin browser/ { brave = 1; next }
     brave { exit ($0 ~ /Grok Bot/) ? 0 : 1 }

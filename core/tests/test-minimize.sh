@@ -208,21 +208,21 @@ t1=$(tags 0xb)
 if [[ $t1 == demiarch-minimized && -z $(tags 0xb) && $(active) == 0xb ]]; then ok "toggle minimizes, then restores"
 else bad "toggle minimizes, then restores ($t1 / $(tags 0xb))"; fi
 
-# ── show-desktop (Super+D) ───────────────────────────────────────────────────────────────
+# ── show-desktop ───────────────────────────────────────────────────────────────
 setup standard; windows
 "$min" minimize 0xb
 "$min" minimize 0xd
 "$min" show-desktop
 if [[ $(tags 0xb) == demiarch-revealed && $(tags 0xd) == demiarch-revealed && -e $run_dir/minimized-revealed ]]; then
-  ok "Super+D reveals minimized windows in place"
-else bad "Super+D reveals minimized windows in place ($(tags 0xb) / $(tags 0xd))"; fi
+  ok "show-desktop reveals minimized windows in place"
+else bad "show-desktop reveals minimized windows in place ($(tags 0xb) / $(tags 0xd))"; fi
 "$min" minimize 0xc
 if [[ $(tags 0xc) == demiarch-revealed ]]; then ok "a window minimized while revealed is revealed too"
 else bad "a window minimized while revealed is revealed too ($(tags 0xc))"; fi
 "$min" show-desktop
 if [[ $(tags 0xb) == demiarch-minimized && $(tags 0xc) == demiarch-minimized && $(tags 0xd) == demiarch-minimized &&
-      ! -e $run_dir/minimized-revealed && $(ws 0xb) == 1 ]]; then ok "Super+D again hides the revealed windows"
-else bad "Super+D again hides the revealed windows ($(tags 0xb) / $(tags 0xc) / $(tags 0xd))"; fi
+      ! -e $run_dir/minimized-revealed && $(ws 0xb) == 1 ]]; then ok "show-desktop again hides the revealed windows"
+else bad "show-desktop again hides the revealed windows ($(tags 0xb) / $(tags 0xc) / $(tags 0xd))"; fi
 
 # ── adopt ────────────────────────────────────────────────────────────────────────────────
 setup standard; windows
@@ -238,8 +238,8 @@ touch "$work/run/demiarch/minimized-revealed" 2>/dev/null || { mkdir -p "$work/r
 jq 'map(if .address == "0xd" then .workspace = {id: -98, name: "special:minimized"} else . end)' \
   "$MOCK/clients.json" > "$MOCK/c" && mv "$MOCK/c" "$MOCK/clients.json"
 "$min" adopt
-if [[ $(ws 0xd) == 1 && $(tags 0xd) == demiarch-revealed ]]; then ok "adopt uses demiarch-revealed while Super+D is showing minimized windows"
-else bad "adopt uses demiarch-revealed while Super+D is showing minimized windows ($(tags 0xd))"; fi
+if [[ $(ws 0xd) == 1 && $(tags 0xd) == demiarch-revealed ]]; then ok "adopt uses demiarch-revealed while show-desktop is showing minimized windows"
+else bad "adopt uses demiarch-revealed while show-desktop is showing minimized windows ($(tags 0xd))"; fi
 
 # ── taskbar clicks ───────────────────────────────────────────────────────────────────────
 setup standard; windows
@@ -348,13 +348,13 @@ for mode in 1 2; do
     ok "the $name window is unset by address"
   else bad "the $name window is unset by address"; fi
 
-  # Super+D shows it as it was, and hides it out of that state again.
+  # show-desktop shows it as it was, and hides it out of that state again.
   "$min" show-desktop
   r1=$(fs 0xb)
   "$min" show-desktop
   if [[ $r1 == "$mode" && $(fs 0xb) == 0 && $(tags 0xb) == demiarch-minimized ]] && grep -q 0xb <<< "$(fsstate)"; then
-    ok "Super+D shows a minimized $name window $name, and hides it out of $name again"
-  else bad "Super+D shows a minimized $name window $name, and hides it out of $name again ($r1 / $(fs 0xb))"; fi
+    ok "show-desktop shows a minimized $name window $name, and hides it out of $name again"
+  else bad "show-desktop shows a minimized $name window $name, and hides it out of $name again ($r1 / $(fs 0xb))"; fi
 
   "$min" restore 0xb
   if [[ -z $(tags 0xb) && $(fs 0xb) == "$mode" && $(active) == 0xb && -z $(fsstate) ]]; then
@@ -362,7 +362,7 @@ for mode in 1 2; do
   else bad "restoring a $name window makes it $name again and forgets the saved state (fs $(fs 0xb), saved $(fsstate))"; fi
 done
 
-# A window minimized while Super+D shows the minimized windows stays as it is until hidden.
+# A window minimized while show-desktop shows the minimized windows stays as it is until hidden.
 setup standard; windows
 setfs 0xb 1
 "$min" show-desktop
@@ -370,8 +370,8 @@ setfs 0xb 1
 m1=$(fs 0xb)
 "$min" show-desktop
 if [[ $m1 == 1 && $(fs 0xb) == 0 && $(tags 0xb) == demiarch-minimized ]]; then
-  ok "a maximized window minimized while revealed stays maximized until Super+D hides it"
-else bad "a maximized window minimized while revealed stays maximized until Super+D hides it ($m1 / $(fs 0xb))"; fi
+  ok "a maximized window minimized while revealed stays maximized until show-desktop hides it"
+else bad "a maximized window minimized while revealed stays maximized until show-desktop hides it ($m1 / $(fs 0xb))"; fi
 
 # Plain windows never get a fullscreen dispatch.
 setup standard; windows
@@ -387,14 +387,14 @@ setup standard; windows
 setfs 0xb 1
 "$min" show-desktop
 if [[ $(fs 0xb) == 0 && $(tags 0xb) == demiarch-minimized ]] && grep -q $'0xb\t1' <<< "$(fsstate)"; then
-  ok "Super+D re-hide unsets and saves a window maximized while revealed"
-else bad "Super+D re-hide unsets and saves a window maximized while revealed (fs $(fs 0xb), saved $(fsstate))"; fi
+  ok "show-desktop re-hide unsets and saves a window maximized while revealed"
+else bad "show-desktop re-hide unsets and saves a window maximized while revealed (fs $(fs 0xb), saved $(fsstate))"; fi
 "$min" show-desktop
 setfs 0xb 2
 "$min" show-desktop
 if [[ $(fs 0xb) == 0 && $(tags 0xb) == demiarch-minimized ]] && grep -q $'0xb\t2' <<< "$(fsstate)"; then
-  ok "Super+D re-hide updates saved state when switched from maximized to fullscreen while revealed"
-else bad "Super+D re-hide updates saved state when switched from maximized to fullscreen while revealed (fs $(fs 0xb), saved $(fsstate))"; fi
+  ok "show-desktop re-hide updates saved state when switched from maximized to fullscreen while revealed"
+else bad "show-desktop re-hide updates saved state when switched from maximized to fullscreen while revealed (fs $(fs 0xb), saved $(fsstate))"; fi
 "$min" restore 0xb
 if [[ $(fs 0xb) == 2 && -z $(fsstate) ]]; then ok "restoring applies the fullscreen state set while revealed"
 else bad "restoring applies the fullscreen state set while revealed (fs $(fs 0xb), saved $(fsstate))"; fi
@@ -435,8 +435,8 @@ setup standard; windows
 "$min" minimize 0xb
 "$min" show-desktop
 "$min" clear-all
-if [[ -z $(tags 0xb) && ! -e $run_dir/minimized-revealed ]]; then ok "clear-all also clears revealed windows and the Super+D flag"
-else bad "clear-all also clears revealed windows and the Super+D flag ($(tags 0xb))"; fi
+if [[ -z $(tags 0xb) && ! -e $run_dir/minimized-revealed ]]; then ok "clear-all also clears revealed windows and the show-desktop flag"
+else bad "clear-all also clears revealed windows and the show-desktop flag ($(tags 0xb))"; fi
 
 # Legacy window on special:minimized goes back to its workspace.
 setup standard; windows
@@ -579,12 +579,12 @@ fi
 if [[ $(tags 0xe) == demiarch-minimized ]]; then
   "$min" restore 0xe
   if [[ -z $(tags 0xe) && $(active) == 0xe && $(fs 0xe) == 0 ]]; then
-    ok "grok-bot client minimizes with Super+Down toggle and restores cleanly"
+    ok "grok-bot client minimizes with minimize.sh toggle and restores cleanly"
   else
-    bad "grok-bot client minimizes with Super+Down toggle and restores cleanly (tags: $(tags 0xe))"
+    bad "grok-bot client minimizes with minimize.sh toggle and restores cleanly (tags: $(tags 0xe))"
   fi
 else
-  bad "grok-bot client minimizes with Super+Down toggle and restores cleanly (toggle did not minimize)"
+  bad "grok-bot client minimizes with minimize.sh toggle and restores cleanly (toggle did not minimize)"
 fi
 unset DEMIARCH_MAGIC_LAMP_BIN DEMIARCH_MAGIC_LAMP_DISABLE DEMIARCH_MAGIC_LAMP
 

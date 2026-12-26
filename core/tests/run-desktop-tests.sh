@@ -1632,8 +1632,8 @@ minimized_taskbar_wired() {
   grep -q 'name = "floating-minimized"' "$common" || return 1
   grep -q 'match = { tag = "demiarch-minimized" }' "$common" || return 1
   grep -q 'opacity = "0"' "$common" || return 1
-  grep -q 'hl.bind("SUPER + down", hl.dsp.exec_cmd(minimize_sh .. " minimize"))' "$common" || return 1
-  grep -q 'hl.bind("SUPER + D", hl.dsp.exec_cmd(minimize_sh .. " show-desktop"))' "$common" || return 1
+  ! grep -q 'hl.bind("SUPER + down", hl.dsp.exec_cmd(minimize_sh .. " minimize"))' "$common" || return 1
+  ! grep -v '^\s*--' "$common" | grep -q 'show-desktop' || return 1
   grep -q 'action = minimize_sh .. " minimize" })' "$common" || return 1
   grep -q 'minimize.sh adopt' "$common" || return 1
   ! grep -v '^\s*--' "$common" | grep -q 'special:minimized' || return 1
@@ -1643,7 +1643,49 @@ minimized_taskbar_wired() {
   ! grep -q 'special:minimized", follow' "$repo/desktops/shared/waybar/taskbar.sh" || return 1
 }
 check "minimized windows: minimize.sh is linked and wired into the keys, hyprbars and the taskbar" minimized_taskbar_wired
-check "minimized windows: minimize, restore, Super+D, adopt and taskbar clicks (mock hyprctl)" \
+
+# Super+D opens the file manager and Super+E toggles floating on the active window (#385).
+# Super+D no longer shows the minimized windows, and has no replacement binding yet.
+super_d_e_keybinds() {
+  local d common=$repo/desktops/shared/hypr/mode-common.lua
+  grep -q 'hl.bind("SUPER + D", hl.dsp.exec_cmd("nautilus"))' "$common" || return 1
+  grep -q 'hl.bind("SUPER + E", hl.dsp.window.float({ action = "toggle" }))' "$common" || return 1
+  grep -q 'hl.bind("SUPER + V", hl.dsp.window.float({ action = "toggle" }))' "$common" || return 1
+  ! grep -q 'hl.bind("SUPER + E", hl.dsp.exec_cmd("nautilus"))' "$common" || return 1
+  [[ $(grep -c 'hl.bind("SUPER + D"' "$common") == 1 ]] || return 1
+  [[ $(grep -c 'hl.bind("SUPER + E"' "$common") == 1 ]] || return 1
+  for d in floating tiling; do
+    grep -q 'Super + D          open the file manager' "$repo/desktops/$d/cheatsheet.txt" || return 1
+    grep -q 'Super + E          toggle floating on the active window' "$repo/desktops/$d/cheatsheet.txt" || return 1
+    ! grep -q 'show or hide the minimized windows' "$repo/desktops/$d/cheatsheet.txt" || return 1
+  done
+}
+check "Super+D opens the file manager and Super+E toggles floating (#385)" super_d_e_keybinds
+
+# Super+arrows move/swap the active window; Super+A cycles outputs; Super+Alt+A opens Sound (#385).
+super_arrows_and_audio_keybinds() {
+  local d common=$repo/desktops/shared/hypr/mode-common.lua binds=$repo/desktops/shared/hypr/binds.lua
+  local dir key
+  for key in left down up right; do
+    case $key in left) dir=l ;; down) dir=d ;; up) dir=u ;; right) dir=r ;; esac
+    grep -qF "hl.bind(\"SUPER + $key\", hl.dsp.window.move({ direction = \"$dir\" }))" "$common" || return 1
+    [[ $(grep -cF "hl.bind(\"SUPER + $key\"" "$common") == 1 ]] || return 1
+  done
+  ! grep -q 'hl.bind("SUPER + up", hl.dsp.window.fullscreen' "$common" || return 1
+  ! grep -q 'hl.bind("SUPER + down", hl.dsp.exec_cmd(minimize_sh' "$common" || return 1
+  grep -q 'hl.bind("SUPER + A", hl.dsp.exec_cmd(hypr .. "sound.sh cycle-output"))' "$binds" || return 1
+  grep -q 'hl.bind("SUPER + ALT + A", hl.dsp.exec_cmd(hypr .. "sound.sh"))' "$binds" || return 1
+  ! grep -q 'hl.bind("SUPER + A", hl.dsp.exec_cmd(hypr .. "sound.sh"))' "$binds" || return 1
+  for d in floating tiling; do
+    grep -q 'Super + arrows     move the window in that direction' "$repo/desktops/$d/cheatsheet.txt" || return 1
+    ! grep -q 'Super + Up         maximize the window' "$repo/desktops/$d/cheatsheet.txt" || return 1
+    ! grep -q 'Super + Down       minimize the window' "$repo/desktops/$d/cheatsheet.txt" || return 1
+    grep -q 'Super + A          switch to the next audio output' "$repo/desktops/$d/cheatsheet.txt" || return 1
+    grep -q 'Super + Alt + A    sound settings' "$repo/desktops/$d/cheatsheet.txt" || return 1
+  done
+}
+check "Super+arrows move windows, Super+A cycles outputs, Super+Alt+A opens Sound (#385)"   super_arrows_and_audio_keybinds
+check "minimized windows: minimize, restore, show-desktop, adopt and taskbar clicks (mock hyprctl)" \
   bash "$repo/tests/test-minimize.sh"
 
 # Taskbar clicks focus without moving the cursor; Super+H/J/K/L still warp (#168).

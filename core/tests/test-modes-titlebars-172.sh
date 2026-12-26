@@ -60,6 +60,7 @@ hl = {
       fullscreen = function() return "fullscreen" end,
       float = function() return "float" end,
       swap = function() return "swap" end,
+      move = function() return "move" end,
       resize = function() return "resize" end,
       drag = function() return "drag" end,
     },

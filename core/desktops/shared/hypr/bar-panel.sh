@@ -4,7 +4,7 @@
 #
 # A panel opened with --anchor from a Waybar button is a toggle: pressing the same button
 # again closes it. Opening a different bar panel replaces the one that is already up.
-# Launchers without --anchor (Settings Hub, app launcher, Super+A) skip this and open a
+# Launchers without --anchor (Settings Hub, app launcher, Super+Alt+A) skip this and open a
 # normal floating window.
 #
 # The running panel writes "$XDG_RUNTIME_DIR/demiarch-bar-panel.$UID" as "APP PID".

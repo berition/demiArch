@@ -11,9 +11,9 @@
 #   BUTTON 2  middle: close the window
 #   BUTTON 3  right: minimize the window, or bring it back when it is minimized
 #
-# Minimize and restore go through ~/.config/hypr/minimize.sh, shared with Super+Down, Super+D
+# Minimize and restore go through ~/.config/hypr/minimize.sh, shared with the title bar buttons
 # and the hyprbars minimize button. A minimized window stays on its own workspace, tagged
-# "demiarch-minimized" (or "demiarch-revealed" while Super+D shows it); windows left on
+# "demiarch-minimized" (or "demiarch-revealed" while show-desktop shows it); windows left on
 # special:minimized by an older config count as minimized too.
 set -uo pipefail
 
