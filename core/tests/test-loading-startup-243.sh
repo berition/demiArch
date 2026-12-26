@@ -25,11 +25,33 @@ check() { if eval "$2"; then pass_ "$1"; else fail_ "$1"; fi; }
 home=$work/home
 stubs=$work/stubs
 mkdir -p "$stubs" "$home/.config/demiarch" "$home/.config/hypr" "$home/.local/share/applications" "$work/run"
-printf '#!/bin/bash\nexit 0\n' > "$stubs/pgrep"
-printf '#!/bin/bash\necho org.kde.StatusNotifierWatcher\n' > "$stubs/busctl"
+cat > "$stubs/pgrep" <<'MOCK'
+#!/bin/bash
+# Default: every process counts as running. With $WORK/procs present, only the process names
+# listed there (one per line) run, matched the way pgrep -x / -f would.
+[ -e "$WORK/procs" ] || exit 0
+pattern=${!#}
+exact=0
+for a in "$@"; do [ "$a" = -x ] && exact=1; done
+while IFS= read -r name; do
+  [ -n "$name" ] || continue
+  if [ $exact = 1 ]; then
+    [ "$name" = "$pattern" ] && exit 0
+  else
+    [[ $name =~ $pattern ]] && exit 0
+  fi
+done < "$WORK/procs"
+exit 1
+MOCK
+cat > "$stubs/busctl" <<'MOCK'
+#!/bin/bash
+# Default: the tray watcher is on the bus. With $WORK/bus present, its lines are the bus names.
+if [ -e "$WORK/bus" ]; then cat "$WORK/bus"; else echo org.kde.StatusNotifierWatcher; fi
+MOCK
 cat > "$stubs/hyprctl" <<'MOCK'
 #!/bin/bash
 if [[ ${1:-} == clients ]]; then cat "$LOADING_CLIENTS"; fi
+if [[ ${1:-} == plugin && ${2:-} == list && -e $WORK/plugins ]]; then cat "$WORK/plugins"; fi
 MOCK
 # The overlay runs as "python3 <path>/loading.py": ends on SIGUSR1 (logging it), or by itself
 # when asked to ("self-ends" file). loading.sh runs its matcher as "python3 - ...", which goes
@@ -389,6 +411,120 @@ start=$(date +%s%N); run_loading_session 5; elapsed=$(ms_since "$start"); wait "
 check "fresh first login: progress files from an earlier session do not end the screen early" \
   'grep -qx usr1 "$work/overlay" && (( elapsed >= 2300 ))'
 rm -f "$state_dir"/first-login-*
+
+# ── ready() checks: none of them may hold the screen for the whole timeout ─────────────────────
+# The stubs above answer "running" for everything; here pgrep, busctl and hyprctl answer from
+# $WORK/procs, $WORK/bus and $WORK/plugins, so each ready() condition can be missing on its own.
+rm -f "$startup"
+state_dir=$home/.local/state/demiarch
+mkdir -p "$state_dir"
+rm -f "$state_dir"/first-login-*
+echo '[]' > "$clients"
+all_ready() {
+  printf '%s\n' swaybg 'python3 /home/user/.config/hypr/demiarch-bar.py run' swaync > "$WORK/procs"
+  printf '%s\n' org.freedesktop.DBus org.kde.StatusNotifierWatcher > "$WORK/bus"
+  rm -f "$WORK/plugins" "$state_dir/plugins-built" "$state_dir/plugins-skip"
+}
+# expect_quick NAME / expect_timeout NAME: run with a 2 second timeout.
+expect_quick() {
+  local start elapsed
+  start=$(date +%s%N); run_loading 2; elapsed=$(ms_since "$start")
+  check "$1" 'grep -qx usr1 "$work/overlay" && (( elapsed < 1500 ))'
+}
+expect_timeout() {
+  local start elapsed
+  start=$(date +%s%N); run_loading 2; elapsed=$(ms_since "$start")
+  check "$1" 'grep -qx usr1 "$work/overlay" && (( elapsed >= 1900 ))'
+}
+
+all_ready
+expect_quick "ready: swaybg wallpaper, bar, swaync and tray up: fades at once"
+
+all_ready
+sed -i 's/^swaybg$/mpvpaper/' "$WORK/procs"
+expect_quick "ready: an animated wallpaper (mpvpaper, no swaybg) counts as the wallpaper being up"
+
+all_ready
+sed -i '/^swaybg$/d' "$WORK/procs"
+expect_timeout "ready: no wallpaper renderer at all keeps the screen up until the timeout"
+
+all_ready
+: > "$home/.config/hypr/bar.hide"
+expect_quick "ready: a bar started hidden (bar.hide) still runs, so it counts as ready"
+rm -f "$home/.config/hypr/bar.hide"
+
+all_ready
+sed -i '/demiarch-bar/d' "$WORK/procs"
+echo waybar >> "$WORK/procs"
+expect_quick "ready: a session still running Waybar counts as the bar being up"
+
+all_ready
+sed -i '/demiarch-bar/d' "$WORK/procs"
+expect_timeout "ready: no bar keeps the screen up until the timeout"
+
+all_ready
+sed -i '/^swaync$/d' "$WORK/procs"
+expect_timeout "ready: no swaync keeps the screen up until the timeout"
+
+all_ready
+printf '%s\n' org.freedesktop.DBus > "$WORK/bus"
+expect_timeout "ready: no StatusNotifierWatcher on the bus keeps the screen up until the timeout"
+
+# Plugins: nothing writes plugins-built any more (converge only removes it), so plugins are not
+# waited for. A leftover marker waits for a loaded plugin, unless plugins-skip is set.
+all_ready
+: > "$WORK/plugins"
+expect_quick "ready: without plugins-built, no loaded plugin is needed"
+
+all_ready
+: > "$state_dir/plugins-built"
+printf '%s\n' 'Plugin hyprbars:' 'Plugin dynamic-cursors:' > "$WORK/plugins"
+expect_quick "ready: a leftover plugins-built with loaded plugins fades at once"
+
+all_ready
+: > "$state_dir/plugins-built"
+: > "$state_dir/plugins-skip"
+: > "$WORK/plugins"
+expect_quick "ready: plugins-skip means plugins are not waited for"
+
+all_ready
+: > "$state_dir/plugins-built"
+: > "$WORK/plugins"
+expect_timeout "ready: a leftover plugins-built with no plugin loaded waits until the timeout"
+rm -f "$state_dir/plugins-built" "$state_dir/plugins-skip" "$WORK/plugins"
+
+# Every enabled Startup app with Wait on login off, and an animated wallpaper: the screen ends as
+# soon as the desktop is ready, without any app window.
+all_ready
+sed -i 's/^swaybg$/mpvpaper/' "$WORK/procs"
+cat > "$startup" <<'JSON'
+{"items": [
+  {"id": "steam", "name": "Steam", "command": "/usr/bin/steam", "enabled": true, "workspace": "5", "kind": "app", "desktop": "steam.desktop", "wait_on_login": false},
+  {"id": "vesktop", "name": "Vesktop", "command": "/usr/bin/vesktop", "enabled": true, "workspace": "3", "kind": "app", "desktop": "vesktop.desktop", "wait_on_login": false},
+  {"id": "sync", "name": "Sync", "command": "sleep 60", "enabled": true, "workspace": "current", "kind": "command", "wait_on_login": false}
+]}
+JSON
+echo '[]' > "$clients"
+expect_quick "ready: video wallpaper and every Startup app with wait_on_login=false fade at once, no app window needed"
+
+# The same apps with Wait on login left on (the default) still wait for their windows.
+sed -i 's/"wait_on_login": false/"wait_on_login": true/' "$startup"
+expect_timeout "ready: video wallpaper with Startup apps waiting on login still waits for their windows"
+rm -f "$startup"
+
+# End to end: turning Wait on login off writes wait_on_login false, and loading.sh then does not
+# wait for that app.
+startup_sh=$repo/desktops/shared/hypr/startup.sh
+cat > "$startup" <<'JSON'
+{"start_workspace": 1, "workspace_count": 5, "items": [
+  {"id": "vesktop", "name": "Vesktop", "command": "/usr/bin/vesktop", "enabled": true, "workspace": "3", "kind": "app", "desktop": "vesktop.desktop", "wait_on_login": true}
+]}
+JSON
+HOME=$home XDG_CONFIG_HOME=$home/.config XDG_STATE_HOME=$home/.local/state bash "$startup_sh" wait-on-login vesktop off >/dev/null 2>&1
+check "wait-on-login: startup.sh wait-on-login off writes wait_on_login false" \
+  'jq -e ".items[] | select(.id == \"vesktop\") | .wait_on_login == false" "$startup" >/dev/null'
+expect_quick "wait-on-login: after turning it off, loading.sh does not wait for the app window"
+rm -f "$startup" "$WORK/procs" "$WORK/bus"
 
 echo
 echo "$passed passed, $failed failed"
