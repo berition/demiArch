@@ -113,10 +113,8 @@ launch_app() {
   esac
   local -a words
   read -ra words <<< "$action"
-  # Submenus inherit the corner this hub (or the app drawer that started this launch) opened in (#167).
-  if [[ ( ${words[0]} == channel.sh || ${words[0]} == windows.sh || ${words[0]} == titlebars.sh || ${words[0]} == notifications.sh ) && $menu_anchor != center ]]; then
-    words+=(--anchor "$menu_anchor")
-  fi
+  # Main Settings Hub entries open as full centered GTK3 windows (#326), never corner popups.
+  unset DEMIARCH_ROFI_ANCHOR
   [[ ${words[0]} == /* || ! -e $here/${words[0]} ]] || words[0]=$here/${words[0]}
   exec "${words[@]}"
 }

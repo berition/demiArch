@@ -327,7 +327,7 @@ check "menu: Windows page lists both settings, opens Title bars submenu, saves, 
 
 menu_focus_submenu() {
   menu_start "focus-on-hover" "both" ""
-  run_w_menu >/dev/null
+  run_w_menu menu >/dev/null
   grep -q -- '--menu-id windows-focus-on-hover --title Focus on hover --subtitle tiling' "$work/menu-args.2" \
     && grep -q $'^tiling\ttiling\t.*\tcurrent$' "$work/menu-rows.2" \
     && [[ $(run_w get focus-on-hover) == both ]]
@@ -336,7 +336,7 @@ check "menu: Focus on hover submenu marks current value and saves choice" menu_f
 
 menu_escape_goes_back() {
   menu_start "title-bars" "" ""
-  run_w_menu >/dev/null
+  run_w_menu menu >/dev/null
   [[ $(cat "$work/menu-count") == 3 && $(run_w get title-bars) == both ]]
 }
 check "Escape in a submenu goes back to the Windows page and changes nothing" menu_escape_goes_back
@@ -353,16 +353,17 @@ profiles_link_windows() {
   local p
   for p in floating tiling; do
     grep -q "shared/hypr/windows.sh:hypr/windows.sh" "$repo/desktops/$p/profile.conf" || return 1
+    grep -q "shared/hypr/windows-settings.py:hypr/windows-settings.py" "$repo/desktops/$p/profile.conf" || return 1
     grep -q "shared/hypr/titlebars.sh:hypr/titlebars.sh" "$repo/desktops/$p/profile.conf" || return 1
   done
-  [[ -x $windows_sh ]]
+  [[ -x $windows_sh && -x $repo/desktops/shared/hypr/windows-settings.py ]]
 }
-check "windows.sh is executable and linked in both floating and tiling profiles" profiles_link_windows
+check "windows.sh and windows-settings.py are executable and linked in both floating and tiling profiles" profiles_link_windows
 
 settings_wires_windows() {
-  grep -q 'windows.sh' "$settings_sh"
+  ! grep -qF '${words[0]} == windows.sh' "$settings_sh"
 }
-check "settings.sh anchors windows.sh" settings_wires_windows
+check "settings.sh opens windows.sh as a full window without a corner anchor (#326)" settings_wires_windows
 
 registry_windows() {
   [[ ! -e $registry/demiarch-title-bars.desktop ]] || return 1
