@@ -512,9 +512,46 @@ Nothing on this computer is changed until the last step of the installer, where 
   esac
 }
 
+# live_installer_plain: true when the installer was asked for plain text (--plain, --no-tui,
+# --yes or --dry-run, or the matching environment variables), so it will not draw pages.
+live_installer_plain() {
+  local arg
+  [[ -n ${DEMIARCH_PLAIN:-} && ${DEMIARCH_PLAIN:-} != 0 ]] && return 0
+  [[ ${DEMIARCH_YES:-} == yes || ( -n ${DEMIARCH_DRY_RUN:-} && ${DEMIARCH_DRY_RUN:-} != 0 ) ]] && return 0
+  for arg in "${LIVE_ARGS[@]}"; do
+    case $arg in
+      -p|--plain|--no-tui|-y|--yes|-n|--dry-run) return 0 ;;
+      --) break ;;
+    esac
+  done
+  return 1
+}
+
+# live_show_handoff: the page that stays up while install.sh downloads and unpacks the
+# demiArch tarball, until core/install.sh draws its own first page (#356).
+live_show_handoff() {
+  LIVE_STEP=Download
+  LIVE_STEP_LABELS=("Downloading demiArch" "Checking and unpacking the download"
+    "Starting the installer")
+  LIVE_STEP_STATE=(run todo todo)
+  live_show_steps "Getting demiArch"     "Downloading and unpacking the selected demiArch release. The installer opens by itself when that is done. Nothing on this computer is changed yet."
+}
+
 # live_run_installer: hand the screen to install.sh. 0 only when it ran to the end.
+#
+# On the full-screen pages the screen is not given back here: install.sh prints its download
+# in plain text and core/install.sh only draws pages once it starts, so leaving now would show
+# a bare terminal for the whole download. Instead a "Getting demiArch" page stays up, and
+# install.sh's own output goes to the install log so it cannot draw over the pages. When the
+# installer asked for plain text, the screen is given back first, as before.
 live_run_installer() {
-  live_ui_leave
+  local keep_tui=0
+  if (( LIVE_TUI )) && ! live_installer_plain; then
+    keep_tui=1
+    live_show_handoff
+  else
+    live_ui_leave
+  fi
   rm -f "$LIVE_INSTALL_LOG"
   local -a choice_args=() run_args=()
   local line
@@ -524,7 +561,13 @@ live_run_installer() {
   run_args=("${choice_args[@]}" "${LIVE_ARGS[@]}")
   live_log "starting the installer ${run_args[*]}"
   local rc=0
-  bash "$LIVE_INSTALLER" "${run_args[@]}" || rc=$?
+  if (( keep_tui )); then
+    bash "$LIVE_INSTALLER" "${run_args[@]}" >>"$LIVE_INSTALL_LOG" 2>&1 || rc=$?
+    # core/install.sh gives the screen back when it ends, so start the next pages fresh.
+    live_ui_leave
+  else
+    bash "$LIVE_INSTALLER" "${run_args[@]}" || rc=$?
+  fi
   live_log "installer ended with $rc"
   (( rc == 0 )) && grep -q 'All done\. Remove the USB stick' "$LIVE_INSTALL_LOG" 2>/dev/null \
     && return 0

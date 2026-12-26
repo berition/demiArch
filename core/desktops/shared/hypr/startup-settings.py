@@ -486,11 +486,20 @@ class StartupSettings:
         return card
 
     def plus_button(self, tooltip):
-        """A + button that opens a section's add form (demiArch #253)."""
+        """A + card that opens a section's add form (demiArch #253).
+
+        demiArch #353: the card spans the full width of its section, the same width as
+        the startup item cards, with the + centered inside it.
+        """
         button = self.Gtk.Button(label="+")
         button.set_tooltip_text(tooltip)
         button.get_accessible().set_name(tooltip)
-        button.set_halign(self.Gtk.Align.START)
+        button.set_hexpand(True)
+        button.set_halign(self.Gtk.Align.FILL)
+        label = button.get_child()
+        if isinstance(label, self.Gtk.Label):
+            label.set_halign(self.Gtk.Align.CENTER)
+            label.set_xalign(0.5)
         return button
 
     def add_confirm_button(self, callback):

@@ -80,10 +80,14 @@ hl.window_rule({
 })
 
 -- The screensaver: a fullscreen Ghostty per screen, started by hypridle (screensaver.sh).
--- demiarch-screensaver is the kitty class older installs used.
+-- demiarch-screensaver is the kitty class older installs used. It always floats, in Tiling
+-- mode too, so it never takes a tile slot: opening and closing it leaves the tiled windows
+-- underneath where they are instead of reflowing them (#379). A floating window is drawn
+-- above the tiled ones, and fullscreen still covers the whole screen.
 hl.window_rule({
   name = "screensaver",
   match = { class = "^(org.demiarch.screensaver|demiarch-screensaver)$" },
+  float = true,
   fullscreen = true,
   idle_inhibit = "none",
 })

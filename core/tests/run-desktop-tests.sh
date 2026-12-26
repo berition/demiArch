@@ -14,12 +14,12 @@ fixtures=$tests_directory/fixtures
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
-passed=0 failed=0
+passed=0 failures=0
 check() {
   local name=$1
   shift
   if "$@"; then echo "ok   $name"; passed=$(( passed + 1 ))
-  else echo "FAIL $name"; failed=$(( failed + 1 )); fi
+  else echo "FAIL $name"; failures=$(( failures + 1 )); fi
 }
 
 # shellcheck source=core/lib/common.sh
@@ -286,7 +286,8 @@ power_menu_is_rofi() {
   grep -q -- '--menu-id power --title Power --anchor center' "$work/menu-args" && [[ $(< "$work/systemctl-args") == suspend ]] || return 1
   grep -q '"Shut down"' "$work/menu-spec" && grep -q '"Sleep"' "$work/menu-spec" || return 1
   ! grep -R -E -q 'height:[[:space:]]*auto' "$repo/desktops" --include='*.rasi' --include='*.sh' || return 1
-  ! grep -rqw wofi "$repo/desktops/shared/hypr"
+  # wofi is only named in demiarch-bar.py's taskbar ignore list, so stray wofi windows stay hidden.
+  ! grep -Rnw wofi "$repo/desktops/shared/hypr" | grep -v 'demiarch-bar\.py:[0-9]*:TASKBAR_IGNORE_CLASSES = ' | grep -q .
 }
 
 # Fonts: Maple Mono NF is the monospace font everywhere (pinned official release zip), fontconfig names
@@ -308,7 +309,10 @@ fonts_are_maple_with_standards() {
   [[ $(module_get fonts repo) == *noto-fonts-cjk* && $(module_get fonts repo) == *noto-fonts-emoji* ]] || return 1
   grep -q '^font-family = Maple Mono NF$' "$repo/desktops/shared/ghostty/demiarch.conf" || return 1
   grep -q 'Maple Mono NF' "$repo/desktops/shared/hypr/demiarch-bar.py" || return 1
-  ! grep -rIqi 'cartograph\|jetbrains' "$repo/desktops" "$repo/packages" "$repo/lib" "$repo/tools"
+  ! grep -rIqi 'cartograph' "$repo/desktops" "$repo/packages" "$repo/lib" "$repo/tools" || return 1
+  # JetBrainsMono Nerd Font is allowed only as the fallback right after Maple Mono NF in the bar CSS.
+  ! grep -rIni 'jetbrains' "$repo/desktops" "$repo/packages" "$repo/lib" "$repo/tools" \
+    | grep -v 'hypr/demiarch-bar\.py:[0-9]*:  font-family: "Maple Mono NF", "JetBrainsMono Nerd Font", ' | grep -q .
 }
 
 # Window placement is on both installs now (one desktop, two modes): windowpos.py only moves
@@ -355,14 +359,14 @@ steam_millennium_pinned() {
 }
 
 steam_hooked_from_second_start() {
-  local home=$work/steam-home mil=$work/millennium skin=$work/skin run
+  local home=$work/steam-home mil=$work/millennium skin=$work/skin
   mkdir -p "$home/.local/share/Steam" "$mil" "$skin/css/main/colors" "$home/.config/millennium" "$home/.local/state/demiarch"
   touch "$mil/libmillennium_x86.so" "$mil/libmillennium_bootstrap_x86.so"
   echo v1 > "$skin/.demiarch-version"
   echo '{"general": {"checkForMillenniumUpdates": true}}' > "$home/.config/millennium/config.json"
   echo ':root { --x: 1; }' > "$home/.local/state/demiarch/steam-matugen.css"
   printf '#!/bin/sh\necho started >> %q/steam-runs\n' "$work" > "$work/fake-steam"; chmod +x "$work/fake-steam"
-  run() { HOME=$home XDG_CONFIG_HOME= XDG_STATE_HOME= DEMIARCH_MILLENNIUM_DIR=$mil DEMIARCH_STEAM_SKIN_SOURCE=$skin \
+  run() { HOME=$home XDG_CONFIG_HOME='' XDG_STATE_HOME='' DEMIARCH_MILLENNIUM_DIR=$mil DEMIARCH_STEAM_SKIN_SOURCE=$skin \
     DEMIARCH_STEAM_BIN=$work/fake-steam PATH=/usr/bin:/bin "$repo/packages/steam/demiarch-steam"; }
   run || return 1
   [[ ! -e $home/.local/share/Steam/ubuntu12_32/libXtst.so.6 ]] || return 1   # first start: plain Steam
@@ -426,7 +430,7 @@ nvidia_sleep_set_up() {
     grep -qx "systemctl enable $s.service" "$work/systemctl.log" || return 1
   done
   # The driver package sets it already: not written twice.
-  rm -rf "$dest/etc"; echo 'options nvidia NVreg_PreserveVideoMemoryAllocations=1' > "$dest/usr/lib/modprobe.d/nvidia-sleep.conf"
+  rm -rf "${dest:?}/etc"; echo 'options nvidia NVreg_PreserveVideoMemoryAllocations=1' > "$dest/usr/lib/modprobe.d/nvidia-sleep.conf"
   ( PATH=$work/stubs:$PATH DEMIARCH_DESTDIR=$dest DEMIARCH_SYSROOT=$fixtures/nvidia-desktop/root \
     DEMIARCH_VIRT=none desktop_nvidia_modeset >/dev/null ) || return 1
   ! grep -q PreserveVideoMemory "$dest/etc/modprobe.d/nvidia-demiarch.conf"
@@ -513,6 +517,7 @@ loading_stubs() {
   printf '#!/bin/bash\n' > "$s/hyprctl"
   # The overlay: ends on SIGUSR1 (logging it), or by itself when asked to ("self-ends" file).
   printf '#!/bin/bash\ntrap "echo usr1 >> %q/overlay; exit 0" USR1\n[ -e %q/self-ends ] && exit 0\nwhile :; do sleep 0.05; done\n' "$work" "$work" > "$s/python3"
+  printf '#!/bin/bash\nexit 0\n' > "$s/swaync-client"  # never touch a real swaync (#358)
   chmod +x "$s"/*
 }
 loading_run() {  # loading_run [seconds]: run "loading.sh start" with a short timeout
@@ -592,24 +597,24 @@ os_release_is_demiarch() {
   [[ ! -L $d/etc/os-release ]] && grep -qx 'NAME="demiArch"' "$d/etc/os-release" \
     && grep -qx "PRETTY_NAME=\"demiArch $version ($(cat "$repo/CODENAME"))\"" "$d/etc/os-release" \
     && grep -qx "VERSION_ID=\"$version\"" "$d/etc/os-release" \
-    && grep -qx 'VERSION_CODENAME="primavera"' "$d/etc/os-release" \
+    && grep -qx 'VERSION_CODENAME="paratus"' "$d/etc/os-release" \
     && grep -qx 'ID=arch' "$d/etc/os-release" && grep -qx 'BUILD_ID=rolling' "$d/etc/os-release" || return 1
   grep -q '^ID=[a-z]*$' "$d/etc/os-release" || return 1
   printf 'NAME="Arch Linux"\nPRETTY_NAME="Arch Linux"\nID=arch\nBUILD_ID=2027\n' > "$d/usr/lib/os-release"
   ( DEMIARCH_DESTDIR=$d desktop_os_release >/dev/null ) || return 1
   grep -qx 'BUILD_ID=2027' "$d/etc/os-release" || return 1
-  grep -qx "PRETTY_NAME=\"demiArch $version (Primavera)\"" "$d/etc/os-release" || return 1
+  grep -qx "PRETTY_NAME=\"demiArch $version (Paratus)\"" "$d/etc/os-release" || return 1
   rm "$d/etc/os-release"; echo 'NAME="mine"' > "$d/etc/os-release"
   ( DEMIARCH_DESTDIR=$d desktop_os_release >/dev/null ) || return 1
   [[ $(< "$d/etc/os-release") == 'NAME="mine"' ]] && grep -qx 'NAME="demiArch"' "$repo/../iso/overlay/airootfs/etc/os-release" \
     && grep -qx 'ID=arch' "$repo/../iso/overlay/airootfs/etc/os-release"
 }
 
-# core/CODENAME is Primavera, and demiarch_codename() reads it trimmed, or empty when it is missing.
+# core/CODENAME is Paratus, and demiarch_codename() reads it trimmed, or empty when it is missing.
 codename_is_read() {
   local root=$work/coderoot
-  [[ $(< "$repo/CODENAME") == Primavera ]] || return 1
-  [[ $(demiarch_codename) == Primavera ]] || return 1
+  [[ $(< "$repo/CODENAME") == Paratus ]] || return 1
+  [[ $(demiarch_codename) == Paratus ]] || return 1
   rm -rf "$root"; mkdir -p "$root"
   [[ -z $(DEMIARCH_ROOT=$root demiarch_codename) ]] || return 1
   printf '  CalVer Name \r\n' > "$root/CODENAME"
@@ -628,9 +633,9 @@ os_release_codename_fallbacks() {
   printf 'NAME="Arch Linux"\nPRETTY_NAME="Arch Linux"\nID=arch\nVERSION_ID="old"\nVERSION_CODENAME=archlinux\nHOME_URL="https://archlinux.org/"\n' > "$d/usr/lib/os-release"
   echo 0.1.22 > "$root/VERSION"; cp "$repo/CODENAME" "$root/CODENAME"
   ( DEMIARCH_ROOT=$root DEMIARCH_DESTDIR=$d desktop_os_release >/dev/null ) || return 1
-  grep -qx 'PRETTY_NAME="demiArch 0.1.22 (Primavera)"' "$d/etc/os-release" || return 1
+  grep -qx 'PRETTY_NAME="demiArch 0.1.22 (Paratus)"' "$d/etc/os-release" || return 1
   [[ $(grep -c '^VERSION_ID=' "$d/etc/os-release") == 1 ]] && grep -qx 'VERSION_ID="0.1.22"' "$d/etc/os-release" || return 1
-  [[ $(grep -c '^VERSION_CODENAME=' "$d/etc/os-release") == 1 ]] && grep -qx 'VERSION_CODENAME="primavera"' "$d/etc/os-release" || return 1
+  [[ $(grep -c '^VERSION_CODENAME=' "$d/etc/os-release") == 1 ]] && grep -qx 'VERSION_CODENAME="paratus"' "$d/etc/os-release" || return 1
   grep -qx 'HOME_URL="https://archlinux.org/"' "$d/etc/os-release" && grep -qx 'ID=arch' "$d/etc/os-release" || return 1
   # Running again changes nothing.
   cp "$d/etc/os-release" "$d/first"
@@ -645,7 +650,7 @@ os_release_codename_fallbacks() {
   # Unknown version.
   rm "$root/VERSION" "$d/etc/os-release"; cp "$repo/CODENAME" "$root/CODENAME"
   ( DEMIARCH_ROOT=$root DEMIARCH_DESTDIR=$d desktop_os_release >/dev/null ) || return 1
-  grep -qx 'PRETTY_NAME="demiArch"' "$d/etc/os-release" && grep -qx 'VERSION_CODENAME="primavera"' "$d/etc/os-release"
+  grep -qx 'PRETTY_NAME="demiArch"' "$d/etc/os-release" && grep -qx 'VERSION_CODENAME="paratus"' "$d/etc/os-release"
 }
 
 # No user-facing text still says Demiarch: the brand is demiArch; only URLs, the lowercase command,
@@ -827,7 +832,9 @@ brave_is_the_browser() {
   grep -q 'eimadpbcbfnmbkopoojfekhnkhdbieeh' "$repo/packages/browser/extensions.json" || return 1
   grep -q 'browser/extensions.json' "$repo/lib/desktop.sh" || return 1
   # Nothing in the browser setup leans on sudo rules.
-  ! grep -Rqs 'NOPASSWD\|sudoers' "$repo/lib" "$repo/packages" "$repo/desktops" || return 1
+  # Comment lines (such as the sudo timestamp note in lib/common.sh) are not sudo rules.
+  ! grep -Rns 'NOPASSWD\|sudoers' "$repo/lib" "$repo/packages" "$repo/desktops" \
+    | grep -v '^[^:]*:[0-9]*:[[:space:]]*#' | grep -q . || return 1
   ! grep -q '^[^#]*sudo' "$repo/desktops/shared/hypr/wallpaper.sh"
 }
 
@@ -1172,7 +1179,8 @@ PY
   grep -q '"menu",' "$repo/desktops/shared/hypr/demiarch-bar.py" || return 1
   grep -q '"--anchor",' "$repo/desktops/shared/hypr/demiarch-bar.py" || return 1
   grep -q '"southeast",' "$repo/desktops/shared/hypr/demiarch-bar.py" || return 1
-  grep -q '"Releases" "Update channel"' "$script" || return 1
+  grep -q '"id": "releases", "label": "Releases"' "$script" || return 1
+  grep -q '"id": "channel",  "label": "Update channel"' "$script" || return 1
   grep -q 'pacman-contrib' "$repo/packages/utilities.conf" || return 1
   mkdir -p "$bin" "$work/upd/tb/packages" "$work/upd/cache"
   printf 'foo  someone  vetted\n' > "$work/upd/tb/packages/aur-vetted.list"
@@ -1331,7 +1339,7 @@ check "Floating windows remember their position and size when switching to Tilin
   bash "$repo/tests/test-floating-geometry-179.sh"
 check "wobbly windows on with berition's settings, tiled windows excluded" wobbly_windows_like_berition
 check "/etc/os-release says demiArch and keeps ID=arch" os_release_is_demiarch
-check "demiarch_codename reads core/CODENAME (Primavera), trimmed or empty" codename_is_read
+check "demiarch_codename reads core/CODENAME (Paratus), trimmed or empty" codename_is_read
 check "/etc/os-release codename fallbacks, replaced VERSION_ID/VERSION_CODENAME" os_release_codename_fallbacks
 check "no user-facing text still says Demiarch" brand_is_demiarch
 check "every repo URL points at berition/demiArch" repo_urls_are_demiarch
@@ -1699,6 +1707,11 @@ check "screensaver terminal: no scrollbar and no scrollback, normal terminal con
 # and focused, the cursor is restored on exit, and mouse movement ends it (mocked).
 check "screensaver with rofi, fullscreen, cursor restore and mouse dismiss (mocked)" \
   bash "$repo/tests/test-screensaver-rofi-280.sh"
+# Screensaver always floating (demiArch #379): the screensaver window rule floats the
+# screensaver in both modes, and start, preview and run float every screensaver window before
+# making it fullscreen, so closing it does not reflow tiled windows in Tiling mode (mocked).
+check "screensaver always floating, so tiled windows do not reflow (mocked)" \
+  bash "$repo/tests/test-screensaver-float-379.sh"
 # Startup manager (demiArch #162): the Startup settings app in the registry, the command line
 # and saved list, launching each item onto its chosen workspace, the dry run, and the last action.
 check "startup manager: command line, saved items, workspace launch, dry run and hub entry (mocked)" \
@@ -1869,13 +1882,13 @@ check "notifications: swaync popups and control center use demiArch styling and 
 # matugen post_hooks (#73): every hook runs under a short timeout, so a reload that waits forever
 # (swaync-client -rs without a session bus, as under sudo demiarch update) cannot hang the colors.
 matugen_post_hooks_time_out() {
-  local cfg=$repo/desktops/shared/matugen/config.toml hooks hook
-  hooks=$(sed -n "s/^post_hook = '\(.*\)'$/\1/p" "$cfg")
-  [[ -n $hooks ]] || return 1
+  local matugen_cfg=$repo/desktops/shared/matugen/config.toml post_hooks hook
+  post_hooks=$(sed -n "s/^post_hook = '\(.*\)'$/\1/p" "$matugen_cfg")
+  [[ -n $post_hooks ]] || return 1
   while IFS= read -r hook; do
     [[ $hook =~ ^timeout\ [0-9]+\  ]] || { echo "not bounded: $hook"; return 1; }
-  done <<< "$hooks"
-  grep -q "^post_hook = 'timeout 5 swaync-client -rs " "$cfg" && grep -q "^post_hook = 'timeout 5 hyprctl reload " "$cfg"
+  done <<< "$post_hooks"
+  grep -q "^post_hook = 'timeout 5 swaync-client -rs " "$matugen_cfg" && grep -q "^post_hook = 'timeout 5 hyprctl reload " "$matugen_cfg"
 }
 check "matugen: every post_hook is bounded by a timeout, swaync-client and hyprctl included (#73)" \
   matugen_post_hooks_time_out
@@ -1967,5 +1980,5 @@ check "packages: pacman.conf and snapshot mirror list stay mode 0644 after snaps
 check "Waybar opens and closes with a fade, with slightly slower layer fades (#273)" \
   bash "$repo/tests/test-waybar-restart-animation-273.sh"
 
-printf '\n%d passed, %d failed\n' "$passed" "$failed"
-(( failed == 0 ))
+printf '\n%d passed, %d failed\n' "$passed" "$failures"
+(( failures == 0 ))

@@ -71,6 +71,11 @@ watcher=$!
 trap "kill $watcher 2>/dev/null; echo usr1 >> "$WORK/overlay"; exit 0" USR1
 while :; do sleep 0.05; done
 MOCK
+cat > "$stubs/swaync-client" <<'MOCK'
+#!/bin/bash
+# Test stub: never talk to a real swaync from the loading screen's notification hold (#358).
+exit 0
+MOCK
 chmod +x "$stubs"/*
 
 cat > "$home/.local/share/applications/vesktop.desktop" <<'DESKTOP'

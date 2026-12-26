@@ -1289,6 +1289,9 @@ def create_launcher_window(
             self.present()
             self.entry.grab_focus()
             self.entry.set_position(-1)
+            if dg is not None:
+                # Keep the clicked Apps button visible above the corner drawer (#354).
+                dg.show_bar_button_overlay(self, self.anchor, self.dismiss)
             Gdk.flush()
 
         def show_all(self):
@@ -1301,6 +1304,8 @@ def create_launcher_window(
             super().show_all()
             self.entry.grab_focus()
             self.entry.set_position(-1)
+            if dg is not None:
+                dg.show_bar_button_overlay(self, self.anchor, self.dismiss)
 
         def _load_icon_pixbuf(self, icon_name):
             key = icon_name or ""
@@ -1602,6 +1607,8 @@ def create_launcher_window(
                 if self._backdrop is not None:
                     self._backdrop.destroy()
                     self._backdrop = None
+                if dg is not None:
+                    dg.hide_bar_button_overlay(self)
                 self.hide()
                 clear_pidfile()
                 Gdk.flush()
@@ -1621,6 +1628,8 @@ def create_launcher_window(
             if self._backdrop is not None:
                 self._backdrop.destroy()
                 self._backdrop = None
+            if dg is not None:
+                dg.hide_bar_button_overlay(self)
             clear_pidfile()
             if not self._daemon_mode and Gtk.main_level() > 0:
                 Gtk.main_quit()

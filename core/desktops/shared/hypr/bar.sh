@@ -25,7 +25,10 @@ hide_file=${XDG_CONFIG_HOME:-$HOME/.config}/hypr/bar.hide
 state_file=${XDG_RUNTIME_DIR:-/tmp}/demiarch-bar.hidden
 runtime_dir=${XDG_RUNTIME_DIR:-/tmp}/demiarch-bar
 pid_file=$runtime_dir/pid
+lock_file=$runtime_dir/bar.lock
 log_file=$runtime_dir/bar.log
+state_log_dir=${XDG_STATE_HOME:-$HOME/.local/state}/demiarch
+state_log_file=$state_log_dir/bar.log
 
 bar_py() {
   local installed=${XDG_CONFIG_HOME:-$HOME/.config}/hypr/demiarch-bar.py
@@ -62,8 +65,39 @@ signal_bar() {
   pkill "-$sig" -f -u "$(id -u)" 'demiarch-bar\.py run' 2>/dev/null || true
 }
 
+mirror_state_log() {
+  local line=$1
+  mkdir -p "$state_log_dir" 2>/dev/null || return 0
+  printf '%s\n' "$line" >> "$state_log_file" 2>/dev/null || return 0
+  if command -v tail >/dev/null && command -v wc >/dev/null; then
+    local lines
+    lines=$(wc -l < "$state_log_file" 2>/dev/null || printf '0')
+    lines=${lines//[[:space:]]/}
+    if [[ $lines =~ ^[0-9]+$ ]] && (( lines > 250 )); then
+      local tmp="$state_log_file.tmp.$$"
+      if tail -n 200 "$state_log_file" > "$tmp" 2>/dev/null; then
+        mv -f "$tmp" "$state_log_file" 2>/dev/null || rm -f "$tmp" 2>/dev/null || true
+      else
+        rm -f "$tmp" 2>/dev/null || true
+      fi
+    fi
+  fi
+}
+
+with_lock() {
+  mkdir -p "$runtime_dir" 2>/dev/null || true
+  if command -v flock >/dev/null && { exec 9>"$lock_file"; } 2>/dev/null; then
+    flock -w 10 9 || true
+    local rc=0
+    "$@" || rc=$?
+    { exec 9>&-; } 2>/dev/null || true
+    return "$rc"
+  fi
+  "$@"
+}
+
 resolve_session_env() {
-  local uid rt inst newest=""
+  local uid rt inst newest="" newest_wl=""
   uid=$(id -u)
   if [[ -z ${XDG_RUNTIME_DIR:-} && -d /run/user/$uid ]]; then
     export XDG_RUNTIME_DIR=/run/user/$uid
@@ -72,9 +106,13 @@ resolve_session_env() {
   if [[ -n $rt && -z ${WAYLAND_DISPLAY:-} ]]; then
     for inst in "$rt"/wayland-*; do
       [[ -S $inst ]] || continue
-      export WAYLAND_DISPLAY=${inst##*/}
-      break
+      if [[ -z $newest_wl || $inst -nt $newest_wl ]]; then
+        newest_wl=$inst
+      fi
     done
+    if [[ -n $newest_wl ]]; then
+      export WAYLAND_DISPLAY=${newest_wl##*/}
+    fi
   fi
   if [[ -n $rt && -d $rt/hypr && -z ${HYPRLAND_INSTANCE_SIGNATURE:-} ]]; then
     for inst in "$rt"/hypr/*/; do
@@ -93,7 +131,11 @@ resolve_session_env() {
 
 find_layer_shell_preload() {
   local candidate
-  for candidate in     /usr/lib/libgtk-layer-shell.so     /usr/lib/libgtk-layer-shell.so.0     /usr/lib64/libgtk-layer-shell.so     /usr/lib64/libgtk-layer-shell.so.0; do
+  for candidate in \
+    /usr/lib/libgtk-layer-shell.so \
+    /usr/lib/libgtk-layer-shell.so.0 \
+    /usr/lib64/libgtk-layer-shell.so \
+    /usr/lib64/libgtk-layer-shell.so.0; do
     if [[ -f $candidate ]]; then
       printf '%s' "$candidate"
       return 0
@@ -157,22 +199,43 @@ start() {
     launch_env+=("LD_PRELOAD=${preload}${LD_PRELOAD:+:$LD_PRELOAD}")
   fi
 
-  local ts
+  local ts start_line
   ts=$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || printf 'now')
-  printf '[%s] bar.sh: starting %s (WAYLAND_DISPLAY=%s HYPRLAND_INSTANCE_SIGNATURE=%s preload=%s)\n'     "$ts" "$py" "${WAYLAND_DISPLAY:-unset}" "${HYPRLAND_INSTANCE_SIGNATURE:-unset}" "${preload:-none}"     >>"$log" 2>/dev/null || true
+  start_line="[$ts] bar.sh: starting $py (WAYLAND_DISPLAY=${WAYLAND_DISPLAY:-unset} HYPRLAND_INSTANCE_SIGNATURE=${HYPRLAND_INSTANCE_SIGNATURE:-unset} preload=${preload:-none})"
+  printf '%s\n' "$start_line" >>"$log" 2>/dev/null || true
+  mirror_state_log "$start_line"
 
   # Detach from the caller's terminal (new session via setsid, or nohup) with stdin from
   # /dev/null, so the bar survives when the terminal that ran "demiarch update" closes (SIGHUP).
+  # Ignore reload/toggle/RT signals across execve so matugen (SIGUSR2) or updates.sh (RTMIN+8)
+  # cannot kill python3 before demiarch-bar.py installs its own handlers; Python overrides SIG_IGN.
   local -a detach=(nohup)
   if command -v setsid >/dev/null 2>&1; then
     detach=(setsid)
   fi
-  if (( ${#launch_env[@]} )); then
-    "${detach[@]}" env "${launch_env[@]}" python3 "$py" run </dev/null >>"$log" 2>&1 &
+  local child_pid
+  (
+    { exec 9>&-; } 2>/dev/null || true
+    trap '' USR1 USR2 HUP RTMIN+8 RTMIN+9 RTMIN+10 2>/dev/null || trap '' USR1 USR2 HUP
+    if (( ${#launch_env[@]} )); then
+      exec "${detach[@]}" env "${launch_env[@]}" python3 "$py" run
+    else
+      exec "${detach[@]}" python3 "$py" run
+    fi
+  ) </dev/null >>"$log" 2>&1 &
+  child_pid=$!
+
+  sleep 0.15
+  if ! kill -0 "$child_pid" 2>/dev/null && ! running; then
+    local dead_rc=0 fail_ts fail_line
+    wait "$child_pid" 2>/dev/null || dead_rc=$?
+    fail_ts=$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || printf 'now')
+    fail_line="[$fail_ts] bar.sh: demiarch-bar exited immediately after start (exit=$dead_rc)"
+    printf '%s\n' "$fail_line" >>"$log" 2>/dev/null || true
+    mirror_state_log "$fail_line"
   else
-    "${detach[@]}" python3 "$py" run </dev/null >>"$log" 2>&1 &
+    disown "$child_pid" 2>/dev/null || true
   fi
-  disown 2>/dev/null || true
 }
 
 flip() { signal_bar USR1; }
@@ -233,31 +296,43 @@ restart() {
   start "$should_hide"
 }
 
+toggle_bar() {
+  if ! running; then
+    start 0
+  elif [[ -e $state_file ]]; then
+    flip && rm -f "$state_file"
+  else
+    flip && touch "$state_file"
+  fi
+}
+
+show_bar() {
+  if ! running; then
+    start 0
+  elif [[ -e $state_file ]]; then
+    flip && rm -f "$state_file"
+  fi
+}
+
+hide_bar() {
+  if running && [[ ! -e $state_file ]]; then
+    flip && touch "$state_file"
+  fi
+}
+
 case ${1:-toggle} in
   start)
-    start 0 ;;
+    with_lock start 0 ;;
   toggle)
-    if ! running; then
-      start 0
-    elif [[ -e $state_file ]]; then
-      flip && rm -f "$state_file"
-    else
-      flip && touch "$state_file"
-    fi ;;
+    with_lock toggle_bar ;;
   show)
-    if ! running; then
-      start 0
-    elif [[ -e $state_file ]]; then
-      flip && rm -f "$state_file"
-    fi ;;
+    with_lock show_bar ;;
   hide)
-    if running && [[ ! -e $state_file ]]; then
-      flip && touch "$state_file"
-    fi ;;
+    with_lock hide_bar ;;
   reload)
     reload_bar ;;
   restart)
-    restart ;;
+    with_lock restart ;;
   status|last|get|set|oled|geometry|reset)
     exec python3 "$(bar_py)" "$@" ;;
   *)

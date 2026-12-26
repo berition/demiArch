@@ -37,6 +37,7 @@ skip=$state/plugins-skip
 # The packages whose headers the plugins are compiled against.
 header_packages=(hyprland hyprutils hyprlang aquamarine hyprgraphics hyprcursor)
 patches=$here/patches
+local_root=${DEMIARCH_PLUGINS_LOCAL_ROOT:-$here}
 
 # ── the manifest ──────────────────────────────────────────────────────────────────────────────
 MF_VERSION='' MF_COMMIT=''
@@ -57,11 +58,17 @@ read_manifest() {
       else echo "plugins.manifest:$n: expected: hyprland VERSION COMMIT" >&2; bad=1; fi
       continue
     fi
-    if [[ ! $f1 =~ ^[a-z0-9][a-z0-9+_-]*$ || ! $f2 =~ ^https://github\.com/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ \
-       || ! $f3 =~ ^[0-9a-f]{40}$ || ! $f4 =~ ^[A-Za-z0-9._/-]+$ || $f4 == *..* \
+    local repo_ok=0
+    if [[ $f2 == local && $f3 == local ]]; then
+      repo_ok=1
+    elif [[ $f2 =~ ^https://github\.com/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ && $f3 =~ ^[0-9a-f]{40}$ ]]; then
+      repo_ok=1
+    fi
+    if [[ ! $f1 =~ ^[a-z0-9][a-z0-9+_-]*$ || $repo_ok -ne 1 \
+       || ! $f4 =~ ^[A-Za-z0-9._/-]+$ || $f4 == *..* \
        || ! $f5 =~ ^[A-Za-z0-9._/-]+$ || $f5 == *..* || ! $f6 =~ ^(both|floating|standard|tiling)$ \
        || ! ( $f7 == - || $f7 =~ ^[0-9]+(\.[0-9]+)+$ ) || -n $extra ]]; then
-      echo "plugins.manifest:$n: expected: NAME https://github.com/OWNER/REPO REV(40 hex) DIR OUTPUT both|floating|tiling TESTED|-" >&2
+      echo "plugins.manifest:$n: expected: NAME (https://github.com/OWNER/REPO REV(40 hex) | local local) DIR OUTPUT both|floating|tiling TESTED|-" >&2
       bad=1; continue
     fi
     [[ $f6 != standard ]] || f6=floating  # standard is the old name of the floating desktop
@@ -93,6 +100,29 @@ wanted() { [[ ${P_DESK[$2]} == both || ${P_DESK[$2]} == "$1" ]]; }
 # Both give the commit and the ABI hash a plugin is checked against when Hyprland loads it.
 installed_hl() { timeout 20 Hyprland --version-json 2>/dev/null | jq -r '[.commit, .abiHash] | @tsv' 2>/dev/null; }
 running_hl()   { timeout 10 hyprctl version -j 2>/dev/null | jq -r '[.commit, .abiHash] | @tsv' 2>/dev/null; }
+
+# local_rev DIR: deterministic 40-char content hash of an in-repo plugin's source files.
+local_rev() {
+  local dir=$local_root/$1
+  [[ -d $dir ]] || { echo "missing"; return 1; }
+  (
+    cd "$dir" &&
+    find . -path './out' -prune -o -path './.git' -prune -o -type f -print | LC_ALL=C sort | while IFS= read -r f; do
+      printf '%s\0' "$f"
+      sha256sum "$f" | cut -d' ' -f1
+    done | sha256sum | cut -c1-40
+  )
+}
+
+# plugin_rev INDEX: pinned commit for remote plugins, or content hash for local plugins.
+plugin_rev() {
+  local i=$1
+  if [[ ${P_REPO[i]} == local ]]; then
+    local_rev "${P_DIR[i]}"
+  else
+    printf '%s\n' "${P_REV[i]}"
+  fi
+}
 
 # stamp NAME REV HL: the text that says "built from REV for the Hyprland HL (commit<TAB>abi)".
 stamp() {
@@ -138,23 +168,39 @@ fetch_source() {
 # build_one INDEX HL OUTDIR: build plugin number INDEX against the installed headers and put the
 # .so (and, for a real install, its stamp) in OUTDIR. Prints nothing on success.
 build_one() {
-  local i=$1 hl=$2 outdir=$3 name src log
+  local i=$1 hl=$2 outdir=$3 name src log rev build_dir
   name=${P_NAME[i]} src=$cache/src/$name; log=$state/plugins-build-$name.log
   mkdir -p "$state" "$cache/src" "$outdir"
-  if ! fetch_source "$name" "${P_REPO[i]}" "${P_REV[i]}" "$src" > "$log" 2>&1; then
-    echo "could not fetch ${P_REPO[i]} at ${P_REV[i]:0:10} (see $log)"; return 1
-  fi
-  if ! patch_source "$name" "$src" >> "$log" 2>&1; then
-    echo "could not patch $name (see $log)"; return 1
+  if [[ ${P_REPO[i]} == local ]]; then
+    local src_dir=$local_root/${P_DIR[i]}
+    if [[ ! -d $src_dir ]]; then
+      echo "local plugin source missing: $src_dir" > "$log"
+      echo "local plugin source missing ($src_dir)"; return 1
+    fi
+    rev=$(local_rev "${P_DIR[i]}")
+    rm -rf "$src" && mkdir -p "$src" && cp -a "$src_dir/." "$src/" > "$log" 2>&1 || {
+      echo "could not copy local source $src_dir (see $log)"; return 1
+    }
+    rm -rf "$src/out"
+    build_dir=$src
+  else
+    rev=${P_REV[i]}
+    if ! fetch_source "$name" "${P_REPO[i]}" "$rev" "$src" > "$log" 2>&1; then
+      echo "could not fetch ${P_REPO[i]} at ${rev:0:10} (see $log)"; return 1
+    fi
+    if ! patch_source "$name" "$src" >> "$log" 2>&1; then
+      echo "could not patch $name (see $log)"; return 1
+    fi
+    build_dir=$src/${P_DIR[i]}
   fi
   rm -f "$src/${P_OUT[i]}"
-  if ! nice -n 10 make -C "$src/${P_DIR[i]}" -j"$(nproc 2>/dev/null || echo 2)" all >> "$log" 2>&1; then
+  if ! nice -n 10 make -C "$build_dir" -j"$(nproc 2>/dev/null || echo 2)" all >> "$log" 2>&1; then
     echo "the build failed (the last lines of $log):"; tail -n 8 "$log" | sed 's/^/    /'; return 1
   fi
   [[ -f $src/${P_OUT[i]} ]] || { echo "the build made no ${P_OUT[i]}"; return 1; }
   rm -f "$outdir/$name.stamp"
   install -m 755 "$src/${P_OUT[i]}" "$outdir/$name.so.new" && mv -f "$outdir/$name.so.new" "$outdir/$name.so" || return 1
-  stamp "$name" "${P_REV[i]}" "$hl" > "$outdir/$name.stamp.new" && mv -f "$outdir/$name.stamp.new" "$outdir/$name.stamp"
+  stamp "$name" "$rev" "$hl" > "$outdir/$name.stamp.new" && mv -f "$outdir/$name.stamp.new" "$outdir/$name.stamp"
 }
 
 # have_tools: the compiler and friends, and the headers of the hyprland package.
@@ -249,14 +295,16 @@ build() {
   [[ ${hl%%$'\t'*} == "$MF_COMMIT" ]] \
     || echo "Note: the manifest was checked against Hyprland $MF_VERSION; this is $(pacman -Q hyprland 2>/dev/null | cut -d' ' -f2). The build may fail until the manifest is updated."
   echo "Building PSY's Hyprland plugins for the $desk desktop (as $(id -un), no password needed)."
+  local rev
   for (( i = 0; i < ${#P_NAME[@]}; i++ )); do
     wanted "$desk" "$i" || continue
-    want=$(stamp "${P_NAME[i]}" "${P_REV[i]}" "$hl")
+    rev=$(plugin_rev "$i")
+    want=$(stamp "${P_NAME[i]}" "$rev" "$hl")
     have=$(cat "$data/${P_NAME[i]}.stamp" 2>/dev/null || true)
     if [[ -f $data/${P_NAME[i]}.so && $have == "$want" ]]; then
       echo "  ${P_NAME[i]}: up to date"; current=$(( current + 1 )); continue
     fi
-    echo "  ${P_NAME[i]}: building ${P_REV[i]:0:10}"
+    echo "  ${P_NAME[i]}: building ${rev:0:10}"
     if msg=$(build_one "$i" "$hl" "$data"); then built=$(( built + 1 )); rebuilt+=("${P_NAME[i]}")
     else failed=$(( failed + 1 )); echo "  ${P_NAME[i]}: FAILED: $msg"; fi
   done
@@ -290,9 +338,11 @@ verify() {
   echo "manifest: Hyprland $MF_VERSION ($MF_COMMIT); installed commit: ${hl%%$'\t'*}"
   [[ ${hl%%$'\t'*} == "$MF_COMMIT" ]] || { echo "FAIL: the installed Hyprland is not the one the manifest was written for"; failed=1; }
   tmp=$(mktemp -d) || return 1
+  local rev
   for (( i = 0; i < ${#P_NAME[@]}; i++ )); do
-    if msg=$(build_one "$i" "$hl" "$tmp/out"); then echo "ok   ${P_NAME[i]} ${P_REV[i]:0:10}"
-    else echo "FAIL ${P_NAME[i]} ${P_REV[i]:0:10}: $msg"; failed=1; fi
+    rev=$(plugin_rev "$i")
+    if msg=$(build_one "$i" "$hl" "$tmp/out"); then echo "ok   ${P_NAME[i]} ${rev:0:10}"
+    else echo "FAIL ${P_NAME[i]} ${rev:0:10}: $msg"; failed=1; fi
   done
   rm -rf "$tmp"
   (( failed == 0 ))
@@ -316,12 +366,14 @@ login() {
   hl=$(running_hl)
   [[ $hl == *$'\t'* ]] || return 0
   list=$(timeout 10 hyprctl plugin list 2>/dev/null | plain)
+  local rev
   for (( i = 0; i < ${#P_NAME[@]}; i++ )); do
     wanted "$desk" "$i" || continue
     name=${P_NAME[i]}
     if grep -qE "^Plugin $name( |$)" <<< "$list"; then loaded+=("$name"); continue; fi
+    rev=$(plugin_rev "$i")
     have=$(head -n3 "$data/$name.stamp" 2>/dev/null || true)
-    want=$(printf 'rev=%s\nhyprland=%s\nabi=%s' "${P_REV[i]}" "${hl%%$'\t'*}" "${hl##*$'\t'}")
+    want=$(printf 'rev=%s\nhyprland=%s\nabi=%s' "$rev" "${hl%%$'\t'*}" "${hl##*$'\t'}")
     # Stale: not built, a different commit of the plugin, or built for another Hyprland or ABI.
     if [[ -f $data/$name.so && $have == "$want" ]]; then
       if timeout 20 hyprctl plugin load "$data/$name.so" >/dev/null 2>&1; then loaded+=("$name"); else skipped+=("$name"); fi
@@ -342,11 +394,13 @@ list() {
   read_manifest || return 1
   desk=$(profile); hl=$(installed_hl 2>/dev/null)
   echo "Manifest: Hyprland $MF_VERSION. Desktop: $desk. Installed Hyprland commit: ${hl%%$'\t'*}"
+  local rev
   for (( i = 0; i < ${#P_NAME[@]}; i++ )); do
     wanted "$desk" "$i" || continue
-    if [[ -f $data/${P_NAME[i]}.so && $(cat "$data/${P_NAME[i]}.stamp" 2>/dev/null) == "$(stamp "${P_NAME[i]}" "${P_REV[i]}" "$hl")" ]]; then have=built
+    rev=$(plugin_rev "$i")
+    if [[ -f $data/${P_NAME[i]}.so && $(cat "$data/${P_NAME[i]}.stamp" 2>/dev/null) == "$(stamp "${P_NAME[i]}" "$rev" "$hl")" ]]; then have=built
     elif [[ -f $data/${P_NAME[i]}.so ]]; then have=stale; else have="not built"; fi
-    printf '  %-18s %s  %-9s tested on %s\n' "${P_NAME[i]}" "${P_REV[i]:0:10}" "$have" "${P_TESTED[i]}"
+    printf '  %-18s %s  %-9s tested on %s\n' "${P_NAME[i]}" "${rev:0:10}" "$have" "${P_TESTED[i]}"
   done
 }
 

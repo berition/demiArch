@@ -21,6 +21,38 @@ CLI usage (also reachable through ~/.config/hypr/bar.sh):
   demiarch-bar.py geometry [--address A] [--json]    query taskbar pill screen geometry
   demiarch-bar.py reset [--dry-run]                  reset bar settings to defaults
 """
+import signal
+import sys
+
+_EARLY_SIGNALS_SEEN = set()
+
+SIG_UPDATES = signal.SIGRTMIN + 8
+SIG_MODE = signal.SIGRTMIN + 9
+SIG_APPMENU = signal.SIGRTMIN + 10
+
+
+def install_early_signal_guards():
+    """Catch reload/toggle/RT signals before imports/GTK so early signals never kill the bar."""
+    def _record(signum, _frame):
+        _EARLY_SIGNALS_SEEN.add(signum)
+
+    for sig in (
+        signal.SIGUSR1,
+        signal.SIGUSR2,
+        signal.SIGHUP,
+        SIG_UPDATES,
+        SIG_MODE,
+        SIG_APPMENU,
+    ):
+        try:
+            signal.signal(sig, _record)
+        except (OSError, ValueError):
+            pass
+
+
+if __name__ == "__main__" and "run" in sys.argv[1:]:
+    install_early_signal_guards()
+
 import argparse
 import copy
 import ctypes
@@ -29,10 +61,8 @@ import json
 import math
 import os
 import re
-import signal
 import socket
 import subprocess
-import sys
 import tempfile
 import threading
 import time
@@ -132,9 +162,6 @@ TASKBAR_IGNORE_CLASSES = frozenset({"wofi", "rofi"})
 NAMESPACE_TOP = "demiarch-bar-top"
 NAMESPACE_BOTTOM = "demiarch-bar-bottom"
 
-SIG_UPDATES = signal.SIGRTMIN + 8
-SIG_MODE = signal.SIGRTMIN + 9
-SIG_APPMENU = signal.SIGRTMIN + 10
 
 DEFAULT_PALETTE = {
     "surface": "#131318",
@@ -723,7 +750,7 @@ separator {{
 }}
 
 .demiarch-ws-group.drag-hover {{
-  background-color: alpha(@primary, 0.20);
+  background-color: alpha(@primary, 0.22);
 }}
 
 /* Empty workspace number card */
@@ -796,6 +823,11 @@ separator {{
 
 .demiarch-card.minimized {{
   opacity: 0.62;
+}}
+
+.demiarch-card.drag-source-ghost {{
+  opacity: 0.26;
+  box-shadow: inset 0 0 0 1px alpha(@primary, 0.65);
 }}
 
 /* Per-corner rounding for workspace number & taskbar window cards */
@@ -1411,6 +1443,7 @@ class ChromeDragController:
         self.hover_workspace = None
         self.hover_new_workspace = False
         self.hover_swap_direction = None
+        self.hover_swap_address = None
 
     def begin(self, address, source_workspace, x, y):
         self.active = True
@@ -1424,6 +1457,7 @@ class ChromeDragController:
         self.hover_workspace = None
         self.hover_new_workspace = False
         self.hover_swap_direction = None
+        self.hover_swap_address = None
 
     def update(self, x, y, workspace_rects, card_rects, new_ws_rect=None):
         """Update pointer position and resolve current drop target."""
@@ -1443,6 +1477,7 @@ class ChromeDragController:
         self.hover_workspace = None
         self.hover_new_workspace = False
         self.hover_swap_direction = None
+        self.hover_swap_address = None
 
         if new_ws_rect and _point_in_rect(self.current_x, self.current_y, new_ws_rect):
             self.hover_new_workspace = True
@@ -1465,9 +1500,11 @@ class ChromeDragController:
             if rect[0] <= self.current_x <= rect[0] + rect[2]:
                 if self.current_x < src_cx and self.current_x <= mid_x:
                     self.hover_swap_direction = "l"
+                    self.hover_swap_address = addr
                     return
                 if self.current_x > src_cx and self.current_x >= mid_x:
                     self.hover_swap_direction = "r"
+                    self.hover_swap_address = addr
                     return
 
     def finish(self, existing_workspaces, silent=True):
@@ -1501,11 +1538,214 @@ class ChromeDragController:
         self.hover_workspace = None
         self.hover_new_workspace = False
         self.hover_swap_direction = None
+        self.hover_swap_address = None
 
 
 def _point_in_rect(x, y, rect):
     rx, ry, rw, rh = rect
     return rx <= x <= (rx + rw) and ry <= y <= (ry + rh)
+
+
+def clamp_held_card_position(x, y, card_w, card_h, bar_w, bar_h, pad_x=4.0, pad_y=2.0):
+    """Clamp floating held card top-left (x, y) within bottom bar bounds."""
+    cw = max(1.0, float(card_w))
+    ch = max(1.0, float(card_h))
+    bw = max(cw + 2.0 * float(pad_x), float(bar_w))
+    bh = max(ch + 2.0 * float(pad_y), float(bar_h))
+    min_x = float(pad_x)
+    max_x = max(min_x, bw - cw - float(pad_x))
+    min_y = float(pad_y)
+    max_y = max(min_y, bh - ch - float(pad_y))
+    return (
+        max(min_x, min(max_x, float(x))),
+        max(min_y, min(max_y, float(y))),
+    )
+
+
+class HeldCardDragAnimator:
+    """Smooth damped floating held-card animation state for taskbar drag-and-drop."""
+
+    FOLLOW_SPEED = 24.0
+    SETTLE_SPEED = 20.0
+    LIFT_SPEED = 18.0
+    LIFT_OFFSET_Y = 3.0
+    SETTLE_EPS_PX = 0.5
+    LIFT_EPS = 0.02
+
+    def __init__(self):
+        self.reset()
+
+    def reset(self):
+        self.phase = "idle"
+        self.address = None
+        self.source_workspace = None
+        self.label = ""
+        self.icon_class = ""
+        self.pixbuf = None
+        self.active_window = False
+        self.minimized = False
+        self.urgent = False
+        self.origin_rect = (0.0, 0.0, 0.0, 0.0)
+        self.bar_width = 1920.0
+        self.bar_height = float(BAR_HEIGHT)
+        self.grab_offset_x = 0.0
+        self.grab_offset_y = 0.0
+        self.current_x = 0.0
+        self.current_y = 0.0
+        self.target_x = 0.0
+        self.target_y = 0.0
+        self.lift = 0.0
+        self.opacity = 0.0
+        self.hover_workspace = None
+        self.hover_new_workspace = False
+        self.hover_swap_direction = None
+        self.insertion_x = None
+        self.insertion_y = 0.0
+        self.insertion_h = 0.0
+
+    @property
+    def is_active(self):
+        return self.phase != "idle"
+
+    def start_drag(
+        self,
+        address,
+        source_workspace,
+        origin_rect,
+        pointer_x,
+        pointer_y,
+        bar_width,
+        bar_height,
+        label="",
+        icon_class="",
+        pixbuf=None,
+        active_window=False,
+        minimized=False,
+        urgent=False,
+        press_x=None,
+        press_y=None,
+    ):
+        """Activate lifted floating held-card tracking once drag threshold is crossed."""
+        ox, oy, ow, oh = (float(v) for v in origin_rect)
+        self.phase = "dragging"
+        self.address = str(address)
+        self.source_workspace = int(source_workspace)
+        self.origin_rect = (ox, oy, max(24.0, ow), max(18.0, oh))
+        self.bar_width = max(1.0, float(bar_width))
+        self.bar_height = max(1.0, float(bar_height))
+        self.label = str(label or "")
+        self.icon_class = str(icon_class or "")
+        self.pixbuf = pixbuf
+        self.active_window = bool(active_window)
+        self.minimized = bool(minimized)
+        self.urgent = bool(urgent)
+
+        anchor_x = float(press_x) if press_x is not None else float(pointer_x)
+        anchor_y = float(press_y) if press_y is not None else float(pointer_y)
+        self.grab_offset_x = max(0.0, min(self.origin_rect[2], anchor_x - ox))
+        self.grab_offset_y = max(0.0, min(self.origin_rect[3], anchor_y - oy))
+
+        self.current_x = ox
+        self.current_y = oy
+        self.lift = 0.0
+        self.opacity = 1.0
+        self.hover_workspace = None
+        self.hover_new_workspace = False
+        self.hover_swap_direction = None
+        self.insertion_x = None
+        self.update_pointer(pointer_x, pointer_y)
+
+    def update_pointer(
+        self,
+        pointer_x,
+        pointer_y,
+        hover_workspace=None,
+        hover_new_workspace=False,
+        hover_swap_direction=None,
+        insertion_rect=None,
+    ):
+        """Update target position and drop-target feedback while dragging."""
+        if self.phase != "dragging":
+            return
+        _ox, oy, cw, ch = self.origin_rect
+        raw_x = float(pointer_x) - self.grab_offset_x
+        raw_y = oy - self.LIFT_OFFSET_Y + (float(pointer_y) - (oy + self.grab_offset_y)) * 0.25
+        self.target_x, self.target_y = clamp_held_card_position(
+            raw_x, raw_y, cw, ch, self.bar_width, self.bar_height
+        )
+        self.hover_workspace = hover_workspace
+        self.hover_new_workspace = bool(hover_new_workspace)
+        self.hover_swap_direction = hover_swap_direction
+        if hover_swap_direction in ("l", "r") and insertion_rect is not None:
+            ix, iy, iw, ih = (float(v) for v in insertion_rect)
+            self.insertion_x = ix if hover_swap_direction == "l" else (ix + iw)
+            self.insertion_y = iy
+            self.insertion_h = ih
+        else:
+            self.insertion_x = None
+
+    def begin_settle(self, target_rect=None):
+        """Smoothly settle the held card into target_rect on a valid drop."""
+        if self.phase == "idle":
+            return
+        self.phase = "settling"
+        self.hover_workspace = None
+        self.hover_new_workspace = False
+        self.hover_swap_direction = None
+        self.insertion_x = None
+        _ox, oy, cw, ch = self.origin_rect
+        if target_rect is not None:
+            tx, ty, tw, th = (float(v) for v in target_rect)
+            dest_x = tx + (tw - cw) / 2.0
+            dest_y = ty + (th - ch) / 2.0
+            self.target_x, self.target_y = clamp_held_card_position(
+                dest_x, dest_y, cw, ch, self.bar_width, self.bar_height
+            )
+        else:
+            self.target_x, self.target_y = clamp_held_card_position(
+                self.current_x, oy, cw, ch, self.bar_width, self.bar_height
+            )
+
+    def begin_cancel(self):
+        """Smoothly spring the held card back to its origin slot on cancel or invalid drop."""
+        if self.phase == "idle":
+            return
+        self.phase = "canceling"
+        self.hover_workspace = None
+        self.hover_new_workspace = False
+        self.hover_swap_direction = None
+        self.insertion_x = None
+        ox, oy, cw, ch = self.origin_rect
+        self.target_x, self.target_y = clamp_held_card_position(
+            ox, oy, cw, ch, self.bar_width, self.bar_height
+        )
+
+    def step(self, dt_sec):
+        """Advance smooth damped interpolation by dt_sec. Returns True while still active."""
+        if self.phase == "idle":
+            return False
+        dt = max(0.0, min(0.1, float(dt_sec)))
+        pos_speed = self.FOLLOW_SPEED if self.phase == "dragging" else self.SETTLE_SPEED
+        t_pos = 1.0 - math.exp(-dt * pos_speed)
+        t_lift = 1.0 - math.exp(-dt * self.LIFT_SPEED)
+        target_lift = 1.0 if self.phase == "dragging" else 0.0
+
+        self.current_x += (self.target_x - self.current_x) * t_pos
+        self.current_y += (self.target_y - self.current_y) * t_pos
+        self.lift += (target_lift - self.lift) * t_lift
+
+        if self.phase in ("settling", "canceling"):
+            dist = math.hypot(self.target_x - self.current_x, self.target_y - self.current_y)
+            if self.phase == "settling":
+                self.opacity = max(0.0, min(1.0, self.lift * 1.4 + 0.15))
+            if dist <= self.SETTLE_EPS_PX and self.lift <= self.LIFT_EPS:
+                self.reset()
+                return False
+        return True
+
+    def current_rect(self):
+        """Return current floating card rect (x, y, w, h)."""
+        return (self.current_x, self.current_y, self.origin_rect[2], self.origin_rect[3])
 
 
 # ────────────────────────────────────────── Taskbar Pill Screen Geometry API ──
@@ -1903,8 +2143,51 @@ def _sanitized_spawn_env(env=None):
     return clean
 
 
-def _spawn_detached(cmd):
+# ── Clicked bar button record for corner menus (#354) ─────────────────────────────────────
+#
+# Corner menus and panels open flush in the screen corner, over the bar button that opened
+# them. Before starting such a menu the bar saves a picture of that button's pill and the
+# pill's screen rectangle to $XDG_RUNTIME_DIR/demiarch-bar/menu-source.json (+ .png), and
+# passes the record path in DEMIARCH_BAR_MENU_SOURCE. The menu shows the picture on a small
+# overlay placed exactly over the pill, so the clicked button stays visible and crisp while
+# the rest of the screen is blurred. Menus opened by keybind carry no record path.
+
+BAR_MENU_SOURCE_ENV = "DEMIARCH_BAR_MENU_SOURCE"
+
+
+def bar_menu_source_path():
+    return os.path.join(bar_runtime_dir(), "menu-source.json")
+
+
+def bar_menu_source_image_path():
+    return os.path.join(bar_runtime_dir(), "menu-source.png")
+
+
+def bar_pill_screen_origin(edge, monitor_geom, bar_window_height):
+    """Screen (x, y) of a bar window's top-left corner.
+
+    monitor_geom is the monitor's logical geometry (x, y, width, height). The top bar starts
+    at the monitor's top edge; the bottom bar ends at the monitor's bottom edge.
+    """
+    mx, my, _mw, mh = (int(v) for v in monitor_geom)
+    if edge == "top":
+        return mx, my
+    return mx, my + mh - int(bar_window_height)
+
+
+def clear_bar_menu_source():
+    for path in (bar_menu_source_path(), bar_menu_source_image_path()):
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+
+
+def _spawn_detached(cmd, extra_env=None):
     try:
+        env = _sanitized_spawn_env()
+        if extra_env:
+            env.update(extra_env)
         subprocess.Popen(
             cmd,
             stdin=subprocess.DEVNULL,
@@ -1912,7 +2195,7 @@ def _spawn_detached(cmd):
             stderr=subprocess.DEVNULL,
             close_fds=True,
             start_new_session=True,
-            env=_sanitized_spawn_env(),
+            env=env,
         )
     except OSError:
         pass
@@ -2631,6 +2914,183 @@ def _draw_superellipse_pill(
     cr.restore()
 
 
+def _draw_held_drag_card(cr, anim, cfg, palette, border_angle_deg=45.0):
+    """Draw the floating lifted held taskbar card and optional reorder insertion bar."""
+    import cairo  # imported lazily so CLI/unit tests never require pycairo on headless hosts
+
+    if anim is None or not anim.is_active:
+        return
+
+    power = float(cfg.get("rounding_power", SUPER_ROUNDING_POWER))
+    r_big, _r_grp, _r_ws = concentric_inner_card_radii(cfg.get("rounding", SUPER_ROUNDING))
+    r_card = max(3.0, float(r_big))
+
+    def trace_path(points):
+        cr.new_path()
+        cr.move_to(points[0][0], points[0][1])
+        for px, py in points[1:]:
+            cr.line_to(px, py)
+        cr.close_path()
+
+    if anim.phase == "dragging" and anim.insertion_x is not None:
+        ix = float(anim.insertion_x)
+        iy = float(anim.insertion_y) + 2.0
+        ih = max(12.0, float(anim.insertion_h) - 4.0)
+        bar_pts = rounded_rect_points(
+            ix - 1.5, iy, 3.0, ih, (1.5, 1.5, 1.5, 1.5), power=power, segments=8
+        )
+        if bar_pts:
+            trace_path(bar_pts)
+            cr.set_source_rgba(0.0, 0.0, 0.0, 0.55)
+            cr.set_line_width(2.0)
+            cr.stroke_preserve()
+            pr, pg, pb, _ = hex_to_rgba(
+                palette.get("primary", DEFAULT_PALETTE["primary"]), 0.98
+            )
+            cr.set_source_rgba(pr, pg, pb, 0.98)
+            cr.fill()
+
+    x, y, w, h = anim.current_rect()
+    if w <= 2.0 or h <= 2.0:
+        return
+    alpha = max(0.0, min(1.0, float(anim.opacity)))
+    if alpha <= 0.01:
+        return
+    lift = max(0.0, min(1.0, float(anim.lift)))
+    grow_x = 1.5 * lift
+    grow_y = 0.75 * lift
+    dx = x - grow_x
+    dy = y - grow_y
+    dw = w + 2.0 * grow_x
+    dh = h + 2.0 * grow_y
+    radii = (r_card, r_card, r_card, r_card)
+
+    cr.save()
+
+    if lift > 0.02:
+        for spread, s_alpha in ((4.0, 0.14), (2.2, 0.22), (1.0, 0.30)):
+            s_pts = rounded_rect_points(
+                dx - spread * 0.5,
+                dy + 1.5 * lift,
+                dw + spread,
+                dh + spread * 0.7,
+                concentric_outer_radii(radii, spread * 0.5),
+                power=power,
+                segments=16,
+            )
+            if s_pts:
+                trace_path(s_pts)
+                cr.set_source_rgba(0.0, 0.0, 0.0, s_alpha * lift * alpha)
+                cr.fill()
+
+    card_pts = rounded_rect_points(dx, dy, dw, dh, radii, power=power, segments=20)
+    if not card_pts:
+        cr.restore()
+        return
+
+    gx0, gy0, gx1, gy1 = border_gradient_endpoints(dw, dh, 45.0)
+    fill_grad = cairo.LinearGradient(dx + gx0, dy + gy0, dx + gx1, dy + gy1)
+    p_col = palette.get("primary", DEFAULT_PALETTE["primary"])
+    t_col = palette.get("tertiary", DEFAULT_PALETTE["tertiary"])
+    pr, pg, pb, _ = hex_to_rgba(p_col, 1.0)
+    tr, tg, tb, _ = hex_to_rgba(t_col, 1.0)
+    fill_alpha = (0.78 if anim.minimized else 0.98) * alpha
+    fill_grad.add_color_stop_rgba(0.0, pr, pg, pb, fill_alpha)
+    fill_grad.add_color_stop_rgba(1.0, tr, tg, tb, fill_alpha)
+    trace_path(card_pts)
+    cr.set_source(fill_grad)
+    cr.fill()
+
+    outer_pts = rounded_rect_points(
+        dx - 1.0,
+        dy - 1.0,
+        dw + 2.0,
+        dh + 2.0,
+        concentric_outer_radii(radii, 1.0),
+        power=power,
+        segments=20,
+    )
+    if outer_pts:
+        trace_path(outer_pts)
+        cr.set_source_rgba(0.0, 0.0, 0.0, (0.45 + 0.35 * lift) * alpha)
+        cr.set_line_width(1.5)
+        cr.stroke()
+
+    bx0, by0, bx1, by1 = border_gradient_endpoints(dw, dh, border_angle_deg)
+    ring_grad = cairo.LinearGradient(dx + bx0, dy + by0, dx + bx1, dy + by1)
+    ring_grad.add_color_stop_rgba(0.0, pr, pg, pb, 0.95 * alpha)
+    ring_grad.add_color_stop_rgba(1.0, tr, tg, tb, 0.95 * alpha)
+    trace_path(card_pts)
+    cr.set_source(ring_grad)
+    cr.set_line_width(1.5)
+    cr.stroke()
+
+    trace_path(card_pts)
+    cr.clip()
+
+    pad_l = 10.0
+    pad_r = 10.0
+    cursor_x = dx + pad_l
+    if anim.pixbuf is not None:
+        try:
+            from gi.repository import Gdk
+
+            iw = float(anim.pixbuf.get_width())
+            ih = float(anim.pixbuf.get_height())
+            iy = dy + (dh - ih) / 2.0
+            Gdk.cairo_set_source_pixbuf(cr, anim.pixbuf, cursor_x, iy)
+            cr.paint_with_alpha(alpha)
+            cursor_x += iw + 4.0
+        except Exception:
+            pass
+
+    if anim.label:
+        avail_w = max(8.0, (dx + dw - pad_r) - cursor_x)
+        text_col = palette.get(
+            "urgent" if anim.urgent else "surface", DEFAULT_PALETTE["surface"]
+        )
+        tr_c, tg_c, tb_c, _ = hex_to_rgba(text_col, alpha)
+        cr.set_source_rgba(tr_c, tg_c, tb_c, alpha)
+        drawn_pango = False
+        try:
+            import gi
+
+            gi.require_version("Pango", "1.0")
+            gi.require_version("PangoCairo", "1.0")
+            from gi.repository import Pango, PangoCairo
+
+            layout = PangoCairo.create_layout(cr)
+            desc = Pango.FontDescription.from_string(
+                "Maple Mono NF, JetBrainsMono Nerd Font, Noto Sans, sans-serif Italic"
+            )
+            desc.set_absolute_size(int(14 * Pango.SCALE))
+            if anim.urgent:
+                desc.set_weight(Pango.Weight.BOLD)
+            layout.set_font_description(desc)
+            layout.set_ellipsize(Pango.EllipsizeMode.END)
+            layout.set_width(int(avail_w * Pango.SCALE))
+            layout.set_text(anim.label, -1)
+            _ink, logical = layout.get_pixel_extents()
+            ty = dy + (dh - logical.height) / 2.0
+            cr.move_to(cursor_x, ty)
+            PangoCairo.show_layout(cr, layout)
+            drawn_pango = True
+        except Exception:
+            drawn_pango = False
+
+        if not drawn_pango:
+            cr.select_font_face(
+                "sans-serif", cairo.FONT_SLANT_ITALIC, cairo.FONT_WEIGHT_NORMAL
+            )
+            cr.set_font_size(13.0)
+            ext = cr.text_extents(anim.label)
+            ty = dy + (dh + ext.height) / 2.0
+            cr.move_to(cursor_x, ty)
+            cr.show_text(anim.label)
+
+    cr.restore()
+
+
 SNI_WATCHER_BUS_NAME = "org.kde.StatusNotifierWatcher"
 SNI_WATCHER_OBJ_PATH = "/StatusNotifierWatcher"
 SNI_WATCHER_XML = """
@@ -2656,27 +3116,6 @@ SNI_WATCHER_XML = """
 </node>
 """
 
-
-_EARLY_SIGNALS_SEEN = set()
-
-
-def install_early_signal_guards():
-    """Catch reload/toggle/RT signals before GTK imports so early signals never kill the bar."""
-    def _record(signum, _frame):
-        _EARLY_SIGNALS_SEEN.add(signum)
-
-    for sig in (
-        signal.SIGUSR1,
-        signal.SIGUSR2,
-        signal.SIGHUP,
-        SIG_UPDATES,
-        SIG_MODE,
-        SIG_APPMENU,
-    ):
-        try:
-            signal.signal(sig, _record)
-        except (OSError, ValueError):
-            pass
 
 
 def discover_hyprland_signature(rt_dir=None):
@@ -2972,6 +3411,7 @@ def run_bar_daemon():
                 outer_ring=bool(cfg.get("outer_border_ring", True)),
                 outer_ring_size=outer_ring_width(cfg),
             )
+            drag_hover = self.get_style_context().has_class("drag-hover")
             _draw_superellipse_pill(
                 cr,
                 px,
@@ -2983,7 +3423,7 @@ def run_bar_daemon():
                 cfg,
                 self.app.palette,
                 self.app.border_angle_deg,
-                active=self.active,
+                active=(self.active or drag_hover),
             )
             return False
 
@@ -3293,6 +3733,12 @@ def run_bar_daemon():
             self.hypr = HyprlandState(workspace_count=load_workspace_count())
             self.geom = TaskbarGeometryRegistry()
             self.drag = ChromeDragController()
+            self.drag_anim = HeldCardDragAnimator()
+            self._drag_anim_timer_id = 0
+            self._drag_anim_last_ts = 0.0
+            self._drag_anim_win = None
+            self._drag_meta = None
+            self._pending_ws_rebuild = False
             self.transitions_by_ws = {}
             self.border_angle_deg = 45.0
             # Single owner of initial hidden state (no bar.sh double-toggle).
@@ -3518,8 +3964,11 @@ def run_bar_daemon():
                 apps_btn.set_label("dA")
             apps_btn.connect(
                 "clicked",
-                lambda *_: _spawn_detached(
-                    [os.path.join(config_home(), "hypr", "launcher.sh"), "--anchor", "southwest"]
+                lambda btn: self._open_bar_menu(
+                    btn,
+                    "apps",
+                    "southwest",
+                    [os.path.join(config_home(), "hypr", "launcher.sh"), "--anchor", "southwest"],
                 ),
             )
             return apps_btn
@@ -3542,8 +3991,11 @@ def run_bar_daemon():
             settings_btn.set_tooltip_text("demiArch settings")
             settings_btn.connect(
                 "clicked",
-                lambda *_: _spawn_detached(
-                    [os.path.join(config_home(), "hypr", "settings.sh"), "--anchor", "northwest"]
+                lambda btn: self._open_bar_menu(
+                    btn,
+                    "settings",
+                    "northwest",
+                    [os.path.join(config_home(), "hypr", "settings.sh"), "--anchor", "northwest"],
                 ),
             )
             left_pill.inner.pack_start(settings_btn, False, False, 0)
@@ -3571,8 +4023,11 @@ def run_bar_daemon():
             date_btn.get_style_context().add_class("demiarch-clock-date")
             date_btn.connect(
                 "clicked",
-                lambda *_: _spawn_detached(
-                    [os.path.join(config_home(), "hypr", "calendar-panel.py")]
+                lambda btn: self._open_bar_menu(
+                    btn,
+                    "calendar",
+                    "calendar",
+                    [os.path.join(config_home(), "hypr", "calendar-panel.py")],
                 ),
             )
             time_btn = Gtk.Button(label=format_time_card())
@@ -3581,8 +4036,11 @@ def run_bar_daemon():
             time_btn.get_style_context().add_class("demiarch-clock-time")
             time_btn.connect(
                 "clicked",
-                lambda *_: _spawn_detached(
-                    [os.path.join(config_home(), "hypr", "calendar-panel.py")]
+                lambda btn: self._open_bar_menu(
+                    btn,
+                    "calendar",
+                    "calendar",
+                    [os.path.join(config_home(), "hypr", "calendar-panel.py")],
                 ),
             )
             center_pill.inner.pack_start(date_btn, False, False, 0)
@@ -3595,8 +4053,11 @@ def run_bar_daemon():
             power_btn.set_tooltip_text("Lock, log out, restart or shut down")
             power_btn.connect(
                 "clicked",
-                lambda *_: _spawn_detached(
-                    [os.path.join(config_home(), "hypr", "power.sh"), "--anchor", "northeast"]
+                lambda btn: self._open_bar_menu(
+                    btn,
+                    "power",
+                    "northeast",
+                    [os.path.join(config_home(), "hypr", "power.sh"), "--anchor", "northeast"],
                 ),
             )
             right_pill.inner.pack_start(power_btn, False, False, 0)
@@ -3658,7 +4119,9 @@ def run_bar_daemon():
             upd_btn.set_visible(False)
             upd_btn.connect(
                 "clicked",
-                lambda *_: _spawn_detached(updates_click_cmd("bottom")),
+                lambda btn: self._open_bar_menu(
+                    btn, "updates", "southeast", updates_click_cmd("bottom")
+                ),
             )
             upd_btn.connect("button-press-event", self._on_updates_button_press)
 
@@ -3670,8 +4133,11 @@ def run_bar_daemon():
             )
             audio_btn.connect(
                 "clicked",
-                lambda *_: _spawn_detached(
-                    [os.path.join(config_home(), "hypr", "sound.sh"), "--anchor", "southeast"]
+                lambda btn: self._open_bar_menu(
+                    btn,
+                    "audio",
+                    "southeast",
+                    [os.path.join(config_home(), "hypr", "sound.sh"), "--anchor", "southeast"],
                 ),
             )
             audio_btn.connect("button-press-event", self._on_audio_button_press)
@@ -3687,12 +4153,15 @@ def run_bar_daemon():
             net_btn.set_tooltip_text("Click to change the network")
             net_btn.connect(
                 "clicked",
-                lambda *_: _spawn_detached(
+                lambda btn: self._open_bar_menu(
+                    btn,
+                    "network",
+                    "southeast",
                     [
                         os.path.join(config_home(), "hypr", "network-manager.sh"),
                         "--anchor",
                         "southeast",
-                    ]
+                    ],
                 ),
             )
 
@@ -3707,8 +4176,11 @@ def run_bar_daemon():
             bt_btn.set_tooltip_text("Bluetooth: click to pair or connect")
             bt_btn.connect(
                 "clicked",
-                lambda *_: _spawn_detached(
-                    [os.path.join(config_home(), "hypr", "bluetooth.sh"), "--anchor", "southeast"]
+                lambda btn: self._open_bar_menu(
+                    btn,
+                    "bluetooth",
+                    "southeast",
+                    [os.path.join(config_home(), "hypr", "bluetooth.sh"), "--anchor", "southeast"],
                 ),
             )
 
@@ -3724,7 +4196,20 @@ def run_bar_daemon():
             root.pack_start(left_pill, False, False, 0)
             root.set_center_widget(center_pill)
             root.pack_end(right_pill, False, False, 0)
-            win.add(root)
+            overlay = Gtk.Overlay()
+            overlay.add(root)
+            drag_da = Gtk.DrawingArea()
+            drag_da.set_app_paintable(True)
+            drag_da.set_no_show_all(True)
+            drag_da.set_visible(False)
+            drag_da.connect("draw", lambda _w, cr, bw=win: self._on_drag_overlay_draw(bw, cr))
+            overlay.add_overlay(drag_da)
+            overlay.set_overlay_pass_through(drag_da, True)
+            win.add(overlay)
+            win._drag_overlay = drag_da
+            win.add_events(Gdk.EventMask.KEY_PRESS_MASK | Gdk.EventMask.FOCUS_CHANGE_MASK)
+            win.connect("key-press-event", self._on_bottom_bar_key_press)
+            win.connect("focus-out-event", self._on_bottom_bar_focus_out)
             win._pills = (left_pill, center_pill, right_pill)
             for p in win._pills:
                 p.connect("size-allocate", lambda _p, _a, w=win: self._schedule_input_shape(w))
@@ -3744,22 +4229,25 @@ def run_bar_daemon():
                 "bluetooth": bt_btn,
                 "notifications": notif_btn,
             }
-            root.show_all()
+            overlay.show_all()
             self._update_bottom_right_card_positions(win)
             _top_vis, bot_vis = compute_bar_visibility(self.hidden, self.cfg)
             if bot_vis:
                 win.show()
             return win
 
-        def _on_updates_button_press(self, _widget, event):
+        def _on_updates_button_press(self, widget, event):
             if event.button == 3:
-                _spawn_detached(
+                self._open_bar_menu(
+                    widget,
+                    "updates",
+                    "southeast",
                     [
                         os.path.join(config_home(), "waybar", "updates.sh"),
                         "menu",
                         "--anchor",
                         "southeast",
-                    ]
+                    ],
                 )
                 return True
             return False
@@ -3971,6 +4459,97 @@ def run_bar_daemon():
             alloc = widget.get_allocation()
             return (coords[0], coords[1], alloc.width, alloc.height)
 
+        def _pill_for_widget(self, widget):
+            w = widget
+            while w is not None:
+                if isinstance(w, PillFrame):
+                    return w
+                w = w.get_parent()
+            return None
+
+        def _record_bar_menu_source(self, widget, button, anchor):
+            """Save the clicked button's pill picture and screen rectangle (#354).
+
+            Returns the environment for the menu process, or None when nothing was saved.
+            """
+            pill = self._pill_for_widget(widget)
+            win = widget.get_toplevel() if widget is not None else None
+            if pill is None or win is None or not pill.get_visible():
+                clear_bar_menu_source()
+                return None
+            try:
+                import cairo
+            except ImportError:
+                clear_bar_menu_source()
+                return None
+            coords = pill.translate_coordinates(win, 0, 0)
+            if coords is None:
+                clear_bar_menu_source()
+                return None
+            alloc = pill.get_allocation()
+            if alloc.width <= 1 or alloc.height <= 1:
+                clear_bar_menu_source()
+                return None
+            mon = getattr(win, "_monitor", None)
+            if mon is not None and hasattr(mon, "get_geometry"):
+                geo = mon.get_geometry()
+                monitor_geom = (geo.x, geo.y, geo.width, geo.height)
+            else:
+                monitor_geom = (0, 0, 0, 0)
+            win_h = win.get_allocation().height
+            if win_h <= 1:
+                win_h = int(self.cfg["bar_height"])
+            ox, oy = bar_pill_screen_origin(pill.edge, monitor_geom, win_h)
+            scale = max(1, int(pill.get_scale_factor()))
+            image = bar_menu_source_image_path()
+            path = bar_menu_source_path()
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            surface = cairo.ImageSurface(
+                cairo.FORMAT_ARGB32, alloc.width * scale, alloc.height * scale
+            )
+            surface.set_device_scale(scale, scale)
+            cr = cairo.Context(surface)
+            # The pill draws in its own coordinates, whose origin is its allocation origin.
+            cr.translate(-alloc.x, -alloc.y)
+            pill.draw(cr)
+            fd, tmp_png = tempfile.mkstemp(prefix=".menu-source-", suffix=".png",
+                                          dir=os.path.dirname(image))
+            os.close(fd)
+            try:
+                surface.write_to_png(tmp_png)
+                os.replace(tmp_png, image)
+            except Exception:
+                try:
+                    os.unlink(tmp_png)
+                except OSError:
+                    pass
+                raise
+            record = {
+                "button": button,
+                "anchor": anchor,
+                "x": int(ox + coords[0]),
+                "y": int(oy + coords[1]),
+                "width": int(alloc.width),
+                "height": int(alloc.height),
+                "monitor_x": int(monitor_geom[0]),
+                "monitor_y": int(monitor_geom[1]),
+                "monitor": self._monitor_name(mon) if mon is not None else "",
+                "scale": scale,
+                "image": os.path.basename(image),
+                "written_at": time.time(),
+            }
+            _atomic_write_text(path, json.dumps(record, indent=2, sort_keys=True) + "\n")
+            return {BAR_MENU_SOURCE_ENV: path}
+
+        def _open_bar_menu(self, widget, button, anchor, cmd):
+            extra = None
+            try:
+                extra = self._record_bar_menu_source(widget, button, anchor)
+            except Exception:
+                clear_bar_menu_source()
+                extra = None
+            _spawn_detached(cmd, extra)
+
         def _screen_rect_for_widget(self, win, widget):
             local = self._window_rect_for_widget(win, widget)
             if local is None:
@@ -3984,14 +4563,122 @@ def run_bar_daemon():
                 ox, oy = 0, 0
             return (ox + local[0], oy + local[1], local[2], local[3])
 
-        def _clear_drag_visuals(self, bw):
+        def _clear_drag_visuals(self, bw, clear_ghost=False):
             if bw is None:
                 return
             if getattr(bw, "_new_ws_widget", None) is not None:
                 bw._new_ws_widget.set_visible(False)
                 bw._new_ws_widget.get_style_context().remove_class("hover")
             for wdg in getattr(bw, "_ws_widgets", {}).values():
-                wdg.get_style_context().remove_class("drag-hover")
+                ctx = wdg.get_style_context()
+                if ctx.has_class("drag-hover"):
+                    ctx.remove_class("drag-hover")
+                    wdg.queue_draw()
+            if clear_ghost:
+                for _wid, card_ev in getattr(bw, "_card_widgets", {}).values():
+                    child = card_ev.get_child() if hasattr(card_ev, "get_child") else None
+                    if child is not None:
+                        child.get_style_context().remove_class("drag-source-ghost")
+
+        def _set_source_card_ghost(self, bw, addr, ghost):
+            if bw is None or not addr:
+                return
+            entry = getattr(bw, "_card_widgets", {}).get(addr)
+            if not entry:
+                return
+            _wid, card_ev = entry
+            child = card_ev.get_child() if hasattr(card_ev, "get_child") else None
+            if child is None:
+                return
+            ctx = child.get_style_context()
+            if ghost:
+                ctx.add_class("drag-source-ghost")
+            else:
+                ctx.remove_class("drag-source-ghost")
+
+        def _on_drag_overlay_draw(self, bw, cr):
+            if bw is not self._drag_anim_win or not self.drag_anim.is_active:
+                return False
+            _draw_held_drag_card(
+                cr, self.drag_anim, self.cfg, self.palette, self.border_angle_deg
+            )
+            return False
+
+        def _ensure_drag_anim_timer(self, bw):
+            self._drag_anim_win = bw
+            overlay = getattr(bw, "_drag_overlay", None)
+            if overlay is not None:
+                overlay.set_visible(True)
+                overlay.queue_draw()
+            self._drag_anim_last_ts = time.monotonic()
+            if not self._drag_anim_timer_id:
+                self._drag_anim_timer_id = GLib.timeout_add(16, self._tick_drag_anim)
+
+        def _tick_drag_anim(self):
+            now = time.monotonic()
+            dt = max(0.001, min(0.05, now - self._drag_anim_last_ts))
+            self._drag_anim_last_ts = now
+            still_running = self.drag_anim.step(dt)
+            bw = self._drag_anim_win
+            overlay = getattr(bw, "_drag_overlay", None) if bw is not None else None
+            if still_running:
+                if overlay is not None:
+                    overlay.queue_draw()
+                return GLib.SOURCE_CONTINUE
+            self._finish_drag_animation(bw)
+            return GLib.SOURCE_REMOVE
+
+        def _finish_drag_animation(self, bw=None):
+            if self._drag_anim_timer_id:
+                try:
+                    GLib.source_remove(self._drag_anim_timer_id)
+                except Exception:
+                    pass
+                self._drag_anim_timer_id = 0
+            target_bw = bw if bw is not None else self._drag_anim_win
+            self.drag_anim.reset()
+            self._drag_meta = None
+            if target_bw is not None:
+                self._clear_drag_visuals(target_bw, clear_ghost=True)
+                overlay = getattr(target_bw, "_drag_overlay", None)
+                if overlay is not None:
+                    overlay.set_visible(False)
+                    overlay.queue_draw()
+            self._drag_anim_win = None
+            if self._pending_ws_rebuild:
+                self._pending_ws_rebuild = False
+                self._rebuild_workspaces()
+
+        def _cancel_active_drag(self, bw, animate=True):
+            was_dragging = self.drag.active and self.drag.dragging
+            self.drag.cancel()
+            self._drag_meta = None
+            self._clear_drag_visuals(bw, clear_ghost=(not animate or not was_dragging))
+            if animate and was_dragging and self.drag_anim.is_active:
+                self.drag_anim.begin_cancel()
+                self._ensure_drag_anim_timer(bw)
+            else:
+                self._finish_drag_animation(bw)
+
+        def _on_bottom_bar_key_press(self, bw, event):
+            if event.keyval == Gdk.KEY_Escape and self.drag.active:
+                self._cancel_active_drag(bw, animate=True)
+                return True
+            return False
+
+        def _on_bottom_bar_focus_out(self, bw, _event):
+            if self.drag.active and self.drag.dragging:
+                self._cancel_active_drag(bw, animate=True)
+            return False
+
+        def _resolve_drop_target_rect(self, bw, ws_rects, card_rects, new_rect):
+            if self.drag.hover_new_workspace and new_rect is not None:
+                return new_rect
+            if self.drag.hover_workspace is not None:
+                return ws_rects.get(self.drag.hover_workspace)
+            if self.drag.hover_swap_direction in ("l", "r") and self.drag.hover_swap_address:
+                return card_rects.get(self.drag.hover_swap_address)
+            return None
 
         def _sync_taskbar_geometry(self):
             self.geom.windows.clear()
@@ -4108,6 +4795,9 @@ def run_bar_daemon():
             return GLib.SOURCE_REMOVE
 
         def _rebuild_workspaces(self):
+            if self.drag.active and self.drag.dragging:
+                self._pending_ws_rebuild = True
+                return
             remembered = read_minimized_origins()
             active_mon_count = len(self.windows_by_monitor)
             dx, dy = self.shifter.offset_for_time(time.monotonic())
@@ -4201,24 +4891,37 @@ def run_bar_daemon():
                             card_ctx.add_class("minimized")
                         if addr in self.hypr.urgent_addresses:
                             card_ctx.add_class("urgent")
+                        if (
+                            self.drag_anim.phase == "canceling"
+                            and self.drag_anim.address == addr
+                        ):
+                            card_ctx.add_class("drag-source-ghost")
 
-                        pixbuf = self._resolve_app_icon_pixbuf(
-                            client.get("class") or client.get("initialClass") or "", 16
-                        )
+                        app_cls = client.get("class") or client.get("initialClass") or ""
+                        pixbuf = self._resolve_app_icon_pixbuf(app_cls, 16)
                         if pixbuf is not None:
                             card_box.pack_start(Gtk.Image.new_from_pixbuf(pixbuf), False, False, 0)
+                        card_label_text = ""
                         if card_max_chars > 0 or pixbuf is None:
                             eff_chars = max(5, card_max_chars)
-                            lbl = Gtk.Label(
-                                label=truncate_title(
-                                    client.get("title") or client.get("class") or addr,
-                                    eff_chars,
-                                )
+                            card_label_text = truncate_title(
+                                client.get("title") or client.get("class") or addr,
+                                eff_chars,
                             )
+                            lbl = Gtk.Label(label=card_label_text)
                             lbl.set_ellipsize(3)
                             lbl.set_max_width_chars(eff_chars)
                             card_box.pack_start(lbl, False, False, 0)
                         card_ev.add(card_box)
+
+                        card_meta = {
+                            "label": card_label_text,
+                            "icon_class": app_cls,
+                            "pixbuf": pixbuf,
+                            "active_window": addr == self.hypr.active_window_address,
+                            "minimized": is_window_minimized(client),
+                            "urgent": addr in self.hypr.urgent_addresses,
+                        }
 
                         def _event_to_win(widget, ev, bw=bot_w):
                             coords = widget.translate_coordinates(bw, int(ev.x), int(ev.y))
@@ -4226,16 +4929,20 @@ def run_bar_daemon():
                                 return (float(coords[0]), float(coords[1]))
                             return (float(ev.x), float(ev.y))
 
-                        def _on_press(widget, ev, a=addr, wid=ws_id, bw=bot_w):
+                        def _on_press(widget, ev, a=addr, wid=ws_id, bw=bot_w, meta=card_meta):
                             self._hide_hover_preview()
                             if ev.button == 1 and self.cfg.get("chrome_dnd", True):
+                                if self.drag_anim.is_active:
+                                    self._finish_drag_animation(bw)
                                 lx, ly = _event_to_win(widget, ev, bw)
                                 self.drag.begin(a, wid, lx, ly)
+                                self._drag_meta = meta
                             return True
 
                         def _on_motion(widget, ev, bw=bot_w):
                             if not self.drag.active:
                                 return False
+                            was_dragging = self.drag.dragging
                             lx, ly = _event_to_win(widget, ev, bw)
                             ws_rects = {
                                 wid: self._window_rect_for_widget(bw, wdg)
@@ -4249,6 +4956,48 @@ def run_bar_daemon():
                             card_rects = {k: v for k, v in card_rects.items() if v}
                             new_rect = self._window_rect_for_widget(bw, bw._new_ws_widget)
                             self.drag.update(lx, ly, ws_rects, card_rects, new_rect)
+                            if self.drag.dragging:
+                                if not was_dragging:
+                                    origin_rect = card_rects.get(self.drag.address) or (
+                                        lx - 60.0,
+                                        max(2.0, ly - 11.0),
+                                        120.0,
+                                        22.0,
+                                    )
+                                    bw_alloc = bw.get_allocation()
+                                    meta = self._drag_meta or {}
+                                    self.drag_anim.start_drag(
+                                        self.drag.address,
+                                        self.drag.source_workspace,
+                                        origin_rect,
+                                        lx,
+                                        ly,
+                                        max(1.0, float(bw_alloc.width)),
+                                        max(1.0, float(bw_alloc.height)),
+                                        label=meta.get("label", ""),
+                                        icon_class=meta.get("icon_class", ""),
+                                        pixbuf=meta.get("pixbuf"),
+                                        active_window=meta.get("active_window", False),
+                                        minimized=meta.get("minimized", False),
+                                        urgent=meta.get("urgent", False),
+                                        press_x=self.drag.start_x,
+                                        press_y=self.drag.start_y,
+                                    )
+                                    self._set_source_card_ghost(bw, self.drag.address, True)
+                                    self._ensure_drag_anim_timer(bw)
+                                swap_rect = (
+                                    card_rects.get(self.drag.hover_swap_address)
+                                    if self.drag.hover_swap_address
+                                    else None
+                                )
+                                self.drag_anim.update_pointer(
+                                    lx,
+                                    ly,
+                                    hover_workspace=self.drag.hover_workspace,
+                                    hover_new_workspace=self.drag.hover_new_workspace,
+                                    hover_swap_direction=self.drag.hover_swap_direction,
+                                    insertion_rect=swap_rect,
+                                )
                             if bw._new_ws_widget is not None:
                                 bw._new_ws_widget.set_visible(self.drag.dragging)
                                 ctx = bw._new_ws_widget.get_style_context()
@@ -4258,32 +5007,70 @@ def run_bar_daemon():
                                     ctx.remove_class("hover")
                             for wid, wdg in bw._ws_widgets.items():
                                 ctx = wdg.get_style_context()
-                                if self.drag.hover_workspace == wid:
+                                had_hover = ctx.has_class("drag-hover")
+                                want_hover = self.drag.hover_workspace == wid
+                                if want_hover and not had_hover:
                                     ctx.add_class("drag-hover")
-                                else:
+                                    wdg.queue_draw()
+                                elif not want_hover and had_hover:
                                     ctx.remove_class("drag-hover")
+                                    wdg.queue_draw()
                             return True
 
                         def _on_release(_w, ev, a=addr, bw=bot_w, sh=taskbar_sh):
                             was_dragging = self.drag.active and self.drag.dragging
                             if was_dragging:
+                                ws_rects = {
+                                    wid: self._window_rect_for_widget(bw, wdg)
+                                    for wid, wdg in bw._ws_widgets.items()
+                                }
+                                ws_rects = {k: v for k, v in ws_rects.items() if v}
+                                card_rects = {
+                                    ca: self._window_rect_for_widget(bw, c_wdg)
+                                    for ca, (_wid, c_wdg) in bw._card_widgets.items()
+                                }
+                                card_rects = {k: v for k, v in card_rects.items() if v}
+                                new_rect = self._window_rect_for_widget(bw, bw._new_ws_widget)
+                                target_rect = self._resolve_drop_target_rect(
+                                    bw, ws_rects, card_rects, new_rect
+                                )
                                 action = self.drag.finish(list(bw._ws_widgets.keys()))
+                                self._drag_meta = None
                                 self._clear_drag_visuals(bw)
                                 for cmd in action.hyprctl_commands():
                                     hyprctl_dispatch(cmd[0], cmd[1] if len(cmd) > 1 else "")
                                 if action.kind != "none":
+                                    if self.drag_anim.is_active:
+                                        self.drag_anim.begin_settle(target_rect)
+                                        self._ensure_drag_anim_timer(bw)
                                     record_last_action(f"drag {action.kind} {a}")
                                     GLib.timeout_add(80, self._refresh_hyprland_snapshot_once)
+                                else:
+                                    if self.drag_anim.is_active:
+                                        self.drag_anim.begin_cancel()
+                                        self._ensure_drag_anim_timer(bw)
+                                    else:
+                                        self._clear_drag_visuals(bw, clear_ghost=True)
+                                if self._pending_ws_rebuild:
+                                    self._pending_ws_rebuild = False
+                                    self._rebuild_workspaces()
                                 return True
                             self.drag.cancel()
-                            self._clear_drag_visuals(bw)
+                            self._drag_meta = None
+                            self._clear_drag_visuals(bw, clear_ghost=True)
                             if ev.button in (1, 2, 3):
                                 _spawn_detached([sh, a, str(ev.button)])
                             return True
 
+                        def _on_grab_broken(_w, _ev, bw=bot_w):
+                            if self.drag.active:
+                                self._cancel_active_drag(bw, animate=True)
+                            return False
+
                         card_ev.connect("button-press-event", _on_press)
                         card_ev.connect("motion-notify-event", _on_motion)
                         card_ev.connect("button-release-event", _on_release)
+                        card_ev.connect("grab-broken-event", _on_grab_broken)
                         card_ev.connect(
                             "enter-notify-event",
                             lambda _w, _e, c=client, bw=bot_w, cw=card_ev: (
@@ -4943,3 +5730,5 @@ if __name__ == "__main__":
     if "run" in sys.argv[1:]:
         install_early_signal_guards()
     raise SystemExit(main())
+
+

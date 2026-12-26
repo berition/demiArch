@@ -38,3 +38,13 @@ end
 
 -- borders-plus-plus: an extra border around each window, with the plugin's own defaults, as
 -- on berition. Nothing to set.
+
+-- demiarch-cursor: matugen-themed cursor with smooth SDF shape morphing.
+if loaded("plugin.demiarch_cursor.enabled") then
+  hl.config({ plugin = { demiarch_cursor = {
+    enabled = true,
+    size = 24,
+    morph_ms = 160,
+    fps = 60,
+  } } })
+end

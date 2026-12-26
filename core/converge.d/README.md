@@ -15,3 +15,7 @@ Each script:
   file that differs before replacing it.
 
 A script that fails is reported and converge carries on with the rest.
+
+`demiarch converge --list` lists the modules. `demiarch converge --only MODULE` runs only
+the named modules, and `--skip MODULE` leaves them out (demiArch #352). The same options
+work on `demiarch rebuild` and `demiarch update`.

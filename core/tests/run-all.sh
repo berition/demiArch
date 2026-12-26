@@ -1,0 +1,178 @@
+#!/usr/bin/env bash
+# Unified offline test runner: runs every core/tests/run-*-tests.sh suite and every standalone
+# core/tests/test-*.sh / test-*.py that no suite runs, one after another, with one line per entry.
+#
+#   core/tests/run-all.sh                    run every registered entry
+#   core/tests/run-all.sh --list             print the registered entry names, one per line
+#   core/tests/run-all.sh --filter PATTERN   run only entries whose name matches PATTERN
+#   core/tests/run-all.sh --help
+#
+# PATTERN is a substring of the entry name, or a glob when it contains *, ? or [.
+#
+# Not registered, on purpose:
+#   live-smoke.sh              needs a live Hyprland session or VM
+#   run-vm-install.sh          slow QEMU install, needs qemu and the network
+#   check-hyprland-config.sh   needs Hyprland installed
+#   check-aur-live.sh          needs the internet
+#   test-displays-app-289.py   run by test-display.sh inside run-desktop-tests.sh
+#
+# Output: "PASS name 1.2s" or "FAIL name 1.2s (exit N, log PATH)" plus the last lines of that
+# log, then "Passed: X, Failed: Y, Total: Z". Exit 0 when every entry passed, 1 otherwise
+# (also when --filter matches nothing).
+#
+# DEMIARCH_RUN_ALL_LOG_DIR  where entry logs are kept (default: a new temporary directory)
+set -uo pipefail
+
+tests_directory=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+repo=$(cd "$tests_directory/../.." && pwd)
+
+# The run-*-tests.sh suites.
+suites=(
+  run-aur-tests
+  run-bootstrap-tests
+  run-desktop-tests
+  run-hardware-tests
+  run-install-plan-tests
+  run-iso-tests
+  run-plugin-tests
+  run-update-tests
+  run-wizard-tests
+)
+
+# Standalone tests that no run-*-tests.sh runs.
+standalone=(
+  test-app-launcher
+  test-config-errors
+  test-demiarch-bar-278
+  test-demiarch-bar-startup
+  test-gtk-updater
+  test-installer-channel-200
+  test-ly-sessions-236
+  test-magic-lamp-279
+  test-native-gtk-menus
+  test-noconfirm-229
+  test-session-daemons
+  test-session-log-233
+  test-test-runners
+  test-update-confirm-207
+)
+
+usage() {
+  cat <<'EOF'
+Usage: core/tests/run-all.sh [--list] [--filter PATTERN] [--help]
+
+Runs the core/tests/run-*-tests.sh suites and the standalone core/tests/test-* scripts
+that no suite runs. live-smoke.sh is not part of this offline run.
+
+  --list             print the registered entry names, one per line, and exit 0
+  --filter PATTERN   run only entries whose name matches PATTERN: a substring, or a
+                     glob when PATTERN contains *, ? or [
+  -h, --help         show this help
+
+Each entry prints "PASS name SECONDS" or "FAIL name SECONDS" with the tail of its log.
+The last line is "Passed: X, Failed: Y, Total: Z". Exit 0 when all passed, 1 otherwise
+(also when --filter matches nothing).
+EOF
+}
+
+die() { echo "run-all.sh: $*" >&2; exit 1; }
+
+list_only=0
+filter=''
+filter_given=0
+while (( $# )); do
+  case $1 in
+    --list) list_only=1 ;;
+    --filter)
+      (( $# >= 2 )) || die "--filter needs a pattern"
+      filter=$2; filter_given=1; shift ;;
+    --filter=*) filter=${1#--filter=}; filter_given=1 ;;
+    -h|--help) usage; exit 0 ;;
+    *) usage >&2; die "unknown option $1" ;;
+  esac
+  shift
+done
+
+# matches NAME: NAME matches the filter (everything matches when no filter was given).
+matches() {
+  local name=$1
+  (( filter_given )) || return 0
+  # The unquoted right-hand side is the glob match.
+  # shellcheck disable=SC2053
+  case $filter in
+    *'*'*|*'?'*|*'['*) [[ $name == $filter ]] ;;
+    *) [[ $name == *"$filter"* ]] ;;
+  esac
+}
+
+# entry_path NAME: the script for an entry, .sh first, then .py. With
+# DEMIARCH_RUN_ALL_REGISTRY (used by test-test-runners.sh) the path comes from that file.
+entry_path() {
+  if [[ -n ${DEMIARCH_RUN_ALL_REGISTRY:-} ]]; then
+    awk -F '\t' -v n="$1" '$1 == n { print $2; exit }' "$DEMIARCH_RUN_ALL_REGISTRY"
+    return
+  fi
+  if [[ -f $tests_directory/$1.sh ]]; then printf '%s' "$tests_directory/$1.sh"
+  elif [[ -f $tests_directory/$1.py ]]; then printf '%s' "$tests_directory/$1.py"
+  fi
+}
+
+entries=()
+if [[ -n ${DEMIARCH_RUN_ALL_REGISTRY:-} ]]; then
+  [[ -r $DEMIARCH_RUN_ALL_REGISTRY ]] || die "cannot read $DEMIARCH_RUN_ALL_REGISTRY"
+  while IFS=$'\t' read -r name _; do
+    [[ -n $name && $name != \#* ]] || continue
+    matches "$name" && entries+=("$name")
+  done < "$DEMIARCH_RUN_ALL_REGISTRY"
+else
+  for name in "${suites[@]}" "${standalone[@]}"; do
+    matches "$name" && entries+=("$name")
+  done
+fi
+
+if (( list_only )); then
+  (( ${#entries[@]} )) && printf '%s\n' "${entries[@]}"
+  exit 0
+fi
+
+if (( ${#entries[@]} == 0 )); then
+  echo "run-all.sh: --filter '$filter' matched no entries" >&2
+  echo "Passed: 0, Failed: 0, Total: 0"
+  exit 1
+fi
+
+log_dir=${DEMIARCH_RUN_ALL_LOG_DIR:-}
+if [[ -z $log_dir ]]; then
+  log_dir=$(mktemp -d "${TMPDIR:-/tmp}/demiarch-run-all.XXXXXX") || die "cannot create a log directory"
+fi
+mkdir -p "$log_dir" || die "cannot create $log_dir"
+
+now() { printf '%s' "${EPOCHREALTIME/,/.}"; }
+
+passed=0 failed=0
+for name in "${entries[@]}"; do
+  path=$(entry_path "$name")
+  log=$log_dir/$name.log
+  start=$(now)
+  rc=0
+  if [[ -z $path ]]; then
+    echo "missing: $tests_directory/$name.sh or .py" > "$log"
+    rc=127
+  elif [[ $path == *.py ]]; then
+    (cd "$repo" && python3 "$path") > "$log" 2>&1 || rc=$?
+  else
+    (cd "$repo" && bash "$path") > "$log" 2>&1 || rc=$?
+  fi
+  elapsed=$(awk -v a="$start" -v b="$(now)" 'BEGIN { printf "%.1f", b - a }')
+  if (( rc == 0 )); then
+    printf 'PASS %s %ss\n' "$name" "$elapsed"
+    passed=$(( passed + 1 ))
+  else
+    printf 'FAIL %s %ss (exit %s, log %s)\n' "$name" "$elapsed" "$rc" "$log"
+    tail -n 15 "$log" | sed 's/^/    /'
+    failed=$(( failed + 1 ))
+  fi
+done
+
+echo "Passed: $passed, Failed: $failed, Total: $(( passed + failed ))"
+(( failed == 0 ))
