@@ -2,7 +2,7 @@
 
 Funnel-warp minimize and restore animation for Hyprland (`~/.config/hypr/magic-lamp.py`), integrated with `minimize.sh` and `demiarch-bar`.
 
-> **Disabled by default in v0.1.24 'Niveus'.** Normal minimize and restore run without the funnel animation, and `minimize.sh` does not start `magic-lamp.py` at all. The animation and its code are kept intact so it can be re-enabled and fleshed out after v0.1.24.
+> **Disabled by default in v0.1.24 'Paratus'.** Normal minimize and restore run without the funnel animation, and `minimize.sh` does not start `magic-lamp.py` at all. The animation and its code are kept intact so it can be re-enabled and fleshed out after v0.1.24.
 >
 > To opt in, either set `DEMIARCH_MAGIC_LAMP=1` in the session environment, or write `"enabled": true` to `~/.config/demiarch/magic-lamp.json`, for example with `~/.config/hypr/magic-lamp.py enable`. `DEMIARCH_MAGIC_LAMP=0` turns it off again even when the config enables it, and `DEMIARCH_MAGIC_LAMP_DISABLE=1` always skips it.
 

@@ -118,6 +118,12 @@ the stick.
 The desktop choices are described in the
 [README](../README.md#desktop-choices).
 
+To install staging or an older release instead of the latest stable
+release, pick **Advanced: choose a version** on the welcome page. It offers
+**Stable (main)**, **Staging**, recent release tags, and a typed tag. From a
+rescue shell, `demiarch-live --channel staging` or
+`demiarch-live --version vX.Y.Z` does the same.
+
 ## Option B — Install from an official Arch Linux ISO
 
 The demiArch installer also runs from the official
@@ -152,6 +158,17 @@ install anywhere else.
    The bootstrap downloads one pinned release of demiArch, checks its
    SHA-256, and starts the same guided installer as the netinstall stick.
    Nothing is erased until you type `erase`.
+
+   Without `--channel`, `--version` or `--choose`, the installer asks
+   whether to install stable (the latest release), staging, or a specific
+   release tag. To choose beforehand:
+
+   ```
+   curl -fsSL https://raw.githubusercontent.com/berition/demiArch/main/install.sh \
+     | bash -s -- --channel staging
+   curl -fsSL https://raw.githubusercontent.com/berition/demiArch/main/install.sh \
+     | bash -s -- --version v0.1.23
+   ```
 
 ## If something goes wrong
 
