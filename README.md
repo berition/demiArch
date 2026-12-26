@@ -48,10 +48,10 @@ machine — before you confirm.
 - **Hardware picked for you.** CPU microcode and graphics drivers (NVIDIA,
   AMD, or Intel, including laptops with two GPUs) are chosen from the
   hardware that is detected.
-- **A desktop that looks finished.** Floating Waybar pills, native GTK3
+- **A desktop that looks finished.** Floating `demiarch-bar` pills, native GTK3
   settings apps, and colors generated from your wallpaper.
 
-## What's in v0.1.21
+## What's in v0.1.24 'Paratus'
 
 ### One desktop, two modes: Floating and Tiling
 
@@ -70,7 +70,7 @@ taskbar, and the global app menu of the focused app in the top panel.
 
 <em>Floating mode, with a floating Nautilus window.</em>
 
-### Six floating Waybar pills, plus per-workspace taskbar pills
+### Six floating `demiarch-bar` pills, plus per-workspace taskbar pills
 
 Two transparent bars carry six floating pills, each anchored flush to a
 screen edge:
@@ -106,7 +106,9 @@ they read as one piece.
   or set any wallpaper, choose which ones rotate, and import new ones.
   Pictures and videos (`.mp4`, `.mov`, `.webm`, `.mkv`, played by
   `mpvpaper`) both work, and [matugen](https://github.com/InioX/matugen)
-  recolors the desktop to match.
+  recolors the desktop to match. **Add Wallpaper** imports files, and
+  pictures or videos dropped onto the window are imported the same way.
+  A **motionbgs.com** button opens that site in the default browser.
 - **Network Manager** — a native Python + GTK3 window for Wi-Fi, wired
   connections, VPNs, and saved profiles. From the network pill it opens as a
   bottom-right corner panel; from the Settings Hub or the app launcher it
@@ -123,7 +125,7 @@ they read as one piece.
   (5 by default). Each startup item can be turned on or off, and can open on
   a chosen workspace (1 to 10, or the current workspace). The window has two
   parts: **Startup apps**, which picks from the installed applications
-  (`.desktop` entries, like the rofi app drawer, so the launch command and its
+  (`.desktop` entries, like the app launcher, so the launch command and its
   flags come from the entry), and **Startup commands**, which keeps raw
   command entries that can be added, edited, turned on or off, and removed.
   Items saved before the split stay Startup commands. The same settings are
@@ -139,6 +141,7 @@ they read as one piece.
   `startup.sh enable ID`,
   `startup.sh disable ID`,
   `startup.sh workspace ID N|current`,
+  `startup.sh wait-on-login ID on|off`,
   `startup.sh start-workspace [N]`,
   `startup.sh workspace-count [N]`,
   `startup.sh apply` (and `startup.sh apply --dry-run` to print the plan
@@ -149,12 +152,42 @@ they read as one piece.
   Settings live in `~/.config/demiarch/startup.json`. The last action is
   `~/.local/state/demiarch/startup-last`. Session pieces such as the bar
   and wallpaper still start from `autostart.lua`.
+  Each Startup app card has a **Wait on login** toggle, on by default: the
+  login loading screen waits until that app has a window. Startup commands
+  are not waited for.
+- **Windows** — a native GTK3 menu with two settings, **Title bars** and
+  **Focus on hover**. Each can apply to `floating`, `tiling`, `both`, or
+  `never`. Title bars default to Floating, and focus on hover defaults to
+  Tiling. On the command line: `~/.config/hypr/windows.sh status`,
+  `windows.sh get [title-bars|focus-on-hover]`, and
+  `windows.sh set SETTING VALUE` (`--dry-run` only prints the change).
+- **Notifications** — a native GTK3 menu that chooses where swaync shows
+  notification popups: `bottom-right` (the default), `top-right`,
+  `bottom-left`, `top-left`, `top-center`, or `bottom-center`. On the
+  command line: `~/.config/hypr/notifications.sh status`,
+  `notifications.sh get`, and `notifications.sh set POSITION`.
+- **Update** — a native GTK3 updater window (`demiarch-updater.py`, started
+  by `updater.sh`). The Settings Hub opens it centered; the bar's update
+  badge opens it anchored next to the tray.
+
+### Login loading screen
+
+At every login, one animated loading screen (`loading.py`, started by
+`loading.sh`) shows the `dA` mark and a loading indicator in the wallpaper
+colors while the desktop comes up. It ends when the desktop is ready, on
+Esc, any key or a click, or after 15 seconds. It also waits for the enabled
+Startup apps that have **Wait on login** on. On the first login after a
+fresh install, the same screen stays up while the first-login setup builds
+the icon theme and the Hyprland plugins, and its status text changes in
+place. `loading.sh off` turns it off, and `loading.sh on` turns it back on.
 
 ### Menus, icons, and polish
 
-- **Corner-anchored Rofi menus.** Menus opened from a bar button (Apps,
-  Settings, Power) sit flush in the true screen corner over the bar, with
-  only the inner corner rounded. Keyboard-launched menus stay centered. The
+- **Corner-anchored GTK3 menus.** The app launcher (`app-launcher.py`,
+  `launcher.sh`) and the menus (`demiarch_menu.py`) are native GTK3. Menus
+  opened from a bar button (Apps, Settings, Power) sit flush in the true
+  screen corner over the bar, with only the inner corner rounded.
+  Keyboard-launched menus stay centered. The
   selected row is filled with the matugen accent gradient, from `primary`
   to `tertiary`, with dark text, so it is easy to spot.
 
@@ -165,13 +198,15 @@ they read as one piece.
 <em>The `dA` Settings Hub, opened as a corner-anchored Rofi menu.</em>
 
 - **Wallpaper-driven colors.** matugen generates the palette from the
-  current wallpaper for Hyprland, Waybar, Rofi, SwayNC, Ghostty, and more.
+  current wallpaper for Hyprland, the bar, the GTK3 menus, SwayNC, Ghostty,
+  and more.
   `Super+Alt+B` goes to the next wallpaper, `Super+Alt+C` takes colors from
   what is on the screen.
-- **`Papirus-Dark` icons** for GTK 3/4 apps, gsettings, and Rofi.
+- **`Papirus-Dark` icons** for GTK 3/4 apps and gsettings.
 - **Maple Mono NF**, in its cursive (italic) face across the desktop UI,
   upright in terminals.
-- **SwayNC notifications** at the top center of the screen.
+- **SwayNC notifications** at the bottom right of the screen by default,
+  or in another corner chosen in **Notifications**.
 - **`fastfetch` with the `dA` logo**, shown in a diagonal gradient of your
   wallpaper colors. The logo comes in a 9-line and an 8-line version, picked
   to line up with the info rows on your machine.
@@ -311,7 +346,10 @@ demiarch update
 tool by name. It follows your update channel: `main` (the latest stable
 release, the default) or `staging` (the staging branch). Switch with
 `demiarch channel set staging` or `demiarch channel set main`, or from the
-`dA` Settings Hub under **Update channel**.
+`dA` Settings Hub under **Update channel**. To follow another branch for one
+run only, without changing the saved channel, use
+`demiarch update --choose-branch`: it lists the repository's branches and
+follows the one you pick. It needs a terminal.
 
 It updates demiArch itself, upgrades system packages (pacman lists the
 changes and asks first), refreshes your desktop settings, and then says in
@@ -645,8 +683,12 @@ and firmware stay current. demiArch releases do not need a new ISO: each
 boot downloads `install.sh` from `main`, which pins and verifies the
 current release.
 
-On the welcome page, *Advanced: choose a version* lists recent releases
-(also `demiarch-live --list-versions` and `demiarch-live --version <tag>`).
+On the welcome page, *Advanced: choose a version* offers **Stable (main)**,
+**Staging**, recent release tags, or a typed tag (also
+`demiarch-live --list-versions`, `demiarch-live --channel main|staging`, and
+`demiarch-live --version <tag>`). A chosen channel or tag is passed on to
+`install.sh` as `--channel` or `--version`, so the installer does not ask
+again.
 A release's `install.sh` is the one published with its tag, and it pins
 the release before it (see [RELEASING.md](RELEASING.md)), so the screen
 after the download says which release will be installed. Options after `--`
@@ -670,9 +712,9 @@ iso/build.sh --check-only      # no root or archiso: checks the overlay and scri
 builds that image on a free runner inside the official `archlinux`
 container and uploads the ISO and checksum as an artifact. Run it from the
 Actions tab with *publish_release* ticked to replace the files on the
-rolling `iso-latest` release. That workflow also attaches a copy named
-`demiarch-netinstall-x86_64.iso`, so the download URL does not change when
-the image is rebuilt. Changes under `iso/` run only the quick checks.
+rolling `iso-latest` release. The published files keep the dated name,
+`demiarch-netinstall-YYYY.MM.DD-x86_64.iso` and its `.sha256`. Changes under
+`iso/` run only the quick checks.
 
 ## Development
 
