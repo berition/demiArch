@@ -1147,6 +1147,10 @@ def create_launcher_window(
             self.set_size_request(self._width, self._height)
             self.resize(self._width, self._height)
             self._place()
+            refresh = getattr(self, "_demiarch_clearance_refresh", None)
+            if refresh is not None and self.get_mapped():
+                # Report the drawer again at its new corner while it stays open (#384).
+                refresh()
 
         def prewarm_icons(self):
             for app in self.all_apps:

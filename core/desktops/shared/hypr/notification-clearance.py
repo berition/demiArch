@@ -25,6 +25,8 @@ import glob
 import json
 import os
 import select
+import stat
+import tempfile
 import signal
 import socket
 import subprocess
@@ -59,12 +61,61 @@ def normalize_anchor(value):
     return key if key in ANCHOR_EDGES else "center"
 
 
+def _private_dir_ok(path, create=True):
+    """True when path is a real directory (not a symlink) owned by this user with mode 0700.
+
+    Creates it with mode 0700 when missing. An existing directory owned by this user that
+    grants group or other access is tightened to 0700; a symlink, a non-directory, or a
+    directory owned by someone else is refused.
+    """
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        if not create:
+            return False
+        try:
+            os.mkdir(path, 0o700)
+        except FileExistsError:
+            pass
+        except OSError:
+            return False
+        try:
+            st = os.lstat(path)
+        except OSError:
+            return False
+    except OSError:
+        return False
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+        return False
+    if st.st_uid != os.geteuid():
+        return False
+    if stat.S_IMODE(st.st_mode) != 0o700:
+        try:
+            os.chmod(path, 0o700)
+            st = os.lstat(path)
+        except OSError:
+            return False
+        if stat.S_ISLNK(st.st_mode) or stat.S_IMODE(st.st_mode) != 0o700:
+            return False
+    return True
+
+
 def runtime_dir():
-    return os.environ.get("XDG_RUNTIME_DIR") or "/tmp"
+    """XDG_RUNTIME_DIR, or a verified private /tmp/demiarch-runtime-<uid> fallback."""
+    runtime = os.environ.get("XDG_RUNTIME_DIR")
+    if runtime:
+        return runtime
+    fallback = f"/tmp/demiarch-runtime-{os.geteuid()}"
+    return fallback if _private_dir_ok(fallback) else None
 
 
 def state_dir():
-    return os.path.join(runtime_dir(), STATE_DIRNAME)
+    """The verified 0700 directory holding panel reports, or None when it is unsafe."""
+    runtime = runtime_dir()
+    if not runtime:
+        return None
+    directory = os.path.join(runtime, STATE_DIRNAME)
+    return directory if _private_dir_ok(directory) else None
 
 
 def config_home():
@@ -86,32 +137,48 @@ def _proc_start(pid):
         return ""
 
 
-def _report_path(window):
-    return os.path.join(state_dir(), f"{os.getpid()}-{id(window):x}.json")
+def _report_path(window, directory=None):
+    directory = directory or state_dir()
+    if not directory:
+        return None
+    return os.path.join(directory, f"{os.getpid()}-{id(window):x}.json")
 
 
 def write_report(window, rect, monitor):
     """rect and monitor are (x, y, w, h) in layout coordinates."""
     directory = state_dir()
+    if not directory:
+        return
+    tmp = None
     try:
-        os.makedirs(directory, exist_ok=True)
-        path = _report_path(window)
-        tmp = f"{path}.{os.getpid()}.tmp"
-        with open(tmp, "w", encoding="utf-8") as fh:
+        path = _report_path(window, directory)
+        fd, tmp = tempfile.mkstemp(prefix=".report-", suffix=".tmp", dir=directory)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
             json.dump({
                 "pid": os.getpid(),
                 "start": _proc_start(os.getpid()),
                 "rect": [int(v) for v in rect],
                 "monitor": [int(v) for v in monitor],
             }, fh)
+        os.chmod(tmp, 0o600)
         os.replace(tmp, path)
+        tmp = None
     except OSError:
         pass
+    finally:
+        if tmp is not None:
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
 
 
 def clear_report(window):
+    path = _report_path(window)
+    if not path:
+        return
     try:
-        os.remove(_report_path(window))
+        os.remove(path)
     except OSError:
         pass
 
@@ -226,6 +293,7 @@ def track(window, anchor, widget=None, enabled=True):
         window._demiarch_clearance_last = None
         return False
 
+    window._demiarch_clearance_refresh = later
     window.connect("map-event", later)
     window.connect("size-allocate", later)
     window.connect("unmap", gone)
@@ -305,7 +373,10 @@ def _alive(pid, start):
 def read_panels():
     """Rectangles reported by live panels; files of dead panels are removed."""
     panels = []
-    for path in glob.glob(os.path.join(state_dir(), "*.json")):
+    directory = state_dir()
+    if not directory:
+        return panels
+    for path in glob.glob(os.path.join(directory, "*.json")):
         try:
             with open(path, encoding="utf-8") as fh:
                 data = json.load(fh)
@@ -430,10 +501,19 @@ def write_offset(side, padding, reload=True):
         pass
     try:
         os.makedirs(os.path.dirname(path), exist_ok=True)
-        tmp = f"{path}.{os.getpid()}.tmp"
-        with open(tmp, "w", encoding="utf-8") as fh:
-            fh.write(text)
-        os.replace(tmp, path)
+        fd, tmp = tempfile.mkstemp(prefix=".demiarch-panel-offset-", suffix=".tmp",
+                                   dir=os.path.dirname(path))
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(text)
+            os.chmod(tmp, 0o644)  # readable by swaync, like the other style files
+            os.replace(tmp, path)
+        except OSError:
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+            raise
     except OSError:
         return False
     if reload:
@@ -449,7 +529,8 @@ def apply_once():
 
 def event_socket():
     sig = os.environ.get("HYPRLAND_INSTANCE_SIGNATURE", "")
-    dirs = [os.path.join(runtime_dir(), "hypr"), "/tmp/hypr"]
+    runtime = runtime_dir()
+    dirs = ([os.path.join(runtime, "hypr")] if runtime else []) + ["/tmp/hypr"]
     if sig:
         for d in dirs:
             p = os.path.join(d, sig, ".socket2.sock")
@@ -464,8 +545,18 @@ def event_socket():
 
 
 def watch():
-    os.makedirs(state_dir(), exist_ok=True)
-    lock = open(os.path.join(runtime_dir(), f"demiarch-panel-clearance.{os.getuid()}.lock"), "w")
+    runtime = runtime_dir()
+    if not runtime or not state_dir():
+        print("notification-clearance: runtime directory is not a private directory of this "
+              "user; not starting", file=sys.stderr)
+        return 1
+    lock_path = os.path.join(runtime, f"demiarch-panel-clearance.{os.getuid()}.lock")
+    try:
+        fd = os.open(lock_path, os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    except OSError as err:
+        print(f"notification-clearance: cannot open lock {lock_path}: {err}", file=sys.stderr)
+        return 1
+    lock = os.fdopen(fd, "w")
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:

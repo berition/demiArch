@@ -286,5 +286,82 @@ check "session daemon table tracks the watcher" \
 check "live session refresh starts the watcher" \
   grep -q 'python3 "$clearance" watch' "$repo/lib/desktop.sh"
 
+
+# ── private runtime and state directories (audit) ─────────────────────────────────────────
+uid=$(id -u)
+fallback=/tmp/demiarch-runtime-$uid
+fallback_preexisting=0
+[[ -e $fallback || -L $fallback ]] && fallback_preexisting=1
+
+fallback_used() {
+  local rt=$work/fallback-home
+  mkdir -p "$rt"
+  env -u XDG_RUNTIME_DIR HOME=$rt XDG_CONFIG_HOME=$rt/.config python3 "$helper" apply || return 1
+  [[ -d $fallback && ! -L $fallback ]] || return 1
+  [[ $(stat -c '%a %u' "$fallback") == "700 $uid" ]] || { stat -c '%a %u' "$fallback"; return 1; }
+  [[ $(stat -c '%a %u' "$fallback/$state_name") == "700 $uid" ]] || { stat -c '%a %u' "$fallback/$state_name"; return 1; }
+}
+state_name=demiarch-panel-clearance
+if (( fallback_preexisting )); then
+  echo "  SKIP  unset XDG_RUNTIME_DIR fallback ($fallback already exists)"
+else
+  check "unset XDG_RUNTIME_DIR uses /tmp/demiarch-runtime-<uid> with mode 0700" fallback_used
+fi
+
+symlink_state_refused() {
+  local rt=$work/sym-run target=$work/sym-target
+  mkdir -p "$rt" "$target"
+  chmod 700 "$target"
+  ln -s "$target" "$rt/$state_name"
+  XDG_RUNTIME_DIR=$rt python3 "$helper" apply || return 1
+  # Nothing is written through the symlink, and the link stays a link.
+  [[ -L $rt/$state_name ]] || return 1
+  [[ -z $(ls -A "$target") ]] || { ls -A "$target"; return 1; }
+  # A report written by a panel does not follow it either.
+  python3 - "$shared/hypr" "$rt" <<'PY' || return 1
+import importlib.machinery, importlib.util, os, sys
+hypr, rt = sys.argv[1:3]
+os.environ["XDG_RUNTIME_DIR"] = rt
+loader = importlib.machinery.SourceFileLoader("nc", os.path.join(hypr, "notification-clearance.py"))
+nc = importlib.util.module_from_spec(importlib.util.spec_from_loader("nc", loader))
+loader.exec_module(nc)
+nc.write_report(object(), (0, 0, 10, 10), (0, 0, 1920, 1080))
+PY
+  [[ -z $(ls -A "$target") ]]
+}
+check "a symlinked state directory is refused and not written through" symlink_state_refused
+
+symlink_lock_refused() {
+  local rt=$work/lock-run victim=$work/lock-victim rc=0
+  mkdir -p "$rt"
+  printf 'untouched\n' > "$victim"
+  ln -s "$victim" "$rt/demiarch-panel-clearance.$uid.lock"
+  XDG_RUNTIME_DIR=$rt timeout 5 python3 "$helper" watch >/dev/null 2>&1 || rc=$?
+  [[ $rc -ne 0 && $rc -ne 124 ]] || { echo "watch rc=$rc"; return 1; }
+  [[ $(cat "$victim") == untouched ]] || return 1
+  [[ -L $rt/demiarch-panel-clearance.$uid.lock ]]
+}
+check "a symlinked lock file is refused and its target is not touched" symlink_lock_refused
+
+foreign_state_tightened() {
+  local rt=$work/mode-run
+  mkdir -p "$rt/$state_name"
+  chmod 755 "$rt/$state_name"
+  XDG_RUNTIME_DIR=$rt python3 "$helper" apply || return 1
+  [[ $(stat -c '%a' "$rt/$state_name") == 700 ]]
+}
+check "an owned state directory with group/other access is tightened to 0700" foreign_state_tightened
+
+offset_mode() {
+  [[ $(stat -c '%a' "$offset") == 644 ]] || { stat -c '%a' "$offset"; return 1; }
+  ! compgen -G "$home/.config/swaync/.demiarch-panel-offset-*" >/dev/null
+}
+check "the offset file is mode 0644 and leaves no temp files" offset_mode
+
+check "app-launcher.py set_anchor() re-reports the drawer when it is mapped" \
+  bash -c 'awk "/def set_anchor\(self, new_anchor\)/ { f = 1 } f && /def prewarm_icons/ { exit } f" "$1" | grep -q "_demiarch_clearance_refresh" && awk "/def set_anchor\(self, new_anchor\)/ { f = 1 } f && /def prewarm_icons/ { exit } f" "$1" | grep -q "self.get_mapped()"' _ "$shared/hypr/app-launcher.py"
+
+if (( ! fallback_preexisting )); then rm -rf "$fallback"; fi
+
 printf '\n%d passed, %d failed\n' "$passed" "$failed"
 (( failed == 0 ))
