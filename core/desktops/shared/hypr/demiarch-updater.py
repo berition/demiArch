@@ -264,6 +264,61 @@ window.demiarch-updater-window.opaque-fallback {{
   color: {text};
   font-size: 9.5pt;
 }}
+.demiarch-updater-transition {{
+  color: {primary};
+  font-size: 9.5pt;
+  font-weight: bold;
+}}
+.demiarch-updater-banner.error .demiarch-updater-transition {{
+  color: {text};
+}}
+.demiarch-updater-auth-card {{
+  background-color: {container};
+  border: 1px solid alpha({primary}, 0.55);
+  border-radius: 8px;
+  padding: 12px 14px;
+}}
+.demiarch-updater-auth-error {{
+  color: {urgent};
+  font-size: 9pt;
+  font-weight: bold;
+}}
+.demiarch-updater-notice {{
+  border-radius: 8px;
+  padding: 10px 12px;
+  border-width: 1px;
+  border-style: solid;
+}}
+.demiarch-updater-notice.warning {{
+  background-color: alpha({warning}, 0.14);
+  border-color: alpha({warning}, 0.58);
+}}
+.demiarch-updater-notice.danger {{
+  background-color: alpha({urgent}, 0.14);
+  border-color: alpha({urgent}, 0.62);
+}}
+.demiarch-updater-notice.info {{
+  background-color: alpha({primary}, 0.10);
+  border-color: alpha({primary}, 0.40);
+}}
+.demiarch-updater-notice-title {{
+  font-weight: bold;
+  font-size: 10pt;
+  color: {text};
+}}
+.demiarch-updater-notice.warning .demiarch-updater-notice-title {{
+  color: {warning};
+}}
+.demiarch-updater-notice.danger .demiarch-updater-notice-title {{
+  color: {urgent};
+}}
+.demiarch-updater-notice.info .demiarch-updater-notice-title {{
+  color: {primary};
+}}
+.demiarch-updater-notice-item {{
+  color: {text};
+  font-size: 9.2pt;
+}}
 .demiarch-updater-log-toggle {{
   background-color: {container};
   background-image: none;
@@ -665,6 +720,27 @@ REBOOT_BANNER_RE = re.compile(r"^#?\s*RESTART REQUIRED\s*#?$")
 LOGOUT_BANNER_RE = re.compile(r"^#?\s*LOG OUT AND BACK IN REQUIRED\s*#?$")
 
 
+_BANNER_BORDER_RE = re.compile(r"^#{10,}$")
+_BANNER_BOILERPLATE_PREFIXES = (
+    "a reboot is needed",
+    "mismatched versions:",
+    "restart when you are ready",
+    "log out when you are ready",
+)
+_CHANNEL_LOG_RE = re.compile(r"^Channel:\s*([^\s(]+)", re.IGNORECASE)
+_VERSION_LOG_RE = re.compile(
+    r"^Version:\s*v?([0-9][^\s>]*)\s*(?:>|->)\s*v?([^\s]+)", re.IGNORECASE
+)
+_DRIFT_LOG_RE = re.compile(
+    r"^Drift:\s*#?([^\s>]+)\s*(?:>|->)\s*#?([^\s]+)", re.IGNORECASE
+)
+_TOOLBOX_UPDATED_RE = re.compile(
+    r"demiArch updated:\s*v?([^\s]+)\s*->\s*v?([^\s(]+)(?:\s*\(([0-9a-f]{7,40})\b)?",
+    re.IGNORECASE,
+)
+_NOW_RUNNING_RE = re.compile(r"now running demiArch\s+v?([^\s]+)", re.IGNORECASE)
+
+
 def parse_post_update_advice(log_text):
     """Parse exact reboot/logout advice banners emitted by core/tools/update.
 
@@ -673,17 +749,245 @@ def parse_post_update_advice(log_text):
     when logging out and back in is needed, or 'no restart or log out needed'
     when neither applies.
     """
+    notices = parse_post_update_notices(log_text)
+    return {
+        "needs_reboot": notices["needs_reboot"],
+        "needs_logout": notices["needs_logout"],
+    }
+
+
+def _strip_banner_box(line):
+    s = line.strip()
+    if s.startswith("#") and s.endswith("#") and len(s) >= 2:
+        s = s[1:-1].strip()
+    return s
+
+
+def _is_banner_boilerplate(text):
+    low = text.strip().lower()
+    if not low:
+        return True
+    return any(low.startswith(p) for p in _BANNER_BOILERPLATE_PREFIXES)
+
+
+def parse_post_update_notices(log_text, captured_notifications=None):
+    """Extract structured reboot/relog reasons and captured notifications for in-window display."""
     needs_reboot = False
     needs_logout = False
+    reboot_reasons = []
+    relog_reasons = []
+    extra_notices = []
+
+    active_kind = None
     for raw_line in strip_ansi(log_text or "").splitlines():
         line = raw_line.strip()
         if not line:
             continue
+        if _BANNER_BORDER_RE.match(line):
+            active_kind = None
+            continue
         if REBOOT_BANNER_RE.match(line):
             needs_reboot = True
-        elif LOGOUT_BANNER_RE.match(line):
+            active_kind = "reboot"
+            continue
+        if LOGOUT_BANNER_RE.match(line):
             needs_logout = True
-    return {"needs_reboot": needs_reboot, "needs_logout": needs_logout}
+            active_kind = "relog"
+            continue
+        if active_kind is not None:
+            inner = _strip_banner_box(line)
+            if not inner or _is_banner_boilerplate(inner):
+                continue
+            item = inner[2:].strip() if inner.startswith("- ") else inner
+            if not item or _is_banner_boilerplate(item):
+                continue
+            target = reboot_reasons if active_kind == "reboot" else relog_reasons
+            if item not in target:
+                target.append(item)
+
+    seen_extra = set()
+    for note in captured_notifications or ():
+        if not isinstance(note, dict):
+            continue
+        summary = str(note.get("summary") or "").strip()
+        body = str(note.get("body") or "").strip()
+        urgency = str(note.get("urgency") or "normal").strip().lower()
+        if not summary and not body:
+            continue
+        low_sum = summary.lower()
+        if low_sum == "restart required":
+            needs_reboot = True
+            for bl in body.splitlines():
+                bl = bl.strip()
+                if bl.startswith("- "):
+                    bl = bl[2:].strip()
+                if bl and not _is_banner_boilerplate(bl) and bl not in reboot_reasons:
+                    reboot_reasons.append(bl)
+            continue
+        if low_sum == "log out and back in required":
+            needs_logout = True
+            for bl in body.splitlines():
+                bl = bl.strip()
+                if bl.startswith("- "):
+                    bl = bl[2:].strip()
+                if bl and not _is_banner_boilerplate(bl) and bl not in relog_reasons:
+                    relog_reasons.append(bl)
+            continue
+        key = (summary, body)
+        if key not in seen_extra:
+            seen_extra.add(key)
+            extra_notices.append({"urgency": urgency, "summary": summary, "body": body})
+
+    return {
+        "needs_reboot": needs_reboot,
+        "needs_logout": needs_logout,
+        "reboot_reasons": reboot_reasons,
+        "relog_reasons": relog_reasons,
+        "extra_notices": extra_notices,
+    }
+
+
+def _short_commit(commit):
+    c = str(commit or "").strip()
+    if len(c) >= 7 and re.fullmatch(r"[0-9a-fA-F]{7,40}", c):
+        return c[:7].lower()
+    return ""
+
+
+def parse_applied_transition(
+    log_text,
+    pre_status=None,
+    post_status=None,
+    up_to_date=False,
+    exit_code=0,
+):
+    """Determine the applied version or drift transition from log output + pre/post state."""
+    pre = pre_status or {}
+    post = post_status or {}
+    channel = (pre.get("channel") or "main").strip() or "main"
+
+    ver_from = strip_version_prefix(pre.get("installed_version"))
+    ver_to = strip_version_prefix(post.get("installed_version"))
+    drift_from = str(pre.get("installed_drift") or "").lstrip("#").strip()
+    drift_to = str(post.get("installed_drift") or "").lstrip("#").strip()
+    commit_from = _short_commit(pre.get("installed_commit"))
+    commit_to = _short_commit(post.get("installed_commit"))
+
+    log_ver_from = ""
+    log_ver_to = ""
+    log_drift_from = ""
+    log_drift_to = ""
+    log_commit_to = ""
+    saw_version_line = False
+    saw_drift_line = False
+
+    for raw_line in strip_ansi(log_text or "").splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        m_ch = _CHANNEL_LOG_RE.match(line)
+        if m_ch:
+            channel = m_ch.group(1).strip()
+            continue
+        m_ver = _VERSION_LOG_RE.match(line)
+        if m_ver:
+            saw_version_line = True
+            if m_ver.group(1) != "?":
+                log_ver_from = strip_version_prefix(m_ver.group(1))
+            if m_ver.group(2) != "?":
+                log_ver_to = strip_version_prefix(m_ver.group(2))
+            continue
+        m_dr = _DRIFT_LOG_RE.match(line)
+        if m_dr:
+            saw_drift_line = True
+            if m_dr.group(1) != "?":
+                log_drift_from = m_dr.group(1).lstrip("#")
+            if m_dr.group(2) != "?":
+                log_drift_to = m_dr.group(2).lstrip("#")
+            continue
+        m_upd = _TOOLBOX_UPDATED_RE.search(line)
+        if m_upd:
+            if m_upd.group(1) and m_upd.group(1) != "unknown":
+                log_ver_from = strip_version_prefix(m_upd.group(1))
+            if m_upd.group(2):
+                log_ver_to = strip_version_prefix(m_upd.group(2))
+            if m_upd.group(3):
+                log_commit_to = _short_commit(m_upd.group(3))
+            continue
+        m_now = _NOW_RUNNING_RE.search(line)
+        if m_now:
+            log_ver_to = strip_version_prefix(m_now.group(1))
+
+    is_drift = saw_drift_line or (channel not in ("main", "stable") and not saw_version_line)
+
+    if is_drift:
+        d_from = log_drift_from or drift_from
+        d_to = log_drift_to or drift_to
+        if not d_from and not d_to:
+            d_from = commit_from
+            d_to = log_commit_to or commit_to
+        elif d_from and not d_to:
+            d_to = d_from
+        elif d_to and not d_from:
+            d_from = d_to
+
+        if d_from and d_to:
+            if d_from != d_to:
+                if exit_code == 0:
+                    label = f"Drift: #{d_from} -> #{d_to}"
+                else:
+                    label = f"Target drift: #{d_from} -> #{d_to} (not completed)"
+                return {
+                    "kind": "drift",
+                    "from": d_from,
+                    "to": d_to,
+                    "changed": exit_code == 0,
+                    "label": label,
+                }
+            if up_to_date:
+                suffix = " (up to date)"
+            elif exit_code == 0:
+                suffix = " (system packages updated)"
+            else:
+                suffix = ""
+            return {
+                "kind": "drift",
+                "from": d_from,
+                "to": d_to,
+                "changed": False,
+                "label": f"Drift: #{d_to}{suffix}",
+            }
+
+    v_from = log_ver_from or ver_from
+    v_to = log_ver_to or ver_to or v_from
+    if v_from and v_to:
+        if v_from != v_to:
+            if exit_code == 0:
+                label = f"Version: {v_from} -> {v_to}"
+            else:
+                label = f"Target version: {v_from} -> {v_to} (not completed)"
+            return {
+                "kind": "version",
+                "from": v_from,
+                "to": v_to,
+                "changed": exit_code == 0,
+                "label": label,
+            }
+        if up_to_date:
+            suffix = " (up to date)"
+        elif exit_code == 0:
+            suffix = " (system packages updated)"
+        else:
+            suffix = ""
+        return {
+            "kind": "version",
+            "from": v_from,
+            "to": v_to,
+            "changed": False,
+            "label": f"Version: {v_to}{suffix}",
+        }
+
+    return {"kind": "version", "from": "", "to": "", "changed": False, "label": ""}
 
 
 def find_demiarch_cmd():
@@ -706,12 +1010,14 @@ def find_updates_sh():
     return cfg if os.path.isfile(cfg) else None
 
 
-def create_askpass_wrapper(script_path=None, env=None):
+def create_askpass_wrapper(script_path=None, env=None, ipc_socket=None):
     """Create a private 0700 executable SUDO_ASKPASS wrapper preserving display env vars.
 
     sudo's env_reset can strip WAYLAND_DISPLAY/DISPLAY before invoking SUDO_ASKPASS, so
-    we bake the non-secret display environment variables into a private 0700 wrapper
-    that execs this script in --askpass mode. Passwords are never logged or written to disk.
+    we bake the non-secret display environment variables into a private 0700 wrapper.
+    When ipc_socket is provided, the wrapper routes SUDO_ASKPASS back into the running
+    updater window via --askpass-ipc over a 0600 Unix domain socket; otherwise it uses
+    the standalone --askpass dialog. Passwords are never logged or written to disk.
     """
     target = os.path.realpath(script_path or __file__)
     src_env = env if env is not None else os.environ
@@ -732,7 +1038,11 @@ def create_askpass_wrapper(script_path=None, env=None):
         if val:
             lines.append(f"export {key}={shlex.quote(val)}")
     py = shlex.quote(sys.executable or "python3")
-    lines.append(f'exec {py} {shlex.quote(target)} --askpass "$@"')
+    if ipc_socket:
+        lines.append(f"export DEMIARCH_ASKPASS_SOCKET={shlex.quote(ipc_socket)}")
+        lines.append(f'exec {py} {shlex.quote(target)} --askpass-ipc "$@"')
+    else:
+        lines.append(f'exec {py} {shlex.quote(target)} --askpass "$@"')
 
     with open(wrapper_path, "w", encoding="utf-8") as fh:
         fh.write("\n".join(lines) + "\n")
@@ -749,6 +1059,267 @@ def cleanup_askpass_wrapper(wrapper_path):
             os.unlink(wrapper_path)
         if parent and os.path.basename(parent).startswith("demiarch-askpass-"):
             os.rmdir(parent)
+    except OSError:
+        pass
+
+
+class AskpassIpcServer:
+    """Private 0700/0600 Unix domain socket server for inline SUDO_ASKPASS prompts.
+
+    Passwords travel strictly over the local 0600 Unix socket in memory and are never
+    written to disk, environment variables, argv, or logs.
+    """
+
+    def __init__(self, on_request):
+        self._on_request = on_request
+        self._lock = threading.Lock()
+        self._closed = False
+        self._active_cancel = None
+        self.tmp_dir = tempfile.mkdtemp(prefix="demiarch-askpass-ipc-")
+        os.chmod(self.tmp_dir, 0o700)
+        self.socket_path = os.path.join(self.tmp_dir, "askpass.sock")
+        self._sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self._sock.bind(self.socket_path)
+        os.chmod(self.socket_path, 0o600)
+        self._sock.listen(4)
+        self._sock.settimeout(0.2)
+        self._thread = threading.Thread(target=self._serve, daemon=True)
+        self._thread.start()
+
+    def _serve(self):
+        while not self._closed:
+            try:
+                conn, _ = self._sock.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            self._handle_conn(conn)
+
+    def _handle_conn(self, conn):
+        try:
+            conn.settimeout(5.0)
+            chunks = []
+            while True:
+                data = conn.recv(4096)
+                if not data:
+                    break
+                chunks.append(data)
+                if b"\n" in data or sum(len(c) for c in chunks) > 16384:
+                    break
+            raw = b"".join(chunks).decode("utf-8", errors="replace").strip()
+            prompt = ""
+            if raw:
+                try:
+                    req = json.loads(raw.splitlines()[0])
+                    if isinstance(req, dict):
+                        prompt = str(req.get("prompt") or "")
+                except ValueError:
+                    prompt = ""
+
+            done = threading.Event()
+            reply = {"ok": False, "password": ""}
+            answered = {"flag": False}
+
+            def _respond(ok, password=""):
+                with self._lock:
+                    if answered["flag"]:
+                        return
+                    answered["flag"] = True
+                    reply["ok"] = bool(ok)
+                    reply["password"] = str(password) if ok else ""
+                    if self._active_cancel is _cancel_waiter:
+                        self._active_cancel = None
+                done.set()
+
+            def _cancel_waiter():
+                _respond(False, "")
+
+            with self._lock:
+                if self._closed:
+                    _respond(False, "")
+                else:
+                    self._active_cancel = _cancel_waiter
+
+            if not done.is_set():
+                try:
+                    self._on_request(prompt, _respond)
+                except Exception:
+                    _respond(False, "")
+
+            while not done.wait(0.1):
+                if self._closed:
+                    _respond(False, "")
+                    break
+
+            payload = json.dumps({
+                "ok": bool(reply["ok"]),
+                "password": reply["password"] if reply["ok"] else "",
+            }) + "\n"
+            reply["password"] = ""
+            conn.sendall(payload.encode("utf-8"))
+        except OSError:
+            pass
+        finally:
+            try:
+                conn.close()
+            except OSError:
+                pass
+
+    def close(self):
+        with self._lock:
+            self._closed = True
+            cancel = self._active_cancel
+            self._active_cancel = None
+        if cancel is not None:
+            try:
+                cancel()
+            except Exception:
+                pass
+        if self._sock is not None:
+            try:
+                self._sock.close()
+            except OSError:
+                pass
+            self._sock = None
+        if self._thread is not None and self._thread.is_alive():
+            self._thread.join(timeout=1.0)
+        try:
+            if self.socket_path and os.path.exists(self.socket_path):
+                os.unlink(self.socket_path)
+            if self.tmp_dir and os.path.isdir(self.tmp_dir):
+                os.rmdir(self.tmp_dir)
+        except OSError:
+            pass
+
+
+def run_askpass_ipc(socket_path, prompt_text=None):
+    """SUDO_ASKPASS IPC client: request password from the running updater window."""
+    if not socket_path:
+        return 1
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+            s.settimeout(300.0)
+            s.connect(socket_path)
+            req = json.dumps({"prompt": prompt_text or ""}) + "\n"
+            s.sendall(req.encode("utf-8"))
+            s.shutdown(socket.SHUT_WR)
+            chunks = []
+            while True:
+                data = s.recv(4096)
+                if not data:
+                    break
+                chunks.append(data)
+                if b"\n" in data:
+                    break
+        raw = b"".join(chunks).decode("utf-8", errors="replace").strip()
+        if not raw:
+            return 1
+        resp = json.loads(raw.splitlines()[0])
+        if isinstance(resp, dict) and resp.get("ok"):
+            sys.stdout.write(str(resp.get("password", "")) + "\n")
+            sys.stdout.flush()
+            return 0
+    except (OSError, ValueError):
+        return 1
+    return 1
+
+
+_NOTIFY_SHIM_BODY = """#!{py}
+import json, os, sys
+
+capture = os.environ.get("DEMIARCH_NOTIFY_CAPTURE", "")
+args = sys.argv[1:]
+urgency = "normal"
+positional = []
+i = 0
+take_value = {{
+    "-u", "--urgency", "-t", "--expire-time", "-a", "--app-name",
+    "-i", "--icon", "-c", "--category", "-h", "--hint",
+    "-A", "--action", "-r", "--replace-id",
+}}
+while i < len(args):
+    a = args[i]
+    if a == "--":
+        positional.extend(args[i + 1:])
+        break
+    if a in ("-u", "--urgency") and i + 1 < len(args):
+        urgency = args[i + 1]
+        i += 2
+        continue
+    if a.startswith("--urgency="):
+        urgency = a.split("=", 1)[1]
+        i += 1
+        continue
+    if a in take_value and i + 1 < len(args):
+        i += 2
+        continue
+    if a.startswith("-"):
+        i += 1
+        continue
+    positional.append(a)
+    i += 1
+
+summary = positional[0] if len(positional) >= 1 else ""
+body = positional[1] if len(positional) >= 2 else ""
+if capture and (summary or body):
+    try:
+        with open(capture, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps({{"urgency": urgency, "summary": summary, "body": body}}) + "\\n")
+    except OSError:
+        pass
+sys.exit(0)
+"""
+
+
+def create_notify_shim():
+    """Create a private 0700 PATH shim that suppresses external notify-send during GUI updates."""
+    tmp_dir = tempfile.mkdtemp(prefix="demiarch-notify-shim-")
+    os.chmod(tmp_dir, 0o700)
+    capture_path = os.path.join(tmp_dir, "captured.jsonl")
+    with open(capture_path, "w", encoding="utf-8"):
+        pass
+    os.chmod(capture_path, 0o600)
+    shim_path = os.path.join(tmp_dir, "notify-send")
+    py = sys.executable or "/usr/bin/python3"
+    with open(shim_path, "w", encoding="utf-8") as fh:
+        fh.write(_NOTIFY_SHIM_BODY.format(py=py))
+    os.chmod(shim_path, stat.S_IRUSR | stat.S_IWUSR | stat.S_IXUSR)
+    return tmp_dir, capture_path
+
+
+def read_captured_notifications(capture_path):
+    """Read notifications captured by the GUI notify-send shim."""
+    if not capture_path or not os.path.isfile(capture_path):
+        return []
+    out = []
+    try:
+        with open(capture_path, encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    obj = json.loads(line)
+                    if isinstance(obj, dict):
+                        out.append(obj)
+                except ValueError:
+                    continue
+    except OSError:
+        pass
+    return out
+
+
+def cleanup_notify_shim(shim_dir):
+    if not shim_dir:
+        return
+    try:
+        for name in ("notify-send", "captured.jsonl"):
+            p = os.path.join(shim_dir, name)
+            if os.path.exists(p):
+                os.unlink(p)
+        if os.path.basename(shim_dir).startswith("demiarch-notify-shim-") and os.path.isdir(shim_dir):
+            os.rmdir(shim_dir)
     except OSError:
         pass
 
@@ -811,6 +1382,11 @@ def collect_initial_status(state_path=None, cache_path=None, toolbox_dir=None):
         "channel_line": ch_line,
         "build_line": build_line,
         "rows": rows,
+        "installed_version": installed_ver,
+        "available_version": avail_ver,
+        "installed_drift": installed_drift or "",
+        "available_drift": avail_drift or "",
+        "installed_commit": state.get("DEMIARCH_COMMIT") or "",
         "state": state,
         "cache": cache,
     }
@@ -1167,6 +1743,15 @@ class UpdaterWindow:
         self.state = "initial"
         self.proc = None
         self.askpass_wrapper = None
+        self.askpass_server = None
+        self.notify_shim_dir = None
+        self.notify_capture_path = None
+        self.auth_active = False
+        self.auth_attempt = 0
+        self._auth_respond = None
+        self.pre_update_status = None
+        self.applied_transition = None
+        self.post_notices = None
         self.pulse_source = None
         self.log_expanded = False
         self.full_log_chunks = []
@@ -1319,16 +1904,72 @@ class UpdaterWindow:
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
 
         # Running progress container
-        self.progress_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        self.progress_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         self.progress_box.get_style_context().add_class("demiarch-updater-card")
         self.stage_label = Gtk.Label(label="Preparing update…")
         self.stage_label.set_xalign(0.0)
         self.stage_label.get_style_context().add_class("demiarch-updater-stage")
+        self.active_transition_label = Gtk.Label(label="")
+        self.active_transition_label.set_xalign(0.0)
+        self.active_transition_label.get_style_context().add_class("demiarch-updater-row-detail")
+        self.active_transition_label.set_no_show_all(True)
+        self.active_transition_label.set_visible(False)
         self.progress_bar = Gtk.ProgressBar()
         self.progress_bar.get_style_context().add_class("demiarch-updater-progress")
         self.progress_box.pack_start(self.stage_label, False, False, 0)
+        self.progress_box.pack_start(self.active_transition_label, False, False, 0)
         self.progress_box.pack_start(self.progress_bar, False, False, 0)
         box.pack_start(self.progress_box, False, False, 0)
+
+        # Inline administrator password prompt card (replaces external askpass popup)
+        self.auth_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        self.auth_box.get_style_context().add_class("demiarch-updater-auth-card")
+        self.auth_box.set_no_show_all(True)
+        self.auth_box.set_visible(False)
+
+        auth_hdr = Gtk.Label(label="Administrator Password Required")
+        auth_hdr.set_xalign(0.0)
+        auth_hdr.get_style_context().add_class("demiarch-updater-section-title")
+        self.auth_box.pack_start(auth_hdr, False, False, 0)
+
+        self.auth_prompt_label = Gtk.Label(
+            label="Enter your password to authorize the update:"
+        )
+        self.auth_prompt_label.set_xalign(0.0)
+        self.auth_prompt_label.set_line_wrap(True)
+        self.auth_prompt_label.set_max_width_chars(56)
+        self.auth_prompt_label.get_style_context().add_class("demiarch-updater-row-label")
+        self.auth_box.pack_start(self.auth_prompt_label, False, False, 0)
+
+        self.auth_entry = Gtk.Entry()
+        self.auth_entry.set_visibility(False)
+        self.auth_entry.set_invisible_char("•")
+        self.auth_entry.set_placeholder_text("Password")
+        self.auth_entry.get_style_context().add_class("demiarch-updater-entry")
+        self.auth_entry.connect("activate", lambda *_: self._submit_inline_auth())
+        self.auth_box.pack_start(self.auth_entry, False, False, 0)
+
+        self.auth_error_label = Gtk.Label(label="")
+        self.auth_error_label.set_xalign(0.0)
+        self.auth_error_label.set_line_wrap(True)
+        self.auth_error_label.get_style_context().add_class("demiarch-updater-auth-error")
+        self.auth_error_label.set_no_show_all(True)
+        self.auth_error_label.set_visible(False)
+        self.auth_box.pack_start(self.auth_error_label, False, False, 0)
+
+        auth_actions = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        auth_actions.set_halign(Gtk.Align.END)
+        self.auth_cancel_btn = Gtk.Button(label="Cancel")
+        self.auth_cancel_btn.get_style_context().add_class("demiarch-updater-btn")
+        self.auth_cancel_btn.connect("clicked", lambda *_: self._cancel_inline_auth())
+        self.auth_submit_btn = Gtk.Button(label="Authenticate")
+        self.auth_submit_btn.get_style_context().add_class("demiarch-updater-btn")
+        self.auth_submit_btn.get_style_context().add_class("primary")
+        self.auth_submit_btn.connect("clicked", lambda *_: self._submit_inline_auth())
+        auth_actions.pack_start(self.auth_cancel_btn, False, False, 0)
+        auth_actions.pack_start(self.auth_submit_btn, False, False, 0)
+        self.auth_box.pack_start(auth_actions, False, False, 0)
+        box.pack_start(self.auth_box, False, False, 0)
 
         # Completion status banner (hidden while running)
         self.banner_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
@@ -1336,14 +1977,33 @@ class UpdaterWindow:
         self.banner_title = Gtk.Label(label="")
         self.banner_title.set_xalign(0.0)
         self.banner_title.get_style_context().add_class("demiarch-updater-banner-title")
+        self.transition_label = Gtk.Label(label="")
+        self.transition_label.set_xalign(0.0)
+        self.transition_label.get_style_context().add_class("demiarch-updater-transition")
+        self.transition_label.set_no_show_all(True)
+        self.transition_label.set_visible(False)
         self.banner_body = Gtk.Label(label="")
         self.banner_body.set_xalign(0.0)
         self.banner_body.set_line_wrap(True)
         self.banner_body.set_max_width_chars(62)
         self.banner_body.get_style_context().add_class("demiarch-updater-banner-body")
         self.banner_box.pack_start(self.banner_title, False, False, 0)
+        self.banner_box.pack_start(self.transition_label, False, False, 0)
         self.banner_box.pack_start(self.banner_body, False, False, 0)
         box.pack_start(self.banner_box, False, False, 0)
+
+        # In-window update notices card (relog/reboot reasons & captured notifications)
+        self.notice_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        self.notice_box.get_style_context().add_class("demiarch-updater-notice")
+        self.notice_box.set_no_show_all(True)
+        self.notice_box.set_visible(False)
+        self.notice_title = Gtk.Label(label="")
+        self.notice_title.set_xalign(0.0)
+        self.notice_title.get_style_context().add_class("demiarch-updater-notice-title")
+        self.notice_items_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        self.notice_box.pack_start(self.notice_title, False, False, 0)
+        self.notice_box.pack_start(self.notice_items_box, False, False, 0)
+        box.pack_start(self.notice_box, False, False, 0)
 
         # Collapsible log toggle + scrolled TextView
         self.log_toggle_btn = Gtk.Button(label="▸ Show output log")
@@ -1597,10 +2257,143 @@ class UpdaterWindow:
         self.reboot_btn.set_no_show_all(not self.needs_reboot)
         self.reboot_btn.set_visible(self.needs_reboot)
 
+    def _show_inline_auth(self, prompt_text, respond_fn):
+        """Show the embedded administrator password prompt inside the updater window."""
+        self.auth_active = True
+        self.auth_attempt += 1
+        self._auth_respond = respond_fn
+        self.set_hold_open(True)
+
+        msg = (prompt_text or "").strip() or "Enter your password to authorize the update:"
+        self.auth_prompt_label.set_text(msg)
+        self.auth_entry.set_text("")
+        if self.auth_attempt > 1:
+            self.auth_error_label.set_text("Incorrect password — please try again.")
+            self.auth_error_label.set_no_show_all(False)
+            self.auth_error_label.set_visible(True)
+        else:
+            self.auth_error_label.set_text("")
+            self.auth_error_label.set_visible(False)
+            self.auth_error_label.set_no_show_all(True)
+
+        self.stage_label.set_text("Waiting for administrator password…")
+        self._set_pill("Auth required")
+        self.auth_box.set_no_show_all(False)
+        self.auth_box.set_visible(True)
+        self.auth_box.show_all()
+        if self.auth_attempt <= 1:
+            self.auth_error_label.set_visible(False)
+        self._sync_window_geometry()
+        self.win.present()
+        self.auth_entry.grab_focus()
+        return False
+
+    def _hide_inline_auth(self):
+        self.auth_active = False
+        self._auth_respond = None
+        self.auth_entry.set_text("")
+        self.auth_error_label.set_text("")
+        self.auth_error_label.set_visible(False)
+        self.auth_error_label.set_no_show_all(True)
+        self.auth_box.set_visible(False)
+        self.auth_box.set_no_show_all(True)
+        self._sync_window_geometry()
+
+    def _submit_inline_auth(self):
+        if not self.auth_active:
+            return
+        pw = self.auth_entry.get_text()
+        self.auth_entry.set_text("")
+        if not pw:
+            self.auth_error_label.set_text("Enter your password or press Cancel.")
+            self.auth_error_label.set_no_show_all(False)
+            self.auth_error_label.set_visible(True)
+            self.auth_entry.grab_focus()
+            return
+        respond = self._auth_respond
+        self._hide_inline_auth()
+        self.stage_label.set_text("Authenticating…")
+        self._set_pill("Updating…")
+        if respond is not None:
+            respond(True, pw)
+
+    def _cancel_inline_auth(self):
+        if not self.auth_active:
+            return
+        respond = self._auth_respond
+        self._hide_inline_auth()
+        self.stage_label.set_text("Authentication cancelled")
+        if respond is not None:
+            respond(False, "")
+
+    def _render_notice_card(self, notices):
+        """Render in-window update notices (relog/reboot reasons + captured notifications)."""
+        Gtk = self.Gtk
+        for child in list(self.notice_items_box.get_children()):
+            self.notice_items_box.remove(child)
+
+        ctx = self.notice_box.get_style_context()
+        for c in ("warning", "danger", "info"):
+            ctx.remove_class(c)
+
+        items = []
+        title = ""
+        style = "info"
+
+        if notices["needs_reboot"]:
+            title = "Restart required"
+            style = "danger"
+            for r in notices["reboot_reasons"]:
+                items.append(f"• {r}")
+            if not notices["reboot_reasons"]:
+                items.append("• A reboot is needed so the system does not keep running mismatched versions.")
+        if notices["needs_logout"]:
+            if not title:
+                title = "Log out and back in required"
+                style = "warning"
+            else:
+                title = "Restart or log out required"
+            for r in notices["relog_reasons"]:
+                items.append(f"• {r}")
+            if not notices["relog_reasons"]:
+                items.append("• Log out and back in so the running session picks up the updated desktop.")
+
+        for extra in notices["extra_notices"]:
+            if not title:
+                title = extra["summary"] or "Update notice"
+                style = "danger" if extra["urgency"] == "critical" else "info"
+                if extra["body"]:
+                    items.append(f"• {extra['body']}")
+            else:
+                line = f"{extra['summary']}: {extra['body']}" if extra["summary"] and extra["body"] else (extra["summary"] or extra["body"])
+                if line:
+                    items.append(f"• {line}")
+
+        if not title and not items:
+            self.notice_box.set_visible(False)
+            self.notice_box.set_no_show_all(True)
+            return
+
+        ctx.add_class(style)
+        self.notice_title.set_text(title)
+        for text in items:
+            lbl = Gtk.Label(label=text)
+            lbl.set_xalign(0.0)
+            lbl.set_line_wrap(True)
+            lbl.set_max_width_chars(62)
+            lbl.get_style_context().add_class("demiarch-updater-notice-item")
+            self.notice_items_box.pack_start(lbl, False, False, 0)
+
+        self.notice_box.set_no_show_all(False)
+        self.notice_box.set_visible(True)
+        self.notice_box.show_all()
+
     def _enter_running_view(self):
         self.state = "running"
         self.needs_logout = False
         self.needs_reboot = False
+        self.auth_attempt = 0
+        self.pre_update_status = dict(self.status_data) if isinstance(self.status_data, dict) else {}
         self.set_hold_open(True)
         self.subtitle_label.set_text("Applying updates — window will stay open when finished")
         self._set_pill("Updating…")
@@ -1608,8 +2401,19 @@ class UpdaterWindow:
         self.stack.set_visible_child_name("active")
         self.progress_box.set_visible(True)
         self.progress_box.set_no_show_all(False)
+        build_line = (self.pre_update_status.get("build_line") or "").replace(" > ", " -> ")
+        if build_line and "?" not in build_line:
+            self.active_transition_label.set_text(build_line)
+            self.active_transition_label.set_no_show_all(False)
+            self.active_transition_label.set_visible(True)
+        else:
+            self.active_transition_label.set_visible(False)
+            self.active_transition_label.set_no_show_all(True)
+        self._hide_inline_auth()
         self.banner_box.set_visible(False)
         self.banner_box.set_no_show_all(True)
+        self.notice_box.set_visible(False)
+        self.notice_box.set_no_show_all(True)
         self.completion_actions.set_visible(False)
         self.completion_actions.set_no_show_all(True)
         self._apply_completion_button_visibility()
@@ -1618,9 +2422,10 @@ class UpdaterWindow:
         self.set_log_expanded(False)
         self._start_pulse()
 
-    def enter_completion_view(self, exit_code):
+    def enter_completion_view(self, exit_code, captured_notifications=None, post_status=None):
         """Transition to success, up-to-date, or error state. Never auto-closes."""
         self._stop_pulse()
+        self._hide_inline_auth()
         self.close_x_btn.set_sensitive(True)
         self.progress_box.set_visible(False)
         self.progress_box.set_no_show_all(True)
@@ -1630,9 +2435,25 @@ class UpdaterWindow:
             ctx.remove_class(c)
 
         log_text = "".join(self.full_log_chunks)
-        advice = parse_post_update_advice(log_text)
-        self.needs_logout = bool(advice["needs_logout"])
-        self.needs_reboot = bool(advice["needs_reboot"])
+        notices = parse_post_update_notices(log_text, captured_notifications=captured_notifications)
+        self.post_notices = notices
+        self.needs_logout = bool(notices["needs_logout"])
+        self.needs_reboot = bool(notices["needs_reboot"])
+
+        up_to_date = detect_up_to_date(log_text, exit_code)
+        if post_status is None and not self.preview_state:
+            try:
+                post_status = collect_initial_status()
+            except Exception:
+                post_status = None
+        transition = parse_applied_transition(
+            log_text,
+            pre_status=self.pre_update_status or self.status_data,
+            post_status=post_status,
+            up_to_date=up_to_date,
+            exit_code=exit_code,
+        )
+        self.applied_transition = transition
 
         if exit_code != 0:
             self.state = "error"
@@ -1644,7 +2465,7 @@ class UpdaterWindow:
                 "The updater did not complete cleanly. Check the output log below before closing."
             )
             self.set_log_expanded(True)
-        elif detect_up_to_date(log_text, exit_code):
+        elif up_to_date:
             self.state = "up-to-date"
             ctx.add_class("up-to-date")
             self._set_pill("Up to date", "success")
@@ -1662,12 +2483,12 @@ class UpdaterWindow:
             if self.needs_reboot and self.needs_logout:
                 body = (
                     "demiArch and system packages have been updated. "
-                    "A reboot or log out is required to finish applying the update."
+                    "Review the notice below to finish applying the update."
                 )
             elif self.needs_reboot:
                 body = (
                     "demiArch and system packages have been updated. "
-                    "A reboot is required so the system does not keep running mismatched versions."
+                    "A reboot is required to finish applying the update."
                 )
             elif self.needs_logout:
                 body = (
@@ -1681,9 +2502,21 @@ class UpdaterWindow:
                 )
             self.banner_body.set_text(body)
 
+        if transition.get("label"):
+            self.transition_label.set_text(transition["label"])
+            self.transition_label.set_no_show_all(False)
+            self.transition_label.set_visible(True)
+        else:
+            self.transition_label.set_text("")
+            self.transition_label.set_visible(False)
+            self.transition_label.set_no_show_all(True)
+
         self.banner_box.set_no_show_all(False)
         self.banner_box.set_visible(True)
         self.banner_box.show_all()
+        if not transition.get("label"):
+            self.transition_label.set_visible(False)
+        self._render_notice_card(notices)
         self._apply_completion_button_visibility()
         self.completion_actions.set_no_show_all(False)
         self.completion_actions.set_visible(True)
@@ -1700,12 +2533,28 @@ class UpdaterWindow:
         env = dict(os.environ)
         env["NO_COLOR"] = "1"
         env["PYTHONUNBUFFERED"] = "1"
+        env["DEMIARCH_UPDATER_GUI"] = "1"
+        env["DEMIARCH_NO_DESKTOP_NOTIFY"] = "1"
+
+        # Suppress external notify-send popups while running inside the GUI updater
+        self.notify_shim_dir, self.notify_capture_path = create_notify_shim()
+        env["DEMIARCH_NOTIFY_CAPTURE"] = self.notify_capture_path
+        env["PATH"] = f"{self.notify_shim_dir}:{env.get('PATH', '')}"
+
         if not env.get("SUDO_ASKPASS"):
-            self.askpass_wrapper = create_askpass_wrapper(__file__, env)
+            self.askpass_server = AskpassIpcServer(
+                lambda prompt, respond: self.GLib.idle_add(
+                    self._show_inline_auth, prompt, respond
+                )
+            )
+            self.askpass_wrapper = create_askpass_wrapper(
+                __file__, env, ipc_socket=self.askpass_server.socket_path
+            )
             env["SUDO_ASKPASS"] = self.askpass_wrapper
 
         def _runner():
             rc = 1
+            captured = []
             try:
                 self.proc = subprocess.Popen(
                     self.update_cmd,
@@ -1727,10 +2576,17 @@ class UpdaterWindow:
                 rc = 127
             finally:
                 self.proc = None
+                captured = read_captured_notifications(self.notify_capture_path)
+                cleanup_notify_shim(self.notify_shim_dir)
+                self.notify_shim_dir = None
+                self.notify_capture_path = None
+                if self.askpass_server is not None:
+                    self.askpass_server.close()
+                    self.askpass_server = None
                 cleanup_askpass_wrapper(self.askpass_wrapper)
                 self.askpass_wrapper = None
                 self._refresh_bar_cache_background()
-                self.GLib.idle_add(self.enter_completion_view, rc)
+                self.GLib.idle_add(self.enter_completion_view, rc, captured)
 
         threading.Thread(target=_runner, daemon=True).start()
 
@@ -1808,6 +2664,20 @@ class UpdaterWindow:
             )
             self.enter_completion_view(1)
             return
+        if mode == "auth":
+            self.pre_update_status = {
+                "channel": "main",
+                "installed_version": "0.1.23",
+                "available_version": "0.1.24",
+                "build_line": "Version: 0.1.23 > 0.1.24",
+            }
+            self.active_transition_label.set_text("Version: 0.1.23 -> 0.1.24")
+            self.active_transition_label.set_no_show_all(False)
+            self.active_transition_label.set_visible(True)
+            self._stop_pulse()
+            self.progress_bar.set_fraction(0.15)
+            self._show_inline_auth("[sudo] password for user:", lambda _ok, _pw="": None)
+            return
         if mode == "complete":
             self.append_log(
                 "Channel: stable\n"
@@ -1816,6 +2686,26 @@ class UpdaterWindow:
                 "Upgrading 14 system packages...\n"
                 "Refreshing desktop & bar...\n"
                 "Done.\n"
+            )
+            self.enter_completion_view(0)
+            return
+        if mode == "complete-notices":
+            self.append_log(
+                "Channel: stable\n"
+                "Version: 0.1.23 > 0.1.24\n"
+                "✓ demiArch updated: 0.1.23 -> 0.1.24 (a1b2c3d from v0.1.24)\n"
+                "Upgrading linux (6.12.1 -> 6.12.2)...\n"
+                "Upgrading hyprland (0.56.1 -> 0.57.0)...\n"
+                "##################################################################\n"
+                "#  RESTART REQUIRED                                              #\n"
+                "#                                                                #\n"
+                "#  A reboot is needed so the system does not keep running        #\n"
+                "#  mismatched versions:                                          #\n"
+                "#    - kernel linux 6.12.1 -> 6.12.2                             #\n"
+                "#    - graphics mesa 24.3.1 -> 24.3.2                            #\n"
+                "#                                                                #\n"
+                "#  Restart when you are ready: Super+Escape, then Restart.       #\n"
+                "##################################################################\n"
             )
             self.enter_completion_view(0)
             return
@@ -1910,12 +2800,12 @@ class UpdaterWindow:
                 self._backdrop.show()
 
     def _on_outside_click(self):
-        if self.hold_open or self.state == "running":
+        if self.hold_open or self.state == "running" or self.auth_active:
             return
         self.request_close()
 
     def _on_focus_out(self, *_args):
-        if self.anchor == "center" or self.hold_open or self.state == "running":
+        if self.anchor == "center" or self.hold_open or self.state == "running" or self.auth_active:
             return False
         self._cancel_focus_out_timer()
         self._focus_out_source = self.GLib.timeout_add(
@@ -1925,7 +2815,7 @@ class UpdaterWindow:
 
     def _close_if_still_unfocused(self):
         self._focus_out_source = None
-        if self.anchor == "center" or self.hold_open or self.state == "running":
+        if self.anchor == "center" or self.hold_open or self.state == "running" or self.auth_active:
             return False
         if not self.win.has_toplevel_focus():
             self.request_close()
@@ -1936,9 +2826,13 @@ class UpdaterWindow:
         self._destroy_backdrop()
 
     def _on_key_press(self, _win, event):
-        if event.keyval == self.Gdk.KEY_Escape and self.state in ("initial", "complete", "up-to-date", "error"):
-            self.request_close()
-            return True
+        if event.keyval == self.Gdk.KEY_Escape:
+            if self.auth_active:
+                self._cancel_inline_auth()
+                return True
+            if self.state in ("initial", "complete", "up-to-date", "error"):
+                self.request_close()
+                return True
         return False
 
     def _on_delete(self, *_args):
@@ -1954,8 +2848,14 @@ class UpdaterWindow:
         self._cancel_focus_out_timer()
         self._destroy_backdrop()
         self._stop_pulse()
+        if self.askpass_server is not None:
+            self.askpass_server.close()
+            self.askpass_server = None
         cleanup_askpass_wrapper(self.askpass_wrapper)
         self.askpass_wrapper = None
+        cleanup_notify_shim(self.notify_shim_dir)
+        self.notify_shim_dir = None
+        self.notify_capture_path = None
         self._cleanup_socket()
         if self.Gtk.main_level() > 0:
             self.Gtk.main_quit()
@@ -1968,7 +2868,11 @@ class UpdaterWindow:
         elif self.state == "running":
             self.stack.set_visible_child_name("active")
             self.progress_box.set_visible(True)
+            self.auth_box.set_visible(self.auth_active)
+            if self.auth_active and not self.auth_error_label.get_text():
+                self.auth_error_label.set_visible(False)
             self.banner_box.set_visible(False)
+            self.notice_box.set_visible(False)
             self.completion_actions.set_visible(False)
             self._apply_completion_button_visibility()
             self.action_feedback.set_visible(False)
@@ -1976,7 +2880,11 @@ class UpdaterWindow:
         else:
             self.stack.set_visible_child_name("active")
             self.progress_box.set_visible(False)
+            self.auth_box.set_visible(False)
             self.banner_box.set_visible(True)
+            if not self.transition_label.get_text():
+                self.transition_label.set_visible(False)
+            self.notice_box.set_visible(bool(self.notice_items_box.get_children()))
             self._apply_completion_button_visibility()
             self.completion_actions.set_visible(True)
             self.action_feedback.set_visible(False)
@@ -1984,26 +2892,40 @@ class UpdaterWindow:
         if self.anchor != "center" and self._using_layer_shell:
             if self._backdrop is None:
                 self._backdrop = self._create_backdrop()
-            if not self.hold_open and self.state != "running":
+            if not self.hold_open and self.state != "running" and not self.auth_active:
                 self._backdrop.show()
             else:
                 self._backdrop.hide()
         self._sync_window_geometry()
+        if self.auth_active:
+            self.auth_entry.grab_focus()
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Native GTK3 demiArch Updater")
     parser.add_argument("--askpass", nargs="?", const="", default=None,
                         help="Run as a GTK3 SUDO_ASKPASS dialog")
+    parser.add_argument("--askpass-ipc", nargs="?", const="", default=None,
+                        help="Run as an internal SUDO_ASKPASS IPC client to the updater window")
     parser.add_argument("--dry-run", action="store_true",
                         help="Print parsed identity and pending updates without opening GTK")
     parser.add_argument("--json", action="store_true",
                         help="With --dry-run, emit JSON")
     parser.add_argument("--anchor", "--corner", dest="anchor", default=None,
                         help="Anchor corner/edge (center, southeast, northeast, southwest, northwest, north, south, east, west)")
-    parser.add_argument("--preview-state", choices=("initial", "running", "error", "complete"),
-                        default=None, help="Render a specific state for visual verification")
+    parser.add_argument(
+        "--preview-state",
+        choices=("initial", "running", "auth", "error", "complete", "complete-notices"),
+        default=None,
+        help="Render a specific state for visual verification",
+    )
     args = parser.parse_args(argv)
+
+    if args.askpass_ipc is not None:
+        return run_askpass_ipc(
+            os.environ.get("DEMIARCH_ASKPASS_SOCKET"),
+            args.askpass_ipc or None,
+        )
 
     if args.askpass is not None:
         return run_askpass_dialog(args.askpass or None)
@@ -2037,3 +2959,5 @@ def main(argv=None):
 
 if __name__ == "__main__":
     raise SystemExit(main())
+
+
