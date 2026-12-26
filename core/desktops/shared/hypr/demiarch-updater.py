@@ -5,7 +5,7 @@ Replaces the bar/desktop terminal updater flow with a themed GTK3 window matchin
 demiarch_menu.py and app-launcher.py 1:1.
 
 Modes:
-  demiarch-updater.py                     Launch the updater UI (single-instance)
+  demiarch-updater.py [--anchor CORNER]   Launch the updater UI (single-instance)
   demiarch-updater.py --askpass [PROMPT]  Themed GTK3 SUDO_ASKPASS password prompt
   demiarch-updater.py --dry-run [--json]  Print parsed identity & pending summary, exit 0
   demiarch-updater.py --preview-state STATE
@@ -13,6 +13,7 @@ Modes:
 """
 
 import argparse
+import ctypes
 import json
 import os
 import re
@@ -26,6 +27,59 @@ import tempfile
 import threading
 import urllib.error
 import urllib.request
+
+def preload_gtk_layer_shell():
+    """Load libgtk-layer-shell before GTK and libwayland-client are imported."""
+    for name in ("libgtk-layer-shell.so.0", "libgtk-layer-shell.so"):
+        try:
+            ctypes.CDLL(name, mode=ctypes.RTLD_GLOBAL)
+            return True
+        except OSError:
+            continue
+    return False
+
+
+LAYER_SHELL_PRELOADED = False
+if os.environ.get("DEMIARCH_NO_GTK") != "1":
+    LAYER_SHELL_PRELOADED = preload_gtk_layer_shell()
+
+BAR_HEIGHT = 44
+UPDATER_NAMESPACE = "demiarch-updater"
+UPDATER_WIDTH = 560
+
+ANCHOR_ALIASES = {
+    "": "center",
+    "center": "center",
+    "centre": "center",
+    "top-left": "northwest",
+    "top-right": "northeast",
+    "bottom-left": "southwest",
+    "bottom-right": "southeast",
+    "top": "north",
+    "bottom": "south",
+    "left": "west",
+    "right": "east",
+    "northwest": "northwest",
+    "northeast": "northeast",
+    "southwest": "southwest",
+    "southeast": "southeast",
+    "north": "north",
+    "south": "south",
+    "west": "west",
+    "east": "east",
+}
+
+ANCHOR_EDGES = {
+    "center": (),
+    "northwest": ("top", "left"),
+    "northeast": ("top", "right"),
+    "southwest": ("bottom", "left"),
+    "southeast": ("bottom", "right"),
+    "north": ("top",),
+    "south": ("bottom",),
+    "west": ("left",),
+    "east": ("right",),
+}
 
 DEFAULT_PALETTE = {
     "surface": "#131318",
@@ -61,6 +115,42 @@ window.demiarch-updater-window.opaque-fallback {{
   font-family: "Maple Mono NF", "Noto Sans", sans-serif;
   font-style: italic;
   font-size: 11pt;
+}}
+.demiarch-updater-frame.center {{
+  border-radius: 10px;
+  border-width: 2px;
+}}
+.demiarch-updater-frame.northwest {{
+  border-radius: 0 0 10px 0;
+  border-width: 0 2px 2px 0;
+}}
+.demiarch-updater-frame.northeast {{
+  border-radius: 0 0 0 10px;
+  border-width: 0 0 2px 2px;
+}}
+.demiarch-updater-frame.southwest {{
+  border-radius: 0 10px 0 0;
+  border-width: 2px 2px 0 0;
+}}
+.demiarch-updater-frame.southeast {{
+  border-radius: 10px 0 0 0;
+  border-width: 2px 0 0 2px;
+}}
+.demiarch-updater-frame.north {{
+  border-radius: 0 0 10px 10px;
+  border-width: 0 2px 2px 2px;
+}}
+.demiarch-updater-frame.south {{
+  border-radius: 10px 10px 0 0;
+  border-width: 2px 2px 0 2px;
+}}
+.demiarch-updater-frame.west {{
+  border-radius: 0 10px 10px 0;
+  border-width: 2px 2px 2px 0;
+}}
+.demiarch-updater-frame.east {{
+  border-radius: 10px 0 0 10px;
+  border-width: 2px 0 2px 2px;
 }}
 .demiarch-updater-header {{
   padding: 0 2px 10px 2px;
@@ -700,6 +790,100 @@ def collect_initial_status(state_path=None, cache_path=None, toolbox_dir=None):
     }
 
 
+def normalize_anchor(value):
+    """Normalize --anchor / --corner names; unknown values fall back safely to center."""
+    if value is None:
+        return "center"
+    key = str(value).strip().lower()
+    if key in ANCHOR_ALIASES:
+        return ANCHOR_ALIASES[key]
+    print(f"demiarch-updater: unknown anchor '{value}', opening centered", file=sys.stderr)
+    return "center"
+
+
+def compute_max_window_height(monitor_height, bar_height=BAR_HEIGHT):
+    """Return a safe max window height that fits between bars without clipping off-screen."""
+    mh = max(320, int(monitor_height))
+    bh = max(0, int(bar_height))
+    return max(240, mh - (2 * bh) - 16)
+
+
+def compute_clamped_log_height(max_window_height, preferred=220):
+    """Clamp the collapsible log ScrolledWindow height so expanded logs never clip."""
+    chrome_reserve = 340
+    avail = max(100, int(max_window_height) - chrome_reserve)
+    return max(100, min(int(preferred), avail))
+
+
+def compute_anchor_placement(anchor, width, height, bar_height=BAR_HEIGHT, monitor_geom=None):
+    """Pure placement math for layer-shell edges, margins, and fallback (x, y).
+
+    On Wayland gtk-layer-shell, anchored windows use exclusive_zone = 0 with 0px
+    margins so Hyprland places them flush against the bar's exclusive zone
+    (matching demiarch_menu.py and app-launcher.py). In non-layer-shell fallback
+    mode (e.g. X11/Xvfb), fallback_x/fallback_y offset from the bar edge by
+    bar_height (44px) and sit flush (0px) against the screen side edge.
+    """
+    norm = normalize_anchor(anchor)
+    edges = list(ANCHOR_EDGES[norm])
+    layer_margins = {"top": 0, "bottom": 0, "left": 0, "right": 0}
+    bar_offset_margins = {
+        "top": int(bar_height) if "top" in edges else 0,
+        "bottom": int(bar_height) if "bottom" in edges else 0,
+        "left": 0,
+        "right": 0,
+    }
+
+    if monitor_geom is None:
+        mx, my, mw, mh = 0, 0, 1920, 1080
+    elif isinstance(monitor_geom, dict):
+        mx = int(monitor_geom.get("x", 0))
+        my = int(monitor_geom.get("y", 0))
+        mw = int(monitor_geom.get("width", 1920))
+        mh = int(monitor_geom.get("height", 1080))
+    else:
+        mx, my, mw, mh = (int(v) for v in monitor_geom)
+
+    bh = max(0, int(bar_height))
+    max_width = max(320, mw - 16)
+    max_height = compute_max_window_height(mh, bh)
+    w = min(max(1, int(width)), max_width)
+    h = min(max(1, int(height)), max_height)
+
+    if norm == "center":
+        x = mx + max(0, (mw - w) // 2)
+        y = my + max(0, (mh - h) // 2)
+    else:
+        if "left" in edges:
+            x = mx
+        elif "right" in edges:
+            x = mx + max(0, mw - w)
+        else:
+            x = mx + max(0, (mw - w) // 2)
+
+        if "top" in edges:
+            y = my + bh
+        elif "bottom" in edges:
+            y = my + max(0, mh - bh - h)
+        else:
+            y = my + max(0, (mh - h) // 2)
+
+    return {
+        "anchor": norm,
+        "edges": edges,
+        "margins": layer_margins,
+        "bar_offset_margins": bar_offset_margins,
+        "exclusive_zone": -1 if norm == "center" else 0,
+        "fallback_x": x,
+        "fallback_y": y,
+        "max_width": max_width,
+        "max_height": max_height,
+        "clamped_width": w,
+        "clamped_height": h,
+        "log_height": compute_clamped_log_height(max_height),
+    }
+
+
 def _import_gtk():
     import gi
 
@@ -708,6 +892,32 @@ def _import_gtk():
     from gi.repository import Gdk, GLib, Gtk, Pango  # noqa: E402
 
     return Gdk, GLib, Gtk, Pango
+
+
+def _import_layer_shell():
+    import gi
+
+    try:
+        gi.require_version("GtkLayerShell", "0.1")
+        from gi.repository import GtkLayerShell
+
+        return GtkLayerShell
+    except (ImportError, ValueError):
+        return None
+
+
+def _monitor_for_pointer(Gdk):
+    display = Gdk.Display.get_default()
+    if display is None:
+        return None
+    seat = display.get_default_seat()
+    pointer = seat.get_pointer() if seat is not None else None
+    if pointer is not None:
+        _screen, x, y = pointer.get_position()
+        monitor = display.get_monitor_at_point(x, y)
+        if monitor is not None:
+            return monitor
+    return display.get_primary_monitor() or display.get_monitor(0)
 
 
 def _apply_css(Gdk, Gtk, palette):
@@ -852,12 +1062,15 @@ class UpdaterWindow:
     """Native GTK3 updater window with initial, running, and completion views."""
 
     def __init__(self, preview_state=None, update_cmd=None, refresh_cmd=None,
-                 logout_cmd=None, reboot_cmd=None, status_data=None):
+                 logout_cmd=None, reboot_cmd=None, status_data=None, anchor="center"):
         self.Gdk, self.GLib, self.Gtk, self.Pango = _import_gtk()
         self.GLib.set_prgname("demiarch-updater")
         self.palette = load_palette()
         _apply_css(self.Gdk, self.Gtk, self.palette)
 
+        self.anchor = normalize_anchor(anchor)
+        self._using_layer_shell = False
+        self._placed = False
         self.preview_state = preview_state
         self.update_cmd = update_cmd or [find_demiarch_cmd(), "update", "--yes"]
         updates_sh = find_updates_sh()
@@ -884,13 +1097,16 @@ class UpdaterWindow:
         self.win.set_wmclass("demiarch-updater", "demiarch-updater")
         self.win.set_decorated(False)
         self.win.set_resizable(False)
-        self.win.set_position(Gtk.WindowPosition.CENTER)
-        self.win.set_default_size(560, -1)
+        if self.anchor == "center":
+            self.win.set_position(Gtk.WindowPosition.CENTER)
+        self.win.set_default_size(UPDATER_WIDTH, -1)
         self.win.get_style_context().add_class("demiarch-updater-window")
         _setup_rgba_window(self.win, self.Gdk)
 
         self.frame = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         self.frame.get_style_context().add_class("demiarch-updater-frame")
+        self.frame.get_style_context().add_class(self.anchor)
+        self.frame.set_size_request(UPDATER_WIDTH, -1)
         self.win.add(self.frame)
 
         self._build_header()
@@ -1164,6 +1380,72 @@ class UpdaterWindow:
             self.build_label.set_text(build_line)
         return False
 
+    def _monitor_geometry(self):
+        monitor = _monitor_for_pointer(self.Gdk)
+        if monitor is None:
+            return None, None
+        geom = monitor.get_geometry()
+        return monitor, (geom.x, geom.y, geom.width, geom.height)
+
+    def _configure_anchor_placement(self):
+        if self._placed:
+            return
+        if self.anchor == "center":
+            self._placed = True
+            return
+        monitor, geom_tuple = self._monitor_geometry()
+        placement = compute_anchor_placement(
+            self.anchor, UPDATER_WIDTH, 320, BAR_HEIGHT, geom_tuple
+        )
+        LayerShell = _import_layer_shell()
+        if LayerShell is not None and LayerShell.is_supported():
+            LayerShell.init_for_window(self.win)
+            LayerShell.set_namespace(self.win, UPDATER_NAMESPACE)
+            LayerShell.set_layer(self.win, LayerShell.Layer.OVERLAY)
+            LayerShell.set_exclusive_zone(self.win, placement["exclusive_zone"])
+            # ON_DEMAND allows the separate --askpass password dialog to take focus cleanly.
+            LayerShell.set_keyboard_mode(self.win, LayerShell.KeyboardMode.ON_DEMAND)
+            edge_map = {
+                "top": LayerShell.Edge.TOP,
+                "bottom": LayerShell.Edge.BOTTOM,
+                "left": LayerShell.Edge.LEFT,
+                "right": LayerShell.Edge.RIGHT,
+            }
+            wanted = set(placement["edges"])
+            for name, edge in edge_map.items():
+                LayerShell.set_anchor(self.win, edge, name in wanted)
+                LayerShell.set_margin(self.win, edge, placement["margins"].get(name, 0))
+            if monitor is not None:
+                LayerShell.set_monitor(self.win, monitor)
+            self._using_layer_shell = True
+            self._placed = True
+            return
+        self.win.set_type_hint(self.Gdk.WindowTypeHint.DIALOG)
+        self._placed = True
+
+    def _sync_window_geometry(self):
+        _monitor, geom_tuple = self._monitor_geometry()
+        probe = compute_anchor_placement(
+            self.anchor, UPDATER_WIDTH, 320, BAR_HEIGHT, geom_tuple
+        )
+        target_w = probe["clamped_width"]
+        max_h = probe["max_height"]
+        log_h = probe["log_height"]
+        self.frame.set_size_request(target_w, -1)
+        self.log_scroll.set_propagate_natural_height(False)
+        self.log_scroll.set_min_content_height(log_h)
+        self.log_scroll.set_max_content_height(log_h)
+        self.log_scroll.set_size_request(-1, log_h)
+        _min_h, nat_h = self.frame.get_preferred_height_for_width(target_w)
+        target_h = min(max_h, max(1, nat_h))
+        self.win.resize(target_w, target_h)
+        if self.anchor != "center" and not self._using_layer_shell:
+            placed = compute_anchor_placement(
+                self.anchor, target_w, target_h, BAR_HEIGHT, geom_tuple
+            )
+            self.win.move(placed["fallback_x"], placed["fallback_y"])
+        return target_w, target_h
+
     def set_log_expanded(self, expanded):
         self.log_expanded = bool(expanded)
         self.log_scroll.set_visible(self.log_expanded)
@@ -1171,7 +1453,7 @@ class UpdaterWindow:
         self.log_toggle_btn.set_label(
             "▾ Hide output log" if self.log_expanded else "▸ Show output log"
         )
-        self.win.resize(560, 1)
+        self._sync_window_geometry()
 
     def append_log(self, raw_text):
         cleaned = strip_ansi(raw_text)
@@ -1278,7 +1560,7 @@ class UpdaterWindow:
         self.completion_actions.set_no_show_all(False)
         self.completion_actions.set_visible(True)
         self.completion_actions.show_all()
-        self.win.resize(560, 1)
+        self._sync_window_geometry()
 
     def start_update(self):
         if self.state != "initial":
@@ -1465,6 +1747,8 @@ class UpdaterWindow:
                 pass
 
     def _on_header_drag(self, _widget, event):
+        if self._using_layer_shell:
+            return False
         if event.button == 1:
             self.win.begin_move_drag(
                 event.button, int(event.x_root), int(event.y_root), event.time
@@ -1494,6 +1778,7 @@ class UpdaterWindow:
         self.Gtk.main_quit()
 
     def show(self):
+        self._configure_anchor_placement()
         self.win.show_all()
         if self.state == "initial":
             self.stack.set_visible_child_name("initial")
@@ -1511,7 +1796,7 @@ class UpdaterWindow:
             self.completion_actions.set_visible(True)
             self.action_feedback.set_visible(False)
             self.log_scroll.set_visible(self.log_expanded)
-        self.win.resize(560, 1)
+        self._sync_window_geometry()
 
 
 def main(argv=None):
@@ -1522,6 +1807,8 @@ def main(argv=None):
                         help="Print parsed identity and pending updates without opening GTK")
     parser.add_argument("--json", action="store_true",
                         help="With --dry-run, emit JSON")
+    parser.add_argument("--anchor", "--corner", dest="anchor", default=None,
+                        help="Anchor corner/edge (center, southeast, northeast, southwest, northwest, north, south, east, west)")
     parser.add_argument("--preview-state", choices=("initial", "running", "error", "complete"),
                         default=None, help="Render a specific state for visual verification")
     args = parser.parse_args(argv)
@@ -1550,7 +1837,7 @@ def main(argv=None):
         if _try_focus_existing(sock_path):
             return 0
 
-    app = UpdaterWindow(preview_state=args.preview_state)
+    app = UpdaterWindow(preview_state=args.preview_state, anchor=args.anchor)
     app.show()
     app.Gtk.main()
     return 0

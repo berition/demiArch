@@ -257,6 +257,126 @@ class PrivilegeAndWiringTests(unittest.TestCase):
         self.assertIn("X-demiArch-Action=updater.sh", dtxt)
 
 
+
+class UpdaterAnchorTests(unittest.TestCase):
+    def test_normalize_anchor_and_fallback(self):
+        for name in ("center", "southeast", "northeast", "southwest", "northwest", "north", "south", "east", "west"):
+            self.assertEqual(UPD.normalize_anchor(name), name)
+        self.assertEqual(UPD.normalize_anchor(None), "center")
+        self.assertEqual(UPD.normalize_anchor(""), "center")
+        self.assertEqual(UPD.normalize_anchor("bottom-right"), "southeast")
+        self.assertEqual(UPD.normalize_anchor("top-right"), "northeast")
+        self.assertEqual(UPD.normalize_anchor("invalid-corner"), "center")
+
+    def test_flush_anchor_css_matches_demiarch_menu(self):
+        css = UPD.UPDATER_CSS
+        self.assertIn(".demiarch-updater-frame.southeast", css)
+        self.assertIn("border-radius: 10px 0 0 0;", css)
+        self.assertIn("border-width: 2px 0 0 2px;", css)
+        self.assertIn(".demiarch-updater-frame.northeast", css)
+        self.assertIn("border-radius: 0 0 0 10px;", css)
+        self.assertIn("border-width: 0 0 2px 2px;", css)
+        self.assertIn(".demiarch-updater-frame.southwest", css)
+        self.assertIn(".demiarch-updater-frame.northwest", css)
+        self.assertIn(".demiarch-updater-frame.center", css)
+
+    def test_anchor_placement_edges_margins_and_workarea_clamping(self):
+        geom = (0, 0, 1280, 720)
+        se = UPD.compute_anchor_placement("southeast", 560, 400, bar_height=44, monitor_geom=geom)
+        self.assertEqual(se["edges"], ["bottom", "right"])
+        self.assertEqual(se["exclusive_zone"], 0)
+        self.assertEqual(se["margins"], {"top": 0, "bottom": 0, "left": 0, "right": 0})
+        self.assertEqual(se["bar_offset_margins"], {"top": 0, "bottom": 44, "left": 0, "right": 0})
+        self.assertEqual(se["fallback_x"], 1280 - 560)
+        self.assertEqual(se["fallback_y"], 720 - 44 - 400)
+        self.assertLessEqual(se["clamped_height"], se["max_height"])
+        self.assertGreaterEqual(se["fallback_y"], 0)
+
+        ne = UPD.compute_anchor_placement("northeast", 560, 400, bar_height=44, monitor_geom=geom)
+        self.assertEqual(ne["edges"], ["top", "right"])
+        self.assertEqual(ne["bar_offset_margins"], {"top": 44, "bottom": 0, "left": 0, "right": 0})
+        self.assertEqual(ne["fallback_x"], 1280 - 560)
+        self.assertEqual(ne["fallback_y"], 44)
+
+        # Oversized height clamps cleanly within monitor work area so it never clips off-screen
+        tall = UPD.compute_anchor_placement("southeast", 560, 2000, bar_height=44, monitor_geom=geom)
+        self.assertEqual(tall["clamped_height"], tall["max_height"])
+        self.assertLessEqual(tall["fallback_y"] + tall["clamped_height"], 720 - 44)
+        self.assertGreaterEqual(tall["fallback_y"], 0)
+        self.assertGreaterEqual(tall["log_height"], 100)
+        self.assertLessEqual(tall["log_height"], 220)
+
+        ctr = UPD.compute_anchor_placement("center", 560, 360, bar_height=44, monitor_geom=geom)
+        self.assertEqual(ctr["edges"], [])
+        self.assertEqual(ctr["exclusive_zone"], -1)
+        self.assertEqual(ctr["fallback_x"], (1280 - 560) // 2)
+        self.assertEqual(ctr["fallback_y"], (720 - 360) // 2)
+
+    def test_updates_sh_forwards_anchor_when_passed_and_omits_when_absent(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_bin = os.path.join(tmp, "fake-updater")
+            out_file = os.path.join(tmp, "args.txt")
+            with open(fake_bin, "w", encoding="utf-8") as fh:
+                fh.write(f"#!/usr/bin/env bash\nprintf '%s\n' \"$@\" > {out_file}\n")
+            os.chmod(fake_bin, 0o755)
+            env = dict(os.environ)
+            env["DISPLAY"] = ":99"
+            env["DEMIARCH_UPDATER_BIN"] = fake_bin
+            env.pop("DEMIARCH_UPDATER_TERMINAL", None)
+
+            res = subprocess.run(
+                ["bash", UPDATES_SH, "update", "--anchor", "southeast"],
+                env=env, capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(res.returncode, 0, res.stderr)
+            with open(out_file, encoding="utf-8") as fh:
+                self.assertEqual(fh.read().splitlines(), ["--anchor", "southeast"])
+
+            res2 = subprocess.run(
+                ["bash", UPDATES_SH, "update"],
+                env=env, capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(res2.returncode, 0, res2.stderr)
+            with open(out_file, encoding="utf-8") as fh:
+                self.assertEqual(fh.read().splitlines(), [""])
+
+            res3 = subprocess.run(
+                ["bash", UPDATER_SH, "--anchor", "northeast"],
+                env=env, capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(res3.returncode, 0, res3.stderr)
+            with open(out_file, encoding="utf-8") as fh:
+                self.assertEqual(fh.read().splitlines(), ["--anchor", "northeast"])
+
+    def test_demiarch_bar_update_pill_anchor_helper_and_rules_blur(self):
+        bar_py = os.path.join(HYPR_DIR, "demiarch-bar.py")
+        spec = importlib.util.spec_from_file_location("demiarch_bar_anchor_check", bar_py)
+        bar_mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(bar_mod)
+
+        self.assertEqual(
+            bar_mod.updates_click_cmd("bottom", cfg_home="/cfg"),
+            ["/cfg/waybar/updates.sh", "update", "--anchor", "southeast"],
+        )
+        self.assertEqual(
+            bar_mod.updates_click_cmd("top", cfg_home="/cfg"),
+            ["/cfg/waybar/updates.sh", "update", "--anchor", "northeast"],
+        )
+
+        with open(bar_py, encoding="utf-8") as fh:
+            bar_src = fh.read()
+        self.assertIn('updates_click_cmd("bottom")', bar_src)
+
+        rules_lua = os.path.join(HYPR_DIR, "rules.lua")
+        with open(rules_lua, encoding="utf-8") as fh:
+            rules_src = fh.read()
+        self.assertIn('namespace = "^demiarch-updater$"', rules_src)
+
+        with open(UPDATER_PY, encoding="utf-8") as fh:
+            upd_src = fh.read()
+        self.assertIn("KeyboardMode.ON_DEMAND", upd_src)
+
+
 class HeadlessXvfbGtkTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which("xvfb-run"), "xvfb-run not available")
     def test_gtk_states_streaming_and_zero_criticals(self):
@@ -322,6 +442,38 @@ with tempfile.TemporaryDirectory() as tmp:
     assert os.path.exists(reboot_log), "Reboot button command did not run"
     w.win.destroy()
     pump(50)
+
+# 3. Verify anchored southeast (initial + expanded log) and center geometry stay within monitor bounds
+w_se = mod.UpdaterWindow(preview_state="initial", anchor="southeast")
+w_se.show()
+pump(100)
+assert w_se.anchor == "southeast"
+assert w_se.frame.get_style_context().has_class("southeast")
+x0, y0 = w_se.win.get_position()
+w0, h0 = w_se.win.get_size()
+assert w0 <= 560, f"unexpected width {w0}"
+assert y0 >= 0 and y0 + h0 <= 800 - 44 + 2, f"initial southeast clipped: y={y0}, h={h0}"
+w_se.win.destroy()
+pump(50)
+
+w_se_err = mod.UpdaterWindow(preview_state="error", anchor="southeast")
+w_se_err.show()
+pump(100)
+assert w_se_err.log_expanded, "error state must expand log"
+x1, y1 = w_se_err.win.get_position()
+w1, h1 = w_se_err.win.get_size()
+assert w1 == w0, f"width jumped between states: {w0} vs {w1}"
+assert y1 >= 0 and y1 + h1 <= 800 - 44 + 2, f"expanded southeast clipped: y={y1}, h={h1}"
+w_se_err.win.destroy()
+pump(50)
+
+w_ctr = mod.UpdaterWindow(preview_state="initial", anchor="center")
+w_ctr.show()
+pump(100)
+assert w_ctr.anchor == "center"
+assert w_ctr.frame.get_style_context().has_class("center")
+w_ctr.win.destroy()
+pump(50)
 
 print("XVFB_GTK_OK")
 """

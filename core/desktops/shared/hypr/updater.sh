@@ -16,4 +16,4 @@ if [[ -n ${WAYLAND_DISPLAY:-}${DISPLAY:-} && -z ${DEMIARCH_UPDATER_TERMINAL:-} ]
   fi
 fi
 
-exec "$updates_sh" update
+exec "$updates_sh" update "$@"

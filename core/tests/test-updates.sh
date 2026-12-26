@@ -238,7 +238,7 @@ printf '#!/bin/sh\nprintf "%%s\\n" "$*" > "$MOCK/ghostty.log"\n' > "$bin/ghostty
 chmod +x "$bin/ghostty"
 "${menu_env[@]}" bash "$script" update
 check "left click still runs demiarch update in a terminal" \
-  'grep -q -- "--title=demiArch update" "$mock/ghostty.log" && grep -q "demiarch update" "$repo/desktops/shared/waybar/updates.sh" && grep -q "\"on-click\": \"~/.config/waybar/updates.sh update\"" "$repo/desktops/shared/waybar/config.jsonc"'
+  'grep -q -- "--title=demiArch update" "$mock/ghostty.log" && grep -q "demiarch update" "$repo/desktops/shared/waybar/updates.sh" && grep -q "\"on-click\": \"~/.config/waybar/updates.sh update --anchor southeast\"" "$repo/desktops/shared/waybar/config.jsonc"'
 
 # A second right click while the menu is open closes it (a toggle, like the power menu).
 check "a second right click while the menu is open closes it (native menu-id toggle)" \

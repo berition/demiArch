@@ -301,15 +301,29 @@ case ${1:-show} in
   show)    show ;;
   refresh) refresh ;;
   update)
+    shift
+    _upd_anchor=""
+    while (( $# )); do
+      case $1 in
+        --anchor|--corner)
+          _upd_anchor=${2:-}; shift 2 2>/dev/null || shift $# ;;
+        --anchor=*|--corner=*)
+          _upd_anchor=${1#*=}; shift ;;
+        *)
+          shift ;;
+      esac
+    done
     # Prefer the native GTK3 updater when a GUI display is present, unless forced to terminal.
     if [[ -n ${WAYLAND_DISPLAY:-}${DISPLAY:-} && -z ${DEMIARCH_UPDATER_TERMINAL:-} ]]; then
+      _upd_args=()
+      [[ -n $_upd_anchor ]] && _upd_args+=(--anchor "$_upd_anchor")
       if [[ -n ${DEMIARCH_UPDATER_BIN:-} ]]; then
-        exec "$DEMIARCH_UPDATER_BIN"
+        exec "$DEMIARCH_UPDATER_BIN" "${_upd_args[@]}"
       fi
       _upd_hypr=$(dirname "$(readlink -f "$0")")/../hypr
       [[ -f $_upd_hypr/demiarch-updater.py ]] || _upd_hypr=${XDG_CONFIG_HOME:-$HOME/.config}/hypr
       if [[ -f $_upd_hypr/demiarch-updater.py ]] && command -v python3 >/dev/null 2>&1; then
-        exec python3 "$_upd_hypr/demiarch-updater.py"
+        exec python3 "$_upd_hypr/demiarch-updater.py" "${_upd_args[@]}"
       fi
     fi
     # Headless / non-GUI / fallback: always a new Ghostty process (#246). Without
