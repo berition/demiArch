@@ -57,7 +57,7 @@ DEFAULT_CONFIG = {
     "curve": "ease_in_out_cubic",
     "style": "funnel",
     "edge": "auto",
-    "capture_timeout_ms": 180,
+    "capture_timeout_ms": 1000,
     "cache_frames": True,
     "respect_hyprland_animations": True,
 }
@@ -220,6 +220,34 @@ def set_config_key(key, raw_value, path=None):
     cfg = load_config(path=path)
     cfg[key] = _coerce_value(key, raw_value)
     return save_config(cfg, path=path)
+
+
+LOG_MAX_BYTES = 256 * 1024
+
+
+def log_file_path():
+    return os.path.join(magic_lamp_runtime_dir(), "magic-lamp.log")
+
+
+def log_diagnostic(level, message):
+    """Append a diagnostic line to magic-lamp.log so fallbacks and errors are not silent.
+
+    minimize.sh sends magic-lamp.py's stderr to the same file. Never raises.
+    """
+    try:
+        path = log_file_path()
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        try:
+            if os.path.getsize(path) > LOG_MAX_BYTES:
+                os.replace(path, path + ".1")
+        except OSError:
+            pass
+        stamp = datetime.datetime.now().astimezone().isoformat(timespec="milliseconds")
+        text = " ".join(str(message).split())
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(f"{stamp} [{level}] {text}\n")
+    except Exception:
+        pass
 
 
 def record_last_action(action, status, **details):
@@ -641,9 +669,24 @@ def _hyprctl_json(args, timeout=0.35):
 
 
 def hyprland_animations_enabled():
-    """Return False only when Hyprland explicitly reports animations:enabled == 0."""
+    """Return False only when Hyprland explicitly reports animations:enabled as off.
+
+    Hyprland 0.57.2 reports this option as a boolean, e.g.
+    {"option": "animations:enabled", "bool": true, "set": true}; older versions use "int".
+    """
     data = _hyprctl_json(["getoption", "animations:enabled"])
-    if isinstance(data, dict) and "int" in data:
+    if not isinstance(data, dict):
+        return True
+    if "bool" in data:
+        val = data["bool"]
+        if isinstance(val, bool):
+            return val
+        if isinstance(val, (int, float)):
+            return val != 0
+        if isinstance(val, str):
+            return val.strip().lower() not in ("false", "0", "no", "off")
+        return True
+    if "int" in data:
         try:
             return int(data["int"]) != 0
         except (TypeError, ValueError):
@@ -736,10 +779,47 @@ def detect_capture_backend():
     return "none"
 
 
-def capture_window_frame(address, rect, *, output_path=None, timeout_ms=180, backend=None):
+def _capture_bounds(address):
+    """Monitor bounds for clamping a capture rect, or None when they cannot be determined."""
+    try:
+        info = query_window_info(address)
+        if info and info.get("bounds") is not None:
+            return info["bounds"]
+        return query_monitor_bounds(info.get("monitor") if info else None)
+    except Exception:
+        return None
+
+
+def _grim_rejected_compression_flag(res):
+    """True when an older grim failed because it does not know -l."""
+    err = f"{res.stderr or ''}\n{res.stdout or ''}".lower()
+    return any(
+        marker in err
+        for marker in ("invalid option", "unrecognized option", "unknown option", "illegal option", "usage:")
+    )
+
+
+def capture_window_frame(address, rect, *, output_path=None, timeout_ms=1000, backend=None):
     """Capture a window's region to a PNG file. Returns (ok, path_or_none, method_or_reason)."""
+    ok, path, reason = _capture_window_frame(
+        address, rect, output_path=output_path, timeout_ms=timeout_ms, backend=backend
+    )
+    if not ok:
+        log_diagnostic("fallback", f"capture {normalize_address(address) or address} failed: {reason}")
+    return ok, path, reason
+
+
+def _capture_window_frame(address, rect, *, output_path=None, timeout_ms=1000, backend=None):
     if not rect or not rect.is_valid():
         return False, None, "invalid_rect"
+    # grim -g fails when the region extends past the outputs, so keep only the visible part
+    # of a partially off-screen window.
+    bounds = _capture_bounds(address)
+    if bounds is not None and bounds.is_valid():
+        clamped = rect.clamp(bounds)
+        if not clamped.is_valid():
+            return False, None, "rect_outside_monitor"
+        rect = clamped
     if not os.environ.get("WAYLAND_DISPLAY"):
         return False, None, "no_wayland_display"
     tool = backend or detect_capture_backend()
@@ -755,32 +835,52 @@ def capture_window_frame(address, rect, *, output_path=None, timeout_ms=180, bac
 
     region = rect.to_grim_region()
     if tool == "grim":
-        cmd = ["grim", "-g", region, "-t", "png", tmp]
+        # -l 0 writes an uncompressed PNG, which is much faster for large HiDPI frames.
+        commands = [
+            ["grim", "-l", "0", "-g", region, "-t", "png", tmp],
+            ["grim", "-g", region, "-t", "png", tmp],
+        ]
     else:
-        cmd = ["wayshot", "-s", region, "-f", tmp]
+        commands = [["wayshot", "-s", region, "-f", tmp]]
 
-    try:
-        res = subprocess.run(
-            cmd,
-            capture_output=True,
-            text=True,
-            timeout=max(0.05, float(timeout_ms) / 1000.0),
-            check=False,
-        )
-        if res.returncode != 0 or not os.path.isfile(tmp) or os.path.getsize(tmp) == 0:
-            try:
-                os.unlink(tmp)
-            except OSError:
-                pass
-            return False, None, f"capture_failed:{tool}"
-        os.replace(tmp, dest)
-        return True, dest, tool
-    except (OSError, subprocess.SubprocessError):
+    timeout_s = max(0.05, float(timeout_ms) / 1000.0)
+    deadline = time.monotonic() + timeout_s
+
+    def drop_tmp():
         try:
             os.unlink(tmp)
         except OSError:
             pass
-        return False, None, f"capture_timeout:{tool}"
+
+    try:
+        for idx, cmd in enumerate(commands):
+            remaining = deadline - time.monotonic()
+            if idx > 0 and remaining <= 0.01:
+                drop_tmp()
+                return False, None, f"capture_timeout:{tool}"
+            res = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                timeout=timeout_s if idx == 0 else max(0.01, remaining),
+                check=False,
+            )
+            if res.returncode == 0 and os.path.isfile(tmp) and os.path.getsize(tmp) > 0:
+                os.replace(tmp, dest)
+                return True, dest, tool
+            drop_tmp()
+            if idx + 1 < len(commands) and _grim_rejected_compression_flag(res):
+                log_diagnostic("info", "grim rejected -l 0; retrying capture without it")
+                continue
+            detail = " ".join((res.stderr or "").split())[:200]
+            return False, None, f"capture_failed:{tool}" + (f":{detail}" if detail else "")
+        return False, None, f"capture_failed:{tool}"
+    except subprocess.TimeoutExpired:
+        drop_tmp()
+        return False, None, f"capture_timeout:{tool}:{int(timeout_ms)}ms"
+    except (OSError, subprocess.SubprocessError) as exc:
+        drop_tmp()
+        return False, None, f"capture_error:{tool}:{exc}"
 
 
 # ── Per-Address Active Animation Tracking (Rapid Minimize Safety) ──────────────────────────
@@ -944,6 +1044,32 @@ def play_gtk_overlay(
     bounds=None,
 ):
     """Play the funnel animation on a transparent, click-through gtk-layer-shell overlay."""
+    ok, reason = _play_gtk_overlay(
+        address,
+        direction,
+        source,
+        target,
+        image_path,
+        cfg,
+        monitor_name=monitor_name,
+        bounds=bounds,
+    )
+    if not ok:
+        log_diagnostic("fallback", f"overlay {direction} {normalize_address(address) or address} failed: {reason}")
+    return ok, reason
+
+
+def _play_gtk_overlay(
+    address,
+    direction,
+    source,
+    target,
+    image_path,
+    cfg,
+    *,
+    monitor_name=None,
+    bounds=None,
+):
     if not os.environ.get("WAYLAND_DISPLAY"):
         return False, "no_wayland_display"
     if not image_path or not os.path.isfile(image_path):
@@ -960,6 +1086,12 @@ def play_gtk_overlay(
         from gi.repository import Gdk, GLib, Gtk, GtkLayerShell
     except (ImportError, ValueError) as exc:
         return False, f"gtk_unavailable:{exc}"
+
+    try:
+        if hasattr(GtkLayerShell, "is_supported") and not GtkLayerShell.is_supported():
+            return False, "layer_shell_unsupported"
+    except Exception as exc:
+        return False, f"layer_shell_unsupported:{exc}"
 
     try:
         surface = cairo.ImageSurface.create_from_png(image_path)

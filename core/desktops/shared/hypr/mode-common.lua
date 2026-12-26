@@ -210,6 +210,11 @@ hl.bind("ALT + mouse:272", hl.dsp.window.drag(), { mouse = true })
 local minimize_sh = hypr .. "minimize.sh"
 hl.bind("SUPER + D", hl.dsp.exec_cmd(minimize_sh .. " show-desktop"))
 hl.bind("SUPER + down", hl.dsp.exec_cmd(minimize_sh .. " minimize"))
+-- Hyprland 0.57.2 only emits window.minimize for wlr-foreign-toplevel requests (for example a
+-- taskbar or panel asking through that protocol), not for a client-side title bar's own
+-- minimize button, which sends xdg_toplevel::set_minimized: CWindow::onUpdateState() drops
+-- request.minimized, so no Lua event or IPC event fires for it. Super+Down, the hyprbars
+-- minimize button and taskbar pill clicks call minimize.sh directly and are unaffected.
 hl.on("window.minimize", function(w, minimized)
   if w == nil or w.address == nil then return end
   local address = w.address
