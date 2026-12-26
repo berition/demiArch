@@ -234,7 +234,9 @@ def default_of(key):
 def read_saved():
     saved = {}
     try:
-        # Do not follow a symlink planted at the settings path.
+        # Do not follow a symlink planted at the settings path or its folder.
+        if os.path.islink(os.path.dirname(config_path())):
+            return saved
         fd = os.open(config_path(), os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
     except OSError:
         return saved
@@ -267,6 +269,8 @@ def current():
 
 def write_saved(saved):
     path = config_path()
+    if os.path.islink(os.path.dirname(path)):
+        raise OSError("refusing to write through symlink %s" % os.path.dirname(path))
     os.makedirs(os.path.dirname(path), exist_ok=True)
     if os.path.islink(path):
         raise OSError("refusing to replace symlink %s" % path)

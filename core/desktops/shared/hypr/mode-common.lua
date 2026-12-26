@@ -168,7 +168,11 @@ local function as_number(lo, hi, whole)
   return function(v)
     local n = tonumber(v)
     if n == nil or n ~= n or n < lo or n > hi then return nil end
-    if whole and math.floor(n) ~= n then return nil end
+    if whole then
+      -- Hand-edited "3.0" must still reach Hyprland as an integer, not a Lua 5.4 float.
+      n = math.tointeger(n)
+      if n == nil then return nil end
+    end
     return n
   end
 end
@@ -247,17 +251,32 @@ local function saved_layout()
   for k, v in pairs(layout_defaults) do values[k] = v end
   local cfg = os.getenv("XDG_CONFIG_HOME")
   if cfg == nil or cfg == "" then cfg = home .. "/.config" end
-  local f = io.open(cfg .. "/demiarch/tiling-layout", "r")
-  if f ~= nil then
-    for line in f:lines() do
-      local key, value = line:match("^%s*([%w_:%.%-]+)%s*=%s*(.-)%s*$")
-      if key ~= nil then
-        key = key:gsub("%.", ":")
-        if key == "tiling-layout" or key == "tiling_layout" then key = "layout" end
-        if layout_parsers[key] ~= nil and value ~= "" then values[key] = value end
+  -- Like tiling-layout.py, ignore the file when it or its folder ~/.config/demiarch is a
+  -- symlink, so both sides agree on the defaults. Lua has no lstat, so ask test(1).
+  local dir = cfg .. "/demiarch"
+  local path = dir .. "/tiling-layout"
+  local function is_symlink(p)
+    return os.execute("[ -L " .. "'" .. p:gsub("'", "'\\''") .. "'" .. " ]") == true
+  end
+  if not is_symlink(dir) and not is_symlink(path) then
+    local f = io.open(path, "r")
+    if f ~= nil then
+      -- A directory (or unreadable file) at the path falls back to the defaults.
+      local ok = pcall(function()
+        for line in f:lines() do
+          local key, value = line:match("^%s*([%w_:%.%-]+)%s*=%s*(.-)%s*$")
+          if key ~= nil then
+            key = key:gsub("%.", ":")
+            if key == "tiling-layout" or key == "tiling_layout" then key = "layout" end
+            if layout_parsers[key] ~= nil and value ~= "" then values[key] = value end
+          end
+        end
+      end)
+      f:close()
+      if not ok then
+        for k, v in pairs(layout_defaults) do values[k] = v end
       end
     end
-    f:close()
   end
   local parsed = {}
   for key, parse in pairs(layout_parsers) do

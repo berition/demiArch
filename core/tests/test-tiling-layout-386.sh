@@ -47,7 +47,7 @@ default_is_dwindle() {
   fresh
   [[ $(run python3 "$layout_py" get layout) == dwindle ]] || return 1
   [[ $(run bash "$windows_sh" layout get layout) == dwindle ]] || return 1
-  run bash "$windows_sh" status > "$work/st.out"; cat "$work/st.out" | cat -A > "$work/st.vis"; cp "$work/st.vis" /tmp/386-st.vis; grep -qx "Layout: dwindle" "$work/st.out" || return 1
+  run bash "$windows_sh" status > "$work/st.out"; grep -qx "Layout: dwindle" "$work/st.out" || return 1
   grep -qx 'layout: dwindle' <<< "$(run bash "$windows_sh" get)" || return 1
   [[ ! -e $cfg ]]
 }
@@ -472,6 +472,70 @@ EOF
 else
   echo "  SKIP  GTK3 Windows settings (xvfb-run or PyGObject missing)"
 fi
+
+directory_path() {
+  fresh
+  rm -rf "$cfg"
+  mkdir -p "$cfg"
+  local out
+  out=$(lua_config) || return 1
+  grep -qx 'general.layout=dwindle' <<< "$out" || return 1
+  grep -qx 'master.orientation=center' <<< "$out" || return 1
+  [[ $(run bash "$windows_sh" layout get layout) == dwindle ]] || return 1
+  rm -rf "$cfg"
+}
+check "a directory at the settings path falls back to defaults without breaking config loading" \
+  directory_path
+
+symlink_path_agrees() {
+  fresh
+  printf 'layout=master\n' > "$work/linked-layout"
+  ln -s "$work/linked-layout" "$cfg"
+  local out
+  out=$(lua_config) || return 1
+  grep -qx 'general.layout=dwindle' <<< "$out" || return 1
+  [[ $(run bash "$windows_sh" layout get layout) == dwindle ]] || return 1
+  rm -f "$cfg"
+}
+check "a symlinked settings file is ignored by both Lua and the CLI" symlink_path_agrees
+
+symlink_parent_agrees() {
+  fresh
+  local real=$work/real-demiarch
+  rm -rf "$real"
+  mkdir -p "$real"
+  printf 'layout=master\nmaster:mfact=0.8\n' > "$real/tiling-layout"
+  rm -rf "$home/.config/demiarch"
+  ln -s "$real" "$home/.config/demiarch"
+  local out rc=0
+  out=$(lua_config) || return 1
+  grep -qx 'general.layout=dwindle' <<< "$out" || rc=1
+  grep -qx 'master.mfact=0.4' <<< "$out" || rc=1
+  [[ $(run bash "$windows_sh" layout get layout) == dwindle ]] || rc=1
+  run bash "$windows_sh" layout set layout scrolling >/dev/null 2>"$work/err" && rc=1
+  grep -q 'refusing to write through symlink' "$work/err" || rc=1
+  grep -qi traceback "$work/err" && rc=1
+  grep -qx 'layout=master' "$real/tiling-layout" || rc=1
+  rm -f "$home/.config/demiarch"
+  mkdir -p "$home/.config/demiarch"
+  (( rc == 0 ))
+}
+check "a symlinked ~/.config/demiarch is ignored on read by Lua and the CLI, and refused on write" \
+  symlink_parent_agrees
+
+integer_float_text() {
+  fresh
+  printf 'master:slave_count_for_center_master=3.0\n' > "$cfg"
+  local out
+  out=$(lua_config) || return 1
+  grep -qx 'master.slave_count_for_center_master=3' <<< "$out" || return 1
+  lua -e 'local n = math.tointeger(tonumber("3.0")); assert(math.type(n) == "integer")' || return 1
+  printf 'master:slave_count_for_center_master=4.0\n' > "$cfg"
+  lua_config | grep -qx 'master.slave_count_for_center_master=4' || return 1
+  printf 'master:slave_count_for_center_master=4.5\n' > "$cfg"
+  lua_config | grep -qx 'master.slave_count_for_center_master=3'
+}
+check "Lua: a hand-edited integer option written as 3.0 is applied as an integer" integer_float_text
 
 leftovers() { ! grep -q "$work" <<< "$(pgrep -af xvfb | grep -v pgrep || true)"; }
 check "no leftover xvfb processes from this test" leftovers
