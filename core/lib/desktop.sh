@@ -1213,10 +1213,13 @@ desktop_refresh_live_session() {
 
   # Resident daemons whose code changed since they started are restarted below. Remember
   # which ones were stale before the bar restart, which replaces the bar either way.
-  local stale_bar=''
+  local stale_bar='' stale_errors=''
   local SESSION_DAEMON_HOME=$home SESSION_DAEMON_RUNTIME=$runtime
   if [[ -n $(session_daemon_stale_pids "$uid" "$home" script demiarch-bar.py run "hypr/demiarch-bar.py hypr/bar.sh") ]]; then
     stale_bar=1
+  fi
+  if [[ -n $(session_daemon_stale_pids "$uid" "$home" script config-errors.sh watch "hypr/config-errors.sh") ]]; then
+    stale_errors=1
   fi
 
   if [[ -x $bar ]]; then
@@ -1226,7 +1229,10 @@ desktop_refresh_live_session() {
     fi
   fi
 
-  if [[ -x $errors ]]; then
+  # Start the watcher when it is not running yet (or is already fresh, in which case the new
+  # process exits on the single-instance lock). A stale watcher is stopped and started once in
+  # desktop_restart_stale_daemons below so it does not race with its own lock.
+  if [[ -x $errors && -z $stale_errors ]]; then
     desktop_hyprland_exec "${start_env[@]}" "$errors" watch || watch_failed=1
     if [[ -n $watch_failed ]]; then
       warn "the config error watcher was not started; it starts at the next login"
@@ -1259,18 +1265,38 @@ desktop_restart_stale_daemons() {
     [[ -n $name ]] || continue
     if [[ $name == bar ]]; then
       [[ -n $stale_bar ]] || continue
-      desktop_daemon_wait "$uid" "$home" "$kind" "$script" "$arg" "$files" || failed+=("$name")
+      if desktop_daemon_wait "$uid" "$home" "$kind" "$script" "$arg" "$files"; then
+        ok "restarted the $name with the updated code"
+      else
+        # "bar.sh restart" above runs asynchronously and replaces the bar either way. When the
+        # bar is still not back with the new code, stop a stale bar that is still running and
+        # restart it once more through Hyprland.
+        mapfile -t stale < <(session_daemon_stale_pids "$uid" "$home" "$kind" "$script" "$arg" "$files")
+        (( ${#stale[@]} == 0 )) || session_stop_pids "${stale[@]}" || true
+        read -r -a cmd <<< "$start"
+        for i in "${!cmd[@]}"; do
+          [[ ${cmd[$i]} == */* ]] && cmd[$i]="$home/.config/${cmd[$i]}"
+        done
+        if desktop_hyprland_exec "${start_env[@]}" "${cmd[@]}"             && desktop_daemon_wait "$uid" "$home" "$kind" "$script" "$arg" "$files"; then
+          ok "restarted the $name with the updated code"
+        else
+          failed+=("$name")
+          warn "the $name was not restarted with the updated code; log out and back in to start it"
+        fi
+      fi
       continue
     fi
     mapfile -t stale < <(session_daemon_stale_pids "$uid" "$home" "$kind" "$script" "$arg" "$files")
     (( ${#stale[@]} )) || continue
-    session_stop_pids "${stale[@]}" || true
     if [[ $name == "config error watcher" ]]; then
+      session_stop_watcher "$runtime" "$uid" "${stale[@]}"
       # Started above, unless the old watcher still held the lock then.
       if desktop_daemon_back "$uid" "$home" "$kind" "$script" "$arg" "$files"; then
         ok "restarted the $name with the updated code"
         continue
       fi
+    else
+      session_stop_pids "${stale[@]}" || true
     fi
     read -r -a cmd <<< "$start"
     for i in "${!cmd[@]}"; do

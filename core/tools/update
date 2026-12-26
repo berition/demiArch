@@ -1061,6 +1061,16 @@ main() {
     fi
   fi
 
+  # Snapshot content hashes and ctimes of tracked session files before sync_toolbox swaps the
+  # toolbox, so the checks at the end can tell a real content change from a fresh ctime.
+  if [[ -z $DRY_RUN && -z ${DEMIARCH_UPDATE_REEXEC:-} ]]; then
+    local snap_user snap_home
+    snap_user=$(session_account)
+    snap_home=''
+    [[ -z $snap_user ]] || snap_home=$(getent passwd "$snap_user" 2>/dev/null | cut -d: -f6) || snap_home=''
+    [[ -z $snap_home ]] || session_snapshot_files "$snap_home" || true
+  fi
+
   # 1. demiArch itself, then hand over to the new update tool. DEMIARCH_UPDATE_REEXEC marks
   # the second run, which never syncs again, so it can't loop.
   if (( sync )) && [[ -z ${DEMIARCH_UPDATE_REEXEC:-} ]]; then
@@ -1084,6 +1094,17 @@ main() {
 
   local before after session_before session_after
   before=$(watched_versions)
+  # First upgrade from an older update script that did not snapshot before sync_toolbox:
+  # snapshot non-symlinked files (such as matugen colors) before rebuild rewrites them.
+  if [[ -z $DRY_RUN ]]; then
+    local snap_user snap_home
+    snap_user=$(session_account)
+    snap_home=''
+    [[ -z $snap_user ]] || snap_home=$(getent passwd "$snap_user" 2>/dev/null | cut -d: -f6) || snap_home=''
+    if [[ -n $snap_home && ! -f "$(session_state_dir "$snap_home")/session-file-snapshot" ]]; then
+      session_snapshot_files "$snap_home" || true
+    fi
+  fi
   session_before=$(session_versions)
 
   # 2 and 3. Snapshot, then the system.

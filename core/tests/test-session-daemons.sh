@@ -127,7 +127,7 @@ start_daemons() {
   start_as python3 "$HOME_DIR/.config/hypr/rofi-backdrop.py"; BACKDROP_PID=$LAST_PID
   start_as python3 "$HOME_DIR/.config/hypr/displays.py" watch; DISPLAYS_PID=$LAST_PID
   start_as python3 "$HOME_DIR/.config/hypr/windowpos.py"; WINDOWPOS_PID=$LAST_PID
-  start_as python3 "$HOME_DIR/.config/hypr/demiarch-bar.py" run
+  start_as python3 "$HOME_DIR/.config/hypr/demiarch-bar.py" run; BAR_PID=$LAST_PID
   start_as bash "$HOME_DIR/.config/hypr/config-errors.sh" watch
   start_as bash -c 'exec -a Hyprland sleep 600'; HYPR_PID=$LAST_PID
   sleep 0.3
@@ -262,9 +262,9 @@ prompt_restarted_daemons_do_not_ask_for_relog() {
 prompt_autostart_change_asks_for_relog() {
   setup; start_daemons
   sleep 0.2
-  touch "$HOME_DIR/.config/hypr/autostart.lua"
+  printf -- '-- updated autostart\n' >> "$HOME_DIR/.config/hypr/autostart.lua"
   reasons > "$FAKE/reasons"; grep -q '^autostart.lua changed' "$FAKE/reasons" || { reasons; return 1; }
-  touch "$HOME_DIR/.config/hypr/mode-common.lua"
+  printf -- '-- updated mode-common\n' >> "$HOME_DIR/.config/hypr/mode-common.lua"
   reasons > "$FAKE/reasons"; grep -q '^mode-common.lua changed' "$FAKE/reasons" || { reasons; return 1; }
   prompt || { cat "$FAKE/prompt-out"; return 1; }
   grep -q 'LOG OUT AND BACK IN REQUIRED' "$FAKE/prompt-out" || { cat "$FAKE/prompt-out"; return 1; }
@@ -276,7 +276,7 @@ prompt_third_party_change_asks_for_relog() {
   start_as bash -c 'exec -a hypridle sleep 600'
   sleep 0.3
   [[ -z $(reasons) ]] || { echo "unexpected:"; reasons; return 1; }
-  touch "$HOME_DIR/.config/swaync/config.json"
+  printf '{"updated": true}\n' > "$HOME_DIR/.config/swaync/config.json"
   reasons > "$FAKE/reasons"; grep -q 'the settings of swaync changed' "$FAKE/reasons" || { echo "swaync config"; reasons; return 1; }
   mkdir -p "$FAKE/root/var/lib/pacman/local/hypridle-0.1.7-1"
   printf '%%NAME%%\nhypridle\n\n%%INSTALLDATE%%\n%s\n' "$(( $(date +%s) + 5 ))" > "$FAKE/root/var/lib/pacman/local/hypridle-0.1.7-1/desc"
@@ -294,6 +294,198 @@ prompt_marker_asks_for_relog() {
   prompt || { cat "$FAKE/prompt-out"; return 1; }
   grep -q 'LOG OUT AND BACK IN REQUIRED' "$FAKE/prompt-out" || { cat "$FAKE/prompt-out"; return 1; }
   [[ ! -e $RT/demiarch-daemon-restart-failed ]] || { echo "marker not cleared"; return 1; }
+}
+
+setup_tarball_toolbox() {
+  setup
+  TOOLBOX=$FAKE/toolbox
+  mkdir -p "$TOOLBOX/desktops/shared/hypr" "$TOOLBOX/desktops/shared/waybar" "$TOOLBOX/desktops/shared/swaync"
+  ln -s "$repo/lib" "$TOOLBOX/lib"
+  local f
+  for f in hypr/demiarch_menu.py hypr/app-launcher.py hypr/demiarch_gtk.py hypr/launcher.sh       hypr/rofi-backdrop.py hypr/rofi-backdrop.sh hypr/displays.py hypr/display.sh       hypr/windowpos.py hypr/demiarch-bar.py hypr/bar.sh hypr/config-errors.sh       hypr/autostart.lua hypr/mode-common.lua hypr/hypridle.conf       waybar/appmenu.py swaync/config.json; do
+    if [[ -e $HOME_DIR/.config/$f ]]; then
+      mv "$HOME_DIR/.config/$f" "$TOOLBOX/desktops/shared/$f"
+    else
+      : > "$TOOLBOX/desktops/shared/$f"
+    fi
+    ln -s "$TOOLBOX/desktops/shared/$f" "$HOME_DIR/.config/$f"
+  done
+}
+
+swap_tarball_toolbox() {
+  local work_new=$FAKE/toolbox.new.$RANDOM
+  mkdir -p "$work_new"
+  cp -a "$TOOLBOX/desktops" "$work_new/desktops"
+  ln -s "$repo/lib" "$work_new/lib"
+  # Give every copied file a fresh ctime and mtime (just like tar extraction in sync_tarball).
+  find "$work_new/desktops" -type f -exec touch {} +
+  rm -rf "$TOOLBOX.previous"
+  mv "$TOOLBOX" "$TOOLBOX.previous"
+  mv "$work_new" "$TOOLBOX"
+}
+
+refresh_with_toolbox() {
+  env -u XDG_RUNTIME_DIR PATH="$FAKE/bin:$PATH" HOME="$HOME_DIR" USER="$me"     DEMIARCH_ROOT="$TOOLBOX" DEMIARCH_DESTDIR= DEMIARCH_USER="$me" DEMIARCH_PROFILE=floating     DEMIARCH_RUN_USER_ROOT="$FAKE/run" NO_COLOR=1 FAKE="$FAKE"     bash -c 'source "$DEMIARCH_ROOT/lib/common.sh"; source "$DEMIARCH_ROOT/lib/desktop.sh"; desktop_refresh_live_session'     > "$FAKE/out" 2>&1 < /dev/null
+}
+
+reasons_with_toolbox() {
+  env PATH="$FAKE/bin:$PATH" HOME="$HOME_DIR" DEMIARCH_ROOT="$TOOLBOX" DEMIARCH_DESTDIR="$FAKE/root"     bash -c 'source "$DEMIARCH_ROOT/lib/session-daemons.sh"; session_stale_reasons "$1" "$2" "$3" "$4"'     _ "$uid" "$HOME_DIR" "$RT" "$HYPR_PID"
+}
+
+tarball_swap_unchanged_not_stale() {
+  setup_tarball_toolbox
+  start_daemons
+  start_as bash -c 'exec -a swaync sleep 600'
+  start_as bash -c 'exec -a hypridle sleep 600'
+  sleep 0.2
+  # First-run tarball swap with no manifest yet: every symlinked file gets a fresh ctime/mtime.
+  swap_tarball_toolbox
+  refresh_with_toolbox || { cat "$FAKE/out"; return 1; }
+  local pid
+  for pid in "$MENU_PID" "$LAUNCHER_PID" "$APPMENU_PID" "$BACKDROP_PID" "$DISPLAYS_PID" "$WINDOWPOS_PID"; do
+    alive "$pid" || { echo "unchanged daemon $pid was restarted after tarball swap"; cat "$FAKE/out"; return 1; }
+  done
+  ! grep -q 'restarted the' "$FAKE/out" || { echo "unexpected restart:"; cat "$FAKE/out"; return 1; }
+  [[ ! -e $RT/demiarch-daemon-restart-failed ]] || { echo "unexpected marker"; cat "$RT/demiarch-daemon-restart-failed"; return 1; }
+  local r
+  r=$(reasons_with_toolbox)
+  [[ -z $r ]] || { echo "unexpected relog reasons after unchanged tarball swap:"; printf '%s\n' "$r"; return 1; }
+}
+
+tarball_swap_one_file_changed() {
+  setup_tarball_toolbox
+  start_daemons
+  start_as bash -c 'exec -a swaync sleep 600'
+  start_as bash -c 'exec -a hypridle sleep 600'
+  sleep 0.2
+  swap_tarball_toolbox
+  printf '# changed menu daemon\n' >> "$TOOLBOX/desktops/shared/hypr/demiarch_menu.py"
+  printf -- '-- changed autostart\n' >> "$TOOLBOX/desktops/shared/hypr/autostart.lua"
+  refresh_with_toolbox || { cat "$FAKE/out"; return 1; }
+  wait_gone "$MENU_PID" || { echo "changed menu daemon was not restarted"; cat "$FAKE/out"; return 1; }
+  local pid
+  for pid in "$LAUNCHER_PID" "$APPMENU_PID" "$BACKDROP_PID" "$DISPLAYS_PID" "$WINDOWPOS_PID"; do
+    alive "$pid" || { echo "unchanged daemon $pid was restarted"; cat "$FAKE/out"; return 1; }
+  done
+  grep -q 'restarted the menu daemon with the updated code' "$FAKE/out" || { cat "$FAKE/out"; return 1; }
+  ! grep -q 'restarted the app launcher daemon' "$FAKE/out" || { cat "$FAKE/out"; return 1; }
+  local r
+  r=$(reasons_with_toolbox)
+  grep -q '^autostart.lua changed' <<< "$r" || { echo "missing autostart.lua reason:"; printf '%s\n' "$r"; return 1; }
+  ! grep -q 'mode-common.lua' <<< "$r" || { echo "false positive mode-common.lua:"; printf '%s\n' "$r"; return 1; }
+  ! grep -q 'swaync' <<< "$r" || { echo "false positive swaync:"; printf '%s\n' "$r"; return 1; }
+  ! grep -q 'hypridle' <<< "$r" || { echo "false positive hypridle:"; printf '%s\n' "$r"; return 1; }
+}
+
+tarball_swap_multi_update_persists_relog() {
+  setup_tarball_toolbox
+  start_daemons
+  sleep 0.2
+  # Update 1 changes autostart.lua; user does not log out.
+  swap_tarball_toolbox
+  printf -- '-- update 1\n' >> "$TOOLBOX/desktops/shared/hypr/autostart.lua"
+  local r1 r2
+  r1=$(reasons_with_toolbox)
+  grep -q '^autostart.lua changed' <<< "$r1" || { echo "update 1 missed autostart.lua:"; printf '%s\n' "$r1"; return 1; }
+  # Update 2 swaps tarball again with no further change to autostart.lua.
+  sleep 0.2
+  swap_tarball_toolbox
+  r2=$(reasons_with_toolbox)
+  grep -q '^autostart.lua changed' <<< "$r2" || { echo "update 2 lost autostart.lua relog reason:"; printf '%s\n' "$r2"; return 1; }
+}
+
+config_errors_watch_sigterm_releases_lock_and_restarts() {
+  setup
+  # Start a real listening Unix socket for .socket2.sock so config-errors.sh watch's coproc connects.
+  python3 -c '
+import os, socket, sys, time
+p = sys.argv[1]
+try: os.unlink(p)
+except FileNotFoundError: pass
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+s.bind(p)
+s.listen(5)
+conns = []
+s.settimeout(0.2)
+end = time.time() + 30
+while time.time() < end:
+    try:
+        c, _ = s.accept()
+        conns.append(c)
+    except socket.timeout:
+        pass
+' "$RT/hypr/sig-live/.socket2.sock" >/dev/null 2>&1 &
+  local sock_srv=$!
+  echo "$sock_srv" >> "$pids_file"
+  local i
+  for (( i = 0; i < 30; i++ )); do [[ -S $RT/hypr/sig-live/.socket2.sock ]] && break; sleep 0.05; done
+
+  cp "$repo/desktops/shared/hypr/config-errors.sh" "$HOME_DIR/.config/hypr/config-errors.sh"
+  chmod +x "$HOME_DIR/.config/hypr/config-errors.sh"
+
+  # 1. Start the real watcher and verify SIGTERM kills both watcher and its python3 reader and frees fd 9.
+  start_as bash "$HOME_DIR/.config/hypr/config-errors.sh" watch
+  local wpid=$LAST_PID reader_pid='' lock="$RT/demiarch-config-errors.$uid.lock"
+  for (( i = 0; i < 40; i++ )); do
+    reader_pid=$(pgrep -P "$wpid" 2>/dev/null | head -n 1 || true)
+    [[ -n $reader_pid && -e $lock ]] && break
+    sleep 0.05
+  done
+  [[ -n $reader_pid ]] || { echo "watcher did not spawn event reader"; return 1; }
+  ! flock -n "$lock" true 2>/dev/null || { echo "watcher did not hold lock"; return 1; }
+
+  kill -TERM "$wpid"
+  wait_gone "$wpid" || { echo "watcher did not exit on SIGTERM"; return 1; }
+  wait_gone "$reader_pid" || { echo "event reader $reader_pid survived SIGTERM"; return 1; }
+  flock -n "$lock" true 2>/dev/null || { echo "lock still held after SIGTERM"; return 1; }
+
+  # 2. Now start a fresh watcher, modify config-errors.sh bytes, and verify live refresh restarts it cleanly.
+  start_as bash "$HOME_DIR/.config/hypr/config-errors.sh" watch
+  local old_wpid=$LAST_PID
+  for (( i = 0; i < 40; i++ )); do
+    [[ -n $(pgrep -P "$old_wpid" 2>/dev/null || true) ]] && break
+    sleep 0.05
+  done
+  sleep 0.2
+  printf '# updated watcher\n' >> "$HOME_DIR/.config/hypr/config-errors.sh"
+  refresh || { cat "$FAKE/out"; return 1; }
+  wait_gone "$old_wpid" || { echo "stale watcher $old_wpid still running"; cat "$FAKE/out"; return 1; }
+  grep -q 'restarted the config error watcher with the updated code' "$FAKE/out" || { cat "$FAKE/out"; return 1; }
+  [[ ! -e $RT/demiarch-daemon-restart-failed ]] || { echo "watcher landed in failed marker"; cat "$RT/demiarch-daemon-restart-failed"; return 1; }
+  sleep 0.2
+  local r
+  r=$(reasons)
+  ! grep -q 'config error watcher' <<< "$r" || { echo "watcher still reported stale:"; printf '%s\n' "$r"; return 1; }
+}
+
+bar_restart_flow_succeeds_without_marker() {
+  setup
+  # Use a realistic bar.sh stub that mimics bar.sh restart: stops the old demiarch-bar.py run
+  # (with a short shutdown delay) and relaunches via setsid env python3 .../demiarch-bar.py run.
+  cat > "$HOME_DIR/.config/hypr/bar.sh" <<STUB
+#!/usr/bin/env bash
+set -euo pipefail
+echo "bar.sh \$*" >> "$FAKE/starts"
+if [[ \${1:-} == restart ]]; then
+  pkill -TERM -f "$HOME_DIR/.config/hypr/demiarch-bar.py run" 2>/dev/null || true
+  sleep 0.3
+  setsid env HOME="$HOME_DIR" XDG_RUNTIME_DIR="$RT" GDK_BACKEND=wayland \
+    python3 "$HOME_DIR/.config/hypr/demiarch-bar.py" run </dev/null >/dev/null 2>&1 &
+fi
+STUB
+  chmod +x "$HOME_DIR/.config/hypr/bar.sh"
+  start_daemons
+  local old_bar=$BAR_PID
+  sleep 0.2
+  printf '# updated bar\n' >> "$HOME_DIR/.config/hypr/demiarch-bar.py"
+  refresh || { cat "$FAKE/out"; return 1; }
+  wait_gone "$old_bar" || { echo "old bar $old_bar still running"; cat "$FAKE/out"; return 1; }
+  grep -q 'restarted the bar with the updated code' "$FAKE/out" || { cat "$FAKE/out"; return 1; }
+  [[ ! -e $RT/demiarch-daemon-restart-failed ]] || { echo "bar landed in failed marker"; cat "$RT/demiarch-daemon-restart-failed"; return 1; }
+  sleep 0.2
+  local r
+  r=$(reasons)
+  [[ -z $r ]] || { echo "unexpected reasons after bar restart:"; printf '%s\n' "$r"; return 1; }
 }
 
 check "start time: a daemon started right after a file write is not stale, one started before it is" \
@@ -314,6 +506,17 @@ check "update prompt: a changed third-party daemon config or package asks for a 
   prompt_third_party_change_asks_for_relog
 check "update prompt: a daemon stopped for a restart that did not come back asks for a log out and back in" \
   prompt_marker_asks_for_relog
+
+check "tarball swap: unchanged files with fresh ctime/mtime do not trigger restarts or relog" \
+  tarball_swap_unchanged_not_stale
+check "tarball swap: only files whose bytes actually changed trigger restarts or relog" \
+  tarball_swap_one_file_changed
+check "tarball swap: an earlier autostart.lua change stays flagged across a later unchanged swap" \
+  tarball_swap_multi_update_persists_relog
+check "config-errors.sh watch: SIGTERM stops watcher and reader, releases lock, and stale restart succeeds" \
+  config_errors_watch_sigterm_releases_lock_and_restarts
+check "bar restart: stale bar restarted through bar.sh comes back fresh without failed marker" \
+  bar_restart_flow_succeeds_without_marker
 
 echo "$passed passed, $failed failed"
 (( failed == 0 ))

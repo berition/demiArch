@@ -89,7 +89,7 @@ check() {
 
 # events SOCKET: print each line Hyprland writes to its event socket until it closes.
 events() {
-  python3 -c '
+  exec python3 -c '
 import socket, sys
 s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
 s.connect(sys.argv[1])
@@ -101,7 +101,7 @@ with s.makefile("r", encoding="utf-8", errors="replace") as f:
 }
 
 watch() {
-  local sock='' waited=0 line reader
+  local sock='' waited=0 line reader_pid=''
   command -v python3 >/dev/null || exit 0
   exec 9>"$lock" || exit 0
   flock -n 9 || exit 0
@@ -112,7 +112,14 @@ watch() {
     waited=$(( waited + 1 ))
   done
   # Listen before the first check, so a reload during the check is not missed.
-  coproc reader { events "$sock"; }
+  # The reader does not inherit the lock (fd 9). Otherwise, when the watcher is stopped, the
+  # reader keeps running with the lock held, and every new "config-errors.sh watch" exits at
+  # once because the lock is taken.
+  coproc reader { events "$sock"; } 9>&-
+  # shellcheck disable=SC2154  # reader_PID is set by coproc reader
+  reader_pid=${reader_PID:-}
+  trap '[[ -z ${reader_pid:-} ]] || kill "$reader_pid" 2>/dev/null || true' EXIT
+  trap 'exit 0' TERM HUP INT
   check
   while IFS= read -r line <&"${reader[0]}"; do
     [[ $line == configreloaded* ]] && check
