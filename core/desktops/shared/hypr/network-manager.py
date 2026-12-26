@@ -11,9 +11,11 @@ with terse escaped output (-t -e yes) and safe subprocess argument lists.
 """
 import json
 import os
+import secrets
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 
 HERE = os.path.dirname(os.path.realpath(__file__))
@@ -257,9 +259,9 @@ def build_wifi_rescan_cmd(nmcli=None):
 
 
 def build_wifi_connect_cmd(ssid, password=None, hidden=False, ifname=None, nmcli=None):
+    """The open-network connect command. A password is never put on the command line;
+    connect_wifi() passes it through a mode 0600 passwd-file instead."""
     cmd = [nmcli_binary(nmcli), "device", "wifi", "connect", ssid]
-    if password is not None and password != "":
-        cmd.extend(["password", password])
     if hidden:
         cmd.extend(["hidden", "yes"])
     if ifname:
@@ -469,8 +471,88 @@ def rescan_wifi(nmcli=None):
     return _exec_cmd(build_wifi_rescan_cmd(nmcli=nmcli), timeout=NMCLI_CONNECT_TIMEOUT)
 
 
-def connect_wifi(ssid, password=None, hidden=False, ifname=None, nmcli=None):
-    cmd = build_wifi_connect_cmd(ssid, password=password, hidden=hidden, ifname=ifname, nmcli=nmcli)
+def _run_nmcli(cmd, timeout):
+    """Run nmcli; return (returncode, stdout, stderr) or (None, "", error text)."""
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, check=False)
+    except FileNotFoundError:
+        return None, "", "nmcli is not installed"
+    except subprocess.TimeoutExpired:
+        return None, "", "NetworkManager timed out"
+    except OSError as exc:
+        return None, "", str(exc)
+    return proc.returncode, proc.stdout, proc.stderr
+
+
+def wifi_key_mgmt(security):
+    """NetworkManager key-mgmt for a scanned personal network.
+
+    nmcli's SECURITY column reads like "WPA2", "WPA3", "WPA2 WPA3" or "WPA1 WPA2".
+    A WPA3-Personal-only network (WPA3 or SAE, with no WPA1/WPA2) needs "sae";
+    WPA1, WPA2, WPA2/WPA3 transition mode, and unknown security keep "wpa-psk".
+    """
+    tokens = set((security or "").upper().replace("/", " ").replace(",", " ").split())
+    wpa3 = bool(tokens & {"WPA3", "SAE"})
+    legacy = bool(tokens & {"WPA", "WPA1", "WPA2"})
+    return "sae" if wpa3 and not legacy else "wpa-psk"
+
+
+def _connect_wifi_with_password(ssid, password, hidden=False, ifname=None, nmcli=None, security=None):
+    """Join a secured network without the password on any command line.
+
+    A profile is added without the secret, then activated with
+    `nmcli connection up ... passwd-file FILE`, where FILE is a mode 0600 temporary file
+    that only this account can read. The file is removed afterwards, and the profile is
+    deleted unless activation succeeded, including when writing the password file raises.
+    """
+    if "\n" in password or "\r" in password:
+        return {"ok": False, "error": "the password cannot contain line breaks", "needs_password": True}
+    binary = nmcli_binary(nmcli)
+    name = f"demiarch-wifi-{os.getpid()}-{secrets.token_hex(4)}"
+    add = [binary, "connection", "add", "type", "wifi", "con-name", name, "ssid", ssid,
+           "--", "wifi-sec.key-mgmt", wifi_key_mgmt(security)]
+    if hidden:
+        add.extend(["802-11-wireless.hidden", "yes"])
+    if ifname:
+        add.extend(["ifname", ifname])
+    code, _out, err = _run_nmcli(add, NMCLI_CONNECT_TIMEOUT)
+    if code != 0:
+        message = err if code is None else _clean_error(err, _out, secret=password)
+        return {"ok": False, "error": message, "needs_password": _is_auth_error(message)}
+
+    passwd_file = None
+    activated = False
+    code, out, err = None, "", ""
+    try:
+        fd, passwd_file = tempfile.mkstemp(prefix="demiarch-wifi-")
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(f"802-11-wireless-security.psk:{password}\n")
+        up = [binary, "connection", "up", "id", name, "passwd-file", passwd_file]
+        if ifname:
+            up.extend(["ifname", ifname])
+        code, out, err = _run_nmcli(up, NMCLI_CONNECT_TIMEOUT)
+        activated = code == 0
+    finally:
+        if passwd_file is not None:
+            try:
+                os.unlink(passwd_file)
+            except OSError:
+                pass
+        if not activated:
+            # A failed or interrupted attempt leaves no half-made profile behind.
+            _run_nmcli([binary, "connection", "delete", "id", name], NMCLI_TIMEOUT)
+    if activated:
+        return {"ok": True, "error": None, "needs_password": False}
+    message = err if code is None else _clean_error(err, out, secret=password)
+    return {"ok": False, "error": message, "needs_password": _is_auth_error(message)}
+
+
+def connect_wifi(ssid, password=None, hidden=False, ifname=None, nmcli=None, security=None):
+    if password is not None and password != "":
+        return _connect_wifi_with_password(ssid, password, hidden=hidden, ifname=ifname, nmcli=nmcli,
+                                           security=security)
+    cmd = build_wifi_connect_cmd(ssid, hidden=hidden, ifname=ifname, nmcli=nmcli)
     return _exec_cmd(cmd, timeout=NMCLI_CONNECT_TIMEOUT, secret=password)
 
 
@@ -1182,7 +1264,8 @@ class NetworkManagerWindow:
                 return
 
         def work():
-            res = connect_wifi(ssid, password=password, hidden=net["hidden"])
+            res = connect_wifi(ssid, password=password, hidden=net["hidden"],
+                               security=net.get("security"))
             state = collect_state(rescan=False)
             return res, state
 

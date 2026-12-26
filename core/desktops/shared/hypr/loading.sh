@@ -37,7 +37,28 @@ disable=$config/hypr/loading.disable
 timeout=${DEMIARCH_LOADING_TIMEOUT:-15}
 uid=$(id -u)
 startup_config=$config/demiarch/startup.json
-runtime=${XDG_RUNTIME_DIR:-/tmp}
+_demiarch_runtime_dir() {
+  if [[ -n ${XDG_RUNTIME_DIR:-} ]]; then
+    printf '%s' "$XDG_RUNTIME_DIR"
+    return 0
+  fi
+  local uid dir meta
+  uid=$(id -u)
+  dir="/tmp/demiarch-runtime-$uid"
+  mkdir -m 700 -- "$dir" 2>/dev/null || true
+  if [[ -L $dir || ! -d $dir ]]; then
+    printf 'demiarch: unsafe runtime fallback directory %s\n' "$dir" >&2
+    return 1
+  fi
+  meta=$(stat -c '%u %a' -- "$dir" 2>/dev/null) || return 1
+  if [[ $meta != "$uid 700" ]]; then
+    printf 'demiarch: unsafe runtime fallback directory %s (got %s, want %s 700)\n' "$dir" "$meta" "$uid" >&2
+    return 1
+  fi
+  printf '%s' "$dir"
+}
+
+runtime=$(_demiarch_runtime_dir) || exit 1
 login_id=${HYPRLAND_INSTANCE_SIGNATURE:-none}
 first_login_lock=$state/first-login.lock
 first_login_started=$runtime/demiarch-first-login.$uid.started
@@ -343,7 +364,7 @@ release_notifications() {
 start() {
   [[ -e $disable || ${DEMIARCH_LOADING:-1} == 0 ]] && exit 0
   command -v python3 >/dev/null || exit 0
-  exec 9>"${XDG_RUNTIME_DIR:-/tmp}/demiarch-loading.$uid.lock"
+  exec 9>"$runtime/demiarch-loading.$uid.lock"
   flock -n 9 || exit 0
   trap release_notifications EXIT
   trap 'exit 129' HUP

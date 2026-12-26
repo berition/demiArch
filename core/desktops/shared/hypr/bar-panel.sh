@@ -9,15 +9,38 @@
 #
 # The running panel writes "$XDG_RUNTIME_DIR/demiarch-bar-panel.$UID" as "APP PID".
 
+_demiarch_runtime_dir() {
+  if [[ -n ${XDG_RUNTIME_DIR:-} ]]; then
+    printf '%s' "$XDG_RUNTIME_DIR"
+    return 0
+  fi
+  local uid dir meta
+  uid=$(id -u)
+  dir="/tmp/demiarch-runtime-$uid"
+  mkdir -m 700 -- "$dir" 2>/dev/null || true
+  if [[ -L $dir || ! -d $dir ]]; then
+    printf 'demiarch: unsafe runtime fallback directory %s\n' "$dir" >&2
+    return 1
+  fi
+  meta=$(stat -c '%u %a' -- "$dir" 2>/dev/null) || return 1
+  if [[ $meta != "$uid 700" ]]; then
+    printf 'demiarch: unsafe runtime fallback directory %s (got %s, want %s 700)\n' "$dir" "$meta" "$uid" >&2
+    return 1
+  fi
+  printf '%s' "$dir"
+}
+
 bar_panel_pidfile() {
-  printf '%s/demiarch-bar-panel.%s' "${XDG_RUNTIME_DIR:-/tmp}" "$(id -u)"
+  local rt
+  rt=$(_demiarch_runtime_dir) || return 1
+  printf '%s/demiarch-bar-panel.%s' "$rt" "$(id -u)"
 }
 
 # bar_panel_toggle APP: if APP is already the open bar panel, close it and exit 0.
 # If another bar panel is open, close that one and return so APP can start.
 bar_panel_toggle() {
   local app=$1 file stored_app stored_pid
-  file=$(bar_panel_pidfile)
+  file=$(bar_panel_pidfile) || return 1
   [[ -f $file ]] || return 0
   read -r stored_app stored_pid < "$file" || true
   [[ $stored_pid =~ ^[0-9]+$ ]] || { rm -f "$file"; return 0; }
