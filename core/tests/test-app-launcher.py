@@ -304,7 +304,7 @@ class TestLauncherShellContract(unittest.TestCase):
             with open(env["MOCK_LOG"], encoding="utf-8") as fh:
                 data = fh.read()
             self.assertIn("anchor=center", data)
-            self.assertIn("argv=--anchor center", data)
+            self.assertIn("--daemon --open --anchor center", data)
 
             res = subprocess.run(
                 [launcher, "--anchor", "southwest"],
@@ -317,7 +317,7 @@ class TestLauncherShellContract(unittest.TestCase):
             with open(env["MOCK_LOG"], encoding="utf-8") as fh:
                 data = fh.read()
             self.assertIn("anchor=southwest", data)
-            self.assertIn("argv=--anchor southwest", data)
+            self.assertIn("--daemon --open --anchor southwest", data)
 
             res = subprocess.run(
                 [launcher, "--anchor", "bogus"],
@@ -331,6 +331,7 @@ class TestLauncherShellContract(unittest.TestCase):
             with open(env["MOCK_LOG"], encoding="utf-8") as fh:
                 data = fh.read()
             self.assertIn("anchor=center", data)
+            self.assertIn("--daemon --open --anchor center", data)
 
     def test_toggle_on_repress_closes_running_instance(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -545,6 +546,265 @@ Gtk.main()
         )
         self.assertEqual(res.returncode, 0, f"stdout={res.stdout}\nstderr={res.stderr}")
         self.assertIn("LAUNCHER_HIGHLIGHT_OK", res.stdout)
+
+
+
+
+class TestDaemonMode(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("xvfb-run"), "xvfb-run not installed")
+    def test_daemon_socket_latency_anchors_reloads_and_dismissal(self):
+        script = r"""
+import importlib.util
+import json
+import os
+import signal
+import socket
+import statistics
+import subprocess
+import sys
+import tempfile
+import time
+
+app_launcher_path = sys.argv[1]
+launcher_sh = sys.argv[2]
+demiarch_menu_path = sys.argv[3]
+
+spec = importlib.util.spec_from_file_location("app_launcher_mod", app_launcher_path)
+mod = importlib.util.module_from_spec(spec)
+sys.modules["app_launcher_mod"] = mod
+spec.loader.exec_module(mod)
+
+mspec = importlib.util.spec_from_file_location("demiarch_menu_mod", demiarch_menu_path)
+menu_mod = importlib.util.module_from_spec(mspec)
+sys.modules["demiarch_menu_mod"] = menu_mod
+mspec.loader.exec_module(menu_mod)
+
+with tempfile.TemporaryDirectory() as tmp:
+    rt = os.path.join(tmp, "run")
+    cfg = os.path.join(tmp, "config")
+    waybar_dir = os.path.join(cfg, "waybar")
+    apps_dir = os.path.join(tmp, "apps")
+    os.makedirs(rt, mode=0o700)
+    os.makedirs(waybar_dir)
+    os.makedirs(apps_dir)
+
+    colors_file = os.path.join(waybar_dir, "colors.css")
+    with open(colors_file, "w", encoding="utf-8") as fh:
+        fh.write("@define-color surface #111116;\n@define-color primary #aabbcc;\n")
+
+    def write_desktop(filename, name):
+        path = os.path.join(apps_dir, filename)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(
+                "[Desktop Entry]\n"
+                "Type=Application\n"
+                f"Name={name}\n"
+                "Exec=/bin/true\n"
+                "Icon=application-x-executable\n"
+            )
+        return path
+
+    write_desktop("alpha.desktop", "Alpha App")
+    write_desktop("beta.desktop", "Beta App")
+
+    env = dict(os.environ)
+    env.pop("DEMIARCH_NO_GTK", None)
+    env["XDG_RUNTIME_DIR"] = rt
+    env["XDG_CONFIG_HOME"] = cfg
+    env["DEMIARCH_APP_DIRS"] = apps_dir
+    os.environ["XDG_RUNTIME_DIR"] = rt
+
+    uid = os.getuid()
+    sock_path = os.path.join(rt, f"demiarch-app-launcher.{uid}.sock")
+    open_pidfile = os.path.join(rt, f"demiarch-app-launcher.{uid}.pid")
+    daemon_pidfile = os.path.join(rt, f"demiarch-app-launcher-daemon.{uid}.pid")
+
+    # 1. Create a stale socket file before starting the daemon; verify clean recovery.
+    stale = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    stale.bind(sock_path)
+    stale.close()
+    assert os.path.exists(sock_path)
+
+    # Start daemon directly so we can capture its stderr for GTK criticals check.
+    daemon_proc = subprocess.Popen(
+        [sys.executable, app_launcher_path, "--daemon"],
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            try:
+                if mod.send_daemon_command("ping", sock_path=sock_path, timeout=0.2) == "pong":
+                    break
+            except OSError:
+                time.sleep(0.05)
+        assert mod.send_daemon_command("ping", sock_path=sock_path) == "pong"
+        assert mod.send_daemon_command("status", sock_path=sock_path) == "closed"
+
+        # 2. launcher.sh running must return non-zero while daemon is idle.
+        r_idle = subprocess.run([launcher_sh, "running"], env=env, check=False)
+        assert r_idle.returncode != 0, "launcher.sh running returned 0 while daemon idle"
+
+        # 3. Warm open/close cycles via launcher.sh alternating center & southwest.
+        open_times = []
+        for i in range(8):
+            anchor = "center" if i % 2 == 0 else "southwest"
+            t0 = time.perf_counter()
+            r = subprocess.run([launcher_sh, "--anchor", anchor], env=env, check=True)
+            open_times.append((time.perf_counter() - t0) * 1000.0)
+            assert subprocess.run([launcher_sh, "running"], env=env, check=False).returncode == 0
+            info = json.loads(mod.send_daemon_command("info", sock_path=sock_path))
+            assert info["open"] is True
+            assert info["anchor"] == anchor
+            if anchor == "center":
+                assert (info["width"], info["height"]) == (mod.CENTER_WIDTH, mod.CENTER_HEIGHT)
+            else:
+                assert (info["width"], info["height"]) == (mod.CORNER_WIDTH, mod.CORNER_HEIGHT)
+
+            # Toggle off via launcher.sh (repress)
+            subprocess.run([launcher_sh], env=env, check=True)
+            assert subprocess.run([launcher_sh, "running"], env=env, check=False).returncode != 0
+            assert not os.path.exists(open_pidfile)
+
+        med_ms = statistics.median(open_times)
+        assert med_ms < 50.0, f"warm open median {med_ms:.2f}ms >= 50ms: {open_times}"
+
+        # 4. launcher.sh dismiss hides an open launcher without stopping the daemon.
+        subprocess.run([launcher_sh, "--anchor", "southwest"], env=env, check=True)
+        assert subprocess.run([launcher_sh, "running"], env=env, check=False).returncode == 0
+        subprocess.run([launcher_sh, "dismiss"], env=env, check=True)
+        assert subprocess.run([launcher_sh, "running"], env=env, check=False).returncode != 0
+        assert mod.send_daemon_command("ping", sock_path=sock_path) == "pong"
+
+        # 5. Matugen colors.css reload on mtime change AND on SIGUSR2.
+        info0 = json.loads(mod.send_daemon_command("info", sock_path=sock_path))
+        assert info0["primary"] == "#aabbcc"
+        with open(colors_file, "w", encoding="utf-8") as fh:
+            fh.write("@define-color surface #222229;\n@define-color primary #ddeeff;\n")
+        st = os.stat(colors_file)
+        os.utime(colors_file, ns=(st.st_atime_ns, st.st_mtime_ns + 2_000_000_000))
+        subprocess.run([launcher_sh], env=env, check=True)
+        info1 = json.loads(mod.send_daemon_command("info", sock_path=sock_path))
+        assert info1["primary"] == "#ddeeff", f"mtime color reload failed: {info1}"
+        assert info1["surface"] == "#222229", f"mtime surface reload failed: {info1}"
+        subprocess.run([launcher_sh], env=env, check=True)
+
+        # SIGUSR2 reload while hidden
+        with open(colors_file, "w", encoding="utf-8") as fh:
+            fh.write("@define-color surface #101014;\n@define-color primary #123456;\n")
+        os.kill(daemon_proc.pid, signal.SIGUSR2)
+        deadline = time.monotonic() + 2.0
+        reloaded = False
+        while time.monotonic() < deadline:
+            cur = json.loads(mod.send_daemon_command("info", sock_path=sock_path))
+            if cur["primary"] == "#123456":
+                reloaded = True
+                break
+            time.sleep(0.02)
+        assert reloaded, "SIGUSR2 color reload failed"
+
+        # 6. .desktop directory mtime reload (add & remove without restarting daemon).
+        gamma_path = write_desktop("gamma.desktop", "Gamma Tool")
+        st_dir = os.stat(apps_dir)
+        os.utime(apps_dir, ns=(st_dir.st_atime_ns, st_dir.st_mtime_ns + 2_000_000_000))
+        subprocess.run([launcher_sh], env=env, check=True)
+        info_add = json.loads(mod.send_daemon_command("info", sock_path=sock_path))
+        assert "Gamma Tool" in info_add["apps"], f"added app not loaded: {info_add['apps']}"
+        subprocess.run([launcher_sh], env=env, check=True)
+
+        os.remove(gamma_path)
+        st_dir = os.stat(apps_dir)
+        os.utime(apps_dir, ns=(st_dir.st_atime_ns, st_dir.st_mtime_ns + 4_000_000_000))
+        subprocess.run([launcher_sh], env=env, check=True)
+        info_rem = json.loads(mod.send_daemon_command("info", sock_path=sock_path))
+        assert "Gamma Tool" not in info_rem["apps"], f"removed app still present: {info_rem['apps']}"
+        subprocess.run([launcher_sh], env=env, check=True)
+
+        # 7. Cross-menu dismissal: opening launcher dismisses an active demiarch_menu.
+        menu_dir = os.path.join(rt, f"demiarch-menu-{uid}")
+        os.makedirs(menu_dir, mode=0o700, exist_ok=True)
+        sleeper = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+        try:
+            active_json = os.path.join(menu_dir, "active.json")
+            with open(active_json, "w", encoding="utf-8") as fh:
+                json.dump({"menu_id": "power", "pid": sleeper.pid}, fh)
+            subprocess.run([launcher_sh], env=env, check=True)
+            sleeper.wait(timeout=2.0)
+            assert not os.path.exists(active_json)
+        finally:
+            if sleeper.poll() is None:
+                sleeper.kill()
+                sleeper.wait()
+
+        # 8. demiarch_menu.close_app_launcher() / screensaver SIGTERM dismissal cleans up promptly.
+        assert os.path.exists(open_pidfile)
+        assert menu_mod.close_app_launcher() is True
+        daemon_proc.wait(timeout=2.0)
+        assert not os.path.exists(open_pidfile)
+        assert not os.path.exists(daemon_pidfile)
+        assert not os.path.exists(sock_path)
+    finally:
+        if daemon_proc.poll() is None:
+            daemon_proc.terminate()
+            try:
+                daemon_proc.wait(timeout=2.0)
+            except subprocess.TimeoutExpired:
+                daemon_proc.kill()
+                daemon_proc.wait()
+
+    _, daemon_stderr = daemon_proc.communicate()
+    assert "Gtk-CRITICAL" not in daemon_stderr, daemon_stderr
+    assert "Gdk-CRITICAL" not in daemon_stderr, daemon_stderr
+
+    # 9. Auto-spawn on first use when no daemon is running.
+    assert not os.path.exists(sock_path)
+    subprocess.run([launcher_sh, "--anchor", "southwest"], env=env, check=True)
+    assert subprocess.run([launcher_sh, "running"], env=env, check=False).returncode == 0
+    assert os.path.exists(sock_path)
+    info_auto = json.loads(mod.send_daemon_command("info", sock_path=sock_path))
+    assert info_auto["open"] is True and info_auto["anchor"] == "southwest"
+    # Second press toggles closed while keeping daemon warm
+    subprocess.run([launcher_sh], env=env, check=True)
+    assert subprocess.run([launcher_sh, "running"], env=env, check=False).returncode != 0
+    assert mod.send_daemon_command("ping", sock_path=sock_path) == "pong"
+    # Cleanly quit auto-spawned daemon
+    mod.send_daemon_command("quit", sock_path=sock_path)
+    deadline = time.monotonic() + 2.0
+    while time.monotonic() < deadline and os.path.exists(sock_path):
+        time.sleep(0.02)
+    assert not os.path.exists(sock_path)
+
+    print(f"DAEMON_TESTS_OK median_ms={med_ms:.2f} min_ms={min(open_times):.2f} max_ms={max(open_times):.2f}")
+"""
+        env = dict(os.environ)
+        env.pop("DEMIARCH_NO_GTK", None)
+        demiarch_menu_path = os.path.join(
+            REPO_ROOT, "core", "desktops", "shared", "hypr", "demiarch_menu.py"
+        )
+        res = subprocess.run(
+            [
+                "xvfb-run",
+                "-a",
+                "-s",
+                "-screen 0 1280x720x24",
+                sys.executable,
+                "-c",
+                script,
+                APP_LAUNCHER_PATH,
+                LAUNCHER_SH_PATH,
+                demiarch_menu_path,
+            ],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=45,
+            check=False,
+        )
+        self.assertEqual(res.returncode, 0, f"stdout={res.stdout}\nstderr={res.stderr}")
+        self.assertIn("DAEMON_TESTS_OK", res.stdout)
 
 
 if __name__ == "__main__":
