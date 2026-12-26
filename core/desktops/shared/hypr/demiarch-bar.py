@@ -123,7 +123,6 @@ INNER_CARD_BIG_RADIUS, INNER_CARD_GROUPED_RADIUS, INNER_CARD_WS_GROUPED_RADIUS =
 # borders-plus-plus default extra border color, 0xee000000.
 OUTER_RING_COLOR = (0.0, 0.0, 0.0, 0.933)
 ACTIVE_WORKSPACE_LIFT_PX = 4
-BORDER_ANGLE_SPEED = 1.0
 DEFAULT_WORKSPACE_COUNT = 5
 MAX_TITLE_LEN = 60
 MAX_TASKBAR_TITLE_LEN = 24
@@ -338,10 +337,6 @@ def hidden_state_path():
 
 def geometry_file_path():
     return os.path.join(bar_runtime_dir(), "geometry.json")
-
-
-def runtime_state_path():
-    return os.path.join(bar_runtime_dir(), "state.json")
 
 
 def appmenu_dir():
@@ -1947,23 +1942,6 @@ def signal_running_bar(sig):
         return True
     except OSError:
         return False
-
-
-def _parse_scalar(raw):
-    low = str(raw).strip().lower()
-    if low in ("true", "on", "yes", "1"):
-        return True
-    if low in ("false", "off", "no", "0"):
-        return False
-    try:
-        return int(raw)
-    except ValueError:
-        pass
-    try:
-        return float(raw)
-    except ValueError:
-        pass
-    return str(raw)
 
 
 def _coerce_for_type(raw_value, existing, key):

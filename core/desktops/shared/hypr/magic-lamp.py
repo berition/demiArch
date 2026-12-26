@@ -36,7 +36,6 @@ import tempfile
 import time
 from dataclasses import dataclass
 
-APP_NAME = "demiarch-magic-lamp"
 LAYER_NAMESPACE = "demiarch-magic-lamp"
 ADDR_RE = re.compile(r"^0x[0-9a-fA-F]+$")
 

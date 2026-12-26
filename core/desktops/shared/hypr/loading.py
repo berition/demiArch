@@ -281,7 +281,6 @@ window.demiarch-loading-window {{
 
 
 PALETTE_HEX = hex_colors()
-PALETTE = colors()
 windows = []
 progress_bars = []
 status_labels = []

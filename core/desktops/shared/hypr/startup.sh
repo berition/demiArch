@@ -144,11 +144,6 @@ item_exists() {
   jq -e --arg id "$id" 'map(.id == $id) | any' <<< "$(items_json)" >/dev/null
 }
 
-item_field() {
-  local id=$1 field=$2
-  jq -r --arg id "$id" --arg field "$field" '.[] | select(.id == $id) | .[$field] // empty' <<< "$(items_json)"
-}
-
 slug_for() {
   local name=$1 slug n=2 base
   slug=$(printf '%s' "$name" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9]\+/-/g; s/^-//; s/-$//')
