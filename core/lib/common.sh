@@ -121,7 +121,7 @@ sudo_session_start() {
       sleep "$secs" & nap=$!
       wait "$nap" 2>/dev/null
       sudo -n -v >/dev/null 2>&1 || exit 0
-    done' demiarch-sudo-keepalive "${DEMIARCH_SUDO_KEEPALIVE_SECONDS:-60}" "$" </dev/null >/dev/null 2>&1 &
+    done' demiarch-sudo-keepalive "${DEMIARCH_SUDO_KEEPALIVE_SECONDS:-60}" "$$" </dev/null >/dev/null 2>&1 &
   SUDO_KEEPALIVE_PID=$!
   trap 'sudo_session_stop' EXIT
   trap 'sudo_session_stop; exit 130' INT

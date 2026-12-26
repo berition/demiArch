@@ -275,6 +275,13 @@ def pump(ms=150):
             Gtk.main_iteration_do(False)
         time.sleep(0.01)
 
+# 0. Verify default update_cmd includes --yes and default logout_cmd uses hyprctl dispatch exit
+w_def = mod.UpdaterWindow(preview_state="initial")
+assert "--yes" in w_def.update_cmd, f"expected --yes in update_cmd, got {w_def.update_cmd}"
+assert w_def.logout_cmd == ["hyprctl", "dispatch", "exit"], f"unexpected logout_cmd: {w_def.logout_cmd}"
+w_def.win.destroy()
+pump(30)
+
 # 1. Verify all 4 preview states render cleanly
 for st in ("initial", "running", "error", "complete"):
     w = mod.UpdaterWindow(preview_state=st)
