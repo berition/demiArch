@@ -241,29 +241,54 @@ live_connect() {
 
 # live_join_wifi INTERFACE NAME PASSPHRASE HIDDEN: iwctl does the joining.
 live_join_wifi() {
-  local -a command=(iwctl)
-  [[ -n $3 ]] && command+=(--passphrase "$3")
-  if [[ $4 == 1 ]]; then command+=(station "$1" connect-hidden "$2")
-  else command+=(station "$1" connect "$2"); fi
   live_log "joining Wi-Fi \"$2\""
-  "${command[@]}" >>"$LIVE_LOG" 2>&1 || true
+  # The passphrase goes into an iwd profile (mode 0600), never onto iwctl's command line.
+  wiz_iwctl_connect "$1" "$2" "$3" "$4" >>"$LIVE_LOG" 2>&1 || true
 }
 
 # ───────────────────────────────────────────────────────────────── clock and signing keys ──
-# live_clock_sync: ask for network time, and when that is blocked, take the time from the
-# HTTP Date header of a well-known site. A wrong clock breaks certificates and signatures.
+# live_clock_sync: prefer NTP (systemd-timesyncd / NTS), then verified HTTPS Date, and only
+# fall back to an unverified (-k) HTTP Date header with a bounded maximum clock skew so an
+# unauthenticated response cannot jump the clock arbitrarily far.
 live_clock_sync() {
-  local i header
+  local i header verified=0 remote_epoch now_epoch skew
+  local max_skew=${LIVE_CLOCK_MAX_SKEW:-2592000}
   timedatectl set-ntp true >>"$LIVE_LOG" 2>&1 || true
   for (( i = 0; i < 30; i++ )); do
     [[ $(timedatectl show -p NTPSynchronized --value 2>/dev/null) == yes ]] \
       && { live_log "clock synchronised"; return 0; }
     sleep 1
   done
-  header=$(curl -fsSI -k --max-time 10 https://archlinux.org 2>>"$LIVE_LOG" \
-    | sed -n 's/^[Dd]ate: *//p' | tr -d '\r')
-  if [[ -n $header ]] && date -u -s "$header" >>"$LIVE_LOG" 2>&1; then
-    live_log "clock set from an HTTP header: $header"
+  header=$(curl -fsSI --proto '=https' --tlsv1.2 --max-time 10 https://archlinux.org 2>>"$LIVE_LOG" \
+    | sed -n 's/^[Dd]ate: *//p' | tr -d '\r' | head -n 1)
+  if [[ -n $header ]]; then
+    verified=1
+  else
+    header=$(curl -fsSI -k --max-time 10 https://archlinux.org 2>>"$LIVE_LOG" \
+      | sed -n 's/^[Dd]ate: *//p' | tr -d '\r' | head -n 1)
+  fi
+  [[ -n $header ]] || return 1
+  remote_epoch=$(date -d "$header" +%s 2>/dev/null || true)
+  now_epoch=$(date +%s 2>/dev/null || true)
+  if [[ ! $remote_epoch =~ ^[0-9]+$ || ! $now_epoch =~ ^[0-9]+$ ]]; then
+    live_log "ignoring unparseable HTTP Date header: $header"
+    return 1
+  fi
+  if (( remote_epoch >= now_epoch )); then
+    skew=$(( remote_epoch - now_epoch ))
+  else
+    skew=$(( now_epoch - remote_epoch ))
+  fi
+  if (( skew > max_skew )); then
+    live_log "refusing HTTP clock jump of ${skew}s (max ${max_skew}s): $header"
+    return 1
+  fi
+  if date -u -s "$header" >>"$LIVE_LOG" 2>&1; then
+    if (( verified )); then
+      live_log "clock set from verified HTTPS header: $header"
+    else
+      live_log "clock set from bounded HTTP header fallback: $header"
+    fi
     return 0
   fi
   return 1

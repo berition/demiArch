@@ -253,15 +253,18 @@ unknown_option_still_fails() {
   wifi_picker_joins_a_network() {
     local out=$work/wifi.raw
     : > "$out"
+    rm -rf "$work/iwd" "$work/online" "$work/iwctl.call"
+    mkdir -p "$work/iwd"
     printf '%s' "${ENTER}secret${ENTER}" > "$work/wifi.keys"
     (
       DEMIARCH_TUI_IN=$work/wifi.keys DEMIARCH_TUI_OUT=$out TERM=xterm
+      DEMIARCH_IWD_STATE_DIR=$work/iwd
       HW_WIFI_INTERFACES=wlan0
       sleep() { :; }
       iwctl() {
         case $* in
           *get-networks*) cat "$tests_directory/fixtures/iwctl-get-networks.txt" ;;
-          *--passphrase*) printf '%s\n' "$*" > "$work/iwctl.call"; : > "$work/online" ;;
+          *connect*) printf '%s\n' "$*" > "$work/iwctl.call"; : > "$work/online" ;;
         esac
       }
       have_internet() { [[ -f $work/online ]]; }
@@ -270,7 +273,10 @@ unknown_option_still_fails() {
       wiz_leave
     ) >/dev/null 2>&1 || return 1
     local text; text=$(sed -E 's/\x1b\[[0-9;?]*[A-Za-z]//g' "$out")
-    grep -q 'passphrase secret station wlan0 connect Home Wi-Fi 5G' "$work/iwctl.call" \
+    grep -qxF 'station wlan0 connect Home Wi-Fi 5G' "$work/iwctl.call" \
+      && ! grep -qF -- '--passphrase' "$work/iwctl.call" \
+      && [[ $(stat -c '%a' "$work/iwd/Home Wi-Fi 5G.psk") == 600 ]] \
+      && grep -qxF 'Passphrase=secret' "$work/iwd/Home Wi-Fi 5G.psk" \
       && grep -qF 'Pick your Wi-Fi network' <<< "$text" \
       && grep -qF 'Password needed, strong signal' <<< "$text"
   }

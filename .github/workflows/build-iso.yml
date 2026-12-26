@@ -45,7 +45,7 @@ jobs:
     name: Quick checks
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: ShellCheck and the ISO tests
         run: |
           shellcheck -x iso/build.sh iso/profiledef.sh \
@@ -60,14 +60,14 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 90
     container:
-      image: archlinux:latest
+      image: archlinux@sha256:ff915a70e9b20e35d4bd0b596df4d5955ad252c3df03b9fcc8f71890ea5ae334 # archlinux:latest
       options: --privileged
     steps:
       - name: Install the build tools
         run: |
           pacman -Syu --noconfirm --needed \
             archiso squashfs-tools libisoburn mtools dosfstools edk2-ovmf git
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Build
         # --no-sandbox: pacman's download sandbox needs Landlock, which a container on a
         # hosted runner may not have. The packages are still checked against Arch's keys.
@@ -76,7 +76,7 @@ jobs:
           ls -lh out
       - name: Check the checksum file
         run: cd out && sha256sum --check ./*.sha256
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: demiarch-netinstall-iso
           path: |
@@ -97,7 +97,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: demiarch-netinstall-iso
           path: dist

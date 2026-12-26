@@ -55,7 +55,8 @@ done
 
 fail() { warn "Grok Bot: $*"; exit 1; }
 
-# read_feed: the feed, checked field by field. Prints version, commit and .deb address.
+# read_feed: the feed, checked field by field. Prints version, commit, .deb address,
+# and optional SHA-256 (empty line if the feed does not publish one).
 read_feed() {
   curl -fsS --proto '=https' --tlsv1.2 --max-time 30 --max-filesize 65536 "$feed_url" \
     | python3 -c '
@@ -74,8 +75,31 @@ if not re.fullmatch(r"[0-9a-f]{40}", commit):
 expected = "https://downloads.cursor.com/grokbot/stable/%s/linux/x64/grok-bot_%s_amd64.deb" % (commit, version)
 if url != expected:
     raise SystemExit("unexpected .deb address in the release feed")
-print(version); print(commit); print(url)
+feed_sha = ""
+for key in ("debSha256", "sha256", "sha256hash"):
+    candidate = data.get(key)
+    if isinstance(candidate, str) and candidate:
+        if not re.fullmatch(r"[0-9a-fA-F]{64}", candidate):
+            raise SystemExit("unexpected checksum in the release feed: " + key)
+        feed_sha = candidate.lower()
+        break
+print(version); print(commit); print(url); print(feed_sha)
 '
+}
+
+# pkgbuild_known_sha FILE VERSION COMMIT: print the pinned .deb SHA-256 from FILE when
+# its pkgver and _commit match VERSION and COMMIT; print nothing otherwise.
+pkgbuild_known_sha() {
+  python3 -c '
+import pathlib, re, sys
+text = pathlib.Path(sys.argv[1]).read_text()
+version, commit = sys.argv[2], sys.argv[3]
+ver_m = re.search(r"^pkgver=([^\s#]+)", text, flags=re.M)
+com_m = re.search(r"^_commit=([0-9a-f]{40})\s*$", text, flags=re.M)
+sha_m = re.search(r"sha256sums=\(\s*\n\s*\x27([0-9a-f]{64})\x27", text)
+if ver_m and com_m and sha_m and ver_m.group(1) == version and com_m.group(1) == commit:
+    print(sha_m.group(1))
+' "$@"
 }
 
 # pkgbuild_set FILE VERSION RELEASE COMMIT SHA256: write the new release into the build copy.
@@ -110,7 +134,7 @@ adopt_old_updater() {
 
 main() {
   local -a fields built=()
-  local version commit url cache dir deb sha installed have_version have_release release file tool
+  local version commit url feed_sha expected_sha cache dir deb sha installed have_version have_release release file tool
 
   local pin; pin=$(pin_entry_version grok-bot)
   if [[ -n ${DEMIARCH_DRY_RUN:-} ]]; then
@@ -123,8 +147,8 @@ main() {
   done
 
   mapfile -t fields < <(read_feed) || fail "could not read Cursor's release feed, or it looked wrong"
-  (( ${#fields[@]} == 3 )) || fail "Cursor's release feed looked wrong"
-  version=${fields[0]} commit=${fields[1]} url=${fields[2]}
+  (( ${#fields[@]} == 4 )) || fail "Cursor's release feed looked wrong"
+  version=${fields[0]} commit=${fields[1]} url=${fields[2]} feed_sha=${fields[3]}
 
   installed=$(pacman -Q "$package" 2>/dev/null | awk '{ print $2 }' || true)
   have_version=${installed%-*} have_release=${installed##*-}
@@ -158,6 +182,24 @@ main() {
     bash "$dir" "$deb" "$url" || fail "the download failed, or the file is not a .deb"
   sha=$(sha256sum "$dir/$deb" | awk '{ print $1 }')
   [[ $sha =~ ^[0-9a-f]{64}$ ]] || fail "could not checksum the download"
+  expected_sha=''
+  if [[ -n ${DEMIARCH_GROK_BOT_SHA256:-} ]]; then
+    [[ ${DEMIARCH_GROK_BOT_SHA256,,} =~ ^[0-9a-f]{64}$ ]] \
+      || fail "DEMIARCH_GROK_BOT_SHA256 is not a 64-character hex SHA-256"
+    expected_sha=${DEMIARCH_GROK_BOT_SHA256,,}
+  elif [[ -n $feed_sha ]]; then
+    expected_sha=$feed_sha
+  else
+    expected_sha=$(pkgbuild_known_sha "$here/PKGBUILD" "$version" "$commit" || true)
+  fi
+  if [[ -n $expected_sha ]]; then
+    if [[ $sha != "$expected_sha" ]]; then
+      rm -f -- "$dir/$deb"
+      fail "checksum mismatch for $deb (expected $expected_sha, got $sha)"
+    fi
+  else
+    warn "Grok Bot: no pinned or upstream SHA-256 for $version ($commit); using checksum of HTTPS download"
+  fi
   as_config_user bash -c "$(declare -f pkgbuild_set); pkgbuild_set \"\$@\"" bash \
     "$dir/PKGBUILD" "$version" "$release" "$commit" "$sha" || fail "could not update the PKGBUILD"
 
