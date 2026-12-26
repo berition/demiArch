@@ -865,7 +865,7 @@ def remove_profile(identifier, dry_run=False):
 # ──────────────────────────────────────────────────────── live apply & safe revert ──
 
 def apply_primary_live(primary_name):
-    """Best-effort live primary selection (XWayland primary via xrandr + focusmonitor)."""
+    """Best-effort live primary selection (XWayland primary via xrandr + monitor focus)."""
     if not primary_name:
         return
     if os.environ.get("DISPLAY"):
@@ -879,7 +879,8 @@ def apply_primary_live(primary_name):
         except (OSError, subprocess.SubprocessError):
             pass
     try:
-        run_hyprctl(["dispatch", "focusmonitor", primary_name], timeout=5)
+        monitor = str(primary_name).replace("\\", "\\\\").replace('"', '\\"')
+        run_hyprctl(["dispatch", f'hl.dsp.focus({{ monitor = "{monitor}" }})'], timeout=5)
     except (OSError, subprocess.SubprocessError):
         pass
 

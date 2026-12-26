@@ -1374,12 +1374,17 @@ class DragAction:
     def hyprctl_commands(self):
         """Return list of hyprctl dispatch argument lists to execute this drag action."""
         if self.kind in ("move_workspace", "new_workspace"):
-            dispatcher = "movetoworkspacesilent" if self.silent else "movetoworkspace"
-            return [[dispatcher, f"{self.target_workspace},address:{self.address}"]]
+            # Hyprland 0.57 Lua dispatchers (same form as startup.sh / minimize.sh).
+            follow = "false" if self.silent else "true"
+            return [[
+                f'hl.dsp.window.move({{ window = "address:{self.address}", '
+                f"workspace = {int(self.target_workspace)}, follow = {follow} }})"
+            ]]
         if self.kind == "reorder" and self.swap_with:
+            # Focus the dragged window first so the directional swap acts on it.
             return [
-                ["focuswindow", f"address:{self.address}"],
-                ["swapwindow", self.swap_with],
+                [f'hl.dsp.focus({{ window = "address:{self.address}" }})'],
+                [f'hl.dsp.window.swap({{ direction = "{self.swap_with}" }})'],
             ]
         return []
 
@@ -1715,6 +1720,11 @@ def hyprctl_json(args, timeout=2.0):
     except (OSError, ValueError, subprocess.SubprocessError):
         pass
     return None
+
+
+def workspace_focus_expr(ws_id):
+    """Hyprland 0.57 Lua dispatcher that focuses workspace ws_id (matches binds.lua)."""
+    return f"hl.dsp.focus({{ workspace = {int(ws_id)} }})"
 
 
 def hyprctl_dispatch(dispatcher, arg="", dry_run=False):
@@ -4184,7 +4194,7 @@ def run_bar_daemon():
                             ws_btn.get_style_context().add_class("active")
                         ws_btn.connect(
                             "clicked",
-                            lambda _b, wid=ws_id: hyprctl_dispatch("workspace", str(wid)),
+                            lambda _b, wid=ws_id: hyprctl_dispatch(workspace_focus_expr(wid)),
                         )
                         ws_group.pack_item(ws_btn)
 
