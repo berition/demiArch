@@ -218,7 +218,7 @@
       "return-type": "json",
       "interval": 300,
       "signal": 8,
-      "on-click": "~/.config/waybar/updates.sh update",
+      "on-click": "~/.config/waybar/updates.sh update --anchor southeast",
       "on-click-right": "~/.config/waybar/updates.sh menu --anchor southeast"
     },
     "pulseaudio": {

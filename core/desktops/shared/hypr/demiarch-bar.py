@@ -1770,6 +1770,13 @@ def read_mode_status():
     return {"text": "Float", "tooltip": "Desktop mode", "class": "floating"}
 
 
+def updates_click_cmd(bar_edge="bottom", cfg_home=None):
+    """Build the updates.sh left-click command anchored to the tray corner for bar_edge."""
+    anchor = "northeast" if str(bar_edge).strip().lower() == "top" else "southeast"
+    base = cfg_home if cfg_home is not None else config_home()
+    return [os.path.join(base, "waybar", "updates.sh"), "update", "--anchor", anchor]
+
+
 def read_updates_status():
     script = os.path.join(config_home(), "waybar", "updates.sh")
     if not os.path.isfile(script):
@@ -3659,9 +3666,7 @@ def run_bar_daemon():
             upd_btn.set_visible(False)
             upd_btn.connect(
                 "clicked",
-                lambda *_: _spawn_detached(
-                    [os.path.join(config_home(), "waybar", "updates.sh"), "update"]
-                ),
+                lambda *_: _spawn_detached(updates_click_cmd("bottom")),
             )
             upd_btn.connect("button-press-event", self._on_updates_button_press)
 
