@@ -149,6 +149,46 @@ DEFAULT_PALETTE = {
     "urgent": "#ffb4ab",
 }
 
+FOLLOW_DRAGGED_WINDOW_MODES = ("never", "empty", "always")
+FOLLOW_DRAGGED_WINDOW_DEFAULT = "never"
+_FOLLOW_DRAGGED_WINDOW_ALIASES = {
+    "never": "never",
+    "empty": "empty",
+    "when-empty": "empty",
+    "when_empty": "empty",
+    "always": "always",
+}
+
+
+def normalize_follow_dragged_window(value, default=None):
+    """Normalize a follow_dragged_window mode (never, empty, always)."""
+    if isinstance(value, str):
+        key = value.strip().lower()
+        if key in _FOLLOW_DRAGGED_WINDOW_ALIASES:
+            return _FOLLOW_DRAGGED_WINDOW_ALIASES[key]
+    if default is not None:
+        return default
+    raise ValueError("follow_dragged_window must be one of: never, empty, always")
+
+
+def should_follow_dragged_window(
+    mode, source_workspace, source_window_count, active_workspace=None
+):
+    """Return True if dropping a dragged taskbar window should switch to its destination."""
+    norm = normalize_follow_dragged_window(mode, default=FOLLOW_DRAGGED_WINDOW_DEFAULT)
+    if norm == "always":
+        return True
+    if norm == "never":
+        return False
+    if (
+        active_workspace is not None
+        and source_workspace is not None
+        and int(source_workspace) != int(active_workspace)
+    ):
+        return False
+    return int(source_window_count) <= 1
+
+
 DEFAULT_CONFIG = {
     "version": 1,
     "bar_height": BAR_HEIGHT,
@@ -165,6 +205,7 @@ DEFAULT_CONFIG = {
     "preview_headroom": PREVIEW_HEADROOM,
     "spatial_taskbar_order": True,
     "chrome_dnd": True,
+    "follow_dragged_window": "never",
     "oled": {
         "enabled": False,
         "amplitude_px": 7,
@@ -415,6 +456,9 @@ def validate_config(cfg):
     )
     merged["spatial_taskbar_order"] = bool(merged.get("spatial_taskbar_order", True))
     merged["chrome_dnd"] = bool(merged.get("chrome_dnd", True))
+    merged["follow_dragged_window"] = normalize_follow_dragged_window(
+        merged.get("follow_dragged_window"), default=FOLLOW_DRAGGED_WINDOW_DEFAULT
+    )
 
     oled = merged.get("oled") or {}
     oled["enabled"] = bool(oled.get("enabled", False))
@@ -1475,25 +1519,44 @@ class ChromeDragController:
                     self.hover_swap_direction = "r"
                     return
 
-    def finish(self, existing_workspaces, silent=True):
+    def finish(
+        self,
+        existing_workspaces,
+        silent=None,
+        follow_mode=None,
+        source_window_count=None,
+        active_workspace=None,
+    ):
         """Finish drag and return a DragAction describing the Hyprland operation."""
         if not self.active or not self.dragging or not self.address:
             self.cancel()
             return DragAction("none", None)
+        if silent is not None:
+            eff_silent = bool(silent)
+        elif follow_mode is not None:
+            count = 1 if source_window_count is None else int(source_window_count)
+            eff_silent = not should_follow_dragged_window(
+                follow_mode,
+                self.source_workspace,
+                count,
+                active_workspace=active_workspace,
+            )
+        else:
+            eff_silent = True
         addr = self.address
         action = DragAction("none", addr)
         if self.hover_new_workspace:
             next_ws = (max(existing_workspaces) + 1) if existing_workspaces else 1
             action = DragAction(
-                "new_workspace", addr, target_workspace=next_ws, silent=silent
+                "new_workspace", addr, target_workspace=next_ws, silent=eff_silent
             )
         elif self.hover_workspace is not None and self.hover_workspace != self.source_workspace:
             action = DragAction(
-                "move_workspace", addr, target_workspace=self.hover_workspace, silent=silent
+                "move_workspace", addr, target_workspace=self.hover_workspace, silent=eff_silent
             )
         elif self.hover_swap_direction in ("l", "r", "u", "d"):
             action = DragAction(
-                "reorder", addr, swap_with=self.hover_swap_direction, silent=silent
+                "reorder", addr, swap_with=self.hover_swap_direction, silent=eff_silent
             )
         self.cancel()
         return action
@@ -2015,7 +2078,10 @@ def set_config_key(cfg, key, raw_value):
     if leaf not in cur:
         raise KeyError(f"unknown config key: {key}")
     existing = cur[leaf]
-    cur[leaf] = _coerce_for_type(raw_value, existing, key)
+    if str(key) == "follow_dragged_window":
+        cur[leaf] = normalize_follow_dragged_window(raw_value)
+    else:
+        cur[leaf] = _coerce_for_type(raw_value, existing, key)
     return validate_config(updated)
 
 
@@ -2044,6 +2110,7 @@ def collect_status():
         "oled": cfg["oled"],
         "spatial_taskbar_order": cfg["spatial_taskbar_order"],
         "chrome_dnd": cfg["chrome_dnd"],
+        "follow_dragged_window": cfg["follow_dragged_window"],
         "hover_previews": cfg["hover_previews"],
         "config_path": bar_config_path(),
         "palette_path": colors_css_path(),
@@ -4286,10 +4353,35 @@ def run_bar_daemon():
                                     ctx.remove_class("drag-hover")
                             return True
 
-                        def _on_release(_w, ev, a=addr, bw=bot_w, sh=taskbar_sh):
+                        def _on_release(
+                            _w,
+                            ev,
+                            a=addr,
+                            bw=bot_w,
+                            sh=taskbar_sh,
+                            mname=mon_name,
+                            fallback_active=active_ws,
+                        ):
                             was_dragging = self.drag.active and self.drag.dragging
                             if was_dragging:
-                                action = self.drag.finish(list(bw._ws_widgets.keys()))
+                                src_ws = self.drag.source_workspace
+                                src_count = sum(
+                                    1
+                                    for _ca, (c_wid, _cw) in bw._card_widgets.items()
+                                    if c_wid == src_ws
+                                )
+                                cur_active_ws = self.hypr.active_workspace_by_monitor.get(
+                                    mname, fallback_active
+                                )
+                                follow_mode = self.cfg.get(
+                                    "follow_dragged_window", FOLLOW_DRAGGED_WINDOW_DEFAULT
+                                )
+                                action = self.drag.finish(
+                                    list(bw._ws_widgets.keys()),
+                                    follow_mode=follow_mode,
+                                    source_window_count=src_count,
+                                    active_workspace=cur_active_ws,
+                                )
                                 self._clear_drag_visuals(bw)
                                 for cmd in action.hyprctl_commands():
                                     hyprctl_dispatch(cmd[0], cmd[1] if len(cmd) > 1 else "")
@@ -4709,6 +4801,7 @@ def cmd_status(args):
     print(f"oled: {oled_str}")
     print(f"spatial_taskbar_order: {'on' if st['spatial_taskbar_order'] else 'off'}")
     print(f"chrome_dnd: {'on' if st['chrome_dnd'] else 'off'}")
+    print(f"follow_dragged_window: {st['follow_dragged_window']}")
     print(f"hover_previews: {'on' if st['hover_previews'] else 'off'}")
     print(f"config: {st['config_path']}")
     print(f"palette: {st['palette_path']} (primary {st['palette_primary']})")

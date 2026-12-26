@@ -205,11 +205,11 @@ menu_start() { rm -f "$work"/rofi-*; : > "$w_log"; printf '%s\n' "$@" > "$work/r
 printf 'floating\n' > "$w_home/.local/state/demiarch/desktop-mode"
 
 defaults() {
-  [[ $(run_w get title-bars) == floating && $(run_w get focus-on-hover) == tiling ]] \
-    && [[ $(run_w get) == "$(printf 'title-bars: floating\nfocus-on-hover: tiling')" ]] \
-    && [[ $(run_w status) == "$(printf 'Title bars: floating\nFocus on hover: tiling\nMode: floating\nfollow_mouse: 2')" ]]
+  [[ $(run_w get title-bars) == floating && $(run_w get focus-on-hover) == tiling && $(run_w get follow-dragged-window) == never ]] \
+    && [[ $(run_w get) == "$(printf 'title-bars: floating\nfocus-on-hover: tiling\nfollow-dragged-window: never')" ]] \
+    && [[ $(run_w status) == "$(printf 'Title bars: floating\nFocus on hover: tiling\nFollow dragged window: never\nMode: floating\nfollow_mouse: 2')" ]]
 }
-check "defaults: Title bars floating, Focus on hover tiling; status shows click-to-focus (2) in Floating" defaults
+check "defaults: Title bars floating, Focus on hover tiling, Follow dragged window never; status shows click-to-focus (2) in Floating" defaults
 
 set_focus_both() {
   : > "$w_log"
@@ -283,6 +283,27 @@ invalid_saved_falls_back() {
 }
 check "an invalid saved Focus on hover reads as the default tiling" invalid_saved_falls_back
 
+follow_drag_cli() {
+  local out
+  out=$(run_w set follow-dragged-window when-empty --dry-run) || return 1
+  [[ $out == "dry-run: would set Follow dragged window from never to empty and reload demiarch-bar" ]] \
+    && [[ $(run_w get follow-dragged-window) == never ]] || return 1
+  local st
+  run_w set follow-dragged-window when-empty >/dev/null || return 1
+  st=$(run_w status)
+  [[ $(run_w get follow-dragged-window) == empty ]] \
+    && [[ $(HOME=$w_home XDG_CONFIG_HOME=$w_home/.config python3 "$repo/desktops/shared/hypr/demiarch-bar.py" get follow_dragged_window) == empty ]] \
+    && [[ $st == *$'\nFollow dragged window: empty\n'* ]] || return 1
+  run_w set follow-drag always >/dev/null || return 1
+  [[ $(run_w get follow-dragged-window) == always ]] || return 1
+  ! run_w set follow-dragged-window sometimes 2>/dev/null || return 1
+  [[ $(run_w get follow-dragged-window) == always ]] || return 1
+  printf '{"follow_dragged_window": "bogus"}\n' > "$w_home/.config/demiarch/bar.json"
+  [[ $(run_w get follow-dragged-window) == never ]] || return 1
+  run_w set follow-dragged-window never >/dev/null || return 1
+}
+check "follow-dragged-window CLI: dry-run, alias normalization, bar.json persistence, invalid rejection and fallback" follow_drag_cli
+
 # ── 3. native GTK menu: the Windows page and its submenus ───────────────────────────────
 cat > "$w_bin/mock-menu" <<'MOCK'
 #!/usr/bin/env bash
@@ -347,6 +368,27 @@ menu_direct_focus() {
   [[ $(cat "$work/menu-count") == 1 && $(run_w get focus-on-hover) == never ]]
 }
 check "windows.sh focus-on-hover opens that submenu directly and exits after the choice" menu_direct_focus
+
+menu_follow_drag_submenu() {
+  run_w set follow-dragged-window never >/dev/null
+  menu_start "follow-dragged-window" "empty" ""
+  run_w_menu >/dev/null
+  grep -q $'^follow-dragged-window\tFollow dragged window\t.*\tnever$' "$work/menu-rows.1" \
+    && grep -q -- '--menu-id windows-follow-dragged-window --title Follow dragged window --subtitle never' "$work/menu-args.2" \
+    && grep -q $'^never\tNever\t.*\tcurrent$' "$work/menu-rows.2" \
+    && grep -q $'^empty\tWhen workspace is left empty\t' "$work/menu-rows.2" \
+    && grep -q $'^always\tAlways\t' "$work/menu-rows.2" \
+    && [[ $(run_w get follow-dragged-window) == empty ]] \
+    && grep -q $'^follow-dragged-window\tFollow dragged window\t.*\tempty$' "$work/menu-rows.3"
+}
+check "menu: Follow dragged window submenu shows all 3 modes, marks current, saves and refreshes" menu_follow_drag_submenu
+
+menu_direct_follow_drag() {
+  menu_start "always"
+  run_w_menu follow-dragged-window >/dev/null
+  [[ $(cat "$work/menu-count") == 1 && $(run_w get follow-dragged-window) == always ]]
+}
+check "windows.sh follow-dragged-window opens that submenu directly and exits after the choice" menu_direct_follow_drag
 
 # ── 4. Wiring: profiles, Settings Hub, registry entry, stale link cleanup ─────────────────
 profiles_link_windows() {

@@ -1002,5 +1002,172 @@ class TestClickLaunchEnvironment(unittest.TestCase):
         self.assertEqual(kwargs["env"]["LD_PRELOAD"], "libkeep.so")
 
 
+
+class TestFollowDraggedWindowSetting(unittest.TestCase):
+    """Issue #339: follow_dragged_window modes (never, empty, always) and CLI/config."""
+
+    def test_config_default_validation_and_aliases(self):
+        self.assertEqual(bar.DEFAULT_CONFIG["follow_dragged_window"], "never")
+        self.assertEqual(bar.validate_config({})["follow_dragged_window"], "never")
+        self.assertEqual(
+            bar.validate_config({"follow_dragged_window": "bogus"})["follow_dragged_window"],
+            "never",
+        )
+        self.assertEqual(
+            bar.validate_config({"follow_dragged_window": "when-empty"})["follow_dragged_window"],
+            "empty",
+        )
+        cfg = bar.validate_config({})
+        for raw, expected in (
+            ("never", "never"),
+            ("empty", "empty"),
+            ("when-empty", "empty"),
+            ("when_empty", "empty"),
+            ("always", "always"),
+        ):
+            updated = bar.set_config_key(cfg, "follow_dragged_window", raw)
+            self.assertEqual(updated["follow_dragged_window"], expected)
+        with self.assertRaises(ValueError):
+            bar.set_config_key(cfg, "follow_dragged_window", "sometimes")
+
+    def test_should_follow_dragged_window_modes(self):
+        # never: never follows, even if source workspace becomes empty
+        self.assertFalse(bar.should_follow_dragged_window("never", 1, 1, active_workspace=1))
+        self.assertFalse(bar.should_follow_dragged_window("never", 1, 3, active_workspace=1))
+        # empty: follows ONLY if source workspace is active and left empty (<= 1 window)
+        self.assertTrue(bar.should_follow_dragged_window("empty", 1, 1, active_workspace=1))
+        self.assertFalse(bar.should_follow_dragged_window("empty", 1, 2, active_workspace=1))
+        self.assertFalse(bar.should_follow_dragged_window("empty", 2, 1, active_workspace=1))
+        # always: follows regardless of remaining windows
+        self.assertTrue(bar.should_follow_dragged_window("always", 1, 1, active_workspace=1))
+        self.assertTrue(bar.should_follow_dragged_window("always", 1, 3, active_workspace=1))
+
+    def _run_drag(self, target, follow_mode, source_window_count, active_workspace=1, source_ws=1):
+        dnd = bar.ChromeDragController()
+        ws_rects = {1: (100, 1036, 160, 44), 2: (270, 1036, 120, 44), 3: (400, 1036, 120, 44)}
+        card_rects = {"0xabc": (120, 1040, 120, 36)}
+        new_slot = (540, 1036, 44, 44)
+        dnd.begin("0xabc", source_ws, 150, 1055)
+        if target == "pill":
+            drop_x = 310 if source_ws != 2 else 440
+            dnd.update(drop_x, 1055, ws_rects, card_rects, new_ws_rect=new_slot)
+        else:
+            dnd.update(560, 1055, ws_rects, card_rects, new_ws_rect=new_slot)
+        return dnd.finish(
+            [1, 2, 3],
+            follow_mode=follow_mode,
+            source_window_count=source_window_count,
+            active_workspace=active_workspace,
+        )
+
+    def test_drag_follow_modes_for_existing_pill_and_new_workspace_slot(self):
+        for target, expected_kind, expected_ws in (
+            ("pill", "move_workspace", 2),
+            ("new", "new_workspace", 4),
+        ):
+            # never: silent even with 1 window on active workspace
+            act = self._run_drag(target, "never", source_window_count=1, active_workspace=1)
+            self.assertEqual(act.kind, expected_kind)
+            self.assertTrue(act.silent)
+            self.assertEqual(
+                act.hyprctl_commands(),
+                [[f'hl.dsp.window.move({{ window = "address:0xabc", workspace = {expected_ws}, follow = false }})']],
+            )
+
+            # empty + 1 window on active workspace -> follow = true
+            act = self._run_drag(target, "empty", source_window_count=1, active_workspace=1)
+            self.assertEqual(act.kind, expected_kind)
+            self.assertFalse(act.silent)
+            self.assertEqual(
+                act.hyprctl_commands(),
+                [[f'hl.dsp.window.move({{ window = "address:0xabc", workspace = {expected_ws}, follow = true }})']],
+            )
+
+            # empty + 2 windows on active workspace -> follow = false
+            act = self._run_drag(target, "empty", source_window_count=2, active_workspace=1)
+            self.assertEqual(act.kind, expected_kind)
+            self.assertTrue(act.silent)
+            self.assertEqual(
+                act.hyprctl_commands(),
+                [[f'hl.dsp.window.move({{ window = "address:0xabc", workspace = {expected_ws}, follow = false }})']],
+            )
+
+            # empty + 1 window on INACTIVE workspace (src=2, active=1) -> follow = false
+            act = self._run_drag(target, "empty", source_window_count=1, active_workspace=1, source_ws=2)
+            self.assertEqual(act.kind, expected_kind)
+            self.assertTrue(act.silent)
+
+            # always + 2 windows on active workspace -> follow = true
+            act = self._run_drag(target, "always", source_window_count=2, active_workspace=1)
+            self.assertEqual(act.kind, expected_kind)
+            self.assertFalse(act.silent)
+            self.assertEqual(
+                act.hyprctl_commands(),
+                [[f'hl.dsp.window.move({{ window = "address:0xabc", workspace = {expected_ws}, follow = true }})']],
+            )
+
+    def test_same_workspace_reorder_never_switches_workspaces_in_any_mode(self):
+        for mode in ("never", "empty", "always"):
+            dnd = bar.ChromeDragController()
+            ws_rects = {1: (100, 1036, 300, 44)}
+            card_rects = {"0x1": (110, 1040, 100, 36), "0x2": (220, 1040, 100, 36)}
+            dnd.begin("0x1", 1, 150, 1055)
+            dnd.update(285, 1055, ws_rects, card_rects)
+            action = dnd.finish([1, 2], follow_mode=mode, source_window_count=2, active_workspace=1)
+            self.assertEqual(action.kind, "reorder")
+            self.assertEqual(
+                action.hyprctl_commands(),
+                [
+                    ['hl.dsp.focus({ window = "address:0x1" })'],
+                    ['hl.dsp.window.swap({ direction = "r" })'],
+                ],
+            )
+
+    def test_cli_get_set_status_follow_dragged_window(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env = os.environ.copy()
+            env["XDG_CONFIG_HOME"] = os.path.join(tmp, "cfg")
+            env["XDG_RUNTIME_DIR"] = os.path.join(tmp, "run")
+
+            # Default get
+            res = subprocess.run(
+                [sys.executable, BAR_PY, "get", "follow_dragged_window"],
+                capture_output=True, text=True, env=env,
+            )
+            self.assertEqual(res.returncode, 0)
+            self.assertEqual(res.stdout.strip(), "never")
+
+            # Dry-run set does not persist
+            res = subprocess.run(
+                [sys.executable, BAR_PY, "set", "follow_dragged_window", "when-empty", "--dry-run", "--json"],
+                capture_output=True, text=True, env=env,
+            )
+            self.assertEqual(res.returncode, 0)
+            payload = json.loads(res.stdout)
+            self.assertTrue(payload["dry_run"])
+            self.assertEqual(payload["value"], "empty")
+            self.assertFalse(os.path.exists(os.path.join(tmp, "cfg", "demiarch", "bar.json")))
+
+            # Real set persists canonical value and reflects in status --json
+            res = subprocess.run(
+                [sys.executable, BAR_PY, "set", "follow_dragged_window", "when-empty"],
+                capture_output=True, text=True, env=env,
+            )
+            self.assertEqual(res.returncode, 0)
+            res_st = subprocess.run(
+                [sys.executable, BAR_PY, "status", "--json"],
+                capture_output=True, text=True, env=env,
+            )
+            self.assertEqual(res_st.returncode, 0)
+            self.assertEqual(json.loads(res_st.stdout)["follow_dragged_window"], "empty")
+
+            # Invalid value exits non-zero
+            res_bad = subprocess.run(
+                [sys.executable, BAR_PY, "set", "follow_dragged_window", "sometimes"],
+                capture_output=True, text=True, env=env,
+            )
+            self.assertEqual(res_bad.returncode, 2)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
