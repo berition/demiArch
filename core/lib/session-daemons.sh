@@ -1,0 +1,292 @@
+# shellcheck shell=bash
+# Resident session daemons and demiarch update.
+#
+# Long-lived session processes keep the code they started with. After an update replaces that
+# code, a resident daemon such as the native GTK menu daemon (demiarch_menu.py daemon) or the
+# app launcher daemon (app-launcher.py --daemon) keeps running the old code until it is
+# restarted or the user logs out and back in.
+#
+# desktop_refresh_live_session (converge, run by demiarch update) restarts the demiArch-owned
+# resident daemons whose code changed since they started, through Hyprland itself
+# (hyprctl dispatch hl.dsp.exec_cmd), so the new process stays in the active seat0 session.
+# demiarch update's end prompt then looks again: any session process that still runs code or a
+# package older than the installed one, and any daemon that was stopped for a restart and did
+# not come back, is reported as LOG OUT AND BACK IN REQUIRED.
+#
+# A process is stale when one of its files changed after it started. The change time (ctime)
+# is used, not the modification time: git and tar can restore an old modification time, while
+# the kernel always sets the change time when the file is written or replaced.
+
+# session_proc_start PID: the start time of PID in epoch seconds, with hundredths, or nothing.
+# The /proc/PID directory is created when the process starts, and its modification time is that
+# moment on the same wall clock as file change times. Adding the start ticks from /proc/PID/stat
+# to the boot time in /proc/stat is not used: btime is a whole second, so that sum can be a
+# fraction of a second early, and a daemon started right after its files were written would
+# look older than those files.
+session_proc_start() {
+  local started
+  [[ -d /proc/$1 ]] || return 0
+  started=$(stat -c %.2Y "/proc/$1" 2>/dev/null) || return 0
+  [[ $started =~ ^[0-9]+\.[0-9]+$ ]] || return 0
+  awk -v s="$started" 'BEGIN { exit !(s > 0) }' || return 0
+  printf '%s\n' "$started"
+}
+
+# session_proc_uid PID: the owner of PID, or nothing.
+session_proc_uid() {
+  stat -c %u "/proc/$1" 2>/dev/null || true
+}
+
+# session_proc_args PID: the command line of PID, arguments separated by spaces.
+session_proc_args() {
+  [[ -r /proc/$1/cmdline ]] || return 0
+  tr '\0' ' ' < "/proc/$1/cmdline" 2>/dev/null || true
+}
+
+# session_proc_env PID NAME: the value of environment variable NAME of PID, or nothing.
+session_proc_env() {
+  [[ -r /proc/$1/environ ]] || return 0
+  local entry
+  while IFS= read -r -d '' entry; do
+    if [[ $entry == "$2="* ]]; then printf '%s\n' "${entry#*=}"; return 0; fi
+  done < "/proc/$1/environ"
+  return 0
+}
+
+# session_proc_in_session PID HOME [RUNTIME]: true when PID belongs to the desktop session of
+# HOME (and RUNTIME, when given). Other processes of the same account, such as a daemon a test
+# or another session started with a different HOME, are not this session's daemons.
+# A process whose HOME cannot be read counts only when its command line names HOME/.config.
+session_proc_in_session() {
+  local pid=$1 home=$2 runtime=${3:-} phome prt
+  phome=$(session_proc_env "$pid" HOME)
+  prt=$(session_proc_env "$pid" XDG_RUNTIME_DIR)
+  if [[ -n $runtime && -n $prt && $prt != "$runtime" ]]; then return 1; fi
+  if [[ -n $phome ]]; then
+    [[ $phome == "$home" ]]
+    return
+  fi
+  [[ $(session_proc_args "$pid") == *"$home/.config/"* ]]
+}
+
+# session_find_procs UID KIND NAME [ARG]: PIDs of UID whose command line runs NAME and that
+# belong to the session in SESSION_DAEMON_HOME (and SESSION_DAEMON_RUNTIME, when set).
+# KIND script: NAME is a script file name, run directly or through an interpreter, and ARG,
+# when given, is one of its arguments (for example "daemon").
+# KIND exe: NAME is the program itself (argv[0]).
+# One ps call lists the account's processes, so a scan does not start a command per PID.
+session_find_procs() {
+  local uid=$1 kind=$2 name=$3 arg=${4:-} pid args first
+  local -a argv=()
+  while read -r pid args; do
+    [[ $pid =~ ^[0-9]+$ && -n $args ]] || continue
+    read -r -a argv <<< "$args"
+    first=${argv[0]##*/}
+    if [[ $kind == exe ]]; then
+      [[ $first == "$name" ]] || continue
+    else
+      if [[ $first == "$name" ]]; then
+        :
+      elif [[ $first == python* || $first == bash || $first == sh || $first == dash ]]; then
+        [[ ${#argv[@]} -ge 2 && ${argv[1]##*/} == "$name" ]] || continue
+      else
+        continue
+      fi
+      if [[ -n $arg ]]; then
+        [[ " $args " == *" $arg "* ]] || continue
+      fi
+    fi
+    if [[ -n ${SESSION_DAEMON_HOME:-} ]]; then
+      session_proc_in_session "$pid" "$SESSION_DAEMON_HOME" "${SESSION_DAEMON_RUNTIME:-}" || continue
+    fi
+    printf '%s\n' "$pid"
+  done < <(ps -u "$uid" -o pid= -o args= -ww 2>/dev/null)
+}
+
+# session_files_changed_after TIME FILE...: true when one of the files changed after TIME
+# (epoch seconds). Times are compared to the hundredth of a second, so a daemon restarted
+# right after its files were replaced is not mistaken for the old one.
+session_files_changed_after() {
+  local started=$1 file changed
+  shift
+  [[ -n $started ]] || return 1
+  for file in "$@"; do
+    [[ -e $file ]] || continue
+    changed=$(stat -L -c %.2Z "$file" 2>/dev/null) || continue
+    [[ -n $changed ]] || continue
+    awk -v c="$changed" -v s="$started" 'BEGIN { exit !(c > s) }' && return 0
+  done
+  return 1
+}
+
+# session_pkg_install_time PACKAGE: when PACKAGE was installed or upgraded, epoch seconds.
+session_pkg_install_time() {
+  local dir
+  for dir in "${DEMIARCH_DESTDIR:-}/var/lib/pacman/local/$1-"[0-9]*; do
+    [[ -f $dir/desc ]] || continue
+    awk '$0 == "%INSTALLDATE%" { getline; print; exit }' "$dir/desc"
+    return 0
+  done
+  return 0
+}
+
+# The demiArch-owned resident daemons that can be restarted in place.
+# name|kind|script|argument|files under ~/.config|start command under ~/.config
+session_daemon_table() {
+  cat <<'TABLE'
+menu daemon|script|demiarch_menu.py|daemon|hypr/demiarch_menu.py hypr/demiarch_gtk.py|python3 hypr/demiarch_menu.py daemon
+app launcher daemon|script|app-launcher.py|--daemon|hypr/app-launcher.py hypr/demiarch_gtk.py hypr/launcher.sh|hypr/launcher.sh --daemon
+global app menu daemon|script|appmenu.py|daemon|waybar/appmenu.py|waybar/appmenu.py daemon
+rofi backdrop watcher|script|rofi-backdrop.py||hypr/rofi-backdrop.py|hypr/rofi-backdrop.sh
+config error watcher|script|config-errors.sh|watch|hypr/config-errors.sh|hypr/config-errors.sh watch
+display hotplug watcher|script|displays.py|watch|hypr/displays.py hypr/display.sh|hypr/display.sh hotplug watch
+window placement daemon|script|windowpos.py||hypr/windowpos.py|hypr/windowpos.py
+bar|script|demiarch-bar.py|run|hypr/demiarch-bar.py hypr/bar.sh|hypr/bar.sh restart
+TABLE
+}
+
+# session_daemon_files HOME LIST: LIST (paths under ~/.config) as absolute paths.
+session_daemon_files() {
+  local home=$1 f
+  for f in $2; do printf '%s\n' "$home/.config/$f"; done
+}
+
+# session_daemon_stale_pids UID HOME KIND SCRIPT ARG FILES: the PIDs of that daemon that
+# started before one of its FILES changed.
+session_daemon_stale_pids() {
+  local uid=$1 home=$2 kind=$3 script=$4 arg=$5 files=$6 pid started
+  local -a paths=()
+  mapfile -t paths < <(session_daemon_files "$home" "$files")
+  for pid in $(session_find_procs "$uid" "$kind" "$script" "$arg"); do
+    started=$(session_proc_start "$pid")
+    if session_files_changed_after "$started" "${paths[@]}"; then printf '%s\n' "$pid"; fi
+  done
+  return 0
+}
+
+# session_stop_pids PID...: SIGTERM, then SIGKILL after 3 seconds for those still running.
+session_stop_pids() {
+  local pid i
+  local -a pids=("$@") alive=()
+  (( ${#pids[@]} )) || return 0
+  for pid in "${pids[@]}"; do kill -TERM "$pid" 2>/dev/null || true; done
+  for (( i = 0; i < 30; i++ )); do
+    alive=()
+    for pid in "${pids[@]}"; do [[ -d /proc/$pid ]] && alive+=("$pid"); done
+    (( ${#alive[@]} )) || return 0
+    sleep 0.1
+  done
+  for pid in "${alive[@]}"; do kill -KILL "$pid" 2>/dev/null || true; done
+  for (( i = 0; i < 20; i++ )); do
+    alive=()
+    for pid in "${pids[@]}"; do [[ -d /proc/$pid ]] && alive+=("$pid"); done
+    (( ${#alive[@]} )) || return 0
+    sleep 0.1
+  done
+  return 1
+}
+
+# session_daemon_marker RUNTIME: where a refresh records daemons it stopped for a restart
+# and that did not come back, so the update prompt can ask for a log out.
+session_daemon_marker() {
+  printf '%s/demiarch-daemon-restart-failed' "$1"
+}
+
+# session_stale_reasons UID HOME RUNTIME HYPRLAND_PID
+# Prints one line for each resident session process of UID that still runs old code:
+# - a demiArch daemon whose files changed after it started (not restarted, or the restart failed)
+# - a daemon a refresh stopped for a restart that did not come back (the marker file)
+# - a third-party session daemon whose package was upgraded after it started
+# - autostart.lua or mode-common.lua changed after Hyprland started, since the programs they
+#   start at login are only started again at the next login
+# Reads the marker file but leaves removing it to the caller.
+session_stale_reasons() {
+  local uid=$1 home=$2 runtime=$3 hypr_pid=${4:-}
+  local SESSION_DAEMON_HOME=$home SESSION_DAEMON_RUNTIME=$runtime
+  local name kind script arg files pid started installed marker line f
+  local -a stale=() running=()
+
+  while IFS='|' read -r name kind script arg files _; do
+    [[ -n $name ]] || continue
+    mapfile -t stale < <(session_daemon_stale_pids "$uid" "$home" "$kind" "$script" "$arg" "$files")
+    (( ${#stale[@]} )) || continue
+    printf 'the %s is still running the code from before this update\n' "$name"
+  done < <(session_daemon_table)
+
+  marker=$(session_daemon_marker "$runtime")
+  if [[ -f $marker ]]; then
+    while IFS= read -r line; do
+      [[ -n $line ]] || continue
+      # Came back since, for example started by opening the menu: nothing to report.
+      local back=''
+      while IFS='|' read -r name kind script arg files _; do
+        [[ $name == "$line" ]] || continue
+        desktop_daemon_back_check "$uid" "$home" "$kind" "$script" "$arg" "$files" && back=1
+      done < <(session_daemon_table)
+      [[ -z $back ]] || continue
+      # Still running, but stale: already reported above.
+      local still=''
+      while IFS='|' read -r name kind script arg files _; do
+        [[ $name == "$line" ]] || continue
+        [[ -z $(session_daemon_stale_pids "$uid" "$home" "$kind" "$script" "$arg" "$files") ]] || still=1
+      done < <(session_daemon_table)
+      [[ -z $still ]] || continue
+      printf 'the %s was stopped for a restart and is not running the updated code\n' "$line"
+    done < "$marker"
+  fi
+
+  # Third-party session daemons: restarted only by a new login. Reported when the package was
+  # installed or upgraded after the daemon started, or when one of its config files changed
+  # after it started (it keeps the settings it read at login).
+  local pkg exe configs
+  local -a cfg=()
+  while IFS='|' read -r pkg exe configs; do
+    [[ -n $pkg ]] || continue
+    installed=$(session_pkg_install_time "$pkg")
+    cfg=()
+    for f in $configs; do [[ $f == - ]] || cfg+=("$home/.config/$f"); done
+    for pid in $(session_find_procs "$uid" exe "$exe"); do
+      started=$(session_proc_start "$pid")
+      [[ -n $started ]] || continue
+      if [[ $installed =~ ^[0-9]+$ ]] && awk -v i="$installed" -v s="$started" 'BEGIN { exit !(i >= s) }'; then
+        printf '%s was updated; the running %s is still the old one\n' "$pkg" "$exe"
+        break
+      fi
+      if (( ${#cfg[@]} )) && session_files_changed_after "$started" "${cfg[@]}"; then
+        printf 'the settings of %s changed; the running %s still uses the old ones\n' "$exe" "$exe"
+        break
+      fi
+    done
+  done <<'PKGS'
+hyprpolkitagent|hyprpolkitagent|-
+swaync|swaync|swaync/config.json swaync/style.css swaync/colors.css
+nm-applet|nm-applet|-
+network-manager-applet|nm-applet|-
+hypridle|hypridle|hypr/hypridle.conf
+swaybg|swaybg|-
+mpvpaper|mpvpaper|-
+pipewire|pipewire|pipewire
+wireplumber|wireplumber|wireplumber
+PKGS
+
+  if [[ -n $hypr_pid ]]; then
+    started=$(session_proc_start "$hypr_pid")
+    for f in hypr/autostart.lua hypr/mode-common.lua; do
+      if session_files_changed_after "$started" "$home/.config/$f"; then
+        printf '%s changed; programs it starts at login keep running as they were\n' "${f#hypr/}"
+      fi
+    done
+  fi
+  return 0
+}
+
+# desktop_daemon_back_check: same as desktop_daemon_back, kept here so the update prompt,
+# which does not load desktop.sh, can use it.
+desktop_daemon_back_check() {
+  local uid=$1 home=$2 kind=$3 script=$4 arg=$5 files=$6
+  local -a running=() stale=()
+  mapfile -t running < <(session_find_procs "$uid" "$kind" "$script" "$arg")
+  (( ${#running[@]} )) || return 1
+  mapfile -t stale < <(session_daemon_stale_pids "$uid" "$home" "$kind" "$script" "$arg" "$files")
+  (( ${#stale[@]} == 0 ))
+}
