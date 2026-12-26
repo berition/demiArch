@@ -5,8 +5,11 @@ Captures a window frame, reads the window's exact taskbar pill coordinates from
 demiarch-bar's geometry.json, and plays a click-through gtk-layer-shell funnel-warp
 animation pouring into (minimize) or emerging from (restore) that taskbar pill.
 
-Falls back cleanly to normal minimize/restore whenever disabled, Hyprland animations
-are off, pill geometry is unavailable, or frame capture fails.
+Enabled by default again after v0.1.24 (#315). Falls back cleanly to normal
+minimize/restore whenever disabled, Hyprland animations are off, the window's monitor
+or geometry is unknown, or frame capture fails. When the taskbar pill geometry is
+unavailable, the funnel targets the center of the bar edge on the window's monitor.
+A watchdog tears the overlay down if it does not finish on time.
 
 CLI:
   magic-lamp.py status [--json]
@@ -17,7 +20,8 @@ CLI:
   magic-lamp.py reset
   magic-lamp.py capture <address> [--rect X,Y,W,H] [--output PATH] [--dry-run] [--json]
   magic-lamp.py animate <minimize|restore> <address> [--source X,Y,W,H] [--target X,Y,W,H]
-                        [--workspace WS] [--monitor NAME] [--image PATH] [--dry-run] [--json]
+                        [--workspace WS] [--monitor NAME] [--image PATH] [--ready-file PATH]
+                        [--dry-run] [--json]
   magic-lamp.py clear-cache [--address ADDR]
 """
 
@@ -49,7 +53,7 @@ VALID_STYLES = ("funnel", "taper", "suction")
 VALID_EDGES = ("auto", "bottom", "top", "left", "right")
 
 DEFAULT_CONFIG = {
-    "enabled": False,
+    "enabled": True,
     "duration_ms": 260,
     "fps": 60,
     "slices": 32,
@@ -722,15 +726,7 @@ def query_window_info(address):
         mon_name = mon_obj.get("name") if mon_obj else None
         bounds = None
         if mon_obj:
-            try:
-                scale = float(mon_obj.get("scale") or 1.0) or 1.0
-                mw = float(mon_obj.get("width", 0)) / scale
-                mh = float(mon_obj.get("height", 0)) / scale
-                bounds = Rect(float(mon_obj.get("x", 0)), float(mon_obj.get("y", 0)), mw, mh)
-                if not bounds.is_valid():
-                    bounds = None
-            except (TypeError, ValueError):
-                bounds = None
+            bounds = _monitor_rect_from_entry(mon_obj)
         return {
             "address": addr,
             "rect": rect,
@@ -760,14 +756,7 @@ def query_monitor_bounds(monitor_name=None):
         chosen = monitors[0]
     if not isinstance(chosen, dict):
         return None
-    try:
-        scale = float(chosen.get("scale") or 1.0) or 1.0
-        mw = float(chosen.get("width", 0)) / scale
-        mh = float(chosen.get("height", 0)) / scale
-        rect = Rect(float(chosen.get("x", 0)), float(chosen.get("y", 0)), mw, mh)
-        return rect if rect.is_valid() else None
-    except (TypeError, ValueError):
-        return None
+    return _monitor_rect_from_entry(chosen)
 
 
 def detect_capture_backend():
@@ -1041,21 +1030,62 @@ def play_gtk_overlay(
     *,
     monitor_name=None,
     bounds=None,
+    ready_file=None,
 ):
     """Play the funnel animation on a transparent, click-through gtk-layer-shell overlay."""
-    ok, reason = _play_gtk_overlay(
-        address,
-        direction,
-        source,
-        target,
-        image_path,
-        cfg,
-        monitor_name=monitor_name,
-        bounds=bounds,
-    )
+    try:
+        ok, reason = _play_gtk_overlay(
+            address,
+            direction,
+            source,
+            target,
+            image_path,
+            cfg,
+            monitor_name=monitor_name,
+            bounds=bounds,
+            ready_file=ready_file,
+        )
+    except Exception as exc:  # never let an overlay error escape as a traceback
+        ok, reason = False, f"overlay_error:{exc}"
     if not ok:
         log_diagnostic("fallback", f"overlay {direction} {normalize_address(address) or address} failed: {reason}")
     return ok, reason
+
+
+def _gdk_monitor_entries(display):
+    entries = []
+    for idx in range(display.get_n_monitors()):
+        m = display.get_monitor(idx)
+        if m is None:
+            continue
+        connector = None
+        if hasattr(m, "get_connector"):
+            try:
+                connector = m.get_connector() or None
+            except Exception:
+                connector = None
+        try:
+            geo = m.get_geometry()
+            rect = Rect(float(geo.x), float(geo.y), float(geo.width), float(geo.height))
+        except Exception:
+            rect = None
+        entries.append((m, connector, rect))
+    return entries
+
+
+def _signal_ready_file(path):
+    if not path:
+        return
+    try:
+        parent = os.path.dirname(path)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        tmp = f"{path}.{os.getpid()}.tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            fh.write("ready\n")
+        os.replace(tmp, path)
+    except OSError:
+        pass
 
 
 def _play_gtk_overlay(
@@ -1068,11 +1098,14 @@ def _play_gtk_overlay(
     *,
     monitor_name=None,
     bounds=None,
+    ready_file=None,
 ):
     if not os.environ.get("WAYLAND_DISPLAY"):
         return False, "no_wayland_display"
     if not image_path or not os.path.isfile(image_path):
         return False, "no_frame_image"
+    if source is None or not source.is_valid() or target is None or not target.is_valid():
+        return False, "invalid_geometry"
 
     _preload_layer_shell()
     try:
@@ -1102,50 +1135,78 @@ def _play_gtk_overlay(
     if img_w <= 0 or img_h <= 0:
         return False, "empty_image"
 
+    display = Gdk.Display.get_default()
+    if display is None:
+        return False, "no_gdk_display"
+
+    entries = _gdk_monitor_entries(display)
+    gdk_monitor = select_overlay_monitor(
+        entries, monitor_name=monitor_name, bounds=bounds, source=source
+    )
+    if gdk_monitor is None:
+        return False, "monitor_unavailable"
+    mon_geo = next(rect for m, _c, rect in entries if m is gdk_monitor)
+    if mon_geo is None or not mon_geo.is_valid():
+        return False, "monitor_geometry_unavailable"
+
+    # Work in coordinates local to the overlay's own monitor.
+    local_bounds = Rect(0.0, 0.0, mon_geo.w, mon_geo.h)
+    local_src = to_monitor_local(source, mon_geo).clamp(local_bounds)
+    local_tgt = to_monitor_local(target, mon_geo).clamp(local_bounds)
+    if not local_src.is_valid():
+        return False, "source_outside_monitor"
+    if not local_tgt.is_valid():
+        return False, "target_outside_monitor"
+
+    scale_x = img_w / max(1.0, local_src.w)
+    scale_y = img_h / max(1.0, local_src.h)
+
     cancel_active_animation(address)
     register_active_animation(address)
 
+    win = None
+    state = {"finished": False, "painted": False, "watchdog": False}
+    duration_s = max(0.05, float(cfg["duration_ms"]) / 1000.0)
+    watchdog_s = overlay_watchdog_seconds(cfg)
+    prev_handlers = {}
+
+    def destroy_window():
+        nonlocal win
+        if win is not None:
+            w, win = win, None
+            try:
+                w.hide()
+            except Exception:
+                pass
+            try:
+                w.destroy()
+            except Exception:
+                pass
+
+    def quit_loop():
+        state["finished"] = True
+        try:
+            if Gtk.main_level() > 0:
+                Gtk.main_quit()
+        except Exception:
+            pass
+        return False
+
+    def on_signal(_signum, _frame):
+        # Leave the GTK loop from the main loop itself; destroy happens in finally.
+        try:
+            GLib.idle_add(quit_loop)
+        except Exception:
+            pass
+
+    def on_alarm(_signum, _frame):
+        # Hard watchdog: the GTK loop did not finish in time (hung compositor or main loop).
+        log_diagnostic("watchdog", f"overlay {direction} {address} exceeded {watchdog_s:.1f}s; exiting")
+        destroy_window()
+        unregister_active_animation(address)
+        os._exit(0)
+
     try:
-        display = Gdk.Display.get_default()
-        if display is None:
-            return False, "no_gdk_display"
-
-        gdk_monitor = None
-        mon_geo = None
-        n_mons = display.get_n_monitors()
-        for idx in range(n_mons):
-            m = display.get_monitor(idx)
-            if m is None:
-                continue
-            geo = m.get_geometry()
-            if monitor_name and hasattr(m, "get_model"):
-                if getattr(m, "get_connector", lambda: None)() == monitor_name:
-                    gdk_monitor = m
-                    mon_geo = geo
-                    break
-            if (
-                geo.x <= source.cx <= geo.x + geo.width
-                and geo.y <= source.cy <= geo.y + geo.height
-            ):
-                gdk_monitor = m
-                mon_geo = geo
-        if gdk_monitor is None and n_mons > 0:
-            gdk_monitor = display.get_monitor(0)
-            mon_geo = gdk_monitor.get_geometry()
-
-        offset_x = float(mon_geo.x) if mon_geo is not None else 0.0
-        offset_y = float(mon_geo.y) if mon_geo is not None else 0.0
-        local_bounds = (
-            Rect(0.0, 0.0, float(mon_geo.width), float(mon_geo.height))
-            if mon_geo is not None
-            else bounds
-        )
-        local_src = Rect(source.x - offset_x, source.y - offset_y, source.w, source.h)
-        local_tgt = Rect(target.x - offset_x, target.y - offset_y, target.w, target.h)
-
-        scale_x = img_w / max(1.0, local_src.w)
-        scale_y = img_h / max(1.0, local_src.h)
-
         win = Gtk.Window(type=Gtk.WindowType.TOPLEVEL)
         win.set_decorated(False)
         win.set_app_paintable(True)
@@ -1159,8 +1220,7 @@ def _play_gtk_overlay(
         GtkLayerShell.set_namespace(win, LAYER_NAMESPACE)
         GtkLayerShell.set_exclusive_zone(win, -1)
         GtkLayerShell.set_keyboard_mode(win, GtkLayerShell.KeyboardMode.NONE)
-        if gdk_monitor is not None:
-            GtkLayerShell.set_monitor(win, gdk_monitor)
+        GtkLayerShell.set_monitor(win, gdk_monitor)
         for edge_enum in (
             GtkLayerShell.Edge.TOP,
             GtkLayerShell.Edge.BOTTOM,
@@ -1170,12 +1230,15 @@ def _play_gtk_overlay(
             GtkLayerShell.set_anchor(win, edge_enum, True)
 
         def apply_click_through(widget, *_args):
-            widget.input_shape_combine_region(cairo.Region())
+            try:
+                widget.input_shape_combine_region(cairo.Region())
+            except Exception:
+                pass
 
         win.connect("realize", apply_click_through)
         win.connect("size-allocate", apply_click_through)
+        win.connect("destroy", lambda *_a: quit_loop())
 
-        duration_s = max(0.05, float(cfg["duration_ms"]) / 1000.0)
         fps = max(24, int(cfg["fps"]))
         interval_ms = max(4, int(round(1000.0 / fps)))
         start_time = [time.monotonic()]
@@ -1194,75 +1257,329 @@ def _play_gtk_overlay(
         ]
 
         def on_draw(_widget, ctx):
-            ctx.set_operator(cairo.OPERATOR_SOURCE)
-            ctx.set_source_rgba(0.0, 0.0, 0.0, 0.0)
-            ctx.paint()
-            ctx.set_operator(cairo.OPERATOR_OVER)
+            try:
+                ctx.set_operator(cairo.OPERATOR_SOURCE)
+                ctx.set_source_rgba(0.0, 0.0, 0.0, 0.0)
+                ctx.paint()
+                ctx.set_operator(cairo.OPERATOR_OVER)
 
-            frame = current_frame[0]
-            alpha = frame["alpha"]
-            if alpha <= 0.0:
+                frame = current_frame[0]
+                alpha = frame["alpha"]
+                if alpha > 0.0:
+                    vertical = frame.get("edge", "bottom") in ("bottom", "top")
+                    for sl in frame["slices"]:
+                        sx, sy, sw, sh = sl["src"]
+                        dx, dy, dw, dh = sl["dst"]
+                        if dw <= 0.5 or dh <= 0.5 or sw <= 0.0 or sh <= 0.0:
+                            continue
+                        isx = sx * scale_x
+                        isy = sy * scale_y
+                        isw = sw * scale_x
+                        ish = sh * scale_y
+                        ctx.save()
+                        if vertical:
+                            ctx.rectangle(dx, dy, dw, dh + 0.5)
+                        else:
+                            ctx.rectangle(dx, dy, dw + 0.5, dh)
+                        ctx.clip()
+                        ctx.translate(dx, dy)
+                        ctx.scale(dw / max(0.001, isw), dh / max(0.001, ish))
+                        ctx.set_source_surface(surface, -isx, -isy)
+                        pat = ctx.get_source()
+                        if pat is not None and hasattr(pat, "set_filter"):
+                            pat.set_filter(cairo.FILTER_BILINEAR)
+                        ctx.paint_with_alpha(alpha)
+                        ctx.restore()
+            except Exception as exc:
+                log_diagnostic("error", f"overlay draw failed: {exc}")
+                GLib.idle_add(quit_loop)
                 return False
-
-            for sl in frame["slices"]:
-                sx, sy, sw, sh = sl["src"]
-                dx, dy, dw, dh = sl["dst"]
-                if dw <= 0.5 or dh <= 0.5 or sw <= 0.0 or sh <= 0.0:
-                    continue
-                isx = sx * scale_x
-                isy = sy * scale_y
-                isw = sw * scale_x
-                ish = sh * scale_y
-                ctx.save()
-                ctx.rectangle(dx, dy, dw, dh + 0.5)
-                ctx.clip()
-                ctx.translate(dx, dy)
-                ctx.scale(dw / max(0.001, isw), dh / max(0.001, ish))
-                ctx.set_source_surface(surface, -isx, -isy)
-                pat = ctx.get_source()
-                if pat is not None and hasattr(pat, "set_filter"):
-                    pat.set_filter(cairo.FILTER_BILINEAR)
-                ctx.paint_with_alpha(alpha)
-                ctx.restore()
+            if not state["painted"]:
+                state["painted"] = True
+                start_time[0] = time.monotonic()
+                _signal_ready_file(ready_file)
             return False
 
         win.connect("draw", on_draw)
 
         def on_tick():
-            elapsed = time.monotonic() - start_time[0]
-            progress = min(1.0, elapsed / duration_s)
-            current_frame[0] = compute_funnel_frame(
-                local_src,
-                local_tgt,
-                progress,
-                direction=direction,
-                slices=cfg["slices"],
-                curve=cfg["curve"],
-                style=cfg["style"],
-                edge=cfg["edge"],
-                bounds=local_bounds,
-            )
-            win.queue_draw()
+            if state["finished"]:
+                return False
+            try:
+                elapsed = time.monotonic() - start_time[0]
+                progress = min(1.0, elapsed / duration_s)
+                current_frame[0] = compute_funnel_frame(
+                    local_src,
+                    local_tgt,
+                    progress,
+                    direction=direction,
+                    slices=cfg["slices"],
+                    curve=cfg["curve"],
+                    style=cfg["style"],
+                    edge=cfg["edge"],
+                    bounds=local_bounds,
+                )
+                win.queue_draw()
+            except Exception as exc:
+                log_diagnostic("error", f"overlay tick failed: {exc}")
+                quit_loop()
+                return False
             if progress >= 1.0:
-                Gtk.main_quit()
+                quit_loop()
                 return False
             return True
 
-        def on_signal(_signum, _frame):
-            GLib.idle_add(Gtk.main_quit)
+        def on_watchdog():
+            if not state["finished"]:
+                state["watchdog"] = True
+                log_diagnostic("watchdog", f"overlay {direction} {address} did not finish in time")
+                quit_loop()
+            return False
 
-        signal.signal(signal.SIGTERM, on_signal)
-        signal.signal(signal.SIGINT, on_signal)
+        for sig, handler in (
+            (signal.SIGTERM, on_signal),
+            (signal.SIGINT, on_signal),
+            (signal.SIGHUP, on_signal),
+        ):
+            try:
+                prev_handlers[sig] = signal.signal(sig, handler)
+            except (OSError, ValueError):
+                pass
+        try:
+            prev_handlers[signal.SIGALRM] = signal.signal(signal.SIGALRM, on_alarm)
+            signal.setitimer(signal.ITIMER_REAL, watchdog_s + 1.0)
+        except (OSError, ValueError, AttributeError):
+            pass
 
         win.show_all()
         apply_click_through(win)
         start_time[0] = time.monotonic()
         GLib.timeout_add(interval_ms, on_tick)
+        GLib.timeout_add(int(watchdog_s * 1000), on_watchdog)
+        # If the first frame is never drawn (surface never mapped), do not sit until the watchdog.
+        GLib.timeout_add(1500, lambda: True if state["painted"] else quit_loop())
         Gtk.main()
-        win.destroy()
+        if state["watchdog"]:
+            return False, "overlay_watchdog"
+        if not state["painted"]:
+            return False, "overlay_never_painted"
         return True, "played"
+    except Exception as exc:
+        return False, f"overlay_error:{exc}"
     finally:
+        try:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+        except (OSError, ValueError, AttributeError):
+            pass
+        destroy_window()
         unregister_active_animation(address)
+
+
+# ── Monitor-Local Target & Edge Math (#315) ─────────────────────────────────────────────────
+
+FALLBACK_PILL_WIDTH = 120.0
+FALLBACK_PILL_HEIGHT = 36.0
+DEFAULT_BAR_HEIGHT = 36.0
+
+
+def monitor_logical_size(mon):
+    """Logical (layout) size of a hyprctl monitor entry, accounting for scale and transform.
+
+    Hyprland reports the mode's pixel width/height; scale divides them, and 90/270 degree
+    transforms (odd transform values) swap the axes.
+    """
+    scale = float(mon.get("scale") or 1.0) or 1.0
+    if scale <= 0.0:
+        scale = 1.0
+    mw = float(mon.get("width", 0))
+    mh = float(mon.get("height", 0))
+    try:
+        transform = int(mon.get("transform") or 0)
+    except (TypeError, ValueError):
+        transform = 0
+    if transform % 2 == 1:
+        mw, mh = mh, mw
+    return mw / scale, mh / scale
+
+
+def _monitor_rect_from_entry(mon):
+    try:
+        mw, mh = monitor_logical_size(mon)
+        rect = Rect(float(mon.get("x", 0)), float(mon.get("y", 0)), mw, mh)
+        return rect if rect.is_valid() else None
+    except (TypeError, ValueError):
+        return None
+
+
+def bar_config_path():
+    return os.path.join(config_dir(), "bar.json")
+
+
+def read_bar_layout(path=None):
+    """Taskbar edge and bar height from demiarch-bar's bar.json (read-only).
+
+    The taskbar lives on the bottom bar unless that bar is hidden ("show_bottom": false)
+    while the top bar is shown. Returns {"edge": "bottom"|"top", "bar_height": float}.
+    """
+    edge = "bottom"
+    bar_height = DEFAULT_BAR_HEIGHT
+    target = path or bar_config_path()
+    try:
+        with open(target, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, json.JSONDecodeError):
+        data = None
+    if isinstance(data, dict):
+        if data.get("show_bottom") is False and data.get("show_top") is not False:
+            edge = "top"
+        try:
+            h = float(data.get("bar_height", DEFAULT_BAR_HEIGHT))
+            if math.isfinite(h) and h > 0:
+                bar_height = h
+        except (TypeError, ValueError):
+            pass
+    return {"edge": edge, "bar_height": bar_height}
+
+
+def to_monitor_local(rect, bounds):
+    """Translate a global layout rect into coordinates relative to the monitor origin."""
+    if rect is None or bounds is None:
+        return rect
+    return Rect(rect.x - bounds.x, rect.y - bounds.y, rect.w, rect.h)
+
+
+def _overlap_area(a, b):
+    w = min(a.right, b.right) - max(a.x, b.x)
+    h = min(a.bottom, b.bottom) - max(a.y, b.y)
+    if w <= 0.0 or h <= 0.0:
+        return 0.0
+    return w * h
+
+
+def edge_center_target(local_bounds, edge, bar_height=DEFAULT_BAR_HEIGHT):
+    """Fallback target: a pill-sized rect centered on the given edge of the monitor."""
+    if local_bounds is None or not local_bounds.is_valid():
+        return None
+    if edge not in ("bottom", "top", "left", "right"):
+        edge = "bottom"
+    thickness = bar_height if bar_height and bar_height > 0 else DEFAULT_BAR_HEIGHT
+    if edge in ("bottom", "top"):
+        w = min(FALLBACK_PILL_WIDTH, local_bounds.w)
+        h = min(thickness, local_bounds.h)
+        x = local_bounds.x + (local_bounds.w - w) * 0.5
+        y = local_bounds.bottom - h if edge == "bottom" else local_bounds.y
+    else:
+        w = min(thickness, local_bounds.w)
+        h = min(FALLBACK_PILL_WIDTH, local_bounds.h)
+        x = local_bounds.right - w if edge == "right" else local_bounds.x
+        y = local_bounds.y + (local_bounds.h - h) * 0.5
+    rect = Rect(x, y, w, h).clamp(local_bounds)
+    return rect if rect.is_valid() else None
+
+
+def resolve_target(
+    source,
+    pill_rect,
+    bounds,
+    *,
+    pill_monitor=None,
+    monitor_name=None,
+    edge_pref="auto",
+    bar_layout=None,
+):
+    """Resolve the funnel target and bar edge in the window monitor's local coordinates.
+
+    source, pill_rect and bounds are global layout coordinates; bounds is the window's
+    monitor. Returns a dict with global "target", monitor-local "local_source",
+    "local_target", "local_bounds", the resolved "edge", and "pill_source"
+    ("window"/"workspace" when the pill was used, otherwise "edge_center").
+    Returns None when the source or monitor bounds are unusable.
+    """
+    if source is None or not source.is_valid() or bounds is None or not bounds.is_valid():
+        return None
+    layout = bar_layout or {"edge": "bottom", "bar_height": DEFAULT_BAR_HEIGHT}
+    local_bounds = Rect(0.0, 0.0, bounds.w, bounds.h)
+    local_source = to_monitor_local(source, bounds).clamp(local_bounds)
+    if not local_source.is_valid():
+        return None
+
+    pill_ok = pill_rect is not None and pill_rect.is_valid()
+    if pill_ok and pill_monitor and monitor_name and pill_monitor != monitor_name:
+        pill_ok = False
+    if pill_ok and _overlap_area(pill_rect, bounds) <= 0.0:
+        pill_ok = False
+
+    local_target = None
+    if pill_ok:
+        cand = to_monitor_local(pill_rect, bounds).clamp(local_bounds)
+        if cand.is_valid():
+            local_target = cand
+        else:
+            pill_ok = False
+
+    if edge_pref in ("bottom", "top", "left", "right"):
+        edge = edge_pref
+    elif pill_ok:
+        edge = infer_edge(local_source, local_target, local_bounds)
+    else:
+        edge = layout.get("edge") or "bottom"
+
+    if not pill_ok:
+        local_target = edge_center_target(local_bounds, edge, layout.get("bar_height"))
+        if local_target is None:
+            return None
+
+    target = Rect(local_target.x + bounds.x, local_target.y + bounds.y, local_target.w, local_target.h)
+    return {
+        "target": target,
+        "local_source": local_source,
+        "local_target": local_target,
+        "local_bounds": local_bounds,
+        "edge": edge,
+        "pill_used": bool(pill_ok),
+    }
+
+
+def select_overlay_monitor(monitors, *, monitor_name=None, bounds=None, source=None):
+    """Pick the Gdk.Monitor that shows the window, or None instead of guessing monitor 0.
+
+    monitors is a list of (monitor, connector_or_None, Rect geometry). Match by connector
+    name when GDK exposes it, otherwise by the monitor whose geometry overlaps the
+    window's Hyprland monitor bounds most, then by the monitor containing the source
+    center. A single-monitor setup uses that monitor.
+    """
+    mons = [m for m in monitors if m is not None and m[2] is not None]
+    if not mons:
+        return None
+    if monitor_name:
+        for m in mons:
+            if m[1] and m[1] == monitor_name:
+                return m[0]
+    if bounds is not None and bounds.is_valid():
+        best, best_area = None, 0.0
+        for m in mons:
+            area = _overlap_area(m[2], bounds)
+            if area > best_area:
+                best, best_area = m[0], area
+        if best is not None:
+            return best
+    if source is not None and source.is_valid():
+        for m in mons:
+            g = m[2]
+            if g.x <= source.cx < g.right and g.y <= source.cy < g.bottom:
+                return m[0]
+    if len(mons) == 1:
+        return mons[0]
+    return None
+
+
+def overlay_watchdog_seconds(cfg):
+    """Hard lifetime for an overlay process: animation duration plus generous slack."""
+    try:
+        duration = float(cfg.get("duration_ms", 260)) / 1000.0
+    except (TypeError, ValueError):
+        duration = 0.26
+    return max(0.5, duration) + 2.0
 
 
 # ── High-Level Animation Plan & Execution ──────────────────────────────────────────────────
@@ -1281,6 +1598,7 @@ def plan_animation(
     image_path=None,
     geometry_path=None,
     dry_run=False,
+    bar_config=None,
 ):
     """Resolve geometry, preferences, and capture plan for an animation."""
     addr = normalize_address(address)
@@ -1295,7 +1613,7 @@ def plan_animation(
             return {"ok": False, "reason": "hyprland_animations_disabled"}
 
     win_info = None
-    if source_rect is None or workspace is None or monitor_name is None:
+    if source_rect is None or workspace is None or monitor_name is None or bounds is None:
         win_info = query_window_info(addr)
         if win_info:
             if source_rect is None:
@@ -1311,25 +1629,52 @@ def plan_animation(
         return {"ok": False, "reason": "source_geometry_unavailable"}
 
     pill_source = "explicit"
+    pill_monitor = None
     if target_rect is None:
         pill_rect, pill_mon, pill_kind = lookup_pill_geometry(
             addr, workspace=workspace, geometry_path=geometry_path
         )
-        if pill_rect is None:
-            return {"ok": False, "reason": "pill_geometry_unavailable"}
         target_rect = pill_rect
-        pill_source = pill_kind
-        if monitor_name is None:
-            monitor_name = pill_mon
+        pill_monitor = pill_mon
+        if pill_rect is not None:
+            pill_source = pill_kind
 
     if bounds is None and monitor_name:
         bounds = query_monitor_bounds(monitor_name)
+    if bounds is None and (win_info is None or not monitor_name):
+        # No monitor known for the window: use the monitor containing the source, if any.
+        bounds = _monitor_bounds_containing(source_rect)
+    if bounds is None or not bounds.is_valid():
+        if target_rect is None:
+            return {"ok": False, "reason": "pill_geometry_unavailable"}
+        # Without monitor bounds keep the explicit/pill target as-is (legacy behaviour).
+        resolved_edge = (
+            infer_edge(source_rect, target_rect, None) if cfg["edge"] == "auto" else cfg["edge"]
+        )
+        resolved = None
+    else:
+        resolved = resolve_target(
+            source_rect,
+            target_rect,
+            bounds,
+            pill_monitor=pill_monitor,
+            monitor_name=monitor_name,
+            edge_pref=cfg["edge"],
+            bar_layout=read_bar_layout(bar_config),
+        )
+        if resolved is None:
+            return {"ok": False, "reason": "source_outside_monitor"}
+        target_rect = resolved["target"]
+        if pill_source != "explicit" and not resolved["pill_used"]:
+            pill_source = "edge_center"
+        resolved_edge = resolved["edge"]
+        source_rect = Rect(
+            resolved["local_source"].x + bounds.x,
+            resolved["local_source"].y + bounds.y,
+            resolved["local_source"].w,
+            resolved["local_source"].h,
+        )
 
-    resolved_edge = (
-        infer_edge(source_rect, target_rect, bounds)
-        if cfg["edge"] == "auto"
-        else cfg["edge"]
-    )
     frame_count = max(2, int(round(cfg["duration_ms"] * cfg["fps"] / 1000.0)))
 
     chosen_image = image_path
@@ -1338,7 +1683,7 @@ def plan_animation(
         if cand and os.path.isfile(cand):
             chosen_image = cand
 
-    return {
+    plan = {
         "ok": True,
         "address": addr,
         "direction": direction,
@@ -1357,6 +1702,28 @@ def plan_animation(
         "style": cfg["style"],
         "image_path": chosen_image,
     }
+    if resolved is not None:
+        plan["local_source"] = resolved["local_source"]
+        plan["local_target"] = resolved["local_target"]
+    return plan
+
+
+def _monitor_bounds_containing(rect):
+    """Bounds of the Hyprland monitor that overlaps rect most, or None."""
+    monitors = _hyprctl_json(["monitors"])
+    if not isinstance(monitors, list) or rect is None:
+        return None
+    best, best_area = None, 0.0
+    for m in monitors:
+        if not isinstance(m, dict):
+            continue
+        cand = _monitor_rect_from_entry(m)
+        if cand is None:
+            continue
+        area = _overlap_area(cand, rect)
+        if area > best_area:
+            best, best_area = cand, area
+    return best
 
 
 # ── CLI Commands ───────────────────────────────────────────────────────────────────────────
@@ -1504,7 +1871,7 @@ def cmd_capture(args):
         record_last_action("capture", "skipped", address=addr, reason="disabled")
         if args.json:
             print(json.dumps({"ok": False, "address": addr, "reason": "disabled"}))
-        return 0
+        return 1
     if cfg.get("respect_hyprland_animations", True) and not args.dry_run and not args.force:
         if not hyprland_animations_enabled():
             record_last_action(
@@ -1516,7 +1883,7 @@ def cmd_capture(args):
                         {"ok": False, "address": addr, "reason": "hyprland_animations_disabled"}
                     )
                 )
-            return 0
+            return 1
 
     rect = parse_rect(args.rect) if args.rect else None
     if rect is None:
@@ -1527,7 +1894,7 @@ def cmd_capture(args):
         record_last_action("capture", "fallback", address=addr, reason="source_geometry_unavailable")
         if args.json:
             print(json.dumps({"ok": False, "address": addr, "reason": "source_geometry_unavailable"}))
-        return 0
+        return 1
 
     out_path = args.output or cached_frame_path(addr)
     if args.dry_run:
@@ -1549,6 +1916,9 @@ def cmd_capture(args):
     ok, saved, method = capture_window_frame(
         addr, rect, output_path=out_path, timeout_ms=cfg["capture_timeout_ms"]
     )
+    if not ok and not args.output:
+        # Drop any older frame so a later restore never animates a stale image.
+        clear_frame_cache(address=addr)
     record_last_action(
         "capture",
         "ok" if ok else "fallback",
@@ -1564,7 +1934,8 @@ def cmd_capture(args):
                 sort_keys=True,
             )
         )
-    return 0
+    # Non-zero tells minimize.sh to skip the overlay and use a plain minimize.
+    return 0 if ok else 1
 
 
 def cmd_animate(args):
@@ -1601,7 +1972,7 @@ def cmd_animate(args):
             print(json.dumps(plan, indent=2, sort_keys=True))
         elif args.dry_run:
             print(f"fallback ({plan['reason']})")
-        return 0
+        return 0 if args.dry_run else 1
 
     if args.dry_run:
         samples = {}
@@ -1685,17 +2056,21 @@ def cmd_animate(args):
         )
         if args.json:
             print(json.dumps({"ok": False, "reason": "no_captured_frame"}))
-        return 0
+        return 1
 
+    draw_cfg = dict(cfg)
+    if plan.get("edge") in ("bottom", "top", "left", "right"):
+        draw_cfg["edge"] = plan["edge"]
     played, reason = play_gtk_overlay(
         plan["address"],
         plan["direction"],
         plan["source"],
         plan["target"],
         img,
-        cfg,
+        draw_cfg,
         monitor_name=plan["monitor"],
         bounds=plan["bounds"],
+        ready_file=getattr(args, "ready_file", None),
     )
     if played and plan["direction"] == "restore" and not cfg.get("cache_frames", True):
         clear_frame_cache(address=plan["address"])
@@ -1714,7 +2089,7 @@ def cmd_animate(args):
     )
     if args.json:
         print(json.dumps({"ok": played, "reason": reason}, indent=2, sort_keys=True))
-    return 0
+    return 0 if played else 1
 
 
 def build_parser():
@@ -1774,6 +2149,10 @@ def build_parser():
     p_anim.add_argument("--workspace", help="Workspace id for pill fallback lookup")
     p_anim.add_argument("--monitor", help="Target monitor connector name")
     p_anim.add_argument("--image", help="Pre-captured window PNG path")
+    p_anim.add_argument(
+        "--ready-file",
+        help="Path created once the overlay has painted its first frame",
+    )
     p_anim.add_argument("--dry-run", action="store_true", help="Compute funnel frames without GUI")
     p_anim.add_argument("--json", action="store_true", help="Output JSON")
     p_anim.set_defaults(func=cmd_animate)
@@ -1784,7 +2163,17 @@ def build_parser():
 def main(argv=None):
     parser = build_parser()
     args = parser.parse_args(argv)
-    return int(args.func(args) or 0)
+    try:
+        return int(args.func(args) or 0)
+    except KeyboardInterrupt:
+        return 0
+    except Exception as exc:
+        # Animation commands must never fail loudly; minimize.sh treats any exit as a fallback.
+        log_diagnostic("error", f"{getattr(args, 'command', '?')} failed: {exc}")
+        if getattr(args, "command", None) in ("capture", "animate"):
+            return 1
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":

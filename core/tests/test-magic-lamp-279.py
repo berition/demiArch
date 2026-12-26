@@ -324,15 +324,15 @@ class TestGeometryAndCli(unittest.TestCase):
         r = self._run_cli("status", "--json")
         self.assertEqual(r.returncode, 0, r.stderr)
         st = json.loads(r.stdout)
-        # Disabled by default since v0.1.24.
-        self.assertFalse(ml.DEFAULT_CONFIG["enabled"])
-        self.assertFalse(st["enabled"])
+        # Enabled by default again after v0.1.24 (#315).
+        self.assertTrue(ml.DEFAULT_CONFIG["enabled"])
+        self.assertTrue(st["enabled"])
         self.assertEqual(st["duration_ms"], 260)
         self.assertFalse(st["geometry_available"])
 
         r_plain = self._run_cli("status")
         self.assertEqual(r_plain.returncode, 0)
-        self.assertIn("magic-lamp: disabled", r_plain.stdout)
+        self.assertIn("magic-lamp: enabled", r_plain.stdout)
 
         self.assertEqual(self._run_cli("enable").returncode, 0)
         self.assertTrue(json.loads(self._run_cli("config", "--json").stdout)["enabled"])
@@ -359,7 +359,7 @@ class TestGeometryAndCli(unittest.TestCase):
         self.assertEqual(self._run_cli("reset").returncode, 0)
         reset_cfg = json.loads(self._run_cli("config", "--json").stdout)
         self.assertEqual(reset_cfg["duration_ms"], 260)
-        self.assertFalse(reset_cfg["enabled"])
+        self.assertTrue(reset_cfg["enabled"])
 
     def test_cli_animate_dry_run_with_geometry_and_fallback(self):
         self._write_geometry(
@@ -371,15 +371,14 @@ class TestGeometryAndCli(unittest.TestCase):
                 "workspaces": {},
             }
         )
-        # Off by default: a dry run reports disabled until the animation is opted into.
+        # Enabled by default again after v0.1.24 (#315): a dry run plans the animation.
         r_default = self._run_cli(
             "animate", "minimize", "0x1234",
             "--source", "100,100,800,600",
             "--dry-run", "--json",
         )
         self.assertEqual(r_default.returncode, 0, r_default.stderr)
-        self.assertEqual(json.loads(r_default.stdout)["reason"], "disabled")
-        self.assertEqual(self._run_cli("enable").returncode, 0)
+        self.assertTrue(json.loads(r_default.stdout)["ok"])
 
         r = self._run_cli(
             "animate", "minimize", "0x1234",
@@ -589,13 +588,13 @@ class TestMinimizeShIntegration(unittest.TestCase):
         self.assertEqual(r2.returncode, 0)
         self.assertNotIn("demiarch-minimized", self._tags())
 
-    def test_default_minimize_and_restore_do_not_spawn_magic_lamp(self):
+    def test_default_minimize_and_restore_spawn_magic_lamp(self):
         self.env.pop("DEMIARCH_MAGIC_LAMP", None)
         self._minimize_and_restore()
-        self.assertEqual(self._lamp_events(), [])
-        r3 = subprocess.run([MINIMIZE_SH_PATH, "clear-all"], env=self.env, check=False)
-        self.assertEqual(r3.returncode, 0)
-        self.assertEqual(self._lamp_events(), [])
+        ev = self._lamp_events()
+        self.assertTrue(any(e.startswith("LAMP:capture 0xa") for e in ev), ev)
+        self.assertTrue(any(e.startswith("LAMP:animate minimize 0xa") for e in ev), ev)
+        self.assertTrue(any(e.startswith("LAMP:animate restore 0xa") for e in ev), ev)
 
     def test_config_enabled_false_does_not_spawn_magic_lamp(self):
         self.env.pop("DEMIARCH_MAGIC_LAMP", None)
@@ -603,11 +602,12 @@ class TestMinimizeShIntegration(unittest.TestCase):
         self._minimize_and_restore()
         self.assertEqual(self._lamp_events(), [])
 
-    def test_config_without_enabled_key_does_not_spawn_magic_lamp(self):
+    def test_config_without_enabled_key_spawns_magic_lamp(self):
         self.env.pop("DEMIARCH_MAGIC_LAMP", None)
         self._write_config({"duration_ms": 200})
         self._minimize_and_restore()
-        self.assertEqual(self._lamp_events(), [])
+        ev = self._lamp_events()
+        self.assertTrue(any(e.startswith("LAMP:capture 0xa") for e in ev), ev)
 
     def test_env_opt_in_invokes_magic_lamp(self):
         self.env["DEMIARCH_MAGIC_LAMP"] = "1"
@@ -653,8 +653,9 @@ class TestMinimizeShIntegration(unittest.TestCase):
         cap_idx = next(i for i, e in enumerate(ev) if e.startswith("LAMP:capture 0xa --rect 120,80,900,600"))
         tag_idx = next(i for i, e in enumerate(ev) if "+demiarch-minimized" in e)
         anim_idx = next(i for i, e in enumerate(ev) if "LAMP:animate minimize 0xa --source 120,80,900,600 --workspace 1" in e)
-        self.assertLess(cap_idx, tag_idx)
-        self.assertLess(tag_idx, anim_idx)
+        # The overlay starts before the window is hidden so its first frame covers it (#315).
+        self.assertLess(cap_idx, anim_idx)
+        self.assertLess(anim_idx, tag_idx)
 
         r2 = subprocess.run([MINIMIZE_SH_PATH, "restore", "0xa"], env=self.env, check=False)
         self.assertEqual(r2.returncode, 0)
@@ -685,6 +686,7 @@ class TestMinimizeShIntegration(unittest.TestCase):
             fh.write(
                 "#!/usr/bin/env bash\n"
                 "echo \"TIMEOUT:$*\" >> \"$TIMEOUT_LOG\"\n"
+                "if [[ ${1:-} == -k ]]; then shift 2; fi\n"
                 "shift\n"
                 "exec \"$@\"\n"
             )
@@ -700,9 +702,11 @@ class TestMinimizeShIntegration(unittest.TestCase):
         self.assertEqual(r2.returncode, 0)
         with open(timeout_log, encoding="utf-8") as fh:
             logged = fh.read()
-        self.assertIn("TIMEOUT:3 ", logged)
+        self.assertIn("TIMEOUT:-k 0.5 3 ", logged)
         self.assertIn("animate restore 0xa", logged)
-        self.assertNotIn("animate minimize", logged)
+        # Capture and the minimize overlay are bounded too (#315).
+        self.assertIn("TIMEOUT:-k 0.5 2.5 ", logged)
+        self.assertIn("TIMEOUT:-k 0.5 4 ", logged)
         with open(os.path.join(self.mock_dir, "clients.json"), encoding="utf-8") as fh:
             cl = json.load(fh)
         self.assertNotIn("demiarch-minimized", cl[0]["tags"])
@@ -955,12 +959,15 @@ class TestWiringAndDocs(unittest.TestCase):
         self.assertIn('namespace = "^demiarch-magic-lamp$"', text)
         self.assertIn("no_anim = true", text)
 
-    def test_docs_note_disabled_by_default(self):
+    def test_docs_note_enabled_by_default_after_release(self):
         with open(DOCS_PATH, encoding="utf-8") as fh:
             docs = fh.read()
-        self.assertIn("Disabled by default in v0.1.24", docs)
-        self.assertIn("DEMIARCH_MAGIC_LAMP=1", docs)
-        self.assertIn('"enabled": true', docs)
+        self.assertNotIn("Disabled by default in v0.1.24", docs)
+        self.assertIn("enabled by default again after v0.1.24", docs)
+        self.assertIn("DEMIARCH_MAGIC_LAMP=0", docs)
+        self.assertIn("DEMIARCH_MAGIC_LAMP_DISABLE=1", docs)
+        self.assertIn('"enabled": false', docs)
+        self.assertIn("no_anim", docs)
 
     def test_docs_exist_and_linked(self):
         self.assertTrue(os.path.isfile(DOCS_PATH))
