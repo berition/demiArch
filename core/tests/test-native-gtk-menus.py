@@ -323,6 +323,17 @@ class TestScriptEntryPointsAndWiring(unittest.TestCase):
             launcher = fh.read()
         self.assertIn('python3 "$here/demiarch_menu.py" close', launcher)
 
+    def test_autostart_prewarms_menu_daemon(self):
+        with open(os.path.join(HYPR, "autostart.lua"), encoding="utf-8") as fh:
+            text = fh.read()
+        launcher_line = 'hl.exec_cmd(home .. "/.config/hypr/launcher.sh --daemon")'
+        menu_line = 'hl.exec_cmd("python3 " .. home .. "/.config/hypr/demiarch_menu.py daemon")'
+        self.assertIn(launcher_line, text)
+        self.assertIn(menu_line, text)
+        # Started at login, right alongside the app launcher pre-warm.
+        self.assertLess(text.index(launcher_line), text.index(menu_line))
+        self.assertIn('hl.on("hyprland.start"', text[: text.index(menu_line)])
+
 
 class TestHeadlessXvfbRender(unittest.TestCase):
     def test_gtk_menu_window_render_and_keyboard_navigation(self):
