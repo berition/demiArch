@@ -75,6 +75,7 @@ class SettingsWindows326Tests(unittest.TestCase):
         self.assertEqual(data["mode"], "floating")
         self.assertEqual(data["follow_mouse"], 2)
         self.assertTrue(data["title_bars_active"])
+        self.assertEqual(data["follow_dragged_window"], "never")
 
         subprocess.run(
             ["bash", os.path.join(HYPR, "windows.sh"), "set", "focus-on-hover", "both"],
@@ -194,11 +195,14 @@ class SettingsWindows326Tests(unittest.TestCase):
             "assert isinstance(wa.win, dg.SettingsWindow)\n"
             'wa.tb_rows["both"].clicked()\n'
             'wa.fh_rows["never"].clicked()\n'
+            'wa.fd_rows["always"].clicked()\n'
             "st = wm.read_settings()\n"
             'assert st["title_bars"] == "both" and st["focus_on_hover"] == "never"\n'
+            'assert st["follow_dragged_window"] == "always"\n'
             "wa.on_reset()\n"
             "st2 = wm.read_settings()\n"
             'assert st2["title_bars"] == "floating" and st2["focus_on_hover"] == "tiling"\n'
+            'assert st2["follow_dragged_window"] == "never"\n'
             "wa.win.destroy()\n"
             'cm = load("cs", "channel-settings.py")\n'
             "ca = cm.ChannelSettings(dg, Gtk, GLib)\n"

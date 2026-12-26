@@ -4,6 +4,8 @@
 Configure per-mode window behavior for Floating and Tiling modes:
   - Title bars (hyprbars): which desktop modes display window title bars
   - Focus on hover (Hyprland input:follow_mouse): which desktop modes focus on pointer hover
+  - Follow dragged window (demiarch-bar follow_dragged_window): whether dragging a taskbar
+    window card to another workspace switches to that workspace (#339)
 
 Every change goes through windows.sh so the window and the command line behave the same.
 
@@ -32,11 +34,29 @@ FOCUS_CHOICES = (
     ("never", "Never", "Click-to-focus in both Floating and Tiling modes"),
 )
 
+FOLLOW_CHOICES = (
+    ("never", "Never", "Stay on the current workspace when dragging a window away (default)"),
+    ("empty", "When workspace is left empty", "Follow only when the workspace is left empty"),
+    ("always", "Always", "Always switch to the destination workspace when dragging a window"),
+)
+
 DEFAULTS = {
     "title-bars": "floating",
     "focus-on-hover": "tiling",
+    "follow-dragged-window": "never",
 }
 VALID_VALUES = {"floating", "tiling", "both", "never"}
+FOLLOW_VALUES = {"never", "empty", "always"}
+SETTING_LABELS = {
+    "title-bars": "Title bars",
+    "focus-on-hover": "Focus on hover",
+    "follow-dragged-window": "Follow dragged window",
+}
+STATE_KEYS = {
+    "title-bars": "title_bars",
+    "focus-on-hover": "focus_on_hover",
+    "follow-dragged-window": "follow_dragged_window",
+}
 
 
 def run_script(args):
@@ -49,6 +69,7 @@ def parse_status(output):
     data = {
         "title_bars": DEFAULTS["title-bars"],
         "focus_on_hover": DEFAULTS["focus-on-hover"],
+        "follow_dragged_window": DEFAULTS["follow-dragged-window"],
         "mode": "floating",
         "follow_mouse": 2,
     }
@@ -62,6 +83,10 @@ def parse_status(output):
             val = line.split(":", 1)[1].strip()
             if val in VALID_VALUES:
                 data["focus_on_hover"] = val
+        elif line.startswith("Follow dragged window:"):
+            val = line.split(":", 1)[1].strip()
+            if val in FOLLOW_VALUES:
+                data["follow_dragged_window"] = val
         elif line.startswith("Mode:"):
             val = line.split(":", 1)[1].strip()
             if val in ("floating", "tiling"):
@@ -91,7 +116,7 @@ class WindowsSettings:
             "Windows",
             700,
             720,
-            subtitle="Title bars and focus behavior for Floating and Tiling modes",
+            subtitle="Title bars, focus behavior, and workspace follow for dragged taskbar windows",
         )
         self.win.add_header_button("Reset to defaults", self.on_reset)
 
@@ -133,6 +158,15 @@ class WindowsSettings:
             "Focus on hover",
             "Choose which desktop modes focus a window when the pointer moves over it.",
             FOCUS_CHOICES,
+        )
+
+        # Follow dragged window card (#339)
+        self.fd_badge, self.fd_radios, self.fd_rows = self.choice_section(
+            box,
+            "follow-dragged-window",
+            "Follow dragged window",
+            "Choose whether dragging a taskbar window card to another workspace switches to it.",
+            FOLLOW_CHOICES,
         )
 
         self.reload()
@@ -248,24 +282,35 @@ class WindowsSettings:
             else:
                 ctx.remove_class("active")
 
+        self.fd_badge.set_text(s["follow_dragged_window"])
+        for val, radio in self.fd_radios.items():
+            active = val == s["follow_dragged_window"]
+            radio.set_active(active)
+            ctx = self.fd_rows[val].get_style_context()
+            if active:
+                ctx.add_class("active")
+            else:
+                ctx.remove_class("active")
+
         self.loading = False
 
     def apply(self, setting, value):
         res = run_script(["set", setting, value])
-        label = "Title bars" if setting == "title-bars" else "Focus on hover"
+        label = SETTING_LABELS.get(setting, setting)
+        applied = "demiarch-bar reloaded" if setting == "follow-dragged-window" else "Hyprland reloaded"
         if res.returncode != 0:
             msg = (res.stderr.strip().splitlines() or ["could not save"])[-1]
             self.win.set_status(msg.replace("windows.sh: ", ""), error=True)
         else:
-            self.win.set_status(f"{label} set to {value} (Hyprland reloaded)")
+            self.win.set_status(f"{label} set to {value} ({applied})")
         self.reload()
 
     def on_pick(self, _btn, setting, value):
         if self.loading:
             return
-        cur = self.state.get("title_bars" if setting == "title-bars" else "focus_on_hover")
+        cur = self.state.get(STATE_KEYS.get(setting, setting))
         if cur == value:
-            label = "Title bars" if setting == "title-bars" else "Focus on hover"
+            label = SETTING_LABELS.get(setting, setting)
             self.win.set_status(f"{label} is already set to {value}")
             return
         self.apply(setting, value)
@@ -285,7 +330,10 @@ class WindowsSettings:
         if errors:
             self.win.set_status("; ".join(errors), error=True)
         else:
-            self.win.set_status("Back to defaults (Title bars: floating, Focus on hover: tiling)")
+            self.win.set_status(
+                "Back to defaults (Title bars: floating, Focus on hover: tiling, "
+                "Follow dragged window: never)"
+            )
         self.reload()
 
 
