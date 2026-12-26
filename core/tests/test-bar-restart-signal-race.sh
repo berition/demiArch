@@ -104,16 +104,77 @@ MOCK
 
 # ── 2. demiarch-bar.py installs early signal guards at the very top of the file ──
 test_bar_py_top_level_guards() {
+  local d=$work/py_top_guards
+  mkdir -p "$d/rt"
+
+  # 2a. Static ordering check: SIG_* and top-level guard precede preload/heavy imports.
   python3 - "$bar_py" <<'PY'
 import sys
 with open(sys.argv[1], "r", encoding="utf-8") as fh:
     text = fh.read()
+sig_pos = text.find("SIG_UPDATES = signal.SIGRTMIN + 8")
 guard_pos = text.find('if __name__ == "__main__" and "run" in sys.argv[1:]:')
 preload_pos = text.find("def preload_gtk_layer_shell(")
 ctypes_pos = text.find("import ctypes")
-assert guard_pos != -1, "top-level early signal guard missing"
+assert sig_pos != -1 and guard_pos != -1, "SIG_UPDATES or top-level guard missing"
+assert sig_pos < guard_pos, "SIG_UPDATES/SIG_MODE/SIG_APPMENU must be defined before install_early_signal_guards runs"
 assert preload_pos != -1 and guard_pos < preload_pos, "early signal guard must precede preload_gtk_layer_shell"
 assert ctypes_pos != -1 and guard_pos < ctypes_pos, "early signal guard must precede heavy imports"
+PY
+
+  # 2b. Real execution check: invoke python3 demiarch-bar.py run as __main__ headless,
+  # send SIGUSR2 and SIGRTMIN+8 during startup, and verify no NameError/Traceback and survival.
+  env -u DISPLAY -u WAYLAND_DISPLAY -u HYPRLAND_INSTANCE_SIGNATURE \
+    XDG_RUNTIME_DIR="$d/rt" python3 "$bar_py" run >"$d/stdout" 2>"$d/stderr" &
+  local pid=$!
+  sleep 0.08
+  kill -USR2 "$pid" 2>/dev/null || true
+  kill -RTMIN+8 "$pid" 2>/dev/null || true
+  sleep 0.12
+  kill -USR2 "$pid" 2>/dev/null || true
+  kill -RTMIN+8 "$pid" 2>/dev/null || true
+  sleep 0.2
+  local alive=0
+  if kill -0 "$pid" 2>/dev/null; then
+    alive=1
+    kill -TERM "$pid" 2>/dev/null || true
+  fi
+  wait "$pid" 2>/dev/null || true
+
+  if grep -Eq 'Traceback|NameError' "$d/stderr"; then
+    echo "demiarch-bar.py run raised an exception on startup:"
+    cat "$d/stderr"
+    return 1
+  fi
+  if (( ! alive )); then
+    echo "demiarch-bar.py run died during startup under SIGUSR2/SIGRTMIN+8:"
+    cat "$d/stderr"
+    return 1
+  fi
+
+  # 2c. Real __main__ execution via runpy with stubbed gi: assert clean exit 0 and early capture.
+  python3 - "$bar_py" <<'PY'
+import os, runpy, signal, sys, types
+
+class _StopRun(SystemExit):
+    pass
+
+# Stub gi so run_bar_daemon() stops right after top-level + main() dispatch without needing GTK/display.
+fake_gi = types.ModuleType("gi")
+def _require_version(*_args, **_kwargs):
+    # Send SIGUSR2 and SIGRTMIN+8 right here, after top-level guards installed.
+    os.kill(os.getpid(), signal.SIGUSR2)
+    os.kill(os.getpid(), signal.SIGRTMIN + 8)
+    raise _StopRun(0)
+fake_gi.require_version = _require_version
+sys.modules["gi"] = fake_gi
+
+target = sys.argv[1]
+sys.argv = [target, "run"]
+try:
+    runpy.run_path(target, run_name="__main__")
+except _StopRun as exc:
+    assert exc.code == 0, f"unexpected exit code: {exc.code}"
 PY
 }
 

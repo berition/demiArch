@@ -26,6 +26,9 @@ import sys
 
 _EARLY_SIGNALS_SEEN = set()
 
+SIG_UPDATES = signal.SIGRTMIN + 8
+SIG_MODE = signal.SIGRTMIN + 9
+SIG_APPMENU = signal.SIGRTMIN + 10
 
 
 def install_early_signal_guards():
@@ -159,9 +162,6 @@ TASKBAR_IGNORE_CLASSES = frozenset({"wofi", "rofi"})
 NAMESPACE_TOP = "demiarch-bar-top"
 NAMESPACE_BOTTOM = "demiarch-bar-bottom"
 
-SIG_UPDATES = signal.SIGRTMIN + 8
-SIG_MODE = signal.SIGRTMIN + 9
-SIG_APPMENU = signal.SIGRTMIN + 10
 
 DEFAULT_PALETTE = {
     "surface": "#131318",
