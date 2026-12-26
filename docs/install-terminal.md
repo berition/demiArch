@@ -25,13 +25,12 @@ These steps run on any Linux machine with `curl`. They work the same over SSH.
 ### 1. Download the ISO and its checksum
 
 ```
-curl -fLO https://github.com/berition/demiArch/releases/download/iso-latest/demiarch-netinstall-2026.12.03-x86_64.iso
-curl -fLO https://github.com/berition/demiArch/releases/download/iso-latest/demiarch-netinstall-2026.12.03-x86_64.iso.sha256
+curl -fLO https://github.com/berition/demiArch/releases/download/iso-latest/demiarch-netinstall-x86_64.iso
+curl -fLO https://github.com/berition/demiArch/releases/download/iso-latest/demiarch-netinstall-x86_64.iso.sha256
 ```
 
-The ISO is about 1.3 GB. The date in the file name is the day the image was
-built and changes when the ISO is rebuilt. If a download fails with a 404,
-look up the current file names on the
+The ISO is about 1.3 GB. These file names stay the same when the ISO is
+rebuilt. If a download fails with a 404, look up the current file names on the
 [`iso-latest` release](https://github.com/berition/demiArch/releases/tag/iso-latest)
 and use those instead.
 
@@ -40,13 +39,13 @@ Without `curl`, `wget` works too: replace `curl -fLO` with `wget`.
 ### 2. Check the download
 
 ```
-sha256sum -c demiarch-netinstall-2026.12.03-x86_64.iso.sha256
+sha256sum -c demiarch-netinstall-x86_64.iso.sha256
 ```
 
 A good download prints:
 
 ```
-demiarch-netinstall-2026.12.03-x86_64.iso: OK
+demiarch-netinstall-x86_64.iso: OK
 ```
 
 If it says `FAILED`, delete both files and download them again. Do not flash
@@ -89,7 +88,7 @@ sudo umount /dev/sdX*
 ### 4. Write the image
 
 ```
-sudo dd if=demiarch-netinstall-2026.12.03-x86_64.iso of=/dev/sdX bs=4M status=progress conv=fsync && sync
+sudo dd if=demiarch-netinstall-x86_64.iso of=/dev/sdX bs=4M status=progress conv=fsync && sync
 ```
 
 Wait until the command finishes and the prompt comes back before removing

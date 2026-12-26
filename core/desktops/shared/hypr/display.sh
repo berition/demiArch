@@ -29,9 +29,6 @@ set -uo pipefail
 here=$(dirname "$(readlink -f "$0")")
 app=$here/displays.py
 
-# sync_xdpi: Xft.dpi follows the new monitor scale (xdpi.sh, demiArch #110).
-sync_xdpi() { [[ -x $here/xdpi.sh ]] && "$here/xdpi.sh" >/dev/null 2>&1; return 0; }
-
 die() { echo "display.sh: $*" >&2; exit 1; }
 
 command -v python3 >/dev/null 2>&1 || die "python3 is needed"

@@ -7,6 +7,11 @@
 #   demiarch rebuild --dry-run        say what would change, change nothing
 #   demiarch rebuild --skip-packages  leave packages alone
 #   demiarch rebuild --skip-configs   leave config files alone
+#   demiarch rebuild --list           list the converge.d modules, in the order they run
+#   demiarch rebuild --only MODULE[,MODULE...]
+#                                     run only these converge.d modules (as converge --only)
+#   demiarch rebuild --skip MODULE[,MODULE...]
+#                                     run everything except these converge.d modules
 #
 # Rebuild runs the whole of demiarch converge from the demiArch that is installed now. It
 # downloads nothing from GitHub (packages come from your mirrors, and the pinned downloads some
@@ -106,9 +111,14 @@ retheme() {
 
 main() {
   local -a args=("$@")
+  local list_hooks=''
   while (( $# )); do
     case $1 in
       -n|--dry-run) export DEMIARCH_DRY_RUN=1 ;;
+      -l|--list) list_hooks=1 ;;
+      --only|--skip) [[ -n ${2:-} && $2 != -* ]] || { warn "$1 needs a module name"; return 1; }
+                     shift ;;
+      --only=*|--skip=*) ;;
       --skip-packages|--skip-configs) ;;
       --profile|--user) shift ;;
       -h|--help) usage; return 0 ;;
@@ -116,6 +126,11 @@ main() {
     esac
     shift
   done
+  # Listing, and bad module names, are converge's job; neither re-themes.
+  if [[ -n $list_hooks ]]; then
+    exec "$DEMIARCH_ROOT/tools/converge" "${args[@]}"
+  fi
+  DEMIARCH_CONVERGE_CHECK=1 DEMIARCH_NO_SUDO=1 "$DEMIARCH_ROOT/tools/converge" "${args[@]}" || return 1
   if on_iso; then die "this is the Arch ISO, not an installed system; install demiArch first"; fi
   if [[ $EUID -ne 0 && -z ${DEMIARCH_DRY_RUN:-} && -z ${DEMIARCH_NO_SUDO:-} && -z ${DEMIARCH_SUDO_SESSION:-} ]]; then
     # One password prompt here; the timestamp is kept fresh for the whole run (sudo_run_tool).

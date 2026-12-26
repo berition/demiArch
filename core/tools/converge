@@ -9,6 +9,12 @@
 #   demiarch converge --user NAME      put the desktop config in this account, and save it
 #   demiarch converge --skip-packages  leave packages alone
 #   demiarch converge --skip-configs   leave config files alone
+#   demiarch converge --list           list the converge.d modules, in the order they run
+#   demiarch converge --only MODULE[,MODULE...]
+#                                      run only these converge.d modules, and nothing else:
+#                                      no packages, no desktop config, no saved state
+#   demiarch converge --skip MODULE[,MODULE...]
+#                                      run everything except these converge.d modules
 #
 # Converge makes this computer match the demiArch toolbox it has now. It reads the desktop and
 # the account from /etc/demiarch/state.conf (written by the installer; older installs are
@@ -37,11 +43,74 @@ source "$DEMIARCH_ROOT/lib/state.sh"
 
 usage() { awk '/^# ─/ { n++; next } n == 1 { sub(/^# ?/, ""); print } n > 1 { exit }' "$0"; }
 
-# run_hooks: the converge.d scripts, in name order. A failed one is reported, not fatal.
-run_hooks() {
-  local hook rc=0
+# hook_names: the converge.d modules that run, as file names, in name order.
+hook_names() {
+  local hook
   for hook in "$DEMIARCH_ROOT"/converge.d/*.sh; do
     [[ -f $hook && -x $hook ]] || continue
+    basename "$hook"
+  done
+}
+
+# resolve_hook NAME: print the file name of the converge.d module NAME means. NAME may be the
+# file name (20-snapshot.sh), the name without .sh (20-snapshot), or the name without its
+# number (snapshot). Returns 1 when nothing matches, 2 when a bare name matches several.
+resolve_hook() {
+  local want=${1%.sh} name stem
+  local -a names=() hits=()
+  [[ -n $want && $want != */* ]] || return 1
+  mapfile -t names < <(hook_names)
+  for name in "${names[@]}"; do
+    [[ ${name%.sh} == "$want" ]] && { printf '%s\n' "$name"; return 0; }
+  done
+  for name in "${names[@]}"; do
+    stem=${name%.sh}
+    [[ $stem =~ ^[0-9]+-(.+)$ && ${BASH_REMATCH[1]} == "$want" ]] && hits+=("$name")
+  done
+  (( ${#hits[@]} == 1 )) && { printf '%s\n' "${hits[0]}"; return 0; }
+  (( ${#hits[@]} > 1 )) && return 2
+  return 1
+}
+
+# add_hooks ARRAY SPEC...: resolve each comma-separated module name in SPEC into ARRAY (file
+# names). An unknown or ambiguous name is reported, with the modules there are, and fails.
+add_hooks() {
+  local -n out=$1
+  local spec part name rc avail
+  shift
+  avail=$(hook_names | paste -sd' ' -)
+  for spec in "$@"; do
+    [[ -n $spec ]] || { warn "a module name is empty"; return 1; }
+    local -a parts=()
+    [[ $spec != *, ]] || { warn "a module name is empty"; return 1; }
+    IFS=, read -ra parts <<< "$spec"
+    for part in "${parts[@]}"; do
+      [[ -n $part ]] || { warn "a module name is empty"; return 1; }
+      rc=0; name=$(resolve_hook "$part") || rc=$?
+      if (( rc == 2 )); then
+        warn "'$part' matches more than one converge.d module; use the numbered name"
+        printf '  converge.d modules: %s\n' "$avail" >&2
+        return 1
+      elif (( rc != 0 )); then
+        warn "there is no converge.d module named '$part'"
+        printf '  converge.d modules: %s\n' "${avail:-none}" >&2
+        return 1
+      fi
+      out+=("$name")
+    done
+  done
+}
+
+in_list() { local x=$1; shift; local y; for y in "$@"; do [[ $x == "$y" ]] && return 0; done; return 1; }
+
+# run_hooks: the converge.d scripts, in name order. A failed one is reported, not fatal.
+run_hooks() {
+  local hook rc=0 name
+  for hook in "$DEMIARCH_ROOT"/converge.d/*.sh; do
+    [[ -f $hook && -x $hook ]] || continue
+    name=$(basename "$hook")
+    if (( ${#ONLY_HOOKS[@]} )) && ! in_list "$name" "${ONLY_HOOKS[@]}"; then continue; fi
+    if (( ${#SKIP_HOOKS[@]} )) && in_list "$name" "${SKIP_HOOKS[@]}"; then continue; fi
     log "Extra step: $(basename "$hook" .sh)"
     if ! bash "$hook"; then
       warn "$(basename "$hook") failed; carrying on with the rest"
@@ -53,10 +122,18 @@ run_hooks() {
 
 main() {
   local -a args=("$@")
-  local profile='' user='' profile_from='' user_from=''
+  local profile='' user='' profile_from='' user_from='' list_hooks=''
+  local -a only_specs=() skip_specs=()
+  ONLY_HOOKS=() SKIP_HOOKS=()
   while (( $# )); do
     case $1 in
       -n|--dry-run)    export DEMIARCH_DRY_RUN=1 ;;
+      -l|--list)       list_hooks=1 ;;
+      --only|--skip)   [[ -n ${2:-} && $2 != -* ]] || { warn "$1 needs a module name"; return 1; }
+                       if [[ $1 == --only ]]; then only_specs+=("$2"); else skip_specs+=("$2"); fi
+                       shift ;;
+      --only=*)        only_specs+=("${1#--only=}") ;;
+      --skip=*)        skip_specs+=("${1#--skip=}") ;;
       --profile)       profile=${2:-}
                        [[ -n $profile ]] || { warn "--profile needs a name"; return 1; }
                        profile_from=given; shift ;;
@@ -70,6 +147,19 @@ main() {
     esac
     shift
   done
+
+  # Module names are checked before anything else, so a bad name changes nothing, asks for no
+  # password, and stops demiarch update before its snapshot and system upgrade.
+  if (( ${#only_specs[@]} && ${#skip_specs[@]} )); then
+    warn "--only and --skip cannot be used together"; return 1
+  fi
+  if [[ -n $list_hooks ]] && (( ${#only_specs[@]} || ${#skip_specs[@]} )); then
+    warn "--list cannot be used with --only or --skip"; return 1
+  fi
+  (( ${#only_specs[@]} == 0 )) || add_hooks ONLY_HOOKS "${only_specs[@]}" || return 1
+  (( ${#skip_specs[@]} == 0 )) || add_hooks SKIP_HOOKS "${skip_specs[@]}" || return 1
+  if [[ -n $list_hooks ]]; then hook_names; return 0; fi
+  [[ -z ${DEMIARCH_CONVERGE_CHECK:-} ]] || return 0
 
   if on_iso; then
     die "this is the Arch ISO, not an installed system; install demiArch first"
@@ -122,20 +212,30 @@ main() {
   [[ -z ${DEMIARCH_DRY_RUN:-} ]] || echo "  Dry run: nothing is changed."
 
   local rc=0 module
-  if [[ $profile == none ]]; then
-    ok "no desktop on this machine, so there are no desktop packages or config to check"
+  if (( ${#ONLY_HOOKS[@]} )); then
+    # --only: just the named converge.d modules, so packages, desktop config, the live
+    # session refresh and the saved state are all left alone.
+    printf '  Modules: only %s\n' "$(printf '%s\n' "${ONLY_HOOKS[@]}" | sort -u | paste -sd' ' -)"
   else
-    for module in $(desktop_wanted_modules "$profile"); do
-      module_install "$module" || rc=1
-    done
+    (( ${#SKIP_HOOKS[@]} == 0 )) || printf '  Modules: all except %s\n' \
+      "$(printf '%s\n' "${SKIP_HOOKS[@]}" | sort -u | paste -sd' ' -)"
+    if [[ $profile == none ]]; then
+      ok "no desktop on this machine, so there are no desktop packages or config to check"
+    else
+      for module in $(desktop_wanted_modules "$profile"); do
+        module_install "$module" || rc=1
+      done
+    fi
   fi
   run_hooks || rc=1
 
   # A running Hyprland session gets the new bar and session daemons now (#223).
+  # --only leaves the running session alone.
+  (( ${#ONLY_HOOKS[@]} == 0 )) &&
   desktop_refresh_live_session || true
 
   # Save what this machine is, so the next run does not have to guess.
-  if [[ -z ${DEMIARCH_DRY_RUN:-} ]]; then
+  if [[ -z ${DEMIARCH_DRY_RUN:-} ]] && (( ${#ONLY_HOOKS[@]} == 0 )); then
     local -a keep=()
     state_get DEMIARCH_REPO_URL >/dev/null || keep+=("DEMIARCH_REPO_URL=$(state_repo_url)")
     state_get DEMIARCH_REF >/dev/null || keep+=("DEMIARCH_REF=$(state_ref)")

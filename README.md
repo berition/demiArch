@@ -243,7 +243,9 @@ you are willing to erase.
 The first boot opens the login screen and starts the desktop you chose.
 
 To do this from a terminal only, with no desktop, see
-[Install from a terminal](docs/install-terminal.md). More guides are in the
+[Install from a terminal](docs/install-terminal.md). To try demiArch in a
+virtual machine first, see
+[Try demiArch in a virtual machine](docs/vm.md). More guides are in the
 [documentation index](docs/README.md) and the
 [wiki](https://psyberition.dev/dA/wiki/).
 
@@ -516,6 +518,13 @@ Built tools:
   layer `~/.config/hypr/hardware.lua` is kept. `--profile`, `--user`,
   `--skip-packages`, and `--skip-configs` are available. Executable hooks
   in `core/converge.d/` run last, for machine-wide settings.
+  `--list` lists those modules in the order they run, and changes nothing.
+  `--only MODULE[,MODULE...]` runs only the named modules, with no packages,
+  desktop config, or saved state; `--skip MODULE[,MODULE...]` runs everything
+  except the named modules. A module can be named as `20-snapshot.sh`,
+  `20-snapshot`, or `snapshot`. An unknown or ambiguous name stops the run
+  before anything changes. `demiarch rebuild` and `demiarch update` take the
+  same three options; `demiarch update --list` only lists the modules.
 - `demiarch install` — install modules from `core/packages/`, or a plain
   package when no module exists. Official packages first; the AUR only
   when a name is not in the official repositories, and only after you
@@ -712,9 +721,11 @@ iso/build.sh --check-only      # no root or archiso: checks the overlay and scri
 builds that image on a free runner inside the official `archlinux`
 container and uploads the ISO and checksum as an artifact. Run it from the
 Actions tab with *publish_release* ticked to replace the files on the
-rolling `iso-latest` release. The published files keep the dated name,
-`demiarch-netinstall-YYYY.MM.DD-x86_64.iso` and its `.sha256`. Changes under
-`iso/` run only the quick checks.
+rolling `iso-latest` release. The published files always use the same names,
+`demiarch-netinstall-x86_64.iso` and `demiarch-netinstall-x86_64.iso.sha256`,
+so the download links do not change when the image is rebuilt. Dated ISO and
+checksum files left on that release by an earlier publish are removed.
+Changes under `iso/` run only the quick checks.
 
 ## Development
 

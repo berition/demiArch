@@ -269,11 +269,86 @@ sys.exit(0)
 PY
 }
 
+# Notification pop-ups while the screen is up (#358). swaync pop-ups are held back with a swaync
+# inhibitor (swaync-client --inhibitor-add), not with Do Not Disturb: the inhibitor never touches
+# the saved DND state, so a user who had DND on keeps it, and one who had it off gets it back.
+# Notifications sent meanwhile still go to the notification panel. swaync starts after this
+# script (autostart.lua), and inhibitors live only in the running swaync, so a small watcher
+# keeps the inhibitor in place for as long as the screen is up: it adds it once swaync answers,
+# and adds it again if swaync is restarted meanwhile. When the screen ends, on any path (ready,
+# timeout, Esc, a key or a click, or loading.sh being stopped), the inhibitor is removed. If
+# loading.sh is killed outright, the watcher sees that its owner is gone and removes it.
+# Every change runs under a lock and re-reads the marker, so a late add can never land after
+# the removal. swaync-client is called with --skip-wait so it never waits for swaync.
+notify_marker=$runtime/demiarch-loading.$uid.notifications
+notify_lock=$runtime/demiarch-loading.$uid.notifications.lock
+notify_inhibitor=demiarch-loading
+
+swaync_ctl() {
+  command -v swaync-client >/dev/null 2>&1 || return 0
+  if command -v timeout >/dev/null 2>&1; then
+    timeout 2 swaync-client --skip-wait "$@" >/dev/null 2>&1 || true
+  else
+    swaync-client --skip-wait "$@" >/dev/null 2>&1 || true
+  fi
+}
+
+# notifications_owner_alive: the marker exists and the loading.sh that wrote it still runs.
+notifications_owner_alive() {
+  local owner
+  [[ -f $notify_marker ]] || return 1
+  owner=$(sed -n '2p' "$notify_marker" 2>/dev/null || true)
+  [[ $owner =~ ^[0-9]+$ ]] && kill -0 "$owner" 2>/dev/null
+}
+
+# notifications_sync: add the inhibitor while the screen is up, remove it otherwise.
+notifications_sync() {
+  (
+    flock -w 5 8 || exit 0
+    if notifications_owner_alive; then
+      swaync_ctl --inhibitor-add "$notify_inhibitor"
+    else
+      swaync_ctl --inhibitor-remove "$notify_inhibitor"
+    fi
+  ) 8>"$notify_lock"
+}
+
+hold_notifications() {
+  printf '%s\n%s\n' "$login_id" "$$" > "$notify_marker"
+  notifications_sync
+  (
+    exec 9>&-
+    trap '' HUP
+    while notifications_owner_alive; do
+      notifications_sync
+      sleep 0.1
+    done
+    notifications_sync
+    # A marker whose owner is gone is stale; a newer loading screen's marker is left alone.
+    if [[ -f $notify_marker ]] && ! notifications_owner_alive; then rm -f "$notify_marker"; fi
+  ) >/dev/null 2>&1 &
+}
+
+release_notifications() {
+  # bash runs the EXIT trap in command substitutions and subshells too (the watcher's, for one);
+  # only the loading.sh process itself releases.
+  [[ $BASHPID == "$$" ]] || return 0
+  [[ -f $notify_marker ]] || return 0
+  # Only the loading screen that holds the marker releases it.
+  [[ $(sed -n '2p' "$notify_marker" 2>/dev/null) == "$$" ]] || return 0
+  rm -f "$notify_marker"
+  notifications_sync
+}
+
 start() {
   [[ -e $disable || ${DEMIARCH_LOADING:-1} == 0 ]] && exit 0
   command -v python3 >/dev/null || exit 0
   exec 9>"${XDG_RUNTIME_DIR:-/tmp}/demiarch-loading.$uid.lock"
   flock -n 9 || exit 0
+  trap release_notifications EXIT
+  trap 'exit 129' HUP
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
   local pid i desktop_ready=no extended=no limit=$timeout
   local -a overlay_args=()
   rm -f "$status_file"
@@ -286,6 +361,7 @@ start() {
   fi
   DEMIARCH_LOADING_STATUS=$status_file python3 "$(dirname "$(readlink -f "$0")")/loading.py" "${overlay_args[@]}" &
   pid=$!
+  hold_notifications
   # 10 checks a second; the overlay may end early by itself (a key, a click, no layer shell).
   for (( i = 0; i < limit * 10; i++ )); do
     kill -0 "$pid" 2>/dev/null || { rm -f "$status_file"; exit 0; }
