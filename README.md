@@ -721,9 +721,11 @@ iso/build.sh --check-only      # no root or archiso: checks the overlay and scri
 builds that image on a free runner inside the official `archlinux`
 container and uploads the ISO and checksum as an artifact. Run it from the
 Actions tab with *publish_release* ticked to replace the files on the
-rolling `iso-latest` release. The published files keep the dated name,
-`demiarch-netinstall-YYYY.MM.DD-x86_64.iso` and its `.sha256`. Changes under
-`iso/` run only the quick checks.
+rolling `iso-latest` release. The published files always use the same names,
+`demiarch-netinstall-x86_64.iso` and `demiarch-netinstall-x86_64.iso.sha256`,
+so the download links do not change when the image is rebuilt. Dated ISO and
+checksum files left on that release by an earlier publish are removed.
+Changes under `iso/` run only the quick checks.
 
 ## Development
 
