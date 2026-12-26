@@ -47,17 +47,115 @@ config_home() {
 # under the account's home back to that account.
 ensure_user_dir() {
   local dir=$1 user home group current
-  install -d "$dir"
+  user_home_guard "$dir"
+  if home=$(user_home_root_for) && [[ $dir == "${home%/}"/* ]]; then
+    # Made as the account, after existing folders on the way are handed to it, so a folder
+    # an earlier root run left behind does not stop it.
+    home=${home%/}
+    user=$(config_user)
+    group=$(id -gn "$user")
+    current=$dir
+    while [[ $current == "$home"/* ]]; do
+      if [[ -d $current ]]; then chown -h "$user:$group" "$current"; fi
+      current=$(dirname "$current")
+    done
+    user_home_as_account "$dir" install -d "$dir"
+  else
+    install -d "$dir"
+  fi
   [[ $EUID -eq 0 ]] || return 0
   user=$(config_user)
   home=$(config_home "$user")
+  home=${home%/}
   [[ $dir == "$home"/* ]] || return 0
   group=$(id -gn "$user")
   current=$dir
   while [[ $current == "$home"/* ]]; do
-    chown "$user:$group" "$current"
+    chown -h "$user:$group" "$current"
     current=$(dirname "$current")
   done
+}
+
+# ─────────────────────────────────────────────────────────────── symlink-safe home writes ──
+# Root-run converge, rebuild and update write into the account's home. A symlink planted
+# there (say ~/.config -> /etc) would make root write, truncate or chown whatever it points
+# at. So when this runs as root for another account (#382):
+#   - every component below the home, down to the path itself, must not be a symlink;
+#   - directories are made, and files written, copied, linked, moved and removed, as the
+#     account through runuser, so a symlink swapped in after the check only reaches what the
+#     account could reach itself;
+#   - ownership is handed over with chown -h, which never follows a symlink.
+# Run as the account itself, nothing changes: its own symlinks (a ~/.config kept in a
+# dotfiles repository, say) keep working.
+
+# user_home_root_for: the account's home when this runs as root for another account,
+# otherwise nothing (and a non-zero status).
+user_home_root_for() {
+  local user
+  [[ $EUID -eq 0 ]] || return 1
+  user=$(config_user 2>/dev/null) || return 1
+  [[ -n $user && $user != root ]] || return 1
+  config_home "$user" 2>/dev/null
+}
+
+# user_home_guard PATH [parents]: refuse PATH when it, or a folder between the account's home
+# and it, is a symlink. "parents" checks only the folders above PATH, for operations that act
+# on a symlink itself (removing it, moving it, replacing it with a link).
+user_home_guard() {
+  local path=$1 scope=${2:-all} home rel current part
+  local -a parts=()
+  home=$(user_home_root_for) || return 0
+  home=${home%/}
+  [[ -n $home && $path == "$home"/* ]] || return 0
+  rel=${path#"$home"/}
+  if [[ $scope == parents ]]; then
+    if [[ $rel == */* ]]; then rel=${rel%/*}; else rel=''; fi
+  fi
+  IFS=/ read -r -a parts <<< "$rel"
+  current=$home
+  for part in "${parts[@]}"; do
+    [[ -n $part && $part != . ]] || continue
+    [[ $part != .. ]] || die "refusing $path: it has a .. component under $home"
+    current=$current/$part
+    if [[ -L $current ]]; then
+      die "refusing to follow the symlink $current in $home (as root, demiArch does not write through symlinks in the home)"
+    fi
+  done
+  return 0
+}
+
+# user_home_as_account PATH COMMAND...: COMMAND as the account when this runs as root for
+# another account and PATH is in that account's home, otherwise COMMAND directly.
+user_home_as_account() {
+  local path=$1 user home runner
+  shift
+  if home=$(user_home_root_for) && [[ $path == "${home%/}"/* ]]; then
+    user=$(config_user)
+    runner=$(command -v runuser 2>/dev/null || true)
+    [[ -n $runner || ! -x /usr/sbin/runuser ]] || runner=/usr/sbin/runuser
+    [[ -n $runner && -x $runner ]] || die "runuser is missing, so root will not write into $home"
+    "$runner" -u "$user" -- env HOME="$home" USER="$user" LOGNAME="$user" "$@"
+  else
+    "$@"
+  fi
+}
+
+# user_home_write PATH: standard input becomes PATH (truncated), written as the account.
+user_home_write() {
+  user_home_guard "$1"
+  user_home_as_account "$1" bash -c 'cat > "$1"' bash "$1"
+}
+
+# user_home_append PATH: standard input is appended to PATH, as the account.
+user_home_append() {
+  user_home_guard "$1"
+  user_home_as_account "$1" bash -c 'cat >> "$1"' bash "$1"
+}
+
+# user_home_chmod MODE PATH: chmod PATH as the account.
+user_home_chmod() {
+  user_home_guard "$2"
+  user_home_as_account "$2" chmod "$1" "$2"
 }
 
 # conf_get FILE KEY: the value of one KEY="value" line. Empty when the key is absent.
@@ -117,7 +215,8 @@ managed_backup() {
   dest=$(managed_backup_path "$file")
   if [[ $dest == */.local/state/demiarch/backups/* ]]; then
     ensure_user_dir "$(dirname "$dest")"
-    mv -f "$file" "$dest"
+    user_home_guard "$file" parents
+    user_home_as_account "$file" mv -f "$file" "$dest"
     if [[ $EUID -eq 0 ]]; then
       user=$(config_user); group=$(id -gn "$user")
       chown -hR "$user:$group" "$dest"
@@ -148,14 +247,15 @@ managed_link() {
     return 0
   fi
   ensure_user_dir "$(dirname "$dest")"
+  user_home_guard "$dest" parents
   if [[ -L $dest && $(readlink "$dest") == "$DEMIARCH_ROOT"/* ]]; then
-    rm -f "$dest"   # one of ours, for another profile: nothing of the person's to keep
+    user_home_as_account "$dest" rm -f "$dest"   # one of ours, for another profile: nothing of the person's to keep
   elif [[ -L $dest || -d $dest ]]; then
     managed_backup "$dest"
   elif [[ -e $dest ]]; then
-    if managed_same "$dest" "$source"; then rm -f "$dest"; else managed_backup "$dest"; fi
+    if managed_same "$dest" "$source"; then user_home_as_account "$dest" rm -f "$dest"; else managed_backup "$dest"; fi
   fi
-  ln -sfn "$source" "$dest"
+  user_home_as_account "$dest" ln -sfn "$source" "$dest"
   if [[ $EUID -eq 0 ]]; then
     user=$(config_user); group=$(id -gn "$user")
     chown -h "$user:$group" "$dest"
@@ -397,8 +497,10 @@ desktop_machine_drop_vm_block() {
       -e '/^hl\.env("LIBGL_ALWAYS_SOFTWARE", "1")$/d' -e '/^hl\.env("WLR_NO_HARDWARE_CURSORS", "1")$/d' \
       "$file" > "$tmp"
   fi
-  cp -p "$file" "$file.demiarch-tmp" && managed_backup "$file.demiarch-tmp" >/dev/null
-  cat "$tmp" > "$file"
+  user_home_guard "$file"
+  user_home_guard "$file.demiarch-tmp"
+  user_home_as_account "$file" cp -p "$file" "$file.demiarch-tmp" && managed_backup "$file.demiarch-tmp" >/dev/null
+  user_home_write "$file" < "$tmp"
   rm -f "$tmp"
   MANAGED_CHANGED=$(( MANAGED_CHANGED + 1 ))
   echo "took the virtual machine's software renderer out of $file"
@@ -421,11 +523,11 @@ desktop_write_machine() {
     return 0
   fi
   ensure_user_dir "$home/.config/hypr"
-  desktop_machine_text > "$file"
+  desktop_machine_text | user_home_write "$file"
   if [[ $EUID -eq 0 ]]; then
     user=$(config_user)
     group=$(id -gn "$user")
-    chown "$user:$group" "$file"
+    chown -h "$user:$group" "$file"
   fi
   printf 'wrote the hardware layer to %s\n' "$file"
 }
@@ -469,7 +571,8 @@ desktop_remove_retired_links() {
     if [[ -n ${DEMIARCH_DRY_RUN:-} ]]; then
       printf 'would remove %s (its file is gone)\n' "$dest"
     else
-      rm -f "$dest"
+      user_home_guard "$dest" parents
+      user_home_as_account "$dest" rm -f "$dest"
       printf 'removed %s (its file is gone)\n' "$dest"
     fi
   done
@@ -500,7 +603,8 @@ desktop_link_settings_apps() {
     if [[ -n ${DEMIARCH_DRY_RUN:-} ]]; then
       printf 'would remove %s (its settings app is gone)\n' "$link"
     else
-      rm -f "$link"
+      user_home_guard "$link" parents
+      user_home_as_account "$link" rm -f "$link"
       printf 'removed %s (its settings app is gone)\n' "$link"
     fi
   done
@@ -525,9 +629,9 @@ desktop_mode_migrate() {
       return 0
     fi
     ensure_user_dir "$(dirname "$file")"
-    printf '%s\n' "$name" > "$file"
+    printf '%s\n' "$name" | user_home_write "$file"
     if [[ $EUID -eq 0 ]]; then
-      user=$(config_user); group=$(id -gn "$user"); chown "$user:$group" "$file"
+      user=$(config_user); group=$(id -gn "$user"); chown -h "$user:$group" "$file"
     fi
     echo "saved the desktop mode $name in $file"
     return 0
@@ -539,9 +643,9 @@ desktop_mode_migrate() {
       echo "would rename the saved desktop mode standard to floating in $file"
       return 0
     fi
-    printf '%s\n' floating > "$file"
+    printf '%s\n' floating | user_home_write "$file"
     if [[ $EUID -eq 0 ]]; then
-      user=$(config_user); group=$(id -gn "$user"); chown "$user:$group" "$file"
+      user=$(config_user); group=$(id -gn "$user"); chown -h "$user:$group" "$file"
     fi
     echo "renamed the saved desktop mode standard to floating in $file"
     return 0
@@ -557,9 +661,9 @@ desktop_mode_migrate() {
     return 0
   fi
   ensure_user_dir "$(dirname "$file")"
-  printf '%s\n' "$previous" > "$file"
+  printf '%s\n' "$previous" | user_home_write "$file"
   if [[ $EUID -eq 0 ]]; then
-    user=$(config_user); group=$(id -gn "$user"); chown "$user:$group" "$file"
+    user=$(config_user); group=$(id -gn "$user"); chown -h "$user:$group" "$file"
   fi
   echo "kept this install's desktop mode $previous in $file"
 }
@@ -773,12 +877,13 @@ desktop_cursor_setup() {
   fi
   ensure_user_dir "$icons"
   # A half-unpacked theme from an earlier try is replaced.
-  rm -rf "$theme"
-  if tar -xzf "$tmp/cursor.tar.gz" -C "$icons" && [[ -f $theme/index.theme ]]; then
-    [[ $EUID -eq 0 ]] && chown -R "$(config_user):$(id -gn "$(config_user)")" "$theme"
+  user_home_guard "$theme" parents
+  user_home_as_account "$theme" rm -rf "$theme"
+  if user_home_as_account "$icons" tar -xz -C "$icons" < "$tmp/cursor.tar.gz" && [[ -f $theme/index.theme ]]; then
+    [[ $EUID -eq 0 ]] && chown -hR "$(config_user):$(id -gn "$(config_user)")" "$theme"
     echo "GoogleDot-Black cursor theme installed in $theme"
   else
-    rm -rf "$theme"
+    user_home_as_account "$theme" rm -rf "$theme"
     warn "could not unpack the GoogleDot-Black cursor theme; the cursor stays Adwaita"
   fi
   rm -rf "$tmp"
@@ -948,8 +1053,8 @@ EOF2
   if [[ -n $HW_NVIDIA_DRIVER && ! -e $home/.config/brave-origin-flags.conf ]]; then
     ensure_user_dir "$home/.config"
     printf '# Brave Origin flags, one per line. On NVIDIA, Wayland color management can make\n# real fullscreen go black (hyprwm/Hyprland#12120).\n--disable-features=WaylandWpColorManagerV1\n' \
-      > "$home/.config/brave-origin-flags.conf"
-    if [[ $EUID -eq 0 ]]; then group=$(id -gn "$user"); chown "$user:$group" "$home/.config/brave-origin-flags.conf"; fi
+      | user_home_write "$home/.config/brave-origin-flags.conf"
+    if [[ $EUID -eq 0 ]]; then group=$(id -gn "$user"); chown -h "$user:$group" "$home/.config/brave-origin-flags.conf"; fi
   fi
 
   # The default browser, unless the account chose one that is not Firefox.
@@ -1010,8 +1115,9 @@ desktop_colors_setup() {
     [[ -e $dst ]] && continue
     if [[ -n ${DEMIARCH_DRY_RUN:-} ]]; then echo "would write the first $dst"; continue; fi
     ensure_user_dir "$(dirname "$dst")"
-    install -m 644 "$src" "$dst"
-    [[ $EUID -eq 0 ]] && chown "$user:$(id -gn "$user")" "$dst"
+    user_home_guard "$dst"
+    user_home_as_account "$dst" install -m 644 "$src" "$dst"
+    [[ $EUID -eq 0 ]] && chown -h "$user:$(id -gn "$user")" "$dst"
   done
   # kitty reads the wallpaper colors through an include; a kitty.conf of your own is left alone.
   dst=$home/.config/kitty/kitty.conf
@@ -1019,8 +1125,8 @@ desktop_colors_setup() {
     if [[ -n ${DEMIARCH_DRY_RUN:-} ]]; then echo "would write $dst"
     else
       ensure_user_dir "$(dirname "$dst")"
-      printf '# kitty settings. The colors follow the wallpaper (matugen writes matugen.conf).\nfont_family Maple Mono NF\ninclude matugen.conf\n' > "$dst"
-      [[ $EUID -eq 0 ]] && chown "$user:$(id -gn "$user")" "$dst"
+      printf '# kitty settings. The colors follow the wallpaper (matugen writes matugen.conf).\nfont_family Maple Mono NF\ninclude matugen.conf\n' | user_home_write "$dst"
+      [[ $EUID -eq 0 ]] && chown -h "$user:$(id -gn "$user")" "$dst"
     fi
   elif ! grep -q 'include[[:space:]]\+matugen.conf' "$dst"; then
     echo "your kitty.conf has no 'include matugen.conf' line, so kitty keeps its own colors"
@@ -1053,7 +1159,9 @@ desktop_gtk_dark_key() {
       echo "would add ${key}=${value} to $file"
       return 0
     fi
-    # Edit a linked file in place of its target, so the link stays.
+    # Edit a linked file in place of its target, so the link stays. As root, a link in the
+    # home is refused instead (#382).
+    user_home_guard "$file"
     real=$(readlink -f "$file")
     tmp=$(mktemp "${TMPDIR:-/tmp}/demiarch-gtk.XXXXXX") || return 0
     if grep -qiE '^[[:space:]]*\[Settings\][[:space:]]*$' "$real"; then
@@ -1065,7 +1173,7 @@ desktop_gtk_dark_key() {
     else
       { printf '[Settings]\n%s=%s\n' "$key" "$value"; cat "$real"; } > "$tmp"
     fi
-    cat "$tmp" > "$real" && rm -f "$tmp"
+    user_home_write "$real" < "$tmp" && rm -f "$tmp"
     return 0
   fi
   if [[ -n ${DEMIARCH_DRY_RUN:-} ]]; then
@@ -1073,10 +1181,10 @@ desktop_gtk_dark_key() {
     return 0
   fi
   ensure_user_dir "$(dirname "$file")"
-  printf '[Settings]\n%s=%s\n' "$key" "$value" > "$file"
-  chmod 644 "$file"
+  printf '[Settings]\n%s=%s\n' "$key" "$value" | user_home_write "$file"
+  user_home_chmod 644 "$file"
   if [[ $EUID -eq 0 ]]; then
-    chown "$(config_user):$(id -gn "$(config_user)")" "$file"
+    chown -h "$(config_user):$(id -gn "$(config_user)")" "$file"
   fi
   return 0
 }
@@ -1122,8 +1230,8 @@ desktop_plugins_setup() {
     # A fresh install: first-login.sh may show its "Setting up" screen on the first login. An
     # install that gets first-login.sh through an update never gets this marker (#144).
     if ensure_user_dir "$home/.local/state/demiarch" 2>/dev/null; then
-      : > "$home/.local/state/demiarch/first-login-fresh"
-      chown "$user:$(id -gn "$user")" "$home/.local/state/demiarch/first-login-fresh" 2>/dev/null || true
+      user_home_write "$home/.local/state/demiarch/first-login-fresh" < /dev/null
+      chown -h "$user:$(id -gn "$user")" "$home/.local/state/demiarch/first-login-fresh" 2>/dev/null || true
     fi
     return 0
   fi
@@ -1142,7 +1250,8 @@ desktop_plugins_setup() {
 desktop_plugins_leave_hyprpm() {
   local user=$1 home=$2 dir entry name
   local -a others=()
-  rm -f -- "$home/.local/state/demiarch/plugins-built"
+  user_home_guard "$home/.local/state/demiarch/plugins-built" parents
+  user_home_as_account "$home/.local/state/demiarch/plugins-built" rm -f -- "$home/.local/state/demiarch/plugins-built"
   dir=${DEMIARCH_HYPRPM_CACHE:-/var/cache/hyprpm}/$user
   [[ -d $dir && ! -L $dir ]] || return 0
   for entry in "$dir"/*/; do

@@ -949,6 +949,58 @@ choose_branch() {
   return 1
 }
 
+# ───────────────────────────────────────────────────────────── root re-exec boundary (#382) ──
+# demiarch update needs root for the real upgrade. When started from a path that someone other
+# than root can change (a git checkout in a user's home, or anything under a group- or
+# world-writable directory), refusing root re-exec stops a local user from swapping scripts
+# before or during the root run.
+
+# update_chain_trusted PATH: PATH and every ancestor up to / exists, is owned by root (uid 0),
+# and is not writable by group or others. A sticky ancestor directory (such as /tmp, mode 1777)
+# is allowed above PATH because non-root cannot rename or unlink root-owned entries there, but
+# PATH itself is never allowed to be group- or world-writable.
+update_chain_trusted() {
+  local target=$1 p=$1 uid mode
+  while :; do
+    [[ -e $p || -L $p ]] || return 1
+    uid=$(stat -c %u "$p" 2>/dev/null) || return 1
+    [[ $uid == 0 ]] || return 1
+    if [[ ! -L $p ]]; then
+      mode=$(stat -c %a "$p" 2>/dev/null) || return 1
+      [[ $mode =~ ^[0-7]+$ ]] || return 1
+      if (( (8#$mode & 8#022) != 0 )); then
+        if ! { [[ $p != "$target" && -d $p ]] && (( (8#$mode & 8#1000) != 0 )); }; then
+          return 1
+        fi
+      fi
+    fi
+    [[ $p == / ]] && break
+    p=$(dirname "$p")
+  done
+  return 0
+}
+
+# update_path_trusted PATH: both PATH as given and PATH with symlinks resolved are root-owned
+# and not writable by group or others.
+update_path_trusted() {
+  local p=$1 resolved
+  [[ -n $p ]] || return 1
+  [[ $p == /* ]] || p=$PWD/$p
+  update_chain_trusted "$p" || return 1
+  resolved=$(readlink -f "$p" 2>/dev/null) || return 1
+  [[ $resolved == "$p" ]] || update_chain_trusted "$resolved" || return 1
+  return 0
+}
+
+# update_require_trusted_root PATH: refuse root execution or re-exec from an untrusted path.
+# DEMIARCH_ALLOW_UNTRUSTED_ROOT=1 is an explicit test seam for non-root stubbed-sudo tests.
+update_require_trusted_root() {
+  local path=$1
+  [[ -z ${DEMIARCH_ALLOW_UNTRUSTED_ROOT:-} ]] || return 0
+  update_path_trusted "$path" && return 0
+  die "refusing root re-exec from untrusted toolbox $path: the toolbox and every folder above it must be owned by root and not writable by group or others (use the installed toolbox at $DEMIARCH_TOOLBOX_DIR)"
+}
+
 # confirm_before_sudo: after the channel and build are shown, ask whether to go on, before sudo
 # asks for the password (#207). Yes is the default (#38): Enter alone goes on, and only n or no
 # stops. Skipped with --yes, and when there is no terminal to answer on (an unattended run goes
@@ -1058,6 +1110,7 @@ main() {
 
   if on_iso; then die "this is the Arch ISO; install demiArch first, then update it"; fi
   if [[ $EUID -ne 0 && -z $DRY_RUN && -z ${DEMIARCH_NO_SUDO:-} && -z ${DEMIARCH_SUDO_SESSION:-} ]]; then
+    update_require_trusted_root "$DEMIARCH_ROOT"
     # Ask before sudo (#207): backing out here, or pressing Ctrl+C, never reaches sudo, so a
     # cancelled password prompt cannot count toward a pam_faillock lockout.
     confirm_before_sudo || return 0
@@ -1065,6 +1118,8 @@ main() {
     # sudo drops the environment, so the ref and repo go along as options.
     sudo_run_tool update --ref "$ref" --repo "$url" "${args[@]}"
     return $?
+  elif [[ $EUID -eq 0 && -z $DRY_RUN && -z ${DEMIARCH_NO_SUDO:-} ]]; then
+    update_require_trusted_root "$DEMIARCH_ROOT"
   fi
 
   if [[ -n $DRY_RUN ]]; then
@@ -1103,6 +1158,9 @@ main() {
         DEMIARCH_VERSION="$(tr -d '\n' < "$SYNC_TARGET/VERSION")" \
         DEMIARCH_SYNCED="$(date -Iseconds)"
       [[ -z $sync_only ]] || return 0
+      if [[ $EUID -eq 0 && -z $DRY_RUN && -z ${DEMIARCH_NO_SUDO:-} ]]; then
+        update_require_trusted_root "$SYNC_TARGET"
+      fi
       export DEMIARCH_UPDATE_REEXEC=1 DEMIARCH_ROOT=$SYNC_TARGET
       exec "$SYNC_TARGET/tools/update" --ref "$ref" --repo "$url" "${args[@]}"
     elif (( rc != 3 )); then
