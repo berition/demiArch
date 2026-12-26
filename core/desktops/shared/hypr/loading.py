@@ -10,10 +10,14 @@ it and decides when the desktop is ready.
 Needs python-gobject, gtk3 and gtk-layer-shell. Without them it exits at once and the login
 simply has no loading screen.
 
-  --setup             the first-login "Setting up" screen (#144): "Setting up" under the mark,
-                      and up until first-login.sh ends it
-  --parent PID        with --setup: end when PID (first-login.sh) is gone, even if it was killed
-  --max-seconds N     with --setup: end after N seconds whatever happens (default 300)
+  --max-seconds N     end after N seconds whatever happens (default 20). On the first login of a
+                      fresh install loading.sh passes a longer limit, because this one screen
+                      also stays up while the first-login setup runs.
+  --status-file PATH  a file whose first line is the status text under the mark; it is read
+                      again as the dots animate, so the text changes in place (for example from
+                      "Loading session" to "Setting up"). Default: $DEMIARCH_LOADING_STATUS.
+  --setup             accepted for compatibility: starts with "Setting up desktop"
+  --parent PID        with --setup: end when PID is gone, even if it was killed
   --preview           open a regular window when layer-shell is unavailable (for screenshots/tests)"""
 import os
 import re
@@ -58,21 +62,30 @@ MARK_W, MARK_H = 338.44, 376.56
 SETUP = "--setup" in sys.argv[1:]
 PREVIEW = "--preview" in sys.argv[1:]
 PARENT = None
+args = sys.argv[1:]
 if SETUP:
     HARD_TIMEOUT_MS = 300000
-    args = sys.argv[1:]
-    if "--max-seconds" in args:
-        try:
-            seconds = int(args[args.index("--max-seconds") + 1])
-            if seconds > 0:
-                HARD_TIMEOUT_MS = seconds * 1000
-        except (IndexError, ValueError):
-            pass
+if "--max-seconds" in args:
+    try:
+        seconds = int(args[args.index("--max-seconds") + 1])
+        if seconds > 0:
+            HARD_TIMEOUT_MS = seconds * 1000
+    except (IndexError, ValueError):
+        pass
+if SETUP:
     if "--parent" in args:
         try:
             PARENT = int(args[args.index("--parent") + 1])
         except (IndexError, ValueError):
             PARENT = None
+
+STATUS_FILE = os.environ.get("DEMIARCH_LOADING_STATUS") or None
+if "--status-file" in args:
+    try:
+        STATUS_FILE = args[args.index("--status-file") + 1]
+    except IndexError:
+        pass
+STATUS_BASE = "Setting up desktop" if SETUP else "Loading session"
 
 
 DEFAULT_HEX_PALETTE = {
@@ -295,8 +308,21 @@ def install_css():
     css_loaded = True
 
 
+def read_status_base():
+    """The status text from the status file, or the starting one if there is none."""
+    if STATUS_FILE:
+        try:
+            with open(STATUS_FILE, encoding="utf-8") as handle:
+                text = handle.readline().strip()
+            if text:
+                return text
+        except OSError:
+            pass
+    return STATUS_BASE
+
+
 def _status_text(step):
-    base = "Setting up desktop" if SETUP else "Loading session"
+    base = read_status_base()
     dots = "." * ((step % 3) + 1)
     pad = " " * (3 - len(dots))
     return f"{base}{dots}{pad}"

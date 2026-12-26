@@ -34,12 +34,19 @@ MOCK
 # The overlay runs as "python3 <path>/loading.py": ends on SIGUSR1 (logging it), or by itself
 # when asked to ("self-ends" file). loading.sh runs its matcher as "python3 - ...", which goes
 # to the real python3.
-real_python=$(command -v python3)
-cat > "$stubs/python3" <<MOCK
+REAL_PYTHON=$(command -v python3)
+WORK=$work
+export REAL_PYTHON WORK
+cat > "$stubs/python3" <<'MOCK'
 #!/bin/bash
-if [[ \${1:-} == - ]]; then exec "$real_python" "\$@"; fi
-trap "echo usr1 >> $work/overlay; exit 0" USR1
-[ -e $work/self-ends ] && exit 0
+if [[ ${1:-} == - ]]; then exec "$REAL_PYTHON" "$@"; fi
+echo "args $*" >> "$WORK/overlay-starts"
+trap "echo usr1 >> "$WORK/overlay"; exit 0" USR1
+[ -e "$WORK/self-ends" ] && exit 0
+# Record every status text loading.sh writes for this overlay.
+( while :; do cat "${DEMIARCH_LOADING_STATUS:-/nonexistent}" 2>/dev/null >> "$WORK/status-seen"; sleep 0.05; done ) &
+watcher=$!
+trap "kill $watcher 2>/dev/null; echo usr1 >> "$WORK/overlay"; exit 0" USR1
 while :; do sleep 0.05; done
 MOCK
 chmod +x "$stubs"/*
@@ -267,6 +274,121 @@ if command -v xvfb-run >/dev/null && python3 -c 'import gi; gi.require_version("
   xvfb_rc=$?
   check "loading.py: Xvfb --preview renders cleanly and exits on SIGUSR1 without GTK criticals"     '[[ $xvfb_rc == 0 ]] && ! grep -qE "Gtk-CRITICAL|Gdk-CRITICAL|Traceback|TypeError" "$work/loading-xvfb.err"'
 fi
+
+
+# ── One continuous loading screen on the first login of a fresh install ─────────────────────────
+# loading.sh keeps the same overlay up while first-login.sh does its setup, and changes the status
+# text in place. first-login.sh is simulated by its marker files and its lock.
+rm -f "$startup"
+state_dir=$home/.local/state/demiarch
+mkdir -p "$state_dir"
+uid=$(id -u)
+fl_lock=$state_dir/first-login.lock
+fl_started=$work/run/demiarch-first-login.$uid.started
+fl_phase=$work/run/demiarch-first-login.$uid.phase
+fl_ended=$work/run/demiarch-first-login.$uid.ended
+sig=test-session-1
+reset_first_login() {
+  rm -f "$state_dir"/first-login-* "$fl_started" "$fl_phase" "$fl_ended" "$work/status-seen" "$work/overlay-starts"
+  : > "$state_dir/first-login-fresh"
+}
+run_loading_session() {  # run_loading_session SECONDS [extra env...]
+  local t=$1; shift
+  rm -f "$work/overlay"
+  env HOME=$home XDG_CONFIG_HOME=$home/.config XDG_STATE_HOME=$home/.local/state XDG_DATA_HOME=$home/.local/share \
+    XDG_DATA_DIRS=/usr/local/share:/usr/share XDG_RUNTIME_DIR=$work/run DEMIARCH_LOADING_TIMEOUT=$t \
+    HYPRLAND_INSTANCE_SIGNATURE=$sig PATH=$stubs:$PATH "$@" timeout 40 bash "$loading"
+}
+starts() { grep -c '^args' "$work/overlay-starts" 2>/dev/null || echo 0; }
+hold_lock() {  # hold_lock SECONDS: first-login.sh holding its lock
+  ( exec 8>"$fl_lock"; flock 8; sleep "$1" ) &
+  holder=$!
+  sleep 0.2
+}
+
+# Fresh install, first-login.sh not started yet when the desktop is ready: stays up.
+reset_first_login
+( sleep 1.5; hold_lock 1.5; printf '%s\n' "$sig" > "$fl_started"
+  wait "$holder"; printf '%s\n' "$sig" > "$fl_ended" ) &
+sim=$!
+start=$(date +%s%N); run_loading_session 5; elapsed=$(ms_since "$start"); wait "$sim"
+check "fresh first login: stays up while the first-login setup has not started yet, ends when it ends" \
+  'grep -qx usr1 "$work/overlay" && (( elapsed >= 2800 && elapsed < 6000 )) && [[ $(starts) == 1 ]]'
+check "fresh first login: status text changes in place to Setting up" \
+  'grep -qx "Loading session" "$work/status-seen" && grep -qx "Setting up" "$work/status-seen"'
+check "fresh first login: the overlay gets a longer hard limit than 20 seconds" \
+  'grep -q -- "--max-seconds 305" "$work/overlay-starts"'
+
+# The setup's own step text is shown.
+reset_first_login
+( sleep 0.5; printf '%s\n' "$sig" > "$fl_started"; hold_lock 2
+  printf '%s\n%s\n' "$sig" "Building Hyprland plugins" > "$fl_phase"; wait "$holder"
+  printf '%s\n' "$sig" > "$fl_ended" ) &
+sim=$!
+start=$(date +%s%N); run_loading_session 5; elapsed=$(ms_since "$start"); wait "$sim"
+check "fresh first login: shows Building Hyprland plugins while the plugins build, one overlay only" \
+  'grep -qx "Building Hyprland plugins" "$work/status-seen" && (( elapsed >= 2300 )) && [[ $(starts) == 1 ]]'
+
+# Esc / key / click: the overlay ends by itself; loading.sh returns and the setup keeps running.
+reset_first_login
+printf '%s\n' "$sig" > "$fl_started"
+hold_lock 6
+: > "$work/self-ends"
+start=$(date +%s%N); run_loading_session 5; elapsed=$(ms_since "$start")
+check "fresh first login: Esc, a key or a click still dismisses the screen at once" \
+  '(( elapsed < 1500 ))'
+check "fresh first login: after a dismiss the first-login setup is still running" \
+  'kill -0 "$holder" 2>/dev/null && [[ ! -e $fl_ended ]]'
+rm -f "$work/self-ends"
+wait "$holder"
+
+# The setup is killed without reporting its end: the released lock ends the wait.
+reset_first_login
+printf '%s\n' "$sig" > "$fl_started"
+hold_lock 1
+start=$(date +%s%N); run_loading_session 5; elapsed=$(ms_since "$start"); wait "$holder"
+check "fresh first login: a setup that stops without reporting still lets the screen end" \
+  'grep -qx usr1 "$work/overlay" && (( elapsed >= 900 && elapsed < 3500 ))'
+
+# Hard cap while the setup never ends.
+reset_first_login
+printf '%s\n' "$sig" > "$fl_started"
+hold_lock 8
+start=$(date +%s%N); run_loading_session 5 DEMIARCH_FIRST_LOGIN_SCREEN_MAX=3; elapsed=$(ms_since "$start")
+check "fresh first login: DEMIARCH_FIRST_LOGIN_SCREEN_MAX caps how long the screen waits" \
+  'grep -qx usr1 "$work/overlay" && (( elapsed >= 2900 && elapsed < 5500 ))'
+wait "$holder"
+
+# Normal logins close quickly and keep the normal 20 second hard limit.
+reset_first_login
+: > "$state_dir/first-login-done"
+start=$(date +%s%N); run_loading_session 5; elapsed=$(ms_since "$start")
+check "later login on a fresh install (setup done): closes as soon as the desktop is ready" \
+  'grep -qx usr1 "$work/overlay" && (( elapsed < 1500 )) && ! grep -q -- "--max-seconds" "$work/overlay-starts"'
+
+reset_first_login
+rm -f "$state_dir/first-login-fresh"
+start=$(date +%s%N); run_loading_session 5; elapsed=$(ms_since "$start")
+check "existing install without the fresh marker: does not wait for the first-login setup" \
+  'grep -qx usr1 "$work/overlay" && (( elapsed < 1500 ))'
+
+reset_first_login
+printf '%s\n' older-session > "$fl_started"
+printf '%s\n' "$sig" > "$fl_ended"
+start=$(date +%s%N); run_loading_session 5; elapsed=$(ms_since "$start")
+check "fresh first login: once the setup reported its end, the screen closes quickly" \
+  'grep -qx usr1 "$work/overlay" && (( elapsed < 1500 ))'
+
+# Files left by an earlier Hyprland session are ignored: still waits for this session's setup.
+reset_first_login
+printf '%s\n' older-session > "$fl_ended"
+printf '%s\n' older-session > "$fl_started"
+( sleep 1.5; printf '%s\n' "$sig" > "$fl_started"; hold_lock 1; wait "$holder"; printf '%s\n' "$sig" > "$fl_ended" ) &
+sim=$!
+start=$(date +%s%N); run_loading_session 5; elapsed=$(ms_since "$start"); wait "$sim"
+check "fresh first login: progress files from an earlier session do not end the screen early" \
+  'grep -qx usr1 "$work/overlay" && (( elapsed >= 2300 ))'
+rm -f "$state_dir"/first-login-*
 
 echo
 echo "$passed passed, $failed failed"

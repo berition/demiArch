@@ -171,14 +171,16 @@ hand_picked_theme_kept() {
 }
 check "icon theme picked by hand is kept" hand_picked_theme_kept
 
-slow_shows_screen() {
+slow_setup_opens_no_screen() {
   fresh
   echo 1 > "$FAKE/make-slow"
-  DEMIARCH_FIRST_LOGIN_SCREEN_AFTER=1 fl start || return 1
-  screen_started && grep -q '^screen-ended' "$FAKE/calls" && built_all && loaded_all || return 1
-  grep -q '^screen_shown=yes' "$(state)/first-login-status"
+  HYPRLAND_INSTANCE_SIGNATURE=session-a fl start || return 1
+  ! grep -q '^python3 .*loading\.py' "$FAKE/calls" && built_all && loaded_all || return 1
+  # It reports its progress for the login loading screen, tagged with this session.
+  [[ $(cat "$work/run/$uid/demiarch-first-login.$uid.started") == session-a ]] || return 1
+  [[ $(cat "$work/run/$uid/demiarch-first-login.$uid.ended") == session-a ]]
 }
-check "slow setup: the Setting up screen appears after the delay and ends when the setup ends" slow_shows_screen
+check "slow setup: first-login.sh opens no screen of its own and reports start and end" slow_setup_opens_no_screen
 
 failed_build_retries() {
   fresh
@@ -239,69 +241,93 @@ commands_change_nothing() {
 }
 check "status, dry-run, log and reset report the state and change nothing else" commands_change_nothing
 
-existing_install_missing_plugins_no_screen() {
+existing_install_missing_plugins_builds() {
   # An existing install that gets first-login.sh through an update: no fresh marker, plugins missing.
   fresh
   rm -f "$(state)/first-login-fresh"
   echo 1 > "$FAKE/make-slow"
-  DEMIARCH_FIRST_LOGIN_SCREEN_AFTER=0 fl start || return 1
-  ! screen_started && built_all && loaded_all && [[ -e $(state)/first-login-done ]] || return 1
-  grep -q '^screen_shown=no' "$(state)/first-login-status"
+  fl start || return 1
+  ! grep -q '^python3 .*loading\.py' "$FAKE/calls" && built_all && loaded_all && [[ -e $(state)/first-login-done ]]
 }
-check "existing install without the fresh marker: missing plugins are built, with no Setting up screen" existing_install_missing_plugins_no_screen
+check "existing install without the fresh marker: missing plugins are built, with no screen" existing_install_missing_plugins_builds
 
-stubborn_screen_is_closed() {
-  fresh
-  echo 2 > "$FAKE/make-slow"
-  # A screen that ignores USR1 and TERM.
-  printf '#!/usr/bin/env bash\necho "python3 $*" >> "$FAKE/calls"\ntrap "" USR1 TERM\nwhile :; do sleep 0.05; done\n' > "$stubs/python3"
-  chmod +x "$stubs/python3"
-  local t0=$SECONDS
-  DEMIARCH_FIRST_LOGIN_SCREEN_AFTER=0 fl start || return 1
-  screen_started || return 1
-  ! pgrep -f "$stubs/python3" >/dev/null || { pkill -KILL -f "$stubs/python3"; return 1; }
-  (( SECONDS - t0 < 15 ))
-}
-check "a Setting up screen that ignores USR1 is force-closed when the setup ends" stubborn_screen_is_closed
-# put the normal screen stub back
-stub python3 'echo "python3 $*" >> "$FAKE/calls"
-date +%s.%N > "$FAKE/screen-at"
-trap "echo screen-ended >> \"$FAKE/calls\"; exit 0" USR1
-while :; do sleep 0.05; done'
-
-killed_setup_closes_screen() {
-  fresh
-  echo 20 > "$FAKE/make-slow"
-  local pid i
-  env PATH="$stubs:$PATH" HOME="$FAKE/home" FAKE="$FAKE" MOCK_LOG="$MOCK_LOG" MOCK_VALUE="$MOCK_VALUE" \
-    DEMIARCH_RUN_USER_ROOT="$work/run" XDG_RUNTIME_DIR="$work/run/$uid" DEMIARCH_PLUGINS_MANIFEST="$FAKE/plugins.manifest" \
-    DEMIARCH_FIRST_LOGIN_SCREEN_AFTER=0 "${git_env[@]}" "${git_config[@]}" "$script" start > /dev/null 2>&1 < /dev/null &
-  pid=$!
-  for (( i = 0; i < 100; i++ )); do screen_started && break; sleep 0.1; done
-  screen_started || { kill "$pid"; return 1; }
-  grep -q -- "--parent $pid" "$FAKE/calls" || { kill "$pid"; return 1; }
-  kill -TERM "$pid"; wait "$pid"
-  for (( i = 0; i < 50; i++ )); do grep -q '^screen-ended' "$FAKE/calls" && break; sleep 0.1; done
-  pkill -KILL -P "$pid" 2>/dev/null
-  grep -q '^screen-ended' "$FAKE/calls"
-}
-check "first-login.sh killed: the Setting up screen is closed" killed_setup_closes_screen
-
-no_stack_on_login_screen() {
+phases_reported() {
   fresh
   echo 1 > "$FAKE/make-slow"
-  local lock=$work/run/$uid/demiarch-loading.$uid.lock released
-  # Hold the login loading screen's lock for 2 s, as loading.sh does while it is up.
-  ( exec 9>"$lock"; flock 9; sleep 2; date +%s.%N > "$FAKE/lock-released" ) &
-  local holder=$!
-  sleep 0.3
-  DEMIARCH_FIRST_LOGIN_SCREEN_AFTER=0 fl start || return 1
-  wait "$holder"
-  screen_started && [[ -f $FAKE/screen-at && -f $FAKE/lock-released ]] || return 1
-  released=$(cat "$FAKE/lock-released")
-  awk -v a="$released" -v b="$(cat "$FAKE/screen-at")" 'BEGIN { exit !(b >= a) }'
+  local phase=$work/run/$uid/demiarch-first-login.$uid.phase pid i
+  rm -f "$phase" "$work/phases"
+  env PATH="$stubs:$PATH" HOME="$FAKE/home" FAKE="$FAKE" MOCK_LOG="$MOCK_LOG" MOCK_VALUE="$MOCK_VALUE" \
+    DEMIARCH_RUN_USER_ROOT="$work/run" XDG_RUNTIME_DIR="$work/run/$uid" DEMIARCH_PLUGINS_MANIFEST="$FAKE/plugins.manifest" \
+    HYPRLAND_INSTANCE_SIGNATURE=session-b "${git_env[@]}" "${git_config[@]}" "$script" start > /dev/null 2>&1 < /dev/null &
+  pid=$!
+  for (( i = 0; i < 150; i++ )); do
+    if [[ -f $phase ]]; then sed -n '2p' "$phase" >> "$work/phases"; fi
+    kill -0 "$pid" 2>/dev/null || break
+    sleep 0.05
+  done
+  wait "$pid"
+  grep -qx 'Setting up' "$work/phases" && grep -qx 'Building Hyprland plugins' "$work/phases" || return 1
+  [[ $(head -n 1 "$phase") == session-b ]]
 }
-check "the Setting up screen waits until the login loading screen is gone" no_stack_on_login_screen
+check "setup reports its steps: Setting up, then Building Hyprland plugins" phases_reported
+
+killed_setup_reports_end() {
+  fresh
+  echo 20 > "$FAKE/make-slow"
+  local pid i ended=$work/run/$uid/demiarch-first-login.$uid.ended
+  rm -f "$ended"
+  env PATH="$stubs:$PATH" HOME="$FAKE/home" FAKE="$FAKE" MOCK_LOG="$MOCK_LOG" MOCK_VALUE="$MOCK_VALUE" \
+    DEMIARCH_RUN_USER_ROOT="$work/run" XDG_RUNTIME_DIR="$work/run/$uid" DEMIARCH_PLUGINS_MANIFEST="$FAKE/plugins.manifest" \
+    HYPRLAND_INSTANCE_SIGNATURE=session-c "${git_env[@]}" "${git_config[@]}" "$script" start > /dev/null 2>&1 < /dev/null &
+  pid=$!
+  for (( i = 0; i < 100; i++ )); do [[ -f $work/run/$uid/demiarch-first-login.$uid.started ]] && break; sleep 0.1; done
+  sleep 0.5
+  kill -TERM "$pid"; wait "$pid"
+  pkill -KILL -P "$pid" 2>/dev/null
+  pkill -KILL -f "$FAKE" 2>/dev/null
+  [[ $(cat "$ended" 2>/dev/null) == session-c ]] && ! grep -q '^python3 .*loading\.py' "$FAKE/calls"
+}
+check "first-login.sh stopped: it reports the end so the loading screen does not wait" killed_setup_reports_end
+
+tree_of() {  # every descendant pid of $1
+  local c
+  for c in $(pgrep -P "$1" 2>/dev/null); do echo "$c"; tree_of "$c"; done
+}
+term_stops_build_tree() {
+  fresh
+  echo 60 > "$FAKE/make-slow"
+  local pid i t0 worker kids p alive
+  env PATH="$stubs:$PATH" HOME="$FAKE/home" FAKE="$FAKE" MOCK_LOG="$MOCK_LOG" MOCK_VALUE="$MOCK_VALUE" \
+    DEMIARCH_RUN_USER_ROOT="$work/run" XDG_RUNTIME_DIR="$work/run/$uid" DEMIARCH_PLUGINS_MANIFEST="$FAKE/plugins.manifest" \
+    HYPRLAND_INSTANCE_SIGNATURE=session-d "${git_env[@]}" "${git_config[@]}" "$script" start > /dev/null 2>&1 < /dev/null &
+  pid=$!
+  for (( i = 0; i < 200; i++ )); do grep -q '^make' "$FAKE/calls" && break; sleep 0.1; done
+  sleep 0.3
+  worker=$(pgrep -P "$pid" | head -n 1)
+  kids=$(tree_of "$pid")
+  # The build (make) and its sleep are running below the worker.
+  [[ -n $worker ]] && (( $(echo "$kids" | grep -c .) >= 3 )) || { kill -TERM "$pid"; return 1; }
+  # The worker leads its own process group.
+  [[ $(awk '{ sub(/.*\) /, ""); print $3 }' "/proc/$worker/stat") == "$worker" ]] || { kill -TERM "$pid"; return 1; }
+  t0=$(date +%s%N)
+  kill -TERM "$pid"
+  for (( i = 0; i < 100; i++ )); do kill -0 "$pid" 2>/dev/null || break; sleep 0.1; done
+  wait "$pid"
+  sleep 0.3
+  alive=no
+  for p in $kids; do
+    st=$(awk '/^State:/ { print $2 }' "/proc/$p/status" 2>/dev/null)
+    [[ -n $st && $st != Z ]] && alive=yes
+  done
+  pkill -KILL -f "$FAKE" 2>/dev/null
+  [[ $alive == no ]] && (( ($(date +%s%N) - t0) / 1000000 < 5000 ))
+}
+check "SIGTERM during the first-login build: the worker and its whole child tree exit promptly" term_stops_build_tree
+
+no_second_overlay() {
+  ! grep -qE '^[[:space:]]*(python3?|exec).*loading\.py' "$script" && ! grep -q -- '--setup' "$script"
+}
+check "first-login.sh never launches loading.py: only loading.sh opens the loading screen" no_second_overlay
 
 printf '\n%d passed, %d failed\n' "$passed" "$failed"
 (( failed == 0 ))
