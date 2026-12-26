@@ -579,13 +579,7 @@ def run_gui(anchor=None):
         return 1
 
     dg.init(dg.PANEL_CLASS if anchor else dg.APP_CLASS)
-    provider = Gtk.CssProvider()
-    provider.load_from_data(EXTRA_CSS.format(**dg.palette()).encode("utf-8"))
-    screen = Gdk.Screen.get_default()
-    if screen is not None:
-        Gtk.StyleContext.add_provider_for_screen(
-            screen, provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 1
-        )
+    dg.add_extra_css(EXTRA_CSS.format(**dg.palette()))
 
     app = NetworkManagerWindow(dg, Gtk, Gdk, GLib, anchor=anchor)
     app.show_all()
@@ -595,11 +589,10 @@ def run_gui(anchor=None):
 
 class NetworkManagerWindow:
     def __init__(self, dg, Gtk, Gdk, GLib, anchor=None):
-        self.dg, self.Gtk, self.Gdk, self.GLib = dg, Gtk, Gdk, GLib
+        self.dg, self.Gtk, self.GLib = dg, Gtk, GLib
         self.busy = False
         self.state = None
         self._suppress_wifi_signal = False
-        self.anchor = anchor
 
         if anchor:
             self.win = dg.open_settings_window(
@@ -614,23 +607,12 @@ class NetworkManagerWindow:
         self.rescan_btn.connect("clicked", self.on_rescan)
         self.win.header.pack_end(self.rescan_btn)
 
-        wifi_hdr = Gtk.Box(spacing=6)
-        wifi_lbl = Gtk.Label(label="Wi-Fi")
-        dg.style(wifi_lbl, "nm-muted")
-        self.wifi_switch = Gtk.Switch()
-        self.wifi_switch.set_valign(Gtk.Align.CENTER)
-        self.wifi_switch.connect("state-set", self.on_wifi_switch)
-        wifi_hdr.pack_start(wifi_lbl, False, False, 0)
-        wifi_hdr.pack_start(self.wifi_switch, False, False, 0)
+        wifi_hdr, self.wifi_switch = dg.header_switch("Wi-Fi", self.on_wifi_switch,
+                                                     label_class="nm-muted")
         self.wifi_hdr = wifi_hdr
         self.win.header.pack_end(wifi_hdr)
 
-        self.scroll = Gtk.ScrolledWindow()
-        self.scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-        self.body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
-        self.body.set_margin_bottom(8)
-        self.scroll.add(self.body)
-        self.win.content.pack_start(self.scroll, True, True, 0)
+        self.scroll, self.body = dg.scrolled_card_list(self.win, margin_bottom=8)
 
         self.win.set_status("Loading network status…")
         self.refresh(rescan=False)
@@ -787,9 +769,7 @@ class NetworkManagerWindow:
         self.body.show_all()
 
     def _add_section_header(self, title):
-        lbl = self.Gtk.Label(label=title, xalign=0)
-        self.dg.style(lbl, "nm-section-title")
-        self.body.pack_start(lbl, False, False, 0)
+        self.dg.add_section_title(self.body, title)
 
     def _empty_card(self, message, button_label=None, callback=None):
         Gtk = self.Gtk

@@ -206,20 +206,10 @@ class BluetoothWindow:
             self.win = dg.SettingsWindow("Bluetooth", 720, 640, subtitle="Loading…")
         self.win.add_header_button("Scan", self.on_scan, suggested=True, at_start=True)
 
-        power_box = Gtk.Box(spacing=6)
-        power_lbl = Gtk.Label(label="Power")
-        self.power_switch = Gtk.Switch()
-        self.power_switch.set_valign(Gtk.Align.CENTER)
-        self.power_switch.connect("state-set", self.on_power)
-        power_box.pack_start(power_lbl, False, False, 0)
-        power_box.pack_start(self.power_switch, False, False, 0)
+        power_box, self.power_switch = dg.header_switch("Power", self.on_power)
         self.win.header.pack_end(power_box)
 
-        self.scroll = Gtk.ScrolledWindow()
-        self.scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-        self.body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
-        self.scroll.add(self.body)
-        self.win.content.pack_start(self.scroll, True, True, 0)
+        self.scroll, self.body = dg.scrolled_card_list(self.win)
         self.refresh(scan=False)
 
     def show_all(self):
@@ -310,8 +300,8 @@ class BluetoothWindow:
         self.body.show_all()
 
     def _section(self, title):
-        lbl = self.Gtk.Label(label=title, xalign=0)
-        self.body.pack_start(lbl, False, False, 0)
+        # Bluetooth section titles were never given the nm-section-title style; keep that.
+        self.dg.add_section_title(self.body, title, css_class=None)
 
     def _empty(self, message, button_label=None, callback=None):
         Gtk = self.Gtk

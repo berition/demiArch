@@ -1760,11 +1760,7 @@ def show_identify_overlays(plan, standalone=True):
     if standalone:
         dg.init()
     pal = dg.palette()
-    provider = Gtk.CssProvider()
-    provider.load_from_data(extra_displays_css(pal).encode("utf-8"))
-    screen = Gdk.Screen.get_default()
-    if screen is not None:
-        Gtk.StyleContext.add_provider_for_screen(screen, provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 1)
+    dg.add_extra_css(extra_displays_css(pal))
 
     display = Gdk.Display.get_default()
     gdk_monitors = []
@@ -1853,11 +1849,7 @@ def run_gui():
 
     dg.init()
     pal = dg.palette()
-    extra_provider = Gtk.CssProvider()
-    extra_provider.load_from_data(extra_displays_css(pal).encode("utf-8"))
-    screen = Gdk.Screen.get_default()
-    if screen is not None:
-        Gtk.StyleContext.add_provider_for_screen(screen, extra_provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 1)
+    dg.add_extra_css(extra_displays_css(pal))
 
     class MonitorCanvas(Gtk.DrawingArea):
         def __init__(self, app_win):
