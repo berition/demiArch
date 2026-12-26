@@ -21,6 +21,35 @@ CLI usage (also reachable through ~/.config/hypr/bar.sh):
   demiarch-bar.py geometry [--address A] [--json]    query taskbar pill screen geometry
   demiarch-bar.py reset [--dry-run]                  reset bar settings to defaults
 """
+import signal
+import sys
+
+_EARLY_SIGNALS_SEEN = set()
+
+
+
+def install_early_signal_guards():
+    """Catch reload/toggle/RT signals before imports/GTK so early signals never kill the bar."""
+    def _record(signum, _frame):
+        _EARLY_SIGNALS_SEEN.add(signum)
+
+    for sig in (
+        signal.SIGUSR1,
+        signal.SIGUSR2,
+        signal.SIGHUP,
+        SIG_UPDATES,
+        SIG_MODE,
+        SIG_APPMENU,
+    ):
+        try:
+            signal.signal(sig, _record)
+        except (OSError, ValueError):
+            pass
+
+
+if __name__ == "__main__" and "run" in sys.argv[1:]:
+    install_early_signal_guards()
+
 import argparse
 import copy
 import ctypes
@@ -29,10 +58,8 @@ import json
 import math
 import os
 import re
-import signal
 import socket
 import subprocess
-import sys
 import tempfile
 import threading
 import time
@@ -2656,27 +2683,6 @@ SNI_WATCHER_XML = """
 </node>
 """
 
-
-_EARLY_SIGNALS_SEEN = set()
-
-
-def install_early_signal_guards():
-    """Catch reload/toggle/RT signals before GTK imports so early signals never kill the bar."""
-    def _record(signum, _frame):
-        _EARLY_SIGNALS_SEEN.add(signum)
-
-    for sig in (
-        signal.SIGUSR1,
-        signal.SIGUSR2,
-        signal.SIGHUP,
-        SIG_UPDATES,
-        SIG_MODE,
-        SIG_APPMENU,
-    ):
-        try:
-            signal.signal(sig, _record)
-        except (OSError, ValueError):
-            pass
 
 
 def discover_hyprland_signature(rt_dir=None):
