@@ -5,15 +5,18 @@
 #
 #   1. gets this computer online (a Wi-Fi picker, or "I plugged in a cable"),
 #   2. sets the clock and refreshes the Arch signing keys, so an old stick still works,
-#   3. downloads the newest demiArch install.sh (or the one from a chosen release) and runs it.
+#   3. checks the bundled demiArch install.sh against its recorded SHA-256 and runs it.
 #
-# install.sh already downloads the pinned demiArch release and checks its SHA-256, so this
-# stick never contains the installer itself and never needs to be flashed again.
+# iso/build.sh puts install.sh and install.sh.sha256 on this stick, so nothing is downloaded
+# from a mutable branch and run as root. The bundled install.sh downloads the pinned release
+# (or a chosen release tag) and verifies its tarball checksum.
 #
 #   demiarch-live                   guided start (also: demiarch-install)
-#   demiarch-live --channel staging use the install.sh from the staging branch
-#   demiarch-live --channel main    use the newest install.sh on main (stable)
-#   demiarch-live --version v0.1.4  use the install.sh published with that release
+#   demiarch-live --channel main    use the bundled install.sh on the stable channel
+#   demiarch-live --channel staging --allow-unverified
+#                                   download and run install.sh from the staging branch
+#   demiarch-live --version v0.1.4  pass --version v0.1.4 to the bundled install.sh
+#   demiarch-live --allow-unverified allow unverified branch downloads (staging)
 #   demiarch-live --list-versions   print the recent release tags and stop
 #   demiarch-live --plain           no full-screen pages, plain questions on a line
 #   demiarch-live -- --dry-run      options after -- go to the installer unchanged
@@ -48,6 +51,8 @@ LIVE_STEP=Connect
 LIVE_FORCE=0          # 1: show the Wi-Fi picker even though the probe says online
 LIVE_ARGS=()           # options for the installer, after --
 LIVE_TAG=''            # the release the downloaded install.sh will fetch
+LIVE_ALLOW_UNVERIFIED=0 # 1: --allow-unverified, branch builds may be downloaded
+LIVE_BRANCH_DOWNLOAD=0
 LIVE_STEP_LABELS=() LIVE_STEP_STATE=()
 S_DONE='+' S_NOW='>' S_TODO='.'   # plain marks; wizard.sh's wiz_init picks nicer ones
 
@@ -396,11 +401,27 @@ live_channel_name() {
   case $name in main|staging) printf '%s' "$name" ;; esac
 }
 
+# live_bundled_installer: the install.sh that iso/build.sh put on this stick, or nothing.
+live_bundled_installer() {
+  local dir
+  for dir in "${DEMIARCH_LIVE_BUNDLED_DIR:-}" /usr/local/share/demiarch; do
+    [[ -n $dir && -f $dir/install.sh ]] || continue
+    printf '%s\n' "$dir/install.sh"
+    return 0
+  done
+  return 1
+}
+
+# live_unverified_allowed: branch builds from the network were opted in.
+live_unverified_allowed() {
+  (( LIVE_ALLOW_UNVERIFIED )) || [[ ${DEMIARCH_ALLOW_UNVERIFIED:-} == 1 ]]
+}
+
+# live_installer_url: where a branch install.sh is downloaded from. Only used for a branch
+# chosen on purpose; the default and release tags run the bundled install.sh.
 live_installer_url() {
   if [[ $LIVE_VERSION == staging ]]; then
     printf '%s/staging/install.sh\n' "$LIVE_BASE_URL"
-  elif live_valid_version "$LIVE_VERSION"; then
-    printf '%s/refs/tags/%s/install.sh\n' "$LIVE_BASE_URL" "$LIVE_VERSION"
   else
     printf '%s/main/install.sh\n' "$LIVE_BASE_URL"
   fi
@@ -443,30 +464,75 @@ live_fetch() {
   [[ $(head -c 2 "$2") == '#!' ]] && grep -q 'release_tag=' "$2"
 }
 
-# live_download: fetch install.sh into LIVE_INSTALLER, asking before every retry. 3 = other options.
+# live_use_bundled: copy the bundled install.sh to LIVE_INSTALLER after checking it against
+# the SHA-256 recorded beside it when the ISO was built. 0 ok, 1 missing or changed.
+live_use_bundled() {
+  local bundled expected actual
+  bundled=$(live_bundled_installer) || {
+    live_log "the bundled installer is missing"
+    return 1
+  }
+  [[ -r $bundled.sha256 ]] || {
+    live_log "the bundled installer has no checksum file ($bundled.sha256)"
+    return 1
+  }
+  expected=$(awk 'NR == 1 { print $1 }' "$bundled.sha256")
+  [[ $expected =~ ^[0-9a-fA-F]{64}$ ]] || {
+    live_log "the bundled installer checksum is not a SHA-256"
+    return 1
+  }
+  cp "$bundled" "$LIVE_INSTALLER" || return 1
+  actual=$(sha256sum "$LIVE_INSTALLER" | cut -d' ' -f1)
+  if [[ ${expected,,} != "$actual" ]]; then
+    live_log "the bundled installer does not match its checksum (expected $expected, got $actual)"
+    rm -f "$LIVE_INSTALLER"
+    return 1
+  fi
+  if ! [[ $(head -c 2 "$LIVE_INSTALLER") == '#!' ]] || ! grep -q 'release_tag=' "$LIVE_INSTALLER"; then
+    live_log "the bundled installer is not an install.sh"
+    return 1
+  fi
+  chmod 700 "$LIVE_INSTALLER"
+  live_log "using the bundled installer $bundled (SHA-256 $actual)"
+  return 0
+}
+
+# live_download: prepare install.sh in LIVE_INSTALLER, asking before every retry.
+# By default, and for a chosen release tag or the stable channel, this is the install.sh
+# bundled on the stick and checked against its recorded SHA-256; nothing is downloaded or
+# run from a mutable branch. A chosen release tag is passed on as --version, and the bundled
+# install.sh checks that release's tarball. A branch (staging, or main chosen as a branch
+# download) is only downloaded when unverified builds were opted in. 3 = other options.
 live_download() {
   LIVE_STEP=Download
   local url
-  url=$(live_installer_url)
+  if [[ $LIVE_VERSION == staging ]] || [[ $LIVE_VERSION == main && $LIVE_BRANCH_DOWNLOAD == 1 ]]; then
+    if ! live_unverified_allowed; then
+      live_message Download "Branch builds are not verified"         "The $LIVE_VERSION branch changes over time and has no published checksum, so this stick does not download and run its installer as root unless you allow unverified builds. Start again with --allow-unverified to do that, or install the release bundled on this stick."         Back
+      return 3
+    fi
+    url=$(live_installer_url)
+  else
+    LIVE_STEP_LABELS=("Checking the bundled demiArch installer") LIVE_STEP_STATE=(run)
+    live_show_steps "Getting the installer"       "This stick contains the installer, checked against the checksum recorded when it was built."
+    if live_use_bundled; then
+      LIVE_TAG=$(sed -n 's/^ *local -r release_tag=\(v[^ ]*\).*/\1/p' "$LIVE_INSTALLER" | head -n 1)
+      live_log "bundled installer installs ${LIVE_TAG:-an unknown release} unless a version is chosen"
+      return 0
+    fi
+    live_message Download "The installer on this stick can't be used"       "The install.sh bundled on this stick is missing or does not match its checksum, so it was not run. Download the ISO again and check its checksum. The details are in $LIVE_LOG."       Back
+    return 3
+  fi
   while true; do
     LIVE_STEP_LABELS=("Downloading the demiArch installer") LIVE_STEP_STATE=(run)
-    live_show_steps "Getting the installer" \
-      "This stick doesn't contain the installer. It downloads the newest one, so it never goes out of date."
-    live_log "fetching $url"
+    live_show_steps "Getting the installer"       "Downloading the installer from the $LIVE_VERSION branch. This is an unverified build, allowed on purpose."
+    live_log "fetching $url (unverified branch build allowed on purpose)"
     if live_fetch "$url" "$LIVE_INSTALLER"; then
       LIVE_TAG=$(sed -n 's/^ *local -r release_tag=\(v[^ ]*\).*/\1/p' "$LIVE_INSTALLER" | head -n 1)
       live_log "installer downloaded, it installs ${LIVE_TAG:-an unknown release}"
-      if live_valid_version "$LIVE_VERSION" && [[ -n $LIVE_TAG && $LIVE_TAG != "$LIVE_VERSION" ]]; then
-        live_message Download "Which release will be installed" \
-          "You picked $LIVE_VERSION. The installer published with it downloads demiArch $LIVE_TAG, so that is what you will get. (A release's installer script names the release before it.)" \
-          Continue
-      fi
       return 0
     fi
-    live_menu Download "Couldn't download the installer" \
-      "The download failed. Check that the internet connection still works, then try again. The details are in $LIVE_LOG." 0 \
-      "Try again|Download it once more" "Check the Wi-Fi|Pick a network again" \
-      "More options|Restart, power off or open a rescue shell" || return 3
+    live_menu Download "Couldn't download the installer"       "The download failed. Check that the internet connection still works, then try again. The details are in $LIVE_LOG." 0       "Try again|Download it once more" "Check the Wi-Fi|Pick a network again"       "More options|Restart, power off or open a rescue shell" || return 3
     case $WIZ_CHOICE in
       0) ;;
       1) LIVE_FORCE=1; live_connect || return $? ;;
@@ -534,7 +600,7 @@ live_welcome() {
   LIVE_STEP=Connect
   [[ -z $LIVE_VERSION ]] || return 0
   live_menu Connect "Welcome to demiArch" \
-"This stick installs Arch Linux with a ready-to-use desktop. It downloads the newest installer from the internet, so it's always up to date.
+"This stick installs Arch Linux with a ready-to-use desktop. It checks the bundled installer against its recorded checksum and downloads the verified demiArch release.
 
 Nothing on this computer is changed until the last step of the installer, where you confirm." \
     0 "Install demiArch|Recommended" \
@@ -595,6 +661,11 @@ live_run_installer() {
     [[ -n $line ]] && choice_args+=("$line")
   done < <(live_choice_args)
   run_args=("${choice_args[@]}" "${LIVE_ARGS[@]}")
+  # A branch build was allowed on purpose; the installer it starts needs the same opt-in
+  # before it downloads that branch's tarball.
+  if [[ $LIVE_VERSION == staging ]] && live_unverified_allowed; then
+    export DEMIARCH_ALLOW_UNVERIFIED=1
+  fi
   live_log "starting the installer ${run_args[*]}"
   local rc=0
   if (( keep_tui )); then
@@ -657,6 +728,7 @@ live_main() {
     case $1 in
       -h|--help) live_usage; return 0 ;;
       --plain|--no-tui) LIVE_PLAIN=1 ;;
+      --allow-unverified) LIVE_ALLOW_UNVERIFIED=1 ;;
       --list-versions) live_list_releases; return $? ;;
       --channel|--channel=*)
         local channel_value=''

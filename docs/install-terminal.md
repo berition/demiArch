@@ -51,6 +51,14 @@ demiarch-netinstall-x86_64.iso: OK
 If it says `FAILED`, delete both files and download them again. Do not flash
 an image that failed the check.
 
+The ISO and its checksum file are also covered by a GitHub build provenance
+attestation, made by the *Build ISO* workflow. With the GitHub CLI installed,
+this checks that the image was built by that workflow:
+
+```
+gh attestation verify demiarch-netinstall-x86_64.iso --repo berition/demiArch
+```
+
 ### 3. Find the USB stick
 
 Writing the image erases the whole stick, so make sure you pick the right
