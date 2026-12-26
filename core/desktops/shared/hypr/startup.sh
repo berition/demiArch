@@ -340,14 +340,14 @@ workspace_count_cmd() {
 # silent keeps the session on the workspace it already started on.
 # Hyprland's exec workspace rule follows only the process it started, so an app that opens its
 # window from a child process (a wrapper script, a splash or updater, Electron) misses it and
-# opens on the active workspace (#242). With NONCE, the command runs with
-# DEMIARCH_STARTUP_PLACE=<workspace>:<nonce> in its environment. Child processes inherit it, and
-# place_windows moves the windows of processes that carry this nonce.
+# opens on the active workspace (#242). With NONCE, the command runs through
+# "startup.sh run-marked WORKSPACE NONCE COMMAND", which records the processes it starts for
+# this launch, and place_windows moves the windows those processes open.
 launch_one() {
-  local cmd=$1 workspace=$2 nonce=${3:-} quoted dispatch
+  local cmd=$1 workspace=$2 nonce=${3:-} quoted dispatch script
   if [[ $workspace != current && -n $nonce ]]; then
-    # env runs the command itself, so the process Hyprland starts stays the same one.
-    cmd="env DEMIARCH_STARTUP_PLACE=$workspace:$nonce $cmd"
+    printf -v script '%q' "$here/startup.sh"
+    cmd="bash $script run-marked $workspace $nonce $(shell_quote "$cmd")"
   fi
   quoted=$(lua_quote "$cmd") || die "cannot quote the command"
   if [[ $workspace == current ]]; then
@@ -358,9 +358,143 @@ launch_one() {
   hyprctl dispatch "$dispatch" >/dev/null
 }
 
+# shell_quote STRING: STRING as one shell word.
+shell_quote() {
+  local q
+  printf -v q '%q' "$1"
+  printf '%s' "$q"
+}
+
 # client_addresses: the addresses of the windows open now, one per line.
 client_addresses() {
   hyprctl clients -j 2>/dev/null | jq -r '.[] | .address // empty' 2>/dev/null || true
+}
+
+# place_dir NONCE: where run-marked records the processes of the apply with NONCE.
+place_dir() {
+  printf '%s' "${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}/demiarch-startup-place-$1"
+}
+
+# run_marked WORKSPACE NONCE COMMAND: run COMMAND with DEMIARCH_STARTUP_PLACE=<workspace>:<nonce>
+# in its environment, and record this launch's processes (pid and start time) in place_dir, so
+# place_windows can tell which windows belong to it.
+# The environment marker alone is not enough: Electron apps such as Vesktop rewrite their
+# process title over their environment, so /proc/PID/environ no longer shows the marker, and
+# their windows stayed on the active workspace. The launcher makes itself a child subreaper, so
+# even an app that forks and lets its starter exit stays its descendant, and it keeps recording
+# its descendants while it runs. It exits once the command and every process it started end.
+run_marked() {
+  local ws=${1:-} nonce=${2:-} command=${3:-} dir
+  valid_workspace_num "$ws" && [[ $nonce =~ ^[0-9]+$ && -n $command ]] || return 0
+  dir=$(place_dir "$nonce")
+  mkdir -p "$dir" 2>/dev/null || exec env "DEMIARCH_STARTUP_PLACE=$ws:$nonce" bash -c "$command"
+  if ! command -v python3 >/dev/null 2>&1; then
+    printf '%s %s\n' "$ws" "$(proc_starttime $$)" > "$dir/$$"
+    DEMIARCH_STARTUP_PLACE=$ws:$nonce bash -c "$command"
+    return $?
+  fi
+  DEMIARCH_PLACE_DIR=$dir DEMIARCH_PLACE_WS=$ws DEMIARCH_STARTUP_PLACE=$ws:$nonce \
+    python3 -c '
+import ctypes, os, signal, subprocess, sys, time
+
+directory = os.environ["DEMIARCH_PLACE_DIR"]
+workspace = os.environ["DEMIARCH_PLACE_WS"]
+command = sys.argv[1]
+
+def starttime(pid):
+    try:
+        data = open("/proc/%d/stat" % pid, "rb").read().decode("utf-8", "replace")
+    except OSError:
+        return ""
+    fields = data[data.rfind(")") + 2:].split()
+    return fields[19] if len(fields) > 19 else ""
+
+def record(pid):
+    started = starttime(pid)
+    if not started:
+        return
+    path = os.path.join(directory, str(pid))
+    try:
+        try:
+            with open(path) as f:
+                if f.read().split() == [workspace, started]:
+                    return
+        except OSError:
+            pass
+        tmp = "%s.%d.tmp" % (path, os.getpid())
+        with open(tmp, "w") as f:
+            f.write("%s %s\n" % (workspace, started))
+        os.replace(tmp, path)
+    except OSError:
+        pass
+
+def children_map():
+    kids = {}
+    for name in os.listdir("/proc"):
+        if not name.isdigit():
+            continue
+        try:
+            for line in open("/proc/%s/status" % name):
+                if line.startswith("PPid:"):
+                    kids.setdefault(int(line.split()[1]), []).append(int(name))
+                    break
+        except (OSError, ValueError, IndexError):
+            continue
+    return kids
+
+def record_descendants():
+    kids = children_map()
+    todo, seen = [os.getpid()], {os.getpid()}
+    while todo:
+        pid = todo.pop()
+        for child in kids.get(pid, []):
+            if child not in seen:
+                seen.add(child)
+                record(child)
+                todo.append(child)
+    return len(seen) - 1
+
+# Become a child subreaper, so orphaned descendants are reparented here instead of to init.
+try:
+    ctypes.CDLL(None, use_errno=True).prctl(36, 1, 0, 0, 0)
+except Exception:
+    pass
+
+record(os.getpid())
+status = 0
+try:
+    child = subprocess.Popen(["bash", "-c", command])
+except OSError:
+    child = None
+    status = 127
+if child is not None:
+    record(child.pid)
+    # Pass termination on to the command, as running it directly would.
+    for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+        signal.signal(sig, lambda s, _f: child.send_signal(s))
+    status = child.wait()
+    for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+        signal.signal(sig, signal.SIG_DFL)
+
+# Stay while processes this launch started are still running, recording new descendants.
+while record_descendants() > 0:
+    try:
+        while os.waitpid(-1, os.WNOHANG)[0] != 0:
+            pass
+    except ChildProcessError:
+        pass
+    time.sleep(0.25)
+sys.exit(status if status >= 0 else 128 - status)
+' "$command"
+}
+
+# proc_starttime PID: the start time of PID (field 22 of /proc/PID/stat), or nothing.
+proc_starttime() {
+  local pid=$1 data fields
+  [[ $pid =~ ^[0-9]+$ ]] || return 1
+  data=$(cat "/proc/$pid/stat" 2>/dev/null) || return 1
+  read -r -a fields <<< "${data##*) }"
+  printf '%s' "${fields[19]:-}"
 }
 
 # marked_workspace PID NONCE: the workspace in PID's DEMIARCH_STARTUP_PLACE=<workspace>:<nonce>
@@ -377,9 +511,55 @@ marked_workspace() {
   return 1
 }
 
-# place_windows NONCE BEFORE: for a while after startup items launch, move each new window whose
-# process carries this launch's marker onto the marker's workspace, without switching to it.
-# Windows open before the launch, and windows without the marker, are left alone. Each window is
+# parent_pid PID: the parent of PID, or 0.
+parent_pid() {
+  local pid=$1 line
+  [[ $pid =~ ^[0-9]+$ ]] || { printf '0'; return 0; }
+  while read -r line; do
+    if [[ $line == PPid:* ]]; then
+      line=${line#PPid:}
+      printf '%s' "${line//[[:space:]]/}"
+      return 0
+    fi
+  done < "/proc/$pid/status" 2>/dev/null
+  printf '0'
+}
+
+# recorded_workspace PID NONCE: the workspace recorded by run-marked for PID, when PID was
+# started by this apply's launch. The recorded start time must match, so a reused pid does not.
+recorded_workspace() {
+  local pid=$1 nonce=$2 dir ws started
+  dir=$(place_dir "$nonce")
+  [[ $pid =~ ^[0-9]+$ && -r $dir/$pid ]] || return 1
+  read -r ws started < "$dir/$pid" || return 1
+  [[ -n $started && $started == "$(proc_starttime "$pid")" ]] || return 1
+  valid_workspace_num "$ws" || return 1
+  printf '%s' "$ws"
+}
+
+# window_workspace PID NONCE: the workspace assigned to the startup item that opened the window
+# of PID. Checks PID and its parents for a recorded process, then for the environment marker.
+window_workspace() {
+  local pid=$1 nonce=$2 ws depth=0
+  local chain=()
+  [[ $pid =~ ^[0-9]+$ ]] || return 1
+  while (( pid > 1 && depth < 64 )); do
+    chain+=("$pid")
+    ws=$(recorded_workspace "$pid" "$nonce") && { printf '%s' "$ws"; return 0; }
+    pid=$(parent_pid "$pid")
+    depth=$(( depth + 1 ))
+  done
+  for pid in "${chain[@]}"; do
+    ws=$(marked_workspace "$pid" "$nonce") && { printf '%s' "$ws"; return 0; }
+  done
+  return 1
+}
+
+# place_windows NONCE BEFORE: for a while after startup items launch, move each new window that
+# belongs to an item launched by this apply onto the item's workspace, without switching to it.
+# A window belongs to an item when its process, or one of its parents, was recorded by
+# run-marked for this apply, or carries this apply's environment marker.
+# Windows open before the launch, and windows of other processes, are left alone. Each window is
 # placed at most once, so moving it afterwards sticks. The watch ends after
 # DEMIARCH_STARTUP_PLACE_SECONDS (default 120), so windows the apps open later are not moved.
 place_windows() {
@@ -395,7 +575,7 @@ place_windows() {
     while IFS=$'\t' read -r address pid current; do
       [[ $address =~ ^0x[0-9a-fA-F]+$ ]] || continue
       [[ $seen == *$'\n'"$address"$'\n'* || $placed == *$'\n'"$address"$'\n'* ]] && continue
-      ws=$(marked_workspace "$pid" "$nonce") || continue
+      ws=$(window_workspace "$pid" "$nonce") || continue
       placed+="$address"$'\n'
       [[ $current == "$ws" ]] && continue
       hyprctl dispatch "hl.dsp.window.move({ window = \"address:$address\", workspace = \"$ws\", follow = false })" >/dev/null 2>&1 || true
@@ -403,6 +583,7 @@ place_windows() {
     (( SECONDS < deadline )) || break
     sleep 0.5
   done
+  rm -rf "$(place_dir "$nonce")" 2>/dev/null || true
 }
 
 # ───────────────────────────────────────────────────────── login theme readiness (#243) ──
@@ -565,6 +746,7 @@ case ${1:-settings} in
   workspace-count)  workspace_count_cmd "${2:-}" ;;
   apply)            shift; apply_items "$@" ;;
   place-windows)    place_windows "${2:-}" "${3:-}" ;;
+  run-marked)       run_marked "${2:-}" "${3:-}" "${4:-}" ;;
   last)             last_action ;;
   reset)            reset_items ;;
   get)              get_item "${2:-}" ;;
