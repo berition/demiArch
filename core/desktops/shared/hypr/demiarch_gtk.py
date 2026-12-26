@@ -444,32 +444,6 @@ class SettingsWindow(Gtk.Window):
             ctx.remove_class("error")
 
 
-def take_anchor(argv):
-    """Split --anchor CORNER from argv. Returns (anchor or None, remaining args)."""
-    rest = []
-    anchor = None
-    args = list(argv)
-    i = 0
-    while i < len(args):
-        item = args[i]
-        if item == "--anchor" and i + 1 < len(args):
-            value = args[i + 1]
-            i += 2
-        elif item.startswith("--anchor="):
-            value = item.split("=", 1)[1]
-            i += 1
-        else:
-            rest.append(item)
-            i += 1
-            continue
-        if value in ANCHORS and value != "center":
-            anchor = value
-        else:
-            print(f"demiarch_gtk: unknown anchor '{value}', opening as a floating window",
-                  file=sys.stderr)
-    return anchor, rest
-
-
 def panel_pidfile():
     runtime = os.environ.get("XDG_RUNTIME_DIR") or "/tmp"
     return os.path.join(runtime, f"demiarch-bar-panel.{os.getuid()}")
