@@ -30,33 +30,37 @@ In a VM, demiArch:
 
 - skips processor microcode and `linux-firmware`, because the host provides
   them;
-- **turns on software rendering for Hyprland when the VM has no NVIDIA, AMD,
-  or Intel GPU.** A virtual display adapter (VirtIO, VMware SVGA, VirtualBox
-  VMSVGA) counts as no real GPU, so this applies to a normal VM setup. It
-  writes these two lines to `/etc/demiarch/session.env`, which the login
-  screen reads before it starts Hyprland:
+- **uses software cursors in a VM that has no NVIDIA, AMD, or Intel GPU.**
+  Hardware cursors are often broken on virtual display adapters. It writes
+  `WLR_NO_HARDWARE_CURSORS=1` to `/etc/demiarch/session.env`, which the
+  login screen reads before it starts Hyprland, and the same setting to the
+  hardware layer `~/.config/hypr/hardware.lua`.
+- **checks whether the virtual display adapter has 3D acceleration, and
+  turns on software rendering only when it does not.** A VirtIO GPU counts
+  as accelerated when it negotiated VirGL (`virtio-gpu` with 3D). A VMware
+  SVGA adapter, including VirtualBox VMSVGA, counts as accelerated when its
+  driver reports 3D. Other virtual adapters (VirtIO GPU without VirGL, QXL,
+  Bochs, Cirrus, the simple framebuffer, VirtualBox VBoxVGA) and a missing
+  render node count as no 3D acceleration.
 
-  ```
-  LIBGL_ALWAYS_SOFTWARE=1
-  WLR_NO_HARDWARE_CURSORS=1
-  ```
-
-  The same settings are also written to the hardware layer
-  `~/.config/hypr/hardware.lua`, under the comment
-  `-- Virtual machine: draw with the software renderer.`
+When 3D acceleration is not clearly available, demiArch also writes
+`LIBGL_ALWAYS_SOFTWARE=1` to `/etc/demiarch/session.env` and to
+`~/.config/hypr/hardware.lua`, under the comment
+`-- Virtual machine: draw with the software renderer.` When the virtual GPU
+has 3D acceleration, that line is left out, and the hardware layer uses the
+comment `-- Virtual machine: the virtual GPU has 3D acceleration.`
 
 Software rendering draws every frame on the CPU. The desktop works, but
-animations, blur, and moving windows are slower than with a GPU. This is the
-main reason a VM feels less smooth than bare metal.
+animations, blur, and moving windows are slower than with a GPU. With 3D
+acceleration, Hyprland can use the virtual GPU instead.
 
-These lines are written even when the hypervisor offers 3D acceleration
-(VirGL, VMware or VirtualBox 3D), so turning on 3D acceleration in the
-hypervisor alone does not make Hyprland use it. `/etc/demiarch/session.env`
-is generated again whenever the Hyprland setup runs, including during
-`demiarch update` and `demiarch converge`, so editing it by hand does not
-last. There is no demiArch setting to switch this off. A VM with a real
+`/etc/demiarch/session.env` is generated again whenever the Hyprland setup
+runs, including during `demiarch update` and `demiarch converge`, so editing
+it by hand does not last. An existing `hardware.lua` is left in place, except
+that the software renderer lines are removed from it when they no longer
+apply. There is no demiArch setting to switch this by hand. A VM with a real
 NVIDIA, AMD, or Intel GPU passed through to it is treated as real graphics
-and does not get software rendering.
+and does not get the virtual machine settings.
 
 ## Hypervisors and graphics
 
@@ -69,9 +73,8 @@ This is the setup with the fewest surprises on a Linux host.
 - Video: **VirtIO** video.
 - Display: **SPICE**. If you want to try 3D acceleration, turn on
   **3D acceleration** on the VirtIO video device and **OpenGL** on the SPICE
-  display, and use a local SPICE viewer. See the software rendering note
-  above: demiArch still starts Hyprland with `LIBGL_ALWAYS_SOFTWARE=1` in a
-  VM without a passed-through GPU.
+  display, and use a local SPICE viewer. When the guest sees VirGL,
+  demiArch leaves `LIBGL_ALWAYS_SOFTWARE` unset so Hyprland can use it.
 - Disk: **VirtIO**.
 - Network: **virtio** (`virtio-net`).
 - CPU: **host-passthrough**, so the guest sees the host CPU's features.
@@ -162,8 +165,8 @@ need those tools; install them with `demiarch install` if you want them.
 
 **Noticeably smoother on bare metal**
 
-- Animations, blur, window movement, and resizing, because Hyprland uses the
-  real GPU instead of software rendering.
+- Animations, blur, window movement, and resizing. A real GPU is smoother
+  than a virtual GPU, and much smoother than software rendering.
 - Video playback and games.
 - Multi-monitor setups, high refresh rates, and fractional scaling on real
   displays.
