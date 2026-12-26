@@ -960,6 +960,20 @@ def _setup_rgba_window(win, Gdk):
         win.get_style_context().add_class("opaque-fallback")
 
 
+def _import_demiarch_gtk():
+    try:
+        import demiarch_gtk
+        return demiarch_gtk
+    except Exception:
+        return None
+
+
+def _hide_bar_button_overlay(owner):
+    dg = _import_demiarch_gtk()
+    if dg is not None:
+        dg.hide_bar_button_overlay(owner)
+
+
 class _UpdaterBackdrop:
     """Fullscreen transparent layer-shell click catcher matching demiarch_gtk._PanelBackdrop.
 
@@ -1934,6 +1948,7 @@ class UpdaterWindow:
     def _on_win_destroy(self, *_args):
         self._cancel_focus_out_timer()
         self._destroy_backdrop()
+        _hide_bar_button_overlay(self)
 
     def _on_key_press(self, _win, event):
         if event.keyval == self.Gdk.KEY_Escape and self.state in ("initial", "complete", "up-to-date", "error"):
@@ -1953,6 +1968,7 @@ class UpdaterWindow:
         self._closed = True
         self._cancel_focus_out_timer()
         self._destroy_backdrop()
+        _hide_bar_button_overlay(self)
         self._stop_pulse()
         cleanup_askpass_wrapper(self.askpass_wrapper)
         self.askpass_wrapper = None
@@ -1988,6 +2004,11 @@ class UpdaterWindow:
                 self._backdrop.show()
             else:
                 self._backdrop.hide()
+        if self.anchor != "center" and self._using_layer_shell:
+            # Keep the clicked updates button visible above the corner panel (#354).
+            dg = _import_demiarch_gtk()
+            if dg is not None:
+                dg.show_bar_button_overlay(self, self.anchor, self.request_close)
         self._sync_window_geometry()
 
 

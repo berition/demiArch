@@ -1903,8 +1903,51 @@ def _sanitized_spawn_env(env=None):
     return clean
 
 
-def _spawn_detached(cmd):
+# ── Clicked bar button record for corner menus (#354) ─────────────────────────────────────
+#
+# Corner menus and panels open flush in the screen corner, over the bar button that opened
+# them. Before starting such a menu the bar saves a picture of that button's pill and the
+# pill's screen rectangle to $XDG_RUNTIME_DIR/demiarch-bar/menu-source.json (+ .png), and
+# passes the record path in DEMIARCH_BAR_MENU_SOURCE. The menu shows the picture on a small
+# overlay placed exactly over the pill, so the clicked button stays visible and crisp while
+# the rest of the screen is blurred. Menus opened by keybind carry no record path.
+
+BAR_MENU_SOURCE_ENV = "DEMIARCH_BAR_MENU_SOURCE"
+
+
+def bar_menu_source_path():
+    return os.path.join(bar_runtime_dir(), "menu-source.json")
+
+
+def bar_menu_source_image_path():
+    return os.path.join(bar_runtime_dir(), "menu-source.png")
+
+
+def bar_pill_screen_origin(edge, monitor_geom, bar_window_height):
+    """Screen (x, y) of a bar window's top-left corner.
+
+    monitor_geom is the monitor's logical geometry (x, y, width, height). The top bar starts
+    at the monitor's top edge; the bottom bar ends at the monitor's bottom edge.
+    """
+    mx, my, _mw, mh = (int(v) for v in monitor_geom)
+    if edge == "top":
+        return mx, my
+    return mx, my + mh - int(bar_window_height)
+
+
+def clear_bar_menu_source():
+    for path in (bar_menu_source_path(), bar_menu_source_image_path()):
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+
+
+def _spawn_detached(cmd, extra_env=None):
     try:
+        env = _sanitized_spawn_env()
+        if extra_env:
+            env.update(extra_env)
         subprocess.Popen(
             cmd,
             stdin=subprocess.DEVNULL,
@@ -1912,7 +1955,7 @@ def _spawn_detached(cmd):
             stderr=subprocess.DEVNULL,
             close_fds=True,
             start_new_session=True,
-            env=_sanitized_spawn_env(),
+            env=env,
         )
     except OSError:
         pass
@@ -3518,8 +3561,11 @@ def run_bar_daemon():
                 apps_btn.set_label("dA")
             apps_btn.connect(
                 "clicked",
-                lambda *_: _spawn_detached(
-                    [os.path.join(config_home(), "hypr", "launcher.sh"), "--anchor", "southwest"]
+                lambda btn: self._open_bar_menu(
+                    btn,
+                    "apps",
+                    "southwest",
+                    [os.path.join(config_home(), "hypr", "launcher.sh"), "--anchor", "southwest"],
                 ),
             )
             return apps_btn
@@ -3542,8 +3588,11 @@ def run_bar_daemon():
             settings_btn.set_tooltip_text("demiArch settings")
             settings_btn.connect(
                 "clicked",
-                lambda *_: _spawn_detached(
-                    [os.path.join(config_home(), "hypr", "settings.sh"), "--anchor", "northwest"]
+                lambda btn: self._open_bar_menu(
+                    btn,
+                    "settings",
+                    "northwest",
+                    [os.path.join(config_home(), "hypr", "settings.sh"), "--anchor", "northwest"],
                 ),
             )
             left_pill.inner.pack_start(settings_btn, False, False, 0)
@@ -3571,8 +3620,11 @@ def run_bar_daemon():
             date_btn.get_style_context().add_class("demiarch-clock-date")
             date_btn.connect(
                 "clicked",
-                lambda *_: _spawn_detached(
-                    [os.path.join(config_home(), "hypr", "calendar-panel.py")]
+                lambda btn: self._open_bar_menu(
+                    btn,
+                    "calendar",
+                    "calendar",
+                    [os.path.join(config_home(), "hypr", "calendar-panel.py")],
                 ),
             )
             time_btn = Gtk.Button(label=format_time_card())
@@ -3581,8 +3633,11 @@ def run_bar_daemon():
             time_btn.get_style_context().add_class("demiarch-clock-time")
             time_btn.connect(
                 "clicked",
-                lambda *_: _spawn_detached(
-                    [os.path.join(config_home(), "hypr", "calendar-panel.py")]
+                lambda btn: self._open_bar_menu(
+                    btn,
+                    "calendar",
+                    "calendar",
+                    [os.path.join(config_home(), "hypr", "calendar-panel.py")],
                 ),
             )
             center_pill.inner.pack_start(date_btn, False, False, 0)
@@ -3595,8 +3650,11 @@ def run_bar_daemon():
             power_btn.set_tooltip_text("Lock, log out, restart or shut down")
             power_btn.connect(
                 "clicked",
-                lambda *_: _spawn_detached(
-                    [os.path.join(config_home(), "hypr", "power.sh"), "--anchor", "northeast"]
+                lambda btn: self._open_bar_menu(
+                    btn,
+                    "power",
+                    "northeast",
+                    [os.path.join(config_home(), "hypr", "power.sh"), "--anchor", "northeast"],
                 ),
             )
             right_pill.inner.pack_start(power_btn, False, False, 0)
@@ -3658,7 +3716,9 @@ def run_bar_daemon():
             upd_btn.set_visible(False)
             upd_btn.connect(
                 "clicked",
-                lambda *_: _spawn_detached(updates_click_cmd("bottom")),
+                lambda btn: self._open_bar_menu(
+                    btn, "updates", "southeast", updates_click_cmd("bottom")
+                ),
             )
             upd_btn.connect("button-press-event", self._on_updates_button_press)
 
@@ -3670,8 +3730,11 @@ def run_bar_daemon():
             )
             audio_btn.connect(
                 "clicked",
-                lambda *_: _spawn_detached(
-                    [os.path.join(config_home(), "hypr", "sound.sh"), "--anchor", "southeast"]
+                lambda btn: self._open_bar_menu(
+                    btn,
+                    "audio",
+                    "southeast",
+                    [os.path.join(config_home(), "hypr", "sound.sh"), "--anchor", "southeast"],
                 ),
             )
             audio_btn.connect("button-press-event", self._on_audio_button_press)
@@ -3687,12 +3750,15 @@ def run_bar_daemon():
             net_btn.set_tooltip_text("Click to change the network")
             net_btn.connect(
                 "clicked",
-                lambda *_: _spawn_detached(
+                lambda btn: self._open_bar_menu(
+                    btn,
+                    "network",
+                    "southeast",
                     [
                         os.path.join(config_home(), "hypr", "network-manager.sh"),
                         "--anchor",
                         "southeast",
-                    ]
+                    ],
                 ),
             )
 
@@ -3707,8 +3773,11 @@ def run_bar_daemon():
             bt_btn.set_tooltip_text("Bluetooth: click to pair or connect")
             bt_btn.connect(
                 "clicked",
-                lambda *_: _spawn_detached(
-                    [os.path.join(config_home(), "hypr", "bluetooth.sh"), "--anchor", "southeast"]
+                lambda btn: self._open_bar_menu(
+                    btn,
+                    "bluetooth",
+                    "southeast",
+                    [os.path.join(config_home(), "hypr", "bluetooth.sh"), "--anchor", "southeast"],
                 ),
             )
 
@@ -3751,15 +3820,18 @@ def run_bar_daemon():
                 win.show()
             return win
 
-        def _on_updates_button_press(self, _widget, event):
+        def _on_updates_button_press(self, widget, event):
             if event.button == 3:
-                _spawn_detached(
+                self._open_bar_menu(
+                    widget,
+                    "updates",
+                    "southeast",
                     [
                         os.path.join(config_home(), "waybar", "updates.sh"),
                         "menu",
                         "--anchor",
                         "southeast",
-                    ]
+                    ],
                 )
                 return True
             return False
@@ -3970,6 +4042,97 @@ def run_bar_daemon():
                 return None
             alloc = widget.get_allocation()
             return (coords[0], coords[1], alloc.width, alloc.height)
+
+        def _pill_for_widget(self, widget):
+            w = widget
+            while w is not None:
+                if isinstance(w, PillFrame):
+                    return w
+                w = w.get_parent()
+            return None
+
+        def _record_bar_menu_source(self, widget, button, anchor):
+            """Save the clicked button's pill picture and screen rectangle (#354).
+
+            Returns the environment for the menu process, or None when nothing was saved.
+            """
+            pill = self._pill_for_widget(widget)
+            win = widget.get_toplevel() if widget is not None else None
+            if pill is None or win is None or not pill.get_visible():
+                clear_bar_menu_source()
+                return None
+            try:
+                import cairo
+            except ImportError:
+                clear_bar_menu_source()
+                return None
+            coords = pill.translate_coordinates(win, 0, 0)
+            if coords is None:
+                clear_bar_menu_source()
+                return None
+            alloc = pill.get_allocation()
+            if alloc.width <= 1 or alloc.height <= 1:
+                clear_bar_menu_source()
+                return None
+            mon = getattr(win, "_monitor", None)
+            if mon is not None and hasattr(mon, "get_geometry"):
+                geo = mon.get_geometry()
+                monitor_geom = (geo.x, geo.y, geo.width, geo.height)
+            else:
+                monitor_geom = (0, 0, 0, 0)
+            win_h = win.get_allocation().height
+            if win_h <= 1:
+                win_h = int(self.cfg["bar_height"])
+            ox, oy = bar_pill_screen_origin(pill.edge, monitor_geom, win_h)
+            scale = max(1, int(pill.get_scale_factor()))
+            image = bar_menu_source_image_path()
+            path = bar_menu_source_path()
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            surface = cairo.ImageSurface(
+                cairo.FORMAT_ARGB32, alloc.width * scale, alloc.height * scale
+            )
+            surface.set_device_scale(scale, scale)
+            cr = cairo.Context(surface)
+            # The pill draws in its own coordinates, whose origin is its allocation origin.
+            cr.translate(-alloc.x, -alloc.y)
+            pill.draw(cr)
+            fd, tmp_png = tempfile.mkstemp(prefix=".menu-source-", suffix=".png",
+                                          dir=os.path.dirname(image))
+            os.close(fd)
+            try:
+                surface.write_to_png(tmp_png)
+                os.replace(tmp_png, image)
+            except Exception:
+                try:
+                    os.unlink(tmp_png)
+                except OSError:
+                    pass
+                raise
+            record = {
+                "button": button,
+                "anchor": anchor,
+                "x": int(ox + coords[0]),
+                "y": int(oy + coords[1]),
+                "width": int(alloc.width),
+                "height": int(alloc.height),
+                "monitor_x": int(monitor_geom[0]),
+                "monitor_y": int(monitor_geom[1]),
+                "monitor": self._monitor_name(mon) if mon is not None else "",
+                "scale": scale,
+                "image": os.path.basename(image),
+                "written_at": time.time(),
+            }
+            _atomic_write_text(path, json.dumps(record, indent=2, sort_keys=True) + "\n")
+            return {BAR_MENU_SOURCE_ENV: path}
+
+        def _open_bar_menu(self, widget, button, anchor, cmd):
+            extra = None
+            try:
+                extra = self._record_bar_menu_source(widget, button, anchor)
+            except Exception:
+                clear_bar_menu_source()
+                extra = None
+            _spawn_detached(cmd, extra)
 
         def _screen_rect_for_widget(self, win, widget):
             local = self._window_rect_for_widget(win, widget)

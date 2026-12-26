@@ -1002,5 +1002,61 @@ class TestClickLaunchEnvironment(unittest.TestCase):
         self.assertEqual(kwargs["env"]["LD_PRELOAD"], "libkeep.so")
 
 
+class TestBarMenuSourceRecord(unittest.TestCase):
+    """Clicked bar button record for corner menus (#354)."""
+
+    def test_screen_origin_top_and_bottom_edges(self):
+        self.assertEqual(bar.bar_pill_screen_origin("top", (0, 0, 1920, 1080), 44), (0, 0))
+        self.assertEqual(bar.bar_pill_screen_origin("bottom", (0, 0, 1920, 1080), 44), (0, 1036))
+        # Second monitor offset.
+        self.assertEqual(
+            bar.bar_pill_screen_origin("bottom", (1920, 100, 2560, 1440), 44), (1920, 1496)
+        )
+        self.assertEqual(bar.bar_pill_screen_origin("top", (1920, 100, 2560, 1440), 44), (1920, 100))
+
+    def test_record_paths_live_in_bar_runtime_dir(self):
+        with tempfile.TemporaryDirectory() as rt:
+            with __import__("unittest").mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR": rt}):
+                self.assertEqual(
+                    bar.bar_menu_source_path(), os.path.join(rt, "demiarch-bar", "menu-source.json")
+                )
+                self.assertEqual(
+                    bar.bar_menu_source_image_path(),
+                    os.path.join(rt, "demiarch-bar", "menu-source.png"),
+                )
+
+    def test_clear_removes_record_and_picture(self):
+        with tempfile.TemporaryDirectory() as rt:
+            with __import__("unittest").mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR": rt}):
+                os.makedirs(bar.bar_runtime_dir(), exist_ok=True)
+                for path in (bar.bar_menu_source_path(), bar.bar_menu_source_image_path()):
+                    with open(path, "w", encoding="utf-8") as fh:
+                        fh.write("x")
+                bar.clear_bar_menu_source()
+                self.assertFalse(os.path.exists(bar.bar_menu_source_path()))
+                self.assertFalse(os.path.exists(bar.bar_menu_source_image_path()))
+                bar.clear_bar_menu_source()  # already gone: no error
+
+    def test_spawn_detached_passes_record_path_only_when_given(self):
+        from unittest import mock
+
+        with mock.patch.object(bar.subprocess, "Popen") as popen:
+            bar._spawn_detached(["settings.sh"], {bar.BAR_MENU_SOURCE_ENV: "/run/x/menu-source.json"})
+        self.assertEqual(
+            popen.call_args.kwargs["env"]["DEMIARCH_BAR_MENU_SOURCE"], "/run/x/menu-source.json"
+        )
+        with mock.patch.object(bar.subprocess, "Popen") as popen:
+            bar._spawn_detached(["settings.sh"])
+        self.assertNotIn("DEMIARCH_BAR_MENU_SOURCE", popen.call_args.kwargs["env"])
+
+    def test_menu_buttons_record_before_opening(self):
+        src = Path(BAR_PY).read_text(encoding="utf-8")
+        for button in ("settings", "power", "apps", "audio", "network", "bluetooth", "calendar"):
+            self.assertIn(f'"{button}",', src)
+        self.assertGreaterEqual(src.count("self._open_bar_menu("), 9)
+        self.assertIn("pill.draw(cr)", src)
+        self.assertIn("surface.set_device_scale(scale, scale)", src)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
