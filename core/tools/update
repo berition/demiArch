@@ -26,6 +26,12 @@
 #   demiarch update --no-pacman   skip the system upgrade (still converges)
 #   demiarch update --no-converge skip the rebuild (--no-rebuild does the same)
 #   demiarch update --force       also replace a git checkout that has local changes
+#   demiarch update --list        list the converge.d modules, in the order they run, and stop
+#   demiarch update --only MODULE[,MODULE...]
+#                                 in the rebuild, run only these converge.d modules, and skip
+#                                 its packages and desktop config (as converge --only)
+#   demiarch update --skip MODULE[,MODULE...]
+#                                 in the rebuild, run everything except these converge.d modules
 #
 # The steps, in order:
 #   1. demiArch itself. The newest toolbox for the ref is fetched from GitHub. A toolbox that is
@@ -972,7 +978,8 @@ main() {
     [[ $a == --choose-branch || $a == --choose-branches ]] || args+=("$a")
   done
   local url=${DEMIARCH_REPO_URL:-} ref=${DEMIARCH_REF:-} sync=1 pacman_step=1 converge=1
-  local sync_only='' rebuild_word='' choose='' ref_given=''
+  local sync_only='' rebuild_word='' choose='' ref_given='' list_hooks=''
+  local -a select_args=()
   YES='' FORCE='' SHA256='' NEW_COMMIT='' SYNC_TARGET=''
   while (( $# )); do
     case $1 in
@@ -988,6 +995,10 @@ main() {
       --no-pacman)      pacman_step=0 ;;
       --no-converge|--no-rebuild) converge=0 ;;
       --force)          FORCE=1 ;;
+      -l|--list)        list_hooks=1 ;;
+      --only|--skip)    [[ -n ${2:-} && $2 != -* ]] || die "$1 needs a module name"
+                        select_args+=("$1" "$2"); shift ;;
+      --only=*|--skip=*) select_args+=("$1") ;;
       -h|--help)        usage; return 0 ;;
       rebuild)          rebuild_word=1 ;;
       *)                warn "unknown option $1"; usage >&2; return 1 ;;
@@ -998,6 +1009,16 @@ main() {
     # "demiarch update rebuild" asks for the rebuild by name, so it runs even with --no-rebuild.
     (( converge )) || info "--no-rebuild ignored: 'update rebuild' asks for the rebuild"
     converge=1
+  fi
+  # --list only reads converge.d, so it stops here: no release lookup, no download, no sudo.
+  if [[ -n $list_hooks ]]; then
+    (( ${#select_args[@]} == 0 )) || die "--list cannot be used with --only or --skip"
+    "$DEMIARCH_ROOT/tools/converge" --list
+    return $?
+  fi
+  if (( ${#select_args[@]} )); then
+    (( converge )) || die "--only and --skip choose converge.d modules, so they cannot be used with --no-converge"
+    [[ -z $sync_only ]] || die "--only and --skip choose converge.d modules, so they cannot be used with --sync-only"
   fi
   [[ -n $url ]] || url=$(state_repo_url)
   if [[ -n $choose ]]; then
@@ -1092,6 +1113,13 @@ main() {
   fi
   [[ -z $sync_only ]] || return 0
 
+  # Module names are checked against the toolbox that will run them, before the snapshot and
+  # the system upgrade, so a bad name stops the update before it changes the system.
+  if (( ${#select_args[@]} )); then
+    DEMIARCH_CONVERGE_CHECK=1 DEMIARCH_NO_SUDO=1 "$DEMIARCH_ROOT/tools/converge" "${select_args[@]}" \
+      || return 1
+  fi
+
   local before after session_before session_after
   before=$(watched_versions)
   # First upgrade from an older update script that did not snapshot before sync_toolbox:
@@ -1115,12 +1143,14 @@ main() {
 
   # 4. Converge to the (new) toolbox.
   local converge_rc=0
+  local -a rebuild_args=("${select_args[@]}")
+  [[ -z $DRY_RUN ]] || rebuild_args=(--dry-run "${rebuild_args[@]}")
   if (( converge )); then
     log "Rebuild"
     if (( pacman_step )); then
-      DEMIARCH_NO_SUDO=1 "$DEMIARCH_ROOT/tools/rebuild" ${DRY_RUN:+--dry-run} || converge_rc=$?
+      DEMIARCH_NO_SUDO=1 "$DEMIARCH_ROOT/tools/rebuild" "${rebuild_args[@]}" || converge_rc=$?
     else
-      DEMIARCH_NO_SUDO=1 DEMIARCH_NO_PACMAN=1 "$DEMIARCH_ROOT/tools/rebuild" ${DRY_RUN:+--dry-run} || converge_rc=$?
+      DEMIARCH_NO_SUDO=1 DEMIARCH_NO_PACMAN=1 "$DEMIARCH_ROOT/tools/rebuild" "${rebuild_args[@]}" || converge_rc=$?
     fi
   fi
   (( pacman_step )) && [[ -z $DRY_RUN ]] && snapshot_post

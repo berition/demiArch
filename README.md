@@ -516,6 +516,13 @@ Built tools:
   layer `~/.config/hypr/hardware.lua` is kept. `--profile`, `--user`,
   `--skip-packages`, and `--skip-configs` are available. Executable hooks
   in `core/converge.d/` run last, for machine-wide settings.
+  `--list` lists those modules in the order they run, and changes nothing.
+  `--only MODULE[,MODULE...]` runs only the named modules, with no packages,
+  desktop config, or saved state; `--skip MODULE[,MODULE...]` runs everything
+  except the named modules. A module can be named as `20-snapshot.sh`,
+  `20-snapshot`, or `snapshot`. An unknown or ambiguous name stops the run
+  before anything changes. `demiarch rebuild` and `demiarch update` take the
+  same three options; `demiarch update --list` only lists the modules.
 - `demiarch install` — install modules from `core/packages/`, or a plain
   package when no module exists. Official packages first; the AUR only
   when a name is not in the official repositories, and only after you
