@@ -208,6 +208,68 @@ class TestMenuCLIAndSingleInstance(unittest.TestCase):
                 os.environ["XDG_RUNTIME_DIR"] = old_runtime
 
 
+    def _fake_launcher(self, runtime, name="app-launcher.py"):
+        script = os.path.join(runtime, name)
+        with open(script, "w", encoding="utf-8") as fh:
+            fh.write("import time\ntime.sleep(30)\n")
+        proc = subprocess.Popen([sys.executable, script])
+        deadline = time.monotonic() + 3
+        while time.monotonic() < deadline and not dm._is_app_launcher(proc.pid):
+            time.sleep(0.02)
+        return proc
+
+    def test_acquire_menu_slot_dismisses_open_app_launcher(self):
+        old_runtime = os.environ.get("XDG_RUNTIME_DIR")
+        os.environ["XDG_RUNTIME_DIR"] = self.tmp
+        launcher = None
+        try:
+            launcher = self._fake_launcher(self.tmp)
+            pidfile = dm.app_launcher_pidfile()
+            self.assertEqual(os.path.basename(pidfile), f"demiarch-app-launcher.{os.getuid()}.pid")
+            with open(pidfile, "w", encoding="utf-8") as fh:
+                fh.write(f"{launcher.pid}\n")
+            result = dm.acquire_menu_slot("power", "Power", "northeast", toggle=True)
+            self.assertEqual(result, "proceed")
+            launcher.wait(timeout=3)
+            self.assertFalse(os.path.exists(pidfile))
+            self.assertEqual(dm.get_active_menu()["menu_id"], "power")
+            dm.release_menu_slot()
+        finally:
+            if launcher is not None and launcher.poll() is None:
+                launcher.kill()
+                launcher.wait(timeout=2)
+            if old_runtime is None:
+                os.environ.pop("XDG_RUNTIME_DIR", None)
+            else:
+                os.environ["XDG_RUNTIME_DIR"] = old_runtime
+
+    def test_stale_app_launcher_pidfile_is_removed_without_killing(self):
+        old_runtime = os.environ.get("XDG_RUNTIME_DIR")
+        os.environ["XDG_RUNTIME_DIR"] = self.tmp
+        other = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+        try:
+            pidfile = dm.app_launcher_pidfile()
+            # A reused pid that is alive but is not app-launcher.py must not be signalled.
+            with open(pidfile, "w", encoding="utf-8") as fh:
+                fh.write(f"{other.pid}\n")
+            self.assertFalse(dm.close_app_launcher())
+            self.assertIsNone(other.poll())
+            self.assertFalse(os.path.exists(pidfile))
+            # Garbage and dead pids are stale too.
+            with open(pidfile, "w", encoding="utf-8") as fh:
+                fh.write("not-a-pid\n")
+            self.assertEqual(dm._app_launcher_pids(), [])
+            self.assertFalse(os.path.exists(pidfile))
+        finally:
+            if other.poll() is None:
+                other.kill()
+                other.wait(timeout=2)
+            if old_runtime is None:
+                os.environ.pop("XDG_RUNTIME_DIR", None)
+            else:
+                os.environ["XDG_RUNTIME_DIR"] = old_runtime
+
+
 class TestScriptEntryPointsAndWiring(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="demiarch-menu-scripts-")
@@ -255,6 +317,11 @@ class TestScriptEntryPointsAndWiring(unittest.TestCase):
             ss = fh.read()
         self.assertIn("demiarch_menu.py", ss)
         self.assertIn("demiarch-menu", ss)
+        self.assertIn("demiarch-app-launcher", ss)
+
+        with open(os.path.join(HYPR, "launcher.sh"), encoding="utf-8") as fh:
+            launcher = fh.read()
+        self.assertIn('python3 "$here/demiarch_menu.py" close', launcher)
 
 
 class TestHeadlessXvfbRender(unittest.TestCase):

@@ -387,6 +387,71 @@ def _close_rofi_if_open():
         pass
 
 
+def app_launcher_pidfile():
+    base = os.environ.get("XDG_RUNTIME_DIR") or "/tmp"
+    return os.path.join(base, f"demiarch-app-launcher.{os.getuid()}.pid")
+
+
+def _is_app_launcher(pid):
+    """True when pid is a live process of this account running app-launcher.py."""
+    if not _pid_alive(pid):
+        return False
+    try:
+        if os.stat(f"/proc/{pid}").st_uid != os.getuid():
+            return False
+        with open(f"/proc/{pid}/cmdline", "rb") as fh:
+            args = [a.decode("utf-8", "replace") for a in fh.read().split(b"\0") if a]
+    except OSError:
+        return False
+    return any(os.path.basename(a) == "app-launcher.py" for a in args[1:])
+
+
+def _app_launcher_pids():
+    """Pids of this account's open native app drawer (app-launcher.py).
+
+    The pid file is trusted only when it still names an app-launcher.py process; a stale
+    or reused pid is dropped. Without a usable pid file, fall back to scanning /proc.
+    """
+    path = app_launcher_pidfile()
+    pids = []
+    if os.path.exists(path):
+        pid = None
+        try:
+            with open(path, encoding="utf-8") as fh:
+                pid = int(fh.read().strip())
+        except (OSError, ValueError):
+            pid = None
+        if pid is not None and _is_app_launcher(pid):
+            pids.append(pid)
+        else:
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+    if not pids:
+        try:
+            entries = os.listdir("/proc")
+        except OSError:
+            entries = []
+        for name in entries:
+            if name.isdigit() and int(name) != os.getpid() and _is_app_launcher(int(name)):
+                pids.append(int(name))
+    return pids
+
+
+def close_app_launcher():
+    """Close an open native app drawer so menus never stack on top of it."""
+    pids = _app_launcher_pids()
+    for pid in pids:
+        _terminate_pid(pid)
+    if pids:
+        try:
+            os.remove(app_launcher_pidfile())
+        except OSError:
+            pass
+    return bool(pids)
+
+
 def get_active_menu():
     data = _read_json(active_file())
     if not data:
@@ -441,6 +506,7 @@ def acquire_menu_slot(menu_id, title, anchor, toggle=True):
                 record_last(menu_id, title, anchor, "toggled_off")
                 return "toggled_off"
         _close_rofi_if_open()
+        close_app_launcher()
         _write_json(active_file(), {
             "menu_id": menu_id,
             "pid": os.getpid(),

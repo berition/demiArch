@@ -291,9 +291,19 @@ rofi_pids() {
     pgrep -u "$uid" -x rofi 2>/dev/null
     layers=$(hyprctl layers -j 2>/dev/null)
     if [[ -n $layers ]]; then
-      for pid in $(jq -r '.. | objects | select(.namespace? == "rofi" or .namespace? == "demiarch-menu") | .pid // empty' <<< "$layers" 2>/dev/null); do
+      for pid in $(jq -r '.. | objects | select(.namespace? == "rofi" or .namespace? == "demiarch-menu" or .namespace? == "demiarch-app-launcher") | .pid // empty' <<< "$layers" 2>/dev/null); do
         [[ $pid =~ ^[0-9]+$ ]] && (( pid > 1 )) && [[ $(stat -c %u "/proc/$pid" 2>/dev/null) == "$uid" ]] && echo "$pid"
       done
+    fi
+    # The native app drawer records its pid in its pid file.
+    local launcher_pidfile=${XDG_RUNTIME_DIR:-/tmp}/demiarch-app-launcher.$uid.pid launcher_pid=""
+    if [[ -f $launcher_pidfile ]]; then
+      read -r launcher_pid < "$launcher_pidfile" || true
+      if [[ $launcher_pid =~ ^[0-9]+$ ]] && (( launcher_pid > 1 )) \
+        && [[ $(stat -c %u "/proc/$launcher_pid" 2>/dev/null) == "$uid" ]] \
+        && tr '\0' '\n' < "/proc/$launcher_pid/cmdline" 2>/dev/null | grep -qx '.*app-launcher\.py'; then
+        echo "$launcher_pid"
+      fi
     fi
   } | sort -un
   return 0
@@ -328,10 +338,31 @@ wait_rofi_gone() {
 # window in the background (#280). Close this account's rofi before the screensaver windows
 # open, and wait until it is gone. SIGTERM first; if rofi is still there after about 0.5 s,
 # SIGKILL, and wait again (#239, #280).
+# close_app_launcher: close this account's native app drawer (app-launcher.py) through the pid
+# in its pid file, when that pid still runs app-launcher.py. A stale pid file is removed.
+close_app_launcher() {
+  local pidfile=${XDG_RUNTIME_DIR:-/tmp}/demiarch-app-launcher.$uid.pid pid="" _
+  [[ -f $pidfile ]] || return 0
+  read -r pid < "$pidfile" || true
+  if [[ $pid =~ ^[0-9]+$ ]] && (( pid > 1 )) \
+    && [[ $(stat -c %u "/proc/$pid" 2>/dev/null) == "$uid" ]] \
+    && tr '\0' '\n' < "/proc/$pid/cmdline" 2>/dev/null | grep -qx '.*app-launcher\.py'; then
+    kill -TERM "$pid" 2>/dev/null
+    for (( _ = 0; _ < 10; _++ )); do
+      kill -0 "$pid" 2>/dev/null || break
+      sleep 0.05
+    done
+    kill -0 "$pid" 2>/dev/null && kill -KILL "$pid" 2>/dev/null
+  fi
+  rm -f "$pidfile"
+  return 0
+}
+
 close_rofi() {
   if [[ -f $here/demiarch_menu.py ]] && command -v python3 >/dev/null 2>&1; then
     python3 "$here/demiarch_menu.py" close >/dev/null 2>&1 || true
   fi
+  close_app_launcher
   rofi_open || return 0
   signal_rofi TERM
   wait_rofi_gone 10 && return 0

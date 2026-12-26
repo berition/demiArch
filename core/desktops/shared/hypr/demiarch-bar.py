@@ -1796,13 +1796,40 @@ def read_bluetooth_status():
     return {"text": "󰂲 Off", "powered": False}
 
 
+def _sanitized_spawn_env(env=None):
+    """Copy env for a process the bar starts, without the bar's gtk-layer-shell preload.
+
+    bar.sh starts the bar with LD_PRELOAD=libgtk-layer-shell, and every child inherits it,
+    so rofi, the menu scripts and their helpers all load GTK3 through it. Menus opened from
+    a bar click do not need it: the GTK panels load gtk-layer-shell themselves with ctypes.
+    Unrelated LD_PRELOAD entries are kept, and LD_PRELOAD is dropped when none remain.
+    """
+    clean = dict(os.environ if env is None else env)
+    preload = clean.get("LD_PRELOAD")
+    if not preload:
+        return clean
+    kept = [
+        entry
+        for entry in preload.replace(" ", ":").split(":")
+        if entry and not os.path.basename(entry).startswith("libgtk-layer-shell.so")
+    ]
+    if kept:
+        clean["LD_PRELOAD"] = ":".join(kept)
+    else:
+        clean.pop("LD_PRELOAD", None)
+    return clean
+
+
 def _spawn_detached(cmd):
     try:
         subprocess.Popen(
             cmd,
+            stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
+            close_fds=True,
             start_new_session=True,
+            env=_sanitized_spawn_env(),
         )
     except OSError:
         pass

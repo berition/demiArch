@@ -292,9 +292,17 @@ rofi_closes_on_outside_click() {
   grep -q 'namespace = "^demiarch-rofi-backdrop$" }, dim_around = true, blur = true' "$hypr/rules.lua" || return 1
   grep -q 'namespace = "^rofi$" }, dim_around = true, blur = true' "$hypr/rules.lua" || return 1
   grep -q 'rofi-backdrop.sh' "$hypr/autostart.lua" || return 1
-  for f in launcher.sh power.sh settings.sh; do
-    grep -q 'rofi-backdrop.sh' "$hypr/$f" || return 1
+  # Power and Settings are native GTK3 menus (demiarch_menu.py). Each opens its own
+  # fullscreen click-catcher backdrop (namespace demiarch-menu-backdrop), and a click on it
+  # cancels the menu.
+  for f in power.sh settings.sh; do
+    grep -q 'demiarch_menu.py' "$hypr/$f" || return 1
+    ! grep -q 'rofi-backdrop.sh' "$hypr/$f" || return 1
   done
+  grep -q '^MENU_BACKDROP_NAMESPACE = "demiarch-menu-backdrop"' "$hypr/demiarch_menu.py" || return 1
+  grep -q 'win.connect("button-press-event", self._clicked)' "$hypr/demiarch_menu.py" || return 1
+  grep -q 'self._backdrop = _MenuBackdrop(self.cancel)' "$hypr/demiarch_menu.py" || return 1
+  grep -q 'namespace = "^demiarch-menu-backdrop$"' "$hypr/rules.lua" || return 1
   for d in floating tiling; do
     [[ " $(desktop_profile_links "$d") " == *" shared/hypr/rofi-backdrop.py:hypr/rofi-backdrop.py "* ]] || return 1
     [[ " $(desktop_profile_links "$d") " == *" shared/hypr/rofi-backdrop.sh:hypr/rofi-backdrop.sh "* ]] || return 1
