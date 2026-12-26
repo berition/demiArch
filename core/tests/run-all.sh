@@ -48,6 +48,7 @@ standalone=(
   test-gtk-updater
   test-updater-click-410
   test-installer-channel-200
+  test-lua55-for-loop-const
   test-ly-sessions-236
   test-magic-lamp-279
   test-native-gtk-menus
