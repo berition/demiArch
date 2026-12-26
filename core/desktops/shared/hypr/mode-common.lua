@@ -185,11 +185,11 @@ local function as_vec2(v)
 end
 
 local function as_widths(v)
-  local out, count = {}, 0
+  local count = 0
   for part in (v .. ","):gmatch("([^,]*),") do
-    part = part:match("^%s*(.-)%s*$")
-    if part ~= "" then
-      local n = tonumber(part)
+    local trimmed = part:match("^%s*(.-)%s*$")
+    if trimmed ~= "" then
+      local n = tonumber(trimmed)
       if n == nil or n <= 0 then return nil end
       count = count + 1
     end
