@@ -334,14 +334,16 @@ def read_items():
     for item in saved if isinstance(saved, list) else []:
         if not isinstance(item, dict) or not item.get("id"):
             continue
+        kind = "app" if item.get("kind") == "app" else "command"
         items.append({
             "id": str(item.get("id")),
             "enabled": item.get("enabled") is not False,
             "workspace": str(item.get("workspace") or "current"),
             "name": str(item.get("name") or ""),
             "command": str(item.get("command") or ""),
-            "kind": "app" if item.get("kind") == "app" else "command",
+            "kind": kind,
             "desktop_id": str(item.get("desktop") or ""),
+            "wait_on_login": (item.get("wait_on_login") is not False) if kind == "app" else False,
         })
     return items
 
@@ -579,6 +581,26 @@ class StartupSettings:
             row.pack_end(edit, False, False, 0)
         card.pack_start(row, False, False, 0)
 
+        if item.get("kind") == "app":
+            wait_row = Gtk.Box(spacing=8)
+            wait_label = Gtk.Label(label="Wait on login", xalign=0)
+            wait_label.set_tooltip_text(
+                "Keep the login loading screen up until this app opens a window"
+            )
+            if not item["enabled"]:
+                self.dg.style(wait_label, "demiarch-empty")
+            wait_switch = Gtk.Switch()
+            wait_switch.set_valign(Gtk.Align.CENTER)
+            wait_switch.set_active(item.get("wait_on_login", True))
+            wait_switch.set_sensitive(item["enabled"])
+            wait_switch.set_tooltip_text(
+                "Keep the login loading screen up until this app opens a window"
+            )
+            wait_switch.connect("state-set", self.on_wait_on_login, item["id"])
+            wait_row.pack_start(wait_label, True, True, 0)
+            wait_row.pack_end(wait_switch, False, False, 0)
+            card.pack_start(wait_row, False, False, 0)
+
         if item.get("kind") != "app":
             editor = Gtk.Box(spacing=8)
             name_entry = Gtk.Entry()
@@ -739,6 +761,12 @@ class StartupSettings:
         if not self.loading:
             self.apply(["enable" if state else "disable", item_id],
                        "Startup item on" if state else "Startup item off")
+        return False
+
+    def on_wait_on_login(self, _s, state, item_id):
+        if not self.loading:
+            self.apply(["wait-on-login", item_id, "on" if state else "off"],
+                       "Login waits for this app" if state else "Login skips waiting for this app")
         return False
 
     def on_workspace(self, combo, item_id):

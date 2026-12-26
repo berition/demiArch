@@ -25,6 +25,8 @@
 #   startup.sh disable ID          keep the item, but do not launch it
 #   startup.sh workspace ID N|current
 #                                  set the workspace the item opens on
+#   startup.sh wait-on-login ID on|off
+#                                  whether the login loading screen waits for a startup app
 #   startup.sh start-workspace [N] get or set the workspace the session starts on (1-10; default 3)
 #   startup.sh workspace-count [N] get or set how many workspaces show by default (1-10; default 5)
 #   startup.sh apply [--dry-run|--login]
@@ -162,7 +164,8 @@ slug_for() {
 # items_normalized: the saved items as JSON, with kind (app or command) on every item.
 # Items saved before the Startup apps / Startup commands split have no kind; they are commands.
 items_normalized() {
-  jq -c '[.[] | .kind = (if .kind == "app" then "app" else "command" end)]' <<< "$(items_json)"
+  jq -c '[.[] | .kind = (if .kind == "app" then "app" else "command" end)
+              | .wait_on_login = (if .kind == "app" then (.wait_on_login != false) else false end)]' <<< "$(items_json)"
 }
 
 items_command() {
@@ -199,7 +202,7 @@ add_app() {
   id=$(slug_for "$name")
   json=$(jq -c --arg id "$id" --arg name "$name" --arg command "$command" \
     --arg workspace "$workspace" --arg desktop "$app_id" \
-    '. + [{id: $id, name: $name, command: $command, enabled: true, workspace: $workspace, kind: "app", desktop: $desktop}]' \
+    '. + [{id: $id, name: $name, command: $command, enabled: true, workspace: $workspace, kind: "app", desktop: $desktop, wait_on_login: true}]' \
     <<< "$(items_json)")
   write_items "$json"
   log_last "add-app $id $name ($app_id) on workspace $workspace"
@@ -288,6 +291,24 @@ set_workspace() {
   json=$(jq -c --arg id "$id" --arg workspace "$workspace"     'map(if .id == $id then .workspace = $workspace else . end)' <<< "$(items_json)")
   write_items "$json"
   log_last "workspace $id $workspace"
+}
+
+set_wait_on_login() {
+  local id=${1:-} mode=${2:-} wait label json
+  need_jq
+  valid_id "$id" || die "wait-on-login needs an item id"
+  item_exists "$id" || die "there is no startup item called $id"
+  [[ $(item_kind "$id") == app ]] \
+    || die "$id is a startup command; only startup apps can wait on login"
+  case $mode in
+    on|true)   wait=true; label=on ;;
+    off|false) wait=false; label=off ;;
+    *) die "wait-on-login must be on or off" ;;
+  esac
+  json=$(jq -c --arg id "$id" --argjson wait "$wait" \
+    'map(if .id == $id then .wait_on_login = $wait else . end)' <<< "$(items_json)")
+  write_items "$json"
+  log_last "wait-on-login $id $label"
 }
 
 start_workspace_cmd() {
@@ -539,6 +560,7 @@ case ${1:-settings} in
   enable)           set_enabled "${2:-}" true ;;
   disable)          set_enabled "${2:-}" false ;;
   workspace)        set_workspace "${2:-}" "${3:-}" ;;
+  wait-on-login)    set_wait_on_login "${2:-}" "${3:-}" ;;
   start-workspace)  start_workspace_cmd "${2:-}" ;;
   workspace-count)  workspace_count_cmd "${2:-}" ;;
   apply)            shift; apply_items "$@" ;;
@@ -547,5 +569,5 @@ case ${1:-settings} in
   reset)            reset_items ;;
   get)              get_item "${2:-}" ;;
   -h|--help)        usage; exit 0 ;;
-  *) echo "startup.sh: unknown command $1 (settings, status, list, add, remove, enable, disable, workspace, start-workspace, workspace-count, apply, last, reset, get, apps, add-app, edit, items)" >&2; exit 1 ;;
+  *) echo "startup.sh: unknown command $1 (settings, status, list, add, remove, enable, disable, workspace, wait-on-login, start-workspace, workspace-count, apply, last, reset, get, apps, add-app, edit, items)" >&2; exit 1 ;;
 esac

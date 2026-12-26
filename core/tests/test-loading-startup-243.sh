@@ -185,6 +185,89 @@ check "loading: a key or click still ends the screen while a Startup app is miss
   '[[ ! -e $work/overlay ]] && (( elapsed < 1500 ))'
 rm -f "$work/self-ends"
 
+# Per-app wait_on_login toggle: enabled apps with wait_on_login=false are not waited for,
+# while legacy entries (missing wait_on_login) and wait_on_login=true still block until open.
+cat > "$startup" <<'JSON'
+{"items": [
+  {"id": "steam", "name": "Steam", "command": "/usr/bin/steam", "enabled": true, "workspace": "5", "kind": "app", "desktop": "vesktop.desktop", "wait_on_login": false}
+]}
+JSON
+echo '[]' > "$clients"
+start=$(date +%s%N); run_loading 5; elapsed=$(ms_since "$start")
+check "loading: an enabled Startup app with wait_on_login=false does not block dismissal"   'grep -qx usr1 "$work/overlay" && (( elapsed < 1500 ))'
+
+cat > "$startup" <<'JSON'
+{"items": [
+  {"id": "steam", "name": "Steam", "command": "/usr/bin/steam", "enabled": true, "workspace": "5", "kind": "app", "desktop": "vesktop.desktop", "wait_on_login": false},
+  {"id": "discord", "name": "Discord", "command": "/usr/bin/discord", "enabled": true, "workspace": "4", "kind": "app", "desktop": "chat-client.desktop", "wait_on_login": false}
+]}
+JSON
+echo '[]' > "$clients"
+start=$(date +%s%N); run_loading 5; elapsed=$(ms_since "$start")
+check "loading: core-only fast dismiss when every Startup app has wait_on_login=false"   'grep -qx usr1 "$work/overlay" && (( elapsed < 1500 ))'
+
+cat > "$startup" <<'JSON'
+{"items": [
+  {"id": "vesktop", "name": "Vesktop", "command": "/usr/bin/vesktop", "enabled": true, "workspace": "3", "kind": "app", "desktop": "vesktop.desktop"},
+  {"id": "steam", "name": "Steam", "command": "/usr/bin/steam", "enabled": true, "workspace": "5", "kind": "app", "desktop": "chat-client.desktop", "wait_on_login": false}
+]}
+JSON
+echo '[]' > "$clients"
+start=$(date +%s%N); run_loading 2; elapsed=$(ms_since "$start")
+check "loading: legacy app without wait_on_login still blocks while wait_on_login=false app is skipped"   'grep -qx usr1 "$work/overlay" && (( elapsed >= 1900 ))'
+echo '[{"address": "0xa1", "pid": 1, "class": "vesktop"}]' > "$clients"
+start=$(date +%s%N); run_loading 5; elapsed=$(ms_since "$start")
+check "loading: fades once the wait_on_login=true app opens even if wait_on_login=false app has no window"   'grep -qx usr1 "$work/overlay" && (( elapsed < 1500 ))'
+
+# loading.py: matugen palette loading, CSS/indicator widgets, and headless Xvfb preview render
+# with zero Gtk-CRITICAL / Gdk-CRITICAL warnings.
+loading_py=$repo/desktops/shared/hypr/loading.py
+mkdir -p "$work/palette/waybar"
+cat > "$work/palette/waybar/colors.css" <<'CSS'
+@define-color surface #101116;
+@define-color container #1d1e26;
+@define-color primary #88c0d0;
+@define-color tertiary #d08770;
+@define-color text #eceff4;
+@define-color muted #9aa0ad;
+CSS
+
+check "loading.py: parses matugen colors.css tokens and builds themed CSS with safe fallback"   'python3 - "$loading_py" "$work/palette/waybar/colors.css" "$work/nonexistent.css" <<'"'"'PY'"'"'
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("loading_mod", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+pal = mod.hex_colors(sys.argv[2])
+assert pal["surface"] == "#101116"
+assert pal["container"] == "#1d1e26"
+assert pal["primary"] == "#88c0d0"
+assert pal["tertiary"] == "#d08770"
+assert pal["text"] == "#eceff4"
+assert pal["muted"] == "#9aa0ad"
+css = mod.build_css(pal)
+assert "@define-color primary #88c0d0;" in css
+assert ".demiarch-loading-progress progress" in css
+assert ".demiarch-loading-spinner" in css
+assert ".demiarch-loading-status" in css
+fallback = mod.hex_colors(sys.argv[3])
+assert fallback == mod.DEFAULT_HEX_PALETTE
+pb = mod._rasterize_mark_pixbuf(96, pal["primary"])
+assert pb.get_width() > 0 and pb.get_height() == 96
+PY'
+
+if command -v xvfb-run >/dev/null && python3 -c 'import gi; gi.require_version("Gtk", "3.0")' 2>/dev/null; then
+  xvfb-run -a -s "-screen 0 1280x720x24" bash -c '
+    export XDG_CONFIG_HOME="$1"
+    python3 "$2" --preview 2>"$3" &
+    pid=$!
+    sleep 0.6
+    kill -USR1 "$pid" 2>/dev/null || true
+    wait "$pid"
+  ' _ "$work/palette" "$loading_py" "$work/loading-xvfb.err"
+  xvfb_rc=$?
+  check "loading.py: Xvfb --preview renders cleanly and exits on SIGUSR1 without GTK criticals"     '[[ $xvfb_rc == 0 ]] && ! grep -qE "Gtk-CRITICAL|Gdk-CRITICAL|Traceback|TypeError" "$work/loading-xvfb.err"'
+fi
+
 echo
 echo "$passed passed, $failed failed"
 (( failed == 0 ))
