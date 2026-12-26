@@ -1299,6 +1299,59 @@ PY
   check "card row order: app cards put Wait on login above the Open on / Remove row" \
     '[[ $row_order_rc == 0 ]] && grep -q "^ok " "$work/row-order.out" && ! grep -qE "Gtk-CRITICAL|Gdk-CRITICAL|Traceback" "$work/row-order.err"'
 fi
+# demiArch #353: the + add cards in Startup apps and Startup commands span the full width
+# of their section, matching the startup item cards, with the + centered inside.
+if command -v xvfb-run >/dev/null && python3 -c 'import gi; gi.require_version("Gtk", "3.0")' 2>/dev/null; then
+  xvfb-run -a python3 - "$hypr" <<'PY' > "$work/plus-width.out" 2> "$work/plus-width.err"
+import importlib.util, sys
+hypr = sys.argv[1]
+sys.path.insert(0, hypr)
+import gi
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gtk
+import demiarch_gtk as dg
+spec = importlib.util.spec_from_file_location("startup_settings", hypr + "/startup-settings.py")
+ss = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(ss)
+dg.init()
+app = ss.StartupSettings(dg, Gtk)
+app.win.show_all()
+for _ in range(20):
+    while Gtk.events_pending():
+        Gtk.main_iteration()
+
+def item_cards(lst):
+    return [c for c in lst.get_children() if c.get_style_context().has_class("demiarch-card")]
+
+for section, button, lst in (("apps", app.add_app_button, app.apps_list),
+                            ("commands", app.add_command_button, app.commands_list)):
+    alloc = button.get_allocation()
+    cards = item_cards(lst)
+    label = button.get_child()
+    la = label.get_allocation()
+    full = (button.get_halign() == Gtk.Align.FILL and button.get_hexpand()
+            and alloc.width == lst.get_allocation().width
+            and all(c.get_allocation().width == alloc.width for c in cards)
+            and alloc.width > button.get_preferred_width()[0] * 2)
+    centered = (isinstance(label, Gtk.Label) and label.get_text() == "+"
+                and label.get_halign() == Gtk.Align.CENTER
+                and abs((la.x + la.width / 2) - (alloc.x + alloc.width / 2)) <= 1)
+    print(f"{section}: full_width={full} centered={centered} button_w={alloc.width}"
+          f" list_w={lst.get_allocation().width} item_cards={len(cards)}")
+PY
+  plus_width_rc=$?
+  check "ui #353: the + add card under Startup apps spans the full card width" \
+    '[[ $plus_width_rc == 0 ]] && grep -q "^apps: full_width=True " "$work/plus-width.out"'
+  check "ui #353: the + under Startup apps is centered inside its card" \
+    'grep -q "^apps: full_width=[A-Za-z]* centered=True " "$work/plus-width.out"'
+  check "ui #353: the + add card under Startup commands spans the full card width" \
+    'grep -q "^commands: full_width=True " "$work/plus-width.out"'
+  check "ui #353: the + under Startup commands is centered inside its card" \
+    'grep -q "^commands: full_width=[A-Za-z]* centered=True " "$work/plus-width.out"'
+  check "ui #353: the + add card checks raise no GTK errors" \
+    '! grep -qE "Gtk-CRITICAL|Gdk-CRITICAL|Traceback" "$work/plus-width.err"'
+fi
+
 echo
 echo "$passed passed, $failed failed"
 (( failed == 0 ))
