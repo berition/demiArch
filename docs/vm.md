@@ -23,8 +23,8 @@ expect compared with bare metal.
 ## What demiArch does in a virtual machine
 
 demiArch detects virtual machines with `systemd-detect-virt --vm`.
-`demiarch hardware` shows the result on a line such as
-`Virtual  yes, a kvm virtual machine`.
+`demiarch hardware` shows the result on a `Virtual` line, such as
+`yes, a kvm virtual machine`.
 
 In a VM, demiArch:
 
@@ -97,8 +97,8 @@ QEMU the same way: Q35 with KVM, UEFI through OVMF, a VirtIO disk, a
 ## Resources and virtual hardware
 
 - **CPU:** 2 cores is enough to install and log in (the repository's VM test
-  uses 2). 4 cores makes the desktop noticeably smoother, especially while
-  Hyprland draws in software. Turn on hardware virtualization (KVM, or
+  uses 2). 4 cores gives more headroom, especially while Hyprland draws in
+  software. Turn on hardware virtualization (KVM, or
   VT-x/AMD-V in the hypervisor) so the VM does not run emulated.
 - **Memory:** 4 GB or more. Leave enough memory for the host as well.
 - **Disk:** at least 20 GB, as a VirtIO, SATA, or NVMe disk, not USB.
