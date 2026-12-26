@@ -675,36 +675,87 @@ window_workspace() {
 # belongs to an item launched by this apply onto the item's workspace, without switching to it.
 # A window belongs to an item when its process, or one of its parents, was recorded by
 # run-marked for this apply, or carries this apply's environment marker.
-# Windows open before the launch, and windows of other processes, are left alone. Each window is
-# placed at most once, so moving it afterwards sticks. The watch ends after
+# Windows open before the launch, and windows of other processes, are left alone. A window is
+# not done after one move: until it has stayed on its workspace for
+# DEMIARCH_STARTUP_SETTLE_SECONDS (default 8) after first landing there, it is moved back
+# whenever it is seen elsewhere, so an app that pulls its window back to the active workspace
+# while it starts (Vesktop shows its main window after its splash closes) still ends up on its
+# workspace. After that it is settled, and moving it afterwards sticks. The watch ends after
 # DEMIARCH_STARTUP_PLACE_SECONDS (default 120), so windows the apps open later are not moved.
 # When the pid cannot be tied to the launch, a new window whose class or initial class is one
 # write_place_classes recorded for this apply is placed on that workspace instead. Every new
 # window is checked for the whole watch, so a splash or updater window and the main window that
-# replaces it (Steam, Vesktop) are both placed.
+# replaces it (Steam, Vesktop) are both placed. A move that fails is logged to
+# $XDG_STATE_HOME/demiarch/startup-place.log and tried again on the next check.
 place_windows() {
   local nonce=$1 before=$2 seconds=${DEMIARCH_STARTUP_PLACE_SECONDS:-120}
-  local deadline clients address pid ws current seen placed=$'\n'
+  local settle=${DEMIARCH_STARTUP_SETTLE_SECONDS:-8}
+  local deadline clients address pid ws current cls initial mapped seen
+  local -A target_of landed_at settled
   [[ $nonce =~ ^[0-9]+$ ]] || return 0
   [[ $seconds =~ ^[0-9]+$ ]] || seconds=120
+  [[ $settle =~ ^[0-9]+$ ]] || settle=8
   command -v hyprctl >/dev/null && command -v jq >/dev/null || return 0
   seen=$'\n'$before$'\n'
   deadline=$(( SECONDS + seconds ))
   while :; do
     clients=$(hyprctl clients -j 2>/dev/null) || clients='[]'
-    while IFS=$'\t' read -r address pid current cls initial; do
+    # Fields are separated by US (0x1f), which is not whitespace, so an empty class or
+    # initial class does not shift the fields after it, as a tab separator would.
+    while IFS=$'\x1f' read -r address pid current cls initial mapped; do
       [[ $address =~ ^0x[0-9a-fA-F]+$ ]] || continue
-      [[ $seen == *$'\n'"$address"$'\n'* || $placed == *$'\n'"$address"$'\n'* ]] && continue
-      ws=$(window_workspace "$pid" "$nonce") \
-        || ws=$(class_workspace "$cls" "$initial" "$nonce") || continue
-      placed+="$address"$'\n'
-      [[ $current == "$ws" ]] && continue
-      hyprctl dispatch "hl.dsp.window.move({ window = \"address:$address\", workspace = \"$ws\", follow = false })" >/dev/null 2>&1 || true
-    done < <(jq -r '.[] | [.address // "", .pid // 0, (.workspace.id // ""), .class // "", .initialClass // ""] | @tsv' <<< "$clients" 2>/dev/null)
+      [[ $seen == *$'\n'"$address"$'\n'* ]] && continue
+      [[ ${settled[$address]:-} == 1 ]] && continue
+      # hyprctl clients lists only mapped windows; a window reported as unmapped is checked
+      # again once it maps.
+      [[ $mapped == 0 ]] && continue
+      if [[ -n ${target_of[$address]:-} ]]; then
+        ws=${target_of[$address]}
+      else
+        ws=$(window_workspace "$pid" "$nonce") \
+          || ws=$(class_workspace "$cls" "$initial" "$nonce") || continue
+        target_of[$address]=$ws
+      fi
+      if [[ $current == "$ws" ]]; then
+        if [[ -z ${landed_at[$address]:-} ]]; then
+          landed_at[$address]=$SECONDS
+        elif (( SECONDS - landed_at[$address] >= settle )); then
+          settled[$address]=1
+        fi
+        continue
+      fi
+      # Not on its workspace: never landed there yet, or pulled away before it settled.
+      landed_at[$address]=''
+      move_to_workspace "$address" "$ws"
+    done < <(jq -r '.[] | [(.address // ""), (.pid // 0), (.workspace.id // ""), (.class // ""),
+                          (.initialClass // ""), (if .mapped == false then "0" else "1" end)]
+                        | map(tostring) | join("\u001f")' <<< "$clients" 2>/dev/null)
     (( SECONDS < deadline )) || break
     sleep 0.5
   done
   rm -rf "$(place_dir "$nonce")" 2>/dev/null || true
+}
+
+# move_to_workspace ADDRESS WORKSPACE: move a window to WORKSPACE without switching to it. A
+# failed move (hyprctl fails, or Hyprland answers with anything but ok) is logged.
+move_to_workspace() {
+  local address=$1 ws=$2 reply status=0
+  reply=$(hyprctl dispatch "hl.dsp.window.move({ window = \"address:$address\", workspace = \"$ws\", follow = false })" 2>&1) || status=$?
+  reply=${reply#"${reply%%[![:space:]]*}"}
+  reply=${reply%"${reply##*[![:space:]]}"}
+  if (( status != 0 )) || [[ -n $reply && $reply != ok ]]; then
+    log_place_failure "$address" "$ws" "$status" "$reply"
+  fi
+}
+
+# log_place_failure ADDRESS WORKSPACE STATUS REPLY: append a timestamped line to
+# $XDG_STATE_HOME/demiarch/startup-place.log.
+log_place_failure() {
+  local address=$1 ws=$2 status=$3 reply=$4
+  mkdir -p "$state" 2>/dev/null || return 0
+  printf '%s move of %s to workspace %s failed (exit %s): %s\n' \
+    "$(date '+%Y-%m-%d %H:%M:%S %z')" "$address" "$ws" "$status" "${reply:-no reply}" \
+    >> "$state/startup-place.log" 2>/dev/null || true
 }
 
 # ───────────────────────────────────────────────────────── login theme readiness (#243) ──

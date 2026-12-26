@@ -771,7 +771,18 @@ sleep 60 >/dev/null 2>&1 & plain_pid=$!; pids+=("$plain_pid")
 cat > "$work/bin/hyprctl" <<'MOCK'
 #!/usr/bin/env bash
 printf 'hyprctl %s\n' "$*" >> "$MOCK/hyprctl"
-if [[ ${1:-} == clients ]]; then cat "$MOCK/clients"; fi
+if [[ ${1:-} == clients ]]; then cat "$MOCK/clients"; exit 0; fi
+# A window move answers ok and, like Hyprland, puts the window on that workspace in the mock
+# clients. While $MOCK/move-fail exists, the move fails instead.
+if [[ ${1:-} == dispatch && $* == *hl.dsp.window.move* ]]; then
+  if [[ -e $MOCK/move-fail ]]; then echo "error: move failed"; exit 1; fi
+  addr=$(sed -n 's/.*address:\(0x[0-9a-fA-F]*\).*/\1/p' <<< "$*")
+  ws=$(sed -n 's/.*workspace = "\([0-9]*\)".*/\1/p' <<< "$*")
+  if [[ -n $addr && -n $ws && -s $MOCK/clients ]]; then
+    jq --arg a "$addr" --argjson w "$ws"       'map(if .address == $a then .workspace = {id: $w, name: ($w | tostring)} else . end)'       "$MOCK/clients" > "$MOCK/clients.new" && mv "$MOCK/clients.new" "$MOCK/clients"
+  fi
+  echo ok
+fi
 MOCK
 chmod +x "$work/bin/hyprctl"
 cat > "$MOCK/clients" <<JSON
@@ -797,13 +808,14 @@ check "placement: a marked window already on its workspace is not moved" '! move
 check "placement: an unmarked window is left alone" '! moves | grep -q 0xb4'
 check "placement: a window marked by an earlier apply is left alone" '! moves | grep -q 0xb5'
 
-# The same window is placed once: if it is moved away afterwards, it is not pulled back.
+# A new watcher moves a marked window that is off its workspace once, not on every check.
 : > "$MOCK/hyprctl"
+jq 'map(if .address == "0xb1" then .workspace = {id: 3, name: "3"} else . end)' "$MOCK/clients"   > "$MOCK/clients.new" && mv "$MOCK/clients.new" "$MOCK/clients"
 DEMIARCH_STARTUP_PLACE_SECONDS=1 bash "$st" place-windows "$nonce" "0xb0" &
 watcher=$!
 sleep 0.3
 wait "$watcher"
-check "placement: a placed window is not moved again after it moves elsewhere" \
+check "placement: a marked window off its workspace is moved once by a new watcher" \
   '[[ $(moves | grep -c 0xb1) == 1 ]]'
 
 : > "$MOCK/hyprctl"
@@ -1044,6 +1056,109 @@ bash "$st" place-windows "$rn" ""
 check "class backstop: with no records left, a later Steam window is not moved" '[[ -z $(moves) ]]'
 kill "$loose_pid" "$loose_before" 2>/dev/null || true
 wait "$loose_pid" "$loose_before" 2>/dev/null || true
+
+# ───────────────────────────── keeping startup windows on their workspace until they settle ──
+# A window is not done after one move. Until it has stayed on its workspace for
+# DEMIARCH_STARTUP_SETTLE_SECONDS (default 8) after first landing there, place-windows moves it
+# back whenever it is seen elsewhere, so an app that pulls its window back to the active
+# workspace while it starts (Vesktop shows its main window after its splash closes) still ends
+# on its workspace. After that it is settled, and a move by the user sticks. Unmapped windows
+# wait until they map, and a failed move is logged and tried again.
+set_ws() {
+  jq --arg a "$1" --argjson w "$2" \
+    'map(if .address == $a then .workspace = {id: $w, name: ($w | tostring)} else . end)' \
+    "$MOCK/clients" > "$MOCK/clients.new" && mv "$MOCK/clients.new" "$MOCK/clients"
+}
+ws_of() { jq -r --arg a "$1" '.[] | select(.address == $a) | .workspace.id' "$MOCK/clients"; }
+place_log=$XDG_STATE_HOME/demiarch/startup-place.log
+sleep 80 >/dev/null 2>&1 & settle_pid=$!
+
+# Vesktop's main window lands on workspace 1, then is pulled back to the active workspace 3
+# while it starts.
+rn=9301
+mkdir -p "$(place_dir_of "$rn")"
+printf "1\tvesktop\n" > "$(place_dir_of "$rn")/classes"
+write_clients "[
+  {\"address\": \"0x91\", \"pid\": -1, \"class\": \"vesktop\", \"initialClass\": \"vesktop\", \"workspace\": {\"id\": 3, \"name\": \"3\"}}
+]"
+: > "$MOCK/hyprctl"
+DEMIARCH_STARTUP_PLACE_SECONDS=6 DEMIARCH_STARTUP_SETTLE_SECONDS=4 bash "$st" place-windows "$rn" "" &
+watcher=$!
+sleep 1
+landed_first=$(ws_of 0x91)
+set_ws 0x91 3
+sleep 1.5
+wait "$watcher"
+check "settle: Vesktop's window is moved to workspace 1" '[[ $landed_first == 1 ]]'
+check "settle: Vesktop pulled back to workspace 3 before it settled is moved back to workspace 1" \
+  '[[ $(ws_of 0x91) == 1 ]] && [[ $(moves | grep -c 0x91) == 2 ]]'
+
+# A move that fails is logged and tried again until the window lands.
+rn=9302
+mkdir -p "$(place_dir_of "$rn")"
+printf "1\tvesktop\n" > "$(place_dir_of "$rn")/classes"
+write_clients "[
+  {\"address\": \"0x92\", \"pid\": -1, \"class\": \"vesktop\", \"initialClass\": \"vesktop\", \"workspace\": {\"id\": 3, \"name\": \"3\"}}
+]"
+: > "$MOCK/hyprctl"
+rm -f "$place_log"
+: > "$MOCK/move-fail"
+DEMIARCH_STARTUP_PLACE_SECONDS=5 DEMIARCH_STARTUP_SETTLE_SECONDS=1 bash "$st" place-windows "$rn" "" &
+watcher=$!
+sleep 1.5
+rm -f "$MOCK/move-fail"
+wait "$watcher"
+check "failed move: a failed move is logged to startup-place.log" \
+  '[[ -s $place_log ]] && grep -q "move of 0x92 to workspace 1 failed (exit 1): error: move failed" "$place_log"'
+check "failed move: the move is tried again until the window lands on workspace 1" \
+  '[[ $(ws_of 0x92) == 1 ]] && [[ $(moves | grep -c 0x92) -ge 2 ]]'
+
+# Once a window has settled on its workspace, a move by the user is respected.
+rn=9303
+mkdir -p "$(place_dir_of "$rn")"
+printf "1\tvesktop\n" > "$(place_dir_of "$rn")/classes"
+write_clients "[
+  {\"address\": \"0x93\", \"pid\": -1, \"class\": \"vesktop\", \"initialClass\": \"vesktop\", \"workspace\": {\"id\": 3, \"name\": \"3\"}}
+]"
+: > "$MOCK/hyprctl"
+DEMIARCH_STARTUP_PLACE_SECONDS=6 DEMIARCH_STARTUP_SETTLE_SECONDS=1 bash "$st" place-windows "$rn" "" &
+watcher=$!
+sleep 3
+settled_ws=$(ws_of 0x93)
+set_ws 0x93 3
+sleep 1.5
+wait "$watcher"
+check "settled: the window is on workspace 1 before the user moves it" '[[ $settled_ws == 1 ]]'
+check "settled: a window the user moves after it settled is not dragged back" \
+  '[[ $(ws_of 0x93) == 3 ]] && [[ $(moves | grep -c 0x93) == 1 ]]'
+
+# An unmapped window is left until it maps. Its class and initial class are empty, and its pid
+# is recorded, so it is placed by its process.
+rn=9304
+bash "$st" run-marked 1 "$rn" 'env -u DEMIARCH_STARTUP_PLACE sleep 81' >/dev/null 2>&1 &
+launcher4=$!
+sleep 0.5
+unmapped_pid=$(child_pid "$(child_pid "$launcher4")")
+wait_recorded "$unmapped_pid" "$rn" || true
+printf "1\tvesktop\n" > "$(place_dir_of "$rn")/classes"
+write_clients "[
+  {\"address\": \"0x94\", \"pid\": ${unmapped_pid:-0}, \"class\": \"\", \"initialClass\": \"\", \"mapped\": false, \"workspace\": {\"id\": 3, \"name\": \"3\"}},
+  {\"address\": \"0x95\", \"pid\": $settle_pid, \"class\": \"\", \"initialClass\": \"vesktop\", \"workspace\": {\"id\": 3, \"name\": \"3\"}}
+]"
+: > "$MOCK/hyprctl"
+DEMIARCH_STARTUP_PLACE_SECONDS=5 DEMIARCH_STARTUP_SETTLE_SECONDS=1 bash "$st" place-windows "$rn" "" &
+watcher=$!
+sleep 1.2
+unmapped_moves=$(moves | grep -c 0x94)
+jq 'map(if .address == "0x94" then .mapped = true else . end)' "$MOCK/clients" > "$MOCK/clients.new" \
+  && mv "$MOCK/clients.new" "$MOCK/clients"
+wait "$watcher"
+check "unmapped: a window reported as unmapped is not moved while it is unmapped" '[[ $unmapped_moves == 0 ]]'
+check "unmapped: the window is placed by its recorded process once it maps, with empty class fields" \
+  '[[ $(ws_of 0x94) == 1 ]]'
+check "empty fields: a window with an empty class is placed by its initial class" '[[ $(ws_of 0x95) == 1 ]]'
+kill "$unmapped_pid" "$settle_pid" 2>/dev/null || true
+wait "$launcher4" "$settle_pid" 2>/dev/null || true
 
 # ───────────────────────────────────────── login theme readiness before startup apps (#243) ──
 # apply --login waits until the systemd user environment has WAYLAND_DISPLAY, gsettings
