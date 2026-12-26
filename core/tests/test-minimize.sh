@@ -466,5 +466,78 @@ if [[ -f $mode_tool ]]; then
   else bad "demiarch mode tiling keeps minimized windows minimized (#172) ($(tags 0xb))"; fi
 fi
 
+# ── magic-lamp lock and diagnostics (#279 follow-up) ──────────────────────────────────────
+setup standard; windows
+jq 'map(. + {at: [100, 100], size: [800, 600]})' "$MOCK/clients.json" > "$MOCK/c" && mv "$MOCK/c" "$MOCK/clients.json"
+cat > "$work/bin/slow-lamp" <<'STUB'
+#!/usr/bin/env bash
+echo "$*" >> "$MOCK/lamp.log"
+if [[ ${1:-} == animate ]]; then
+  echo "stub overlay problem" >&2
+  sleep 4
+fi
+STUB
+chmod +x "$work/bin/slow-lamp"
+export DEMIARCH_MAGIC_LAMP_BIN=$work/bin/slow-lamp
+"$min" minimize 0xa
+if [[ $(tags 0xa) == demiarch-minimized ]]; then :; else bad "minimize with a slow magic-lamp stub still minimizes"; fi
+sleep 0.3
+if flock -n -E 75 "$run_dir/minimize.lock" true; then
+  ok "backgrounded magic-lamp.py does not hold minimize.lock (fd 9 closed)"
+else
+  bad "backgrounded magic-lamp.py does not hold minimize.lock (fd 9 closed)"
+fi
+started=$(date +%s.%N)
+"$min" restore 0xa
+ended=$(date +%s.%N)
+if [[ -z $(tags 0xa) ]] && awk -v s="$started" -v e="$ended" 'BEGIN { exit !(e - s < 3.5) }'; then
+  ok "restore right after minimize is not blocked by the backgrounded minimize animation"
+else
+  bad "restore right after minimize is not blocked by the backgrounded minimize animation (tags: $(tags 0xa))"
+fi
+lamp_log=$run_dir/magic-lamp/magic-lamp.log
+for _ in 1 2 3 4 5 6 7 8 9 10; do grep -q 'stub overlay problem' "$lamp_log" 2>/dev/null && break; sleep 0.2; done
+if grep -q 'stub overlay problem' "$lamp_log" 2>/dev/null; then
+  ok "magic-lamp.py stderr is kept in magic-lamp.log"
+else
+  bad "magic-lamp.py stderr is kept in magic-lamp.log"
+fi
+sleep 4
+
+# ── grok-bot client minimizes and restores through minimize.sh ────────────────────────────
+setup standard
+export DEMIARCH_MAGIC_LAMP_DISABLE=1
+cat > "$MOCK/clients.json" <<'JSON'
+[
+ {"address":"0xe","class":"grok-bot","title":"Grok Bot","workspace":{"id":1,"name":"1"},"tags":[],"pinned":false,"fullscreen":0,"floating":true,"at":[200,120],"size":[1200,800],"focusHistoryID":0},
+ {"address":"0xb","class":"foot","workspace":{"id":1,"name":"1"},"tags":[],"pinned":false,"fullscreen":0,"focusHistoryID":1}
+]
+JSON
+echo 0xe > "$MOCK/active"
+"$min" minimize
+if [[ $(tags 0xe) == demiarch-minimized && $(ws 0xe) == 1 && $(active) == 0xb ]]; then
+  ok "grok-bot client minimizes through minimize.sh and hands focus to the other window"
+else
+  bad "grok-bot client minimizes through minimize.sh and hands focus to the other window (tags: $(tags 0xe), active $(active))"
+fi
+"$min" toggle 0xe
+if [[ -z $(tags 0xe) && $(active) == 0xe ]]; then
+  ok "grok-bot client restores through minimize.sh toggle (taskbar pill click)"
+else
+  bad "grok-bot client restores through minimize.sh toggle (taskbar pill click) (tags: $(tags 0xe), active $(active))"
+fi
+"$min" toggle
+if [[ $(tags 0xe) == demiarch-minimized ]]; then
+  "$min" restore 0xe
+  if [[ -z $(tags 0xe) && $(active) == 0xe && $(fs 0xe) == 0 ]]; then
+    ok "grok-bot client minimizes with Super+Down toggle and restores cleanly"
+  else
+    bad "grok-bot client minimizes with Super+Down toggle and restores cleanly (tags: $(tags 0xe))"
+  fi
+else
+  bad "grok-bot client minimizes with Super+Down toggle and restores cleanly (toggle did not minimize)"
+fi
+unset DEMIARCH_MAGIC_LAMP_BIN DEMIARCH_MAGIC_LAMP_DISABLE
+
 printf '\n%d passed, %d failed\n' "$passed" "$failed"
 (( failed == 0 ))

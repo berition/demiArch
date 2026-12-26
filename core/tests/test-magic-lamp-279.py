@@ -646,6 +646,208 @@ class TestMinimizeShIntegration(unittest.TestCase):
         self.assertFalse(any(e.startswith("LAMP:") for e in ev))
 
 
+
+class TestCaptureFixes(unittest.TestCase):
+    """Regression tests for the magic-lamp capture, animation-option and overlay fixes."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.bin_dir = os.path.join(self.tmp.name, "bin")
+        os.makedirs(self.bin_dir)
+        self.calls = os.path.join(self.tmp.name, "grim-calls.log")
+        self.saved = {k: os.environ.get(k) for k in ("PATH", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "XDG_STATE_HOME")}
+        os.environ["PATH"] = self.bin_dir + os.pathsep + self.saved["PATH"]
+        os.environ["WAYLAND_DISPLAY"] = "wayland-test"
+        os.environ["XDG_RUNTIME_DIR"] = os.path.join(self.tmp.name, "run")
+        os.environ["XDG_STATE_HOME"] = os.path.join(self.tmp.name, "state")
+        self._orig_hyprctl = ml._hyprctl_json
+        ml._hyprctl_json = lambda args, timeout=0.35: None
+
+    def tearDown(self):
+        ml._hyprctl_json = self._orig_hyprctl
+        for k, v in self.saved.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        self.tmp.cleanup()
+
+    def _write_grim(self, body):
+        path = os.path.join(self.bin_dir, "grim")
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write("#!/usr/bin/env bash\n" + 'printf \'%s\\n\' "$*" >> "' + self.calls + '"\n' + body)
+        os.chmod(path, 0o755)
+
+    def _grim_calls(self):
+        if not os.path.isfile(self.calls):
+            return []
+        with open(self.calls, encoding="utf-8") as fh:
+            return [line.strip() for line in fh if line.strip()]
+
+    def _log_text(self):
+        path = ml.log_file_path()
+        if not os.path.isfile(path):
+            return ""
+        with open(path, encoding="utf-8") as fh:
+            return fh.read()
+
+    def test_default_capture_timeout_is_1000(self):
+        self.assertEqual(ml.DEFAULT_CONFIG["capture_timeout_ms"], 1000)
+        self.assertEqual(ml.load_config(path=os.path.join(self.tmp.name, "missing.json"))["capture_timeout_ms"], 1000)
+        with open(DOCS_PATH, encoding="utf-8") as fh:
+            docs = fh.read()
+        self.assertNotIn('"capture_timeout_ms": 180', docs)
+        self.assertIn('"capture_timeout_ms": 1000', docs)
+
+    def test_grim_uses_uncompressed_png(self):
+        self._write_grim('for a in "$@"; do out=$a; done\nprintf \'PNGDATA\' > "$out"\n')
+        out = os.path.join(self.tmp.name, "frame.png")
+        ok, path, method = ml.capture_window_frame("0xa", ml.Rect(10, 20, 300, 200), output_path=out)
+        self.assertTrue(ok, method)
+        self.assertEqual(method, "grim")
+        calls = self._grim_calls()
+        self.assertEqual(len(calls), 1)
+        self.assertRegex(calls[0], r"^-l 0 -g 10,20 300x200 -t png \S+$")
+        self.assertTrue(os.path.isfile(out))
+
+    def test_grim_falls_back_when_compression_flag_rejected(self):
+        self._write_grim(
+            'for a in "$@"; do\n'
+            '  if [[ $a == -l ]]; then echo "grim: invalid option -- \'l\'" >&2; exit 1; fi\n'
+            "done\n"
+            'for a in "$@"; do out=$a; done\nprintf \'PNGDATA\' > "$out"\n'
+        )
+        out = os.path.join(self.tmp.name, "frame.png")
+        ok, _path, method = ml.capture_window_frame("0xa", ml.Rect(0, 0, 100, 50), output_path=out)
+        self.assertTrue(ok, method)
+        calls = self._grim_calls()
+        self.assertEqual(len(calls), 2)
+        self.assertTrue(calls[0].startswith("-l 0 -g "))
+        self.assertTrue(calls[1].startswith("-g "))
+        self.assertIn("grim rejected -l 0", self._log_text())
+
+    def test_grim_other_failures_do_not_retry_and_are_logged(self):
+        self._write_grim('echo "failed to copy output" >&2\nexit 1\n')
+        ok, _path, reason = ml.capture_window_frame("0xa", ml.Rect(0, 0, 100, 50))
+        self.assertFalse(ok)
+        self.assertTrue(reason.startswith("capture_failed:grim"), reason)
+        self.assertEqual(len(self._grim_calls()), 1)
+        log = self._log_text()
+        self.assertIn("capture 0xa failed", log)
+        self.assertIn("failed to copy output", log)
+
+    def test_capture_rect_is_clamped_to_monitor_bounds(self):
+        self._write_grim('for a in "$@"; do out=$a; done\nprintf \'PNGDATA\' > "$out"\n')
+
+        def fake(args, timeout=0.35):
+            if args[0] == "clients":
+                return [{"address": "0xa", "at": [-100, 50], "size": [800, 600],
+                         "workspace": {"id": 1, "name": "1"}, "monitor": 0}]
+            if args[0] == "monitors":
+                return [{"id": 0, "name": "DP-1", "x": 0, "y": 0, "width": 3840, "height": 2160,
+                         "scale": 2.0, "focused": True}]
+            return None
+
+        ml._hyprctl_json = fake
+        ok, _path, method = ml.capture_window_frame("0xa", ml.Rect(-100, 50, 800, 600))
+        self.assertTrue(ok, method)
+        # Monitor is 3840x2160 at scale 2, i.e. 1920x1080 logical; left 100 px are off-screen.
+        self.assertIn("-g 0,50 700x600 -t png", self._grim_calls()[0])
+
+        # Bottom/right overflow is clamped too.
+        ok, _path, method = ml.capture_window_frame("0xa", ml.Rect(1500, 900, 800, 600))
+        self.assertTrue(ok, method)
+        self.assertIn("-g 1500,900 420x180 -t png", self._grim_calls()[1])
+
+        # Fully off-screen: no capture attempted.
+        ok, _path, reason = ml.capture_window_frame("0xa", ml.Rect(5000, 50, 100, 100))
+        self.assertFalse(ok)
+        self.assertEqual(reason, "rect_outside_monitor")
+        self.assertEqual(len(self._grim_calls()), 2)
+
+    def test_capture_without_monitor_info_keeps_rect(self):
+        self._write_grim('for a in "$@"; do out=$a; done\nprintf \'PNGDATA\' > "$out"\n')
+        ok, _path, method = ml.capture_window_frame("0xa", ml.Rect(-40, 10, 200, 100))
+        self.assertTrue(ok, method)
+        self.assertIn("-g -40,10 200x100 -t png", self._grim_calls()[0])
+
+    def test_animations_enabled_handles_bool_and_int(self):
+        cases = [
+            ({"option": "animations:enabled", "bool": True, "set": True}, True),
+            ({"option": "animations:enabled", "bool": False, "set": True}, False),
+            ({"option": "animations:enabled", "int": 1, "set": True}, True),
+            ({"option": "animations:enabled", "int": 0, "set": True}, False),
+            (None, True),
+        ]
+        for payload, expected in cases:
+            ml._hyprctl_json = lambda args, timeout=0.35, payload=payload: payload
+            self.assertIs(ml.hyprland_animations_enabled(), expected, payload)
+
+    def test_animations_bool_false_skips_animation_plan(self):
+        ml._hyprctl_json = lambda args, timeout=0.35: {"option": "animations:enabled", "bool": False, "set": True}
+        cfg = dict(ml.DEFAULT_CONFIG)
+        plan = ml.plan_animation("minimize", "0xa", cfg, source_rect=ml.Rect(0, 0, 100, 100),
+                                 target_rect=ml.Rect(10, 90, 20, 5))
+        self.assertFalse(plan["ok"])
+        self.assertEqual(plan["reason"], "hyprland_animations_disabled")
+
+    def test_overlay_checks_layer_shell_supported_and_logs(self):
+        import types
+
+        image = os.path.join(self.tmp.name, "frame.png")
+        with open(image, "wb") as fh:
+            fh.write(b"\x89PNG\r\n\x1a\n")
+        calls = []
+
+        class FakeWindow:
+            def __init__(self, *a, **k):
+                calls.append("window")
+
+        fake_gtk = types.SimpleNamespace(Window=FakeWindow, WindowType=types.SimpleNamespace(TOPLEVEL=0))
+        fake_ls = types.SimpleNamespace(is_supported=lambda: False,
+                                        init_for_window=lambda w: calls.append("init"))
+        fake_cairo = types.ModuleType("cairo")
+        fake_gi = types.ModuleType("gi")
+        fake_repo = types.ModuleType("gi.repository")
+        fake_gi.require_version = lambda *a: None
+        fake_repo.Gtk = fake_gtk
+        fake_repo.Gdk = types.SimpleNamespace()
+        fake_repo.GLib = types.SimpleNamespace()
+        fake_repo.GtkLayerShell = fake_ls
+        fake_gi.repository = fake_repo
+        names = ("cairo", "gi", "gi.repository")
+        saved = {n: sys.modules.get(n) for n in names}
+        sys.modules["cairo"] = fake_cairo
+        sys.modules["gi"] = fake_gi
+        sys.modules["gi.repository"] = fake_repo
+        orig_preload = ml._preload_layer_shell
+        ml._preload_layer_shell = lambda: True
+        try:
+            ok, reason = ml.play_gtk_overlay("0xa", "minimize", ml.Rect(0, 0, 100, 100),
+                                             ml.Rect(10, 200, 20, 5), image, dict(ml.DEFAULT_CONFIG))
+        finally:
+            ml._preload_layer_shell = orig_preload
+            for n, mod in saved.items():
+                if mod is None:
+                    sys.modules.pop(n, None)
+                else:
+                    sys.modules[n] = mod
+        self.assertFalse(ok)
+        self.assertEqual(reason, "layer_shell_unsupported")
+        self.assertEqual(calls, [])
+        self.assertIn("overlay minimize 0xa failed: layer_shell_unsupported", self._log_text())
+
+    def test_overlay_error_without_wayland_is_logged(self):
+        os.environ.pop("WAYLAND_DISPLAY", None)
+        ok, reason = ml.play_gtk_overlay("0xb", "restore", ml.Rect(0, 0, 100, 100),
+                                         ml.Rect(10, 200, 20, 5), None, dict(ml.DEFAULT_CONFIG))
+        self.assertFalse(ok)
+        self.assertEqual(reason, "no_wayland_display")
+        self.assertIn("overlay restore 0xb failed: no_wayland_display", self._log_text())
+        self.assertTrue(ml.log_file_path().endswith(os.path.join("demiarch", "magic-lamp", "magic-lamp.log")))
+
+
+
 class TestWiringAndDocs(unittest.TestCase):
     def test_profiles_link_magic_lamp(self):
         for prof in (FLOATING_PROFILE, TILING_PROFILE):

@@ -190,6 +190,15 @@ magic_lamp_bin() {
   return 1
 }
 
+# magic-lamp.py writes its fallbacks and errors to this log; its stderr goes there too, so
+# tracebacks and tool errors are kept instead of being discarded.
+magic_lamp_log() {
+  local dir=$run_dir/magic-lamp
+  mkdir -p "$dir" 2>/dev/null || return 1
+  [[ -w $dir ]] || return 1
+  printf '%s' "$dir/magic-lamp.log"
+}
+
 window_rect() {
   field "$1" 'if (.at | length) == 2 and (.size | length) == 2 and (.size[0] > 0) and (.size[1] > 0) then "\(.at[0]),\(.at[1]),\(.size[0]),\(.size[1])" else empty end'
 }
@@ -199,15 +208,16 @@ window_workspace_id() { field "$1" '.workspace.id // empty'; }
 
 # ── actions ──────────────────────────────────────────────────────────────────────────────
 minimize() {
-  local address=$1 ws active next lamp='' rect='' ws_id=''
+  local address=$1 ws active next lamp='' rect='' ws_id='' lamp_log=/dev/null
   window_exists "$address" || return 0
   is_minimized "$address" && return 0
   ws=$(window_workspace "$address")
   [[ $ws == special:* ]] && return 0
   if ! revealed && lamp=$(magic_lamp_bin); then
+    lamp_log=$(magic_lamp_log) || lamp_log=/dev/null
     rect=$(window_rect "$address")
     ws_id=$(window_workspace_id "$address")
-    [[ -n $rect ]] && "$lamp" capture "$address" --rect "$rect" >/dev/null 2>&1 || true
+    [[ -n $rect ]] && "$lamp" capture "$address" --rect "$rect" >/dev/null 2>>"$lamp_log" || true
   fi
   remember_origin "$address" "$ws"
   local fs
@@ -240,14 +250,16 @@ minimize() {
   if ! revealed && [[ -n $lamp && -n $rect ]]; then
     local -a lamp_args=(animate minimize "$address" --source "$rect")
     [[ -n $ws_id ]] && lamp_args+=(--workspace "$ws_id")
-    "$lamp" "${lamp_args[@]}" >/dev/null 2>&1 &
+    # Close fd 9 in the background job so it does not keep the minimize.lock flock held
+    # until the overlay animation finishes; the next minimize/restore could otherwise wait.
+    "$lamp" "${lamp_args[@]}" >/dev/null 2>>"$lamp_log" 9>&- &
   fi
   load_clients
   prune_origins
 }
 
 restore() {
-  local address=$1 ws origin lamp='' rect='' ws_id=''
+  local address=$1 ws origin lamp='' rect='' ws_id='' lamp_log=/dev/null
   window_exists "$address" || { forget_origin "$address"; forget "$fullscreen_states" "$address"; forget "$tiled_states" "$address"; return 0; }
   ws=$(window_workspace "$address")
   if [[ $ws == special:minimized ]]; then
@@ -257,6 +269,7 @@ restore() {
     [[ -n $origin ]] && dispatch "hl.dsp.window.move({ $(sel "$address"), workspace = \"$origin\", follow = false })"
   fi
   if ! revealed && has_tag "$address" "$MIN_TAG" && lamp=$(magic_lamp_bin); then
+    lamp_log=$(magic_lamp_log) || lamp_log=/dev/null
     rect=$(window_rect "$address")
     ws_id=$(window_workspace_id "$address")
     if [[ -n $rect ]]; then
@@ -265,9 +278,9 @@ restore() {
       # Bound the synchronous restore animation so a hung overlay can never block
       # un-minimizing the window or hold minimize.lock (max duration_ms is 1200).
       if command -v timeout >/dev/null 2>&1; then
-        timeout 3 "$lamp" "${lamp_args[@]}" >/dev/null 2>&1 || true
+        timeout 3 "$lamp" "${lamp_args[@]}" >/dev/null 2>>"$lamp_log" || true
       else
-        "$lamp" "${lamp_args[@]}" >/dev/null 2>&1 || true
+        "$lamp" "${lamp_args[@]}" >/dev/null 2>>"$lamp_log" || true
       fi
     fi
   fi

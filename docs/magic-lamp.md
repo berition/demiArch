@@ -49,7 +49,7 @@ Stored at `~/.config/demiarch/magic-lamp.json` (written automatically by `set`, 
 ```json
 {
   "cache_frames": true,
-  "capture_timeout_ms": 180,
+  "capture_timeout_ms": 1000,
   "curve": "ease_in_out_cubic",
   "duration_ms": 260,
   "edge": "auto",
@@ -70,6 +70,6 @@ Stored at `~/.config/demiarch/magic-lamp.json` (written automatically by `set`, 
 | `curve` | `ease_in_out_cubic`, `ease_out_quint`, `ease_in_out_sine`, `linear` | `ease_in_out_cubic` | Timing curve |
 | `style` | `funnel`, `taper`, `suction` | `funnel` | Funnel envelope shape |
 | `edge` | `auto`, `bottom`, `top`, `left`, `right` | `auto` | Bar edge direction (`auto` infers from pill coordinates) |
-| `capture_timeout_ms` | integer (`50..2000`) | `180` | Maximum time to wait for frame capture before falling back |
+| `capture_timeout_ms` | integer (`50..2000`) | `1000` | Maximum time to wait for frame capture before falling back |
 | `cache_frames` | boolean | `true` | Keep captured frames in runtime dir for restore animations |
 | `respect_hyprland_animations` | boolean | `true` | Skip automatically when Hyprland `animations:enabled` is `0` |
