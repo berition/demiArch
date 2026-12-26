@@ -47,19 +47,52 @@ if [[ -s $MOCK/answers ]]; then head -n 1 "$MOCK/answers"; exit 0; fi
 exit 1
 MOCKROFI
 chmod +x "$work/bin/rofi"
+
+# Mock native GTK menu (demiarch_menu.py): logs its arguments, the corner passed on in
+# DEMIARCH_ROFI_ANCHOR and whether the backdrop handoff marker (#196) exists, and answers
+# nothing (as Escape does), unless $MOCK/answers has a line. A numeric answer is a 0-based
+# row index into the rows it was given (the first tab field, the id, is printed).
+cat > "$work/bin/menu-mock" <<'MOCKMENU'
+#!/usr/bin/env bash
+cat > "$MOCK/menu-rows"
+printf '%s\n' "$*" >> "$MOCK/menu-args"
+printf '%s\n' "${DEMIARCH_ROFI_ANCHOR-unset}" >> "$MOCK/menu-env"
+if [[ -e ${XDG_RUNTIME_DIR:-/tmp}/demiarch-rofi-handoff.$(id -u) ]]; then echo yes; else echo no; fi >> "$MOCK/menu-handoff"
+[[ -s $MOCK/answers ]] || exit 1
+answer=$(head -n 1 "$MOCK/answers")
+tail -n +2 "$MOCK/answers" > "$MOCK/answers.next" && mv "$MOCK/answers.next" "$MOCK/answers"
+if [[ $answer =~ ^[0-9]+$ ]]; then
+  sed -n "$(( answer + 1 ))p" "$MOCK/menu-rows" | cut -f1
+else
+  printf '%s\n' "$answer"
+fi
+MOCKMENU
+chmod +x "$work/bin/menu-mock"
+export DEMIARCH_MENU_BIN=$work/bin/menu-mock
 system_path=$PATH
 PATH=$work/bin:$PATH
 export PATH
 
-# run SCRIPT ARGS...: run an installed menu script with a fresh mock log; sets $args.
+# run SCRIPT ARGS...: run an installed menu script with a fresh mock log; sets $args to the
+# native menu's arguments.
 run() {
-  : > "$MOCK/rofi-args"
-  rm -f "$MOCK/rofi-argv"
-  : > "$MOCK/rofi-env"
+  : > "$MOCK/menu-args"
+  : > "$MOCK/menu-env"
   rm -f "$MOCK/answers"
   rm -f "$work/run"/*.lock
   bash "$installed/$1" "${@:2}" >/dev/null 2>&1
-  args=$(cat "$MOCK/rofi-args" 2>/dev/null)
+  args=$(cat "$MOCK/menu-args" 2>/dev/null)
+}
+
+# menu_anchor: the --anchor value the native menu was given (empty when none).
+menu_anchor() {
+  local -a a
+  read -ra a <<< "$1"
+  local i
+  for (( i = 0; i < ${#a[@]}; i++ )); do
+    if [[ ${a[i]} == --anchor ]]; then printf '%s' "${a[i+1]:-}"; return; fi
+    if [[ ${a[i]} == --anchor=* ]]; then printf '%s' "${a[i]#--anchor=}"; return; fi
+  done
 }
 
 # Keyboard shortcuts stay centred.
@@ -74,11 +107,11 @@ check "keybinds: Super+Space, Super+R and Super+Escape call the menus without --
 
 # launcher.sh now uses native GTK3 app-launcher.py (covered in test-app-launcher.py).
 run settings.sh
-check "settings hub: without --anchor rofi gets no placement override" \
-  '[[ $args == *"-p Settings"* && $args != *location* && $args != *anchor:* ]]'
+check "settings hub: without --anchor the native menu opens centred" \
+  '[[ $args == *"--menu-id settings"* && $(menu_anchor "$args") == center ]]'
 run power.sh
-check "power menu: without --anchor (Super+Escape) rofi gets no placement override" \
-  '[[ $args == *"-p Power"* && $args != *location* && $args != *anchor:* ]]'
+check "power menu: without --anchor (Super+Escape) the native menu opens centred" \
+  '[[ $args == *"--menu-id power"* && $(menu_anchor "$args") == center ]]'
 
 
 # Waybar buttons pass the matching corner.
@@ -105,158 +138,76 @@ check "waybar: both bars are the same height, flush with the screen edges (no ma
   '[[ $height == "$(sed "s://.*::" "$bar" | jq -r ".[1].height")" ]] && [[ $(sed "s://.*::" "$bar" | jq "[.[].\"margin-top\", .[].\"margin-bottom\"] | add") == 0 ]]'
 
 run settings.sh --anchor northwest
-check "settings --anchor northwest: true top-left corner (up by the bar height), only the bottom right corner rounded, top and left borders hidden, keeps its own size theme" \
-  '[[ $args == *" -no-click-to-exit -theme-str window { location: northwest; anchor: northwest; x-offset: 0; y-offset: -$height; border-radius: 0 0 7px 0; border: 0 3px 3px 0; } -theme-str window { width: 420px;"* ]]'
+check "settings --anchor northwest: the native menu gets --anchor northwest" \
+  '[[ $(menu_anchor "$args") == northwest ]]'
 run power.sh --anchor northeast
-check "power --anchor northeast: true top-right corner (up by the bar height), only the bottom left corner rounded, top and right borders hidden, keeps its own size theme" \
-  '[[ $args == *" -no-click-to-exit -theme-str window { location: northeast; anchor: northeast; x-offset: 0; y-offset: -$height; border-radius: 0 0 0 7px; border: 0 0 3px 3px; } -theme-str window { width: 280px;"* ]]'
+check "power --anchor northeast: the native menu gets --anchor northeast" \
+  '[[ $(menu_anchor "$args") == northeast ]]'
 run power.sh --anchor=southeast
-check "power --anchor=southeast: the --anchor=CORNER form works too, true bottom-right corner, only the top left corner rounded, bottom and right borders hidden" \
-  '[[ $args == *"-no-click-to-exit -theme-str window { location: southeast; anchor: southeast; x-offset: 0; y-offset: $height; border-radius: 7px 0 0 0; border: 3px 0 0 3px; }"* ]]'
-run power.sh --anchor north
-check "power --anchor north: flush with the true top edge, both bottom corners rounded, top border hidden" \
-  '[[ $args == *"location: north; anchor: north; x-offset: 0; y-offset: -$height; border-radius: 0 0 7px 7px; border: 0 3px 3px 3px;"* ]]'
-run power.sh --anchor south
-check "power --anchor south: flush with the true bottom edge, both top corners rounded, bottom border hidden" \
-  '[[ $args == *"location: south; anchor: south; x-offset: 0; y-offset: $height; border-radius: 7px 7px 0 0; border: 3px 3px 0 3px;"* ]]'
-run power.sh --anchor east
-check "power --anchor east: flush with the right edge, both left corners rounded, right border hidden, no vertical offset" \
-  '[[ $args == *"location: east; anchor: east; x-offset: 0; y-offset: 0; border-radius: 7px 0 0 7px; border: 3px 0 3px 3px;"* ]]'
-run power.sh --anchor west
-check "power --anchor west: flush with the left edge, both right corners rounded, left border hidden, no vertical offset" \
-  '[[ $args == *"location: west; anchor: west; x-offset: 0; y-offset: 0; border-radius: 0 7px 7px 0; border: 3px 3px 3px 0;"* ]]'
-no_px_offsets() {
-  # A negative offset must be a plain number: rofi reads -44px as a huge unsigned number.
-  local a
-  for a in northwest northeast southwest southeast north south east west; do
+check "power --anchor=southeast: the --anchor=CORNER form works too" \
+  '[[ $(menu_anchor "$args") == southeast ]]'
+corner_aliases() {
+  local pair a want
+  for pair in north:north south:south east:east west:west top-left:top-left top-right:top-right bottom-left:bottom-left bottom-right:bottom-right; do
+    a=${pair%%:*}; want=${pair#*:}
     run power.sh --anchor "$a"
-    [[ $args == *"-no-click-to-exit -theme-str"* && ! $args =~ offset:\ -[0-9]+px ]] || return 1
+    [[ $(menu_anchor "$args") == "$want" ]] || { echo "  power --anchor $a: $args"; return 1; }
   done
+  run power.sh --corner top-right
+  [[ $(menu_anchor "$args") == top-right ]] || { echo "  power --corner top-right: $args"; return 1; }
 }
-check "true corner: every anchored menu runs with -no-click-to-exit, and no negative offset has a px unit" no_px_offsets
+check "corners: every anchor and the --corner alias reach the native menu unchanged" corner_aliases
+unknown_anchor_rejected() {
+  python3 - "$hypr" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+import demiarch_menu as m
+try:
+    m.normalize_anchor("bogus")
+except ValueError:
+    sys.exit(0)
+sys.exit(1)
+PY
+}
 run power.sh --anchor bogus
-check "power: an unknown anchor is ignored and the menu opens centred" '[[ $args == *"-p Power"* && $args != *location* ]]'
+check "power: an unknown anchor is passed on, and the native menu refuses it instead of placing it" \
+  '[[ $(menu_anchor "$args") == bogus ]] && unknown_anchor_rejected'
 settings_list=$(bash "$installed/settings.sh" list 2>&1)
 check "settings: list still works (the anchor parsing leaves other arguments alone)" \
   'grep -q "display-settings" <<< "$settings_list"'
 run settings.sh --anchor northwest list
-check "settings: list with --anchor does not open rofi" '[[ -z $args ]]'
+check "settings: list with --anchor does not open the menu" '[[ -z $args ]]'
 centred_unchanged() {
   local s
   for s in settings.sh power.sh; do
     run "$s"
-    [[ $args != *border-radius* && $args != *border:* && $args != *click-to-exit* && $args != *offset* ]] || return 1
+    [[ $(menu_anchor "$args") == center ]] || return 1
   done
-  grep -q "border-radius:    7px;" "$shared/rofi/theme.rasi" && grep -q "border:           3px;" "$shared/rofi/theme.rasi"
 }
-check "centred: a keybind launch gets no border, border-radius, offset or click-to-exit override, so the theme's 7px corners and 3px border on all sides stay" centred_unchanged
+check "centred: a keybind launch opens the native menu centred" centred_unchanged
 
-# The placement follows the bar height in config.jsonc.
+# The native menu reads the bar height itself; a different bar height must not change the anchor.
 sed -i 's/"height": 44/"height": 50/' "$desk/waybar/config.jsonc"
 run power.sh --anchor southwest
 bottom50=$args
 run settings.sh --anchor northwest
-check "true corner: a different bar height (50) moves bottom menus down by 50 and top menus up by 50" \
-  '[[ $bottom50 == *"y-offset: 50;"* && $args == *"y-offset: -50;"* ]]'
+check "true corner: a different bar height (50) keeps the anchors southwest and northwest" \
+  '[[ $(menu_anchor "$bottom50") == southwest && $(menu_anchor "$args") == northwest ]]'
 sed -i 's/"height": 50/"height": 44/' "$desk/waybar/config.jsonc"
-
-# rofi itself accepts the generated placement, negative offset included.
-real_rofi=""
-for d in $(tr ':' '\n' <<< "$system_path"); do
-  [[ -n $d && $d != "$work/bin" && -x $d/rofi ]] && head -c 4 "$d/rofi" | grep -q ELF && { real_rofi=$d/rofi; break; }
-done
-if [[ -n $real_rofi ]]; then
-  rofi_accepts() {
-    local a ts out want got help_text
-    for a in northwest northeast southwest southeast north south east west; do
-      run power.sh --anchor "$a"
-      # The placement -theme-str is the one with "location:"; for south anchors it comes after
-      # the menu's own size -theme-str (#105).
-      [[ $args == *"-theme-str window { location:"* ]] && ts="window { location:${args#*-theme-str window \{ location:}"
-      ts=${ts%% -theme-str*}
-      out=$("$real_rofi" -dump-theme -theme-str "$ts" 2>&1) || return 1
-      [[ $out != *WARNING* && $out != *4294967* ]] || return 1
-      grep -q "location: *$a;" <<< "$out" && grep -q "anchor: *$a;" <<< "$out" || return 1
-      grep -q 'x-offset: *0;' <<< "$out" || return 1
-      want=$(grep -o 'y-offset: [^;]*' <<< "$ts" | sed 's/y-offset: //')
-      grep -Eq "y-offset: *$want;" <<< "$out" || { echo "  $a: y-offset $want not parsed: $(grep 'y-offset' <<< "$out" | tr '\n' ' ')"; return 1; }
-      # The per-corner border-radius and per-side border rofi parsed match the ones passed
-      # (rofi prints 0 as 0px and may drop trailing zero corners when it dumps the theme).
-      local prop
-      for prop in border-radius border; do
-        want=$(grep -o "[{;] *$prop: [^;]*" <<< "$ts" | head -n 1 | sed "s/.*$prop: //; s/\\b\\([0-9]\\+\\)\\b/\\1px/g" | tr -s ' ')
-        got=$(sed -n '/^window {/,/^}/p' <<< "$out" | grep "^ *$prop:" | tail -n 1 | sed "s/.*$prop: //; s/ *;.*//" | tr -s ' ' | sed 's/^ //; s/ $//')
-        [[ -n $want && ( $got == "$want" || "$want" == "$got "* ) ]] || { echo "  $a: $prop want '$want', rofi parsed '$got'"; return 1; }
-      done
-    done
-    # Captured first: rofi -help exits non-zero, and grep -q can stop reading early, so a
-    # pipe would fail under pipefail even when the option is listed.
-    help_text=$("$real_rofi" -help 2>&1 || true)
-    grep -qF -- '-[no-]click-to-exit' <<< "$help_text"
-  }
-  check "rofi: accepts the placement -theme-str for every anchor (offsets, per-corner border-radius, per-side border) and knows -no-click-to-exit" rofi_accepts
-else
-  echo "skip rofi is not installed: placement parsing not checked with rofi"
-fi
-
-# Bottom-up layout for bottom-anchored menus (demiArch #105): the search bar moves below the
-# list, the list fills from the bottom (also when filtered), and the inputbar's outer margin
-# moves to the bottom edge. Centred, north-anchored and side-anchored menus keep theme.rasi's
-# top-down layout (mainbox children inputbar, listview; fixed-height false; margin 10px 2px 0 2px).
-bottom_up='mainbox { children: [ listview, inputbar ]; } listview { reverse: true; fixed-height: true; } inputbar { margin: 0 2px 10px 2px; }'
-south_bottom_up() {
-  local s a
-  for s in settings.sh power.sh; do
-    for a in south southwest southeast; do
-      run "$s" --anchor "$a"
-      [[ $args == *"-no-click-to-exit -theme-str window { location: $a;"*"border: "*"} $bottom_up"* ]] || { echo "  $s --anchor $a: $args"; return 1; }
-      run "$s" --anchor="$a"
-      [[ $args == *"} $bottom_up"* ]] || { echo "  $s --anchor=$a: $args"; return 1; }
-    done
-  done
-}
-check "bottom-up: south, southwest and southeast anchors put the search bar at the bottom and fill the list from the bottom (#105)" south_bottom_up
-
-# For settings and power the placement comes after their own -theme-str, whose
-# "fixed-height: false" would otherwise win over the bottom-up "fixed-height: true".
-south_after_own_theme() {
-  local s a
-  for s in settings.sh power.sh; do
-    for a in south southwest southeast; do
-      run "$s" --anchor "$a"
-      [[ $args == *"fixed-height: false; }"*" -no-click-to-exit -theme-str window { location: $a;"* ]] || { echo "  $s --anchor $a: $args"; return 1; }
-    done
-  done
-}
-check "bottom-up: settings and power pass the south placement after their own -theme-str, so fixed-height true wins (#105)" south_after_own_theme
-
-no_bottom_up_elsewhere() {
-  local s a arg
-  for s in settings.sh power.sh; do
-    for a in "" center north northwest northeast east west; do
-      if [[ -z $a ]]; then run "$s"; else run "$s" --anchor "$a"; fi
-      for arg in reverse 'children: [ listview' 'margin: 0 2px 10px' 'fixed-height: true'; do
-        [[ $args != *"$arg"* ]] || { echo "  $s --anchor ${a:-none}: $args"; return 1; }
-      done
-    done
-  done
-  grep -q 'children: \[ inputbar, listview \];' "$shared/rofi/theme.rasi" \
-    && grep -q 'fixed-height: false;' "$shared/rofi/theme.rasi" \
-    && grep -q 'margin:           10px 2px 0 2px;' "$shared/rofi/theme.rasi"
-}
-check "bottom-up: the centred launcher and menus and the north, northwest, northeast, east and west anchors get no bottom-up override (#105)" no_bottom_up_elsewhere
 
 # Click-outside backdrop (PR #40) still used, and still the fullscreen top layer.
 backdrop_kept() {
   local s
   for s in settings.sh power.sh; do
-    grep -q 'rofi-backdrop.sh' "$hypr/$s" || return 1
+    grep -q 'demiarch_menu.py' "$hypr/$s" || return 1
   done
+  grep -q 'button-press-event", self._clicked' "$hypr/demiarch_menu.py" \
+    && grep -q 'MENU_BACKDROP_NAMESPACE = "demiarch-menu-backdrop"' "$hypr/demiarch_menu.py" || return 1
   grep -q 'set_exclusive_zone(window, -1)' "$hypr/rofi-backdrop.py" \
     && ! grep -q -- '--anchor' "$hypr/rofi-backdrop.py" "$hypr/rofi-backdrop.sh" \
     && ! grep -q 'fullscreen' "$hypr/rofi-anchor.sh"
 }
-check "backdrop: the menus still start rofi-backdrop.sh, and the backdrop is unchanged and placement-independent" backdrop_kept
+check "backdrop: the native menus draw their own click-outside backdrop (demiarch-menu-backdrop)" backdrop_kept
 
 # Installed by both profiles, and updates ship it.
 links_ok() {
@@ -313,6 +264,10 @@ menus_keep_selection() {
 check "selection: the launcher, settings, power and anchor overrides leave the selected row to theme.rasi" \
   menus_keep_selection
 
+real_rofi=""
+for d in $(tr ':' '\n' <<< "$system_path"); do
+  [[ -n $d && $d != "$work/bin" && -x $d/rofi ]] && head -c 4 "$d/rofi" | grep -q ELF && { real_rofi=$d/rofi; break; }
+done
 if [[ -n $real_rofi ]]; then
   # rofi -dump-theme exits 0 even when the theme fails to parse, so stderr must be empty too.
   rofi_parses_selection() {
@@ -337,56 +292,19 @@ else
   echo "skip rofi is not installed: selection theme parsing not checked with rofi"
 fi
 
-if [[ -n $real_rofi ]]; then
-  # rofi -dump-theme exits 0 even when the theme fails to parse, so stderr must be empty too.
-  # Each menu's generated arguments are replayed on the installed theme, so the later
-  # -theme-str of settings and power is merged the way rofi merges it when they run.
-  rofi_parses_bottom_up() {
-    local h=$work/bottom-home s a err rc out want_children want_reverse want_fixed
-    local -a argv
-    mkdir -p "$h/.config/rofi"
-    cp "$rofi_dir/theme.rasi" "$rofi_dir/config.rasi" "$rofi_dir/colors.rasi" "$h/.config/rofi/"
-    for s in settings.sh power.sh; do
-      for a in "" center south southwest southeast north northwest northeast east west; do
-        if [[ -z $a ]]; then run "$s"; else run "$s" --anchor "$a"; fi
-        mapfile -d '' argv < "$MOCK/rofi-argv"
-        err=$work/bottom.err
-        out=$(HOME=$h XDG_CONFIG_HOME=$h/.config "$real_rofi" -dump-theme "${argv[@]}" 2>"$err"); rc=$?
-        (( rc == 0 )) && [[ ! -s $err ]] || { echo "  $s --anchor ${a:-none}: rofi -dump-theme rc=$rc: $(cat "$err")"; return 1; }
-        case $a in
-          south|southwest|southeast) want_children='"listview","inputbar"'; want_reverse=true; want_fixed=true
-            sed -n '/^inputbar {/,/^}/p' <<< "$out" | grep -Eq '^ *margin: *0px 2px 10px( 2px)? *;' || { echo "  $s --anchor $a: inputbar margin not mirrored"; return 1; } ;;
-          *) want_children='"inputbar","listview"'; want_reverse=false; want_fixed=false
-            sed -n '/^inputbar {/,/^}/p' <<< "$out" | grep -Eq '^ *margin: *10px 2px 0px( 2px)? *;' || { echo "  $s --anchor ${a:-none}: inputbar margin changed"; return 1; } ;;
-        esac
-        sed -n '/^mainbox {/,/^}/p' <<< "$out" | grep -qF "children: [ $want_children ];" || { echo "  $s --anchor ${a:-none}: mainbox children"; return 1; }
-        sed -n '/^listview {/,/^}/p' <<< "$out" | grep -Eq "^ *fixed-height: *$want_fixed;" || { echo "  $s --anchor ${a:-none}: fixed-height not $want_fixed"; return 1; }
-        if [[ $want_reverse == true ]]; then
-          sed -n '/^listview {/,/^}/p' <<< "$out" | grep -Eq '^ *reverse: *true;' || { echo "  $s --anchor $a: reverse not true"; return 1; }
-        else
-          ! sed -n '/^listview {/,/^}/p' <<< "$out" | grep -Eq '^ *reverse: *true;' || { echo "  $s --anchor ${a:-none}: reverse true"; return 1; }
-        fi
-      done
-    done
-  }
-  check "bottom-up: rofi parses every menu's generated arguments with exit 0 and empty stderr, and the merged theme is bottom-up only for south anchors (#105)" rofi_parses_bottom_up
-else
-  echo "skip rofi is not installed: bottom-up theme parsing not checked with rofi"
-fi
-
 # Update channel menu from a corner menu (demiArch #167).
 unset DEMIARCH_ROFI_ANCHOR
-chan_log() { grep -- "-p Update channel:" "$MOCK/rofi-args"; }
+chan_log() { grep -- "--menu-id channel" "$MOCK/menu-args" | tail -n 1; }
 run channel.sh
-check "channel: opened on its own, the menu stays centred"   '[[ $args == *"-p Update channel:"* && $args != *location* && $args != *click-to-exit* ]]'
+check "channel: opened on its own, the menu stays centred"   '[[ $args == *"--menu-id channel"* && $(menu_anchor "$args") == center ]]'
 run channel.sh --anchor northwest
-check "channel --anchor northwest: top-left corner, only the bottom right corner rounded, top and left borders hidden"   '[[ $args == *"-no-click-to-exit -theme-str window { location: northwest; anchor: northwest; x-offset: 0; y-offset: -$height; border-radius: 0 0 7px 0; border: 0 3px 3px 0; } -theme-str window { width: 420px;"* ]]'
+check "channel --anchor northwest: the native menu gets --anchor northwest"   '[[ $(menu_anchor "$args") == northwest ]]'
 run channel.sh --anchor southwest
-check "channel --anchor southwest: bottom-left corner, bottom-up layout after its own size theme"   '[[ $args == *"-theme-str window { width: 420px;"*" -no-click-to-exit -theme-str window { location: southwest; anchor: southwest; x-offset: 0; y-offset: $height; border-radius: 0 7px 0 0; border: 3px 3px 0 0; } mainbox"* ]]'
+check "channel --anchor southwest: the native menu gets --anchor southwest"   '[[ $(menu_anchor "$args") == southwest ]]'
 DEMIARCH_ROFI_ANCHOR=southwest run channel.sh
-check "channel: the app drawer's corner in DEMIARCH_ROFI_ANCHOR places the menu"   '[[ $args == *"location: southwest;"* ]]'
+check "channel: the app drawer's corner in DEMIARCH_ROFI_ANCHOR places the menu"   '[[ $(menu_anchor "$args") == southwest ]]'
 DEMIARCH_ROFI_ANCHOR=southwest run channel.sh --anchor center
-check "channel: an explicit --anchor wins over DEMIARCH_ROFI_ANCHOR"   '[[ $args != *location* ]]'
+check "channel: an explicit --anchor wins over DEMIARCH_ROFI_ANCHOR"   '[[ $(menu_anchor "$args") == center ]]'
 out=$(bash "$installed/channel.sh" --anchor northwest current 2>&1)
 check "channel: current still works with --anchor" '[[ $out == main || $out == staging ]]'
 err=$(bash "$installed/channel.sh" bogus 2>&1 >/dev/null); rc=$?
@@ -396,41 +314,34 @@ check "channel: an unknown option is still refused" '[[ $rc != 0 && $err == *"un
 hub_picks_channel() {  # settings.sh [ARGS]: open the hub, pick Update channel
   local row
   row=$(bash "$installed/settings.sh" list | awk -F'\t' '$1 == "update-channel" { print NR - 1; exit }')
-  : > "$MOCK/rofi-args"
+  : > "$MOCK/menu-args"
   printf '%s\n' "$row" > "$MOCK/answers"
   bash "$installed/$1" "${@:2}" >/dev/null 2>&1
   args=$(chan_log)
 }
 hub_picks_channel settings.sh --anchor northwest
-check "settings hub --anchor northwest: Update channel opens in the top-left corner"   '[[ $args == *"location: northwest;"* ]]'
+check "settings hub --anchor northwest: Update channel opens in the top-left corner"   '[[ $(menu_anchor "$args") == northwest ]]'
 hub_picks_channel settings.sh
-check "settings hub opened centred: Update channel stays centred"   '[[ $args == *"-p Update channel:"* && $args != *location* ]]'
+check "settings hub opened centred: Update channel stays centred"   '[[ $args == *"--menu-id channel"* && $(menu_anchor "$args") == center ]]'
 
 # The app drawer (native GTK3 app-launcher.py) exports DEMIARCH_ROFI_ANCHOR for apps it launches.
-: > "$MOCK/rofi-args"; rm -f "$MOCK/answers"
+: > "$MOCK/menu-args"; rm -f "$MOCK/answers"
 DEMIARCH_ROFI_ANCHOR=southwest bash "$installed/settings.sh" launch update-channel >/dev/null 2>&1
 args=$(chan_log)
-check "app drawer --anchor southwest: Update channel from its desktop entry opens in the bottom-left corner"   '[[ $args == *"location: southwest;"* ]]'
-: > "$MOCK/rofi-args"
+check "app drawer --anchor southwest: Update channel from its desktop entry opens in the bottom-left corner"   '[[ $(menu_anchor "$args") == southwest ]]'
+: > "$MOCK/menu-args"
 DEMIARCH_ROFI_ANCHOR=center bash "$installed/settings.sh" launch update-channel >/dev/null 2>&1
 args=$(chan_log)
-check "app drawer opened centred: Update channel from its desktop entry stays centred"   '[[ $args == *"-p Update channel:"* && $args != *location* ]]'
-# Backdrop handoff when switching to the Update channel menu (demiArch #196).
-# The menu being left writes a marker, the backdrop stays up while it is fresh, and
-# channel.sh removes it once the Update channel menu has closed.
+check "app drawer opened centred: Update channel from its desktop entry stays centred"   '[[ $args == *"--menu-id channel"* && $(menu_anchor "$args") == center ]]'
+# Backdrop handoff (demiArch #196) belonged to the rofi backdrop watcher. The native menus
+# each draw and close their own backdrop, so switching menus writes no rofi handoff marker.
 handoff=$work/run/demiarch-rofi-handoff.$(id -u)
-handoff_log() { tr '\n' ' ' < "$MOCK/rofi-handoff"; }
-rm -f "$handoff"; : > "$MOCK/rofi-handoff"
+rm -f "$handoff"; : > "$MOCK/menu-handoff"
 hub_picks_channel settings.sh --anchor northwest
-check "handoff: the Settings Hub marks the switch before the Update channel menu opens"   '[[ $(handoff_log) == "no yes " ]]'
-check "handoff: the marker is gone after the Update channel menu closes"   '[[ ! -e $handoff ]]'
-rm -f "$handoff"; : > "$MOCK/rofi-handoff"
-DEMIARCH_ROFI_ANCHOR=southwest bash "$installed/settings.sh" launch update-channel >/dev/null 2>&1
-check "handoff: the app drawer's Update channel entry marks the switch before the menu opens"   '[[ $(handoff_log) == "yes " ]]'
-check "handoff: the marker from the app drawer is gone after the Update channel menu closes"   '[[ ! -e $handoff ]]'
-rm -f "$handoff"; : > "$MOCK/rofi-handoff"
+check "handoff: switching from the Settings Hub to Update channel writes no rofi handoff marker"   '[[ $(tr "\n" " " < "$MOCK/menu-handoff") == "no no " && ! -e $handoff ]]'
+rm -f "$handoff"; : > "$MOCK/menu-handoff"
 run channel.sh
-check "handoff: opening the Update channel menu on its own leaves no marker"   '[[ $(handoff_log) == "no " && ! -e $handoff ]]'
+check "handoff: opening the Update channel menu on its own leaves no marker"   '[[ $(tr "\n" " " < "$MOCK/menu-handoff") == "no " && ! -e $handoff ]]'
 : > "$handoff"
 bash "$installed/channel.sh" current >/dev/null 2>&1
 check "handoff: channel.sh current does not remove a marker"   '[[ -e $handoff ]]'

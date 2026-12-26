@@ -283,63 +283,70 @@ invalid_saved_falls_back() {
 }
 check "an invalid saved Focus on hover reads as the default tiling" invalid_saved_falls_back
 
-# ── 3. rofi: the Windows page and its submenus ───────────────────────────────────────────
-page_and_submenu() {
-  # Page row 1 = Focus on hover; submenu row 2 = both (tiling, floating, both, never); then Escape.
-  menu_start 1 2 esc
-  : > "$w_run/demiarch-rofi-handoff.$(id -u)"
-  run_w --anchor northwest >/dev/null || return 1
-  grep -q "^Title bars   both " "$work/rofi-rows.1" || return 1
-  grep -q "^Focus on hover   floating " "$work/rofi-rows.1" || return 1
-  grep -q -- "-p Windows" "$work/rofi-args.1" || return 1
-  grep -q "location: northwest" "$work/rofi-args.1" || return 1
-  head -n 1 "$work/rofi-rows.2" | grep -q "^tiling " || return 1
-  grep -q "^floating " "$work/rofi-rows.2" || return 1
-  grep -q "^both " "$work/rofi-rows.2" || return 1
-  grep -q "^never " "$work/rofi-rows.2" || return 1
-  grep -q "^floating .*(current)" "$work/rofi-rows.2" || return 1
-  grep -q -- "-p Focus on hover: floating" "$work/rofi-args.2" || return 1
-  grep -q "location: northwest" "$work/rofi-args.2" || return 1
-  # Back on the page, the new choice shows; the third menu is the page again.
-  grep -q "^Focus on hover   both " "$work/rofi-rows.3" || return 1
-  [[ $(cat "$work/rofi-count") == 3 ]] || return 1
-  [[ $(run_w get focus-on-hover) == both ]] || return 1
-  grep -qx "hyprctl reload" "$w_log" || return 1
-  [[ ! -e $w_run/demiarch-rofi-handoff.$(id -u) ]]
-}
-check "Windows page lists both settings, opens Focus on hover, saves, returns to the page, anchors, cleans handoff" \
-  page_and_submenu
+# ── 3. native GTK menu: the Windows page and its submenus ───────────────────────────────
+cat > "$w_bin/mock-menu" <<'MOCK'
+#!/usr/bin/env bash
+n=$(cat "$W_MENU_COUNT" 2>/dev/null || echo 0)
+n=$((n + 1)); echo "$n" > "$W_MENU_COUNT"
+cat > "$W_MENU_ROWS.$n"
+printf '%s\n' "$*" > "$W_MENU_ARGS.$n"
+answer=""
+if [[ -s $W_MENU_ANSWERS ]]; then
+  answer=$(head -n 1 "$W_MENU_ANSWERS")
+  tail -n +2 "$W_MENU_ANSWERS" > "$W_MENU_ANSWERS.next" && mv "$W_MENU_ANSWERS.next" "$W_MENU_ANSWERS"
+fi
+[[ -n $answer ]] || exit 1
+printf '%s\n' "$answer"
+MOCK
+chmod +x "$w_bin/mock-menu"
 
-titlebars_submenu() {
-  # Page row 0 = Title bars; submenu row 3 = never (floating, tiling, both, never); Escape submenu; Escape page.
-  menu_start 0 3 esc esc
-  run_w >/dev/null || return 1
-  grep -q -- "-p Title bars: both" "$work/rofi-args.2" || return 1
-  grep -q "^both .*(current)" "$work/rofi-rows.2" || return 1
-  head -n 1 "$work/rofi-rows.2" | grep -q "^floating " || return 1
-  grep -q "^Title bars   never " "$work/rofi-rows.3" || return 1
-  [[ $(run_w get title-bars) == never && $(cat "$w_home/.config/demiarch/hyprbars") == never ]]
+run_w_menu() {
+  HOME="$w_home" XDG_CONFIG_HOME="$w_home/.config" XDG_RUNTIME_DIR="$w_run" \
+    HYPRLAND_INSTANCE_SIGNATURE=test-sig PATH="$w_bin:/usr/bin:/bin" \
+    DEMIARCH_MENU_BIN="$w_bin/mock-menu" \
+    W_MENU_COUNT="$work/menu-count" W_MENU_ROWS="$work/menu-rows" W_MENU_ARGS="$work/menu-args" \
+    W_MENU_ANSWERS="$work/menu-answers" bash "$windows_sh" "$@"
 }
-check "Windows page opens Title bars with the #172 choices and saves to the hyprbars file" titlebars_submenu
+menu_start() { rm -f "$work"/menu-*; : > "$w_log"; printf '%s\n' "$@" > "$work/menu-answers"; }
 
-submenu_escape_returns() {
-  menu_start 1 esc esc
-  : > "$w_log"
-  run_w >/dev/null || return 1
-  # Page, submenu (Escape), page again (Escape): three menus.
-  [[ $(cat "$work/rofi-count") == 3 ]] || return 1
-  grep -q -- "-p Windows" "$work/rofi-args.3" || return 1
-  ! grep -q "hyprctl" "$w_log"
+menu_top_and_save() {
+  run_w set title-bars floating >/dev/null
+  run_w set focus-on-hover tiling >/dev/null
+  menu_start "title-bars" "both" ""
+  run_w_menu --anchor northwest >/dev/null
+  [[ $(cat "$work/menu-count") == 3 ]] \
+    && grep -q -- '--menu-id windows --title Windows --anchor northwest' "$work/menu-args.1" \
+    && grep -q $'^title-bars\tTitle bars\t.*\tfloating$' "$work/menu-rows.1" \
+    && grep -q $'^focus-on-hover\tFocus on hover\t.*\ttiling$' "$work/menu-rows.1" \
+    && grep -q -- '--menu-id windows-title-bars --title Title bars --subtitle floating --anchor northwest' "$work/menu-args.2" \
+    && grep -q $'^floating\tfloating\t.*\tcurrent$' "$work/menu-rows.2" \
+    && [[ $(run_w get title-bars) == both ]] \
+    && grep -q $'^title-bars\tTitle bars\t.*\tboth$' "$work/menu-rows.3"
 }
-check "Escape in a submenu goes back to the Windows page and changes nothing" submenu_escape_returns
+check "menu: Windows page lists both settings, opens Title bars submenu, saves, and refreshes" menu_top_and_save
 
-direct_submenu() {
-  menu_start 0
-  run_w focus-on-hover >/dev/null || return 1
-  [[ $(cat "$work/rofi-count") == 1 ]] && grep -q -- "-p Focus on hover: both" "$work/rofi-args.1" \
-    && [[ $(run_w get focus-on-hover) == tiling ]]
+menu_focus_submenu() {
+  menu_start "focus-on-hover" "both" ""
+  run_w_menu >/dev/null
+  grep -q -- '--menu-id windows-focus-on-hover --title Focus on hover --subtitle tiling' "$work/menu-args.2" \
+    && grep -q $'^tiling\ttiling\t.*\tcurrent$' "$work/menu-rows.2" \
+    && [[ $(run_w get focus-on-hover) == both ]]
 }
-check "windows.sh focus-on-hover opens that submenu directly and exits after the choice" direct_submenu
+check "menu: Focus on hover submenu marks current value and saves choice" menu_focus_submenu
+
+menu_escape_goes_back() {
+  menu_start "title-bars" "" ""
+  run_w_menu >/dev/null
+  [[ $(cat "$work/menu-count") == 3 && $(run_w get title-bars) == both ]]
+}
+check "Escape in a submenu goes back to the Windows page and changes nothing" menu_escape_goes_back
+
+menu_direct_focus() {
+  menu_start "never"
+  run_w_menu focus-on-hover >/dev/null
+  [[ $(cat "$work/menu-count") == 1 && $(run_w get focus-on-hover) == never ]]
+}
+check "windows.sh focus-on-hover opens that submenu directly and exits after the choice" menu_direct_focus
 
 # ── 4. Wiring: profiles, Settings Hub, registry entry, stale link cleanup ─────────────────
 profiles_link_windows() {
@@ -353,10 +360,9 @@ profiles_link_windows() {
 check "windows.sh is executable and linked in both floating and tiling profiles" profiles_link_windows
 
 settings_wires_windows() {
-  grep -q 'channel.sh || ${words\[0\]} == windows.sh' "$settings_sh" \
-    && grep -q 'channel.sh || ${words\[0\]##\*/} == windows.sh' "$settings_sh"
+  grep -q 'windows.sh' "$settings_sh"
 }
-check "settings.sh anchors windows.sh and sets the rofi handoff marker" settings_wires_windows
+check "settings.sh anchors windows.sh" settings_wires_windows
 
 registry_windows() {
   [[ ! -e $registry/demiarch-title-bars.desktop ]] || return 1

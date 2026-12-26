@@ -205,34 +205,46 @@ save() {
   notify "Notifications" "Notification position: $position ($(describe "$position"))"
 }
 
-# --anchor CORNER (#167): open in the corner of the rofi menu that launched us.
-anchor_given=0
-for arg in "$@"; do
-  [[ $arg == --anchor || $arg == --anchor=* ]] && anchor_given=1
-done
-# shellcheck source=core/desktops/shared/hypr/rofi-anchor.sh
-source "$here/rofi-anchor.sh"
-rofi_anchor_take "$@"
-set -- "${rofi_anchor_rest[@]}"
-if (( ! anchor_given )) && [[ -n ${DEMIARCH_ROFI_ANCHOR:-} ]]; then
-  rofi_anchor_take --anchor "$DEMIARCH_ROFI_ANCHOR"
-fi
-
-usage() {
-  echo "usage: notifications.sh [--anchor CORNER] | start | render | status | get | set POSITION [--dry-run]" >&2
+# --anchor CORNER / --corner CORNER (#167): open in the corner of the menu that launched us.
+menu_py=$here/demiarch_menu.py
+run_menu() {
+  if [[ -n ${DEMIARCH_MENU_BIN:-} ]]; then
+    "$DEMIARCH_MENU_BIN" "$@"
+  else
+    python3 "$menu_py" "$@"
+  fi
 }
 
+menu_anchor=center
+anchor_given=0
 dry=0
+as_json=0
 declare -a args=()
-for arg in "$@"; do
-  case $arg in
-    --dry-run|dry-run) dry=1 ;;
-    *) args+=("$arg") ;;
+while (( $# )); do
+  case $1 in
+    --anchor|--corner)
+      menu_anchor=${2:-center}; anchor_given=1; shift 2 2>/dev/null || shift $# ;;
+    --anchor=*|--corner=*)
+      menu_anchor=${1#*=}; anchor_given=1; shift ;;
+    --dry-run|dry-run)
+      dry=1; shift ;;
+    --json)
+      as_json=1; shift ;;
+    *)
+      args+=("$1"); shift ;;
   esac
 done
 set -- "${args[@]}"
-if (( dry )) && [[ ${1:-} != set ]]; then
-  die "--dry-run goes with set POSITION"
+if (( ! anchor_given )) && [[ -n ${DEMIARCH_ROFI_ANCHOR:-} ]]; then
+  menu_anchor=$DEMIARCH_ROFI_ANCHOR
+fi
+
+usage() {
+  echo "usage: notifications.sh [--anchor CORNER] | start | render | status | last | get | set POSITION [--dry-run]" >&2
+}
+
+if (( dry )) && [[ ${1:-menu} != set && ${1:-menu} != menu ]]; then
+  die "--dry-run goes with set POSITION or menu"
 fi
 
 case ${1:-menu} in
@@ -243,7 +255,6 @@ case ${1:-menu} in
     if render; then
       start_swaync
     else
-      # Without a rendered config, start swaync with its own config (the shipped default).
       exec swaync
     fi
     exit ;;
@@ -255,6 +266,10 @@ case ${1:-menu} in
   status)
     (( $# == 1 )) || die "status takes no arguments"
     status; exit ;;
+  last)
+    extra=()
+    (( as_json )) && extra+=(--json)
+    run_menu last "${extra[@]}"; exit $? ;;
   get)
     (( $# == 1 )) || die "get takes no arguments"
     current; echo
@@ -267,28 +282,25 @@ case ${1:-menu} in
   *) usage; exit 1 ;;
 esac
 
-# Clean up the backdrop handoff marker left by the Settings Hub or app drawer (#196).
-handoff=${XDG_RUNTIME_DIR:-/tmp}/demiarch-rofi-handoff.$(id -u)
-trap 'rm -f "$handoff"' EXIT
-
-command -v rofi >/dev/null || die "rofi is not installed"
-
-"$here/rofi-backdrop.sh"
-rofi_anchor_theme
-
 now=$(current)
 rows=()
 for p in "${positions[@]}"; do
-  if [[ $p == "$now" ]]; then rows+=("$p   $(describe "$p")   (current)")
-  else rows+=("$p   $(describe "$p")")
-  fi
+  badge=""
+  [[ $p == "$now" ]] && badge="current"
+  rows+=("$p"$'\t'"$p"$'\t'"$(describe "$p")"$'\t'"preferences-system-notifications"$'\t'""$'\t'"$badge")
 done
-index=$(printf '%s\n' "${rows[@]}" \
-  | rofi -dmenu -i -no-custom -format i -p "Notifications: $now" \
-      "${rofi_anchor_args[@]}" \
-      -theme-str "window { width: 560px; height: 0px; } listview { lines: ${#positions[@]}; fixed-height: false; } inputbar { children: [ prompt, entry ]; spacing: 8px; } prompt { text-color: @primary; }" "${rofi_anchor_late_args[@]}") || exit 0
-[[ $index =~ ^[0-9]+$ && $index -lt ${#positions[@]} ]] || exit 0
-pick=${positions[$index]}
+
+margs=(run --menu-id notifications --title "Notifications" --subtitle "$now" --anchor "$menu_anchor" --width 460 --no-search --output id --stdin-format tsv)
+(( dry )) && margs+=(--dry-run)
+(( as_json )) && margs+=(--json)
+
+if (( dry )); then
+  printf '%s\n' "${rows[@]}" | run_menu "${margs[@]}"
+  exit $?
+fi
+
+pick=$(printf '%s\n' "${rows[@]}" | run_menu "${margs[@]}") || exit 0
+[[ -n $pick ]] || exit 0
 if [[ $pick == "$now" ]]; then
   notify "Notifications" "Notification position is already set to $now"
 else

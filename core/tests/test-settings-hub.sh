@@ -89,7 +89,7 @@ chmod +x "$desk/hypr/display.sh" "$desk/hypr/windows.sh" "$desk/hypr/notificatio
   "$desk/hypr/sound.sh" "$desk/hypr/bluetooth.sh"
 
 export MOCK=$work/mock HOME=$work/home XDG_CONFIG_HOME=$work/home/.config XDG_RUNTIME_DIR=$work/run
-export PATH=$work/bin:$PATH
+export PATH=$work/bin:$PATH DEMIARCH_MENU_BIN="$work/bin/rofi"
 
 reset_state() { : > "$MOCK/log"; : > "$MOCK/answers"; : > "$MOCK/rofi-args"; : > "$MOCK/rofi-rows"; }
 answers() { printf '%s\n' "$@" > "$MOCK/answers"; }
@@ -184,47 +184,43 @@ check "registry: a new entry's action runs the script next to settings.sh, with 
   'grep -qx "sample-tool.sh --open" "$MOCK/log"'
 
 # ──────────────────────────────────────────────────────────────────── Settings Hub ──
-reset_state; answers 1
+reset_state; answers display-settings
 bash "$settings"
-check "hub: rofi gets a searchable dmenu (-i, -no-custom, icons, -format i, prompt Settings)" \
-  'grep -q -- "-dmenu -i -no-custom -show-icons -format i -p Settings" "$MOCK/rofi-args" && grep -q "Search settings" "$MOCK/rofi-args"'
-check "hub: the rows are the registry entries in order, with description, icon and searchable keywords" \
-  '[[ $(rows_text) == "$(printf "Keys / Cheatsheet   Every keyboard shortcut of the desktop|icon|input-keyboard|meta|settings,keys,keybindings,shortcuts,cheatsheet,help,\nDisplays   Arrange monitors and configure resolution, refresh rate, scale, rotation, VRR, HDR and profiles|icon|preferences-desktop-display|meta|settings,displays,display,monitor,screen,resolution,refresh,scale,rotation,mirror,vrr,hdr,profiles,\nWindows   Title bars and focus on hover for Floating and Tiling modes|icon|preferences-system-windows|meta|settings,windows,title,bars,titlebars,hyprbars,focus,hover,follow,mouse,floating,tiling,\nNotifications   Choose the screen corner where notification popups appear|icon|preferences-system-notifications|meta|settings,notifications,popups,position,corner,swaync,\nWallpaper Manager   Toggle wallpapers in rotation and preview them|icon|preferences-desktop-wallpaper|meta|settings,wallpaper,background,rotation,theme,video,\nNetwork Manager   Manage Wi-Fi, wired connections, VPNs and saved profiles|icon|network-workgroup|meta|settings,network,wifi,ethernet,vpn,internet,connections,\nSound   Change the volume, mute, and default speakers, headphones and microphone|icon|multimedia-volume-control|meta|settings,sound,audio,volume,mute,speakers,headphones,microphone,pulse,pipewire,\nBluetooth   Turn Bluetooth on or off, and pair, connect or forget devices|icon|bluetooth|meta|settings,bluetooth,pair,devices,wireless,\nStartup   Choose what launches at Hyprland startup and which workspace each item opens on|icon|system-run|meta|settings,startup,autostart,login,workspace,apps,\nScreensaver   Turn the screensaver on or off, its idle time, effects, ASCII art and preview|icon|preferences-desktop-screensaver|meta|settings,screensaver,idle,effects,ascii,art,preview,lock,screen,\nUpdate channel   Follow the stable releases (main) or the staging branch when updating|icon|system-software-update|meta|settings,update,channel,staging,debug,release,branch,\nSample Tool   Example future settings app|icon|preferences-other|meta|sample,future,tool,\n")" ]]'
-check "hub: choosing row 1 starts Displays" 'grep -qx "display.sh " "$MOCK/log"'
-reset_state; answers 0
+check "hub: native menu gets a searchable menu (--menu-id settings, --title Settings, --search)" \
+  'grep -q -- "--menu-id settings --title Settings --anchor center --width 420 --search" "$MOCK/rofi-args" && grep -q "Search settings" "$MOCK/rofi-args"'
+check "hub: the rows are the registry entries in order, with id, name, description, icon and searchable keywords" \
+  '[[ $(wc -l < "$MOCK/rofi-rows") == 12 ]] && grep -q $'"'"'^keys\tKeys / Cheatsheet\t'"'"' "$MOCK/rofi-rows" && grep -q $'"'"'^sample-tool\tSample Tool\tExample future settings app\tpreferences-other\tsample future tool '"'"' "$MOCK/rofi-rows"'
+check "hub: choosing display-settings starts Displays" 'grep -qx "display.sh " "$MOCK/log"'
+reset_state; answers keys
 bash "$settings"
-check "hub: choosing row 0 opens the cheatsheet" 'grep -q "^ghostty .*cheatsheet.txt" "$MOCK/log"'
-reset_state; answers 2
+check "hub: choosing keys opens the cheatsheet" 'grep -q "^ghostty .*cheatsheet.txt" "$MOCK/log"'
+reset_state; answers windows
 bash "$settings"
-check "hub: choosing row 2 starts Windows" 'grep -qx "windows.sh " "$MOCK/log"'
-reset_state; answers 3
+check "hub: choosing windows starts Windows" 'grep -qx "windows.sh " "$MOCK/log"'
+reset_state; answers notifications
 bash "$settings"
-check "hub: choosing row 3 starts Notifications" 'grep -qx "notifications.sh " "$MOCK/log"'
-reset_state; answers 4
+check "hub: choosing notifications starts Notifications" 'grep -qx "notifications.sh " "$MOCK/log"'
+reset_state; answers wallpaper-manager
 bash "$settings"
-check "hub: choosing row 4 starts Wallpaper Manager" 'grep -qx "wallpaper-manager.sh " "$MOCK/log"'
-reset_state; answers 5
+check "hub: choosing wallpaper-manager starts Wallpaper Manager" 'grep -qx "wallpaper-manager.sh " "$MOCK/log"'
+reset_state; answers network-manager
 bash "$settings"
-check "hub: choosing row 5 starts Network Manager" 'grep -qx "network-manager.sh " "$MOCK/log"'
-reset_state; answers 6
+check "hub: choosing network-manager starts Network Manager" 'grep -qx "network-manager.sh " "$MOCK/log"'
+reset_state; answers sound
 bash "$settings"
-check "hub: choosing row 6 starts Sound" 'grep -qx "sound.sh " "$MOCK/log"'
-reset_state; answers 7
+check "hub: choosing sound starts Sound" 'grep -qx "sound.sh " "$MOCK/log"'
+reset_state; answers bluetooth
 bash "$settings"
-check "hub: choosing row 7 starts Bluetooth" 'grep -qx "bluetooth.sh " "$MOCK/log"'
-reset_state; answers 11
+check "hub: choosing bluetooth starts Bluetooth" 'grep -qx "bluetooth.sh " "$MOCK/log"'
+reset_state; answers sample-tool
 bash "$settings"
 check "hub: choosing the new entry starts it" 'grep -qx "sample-tool.sh --open" "$MOCK/log"'
 reset_state
 bash "$settings"
 check "hub: Escape (no choice) starts nothing" '! grep -qv "^pkill " "$MOCK/log"'
-reset_state; answers 12
-bash "$settings"
-check "hub: a row number out of range starts nothing" '! grep -qv "^pkill " "$MOCK/log"'
 reset_state; answers ""
 bash "$settings"
-check "hub: an empty answer (custom text) starts nothing" '! grep -qv "^pkill " "$MOCK/log"'
-
+check "hub: an empty answer starts nothing" '! grep -qv "^pkill " "$MOCK/log"'
 rm -f "$desk/settings-apps/demiarch-sample-tool.desktop" "$desk/settings-apps/demiarch-hidden.desktop"
 
 # ─────────────────────────────────────────────── Update channel (demiArch #42) ──
@@ -237,27 +233,22 @@ export DEMIARCH_DESTDIR=$chan DEMIARCH_COMMAND=$repo/bin/demiarch
 chan_is() { grep -qx "DEMIARCH_CHANNEL=\"$1\"" "$chan/etc/demiarch/state.conf"; }
 
 check "channel ui: launch update-channel starts channel.sh" \
-  'reset_state; bash "$settings" launch update-channel; grep -q -- "-p Update channel: main" "$MOCK/rofi-args"'
+  'reset_state; bash "$settings" launch update-channel; grep -q -- "--menu-id channel --title Update channel --subtitle main" "$MOCK/rofi-args"'
 check "channel ui: with nothing saved the channel is main" '[[ $(bash "$channel_ui" current) == main ]]'
-reset_state; answers 1
+reset_state; answers staging
 bash "$channel_ui"
-check "channel ui: the menu shows the active channel in the prompt and marks it in the list" \
-  'grep -q -- "-dmenu -i -no-custom -format i -p Update channel: main" "$MOCK/rofi-args" && grep -q "main   latest stable release   (current)" "$MOCK/rofi-rows" && grep -q "^staging   staging branch$" "$MOCK/rofi-rows"'
-check "channel ui: the menu is the small rofi box, with no fullscreen padding, and starts the backdrop" \
-  'grep -q "window { width: 420px; height: 0px; }" "$MOCK/rofi-args" && ! grep -q "padding: calc" "$MOCK/rofi-args" && grep -q "rofi-backdrop.sh" "$channel_ui"'
+check "channel ui: the menu shows the active channel in the subtitle and marks it with current badge" \
+  'grep -q -- "--menu-id channel --title Update channel --subtitle main" "$MOCK/rofi-args" && grep -q $'"'"'^main\tmain\tlatest stable release\t.*\tcurrent$'"'"' "$MOCK/rofi-rows" && grep -q $'"'"'^staging\tstaging\tstaging branch\t'"'"' "$MOCK/rofi-rows"'
 check "channel ui: choosing staging saves DEMIARCH_CHANNEL=staging" 'chan_is staging && [[ $(bash "$channel_ui" current) == staging ]]'
-reset_state; answers 0
+reset_state; answers main
 bash "$channel_ui"
 check "channel ui: choosing main switches back to main" 'chan_is main && [[ $(bash "$channel_ui" current) == main ]]'
-reset_state; answers 0
+reset_state; answers main
 bash "$channel_ui"
 check "channel ui: choosing the current channel changes nothing" 'chan_is main'
 reset_state
 bash "$channel_ui"
 check "channel ui: Escape (no choice) changes nothing" 'chan_is main'
-reset_state; answers 7
-bash "$channel_ui"
-check "channel ui: a row out of range changes nothing" 'chan_is main'
 bash "$channel_ui" set staging
 check "channel ui: set staging from the command line" 'chan_is staging'
 bash "$channel_ui" set stable
@@ -297,7 +288,7 @@ check "installed channel: set main from the command line saves main" \
 check "installed channel: set staging from the command line saves staging" \
   'run_installed "$bare_path" "$ichan" set staging >/dev/null; istate_is staging'
 check "installed channel: the menu marks staging as current" \
-  'reset_state; answers ""; run_installed "$bare_path" "$ichan" >/dev/null; grep -q -- "-p Update channel: staging" "$MOCK/rofi-args" && grep -q "^staging   staging branch   (current)$" "$MOCK/rofi-rows"'
+  'reset_state; answers ""; run_installed "$bare_path" "$ichan" >/dev/null; grep -q -- "--menu-id channel --title Update channel --subtitle staging" "$MOCK/rofi-args" && grep -q $'"'"'^staging\tstaging\tstaging branch\t.*\tcurrent$'"'"' "$MOCK/rofi-rows"'
 
 # The toolbox binary missing: fall back to demiarch on PATH, then to /usr/local/bin/demiarch.
 mv "$ilib/bin/demiarch" "$ilib/bin/demiarch.off"

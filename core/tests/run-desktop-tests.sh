@@ -292,9 +292,17 @@ rofi_closes_on_outside_click() {
   grep -q 'namespace = "^demiarch-rofi-backdrop$" }, dim_around = true, blur = true' "$hypr/rules.lua" || return 1
   grep -q 'namespace = "^rofi$" }, dim_around = true, blur = true' "$hypr/rules.lua" || return 1
   grep -q 'rofi-backdrop.sh' "$hypr/autostart.lua" || return 1
+  # Power and Settings are native GTK3 menus (demiarch_menu.py). Each opens its own
+  # fullscreen click-catcher backdrop (namespace demiarch-menu-backdrop), and a click on it
+  # cancels the menu.
   for f in power.sh settings.sh; do
-    grep -q 'rofi-backdrop.sh' "$hypr/$f" || return 1
+    grep -q 'demiarch_menu.py' "$hypr/$f" || return 1
+    ! grep -q 'rofi-backdrop.sh' "$hypr/$f" || return 1
   done
+  grep -q '^MENU_BACKDROP_NAMESPACE = "demiarch-menu-backdrop"' "$hypr/demiarch_menu.py" || return 1
+  grep -q 'win.connect("button-press-event", self._clicked)' "$hypr/demiarch_menu.py" || return 1
+  grep -q 'self._backdrop = _MenuBackdrop(self.cancel)' "$hypr/demiarch_menu.py" || return 1
+  grep -q 'namespace = "^demiarch-menu-backdrop$"' "$hypr/rules.lua" || return 1
   for d in floating tiling; do
     [[ " $(desktop_profile_links "$d") " == *" shared/hypr/rofi-backdrop.py:hypr/rofi-backdrop.py "* ]] || return 1
     [[ " $(desktop_profile_links "$d") " == *" shared/hypr/rofi-backdrop.sh:hypr/rofi-backdrop.sh "* ]] || return 1
@@ -306,14 +314,12 @@ rofi_closes_on_outside_click() {
 power_menu_is_rofi() {
   local bin=$work/power-bin rt=$work/power-rt
   mkdir -p "$bin" "$rt"
-  printf '#!/bin/bash\necho "$*" > %q/rofi-args\ncat >/dev/null; echo "Sleep"\n' "$work" > "$bin/rofi"
+  printf '#!/bin/bash\necho "$*" > %q/menu-args\ncat > %q/menu-spec; echo "Sleep"\n' "$work" "$work" > "$bin/mock-menu"
   printf '#!/bin/bash\necho "$*" > %q/systemctl-args\n' "$work" > "$bin/systemctl"
-  chmod +x "$bin/rofi" "$bin/systemctl"
-  PATH=$bin:$PATH XDG_RUNTIME_DIR=$rt bash "$repo/desktops/shared/hypr/power.sh" || return 1
-  grep -q '^-dmenu -p Power ' "$work/rofi-args" && [[ $(< "$work/systemctl-args") == suspend ]] || return 1
-  # rofi 2.x rejects height: auto. 0px sizes the window to the rows; fixed-height false
-  # keeps the list at the entries.
-  grep -q 'height: 0px' "$work/rofi-args" && grep -q 'fixed-height: false' "$work/rofi-args" || return 1
+  chmod +x "$bin/mock-menu" "$bin/systemctl"
+  DEMIARCH_MENU_BIN=$bin/mock-menu PATH=$bin:$PATH XDG_RUNTIME_DIR=$rt bash "$repo/desktops/shared/hypr/power.sh" || return 1
+  grep -q -- '--menu-id power --title Power --anchor center' "$work/menu-args" && [[ $(< "$work/systemctl-args") == suspend ]] || return 1
+  grep -q '"Shut down"' "$work/menu-spec" && grep -q '"Sleep"' "$work/menu-spec" || return 1
   ! grep -R -E -q 'height:[[:space:]]*auto' "$repo/desktops" --include='*.rasi' --include='*.sh' || return 1
   ! grep -rqw wofi "$repo/desktops/shared/hypr"
 }

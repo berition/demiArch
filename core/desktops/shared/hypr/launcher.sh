@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # The app drawer (native GTK3 + gtk-layer-shell): Super+Space, Super+R and the bar's Apps
 # button. It is a toggle: when the drawer is open, the same key or button closes it, so
-# drawers never stack. A rofi menu (such as the power menu) that is open is closed first.
+# drawers never stack. A rofi menu or a native GTK menu (such as the power menu) that is
+# open is closed first.
 # The lock never waits: a press while another toggle is still deciding does nothing.
 #
 #   launcher.sh          open the drawer centred, or close it when it is open
@@ -102,6 +103,10 @@ fi
 
 # Close any open rofi menu (e.g. power menu) before opening the app drawer.
 close_rofi_menus
+# Close an open native GTK menu (Power, Settings, ...) so the drawer replaces it.
+if [[ -f $here/demiarch_menu.py ]] && command -v python3 >/dev/null 2>&1; then
+  python3 "$here/demiarch_menu.py" close >/dev/null 2>&1 || true
+fi
 exec 9>&-
 
 # Apps started from the drawer inherit its corner, so a menu among them opens in the same

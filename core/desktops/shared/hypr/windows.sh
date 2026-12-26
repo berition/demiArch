@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Windows settings (#274): per-mode window behavior, opened from the dA Settings Hub
-# (settings.sh) and the main launcher. A rofi dmenu in the launcher's theme, like Update
+# (settings.sh) and the main launcher. A native GTK3 + gtk-layer-shell menu (demiarch_menu.py), like Update
 # channel, that replaced the standalone Title bars entry. It lists two settings with their
 # current choice; picking one opens its four choices, and Escape there goes back to this page.
 #
@@ -155,40 +155,56 @@ save() {
   notify "$label" "$label: $value ($(describe "$setting" "$value"))"
 }
 
-# --anchor CORNER (#167): open in the corner of the rofi menu that launched us.
-anchor_given=0
-for arg in "$@"; do
-  [[ $arg == --anchor || $arg == --anchor=* ]] && anchor_given=1
-done
-# shellcheck source=core/desktops/shared/hypr/rofi-anchor.sh
-source "$here/rofi-anchor.sh"
-rofi_anchor_take "$@"
-set -- "${rofi_anchor_rest[@]}"
-if (( ! anchor_given )) && [[ -n ${DEMIARCH_ROFI_ANCHOR:-} ]]; then
-  rofi_anchor_take --anchor "$DEMIARCH_ROFI_ANCHOR"
-fi
-
-usage() {
-  echo "usage: windows.sh [--anchor CORNER] | status | get [SETTING] | set SETTING VALUE [--dry-run] | title-bars | focus-on-hover" >&2
+# --anchor CORNER / --corner CORNER (#167): open in the corner of the menu that launched us.
+menu_py=$here/demiarch_menu.py
+run_menu() {
+  if [[ -n ${DEMIARCH_MENU_BIN:-} ]]; then
+    "$DEMIARCH_MENU_BIN" "$@"
+  else
+    python3 "$menu_py" "$@"
+  fi
 }
 
+menu_anchor=center
+anchor_given=0
 dry=0
+as_json=0
 declare -a args=()
-for arg in "$@"; do
-  case $arg in
-    --dry-run|dry-run) dry=1 ;;
-    *) args+=("$arg") ;;
+while (( $# )); do
+  case $1 in
+    --anchor|--corner)
+      menu_anchor=${2:-center}; anchor_given=1; shift 2 2>/dev/null || shift $# ;;
+    --anchor=*|--corner=*)
+      menu_anchor=${1#*=}; anchor_given=1; shift ;;
+    --dry-run|dry-run)
+      dry=1; shift ;;
+    --json)
+      as_json=1; shift ;;
+    *)
+      args+=("$1"); shift ;;
   esac
 done
 set -- "${args[@]}"
-if (( dry )) && [[ ${1:-} != set ]]; then
-  die "--dry-run goes with set SETTING VALUE"
+if (( ! anchor_given )) && [[ -n ${DEMIARCH_ROFI_ANCHOR:-} ]]; then
+  menu_anchor=$DEMIARCH_ROFI_ANCHOR
+fi
+
+usage() {
+  echo "usage: windows.sh [--anchor CORNER] | status | last | get [SETTING] | set SETTING VALUE [--dry-run] | title-bars | focus-on-hover" >&2
+}
+
+if (( dry )) && [[ ${1:-menu} != set && ${1:-menu} != menu && ${1:-menu} != title-bars && ${1:-menu} != focus-on-hover ]]; then
+  die "--dry-run goes with set SETTING VALUE or menu"
 fi
 
 case ${1:-menu} in
   status)
     (( $# == 1 )) || die "status takes no arguments"
     status; exit ;;
+  last)
+    extra=()
+    (( as_json )) && extra+=(--json)
+    run_menu last "${extra[@]}"; exit $? ;;
   get)
     (( $# <= 2 )) || die "get takes at most one setting"
     if (( $# == 1 )); then
@@ -211,37 +227,29 @@ case ${1:-menu} in
 esac
 start=${1:-menu}
 
-# Clean up the backdrop handoff marker left by the Settings Hub or app drawer (#196).
-handoff=${XDG_RUNTIME_DIR:-/tmp}/demiarch-rofi-handoff.$(id -u)
-trap 'rm -f "$handoff"' EXIT
-
-command -v rofi >/dev/null || die "rofi is not installed"
-
-rofi_menu() {
-  local prompt=$1 lines=$2
-  shift 2
-  printf '%s\n' "$@" \
-    | rofi -dmenu -i -no-custom -format i -p "$prompt" \
-        "${rofi_anchor_args[@]}" \
-        -theme-str "window { width: 560px; height: 0px; } listview { lines: $lines; fixed-height: false; } inputbar { children: [ prompt, entry ]; spacing: 8px; } prompt { text-color: @primary; }" "${rofi_anchor_late_args[@]}"
-}
-
-# choose SETTING: the four choices of one setting, with the current one marked.
+# choose SETTING [NO_TOGGLE]: the four choices of one setting, with the current one marked.
 # Returns 1 when the menu was closed without a choice (back to the Windows page).
 choose() {
-  local setting=$1 label now index pick
-  local -a names=(floating tiling both never) rows=()
+  local setting=$1 no_toggle=${2:-0} label now pick badge
+  local -a names=(floating tiling both never) rows=() margs=()
   [[ $setting == focus-on-hover ]] && names=(tiling floating both never)
   label=$(setting_label "$setting")
   now=$(current "$setting")
   for name in "${names[@]}"; do
-    if [[ $name == "$now" ]]; then rows+=("$name   $(describe "$setting" "$name")   (current)")
-    else rows+=("$name   $(describe "$setting" "$name")")
-    fi
+    badge=""
+    [[ $name == "$now" ]] && badge="current"
+    rows+=("$name"$'\t'"$name"$'\t'"$(describe "$setting" "$name")"$'\t'"preferences-system-windows"$'\t'""$'\t'"$badge")
   done
-  index=$(rofi_menu "$label: $now" "${#names[@]}" "${rows[@]}") || return 1
-  [[ $index =~ ^[0-9]+$ && $index -lt ${#names[@]} ]] || return 1
-  pick=${names[$index]}
+  margs=(run --menu-id "windows-$setting" --title "$label" --subtitle "$now" --anchor "$menu_anchor" --width 460 --no-search --output id --stdin-format tsv)
+  (( no_toggle )) && margs+=(--no-toggle)
+  (( dry )) && margs+=(--dry-run)
+  (( as_json )) && margs+=(--json)
+  if (( dry )); then
+    printf '%s\n' "${rows[@]}" | run_menu "${margs[@]}"
+    return $?
+  fi
+  pick=$(printf '%s\n' "${rows[@]}" | run_menu "${margs[@]}") || return 1
+  [[ -n $pick ]] || return 1
   if [[ $pick == "$now" ]]; then
     notify "$label" "$label is already set to $now"
   else
@@ -250,22 +258,26 @@ choose() {
   return 0
 }
 
-"$here/rofi-backdrop.sh"
-rofi_anchor_theme
-
 if [[ $start != menu ]]; then
-  choose "$(setting_key "$start")"
-  exit 0
+  choose "$(setting_key "$start")" 0
+  exit $?
 fi
 
-declare -a keys=(title-bars focus-on-hover) rows=()
+declare -a keys=(title-bars focus-on-hover) rows=() margs=()
 while true; do
   rows=()
   for key in "${keys[@]}"; do
     now=$(current "$key")
-    rows+=("$(setting_label "$key")   $now   $(describe "$key" "$now")")
+    rows+=("$key"$'\t'"$(setting_label "$key")"$'\t'"$(describe "$key" "$now")"$'\t'"preferences-system-windows"$'\t'""$'\t'"$now")
   done
-  index=$(rofi_menu "Windows" "${#keys[@]}" "${rows[@]}") || exit 0
-  [[ $index =~ ^[0-9]+$ && $index -lt ${#keys[@]} ]] || exit 0
-  choose "${keys[$index]}" || true
+  margs=(run --menu-id windows --title "Windows" --anchor "$menu_anchor" --width 460 --no-search --output id --stdin-format tsv)
+  (( dry )) && margs+=(--dry-run)
+  (( as_json )) && margs+=(--json)
+  if (( dry )); then
+    printf '%s\n' "${rows[@]}" | run_menu "${margs[@]}"
+    exit $?
+  fi
+  pick=$(printf '%s\n' "${rows[@]}" | run_menu "${margs[@]}") || exit 0
+  [[ -n $pick ]] || exit 0
+  choose "$pick" 1 || true
 done
