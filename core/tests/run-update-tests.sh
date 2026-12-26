@@ -44,10 +44,10 @@ case $1 in
   -T) shift; for p in "$@"; do grep -qx -- "$p" "$FAKE/installed" || echo "$p"; done
       exit 0 ;;
   -S) for p in "$@"; do [[ $p == -* ]] || echo "$p" >> "$FAKE/installed"; done ;;
-  -Syu|-Syuu) [[ -f $FAKE/versions.after ]] && mv "$FAKE/versions.after" "$FAKE/versions"
+  -Syu|-Syuu|-Su|-Suu) [[ -f $FAKE/versions.after ]] && mv "$FAKE/versions.after" "$FAKE/versions"
         exit "${FAKE_PACMAN_RC:-0}" ;;
   -Q) cat "$FAKE/versions" 2>/dev/null ;;
-  -Qu) ;;
+  -Qu) [[ -n ${FAKE_KEYRING_UPDATE:-} && $* == *archlinux-keyring* ]] && echo "archlinux-keyring 20260101-1 -> 20261204-1" ;;
 esac'
 stub systemctl '
 echo "systemctl $*" >> "$FAKE/calls"
@@ -328,7 +328,7 @@ update_checks_download() {
 update_dry_run_changes_nothing() {
   fresh_machine; saved_state standard "$remote"; make_remote
   update --dry-run || { cat "$FAKE/out"; return 1; }
-  out_has 'would download file://' && out_has 'would run pacman -Syu' || return 1
+  out_has 'would download file://' && out_has 'would sync the package databases once, then run pacman -Suu' || return 1
   out_has 'would install from the repositories' || return 1
   [[ $(cat "$TOOLBOX/VERSION") != 9.9.9 ]] && ! grep -q '^pacman -S' "$FAKE/calls"
 }
@@ -349,7 +349,8 @@ update_snapshot_skip_and_take() {
   fresh_machine; saved_state none "$remote"; make_remote
   update --no-sync --yes || return 1
   out_has "snapper isn't installed" || return 1
-  grep -q '^pacman -Syuu --noconfirm' "$FAKE/calls" || return 1
+  grep -q '^pacman -Suu --noconfirm' "$FAKE/calls" || return 1
+  ! grep -q 'DEV-' "$FAKE/out" || return 1
   stub snapper '
 echo "snapper $*" >> "$FAKE/calls"
 case " $* " in *" get-config "*) [[ -f $FAKE/snapper-root ]] ;; *" create "*) echo 42 ;; esac'
@@ -396,6 +397,55 @@ update_stops_when_pacman_fails() {
   local rc=0
   FAKE_PACMAN_RC=1 update --no-sync --yes || rc=$?
   (( rc != 0 )) && out_has 'converge did not run' && ! out_has 'Converge: demiArch'
+}
+
+
+# sync_count: how many logged pacman calls refreshed the databases (-Sy, -Syu, -Syuu, -Syy...).
+sync_count() {
+  awk '{ for (i = 2; i <= NF; i++) if ($i ~ /^-S/ && $i ~ /y/) { n++; break } } END { print n + 0 }' "$FAKE/calls"
+}
+
+# pinned_machine DATE: snapshot mirrors recorded at DATE, with archlinux-keyring installed.
+pinned_machine() {
+  fresh_machine; saved_state none "$remote"
+  DEMIARCH_STATE_FILE=$FAKE/root/etc/demiarch/state.conf state_set \
+    DEMIARCH_SNAPSHOT="$1" DEMIARCH_MIRRORS=snapshot
+  printf 'archlinux-keyring 20260101-1\n' > "$FAKE/versions"
+}
+
+update_syncs_databases_once_and_skips_current_keyring() {
+  local target
+  target=$(tr -d '\n' < "$repo/SNAPSHOT")
+  pinned_machine "$target"
+  update --no-sync --no-converge --yes || { cat "$FAKE/out"; return 1; }
+  [[ $(sync_count) == 1 ]] || { cat "$FAKE/calls"; return 1; }
+  grep -qx 'pacman -Sy --noconfirm' "$FAKE/calls" || return 1
+  grep -q '^pacman -Suu --noconfirm' "$FAKE/calls" || return 1
+  ! grep -Eq '^pacman (-S |-U )' "$FAKE/calls" || { cat "$FAKE/calls"; return 1; }
+  ! grep -q -- '-Syu' "$FAKE/calls" || return 1
+  ! grep -q 'DEV-' "$FAKE/out"
+}
+
+update_installs_newer_keyring_without_second_sync() {
+  local target sync_line keyring_line upgrade_line
+  target=$(tr -d '\n' < "$repo/SNAPSHOT")
+  pinned_machine "$target"
+  FAKE_KEYRING_UPDATE=1 update --no-sync --no-converge --yes || { cat "$FAKE/out"; return 1; }
+  [[ $(sync_count) == 1 ]] || { cat "$FAKE/calls"; return 1; }
+  grep -q '^pacman -S --needed --noconfirm archlinux-keyring$' "$FAKE/calls" || { cat "$FAKE/calls"; return 1; }
+  sync_line=$(grep -n -x 'pacman -Sy --noconfirm' "$FAKE/calls" | cut -d: -f1)
+  keyring_line=$(grep -n '^pacman -S --needed --noconfirm archlinux-keyring$' "$FAKE/calls" | cut -d: -f1)
+  upgrade_line=$(grep -n '^pacman -Suu --noconfirm' "$FAKE/calls" | cut -d: -f1)
+  [[ -n $sync_line && -n $keyring_line && -n $upgrade_line ]] || return 1
+  (( sync_line < keyring_line && keyring_line < upgrade_line ))
+}
+
+update_snapper_messages_have_no_ticket_ids() {
+  fresh_machine; saved_state none "$remote"
+  update --no-sync --no-converge --yes || return 1
+  out_has "snapper isn't installed; skipping snapshot." || return 1
+  ! grep -Eq 'DEV-[0-9]+' "$FAKE/out" || return 1
+  ! grep -Eq 'DEV-[0-9]+' "$repo/tools/update"
 }
 
 # ──────────────────────────────────────────────────────────────────────────────── install.sh ──
@@ -629,6 +679,9 @@ check "update: a bad checksum or a broken download changes nothing" update_check
 check "update: a dry run changes nothing" update_dry_run_changes_nothing
 check "update: fast-forwards a git checkout toolbox" update_follows_a_git_checkout
 check "update: snapshot skipped without snapper, taken with a root config" update_snapshot_skip_and_take
+check "update: an unchanged snapshot syncs the databases once and skips a current keyring" update_syncs_databases_once_and_skips_current_keyring
+check "update: a newer archlinux-keyring is installed between the single sync and pacman -Suu" update_installs_newer_keyring_without_second_sync
+check "update: snapper messages carry no internal ticket ids" update_snapper_messages_have_no_ticket_ids
 check "update: no terminal and no --yes refuses before pacman" update_needs_an_answer
 check "update: reboot advice for a new kernel and graphics driver" update_reboot_advice
 check "update: a failed pacman stops before converge" update_stops_when_pacman_fails
