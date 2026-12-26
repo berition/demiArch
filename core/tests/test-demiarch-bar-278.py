@@ -574,17 +574,19 @@ class TestPillFrameLook(unittest.TestCase):
         self.assertAlmostEqual(px4, 1.5)
 
     def test_concentric_outer_radii_and_grouped_corners(self):
-        # Defaults match visuals.lua (decoration.rounding = 7, decoration.rounding_power = 10).
+        # Defaults match visuals.lua rounding = 7 with circular Cairo arcs (power = 2.0)
+        # matching Hyprland's rendered window corners and GTK3 CSS border-radius.
         self.assertEqual(bar.SUPER_ROUNDING, 7.0)
-        self.assertEqual(bar.SUPER_ROUNDING_POWER, 10.0)
+        self.assertEqual(bar.SUPER_ROUNDING_POWER, 2.0)
         self.assertEqual(bar.GROUPED_INNER_RADIUS, 3.5)
         self.assertEqual(bar.INNER_CARD_BIG_RADIUS, 3)
         self.assertEqual(bar.INNER_CARD_GROUPED_RADIUS, 2)
-        self.assertEqual(bar.INNER_CARD_WS_GROUPED_RADIUS, 1)
+        self.assertEqual(bar.INNER_CARD_WS_GROUPED_RADIUS, 2)
         # Inner surface radius (7.0) minus 4px dark gap == concentric inner card big radius (3px).
         self.assertAlmostEqual(bar.SUPER_ROUNDING - bar.INNER_CARD_GAP, bar.INNER_CARD_BIG_RADIUS)
         self.assertGreater(bar.SUPER_ROUNDING, bar.GROUPED_INNER_RADIUS)
-        # Concentric gradient border centerline (+1.5) and outer ring centerline (+3.0 from border).
+        # Concentric gradient border centerline (+1.5 -> 8.5, outer 10.0) and outer ring
+        # centerline (+3.0 -> 11.5, outer 13.0) match Hyprland border_size=3 + borders-plus-plus.
         border_radii = bar.concentric_outer_radii((0.0, 0.0, 7.0, 0.0), 1.5)
         self.assertEqual(border_radii, (0.0, 0.0, 8.5, 0.0))
         ring_offset = 3.0 / 2.0 + 3.0 / 2.0
@@ -611,37 +613,39 @@ class TestPillFrameLook(unittest.TestCase):
                 fh.write("hl.config({ decoration = {\n  rounding = 12,\n  rounding_power = 6.5,\n}\n})\n")
             self.assertEqual(bar.parse_visuals_lua_rounding(custom), (12.0, 6.5))
 
-            # read_hyprland_rounding prefers live hyprctl -j getoption and falls back to visuals.lua
+            # read_hyprland_rounding prefers live decoration:rounding from hyprctl (falling back
+            # to visuals.lua) while keeping circular Cairo arcs (power=2.0) so p=10 never flattens
+            # corners into near-90deg squares.
             orig_hyprctl = bar.hyprctl_json
             try:
                 bar.hyprctl_json = lambda args, timeout=2.0: (
                     {"option": "decoration:rounding", "int": 9, "set": True}
                     if args == ["getoption", "decoration:rounding"]
-                    else {"option": "decoration:rounding_power", "float": 8.0, "set": True}
+                    else {"option": "decoration:rounding_power", "float": 10.0, "set": True}
                 )
-                self.assertEqual(bar.read_hyprland_rounding(custom), (9.0, 8.0))
+                self.assertEqual(bar.read_hyprland_rounding(custom), (9.0, 2.0))
                 cfg_live = bar.load_config(os.path.join(tmp, "missing.json"), resolve_hyprland=True, visuals_path=custom)
                 self.assertEqual(cfg_live["rounding"], 9.0)
-                self.assertEqual(cfg_live["rounding_power"], 8.0)
+                self.assertEqual(cfg_live["rounding_power"], 2.0)
 
-                # Explicit bar.json override wins over live hyprctl
+                # Explicit bar.json overrides (rounding and rounding_power) still win
                 cfg_path = os.path.join(tmp, "bar.json")
                 with open(cfg_path, "w", encoding="utf-8") as fh:
-                    json.dump({"rounding": 4.0}, fh)
+                    json.dump({"rounding": 4.0, "rounding_power": 3.0}, fh)
                 cfg_ov = bar.load_config(cfg_path, resolve_hyprland=True, visuals_path=custom)
                 self.assertEqual(cfg_ov["rounding"], 4.0)
-                self.assertEqual(cfg_ov["rounding_power"], 8.0)
+                self.assertEqual(cfg_ov["rounding_power"], 3.0)
 
                 # Fallback when hyprctl is unavailable
                 bar.hyprctl_json = lambda args, timeout=2.0: None
-                self.assertEqual(bar.read_hyprland_rounding(custom), (12.0, 6.5))
+                self.assertEqual(bar.read_hyprland_rounding(custom), (12.0, 2.0))
             finally:
                 bar.hyprctl_json = orig_hyprctl
 
         # Concentric inner card radii scale with rounding (including 0 -> 0)
         self.assertEqual(bar.concentric_inner_card_radii(0.0), (0, 0, 0))
-        self.assertEqual(bar.concentric_inner_card_radii(7.0), (3, 2, 1))
-        self.assertEqual(bar.concentric_inner_card_radii(12.0), (8, 4, 3))
+        self.assertEqual(bar.concentric_inner_card_radii(7.0), (3, 2, 2))
+        self.assertEqual(bar.concentric_inner_card_radii(12.0), (8, 5, 5))
         css_zero = bar.build_bar_css(bar.DEFAULT_PALETTE, {"rounding": 0.0})
         self.assertIn("border-radius: 0 0px 0 0;", css_zero)
 
@@ -649,16 +653,20 @@ class TestPillFrameLook(unittest.TestCase):
         st = bar.HyprlandState()
         self.assertIn("config", st.apply_event("configreloaded>>"))
 
-        # Superellipse equation |x/r|^p + |y/r|^p == 1 for p = 10.0, and sharper than circular p = 2.0
-        pts_p10 = bar.superellipse_corner_points(0.0, 0.0, 7.0, 10.0, 0, segments=16)
-        pts_p2 = bar.superellipse_corner_points(0.0, 0.0, 7.0, 2.0, 0, segments=16)
+        # Default circular arc (p=2.0) visibly indents corners (>2px on r=7 inner, >3.5px on r=13 outer),
+        # whereas p=10 only indents ~0.47px on r=7 (virtually 90deg square).
+        pts_p10 = bar.superellipse_corner_points(0.0, 0.0, 7.0, 10.0, 0, segments=24)
+        pts_p2 = bar.superellipse_corner_points(0.0, 0.0, 7.0, bar.SUPER_ROUNDING_POWER, 0, segments=24)
+        pts_outer = bar.superellipse_corner_points(0.0, 0.0, 13.0, bar.SUPER_ROUNDING_POWER, 0, segments=24)
         for px, py in pts_p10:
             lhs = abs(px / 7.0) ** 10.0 + abs(py / 7.0) ** 10.0
             self.assertAlmostEqual(lhs, 1.0, places=6)
-        # Midpoint of quadrant 0 (45 deg): p=10 squircle pushes further toward corner than p=2 circle
         mid10 = pts_p10[len(pts_p10) // 2]
         mid2 = pts_p2[len(pts_p2) // 2]
+        mid_outer = pts_outer[len(pts_outer) // 2]
         self.assertGreater(math.hypot(*mid10), math.hypot(*mid2))
+        self.assertGreater(7.0 - abs(mid2[0]), 2.0)
+        self.assertGreater(13.0 - abs(mid_outer[0]), 3.5)
 
     def test_workspace_pill_corner_radii(self):
         r = bar.SUPER_ROUNDING
