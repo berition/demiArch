@@ -412,5 +412,179 @@ print("XVFB_RENDER_OK")
         self.assertIn("XVFB_RENDER_OK", res.stdout)
 
 
+
+def _css_rules(css):
+    """Yield (selector, body) pairs from a flat GTK CSS string."""
+    import re
+    css = re.sub(r"/\*.*?\*/", "", css, flags=re.S)
+    # MENU_CSS is a str.format template, so literal braces are doubled.
+    css = css.replace("{{", "{").replace("}}", "}")
+    for m in re.finditer(r"([^{}]+)\{([^{}]*)\}", css):
+        yield " ".join(m.group(1).split()), m.group(2)
+
+
+def _paints_highlight(body):
+    """True if a rule body draws a visible background, gradient, or border."""
+    import re
+    for prop, value in re.findall(r"([\w-]+)\s*:\s*([^;]+);", body):
+        value = value.strip()
+        if prop in ("background-color", "background", "border-color", "border"):
+            if value not in ("transparent", "none"):
+                return True
+        if prop == "background-image" and value != "none":
+            return True
+    return False
+
+
+class TestSingleHighlightCss(unittest.TestCase):
+    def test_menu_hover_never_paints_an_unselected_row(self):
+        hover_rules = [
+            (sel, body) for sel, body in _css_rules(dm.MENU_CSS)
+            if "row" in sel and ":hover" in sel and "sep-row" not in sel
+        ]
+        self.assertTrue(hover_rules, "expected row hover rules in MENU_CSS")
+        for sel, body in hover_rules:
+            for part in sel.split(","):
+                part = part.strip()
+                if ":hover" not in part:
+                    continue
+                self.assertIn(
+                    ":selected", part,
+                    f"hover rule {part!r} styles rows that are not selected, which can draw a second highlight",
+                )
+        # The explicit guard keeps unselected hovered rows plain even if the theme adds prelight styling.
+        guard = [body for sel, body in hover_rules if ":hover:not(:selected)" in sel]
+        self.assertTrue(guard)
+        for body in guard:
+            self.assertFalse(_paints_highlight(body))
+
+    def test_separator_rows_are_never_highlighted(self):
+        rules = [(sel, body) for sel, body in _css_rules(dm.MENU_CSS) if "sep-row" in sel]
+        self.assertTrue(rules)
+        for _sel, body in rules:
+            self.assertFalse(_paints_highlight(body))
+
+
+class TestHeadlessHighlightAndSeparators(unittest.TestCase):
+    def test_single_highlight_equal_row_heights_and_keyboard_around_dividers(self):
+        xvfb = shutil.which("xvfb-run")
+        if not xvfb:
+            self.skipTest("xvfb-run not installed")
+
+        probe = r'''
+import os, sys
+sys.path.insert(0, os.environ["HYPR_DIR"])
+import demiarch_menu as dm
+from gi.repository import Gdk, Gtk, GLib
+
+dm.install_menu_css()
+items = [
+    {"id": "lock", "label": "Lock", "icon": "system-lock-screen"},
+    {"id": "logout", "label": "Log out", "icon": "system-log-out"},
+    {"id": "reboot", "label": "Restart", "icon": "system-reboot", "style": "accent", "separator_before": True},
+    {"id": "poweroff", "label": "Shut down", "icon": "system-shutdown", "style": "destructive"},
+]
+win = dm.MenuWindow(items=items, title="Power", anchor="top-right", width=260, searchable=False)
+win.show_all()
+
+class FakeEvent:
+    def __init__(self, keyval):
+        self.keyval = keyval
+
+class FakePointer:
+    def __init__(self, x, y):
+        self.x_root = x
+        self.y_root = y
+
+def children():
+    return win.listbox.get_children()
+
+def sample():
+    w, h = win.get_allocation().width, win.get_allocation().height
+    img = Gdk.pixbuf_get_from_window(win.get_window(), 0, 0, w, h)
+    px = img.get_pixels(); rs = img.get_rowstride(); nc = img.get_n_channels()
+    out = []
+    for r in children():
+        tx, ty = r.translate_coordinates(win, 0, 0)
+        a = r.get_allocation()
+        o = (ty + a.height // 2) * rs + (tx + a.width - 6) * nc
+        out.append(tuple(px[o:o + 3]))
+    return out
+
+def highlighted():
+    colors = sample()
+    plain = colors[0] if win.current_index() != 0 else colors[1]
+    return [i for i, c in enumerate(colors) if c != plain]
+
+results = {}
+
+def check_structure():
+    kids = children()
+    # Lock, Log out, separator row, Restart, Shut down
+    assert len(kids) == 5, f"expected 5 list rows including one divider, got {len(kids)}"
+    sep = kids[2]
+    assert not hasattr(sep, "_menu_item"), "divider should be its own row"
+    assert not sep.get_selectable() and not sep.get_activatable(), "divider row must not be selectable"
+    assert len(win._rows) == 4
+    assert all(k.get_child().__class__.__name__ != "Separator" for k in win._rows), "divider must not sit inside an item row"
+    heights = [r.get_allocation().height for r in win._rows]
+    assert len(set(heights)) == 1 and heights[0] > 0, f"item rows differ in highlight height: {heights}"
+    results["heights"] = heights
+
+def step_hover_other_row():
+    check_structure()
+    # Log out selected, Restart (and Shut down) prelight/hovered: only Log out may be highlighted.
+    win.listbox.select_row(win._rows[1])
+    for r in (win._rows[2], win._rows[3]):
+        r.set_state_flags(r.get_state_flags() | Gtk.StateFlags.PRELIGHT, False)
+    GLib.timeout_add(250, step_check_hover)
+
+def step_check_hover():
+    kids = children()
+    lit = highlighted()
+    assert lit == [kids.index(win._rows[1])], f"expected only Log out highlighted, highlighted rows: {lit}"
+    # Pointer resting on Log out, then keyboard moves to Restart: still one highlight, on Restart.
+    win._last_pointer_root = (500, 500)
+    win._on_key_press(win, FakeEvent(Gdk.KEY_Down))
+    assert win.current_index() == 2, "Down should skip the divider and land on Restart"
+    # A crossing event with unchanged pointer coordinates must not pull selection back.
+    win._on_row_pointer(win._rows[1], FakePointer(500, 500), win._rows[1])
+    assert win.current_index() == 2, "stale pointer event undid keyboard navigation"
+    GLib.timeout_add(250, step_check_keyboard)
+
+def step_check_keyboard():
+    kids = children()
+    lit = highlighted()
+    assert lit == [kids.index(win._rows[2])], f"expected only Restart highlighted, highlighted rows: {lit}"
+    win._on_key_press(win, FakeEvent(Gdk.KEY_Up))
+    assert win.current_index() == 1, "Up should skip the divider and land on Log out"
+    # Real pointer motion onto Shut down selects it.
+    win._on_row_pointer(win._rows[3], FakePointer(500, 540), win._rows[3])
+    assert win.current_index() == 3
+    win._on_key_press(win, FakeEvent(Gdk.KEY_Up))
+    assert win.current_index() == 2
+    win._on_key_press(win, FakeEvent(Gdk.KEY_Return))
+    assert win.selected_item is not None and win.selected_item["id"] == "reboot", win.selected_item
+    print("HIGHLIGHT_SEPARATOR_OK", results["heights"])
+    Gtk.main_quit()
+
+GLib.timeout_add(400, lambda: (step_hover_other_row(), False)[1])
+GLib.timeout_add(8000, Gtk.main_quit)
+Gtk.main()
+'''
+        env = os.environ.copy()
+        env["HYPR_DIR"] = HYPR
+        env["DEMIARCH_MENU_NO_FOCUS_CLOSE"] = "1"
+        res = subprocess.run(
+            [xvfb, "-a", sys.executable, "-c", probe],
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=30,
+        )
+        self.assertEqual(res.returncode, 0, f"stdout={res.stdout}\nstderr={res.stderr}")
+        self.assertIn("HIGHLIGHT_SEPARATOR_OK", res.stdout)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

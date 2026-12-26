@@ -414,5 +414,138 @@ class TestHeadlessXvfbRender(unittest.TestCase):
         self.assertNotIn("Gdk-CRITICAL", res.stderr)
 
 
+def _css_rules(css):
+    import re
+    css = re.sub(r"/\*.*?\*/", "", css, flags=re.S)
+    for m in re.finditer(r"([^{}]+)\{([^{}]*)\}", css):
+        yield " ".join(m.group(1).split()), m.group(2)
+
+
+class TestLauncherSingleHighlight(unittest.TestCase):
+    def test_hover_never_paints_an_unselected_row(self):
+        css = mod.build_launcher_css(mod.load_palette())
+        hover = [
+            (part.strip(), body)
+            for sel, body in _css_rules(css)
+            for part in sel.split(",")
+            if "launcher-row" in part and ":hover" in part
+        ]
+        self.assertTrue(hover, "expected launcher row hover rules")
+        for part, _body in hover:
+            self.assertIn(":selected", part, f"hover rule {part!r} can highlight an unselected row")
+
+    @unittest.skipUnless(shutil.which("xvfb-run"), "xvfb-run not installed")
+    def test_hovered_unselected_row_is_not_highlighted_and_pointer_selects(self):
+        script = r"""
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("al", sys.argv[1])
+m = importlib.util.module_from_spec(spec)
+sys.modules["al"] = m
+import gi; gi.require_version("Gtk", "3.0"); gi.require_version("Gdk", "3.0")
+spec.loader.exec_module(m)
+from gi.repository import Gdk, GLib, Gtk
+
+apps = [
+    m.DesktopApp("a.desktop", "Ghostty", "ghostty", generic_name="Terminal"),
+    m.DesktopApp("b.desktop", "Firefox", "firefox", generic_name="Web Browser"),
+    m.DesktopApp("c.desktop", "Files", "org.gnome.Nautilus", generic_name="File Manager"),
+]
+win = m.create_launcher_window(anchor="center", apps=apps)
+win.show_all()
+frame = win.get_child() if not hasattr(win, "listbox") else win
+
+def find_listbox(w):
+    if isinstance(w, Gtk.ListBox):
+        return w
+    if isinstance(w, Gtk.Container):
+        for c in w.get_children():
+            found = find_listbox(c)
+            if found is not None:
+                return found
+    return None
+
+listbox = find_listbox(win)
+assert listbox is not None
+
+def rows():
+    return [r for r in listbox.get_children() if isinstance(r, Gtk.ListBoxRow)]
+
+def sample():
+    w, h = win.get_allocation().width, win.get_allocation().height
+    img = Gdk.pixbuf_get_from_window(win.get_window(), 0, 0, w, h)
+    px = img.get_pixels(); rs = img.get_rowstride(); nc = img.get_n_channels()
+    out = []
+    for r in rows():
+        tx, ty = r.translate_coordinates(win, 0, 0)
+        a = r.get_allocation()
+        o = (ty + a.height // 2) * rs + (tx + a.width - 8) * nc
+        out.append(tuple(px[o:o + 3]))
+    return out
+
+class P:
+    def __init__(self, x, y):
+        self.x_root = x
+        self.y_root = y
+
+def selected_index():
+    sel = listbox.get_selected_row()
+    return rows().index(sel) if sel in rows() else -1
+
+def step1():
+    rs = rows()
+    assert len(rs) == 3, len(rs)
+    listbox.select_row(rs[0])
+    rs[1].set_state_flags(rs[1].get_state_flags() | Gtk.StateFlags.PRELIGHT, False)
+    rs[2].set_state_flags(rs[2].get_state_flags() | Gtk.StateFlags.PRELIGHT, False)
+    GLib.timeout_add(250, step2)
+    return False
+
+def step2():
+    colors = sample()
+    assert colors[1] == colors[2], f"hovered unselected rows differ: {colors}"
+    assert colors[0] != colors[1], f"selected row is not highlighted: {colors}"
+    lit = [i for i, c in enumerate(colors) if c != colors[1]]
+    assert lit == [0], f"expected only row 0 highlighted, got {lit}: {colors}"
+    # Pointer motion onto row 2 selects it; a stale event with the same coords does nothing.
+    handler = getattr(rows()[2], "_on_row_pointer", None)
+    rs = rows()
+    rs[2].emit("motion-notify-event", _motion(700, 700))
+    assert selected_index() == 2, selected_index()
+    rs[1].emit("enter-notify-event", _crossing(700, 700))
+    assert selected_index() == 2, "stale pointer event changed selection"
+    print("LAUNCHER_HIGHLIGHT_OK")
+    Gtk.main_quit()
+    return False
+
+def _motion(x, y):
+    ev = Gdk.Event.new(Gdk.EventType.MOTION_NOTIFY)
+    ev.x_root = x
+    ev.y_root = y
+    return ev
+
+def _crossing(x, y):
+    ev = Gdk.Event.new(Gdk.EventType.ENTER_NOTIFY)
+    ev.x_root = x
+    ev.y_root = y
+    return ev
+
+GLib.timeout_add(400, step1)
+GLib.timeout_add(8000, Gtk.main_quit)
+Gtk.main()
+"""
+        env = dict(os.environ)
+        env.pop("DEMIARCH_NO_GTK", None)
+        res = subprocess.run(
+            ["xvfb-run", "-a", "-s", "-screen 0 1280x720x24", sys.executable, "-c", script, APP_LAUNCHER_PATH],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        self.assertEqual(res.returncode, 0, f"stdout={res.stdout}\nstderr={res.stderr}")
+        self.assertIn("LAUNCHER_HIGHLIGHT_OK", res.stdout)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

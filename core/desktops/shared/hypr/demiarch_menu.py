@@ -174,27 +174,32 @@ window.demiarch-menu-window {{
   margin: 2px 0;
   transition: background-color 80ms ease, border-color 80ms ease;
 }}
-.demiarch-menu-list row:hover {{
-  background-color: alpha({primary}, 0.14);
-  border-color: alpha({primary}, 0.35);
-}}
-.demiarch-menu-list row:selected {{
+.demiarch-menu-list row:selected,
+.demiarch-menu-list row:selected:hover {{
   background-color: alpha({primary}, 0.22);
   border-color: {primary};
+}}
+/* Only the selected row draws a highlight. A hovered but unselected row (pointer
+   resting on a row after keyboard navigation, or between crossing events) stays
+   plain, so two entries can never appear highlighted at once. */
+.demiarch-menu-list row:hover:not(:selected) {{
+  background-color: transparent;
+  background-image: none;
+  border-color: transparent;
 }}
 .demiarch-menu-list row.demiarch-menu-row-destructive .demiarch-menu-label {{
   color: {urgent};
 }}
-.demiarch-menu-list row.demiarch-menu-row-destructive:hover,
-.demiarch-menu-list row.demiarch-menu-row-destructive:selected {{
+.demiarch-menu-list row.demiarch-menu-row-destructive:selected,
+.demiarch-menu-list row.demiarch-menu-row-destructive:selected:hover {{
   background-color: alpha({urgent}, 0.18);
   border-color: {urgent};
 }}
 .demiarch-menu-list row.demiarch-menu-row-accent .demiarch-menu-label {{
   color: {tertiary};
 }}
-.demiarch-menu-list row.demiarch-menu-row-accent:hover,
-.demiarch-menu-list row.demiarch-menu-row-accent:selected {{
+.demiarch-menu-list row.demiarch-menu-row-accent:selected,
+.demiarch-menu-list row.demiarch-menu-row-accent:selected:hover {{
   background-color: alpha({tertiary}, 0.18);
   border-color: {tertiary};
 }}
@@ -234,6 +239,19 @@ window.demiarch-menu-window {{
   background-color: alpha({primary}, 0.22);
   min-height: 1px;
   margin: 4px 6px;
+}}
+/* Section dividers are their own non-selectable rows, outside any item's
+   highlight box, so separated items keep the same highlight height as others. */
+.demiarch-menu-list row.demiarch-menu-sep-row,
+.demiarch-menu-list row.demiarch-menu-sep-row:hover,
+.demiarch-menu-list row.demiarch-menu-sep-row:selected {{
+  background-color: transparent;
+  background-image: none;
+  border-color: transparent;
+  border-width: 0;
+  border-radius: 0;
+  padding: 0;
+  margin: 0;
 }}
 .demiarch-menu-empty {{
   color: {muted};
@@ -721,6 +739,7 @@ if HAS_GTK:
             self._placed = False
             self._backdrop = None
             self._rows = []
+            self._last_pointer_root = None
 
             self.set_decorated(False)
             self.set_resizable(False)
@@ -792,12 +811,6 @@ if HAS_GTK:
             elif item["style"] == "accent":
                 row.get_style_context().add_class("demiarch-menu-row-accent")
 
-            outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
-            if item["separator_before"]:
-                sep = Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL)
-                sep.get_style_context().add_class("demiarch-menu-sep")
-                outer.pack_start(sep, False, False, 0)
-
             box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
             box.set_valign(Gtk.Align.CENTER)
 
@@ -840,11 +853,25 @@ if HAS_GTK:
             event_box = Gtk.EventBox()
             event_box.set_visible_window(False)
             event_box.add(box)
-            event_box.add_events(Gdk.EventMask.ENTER_NOTIFY_MASK)
-            event_box.connect("enter-notify-event", self._on_row_hover, row)
-            outer.pack_start(event_box, True, True, 0)
+            event_box.add_events(Gdk.EventMask.ENTER_NOTIFY_MASK | Gdk.EventMask.POINTER_MOTION_MASK)
+            event_box.connect("enter-notify-event", self._on_row_pointer, row)
+            event_box.connect("motion-notify-event", self._on_row_pointer, row)
+            row.add(event_box)
+            # Also catch the pointer over the row's own padding and border.
+            row.add_events(Gdk.EventMask.ENTER_NOTIFY_MASK | Gdk.EventMask.POINTER_MOTION_MASK)
+            row.connect("enter-notify-event", self._on_row_pointer, row)
+            row.connect("motion-notify-event", self._on_row_pointer, row)
+            return row
 
-            row.add(outer)
+        def _build_separator_row(self):
+            row = Gtk.ListBoxRow()
+            row.set_selectable(False)
+            row.set_activatable(False)
+            row.set_can_focus(False)
+            row.get_style_context().add_class("demiarch-menu-sep-row")
+            sep = Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL)
+            sep.get_style_context().add_class("demiarch-menu-sep")
+            row.add(sep)
             return row
 
         def _populate(self, items):
@@ -853,6 +880,8 @@ if HAS_GTK:
             self._rows = []
             self.visible_items = list(items)
             for item in self.visible_items:
+                if item["separator_before"]:
+                    self.listbox.add(self._build_separator_row())
                 row = self._build_row(item)
                 self.listbox.add(row)
                 self._rows.append(row)
@@ -906,12 +935,20 @@ if HAS_GTK:
             self.cancelled = True
             self.close()
 
-        def _on_row_hover(self, _widget, _event, row):
-            self.listbox.select_row(row)
+        def _on_row_pointer(self, _widget, event, row):
+            # Follow the pointer only when it actually moved. Layout changes,
+            # scrolling, or keyboard navigation can send crossing events with
+            # unchanged coordinates; those must not undo keyboard selection.
+            coords = (round(event.x_root), round(event.y_root))
+            if coords == self._last_pointer_root:
+                return False
+            self._last_pointer_root = coords
+            if row in self._rows and row.get_selectable():
+                self.listbox.select_row(row)
             return False
 
         def _on_row_activated(self, _listbox, row):
-            if row is not None:
+            if row is not None and hasattr(row, "_menu_item"):
                 self.selected_item = row._menu_item
                 self.cancelled = False
                 self.close()
