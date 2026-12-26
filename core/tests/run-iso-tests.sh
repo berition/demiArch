@@ -109,6 +109,7 @@ reset_site() {
   mkdir -p "$work/net/wlan0/wireless"
   : > "$work/online"
   fake_installer "$work/site/main/install.sh" 0 v0.1.4
+  fake_installer "$work/site/staging/install.sh" 0 v0.1.4
   fake_installer "$work/site/refs/tags/v0.1.5/install.sh" 0 v0.1.5
   fake_installer "$work/site/refs/tags/v0.1.3/install.sh" 0 v0.1.3
   cat > "$work/releases.json" <<'JSON'
@@ -363,9 +364,10 @@ list_versions_prints_release_tags_only() {
 }
 advanced_page_lists_recent_releases() {
   reset_site
-  # Welcome: 2 = Advanced. Version page: 1 newest, 2 v0.1.4, 3 v0.1.3. Pick v0.1.3.
-  flow '2\n3\n2\n'
-  (( status == 0 )) && out_has 'Which version?' && out_has 'v0.1.4' && out_has 'v0.1.3' \
+  # Welcome: 2 = Advanced. Version page: 1 Stable, 2 Staging, 3 v0.1.4, 4 v0.1.3.
+  flow '2\n4\n2\n'
+  (( status == 0 )) && out_has 'Which version?' && out_has 'Stable (main)' && out_has 'Staging' \
+    && out_has 'v0.1.4' && out_has 'v0.1.3' \
     && ! out_has 'iso-latest' && grep -q 'refs/tags/v0.1.3/install.sh:' "$work/installer.ran"
 }
 older_pin_is_explained_before_it_runs() {
@@ -383,8 +385,8 @@ newest_run_shows_no_release_notice() {
 }
 advanced_can_type_a_version() {
   reset_site
-  # Advanced, "Type a version" is item 4 (newest, v0.1.4, v0.1.3, type), then the number.
-  flow '2\n4\nv0.1.5\n2\n'
+  # Advanced, "Type a version" is item 5 (Stable, Staging, v0.1.4, v0.1.3, type).
+  flow '2\n5\nv0.1.5\n2\n'
   grep -q 'refs/tags/v0.1.5/install.sh:' "$work/installer.ran"
 }
 download_failure_asks_and_retries() {
@@ -405,6 +407,129 @@ download_that_is_not_a_script_is_refused() {
   flow '1\n3\n4\n'
   out_has "Couldn't download the installer" && out_has 'The installer closed' \
     && called 'systemctl poweroff' && [[ ! -e $work/installer.ran ]]
+}
+
+
+# channel_aware FILE: make a fake install.sh look like one that accepts --channel/--version.
+channel_aware() {
+  printf '%s\n' '      --channel)' '      --version)' >> "$1"
+}
+
+advanced_can_pick_staging() {
+  reset_site
+  channel_aware "$work/site/staging/install.sh"
+  # Welcome 2 = Advanced, version page 2 = Staging, then Power off (2).
+  flow '2\n2\n2\n'
+  (( status == 0 )) && out_has 'Staging' \
+    && grep -q 'site/staging/install.sh:' "$work/installer.ran" \
+    && log_has "fetching file://$work/site/staging/install.sh" \
+    && grep -qF ': --channel staging' "$work/installer.ran" \
+    && ! out_has 'Which release will be installed'
+}
+
+advanced_stable_is_main() {
+  reset_site
+  # Welcome 2 = Advanced, version page 1 = Stable (main), then Power off.
+  flow '2\n1\n2\n'
+  (( status == 0 )) && grep -q 'site/main/install.sh:' "$work/installer.ran" \
+    && log_has "fetching file://$work/site/main/install.sh" \
+    && ! grep -qF -- '--channel' "$work/installer.ran"
+}
+
+advanced_stable_forwards_channel_when_supported() {
+  reset_site
+  channel_aware "$work/site/main/install.sh"
+  flow '2\n1\n2\n'
+  grep -q 'site/main/install.sh:' "$work/installer.ran" \
+    && grep -qF ': --channel main' "$work/installer.ran"
+}
+
+channel_flag_fetches_staging() {
+  reset_site
+  channel_aware "$work/site/staging/install.sh"
+  flow '2\n' --channel staging
+  (( status == 0 )) && ! out_has 'Welcome to demiArch' \
+    && grep -q 'site/staging/install.sh:' "$work/installer.ran" \
+    && log_has "fetching file://$work/site/staging/install.sh" \
+    && grep -qF ': --channel staging' "$work/installer.ran"
+}
+
+channel_equals_form_and_stable_alias() {
+  reset_site
+  channel_aware "$work/site/staging/install.sh"
+  flow '2\n' --channel=staging
+  grep -q 'site/staging/install.sh:' "$work/installer.ran" \
+    && grep -qF ': --channel staging' "$work/installer.ran" || return 1
+  reset_site
+  flow '2\n' --channel stable
+  grep -q 'site/main/install.sh:' "$work/installer.ran" && ! out_has 'Welcome to demiArch'
+}
+
+channel_main_fetches_main() {
+  reset_site
+  channel_aware "$work/site/main/install.sh"
+  flow '2\n' --channel main
+  (( status == 0 )) && grep -q 'site/main/install.sh:' "$work/installer.ran" \
+    && grep -qF ': --channel main' "$work/installer.ran" && ! out_has 'Welcome to demiArch'
+}
+
+bad_channels_are_refused() {
+  reset_site
+  local c
+  for c in beta 'staging/../main' 'main;rm'; do
+    flow '' --channel "$c"
+    (( status == 2 )) && out_has 'is not a channel (use main or staging)' || return 1
+    [[ ! -e $work/installer.ran ]] || return 1
+  done
+  flow '' --channel
+  (( status == 2 )) && out_has '--channel needs a name' || return 1
+  flow '' --channel=
+  (( status == 2 )) && out_has '--channel needs a name'
+}
+
+channel_and_version_conflict() {
+  reset_site
+  flow '' --channel staging --version v0.1.5
+  (( status == 2 )) && out_has 'conflicts' && [[ ! -e $work/installer.ran ]] || return 1
+  flow '' --version v0.1.5 --channel staging
+  (( status == 2 )) && out_has 'conflicts' && [[ ! -e $work/installer.ran ]] || return 1
+  flow '' --channel staging --channel main
+  (( status == 2 )) && out_has 'conflicts'
+}
+
+version_flag_forwards_version_when_supported() {
+  reset_site
+  channel_aware "$work/site/refs/tags/v0.1.5/install.sh"
+  flow '2\n' --version v0.1.5
+  grep -q 'refs/tags/v0.1.5/install.sh:' "$work/installer.ran" \
+    && grep -qF ': --version v0.1.5' "$work/installer.ran"
+}
+
+older_installer_is_not_given_channel_flags() {
+  reset_site
+  # The released install.sh passes unknown options to core/install.sh, which rejects them.
+  flow '2\n' --channel staging
+  grep -q 'site/staging/install.sh:' "$work/installer.ran" \
+    && ! grep -qF -- '--channel' "$work/installer.ran" || return 1
+  flow '2\n' --version v0.1.5
+  grep -q 'refs/tags/v0.1.5/install.sh:' "$work/installer.ran" \
+    && ! grep -qF -- '--version' "$work/installer.ran"
+}
+
+caller_channel_after_dashdash_is_kept() {
+  reset_site
+  channel_aware "$work/site/staging/install.sh"
+  flow '2\n' --channel staging -- --dry-run
+  grep -qF ': --channel staging --dry-run' "$work/installer.ran" \
+    && [[ $(grep -o -- '--channel' "$work/installer.ran" | wc -l) == 1 ]]
+}
+
+staging_is_not_a_release_version() {
+  reset_site
+  ( source "$live"; prepare; live_valid_version staging ) && return 1
+  ( source "$live"; prepare; live_valid_version v0.1.4 ) || return 1
+  flow '' --version staging
+  (( status == 2 )) && out_has 'is not a release like v0.1.4'
 }
 
 # ───────────────────────────────────────────────────────────────────────────── exit menu ──
@@ -639,6 +764,18 @@ check "fetch: Advanced can take a typed version" advanced_can_type_a_version
 check "fetch: a version whose script pins an older release says so" older_pin_is_explained_before_it_runs
 check "fetch: the newest run shows no release notice" newest_run_shows_no_release_notice
 check "fetch: a failed download asks, then retries" download_failure_asks_and_retries
+check "fetch: Advanced can pick Staging" advanced_can_pick_staging
+check "fetch: Advanced Stable (main) downloads main" advanced_stable_is_main
+check "fetch: Stable forwards --channel main when install.sh supports it" advanced_stable_forwards_channel_when_supported
+check "fetch: --channel staging downloads staging/install.sh" channel_flag_fetches_staging
+check "fetch: --channel=staging and stable alias work" channel_equals_form_and_stable_alias
+check "fetch: --channel main downloads main" channel_main_fetches_main
+check "fetch: invalid channels are refused" bad_channels_are_refused
+check "fetch: --channel and --version conflict" channel_and_version_conflict
+check "fetch: --version forwards --version when supported" version_flag_forwards_version_when_supported
+check "fetch: older install.sh is not given unknown channel flags" older_installer_is_not_given_channel_flags
+check "fetch: options after -- are kept beside the channel" caller_channel_after_dashdash_is_kept
+check "fetch: staging is not accepted as a release version" staging_is_not_a_release_version
 check "fetch: a download that isn't a script is refused" download_that_is_not_a_script_is_refused
 check "exit: a failing installer ends in the menu" installer_that_fails_ends_in_the_exit_menu
 check "exit: leaving the installer early is not a success" installer_quit_without_finishing_is_not_a_success

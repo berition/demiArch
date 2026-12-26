@@ -11,6 +11,8 @@
 # stick never contains the installer itself and never needs to be flashed again.
 #
 #   demiarch-live                   guided start (also: demiarch-install)
+#   demiarch-live --channel staging use the install.sh from the staging branch
+#   demiarch-live --channel main    use the newest install.sh on main (stable)
 #   demiarch-live --version v0.1.4  use the install.sh published with that release
 #   demiarch-live --list-versions   print the recent release tags and stop
 #   demiarch-live --plain           no full-screen pages, plain questions on a line
@@ -38,7 +40,8 @@ LIVE_LOG=${DEMIARCH_LIVE_LOG:-/tmp/demiarch-live.log}
 LIVE_INSTALL_LOG=${DEMIARCH_INSTALL_LOG:-/tmp/demiarch-install.log}
 LIVE_SYSNET=${DEMIARCH_LIVE_SYSNET:-/sys/class/net}
 
-LIVE_VERSION=''        # '' means the newest install.sh on main
+LIVE_VERSION=''        # '' newest on main; main or staging when chosen; or a release tag
+LIVE_CHOICE=''         # main, staging, or a release tag when the person chose one
 LIVE_PLAIN=0           # 1: no full-screen pages
 LIVE_TUI=0             # 1 while the full-screen pages are showing
 LIVE_STEP=Connect
@@ -350,9 +353,45 @@ live_get_ready() {
 # ──────────────────────────────────────────────────────────────────────────────────── fetch ──
 live_valid_version() { [[ $1 =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.]+)?$ ]]; }
 
+# live_channel_name NAME: main or staging, with "stable" meaning main. Empty when unknown.
+live_channel_name() {
+  local name=${1,,}
+  [[ $name == stable ]] && name=main
+  case $name in main|staging) printf '%s' "$name" ;; esac
+}
+
 live_installer_url() {
-  if [[ -n $LIVE_VERSION ]]; then printf '%s/refs/tags/%s/install.sh\n' "$LIVE_BASE_URL" "$LIVE_VERSION"
-  else printf '%s/main/install.sh\n' "$LIVE_BASE_URL"; fi
+  if [[ $LIVE_VERSION == staging ]]; then
+    printf '%s/staging/install.sh\n' "$LIVE_BASE_URL"
+  elif live_valid_version "$LIVE_VERSION"; then
+    printf '%s/refs/tags/%s/install.sh\n' "$LIVE_BASE_URL" "$LIVE_VERSION"
+  else
+    printf '%s/main/install.sh\n' "$LIVE_BASE_URL"
+  fi
+}
+
+# live_installer_has_flag FLAG: the downloaded install.sh understands FLAG as its own option.
+# Released bootstraps pass unknown options on to core/install.sh, which rejects them.
+live_installer_has_flag() {
+  grep -qE "^[[:space:]]*$1[)=]" "$LIVE_INSTALLER" 2>/dev/null
+}
+
+# live_choice_args: tell install.sh what was chosen, when that script understands the option,
+# so its channel page does not ask again. Prints nothing when nothing was chosen, when the
+# caller already passed --channel, --version or --choose after --, or when the script is older.
+live_choice_args() {
+  local arg
+  [[ -n $LIVE_CHOICE ]] || return 0
+  for arg in "${LIVE_ARGS[@]}"; do
+    case $arg in
+      --channel|--channel=*|--version|--version=*|--choose) return 0 ;;
+    esac
+  done
+  if live_valid_version "$LIVE_CHOICE"; then
+    live_installer_has_flag --version && printf '%s\n' --version "$LIVE_CHOICE"
+  elif [[ $LIVE_CHOICE == main || $LIVE_CHOICE == staging ]]; then
+    live_installer_has_flag --channel && printf '%s\n' --channel "$LIVE_CHOICE"
+  fi
 }
 
 # live_list_releases: recent release tags, newest first. The rolling ISO release is left out.
@@ -381,7 +420,7 @@ live_download() {
     if live_fetch "$url" "$LIVE_INSTALLER"; then
       LIVE_TAG=$(sed -n 's/^ *local -r release_tag=\(v[^ ]*\).*/\1/p' "$LIVE_INSTALLER" | head -n 1)
       live_log "installer downloaded, it installs ${LIVE_TAG:-an unknown release}"
-      if [[ -n $LIVE_VERSION && -n $LIVE_TAG && $LIVE_TAG != "$LIVE_VERSION" ]]; then
+      if live_valid_version "$LIVE_VERSION" && [[ -n $LIVE_TAG && $LIVE_TAG != "$LIVE_VERSION" ]]; then
         live_message Download "Which release will be installed" \
           "You picked $LIVE_VERSION. The installer published with it downloads demiArch $LIVE_TAG, so that is what you will get. (A release's installer script names the release before it.)" \
           Continue
@@ -404,26 +443,33 @@ live_download() {
 live_pick_version() {
   LIVE_STEP=Download
   local tags tag
-  local -a items=("Newest (recommended)|The installer from the main page of demiArch")
+  local -a items=(
+    "Stable (main)|The latest stable release, update channel main"
+    "Staging|The staging branch, for testing what comes next"
+  )
   LIVE_STEP_LABELS=() LIVE_STEP_STATE=()
   live_show_steps "Looking up releases" "Asking GitHub for the recent demiArch releases."
   tags=$(live_list_releases) || tags=''
   for tag in $tags; do items+=("$tag|Use the installer published with this release"); done
   items+=("Type a version|For example v0.1.4")
   live_menu Download "Which version?" \
-    "Each release has its own installer script. If you're unsure, take the newest." 0 \
+    "Stable is the latest release. Staging follows the testing branch. Each release has its own installer script." 0 \
     "${items[@]}" || return 1
   local last=$(( ${#items[@]} - 1 ))
-  if (( WIZ_CHOICE == 0 )); then LIVE_VERSION=''
+  if (( WIZ_CHOICE == 0 )); then
+    LIVE_VERSION=main LIVE_CHOICE=main
+  elif (( WIZ_CHOICE == 1 )); then
+    LIVE_VERSION=staging LIVE_CHOICE=staging
   elif (( WIZ_CHOICE == last )); then
     live_input Download "Type a version" "The release tag, for example v0.1.4." "Version" 0 \
       || return 1
     live_valid_version "$WIZ_VALUE" || {
       live_message Download "That isn't a version" \
         "A version looks like v0.1.4. Nothing was changed." Back; return 1; }
-    LIVE_VERSION=$WIZ_VALUE
+    LIVE_VERSION=$WIZ_VALUE LIVE_CHOICE=$WIZ_VALUE
   else
-    LIVE_VERSION=$(printf '%s\n' "$tags" | sed -n "${WIZ_CHOICE}p")
+    LIVE_VERSION=$(printf '%s\n' "$tags" | sed -n "$(( WIZ_CHOICE - 1 ))p")
+    LIVE_CHOICE=$LIVE_VERSION
   fi
 }
 
@@ -470,9 +516,15 @@ Nothing on this computer is changed until the last step of the installer, where 
 live_run_installer() {
   live_ui_leave
   rm -f "$LIVE_INSTALL_LOG"
-  live_log "starting the installer ${LIVE_ARGS[*]}"
+  local -a choice_args=() run_args=()
+  local line
+  while IFS= read -r line; do
+    [[ -n $line ]] && choice_args+=("$line")
+  done < <(live_choice_args)
+  run_args=("${choice_args[@]}" "${LIVE_ARGS[@]}")
+  live_log "starting the installer ${run_args[*]}"
   local rc=0
-  bash "$LIVE_INSTALLER" "${LIVE_ARGS[@]}" || rc=$?
+  bash "$LIVE_INSTALLER" "${run_args[@]}" || rc=$?
   live_log "installer ended with $rc"
   (( rc == 0 )) && grep -q 'All done\. Remove the USB stick' "$LIVE_INSTALL_LOG" 2>/dev/null \
     && return 0
@@ -527,12 +579,37 @@ live_main() {
       -h|--help) live_usage; return 0 ;;
       --plain|--no-tui) LIVE_PLAIN=1 ;;
       --list-versions) live_list_releases; return $? ;;
+      --channel|--channel=*)
+        local channel_value=''
+        if [[ $1 == --channel=* ]]; then
+          channel_value=${1#--channel=}
+        else
+          [[ -n ${2:-} ]] || {
+            echo "demiarch-live: --channel needs a name (main or staging)" >&2; return 2; }
+          shift; channel_value=$1
+        fi
+        [[ -n $channel_value ]] || {
+          echo "demiarch-live: --channel needs a name (main or staging)" >&2; return 2; }
+        channel_given=$channel_value
+        channel_value=$(live_channel_name "$channel_value")
+        [[ -n $channel_value ]] || {
+          echo "demiarch-live: \"$channel_given\" is not a channel (use main or staging)" >&2; return 2; }
+        if [[ -n $LIVE_CHOICE && $LIVE_CHOICE != "$channel_value" ]]; then
+          echo "demiarch-live: --channel conflicts with the channel or version already chosen" >&2
+          return 2
+        fi
+        LIVE_VERSION=$channel_value LIVE_CHOICE=$channel_value ;;
       --version)
         [[ -n ${2:-} ]] || { echo "demiarch-live: --version needs a release, like v0.1.4" >&2; return 2; }
         shift; LIVE_VERSION=$1
         [[ $LIVE_VERSION == v* ]] || LIVE_VERSION=v$LIVE_VERSION
         live_valid_version "$LIVE_VERSION" \
-          || { echo "demiarch-live: \"$1\" is not a release like v0.1.4" >&2; return 2; } ;;
+          || { echo "demiarch-live: \"$1\" is not a release like v0.1.4" >&2; return 2; }
+        if [[ -n $LIVE_CHOICE && $LIVE_CHOICE != "$LIVE_VERSION" ]]; then
+          echo "demiarch-live: --version conflicts with the channel or version already chosen" >&2
+          return 2
+        fi
+        LIVE_CHOICE=$LIVE_VERSION ;;
       --) shift; LIVE_ARGS=("$@"); break ;;
       *) echo "demiarch-live: unknown option $1 (try --help)" >&2; return 2 ;;
     esac
