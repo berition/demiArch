@@ -636,12 +636,16 @@ window.demiarch-launcher {{
   margin: 1px 0;
   transition: background-color 80ms ease;
 }}
-.demiarch-launcher row.launcher-row:hover {{
-  background-color: alpha({palette['primary']}, 0.14);
-}}
-.demiarch-launcher row.launcher-row:selected {{
+.demiarch-launcher row.launcher-row:selected,
+.demiarch-launcher row.launcher-row:selected:hover {{
   background-color: {palette['primary']};
   background-image: linear-gradient(45deg, {palette['primary']}, {palette['tertiary']});
+}}
+/* Only the selected row is highlighted; hovering another row never draws a
+   second highlight box. Pointer motion selects the row under the pointer. */
+.demiarch-launcher row.launcher-row:hover:not(:selected) {{
+  background-color: transparent;
+  background-image: none;
 }}
 .demiarch-launcher row.launcher-row .app-name {{
   color: {palette['text']};
@@ -915,6 +919,7 @@ def create_launcher_window(anchor="center", apps=None, palette=None, initial_que
             self.listbox.set_activate_on_single_click(True)
             self.listbox.connect("row-activated", self._on_row_activated)
             self.scrolled.add(self.listbox)
+            self._last_pointer_root = None
 
             self.empty_label = Gtk.Label(label="No matching applications")
             self.empty_label.get_style_context().add_class("launcher-empty")
@@ -1074,7 +1079,22 @@ def create_launcher_window(anchor="center", apps=None, palette=None, initial_que
 
             hbox.pack_start(vbox, True, True, 0)
             row.add(hbox)
+            row.add_events(Gdk.EventMask.ENTER_NOTIFY_MASK | Gdk.EventMask.POINTER_MOTION_MASK)
+            row.connect("enter-notify-event", self._on_row_pointer, row)
+            row.connect("motion-notify-event", self._on_row_pointer, row)
             return row
+
+        def _on_row_pointer(self, _widget, event, row):
+            # Select the row under the pointer only when the pointer actually
+            # moved, so crossing events with unchanged coordinates (layout
+            # changes, scrolling) cannot undo keyboard navigation.
+            coords = (round(event.x_root), round(event.y_root))
+            if coords == self._last_pointer_root:
+                return False
+            self._last_pointer_root = coords
+            if row.get_selectable() and self.listbox.get_selected_row() is not row:
+                self.listbox.select_row(row)
+            return False
 
         def _populate(self, query):
             for child in self.listbox.get_children():
