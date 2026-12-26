@@ -1,0 +1,307 @@
+#include "shapes.hpp"
+
+#include <algorithm>
+#include <cctype>
+#include <cmath>
+#include <string>
+
+namespace demiarch::cursor {
+
+namespace {
+
+constexpr float kPi = 3.14159265358979323846f;
+
+float sd_circle(float x, float y, float r) {
+    return std::hypot(x, y) - r;
+}
+
+float sd_ring(float x, float y, float r, float half_w) {
+    return std::abs(std::hypot(x, y) - r) - half_w;
+}
+
+float sd_box(float x, float y, float bx, float by) {
+    float dx = std::abs(x) - bx;
+    float dy = std::abs(y) - by;
+    float out = std::hypot(std::max(dx, 0.0f), std::max(dy, 0.0f));
+    float in = std::min(std::max(dx, dy), 0.0f);
+    return out + in;
+}
+
+float sd_rounded_box(float x, float y, float bx, float by, float r) {
+    return sd_box(x, y, bx - r, by - r) - r;
+}
+
+float sd_segment(float px, float py, float ax, float ay, float bx, float by) {
+    float pax = px - ax, pay = py - ay;
+    float bax = bx - ax, bay = by - ay;
+    float denom = bax * bax + bay * bay;
+    float h = (denom > 1e-8f) ? std::clamp((pax * bax + pay * bay) / denom, 0.0f, 1.0f) : 0.0f;
+    return std::hypot(pax - bax * h, pay - bay * h);
+}
+
+float sd_capsule(float px, float py, float ax, float ay, float bx, float by, float r) {
+    return sd_segment(px, py, ax, ay, bx, by) - r;
+}
+
+float smin(float a, float b, float k) {
+    if (k <= 0.0f) return std::min(a, b);
+    float h = std::max(k - std::abs(a - b), 0.0f) / k;
+    return std::min(a, b) - h * h * k * 0.25f;
+}
+
+// Horizontal double-headed resize arrow centered at origin.
+float sd_double_arrow_h(float x, float y) {
+    float ax = std::abs(x);
+    float ay = std::abs(y);
+    float shaft = sd_capsule(x, y, -0.44f, 0.0f, 0.44f, 0.0f, 0.068f);
+    float wing = sd_capsule(ax, ay, 0.58f, 0.0f, 0.34f, 0.24f, 0.068f);
+    return smin(shaft, wing, 0.04f);
+}
+
+// Open rounded circular arc centered at origin, sweeping [-half_angle, +half_angle] around center_angle.
+float sd_arc(float x, float y, float radius, float half_w, float center_angle, float half_angle) {
+    float c = std::cos(-center_angle);
+    float s = std::sin(-center_angle);
+    float rx = x * c - y * s;
+    float ry = std::abs(x * s + y * c);
+
+    float ang = std::atan2(ry, rx);
+    if (ang <= half_angle) {
+        return std::abs(std::hypot(rx, ry) - radius) - half_w;
+    }
+    float ex = radius * std::cos(half_angle);
+    float ey = radius * std::sin(half_angle);
+    return std::hypot(rx - ex, ry - ey) - half_w;
+}
+
+std::string canonical_key(std::string_view name) {
+    std::string out;
+    out.reserve(name.size());
+    for (char ch : name) {
+        if (ch == '_' || ch == ' ')
+            out.push_back('-');
+        else
+            out.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(ch))));
+    }
+    return out;
+}
+
+} // namespace
+
+ShapeKind normalize_cursor_name(std::string_view name) {
+    if (name.empty())
+        return ShapeKind::Default;
+
+    const std::string key = canonical_key(name);
+
+    // Default / arrow
+    if (key == "default" || key == "left-ptr" || key == "arrow" || key == "top-left-arrow" ||
+        key == "right-ptr" || key == "context-menu" || key == "help" || key == "alias" ||
+        key == "copy" || key == "cell")
+        return ShapeKind::Default;
+
+    // Text / I-beam
+    if (key == "text" || key == "xterm" || key == "ibeam" || key == "i-beam" || key == "vertical-text")
+        return ShapeKind::Text;
+
+    // Pointer / link
+    if (key == "pointer" || key == "hand" || key == "hand1" || key == "hand2" || key == "pointing-hand")
+        return ShapeKind::Pointer;
+
+    // Horizontal resize
+    if (key == "ew-resize" || key == "col-resize" || key == "e-resize" || key == "w-resize" ||
+        key == "sb-h-double-arrow" || key == "h-double-arrow" || key == "size-hor" || key == "split-h" ||
+        key == "left-side" || key == "right-side")
+        return ShapeKind::ResizeEW;
+
+    // Vertical resize
+    if (key == "ns-resize" || key == "row-resize" || key == "n-resize" || key == "s-resize" ||
+        key == "sb-v-double-arrow" || key == "v-double-arrow" || key == "size-ver" || key == "split-v" ||
+        key == "top-side" || key == "bottom-side")
+        return ShapeKind::ResizeNS;
+
+    // Diagonal NE-SW resize
+    if (key == "nesw-resize" || key == "ne-resize" || key == "sw-resize" || key == "bd-double-arrow" ||
+        key == "size-bdiag" || key == "top-right-corner" || key == "bottom-left-corner")
+        return ShapeKind::ResizeNESW;
+
+    // Diagonal NW-SE resize
+    if (key == "nwse-resize" || key == "nw-resize" || key == "se-resize" || key == "fd-double-arrow" ||
+        key == "size-fdiag" || key == "top-left-corner" || key == "bottom-right-corner")
+        return ShapeKind::ResizeNWSE;
+
+    // Move / 4-way scroll
+    if (key == "move" || key == "all-scroll" || key == "fleur" || key == "size-all")
+        return ShapeKind::Move;
+
+    // Grab / open hand
+    if (key == "grab" || key == "openhand" || key == "open-hand")
+        return ShapeKind::Grab;
+
+    // Grabbing / closed hand / drag-and-drop
+    if (key == "grabbing" || key == "closedhand" || key == "closed-hand" ||
+        key == "dnd-move" || key == "dnd-copy" || key == "dnd-link" || key == "dnd-none" || key == "dnd-ask")
+        return ShapeKind::Grabbing;
+
+    // Crosshair
+    if (key == "crosshair" || key == "cross" || key == "tcross" || key == "plus")
+        return ShapeKind::Crosshair;
+
+    // Not allowed / forbidden
+    if (key == "not-allowed" || key == "no-drop" || key == "crossed-circle" || key == "forbidden" || key == "circle")
+        return ShapeKind::NotAllowed;
+
+    // Wait / progress
+    if (key == "wait" || key == "watch" || key == "progress" || key == "left-ptr-watch" || key == "half-busy")
+        return ShapeKind::Wait;
+
+    return ShapeKind::Default;
+}
+
+const char* shape_name(ShapeKind kind) {
+    switch (kind) {
+        case ShapeKind::Default:    return "default";
+        case ShapeKind::Text:       return "text";
+        case ShapeKind::Pointer:    return "pointer";
+        case ShapeKind::ResizeEW:   return "ew-resize";
+        case ShapeKind::ResizeNS:   return "ns-resize";
+        case ShapeKind::ResizeNESW: return "nesw-resize";
+        case ShapeKind::ResizeNWSE: return "nwse-resize";
+        case ShapeKind::Move:       return "move";
+        case ShapeKind::Grab:       return "grab";
+        case ShapeKind::Grabbing:   return "grabbing";
+        case ShapeKind::Crosshair:  return "crosshair";
+        case ShapeKind::NotAllowed: return "not-allowed";
+        case ShapeKind::Wait:       return "wait";
+    }
+    return "default";
+}
+
+bool shape_is_continuous(ShapeKind kind) {
+    return kind == ShapeKind::Wait;
+}
+
+ShapeStyle style_for_shape(ShapeKind kind, const Palette& palette) {
+    Rgba fill = palette.primary;
+    switch (kind) {
+        case ShapeKind::Default:
+            fill = palette.primary;
+            break;
+        case ShapeKind::Text:
+            fill = lerp_rgba(palette.on_surface, palette.primary, 0.45f);
+            break;
+        case ShapeKind::Pointer:
+        case ShapeKind::Grab:
+        case ShapeKind::Grabbing:
+            fill = palette.tertiary;
+            break;
+        case ShapeKind::NotAllowed:
+            fill = palette.error;
+            break;
+        case ShapeKind::Wait:
+            fill = lerp_rgba(palette.primary, palette.tertiary, 0.35f);
+            break;
+        case ShapeKind::ResizeEW:
+        case ShapeKind::ResizeNS:
+        case ShapeKind::ResizeNESW:
+        case ShapeKind::ResizeNWSE:
+        case ShapeKind::Move:
+        case ShapeKind::Crosshair:
+            fill = palette.primary;
+            break;
+    }
+
+    return ShapeStyle{
+        .fill = fill,
+        .outline = contrasting_outline(fill, palette),
+        .hotspot = Vec2{0.5f, 0.5f},
+    };
+}
+
+float eval_shape_sdf(ShapeKind kind, float x, float y, float spin_phase_rad) {
+    switch (kind) {
+        case ShapeKind::Default:
+            // Sleek matugen dot (centered, GoogleDot-inspired silhouette)
+            return sd_circle(x, y, 0.34f);
+
+        case ShapeKind::Text: {
+            // Crisp vertical I-beam with subtle horizontal serifs
+            float stem = sd_capsule(x, y, 0.0f, -0.56f, 0.0f, 0.56f, 0.072f);
+            float top_serif = sd_capsule(x, y, -0.22f, -0.56f, 0.22f, -0.56f, 0.058f);
+            float bot_serif = sd_capsule(x, y, -0.22f, 0.56f, 0.22f, 0.56f, 0.058f);
+            return smin(stem, std::min(top_serif, bot_serif), 0.05f);
+        }
+
+        case ShapeKind::Pointer: {
+            // Interactive target ring + tactile accent core dot
+            float ring = sd_ring(x, y, 0.46f, 0.088f);
+            float core = sd_circle(x, y, 0.16f);
+            return std::min(ring, core);
+        }
+
+        case ShapeKind::ResizeEW:
+            return sd_double_arrow_h(x, y);
+
+        case ShapeKind::ResizeNS:
+            return sd_double_arrow_h(y, x);
+
+        case ShapeKind::ResizeNESW: {
+            constexpr float inv_sqrt2 = 0.70710678f;
+            float rx = (x - y) * inv_sqrt2;
+            float ry = (x + y) * inv_sqrt2;
+            return sd_double_arrow_h(rx, ry);
+        }
+
+        case ShapeKind::ResizeNWSE: {
+            constexpr float inv_sqrt2 = 0.70710678f;
+            float rx = (x + y) * inv_sqrt2;
+            float ry = (-x + y) * inv_sqrt2;
+            return sd_double_arrow_h(rx, ry);
+        }
+
+        case ShapeKind::Move: {
+            float h = sd_double_arrow_h(x, y);
+            float v = sd_double_arrow_h(y, x);
+            return smin(h, v, 0.04f);
+        }
+
+        case ShapeKind::Grab: {
+            // Open tactile rounded-square frame + inner grip core (stays luminous throughout morphs)
+            float outer = sd_rounded_box(x, y, 0.46f, 0.46f, 0.17f);
+            float frame = std::abs(outer) - 0.082f;
+            float core = sd_rounded_box(x, y, 0.14f, 0.14f, 0.05f);
+            return std::min(frame, core);
+        }
+
+        case ShapeKind::Grabbing: {
+            // Compact pinched squircle (morphs cleanly by contracting inward from Grab)
+            return sd_rounded_box(x, y, 0.30f, 0.30f, 0.13f);
+        }
+
+        case ShapeKind::Crosshair: {
+            float ax = std::abs(x);
+            float ay = std::abs(y);
+            float h_arm = sd_capsule(ax, y, 0.20f, 0.0f, 0.62f, 0.0f, 0.062f);
+            float v_arm = sd_capsule(x, ay, 0.0f, 0.20f, 0.0f, 0.62f, 0.062f);
+            float dot = sd_circle(x, y, 0.085f);
+            return std::min({h_arm, v_arm, dot});
+        }
+
+        case ShapeKind::NotAllowed: {
+            float ring = sd_ring(x, y, 0.48f, 0.082f);
+            float slash = sd_capsule(x, y, -0.34f, -0.34f, 0.34f, 0.34f, 0.075f);
+            return smin(ring, slash, 0.03f);
+        }
+
+        case ShapeKind::Wait: {
+            // Smooth spinning 230-degree arc + subtle center anchor dot
+            float arc = sd_arc(x, y, 0.46f, 0.085f, spin_phase_rad, kPi * 0.64f);
+            float dot = sd_circle(x, y, 0.12f);
+            return std::min(arc, dot);
+        }
+    }
+
+    return sd_circle(x, y, 0.34f);
+}
+
+} // namespace demiarch::cursor
