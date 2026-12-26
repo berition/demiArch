@@ -2210,6 +2210,47 @@ class UpdaterWindow:
         self.win.set_type_hint(self.Gdk.WindowTypeHint.DIALOG)
         self._placed = True
 
+    def _updater_screen_rect(self):
+        """Screen rectangle of this corner updater, which sits flush in its corner."""
+        _monitor, geom = self._monitor_geometry()
+        width = self.win.get_allocated_width()
+        height = self.win.get_allocated_height()
+        if width <= 1:
+            width = UPDATER_WIDTH
+        if height <= 1:
+            height = 320
+        placed = compute_anchor_placement(self.anchor, width, height, BAR_HEIGHT, geom)
+        return placed["fallback_x"], placed["fallback_y"], width, height
+
+    def _sync_bar_button_overlay(self):
+        """Show the clicked bar pill only when it does not cover this updater (#410).
+
+        The corner updater is flush in the screen corner, over the bar (#354). The saved
+        picture is the whole bar pill, and the bottom-right pill reaches that corner, so
+        drawing it above the updater covers the Update button and a click there closes
+        the updater instead of starting the update. The part of the pill outside the
+        updater stays visible on its own, and the backdrop still closes the updater when
+        that part is clicked.
+        """
+        dg = _import_demiarch_gtk()
+        if dg is None:
+            return
+        record = None
+        if hasattr(dg, "read_bar_menu_source"):
+            try:
+                record = dg.read_bar_menu_source(self.anchor)
+            except Exception:
+                record = None
+        if record is not None:
+            ux, uy, uw, uh = self._updater_screen_rect()
+            px, py = int(record["x"]), int(record["y"])
+            pw, ph = int(record["width"]), int(record["height"])
+            overlaps = px < ux + uw and ux < px + pw and py < uy + uh and uy < py + ph
+            if overlaps:
+                dg.hide_bar_button_overlay(self)
+                return
+        dg.show_bar_button_overlay(self, self.anchor, self.request_close)
+
     def _sync_window_geometry(self):
         _monitor, geom_tuple = self._monitor_geometry()
         probe = compute_anchor_placement(
@@ -2939,12 +2980,11 @@ class UpdaterWindow:
                 self._backdrop.show()
             else:
                 self._backdrop.hide()
-        if self.anchor != "center" and self._using_layer_shell:
-            # Keep the clicked updates button visible above the corner panel (#354).
-            dg = _import_demiarch_gtk()
-            if dg is not None:
-                dg.show_bar_button_overlay(self, self.anchor, self.request_close)
         self._sync_window_geometry()
+        if self.anchor != "center" and self._using_layer_shell:
+            # Keep the clicked updates button visible above the corner panel (#354),
+            # unless that pill picture would cover the updater itself (#410).
+            self._sync_bar_button_overlay()
         if self.auth_active:
             self.auth_entry.grab_focus()
 

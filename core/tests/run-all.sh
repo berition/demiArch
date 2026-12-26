@@ -46,6 +46,7 @@ standalone=(
   test-demiarch-bar-278
   test-demiarch-bar-startup
   test-gtk-updater
+  test-updater-click-410
   test-installer-channel-200
   test-ly-sessions-236
   test-magic-lamp-279
