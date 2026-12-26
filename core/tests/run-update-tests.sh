@@ -588,7 +588,7 @@ sudo_asked_once() {
     DEMIARCH_AUR_RPC="file://$work/no-aur" \
     DEMIARCH_MODULES_DIR="$FAKE/root/usr/lib/modules" \
     DEMIARCH_SYSROOT="$fixtures/amd-laptop/root" DEMIARCH_VIRT=none NO_COLOR=1 \
-    DEMIARCH_SUDO_KEEPALIVE_SECONDS=1 \
+    DEMIARCH_SUDO_KEEPALIVE_SECONDS=1 DEMIARCH_ALLOW_UNTRUSTED_ROOT=1 \
     "$TOOLBOX/bin/demiarch" "$@" > "$FAKE/out" 2>&1 < /dev/null || { cat "$FAKE/out"; return 1; }
   [[ $(grep -c '^sudo -v$' "$FAKE/calls") == 1 ]] || { cat "$FAKE/calls"; return 1; }
   ! pgrep -f demiarch-sudo-keepalive >/dev/null
@@ -603,6 +603,7 @@ update_runs_no_hyprpm_and_no_second_sudo() {
     DEMIARCH_AUR_RPC="file://$work/no-aur" \
     DEMIARCH_MODULES_DIR="$FAKE/root/usr/lib/modules" \
     DEMIARCH_SYSROOT="$fixtures/amd-laptop/root" DEMIARCH_VIRT=none NO_COLOR=1 \
+    DEMIARCH_ALLOW_UNTRUSTED_ROOT=1 \
     "$TOOLBOX/bin/demiarch" update --no-sync --no-pacman > "$FAKE/out" 2>&1 < /dev/null \
     || { rm -f "$stubs/hyprpm"; cat "$FAKE/out"; return 1; }
   rm -f "$stubs/hyprpm"

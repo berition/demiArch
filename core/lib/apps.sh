@@ -12,9 +12,9 @@ apps_write_once() {
   if [[ -e $dest || -L $dest ]]; then cat >/dev/null; return 0; fi
   if [[ -n ${DEMIARCH_DRY_RUN:-} ]]; then cat >/dev/null; echo "would write the first $dest"; return 0; fi
   ensure_user_dir "$(dirname "$dest")"
-  cat > "$dest"
-  chmod "$mode" "$dest"
-  if [[ $EUID -eq 0 ]]; then user=$(config_user); chown "$user:$(id -gn "$user")" "$dest"; fi
+  user_home_write "$dest"
+  user_home_chmod "$mode" "$dest"
+  if [[ $EUID -eq 0 ]]; then user=$(config_user); chown -h "$user:$(id -gn "$user")" "$dest"; fi
   echo "wrote $dest"
 }
 
@@ -160,9 +160,10 @@ btop_conf_is_old_stub() {
 btop_conf_replace() {
   local dest=$1 source=$2 user
   if [[ -n ${DEMIARCH_DRY_RUN:-} ]]; then echo "would replace the old btop.conf stub $dest"; return 0; fi
-  cp "$source" "$dest"
-  chmod 644 "$dest"
-  if [[ $EUID -eq 0 ]]; then user=$(config_user); chown "$user:$(id -gn "$user")" "$dest"; fi
+  user_home_guard "$dest"
+  user_home_as_account "$dest" cp "$source" "$dest"
+  user_home_chmod 644 "$dest"
+  if [[ $EUID -eq 0 ]]; then user=$(config_user); chown -h "$user:$(id -gn "$user")" "$dest"; fi
   echo "replaced the old btop.conf stub $dest"
 }
 
@@ -199,9 +200,10 @@ desktop_nvim_setup() {
   [[ -e $dst || -L $dst ]] && return 0
   if [[ -n ${DEMIARCH_DRY_RUN:-} ]]; then echo "would copy berition's Neovim config to $dst"; return 0; fi
   ensure_user_dir "$home/.config"
-  cp -r "$DEMIARCH_ROOT/packages/nvim/config" "$dst"
-  chmod -R u+w "$dst"
-  if [[ $EUID -eq 0 ]]; then user=$(config_user); chown -R "$user:$(id -gn "$user")" "$dst"; fi
+  user_home_guard "$dst"
+  user_home_as_account "$dst" cp -r "$DEMIARCH_ROOT/packages/nvim/config" "$dst"
+  user_home_as_account "$dst" chmod -R u+w "$dst"
+  if [[ $EUID -eq 0 ]]; then user=$(config_user); chown -hR "$user:$(id -gn "$user")" "$dst"; fi
   echo "copied berition's Neovim config to $dst"
 }
 
@@ -246,17 +248,19 @@ vesktop_refresh_theme() {
     [[ $(< "$sum_file") == "$sum" ]] && return 0
   elif cmp -s "$src" "$dest"; then
     # Just copied from the toolbox: nothing to replace, only note which version it is.
-    [[ -n ${DEMIARCH_DRY_RUN:-} ]] || { ensure_user_dir "${sum_file%/*}"; printf '%s\n' "$sum" > "$sum_file"; }
+    [[ -n ${DEMIARCH_DRY_RUN:-} ]] || { ensure_user_dir "${sum_file%/*}"; printf '%s\n' "$sum" | user_home_write "$sum_file"; }
     return 0
   fi
   if [[ -n ${DEMIARCH_DRY_RUN:-} ]]; then echo "would update the Vesktop theme $dest"; return 0; fi
-  [[ -e $dest.bak ]] || cp -p "$dest" "$dest.bak"
-  cp "$src" "$dest"
+  user_home_guard "$dest"
+  user_home_guard "$dest.bak"
+  [[ -e $dest.bak ]] || user_home_as_account "$dest" cp -p "$dest" "$dest.bak"
+  user_home_as_account "$dest" cp "$src" "$dest"
   ensure_user_dir "${sum_file%/*}"
-  printf '%s\n' "$sum" > "$sum_file"
+  printf '%s\n' "$sum" | user_home_write "$sum_file"
   if [[ $EUID -eq 0 ]]; then
     user=$(config_user)
-    chown "$user:$(id -gn "$user")" "$dest" "$dest.bak" "$sum_file"
+    chown -h "$user:$(id -gn "$user")" "$dest" "$dest.bak" "$sum_file"
   fi
   echo "updated the Vesktop theme (the old one is $dest.bak)"
 }
@@ -277,7 +281,7 @@ desktop_vesktop_setup() {
     command -v jq >/dev/null || return 0
     tmp=$(mktemp)
     if jq '.enabledThemes = ((.enabledThemes // []) + ["midnight-discord.css"] | unique)' "$settings" > "$tmp"; then
-      cat "$tmp" > "$settings"
+      user_home_write "$settings" < "$tmp"
     fi
     rm -f "$tmp"
   else
@@ -423,8 +427,8 @@ CFG
       echo "would add '$text' to $dst"
     else
       # Keep the file itself (permissions, and a link stays a link); end it with a newline first.
-      [[ -z $(tail -c1 "$dst") ]] || printf '\n' >> "$dst"
-      printf '%s\n%s\n' "$comment" "$text" >> "$dst"
+      [[ -z $(tail -c1 "$dst") ]] || printf '\n' | user_home_append "$dst"
+      printf '%s\n%s\n' "$comment" "$text" | user_home_append "$dst"
       echo "added '$text' to $dst"
     fi
   fi
@@ -500,8 +504,8 @@ desktop_audio_marker() { [[ -e $audio_state/$1 ]]; }
 
 desktop_audio_mark() {
   ensure_user_dir "$audio_state"
-  : > "$audio_state/$1"
-  if [[ $EUID -eq 0 ]]; then chown "$audio_user:$(id -gn "$audio_user")" "$audio_state/$1"; fi
+  user_home_write "$audio_state/$1" < /dev/null
+  if [[ $EUID -eq 0 ]]; then chown -h "$audio_user:$(id -gn "$audio_user")" "$audio_state/$1"; fi
   return 0
 }
 
@@ -727,7 +731,9 @@ desktop_icons_gtk_file() {
       echo "would add gtk-icon-theme-name=$desktop_icons_theme to $file"
       return 0
     fi
-    # Edit a linked file in place of its target, so the link stays.
+    # Edit a linked file in place of its target, so the link stays. As root, a link in the
+    # home is refused instead (#382).
+    user_home_guard "$file"
     real=$(readlink -f "$file")
     tmp=$(mktemp "${TMPDIR:-/tmp}/demiarch-icons.XXXXXX") || return 0
     if grep -qiE '^[[:space:]]*\[Settings\][[:space:]]*$' "$real"; then
@@ -739,7 +745,7 @@ desktop_icons_gtk_file() {
     else
       { printf '[Settings]\ngtk-icon-theme-name=%s\n' "$desktop_icons_theme"; cat "$real"; } > "$tmp"
     fi
-    cat "$tmp" > "$real" && rm -f "$tmp"
+    user_home_write "$real" < "$tmp" && rm -f "$tmp"
     echo "icons: $file now uses the $desktop_icons_theme icon theme"
     return 0
   fi
@@ -748,8 +754,8 @@ desktop_icons_gtk_file() {
     return 0
   fi
   ensure_user_dir "$(dirname "$file")"
-  printf '[Settings]\ngtk-icon-theme-name=%s\n' "$desktop_icons_theme" > "$file"
-  chmod 644 "$file"
+  printf '[Settings]\ngtk-icon-theme-name=%s\n' "$desktop_icons_theme" | user_home_write "$file"
+  user_home_chmod 644 "$file"
   desktop_icons_chown "$file"
   echo "wrote $file"
 }
@@ -811,7 +817,7 @@ desktop_icons_setup() {
     echo "icons: the gsettings icon theme stays $current, which was picked by hand"
   fi
   ensure_user_dir "$icons_state"
-  printf '%s\n' "$desktop_icons_theme" > "$marker"
+  printf '%s\n' "$desktop_icons_theme" | user_home_write "$marker"
   desktop_icons_chown "$marker"
   return 0
 }
