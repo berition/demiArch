@@ -121,9 +121,10 @@ start() {
 
   # Ensure the matugen palette file exists so the bar and panels share colors immediately.
   local colors=${XDG_CONFIG_HOME:-$HOME/.config}/waybar/colors.css default=""
-  local style=${XDG_CONFIG_HOME:-$HOME/.config}/waybar/style.css
-  if [[ -e $style ]]; then
-    default=$(dirname "$(readlink -f "$style")")/colors.css
+  # updates.sh is linked into ~/.config/waybar from the toolbox, next to the default colors.css.
+  local helper=${XDG_CONFIG_HOME:-$HOME/.config}/waybar/updates.sh
+  if [[ -e $helper ]]; then
+    default=$(dirname "$(readlink -f "$helper")")/colors.css
   fi
   if [[ ! -e $colors && -n $default && -f $default ]]; then
     mkdir -p "$(dirname "$colors")"

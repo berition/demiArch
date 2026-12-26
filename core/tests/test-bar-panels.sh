@@ -287,17 +287,12 @@ MOCK
 check "wrappers: sound.sh --dump and bluetooth.sh --dump print JSON state" \
   check_cli_dumps
 
-check "waybar: sound, network and bluetooth open GTK corner panels, not pavucontrol, bluetui or Ghostty" \
-  'python3 - "$shared/waybar/config.jsonc" <<'\''PY'\''
-import json, re, sys
-bars = json.loads(re.sub(r"^ *//.*$", "", open(sys.argv[1]).read(), flags=re.M))
-bottom = next(b for b in bars if "pulseaudio" in b)
-assert bottom["pulseaudio"]["on-click"] == "~/.config/hypr/sound.sh --anchor southeast"
-assert bottom["network"]["on-click"] == "~/.config/hypr/network-manager.sh --anchor southeast"
-assert bottom["bluetooth"]["on-click"] == "~/.config/hypr/bluetooth.sh --anchor southeast"
-assert bottom["custom/notifications"]["on-click"] == "swaync-client -t -sw"
-PY
-! grep -Eq "pavucontrol|bluetui|ghostty --class=org.demiarch.float -e bluetui" "$shared/waybar/config.jsonc"'
+check "bar: sound, network and bluetooth open GTK corner panels, not pavucontrol, bluetui or Ghostty" \
+  'bar=$shared/hypr/demiarch-bar.py
+grep -qF "[os.path.join(config_home(), \"hypr\", \"sound.sh\"), \"--anchor\", \"southeast\"]" "$bar" &&
+grep -qF "os.path.join(config_home(), \"hypr\", \"network-manager.sh\")," "$bar" &&
+grep -qF "[os.path.join(config_home(), \"hypr\", \"bluetooth.sh\"), \"--anchor\", \"southeast\"]" "$bar" &&
+! grep -Eq "pavucontrol|bluetui|ghostty --class=org.demiarch.float -e bluetui" "$bar"'
 
 check "settings-apps: Sound and Bluetooth are registered like Network Manager" \
   'desktop-file-validate "$shared/settings-apps/demiarch-sound.desktop" && desktop-file-validate "$shared/settings-apps/demiarch-bluetooth.desktop" && grep -q "^X-demiArch-Action=sound.sh$" "$shared/settings-apps/demiarch-sound.desktop" && grep -q "^X-demiArch-Action=bluetooth.sh$" "$shared/settings-apps/demiarch-bluetooth.desktop"'
@@ -395,7 +390,7 @@ for src, dst in zip(sys.argv[1:4], sys.argv[4:]):
    shellcheck -S warning "$shared/hypr/sound.sh" "$shared/hypr/bluetooth.sh" "$shared/hypr/bar-panel.sh" "$shared/hypr/network-manager.sh" "$here/test-bar-panels.sh"'
 
 check "gtk-layer-shell is preloaded with RTLD_GLOBAL before gi / Gtk / Gdk imports" \
-  'python3 - "$shared/hypr/demiarch_gtk.py" "$shared/hypr/calendar-panel.py" "$shared/hypr/loading.py" "$shared/hypr/rofi-backdrop.py" <<'"'"'PY'"'"'
+  'python3 - "$shared/hypr/demiarch_gtk.py" "$shared/hypr/calendar-panel.py" "$shared/hypr/loading.py" "$shared/hypr/demiarch-bar.py" <<'"'"'PY'"'"'
 import ast, sys
 
 def call_name(node):
@@ -429,7 +424,7 @@ PY'
 
 check_layer_shell_loaded_on_import() {
   local f
-  for f in demiarch_gtk calendar-panel loading rofi-backdrop; do
+  for f in demiarch_gtk calendar-panel loading demiarch-bar; do
     PYTHONDONTWRITEBYTECODE=1 python3 - "$shared/hypr/$f.py" <<'PY' || return 1
 import importlib.util, sys
 path = sys.argv[1]

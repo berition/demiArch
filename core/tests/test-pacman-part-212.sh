@@ -12,8 +12,8 @@ mkdir -p "$work/bin" "$work/cache"
 
 cat > "$work/bin/pacman" <<'STUB'
 #!/usr/bin/env bash
-# Installed packages are listed in $FAKE_DB. With FAKE_FAIL=rofi, installing rofi fails and
-# leaves an oversized rofi .part file in $FAKE_CACHE, like a mirror that sent too much data.
+# Installed packages are listed in $FAKE_DB. With FAKE_FAIL=swaync, installing swaync fails and
+# leaves an oversized swaync .part file in $FAKE_CACHE, like a mirror that sent too much data.
 # Each "pacman -S" call records whether that .part file was still there when it started.
 db=${FAKE_DB:?}
 touch "$db"
@@ -26,7 +26,7 @@ case ${1:-} in
       shift
       while [[ ${1:-} == -* ]]; do shift; done
       echo "$*" >> "$db.calls"
-      if [[ -e $FAKE_CACHE/rofi.pkg.tar.zst.part ]]; then echo present >> "$db.parts"
+      if [[ -e $FAKE_CACHE/swaync.pkg.tar.zst.part ]]; then echo present >> "$db.parts"
       else echo absent >> "$db.parts"; fi
       rc=0
       for p in "$@"; do
@@ -49,29 +49,29 @@ passed=0 failed=0
 ok()   { echo "ok   $1"; passed=$((passed+1)); }
 bad()  { echo "FAIL $1"; failed=$((failed+1)); }
 
-# 1. Module retries: a profile install whose rofi install keeps failing.
+# 1. Module retries: a profile install whose swaync install keeps failing.
 rm -f "$work"/db*
 : > "$work/db"
-PATH=$work/bin:$PATH FAKE_DB=$work/db FAKE_FAIL=rofi FAKE_CACHE=$work/cache \
+PATH=$work/bin:$PATH FAKE_DB=$work/db FAKE_FAIL=swaync FAKE_CACHE=$work/cache \
   DEMIARCH_PACMAN_CACHE_DIR=$work/cache DEMIARCH_ROOT=$repo \
   DEMIARCH_ASSUME_YES=1 DEMIARCH_SKIP_CONFIGS=1 \
   DEMIARCH_SKIP_APPS="steam brave-origin vesktop spotify" \
   "$repo/tools/install" --profile standard --yes > "$work/out" 2>&1
 status=$?
-tries=$(grep -cx rofi "$work/db.calls" || true)
+tries=$(grep -cx swaync "$work/db.calls" || true)
 if (( status != 0 )) && (( tries == 3 )); then
-  ok "a rofi install that keeps failing is still tried three times and reported"
+  ok "a swaync install that keeps failing is still tried three times and reported"
 else
-  bad "rofi retry count changed (exit $status, rofi asked for $tries times)"
+  bad "swaync retry count changed (exit $status, swaync asked for $tries times)"
 fi
 # The first attempt starts clean; the two retries must start without the stale .part file.
-# Only the calls that asked for rofi matter; later modules run after the last failed rofi
+# Only the calls that asked for swaync matter; later modules run after the last failed swaync
 # attempt, which leaves its .part file behind again.
-rofi_parts=$(paste -d' ' "$work/db.calls" "$work/db.parts" | awk '$1 == "rofi" { print $NF }' | paste -sd, -)
-if [[ $rofi_parts == absent,absent,absent ]]; then
-  ok "each rofi retry starts with the stale .part file removed (saw: $rofi_parts)"
+swaync_parts=$(paste -d' ' "$work/db.calls" "$work/db.parts" | awk '$1 == "swaync" { print $NF }' | paste -sd, -)
+if [[ $swaync_parts == absent,absent,absent ]]; then
+  ok "each swaync retry starts with the stale .part file removed (saw: $swaync_parts)"
 else
-  bad "a rofi retry started with the stale .part file still in the cache (saw: $rofi_parts)"
+  bad "a swaync retry started with the stale .part file still in the cache (saw: $swaync_parts)"
 fi
 
 # 2. The helper itself: removes *.part, keeps finished packages, honours the overrides.

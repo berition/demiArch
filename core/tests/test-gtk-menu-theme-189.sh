@@ -30,36 +30,6 @@ check() {
   else echo "FAIL $name"; failed=$(( failed + 1 )); fi
 }
 
-# ─────────────────────────────────────────────────────────────────── Waybar tray menus ──
-waybar_css=$shared/waybar/style.css
-
-# block SELECTOR_REGEX: the declarations of the first rule whose selector list matches.
-block() {
-  awk -v sel="$1" '
-    !f && $0 ~ sel { f = 1 }
-    f { print }
-    f && /^\}/ { exit }' "$waybar_css"
-}
-
-waybar_menu_rules() {
-  local b
-  grep -q '^@import "colors.css";' "$waybar_css" || return 1
-  b=$(block '^menu,$')
-  [[ $b == *'background-color: @container;'* && $b == *'color: @text;'* ]] || return 1
-  [[ $b == *'.menu,'* || $(block '^menu,$') == *menu* ]] || return 1
-  grep -qx '.context-menu {' "$waybar_css" || return 1
-  b=$(block '^menu menuitem,$')
-  [[ $b == *'color: @text;'* ]] || return 1
-  b=$(block '^menu menuitem:hover,$')
-  [[ $b == *'@primary'* && $b == *'color: @text;'* && $b == *'menuitem:selected'* ]] || return 1
-  b=$(block '^menu menuitem:disabled,$')
-  [[ $b == *'color: @muted;'* ]] || return 1
-  b=$(block '^menu separator,$')
-  [[ $b == *'background-color: alpha(@text'* ]] || return 1
-}
-check "Waybar style.css: tray menu, menuitem, hover, disabled and separator use the matugen colors (#189)" \
-  waybar_menu_rules
-
 # ─────────────────────────────────────────────────────────────── matugen GTK templates ──
 matugen_bin=''
 if command -v matugen > /dev/null; then matugen_bin=$(command -v matugen); fi

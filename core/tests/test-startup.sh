@@ -184,7 +184,7 @@ check "mode-common.lua: custom start_workspace (2) and workspace_count (7) apply
   done
 '
 
-cp "$waybar/config.jsonc" "$waybar/clock-locale.sh" "$waybar/style.css" "$work/home/.config/waybar/"
+cp "$waybar/updates.sh" "$work/home/.config/waybar/"
 cat > "$work/bin/waybar" <<MOCK
 #!/bin/sh
 printf '%s\n' "\$*" > "$work/waybar-args"
