@@ -914,6 +914,85 @@ check "login gate: apply --login with nothing enabled does not wait (#243)" '(( 
 run enable firefox
 run enable terminal
 
+# ────────────────────────────────────────── per-app wait-on-login toggle ──
+apps_env add-app da205-music 2 >/dev/null 2>&1 || true
+check "wait-on-login: add-app defaults wait_on_login to true" \
+  'jq -e ".items[] | select(.kind == \"app\" and .desktop == \"da205-music.desktop\") | .wait_on_login == true" "$config" >/dev/null'
+
+# Legacy app entry missing wait_on_login defaults to true in items and --dump.
+jq '.items += [{"id":"legacy-app","name":"Legacy App","command":"legacy-app-bin","enabled":true,"workspace":"3","kind":"app","desktop":"legacy-app.desktop"}]' "$config" > "$config.tmp" && mv "$config.tmp" "$config"
+run items
+check "wait-on-login: legacy app without wait_on_login defaults to true in items" \
+  'jq -e ".[] | select(.id == \"legacy-app\") | .wait_on_login == true" <<< "$(out)" >/dev/null'
+python3 "$hypr/startup-settings.py" --dump > "$work/wait-dump"
+check "wait-on-login: legacy app without wait_on_login defaults to true in --dump" \
+  'jq -e ".items[] | select(.id == \"legacy-app\") | .wait_on_login == true" "$work/wait-dump" >/dev/null'
+
+run wait-on-login legacy-app off
+check "wait-on-login: turning off persists false and records last action" \
+  'jq -e ".items[] | select(.id == \"legacy-app\") | .wait_on_login == false" "$config" >/dev/null && run last && [[ $(out) == "wait-on-login legacy-app off" ]]'
+run wait-on-login legacy-app on
+check "wait-on-login: turning on persists true and records last action" \
+  'jq -e ".items[] | select(.id == \"legacy-app\") | .wait_on_login == true" "$config" >/dev/null && run last && [[ $(out) == "wait-on-login legacy-app on" ]]'
+
+run wait-on-login firefox off; rc=$?
+check "wait-on-login: rejects startup commands" \
+  '[[ $rc == 1 ]] && err | grep -q "only startup apps"'
+run wait-on-login legacy-app maybe; rc=$?
+check "wait-on-login: rejects invalid values" \
+  '[[ $rc == 1 ]] && err | grep -q "must be on or off"'
+
+if command -v xvfb-run >/dev/null && python3 -c 'import gi; gi.require_version("Gtk", "3.0")' 2>/dev/null; then
+  xvfb-run -a python3 - "$hypr" "$config" <<'PY' > "$work/wait-ui.out" 2>"$work/wait-ui.err"
+import importlib.util, json, sys
+hypr, cfg = sys.argv[1], sys.argv[2]
+sys.path.insert(0, hypr)
+import gi
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gtk
+import demiarch_gtk as dg
+spec = importlib.util.spec_from_file_location("startup_settings", hypr + "/startup-settings.py")
+ss = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(ss)
+dg.init()
+win = ss.StartupSettings(dg, Gtk)
+
+def walk(w):
+    yield w
+    if isinstance(w, Gtk.Container):
+        for c in w.get_children():
+            yield from walk(c)
+
+def switches_in(card):
+    return [w for w in walk(card) if isinstance(w, Gtk.Switch)]
+
+def labels_in(card):
+    return [w.get_text() for w in walk(card) if isinstance(w, Gtk.Label)]
+
+app_cards = win.apps_list.get_children()
+cmd_cards = win.commands_list.get_children()
+assert any("Wait on login" in labels_in(c) for c in app_cards), "missing Wait on login label on app card"
+assert all("Wait on login" not in labels_in(c) for c in cmd_cards), "command card should not have Wait on login"
+
+# Toggle wait_on_login off via StartupSettings handler and verify persistence
+win.on_wait_on_login(None, False, "legacy-app")
+with open(cfg, encoding="utf-8") as fh:
+    items = {i["id"]: i for i in json.load(fh)["items"]}
+assert items["legacy-app"]["wait_on_login"] is False, "wait_on_login did not persist false"
+
+# Disabled app card should have its Wait on login switch insensitive
+win.on_enabled(None, False, "legacy-app")
+for c in win.apps_list.get_children():
+    if "Legacy App" in labels_in(c):
+        sw = switches_in(c)
+        assert len(sw) == 2 and sw[1].get_sensitive() is False, "disabled app wait switch should be insensitive"
+print("ok")
+PY
+  wait_ui_rc=$?
+  check "wait-on-login UI: app cards have Wait on login toggle, command cards omit it, and toggling persists" \
+    '[[ $wait_ui_rc == 0 ]] && grep -qx ok "$work/wait-ui.out" && ! grep -qE "Gtk-CRITICAL|Gdk-CRITICAL|Traceback" "$work/wait-ui.err"'
+fi
+
 echo
 echo "$passed passed, $failed failed"
 (( failed == 0 ))

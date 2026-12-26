@@ -9,7 +9,8 @@
 # Ready means: the wallpaper is set (swaybg), the bar (demiarch-bar, or Waybar before
 # an upgrade replaces it) and swaync run, the tray is up
 # (StatusNotifierWatcher), and, when the Hyprland plugins are built, they are loaded. Once the
-# desktop is ready it also waits until every enabled Startup Manager app (kind "app") has a
+# desktop is ready it also waits until every enabled Startup Manager app (kind "app") with
+# wait_on_login enabled (the default) has a
 # window, matched in "hyprctl clients" by window class or by the window process (#243). Startup
 # commands, which are often background or terminal commands, are not waited for. It
 # never waits longer than 15 seconds. It also ends on Esc, any key or a click (loading.py), and
@@ -48,7 +49,7 @@ startup_apps_open() {
   [[ -f $startup_config ]] || return 0
   command -v jq >/dev/null && command -v hyprctl >/dev/null && command -v python3 >/dev/null || return 0
   jq -e 'type == "object" and (.items | type) == "array"
-         and any(.items[]; .enabled == true and .kind == "app")' "$startup_config" >/dev/null 2>&1 || return 0
+         and any(.items[]; .enabled == true and .kind == "app" and (.wait_on_login != false))' "$startup_config" >/dev/null 2>&1 || return 0
   clients=$(hyprctl clients -j 2>/dev/null) || return 1
   STARTUP_CLIENTS=$clients python3 - "$startup_config" <<'PY'
 import json, os, shlex, sys
@@ -64,7 +65,7 @@ except Exception:
 if not isinstance(clients, list):
     sys.exit(1)
 
-apps = [i for i in items if isinstance(i, dict) and i.get("enabled") is True and i.get("kind") == "app"]
+apps = [i for i in items if isinstance(i, dict) and i.get("enabled") is True and i.get("kind") == "app" and i.get("wait_on_login") is not False]
 if not apps:
     sys.exit(0)
 
