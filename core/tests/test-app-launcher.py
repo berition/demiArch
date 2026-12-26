@@ -374,6 +374,12 @@ class TestLauncherShellContract(unittest.TestCase):
                 f"{profile}/profile.conf missing app-launcher.py link",
             )
 
+    def test_autostart_prewarms_launcher_daemon(self):
+        autostart = os.path.join(HYPR_DIR, "autostart.lua")
+        with open(autostart, encoding="utf-8") as fh:
+            text = fh.read()
+        self.assertIn('hl.exec_cmd(home .. "/.config/hypr/launcher.sh --daemon")', text)
+
 
 class TestHeadlessXvfbRender(unittest.TestCase):
     @unittest.skipUnless(shutil.which("xvfb-run"), "xvfb-run not installed")
