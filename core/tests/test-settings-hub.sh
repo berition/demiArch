@@ -358,7 +358,7 @@ check "launcher: an existing file of the person's own is backed up before the li
 check "launcher: the main launcher is the native GTK3 app-launcher.py, which reads ~/.local/share/applications" \
   'grep -q "app-launcher.py" "$shared/hypr/launcher.sh" && grep -q "xdg_application_dirs" "$shared/hypr/app-launcher.py"'
 check "hub: the dA button still opens settings.sh" \
-  'grep -q "\"on-click\": \"~/.config/hypr/settings.sh --anchor northwest\"" "$shared/waybar/config.jsonc"'
+  'grep -qF "[os.path.join(config_home(), \"hypr\", \"settings.sh\"), \"--anchor\", \"northwest\"]" "$shared/hypr/demiarch-bar.py"'
 
 printf '\n%d passed, %d failed\n' "$passed" "$failed"
 (( failed == 0 ))

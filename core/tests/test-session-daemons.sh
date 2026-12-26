@@ -51,10 +51,10 @@ for p in sys.argv[1:]:
   printf '%s:x:%s:%s::%s:/bin/bash\n' "$me" "$uid" "$(id -g)" "$HOME_DIR" > "$FAKE/passwd"
 
   printf '#!/usr/bin/env python3\nimport time\ntime.sleep(600)\n' > "$FAKE/pysleep.py"
-  for s in hypr/demiarch_menu.py hypr/app-launcher.py hypr/rofi-backdrop.py hypr/displays.py hypr/demiarch-bar.py; do
+  for s in hypr/demiarch_menu.py hypr/app-launcher.py hypr/displays.py hypr/demiarch-bar.py; do
     cp "$FAKE/pysleep.py" "$HOME_DIR/.config/$s"
   done
-  for s in hypr/launcher.sh hypr/rofi-backdrop.sh hypr/display.sh hypr/bar.sh; do
+  for s in hypr/launcher.sh hypr/display.sh hypr/bar.sh; do
     cat > "$HOME_DIR/.config/$s" <<STUB
 #!/usr/bin/env bash
 echo "$s \$*" >> "$FAKE/starts"
@@ -62,7 +62,7 @@ case "\$1 \${2:-}" in
   "--daemon ") exec python3 "$HOME_DIR/.config/hypr/app-launcher.py" --daemon ;;
   "restart "|"start ") exec python3 "$HOME_DIR/.config/hypr/demiarch-bar.py" run ;;
   "hotplug watch") exec python3 "$HOME_DIR/.config/hypr/displays.py" watch ;;
-  *) exec python3 "$HOME_DIR/.config/hypr/rofi-backdrop.py" ;;
+  *) exit 0 ;;
 esac
 STUB
     chmod +x "$HOME_DIR/.config/$s"
@@ -124,7 +124,6 @@ start_daemons() {
   start_as python3 "$HOME_DIR/.config/hypr/demiarch_menu.py" daemon; MENU_PID=$LAST_PID
   start_as python3 "$HOME_DIR/.config/hypr/app-launcher.py" --daemon; LAUNCHER_PID=$LAST_PID
   start_as python3 "$HOME_DIR/.config/waybar/appmenu.py" daemon; APPMENU_PID=$LAST_PID
-  start_as python3 "$HOME_DIR/.config/hypr/rofi-backdrop.py"; BACKDROP_PID=$LAST_PID
   start_as python3 "$HOME_DIR/.config/hypr/displays.py" watch; DISPLAYS_PID=$LAST_PID
   start_as python3 "$HOME_DIR/.config/hypr/windowpos.py"; WINDOWPOS_PID=$LAST_PID
   start_as python3 "$HOME_DIR/.config/hypr/demiarch-bar.py" run; BAR_PID=$LAST_PID
@@ -193,15 +192,15 @@ stale_daemons_restarted_through_hyprland() {
   setup; start_daemons
   sleep 0.2
   touch "$HOME_DIR/.config/hypr/demiarch_menu.py" "$HOME_DIR/.config/hypr/app-launcher.py" \
-    "$HOME_DIR/.config/waybar/appmenu.py" "$HOME_DIR/.config/hypr/rofi-backdrop.py" \
+    "$HOME_DIR/.config/waybar/appmenu.py" \
     "$HOME_DIR/.config/hypr/displays.py" "$HOME_DIR/.config/hypr/windowpos.py"
   refresh || { cat "$FAKE/out"; return 1; }
   local pid name
-  for pid in "$MENU_PID" "$LAUNCHER_PID" "$APPMENU_PID" "$BACKDROP_PID" "$DISPLAYS_PID" "$WINDOWPOS_PID"; do
+  for pid in "$MENU_PID" "$LAUNCHER_PID" "$APPMENU_PID" "$DISPLAYS_PID" "$WINDOWPOS_PID"; do
     wait_gone "$pid" || { echo "stale pid $pid still running"; cat "$FAKE/out"; return 1; }
   done
   for name in 'demiarch_menu\.py daemon' 'launcher\.sh --daemon' 'appmenu\.py daemon' \
-    'rofi-backdrop\.sh' 'display\.sh hotplug watch' 'windowpos\.py'; do
+'display\.sh hotplug watch' 'windowpos\.py'; do
     grep -q "hl.dsp.exec_cmd(.*$name" "$FAKE/hyprctl-calls" || { echo "not started through Hyprland: $name"; cat "$FAKE/hyprctl-calls" "$FAKE/out"; return 1; }
   done
   grep -q 'restarted the menu daemon with the updated code' "$FAKE/out" || { cat "$FAKE/out"; return 1; }
@@ -214,14 +213,14 @@ stale_daemons_restarted_through_hyprland() {
 fresh_daemons_left_alone() {
   setup
   touch "$HOME_DIR/.config/hypr/demiarch_menu.py" "$HOME_DIR/.config/hypr/app-launcher.py" \
-    "$HOME_DIR/.config/waybar/appmenu.py" "$HOME_DIR/.config/hypr/rofi-backdrop.py" \
+    "$HOME_DIR/.config/waybar/appmenu.py" \
     "$HOME_DIR/.config/hypr/displays.py" "$HOME_DIR/.config/hypr/windowpos.py"
   sleep 0.2
   start_daemons
   refresh || { cat "$FAKE/out"; return 1; }
   sleep 0.3
   local pid
-  for pid in "$MENU_PID" "$LAUNCHER_PID" "$APPMENU_PID" "$BACKDROP_PID" "$DISPLAYS_PID" "$WINDOWPOS_PID"; do
+  for pid in "$MENU_PID" "$LAUNCHER_PID" "$APPMENU_PID" "$DISPLAYS_PID" "$WINDOWPOS_PID"; do
     alive "$pid" || { echo "fresh pid $pid was stopped"; cat "$FAKE/out" "$FAKE/hyprctl-calls"; return 1; }
   done
   ! grep -q 'restarted the' "$FAKE/out" || { cat "$FAKE/out"; return 1; }
@@ -302,7 +301,7 @@ setup_tarball_toolbox() {
   mkdir -p "$TOOLBOX/desktops/shared/hypr" "$TOOLBOX/desktops/shared/waybar" "$TOOLBOX/desktops/shared/swaync"
   ln -s "$repo/lib" "$TOOLBOX/lib"
   local f
-  for f in hypr/demiarch_menu.py hypr/app-launcher.py hypr/demiarch_gtk.py hypr/launcher.sh       hypr/rofi-backdrop.py hypr/rofi-backdrop.sh hypr/displays.py hypr/display.sh       hypr/windowpos.py hypr/demiarch-bar.py hypr/bar.sh hypr/config-errors.sh       hypr/autostart.lua hypr/mode-common.lua hypr/hypridle.conf       waybar/appmenu.py swaync/config.json; do
+  for f in hypr/demiarch_menu.py hypr/app-launcher.py hypr/demiarch_gtk.py hypr/launcher.sh       hypr/displays.py hypr/display.sh       hypr/windowpos.py hypr/demiarch-bar.py hypr/bar.sh hypr/config-errors.sh       hypr/autostart.lua hypr/mode-common.lua hypr/hypridle.conf       waybar/appmenu.py swaync/config.json; do
     if [[ -e $HOME_DIR/.config/$f ]]; then
       mv "$HOME_DIR/.config/$f" "$TOOLBOX/desktops/shared/$f"
     else
@@ -342,7 +341,7 @@ tarball_swap_unchanged_not_stale() {
   swap_tarball_toolbox
   refresh_with_toolbox || { cat "$FAKE/out"; return 1; }
   local pid
-  for pid in "$MENU_PID" "$LAUNCHER_PID" "$APPMENU_PID" "$BACKDROP_PID" "$DISPLAYS_PID" "$WINDOWPOS_PID"; do
+  for pid in "$MENU_PID" "$LAUNCHER_PID" "$APPMENU_PID" "$DISPLAYS_PID" "$WINDOWPOS_PID"; do
     alive "$pid" || { echo "unchanged daemon $pid was restarted after tarball swap"; cat "$FAKE/out"; return 1; }
   done
   ! grep -q 'restarted the' "$FAKE/out" || { echo "unexpected restart:"; cat "$FAKE/out"; return 1; }
@@ -364,7 +363,7 @@ tarball_swap_one_file_changed() {
   refresh_with_toolbox || { cat "$FAKE/out"; return 1; }
   wait_gone "$MENU_PID" || { echo "changed menu daemon was not restarted"; cat "$FAKE/out"; return 1; }
   local pid
-  for pid in "$LAUNCHER_PID" "$APPMENU_PID" "$BACKDROP_PID" "$DISPLAYS_PID" "$WINDOWPOS_PID"; do
+  for pid in "$LAUNCHER_PID" "$APPMENU_PID" "$DISPLAYS_PID" "$WINDOWPOS_PID"; do
     alive "$pid" || { echo "unchanged daemon $pid was restarted"; cat "$FAKE/out"; return 1; }
   done
   grep -q 'restarted the menu daemon with the updated code' "$FAKE/out" || { cat "$FAKE/out"; return 1; }

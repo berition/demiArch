@@ -429,6 +429,39 @@ desktop_link_profile() {
   done
 }
 
+# desktop_remove_retired_links: links earlier versions put in ~/.config for files that are
+# gone now (the rofi configs, the rofi backdrop and anchor helpers, and the Waybar config,
+# style and helpers that only Waybar read). Only a symlink of ours, one that points into the
+# toolbox at that retired file, is removed; a file or a link of the person's own stays.
+desktop_remove_retired_links() {
+  local home dest target retired
+  home=$(config_home)
+  for retired in \
+    hypr/rofi-anchor.sh:desktops/shared/hypr/rofi-anchor.sh \
+    hypr/rofi-backdrop.sh:desktops/shared/hypr/rofi-backdrop.sh \
+    hypr/rofi-backdrop.py:desktops/shared/hypr/rofi-backdrop.py \
+    waybar/config.jsonc:desktops/shared/waybar/config.jsonc \
+    waybar/style.css:desktops/shared/waybar/style.css \
+    waybar/appmenu-slot.sh:desktops/shared/waybar/appmenu-slot.sh \
+    waybar/clock-cards.sh:desktops/shared/waybar/clock-cards.sh \
+    waybar/clock-locale.sh:desktops/shared/waybar/clock-locale.sh \
+    rofi/config.rasi:desktops/shared/rofi/config.rasi \
+    rofi/theme.rasi:desktops/shared/rofi/theme.rasi \
+    matugen/templates/rofi.rasi:desktops/shared/matugen/templates/rofi.rasi; do
+    dest=$home/.config/${retired%%:*}
+    [[ -L $dest ]] || continue
+    target=$(readlink "$dest")
+    [[ $target == "$DEMIARCH_ROOT"/${retired#*:} ]] || continue
+    MANAGED_CHANGED=$(( MANAGED_CHANGED + 1 ))
+    if [[ -n ${DEMIARCH_DRY_RUN:-} ]]; then
+      printf 'would remove %s (its file is gone)\n' "$dest"
+    else
+      rm -f "$dest"
+      printf 'removed %s (its file is gone)\n' "$dest"
+    fi
+  done
+}
+
 # desktop_link_settings_apps: the shared registry of built-in demiArch settings apps
 # (core/desktops/shared/settings-apps/demiarch-ID.desktop, demiArch #33 and #34). Each entry is
 # linked into the account's ~/.local/share/applications, where the main app launcher (rofi
@@ -526,6 +559,7 @@ desktop_apply() {
   name=$(desktop_profile_name "$name")
   desktop_mode_migrate "$name"
   desktop_link_profile "$name"
+  desktop_remove_retired_links
   desktop_link_settings_apps
   desktop_write_machine
 }
@@ -958,7 +992,7 @@ desktop_colors_setup() {
   local user home pair src dst
   user=$(config_user)
   home=$(config_home "$user")
-  for pair in waybar/colors.css waybar/mark.svg swaync/colors.css rofi/colors.rasi ghostty/matugen; do
+  for pair in waybar/colors.css waybar/mark.svg swaync/colors.css ghostty/matugen; do
     src=$DEMIARCH_ROOT/desktops/shared/$pair dst=$home/.config/$pair
     [[ -e $dst ]] && continue
     if [[ -n ${DEMIARCH_DRY_RUN:-} ]]; then echo "would write the first $dst"; continue; fi

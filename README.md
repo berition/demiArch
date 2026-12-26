@@ -192,10 +192,10 @@ place. `loading.sh off` turns it off, and `loading.sh on` turns it back on.
   to `tertiary`, with dark text, so it is easy to spot.
 
 <p align="center">
-  <img src="docs/images/rofi.webp" alt="The dA Settings Hub as a corner-anchored Rofi menu" width="100%">
+  <img src="docs/images/rofi.webp" alt="The dA Settings Hub as a corner-anchored native GTK3 menu" width="100%">
 </p>
 
-<em>The `dA` Settings Hub, opened as a corner-anchored Rofi menu.</em>
+<em>The `dA` Settings Hub, opened as a corner-anchored native GTK3 menu.</em>
 
 - **Wallpaper-driven colors.** matugen generates the palette from the
   current wallpaper for Hyprland, the bar, the GTK3 menus, SwayNC, Ghostty,
@@ -568,7 +568,7 @@ from `~/Pictures/wallpapers`, falls back to the default in
 `core/desktops/shared/wallpapers/` (linked to
 `~/.config/hypr/wallpapers/demiarch-default.jpg`, so your own folder is
 never touched), or takes a picture of the screen, and the templates in
-`core/desktops/shared/matugen/` write Hyprland, Ghostty, Waybar, swaync, rofi,
+`core/desktops/shared/matugen/` write Hyprland, Ghostty, the bar, swaync, GTK,
 and hyprtoolkit colors. The Brave Origin toolbar color is a machine policy
 in `/etc/brave/policies/managed/color.json`, which an account cannot write.
 matugen writes the color to `~/.local/state/demiarch/brave-color`, and a

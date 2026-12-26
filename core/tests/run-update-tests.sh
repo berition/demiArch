@@ -141,7 +141,7 @@ converge_brings_machine_in_line() {
   run converge || { cat "$FAKE/out"; return 1; }
   grep -q '^pacman -S --needed --noconfirm -- .*hyprland' "$FAKE/calls" || return 1
   [[ $(link_of hypr/mode.lua) == "$TOOLBOX/desktops/floating/mode.lua" ]] || return 1
-  [[ $(link_of waybar/config.jsonc) == "$TOOLBOX/desktops/shared/waybar/config.jsonc" ]] || return 1
+  [[ $(link_of waybar/updates.sh) == "$TOOLBOX/desktops/shared/waybar/updates.sh" ]] || return 1
   [[ -f $FAKE/home/alex/.config/hypr/hardware.lua ]] || return 1
   cmp -s "$FAKE/root/etc/ly/config.ini" "$repo/packages/ly/config.ini" || return 1
   [[ -f $FAKE/root/etc/demiarch/session.env ]] || return 1
@@ -165,20 +165,20 @@ converge_second_run_is_quiet() {
 converge_backs_up_what_differs() {
   fresh_machine; saved_state standard
   run converge || return 1
-  local style=$FAKE/home/alex/.config/waybar/style.css
-  rm "$style"; echo 'my own bar' > "$style"
+  local style=$FAKE/home/alex/.config/swaync/style.css
+  rm "$style"; echo 'my own notifications' > "$style"
   echo 'my own login' > "$FAKE/root/etc/ly/config.ini"
   run converge --dry-run || return 1
   out_has "would link $style .*backed up first" || return 1
   out_has 'would update .*/etc/ly/config.ini (the file there now is backed up' || return 1
-  [[ $(cat "$style") == 'my own bar' ]] || return 1
+  [[ $(cat "$style") == 'my own notifications' ]] || return 1
   run converge || return 1
-  [[ $(link_of waybar/style.css) == "$TOOLBOX/desktops/shared/waybar/style.css" ]] || return 1
+  [[ $(link_of swaync/style.css) == "$TOOLBOX/desktops/shared/swaync/style.css" ]] || return 1
   cmp -s "$FAKE/root/etc/ly/config.ini" "$repo/packages/ly/config.ini" || return 1
   local user_copy system_copy
-  user_copy=$(find "$FAKE/home/alex/.local/state/demiarch/backups" -path '*waybar/style.css')
+  user_copy=$(find "$FAKE/home/alex/.local/state/demiarch/backups" -path '*swaync/style.css')
   system_copy=$(find "$FAKE/root/var/lib/demiarch/backups" -path '*etc/ly/config.ini')
-  [[ $(cat "$user_copy") == 'my own bar' && $(cat "$system_copy") == 'my own login' ]] \
+  [[ $(cat "$user_copy") == 'my own notifications' && $(cat "$system_copy") == 'my own login' ]] \
     || return 1
   out_has '2 old files were backed up'
 }
@@ -545,12 +545,12 @@ rebuild_restores_and_rethemes() {
   [[ -z $(state_of DEMIARCH_SYNCED) && -z $(state_of DEMIARCH_COMMIT) ]] || return 1   # nothing fetched
   grep -q '^matugen image' "$FAKE/calls" || return 1
   # a file of ours that drifted comes back, the edit is kept in a backup
-  local style=$FAKE/home/alex/.config/waybar/style.css
-  rm "$style"; echo 'my own bar' > "$style"
+  local style=$FAKE/home/alex/.config/swaync/style.css
+  rm "$style"; echo 'my own notifications' > "$style"
   : > "$FAKE/calls"
   run rebuild || return 1
-  [[ $(link_of waybar/style.css) == "$TOOLBOX/desktops/shared/waybar/style.css" ]] || return 1
-  [[ $(cat "$(find "$FAKE/home/alex/.local/state/demiarch/backups" -path '*waybar/style.css')") == 'my own bar' ]] || return 1
+  [[ $(link_of swaync/style.css) == "$TOOLBOX/desktops/shared/swaync/style.css" ]] || return 1
+  [[ $(cat "$(find "$FAKE/home/alex/.local/state/demiarch/backups" -path '*swaync/style.css')") == 'my own notifications' ]] || return 1
   grep -q '^matugen image' "$FAKE/calls" || return 1
   # a dry run changes nothing and says so
   rm "$style"; echo 'again' > "$style"; : > "$FAKE/calls"
@@ -740,7 +740,7 @@ mode_migration_keeps_choice() {
   run converge --skip-packages || { cat "$FAKE/out"; return 1; }
   [[ $(mode_file_of) == tiling ]] || return 1
   [[ $(link_of hypr/mode-common.lua) == "$TOOLBOX/desktops/shared/hypr/mode-common.lua" ]] || return 1
-  [[ $(link_of waybar/config.jsonc) == "$TOOLBOX/desktops/shared/waybar/config.jsonc" ]] || return 1
+  [[ $(link_of waybar/updates.sh) == "$TOOLBOX/desktops/shared/waybar/updates.sh" ]] || return 1
   # A later choice made with demiarch mode is never overwritten by converge.
   echo standard > "$FAKE/home/alex/.local/state/demiarch/desktop-mode"
   run converge --skip-packages || return 1
@@ -1882,6 +1882,67 @@ branch_tests() {
   (( rc == 0 ))
 }
 check "update --choose-branch: branch list order and picks (#181, #271)" branch_tests
+
+# Retired rofi/Waybar links: desktop_apply removes old symlinks that point into the toolbox at
+# files that are gone now, and leaves the person's own files and links alone.
+retired_links=(
+  hypr/rofi-anchor.sh:desktops/shared/hypr/rofi-anchor.sh
+  hypr/rofi-backdrop.sh:desktops/shared/hypr/rofi-backdrop.sh
+  hypr/rofi-backdrop.py:desktops/shared/hypr/rofi-backdrop.py
+  waybar/config.jsonc:desktops/shared/waybar/config.jsonc
+  waybar/style.css:desktops/shared/waybar/style.css
+  waybar/appmenu-slot.sh:desktops/shared/waybar/appmenu-slot.sh
+  waybar/clock-cards.sh:desktops/shared/waybar/clock-cards.sh
+  waybar/clock-locale.sh:desktops/shared/waybar/clock-locale.sh
+  rofi/config.rasi:desktops/shared/rofi/config.rasi
+  rofi/theme.rasi:desktops/shared/rofi/theme.rasi
+  matugen/templates/rofi.rasi:desktops/shared/matugen/templates/rofi.rasi
+)
+retired_links_removed() {
+  fresh_machine; saved_state floating
+  run converge --skip-packages || { cat "$FAKE/out"; return 1; }
+  local cfg=$FAKE/home/alex/.config pair dest
+  for pair in "${retired_links[@]}"; do
+    dest=$cfg/${pair%%:*}
+    mkdir -p "$(dirname "$dest")"
+    rm -rf "$dest"
+    ln -s "$TOOLBOX/${pair#*:}" "$dest"
+  done
+  # A dry run names them and removes nothing.
+  run converge --skip-packages --dry-run || return 1
+  out_has 'would remove .*/.config/waybar/style.css (its file is gone)' || return 1
+  [[ -L $cfg/waybar/style.css ]] || return 1
+  run converge --skip-packages || { cat "$FAKE/out"; return 1; }
+  for pair in "${retired_links[@]}"; do
+    dest=$cfg/${pair%%:*}
+    [[ ! -e $dest && ! -L $dest ]] || { echo "still there: $dest"; return 1; }
+  done
+  out_has 'removed .*/.config/hypr/rofi-anchor.sh (its file is gone)' || return 1
+  # The files that are still shipped stay linked.
+  [[ $(link_of waybar/updates.sh) == "$TOOLBOX/desktops/shared/waybar/updates.sh" ]] || return 1
+  [[ $(link_of hypr/demiarch-bar.py) == "$TOOLBOX/desktops/shared/hypr/demiarch-bar.py" ]]
+}
+
+retired_links_keep_user_files() {
+  fresh_machine; saved_state floating
+  run converge --skip-packages || { cat "$FAKE/out"; return 1; }
+  local cfg=$FAKE/home/alex/.config
+  mkdir -p "$cfg/waybar" "$cfg/rofi" "$cfg/hypr" "$work/elsewhere"
+  rm -rf "$cfg/waybar/style.css" "$cfg/waybar/config.jsonc" "$cfg/rofi/theme.rasi" "$cfg/hypr/rofi-anchor.sh"
+  echo 'my own bar style' > "$cfg/waybar/style.css"
+  echo 'my own rofi theme' > "$cfg/rofi/theme.rasi"
+  echo 'elsewhere' > "$work/elsewhere/config.jsonc"
+  ln -s "$work/elsewhere/config.jsonc" "$cfg/waybar/config.jsonc"
+  # A link of ours to a retired file, to show the cleanup still runs next to the kept ones.
+  ln -s "$TOOLBOX/desktops/shared/hypr/rofi-anchor.sh" "$cfg/hypr/rofi-anchor.sh"
+  run converge --skip-packages || { cat "$FAKE/out"; return 1; }
+  [[ -f $cfg/waybar/style.css && ! -L $cfg/waybar/style.css && $(cat "$cfg/waybar/style.css") == 'my own bar style' ]] || return 1
+  [[ -f $cfg/rofi/theme.rasi && ! -L $cfg/rofi/theme.rasi && $(cat "$cfg/rofi/theme.rasi") == 'my own rofi theme' ]] || return 1
+  [[ -L $cfg/waybar/config.jsonc && $(readlink "$cfg/waybar/config.jsonc") == "$work/elsewhere/config.jsonc" ]] || return 1
+  [[ ! -e $cfg/hypr/rofi-anchor.sh && ! -L $cfg/hypr/rofi-anchor.sh ]]
+}
+check "desktop_apply removes old symlinks to retired rofi/Waybar files" retired_links_removed
+check "desktop_apply leaves the person's own files and links at retired paths alone" retired_links_keep_user_files
 
 echo "$passed passed, $failed failed"
 (( failed == 0 ))

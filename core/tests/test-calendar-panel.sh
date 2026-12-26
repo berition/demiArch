@@ -39,10 +39,10 @@ check "python compiles" \
   'python3 -m py_compile "$panel" && rm -rf "$shared/hypr/__pycache__"'
 check "uses the shared demiArch GTK helper" \
   'grep -q "import demiarch_gtk" "$panel" && grep -q "dg.init" "$panel"'
-check "Waybar clock click opens the panel" \
-  'grep -q "\"on-click\": \"~/.config/hypr/calendar-panel.py\"" "$shared/waybar/config.jsonc"'
-check "both clock cards (#282) open the panel and keep their hover tooltip disabled" \
-  'cfg=$(sed "s|^ *//.*||" "$shared/waybar/config.jsonc") && jq -e ".[0][\"custom/date\"].tooltip == false and .[0][\"custom/date\"][\"on-click\"] == \"~/.config/hypr/calendar-panel.py\" and (.[0][\"custom/date\"] | has(\"tooltip-format\") | not) and .[0][\"custom/clock\"].tooltip == false and .[0][\"custom/clock\"][\"on-click\"] == \"~/.config/hypr/calendar-panel.py\" and (.[0][\"custom/clock\"] | has(\"tooltip-format\") | not)" <<<"$cfg" >/dev/null'
+check "the bar's clock cards open the panel" \
+  '[[ $(grep -cF calendar-panel.py "$shared/hypr/demiarch-bar.py") -eq 2 ]]'
+check "both clock cards (#282) open the panel on click" \
+  '[[ $(grep -cF calendar-panel.py "$shared/hypr/demiarch-bar.py") -eq 2 ]]'
 
 for d in floating tiling; do
   check "$d profile links calendar-panel.py" \
@@ -240,7 +240,7 @@ else
 fi
 
 check "gtk-layer-shell is preloaded with RTLD_GLOBAL before gi / Gtk / Gdk imports" \
-  'python3 - "$shared/hypr/demiarch_gtk.py" "$shared/hypr/calendar-panel.py" "$shared/hypr/loading.py" "$shared/hypr/rofi-backdrop.py" <<'"'"'PY'"'"'
+  'python3 - "$shared/hypr/demiarch_gtk.py" "$shared/hypr/calendar-panel.py" "$shared/hypr/loading.py" "$shared/hypr/demiarch-bar.py" <<'"'"'PY'"'"'
 import ast, sys
 
 def call_name(node):
@@ -274,7 +274,7 @@ PY'
 
 check_layer_shell_loaded_on_import() {
   local f
-  for f in demiarch_gtk calendar-panel loading rofi-backdrop; do
+  for f in demiarch_gtk calendar-panel loading demiarch-bar; do
     PYTHONDONTWRITEBYTECODE=1 python3 - "$shared/hypr/$f.py" <<'PY' || return 1
 import importlib.util, sys
 path = sys.argv[1]

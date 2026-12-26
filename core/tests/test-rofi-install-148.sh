@@ -11,7 +11,7 @@ trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/bin"
 cat > "$work/bin/pacman" <<'STUB'
 #!/usr/bin/env bash
-# Installed packages are listed in $FAKE_DB. With FAKE_FAIL=rofi, installing rofi fails.
+# Installed packages are listed in $FAKE_DB. With FAKE_FAIL=swaync, installing swaync fails.
 db=${FAKE_DB:?}
 touch "$db"
 case ${1:-} in
@@ -59,39 +59,39 @@ run_profile() {
   echo $?
 }
 
-status=$(run_profile rofi)
-if (( status != 0 )); then echo "ok   a failed rofi install makes demiarch install --profile fail"; passed=$((passed+1))
-else echo "FAIL a failed rofi install still ends with exit 0"; failed=$((failed+1)); fi
-if grep -q 'Launcher: not installed: rofi' "$work/out" && ! grep -q 'Launcher is installed' "$work/out"; then
-  echo "ok   the failed rofi install is reported, not called installed"; passed=$((passed+1))
-else echo "FAIL the failed rofi install is not reported"; failed=$((failed+1)); fi
-if grep -q 'parts of the desktop were not installed: rofi' "$work/out"; then
-  echo "ok   the profile install names rofi as not installed"; passed=$((passed+1))
-else echo "FAIL the profile install does not name rofi"; failed=$((failed+1)); fi
+status=$(run_profile swaync)
+if (( status != 0 )); then echo "ok   a failed swaync install makes demiarch install --profile fail"; passed=$((passed+1))
+else echo "FAIL a failed swaync install still ends with exit 0"; failed=$((failed+1)); fi
+if grep -q 'Notifications: not installed: swaync' "$work/out" && ! grep -q 'Notifications is installed' "$work/out"; then
+  echo "ok   the failed swaync install is reported, not called installed"; passed=$((passed+1))
+else echo "FAIL the failed swaync install is not reported"; failed=$((failed+1)); fi
+if grep -q 'parts of the desktop were not installed: swaync' "$work/out"; then
+  echo "ok   the profile install names swaync as not installed"; passed=$((passed+1))
+else echo "FAIL the profile install does not name swaync"; failed=$((failed+1)); fi
 if grep -qx ly "$work/db"; then
-  echo "ok   the modules after rofi are still installed"; passed=$((passed+1))
-else echo "FAIL the modules after rofi were not installed"; failed=$((failed+1)); fi
+  echo "ok   the modules after swaync are still installed"; passed=$((passed+1))
+else echo "FAIL the modules after swaync were not installed"; failed=$((failed+1)); fi
 
-# The first attempt to install rofi fails, the first retry works: the install succeeds, and rofi
+# The first attempt to install swaync fails, the first retry works: the install succeeds, and swaync
 # is asked for exactly twice.
-status=$(run_profile rofi 1)
-tries=$(grep -cx rofi "$work/db.calls" || true)
-if (( status == 0 )) && grep -qx rofi "$work/db" && grep -q 'Launcher is installed' "$work/out" \
+status=$(run_profile swaync 1)
+tries=$(grep -cx swaync "$work/db.calls" || true)
+if (( status == 0 )) && grep -qx swaync "$work/db" && grep -q 'Notifications is installed' "$work/out" \
    && ! grep -q 'not installed' "$work/out" && (( tries == 2 )); then
-  echo "ok   a rofi install that fails once succeeds on the retry"; passed=$((passed+1))
-else echo "FAIL a rofi install that fails once did not succeed on the retry (exit $status, rofi asked for $tries times)"; failed=$((failed+1)); fi
+  echo "ok   a swaync install that fails once succeeds on the retry"; passed=$((passed+1))
+else echo "FAIL a swaync install that fails once did not succeed on the retry (exit $status, swaync asked for $tries times)"; failed=$((failed+1)); fi
 
-# Every attempt fails: rofi is asked for three times (the install and two retries), then reported.
-status=$(run_profile rofi)
-tries=$(grep -cx rofi "$work/db.calls" || true)
-retry_pkgs=$(grep -vx rofi "$work/db.calls" | grep -w rofi || true)
+# Every attempt fails: swaync is asked for three times (the install and two retries), then reported.
+status=$(run_profile swaync)
+tries=$(grep -cx swaync "$work/db.calls" || true)
+retry_pkgs=$(grep -vx swaync "$work/db.calls" | grep -w swaync || true)
 if (( status != 0 )) && (( tries == 3 )) && [[ -z $retry_pkgs ]] \
-   && grep -q 'Launcher: not installed: rofi (pacman exited with 1)' "$work/out"; then
-  echo "ok   a rofi install that keeps failing is retried twice, then reported"; passed=$((passed+1))
-else echo "FAIL a rofi install that keeps failing was not retried exactly twice (exit $status, rofi asked for $tries times)"; failed=$((failed+1)); fi
+   && grep -q 'Notifications: not installed: swaync (pacman exited with 1)' "$work/out"; then
+  echo "ok   a swaync install that keeps failing is retried twice, then reported"; passed=$((passed+1))
+else echo "FAIL a swaync install that keeps failing was not retried exactly twice (exit $status, swaync asked for $tries times)"; failed=$((failed+1)); fi
 
 status=$(run_profile '')
-if (( status == 0 )) && grep -qx rofi "$work/db" && grep -q 'Launcher is installed' "$work/out" \
+if (( status == 0 )) && grep -qx swaync "$work/db" && grep -q 'Notifications is installed' "$work/out" \
    && ! grep -q 'not installed' "$work/out"; then
   echo "ok   a profile install where every package installs still succeeds"; passed=$((passed+1))
 else echo "FAIL a profile install where every package installs did not succeed (exit $status)"; failed=$((failed+1)); fi

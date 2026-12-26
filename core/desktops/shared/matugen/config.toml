@@ -55,11 +55,6 @@ input_path = './templates/swaync.css'
 output_path = '~/.config/swaync/colors.css'
 post_hook = 'timeout 5 swaync-client -rs >/dev/null 2>&1 || true'
 
-# The app drawer and the power menu (rofi).
-[templates.rofi]
-input_path = './templates/rofi.rasi'
-output_path = '~/.config/rofi/colors.rasi'
-
 # The default apps, with berition's templates. A template for an app that is turned off only
 # writes a file nobody reads. btop reloads its config and theme on SIGUSR2, so its hook
 # signals every running btop; Spotify's hook refreshes the Spicetify theme; Neovim reloads on SIGUSR1.
