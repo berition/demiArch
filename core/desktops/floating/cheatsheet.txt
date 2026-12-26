@@ -5,9 +5,9 @@ The Windows key is called Super. Hold it, then tap the other key.
   Super + Space      open the list of programs (Super + R, or the Apps button)
   Alt + Tab          switch to the next window (Alt + Shift + Tab goes back)
   Alt + F4           close the window (Super + Q does the same)
-  Super + Up         maximize the window, or restore it
-  Super + Down       minimize the window (click it in the taskbar to bring it back)
-  Super + D          show or hide the minimized windows
+  Super + arrows     move the window in that direction: swap it with the next tiled
+                     window, or move a floating window to that edge of the screen
+  Super + D          open the file manager
   Super + F          fullscreen
   Super + V          toggle floating on the active window
   Super + H/J/K/L    focus left / down / up / right
@@ -16,11 +16,12 @@ The Windows key is called Super. Hold it, then tap the other key.
   Super + Ctrl + H/J/K/L
                      resize the window (hold)
   Super + M          one more window in the middle column; Super + Ctrl + M one less
-  Super + E          open the file manager
+  Super + E          toggle floating on the active window (Super + V too)
   Super + W          open the web browser (Brave Origin; Super + B too)
   Super + G          Grok Bot (opens on workspace 3)
   Super + T          open a terminal (Super + Enter too)
-  Super + A          sound settings
+  Super + A          switch to the next audio output
+  Super + Alt + A    sound settings
   Super + N          notifications
   Super + Shift + L  lock the screen (Super + Alt + L too)
   Super + Escape     lock, log out, restart or shut down
@@ -40,8 +41,8 @@ Title bars: configurable in Settings -> Windows -> Title bars (floating, tiling,
 floating). When shown, the buttons minimize, maximize and close; double-click maximizes.
 Mouse: drag a window by its title bar, or hold Super (or Alt) and drag anywhere in it.
 Resize from any edge, or hold Super and drag with the right button.
-Taskbar: click a window to show it (or minimize the focused one), right-click to minimize,
-middle-click to close.
+Minimize from the title bar button, or right-click the window in the taskbar; click it in
+the taskbar to bring it back. Middle-click in the taskbar closes it.
 
 Floating and Tiling are two modes of one desktop with the same keys and six panels; they differ
 only in whether windows float by default.

@@ -161,10 +161,10 @@ hl.bind("ALT + SHIFT + Tab", function()
   hl.dispatch(hl.dsp.window.alter_zorder({ mode = "top" }))
 end)
 hl.bind("SUPER + R", hl.dsp.exec_cmd(home .. "/.config/hypr/launcher.sh"))
-hl.bind("SUPER + E", hl.dsp.exec_cmd("nautilus"))
+hl.bind("SUPER + D", hl.dsp.exec_cmd("nautilus"))
+hl.bind("SUPER + E", hl.dsp.window.float({ action = "toggle" }))
 hl.bind("SUPER + SHIFT + L", hl.dsp.exec_cmd("loginctl lock-session"))
 hl.bind("SUPER + ALT + L", hl.dsp.exec_cmd("loginctl lock-session"))
-hl.bind("SUPER + up", hl.dsp.window.fullscreen({ action = "toggle", mode = "maximized" }))
 hl.bind("SUPER + V", hl.dsp.window.float({ action = "toggle" }))
 hl.bind("SUPER + M", hl.dsp.layout("addmaster"))
 hl.bind("SUPER + CTRL + M", hl.dsp.layout("removemaster"))
@@ -188,6 +188,14 @@ hl.bind("SUPER + J", function() focus_dir_and_warp("d") end)
 hl.bind("SUPER + K", function() focus_dir_and_warp("u") end)
 hl.bind("SUPER + L", function() focus_dir_and_warp("r") end)
 
+-- Super+arrows move the active window in that direction (#385): a tiled window swaps with
+-- its neighbour, and a floating window moves to that edge of the screen. This replaces
+-- Super+Up (maximize) and Super+Down (minimize). Super+Shift+arrows still swap.
+hl.bind("SUPER + left", hl.dsp.window.move({ direction = "l" }))
+hl.bind("SUPER + down", hl.dsp.window.move({ direction = "d" }))
+hl.bind("SUPER + up", hl.dsp.window.move({ direction = "u" }))
+hl.bind("SUPER + right", hl.dsp.window.move({ direction = "r" }))
+
 -- Swap windows with Super+Shift+arrows.
 hl.bind("SUPER + SHIFT + left", hl.dsp.window.swap({ direction = "l" }))
 hl.bind("SUPER + SHIFT + down", hl.dsp.window.swap({ direction = "d" }))
@@ -203,18 +211,18 @@ hl.bind("SUPER + CTRL + L", hl.dsp.window.resize({ x = 10, y = 0, relative = tru
 
 hl.bind("ALT + mouse:272", hl.dsp.window.drag(), { mouse = true })
 
--- Minimize: Super+Down, the hyprbars minimize button, an app's own minimize request and the
+-- Minimize: the hyprbars minimize button, an app's own minimize request and the
 -- taskbar all go through minimize.sh. A minimized window stays on its own workspace, so it
 -- stays in that workspace's taskbar, and is hidden there by the rule below (tag
--- demiarch-minimized). Super+D shows or hides the minimized windows in place.
+-- demiarch-minimized). minimize.sh show-desktop shows or hides the minimized windows in
+-- place; it has no key binding for now (#385 moved Super+D to the file manager).
 local minimize_sh = hypr .. "minimize.sh"
-hl.bind("SUPER + D", hl.dsp.exec_cmd(minimize_sh .. " show-desktop"))
-hl.bind("SUPER + down", hl.dsp.exec_cmd(minimize_sh .. " minimize"))
 -- Hyprland 0.57.2 only emits window.minimize for wlr-foreign-toplevel requests (for example a
 -- taskbar or panel asking through that protocol), not for a client-side title bar's own
 -- minimize button, which sends xdg_toplevel::set_minimized: CWindow::onUpdateState() drops
 -- request.minimized, so no Lua event or IPC event fires for it. Super+Down, the hyprbars
 -- minimize button and taskbar pill clicks call minimize.sh directly and are unaffected.
+-- Super+Down no longer minimizes (#385); minimizing stays on the title bar and the taskbar.
 hl.on("window.minimize", function(w, minimized)
   if w == nil or w.address == nil then return end
   local address = w.address

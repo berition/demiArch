@@ -1563,7 +1563,7 @@ wiz_screen_desktop() {
 WIZ_APPS=(
   "brave-origin|Brave Origin browser|With Vimium, Enhancer for YouTube and Dark Reader added"
   "grok-bot|Grok Bot|The assistant app; opens with Super+G"
-  "nautilus|Files (GNOME Files)|Opens with Super+E"
+  "nautilus|Files (GNOME Files)|Opens with Super+D"
   "btop|btop system monitor|In the wallpaper colors"
   "nvim|Neovim|In the wallpaper colors"
   "spotify|Spotify|Themed by Spicetify in the wallpaper colors"
