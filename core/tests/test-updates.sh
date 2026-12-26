@@ -199,7 +199,7 @@ menu_script=$lay/waybar/updates.sh
 printf '#!/bin/sh\nprintf "%%s\n" "$*" > "$MOCK/xdg-open.log"\n' > "$bin/xdg-open"
 printf '#!/bin/sh\nprintf "%%s\n" "$@" > "$MOCK/menu.args"\ncat > "$MOCK/menu.in"\nif [ -f "$MOCK/menu.choice" ]; then cat "$MOCK/menu.choice"; exit 0; fi\nexit 1\n' > "$bin/mock-menu"
 chmod +x "$bin/xdg-open" "$bin/mock-menu"
-menu_env=(env "PATH=$bin:$PATH" "XDG_CACHE_HOME=$work/cache" "XDG_RUNTIME_DIR=$work/run" "DEMIARCH_TOOLBOX_DIR=$tb" "DEMIARCH_STATE_FILE=$work/state.conf" "MOCK=$mock" "DEMIARCH_MENU_BIN=$bin/mock-menu")
+menu_env=(env -u DISPLAY -u WAYLAND_DISPLAY "PATH=$bin:$PATH" "XDG_CACHE_HOME=$work/cache" "XDG_RUNTIME_DIR=$work/run" "DEMIARCH_TOOLBOX_DIR=$tb" "DEMIARCH_STATE_FILE=$work/state.conf" "MOCK=$mock" "DEMIARCH_MENU_BIN=$bin/mock-menu")
 menu() { rm -f "$mock/menu.args" "$mock/menu.in" "$mock/xdg-open.log" "$channel_log"; "${menu_env[@]}" bash "$menu_script" menu "$@"; }
 
 printf 'releases\n' > "$mock/menu.choice"

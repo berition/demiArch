@@ -100,10 +100,20 @@ sudo_session_stop() {
 # (The first version used setsid; there sudo -n -v had no terminal, found no timestamp, failed
 # once and ended the loop after the first minute.)
 # Returns without doing anything when already root, on a dry run, or with DEMIARCH_NO_SUDO=1.
+# Use sudo's askpass helper (-A) when there is no controlling terminal and SUDO_ASKPASS is set
+# (for example when launched from the native GTK3 updater). Terminal/TTY/SSH runs keep bare sudo.
+_sudo_use_askpass() {
+  [[ ! -t 0 && -n ${SUDO_ASKPASS:-} ]]
+}
+
 sudo_session_start() {
   [[ $EUID -ne 0 && -z ${DEMIARCH_DRY_RUN:-} && -z ${DEMIARCH_NO_SUDO:-} ]] || return 0
   command -v sudo >/dev/null || die "this needs root. Run it as root: demiarch $1"
-  sudo -v || die "sudo did not accept the password (demiarch $1 asks for it in a terminal; open one and run it there)"
+  if _sudo_use_askpass; then
+    sudo -A -v || die "sudo did not accept the password (authentication failed or was cancelled)"
+  else
+    sudo -v || die "sudo did not accept the password (demiarch $1 asks for it in a terminal; open one and run it there)"
+  fi
   bash -c '
     secs=$1 parent=$2
     trap "kill \$nap 2>/dev/null; exit 0" TERM INT HUP
@@ -111,7 +121,7 @@ sudo_session_start() {
       sleep "$secs" & nap=$!
       wait "$nap" 2>/dev/null
       sudo -n -v >/dev/null 2>&1 || exit 0
-    done' demiarch-sudo-keepalive "${DEMIARCH_SUDO_KEEPALIVE_SECONDS:-60}" "$$" </dev/null >/dev/null 2>&1 &
+    done' demiarch-sudo-keepalive "${DEMIARCH_SUDO_KEEPALIVE_SECONDS:-60}" "$" </dev/null >/dev/null 2>&1 &
   SUDO_KEEPALIVE_PID=$!
   trap 'sudo_session_stop' EXIT
   trap 'sudo_session_stop; exit 130' INT
@@ -124,6 +134,13 @@ sudo_session_start() {
 sudo_run_tool() {
   local tool=$1 rc=0
   shift
+  if _sudo_use_askpass; then
+    command -v sudo >/dev/null || die "this needs root. Run it as root: demiarch $tool"
+    # Single sudo -A invocation guarantees at most one askpass prompt even without a TTY
+    # when sudoers uses timestamp_type=tty.
+    sudo -A env DEMIARCH_SUDO_SESSION=1 "$DEMIARCH_ROOT/bin/demiarch" "$tool" "$@" || rc=$?
+    return "$rc"
+  fi
   sudo_session_start "$tool"
   sudo env DEMIARCH_SUDO_SESSION=1 "$DEMIARCH_ROOT/bin/demiarch" "$tool" "$@" || rc=$?
   sudo_session_stop
