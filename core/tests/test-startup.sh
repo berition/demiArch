@@ -15,7 +15,21 @@ hypr=$repo/desktops/shared/hypr
 waybar=$repo/desktops/shared/waybar
 st=$hypr/startup.sh
 work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
+# apply starts "startup.sh place-windows" in the background, and it watches for
+# DEMIARCH_STARTUP_PLACE_SECONDS (120 by default). Keep that watch short, and stop any watcher
+# still running for this test's runtime directory on exit, so the test never leaves one behind.
+export DEMIARCH_STARTUP_PLACE_SECONDS=0
+stop_place_watchers() {
+  local proc pid
+  for proc in /proc/[0-9]*; do
+    pid=${proc#/proc/}
+    [[ -r $proc/cmdline ]] || continue
+    tr '\0' ' ' < "$proc/cmdline" 2>/dev/null | grep -q 'startup\.sh place-windows' || continue
+    tr '\0' '\n' < "$proc/environ" 2>/dev/null | grep -qxF "XDG_RUNTIME_DIR=$work/run" || continue
+    kill "$pid" 2>/dev/null || true
+  done
+}
+trap 'stop_place_watchers; rm -rf "$work"' EXIT
 
 passed=0 failed=0
 pass_() { echo "ok   $1"; passed=$(( passed + 1 )); }
@@ -904,6 +918,132 @@ check "recorded: the record directory is removed after a multi-window launch" '[
 kill "$splash_pid" "$main_pid" "$plain2_pid" "$before2_pid" 2>/dev/null || true
 wait "$launcher3" 2>/dev/null || true
 
+
+# ───────────────────────────── class backstop for windows whose pid is not tied to the launch ──
+# Hyprland can report pid -1 for an XWayland window whose process it could not resolve (Steam),
+# and an app started through D-Bus or a systemd user unit, or one that leaves the launch's
+# process tree, has a pid outside run-marked's records. apply records the classes each item on
+# a chosen workspace opens (desktop id, StartupWMClass, command program, steam for
+# demiarch-steam), and place-windows places a new window by its class or initial class when
+# the pid does not match.
+mkdir -p "$HOME/.local/share/applications"
+cat > "$HOME/.local/share/applications/vesktop.desktop" <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=Vesktop
+Exec=vesktop %U
+StartupWMClass=vesktop
+EOF
+cat > "$HOME/.local/share/applications/steam.desktop" <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=Steam
+Exec=demiarch-steam %U
+EOF
+# Saved directly, as Startup apps saves them: add-app only lists installed programs, and
+# Vesktop and Steam need not be installed where the tests run.
+mkdir -p "$(dirname "$config")"
+cat > "$config" <<'EOF'
+{"start_workspace": 3, "workspace_count": 5, "items": [
+  {"id": "vesktop", "name": "Vesktop", "command": "vesktop", "enabled": true, "workspace": "1", "kind": "app", "desktop": "vesktop.desktop", "wait_on_login": true},
+  {"id": "steam", "name": "Steam", "command": "demiarch-steam", "enabled": true, "workspace": "4", "kind": "app", "desktop": "steam.desktop", "wait_on_login": true},
+  {"id": "grok-bot", "name": "Grok Bot", "command": "grok-bot", "enabled": true, "workspace": "current", "kind": "app", "desktop": "grok-bot.desktop", "wait_on_login": true}
+]}
+EOF
+: > "$MOCK/hyprctl"
+# Keep the watcher alive long enough to read the classes it was given.
+DEMIARCH_STARTUP_PLACE_SECONDS=2 bash "$st" apply > "$work/out" 2> "$work/err"
+classes_nonce=$(grep -o 'run-marked [0-9]* [0-9]*' "$MOCK/hyprctl" | head -1 | awk '{ print $3 }')
+classes_file=$(place_dir_of "${classes_nonce:-none}")/classes
+check "class backstop: apply records Vesktop's class on workspace 1 and Steam's on workspace 4" \
+  '[[ -r $classes_file ]] && grep -qxP "1\\tvesktop" "$classes_file" && grep -qxP "4\\tsteam" "$classes_file" && grep -qxP "4\\tsteamwebhelper" "$classes_file"'
+check "class backstop: an item on the current workspace records no class" \
+  '! grep -q "grok-bot" "$classes_file"'
+check "class backstop: startup apps launch through run-marked with the Lua exec rule" \
+  'grep -Eq "run-marked 1 [0-9]+ vesktop.*, \\{ workspace = .1 silent. \}\\)" "$MOCK/hyprctl" && grep -Eq "run-marked 4 [0-9]+ demiarch-steam.*, \\{ workspace = .4 silent. \}\\)" "$MOCK/hyprctl"'
+check "class backstop: no legacy movetoworkspace dispatcher is used to launch" \
+  '! grep -q "movetoworkspace" "$MOCK/hyprctl"'
+# The watcher apply started runs with the mock hyprctl and removes the directory when done.
+for _ in $(seq 1 100); do [[ -e $(place_dir_of "${classes_nonce:-none}") ]] || break; sleep 0.1; done
+
+# A watcher for nonce 9201 with the classes written by hand, as apply writes them. The window
+# processes are unrelated to any launch, so only the class can place them.
+rn=9201
+mkdir -p "$(place_dir_of "$rn")"
+printf "1\tvesktop\n4\tsteam\n4\tdemiarch-steam\n4\tsteamwebhelper\n" > "$(place_dir_of "$rn")/classes"
+sleep 70 >/dev/null 2>&1 & loose_pid=$!
+sleep 71 >/dev/null 2>&1 & loose_before=$!
+write_clients "[
+  {\"address\": \"0xf0\", \"pid\": $loose_before, \"class\": \"steam\", \"initialClass\": \"steam\", \"workspace\": {\"id\": 3, \"name\": \"3\"}},
+  {\"address\": \"0xf1\", \"pid\": -1, \"class\": \"steam\", \"initialClass\": \"steam\", \"workspace\": {\"id\": 3, \"name\": \"3\"}},
+  {\"address\": \"0xf2\", \"pid\": $loose_pid, \"class\": \"vesktop\", \"initialClass\": \"vesktop\", \"workspace\": {\"id\": 3, \"name\": \"3\"}},
+  {\"address\": \"0xf3\", \"pid\": $loose_pid, \"class\": \"Vesktop\", \"initialClass\": \"vesktop\", \"workspace\": {\"id\": 3, \"name\": \"3\"}},
+  {\"address\": \"0xf4\", \"pid\": $loose_pid, \"class\": \"grok-bot\", \"initialClass\": \"grok-bot\", \"workspace\": {\"id\": 3, \"name\": \"3\"}},
+  {\"address\": \"0xf5\", \"pid\": $loose_pid, \"class\": \"firefox\", \"initialClass\": \"firefox\", \"workspace\": {\"id\": 3, \"name\": \"3\"}},
+  {\"address\": \"0xf6\", \"pid\": -1, \"class\": \"steam\", \"initialClass\": \"steam\", \"workspace\": {\"id\": 4, \"name\": \"4\"}},
+  {\"address\": \"0xf7\", \"pid\": -1, \"class\": \"steamwebhelper\", \"initialClass\": \"steamwebhelper\", \"workspace\": {\"id\": 3, \"name\": \"3\"}},
+  {\"address\": \"0xf8\", \"pid\": -1, \"class\": \"Steam\", \"initialClass\": \"Steam\", \"workspace\": {\"id\": 3, \"name\": \"3\"}}
+]"
+: > "$MOCK/hyprctl"
+bash "$st" place-windows "$rn" "0xf0"
+check "class backstop: a Steam window with pid -1 moves to Steam's workspace, silently" \
+  'moves | grep -qF "hl.dsp.window.move({ window = \"address:0xf1\", workspace = \"4\", follow = false })"'
+check "class backstop: a Vesktop window whose pid is outside the launch moves to workspace 1" \
+  'moves | grep -qF "hl.dsp.window.move({ window = \"address:0xf2\", workspace = \"1\", follow = false })"'
+check "class backstop: a window matched by its initial class moves to its workspace" \
+  'moves | grep -qF "hl.dsp.window.move({ window = \"address:0xf3\", workspace = \"1\", follow = false })"'
+check "class backstop: a Steam window open before the launch is left alone" '! moves | grep -q 0xf0'
+check "class backstop: Grok Bot and unrelated windows are left alone" \
+  '! moves | grep -q 0xf4 && ! moves | grep -q 0xf5'
+check "class backstop: a Steam window already on its workspace is not moved" '! moves | grep -q 0xf6'
+check "class backstop: a Steam window mapped as steamwebhelper moves to Steam's workspace" \
+  'moves | grep -qF "hl.dsp.window.move({ window = \"address:0xf7\", workspace = \"4\", follow = false })"'
+check "class backstop: class matching ignores case (Steam)" \
+  'moves | grep -qF "hl.dsp.window.move({ window = \"address:0xf8\", workspace = \"4\", follow = false })"'
+check "class backstop: only the five misplaced startup windows are moved" '[[ $(moves | wc -l) == 5 ]]'
+check "class backstop: moves use the Hyprland 0.57 Lua dispatcher, not movetoworkspacesilent" \
+  '! grep -q movetoworkspace "$MOCK/hyprctl" && [[ $(grep -c "^hyprctl dispatch hl\.dsp\.window\.move" "$MOCK/hyprctl") == 5 ]]'
+
+# Splash then main window: Steam's updater window maps first, then closes, and the main window
+# maps later; Vesktop's splash maps, then its main window. Both stages are placed, and a
+# window the user opens later is still only moved while the watch runs.
+rn=9202
+mkdir -p "$(place_dir_of "$rn")"
+printf '1\tvesktop\n4\tsteam\n' > "$(place_dir_of "$rn")/classes"
+write_clients "[
+  {\"address\": \"0xa1\", \"pid\": -1, \"class\": \"steam\", \"initialClass\": \"steam\", \"title\": \"Steam - Updating\", \"workspace\": {\"id\": 3, \"name\": \"3\"}},
+  {\"address\": \"0xa2\", \"pid\": $loose_pid, \"class\": \"vesktop\", \"initialClass\": \"vesktop\", \"title\": \"Vesktop\", \"workspace\": {\"id\": 3, \"name\": \"3\"}}
+]"
+: > "$MOCK/hyprctl"
+DEMIARCH_STARTUP_PLACE_SECONDS=3 bash "$st" place-windows "$rn" "" &
+watcher=$!
+sleep 1
+write_clients "[
+  {\"address\": \"0xa3\", \"pid\": -1, \"class\": \"steam\", \"initialClass\": \"steam\", \"title\": \"Steam\", \"workspace\": {\"id\": 3, \"name\": \"3\"}},
+  {\"address\": \"0xa4\", \"pid\": $loose_pid, \"class\": \"vesktop\", \"initialClass\": \"vesktop\", \"title\": \"Discord\", \"workspace\": {\"id\": 3, \"name\": \"3\"}}
+]"
+wait "$watcher"
+check "splash: Steam's updater window moves to workspace 4" \
+  'moves | grep -qF "hl.dsp.window.move({ window = \"address:0xa1\", workspace = \"4\", follow = false })"'
+check "splash: Steam's main window, mapped after the updater closed, moves to workspace 4" \
+  'moves | grep -qF "hl.dsp.window.move({ window = \"address:0xa3\", workspace = \"4\", follow = false })"'
+check "splash: Vesktop's splash window moves to workspace 1" \
+  'moves | grep -qF "hl.dsp.window.move({ window = \"address:0xa2\", workspace = \"1\", follow = false })"'
+check "splash: Vesktop's main window, mapped after the splash, moves to workspace 1" \
+  'moves | grep -qF "hl.dsp.window.move({ window = \"address:0xa4\", workspace = \"1\", follow = false })"'
+check "splash: each splash and main window is moved once" '[[ $(moves | wc -l) == 4 ]]'
+check "splash: the record directory is removed when the watch ends" '[[ ! -e $(place_dir_of "$rn") ]]'
+
+# After the watch ends, a window of the same app opened later is not moved.
+rn=9203
+write_clients "[
+  {\"address\": \"0xa5\", \"pid\": -1, \"class\": \"steam\", \"initialClass\": \"steam\", \"workspace\": {\"id\": 2, \"name\": \"2\"}}
+]"
+: > "$MOCK/hyprctl"
+bash "$st" place-windows "$rn" ""
+check "class backstop: with no records left, a later Steam window is not moved" '[[ -z $(moves) ]]'
+kill "$loose_pid" "$loose_before" 2>/dev/null || true
+wait "$loose_pid" "$loose_before" 2>/dev/null || true
 
 # ───────────────────────────────────────── login theme readiness before startup apps (#243) ──
 # apply --login waits until the systemd user environment has WAYLAND_DISPLAY, gsettings
