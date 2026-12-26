@@ -2,14 +2,12 @@
 
 Funnel-warp minimize and restore animation for Hyprland (`~/.config/hypr/magic-lamp.py`), integrated with `minimize.sh` and `demiarch-bar`.
 
-> **Disabled by default in v0.1.24 'Niveus'.** Normal minimize and restore run without the funnel animation, and `minimize.sh` does not start `magic-lamp.py` at all. The animation and its code are kept intact so it can be re-enabled and fleshed out after v0.1.24.
->
-> To opt in, either set `DEMIARCH_MAGIC_LAMP=1` in the session environment, or write `"enabled": true` to `~/.config/demiarch/magic-lamp.json`, for example with `~/.config/hypr/magic-lamp.py enable`. `DEMIARCH_MAGIC_LAMP=0` turns it off again even when the config enables it, and `DEMIARCH_MAGIC_LAMP_DISABLE=1` always skips it.
+> **Enabled by default.** To opt out, run `~/.config/hypr/magic-lamp.py disable` (writes `"enabled": false` to `~/.config/demiarch/magic-lamp.json`), set `DEMIARCH_MAGIC_LAMP=0` in the session environment, or set `DEMIARCH_MAGIC_LAMP_DISABLE=1`. Setting `DEMIARCH_MAGIC_LAMP=1` re-enables it even when the config disables it.
 
 ## How it works
 
-- **Minimize:** Before hiding a window, `minimize.sh` captures a quick frame of the window and caches it in `$XDG_RUNTIME_DIR/demiarch/magic-lamp/frames/`. After tagging the window `demiarch-minimized`, `magic-lamp.py` reads the window's taskbar pill coordinates from `demiarch-bar`'s `geometry.json` (`$XDG_RUNTIME_DIR/demiarch-bar/geometry.json`, or `/tmp/demiarch-bar/geometry.json` when `XDG_RUNTIME_DIR` is unset) and plays a click-through `gtk-layer-shell` funnel animation pouring into that pill.
-- **Restore:** Before unhiding the window, `magic-lamp.py` reverses the funnel animation out of the taskbar pill to the window's geometry using the cached frame, then `minimize.sh` reveals and focuses the live window.
+- **Minimize:** Before hiding a window, `minimize.sh` records its pre-minimize rect, captures a quick frame into `$XDG_RUNTIME_DIR/demiarch/magic-lamp/frames/`, and spawns `magic-lamp.py` with `--ready-file`. Once the click-through `gtk-layer-shell` overlay paints its initial frame over the window, `minimize.sh` temporarily sets `no_anim = 1` on the window via `hl.dsp.window.set_prop`, hides/tags it `demiarch-minimized` without Hyprland's default fade/spring animation fighting the overlay, and restores `no_anim = 0` (guarded by an `EXIT` trap). `magic-lamp.py` reads the window's taskbar pill coordinates from `demiarch-bar`'s `geometry.json` (`$XDG_RUNTIME_DIR/demiarch-bar/geometry.json`, or `/tmp/demiarch-bar/geometry.json` when `XDG_RUNTIME_DIR` is unset) and warps the window smoothly into that pill.
+- **Restore:** `magic-lamp.py` reverses the funnel animation out of the taskbar pill to the window's destination geometry (using the saved pre-minimize rect for tiled/maximized/fullscreen windows) and paints the final `t=1.0` frame before exiting. `minimize.sh` then sets `no_anim = 1`, reveals, re-tiles/re-maximizes, and focuses the live window instantaneously without a duplicate fade-in or spring bounce, and restores `no_anim = 0`.
 - **Graceful fallback:** If disabled, if Hyprland's `animations:enabled` is off, if taskbar pill geometry is unavailable, or if frame capture fails or times out, `magic-lamp.py` exits cleanly and normal minimize/restore proceeds without delay.
 - **Rapid toggles:** Starting a new animation for a window address automatically cancels any in-flight overlay for that same address.
 
@@ -57,7 +55,7 @@ Stored at `~/.config/demiarch/magic-lamp.json` (written automatically by `set`, 
   "curve": "ease_in_out_cubic",
   "duration_ms": 260,
   "edge": "auto",
-  "enabled": false,
+  "enabled": true,
   "fps": 60,
   "respect_hyprland_animations": true,
   "slices": 32,
@@ -67,7 +65,7 @@ Stored at `~/.config/demiarch/magic-lamp.json` (written automatically by `set`, 
 
 | Key | Type / Allowed values | Default | Description |
 | --- | --- | --- | --- |
-| `enabled` | boolean | `false` | Turn the funnel minimize/restore animation on or off (off by default since v0.1.24) |
+| `enabled` | boolean | `true` | Turn the funnel minimize/restore animation on or off (enabled by default) |
 | `duration_ms` | integer (`80..1200`) | `260` | Animation duration in milliseconds |
 | `fps` | integer (`24..240`) | `60` | Target overlay frame rate |
 | `slices` | integer (`8..96`) | `32` | Number of warped horizontal or vertical strips |

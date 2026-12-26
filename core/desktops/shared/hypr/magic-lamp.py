@@ -50,7 +50,7 @@ VALID_STYLES = ("funnel", "taper", "suction")
 VALID_EDGES = ("auto", "bottom", "top", "left", "right")
 
 DEFAULT_CONFIG = {
-    "enabled": False,
+    "enabled": True,
     "duration_ms": 260,
     "fps": 60,
     "slices": 32,
@@ -1032,6 +1032,58 @@ def _preload_layer_shell():
     return False
 
 
+def draw_funnel_frame(ctx, surface, frame, *, scale_x=1.0, scale_y=1.0, cairo_mod=None):
+    """Paint one warped magic-lamp frame onto a Cairo context."""
+    cairo = cairo_mod
+    if cairo is None:
+        import cairo as _cairo
+        cairo = _cairo
+
+    alpha = frame["alpha"]
+    if alpha <= 0.0:
+        return
+
+    edge = frame.get("edge", "bottom")
+    vertical_slices = edge in ("bottom", "top")
+
+    for sl in frame["slices"]:
+        sx, sy, sw, sh = sl["src"]
+        dx, dy, dw, dh = sl["dst"]
+        if dw <= 0.5 or dh <= 0.5 or sw <= 0.0 or sh <= 0.0:
+            continue
+        isx = sx * scale_x
+        isy = sy * scale_y
+        isw = sw * scale_x
+        ish = sh * scale_y
+        ctx.save()
+        if vertical_slices:
+            ctx.rectangle(dx, dy, dw, dh + 0.5)
+        else:
+            ctx.rectangle(dx, dy, dw + 0.5, dh)
+        ctx.clip()
+        ctx.translate(dx, dy)
+        ctx.scale(dw / max(0.001, isw), dh / max(0.001, ish))
+        ctx.set_source_surface(surface, -isx, -isy)
+        pat = ctx.get_source()
+        if pat is not None and hasattr(pat, "set_filter"):
+            pat.set_filter(cairo.FILTER_BILINEAR)
+        ctx.paint_with_alpha(alpha)
+        ctx.restore()
+
+
+def _signal_ready_file(path):
+    if not path:
+        return
+    try:
+        parent = os.path.dirname(path)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write("ready\n")
+    except OSError:
+        pass
+
+
 def play_gtk_overlay(
     address,
     direction,
@@ -1042,6 +1094,7 @@ def play_gtk_overlay(
     *,
     monitor_name=None,
     bounds=None,
+    ready_file=None,
 ):
     """Play the funnel animation on a transparent, click-through gtk-layer-shell overlay."""
     ok, reason = _play_gtk_overlay(
@@ -1053,6 +1106,7 @@ def play_gtk_overlay(
         cfg,
         monitor_name=monitor_name,
         bounds=bounds,
+        ready_file=ready_file,
     )
     if not ok:
         log_diagnostic("fallback", f"overlay {direction} {normalize_address(address) or address} failed: {reason}")
@@ -1069,6 +1123,7 @@ def _play_gtk_overlay(
     *,
     monitor_name=None,
     bounds=None,
+    ready_file=None,
 ):
     if not os.environ.get("WAYLAND_DISPLAY"):
         return False, "no_wayland_display"
@@ -1194,42 +1249,35 @@ def _play_gtk_overlay(
             )
         ]
 
+        painted_first = [False]
+        finishing = [False]
+
         def on_draw(_widget, ctx):
             ctx.set_operator(cairo.OPERATOR_SOURCE)
             ctx.set_source_rgba(0.0, 0.0, 0.0, 0.0)
             ctx.paint()
             ctx.set_operator(cairo.OPERATOR_OVER)
 
-            frame = current_frame[0]
-            alpha = frame["alpha"]
-            if alpha <= 0.0:
-                return False
-
-            for sl in frame["slices"]:
-                sx, sy, sw, sh = sl["src"]
-                dx, dy, dw, dh = sl["dst"]
-                if dw <= 0.5 or dh <= 0.5 or sw <= 0.0 or sh <= 0.0:
-                    continue
-                isx = sx * scale_x
-                isy = sy * scale_y
-                isw = sw * scale_x
-                ish = sh * scale_y
-                ctx.save()
-                ctx.rectangle(dx, dy, dw, dh + 0.5)
-                ctx.clip()
-                ctx.translate(dx, dy)
-                ctx.scale(dw / max(0.001, isw), dh / max(0.001, ish))
-                ctx.set_source_surface(surface, -isx, -isy)
-                pat = ctx.get_source()
-                if pat is not None and hasattr(pat, "set_filter"):
-                    pat.set_filter(cairo.FILTER_BILINEAR)
-                ctx.paint_with_alpha(alpha)
-                ctx.restore()
+            draw_funnel_frame(
+                ctx,
+                surface,
+                current_frame[0],
+                scale_x=scale_x,
+                scale_y=scale_y,
+                cairo_mod=cairo,
+            )
+            if not painted_first[0]:
+                painted_first[0] = True
+                start_time[0] = time.monotonic()
+                _signal_ready_file(ready_file)
             return False
 
         win.connect("draw", on_draw)
 
         def on_tick():
+            if finishing[0]:
+                Gtk.main_quit()
+                return False
             elapsed = time.monotonic() - start_time[0]
             progress = min(1.0, elapsed / duration_s)
             current_frame[0] = compute_funnel_frame(
@@ -1245,8 +1293,7 @@ def _play_gtk_overlay(
             )
             win.queue_draw()
             if progress >= 1.0:
-                Gtk.main_quit()
-                return False
+                finishing[0] = True
             return True
 
         def on_signal(_signum, _frame):
@@ -1697,6 +1744,7 @@ def cmd_animate(args):
         cfg,
         monitor_name=plan["monitor"],
         bounds=plan["bounds"],
+        ready_file=getattr(args, "ready_file", None),
     )
     if played and plan["direction"] == "restore" and not cfg.get("cache_frames", True):
         clear_frame_cache(address=plan["address"])
@@ -1775,6 +1823,7 @@ def build_parser():
     p_anim.add_argument("--workspace", help="Workspace id for pill fallback lookup")
     p_anim.add_argument("--monitor", help="Target monitor connector name")
     p_anim.add_argument("--image", help="Pre-captured window PNG path")
+    p_anim.add_argument("--ready-file", help="Path touched once the overlay paints its first frame")
     p_anim.add_argument("--dry-run", action="store_true", help="Compute funnel frames without GUI")
     p_anim.add_argument("--json", action="store_true", help="Output JSON")
     p_anim.set_defaults(func=cmd_animate)

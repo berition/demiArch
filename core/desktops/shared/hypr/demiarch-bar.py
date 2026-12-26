@@ -3484,6 +3484,7 @@ def run_bar_daemon():
             win.input_shape_combine_region(region)
 
         def _configure_layer_window(self, win, monitor, edge):
+            win._edge = edge
             GtkLayerShell.init_for_window(win)
             # Keep Layer.BOTTOM so rofi-backdrop.py (Layer.TOP) blurs/dims and catches clicks
             # over the bar strips while rofi (Layer.OVERLAY) is open.
@@ -3991,7 +3992,12 @@ def run_bar_daemon():
             if mon is not None and hasattr(mon, "get_geometry"):
                 geo = mon.get_geometry()
                 ox = geo.x
-                oy = geo.y + geo.height - int(self.cfg["bar_height"])
+                alloc_h = win.get_allocated_height() if hasattr(win, "get_allocated_height") else 0
+                bar_h = int(alloc_h) if alloc_h and alloc_h > 0 else int(self.cfg["bar_height"])
+                if getattr(win, "_edge", "bottom") == "top":
+                    oy = geo.y
+                else:
+                    oy = geo.y + geo.height - bar_h
             else:
                 ox, oy = 0, 0
             return (ox + local[0], oy + local[1], local[2], local[3])

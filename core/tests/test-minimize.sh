@@ -480,21 +480,7 @@ STUB
 chmod +x "$work/bin/slow-lamp"
 export DEMIARCH_MAGIC_LAMP_BIN=$work/bin/slow-lamp
 
-# Disabled by default since v0.1.24: without an opt-in, minimize and restore never start magic-lamp.py.
-"$min" minimize 0xa
-sleep 0.3
-if [[ $(tags 0xa) == demiarch-minimized && ! -s $MOCK/lamp.log ]]; then
-  ok "default minimize does not spawn magic-lamp.py"
-else
-  bad "default minimize does not spawn magic-lamp.py (tags: $(tags 0xa), lamp: $(cat "$MOCK/lamp.log" 2>/dev/null))"
-fi
-"$min" restore 0xa
-sleep 0.3
-if [[ -z $(tags 0xa) && ! -s $MOCK/lamp.log ]]; then
-  ok "default restore does not spawn magic-lamp.py"
-else
-  bad "default restore does not spawn magic-lamp.py (tags: $(tags 0xa), lamp: $(cat "$MOCK/lamp.log" 2>/dev/null))"
-fi
+# Opt out through "enabled": false in magic-lamp.json and DEMIARCH_MAGIC_LAMP=0.
 mkdir -p "$work/home/.config/demiarch"
 echo '{"enabled": false}' > "$work/home/.config/demiarch/magic-lamp.json"
 "$min" minimize 0xa
@@ -507,23 +493,32 @@ else
 fi
 rm -f "$work/home/.config/demiarch/magic-lamp.json"
 
-# Opt in through "enabled": true in magic-lamp.json.
-echo '{"enabled": true}' > "$work/home/.config/demiarch/magic-lamp.json"
+DEMIARCH_MAGIC_LAMP=0 "$min" minimize 0xa
+DEMIARCH_MAGIC_LAMP=0 "$min" restore 0xa
+sleep 0.3
+if [[ -z $(tags 0xa) && ! -s $MOCK/lamp.log ]]; then
+  ok 'DEMIARCH_MAGIC_LAMP=0 keeps magic-lamp.py from being spawned'
+else
+  bad 'DEMIARCH_MAGIC_LAMP=0 keeps magic-lamp.py from being spawned'
+fi
+
+# Enabled by default (#315): minimize and restore spawn magic-lamp.py without any opt-in.
 "$min" minimize 0xa
 for _ in 1 2 3 4 5 6 7 8 9 10; do grep -q '^capture 0xa' "$MOCK/lamp.log" 2>/dev/null && break; sleep 0.1; done
-if grep -q '^capture 0xa' "$MOCK/lamp.log" 2>/dev/null; then
-  ok '"enabled": true in magic-lamp.json opts in to magic-lamp.py'
+if [[ $(tags 0xa) == demiarch-minimized ]] && grep -q '^capture 0xa' "$MOCK/lamp.log" 2>/dev/null; then
+  ok "default minimize spawns magic-lamp.py without opt-in"
 else
-  bad '"enabled": true in magic-lamp.json opts in to magic-lamp.py'
+  bad "default minimize spawns magic-lamp.py without opt-in (tags: $(tags 0xa), lamp: $(cat "$MOCK/lamp.log" 2>/dev/null))"
 fi
 sleep 4
 "$min" restore 0xa
+if [[ -z $(tags 0xa) ]] && grep -q '^animate restore 0xa' "$MOCK/lamp.log" 2>/dev/null; then
+  ok "default restore spawns magic-lamp.py without opt-in"
+else
+  bad "default restore spawns magic-lamp.py without opt-in (tags: $(tags 0xa), lamp: $(cat "$MOCK/lamp.log" 2>/dev/null))"
+fi
 sleep 4
-rm -f "$work/home/.config/demiarch/magic-lamp.json"
 : > "$MOCK/lamp.log"
-
-# Opt in through DEMIARCH_MAGIC_LAMP=1 for the lock and diagnostics checks below.
-export DEMIARCH_MAGIC_LAMP=1
 "$min" minimize 0xa
 if [[ $(tags 0xa) == demiarch-minimized ]]; then :; else bad "minimize with a slow magic-lamp stub still minimizes"; fi
 sleep 0.3

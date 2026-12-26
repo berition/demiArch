@@ -38,6 +38,7 @@ origins=$run_dir/minimized-origins
 revealed_flag=$run_dir/minimized-revealed
 fullscreen_states=$run_dir/minimized-fullscreen
 tiled_states=$run_dir/minimized-tiled
+saved_rects=$run_dir/minimized-rects
 
 command -v hyprctl >/dev/null && command -v jq >/dev/null || exit 0
 
@@ -66,6 +67,32 @@ tag() { dispatch "hl.dsp.window.tag({ window = \"address:$1\", tag = \"$2\" })";
 sel() { printf 'window = "address:%s"' "$1"; }
 
 focus() { dispatch "hl.dsp.focus({ $(sel "$1") })"; }
+
+set_no_anim() {
+  dispatch "hl.dsp.window.set_prop({ $(sel "$1"), prop = \"no_anim\", value = \"$2\" })"
+}
+
+_no_anim_addr=''
+_cleanup_no_anim() {
+  if [[ -n $_no_anim_addr ]]; then
+    local a=$_no_anim_addr
+    _no_anim_addr=''
+    set_no_anim "$a" 0
+  fi
+}
+trap _cleanup_no_anim EXIT
+
+suppress_window_anim() {
+  _no_anim_addr=$1
+  set_no_anim "$1" 1
+}
+
+restore_window_anim() {
+  if [[ $_no_anim_addr == "$1" ]]; then
+    _no_anim_addr=''
+    set_no_anim "$1" 0
+  fi
+}
 
 # ── remembered state (one "address<TAB>value" file per kind) ──────────────────────────────
 remember() {
@@ -106,7 +133,7 @@ prune() {
 remember_origin() { remember "$origins" "$1" "$2"; }
 origin_of() { recall "$origins" "$1"; }
 forget_origin() { forget "$origins" "$1"; }
-prune_origins() { prune "$origins"; prune "$fullscreen_states"; prune "$tiled_states"; }
+prune_origins() { prune "$origins"; prune "$fullscreen_states"; prune "$tiled_states"; prune "$saved_rects"; }
 
 # ── maximized / fullscreen ───────────────────────────────────────────────────────────────
 # fullscreen_mode ADDRESS: 1 maximized, 2 fullscreen, 0 otherwise (hyprctl clients -j).
@@ -167,24 +194,26 @@ show_tiled() {
 
 revealed() { [[ -e $revealed_flag ]]; }
 
-# Optional magic-lamp funnel animation into taskbar pills (#279).
-# Disabled by default for v0.1.24: magic-lamp.py is only looked up (and so only spawned) when
-# explicitly opted in with DEMIARCH_MAGIC_LAMP=1 or "enabled": true in
-# $XDG_CONFIG_HOME/demiarch/magic-lamp.json (written by `magic-lamp.py enable`).
-# Also skipped when DEMIARCH_MAGIC_LAMP_DISABLE=1, when no Wayland session is active, or when
+# Magic-lamp funnel animation into taskbar pills (#279, #315).
+# Enabled by default; opt out with DEMIARCH_MAGIC_LAMP_DISABLE=1, DEMIARCH_MAGIC_LAMP=0, or
+# "enabled": false in $XDG_CONFIG_HOME/demiarch/magic-lamp.json (written by
+# `magic-lamp.py disable`). Also skipped when no Wayland session is active or when
 # magic-lamp.py is absent; normal minimize and restore always run unchanged.
-magic_lamp_opted_in() {
+magic_lamp_enabled() {
+  [[ ${DEMIARCH_MAGIC_LAMP_DISABLE:-0} == 1 ]] && return 1
   case ${DEMIARCH_MAGIC_LAMP:-} in
     1|true|yes|on) return 0 ;;
     0|false|no|off) return 1 ;;
   esac
   local cfg=${XDG_CONFIG_HOME:-$HOME/.config}/demiarch/magic-lamp.json
-  [[ -r $cfg ]] && jq -e '.enabled == true' "$cfg" >/dev/null 2>&1
+  if [[ -r $cfg ]]; then
+    jq -e '.enabled == false' "$cfg" >/dev/null 2>&1 && return 1
+  fi
+  return 0
 }
 
 magic_lamp_bin() {
-  [[ ${DEMIARCH_MAGIC_LAMP_DISABLE:-0} == 1 ]] && return 1
-  magic_lamp_opted_in || return 1
+  magic_lamp_enabled || return 1
   if [[ -n ${DEMIARCH_MAGIC_LAMP_BIN:-} && -x ${DEMIARCH_MAGIC_LAMP_BIN} ]]; then
     printf '%s' "$DEMIARCH_MAGIC_LAMP_BIN"
     return 0
@@ -222,17 +251,46 @@ window_workspace_id() { field "$1" '.workspace.id // empty'; }
 # ── actions ──────────────────────────────────────────────────────────────────────────────
 minimize() {
   local address=$1 ws active next lamp='' rect='' ws_id='' lamp_log=/dev/null
+  local ready_file='' lamp_pid='' suppress_anim=0
   window_exists "$address" || return 0
   is_minimized "$address" && return 0
   ws=$(window_workspace "$address")
   [[ $ws == special:* ]] && return 0
+  rect=$(window_rect "$address")
+  if [[ -n $rect ]]; then
+    remember "$saved_rects" "$address" "$rect"
+  else
+    forget "$saved_rects" "$address"
+  fi
   if ! revealed && lamp=$(magic_lamp_bin); then
     lamp_log=$(magic_lamp_log) || lamp_log=/dev/null
-    rect=$(window_rect "$address")
     ws_id=$(window_workspace_id "$address")
-    [[ -n $rect ]] && "$lamp" capture "$address" --rect "$rect" >/dev/null 2>>"$lamp_log" || true
+    if [[ -n $rect ]]; then
+      "$lamp" capture "$address" --rect "$rect" >/dev/null 2>>"$lamp_log" || true
+      local -a lamp_args=(animate minimize "$address" --source "$rect")
+      [[ -n $ws_id ]] && lamp_args+=(--workspace "$ws_id")
+      mkdir -p "$run_dir/magic-lamp" 2>/dev/null || true
+      ready_file=$run_dir/magic-lamp/ready-$address
+      rm -f "$ready_file"
+      lamp_args+=(--ready-file "$ready_file")
+      # Spawn the overlay before hiding the real window, closing fd 9 so it never holds
+      # minimize.lock. Wait briefly until the overlay paints t=0 (or exits on fallback) so
+      # the window vanishes seamlessly underneath it without a blank gap.
+      "$lamp" "${lamp_args[@]}" >/dev/null 2>>"$lamp_log" 9>&- &
+      lamp_pid=$!
+      local _w=0
+      while (( _w < 25 )) && [[ ! -e $ready_file ]] && kill -0 "$lamp_pid" 2>/dev/null; do
+        sleep 0.01
+        (( _w += 1 ))
+      done
+      rm -f "$ready_file"
+      suppress_anim=1
+    fi
   fi
   remember_origin "$address" "$ws"
+  # Suppress Hyprland's default window/fade animations while magic-lamp owns the visual
+  # transition so the real window does not fade or spring-resize behind the overlay (#315).
+  (( suppress_anim )) && suppress_window_anim "$address"
   local fs
   fs=$(fullscreen_mode "$address")
   if [[ $fs == 1 || $fs == 2 ]]; then
@@ -260,30 +318,27 @@ minimize() {
       | sort_by(.focusHistoryID // 1000000) | .[0].address // empty' <<< "$clients" 2>/dev/null)
     [[ -n $next ]] && focus "$next"
   fi
-  if ! revealed && [[ -n $lamp && -n $rect ]]; then
-    local -a lamp_args=(animate minimize "$address" --source "$rect")
-    [[ -n $ws_id ]] && lamp_args+=(--workspace "$ws_id")
-    # Close fd 9 in the background job so it does not keep the minimize.lock flock held
-    # until the overlay animation finishes; the next minimize/restore could otherwise wait.
-    "$lamp" "${lamp_args[@]}" >/dev/null 2>>"$lamp_log" 9>&- &
-  fi
+  (( suppress_anim )) && restore_window_anim "$address"
   load_clients
   prune_origins
 }
 
 restore() {
-  local address=$1 ws origin lamp='' rect='' ws_id='' lamp_log=/dev/null
-  window_exists "$address" || { forget_origin "$address"; forget "$fullscreen_states" "$address"; forget "$tiled_states" "$address"; return 0; }
+  local address=$1 ws origin lamp='' rect='' ws_id='' lamp_log=/dev/null suppress_anim=0
+  window_exists "$address" || { forget_origin "$address"; forget "$fullscreen_states" "$address"; forget "$tiled_states" "$address"; forget "$saved_rects" "$address"; return 0; }
   ws=$(window_workspace "$address")
-  if [[ $ws == special:minimized ]]; then
-    # Minimized by an older config: put it back on the workspace it came from.
-    origin=$(origin_of "$address")
-    [[ $origin =~ ^[0-9]+$ ]] || origin=$(hyprctl activeworkspace -j 2>/dev/null | jq -r '.name // empty')
-    [[ -n $origin ]] && dispatch "hl.dsp.window.move({ $(sel "$address"), workspace = \"$origin\", follow = false })"
-  fi
   if ! revealed && has_tag "$address" "$MIN_TAG" && lamp=$(magic_lamp_bin); then
     lamp_log=$(magic_lamp_log) || lamp_log=/dev/null
-    rect=$(window_rect "$address")
+    # Prefer the pre-minimize rect for tiled/maximized/fullscreen windows whose floating
+    # hidden geometry differs from their restored destination; floating windows use their
+    # live rect with saved_rects as fallback.
+    if [[ -n $(saved_fullscreen "$address") || -n $(recall "$tiled_states" "$address") ]]; then
+      rect=$(recall "$saved_rects" "$address")
+      [[ -n $rect ]] || rect=$(window_rect "$address")
+    else
+      rect=$(window_rect "$address")
+      [[ -n $rect ]] || rect=$(recall "$saved_rects" "$address")
+    fi
     ws_id=$(window_workspace_id "$address")
     if [[ -n $rect ]]; then
       local -a lamp_args=(animate restore "$address" --source "$rect")
@@ -295,16 +350,28 @@ restore() {
       else
         "$lamp" "${lamp_args[@]}" >/dev/null 2>>"$lamp_log" || true
       fi
+      suppress_anim=1
     fi
+  fi
+  # Suppress Hyprland's default window/workspace/fade animations as the real window
+  # replaces the completed restore overlay so there is no fade-in or spring bounce (#315).
+  (( suppress_anim )) && suppress_window_anim "$address"
+  if [[ $ws == special:minimized ]]; then
+    # Minimized by an older config: put it back on the workspace it came from.
+    origin=$(origin_of "$address")
+    [[ $origin =~ ^[0-9]+$ ]] || origin=$(hyprctl activeworkspace -j 2>/dev/null | jq -r '.name // empty')
+    [[ -n $origin ]] && dispatch "hl.dsp.window.move({ $(sel "$address"), workspace = \"$origin\", follow = false })"
   fi
   tag "$address" "-$MIN_TAG"
   tag "$address" "-$SHOW_TAG"
   forget_origin "$address"
+  forget "$saved_rects" "$address"
   show_tiled "$address"
   forget "$tiled_states" "$address"
   focus "$address"
   show_fullscreen "$address"
   forget "$fullscreen_states" "$address"
+  (( suppress_anim )) && restore_window_anim "$address"
   load_clients
   prune_origins
 }
@@ -372,7 +439,7 @@ clear_all() {
       tag "$address" "-$SHOW_TAG"
     fi
   done
-  rm -f "$origins" "$fullscreen_states" "$tiled_states" "$revealed_flag"
+  rm -f "$origins" "$fullscreen_states" "$tiled_states" "$saved_rects" "$revealed_flag"
   local lamp=''
   if lamp=$(magic_lamp_bin); then
     "$lamp" clear-cache >/dev/null 2>&1 || true
