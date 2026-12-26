@@ -108,19 +108,189 @@ hl.on("hyprland.start", function()
 end)
 hl.bind("SUPER + ALT + M", hl.dsp.exec_cmd("demiarch mode toggle"))
 
+-- Tiling layout (#386): the layout and its options, saved by Settings -> Windows or
+-- "windows.sh layout" in ~/.config/demiarch/tiling-layout ("key=value" lines, Hyprland option
+-- names). Without a saved layout the layout is dwindle. Unknown keys and invalid values are
+-- ignored, so a damaged file falls back to the defaults. Keys and ranges follow Hyprland 0.57.2.
+local layout_defaults = {
+  layout = "dwindle",
+  ["layout:single_window_aspect_ratio"] = "4,3",
+  ["layout:single_window_aspect_ratio_tolerance"] = "0.1",
+  ["dwindle:force_split"] = "follow_mouse",
+  ["dwindle:preserve_split"] = "false",
+  ["dwindle:smart_split"] = "false",
+  ["dwindle:smart_resizing"] = "true",
+  ["dwindle:permanent_direction_override"] = "false",
+  ["dwindle:special_scale_factor"] = "1",
+  ["dwindle:split_width_multiplier"] = "1",
+  ["dwindle:use_active_for_splits"] = "true",
+  ["dwindle:default_split_ratio"] = "1",
+  ["dwindle:split_bias"] = "directional",
+  ["dwindle:precise_mouse_move"] = "false",
+  ["master:allow_small_split"] = "true",
+  ["master:special_scale_factor"] = "1",
+  ["master:mfact"] = "0.4",
+  ["master:new_status"] = "slave",
+  ["master:new_on_top"] = "false",
+  ["master:new_on_active"] = "none",
+  ["master:orientation"] = "center",
+  ["master:slave_count_for_center_master"] = "3",
+  ["master:center_master_fallback"] = "left",
+  ["master:center_ignores_reserved"] = "false",
+  ["master:smart_resizing"] = "true",
+  ["master:drop_at_cursor"] = "true",
+  ["master:always_keep_position"] = "false",
+  ["master:focus_master_on_close"] = "false",
+  ["scrolling:fullscreen_on_one_column"] = "true",
+  ["scrolling:column_width"] = "0.5",
+  ["scrolling:focus_fit_method"] = "fit",
+  ["scrolling:follow_focus"] = "1",
+  ["scrolling:follow_min_visible"] = "0.4",
+  ["scrolling:explicit_column_widths"] = "0.333, 0.5, 0.667, 1.0",
+  ["scrolling:direction"] = "right",
+  ["scrolling:wrap_focus"] = "true",
+  ["scrolling:wrap_swapcol"] = "true",
+}
+
+local function one_of(...)
+  local set = {}
+  for _, v in ipairs({ ... }) do set[v] = true end
+  return function(v) return set[v] and v or nil end
+end
+
+local function as_bool(v)
+  if v == "true" then return true end
+  if v == "false" then return false end
+  return nil
+end
+
+local function as_number(lo, hi, whole)
+  return function(v)
+    local n = tonumber(v)
+    if n == nil or n ~= n or n < lo or n > hi then return nil end
+    if whole and math.floor(n) ~= n then return nil end
+    return n
+  end
+end
+
+local function as_vec2(v)
+  local a, b = v:match("^%s*([%d%.]+)%s*,%s*([%d%.]+)%s*$")
+  a, b = tonumber(a), tonumber(b)
+  if a == nil or b == nil or a < 0 or a > 1000 or b < 0 or b > 1000 then return nil end
+  return { a, b }
+end
+
+local function as_widths(v)
+  local out, count = {}, 0
+  for part in (v .. ","):gmatch("([^,]*),") do
+    part = part:match("^%s*(.-)%s*$")
+    if part ~= "" then
+      local n = tonumber(part)
+      if n == nil or n <= 0 then return nil end
+      count = count + 1
+    end
+  end
+  if count == 0 then return nil end
+  return v
+end
+
+local layout_parsers = {
+  layout = one_of("dwindle", "master", "scrolling", "monocle"),
+  ["layout:single_window_aspect_ratio"] = as_vec2,
+  ["layout:single_window_aspect_ratio_tolerance"] = as_number(0, 1),
+  ["dwindle:force_split"] = function(v)
+    return ({ follow_mouse = 0, left = 1, right = 2, ["0"] = 0, ["1"] = 1, ["2"] = 2 })[v]
+  end,
+  ["dwindle:preserve_split"] = as_bool,
+  ["dwindle:smart_split"] = as_bool,
+  ["dwindle:smart_resizing"] = as_bool,
+  ["dwindle:permanent_direction_override"] = as_bool,
+  ["dwindle:special_scale_factor"] = as_number(0, 1),
+  ["dwindle:split_width_multiplier"] = as_number(0.1, 3),
+  ["dwindle:use_active_for_splits"] = as_bool,
+  ["dwindle:default_split_ratio"] = as_number(0.1, 1.9),
+  ["dwindle:split_bias"] = function(v)
+    return ({ directional = 0, current = 1, ["0"] = 0, ["1"] = 1 })[v]
+  end,
+  ["dwindle:precise_mouse_move"] = as_bool,
+  ["master:allow_small_split"] = as_bool,
+  ["master:special_scale_factor"] = as_number(0, 1),
+  ["master:mfact"] = as_number(0, 1),
+  ["master:new_status"] = one_of("master", "slave", "inherit"),
+  ["master:new_on_top"] = as_bool,
+  ["master:new_on_active"] = one_of("before", "after", "none"),
+  ["master:orientation"] = one_of("left", "right", "top", "bottom", "center"),
+  ["master:slave_count_for_center_master"] = as_number(0, 10, true),
+  ["master:center_master_fallback"] = one_of("left", "right", "top", "bottom"),
+  ["master:center_ignores_reserved"] = as_bool,
+  ["master:smart_resizing"] = as_bool,
+  ["master:drop_at_cursor"] = as_bool,
+  ["master:always_keep_position"] = as_bool,
+  ["master:focus_master_on_close"] = as_bool,
+  ["scrolling:fullscreen_on_one_column"] = as_bool,
+  ["scrolling:column_width"] = as_number(0.1, 1.0),
+  ["scrolling:focus_fit_method"] = function(v)
+    return ({ center = 0, fit = 1, ["0"] = 0, ["1"] = 1 })[v]
+  end,
+  ["scrolling:follow_focus"] = function(v)
+    return ({ ["0"] = 0, ["1"] = 1, ["2"] = 2 })[v]
+  end,
+  ["scrolling:follow_min_visible"] = as_number(0, 1),
+  ["scrolling:explicit_column_widths"] = as_widths,
+  ["scrolling:direction"] = one_of("left", "right", "up", "down"),
+  ["scrolling:wrap_focus"] = as_bool,
+  ["scrolling:wrap_swapcol"] = as_bool,
+}
+
+local function saved_layout()
+  local values = {}
+  for k, v in pairs(layout_defaults) do values[k] = v end
+  local cfg = os.getenv("XDG_CONFIG_HOME")
+  if cfg == nil or cfg == "" then cfg = home .. "/.config" end
+  local f = io.open(cfg .. "/demiarch/tiling-layout", "r")
+  if f ~= nil then
+    for line in f:lines() do
+      local key, value = line:match("^%s*([%w_:%.%-]+)%s*=%s*(.-)%s*$")
+      if key ~= nil then
+        key = key:gsub("%.", ":")
+        if key == "tiling-layout" or key == "tiling_layout" then key = "layout" end
+        if layout_parsers[key] ~= nil and value ~= "" then values[key] = value end
+      end
+    end
+    f:close()
+  end
+  local parsed = {}
+  for key, parse in pairs(layout_parsers) do
+    local v = parse(values[key])
+    if v == nil then v = parse(layout_defaults[key]) end
+    parsed[key] = v
+  end
+  return parsed
+end
+
+local layout_settings = saved_layout()
+
+local function layout_group(prefix)
+  local group = {}
+  for key, value in pairs(layout_settings) do
+    local name = key:match("^" .. prefix .. ":(.+)$")
+    if name ~= nil then group[name] = value end
+  end
+  return group
+end
+
 -- ── Shared layout, focus and input behavior ───────────────────────────────────────────────
 hl.config({
+  -- Layout (#386): dwindle by default, or the layout and options saved in
+  -- ~/.config/demiarch/tiling-layout. The master defaults keep demiArch's centred master.
   general = {
-    layout = "master",
+    layout = layout_settings.layout,
     no_focus_fallback = true,
   },
-  layout = { single_window_aspect_ratio = { 4, 3 } },
-  master = {
-    allow_small_split = true,
-    orientation = "center",
-    mfact = 0.4,
-    slave_count_for_center_master = 3,
-  },
+  layout = layout_group("layout"),
+  dwindle = layout_group("dwindle"),
+  master = layout_group("master"),
+  scrolling = layout_group("scrolling"),
   -- New windows get the focus.
   misc = { focus_on_activate = true },
   -- Focus on hover (#274, Settings -> Windows): hover-focus (1) in the modes the setting

@@ -16,6 +16,9 @@
 #                                  the Focus on hover choices
 #   windows.sh follow-dragged-window [--anchor CORNER]
 #                                  the Follow dragged window choices
+#   windows.sh layout [status | get [KEY] | set KEY VALUE [--dry-run] | reset [KEY] [--dry-run]
+#                      | dump | defaults]
+#                                  the tiling layout and its options (#386, tiling-layout.py)
 #
 # SETTING is title-bars, focus-on-hover, or follow-dragged-window.
 #   Title bars (hyprbars), saved in ~/.config/demiarch/hyprbars, default floating:
@@ -26,8 +29,12 @@
 #   Follow dragged window, saved in ~/.config/demiarch/bar.json (follow_dragged_window),
 #   default never: whether dragging a taskbar window card to another workspace switches the
 #     active workspace to follow it (never, empty, or always).
-# mode-common.lua reads hyprbars and focus-on-hover on every start and reload, and demiarch-bar
-# reloads bar.json on SIGUSR2, so changes apply immediately.
+#   Tiling layout (#386), saved in ~/.config/demiarch/tiling-layout, default dwindle:
+#     dwindle, master, scrolling, or monocle, plus every layout option of Hyprland 0.57.2
+#     (layout:*, dwindle:*, master:*, scrolling:*). Existing installs without a saved layout
+#     use dwindle; nothing is migrated to master.
+# mode-common.lua reads hyprbars, focus-on-hover and tiling-layout on every start and reload,
+# and demiarch-bar reloads bar.json on SIGUSR2, so changes apply immediately.
 set -uo pipefail
 
 here=$(dirname "$(readlink -f "$0")")
@@ -67,6 +74,7 @@ setting_default() {
 
 setting_label() {
   case $1 in
+    layout) printf 'Tiling layout' ;;
     title-bars) printf 'Title bars' ;;
     focus-on-hover) printf 'Focus on hover' ;;
     follow-dragged-window) printf 'Follow dragged window' ;;
@@ -122,9 +130,21 @@ follow_mouse() {
   if [[ $1 == both || $1 == "$2" ]]; then printf '1'; else printf '2'; fi
 }
 
+layout_describe() {
+  case $1 in
+    dwindle)   printf 'Split each new window into the remaining space (default)' ;;
+    master)    printf 'One master window with the other windows stacked beside it' ;;
+    scrolling) printf 'Columns in a row that scrolls sideways' ;;
+    monocle)   printf 'One window at a time, filling the workspace' ;;
+    *)         printf '%s' "$1" ;;
+  esac
+}
+
 choice_label() {
   local setting=$1 value=$2
-  if [[ $setting == follow-dragged-window ]]; then
+  if [[ $setting == layout ]]; then
+    printf '%s' "$value"
+  elif [[ $setting == follow-dragged-window ]]; then
     case $value in
       never)  printf 'Never' ;;
       empty)  printf 'When workspace is left empty' ;;
@@ -138,7 +158,9 @@ choice_label() {
 
 describe() {
   local setting=$1 value=$2
-  if [[ $setting == title-bars ]]; then
+  if [[ $setting == layout ]]; then
+    layout_describe "$value"
+  elif [[ $setting == title-bars ]]; then
     case $value in
       floating) printf 'Floating mode only (default)' ;;
       tiling)   printf 'Tiling mode only' ;;
@@ -170,6 +192,7 @@ status() {
   printf 'Title bars: %s\n' "$tb"
   printf 'Focus on hover: %s\n' "$fh"
   printf 'Follow dragged window: %s\n' "$fd"
+  printf 'Layout: %s\n' "$(python3 "$layout_py" get layout 2>/dev/null || printf 'dwindle')"
   printf 'Mode: %s\n' "$mode"
   printf 'follow_mouse: %s\n' "$(follow_mouse "$fh" "$mode")"
 }
@@ -237,6 +260,22 @@ settings_window() {
   die "python3 or windows-settings.py is missing, so the Windows settings window cannot open"
 }
 
+layout_py=$here/tiling-layout.py
+
+# layout_cmd ARGS: run tiling-layout.py, then reload Hyprland when a change was saved.
+layout_cmd() {
+  local rc
+  [[ -r $layout_py ]] || die "tiling-layout.py is missing"
+  command -v python3 >/dev/null || die "python3 is missing"
+  python3 "$layout_py" "$@" || { rc=$?; return "$rc"; }
+  case ${1:-status} in
+    set|reset)
+      if [[ " $* " != *" --dry-run "* ]] && in_hyprland; then
+        hyprctl reload >/dev/null 2>&1 || true
+      fi ;;
+  esac
+}
+
 menu_anchor=center
 anchor_given=0
 dry=0
@@ -262,7 +301,7 @@ done
 set -- "${args[@]}"
 
 usage() {
-  echo "usage: windows.sh [settings [--dump] | menu | --anchor CORNER | status | last | get [SETTING] | set SETTING VALUE [--dry-run] | title-bars | focus-on-hover | follow-dragged-window]" >&2
+  echo "usage: windows.sh [settings [--dump] | menu | --anchor CORNER | status | last | get [SETTING] | set SETTING VALUE [--dry-run] | title-bars | focus-on-hover | follow-dragged-window | layout ...]" >&2
 }
 
 # Default invocation opens the full centered GTK3 settings window (#326).
@@ -274,6 +313,15 @@ if [[ -z $cmd ]]; then
   else
     cmd=settings
   fi
+fi
+
+if [[ $cmd == layout || $cmd == tiling-layout ]]; then
+  shift
+  if (( $# == 0 )); then set -- status; fi
+  layout_args=("$@")
+  (( dry )) && layout_args+=(--dry-run)
+  layout_cmd "${layout_args[@]}"
+  exit $?
 fi
 
 direct_key=$(setting_key "$cmd")
@@ -302,6 +350,7 @@ case $cmd in
       printf 'title-bars: %s\n' "$(current title-bars)"
       printf 'focus-on-hover: %s\n' "$(current focus-on-hover)"
       printf 'follow-dragged-window: %s\n' "$(current follow-dragged-window)"
+      printf 'layout: %s\n' "$(python3 "$layout_py" get layout 2>/dev/null || printf 'dwindle')"
     else
       key=$(setting_key "$2")
       [[ -n $key ]] || die "unknown setting '$2' (expected: title-bars, focus-on-hover, follow-dragged-window)"
@@ -333,9 +382,15 @@ choose() {
     names=(tiling floating both never)
   elif [[ $setting == follow-dragged-window ]]; then
     names=(never empty always)
+  elif [[ $setting == layout ]]; then
+    names=(dwindle master scrolling monocle)
   fi
   label=$(setting_label "$setting")
-  now=$(current "$setting")
+  if [[ $setting == layout ]]; then
+    now=$(python3 "$layout_py" get layout 2>/dev/null || printf 'dwindle')
+  else
+    now=$(current "$setting")
+  fi
   for name in "${names[@]}"; do
     badge=""
     [[ $name == "$now" ]] && badge="current"
@@ -353,6 +408,8 @@ choose() {
   [[ -n $pick ]] || return 1
   if [[ $pick == "$now" ]]; then
     notify "$label" "$label is already set to $now"
+  elif [[ $setting == layout ]]; then
+    layout_cmd set layout "$pick" >/dev/null
   else
     save "$setting" "$pick" 0
   fi
@@ -364,10 +421,15 @@ if [[ $start != menu ]]; then
   exit $?
 fi
 
-declare -a keys=(title-bars focus-on-hover follow-dragged-window) rows=() margs=()
+declare -a keys=(title-bars focus-on-hover follow-dragged-window layout) rows=() margs=()
 while true; do
   rows=()
   for key in "${keys[@]}"; do
+    if [[ $key == layout ]]; then
+      now=$(python3 "$layout_py" get layout 2>/dev/null || printf 'dwindle')
+      rows+=("$key"$'	'"Tiling layout"$'	'"$(layout_describe "$now")"$'	'"preferences-system-windows"$'	'""$'	'"$now")
+      continue
+    fi
     now=$(current "$key")
     rows+=("$key"$'\t'"$(setting_label "$key")"$'\t'"$(describe "$key" "$now")"$'\t'"preferences-system-windows"$'\t'""$'\t'"$now")
   done

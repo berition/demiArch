@@ -208,8 +208,8 @@ printf 'floating\n' > "$w_home/.local/state/demiarch/desktop-mode"
 
 defaults() {
   [[ $(run_w get title-bars) == floating && $(run_w get focus-on-hover) == tiling && $(run_w get follow-dragged-window) == never ]] \
-    && [[ $(run_w get) == "$(printf 'title-bars: floating\nfocus-on-hover: tiling\nfollow-dragged-window: never')" ]] \
-    && [[ $(run_w status) == "$(printf 'Title bars: floating\nFocus on hover: tiling\nFollow dragged window: never\nMode: floating\nfollow_mouse: 2')" ]]
+    && [[ $(run_w get) == "$(printf 'title-bars: floating\nfocus-on-hover: tiling\nfollow-dragged-window: never\nlayout: dwindle')" ]] \
+    && [[ $(run_w status) == "$(printf 'Title bars: floating\nFocus on hover: tiling\nFollow dragged window: never\nLayout: dwindle\nMode: floating\nfollow_mouse: 2')" ]]
 }
 check "defaults: Title bars floating, Focus on hover tiling, Follow dragged window never; status shows click-to-focus (2) in Floating" defaults
 
