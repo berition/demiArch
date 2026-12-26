@@ -1211,6 +1211,14 @@ desktop_refresh_live_session() {
 
   start_env=(env HOME="$home" USER="$user" LOGNAME="$user" "${session[@]}")
 
+  # Resident daemons whose code changed since they started are restarted below. Remember
+  # which ones were stale before the bar restart, which replaces the bar either way.
+  local stale_bar=''
+  local SESSION_DAEMON_HOME=$home SESSION_DAEMON_RUNTIME=$runtime
+  if [[ -n $(session_daemon_stale_pids "$uid" "$home" script demiarch-bar.py run "hypr/demiarch-bar.py hypr/bar.sh") ]]; then
+    stale_bar=1
+  fi
+
   if [[ -x $bar ]]; then
     desktop_hyprland_exec "${start_env[@]}" "$bar" restart || bar_failed=1
     if [[ -n $bar_failed ]]; then
@@ -1224,7 +1232,84 @@ desktop_refresh_live_session() {
       warn "the config error watcher was not started; it starts at the next login"
     fi
   fi
+
+  desktop_restart_stale_daemons "$uid" "$runtime" "$stale_bar"
   return 0
+}
+
+# desktop_restart_stale_daemons UID RUNTIME STALE_BAR: restart each demiArch-owned
+# resident daemon that is running code from before its files changed, and check the bar that
+# was restarted above. Uses the session found by desktop_refresh_live_session.
+#
+# A stale daemon is stopped (SIGTERM, then SIGKILL) and started again by Hyprland, so it runs
+# the new code in the active seat0 session. The config error watcher is only stopped here: the
+# "config-errors.sh watch" start above already started a new one unless the old one still held
+# its lock, so it is started again only when it is still stale or gone.
+# A daemon that does not come back is recorded in the runtime directory for the update prompt.
+desktop_restart_stale_daemons() {
+  local uid=$1 runtime=$2 stale_bar=$3
+  local SESSION_DAEMON_HOME=$home SESSION_DAEMON_RUNTIME=$runtime
+  local name kind script arg files start i
+  local -a stale=() failed=()
+  local marker
+  marker=$(session_daemon_marker "$runtime")
+  rm -f "$marker"
+
+  while IFS='|' read -r name kind script arg files start; do
+    [[ -n $name ]] || continue
+    if [[ $name == bar ]]; then
+      [[ -n $stale_bar ]] || continue
+      desktop_daemon_wait "$uid" "$home" "$kind" "$script" "$arg" "$files" || failed+=("$name")
+      continue
+    fi
+    mapfile -t stale < <(session_daemon_stale_pids "$uid" "$home" "$kind" "$script" "$arg" "$files")
+    (( ${#stale[@]} )) || continue
+    session_stop_pids "${stale[@]}" || true
+    if [[ $name == "config error watcher" ]]; then
+      # Started above, unless the old watcher still held the lock then.
+      if desktop_daemon_back "$uid" "$home" "$kind" "$script" "$arg" "$files"; then
+        ok "restarted the $name with the updated code"
+        continue
+      fi
+    fi
+    read -r -a cmd <<< "$start"
+    for i in "${!cmd[@]}"; do
+      [[ ${cmd[$i]} == */* ]] && cmd[$i]="$home/.config/${cmd[$i]}"
+    done
+    if desktop_hyprland_exec "${start_env[@]}" "${cmd[@]}"         && desktop_daemon_wait "$uid" "$home" "$kind" "$script" "$arg" "$files"; then
+      ok "restarted the $name with the updated code"
+    else
+      failed+=("$name")
+      warn "the $name was not restarted with the updated code; log out and back in to start it"
+    fi
+  done < <(session_daemon_table)
+
+  if (( ${#failed[@]} )); then
+    printf '%s\n' "${failed[@]}" > "$marker" 2>/dev/null || true
+  fi
+  return 0
+}
+
+# desktop_daemon_back UID HOME KIND SCRIPT ARG FILES: true when the daemon is running and
+# none of its processes is stale.
+desktop_daemon_back() {
+  local uid=$1 home=$2 kind=$3 script=$4 arg=$5 files=$6
+  local -a running=() stale=()
+  mapfile -t running < <(session_find_procs "$uid" "$kind" "$script" "$arg")
+  (( ${#running[@]} )) || return 1
+  mapfile -t stale < <(session_daemon_stale_pids "$uid" "$home" "$kind" "$script" "$arg" "$files")
+  (( ${#stale[@]} == 0 ))
+}
+
+# desktop_daemon_wait ...: desktop_daemon_back, retried for up to 5 seconds while the new
+# process starts.
+desktop_daemon_wait() {
+  local i
+  for (( i = 0; i < 50; i++ )); do
+    desktop_daemon_back "$@" && return 0
+    sleep 0.1
+  done
+  return 1
 }
 
 # desktop_hyprland_exec COMMAND...: ask the running Hyprland found by
@@ -1249,3 +1334,5 @@ desktop_hyprland_exec() {
 # The default apps' own setup (the terminal, btop, Neovim, Spotify, Vesktop, Steam).
 # shellcheck source=core/lib/apps.sh
 source "$DEMIARCH_ROOT/lib/apps.sh"
+# shellcheck source=core/lib/session-daemons.sh
+source "$DEMIARCH_ROOT/lib/session-daemons.sh"

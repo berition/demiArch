@@ -50,6 +50,8 @@ source "$DEMIARCH_ROOT/lib/state.sh"
 source "$DEMIARCH_ROOT/lib/snapshot.sh"
 # shellcheck source=core/lib/noconfirm.sh
 source "$DEMIARCH_ROOT/lib/noconfirm.sh"
+# shellcheck source=core/lib/session-daemons.sh
+source "$DEMIARCH_ROOT/lib/session-daemons.sh"
 
 usage() { awk '/^# ─/ { n++; next } n == 1 { sub(/^# ?/, ""); print } n > 1 { exit }' "$0"; }
 info() { printf '  %s\n' "$*"; }
@@ -788,6 +790,33 @@ banner() {
   printf '%s%s%s\n' "$color" "$bar" "$C_RESET"
 }
 
+# daemon_relog_check: add to RELOG_REASONS every resident session process that still runs
+# code from before this update: a demiArch daemon the rebuild did not restart (or could not),
+# a daemon stopped for a restart that did not come back, a third-party session daemon whose
+# package was upgraded, and a changed autostart.lua or mode-common.lua. Only when the desktop
+# account has a running Hyprland session.
+daemon_relog_check() {
+  local uid runtime reason hypr_pid='' marker
+  local -a reasons=()
+  find_session || return 0
+  uid=$(id -u "$SESSION_USER" 2>/dev/null) || return 0
+  runtime=''
+  local entry
+  for entry in "${SESSION_ENV[@]}"; do
+    [[ $entry == XDG_RUNTIME_DIR=* ]] && runtime=${entry#XDG_RUNTIME_DIR=}
+  done
+  [[ -n $runtime ]] || return 0
+  for hypr_pid in $(session_find_procs "$uid" exe Hyprland); do break; done
+  mapfile -t reasons < <(session_stale_reasons "$uid" "$SESSION_HOME" "$runtime" "$hypr_pid")
+  for reason in "${reasons[@]}"; do
+    [[ -n $reason ]] || continue
+    RELOG_REASONS+=("$reason")
+  done
+  marker=$(session_daemon_marker "$runtime")
+  [[ -n $DRY_RUN || ! -f $marker ]] || rm -f "$marker"
+  return 0
+}
+
 # after_update_prompt BEFORE AFTER SESSION_BEFORE SESSION_AFTER: say plainly whether the update
 # needs a restart or a log out and back in, and tell the running desktop too (#187). A restart
 # also starts a new session, so when both apply only the restart is asked for.
@@ -798,6 +827,7 @@ after_update_prompt() {
   reboot_check "$before" "$after"
   if (( ${#REBOOT_REASONS[@]} == 0 )); then
     relog_check "$s_before" "$s_after"
+    daemon_relog_check
   fi
 
   if (( ${#REBOOT_REASONS[@]} )); then
