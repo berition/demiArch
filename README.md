@@ -99,8 +99,8 @@ they read as one piece.
   profiles, and a scriptable CLI (`display.sh status`, `set`, `profiles`,
   `--dry-run`). See [Displays](docs/displays.md).
 - **Bar (`demiarch-bar`)** — native GTK3 + `gtk-layer-shell` six-pill desktop bar with spatial
-  taskbar ordering, drag-and-drop workspace moves, optional OLED pixel-shift mode (off by
-  default), and CLI (`bar.sh status`, `oled`, `set`, `reload`, `geometry`, `--dry-run`).
+  taskbar ordering, drag-and-drop workspace moves, optional Windows-style auto-hide (off by
+  default), and CLI (`bar.sh status`, `auto-hide`, `set`, `reload`, `geometry`, `--dry-run`).
   See [demiarch-bar](docs/demiarch-bar.md).
 - **Wallpaper Manager** — a native Python + GTK3 thumbnail gallery: preview
   or set any wallpaper, choose which ones rotate, and import new ones.

@@ -35,14 +35,15 @@ All commands work through `~/.config/hypr/bar.sh` or `~/.config/hypr/demiarch-ba
 
 # Read and update settings without hand-editing config files
 ~/.config/hypr/bar.sh get
-~/.config/hypr/bar.sh get oled.enabled
+~/.config/hypr/bar.sh get auto_hide
 ~/.config/hypr/bar.sh set bar_height 44 --dry-run
 ~/.config/hypr/bar.sh set hover_previews false
 
-# OLED pixel-shift burn-in protection (off by default)
-~/.config/hypr/bar.sh oled status
-~/.config/hypr/bar.sh oled on --amplitude 7 --interval 60
-~/.config/hypr/bar.sh oled off --dry-run
+# Windows-style auto-hide (off by default)
+~/.config/hypr/bar.sh auto-hide status
+~/.config/hypr/bar.sh auto-hide on
+~/.config/hypr/bar.sh auto-hide off --dry-run
+~/.config/hypr/bar.sh set auto_hide true
 
 # Query taskbar pill screen geometry (for minimize animations)
 ~/.config/hypr/bar.sh geometry --json
@@ -57,7 +58,7 @@ All commands work through `~/.config/hypr/bar.sh` or `~/.config/hypr/demiarch-ba
 
 ### `~/.config/demiarch/bar.json`
 
-Stores bar settings. Missing keys fall back to defaults (including `oled.enabled: false`).
+Stores bar settings. Missing keys fall back to defaults (including `auto_hide: false`).
 
 ```json
 {
@@ -76,14 +77,23 @@ Stores bar settings. Missing keys fall back to defaults (including `oled.enabled
   "preview_headroom": 196,
   "spatial_taskbar_order": true,
   "chrome_dnd": true,
-  "oled": {
-    "enabled": false,
-    "amplitude_px": 7,
-    "interval_sec": 60,
-    "padding_budget_px": 8
-  }
+  "auto_hide": false
 }
 ```
+
+## Auto-hide
+
+`auto_hide` is off by default. When it is on, the top and bottom bars slide off their screen
+edge after a short idle delay and fade out, and the bar reserves no exclusive zone, so windows
+can use the full monitor. A thin invisible strip at that edge reveals the bar when the pointer
+reaches it. The bar stays revealed while the pointer is over it or its hover preview, while a
+bar menu, launcher, calendar, updater, or panel is open, and while a taskbar drag is active.
+Re-entering cancels a pending hide. Top and bottom edges hide and reveal independently, except
+that an open bar panel keeps both revealed.
+
+A legacy `bar.json` that still has `oled.enabled: true` is migrated to `auto_hide: true`, and
+`oled.enabled: false` becomes `auto_hide: false`. The stale `oled` section is removed when the
+config is next read. If `auto_hide` is already set, it wins and `oled` is dropped.
 
 ### `~/.config/waybar/colors.css`
 

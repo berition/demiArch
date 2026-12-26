@@ -12,7 +12,7 @@
 #                           unless the session is hidden
 #   bar.sh status [--json]  show current bar state, config, and last action
 #   bar.sh last             print the last recorded action
-#   bar.sh oled [...]       inspect or toggle OLED pixel-shift mode (off by default)
+#   bar.sh auto-hide [...]  inspect or toggle Windows-style bar auto-hide (off by default)
 #   bar.sh get|set|geometry|reset [...]  inspect or change bar settings via CLI
 #
 # Create the empty file ~/.config/hypr/bar.hide to start with the bar hidden. demiarch-bar
@@ -258,9 +258,9 @@ case ${1:-toggle} in
     reload_bar ;;
   restart)
     restart ;;
-  status|last|get|set|oled|geometry|reset)
+  status|last|get|set|auto-hide|geometry|reset)
     exec python3 "$(bar_py)" "$@" ;;
   *)
-    echo "Usage: ${0##*/} start|toggle|show|hide|reload|restart|status|last|get|set|oled|geometry|reset" >&2
+    echo "Usage: ${0##*/} start|toggle|show|hide|reload|restart|status|last|get|set|auto-hide|geometry|reset" >&2
     exit 1 ;;
 esac
