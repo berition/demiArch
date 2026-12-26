@@ -126,6 +126,25 @@ runs_rendered() {
 
 bounded() { if command -v timeout >/dev/null; then timeout 5 "$@"; else "$@"; fi; }
 
+# Panel clearance (#384): notification-clearance.py keeps notifications clear of a panel open
+# in their corner by writing ~/.config/swaync/demiarch-panel-offset.css, which style.css
+# imports. The offset file must exist before swaync loads the stylesheet, and a new position
+# can change which panels the notifications need to clear.
+offset_css=$config_home/swaync/demiarch-panel-offset.css
+clearance=$here/notification-clearance.py
+
+ensure_offset_css() {
+  [[ -e $offset_css ]] && return 0
+  mkdir -p "$(dirname "$offset_css")" 2>/dev/null || return 0
+  printf '%s\n' '/* demiArch #384: written by notification-clearance.py while a panel is open. */' \
+    > "$offset_css" 2>/dev/null || true
+}
+
+recompute_clearance() {
+  [[ -f $clearance ]] && command -v python3 >/dev/null || return 0
+  bounded python3 "$clearance" apply >/dev/null 2>&1 || true
+}
+
 start_swaync() {
   if [[ -f $style ]]; then
     setsid swaync -c "$rendered" -s "$style" >/dev/null 2>&1 9>&- &
@@ -202,6 +221,7 @@ save() {
   mv -f "$tmp" "$setting_file" || return 1
   render || return 1
   apply
+  recompute_clearance
   notify "Notifications" "Notification position: $position ($(describe "$position"))"
 }
 
@@ -272,6 +292,7 @@ case $cmd in
   start)
     (( $# == 1 )) || die "start takes no arguments"
     command -v swaync >/dev/null || die "swaync is not installed"
+    ensure_offset_css
     [[ -z $(swaync_pids) ]] || exit 0
     if render; then
       start_swaync
@@ -282,6 +303,7 @@ case $cmd in
   render)
     (( $# == 1 )) || die "render takes no arguments"
     render || exit 1
+    recompute_clearance
     printf '%s\n' "$rendered"
     exit ;;
   status)

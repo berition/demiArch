@@ -19,7 +19,22 @@ cleanup() {
   local p
   for p in $(cat "$pids_file" 2>/dev/null); do kill -KILL "$p" 2>/dev/null || true; done
   pkill -KILL -f "$work/" 2>/dev/null || true
+  kill_fake_home_procs "$work"
   rm -rf "$work"
+}
+
+# kill_fake_home_procs DIR: stop processes whose HOME or XDG_RUNTIME_DIR is inside DIR. Daemons
+# started through the hyprctl stub (such as notification-clearance.py watch, #384) and the
+# "sleep 600" stand-ins do not have DIR on their command line, so match their environment.
+kill_fake_home_procs() {
+  local dir=$1 p env
+  for p in $(ps -u "$(id -u)" -o pid= 2>/dev/null); do
+    [[ $p == "$$" || ! -r /proc/$p/environ ]] && continue
+    env=$(tr '\0' '\n' < "/proc/$p/environ" 2>/dev/null | grep -E '^(HOME|XDG_RUNTIME_DIR)=' || true)
+    if grep -qF "$dir/" <<< "$env" || grep -qxF "HOME=$dir" <<< "$env"; then
+      kill -KILL "$p" 2>/dev/null || true
+    fi
+  done
 }
 trap cleanup EXIT
 
@@ -38,6 +53,7 @@ setup() {
   local p s
   for p in $(cat "$pids_file"); do kill -KILL "$p" 2>/dev/null || true; done
   pkill -KILL -f "$work/" 2>/dev/null || true
+  kill_fake_home_procs "$work"
   : > "$pids_file"
   FAKE=$work/case.$RANDOM$RANDOM
   HOME_DIR=$FAKE/home
@@ -224,7 +240,7 @@ fresh_daemons_left_alone() {
     alive "$pid" || { echo "fresh pid $pid was stopped"; cat "$FAKE/out" "$FAKE/hyprctl-calls"; return 1; }
   done
   ! grep -q 'restarted the' "$FAKE/out" || { cat "$FAKE/out"; return 1; }
-  [[ $(dispatched) == 2 ]] || { cat "$FAKE/hyprctl-calls"; return 1; }
+  [[ $(dispatched) == 3 ]] || { cat "$FAKE/hyprctl-calls"; return 1; }
 }
 
 failed_restart_is_recorded() {

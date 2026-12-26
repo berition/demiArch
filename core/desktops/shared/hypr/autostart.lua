@@ -38,6 +38,8 @@ hl.on("hyprland.start", function()
   hl.exec_cmd(home .. "/.config/hypr/notifications.sh start")
   -- Config errors as swaync notifications: checks once now and after every reload (#186).
   hl.exec_cmd(home .. "/.config/hypr/config-errors.sh watch")
+  -- Move notifications clear of a panel open in their corner (#384, notification-clearance.py).
+  hl.exec_cmd("python3 " .. home .. "/.config/hypr/notification-clearance.py watch")
   -- Global app menu registrar and Hyprland watcher, before the bar reads its menu slots.
   hl.exec_cmd(home .. "/.config/waybar/appmenu.py daemon")
   hl.exec_cmd(home .. "/.config/hypr/bar.sh start")

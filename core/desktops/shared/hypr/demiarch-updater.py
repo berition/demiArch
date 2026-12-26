@@ -2878,6 +2878,12 @@ class UpdaterWindow:
 
     def show(self):
         self._configure_anchor_placement()
+        if not getattr(self, "_clearance_tracked", False):
+            self._clearance_tracked = True
+            dg = _import_demiarch_gtk()
+            if dg is not None and hasattr(dg, "track_panel_clearance"):
+                # Only a corner updater moves notifications; a centred one reports nothing (#384).
+                dg.track_panel_clearance(self.win, lambda: self.anchor)
         self.win.show_all()
         if self.state == "initial":
             self.stack.set_visible_child_name("initial")

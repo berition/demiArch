@@ -1356,6 +1356,8 @@ desktop_refresh_live_session() {
   [[ -x $bar ]] || bar=$DEMIARCH_ROOT/desktops/shared/hypr/bar.sh
   errors=$home/.config/hypr/config-errors.sh
   [[ -x $errors ]] || errors=$DEMIARCH_ROOT/desktops/shared/hypr/config-errors.sh
+  clearance=$home/.config/hypr/notification-clearance.py
+  [[ -f $clearance ]] || clearance=$DEMIARCH_ROOT/desktops/shared/hypr/notification-clearance.py
 
   if [[ $EUID -eq 0 && $user != root ]]; then
     command -v runuser >/dev/null 2>&1 || return 0
@@ -1371,7 +1373,7 @@ desktop_refresh_live_session() {
   # Resident daemons whose code changed since they started are restarted below. Remember
   # which ones were stale (and whether a bar was running) before the bar restart, which
   # replaces the bar either way.
-  local stale_bar='' stale_errors='' bar_was_running=''
+  local stale_bar='' stale_errors='' stale_clearance='' bar_was_running=''
   local -a old_bar_pids=()
   local SESSION_DAEMON_HOME=$home SESSION_DAEMON_RUNTIME=$runtime
   mapfile -t old_bar_pids < <(session_find_procs "$uid" script demiarch-bar.py run)
@@ -1383,6 +1385,9 @@ desktop_refresh_live_session() {
   fi
   if [[ -n $(session_daemon_stale_pids "$uid" "$home" script config-errors.sh watch "hypr/config-errors.sh") ]]; then
     stale_errors=1
+  fi
+  if [[ -n $(session_daemon_stale_pids "$uid" "$home" script notification-clearance.py watch "hypr/notification-clearance.py") ]]; then
+    stale_clearance=1
   fi
 
   if [[ -x $bar ]]; then
@@ -1400,6 +1405,13 @@ desktop_refresh_live_session() {
     if [[ -n $watch_failed ]]; then
       warn "the config error watcher was not started; it starts at the next login"
     fi
+  fi
+
+  # Same for the notification clearance watcher (#384): start it when it is not running yet
+  # (a session from before it existed) or is already fresh; a stale one is restarted below.
+  if [[ -f $clearance ]] && command -v python3 >/dev/null 2>&1 && [[ -z $stale_clearance ]]; then
+    desktop_hyprland_exec "${start_env[@]}" python3 "$clearance" watch \
+      || warn "the notification clearance watcher was not started; it starts at the next login"
   fi
 
   desktop_restart_stale_daemons "$uid" "$runtime" "$stale_bar" "$bar_was_running"

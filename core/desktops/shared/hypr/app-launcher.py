@@ -1005,6 +1005,10 @@ def create_launcher_window(
             super().__init__(title="App Launcher")
             self.anchor = anchor
             self.bottom_up = bottom_up
+            if dg is not None and hasattr(dg, "track_panel_clearance"):
+                # Reported while shown in a corner; hiding the drawer unmaps it and clears
+                # the report, and showing it again reports the current anchor (#384).
+                dg.track_panel_clearance(self, lambda: self.anchor)
             self.palette = dict(pal)
             self.all_apps = list(apps) if apps is not None else discover_apps()
             self.filtered_apps = []
