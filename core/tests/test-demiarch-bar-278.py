@@ -835,5 +835,55 @@ class TestAuditFixesVisualAndFunctional(unittest.TestCase):
         self.assertIn("GtkLayerShell.Layer.BOTTOM", src)
 
 
+class TestClickLaunchEnvironment(unittest.TestCase):
+    """Bar-click launches must not inherit bar.sh's gtk-layer-shell LD_PRELOAD."""
+
+    def test_sanitized_env_strips_unversioned_layer_shell(self):
+        env = bar._sanitized_spawn_env(
+            {"LD_PRELOAD": "/usr/lib/libgtk-layer-shell.so", "PATH": "/usr/bin"}
+        )
+        self.assertNotIn("LD_PRELOAD", env)
+        self.assertEqual(env["PATH"], "/usr/bin")
+
+    def test_sanitized_env_strips_versioned_layer_shell(self):
+        env = bar._sanitized_spawn_env({"LD_PRELOAD": "/usr/lib/libgtk-layer-shell.so.0"})
+        self.assertNotIn("LD_PRELOAD", env)
+        env = bar._sanitized_spawn_env(
+            {"LD_PRELOAD": "/usr/lib/libgtk-layer-shell.so.0:/usr/lib/libgtk-layer-shell.so"}
+        )
+        self.assertNotIn("LD_PRELOAD", env)
+
+    def test_sanitized_env_preserves_unrelated_preloads(self):
+        env = bar._sanitized_spawn_env(
+            {"LD_PRELOAD": "/opt/lib/libfoo.so:/usr/lib/libgtk-layer-shell.so.0 libbar.so"}
+        )
+        self.assertEqual(env["LD_PRELOAD"], "/opt/lib/libfoo.so:libbar.so")
+
+    def test_sanitized_env_defaults_to_process_environment_copy(self):
+        from unittest import mock
+
+        with mock.patch.dict(os.environ, {"LD_PRELOAD": "/usr/lib/libgtk-layer-shell.so"}):
+            env = bar._sanitized_spawn_env()
+            self.assertNotIn("LD_PRELOAD", env)
+            self.assertEqual(os.environ["LD_PRELOAD"], "/usr/lib/libgtk-layer-shell.so")
+
+    def test_spawn_detached_uses_sanitized_env_and_detached_stdio(self):
+        from unittest import mock
+
+        preload = {"LD_PRELOAD": "/usr/lib/libgtk-layer-shell.so:libkeep.so"}
+        with mock.patch.dict(os.environ, preload):
+            with mock.patch.object(bar.subprocess, "Popen") as popen:
+                bar._spawn_detached(["launcher.sh", "--anchor", "southwest"])
+        popen.assert_called_once()
+        args, kwargs = popen.call_args
+        self.assertEqual(args[0], ["launcher.sh", "--anchor", "southwest"])
+        self.assertEqual(kwargs["stdin"], subprocess.DEVNULL)
+        self.assertIs(kwargs["close_fds"], True)
+        self.assertIs(kwargs["start_new_session"], True)
+        self.assertEqual(kwargs["stdout"], subprocess.DEVNULL)
+        self.assertEqual(kwargs["stderr"], subprocess.DEVNULL)
+        self.assertEqual(kwargs["env"]["LD_PRELOAD"], "libkeep.so")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
