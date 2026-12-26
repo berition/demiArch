@@ -56,11 +56,13 @@ HERE = os.path.dirname(os.path.realpath(__file__))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
-# Visual constants matching Hyprland's decoration:rounding and decoration:rounding_power.
+# Visual constants matching Hyprland's rendered window corners (visuals.lua + borders-plus-plus).
+# Circular arcs (power=2.0) match Hyprland's visible smooth window corners and GTK3 CSS
+# border-radius; a pure Cairo superellipse with p=10 at r=7 only indents 0.47px (looks 90° square).
 BAR_HEIGHT = 44
 PREVIEW_HEADROOM = 196
 DEFAULT_HYPR_ROUNDING = 7.0
-DEFAULT_HYPR_ROUNDING_POWER = 10.0
+DEFAULT_HYPR_ROUNDING_POWER = 2.0
 INNER_CARD_GAP = 4.0
 
 
@@ -98,13 +100,17 @@ def parse_visuals_lua_rounding(path=None):
 
 def concentric_inner_card_radii(rounding, inner_gap=INNER_CARD_GAP):
     """Return concentric (big, grouped, ws_grouped) inner card radii for a given outer rounding."""
-    r_big = max(0, int(round(float(rounding) - float(inner_gap))))
-    r_grp = max(0, int(round(r_big * 0.5))) if r_big > 0 else 0
-    r_ws = max(0, min(r_grp, max(1, r_grp - 1))) if r_big > 0 else 0
+    r = max(0.0, float(rounding))
+    if r <= 0.0:
+        return (0, 0, 0)
+    r_big = max(1, int(round(r - float(inner_gap))))
+    r_grp = max(1, int(round(r_big * 0.6))) if r_big > 1 else r_big
+    r_ws = max(1, r_grp)
     return (r_big, r_grp, r_ws)
 
 
-SUPER_ROUNDING, SUPER_ROUNDING_POWER = parse_visuals_lua_rounding()
+SUPER_ROUNDING = parse_visuals_lua_rounding()[0]
+SUPER_ROUNDING_POWER = DEFAULT_HYPR_ROUNDING_POWER
 BORDER_SIZE = 3.0
 # borders-plus-plus draws its extra border at the general border_size (border_size_1 = -1),
 # so the outer ring follows the configured border_size (3px by default).
@@ -432,13 +438,11 @@ def _extract_hypr_option_number(payload):
 
 
 def read_hyprland_rounding(visuals_path=None):
-    """Read live decoration:rounding & decoration:rounding_power from hyprctl, else visuals.lua."""
-    fallback_r, fallback_p = parse_visuals_lua_rounding(visuals_path)
+    """Read live decoration:rounding from hyprctl (else visuals.lua); keep circular Cairo arcs."""
+    fallback_r, _fallback_p = parse_visuals_lua_rounding(visuals_path)
     live_r = _extract_hypr_option_number(hyprctl_json(["getoption", "decoration:rounding"]))
-    live_p = _extract_hypr_option_number(hyprctl_json(["getoption", "decoration:rounding_power"]))
     rounding = fallback_r if live_r is None else max(0.0, min(24.0, live_r))
-    power = fallback_p if live_p is None else max(2.0, min(20.0, live_p))
-    return (rounding, power)
+    return (rounding, DEFAULT_HYPR_ROUNDING_POWER)
 
 
 def load_config(path=None, resolve_hyprland=False, visuals_path=None):
@@ -2568,7 +2572,7 @@ def _draw_superellipse_pill(
     # the gradient border centerline sits border_w / 2 outward and the outer ring sits ring_offset
     # further outward, keeping surface, gradient border, and outer black ring strictly concentric.
     border_radii = concentric_outer_radii(radii, border_w / 2.0)
-    pts = rounded_rect_points(x, y, w, h, border_radii, power=power, segments=16)
+    pts = rounded_rect_points(x, y, w, h, border_radii, power=power, segments=24)
     if not pts:
         return
 
@@ -2605,7 +2609,7 @@ def _draw_superellipse_pill(
     sy = y - (0.0 if vis_t else ext)
     sw = w + (0.0 if vis_l else ext) + (0.0 if vis_r else ext)
     sh = h + (0.0 if vis_t else ext) + (0.0 if vis_b else ext)
-    stroke_pts = rounded_rect_points(sx, sy, sw, sh, border_radii, power=power, segments=16)
+    stroke_pts = rounded_rect_points(sx, sy, sw, sh, border_radii, power=power, segments=24)
 
     if cfg.get("outer_border_ring", True) and ring_w > 0:
         ring_offset = (border_w / 2.0) + (ring_w / 2.0)
@@ -2616,7 +2620,7 @@ def _draw_superellipse_pill(
             sh + 2.0 * ring_offset,
             concentric_outer_radii(border_radii, ring_offset),
             power=power,
-            segments=16,
+            segments=24,
         )
         trace_path(outer_pts)
         cr.set_source_rgba(*OUTER_RING_COLOR)
