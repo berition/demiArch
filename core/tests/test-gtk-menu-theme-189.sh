@@ -43,7 +43,11 @@ render() {
       "$matugen_bin" -q -c "$cfg" image "$shared/wallpapers/demiarch-default.jpg" --source-color-index 0 > /dev/null 2>&1 || return 1
     [[ -s $out ]] && ! grep -q '{{' "$out"
   else
-    sed -E 's/\{\{colors\.[a-z_]+\.default\.hex\}\}/#336699/g' "$tpl" > "$out"
+    # Sample colors by role, so the dark background and light text checks below still mean
+    # something without matugen: surfaces and shadows dark, "on_" text colors light.
+    sed -E -e 's/\{\{colors\.on_[a-z_]+\.default\.hex\}\}/#e4e1e9/g' \
+      -e 's/\{\{colors\.(surface[a-z_]*|shadow)\.default\.hex\}\}/#131318/g' \
+      -e 's/\{\{colors\.[a-z_]+\.default\.hex\}\}/#336699/g' "$tpl" > "$out"
     ! grep -q '{{' "$out"
   fi
 }
