@@ -213,6 +213,35 @@ check "run: SIGTERM restores the cursor (#280)" 'cursor_hidden && cursor_restore
 bash "$ss" stop >/dev/null 2>&1
 check "stop: restores the cursor" 'cursor_restored'
 
+# Close animation: dismissing sets no_anim on every screensaver window before it is closed,
+# so Hyprland skips the close snapshot. The open animation is left alone: the screensaver
+# window rule does not set no_anim, and start does not set it either.
+rules=$hypr/rules.lua
+screensaver_rule() {
+  awk '/name = "screensaver"/ { on = 1 } on { print } on && /\}\)/ { exit }' "$rules"
+}
+touch "$MOCK/ss-windows"
+: > "$MOCK/hyprctl"
+bash "$ss" stop >/dev/null 2>&1
+check "stop: no_anim is set on every screensaver window before it closes" \
+  'grep -qF "hl.dsp.window.set_prop({ window = \"address:0x5a1\", prop = \"no_anim\", value = \"1\" })" "$MOCK/hyprctl" && grep -qF "hl.dsp.window.set_prop({ window = \"address:0x5a2\", prop = \"no_anim\", value = \"1\" })" "$MOCK/hyprctl"'
+check "stop: no_anim is not set on other windows" '! grep -q "0x111" "$MOCK/hyprctl"'
+: > "$MOCK/hyprctl"
+bash "$ss" start >/dev/null 2>&1
+check "start: the open animation is left alone (no no_anim on start)" '! grep -q "no_anim" "$MOCK/hyprctl"'
+check "rules: the screensaver window rule does not disable animations" \
+  'screensaver_rule | grep -q "name = \"screensaver\"" && ! screensaver_rule | grep -q "no_anim"'
+
+# Ending from inside the screensaver (mouse movement) goes through the same stop.
+touch "$MOCK/ss-active"
+printf '100, 100' > "$MOCK/cursor"
+: > "$MOCK/hyprctl"
+( sleep 1.6; printf '160, 100' > "$MOCK/cursor" ) &
+draw 6
+check "mouse: ending on mouse movement sets no_anim before the windows close" \
+  'grep -qF "prop = \"no_anim\", value = \"1\"" "$MOCK/hyprctl"'
+printf '100, 100' > "$MOCK/cursor"
+
 
 # ─────────────────────── native app-launcher daemon preservation ──
 ss_rt=$(mktemp -d)
