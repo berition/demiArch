@@ -824,7 +824,8 @@ EOF
     && [[ -L $stage/airootfs/usr/local/bin/demiarch-install ]] \
     && [[ -f $stage/airootfs/root/.zprofile && -f $stage/airootfs/etc/hostname ]] \
     && cmp -s "$repo/core/lib/wizard.sh" "$stage/airootfs/usr/local/lib/demiarch/wizard.sh" \
-    && [[ -f $stage/airootfs/etc/shadow ]]
+    && [[ -f $stage/airootfs/etc/shadow ]] \
+    && [[ $(cat $stage/airootfs/etc/demiarch-iso-build) =~ ^[0-9]+$ ]]
 }
 build_notices_a_releng_it_no_longer_understands() {
   local releng=$work/releng2 rc=0

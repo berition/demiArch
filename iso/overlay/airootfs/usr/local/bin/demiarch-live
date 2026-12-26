@@ -248,11 +248,26 @@ live_join_wifi() {
 
 # ───────────────────────────────────────────────────────────────── clock and signing keys ──
 # live_clock_sync: prefer NTP (systemd-timesyncd / NTS), then verified HTTPS Date, and only
-# fall back to an unverified (-k) HTTP Date header with a bounded maximum clock skew so an
-# unauthenticated response cannot jump the clock arbitrarily far.
+# fall back to an unverified (-k) HTTP Date header. Either HTTP Date is accepted only when it
+# is plausible: not before this ISO was built (or a fixed floor when that is unknown) and not
+# more than ten years after that, so an unauthenticated response cannot jump the clock to a
+# bogus date. The local clock is deliberately not the reference, because a dead RTC (1970) or
+# a clock months off is exactly the case this fallback exists for.
+#
+# live_clock_floor: the ISO build time that iso/build.sh records in /etc/demiarch-iso-build
+# (seconds since the epoch), else a fixed 2026-01-01 floor.
+live_clock_floor() {
+  local stamp=${LIVE_CLOCK_BUILD_FILE:-/etc/demiarch-iso-build} floor=''
+  if [[ -r $stamp ]]; then
+    floor=$(tr -d '[:space:]' < "$stamp" 2>/dev/null || true)
+  fi
+  # 2026-01-01 00:00:00 UTC, used when the stick carries no build time.
+  [[ $floor =~ ^[0-9]{9,}$ ]] || floor=1767225600
+  printf '%s\n' "$floor"
+}
+
 live_clock_sync() {
-  local i header verified=0 remote_epoch now_epoch skew
-  local max_skew=${LIVE_CLOCK_MAX_SKEW:-2592000}
+  local i header verified=0 remote_epoch floor ceiling
   timedatectl set-ntp true >>"$LIVE_LOG" 2>&1 || true
   for (( i = 0; i < 30; i++ )); do
     [[ $(timedatectl show -p NTPSynchronized --value 2>/dev/null) == yes ]] \
@@ -269,25 +284,21 @@ live_clock_sync() {
   fi
   [[ -n $header ]] || return 1
   remote_epoch=$(date -d "$header" +%s 2>/dev/null || true)
-  now_epoch=$(date +%s 2>/dev/null || true)
-  if [[ ! $remote_epoch =~ ^[0-9]+$ || ! $now_epoch =~ ^[0-9]+$ ]]; then
+  if [[ ! $remote_epoch =~ ^[0-9]+$ ]]; then
     live_log "ignoring unparseable HTTP Date header: $header"
     return 1
   fi
-  if (( remote_epoch >= now_epoch )); then
-    skew=$(( remote_epoch - now_epoch ))
-  else
-    skew=$(( now_epoch - remote_epoch ))
-  fi
-  if (( skew > max_skew )); then
-    live_log "refusing HTTP clock jump of ${skew}s (max ${max_skew}s): $header"
+  floor=$(live_clock_floor)
+  ceiling=$(( floor + 315360000 ))   # ten years of 365 days
+  if (( remote_epoch < floor || remote_epoch > ceiling )); then
+    live_log "refusing implausible HTTP Date $header (outside $floor..$ceiling)"
     return 1
   fi
   if date -u -s "$header" >>"$LIVE_LOG" 2>&1; then
     if (( verified )); then
       live_log "clock set from verified HTTPS header: $header"
     else
-      live_log "clock set from bounded HTTP header fallback: $header"
+      live_log "clock set from plausible HTTP header fallback: $header"
     fi
     return 0
   fi

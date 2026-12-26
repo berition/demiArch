@@ -187,10 +187,12 @@ main() {
     [[ ${DEMIARCH_GROK_BOT_SHA256,,} =~ ^[0-9a-f]{64}$ ]] \
       || fail "DEMIARCH_GROK_BOT_SHA256 is not a 64-character hex SHA-256"
     expected_sha=${DEMIARCH_GROK_BOT_SHA256,,}
-  elif [[ -n $feed_sha ]]; then
-    expected_sha=$feed_sha
   else
+    # A vendored pin for this exact version and commit wins over the feed's own hash.
     expected_sha=$(pkgbuild_known_sha "$here/PKGBUILD" "$version" "$commit" || true)
+    if [[ -z $expected_sha && -n $feed_sha ]]; then
+      expected_sha=$feed_sha
+    fi
   fi
   if [[ -n $expected_sha ]]; then
     if [[ $sha != "$expected_sha" ]]; then
