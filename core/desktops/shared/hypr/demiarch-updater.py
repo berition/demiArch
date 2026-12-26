@@ -862,7 +862,7 @@ class UpdaterWindow:
         self.update_cmd = update_cmd or [find_demiarch_cmd(), "update", "--yes"]
         updates_sh = find_updates_sh()
         self.refresh_cmd = refresh_cmd or ([updates_sh, "refresh"] if updates_sh else None)
-        self.logout_cmd = logout_cmd or ["hyprctl", "dispatch", "exit"]
+        self.logout_cmd = logout_cmd or ["hyprctl", "dispatch", "hl.dsp.exit()"]
         self.reboot_cmd = reboot_cmd or ["systemctl", "reboot"]
 
         self.state = "initial"

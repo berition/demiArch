@@ -118,7 +118,9 @@ exit 1
 MOCK
 chmod +x "$bin/ghostty"
 
-run_env=(env "PATH=$bin:$PATH" "XDG_CACHE_HOME=$work/cache" "XDG_RUNTIME_DIR=$work" "DEMIARCH_TOOLBOX_DIR=$tb" "DEMIARCH_STATE_FILE=$work/state.conf" "MOCK=$mock")
+# The terminal end prompt is under test. With a display set, updates.sh update opens the
+# native GTK updater instead of the Ghostty window, so hide the display here.
+run_env=(env -u DISPLAY -u WAYLAND_DISPLAY "PATH=$bin:$PATH" "XDG_CACHE_HOME=$work/cache" "XDG_RUNTIME_DIR=$work" "DEMIARCH_TOOLBOX_DIR=$tb" "DEMIARCH_STATE_FILE=$work/state.conf" "MOCK=$mock")
 
 reset_logs() { rm -f "$mock/hyprctl.log" "$mock/systemctl.log" "$mock/order" "$mock/out"; }
 
