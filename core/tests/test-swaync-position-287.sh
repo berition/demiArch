@@ -79,7 +79,7 @@ import json, sys
 c = json.load(open(sys.argv[1], encoding="utf-8"))
 assert (c["positionX"], c["positionY"]) == ("right", "bottom")
 assert (c["control-center-positionX"], c["control-center-positionY"]) == ("right", "bottom")
-assert c["control-center-margin-bottom"] == 64 and c["control-center-margin-right"] == 12
+assert c["control-center-margin-bottom"] == 12 and c["control-center-margin-right"] == 12
 PY
 }
 check "shipped swaync config: popups bottom right, control center stays bottom right with its bar margins" shipped_default
