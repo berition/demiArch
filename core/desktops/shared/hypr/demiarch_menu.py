@@ -1260,16 +1260,33 @@ def _define_menu_window(dg, Gdk, GLib, Gtk, Pango):
             ry = round(getattr(event, "y_root", 0.0))
             lx = getattr(event, "x", 0.0)
             ly = getattr(event, "y", 0.0)
-            if (lx or ly) and widget is not None and self.listbox is not None:
+            if (lx or ly) and widget is not None:
+                # Translate into toplevel window coordinates so coordinates stay
+                # invariant across scrolled viewport movement and never depend on
+                # Wayland x_root/y_root (which can be 0).
                 translated = widget.translate_coordinates(
-                    self.listbox, int(round(lx)), int(round(ly))
+                    self, int(round(lx)), int(round(ly))
                 )
                 if translated is not None:
                     return (translated[0], translated[1])
+                if self.listbox is not None:
+                    translated = widget.translate_coordinates(
+                        self.listbox, int(round(lx)), int(round(ly))
+                    )
+                    if translated is not None:
+                        return (translated[0], translated[1])
             return (rx, ry)
 
         def _on_listbox_motion(self, listbox, event):
-            coords = (int(round(event.x)), int(round(event.y)))
+            # Ignore events that bubbled up from a child row EventBox's input-only
+            # GdkWindow: their event.x/event.y are relative to that child EventBox
+            # (0..row_height), NOT the ListBox, so get_row_at_y(event.y) would
+            # always resolve to row 0.
+            ev_win = getattr(event, "window", None)
+            lb_win = listbox.get_window()
+            if ev_win is not None and lb_win is not None and ev_win != lb_win:
+                return False
+            coords = self._pointer_coords(listbox, event)
             if coords == self._last_pointer_root:
                 return False
             self._last_pointer_root = coords
@@ -1280,6 +1297,18 @@ def _define_menu_window(dg, Gdk, GLib, Gtk, Pango):
             return False
 
         def _on_row_pointer(self, widget, event, row):
+            # Ignore grab/ungrab synthetic crossing events.
+            mode = getattr(event, "mode", None)
+            if mode in (Gdk.CrossingMode.GRAB, Gdk.CrossingMode.UNGRAB):
+                return False
+            # When an event originates in the row's child EventBox input-only
+            # window and bubbles up to the Gtk.ListBoxRow, skip the duplicate on
+            # row so we don't translate EventBox-local coords as row-local coords.
+            if widget is row:
+                ev_win = getattr(event, "window", None)
+                row_win = row.get_window()
+                if ev_win is not None and row_win is not None and ev_win != row_win:
+                    return False
             # Follow the pointer only when it actually moved. Layout changes,
             # scrolling, or keyboard navigation can send crossing events with
             # unchanged coordinates; those must not undo keyboard selection.
@@ -1288,7 +1317,8 @@ def _define_menu_window(dg, Gdk, GLib, Gtk, Pango):
                 return False
             self._last_pointer_root = coords
             if row in self._rows and row.get_selectable():
-                self.listbox.select_row(row)
+                if self.listbox.get_selected_row() is not row:
+                    self.listbox.select_row(row)
             return False
 
         def _on_row_activated(self, _listbox, row):

@@ -312,6 +312,7 @@ class TestScriptEntryPointsAndWiring(unittest.TestCase):
             rules = fh.read()
         self.assertIn("^demiarch-menu$", rules)
         self.assertIn("^demiarch-menu-backdrop$", rules)
+        self.assertIn("^demiarch-app-launcher$", rules)
 
         with open(os.path.join(HYPR, "screensaver.sh"), encoding="utf-8") as fh:
             ss = fh.read()
@@ -881,6 +882,61 @@ finally:
         )
         self.assertEqual(res.returncode, 0, f"stdout={res.stdout}\nstderr={res.stderr}")
         self.assertIn("MENU_DAEMON_OK", res.stdout)
+
+
+    @unittest.skipUnless(
+        shutil.which("xvfb-run") and shutil.which("xdotool"),
+        "xvfb-run and xdotool required",
+    )
+    def test_real_pointer_motion_tracks_hovered_row_without_snapping_to_row_zero(self):
+        probe = r'''
+import os, subprocess, sys, time
+sys.path.insert(0, os.environ["HYPR_DIR"])
+os.environ["DEMIARCH_NO_LAYER_SHELL"] = "1"
+os.environ["DEMIARCH_MENU_NO_FOCUS_CLOSE"] = "1"
+import gi
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gtk
+import demiarch_menu as dm
+
+def flush(sec=0.08):
+    end = time.monotonic() + sec
+    while time.monotonic() < end:
+        while Gtk.events_pending():
+            Gtk.main_iteration_do(False)
+        time.sleep(0.01)
+
+dm.install_menu_css(force_reload=True)
+items = [
+    {"id": f"i{i}", "label": f"Item {i}"} for i in range(5)
+]
+win = dm.MenuWindow(items, title="Hover Test", anchor="southwest", width=360, searchable=True)
+win.show_all()
+win.move(60, 60)
+flush(0.2)
+ox, oy = win.get_window().get_origin()[1:]
+rows = win.listbox.get_children()
+for idx, r in enumerate(rows):
+    alloc = r.get_allocation()
+    tx, ty = r.translate_coordinates(win, alloc.width // 2, alloc.height // 2)
+    for dx in (0, 4, 8):
+        subprocess.run(["xdotool", "mousemove", str(ox + tx + dx), str(oy + ty)], check=True)
+        flush(0.05)
+        sel = win.listbox.get_selected_row()
+        assert sel is r, f"row {idx} dx={dx}: expected {idx}, got {rows.index(sel) if sel in rows else -1}"
+win.destroy()
+print("REAL_POINTER_HOVER_OK")
+'''
+        env = dict(os.environ, HYPR_DIR=HYPR)
+        res = subprocess.run(
+            ["xvfb-run", "-a", "-s", "-screen 0 1280x800x24", sys.executable, "-c", probe],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        self.assertEqual(res.returncode, 0, f"stdout={res.stdout}\nstderr={res.stderr}")
+        self.assertIn("REAL_POINTER_HOVER_OK", res.stdout)
 
 
 if __name__ == "__main__":

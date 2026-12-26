@@ -175,6 +175,7 @@ hl.layer_rule({ name = "launcher-backdrop-dim", match = { namespace = "^demiarch
 hl.layer_rule({ name = "bar-panel-backdrop-dim", match = { namespace = "^demiarch-bar-panel-backdrop$" }, dim_around = true, blur = true })
 hl.layer_rule({ name = "menu-backdrop-dim", match = { namespace = "^demiarch-menu-backdrop$" }, dim_around = true, blur = true })
 hl.layer_rule({ name = "menu-blur", match = { namespace = "^demiarch-menu$" }, blur = true, ignore_alpha = 0.3 })
+hl.layer_rule({ name = "app-launcher-blur", match = { namespace = "^demiarch-app-launcher$" }, blur = true, ignore_alpha = 0.3 })
 -- The bar opens and closes with a fade (layersIn/layersOut in visuals.lua). Naming the style on
 -- the bar's own rule keeps it a fade if the shared layer style ever changes, so a restart
 -- ("bar.sh restart", which demiarch update runs) fades the old bars out and the new ones in (#273).

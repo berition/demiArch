@@ -252,14 +252,15 @@ class TestRankingAndGeometry(unittest.TestCase):
 
     def test_anchor_geometry(self):
         radii_c, edges_c, bottom_c = mod.frame_geometry_for_anchor("center")
-        self.assertEqual(radii_c, (16.0, 16.0, 16.0, 16.0))
+        self.assertEqual(radii_c, (10.0, 10.0, 10.0, 10.0))
         self.assertTrue(all(edges_c.values()))
         self.assertFalse(bottom_c)
 
         radii_sw, edges_sw, bottom_sw = mod.frame_geometry_for_anchor("southwest")
-        self.assertEqual(radii_sw, (0.0, 16.0, 6.0, 0.0))
+        self.assertEqual(radii_sw, (0.0, 10.0, 0.0, 0.0))
         self.assertFalse(edges_sw["left"])
-        self.assertTrue(edges_sw["top"] and edges_sw["right"] and edges_sw["bottom"])
+        self.assertFalse(edges_sw["bottom"])
+        self.assertTrue(edges_sw["top"] and edges_sw["right"])
         self.assertTrue(bottom_sw)
 
 
@@ -921,7 +922,8 @@ ev_motion.y = float(alloc.y + alloc.height // 2)
 win._on_listbox_motion(win.listbox, ev_motion)
 assert win.listbox.get_selected_row() is target_row, "listbox motion did not follow cursor"
 
-# 7. EventBox inside each row receives pointer events with local coords even when root coords are 0.
+# 7. EventBox inside each row receives pointer events with local coords even when root coords are 0,
+# and a bubbled event from a child EventBox window must never snap _on_listbox_motion back to row 0.
 ev_box = sparse[1].get_child()
 assert isinstance(ev_box, Gtk.EventBox), type(ev_box)
 ev_box_motion = Gdk.Event.new(Gdk.EventType.MOTION_NOTIFY)
@@ -931,6 +933,20 @@ ev_box_motion.x = 25.0
 ev_box_motion.y = 12.0
 win._on_row_pointer(ev_box, ev_box_motion, sparse[1])
 assert win.listbox.get_selected_row() is sparse[1], "event_box motion did not follow cursor"
+
+# Simulate bubbling from a child GdkWindow (not listbox.get_window()) with small child-local y.
+class _FakeChildWinEvent:
+    window = object()
+    x = 25.0
+    y = 5.0
+    x_root = 0.0
+    y_root = 0.0
+win._on_listbox_motion(win.listbox, _FakeChildWinEvent())
+assert win.listbox.get_selected_row() is sparse[1], "bubbled child event snapped selection back to row 0"
+
+# Verify pure GTK3 CSS frame classes match demiarch_menu.py
+fctx = win.frame.get_style_context()
+assert fctx.has_class("launcher-frame") and fctx.has_class("southwest") and fctx.has_class("bottom-up")
 
 # 8. Switching anchor to center reverses back to top-down order.
 win.set_anchor("center")

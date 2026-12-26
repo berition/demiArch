@@ -61,10 +61,10 @@ CENTER_WIDTH = 640
 CENTER_HEIGHT = 460
 CORNER_WIDTH = 480
 CORNER_HEIGHT = 520
-BORDER_WIDTH = 3.0
-OUTER_RING_WIDTH = 3.0
-CORNER_BIG = 16.0
-CORNER_SMALL = 6.0
+BORDER_WIDTH = 2.0
+OUTER_RING_WIDTH = 0.0
+CORNER_BIG = 10.0
+CORNER_SMALL = 0.0
 ICON_SIZE = 28
 
 DEFAULT_PALETTE = {
@@ -662,48 +662,47 @@ def rank_apps(apps, query):
 
 
 def frame_geometry_for_anchor(anchor):
-    """Return (radii_tuple, visible_edges_dict, bottom_up) for an anchor.
+    """Return (radii_tuple, visible_edges_dict, bottom_up) matching demiarch_menu.py.
 
     radii_tuple is (top_left, top_right, bottom_right, bottom_left).
-    visible_edges_dict controls which sides draw the 3px black outer ring + gradient border.
+    visible_edges_dict matches demiarch_menu.py's per-anchor border-width edges.
     """
     a = anchor if anchor in VALID_ANCHORS else "center"
     bottom_up = a in SOUTH_ANCHORS
     if a == "southwest":
-        # Flush to the left screen edge, sitting right above the 44px bottom bar.
         return (
-            (0.0, CORNER_BIG, CORNER_SMALL, 0.0),
-            {"top": True, "right": True, "bottom": True, "left": False},
+            (0.0, CORNER_BIG, 0.0, 0.0),
+            {"top": True, "right": True, "bottom": False, "left": False},
             bottom_up,
         )
     if a == "southeast":
         return (
-            (CORNER_BIG, 0.0, 0.0, CORNER_SMALL),
-            {"top": True, "right": False, "bottom": True, "left": True},
+            (CORNER_BIG, 0.0, 0.0, 0.0),
+            {"top": True, "right": False, "bottom": False, "left": True},
             bottom_up,
         )
     if a == "northwest":
         return (
-            (0.0, CORNER_SMALL, CORNER_BIG, 0.0),
-            {"top": True, "right": True, "bottom": True, "left": False},
+            (0.0, 0.0, CORNER_BIG, 0.0),
+            {"top": False, "right": True, "bottom": True, "left": False},
             bottom_up,
         )
     if a == "northeast":
         return (
-            (CORNER_SMALL, 0.0, 0.0, CORNER_BIG),
-            {"top": True, "right": False, "bottom": True, "left": True},
+            (0.0, 0.0, 0.0, CORNER_BIG),
+            {"top": False, "right": False, "bottom": True, "left": True},
             bottom_up,
         )
     if a == "south":
         return (
-            (CORNER_BIG, CORNER_BIG, CORNER_SMALL, CORNER_SMALL),
-            {"top": True, "right": True, "bottom": True, "left": True},
+            (CORNER_BIG, CORNER_BIG, 0.0, 0.0),
+            {"top": True, "right": True, "bottom": False, "left": True},
             bottom_up,
         )
     if a == "north":
         return (
-            (CORNER_SMALL, CORNER_SMALL, CORNER_BIG, CORNER_BIG),
-            {"top": True, "right": True, "bottom": True, "left": True},
+            (0.0, 0.0, CORNER_BIG, CORNER_BIG),
+            {"top": False, "right": True, "bottom": True, "left": True},
             bottom_up,
         )
     if a == "west":
@@ -726,20 +725,59 @@ def frame_geometry_for_anchor(anchor):
 
 
 def build_launcher_css(palette):
-    """Build GTK3 CSS matching demiarch_menu.py & demiarch-bar's matugen theme."""
+    """Build GTK3 CSS matching demiarch_menu.py's matugen theme 1:1."""
     return f"""
 window.demiarch-launcher {{
   background-color: transparent;
   background-image: none;
+}}
+.demiarch-launcher .launcher-frame {{
+  background-color: {palette['surface']};
   color: {palette['text']};
+  border-style: solid;
+  border-color: alpha({palette['primary']}, 0.55);
+  border-width: 2px;
+  border-radius: 10px;
+  padding: 10px;
   font-family: "Maple Mono NF", "Noto Sans", sans-serif;
   font-style: italic;
-  font-size: 14px;
+  font-size: 11pt;
 }}
-.demiarch-launcher .launcher-frame-fallback {{
-  background-color: {palette['surface']};
-  border: 2px solid alpha({palette['primary']}, 0.55);
+.demiarch-launcher .launcher-frame.center {{
   border-radius: 10px;
+  border-width: 2px;
+}}
+.demiarch-launcher .launcher-frame.northwest {{
+  border-radius: 0 0 10px 0;
+  border-width: 0 2px 2px 0;
+}}
+.demiarch-launcher .launcher-frame.northeast {{
+  border-radius: 0 0 0 10px;
+  border-width: 0 0 2px 2px;
+}}
+.demiarch-launcher .launcher-frame.southwest {{
+  border-radius: 0 10px 0 0;
+  border-width: 2px 2px 0 0;
+}}
+.demiarch-launcher .launcher-frame.southeast {{
+  border-radius: 10px 0 0 0;
+  border-width: 2px 0 0 2px;
+}}
+.demiarch-launcher .launcher-frame.north {{
+  border-radius: 0 0 10px 10px;
+  border-width: 0 2px 2px 2px;
+}}
+.demiarch-launcher .launcher-frame.south {{
+  border-radius: 10px 10px 0 0;
+  border-width: 2px 2px 0 2px;
+}}
+.demiarch-launcher .launcher-frame.west {{
+  border-radius: 0 10px 10px 0;
+  border-width: 2px 2px 2px 0;
+}}
+.demiarch-launcher .launcher-frame.east {{
+  border-radius: 10px 0 0 10px;
+  border-width: 2px 0 2px 2px;
 }}
 .demiarch-launcher * {{
   min-height: 0;
@@ -748,9 +786,15 @@ window.demiarch-launcher {{
 }}
 .demiarch-launcher .launcher-search-box {{
   background-color: {palette['container']};
+  color: {palette['text']};
   border: 1px solid alpha({palette['primary']}, 0.35);
   border-radius: 7px;
-  padding: 4px 10px;
+  padding: 2px 10px;
+  margin-bottom: 6px;
+}}
+.demiarch-launcher .launcher-frame.bottom-up .launcher-search-box {{
+  margin-bottom: 0;
+  margin-top: 6px;
 }}
 .demiarch-launcher .launcher-search-box.focused {{
   border-color: {palette['primary']};
@@ -761,8 +805,8 @@ window.demiarch-launcher {{
   color: {palette['text']};
   caret-color: {palette['primary']};
   border: none;
-  padding: 5px 6px;
-  font-size: 14px;
+  padding: 4px 4px;
+  font-size: 11pt;
   font-style: italic;
 }}
 .demiarch-launcher .launcher-search-icon {{
@@ -771,7 +815,7 @@ window.demiarch-launcher {{
 }}
 .demiarch-launcher .launcher-count {{
   color: {palette['muted']};
-  font-size: 11px;
+  font-size: 9pt;
   padding-left: 8px;
 }}
 .demiarch-launcher scrolledwindow,
@@ -783,7 +827,7 @@ window.demiarch-launcher {{
   background-color: transparent;
   border: 1px solid transparent;
   border-radius: 7px;
-  padding: 6px 10px;
+  padding: 7px 10px;
   margin: 2px 0;
   transition: background-color 80ms ease, border-color 80ms ease;
 }}
@@ -802,13 +846,12 @@ window.demiarch-launcher {{
 }}
 .demiarch-launcher row.launcher-row .app-name {{
   color: {palette['text']};
-  font-size: 14px;
-  font-weight: 600;
+  font-weight: bold;
   font-style: italic;
 }}
 .demiarch-launcher row.launcher-row .app-desc {{
   color: {palette['muted']};
-  font-size: 11.5px;
+  font-size: 9.5pt;
   font-style: italic;
 }}
 .demiarch-launcher row.launcher-row:selected .app-name {{
@@ -954,88 +997,41 @@ def create_launcher_window(
     width = CENTER_WIDTH if anchor == "center" else CORNER_WIDTH
     height = CENTER_HEIGHT if anchor == "center" else CORNER_HEIGHT
 
-    class LauncherFrame(Gtk.EventBox):
-        """Outer frame drawing demiarch-bar's 3px black outer ring + 3px 45deg gradient."""
+    class LauncherFrame(Gtk.Box):
+        """Pure GTK3 CSS outer frame matching demiarch_menu.py 1:1."""
 
-        def __init__(self, initial_pal, initial_radii, initial_edges):
-            super().__init__()
+        def __init__(self, initial_pal, initial_radii, initial_edges, initial_anchor="center", initial_bottom_up=False):
+            super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=0)
             self._pal = dict(initial_pal)
             self._radii = initial_radii
             self._visible_edges = dict(initial_edges)
-            if cairo is not None:
-                self.set_visible_window(False)
-                self.set_app_paintable(True)
-                self.connect("draw", self._on_draw)
-            else:
-                self.get_style_context().add_class("launcher-frame-fallback")
+            self._anchor = initial_anchor
+            self._bottom_up = bool(initial_bottom_up)
+            ctx = self.get_style_context()
+            ctx.add_class("launcher-frame")
+            ctx.add_class(self._anchor)
+            if self._bottom_up:
+                ctx.add_class("bottom-up")
 
         def set_palette(self, new_pal):
             self._pal = dict(new_pal)
             self.queue_draw()
 
-        def update_geometry(self, new_radii, new_edges):
+        def update_geometry(self, new_radii, new_edges, new_anchor=None, new_bottom_up=None):
             self._radii = new_radii
             self._visible_edges = dict(new_edges)
+            ctx = self.get_style_context()
+            if new_anchor is not None and new_anchor != self._anchor:
+                ctx.remove_class(self._anchor)
+                self._anchor = new_anchor
+                ctx.add_class(self._anchor)
+            if new_bottom_up is not None and bool(new_bottom_up) != self._bottom_up:
+                self._bottom_up = bool(new_bottom_up)
+                if self._bottom_up:
+                    ctx.add_class("bottom-up")
+                else:
+                    ctx.remove_class("bottom-up")
             self.queue_draw()
-
-        def _on_draw(self, widget, cr):
-            alloc = widget.get_allocation()
-            w = float(alloc.width)
-            h = float(alloc.height)
-            if w <= 2 or h <= 2:
-                return False
-
-            edges = self._visible_edges
-            cur_radii = self._radii
-            cur_pal = self._pal
-
-            # Match demiarch_menu.py's dark card surface (#surface, opaque) and
-            # crisp 2px alpha(primary, 0.55) border with flush screen-edge clipping.
-            border_w = 2.0
-            pad = border_w / 2.0
-            inset_l = pad if edges["left"] else 0.0
-            inset_r = pad if edges["right"] else 0.0
-            inset_t = pad if edges["top"] else 0.0
-            inset_b = pad if edges["bottom"] else 0.0
-
-            x = inset_l
-            y = inset_t
-            bw = max(1.0, w - inset_l - inset_r)
-            bh = max(1.0, h - inset_t - inset_b)
-
-            # Clear backing to transparent so GTK theme background never bleeds through corners.
-            cr.save()
-            cr.set_operator(cairo.OPERATOR_CLEAR)
-            cr.paint()
-            cr.restore()
-
-            # Solid matugen @surface card fill matching demiarch_menu.py.
-            _rounded_rect_path(cr, x, y, bw, bh, cur_radii)
-            cr.set_source_rgba(*hex_to_rgba(cur_pal["surface"], 1.0))
-            cr.fill()
-
-            # Clip to hide borders on flush screen edges without corner notches.
-            cr.save()
-            clip_x = (x - pad) if edges["left"] else x
-            clip_y = (y - pad) if edges["top"] else y
-            clip_r = (x + bw + pad) if edges["right"] else (x + bw)
-            clip_b = (y + bh + pad) if edges["bottom"] else (y + bh)
-            cr.rectangle(clip_x, clip_y, max(0.0, clip_r - clip_x), max(0.0, clip_b - clip_y))
-            cr.clip()
-
-            ext = pad + border_w + 4.0
-            sx = x - (0.0 if edges["left"] else ext)
-            sy = y - (0.0 if edges["top"] else ext)
-            sw = bw + (0.0 if edges["left"] else ext) + (0.0 if edges["right"] else ext)
-            sh = bh + (0.0 if edges["top"] else ext) + (0.0 if edges["bottom"] else ext)
-
-            _rounded_rect_path(cr, sx, sy, sw, sh, cur_radii)
-            cr.set_source_rgba(*hex_to_rgba(cur_pal["primary"], 0.55))
-            cr.set_line_width(border_w)
-            cr.stroke()
-
-            cr.restore()
-            return False
 
     class AppLauncherWindow(Gtk.Window):
         def __init__(self):
@@ -1068,12 +1064,13 @@ def create_launcher_window(
             self.set_default_size(self._width, self._height)
             self.set_size_request(self._width, self._height)
 
-            self.frame = LauncherFrame(self.palette, radii, visible_edges)
+            self.frame = LauncherFrame(
+                self.palette, radii, visible_edges, initial_anchor=anchor, initial_bottom_up=bottom_up
+            )
             self.add(self.frame)
 
-            self.outer_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-            self._apply_outer_margins(visible_edges)
-            self.frame.add(self.outer_box)
+            self.outer_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+            self.frame.pack_start(self.outer_box, True, True, 0)
 
             # Search bar
             self.search_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
@@ -1143,11 +1140,8 @@ def create_launcher_window(
             return self._open
 
         def _apply_outer_margins(self, edges):
-            pad = 2
-            self.outer_box.set_margin_top(pad + 10 if edges["top"] else 10)
-            self.outer_box.set_margin_bottom(pad + 10 if edges["bottom"] else 10)
-            self.outer_box.set_margin_start(pad + 10 if edges["left"] else 10)
-            self.outer_box.set_margin_end(pad + 10 if edges["right"] else 10)
+            # Inner padding is handled by .launcher-frame CSS to match demiarch_menu.py 1:1.
+            pass
 
         def set_palette(self, new_palette):
             self.palette = dict(new_palette)
@@ -1170,8 +1164,7 @@ def create_launcher_window(
             self._width = CENTER_WIDTH if target == "center" else CORNER_WIDTH
             self._height = CENTER_HEIGHT if target == "center" else CORNER_HEIGHT
 
-            self.frame.update_geometry(new_radii, new_edges)
-            self._apply_outer_margins(new_edges)
+            self.frame.update_geometry(new_radii, new_edges, new_anchor=target, new_bottom_up=new_bottom_up)
             self.listbox.set_valign(Gtk.Align.END if new_bottom_up else Gtk.Align.START)
             self.empty_label.set_valign(Gtk.Align.END if new_bottom_up else Gtk.Align.START)
             if new_bottom_up:
@@ -1225,12 +1218,9 @@ def create_launcher_window(
                 if self.anchor == "center":
                     LayerShell.set_exclusive_zone(self, -1)
                 else:
-                    # exclusive_zone = 0 keeps anchored drawers cleanly above/below the 44px bar.
+                    # exclusive_zone = 0 keeps anchored drawers flush against the 44px bar,
+                    # matching demiarch_menu.py's placement.
                     LayerShell.set_exclusive_zone(self, 0)
-                    if self.anchor in ("southwest", "southeast", "south"):
-                        LayerShell.set_margin(self, LayerShell.Edge.BOTTOM, 4)
-                    elif self.anchor in ("northwest", "northeast", "north"):
-                        LayerShell.set_margin(self, LayerShell.Edge.TOP, 4)
 
                 if dg is not None:
                     monitor, _ = dg._monitor_for_pointer()
@@ -1260,9 +1250,9 @@ def create_launcher_window(
                 else:
                     x = geom.x + max(0, (geom.width - w) // 2)
                 if "south" in self.anchor:
-                    y = geom.y + max(0, geom.height - BAR_HEIGHT - 4 - h)
+                    y = geom.y + max(0, geom.height - BAR_HEIGHT - h)
                 elif "north" in self.anchor:
-                    y = geom.y + BAR_HEIGHT + 4
+                    y = geom.y + BAR_HEIGHT
                 else:
                     y = geom.y + max(0, (geom.height - h) // 2)
             self.move(x, y)
@@ -1434,16 +1424,33 @@ def create_launcher_window(
             ry = round(getattr(event, "y_root", 0.0))
             lx = getattr(event, "x", 0.0)
             ly = getattr(event, "y", 0.0)
-            if (lx or ly) and widget is not None and self.listbox is not None:
+            if (lx or ly) and widget is not None:
+                # Translate into toplevel window coordinates so coordinates stay
+                # invariant across scrolled viewport movement and never depend on
+                # Wayland x_root/y_root (which can be 0).
                 translated = widget.translate_coordinates(
-                    self.listbox, int(round(lx)), int(round(ly))
+                    self, int(round(lx)), int(round(ly))
                 )
                 if translated is not None:
                     return (translated[0], translated[1])
+                if self.listbox is not None:
+                    translated = widget.translate_coordinates(
+                        self.listbox, int(round(lx)), int(round(ly))
+                    )
+                    if translated is not None:
+                        return (translated[0], translated[1])
             return (rx, ry)
 
         def _on_listbox_motion(self, listbox, event):
-            coords = (int(round(event.x)), int(round(event.y)))
+            # Ignore events that bubbled up from a child row EventBox's input-only
+            # GdkWindow: their event.x/event.y are relative to that child EventBox
+            # (0..row_height), NOT the ListBox, so get_row_at_y(event.y) would
+            # always resolve to row 0.
+            ev_win = getattr(event, "window", None)
+            lb_win = listbox.get_window()
+            if ev_win is not None and lb_win is not None and ev_win != lb_win:
+                return False
+            coords = self._pointer_coords(listbox, event)
             if coords == self._last_pointer_root:
                 return False
             self._last_pointer_root = coords
@@ -1453,6 +1460,18 @@ def create_launcher_window(
             return False
 
         def _on_row_pointer(self, widget, event, row):
+            # Ignore grab/ungrab synthetic crossing events.
+            mode = getattr(event, "mode", None)
+            if mode in (Gdk.CrossingMode.GRAB, Gdk.CrossingMode.UNGRAB):
+                return False
+            # When an event originates in the row's child EventBox input-only
+            # window and bubbles up to the Gtk.ListBoxRow, skip the duplicate on
+            # row so we don't translate EventBox-local coords as row-local coords.
+            if widget is row:
+                ev_win = getattr(event, "window", None)
+                row_win = row.get_window()
+                if ev_win is not None and row_win is not None and ev_win != row_win:
+                    return False
             # Select the row under the pointer only when the pointer actually
             # moved, so crossing events with unchanged coordinates (layout
             # changes, scrolling) cannot undo keyboard navigation.
