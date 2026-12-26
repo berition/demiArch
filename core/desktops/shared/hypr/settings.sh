@@ -41,47 +41,64 @@ run_menu() {
 
 notify() { command -v notify-send >/dev/null && notify-send -a demiArch "Settings" "$1" 2>/dev/null; return 0; }
 
-# entry_get FILE KEY: the value of KEY in the [Desktop Entry] group, or nothing.
-entry_get() {
-  awk -v key="$2" '
-    /^[[:space:]]*\[/ { inside = ($0 ~ /^[[:space:]]*\[Desktop Entry\][[:space:]]*$/); next }
-    inside {
-      line = $0
-      sub(/^[[:space:]]+/, "", line)
-      if (index(line, key) == 1) {
-        rest = substr(line, length(key) + 1)
-        if (rest ~ /^[[:space:]]*=/) { sub(/^[[:space:]]*=[[:space:]]*/, "", rest); print rest; exit }
-      }
-    }
-  ' "$1"
-}
-
-# registry_ids: the registered IDs, in hub order.
-registry_ids() {
-  local file id order name
-  for file in "$registry"/demiarch-*.desktop; do
-    [[ -f $file ]] || continue
-    [[ $(entry_get "$file" Type) == Application ]] || continue
-    [[ $(entry_get "$file" Hidden) == true ]] && continue
-    [[ -n $(entry_get "$file" X-demiArch-Action) ]] || continue
-    id=$(basename "$file" .desktop); id=${id#demiarch-}
-    order=$(entry_get "$file" X-demiArch-Order)
-    [[ $order =~ ^[0-9]+$ ]] || order=9999
-    name=$(entry_get "$file" Name)
-    printf '%05d\t%s\t%s\n' "$order" "$name" "$id"
-  done | LC_ALL=C sort -t$'\t' -k1,1n -k2,2 | cut -f3
+# parse_desktop_entry FILE: parse the [Desktop Entry] group in pure bash (zero subprocess forks).
+# Populates _de_type, _de_hidden, _de_action, _de_order, _de_name, _de_comment, _de_icon, _de_keywords.
+parse_desktop_entry() {
+  local file=$1 line trimmed inside=0 key val
+  _de_type="" _de_hidden="" _de_action="" _de_order=""
+  _de_name="" _de_comment="" _de_icon="" _de_keywords=""
+  while IFS= read -r line || [[ -n $line ]]; do
+    line=${line%$'\r'}
+    line=${line#"${line%%[![:space:]]*}"}
+    if [[ $line == \[* ]]; then
+      trimmed=${line%"${line##*[![:space:]]}"}
+      if [[ $trimmed == "[Desktop Entry]" ]]; then
+        inside=1
+      else
+        (( inside )) && break
+        inside=0
+      fi
+      continue
+    fi
+    (( inside )) || continue
+    [[ $line == *=* ]] || continue
+    key=${line%%=*}
+    val=${line#*=}
+    key=${key%"${key##*[![:space:]]}"}
+    val=${val#"${val%%[![:space:]]*}"}
+    case $key in
+      Type)              [[ -z $_de_type ]]     && _de_type=$val ;;
+      Hidden)            [[ -z $_de_hidden ]]   && _de_hidden=$val ;;
+      X-demiArch-Action) [[ -z $_de_action ]]   && _de_action=$val ;;
+      X-demiArch-Order)  [[ -z $_de_order ]]    && _de_order=$val ;;
+      Name)              [[ -z $_de_name ]]     && _de_name=$val ;;
+      Comment)           [[ -z $_de_comment ]]  && _de_comment=$val ;;
+      Icon)              [[ -z $_de_icon ]]     && _de_icon=$val ;;
+      Keywords)          [[ -z $_de_keywords ]] && _de_keywords=$val ;;
+    esac
+  done < "$file"
 }
 
 registry_file() { printf '%s/demiarch-%s.desktop' "$registry" "$1"; }
 
 list_apps() {
-  local id file
-  while read -r id; do
-    [[ -n $id ]] || continue
-    file=$(registry_file "$id")
-    printf '%s	%s	%s	%s	%s
-' "$id" "$(entry_get "$file" Name)"       "$(entry_get "$file" Comment)" "$(entry_get "$file" Icon)" "$(entry_get "$file" Keywords)"
-  done < <(registry_ids)
+  local file base id order
+  for file in "$registry"/demiarch-*.desktop; do
+    [[ -f $file ]] || continue
+    parse_desktop_entry "$file"
+    [[ $_de_type == Application ]] || continue
+    [[ $_de_hidden == true ]] && continue
+    [[ -n $_de_action ]] || continue
+    base=${file##*/}
+    id=${base#demiarch-}
+    id=${id%.desktop}
+    order=$_de_order
+    [[ $order =~ ^[0-9]+$ ]] || order=9999
+    printf '%05d\t%s\t%s\t%s\t%s\t%s\n' \
+      "$order" "$_de_name" "$id" "$_de_comment" "$_de_icon" "$_de_keywords"
+  done | LC_ALL=C sort -t$'\t' -k1,1n -k2,2 | while IFS=$'\t' read -r _order name id comment icon keywords; do
+    printf '%s\t%s\t%s\t%s\t%s\n' "$id" "$name" "$comment" "$icon" "$keywords"
+  done
 }
 
 # launch_app ID: start the settings app ID.
@@ -90,7 +107,8 @@ launch_app() {
   [[ $id =~ ^[a-z0-9][a-z0-9-]*$ ]] || { echo "settings.sh: not a settings app id: $id" >&2; return 1; }
   file=$(registry_file "$id")
   [[ -f $file ]] || { echo "settings.sh: there is no settings app called $id" >&2; notify "There is no settings app called $id"; return 1; }
-  action=$(entry_get "$file" X-demiArch-Action)
+  parse_desktop_entry "$file"
+  action=$_de_action
   case $action in
     keys) local sheet=$invoked/cheatsheet.txt
           [[ -f $sheet ]] || sheet=${XDG_CONFIG_HOME:-$HOME/.config}/hypr/cheatsheet.txt

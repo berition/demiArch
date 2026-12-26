@@ -688,5 +688,189 @@ class TestAppLauncherDaemonDismissal(unittest.TestCase):
                     os.environ["XDG_RUNTIME_DIR"] = old_rt
 
 
+
+
+class TestBarOutwardsJitterAndDaemon(unittest.TestCase):
+    def test_settings_list_fast_pure_bash(self):
+        settings_sh = os.path.join(HYPR, "settings.sh")
+        t0 = time.monotonic()
+        res = subprocess.run(["bash", settings_sh, "list"], capture_output=True, text=True, check=True)
+        elapsed_ms = (time.monotonic() - t0) * 1000.0
+        lines = [ln for ln in res.stdout.splitlines() if ln.strip()]
+        self.assertGreaterEqual(len(lines), 5)
+        for ln in lines:
+            self.assertEqual(len(ln.split("\t")), 5)
+        # Pure-bash parser eliminates the ~200ms awk fork storm.
+        self.assertLess(elapsed_ms, 100.0, f"settings.sh list took {elapsed_ms:.1f}ms")
+
+    @unittest.skipUnless(shutil.which("xvfb-run"), "xvfb-run not installed")
+    def test_bar_outwards_layout_and_zero_filter_jitter(self):
+        probe = r'''
+import os, sys
+sys.path.insert(0, os.environ["HYPR_DIR"])
+import demiarch_menu as dm
+from gi.repository import Gdk, GLib, Gtk
+
+dm.install_menu_css()
+
+items = [
+    {"id": f"s{i}", "label": lbl, "subtitle": sub, "icon": "preferences-system"}
+    for i, (lbl, sub) in enumerate([
+        ("Appearance", "Wallpaper and colors"),
+        ("Bluetooth", "Wireless devices"),
+        ("Display", "Resolution and scaling"),
+        ("Keyboard", "Shortcuts"),
+        ("Network", "Wi-Fi and Ethernet"),
+        ("Notifications", "Do not disturb"),
+        ("Power", "Sleep and battery"),
+        ("Sound", "Volume and speakers"),
+        ("Startup", "Autostart apps"),
+        ("Title Bars", "Window chrome"),
+        ("Updates", "Update channel"),
+    ])
+]
+
+def pump(ms=120):
+    done = [False]
+    GLib.timeout_add(ms, lambda: (done.__setitem__(0, True), False)[1])
+    while not done[0]:
+        Gtk.main_iteration_do(True)
+
+# Bottom-bar anchor (southwest): header & search at bottom, items populate bottom-up, zero jitter on filter.
+win = dm.MenuWindow(items=items, title="Settings", anchor="southwest", width=420, searchable=True)
+win.show_all()
+pump(150)
+
+assert win.bottom_up is True
+assert win._rows[-1]._menu_item["id"] == "s0"
+assert win.listbox.get_selected_row() is win._rows[-1]
+
+# Header & search sit below the scroll list (closest to bottom bar).
+_, scroll_y = win.scroll.translate_coordinates(win, 0, 0)
+_, search_y = win.search_entry.translate_coordinates(win, 0, 0)
+_, header_y = win.header_box.translate_coordinates(win, 0, 0)
+assert scroll_y < search_y < header_y, f"unexpected vertical order: scroll={scroll_y}, search={search_y}, header={header_y}"
+
+a0 = win.get_allocation()
+p0 = win.get_position()
+
+# Filter down to 1 item: zero window resize or position jump, and item hugs bottom.
+win.search_entry.set_text("Ethernet")
+pump(120)
+a1 = win.get_allocation()
+p1 = win.get_position()
+assert (a0.width, a0.height) == (a1.width, a1.height), f"size jitter on filter: {a0.width}x{a0.height} -> {a1.width}x{a1.height}"
+assert p0 == p1, f"pos jitter on filter: {p0} -> {p1}"
+assert len(win._rows) == 1 and win._rows[0]._menu_item["id"] == "s4"
+_, only_y = win._rows[0].translate_coordinates(win, 0, 0)
+assert only_y + win._rows[0].get_allocation().height > search_y - 30, f"filtered item did not hug bottom: only_y={only_y}, search_y={search_y}"
+
+# Filter down to 0 items: still zero resize!
+win.search_entry.set_text("zzzzzzzz")
+pump(120)
+a2 = win.get_allocation()
+assert (a0.width, a0.height) == (a2.width, a2.height), f"size jitter on empty filter: {a0.width}x{a0.height} -> {a2.width}x{a2.height}"
+
+# Clear filter: still zero resize and back to primary selection at bottom.
+win.search_entry.set_text("")
+pump(120)
+a3 = win.get_allocation()
+assert (a0.width, a0.height) == (a3.width, a3.height), f"size jitter on clear: {a0.width}x{a0.height} -> {a3.width}x{a3.height}"
+assert win.listbox.get_selected_row() is win._rows[-1]
+win.destroy()
+
+# Top-bar anchor (northwest): header & search at top, items populate top-down.
+win_nw = dm.MenuWindow(items=items, title="Settings", anchor="northwest", width=420, searchable=True)
+win_nw.show_all()
+pump(120)
+assert win_nw.bottom_up is False
+assert win_nw._rows[0]._menu_item["id"] == "s0"
+assert win_nw.listbox.get_selected_row() is win_nw._rows[0]
+_, nw_header_y = win_nw.header_box.translate_coordinates(win_nw, 0, 0)
+_, nw_search_y = win_nw.search_entry.translate_coordinates(win_nw, 0, 0)
+_, nw_scroll_y = win_nw.scroll.translate_coordinates(win_nw, 0, 0)
+assert nw_header_y < nw_search_y < nw_scroll_y
+win_nw.destroy()
+print("MENU_LAYOUT_JITTER_OK")
+'''
+        env = os.environ.copy()
+        env["HYPR_DIR"] = HYPR
+        env["DEMIARCH_MENU_NO_FOCUS_CLOSE"] = "1"
+        res = subprocess.run(
+            ["xvfb-run", "-a", sys.executable, "-c", probe],
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=30,
+        )
+        self.assertEqual(res.returncode, 0, f"stdout={res.stdout}\nstderr={res.stderr}")
+        self.assertIn("MENU_LAYOUT_JITTER_OK", res.stdout)
+
+    @unittest.skipUnless(shutil.which("xvfb-run"), "xvfb-run not installed")
+    def test_resident_menu_daemon_open_toggle_replace_and_close_preserves_daemon(self):
+        probe = r'''
+import json, os, subprocess, sys, tempfile, time
+
+menu_py = os.environ["MENU_PY"]
+settings_sh = os.environ["SETTINGS_SH"]
+power_sh = os.environ["POWER_SH"]
+tmp_rt = tempfile.mkdtemp(prefix="menu-daemon-test-")
+env = dict(os.environ, XDG_RUNTIME_DIR=tmp_rt, DEMIARCH_MENU_NO_FOCUS_CLOSE="1")
+sock_path = os.path.join(tmp_rt, f"demiarch-menu-{os.getuid()}", "menu.sock")
+active_path = os.path.join(tmp_rt, f"demiarch-menu-{os.getuid()}", "active.json")
+
+daemon = subprocess.Popen([sys.executable, menu_py, "daemon"], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+try:
+    deadline = time.monotonic() + 5.0
+    while time.monotonic() < deadline and not os.path.exists(sock_path):
+        time.sleep(0.02)
+    assert os.path.exists(sock_path), "daemon socket did not appear"
+
+    # 1. Open Settings Hub via warm daemon
+    t0 = time.perf_counter()
+    p_set = subprocess.Popen(["bash", settings_sh, "--anchor", "southwest"], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    while not os.path.exists(active_path):
+        assert p_set.poll() is None, "settings exited early"
+        time.sleep(0.002)
+    open_ms = (time.perf_counter() - t0) * 1000.0
+    with open(active_path, encoding="utf-8") as fh:
+        act = json.load(fh)
+    assert act["menu_id"] == "settings" and act["daemon"] is True
+
+    # 2. Same menu toggles off cleanly while keeping daemon alive
+    r_tog = subprocess.run(["bash", settings_sh, "--anchor", "southwest"], env=env, capture_output=True, text=True, timeout=5)
+    assert r_tog.returncode == 0
+    p_set.wait(timeout=3)
+    assert not os.path.exists(active_path)
+    assert daemon.poll() is None, "daemon died on toggle"
+
+    # 3. Open Power then close via CLI: daemon stays alive
+    p_pow = subprocess.Popen(["bash", power_sh, "--anchor", "northeast"], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    while not os.path.exists(active_path):
+        time.sleep(0.002)
+    r_close = subprocess.run([sys.executable, menu_py, "close", "--json"], env=env, capture_output=True, text=True, check=True)
+    assert json.loads(r_close.stdout)["closed"] is True
+    p_pow.wait(timeout=3)
+    assert daemon.poll() is None, "daemon died on close"
+    print(f"MENU_DAEMON_OK open_ms={open_ms:.1f}")
+finally:
+    daemon.terminate()
+    daemon.wait(timeout=3)
+'''
+        env = os.environ.copy()
+        env["MENU_PY"] = MENU_PY
+        env["SETTINGS_SH"] = os.path.join(HYPR, "settings.sh")
+        env["POWER_SH"] = os.path.join(HYPR, "power.sh")
+        res = subprocess.run(
+            ["xvfb-run", "-a", sys.executable, "-c", probe],
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=30,
+        )
+        self.assertEqual(res.returncode, 0, f"stdout={res.stdout}\nstderr={res.stderr}")
+        self.assertIn("MENU_DAEMON_OK", res.stdout)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

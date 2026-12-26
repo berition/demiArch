@@ -8,6 +8,7 @@ bar launches.
 
 Usage:
   demiarch_menu.py run [OPTIONS]       open a menu and print the chosen item
+  demiarch_menu.py daemon              run the pre-warmed resident menu daemon
   demiarch_menu.py status [--json]     show active menu state and last action
   demiarch_menu.py last [--json]       show the last recorded menu action
   demiarch_menu.py close [--menu-id ID] close an open menu cleanly
@@ -23,24 +24,14 @@ import subprocess
 import sys
 import time
 
-# Load demiarch_gtk FIRST so libgtk-layer-shell is preloaded before GTK/libwayland-client.
 _HERE = os.path.dirname(os.path.realpath(__file__))
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
-try:
-    import demiarch_gtk as dg
-    from gi.repository import Gdk, GLib, Gtk, Pango
-    HAS_GTK = True
-except ImportError:
-    dg = None
-    Gdk = GLib = Gtk = Pango = None
-    HAS_GTK = False
-
 MENU_CLASS = "org.demiarch.menu"
 MENU_NAMESPACE = "demiarch-menu"
 MENU_BACKDROP_NAMESPACE = "demiarch-menu-backdrop"
-BAR_HEIGHT = dg.BAR_HEIGHT if dg is not None else 44
+BAR_HEIGHT = 44
 
 ANCHOR_ALIASES = {
     "": "center",
@@ -73,8 +64,11 @@ ANCHOR_EDGES = {
     "north": ("top",),
     "south": ("bottom",),
     "west": ("left",),
-    "east": ("right",),
+    "east": ("right"),
 }
+ANCHOR_EDGES["east"] = ("right",)
+
+BOTTOM_UP_ANCHORS = frozenset({"southwest", "southeast", "south"})
 
 DEFAULT_PALETTE = {
     "surface": "#131318",
@@ -89,6 +83,7 @@ DEFAULT_PALETTE = {
 MENU_CSS = """
 window.demiarch-menu-window {{
   background-color: transparent;
+  background-image: none;
 }}
 .demiarch-menu-frame {{
   background-color: {surface};
@@ -143,6 +138,13 @@ window.demiarch-menu-window {{
   border-bottom: 1px solid alpha({primary}, 0.22);
   margin-bottom: 6px;
 }}
+.demiarch-menu-frame.bottom-up .demiarch-menu-header {{
+  padding: 8px 6px 2px 6px;
+  border-bottom: none;
+  border-top: 1px solid alpha({primary}, 0.22);
+  margin-bottom: 0;
+  margin-top: 6px;
+}}
 .demiarch-menu-title {{
   color: {primary};
   font-weight: bold;
@@ -160,6 +162,10 @@ window.demiarch-menu-window {{
   padding: 6px 10px;
   margin-bottom: 6px;
   caret-color: {primary};
+}}
+.demiarch-menu-frame.bottom-up .demiarch-menu-search {{
+  margin-bottom: 0;
+  margin-top: 6px;
 }}
 .demiarch-menu-search:focus {{
   border-color: {primary};
@@ -271,6 +277,11 @@ def normalize_anchor(value):
     raise ValueError(f"unknown anchor/corner '{value}'")
 
 
+def is_bottom_up_anchor(anchor):
+    """True for bottom-bar anchors where menus populate upwards away from the bar."""
+    return normalize_anchor(anchor) in BOTTOM_UP_ANCHORS
+
+
 def compute_placement(anchor, width, height, bar_height=BAR_HEIGHT, monitor_geom=None):
     """Pure placement math for layer-shell edges, margins, and fallback (x, y).
 
@@ -319,6 +330,7 @@ def compute_placement(anchor, width, height, bar_height=BAR_HEIGHT, monitor_geom
         "fallback_x": x,
         "fallback_y": y,
         "max_height": max_height,
+        "bottom_up": norm in BOTTOM_UP_ANCHORS,
     }
 
 
@@ -339,6 +351,14 @@ def last_file():
 
 def lock_file():
     return os.path.join(state_dir(), "menu.lock")
+
+
+def daemon_socket_path():
+    return os.path.join(state_dir(), "menu.sock")
+
+
+def daemon_lock_file():
+    return os.path.join(state_dir(), "daemon.lock")
 
 
 def _now_iso():
@@ -394,16 +414,26 @@ def _terminate_pid(pid, timeout_s=0.5):
 
 
 def _close_rofi_if_open():
-    """Replace an open rofi app drawer when a native menu opens."""
+    """Replace an open rofi app drawer without spawning subprocesses."""
+    uid = os.getuid()
     try:
-        subprocess.run(
-            ["pkill", "-u", str(os.getuid()), "-x", "rofi"],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            check=False,
-        )
+        entries = os.listdir("/proc")
     except OSError:
-        pass
+        return
+    for name in entries:
+        if not name.isdigit():
+            continue
+        pid = int(name)
+        if pid == os.getpid():
+            continue
+        try:
+            if os.stat(f"/proc/{pid}").st_uid != uid:
+                continue
+            with open(f"/proc/{pid}/comm", "rb") as fh:
+                if fh.read().strip() == b"rofi":
+                    os.kill(pid, signal.SIGTERM)
+        except OSError:
+            continue
 
 
 def app_launcher_pidfile():
@@ -546,6 +576,65 @@ def close_app_launcher():
     return closed
 
 
+def _send_daemon_request(payload, timeout_s=None):
+    """Send a JSON request to the resident menu daemon; return parsed reply or None."""
+    sock_path = daemon_socket_path()
+    if not os.path.exists(sock_path):
+        return None
+    try:
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        sock.settimeout(0.35)
+        sock.connect(sock_path)
+        sock.settimeout(timeout_s)
+        data = (json.dumps(payload) + "\n").encode("utf-8")
+        sock.sendall(data)
+        sock.shutdown(socket.SHUT_WR)
+        chunks = []
+        while True:
+            chunk = sock.recv(65536)
+            if not chunk:
+                break
+            chunks.append(chunk)
+        sock.close()
+        raw = b"".join(chunks).decode("utf-8", "replace").strip()
+        return json.loads(raw) if raw else None
+    except (OSError, json.JSONDecodeError):
+        return None
+
+
+def _spawn_background_daemon():
+    """Start a detached resident menu daemon in the background so future opens are instant."""
+    if os.environ.get("DEMIARCH_MENU_NO_DAEMON") == "1":
+        return False
+    if os.environ.get("DEMIARCH_MENU_AUTO_DAEMON", "1") == "0":
+        return False
+    if not (os.environ.get("WAYLAND_DISPLAY") or os.environ.get("DISPLAY")):
+        return False
+    if _send_daemon_request({"cmd": "ping"}, timeout_s=0.15) is not None:
+        return True
+    env = os.environ.copy()
+    ld = env.get("LD_PRELOAD", "")
+    if ld:
+        kept = [tok for tok in ld.split(":") if tok and "libgtk-layer-shell" not in tok]
+        if kept:
+            env["LD_PRELOAD"] = ":".join(kept)
+        else:
+            env.pop("LD_PRELOAD", None)
+    try:
+        subprocess.Popen(
+            [sys.executable, os.path.realpath(__file__), "daemon"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+            close_fds=True,
+            env=env,
+        )
+        return True
+    except OSError:
+        return False
+
+
 def get_active_menu():
     data = _read_json(active_file())
     if not data:
@@ -590,7 +679,9 @@ def acquire_menu_slot(menu_id, title, anchor, toggle=True):
         if existing is not None:
             existing_pid = existing.get("pid")
             existing_id = existing.get("menu_id")
-            if existing_pid != os.getpid():
+            if existing.get("daemon"):
+                _send_daemon_request({"cmd": "close"}, timeout_s=0.5)
+            elif existing_pid != os.getpid():
                 _terminate_pid(existing_pid)
             try:
                 os.remove(active_file())
@@ -621,6 +712,11 @@ def release_menu_slot():
 
 
 def close_active_menu(menu_id=None):
+    # Try daemon socket first so closing an open menu never kills the resident daemon.
+    reply = _send_daemon_request({"cmd": "close", "menu_id": menu_id}, timeout_s=0.5)
+    if isinstance(reply, dict) and "closed" in reply:
+        if reply["closed"]:
+            return True
     with open(lock_file(), "w", encoding="utf-8") as lfh:
         fcntl.flock(lfh.fileno(), fcntl.LOCK_EX)
         existing = get_active_menu()
@@ -628,7 +724,8 @@ def close_active_menu(menu_id=None):
             return False
         if menu_id and existing.get("menu_id") != menu_id:
             return False
-        _terminate_pid(existing.get("pid"))
+        if not existing.get("daemon"):
+            _terminate_pid(existing.get("pid"))
         try:
             os.remove(active_file())
         except OSError:
@@ -720,12 +817,41 @@ def parse_stdin_items(text, fmt="auto"):
     return {}, normalize_items(rows)
 
 
+def _read_palette_fast():
+    """Read matugen colors from waybar/colors.css without importing GTK."""
+    import re
+    pal = dict(DEFAULT_PALETTE)
+    cfg = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
+    path = os.path.join(cfg, "waybar", "colors.css")
+    try:
+        with open(path, encoding="utf-8") as fh:
+            text = fh.read()
+    except (OSError, UnicodeDecodeError):
+        return pal
+    for name, value in re.findall(r"@define-color\s+([A-Za-z_]+)\s+(#[0-9a-fA-F]{6})\s*;", text):
+        if name in pal:
+            pal[name] = value
+    return pal
+
+
+def _colors_file_signature():
+    cfg = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
+    path = os.path.join(cfg, "waybar", "colors.css")
+    try:
+        st = os.stat(path)
+        return (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return None
+
+
 def build_menu_css(colors=None):
     pal = dict(DEFAULT_PALETTE)
-    if dg is not None and colors is None:
-        pal.update(dg.palette())
-    elif colors:
+    if colors is not None:
         pal.update(colors)
+    elif _GTK_CACHE.get("dg") is not None:
+        pal.update(_GTK_CACHE["dg"].palette())
+    else:
+        pal.update(_read_palette_fast())
     return MENU_CSS.format(**pal)
 
 
@@ -736,58 +862,109 @@ def _is_icon_name(icon):
     return all(ord(ch) < 128 for ch in icon) and ("-" in icon or icon.isalnum() or "_" in icon)
 
 
-class _MenuBackdrop:
-    """Fullscreen transparent layer-shell click catcher to dismiss the menu on outside click."""
-
-    def __init__(self, on_click):
-        self.on_click = on_click
-        self.windows = []
-        LayerShell = dg._layer_shell() if dg is not None else None
-        display = Gdk.Display.get_default() if Gdk is not None else None
-        if LayerShell is None or display is None or not LayerShell.is_supported():
-            return
-        for index in range(display.get_n_monitors()):
-            win = Gtk.Window()
-            win.set_app_paintable(True)
-            visual = win.get_screen().get_rgba_visual()
-            if visual:
-                win.set_visual(visual)
-            LayerShell.init_for_window(win)
-            LayerShell.set_namespace(win, MENU_BACKDROP_NAMESPACE)
-            LayerShell.set_layer(win, LayerShell.Layer.TOP)
-            LayerShell.set_exclusive_zone(win, -1)
-            LayerShell.set_keyboard_mode(win, LayerShell.KeyboardMode.NONE)
-            for edge in (
-                LayerShell.Edge.TOP,
-                LayerShell.Edge.BOTTOM,
-                LayerShell.Edge.LEFT,
-                LayerShell.Edge.RIGHT,
-            ):
-                LayerShell.set_anchor(win, edge, True)
-            monitor = display.get_monitor(index)
-            if monitor is not None:
-                LayerShell.set_monitor(win, monitor)
-            win.add(Gtk.DrawingArea())
-            win.add_events(Gdk.EventMask.BUTTON_PRESS_MASK)
-            win.connect("button-press-event", self._clicked)
-            win.connect("delete-event", lambda *_: True)
-            self.windows.append(win)
-
-    def _clicked(self, *_):
-        self.on_click()
-        return True
-
-    def show(self):
-        for win in self.windows:
-            win.show_all()
-
-    def destroy(self):
-        for win in self.windows:
-            win.destroy()
-        self.windows = []
+# Lazy GTK loader: CLI subcommands (status/last/close/--dry-run) and daemon clients
+# avoid the ~110ms PyGObject/GTK3 cold import completely.
+_GTK_CACHE = {}
+_CSS_PROVIDER = None
 
 
-if HAS_GTK:
+def _ensure_gtk():
+    if _GTK_CACHE:
+        return _GTK_CACHE
+    try:
+        # Load demiarch_gtk FIRST so libgtk-layer-shell is preloaded before GTK/libwayland-client.
+        import demiarch_gtk as _dg
+        from gi.repository import Gdk as _Gdk, GLib as _GLib, Gtk as _Gtk, Pango as _Pango
+        has_gtk = True
+    except ImportError:
+        _dg = None
+        _Gdk = _GLib = _Gtk = _Pango = None
+        has_gtk = False
+
+    _GTK_CACHE["dg"] = _dg
+    _GTK_CACHE["Gdk"] = _Gdk
+    _GTK_CACHE["GLib"] = _GLib
+    _GTK_CACHE["Gtk"] = _Gtk
+    _GTK_CACHE["Pango"] = _Pango
+    _GTK_CACHE["HAS_GTK"] = has_gtk
+    if _dg is not None:
+        global BAR_HEIGHT
+        BAR_HEIGHT = _dg.BAR_HEIGHT
+
+    if has_gtk:
+        _GTK_CACHE["_MenuBackdrop"] = _define_menu_backdrop(_dg, _Gdk, _Gtk)
+        _GTK_CACHE["MenuWindow"] = _define_menu_window(_dg, _Gdk, _GLib, _Gtk, _Pango)
+    else:
+        _GTK_CACHE["_MenuBackdrop"] = None
+        _GTK_CACHE["MenuWindow"] = None
+    return _GTK_CACHE
+
+
+def __getattr__(name):
+    if name in ("MenuWindow", "_MenuBackdrop", "HAS_GTK", "dg", "Gdk", "GLib", "Gtk", "Pango"):
+        cache = _ensure_gtk()
+        return cache[name]
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+
+def _define_menu_backdrop(dg, Gdk, Gtk):
+    class _MenuBackdrop:
+        """Fullscreen transparent layer-shell click catcher to dismiss the menu on outside click."""
+
+        def __init__(self, on_click):
+            self.on_click = on_click
+            self.windows = []
+            LayerShell = dg._layer_shell() if dg is not None else None
+            display = Gdk.Display.get_default() if Gdk is not None else None
+            if LayerShell is None or display is None or not LayerShell.is_supported():
+                return
+            for index in range(display.get_n_monitors()):
+                win = Gtk.Window()
+                win.set_app_paintable(True)
+                visual = win.get_screen().get_rgba_visual()
+                if visual:
+                    win.set_visual(visual)
+                LayerShell.init_for_window(win)
+                LayerShell.set_namespace(win, MENU_BACKDROP_NAMESPACE)
+                LayerShell.set_layer(win, LayerShell.Layer.TOP)
+                LayerShell.set_exclusive_zone(win, -1)
+                LayerShell.set_keyboard_mode(win, LayerShell.KeyboardMode.NONE)
+                for edge in (
+                    LayerShell.Edge.TOP,
+                    LayerShell.Edge.BOTTOM,
+                    LayerShell.Edge.LEFT,
+                    LayerShell.Edge.RIGHT,
+                ):
+                    LayerShell.set_anchor(win, edge, True)
+                monitor = display.get_monitor(index)
+                if monitor is not None:
+                    LayerShell.set_monitor(win, monitor)
+                win.add(Gtk.DrawingArea())
+                win.add_events(Gdk.EventMask.BUTTON_PRESS_MASK)
+                win.connect("button-press-event", self._clicked)
+                win.connect("delete-event", lambda *_: True)
+                self.windows.append(win)
+
+        def _clicked(self, *_):
+            self.on_click()
+            return True
+
+        def show(self):
+            for win in self.windows:
+                win.show_all()
+
+        def destroy(self):
+            for win in self.windows:
+                win.destroy()
+            self.windows = []
+
+    return _MenuBackdrop
+
+
+def _define_menu_window(dg, Gdk, GLib, Gtk, Pango):
+    _MenuBackdrop = _GTK_CACHE["_MenuBackdrop"]
+
     class MenuWindow(Gtk.Window):
         """Native GTK3 + gtk-layer-shell popup menu."""
 
@@ -800,6 +977,7 @@ if HAS_GTK:
             width=320,
             searchable=False,
             placeholder="Search...",
+            on_finish=None,
         ):
             super().__init__(title=title)
             self.all_items = normalize_items(items)
@@ -807,6 +985,7 @@ if HAS_GTK:
             self.menu_title = title
             self.menu_subtitle = subtitle
             self.anchor = normalize_anchor(anchor)
+            self.bottom_up = is_bottom_up_anchor(self.anchor)
             self.menu_width = max(200, int(width))
             self.searchable = bool(searchable)
             self.placeholder = placeholder
@@ -816,6 +995,10 @@ if HAS_GTK:
             self._backdrop = None
             self._rows = []
             self._last_pointer_root = None
+            self._on_finish = on_finish
+            self._finished = False
+            self._locked_scroll_height = None
+            self._locked_window_height = None
 
             self.set_decorated(False)
             self.set_resizable(False)
@@ -831,8 +1014,12 @@ if HAS_GTK:
             frame = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
             frame.get_style_context().add_class("demiarch-menu-frame")
             frame.get_style_context().add_class(self.anchor)
+            if self.bottom_up:
+                frame.get_style_context().add_class("bottom-up")
+            self.frame = frame
             self.add(frame)
 
+            self.header_box = None
             if self.menu_title or self.menu_subtitle:
                 header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
                 header.get_style_context().add_class("demiarch-menu-header")
@@ -844,7 +1031,7 @@ if HAS_GTK:
                     s_lbl = Gtk.Label(label=self.menu_subtitle, xalign=1)
                     s_lbl.get_style_context().add_class("demiarch-menu-subtitle")
                     header.pack_end(s_lbl, False, False, 0)
-                frame.pack_start(header, False, False, 0)
+                self.header_box = header
 
             self.search_entry = None
             if self.searchable:
@@ -852,7 +1039,6 @@ if HAS_GTK:
                 entry.set_placeholder_text(self.placeholder)
                 entry.get_style_context().add_class("demiarch-menu-search")
                 entry.connect("changed", self._on_search_changed)
-                frame.pack_start(entry, False, False, 0)
                 self.search_entry = entry
 
             self.scroll = Gtk.ScrolledWindow()
@@ -863,15 +1049,35 @@ if HAS_GTK:
             self.listbox = Gtk.ListBox()
             self.listbox.set_selection_mode(Gtk.SelectionMode.SINGLE)
             self.listbox.set_activate_on_single_click(True)
+            self.listbox.set_valign(Gtk.Align.END if self.bottom_up else Gtk.Align.START)
             self.listbox.get_style_context().add_class("demiarch-menu-list")
             self.listbox.connect("row-activated", self._on_row_activated)
+            self.listbox.add_events(
+                Gdk.EventMask.POINTER_MOTION_MASK | Gdk.EventMask.ENTER_NOTIFY_MASK
+            )
+            self.listbox.connect("motion-notify-event", self._on_listbox_motion)
             self.scroll.add(self.listbox)
-            frame.pack_start(self.scroll, True, True, 0)
 
             self.empty_label = Gtk.Label(label="No matching items")
             self.empty_label.get_style_context().add_class("demiarch-menu-empty")
-            self.empty_label.set_no_show_all(True)
-            frame.pack_start(self.empty_label, False, False, 0)
+            self.empty_label.set_valign(Gtk.Align.END if self.bottom_up else Gtk.Align.START)
+            self.listbox.set_placeholder(self.empty_label)
+            self.empty_label.show()
+
+            # Bar-outwards packing: bottom-bar anchors place header & search closest to
+            # the bottom bar with the list growing upwards away from the bar.
+            if self.bottom_up:
+                frame.pack_start(self.scroll, True, True, 0)
+                if self.search_entry is not None:
+                    frame.pack_start(self.search_entry, False, False, 0)
+                if self.header_box is not None:
+                    frame.pack_start(self.header_box, False, False, 0)
+            else:
+                if self.header_box is not None:
+                    frame.pack_start(self.header_box, False, False, 0)
+                if self.search_entry is not None:
+                    frame.pack_start(self.search_entry, False, False, 0)
+                frame.pack_start(self.scroll, True, True, 0)
 
             self.connect("key-press-event", self._on_key_press)
             self.connect("focus-out-event", self._on_focus_out)
@@ -928,12 +1134,13 @@ if HAS_GTK:
 
             event_box = Gtk.EventBox()
             event_box.set_visible_window(False)
+            event_box.set_above_child(True)
             event_box.add(box)
             event_box.add_events(Gdk.EventMask.ENTER_NOTIFY_MASK | Gdk.EventMask.POINTER_MOTION_MASK)
             event_box.connect("enter-notify-event", self._on_row_pointer, row)
             event_box.connect("motion-notify-event", self._on_row_pointer, row)
             row.add(event_box)
-            # Also catch the pointer over the row's own padding and border.
+            # Also catch events directly on the row (and synthetic test emissions).
             row.add_events(Gdk.EventMask.ENTER_NOTIFY_MASK | Gdk.EventMask.POINTER_MOTION_MASK)
             row.connect("enter-notify-event", self._on_row_pointer, row)
             row.connect("motion-notify-event", self._on_row_pointer, row)
@@ -950,30 +1157,66 @@ if HAS_GTK:
             row.add(sep)
             return row
 
+        def _scroll_to_anchor_edge(self):
+            vadj = self.scroll.get_vadjustment()
+            if vadj is None:
+                return False
+            if self.bottom_up:
+                target = max(0.0, vadj.get_upper() - vadj.get_page_size())
+            else:
+                target = 0.0
+            vadj.set_value(target)
+            return False
+
+        def _scroll_row_into_view(self, row):
+            if row is None:
+                return
+            vadj = self.scroll.get_vadjustment()
+            if vadj is None:
+                return
+            alloc = row.get_allocation()
+            if alloc.height <= 0:
+                return
+            top = float(alloc.y)
+            bottom = top + float(alloc.height)
+            cur = vadj.get_value()
+            page = vadj.get_page_size()
+            if top < cur:
+                vadj.set_value(top)
+            elif bottom > cur + page:
+                vadj.set_value(max(0.0, bottom - page))
+
         def _populate(self, items):
             for child in self.listbox.get_children():
                 self.listbox.remove(child)
             self._rows = []
             self.visible_items = list(items)
-            for item in self.visible_items:
-                if item["separator_before"]:
-                    self.listbox.add(self._build_separator_row())
-                row = self._build_row(item)
-                self.listbox.add(row)
-                self._rows.append(row)
+            if self.bottom_up:
+                # Reverse visual order so primary item (#0) sits at the bottom closest to the bar.
+                for item in reversed(self.visible_items):
+                    row = self._build_row(item)
+                    self.listbox.add(row)
+                    self._rows.append(row)
+                    if item["separator_before"]:
+                        self.listbox.add(self._build_separator_row())
+            else:
+                for item in self.visible_items:
+                    if item["separator_before"]:
+                        self.listbox.add(self._build_separator_row())
+                    row = self._build_row(item)
+                    self.listbox.add(row)
+                    self._rows.append(row)
             self.listbox.show_all()
             if self._rows:
-                self.empty_label.hide()
-                self.scroll.show()
-                default_idx = 0
+                default_logical = 0
                 for i, item in enumerate(self.visible_items):
                     if item["active"]:
-                        default_idx = i
+                        default_logical = i
                         break
-                self.select_index(default_idx)
-            else:
-                self.scroll.hide()
-                self.empty_label.show()
+                visual_idx = (len(self._rows) - 1 - default_logical) if self.bottom_up else default_logical
+                self.select_index(visual_idx)
+            self._scroll_to_anchor_edge()
+            GLib.idle_add(self._scroll_to_anchor_edge)
 
         def select_index(self, index):
             if not self._rows:
@@ -981,6 +1224,7 @@ if HAS_GTK:
             index = index % len(self._rows)
             row = self._rows[index]
             self.listbox.select_row(row)
+            self._scroll_row_into_view(row)
             return row._menu_item
 
         def current_index(self):
@@ -1011,11 +1255,35 @@ if HAS_GTK:
             self.cancelled = True
             self.close()
 
-        def _on_row_pointer(self, _widget, event, row):
+        def _pointer_coords(self, widget, event):
+            rx = round(getattr(event, "x_root", 0.0))
+            ry = round(getattr(event, "y_root", 0.0))
+            lx = getattr(event, "x", 0.0)
+            ly = getattr(event, "y", 0.0)
+            if (lx or ly) and widget is not None and self.listbox is not None:
+                translated = widget.translate_coordinates(
+                    self.listbox, int(round(lx)), int(round(ly))
+                )
+                if translated is not None:
+                    return (translated[0], translated[1])
+            return (rx, ry)
+
+        def _on_listbox_motion(self, listbox, event):
+            coords = (int(round(event.x)), int(round(event.y)))
+            if coords == self._last_pointer_root:
+                return False
+            self._last_pointer_root = coords
+            row = listbox.get_row_at_y(int(event.y))
+            if row is not None and row in self._rows and row.get_selectable():
+                if self.listbox.get_selected_row() is not row:
+                    self.listbox.select_row(row)
+            return False
+
+        def _on_row_pointer(self, widget, event, row):
             # Follow the pointer only when it actually moved. Layout changes,
             # scrolling, or keyboard navigation can send crossing events with
             # unchanged coordinates; those must not undo keyboard selection.
-            coords = (round(event.x_root), round(event.y_root))
+            coords = self._pointer_coords(widget, event)
             if coords == self._last_pointer_root:
                 return False
             self._last_pointer_root = coords
@@ -1043,11 +1311,17 @@ if HAS_GTK:
             if key in (Gdk.KEY_Up, Gdk.KEY_KP_Up, Gdk.KEY_ISO_Left_Tab):
                 self.move_selection(-1)
                 return True
-            if key == Gdk.KEY_Home:
-                self.select_index(0)
+            if key == Gdk.KEY_Page_Down:
+                self.move_selection(6)
+                return True
+            if key == Gdk.KEY_Page_Up:
+                self.move_selection(-6)
+                return True
+            if key == Gdk.KEY_Home and self._rows:
+                self.select_index(len(self._rows) - 1 if self.bottom_up else 0)
                 return True
             if key == Gdk.KEY_End and self._rows:
-                self.select_index(len(self._rows) - 1)
+                self.select_index(0 if self.bottom_up else len(self._rows) - 1)
                 return True
             if key in (Gdk.KEY_Return, Gdk.KEY_KP_Enter):
                 self.activate_selected()
@@ -1075,22 +1349,43 @@ if HAS_GTK:
                 self.cancel()
             return False
 
+        def _lock_geometry(self, max_height):
+            """Lock scroll and window height once from initial items to prevent filter jitter."""
+            max_scroll = max(80, min(520, max_height - 96))
+            _min_list_h, nat_list_h = self.listbox.get_preferred_height_for_width(
+                max(160, self.menu_width - 24)
+            )
+            locked_scroll = min(max_scroll, max(48, nat_list_h))
+            self._locked_scroll_height = locked_scroll
+            self.scroll.set_propagate_natural_height(False)
+            self.scroll.set_min_content_height(locked_scroll)
+            self.scroll.set_max_content_height(locked_scroll)
+            self.scroll.set_size_request(-1, locked_scroll)
+            _min_win_h, nat_win_h = self.get_preferred_height_for_width(self.menu_width)
+            locked_win = max(80, min(max_height, nat_win_h))
+            self._locked_window_height = locked_win
+            self.set_size_request(self.menu_width, locked_win)
+            self.set_default_size(self.menu_width, locked_win)
+            return locked_win
+
         def _place(self):
             if self._placed:
                 return
             monitor, _ = dg._monitor_for_pointer() if dg is not None else (None, 0)
             geom = monitor.get_geometry() if monitor is not None else None
             geom_tuple = (geom.x, geom.y, geom.width, geom.height) if geom is not None else None
-            _min_h, nat_h = self.get_preferred_height_for_width(self.menu_width)
-            placement = compute_placement(self.anchor, self.menu_width, max(nat_h, 80), BAR_HEIGHT, geom_tuple)
-            self.scroll.set_max_content_height(min(520, placement["max_height"] - 96))
+            probe = compute_placement(self.anchor, self.menu_width, 200, BAR_HEIGHT, geom_tuple)
+            locked_h = self._lock_geometry(probe["max_height"])
+            placement = compute_placement(
+                self.anchor, self.menu_width, locked_h, BAR_HEIGHT, geom_tuple
+            )
 
             LayerShell = dg._layer_shell() if dg is not None else None
             if LayerShell is not None and LayerShell.is_supported():
                 LayerShell.init_for_window(self)
                 LayerShell.set_namespace(self, MENU_NAMESPACE)
                 LayerShell.set_layer(self, LayerShell.Layer.OVERLAY)
-                LayerShell.set_exclusive_zone(self, -1)
+                LayerShell.set_exclusive_zone(self, -1 if self.anchor == "center" else 0)
                 LayerShell.set_keyboard_mode(self, LayerShell.KeyboardMode.EXCLUSIVE)
                 edge_map = {
                     "top": LayerShell.Edge.TOP,
@@ -1122,27 +1417,42 @@ if HAS_GTK:
                 self.search_entry.grab_focus()
             else:
                 self.grab_focus()
+            self._scroll_to_anchor_edge()
+            GLib.idle_add(self._scroll_to_anchor_edge)
 
         def _on_destroy(self, *_):
             if self._backdrop is not None:
                 self._backdrop.destroy()
                 self._backdrop = None
-            if Gtk.main_level() > 0:
-                Gtk.main_quit()
+            if not self._finished:
+                self._finished = True
+                if self._on_finish is not None:
+                    self._on_finish(self)
+                elif Gtk.main_level() > 0:
+                    Gtk.main_quit()
+
+    return MenuWindow
 
 
-def install_menu_css():
-    if not HAS_GTK:
+def install_menu_css(force_reload=False):
+    global _CSS_PROVIDER
+    cache = _ensure_gtk()
+    if not cache["HAS_GTK"]:
         return None
+    dg = cache["dg"]
+    Gdk = cache["Gdk"]
+    Gtk = cache["Gtk"]
     dg.init(MENU_CLASS)
-    provider = Gtk.CssProvider()
-    provider.load_from_data(build_menu_css().encode("utf-8"))
-    screen = Gdk.Screen.get_default()
-    if screen is not None:
-        Gtk.StyleContext.add_provider_for_screen(
-            screen, provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 1
-        )
-    return provider
+    if _CSS_PROVIDER is None:
+        _CSS_PROVIDER = Gtk.CssProvider()
+        screen = Gdk.Screen.get_default()
+        if screen is not None:
+            Gtk.StyleContext.add_provider_for_screen(
+                screen, _CSS_PROVIDER, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 1
+            )
+    if force_reload or _CSS_PROVIDER is not None:
+        _CSS_PROVIDER.load_from_data(build_menu_css().encode("utf-8"))
+    return _CSS_PROVIDER
 
 
 def _format_selection(item, fmt):
@@ -1158,13 +1468,14 @@ def _format_selection(item, fmt):
 def cmd_status(as_json=False):
     active = get_active_menu()
     last = _read_json(last_file())
+    daemon_ping = _send_daemon_request({"cmd": "ping"}, timeout_s=0.15)
     payload = {
         "open": active is not None,
         "active": active,
         "last": last,
         "state_dir": state_dir(),
-        "has_gtk": HAS_GTK,
-        "layer_shell_preloaded": bool(dg.LAYER_SHELL_PRELOADED) if dg is not None else False,
+        "daemon_running": daemon_ping is not None,
+        "daemon_pid": daemon_ping.get("pid") if isinstance(daemon_ping, dict) else None,
     }
     if as_json:
         print(json.dumps(payload, indent=2))
@@ -1178,20 +1489,19 @@ def cmd_status(as_json=False):
         print(f"last: {last.get('menu_id')} ({last.get('outcome')}{extra}) at {last.get('timestamp')}")
     else:
         print("last: none")
-    print(f"state_dir: {state_dir()}")
     return 0
 
 
 def cmd_last(as_json=False):
     last = _read_json(last_file())
     if as_json:
-        print(json.dumps(last))
+        print(json.dumps(last or {}, indent=2))
         return 0
     if not last:
         print("none")
         return 0
-    extra = f" selected={last.get('selected_id')}" if last.get("selected_id") is not None else ""
-    print(f"{last.get('timestamp')} {last.get('menu_id')} {last.get('outcome')}{extra}")
+    extra = f" -> {last.get('selected_id')}" if last.get("selected_id") is not None else ""
+    print(f"{last.get('menu_id')} ({last.get('outcome')}{extra}) at {last.get('timestamp')}")
     return 0
 
 
@@ -1201,6 +1511,245 @@ def cmd_close(menu_id=None, as_json=False):
         print(json.dumps({"closed": closed, "menu_id": menu_id}))
     else:
         print("closed" if closed else "none")
+    return 0
+
+
+def cmd_daemon():
+    """Run the pre-warmed GTK3 resident menu daemon listening on state_dir()/menu.sock."""
+    cache = _ensure_gtk()
+    if not cache["HAS_GTK"]:
+        print("demiarch_menu: GTK3 / python-gobject is not available", file=sys.stderr)
+        return 1
+
+    GLib = cache["GLib"]
+    Gtk = cache["Gtk"]
+    MenuWindow = cache["MenuWindow"]
+
+    lock_fh = open(daemon_lock_file(), "w", encoding="utf-8")
+    try:
+        fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        lock_fh.close()
+        return 0
+
+    sock_path = daemon_socket_path()
+    try:
+        os.unlink(sock_path)
+    except OSError:
+        pass
+
+    server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    server.bind(sock_path)
+    os.chmod(sock_path, 0o600)
+    server.listen(16)
+    server.setblocking(False)
+
+    install_menu_css(force_reload=True)
+    color_sig = [_colors_file_signature()]
+
+    current = {"win": None, "conn": None, "spec": None, "output": "id", "reason": None}
+
+    def _reply_and_close(conn, payload):
+        if conn is None:
+            return
+        try:
+            conn.sendall((json.dumps(payload) + "\n").encode("utf-8"))
+        except OSError:
+            pass
+        try:
+            conn.close()
+        except OSError:
+            pass
+
+    def _clear_active_if_ours():
+        data = _read_json(active_file())
+        if data and data.get("pid") == os.getpid():
+            try:
+                os.remove(active_file())
+            except OSError:
+                pass
+
+    def _dismiss_current(reason="closed"):
+        win = current["win"]
+        if win is None:
+            return False
+        current["reason"] = reason
+        win.cancel()
+        return True
+
+    def _on_window_finish(win):
+        if current["win"] is not win:
+            return
+        conn = current["conn"]
+        spec = current["spec"]
+        out_fmt = current["output"]
+        reason = current["reason"]
+        current["win"] = None
+        current["conn"] = None
+        current["spec"] = None
+        current["reason"] = None
+        _clear_active_if_ours()
+
+        if win.selected_item is not None and reason is None:
+            record_last(
+                spec["menu_id"], spec["title"], spec["anchor"], "selected", win.selected_item
+            )
+            _reply_and_close(conn, {
+                "outcome": "selected",
+                "output": _format_selection(win.selected_item, out_fmt),
+                "item": win.selected_item,
+            })
+        else:
+            outcome = reason or "cancelled"
+            record_last(spec["menu_id"], spec["title"], spec["anchor"], outcome)
+            _reply_and_close(conn, {"outcome": outcome})
+
+    def _maybe_reload_css():
+        sig = _colors_file_signature()
+        if sig != color_sig[0]:
+            color_sig[0] = sig
+            install_menu_css(force_reload=True)
+
+    def _handle_client(conn):
+        try:
+            conn.settimeout(1.0)
+            chunks = []
+            while True:
+                chunk = conn.recv(65536)
+                if not chunk:
+                    break
+                chunks.append(chunk)
+                if b"\n" in chunk:
+                    break
+            raw = b"".join(chunks).decode("utf-8", "replace").strip()
+            req = json.loads(raw) if raw else {}
+        except (OSError, json.JSONDecodeError):
+            try:
+                conn.close()
+            except OSError:
+                pass
+            return
+
+        cmd = req.get("cmd")
+        if cmd == "ping":
+            _reply_and_close(conn, {"ok": True, "pid": os.getpid()})
+            return
+
+        if cmd == "close":
+            target_id = req.get("menu_id")
+            if current["win"] is not None:
+                if target_id is None or (
+                    current["spec"] and current["spec"].get("menu_id") == target_id
+                ):
+                    _dismiss_current("closed")
+                    _reply_and_close(conn, {"closed": True})
+                    return
+            _reply_and_close(conn, {"closed": False})
+            return
+
+        if cmd == "run":
+            spec = req.get("spec") or {}
+            items = spec.get("items") or []
+            if not items:
+                _reply_and_close(conn, {"outcome": "error", "error": "no menu items provided"})
+                return
+
+            toggle = not bool(req.get("no_toggle", False))
+            if current["win"] is not None:
+                prev_id = current["spec"].get("menu_id") if current["spec"] else None
+                if toggle and prev_id == spec.get("menu_id"):
+                    _dismiss_current("toggled_off")
+                    _reply_and_close(conn, {"outcome": "toggled_off"})
+                    return
+                _dismiss_current("replaced")
+
+            _close_rofi_if_open()
+            close_app_launcher()
+            _maybe_reload_css()
+
+            _write_json(active_file(), {
+                "menu_id": spec["menu_id"],
+                "pid": os.getpid(),
+                "daemon": True,
+                "title": spec["title"],
+                "anchor": spec["anchor"],
+                "started_at": _now_iso(),
+            })
+
+            win = MenuWindow(
+                items=items,
+                title=spec["title"],
+                subtitle=spec["subtitle"],
+                anchor=spec["anchor"],
+                width=spec["width"],
+                searchable=spec["searchable"],
+                placeholder=spec["placeholder"],
+                on_finish=_on_window_finish,
+            )
+            current["win"] = win
+            current["conn"] = conn
+            current["spec"] = spec
+            current["output"] = req.get("output", "id")
+            current["reason"] = None
+            win.show_all()
+            return
+
+        _reply_and_close(conn, {"outcome": "error", "error": f"unknown cmd {cmd!r}"})
+
+    def _on_accept(_source, _cond):
+        while True:
+            try:
+                conn, _ = server.accept()
+            except BlockingIOError:
+                break
+            except OSError:
+                break
+            _handle_client(conn)
+        return True
+
+    def _on_reload_signal(*_):
+        color_sig[0] = _colors_file_signature()
+        install_menu_css(force_reload=True)
+        return True
+
+    def _on_shutdown_signal(*_):
+        _dismiss_current("cancelled")
+        if Gtk.main_level() > 0:
+            Gtk.main_quit()
+        return False
+
+    GLib.io_add_watch(server.fileno(), GLib.IO_IN, _on_accept)
+
+    _sig_add = None
+    try:
+        import gi as _gi
+        _gi.require_version("GLibUnix", "2.0")
+        from gi.repository import GLibUnix as _GLibUnix
+        _sig_add = _GLibUnix.signal_add
+    except Exception:
+        _sig_add = getattr(GLib, "unix_signal_add", None)
+    if _sig_add is not None:
+        for _sig in (signal.SIGTERM, signal.SIGINT):
+            _sig_add(GLib.PRIORITY_HIGH, _sig, _on_shutdown_signal)
+        if hasattr(signal, "SIGUSR2"):
+            _sig_add(GLib.PRIORITY_DEFAULT, signal.SIGUSR2, _on_reload_signal)
+
+    try:
+        Gtk.main()
+    finally:
+        _clear_active_if_ours()
+        try:
+            server.close()
+        except OSError:
+            pass
+        try:
+            os.unlink(sock_path)
+        except OSError:
+            pass
+        try:
+            lock_fh.close()
+        except OSError:
+            pass
     return 0
 
 
@@ -1273,9 +1822,37 @@ def cmd_run(args):
             )
         return 0
 
-    if not HAS_GTK:
+    # Fast path: delegate to resident pre-warmed daemon (avoids ~110ms GTK3 import in client).
+    if (
+        not getattr(args, "no_daemon", False)
+        and os.environ.get("DEMIARCH_MENU_NO_DAEMON") != "1"
+    ):
+        reply = _send_daemon_request(
+            {
+                "cmd": "run",
+                "spec": spec,
+                "output": args.output,
+                "no_toggle": bool(args.no_toggle),
+            },
+            timeout_s=None,
+        )
+        if isinstance(reply, dict) and "outcome" in reply:
+            outcome = reply["outcome"]
+            if outcome == "selected":
+                print(reply.get("output", ""))
+                return 0
+            if outcome == "toggled_off":
+                return 0
+            return 1
+
+    cache = _ensure_gtk()
+    if not cache["HAS_GTK"]:
         print("demiarch_menu: GTK3 / python-gobject is not available", file=sys.stderr)
         return 1
+
+    GLib = cache["GLib"]
+    Gtk = cache["Gtk"]
+    MenuWindow = cache["MenuWindow"]
 
     slot = acquire_menu_slot(
         spec["menu_id"], spec["title"], spec["anchor"], toggle=not args.no_toggle
@@ -1322,6 +1899,9 @@ def cmd_run(args):
     finally:
         release_menu_slot()
 
+    if not getattr(args, "no_daemon", False):
+        _spawn_background_daemon()
+
     if win is not None and win.selected_item is not None:
         record_last(spec["menu_id"], spec["title"], spec["anchor"], "selected", win.selected_item)
         print(_format_selection(win.selected_item, args.output))
@@ -1338,22 +1918,26 @@ def build_parser():
     )
     sub = parser.add_subparsers(dest="command")
 
-    p_run = sub.add_parser("run", help="Open a menu and print the selected item.")
-    p_run.add_argument("--menu-id", default=None, help="Single-instance menu identifier.")
+    p_run = sub.add_parser("run", help="Open a native GTK3 menu and print the chosen item.")
+    p_run.add_argument("--menu-id", default=None, help="Stable menu identifier for toggle/replace.")
     p_run.add_argument("--title", default=None, help="Menu header title.")
     p_run.add_argument("--subtitle", default=None, help="Optional header subtitle.")
-    p_run.add_argument("--anchor", default=None, help="Anchor corner (center, northwest, northeast, ...).")
-    p_run.add_argument("--corner", default=None, help="Alias for --anchor (top-left, top-right, ...).")
+    p_run.add_argument("--anchor", default=None, help="Compass anchor or center.")
+    p_run.add_argument("--corner", default=None, help="Alias for --anchor (top-left, bottom-right, ...).")
     p_run.add_argument("--width", type=int, default=None, help="Menu width in pixels.")
-    p_run.add_argument("--search", dest="search", action="store_true", default=None, help="Enable live search.")
-    p_run.add_argument("--no-search", dest="search", action="store_false", help="Disable live search.")
+    search_grp = p_run.add_mutually_exclusive_group()
+    search_grp.add_argument("--search", dest="search", action="store_true", default=None)
+    search_grp.add_argument("--no-search", dest="search", action="store_false")
     p_run.add_argument("--placeholder", default=None, help="Search input placeholder.")
     p_run.add_argument("--spec", default=None, help="Path to JSON/TSV spec file, or '-' for stdin.")
     p_run.add_argument("--stdin-format", choices=("auto", "json", "tsv", "lines"), default="auto")
     p_run.add_argument("--output", choices=("id", "index", "label", "json"), default="id")
     p_run.add_argument("--no-toggle", action="store_true", help="Do not toggle off when same menu-id is open.")
+    p_run.add_argument("--no-daemon", action="store_true", help="Run standalone without using or spawning the daemon.")
     p_run.add_argument("--dry-run", action="store_true", help="Validate spec and print placement without opening GTK.")
     p_run.add_argument("--json", action="store_true", help="Emit JSON output (with --dry-run).")
+
+    sub.add_parser("daemon", help="Run the resident pre-warmed GTK3 menu daemon.")
 
     p_status = sub.add_parser("status", help="Show active menu state and last action.")
     p_status.add_argument("--json", action="store_true")
@@ -1382,10 +1966,16 @@ def main(argv=None):
             return cmd_last(as_json=args.json)
         if args.command == "close":
             return cmd_close(menu_id=args.menu_id, as_json=args.json)
+        if args.command == "daemon":
+            return cmd_daemon()
         return cmd_run(args)
     except ValueError as exc:
         print(f"demiarch_menu: {exc}", file=sys.stderr)
         return 2
+
+
+if __name__ != "__main__":
+    _ensure_gtk()
 
 
 if __name__ == "__main__":
