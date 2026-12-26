@@ -52,7 +52,6 @@ LIVE_FORCE=0          # 1: show the Wi-Fi picker even though the probe says onli
 LIVE_ARGS=()           # options for the installer, after --
 LIVE_TAG=''            # the release the downloaded install.sh will fetch
 LIVE_ALLOW_UNVERIFIED=0 # 1: --allow-unverified, branch builds may be downloaded
-LIVE_BRANCH_DOWNLOAD=0
 LIVE_STEP_LABELS=() LIVE_STEP_STATE=()
 S_DONE='+' S_NOW='>' S_TODO='.'   # plain marks; wizard.sh's wiz_init picks nicer ones
 
@@ -501,12 +500,11 @@ live_use_bundled() {
 # By default, and for a chosen release tag or the stable channel, this is the install.sh
 # bundled on the stick and checked against its recorded SHA-256; nothing is downloaded or
 # run from a mutable branch. A chosen release tag is passed on as --version, and the bundled
-# install.sh checks that release's tarball. A branch (staging, or main chosen as a branch
-# download) is only downloaded when unverified builds were opted in. 3 = other options.
+# install.sh checks that release's tarball. A branch (staging) is only downloaded when unverified builds were opted in. 3 = other options.
 live_download() {
   LIVE_STEP=Download
   local url
-  if [[ $LIVE_VERSION == staging ]] || [[ $LIVE_VERSION == main && $LIVE_BRANCH_DOWNLOAD == 1 ]]; then
+  if [[ $LIVE_VERSION == staging ]]; then
     if ! live_unverified_allowed; then
       live_message Download "Branch builds are not verified"         "The $LIVE_VERSION branch changes over time and has no published checksum, so this stick does not download and run its installer as root unless you allow unverified builds. Start again with --allow-unverified to do that, or install the release bundled on this stick."         Back
       return 3

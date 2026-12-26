@@ -51,7 +51,7 @@ demiarch-netinstall-x86_64.iso: OK
 If it says `FAILED`, delete both files and download them again. Do not flash
 an image that failed the check.
 
-The ISO and its checksum file are also covered by a GitHub build provenance
+The ISO is also covered by a GitHub build provenance
 attestation, made by the *Build ISO* workflow. With the GitHub CLI installed,
 this checks that the image was built by that workflow:
 

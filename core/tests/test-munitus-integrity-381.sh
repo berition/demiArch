@@ -9,7 +9,7 @@
 #      against their published .sha256 and fail closed on mismatch or missing checksum;
 #      branches require --allow-unverified or DEMIARCH_ALLOW_UNVERIFIED=1 (including across
 #      sudo in core/tools/update).
-#   3. .github/workflows/build-iso.yml is valid YAML and attests the ISO and .sha256 via
+#   3. .github/workflows/build-iso.yml is valid YAML and attests the ISO via
 #      actions/attest-build-provenance pinned to a full 40-char commit SHA with keyless
 #      permissions (id-token: write, attestations: write) and no mandatory signing secret.
 #
@@ -308,6 +308,83 @@ SUDO
   (( rc == 0 )) && grep -qx -- '--allow-unverified' "$work/sudo-args"
 }
 
+# ───────────────────── 4b. saved staging channel keeps updating; --dry-run uses the same gate ──
+saved_staging_channel_updates_and_dry_run_gates() {
+  local remote=$work/upd-remote tb=$work/upd-tb fake=$work/upd-fake
+  [[ -d $remote/archive ]] || return 1
+  local stag_commit
+  stag_commit=$(git -C "$remote" rev-parse staging)
+
+  reset_saved() {
+    rm -rf "$tb" "$tb.previous"
+    cp -a "$repo/core" "$tb"
+    printf 'DEMIARCH_PROFILE=none\nDEMIARCH_USER=alex\nDEMIARCH_REPO_URL="%s"\nDEMIARCH_REF=main\nDEMIARCH_CHANNEL=%s\n' \
+      "$remote" "$1" > "$fake/etc/demiarch/state.conf"
+  }
+  upd() {
+    env HOME="$fake/home" DEMIARCH_DESTDIR="$fake" DEMIARCH_TOOLBOX_DIR="$tb" \
+      DEMIARCH_NO_SUDO=1 NO_COLOR=1 "$tb/bin/demiarch" update --no-pacman --no-converge "$@" 2>&1
+  }
+
+  local out rc
+  # Already-saved staging channel: plain update succeeds without --allow-unverified, with a warning
+  reset_saved staging
+  rc=0; out=$(upd) || rc=$?
+  (( rc == 0 )) && grep -q 'saved staging update channel' <<< "$out" \
+    && grep -q 'not verified' <<< "$out" && [[ $(cat "$tb/VERSION") == 9.9.10-staging ]] || return 1
+  # The same with --yes, as the GTK Update runs it, once staging has moved on
+  git -C "$remote" -c user.name=t -c user.email=t@t checkout -q staging
+  echo "9.9.11-staging" > "$remote/core/VERSION"
+  git -C "$remote" -c user.name=t -c user.email=t@t commit -qam "staging moves"
+  git -C "$remote" -c user.name=t -c user.email=t@t checkout -q main
+  stag_commit=$(git -C "$remote" rev-parse staging)
+  git -C "$remote" archive --prefix=Demiarch-staging/ -o "$remote/archive/$stag_commit.tar.gz" staging
+  rc=0; out=$(upd --yes) || rc=$?
+  (( rc == 0 )) && grep -q 'saved staging update channel' <<< "$out" \
+    && [[ $(cat "$tb/VERSION") == 9.9.11-staging ]] || return 1
+  # A dry run on the saved staging channel reports the same warning and succeeds
+  reset_saved staging
+  rc=0; out=$(upd --dry-run) || rc=$?
+  (( rc == 0 )) && grep -q 'saved staging update channel' <<< "$out" || return 1
+
+  # The root side of a sudo run: the resolved ref arrives as --ref, and the first process
+  # passes --from-saved-channel only when the run follows the saved staging channel.
+  reset_saved staging
+  rc=0; out=$(DEMIARCH_SUDO_SESSION=1 upd --ref staging --from-saved-channel) || rc=$?
+  (( rc == 0 )) && [[ $(cat "$tb/VERSION") == 9.9.11-staging ]] || return 1
+  reset_saved staging
+  rc=0; out=$(DEMIARCH_SUDO_SESSION=1 upd --ref staging) || rc=$?
+  (( rc != 0 )) && grep -q "can't be verified" <<< "$out" || return 1
+
+  # Saved staging, but --ref staging given explicitly for this run: still needs the opt-in
+  reset_saved staging
+  rc=0; out=$(upd --ref staging) || rc=$?
+  (( rc != 0 )) && grep -q "can't be verified" <<< "$out" || return 1
+  # Saved staging, but DEMIARCH_REF=staging in the environment: still needs the opt-in
+  reset_saved staging
+  rc=0; out=$(DEMIARCH_REF=staging upd) || rc=$?
+  (( rc != 0 )) && grep -q "can't be verified" <<< "$out" || return 1
+
+  # Saved channel main, following staging only through an explicit --ref: fails closed
+  reset_saved main
+  rc=0; out=$(upd --ref staging) || rc=$?
+  (( rc != 0 )) && grep -q "can't be verified" <<< "$out" || return 1
+  # Switching from main to staging (--channel staging on a fresh install) fails closed
+  rc=0; out=$(DEMIARCH_REPO_URL="file://$work/repo" bash "$repo/install.sh" --channel staging --dry-run 2>&1) || rc=$?
+  (( rc != 0 )) && grep -q "can't be verified" <<< "$out" || return 1
+
+  # --dry-run on an unverified ref without opt-in fails closed instead of succeeding
+  reset_saved main
+  rc=0; out=$(upd --ref staging --dry-run) || rc=$?
+  (( rc != 0 )) && grep -q "can't be verified" <<< "$out" && ! grep -q 'would download' <<< "$out" || return 1
+  # ...and succeeds with the opt-in
+  rc=0; out=$(upd --ref staging --dry-run --allow-unverified) || rc=$?
+  (( rc == 0 )) && grep -q 'would download' <<< "$out" || return 1
+  # A dry run of a release tag is not affected by the branch gate
+  rc=0; out=$(upd --ref v9.9.9 --dry-run) || rc=$?
+  (( rc == 0 )) && grep -q 'would download' <<< "$out"
+}
+
 # ──────────────────────────────────────── 5. build-iso.yml attestation workflow check ──
 workflow_attestation_is_valid_and_pinned() {
   python3 - "$repo/.github/workflows/build-iso.yml" <<'PY'
@@ -332,7 +409,8 @@ for s in steps:
         sha = uses.split("@", 1)[1].strip()
         assert re.fullmatch(r"[0-9a-f]{40}", sha), f"not pinned to 40-char SHA: {uses}"
         subj = (s.get("with") or {}).get("subject-path", "")
-        assert "*.iso" in subj and "*.sha256" in subj, f"subject-path missing iso/sha256: {subj}"
+        subjects = subj.split() if isinstance(subj, str) else list(subj or [])
+        assert subjects and all(x.endswith("*.iso") for x in subjects), f"subject-path must be only the ISO: {subj}"
         found_attest = True
 assert found_attest, "actions/attest-build-provenance step not found"
 
@@ -355,6 +433,7 @@ check "demiarch-live refuses staging without --allow-unverified and allows it wi
 check "install.sh enforces release checksums and branch opt-in" bootstrap_checks_release_and_branch_rules
 check "core/install.sh enforces release checksums and branch opt-in" core_installer_fetch_source_rules
 check "core/tools/update enforces release checksums, branch opt-in, and sudo forwarding" update_checksum_and_sudo_forwarding
+check "saved staging channel keeps updating without --allow-unverified; --dry-run applies the same gate" saved_staging_channel_updates_and_dry_run_gates
 check "build-iso.yml has valid YAML, pinned keyless attestation, and no mandatory secret" workflow_attestation_is_valid_and_pinned
 
 echo

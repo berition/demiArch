@@ -294,8 +294,8 @@ How a release is tagged and pinned is in [RELEASING.md](RELEASING.md).
 profile and bundles `install.sh` with its SHA-256 in
 `/usr/local/share/demiarch`. See [`iso/build.sh`](iso/build.sh) and
 [the ISO workflow](.github/workflows/build-iso.yml). The published stick is
-rebuilt on request and every quarter, and the workflow attests the ISO and its
-`.sha256` with keyless GitHub build provenance.
+rebuilt on request and every quarter, and the workflow attests the ISO with
+keyless GitHub build provenance.
 
 ## Development
 

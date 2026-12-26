@@ -87,7 +87,7 @@ jobs:
           retention-days: 30
 
   attest:
-    name: Attest the ISO and its checksum
+    name: Attest the ISO
     needs: build
     runs-on: ubuntu-latest
     # Keyless: GitHub signs the attestation with a short-lived token, so no secret is needed.
@@ -102,9 +102,10 @@ jobs:
           path: dist
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-path: |
-            dist/*.iso
-            dist/*.sha256
+          # Only the ISO: publish renames it and writes a new .sha256 that names the
+          # published file, so a .sha256 attested here would not be the published one.
+          # The ISO bytes are unchanged by the rename.
+          subject-path: dist/*.iso
 
   publish:
     name: Publish iso-latest
