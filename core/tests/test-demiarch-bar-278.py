@@ -1071,12 +1071,270 @@ class TestAuditFixesVisualAndFunctional(unittest.TestCase):
         bot_center = bar.compute_pill_base_margins("bottom", "center", edge_flush=True, border_w=3.0, outer_ring=True)
         self.assertEqual(bot_center, {"start": 0, "end": 0, "top": 0, "bottom": 0})
 
-    def test_taskbar_card_max_chars_prevents_horizontal_overflow(self):
-        normal = bar.compute_taskbar_card_max_chars(5, monitor_width=1920, workspace_count=5)
-        self.assertGreaterEqual(normal, 10)
-        self.assertLessEqual(normal, 16)
-        crowded = bar.compute_taskbar_card_max_chars(20, monitor_width=1920, workspace_count=5)
-        self.assertEqual(crowded, 0)  # collapses cleanly to icon-only
+    def test_taskbar_available_width_clears_wider_side_pill(self):
+        # Centred group: the wider side pill is reserved on both sides, plus 12px gaps.
+        self.assertEqual(bar.compute_taskbar_available_width(1920, 80, 520), 1920 - 2 * 532)
+        self.assertEqual(bar.compute_taskbar_available_width(1920, 600, 520), 1920 - 2 * 612)
+        # Unmeasured side pills fall back to conservative estimates.
+        self.assertEqual(
+            bar.compute_taskbar_available_width(1920, 0, 0),
+            1920 - 2 * (bar.TASKBAR_FALLBACK_RIGHT_PX + bar.TASKBAR_SIDE_GAP_PX),
+        )
+        # Narrow monitors never go negative.
+        self.assertEqual(bar.compute_taskbar_available_width(640, 80, 520), 0)
+
+    def test_taskbar_chrome_counts_empty_workspaces_and_card_gaps(self):
+        self.assertEqual(bar.taskbar_chrome_width([]), 0)
+        self.assertEqual(bar.taskbar_chrome_width([0]), 24 + 36)
+        self.assertEqual(bar.taskbar_chrome_width([1]), 24)
+        self.assertEqual(bar.taskbar_chrome_width([3, 0]), 24 + 8 + 24 + 36)
+
+    def test_taskbar_card_widths_keep_natural_width_when_space_remains(self):
+        self.assertEqual(bar.distribute_taskbar_card_widths([], 500), [])
+        self.assertEqual(bar.distribute_taskbar_card_widths([300, 80], 500), [300, 80])
+        self.assertEqual(bar.distribute_taskbar_card_widths([300], 300), [300])
+
+    def test_taskbar_card_widths_water_fill_shares_unused_space(self):
+        # Short card keeps its 60px; the two long cards share the remaining 440px.
+        out = bar.distribute_taskbar_card_widths([500, 60, 500], 500)
+        self.assertEqual(out[1], 60)
+        self.assertAlmostEqual(out[0], 220)
+        self.assertAlmostEqual(out[2], 220)
+        self.assertAlmostEqual(sum(out), 500)
+        # Equal cards shrink equally.
+        out = bar.distribute_taskbar_card_widths([400, 400, 400, 400], 600)
+        for w in out:
+            self.assertAlmostEqual(w, 150)
+
+    def test_taskbar_card_widths_respect_minimum_floor(self):
+        out = bar.distribute_taskbar_card_widths([400] * 10, 200)
+        self.assertTrue(all(w >= bar.TASKBAR_CARD_MIN_OUTER_PX for w in out), out)
+        # When even the floors cannot fit, cards keep the floor rather than collapsing.
+        out = bar.distribute_taskbar_card_widths([400] * 10, 100)
+        self.assertTrue(all(w == bar.TASKBAR_CARD_MIN_OUTER_PX for w in out), out)
+        out = bar.distribute_taskbar_card_widths([400] * 3, 0)
+        self.assertTrue(all(w == bar.TASKBAR_CARD_MIN_OUTER_PX for w in out), out)
+
+    def test_taskbar_layout_zero_and_one_window(self):
+        self.assertEqual(bar.compute_taskbar_card_layout([], 1920, 80, 520), [])
+        self.assertEqual(
+            bar.compute_taskbar_card_layout([[], [], []], 1920, 80, 520), [[], [], []]
+        )
+        # One long title expands well past the old 16-character (~150px) cap.
+        plan = bar.compute_taskbar_card_layout([[(600, True)], [], [], [], []], 1920, 80, 520)
+        self.assertEqual(len(plan), 5)
+        width, icon_only = plan[0][0]
+        self.assertFalse(icon_only)
+        self.assertGreater(width, 400)
+        # A short single title is not stretched.
+        plan = bar.compute_taskbar_card_layout([[(90, True)]], 1920, 80, 520)
+        self.assertEqual(plan, [[(90.0, False)]])
+
+    def test_taskbar_layout_few_windows_with_long_titles(self):
+        plan = bar.compute_taskbar_card_layout(
+            [[(600, True), (600, True)], [], [(600, True)], [], []], 1920, 80, 520
+        )
+        widths = [w for row in plan for w, _io in row]
+        self.assertEqual(len(widths), 3)
+        for w in widths:
+            self.assertGreater(w, 150)
+        self.assertFalse(any(io for row in plan for _w, io in row))
+
+    def test_taskbar_layout_many_windows_shrink_then_icon_only(self):
+        prev = None
+        for n in (2, 4, 6, 8, 12, 20):
+            plan = bar.compute_taskbar_card_layout([[(600, True)] * n], 1920, 80, 520)
+            widths = [w for w, _io in plan[0]]
+            self.assertEqual(len(widths), n)
+            self.assertTrue(all(w >= 36 for w in widths), (n, widths))
+            if prev is not None:
+                self.assertLessEqual(max(widths), prev + 1e-6, (n, widths))
+            prev = max(widths)
+        plan = bar.compute_taskbar_card_layout([[(600, True)] * 20], 1920, 80, 520)
+        self.assertTrue(all(io for _w, io in plan[0]))
+        # Cards without an icon keep a label instead of collapsing.
+        plan = bar.compute_taskbar_card_layout([[(600, False)] * 20], 1920, 80, 520)
+        self.assertFalse(any(io for _w, io in plan[0]))
+        self.assertTrue(all(w > 0 for w, _io in plan[0]))
+
+    def test_taskbar_layout_scales_with_monitor_width_and_portrait(self):
+        cards = [[(600, True), (600, True), (600, True)], [], [], [], []]
+        def widths(mon_w, right=520):
+            plan = bar.compute_taskbar_card_layout(cards, mon_w, 80, right)
+            return [w for row in plan for w, _io in row]
+
+        wide, full = widths(3840), widths(1920)
+        narrow, portrait = widths(1366), widths(1080)
+        self.assertGreaterEqual(min(wide), min(full))
+        self.assertGreaterEqual(min(full), min(narrow))
+        self.assertGreaterEqual(min(narrow), min(portrait))
+        self.assertEqual(min(wide), 600)
+        self.assertTrue(all(w > 0 for w in portrait))
+        # Wider side pills (e.g. many tray icons) reduce the card budget.
+        busy = widths(1920, 800)
+        self.assertLessEqual(max(busy), max(full))
+
+    def test_taskbar_layout_recalculates_on_rapid_open_close(self):
+        seq = [1, 2, 5, 9, 3, 1, 0, 4]
+        results = []
+        for n in seq:
+            plan = bar.compute_taskbar_card_layout(
+                [[(500, True)] * n, [], [], [], []], 1920, 80, 520
+            )
+            results.append([w for row in plan for w, _io in row])
+        self.assertEqual(results[0], results[5])  # back to 1 window restores the wide card
+        self.assertEqual(results[6], [])
+        self.assertGreater(results[0][0], results[2][0])
+        self.assertGreater(results[4][0], results[3][0])
+
+    def test_taskbar_label_cap_limits_allocation_and_keeps_short_titles(self):
+        try:
+            import gi
+
+            gi.require_version("Gtk", "3.0")
+            from gi.repository import Gtk, GLib
+        except (ImportError, ValueError):
+            self.skipTest("GTK3 introspection unavailable")
+        if not Gtk.init_check()[0]:
+            self.skipTest("no display")
+        import math
+        import textwrap
+
+        src = Path(BAR_PY).read_text(encoding="utf-8")
+        start = src.index("    class TaskbarLabelCap")
+        end = src.index("    class DemiArchBarApp")
+        ns = {"Gtk": Gtk, "math": math}
+        exec(textwrap.dedent(src[start:end]), ns)
+        cap_cls = ns["TaskbarLabelCap"]
+
+        def pump():
+            loop = GLib.MainLoop()
+            GLib.timeout_add(250, lambda: (loop.quit(), False)[1])
+            loop.run()
+
+        win = Gtk.Window()
+        win.set_default_size(900, 40)
+        box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
+        long_lbl = Gtk.Label(label="A very long window title that should ellipsize when capped")
+        long_lbl.set_ellipsize(3)
+        long_cap = cap_cls(long_lbl)
+        short_lbl = Gtk.Label(label="Hi")
+        short_lbl.set_ellipsize(3)
+        short_cap = cap_cls(short_lbl)
+        short_cap.set_cap(300)
+        box.pack_start(long_cap, False, False, 0)
+        box.pack_start(short_cap, False, False, 0)
+        win.add(box)
+        win.show_all()
+        try:
+            pump()
+            natural = long_cap.get_allocation().width
+            self.assertGreater(natural, 200)
+            long_cap.set_cap(120)
+            pump()
+            self.assertEqual(long_cap.get_allocation().width, 120)
+            self.assertTrue(long_lbl.get_layout().is_ellipsized())
+            # Short title under a generous cap keeps its natural width (no stretching).
+            short_nat = short_lbl.get_preferred_width()[1]
+            self.assertEqual(short_cap.get_allocation().width, short_nat)
+            long_cap.set_cap(None)
+            pump()
+            self.assertEqual(long_cap.get_allocation().width, natural)
+        finally:
+            win.destroy()
+
+    def test_icon_only_card_labels_stay_hidden_after_show_all(self):
+        try:
+            import gi
+
+            gi.require_version("Gtk", "3.0")
+            from gi.repository import Gtk, GLib
+        except (ImportError, ValueError):
+            self.skipTest("GTK3 introspection unavailable")
+        if not Gtk.init_check()[0]:
+            self.skipTest("no display")
+        import math
+        import textwrap
+        import types
+
+        src = Path(BAR_PY).read_text(encoding="utf-8")
+        ns = dict(vars(bar))
+        ns.update({"Gtk": Gtk, "math": math})
+        s1 = src.index("    class TaskbarLabelCap")
+        e1 = src.index("    class DemiArchBarApp")
+        exec(textwrap.dedent(src[s1:e1]), ns)
+        s2 = src.index("        @staticmethod\n        def _widget_natural_width")
+        e2 = src.index("        def _rebuild_workspaces(self):")
+        exec(textwrap.dedent(src[s2:e2]), ns)
+        cap_cls = ns["TaskbarLabelCap"]
+        app = types.SimpleNamespace()
+        app._widget_natural_width = ns["_widget_natural_width"]
+        app._bottom_bar_width = types.MethodType(ns["_bottom_bar_width"], app)
+        apply_widths = types.MethodType(ns["_apply_taskbar_card_widths"], app)
+
+        def pump():
+            loop = GLib.MainLoop()
+            GLib.timeout_add(200, lambda: (loop.quit(), False)[1])
+            loop.run()
+
+        win = Gtk.Window()
+        win.set_default_size(1920, 40)
+        root = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
+        left = Gtk.Label(label="Apps")
+        left.set_size_request(80, -1)
+        right = Gtk.Label(label="status")
+        right.set_size_request(520, -1)
+        ws = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
+        root.pack_start(left, False, False, 0)
+        root.pack_start(ws, True, True, 0)
+        root.pack_end(right, False, False, 0)
+        win.add(root)
+        cards = []
+        for i in range(24):
+            box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+            lbl = Gtk.Label(label=f"Long window title number {i}")
+            lbl.set_ellipsize(3)
+            cap = cap_cls(lbl)
+            box.pack_start(cap, False, False, 0)
+            ws.pack_start(box, False, False, 0)
+            cards.append({"box": box, "cap": cap, "label": lbl, "has_icon": True})
+        win._pills = (left, None, right)
+        win._monitor = None
+        win._taskbar_cards = [cards]
+        try:
+            win.show_all()
+            pump()
+            apply_widths(win)
+            pump()
+            self.assertTrue(all(not c["cap"].get_visible() for c in cards))
+            # Re-showing the bar calls show_all(); icon-only labels must stay hidden.
+            root.show_all()
+            win.show_all()
+            pump()
+            for c in cards:
+                self.assertFalse(c["cap"].get_visible())
+                self.assertFalse(c["label"].get_visible())
+            # Wider budget (few cards): labels come back and survive a later show_all().
+            for c in cards[2:]:
+                c["box"].hide()
+            win._taskbar_cards = [cards[:2]]
+            apply_widths(win)
+            root.show_all()
+            pump()
+            for c in cards[:2]:
+                self.assertTrue(c["cap"].get_visible())
+                self.assertTrue(c["label"].get_visible())
+                self.assertFalse(c["cap"].get_no_show_all())
+                self.assertFalse(c["label"].get_no_show_all())
+        finally:
+            win.destroy()
+
+    def test_taskbar_cards_use_pixel_caps_not_character_caps(self):
+        src = Path(BAR_PY).read_text(encoding="utf-8")
+        self.assertNotIn("compute_taskbar_card_max_chars", src)
+        self.assertNotIn("card_max_chars", src)
+        self.assertIn("TaskbarLabelCap(lbl)", src)
+        self.assertIn("self._apply_taskbar_card_widths(bot_w)", src)
 
     def test_resolve_monitor_name_scaled_and_connector_without_bogus_model_fallback(self):
         hypr_mons = {

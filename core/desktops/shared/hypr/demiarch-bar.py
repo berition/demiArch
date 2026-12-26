@@ -1479,22 +1479,135 @@ def truncate_title(title, max_len=MAX_TASKBAR_TITLE_LEN):
     return text[: max(1, max_len - 1)] + "…"
 
 
-def compute_taskbar_card_max_chars(total_cards, monitor_width=1920, workspace_count=5):
-    """Compute a per-card label character cap so crowded workspaces stay within monitor_width.
+# Taskbar window card sizing (#387). Pixel chrome measured from the bar CSS:
+# .demiarch-ws-group padding 10px left/right + 2px start/end margins, inner spacing 4px,
+# .demiarch-card padding 0 10px, 16px icon + 4px box spacing before the label.
+TASKBAR_WS_PILL_CHROME_PX = 24.0
+TASKBAR_CARD_GAP_PX = 4.0
+TASKBAR_EMPTY_WS_BUTTON_PX = 36.0
+TASKBAR_CARD_PAD_PX = 20.0
+TASKBAR_CARD_ICON_PX = 16.0
+TASKBAR_CARD_ICON_GAP_PX = 4.0
+TASKBAR_SIDE_GAP_PX = 12.0
+# Smallest card kept clickable when crowded: icon + padding, or a short ellipsized label.
+TASKBAR_CARD_MIN_OUTER_PX = 40.0
+TASKBAR_CARD_MIN_LABEL_PX = 28.0
+# Below this outer width a card with an icon drops its label (icon-only), as before.
+TASKBAR_ICON_ONLY_OUTER_PX = 72.0
+# Fallback side-pill widths before the left/right pills have a measurable size.
+TASKBAR_FALLBACK_LEFT_PX = 80.0
+TASKBAR_FALLBACK_RIGHT_PX = 600.0
 
-    Returns 0 when cards should collapse to icon-only to avoid horizontal overflow.
+
+def compute_taskbar_available_width(
+    monitor_width,
+    left_width=0.0,
+    right_width=0.0,
+    side_gap=TASKBAR_SIDE_GAP_PX,
+):
+    """Horizontal space the centred workspace/taskbar group may occupy without overlap.
+
+    The group is centred on the monitor, so the wider of the bottom-left and bottom-right
+    pills limits it on both sides; side_gap keeps breathing room next to each pill.
     """
-    mon_w = max(640, int(monitor_width or 1920))
-    ws_n = max(1, int(workspace_count or 1))
-    cards_n = max(1, int(total_cards or 1))
-    # Reserve space for bottom-left Apps pill (~76px), bottom-right status/tray pill (~600px),
-    # inter-pill breathing room (~84px), and per-workspace pill border/padding chrome (~26px each).
-    avail_w = max(200, mon_w - 760 - 26 * ws_n)
-    per_card_px = avail_w / float(cards_n)
-    if per_card_px < 78.0:
-        return 0
-    chars = int((per_card_px - 44.0) / 9.5)
-    return max(4, min(16, chars))
+    mon_w = float(monitor_width or 0) or 1920.0
+    left = float(left_width or 0) or TASKBAR_FALLBACK_LEFT_PX
+    right = float(right_width or 0) or TASKBAR_FALLBACK_RIGHT_PX
+    side = max(0.0, left, right)
+    return max(0.0, mon_w - 2.0 * (side + max(0.0, float(side_gap))))
+
+
+def taskbar_chrome_width(workspace_card_counts, empty_button_width=TASKBAR_EMPTY_WS_BUTTON_PX):
+    """Width of workspace pill frames, gaps between cards and empty-workspace number buttons."""
+    total = 0.0
+    for n in workspace_card_counts or []:
+        n = max(0, int(n))
+        total += TASKBAR_WS_PILL_CHROME_PX
+        if n == 0:
+            total += max(0.0, float(empty_button_width))
+        else:
+            total += (n - 1) * TASKBAR_CARD_GAP_PX
+    return total
+
+
+def distribute_taskbar_card_widths(
+    natural_widths,
+    available_for_cards,
+    min_width=TASKBAR_CARD_MIN_OUTER_PX,
+):
+    """Fair outer-width budget per card (water-filling), never stretching past natural width.
+
+    Cards keep their natural width while everything fits. When crowded, short cards keep
+    their natural width and the remaining space is shared equally by the longer cards, so
+    unused space from short titles goes to titles that need it. Budgets never drop below
+    min_width, even when the floors together overflow the bar.
+    """
+    naturals = [max(0.0, float(w)) for w in (natural_widths or [])]
+    n = len(naturals)
+    if n == 0:
+        return []
+    avail = max(0.0, float(available_for_cards))
+    floor = max(1.0, float(min_width))
+    if sum(naturals) <= avail:
+        return list(naturals)
+    assigned = [0.0] * n
+    remaining_space = avail
+    remaining_count = n
+    for i in sorted(range(n), key=lambda k: naturals[k]):
+        share = remaining_space / remaining_count
+        assigned[i] = min(naturals[i], max(0.0, share))
+        remaining_space -= assigned[i]
+        remaining_count -= 1
+    # Keep the clickable floor even when the floors together overflow the bar.
+    return [max(floor, a) for a in assigned]
+
+
+def compute_taskbar_card_layout(
+    cards_by_workspace,
+    monitor_width,
+    left_width=0.0,
+    right_width=0.0,
+):
+    """Plan taskbar card widths from available bar space and the current cards.
+
+    cards_by_workspace: list (one per workspace pill) of lists of (natural_outer_px, has_icon).
+    Returns a list of the same shape of (outer_budget_px, icon_only) pairs. A card whose
+    budget is below TASKBAR_ICON_ONLY_OUTER_PX and that has an icon becomes icon-only; the
+    freed space is redistributed once to the remaining labelled cards.
+    """
+    groups = [list(g or []) for g in (cards_by_workspace or [])]
+    counts = [len(g) for g in groups]
+    flat = [c for g in groups for c in g]
+    if not flat:
+        return [[] for _ in groups]
+    avail = compute_taskbar_available_width(monitor_width, left_width, right_width)
+    chrome = taskbar_chrome_width(counts)
+    for_cards = max(0.0, avail - chrome)
+    naturals = [float(nat) for nat, _icon in flat]
+    budgets = distribute_taskbar_card_widths(naturals, for_cards)
+    icon_only = [
+        bool(icon) and b < TASKBAR_ICON_ONLY_OUTER_PX and b < nat - 0.5
+        for (nat, icon), b in zip(flat, budgets)
+    ]
+    if any(icon_only):
+        icon_outer = TASKBAR_CARD_PAD_PX + TASKBAR_CARD_ICON_PX
+        labelled = [i for i, io in enumerate(icon_only) if not io]
+        rest = for_cards - icon_outer * sum(1 for io in icon_only if io)
+        redo = distribute_taskbar_card_widths([naturals[i] for i in labelled], max(0.0, rest))
+        for i, b in zip(labelled, redo):
+            budgets[i] = b
+        for i, io in enumerate(icon_only):
+            if io:
+                budgets[i] = min(naturals[i], icon_outer)
+    out = []
+    k = 0
+    for g in groups:
+        row = []
+        for _c in g:
+            row.append((float(budgets[k]), bool(icon_only[k])))
+            k += 1
+        out.append(row)
+    return out
 
 
 def filter_clients_for_monitor(clients, monitor_name, hypr_monitors, active_monitor_count=1):
@@ -3841,6 +3954,41 @@ def run_bar_daemon():
             self.activate_item(info, "ContextMenu", event.x_root, event.y_root)
             return True
 
+    class TaskbarLabelCap(Gtk.Bin):
+        """Caps a taskbar card label at a pixel width so it ellipsizes there (#387).
+
+        Reports min(child, cap) for both minimum and natural width, so a long title never
+        asks for more than its budget while a short title keeps its natural width.
+        """
+
+        def __init__(self, child):
+            super().__init__()
+            self._cap = None
+            self.add(child)
+
+        def set_cap(self, cap):
+            cap = None if cap is None else max(1, int(math.floor(float(cap))))
+            if cap != self._cap:
+                self._cap = cap
+                self.queue_resize()
+
+        def _limit(self, minimum, natural):
+            if self._cap is None:
+                return minimum, natural
+            return min(minimum, self._cap), min(natural, self._cap)
+
+        def do_get_preferred_width(self):
+            child = self.get_child()
+            if child is None:
+                return 0, 0
+            return self._limit(*child.get_preferred_width())
+
+        def do_get_preferred_width_for_height(self, height):
+            child = self.get_child()
+            if child is None:
+                return 0, 0
+            return self._limit(*child.get_preferred_width_for_height(height))
+
     class DemiArchBarApp:
         def __init__(self):
             self.cfg = load_config(resolve_hyprland=True)
@@ -4350,6 +4498,12 @@ def run_bar_daemon():
             win._card_widgets = {}
             win._new_ws_widget = None
             ws_box.connect("size-allocate", lambda *_a: GLib.idle_add(self._sync_taskbar_geometry))
+            # Re-plan card widths when the monitor/bar or the side pills change width (#387).
+            for sized in (win, left_pill, right_pill):
+                sized.connect(
+                    "size-allocate",
+                    lambda *_a, w=win: GLib.idle_add(self._on_bottom_bar_width_changed, w),
+                )
             win._widgets = {
                 "apps_btn": apps_btn,
                 "ws_box": ws_box,
@@ -4916,6 +5070,104 @@ def run_bar_daemon():
                 self._preview_win.hide()
             return GLib.SOURCE_REMOVE
 
+        @staticmethod
+        def _widget_natural_width(widget):
+            if widget is None:
+                return 0
+            try:
+                _minimum, natural = widget.get_preferred_width()
+            except Exception:
+                natural = 0
+            alloc = widget.get_allocation().width if widget.get_realized() else 0
+            return max(int(natural or 0), int(alloc or 0) if alloc > 1 else 0)
+
+        def _bottom_bar_width(self, bot_w, mon):
+            width = 0
+            if bot_w is not None and bot_w.get_realized():
+                width = int(bot_w.get_allocation().width)
+            if width <= 1 and mon is not None and hasattr(mon, "get_geometry"):
+                try:
+                    width = int(mon.get_geometry().width)
+                except Exception:
+                    width = 0
+            return width if width > 1 else 1920
+
+        def _apply_taskbar_card_widths(self, bot_w):
+            """Size taskbar card labels from available bar space and card count (#387)."""
+            groups = getattr(bot_w, "_taskbar_cards", None)
+            if groups is None:
+                return
+            pills = getattr(bot_w, "_pills", None) or (None, None, None)
+            left_w = self._widget_natural_width(pills[0])
+            right_w = self._widget_natural_width(pills[2])
+            mon_w = self._bottom_bar_width(bot_w, getattr(bot_w, "_monitor", None))
+            measured = []
+            for ws_cards in groups:
+                row = []
+                for rec in ws_cards:
+                    # Natural label width ignores any cap applied earlier.
+                    cap = rec["cap"]
+                    prev = cap._cap
+                    cap._cap = None
+                    # A label hidden by an earlier icon-only pass reports 0; measure it shown.
+                    rec["label"].set_no_show_all(False)
+                    cap.set_no_show_all(False)
+                    rec["label"].set_visible(True)
+                    cap.set_visible(True)
+                    _mn, label_nat = rec["label"].get_preferred_width()
+                    cap._cap = prev
+                    chrome = TASKBAR_CARD_PAD_PX
+                    if rec["has_icon"]:
+                        chrome += TASKBAR_CARD_ICON_PX + TASKBAR_CARD_ICON_GAP_PX
+                    row.append((chrome + float(label_nat), bool(rec["has_icon"]), chrome))
+                measured.append(row)
+            plan = compute_taskbar_card_layout(
+                [[(nat, icon) for nat, icon, _ch in row] for row in measured],
+                mon_w,
+                left_width=left_w,
+                right_width=right_w,
+            )
+            for gi_, (row, plan_row) in enumerate(zip(groups, plan)):
+                for rec, (_nat, has_icon, chrome), (budget, icon_only) in zip(
+                    row, measured[gi_], plan_row
+                ):
+                    if icon_only and has_icon:
+                        # no_show_all keeps them hidden when the bar is shown again (show_all).
+                        rec["cap"].set_no_show_all(True)
+                        rec["label"].set_no_show_all(True)
+                        rec["cap"].set_visible(False)
+                        rec["label"].set_visible(False)
+                        continue
+                    rec["label"].set_no_show_all(False)
+                    rec["cap"].set_no_show_all(False)
+                    rec["label"].set_visible(True)
+                    rec["cap"].set_visible(True)
+                    label_cap = max(TASKBAR_CARD_MIN_LABEL_PX, float(budget) - chrome)
+                    if float(budget) >= _nat - 0.5:
+                        rec["cap"].set_cap(None)
+                    else:
+                        rec["cap"].set_cap(label_cap)
+            bot_w._taskbar_width_sig = (mon_w, left_w, right_w)
+
+        def _on_bottom_bar_width_changed(self, bot_w):
+            groups = getattr(bot_w, "_taskbar_cards", None)
+            if groups is None:
+                return False
+            if self.drag.active and self.drag.dragging:
+                # Keep card geometry stable mid-drag; re-plan once the drag finishes.
+                self._pending_ws_rebuild = True
+                return False
+            pills = getattr(bot_w, "_pills", None) or (None, None, None)
+            sig = (
+                self._bottom_bar_width(bot_w, getattr(bot_w, "_monitor", None)),
+                self._widget_natural_width(pills[0]),
+                self._widget_natural_width(pills[2]),
+            )
+            if sig != getattr(bot_w, "_taskbar_width_sig", None):
+                self._apply_taskbar_card_widths(bot_w)
+                GLib.idle_add(self._sync_taskbar_geometry)
+            return False
+
         def _rebuild_workspaces(self):
             if self.drag.active and self.drag.dragging:
                 self._pending_ws_rebuild = True
@@ -4947,17 +5199,10 @@ def run_bar_daemon():
                 bot_w._card_widgets = {}
                 taskbar_sh = os.path.join(config_home(), "waybar", "taskbar.sh")
 
-                mon_w = 1920
-                if mon is not None and hasattr(mon, "get_geometry"):
-                    try:
-                        mon_w = int(mon.get_geometry().width) or 1920
-                    except Exception:
-                        mon_w = 1920
+                mon_w = self._bottom_bar_width(bot_w, mon)
                 ws_items = list(grouped.items())
-                total_cards = sum(len(cs) for _wid, cs in ws_items)
-                card_max_chars = compute_taskbar_card_max_chars(
-                    total_cards, monitor_width=mon_w, workspace_count=len(ws_items)
-                )
+                # Per workspace pill: built card records, filled below and sized after show_all.
+                built_cards = []
 
                 for ws_index, (ws_id, ws_clients) in enumerate(ws_items):
                     tr = self.transitions_by_ws.setdefault(ws_id, TaskbarTransitionState())
@@ -4971,6 +5216,9 @@ def run_bar_daemon():
                     ws_is_last = ws_index == len(ws_items) - 1
                     tl_outer_cls = "ws-card-tl-big" if (ws_is_active or ws_is_first) else "ws-card-tl-ws"
                     tr_outer_cls = "ws-card-tr-big" if (ws_is_active or ws_is_last) else "ws-card-tr-ws"
+
+                    ws_cards = []
+                    built_cards.append(ws_cards)
 
                     # Match Waybar: show the workspace number button only on empty workspaces.
                     if not ws_clients:
@@ -5022,18 +5270,23 @@ def run_bar_daemon():
                         pixbuf = self._resolve_app_icon_pixbuf(app_cls, 16)
                         if pixbuf is not None:
                             card_box.pack_start(Gtk.Image.new_from_pixbuf(pixbuf), False, False, 0)
-                        card_label_text = ""
-                        if card_max_chars > 0 or pixbuf is None:
-                            eff_chars = max(5, card_max_chars)
-                            card_label_text = truncate_title(
-                                client.get("title") or client.get("class") or addr,
-                                eff_chars,
-                            )
-                            lbl = Gtk.Label(label=card_label_text)
-                            lbl.set_ellipsize(3)
-                            lbl.set_max_width_chars(eff_chars)
-                            card_box.pack_start(lbl, False, False, 0)
+                        # Full title; _apply_taskbar_card_widths caps it in pixels.
+                        card_label_text = (
+                            client.get("title") or client.get("class") or addr
+                        ).strip()
+                        lbl = Gtk.Label(label=card_label_text)
+                        lbl.set_ellipsize(3)
+                        lbl_cap = TaskbarLabelCap(lbl)
+                        card_box.pack_start(lbl_cap, False, False, 0)
                         card_ev.add(card_box)
+                        ws_cards.append(
+                            {
+                                "box": card_box,
+                                "cap": lbl_cap,
+                                "label": lbl,
+                                "has_icon": pixbuf is not None,
+                            }
+                        )
 
                         card_meta = {
                             "label": card_label_text,
@@ -5244,6 +5497,9 @@ def run_bar_daemon():
 
                 ws_box.show_all()
                 new_slot.set_visible(False)
+                bot_w._taskbar_cards = built_cards
+                bot_w._taskbar_monitor_width = mon_w
+                self._apply_taskbar_card_widths(bot_w)
                 if bot_w.get_visible():
                     self._schedule_input_shape(bot_w)
             self._ensure_anim_timer()
