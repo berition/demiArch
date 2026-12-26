@@ -1,10 +1,9 @@
-/* Notification colors until matugen first runs: PSY's berition palette. matugen replaces
+/* Notification colors until matugen first runs: the default demiArch palette. matugen replaces
    the copy in ~/.config/swaync/colors.css with the wallpaper's colors. */
-@define-color cc-bg rgba(19, 19, 24, 0.92);
-@define-color noti-bg rgba(31, 31, 37, 0.95);
-@define-color noti-bg-hover rgba(48, 48, 58, 0.95);
-@define-color noti-border-color rgba(193, 193, 255, 0.35);
-@define-color text-color #e4e1e9;
-@define-color accent #c1c1ff;
-@define-color accent-2 #e9b9d3;
-@define-color on-accent #131318;
+@define-color surface #131318;
+@define-color container #1f1f25;
+@define-color text #e4e1e9;
+@define-color muted #918f9a;
+@define-color primary #c1c1ff;
+@define-color tertiary #e9b9d3;
+@define-color urgent #ffb4ab;

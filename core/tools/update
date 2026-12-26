@@ -13,6 +13,12 @@
 #                                 The saved update channel DEMIARCH_CHANNEL (demiArch #42,
 #                                 "demiarch channel") works the same way: staging follows the
 #                                 staging branch, main the latest stable release.
+#   demiarch update --choose-branch
+#                                 list the repository's branches and follow the one picked
+#                                 for this run only, to test a branch before it is merged
+#                                 into staging (demiArch #181). The saved update channel is
+#                                 not changed. Needs a terminal; without one it lists the
+#                                 branches and stops.
 #   demiarch update --repo URL    fetch demiArch from another GitHub repository
 #   demiarch update --sha256 SUM  refuse the download unless its SHA-256 is SUM
 #   demiarch update --sync-only   only update the demiArch toolbox
@@ -31,7 +37,9 @@
 #   3. pacman -Syu. pacman shows what changes and asks first, unless --yes.
 #   4. demiarch rebuild: converge from the new toolbox (new packages, apps and config, files
 #      you changed backed up first) and regenerate the wallpaper colors.
-#   5. Whether to reboot: a new kernel, graphics driver, microcode, systemd or glibc.
+#   5. Whether to restart or log out: a restart when a new kernel, graphics driver, microcode,
+#      systemd or glibc is installed; otherwise a log out and back in when the running Hyprland
+#      session is older than the installed Hyprland, or its Hyprland portal changed (#187).
 #
 # DEMIARCH_REF and DEMIARCH_REPO_URL work like --ref and --repo. It needs root and asks for
 # sudo; a dry run does not.
@@ -39,6 +47,11 @@
 set -euo pipefail
 source "$DEMIARCH_ROOT/lib/common.sh"
 source "$DEMIARCH_ROOT/lib/state.sh"
+source "$DEMIARCH_ROOT/lib/snapshot.sh"
+# shellcheck source=core/lib/noconfirm.sh
+source "$DEMIARCH_ROOT/lib/noconfirm.sh"
+# shellcheck source=core/lib/session-daemons.sh
+source "$DEMIARCH_ROOT/lib/session-daemons.sh"
 
 usage() { awk '/^# ─/ { n++; next } n == 1 { sub(/^# ?/, ""); print } n > 1 { exit }' "$0"; }
 info() { printf '  %s\n' "$*"; }
@@ -46,6 +59,7 @@ info() { printf '  %s\n' "$*"; }
 DRY_RUN=${DEMIARCH_DRY_RUN:-}
 [[ $DRY_RUN == 0 ]] && DRY_RUN=''
 REBOOT_REASONS=()
+RELOG_REASONS=()
 
 # ─────────────────────────────────────────────────────────────────────────────────── 1. sync ──
 # latest_stable_release URL: the tag of the latest stable GitHub release of the repository at
@@ -134,6 +148,9 @@ tarball_check() {
   for f in VERSION bin/demiarch tools/update tools/converge tools/rebuild lib/common.sh lib/state.sh; do
     [[ -e $src/core/$f ]] || { warn "the download has no core/$f"; return 1; }
   done
+  if [[ -e $src/core/SNAPSHOT ]]; then
+    snapshot_target_date "$src/core" >/dev/null || { warn "core/SNAPSHOT is not a valid YYYY-MM-DD date"; return 1; }
+  fi
   for f in "$src"/core/bin/* "$src"/core/tools/* "$src"/core/lib/*.sh; do
     [[ -f $f ]] || continue
     bash -n "$f" 2>/dev/null || { warn "core/${f#"$src"/core/} does not parse"; return 1; }
@@ -216,6 +233,90 @@ sync_toolbox() {
   sync_tarball "$SYNC_TARGET" "$url" "$ref"
 }
 
+# ──────────────────────────────────────────────────────────────────────── build display ──
+# demiArch #173: say which channel this run follows, and which build is installed and which
+# build the update would move to.
+#
+# commit_count URL SHA: how many commits are on the history of SHA (the commit count of that
+# build), or nothing. A local repository is counted with git. A GitHub repository is counted
+# from the last page of the commits list (per_page=1), so no history is downloaded.
+commit_count() {
+  local url=$1 sha=$2 path repo headers last n
+  [[ $sha =~ ^[0-9a-f]{7,40}$ ]] || return 1
+  path=$url
+  [[ $path == file://* ]] && path=${path#file://}
+  if [[ -d $path ]] && git -C "$path" rev-parse --git-dir >/dev/null 2>&1; then
+    n=$(git -C "$path" rev-list --count "$sha" 2>/dev/null) || return 1
+    [[ $n =~ ^[0-9]+$ ]] || return 1
+    printf '%s' "$n"
+    return 0
+  fi
+  if [[ -n ${DEMIARCH_COMMITS_API:-} ]]; then
+    repo=''
+  else
+    [[ $url =~ github\.com[:/]+([^/]+/[^/]+?)(\.git)?/?$ ]] || return 1
+    repo=${BASH_REMATCH[1]}
+  fi
+  local api=${DEMIARCH_COMMITS_API:-https://api.github.com/repos/$repo/commits}
+  headers=$(curl -fsSL -D - -o /dev/null --max-time 20 -H 'Accept: application/vnd.github+json' \
+    "$api?sha=$sha&per_page=1" 2>/dev/null) || return 1
+  last=$(printf '%s' "$headers" | tr -d '\r' | sed -n 's/.*[?&]page=\([0-9][0-9]*\)>; rel="last".*/\1/p' | head -n1)
+  if [[ $last =~ ^[0-9]+$ ]]; then printf '%s' "$last"; return 0; fi
+  # No "last" link: the history has at most one page, so it is one commit (or none).
+  n=$(curl -fsSL --max-time 20 -H 'Accept: application/vnd.github+json' "$api?sha=$sha&per_page=1" 2>/dev/null \
+    | grep -c '"sha"') || true
+  [[ $n =~ ^[0-9]+$ ]] && (( n > 0 )) || return 1
+  printf '%s' "$n"
+}
+
+# installed_commit: the commit the installed toolbox came from, when known. DEMIARCH_COMMIT is
+# saved by demiarch update; a toolbox that is a git checkout knows its own HEAD. A fresh
+# install saves no commit.
+installed_commit() {
+  local c top
+  c=$(state_get DEMIARCH_COMMIT || true)
+  if [[ $c =~ ^[0-9a-f]{7,40}$ ]]; then printf '%s' "$c"; return 0; fi
+  if command -v git >/dev/null \
+      && top=$(git -C "$DEMIARCH_ROOT" rev-parse --show-toplevel 2>/dev/null); then
+    git -C "$top" rev-parse HEAD 2>/dev/null
+  fi
+}
+
+# installed_version: the VERSION of the installed toolbox.
+installed_version() {
+  local dir
+  dir=$(readlink -f "$DEMIARCH_TOOLBOX_DIR" 2>/dev/null || true)
+  if [[ -n $dir && -f $dir/VERSION ]]; then tr -d '\n' < "$dir/VERSION"
+  else demiarch_version
+  fi
+}
+
+# show_build URL REF CHANNEL CHOSEN_REF: the channel, then the builds.
+#   A branch (staging):   Channel: staging
+#                         Drift: #155 > #157
+#   A release tag:        Channel: stable
+#                         Version: 0.1.22 > 0.1.23
+# The channel main is shown as "stable". "?" stands for a build that cannot be told.
+show_build() {
+  local url=$1 ref=$2 channel=$3 chosen=$4 label note='' from to target
+  label=$channel
+  [[ $channel != main ]] || label=stable
+  if [[ -n $chosen ]] && ! [[ $chosen == "$channel" && $channel != main ]]; then
+    note=" (--ref $chosen is used for this run)"
+  fi
+  info "Channel: $label$note"
+  if [[ $ref =~ ^v?[0-9]+\.[0-9]+ ]]; then
+    from=$(installed_version)
+    info "Version: ${from#v} > ${ref#v}"
+    return 0
+  fi
+  from=$(installed_commit || true)
+  from=$(commit_count "$url" "$from" 2>/dev/null || true)
+  target=$(remote_commit "$url" "$ref" || true)
+  to=$(commit_count "$url" "$target" 2>/dev/null || true)
+  info "Drift: #${from:-?} > #${to:-?}"
+}
+
 # ─────────────────────────────────────────────────────────────────────────────── 2. snapshot ──
 SNAPSHOT_PRE=''
 snapper_ready() {
@@ -226,11 +327,11 @@ snapper_ready() {
 snapshot_pre() {
   log "Snapshot"
   if ! command -v snapper >/dev/null; then
-    info "snapper isn't installed, so no snapshot is taken (snapshots come with DEV-32)."
+    info "snapper isn't installed; skipping snapshot."
     return 0
   fi
   if ! snapper_ready; then
-    info "snapper has no root config, so no snapshot is taken (snapshots come with DEV-32)."
+    info "snapper has no root config; skipping snapshot."
     return 0
   fi
   if [[ -n $DRY_RUN ]]; then info "would take a snapper snapshot of / first"; return 0; fi
@@ -259,42 +360,237 @@ watched_versions() {
     | grep -E "^($kernels|$graphics|systemd|glibc|[a-z]+-ucode) " || true
 }
 
-system_upgrade() {
-  log "System upgrade"
-  if [[ -n $DRY_RUN ]]; then
-    local pending
-    if command -v checkupdates >/dev/null; then
-      pending=$(checkupdates 2>/dev/null || true)
-      info "waiting upgrades (checkupdates):"
-    else
-      pending=$(pacman -Qu 2>/dev/null || true)
-      info "waiting upgrades (as of the last pacman -Sy):"
+# snapshot_preview_pending DATE: list package changes against snapshot DATE using a temporary
+# pacman config and database copy (never reading live mirrors).
+snapshot_preview_pending() {
+  local target=$1 tmp conf db
+  conf=$(snapshot_pacman_conf_file)
+  [[ -f $conf ]] || return 1
+  tmp=$(mktemp -d)
+  # shellcheck disable=SC2064
+  trap "rm -rf '$tmp'" RETURN
+  snapshot_make_temp_pacman_conf "$target" "$tmp" "$conf" || return 1
+  db=$tmp/db
+  mkdir -p "$db"
+  if [[ -d /var/lib/pacman/local ]]; then
+    ln -s /var/lib/pacman/local "$db/local"
+    if pacman --config "$tmp/pacman.conf" --dbpath "$db" -Sy --noconfirm >/dev/null 2>&1; then
+      pacman --config "$tmp/pacman.conf" --dbpath "$db" -Qu 2>/dev/null || true
+      return 0
     fi
-    if [[ -n $pending ]]; then printf '    %s\n' "${pending//$'\n'/$'\n'    }"
-    else info "  none"; fi
-    info "would run pacman -Syu${YES:+ --noconfirm}"
+  fi
+  pacman --config "$tmp/pacman.conf" -Sup --print-format "%n %v" 2>/dev/null || true
+}
+
+# sync_databases_once: refresh the package databases once, from the mirrors pacman.conf names now.
+sync_databases_once() {
+  run_noconfirm_pacman pacman -Sy --noconfirm
+}
+
+# keyring_upgrade_in_synced_db: true when the synced databases offer a newer archlinux-keyring
+# than the installed one, or when archlinux-keyring is not installed.
+keyring_upgrade_in_synced_db() {
+  local installed
+  installed=$(pacman -Q archlinux-keyring 2>/dev/null || true)
+  [[ $installed == archlinux-keyring\ * ]] || return 0
+  [[ -n $(pacman -Qu archlinux-keyring 2>/dev/null || true) ]]
+}
+
+# install_keyring_from_synced_db: upgrade archlinux-keyring from the databases already synced,
+# without refreshing them again. Does nothing when it is already current.
+install_keyring_from_synced_db() {
+  keyring_upgrade_in_synced_db || return 0
+  info "archlinux-keyring has an update; installing it before the system upgrade"
+  run_noconfirm_pacman pacman -S --needed ${YES:+--noconfirm} archlinux-keyring
+}
+
+# mirror_servers FILE: the Server lines of a pacman mirror list, in order.
+mirror_servers() {
+  local file=$1
+  [[ -r $file ]] || return 0
+  awk '/^[[:space:]]*Server[[:space:]]*=/ {
+    sub(/^[[:space:]]*Server[[:space:]]*=[[:space:]]*/, "")
+    sub(/[[:space:]]*$/, "")
+    print
+  }' "$file"
+}
+
+# keyring_source_servers SOURCE: servers that carry archlinux-keyring for SOURCE, which is
+# "live" or a snapshot date.
+keyring_source_servers() {
+  local source=$1 list
+  if [[ $source == live ]]; then
+    list=${DEMIARCH_DESTDIR:-}/etc/pacman.d/mirrorlist
+    mirror_servers "$list"
+  else
+    snapshot_mirrorlist_text "$source" | mirror_servers /dev/stdin
+  fi
+}
+
+# keyring_desc_field FILE FIELD: the value under %FIELD% in a pacman database desc file.
+keyring_desc_field() {
+  awk -v f="%$2%" '$0 == f { getline; print; exit }' "$1"
+}
+
+# foreign_keyring SOURCE: print "VERSION FILENAME URL" for archlinux-keyring on SOURCE without
+# touching the system package databases. Returns 1 when no server could be read.
+foreign_keyring() {
+  local source=$1 tmp server url arch db desc version filename
+  arch=$(uname -m)
+  tmp=$(mktemp -d)
+  while IFS= read -r server; do
+    [[ -n $server ]] || continue
+    url=${server//\$repo/core}
+    url=${url//\$arch/$arch}
+    db=$tmp/core.db
+    rm -rf "$db" "$tmp/x"
+    curl -fsSL --proto '=https,file' --max-time 20 -o "$db" "$url/core.db" 2>/dev/null || continue
+    mkdir -p "$tmp/x"
+    tar -xf "$db" -C "$tmp/x" 2>/dev/null || continue
+    desc=$(echo "$tmp"/x/archlinux-keyring-*/desc)
+    [[ -f $desc ]] || continue
+    version=$(keyring_desc_field "$desc" VERSION)
+    filename=$(keyring_desc_field "$desc" FILENAME)
+    [[ -n $version && -n $filename ]] || continue
+    printf '%s %s %s\n' "$version" "$filename" "$url"
+    rm -rf "$tmp"
+    return 0
+  done < <(keyring_source_servers "$source" | head -n 3)
+  rm -rf "$tmp"
+  return 1
+}
+
+# install_keyring_from_foreign_source SOURCE: when SOURCE (the live mirrors, or a newer snapshot
+# than the one being moved to) has a newer archlinux-keyring, download that package and install
+# it with pacman -U. This does not refresh the system databases, so the single pacman -Sy that
+# follows still reads the target snapshot.
+install_keyring_from_foreign_source() {
+  local source=$1 found version filename url tmp pkg installed label
+  label=$source
+  [[ $source != live ]] || label="the live mirrors"
+  if ! found=$(foreign_keyring "$source"); then
+    warn "could not read archlinux-keyring from $label; continuing with the installed keyring"
     return 0
   fi
-  local -a cmd=(pacman -Syu)
+  read -r version filename url <<< "$found"
+  installed=$(pacman -Q archlinux-keyring 2>/dev/null || true)
+  if [[ $installed == archlinux-keyring\ * ]] && pacman -T "archlinux-keyring>=$version" >/dev/null 2>&1; then
+    return 0
+  fi
+  info "archlinux-keyring $version is newer; installing it from $label"
+  tmp=$(mktemp -d)
+  pkg=$tmp/$filename
+  if ! curl -fsSL --proto '=https,file' --max-time 60 -o "$pkg" "$url/$filename"; then
+    rm -rf "$tmp"
+    return 1
+  fi
+  run_noconfirm_pacman pacman -U --needed ${YES:+--noconfirm} "$pkg" || { rm -rf "$tmp"; return 1; }
+  rm -rf "$tmp"
+}
+
+system_upgrade() {
+  log "System upgrade"
+  local mode target current keyring_source
+  mode=$(snapshot_mirror_mode)
+  target=$(snapshot_target_date 2>/dev/null || true)
+
+  if [[ $mode == live || -z $target ]]; then
+    if [[ -z $target ]]; then
+      info "This release has no pinned snapshot; using live mirrors."
+    else
+      info "Live mirrors are active (off the tested snapshot set)."
+    fi
+    if [[ -n $DRY_RUN ]]; then
+      local pending
+      if command -v checkupdates >/dev/null; then
+        pending=$(checkupdates 2>/dev/null || true)
+        info "waiting upgrades (checkupdates):"
+      else
+        pending=$(pacman -Qu 2>/dev/null || true)
+        info "waiting upgrades (as of the last pacman -Sy):"
+      fi
+      if [[ -n $pending ]]; then printf '    %s\n' "${pending//$'\n'/$'\n'    }"
+      else info "  none"; fi
+      info "would run pacman -Syu${YES:+ --noconfirm}"
+      return 0
+    fi
+    local -a cmd=(pacman -Syu)
+    if [[ -n $YES ]]; then
+      cmd+=(--noconfirm)
+    elif ! { : < /dev/tty; } 2>/dev/null; then
+      die "pacman needs someone to answer it and there is no terminal. Pass --yes to upgrade \
+without asking."
+    else
+      info "pacman lists what it will upgrade and asks before it changes anything."
+    fi
+    local snap=''
+    [[ -z $SNAPSHOT_PRE ]] || snap="Snapshot $SNAPSHOT_PRE was taken first. "
+    if [[ -n $YES ]]; then
+      run_noconfirm_pacman "${cmd[@]}" || die "the system upgrade did not finish, so converge did not run. ${snap}Fix \
+the problem and run demiarch update again."
+    else
+      "${cmd[@]}" || die "the system upgrade did not finish, so converge did not run. ${snap}Fix \
+the problem and run demiarch update again."
+    fi
+    return 0
+  fi
+
+  current=$(snapshot_current_date 2>/dev/null || true)
+  keyring_source=live
+  if [[ -n $current ]]; then
+    keyring_source=$(snapshot_date_newer "$current" "$target")
+  fi
+  info "Snapshot: ${current:-unrecorded} -> $target"
+
+  if [[ -n $DRY_RUN ]]; then
+    local pending
+    pending=$(snapshot_preview_pending "$target" 2>/dev/null || true)
+    info "waiting changes against snapshot $target:"
+    if [[ -n $pending ]]; then printf '    %s\n' "${pending//$'\n'/$'\n'    }"
+    else info "  none"; fi
+    if [[ $keyring_source == live ]]; then
+      info "would refresh archlinux-keyring from live mirrors"
+      DEMIARCH_DRY_RUN=1 snapshot_apply "$target" | while IFS= read -r line; do info "$line"; done
+    else
+      DEMIARCH_DRY_RUN=1 snapshot_apply "$target" | while IFS= read -r line; do info "$line"; done
+      info "would refresh archlinux-keyring from snapshot $keyring_source"
+    fi
+    info "would sync the package databases once, then run pacman -Suu${YES:+ --noconfirm}"
+    return 0
+  fi
+
+  local -a cmd=(pacman -Suu)
   if [[ -n $YES ]]; then
     cmd+=(--noconfirm)
   elif ! { : < /dev/tty; } 2>/dev/null; then
     die "pacman needs someone to answer it and there is no terminal. Pass --yes to upgrade \
 without asking."
   else
-    info "pacman lists what it will upgrade and asks before it changes anything."
+    info "pacman lists what it will upgrade or downgrade and asks before it changes anything."
   fi
+
   local snap=''
   [[ -z $SNAPSHOT_PRE ]] || snap="Snapshot $SNAPSHOT_PRE was taken first. "
-  "${cmd[@]}" || die "the system upgrade did not finish, so converge did not run. ${snap}Fix \
+  snapshot_apply "$target"
+  if [[ $keyring_source != "$target" ]]; then
+    install_keyring_from_foreign_source "$keyring_source" \
+      || die "archlinux-keyring refresh failed, so the upgrade stopped. ${snap}Fix the problem and run demiarch update again."
+  fi
+  sync_databases_once \
+    || die "could not refresh the package databases, so the upgrade stopped. ${snap}Fix the problem and run demiarch update again."
+  if [[ $keyring_source == "$target" ]]; then
+    install_keyring_from_synced_db \
+      || die "archlinux-keyring refresh failed, so the upgrade stopped. ${snap}Fix the problem and run demiarch update again."
+  fi
+  run_noconfirm_pacman "${cmd[@]}" || die "the system upgrade did not finish, so converge did not run. ${snap}Fix \
 the problem and run demiarch update again."
+  state_set DEMIARCH_SNAPSHOT="$target" DEMIARCH_MIRRORS="snapshot"
 }
 
-# ───────────────────────────────────────────────────────────────────────────────── 5. reboot ──
-# reboot_check BEFORE AFTER: say plainly whether to reboot.
+# ──────────────────────────────────────────────────────────────────── 5. restart or relog ──
+# reboot_check BEFORE AFTER: fill REBOOT_REASONS with why a restart is needed, if it is.
 reboot_check() {
   local before=$1 after=$2 running modules name old new
-  log "Reboot"
   running=$(uname -r)
   modules=${DEMIARCH_MODULES_DIR:-/usr/lib/modules}
   if [[ ! -d $modules/$running ]]; then
@@ -312,25 +608,379 @@ starts the new one")
       *)        REBOOT_REASONS+=("$name ${old:-new} -> $new, which everything runs on") ;;
     esac
   done <<< "$after"
-  if (( ${#REBOOT_REASONS[@]} )); then
-    printf '%sReboot recommended%s, when convenient:\n' "$C_BOLD" "$C_RESET"
-    printf '  - %s\n' "${REBOOT_REASONS[@]}"
-  else
-    ok "no reboot needed"
+}
+
+# session_versions: the installed packages whose change leaves a running Hyprland session on
+# old code until the next login.
+session_versions() {
+  pacman -Q 2>/dev/null | grep -E '^(hyprland|xdg-desktop-portal-hyprland) ' || true
+}
+
+# json_string JSON KEY: the string value of KEY in a flat JSON object, or nothing.
+json_string() {
+  sed -n 's/.*"'"$2"'"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' <<< "$1" | head -n1
+}
+
+# session_account: the account whose desktop session this update is for.
+session_account() {
+  local user=${DEMIARCH_USER:-}
+  [[ -n $user ]] || user=$(state_get DEMIARCH_USER 2>/dev/null || true)
+  if [[ -z $user ]]; then
+    if [[ $EUID -ne 0 ]]; then user=${USER:-}
+    elif [[ -n ${SUDO_USER:-} && $SUDO_USER != root ]]; then user=$SUDO_USER
+    fi
   fi
+  printf '%s' "$user"
+}
+
+# SESSION_*: the running Hyprland session of the desktop account, filled by find_session.
+SESSION_USER='' SESSION_HOME=''
+SESSION_ENV=() SESSION_PREFIX=()
+
+# find_session: find the desktop account's running Hyprland (its runtime directory under
+# /run/user/UID, also when sudo stripped it, as in #223) and prepare SESSION_ENV and
+# SESSION_PREFIX to run commands in it. Returns 1 when there is no running session.
+# With DEMIARCH_DESTDIR (a fake machine in the tests) only an explicit
+# DEMIARCH_RUN_USER_ROOT is looked at, never the real /run/user.
+find_session() {
+  local uid runtime='' run_root inst newest='' sig wayland=''
+  SESSION_USER='' SESSION_HOME='' SESSION_ENV=() SESSION_PREFIX=()
+  SESSION_USER=$(session_account)
+  [[ -n $SESSION_USER ]] || return 1
+  SESSION_HOME=$(getent passwd "$SESSION_USER" 2>/dev/null | cut -d: -f6) || return 1
+  [[ -n $SESSION_HOME ]] || return 1
+  uid=$(id -u "$SESSION_USER" 2>/dev/null) || return 1
+  if [[ $EUID -ne 0 && $(id -u) != "$uid" ]]; then return 1; fi
+
+  if [[ -n ${DEMIARCH_RUN_USER_ROOT:-} ]]; then run_root=$DEMIARCH_RUN_USER_ROOT
+  elif [[ -n ${DEMIARCH_DESTDIR:-} ]]; then return 1
+  else run_root=/run/user
+  fi
+  if [[ -d $run_root/$uid ]]; then
+    runtime=$run_root/$uid
+  elif [[ -z ${DEMIARCH_DESTDIR:-} && -n ${XDG_RUNTIME_DIR:-} && -d $XDG_RUNTIME_DIR \
+      && $(stat -c %u "$XDG_RUNTIME_DIR" 2>/dev/null) == "$uid" ]]; then
+    runtime=$XDG_RUNTIME_DIR
+  fi
+  [[ -n $runtime && -d $runtime/hypr ]] || return 1
+
+  sig=${HYPRLAND_INSTANCE_SIGNATURE:-}
+  if [[ -n $sig ]] && ! [[ -S $runtime/hypr/$sig/.socket.sock || -S $runtime/hypr/$sig/.socket2.sock ]]; then
+    sig=''
+  fi
+  if [[ -z $sig ]]; then
+    for inst in "$runtime"/hypr/*/; do
+      [[ -d $inst ]] || continue
+      inst=${inst%/}
+      [[ -S $inst/.socket.sock || -S $inst/.socket2.sock ]] || continue
+      if [[ -z $newest || $inst -nt $newest ]]; then newest=$inst; fi
+    done
+    [[ -n $newest ]] || return 1
+    sig=${newest##*/}
+  fi
+  SESSION_ENV=("XDG_RUNTIME_DIR=$runtime" "HYPRLAND_INSTANCE_SIGNATURE=$sig")
+  [[ ! -S $runtime/bus ]] || SESSION_ENV+=("DBUS_SESSION_BUS_ADDRESS=unix:path=$runtime/bus")
+  if [[ -n ${WAYLAND_DISPLAY:-} && -S $runtime/$WAYLAND_DISPLAY ]]; then
+    wayland=$WAYLAND_DISPLAY
+  else
+    for inst in "$runtime"/wayland-*; do
+      [[ -S $inst ]] || continue
+      wayland=${inst##*/}
+      break
+    done
+  fi
+  [[ -z $wayland ]] || SESSION_ENV+=("WAYLAND_DISPLAY=$wayland")
+
+  if [[ $EUID -eq 0 && $SESSION_USER != root ]]; then
+    command -v runuser >/dev/null 2>&1 || return 1
+    SESSION_PREFIX=(runuser -u "$SESSION_USER" --)
+  fi
+  return 0
+}
+
+# in_session COMMAND...: run a command in the session found by find_session, as its account,
+# with a time limit so a stuck session never holds up the update.
+in_session() {
+  local -a cmd=("${SESSION_PREFIX[@]}" env HOME="$SESSION_HOME" USER="$SESSION_USER"
+    LOGNAME="$SESSION_USER" "${SESSION_ENV[@]}" "$@")
+  if command -v timeout >/dev/null 2>&1; then
+    timeout --kill-after=2 10 "${cmd[@]}"
+  else
+    "${cmd[@]}"
+  fi
+}
+
+# relog_check BEFORE AFTER: fill RELOG_REASONS when a running Hyprland session needs a log out
+# and back in: the Hyprland that is running is not the installed one (a Hyprland upgrade, or a
+# plugin ABI change that comes with it), or the Hyprland portal was updated.
+relog_check() {
+  local before=$1 after=$2 name old new running_json installed_json rc rc2 ra ia
+  find_session || return 0
+  command -v hyprctl >/dev/null 2>&1 || return 0
+  running_json=$(in_session hyprctl version -j 2>/dev/null) || running_json=''
+  installed_json=$(in_session Hyprland --version-json 2>/dev/null) || installed_json=''
+  rc=$(json_string "$running_json" commit) ra=$(json_string "$running_json" abiHash)
+  rc2=$(json_string "$installed_json" commit) ia=$(json_string "$installed_json" abiHash)
+  if [[ -n $rc && -n $rc2 && $rc != "$rc2" ]]; then
+    RELOG_REASONS+=("Hyprland was updated; this session still runs the old Hyprland (${rc:0:7}, installed ${rc2:0:7})")
+  elif [[ -n $ra && -n $ia && $ra != "$ia" ]]; then
+    RELOG_REASONS+=("Hyprland's plugin ABI changed; this session still runs the old one, so updated plugins wait for the next login")
+  fi
+  # When the running or installed Hyprland could not be asked, a changed hyprland package
+  # in a running session still means the session runs the old Hyprland.
+  if [[ -z $rc || -z $rc2 ]]; then
+    old=$(awk '$1 == "hyprland" { print $2 }' <<< "$before")
+    new=$(awk '$1 == "hyprland" { print $2 }' <<< "$after")
+    if [[ -n $old && -n $new && $old != "$new" ]]; then
+      RELOG_REASONS+=("Hyprland $old -> $new; this session still runs the old one")
+    fi
+  fi
+  while read -r name new; do
+    [[ $name == xdg-desktop-portal-hyprland ]] || continue
+    old=$(awk -v n="$name" '$1 == n { print $2 }' <<< "$before")
+    [[ -n $old && $old != "$new" ]] || continue
+    RELOG_REASONS+=("the Hyprland portal $name $old -> $new; the running session keeps the old one")
+  done <<< "$after"
+  return 0
+}
+
+# session_notify URGENCY TITLE BODY: a desktop notification in the running session. Never fails.
+session_notify() {
+  (( ${#SESSION_ENV[@]} )) || return 0
+  command -v notify-send >/dev/null 2>&1 || return 0
+  in_session notify-send -a demiArch -u "$1" -- "$2" "$3" </dev/null >/dev/null 2>&1 || true
+  return 0
+}
+
+# relog_offer: in the running session, a notification with a "Log out" button that stays until
+# it is answered or closed. Only that button logs out (the same way as the power menu); closing
+# it or choosing "Later" leaves the session alone. Detached, so the update never waits for it.
+relog_offer() {
+  local script
+  (( ${#SESSION_ENV[@]} )) || return 0
+  command -v notify-send >/dev/null 2>&1 || return 0
+  # shellcheck disable=SC2016
+  script='answer=$(notify-send -a demiArch -u normal -t 0 --wait -A logout="Log out" -A later="Later" -- "$1" "$2" 2>/dev/null) || exit 0
+[[ $answer == logout ]] || exit 0
+hyprctl dispatch "hl.dsp.exit()" >/dev/null 2>&1 || true'
+  local -a cmd=("${SESSION_PREFIX[@]}" env HOME="$SESSION_HOME" USER="$SESSION_USER"
+    LOGNAME="$SESSION_USER" "${SESSION_ENV[@]}" bash -c "$script" demiarch-relog-prompt
+    "Log out and back in required"
+    "$(printf '%s\n' "${RELOG_REASONS[@]}")
+Log out when you are ready: choose Log out here, or Super+Escape, then Log out.")
+  if command -v setsid >/dev/null 2>&1; then
+    setsid -f "${cmd[@]}" </dev/null >/dev/null 2>&1 || true
+  else
+    "${cmd[@]}" </dev/null >/dev/null 2>&1 &
+    disown || true
+  fi
+  return 0
+}
+
+# banner KIND LINE...: a boxed message in the terminal. KIND restart is red, relog yellow.
+banner() {
+  local kind=$1 color line width=0 bar
+  shift
+  if [[ $kind == restart ]]; then color=$C_RED$C_BOLD; else color=$C_YELLOW$C_BOLD; fi
+  for line in "$@"; do (( ${#line} > width )) && width=${#line}; done
+  printf -v bar '%*s' "$(( width + 4 ))" ''
+  bar=${bar// /#}
+  printf '\n%s%s%s\n' "$color" "$bar" "$C_RESET"
+  for line in "$@"; do printf '%s#  %-*s  #%s\n' "$color" "$width" "$line" "$C_RESET"; done
+  printf '%s%s%s\n' "$color" "$bar" "$C_RESET"
+}
+
+# daemon_relog_check: add to RELOG_REASONS every resident session process that still runs
+# code from before this update: a demiArch daemon the rebuild did not restart (or could not),
+# a daemon stopped for a restart that did not come back, a third-party session daemon whose
+# package was upgraded, and a changed autostart.lua or mode-common.lua. Only when the desktop
+# account has a running Hyprland session.
+daemon_relog_check() {
+  local uid runtime reason hypr_pid='' marker
+  local -a reasons=()
+  find_session || return 0
+  uid=$(id -u "$SESSION_USER" 2>/dev/null) || return 0
+  runtime=''
+  local entry
+  for entry in "${SESSION_ENV[@]}"; do
+    [[ $entry == XDG_RUNTIME_DIR=* ]] && runtime=${entry#XDG_RUNTIME_DIR=}
+  done
+  [[ -n $runtime ]] || return 0
+  for hypr_pid in $(session_find_procs "$uid" exe Hyprland); do break; done
+  mapfile -t reasons < <(session_stale_reasons "$uid" "$SESSION_HOME" "$runtime" "$hypr_pid")
+  for reason in "${reasons[@]}"; do
+    [[ -n $reason ]] || continue
+    RELOG_REASONS+=("$reason")
+  done
+  marker=$(session_daemon_marker "$runtime")
+  [[ -n $DRY_RUN || ! -f $marker ]] || rm -f "$marker"
+  return 0
+}
+
+# after_update_prompt BEFORE AFTER SESSION_BEFORE SESSION_AFTER: say plainly whether the update
+# needs a restart or a log out and back in, and tell the running desktop too (#187). A restart
+# also starts a new session, so when both apply only the restart is asked for.
+after_update_prompt() {
+  local before=$1 after=$2 s_before=$3 s_after=$4 reason
+  local -a lines=()
+  log "Restart or log out"
+  reboot_check "$before" "$after"
+  if (( ${#REBOOT_REASONS[@]} == 0 )); then
+    relog_check "$s_before" "$s_after"
+    daemon_relog_check
+  fi
+
+  if (( ${#REBOOT_REASONS[@]} )); then
+    lines=("RESTART REQUIRED" "" "A reboot is needed so the system does not keep running" "mismatched versions:")
+    for reason in "${REBOOT_REASONS[@]}"; do lines+=("  - $reason"); done
+    lines+=("" "Restart when you are ready: Super+Escape, then Restart.")
+    banner restart "${lines[@]}"
+    if [[ -z $DRY_RUN ]] && find_session; then
+      session_notify critical "Restart required" \
+        "$(printf '%s\n' "${REBOOT_REASONS[@]}")
+A reboot is needed so the system does not keep running mismatched versions. Restart when you are ready: Super+Escape, then Restart."
+    fi
+  elif (( ${#RELOG_REASONS[@]} )); then
+    lines=("LOG OUT AND BACK IN REQUIRED" "")
+    for reason in "${RELOG_REASONS[@]}"; do lines+=("  - $reason"); done
+    lines+=("" "Log out when you are ready: Super+Escape, then Log out.")
+    banner relog "${lines[@]}"
+    if [[ -z $DRY_RUN ]]; then relog_offer; fi
+  else
+    ok "no restart or log out needed"
+  fi
+  return 0
+}
+
+# ──────────────────────────────────────────────────────────────────── branch picker (#181) ──
+# remote_branches URL: the repository's branch names, one per line: main first, then staging,
+# then the others by most recently updated commit first (ties by name) (#271). The commit dates
+# come from a shallow fetch of the branch tips into a temporary bare repository, so no GitHub
+# API calls are needed. When the dates cannot be read, the others stay in name order.
+remote_branches() {
+  local url=$1 out name b tmp='' dates_ok=''
+  local -a branches=() rest=()
+  local -A dates=()
+  command -v git >/dev/null || return 1
+  out=$(GIT_TERMINAL_PROMPT=0 git ls-remote --heads "$url" 2>/dev/null) || return 1
+  while read -r _ name; do
+    [[ $name == refs/heads/* ]] || continue
+    name=${name#refs/heads/}
+    [[ $name =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ ]] || continue
+    branches+=("$name")
+  done <<< "$out"
+  (( ${#branches[@]} )) || return 1
+
+  if tmp=$(mktemp -d 2>/dev/null) && GIT_TERMINAL_PROMPT=0 git init -q --bare "$tmp" 2>/dev/null \
+      && GIT_TERMINAL_PROMPT=0 git -C "$tmp" fetch -q --depth=1 --no-tags "$url" \
+        '+refs/heads/*:refs/heads/*' 2>/dev/null; then
+    while read -r name b; do
+      [[ $name =~ ^[0-9]+$ ]] || continue
+      dates[$b]=$name
+    done < <(git -C "$tmp" for-each-ref --format='%(committerdate:unix) %(refname:strip=2)' refs/heads 2>/dev/null)
+    (( ${#dates[@]} )) && dates_ok=1
+  fi
+  [[ -n $tmp ]] && rm -rf "$tmp"
+
+  for b in main staging; do
+    for name in "${branches[@]}"; do [[ $name == "$b" ]] && printf '%s\n' "$b"; done
+  done
+  for b in "${branches[@]}"; do
+    [[ $b == main || $b == staging ]] && continue
+    rest+=("$b")
+  done
+  (( ${#rest[@]} )) || return 0
+  if [[ -n $dates_ok ]]; then
+    # A branch whose date is missing sorts after the dated ones, then by name.
+    for b in "${rest[@]}"; do printf '%s\t%s\n' "${dates[$b]:-0}" "$b"; done \
+      | LC_ALL=C sort -t $'\t' -k1,1nr -k2,2 | cut -f2-
+  else
+    printf '%s\n' "${rest[@]}" | LC_ALL=C sort
+  fi
+  return 0
+}
+
+# choose_branch URL: list the branches and read a pick from the terminal. Prints the chosen
+# branch. Returns 1 when the pick is cancelled or not a listed branch, 2 without a terminal.
+choose_branch() {
+  local url=$1 reply i=0 b
+  local -a branches=()
+  mapfile -t branches < <(remote_branches "$url")
+  if (( ${#branches[@]} == 0 )); then
+    warn "could not list the branches of $url (offline?)"
+    return 1
+  fi
+  # The list and messages go to stderr: stdout carries only the chosen branch.
+  log "Branches" >&2
+  for b in "${branches[@]}"; do
+    i=$((i + 1))
+    printf '  %2d) %s\n' "$i" "$b" >&2
+  done
+  if [[ ! -t 0 || ! -r /dev/tty ]]; then
+    info "no terminal to choose a branch; run demiarch update --ref BRANCH" >&2
+    return 2
+  fi
+  if ! read -r -p "Branch to follow for this update (number or name, Enter to cancel): " reply \
+      </dev/tty; then
+    printf '\n'
+    reply=''
+  fi
+  reply=${reply#"${reply%%[![:space:]]*}"}
+  reply=${reply%"${reply##*[![:space:]]}"}
+  if [[ -z $reply ]]; then
+    info "no branch chosen; nothing was changed" >&2
+    return 1
+  fi
+  # A typed branch name wins over a number, in case a branch is named with digits.
+  for b in "${branches[@]}"; do
+    if [[ $b == "$reply" ]]; then printf '%s' "$b"; return 0; fi
+  done
+  if [[ $reply =~ ^[0-9]+$ ]] && (( 10#$reply >= 1 && 10#$reply <= ${#branches[@]} )); then
+    printf '%s' "${branches[$((10#$reply - 1))]}"
+    return 0
+  fi
+  warn "'$reply' is not one of the listed branches; nothing was changed"
+  return 1
+}
+
+# confirm_before_sudo: after the channel and build are shown, ask whether to go on, before sudo
+# asks for the password (#207). Yes is the default (#38): Enter alone goes on, and only n or no
+# stops. Skipped with --yes, and when there is no terminal to answer on (an unattended run goes
+# on as before). Returns 1 when the answer is no or the input ends (the terminal was closed).
+confirm_before_sudo() {
+  local reply
+  [[ -z $YES && -z ${DEMIARCH_ASSUME_YES:-} ]] || return 0
+  [[ -t 0 && -r /dev/tty ]] || return 0
+  if ! read -r -p "Proceed with the update? [Y/n] " reply </dev/tty; then
+    printf '\n'
+    info "stopped before asking for the sudo password; nothing was changed"
+    return 1
+  fi
+  reply=${reply#"${reply%%[![:space:]]*}"}
+  reply=${reply%"${reply##*[![:space:]]}"}
+  if [[ -z $reply || $reply == [yY] || $reply == [yY][eE][sS] ]]; then return 0; fi
+  info "stopped before asking for the sudo password; nothing was changed"
+  return 1
 }
 
 # ────────────────────────────────────────────────────────────────────────────────────── main ──
 main() {
-  local -a args=("$@")
+  local -a args=()
+  local a
+  for a in "$@"; do
+    # The pick is made once, before sudo; the chosen branch goes on as --ref.
+    [[ $a == --choose-branch || $a == --choose-branches ]] || args+=("$a")
+  done
   local url=${DEMIARCH_REPO_URL:-} ref=${DEMIARCH_REF:-} sync=1 pacman_step=1 converge=1
-  local sync_only='' rebuild_word=''
+  local sync_only='' rebuild_word='' choose='' ref_given=''
   YES='' FORCE='' SHA256='' NEW_COMMIT='' SYNC_TARGET=''
   while (( $# )); do
     case $1 in
       -n|--dry-run)     DRY_RUN=1 ;;
       -y|--yes|--noconfirm) YES=1 ;;
-      --ref)            ref=${2:-}; [[ -n $ref ]] || die "--ref needs a branch or tag"; shift ;;
+      --ref)            ref=${2:-}; [[ -n $ref ]] || die "--ref needs a branch or tag"
+                        ref_given=1; shift ;;
+      --choose-branch|--choose-branches) choose=1 ;;
       --repo)           url=${2:-}; [[ -n $url ]] || die "--repo needs a URL"; shift ;;
       --sha256)         SHA256=${2:-}; [[ -n $SHA256 ]] || die "--sha256 needs a sum"; shift ;;
       --sync-only)      sync_only=1 ;;
@@ -350,6 +1000,16 @@ main() {
     converge=1
   fi
   [[ -n $url ]] || url=$(state_repo_url)
+  if [[ -n $choose ]]; then
+    [[ -z $ref_given ]] || die "--choose-branch and --ref cannot be used together"
+    local picked='' pick_rc=0
+    picked=$(choose_branch "$url") || pick_rc=$?
+    if (( pick_rc != 0 )); then
+      (( pick_rc == 2 )) && return 1
+      return 0
+    fi
+    ref=$picked
+  fi
   local channel chosen_ref=$ref
   channel=$(state_channel)
   if [[ -z $ref ]]; then
@@ -367,22 +1027,19 @@ main() {
   fi
   if [[ -z $ref ]]; then
     ref=$(latest_stable_release "$url") || die "could not find the latest stable demiArch release on GitHub (offline?); try again later, or pass --ref TAG"
-    info "Latest stable release: $ref"
   fi
   [[ $ref =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ ]] || die "$ref is not a branch, tag or commit"
   # Only the first process of a run says this: sudo and the hand-over to the new toolbox pass
   # the resolved ref on as --ref, and that is not a choice made on the command line.
   if [[ -z ${DEMIARCH_SUDO_SESSION:-} && -z ${DEMIARCH_UPDATE_REEXEC:-} ]]; then
-    if [[ -n $chosen_ref ]]; then
-      [[ $chosen_ref == "$channel" && $channel != main ]] \
-        || info "Update channel: $channel (--ref $chosen_ref is used for this run)"
-    elif [[ $channel != main ]]; then
-      info "Update channel: $channel (following $ref)"
-    fi
+    show_build "$url" "$ref" "$channel" "$chosen_ref"
   fi
 
   if on_iso; then die "this is the Arch ISO; install demiArch first, then update it"; fi
   if [[ $EUID -ne 0 && -z $DRY_RUN && -z ${DEMIARCH_NO_SUDO:-} && -z ${DEMIARCH_SUDO_SESSION:-} ]]; then
+    # Ask before sudo (#207): backing out here, or pressing Ctrl+C, never reaches sudo, so a
+    # cancelled password prompt cannot count toward a pam_faillock lockout.
+    confirm_before_sudo || return 0
     # One password prompt here; the timestamp is kept fresh for the whole run (sudo_run_tool).
     # sudo drops the environment, so the ref and repo go along as options.
     sudo_run_tool update --ref "$ref" --repo "$url" "${args[@]}"
@@ -402,6 +1059,16 @@ main() {
     if [[ -n $DRY_RUN ]]; then info "would point the saved repository URL $old_url at $DEMIARCH_DEFAULT_REPO_URL"
     else info "saved repository URL $old_url now points at $DEMIARCH_DEFAULT_REPO_URL"
     fi
+  fi
+
+  # Snapshot content hashes and ctimes of tracked session files before sync_toolbox swaps the
+  # toolbox, so the checks at the end can tell a real content change from a fresh ctime.
+  if [[ -z $DRY_RUN && -z ${DEMIARCH_UPDATE_REEXEC:-} ]]; then
+    local snap_user snap_home
+    snap_user=$(session_account)
+    snap_home=''
+    [[ -z $snap_user ]] || snap_home=$(getent passwd "$snap_user" 2>/dev/null | cut -d: -f6) || snap_home=''
+    [[ -z $snap_home ]] || session_snapshot_files "$snap_home" || true
   fi
 
   # 1. demiArch itself, then hand over to the new update tool. DEMIARCH_UPDATE_REEXEC marks
@@ -425,8 +1092,20 @@ main() {
   fi
   [[ -z $sync_only ]] || return 0
 
-  local before after
+  local before after session_before session_after
   before=$(watched_versions)
+  # First upgrade from an older update script that did not snapshot before sync_toolbox:
+  # snapshot non-symlinked files (such as matugen colors) before rebuild rewrites them.
+  if [[ -z $DRY_RUN ]]; then
+    local snap_user snap_home
+    snap_user=$(session_account)
+    snap_home=''
+    [[ -z $snap_user ]] || snap_home=$(getent passwd "$snap_user" 2>/dev/null | cut -d: -f6) || snap_home=''
+    if [[ -n $snap_home && ! -f "$(session_state_dir "$snap_home")/session-file-snapshot" ]]; then
+      session_snapshot_files "$snap_home" || true
+    fi
+  fi
+  session_before=$(session_versions)
 
   # 2 and 3. Snapshot, then the system.
   if (( pacman_step )); then
@@ -438,13 +1117,18 @@ main() {
   local converge_rc=0
   if (( converge )); then
     log "Rebuild"
-    DEMIARCH_NO_SUDO=1 "$DEMIARCH_ROOT/tools/rebuild" ${DRY_RUN:+--dry-run} || converge_rc=$?
+    if (( pacman_step )); then
+      DEMIARCH_NO_SUDO=1 "$DEMIARCH_ROOT/tools/rebuild" ${DRY_RUN:+--dry-run} || converge_rc=$?
+    else
+      DEMIARCH_NO_SUDO=1 DEMIARCH_NO_PACMAN=1 "$DEMIARCH_ROOT/tools/rebuild" ${DRY_RUN:+--dry-run} || converge_rc=$?
+    fi
   fi
   (( pacman_step )) && [[ -z $DRY_RUN ]] && snapshot_post
 
-  # 5. Reboot or not.
+  # 5. Restart, log out, or neither.
   after=$(watched_versions)
-  reboot_check "$before" "$after"
+  session_after=$(session_versions)
+  after_update_prompt "$before" "$after" "$session_before" "$session_after"
   if [[ -z $DRY_RUN ]]; then
     state_set DEMIARCH_VERSION="$(demiarch_version)" DEMIARCH_UPDATED="$(date -Iseconds)"
   fi

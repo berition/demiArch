@@ -44,10 +44,10 @@ case $1 in
   -T) shift; for p in "$@"; do grep -qx -- "$p" "$FAKE/installed" || echo "$p"; done
       exit 0 ;;
   -S) for p in "$@"; do [[ $p == -* ]] || echo "$p" >> "$FAKE/installed"; done ;;
-  -Syu) [[ -f $FAKE/versions.after ]] && mv "$FAKE/versions.after" "$FAKE/versions"
+  -Syu|-Syuu|-Su|-Suu) [[ -f $FAKE/versions.after ]] && mv "$FAKE/versions.after" "$FAKE/versions"
         exit "${FAKE_PACMAN_RC:-0}" ;;
   -Q) cat "$FAKE/versions" 2>/dev/null ;;
-  -Qu) ;;
+  -Qu) [[ -n ${FAKE_KEYRING_UPDATE:-} && $* == *archlinux-keyring* ]] && echo "archlinux-keyring 20260101-1 -> 20261204-1" ;;
 esac'
 stub systemctl '
 echo "systemctl $*" >> "$FAKE/calls"
@@ -129,7 +129,7 @@ converge_dry_run_changes_nothing() {
   fresh_machine; saved_state standard
   run converge --dry-run || return 1
   out_has 'would install from the repositories: .*hyprland' || return 1
-  out_has 'would link .*/.config/hypr/mode.lua -> .*/desktops/standard/mode.lua' || return 1
+  out_has 'would link .*/.config/hypr/mode.lua -> .*/desktops/floating/mode.lua' || return 1
   out_has 'would write .*/etc/ly/config.ini' || return 1
   out_has 'Dry run: nothing is changed' || return 1
   ! grep -q '^pacman -S' "$FAKE/calls" && [[ ! -e $FAKE/home/alex/.config ]] \
@@ -140,14 +140,14 @@ converge_brings_machine_in_line() {
   fresh_machine; saved_state standard
   run converge || { cat "$FAKE/out"; return 1; }
   grep -q '^pacman -S --needed --noconfirm -- .*hyprland' "$FAKE/calls" || return 1
-  [[ $(link_of hypr/mode.lua) == "$TOOLBOX/desktops/standard/mode.lua" ]] || return 1
-  [[ $(link_of waybar/config.jsonc) == "$TOOLBOX/desktops/shared/waybar/config.jsonc" ]] || return 1
+  [[ $(link_of hypr/mode.lua) == "$TOOLBOX/desktops/floating/mode.lua" ]] || return 1
+  [[ $(link_of waybar/updates.sh) == "$TOOLBOX/desktops/shared/waybar/updates.sh" ]] || return 1
   [[ -f $FAKE/home/alex/.config/hypr/hardware.lua ]] || return 1
   cmp -s "$FAKE/root/etc/ly/config.ini" "$repo/packages/ly/config.ini" || return 1
   [[ -f $FAKE/root/etc/demiarch/session.env ]] || return 1
   [[ -x $FAKE/root/usr/local/bin/demiarch-session ]] || return 1
   grep -qx 'ly@tty2.service' "$FAKE/enabled" || return 1
-  [[ $(state_of DEMIARCH_PROFILE) == standard && $(state_of DEMIARCH_USER) == alex ]]
+  [[ $(state_of DEMIARCH_PROFILE) == floating && $(state_of DEMIARCH_USER) == alex ]]
 }
 
 converge_second_run_is_quiet() {
@@ -165,20 +165,20 @@ converge_second_run_is_quiet() {
 converge_backs_up_what_differs() {
   fresh_machine; saved_state standard
   run converge || return 1
-  local style=$FAKE/home/alex/.config/waybar/style.css
-  rm "$style"; echo 'my own bar' > "$style"
+  local style=$FAKE/home/alex/.config/swaync/style.css
+  rm "$style"; echo 'my own notifications' > "$style"
   echo 'my own login' > "$FAKE/root/etc/ly/config.ini"
   run converge --dry-run || return 1
   out_has "would link $style .*backed up first" || return 1
   out_has 'would update .*/etc/ly/config.ini (the file there now is backed up' || return 1
-  [[ $(cat "$style") == 'my own bar' ]] || return 1
+  [[ $(cat "$style") == 'my own notifications' ]] || return 1
   run converge || return 1
-  [[ $(link_of waybar/style.css) == "$TOOLBOX/desktops/shared/waybar/style.css" ]] || return 1
+  [[ $(link_of swaync/style.css) == "$TOOLBOX/desktops/shared/swaync/style.css" ]] || return 1
   cmp -s "$FAKE/root/etc/ly/config.ini" "$repo/packages/ly/config.ini" || return 1
   local user_copy system_copy
-  user_copy=$(find "$FAKE/home/alex/.local/state/demiarch/backups" -path '*waybar/style.css')
+  user_copy=$(find "$FAKE/home/alex/.local/state/demiarch/backups" -path '*swaync/style.css')
   system_copy=$(find "$FAKE/root/var/lib/demiarch/backups" -path '*etc/ly/config.ini')
-  [[ $(cat "$user_copy") == 'my own bar' && $(cat "$system_copy") == 'my own login' ]] \
+  [[ $(cat "$user_copy") == 'my own notifications' && $(cat "$system_copy") == 'my own login' ]] \
     || return 1
   out_has '2 old files were backed up'
 }
@@ -221,7 +221,7 @@ detection_fallbacks() {
   mkdir -p "$FAKE/root/usr/share/wayland-sessions"
   touch "$FAKE/root/usr/share/wayland-sessions/demiarch-hyprland.desktop"
   p=$(PATH="$stubs:$PATH" DEMIARCH_DESTDIR=$FAKE/root state_detect_profile alex)
-  [[ $p == standard ]] || return 1
+  [[ $p == floating ]] || return 1
   mkdir -p "$FAKE/home/alex/.config/hypr"
   ln -s /x/desktops/native/mode.lua "$FAKE/home/alex/.config/hypr/mode.lua"
   p=$(PATH="$stubs:$PATH" DEMIARCH_DESTDIR=$FAKE/root state_detect_profile alex)
@@ -328,7 +328,7 @@ update_checks_download() {
 update_dry_run_changes_nothing() {
   fresh_machine; saved_state standard "$remote"; make_remote
   update --dry-run || { cat "$FAKE/out"; return 1; }
-  out_has 'would download file://' && out_has 'would run pacman -Syu' || return 1
+  out_has 'would download file://' && out_has 'would sync the package databases once, then run pacman -Suu' || return 1
   out_has 'would install from the repositories' || return 1
   [[ $(cat "$TOOLBOX/VERSION") != 9.9.9 ]] && ! grep -q '^pacman -S' "$FAKE/calls"
 }
@@ -349,7 +349,8 @@ update_snapshot_skip_and_take() {
   fresh_machine; saved_state none "$remote"; make_remote
   update --no-sync --yes || return 1
   out_has "snapper isn't installed" || return 1
-  grep -q '^pacman -Syu --noconfirm' "$FAKE/calls" || return 1
+  grep -q '^pacman -Suu --noconfirm' "$FAKE/calls" || return 1
+  ! grep -q 'DEV-' "$FAKE/out" || return 1
   stub snapper '
 echo "snapper $*" >> "$FAKE/calls"
 case " $* " in *" get-config "*) [[ -f $FAKE/snapper-root ]] ;; *" create "*) echo 42 ;; esac'
@@ -378,13 +379,14 @@ update_reboot_advice() {
   printf 'linux 6.12.1.arch1-1\nnvidia-utils 570.1-1\nsystemd 258-1\n' > "$FAKE/versions"
   cp "$FAKE/versions" "$FAKE/versions.after"
   update --no-sync --no-converge --yes || return 1
-  out_has 'no reboot needed' || return 1
+  out_has 'no restart or log out needed' || return 1
   # A new kernel takes the running one's modules away; a new driver needs a fresh start too.
   printf 'linux 6.12.2.arch1-1\nnvidia-utils 575.1-1\nsystemd 258-1\n' > "$FAKE/versions.after"
   rm -rf "$FAKE/root/usr/lib/modules/6.12.1-arch1-1"
   mkdir -p "$FAKE/root/usr/lib/modules/6.12.2-arch1-1"
   update --no-sync --no-converge --yes || return 1
-  out_has 'Reboot recommended' || return 1
+  out_has 'RESTART REQUIRED' || return 1
+  out_has 'does not keep running' || return 1
   out_has 'the running kernel (6.12.1-arch1-1) is no longer installed' || return 1
   out_has 'graphics driver nvidia-utils 570.1-1 -> 575.1-1' || return 1
   ! out_has 'systemd 258-1'
@@ -397,6 +399,55 @@ update_stops_when_pacman_fails() {
   (( rc != 0 )) && out_has 'converge did not run' && ! out_has 'Converge: demiArch'
 }
 
+
+# sync_count: how many logged pacman calls refreshed the databases (-Sy, -Syu, -Syuu, -Syy...).
+sync_count() {
+  awk '{ for (i = 2; i <= NF; i++) if ($i ~ /^-S/ && $i ~ /y/) { n++; break } } END { print n + 0 }' "$FAKE/calls"
+}
+
+# pinned_machine DATE: snapshot mirrors recorded at DATE, with archlinux-keyring installed.
+pinned_machine() {
+  fresh_machine; saved_state none "$remote"
+  DEMIARCH_STATE_FILE=$FAKE/root/etc/demiarch/state.conf state_set \
+    DEMIARCH_SNAPSHOT="$1" DEMIARCH_MIRRORS=snapshot
+  printf 'archlinux-keyring 20260101-1\n' > "$FAKE/versions"
+}
+
+update_syncs_databases_once_and_skips_current_keyring() {
+  local target
+  target=$(tr -d '\n' < "$repo/SNAPSHOT")
+  pinned_machine "$target"
+  update --no-sync --no-converge --yes || { cat "$FAKE/out"; return 1; }
+  [[ $(sync_count) == 1 ]] || { cat "$FAKE/calls"; return 1; }
+  grep -qx 'pacman -Sy --noconfirm' "$FAKE/calls" || return 1
+  grep -q '^pacman -Suu --noconfirm' "$FAKE/calls" || return 1
+  ! grep -Eq '^pacman (-S |-U )' "$FAKE/calls" || { cat "$FAKE/calls"; return 1; }
+  ! grep -q -- '-Syu' "$FAKE/calls" || return 1
+  ! grep -q 'DEV-' "$FAKE/out"
+}
+
+update_installs_newer_keyring_without_second_sync() {
+  local target sync_line keyring_line upgrade_line
+  target=$(tr -d '\n' < "$repo/SNAPSHOT")
+  pinned_machine "$target"
+  FAKE_KEYRING_UPDATE=1 update --no-sync --no-converge --yes || { cat "$FAKE/out"; return 1; }
+  [[ $(sync_count) == 1 ]] || { cat "$FAKE/calls"; return 1; }
+  grep -q '^pacman -S --needed --noconfirm archlinux-keyring$' "$FAKE/calls" || { cat "$FAKE/calls"; return 1; }
+  sync_line=$(grep -n -x 'pacman -Sy --noconfirm' "$FAKE/calls" | cut -d: -f1)
+  keyring_line=$(grep -n '^pacman -S --needed --noconfirm archlinux-keyring$' "$FAKE/calls" | cut -d: -f1)
+  upgrade_line=$(grep -n '^pacman -Suu --noconfirm' "$FAKE/calls" | cut -d: -f1)
+  [[ -n $sync_line && -n $keyring_line && -n $upgrade_line ]] || return 1
+  (( sync_line < keyring_line && keyring_line < upgrade_line ))
+}
+
+update_snapper_messages_have_no_ticket_ids() {
+  fresh_machine; saved_state none "$remote"
+  update --no-sync --no-converge --yes || return 1
+  out_has "snapper isn't installed; skipping snapshot." || return 1
+  ! grep -Eq 'DEV-[0-9]+' "$FAKE/out" || return 1
+  ! grep -Eq 'DEV-[0-9]+' "$repo/tools/update"
+}
+
 # ──────────────────────────────────────────────────────────────────────────────── install.sh ──
 install_writes_state() {
   local installer=$repo/install.sh
@@ -404,7 +455,7 @@ install_writes_state() {
     || return 1
   grep -q '> /mnt/etc/demiarch/state.conf' "$installer" || return 1
   local key
-  for key in PROFILE USER REPO_URL REF VERSION RELEASE INSTALLED; do
+  for key in PROFILE USER REPO_URL REF CHANNEL VERSION RELEASE INSTALLED; do
     grep -q "DEMIARCH_$key=\"" "$installer" || return 1
   done
   # The text it writes reads back.
@@ -423,7 +474,7 @@ install_plan_mentions_state() {
     DEMIARCH_DISKS=/dev/nvme0n1 DEMIARCH_HOSTNAME=t DEMIARCH_USER=bee DEMIARCH_TIMEZONE=UTC \
     DEMIARCH_LOCALE=en_US.UTF-8 DEMIARCH_KEYMAP=us DEMIARCH_PROFILE=standard \
     bash "$repo/install.sh" --dry-run < /dev/null 2>&1) || true
-  grep -q 'Machine state: /etc/demiarch/state.conf (desktop standard, account bee' <<< "$out" \
+  grep -q 'Machine state: /etc/demiarch/state.conf (desktop floating, account bee' <<< "$out" \
     && grep -q 'demiarch update brings the toolbox' <<< "$out"
 }
 
@@ -494,12 +545,12 @@ rebuild_restores_and_rethemes() {
   [[ -z $(state_of DEMIARCH_SYNCED) && -z $(state_of DEMIARCH_COMMIT) ]] || return 1   # nothing fetched
   grep -q '^matugen image' "$FAKE/calls" || return 1
   # a file of ours that drifted comes back, the edit is kept in a backup
-  local style=$FAKE/home/alex/.config/waybar/style.css
-  rm "$style"; echo 'my own bar' > "$style"
+  local style=$FAKE/home/alex/.config/swaync/style.css
+  rm "$style"; echo 'my own notifications' > "$style"
   : > "$FAKE/calls"
   run rebuild || return 1
-  [[ $(link_of waybar/style.css) == "$TOOLBOX/desktops/shared/waybar/style.css" ]] || return 1
-  [[ $(cat "$(find "$FAKE/home/alex/.local/state/demiarch/backups" -path '*waybar/style.css')") == 'my own bar' ]] || return 1
+  [[ $(link_of swaync/style.css) == "$TOOLBOX/desktops/shared/swaync/style.css" ]] || return 1
+  [[ $(cat "$(find "$FAKE/home/alex/.local/state/demiarch/backups" -path '*swaync/style.css')") == 'my own notifications' ]] || return 1
   grep -q '^matugen image' "$FAKE/calls" || return 1
   # a dry run changes nothing and says so
   rm "$style"; echo 'again' > "$style"; : > "$FAKE/calls"
@@ -594,6 +645,32 @@ check "converge: --profile switches desktop and saves it" converge_switches_prof
 check "converge: --skip-packages and --skip-configs" converge_skip_switches
 check "converge: works out an old install without state.conf" converge_detects_without_state
 check "state: profile and account detection fall back sensibly" detection_fallbacks
+
+# A saved DEMIARCH_PROFILE="standard" is the old name of floating. converge rewrites it.
+# channel set only writes the channel, so it leaves that saved name as it is.
+saved_standard_profile_becomes_floating() {
+  fresh_machine; saved_state standard
+  [[ $(state_of DEMIARCH_PROFILE) == standard ]] || return 1
+  run channel set staging || { cat "$FAKE/out"; return 1; }
+  [[ $(state_of DEMIARCH_PROFILE) == standard && $(state_of DEMIARCH_CHANNEL) == staging ]] || return 1
+  run converge --skip-packages || { cat "$FAKE/out"; return 1; }
+  [[ $(state_of DEMIARCH_PROFILE) == floating ]] || return 1
+  [[ $(link_of hypr/mode.lua) == "$TOOLBOX/desktops/floating/mode.lua" ]]
+}
+
+old_standard_symlink_is_floating() {
+  local p
+  fresh_machine
+  mkdir -p "$FAKE/home/alex/.config/hypr"
+  ln -s /usr/local/lib/demiarch/desktops/standard/mode.lua "$FAKE/home/alex/.config/hypr/mode.lua"
+  p=$(PATH="$stubs:$PATH" DEMIARCH_DESTDIR=$FAKE/root state_detect_profile alex)
+  [[ $p == floating ]] || return 1
+  run converge --skip-packages || { cat "$FAKE/out"; return 1; }
+  [[ $(state_of DEMIARCH_PROFILE) == floating ]] \
+    && [[ $(link_of hypr/mode.lua) == "$TOOLBOX/desktops/floating/mode.lua" ]]
+}
+check "converge rewrites a saved profile standard to floating; channel set leaves it" saved_standard_profile_becomes_floating
+check "an old desktops/standard mode.lua link is detected as floating" old_standard_symlink_is_floating
 check "converge: runs converge.d hooks, carries on past a broken one" converge_runs_hooks
 check "update: syncs the toolbox from the tarball and hands over" update_self_syncs_and_hands_over
 check "update: run from a download, it fixes an install that predates it" update_from_a_download_fixes_an_old_install
@@ -602,6 +679,9 @@ check "update: a bad checksum or a broken download changes nothing" update_check
 check "update: a dry run changes nothing" update_dry_run_changes_nothing
 check "update: fast-forwards a git checkout toolbox" update_follows_a_git_checkout
 check "update: snapshot skipped without snapper, taken with a root config" update_snapshot_skip_and_take
+check "update: an unchanged snapshot syncs the databases once and skips a current keyring" update_syncs_databases_once_and_skips_current_keyring
+check "update: a newer archlinux-keyring is installed between the single sync and pacman -Suu" update_installs_newer_keyring_without_second_sync
+check "update: snapper messages carry no internal ticket ids" update_snapper_messages_have_no_ticket_ids
 check "update: no terminal and no --yes refuses before pacman" update_needs_an_answer
 check "update: reboot advice for a new kernel and graphics driver" update_reboot_advice
 check "update: a failed pacman stops before converge" update_stops_when_pacman_fails
@@ -627,9 +707,9 @@ check "update: a changed CODENAME reaches the installed toolbox" update_brings_n
 update_follows_latest_stable() {
   fresh_machine; saved_state standard; make_remote
   update --no-pacman --no-converge || { cat "$FAKE/out"; return 1; }
-  out_has 'Latest stable release: v9.9.9' && grep -q 'releases/latest' "$FAKE/calls" || return 1
+  out_has '^  Version: .* > 9\.9\.9$' && ! out_has 'Latest stable release' && grep -q 'releases/latest' "$FAKE/calls" || return 1
   fresh_machine; saved_state standard; make_remote
-  update rebuild --no-pacman --no-converge && out_has 'Latest stable release: v9.9.9' || return 1
+  update rebuild --no-pacman --no-converge && out_has '^  Version: .* > 9\.9\.9$' || return 1
   fresh_machine; saved_state standard; make_remote
   update --ref main --no-pacman --no-converge || return 1
   ! out_has 'Latest stable release' || return 1
@@ -644,7 +724,7 @@ check "rebuild asks for the sudo password once and stops the keepalive" sudo_ask
 check "update rebuild asks for the sudo password once and stops the keepalive" sudo_asked_once_update_rebuild
 check "update runs no hyprpm and makes one sudo call after one prompt" update_runs_no_hyprpm_and_no_second_sudo
 
-# Standard and Tiling became two modes of one desktop: an existing install keeps its mode in
+# Floating and Tiling became two modes of one desktop: an existing install keeps its mode in
 # ~/.local/state/demiarch/desktop-mode, and converge --profile changes it.
 mode_file_of() { cat "$FAKE/home/alex/.local/state/demiarch/desktop-mode" 2>/dev/null; }
 old_install() {  # PROFILE: an install from before the mode file, linked to PROFILE's mode.lua
@@ -660,26 +740,26 @@ mode_migration_keeps_choice() {
   run converge --skip-packages || { cat "$FAKE/out"; return 1; }
   [[ $(mode_file_of) == tiling ]] || return 1
   [[ $(link_of hypr/mode-common.lua) == "$TOOLBOX/desktops/shared/hypr/mode-common.lua" ]] || return 1
-  [[ $(link_of waybar/config.jsonc) == "$TOOLBOX/desktops/shared/waybar/config.jsonc" ]] || return 1
+  [[ $(link_of waybar/updates.sh) == "$TOOLBOX/desktops/shared/waybar/updates.sh" ]] || return 1
   # A later choice made with demiarch mode is never overwritten by converge.
   echo standard > "$FAKE/home/alex/.local/state/demiarch/desktop-mode"
   run converge --skip-packages || return 1
-  [[ $(mode_file_of) == standard ]] || return 1
+  [[ $(mode_file_of) == floating ]] || return 1
   old_install standard
   run converge --skip-packages || return 1
-  [[ $(mode_file_of) == standard ]]
+  [[ $(mode_file_of) == floating ]]
 }
 
 mode_explicit_profile_updates_mode() {
   old_install standard
   run converge --skip-packages || return 1
-  [[ $(mode_file_of) == standard ]] || return 1
+  [[ $(mode_file_of) == floating ]] || return 1
   run converge --profile tiling --skip-packages || return 1
   [[ $(mode_file_of) == tiling && $(state_of DEMIARCH_PROFILE) == tiling ]] || return 1
   run converge --profile standard --skip-packages --dry-run || return 1
   [[ $(mode_file_of) == tiling ]] || return 1
   run converge --profile standard --skip-packages || return 1
-  [[ $(mode_file_of) == standard ]]
+  [[ $(mode_file_of) == floating ]]
 }
 
 mode_fresh_install_writes_nothing() {
@@ -688,7 +768,7 @@ mode_fresh_install_writes_nothing() {
   [[ ! -e $FAKE/home/alex/.local/state/demiarch/desktop-mode ]]
 }
 check "the sudo keepalive stays in the caller's session and is gone afterwards" sudo_keepalive_same_session
-check "update keeps an existing install's Standard/Tiling choice in desktop-mode" mode_migration_keeps_choice
+check "update keeps an existing install's Floating/Tiling choice in desktop-mode" mode_migration_keeps_choice
 check "converge --profile sets the saved desktop mode" mode_explicit_profile_updates_mode
 check "a fresh install leaves the desktop mode to its profile" mode_fresh_install_writes_nothing
 
@@ -719,7 +799,7 @@ converge_migrates_legacy_repo_url() {
     fresh_machine; saved_state standard "$u"
     run converge --skip-packages || { cat "$FAKE/out"; return 1; }
     [[ $(state_of DEMIARCH_REPO_URL) == "$DEMIARCH_DEFAULT_REPO_URL" ]] || { echo "not migrated: $u"; return 1; }
-    [[ $(state_of DEMIARCH_PROFILE) == standard && $(state_of DEMIARCH_REF) == main ]] || return 1
+    [[ $(state_of DEMIARCH_PROFILE) == floating && $(state_of DEMIARCH_REF) == main ]] || return 1
     out_has 'saved URL .* now points at https://github.com/berition/demiArch' || return 1
     # Idempotent: a second run leaves it, and says nothing.
     local before; before=$(state_text_of | grep -v CONVERGED)
@@ -833,7 +913,7 @@ channel_defaults_to_main() {
   run channel list && out_has '^\* main' && out_has '^  staging' || return 1
   ! state_get_channel_saved || return 1
   update --no-pacman --no-converge || { cat "$FAKE/out"; return 1; }
-  out_has 'Latest stable release: v9.9.9' && ! out_has 'Update channel:' || return 1
+  out_has '^  Channel: stable$' && out_has '^  Version: .* > 9\.9\.9$' && ! out_has 'Update channel:' || return 1
   [[ $(cat "$TOOLBOX/VERSION") == 9.9.9 ]]
 }
 state_get_channel_saved() { grep -q '^DEMIARCH_CHANNEL=' "$FAKE/root/etc/demiarch/state.conf" 2>/dev/null; }
@@ -847,7 +927,7 @@ channel_persists_and_switches_back() {
   run channel && out_has '^Update channel: staging (the staging branch)' || return 1
   run channel list && out_has '^\* staging' || return 1
   update_by_ref --no-pacman --no-converge || { cat "$FAKE/out"; return 1; }
-  out_has 'Update channel: staging (following staging)' || { cat "$FAKE/out"; return 1; }
+  out_has '^  Channel: staging$' && out_has '^  Drift: #[0-9?]#* > #[0-9][0-9]*$' && ! out_has 'following staging' || { cat "$FAKE/out"; return 1; }
   ! out_has 'Latest stable release' || return 1
   [[ $(cat "$TOOLBOX/VERSION") == 9.9.10-staging ]] || { cat "$FAKE/out"; return 1; }
   [[ $(state_of DEMIARCH_COMMIT) == "$(staging_head)" ]] || return 1
@@ -857,7 +937,7 @@ channel_persists_and_switches_back() {
   channel_is main || return 1
   fresh_toolbox_again
   update --no-pacman --no-converge || { cat "$FAKE/out"; return 1; }
-  out_has 'Latest stable release: v9.9.9' || { cat "$FAKE/out"; return 1; }
+  out_has '^  Channel: stable$' && out_has '^  Version: .* > 9\.9\.9$' || { cat "$FAKE/out"; return 1; }
   [[ $(cat "$TOOLBOX/VERSION") == 9.9.9 ]]
 }
 fresh_toolbox_again() { rm -rf "$TOOLBOX" "$TOOLBOX.previous"; toolbox_copy "$repo" "$TOOLBOX"; DEMIARCH_STATE_FILE=$FAKE/root/etc/demiarch/state.conf state_set DEMIARCH_COMMIT=""; }
@@ -866,7 +946,7 @@ channel_ref_flag_overrides() {
   fresh_machine; saved_state standard; make_remote_with_staging
   run channel staging || return 1
   update --ref v9.9.9 --no-pacman --no-converge || { cat "$FAKE/out"; return 1; }
-  out_has 'Update channel: staging (--ref v9.9.9 is used for this run)' || { cat "$FAKE/out"; return 1; }
+  out_has '^  Channel: staging (--ref v9.9.9 is used for this run)$' && out_has '^  Version: .* > 9\.9\.9$' || { cat "$FAKE/out"; return 1; }
   [[ $(cat "$TOOLBOX/VERSION") == 9.9.9 ]] || return 1
   channel_is staging || return 1
   # The DEMIARCH_REF environment variable overrides too.
@@ -890,7 +970,7 @@ channel_saved_main_beats_saved_ref() {
   run channel main || return 1
   fresh_toolbox_again
   update --no-pacman --no-converge || { cat "$FAKE/out"; return 1; }
-  out_has 'Latest stable release: v9.9.9' && [[ $(cat "$TOOLBOX/VERSION") == 9.9.9 ]]
+  out_has '^  Channel: stable$' && out_has '^  Version: .* > 9\.9\.9$' && [[ $(cat "$TOOLBOX/VERSION") == 9.9.9 ]]
 }
 
 channel_stable_alias_and_bad_names() {
@@ -914,7 +994,7 @@ channel_dry_run_update_says_channel() {
   fresh_machine; saved_state standard; make_remote_with_staging
   run channel staging || return 1
   update --dry-run --no-pacman --no-converge || { cat "$FAKE/out"; return 1; }
-  out_has 'Update channel: staging'
+  out_has '^  Channel: staging$' && out_has '^  Drift: '
 }
 
 check "channel: defaults to main, plain update follows the latest stable release" channel_defaults_to_main
@@ -924,11 +1004,56 @@ check "channel: a saved channel of main follows the latest stable release over a
 check "channel: stable means main, names are case-insensitive, bad names change nothing" channel_stable_alias_and_bad_names
 check "channel: a dry-run update names the staging channel" channel_dry_run_update_says_channel
 
+# The builds (#173): on staging, Drift is the commit count of the installed build and of the
+# staging head; on stable, Version is the installed and the latest release version, no v.
+set_state() { DEMIARCH_STATE_FILE=$FAKE/root/etc/demiarch/state.conf state_set "$@"; }
+staging_count() { git -C "$remote" rev-list --count "$1"; }
+
+build_staging_drift_counts() {
+  fresh_machine; saved_state standard; make_remote_with_staging
+  run channel staging || return 1
+  # Two more staging commits, so the installed build is behind.
+  local installed; installed=$(staging_head)
+  git -C "$remote" -c user.name=t -c user.email=t@t checkout -q staging
+  echo a >> "$remote/staging-notes"; git -C "$remote" -c user.name=t -c user.email=t@t add -A
+  git -C "$remote" -c user.name=t -c user.email=t@t commit -qm "staging a"
+  echo b >> "$remote/staging-notes"; git -C "$remote" -c user.name=t -c user.email=t@t commit -qam "staging b"
+  git -C "$remote" -c user.name=t -c user.email=t@t checkout -q main
+  set_state DEMIARCH_COMMIT="$installed"
+  local want_from want_to
+  want_from=$(staging_count "$installed"); want_to=$(staging_count staging)
+  (( want_to == want_from + 2 )) || return 1
+  update_by_ref --dry-run --no-pacman --no-converge || { cat "$FAKE/out"; return 1; }
+  out_has "^  Channel: staging$" && out_has "^  Drift: #$want_from > #$want_to$" || { cat "$FAKE/out"; return 1; }
+  # Already on the staging head: the same number twice.
+  set_state DEMIARCH_COMMIT="$(staging_head)"
+  update_by_ref --dry-run --no-pacman --no-converge || { cat "$FAKE/out"; return 1; }
+  out_has "^  Drift: #$want_to > #$want_to$" || { cat "$FAKE/out"; return 1; }
+  # No saved commit (a fresh install): the installed build is unknown.
+  set_state DEMIARCH_COMMIT=""
+  update_by_ref --dry-run --no-pacman --no-converge || { cat "$FAKE/out"; return 1; }
+  out_has "^  Drift: #[?] > #$want_to$"
+}
+
+build_stable_versions_without_v() {
+  fresh_machine; saved_state standard; make_remote
+  echo 0.1.22 > "$TOOLBOX/VERSION"
+  update --dry-run --no-pacman --no-converge || { cat "$FAKE/out"; return 1; }
+  out_has '^  Channel: stable$' && out_has '^  Version: 0\.1\.22 > 9\.9\.9$' || { cat "$FAKE/out"; return 1; }
+  ! out_has 'Version:.*v' || { cat "$FAKE/out"; return 1; }
+  # The lines are said once: the hand-over to the new toolbox does not repeat them.
+  update --no-pacman --no-converge || { cat "$FAKE/out"; return 1; }
+  [[ $(grep -c '^  Channel: ' "$FAKE/out") == 1 && $(grep -c '^  Version: ' "$FAKE/out") == 1 ]] || { cat "$FAKE/out"; return 1; }
+}
+
+check "builds: staging shows the installed and available commit counts as Drift (#173)" build_staging_drift_counts
+check "builds: stable shows Channel: stable and Version without the v, once (#173)" build_stable_versions_without_v
+
 # mpvpaper (#61): an existing install without it gets it on the next converge, which is what
 # demiarch update runs. A dry run says it would build it from the AUR and install mpv.
 converge_plans_mpvpaper_for_video_wallpapers() {
   local profile
-  for profile in standard tiling; do
+  for profile in floating tiling; do
     fresh_machine; saved_state "$profile"
     run converge --dry-run || return 1
     out_has 'would build from the AUR: .*mpvpaper' || { cat "$FAKE/out"; return 1; }
@@ -1049,7 +1174,7 @@ echo
 # Ghostty sets no command, and nushell is not installed for it.
 converge_links_fastfetch() {
   local profile h link
-  for profile in standard tiling; do
+  for profile in floating tiling; do
     fresh_machine; saved_state "$profile"
     h=$FAKE/home/alex
     run converge || { cat "$FAKE/out"; return 1; }
@@ -1058,6 +1183,8 @@ converge_links_fastfetch() {
     for link in fastfetch/config.jsonc:desktops/shared/fastfetch/config.jsonc \
       fastfetch/logo.ascii:desktops/shared/fastfetch/logo.ascii \
       fastfetch/logo-short.ascii:desktops/shared/fastfetch/logo-short.ascii \
+      fastfetch/logo-7.ascii:desktops/shared/fastfetch/logo-7.ascii \
+      fastfetch/height-detect.jsonc:desktops/shared/fastfetch/height-detect.jsonc \
       fastfetch/top-detect.jsonc:desktops/shared/fastfetch/top-detect.jsonc \
       demiarch/fastfetch.sh:desktops/shared/demiarch/fastfetch.sh \
       nushell/demiarch.nu:desktops/shared/nushell/demiarch.nu \
@@ -1076,12 +1203,30 @@ converge_links_fastfetch() {
 check "converge: fastfetch, the dA logo, psy-gradient and the bash banner are linked and wired on both desktops" \
   converge_links_fastfetch
 
+# GTK3 colors (demiArch #210): an existing install gets the GTK3 matugen template linked on the
+# next converge, and the linked matugen config writes GTK3 from it. The rebuild that follows
+# (demiarch update) runs matugen again, which rewrites ~/.config/gtk-3.0/gtk.css.
+converge_links_gtk3_template() {
+  local profile h
+  for profile in floating tiling; do
+    fresh_machine; saved_state "$profile"
+    h=$FAKE/home/alex
+    run converge || { cat "$FAKE/out"; return 1; }
+    [[ $(link_of matugen/templates/gtk-3.css) == "$TOOLBOX/desktops/shared/matugen/templates/gtk-3.css" ]] || return 1
+    [[ $(link_of matugen/templates/gtk.css) == "$TOOLBOX/desktops/shared/matugen/templates/gtk.css" ]] || return 1
+    [[ $(sed -n '/^\[templates.gtk3\]/,/^\[/s|^input_path = ||p' "$h/.config/matugen/config.toml") == "'./templates/gtk-3.css'" ]] || return 1
+    [[ -d $h/.config/gtk-3.0 ]] || return 1
+  done
+}
+check "converge: existing installs get the GTK3 matugen template linked, and GTK3 is written from it (#210)" \
+  converge_links_gtk3_template
+
 # Icons (demiArch #89): an existing install gets papirus-icon-theme and the Papirus-Dark
 # default icon theme in the GTK 3 and GTK 4 settings on the next converge, which is what
 # demiarch update runs. A second converge changes nothing.
 converge_sets_icon_theme() {
   local profile h
-  for profile in standard tiling; do
+  for profile in floating tiling; do
     fresh_machine; saved_state "$profile"
     h=$FAKE/home/alex
     run converge || { cat "$FAKE/out"; return 1; }
@@ -1144,7 +1289,7 @@ check "converge --dry-run: reports papirus-icon-theme and the GTK icon theme and
 # DESTDIR. A dry run reports the Steam files and writes nothing.
 converge_sets_up_steam() {
   local profile h marker
-  for profile in standard tiling; do
+  for profile in floating tiling; do
     fresh_machine; saved_state "$profile"
     h=$FAKE/home/alex
     marker=$FAKE/prepare-called
@@ -1318,6 +1463,486 @@ converge_ge_proton_failures_and_foreign() {
 }
 check "converge: a failed GE-Proton download or bad checksum changes nothing; a foreign folder of the pinned version is kept (#111)" \
   converge_ge_proton_failures_and_foreign
+
+# ──────────────────────────────────────────── live session refresh on converge (#223) ──
+# live_setup: a fake account that is this user (so "id -u NAME" works), with stub bar.sh and
+# config-errors.sh linked into its ~/.config/hypr that record their arguments and environment.
+live_setup() {
+  fresh_machine
+  DEMIARCH_STATE_FILE=$FAKE/root/etc/demiarch/state.conf state_set DEMIARCH_USER="$(id -un)"
+  printf '%s:x:%s:%s::%s:/bin/bash\n' "$(id -un)" "$(id -u)" "$(id -g)" "$FAKE/home/alex" > "$FAKE/passwd"
+  mkdir -p "$FAKE/home/alex/.config/hypr" "$FAKE/roots"
+  cat > "$TOOLBOX/desktops/shared/hypr/bar.sh" <<'STUB'
+#!/usr/bin/env bash
+echo "bar $*" >> "$FAKE/live-calls"
+{
+  printf 'HOME=%s\nUSER=%s\nLOGNAME=%s\n' "$HOME" "$USER" "${LOGNAME-unset}"
+  printf 'XDG_RUNTIME_DIR=%s\n' "${XDG_RUNTIME_DIR-unset}"
+  printf 'WAYLAND_DISPLAY=%s\n' "${WAYLAND_DISPLAY-unset}"
+  printf 'HYPRLAND_INSTANCE_SIGNATURE=%s\n' "${HYPRLAND_INSTANCE_SIGNATURE-unset}"
+  printf 'DBUS_SESSION_BUS_ADDRESS=%s\n' "${DBUS_SESSION_BUS_ADDRESS-unset}"
+} > "$FAKE/bar-env"
+[[ -z ${LIVE_BAR_FAIL:-} ]] || exit 1
+[[ -z ${LIVE_BAR_HANG:-} ]] || exec sleep 300
+STUB
+  cat > "$TOOLBOX/desktops/shared/hypr/config-errors.sh" <<'STUB'
+#!/usr/bin/env bash
+echo "config-errors $*" >> "$FAKE/live-calls"
+echo "$$" >> "$FAKE/watch-pids"
+{
+  printf 'HOME=%s\nUSER=%s\n' "$HOME" "$USER"
+  printf 'XDG_RUNTIME_DIR=%s\n' "${XDG_RUNTIME_DIR-unset}"
+  printf 'HYPRLAND_INSTANCE_SIGNATURE=%s\n' "${HYPRLAND_INSTANCE_SIGNATURE-unset}"
+} > "$FAKE/watch-env"
+[[ -z ${LIVE_WATCH_FAIL:-} ]] || exit 1
+exec sleep 60
+STUB
+  chmod +x "$TOOLBOX/desktops/shared/hypr/bar.sh" "$TOOLBOX/desktops/shared/hypr/config-errors.sh"
+  ln -s "$TOOLBOX/desktops/shared/hypr/bar.sh" "$FAKE/home/alex/.config/hypr/bar.sh"
+  ln -s "$TOOLBOX/desktops/shared/hypr/config-errors.sh" "$FAKE/home/alex/.config/hypr/config-errors.sh"
+  # runuser stub: records the call and runs the command as this user.
+  cat > "$FAKE/roots/runuser" <<'STUB'
+#!/usr/bin/env bash
+printf 'runuser %s\n' "$*" >> "$FAKE/runuser-calls"
+[[ $1 == -u && $3 == -- ]] || exit 1
+shift 3
+exec "$@"
+STUB
+  chmod +x "$FAKE/roots/runuser"
+  # hyprctl stub: records each call. "dispatch hl.dsp.exec_cmd(...)" starts the command the way
+  # Hyprland does, detached, and answers "ok" unless HYPRCTL_DISPATCH_FAIL is set.
+  cat > "$FAKE/roots/hyprctl" <<'STUB'
+#!/usr/bin/env bash
+printf 'hyprctl %s sig=%s runtime=%s\n' "$*" "${HYPRLAND_INSTANCE_SIGNATURE-unset}" "${XDG_RUNTIME_DIR-unset}" >> "$FAKE/hyprctl-calls"
+if [[ $1 == dispatch && $2 == hl.dsp.exec_cmd\(* ]]; then
+  [[ -z ${HYPRCTL_DISPATCH_FAIL:-} ]] || { echo error; exit 1; }
+  python3 -c 'import ast, subprocess, sys
+s = sys.argv[1]
+cmd = ast.literal_eval(s[len("hl.dsp.exec_cmd("):-1])
+subprocess.Popen(["bash", "-c", cmd], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                 stderr=subprocess.DEVNULL, start_new_session=True)' "$2"
+  echo ok
+fi
+STUB
+  chmod +x "$FAKE/roots/hyprctl"
+  rm -f "$FAKE"/live-calls "$FAKE"/hyprctl-calls "$FAKE"/bar-env "$FAKE"/watch-env "$FAKE"/watch-pids "$FAKE"/runuser-calls
+}
+
+# live_session: a runtime directory of this user with a bus, a Wayland socket and a Hyprland instance.
+live_session() {
+  local rt
+  rt=$FAKE/run/$(id -u)
+  mkdir -p "$rt/hypr/sig-live"
+  python3 -c 'import socket,sys
+for p in sys.argv[1:]:
+    s = socket.socket(socket.AF_UNIX); s.bind(p); s.close()' \
+    "$rt/bus" "$rt/wayland-1" "$rt/hypr/sig-live/.socket.sock"
+}
+
+# live_refresh [NAME=VALUE...]: call desktop_refresh_live_session the way converge does after it
+# has put the config in place: DEMIARCH_DESTDIR empty, the session environment stripped as sudo
+# leaves it, and the runtime directories under the fake $FAKE/run. ROOT=1 runs it as root would
+# (inside "unshare -r", as the rebuild tests do), where it goes through the mocked runuser.
+live_refresh() {
+  local rc=0
+  local -a as_root=()
+  if [[ ${ROOT:-} == 1 ]]; then as_root=(unshare -r); fi
+  env -u XDG_RUNTIME_DIR -u DBUS_SESSION_BUS_ADDRESS -u WAYLAND_DISPLAY -u HYPRLAND_INSTANCE_SIGNATURE \
+    PATH="$FAKE/roots:$stubs:$PATH" HOME="$FAKE/home/alex" USER="$(id -un)" \
+    DEMIARCH_ROOT="$TOOLBOX" DEMIARCH_DESTDIR= DEMIARCH_USER="$(id -un)" DEMIARCH_PROFILE=floating \
+    DEMIARCH_RUN_USER_ROOT="$FAKE/run" NO_COLOR=1 FAKE="$FAKE" "$@" \
+    "${as_root[@]}" bash -c 'source "$DEMIARCH_ROOT/lib/common.sh"; source "$DEMIARCH_ROOT/lib/desktop.sh"; desktop_refresh_live_session' \
+    > "$FAKE/out" 2>&1 < /dev/null || rc=$?
+  return "$rc"
+}
+
+live_cleanup() {
+  local p
+  for p in $(cat "$FAKE/watch-pids" 2>/dev/null); do kill "$p" 2>/dev/null || true; done
+}
+
+live_wait_for_bar() {
+  local i
+  for (( i = 0; i < 50; i++ )); do
+    grep -q '^bar restart' "$FAKE/live-calls" 2>/dev/null && return 0
+    sleep 0.1
+  done
+  return 1
+}
+
+live_wait_for_watch() {
+  local i
+  for (( i = 0; i < 50; i++ )); do
+    grep -q '^config-errors watch' "$FAKE/live-calls" 2>/dev/null && return 0
+    sleep 0.1
+  done
+  return 1
+}
+
+live_refresh_active_session() {
+  local rc=0 start elapsed root
+  for root in 0 1; do
+    if (( root )) && ! unshare -r true 2>/dev/null; then echo "skipped root case: unshare -r unavailable"; continue; fi
+    live_setup; live_session
+    start=$SECONDS
+    rc=0; ROOT=$root live_refresh || rc=$?
+    elapsed=$(( SECONDS - start ))
+    (( rc == 0 )) || { cat "$FAKE/out"; live_cleanup; return 1; }
+    live_wait_for_watch || { echo "root=$root: watcher not started"; cat "$FAKE/out" "$FAKE/live-calls" 2>/dev/null; live_cleanup; return 1; }
+    grep -qx 'bar restart' "$FAKE/live-calls" || { cat "$FAKE/live-calls"; live_cleanup; return 1; }
+    live_wait_for_bar || { echo "root=$root: bar not restarted"; cat "$FAKE/live-calls" "$FAKE/hyprctl-calls" 2>/dev/null; live_cleanup; return 1; }
+    # Both daemons are started by Hyprland (hl.dsp.exec_cmd), and runuser only runs hyprctl (#284).
+    [[ $(grep -c '^hyprctl dispatch hl.dsp.exec_cmd(' "$FAKE/hyprctl-calls") == 2 ]] || { cat "$FAKE/hyprctl-calls"; live_cleanup; return 1; }
+    grep -q 'hl.dsp.exec_cmd(.*bar\.sh restart")' "$FAKE/hyprctl-calls" || { cat "$FAKE/hyprctl-calls"; live_cleanup; return 1; }
+    grep -q 'hl.dsp.exec_cmd(.*config-errors\.sh watch")' "$FAKE/hyprctl-calls" || { cat "$FAKE/hyprctl-calls"; live_cleanup; return 1; }
+    grep -q "sig=sig-live runtime=$FAKE/run/$(id -u)$" "$FAKE/hyprctl-calls" || { cat "$FAKE/hyprctl-calls"; live_cleanup; return 1; }
+    if (( root )); then
+      [[ $(grep -c "^runuser -u $(id -un) -- " "$FAKE/runuser-calls") == 2 ]] || { cat "$FAKE/runuser-calls"; live_cleanup; return 1; }
+      ! grep -v ' hyprctl dispatch ' "$FAKE/runuser-calls" | grep -q . || { echo "runuser ran something other than hyprctl"; cat "$FAKE/runuser-calls"; live_cleanup; return 1; }
+    else
+      [[ ! -e $FAKE/runuser-calls ]] || { live_cleanup; return 1; }
+    fi
+    grep -qx "HOME=$FAKE/home/alex" "$FAKE/bar-env" || { cat "$FAKE/bar-env"; live_cleanup; return 1; }
+    grep -qx "USER=$(id -un)" "$FAKE/bar-env" || { cat "$FAKE/bar-env"; live_cleanup; return 1; }
+    grep -qx "XDG_RUNTIME_DIR=$FAKE/run/$(id -u)" "$FAKE/bar-env" || { cat "$FAKE/bar-env"; live_cleanup; return 1; }
+    grep -qx 'WAYLAND_DISPLAY=wayland-1' "$FAKE/bar-env" || { cat "$FAKE/bar-env"; live_cleanup; return 1; }
+    grep -qx 'HYPRLAND_INSTANCE_SIGNATURE=sig-live' "$FAKE/bar-env" || { cat "$FAKE/bar-env"; live_cleanup; return 1; }
+    grep -qx "DBUS_SESSION_BUS_ADDRESS=unix:path=$FAKE/run/$(id -u)/bus" "$FAKE/bar-env" || { cat "$FAKE/bar-env"; live_cleanup; return 1; }
+    grep -qx "XDG_RUNTIME_DIR=$FAKE/run/$(id -u)" "$FAKE/watch-env" || { cat "$FAKE/watch-env"; live_cleanup; return 1; }
+    grep -qx 'HYPRLAND_INSTANCE_SIGNATURE=sig-live' "$FAKE/watch-env" || { cat "$FAKE/watch-env"; live_cleanup; return 1; }
+    # the watcher keeps running, detached, and the refresh did not wait for it
+    (( elapsed < 30 )) || { live_cleanup; return 1; }
+    kill -0 "$(tail -n1 "$FAKE/watch-pids")" 2>/dev/null || { live_cleanup; return 1; }
+    live_cleanup
+  done
+}
+
+live_refresh_skips() {
+  local rc=0
+  # dry run
+  live_setup; live_session
+  live_refresh DEMIARCH_DRY_RUN=1 || rc=$?
+  (( rc == 0 )) || { cat "$FAKE/out"; return 1; }
+  sleep 0.5; [[ ! -e $FAKE/live-calls ]] || { echo "dry run refreshed"; live_cleanup; return 1; }
+  # --skip-configs
+  live_setup; live_session
+  live_refresh DEMIARCH_SKIP_CONFIGS=1 || { cat "$FAKE/out"; return 1; }
+  sleep 0.5; [[ ! -e $FAKE/live-calls ]] || { echo "skip-configs refreshed"; live_cleanup; return 1; }
+  # DEMIARCH_DESTDIR
+  live_setup; live_session
+  live_refresh DEMIARCH_DESTDIR="$FAKE/root" || { cat "$FAKE/out"; return 1; }
+  sleep 0.5; [[ ! -e $FAKE/live-calls ]] || { echo "destdir refreshed"; live_cleanup; return 1; }
+  # no desktop
+  live_setup; live_session
+  live_refresh DEMIARCH_PROFILE=none || { cat "$FAKE/out"; return 1; }
+  sleep 0.5; [[ ! -e $FAKE/live-calls ]] || { echo "profile none refreshed"; live_cleanup; return 1; }
+  # no running Hyprland: runtime directory without an instance socket
+  live_setup
+  mkdir -p "$FAKE/run/$(id -u)/hypr/sig-dead"
+  live_refresh || { cat "$FAKE/out"; return 1; }
+  sleep 0.5; [[ ! -e $FAKE/live-calls ]] || { echo "dead session refreshed"; live_cleanup; return 1; }
+  # no runtime directory at all
+  live_setup
+  live_refresh || { cat "$FAKE/out"; return 1; }
+  sleep 0.5; [[ ! -e $FAKE/live-calls ]] || { echo "no session refreshed"; live_cleanup; return 1; }
+  [[ ! -e $FAKE/hyprctl-calls ]] || { echo "hyprctl called without a session"; return 1; }
+  # a session, but no hyprctl: nothing is started directly under runuser or otherwise (#284)
+  live_setup; live_session
+  mv "$FAKE/roots/hyprctl" "$FAKE/roots/hyprctl.saved"
+  live_refresh PATH="$FAKE/roots:$stubs:/usr/bin:/bin" || { cat "$FAKE/out"; return 1; }
+  sleep 0.5; [[ ! -e $FAKE/live-calls ]] || { echo "started without hyprctl"; cat "$FAKE/live-calls"; live_cleanup; return 1; }
+  [[ ! -e $FAKE/runuser-calls ]] || { echo "runuser used without hyprctl"; cat "$FAKE/runuser-calls"; return 1; }
+}
+
+# Paths with spaces and quotes survive the shell and Lua quoting of the dispatched command.
+live_refresh_quotes_paths() {
+  local dir rc=0
+  live_setup; live_session
+  dir="$FAKE/home/al ex's"
+  mkdir -p "$dir/.config/hypr"
+  printf '%s:x:%s:%s::%s:/bin/bash\n' "$(id -un)" "$(id -u)" "$(id -g)" "$dir" > "$FAKE/passwd"
+  cp "$TOOLBOX/desktops/shared/hypr/bar.sh" "$dir/.config/hypr/bar.sh"
+  cp "$TOOLBOX/desktops/shared/hypr/config-errors.sh" "$dir/.config/hypr/config-errors.sh"
+  live_refresh || rc=$?
+  (( rc == 0 )) || { cat "$FAKE/out"; live_cleanup; return 1; }
+  live_wait_for_bar || { echo "bar not restarted from a quoted path"; cat "$FAKE/hyprctl-calls"; live_cleanup; return 1; }
+  live_wait_for_watch || { echo "watcher not started from a quoted path"; cat "$FAKE/hyprctl-calls"; live_cleanup; return 1; }
+  live_cleanup
+}
+
+live_refresh_failures_are_harmless() {
+  local rc=0 start elapsed
+  live_setup; live_session
+  LIVE_BAR_FAIL=1 LIVE_WATCH_FAIL=1 live_refresh || rc=$?
+  (( rc == 0 )) || { cat "$FAKE/out"; live_cleanup; return 1; }
+  # The dispatched commands fail on their own; Hyprland accepted both dispatches.
+  live_wait_for_watch || { live_cleanup; return 1; }
+  live_cleanup
+  # Hyprland refuses the dispatch: warn, and never start the bar or the watcher directly.
+  live_setup; live_session
+  rc=0; HYPRCTL_DISPATCH_FAIL=1 live_refresh || rc=$?
+  (( rc == 0 )) || { cat "$FAKE/out"; live_cleanup; return 1; }
+  out_has 'Waybar was not restarted' || { cat "$FAKE/out"; live_cleanup; return 1; }
+  out_has 'the config error watcher was not started' || { cat "$FAKE/out"; live_cleanup; return 1; }
+  sleep 0.5; [[ ! -e $FAKE/live-calls ]] || { echo "started directly after a failed dispatch"; cat "$FAKE/live-calls"; live_cleanup; return 1; }
+  live_cleanup
+  # a hanging bar restart is given up on, and the watcher is still started
+  live_setup; live_session
+  start=$SECONDS
+  rc=0; LIVE_BAR_HANG=1 live_refresh DEMIARCH_LIVE_REFRESH_TIMEOUT=2 || rc=$?
+  elapsed=$(( SECONDS - start ))
+  (( rc == 0 )) || { cat "$FAKE/out"; live_cleanup; return 1; }
+  (( elapsed < 30 )) || { live_cleanup; return 1; }
+  live_wait_for_watch || { live_cleanup; return 1; }
+  live_cleanup
+  # as root without runuser: nothing runs and the refresh still succeeds
+  if unshare -r true 2>/dev/null; then
+    live_setup; live_session
+    rm -f "$FAKE/roots/runuser"
+    rc=0; ROOT=1 live_refresh PATH="$FAKE/roots:$stubs:/usr/bin:/bin" || rc=$?
+    (( rc == 0 )) || { cat "$FAKE/out"; return 1; }
+    sleep 0.5; [[ ! -e $FAKE/live-calls ]] || { echo "refreshed without runuser"; live_cleanup; return 1; }
+  fi
+}
+
+# converge calls the refresh after the config is in place, and the refresh itself skips a dry
+# run, --skip-configs and DEMIARCH_DESTDIR (checked above). The ordinary converge runs of this
+# suite all set DEMIARCH_DESTDIR, so none of them touches a real session.
+converge_calls_live_refresh() {
+  grep -q '^  desktop_refresh_live_session || true$' "$repo/tools/converge" || return 1
+  local hooks refresh
+  hooks=$(grep -n '^  run_hooks || rc=1$' "$repo/tools/converge" | cut -d: -f1)
+  refresh=$(grep -n 'desktop_refresh_live_session' "$repo/tools/converge" | cut -d: -f1)
+  (( refresh > hooks )) || return 1
+  grep -q 'DEMIARCH_DRY_RUN:-} && -z ${DEMIARCH_DESTDIR:-} && -z ${DEMIARCH_SKIP_CONFIGS:-}' "$repo/lib/desktop.sh"
+}
+
+check "live refresh: an active Hyprland session gets Waybar restarted and config-errors watch started as the account (#223)" \
+  live_refresh_active_session
+check "live refresh: skipped on a dry run, with --skip-configs, with DEMIARCH_DESTDIR, without a desktop and without a running Hyprland (#223)" \
+  live_refresh_skips
+check "live refresh: failing or hanging commands never fail it (#223)" \
+  live_refresh_failures_are_harmless
+check "live refresh: paths with spaces and quotes are dispatched intact (#284)" \
+  live_refresh_quotes_paths
+check "converge: refreshes the live session after its config steps (#223)" converge_calls_live_refresh
+
+# ──────────────────────────────────────────── relog and restart prompts (#187) ──
+# prompt_setup: the fake account is this user, with hyprctl, Hyprland and notify-send stubs.
+# hyprctl answers with the running Hyprland in $FAKE/running-*; Hyprland --version-json with
+# the installed one in $FAKE/installed-*. notify-send records its arguments and answers the
+# relog notification with $FAKE/notify-answer.
+prompt_setup() {
+  live_setup
+  saved_state floating "$remote"
+  DEMIARCH_STATE_FILE=$FAKE/root/etc/demiarch/state.conf state_set DEMIARCH_USER="$(id -un)"
+  stub hyprctl 'printf "hyprctl %s sig=%s\n" "$*" "${HYPRLAND_INSTANCE_SIGNATURE-unset}" >> "$FAKE/session-calls"
+if [[ $1 == version ]]; then
+  printf "{\\n    \"commit\": \"%s\",\\n    \"abiHash\": \"%s\"\\n}\\n" "$(cat "$FAKE/running-commit")" "$(cat "$FAKE/running-abi")"
+fi'
+  stub Hyprland 'printf "{\\n    \"commit\": \"%s\",\\n    \"abiHash\": \"%s\"\\n}\\n" "$(cat "$FAKE/installed-commit")" "$(cat "$FAKE/installed-abi")"'
+  stub notify-send 'printf "%s\n" "$*" >> "$FAKE/notify-calls"
+for a in "$@"; do [[ $a == --wait ]] && cat "$FAKE/notify-answer" 2>/dev/null; done
+exit 0'
+  echo aaaaaaa1111 > "$FAKE/running-commit"; echo abi-1 > "$FAKE/running-abi"
+  echo aaaaaaa1111 > "$FAKE/installed-commit"; echo abi-1 > "$FAKE/installed-abi"
+  printf 'linux 6.12.1.arch1-1\nhyprland 0.57.2-1\nxdg-desktop-portal-hyprland 1.3.0-1\n' > "$FAKE/versions"
+  cp "$FAKE/versions" "$FAKE/versions.after"
+  rm -f "$FAKE/session-calls" "$FAKE/notify-calls" "$FAKE/notify-answer"
+}
+
+# prompt_update [NAME=VALUE...]: demiarch update on the fake machine, looking for the session
+# under the fake $FAKE/run.
+prompt_update() {
+  local rc=0
+  env -u XDG_RUNTIME_DIR -u HYPRLAND_INSTANCE_SIGNATURE -u WAYLAND_DISPLAY \
+    PATH="$stubs:$PATH" HOME="$FAKE/home/alex" USER="$(id -un)" \
+    DEMIARCH_RELEASES_API=https://api.github.com/repos/test/test/releases/latest \
+    DEMIARCH_REPO_URL="$remote" DEMIARCH_DESTDIR="$FAKE/root" DEMIARCH_NO_SUDO=1 \
+    DEMIARCH_MODULES_DIR="$FAKE/root/usr/lib/modules" DEMIARCH_RUN_USER_ROOT="$FAKE/run" \
+    NO_COLOR=1 FAKE="$FAKE" "$@" \
+    "$TOOLBOX/bin/demiarch" update --no-sync --no-converge --yes > "$FAKE/out" 2>&1 < /dev/null || rc=$?
+  return "$rc"
+}
+
+prompt_wait_notify() {
+  local i
+  for (( i = 0; i < 50; i++ )); do
+    [[ -s $FAKE/notify-calls ]] && return 0
+    sleep 0.1
+  done
+  return 1
+}
+
+prompt_hyprland_updated_asks_for_relog() {
+  prompt_setup; live_session
+  echo bbbbbbb2222 > "$FAKE/installed-commit"
+  prompt_update || { cat "$FAKE/out"; return 1; }
+  out_has 'LOG OUT AND BACK IN REQUIRED' || { cat "$FAKE/out"; return 1; }
+  out_has 'this session still runs the old Hyprland (aaaaaaa, installed bbbbbbb)' || { cat "$FAKE/out"; return 1; }
+  out_has 'Super+Escape, then Log out' || return 1
+  ! out_has 'RESTART REQUIRED' || return 1
+  prompt_wait_notify || { echo "no notification"; return 1; }
+  grep -q -- '--wait -A logout=Log out -A later=Later -- Log out and back in required' "$FAKE/notify-calls" || { cat "$FAKE/notify-calls"; return 1; }
+  grep -q 'sig=sig-live' "$FAKE/session-calls" || { cat "$FAKE/session-calls"; return 1; }
+  # The notification was not answered with Log out, so nothing logged out.
+  sleep 0.3
+  ! grep -q 'dispatch' "$FAKE/session-calls"
+}
+
+prompt_relog_notification_logs_out_only_when_chosen() {
+  prompt_setup; live_session
+  echo abi-2 > "$FAKE/installed-abi"
+  echo logout > "$FAKE/notify-answer"
+  prompt_update || { cat "$FAKE/out"; return 1; }
+  out_has 'LOG OUT AND BACK IN REQUIRED' || { cat "$FAKE/out"; return 1; }
+  out_has 'plugin ABI changed' || { cat "$FAKE/out"; return 1; }
+  local i
+  for (( i = 0; i < 50; i++ )); do
+    grep -q 'dispatch hl.dsp.exit()' "$FAKE/session-calls" 2>/dev/null && break
+    sleep 0.1
+  done
+  grep -q 'hyprctl dispatch hl.dsp.exit() sig=sig-live' "$FAKE/session-calls" || { cat "$FAKE/session-calls"; return 1; }
+  # Later leaves the session alone.
+  prompt_setup; live_session
+  echo abi-2 > "$FAKE/installed-abi"
+  echo later > "$FAKE/notify-answer"
+  prompt_update || return 1
+  prompt_wait_notify || return 1
+  sleep 0.3
+  ! grep -q 'dispatch' "$FAKE/session-calls"
+}
+
+prompt_portal_update_asks_for_relog() {
+  prompt_setup; live_session
+  printf 'linux 6.12.1.arch1-1\nhyprland 0.57.2-1\nxdg-desktop-portal-hyprland 1.3.1-1\n' > "$FAKE/versions.after"
+  prompt_update || { cat "$FAKE/out"; return 1; }
+  out_has 'LOG OUT AND BACK IN REQUIRED' || { cat "$FAKE/out"; return 1; }
+  out_has 'xdg-desktop-portal-hyprland 1.3.0-1 -> 1.3.1-1'
+}
+
+prompt_restart_is_more_prominent_and_wins_over_relog() {
+  prompt_setup; live_session
+  echo bbbbbbb2222 > "$FAKE/installed-commit"
+  printf 'linux 6.12.2.arch1-1\nhyprland 0.58.0-1\nxdg-desktop-portal-hyprland 1.3.0-1\n' > "$FAKE/versions.after"
+  rm -rf "$FAKE/root/usr/lib/modules/6.12.1-arch1-1"
+  mkdir -p "$FAKE/root/usr/lib/modules/6.12.2-arch1-1"
+  prompt_update || { cat "$FAKE/out"; return 1; }
+  out_has 'RESTART REQUIRED' || { cat "$FAKE/out"; return 1; }
+  out_has 'mismatched versions' || return 1
+  ! out_has 'LOG OUT AND BACK IN REQUIRED' || return 1
+  prompt_wait_notify || { echo "no notification"; return 1; }
+  grep -q -- '-u critical -- Restart required' "$FAKE/notify-calls" || { cat "$FAKE/notify-calls"; return 1; }
+  ! grep -q 'Log out' "$FAKE/notify-calls"
+}
+
+prompt_nothing_when_session_matches_or_no_session() {
+  # Running Hyprland is the installed one: nothing to do.
+  prompt_setup; live_session
+  prompt_update || { cat "$FAKE/out"; return 1; }
+  out_has 'no restart or log out needed' || { cat "$FAKE/out"; return 1; }
+  sleep 0.3
+  [[ ! -s $FAKE/notify-calls ]] || return 1
+  # Hyprland updated, but no running session: the next login starts the new one.
+  prompt_setup
+  echo bbbbbbb2222 > "$FAKE/installed-commit"
+  prompt_update || return 1
+  out_has 'no restart or log out needed' || { cat "$FAKE/out"; return 1; }
+  ! out_has 'LOG OUT'
+}
+
+prompt_dry_run_sends_no_notification() {
+  prompt_setup; live_session
+  echo bbbbbbb2222 > "$FAKE/installed-commit"
+  prompt_update DEMIARCH_DRY_RUN=1 || { cat "$FAKE/out"; return 1; }
+  out_has 'LOG OUT AND BACK IN REQUIRED' || { cat "$FAKE/out"; return 1; }
+  sleep 0.3
+  [[ ! -s $FAKE/notify-calls ]]
+}
+
+check "update: a Hyprland upgrade in a running session asks to log out and back in, with a Log out notification (#187)" \
+  prompt_hyprland_updated_asks_for_relog
+check "update: the relog notification logs out only when Log out is chosen (#187)" \
+  prompt_relog_notification_logs_out_only_when_chosen
+check "update: a Hyprland portal update in a running session asks to log out and back in (#187)" \
+  prompt_portal_update_asks_for_relog
+check "update: a restart is asked for prominently and replaces the relog prompt (#187)" \
+  prompt_restart_is_more_prominent_and_wins_over_relog
+check "update: no relog prompt when the session matches or none is running (#187)" \
+  prompt_nothing_when_session_matches_or_no_session
+check "update: a dry run shows the relog prompt but sends no notification (#187)" \
+  prompt_dry_run_sends_no_notification
+
+# demiarch update --choose-branch lists main, then staging, then the other branches by recency
+# (demiArch #181, #271).
+branch_tests() {
+  local out rc=0
+  out=$(bash "$repo/tests/test-update-branch-181.sh" 2>&1) || rc=$?
+  printf '%s\n' "$out" | grep -v '^ok ' || true
+  (( rc == 0 ))
+}
+check "update --choose-branch: branch list order and picks (#181, #271)" branch_tests
+
+# Retired rofi/Waybar links: desktop_apply removes old symlinks that point into the toolbox at
+# files that are gone now, and leaves the person's own files and links alone.
+retired_links=(
+  hypr/rofi-anchor.sh:desktops/shared/hypr/rofi-anchor.sh
+  hypr/rofi-backdrop.sh:desktops/shared/hypr/rofi-backdrop.sh
+  hypr/rofi-backdrop.py:desktops/shared/hypr/rofi-backdrop.py
+  waybar/config.jsonc:desktops/shared/waybar/config.jsonc
+  waybar/style.css:desktops/shared/waybar/style.css
+  waybar/appmenu-slot.sh:desktops/shared/waybar/appmenu-slot.sh
+  waybar/clock-cards.sh:desktops/shared/waybar/clock-cards.sh
+  waybar/clock-locale.sh:desktops/shared/waybar/clock-locale.sh
+  rofi/config.rasi:desktops/shared/rofi/config.rasi
+  rofi/theme.rasi:desktops/shared/rofi/theme.rasi
+  matugen/templates/rofi.rasi:desktops/shared/matugen/templates/rofi.rasi
+)
+retired_links_removed() {
+  fresh_machine; saved_state floating
+  run converge --skip-packages || { cat "$FAKE/out"; return 1; }
+  local cfg=$FAKE/home/alex/.config pair dest
+  for pair in "${retired_links[@]}"; do
+    dest=$cfg/${pair%%:*}
+    mkdir -p "$(dirname "$dest")"
+    rm -rf "$dest"
+    ln -s "$TOOLBOX/${pair#*:}" "$dest"
+  done
+  # A dry run names them and removes nothing.
+  run converge --skip-packages --dry-run || return 1
+  out_has 'would remove .*/.config/waybar/style.css (its file is gone)' || return 1
+  [[ -L $cfg/waybar/style.css ]] || return 1
+  run converge --skip-packages || { cat "$FAKE/out"; return 1; }
+  for pair in "${retired_links[@]}"; do
+    dest=$cfg/${pair%%:*}
+    [[ ! -e $dest && ! -L $dest ]] || { echo "still there: $dest"; return 1; }
+  done
+  out_has 'removed .*/.config/hypr/rofi-anchor.sh (its file is gone)' || return 1
+  # The files that are still shipped stay linked.
+  [[ $(link_of waybar/updates.sh) == "$TOOLBOX/desktops/shared/waybar/updates.sh" ]] || return 1
+  [[ $(link_of hypr/demiarch-bar.py) == "$TOOLBOX/desktops/shared/hypr/demiarch-bar.py" ]]
+}
+
+retired_links_keep_user_files() {
+  fresh_machine; saved_state floating
+  run converge --skip-packages || { cat "$FAKE/out"; return 1; }
+  local cfg=$FAKE/home/alex/.config
+  mkdir -p "$cfg/waybar" "$cfg/rofi" "$cfg/hypr" "$work/elsewhere"
+  rm -rf "$cfg/waybar/style.css" "$cfg/waybar/config.jsonc" "$cfg/rofi/theme.rasi" "$cfg/hypr/rofi-anchor.sh"
+  echo 'my own bar style' > "$cfg/waybar/style.css"
+  echo 'my own rofi theme' > "$cfg/rofi/theme.rasi"
+  echo 'elsewhere' > "$work/elsewhere/config.jsonc"
+  ln -s "$work/elsewhere/config.jsonc" "$cfg/waybar/config.jsonc"
+  # A link of ours to a retired file, to show the cleanup still runs next to the kept ones.
+  ln -s "$TOOLBOX/desktops/shared/hypr/rofi-anchor.sh" "$cfg/hypr/rofi-anchor.sh"
+  run converge --skip-packages || { cat "$FAKE/out"; return 1; }
+  [[ -f $cfg/waybar/style.css && ! -L $cfg/waybar/style.css && $(cat "$cfg/waybar/style.css") == 'my own bar style' ]] || return 1
+  [[ -f $cfg/rofi/theme.rasi && ! -L $cfg/rofi/theme.rasi && $(cat "$cfg/rofi/theme.rasi") == 'my own rofi theme' ]] || return 1
+  [[ -L $cfg/waybar/config.jsonc && $(readlink "$cfg/waybar/config.jsonc") == "$work/elsewhere/config.jsonc" ]] || return 1
+  [[ ! -e $cfg/hypr/rofi-anchor.sh && ! -L $cfg/hypr/rofi-anchor.sh ]]
+}
+check "desktop_apply removes old symlinks to retired rofi/Waybar files" retired_links_removed
+check "desktop_apply leaves the person's own files and links at retired paths alone" retired_links_keep_user_files
 
 echo "$passed passed, $failed failed"
 (( failed == 0 ))

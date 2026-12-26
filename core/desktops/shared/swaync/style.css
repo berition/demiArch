@@ -1,6 +1,7 @@
-/* demiArch notifications. Builds on swaync's default style. The colors come from the
-   wallpaper: matugen writes colors.css next to this file (~/.config/swaync/colors.css); until it
-   first runs, colors.css holds PSY's berition palette. */
+/* demiArch notifications (#121). Full stylesheet for swaync popups and the control center,
+   matching the Waybar pill frame and GTK settings controls. The colors come from the wallpaper:
+   matugen writes colors.css next to this file (~/.config/swaync/colors.css); until it first
+   runs, colors.css holds the default demiArch palette. */
 @import "colors.css";
 
 /* The cursive (italic) face of Maple Mono NF, like the rest of the demiArch UI (#74). */
@@ -9,9 +10,302 @@
   font-style: italic;
 }
 
-/* Notification popups drop down centred at the top of the screen (#64). The notification
-   window keeps out of the bars' reserved strips, so this small gap sits just below the top
-   bar and its clock. */
+notificationwindow,
+blankwindow,
+.blank-window {
+  background: transparent;
+}
+
+/* Notification popups sit in the bottom right corner by default (#287; they dropped down
+   centred at the top before, #64). The notification window keeps out of the bars' reserved
+   strips, so this small gap sits just below the top bar or just above the bottom bar,
+   whichever edge the chosen position uses. */
 .floating-notifications {
+  background: transparent;
   padding-top: 8px;
+  padding-bottom: 8px;
+}
+
+/* Control center: floating panel using the Waybar pill frame and GTK settings content padding. */
+.control-center {
+  background: alpha(@surface, 0.88);
+  color: @text;
+  border: 2px solid alpha(@primary, 0.35);
+  border-radius: 10px;
+  padding: 12px;
+}
+
+.control-center .control-center-list {
+  background: transparent;
+}
+
+.control-center .control-center-list-placeholder {
+  color: @muted;
+  opacity: 1;
+}
+
+/* Notification rows and popups: Waybar pill frame with GTK settings card padding. */
+.notification-row {
+  background: transparent;
+  outline: none;
+}
+
+.notification-row:focus,
+.notification-group:focus {
+  background: alpha(@primary, 0.12);
+  border-radius: 10px;
+}
+
+.notification-row .notification-background {
+  padding: 6px 12px;
+}
+
+.control-center .notification-row .notification-background {
+  padding: 4px 0;
+}
+
+.notification-row .notification-background .notification {
+  background: alpha(@surface, 0.88);
+  color: @text;
+  border: 2px solid alpha(@primary, 0.35);
+  border-radius: 10px;
+  padding: 8px;
+  box-shadow: none;
+}
+
+.notification-row .notification-background .notification.critical {
+  border-color: @urgent;
+}
+
+.control-center .control-center-list .notification {
+  background: @container;
+  border: 2px solid alpha(@primary, 0.20);
+  border-radius: 10px;
+  padding: 8px;
+  box-shadow: none;
+}
+
+.control-center .control-center-list .notification.critical {
+  border-color: @urgent;
+}
+
+.notification-row .notification-background .notification .notification-default-action {
+  background: transparent;
+  color: @text;
+  border: none;
+  border-radius: 7px;
+  padding: 4px;
+  margin: 0;
+  box-shadow: none;
+}
+
+.notification-row .notification-background .notification .notification-default-action:hover {
+  background: alpha(@primary, 0.18);
+}
+
+.notification-row .notification-background .notification .notification-default-action .notification-content {
+  background: transparent;
+  border-radius: 7px;
+  padding: 0;
+}
+
+.notification-row .notification-background .notification .notification-default-action .notification-content .image {
+  border-radius: 7px;
+  margin: 4px 8px 4px 4px;
+}
+
+.notification-row .notification-background .notification .notification-default-action .notification-content .app-icon {
+  margin: 6px;
+}
+
+.notification-row .notification-background .notification .notification-default-action .notification-content .text-box .summary {
+  color: @text;
+  font-weight: bold;
+  background: transparent;
+  text-shadow: none;
+}
+
+.notification-row .notification-background .notification .notification-default-action .notification-content .text-box .time {
+  color: @muted;
+  font-weight: normal;
+  background: transparent;
+  text-shadow: none;
+  margin-right: 30px;
+}
+
+.notification-row .notification-background .notification .notification-default-action .notification-content .text-box .body {
+  color: @text;
+  font-weight: normal;
+  background: transparent;
+  text-shadow: none;
+}
+
+.notification-row .notification-background .notification .notification-default-action .notification-content progressbar trough {
+  background: @container;
+  border-radius: 7px;
+}
+
+.notification-row .notification-background .notification .notification-default-action .notification-content progressbar progress {
+  background: @primary;
+  border-radius: 7px;
+}
+
+.notification-row .notification-background .notification .notification-default-action .notification-content .inline-reply {
+  margin-top: 8px;
+}
+
+.notification-row .notification-background .notification .notification-default-action .notification-content .inline-reply .inline-reply-entry {
+  background: @container;
+  color: @text;
+  caret-color: @primary;
+  border: 1px solid alpha(@primary, 0.35);
+  border-radius: 7px;
+  padding: 4px 8px;
+}
+
+.notification-row .notification-background .notification .notification-alt-actions {
+  background: transparent;
+  padding: 4px 0 0 0;
+}
+
+.notification-row .notification-background .notification .notification-action {
+  margin: 4px;
+  padding: 0;
+}
+
+/* Buttons inside swaync: match GTK settings buttons (demiarch_gtk.py). */
+.close-button,
+.widget-title > button,
+.notification-group .notification-group-buttons > button,
+.notification-row .notification-background .notification .notification-action > button,
+.notification-row .notification-background .notification .notification-default-action .notification-content .inline-reply .inline-reply-button,
+.widget-mpris button {
+  background: @container;
+  background-image: none;
+  color: @text;
+  border: 1px solid alpha(@primary, 0.35);
+  border-radius: 7px;
+  padding: 4px 12px;
+  text-shadow: none;
+  box-shadow: none;
+}
+
+.close-button:hover,
+.widget-title > button:hover,
+.notification-group .notification-group-buttons > button:hover,
+.notification-row .notification-background .notification .notification-action > button:hover,
+.notification-row .notification-background .notification .notification-default-action .notification-content .inline-reply .inline-reply-button:hover,
+.widget-mpris button:hover {
+  background: alpha(@primary, 0.18);
+  border-color: @primary;
+}
+
+.close-button {
+  min-width: 24px;
+  min-height: 24px;
+  padding: 0;
+  margin-top: 8px;
+  margin-right: 8px;
+}
+
+/* Grouped notifications. */
+.notification-group .notification-group-headers,
+.notification-group .notification-group-header,
+.notification-group .notification-group-icon {
+  color: @text;
+}
+
+.notification-group .notification-group-headers,
+.notification-group .notification-group-buttons {
+  margin: 0 8px;
+}
+
+.notification-group.collapsed .notification-row .notification {
+  background: @container;
+}
+
+.notification-group.collapsed:hover .notification-row:not(:only-child) .notification {
+  background: alpha(@primary, 0.18);
+}
+
+/* Control center widgets: title, do-not-disturb, and MPRIS media card. */
+.widget {
+  margin: 0 0 8px 0;
+  padding: 8px;
+  border-radius: 10px;
+}
+
+.widget-title {
+  padding: 8px;
+}
+
+.widget-title > label {
+  color: @primary;
+  font-weight: bold;
+  font-size: 1.2rem;
+  margin-right: 8px;
+}
+
+.widget-dnd {
+  background: @container;
+  border: 2px solid alpha(@primary, 0.20);
+  border-radius: 10px;
+  padding: 8px;
+}
+
+.widget-dnd > label {
+  color: @text;
+  font-size: 1rem;
+  margin-right: 8px;
+}
+
+.widget-dnd > switch {
+  background: @surface;
+  border: 1px solid alpha(@primary, 0.35);
+  border-radius: 12px;
+  margin-left: 8px;
+  box-shadow: none;
+}
+
+.widget-dnd > switch:checked {
+  background: @primary;
+  border-color: @primary;
+}
+
+.widget-dnd > switch slider {
+  background: @text;
+  border-radius: 12px;
+}
+
+.widget-mpris {
+  padding: 0;
+}
+
+.widget-mpris .widget-mpris-player {
+  background: @container;
+  border: 2px solid alpha(@primary, 0.20);
+  border-radius: 10px;
+  padding: 8px;
+  margin: 0 0 8px 0;
+  box-shadow: none;
+}
+
+.widget-mpris .widget-mpris-player .mpris-overlay {
+  background: alpha(@surface, 0.72);
+  border-radius: 7px;
+  padding: 8px;
+}
+
+.widget-mpris .widget-mpris-player .mpris-overlay .widget-mpris-title {
+  color: @text;
+  font-weight: bold;
+}
+
+.widget-mpris .widget-mpris-player .mpris-overlay .widget-mpris-subtitle {
+  color: @muted;
+}
+
+.widget-mpris .widget-mpris-player .mpris-overlay .widget-mpris-album-art {
+  border-radius: 7px;
+  box-shadow: none;
 }

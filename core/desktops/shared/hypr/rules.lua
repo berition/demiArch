@@ -61,17 +61,17 @@ hl.window_rule({
   min_size = { 1, 1 },
   tag = "+no-place",
 })
--- Menus: the standard desktop centres titled windows, and windowpos.py puts windows back where
+-- Menus: the floating desktop centres titled windows, and windowpos.py puts windows back where
 -- the app was closed. Untitled windows are skipped by both. If another app's menu does have a
 -- title and still jumps to the middle or to the app's remembered spot, tag it "no-place" like
 -- steam-menus above (windowpos.py leaves "no-place" windows where the app put them):
 --   hl.window_rule({ name = "myapp-menus", match = { class = "^myapp$", title = "^Menu.*$" }, tag = "+no-place" })
 
 -- ── Terminal ──────────────────────────────────────────────────────────────────────────────
--- The standard desktop remembers each app's size (persistent_size, the "standard-size" rule
+-- The floating desktop remembers each app's size (persistent_size, the "floating-size" rule
 -- in mode.lua). A terminal keeps a huge size if it was ever maximised or stretched, so
 -- Ghostty (and kitty, on installs that still have it) starts at its own default size every
--- time instead. This only turns remembered sizes off; the standard desktop still floats and
+-- time instead. This only turns remembered sizes off; the floating desktop still floats and
 -- centres it. The tiling desktop is unchanged: the terminal still tiles.
 hl.window_rule({
   name = "terminal-fresh-size",
@@ -80,10 +80,14 @@ hl.window_rule({
 })
 
 -- The screensaver: a fullscreen Ghostty per screen, started by hypridle (screensaver.sh).
--- demiarch-screensaver is the kitty class older installs used.
+-- demiarch-screensaver is the kitty class older installs used. It always floats, in Tiling
+-- mode too, so it never takes a tile slot: opening and closing it leaves the tiled windows
+-- underneath where they are instead of reflowing them (#379). A floating window is drawn
+-- above the tiled ones, and fullscreen still covers the whole screen.
 hl.window_rule({
   name = "screensaver",
   match = { class = "^(org.demiarch.screensaver|demiarch-screensaver)$" },
+  float = true,
   fullscreen = true,
   idle_inhibit = "none",
 })
@@ -96,7 +100,7 @@ hl.window_rule({
 })
 
 -- ── Dialogs ───────────────────────────────────────────────────────────────────────────────
--- Tagged "dialog" so the standard desktop's window placement (windowpos.py) leaves them where
+-- Tagged "dialog" so the floating desktop's window placement (windowpos.py) leaves them where
 -- they are centred.
 hl.window_rule({ name = "dialogs-float", match = { modal = true }, float = true, center = true, tag = "+dialog" })
 -- File pickers (GTK portal and in-app), with a comfortable size.
@@ -117,14 +121,15 @@ hl.window_rule({
 -- Password prompts stay on top and keep the keyboard.
 hl.window_rule({
   name = "password-prompts",
-  match = { class = "^(hyprpolkitagent|org.hyprland.polkitagent|.*polkit.*|pinentry-.*|gcr-prompter)$" },
+  match = { class = "^(hyprpolkitagent|org.hyprland.polkitagent|.*polkit.*|pinentry-.*|gcr-prompter|demiarch-updater-askpass)$" },
   float = true,
   center = true,
   pin = true,
   stay_focused = true,
   dim_around = true,
 })
--- Small control windows float: sound, network, the key list, Bluetooth in a terminal.
+-- Small control windows float: sound, network, Bluetooth, the key list.
+-- Tagged "no-place" so windowpos.py leaves them centred instead of cascading or reusing a spot.
 hl.window_rule({
   name = "utilities-float",
   match = { class = "^(org.pulseaudio.pavucontrol|nm-connection-editor|org.demiarch.float|demiarch-float|"
@@ -132,6 +137,24 @@ hl.window_rule({
   float = true,
   center = true,
   size = { "monitor_w*0.45", "monitor_h*0.55" },
+  tag = "+no-place",
+})
+-- Native GTK3 updater window: floats centered cleanly without cascading.
+hl.window_rule({
+  name = "demiarch-updater",
+  match = { class = "^demiarch-updater$" },
+  float = true,
+  center = true,
+  tag = "+no-place",
+})
+-- Fallback placement when a bar panel cannot use layer-shell: flush in the true corner.
+hl.window_rule({
+  name = "bar-corner-panel",
+  match = { class = "^org.demiarch.panel$" },
+  float = true,
+  pin = true,
+  move = { "monitor_w-window_w", "monitor_h-window_h" },
+  tag = "+no-place",
 })
 
 -- ── Picture-in-Picture ────────────────────────────────────────────────────────────────────
@@ -157,11 +180,18 @@ hl.window_rule({
 })
 
 -- ── Layers (bar, launcher, notifications) ─────────────────────────────────────────────────
-hl.layer_rule({ name = "launcher-dim", match = { namespace = "^rofi$" }, dim_around = true, blur = true })
--- The backdrop rofi-backdrop.py shows on the top layer while rofi is open covers the whole
--- screen, also behind the bars, which rofi's own surface does not reach (#29).
-hl.layer_rule({ name = "launcher-backdrop-dim", match = { namespace = "^demiarch-rofi-backdrop$" }, dim_around = true, blur = true })
-hl.layer_rule({ name = "bar-blur", match = { namespace = "^waybar$" }, blur = true, ignore_alpha = 0.3 })
+hl.layer_rule({ name = "bar-panel-backdrop-dim", match = { namespace = "^demiarch-bar-panel-backdrop$" }, dim_around = true, blur = true })
+hl.layer_rule({ name = "menu-backdrop-dim", match = { namespace = "^demiarch-menu-backdrop$" }, dim_around = true, blur = true })
+hl.layer_rule({ name = "menu-blur", match = { namespace = "^demiarch-menu$" }, blur = true, ignore_alpha = 0.3 })
+hl.layer_rule({ name = "app-launcher-blur", match = { namespace = "^demiarch-app-launcher$" }, blur = true, ignore_alpha = 0.3 })
+hl.layer_rule({ name = "updater-blur", match = { namespace = "^demiarch-updater$" }, blur = true, ignore_alpha = 0.3 })
+-- The bar opens and closes with a fade (layersIn/layersOut in visuals.lua). Naming the style on
+-- the bar's own rule keeps it a fade if the shared layer style ever changes, so a restart
+-- ("bar.sh restart", which demiarch update runs) fades the old bars out and the new ones in (#273).
+hl.layer_rule({ name = "bar-blur", match = { namespace = "^(demiarch-bar(-top|-bottom)?|waybar)$" }, blur = true, ignore_alpha = 0.3, animation = "fade" })
+hl.layer_rule({ name = "calendar-panel-blur", match = { namespace = "^demiarch-calendar$" }, blur = true, ignore_alpha = 0.3 })
+hl.layer_rule({ name = "display-identify-overlay", match = { namespace = "^demiarch-display-identify$" }, blur = true, ignore_alpha = 0.2 })
+hl.layer_rule({ name = "magic-lamp-overlay", match = { namespace = "^demiarch-magic-lamp$" }, no_anim = true, blur = false })
 hl.layer_rule({
   name = "notifications-blur",
   match = { namespace = "^swaync-(control-center|notification-window)$" },

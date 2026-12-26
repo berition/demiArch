@@ -6,10 +6,13 @@
 #
 # The installer writes /etc/demiarch/state.conf, plain KEY="value" lines:
 #
-#   DEMIARCH_PROFILE="standard"        the desktop: standard, tiling or none
+#   DEMIARCH_PROFILE="floating"        the desktop: floating, tiling or none ("standard", the old
+#                                      name of floating, is read as floating)
 #   DEMIARCH_USER="alex"               the account that receives the desktop config
 #   DEMIARCH_SKIP_APPS="nautilus"        default apps turned off (brave-origin grok-bot nautilus btop nvim
-#                                      spotify vesktop steam); none by default
+#                                      spotify vesktop steam); a new install that chose nothing
+#                                      records grok-bot spotify vesktop steam, and a missing
+#                                      line (an older install) means none
 #   DEMIARCH_REPO_URL="https://github.com/berition/demiArch"
 #   DEMIARCH_REF="main"                the branch or tag demiarch update follows
 #   DEMIARCH_CHANNEL="main"            the update channel: main (latest stable release, the
@@ -19,6 +22,8 @@
 #   DEMIARCH_COMMIT="<sha>"            the commit it came from, when known
 #   DEMIARCH_INSTALLED="2026-12-03T21:00:00-08:00"
 #   DEMIARCH_UPDATED="..."             the last demiarch update
+#   DEMIARCH_SNAPSHOT="2026-12-22"     the Arch Linux Archive snapshot date on this machine
+#   DEMIARCH_MIRRORS="snapshot"      "snapshot" (pinned ALA) or "live" (rolling mirrors)
 #
 # Machines installed before this file existed have none. Then the profile and the account are
 # worked out from the links in the account's ~/.config/hypr, and converge writes the file the
@@ -35,7 +40,7 @@ DEMIARCH_DEFAULT_REF=main
 # The toolbox on an installed system, and the parts of core/ that go into it. tests/ stays in
 # the repo.
 DEMIARCH_TOOLBOX_DIR=${DEMIARCH_TOOLBOX_DIR:-/usr/local/lib/demiarch}
-DEMIARCH_TOOLBOX_PARTS="VERSION CODENAME bin lib tools packages desktops converge.d"
+DEMIARCH_TOOLBOX_PARTS="VERSION CODENAME SNAPSHOT bin lib tools packages desktops converge.d"
 
 state_file() {
   printf '%s' "${DEMIARCH_STATE_FILE:-$DEMIARCH_DESTDIR/etc/demiarch/state.conf}"
@@ -94,13 +99,13 @@ state_set() {
 # state_home_of USER: the account's home, or nothing.
 state_home_of() { getent passwd "$1" 2>/dev/null | cut -d: -f6; }
 
-# state_profile_from_home HOME: standard or tiling, read from where ~/.config/hypr/mode.lua
+# state_profile_from_home HOME: floating or tiling, read from where ~/.config/hypr/mode.lua
 # points. Nothing when there is no demiArch desktop there.
 state_profile_from_home() {
   local target
   target=$(readlink "$1/.config/hypr/mode.lua" 2>/dev/null) || return 1
   case $target in
-    */desktops/standard/*)                 printf 'standard' ;;
+    */desktops/floating/*|*/desktops/standard/*) printf 'floating' ;;
     */desktops/tiling/*|*/desktops/native/*) printf 'tiling' ;;
     *) return 1 ;;
   esac
@@ -120,14 +125,14 @@ state_detect_user() {
   printf '%s' "$first"
 }
 
-# state_detect_profile USER: from that account's links, else standard when the demiArch
+# state_detect_profile USER: from that account's links, else floating when the demiArch
 # Hyprland session is installed, else none.
 state_detect_profile() {
   local home
   home=$(state_home_of "${1:-}")
   if [[ -n $home ]] && state_profile_from_home "$home"; then return 0; fi
   if [[ -f $DEMIARCH_DESTDIR/usr/share/wayland-sessions/demiarch-hyprland.desktop ]]; then
-    printf 'standard'
+    printf 'floating'
   else
     printf 'none'
   fi

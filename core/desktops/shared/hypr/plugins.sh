@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # PSY's Hyprland plugins, built by demiArch on this computer. No hyprpm, no root, no password.
 #
-#   plugins.sh build [standard|tiling]  build what plugins.manifest lists for that desktop (default:
-#                                       the one ~/.config/hypr/mode.lua belongs to) as this account
-#   plugins.sh login                    at login (autostart.lua): load the built plugins that match the
+#   plugins.sh build [floating|tiling]  build what plugins.manifest lists for that desktop (default:
+#                                       the one ~/.config/hypr/mode.lua belongs to) as this account,
+#                                       and reload rebuilt plugins in a matching running Hyprland
+#   plugins.sh login                    at login (via first-login.sh, from autostart.lua): load the built plugins that match the
 #                                       running Hyprland, skip and tell about the others. Never builds,
 #                                       never opens a window, never fails.
 #   plugins.sh list                     what the manifest asks for and what is built
@@ -21,6 +22,9 @@
 #   - At login a plugin loads only if its stamp matches the Hyprland that is running. A plugin built for
 #     another Hyprland is skipped with a notification; the desktop starts as usual without it.
 #   - ~/.local/state/demiarch/plugins-skip (a file) turns all of this off.
+#   - demiArch's own changes to a plugin are patches in patches/ beside this file, named
+#     NAME-WHAT.patch, applied to the pinned source before the build. The stamp records them, so a
+#     new or changed patch rebuilds the plugin on computers that already built it.
 set -uo pipefail
 
 here=$(cd "$(dirname "$(readlink -f "$0")")" && pwd)
@@ -32,6 +36,7 @@ cache=${XDG_CACHE_HOME:-$HOME/.cache}/demiarch/plugins
 skip=$state/plugins-skip
 # The packages whose headers the plugins are compiled against.
 header_packages=(hyprland hyprutils hyprlang aquamarine hyprgraphics hyprcursor)
+patches=$here/patches
 
 # ── the manifest ──────────────────────────────────────────────────────────────────────────────
 MF_VERSION='' MF_COMMIT=''
@@ -54,11 +59,12 @@ read_manifest() {
     fi
     if [[ ! $f1 =~ ^[a-z0-9][a-z0-9+_-]*$ || ! $f2 =~ ^https://github\.com/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ \
        || ! $f3 =~ ^[0-9a-f]{40}$ || ! $f4 =~ ^[A-Za-z0-9._/-]+$ || $f4 == *..* \
-       || ! $f5 =~ ^[A-Za-z0-9._/-]+$ || $f5 == *..* || ! $f6 =~ ^(both|standard|tiling)$ \
+       || ! $f5 =~ ^[A-Za-z0-9._/-]+$ || $f5 == *..* || ! $f6 =~ ^(both|floating|standard|tiling)$ \
        || ! ( $f7 == - || $f7 =~ ^[0-9]+(\.[0-9]+)+$ ) || -n $extra ]]; then
-      echo "plugins.manifest:$n: expected: NAME https://github.com/OWNER/REPO REV(40 hex) DIR OUTPUT both|standard|tiling TESTED|-" >&2
+      echo "plugins.manifest:$n: expected: NAME https://github.com/OWNER/REPO REV(40 hex) DIR OUTPUT both|floating|tiling TESTED|-" >&2
       bad=1; continue
     fi
+    [[ $f6 != standard ]] || f6=floating  # standard is the old name of the floating desktop
     P_NAME+=("$f1") P_REPO+=("$f2") P_REV+=("$f3") P_DIR+=("$f4") P_OUT+=("$f5") P_DESK+=("$f6") P_TESTED+=("$f7")
   done < "$manifest"
   [[ -n $MF_VERSION ]] || { echo "plugins.manifest: the 'hyprland VERSION COMMIT' line is missing" >&2; bad=1; }
@@ -75,7 +81,7 @@ read_manifest() {
 profile() {
   case $(readlink "$hypr/mode.lua" 2>/dev/null) in
     */tiling/*) echo tiling ;;
-    *)          echo standard ;;
+    *)          echo floating ;;
   esac
 }
 
@@ -93,6 +99,23 @@ stamp() {
   local pkgs
   pkgs=$(pacman -Q "${header_packages[@]}" 2>/dev/null | tr ' \n' '=;')
   printf 'rev=%s\nhyprland=%s\nabi=%s\npackages=%s\n' "$2" "${3%%$'\t'*}" "${3##*$'\t'}" "$pkgs"
+  local f
+  for f in "$patches/$1-"*.patch; do
+    [[ -f $f ]] && printf 'patch=%s %s\n' "${f##*/}" "$(sha256sum < "$f" | cut -d' ' -f1)"
+  done
+  return 0
+}
+
+# patch_source NAME SRC: put the cached source back to the pinned commit (an earlier build may have
+# patched it already), then apply demiArch's patches for NAME.
+patch_source() {
+  local name=$1 src=$2 f
+  git -C "$src" reset -q --hard HEAD && git -C "$src" clean -qfdx || return 1
+  for f in "$patches/$name-"*.patch; do
+    [[ -f $f ]] || continue
+    git -C "$src" apply --whitespace=nowarn "$f" || { echo "patch ${f##*/} does not apply to $name" >&2; return 1; }
+  done
+  return 0
 }
 
 plain() { sed 's/\x1b\[[0-9;]*m//g'; }
@@ -121,6 +144,9 @@ build_one() {
   if ! fetch_source "$name" "${P_REPO[i]}" "${P_REV[i]}" "$src" > "$log" 2>&1; then
     echo "could not fetch ${P_REPO[i]} at ${P_REV[i]:0:10} (see $log)"; return 1
   fi
+  if ! patch_source "$name" "$src" >> "$log" 2>&1; then
+    echo "could not patch $name (see $log)"; return 1
+  fi
   rm -f "$src/${P_OUT[i]}"
   if ! nice -n 10 make -C "$src/${P_DIR[i]}" -j"$(nproc 2>/dev/null || echo 2)" all >> "$log" 2>&1; then
     echo "the build failed (the last lines of $log):"; tail -n 8 "$log" | sed 's/^/    /'; return 1
@@ -141,13 +167,85 @@ have_tools() {
   pkg-config --exists hyprland || { echo "plugins: pkg-config cannot find hyprland; the hyprland package provides its headers" >&2; return 1; }
 }
 
+# session_env: fill SESSION_ENV with XDG_RUNTIME_DIR and HYPRLAND_INSTANCE_SIGNATURE for a
+# running Hyprland session, or return 1 when none is present. Works both inside a session and
+# when invoked via runuser / SSH where HYPRLAND_INSTANCE_SIGNATURE is stripped.
+SESSION_ENV=()
+session_env() {
+  local runtime=${XDG_RUNTIME_DIR:-} run_root=${DEMIARCH_RUN_USER_ROOT:-/run/user}
+  local sig=${HYPRLAND_INSTANCE_SIGNATURE:-} inst newest='' newest_sock=''
+  SESSION_ENV=()
+  if [[ -z $runtime || ! -O $runtime ]]; then
+    runtime=''
+    [[ -d $run_root/$(id -u) ]] && runtime=$run_root/$(id -u)
+  fi
+  if [[ -z $sig && -n $runtime && -d $runtime/hypr ]]; then
+    for inst in "$runtime"/hypr/*/; do
+      [[ -d $inst ]] || continue
+      inst=${inst%/}
+      if [[ -S $inst/.socket.sock ]]; then
+        if [[ -z $newest_sock || $inst -nt $newest_sock ]]; then newest_sock=$inst; fi
+      fi
+      if [[ -z $newest || $inst -nt $newest ]]; then newest=$inst; fi
+    done
+    [[ -n $newest_sock ]] && newest=$newest_sock
+    [[ -n $newest ]] && sig=${newest##*/}
+  fi
+  [[ -n $sig ]] || return 1
+  [[ -n $runtime ]] && SESSION_ENV+=("XDG_RUNTIME_DIR=$runtime")
+  SESSION_ENV+=("HYPRLAND_INSTANCE_SIGNATURE=$sig")
+}
+
+# reload_rebuilt HL NAME...: when a Hyprland session with the same commit and ABI as HL is
+# running, unload and reload any rebuilt plugin that is already loaded in that session, then
+# reload the Hyprland config so new plugin keys apply. Never fails the build.
+reload_rebuilt() {
+  local hl=$1; shift
+  local rhl list name reloaded=() failed_reload=()
+  (( $# )) || return 0
+  [[ -z ${DEMIARCH_DRY_RUN:-} && -z ${DEMIARCH_DESTDIR:-} ]] || return 0
+  command -v hyprctl >/dev/null || return 0
+  session_env || return 0
+  rhl=$(env "${SESSION_ENV[@]}" timeout 10 hyprctl version -j 2>/dev/null | jq -r '[.commit, .abiHash] | @tsv' 2>/dev/null)
+  [[ $rhl == *$'\t'* && -n ${rhl%%$'\t'*} && -n ${rhl##*$'\t'} ]] || return 0
+  if [[ $rhl != "$hl" ]]; then
+    echo "Plugins: running Hyprland (${rhl%%$'\t'*}) differs from built (${hl%%$'\t'*}); skipping live reload (will load at next login)."
+    return 0
+  fi
+  if ! list=$(env "${SESSION_ENV[@]}" timeout 10 hyprctl plugin list 2>/dev/null | plain); then
+    echo "Plugins: could not query running Hyprland plugins; skipping live reload (will load at next login)."
+    return 0
+  fi
+  for name in "$@"; do
+    grep -qE "^Plugin $name( |$)" <<< "$list" || continue
+    if env "${SESSION_ENV[@]}" timeout 20 hyprctl plugin unload "$data/$name.so" >/dev/null 2>&1 \
+       && env "${SESSION_ENV[@]}" timeout 20 hyprctl plugin load "$data/$name.so" >/dev/null 2>&1; then
+      reloaded+=("$name")
+    else
+      failed_reload+=("$name")
+    fi
+  done
+  if (( ${#reloaded[@]} )); then
+    if env "${SESSION_ENV[@]}" timeout 10 hyprctl reload >/dev/null 2>&1; then
+      echo "Plugins: reloaded in running Hyprland: ${reloaded[*]}."
+    else
+      echo "Plugins: reloaded ${reloaded[*]}, but hyprctl reload failed (config will apply on next reload or login)."
+    fi
+  fi
+  if (( ${#failed_reload[@]} )); then
+    echo "Plugins: could not reload ${failed_reload[*]} in running Hyprland (will load at next login)."
+  fi
+  return 0
+}
+
 build() {
-  local desk=${1:-$(profile)} i hl want have built=0 failed=0 current=0 msg
+  local desk=${1:-$(profile)} i hl want have built=0 failed=0 current=0 msg rebuilt=()
+  [[ $desk != standard ]] || desk=floating  # standard is the old name of the floating desktop
   [[ ! -e $skip ]] || { echo "plugins: turned off ($skip exists)"; return 0; }
   read_manifest || return 1
   have_tools || return 1
   hl=$(installed_hl)
-  [[ $hl == *$'\t'* && -n ${hl%%$'\t'*} ]] || { echo "plugins: could not read the Hyprland version (Hyprland --version-json)" >&2; return 1; }
+  [[ $hl == *$'\t'* && -n ${hl%%$'\t'*} && -n ${hl##*$'\t'} ]] || { echo "plugins: could not read the Hyprland version (Hyprland --version-json)" >&2; return 1; }
   [[ ${hl%%$'\t'*} == "$MF_COMMIT" ]] \
     || echo "Note: the manifest was checked against Hyprland $MF_VERSION; this is $(pacman -Q hyprland 2>/dev/null | cut -d' ' -f2). The build may fail until the manifest is updated."
   echo "Building PSY's Hyprland plugins for the $desk desktop (as $(id -un), no password needed)."
@@ -159,11 +257,12 @@ build() {
       echo "  ${P_NAME[i]}: up to date"; current=$(( current + 1 )); continue
     fi
     echo "  ${P_NAME[i]}: building ${P_REV[i]:0:10}"
-    if msg=$(build_one "$i" "$hl" "$data"); then built=$(( built + 1 ))
+    if msg=$(build_one "$i" "$hl" "$data"); then built=$(( built + 1 )); rebuilt+=("${P_NAME[i]}")
     else failed=$(( failed + 1 )); echo "  ${P_NAME[i]}: FAILED: $msg"; fi
   done
   prune
-  echo "Plugins: $built built, $current already up to date, $failed failed. They load at the next login."
+  echo "Plugins: $built built, $current already up to date, $failed failed."
+  (( ${#rebuilt[@]} )) && reload_rebuilt "$hl" "${rebuilt[@]}"
   (( failed == 0 ))
 }
 
@@ -201,7 +300,8 @@ verify() {
 
 # ── login ─────────────────────────────────────────────────────────────────────────────────────
 notify() {
-  command -v notify-send >/dev/null && timeout 5 notify-send -a demiArch "$1" "$2" >/dev/null 2>&1
+  # DEMIARCH_PLUGINS_QUIET=1 (first-login.sh, while it still retries): log it, but do not notify.
+  [[ ${DEMIARCH_PLUGINS_QUIET:-0} == 1 ]] || { command -v notify-send >/dev/null && timeout 5 notify-send -a demiArch "$1" "$2" >/dev/null 2>&1; }
   echo "$1: $2" >> "$state/plugins-login.log"
 }
 

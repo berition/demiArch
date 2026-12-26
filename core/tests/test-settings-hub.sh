@@ -69,18 +69,35 @@ cat > "$desk/hypr/network-manager.sh" <<'MOCK'
 #!/usr/bin/env bash
 printf 'network-manager.sh %s\n' "$*" >> "$MOCK/log"
 MOCK
-chmod +x "$desk/hypr/display.sh" "$desk/hypr/wallpaper-manager.sh" "$desk/hypr/network-manager.sh"
+cat > "$desk/hypr/sound.sh" <<'MOCK'
+#!/usr/bin/env bash
+printf 'sound.sh %s\n' "$*" >> "$MOCK/log"
+MOCK
+cat > "$desk/hypr/bluetooth.sh" <<'MOCK'
+#!/usr/bin/env bash
+printf 'bluetooth.sh %s\n' "$*" >> "$MOCK/log"
+MOCK
+cat > "$desk/hypr/windows.sh" <<'MOCK'
+#!/usr/bin/env bash
+printf 'windows.sh %s\n' "$*" >> "$MOCK/log"
+MOCK
+cat > "$desk/hypr/notifications.sh" <<'MOCK'
+#!/usr/bin/env bash
+printf 'notifications.sh %s\n' "$*" >> "$MOCK/log"
+MOCK
+chmod +x "$desk/hypr/display.sh" "$desk/hypr/windows.sh" "$desk/hypr/notifications.sh" "$desk/hypr/wallpaper-manager.sh" "$desk/hypr/network-manager.sh" \
+  "$desk/hypr/sound.sh" "$desk/hypr/bluetooth.sh"
 
 export MOCK=$work/mock HOME=$work/home XDG_CONFIG_HOME=$work/home/.config XDG_RUNTIME_DIR=$work/run
-export PATH=$work/bin:$PATH
+export PATH=$work/bin:$PATH DEMIARCH_MENU_BIN="$work/bin/rofi"
 
 reset_state() { : > "$MOCK/log"; : > "$MOCK/answers"; : > "$MOCK/rofi-args"; : > "$MOCK/rofi-rows"; }
 answers() { printf '%s\n' "$@" > "$MOCK/answers"; }
 rows_text() { tr '\0\037' '|' < "$MOCK/rofi-rows"; }
 
 # ─────────────────────────────────────────────────────────────────────── registry ──
-check "registry: list shows Keys / Cheatsheet, Display settings, Wallpaper Manager, and Update channel in order, with descriptions and icons" \
-  '[[ $(bash "$settings" list) == "$(printf "keys\tKeys / Cheatsheet\tEvery keyboard shortcut of the demiArch desktop\tinput-keyboard\tdemiarch;settings;keys;keybindings;shortcuts;cheatsheet;help;\ndisplay-settings\tDisplay settings\tResolution, refresh rate and scale for each monitor\tpreferences-desktop-display\tdemiarch;settings;display;monitor;screen;resolution;refresh;scale;\nwallpaper-manager\tWallpaper Manager\tToggle wallpapers in rotation and preview them\tpreferences-desktop-wallpaper\tdemiarch;settings;wallpaper;background;rotation;theme;video;\nnetwork-manager\tNetwork Manager\tManage Wi-Fi, wired connections, VPNs and saved profiles\tnetwork-workgroup\tdemiarch;settings;network;wifi;ethernet;vpn;internet;connections;\nupdate-channel\tUpdate channel\tFollow the stable releases (main) or the staging branch when updating\tsystem-software-update\tdemiarch;settings;update;channel;staging;debug;release;branch;")" ]]'
+check "registry: list shows Keys / Cheatsheet, Displays, Windows, Notifications, Wallpaper Manager, Network Manager, Sound, Bluetooth, Startup, Screensaver, and Update channel in order, with descriptions and icons" \
+  '[[ $(bash "$settings" list) == "$(printf "keys\tKeys / Cheatsheet\tEvery keyboard shortcut of the desktop\tinput-keyboard\tsettings;keys;keybindings;shortcuts;cheatsheet;help;\ndisplay-settings\tDisplays\tArrange monitors and configure resolution, refresh rate, scale, rotation, VRR, HDR and profiles\tpreferences-desktop-display\tsettings;displays;display;monitor;screen;resolution;refresh;scale;rotation;mirror;vrr;hdr;profiles;\nwindows\tWindows\tTitle bars and focus on hover for Floating and Tiling modes\tpreferences-system-windows\tsettings;windows;title;bars;titlebars;hyprbars;focus;hover;follow;mouse;floating;tiling;\nnotifications\tNotifications\tChoose the screen corner where notification popups appear\tpreferences-system-notifications\tsettings;notifications;popups;position;corner;swaync;\nwallpaper-manager\tWallpaper Manager\tToggle wallpapers in rotation and preview them\tpreferences-desktop-wallpaper\tsettings;wallpaper;background;rotation;theme;video;\nnetwork-manager\tNetwork Manager\tManage Wi-Fi, wired connections, VPNs and saved profiles\tnetwork-workgroup\tsettings;network;wifi;ethernet;vpn;internet;connections;\nsound\tSound\tChange the volume, mute, and default speakers, headphones and microphone\tmultimedia-volume-control\tsettings;sound;audio;volume;mute;speakers;headphones;microphone;pulse;pipewire;\nbluetooth\tBluetooth\tTurn Bluetooth on or off, and pair, connect or forget devices\tbluetooth\tsettings;bluetooth;pair;devices;wireless;\nstartup\tStartup\tChoose what launches at Hyprland startup and which workspace each item opens on\tsystem-run\tsettings;startup;autostart;login;workspace;apps;\nscreensaver\tScreensaver\tTurn the screensaver on or off, its idle time, effects, ASCII art and preview\tpreferences-desktop-screensaver\tsettings;screensaver;idle;effects;ascii;art;preview;lock;screen;\nupdate\tUpdate\tUpdate the system, desktop, and vetted AUR packages\tsystem-software-update\tsettings;update;updater;upgrade;packages;system;\nupdate-channel\tUpdate channel\tFollow the stable releases (main) or the staging branch when updating\tsystem-software-update\tsettings;update;channel;staging;debug;release;branch;")" ]]'
 
 registry_valid() {
   local f id
@@ -95,6 +112,20 @@ registry_valid() {
 }
 check "registry: every entry is a valid .desktop file named demiarch-ID.desktop, with an action, an icon, and Exec = settings.sh launch ID" \
   registry_valid
+
+# #252: typing "demiarch" in the app launcher must not match every settings app, so the
+# entries say GenericName=Settings and carry no "demiarch" in Keywords= or Comment=.
+registry_unbranded() {
+  local f
+  for f in "$shared"/settings-apps/*.desktop; do
+    grep -qx 'GenericName=Settings' "$f" || return 1
+    grep -i '^Keywords=' "$f" | grep -qi 'demiarch' && return 1
+    grep -i '^Comment' "$f" | grep -qi 'demiarch' && return 1
+  done
+  return 0
+}
+check "registry: every entry has GenericName=Settings, and neither Keywords= nor Comment= mentions demiarch (#252)" \
+  registry_unbranded
 
 reset_state
 bash "$settings" launch display-settings
@@ -134,7 +165,7 @@ Hidden=true
 X-demiArch-Action=keys
 EOF
 check "registry: a new entry appears in list without an order, after the ordered ones; Hidden=true entries stay out" \
-  '[[ $(bash "$settings" list | cut -f1 | tr "\n" " ") == "keys display-settings wallpaper-manager network-manager update-channel sample-tool " ]]'
+  '[[ $(bash "$settings" list | cut -f1 | tr "\n" " ") == "keys display-settings windows notifications wallpaper-manager network-manager sound bluetooth startup screensaver update update-channel sample-tool " ]]'
 reset_state
 bash "$settings" launch wallpaper-manager
 check "registry: launch wallpaper-manager starts wallpaper-manager.sh" 'grep -qx "wallpaper-manager.sh " "$MOCK/log"'
@@ -142,40 +173,54 @@ reset_state
 bash "$settings" launch network-manager
 check "registry: launch network-manager starts network-manager.sh" 'grep -qx "network-manager.sh " "$MOCK/log"'
 reset_state
+bash "$settings" launch sound
+check "registry: launch sound starts sound.sh without a corner anchor" 'grep -qx "sound.sh " "$MOCK/log"'
+reset_state
+bash "$settings" launch bluetooth
+check "registry: launch bluetooth starts bluetooth.sh without a corner anchor" 'grep -qx "bluetooth.sh " "$MOCK/log"'
+reset_state
 bash "$settings" launch sample-tool
 check "registry: a new entry's action runs the script next to settings.sh, with its arguments" \
   'grep -qx "sample-tool.sh --open" "$MOCK/log"'
 
 # ──────────────────────────────────────────────────────────────────── Settings Hub ──
-reset_state; answers 1
+reset_state; answers display-settings
 bash "$settings"
-check "hub: rofi gets a searchable dmenu (-i, -no-custom, icons, -format i, prompt Settings)" \
-  'grep -q -- "-dmenu -i -no-custom -show-icons -format i -p Settings" "$MOCK/rofi-args" && grep -q "Search settings" "$MOCK/rofi-args"'
-check "hub: the rows are the registry entries in order, with description, icon and searchable keywords" \
-  '[[ $(rows_text) == "$(printf "Keys / Cheatsheet   Every keyboard shortcut of the demiArch desktop|icon|input-keyboard|meta|demiarch,settings,keys,keybindings,shortcuts,cheatsheet,help,\nDisplay settings   Resolution, refresh rate and scale for each monitor|icon|preferences-desktop-display|meta|demiarch,settings,display,monitor,screen,resolution,refresh,scale,\nWallpaper Manager   Toggle wallpapers in rotation and preview them|icon|preferences-desktop-wallpaper|meta|demiarch,settings,wallpaper,background,rotation,theme,video,\nNetwork Manager   Manage Wi-Fi, wired connections, VPNs and saved profiles|icon|network-workgroup|meta|demiarch,settings,network,wifi,ethernet,vpn,internet,connections,\nUpdate channel   Follow the stable releases (main) or the staging branch when updating|icon|system-software-update|meta|demiarch,settings,update,channel,staging,debug,release,branch,\nSample Tool   Example future settings app|icon|preferences-other|meta|sample,future,tool,\n")" ]]'
-check "hub: choosing row 1 starts Display settings" 'grep -qx "display.sh " "$MOCK/log"'
-reset_state; answers 0
+check "hub: native menu gets a searchable menu (--menu-id settings, --title Settings, --search)" \
+  'grep -q -- "--menu-id settings --title Settings --anchor center --width 420 --search" "$MOCK/rofi-args" && grep -q "Search settings" "$MOCK/rofi-args"'
+check "hub: the rows are the registry entries in order, with id, name, description, icon and searchable keywords" \
+  '[[ $(wc -l < "$MOCK/rofi-rows") == 13 ]] && grep -q $'"'"'^keys\tKeys / Cheatsheet\t'"'"' "$MOCK/rofi-rows" && grep -q $'"'"'^sample-tool\tSample Tool\tExample future settings app\tpreferences-other\tsample future tool '"'"' "$MOCK/rofi-rows"'
+check "hub: choosing display-settings starts Displays" 'grep -qx "display.sh " "$MOCK/log"'
+reset_state; answers keys
 bash "$settings"
-check "hub: choosing row 0 opens the cheatsheet" 'grep -q "^ghostty .*cheatsheet.txt" "$MOCK/log"'
-reset_state; answers 2
+check "hub: choosing keys opens the cheatsheet" 'grep -q "^ghostty .*cheatsheet.txt" "$MOCK/log"'
+reset_state; answers windows
 bash "$settings"
-check "hub: choosing row 2 starts Wallpaper Manager" 'grep -qx "wallpaper-manager.sh " "$MOCK/log"'
-reset_state; answers 3
+check "hub: choosing windows starts Windows" 'grep -qx "windows.sh " "$MOCK/log"'
+reset_state; answers notifications
 bash "$settings"
-check "hub: choosing row 3 starts Network Manager" 'grep -qx "network-manager.sh " "$MOCK/log"'
-reset_state; answers 5
+check "hub: choosing notifications starts Notifications" 'grep -qx "notifications.sh " "$MOCK/log"'
+reset_state; answers wallpaper-manager
+bash "$settings"
+check "hub: choosing wallpaper-manager starts Wallpaper Manager" 'grep -qx "wallpaper-manager.sh " "$MOCK/log"'
+reset_state; answers network-manager
+bash "$settings"
+check "hub: choosing network-manager starts Network Manager" 'grep -qx "network-manager.sh " "$MOCK/log"'
+reset_state; answers sound
+bash "$settings"
+check "hub: choosing sound starts Sound" 'grep -qx "sound.sh " "$MOCK/log"'
+reset_state; answers bluetooth
+bash "$settings"
+check "hub: choosing bluetooth starts Bluetooth" 'grep -qx "bluetooth.sh " "$MOCK/log"'
+reset_state; answers sample-tool
 bash "$settings"
 check "hub: choosing the new entry starts it" 'grep -qx "sample-tool.sh --open" "$MOCK/log"'
 reset_state
 bash "$settings"
 check "hub: Escape (no choice) starts nothing" '! grep -qv "^pkill " "$MOCK/log"'
-reset_state; answers 7
-bash "$settings"
-check "hub: a row number out of range starts nothing" '! grep -qv "^pkill " "$MOCK/log"'
 reset_state; answers ""
 bash "$settings"
-check "hub: an empty answer (custom text) starts nothing" '! grep -qv "^pkill " "$MOCK/log"'
-
+check "hub: an empty answer starts nothing" '! grep -qv "^pkill " "$MOCK/log"'
 rm -f "$desk/settings-apps/demiarch-sample-tool.desktop" "$desk/settings-apps/demiarch-hidden.desktop"
 
 # ─────────────────────────────────────────────── Update channel (demiArch #42) ──
@@ -188,27 +233,22 @@ export DEMIARCH_DESTDIR=$chan DEMIARCH_COMMAND=$repo/bin/demiarch
 chan_is() { grep -qx "DEMIARCH_CHANNEL=\"$1\"" "$chan/etc/demiarch/state.conf"; }
 
 check "channel ui: launch update-channel starts channel.sh" \
-  'reset_state; bash "$settings" launch update-channel; grep -q -- "-p Update channel: main" "$MOCK/rofi-args"'
+  'reset_state; bash "$settings" launch update-channel; grep -q -- "--menu-id channel --title Update channel --subtitle main" "$MOCK/rofi-args"'
 check "channel ui: with nothing saved the channel is main" '[[ $(bash "$channel_ui" current) == main ]]'
-reset_state; answers 1
+reset_state; answers staging
 bash "$channel_ui"
-check "channel ui: the menu shows the active channel in the prompt and marks it in the list" \
-  'grep -q -- "-dmenu -i -no-custom -format i -p Update channel: main" "$MOCK/rofi-args" && grep -q "main   latest stable release   (current)" "$MOCK/rofi-rows" && grep -q "^staging   staging branch$" "$MOCK/rofi-rows"'
-check "channel ui: the menu is the small rofi box, with no fullscreen padding, and starts the backdrop" \
-  'grep -q "window { width: 420px; height: 0px; }" "$MOCK/rofi-args" && ! grep -q "padding: calc" "$MOCK/rofi-args" && grep -q "rofi-backdrop.sh" "$channel_ui"'
+check "channel ui: the menu shows the active channel in the subtitle and marks it with current badge" \
+  'grep -q -- "--menu-id channel --title Update channel --subtitle main" "$MOCK/rofi-args" && grep -q $'"'"'^main\tmain\tlatest stable release\t.*\tcurrent$'"'"' "$MOCK/rofi-rows" && grep -q $'"'"'^staging\tstaging\tstaging branch\t'"'"' "$MOCK/rofi-rows"'
 check "channel ui: choosing staging saves DEMIARCH_CHANNEL=staging" 'chan_is staging && [[ $(bash "$channel_ui" current) == staging ]]'
-reset_state; answers 0
+reset_state; answers main
 bash "$channel_ui"
 check "channel ui: choosing main switches back to main" 'chan_is main && [[ $(bash "$channel_ui" current) == main ]]'
-reset_state; answers 0
+reset_state; answers main
 bash "$channel_ui"
 check "channel ui: choosing the current channel changes nothing" 'chan_is main'
 reset_state
 bash "$channel_ui"
 check "channel ui: Escape (no choice) changes nothing" 'chan_is main'
-reset_state; answers 7
-bash "$channel_ui"
-check "channel ui: a row out of range changes nothing" 'chan_is main'
 bash "$channel_ui" set staging
 check "channel ui: set staging from the command line" 'chan_is staging'
 bash "$channel_ui" set stable
@@ -248,7 +288,7 @@ check "installed channel: set main from the command line saves main" \
 check "installed channel: set staging from the command line saves staging" \
   'run_installed "$bare_path" "$ichan" set staging >/dev/null; istate_is staging'
 check "installed channel: the menu marks staging as current" \
-  'reset_state; answers ""; run_installed "$bare_path" "$ichan" >/dev/null; grep -q -- "-p Update channel: staging" "$MOCK/rofi-args" && grep -q "^staging   staging branch   (current)$" "$MOCK/rofi-rows"'
+  'reset_state; answers ""; run_installed "$bare_path" "$ichan" >/dev/null; grep -q -- "--menu-id channel --title Update channel --subtitle staging" "$MOCK/rofi-args" && grep -q $'"'"'^staging\tstaging\tstaging branch\t.*\tcurrent$'"'"' "$MOCK/rofi-rows"'
 
 # The toolbox binary missing: fall back to demiarch on PATH, then to /usr/local/bin/demiarch.
 mv "$ilib/bin/demiarch" "$ilib/bin/demiarch.off"
@@ -282,11 +322,11 @@ apply_profile() {
   HOME=$work/apply-$d DEMIARCH_USER=$USER desktop_apply "$d" > "$work/apply-$d.log" 2>&1
 }
 
-for d in standard tiling; do
+for d in floating tiling; do
   apply_profile "$d"
   apps=$work/apply-$d/.local/share/applications
   check "launcher ($d): desktop_apply links every registry entry into ~/.local/share/applications" \
-    '[[ -L $apps/demiarch-keys.desktop && -L $apps/demiarch-display-settings.desktop && -L $apps/demiarch-wallpaper-manager.desktop && -L $apps/demiarch-network-manager.desktop ]] && [[ $(readlink "$apps/demiarch-keys.desktop") == "$shared/settings-apps/demiarch-keys.desktop" ]] && [[ $(readlink "$apps/demiarch-display-settings.desktop") == "$shared/settings-apps/demiarch-display-settings.desktop" ]] && [[ $(readlink "$apps/demiarch-wallpaper-manager.desktop") == "$shared/settings-apps/demiarch-wallpaper-manager.desktop" ]] && [[ $(readlink "$apps/demiarch-network-manager.desktop") == "$shared/settings-apps/demiarch-network-manager.desktop" ]]'
+    '[[ -L $apps/demiarch-keys.desktop && -L $apps/demiarch-display-settings.desktop && -L $apps/demiarch-wallpaper-manager.desktop && -L $apps/demiarch-network-manager.desktop && -L $apps/demiarch-sound.desktop && -L $apps/demiarch-bluetooth.desktop ]] && [[ $(readlink "$apps/demiarch-keys.desktop") == "$shared/settings-apps/demiarch-keys.desktop" ]] && [[ $(readlink "$apps/demiarch-display-settings.desktop") == "$shared/settings-apps/demiarch-display-settings.desktop" ]] && [[ $(readlink "$apps/demiarch-wallpaper-manager.desktop") == "$shared/settings-apps/demiarch-wallpaper-manager.desktop" ]] && [[ $(readlink "$apps/demiarch-network-manager.desktop") == "$shared/settings-apps/demiarch-network-manager.desktop" ]] && [[ $(readlink "$apps/demiarch-sound.desktop") == "$shared/settings-apps/demiarch-sound.desktop" ]] && [[ $(readlink "$apps/demiarch-bluetooth.desktop") == "$shared/settings-apps/demiarch-bluetooth.desktop" ]]'
   check "launcher ($d): settings.sh is still linked into ~/.config/hypr, where the entries' Exec looks" \
     '[[ $(readlink "$work/apply-$d/.config/hypr/settings.sh") == "$shared/hypr/settings.sh" ]]'
   HOME=$work/apply-$d DEMIARCH_USER=$USER desktop_apply "$d" > "$work/apply-$d.again" 2>&1
@@ -295,30 +335,30 @@ done
 
 # Dry run says what it would do and writes nothing.
 rm -rf "$work/dry"; mkdir -p "$work/dry"
-HOME=$work/dry DEMIARCH_USER=$USER DEMIARCH_DRY_RUN=1 desktop_apply standard > "$work/dry.log" 2>&1
+HOME=$work/dry DEMIARCH_USER=$USER DEMIARCH_DRY_RUN=1 desktop_apply floating > "$work/dry.log" 2>&1
 check "launcher: a dry run reports the settings app links and creates none" \
   'grep -q "would link .*/.local/share/applications/demiarch-display-settings.desktop" "$work/dry.log" && [[ ! -e $work/dry/.local/share/applications ]]'
 
 # A link of ours to a settings app that was removed from the registry is cleaned up; other
 # files with the same prefix are left alone.
-apps=$work/apply-standard/.local/share/applications
+apps=$work/apply-floating/.local/share/applications
 ln -s "$shared/settings-apps/demiarch-old-tool.desktop" "$apps/demiarch-old-tool.desktop"
 printf '[Desktop Entry]\n' > "$apps/demiarch-mine.desktop"
 ln -s /somewhere/else/demiarch-foreign.desktop "$apps/demiarch-foreign.desktop"
-HOME=$work/apply-standard DEMIARCH_USER=$USER desktop_apply standard > "$work/clean.log" 2>&1
+HOME=$work/apply-floating DEMIARCH_USER=$USER desktop_apply floating > "$work/clean.log" 2>&1
 check "launcher: a stale link to a removed settings app is removed, other demiarch-* files stay" \
   '[[ ! -L $apps/demiarch-old-tool.desktop && -f $apps/demiarch-mine.desktop && -L $apps/demiarch-foreign.desktop && -L $apps/demiarch-keys.desktop ]] && grep -q "removed .*demiarch-old-tool.desktop" "$work/clean.log"'
 
 # A person's own file with the name of an entry is backed up, not lost.
 rm -f "$apps/demiarch-keys.desktop"; printf 'mine\n' > "$apps/demiarch-keys.desktop"
-HOME=$work/apply-standard DEMIARCH_USER=$USER desktop_apply standard > /dev/null 2>&1
+HOME=$work/apply-floating DEMIARCH_USER=$USER desktop_apply floating > /dev/null 2>&1
 check "launcher: an existing file of the person's own is backed up before the link replaces it" \
-  '[[ -L $apps/demiarch-keys.desktop ]] && grep -rq "^mine$" "$work/apply-standard/.local/state/demiarch/backups/"'
+  '[[ -L $apps/demiarch-keys.desktop ]] && grep -rq "^mine$" "$work/apply-floating/.local/state/demiarch/backups/"'
 
-check "launcher: the main launcher is rofi drun, which reads ~/.local/share/applications" \
-  'grep -q "exec rofi -show drun" "$shared/hypr/launcher.sh" && grep -q "modes: *\"drun\"" "$shared/rofi/config.rasi"'
+check "launcher: the main launcher is the native GTK3 app-launcher.py, which reads ~/.local/share/applications" \
+  'grep -q "app-launcher.py" "$shared/hypr/launcher.sh" && grep -q "xdg_application_dirs" "$shared/hypr/app-launcher.py"'
 check "hub: the dA button still opens settings.sh" \
-  'grep -q "\"on-click\": \"~/.config/hypr/settings.sh --anchor northwest\"" "$shared/waybar/config.jsonc"'
+  'grep -qF "[os.path.join(config_home(), \"hypr\", \"settings.sh\"), \"--anchor\", \"northwest\"]" "$shared/hypr/demiarch-bar.py"'
 
 printf '\n%d passed, %d failed\n' "$passed" "$failed"
 (( failed == 0 ))

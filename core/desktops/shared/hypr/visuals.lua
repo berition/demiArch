@@ -115,4 +115,9 @@ hl.animation({ leaf = "fade", enabled = true, speed = 3.03, bezier = "quick" })
 hl.animation({ leaf = "layers", enabled = true, speed = 3.81, bezier = "easeOutQuint" })
 hl.animation({ leaf = "layersIn", enabled = true, speed = 4, bezier = "easeOutQuint", style = "fade" })
 hl.animation({ leaf = "layersOut", enabled = true, speed = 1.5, bezier = "linear", style = "fade" })
+-- Layer fades (the bar's open and close, #273). Hyprland's defaults are 1.79 and 1.39; a little
+-- slower, on the same ease-out curve as the layer movement, so the bars ease out and in when
+-- "bar.sh restart" restarts them. Every layer fades with these.
+hl.animation({ leaf = "fadeLayersIn", enabled = true, speed = 2.5, bezier = "easeOutQuint" })
+hl.animation({ leaf = "fadeLayersOut", enabled = true, speed = 2.2, bezier = "easeOutQuint" })
 hl.animation({ leaf = "workspaces", enabled = true, speed = 1.94, bezier = "almostLinear", style = "fade" })

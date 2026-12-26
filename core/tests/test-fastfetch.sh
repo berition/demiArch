@@ -102,9 +102,50 @@ check "logo.ascii exists, is not empty, and has no tabs" logo_exists
 
 # A fake home with the shipped config in place, so fastfetch reads the shipped files.
 mkdir -p "$work/home/.config/fastfetch" "$work/home/.config/matugen" "$work/home/.config/hypr/matugen" "$work/bin"
-cp "$ff_dir/config.jsonc" "$ff_dir/logo.ascii" "$ff_dir/logo-short.ascii" "$ff_dir/top-detect.jsonc" "$work/home/.config/fastfetch/"
+cp "$ff_dir/config.jsonc" "$ff_dir/logo.ascii" "$ff_dir/logo-short.ascii" "$ff_dir/logo-7.ascii" "$ff_dir/top-detect.jsonc" "$ff_dir/height-detect.jsonc" "$work/home/.config/fastfetch/"
 [[ -n $FF ]] && ln -s "$FF" "$work/bin/fastfetch"
 strip_ansi() { sed 's/\x1b\[[0-9;?]*[A-Za-z]//g'; }
+# Debian's fastfetch 2.40 prints the logo first, then moves the cursor back up (ESC[nA) and
+# to the info column (ESC[nG / ESC[nC) to draw the info beside it. Replay those moves onto a
+# character grid so each output line holds the logo and the info side by side, as a terminal
+# shows them. Output without cursor moves passes through unchanged.
+lay_out() {
+  python3 -c '
+import re, sys, unicodedata
+text = sys.stdin.read()
+tokens = re.split(r"(\x1b\[[0-9;?]*[A-Za-z])", text)
+grid, row, col = {}, 0, 0
+def width(ch):
+    if unicodedata.combining(ch):
+        return 0
+    return 2 if unicodedata.east_asian_width(ch) in "WF" else 1
+for t in tokens:
+    m = re.fullmatch(r"\x1b\[([0-9;?]*)([A-Za-z])", t)
+    if m:
+        n = int(m.group(1)) if m.group(1).isdigit() else 1
+        c = m.group(2)
+        if c == "A": row = max(0, row - n)
+        elif c == "B": row += n
+        elif c == "C": col += n
+        elif c == "D": col = max(0, col - n)
+        elif c == "G": col = max(0, n - 1)
+        continue
+    for ch in t:
+        if ch == "\n":
+            row += 1; col = 0
+        elif ch == "\r":
+            col = 0
+        else:
+            grid.setdefault(row, {})[col] = ch
+            col += width(ch)
+for r in range(max(grid, default=-1) + 1):
+    cells = grid.get(r, {})
+    line = ""
+    for c in range(max(cells, default=-1) + 1):
+        line += cells.get(c, "")
+    sys.stdout.write(line.rstrip() + "\n")
+'
+}
 
 logo_renders() {
   local out line
@@ -292,7 +333,7 @@ check "setup in a dry run changes no shell files" setup_dry_run_changes_nothing
 
 profiles_and_links() {
   local d links pair
-  for d in standard tiling; do
+  for d in floating tiling; do
     grep -qE '^modules="(.* )?fastfetch( .*)?"$' "$repo/desktops/$d/profile.conf" || return 1
   done
   links=$(sed -n 's/^links="\(.*\)"$/\1/p' "$repo/packages/fastfetch.conf")
@@ -303,7 +344,7 @@ profiles_and_links() {
   # Ghostty keeps the account's own shell.
   ! grep -qE '^[[:space:]]*command[[:space:]]*=' "$shared/ghostty/demiarch.conf"
 }
-check "fastfetch is in the standard and tiling profiles, links exist, Ghostty sets no command" profiles_and_links
+check "fastfetch is in the floating and tiling profiles, links exist, Ghostty sets no command" profiles_and_links
 
 matugen_base() {
   grep -q 'desktops/shared/matugen/templates/_base.conf:~/.config/matugen/templates/_base.conf' "$repo/packages/matugen.conf" || return 1
@@ -356,6 +397,47 @@ dual_logos_linked() {
 }
 check "logo-short.ascii and top-detect.jsonc are linked into ~/.config/fastfetch" dual_logos_linked
 
+# #237: the 7-line logo is the issue's art, which is logo-short.ascii without its base row, so
+# its ─ connectors sit on rows 1/4/7 and meet the separators of a 7-line info block.
+seven_logo_shipped() {
+  [[ -s $ff_dir/logo-7.ascii && $(wc -l < "$ff_dir/logo-7.ascii") == 7 ]] || return 1
+  connectors_on "$ff_dir/logo-7.ascii" 1 4 7 || return 1
+  ! grep -q $'\t' "$ff_dir/logo-7.ascii" || return 1
+  ! grep -qiE 'berition|psyberition|/home/[a-z]' "$ff_dir/logo-7.ascii" "$ff_dir/height-detect.jsonc" || return 1
+  diff <(sed '7d' "$ff_dir/logo-short.ascii") "$ff_dir/logo-7.ascii" >/dev/null || {
+    echo "     logo-7.ascii differs from logo-short.ascii beyond the base row"; return 1; }
+  local want
+  want=$(cat <<'EOF'
+ ────────────────────────
+              /  \       
+             /    \      
+      ______/  /\  \ ────
+     /  ___   ____  \    
+    /  /__/  /    \  \   
+ ────────────────────────
+EOF
+)
+  [[ $(cat "$ff_dir/logo-7.ascii") == "$want" ]] || {
+    echo "     logo-7.ascii is not the #237 art"; diff <(printf '%s\n' "$want") "$ff_dir/logo-7.ascii"; return 1; }
+  jsonc_to_json "$ff_dir/config.jsonc" > "$work/config.json" || return 1
+  python3 - "$ff_dir/height-detect.jsonc" "$work/config.json" <<'PY'
+import json, sys
+c = json.load(open(sys.argv[1]))
+assert c["logo"] == {"type": "none"}, c
+cfg = json.load(open(sys.argv[2]))
+assert c["modules"] == cfg["modules"], (c["modules"], cfg["modules"])
+PY
+}
+check "logo-7.ascii (7 lines, ─ on rows 1/4/7, the #237 art) and height-detect.jsonc are shipped" seven_logo_shipped
+
+seven_logo_linked() {
+  local links
+  links=$(sed -n 's/^links="\(.*\)"$/\1/p' "$repo/packages/fastfetch.conf")
+  [[ $links == *"desktops/shared/fastfetch/logo-7.ascii:~/.config/fastfetch/logo-7.ascii"* ]] &&
+    [[ $links == *"desktops/shared/fastfetch/height-detect.jsonc:~/.config/fastfetch/height-detect.jsonc"* ]]
+}
+check "logo-7.ascii and height-detect.jsonc are linked into ~/.config/fastfetch" seven_logo_linked
+
 # Mock fastfetch: the top-section query answers with a fixed number of rows, as a machine
 # with that many of CPU, GPU and Host would; any other call goes to the real fastfetch and
 # logs its arguments, so the test sees which logo the banner asked for. mock-3rows is a
@@ -365,7 +447,9 @@ mkdir -p "$work/mock-3rows" "$work/mock-2rows-nogpu" "$work/mock-2rows-nohost" "
 mock_ff() { # DIR ROW...
   local dir=$1; shift
   {
-    printf '#!/usr/bin/env bash\nfor a in "$@"; do\n  if [[ $a == *top-detect.jsonc ]]; then\n'
+    printf '#!/usr/bin/env bash\nfor a in "$@"; do\n  if [[ $a == *height-detect.jsonc ]]; then\n'
+    printf '    for ((i = 0; i < ${MOCK_HEIGHT:-8}; i++)); do printf "mock info row %%s\\n" "$i"; done\n    exit 0\n  fi\n'
+    printf '  if [[ $a == *top-detect.jsonc ]]; then\n'
     printf '    printf "%%s\\n"'
     printf ' "%s"' "$@"
     printf '\n    exit 0\n  fi\ndone\nprintf "%%s\\n" "$*" >> "$MOCK_LOG"\nexec "$REAL_FF" "$@"\n'
@@ -389,12 +473,12 @@ full_tip=$(sed -n 2p "$ff_dir/logo.ascii"); full_tip=${full_tip%"${full_tip##*[!
 bash_banner() { # PATH_PREFIX
   : > "$MOCK_LOG"
   HOME=$work/home XDG_CONFIG_HOME=$work/home/.config PATH=$1:$work/bin:$PATH \
-    bash -ic '. ~/.config/demiarch/fastfetch.sh; _demiarch_fastfetch_banner' 2>/dev/null | strip_ansi
+    bash -ic '. ~/.config/demiarch/fastfetch.sh; _demiarch_fastfetch_banner' 2>/dev/null | lay_out | strip_ansi
 }
 nu_banner() { # PATH_PREFIX
   : > "$MOCK_LOG"
   HOME=$work/home XDG_CONFIG_HOME=$work/home/.config PATH=$1:$work/bin:$PATH \
-    "$NU" -c "source '$nu_snippet'; _demiarch_fastfetch_banner" 2>/dev/null | strip_ansi
+    "$NU" -c "source '$nu_snippet'; _demiarch_fastfetch_banner" 2>/dev/null | lay_out | strip_ansi
 }
 
 # separators_line_up TEXT: the rows holding the logo's ─ connectors are exactly the rows
@@ -417,8 +501,13 @@ if logo != info or len(info) != 3:
 real_top_rows() {
   HOME=$work/home "$FF" -c "$ff_dir/top-detect.jsonc" | grep -c '[^[:space:]]'
 }
+real_info_rows() {
+  HOME=$work/home "$FF" -c "$ff_dir/height-detect.jsonc" | grep -c '[^[:space:]]'
+}
 real_matches() { # OUT
-  if (( $(real_top_rows) >= 3 )); then
+  if (( $(real_info_rows) == 7 )); then
+    shows_logo "$1" "$ff_dir/logo-7.ascii" || return 1
+  elif (( $(real_top_rows) >= 3 )); then
     shows_logo "$1" "$ff_dir/logo.ascii" || return 1
   else
     shows_logo "$1" "$ff_dir/logo-short.ascii" && ! grep -qF -- "$full_tip" <<< "$1" || return 1
@@ -429,7 +518,7 @@ real_matches() { # OUT
 bash_real_rows() {
   local out
   [[ -n $FF ]] || { echo "     (fastfetch not installed; skipped)"; return 0; }
-  out=$(bash_banner "$work/nopath") || return 1
+  out=$(bash_banner "$work/nopath" | strip_ansi) || return 1
   real_matches "$out"
 }
 check "bash: the real fastfetch on this machine gets the logo whose ─ rows meet the separators" bash_real_rows
@@ -437,7 +526,7 @@ check "bash: the real fastfetch on this machine gets the logo whose ─ rows mee
 nu_real_rows() {
   local out
   [[ -n $FF && -n $NU ]] || { echo "     (fastfetch or nushell not installed; skipped)"; return 0; }
-  out=$(nu_banner "$work/nopath") || return 1
+  out=$(nu_banner "$work/nopath" | strip_ansi) || return 1
   real_matches "$out"
 }
 check "nushell: the real fastfetch on this machine gets the logo whose ─ rows meet the separators" nu_real_rows
@@ -488,7 +577,7 @@ assert key in s
 s = s.replace(key, '{ "type": "custom", "format": "Mock Board" },')
 open(sys.argv[2], "w").write(s)
 PY
-  out=$(HOME=$work/home "$FF" -c "$work/config9.jsonc" --logo "$ff_dir/logo.ascii" --pipe false | strip_ansi) || return 1
+  out=$(HOME=$work/home "$FF" -c "$work/config9.jsonc" --logo "$ff_dir/logo.ascii" --pipe false | lay_out | strip_ansi) || return 1
   printf '%s\n' "$out" > "$work/render-9.txt"
   [[ $(grep -c . <<< "$out") == 9 ]] || { echo "     $(grep -c . <<< "$out") rows"; return 1; }
   separators_line_up "$out"
@@ -498,7 +587,7 @@ check "logo.ascii's ─ rows 1/5/9 meet the separators of a 9-row output (Host s
 alignment_real_short() {
   local out
   [[ -n $FF ]] || { echo "     (fastfetch not installed; skipped)"; return 0; }
-  out=$(HOME=$work/home XDG_CONFIG_HOME=$work/home/.config "$FF" --logo "$ff_dir/logo-short.ascii" --pipe false | strip_ansi) || return 1
+  out=$(HOME=$work/home XDG_CONFIG_HOME=$work/home/.config "$FF" --logo "$ff_dir/logo-short.ascii" --pipe false | lay_out | strip_ansi) || return 1
   printf '%s\n' "$out" > "$work/render-8.txt"
   separators_line_up "$out"
 }
@@ -526,6 +615,85 @@ bare_fastfetch_default() {
   shows_logo "$out" "$ff_dir/logo.ascii"
 }
 check "bare fastfetch keeps config.jsonc's default logo.ascii" bare_fastfetch_default
+
+# #237: a 7-line info block (a TTY shell without a graphical session or WM) gets logo-7.ascii;
+# 8- and 9-line blocks keep the logo the top-section rows picked before.
+chose_seven() { # OUT
+  grep -qxF -- "--logo $work/home/.config/fastfetch/logo-7.ascii" "$MOCK_LOG" || { echo "     logo args: $(cat "$MOCK_LOG")"; return 1; }
+  shows_logo "$1" "$ff_dir/logo-7.ascii"
+}
+for_shell_height() { # bash|nu MOCK HEIGHT CHECK
+  local out
+  if [[ $1 == bash ]]; then
+    [[ -n $FF ]] || { echo "     (fastfetch not installed; skipped)"; return 0; }
+    out=$(MOCK_HEIGHT=$3 bash_banner "$2") || return 1
+  else
+    [[ -n $FF && -n $NU ]] || { echo "     (fastfetch or nushell not installed; skipped)"; return 0; }
+    out=$(MOCK_HEIGHT=$3 nu_banner "$2") || return 1
+  fi
+  $4 "$out"
+}
+for sh in bash nu; do
+  check "$sh: a 7-line info block with 2 top rows (mocked TTY) selects logo-7.ascii" \
+    for_shell_height "$sh" "$work/mock-2rows-nohost" 7 chose_seven
+  check "$sh: a 7-line info block with no discrete GPU row (mocked) selects logo-7.ascii" \
+    for_shell_height "$sh" "$work/mock-2rows-nogpu" 7 chose_seven
+  check "$sh: a 7-line info block with 3 top rows (mocked) selects logo-7.ascii" \
+    for_shell_height "$sh" "$work/mock-3rows" 7 chose_seven
+  check "$sh: an 8-line info block with 2 top rows (mocked) still selects logo-short.ascii" \
+    for_shell_height "$sh" "$work/mock-2rows-nohost" 8 chose_short
+  check "$sh: a 9-line info block with 3 top rows (mocked) still keeps the default logo.ascii" \
+    for_shell_height "$sh" "$work/mock-3rows" 9 chose_full
+  check "$sh: a 6-line info block with 2 top rows (mocked) keeps logo-short.ascii" \
+    for_shell_height "$sh" "$work/mock-2rows-nohost" 6 chose_short
+done
+
+# The real fastfetch with no graphical session (DISPLAY and WAYLAND_DISPLAY unset), as on a TTY.
+tty_banner() { # bash|nu
+  : > "$MOCK_LOG"
+  if [[ $1 == bash ]]; then
+    HOME=$work/home XDG_CONFIG_HOME=$work/home/.config PATH=$work/bin:$PATH \
+      env -u DISPLAY -u WAYLAND_DISPLAY bash -ic '. ~/.config/demiarch/fastfetch.sh; _demiarch_fastfetch_banner' 2>/dev/null | lay_out | strip_ansi
+  else
+    HOME=$work/home XDG_CONFIG_HOME=$work/home/.config PATH=$work/bin:$PATH \
+      env -u DISPLAY -u WAYLAND_DISPLAY "$NU" -c "source '$nu_snippet'; _demiarch_fastfetch_banner" 2>/dev/null | lay_out | strip_ansi
+  fi
+}
+tty_real_seven() { # bash|nu
+  local out info
+  [[ -n $FF ]] || { echo "     (fastfetch not installed; skipped)"; return 0; }
+  [[ $1 == nu && -z $NU ]] && { echo "     (nushell not installed; skipped)"; return 0; }
+  info=$(HOME=$work/home XDG_CONFIG_HOME=$work/home/.config env -u DISPLAY -u WAYLAND_DISPLAY "$FF" --logo none --pipe false | strip_ansi) || return 1
+  [[ $(grep -c '[^[:space:]]' <<< "$info") == 7 ]] || {
+    echo "     (this machine's info block without a graphical session is not 7 lines; skipped)"; return 0; }
+  out=$(tty_banner "$1") || return 1
+  printf '%s\n' "$out" > "$work/render-7-$1.txt"
+  # logo-7.ascii's lines are all in logo-short.ascii, so also rule out the short logo's base row.
+  base=$(sed -n 7p "$ff_dir/logo-short.ascii"); base=${base%"${base##*[! ]}"}
+  shows_logo "$out" "$ff_dir/logo-7.ascii" || return 1
+  ! grep -qF -- "$base" <<< "$out" || { echo "     the 8-line logo-short.ascii base row is shown"; return 1; }
+  separators_line_up "$out"
+}
+check "bash: the real fastfetch on a TTY (no graphical session, 7-line info block) gets logo-7.ascii, ─ rows aligned" \
+  tty_real_seven bash
+check "nushell: the real fastfetch on a TTY (no graphical session, 7-line info block) gets logo-7.ascii, ─ rows aligned" \
+  tty_real_seven nu
+
+# Without logo-7.ascii, a 7-line info block falls back to the logo the top rows picked before.
+seven_missing_falls_back() {
+  local out b=0
+  [[ -n $FF ]] || { echo "     (fastfetch not installed; skipped)"; return 0; }
+  mv "$work/home/.config/fastfetch/logo-7.ascii" "$work/logo-7.bak"
+  out=$(MOCK_HEIGHT=7 bash_banner "$work/mock-2rows-nohost")
+  chose_short "$out" || b=1
+  if [[ -n $NU ]]; then
+    out=$(MOCK_HEIGHT=7 nu_banner "$work/mock-2rows-nohost")
+    chose_short "$out" || b=1
+  fi
+  mv "$work/logo-7.bak" "$work/home/.config/fastfetch/logo-7.ascii"
+  return $b
+}
+check "without logo-7.ascii, a 7-line info block falls back to logo-short.ascii" seven_missing_falls_back
 
 printf '\n%d passed, %d failed\n' "$passed" "$failed"
 (( failed == 0 ))

@@ -8,7 +8,8 @@
 # demiArch pins its version (packages/spotify.conf).
 #
 #   demiarch-spotify [spotify options]   apply the theme if needed, then start Spotify
-#   demiarch-spotify colors              new wallpaper colors: refresh the theme (matugen)
+#   demiarch-spotify colors              new wallpaper colors: refresh the theme (matugen),
+#                                        then reload a running Spotify so it shows them
 set -u
 spotify=$HOME/.local/share/spotify-launcher/install/usr/share/spotify
 prefs=${XDG_CONFIG_HOME:-$HOME/.config}/spotify/prefs
@@ -180,9 +181,112 @@ PY
   exec "$install/usr/bin/spotify" "--force-device-scale-factor=$scale" "${spotify_extra[@]}"
 }
 
+# spicetify_config: Spicetify's config-xpui.ini, where Spicetify looks for it.
+spicetify_config() {
+  local dir=${SPICETIFY_CONFIG:-}
+  [[ -n $dir ]] || dir=${XDG_CONFIG_HOME:-$HOME/.config}/spicetify
+  printf '%s\n' "$dir/config-xpui.ini"
+}
+
+# repair_backup_version: before the first start demiarch-spotify seeds an empty prefs file, so
+# the first "spicetify backup apply" records an empty [Backup] version. Once Spotify has run
+# and written app.last-launched-version to its prefs, Spicetify sees the empty backup version
+# as a different Spotify version, and "spicetify refresh" stops with a version mismatch, so
+# new wallpaper colors never reach the theme. When the recorded backup version is empty and
+# the prefs now name a version, record that version: the backup was made from this install.
+# A backup version that is set but different is left alone (Spotify was updated).
+repair_backup_version() {
+  local cfg current recorded
+  cfg=$(spicetify_config)
+  [[ -f $cfg && -f $prefs ]] || return 0
+  current=$(sed -n 's/^app\.last-launched-version="\{0,1\}\([^"[:space:]]*\)"\{0,1\}[[:space:]]*$/\1/p' "$prefs" | head -n 1)
+  [[ -n $current ]] || return 0
+  recorded=$(awk '/^\[/ { inb = ($0 ~ /^\[Backup\][[:space:]]*$/); next }
+    inb && /^[[:space:]]*version[[:space:]]*=/ { sub(/^[^=]*=[[:space:]]*/, ""); sub(/[[:space:]]*$/, ""); print; exit }' "$cfg")
+  [[ -z $recorded ]] || return 0
+  # Written in place, so the file keeps its permissions.
+  if awk -v v="$current" '/^\[/ { inb = ($0 ~ /^\[Backup\][[:space:]]*$/) }
+    inb && /^[[:space:]]*version[[:space:]]*=/ && !done { sub(/=.*/, "= " v); done = 1 }
+    { print }' "$cfg" > "$cfg.demiarch-tmp" 2>/dev/null; then
+    cat "$cfg.demiarch-tmp" > "$cfg" 2>/dev/null
+  fi
+  rm -f "$cfg.demiarch-tmp" 2>/dev/null
+  return 0
+}
+
+# spotify_running: true when a Spotify process of this user is running.
+spotify_running() {
+  pgrep -u "$(id -u)" -x spotify >/dev/null 2>&1
+}
+
+# spotify_window: print the id of the largest visible Spotify window on this X display.
+spotify_window() {
+  local w best='' best_area=0 area wh
+  for w in $(xdotool search --onlyvisible --class spotify 2>/dev/null); do
+    wh=$(xdotool getwindowgeometry "$w" 2>/dev/null | sed -n 's/^ *Geometry: \([0-9]*x[0-9]*\).*/\1/p')
+    [[ -n $wh ]] || continue
+    area=$(( ${wh%x*} * ${wh#*x} ))
+    if (( area > best_area )); then best=$w; best_area=$area; fi
+  done
+  [[ -n $best ]] && printf '%s\n' "$best"
+}
+
+# reload_spotify: after the theme was refreshed, reload the page of a running Spotify so it
+# shows the new colors, without quitting Spotify. Spotify reloads its page on Ctrl+Shift+R.
+# Under Hyprland the shortcut is sent to Spotify's own window with Hyprland's send_shortcut,
+# so it reaches Spotify even when another window has focus, focus does not move, and no extra
+# tool is needed. Outside Hyprland, on X11, xdotool sends the key, but only after Spotify's
+# window is confirmed focused; the window that had focus gets it back afterwards. Nothing is
+# done when Spotify is not running, or when neither way is available.
+reload_spotify() {
+  local clients addr=''
+  spotify_running || return 0
+  if [[ -n ${HYPRLAND_INSTANCE_SIGNATURE:-} ]] && command -v hyprctl >/dev/null 2>&1 && command -v jq >/dev/null 2>&1; then
+    clients=$(hyprctl clients -j 2>/dev/null) || return 0
+    # The largest mapped Spotify window (not a small helper window).
+    addr=$(jq -r '[.[] | select(((.class // "") + " " + (.initialClass // "")) | test("spotify"; "i"))
+        | select(.mapped != false)] | sort_by(-(.size[0] * .size[1])) | .[0].address // empty' \
+      <<<"$clients" 2>/dev/null)
+    [[ $addr =~ ^0x[0-9a-fA-F]+$ ]] || return 0
+    hyprctl dispatch "hl.dsp.send_shortcut({ mods = \"CTRL SHIFT\", key = \"R\", window = \"address:$addr\" })" >/dev/null 2>&1
+    return 0
+  fi
+  reload_spotify_x11
+}
+
+# reload_spotify_x11: the X11 path, with xdotool. The key is sent only when Spotify's window
+# is the active window.
+reload_spotify_x11() {
+  local win active='' now=''
+  command -v xdotool >/dev/null 2>&1 && [[ -n ${DISPLAY:-} ]] || return 0
+  win=$(spotify_window)
+  [[ -n $win ]] || return 0
+  active=$(xdotool getactivewindow 2>/dev/null) || active=''
+  if [[ $active != "$win" ]]; then
+    xdotool windowactivate --sync "$win" >/dev/null 2>&1 || xdotool windowfocus --sync "$win" >/dev/null 2>&1
+    sleep 0.2
+  fi
+  now=$(xdotool getactivewindow 2>/dev/null) || now=''
+  if [[ $now == "$win" ]]; then
+    xdotool key --clearmodifiers ctrl+shift+r >/dev/null 2>&1
+    sleep 0.3
+  fi
+  if [[ -n $active && $active != "$win" ]]; then
+    now=$(xdotool getactivewindow 2>/dev/null) || now=''
+    # Only give focus back while Spotify still has it; never take it from another window.
+    if [[ $now == "$win" ]]; then
+      xdotool windowactivate --sync "$active" >/dev/null 2>&1 || xdotool windowfocus --sync "$active" >/dev/null 2>&1
+    fi
+  fi
+  return 0
+}
+
 case ${1:-} in
   colors)
-    theme && spicetify -q refresh >/dev/null 2>&1
+    if theme; then
+      repair_backup_version
+      spicetify -q refresh >/dev/null 2>&1 && reload_spotify
+    fi
     exit 0 ;;
 esac
 

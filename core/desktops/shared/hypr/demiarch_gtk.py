@@ -14,15 +14,46 @@ Hyprland floats and centers the window (rules.lua, "utilities-float").
 
 Without GTK3 / python-gobject the import raises ImportError; callers fall back gracefully.
 """
+import ctypes
 import os
 import re
+import sys
+
+
+def preload_gtk_layer_shell():
+    """Load libgtk-layer-shell before GTK and libwayland-client are imported.
+
+    The GObject introspection bindings load libgtk-layer-shell lazily, on the first
+    GtkLayerShell call, which is after gi.repository.Gtk has loaded GTK and
+    libwayland-client. gtk-layer-shell only works as a layer surface when its library
+    is loaded first, so load it here with RTLD_GLOBAL (the same global symbol scope
+    LD_PRELOAD uses). Missing library: the panels keep their floating fallback.
+    """
+    for name in ("libgtk-layer-shell.so.0", "libgtk-layer-shell.so"):
+        try:
+            ctypes.CDLL(name, mode=ctypes.RTLD_GLOBAL)
+            return True
+        except OSError:
+            continue
+    return False
+
+
+LAYER_SHELL_PRELOADED = preload_gtk_layer_shell()
 
 import gi
 gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
-from gi.repository import Gdk, Gtk  # noqa: E402
+from gi.repository import Gdk, Gio, GLib, Gtk  # noqa: E402
 
 APP_CLASS = "org.demiarch.float"
+PANEL_CLASS = "org.demiarch.panel"
+BAR_HEIGHT = 44  # both Waybar bars are 44px tall
+PANEL_NAMESPACE = "demiarch-bar-panel"
+BACKDROP_NAMESPACE = "demiarch-bar-panel-backdrop"
+ANCHORS = (
+    "center", "north", "south", "east", "west",
+    "northwest", "northeast", "southwest", "southeast",
+)
 
 # PSY's berition palette, the same defaults as waybar/colors.css.
 DEFAULTS = {
@@ -104,20 +135,178 @@ window.demiarch-settings {{
 .demiarch-settings flowboxchild {{ background-color: transparent; }}
 .demiarch-settings flowboxchild {{ padding: 4px; border-radius: 10px; }}
 .demiarch-settings flowboxchild:selected {{ background-color: alpha({primary}, 0.12); }}
+window.demiarch-panel, .demiarch-panel {{
+  background-color: {surface};
+  color: {text};
+  font-family: "Maple Mono NF", "Noto Sans", sans-serif;
+  font-style: italic;
+  font-size: 11pt;
+}}
+.demiarch-panel headerbar {{
+  background-color: {container};
+  background-image: none;
+  color: {text};
+  border-bottom: 2px solid alpha({primary}, 0.35);
+  min-height: 40px;
+  padding: 4px 8px;
+}}
+.demiarch-panel headerbar .title {{ font-weight: bold; color: {primary}; }}
+.demiarch-panel headerbar .subtitle {{ color: {muted}; }}
+.demiarch-panel button {{
+  background-color: {container};
+  background-image: none;
+  color: {text};
+  border: 1px solid alpha({primary}, 0.35);
+  border-radius: 7px;
+  padding: 4px 12px;
+  text-shadow: none;
+  box-shadow: none;
+}}
+.demiarch-panel button:hover {{ background-color: alpha({primary}, 0.18); border-color: {primary}; }}
+.demiarch-panel button.suggested-action {{
+  background-color: {primary};
+  color: {surface};
+  border-color: {primary};
+}}
+.demiarch-panel button.flat {{ background-color: transparent; border-color: transparent; }}
+.demiarch-panel switch {{
+  background-color: {surface};
+  border: 1px solid alpha({primary}, 0.35);
+  border-radius: 12px;
+}}
+.demiarch-panel switch:checked {{ background-color: {primary}; }}
+.demiarch-panel switch slider {{ background-color: {text}; border-radius: 12px; }}
+.demiarch-panel-frame {{
+  background-color: {surface};
+  border-style: solid;
+  border-color: alpha({primary}, 0.55);
+}}
+.demiarch-panel-frame.southeast {{
+  border-radius: 7px 0 0 0;
+  border-width: 3px 0 0 3px;
+}}
+.demiarch-panel-frame.southwest {{
+  border-radius: 0 7px 0 0;
+  border-width: 3px 3px 0 0;
+}}
+.demiarch-panel-frame.northeast {{
+  border-radius: 0 0 0 7px;
+  border-width: 0 0 3px 3px;
+}}
+.demiarch-panel-frame.northwest {{
+  border-radius: 0 0 7px 0;
+  border-width: 0 3px 3px 0;
+}}
+.demiarch-panel scrolledwindow, .demiarch-panel viewport {{ background-color: transparent; }}
+.demiarch-panel scale trough {{
+  background-color: {container};
+  border-radius: 7px;
+  min-height: 8px;
+}}
+.demiarch-panel scale highlight {{
+  background-color: {primary};
+  border-radius: 7px;
+}}
+.demiarch-panel entry {{
+  background-color: {surface};
+  color: {text};
+  border: 1px solid alpha({primary}, 0.40);
+  border-radius: 7px;
+  padding: 6px 10px;
+}}
+window.demiarch-calendar-overlay {{
+  background-color: transparent;
+}}
+.demiarch-calendar {{
+  background-color: {surface};
+  color: {text};
+  border: 3px solid {primary};
+  border-radius: 7px;
+  padding: 12px 14px 14px 14px;
+  font-family: "Maple Mono NF", "Noto Sans", sans-serif;
+  font-style: italic;
+  font-size: 11pt;
+}}
+.demiarch-calendar .time {{
+  color: {primary};
+  font-size: 22pt;
+  font-weight: bold;
+}}
+.demiarch-calendar .date {{
+  color: {text};
+  font-size: 11pt;
+}}
+.demiarch-calendar .month {{
+  color: {primary};
+  font-weight: bold;
+}}
+.demiarch-calendar .weekday {{
+  color: {muted};
+  font-size: 9pt;
+}}
+.demiarch-calendar button {{
+  background-color: transparent;
+  background-image: none;
+  color: {text};
+  border: 1px solid transparent;
+  border-radius: 7px;
+  padding: 4px 0;
+  min-width: 32px;
+  min-height: 28px;
+  text-shadow: none;
+  box-shadow: none;
+}}
+.demiarch-calendar button:hover {{
+  background-color: alpha({primary}, 0.18);
+  border-color: {primary};
+}}
+.demiarch-calendar button.nav {{
+  color: {primary};
+  min-width: 28px;
+  padding: 2px 8px;
+}}
+.demiarch-calendar button.other-month {{ color: {muted}; }}
+.demiarch-calendar button.today {{
+  border-color: alpha({primary}, 0.55);
+  color: {primary};
+  font-weight: bold;
+}}
+.demiarch-calendar button.selected {{
+  background-color: {primary};
+  color: {surface};
+  border-color: {primary};
+}}
 """
+
+
+_WATCH_EVENTS = {
+    Gio.FileMonitorEvent.CHANGED,
+    Gio.FileMonitorEvent.CHANGES_DONE_HINT,
+    Gio.FileMonitorEvent.CREATED,
+    Gio.FileMonitorEvent.DELETED,
+    Gio.FileMonitorEvent.MOVED_IN,
+    Gio.FileMonitorEvent.RENAMED,
+}
+_theme_monitor = None
+_theme_provider = None
+_theme_pending = None
 
 
 def config_home():
     return os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
 
 
-def palette():
+def colors_path():
+    return os.path.join(config_home(), "waybar", "colors.css")
+
+
+def palette(path=None):
     """The named colors from ~/.config/waybar/colors.css, defaults for missing ones."""
     colors = dict(DEFAULTS)
     try:
-        with open(os.path.join(config_home(), "waybar", "colors.css"), encoding="utf-8") as fh:
+        with open(path or colors_path(), encoding="utf-8") as fh:
             text = fh.read()
-    except OSError:
+    except (OSError, UnicodeDecodeError):
         return colors
     for name, value in re.findall(r"@define-color\s+([A-Za-z_]+)\s+(#[0-9a-fA-F]{6})\s*;", text):
         if name in colors:
@@ -125,22 +314,72 @@ def palette():
     return colors
 
 
-def stylesheet(colors=None):
-    return CSS.format(**(colors or palette()))
+def stylesheet(colors=None, path=None):
+    return CSS.format(**(colors or palette(path)))
+
+
+def watch_colors(provider, path=None, debounce_ms=50, initial_css=None):
+    """Watch the matugen colors file and reload provider live when it changes."""
+    global _theme_monitor, _theme_provider, _theme_pending
+    if _theme_pending is not None:
+        GLib.source_remove(_theme_pending)
+        _theme_pending = None
+    if _theme_monitor is not None:
+        _theme_monitor.cancel()
+        _theme_monitor = None
+    _theme_provider = provider
+    target = path or colors_path()
+    try:
+        monitor = Gio.File.new_for_path(target).monitor_file(
+            Gio.FileMonitorFlags.WATCH_MOVES, None)
+    except GLib.Error:
+        return None
+    last_css = [initial_css if initial_css is not None else stylesheet(path=target)]
+
+    def reload_css():
+        global _theme_pending
+        _theme_pending = None
+        css = stylesheet(path=target)
+        if css != last_css[0]:
+            try:
+                provider.load_from_data(css.encode("utf-8"))
+                last_css[0] = css
+            except GLib.Error:
+                pass
+        return False
+
+    def on_changed(_monitor, _file, _other_file, event_type):
+        global _theme_pending
+        if event_type not in _WATCH_EVENTS:
+            return
+        if _theme_pending is not None:
+            GLib.source_remove(_theme_pending)
+        _theme_pending = GLib.timeout_add(debounce_ms, reload_css)
+
+    monitor.connect("changed", on_changed)
+    _theme_monitor = monitor
+    return monitor
 
 
 def init(wm_class=APP_CLASS):
-    """Set the WM_CLASS / Wayland app id, prefer the dark theme, load the demiArch CSS."""
+    """Set the Wayland app id / X11 WM_CLASS, prefer dark theme, load and watch demiArch CSS."""
+    # GTK3's Wayland backend uses GLib's prgname (not Gdk's program_class) for xdg_toplevel
+    # app_id, which Hyprland matches as window class. Set both so Wayland and X11 match.
+    global _theme_provider
+    GLib.set_prgname(wm_class)
     Gdk.set_program_class(wm_class)
     settings = Gtk.Settings.get_default()
     if settings is not None:
         settings.set_property("gtk-application-prefer-dark-theme", True)
     provider = Gtk.CssProvider()
-    provider.load_from_data(stylesheet().encode("utf-8"))
+    css = stylesheet()
+    provider.load_from_data(css.encode("utf-8"))
     screen = Gdk.Screen.get_default()
     if screen is not None:
         Gtk.StyleContext.add_provider_for_screen(
             screen, provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+    _theme_provider = provider
+    watch_colors(provider, initial_css=css)
     return provider
 
 
@@ -203,3 +442,435 @@ class SettingsWindow(Gtk.Window):
             ctx.add_class("error")
         else:
             ctx.remove_class("error")
+
+
+def panel_pidfile():
+    runtime = os.environ.get("XDG_RUNTIME_DIR") or "/tmp"
+    return os.path.join(runtime, f"demiarch-bar-panel.{os.getuid()}")
+
+
+def write_panel_pid(app_id):
+    path = panel_pidfile()
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(f"{app_id} {os.getpid()}\n")
+    return path
+
+
+def clear_panel_pid(app_id=None):
+    path = panel_pidfile()
+    try:
+        with open(path, encoding="utf-8") as fh:
+            line = fh.read().strip()
+    except OSError:
+        return
+    parts = line.split()
+    if len(parts) != 2:
+        return
+    stored_app, stored_pid = parts
+    if app_id and stored_app != app_id:
+        return
+    if stored_pid != str(os.getpid()):
+        return
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+
+
+def _layer_shell():
+    try:
+        gi.require_version("GtkLayerShell", "0.1")
+        from gi.repository import GtkLayerShell
+        return GtkLayerShell
+    except (ImportError, ValueError):
+        return None
+
+
+def _monitor_for_pointer():
+    display = Gdk.Display.get_default()
+    if display is None:
+        return None, 0
+    seat = display.get_default_seat()
+    pointer = seat.get_pointer() if seat is not None else None
+    if pointer is not None:
+        _screen, x, y = pointer.get_position()
+        monitor = display.get_monitor_at_point(x, y)
+        if monitor is not None:
+            geom = monitor.get_geometry()
+            return monitor, display.get_n_monitors()
+    monitor = display.get_primary_monitor() or display.get_monitor(0)
+    return monitor, display.get_n_monitors()
+
+
+class _PanelBackdrop:
+    """Transparent layer covering the screen so a click outside the panel can close it."""
+
+    def __init__(self, on_click):
+        self.on_click = on_click
+        self.windows = []
+        LayerShell = _layer_shell()
+        display = Gdk.Display.get_default()
+        if LayerShell is None or display is None or not LayerShell.is_supported():
+            return
+        for index in range(display.get_n_monitors()):
+            window = Gtk.Window()
+            window.set_app_paintable(True)
+            visual = window.get_screen().get_rgba_visual()
+            if visual:
+                window.set_visual(visual)
+            LayerShell.init_for_window(window)
+            LayerShell.set_namespace(window, BACKDROP_NAMESPACE)
+            LayerShell.set_layer(window, LayerShell.Layer.TOP)
+            LayerShell.set_exclusive_zone(window, -1)
+            LayerShell.set_keyboard_mode(window, LayerShell.KeyboardMode.NONE)
+            for edge in (LayerShell.Edge.TOP, LayerShell.Edge.BOTTOM,
+                         LayerShell.Edge.LEFT, LayerShell.Edge.RIGHT):
+                LayerShell.set_anchor(window, edge, True)
+            monitor = display.get_monitor(index)
+            if monitor is not None:
+                LayerShell.set_monitor(window, monitor)
+            window.add(Gtk.DrawingArea())
+            window.add_events(Gdk.EventMask.BUTTON_PRESS_MASK)
+            window.connect("button-press-event", self._clicked)
+            window.connect("delete-event", lambda *_: True)
+            self.windows.append(window)
+
+    def _clicked(self, *_):
+        self.on_click()
+        return True
+
+    def show(self):
+        for window in self.windows:
+            window.show_all()
+
+    def hide(self):
+        for window in self.windows:
+            window.hide()
+
+    def destroy(self):
+        for window in self.windows:
+            window.destroy()
+        self.windows = []
+
+
+class CornerPanelWindow(Gtk.Window):
+    """A bar panel flush in a screen corner, with the edge-anchored pill look.
+
+    Opened with --anchor from a Waybar button. A quick view closes on a click outside or
+    Esc. Call set_hold_open(True) while a step needs typing so a stray click does not
+    discard what was entered.
+    """
+
+    def __init__(self, title, width=420, height=560, subtitle=None,
+                 anchor="southeast", app_id="panel"):
+        super().__init__(title=title)
+        self.hold_open = False
+        self.anchor = anchor if anchor in ANCHORS else "southeast"
+        self.app_id = app_id
+        self.set_default_size(width, height)
+        self._panel_width = width
+        self._fit_pending = False
+        self._fitting = False
+        self._fitted_height = None
+        self._watched_scrolls = set()
+        # gtk-layer-shell sizes the layer surface from the window's allocation, which
+        # follows the size request rather than set_default_size. The scrolled body asks
+        # for only its minimum height, so without an explicit request the anchored panel
+        # collapses to a short strip (#225). Keep the width request, and set the height
+        # request from the content in _fit_height: compact when the content is short,
+        # growing up to the active monitor's available height, then scrolling (#247).
+        self.set_size_request(width, -1)
+        self.set_decorated(False)
+        style(self, "demiarch-panel", "demiarch-settings")
+        self._backdrop = None
+        self._placed = False
+
+        header = Gtk.HeaderBar(title=title, show_close_button=True)
+        if subtitle:
+            header.set_subtitle(subtitle)
+        self.set_titlebar(header)
+        self.header = header
+
+        frame = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        style(frame, "demiarch-panel-frame", self.anchor)
+        self.add(frame)
+        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        frame.pack_start(root, True, True, 0)
+        self.content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        self.content.set_border_width(12)
+        root.pack_start(self.content, True, True, 0)
+        self.status = Gtk.Label(label="", xalign=0)
+        self.status.set_ellipsize(3)
+        style(self.status, "demiarch-status")
+        self.status_box = Gtk.Box()
+        self.status_box.pack_start(self.status, True, True, 0)
+        root.pack_start(self.status_box, False, False, 0)
+
+        self.connect("destroy", self._on_destroy)
+        self.connect("key-press-event", self.on_key_press)
+        self.connect("focus-out-event", self._on_focus_out)
+        self.connect("check-resize", self._on_check_resize)
+        write_panel_pid(app_id)
+        # gtk-layer-shell requires init before the window is realized.
+        self._place()
+
+    def _show_descendants(self, widget):
+        """Show every child without mapping the panel itself."""
+        if isinstance(widget, Gtk.Container):
+            for child in widget.get_children():
+                child.show_all()
+        titlebar = self.get_titlebar() if widget is self else None
+        if titlebar is not None:
+            titlebar.show_all()
+
+    def _scrolled_windows(self, widget, found):
+        if isinstance(widget, Gtk.ScrolledWindow):
+            found.append(widget)
+        if isinstance(widget, Gtk.Container):
+            for child in widget.get_children():
+                self._scrolled_windows(child, found)
+        return found
+
+    def available_height(self):
+        """Active monitor height minus the bar on the opposite edge."""
+        monitor, _ = _monitor_for_pointer()
+        height = monitor.get_geometry().height if monitor is not None else 0
+        if height <= 0:
+            screen = self.get_screen() or Gdk.Screen.get_default()
+            height = screen.get_height() if screen is not None else 0
+        if height <= 0:
+            return 640
+        return max(1, height - BAR_HEIGHT)
+
+    def _fit_height(self):
+        """Size the panel to its content, capped at the active monitor's available height.
+
+        The scrolled areas propagate their natural height, so the panel's natural height
+        follows its content. The size request is set to that height (never above the
+        available monitor height), which keeps the layer surface from collapsing (#225)
+        without forcing the old fixed height. Taller content is capped and scrolls.
+
+        Properties are only changed when the fitted result differs, so fitting does not
+        queue another resize and refit in a loop while the panel is open.
+        """
+        if self._fitting:
+            return
+        self._fitting = True
+        try:
+            width = self._panel_width
+            scrolls = self._scrolled_windows(self, [])
+            for scroll in scrolls:
+                if not scroll.get_propagate_natural_height():
+                    scroll.set_propagate_natural_height(True)
+            # The window's own preferred height is at least its height size request, so
+            # it cannot report a shrink. The child box follows the content instead.
+            child = self.get_child()
+            if child is None:
+                return
+            natural = child.get_preferred_height()[1]
+            if natural <= 0:
+                return
+            # A capped scrolled area reports the capped height; add back what its
+            # content still needs so the unconstrained height is known.
+            unconstrained = {}
+            for scroll in scrolls:
+                inner = scroll.get_child()
+                inner_nat = inner.get_preferred_height()[1] if inner is not None else 0
+                scroll_nat = scroll.get_preferred_height()[1]
+                unconstrained[scroll] = max(scroll_nat, inner_nat)
+                natural += max(0, inner_nat - scroll_nat)
+            avail = self.available_height()
+            if natural <= avail:
+                # Content fits: let the scrolled areas ask for their full height again.
+                for scroll in scrolls:
+                    if scroll.get_max_content_height() != -1:
+                        scroll.set_max_content_height(-1)
+            elif scrolls:
+                overflow = natural - avail
+                for scroll in scrolls:
+                    wanted = max(1, unconstrained[scroll] - overflow)
+                    if scroll.get_max_content_height() != wanted:
+                        scroll.set_max_content_height(wanted)
+                natural = child.get_preferred_height()[1]
+                for scroll in scrolls:
+                    inner = scroll.get_child()
+                    inner_nat = inner.get_preferred_height()[1] if inner is not None else 0
+                    natural += max(0, inner_nat - scroll.get_preferred_height()[1])
+            target = max(1, min(natural, avail))
+            if tuple(self.get_size_request()) != (width, target):
+                self.set_size_request(width, target)
+            if self._fitted_height != target:
+                self._fitted_height = target
+                self.set_default_size(width, target)
+            if self.get_mapped() and self.get_size()[1] != target:
+                self.resize(width, target)
+        finally:
+            self._fitting = False
+
+    def _schedule_refit(self):
+        if self._fitting or self._fit_pending:
+            return
+        self._fit_pending = True
+        GLib.idle_add(self._refit)
+
+    def _on_check_resize(self, *_):
+        if not self.get_mapped():
+            return
+        self._schedule_refit()
+
+    def _on_content_changed(self, *_):
+        """Refit when a scrolled area's content grows or shrinks after opening.
+
+        Rows added with Gtk.Box.pack_start change the scrolled window's adjustment
+        without necessarily resizing the panel, so the adjustment change is the
+        reliable signal for content that arrives asynchronously (#247).
+        """
+        if not self.get_mapped():
+            return
+        self._schedule_refit()
+
+    def _watch_scroll(self, scroll):
+        if scroll in self._watched_scrolls:
+            return
+        self._watched_scrolls.add(scroll)
+        scroll.get_vadjustment().connect("changed", self._on_content_changed)
+        scroll.connect("check-resize", self._on_content_changed)
+
+    def _watch_scrolls(self):
+        for scroll in self._scrolled_windows(self, []):
+            self._watch_scroll(scroll)
+
+    def _refit(self):
+        self._fit_pending = False
+        if self.get_mapped():
+            self._watch_scrolls()
+            self._fit_height()
+        return False
+
+    def set_hold_open(self, hold):
+        """Keep the panel open while a typing step is showing."""
+        self.hold_open = bool(hold)
+        if self._backdrop is not None:
+            if self.hold_open:
+                self._backdrop.hide()
+            else:
+                self._backdrop.show()
+
+    def on_key_press(self, _widget, event):
+        if event.keyval == Gdk.KEY_Escape:
+            if self.hold_open:
+                return False
+            self.close()
+            return True
+        return False
+
+    def add_header_button(self, label, callback, suggested=False, at_start=False):
+        button = Gtk.Button(label=label)
+        if suggested:
+            style(button, "suggested-action")
+        button.connect("clicked", callback)
+        if at_start:
+            self.header.pack_start(button)
+        else:
+            self.header.pack_end(button)
+        return button
+
+    def set_status(self, text, error=False):
+        self.status.set_text(text)
+        ctx = self.status.get_style_context()
+        if error:
+            ctx.add_class("error")
+        else:
+            ctx.remove_class("error")
+
+    def show_all(self):
+        if not self.get_mapped():
+            # Measure before the window is mapped so it opens at the fitted height.
+            self._show_descendants(self)
+            self._watch_scrolls()
+            self._fit_height()
+        super().show_all()
+        self._place()
+        if self._backdrop is None:
+            self._backdrop = _PanelBackdrop(self._outside_click)
+        if not self.hold_open:
+            self._backdrop.show()
+
+    def _outside_click(self):
+        if self.hold_open:
+            return
+        self.close()
+
+    def _on_focus_out(self, *_):
+        if self.hold_open:
+            return False
+        # Layer-shell panels also close from the backdrop; this covers the fallback window.
+        GLib.timeout_add(120, self._close_if_still_unfocused)
+        return False
+
+    def _close_if_still_unfocused(self):
+        if self.hold_open:
+            return False
+        if not self.has_toplevel_focus():
+            self.close()
+        return False
+
+    def _place(self):
+        if self._placed:
+            return
+        LayerShell = _layer_shell()
+        if LayerShell is not None and LayerShell.is_supported():
+            LayerShell.init_for_window(self)
+            LayerShell.set_namespace(self, PANEL_NAMESPACE)
+            LayerShell.set_layer(self, LayerShell.Layer.OVERLAY)
+            LayerShell.set_exclusive_zone(self, -1)
+            LayerShell.set_keyboard_mode(self, LayerShell.KeyboardMode.ON_DEMAND)
+            anchors = {
+                "southeast": (LayerShell.Edge.BOTTOM, LayerShell.Edge.RIGHT),
+                "southwest": (LayerShell.Edge.BOTTOM, LayerShell.Edge.LEFT),
+                "northeast": (LayerShell.Edge.TOP, LayerShell.Edge.RIGHT),
+                "northwest": (LayerShell.Edge.TOP, LayerShell.Edge.LEFT),
+                "south": (LayerShell.Edge.BOTTOM,),
+                "north": (LayerShell.Edge.TOP,),
+                "east": (LayerShell.Edge.RIGHT,),
+                "west": (LayerShell.Edge.LEFT,),
+            }
+            for edge in anchors.get(self.anchor, anchors["southeast"]):
+                LayerShell.set_anchor(self, edge, True)
+            monitor, _ = _monitor_for_pointer()
+            if monitor is not None:
+                LayerShell.set_monitor(self, monitor)
+            self._placed = True
+            return
+        # Fallback when layer-shell is unavailable: a floating window in the corner.
+        self.set_type_hint(Gdk.WindowTypeHint.DIALOG)
+        display = Gdk.Display.get_default()
+        monitor = display.get_primary_monitor() if display is not None else None
+        if monitor is not None:
+            geom = monitor.get_geometry()
+            width, height = self.get_size()
+            x = geom.x + geom.width - width
+            y = geom.y + geom.height - height
+            if "west" in self.anchor or self.anchor == "west":
+                x = geom.x
+            if "north" in self.anchor or self.anchor == "north":
+                y = geom.y
+            self.move(x, y)
+        self._placed = True
+
+    def _on_destroy(self, *_):
+        if self._backdrop is not None:
+            self._backdrop.destroy()
+            self._backdrop = None
+        clear_panel_pid(self.app_id)
+        Gtk.main_quit()
+
+
+def open_settings_window(title, width, height, subtitle=None, anchor=None, app_id="settings"):
+    """A floating SettingsWindow, or a corner panel when opened from the bar."""
+    if anchor:
+        # Height is fitted to the content up to the monitor height (#247); the passed
+        # height is only the initial default before the panel is shown.
+        return CornerPanelWindow(title, width=min(width, 460), height=height,
+                                 subtitle=subtitle, anchor=anchor, app_id=app_id)
+    return SettingsWindow(title, width, height, subtitle=subtitle)

@@ -48,28 +48,29 @@ machine — before you confirm.
 - **Hardware picked for you.** CPU microcode and graphics drivers (NVIDIA,
   AMD, or Intel, including laptops with two GPUs) are chosen from the
   hardware that is detected.
-- **A desktop that looks finished.** Floating Waybar pills, native GTK3
+- **A desktop that looks finished.** Floating `demiarch-bar` pills, native GTK3
   settings apps, and colors generated from your wallpaper.
 
-## What's in v0.1.21
+## What's in v0.1.24 'Paratus'
 
-### One desktop, two modes: Standard and Tiling
+### One desktop, two modes: Floating and Tiling
 
-Standard (floating windows, title bars, Alt+Tab, mouse-driven) and Tiling
+Floating (floating windows, title bars, Alt+Tab, mouse-driven) and Tiling
 (windows side by side, keyboard-driven) are two modes of one desktop. Switch
-instantly with **`Super+Alt+M`**, the Standard / Tiling button in the bottom
-right panel, or `demiarch mode toggle`. The installer only picks which mode
-the desktop starts in, and your choice is kept across logins. Both modes
+instantly with **`Super+Alt+M`**, the Floating / Tiling button in the bottom
+right panel, or `demiarch mode toggle`. The installer offers Hyprland, which
+starts the desktop in Floating, or Minimal, and the mode can still be
+switched after login. Your choice is kept across logins. Both modes
 share the same panels, in-place window minimize and restore from the
 taskbar, and the global app menu of the focused app in the top panel.
 
 <p align="center">
-  <img src="docs/images/standard.webp" alt="demiArch in Standard mode with a floating Nautilus window" width="100%">
+  <img src="docs/images/floating.webp" alt="demiArch in Floating mode with a floating Nautilus window" width="100%">
 </p>
 
-<em>Standard mode, with a floating Nautilus window.</em>
+<em>Floating mode, with a floating Nautilus window.</em>
 
-### Six floating Waybar pills, plus per-workspace taskbar pills
+### Six floating `demiarch-bar` pills, plus per-workspace taskbar pills
 
 Two transparent bars carry six floating pills, each anchored flush to a
 screen edge:
@@ -77,7 +78,7 @@ screen edge:
 | | Left | Center | Right |
 | --- | --- | --- | --- |
 | **Top** | `dA` Settings Hub button, window title, global app menu | Clock | Power |
-| **Bottom** | Apps | Workspaces, each in its own pill | Tray, status, Standard / Tiling button |
+| **Bottom** | Apps | Workspaces, each in its own pill | Tray, status, Floating / Tiling button |
 
 Each workspace gets its own outer pill holding its open windows as cards.
 An empty workspace shows its number card instead, and the active workspace
@@ -89,40 +90,123 @@ they read as one piece.
 - **`dA` Settings Hub** — click the `dA` button in the top left to open a
   searchable list of every built-in settings app. The same apps also show
   up in the app launcher.
-- **Display Settings** — resolution, refresh rate, and scale for each
-  monitor, applied live with a "Keep these display settings?" countdown that
-  reverts on its own, and a reset back to the auto-detected settings
-  (highest refresh rate, detected scale).
+- **Displays** — a native Python + GTK3 multi-monitor window with a
+  drag-and-drop 2D arrangement canvas (edge snapping, alignment guides, and
+  on-screen **Identify** overlays), per-monitor enable/disable, resolution,
+  refresh rate, integer and fractional scaling, rotation, extended or mirrored
+  mode, adaptive sync (VRR), bit depth / HDR, primary monitor selection,
+  a "Keep changes / Revert" countdown timer, saved per-hardware-set hotplug
+  profiles, and a scriptable CLI (`display.sh status`, `set`, `profiles`,
+  `--dry-run`). See [Displays](docs/displays.md).
+- **Bar (`demiarch-bar`)** — native GTK3 + `gtk-layer-shell` six-pill desktop bar with spatial
+  taskbar ordering, drag-and-drop workspace moves, optional OLED pixel-shift mode (off by
+  default), and CLI (`bar.sh status`, `oled`, `set`, `reload`, `geometry`, `--dry-run`).
+  See [demiarch-bar](docs/demiarch-bar.md).
 - **Wallpaper Manager** — a native Python + GTK3 thumbnail gallery: preview
   or set any wallpaper, choose which ones rotate, and import new ones.
   Pictures and videos (`.mp4`, `.mov`, `.webm`, `.mkv`, played by
   `mpvpaper`) both work, and [matugen](https://github.com/InioX/matugen)
-  recolors the desktop to match.
+  recolors the desktop to match. **Add Wallpaper** imports files, and
+  pictures or videos dropped onto the window are imported the same way.
+  A **motionbgs.com** button opens that site in the default browser.
 - **Network Manager** — a native Python + GTK3 window for Wi-Fi, wired
-  connections, VPNs, and saved profiles, also opened from the network pill.
+  connections, VPNs, and saved profiles. From the network pill it opens as a
+  bottom-right corner panel; from the Settings Hub or the app launcher it
+  stays a floating window.
+- **Sound** — a native Python + GTK3 window for volume, mute, and the
+  default speakers, headphones and microphone, replacing `pavucontrol`.
+  The sound pill opens it in the bottom-right corner.
+- **Bluetooth** — a native Python + GTK3 window to turn Bluetooth on or
+  off and to pair, connect or forget devices, replacing `bluetui`. The
+  Bluetooth pill opens it in the bottom-right corner.
+- **Startup** — a native Python + GTK3 window for the apps that launch when
+  the Hyprland session starts, which workspace the session starts on
+  (workspace 3 by default), and how many workspaces are displayed by default
+  (5 by default). Each startup item can be turned on or off, and can open on
+  a chosen workspace (1 to 10, or the current workspace). The window has two
+  parts: **Startup apps**, which picks from the installed applications
+  (`.desktop` entries, like the app launcher, so the launch command and its
+  flags come from the entry), and **Startup commands**, which keeps raw
+  command entries that can be added, edited, turned on or off, and removed.
+  Items saved before the split stay Startup commands. The same settings are
+  on the command line:
+  `~/.config/hypr/startup.sh status`,
+  `startup.sh list`,
+  `startup.sh add NAME COMMAND [WORKSPACE]`,
+  `startup.sh apps`,
+  `startup.sh add-app DESKTOP-ID [WORKSPACE]`,
+  `startup.sh edit ID NAME COMMAND`,
+  `startup.sh items`,
+  `startup.sh remove ID`,
+  `startup.sh enable ID`,
+  `startup.sh disable ID`,
+  `startup.sh workspace ID N|current`,
+  `startup.sh wait-on-login ID on|off`,
+  `startup.sh start-workspace [N]`,
+  `startup.sh workspace-count [N]`,
+  `startup.sh apply` (and `startup.sh apply --dry-run` to print the plan
+  without launching),
+  `startup.sh last`,
+  `startup.sh reset`,
+  and `startup.sh settings` for the window.
+  Settings live in `~/.config/demiarch/startup.json`. The last action is
+  `~/.local/state/demiarch/startup-last`. Session pieces such as the bar
+  and wallpaper still start from `autostart.lua`.
+  Each Startup app card has a **Wait on login** toggle, on by default: the
+  login loading screen waits until that app has a window. Startup commands
+  are not waited for.
+- **Windows** — a native GTK3 menu with two settings, **Title bars** and
+  **Focus on hover**. Each can apply to `floating`, `tiling`, `both`, or
+  `never`. Title bars default to Floating, and focus on hover defaults to
+  Tiling. On the command line: `~/.config/hypr/windows.sh status`,
+  `windows.sh get [title-bars|focus-on-hover]`, and
+  `windows.sh set SETTING VALUE` (`--dry-run` only prints the change).
+- **Notifications** — a native GTK3 menu that chooses where swaync shows
+  notification popups: `bottom-right` (the default), `top-right`,
+  `bottom-left`, `top-left`, `top-center`, or `bottom-center`. On the
+  command line: `~/.config/hypr/notifications.sh status`,
+  `notifications.sh get`, and `notifications.sh set POSITION`.
+- **Update** — a native GTK3 updater window (`demiarch-updater.py`, started
+  by `updater.sh`). The Settings Hub opens it centered; the bar's update
+  badge opens it anchored next to the tray.
+
+### Login loading screen
+
+At every login, one animated loading screen (`loading.py`, started by
+`loading.sh`) shows the `dA` mark and a loading indicator in the wallpaper
+colors while the desktop comes up. It ends when the desktop is ready, on
+Esc, any key or a click, or after 15 seconds. It also waits for the enabled
+Startup apps that have **Wait on login** on. On the first login after a
+fresh install, the same screen stays up while the first-login setup builds
+the icon theme and the Hyprland plugins, and its status text changes in
+place. `loading.sh off` turns it off, and `loading.sh on` turns it back on.
 
 ### Menus, icons, and polish
 
-- **Corner-anchored Rofi menus.** Menus opened from a bar button (Apps,
-  Settings, Power) sit flush in the true screen corner over the bar, with
-  only the inner corner rounded. Keyboard-launched menus stay centered. The
+- **Corner-anchored GTK3 menus.** The app launcher (`app-launcher.py`,
+  `launcher.sh`) and the menus (`demiarch_menu.py`) are native GTK3. Menus
+  opened from a bar button (Apps, Settings, Power) sit flush in the true
+  screen corner over the bar, with only the inner corner rounded.
+  Keyboard-launched menus stay centered. The
   selected row is filled with the matugen accent gradient, from `primary`
   to `tertiary`, with dark text, so it is easy to spot.
 
 <p align="center">
-  <img src="docs/images/rofi.webp" alt="The dA Settings Hub as a corner-anchored Rofi menu" width="100%">
+  <img src="docs/images/rofi.webp" alt="The dA Settings Hub as a corner-anchored native GTK3 menu" width="100%">
 </p>
 
-<em>The `dA` Settings Hub, opened as a corner-anchored Rofi menu.</em>
+<em>The `dA` Settings Hub, opened as a corner-anchored native GTK3 menu.</em>
 
 - **Wallpaper-driven colors.** matugen generates the palette from the
-  current wallpaper for Hyprland, Waybar, Rofi, SwayNC, Ghostty, and more.
+  current wallpaper for Hyprland, the bar, the GTK3 menus, SwayNC, Ghostty,
+  and more.
   `Super+Alt+B` goes to the next wallpaper, `Super+Alt+C` takes colors from
   what is on the screen.
-- **`Papirus-Dark` icons** for GTK 3/4 apps, gsettings, and Rofi.
+- **`Papirus-Dark` icons** for GTK 3/4 apps and gsettings.
 - **Maple Mono NF**, in its cursive (italic) face across the desktop UI,
   upright in terminals.
-- **SwayNC notifications** at the top center of the screen.
+- **SwayNC notifications** at the bottom right of the screen by default,
+  or in another corner chosen in **Notifications**.
 - **`fastfetch` with the `dA` logo**, shown in a diagonal gradient of your
   wallpaper colors. The logo comes in a 9-line and an 8-line version, picked
   to line up with the info rows on your machine.
@@ -159,7 +243,9 @@ you are willing to erase.
 The first boot opens the login screen and starts the desktop you chose.
 
 To do this from a terminal only, with no desktop, see
-[Install from a terminal](docs/install-terminal.md). More guides are in the
+[Install from a terminal](docs/install-terminal.md). To try demiArch in a
+virtual machine first, see
+[Try demiArch in a virtual machine](docs/vm.md). More guides are in the
 [documentation index](docs/README.md) and the
 [wiki](https://psyberition.dev/dA/wiki/).
 
@@ -172,24 +258,21 @@ curl -fsSL https://raw.githubusercontent.com/berition/demiArch/main/install.sh |
 
 ### Desktop choices
 
-Standard and Tiling are two modes of one desktop. Both use the same six
+Floating and Tiling are two modes of one desktop. Both use the same six
 floating panels: along the top, the dA settings button and the window
 title on the left, the clock in the middle and power on the right; along
 the bottom, Apps on the left, workspaces 1 to 5 with each workspace's open
 windows in the middle, and the tray and status on the right, with a
-Standard / Tiling button. The installer only picks which mode the desktop
-starts in, and the mode can be switched at any time with that button,
-`demiarch mode` or Super+Alt+M. The choice is kept across logins.
+Floating / Tiling button. The installer offers Hyprland, which starts the desktop
+in Floating, or Minimal. The mode can still be switched at any time after
+login with that button, `demiarch mode` or Super+Alt+M. The choice is kept
+across logins.
 
-The installer offers three options:
+The installer offers two options:
 
-- **Standard starting mode** (the default) — floating windows with title
-  bars, Alt+Tab, and windows moved and resized with the mouse. Familiar if
-  you have used Windows or a typical desktop Linux.
-- **Tiling starting mode** — windows arranged side by side and driven from
-  the keyboard. Super+Shift+B hides or shows the panels (Super+B opens
-  Brave Origin).
-- **No desktop** — the base system only, with a text login.
+- **Hyprland** (the default) — the demiArch desktop, starting in Floating.
+  The mode can be switched to Tiling at any time after you log in.
+- **Minimal** — the base system only, with a text login.
 
 The desktop includes the Ghostty terminal, the Brave Origin browser, the Grok Bot
 app, a file manager, a launcher, a lock screen, and notifications. The desktop takes its colors
@@ -206,24 +289,28 @@ package, from the files in `core/packages/grok-bot/`, with a tray icon), and
 
 Left alone, the computer shows the animated dAh logo after five minutes
 (like Omarchy's screensaver; any key ends it). Nothing else happens on
-its own: locking is manual (Super+L, or the power menu).
+its own: locking is manual (Super+Shift+L, Super+Alt+L, or the power menu).
 
 Nothing opens a window at login. A few Hyprland plugins (a moving cursor, a
-focus slide, an extra border, and, in Standard mode, title bars with
+focus slide, an extra border, and optional title bars (defaulting to Floating mode, configurable in Settings -> Windows -> Title bars as floating, tiling, both, or never) with
 minimize, maximize, and close) are built by `demiarch update` or `demiarch
 converge` as your own account, with no password. Without them everything
 still works; you can build them any time with `~/.config/hypr/plugins.sh build`.
 
 ### Default apps you can turn off
 
-Both desktops install these apps by default. The installer's "Which apps
-should come with the desktop?" page (right after the desktop choice) lists
-them with every one ticked; press Space to untick any you don't want.
+The installer's "Which apps should come with the desktop?" page (right after
+the desktop choice) lists these apps. Brave Origin, Files (GNOME Files), btop
+and Neovim are ticked by default; Grok Bot, Spotify, Vesktop (Discord) and
+Steam are listed but unticked, so nothing you have to log in to is installed
+unless you choose it. Press Space to tick or untick any of them. An install
+that does not use the pages (unattended, `--plain`, or `--yes`) uses the same
+defaults when `DEMIARCH_SKIP_APPS` is not set.
 
 - **Brave Origin** (browser, Super+W). Vimium, Enhancer for YouTube and Dark
   Reader are added to it by a browser policy.
 - **Grok Bot** (Super+G).
-- **GNOME Files** (nautilus, file manager, Super+E on the standard desktop, Super+D on the tiling one).
+- **GNOME Files** (nautilus, file manager, Super+E).
 - **btop** (system monitor), in the wallpaper colors. The launcher opens it
   through Ghostty, and btop reloads its theme when the colors change.
 - **Neovim**, with the berition config (lazy.nvim, base16 colors from the
@@ -245,7 +332,9 @@ Everything else the desktop needs (terminal, launcher, bar, notifications,
 lock screen, and so on) is always installed. The apps you turned off are
 remembered in `/etc/demiarch/state.conf` (`DEMIARCH_SKIP_APPS`), so
 `demiarch update` does not bring them back. To leave apps out without the
-pages, set `DEMIARCH_SKIP_APPS` (for example `DEMIARCH_SKIP_APPS=nautilus`).
+pages, set `DEMIARCH_SKIP_APPS` to the apps to leave out (for example
+`DEMIARCH_SKIP_APPS=nautilus`); every app you don't name is installed then.
+Set it empty (`DEMIARCH_SKIP_APPS=`) to install all of them.
 
 ## After install
 
@@ -259,7 +348,10 @@ demiarch update
 tool by name. It follows your update channel: `main` (the latest stable
 release, the default) or `staging` (the staging branch). Switch with
 `demiarch channel set staging` or `demiarch channel set main`, or from the
-`dA` Settings Hub under **Update channel**.
+`dA` Settings Hub under **Update channel**. To follow another branch for one
+run only, without changing the saved channel, use
+`demiarch update --choose-branch`: it lists the repository's branches and
+follows the one you pick. It needs a terminal.
 
 It updates demiArch itself, upgrades system packages (pacman lists the
 changes and asks first), refreshes your desktop settings, and then says in
@@ -318,6 +410,28 @@ Then install:
 curl -fsSL https://raw.githubusercontent.com/berition/demiArch/main/install.sh | bash
 ```
 
+To install from the `staging` channel (and have `demiarch update` follow
+`staging` afterward), install a specific release tag, or choose interactively
+before downloading:
+
+```
+curl -fsSL https://raw.githubusercontent.com/berition/demiArch/main/install.sh \
+  | bash -s -- --channel staging
+curl -fsSL https://raw.githubusercontent.com/berition/demiArch/main/install.sh \
+  | bash -s -- --version v0.1.22
+curl -fsSL https://raw.githubusercontent.com/berition/demiArch/main/install.sh \
+  | bash -s -- --choose
+```
+
+`DEMIARCH_CHANNEL` and `DEMIARCH_VERSION` do the same as `--channel` and
+`--version`.
+
+Without any of these flags, the plain one-liner asks inside the installer
+wizard, right after the welcome page, whether to install stable (the latest
+release), staging, or a specific release tag. If you pick something other
+than what is running, the installer downloads it and continues from there.
+Passing `--channel`, `--version` or `--choose` skips that page.
+
 The dry run reads this machine and prints the drives it would erase, the
 partitions, the filesystem, the packages, the desktop, and the hardware
 file, then stops before the `erase` question.
@@ -337,8 +451,11 @@ bootstrap, which passes its environment on. The ones used most often:
 - `DEMIARCH_DISKS` — space-separated whole disks; the first also holds `/boot`
 - `DEMIARCH_LAYOUT` — `single` (default), `raid0`, or `raid1` when there
   are several disks
-- `DEMIARCH_PROFILE` — `standard` (default), `tiling` (`native` is the old
-  name and still works), or `none`
+- `DEMIARCH_PROFILE` — `hyprland` or `floating` (default) for the demiArch
+  desktop starting in Floating, `tiling` to start it in Tiling (`standard` is
+  the old name of Floating and `native` the old name of Tiling; both still
+  work), or `minimal` or `none` for the base system
+  only
 - `DEMIARCH_YES=yes` — skip the typed `erase` confirmation (this wipes disks)
 - `DEMIARCH_LIB32_DRIVERS=no` — leave out 32-bit graphics drivers and
   multilib
@@ -382,6 +499,15 @@ Built tools:
   update` is "fetch the latest release, upgrade the system, then rebuild".
   `demiarch update rebuild` does the same thing, with the rebuild asked for
   by name.
+- `demiarch snapshot` — show the pinned Arch Linux Archive snapshot, mirror mode, and
+  package pin list (`core/SNAPSHOT` and `core/packages/pins.list`). Official repositories
+  (`core`, `extra`, `multilib`) are pinned in `/etc/pacman.conf` to `/etc/pacman.d/demiarch-snapshot`
+  and `demiarch update` moves between snapshots with `pacman -Syuu` (downgrading
+  automatically when a pin moves back). Vetted AUR packages are pinned by version and AUR
+  git commit in `core/packages/pins.list`; `grok-bot` is explicitly marked `live` (always
+  latest), and newly added packages stay `live` until pinned. Use `demiarch snapshot live`
+  to switch to live Arch mirrors, and `demiarch snapshot pin` to return to the release's
+  tested snapshot. Both accept `--dry-run`.
 - `demiarch converge` — make this machine match its toolbox. It installs
   any new packages the desktop's modules list (official, plus vetted
   AUR), enables services, relinks desktop config, and rewrites the system files demiArch
@@ -444,7 +570,7 @@ from `~/Pictures/wallpapers`, falls back to the default in
 `core/desktops/shared/wallpapers/` (linked to
 `~/.config/hypr/wallpapers/demiarch-default.jpg`, so your own folder is
 never touched), or takes a picture of the screen, and the templates in
-`core/desktops/shared/matugen/` write Hyprland, Ghostty, Waybar, swaync, rofi,
+`core/desktops/shared/matugen/` write Hyprland, Ghostty, the bar, swaync, GTK,
 and hyprtoolkit colors. The Brave Origin toolbar color is a machine policy
 in `/etc/brave/policies/managed/color.json`, which an account cannot write.
 matugen writes the color to `~/.local/state/demiarch/brave-color`, and a
@@ -453,7 +579,7 @@ accepts only six hex digits, and writes the policy as root (0644, in root
 0755 folders). No sudo rule is involved.
 
 Hyprland plugins (dynamic cursors, hyprfocus, borders-plus-plus, and
-hyprbars in Standard mode) are built on the machine by demiArch
+hyprbars in Floating mode) are built on the machine by demiArch
 itself, not by hyprpm, and not as root, so they never ask for a password.
 `core/desktops/shared/hypr/plugins.manifest` lists each plugin with the
 exact commit of its repository and the Hyprland version it was checked
@@ -465,7 +591,7 @@ Hyprland's commit and ABI hash, the versions of the header packages).
 plugin is loaded (`hyprctl plugin load`) only if its stamp matches the Hyprland
 that is running; otherwise it is skipped with a notification and the desktop
 starts without it. Login never builds anything. Their settings in
-`plugins.lua` and the standard `mode.lua` only apply when the plugin is loaded,
+`plugins.lua` and the floating `mode.lua` only apply when the plugin is loaded,
 so a machine without them has a working desktop. `plugins.sh verify` builds
 every plugin in the manifest (for a release check), `plugins.sh check` only
 checks the manifest's format, and `~/.local/state/demiarch/plugins-skip` (a
@@ -527,7 +653,7 @@ packages. Anything else from the AUR is always asked about first.
 Package modules live in `core/packages/` as small `key=value` files
 (repository or AUR packages, services, links, setup). `demiarch install`
 uses a module when one exists, and only then falls back to pacman or the
-AUR. Desktop profiles live in `core/desktops/<name>/` (`standard` and
+AUR. Desktop profiles live in `core/desktops/<name>/` (`floating` and
 `tiling`; `none` has no folder). Shared session files are in
 `core/desktops/shared/`.
 
@@ -559,8 +685,12 @@ and firmware stay current. demiArch releases do not need a new ISO: each
 boot downloads `install.sh` from `main`, which pins and verifies the
 current release.
 
-On the welcome page, *Advanced: choose a version* lists recent releases
-(also `demiarch-live --list-versions` and `demiarch-live --version <tag>`).
+On the welcome page, *Advanced: choose a version* offers **Stable (main)**,
+**Staging**, recent release tags, or a typed tag (also
+`demiarch-live --list-versions`, `demiarch-live --channel main|staging`, and
+`demiarch-live --version <tag>`). A chosen channel or tag is passed on to
+`install.sh` as `--channel` or `--version`, so the installer does not ask
+again.
 A release's `install.sh` is the one published with its tag, and it pins
 the release before it (see [RELEASING.md](RELEASING.md)), so the screen
 after the download says which release will be installed. Options after `--`
@@ -584,9 +714,9 @@ iso/build.sh --check-only      # no root or archiso: checks the overlay and scri
 builds that image on a free runner inside the official `archlinux`
 container and uploads the ISO and checksum as an artifact. Run it from the
 Actions tab with *publish_release* ticked to replace the files on the
-rolling `iso-latest` release. That workflow also attaches a copy named
-`demiarch-netinstall-x86_64.iso`, so the download URL does not change when
-the image is rebuilt. Changes under `iso/` run only the quick checks.
+rolling `iso-latest` release. The published files keep the dated name,
+`demiarch-netinstall-YYYY.MM.DD-x86_64.iso` and its `.sha256`. Changes under
+`iso/` run only the quick checks.
 
 ## Development
 
@@ -630,7 +760,7 @@ core/
   lib/                shared helpers (hardware, packages, desktop, state, wizard)
   tools/              one script per tool
   packages/           one .conf module per optional package
-  desktops/           standard/, tiling/, and shared/
+  desktops/           floating/, tiling/, and shared/
   converge.d/         hooks run at the end of demiarch converge
   tests/              quick tests, an optional VM install, and fixtures
 iso/

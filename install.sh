@@ -5,20 +5,40 @@
 #   curl -fsSL https://raw.githubusercontent.com/berition/demiArch/main/install.sh | bash
 #   curl -fsSL https://raw.githubusercontent.com/berition/demiArch/main/install.sh \
 #     | bash -s -- --dry-run
+#   curl -fsSL https://raw.githubusercontent.com/berition/demiArch/main/install.sh \
+#     | bash -s -- --channel staging
+#   curl -fsSL https://raw.githubusercontent.com/berition/demiArch/main/install.sh \
+#     | bash -s -- --version v0.1.22
+#   curl -fsSL https://raw.githubusercontent.com/berition/demiArch/main/install.sh \
+#     | bash -s -- --choose
 #
-# This file is only a downloader. It fetches one pinned release of the demiArch repo as a
-# tarball, checks its SHA-256 against the value written below, unpacks it into a temporary
-# directory and runs core/install.sh from it with the same options. Every question, check and
-# warning comes from core/install.sh, which also asks before any disk is erased.
+# This file is only a downloader. By default it fetches the pinned stable release of demiArch
+# as a tarball, checks its SHA-256 against the value written below, unpacks it into a temporary
+# directory and runs core/install.sh from it with the remaining options. With --channel or
+# --version (or DEMIARCH_CHANNEL / DEMIARCH_VERSION), it downloads that branch or release tag
+# instead and tells core/install.sh to configure the installed system to follow that channel.
 #
 # Like the real installer, it refuses to run anywhere but the Arch ISO, except for a dry run
 # (--dry-run, -n or DEMIARCH_DRY_RUN=1), which prints the plan and changes nothing.
 #
+# Bootstrap options (all other options are passed on to core/install.sh):
+#   --channel NAME   update channel to install and follow: main (default, pinned release) or
+#                    staging (the staging branch; "stable" means main)
+#   --version TAG    install a specific release tag (for example v0.1.22)
+#   --choose         prompt for main, staging, or a specific release tag before downloading
+#   -h, --help       show this help text and exit
+#
+# Environment variables:
+#   DEMIARCH_CHANNEL   same as --channel
+#   DEMIARCH_VERSION   same as --version
+#
 # Test-only overrides (never needed for a normal install):
+#   DEMIARCH_REPO_URL        another repository base URL
 #   DEMIARCH_TARBALL_URL     another tarball, for example file:///tmp/demiarch.tar.gz
 #   DEMIARCH_TARBALL_SHA256  the SHA-256 that tarball must have
 #   DEMIARCH_ALLOW_UNVERIFIED=1
 #                            skip the SHA-256 check (only honoured for a dry run)
+#   DEMIARCH_BOOTSTRAP_IN    input file for --choose instead of /dev/tty
 # ──────────────────────────────────────────────────────────────────────────────────────────────
 
 # Everything is inside main, which runs on the last line. With curl | bash, bash reads the
@@ -27,39 +47,199 @@ main() {
   set -euo pipefail
 
   local -r release_tag=v0.1.23
-  local -r repository_url=https://github.com/berition/demiArch
+  local repository_url=${DEMIARCH_REPO_URL:-https://github.com/berition/demiArch}
+  repository_url=${repository_url%/}
   # SHA-256 of the v0.1.23 GitHub tag archive (see RELEASING.md).
   local -r pinned_tarball_sha256=\
 '2c2b4dd88bc99da14c97906d0aafa2a30a32c77b99250ebd1fabe383ec5c97e2'
-
-  local -r release_tarball_url=$repository_url/archive/refs/tags/$release_tag.tar.gz
-  local tarball_url=${DEMIARCH_TARBALL_URL:-$release_tarball_url}
-  local expected_sha256=${DEMIARCH_TARBALL_SHA256:-}
-  if [[ -z $expected_sha256 && -z ${DEMIARCH_TARBALL_URL:-} ]]; then
-    expected_sha256=$pinned_tarball_sha256
-  fi
 
   say()  { printf '\033[1;34m==>\033[0m %s\n' "$*"; }
   warn() { printf '\033[1;33mwarning:\033[0m %s\n' "$*" >&2; }
   die()  { printf '\033[1;31merror:\033[0m %s\n' "$*" >&2; exit 1; }
 
-  # Only look for the dry-run flag here; every option is passed on to core/install.sh as is.
+  usage() {
+    cat <<EOF
+demiArch bootstrap (pinned release: $release_tag)
+
+Usage:
+  install.sh [bootstrap options] [installer options]
+
+Bootstrap options:
+  --channel NAME   channel to install and follow: main (default, $release_tag)
+                   or staging (the staging branch). "stable" means main.
+  --version TAG    install a specific release tag (e.g. v0.1.22)
+  --choose         prompt for channel or version before downloading
+  -h, --help       show this help text and exit
+
+Common installer options (passed on to core/install.sh):
+  -n, --dry-run    print the install plan and change nothing (works outside the ISO)
+  -p, --plain      plain text questions instead of full-screen pages
+  -y, --yes        unattended install (requires preset DEMIARCH_* variables)
+
+Environment variables:
+  DEMIARCH_CHANNEL   same as --channel
+  DEMIARCH_VERSION   same as --version
+
+Examples:
+  curl -fsSL https://raw.githubusercontent.com/berition/demiArch/main/install.sh | bash
+  curl -fsSL https://raw.githubusercontent.com/berition/demiArch/main/install.sh \
+    | bash -s -- --channel staging
+  curl -fsSL https://raw.githubusercontent.com/berition/demiArch/main/install.sh \
+    | bash -s -- --version v0.1.22 --dry-run
+EOF
+  }
+
+  normalize_channel() {
+    local name=${1,,}
+    [[ $name == stable ]] && name=main
+    [[ $name =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] \
+      || die "invalid channel '$1' (use main, staging, or a branch name)"
+    printf '%s' "$name"
+  }
+
+  normalize_version() {
+    local tag=$1
+    if [[ $tag =~ ^[0-9]+\.[0-9] ]]; then tag=v$tag; fi
+    [[ $tag =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ && $tag != *..* ]] \
+      || die "invalid version '$1' (expected a release tag like $release_tag)"
+    printf '%s' "$tag"
+  }
+
   local dry_run=${DEMIARCH_DRY_RUN:-}
   [[ $dry_run == 0 ]] && dry_run=''
-  local argument help_only=''
-  for argument in "$@"; do
-    case $argument in
-      -n|--dry-run) dry_run=1 ;;
-      -h|--help)    help_only=1 ;;
+  local channel=${DEMIARCH_CHANNEL:-}
+  local version=${DEMIARCH_VERSION:-}
+  local choose=''
+  # 1 when the channel or version was named before the installer starts (--channel,
+  # --version, --choose, or DEMIARCH_CHANNEL / DEMIARCH_VERSION). The installer wizard then
+  # does not ask for it again (#200).
+  local choice_explicit=''
+  [[ -n $channel || -n $version ]] && choice_explicit=1
+  local -a forward_args=()
+
+  while (( $# )); do
+    case $1 in
+      -n|--dry-run)
+        dry_run=1
+        forward_args+=("$1")
+        ;;
+      -h|--help)
+        usage
+        return 0
+        ;;
+      --channel)
+        (( $# >= 2 )) && [[ -n $2 ]] || die "--channel needs a name (for example main or staging)"
+        channel=$2
+        choice_explicit=1
+        shift
+        ;;
+      --channel=*)
+        channel=${1#--channel=}
+        [[ -n $channel ]] || die "--channel needs a name (for example main or staging)"
+        choice_explicit=1
+        ;;
+      --version)
+        (( $# >= 2 )) && [[ -n $2 ]] || die "--version needs a release tag (for example $release_tag)"
+        version=$2
+        choice_explicit=1
+        shift
+        ;;
+      --version=*)
+        version=${1#--version=}
+        [[ -n $version ]] || die "--version needs a release tag (for example $release_tag)"
+        choice_explicit=1
+        ;;
+      --choose)
+        choose=1
+        ;;
+      --)
+        shift
+        forward_args+=("$@")
+        break
+        ;;
+      *)
+        forward_args+=("$1")
+        ;;
     esac
+    shift
   done
 
   # Same guard as core/install.sh: a real install wipes disks, so only the ISO may start one.
-  if [[ ! -d /run/archiso && -z $help_only ]]; then
+  if [[ ! -d /run/archiso ]]; then
     [[ -n $dry_run ]] \
       || die "this only runs from the Arch ISO. This is an installed system, so nothing was \
 touched. (A dry run works anywhere: add --dry-run.)"
     warn "dry run outside the Arch ISO: a real install would refuse to start here"
+  fi
+
+  if [[ -n $choose ]]; then
+    choice_explicit=1
+    local prompt_in=${DEMIARCH_BOOTSTRAP_IN:-/dev/tty}
+    { exec 3< "$prompt_in"; } 2>/dev/null \
+      || die "--choose needs a terminal; pass --channel or --version instead"
+    printf 'Choose what to install:\n' >&2
+    printf '  1) main     - latest stable release (%s, default)\n' "$release_tag" >&2
+    printf '  2) staging  - staging branch (testing)\n' >&2
+    printf '  3) version  - a specific release tag (e.g. %s)\n' "$release_tag" >&2
+    printf 'Choice [1]: ' >&2
+    local choice=''
+    IFS= read -r -u 3 choice || choice=''
+    case ${choice,,} in
+      ''|1|main|stable)
+        channel=main
+        version=''
+        ;;
+      2|staging)
+        channel=staging
+        version=''
+        ;;
+      3|version)
+        printf 'Release tag (e.g. %s): ' "$release_tag" >&2
+        IFS= read -r -u 3 version || version=''
+        [[ -n $version ]] || { exec 3<&-; die "no release tag entered"; }
+        channel=${channel:-main}
+        ;;
+      v[0-9]*|[0-9]*)
+        version=$choice
+        channel=${channel:-main}
+        ;;
+      *)
+        channel=$choice
+        version=''
+        ;;
+    esac
+    exec 3<&-
+  fi
+
+  if [[ -n $channel ]]; then
+    channel=$(normalize_channel "$channel")
+  else
+    channel=main
+  fi
+  if [[ -n $version ]]; then
+    version=$(normalize_version "$version")
+  fi
+
+  local tarball_url expected_sha256=${DEMIARCH_TARBALL_SHA256:-}
+  local target_label is_pinned_release=''
+  if [[ -n ${DEMIARCH_TARBALL_URL:-} ]]; then
+    tarball_url=$DEMIARCH_TARBALL_URL
+    target_label=${version:-$channel}
+  elif [[ -n $version ]]; then
+    tarball_url=$repository_url/archive/refs/tags/$version.tar.gz
+    target_label="$version (channel $channel)"
+    [[ $version == "$release_tag" ]] && is_pinned_release=1
+  elif [[ $channel == main ]]; then
+    tarball_url=$repository_url/archive/refs/tags/$release_tag.tar.gz
+    target_label="$release_tag (channel main)"
+    is_pinned_release=1
+  else
+    tarball_url=$repository_url/archive/refs/heads/$channel.tar.gz
+    target_label="$channel branch (channel $channel)"
+  fi
+
+  if [[ -z $expected_sha256 && -n $is_pinned_release ]]; then
+    expected_sha256=$pinned_tarball_sha256
   fi
 
   local tool
@@ -74,7 +254,7 @@ touched. (A dry run works anywhere: add --dry-run.)"
   local tarball_path=$work_directory/demiarch.tar.gz
   local source_directory=$work_directory/demiarch
 
-  say "Downloading demiArch $release_tag from $tarball_url"
+  say "Downloading demiArch $target_label from $tarball_url"
   curl -fsSL --proto '=https,file' --retry 3 -o "$tarball_path" "$tarball_url" \
     || die "could not download $tarball_url"
 
@@ -85,6 +265,8 @@ touched. (A dry run works anywhere: add --dry-run.)"
       || die "checksum mismatch for $tarball_url: expected $expected_sha256, got \
 $actual_sha256. Nothing was changed."
     say "Checksum verified ($actual_sha256)"
+  elif [[ -z ${DEMIARCH_TARBALL_URL:-} ]]; then
+    warn "no checksum is pinned for $target_label; downloaded over HTTPS (SHA-256 $actual_sha256)"
   elif [[ -n $dry_run && ${DEMIARCH_ALLOW_UNVERIFIED:-} == 1 ]]; then
     warn "checksum not verified (DEMIARCH_ALLOW_UNVERIFIED=1); sha256 is $actual_sha256"
   else
@@ -97,17 +279,32 @@ $actual_sha256. Nothing was changed."
   [[ -r $source_directory/core/install.sh ]] \
     || die "the download does not contain core/install.sh"
 
+  # Tell core/install.sh which update channel the installed system should follow, and which
+  # release tag it came from when installing a tagged release.
+  export DEMIARCH_CHANNEL=$channel
+  if [[ -n $choice_explicit ]]; then
+    export DEMIARCH_CHANNEL_CHOSEN=1
+  else
+    unset DEMIARCH_CHANNEL_CHOSEN
+  fi
+  if [[ -z ${DEMIARCH_TARBALL_URL:-} ]]; then
+    if [[ -n $version ]]; then
+      export DEMIARCH_RELEASE=$version
+    elif [[ $channel == main ]]; then
+      export DEMIARCH_RELEASE=$release_tag
+    else
+      unset DEMIARCH_RELEASE
+    fi
+  fi
+
   # With curl | bash, standard input is the pipe that carried this script. Give the installer
   # the terminal instead, so nothing it runs reads from the empty pipe.
-  # The installer records which release it came from, for demiarch update later.
-  if [[ -z ${DEMIARCH_TARBALL_URL:-} ]]; then export DEMIARCH_RELEASE=$release_tag; fi
-
   local exit_code=0
   say "Starting the demiArch installer"
   if { : < /dev/tty; } 2>/dev/null; then
-    bash "$source_directory/core/install.sh" "$@" < /dev/tty || exit_code=$?
+    bash "$source_directory/core/install.sh" "${forward_args[@]}" < /dev/tty || exit_code=$?
   else
-    bash "$source_directory/core/install.sh" "$@" < /dev/null || exit_code=$?
+    bash "$source_directory/core/install.sh" "${forward_args[@]}" < /dev/null || exit_code=$?
   fi
   return "$exit_code"
 }

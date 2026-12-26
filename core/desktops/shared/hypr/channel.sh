@@ -1,26 +1,33 @@
 #!/usr/bin/env bash
 # Update channel: which demiArch the machine follows when it updates (demiArch #42).
-# Opened from the dA Settings Hub (settings.sh) and the main launcher. A rofi dmenu in the
-# launcher's theme, like Display settings, listing the known channels with the current one
-# marked.
+# Opened from the dA Settings Hub (settings.sh), the updates right-click menu, and the main
+# launcher. A native GTK3 + gtk-layer-shell menu (demiarch_menu.py) listing the known
+# channels with the current one marked.
 #
-#   channel.sh            the menu
+#   channel.sh [--anchor CORNER]
+#                         the menu, centred, or in CORNER with --anchor / --corner (#167)
 #   channel.sh current    print the saved update channel (main when none is saved)
 #   channel.sh set NAME   save the update channel NAME (main or staging)
+#   channel.sh --dry-run [--json]
+#                         validate menu spec and placement without opening a window
 #
 # The channel is saved as DEMIARCH_CHANNEL in /etc/demiarch/state.conf, which only root
 # writes, so saving runs "demiarch channel set NAME". When that needs the sudo password and
 # there is no terminal (the Settings Hub), it opens a small terminal that asks for it.
 set -uo pipefail
 
-# Resolve $0 first, in case the script is reached through a symlink.
 here=$(dirname "$(readlink -f "$0")")
-# The toolbox is core/ in a checkout and /usr/local/lib/demiarch when installed; both hold
-# this folder three levels down (desktops/shared/hypr) and bin/demiarch.
 toolbox=$(cd "$here/../../.." && pwd)
+menu_py=$here/demiarch_menu.py
 
-# find_demiarch: the demiarch command, in this order: $DEMIARCH_COMMAND, the toolbox's own
-# bin/demiarch, demiarch on PATH, /usr/local/bin/demiarch (demiArch #57).
+run_menu() {
+  if [[ -n ${DEMIARCH_MENU_BIN:-} ]]; then
+    "$DEMIARCH_MENU_BIN" "$@"
+  else
+    python3 "$menu_py" "$@"
+  fi
+}
+
 find_demiarch() {
   local found
   if [[ -n ${DEMIARCH_COMMAND:-} ]]; then
@@ -50,7 +57,6 @@ follows() {
   esac
 }
 
-# known_channels NOW: the channels the menu offers, plus the current one if it is another name.
 known_channels() {
   printf 'main\nstaging\n'
   [[ $1 == main || $1 == staging ]] || printf '%s\n' "$1"
@@ -58,7 +64,6 @@ known_channels() {
 
 state_path=${DEMIARCH_STATE_FILE:-${DEMIARCH_DESTDIR:-}/etc/demiarch/state.conf}
 
-# can_write_state: saving needs no password (root, or a writable state file or folder).
 can_write_state() {
   local dir
   [[ $EUID -eq 0 ]] && return 0
@@ -68,7 +73,6 @@ can_write_state() {
   [[ -w $dir ]]
 }
 
-# save NAME: save the channel, asking for the sudo password in a terminal when needed.
 save() {
   local name=$1 out rc=0
   if can_write_state; then
@@ -96,33 +100,65 @@ save() {
   return "$rc"
 }
 
+menu_anchor=center
+anchor_given=0
+dry_run=0
+as_json=0
+declare -a rest=()
+while (( $# )); do
+  case $1 in
+    --anchor|--corner)
+      menu_anchor=${2:-center}; anchor_given=1; shift 2 2>/dev/null || shift $# ;;
+    --anchor=*|--corner=*)
+      menu_anchor=${1#*=}; anchor_given=1; shift ;;
+    --dry-run)
+      dry_run=1; shift ;;
+    --json)
+      as_json=1; shift ;;
+    *)
+      rest+=("$1"); shift ;;
+  esac
+done
+set -- "${rest[@]}"
+if (( ! anchor_given )) && [[ -n ${DEMIARCH_ROFI_ANCHOR:-} ]]; then
+  menu_anchor=$DEMIARCH_ROFI_ANCHOR
+fi
+
 case ${1:-menu} in
   current) current; echo; exit ;;
   set)     save "${2:-}"; exit ;;
+  status)
+    extra=()
+    (( as_json )) && extra+=(--json)
+    run_menu status "${extra[@]}"; exit $? ;;
+  last)
+    extra=()
+    (( as_json )) && extra+=(--json)
+    run_menu last "${extra[@]}"; exit $? ;;
   menu)    ;;
-  *) echo "channel.sh: unknown option $1 (menu, current, set NAME)" >&2; exit 1 ;;
+  -h|--help) sed -n '2,/^set /{ /^#/s/^# \{0,1\}//p }' "$0"; exit 0 ;;
+  *) echo "channel.sh: unknown option $1 (menu, current, set NAME, status, last)" >&2; exit 1 ;;
 esac
 
-command -v rofi >/dev/null || { echo "channel.sh: rofi is not installed" >&2; exit 1; }
-
 now=$(current)
-declare -a names=() rows=()
+declare -a rows=()
 while read -r name; do
   [[ -n $name ]] || continue
-  names+=("$name")
-  if [[ $name == "$now" ]]; then rows+=("$name   $(follows "$name")   (current)")
-  else rows+=("$name   $(follows "$name")")
-  fi
+  badge=""
+  [[ $name == "$now" ]] && badge="current"
+  rows+=("$name"$'\t'"$name"$'\t'"$(follows "$name")"$'\t'"system-software-update"$'\t'""$'\t'"$badge")
 done < <(known_channels "$now")
 
-"$here/rofi-backdrop.sh"  # blur and dim behind the bars while rofi is open (#29)
+args=(run --menu-id channel --title "Update channel" --subtitle "$now" --anchor "$menu_anchor" --width 380 --no-search --output id --stdin-format tsv)
+(( dry_run )) && args+=(--dry-run)
+(( as_json )) && args+=(--json)
 
-lines=${#names[@]}
-index=$(printf '%s\n' "${rows[@]}" \
-  | rofi -dmenu -i -no-custom -format i -p "Update channel: $now" \
-      -theme-str "window { width: 420px; height: 0px; } listview { lines: $lines; fixed-height: false; } inputbar { children: [ prompt, entry ]; spacing: 8px; } prompt { text-color: @primary; }") || exit 0
+if (( dry_run )); then
+  printf '%s\n' "${rows[@]}" | run_menu "${args[@]}"
+  exit $?
+fi
 
-[[ $index =~ ^[0-9]+$ && $index -lt ${#names[@]} ]] || exit 0
-pick=${names[$index]}
+pick=$(printf '%s\n' "${rows[@]}" | run_menu "${args[@]}") || exit 0
+[[ -n $pick ]] || exit 0
 [[ $pick != "$now" ]] || { notify "Update channel is already $now"; exit 0; }
 save "$pick"

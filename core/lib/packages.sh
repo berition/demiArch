@@ -30,6 +30,10 @@ DEMIARCH_AUR_CACHE=${XDG_CACHE_HOME:-$HOME/.cache}/demiarch/aur
 
 # shellcheck source=core/lib/desktop.sh
 source "$DEMIARCH_ROOT/lib/desktop.sh"
+# shellcheck source=core/lib/snapshot.sh
+source "$DEMIARCH_ROOT/lib/snapshot.sh"
+# shellcheck source=core/lib/noconfirm.sh
+source "$DEMIARCH_ROOT/lib/noconfirm.sh"
 
 # modules: the name of every module, one per line.
 modules() { local f; for f in "$DEMIARCH_PACKAGES_DIR"/*.conf; do [[ -f $f ]] && basename "$f" .conf; done; }
@@ -102,12 +106,39 @@ aur_cache_dir() {
 # pacman_conf_enable_multilib FILE: switch on the multilib repository (the 32-bit packages that
 # Steam and Wine need) in a pacman.conf. Arch ships its section commented out; a file without
 # one gets it added. Running it again changes nothing.
+# The file is left mode 0644, so makepkg can read it as the build user (#213).
 pacman_conf_enable_multilib() {
-  local file=$1
-  grep -q '^\[multilib\]' "$file" && return 0
+  local file=$1 include tmp
+  if grep -q '^\[multilib\]' "$file"; then
+    chmod 0644 "$file"
+    return 0
+  fi
+  include=$(awk '
+    /^[[:space:]]*\[[^]]+\][[:space:]]*$/ {
+      sec = $0; sub(/^[[:space:]]*\[/, "", sec); sub(/\][[:space:]]*$/, "", sec)
+      in_official = (sec == "core" || sec == "extra"); next
+    }
+    in_official && /^[[:space:]]*Include[[:space:]]*=/ {
+      val = $0; sub(/^[[:space:]]*Include[[:space:]]*=[[:space:]]*/, "", val)
+      sub(/[[:space:]]*$/, "", val); print val; exit
+    }' "$file")
+  include=${include:-/etc/pacman.d/mirrorlist}
   sed -i '/^#\[multilib\]$/,/^#Include/ s/^#//' "$file"
-  grep -q '^\[multilib\]' "$file" && return 0
-  printf '\n[multilib]\nInclude = /etc/pacman.d/mirrorlist\n' >> "$file"
+  if grep -q '^\[multilib\]' "$file"; then
+    if [[ $include != /etc/pacman.d/mirrorlist ]]; then
+      tmp=$(mktemp "$file.XXXXXX")
+      awk -v inc="$include" '
+        /^[[:space:]]*\[multilib\][[:space:]]*$/ { in_m = 1; print; next }
+        /^[[:space:]]*\[[^]]+\][[:space:]]*$/     { in_m = 0; print; next }
+        in_m && /^[[:space:]]*Include[[:space:]]*=/ { print "Include = " inc; next }
+        { print }' "$file" > "$tmp" && chmod 0644 "$tmp" && mv -f "$tmp" "$file"
+    fi
+    chmod 0644 "$file"
+    return 0
+  fi
+  printf '\n[multilib]\nInclude = %s\n' "$include" >> "$file"
+  # sed -i keeps the old mode, so a file that was already unreadable stays that way unless set.
+  chmod 0644 "$file"
 }
 
 # ensure_multilib: switch multilib on in the system pacman.conf and refresh the databases
@@ -130,15 +161,56 @@ ensure_multilib() {
     fi
   fi
   [[ -n ${_MULTILIB_SYNCED:-} ]] && return 0
-  as_root pacman -Sy --noconfirm
+  hide_noconfirm_prompts as_root pacman -Sy --noconfirm
   _MULTILIB_SYNCED=1
+}
+
+# pacman_clear_partial_downloads: delete unfinished downloads (*.part) from the pacman package
+# cache before a failed pacman run is tried again (#212). A mirror that fails partway, or sends
+# more than the package size, can leave a .part file that is as large as or larger than the
+# package. The next attempt then resumes it with an HTTP Range request and gets 416 (Range Not
+# Satisfiable) from every mirror, so the retry can never succeed. Finished packages are kept.
+# Cache directories, in order:
+#   DEMIARCH_PACMAN_CACHE_DIR   used alone when set (tests, or a custom CacheDir)
+#   ${DEMIARCH_DESTDIR}/var/cache/pacman/pkg
+#   ${DEMIARCH_DESTDIR}/mnt/var/cache/pacman/pkg   the new system, while the installer has it mounted
+# Never fails the caller: a cache that cannot be cleaned is reported and left alone.
+pacman_clear_partial_downloads() {
+  local -a dirs=() files=()
+  local dir f removed=0
+  if [[ -n ${DEMIARCH_PACMAN_CACHE_DIR:-} ]]; then
+    dirs=("$DEMIARCH_PACMAN_CACHE_DIR")
+  else
+    dirs=("${DEMIARCH_DESTDIR:-}/var/cache/pacman/pkg")
+    [[ -d ${DEMIARCH_DESTDIR:-}/mnt/var/cache/pacman/pkg ]] && dirs+=("${DEMIARCH_DESTDIR:-}/mnt/var/cache/pacman/pkg")
+  fi
+  for dir in "${dirs[@]}"; do
+    [[ -d $dir ]] || continue
+    files=()
+    while IFS= read -r -d '' f; do files+=("$f"); done \
+      < <(find "$dir" -maxdepth 1 -type f -name '*.part' -print0 2>/dev/null)
+    (( ${#files[@]} )) || continue
+    if [[ -w $dir ]] && rm -f -- "${files[@]}" 2>/dev/null; then
+      removed=$((removed + ${#files[@]}))
+    elif as_root rm -f -- "${files[@]}" 2>/dev/null; then
+      removed=$((removed + ${#files[@]}))
+    else
+      warn "could not remove unfinished downloads (*.part) from $dir"
+    fi
+  done
+  (( removed == 0 )) || log "removed $removed unfinished download(s) (*.part) from the package cache"
+  return 0
 }
 
 # ────────────────────────────────────────────────────────────────────────────────── official ──
 repo_install() {
   (( $# )) || return 0
   local -a yes=(); [[ -n ${DEMIARCH_ASSUME_YES:-} ]] && yes=(--noconfirm)
-  as_root pacman -S --needed "${yes[@]}" -- "$@"
+  if (( ${#yes[@]} )); then
+    hide_noconfirm_prompts as_root pacman -S --needed "${yes[@]}" -- "$@"
+  else
+    as_root pacman -S --needed -- "$@"
+  fi
 }
 
 # ─────────────────────────────────────────────────────────────────────────────────────── AUR ──
@@ -258,7 +330,23 @@ aur_install() {
   else
     mkdir -p "$cache"
   fi
-  if [[ -d $dir/.git ]]; then
+  local pin_commit=""
+  if [[ $(snapshot_mirror_mode) == snapshot ]]; then
+    pin_commit=$(pin_entry_commit "$pkg" 2>/dev/null || pin_entry_commit "$base" 2>/dev/null || true)
+  fi
+  if [[ -n $pin_commit ]]; then
+    if [[ -d $dir/.git ]]; then
+      as_config_user git -C "$dir" fetch --quiet origin
+    else
+      as_config_user git clone --quiet "https://aur.archlinux.org/$base.git" "$dir"
+    fi
+    as_config_user git -C "$dir" checkout --quiet --detach "$pin_commit"
+  elif [[ -d $dir/.git ]]; then
+    if ! as_config_user git -C "$dir" symbolic-ref --quiet HEAD >/dev/null 2>&1; then
+      as_config_user git -C "$dir" fetch --quiet origin
+      as_config_user git -C "$dir" checkout --quiet -B master origin/HEAD 2>/dev/null || \
+        as_config_user git -C "$dir" checkout --quiet master 2>/dev/null || true
+    fi
     as_config_user git -C "$dir" pull --ff-only --quiet
   else
     as_config_user git clone --quiet "https://aur.archlinux.org/$base.git" "$dir"
@@ -284,7 +372,11 @@ aur_install() {
     repo_install "${need_repo[@]}"
     # $1 / $@ are expanded by the inner bash, not this one.
     # shellcheck disable=SC2016
-    as_config_user bash -c 'cd "$1" && shift && makepkg --needed "$@"' bash "$dir" "${yes[@]}"
+    if (( ${#yes[@]} )); then
+      hide_noconfirm_prompts as_config_user bash -c 'cd "$1" && shift && makepkg --needed "$@"' bash "$dir" "${yes[@]}"
+    else
+      as_config_user bash -c 'cd "$1" && shift && makepkg --needed "$@"' bash "$dir"
+    fi
     # shellcheck disable=SC2016
     mapfile -t built < <(as_config_user bash -c 'cd "$1" && makepkg --packagelist' bash "$dir")
     # A split package lists every subpackage; install the ones that were built (debug packages
@@ -293,9 +385,17 @@ aur_install() {
       [[ -f $file && $file != *-debug-* ]] && existing+=("$file")
     done
     (( ${#existing[@]} )) || die "makepkg built no package for $base"
-    as_root pacman -U --needed "${yes[@]}" -- "${existing[@]}"
+    if (( ${#yes[@]} )); then
+      hide_noconfirm_prompts as_root pacman -U --needed "${yes[@]}" -- "${existing[@]}"
+    else
+      as_root pacman -U --needed -- "${existing[@]}"
+    fi
   else
-    (cd "$dir" && makepkg -si --needed "${yes[@]}")
+    if (( ${#yes[@]} )); then
+      hide_noconfirm_prompts bash -c 'cd "$1" && shift && makepkg -si --needed "$@"' bash "$dir" "${yes[@]}"
+    else
+      (cd "$dir" && makepkg -si --needed)
+    fi
   fi
   _AUR_BUILT+="$base "
 }
@@ -357,22 +457,34 @@ aur_vetted_install() {
 # aur_vetted_upgrade PACKAGE...: rebuild installed vetted packages the AUR has a newer
 # version of. pacman -Syu never upgrades AUR packages, so demiarch update does it here.
 aur_vetted_upgrade() {
-  local pkg have want
-  local -a newer=()
+  local pkg have want mode pin_ver cmp
+  local -a newer=() downgrade=() to_build=()
+  mode=$(snapshot_mirror_mode)
   for pkg in "$@"; do
     aur_vetted_maintainer "$pkg" >/dev/null || continue
     have=$(pacman -Q -- "$pkg" 2>/dev/null | awk '{ print $2 }') || continue
     [[ -n $have ]] || continue
-    want=$(aur_rpc_field "$pkg" Version 2>/dev/null || true)
-    [[ -n $want && $(vercmp "$want" "$have" 2>/dev/null || echo 0) -gt 0 ]] && newer+=("$pkg")
+    pin_ver=live
+    [[ $mode == snapshot ]] && pin_ver=$(pin_entry_version "$pkg")
+    if [[ $pin_ver == live ]]; then
+      want=$(aur_rpc_field "$pkg" Version 2>/dev/null || true)
+      [[ -n $want && $(vercmp "$want" "$have" 2>/dev/null || echo 0) -gt 0 ]] && newer+=("$pkg")
+    else
+      cmp=$(vercmp "$pin_ver" "$have" 2>/dev/null || echo 0)
+      if (( cmp > 0 )); then newer+=("$pkg")
+      elif (( cmp < 0 )); then downgrade+=("$pkg")
+      fi
+    fi
   done
-  (( ${#newer[@]} )) || return 0
+  to_build=("${newer[@]}" "${downgrade[@]}")
+  (( ${#to_build[@]} )) || return 0
   if [[ -n ${DEMIARCH_DRY_RUN:-} ]]; then
-    printf 'would rebuild from the AUR (newer version): %s\n' "${newer[*]}"
+    (( ${#newer[@]} ))     && printf 'would rebuild from the AUR (newer version): %s\n' "${newer[*]}"
+    (( ${#downgrade[@]} )) && printf 'would downgrade from the AUR (pinned version): %s\n' "${downgrade[*]}"
     return 0
   fi
-  aur_vetted "${newer[@]}" || { warn "not upgrading ${newer[*]}"; return 0; }
-  aur_vetted_install "${newer[@]}"
+  aur_vetted "${to_build[@]}" || { warn "not upgrading ${to_build[*]}"; return 0; }
+  aur_vetted_install "${to_build[@]}"
 }
 
 # aur_warning PACKAGE...: say plainly what AUR packages are, and ask before going on.
@@ -514,7 +626,7 @@ module_install() {
   links=$(module_get "$name" links)
   setup=$(module_get "$name" setup)
 
-  local old_stack=$_MODULE_STACK
+  local old_stack=$_MODULE_STACK repo_rc=0
   _MODULE_STACK+="$name "
   local dep
   for dep in $depends; do module_install "$dep" $((depth + 1)); done
@@ -545,7 +657,7 @@ module_install() {
     (( ${#need_aur[@]} ))  && printf 'would build from the AUR: %s\n' "${need_aur[*]}"
   else
     [[ $multilib == yes || $gpu32 == yes ]] && ensure_multilib
-    repo_install "${need_repo[@]}"
+    repo_install "${need_repo[@]}" || repo_rc=$?
     if (( ${#need_aur[@]} )); then
       if aur_vetted "${need_aur[@]}"; then
         log "Building from the AUR (vetted, see packages/aur-vetted.list): ${need_aur[*]}"
@@ -574,16 +686,49 @@ module_install() {
     apply_links "${link_list[@]}"
     run_setup "$setup"
   fi
+  # A failed pacman run must not pass as installed (#148). demiarch install --profile calls this
+  # through "|| rc=1", which switches set -e off in here, so the result is checked afterwards:
+  # every repository package of the module has to be installed now. Packages still missing get
+  # up to two more pacman runs, for just those packages, before they count as not installed.
+  if [[ -z ${DEMIARCH_DRY_RUN:-} && -z ${DEMIARCH_SKIP_PACKAGES:-} ]]; then
+    local -a still_missing=()
+    local attempt retry_rc
+    read -ra still_missing < <(missing_list "$repo")
+    for attempt in 1 2; do
+      (( ${#still_missing[@]} )) || break
+      log "${title:-$name}: trying again to install: ${still_missing[*]} (retry $attempt of 2)"
+      pacman_clear_partial_downloads
+      retry_rc=0
+      repo_install "${still_missing[@]}" || retry_rc=$?
+      repo_rc=$retry_rc
+      still_missing=()
+      read -ra still_missing < <(missing_list "$repo")
+    done
+    if (( ${#still_missing[@]} )); then
+      local why=''
+      (( repo_rc )) && why=" (pacman exited with $repo_rc)"
+      warn "${title:-$name}: not installed: ${still_missing[*]}$why"
+      return 1
+    fi
+  fi
   if [[ -z ${DEMIARCH_DRY_RUN:-} ]]; then ok "${title:-$name} is installed"; fi
 }
 
 # install_profile NAME: install every module a desktop profile lists, in order.
 install_profile() {
-  local name reason module
+  local name reason module rc=0 failed_modules=()
   name=$(desktop_profile_name "$1")
   reason=$(desktop_profile_ready "$name") || die "$reason"
   log "Desktop: $(desktop_profile_get "$name" title)"
   for module in $(desktop_wanted_modules "$name"); do
-    DEMIARCH_PROFILE=$name module_install "$module"
+    if ! DEMIARCH_PROFILE=$name module_install "$module"; then
+      rc=1
+      failed_modules+=("$module")
+    fi
   done
+  # Report at the end, so the rest of the desktop is still installed, and fail (#148).
+  if (( rc )); then
+    warn "these parts of the desktop were not installed: ${failed_modules[*]}"
+  fi
+  return "$rc"
 }

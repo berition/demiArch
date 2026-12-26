@@ -5,7 +5,7 @@
 # ──────────────────────────────────────────────────────────────────────────────────────────────
 #   demiarch converge                  bring packages and config in line with this toolbox
 #   demiarch converge --dry-run        say what would change, change nothing
-#   demiarch converge --profile NAME   use this desktop (standard, tiling or none), and save it
+#   demiarch converge --profile NAME   use this desktop (floating, tiling or none), and save it
 #   demiarch converge --user NAME      put the desktop config in this account, and save it
 #   demiarch converge --skip-packages  leave packages alone
 #   demiarch converge --skip-configs   leave config files alone
@@ -101,7 +101,7 @@ main() {
     reason=$(desktop_profile_ready "$profile") || die "$reason"
   fi
   export DEMIARCH_USER=$user DEMIARCH_PROFILE=$profile DEMIARCH_ASSUME_YES=1
-  # A desktop asked for by name also becomes the saved Standard/Tiling mode (desktop_apply).
+  # A desktop asked for by name also becomes the saved Floating/Tiling mode (desktop_apply).
   if [[ $profile_from == given && $profile != none ]]; then export DEMIARCH_PROFILE_EXPLICIT=1; fi
   managed_stamp >/dev/null
   # An install from before the GitHub rename may have saved the old repository URL.
@@ -130,6 +130,9 @@ main() {
     done
   fi
   run_hooks || rc=1
+
+  # A running Hyprland session gets the new bar and session daemons now (#223).
+  desktop_refresh_live_session || true
 
   # Save what this machine is, so the next run does not have to guess.
   if [[ -z ${DEMIARCH_DRY_RUN:-} ]]; then

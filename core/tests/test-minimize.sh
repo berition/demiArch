@@ -22,8 +22,10 @@ cp /dev/null "$work/bin/.keep" && rm "$work/bin/.keep"
 cat > "$work/bin/hyprctl" <<'MOCK'
 #!/usr/bin/env bash
 # Mock hyprctl: windows in $MOCK/clients.json, focused window in $MOCK/active, active workspace
-# in $MOCK/workspace; every dispatch is logged to $MOCK/log.
+# in $MOCK/workspace, cursor in $MOCK/cursor.json; every dispatch is logged to $MOCK/log.
+# Focusing a window warps the cursor to 800,600, like Hyprland with cursor.no_warps off.
 set -u
+if [[ ${1:-} == -j ]]; then shift; fi
 case ${1:-} in
   clients) cat "$MOCK/clients.json" ;;
   activewindow)
@@ -31,6 +33,9 @@ case ${1:-} in
     if [[ -n $a ]]; then jq --arg a "$a" '[.[] | select(.address == $a)][0] // {}' "$MOCK/clients.json"
     else echo '{}'; fi ;;
   activeworkspace) printf '{"name":"%s","id":%s}\n' "$(cat "$MOCK/workspace")" "$(cat "$MOCK/workspace")" ;;
+  cursorpos)
+    if [[ -f $MOCK/cursor.json ]]; then cat "$MOCK/cursor.json"
+    else echo '{"x":40,"y":50}'; fi ;;
   dispatch)
     shift; d=$*
     echo "$d" >> "$MOCK/log"
@@ -74,6 +79,13 @@ if f:
         order = sorted(cl, key=lambda c: c.get("focusHistoryID", 0))
         order.remove(tgt); order.insert(0, tgt)
         for i, c in enumerate(order): c["focusHistoryID"] = i
+    json.dump({"x": 800, "y": 600}, open(m + "/cursor.json", "w"))
+mvcur = re.search(r'cursor\.move\(\{ x = (-?[0-9.]+), y = (-?[0-9.]+)', d)
+if mvcur:
+    def num(s):
+        v = float(s)
+        return int(v) if v.is_integer() else v
+    json.dump({"x": num(mvcur.group(1)), "y": num(mvcur.group(2))}, open(m + "/cursor.json", "w"))
 json.dump(cl, open(path, "w"))
 PY
     ;;
@@ -94,6 +106,7 @@ setup() {
   if [[ ${2:-1} == 1 ]]; then export XDG_RUNTIME_DIR=$work/run; run_dir=$work/run/demiarch
   else unset XDG_RUNTIME_DIR; run_dir=$work/state/demiarch/runtime; fi
   echo 1 > "$MOCK/workspace"
+  echo '{"x":40,"y":50}' > "$MOCK/cursor.json"
   : > "$MOCK/log"
 }
 
@@ -116,6 +129,7 @@ tb=${desktops}/shared/waybar/taskbar.sh
 tags() { jq -r --arg a "$1" '.[] | select(.address == $a) | (.tags // []) | join(" ")' "$MOCK/clients.json"; }
 ws() { jq -r --arg a "$1" '.[] | select(.address == $a) | .workspace.name' "$MOCK/clients.json"; }
 active() { cat "$MOCK/active"; }
+cursor() { jq -r '"\(.x),\(.y)"' "$MOCK/cursor.json"; }
 origins() { cat "$run_dir/minimized-origins" 2>/dev/null; }
 fsstate() { cat "$run_dir/minimized-fullscreen" 2>/dev/null; }
 fs() { jq -r --arg a "$1" '.[] | select(.address == $a) | .fullscreen // 0' "$MOCK/clients.json"; }
@@ -154,11 +168,18 @@ echo 0xa > "$MOCK/active"
 if [[ $(tags 0xa) == demiarch-minimized ]] && ! grep -q 'focus' "$MOCK/log"; then ok "minimizing the only window does not focus anything else"
 else bad "minimizing the only window does not focus anything else"; fi
 
-# Tiling mode does not minimize.
+# Tiling mode minimizes just like Floating mode (#172), floating a tiled window while hidden
+# and restoring its tiled state when un-minimized.
 setup tiling; windows
+jq 'map(if .address == "0xa" then .floating = false else . end)' "$MOCK/clients.json" > "$MOCK/c" && mv "$MOCK/c" "$MOCK/clients.json"
 "$min" minimize
-if [[ -z $(tags 0xa) ]]; then ok "minimize does nothing in Tiling mode"
-else bad "minimize does nothing in Tiling mode"; fi
+if [[ $(tags 0xa) == demiarch-minimized ]] && grep -q 'window.float.*action = "set"' "$MOCK/log"; then
+  ok "minimize works in Tiling mode and floats tiled windows while hidden (#172)"
+else bad "minimize works in Tiling mode and floats tiled windows while hidden (#172)"; fi
+"$min" restore 0xa
+if [[ -z $(tags 0xa) ]] && grep -q 'window.float.*action = "unset"' "$MOCK/log"; then
+  ok "restore in Tiling mode puts a previously tiled window back into tiles (#172)"
+else bad "restore in Tiling mode puts a previously tiled window back into tiles (#172)"; fi
 
 # ── restore ──────────────────────────────────────────────────────────────────────────────
 setup standard; windows
@@ -262,9 +283,34 @@ else bad "taskbar: middle-click closes the window"; fi
 setup tiling; windows
 "$tb" 0xa 1
 "$tb" 0xb 3
-if [[ -z $(tags 0xa) && -z $(tags 0xb) && $(active) == 0xb ]] && ! grep -q 'tag' "$MOCK/log"; then
-  ok "taskbar: Tiling mode only focuses, never minimizes"
-else bad "taskbar: Tiling mode only focuses, never minimizes"; fi
+if [[ $(tags 0xa) == demiarch-minimized && $(tags 0xb) == demiarch-minimized ]]; then
+  ok "taskbar: Tiling mode minimizes on active left-click and right-click, same as Floating (#172)"
+else bad "taskbar: Tiling mode minimizes on active left-click and right-click, same as Floating (#172) (0xa=$(tags 0xa) 0xb=$(tags 0xb))"; fi
+
+# Taskbar clicks must not warp the cursor (#168). Hyprland's focus dispatcher warps unless
+# cursor.no_warps is set; Super+H/J/K/L still rely on that warp, so the taskbar puts the
+# pointer back after focusing.
+for mode in standard tiling; do
+  setup "$mode"; windows
+  "$tb" 0xc 1
+  if [[ $(active) == 0xc && $(cursor) == 40,50 ]]; then
+    ok "taskbar: clicking a window in $mode focuses it and leaves the cursor"
+  else bad "taskbar: clicking a window in $mode focuses it and leaves the cursor (active $(active), cursor $(cursor))"; fi
+done
+
+setup standard; windows
+"$min" minimize 0xb
+echo '{"x":40,"y":50}' > "$MOCK/cursor.json"
+"$tb" 0xb 1
+if [[ -z $(tags 0xb) && $(active) == 0xb && $(cursor) == 40,50 ]]; then
+  ok "taskbar: restoring a minimized window leaves the cursor"
+else bad "taskbar: restoring a minimized window leaves the cursor (cursor $(cursor))"; fi
+
+setup tiling; windows
+"$tb" 0xb 3
+if [[ $(tags 0xb) == demiarch-minimized && $(cursor) == 40,50 ]]; then
+  ok "taskbar: right-click minimize in Tiling leaves the cursor"
+else bad "taskbar: right-click minimize in Tiling leaves the cursor (tags $(tags 0xb), cursor $(cursor))"; fi
 
 # ── state directories ────────────────────────────────────────────────────────────────────
 setup standard 0; windows
@@ -401,7 +447,7 @@ jq 'map(if .address == "0xd" then .tags = [] | .workspace = {id: -98, name: "spe
 if [[ $(ws 0xd) == 2 ]]; then ok "clear-all brings a legacy special:minimized window back to its workspace"
 else bad "clear-all brings a legacy special:minimized window back to its workspace ($(ws 0xd))"; fi
 
-# core/tools/mode calls clear-all when switching to Tiling, not when switching to Standard.
+# core/tools/mode calls clear-all when switching to Tiling, not when switching to Floating.
 mode_tool=$repo/tools/mode
 if [[ -f $mode_tool ]]; then
   setup standard; windows
@@ -416,9 +462,127 @@ if [[ -f $mode_tool ]]; then
   if [[ $(tags 0xb) == demiarch-minimized ]]; then ok "demiarch mode standard leaves minimized windows minimized"
   else bad "demiarch mode standard leaves minimized windows minimized ($(tags 0xb))"; fi
   runmode tiling
-  if [[ -z $(tags 0xb) && -z $(origins) ]]; then ok "demiarch mode tiling un-minimizes windows minimized in Standard"
-  else bad "demiarch mode tiling un-minimizes windows minimized in Standard ($(tags 0xb))"; fi
+  if [[ $(tags 0xb) == demiarch-minimized ]]; then ok "demiarch mode tiling keeps minimized windows minimized (#172)"
+  else bad "demiarch mode tiling keeps minimized windows minimized (#172) ($(tags 0xb))"; fi
 fi
+
+# ── magic-lamp lock and diagnostics (#279 follow-up) ──────────────────────────────────────
+setup standard; windows
+jq 'map(. + {at: [100, 100], size: [800, 600]})' "$MOCK/clients.json" > "$MOCK/c" && mv "$MOCK/c" "$MOCK/clients.json"
+cat > "$work/bin/slow-lamp" <<'STUB'
+#!/usr/bin/env bash
+echo "$*" >> "$MOCK/lamp.log"
+if [[ ${1:-} == animate ]]; then
+  echo "stub overlay problem" >&2
+  sleep 4
+fi
+STUB
+chmod +x "$work/bin/slow-lamp"
+export DEMIARCH_MAGIC_LAMP_BIN=$work/bin/slow-lamp
+
+# Disabled by default since v0.1.24: without an opt-in, minimize and restore never start magic-lamp.py.
+"$min" minimize 0xa
+sleep 0.3
+if [[ $(tags 0xa) == demiarch-minimized && ! -s $MOCK/lamp.log ]]; then
+  ok "default minimize does not spawn magic-lamp.py"
+else
+  bad "default minimize does not spawn magic-lamp.py (tags: $(tags 0xa), lamp: $(cat "$MOCK/lamp.log" 2>/dev/null))"
+fi
+"$min" restore 0xa
+sleep 0.3
+if [[ -z $(tags 0xa) && ! -s $MOCK/lamp.log ]]; then
+  ok "default restore does not spawn magic-lamp.py"
+else
+  bad "default restore does not spawn magic-lamp.py (tags: $(tags 0xa), lamp: $(cat "$MOCK/lamp.log" 2>/dev/null))"
+fi
+mkdir -p "$work/home/.config/demiarch"
+echo '{"enabled": false}' > "$work/home/.config/demiarch/magic-lamp.json"
+"$min" minimize 0xa
+"$min" restore 0xa
+sleep 0.3
+if [[ -z $(tags 0xa) && ! -s $MOCK/lamp.log ]]; then
+  ok '"enabled": false in magic-lamp.json keeps magic-lamp.py from being spawned'
+else
+  bad '"enabled": false in magic-lamp.json keeps magic-lamp.py from being spawned'
+fi
+rm -f "$work/home/.config/demiarch/magic-lamp.json"
+
+# Opt in through "enabled": true in magic-lamp.json.
+echo '{"enabled": true}' > "$work/home/.config/demiarch/magic-lamp.json"
+"$min" minimize 0xa
+for _ in 1 2 3 4 5 6 7 8 9 10; do grep -q '^capture 0xa' "$MOCK/lamp.log" 2>/dev/null && break; sleep 0.1; done
+if grep -q '^capture 0xa' "$MOCK/lamp.log" 2>/dev/null; then
+  ok '"enabled": true in magic-lamp.json opts in to magic-lamp.py'
+else
+  bad '"enabled": true in magic-lamp.json opts in to magic-lamp.py'
+fi
+sleep 4
+"$min" restore 0xa
+sleep 4
+rm -f "$work/home/.config/demiarch/magic-lamp.json"
+: > "$MOCK/lamp.log"
+
+# Opt in through DEMIARCH_MAGIC_LAMP=1 for the lock and diagnostics checks below.
+export DEMIARCH_MAGIC_LAMP=1
+"$min" minimize 0xa
+if [[ $(tags 0xa) == demiarch-minimized ]]; then :; else bad "minimize with a slow magic-lamp stub still minimizes"; fi
+sleep 0.3
+if flock -n -E 75 "$run_dir/minimize.lock" true; then
+  ok "backgrounded magic-lamp.py does not hold minimize.lock (fd 9 closed)"
+else
+  bad "backgrounded magic-lamp.py does not hold minimize.lock (fd 9 closed)"
+fi
+started=$(date +%s.%N)
+"$min" restore 0xa
+ended=$(date +%s.%N)
+if [[ -z $(tags 0xa) ]] && awk -v s="$started" -v e="$ended" 'BEGIN { exit !(e - s < 3.5) }'; then
+  ok "restore right after minimize is not blocked by the backgrounded minimize animation"
+else
+  bad "restore right after minimize is not blocked by the backgrounded minimize animation (tags: $(tags 0xa))"
+fi
+lamp_log=$run_dir/magic-lamp/magic-lamp.log
+for _ in 1 2 3 4 5 6 7 8 9 10; do grep -q 'stub overlay problem' "$lamp_log" 2>/dev/null && break; sleep 0.2; done
+if grep -q 'stub overlay problem' "$lamp_log" 2>/dev/null; then
+  ok "magic-lamp.py stderr is kept in magic-lamp.log"
+else
+  bad "magic-lamp.py stderr is kept in magic-lamp.log"
+fi
+sleep 4
+
+# ── grok-bot client minimizes and restores through minimize.sh ────────────────────────────
+setup standard
+export DEMIARCH_MAGIC_LAMP_DISABLE=1
+cat > "$MOCK/clients.json" <<'JSON'
+[
+ {"address":"0xe","class":"grok-bot","title":"Grok Bot","workspace":{"id":1,"name":"1"},"tags":[],"pinned":false,"fullscreen":0,"floating":true,"at":[200,120],"size":[1200,800],"focusHistoryID":0},
+ {"address":"0xb","class":"foot","workspace":{"id":1,"name":"1"},"tags":[],"pinned":false,"fullscreen":0,"focusHistoryID":1}
+]
+JSON
+echo 0xe > "$MOCK/active"
+"$min" minimize
+if [[ $(tags 0xe) == demiarch-minimized && $(ws 0xe) == 1 && $(active) == 0xb ]]; then
+  ok "grok-bot client minimizes through minimize.sh and hands focus to the other window"
+else
+  bad "grok-bot client minimizes through minimize.sh and hands focus to the other window (tags: $(tags 0xe), active $(active))"
+fi
+"$min" toggle 0xe
+if [[ -z $(tags 0xe) && $(active) == 0xe ]]; then
+  ok "grok-bot client restores through minimize.sh toggle (taskbar pill click)"
+else
+  bad "grok-bot client restores through minimize.sh toggle (taskbar pill click) (tags: $(tags 0xe), active $(active))"
+fi
+"$min" toggle
+if [[ $(tags 0xe) == demiarch-minimized ]]; then
+  "$min" restore 0xe
+  if [[ -z $(tags 0xe) && $(active) == 0xe && $(fs 0xe) == 0 ]]; then
+    ok "grok-bot client minimizes with Super+Down toggle and restores cleanly"
+  else
+    bad "grok-bot client minimizes with Super+Down toggle and restores cleanly (tags: $(tags 0xe))"
+  fi
+else
+  bad "grok-bot client minimizes with Super+Down toggle and restores cleanly (toggle did not minimize)"
+fi
+unset DEMIARCH_MAGIC_LAMP_BIN DEMIARCH_MAGIC_LAMP_DISABLE DEMIARCH_MAGIC_LAMP
 
 printf '\n%d passed, %d failed\n' "$passed" "$failed"
 (( failed == 0 ))

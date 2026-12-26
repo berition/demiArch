@@ -1,39 +1,47 @@
-demiArch keys (Tiling mode)
+demiArch keys
 
 The Windows key is called Super. Hold it, then tap the other key.
 
-  Super + Space      open the list of programs (Super + R does the same)
-  Super + T          terminal (Super + Enter too)
-  Super + W          web browser (Brave Origin; Super + B too)
-  Super + G          Grok Bot (opens on workspace 3)
-  Super + D          file manager
-  Super + A          sound settings
-  Super + N          notifications
-  Super + Q          close the window (Alt + F4 too)
+  Super + Space      open the list of programs (Super + R, or the Apps button)
+  Alt + Tab          switch to the next window (Alt + Shift + Tab goes back)
+  Alt + F4           close the window (Super + Q does the same)
+  Super + Up         maximize the window, or restore it
+  Super + Down       minimize the window (click it in the taskbar to bring it back)
+  Super + D          show or hide the minimized windows
   Super + F          fullscreen
-  Super + E          float the window, or put it back into the tiles
+  Super + V          toggle floating on the active window
   Super + H/J/K/L    focus left / down / up / right
-  Super + arrows     swap the window in that direction
+  Super + Shift + arrows
+                     swap the window in that direction
   Super + Ctrl + H/J/K/L
                      resize the window (hold)
   Super + M          one more window in the middle column; Super + Ctrl + M one less
-  Super + 1 to 0     switch workspace
-  Super + Shift + number, or Super + F1 to F10
-                     move the window to that workspace
-  Super + scroll     zoom in and out around the pointer
-  Super + Alt + L    lock the screen
+  Super + E          open the file manager
+  Super + W          open the web browser (Brave Origin; Super + B too)
+  Super + G          Grok Bot (opens on workspace 3)
+  Super + T          open a terminal (Super + Enter too)
+  Super + A          sound settings
+  Super + N          notifications
+  Super + Shift + L  lock the screen (Super + Alt + L too)
   Super + Escape     lock, log out, restart or shut down
   Super + Shift + B  hide or show the bars
+  Super + 1 to 0     switch desktop;  Super + Shift + number (or Super + F1 to F10)
+                     moves the window there
+  Super + scroll     zoom in and out around the pointer
   Print              screenshot (Super + Shift + S, Super + Alt + S): drag an area
   Super + Alt + B    next wallpaper from Pictures/wallpapers; the colors follow it
                      (empty folder: the demiArch wallpaper)
   Super + Alt + C    take the colors from what is on the screen
-  Super + Alt + M    switch between Standard and Tiling mode; the mode button in the bottom right
+  Super + Alt + M    switch between Floating and Tiling mode; the mode button in the bottom right
                      panel does the same, or run: demiarch mode toggle
   Super + /          show this list
 
-Mouse: hold Super and drag to move a window, or drag with the right button to resize.
-Create ~/.config/hypr/bar.hide to start with the bar hidden.
+Title bars: configurable in Settings -> Windows -> Title bars (floating, tiling, both, or never; default
+floating). When shown, the buttons minimize, maximize and close; double-click maximizes.
+Mouse: drag a window by its title bar, or hold Super (or Alt) and drag anywhere in it.
+Resize from any edge, or hold Super and drag with the right button.
+Taskbar: click a window to show it (or minimize the focused one), right-click to minimize,
+middle-click to close.
 
-Standard and Tiling are two modes of one desktop with the same six panels. This list is for
-Tiling mode; in Standard mode some keys differ (this list stays the one of this install).
+Floating and Tiling are two modes of one desktop with the same keys and six panels; they differ
+only in whether windows float by default.

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Checks the global app menu (#16): appmenu.py's label/shortcut/registrar/menu parsing and
-Waybar slot JSON, plus appmenu-slot.sh's output when the daemon runs, is gone, or never ran.
+the slot JSON demiarch-bar reads.
 
 No Hyprland or D-Bus needed:  core/tests/test-appmenu.py"""
 import importlib.util
@@ -16,7 +16,6 @@ import unittest
 here = os.path.dirname(os.path.abspath(__file__))
 waybar = os.path.join(here, "..", "desktops", "shared", "waybar")
 script = os.path.join(waybar, "appmenu.py")
-slot_sh = os.path.join(waybar, "appmenu-slot.sh")
 
 spec = importlib.util.spec_from_loader("appmenu", loader=None)
 appmenu = importlib.util.module_from_spec(spec)
@@ -222,89 +221,6 @@ class WaybarOutput(unittest.TestCase):
             self.assertEqual(json.loads(out)["text"], "x")
         finally:
             shutil.rmtree(tmp)
-
-
-class SlotScript(unittest.TestCase):
-    def setUp(self):
-        self.tmp = tempfile.mkdtemp()
-        self.bin = os.path.join(self.tmp, "bin")
-        os.makedirs(self.bin)
-        self.state = os.path.join(self.tmp, "demiarch-appmenu")
-        os.makedirs(self.state)
-        self._stub("hyprctl", '#!/bin/sh\necho \'{"title":"Ghostty — ~/x","class":"ghostty","pid":5}\'\n')
-        self.daemon = None
-
-    def tearDown(self):
-        if self.daemon:
-            self.daemon.kill()
-            self.daemon.wait()
-        shutil.rmtree(self.tmp)
-
-    def _stub(self, name, body):
-        path = os.path.join(self.bin, name)
-        with open(path, "w", encoding="utf-8") as h:
-            h.write(body)
-        os.chmod(path, 0o755)
-
-    def run_slot(self, *args, hypr=True):
-        env = dict(os.environ, XDG_RUNTIME_DIR=self.tmp, PATH=self.bin + ":" + os.environ["PATH"])
-        if hypr:
-            env["HYPRLAND_INSTANCE_SIGNATURE"] = "test"
-        else:
-            env.pop("HYPRLAND_INSTANCE_SIGNATURE", None)
-        out = subprocess.run([slot_sh, *args], env=env, capture_output=True, text=True, check=True)
-        self.assertEqual(out.stderr, "")
-        return json.loads(out.stdout)
-
-    def start_daemon(self):
-        self.daemon = subprocess.Popen(["sleep", "60"])
-        with open(os.path.join(self.state, "daemon.pid"), "w", encoding="utf-8") as h:
-            h.write(f"{self.daemon.pid}\n")
-
-    def test_no_daemon_title_falls_back_to_hyprctl(self):
-        self.assertEqual(self.run_slot("title")["text"], "Ghostty — ~/x")
-        self.assertEqual(self.run_slot("0"), {"text": "", "class": "empty"})
-
-    def test_no_daemon_outside_hyprland(self):
-        self.assertEqual(self.run_slot("title", hypr=False), {"text": "", "class": "empty"})
-
-    def test_dead_daemon_is_ignored(self):
-        self.start_daemon()
-        self.daemon.kill()
-        self.daemon.wait()
-        with open(os.path.join(self.state, "slot-0.json"), "w", encoding="utf-8") as h:
-            h.write('{"text":"Stale"}\n')
-        self.assertEqual(self.run_slot("0"), {"text": "", "class": "empty"})
-        self.assertEqual(self.run_slot("title")["text"], "Ghostty — ~/x")
-
-    def test_running_daemon_menu_and_fallback(self):
-        self.start_daemon()
-        slots, title, state = appmenu.build_slot_outputs([top("File"), top("Edit")], "Doc", "ed")
-        appmenu.write_waybar_state(self.state, slots, title, {"slots": state})
-        self.assertEqual(self.run_slot("0")["text"], "File")
-        self.assertEqual(self.run_slot("1")["text"], "Edit")
-        self.assertEqual(self.run_slot("2")["text"], "")
-        self.assertEqual(self.run_slot("title")["text"], "Doc")
-        slots, title, state = appmenu.build_slot_outputs([], "Doc", "ed")
-        appmenu.write_waybar_state(self.state, slots, title, {"slots": state})
-        self.assertEqual(self.run_slot("0")["text"], "")
-        self.assertEqual(self.run_slot("title")["text"], "Doc")
-
-    def test_unknown_slot(self):
-        self.assertEqual(self.run_slot("9"), {"text": "", "class": "empty"})
-
-
-class BarOrder(unittest.TestCase):
-    def test_title_comes_before_menu_slots(self):
-        import re
-        path = os.path.join(waybar, "config.jsonc")
-        with open(path, encoding="utf-8") as h:
-            text = re.sub(r"(?m)^\s*//.*$", "", h.read())
-        left = json.loads(text)[0]["modules-left"]
-        self.assertEqual(left[0], "custom/settings")
-        self.assertEqual(left[1], "custom/window-title")
-        self.assertLess(left.index("custom/window-title"), left.index("custom/menu-0"))
-        self.assertEqual(left[2:], [f"custom/menu-{i}" for i in range(8)])
 
 
 class PopupPlacement(unittest.TestCase):

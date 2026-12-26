@@ -5,8 +5,9 @@ Reuses the shared demiArch GTK3 helper (demiarch_gtk.py) for the matugen-themed 
 window (WM_CLASS org.demiarch.float, Esc to close) and talks to NetworkManager via nmcli
 with terse escaped output (-t -e yes) and safe subprocess argument lists.
 
-  network-manager.py          open the GTK3 Network Manager window
-  network-manager.py --dump   print the parsed NetworkManager state as JSON (tests, headless)
+  network-manager.py                     open the GTK3 Network Manager window
+  network-manager.py --anchor southeast  open the bar corner panel (demiArch #122)
+  network-manager.py --dump              print the parsed NetworkManager state as JSON (tests, headless)
 """
 import json
 import os
@@ -294,6 +295,18 @@ def build_connection_autoconnect_cmd(uuid, enabled, nmcli=None):
     ]
 
 
+def build_connection_rename_cmd(uuid, name, nmcli=None):
+    return [
+        nmcli_binary(nmcli),
+        "connection",
+        "modify",
+        "uuid",
+        uuid,
+        "connection.id",
+        name,
+    ]
+
+
 # --------------------------------------------------------------------------- state & actions
 def _clean_error(stderr, stdout="", secret=None):
     text = (stderr or stdout or "").strip()
@@ -481,6 +494,10 @@ def set_autoconnect(uuid, enabled, nmcli=None):
     return _exec_cmd(build_connection_autoconnect_cmd(uuid, enabled, nmcli=nmcli))
 
 
+def rename_connection(uuid, name, nmcli=None):
+    return _exec_cmd(build_connection_rename_cmd(uuid, name, nmcli=nmcli))
+
+
 def signal_icon(signal):
     if signal >= 80:
         return "󰤨"
@@ -553,7 +570,7 @@ EXTRA_CSS = """
 """
 
 
-def run_gui():
+def run_gui(anchor=None):
     try:
         import demiarch_gtk as dg
         from gi.repository import Gdk, GLib, Gtk
@@ -561,7 +578,7 @@ def run_gui():
         print("network-manager: GTK3 (python-gobject, gtk3) is not available", file=sys.stderr)
         return 1
 
-    dg.init()
+    dg.init(dg.PANEL_CLASS if anchor else dg.APP_CLASS)
     provider = Gtk.CssProvider()
     provider.load_from_data(EXTRA_CSS.format(**dg.palette()).encode("utf-8"))
     screen = Gdk.Screen.get_default()
@@ -570,20 +587,27 @@ def run_gui():
             screen, provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 1
         )
 
-    app = NetworkManagerWindow(dg, Gtk, Gdk, GLib)
+    app = NetworkManagerWindow(dg, Gtk, Gdk, GLib, anchor=anchor)
     app.show_all()
     Gtk.main()
     return 0
 
 
 class NetworkManagerWindow:
-    def __init__(self, dg, Gtk, Gdk, GLib):
+    def __init__(self, dg, Gtk, Gdk, GLib, anchor=None):
         self.dg, self.Gtk, self.Gdk, self.GLib = dg, Gtk, Gdk, GLib
         self.busy = False
         self.state = None
         self._suppress_wifi_signal = False
+        self.anchor = anchor
 
-        self.win = dg.SettingsWindow("Network Manager", 860, 680, subtitle="Loading…")
+        if anchor:
+            self.win = dg.open_settings_window(
+                "Network Manager", 460, 640, subtitle="Loading…",
+                anchor=anchor, app_id="network-manager",
+            )
+        else:
+            self.win = dg.SettingsWindow("Network Manager", 860, 680, subtitle="Loading…")
         self.refresh_btn = self.win.add_header_button("Refresh", self.on_refresh, at_start=True)
 
         self.rescan_btn = Gtk.Button(label="Rescan")
@@ -959,6 +983,10 @@ class NetworkManagerWindow:
         forget_btn.connect("clicked", lambda _b, p=prof: self.on_forget_profile(p))
         card.pack_end(forget_btn, False, False, 0)
 
+        edit_btn = Gtk.Button(label="Edit")
+        edit_btn.connect("clicked", lambda _b, p=prof: self.on_edit_profile(p))
+        card.pack_end(edit_btn, False, False, 0)
+
         act_btn = Gtk.Button(label="Disconnect" if prof["active"] else "Connect")
         if not prof["active"]:
             self.dg.style(act_btn, "suggested-action")
@@ -975,8 +1003,13 @@ class NetworkManagerWindow:
         return None
 
     # ------------------------------------------------------------------ password dialog
+    def _hold_open(self, hold):
+        if hasattr(self.win, "set_hold_open"):
+            self.win.set_hold_open(hold)
+
     def _prompt_wifi_password(self, net, error_hint=None):
         Gtk = self.Gtk
+        self._hold_open(True)
         dialog = Gtk.Dialog(
             title=f"Connect to {net['display_name']}",
             transient_for=self.win,
@@ -1034,13 +1067,51 @@ class NetworkManagerWindow:
         ssid = ssid_entry.get_text().strip() if ssid_entry is not None else net["ssid"]
         password = pw_entry.get_text()
         dialog.destroy()
+        self._hold_open(False)
 
         if resp != Gtk.ResponseType.OK:
             return None, None
         return ssid, password
 
+    def _prompt_edit_profile(self, prof):
+        Gtk = self.Gtk
+        self._hold_open(True)
+        dialog = Gtk.Dialog(
+            title=f"Edit {prof['name']}",
+            transient_for=self.win,
+            modal=True,
+        )
+        self.dg.style(dialog, "demiarch-settings")
+        dialog.add_button("Cancel", Gtk.ResponseType.CANCEL)
+        save_btn = dialog.add_button("Save", Gtk.ResponseType.OK)
+        self.dg.style(save_btn, "suggested-action")
+        dialog.set_default_response(Gtk.ResponseType.OK)
+        dialog.set_default_size(400, -1)
+
+        box = dialog.get_content_area()
+        box.set_spacing(10)
+        box.set_border_width(14)
+        lbl = Gtk.Label(label="Connection name:", xalign=0)
+        box.pack_start(lbl, False, False, 0)
+        entry = Gtk.Entry()
+        entry.set_text(prof["name"])
+        entry.set_activates_default(True)
+        box.pack_start(entry, False, False, 0)
+        dialog.show_all()
+        entry.grab_focus()
+        resp = dialog.run()
+        name = entry.get_text().strip()
+        dialog.destroy()
+        self._hold_open(False)
+        if resp != Gtk.ResponseType.OK:
+            return None
+        return name
+
     def _confirm_forget(self, name):
         Gtk = self.Gtk
+        # The modal confirmation takes focus from the corner panel. Without hold-open,
+        # CornerPanelWindow closes on focus-out after 120 ms and takes this dialog with it.
+        self._hold_open(True)
         dialog = Gtk.Dialog(
             title=f"Forget {name}?",
             transient_for=self.win,
@@ -1061,8 +1132,11 @@ class NetworkManagerWindow:
         lbl.set_line_wrap(True)
         box.pack_start(lbl, False, False, 0)
         dialog.show_all()
-        resp = dialog.run()
-        dialog.destroy()
+        try:
+            resp = dialog.run()
+        finally:
+            dialog.destroy()
+            self._hold_open(False)
         return resp == Gtk.ResponseType.OK
 
     # ------------------------------------------------------------------ UI callbacks
@@ -1234,6 +1308,32 @@ class NetworkManagerWindow:
         self._run_async(f"Updating autoconnect for {prof['name']}…", work, done)
         return True
 
+    def on_edit_profile(self, prof):
+        name = self._prompt_edit_profile(prof)
+        if name is None:
+            return
+        if not name:
+            self.win.set_status("Enter a connection name.", error=True)
+            return
+        if name == prof["name"]:
+            return
+
+        def work():
+            res = rename_connection(prof["uuid"], name)
+            state = collect_state(rescan=False)
+            return res, state
+
+        def done(payload):
+            res, state = payload
+            self.state = state
+            self.render(state)
+            if res["ok"]:
+                self.win.set_status(f"Renamed to {name}")
+            else:
+                self.win.set_status(res["error"], error=True)
+
+        self._run_async(f"Saving {prof['name']}…", work, done)
+
     def on_forget_profile(self, prof):
         if not self._confirm_forget(prof["name"]):
             return
@@ -1255,12 +1355,34 @@ class NetworkManagerWindow:
         self._run_async(f"Forgetting {prof['name']}…", work, done)
 
 
+def _take_anchor(argv):
+    rest, anchor = [], None
+    args = list(argv)
+    i = 0
+    while i < len(args):
+        item = args[i]
+        if item == "--anchor" and i + 1 < len(args):
+            anchor = args[i + 1]
+            i += 2
+            continue
+        if item.startswith("--anchor="):
+            anchor = item.split("=", 1)[1]
+            i += 1
+            continue
+        rest.append(item)
+        i += 1
+    if anchor in (None, "", "center"):
+        return None, rest
+    return anchor, rest
+
+
 def main(argv):
-    if "--dump" in argv:
-        rescan = "--rescan" in argv
+    anchor, rest = _take_anchor(argv)
+    if "--dump" in rest:
+        rescan = "--rescan" in rest
         print(json.dumps(collect_state(rescan=rescan), indent=2))
         return 0
-    return run_gui()
+    return run_gui(anchor=anchor)
 
 
 if __name__ == "__main__":

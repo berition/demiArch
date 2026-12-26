@@ -1,0 +1,147 @@
+diff --git a/hyprbars/barDeco.cpp b/hyprbars/barDeco.cpp
+index 218b809..4bcc275 100644
+--- a/hyprbars/barDeco.cpp
++++ b/hyprbars/barDeco.cpp
+@@ -1,5 +1,12 @@
+ #include "barDeco.hpp"
+ 
++// hide_on_csd: the decoration mode each client asked for is only kept in private members
++#define private public
++#include <hyprland/src/protocols/XDGShell.hpp>
++#include <hyprland/src/protocols/XDGDecoration.hpp>
++#undef private
++#include <hyprland/src/protocols/core/Compositor.hpp>
++
+ #include <hyprland/src/Compositor.hpp>
+ #include <hyprland/src/desktop/state/FocusState.hpp>
+ #include <hyprland/src/desktop/state/WindowState.hpp>
+@@ -65,13 +72,14 @@ SDecorationPositioningInfo CHyprBar::getPositioningInfo() {
+     const auto                 HEIGHT     = g_pGlobalState->config.barHeight->value();
+     const auto                 ENABLED    = g_pGlobalState->config.enabled->value();
+     const auto                 PRECEDENCE = g_pGlobalState->config.barPrecedenceOverBorder->value();
++    const auto                 HIDDEN     = isHidden();
+ 
+     SDecorationPositioningInfo info;
+-    info.policy         = m_hidden ? DECORATION_POSITION_ABSOLUTE : DECORATION_POSITION_STICKY;
++    info.policy         = HIDDEN ? DECORATION_POSITION_ABSOLUTE : DECORATION_POSITION_STICKY;
+     info.edges          = DECORATION_EDGE_TOP;
+     info.priority       = PRECEDENCE ? 10005 : 5000;
+     info.reserved       = true;
+-    info.desiredExtents = {{0, sc<int>(m_hidden || !ENABLED ? 0 : HEIGHT)}, {0, 0}};
++    info.desiredExtents = {{0, sc<int>(HIDDEN || !ENABLED ? 0 : HEIGHT)}, {0, 0}};
+     return info;
+ }
+ 
+@@ -86,8 +94,40 @@ std::string CHyprBar::getDisplayName() {
+     return "Hyprbar";
+ }
+ 
++bool CHyprBar::appDrawsOwnDecorations() {
++    const auto PWINDOW = m_pWindow.lock();
++    if (!PWINDOW)
++        return false;
++
++    // X11 has no such request: follow Hyprland, which draws no border on menus, tooltips and the like
++    if (PWINDOW->backend().isX11())
++        return PWINDOW->backend().traits().suggestsNoBorder;
++
++    const auto SURFACE = PWINDOW->backend().surface();
++    if (!SURFACE || !SURFACE->m_role || SURFACE->m_role->role() != SURFACE_ROLE_XDG_SHELL || !PROTO::xdgDecoration)
++        return false;
++
++    const auto XDG      = sc<CXDGSurfaceRole*>(SURFACE->m_role.get())->m_xdgSurface.lock();
++    const auto TOPLEVEL = XDG ? XDG->m_toplevel.lock() : nullptr;
++    if (!TOPLEVEL || !TOPLEVEL->m_resource)
++        return false;
++
++    // Only clients that asked for server-side decorations through xdg-decoration leave them to the
++    // compositor. Those that asked for client-side ones, or never used the protocol (e.g. GTK), draw their own.
++    const auto& DECORATIONS = PROTO::xdgDecoration->m_decorations;
++    const auto  DECO        = DECORATIONS.find(TOPLEVEL->m_resource->resource());
++    if (DECO == DECORATIONS.end() || !DECO->second)
++        return true;
++
++    return DECO->second->mostRecentlyRequested == ZXDG_TOPLEVEL_DECORATION_V1_MODE_CLIENT_SIDE;
++}
++
++bool CHyprBar::isHidden() {
++    return m_hidden || (g_pGlobalState->config.hideOnCsd->value() && appDrawsOwnDecorations());
++}
++
+ bool CHyprBar::inputIsValid() {
+-    if (!g_pGlobalState->config.enabled->value() || m_hidden)
++    if (!g_pGlobalState->config.enabled->value() || isHidden())
+         return false;
+ 
+     if (g_pSeatManager->m_seatGrab && !g_pSeatManager->m_seatGrab->accepts(m_pWindow->wlSurface()->resource()))
+@@ -503,7 +543,14 @@ void CHyprBar::draw(Render::CRenderContext& ctx, PHLMONITOR monitor, const float
+         g_pDecorationPositioner->repositionDeco(this);
+     }
+ 
+-    if (m_hidden || !validMapped(m_pWindow) || !ENABLED)
++    // hide_on_csd: a client can change its decoration mode after the bar was placed
++    const auto HIDDEN = isHidden();
++    if (m_bLastHiddenState != HIDDEN) {
++        m_bLastHiddenState = HIDDEN;
++        g_pDecorationPositioner->repositionDeco(this);
++    }
++
++    if (HIDDEN || !validMapped(m_pWindow) || !ENABLED)
+         return;
+ 
+     const auto PWINDOW = m_pWindow.lock();
+diff --git a/hyprbars/barDeco.hpp b/hyprbars/barDeco.hpp
+index 5b6a35e..fbe2a53 100644
+--- a/hyprbars/barDeco.hpp
++++ b/hyprbars/barDeco.hpp
+@@ -65,6 +65,7 @@ class CHyprBar : public IHyprWindowDecoration {
+ 
+     bool                       m_bWindowSizeChanged = false;
+     bool                       m_hidden             = false;
++    bool                       m_bLastHiddenState   = false;
+     bool                       m_bTitleColorChanged = false;
+     bool                       m_bButtonHovered     = false;
+     bool                       m_bBarHovered        = false;
+@@ -87,6 +88,8 @@ class CHyprBar : public IHyprWindowDecoration {
+     void damageOnButtonHover();
+ 
+     bool inputIsValid();
++    bool appDrawsOwnDecorations();
++    bool isHidden();
+     void onMouseButton(Event::SCallbackInfo& info, IPointer::SButtonEvent e);
+     void onTouchDown(Event::SCallbackInfo& info, ITouch::SDownEvent e);
+     void onTouchUp(Event::SCallbackInfo& info, ITouch::SUpEvent e);
+diff --git a/hyprbars/globals.hpp b/hyprbars/globals.hpp
+index 2911644..3f908eb 100644
+--- a/hyprbars/globals.hpp
++++ b/hyprbars/globals.hpp
+@@ -39,7 +39,7 @@ struct SGlobalState {
+         SP<Config::Values::CFontWeightValue> barTextWeight;
+         SP<Config::Values::CIntValue>        barPadding;
+         SP<Config::Values::CIntValue>        barButtonPadding;
+-        SP<Config::Values::CBoolValue>       barBlur, barTitleEnabled, barPartOfWindow, barPrecedenceOverBorder, enabled, iconOnHover, buttonsOnHover;
++        SP<Config::Values::CBoolValue>       barBlur, barTitleEnabled, barPartOfWindow, barPrecedenceOverBorder, enabled, iconOnHover, buttonsOnHover, hideOnCsd;
+         SP<Config::Values::CStringValue>     barTextFont, barTextAlign, barButtonsAlignment, onDoubleClick;
+     } config;
+ };
+diff --git a/hyprbars/main.cpp b/hyprbars/main.cpp
+index 3d88b57..3fdd0b6 100644
+--- a/hyprbars/main.cpp
++++ b/hyprbars/main.cpp
+@@ -196,6 +196,8 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
+     g_pGlobalState->config.buttonsOnHover      = makeShared<Config::Values::CBoolValue>(
+         "plugin:hyprbars:buttons_on_hover", "Whether the buttons are only drawn while the cursor is over the bar", false);
+     g_pGlobalState->config.onDoubleClick       = makeShared<Config::Values::CStringValue>("plugin:hyprbars:on_double_click", "Action to execute on double click of the bar", "");
++    g_pGlobalState->config.hideOnCsd =
++        makeShared<Config::Values::CBoolValue>("plugin:hyprbars:hide_on_csd", "Whether to leave out windows that draw their own decorations (client-side)", false);
+ 
+     HyprlandAPI::addConfigValueV2(PHANDLE, g_pGlobalState->config.barColor);
+     HyprlandAPI::addConfigValueV2(PHANDLE, g_pGlobalState->config.textColor);
+@@ -216,6 +218,7 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
+     HyprlandAPI::addConfigValueV2(PHANDLE, g_pGlobalState->config.iconOnHover);
+     HyprlandAPI::addConfigValueV2(PHANDLE, g_pGlobalState->config.buttonsOnHover);
+     HyprlandAPI::addConfigValueV2(PHANDLE, g_pGlobalState->config.onDoubleClick);
++    HyprlandAPI::addConfigValueV2(PHANDLE, g_pGlobalState->config.hideOnCsd);
+ 
+     HyprlandAPI::addLuaFunction(PHANDLE, "hyprbars", "add_button", ::newLuaButton);
+     HyprlandAPI::addLuaFunction(PHANDLE, "hyprbars", "set_title", ::setLuaTitle);

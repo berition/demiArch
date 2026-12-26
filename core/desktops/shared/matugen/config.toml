@@ -42,23 +42,18 @@ post_hook = 'timeout 5 pkill -USR1 -x kitty || true'
 [templates.waybar]
 input_path = './templates/waybar.css'
 output_path = '~/.config/waybar/colors.css'
-post_hook = 'timeout 5 pkill -USR2 -x waybar || true'
+post_hook = 'timeout 5 pkill -USR2 -f "demiarch-bar\\.py run" || timeout 5 pkill -USR2 -x waybar || true'
 
 # The dA mark on the Apps button, in the bar's button text color.
 [templates.mark]
 input_path = './templates/mark.svg'
 output_path = '~/.config/waybar/mark.svg'
-post_hook = 'timeout 5 pkill -USR2 -x waybar || true'
+post_hook = 'timeout 5 pkill -USR2 -f "demiarch-bar\\.py run" || timeout 5 pkill -USR2 -x waybar || true'
 
 [templates.swaync]
 input_path = './templates/swaync.css'
 output_path = '~/.config/swaync/colors.css'
 post_hook = 'timeout 5 swaync-client -rs >/dev/null 2>&1 || true'
-
-# The app drawer and the power menu (rofi).
-[templates.rofi]
-input_path = './templates/rofi.rasi'
-output_path = '~/.config/rofi/colors.rasi'
 
 # The default apps, with berition's templates. A template for an app that is turned off only
 # writes a file nobody reads. btop reloads its config and theme on SIGUSR2, so its hook
@@ -97,12 +92,13 @@ input_path = './templates/brave.txt'
 output_path = '~/.local/state/demiarch/brave-color'
 post_hook = 'timeout 15 "$HOME/.config/hypr/wallpaper.sh" browser'
 
-# GTK apps, GNOME Files (libadwaita/GTK4) and GTK3 apps. The same file goes to both folders;
-# matugen takes one output per template, so there are two entries.
+# GTK apps. GNOME Files (libadwaita/GTK4) gets gtk.css, with the :root variables libadwaita
+# 1.6+ reads. GTK3 apps get gtk-3.css, the same named colors without the :root block and with
+# rgba() colors GTK3 can parse (#210).
 [templates.gtk4]
 input_path = './templates/gtk.css'
 output_path = '~/.config/gtk-4.0/gtk.css'
 
 [templates.gtk3]
-input_path = './templates/gtk.css'
+input_path = './templates/gtk-3.css'
 output_path = '~/.config/gtk-3.0/gtk.css'

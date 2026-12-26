@@ -29,6 +29,9 @@
 #       --no-tui      the same as --plain
 #   -y, --yes         never ask for the final "type erase" and use the plain questions; for
 #                     unattended installs together with the variables below
+#       --channel NAME
+#                     update channel the installed system follows: main (default) or staging
+#                     ("stable" means main); same as DEMIARCH_CHANNEL
 #   -h, --help        this text
 # The plain questions are also used when there is no terminal (a script, a virtual machine
 # without a console) or when every answer is already preset. For unattended
@@ -43,14 +46,17 @@
 #                     single  all space usable, no redundancy (default)
 #                     raid0   all space usable, striped for speed, no redundancy
 #                     raid1   mirrored, half the space usable, survives one dead disk
-# DEMIARCH_PROFILE  standard installs the Windows-style Hyprland desktop (floating windows and a
-#                   taskbar; the default a real install offers). tiling installs the
-#                   keyboard-driven tiling desktop (native is its old name). none stops after
-#                   the base system. A dry run uses standard when this is unset, and says so.
+# DEMIARCH_PROFILE  hyprland (or floating) installs the demiArch Hyprland desktop, starting in
+#                   Floating (the default a real install offers). tiling starts that desktop in
+#                   Tiling (native is its old name). minimal (or none) stops after the base
+#                   system, which boots to a text login. A dry run uses floating when this is
+#                   unset, and says so.
 # DEMIARCH_SKIP_APPS
 #                   default apps to leave out, by module name: brave-origin, grok-bot, nautilus,
 #                   btop, nvim, spotify, vesktop, steam
-#                   (words or commas). Every default app is installed unless it is named here.
+#                   (words or commas). When it is not set, a new install leaves out grok-bot,
+#                   spotify, vesktop and steam, and installs brave-origin, nautilus, btop and
+#                   nvim. Set it empty (DEMIARCH_SKIP_APPS=) to install every one of them.
 #                   The guided pages ask this on the "apps" page. Kept in state.conf, so
 #                   demiarch update does not bring them back.
 # DEMIARCH_LIB32_DRIVERS
@@ -58,6 +64,9 @@
 #                   which are installed by default. LIB32_DRIVERS=no in local.conf does the
 #                   same, and DEMIARCH_LOCAL_CONF names a local.conf that is also copied into
 #                   the new system as /etc/demiarch/local.conf.
+# DEMIARCH_CHANNEL  update channel saved in /etc/demiarch/state.conf for demiarch update:
+#                   main (default, latest stable release) or staging (the staging branch).
+#                   "stable" means main.
 # DEMIARCH_DRY_RUN  1 is the same as --dry-run. A dry run stops before the erase confirmation,
 #                   so it never touches a disk. It is the only mode that runs outside the ISO,
 #                   and the only one that accepts DEMIARCH_SYSROOT (a test machine's /sys tree).
@@ -110,6 +119,8 @@ on_exit() {
 }
 trap on_exit EXIT
 
+INSTALL_ARGS=("$@")
+CHANNEL_FLAG_GIVEN=''
 DRY_RUN=${DEMIARCH_DRY_RUN:-}
 [[ $DRY_RUN == 0 ]] && DRY_RUN=''
 NO_TUI=${DEMIARCH_PLAIN:-}
@@ -119,6 +130,11 @@ while (( $# )); do
     -n|--dry-run) DRY_RUN=1 ;;
     -p|--plain|--no-tui) NO_TUI=1 ;;
     -y|--yes)     DEMIARCH_YES=yes; NO_TUI=1 ;;
+    --channel)    (( $# >= 2 )) && [[ -n $2 ]] || die "--channel needs a name (for example main or staging)"
+                  DEMIARCH_CHANNEL=$2; CHANNEL_FLAG_GIVEN=1; shift ;;
+    --channel=*)  DEMIARCH_CHANNEL=${1#--channel=}
+                  [[ -n $DEMIARCH_CHANNEL ]] || die "--channel needs a name (for example main or staging)"
+                  CHANNEL_FLAG_GIVEN=1 ;;
     -h|--help)    awk '/^# ─/ { n++; next } n == 1 { sub(/^# ?/, ""); print } n > 1 { exit }' \
                     "${BASH_SOURCE[0]}"; exit 0 ;;
     *)            die "unknown option $1 (try --help)" ;;
@@ -154,6 +170,200 @@ source "$DEMIARCH_ROOT/lib/packages.sh"
 source "$DEMIARCH_ROOT/lib/state.sh"
 # shellcheck source=core/lib/wizard.sh
 source "$DEMIARCH_ROOT/lib/wizard.sh"
+INSTALL_CHANNEL=''
+if [[ -n ${DEMIARCH_CHANNEL:-} ]]; then
+  INSTALL_CHANNEL=$(channel_name "$DEMIARCH_CHANNEL")
+  channel_valid "$INSTALL_CHANNEL" \
+    || die "DEMIARCH_CHANNEL: $DEMIARCH_CHANNEL is not a valid channel name (use main or staging)"
+elif [[ -z ${DEMIARCH_REF:-} || ${DEMIARCH_REF:-} == main ]]; then
+  INSTALL_CHANNEL=main
+fi
+# ───────────────────────────────────────────────────────────── channel and version (#200) ──
+# The guided installer asks which channel or version to install, unless it was already chosen
+# with --channel, --version or --choose (the bootstrap then sets DEMIARCH_CHANNEL_CHOSEN=1),
+# or this installer was started by that page after switching to the chosen ref.
+# When the choice is not what this copy is, the chosen branch or release tag is downloaded and
+# its core/install.sh takes over, with the choice marked as made so it is not asked again.
+
+# install_pinned_release: the stable release the bootstrap at the repo root pins, or empty.
+install_pinned_release() {
+  local file=$REPOSITORY_DIRECTORY/install.sh
+  [[ -r $file ]] || return 0
+  sed -n 's/^[[:space:]]*local -r release_tag=\([^[:space:]]*\).*/\1/p' "$file" | head -n1
+}
+
+# install_pinned_sha256: the SHA-256 the bootstrap pins for that release, or empty.
+install_pinned_sha256() {
+  local file=$REPOSITORY_DIRECTORY/install.sh
+  [[ -r $file ]] || return 0
+  awk '/local -r pinned_tarball_sha256=/ { getline; gsub(/[^0-9a-fA-F]/, ""); print; exit }' "$file"
+}
+
+# install_running_source: what this copy of the installer is, as "tag:TAG", "branch:NAME" or
+# "current" (a checkout, or a copy the bootstrap did not describe).
+install_running_source() {
+  if [[ -n ${DEMIARCH_RELEASE:-} ]]; then
+    printf 'tag:%s' "$DEMIARCH_RELEASE"
+  elif [[ -n $INSTALL_CHANNEL && $INSTALL_CHANNEL != main ]]; then
+    printf 'branch:%s' "$INSTALL_CHANNEL"
+  else
+    printf 'current'
+  fi
+}
+
+# install_choice_source CHANNEL RELEASE: the source a choice installs from. Stable (main with
+# no release tag) is the pinned release, as the bootstrap downloads it.
+install_choice_source() {
+  local channel=$1 release=$2 pinned
+  if [[ -n $release ]]; then
+    printf 'tag:%s' "$release"
+  elif [[ $channel != main ]]; then
+    printf 'branch:%s' "$channel"
+  else
+    pinned=$(install_pinned_release)
+    if [[ -n $pinned ]]; then printf 'tag:%s' "$pinned"; else printf 'branch:main'; fi
+  fi
+}
+
+# install_choice_matches SOURCE RUNNING: true when SOURCE is what is already running.
+install_choice_matches() {
+  local source=$1 running=$2 pinned
+  [[ $source == "$running" ]] && return 0
+  # Without a release or channel from the bootstrap, this copy is taken as it is: choosing
+  # stable keeps it.
+  pinned=$(install_pinned_release)
+  if [[ $running == current && -n $pinned && $source == "tag:$pinned" ]]; then
+    return 0
+  fi
+  return 1
+}
+
+# install_fetch_source SOURCE DEST: download and unpack SOURCE into DEST/demiarch.
+# Prints the reason and returns 1 on failure.
+install_fetch_source() {
+  local source=$1 dest=$2 repo url expected='' actual kind=${1%%:*} name=${1#*:}
+  repo=${DEMIARCH_REPO_URL:-https://github.com/berition/demiArch}
+  repo=${repo%/}
+  if [[ $kind == tag ]]; then url=$repo/archive/refs/tags/$name.tar.gz
+  else url=$repo/archive/refs/heads/$name.tar.gz; fi
+  curl -fsSL --proto '=https,file' --retry 3 -o "$dest/demiarch.tar.gz" "$url" || {
+    printf 'could not download %s' "$url"; return 1; }
+  if [[ $kind == tag && $name == "$(install_pinned_release)" && $url != file://* ]]; then
+    expected=$(install_pinned_sha256)
+    actual=$(sha256sum "$dest/demiarch.tar.gz" | cut -d' ' -f1)
+    if [[ -n $expected && ${expected,,} != "$actual" ]]; then
+      printf 'checksum mismatch for %s' "$url"; return 1
+    fi
+  fi
+  mkdir -p "$dest/demiarch"
+  tar -xzf "$dest/demiarch.tar.gz" -C "$dest/demiarch" --strip-components=1 || {
+    printf 'could not unpack %s' "$url"; return 1; }
+  [[ -r $dest/demiarch/core/install.sh ]] || {
+    printf '%s does not contain core/install.sh' "$url"; return 1; }
+}
+
+# install_switch_source SOURCE CHANNEL RELEASE: hand over to SOURCE's installer. The choice
+# travels in the environment (DEMIARCH_CHANNEL, DEMIARCH_RELEASE, DEMIARCH_CHANNEL_CHOSEN),
+# never as a new option, so an older release that does not know this page still installs it.
+install_switch_source() {
+  local source=$1 channel=$2 release=$3 work reason=''
+  work=$(mktemp -d "${TMPDIR:-/tmp}/demiarch-switch.XXXXXX")
+  if (( WIZ_ACTIVE )); then wiz_leave; fi
+  printf '\n\033[1;34m==>\033[0m Switching the installer to %s\n' "${source#*:}"
+  if ! reason=$(install_fetch_source "$source" "$work"); then
+    printf '\033[1;31merror:\033[0m %s. Nothing on your drives was changed.\n' "$reason" >&2
+    rm -rf "$work"
+    exit 1
+  fi
+  export DEMIARCH_CHANNEL=$channel
+  export DEMIARCH_CHANNEL_CHOSEN=1
+  if [[ -n $release ]]; then
+    export DEMIARCH_RELEASE=$release
+  elif [[ $channel == main ]]; then
+    release=$(install_pinned_release)
+    if [[ -n $release ]]; then export DEMIARCH_RELEASE=$release; else unset DEMIARCH_RELEASE; fi
+  else
+    unset DEMIARCH_RELEASE
+  fi
+  # A DEMIARCH_REF from the environment would override the chosen channel in state.conf.
+  unset DEMIARCH_REF
+  # The download stays in place: the new installer runs from it.
+  trap - EXIT
+  exec bash "$work/demiarch/core/install.sh" "${INSTALL_ARGS[@]}"
+}
+
+# install_apply_choice CHANNEL RELEASE: keep this copy, or switch to the chosen source.
+install_apply_choice() {
+  local channel=$1 release=$2 source running
+  source=$(install_choice_source "$channel" "$release")
+  running=$(install_running_source)
+  INSTALL_CHANNEL=$channel
+  if [[ -n $release ]]; then
+    DEMIARCH_RELEASE=$release
+  elif [[ $channel != main ]]; then
+    unset DEMIARCH_RELEASE
+  fi
+  install_choice_matches "$source" "$running" && return 0
+  install_switch_source "$source" "$channel" "$release"
+}
+
+# wiz_screen_channel: ask for stable, staging, or a release tag. Sets INSTALL_CHOICE_CHANNEL
+# and INSTALL_CHOICE_RELEASE. Returns 1 when the person backs out.
+wiz_screen_channel() {
+  local sel=0 pinned running tag rc
+  pinned=$(install_pinned_release)
+  running=$(install_running_source)
+  local tag_default=$pinned
+  case $running in
+    branch:main|current) sel=0 ;;
+    branch:*) sel=1 ;;
+    tag:*) if [[ -z $pinned || $running == "tag:$pinned" ]]; then sel=0
+           else sel=2; tag_default=${running#tag:}; fi ;;
+  esac
+  while true; do
+    rc=0
+    wiz_menu Welcome "Which demiArch do you want to install?" \
+      "Stable is the latest release. Staging follows the testing branch. Nothing is downloaded unless you pick something other than what is running now." \
+      "$sel" \
+      "Stable|The latest stable release${pinned:+ ($pinned)}, update channel main" \
+      "Staging|The staging branch, for testing what comes next" \
+      "A specific release|Type a release tag, for example ${pinned:-v0.1.22}" || rc=$?
+    (( rc == 0 )) || return 1
+    case $WIZ_CHOICE in
+      0) INSTALL_CHOICE_CHANNEL=main INSTALL_CHOICE_RELEASE=''; return 0 ;;
+      1) INSTALL_CHOICE_CHANNEL=staging INSTALL_CHOICE_RELEASE=''; return 0 ;;
+      2)
+        if wiz_input Welcome "Which release?" \
+          "Type the release tag to install, for example ${pinned:-v0.1.22}." \
+          "Release tag" "$tag_default" 0 '' 0; then
+          tag=$WIZ_VALUE
+          [[ $tag =~ ^[0-9]+\.[0-9] ]] && tag=v$tag
+          if [[ $tag =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ && $tag != *..* ]]; then
+            INSTALL_CHOICE_CHANNEL=main INSTALL_CHOICE_RELEASE=$tag
+            return 0
+          fi
+          wiz_message Welcome "That isn't a release tag" \
+            "A release tag looks like ${pinned:-v0.1.22}. Nothing was changed." Back || true
+        fi
+        sel=2
+        ;;
+    esac
+  done
+}
+
+# install_maybe_choose_channel: the wizard page, when the channel or version is not chosen yet.
+install_maybe_choose_channel() {
+  (( WIZ_ACTIVE )) || return 0
+  [[ -z ${DEMIARCH_CHANNEL_CHOSEN:-} && -z $CHANNEL_FLAG_GIVEN ]] || return 0
+  if wiz_screen_channel; then
+    install_apply_choice "$INSTALL_CHOICE_CHANNEL" "$INSTALL_CHOICE_RELEASE"
+    export DEMIARCH_CHANNEL_CHOSEN=1
+  else
+    wiz_quit_prompt || true
+    install_maybe_choose_channel
+  fi
+}
+
 if [[ -n ${DEMIARCH_LOCAL_CONF:-} ]]; then
   [[ -r $DEMIARCH_LOCAL_CONF ]] || die "DEMIARCH_LOCAL_CONF: can't read $DEMIARCH_LOCAL_CONF"
 fi
@@ -211,14 +421,27 @@ ok_user() {
   [[ $1 =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] && return
   echo "use only lowercase letters, numbers and dashes, starting with a letter"; return 1
 }
+ok_fullname() {
+  [[ -z $1 ]] && return 0
+  if [[ $1 == *:* || $1 == *$'\n'* || $1 == *$'\r'* || $1 =~ [[:cntrl:]] ]]; then
+    echo "cannot contain colons or control characters"; return 1
+  fi
+  if (( ${#1} > 128 )); then
+    echo "keep the display name under 128 characters"; return 1
+  fi
+  return 0
+}
 ok_timezone() {
   [[ -f /usr/share/zoneinfo/$1 ]] && return
   echo "unknown time zone; it looks like America/New_York or Europe/Paris"; return 1
 }
 ok_locale() {
   # A dry run on a computer without the Arch locale list (a test machine) goes by the spelling.
-  if [[ ! -f /etc/locale.gen && -n $DRY_RUN && $1 =~ ^[a-z]{2,3}_[A-Z]{2}\.UTF-8$ ]]; then return 0; fi
-  grep -q "^#\?$1 UTF-8" /etc/locale.gen && return
+  # The guided pages can read DEMIARCH_LOCALE_GEN instead of /etc/locale.gen, so a dry run
+  # checks that same list when it is set.
+  local gen=${DEMIARCH_LOCALE_GEN:-/etc/locale.gen}
+  if [[ ! -f $gen && -n $DRY_RUN && $1 =~ ^[a-z]{2,3}_[A-Z]{2}\.UTF-8$ ]]; then return 0; fi
+  grep -q "^#\?$1 UTF-8" "$gen" && return
   echo "unknown language; it looks like en_US.UTF-8 or de_DE.UTF-8"; return 1
 }
 ok_keymap() {
@@ -314,9 +537,10 @@ log "Checking your computer"
   || die "this has to run as root, which is what the Arch installer USB gives you"
 
 hardware_detect
-# The new system runs the stock linux kernel, so drivers are chosen for that kernel.
-HW_KERNELS=linux
-hardware_choose_gpu_packages linux
+# The new system runs the stock linux kernel, with linux-lts installed beside it as a fallback.
+# Drivers are chosen for both kernels, so NVIDIA gets the DKMS driver built for each of them.
+HW_KERNELS="linux linux-lts"
+hardware_choose_gpu_packages "$HW_KERNELS"
 
 # Verify the boot mode. This script supports 64-bit UEFI only for now.
 [[ $HW_BOOT_MODE == uefi ]] || die "this computer started in the old BIOS mode, which isn't \
@@ -416,7 +640,9 @@ pick_drives() {
 # The guided pages ask every question here, with Back and a review page, and set the same
 # variables the plain questions below would. From then on the two ways are the same script.
 if (( WIZ_ACTIVE )); then
+  install_maybe_choose_channel
   wiz_questions
+  hardware_choose_gpu_packages "$HW_KERNELS"
   if [[ -n $DRY_RUN ]]; then wiz_leave; else wiz_install_begin; fi
 fi
 [[ -n ${DEMIARCH_DISKS:-} ]] || pick_drives
@@ -498,6 +724,9 @@ fi
 
 ask DEMIARCH_HOSTNAME "Name for this computer (letters, numbers, dashes)" "demiarch" ok_hostname
 ask DEMIARCH_USER     "Your username (lowercase, like alex)" "" ok_user
+if [[ -n ${DEMIARCH_FULLNAME:-} ]]; then
+  fullname_reason=$(ok_fullname "$DEMIARCH_FULLNAME") || die "DEMIARCH_FULLNAME: $fullname_reason"
+fi
 if [[ -z $DRY_RUN ]]; then
   ask_password DEMIARCH_PASSWORD "Password for $DEMIARCH_USER (also used for admin tasks)"
 fi
@@ -505,46 +734,52 @@ ask DEMIARCH_TIMEZONE "Time zone" "${timezone_guess:-UTC}" ok_timezone
 ask DEMIARCH_LOCALE   "Language"  "en_US.UTF-8" ok_locale
 ask DEMIARCH_KEYMAP   "Keyboard layout" "us" ok_keymap
 
-# The desktop. A dry run does not ask: it plans the standard desktop unless DEMIARCH_PROFILE
-# was set, and it says so below. native, the old name of the tiling desktop, still works.
+# The desktop. A dry run does not ask: it plans the Hyprland desktop unless DEMIARCH_PROFILE
+# was set, and it says so below. hyprland and minimal are the names the installer offers;
+# floating, tiling, none, standard (the old name of floating) and native (the old name of
+# tiling) still work.
 PROFILE_WAS_SET=0
 [[ -n ${DEMIARCH_PROFILE:-} ]] && PROFILE_WAS_SET=1
 choose_profile() {
   if [[ -n ${DEMIARCH_PROFILE:-} ]]; then
     DEMIARCH_PROFILE=$(desktop_profile_name "$DEMIARCH_PROFILE")
     case $DEMIARCH_PROFILE in
-      standard|tiling|none) return 0 ;;
-      *) die "DEMIARCH_PROFILE must be standard, tiling or none" ;;
+      hyprland) DEMIARCH_PROFILE=floating ;;
+      minimal)  DEMIARCH_PROFILE=none ;;
+    esac
+    case $DEMIARCH_PROFILE in
+      floating|tiling|none) return 0 ;;
+      *) die "DEMIARCH_PROFILE must be hyprland, minimal, floating, tiling or none" ;;
     esac
   fi
   if [[ -n $DRY_RUN ]]; then
-    DEMIARCH_PROFILE=standard
+    DEMIARCH_PROFILE=floating
     return 0
   fi
   echo
   echo "  What should be on the screen after you log in?"
   echo
-  echo "  Standard and Tiling are two modes of one desktop; you can switch any time."
-  echo
-  echo "  1) Standard starting mode. Windows-style floating windows with title bars,"
-  echo "     moved and resized with the mouse."
-  echo "  2) Tiling starting mode. Windows sit side by side, you switch workspaces,"
-  echo "     and the keyboard does most of the work."
-  echo "  3) No desktop. Just the base system, if you want to build the rest yourself."
+  echo "  1) Hyprland. The demiArch desktop, starting in Floating. You can switch"
+  echo "     to Tiling any time after you log in."
+  echo "  2) Minimal. The base system only, with a text login, if you want to build"
+  echo "     the rest yourself."
   echo
   local reply
   while true; do
-    read_answer reply "Choose 1, 2 or 3 [1]: "
+    read_answer reply "Choose 1 or 2 [1]: "
     case ${reply:-1} in
-      1) DEMIARCH_PROFILE=standard; return 0 ;;
-      2) DEMIARCH_PROFILE=tiling; return 0 ;;
-      3) DEMIARCH_PROFILE=none; return 0 ;;
-      *) warn "type 1, 2 or 3" ;;
+      1) DEMIARCH_PROFILE=floating; return 0 ;;
+      2) DEMIARCH_PROFILE=none; return 0 ;;
+      *) warn "type 1 or 2" ;;
     esac
   done
 }
 choose_profile
 # The default apps left out, by module name; unknown names are an error, not ignored.
+# Not set at all: the new-install defaults (#183). Set, even empty: exactly the apps named.
+if [[ ! -v DEMIARCH_SKIP_APPS ]]; then
+  DEMIARCH_SKIP_APPS=$DEMIARCH_DEFAULT_OFF_APPS
+fi
 if [[ -n ${DEMIARCH_SKIP_APPS:-} ]]; then
   for app in ${DEMIARCH_SKIP_APPS//,/ }; do
     [[ " $DEMIARCH_OPTIONAL_APPS " == *" $app "* ]] \
@@ -579,7 +814,7 @@ SUBVOLUMES=(@ @home @log @pkg @snapshots)
 # Only what is needed to boot and to log in comfortably goes in here, plus the microcode and
 # graphics drivers this computer needs. Everything else is installed later by demiArch itself.
 PACKAGES=(
-  base linux
+  base linux linux-lts linux-lts-headers
   limine efibootmgr
   networkmanager
   btrfs-progs snapper snap-pac
@@ -605,13 +840,13 @@ HW_STORAGE_DISKS=${DISKS[*]} HW_STORAGE_LAYOUT=$LAYOUT
 log "Here is what will happen"
 echo
 echo "  Computer name:  $DEMIARCH_HOSTNAME"
-echo "  Your account:   $DEMIARCH_USER"
+if [[ -n ${DEMIARCH_FULLNAME:-} ]]; then echo "  Your account:   $DEMIARCH_USER ($DEMIARCH_FULLNAME)"; else echo "  Your account:   $DEMIARCH_USER"; fi
 echo "  Time zone:      $DEMIARCH_TIMEZONE"
 echo "  Language:       $DEMIARCH_LOCALE, keyboard $DEMIARCH_KEYMAP"
 case $DEMIARCH_PROFILE in
-  none)     echo "  Desktop:        none, the base system only" ;;
-  standard) echo "  Desktop:        Standard starting mode (Windows-style floating windows)" ;;
-  tiling)   echo "  Desktop:        Tiling starting mode (keyboard-driven Hyprland)" ;;
+  none)     echo "  Desktop:        Minimal, the base system only, with a text login" ;;
+  floating) echo "  Desktop:        Hyprland (the demiArch desktop, starting in Floating)" ;;
+  tiling)   echo "  Desktop:        Hyprland (the demiArch desktop, starting in Tiling)" ;;
 esac
 echo "  This computer:  $HW_CHASSIS, $HW_CPU_VENDOR processor, \
 graphics ${HW_GPU_VENDORS:-none}"
@@ -674,23 +909,32 @@ $HW_NVIDIA_DRIVER"
   echo "  Initramfs: the btrfs hook is added"
   echo "  Bootloader: Limine, root=UUID=<new btrfs> rootflags=subvol=@ rw$(kernel_cmdline_extra)"
   echo "  Toolbox: core/ copied to /usr/local/lib/demiarch, demiarch linked into /usr/local/bin"
-  echo "  Machine state: /etc/demiarch/state.conf (desktop $DEMIARCH_PROFILE, account \
+  if [[ -n $INSTALL_CHANNEL ]]; then
+    echo "  Machine state: /etc/demiarch/state.conf (desktop $DEMIARCH_PROFILE, account \
+${DEMIARCH_USER:-<asked>}, channel $INSTALL_CHANNEL, updates follow ${DEMIARCH_REF:-$INSTALL_CHANNEL})"
+  else
+    echo "  Machine state: /etc/demiarch/state.conf (desktop $DEMIARCH_PROFILE, account \
 ${DEMIARCH_USER:-<asked>}, updates follow ${DEMIARCH_REF:-$DEMIARCH_DEFAULT_REF})"
+  fi
   echo "  Later: demiarch update brings the toolbox, the system and the desktop up to date"
   if [[ $DEMIARCH_PROFILE == none ]]; then
-    echo "  Desktop: none. The new system boots to a text login."
+    echo "  Desktop: Minimal. The new system boots to a text login."
   else
-    echo "  Desktop: $(desktop_profile_get "$DEMIARCH_PROFILE" title), installed inside the new system"
+    if [[ $DEMIARCH_PROFILE == tiling ]]; then
+      echo "  Desktop: Hyprland (the demiArch desktop, starting in Tiling), installed inside the new system"
+    else
+      echo "  Desktop: Hyprland (the demiArch desktop, starting in Floating), installed inside the new system"
+    fi
     echo "    demiarch install --profile $DEMIARCH_PROFILE --yes"
     echo "    modules: $(desktop_wanted_modules "$DEMIARCH_PROFILE" | tr '\n' ' ')" \
       | fold -s -w 92 | sed '2,$ s/^/    /'
     [[ -z $DEMIARCH_SKIP_APPS ]] || echo "    default apps turned off: $DEMIARCH_SKIP_APPS"
     echo "    Official repositories, plus vetted AUR packages (packages/aur-vetted.list: brave-origin-bin)."
-    echo "    Hyprland plugins are built by the first demiarch update (no password needed)."
+    echo "    Hyprland plugins are built at the first login (no password needed)."
     echo "    Hyprland layers: hyprland visuals input binds mode rules plugins autostart (.lua)"
     echo "    hardware layer: generated from the detected monitors and graphics"
     if (( ! PROFILE_WAS_SET )); then
-      echo "    A real install asks which desktop. This dry run assumes the standard one."
+      echo "    A real install asks which desktop. This dry run assumes the floating one."
     fi
   fi
   echo
@@ -768,13 +1012,36 @@ mount --mkdir "$ESP" /mnt/boot
 log "Installing the base system"
 # The 32-bit drivers live in multilib, so pacstrap gets a copy of the live system's pacman.conf
 # with it switched on, and so does the new system once pacman has written its own.
+INSTALL_SNAPSHOT=$(snapshot_target_date "$REPOSITORY_DIRECTORY/core" 2>/dev/null || true)
 PACMAN_CONF=/etc/pacman.conf
-if [[ $HW_LIB32_DRIVERS == yes ]]; then
+SNAP_TMP=""
+if [[ -n $INSTALL_SNAPSHOT ]]; then
+  SNAP_TMP=$(mktemp -d /tmp/demiarch-snapshot.XXXXXX)
+  snapshot_make_temp_pacman_conf "$INSTALL_SNAPSHOT" "$SNAP_TMP" /etc/pacman.conf
+  PACMAN_CONF=$SNAP_TMP/pacman.conf
+  [[ $HW_LIB32_DRIVERS == yes ]] && pacman_conf_enable_multilib "$PACMAN_CONF"
+elif [[ $HW_LIB32_DRIVERS == yes ]]; then
   PACMAN_CONF=$(mktemp /tmp/demiarch-pacman.XXXXXX.conf)
   cp /etc/pacman.conf "$PACMAN_CONF"
+  chmod 0644 "$PACMAN_CONF"   # mktemp creates it as 0600
   pacman_conf_enable_multilib "$PACMAN_CONF"
 fi
-pacstrap -C "$PACMAN_CONF" -K /mnt "${PACKAGES[@]}"
+# A failed pacstrap is tried again up to twice, after clearing unfinished downloads (*.part)
+# from the package caches, so a stale .part file cannot make every retry fail with HTTP 416 (#212).
+pacstrap_rc=0
+hide_noconfirm_prompts pacstrap -C "$PACMAN_CONF" -K /mnt "${PACKAGES[@]}" || pacstrap_rc=$?
+for pacstrap_attempt in 1 2; do
+  (( pacstrap_rc )) || break
+  warn "pacstrap failed (exit $pacstrap_rc); clearing unfinished downloads and trying again (retry $pacstrap_attempt of 2)"
+  pacman_clear_partial_downloads
+  pacstrap_rc=0
+  hide_noconfirm_prompts pacstrap -C "$PACMAN_CONF" -K /mnt "${PACKAGES[@]}" || pacstrap_rc=$?
+done
+(( pacstrap_rc == 0 )) || die "pacstrap failed (exit $pacstrap_rc) after 3 attempts"
+[[ -z $SNAP_TMP ]] || rm -rf "$SNAP_TMP"
+if [[ -n $INSTALL_SNAPSHOT ]]; then
+  DEMIARCH_DESTDIR=/mnt snapshot_apply "$INSTALL_SNAPSHOT"
+fi
 [[ $HW_LIB32_DRIVERS == yes ]] && pacman_conf_enable_multilib /mnt/etc/pacman.conf
 
 # ───────────────────────────────────────────────────────────────────────────────────── fstab ──
@@ -786,8 +1053,9 @@ genfstab -U /mnt | sed -E 's/,subvolid=[0-9]+//' >> /mnt/etc/fstab
 # ───────────────────────────────────────────────────────────────────────────────── configure ──
 log "Configuring the new system"
 arch-chroot /mnt env \
-  H="$DEMIARCH_HOSTNAME" U="$DEMIARCH_USER" TZ_="$DEMIARCH_TIMEZONE" \
-  L="$DEMIARCH_LOCALE" K="$DEMIARCH_KEYMAP" N="$HW_NVIDIA_DRIVER" bash -s <<'CHROOT'
+  H="$DEMIARCH_HOSTNAME" U="$DEMIARCH_USER" FN="${DEMIARCH_FULLNAME:-}" \
+  TZ_="$DEMIARCH_TIMEZONE" L="$DEMIARCH_LOCALE" K="$DEMIARCH_KEYMAP" \
+  N="$HW_NVIDIA_DRIVER" bash -s <<'CHROOT'
 set -euo pipefail
 
 # Time
@@ -796,6 +1064,7 @@ hwclock --systohc
 systemctl enable systemd-timesyncd.service
 
 # Localization
+echo "==> Generating locales"
 sed -i "s/^#\($L UTF-8\)/\1/" /etc/locale.gen
 locale-gen
 echo "LANG=$L" > /etc/locale.conf
@@ -814,13 +1083,19 @@ ZRAM
 # Initramfs: the btrfs hook assembles a root made of several devices. With the NVIDIA driver
 # the kms hook is removed, so nouveau never loads early and grabs the card. Rebuilt here for
 # the keymap as well.
+echo "==> Building initramfs"
 sed -i '/^HOOKS=/ s/ filesystems/ btrfs filesystems/' /etc/mkinitcpio.conf
 [[ -z $N ]] || sed -i '/^HOOKS=/ s/ kms//' /etc/mkinitcpio.conf
 mkinitcpio -P
 
 # Users: one account for the person installing, in the wheel group, which may use sudo. The
 # account is created here, so the group applies from its first login. Root is locked below.
-useradd -m -G wheel "$U"
+echo "==> Creating user account"
+if [[ -n $FN ]]; then
+  useradd -m -G wheel -c "$FN" "$U"
+else
+  useradd -m -G wheel "$U"
+fi
 echo '%wheel ALL=(ALL:ALL) ALL' > /etc/sudoers.d/10-wheel
 chmod 440 /etc/sudoers.d/10-wheel
 CHROOT
@@ -839,15 +1114,25 @@ install -d /mnt/usr/local/bin
 toolbox_copy "$REPOSITORY_DIRECTORY/core" /mnt/usr/local/lib/demiarch
 ln -sf ../lib/demiarch/bin/demiarch /mnt/usr/local/bin/demiarch
 # What this machine is, for demiarch update and demiarch converge later.
-state_text \
-  DEMIARCH_PROFILE="$DEMIARCH_PROFILE" \
-  DEMIARCH_USER="$DEMIARCH_USER" \
-  DEMIARCH_SKIP_APPS="$DEMIARCH_SKIP_APPS" \
-  DEMIARCH_REPO_URL="${DEMIARCH_REPO_URL:-$DEMIARCH_DEFAULT_REPO_URL}" \
-  DEMIARCH_REF="${DEMIARCH_REF:-$DEMIARCH_DEFAULT_REF}" \
-  DEMIARCH_VERSION="$(tr -d '\n' < "$REPOSITORY_DIRECTORY/core/VERSION")" \
-  DEMIARCH_RELEASE="${DEMIARCH_RELEASE:-}" \
-  DEMIARCH_INSTALLED="$(date -Iseconds)" > /mnt/etc/demiarch/state.conf
+state_args=(
+  DEMIARCH_PROFILE="$DEMIARCH_PROFILE"
+  DEMIARCH_USER="$DEMIARCH_USER"
+  DEMIARCH_SKIP_APPS="$DEMIARCH_SKIP_APPS"
+  DEMIARCH_REPO_URL="${DEMIARCH_REPO_URL:-$DEMIARCH_DEFAULT_REPO_URL}"
+  DEMIARCH_REF="${DEMIARCH_REF:-$DEMIARCH_DEFAULT_REF}"
+)
+if [[ -n $INSTALL_CHANNEL ]]; then
+  state_args[4]=DEMIARCH_REF="${DEMIARCH_REF:-$INSTALL_CHANNEL}"
+  state_args+=(DEMIARCH_CHANNEL="$INSTALL_CHANNEL")
+fi
+state_args+=(
+  DEMIARCH_VERSION="$(tr -d '\n' < "$REPOSITORY_DIRECTORY/core/VERSION")"
+  DEMIARCH_RELEASE="${DEMIARCH_RELEASE:-}"
+  DEMIARCH_SNAPSHOT="${INSTALL_SNAPSHOT:-}"
+  DEMIARCH_MIRRORS="$([[ -n ${INSTALL_SNAPSHOT:-} ]] && echo snapshot || echo live)"
+  DEMIARCH_INSTALLED="$(date -Iseconds)"
+)
+state_text "${state_args[@]}" > /mnt/etc/demiarch/state.conf
 chmod 644 /mnt/etc/demiarch/state.conf
 
 # ──────────────────────────────────────────────────────────────────────────────── bootloader ──
@@ -857,6 +1142,8 @@ chmod 644 /mnt/etc/demiarch/state.conf
 log "Installing the Limine bootloader"
 ROOT_UUID=$(blkid -s UUID -o value "$ROOT")
 MICROCODE_LINE=''
+# The fallback entry below uses the LTS kernel, for when an update leaves the main kernel
+# unable to boot. Limine starts the first entry, so /Arch Linux stays the default.
 # AMD processors: the IOMMU in passthrough mode, or the log fills with AMD-Vi
 # INVALID_DEVICE_REQUEST every few seconds on some boards. See kernel_cmdline_extra.
 KERNEL_EXTRA=$(kernel_cmdline_extra)
@@ -875,6 +1162,13 @@ cp /mnt/usr/share/limine/BOOTX64.EFI /mnt/boot/EFI/BOOT/BOOTX64.EFI   # fallback
   echo "    cmdline: root=UUID=$ROOT_UUID rootflags=subvol=@ rw$KERNEL_EXTRA"
   [[ -n $MICROCODE_LINE ]] && echo "$MICROCODE_LINE"
   echo "    module_path: boot():/initramfs-linux.img"
+  echo
+  echo "/Arch Linux (LTS fallback)"
+  echo "    protocol: linux"
+  echo "    path: boot():/vmlinuz-linux-lts"
+  echo "    cmdline: root=UUID=$ROOT_UUID rootflags=subvol=@ rw$KERNEL_EXTRA"
+  [[ -n $MICROCODE_LINE ]] && echo "$MICROCODE_LINE"
+  echo "    module_path: boot():/initramfs-linux-lts.img"
 } > /mnt/boot/limine.conf
 
 mkdir -p /mnt/etc/pacman.d/hooks
@@ -892,6 +1186,7 @@ Description = Deploying Limine to /boot/EFI/$place after upgrade...
 When = PostTransaction
 Exec = /usr/bin/cp /usr/share/limine/BOOTX64.EFI /boot/EFI/$place/BOOTX64.EFI
 HOOK
+  chmod 0644 "/mnt/etc/pacman.d/hooks/99-limine-${place,,}.hook"
 done
 
 # Limine does not add itself to the firmware boot menu, so register it. Some firmware ignores

@@ -1,25 +1,26 @@
 #!/usr/bin/env bash
 # title: Mode
-# summary: Switch between Standard and Tiling mode
+# summary: Switch between Floating and Tiling mode
 # order: 35
 # menu: no
 # ──────────────────────────────────────────────────────────────────────────────────────────────
-#   demiarch mode                  show the mode: standard or tiling (same as "status")
+#   demiarch mode                  show the mode: floating or tiling (same as "status")
 #   demiarch mode status           show the mode
 #   demiarch mode status --waybar  the mode as JSON for the bar's mode button (custom/mode)
 #   demiarch mode toggle           switch to the other mode
-#   demiarch mode standard         use Standard mode
+#   demiarch mode floating         use Floating mode (standard, its old name, still works)
 #   demiarch mode tiling           use Tiling mode
 #
-# Standard and Tiling are two modes of one desktop with the same six panels. The bar's mode
+# Floating and Tiling are two modes of one desktop with the same six panels. The bar's mode
 # button and Super+Alt+M run "demiarch mode toggle".
 #
-# The choice is kept in ~/.local/state/demiarch/desktop-mode (one word: standard or tiling).
+# The choice is kept in ~/.local/state/demiarch/desktop-mode (one word: floating or tiling; standard, the old name of floating, is read as floating).
 # Without that file the mode is the one the install started with, read from where
-# ~/.config/hypr/mode.lua points (standard/mode.lua or tiling/mode.lua).
+# ~/.config/hypr/mode.lua points (floating/mode.lua or tiling/mode.lua).
 #
 # Switching writes the file and reloads Hyprland, which reads it again (mode-common.lua).
-# Windows floated on the way into Standard mode are then sized to fit their monitor (#65).
+# Windows floated on the way into Floating mode are then sized to fit their monitor (#65).
+# Windows that were floating before the last switch to Tiling go back to where they were (#179).
 # Windows that are already open keep their floating or tiled state through a reload, so they
 # are switched one by one with hyprctl (Hyprland 0.57 Lua dispatchers). Waybar keeps running:
 # the mode button is refreshed with SIGRTMIN+9 (signal 9 in the Waybar config).
@@ -37,7 +38,7 @@ hypr_mode=${XDG_CONFIG_HOME:-$HOME/.config}/hypr/mode.lua
 install_mode() {
   case $(readlink "$hypr_mode" 2>/dev/null || true) in
     */desktops/tiling/*|*/desktops/native/*) echo tiling ;;
-    *)                                      echo standard ;;
+    *)                                      echo floating ;;
   esac
 }
 
@@ -46,7 +47,8 @@ current_mode() {
   local saved=''
   [[ -r $mode_file ]] && saved=$(head -n 1 "$mode_file" | tr -d '[:space:]' || true)
   case $saved in
-    standard|tiling) echo "$saved" ;;
+    floating|standard) echo floating ;;
+    tiling)          echo tiling ;;
     *)               install_mode ;;
   esac
 }
@@ -61,27 +63,30 @@ save_mode() {
 
 in_hyprland() { [[ -n ${HYPRLAND_INSTANCE_SIGNATURE:-} ]] && command -v hyprctl >/dev/null; }
 
-# switch_windows MODE: open windows follow the new mode. Standard floats them, Tiling tiles
+# switch_windows MODE: open windows follow the new mode. Floating floats them, Tiling tiles
 # them. Only windows whose state differs are touched, on every workspace (minimized ones too).
 switch_windows() {
   local mode=$1 action clients address floating want
-  if [[ $mode == standard ]]; then want=true; action='set'; else want=false; action='unset'; fi
+  if [[ $mode == floating ]]; then want=true; action='set'; else want=false; action='unset'; fi
   clients=$(hyprctl clients -j 2>/dev/null) || return 0
   while IFS=$'\t' read -r address floating; do
     [[ $address =~ ^0x[0-9a-fA-F]+$ ]] || continue
     [[ $floating == "$want" ]] && continue
     hyprctl dispatch "hl.dsp.window.float({ action = \"$action\", window = \"address:$address\" })" \
       >/dev/null 2>&1 || true
-  done < <(jq -r '.[] | select(.mapped != false) | "\(.address)\t\(.floating)"' <<< "$clients" 2>/dev/null || true)
+  done < <(jq -r --arg mode "$mode" '.[]
+    | select(.mapped != false)
+    | select($mode != "tiling" or (([(.tags // [])[] | sub("\\*$"; "")] | index("demiarch-minimized")) | not))
+    | "\(.address)\t\(.floating)"' <<< "$clients" 2>/dev/null || true)
   # Windows floated just now get Hyprland's floating size, which for a window that opened
   # tiled is often its requested or tiled size: on a big screen that is huge, and on a scaled
-  # one it can be bigger than the screen (#65). The standard-size rule only sizes windows as
+  # one it can be bigger than the screen (#65). The floating-size rule only sizes windows as
   # they open, so size and place these here.
-  if [[ $mode == standard ]]; then fit_floated_windows "$clients"; fi
+  if [[ $mode == floating ]]; then fit_floated_windows "$clients"; fi
 }
 
 # fit_floated_windows CLIENTS_BEFORE: every window that was tiled before the switch (and is
-# floating now) gets the Standard size, 62% x 68% of its monitor, capped at 1600x1000 logical
+# floating now) gets the Floating size, 62% x 68% of its monitor, capped at 1600x1000 logical
 # px so it stays comfortable on 4K screens, and never bigger than the monitor's work area
 # (logical size, bars excluded). It is centred in the work area; several windows on one
 # monitor cascade 32px down and right. Windows that were already floating, fullscreen, pinned
@@ -129,32 +134,115 @@ fit_floated_windows() {
   done <<< "$plan"
 }
 
+
+# ── floating geometry across mode switches (#179) ─────────────────────────────────────────
+# Leaving Floating for Tiling tiles the windows, and Hyprland forgets where the floating ones
+# were, so coming back to Floating gave every window the default Floating size and place (#65).
+# The floating position and size of each window are saved when leaving Floating, in
+# $XDG_RUNTIME_DIR/demiarch/floating-geometry.json (session state, next to minimize.sh's files),
+# and put back when returning to Floating.
+if [[ -n ${XDG_RUNTIME_DIR:-} ]]; then
+  run_dir=$XDG_RUNTIME_DIR/demiarch
+else
+  run_dir=$state_dir/runtime
+fi
+geometry_file=$run_dir/floating-geometry.json
+
+# save_floating_geometry: snapshot the floating windows before they are tiled. Each later trip
+# out of Floating replaces the snapshot, so windows closed in the meantime drop out. Saved:
+# mapped, floating windows on a normal workspace with a real size. Skipped: tiled windows
+# (they get the default Floating placement when they float), maximized or fullscreen windows
+# (their reported geometry is the screen, not their floating geometry), special workspaces,
+# and windows that were tiled before they were minimized (minimize.sh floats those while they
+# are hidden and lists them in minimized-tiled). Other minimized windows were floating and
+# keep their floating geometry, so they are saved.
+save_floating_geometry() {
+  local clients tiled='[]' snapshot tmp
+  clients=$(hyprctl clients -j 2>/dev/null) || return 0
+  if [[ -r $run_dir/minimized-tiled ]]; then
+    tiled=$(awk 'NF { print $1 }' "$run_dir/minimized-tiled" | jq -R . | jq -sc . 2>/dev/null) || tiled='[]'
+    [[ -n $tiled ]] || tiled='[]'
+  fi
+  snapshot=$(jq -c --argjson tiled "$tiled" '
+    [ .[]
+      | select(.mapped != false and .hidden != true and .floating == true)
+      | select((.fullscreen // 0) == 0)
+      | select(((.workspace.name // "") | startswith("special")) | not)
+      | select((.address // "") | test("^0x[0-9a-fA-F]+$"))
+      | select((.at | type) == "array" and (.size | type) == "array")
+      | select(.address as $a | $tiled | index($a) | not)
+      | { key: .address, value: { x: .at[0], y: .at[1], w: .size[0], h: .size[1] } } ]
+    | from_entries
+    | with_entries(select(
+        ([.value.x, .value.y, .value.w, .value.h] | all(type == "number"))
+        and .value.w > 0 and .value.h > 0))
+  ' <<< "$clients" 2>/dev/null) || return 0
+  [[ -n $snapshot ]] || return 0
+  mkdir -p "$run_dir" 2>/dev/null || return 0
+  tmp=$(mktemp "$geometry_file.XXXXXX" 2>/dev/null) || return 0
+  printf '%s\n' "$snapshot" > "$tmp"
+  mv -f "$tmp" "$geometry_file"
+}
+
+# restore_floating_geometry: after the windows are floating again and the ones that were tiled
+# got the default Floating placement, every window in the snapshot goes back to its saved size
+# and position. Addresses that closed in the meantime are ignored; windows opened in Tiling
+# are not in the snapshot and keep the default placement. Maximized, fullscreen and
+# special-workspace windows are left alone. A missing or corrupt snapshot changes nothing.
+restore_floating_geometry() {
+  local saved clients plan address w h x y
+  [[ -r $geometry_file ]] || return 0
+  saved=$(jq -c 'if type == "object" then . else empty end' "$geometry_file" 2>/dev/null) || return 0
+  [[ -n $saved ]] || return 0
+  clients=$(hyprctl clients -j 2>/dev/null) || return 0
+  plan=$(jq -rn --argjson saved "$saved" '
+    input as $clients
+    | $clients[]
+    | select(.mapped != false and .floating == true and ((.fullscreen // 0) == 0))
+    | select(((.workspace.name // "") | startswith("special")) | not)
+    | .address as $a
+    | select(($a | type) == "string" and ($saved | has($a)))
+    | $saved[$a] as $g
+    | select(($g | type) == "object")
+    | select([$g.x, $g.y, $g.w, $g.h] | all(type == "number"))
+    | select($g.w > 0 and $g.h > 0)
+    | "\($a)\t\($g.w | floor)\t\($g.h | floor)\t\($g.x | floor)\t\($g.y | floor)"
+  ' <<< "$clients" 2>/dev/null) || return 0
+  while IFS=$'\t' read -r address w h x y; do
+    [[ $address =~ ^0x[0-9a-fA-F]+$ && $w =~ ^[0-9]+$ && $h =~ ^[0-9]+$ ]] || continue
+    [[ $x =~ ^-?[0-9]+$ && $y =~ ^-?[0-9]+$ ]] || continue
+    (( w > 0 && h > 0 )) || continue
+    hyprctl dispatch "hl.dsp.window.resize({ x = $w, y = $h, window = \"address:$address\" })" >/dev/null 2>&1 || true
+    hyprctl dispatch "hl.dsp.window.move({ x = $x, y = $y, window = \"address:$address\" })" >/dev/null 2>&1 || true
+  done <<< "$plan"
+}
+
 refresh_bar() {
-  pkill -RTMIN+9 -x -u "$(id -u)" waybar >/dev/null 2>&1 || true
+  pkill -RTMIN+9 -f -u "$(id -u)" "demiarch-bar\.py run" >/dev/null 2>&1 || pkill -RTMIN+9 -x -u "$(id -u)" waybar >/dev/null 2>&1 || true
 }
 
 show_waybar() {
   local mode=$1 other icon
-  if [[ $mode == tiling ]]; then other=standard; icon=$'\uf00a'
-  else other=tiling; icon=$'\uf2d0'; fi
+  # The icons are written as their UTF-8 bytes, not as $'\u...' escapes: bash only decodes
+  # those escapes in a UTF-8 locale, and under LC_ALL=C or POSIX it prints the text \uF00A
+  # instead, so the mode pill would show that text (#232).
+  if [[ $mode == tiling ]]; then other=floating; icon=$'\xef\x80\x8a'   # U+F00A
+  else other=tiling; icon=$'\xef\x8b\x90'; fi                          # U+F2D0
   jq -cn --arg text "$icon" --arg class "$mode" \
     --arg tooltip "Desktop: $mode. Switch to $other (Super+Alt+M)" \
     '{text: $text, class: $class, tooltip: $tooltip}'
 }
 
 apply_mode() {
-  local mode=$1
+  local mode=$1 previous
+  previous=$(current_mode)
   save_mode "$mode"
   if in_hyprland; then
+    # Before the reload and before the windows are tiled, while they still sit where they were.
+    if [[ $previous == floating && $mode == tiling ]]; then save_floating_geometry; fi
     hyprctl reload >/dev/null 2>&1 || warn "Hyprland did not reload; the new mode starts at the next login"
     switch_windows "$mode"
-    # Tags survive a reload, so windows minimized in Standard would show up tiled in Tiling
-    # and disappear again on the way back. Un-minimize them when switching to Tiling.
-    if [[ $mode == tiling ]]; then
-      minimize_sh=${XDG_CONFIG_HOME:-$HOME/.config}/hypr/minimize.sh
-      [[ -x $minimize_sh ]] || minimize_sh=$DEMIARCH_ROOT/desktops/shared/hypr/minimize.sh
-      [[ -x $minimize_sh ]] && "$minimize_sh" clear-all >/dev/null 2>&1 || true
-    fi
+    if [[ $previous == tiling && $mode == floating ]]; then restore_floating_geometry; fi
   fi
   refresh_bar
   echo "$mode"
@@ -179,8 +267,9 @@ main() {
     status)
       if (( waybar )); then show_waybar "$current"; else echo "$current"; fi ;;
     toggle)
-      if [[ $current == tiling ]]; then apply_mode standard; else apply_mode tiling; fi ;;
-    standard|tiling)
+      if [[ $current == tiling ]]; then apply_mode floating; else apply_mode tiling; fi ;;
+    floating|standard|tiling)
+      [[ $cmd != standard ]] || cmd=floating
       if [[ $cmd == "$current" && -f $mode_file ]]; then
         refresh_bar
         echo "$cmd"

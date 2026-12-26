@@ -3,9 +3,13 @@
 # the colors from it, and every program that follows matugen recolors (Hyprland borders, Ghostty,
 # the bar, notifications, the launcher, the Brave Origin toolbar).
 #
-#   wallpaper.sh start        at login: the next wallpaper from the folder, or, with an empty
-#                             folder, the demiArch default wallpaper and its colors
-#   wallpaper.sh next [DIR]   show the next wallpaper and take its colors (Super+Alt+B)
+#   wallpaper.sh start        at login: the next wallpaper in rotation (enabled/), or, with none
+#                             in rotation, the active wallpaper and its colors again; with
+#                             nothing recorded yet, a wallpaper from a flat folder, else the
+#                             demiArch default wallpaper and its colors
+#   wallpaper.sh next [DIR]   show the next wallpaper in rotation (DIR/enabled) and take its
+#                             colors; with none in rotation, show the active wallpaper again
+#                             and take its colors again (Super+Alt+B)
 #   wallpaper.sh set FILE     show one specific picture or video and take its colors
 #   wallpaper.sh screen       take the colors from a picture of the screen (Super+Alt+C)
 #   wallpaper.sh colors FILE  take the colors from one picture or video
@@ -16,7 +20,10 @@
 # is installed; without it a video shows its first frame). When an enabled/ subfolder exists,
 # rotation picks only from enabled/ so toggled-off wallpapers stay in the library folder without
 # being deleted (managed by wallpaper-manager.sh). Each wallpaper in rotation is shown once before
-# any repeats. A different folder: wallpaper.sh next /some/folder. The default wallpaper is
+# any repeats. Super+Alt+B only uses wallpapers in enabled/; with none there it refreshes the
+# active wallpaper instead (#193). Login (start) picks from the folder itself only when there is
+# no enabled/ folder and no active wallpaper is recorded yet. A different folder:
+# wallpaper.sh next /some/folder. The default wallpaper is
 # ~/.config/hypr/wallpapers/demiarch-default.jpg; your own folder is never written to.
 set -uo pipefail
 
@@ -26,6 +33,19 @@ default=${XDG_CONFIG_HOME:-$HOME/.config}/hypr/wallpapers/demiarch-default.jpg
 state=${XDG_STATE_HOME:-$HOME/.local/state}/demiarch
 cache=${XDG_CACHE_HOME:-$HOME/.cache}/demiarch
 mkdir -p "$state" "$cache"
+
+# One wallpaper change at a time (#160). A swap, a Wallpaper Manager apply, login, and the
+# recolor at the end of demiarch update (theme) can overlap. Without a lock, two switches each
+# see the other's renderer as new and leave both running, and a slower earlier matugen run can
+# finish last and paint the previous wallpaper's colors over the new one's. The lock is fd 9;
+# wallpaper renderers and background jobs close it so they never keep it held.
+lock_wallpaper() {
+  command -v flock >/dev/null 2>&1 || return 0
+  exec 9>"$state/wallpaper.lock" || return 0
+  flock -w 60 9 || true
+}
+
+protected_signals=0
 
 say() { notify-send -a demiArch "Wallpaper" "$1" 2>/dev/null || echo "$1" >&2; }
 
@@ -39,22 +59,62 @@ is_video() {
 extract_frame() {
   local file=$1 out=$2
   command -v ffmpeg >/dev/null || return 1
-  ffmpeg -nostdin -y -loglevel error -i "$file" -vframes 1 -q:v 2 "$out"
+  ffmpeg -nostdin -y -loglevel error -i "$file" -vframes 1 -q:v 2 "$out" </dev/null
+}
+
+# run_matugen FRAME: run matugen in its own session with /dev/null stdio, so closing or killing
+# whatever started wallpaper.sh (or breaking its pipes) cannot kill matugen partway through its
+# templates (#160, #192). Close fd 9 so no post_hook daemon can leak the lock, while this shell
+# holds fd 9 until matugen finishes. Restore TERM inside the detached session so timeout(1) in
+# matugen post_hooks still works.
+run_matugen() {
+  local frame=$1
+  if command -v setsid >/dev/null 2>&1; then
+    setsid -w bash -c '
+      exec 9>&- 2>/dev/null || true
+      trap "" HUP INT PIPE
+      trap - TERM
+      exec matugen image "$1" --source-color-index 0 </dev/null >/dev/null 2>&1
+    ' _ "$frame"
+  else
+    (
+      exec 9>&- 2>/dev/null || true
+      trap '' HUP INT PIPE
+      trap - TERM
+      exec matugen image "$frame" --source-color-index 0 </dev/null >/dev/null 2>&1
+    )
+  fi
 }
 
 # colors FILE: one frame of FILE (a picture, or a video's first frame) through matugen.
 colors() {
-  local file=$1 frame=$cache/wallpaper-frame.jpg
+  local file=$1 frame=$cache/wallpaper-frame.jpg rc=0 restore=0
+  if (( ! protected_signals )); then
+    protected_signals=1
+    restore=1
+    trap '' HUP INT TERM PIPE
+  fi
   if is_video "$file"; then
-    extract_frame "$file" "$frame" || return 1
+    extract_frame "$file" "$frame" || rc=1
   else
     case ${file,,} in
       *.png|*.jpg|*.jpeg|*.webp) frame=$file ;;
-      *) extract_frame "$file" "$frame" || return 1 ;;
+      *) extract_frame "$file" "$frame" || rc=1 ;;
     esac
   fi
-  command -v matugen >/dev/null || { say "matugen is not installed: demiarch converge adds it"; return 1; }
-  matugen image "$frame" --source-color-index 0 >/dev/null
+  if (( rc == 0 )); then
+    if command -v matugen >/dev/null; then
+      run_matugen "$frame" || rc=$?
+    else
+      say "matugen is not installed: demiarch converge adds it"
+      rc=1
+    fi
+  fi
+  if (( restore )); then
+    protected_signals=0
+    trap - HUP INT TERM PIPE
+  fi
+  return "$rc"
 }
 
 # screen: a picture of the screen under the mouse, then its colors.
@@ -131,7 +191,8 @@ launch() {
   # Not in this shell: it ignores HUP/INT/TERM during the switch, and a renderer would inherit
   # that and ignore the TERM that stops it later. The subshell puts the defaults back.
   (
-  trap - HUP INT TERM
+  trap - HUP INT TERM PIPE
+  exec 9>&- 2>/dev/null || true
   if [[ -z ${WALLPAPER_NO_SYSTEMD:-} ]] && command -v systemd-run >/dev/null \
       && [[ -n ${XDG_RUNTIME_DIR:-} && -S $XDG_RUNTIME_DIR/systemd/private ]]; then
     systemd-run --user --quiet --collect "$@" >/dev/null 2>&1 && return 0
@@ -155,8 +216,12 @@ new_renderer() {
 # ignored until it is done). Returns 1, leaving the old wallpaper and wallpaper-current alone,
 # when the new renderer does not start.
 show() {
-  local file=$1 old new='' image='' frame_tmp rc=0
-  trap '' HUP INT TERM
+  local file=$1 old new='' image='' frame_tmp rc=0 restore=0
+  if (( ! protected_signals )); then
+    protected_signals=1
+    restore=1
+    trap '' HUP INT TERM PIPE
+  fi
   old=$(renderer_pids)
   wait_for_monitor
   if is_video "$file" && command -v mpvpaper >/dev/null; then
@@ -174,7 +239,10 @@ show() {
       else
         rm -f "$frame_tmp"
         say "Could not show ${file##*/}: the wallpaper on screen stays as it was."
-        trap - HUP INT TERM
+        if (( restore )); then
+          protected_signals=0
+          trap - HUP INT TERM PIPE
+        fi
         return 1
       fi
     else
@@ -198,23 +266,60 @@ show() {
     say "Could not show ${file##*/}: the wallpaper on screen stays as it was."
     rc=1
   fi
-  trap - HUP INT TERM
+  if (( restore )); then
+    protected_signals=0
+    trap - HUP INT TERM PIPE
+  fi
   return $rc
 }
 
-# apply FILE: show FILE, then take its colors.
+# apply FILE: show FILE, then take its colors. Signals stay ignored across both phases so a
+# caller closing or crashing after show() cannot interrupt colors() / matugen (#160, #192).
 apply() {
-  show "$1" || return 1
-  colors "$1" || true
+  local rc=0 restore=0
+  if (( ! protected_signals )); then
+    protected_signals=1
+    restore=1
+    trap '' HUP INT TERM PIPE
+  fi
+  if show "$1"; then
+    colors "$1" || true
+  else
+    rc=1
+  fi
+  if (( restore )); then
+    protected_signals=0
+    trap - HUP INT TERM PIPE
+  fi
+  return "$rc"
 }
 
-next() {
-  local dir=${1:-$folder} file
-  if ! file=$(pick "$dir"); then
-    [[ -f $default ]] || { say "No wallpapers in $dir yet. Add pictures there, then press Super+Alt+B."; return 1; }
+# refresh_active: show the wallpaper recorded as current again and take its colors again (#193).
+# When nothing is recorded yet, or the recorded file is gone, the demiArch default wallpaper is
+# used; with no default either, nothing changes and the command still succeeds.
+refresh_active() {
+  local file
+  file=$(head -n 1 "$state/wallpaper-current" 2>/dev/null || true)
+  if [[ -z $file || ! -f $file ]]; then
     file=$default
   fi
+  [[ -f $file ]] || return 0
   apply "$file"
+}
+
+# next DIR: Super+Alt+B and the Wallpaper Manager's "Next in Rotation" (#193). Wallpapers in
+# rotation are the ones in DIR/enabled. With one or more there, show the next of them (one
+# re-applies itself). With none there, or no enabled/ folder at all, refresh the active
+# wallpaper and its colors instead of picking a wallpaper that is not in rotation.
+next() {
+  local dir=${1:-$folder} file
+  dir=${dir%/}
+  [[ -n $dir ]] || dir=/
+  if [[ -d $dir/enabled ]] && file=$(pick "$dir"); then
+    apply "$file"
+    return
+  fi
+  refresh_active
 }
 
 # browser: matugen has written the toolbar color to ~/.local/state/demiarch/brave-color. A root
@@ -230,17 +335,33 @@ browser() {
     grep -qi "#$hex" "$policy" 2>/dev/null && break
     sleep 0.25
   done
-  brave-origin --refresh-platform-policy --no-startup-window </dev/null >/dev/null 2>&1 &
+  9>&- brave-origin --refresh-platform-policy --no-startup-window </dev/null >/dev/null 2>&1 &
   return 0
 }
 
 case ${1:-next} in
+  start|next|set|screen|colors|theme) lock_wallpaper ;;
+esac
+
+case ${1:-next} in
   start)
     mkdir -p "$folder"
-    if file=$(pick "$folder"); then
+    # The wallpaper recorded as active, if it is still there.
+    current=$(head -n 1 "$state/wallpaper-current" 2>/dev/null || true)
+    if [[ -d $folder/enabled ]] && file=$(pick "$folder"); then
+      # Wallpapers in rotation: the next one.
+      apply "$file"
+    elif [[ -n $current && -f $current ]]; then
+      # Nothing in rotation, whether enabled/ is empty or was never created (no wallpaper was
+      # ever toggled into rotation): keep the active wallpaper and its colors, like next does
+      # (#193). Without this, a missing enabled/ made pick fall back to the library folder and
+      # replace the chosen wallpaper on every login.
+      refresh_active
+    elif [[ ! -d $folder/enabled ]] && file=$(pick "$folder"); then
+      # A flat folder with nothing recorded yet: pick from the folder.
       apply "$file"
     elif [[ -f $default ]]; then
-      # Nothing in the folder yet: the demiArch default wallpaper and its colors.
+      # Nothing to show yet: the demiArch default wallpaper and its colors.
       apply "$default"
     else
       # No default either: give the desktop a moment to draw, then use the screen.

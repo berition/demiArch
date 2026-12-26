@@ -8,7 +8,7 @@
 # config into ~/.config. The hardware layer (~/.config/hypr/hardware.lua) is generated here
 # from detected hardware and is not part of the repo.
 #
-#   standard  Windows-style: floating windows, Alt+Tab, a taskbar along the bottom (default)
+#   floating  Windows-style: floating windows, Alt+Tab, a taskbar along the bottom (default)
 #   tiling    PSY's keyboard-driven tiling Hyprland, with a top bar Super+Shift+B hides
 #   none      no desktop at all (handled by the installer; there is no folder)
 #
@@ -196,9 +196,12 @@ managed_text() {
 }
 
 # desktop_profile_name NAME: the current name of a profile. native was the tiling desktop.
+# hyprland, the installer's name for the desktop, means floating. "standard", the old name of
+# the floating mode, still works and means floating.
 desktop_profile_name() {
   case $1 in
     native) printf 'tiling' ;;
+    hyprland|standard) printf 'floating' ;;
     *)      printf '%s' "$1" ;;
   esac
 }
@@ -217,8 +220,16 @@ desktop_profile_modules() { desktop_profile_get "$1" modules; }
 # The default apps a person may turn off. Everything else in a profile is part of the desktop.
 # DEMIARCH_SKIP_APPS (words or commas, from the installer's apps page or the environment, and
 # kept in /etc/demiarch/state.conf so demiarch update does not bring them back) names the ones
-# to leave out. All of them are on by default.
+# to leave out. On an installed machine, none left out means all of them.
 DEMIARCH_OPTIONAL_APPS="brave-origin grok-bot nautilus btop nvim spotify vesktop steam"
+
+# A new install leaves these out unless they are chosen (#183): Brave Origin, Files, btop and
+# Neovim start on; Grok Bot, Spotify, Vesktop and Steam start off, so nothing that needs a
+# login is installed by default. The installer uses this only when DEMIARCH_SKIP_APPS is not
+# set. On an installed machine a missing DEMIARCH_SKIP_APPS in state.conf still means every
+# app, so installs from before this keep what they have.
+# shellcheck disable=SC2034  # used by install.sh and wizard.sh
+DEMIARCH_DEFAULT_OFF_APPS="grok-bot spotify vesktop steam"
 
 # desktop_skipped_apps: the optional apps turned off, one word each (unknown names ignored).
 desktop_skipped_apps() {
@@ -418,6 +429,39 @@ desktop_link_profile() {
   done
 }
 
+# desktop_remove_retired_links: links earlier versions put in ~/.config for files that are
+# gone now (the rofi configs, the rofi backdrop and anchor helpers, and the Waybar config,
+# style and helpers that only Waybar read). Only a symlink of ours, one that points into the
+# toolbox at that retired file, is removed; a file or a link of the person's own stays.
+desktop_remove_retired_links() {
+  local home dest target retired
+  home=$(config_home)
+  for retired in \
+    hypr/rofi-anchor.sh:desktops/shared/hypr/rofi-anchor.sh \
+    hypr/rofi-backdrop.sh:desktops/shared/hypr/rofi-backdrop.sh \
+    hypr/rofi-backdrop.py:desktops/shared/hypr/rofi-backdrop.py \
+    waybar/config.jsonc:desktops/shared/waybar/config.jsonc \
+    waybar/style.css:desktops/shared/waybar/style.css \
+    waybar/appmenu-slot.sh:desktops/shared/waybar/appmenu-slot.sh \
+    waybar/clock-cards.sh:desktops/shared/waybar/clock-cards.sh \
+    waybar/clock-locale.sh:desktops/shared/waybar/clock-locale.sh \
+    rofi/config.rasi:desktops/shared/rofi/config.rasi \
+    rofi/theme.rasi:desktops/shared/rofi/theme.rasi \
+    matugen/templates/rofi.rasi:desktops/shared/matugen/templates/rofi.rasi; do
+    dest=$home/.config/${retired%%:*}
+    [[ -L $dest ]] || continue
+    target=$(readlink "$dest")
+    [[ $target == "$DEMIARCH_ROOT"/${retired#*:} ]] || continue
+    MANAGED_CHANGED=$(( MANAGED_CHANGED + 1 ))
+    if [[ -n ${DEMIARCH_DRY_RUN:-} ]]; then
+      printf 'would remove %s (its file is gone)\n' "$dest"
+    else
+      rm -f "$dest"
+      printf 'removed %s (its file is gone)\n' "$dest"
+    fi
+  done
+}
+
 # desktop_link_settings_apps: the shared registry of built-in demiArch settings apps
 # (core/desktops/shared/settings-apps/demiarch-ID.desktop, demiArch #33 and #34). Each entry is
 # linked into the account's ~/.local/share/applications, where the main app launcher (rofi
@@ -449,15 +493,15 @@ desktop_link_settings_apps() {
   done
 }
 
-# desktop_mode_migrate NAME: Standard and Tiling are two modes of one desktop, and the mode in
+# desktop_mode_migrate NAME: Floating and Tiling are two modes of one desktop, and the mode in
 # use is kept in the account's ~/.local/state/demiarch/desktop-mode ("demiarch mode" writes it).
 # An install from before that file existed has its choice only in where ~/.config/hypr/mode.lua
 # points, so before the links change that choice is saved there, and never over an existing
-# file. When a desktop was asked for by name (converge --profile standard|tiling, passed on as
+# file. When a desktop was asked for by name (converge --profile floating|tiling, passed on as
 # DEMIARCH_PROFILE_EXPLICIT=1) the saved mode becomes that desktop's mode.
 desktop_mode_migrate() {
   local name=$1 home file target previous='' user group
-  [[ $name == standard || $name == tiling ]] || return 0
+  [[ $name == floating || $name == tiling ]] || return 0
   home=$(config_home)
   # The same place "demiarch mode" and mode-common.lua use.
   file=${XDG_STATE_HOME:-$home/.local/state}/demiarch/desktop-mode
@@ -475,10 +519,23 @@ desktop_mode_migrate() {
     echo "saved the desktop mode $name in $file"
     return 0
   fi
-  [[ -e $file ]] && return 0
+  if [[ -e $file ]]; then
+    # An install from before the rename may have saved the old name "standard": it is Floating now.
+    [[ $(head -n 1 "$file" | tr -d '[:space:]') == standard ]] || return 0
+    if [[ -n ${DEMIARCH_DRY_RUN:-} ]]; then
+      echo "would rename the saved desktop mode standard to floating in $file"
+      return 0
+    fi
+    printf '%s\n' floating > "$file"
+    if [[ $EUID -eq 0 ]]; then
+      user=$(config_user); group=$(id -gn "$user"); chown "$user:$group" "$file"
+    fi
+    echo "renamed the saved desktop mode standard to floating in $file"
+    return 0
+  fi
   target=$(readlink "$home/.config/hypr/mode.lua" 2>/dev/null) || return 0
   case $target in
-    */desktops/standard/*)                   previous=standard ;;
+    */desktops/floating/*|*/desktops/standard/*) previous=floating ;;
     */desktops/tiling/*|*/desktops/native/*) previous=tiling ;;
     *) return 0 ;;
   esac
@@ -502,6 +559,7 @@ desktop_apply() {
   name=$(desktop_profile_name "$name")
   desktop_mode_migrate "$name"
   desktop_link_profile "$name"
+  desktop_remove_retired_links
   desktop_link_settings_apps
   desktop_write_machine
 }
@@ -559,15 +617,55 @@ desktop_session_env() {
   managed_text "$dest/usr/local/bin/demiarch-session" 755 <<'EOF'
 #!/bin/bash
 # Start Hyprland with the graphics settings detected for this computer.
+#
+# ly sends a Wayland session's standard output to its session log, but leaves standard error
+# on the login terminal. On logout Xwayland then prints harmless lines there, such as xkbcomp
+# warnings and "(EE) could not connect to wayland server". Both streams go to the journal
+# instead (systemd-cat -t demiarch-hyprland), or to a log file when the journal cannot be
+# reached. The wrapper then replaces itself with Hyprland, so the session keeps the same
+# process id, signals and exit status. Standard input stays on the terminal.
 set -a
 # shellcheck disable=SC1091
 [[ -f /etc/demiarch/session.env ]] && source /etc/demiarch/session.env
 set +a
-if [[ -x /usr/bin/start-hyprland ]]; then exec /usr/bin/start-hyprland
-else exec /usr/bin/Hyprland
+
+# journal_takes_logs: systemd-cat is installed and can reach the journal. Without a journal it
+# fails and prints an error, which would land on the terminal, so it is tried once quietly.
+journal_takes_logs() {
+  command -v systemd-cat >/dev/null 2>&1 || return 1
+  systemd-cat -t demiarch-hyprland </dev/null >/dev/null 2>&1
+}
+
+# session_log_file: the fallback log, STATE/demiarch/session.log, where STATE is
+# XDG_STATE_HOME or HOME/.local/state. Printed when its folder can be made and written to.
+session_log_file() {
+  local state=${XDG_STATE_HOME:-}
+  if [[ -z $state ]]; then
+    [[ -n ${HOME:-} ]] || return 1
+    state=${HOME:-}/.local/state
+  fi
+  mkdir -p -- "$state/demiarch" 2>/dev/null || return 1
+  [[ -w $state/demiarch ]] || return 1
+  printf '%s\n' "$state/demiarch/session.log"
+}
+
+if journal_takes_logs; then
+  # The process substitution keeps running after the exec below and passes everything on.
+  exec > >(exec systemd-cat -t demiarch-hyprland) 2>&1
+elif log_file=$(session_log_file) && [[ -n $log_file ]]; then
+  exec >>"$log_file" 2>&1
+fi
+
+if [[ -x /usr/bin/start-hyprland ]]; then exec /usr/bin/start-hyprland "$@"
+else exec /usr/bin/Hyprland "$@"
 fi
 EOF
-  managed_text "$dest/usr/share/wayland-sessions/demiarch-hyprland.desktop" 644 <<'EOF'
+  desktop_hyprland_entry | managed_text "$dest/usr/share/wayland-sessions/demiarch-hyprland.desktop" 644
+}
+
+# desktop_hyprland_entry: the login screen entry that starts demiArch's Hyprland session.
+desktop_hyprland_entry() {
+  cat <<'EOF'
 [Desktop Entry]
 Name=Hyprland
 Comment=demiArch desktop
@@ -578,10 +676,10 @@ EOF
 }
 
 # desktop_install_hyprland: what the hyprland module runs after its packages are in place.
-# Without DEMIARCH_PROFILE it puts the standard desktop in place.
+# Without DEMIARCH_PROFILE it puts the floating desktop in place.
 desktop_install_hyprland() {
   local profile
-  profile=$(desktop_profile_name "${DEMIARCH_PROFILE:-standard}")
+  profile=$(desktop_profile_name "${DEMIARCH_PROFILE:-floating}")
   [[ $profile == none ]] && return 0
   desktop_apply "$profile"
   desktop_nvidia_modeset
@@ -677,12 +775,14 @@ desktop_cursor_setup() {
 # desktop_ly_setup: a TUI login that offers the Hyprland session.
 # Arch's ly package ships ly@.service. Upstream and the ArchWiki enable it on tty2 and
 # disable getty@tty2.service, because both would otherwise own that TTY. Sessions in
-# /usr/share/wayland-sessions (including demiarch-hyprland.desktop) are picked up automatically.
+# /usr/share/wayland-sessions also holds the hyprland package's own entries, so the config
+# points ly at /etc/ly/wayland-sessions instead, which holds only demiarch-hyprland.desktop.
 desktop_ly_setup() {
   local src=$DEMIARCH_ROOT/packages/ly/config.ini
   [[ -f $src ]] || die "missing the default ly config: $src"
   # The violet colormix login, in the wallpaper palette.
   managed_file "$src" "$DEMIARCH_DESTDIR/etc/ly/config.ini" 644
+  desktop_ly_sessions
   # ly@tty2.service already Conflicts= with getty on the same TTY; disabling getty avoids a
   # race. Disable a leftover sddm unit if an older install still has it, so only ly greets.
   desktop_disable_unit getty@tty2.service
@@ -690,6 +790,34 @@ desktop_ly_setup() {
     desktop_disable_unit sddm.service
   fi
   desktop_quiet_console
+}
+
+# desktop_ly_sessions: the folder ly reads its Wayland sessions from, holding only
+# demiarch-hyprland.desktop. /usr/share/wayland-sessions also has the hyprland package's
+# hyprland.desktop and hyprland-uwsm.desktop, and package upgrades put those back, so ly is
+# pointed here instead and lists one Hyprland (#236). Anything else in the folder is removed,
+# and a link or file in its place is replaced by the folder. The entry in
+# /usr/share/wayland-sessions stays, for other login screens and for detecting the desktop.
+desktop_ly_sessions() {
+  local dir=$DEMIARCH_DESTDIR/etc/ly/wayland-sessions entry
+  if [[ -L $dir || ( -e $dir && ! -d $dir ) ]]; then
+    if [[ -n ${DEMIARCH_DRY_RUN:-} ]]; then
+      printf 'would replace %s with a folder\n' "$dir"
+    else
+      managed_backup "$dir"
+    fi
+  fi
+  desktop_hyprland_entry | managed_text "$dir/demiarch-hyprland.desktop" 644
+  [[ -d $dir && ! -L $dir ]] || return 0
+  while IFS= read -r -d '' entry; do
+    [[ ${entry##*/} != demiarch-hyprland.desktop ]] || continue
+    if [[ -n ${DEMIARCH_DRY_RUN:-} ]]; then
+      printf 'would remove %s\n' "$entry"
+      continue
+    fi
+    as_root rm -rf -- "$entry"
+    printf 'removed %s\n' "$entry"
+  done < <(find "$dir" -mindepth 1 -maxdepth 1 -print0)
 }
 
 # desktop_quiet_console: kernel messages (an AMD-Vi or USB notice, say) stay in the journal
@@ -864,7 +992,7 @@ desktop_colors_setup() {
   local user home pair src dst
   user=$(config_user)
   home=$(config_home "$user")
-  for pair in waybar/colors.css waybar/mark.svg swaync/colors.css rofi/colors.rasi ghostty/matugen; do
+  for pair in waybar/colors.css waybar/mark.svg swaync/colors.css ghostty/matugen; do
     src=$DEMIARCH_ROOT/desktops/shared/$pair dst=$home/.config/$pair
     [[ -e $dst ]] && continue
     if [[ -n ${DEMIARCH_DRY_RUN:-} ]]; then echo "would write the first $dst"; continue; fi
@@ -891,6 +1019,62 @@ desktop_colors_setup() {
     ensure_user_dir "$home/.config/gtk-4.0"
     ensure_user_dir "$home/.config/gtk-3.0"
   fi
+  # Dark GTK menus and file pickers, also for programs that do not see gsettings (#189).
+  desktop_gtk_dark_settings "$home"
+}
+
+# desktop_gtk_dark_settings HOME: GTK 3 and GTK 4 programs prefer the dark theme, also when they
+# start outside the session's gsettings (the xdg-desktop-portal-gtk file chooser, a program
+# started before the login set Adwaita-dark) (#189). ~/.config/gtk-3.0/settings.ini gets
+# gtk-theme-name=Adwaita-dark and gtk-application-prefer-dark-theme=1, and
+# ~/.config/gtk-4.0/settings.ini gets gtk-application-prefer-dark-theme=1, each only when the
+# file does not set that key yet. A theme or dark preference set by hand stays, and other
+# settings (the icon theme, #89) stay as they are. Runs on install and on every converge.
+desktop_gtk_dark_key() {
+  local file=$1 key=$2 value=$3 tmp real
+  if [[ -e $file || -L $file ]]; then
+    if grep -qiE "^[[:space:]]*${key}[[:space:]]*=" "$file" 2>/dev/null; then
+      return 0
+    fi
+    if [[ -n ${DEMIARCH_DRY_RUN:-} ]]; then
+      echo "would add ${key}=${value} to $file"
+      return 0
+    fi
+    # Edit a linked file in place of its target, so the link stays.
+    real=$(readlink -f "$file")
+    tmp=$(mktemp "${TMPDIR:-/tmp}/demiarch-gtk.XXXXXX") || return 0
+    if grep -qiE '^[[:space:]]*\[Settings\][[:space:]]*$' "$real"; then
+      awk -v line="${key}=${value}" '
+        { print }
+        !done && tolower($0) ~ /^[[:space:]]*\[settings\][[:space:]]*$/ {
+          print line; done = 1
+        }' "$real" > "$tmp"
+    else
+      { printf '[Settings]\n%s=%s\n' "$key" "$value"; cat "$real"; } > "$tmp"
+    fi
+    cat "$tmp" > "$real" && rm -f "$tmp"
+    return 0
+  fi
+  if [[ -n ${DEMIARCH_DRY_RUN:-} ]]; then
+    echo "would write $file with ${key}=${value}"
+    return 0
+  fi
+  ensure_user_dir "$(dirname "$file")"
+  printf '[Settings]\n%s=%s\n' "$key" "$value" > "$file"
+  chmod 644 "$file"
+  if [[ $EUID -eq 0 ]]; then
+    chown "$(config_user):$(id -gn "$(config_user)")" "$file"
+  fi
+  return 0
+}
+
+desktop_gtk_dark_settings() {
+  local home=$1 gtk3 gtk4
+  gtk3=$home/.config/gtk-3.0/settings.ini
+  gtk4=$home/.config/gtk-4.0/settings.ini
+  desktop_gtk_dark_key "$gtk3" gtk-theme-name Adwaita-dark
+  desktop_gtk_dark_key "$gtk3" gtk-application-prefer-dark-theme 1
+  desktop_gtk_dark_key "$gtk4" gtk-application-prefer-dark-theme 1
 }
 
 # ────────────────────────────────────────────────────────────────────────── hyprland plugins ──
@@ -901,12 +1085,13 @@ desktop_colors_setup() {
 #   - demiarch update / converge / rebuild builds the ones that are missing or stale (a plugin is
 #     stale when its commit, the Hyprland commit or ABI, or the headers' package versions changed);
 #   - at login the ones that match the running Hyprland are loaded, the others are skipped with a
-#     notification. Login never builds and never waits.
-# Until they are built the desktop works the same, just without them: plugins.lua and the standard
+#     notification. Login never builds and never waits, except the first login after a fresh install,
+#     which builds them first (desktops/shared/hypr/first-login.sh, #144).
+# Until they are built the desktop works the same, just without them: plugins.lua and the floating
 # title bars only apply their settings when the plugin is loaded.
 desktop_plugins_setup() {
   local profile script user home
-  profile=$(desktop_profile_name "${DEMIARCH_PROFILE:-standard}")
+  profile=$(desktop_profile_name "${DEMIARCH_PROFILE:-floating}")
   [[ $profile == none ]] && return 0
   script=$DEMIARCH_ROOT/desktops/shared/hypr/plugins.sh
   if [[ -n ${DEMIARCH_DRY_RUN:-} ]]; then
@@ -920,7 +1105,13 @@ desktop_plugins_setup() {
   user=$(config_user); home=$(config_home "$user")
   desktop_plugins_leave_hyprpm "$user" "$home"
   if systemd-detect-virt -q --chroot 2>/dev/null; then
-    echo "the Hyprland plugins are built by the first demiarch update on the installed system"
+    echo "the Hyprland plugins are built at the first login on the installed system"
+    # A fresh install: first-login.sh may show its "Setting up" screen on the first login. An
+    # install that gets first-login.sh through an update never gets this marker (#144).
+    if ensure_user_dir "$home/.local/state/demiarch" 2>/dev/null; then
+      : > "$home/.local/state/demiarch/first-login-fresh"
+      chown "$user:$(id -gn "$user")" "$home/.local/state/demiarch/first-login-fresh" 2>/dev/null || true
+    fi
     return 0
   fi
   log "Building the Hyprland plugins as $user (no password needed)"
@@ -957,6 +1148,313 @@ desktop_plugins_leave_hyprpm() {
   rm -rf --one-file-system -- "$dir"
 }
 
+
+# ─────────────────────────────────────────────────────────────── live session refresh (#223) ──
+# desktop_refresh_live_session: after converge has put the desktop config in place, a running
+# Hyprland session still has the old Waybar (its rendered config is written when Waybar starts),
+# and a daemon added to autostart, such as "config-errors.sh watch", is not running until the
+# next login. When DEMIARCH_USER has an active Hyprland session, restart Waybar with
+# "bar.sh restart" and start "config-errors.sh watch".
+#
+# Both are started by Hyprland itself (hyprctl dispatch hl.dsp.exec_cmd), not spawned under
+# runuser. A process started by runuser lands in a seatless background logind session, and
+# everything Waybar later launches (power.sh: Restart, Shut down, Sleep) inherits it, where
+# polkit refuses the logind actions (#284). hyprctl only asks the compositor, so it is
+# short-lived and may run through runuser; the command Hyprland starts inherits the active
+# seat0 session. The session environment is found under /run/user/UID, also when sudo or
+# runuser stripped it, and handed to hyprctl and, with env, to the started command. The watcher
+# keeps its own single-instance lock, so starting it again does nothing.
+# Does nothing on a dry run, with DEMIARCH_DESTDIR, with --skip-configs, without a desktop,
+# when the account has no running Hyprland, or when hyprctl is missing. It never starts these
+# daemons directly, and never fails converge.
+
+# desktop_lua_quote STRING: STRING as a Lua double-quoted string for hyprctl dispatch.
+desktop_lua_quote() {
+  local s=$1
+  s=${s//\\/\\\\}
+  s=${s//\"/\\\"}
+  s=${s//$'\n'/\\n}
+  printf '"%s"' "$s"
+}
+
+desktop_refresh_live_session() {
+  local user home uid runtime='' run_root inst newest='' sig='' wayland='' bar errors limit
+  local bar_failed='' watch_failed=''
+  local -a session=() prefix=() start_env=()
+  [[ -z ${DEMIARCH_DRY_RUN:-} && -z ${DEMIARCH_DESTDIR:-} && -z ${DEMIARCH_SKIP_CONFIGS:-} ]] || return 0
+  [[ ${DEMIARCH_PROFILE:-} != none ]] || return 0
+  user=${DEMIARCH_USER:-}
+  [[ -n $user ]] || return 0
+  home=$(getent passwd "$user" 2>/dev/null | cut -d: -f6) || return 0
+  [[ -n $home && -d $home ]] || return 0
+  uid=$(id -u "$user" 2>/dev/null) || return 0
+  # Only root (sudo demiarch update) or the account itself may act in its session.
+  if [[ $EUID -ne 0 && $(id -u) != "$uid" ]]; then return 0; fi
+
+  run_root=${DEMIARCH_RUN_USER_ROOT:-/run/user}
+  if [[ -d $run_root/$uid ]]; then
+    runtime=$run_root/$uid
+  elif [[ -n ${XDG_RUNTIME_DIR:-} && -d $XDG_RUNTIME_DIR && $(stat -c %u "$XDG_RUNTIME_DIR" 2>/dev/null) == "$uid" ]]; then
+    runtime=$XDG_RUNTIME_DIR
+  fi
+  [[ -n $runtime && -d $runtime/hypr ]] || return 0
+
+  # An active session: a Hyprland instance of this account that still has its socket.
+  sig=${HYPRLAND_INSTANCE_SIGNATURE:-}
+  if [[ -n $sig ]] && ! [[ -S $runtime/hypr/$sig/.socket.sock || -S $runtime/hypr/$sig/.socket2.sock ]]; then
+    sig=''
+  fi
+  if [[ -z $sig ]]; then
+    for inst in "$runtime"/hypr/*/; do
+      [[ -d $inst ]] || continue
+      inst=${inst%/}
+      [[ -S $inst/.socket.sock || -S $inst/.socket2.sock ]] || continue
+      if [[ -z $newest || $inst -nt $newest ]]; then newest=$inst; fi
+    done
+    [[ -n $newest ]] || return 0
+    sig=${newest##*/}
+  fi
+
+  session+=("XDG_RUNTIME_DIR=$runtime" "HYPRLAND_INSTANCE_SIGNATURE=$sig")
+  [[ ! -S $runtime/bus ]] || session+=("DBUS_SESSION_BUS_ADDRESS=unix:path=$runtime/bus")
+  if [[ -n ${WAYLAND_DISPLAY:-} && -S $runtime/$WAYLAND_DISPLAY ]]; then
+    wayland=$WAYLAND_DISPLAY
+  else
+    local newest_wl=''
+    for inst in "$runtime"/wayland-*; do
+      [[ -S $inst ]] || continue
+      if [[ -z $newest_wl || $inst -nt $newest_wl ]]; then newest_wl=$inst; fi
+    done
+    [[ -z $newest_wl ]] || wayland=${newest_wl##*/}
+  fi
+  [[ -z $wayland ]] || session+=("WAYLAND_DISPLAY=$wayland")
+  session+=("XDG_CONFIG_HOME=$home/.config")
+
+  bar=$home/.config/hypr/bar.sh
+  [[ -x $bar ]] || bar=$DEMIARCH_ROOT/desktops/shared/hypr/bar.sh
+  errors=$home/.config/hypr/config-errors.sh
+  [[ -x $errors ]] || errors=$DEMIARCH_ROOT/desktops/shared/hypr/config-errors.sh
+
+  if [[ $EUID -eq 0 && $user != root ]]; then
+    command -v runuser >/dev/null 2>&1 || return 0
+    prefix=(runuser -u "$user" --)
+  fi
+  # Without hyprctl the daemons cannot be started by Hyprland. Do not fall back to spawning
+  # them here: that would put them in a seatless session again.
+  command -v hyprctl >/dev/null 2>&1 || return 0
+  limit=${DEMIARCH_LIVE_REFRESH_TIMEOUT:-15}
+
+  start_env=(env HOME="$home" USER="$user" LOGNAME="$user" "${session[@]}")
+
+  # Resident daemons whose code changed since they started are restarted below. Remember
+  # which ones were stale (and whether a bar was running) before the bar restart, which
+  # replaces the bar either way.
+  local stale_bar='' stale_errors='' bar_was_running=''
+  local -a old_bar_pids=()
+  local SESSION_DAEMON_HOME=$home SESSION_DAEMON_RUNTIME=$runtime
+  mapfile -t old_bar_pids < <(session_find_procs "$uid" script demiarch-bar.py run)
+  if (( ${#old_bar_pids[@]} )) || pgrep -x -u "$uid" waybar >/dev/null 2>&1; then
+    bar_was_running=1
+  fi
+  if [[ -n $(session_daemon_stale_pids "$uid" "$home" script demiarch-bar.py run "hypr/demiarch-bar.py hypr/bar.sh") ]]; then
+    stale_bar=1
+  fi
+  if [[ -n $(session_daemon_stale_pids "$uid" "$home" script config-errors.sh watch "hypr/config-errors.sh") ]]; then
+    stale_errors=1
+  fi
+
+  if [[ -x $bar ]]; then
+    desktop_hyprland_exec "${start_env[@]}" "$bar" restart || bar_failed=1
+    if [[ -n $bar_failed ]]; then
+      warn "Waybar was not restarted; it picks up the new config when it is restarted or at the next login"
+    fi
+  fi
+
+  # Start the watcher when it is not running yet (or is already fresh, in which case the new
+  # process exits on the single-instance lock). A stale watcher is stopped and started once in
+  # desktop_restart_stale_daemons below so it does not race with its own lock.
+  if [[ -x $errors && -z $stale_errors ]]; then
+    desktop_hyprland_exec "${start_env[@]}" "$errors" watch || watch_failed=1
+    if [[ -n $watch_failed ]]; then
+      warn "the config error watcher was not started; it starts at the next login"
+    fi
+  fi
+
+  desktop_restart_stale_daemons "$uid" "$runtime" "$stale_bar" "$bar_was_running"
+  return 0
+}
+
+# desktop_restart_stale_daemons UID RUNTIME STALE_BAR: restart each demiArch-owned
+# resident daemon that is running code from before its files changed, and check the bar that
+# was restarted above. Uses the session found by desktop_refresh_live_session.
+#
+# A stale daemon is stopped (SIGTERM, then SIGKILL) and started again by Hyprland, so it runs
+# the new code in the active seat0 session. The config error watcher is only stopped here: the
+# "config-errors.sh watch" start above already started a new one unless the old one still held
+# its lock, so it is started again only when it is still stale or gone.
+# A daemon that does not come back is recorded in the runtime directory for the update prompt.
+desktop_restart_stale_daemons() {
+  local uid=$1 runtime=$2 stale_bar=$3 bar_was_running=${4:-}
+  local SESSION_DAEMON_HOME=$home SESSION_DAEMON_RUNTIME=$runtime
+  local name kind script arg files start i
+  local -a stale=() failed=()
+  local marker
+  marker=$(session_daemon_marker "$runtime")
+  rm -f "$marker"
+
+  while IFS='|' read -r name kind script arg files start; do
+    [[ -n $name ]] || continue
+    if [[ $name == bar ]]; then
+      if [[ -n $stale_bar ]]; then
+        if desktop_daemon_wait "$uid" "$home" "$kind" "$script" "$arg" "$files"; then
+          ok "restarted the $name with the updated code"
+        else
+          # "bar.sh restart" above runs asynchronously and replaces the bar either way. When the
+          # bar is still not back with the new code, stop a stale bar that is still running and
+          # restart it once more through Hyprland.
+          mapfile -t stale < <(session_daemon_stale_pids "$uid" "$home" "$kind" "$script" "$arg" "$files")
+          (( ${#stale[@]} == 0 )) || session_stop_pids "${stale[@]}" || true
+          read -r -a cmd <<< "$start"
+          for i in "${!cmd[@]}"; do
+            [[ ${cmd[$i]} == */* ]] && cmd[i]="$home/.config/${cmd[$i]}"
+          done
+          if desktop_hyprland_exec "${start_env[@]}" "${cmd[@]}" \
+              && desktop_daemon_wait "$uid" "$home" "$kind" "$script" "$arg" "$files"; then
+            ok "restarted the $name with the updated code"
+          else
+            failed+=("$name")
+            warn "the $name was not restarted with the updated code; log out and back in to start it"
+          fi
+        fi
+      elif [[ -n $bar_was_running && -z ${bar_failed:-} ]]; then
+        # "bar.sh restart" runs asynchronously even when the bar's own files did not change.
+        # Wait for the replacement bar to come up before converge returns (for example before
+        # retheme/matugen signals the bar), and retry once if it did not come back.
+        if ! desktop_bar_replaced_wait "$uid" "$home" "$kind" "$script" "$arg" "$files" "${old_bar_pids[@]}"; then
+          if ! desktop_daemon_back "$uid" "$home" "$kind" "$script" "$arg" "$files"; then
+            read -r -a cmd <<< "$start"
+            for i in "${!cmd[@]}"; do
+              [[ ${cmd[$i]} == */* ]] && cmd[i]="$home/.config/${cmd[$i]}"
+            done
+            if ! (desktop_hyprland_exec "${start_env[@]}" "${cmd[@]}" \
+                && desktop_daemon_wait "$uid" "$home" "$kind" "$script" "$arg" "$files"); then
+              failed+=("$name")
+              warn "the $name did not come back after restart; log out and back in to start it"
+            fi
+          fi
+        fi
+      fi
+      continue
+    fi
+    mapfile -t stale < <(session_daemon_stale_pids "$uid" "$home" "$kind" "$script" "$arg" "$files")
+    (( ${#stale[@]} )) || continue
+    if [[ $name == "config error watcher" ]]; then
+      session_stop_watcher "$runtime" "$uid" "${stale[@]}"
+      # Started above, unless the old watcher still held the lock then.
+      if desktop_daemon_back "$uid" "$home" "$kind" "$script" "$arg" "$files"; then
+        ok "restarted the $name with the updated code"
+        continue
+      fi
+    else
+      session_stop_pids "${stale[@]}" || true
+    fi
+    read -r -a cmd <<< "$start"
+    for i in "${!cmd[@]}"; do
+      [[ ${cmd[$i]} == */* ]] && cmd[i]="$home/.config/${cmd[$i]}"
+    done
+    if desktop_hyprland_exec "${start_env[@]}" "${cmd[@]}"         && desktop_daemon_wait "$uid" "$home" "$kind" "$script" "$arg" "$files"; then
+      ok "restarted the $name with the updated code"
+    else
+      failed+=("$name")
+      warn "the $name was not restarted with the updated code; log out and back in to start it"
+    fi
+  done < <(session_daemon_table)
+
+  if (( ${#failed[@]} )); then
+    printf '%s\n' "${failed[@]}" > "$marker" 2>/dev/null || true
+  fi
+  return 0
+}
+
+# desktop_daemon_back UID HOME KIND SCRIPT ARG FILES: true when the daemon is running and
+# none of its processes is stale.
+desktop_daemon_back() {
+  local uid=$1 home=$2 kind=$3 script=$4 arg=$5 files=$6
+  local -a running=() stale=()
+  mapfile -t running < <(session_find_procs "$uid" "$kind" "$script" "$arg")
+  (( ${#running[@]} )) || return 1
+  mapfile -t stale < <(session_daemon_stale_pids "$uid" "$home" "$kind" "$script" "$arg" "$files")
+  (( ${#stale[@]} == 0 ))
+}
+
+# desktop_bar_replaced UID HOME KIND SCRIPT ARG FILES [OLD_PIDS...]: true when a fresh bar
+# process is running that was not one of the pre-restart OLD_PIDS.
+desktop_bar_replaced() {
+  local uid=$1 home=$2 kind=$3 script=$4 arg=$5 files=$6
+  shift 6
+  local -a running=() stale=()
+  local p old is_old
+  mapfile -t running < <(session_find_procs "$uid" "$kind" "$script" "$arg")
+  (( ${#running[@]} )) || return 1
+  mapfile -t stale < <(session_daemon_stale_pids "$uid" "$home" "$kind" "$script" "$arg" "$files")
+  (( ${#stale[@]} == 0 )) || return 1
+  (( $# )) || return 0
+  for p in "${running[@]}"; do
+    is_old=0
+    for old in "$@"; do
+      if [[ $p == "$old" ]]; then
+        is_old=1
+        break
+      fi
+    done
+    (( is_old )) || return 0
+  done
+  return 1
+}
+
+# desktop_bar_replaced_wait ...: desktop_bar_replaced, retried for up to 5 seconds while the
+# replacement bar starts.
+desktop_bar_replaced_wait() {
+  local i
+  for (( i = 0; i < 50; i++ )); do
+    desktop_bar_replaced "$@" && return 0
+    sleep 0.1
+  done
+  return 1
+}
+
+# desktop_daemon_wait ...: desktop_daemon_back, retried for up to 5 seconds while the new
+# process starts.
+desktop_daemon_wait() {
+  local i
+  for (( i = 0; i < 50; i++ )); do
+    desktop_daemon_back "$@" && return 0
+    sleep 0.1
+  done
+  return 1
+}
+
+# desktop_hyprland_exec COMMAND...: ask the running Hyprland found by
+# desktop_refresh_live_session to start COMMAND, so COMMAND inherits that session.
+# Uses the caller's prefix, session, home, user and limit.
+desktop_hyprland_exec() {
+  local rc=0 line quoted dispatch
+  line=$(printf '%q ' "$@")
+  line=${line% }
+  quoted=$(desktop_lua_quote "$line")
+  dispatch="hl.dsp.exec_cmd($quoted)"
+  if command -v timeout >/dev/null 2>&1; then
+    timeout --kill-after=2 "$limit" "${prefix[@]}" env HOME="$home" USER="$user" LOGNAME="$user" \
+      "${session[@]}" hyprctl dispatch "$dispatch" </dev/null >/dev/null 2>&1 || rc=$?
+  else
+    "${prefix[@]}" env HOME="$home" USER="$user" LOGNAME="$user" \
+      "${session[@]}" hyprctl dispatch "$dispatch" </dev/null >/dev/null 2>&1 || rc=$?
+  fi
+  return "$rc"
+}
+
 # The default apps' own setup (the terminal, btop, Neovim, Spotify, Vesktop, Steam).
 # shellcheck source=core/lib/apps.sh
 source "$DEMIARCH_ROOT/lib/apps.sh"
+# shellcheck source=core/lib/session-daemons.sh
+source "$DEMIARCH_ROOT/lib/session-daemons.sh"

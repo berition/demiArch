@@ -11,7 +11,7 @@
 set -euo pipefail
 unset DEMIARCH_LIB32_DRIVERS DEMIARCH_LOCAL_CONF DEMIARCH_DISKS DEMIARCH_HOSTNAME DEMIARCH_USER \
   DEMIARCH_PASSWORD DEMIARCH_TIMEZONE DEMIARCH_LOCALE DEMIARCH_KEYMAP DEMIARCH_PROFILE \
-  DEMIARCH_LAYOUT DEMIARCH_YES DEMIARCH_PLAIN DEMIARCH_DRY_RUN
+  DEMIARCH_LAYOUT DEMIARCH_YES DEMIARCH_PLAIN DEMIARCH_DRY_RUN DEMIARCH_FULLNAME
 
 tests_directory=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 installer=$tests_directory/../install.sh
@@ -31,7 +31,11 @@ ESC=$'\x1d' ENTER=$'\n'
 # run_wizard KEYS: run the dry run with these keys. Pages go to $work/screens.txt (plain text,
 # one page after the other), everything else the installer printed to $work/stdout.txt.
 run_wizard() {
-  printf '%s' "$1" > "$work/keys"
+  # The channel page (#200) comes right after Welcome. A flow that starts with Enter (Start)
+  # presses Enter once more there, which keeps what is running (stable).
+  local keys=$1
+  [[ $keys == "$ENTER"* ]] && keys=${keys:0:1}$ENTER${keys:1}
+  printf '%s' "$keys" > "$work/keys"
   : > "$work/raw"
   status=0
   env DEMIARCH_TUI_IN="$work/keys" DEMIARCH_TUI_OUT="$work/raw" \
@@ -41,8 +45,8 @@ run_wizard() {
   return 0
 }
 # Welcome, drive, time zone (best guess), keyboard, language, computer name (default), user.
-HAPPY="$ENTER$ENTER$ENTER$ENTER$ENTER${ENTER}alex${ENTER}"
-# Desktop (standard), apps (all on), review (looks good), then "Show me the plan".
+HAPPY="$ENTER$ENTER$ENTER$ENTER$ENTER$ENTER${ENTER}alex${ENTER}"
+# Desktop (floating), apps (all on), review (looks good), then "Show me the plan".
 HAPPY+="$ENTER$ENTER$ENTER"'j'"$ENTER"
 screen_has() { grep -qF -- "$1" "$work/screens.txt"; }
 out_has()    { grep -qF -- "$1" "$work/stdout.txt"; }
@@ -59,8 +63,10 @@ pages_are_plain_english() {
     && screen_has 'Does this look right?' && screen_has 'Practice run: nothing will be erased'
 }
 key_hints_and_steps_are_shown() {
-  screen_has '↑/↓ Move • Enter Select • Esc Back' && screen_has 'Welcome ›' && screen_has '● Drive' \
-    && screen_has '✔ Welcome' && screen_has '○ Review'
+  screen_has 'up/down move ── Enter Select ── Esc Back' && screen_has '╭─ demiArch' \
+    && screen_has 'installer ─╮' && screen_has 'Welcome  ›' && screen_has '● Drive' \
+    && screen_has '✔ Welcome' && screen_has '○ Review' \
+    && grep -qF $'\033[38;2;79;216;255m' "$work/raw"
 }
 drive_page_is_human_readable() {
   screen_has '43GB  Unnamed drive  (virtual disk)' && screen_has '/dev/vda'
@@ -105,39 +111,62 @@ input_ending_stops_cleanly() {
   (( status == 1 )) && out_has 'the keyboard input ended'
 }
 
-desktop_page_offers_three_choices() {
-  run_wizard "$HAPPY"
-  screen_has 'Standard starting mode' && screen_has 'Windows-style floating windows with title bars' \
-    && screen_has 'Tiling starting mode' && screen_has 'Keyboard-driven tiling Hyprland' \
-    && screen_has 'No desktop' && screen_has 'Base system only' \
-    && out_has 'Desktop:        Standard starting mode (Windows-style floating windows)' \
-    && out_has 'demiarch install --profile standard --yes'
-}
-tiling_can_be_chosen() {
+desktop_page_offers_hyprland_and_minimal() {
+  # Each choice's description is shown in the hint space while it is highlighted (#138),
+  # so visit Minimal and then Hyprland before picking Hyprland.
   local keys="$ENTER$ENTER$ENTER$ENTER$ENTER${ENTER}alex${ENTER}"
-  keys+="j$ENTER"                                         # desktop: tiling
-  keys+="$ENTER"                                          # apps: all on
-  keys+="$ENTER"'j'"$ENTER"                                # review ok, show the plan
+  keys+="jk$ENTER"                                        # desktop: Minimal, then Hyprland
+  keys+="$ENTER$ENTER"'j'"$ENTER"                         # apps (all on), review ok, show the plan
   run_wizard "$keys"
-  (( status == 0 )) && out_has 'Desktop:        Tiling starting mode (keyboard-driven Hyprland)' \
-    && out_has 'demiarch install --profile tiling --yes'
+  screen_has 'Hyprland' && screen_has 'The demiArch desktop, starting in Floating' \
+    && screen_has 'Minimal' && screen_has 'The base system only, with a text login' \
+    && ! screen_has 'Floating starting mode' && ! screen_has 'Tiling starting mode' \
+    && ! screen_has 'No desktop' \
+    && out_has 'Desktop:        Hyprland (the demiArch desktop, starting in Floating)' \
+    && out_has 'demiarch install --profile floating --yes'
 }
-no_desktop_can_be_chosen() {
+preset_profile() {  # preset_profile NAME [extra installer args]: every answer preset, dry run
+  status=0
+  env DEMIARCH_SYSROOT="$fixture/root" DEMIARCH_VIRT=kvm DEMIARCH_DISKS=/dev/vda \
+    DEMIARCH_HOSTNAME=h DEMIARCH_USER=u DEMIARCH_TIMEZONE=UTC DEMIARCH_LOCALE=en_US.UTF-8 \
+    DEMIARCH_KEYMAP=us DEMIARCH_PROFILE="$1" \
+    bash "$installer" --dry-run "${@:2}" < /dev/null > "$work/stdout.txt" 2>&1 || status=$?
+}
+tiling_preset_still_starts_in_tiling() {
+  preset_profile tiling
+  (( status == 0 )) && out_has 'demiarch install --profile tiling --yes' \
+    && out_has 'Desktop:        Hyprland (the demiArch desktop, starting in Tiling)'
+}
+hyprland_preset_installs_the_desktop() {
+  preset_profile hyprland
+  (( status == 0 )) && out_has 'demiarch install --profile floating --yes' \
+    && out_has 'Desktop:        Hyprland (the demiArch desktop, starting in Floating)'
+}
+minimal_preset_is_the_base_system() {
+  preset_profile minimal
+  (( status == 0 )) && out_has 'Desktop:        Minimal, the base system only, with a text login' \
+    && ! out_has 'demiarch install --profile'
+}
+unknown_preset_is_refused() {
+  preset_profile bogus --plain
+  (( status != 0 )) && out_has 'DEMIARCH_PROFILE must be hyprland, minimal, floating, tiling or none'
+}
+minimal_can_be_chosen() {
   local keys="$ENTER$ENTER$ENTER$ENTER$ENTER${ENTER}alex${ENTER}"
-  keys+="jj$ENTER"                                        # desktop: none
+  keys+="j$ENTER"                                         # desktop: Minimal
   keys+="$ENTER"'j'"$ENTER"
   run_wizard "$keys"
-  (( status == 0 )) && out_has 'Desktop:        none, the base system only' \
-    && out_has 'Desktop: none. The new system boots to a text login.'
+  (( status == 0 )) && out_has 'Desktop:        Minimal, the base system only, with a text login' \
+    && out_has 'Desktop: Minimal. The new system boots to a text login.'
 }
 apps_page_untick_leaves_the_app_out() {
   # On the apps page move to Files and untick it with Space.
-  local keys="$ENTER$ENTER$ENTER$ENTER$ENTER${ENTER}alex${ENTER}$ENTER"   # ... desktop: standard
+  local keys="$ENTER$ENTER$ENTER$ENTER$ENTER${ENTER}alex${ENTER}$ENTER"   # ... desktop: floating
   keys+="jj ${ENTER}"                                     # apps: untick Files, continue
   keys+="$ENTER"'j'"$ENTER"                                # review ok, show the plan
   run_wizard "$keys"
   (( status == 0 )) && screen_has 'Which apps should come with the desktop?' \
-    && out_has 'default apps turned off: nautilus' \
+    && out_has 'default apps turned off: grok-bot nautilus spotify vesktop steam' \
     && ! grep -A3 'modules:' "$work/stdout.txt" | sed '/default apps turned off/,$d' | grep -qw nautilus
 }
 
@@ -173,7 +202,7 @@ presets_skip_the_pages() {
     DEMIARCH_VIRT=kvm DEMIARCH_DISKS=/dev/vda DEMIARCH_HOSTNAME=h DEMIARCH_USER=u \
     DEMIARCH_TIMEZONE=UTC DEMIARCH_LOCALE=en_US.UTF-8 DEMIARCH_KEYMAP=us DEMIARCH_PROFILE=none \
     bash "$installer" --dry-run < /dev/null > "$work/stdout.txt" 2>&1 || status=$?
-  (( status == 0 )) && [[ ! -s $work/raw3 ]] && out_has 'Desktop: none'
+  (( status == 0 )) && [[ ! -s $work/raw3 ]] && out_has 'Desktop: Minimal'
 }
 yes_flag_is_accepted() {
   status=0
@@ -240,10 +269,10 @@ unknown_option_still_fails() {
       wiz_wifi
       wiz_leave
     ) >/dev/null 2>&1 || return 1
+    local text; text=$(sed -E 's/\x1b\[[0-9;?]*[A-Za-z]//g' "$out")
     grep -q 'passphrase secret station wlan0 connect Home Wi-Fi 5G' "$work/iwctl.call" \
-      && sed -E 's/\x1b\[[0-9;?]*[A-Za-z]//g' "$out" | grep -q 'Pick your Wi-Fi network' \
-      && sed -E 's/\x1b\[[0-9;?]*[A-Za-z]//g' "$out" | grep -q 'Password needed, strong signal' \
-      && sed -E 's/\x1b\[[0-9;?]*[A-Za-z]//g' "$out" | grep -q 'No password, good signal'
+      && grep -qF 'Pick your Wi-Fi network' <<< "$text" \
+      && grep -qF 'Password needed, strong signal' <<< "$text"
   }
 
   # The progress page, driven by the installer's own log lines.
@@ -257,15 +286,21 @@ unknown_option_still_fails() {
       wiz_init
       wiz_install_begin
       wiz_stage_set 'Erasing and partitioning'
-      echo "pacstrap output goes to the log" 
+      echo "pacstrap output goes to the log"
       wiz_stage_set 'Installing the base system'
+      printf '%s\n' ':: Retrieving packages...' 'downloading linux-6.12.1-arch1-1-x86_64.pkg.tar.zst...' \
+        '( 50/100) installing linux-firmware' ':: Running post-transaction hooks...' \
+        '( 4/8) Updating linux initcpios...'
+      wiz_draw_progress
       wiz_stage_set 'Installing the desktop'
       wiz_leave
     ) >/dev/null 2>&1 || return 1
     local text
     text=$(sed -E 's/\x1b\[H/\n=====PAGE=====\n/g; s/\x1b\[[0-9;?]*[A-Za-z]//g' "$out")
     grep -qF 'Installing demiArch' <<< "$text" && grep -qF 'Preparing your drive' <<< "$text" \
-      && grep -qF 'Installing your desktop' <<< "$text" && grep -qF '71%' <<< "$text" \
+      && grep -qF 'Installing your desktop' <<< "$text" \
+      && grep -qF 'Live activity' <<< "$text" \
+      && grep -qF 'Hook (4/8): Updating linux initcpios...' <<< "$text" \
       && grep -qF 'Full details are saved in' <<< "$text" \
       && grep -qF 'pacstrap output goes to the log' "$work/install.log"
   }
@@ -363,14 +398,408 @@ unknown_option_still_fails() {
   check "signal stars become plain words" signal_words
   check "the installer's log lines map to friendly stages" stages_follow_the_installer_log
   check "the Wi-Fi picker lists networks and joins one with its password" wifi_picker_joins_a_network
+  # Progress parsing stays inside the current phase and ignores unrelated "==> " lines.
+  progress_parser_limits_scan_to_current_phase() {
+    local log=$work/phase.log
+    printf '%s\n'       '==> Erasing and partitioning'       '==> Mounting'       '==> Installing the base system'       ':: Processing package changes...'       '( 50/50) installing linux'       ':: Running post-transaction hooks...'       '( 8/8) Updating linux initcpios...'       '==> Generating fstab'       '==> Configuring the new system'       '==> Generating locales'       '==> Some unrelated helper line'       > "$log"
+
+    wiz_parse_progress_log "$log" setup 6
+    [[ $WIZ_STAGE_FRAC == 40 ]] && [[ $WIZ_SUBSTEP == 'Generating system locales' ]] || return 1
+
+    # Before boot logs anything, it must not keep setup's fraction or sub-step.
+    wiz_parse_progress_log "$log" boot 6
+    [[ $WIZ_STAGE_FRAC == 0 ]] && [[ $WIZ_SUBSTEP == 'Installing the boot loader' ]] || return 1
+
+    # Once boot logs its header, a trailing unrelated "==> " line must not clobber it.
+    printf '%s\n' '==> Installing the Limine bootloader' '==> Random extra line' >> "$log"
+    wiz_parse_progress_log "$log" boot 6
+    [[ $WIZ_STAGE_FRAC == 35 ]] && [[ $WIZ_SUBSTEP == 'Installing Limine UEFI bootloader' ]]
+  }
+
   check "the progress page follows the log and keeps full details in the log" progress_page_follows_log_lines
+  check "progress parsing is limited to the current phase" progress_parser_limits_scan_to_current_phase
   check "the log scrubber strips passwords and in-memory secrets" scrubber_strips_secrets
   check "a failure shows a friendly page and says whether drives changed" failure_page_is_friendly
   check "sending the error log prints the short link on the way out" failure_send_prints_the_url
   check "a failed upload keeps the log and explains it stayed local" failure_send_offline_keeps_the_log
+  # Direct calls under set -euo pipefail must not stop at _wiz_layout (#203). These run in a
+  # fresh bash with set -e, and the calls are not guarded by if or ||, as in install.sh.
+  layout_returns_zero_under_set_e() {
+    bash -c '
+      set -euo pipefail
+      export DEMIARCH_TUI_IN=$1/e.keys DEMIARCH_TUI_OUT=$1/e.raw TERM=xterm
+      : > "$1/e.keys"
+      source "$2"
+      wiz_init
+      _wiz_layout "up/down move • Enter Select • Esc Back"
+      (( WIZ_CONTENT_H >= 1 ))
+      echo layout-returned
+    ' _ "$work" "$DEMIARCH_ROOT/lib/wizard.sh" > "$work/e-layout.out" 2>&1 \
+      && grep -q layout-returned "$work/e-layout.out"
+  }
+  draw_progress_survives_set_e() {
+    printf '==> Mounting\n' > "$work/e-progress.log"
+    bash -c '
+      set -euo pipefail
+      export DEMIARCH_TUI_IN=$1/e.keys DEMIARCH_TUI_OUT=$1/e-progress.raw TERM=xterm
+      : > "$1/e.keys"
+      source "$2"
+      WIZ_LOG=$1/e-progress.log
+      wiz_init
+      WIZ_STAGE_KEYS=(drive base setup boot account desktop finish)
+      WIZ_START_TIME=$SECONDS
+      WIZ_STATE_FILE=$1/e.state
+      printf "0 0 0 1\n" > "$WIZ_STATE_FILE"
+      wiz_draw_progress
+      echo progress-returned
+      wiz_leave
+    ' _ "$work" "$DEMIARCH_ROOT/lib/wizard.sh" > "$work/e-progress.out" 2>&1 \
+      && grep -q progress-returned "$work/e-progress.out" \
+      && grep -q 'Installing demiArch' "$work/e-progress.raw"
+  }
+  # wiz_install_begin sends stdout to the log, so "begin-returned" lands in the log.
+  install_begin_survives_set_e() {
+    bash -c '
+      set -euo pipefail
+      export DEMIARCH_TUI_IN=$1/e.keys DEMIARCH_TUI_OUT=$1/e-begin.raw TERM=xterm
+      : > "$1/e.keys"
+      source "$2"
+      WIZ_LOG=$1/e-begin.log
+      wiz_init
+      wiz_install_begin
+      echo begin-returned
+      wiz_leave
+    ' _ "$work" "$DEMIARCH_ROOT/lib/wizard.sh" > "$work/e-begin.out" 2>&1 \
+      && grep -q begin-returned "$work/e-begin.log" \
+      && grep -q 'Installing demiArch' "$work/e-begin.raw"
+  }
+  offer_upload_survives_set_e() {
+    printf 'pacstrap failed\n' > "$work/e-offer.log"
+    printf '\n' > "$work/e.keys"
+    bash -c '
+      set -euo pipefail
+      export DEMIARCH_TUI_IN=$1/e.keys DEMIARCH_TUI_OUT=$1/e-offer.raw TERM=xterm
+      source "$2"
+      WIZ_LOG=$1/e-offer.log
+      wiz_upload_log() { WIZ_UPLOAD_URL=https://dpaste.org/TestLog; }
+      wiz_init
+      wiz_offer_upload 1 0
+      echo offer-returned
+      wiz_leave
+    ' _ "$work" "$DEMIARCH_ROOT/lib/wizard.sh" > "$work/e-offer.out" 2>&1 \
+      && grep -q offer-returned "$work/e-offer.out" \
+      && grep -q 'Sending the error log' "$work/e-offer.raw"
+  }
+  failed_send_choice_survives_set_e() {
+    printf 'pacstrap failed\n' > "$work/e-failed.log"
+    printf '\n\n' > "$work/e.keys"
+    bash -c '
+      set -euo pipefail
+      export DEMIARCH_TUI_IN=$1/e.keys DEMIARCH_TUI_OUT=$1/e-failed.raw TERM=linux
+      source "$2"
+      WIZ_LOG=$1/e-failed.log
+      wiz_upload_log() { WIZ_UPLOAD_URL=https://dpaste.org/TestLog; }
+      wiz_init
+      wiz_failed 1 0 "pacstrap failed"
+      echo failed-returned
+    ' _ "$work" "$DEMIARCH_ROOT/lib/wizard.sh" > "$work/e-failed.out" 2> "$work/e-failed.err" \
+      && grep -q failed-returned "$work/e-failed.out" \
+      && grep -q 'Error log sent' "$work/e-failed.raw"
+  }
+  # The error page says once that passwords and passphrases are stripped, and on the Linux
+  # console the selected row is plain black on cyan (bold would turn the black into gray).
+  failed_page_hint_and_linux_highlight() {
+    local text
+    # Only the error page itself (the first page drawn), not the later "Sending" page.
+    text=$(sed -E 's/\x1b\[H/\n=====PAGE=====\n/g; s/\x1b\[[0-9;?]*[A-Za-z]//g' "$work/e-failed.raw" \
+      | awk '/=====PAGE=====/ { n++; if (n == 2) exit } { print }')
+    grep -qF 'Something went wrong' <<< "$text" || return 1
+    [[ $(grep -oF 'Passwords and Wi-Fi passphrases are stripped first.' <<< "$text" | wc -l) -eq 1 ]] \
+      && grep -qF $'\033[30;46m' "$work/e-failed.raw" \
+      && ! grep -qF $'\033[1;30;46m' "$work/e-failed.raw"
+  }
+  check "_wiz_layout returns 0 under set -euo pipefail" layout_returns_zero_under_set_e
+  check "wiz_draw_progress draws the progress page under set -euo pipefail" draw_progress_survives_set_e
+  check "wiz_install_begin starts the progress page under set -euo pipefail" install_begin_survives_set_e
+  check "wiz_offer_upload shows the sending page under set -euo pipefail" offer_upload_survives_set_e
+  check "choosing Send on the error page reaches the upload under set -euo pipefail" failed_send_choice_survives_set_e
+  check "the error page shows the passphrase note once and a readable Linux highlight" failed_page_hint_and_linux_highlight
+  # Live activity and the sub-step under "Phase" must stay inside the panel when log lines hold
+  # tabs, wide characters, or emoji with U+FE0F (#139). The right border of every panel row is
+  # located in screen columns, as a terminal draws them: tabs advance to the next tab stop,
+  # wide and fullwidth characters and emoji take two columns, combining marks take none, and
+  # U+FE0F makes the character before it two columns wide.
+  progress_lines_stay_inside_the_panel() {
+    command -v python3 > /dev/null || { echo "python3 is needed for this check"; return 1; }
+    # Column counting in bash needs a UTF-8 locale, so draw in one when it is installed.
+    local utf8=''
+    utf8=$(locale -a 2> /dev/null | grep -iE '^(C|en_US)\.utf-?8$' | head -n 1 || true)
+    local cols rows name ok=0
+    local tab=$'\t' cjk wide_emoji hearts i
+    cjk=''; wide_emoji=''; hearts=''
+    for (( i = 0; i < 40; i++ )); do
+      cjk+='日本語'
+      wide_emoji+='😀'
+      hearts+='❤️ '
+    done
+    printf '%s\n' '==> Installing the base system' \
+      "tabs: installing${tab}linux-firmware${tab}base${tab}linux${tab}btrfs-progs${tab}networkmanager${tab}limine" \
+      "wide: ${cjk}" \
+      "emoji: ${wide_emoji}" \
+      "hearts: ${hearts}" \
+      'ascii ascii ascii ascii ascii ascii ascii ascii ascii ascii ascii ascii ascii ascii ascii' \
+      > "$work/bounds-feed.log"
+    printf '%s\n' '==> Installing the base system' \
+      "( 12/40) installing${tab}pkg-aaaaaaaaaa${tab}pkg-bbbbbbbbbb${tab}pkg-cccccccccc${tab}pkg-dddddddddd${tab}pkg-eeeeeeeeee" \
+      > "$work/bounds-sub-tabs.log"
+    printf '%s\n' '==> Installing the base system' "( 12/40) installing ${cjk}" > "$work/bounds-sub-wide.log"
+    printf '%s\n' '==> Installing the base system' "( 12/40) installing ${wide_emoji}" > "$work/bounds-sub-emoji.log"
+    printf '%s\n' '==> Installing the base system' "( 12/40) installing ${hearts}" > "$work/bounds-sub-hearts.log"
+
+    for name in feed sub-tabs sub-wide sub-emoji sub-hearts; do
+      for cols in 100 80 64; do
+        case $cols in
+          100) rows=30 ;;
+          80)  rows=24 ;;
+          *)   rows=20 ;;
+        esac
+        : > "$work/bounds.raw"
+        (
+          export DEMIARCH_TUI_IN=/dev/null DEMIARCH_TUI_OUT=$work/bounds.raw TERM=xterm
+          export DEMIARCH_TUI_COLS=$cols DEMIARCH_TUI_ROWS=$rows
+          [[ -n $utf8 ]] && export LC_ALL=$utf8
+          # shellcheck source=core/lib/wizard.sh
+          source "$DEMIARCH_ROOT/lib/wizard.sh"
+          # shellcheck disable=SC2034  # read by the sourced wizard
+          WIZ_LOG=$work/bounds-$name.log
+          wiz_init
+          # shellcheck disable=SC2034  # read by the sourced wizard
+          WIZ_STAGE_KEYS=(drive base setup boot account desktop finish)
+          # shellcheck disable=SC2034  # read by the sourced wizard
+          WIZ_START_TIME=$SECONDS
+          WIZ_STATE_FILE=$work/bounds.state
+          printf '1 0 0 1\n' > "$WIZ_STATE_FILE"
+          wiz_draw_progress
+          wiz_leave
+        ) > /dev/null 2>&1 || return 1
+        python3 - "$work/bounds.raw" "$name ${cols}x${rows}" <<'PY' || ok=1
+import re, sys, unicodedata
+
+path, label = sys.argv[1], sys.argv[2]
+text = open(path, encoding="utf-8", errors="replace").read()
+pages = [p for p in text.split("\x1b[H") if "\u256d" in p or "\u256e" in p]
+if not pages:
+    print(f"  {label}: no panel drawn")
+    sys.exit(1)
+
+def columns(line):
+    col, prev, borders = 0, 0, []
+    i = 0
+    while i < len(line):
+        ch = line[i]
+        if ch == "\x1b":
+            m = re.match(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[ -/]*[0-~])", line[i:])
+            i += m.end() if m else 1
+            continue
+        if ch == "\t":
+            col = (col // 8 + 1) * 8
+            prev = 0
+            i += 1
+            continue
+        o = ord(ch)
+        if o < 0x20 or o == 0x7F:
+            i += 1
+            continue
+        if o == 0xFE0F:
+            if prev == 1:
+                col += 1
+                prev = 2
+            i += 1
+            continue
+        if unicodedata.combining(ch) or o in (0x200D, 0xFE0E, 0xFEFF) or 0xFE00 <= o <= 0xFE0F:
+            i += 1
+            continue
+        w = 2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1
+        if ch in "\u2502\u256d\u256e\u2570\u256f":
+            borders.append(col)
+        col += w
+        prev = w
+        i += 1
+    return col, borders
+
+lines = pages[-1].split("\n")
+top = next(l for l in lines if "\u256e" in l)
+want = columns(top)[1][-1]
+bad = 0
+for line in lines:
+    if "\u2502" not in line:
+        continue
+    right = columns(line)[1][-1]
+    if right != want:
+        bad += 1
+        plain = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", line).replace("\t", "\\t")
+        print(f"  {label}: right border at column {right}, expected {want}: {plain.strip()[:60]}")
+sys.exit(1 if bad else 0)
+PY
+      done
+    done
+    return "$ok"
+  }
+
+  check "live activity and sub-step lines stay inside the panel with tabs, wide characters and emoji" progress_lines_stay_inside_the_panel
+
+  # The desktop stage keeps moving across the desktop parts, and names the part being
+  # installed and any AUR or package build running in it (#22). Before, the first part's
+  # post-transaction hooks took the bar to the end of the desktop stage, and the sub-step
+  # stayed on that hook while the other parts and the AUR builds ran.
+  desktop_progress_follows_desktop_parts() {
+    local log=$work/desktop-parts.log after_fonts browser_hooks aur_build later steam n k
+    # shellcheck source=core/lib/packages.sh
+    source "$DEMIARCH_ROOT/lib/packages.sh"
+    DEMIARCH_PROFILE=floating
+    n=$(wiz_desktop_parts | sort -u | wc -l)
+    (( n >= 20 )) || { echo "  expected the floating desktop parts, got $n"; return 1; }
+
+    printf '%s\n' '==> Installing the desktop' '' '==> Desktop: Floating starting mode' > "$log"
+    wiz_parse_progress_log "$log" desktop 6 1
+    [[ $WIZ_STAGE_FRAC == 5 && $WIZ_SUBSTEP == 'Starting desktop and app setup' ]] || return 1
+
+    printf '%s\n' '' '==> Fonts' ':: Retrieving packages...' \
+      ' downloading noto-fonts-1-1-any.pkg.tar.zst...' ':: Processing package changes...' \
+      '(1/4) installing noto-fonts' '(4/4) installing ttf-dejavu' \
+      ':: Running post-transaction hooks...' '(2/2) Updating fontconfig cache...' >> "$log"
+    wiz_parse_progress_log "$log" desktop 6 1
+    after_fonts=$WIZ_STAGE_FRAC
+    [[ $WIZ_SUBSTEP == 'Fonts: Hook (2/2): Updating fontconfig cache...' ]] || { echo "  sub [$WIZ_SUBSTEP]"; return 1; }
+    # The first part's hooks finish the first part, not the whole desktop stage.
+    (( after_fonts > 5 && after_fonts < 15 )) || { echo "  after Fonts: frac $after_fonts"; return 1; }
+
+    printf '%s\n' '' '==> Browser' ':: Retrieving packages...' '(1/2) installing base-devel' \
+      ':: Running post-transaction hooks...' '(1/1) Arming ConditionNeedsUpdate...' >> "$log"
+    wiz_parse_progress_log "$log" desktop 6 1
+    browser_hooks=$WIZ_STAGE_FRAC
+    (( browser_hooks > after_fonts + 20 )) || { echo "  after Browser hooks: frac $browser_hooks"; return 1; }
+    [[ $WIZ_SUBSTEP == 'Browser: Hook (1/1): Arming ConditionNeedsUpdate...' ]] || { echo "  sub [$WIZ_SUBSTEP]"; return 1; }
+
+    printf '%s\n' '' '==> Building from the AUR (vetted, see packages/aur-vetted.list): brave-origin-bin' \
+      '' '==> Building brave-origin-bin' '==> Making package: brave-origin-bin 1.2.3-1 (Thu Dec 24 12:00:00 2026)' \
+      '==> Starting build()...' >> "$log"
+    wiz_parse_progress_log "$log" desktop 6 1
+    aur_build=$WIZ_STAGE_FRAC
+    [[ $WIZ_SUBSTEP == 'Browser: Building brave-origin-bin from the AUR: Starting build()' ]] || { echo "  sub [$WIZ_SUBSTEP]"; return 1; }
+    (( aur_build >= browser_hooks )) || return 1
+
+    # Later parts keep moving the bar, and a long build log does not hide the current part.
+    printf '%s\n' '' '==> Files' ':: Retrieving packages...' '(1/3) installing nautilus' >> "$log"
+    for (( k = 0; k < 150; k++ )); do printf 'build output line %d\n' "$k" >> "$log"; done
+    wiz_parse_progress_log "$log" desktop 6 1
+    later=$WIZ_STAGE_FRAC
+    [[ $WIZ_SUBSTEP == 'Files: Package (1/3): installing nautilus' ]] || { echo "  sub [$WIZ_SUBSTEP]"; return 1; }
+    (( later > aur_build )) || { echo "  files: frac $later, before $aur_build"; return 1; }
+
+    # Wallpaper colors and the terminal are installed early for fastfetch. Their headers
+    # appear again later and must not send the progress back to them.
+    printf '%s\n' '(3/3) installing gvfs-mtp' ':: Running post-transaction hooks...' \
+      '' '==> Terminal' 'already installed' '' '==> Steam' '(1/1) installing steam' >> "$log"
+    wiz_parse_progress_log "$log" desktop 6 1
+    steam=$WIZ_STAGE_FRAC
+    [[ $WIZ_SUBSTEP == 'Steam: Package (1/1): installing steam' ]] || { echo "  sub [$WIZ_SUBSTEP]"; return 1; }
+    (( steam > later && steam <= 95 )) || { echo "  steam: frac $steam"; return 1; }
+
+    # The live activity feed still shows the latest log lines.
+    [[ ${WIZ_FEED_LINES[*]-} == *'(1/1) installing steam' ]]
+  }
+
+  # Without the desktop profiles (wizard.sh sourced on its own) the desktop stage keeps the
+  # plain package progress.
+  desktop_progress_without_profiles_keeps_package_progress() {
+    bash -c '
+      set -euo pipefail
+      source "$1/lib/wizard.sh"
+      printf "%s\n" "==> Installing the desktop" "==> Fonts" ":: Running post-transaction hooks..." \
+        "(2/2) Updating fontconfig cache..." > "$2"
+      wiz_parse_progress_log "$2" desktop 6 1
+      [[ $WIZ_STAGE_FRAC == 99 && $WIZ_SUBSTEP == "Hook (2/2): Updating fontconfig cache..." ]]
+    ' _ "$DEMIARCH_ROOT" "$work/desktop-plain.log"
+  }
+
+  check "desktop progress follows the desktop parts and names AUR builds" desktop_progress_follows_desktop_parts
+  check "desktop progress without the profiles keeps plain package progress" desktop_progress_without_profiles_keeps_package_progress
   printf '%s %s\n' "$passed" "$failed" > "$work/library-counts"
 )
 read -r passed failed < "$work/library-counts"
+
+term_linux_falls_back_to_ascii_border() {
+  printf '%s' "$HAPPY" > "$work/keys"
+  : > "$work/raw"
+  status=0
+  env DEMIARCH_TUI_IN="$work/keys" DEMIARCH_TUI_OUT="$work/raw" \
+    DEMIARCH_SYSROOT="$fixture/root" DEMIARCH_VIRT=kvm TERM=linux \
+    bash "$installer" --dry-run < /dev/null > "$work/stdout.txt" 2>&1 || status=$?
+  sed -E 's/\x1b\[H/\n=====PAGE=====\n/g; s/\x1b\[[0-9;?]*[A-Za-z]//g' "$work/raw" > "$work/screens.txt"
+  (( status == 0 )) && screen_has '+- demiArch' && screen_has 'installer -+' \
+    && ! screen_has '╭' && grep -qF $'\033[36m' "$work/raw" \
+    && ! grep -qF $'\033[38;2;' "$work/raw"
+}
+
+searchable_locale_filters_full_list() {
+  printf '%s\n' '#en_US.UTF-8 UTF-8' '#de_DE.UTF-8 UTF-8' '#ja_JP.UTF-8 UTF-8' '#fr_CA.UTF-8 UTF-8' > "$work/locale.gen"
+  # Welcome, drive, timezone(guess), keymap(default), language(type "Japanese"+Enter), hostname, user, desktop, apps, review, confirm
+  local seq="$ENTER$ENTER$ENTER$ENTER$ENTER"   # Welcome, channel (stable), drive, time zone
+  seq+="Japanese$ENTER"
+  seq+="${ENTER}alex${ENTER}$ENTER$ENTER$ENTER"'j'"$ENTER"
+  printf '%s' "$seq" > "$work/keys"
+  : > "$work/raw"
+  status=0
+  env DEMIARCH_TUI_IN="$work/keys" DEMIARCH_TUI_OUT="$work/raw" \
+    DEMIARCH_LOCALE_GEN="$work/locale.gen" \
+    DEMIARCH_SYSROOT="$fixture/root" DEMIARCH_VIRT=kvm TERM=xterm \
+    bash "$installer" --dry-run < /dev/null > "$work/stdout.txt" 2>&1 || status=$?
+  sed -E 's/\x1b\[H/\n=====PAGE=====\n/g; s/\x1b\[[0-9;?]*[A-Za-z]//g' "$work/raw" > "$work/screens.txt"
+  (( status == 0 )) && out_has 'Language:       ja_JP.UTF-8'
+}
+
+searchable_keymap_filters_list() {
+  # Welcome, drive, timezone(guess), keymap(type "dvorak"+Enter), language(default), hostname, user, desktop, apps, review, confirm
+  local seq="$ENTER$ENTER$ENTER"
+  seq+="dvorak$ENTER"
+  seq+="$ENTER${ENTER}alex${ENTER}$ENTER$ENTER$ENTER"'j'"$ENTER"
+  run_wizard "$seq"
+  (( status == 0 )) && out_has 'keyboard dvorak'
+}
+
+searchable_timezone_all_and_region_city() {
+  # Test direct search across all time zones: pick "Search all time zones", type "Tokyo", Enter.
+  local seq="$ENTER$ENTER"
+  seq+="j$ENTER"
+  seq+="Tokyo$ENTER"
+  seq+="$ENTER$ENTER${ENTER}alex${ENTER}$ENTER$ENTER$ENTER"'j'"$ENTER"
+  run_wizard "$seq"
+  (( status == 0 )) && out_has 'Time zone:      Asia/Tokyo' || return 1
+
+  # Test region -> city searchable lists: pick "Browse by region and city", type "Europe", Enter, type "Berlin", Enter.
+  seq="$ENTER$ENTER"
+  seq+="jj$ENTER"
+  seq+="Europe$ENTER"
+  seq+="Berlin$ENTER"
+  seq+="$ENTER$ENTER${ENTER}alex${ENTER}$ENTER$ENTER$ENTER"'j'"$ENTER"
+  run_wizard "$seq"
+  (( status == 0 )) && out_has 'Time zone:      Europe/Berlin'
+}
+
+system_options_toggle_lib32_and_fullname() {
+  # Reach review, open "Change system options" (index 6), set display name and toggle 32-bit drivers off.
+  local seq="$ENTER$ENTER$ENTER$ENTER$ENTER${ENTER}alex${ENTER}$ENTER$ENTER"
+  seq+="jjjjjj$ENTER"            # Review -> Change system options
+  seq+="j$ENTER"                 # Account display name
+  seq+="Alex Smith$ENTER"        # Type display name
+  seq+="jj$ENTER"                # Toggle 32-bit graphics & multilib -> Off
+  seq+="$ENTER"                  # Done, back to Review
+  seq+="$ENTER"'j'"$ENTER"       # Looks good -> Show me the plan
+  run_wizard "$seq"
+  (( status == 0 )) && out_has 'Your account:   alex (Alex Smith)' \
+    && out_has '32-bit graphics: none (turned off with LIB32_DRIVERS=no)'
+}
 
 check "the whole guided flow reaches the dry-run plan" happy_path_reaches_the_plan
 check "the pages use plain English and explain nothing is erased yet" pages_are_plain_english
@@ -381,11 +810,45 @@ check "no screen codes leak into the installer's own output" no_screen_codes_lea
 check "Esc goes back a page" esc_goes_back
 check "a bad username is explained in plain words" bad_username_is_explained
 check "the root account name is refused" root_is_refused
-check "the desktop page offers standard, tiling and none in plain words" desktop_page_offers_three_choices
-check "the tiling desktop can be chosen" tiling_can_be_chosen
-check "no desktop can be chosen" no_desktop_can_be_chosen
+check "the desktop page offers Hyprland and Minimal in plain words" desktop_page_offers_hyprland_and_minimal
+check "a tiling preset still starts the desktop in Tiling" tiling_preset_still_starts_in_tiling
+check "a hyprland preset installs the desktop" hyprland_preset_installs_the_desktop
+check "a minimal preset is the base system only" minimal_preset_is_the_base_system
+check "an unknown desktop preset is refused" unknown_preset_is_refused
+check "Minimal can be chosen" minimal_can_be_chosen
 check "unticking an app on the apps page leaves it out" apps_page_untick_leaves_the_app_out
+
+# The apps page lists each app on one line, by name, with no description line under it (#137).
+apps_page_lists_names_without_descriptions() {
+  local page
+  run_wizard "$HAPPY"
+  (( status == 0 )) || return 1
+  page=$(awk '/^=====PAGE=====$/ { p = 0 } /Which apps should come with the desktop\?/ { p = 1 } p' "$work/screens.txt")
+  [[ -n $page ]] || return 1
+  local name
+  for name in 'Brave Origin browser' 'Grok Bot' 'Files (GNOME Files)' 'btop system monitor' \
+    'Neovim' 'Spotify' 'Vesktop (Discord)' 'Steam'; do
+    grep -qF -- "$name" <<< "$page" || return 1
+  done
+  # Descriptions are not listed under the apps. The highlighted app's description may
+  # appear in the hint space (#138); other apps' descriptions stay off the page.
+  ! grep -Eq 'The assistant app|Opens with Super\+E|Themed by Spicetify|midnight theme|With Millennium|In the wallpaper colors' <<< "$page" || return 1
+  awk '
+    /❯ \[✔\] Brave Origin browser/ { brave = 1; next }
+    brave { exit ($0 ~ /Grok Bot/) ? 0 : 1 }
+    END { if (!brave) exit 1 }
+  ' <<< "$page" || return 1
+  # The descriptions are still in the source, for the hint space (#138).
+  grep -qF 'The assistant app; opens with Super+G' "$tests_directory/../lib/wizard.sh"
+}
+check "the apps page lists each app by name with no description line" apps_page_lists_names_without_descriptions
 check "the old name native still means tiling" native_preset_means_tiling
+standard_preset_means_floating() {
+  preset_profile standard
+  (( status == 0 )) && out_has 'demiarch install --profile floating --yes' \
+    && out_has 'Desktop:        Hyprland (the demiArch desktop, starting in Floating)'
+}
+check "the old name standard still means floating" standard_preset_means_floating
 check "the review page can change an answer and come back" review_can_change_an_answer
 check "quitting changes nothing" quitting_changes_nothing
 check "a closed keyboard input stops the installer cleanly" input_ending_stops_cleanly
@@ -395,6 +858,430 @@ check "presets skip the pages" presets_skip_the_pages
 check "--yes is accepted" yes_flag_is_accepted
 check "--help lists the options and the log file" help_lists_the_options
 check "an unknown option still fails" unknown_option_still_fails
+check "TERM=linux falls back to ASCII border and 16-color cyan" term_linux_falls_back_to_ascii_border
+check "language screen searches the full locale list by typing" searchable_locale_filters_full_list
+check "keyboard screen filters layouts by typing" searchable_keymap_filters_list
+check "time zone screen supports searchable all-zones and region/city lists" searchable_timezone_all_and_region_city
+welcome_block_does_not_leak_to_later_screens() {
+  run_wizard "$HAPPY"
+  (( status == 0 )) || return 1
+  awk '
+    /^=====PAGE=====$/ { page++; next }
+    /What this setup covers/ {
+      if (page == 1) saw_welcome = 1
+      else leaked = 1
+    }
+    END { exit (saw_welcome && !leaked) ? 0 : 1 }
+  ' "$work/screens.txt"
+}
+
+# Bottom rows of each page in $work/screens.txt: for every page, the bottom border plus the
+# interior rows just above it that hold shortcut keys (when they did not fit the border).
+# Prints one record per page: the page title, then the bottom rows joined with " / ".
+bottom_rows_by_page() {
+  awk '
+    function flush(   i, b, keys, title, line) {
+      b = 0
+      for (i = n; i >= 1; i--) if (page[i] ~ /^ *[╰+]/) { b = i; break }
+      if (!b) return
+      keys = page[b]
+      for (i = b - 1; i >= 1; i--) {
+        line = page[i]
+        if (line ~ /^ *[│|]/ && line ~ /(Enter|Esc|up\/down|Space tick|Type to|Ctrl\+U|Tab show|Please wait|Full details)/) keys = line " / " keys
+        else break
+      }
+      title = ""
+      for (i = 1; i <= n; i++) if (page[i] ~ /^ *│  [A-Z]/) { title = page[i]; gsub(/^ *│  |  *[│|] *$/, "", title); break }
+      print title "\t" keys
+    }
+    /^=====PAGE=====$/ { if (n) flush(); n = 0; next }
+    { page[++n] = $0 }
+    END { if (n) flush() }
+  ' "$work/screens.txt"
+}
+
+run_at_size() { # COLS ROWS
+  printf '%s' "$HAPPY" > "$work/keys"
+  : > "$work/raw"
+  status=0
+  env DEMIARCH_TUI_IN="$work/keys" DEMIARCH_TUI_OUT="$work/raw" DEMIARCH_TUI_COLS=$1 DEMIARCH_TUI_ROWS=$2 \
+    DEMIARCH_SYSROOT="$fixture/root" DEMIARCH_VIRT=kvm TERM=xterm \
+    bash "$installer" --dry-run < /dev/null > "$work/stdout.txt" 2>&1 || status=$?
+  sed -E 's/\x1b\[H/\n=====PAGE=====\n/g; s/\x1b\[[0-9;?]*[A-Za-z]//g' "$work/raw" > "$work/screens.txt"
+  (( status == 0 ))
+}
+
+bottom_border_hints_fit_at_80x24_and_64x20() {
+  # The shortcut keys stay visible, in the bottom border or on rows just above it (#138).
+  local rows
+  run_at_size 80 24 || return 1
+  rows=$(bottom_rows_by_page)
+  awk -F '\t' '$1 ~ /Which apps/ && $2 ~ /Enter Continue/ && $2 ~ /Esc Back/ { ok = 1 }
+    END { exit ok ? 0 : 1 }' <<< "$rows" || return 1
+
+  run_at_size 64 20 || return 1
+  rows=$(bottom_rows_by_page)
+  awk -F '\t' '
+    $1 ~ /Which keyboard/ && $2 ~ /Esc Back/ { search = 1 }
+    $1 ~ /Name your computer/ && $2 ~ /Esc Back/ { input = 1 }
+    $1 ~ /Which apps/ && $2 ~ /Enter Continue/ && $2 ~ /Esc Back/ { apps = 1 }
+    END { exit (search && input && apps) ? 0 : 1 }
+  ' <<< "$rows"
+}
+
+# Every page: the shortcut keys are separated by double dashes only, never by a single dash
+# or a space. The page tip sits under the title, and the hint space above the shortcut
+# keys holds only the highlighted item's description (#138, #201).
+hint_space_and_double_dash_separators() {
+  local cols rows size bad
+  for size in 100x30 80x24 64x20 60x20; do
+    cols=${size%x*} rows=${size#*x}
+    run_at_size "$cols" "$rows" || return 1
+    bottom_rows_by_page > "$work/bottom.txt"
+    [[ -s $work/bottom.txt ]] || return 1
+    # Single-dash separator " ─ " (not part of " ── ").
+    if cut -f2 "$work/bottom.txt" | grep -qE ' ─([^─]|$)'; then
+      echo "  single-dash separator at $size" >&2; return 1
+    fi
+    # Two shortcut labels with only spaces between them.
+    if cut -f2 "$work/bottom.txt" | grep -qE '(move|tick|edit|search|answer|clear|hide|Select|Continue|Back|none|all) {2,}[A-Za-z^]'; then
+      echo "  space separator at $size" >&2; cut -f2 "$work/bottom.txt" >&2; return 1
+    fi
+    grep -q '──' "$work/bottom.txt" || return 1
+    # A wrapped shortcut row ends on a key; the separator goes at the start of the next row.
+    if cut -f2 "$work/bottom.txt" | tr '/' '\n' | grep -v '╰' | sed -E 's/[[:space:]│|]+$//' \
+        | grep -qE '(──| ─)$'; then
+      echo "  shortcut row ends with a dangling separator at $size" >&2
+      cut -f2 "$work/bottom.txt" >&2; return 1
+    fi
+  done
+
+  # The apps page: the intro tip is right under the title, and the highlighted app's
+  # description is alone in the hint space, below the list and directly above the
+  # shortcut rows. No description is under an app.
+  run_wizard "$HAPPY"
+  (( status == 0 )) || return 1
+  awk '
+    /^=====PAGE=====$/ { n = 0; in_apps = 0; delete page; next }
+    { page[n++] = $0 }
+    /Which apps should come with the desktop\?/ { in_apps = 1; title = n - 1 }
+    /╰.*╯/ {
+      if (!in_apps || done) next
+      done = 1
+      border = n - 1
+      for (i = 0; i < n; i++) {
+        if (page[i] ~ /\[.?\] / && page[i] !~ /They are/) last_app = i
+        if (page[i] ~ /Showing [0-9]/) last_app = i
+        if (page[i] ~ /are on by default/) tip = i
+        if (page[i] ~ /With Vimium/) desc = i
+        if (page[i] ~ /up\/down move/ && keys == "") keys = i
+      }
+      if (keys == "") keys = border
+      # The tip follows the title directly.
+      ok = (tip == title + 1)
+      # The item description is below the list and above the shortcut rows.
+      ok = ok && (desc > last_app && keys > desc && keys <= border)
+      # A blank line follows the item hint, then nothing but shortcut rows down to the
+      # bottom border (#227).
+      if (page[desc + 1] !~ /^ *│ +│ *$/) ok = 0
+      for (i = desc + 2; i < keys; i++) if (page[i] !~ /up\/down move|Esc Back/) ok = 0
+      # The page tip is not repeated in the hint space.
+      for (i = last_app + 1; i < border; i++) if (page[i] ~ /are on by default|sudo pacman/) ok = 0
+      # Apps are one line each: the row after the highlighted app is the next app.
+      for (i = 0; i < n; i++) if (page[i] ~ /❯ \[✔\] Brave Origin browser/) ok = ok && (page[i + 1] ~ /Grok Bot/)
+      if (!ok) {
+        printf "  apps page: title=%d tip=%d last_app=%d desc=%d keys=%d border=%d\n", title, tip, last_app, desc, keys, border > "/dev/stderr"
+        for (i = 0; i < n; i++) print "  " page[i] > "/dev/stderr"
+      }
+    }
+    END { exit (done && ok) ? 0 : 1 }
+  ' "$work/screens.txt"
+}
+
+display_name_validation_and_clearing() {
+  # Interactive wizard: reject colon, accept valid name, then clear it with Ctrl+U + Enter.
+  local seq="$ENTER$ENTER$ENTER$ENTER$ENTER${ENTER}alex${ENTER}$ENTER$ENTER"
+  seq+="jjjjjj$ENTER"             # Review -> Change system options
+  seq+="j$ENTER"                  # Account display name
+  seq+="Alex:Smith$ENTER"         # Rejected because of colon
+  seq+=$'\x15'"Alex Smith$ENTER" # Ctrl+U, then valid name
+  seq+="j$ENTER"                  # Re-open Account display name
+  seq+=$'\x15'"$ENTER"           # Ctrl+U + Enter clears it
+  seq+="$ENTER"                   # Done, back to Review
+  seq+="$ENTER"'j'"$ENTER"        # Looks good -> Show me the plan
+  run_wizard "$seq"
+  (( status == 0 )) || return 1
+  screen_has 'cannot contain colons or control characters'     && out_has 'Your account:   alex'     && ! out_has 'Alex Smith'     && ! out_has 'Alex:Smith' || return 1
+
+  # Non-interactive preset: reject colon and newline in DEMIARCH_FULLNAME before install starts.
+  local bad_status=0
+  env DEMIARCH_DISKS=/dev/vda DEMIARCH_HOSTNAME=testbox DEMIARCH_USER=alex     DEMIARCH_TIMEZONE=UTC DEMIARCH_LOCALE=en_US.UTF-8 DEMIARCH_KEYMAP=us     DEMIARCH_FULLNAME='Alex:Smith'     DEMIARCH_SYSROOT="$fixture/root" DEMIARCH_VIRT=kvm     bash "$installer" --dry-run --plain --yes < /dev/null > "$work/badfn1.txt" 2>&1 || bad_status=$?
+  (( bad_status != 0 )) && grep -qF 'DEMIARCH_FULLNAME:' "$work/badfn1.txt"     && ! grep -qF 'Dry run: the full plan' "$work/badfn1.txt" || return 1
+
+  bad_status=0
+  env DEMIARCH_DISKS=/dev/vda DEMIARCH_HOSTNAME=testbox DEMIARCH_USER=alex     DEMIARCH_TIMEZONE=UTC DEMIARCH_LOCALE=en_US.UTF-8 DEMIARCH_KEYMAP=us     DEMIARCH_FULLNAME=$'Alex\nSmith'     DEMIARCH_SYSROOT="$fixture/root" DEMIARCH_VIRT=kvm     bash "$installer" --dry-run --plain --yes < /dev/null > "$work/badfn2.txt" 2>&1 || bad_status=$?
+  (( bad_status != 0 )) && grep -qF 'DEMIARCH_FULLNAME:' "$work/badfn2.txt"     && ! grep -qF 'Dry run: the full plan' "$work/badfn2.txt"
+}
+
+check "system options can set display name and toggle 32-bit drivers" system_options_toggle_lib32_and_fullname
+check "the welcome block does not leak onto later screens" welcome_block_does_not_leak_to_later_screens
+check "shortcut key hints stay visible at 80x24 and 64x20" bottom_border_hints_fit_at_80x24_and_64x20
+check "hint space sits above shortcut keys, which always use double dashes" hint_space_and_double_dash_separators
+
+# When the shortcut keys wrap onto two rows, a blank line follows the item hint, the rows
+# are filled bottom-up (the bottom border holds the leading keys, starting with
+# "up/down move", and the remaining keys sit on the line right above it), and no wrapped
+# row starts with a separator (#227). Every panel row keeps one width.
+wrapped_footer_embedded_in_bottom_border() {
+  local size term cols rows
+  for term in xterm linux; do
+    for size in 100x30 80x24 64x20 60x20; do
+      cols=${size%x*} rows=${size#*x}
+      printf '%s' "$HAPPY" > "$work/keys"
+      : > "$work/raw"
+      env DEMIARCH_TUI_IN="$work/keys" DEMIARCH_TUI_OUT="$work/raw" DEMIARCH_TUI_COLS="$cols" DEMIARCH_TUI_ROWS="$rows" \
+        DEMIARCH_SYSROOT="$fixture/root" DEMIARCH_VIRT=kvm TERM="$term" \
+        bash "$installer" --dry-run < /dev/null > "$work/stdout.txt" 2>&1 || return 1
+      sed -E 's/\x1b\[H/\n=====PAGE=====\n/g; s/\x1b\[[0-9;?]*[A-Za-z]//g' "$work/raw" > "$work/screens.txt"
+      awk -v size="$size" -v term="$term" -v rows="$rows" '
+        function border_line(l) { return l ~ /^ *(╰|\+)/ }
+        function trim(s) { sub(/^ +/, "", s); sub(/ +$/, "", s); return s }
+        /^=====PAGE=====$/ { n = 0; delete page; next }
+        { page[n++] = $0 }
+        border_line($0) {
+          if (done) next
+          apps = 0
+          for (i = 0; i < n; i++) if (page[i] ~ /Which apps should come with the desktop\?/) apps = 1
+          if (!apps) next
+          done = 1
+          border = n - 1
+          for (i = 0; i < n; i++) if (page[i] ~ /With Vimium/) desc = i
+          over = border - 1
+          ok = (desc > 0)
+          # Blank line right after the item hint.
+          # The item hint may wrap (60x20); the blank line follows its last line.
+          ok = ok && (page[over - 1] ~ /^ *[│|] +[│|] *$/) && (over - 1 > desc)
+          # Overflow row right above the bottom border: the remaining (trailing) keys,
+          # starting on a key with no leading separator, and ending with "Esc Back".
+          inner = page[over]
+          sub(/^ *[│|] ?/, "", inner); sub(/ ?[│|] *$/, "", inner); inner = trim(inner)
+          ok = ok && (inner ~ /^(Esc Back|Enter Continue (──|--) Esc Back)$/)
+          # Bottom border filled first with the leading keys, starting with "up/down move".
+          bin = page[border]
+          sub(/^ *(╰|\+)[─-]+ /, "", bin); sub(/ [─-]+(╯|\+) *$/, "", bin)
+          ok = ok && (bin ~ /^up\/down move (──|--) Space tick (──|--) a all/)
+          ok = ok && (bin !~ /Esc Back/)
+          if (size == "100x30" || size == "80x24")
+            ok = ok && (bin ~ /n none (──|--) Enter Continue$/) && (inner == "Esc Back")
+          else
+            ok = ok && (bin ~ /a all (──|--) n none$/) && (inner ~ /^Enter Continue (──|--) Esc Back$/)
+          # Every panel row has the same width.
+          width = length(page[border]) - length(substr(page[border], 1, match(page[border], /[^ ]/) - 1))
+          for (i = 0; i < n; i++) {
+            line = page[i]
+            if (line ~ /^ *$/) continue   # vertical margin above the panel
+            sub(/^ +/, "", line)
+            if (length(line) != width) ok = 0
+          }
+          if (n > rows) ok = 0
+          if (!ok) {
+            printf "  wrapped footer %s %s: desc=%d over=%d border=%d\n", term, size, desc, over, border > "/dev/stderr"
+            for (i = 0; i < n; i++) print "  " page[i] > "/dev/stderr"
+          }
+        }
+        END { exit (done && ok) ? 0 : 1 }
+      ' "$work/screens.txt" || { echo "  wrapped footer check failed at $term $size" >&2; return 1; }
+    done
+  done
+}
+check "wrapped shortcut footer fills the bottom border first, with a blank line after the hint" wrapped_footer_embedded_in_bottom_border
+
+# Page-level text sits under the title on every kind of page, and the bottom hint space
+# holds only the highlighted item's description (#201).
+page_hints_sit_under_the_title() {
+  local size cols rows
+  for size in 100x30 80x24 64x20; do
+    cols=${size%x*} rows=${size#*x}
+    run_at_size "$cols" "$rows" || return 1
+    awk -v size="$size" '
+      function count_with(text,   i, c) {
+        c = 0
+        for (i = 0; i < n; i++) if (index(page[i], text)) c++
+        return c
+      }
+      function row_with(text,   i) {
+        for (i = 0; i < n; i++) if (index(page[i], text)) return i
+        return -1
+      }
+      # The page tip is on the row right under the title, and appears only once.
+      function tip_under_title(title, tip,   t) {
+        t = row_with(title)
+        return (t >= 0 && index(page[t + 1], tip) && count_with(tip) == 1)
+      }
+      /^=====PAGE=====$/ { n = 0; delete page; next }
+      { page[n++] = $0 }
+      /╰.*╯/ {
+        if (row_with("Welcome to demiArch") >= 0 && row_with("❯ Start") >= 0) {
+          welcome = tip_under_title("Welcome to demiArch", "Installs Arch Linux with a ready-to-use desktop.")
+        }
+        if (row_with("Which keyboard do you use?") >= 0) {
+          keyboard = tip_under_title("Which keyboard do you use?", "Type to search. This sets what the keys type")
+        }
+        if (row_with("Name your computer") >= 0) {
+          input = tip_under_title("Name your computer", "This is the name your computer shows on your network.")
+        }
+      }
+      END {
+        if (welcome && keyboard && input) exit 0
+        printf "  page hints at %s: welcome=%d keyboard=%d input=%d\n", size, welcome, keyboard, input > "/dev/stderr"
+        exit 1
+      }
+    ' "$work/screens.txt" || return 1
+  done
+
+  # On the welcome page the bottom hint space holds only the highlighted choice.
+  awk '
+    /^=====PAGE=====$/ { n = 0; delete page; next }
+    { page[n++] = $0 }
+    /╰.*╯/ {
+      if (done) next
+      for (i = 0; i < n; i++) {
+        if (page[i] ~ /❯ Start/) start = i
+        if (page[i] ~ /Begin the guided setup/) item = i
+      }
+      if (!start) next
+      done = 1
+      ok = (item > start)
+      if (!ok) for (i = 0; i < n; i++) print "  " page[i] > "/dev/stderr"
+    }
+    END { exit (done && ok) ? 0 : 1 }
+  ' "$work/screens.txt" || return 1
+
+  # The error page: its explanation is under the title, and the highlighted choice's
+  # description is the only text in the bottom hint space.
+  local out=$work/hint201.raw
+  printf 'pacstrap failed\n' > "$work/hint201.log"
+  : > "$out"; printf 'j\n' > "$work/hint201.keys"
+  (
+    export DEMIARCH_TUI_IN=$work/hint201.keys DEMIARCH_TUI_OUT=$out TERM=xterm
+    # shellcheck source=core/lib/wizard.sh
+    source "$tests_directory/../lib/wizard.sh"
+    # shellcheck disable=SC2034  # read by the sourced wizard
+    WIZ_LOG=$work/hint201.log
+    wiz_init
+    wiz_failed 1 0 'pacstrap failed'
+  ) > /dev/null 2>&1 || return 1
+  sed -E 's/\x1b\[H/\n=====PAGE=====\n/g; s/\x1b\[[0-9;?]*[A-Za-z]//g' "$out" > "$work/hint201.txt"
+  awk '
+    /^=====PAGE=====$/ { n = 0; delete page; next }
+    { page[n++] = $0 }
+    /╰.*╯/ {
+      if (done) next
+      moved = 0
+      for (i = 0; i < n; i++) if (page[i] ~ /❯ Don.t send, leave the installer/) moved = 1
+      if (!moved) next
+      for (i = 0; i < n; i++) {
+        if (page[i] ~ /Something went wrong/) title = i
+        if (page[i] ~ /pacstrap failed/ && msg == "") msg = i
+        if (page[i] ~ /Don.t send, leave the installer/) dont = i
+        if (page[i] ~ /Nothing is uploaded/) item = i
+        if (page[i] ~ /Passwords and Wi-Fi passphrases/) note = i
+      }
+      done = 1
+      ok = (msg == title + 1 && note > msg && note < dont && item > dont)
+      if (!ok) {
+        printf "  error page: title=%d msg=%d note=%d dont=%d item=%d\n", title, msg, note, dont, item > "/dev/stderr"
+        for (i = 0; i < n; i++) print "  " page[i] > "/dev/stderr"
+      }
+    }
+    END { exit (done && ok) ? 0 : 1 }
+  ' "$work/hint201.txt"
+}
+# The apps page starts with Brave Origin, Files, btop and Neovim ticked, and Grok Bot,
+# Spotify, Vesktop and Steam unticked (#183). The same defaults apply without the pages.
+apps_page_rows() {  # the rows of the apps page, from its title to the bottom border
+  awk '/^=====PAGE=====$/ { p = 0 } /Which apps should come with the desktop\?/ { p = 1 } p { print } p && /╰.*╯/ { exit }' "$work/screens.txt"
+}
+row_marked() {  # row_marked ON|OFF NAME: the apps page row for NAME has that mark
+  local mark='[ ]' page
+  [[ $1 == ON ]] && mark='[✔]'
+  page=$(apps_page_rows)
+  grep -qF -- "$mark $2" <<< "$page"
+}
+apps_page_default_ticks() {
+  run_wizard "$HAPPY"
+  (( status == 0 )) || return 1
+  local name app modules
+  for name in 'Brave Origin browser' 'Files (GNOME Files)' 'btop system monitor' 'Neovim'; do
+    row_marked ON "$name" || { echo "  not ticked by default: $name"; apps_page_rows >&2; return 1; }
+  done
+  for name in 'Grok Bot' 'Spotify' 'Vesktop (Discord)' 'Steam'; do
+    row_marked OFF "$name" || { echo "  ticked by default: $name"; apps_page_rows >&2; return 1; }
+  done
+  screen_has 'Brave Origin, Files, btop and Neovim are on by default.' \
+    && ! screen_has 'They are all on by default' \
+    && out_has 'default apps turned off: grok-bot spotify vesktop steam' || return 1
+  modules=$(grep -A3 'modules:' "$work/stdout.txt" | sed '/default apps turned off/,$d' | tr '\n' ' ')
+  for app in brave-origin nautilus btop nvim; do [[ " $modules " == *" $app "* ]] || { echo "  missing module $app: $modules"; return 1; }; done
+  for app in grok-bot spotify vesktop steam; do [[ " $modules " != *" $app "* ]] || { echo "  module installed by default: $app"; return 1; }; done
+}
+# Ticking Steam on the apps page installs it; the other apps left unticked stay out.
+apps_page_tick_steam_installs_it() {
+  local keys="$ENTER$ENTER$ENTER$ENTER$ENTER${ENTER}alex$ENTER$ENTER"   # ... desktop: floating
+  keys+="jjjjjjj $ENTER"                                # apps: down to Steam, tick it, continue
+  keys+="$ENTER"'j'"$ENTER"                                # review ok, show the plan
+  run_wizard "$keys"
+  (( status == 0 )) && out_has 'default apps turned off: grok-bot spotify vesktop' \
+    && ! out_has 'default apps turned off: grok-bot spotify vesktop steam'
+}
+preset_skip_env() {  # preset_skip_env [VAR=value...]: every answer preset, dry run, plain output
+  status=0
+  env DEMIARCH_SYSROOT="$fixture/root" DEMIARCH_VIRT=kvm DEMIARCH_DISKS=/dev/vda \
+    DEMIARCH_HOSTNAME=h DEMIARCH_USER=u DEMIARCH_TIMEZONE=UTC DEMIARCH_LOCALE=en_US.UTF-8 \
+    DEMIARCH_KEYMAP=us DEMIARCH_PROFILE=floating \
+    "$@" bash "$installer" --dry-run < /dev/null > "$work/stdout.txt" 2>&1 || status=$?
+}
+unattended_uses_the_same_defaults() {
+  preset_skip_env
+  (( status == 0 )) && out_has 'default apps turned off: grok-bot spotify vesktop steam' || return 1
+  # An empty DEMIARCH_SKIP_APPS installs every app.
+  preset_skip_env DEMIARCH_SKIP_APPS=
+  (( status == 0 )) && ! out_has 'default apps turned off' || return 1
+  # A named list leaves out exactly those apps.
+  preset_skip_env DEMIARCH_SKIP_APPS=spotify
+  (( status == 0 )) && out_has 'default apps turned off: spotify' || return 1
+  # --plain without the pages uses the defaults too.
+  status=0
+  env DEMIARCH_SYSROOT="$fixture/root" DEMIARCH_VIRT=kvm DEMIARCH_DISKS=/dev/vda \
+    DEMIARCH_HOSTNAME=h DEMIARCH_USER=u DEMIARCH_TIMEZONE=UTC DEMIARCH_LOCALE=en_US.UTF-8 \
+    DEMIARCH_KEYMAP=us DEMIARCH_PROFILE=floating \
+    bash "$installer" --dry-run --plain < /dev/null > "$work/stdout.txt" 2>&1 || status=$?
+  (( status == 0 )) && out_has 'default apps turned off: grok-bot spotify vesktop steam'
+}
+# With DEMIARCH_SKIP_APPS empty, the apps page starts with every app ticked.
+apps_page_empty_skip_ticks_all() {
+  printf '%s' "$HAPPY" > "$work/keys"
+  : > "$work/raw"
+  status=0
+  env DEMIARCH_SKIP_APPS= DEMIARCH_TUI_IN="$work/keys" DEMIARCH_TUI_OUT="$work/raw" \
+    DEMIARCH_SYSROOT="$fixture/root" DEMIARCH_VIRT=kvm TERM=xterm \
+    bash "$installer" --dry-run < /dev/null > "$work/stdout.txt" 2>&1 || status=$?
+  sed -E 's/\x1b\[H/\n=====PAGE=====\n/g; s/\x1b\[[0-9;?]*[A-Za-z]//g' "$work/raw" > "$work/screens.txt"
+  (( status == 0 )) || return 1
+  local name
+  for name in 'Brave Origin browser' 'Grok Bot' 'Files (GNOME Files)' 'btop system monitor' \
+    'Neovim' 'Spotify' 'Vesktop (Discord)' 'Steam'; do
+    row_marked ON "$name" || { echo "  not ticked with an empty skip list: $name"; return 1; }
+  done
+  ! out_has 'default apps turned off'
+}
+check "the apps page ticks Brave, Files, btop and Neovim by default and leaves the rest unticked" apps_page_default_ticks
+check "ticking Steam on the apps page installs it" apps_page_tick_steam_installs_it
+check "unattended, --plain and preset runs use the same app defaults" unattended_uses_the_same_defaults
+check "an empty DEMIARCH_SKIP_APPS ticks every app on the apps page" apps_page_empty_skip_ticks_all
+
+check "page hints sit under the title and the bottom hint space shows item descriptions" page_hints_sit_under_the_title
+check "display name rejects colons and newlines and can be cleared" display_name_validation_and_clearing
 
 printf '\n%d passed, %d failed\n' "$passed" "$failed"
 (( failed == 0 ))

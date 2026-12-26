@@ -1,12 +1,15 @@
 #!/usr/bin/env bash
 # The bar's update counter. It always shows (an icon alone when nothing is waiting, and the
-# number when something is), so the Roadmap is always one click away.
+# number when something is), so the releases page is always one click away.
 #
 #   updates.sh show      print the bar's JSON from the cache, never waiting on the network
 #   updates.sh refresh   look for updates now and rewrite the cache (show starts this by
 #                        itself in the background when the cache is old)
 #   updates.sh update    left click: run `demiarch update` in a terminal, then look again
-#   updates.sh roadmap   right click: open the Roadmap (issue #1) in the browser
+#   updates.sh finish    the update window's end prompt: type exit, logout or reboot (#272, #38)
+#   updates.sh menu      right click: a small rofi menu in the bottom-right corner, with the
+#                        releases page and the update channel setting (demiArch #182)
+#   updates.sh releases  open the releases page in the browser ("roadmap" too)
 #
 # The badge and its pending highlight count only how many published demiArch releases are
 # newer than the installed one (issue #35), so the bar does not light up for the constant
@@ -21,7 +24,7 @@
 set -uo pipefail
 export LC_ALL=C
 
-roadmap=https://github.com/berition/demiArch/issues/1
+releases_page=https://github.com/berition/demiArch/releases
 releases="https://api.github.com/repos/berition/demiArch/releases?per_page=100"
 toolbox=${DEMIARCH_TOOLBOX_DIR:-/usr/local/lib/demiarch}
 state=${DEMIARCH_STATE_FILE:-/etc/demiarch/state.conf}
@@ -67,11 +70,18 @@ show() {
       dev)     tip="demiArch development build: releases are not counted${c[release_tag]:+ (latest ${c[release_tag]})}" ;;
       *)       tip="demiArch release: installed version unknown${c[release_tag]:+ (latest ${c[release_tag]})}" ;;
     esac
-    tip+=$'\n'"  System packages: $pac${c[pacman_list]:+ (${c[pacman_list]})}"
+    if [[ -n ${c[snapshot]:-} && ${c[mirrors]:-} == snapshot ]]; then
+      tip+=$'\n'"  Snapshot: ${c[snapshot]} (pinned)"
+    else
+      if [[ ${c[mirrors]:-} == live && -n ${c[snapshot]:-} ]]; then
+        tip+=$'\n'"  Snapshot: live (off pinned ${c[snapshot]})"
+      fi
+      tip+=$'\n'"  System packages: $pac${c[pacman_list]:+ (${c[pacman_list]})}"
+    fi
     tip+=$'\n'"  Vetted AUR packages: $aur${c[aur_list]:+ (${c[aur_list]})}"
     [[ ${c[failed]:-} == 1 ]] && tip+=$'\n'"(some checks could not reach the network; the last answers are shown)"
   fi
-  tip+=$'\n\n'"Click: run demiarch update"$'\n'"Right click: Roadmap"
+  tip+=$'\n\n'"Click: run demiarch update"$'\n'"Right click: Releases, update channel"
   jq -nc --arg text "$text" --arg tooltip "$tip" --arg class "$cls" \
     '{text: $text, tooltip: $tooltip, class: $class}'
 }
@@ -88,8 +98,17 @@ refresh() {
   flock -n 9 || exit 0
   load
 
+  # snapshot state (issue #3): when pinned to a tested ALA snapshot, do not run
+  # checkupdates against live mirrors.
+  local snap mirrors
+  snap=$(sed -n 's/^DEMIARCH_SNAPSHOT="\{0,1\}\([^"]*\)"\{0,1\}$/\1/p' "$state" 2>/dev/null | head -n1)
+  mirrors=$(sed -n 's/^DEMIARCH_MIRRORS="\{0,1\}\([^"]*\)"\{0,1\}$/\1/p' "$state" 2>/dev/null | head -n1)
+  c[snapshot]=$snap c[mirrors]=$mirrors
+
   # pacman updates
-  if command -v checkupdates >/dev/null; then
+  if [[ -n $snap && $mirrors == snapshot ]]; then
+    c[pacman]=0 c[pacman_list]=
+  elif command -v checkupdates >/dev/null; then
     out=$(timeout 90 checkupdates 2>/dev/null)
     case $? in
       0) c[pacman]=$(printf '%s\n' "$out" | grep -c .)
@@ -158,19 +177,165 @@ refresh() {
   (( failed )) && c[ttl]=$retry_ttl || c[ttl]=$ok_ttl
   local tmp key
   tmp=$(mktemp "$dir/updates.XXXXXX")
-  for key in pacman pacman_list aur aur_list release release_tag release_state failed checked ttl; do
+  for key in pacman pacman_list aur aur_list release release_tag release_state snapshot mirrors failed checked ttl; do
     printf '%s=%s\n' "$key" "${c[$key]:-}"
   done > "$tmp"
   mv -f "$tmp" "$cache"
-  pkill -RTMIN+8 -x waybar 2>/dev/null || true
+  pkill -RTMIN+8 -f "demiarch-bar\.py run" 2>/dev/null || pkill -RTMIN+8 -x waybar 2>/dev/null || true
+}
+
+# menu [--anchor CORNER]: the right-click menu (demiArch #182). A native GTK3 +
+# gtk-layer-shell menu (demiarch_menu.py), flush in the bottom-right corner by default (the
+# update badge sits there). It is a toggle: a second right click while it is open closes it.
+menu() {
+  local hypr menu_py menu_anchor=southeast dry_run=0 as_json=0 choice
+  local -a margs=()
+  # The hypr scripts sit next to this folder in the toolbox (shared/waybar, shared/hypr).
+  hypr=$(dirname "$(readlink -f "$0")")/../hypr
+  [[ -f $hypr/demiarch_menu.py ]] || hypr=${XDG_CONFIG_HOME:-$HOME/.config}/hypr
+  menu_py=$hypr/demiarch_menu.py
+
+  while (( $# )); do
+    case $1 in
+      --anchor|--corner)
+        menu_anchor=${2:-southeast}; shift 2 2>/dev/null || shift $# ;;
+      --anchor=*|--corner=*)
+        menu_anchor=${1#*=}; shift ;;
+      --dry-run)
+        dry_run=1; shift ;;
+      --json)
+        as_json=1; shift ;;
+      *)
+        shift ;;
+    esac
+  done
+
+  local spec
+  spec='[
+    {"id": "releases", "label": "Releases",       "icon": "web-browser"},
+    {"id": "channel",  "label": "Update channel", "icon": "system-software-update"}
+  ]'
+
+  margs=(run --menu-id updates --title Updates --anchor "$menu_anchor" --width 260 --no-search --output id --stdin-format json)
+  (( dry_run )) && margs+=(--dry-run)
+  (( as_json )) && margs+=(--json)
+
+  if (( dry_run )); then
+    if [[ -n ${DEMIARCH_MENU_BIN:-} ]]; then
+      printf '%s\n' "$spec" | "$DEMIARCH_MENU_BIN" "${margs[@]}"
+    else
+      printf '%s\n' "$spec" | python3 "$menu_py" "${margs[@]}"
+    fi
+    return $?
+  fi
+
+  if [[ -n ${DEMIARCH_MENU_BIN:-} ]]; then
+    choice=$(printf '%s\n' "$spec" | "$DEMIARCH_MENU_BIN" "${margs[@]}") || return 0
+  else
+    choice=$(printf '%s\n' "$spec" | python3 "$menu_py" "${margs[@]}") || return 0
+  fi
+  [[ -n $choice ]] || return 0
+
+  case $choice in
+    releases|0) exec xdg-open "$releases_page" ;;
+    channel|1)
+      if [[ $menu_anchor != center ]]; then
+        exec "$hypr/channel.sh" --anchor "$menu_anchor"
+      else
+        exec "$hypr/channel.sh"
+      fi ;;
+  esac
+}
+
+# finish: what the update window offers once demiarch update has finished, whether it
+# succeeded or failed (demiArch #272, #38). It asks the user to type what to do next, with a
+# plain description of each command:
+#   exit    closes the update terminal
+#   logout  logs out of the session
+#   reboot  reboots the system
+# Nothing is the default: Enter alone or anything else asks again, with a short reminder, so
+# the window is not dismissed before the user has seen what it needs. Closing the window with
+# Super+Q or the close button, or the end of input, ends the prompt without doing anything.
+# logout and reboot use the same commands as the power menu (hyprctl dispatch
+# 'hl.dsp.exit()' and systemctl reboot). Without a terminal on stdin nothing is asked and
+# nothing is done, so a non-interactive run never waits here.
+finish() {
+  [[ -t 0 ]] || return 0
+  local reply warn='' danger='' reset=''
+  # logout and reboot change the session, so they are shown in the terminal's warning
+  # (yellow) and red colors to stand out from exit (#38). Standard ANSI palette colors
+  # follow the terminal theme. Colors only when the output is a terminal, and never when
+  # NO_COLOR is set, as in lib/common.sh.
+  if [[ -t 1 && -z ${NO_COLOR:-} ]]; then
+    warn=$'\033[33m' danger=$'\033[31m' reset=$'\033[0m'
+  fi
+  printf '\n  What next? Type one of these and press Enter:\n'
+  printf '    exit    closes the update terminal\n'
+  printf '    %slogout%s  logs out of the session\n' "$warn" "$reset"
+  printf '    %sreboot%s  reboots the system\n' "$danger" "$reset"
+  printf '  Or close this window with Super+Q or the close button.\n'
+  while true; do
+    printf '  Type exit, logout or reboot: '
+    if ! IFS= read -r reply; then
+      printf '\n'
+      return 0
+    fi
+    reply=${reply#"${reply%%[![:space:]]*}"}
+    reply=${reply%"${reply##*[![:space:]]}"}
+    case ${reply,,} in
+      exit) return 0 ;;
+      logout)
+        hyprctl dispatch 'hl.dsp.exit()' >/dev/null 2>&1 \
+          || echo "  Could not log out: hyprctl did not answer. Log out with Super+Escape, then Log out."
+        return 0 ;;
+      reboot)
+        systemctl reboot || echo "  Could not reboot: systemctl reboot failed. Restart with Super+Escape, then Restart."
+        return 0 ;;
+      *) printf '  Please type exit, %slogout%s or %sreboot%s, or close this window with Super+Q or the close button.\n' \
+           "$warn" "$reset" "$danger" "$reset" ;;
+    esac
+  done
 }
 
 case ${1:-show} in
   show)    show ;;
   refresh) refresh ;;
   update)
-    exec ghostty --class=org.demiarch.float --title="demiArch update" -e bash -c \
-      'demiarch update; echo; read -rp "Press Enter to close. " _; "$1" refresh' _ "$0" ;;
-  roadmap) exec xdg-open "$roadmap" ;;
-  *)       sed -n '2,12p' "$0" >&2; exit 1 ;;
+    shift
+    _upd_anchor=""
+    while (( $# )); do
+      case $1 in
+        --anchor|--corner)
+          _upd_anchor=${2:-}; shift 2 2>/dev/null || shift $# ;;
+        --anchor=*|--corner=*)
+          _upd_anchor=${1#*=}; shift ;;
+        *)
+          shift ;;
+      esac
+    done
+    # Prefer the native GTK3 updater when a GUI display is present, unless forced to terminal.
+    if [[ -n ${WAYLAND_DISPLAY:-}${DISPLAY:-} && -z ${DEMIARCH_UPDATER_TERMINAL:-} ]]; then
+      _upd_args=()
+      [[ -n $_upd_anchor ]] && _upd_args+=(--anchor "$_upd_anchor")
+      if [[ -n ${DEMIARCH_UPDATER_BIN:-} ]]; then
+        exec "$DEMIARCH_UPDATER_BIN" "${_upd_args[@]}"
+      fi
+      _upd_hypr=$(dirname "$(readlink -f "$0")")/../hypr
+      [[ -f $_upd_hypr/demiarch-updater.py ]] || _upd_hypr=${XDG_CONFIG_HOME:-$HOME/.config}/hypr
+      if [[ -f $_upd_hypr/demiarch-updater.py ]] && command -v python3 >/dev/null 2>&1; then
+        exec python3 "$_upd_hypr/demiarch-updater.py" "${_upd_args[@]}"
+      fi
+    fi
+    # Headless / non-GUI / fallback: always a new Ghostty process (#246). Without
+    # --gtk-single-instance=false, a Ghostty in single-instance mode hands the click to the
+    # existing org.demiarch.float window without running demiarch update.
+    exec ghostty --class=org.demiarch.float --title="demiArch update" --gtk-single-instance=false -e bash -c \
+      'trap '\''"$1" refresh >/dev/null 2>&1 || true'\'' EXIT
+       demiarch update
+       "$1" refresh || true
+       "$1" finish' _ "$0" ;;
+  finish)  finish ;;
+  menu)    shift; menu "$@" ;;
+  releases|roadmap) exec xdg-open "$releases_page" ;;
+  *)       sed -n '2,13p' "$0" >&2; exit 1 ;;
 esac

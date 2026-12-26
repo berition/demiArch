@@ -28,6 +28,34 @@ mismatch. The fix is then to attach a tarball made with `git archive` to
 the release, point the download in `install.sh` at that asset, and pin its
 checksum instead.
 
+## Tested snapshot gate
+
+Every release pins a tested Arch Linux Archive (ALA) snapshot date in `core/SNAPSHOT` and
+tested AUR package versions (and AUR git commits) in `core/packages/pins.list` (issue #3).
+
+- **Cadence:** bump the snapshot every **2 weeks** even without other demiArch changes,
+  plus **out-of-cycle patch releases** for urgent security fixes (watch the
+  [Arch Linux security tracker](https://security.archlinux.org/) for packages demiArch
+  installs).
+- **Pinning rules:** `grok-bot` stays explicitly `live` in `core/packages/pins.list`;
+  newly added packages stay `live` until a tested version is pinned.
+
+Before tagging a release:
+
+1. Pick a candidate date (normally the latest complete snapshot under
+   `https://archive.archlinux.org/repos/last/`) and verify that
+   `https://archive.archlinux.org/repos/YYYY/MM/DD/core/os/x86_64/core.db` exists.
+2. Write `YYYY-MM-DD` to `core/SNAPSHOT`, update pinned AUR versions and commits in
+   `core/packages/pins.list` (keeping `grok-bot` as `live`), and commit.
+3. Test the snapshot: run a VM install from the ISO (`core/tests/run-vm-install.sh`) and
+   an update of a VM on the previous release's snapshot with `demiarch update`. Boot both
+   desktops and run `core/desktops/shared/hypr/plugins.sh verify` against the snapshot's
+   Hyprland.
+4. If anything fails, pick another date or fix demiArch and re-test. Never ship a release
+   on an untested snapshot date.
+5. Record the snapshot date and key versions (Hyprland, kernel, Mesa, NVIDIA) in the
+   release notes.
+
 ## Steps
 
 1. Make sure the quick tests and ShellCheck pass (see the README).

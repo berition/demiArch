@@ -40,6 +40,8 @@ for dir in borders-plus-plus hyprfocus hyprbars; do
   mkdir -p "$work/github/hyprland-plugins/$dir"
   printf 'all:\n# build: echo built-%s > %s.so\n' "$dir" "$dir" > "$work/github/hyprland-plugins/$dir/Makefile"
 done
+# hyprbars as pinned (2e03a09), so demiArch's hyprbars patch applies to it as it does to the real source.
+cp "$tests_directory/fixtures/hyprbars-2e03a09/"* "$work/github/hyprland-plugins/hyprbars/"
 printf 'all:\n# build: mkdir -p out && echo built-cursors > out/dynamic-cursors.so\n' > "$work/github/hypr-dynamic-cursors/Makefile"
 for r in hyprland-plugins hypr-dynamic-cursors; do
   env "${git_env[@]}" git -C "$work/github/$r" init -q -b main
@@ -77,10 +79,22 @@ stub Hyprland 'if [[ $1 == --version-json ]]; then
   printf "{\"branch\":\"main\",\"commit\":\"%s\",\"abiHash\":\"%s\"}\n" "$(cat "$FAKE/hl-commit")" "$(cat "$FAKE/hl-abi")"
 fi'
 stub hyprctl 'echo "hyprctl $*" >> "$FAKE/calls"
+printf "XDG_RUNTIME_DIR=%s HYPRLAND_INSTANCE_SIGNATURE=%s\n" "${XDG_RUNTIME_DIR-unset}" "${HYPRLAND_INSTANCE_SIGNATURE-unset}" >> "$FAKE/hyprctl-env"
 [[ -e $FAKE/hyprctl-broken ]] && exit 1
 case $1 in
-  version) printf "{\"commit\":\"%s\",\"abiHash\":\"%s\"}\n" "$(cat "$FAKE/run-commit")" "$(cat "$FAKE/hl-abi")" ;;
-  plugin) [[ $2 == list ]] && cat "$FAKE/loaded" 2>/dev/null; [[ $2 == load ]] && echo "Plugin $(basename "$3" .so) by x:" >> "$FAKE/loaded" ;;
+  version)
+    abi=$(cat "$FAKE/run-abi" 2>/dev/null || cat "$FAKE/hl-abi")
+    printf "{\"commit\":\"%s\",\"abiHash\":\"%s\"}\n" "$(cat "$FAKE/run-commit")" "$abi" ;;
+  plugin)
+    case $2 in
+      list)   [[ -e $FAKE/hyprctl-list-fail ]] && exit 1; cat "$FAKE/loaded" 2>/dev/null || true ;;
+      unload) [[ -e $FAKE/hyprctl-unload-fail ]] && exit 1
+              grep -v "^Plugin $(basename "$3" .so) " "$FAKE/loaded" > "$FAKE/loaded.tmp" 2>/dev/null || true
+              mv -f "$FAKE/loaded.tmp" "$FAKE/loaded" ;;
+      load)   [[ -e $FAKE/hyprctl-load-fail ]] && exit 1
+              echo "Plugin $(basename "$3" .so) by x:" >> "$FAKE/loaded" ;;
+    esac ;;
+  reload) [[ -e $FAKE/hyprctl-reload-fail ]] && exit 1 ;;
 esac
 exit 0'
 stub make 'echo "make $*" >> "$FAKE/calls"
@@ -97,18 +111,32 @@ stub doas 'echo "doas $*" >> "$FAKE/calls"; exit 1'
 
 fresh() {  # a fake standard-desktop machine: the running Hyprland is the installed one
   FAKE=$work/m.$RANDOM$RANDOM
-  mkdir -p "$FAKE/home/.config/hypr"
+  mkdir -p "$FAKE/home/.config/hypr" "$FAKE/run"
   echo c0ffee > "$FAKE/hl-commit"; echo c0ffee > "$FAKE/run-commit"; echo abiA > "$FAKE/hl-abi"; echo 0.57.2-4 > "$FAKE/pkgver"
   : > "$FAKE/calls"
   write_manifest "$FAKE/plugins.manifest"
-  ln -sfn "$repo/desktops/standard/mode.lua" "$FAKE/home/.config/hypr/mode.lua"
+  ln -sfn "$repo/desktops/floating/mode.lua" "$FAKE/home/.config/hypr/mode.lua"
   export FAKE
 }
-# plug ARGS...: plugins.sh on the fake machine; its output is in $FAKE/out
+# plug ARGS...: plugins.sh on the fake machine (isolated from host Hyprland); output in $FAKE/out
 plug() {
   local rc=0
-  env PATH="$stubs:$PATH" HOME="$FAKE/home" FAKE="$FAKE" DEMIARCH_PLUGINS_MANIFEST="$FAKE/plugins.manifest" \
+  env -u HYPRLAND_INSTANCE_SIGNATURE -u DEMIARCH_DRY_RUN -u DEMIARCH_DESTDIR \
+    PATH="$stubs:$PATH" HOME="$FAKE/home" FAKE="$FAKE" XDG_RUNTIME_DIR="$FAKE/run" \
+    DEMIARCH_PLUGINS_MANIFEST="$FAKE/plugins.manifest" \
     "${git_env[@]}" "${git_config[@]}" "$script" "$@" > "$FAKE/out" 2>&1 < /dev/null || rc=$?
+  return "$rc"
+}
+# plug_env VAR=VAL ... -- ARGS...: plugins.sh with extra/overridden env vars
+plug_env() {
+  local -a extra=()
+  while (( $# )) && [[ $1 != -- ]]; do extra+=("$1"); shift; done
+  [[ ${1:-} == -- ]] && shift
+  local rc=0
+  env -u XDG_RUNTIME_DIR -u HYPRLAND_INSTANCE_SIGNATURE -u DEMIARCH_DRY_RUN -u DEMIARCH_DESTDIR \
+    PATH="$stubs:$PATH" HOME="$FAKE/home" FAKE="$FAKE" \
+    DEMIARCH_PLUGINS_MANIFEST="$FAKE/plugins.manifest" \
+    "${git_env[@]}" "${git_config[@]}" "${extra[@]}" "$script" "$@" > "$FAKE/out" 2>&1 < /dev/null || rc=$?
   return "$rc"
 }
 data() { echo "$FAKE/home/.local/share/demiarch/plugins"; }
@@ -311,6 +339,14 @@ check "the manifest refuses branches, tags, short or odd revisions and other hos
 check "nothing in the plugin path runs hyprpm, sudo or doas, and the module needs no hyprpm" no_hyprpm_or_sudo_in_the_plugin_path
 check "build: all four plugins are built as the user with no sudo, doas or hyprpm" build_as_user_without_privilege
 check "build: the tiling desktop gets no title bars" tiling_has_no_title_bars
+build_standard_means_floating() {
+  fresh
+  plug build standard || { cat "$FAKE/out"; return 1; }
+  grep -q 'for the floating desktop' "$FAKE/out" || { cat "$FAKE/out"; return 1; }
+  # The test manifest still lists hyprbars for the old desktop name standard.
+  [[ -f $(data)/hyprbars.so ]]
+}
+check "build standard still means the floating desktop, including a manifest entry named standard" build_standard_means_floating
 check "build: the manifest's exact commit is built, not the repository's newest" exact_commit_is_built
 check "build: a second run changes nothing" second_build_changes_nothing
 check "build: a new Hyprland commit, a new ABI or new header packages rebuild everything" hyprland_update_rebuilds
@@ -330,6 +366,158 @@ check "converge's plugin step runs plugins.sh build as the account and nothing p
 check "leaving hyprpm: its cache is removed when it holds only demiArch's two repositories" migration_removes_the_old_cache
 check "leaving hyprpm: other repositories stay, with a warning to disable them" migration_keeps_other_repositories
 check "leaving hyprpm: a linked or missing cache is left alone" migration_ignores_a_link_and_a_missing_cache
+
+# #119: demiArch's hyprbars patch (hide_on_csd) is applied to the pinned source before the build,
+# also when the cached source was already patched by an earlier build, and is in the stamp.
+src_hyprbars() { echo "$FAKE/home/.cache/demiarch/plugins/src/hyprbars"; }
+patched_build_applies_the_hyprbars_patch() {
+  fresh; plug build standard || { cat "$FAKE/out"; return 1; }
+  grep -q 'hideOnCsd' "$(src_hyprbars)/hyprbars/main.cpp" || return 1
+  grep -q '^patch=hyprbars-hide-on-csd.patch [0-9a-f]\{64\}$' "$(data)/hyprbars.stamp" || return 1
+  ! grep -q '^patch=' "$(data)/hyprfocus.stamp" || return 1
+  # A second build from the cached, already patched source patches it once, not twice.
+  rm -f "$(data)/hyprbars.stamp"
+  plug build standard || { cat "$FAKE/out"; return 1; }
+  [[ $(grep -c 'bool CHyprBar::isHidden()' "$(src_hyprbars)/hyprbars/barDeco.cpp") == 1 ]]
+}
+patched_build_is_up_to_date_afterwards() {
+  fresh; plug build standard || return 1
+  plug build standard || return 1
+  grep -q 'hyprbars: up to date' "$FAKE/out"
+}
+stamp_without_the_patch_rebuilds_hyprbars() {  # an install built before the patch existed
+  fresh; plug build standard || return 1
+  sed -i '/^patch=/d' "$(data)/hyprbars.stamp"
+  plug list > /dev/null 2>&1
+  plug build standard || { cat "$FAKE/out"; return 1; }
+  grep -q 'hyprbars: building' "$FAKE/out" && grep -q 'hyprfocus: up to date' "$FAKE/out" \
+    && grep -q '^patch=hyprbars-hide-on-csd.patch ' "$(data)/hyprbars.stamp"
+}
+check "build: demiArch's hyprbars patch is applied, once, to the pinned source (#119)" patched_build_applies_the_hyprbars_patch
+check "build: a patched hyprbars is up to date on the next build" patched_build_is_up_to_date_afterwards
+check "build: a hyprbars built before the patch is rebuilt, the others are not (#119)" stamp_without_the_patch_rebuilds_hyprbars
+
+# #185: reloading rebuilt plugins in a matching running Hyprland session.
+reload_rebuilt_in_running_session() {
+  fresh; plug build standard || return 1
+  # hyprbars and hyprfocus are loaded; borders-plus-plus and dynamic-cursors are not.
+  printf 'Plugin hyprbars by Vaxry:\nPlugin hyprfocus by Vaxry:\n' > "$FAKE/loaded"
+  # Rebuild hyprbars (loaded) and dynamic-cursors (not loaded); leave hyprfocus up to date.
+  sed -i '/^patch=/d' "$(data)/hyprbars.stamp"
+  local new; new=$(second_commit hypr-dynamic-cursors)
+  write_manifest "$FAKE/plugins.manifest" "$rev_plugins" "$new"
+  : > "$FAKE/calls"
+  plug_env XDG_RUNTIME_DIR="$FAKE/run" HYPRLAND_INSTANCE_SIGNATURE=sig-live -- build standard || { cat "$FAKE/out"; return 1; }
+  local u_line l_line
+  u_line=$(grep -n "^hyprctl plugin unload $(data)/hyprbars.so$" "$FAKE/calls" | head -n1 | cut -d: -f1)
+  l_line=$(grep -n "^hyprctl plugin load $(data)/hyprbars.so$" "$FAKE/calls" | head -n1 | cut -d: -f1)
+  [[ -n $u_line && -n $l_line && $u_line -lt $l_line ]] || { cat "$FAKE/calls"; return 1; }
+  called '^hyprctl reload$' || { cat "$FAKE/calls"; return 1; }
+  { ! called 'hyprfocus\.so' && ! called 'dynamic-cursors\.so'; } || { cat "$FAKE/calls"; return 1; }
+  grep -q '^Plugin hyprbars ' "$FAKE/loaded" || return 1
+  grep -q 'reloaded in running Hyprland: hyprbars' "$FAKE/out"
+}
+reload_discovers_session_from_run_user() {
+  fresh; plug build standard || return 1
+  local uid; uid=$(id -u)
+  mkdir -p "$FAKE/run-root/$uid/hypr/sig-old" "$FAKE/run-root/$uid/hypr/sig-new"
+  touch -d '1 hour ago' "$FAKE/run-root/$uid/hypr/sig-old"
+  printf 'Plugin hyprbars by Vaxry:\n' > "$FAKE/loaded"
+  sed -i '/^patch=/d' "$(data)/hyprbars.stamp"
+  : > "$FAKE/calls"; : > "$FAKE/hyprctl-env"
+  # Simulate demiarch update / runuser: XDG_RUNTIME_DIR and HYPRLAND_INSTANCE_SIGNATURE unset.
+  plug_env DEMIARCH_RUN_USER_ROOT="$FAKE/run-root" -- build standard || { cat "$FAKE/out"; return 1; }
+  called "^hyprctl plugin unload $(data)/hyprbars.so$" || { cat "$FAKE/calls"; return 1; }
+  called "^hyprctl plugin load $(data)/hyprbars.so$" || { cat "$FAKE/calls"; return 1; }
+  called '^hyprctl reload$' || { cat "$FAKE/calls"; return 1; }
+  grep -q "XDG_RUNTIME_DIR=$FAKE/run-root/$uid HYPRLAND_INSTANCE_SIGNATURE=sig-new" "$FAKE/hyprctl-env"
+}
+reload_skipped_without_running_session() {
+  fresh; plug build standard || return 1
+  printf 'Plugin hyprbars by Vaxry:\n' > "$FAKE/loaded"
+  sed -i '/^patch=/d' "$(data)/hyprbars.stamp"
+  : > "$FAKE/calls"
+  plug build standard || { cat "$FAKE/out"; return 1; }
+  ! called '^hyprctl '
+}
+reload_skipped_on_different_commit_or_abi() {
+  fresh; plug build standard || return 1
+  printf 'Plugin hyprbars by Vaxry:\n' > "$FAKE/loaded"
+  # Different commit (Hyprland package upgraded before logout).
+  echo deadbeef > "$FAKE/hl-commit"
+  : > "$FAKE/calls"
+  plug_env XDG_RUNTIME_DIR="$FAKE/run" HYPRLAND_INSTANCE_SIGNATURE=sig-live -- build standard || { cat "$FAKE/out"; return 1; }
+  { ! called 'plugin unload' && ! called 'plugin load' && ! called '^hyprctl reload$'; } || { cat "$FAKE/calls"; return 1; }
+  grep -q 'skipping live reload' "$FAKE/out" || { cat "$FAKE/out"; return 1; }
+  # Same commit, different ABI hash.
+  echo deadbeef > "$FAKE/run-commit"
+  echo abiB > "$FAKE/hl-abi"
+  echo abiA > "$FAKE/run-abi"
+  : > "$FAKE/calls"
+  plug_env XDG_RUNTIME_DIR="$FAKE/run" HYPRLAND_INSTANCE_SIGNATURE=sig-live -- build standard || { cat "$FAKE/out"; return 1; }
+  { ! called 'plugin unload' && ! called 'plugin load' && ! called '^hyprctl reload$'; } || { cat "$FAKE/calls"; return 1; }
+  grep -q 'skipping live reload' "$FAKE/out"
+}
+reload_skipped_when_already_up_to_date() {
+  fresh; plug build standard || return 1
+  printf 'Plugin hyprbars by Vaxry:\n' > "$FAKE/loaded"
+  : > "$FAKE/calls"
+  plug_env XDG_RUNTIME_DIR="$FAKE/run" HYPRLAND_INSTANCE_SIGNATURE=sig-live -- build standard || { cat "$FAKE/out"; return 1; }
+  ! called '^hyprctl '
+}
+reload_skipped_on_dry_run_or_destdir() {
+  fresh; plug build standard || return 1
+  printf 'Plugin hyprbars by Vaxry:\n' > "$FAKE/loaded"
+  sed -i '/^patch=/d' "$(data)/hyprbars.stamp"
+  : > "$FAKE/calls"
+  plug_env XDG_RUNTIME_DIR="$FAKE/run" HYPRLAND_INSTANCE_SIGNATURE=sig-live DEMIARCH_DESTDIR="$FAKE/staged" -- build standard || return 1
+  ! called '^hyprctl ' || { cat "$FAKE/calls"; return 1; }
+  sed -i '/^patch=/d' "$(data)/hyprbars.stamp"
+  : > "$FAKE/calls"
+  plug_env XDG_RUNTIME_DIR="$FAKE/run" HYPRLAND_INSTANCE_SIGNATURE=sig-live DEMIARCH_DRY_RUN=1 -- build standard || return 1
+  ! called '^hyprctl '
+}
+reload_failure_does_not_fail_build() {
+  fresh; plug build standard || return 1
+  printf 'Plugin hyprbars by Vaxry:\n' > "$FAKE/loaded"
+  # Broken hyprctl
+  sed -i '/^patch=/d' "$(data)/hyprbars.stamp"
+  touch "$FAKE/hyprctl-broken"
+  plug_env XDG_RUNTIME_DIR="$FAKE/run" HYPRLAND_INSTANCE_SIGNATURE=sig-live -- build standard || { cat "$FAKE/out"; return 1; }
+  rm -f "$FAKE/hyprctl-broken"
+  # Failing plugin list
+  sed -i '/^patch=/d' "$(data)/hyprbars.stamp"
+  touch "$FAKE/hyprctl-list-fail"
+  plug_env XDG_RUNTIME_DIR="$FAKE/run" HYPRLAND_INSTANCE_SIGNATURE=sig-live -- build standard || { cat "$FAKE/out"; return 1; }
+  grep -q 'could not query running Hyprland plugins' "$FAKE/out" || { cat "$FAKE/out"; return 1; }
+  rm -f "$FAKE/hyprctl-list-fail"
+  # Failing plugin unload (must not attempt load after failed unload)
+  sed -i '/^patch=/d' "$(data)/hyprbars.stamp"
+  touch "$FAKE/hyprctl-unload-fail"; : > "$FAKE/calls"
+  plug_env XDG_RUNTIME_DIR="$FAKE/run" HYPRLAND_INSTANCE_SIGNATURE=sig-live -- build standard || { cat "$FAKE/out"; return 1; }
+  { ! called 'plugin load' && grep -q 'could not reload hyprbars' "$FAKE/out"; } || { cat "$FAKE/out"; return 1; }
+  rm -f "$FAKE/hyprctl-unload-fail"
+  # Failing plugin load
+  sed -i '/^patch=/d' "$(data)/hyprbars.stamp"
+  printf 'Plugin hyprbars by Vaxry:\n' > "$FAKE/loaded"
+  touch "$FAKE/hyprctl-load-fail"
+  plug_env XDG_RUNTIME_DIR="$FAKE/run" HYPRLAND_INSTANCE_SIGNATURE=sig-live -- build standard || { cat "$FAKE/out"; return 1; }
+  grep -q 'could not reload hyprbars' "$FAKE/out" || { cat "$FAKE/out"; return 1; }
+  rm -f "$FAKE/hyprctl-load-fail"
+  # Failing hyprctl reload
+  sed -i '/^patch=/d' "$(data)/hyprbars.stamp"
+  printf 'Plugin hyprbars by Vaxry:\n' > "$FAKE/loaded"
+  touch "$FAKE/hyprctl-reload-fail"
+  plug_env XDG_RUNTIME_DIR="$FAKE/run" HYPRLAND_INSTANCE_SIGNATURE=sig-live -- build standard || { cat "$FAKE/out"; return 1; }
+  grep -q 'hyprctl reload failed' "$FAKE/out"
+}
+check "build: reloads rebuilt loaded plugins in a matching running Hyprland session (#185)" reload_rebuilt_in_running_session
+check "build: discovers running Hyprland session from /run/user when env is stripped (#185)" reload_discovers_session_from_run_user
+check "build: skips live reload when no Hyprland session is running (#185)" reload_skipped_without_running_session
+check "build: skips live reload when running Hyprland has a different commit or ABI (#185)" reload_skipped_on_different_commit_or_abi
+check "build: skips live reload when nothing was rebuilt (#185)" reload_skipped_when_already_up_to_date
+check "build: skips live reload on DEMIARCH_DRY_RUN or DEMIARCH_DESTDIR (#185)" reload_skipped_on_dry_run_or_destdir
+check "build: hyprctl failure during live reload never fails the build (#185)" reload_failure_does_not_fail_build
 
 echo
 echo "$passed passed, $failed failed"

@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Screensaver
+GenericName=Settings
+Comment=Turn the screensaver on or off, its idle time, effects, ASCII art and preview
+Icon=preferences-desktop-screensaver
+Exec=bash -c "exec ~/.config/hypr/settings.sh launch screensaver"
+Keywords=settings;screensaver;idle;effects;ascii;art;preview;lock;screen;
+Categories=Settings;DesktopSettings;
+StartupNotify=false
+X-demiArch-Action=screensaver.sh settings
+X-demiArch-Order=39

@@ -1,5 +1,6 @@
 /* Wallpaper colors for GTK apps, written by matugen: GNOME Files and other libadwaita/GTK4 apps
-   read ~/.config/gtk-4.0/gtk.css, GTK3 apps read ~/.config/gtk-3.0/gtk.css (the same file).
+   read ~/.config/gtk-4.0/gtk.css. GTK3 apps read ~/.config/gtk-3.0/gtk.css, written from
+   gtk-3.css (this file without the :root block, which GTK3 cannot parse, #210).
    libadwaita turns these named colors into its --*-color variables, so redefining them here
    recolors the whole app. Dark Material roles: surfaces from dark to light are
    surface_container_lowest < surface < surface_container_low < surface_container < high. */
@@ -116,4 +117,166 @@
   --warning-bg-color: #cd9309;
   --warning-fg-color: rgb(0 0 0 / 80%);
   --warning-color: #ffc252;
+}
+
+/* Context menus and file pickers (#189). GTK3 Adwaita hardcodes its menu colors: the light
+   theme paints menus #ffffff and file choosers #f6f5f4 with dark text, and the named colors
+   above are libadwaita names that GTK3 Adwaita does not use. So a GTK3 program that runs with
+   the light theme (started before the login set Adwaita-dark, or a portal without it) showed
+   white menus and pickers. These rules paint menus, popovers and file choosers (including the
+   xdg-desktop-portal-gtk file chooser) with the wallpaper colors, whichever theme variant is
+   loaded. Only menus, popovers, dialogs and file choosers are styled, so other windows keep
+   their own look. */
+menu,
+.menu,
+.context-menu {
+  background-color: @popover_bg_color;
+  color: @popover_fg_color;
+  border-color: @headerbar_border_color;
+}
+
+menu menuitem,
+.menu menuitem,
+.context-menu menuitem,
+menuitem {
+  color: @popover_fg_color;
+}
+
+menu menuitem:hover,
+.menu menuitem:hover,
+.context-menu menuitem:hover,
+menuitem:hover,
+menuitem:selected {
+  background-color: @accent_bg_color;
+  color: @accent_fg_color;
+}
+
+menu menuitem:disabled,
+.menu menuitem:disabled,
+.context-menu menuitem:disabled,
+menuitem:disabled {
+  color: alpha(@popover_fg_color, 0.5);
+}
+
+menu menuitem label,
+menuitem label {
+  color: inherit;
+}
+
+menu separator,
+.menu separator,
+.context-menu separator {
+  background-color: alpha(@popover_fg_color, 0.2);
+}
+
+popover,
+popover.background,
+popover > contents {
+  background-color: @popover_bg_color;
+  color: @popover_fg_color;
+}
+
+popover modelbutton:hover,
+popover row:hover {
+  background-color: alpha(@accent_bg_color, 0.25);
+}
+
+/* Dialogs, including the file chooser dialog and its buttons outside the file chooser. */
+dialog.background {
+  background-color: @dialog_bg_color;
+  color: @dialog_fg_color;
+}
+
+dialog button {
+  background-color: @headerbar_bg_color;
+  background-image: none;
+  color: @window_fg_color;
+}
+
+dialog headerbar {
+  background-color: @headerbar_bg_color;
+  background-image: none;
+  color: @headerbar_fg_color;
+}
+
+/* File choosers (in-app and the desktop portal's). */
+filechooser,
+filechooser .view,
+filechooser treeview.view,
+filechooser list,
+filechooser stack {
+  background-color: @view_bg_color;
+  color: @view_fg_color;
+}
+
+filechooser actionbar,
+filechooser actionbar.background {
+  background-color: @window_bg_color;
+  color: @window_fg_color;
+}
+
+placessidebar,
+placessidebar list,
+placessidebar viewport {
+  background-color: @sidebar_bg_color;
+  color: @sidebar_fg_color;
+}
+
+filechooser entry,
+filechooser entry.search {
+  background-color: @view_bg_color;
+  color: @view_fg_color;
+}
+
+filechooser button {
+  background-color: @headerbar_bg_color;
+  background-image: none;
+  color: @window_fg_color;
+}
+
+filechooser treeview.view:selected,
+filechooser treeview.view:selected:focus,
+placessidebar row:selected {
+  background-color: @accent_bg_color;
+  color: @accent_fg_color;
+}
+
+.dialog-action-box,
+.dialog-action-area,
+filechooser actionbar,
+filechooser columnview,
+filechooser listview,
+filechooser columnview > listview {
+  background-color: @dialog_bg_color;
+  color: @dialog_fg_color;
+}
+
+filechooser columnview > header,
+filechooser columnview > header button {
+  background-color: @headerbar_bg_color;
+  background-image: none;
+  color: @headerbar_fg_color;
+}
+
+/* GTK4 draws the file chooser dialog's own buttons, the line under the path bar, the divider
+   between the places pane and the file list, and the line under the column titles in light
+   theme colors. The dialog's CSS node is window.dialog, so these buttons sit outside the
+   filechooser node (#189). */
+window.dialog button,
+.dialog-action-box button {
+  background-color: @headerbar_bg_color;
+  background-image: none;
+  color: @window_fg_color;
+}
+
+filechooser box.view {
+  border-color: alpha(@window_fg_color, 0.12);
+}
+
+filechooser paned > separator {
+  background: alpha(@window_fg_color, 0.15);
+}
+
+filechooser columnview > header button {
+  border-bottom-color: alpha(@window_fg_color, 0.12);
 }

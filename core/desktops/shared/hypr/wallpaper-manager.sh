@@ -68,7 +68,14 @@ update_current_if_moved() {
   cur_real=$(realpath -m -- "$cur" 2>/dev/null || printf '%s' "$cur")
   old_real=$(realpath -m -- "$old" 2>/dev/null || printf '%s' "$old")
   if [[ $cur_real == "$old_real" ]]; then
-    printf '%s\n' "$new" > "$state/wallpaper-current"
+    # Same lock as wallpaper.sh, so a move cannot race a switch recording the old path.
+    if command -v flock >/dev/null 2>&1 && { exec 9>"$state/wallpaper.lock"; } 2>/dev/null; then
+      flock -w 60 9 || true
+      cur=$(head -n 1 "$state/wallpaper-current" 2>/dev/null || true)
+      cur_real=$(realpath -m -- "$cur" 2>/dev/null || printf '%s' "$cur")
+    fi
+    [[ $cur_real == "$old_real" ]] && printf '%s\n' "$new" > "$state/wallpaper-current"
+    exec 9>&- 2>/dev/null || true
   fi
 }
 

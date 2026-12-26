@@ -24,6 +24,8 @@ hl.on("hyprland.start", function()
   hl.exec_cmd("systemctl --user import-environment WAYLAND_DISPLAY XDG_CURRENT_DESKTOP HYPRLAND_INSTANCE_SIGNATURE")
   -- XWayland DPI from the monitor scale, so Steam and other XWayland apps scale (#110, xdpi.sh).
   hl.exec_cmd(home .. "/.config/hypr/xdpi.sh")
+  -- Re-apply saved per-hardware-set monitor profiles on hotplug (#289, displays.py).
+  hl.exec_cmd(home .. "/.config/hypr/display.sh hotplug watch")
   -- Sound. The sockets are also enabled for the account; this covers the first login.
   hl.exec_cmd("systemctl --user start pipewire.socket pipewire-pulse.socket wireplumber.service")
   -- Dark GTK programs, like berition.
@@ -32,16 +34,27 @@ hl.on("hyprland.start", function()
   -- GTK programs use the same cursor as Hyprland (see visuals.lua).
   hl.exec_cmd([[sh -c 'theme=Adwaita; [ -f "$HOME/.local/share/icons/GoogleDot-Black/index.theme" ] && theme=GoogleDot-Black; gsettings set org.gnome.desktop.interface cursor-theme "$theme"; gsettings set org.gnome.desktop.interface cursor-size 24']])
   hl.exec_cmd("hyprpolkitagent")
-  hl.exec_cmd("swaync")
+  -- swaync with the saved notification position (#287, notifications.sh).
+  hl.exec_cmd(home .. "/.config/hypr/notifications.sh start")
+  -- Config errors as swaync notifications: checks once now and after every reload (#186).
+  hl.exec_cmd(home .. "/.config/hypr/config-errors.sh watch")
   -- Global app menu registrar and Hyprland watcher, before the bar reads its menu slots.
   hl.exec_cmd(home .. "/.config/waybar/appmenu.py daemon")
   hl.exec_cmd(home .. "/.config/hypr/bar.sh start")
-  -- Blur and dim behind the bars while a rofi menu is open (#29, rofi-backdrop.py).
-  hl.exec_cmd(home .. "/.config/hypr/rofi-backdrop.sh")
+  -- Pre-warm the resident app launcher daemon, so the first open of the drawer is instant
+  -- (launcher.sh --daemon; does nothing when the daemon is already running).
+  hl.exec_cmd(home .. "/.config/hypr/launcher.sh --daemon")
+  -- Pre-warm the resident native GTK menu daemon, so the first open of the Power, Settings
+  -- and submenu menus is instant (demiarch_menu.py daemon; exits quietly when already running).
+  hl.exec_cmd("python3 " .. home .. "/.config/hypr/demiarch_menu.py daemon")
   hl.exec_cmd("nm-applet --indicator")
-  hl.exec_cmd("hypridle")
+  hl.exec_cmd(home .. "/.config/hypr/screensaver.sh idle")
   -- Wallpaper and its colors (matugen), then PSY's plugins: loads the ones built for this Hyprland,
   -- skips and notifies about stale ones, never builds and never waits.
   hl.exec_cmd(home .. "/.config/hypr/wallpaper.sh start")
-  hl.exec_cmd(home .. "/.config/hypr/plugins.sh login")
+  -- First login after a fresh install: finish the icon theme and the Hyprland plugins, then load
+  -- the plugins. Later logins only load the plugins (first-login.sh, #144).
+  hl.exec_cmd(home .. "/.config/hypr/first-login.sh start")
+  -- User startup apps, each on the workspace chosen in Startup settings (demiArch #162).
+  hl.exec_cmd(home .. "/.config/hypr/startup.sh apply --login")
 end)
