@@ -4,7 +4,8 @@
 # the bar, notifications, the launcher, the Brave Origin toolbar).
 #
 #   wallpaper.sh start        at login: the next wallpaper from the folder, or, with an empty
-#                             folder, the demiArch default wallpaper and its colors
+#                             folder, the demiArch default wallpaper and its colors; when
+#                             enabled/ exists but holds nothing, the active wallpaper stays
 #   wallpaper.sh next [DIR]   show the next wallpaper in rotation (DIR/enabled) and take its
 #                             colors; with none in rotation, show the active wallpaper again
 #                             and take its colors again (Super+Alt+B)
@@ -345,6 +346,11 @@ case ${1:-next} in
     mkdir -p "$folder"
     if file=$(pick "$folder"); then
       apply "$file"
+    elif [[ -d $folder/enabled ]]; then
+      # enabled/ exists with nothing in rotation: keep the active wallpaper and its colors,
+      # like next does (#193). The default is used only when nothing is recorded or the
+      # recorded file is gone.
+      refresh_active
     elif [[ -f $default ]]; then
       # Nothing in the folder yet: the demiArch default wallpaper and its colors.
       apply "$default"
