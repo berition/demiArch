@@ -292,7 +292,7 @@ rofi_closes_on_outside_click() {
   grep -q 'namespace = "^demiarch-rofi-backdrop$" }, dim_around = true, blur = true' "$hypr/rules.lua" || return 1
   grep -q 'namespace = "^rofi$" }, dim_around = true, blur = true' "$hypr/rules.lua" || return 1
   grep -q 'rofi-backdrop.sh' "$hypr/autostart.lua" || return 1
-  for f in launcher.sh power.sh settings.sh; do
+  for f in power.sh settings.sh; do
     grep -q 'rofi-backdrop.sh' "$hypr/$f" || return 1
   done
   for d in floating tiling; do

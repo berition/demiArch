@@ -72,17 +72,14 @@ binds_centred() {
 }
 check "keybinds: Super+Space, Super+R and Super+Escape call the menus without --anchor" binds_centred
 
-run launcher.sh
-check "launcher: without --anchor (keybind) rofi gets no placement override, so the theme's centre stays" \
-  '[[ $args == "-show drun" ]]'
+# launcher.sh now uses native GTK3 app-launcher.py (covered in test-app-launcher.py).
 run settings.sh
 check "settings hub: without --anchor rofi gets no placement override" \
   '[[ $args == *"-p Settings"* && $args != *location* && $args != *anchor:* ]]'
 run power.sh
 check "power menu: without --anchor (Super+Escape) rofi gets no placement override" \
   '[[ $args == *"-p Power"* && $args != *location* && $args != *anchor:* ]]'
-run launcher.sh --anchor center
-check "launcher: --anchor center is the same as no anchor" '[[ $args == "-show drun" ]]'
+
 
 # Waybar buttons pass the matching corner.
 bar=$shared/waybar/config.jsonc
@@ -106,9 +103,7 @@ check "waybar: every click action that opens a rofi menu passes an --anchor" oth
 height=$(sed 's://.*::' "$bar" | jq -r '.[0].height')
 check "waybar: both bars are the same height, flush with the screen edges (no margins)" \
   '[[ $height == "$(sed "s://.*::" "$bar" | jq -r ".[1].height")" ]] && [[ $(sed "s://.*::" "$bar" | jq "[.[].\"margin-top\", .[].\"margin-bottom\"] | add") == 0 ]]'
-run launcher.sh --anchor southwest
-check "launcher --anchor southwest: true bottom-left corner (down by the bar height), only the top right corner rounded, bottom and left borders hidden" \
-  '[[ $args == "-show drun -no-click-to-exit -theme-str window { location: southwest; anchor: southwest; x-offset: 0; y-offset: $height; border-radius: 0 7px 0 0; border: 3px 3px 0 0; } mainbox { children: [ listview, inputbar ]; } listview { reverse: true; fixed-height: true; } inputbar { margin: 0 2px 10px 2px; }" ]]'
+
 run settings.sh --anchor northwest
 check "settings --anchor northwest: true top-left corner (up by the bar height), only the bottom right corner rounded, top and left borders hidden, keeps its own size theme" \
   '[[ $args == *" -no-click-to-exit -theme-str window { location: northwest; anchor: northwest; x-offset: 0; y-offset: -$height; border-radius: 0 0 7px 0; border: 0 3px 3px 0; } -theme-str window { width: 420px;"* ]]'
@@ -139,8 +134,8 @@ no_px_offsets() {
   done
 }
 check "true corner: every anchored menu runs with -no-click-to-exit, and no negative offset has a px unit" no_px_offsets
-run launcher.sh --anchor bogus
-check "launcher: an unknown anchor is ignored and the drawer opens centred" '[[ $args == "-show drun" ]]'
+run power.sh --anchor bogus
+check "power: an unknown anchor is ignored and the menu opens centred" '[[ $args == *"-p Power"* && $args != *location* ]]'
 settings_list=$(bash "$installed/settings.sh" list 2>&1)
 check "settings: list still works (the anchor parsing leaves other arguments alone)" \
   'grep -q "display-settings" <<< "$settings_list"'
@@ -148,7 +143,7 @@ run settings.sh --anchor northwest list
 check "settings: list with --anchor does not open rofi" '[[ -z $args ]]'
 centred_unchanged() {
   local s
-  for s in launcher.sh settings.sh power.sh; do
+  for s in settings.sh power.sh; do
     run "$s"
     [[ $args != *border-radius* && $args != *border:* && $args != *click-to-exit* && $args != *offset* ]] || return 1
   done
@@ -158,7 +153,7 @@ check "centred: a keybind launch gets no border, border-radius, offset or click-
 
 # The placement follows the bar height in config.jsonc.
 sed -i 's/"height": 44/"height": 50/' "$desk/waybar/config.jsonc"
-run launcher.sh --anchor southwest
+run power.sh --anchor southwest
 bottom50=$args
 run settings.sh --anchor northwest
 check "true corner: a different bar height (50) moves bottom menus down by 50 and top menus up by 50" \
@@ -211,7 +206,7 @@ fi
 bottom_up='mainbox { children: [ listview, inputbar ]; } listview { reverse: true; fixed-height: true; } inputbar { margin: 0 2px 10px 2px; }'
 south_bottom_up() {
   local s a
-  for s in launcher.sh settings.sh power.sh; do
+  for s in settings.sh power.sh; do
     for a in south southwest southeast; do
       run "$s" --anchor "$a"
       [[ $args == *"-no-click-to-exit -theme-str window { location: $a;"*"border: "*"} $bottom_up"* ]] || { echo "  $s --anchor $a: $args"; return 1; }
@@ -237,7 +232,7 @@ check "bottom-up: settings and power pass the south placement after their own -t
 
 no_bottom_up_elsewhere() {
   local s a arg
-  for s in launcher.sh settings.sh power.sh; do
+  for s in settings.sh power.sh; do
     for a in "" center north northwest northeast east west; do
       if [[ -z $a ]]; then run "$s"; else run "$s" --anchor "$a"; fi
       for arg in reverse 'children: [ listview' 'margin: 0 2px 10px' 'fixed-height: true'; do
@@ -254,7 +249,7 @@ check "bottom-up: the centred launcher and menus and the north, northwest, north
 # Click-outside backdrop (PR #40) still used, and still the fullscreen top layer.
 backdrop_kept() {
   local s
-  for s in launcher.sh settings.sh power.sh; do
+  for s in settings.sh power.sh; do
     grep -q 'rofi-backdrop.sh' "$hypr/$s" || return 1
   done
   grep -q 'set_exclusive_zone(window, -1)' "$hypr/rofi-backdrop.py" \
@@ -351,7 +346,7 @@ if [[ -n $real_rofi ]]; then
     local -a argv
     mkdir -p "$h/.config/rofi"
     cp "$rofi_dir/theme.rasi" "$rofi_dir/config.rasi" "$rofi_dir/colors.rasi" "$h/.config/rofi/"
-    for s in launcher.sh settings.sh power.sh; do
+    for s in settings.sh power.sh; do
       for a in "" center south southwest southeast north northwest northeast east west; do
         if [[ -z $a ]]; then run "$s"; else run "$s" --anchor "$a"; fi
         mapfile -d '' argv < "$MOCK/rofi-argv"
@@ -411,11 +406,7 @@ check "settings hub --anchor northwest: Update channel opens in the top-left cor
 hub_picks_channel settings.sh
 check "settings hub opened centred: Update channel stays centred"   '[[ $args == *"-p Update channel:"* && $args != *location* ]]'
 
-# The app drawer starts the desktop entry, "settings.sh launch update-channel".
-run launcher.sh --anchor southwest
-check "launcher --anchor southwest: apps started from the drawer get DEMIARCH_ROFI_ANCHOR=southwest"   '[[ $(cat "$MOCK/rofi-env") == southwest ]]'
-run launcher.sh
-check "launcher opened centred: apps started from the drawer get DEMIARCH_ROFI_ANCHOR=center"   '[[ $(cat "$MOCK/rofi-env") == center ]]'
+# The app drawer (native GTK3 app-launcher.py) exports DEMIARCH_ROFI_ANCHOR for apps it launches.
 : > "$MOCK/rofi-args"; rm -f "$MOCK/answers"
 DEMIARCH_ROFI_ANCHOR=southwest bash "$installed/settings.sh" launch update-channel >/dev/null 2>&1
 args=$(chan_log)
