@@ -5110,6 +5110,8 @@ def run_bar_daemon():
                     prev = cap._cap
                     cap._cap = None
                     # A label hidden by an earlier icon-only pass reports 0; measure it shown.
+                    rec["label"].set_no_show_all(False)
+                    cap.set_no_show_all(False)
                     rec["label"].set_visible(True)
                     cap.set_visible(True)
                     _mn, label_nat = rec["label"].get_preferred_width()
@@ -5130,9 +5132,14 @@ def run_bar_daemon():
                     row, measured[gi_], plan_row
                 ):
                     if icon_only and has_icon:
+                        # no_show_all keeps them hidden when the bar is shown again (show_all).
+                        rec["cap"].set_no_show_all(True)
+                        rec["label"].set_no_show_all(True)
                         rec["cap"].set_visible(False)
                         rec["label"].set_visible(False)
                         continue
+                    rec["label"].set_no_show_all(False)
+                    rec["cap"].set_no_show_all(False)
                     rec["label"].set_visible(True)
                     rec["cap"].set_visible(True)
                     label_cap = max(TASKBAR_CARD_MIN_LABEL_PX, float(budget) - chrome)

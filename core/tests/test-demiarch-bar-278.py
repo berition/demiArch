@@ -1243,6 +1243,92 @@ class TestAuditFixesVisualAndFunctional(unittest.TestCase):
         finally:
             win.destroy()
 
+    def test_icon_only_card_labels_stay_hidden_after_show_all(self):
+        try:
+            import gi
+
+            gi.require_version("Gtk", "3.0")
+            from gi.repository import Gtk, GLib
+        except (ImportError, ValueError):
+            self.skipTest("GTK3 introspection unavailable")
+        if not Gtk.init_check()[0]:
+            self.skipTest("no display")
+        import math
+        import textwrap
+        import types
+
+        src = Path(BAR_PY).read_text(encoding="utf-8")
+        ns = dict(vars(bar))
+        ns.update({"Gtk": Gtk, "math": math})
+        s1 = src.index("    class TaskbarLabelCap")
+        e1 = src.index("    class DemiArchBarApp")
+        exec(textwrap.dedent(src[s1:e1]), ns)
+        s2 = src.index("        @staticmethod\n        def _widget_natural_width")
+        e2 = src.index("        def _rebuild_workspaces(self):")
+        exec(textwrap.dedent(src[s2:e2]), ns)
+        cap_cls = ns["TaskbarLabelCap"]
+        app = types.SimpleNamespace()
+        app._widget_natural_width = ns["_widget_natural_width"]
+        app._bottom_bar_width = types.MethodType(ns["_bottom_bar_width"], app)
+        apply_widths = types.MethodType(ns["_apply_taskbar_card_widths"], app)
+
+        def pump():
+            loop = GLib.MainLoop()
+            GLib.timeout_add(200, lambda: (loop.quit(), False)[1])
+            loop.run()
+
+        win = Gtk.Window()
+        win.set_default_size(1920, 40)
+        root = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
+        left = Gtk.Label(label="Apps")
+        left.set_size_request(80, -1)
+        right = Gtk.Label(label="status")
+        right.set_size_request(520, -1)
+        ws = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
+        root.pack_start(left, False, False, 0)
+        root.pack_start(ws, True, True, 0)
+        root.pack_end(right, False, False, 0)
+        win.add(root)
+        cards = []
+        for i in range(24):
+            box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+            lbl = Gtk.Label(label=f"Long window title number {i}")
+            lbl.set_ellipsize(3)
+            cap = cap_cls(lbl)
+            box.pack_start(cap, False, False, 0)
+            ws.pack_start(box, False, False, 0)
+            cards.append({"box": box, "cap": cap, "label": lbl, "has_icon": True})
+        win._pills = (left, None, right)
+        win._monitor = None
+        win._taskbar_cards = [cards]
+        try:
+            win.show_all()
+            pump()
+            apply_widths(win)
+            pump()
+            self.assertTrue(all(not c["cap"].get_visible() for c in cards))
+            # Re-showing the bar calls show_all(); icon-only labels must stay hidden.
+            root.show_all()
+            win.show_all()
+            pump()
+            for c in cards:
+                self.assertFalse(c["cap"].get_visible())
+                self.assertFalse(c["label"].get_visible())
+            # Wider budget (few cards): labels come back and survive a later show_all().
+            for c in cards[2:]:
+                c["box"].hide()
+            win._taskbar_cards = [cards[:2]]
+            apply_widths(win)
+            root.show_all()
+            pump()
+            for c in cards[:2]:
+                self.assertTrue(c["cap"].get_visible())
+                self.assertTrue(c["label"].get_visible())
+                self.assertFalse(c["cap"].get_no_show_all())
+                self.assertFalse(c["label"].get_no_show_all())
+        finally:
+            win.destroy()
+
     def test_taskbar_cards_use_pixel_caps_not_character_caps(self):
         src = Path(BAR_PY).read_text(encoding="utf-8")
         self.assertNotIn("compute_taskbar_card_max_chars", src)
