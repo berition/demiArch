@@ -6,6 +6,8 @@ Configure per-mode window behavior for Floating and Tiling modes:
   - Focus on hover (Hyprland input:follow_mouse): which desktop modes focus on pointer hover
   - Follow dragged window (demiarch-bar follow_dragged_window): whether dragging a taskbar
     window card to another workspace switches to that workspace (#339)
+  - Tiling layout (#386): dwindle (default), master, scrolling, or monocle, and every layout
+    option Hyprland 0.57.2 offers for them (tiling-layout.py)
 
 Every change goes through windows.sh so the window and the command line behave the same.
 
@@ -19,6 +21,7 @@ import sys
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 SCRIPT = os.path.join(HERE, "windows.sh")
+LAYOUT_SCRIPT = os.path.join(HERE, "tiling-layout.py")
 
 TITLE_BAR_CHOICES = (
     ("floating", "Floating only", "Floating mode only (default)"),
@@ -104,7 +107,23 @@ def read_settings():
     res = run_script(["status"])
     data = parse_status(res.stdout)
     data["defaults"] = dict(DEFAULTS)
+    data["layout"] = read_layout()
     return data
+
+
+def run_layout(args):
+    return subprocess.run(
+        [sys.executable, LAYOUT_SCRIPT, *args], capture_output=True, text=True, timeout=30
+    )
+
+
+def read_layout():
+    try:
+        res = run_layout(["dump"])
+        return json.loads(res.stdout)
+    except (OSError, ValueError):
+        return {"layout": "dwindle", "layouts": ["dwindle", "master", "scrolling", "monocle"],
+                "layout_descriptions": {}, "default_layout": "dwindle", "options": []}
 
 
 class WindowsSettings:
@@ -116,7 +135,7 @@ class WindowsSettings:
             "Windows",
             700,
             720,
-            subtitle="Title bars, focus behavior, and workspace follow for dragged taskbar windows",
+            subtitle="Title bars, focus behavior, workspace follow, and the tiling layout",
         )
         self.win.add_header_button("Reset to defaults", self.on_reset)
 
@@ -168,6 +187,10 @@ class WindowsSettings:
             "Choose whether dragging a taskbar window card to another workspace switches to it.",
             FOLLOW_CHOICES,
         )
+
+        # Tiling layout card (#386). It starts with a drop-down, not the radio grid the card
+        # above ends with, so controls from the two cards do not look grouped together.
+        self.build_layout_card(box)
 
         self.reload()
 
@@ -244,6 +267,172 @@ class WindowsSettings:
 
         return badge, radios, rows
 
+    def build_layout_card(self, parent):
+        Gtk, dg = self.Gtk, self.dg
+        card = self.card(parent)
+        head = Gtk.Box(spacing=8)
+        title = Gtk.Label(label="Tiling layout", xalign=0)
+        dg.style(title, "name")
+        head.pack_start(title, True, True, 0)
+        self.layout_badge = Gtk.Label(label="")
+        dg.style(self.layout_badge, "demiarch-badge")
+        head.pack_end(self.layout_badge, False, False, 0)
+        card.pack_start(head, False, False, 0)
+
+        hint = Gtk.Label(
+            label="Choose how tiled windows are arranged, and adjust the options of each layout. "
+                  "Changes apply right away and stay across updates.",
+            xalign=0,
+        )
+        hint.set_line_wrap(True)
+        dg.style(hint, "demiarch-empty")
+        card.pack_start(hint, False, False, 0)
+
+        row = Gtk.Box(spacing=10)
+        row.set_margin_top(4)
+        lbl = Gtk.Label(label="Layout", xalign=0)
+        dg.style(lbl, "name")
+        row.pack_start(lbl, True, True, 0)
+        self.layout_combo = Gtk.ComboBoxText()
+        data = read_layout()
+        for name in data.get("layouts", []):
+            self.layout_combo.append(name, name)
+        self.layout_combo.connect("changed", self.on_layout_changed)
+        row.pack_end(self.layout_combo, False, False, 0)
+        card.pack_start(row, False, False, 0)
+
+        self.layout_desc = Gtk.Label(label="", xalign=0)
+        dg.style(self.layout_desc, "demiarch-empty")
+        card.pack_start(self.layout_desc, False, False, 0)
+
+        shared = Gtk.Label(label="All layouts", xalign=0)
+        dg.style(shared, "name")
+        shared.set_margin_top(6)
+        card.pack_start(shared, False, False, 0)
+        self.shared_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        card.pack_start(self.shared_box, False, False, 0)
+
+        self.layout_options_title = Gtk.Label(label="", xalign=0)
+        dg.style(self.layout_options_title, "name")
+        self.layout_options_title.set_margin_top(6)
+        card.pack_start(self.layout_options_title, False, False, 0)
+        self.options_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        card.pack_start(self.options_box, False, False, 0)
+        self.option_widgets = {}
+
+    def option_row(self, option):
+        Gtk, dg = self.Gtk, self.dg
+        row = Gtk.Box(spacing=10)
+        texts = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        name = Gtk.Label(label=option["label"], xalign=0)
+        dg.style(name, "name")
+        texts.pack_start(name, False, False, 0)
+        sub = Gtk.Label(label=f"{option['key']}: {option['desc']}", xalign=0)
+        sub.set_line_wrap(True)
+        dg.style(sub, "demiarch-empty")
+        texts.pack_start(sub, False, False, 0)
+        row.pack_start(texts, True, True, 0)
+
+        kind = option["kind"]
+        key = option["key"]
+        if kind == "bool":
+            widget = Gtk.Switch()
+            widget.set_valign(Gtk.Align.CENTER)
+            widget.connect("state-set", self.on_switch, key)
+        elif kind == "enum":
+            widget = Gtk.ComboBoxText()
+            for choice in option["choices"]:
+                widget.append(choice, choice)
+            widget.connect("changed", self.on_enum, key)
+        else:
+            widget = Gtk.Entry()
+            widget.set_width_chars(18)
+            widget.connect("activate", self.on_entry, key)
+            widget.connect("focus-out-event", self.on_entry_focus, key)
+        row.pack_end(widget, False, False, 0)
+        self.option_widgets[key] = (kind, widget)
+        return row
+
+    def fill_options(self, data):
+        layout = data["layout"]
+        for box in (self.shared_box, self.options_box):
+            for child in box.get_children():
+                box.remove(child)
+        self.option_widgets = {}
+        count = 0
+        for option in data["options"]:
+            if option["group"] == "layout":
+                self.shared_box.pack_start(self.option_row(option), False, False, 0)
+            elif option["group"] == layout:
+                self.options_box.pack_start(self.option_row(option), False, False, 0)
+                count += 1
+        title = f"{layout} options"
+        if count == 0:
+            title = f"{layout} has no layout options"
+        self.layout_options_title.set_text(title)
+        self.shared_box.show_all()
+        self.options_box.show_all()
+
+    def show_option_values(self, data):
+        for option in data["options"]:
+            entry = self.option_widgets.get(option["key"])
+            if entry is None:
+                continue
+            kind, widget = entry
+            value = option["value"]
+            if kind == "bool":
+                widget.set_active(value == "true")
+            elif kind == "enum":
+                widget.set_active_id(value)
+            else:
+                widget.set_text(value)
+
+    def save_option(self, key, value):
+        res = run_script(["layout", "set", key, value])
+        if res.returncode != 0:
+            msg = (res.stderr.strip().splitlines() or ["could not save"])[-1]
+            self.win.set_status(msg.replace("tiling-layout: ", ""), error=True)
+        else:
+            self.win.set_status(f"{key} set to {value.strip()} (Hyprland reloaded)")
+        self.reload()
+
+    def on_layout_changed(self, combo):
+        if self.loading:
+            return
+        value = combo.get_active_id()
+        if not value or value == self.state.get("layout", {}).get("layout"):
+            return
+        self.save_option("layout", value)
+
+    def on_switch(self, _switch, state, key):
+        if self.loading:
+            return False
+        self.save_option(key, "true" if state else "false")
+        return False
+
+    def on_enum(self, combo, key):
+        if self.loading:
+            return
+        value = combo.get_active_id()
+        if value:
+            self.save_option(key, value)
+
+    def on_entry(self, entry, key):
+        if self.loading:
+            return
+        self.save_option(key, entry.get_text())
+
+    def on_entry_focus(self, entry, _event, key):
+        if not self.loading and entry.get_text().strip() != self.option_value(key):
+            self.save_option(key, entry.get_text())
+        return False
+
+    def option_value(self, key):
+        for option in self.state.get("layout", {}).get("options", []):
+            if option["key"] == key:
+                return option["value"]
+        return ""
+
     def reload(self):
         self.loading = True
         s = read_settings()
@@ -292,6 +481,16 @@ class WindowsSettings:
             else:
                 ctx.remove_class("active")
 
+        layout = s["layout"]
+        self.layout_badge.set_text(layout["layout"])
+        self.layout_combo.set_active_id(layout["layout"])
+        self.layout_desc.set_text(layout.get("layout_descriptions", {}).get(layout["layout"], ""))
+        shown = getattr(self, "shown_layout", None)
+        if shown != layout["layout"] or not self.option_widgets:
+            self.fill_options(layout)
+            self.shown_layout = layout["layout"]
+        self.show_option_values(layout)
+
         self.loading = False
 
     def apply(self, setting, value):
@@ -327,12 +526,15 @@ class WindowsSettings:
             if res.returncode != 0:
                 msg = (res.stderr.strip().splitlines() or ["could not save"])[-1]
                 errors.append(msg.replace("windows.sh: ", ""))
+        layout_res = run_script(["layout", "reset"])
+        if layout_res.returncode != 0:
+            errors.append("could not reset the tiling layout")
         if errors:
             self.win.set_status("; ".join(errors), error=True)
         else:
             self.win.set_status(
                 "Back to defaults (Title bars: floating, Focus on hover: tiling, "
-                "Follow dragged window: never)"
+                "Follow dragged window: never, Tiling layout: dwindle)"
             )
         self.reload()
 

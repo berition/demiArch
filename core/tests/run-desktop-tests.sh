@@ -101,7 +101,7 @@ modes_differ() {
   # Only default-floating window rules live inside the mode branch (#172).
   grep -q 'float = true' <<< "$floating_only" && grep -q 'persistent_size = true' <<< "$floating_only" \
     && ! grep -q 'hl.bind' <<< "$floating_only" && ! grep -q 'if mode == "tiling"' "$common" \
-    && grep -q 'layout = "master"' "$common" && grep -q 'orientation = "center"' "$common" \
+    && grep -q 'layout = layout_settings.layout' "$common" && grep -q '^  layout = "dwindle",' "$common" && ! grep -q 'layout = "master"' "$common" && grep -q '"master:orientation"] = "center"' "$common" \
     && grep -q '"ALT + Tab"' "$common" && grep -q 'window.minimize' "$common" \
     && grep -q '"SUPER + H"' "$common"
 }
@@ -1333,6 +1333,8 @@ check "Floating and Tiling unified behavior, Title bars setting, and Floating in
   bash "$repo/tests/test-modes-titlebars-172.sh"
 check "Windows settings page with Title bars and Focus on hover (#274)" \
   bash "$repo/tests/test-windows-settings-274.sh"
+check "Tiling defaults to dwindle, with layout and layout options in Windows settings (#386)" \
+  bash "$repo/tests/test-tiling-layout-386.sh"
 check "Notifications: swaync popup position setting, bottom right by default (#287)" \
   bash "$repo/tests/test-swaync-position-287.sh"
 check "Notifications: shift clear of a panel open in the same corner (#384, mocked)" \

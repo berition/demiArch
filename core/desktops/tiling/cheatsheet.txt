@@ -46,3 +46,6 @@ the taskbar to bring it back. Middle-click in the taskbar closes it.
 
 Floating and Tiling are two modes of one desktop with the same keys and six panels; they differ
 only in whether windows float by default.
+
+Tiling layout: dwindle by default. Settings -> Windows -> Tiling layout, or
+"windows.sh layout", picks dwindle, master, scrolling or monocle and sets their layout options.
