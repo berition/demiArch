@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Notifications settings (#287): where swaync shows notification popups, opened from the dA
-# Settings Hub (settings.sh) and the main launcher. A rofi dmenu in the launcher's theme, like
-# the Windows page.
+# Settings Hub (settings.sh) and the main launcher. A native GTK3 + gtk-layer-shell menu
+# (demiarch_menu.py), like the Windows page.
 #
 #   notifications.sh [--anchor CORNER]    the position choices, centred, or in CORNER with
 #                                         --anchor (#167)
@@ -207,13 +207,9 @@ save() {
 
 # --anchor CORNER / --corner CORNER (#167): open in the corner of the menu that launched us.
 menu_py=$here/demiarch_menu.py
-run_menu() {
-  if [[ -n ${DEMIARCH_MENU_BIN:-} ]]; then
-    "$DEMIARCH_MENU_BIN" "$@"
-  else
-    python3 "$menu_py" "$@"
-  fi
-}
+# shellcheck source-path=SCRIPTDIR
+# shellcheck source=menu-helper.sh
+. "$here/menu-helper.sh"
 
 menu_anchor=center
 anchor_given=0
