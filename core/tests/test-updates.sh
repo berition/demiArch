@@ -181,7 +181,13 @@ check "right click (releases) opens the releases page" '[[ $(cat "$mock/xdg-open
 rm -f "$mock/xdg-open.log"
 "${run_env[@]}" bash "$script" roadmap
 check "the old right-click name (roadmap) also opens the releases page" '[[ $(cat "$mock/xdg-open.log" 2>/dev/null) == "https://github.com/berition/demiArch/releases" ]]'
-check "the bar's right click opens the updates menu in the bottom-right corner" 'grep -q "\"on-click-right\": \"~/.config/waybar/updates.sh menu --anchor southeast\"" "$repo/desktops/shared/waybar/config.jsonc"'
+check "the bar's right click opens the updates menu in the bottom-right corner" 'python3 - "$repo/desktops/shared/hypr/demiarch-bar.py" <<'\''PY'\''
+import sys
+src = open(sys.argv[1], encoding="utf-8").read()
+i = src.index("def _on_updates_button_press")
+body = src[i:i + 400]
+assert "event.button == 3" in body and "\"waybar\", \"updates.sh\"" in body and "\"menu\"" in body and "\"southeast\"" in body, body
+PY'
 
 
 # Right-click menu (demiArch #182): Releases and Update channel. The script runs from a copy
@@ -238,7 +244,7 @@ printf '#!/bin/sh\nprintf "%%s\\n" "$*" > "$MOCK/ghostty.log"\n' > "$bin/ghostty
 chmod +x "$bin/ghostty"
 "${menu_env[@]}" bash "$script" update
 check "left click still runs demiarch update in a terminal" \
-  'grep -q -- "--title=demiArch update" "$mock/ghostty.log" && grep -q "demiarch update" "$repo/desktops/shared/waybar/updates.sh" && grep -q "\"on-click\": \"~/.config/waybar/updates.sh update --anchor southeast\"" "$repo/desktops/shared/waybar/config.jsonc"'
+  'grep -q -- "--title=demiArch update" "$mock/ghostty.log" && grep -q "demiarch update" "$repo/desktops/shared/waybar/updates.sh" && grep -qF "\"waybar\", \"updates.sh\"), \"update\", \"--anchor\", anchor]" "$repo/desktops/shared/hypr/demiarch-bar.py"'
 
 # A second right click while the menu is open closes it (a toggle, like the power menu).
 check "a second right click while the menu is open closes it (native menu-id toggle)" \

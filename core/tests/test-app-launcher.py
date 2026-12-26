@@ -972,5 +972,121 @@ print("BAR_OUTWARDS_HOVER_OK")
         self.assertIn("BAR_OUTWARDS_HOVER_OK", res.stdout)
 
 
+
+_FAKE_LAYER_SHELL = '''
+class _E:
+    TOP, BOTTOM, LEFT, RIGHT = "top", "bottom", "left", "right"
+
+
+class _L:
+    OVERLAY, TOP = "overlay", "top"
+
+
+class _K:
+    EXCLUSIVE, NONE, ON_DEMAND = "exclusive", "none", "on-demand"
+
+
+class FakeLayerShell:
+    """Records layer-shell calls per window; reports layer-shell as supported."""
+
+    Edge, Layer, KeyboardMode = _E, _L, _K
+
+    def __init__(self):
+        self.calls = []  # [(window, call)]; windows are kept referenced so ids are not reused
+
+    def is_supported(self):
+        return True
+
+    def __getattr__(self, name):
+        def record(win, *args):
+            self.calls.append((win, (name,) + args))
+        return record
+
+    def of(self, win, name):
+        return [c[1:] for w, c in self.calls if w is win and c[0] == name]
+'''
+
+
+class TestFlushCornerPlacement(unittest.TestCase):
+    """Corner anchors sit flush in the screen corner, over the bar (exclusive zone -1)."""
+
+    def _run_probe(self, body):
+        script = """
+import importlib.util, sys
+import gi; gi.require_version('Gtk', '3.0')
+from gi.repository import Gtk, Gdk
+spec = importlib.util.spec_from_file_location('al', sys.argv[1])
+m = importlib.util.module_from_spec(spec)
+sys.modules['al'] = m
+spec.loader.exec_module(m)
+def pump():
+    while Gtk.events_pending():
+        Gtk.main_iteration_do(False)
+APPS = [m.DesktopApp('a.desktop', 'Ghostty', 'ghostty')]
+ANCHORS = ('center', 'southwest', 'southeast', 'northwest', 'northeast', 'north', 'south', 'west', 'east')
+""" + _FAKE_LAYER_SHELL + body
+        env = dict(os.environ)
+        env.pop("DEMIARCH_NO_GTK", None)
+        return subprocess.run(
+            ["xvfb-run", "-a", "-s", "-screen 0 1280x720x24", sys.executable, "-c", script, APP_LAUNCHER_PATH],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+
+    @unittest.skipUnless(shutil.which("xvfb-run"), "xvfb-run not installed")
+    def test_every_anchor_uses_overlay_layer_and_exclusive_zone_minus_one(self):
+        res = self._run_probe("""
+fake = FakeLayerShell()
+m._import_layer_shell = lambda: fake
+for anchor in ANCHORS:
+    win = m.create_launcher_window(anchor=anchor, apps=APPS)
+    win.show_all()
+    pump()
+    assert fake.of(win, 'set_layer') == [('overlay',)], (anchor, fake.of(win, 'set_layer'))
+    assert fake.of(win, 'set_exclusive_zone') == [(-1,)], (anchor, fake.of(win, 'set_exclusive_zone'))
+    margins = fake.of(win, 'set_margin')
+    assert all(v == 0 for _edge, v in margins), (anchor, margins)
+    win.dismiss()
+print('LAYER_FLUSH_OK')
+""")
+        self.assertEqual(res.returncode, 0, f"stdout={res.stdout}\nstderr={res.stderr}")
+        self.assertIn("LAYER_FLUSH_OK", res.stdout)
+
+    @unittest.skipUnless(shutil.which("xvfb-run"), "xvfb-run not installed")
+    def test_x11_fallback_corner_anchors_are_flush_with_screen_edges(self):
+        res = self._run_probe("""
+display = Gdk.Display.get_default()
+mon = display.get_primary_monitor() or display.get_monitor(0)
+g = mon.get_geometry()
+for anchor in ANCHORS:
+    win = m.create_launcher_window(anchor=anchor, apps=APPS)
+    win.show_all()
+    pump()
+    (x, y), (w, h) = win.get_position(), win.get_size()
+    if 'west' in anchor:
+        assert x == g.x, (anchor, x)
+    elif 'east' in anchor:
+        assert x == g.x + g.width - w, (anchor, x, w)
+    if 'south' in anchor:
+        assert y == g.y + g.height - h, (anchor, y, h, g.height)
+    elif 'north' in anchor:
+        assert y == g.y, (anchor, y)
+    win.dismiss()
+print('X11_FLUSH_OK')
+""")
+        self.assertEqual(res.returncode, 0, f"stdout={res.stdout}\nstderr={res.stderr}")
+        self.assertIn("X11_FLUSH_OK", res.stdout)
+
+    def test_backdrop_stays_on_top_layer_with_exclusive_zone_minus_one(self):
+        with open(os.path.join(HYPR_DIR, "demiarch_gtk.py"), encoding="utf-8") as fh:
+            src = fh.read()
+        backdrop = src[src.index("class _PanelBackdrop:"):]
+        backdrop = backdrop[: backdrop.index("\nclass ", 1)]
+        self.assertIn("LayerShell.set_layer(window, LayerShell.Layer.TOP)", backdrop)
+        self.assertIn("LayerShell.set_exclusive_zone(window, -1)", backdrop)
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

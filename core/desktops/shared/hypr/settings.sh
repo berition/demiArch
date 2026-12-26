@@ -31,13 +31,9 @@ invoked=$(cd "$(dirname "$0")" && pwd)
 registry=$(dirname "$here")/settings-apps
 menu_py=$here/demiarch_menu.py
 
-run_menu() {
-  if [[ -n ${DEMIARCH_MENU_BIN:-} ]]; then
-    "$DEMIARCH_MENU_BIN" "$@"
-  else
-    python3 "$menu_py" "$@"
-  fi
-}
+# shellcheck source-path=SCRIPTDIR
+# shellcheck source=menu-helper.sh
+. "$here/menu-helper.sh"
 
 notify() { command -v notify-send >/dev/null && notify-send -a demiArch "Settings" "$1" 2>/dev/null; return 0; }
 

@@ -311,12 +311,17 @@ EOF
     fi
   fi
 
-  # A virtual machine with no real GPU: software rendering gets Hyprland onto the screen.
-  # Never next to real graphics (hardware_software_render).
-  if hardware_software_render; then
+  # A virtual machine with no real GPU keeps software cursors: hardware cursors are often
+  # broken on virtual display adapters, with or without 3D. Software rendering is only
+  # forced when that adapter has no clear 3D acceleration. Never next to real graphics.
+  if hardware_vm_guest_graphics; then
     echo
-    echo "-- Virtual machine: draw with the software renderer."
-    echo 'hl.env("LIBGL_ALWAYS_SOFTWARE", "1")'
+    if hardware_software_render; then
+      echo "-- Virtual machine: draw with the software renderer."
+      echo 'hl.env("LIBGL_ALWAYS_SOFTWARE", "1")'
+    else
+      echo "-- Virtual machine: the virtual GPU has 3D acceleration."
+    fi
     echo 'hl.env("WLR_NO_HARDWARE_CURSORS", "1")'
   fi
 
@@ -370,20 +375,28 @@ EOF
 
 # desktop_machine_drop_vm_block FILE: an older demiArch wrote the virtual machine's software
 # renderer into the hardware layer of some real computers (see hardware_detect_virtualization).
-# Take those three lines out again, after a backup, when this computer has real graphics.
+# Take those lines out again, after a backup, when this computer has real graphics, or when
+# it is a virtual machine whose virtual GPU has 3D acceleration (then the software cursor stays).
 desktop_machine_drop_vm_block() {
   local file=$1 tmp user
   grep -qx -- '-- Virtual machine: draw with the software renderer.' "$file" || return 0
   hardware_ensure
   hardware_software_render && return 0
   if [[ -n ${DEMIARCH_DRY_RUN:-} ]]; then
-    echo "would take the virtual machine's software renderer out of $file (this computer has real graphics)"
+    echo "would take the virtual machine's software renderer out of $file"
     return 0
   fi
   tmp=$(mktemp)
-  sed -e '/^-- Virtual machine: draw with the software renderer\.$/d' \
-    -e '/^hl\.env("LIBGL_ALWAYS_SOFTWARE", "1")$/d' -e '/^hl\.env("WLR_NO_HARDWARE_CURSORS", "1")$/d' \
-    "$file" > "$tmp"
+  if hardware_vm_guest_graphics; then
+    # Still a virtual machine, but its virtual GPU has 3D acceleration: drop only the
+    # software renderer and keep the software cursor.
+    sed -e 's/^-- Virtual machine: draw with the software renderer\.$/-- Virtual machine: the virtual GPU has 3D acceleration./' \
+      -e '/^hl\.env("LIBGL_ALWAYS_SOFTWARE", "1")$/d' "$file" > "$tmp"
+  else
+    sed -e '/^-- Virtual machine: draw with the software renderer\.$/d' \
+      -e '/^hl\.env("LIBGL_ALWAYS_SOFTWARE", "1")$/d' -e '/^hl\.env("WLR_NO_HARDWARE_CURSORS", "1")$/d' \
+      "$file" > "$tmp"
+  fi
   cp -p "$file" "$file.demiarch-tmp" && managed_backup "$file.demiarch-tmp" >/dev/null
   cat "$tmp" > "$file"
   rm -f "$tmp"
@@ -429,10 +442,43 @@ desktop_link_profile() {
   done
 }
 
+# desktop_remove_retired_links: links earlier versions put in ~/.config for files that are
+# gone now (the rofi configs, the rofi backdrop and anchor helpers, and the Waybar config,
+# style and helpers that only Waybar read). Only a symlink of ours, one that points into the
+# toolbox at that retired file, is removed; a file or a link of the person's own stays.
+desktop_remove_retired_links() {
+  local home dest target retired
+  home=$(config_home)
+  for retired in \
+    hypr/rofi-anchor.sh:desktops/shared/hypr/rofi-anchor.sh \
+    hypr/rofi-backdrop.sh:desktops/shared/hypr/rofi-backdrop.sh \
+    hypr/rofi-backdrop.py:desktops/shared/hypr/rofi-backdrop.py \
+    waybar/config.jsonc:desktops/shared/waybar/config.jsonc \
+    waybar/style.css:desktops/shared/waybar/style.css \
+    waybar/appmenu-slot.sh:desktops/shared/waybar/appmenu-slot.sh \
+    waybar/clock-cards.sh:desktops/shared/waybar/clock-cards.sh \
+    waybar/clock-locale.sh:desktops/shared/waybar/clock-locale.sh \
+    rofi/config.rasi:desktops/shared/rofi/config.rasi \
+    rofi/theme.rasi:desktops/shared/rofi/theme.rasi \
+    matugen/templates/rofi.rasi:desktops/shared/matugen/templates/rofi.rasi; do
+    dest=$home/.config/${retired%%:*}
+    [[ -L $dest ]] || continue
+    target=$(readlink "$dest")
+    [[ $target == "$DEMIARCH_ROOT"/${retired#*:} ]] || continue
+    MANAGED_CHANGED=$(( MANAGED_CHANGED + 1 ))
+    if [[ -n ${DEMIARCH_DRY_RUN:-} ]]; then
+      printf 'would remove %s (its file is gone)\n' "$dest"
+    else
+      rm -f "$dest"
+      printf 'removed %s (its file is gone)\n' "$dest"
+    fi
+  done
+}
+
 # desktop_link_settings_apps: the shared registry of built-in demiArch settings apps
 # (core/desktops/shared/settings-apps/demiarch-ID.desktop, demiArch #33 and #34). Each entry is
-# linked into the account's ~/.local/share/applications, where the main app launcher (rofi
-# drun) finds it, so the launcher lists the settings apps next to the regular apps. The dA
+# linked into the account's ~/.local/share/applications, where the main app launcher (the
+# native app drawer, app-launcher.py) finds it, so the launcher lists the settings apps next to the regular apps. The dA
 # Settings Hub (settings.sh) reads the same files. A new registry file is linked by the next
 # converge; a link of ours whose registry file is gone is removed.
 desktop_link_settings_apps() {
@@ -526,6 +572,7 @@ desktop_apply() {
   name=$(desktop_profile_name "$name")
   desktop_mode_migrate "$name"
   desktop_link_profile "$name"
+  desktop_remove_retired_links
   desktop_link_settings_apps
   desktop_write_machine
 }
@@ -569,8 +616,8 @@ desktop_session_env() {
   local pair dest=$DEMIARCH_DESTDIR
   {
     echo '# Generated by demiArch. Read by the Hyprland session before it starts.'
-    if hardware_software_render; then
-      echo 'LIBGL_ALWAYS_SOFTWARE=1'
+    if hardware_vm_guest_graphics; then
+      hardware_software_render && echo 'LIBGL_ALWAYS_SOFTWARE=1'
       echo 'WLR_NO_HARDWARE_CURSORS=1'
     fi
     for pair in $HW_HYPRLAND_ENV; do
@@ -958,7 +1005,7 @@ desktop_colors_setup() {
   local user home pair src dst
   user=$(config_user)
   home=$(config_home "$user")
-  for pair in waybar/colors.css waybar/mark.svg swaync/colors.css rofi/colors.rasi ghostty/matugen; do
+  for pair in waybar/colors.css waybar/mark.svg swaync/colors.css ghostty/matugen; do
     src=$DEMIARCH_ROOT/desktops/shared/$pair dst=$home/.config/$pair
     [[ -e $dst ]] && continue
     if [[ -n ${DEMIARCH_DRY_RUN:-} ]]; then echo "would write the first $dst"; continue; fi
@@ -1186,11 +1233,12 @@ desktop_refresh_live_session() {
   if [[ -n ${WAYLAND_DISPLAY:-} && -S $runtime/$WAYLAND_DISPLAY ]]; then
     wayland=$WAYLAND_DISPLAY
   else
+    local newest_wl=''
     for inst in "$runtime"/wayland-*; do
       [[ -S $inst ]] || continue
-      wayland=${inst##*/}
-      break
+      if [[ -z $newest_wl || $inst -nt $newest_wl ]]; then newest_wl=$inst; fi
     done
+    [[ -z $newest_wl ]] || wayland=${newest_wl##*/}
   fi
   [[ -z $wayland ]] || session+=("WAYLAND_DISPLAY=$wayland")
   session+=("XDG_CONFIG_HOME=$home/.config")
@@ -1211,6 +1259,23 @@ desktop_refresh_live_session() {
 
   start_env=(env HOME="$home" USER="$user" LOGNAME="$user" "${session[@]}")
 
+  # Resident daemons whose code changed since they started are restarted below. Remember
+  # which ones were stale (and whether a bar was running) before the bar restart, which
+  # replaces the bar either way.
+  local stale_bar='' stale_errors='' bar_was_running=''
+  local -a old_bar_pids=()
+  local SESSION_DAEMON_HOME=$home SESSION_DAEMON_RUNTIME=$runtime
+  mapfile -t old_bar_pids < <(session_find_procs "$uid" script demiarch-bar.py run)
+  if (( ${#old_bar_pids[@]} )) || pgrep -x -u "$uid" waybar >/dev/null 2>&1; then
+    bar_was_running=1
+  fi
+  if [[ -n $(session_daemon_stale_pids "$uid" "$home" script demiarch-bar.py run "hypr/demiarch-bar.py hypr/bar.sh") ]]; then
+    stale_bar=1
+  fi
+  if [[ -n $(session_daemon_stale_pids "$uid" "$home" script config-errors.sh watch "hypr/config-errors.sh") ]]; then
+    stale_errors=1
+  fi
+
   if [[ -x $bar ]]; then
     desktop_hyprland_exec "${start_env[@]}" "$bar" restart || bar_failed=1
     if [[ -n $bar_failed ]]; then
@@ -1218,13 +1283,168 @@ desktop_refresh_live_session() {
     fi
   fi
 
-  if [[ -x $errors ]]; then
+  # Start the watcher when it is not running yet (or is already fresh, in which case the new
+  # process exits on the single-instance lock). A stale watcher is stopped and started once in
+  # desktop_restart_stale_daemons below so it does not race with its own lock.
+  if [[ -x $errors && -z $stale_errors ]]; then
     desktop_hyprland_exec "${start_env[@]}" "$errors" watch || watch_failed=1
     if [[ -n $watch_failed ]]; then
       warn "the config error watcher was not started; it starts at the next login"
     fi
   fi
+
+  desktop_restart_stale_daemons "$uid" "$runtime" "$stale_bar" "$bar_was_running"
   return 0
+}
+
+# desktop_restart_stale_daemons UID RUNTIME STALE_BAR: restart each demiArch-owned
+# resident daemon that is running code from before its files changed, and check the bar that
+# was restarted above. Uses the session found by desktop_refresh_live_session.
+#
+# A stale daemon is stopped (SIGTERM, then SIGKILL) and started again by Hyprland, so it runs
+# the new code in the active seat0 session. The config error watcher is only stopped here: the
+# "config-errors.sh watch" start above already started a new one unless the old one still held
+# its lock, so it is started again only when it is still stale or gone.
+# A daemon that does not come back is recorded in the runtime directory for the update prompt.
+desktop_restart_stale_daemons() {
+  local uid=$1 runtime=$2 stale_bar=$3 bar_was_running=${4:-}
+  local SESSION_DAEMON_HOME=$home SESSION_DAEMON_RUNTIME=$runtime
+  local name kind script arg files start i
+  local -a stale=() failed=()
+  local marker
+  marker=$(session_daemon_marker "$runtime")
+  rm -f "$marker"
+
+  while IFS='|' read -r name kind script arg files start; do
+    [[ -n $name ]] || continue
+    if [[ $name == bar ]]; then
+      if [[ -n $stale_bar ]]; then
+        if desktop_daemon_wait "$uid" "$home" "$kind" "$script" "$arg" "$files"; then
+          ok "restarted the $name with the updated code"
+        else
+          # "bar.sh restart" above runs asynchronously and replaces the bar either way. When the
+          # bar is still not back with the new code, stop a stale bar that is still running and
+          # restart it once more through Hyprland.
+          mapfile -t stale < <(session_daemon_stale_pids "$uid" "$home" "$kind" "$script" "$arg" "$files")
+          (( ${#stale[@]} == 0 )) || session_stop_pids "${stale[@]}" || true
+          read -r -a cmd <<< "$start"
+          for i in "${!cmd[@]}"; do
+            [[ ${cmd[$i]} == */* ]] && cmd[i]="$home/.config/${cmd[$i]}"
+          done
+          if desktop_hyprland_exec "${start_env[@]}" "${cmd[@]}" \
+              && desktop_daemon_wait "$uid" "$home" "$kind" "$script" "$arg" "$files"; then
+            ok "restarted the $name with the updated code"
+          else
+            failed+=("$name")
+            warn "the $name was not restarted with the updated code; log out and back in to start it"
+          fi
+        fi
+      elif [[ -n $bar_was_running && -z ${bar_failed:-} ]]; then
+        # "bar.sh restart" runs asynchronously even when the bar's own files did not change.
+        # Wait for the replacement bar to come up before converge returns (for example before
+        # retheme/matugen signals the bar), and retry once if it did not come back.
+        if ! desktop_bar_replaced_wait "$uid" "$home" "$kind" "$script" "$arg" "$files" "${old_bar_pids[@]}"; then
+          if ! desktop_daemon_back "$uid" "$home" "$kind" "$script" "$arg" "$files"; then
+            read -r -a cmd <<< "$start"
+            for i in "${!cmd[@]}"; do
+              [[ ${cmd[$i]} == */* ]] && cmd[i]="$home/.config/${cmd[$i]}"
+            done
+            if ! (desktop_hyprland_exec "${start_env[@]}" "${cmd[@]}" \
+                && desktop_daemon_wait "$uid" "$home" "$kind" "$script" "$arg" "$files"); then
+              failed+=("$name")
+              warn "the $name did not come back after restart; log out and back in to start it"
+            fi
+          fi
+        fi
+      fi
+      continue
+    fi
+    mapfile -t stale < <(session_daemon_stale_pids "$uid" "$home" "$kind" "$script" "$arg" "$files")
+    (( ${#stale[@]} )) || continue
+    if [[ $name == "config error watcher" ]]; then
+      session_stop_watcher "$runtime" "$uid" "${stale[@]}"
+      # Started above, unless the old watcher still held the lock then.
+      if desktop_daemon_back "$uid" "$home" "$kind" "$script" "$arg" "$files"; then
+        ok "restarted the $name with the updated code"
+        continue
+      fi
+    else
+      session_stop_pids "${stale[@]}" || true
+    fi
+    read -r -a cmd <<< "$start"
+    for i in "${!cmd[@]}"; do
+      [[ ${cmd[$i]} == */* ]] && cmd[i]="$home/.config/${cmd[$i]}"
+    done
+    if desktop_hyprland_exec "${start_env[@]}" "${cmd[@]}"         && desktop_daemon_wait "$uid" "$home" "$kind" "$script" "$arg" "$files"; then
+      ok "restarted the $name with the updated code"
+    else
+      failed+=("$name")
+      warn "the $name was not restarted with the updated code; log out and back in to start it"
+    fi
+  done < <(session_daemon_table)
+
+  if (( ${#failed[@]} )); then
+    printf '%s\n' "${failed[@]}" > "$marker" 2>/dev/null || true
+  fi
+  return 0
+}
+
+# desktop_daemon_back UID HOME KIND SCRIPT ARG FILES: true when the daemon is running and
+# none of its processes is stale.
+desktop_daemon_back() {
+  local uid=$1 home=$2 kind=$3 script=$4 arg=$5 files=$6
+  local -a running=() stale=()
+  mapfile -t running < <(session_find_procs "$uid" "$kind" "$script" "$arg")
+  (( ${#running[@]} )) || return 1
+  mapfile -t stale < <(session_daemon_stale_pids "$uid" "$home" "$kind" "$script" "$arg" "$files")
+  (( ${#stale[@]} == 0 ))
+}
+
+# desktop_bar_replaced UID HOME KIND SCRIPT ARG FILES [OLD_PIDS...]: true when a fresh bar
+# process is running that was not one of the pre-restart OLD_PIDS.
+desktop_bar_replaced() {
+  local uid=$1 home=$2 kind=$3 script=$4 arg=$5 files=$6
+  shift 6
+  local -a running=() stale=()
+  local p old is_old
+  mapfile -t running < <(session_find_procs "$uid" "$kind" "$script" "$arg")
+  (( ${#running[@]} )) || return 1
+  mapfile -t stale < <(session_daemon_stale_pids "$uid" "$home" "$kind" "$script" "$arg" "$files")
+  (( ${#stale[@]} == 0 )) || return 1
+  (( $# )) || return 0
+  for p in "${running[@]}"; do
+    is_old=0
+    for old in "$@"; do
+      if [[ $p == "$old" ]]; then
+        is_old=1
+        break
+      fi
+    done
+    (( is_old )) || return 0
+  done
+  return 1
+}
+
+# desktop_bar_replaced_wait ...: desktop_bar_replaced, retried for up to 5 seconds while the
+# replacement bar starts.
+desktop_bar_replaced_wait() {
+  local i
+  for (( i = 0; i < 50; i++ )); do
+    desktop_bar_replaced "$@" && return 0
+    sleep 0.1
+  done
+  return 1
+}
+
+# desktop_daemon_wait ...: desktop_daemon_back, retried for up to 5 seconds while the new
+# process starts.
+desktop_daemon_wait() {
+  local i
+  for (( i = 0; i < 50; i++ )); do
+    desktop_daemon_back "$@" && return 0
+    sleep 0.1
+  done
+  return 1
 }
 
 # desktop_hyprland_exec COMMAND...: ask the running Hyprland found by
@@ -1249,3 +1469,5 @@ desktop_hyprland_exec() {
 # The default apps' own setup (the terminal, btop, Neovim, Spotify, Vesktop, Steam).
 # shellcheck source=core/lib/apps.sh
 source "$DEMIARCH_ROOT/lib/apps.sh"
+# shellcheck source=core/lib/session-daemons.sh
+source "$DEMIARCH_ROOT/lib/session-daemons.sh"

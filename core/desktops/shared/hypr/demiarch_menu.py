@@ -1415,7 +1415,9 @@ def _define_menu_window(dg, Gdk, GLib, Gtk, Pango):
                 LayerShell.init_for_window(self)
                 LayerShell.set_namespace(self, MENU_NAMESPACE)
                 LayerShell.set_layer(self, LayerShell.Layer.OVERLAY)
-                LayerShell.set_exclusive_zone(self, -1 if self.anchor == "center" else 0)
+                # -1 ignores other surfaces' exclusive zones, so corner anchors sit
+                # flush in the screen corner (over the bar), matching CornerPanelWindow.
+                LayerShell.set_exclusive_zone(self, -1)
                 LayerShell.set_keyboard_mode(self, LayerShell.KeyboardMode.EXCLUSIVE)
                 edge_map = {
                     "top": LayerShell.Edge.TOP,
@@ -1443,6 +1445,9 @@ def _define_menu_window(dg, Gdk, GLib, Gtk, Pango):
                 self._backdrop = _MenuBackdrop(self.cancel)
             self._backdrop.show()
             super().show_all()
+            if dg is not None:
+                # Keep the clicked bar button visible above the corner menu (#354).
+                dg.show_bar_button_overlay(self, self.anchor, self.cancel)
             if self.search_entry is not None:
                 self.search_entry.grab_focus()
             else:
@@ -1454,6 +1459,8 @@ def _define_menu_window(dg, Gdk, GLib, Gtk, Pango):
             if self._backdrop is not None:
                 self._backdrop.destroy()
                 self._backdrop = None
+            if dg is not None:
+                dg.hide_bar_button_overlay(self)
             if not self._finished:
                 self._finished = True
                 if self._on_finish is not None:

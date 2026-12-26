@@ -39,10 +39,10 @@ check "python compiles" \
   'python3 -m py_compile "$panel" && rm -rf "$shared/hypr/__pycache__"'
 check "uses the shared demiArch GTK helper" \
   'grep -q "import demiarch_gtk" "$panel" && grep -q "dg.init" "$panel"'
-check "Waybar clock click opens the panel" \
-  'grep -q "\"on-click\": \"~/.config/hypr/calendar-panel.py\"" "$shared/waybar/config.jsonc"'
-check "both clock cards (#282) open the panel and keep their hover tooltip disabled" \
-  'cfg=$(sed "s|^ *//.*||" "$shared/waybar/config.jsonc") && jq -e ".[0][\"custom/date\"].tooltip == false and .[0][\"custom/date\"][\"on-click\"] == \"~/.config/hypr/calendar-panel.py\" and (.[0][\"custom/date\"] | has(\"tooltip-format\") | not) and .[0][\"custom/clock\"].tooltip == false and .[0][\"custom/clock\"][\"on-click\"] == \"~/.config/hypr/calendar-panel.py\" and (.[0][\"custom/clock\"] | has(\"tooltip-format\") | not)" <<<"$cfg" >/dev/null'
+check "the bar's clock cards open the panel" \
+  '[[ $(grep -cF calendar-panel.py "$shared/hypr/demiarch-bar.py") -eq 2 ]]'
+check "both clock cards (#282) open the panel on click" \
+  '[[ $(grep -cF calendar-panel.py "$shared/hypr/demiarch-bar.py") -eq 2 ]]'
 
 for d in floating tiling; do
   check "$d profile links calendar-panel.py" \
@@ -77,8 +77,14 @@ check "en_GB header uses day-first date and 24 hour time" \
 check "en_GB December 2026 grid starts on Monday 30 November" \
   'python3 -c "import json,sys; g=json.load(sys.stdin)[\"grid\"][0]; assert [c[\"day\"] for c in g]==[30,1,2,3,4,5,6], g"' <<< "$gb"
 
-check "de_DE week starts on Monday with German weekday names" \
-  '[[ $(field "[\"first_weekday\"]" <<< "$de") == 2 && $(field "[\"weekdays\"]" <<< "$de") == "Mo Di Mi Do Fr Sa So" ]]'
+# de_DE can only be tested where that locale is generated (the panel checks locale -a the same
+# way); otherwise LANG=de_DE.UTF-8 falls back to the C locale and the panel shows English names.
+if locale -a 2>/dev/null | grep -qiE '^de_DE.?utf-?8$'; then
+  check "de_DE week starts on Monday with German weekday names" \
+    '[[ $(field "[\"first_weekday\"]" <<< "$de") == 2 && $(field "[\"weekdays\"]" <<< "$de") == "Mo Di Mi Do Fr Sa So" ]]'
+else
+  echo "skip calendar: de_DE locale is not installed here; German weekday check skipped"
+fi
 check "LC_TIME overrides LANG" \
   '[[ $(field "[\"date_order\"]" <<< "$(dump LC_TIME=en_US.UTF-8 LANG=en_GB.UTF-8)") == month ]]'
 check "no locale keeps the shipped day-first 24 hour clock" \
@@ -144,7 +150,9 @@ def bg_hex(widget):
         int(round(rgba.red * 255)), int(round(rgba.green * 255)), int(round(rgba.blue * 255)))
 
 dg.init(cp.APP_CLASS)
-app = cp.CalendarPanel(dg, Gtk, GLib, Gdk)
+import datetime
+# Pin "now" to Thursday 24 December 2026, the date the header check below expects.
+app = cp.CalendarPanel(dg, Gtk, GLib, Gdk, now=datetime.datetime(2026, 12, 24, 15, 4))
 app.show()
 card = app.panel.get_child()
 weekdays = [app.week_row.get_child_at(i, 0).get_text() for i in range(7)]
@@ -240,7 +248,7 @@ else
 fi
 
 check "gtk-layer-shell is preloaded with RTLD_GLOBAL before gi / Gtk / Gdk imports" \
-  'python3 - "$shared/hypr/demiarch_gtk.py" "$shared/hypr/calendar-panel.py" "$shared/hypr/loading.py" "$shared/hypr/rofi-backdrop.py" <<'"'"'PY'"'"'
+  'python3 - "$shared/hypr/demiarch_gtk.py" "$shared/hypr/calendar-panel.py" "$shared/hypr/loading.py" "$shared/hypr/demiarch-bar.py" <<'"'"'PY'"'"'
 import ast, sys
 
 def call_name(node):
@@ -274,7 +282,7 @@ PY'
 
 check_layer_shell_loaded_on_import() {
   local f
-  for f in demiarch_gtk calendar-panel loading rofi-backdrop; do
+  for f in demiarch_gtk calendar-panel loading demiarch-bar; do
     PYTHONDONTWRITEBYTECODE=1 python3 - "$shared/hypr/$f.py" <<'PY' || return 1
 import importlib.util, sys
 path = sys.argv[1]

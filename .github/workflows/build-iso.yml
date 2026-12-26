@@ -105,22 +105,45 @@ jobs:
         run: |
           set -euo pipefail
           cd dist
-          dated=$(ls demiarch-netinstall-*-x86_64.iso)
+          # iso/build.sh names the image demiarch-netinstall-<date>-x86_64.iso.
+          mapfile -t built < <(find . -maxdepth 1 -name 'demiarch-netinstall-*-x86_64.iso' -printf '%f\n' | sort)
+          if (( ${#built[@]} != 1 )); then
+            echo "Expected one demiarch-netinstall-<date>-x86_64.iso in the artifact, found ${#built[@]}." >&2
+            exit 1
+          fi
+          dated=${built[0]}
+          stable=demiarch-netinstall-x86_64.iso
           # One file name that never changes, so the download link never changes.
-          cp "$dated" demiarch-netinstall-x86_64.iso
-          sha256sum demiarch-netinstall-x86_64.iso > demiarch-netinstall-x86_64.iso.sha256
-          sum=$(cut -d' ' -f1 demiarch-netinstall-x86_64.iso.sha256)
+          cp "$dated" "$stable"
+          sha256sum "$stable" > "$stable.sha256"
+          # The checksum file must name the published ISO, or sha256sum -c looks for another file.
+          if [[ $(awk 'NR == 1 { print $2 }' "$stable.sha256") != "$stable" ]]; then
+            echo "$stable.sha256 does not name $stable:" >&2
+            cat "$stable.sha256" >&2
+            exit 1
+          fi
+          sha256sum --check "$stable.sha256"
+          sum=$(cut -d' ' -f1 "$stable.sha256")
+          # GitHub removes the block's indentation, so the notes start at column 0.
+          # Backticks are escaped because an unquoted heredoc would run them as commands.
           cat > notes.md <<EOF
           The demiArch universal netinstall ISO. Flash it to a USB stick, boot it, and follow
           the pages. It downloads the newest demiArch installer, so you do not need a new
           stick for every release. This release is rebuilt every quarter and on request, and
           its files are replaced each time.
 
-          Built: ${dated} from commit ${GITHUB_SHA}
+          Built from \`${dated}\` at commit \`${GITHUB_SHA}\`.
 
-          SHA-256: ${sum}
+          Files:
 
-          Download: https://github.com/${GH_REPO}/releases/download/iso-latest/demiarch-netinstall-x86_64.iso
+          - \`${stable}\`
+          - \`${stable}.sha256\`
+
+          SHA-256: \`${sum}\`
+
+          Download: https://github.com/${GH_REPO}/releases/download/iso-latest/${stable}
+
+          Check the download with \`sha256sum -c ${stable}.sha256\`.
           EOF
           if gh release view iso-latest >/dev/null 2>&1; then
             # Point the tag at this commit, then replace the files and the text.
@@ -131,5 +154,17 @@ jobs:
             gh release create iso-latest --target "${GITHUB_SHA}" --latest=false \
               --title "demiArch netinstall ISO (latest)" --notes-file notes.md
           fi
-          gh release upload iso-latest --clobber \
-            demiarch-netinstall-x86_64.iso demiarch-netinstall-x86_64.iso.sha256
+          gh release upload iso-latest --clobber "$stable" "$stable.sha256"
+          # Older publishes left dated ISO and checksum files behind. gh release upload
+          # --clobber only replaces files with the same name, so remove any other
+          # demiarch-netinstall ISO or checksum asset and keep only the stable pair.
+          gh release view iso-latest --json assets --jq '.assets[].name' \
+            | while IFS= read -r asset; do
+                case "$asset" in
+                  "$stable" | "$stable.sha256") ;;
+                  demiarch-netinstall-*.iso | demiarch-netinstall-*.iso.sha256)
+                    echo "Removing stale asset: $asset"
+                    gh release delete-asset iso-latest "$asset" --yes
+                    ;;
+                esac
+              done

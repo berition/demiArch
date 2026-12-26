@@ -5,6 +5,7 @@ import importlib.util
 import json
 import math
 import os
+from pathlib import Path
 import shutil
 import subprocess
 import sys
@@ -93,7 +94,10 @@ class TestChromeDragAndDrop(unittest.TestCase):
         action = dnd.finish([1, 2, 3, 4, 5], silent=True)
         self.assertEqual(action.kind, "move_workspace")
         self.assertEqual(action.target_workspace, 2)
-        self.assertEqual(action.hyprctl_commands(), [["movetoworkspacesilent", "2,address:0xabc"]])
+        self.assertEqual(
+            action.hyprctl_commands(),
+            [['hl.dsp.window.move({ window = "address:0xabc", workspace = 2, follow = false })']],
+        )
 
     def test_drag_to_new_workspace_slot(self):
         dnd = bar.ChromeDragController()
@@ -105,7 +109,10 @@ class TestChromeDragAndDrop(unittest.TestCase):
         action = dnd.finish([1, 2, 3, 4, 5], silent=False)
         self.assertEqual(action.kind, "new_workspace")
         self.assertEqual(action.target_workspace, 6)
-        self.assertEqual(action.hyprctl_commands(), [["movetoworkspace", "6,address:0xabc"]])
+        self.assertEqual(
+            action.hyprctl_commands(),
+            [['hl.dsp.window.move({ window = "address:0xabc", workspace = 6, follow = true })']],
+        )
 
     def test_drag_reorder_swap_on_same_workspace(self):
         dnd = bar.ChromeDragController()
@@ -118,8 +125,193 @@ class TestChromeDragAndDrop(unittest.TestCase):
         self.assertEqual(action.swap_with, "r")
         self.assertEqual(
             action.hyprctl_commands(),
-            [["focuswindow", "address:0x1"], ["swapwindow", "r"]],
+            [
+                ['hl.dsp.focus({ window = "address:0x1" })'],
+                ['hl.dsp.window.swap({ direction = "r" })'],
+            ],
         )
+
+
+class TestHeldCardDragAnimation(unittest.TestCase):
+    """Held taskbar card smooth drag tracking, clamping, drop settle, and cancel spring-back."""
+
+    def test_threshold_gates_animator_activation(self):
+        dnd = bar.ChromeDragController()
+        anim = bar.HeldCardDragAnimator()
+        ws_rects = {1: (100, 4, 240, 40), 2: (350, 4, 140, 40)}
+        card_rects = {"0x1": (110, 12, 120, 28)}
+        dnd.begin("0x1", 1, 160, 24)
+        dnd.update(164, 24, ws_rects, card_rects)
+        self.assertFalse(dnd.dragging)
+        self.assertFalse(anim.is_active)
+
+        dnd.update(175, 24, ws_rects, card_rects)
+        self.assertTrue(dnd.dragging)
+        anim.start_drag(
+            "0x1", 1, card_rects["0x1"], 175, 24, 1920, 44,
+            label="Browser", icon_class="brave-browser", active_window=True,
+            press_x=dnd.start_x, press_y=dnd.start_y,
+        )
+        self.assertTrue(anim.is_active)
+        self.assertEqual(anim.phase, "dragging")
+        self.assertEqual(anim.address, "0x1")
+        self.assertEqual(anim.source_workspace, 1)
+        self.assertEqual(anim.label, "Browser")
+        self.assertAlmostEqual(anim.grab_offset_x, 50.0)
+
+    def test_bounds_clamping_keeps_card_inside_bar(self):
+        cx, cy = bar.clamp_held_card_position(-200, -50, 140, 28, 1920, 44)
+        self.assertEqual(cx, 4.0)
+        self.assertEqual(cy, 2.0)
+
+        cx2, cy2 = bar.clamp_held_card_position(2500, 120, 140, 28, 1920, 44)
+        self.assertEqual(cx2, 1920.0 - 140.0 - 4.0)
+        self.assertEqual(cy2, 44.0 - 28.0 - 2.0)
+
+    def test_smooth_damped_tracking_and_lift(self):
+        anim = bar.HeldCardDragAnimator()
+        anim.start_drag(
+            "0x1", 1, (200, 12, 140, 28), 260, 24, 1920, 44,
+            label="Editor", press_x=260, press_y=24,
+        )
+        anim.update_pointer(560, 24, hover_workspace=2)
+        self.assertEqual(anim.hover_workspace, 2)
+        prev_x = anim.current_x
+        prev_lift = anim.lift
+        # First step moves partially (smooth, never an instant jump)
+        self.assertTrue(anim.step(0.016))
+        self.assertGreater(anim.current_x, prev_x)
+        self.assertLess(anim.current_x, anim.target_x)
+        self.assertGreater(anim.lift, prev_lift)
+        self.assertLess(anim.lift, 1.0)
+        # Converges smoothly over ~300ms
+        for _ in range(25):
+            anim.step(0.016)
+        self.assertAlmostEqual(anim.current_x, anim.target_x, delta=1.5)
+        self.assertGreater(anim.lift, 0.95)
+
+    def test_drop_target_highlights_workspace_new_slot_and_reorder(self):
+        dnd = bar.ChromeDragController()
+        anim = bar.HeldCardDragAnimator()
+        ws_rects = {1: (100, 4, 260, 40), 2: (370, 4, 140, 40)}
+        card_rects = {"0x1": (110, 12, 110, 28), "0x2": (230, 12, 110, 28)}
+        new_slot = (520, 0, 26, 44)
+        dnd.begin("0x1", 1, 150, 24)
+        dnd.update(410, 24, ws_rects, card_rects, new_slot)
+        anim.start_drag("0x1", 1, card_rects["0x1"], 410, 24, 1920, 44, press_x=150, press_y=24)
+        anim.update_pointer(410, 24, hover_workspace=dnd.hover_workspace)
+        self.assertEqual(anim.hover_workspace, 2)
+        self.assertFalse(anim.hover_new_workspace)
+        self.assertIsNone(anim.insertion_x)
+
+        dnd.update(530, 24, ws_rects, card_rects, new_slot)
+        anim.update_pointer(530, 24, hover_new_workspace=dnd.hover_new_workspace)
+        self.assertTrue(anim.hover_new_workspace)
+        self.assertIsNone(anim.hover_workspace)
+
+        dnd.update(310, 24, ws_rects, card_rects, new_slot)
+        self.assertEqual(dnd.hover_swap_direction, "r")
+        self.assertEqual(dnd.hover_swap_address, "0x2")
+        anim.update_pointer(
+            310, 24,
+            hover_swap_direction=dnd.hover_swap_direction,
+            insertion_rect=card_rects[dnd.hover_swap_address],
+        )
+        self.assertEqual(anim.hover_swap_direction, "r")
+        self.assertEqual(anim.insertion_x, 340.0)
+
+    def test_release_settle_completes_cleanly_and_preserves_lua_dispatch(self):
+        dnd = bar.ChromeDragController()
+        anim = bar.HeldCardDragAnimator()
+        ws_rects = {1: (100, 4, 160, 40), 2: (270, 4, 140, 40)}
+        card_rects = {"0xabc": (110, 12, 120, 28)}
+        dnd.begin("0xabc", 1, 150, 24)
+        dnd.update(330, 24, ws_rects, card_rects)
+        anim.start_drag("0xabc", 1, card_rects["0xabc"], 330, 24, 1920, 44, press_x=150, press_y=24)
+        for _ in range(10):
+            anim.step(0.016)
+
+        action = dnd.finish([1, 2, 3], silent=True)
+        self.assertEqual(action.kind, "move_workspace")
+        self.assertEqual(action.target_workspace, 2)
+        self.assertEqual(
+            action.hyprctl_commands(),
+            [['hl.dsp.window.move({ window = "address:0xabc", workspace = 2, follow = false })']],
+        )
+
+        anim.begin_settle(ws_rects[2])
+        self.assertEqual(anim.phase, "settling")
+        for _ in range(40):
+            if not anim.step(0.016):
+                break
+        self.assertFalse(anim.is_active)
+        self.assertEqual(anim.phase, "idle")
+        self.assertIsNone(anim.address)
+        self.assertEqual(anim.lift, 0.0)
+
+    def test_cancel_springs_back_to_origin_and_clears_state(self):
+        dnd = bar.ChromeDragController()
+        anim = bar.HeldCardDragAnimator()
+        origin = (120.0, 12.0, 120.0, 28.0)
+        dnd.begin("0x1", 1, 160, 24)
+        dnd.update(520, 24, {1: (100, 4, 160, 40), 2: (480, 4, 140, 40)}, {"0x1": origin})
+        anim.start_drag("0x1", 1, origin, 520, 24, 1920, 44, press_x=160, press_y=24)
+        for _ in range(12):
+            anim.step(0.016)
+        self.assertGreater(anim.current_x, origin[0] + 150.0)
+
+        dnd.cancel()
+        anim.begin_cancel()
+        self.assertEqual(anim.phase, "canceling")
+        self.assertAlmostEqual(anim.target_x, origin[0])
+        self.assertAlmostEqual(anim.target_y, origin[1])
+        # Intermediate frame is moving back toward origin
+        self.assertTrue(anim.step(0.016))
+        self.assertGreater(anim.current_x, origin[0])
+        # Finishes cleanly with zero stuck state
+        for _ in range(45):
+            if not anim.step(0.016):
+                break
+        self.assertFalse(anim.is_active)
+        self.assertEqual(anim.phase, "idle")
+        self.assertIsNone(anim.address)
+        self.assertEqual(anim.lift, 0.0)
+        self.assertEqual(anim.opacity, 0.0)
+
+
+class TestHyprlandLuaDispatchers(unittest.TestCase):
+    """Workspace clicks and drags must use Hyprland 0.57 hl.dsp.* Lua dispatchers."""
+
+    LEGACY = ("workspace", "movetoworkspace", "movetoworkspacesilent", "focuswindow", "swapwindow")
+
+    def test_workspace_click_focuses_workspace(self):
+        self.assertEqual(bar.workspace_focus_expr(3), "hl.dsp.focus({ workspace = 3 })")
+        self.assertEqual(
+            bar.hyprctl_dispatch(bar.workspace_focus_expr(3), dry_run=True)["command"],
+            ["hyprctl", "dispatch", "hl.dsp.focus({ workspace = 3 })"],
+        )
+
+    def test_drag_commands_are_single_lua_dispatch_arguments(self):
+        move = bar.DragAction("move_workspace", "0xabc", target_workspace=2, silent=True)
+        follow = bar.DragAction("new_workspace", "0xabc", target_workspace=6, silent=False)
+        reorder = bar.DragAction("reorder", "0x1", swap_with="l")
+        for action in (move, follow, reorder):
+            for cmd in action.hyprctl_commands():
+                self.assertEqual(len(cmd), 1)
+                self.assertTrue(cmd[0].startswith("hl.dsp."), cmd)
+                self.assertNotIn(cmd[0], self.LEGACY)
+                sent = bar.hyprctl_dispatch(cmd[0], dry_run=True)["command"]
+                self.assertEqual(sent, ["hyprctl", "dispatch", cmd[0]])
+        self.assertEqual(
+            reorder.hyprctl_commands()[1],
+            ['hl.dsp.window.swap({ direction = "l" })'],
+        )
+
+    def test_bar_source_has_no_legacy_dispatch_calls(self):
+        src = Path(bar.__file__).read_text(encoding="utf-8")
+        for legacy in self.LEGACY:
+            self.assertNotIn(f'hyprctl_dispatch("{legacy}"', src)
+            self.assertNotIn(f'["{legacy}"', src)
 
 
 class TestOledPixelShift(unittest.TestCase):
@@ -957,5 +1149,62 @@ class TestClickLaunchEnvironment(unittest.TestCase):
         self.assertEqual(kwargs["env"]["LD_PRELOAD"], "libkeep.so")
 
 
+class TestBarMenuSourceRecord(unittest.TestCase):
+    """Clicked bar button record for corner menus (#354)."""
+
+    def test_screen_origin_top_and_bottom_edges(self):
+        self.assertEqual(bar.bar_pill_screen_origin("top", (0, 0, 1920, 1080), 44), (0, 0))
+        self.assertEqual(bar.bar_pill_screen_origin("bottom", (0, 0, 1920, 1080), 44), (0, 1036))
+        # Second monitor offset.
+        self.assertEqual(
+            bar.bar_pill_screen_origin("bottom", (1920, 100, 2560, 1440), 44), (1920, 1496)
+        )
+        self.assertEqual(bar.bar_pill_screen_origin("top", (1920, 100, 2560, 1440), 44), (1920, 100))
+
+    def test_record_paths_live_in_bar_runtime_dir(self):
+        with tempfile.TemporaryDirectory() as rt:
+            with __import__("unittest").mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR": rt}):
+                self.assertEqual(
+                    bar.bar_menu_source_path(), os.path.join(rt, "demiarch-bar", "menu-source.json")
+                )
+                self.assertEqual(
+                    bar.bar_menu_source_image_path(),
+                    os.path.join(rt, "demiarch-bar", "menu-source.png"),
+                )
+
+    def test_clear_removes_record_and_picture(self):
+        with tempfile.TemporaryDirectory() as rt:
+            with __import__("unittest").mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR": rt}):
+                os.makedirs(bar.bar_runtime_dir(), exist_ok=True)
+                for path in (bar.bar_menu_source_path(), bar.bar_menu_source_image_path()):
+                    with open(path, "w", encoding="utf-8") as fh:
+                        fh.write("x")
+                bar.clear_bar_menu_source()
+                self.assertFalse(os.path.exists(bar.bar_menu_source_path()))
+                self.assertFalse(os.path.exists(bar.bar_menu_source_image_path()))
+                bar.clear_bar_menu_source()  # already gone: no error
+
+    def test_spawn_detached_passes_record_path_only_when_given(self):
+        from unittest import mock
+
+        with mock.patch.object(bar.subprocess, "Popen") as popen:
+            bar._spawn_detached(["settings.sh"], {bar.BAR_MENU_SOURCE_ENV: "/run/x/menu-source.json"})
+        self.assertEqual(
+            popen.call_args.kwargs["env"]["DEMIARCH_BAR_MENU_SOURCE"], "/run/x/menu-source.json"
+        )
+        with mock.patch.object(bar.subprocess, "Popen") as popen:
+            bar._spawn_detached(["settings.sh"])
+        self.assertNotIn("DEMIARCH_BAR_MENU_SOURCE", popen.call_args.kwargs["env"])
+
+    def test_menu_buttons_record_before_opening(self):
+        src = Path(BAR_PY).read_text(encoding="utf-8")
+        for button in ("settings", "power", "apps", "audio", "network", "bluetooth", "calendar"):
+            self.assertIn(f'"{button}",', src)
+        self.assertGreaterEqual(src.count("self._open_bar_menu("), 9)
+        self.assertIn("pill.draw(cr)", src)
+        self.assertIn("surface.set_device_scale(scale, scale)", src)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+

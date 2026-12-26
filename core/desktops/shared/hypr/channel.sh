@@ -20,13 +20,9 @@ here=$(dirname "$(readlink -f "$0")")
 toolbox=$(cd "$here/../../.." && pwd)
 menu_py=$here/demiarch_menu.py
 
-run_menu() {
-  if [[ -n ${DEMIARCH_MENU_BIN:-} ]]; then
-    "$DEMIARCH_MENU_BIN" "$@"
-  else
-    python3 "$menu_py" "$@"
-  fi
-}
+# shellcheck source-path=SCRIPTDIR
+# shellcheck source=menu-helper.sh
+. "$here/menu-helper.sh"
 
 find_demiarch() {
   local found
