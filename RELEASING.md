@@ -90,10 +90,11 @@ Before tagging a release:
 
 ## The netinstall ISO
 
-The USB stick does not hold the installer, so demiArch releases do not need
-a new ISO: the stick downloads `install.sh` from `main` every time it
-starts. Rebuild the ISO only to refresh Arch itself (kernel, firmware,
-Wi-Fi drivers) or to change `iso/`. The *Build ISO* workflow does that on
+The USB stick carries `install.sh` and its SHA-256 (staged by
+`iso/build.sh`), and checks that copy before running it, so a stick installs
+the release pinned by the `install.sh` it was built with. Rebuild the ISO
+to put a newer pinned release on it, to refresh Arch itself (kernel, firmware,
+Wi-Fi drivers), or to change `iso/`. The *Build ISO* workflow does that on
 demand and every quarter, and *publish_release* replaces the files on the
 rolling `iso-latest` release. `demiarch-live` ignores that release when it
 lists versions, because its tag is not `v<number>`.

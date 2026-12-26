@@ -21,6 +21,13 @@
 #                                 branches and stops.
 #   demiarch update --repo URL    fetch demiArch from another GitHub repository
 #   demiarch update --sha256 SUM  refuse the download unless its SHA-256 is SUM
+#   demiarch update --allow-unverified
+#                                 update from a branch or commit, which has no published
+#                                 checksum (same as DEMIARCH_ALLOW_UNVERIFIED=1). Release
+#                                 tags are checked against the checksum published with them.
+#                                 A machine whose saved update channel is staging keeps
+#                                 following staging with plain "demiarch update", with a
+#                                 warning that the branch download is unverified.
 #   demiarch update --sync-only   only update the demiArch toolbox
 #   demiarch update --no-sync     keep the toolbox as it is
 #   demiarch update --no-pacman   skip the system upgrade (still converges)
@@ -58,6 +65,8 @@ source "$DEMIARCH_ROOT/lib/snapshot.sh"
 source "$DEMIARCH_ROOT/lib/noconfirm.sh"
 # shellcheck source=core/lib/session-daemons.sh
 source "$DEMIARCH_ROOT/lib/session-daemons.sh"
+# shellcheck source=core/lib/integrity.sh
+source "$DEMIARCH_ROOT/lib/integrity.sh"
 
 usage() { awk '/^# ─/ { n++; next } n == 1 { sub(/^# ?/, ""); print } n > 1 { exit }' "$0"; }
 info() { printf '  %s\n' "$*"; }
@@ -175,9 +184,21 @@ sync_tarball() {
     ok "already at $ref (${commit:0:7})"
     return 3
   fi
-  # The exact commit when it is known, so what is checked is what is installed.
-  tarball_url=${DEMIARCH_UPDATE_TARBALL_URL:-$url/archive/${commit:-$ref}.tar.gz}
+  # The exact commit when it is known, so what is checked is what is installed. A release
+  # tag is downloaded as its tag archive, the file the release's published checksum covers.
+  local tarball_base=${url%/}
+  [[ $tarball_base == /* ]] && tarball_base=file://$tarball_base
+  if integrity_is_release_tag "$ref"; then
+    tarball_url=${DEMIARCH_UPDATE_TARBALL_URL:-$tarball_base/archive/refs/tags/$ref.tar.gz}
+  else
+    tarball_url=${DEMIARCH_UPDATE_TARBALL_URL:-$tarball_base/archive/${commit:-$ref}.tar.gz}
+  fi
   if [[ -n $DRY_RUN ]]; then
+    # A dry run changes nothing, but it applies the same integrity gate as a real run, so
+    # it does not report success for a download the real run would refuse.
+    if [[ -z $SHA256 ]] && ! integrity_is_release_tag "$ref"; then
+      unverified_branch_gate "$ref" dry-run
+    fi
     info "would download $tarball_url"
     info "would check it, then swap it in for $dir (the old one kept as $dir.previous)"
     return 3
@@ -190,12 +211,25 @@ sync_tarball() {
   curl -fsSL --proto '=https,file' --retry 3 -o "$work/demiarch.tar.gz" "$tarball_url" \
     || die "could not download $tarball_url. Nothing was changed."
   sum=$(sha256sum "$work/demiarch.tar.gz" | cut -d' ' -f1)
+  # Integrity (#381): --sha256 wins; a release tag is checked against the checksum file
+  # published with that release; a branch or commit has no published checksum and needs
+  # --allow-unverified or DEMIARCH_ALLOW_UNVERIFIED=1.
+  local expected='' fetch_rc=0 check_rc=0
   if [[ -n $SHA256 ]]; then
-    [[ ${SHA256,,} == "$sum" ]] \
-      || die "checksum mismatch: expected $SHA256, got $sum. Nothing was changed."
+    integrity_is_sha256 "$SHA256" || die "--sha256 $SHA256 is not a SHA-256 (64 hexadecimal digits). Nothing was changed."
+    expected=$SHA256
+  elif integrity_is_release_tag "$ref"; then
+    expected=$(integrity_fetch_release_sha256 "$url" "$ref") || fetch_rc=$?
+    (( fetch_rc != 1 )) || die "could not download the checksum published with $ref ($(integrity_release_checksum_url "$url" "$ref")). Nothing was changed."
+    (( fetch_rc != 2 )) || die "the checksum published with $ref is not a valid SHA-256. Nothing was changed."
+  fi
+  if [[ -n $expected ]]; then
+    integrity_check_file "$work/demiarch.tar.gz" "$expected" || check_rc=$?
+    (( check_rc == 0 )) \
+      || die "checksum mismatch: expected $expected, got $sum. Nothing was changed."
     ok "checksum verified ($sum)"
   else
-    info "downloaded over HTTPS, SHA-256 $sum"
+    unverified_branch_gate "$ref" "$sum"
   fi
   mkdir -p "$work/src"
   tar -xzf "$work/demiarch.tar.gz" -C "$work/src" --strip-components=1 \
@@ -216,6 +250,24 @@ sync_tarball() {
   trap - EXIT
   ok "demiArch updated: $from -> $to (${commit:+${commit:0:7} }from $ref)"
   NEW_COMMIT=$commit
+}
+
+# unverified_branch_gate REF SUM: REF is a branch or commit, which has no published
+# checksum. Allowed when --allow-unverified or DEMIARCH_ALLOW_UNVERIFIED=1 was given, or
+# when this run follows the saved staging update channel (DEMIARCH_CHANNEL=staging) without
+# --ref, DEMIARCH_REF or --choose-branch: that saved channel is an existing choice to follow
+# staging, so plain "demiarch update" and the GTK Update keep working there, with a warning.
+# Otherwise it stops. SUM is the download's SHA-256, or "dry-run" when nothing was downloaded.
+unverified_branch_gate() {
+  local ref=$1 sum=$2 shown=''
+  [[ $sum == dry-run ]] || shown="; SHA-256 $sum"
+  if integrity_unverified_allowed; then
+    warn "checksum not verified (unverified download allowed on purpose)$shown"
+  elif [[ -n ${SAVED_STAGING_FOLLOW:-} ]]; then
+    warn "checksum not verified: the saved staging update channel follows the staging branch, which has no published checksum$shown"
+  else
+    die "$ref has no published checksum, so the download can't be verified. To update from it anyway, opt in with --allow-unverified or DEMIARCH_ALLOW_UNVERIFIED=1. Nothing was changed."
+  fi
 }
 
 # sync_toolbox URL REF: step 1. Sets SYNC_TARGET to the toolbox that was brought up to date.
@@ -1030,7 +1082,9 @@ main() {
     [[ $a == --choose-branch || $a == --choose-branches ]] || args+=("$a")
   done
   local url=${DEMIARCH_REPO_URL:-} ref=${DEMIARCH_REF:-} sync=1 pacman_step=1 converge=1
-  local sync_only='' rebuild_word='' choose='' ref_given='' list_hooks=''
+  local sync_only='' rebuild_word='' choose='' ref_given='' list_hooks='' from_saved_channel=''
+  local ref_env=''
+  [[ -z ${DEMIARCH_REF:-} ]] || ref_env=1
   local -a select_args=()
   YES='' FORCE='' SHA256='' NEW_COMMIT='' SYNC_TARGET=''
   while (( $# )); do
@@ -1042,6 +1096,8 @@ main() {
       --choose-branch|--choose-branches) choose=1 ;;
       --repo)           url=${2:-}; [[ -n $url ]] || die "--repo needs a URL"; shift ;;
       --sha256)         SHA256=${2:-}; [[ -n $SHA256 ]] || die "--sha256 needs a sum"; shift ;;
+      --allow-unverified) export DEMIARCH_ALLOW_UNVERIFIED=1 ;;
+      --from-saved-channel) from_saved_channel=1 ;;
       --sync-only)      sync_only=1 ;;
       --no-sync)        sync=0 ;;
       --no-pacman)      pacman_step=0 ;;
@@ -1102,6 +1158,18 @@ main() {
     ref=$(latest_stable_release "$url") || die "could not find the latest stable demiArch release on GitHub (offline?); try again later, or pass --ref TAG"
   fi
   [[ $ref =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ ]] || die "$ref is not a branch, tag or commit"
+  # A saved staging channel is an existing choice to follow staging (#381). Only when this
+  # run follows it on its own: not for --ref, DEMIARCH_REF or --choose-branch, which pick a
+  # ref for one run. sudo and the hand-over pass the resolved ref on as --ref, so the first
+  # process decides and passes --from-saved-channel along.
+  SAVED_STAGING_FOLLOW=''
+  if [[ $channel == staging && $ref == staging && -z $choose ]]; then
+    if [[ -n ${DEMIARCH_SUDO_SESSION:-} || -n ${DEMIARCH_UPDATE_REEXEC:-} ]]; then
+      [[ -z $from_saved_channel ]] || SAVED_STAGING_FOLLOW=1
+    elif [[ -z $ref_given && -z $ref_env ]]; then
+      SAVED_STAGING_FOLLOW=1
+    fi
+  fi
   # Only the first process of a run says this: sudo and the hand-over to the new toolbox pass
   # the resolved ref on as --ref, and that is not a choice made on the command line.
   if [[ -z ${DEMIARCH_SUDO_SESSION:-} && -z ${DEMIARCH_UPDATE_REEXEC:-} ]]; then
@@ -1115,7 +1183,15 @@ main() {
     # cancelled password prompt cannot count toward a pam_faillock lockout.
     confirm_before_sudo || return 0
     # One password prompt here; the timestamp is kept fresh for the whole run (sudo_run_tool).
-    # sudo drops the environment, so the ref and repo go along as options.
+    # sudo drops the environment, so the ref, repo and unverified opt-in go along as options.
+    if integrity_unverified_allowed; then
+      local has_allow=0
+      for a in "${args[@]}"; do
+        [[ $a == --allow-unverified ]] && { has_allow=1; break; }
+      done
+      (( has_allow )) || args+=(--allow-unverified)
+    fi
+    [[ -z $SAVED_STAGING_FOLLOW ]] || args+=(--from-saved-channel)
     sudo_run_tool update --ref "$ref" --repo "$url" "${args[@]}"
     return $?
   elif [[ $EUID -eq 0 && -z $DRY_RUN && -z ${DEMIARCH_NO_SUDO:-} ]]; then
@@ -1162,6 +1238,7 @@ main() {
         update_require_trusted_root "$SYNC_TARGET"
       fi
       export DEMIARCH_UPDATE_REEXEC=1 DEMIARCH_ROOT=$SYNC_TARGET
+      [[ -z $SAVED_STAGING_FOLLOW ]] || args+=(--from-saved-channel)
       exec "$SYNC_TARGET/tools/update" --ref "$ref" --repo "$url" "${args[@]}"
     elif (( rc != 3 )); then
       return "$rc"

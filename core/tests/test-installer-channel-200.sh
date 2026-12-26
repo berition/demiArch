@@ -58,6 +58,11 @@ STUB
 pack_tree "$fake/archive/refs/tags/$pinned.tar.gz"
 pack_stub "$fake/archive/refs/heads/staging.tar.gz" staging
 pack_stub "$fake/archive/refs/tags/v0.1.20.tar.gz" old
+pinned_sha256=$(sha256sum "$fake/archive/refs/tags/$pinned.tar.gz" | cut -d' ' -f1)
+old_sha256=$(sha256sum "$fake/archive/refs/tags/v0.1.20.tar.gz" | cut -d' ' -f1)
+mkdir -p "$fake/releases/download/v0.1.20"
+printf '%s  Demiarch-0.1.20.tar.gz\n' "$old_sha256" \
+  > "$fake/releases/download/v0.1.20/Demiarch-0.1.20.tar.gz.sha256"
 fake_url=file://$fake
 
 preset=(DEMIARCH_SYSROOT="$fixture/root" DEMIARCH_VIRT=kvm DEMIARCH_DISKS=/dev/vda
@@ -104,7 +109,7 @@ stable_keeps_this_installer() {
 }
 
 staging_switches_to_staging() {
-  run_tui "$ENTER$DOWN$ENTER$REST" DEMIARCH_RELEASE="$pinned" DEMIARCH_CHANNEL=main
+  run_tui "$ENTER$DOWN$ENTER$REST" DEMIARCH_RELEASE="$pinned" DEMIARCH_CHANNEL=main DEMIARCH_ALLOW_UNVERIFIED=1
   out_has "Switching the installer to staging" && out_has 'STUB started' \
     && out_has 'STUB channel: staging' && out_has 'STUB chosen: 1' \
     && out_has 'STUB release:' && ! out_has 'STUB release: v' \
@@ -131,7 +136,7 @@ running_staging_choosing_staging_does_not_switch() {
 
 running_staging_choosing_stable_switches_to_pinned() {
   # Staging highlights Staging, so move up to Stable.
-  run_tui "$ENTER"$'k'"$ENTER$REST" DEMIARCH_CHANNEL=staging
+  run_tui "$ENTER"$'k'"$ENTER$REST" DEMIARCH_CHANNEL=staging DEMIARCH_TARBALL_SHA256="$pinned_sha256"
   out_has "Switching the installer to $pinned" && (( status == 0 )) \
     && out_has 'channel main, updates follow main' && ! out_has 'STUB started'
 }
@@ -140,7 +145,7 @@ handoff_does_not_ask_again() {
   # Choose staging, land in this tree packed as staging? The staging archive is a stub.
   # Pack this tree as staging instead for the no-loop check.
   pack_tree "$fake/archive/refs/heads/staging.tar.gz"
-  run_tui "$ENTER$DOWN$ENTER$ENTER$REST" DEMIARCH_RELEASE="$pinned" DEMIARCH_CHANNEL=main
+  run_tui "$ENTER$DOWN$ENTER$ENTER$REST" DEMIARCH_RELEASE="$pinned" DEMIARCH_CHANNEL=main DEMIARCH_ALLOW_UNVERIFIED=1
   # The second installer draws into the same file from the start, so only its pages remain.
   # It must not show the channel page again.
   local ok=1
@@ -191,7 +196,7 @@ bootstrap_channel_flag_marks_choice() {
   # which release it installed.
   local out
   out=$(env DEMIARCH_REPO_URL="$fake_url" \
-    bash "$bootstrap" --dry-run --channel staging < /dev/null 2>&1 || true)
+    bash "$bootstrap" --dry-run --channel staging --allow-unverified < /dev/null 2>&1 || true)
   grep -q 'STUB chosen: 1' <<< "$out" && grep -q 'STUB channel: staging' <<< "$out"
 }
 

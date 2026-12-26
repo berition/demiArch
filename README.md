@@ -60,17 +60,18 @@ demiArch is early. Read the review page — or a `--dry-run` plan on your own
 machine — before you confirm.
 
 The usual way is the netinstall USB stick. It boots straight into the guided
-installer, so there is no shell and no command to type. The stick does not
-carry a copy of demiArch itself: each time it boots, it downloads the latest
-verified release, so a stick you flashed months ago still installs what is
-current.
+installer, so there is no shell and no command to type. The stick carries the
+`install.sh` bootstrap and its SHA-256, checks that copy before running it,
+and downloads the pinned, checksum-verified demiArch release.
 
 You need a UEFI computer, a network connection, and one or more whole disks
 you are willing to erase.
 
 1. Download the ISO and its `.sha256` file from the
    [`iso-latest` release](https://github.com/berition/demiArch/releases/tag/iso-latest).
-2. Check the image with `sha256sum -c` and that `.sha256` file.
+2. Check the image with `sha256sum -c` and that `.sha256` file (you can
+   also verify the GitHub build provenance attestation with
+   `gh attestation verify <iso> -R berition/demiArch`).
 3. Write it to a USB stick with a tool that writes the image as is
    (balenaEtcher, Rufus in DD mode, or `dd`). This erases the stick.
 4. Boot the computer from the stick in UEFI mode and pick **demiArch
@@ -290,10 +291,11 @@ How a release is tagged and pinned is in [RELEASING.md](RELEASING.md).
 ## Building the netinstall ISO
 
 `iso/build.sh` layers a small overlay onto Arch's own `releng` archiso
-profile. See [`iso/build.sh`](iso/build.sh) and
+profile and bundles `install.sh` with its SHA-256 in
+`/usr/local/share/demiarch`. See [`iso/build.sh`](iso/build.sh) and
 [the ISO workflow](.github/workflows/build-iso.yml). The published stick is
-rebuilt on request and every quarter; demiArch releases do not need a new
-ISO, because each boot downloads the current pinned release.
+rebuilt on request and every quarter, and the workflow attests the ISO with
+keyless GitHub build provenance.
 
 ## Development
 

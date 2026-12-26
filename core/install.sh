@@ -179,6 +179,8 @@ source "$DEMIARCH_ROOT/lib/packages.sh"
 source "$DEMIARCH_ROOT/lib/state.sh"
 # shellcheck source=core/lib/wizard.sh
 source "$DEMIARCH_ROOT/lib/wizard.sh"
+# shellcheck source=core/lib/integrity.sh
+source "$DEMIARCH_ROOT/lib/integrity.sh"
 INSTALL_CHANNEL=''
 if [[ -n ${DEMIARCH_CHANNEL:-} ]]; then
   INSTALL_CHANNEL=$(channel_name "$DEMIARCH_CHANNEL")
@@ -250,19 +252,35 @@ install_choice_matches() {
 # install_fetch_source SOURCE DEST: download and unpack SOURCE into DEST/demiarch.
 # Prints the reason and returns 1 on failure.
 install_fetch_source() {
-  local source=$1 dest=$2 repo url expected='' actual kind=${1%%:*} name=${1#*:}
+  local source=$1 dest=$2 repo url expected='' kind=${1%%:*} name=${1#*:}
   repo=${DEMIARCH_REPO_URL:-https://github.com/berition/demiArch}
   repo=${repo%/}
   if [[ $kind == tag ]]; then url=$repo/archive/refs/tags/$name.tar.gz
   else url=$repo/archive/refs/heads/$name.tar.gz; fi
   curl -fsSL --proto '=https,file' --retry 3 -o "$dest/demiarch.tar.gz" "$url" || {
     printf 'could not download %s' "$url"; return 1; }
-  if [[ $kind == tag && $name == "$(install_pinned_release)" && $url != file://* ]]; then
-    expected=$(install_pinned_sha256)
-    actual=$(sha256sum "$dest/demiarch.tar.gz" | cut -d' ' -f1)
-    if [[ -n $expected && ${expected,,} != "$actual" ]]; then
-      printf 'checksum mismatch for %s' "$url"; return 1
+  # Release tarballs are verified (#381): the pin in install.sh for the pinned release, the
+  # checksum file published with the release for any other release tag. A branch has no
+  # published checksum and needs --allow-unverified or DEMIARCH_ALLOW_UNVERIFIED=1.
+  local fetch_rc=0 check_rc=0
+  expected=${DEMIARCH_TARBALL_SHA256:-}
+  if [[ -z $expected && $kind == tag ]]; then
+    if [[ $name == "$(install_pinned_release)" ]]; then
+      expected=$(install_pinned_sha256)
+      [[ -n $expected ]] || { printf 'no checksum is pinned for %s' "$name"; return 1; }
+    elif integrity_is_release_tag "$name"; then
+      expected=$(integrity_fetch_release_sha256 "$repo" "$name") || fetch_rc=$?
+      (( fetch_rc != 1 )) || { printf 'could not download the checksum published with %s' "$name"; return 1; }
+      (( fetch_rc != 2 )) || { printf 'the checksum published with %s is not a valid SHA-256' "$name"; return 1; }
     fi
+  fi
+  if [[ -n $expected ]]; then
+    integrity_check_file "$dest/demiarch.tar.gz" "$expected" || check_rc=$?
+    (( check_rc != 2 )) || { printf 'the expected checksum for %s is not a valid SHA-256' "$url"; return 1; }
+    (( check_rc == 0 )) || { printf 'checksum mismatch for %s' "$url"; return 1; }
+  elif ! integrity_unverified_allowed; then
+    printf '%s has no published checksum, so it cannot be verified (opt in with DEMIARCH_ALLOW_UNVERIFIED=1)' "${source#*:}"
+    return 1
   fi
   mkdir -p "$dest/demiarch"
   tar -xzf "$dest/demiarch.tar.gz" -C "$dest/demiarch" --strip-components=1 || {
