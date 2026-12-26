@@ -506,8 +506,24 @@ mouse_moved() {
   (( dx + dy > mouse_threshold ))
 }
 
+# disable_close_animation: Hyprland 0.57 has no close-only window rule. The window rule
+# "animation" only picks a style, and it applies to both opening and closing; "no_anim"
+# turns off every animation of the window, opening included. So the screensaver rule in
+# rules.lua leaves animations alone, and each screensaver window gets no_anim only here,
+# right before it is closed, after its open animation has already played. With no_anim set,
+# Hyprland takes no close snapshot, so the window disappears at once instead of playing
+# windowsOut (popin) and fadeOut.
+disable_close_animation() {
+  local addr
+  command -v hyprctl >/dev/null 2>&1 || return 0
+  for addr in $(screensaver_windows); do
+    hyprctl dispatch "hl.dsp.window.set_prop({ window = \"address:$addr\", prop = \"no_anim\", value = \"1\" })" >/dev/null 2>&1 || true
+  done
+}
+
 stop() {
   show_cursor
+  disable_close_animation
   pkill -u "$uid" -x tte 2>/dev/null
   pkill -u "$uid" -f -- "--class=$class" 2>/dev/null
   exit 0
