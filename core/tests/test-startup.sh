@@ -106,7 +106,7 @@ check "dry-run: prints the enabled items and starts nothing"   'out | grep -q "d
 check "dry-run: does not overwrite last action or mutate state" 'run last && [[ $(out) == "$before_last" ]]'
 : > "$MOCK/hyprctl"
 run apply --login
-check "apply --login: launches each enabled item without overwriting last action"   'grep -q "hl.dsp.exec_cmd(\"env DEMIARCH_STARTUP_PLACE=5:[0-9]* firefox\", { workspace = \"5 silent\" })" "$MOCK/hyprctl" && grep -q "hl.dsp.exec_cmd(\"env DEMIARCH_STARTUP_PLACE=2:[0-9]* firefox-esr\", { workspace = \"2 silent\" })" "$MOCK/hyprctl" && ! grep -q btop "$MOCK/hyprctl" && run last && [[ $(out) == "$before_last" ]]'
+check "apply --login: launches each enabled item without overwriting last action"   'grep -Eq "hl.dsp.exec_cmd\(\"bash [^\"]*startup\.sh run-marked 5 [0-9]+ firefox\", \{ workspace = \"5 silent\" \}\)" "$MOCK/hyprctl" && grep -Eq "hl.dsp.exec_cmd\(\"bash [^\"]*startup\.sh run-marked 2 [0-9]+ firefox-esr\", \{ workspace = \"2 silent\" \}\)" "$MOCK/hyprctl" && ! grep -q btop "$MOCK/hyprctl" && run last && [[ $(out) == "$before_last" ]]'
 run enable terminal
 : > "$MOCK/hyprctl"
 run apply
@@ -726,17 +726,18 @@ check "ui #253: Save updates a saved command" \
   'grep -qx "edit-save: edited=True old=False" "$work/ui253"'
 # ───────────────────────────────────────────── workspace placement of child-process apps (#242) ──
 # Hyprland's exec workspace rule only follows the process it started, so wrapper, splash and
-# Electron apps open on the active workspace. apply marks each item on a chosen workspace with
-# DEMIARCH_STARTUP_PLACE=<workspace>:<nonce>, and place-windows moves new windows whose process
-# carries that marker. Mock hyprctl clients and real processes that carry (or lack) the marker.
+# Electron apps open on the active workspace. apply launches each item on a chosen workspace
+# through "startup.sh run-marked <workspace> <nonce> <command>", which sets
+# DEMIARCH_STARTUP_PLACE=<workspace>:<nonce> and records the processes it starts, and
+# place-windows moves new windows whose process was recorded or carries that marker. Mock hyprctl clients and real processes that carry (or lack) the marker.
 export DEMIARCH_STARTUP_PLACE_SECONDS=0
 run add "Placement current" "placement-current --flag" current
 : > "$MOCK/hyprctl"
 run apply
-check "placement: items on a chosen workspace launch with this apply's marker and keep the exec rule" \
-  'grep -Eq "DEMIARCH_STARTUP_PLACE=4:[0-9]+ legacy-cmd --new.*, \{ workspace = .4 silent. \}\)" "$MOCK/hyprctl" && grep -Eq "DEMIARCH_STARTUP_PLACE=1:[0-9]+ echo two.*, \{ workspace = .1 silent. \}\)" "$MOCK/hyprctl"'
+check "placement: items on a chosen workspace launch through run-marked and keep the exec rule" \
+  'grep -Eq "run-marked 4 [0-9]+ legacy-cmd.*, \\{ workspace = .4 silent. \}\\)" "$MOCK/hyprctl" && grep -Eq "run-marked 1 [0-9]+ echo.*, \\{ workspace = .1 silent. \}\\)" "$MOCK/hyprctl"'
 check "placement: marked items of one apply carry the same nonce" \
-  '[[ $(grep -o "DEMIARCH_STARTUP_PLACE=[0-9]*:[0-9]*" "$MOCK/hyprctl" | cut -d: -f2 | sort -u | wc -l) == 1 ]]'
+  '[[ $(grep -o "run-marked [0-9]* [0-9]*" "$MOCK/hyprctl" | cut -d" " -f3 | sort -u | wc -l) == 1 ]]'
 check "placement: an item on the current workspace is launched without a marker" \
   'grep -q "placement-current --flag" "$MOCK/hyprctl" && ! grep "placement-current" "$MOCK/hyprctl" | grep -q DEMIARCH_STARTUP_PLACE'
 
@@ -800,6 +801,108 @@ run apply --dry-run
 check "placement: a dry run launches nothing and starts no watcher" '[[ ! -s $MOCK/hyprctl ]]'
 kill "${pids[@]}" 2>/dev/null || true
 wait "${pids[@]}" 2>/dev/null || true
+
+# ───────────────────────────── recorded processes for apps that wipe their environment ──
+# Electron apps such as Vesktop rewrite their process title over their own environment, so
+# /proc/PID/environ no longer shows DEMIARCH_STARTUP_PLACE. run-marked records the pid and start
+# time of each process it starts, and place-windows matches windows against those records.
+# These launches run for real (not through the mock), with the marker removed from the app's
+# environment to stand in for Electron wiping it.
+place_dir_of() { printf '%s/demiarch-startup-place-%s' "$XDG_RUNTIME_DIR" "$1"; }
+has_marker() { tr '\0' '\n' < "/proc/$1/environ" 2>/dev/null | grep -q '^DEMIARCH_STARTUP_PLACE='; }
+is_recorded() { [[ -r $(place_dir_of "$2")/$1 ]]; }
+wait_recorded() { local i; for (( i = 0; i < 50; i++ )); do is_recorded "$1" "$2" && return 0; sleep 0.1; done; return 1; }
+# The test PATH has a stub pgrep, so walk /proc directly.
+child_pid() {
+  local d
+  for d in /proc/[0-9]*; do
+    [[ $(awk '/^PPid:/ { print $2 }' "$d/status" 2>/dev/null) == "$1" ]] && { printf '%s\n' "${d#/proc/}"; return 0; }
+  done
+  return 0
+}
+# named_pid NAME: the pid of the live process whose argv[0] is NAME.
+named_pid() {
+  local d
+  for d in /proc/[0-9]*; do
+    [[ $(tr '\0' '\n' < "$d/cmdline" 2>/dev/null | head -1) == "$1" ]] && { printf '%s\n' "${d#/proc/}"; return 0; }
+  done
+  return 0
+}
+write_clients() { printf '%s\n' "$1" > "$MOCK/clients"; }
+
+# 1. A child whose environment lacks the marker is still placed from its record.
+rn=9101
+bash "$st" run-marked 3 "$rn" 'env -u DEMIARCH_STARTUP_PLACE sleep 61' >/dev/null 2>&1 &
+launcher1=$!
+sleep 0.5
+wiped_pid=$(child_pid "$(child_pid "$launcher1")")
+wait_recorded "$wiped_pid" "$rn" || true
+check "recorded: the launched child has no environment marker, as Vesktop leaves it" \
+  '[[ -n $wiped_pid ]] && ! has_marker "$wiped_pid"'
+check "recorded: run-marked records the launched child" 'is_recorded "$wiped_pid" "$rn"'
+sleep 62 >/dev/null 2>&1 & other_pid=$!
+write_clients "[
+  {\"address\": \"0xc1\", \"pid\": $wiped_pid, \"workspace\": {\"id\": 1, \"name\": \"1\"}},
+  {\"address\": \"0xc2\", \"pid\": $other_pid, \"workspace\": {\"id\": 1, \"name\": \"1\"}}
+]"
+: > "$MOCK/hyprctl"
+bash "$st" place-windows "$rn" ""
+check "recorded: a window whose process lost the marker moves to its assigned workspace, silently" \
+  'moves | grep -qF "hl.dsp.window.move({ window = \"address:0xc1\", workspace = \"3\", follow = false })"'
+check "recorded: an unrelated window is left alone" '! moves | grep -q 0xc2'
+check "recorded: the record directory is removed when place-windows exits" '[[ ! -e $(place_dir_of "$rn") ]]'
+kill "$wiped_pid" "$other_pid" 2>/dev/null || true
+wait "$launcher1" 2>/dev/null || true
+
+# 2. A double-forked descendant whose parents exited is adopted by run-marked (child subreaper).
+rn=9102
+bash "$st" run-marked 4 "$rn" 'env -u DEMIARCH_STARTUP_PLACE bash -c "( exec -a demiarch-orphan-probe sleep 63 & )"' >/dev/null 2>&1 &
+launcher2=$!
+sleep 0.8
+orphan_pid=$(named_pid 'demiarch-orphan-probe')
+wait_recorded "$orphan_pid" "$rn" || true
+check "recorded: the double-forked process was orphaned and adopted by run-marked" \
+  '[[ -n $orphan_pid ]] && orphan_ppid=$(ps -o ppid= -p "$orphan_pid" | tr -d " ") && [[ $orphan_ppid == "$launcher2" || $orphan_ppid == "$(child_pid "$launcher2")" ]]'
+check "recorded: the orphaned descendant has no environment marker" '[[ -n $orphan_pid ]] && ! has_marker "$orphan_pid"'
+write_clients "[
+  {\"address\": \"0xd1\", \"pid\": $orphan_pid, \"workspace\": {\"id\": 1, \"name\": \"1\"}}
+]"
+: > "$MOCK/hyprctl"
+bash "$st" place-windows "$rn" ""
+check "recorded: a double-forked orphan's window moves to its assigned workspace" \
+  'moves | grep -qF "hl.dsp.window.move({ window = \"address:0xd1\", workspace = \"4\", follow = false })"'
+kill "$orphan_pid" 2>/dev/null || true
+wait "$launcher2" 2>/dev/null || true
+
+# 3. Splash and main window from one launch are both placed; other windows are left alone.
+rn=9103
+bash "$st" run-marked 2 "$rn" 'env -u DEMIARCH_STARTUP_PLACE bash -c "exec -a demiarch-splash-probe sleep 64 & exec -a demiarch-main-probe sleep 65"' >/dev/null 2>&1 &
+launcher3=$!
+sleep 0.8
+splash_pid=$(named_pid 'demiarch-splash-probe')
+main_pid=$(named_pid 'demiarch-main-probe')
+wait_recorded "$splash_pid" "$rn" || true
+wait_recorded "$main_pid" "$rn" || true
+sleep 66 >/dev/null 2>&1 & plain2_pid=$!
+sleep 67 >/dev/null 2>&1 & before2_pid=$!
+write_clients "[
+  {\"address\": \"0xe0\", \"pid\": $before2_pid, \"workspace\": {\"id\": 1, \"name\": \"1\"}},
+  {\"address\": \"0xe1\", \"pid\": $splash_pid, \"workspace\": {\"id\": 1, \"name\": \"1\"}},
+  {\"address\": \"0xe2\", \"pid\": $main_pid, \"workspace\": {\"id\": 5, \"name\": \"5\"}},
+  {\"address\": \"0xe3\", \"pid\": $plain2_pid, \"workspace\": {\"id\": 1, \"name\": \"1\"}}
+]"
+: > "$MOCK/hyprctl"
+DEMIARCH_STARTUP_PLACE_SECONDS=1 bash "$st" place-windows "$rn" "0xe0"
+check "recorded: the splash window of a launch moves to its assigned workspace" \
+  'moves | grep -qF "hl.dsp.window.move({ window = \"address:0xe1\", workspace = \"2\", follow = false })"'
+check "recorded: the main window of the same launch moves to its assigned workspace" \
+  'moves | grep -qF "hl.dsp.window.move({ window = \"address:0xe2\", workspace = \"2\", follow = false })"'
+check "recorded: each of those windows is moved once" '[[ $(moves | wc -l) == 2 ]]'
+check "recorded: a window open before the launch is left alone" '! moves | grep -q 0xe0'
+check "recorded: an unrelated window is left alone" '! moves | grep -q 0xe3'
+check "recorded: the record directory is removed after a multi-window launch" '[[ ! -e $(place_dir_of "$rn") ]]'
+kill "$splash_pid" "$main_pid" "$plain2_pid" "$before2_pid" 2>/dev/null || true
+wait "$launcher3" 2>/dev/null || true
 
 
 # ───────────────────────────────────────── login theme readiness before startup apps (#243) ──
