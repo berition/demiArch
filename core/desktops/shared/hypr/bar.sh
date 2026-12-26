@@ -22,8 +22,30 @@ set -euo pipefail
 
 script_dir=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)
 hide_file=${XDG_CONFIG_HOME:-$HOME/.config}/hypr/bar.hide
-state_file=${XDG_RUNTIME_DIR:-/tmp}/demiarch-bar.hidden
-runtime_dir=${XDG_RUNTIME_DIR:-/tmp}/demiarch-bar
+_demiarch_runtime_dir() {
+  if [[ -n ${XDG_RUNTIME_DIR:-} ]]; then
+    printf '%s' "$XDG_RUNTIME_DIR"
+    return 0
+  fi
+  local uid dir meta
+  uid=$(id -u)
+  dir="/tmp/demiarch-runtime-$uid"
+  mkdir -m 700 -- "$dir" 2>/dev/null || true
+  if [[ -L $dir || ! -d $dir ]]; then
+    printf 'demiarch: unsafe runtime fallback directory %s\n' "$dir" >&2
+    return 1
+  fi
+  meta=$(stat -c '%u %a' -- "$dir" 2>/dev/null) || return 1
+  if [[ $meta != "$uid 700" ]]; then
+    printf 'demiarch: unsafe runtime fallback directory %s (got %s, want %s 700)\n' "$dir" "$meta" "$uid" >&2
+    return 1
+  fi
+  printf '%s' "$dir"
+}
+
+runtime_base=$(_demiarch_runtime_dir) || exit 1
+state_file=$runtime_base/demiarch-bar.hidden
+runtime_dir=$runtime_base/demiarch-bar
 pid_file=$runtime_dir/pid
 lock_file=$runtime_dir/bar.lock
 log_file=$runtime_dir/bar.log

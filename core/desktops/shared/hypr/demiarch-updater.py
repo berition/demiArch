@@ -426,8 +426,29 @@ def cache_home():
     return os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache")
 
 
+def _secure_runtime_dir(environ=None):
+    """Return XDG_RUNTIME_DIR, or a user-private 0700 fallback directory in /tmp."""
+    env = os.environ if environ is None else environ
+    xdg = env.get("XDG_RUNTIME_DIR")
+    if xdg:
+        return xdg
+    uid = os.getuid()
+    fallback = f"/tmp/demiarch-runtime-{uid}"
+    try:
+        os.mkdir(fallback, 0o700)
+    except FileExistsError:
+        pass
+    st = os.lstat(fallback)
+    if not stat.S_ISDIR(st.st_mode) or st.st_uid != uid or (st.st_mode & 0o777) != 0o700:
+        raise RuntimeError(
+            f"unsafe runtime fallback directory {fallback!r}: "
+            f"expected directory owned by uid {uid} with mode 0700"
+        )
+    return fallback
+
+
 def runtime_dir():
-    return os.environ.get("XDG_RUNTIME_DIR") or f"/tmp/demiarch-{os.getuid()}"
+    return _secure_runtime_dir()
 
 
 def load_palette(colors_path=None):

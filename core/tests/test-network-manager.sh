@@ -227,15 +227,23 @@ elif "wifi" in args and "list" in args:
 
     def test_command_builders_and_execution(self):
         log_path = os.path.join(work, "nmcli-calls.jsonl")
+        pw_log_path = os.path.join(work, "nmcli-pwfiles.jsonl")
         mock = make_mock_nmcli(
             "nmcli-recorder",
             f"""
-import json, sys
+import json, os, stat, sys
+args = sys.argv[1:]
 with open({log_path!r}, "a", encoding="utf-8") as fh:
-    fh.write(json.dumps(sys.argv[1:]) + "\\n")
-if "badpass" in sys.argv:
-    sys.stderr.write("Error: Connection activation failed: Secrets were required, but not provided (badpass)\\n")
-    sys.exit(4)
+    fh.write(json.dumps(args) + "\\n")
+if "passwd-file" in args:
+    pf = args[args.index("passwd-file") + 1]
+    mode = stat.S_IMODE(os.stat(pf).st_mode)
+    content = open(pf, encoding="utf-8").read()
+    with open({pw_log_path!r}, "a", encoding="utf-8") as fh:
+        fh.write(json.dumps({{"path": pf, "mode": mode, "content": content}}) + "\\n")
+    if "badpass" in content:
+        sys.stderr.write("Error: Connection activation failed: Secrets were required, but not provided (badpass)\\n")
+        sys.exit(4)
 """,
         )
         self.assertTrue(nm.set_wifi_radio(True, nmcli=mock)["ok"])
@@ -256,21 +264,34 @@ if "badpass" in sys.argv:
 
         with open(log_path, encoding="utf-8") as fh:
             calls = [json.loads(line) for line in fh]
+        with open(pw_log_path, encoding="utf-8") as fh:
+            pw_records = [json.loads(line) for line in fh]
 
         self.assertEqual(calls[0], ["radio", "wifi", "on"])
         self.assertEqual(calls[1], ["radio", "wifi", "off"])
         self.assertEqual(calls[2], ["device", "wifi", "rescan"])
         self.assertEqual(calls[3], ["device", "wifi", "connect", "OpenNet"])
-        self.assertEqual(
-            calls[4],
-            ["device", "wifi", "connect", "Sec;Net$(id)", "password", "s3cr3t!$(whoami)", "hidden", "yes"],
-        )
-        self.assertEqual(calls[5], ["device", "disconnect", "wlan0"])
-        self.assertEqual(calls[6], ["connection", "up", "uuid", "u-vpn"])
-        self.assertEqual(calls[7], ["connection", "down", "uuid", "u-vpn"])
-        self.assertEqual(calls[8], ["connection", "delete", "uuid", "u-old"])
-        self.assertEqual(calls[9], ["connection", "modify", "uuid", "u-wifi", "connection.autoconnect", "no"])
-
+        self.assertEqual(calls[4][:4], ["connection", "add", "type", "wifi"])
+        self.assertIn("Sec;Net$(id)", calls[4])
+        self.assertIn("802-11-wireless.hidden", calls[4])
+        self.assertEqual(calls[5][:3], ["connection", "up", "id"])
+        self.assertIn("passwd-file", calls[5])
+        for c in calls:
+            self.assertNotIn("s3cr3t!$(whoami)", c)
+            self.assertNotIn("badpass", c)
+            self.assertNotIn("password", c)
+        self.assertEqual(len(pw_records), 2)
+        self.assertEqual(pw_records[0]["mode"], 0o600)
+        self.assertEqual(pw_records[0]["content"], "802-11-wireless-security.psk:s3cr3t!$(whoami)\n")
+        self.assertFalse(os.path.exists(pw_records[0]["path"]))
+        self.assertEqual(pw_records[1]["mode"], 0o600)
+        self.assertFalse(os.path.exists(pw_records[1]["path"]))
+        self.assertEqual(calls[6], ["device", "disconnect", "wlan0"])
+        self.assertEqual(calls[7], ["connection", "up", "uuid", "u-vpn"])
+        self.assertEqual(calls[8], ["connection", "down", "uuid", "u-vpn"])
+        self.assertEqual(calls[9], ["connection", "delete", "uuid", "u-old"])
+        self.assertEqual(calls[10], ["connection", "modify", "uuid", "u-wifi", "connection.autoconnect", "no"])
+        self.assertEqual(calls[-1][:3], ["connection", "delete", "id"])
 
 suite = unittest.defaultTestLoader.loadTestsFromModule(sys.modules[__name__])
 result = unittest.TextTestRunner(verbosity=0).run(suite)

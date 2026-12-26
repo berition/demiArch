@@ -20,6 +20,7 @@ import json
 import os
 import signal
 import socket
+import stat
 import subprocess
 import sys
 import time
@@ -334,8 +335,29 @@ def compute_placement(anchor, width, height, bar_height=BAR_HEIGHT, monitor_geom
     }
 
 
+def _secure_runtime_dir(environ=None):
+    """Return XDG_RUNTIME_DIR, or a user-private 0700 fallback directory in /tmp."""
+    env = os.environ if environ is None else environ
+    xdg = env.get("XDG_RUNTIME_DIR")
+    if xdg:
+        return xdg
+    uid = os.getuid()
+    fallback = f"/tmp/demiarch-runtime-{uid}"
+    try:
+        os.mkdir(fallback, 0o700)
+    except FileExistsError:
+        pass
+    st = os.lstat(fallback)
+    if not stat.S_ISDIR(st.st_mode) or st.st_uid != uid or (st.st_mode & 0o777) != 0o700:
+        raise RuntimeError(
+            f"unsafe runtime fallback directory {fallback!r}: "
+            f"expected directory owned by uid {uid} with mode 0700"
+        )
+    return fallback
+
+
 def state_dir():
-    base = os.environ.get("XDG_RUNTIME_DIR") or "/tmp"
+    base = _secure_runtime_dir()
     path = os.path.join(base, f"demiarch-menu-{os.getuid()}")
     os.makedirs(path, mode=0o700, exist_ok=True)
     return path
@@ -437,12 +459,12 @@ def _close_rofi_if_open():
 
 
 def app_launcher_pidfile():
-    base = os.environ.get("XDG_RUNTIME_DIR") or "/tmp"
+    base = _secure_runtime_dir()
     return os.path.join(base, f"demiarch-app-launcher.{os.getuid()}.pid")
 
 
 def app_launcher_socket_path():
-    base = os.environ.get("XDG_RUNTIME_DIR") or "/tmp"
+    base = _secure_runtime_dir()
     return os.path.join(base, f"demiarch-app-launcher.{os.getuid()}.sock")
 
 

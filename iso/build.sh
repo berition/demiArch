@@ -104,6 +104,9 @@ stage_profile() {
   cp -a "$overlay/." "$dest/airootfs/"
   install -d "$dest/airootfs/usr/local/lib/demiarch"
   install -m 644 "$repo/core/lib/wizard.sh" "$dest/airootfs/usr/local/lib/demiarch/wizard.sh"
+  # demiarch-live uses this as the floor for a plausible clock when NTP is blocked.
+  printf '%s\n' "${SOURCE_DATE_EPOCH:-$(date +%s)}" > "$dest/airootfs/etc/demiarch-iso-build"
+  chmod 644 "$dest/airootfs/etc/demiarch-iso-build"
   {
     printf '\n# ── demiArch branding (iso/profiledef.sh) ──\n'
     cat "$here/profiledef.sh"

@@ -41,6 +41,8 @@ prepare() {
   LIVE_LOG=$work/live.log LIVE_INSTALL_LOG=$work/install.log
   LIVE_BASE_URL=file://$work/site LIVE_RELEASES_URL=file://$work/releases.json
   LIVE_SYSNET=$work/net
+  DEMIARCH_IWD_STATE_DIR=$work/iwd
+  mkdir -p "$DEMIARCH_IWD_STATE_DIR"
   : > "$LIVE_LOG"
   sleep() { :; }
   rfkill() { :; }
@@ -52,7 +54,9 @@ prepare() {
       *scan*) ;;
       *connect*)
         printf '%s\n' "$*" >> "$work/iwctl.calls"
-        if [[ $* != *--passphrase* || $* == *"--passphrase ${WIFI_PASS:-secret} "* ]]; then
+        local ssid=${*: -1} prof
+        prof=$DEMIARCH_IWD_STATE_DIR/$(wiz_iwd_profile_name "$ssid").psk
+        if [[ ! -f $prof ]] || grep -qxF "Passphrase=${WIFI_PASS:-secret}" "$prof"; then
           : > "$work/online"
         fi ;;
     esac
@@ -105,7 +109,7 @@ called()   { grep -qF -- "$1" "$work/system.calls" 2>/dev/null; }
 log_has()  { grep -qF -- "$1" "$work/live.log"; }
 
 reset_site() {
-  rm -rf "$work/site" "$work/online" "$work/iwctl.calls" "$work/net" "$work/seen"
+  rm -rf "$work/site" "$work/online" "$work/iwctl.calls" "$work/net" "$work/seen" "$work/iwd"
   mkdir -p "$work/net/wlan0/wireless"
   : > "$work/online"
   fake_installer "$work/site/main/install.sh" 0 v0.1.4
@@ -136,7 +140,10 @@ offline_picker_joins_a_network_with_a_password() {
   ( source "$live"; prepare; printf '1\nsecret\n' | live_connect ) > "$work/out.txt" 2>&1 || return 1
   out_has 'Pick your Wi-Fi network' && out_has 'Home Wi-Fi 5G' \
     && out_has 'Password needed, strong signal' && out_has 'No password, good signal' \
-    && grep -qF -- '--passphrase secret station wlan0 connect Home Wi-Fi 5G' "$work/iwctl.calls"
+    && grep -qxF 'station wlan0 connect Home Wi-Fi 5G' "$work/iwctl.calls" \
+    && ! grep -qF -- '--passphrase' "$work/iwctl.calls" \
+    && [[ $(stat -c '%a' "$work/iwd/Home Wi-Fi 5G.psk") == 600 ]] \
+    && grep -qxF 'Passphrase=secret' "$work/iwd/Home Wi-Fi 5G.psk"
 }
 open_network_asks_for_no_password() {
   reset_site; rm -f "$work/online"
@@ -155,7 +162,8 @@ wrong_password_is_explained_then_retried() {
   ( source "$live"; prepare; WIFI_PASS=right
     printf '1\nwrong\n\n1\nright\n' | live_connect ) > "$work/out.txt" 2>&1 || return 1
   out_has "Couldn't get online with \"Home Wi-Fi 5G\"" && [[ $(wc -l < "$work/iwctl.calls") == 2 ]] \
-    && grep -qF -- '--passphrase right' "$work/iwctl.calls"
+    && ! grep -qF -- '--passphrase' "$work/iwctl.calls" \
+    && grep -qxF 'Passphrase=right' "$work/iwd/Home Wi-Fi 5G.psk"
 }
 no_adapter_waits_for_a_cable() {
   reset_site; rm -rf "$work/net"; mkdir -p "$work/net/eth0"; rm -f "$work/online"
@@ -192,7 +200,9 @@ picker_works_full_screen() {
   grep -qF 'Pick your Wi-Fi network' "$work/screens.txt" \
     && grep -qF 'Password for Home Wi-Fi 5G' "$work/screens.txt" \
     && grep -qF '● Connect' "$work/screens.txt" && grep -qF 'Enter Select' "$work/screens.txt" \
-    && grep -qF -- '--passphrase secret' "$work/iwctl.calls"
+    && grep -qxF 'station wlan0 connect Home Wi-Fi 5G' "$work/iwctl.calls" \
+    && ! grep -qF -- '--passphrase' "$work/iwctl.calls" \
+    && grep -qxF 'Passphrase=secret' "$work/iwd/Home Wi-Fi 5G.psk"
 }
 
 # ─────────────────────────────────────────────────────────────── clock and signing keys ──
@@ -203,11 +213,13 @@ clock_uses_ntp_when_it_works() {
 }
 clock_falls_back_to_the_http_date() {
   reset_site; rm -f "$work/system.calls" "$work/date.call"
+  local recent_date
+  recent_date=$(LC_ALL=C date -u '+%a, %d %b %Y %H:%M:%S GMT')
   ( source "$live"; prepare; NTP_SYNCED=no
-    curl() { printf 'HTTP/2 200\r\nDate: Wed, 02 Dec 2026 10:00:00 GMT\r\n\r\n'; }
-    date() { if [[ $1 == -u ]]; then echo "$*" > "$work/date.call"; else command date "$@"; fi; }
+    curl() { printf 'HTTP/2 200\r\nDate: %s\r\n\r\n' "$recent_date"; }
+    date() { if [[ $1 == -u && ${2:-} == -s ]]; then echo "$*" > "$work/date.call"; else command date "$@"; fi; }
     live_clock_sync ) || return 1
-  grep -qxF -- '-u -s Wed, 02 Dec 2026 10:00:00 GMT' "$work/date.call"
+  grep -qxF -- "-u -s $recent_date" "$work/date.call"
 }
 clock_failure_is_reported() {
   reset_site
@@ -812,7 +824,8 @@ EOF
     && [[ -L $stage/airootfs/usr/local/bin/demiarch-install ]] \
     && [[ -f $stage/airootfs/root/.zprofile && -f $stage/airootfs/etc/hostname ]] \
     && cmp -s "$repo/core/lib/wizard.sh" "$stage/airootfs/usr/local/lib/demiarch/wizard.sh" \
-    && [[ -f $stage/airootfs/etc/shadow ]]
+    && [[ -f $stage/airootfs/etc/shadow ]] \
+    && [[ $(cat $stage/airootfs/etc/demiarch-iso-build) =~ ^[0-9]+$ ]]
 }
 build_notices_a_releng_it_no_longer_understands() {
   local releng=$work/releng2 rc=0
@@ -827,7 +840,7 @@ workflow_builds_the_iso_the_free_way() {
   local wf=$repo/.github/workflows/build-iso.yml
   grep -q '^  workflow_dispatch:' "$wf" && grep -q 'publish_release:' "$wf" \
     && grep -q 'type: boolean' "$wf" && grep -q 'cron:' "$wf" \
-    && grep -q 'image: archlinux:latest' "$wf" && grep -q 'options: --privileged' "$wf" \
+    && grep -qE 'image: archlinux@sha256:[0-9a-f]{64}' "$wf" && grep -q 'options: --privileged' "$wf" \
     && grep -q 'archiso squashfs-tools libisoburn mtools dosfstools edk2-ovmf' "$wf" \
     && grep -q 'iso/build.sh' "$wf" && grep -q 'upload-artifact' "$wf" \
     && grep -q 'iso-latest' "$wf" && grep -q 'contents: write' "$wf" \

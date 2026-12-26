@@ -241,29 +241,65 @@ live_connect() {
 
 # live_join_wifi INTERFACE NAME PASSPHRASE HIDDEN: iwctl does the joining.
 live_join_wifi() {
-  local -a command=(iwctl)
-  [[ -n $3 ]] && command+=(--passphrase "$3")
-  if [[ $4 == 1 ]]; then command+=(station "$1" connect-hidden "$2")
-  else command+=(station "$1" connect "$2"); fi
   live_log "joining Wi-Fi \"$2\""
-  "${command[@]}" >>"$LIVE_LOG" 2>&1 || true
+  # The passphrase goes into an iwd profile (mode 0600), never onto iwctl's command line.
+  wiz_iwctl_connect "$1" "$2" "$3" "$4" >>"$LIVE_LOG" 2>&1 || true
 }
 
 # ───────────────────────────────────────────────────────────────── clock and signing keys ──
-# live_clock_sync: ask for network time, and when that is blocked, take the time from the
-# HTTP Date header of a well-known site. A wrong clock breaks certificates and signatures.
+# live_clock_sync: prefer NTP (systemd-timesyncd / NTS), then verified HTTPS Date, and only
+# fall back to an unverified (-k) HTTP Date header. Either HTTP Date is accepted only when it
+# is plausible: not before this ISO was built (or a fixed floor when that is unknown) and not
+# more than ten years after that, so an unauthenticated response cannot jump the clock to a
+# bogus date. The local clock is deliberately not the reference, because a dead RTC (1970) or
+# a clock months off is exactly the case this fallback exists for.
+#
+# live_clock_floor: the ISO build time that iso/build.sh records in /etc/demiarch-iso-build
+# (seconds since the epoch), else a fixed 2026-01-01 floor.
+live_clock_floor() {
+  local stamp=${LIVE_CLOCK_BUILD_FILE:-/etc/demiarch-iso-build} floor=''
+  if [[ -r $stamp ]]; then
+    floor=$(tr -d '[:space:]' < "$stamp" 2>/dev/null || true)
+  fi
+  # 2026-01-01 00:00:00 UTC, used when the stick carries no build time.
+  [[ $floor =~ ^[0-9]{9,}$ ]] || floor=1767225600
+  printf '%s\n' "$floor"
+}
+
 live_clock_sync() {
-  local i header
+  local i header verified=0 remote_epoch floor ceiling
   timedatectl set-ntp true >>"$LIVE_LOG" 2>&1 || true
   for (( i = 0; i < 30; i++ )); do
     [[ $(timedatectl show -p NTPSynchronized --value 2>/dev/null) == yes ]] \
       && { live_log "clock synchronised"; return 0; }
     sleep 1
   done
-  header=$(curl -fsSI -k --max-time 10 https://archlinux.org 2>>"$LIVE_LOG" \
-    | sed -n 's/^[Dd]ate: *//p' | tr -d '\r')
-  if [[ -n $header ]] && date -u -s "$header" >>"$LIVE_LOG" 2>&1; then
-    live_log "clock set from an HTTP header: $header"
+  header=$(curl -fsSI --proto '=https' --tlsv1.2 --max-time 10 https://archlinux.org 2>>"$LIVE_LOG" \
+    | sed -n 's/^[Dd]ate: *//p' | tr -d '\r' | head -n 1)
+  if [[ -n $header ]]; then
+    verified=1
+  else
+    header=$(curl -fsSI -k --max-time 10 https://archlinux.org 2>>"$LIVE_LOG" \
+      | sed -n 's/^[Dd]ate: *//p' | tr -d '\r' | head -n 1)
+  fi
+  [[ -n $header ]] || return 1
+  remote_epoch=$(date -d "$header" +%s 2>/dev/null || true)
+  if [[ ! $remote_epoch =~ ^[0-9]+$ ]]; then
+    live_log "ignoring unparseable HTTP Date header: $header"
+    return 1
+  fi
+  floor=$(live_clock_floor)
+  ceiling=$(( floor + 315360000 ))   # ten years of 365 days
+  if (( remote_epoch < floor || remote_epoch > ceiling )); then
+    live_log "refusing implausible HTTP Date $header (outside $floor..$ceiling)"
+    return 1
+  fi
+  if date -u -s "$header" >>"$LIVE_LOG" 2>&1; then
+    if (( verified )); then
+      live_log "clock set from verified HTTPS header: $header"
+    else
+      live_log "clock set from plausible HTTP header fallback: $header"
+    fi
     return 0
   fi
   return 1

@@ -441,7 +441,7 @@ ok_fullname() {
   return 0
 }
 ok_timezone() {
-  [[ -f /usr/share/zoneinfo/$1 ]] && return
+  wiz_valid_timezone "$1" && return 0
   echo "unknown time zone; it looks like America/New_York or Europe/Paris"; return 1
 }
 ok_locale() {
@@ -498,12 +498,8 @@ connect_internet() {
         iwctl station "$wifi" get-networks | sed 's/\x1b\[[0-9;]*m//g'
         read_answer network "Wi-Fi name: "
         read_answer passphrase "Wi-Fi password (leave empty if there is none): " -s; echo
-        if [[ -n $passphrase ]]; then
-          iwctl --passphrase "$passphrase" station "$wifi" connect "$network" \
-            || warn "couldn't connect, try again"
-        else
-          iwctl station "$wifi" connect "$network" || warn "couldn't connect, try again"
-        fi
+        wiz_iwctl_connect "$wifi" "$network" "$passphrase" \
+          || warn "couldn't connect, try again"
         sleep 5
       fi
     else
@@ -727,8 +723,12 @@ esac
 # ───────────────────────────────────────────────────────────────────────────────── questions ──
 log "A few questions about you"
 if [[ -z ${DEMIARCH_TIMEZONE:-} ]]; then
-  timezone_guess=$(curl -fsS -m 5 https://ipapi.co/timezone 2>/dev/null || true)
-  [[ -n $timezone_guess && -f /usr/share/zoneinfo/$timezone_guess ]] || timezone_guess=UTC
+  if [[ -n $DRY_RUN ]]; then
+    timezone_guess=UTC
+  else
+    timezone_guess=$(curl -fsS -m 5 https://ipapi.co/timezone 2>/dev/null || true)
+  fi
+  wiz_valid_timezone "${timezone_guess:-}" || timezone_guess=UTC
 fi
 
 ask DEMIARCH_HOSTNAME "Name for this computer (letters, numbers, dashes)" "demiarch" ok_hostname
@@ -1086,6 +1086,7 @@ genfstab -U /mnt | sed -E 's/,subvolid=[0-9]+//' >> /mnt/etc/fstab
 
 # ───────────────────────────────────────────────────────────────────────────────── configure ──
 log "Configuring the new system"
+wiz_valid_timezone "$DEMIARCH_TIMEZONE" || die "invalid time zone: $DEMIARCH_TIMEZONE"
 arch-chroot /mnt env \
   H="$DEMIARCH_HOSTNAME" U="$DEMIARCH_USER" FN="${DEMIARCH_FULLNAME:-}" \
   TZ_="$DEMIARCH_TIMEZONE" L="$DEMIARCH_LOCALE" K="$DEMIARCH_KEYMAP" \
@@ -1242,8 +1243,11 @@ efibootmgr --create --disk "$BOOT_DISK" --part 1 \
 # The chosen password belongs to the new account, which can use sudo. The root account itself
 # is locked, so there is only one password to remember.
 log "Setting your password"
+chpasswd_rc=0
 printf '%s:%s\n' "$DEMIARCH_USER" "$DEMIARCH_PASSWORD" \
-  | arch-chroot /mnt chpasswd
+  | arch-chroot /mnt chpasswd || chpasswd_rc=$?
+unset DEMIARCH_PASSWORD
+(( chpasswd_rc == 0 )) || exit "$chpasswd_rc"
 arch-chroot /mnt passwd -l root >/dev/null
 
 # ─────────────────────────────────────────────────────────────────────────────────── desktop ──

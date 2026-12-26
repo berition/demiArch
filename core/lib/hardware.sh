@@ -432,14 +432,41 @@ hardware_choose_gpu_packages() {
 
 # hardware_local_setting KEY: a personal choice from local.conf, or nothing. DEMIARCH_<KEY> in
 # the environment wins, then the file named by DEMIARCH_LOCAL_CONF, then
-# /etc/demiarch/local.conf. The file is read in a subshell, so nothing else leaks out of it.
+# /etc/demiarch/local.conf. Parsed as plain KEY=VALUE text (like state_get), never sourced.
 hardware_local_setting() {
-  local key=$1 variable="DEMIARCH_$1" file
+  local key=$1 variable="DEMIARCH_$1" file line raw value='' found=0
   if [[ -n ${!variable:-} ]]; then printf '%s' "${!variable}"; return 0; fi
+  [[ $key =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || return 0
   file=${DEMIARCH_LOCAL_CONF:-$(hardware_root)/etc/demiarch/local.conf}
-  [[ -r $file ]] || return 0
-  # shellcheck disable=SC1090
-  ( set +u; source "$file" >/dev/null 2>&1; printf '%s' "${!key-}" ) || true
+  [[ -f $file && -r $file ]] || return 0
+  while IFS= read -r line || [[ -n $line ]]; do
+    line=${line%$'\r'}
+    # Strip leading whitespace and ignore comments / blank lines.
+    line=${line#"${line%%[![:space:]]*}"}
+    [[ -z $line || $line == \#* ]] && continue
+    [[ $line == export[[:space:]]* ]] && {
+      line=${line#export}
+      line=${line#"${line%%[![:space:]]*}"}
+    }
+    if [[ $line == "$key="* ]]; then
+      raw=${line#*=}
+      raw=${raw#"${raw%%[![:space:]]*}"}
+      if [[ $raw == \"* ]]; then
+        raw=${raw#\"}
+        raw=${raw%%\"*}
+      elif [[ $raw == \'* ]]; then
+        raw=${raw#\'}
+        raw=${raw%%\'*}
+      else
+        raw=${raw%%#*}
+        raw=${raw%"${raw##*[![:space:]]}"}
+      fi
+      value=$raw
+      found=1
+    fi
+  done < "$file"
+  (( found )) && printf '%s' "$value"
+  return 0
 }
 
 # ────────────────────────────────────────────────────────────────────────────────────── boot ──

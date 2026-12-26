@@ -17,7 +17,28 @@
 # One watcher per session: a second "watch" finds the lock held and exits.
 set -uo pipefail
 
-runtime=${XDG_RUNTIME_DIR:-/tmp}
+_demiarch_runtime_dir() {
+  if [[ -n ${XDG_RUNTIME_DIR:-} ]]; then
+    printf '%s' "$XDG_RUNTIME_DIR"
+    return 0
+  fi
+  local uid dir meta
+  uid=$(id -u)
+  dir="/tmp/demiarch-runtime-$uid"
+  mkdir -m 700 -- "$dir" 2>/dev/null || true
+  if [[ -L $dir || ! -d $dir ]]; then
+    printf 'demiarch: unsafe runtime fallback directory %s\n' "$dir" >&2
+    return 1
+  fi
+  meta=$(stat -c '%u %a' -- "$dir" 2>/dev/null) || return 1
+  if [[ $meta != "$uid 700" ]]; then
+    printf 'demiarch: unsafe runtime fallback directory %s (got %s, want %s 700)\n' "$dir" "$meta" "$uid" >&2
+    return 1
+  fi
+  printf '%s' "$dir"
+}
+
+runtime=$(_demiarch_runtime_dir) || exit 1
 lock=$runtime/demiarch-config-errors.$(id -u).lock
 last_file=$runtime/demiarch-config-errors.$(id -u).last
 socket_wait=${DEMIARCH_CONFIG_ERRORS_SOCKET_WAIT:-10}
