@@ -279,12 +279,12 @@ settings_window() {
 usage() { sed -n '2,/^set /{ /^#/s/^# \{0,1\}//p }' "$0"; }
 
 # ─────────────────────────────────────────────────────────────────────────── screensaver ──
-# rofi_pids: pids of this account's open rofi menus, as far as they can be listed. Every menu in
-# demiArch (the app drawer, the power menu, Settings, Update channel, ...) runs the rofi binary,
-# so its process name is "rofi". A rofi layer (namespace "rofi") whose process has another name
-# is found through the pid hyprctl layers reports. The backdrop (namespace
-# "demiarch-rofi-backdrop") is not a menu: its watcher, rofi-backdrop.py, runs for the whole
-# session and hides the backdrop by itself once no rofi is open, so it is left alone.
+# rofi_pids: pids of this account's open menus, as far as they can be listed. The menus in
+# demiArch (the app drawer, the power menu, Settings, Update channel, ...) are native GTK3
+# windows now; a leftover process named "rofi" is still listed. The native menu layers
+# (namespaces "demiarch-menu" and "demiarch-app-launcher") and any layer with namespace "rofi"
+# are found through the pid hyprctl layers reports. The menu backdrops are not menus and are
+# not listed, so they are left alone.
 rofi_pids() {
   local pid layers
   {
