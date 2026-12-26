@@ -1335,6 +1335,8 @@ check "Windows settings page with Title bars and Focus on hover (#274)" \
   bash "$repo/tests/test-windows-settings-274.sh"
 check "Tiling defaults to dwindle, with layout and layout options in Windows settings (#386)" \
   bash "$repo/tests/test-tiling-layout-386.sh"
+check "Keyboard settings: swap Caps Lock and Super, off by default (#388)" \
+  bash "$repo/tests/test-caps-super-swap-388.sh"
 check "Notifications: swaync popup position setting, bottom right by default (#287)" \
   bash "$repo/tests/test-swaync-position-287.sh"
 check "Notifications: shift clear of a panel open in the same corner (#384, mocked)" \
