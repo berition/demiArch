@@ -50,7 +50,7 @@ VALID_STYLES = ("funnel", "taper", "suction")
 VALID_EDGES = ("auto", "bottom", "top", "left", "right")
 
 DEFAULT_CONFIG = {
-    "enabled": True,
+    "enabled": False,
     "duration_ms": 260,
     "fps": 60,
     "slices": 32,

@@ -2,6 +2,10 @@
 
 Funnel-warp minimize and restore animation for Hyprland (`~/.config/hypr/magic-lamp.py`), integrated with `minimize.sh` and `demiarch-bar`.
 
+> **Disabled by default in v0.1.24 'Niveus'.** Normal minimize and restore run without the funnel animation, and `minimize.sh` does not start `magic-lamp.py` at all. The animation and its code are kept intact so it can be re-enabled and fleshed out after v0.1.24.
+>
+> To opt in, either set `DEMIARCH_MAGIC_LAMP=1` in the session environment, or write `"enabled": true` to `~/.config/demiarch/magic-lamp.json`, for example with `~/.config/hypr/magic-lamp.py enable`. `DEMIARCH_MAGIC_LAMP=0` turns it off again even when the config enables it, and `DEMIARCH_MAGIC_LAMP_DISABLE=1` always skips it.
+
 ## How it works
 
 - **Minimize:** Before hiding a window, `minimize.sh` captures a quick frame of the window and caches it in `$XDG_RUNTIME_DIR/demiarch/magic-lamp/frames/`. After tagging the window `demiarch-minimized`, `magic-lamp.py` reads the window's taskbar pill coordinates from `demiarch-bar`'s `geometry.json` (`$XDG_RUNTIME_DIR/demiarch-bar/geometry.json`, or `/tmp/demiarch-bar/geometry.json` when `XDG_RUNTIME_DIR` is unset) and plays a click-through `gtk-layer-shell` funnel animation pouring into that pill.
@@ -53,7 +57,7 @@ Stored at `~/.config/demiarch/magic-lamp.json` (written automatically by `set`, 
   "curve": "ease_in_out_cubic",
   "duration_ms": 260,
   "edge": "auto",
-  "enabled": true,
+  "enabled": false,
   "fps": 60,
   "respect_hyprland_animations": true,
   "slices": 32,
@@ -63,7 +67,7 @@ Stored at `~/.config/demiarch/magic-lamp.json` (written automatically by `set`, 
 
 | Key | Type / Allowed values | Default | Description |
 | --- | --- | --- | --- |
-| `enabled` | boolean | `true` | Turn the funnel minimize/restore animation on or off |
+| `enabled` | boolean | `false` | Turn the funnel minimize/restore animation on or off (off by default since v0.1.24) |
 | `duration_ms` | integer (`80..1200`) | `260` | Animation duration in milliseconds |
 | `fps` | integer (`24..240`) | `60` | Target overlay frame rate |
 | `slices` | integer (`8..96`) | `32` | Number of warped horizontal or vertical strips |
