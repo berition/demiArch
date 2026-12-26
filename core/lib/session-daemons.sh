@@ -103,16 +103,210 @@ session_find_procs() {
   done < <(ps -u "$uid" -o pid= -o args= -ww 2>/dev/null)
 }
 
-# session_files_changed_after TIME FILE...: true when one of the files changed after TIME
-# (epoch seconds). Times are compared to the hundredth of a second, so a daemon restarted
-# right after its files were replaced is not mistaken for the old one.
+# ─────────────────────────────────────────────── when did a file's content change? ──
+# A tarball update (sync_tarball) swaps the whole toolbox directory in, and keeps the old one
+# as <toolbox>.previous. ~/.config files are symlinks into the toolbox, so every one of them
+# gets a new change time (ctime), and a new modification time when tar did not keep it, on
+# every update, even when its bytes did not change. matugen also rewrites the color files on
+# every rebuild. So a fresh ctime alone does not mean the content changed.
+#
+# Instead each tracked file has a recorded content hash and the time its content last changed:
+#   manifest  ~/.local/state/demiarch/session-file-changes   path, sha256, changed time
+#   snapshot  ~/.local/state/demiarch/session-file-snapshot   path, sha256, ctime, taken by
+#             demiarch update before the rebuild (session_snapshot_files)
+# When a file is looked at:
+# - It is in the manifest with the same hash: its content did not change, keep the recorded
+#   changed time, however new its ctime is. This also keeps an earlier change that the user
+#   has not logged out for yet across later updates that leave the file alone.
+# - It is in the manifest with another hash: its content changed, changed time = its ctime.
+# - It is not in the manifest yet (first run of this code):
+#   - a symlink into the toolbox, and <toolbox>.previous has the same path: the content
+#     changed in the last update only when the two differ. Same: changed time 0.
+#   - otherwise, when the snapshot has it: same hash: changed time = the ctime recorded in the
+#     snapshot (before this update's rebuild); other hash: changed time = its ctime.
+#   - otherwise: changed time = its ctime, as before.
+# The result is written back to the manifest, unless this is a dry run.
+
+# session_state_dir HOME: the account's demiArch state folder.
+session_state_dir() {
+  printf '%s/.local/state/demiarch' "$1"
+}
+
+# session_home_of FILE: the home folder FILE is in (FILE is under HOME/.config), or nothing.
+session_home_of() {
+  [[ $1 == */.config/* ]] || return 0
+  printf '%s' "${1%%/.config/*}"
+}
+
+# session_content_hash FILE: SHA-256 of the content of FILE (a symlink is followed), or of
+# every file in a folder, or "missing".
+session_content_hash() {
+  local file=$1
+  if [[ -d $file ]]; then
+    ( cd "$file" 2>/dev/null && find -L . -type f -print0 2>/dev/null | sort -z | xargs -0 -r sha256sum 2>/dev/null ) \
+      | sha256sum | awk '{ print $1 }'
+  elif [[ -f $file ]]; then
+    sha256sum < "$file" 2>/dev/null | awk '{ print $1 }'
+  else
+    printf 'missing'
+  fi
+}
+
+# session_file_ctime FILE: the change time of FILE (followed), or 0.
+session_file_ctime() {
+  local t
+  t=$(stat -L -c %.2Z "$1" 2>/dev/null) || t=0
+  [[ $t =~ ^[0-9]+(\.[0-9]+)?$ ]] || t=0
+  printf '%s' "$t"
+}
+
+# session_previous_copy FILE: the copy of FILE in the toolbox kept from before the last
+# tarball update (<toolbox>.previous), when FILE is a symlink into the toolbox and that copy
+# exists.
+session_previous_copy() {
+  local file=$1 resolved root prev
+  [[ -L $file ]] || return 0
+  resolved=$(readlink -f "$file" 2>/dev/null) || return 0
+  root=${DEMIARCH_ROOT:-${DEMIARCH_TOOLBOX_DIR:-}}
+  [[ -n $root ]] || return 0
+  root=$(readlink -f "$root" 2>/dev/null) || return 0
+  [[ $resolved == "$root"/* ]] || return 0
+  prev=$root.previous/${resolved#"$root"/}
+  [[ -e $prev ]] || return 0
+  printf '%s' "$prev"
+}
+
+# session_record_lookup FILE RECORDS: prints "hash<TAB>time" for FILE, or nothing.
+session_record_lookup() {
+  local file=$1 records=$2 path hash ts
+  [[ -f $records ]] || return 0
+  while IFS=$'\t' read -r path hash ts; do
+    if [[ $path == "$file" ]]; then
+      printf '%s\t%s\n' "$hash" "$ts"
+      return 0
+    fi
+  done < "$records"
+  return 0
+}
+
+# session_tracked_files HOME: every file the session checks look at, one per line.
+session_tracked_files() {
+  local home=$1 name kind script arg files f configs pkg exe
+  {
+    while IFS='|' read -r name kind script arg files _; do
+      [[ -n $name ]] || continue
+      for f in $files; do printf '%s\n' "$home/.config/$f"; done
+    done < <(session_daemon_table)
+    while IFS='|' read -r pkg exe configs; do
+      [[ -n $pkg ]] || continue
+      for f in $configs; do [[ $f == - ]] || printf '%s\n' "$home/.config/$f"; done
+    done <<'PKGS'
+swaync|swaync|swaync/config.json swaync/style.css swaync/colors.css
+hypridle|hypridle|hypr/hypridle.conf
+pipewire|pipewire|pipewire
+wireplumber|wireplumber|wireplumber
+PKGS
+    printf '%s\n' "$home/.config/hypr/autostart.lua" "$home/.config/hypr/mode-common.lua"
+  } | awk '!seen[$0]++'
+}
+
+# session_owner_fix HOME DIR: DIR and what is in it belong to the owner of HOME, also when
+# root ran the update.
+session_owner_fix() {
+  local home=$1 dir=$2 owner p
+  [[ $EUID -eq 0 ]] || return 0
+  owner=$(stat -c %u:%g "$home" 2>/dev/null) || return 0
+  for p in "$home/.local" "$home/.local/state"; do
+    [[ -d $p && $(stat -c %u "$p" 2>/dev/null) == 0 ]] && chown "$owner" "$p" 2>/dev/null || true
+  done
+  [[ -d $dir ]] && chown -R "$owner" "$dir" 2>/dev/null || true
+}
+
+# session_snapshot_files HOME: record the content hash and ctime of every tracked file of
+# HOME before this update's rebuild, for the first check that has no manifest yet.
+session_snapshot_files() {
+  local home=$1 dir file tmp
+  [[ -n $home && -d $home ]] || return 0
+  [[ -z ${DEMIARCH_DRY_RUN:-} ]] || return 0
+  dir=$(session_state_dir "$home")
+  mkdir -p "$dir" 2>/dev/null || return 0
+  tmp=$(mktemp "$dir/.session-file-snapshot.XXXXXX" 2>/dev/null) || return 0
+  while IFS= read -r file; do
+    [[ -e $file ]] || continue
+    printf '%s\t%s\t%s\n' "$file" "$(session_content_hash "$file")" "$(session_file_ctime "$file")" >> "$tmp"
+  done < <(session_tracked_files "$home")
+  mv -f "$tmp" "$dir/session-file-snapshot" 2>/dev/null || rm -f "$tmp"
+  session_owner_fix "$home" "$dir"
+  return 0
+}
+
+# session_manifest_store MANIFEST FILE HASH CHANGED: write FILE's record to MANIFEST.
+session_manifest_store() {
+  local manifest=$1 file=$2 hash=$3 changed=$4 dir tmp
+  [[ -z ${DEMIARCH_DRY_RUN:-} ]] || return 0
+  dir=${manifest%/*}
+  mkdir -p "$dir" 2>/dev/null || return 0
+  [[ -w $dir ]] || return 0
+  tmp=$(mktemp "$dir/.session-file-changes.XXXXXX" 2>/dev/null) || return 0
+  if [[ -f $manifest ]]; then
+    awk -F '\t' -v p="$file" '$1 != p' "$manifest" > "$tmp" 2>/dev/null || true
+  fi
+  printf '%s\t%s\t%s\n' "$file" "$hash" "$changed" >> "$tmp"
+  mv -f "$tmp" "$manifest" 2>/dev/null || rm -f "$tmp"
+  return 0
+}
+
+# session_file_changed_at FILE: the time the content of FILE last changed (epoch seconds),
+# following the rules above, and record it in the manifest.
+session_file_changed_at() {
+  local file=$1 home dir manifest snapshot hash ctime rec mhash mts changed='' prev phash
+  ctime=$(session_file_ctime "$file")
+  home=$(session_home_of "$file")
+  if [[ -z $home ]]; then printf '%s\n' "$ctime"; return 0; fi
+  dir=$(session_state_dir "$home")
+  manifest=$dir/session-file-changes
+  snapshot=$dir/session-file-snapshot
+  hash=$(session_content_hash "$file")
+  rec=$(session_record_lookup "$file" "$manifest")
+  if [[ -n $rec ]]; then
+    mhash=${rec%%$'\t'*}
+    mts=${rec#*$'\t'}
+    if [[ $mhash == "$hash" ]]; then changed=$mts; else changed=$ctime; fi
+  else
+    prev=$(session_previous_copy "$file")
+    if [[ -n $prev ]]; then
+      phash=$(session_content_hash "$prev")
+      if [[ $phash == "$hash" ]]; then changed=0; else changed=$ctime; fi
+    else
+      rec=$(session_record_lookup "$file" "$snapshot")
+      if [[ -n $rec ]]; then
+        mhash=${rec%%$'\t'*}
+        mts=${rec#*$'\t'}
+        if [[ $mhash == "$hash" ]]; then changed=$mts; else changed=$ctime; fi
+      else
+        changed=$ctime
+      fi
+    fi
+  fi
+  [[ $changed =~ ^[0-9]+(\.[0-9]+)?$ ]] || changed=$ctime
+  if [[ ! -f $manifest ]] || [[ $(session_record_lookup "$file" "$manifest") != "$hash"$'\t'"$changed" ]]; then
+    session_manifest_store "$manifest" "$file" "$hash" "$changed"
+    [[ ! -d $dir ]] || session_owner_fix "$home" "$dir"
+  fi
+  printf '%s\n' "$changed"
+}
+
+# session_files_changed_after TIME FILE...: true when the content of one of the files changed
+# after TIME (epoch seconds). Times are compared to the hundredth of a second, so a daemon
+# restarted right after its files were replaced is not mistaken for the old one. The time a
+# file's content changed comes from session_file_changed_at, not from its ctime alone.
 session_files_changed_after() {
   local started=$1 file changed
   shift
   [[ -n $started ]] || return 1
   for file in "$@"; do
     [[ -e $file ]] || continue
-    changed=$(stat -L -c %.2Z "$file" 2>/dev/null) || continue
+    changed=$(session_file_changed_at "$file") || continue
     [[ -n $changed ]] || continue
     awk -v c="$changed" -v s="$started" 'BEGIN { exit !(c > s) }' && return 0
   done
@@ -184,6 +378,52 @@ session_stop_pids() {
     sleep 0.1
   done
   return 1
+}
+
+# session_child_pids PID: PID and all its descendants, parents before children.
+session_child_pids() {
+  local pid=$1 child
+  printf '%s\n' "$pid"
+  for child in $(pgrep -P "$pid" 2>/dev/null); do
+    session_child_pids "$child"
+  done
+}
+
+# session_lock_holders FILE UID: PIDs of UID's processes that have FILE open.
+session_lock_holders() {
+  local file=$1 uid=$2 fd pid target
+  for fd in /proc/[0-9]*/fd/*; do
+    target=$(readlink "$fd" 2>/dev/null) || continue
+    [[ $target == "$file" ]] || continue
+    pid=${fd#/proc/}
+    pid=${pid%%/*}
+    [[ $(stat -c %u "/proc/$pid" 2>/dev/null) == "$uid" ]] || continue
+    printf '%s\n' "$pid"
+  done | sort -un
+}
+
+# session_stop_watcher RUNTIME UID PID...: stop the config error watcher processes PID...,
+# their event readers, and anything else that still holds the watcher's lock.
+#
+# "config-errors.sh watch" reads Hyprland's event socket through a reader process (a coproc).
+# A watcher started before the reader stopped inheriting the lock leaves that reader running
+# when the watcher is stopped, and the reader keeps the lock. Then every new
+# "config-errors.sh watch" finds the lock taken and exits at once, so the watcher does not
+# come back. Stop the whole tree, then whatever still holds the lock.
+session_stop_watcher() {
+  local runtime=$1 uid=$2
+  shift 2
+  local pid lock
+  local -a tree=() holders=()
+  for pid in "$@"; do
+    mapfile -t -O "${#tree[@]}" tree < <(session_child_pids "$pid")
+  done
+  (( ${#tree[@]} == 0 )) || session_stop_pids "${tree[@]}" || true
+  lock=$runtime/demiarch-config-errors.$uid.lock
+  [[ -e $lock ]] || return 0
+  mapfile -t holders < <(session_lock_holders "$lock" "$uid")
+  (( ${#holders[@]} == 0 )) || session_stop_pids "${holders[@]}" || true
+  return 0
 }
 
 # session_daemon_marker RUNTIME: where a refresh records daemons it stopped for a restart
