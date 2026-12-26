@@ -100,10 +100,19 @@ save() {
   return "$rc"
 }
 
+settings_window() {
+  if command -v python3 >/dev/null && [[ -f $here/channel-settings.py ]]; then
+    exec python3 "$here/channel-settings.py" "$@"
+  fi
+  echo "channel.sh: python3 or channel-settings.py is missing, so the Update channel window cannot open" >&2
+  exit 1
+}
+
 menu_anchor=center
 anchor_given=0
 dry_run=0
 as_json=0
+dump_json=0
 declare -a rest=()
 while (( $# )); do
   case $1 in
@@ -115,16 +124,34 @@ while (( $# )); do
       dry_run=1; shift ;;
     --json)
       as_json=1; shift ;;
+    --dump)
+      dump_json=1; shift ;;
     *)
       rest+=("$1"); shift ;;
   esac
 done
 set -- "${rest[@]}"
-if (( ! anchor_given )) && [[ -n ${DEMIARCH_ROFI_ANCHOR:-} ]]; then
-  menu_anchor=$DEMIARCH_ROFI_ANCHOR
+
+# Default invocation opens the full centered GTK3 settings window (#326).
+# Explicit non-center --anchor (e.g. bar update badge right-click menu), "menu", or --dry-run
+# keeps the corner popup menu.
+cmd=${1:-}
+if [[ -z $cmd ]]; then
+  if (( dry_run )) || { (( anchor_given )) && [[ $menu_anchor != center ]]; }; then
+    cmd=menu
+  else
+    cmd=settings
+  fi
 fi
 
-case ${1:-menu} in
+case $cmd in
+  settings)
+    if (( dump_json )); then
+      settings_window --dump
+    else
+      settings_window
+    fi
+    exit ;;
   current) current; echo; exit ;;
   set)     save "${2:-}"; exit ;;
   status)
@@ -137,7 +164,7 @@ case ${1:-menu} in
     run_menu last "${extra[@]}"; exit $? ;;
   menu)    ;;
   -h|--help) sed -n '2,/^set /{ /^#/s/^# \{0,1\}//p }' "$0"; exit 0 ;;
-  *) echo "channel.sh: unknown option $1 (menu, current, set NAME, status, last)" >&2; exit 1 ;;
+  *) echo "channel.sh: unknown option $1 (settings, menu, current, set NAME, status, last)" >&2; exit 1 ;;
 esac
 
 now=$(current)

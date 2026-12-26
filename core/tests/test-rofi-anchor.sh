@@ -292,56 +292,34 @@ else
   echo "skip rofi is not installed: selection theme parsing not checked with rofi"
 fi
 
-# Update channel menu from a corner menu (demiArch #167).
+# Update channel corner popup (bar right-click menu, #167) vs full GTK3 settings window (#326).
 unset DEMIARCH_ROFI_ANCHOR
 chan_log() { grep -- "--menu-id channel" "$MOCK/menu-args" | tail -n 1; }
-run channel.sh
-check "channel: opened on its own, the menu stays centred"   '[[ $args == *"--menu-id channel"* && $(menu_anchor "$args") == center ]]'
+run channel.sh menu
+check "channel menu: opened explicitly in menu mode, the popup stays centred"   '[[ $args == *"--menu-id channel"* && $(menu_anchor "$args") == center ]]'
 run channel.sh --anchor northwest
-check "channel --anchor northwest: the native menu gets --anchor northwest"   '[[ $(menu_anchor "$args") == northwest ]]'
+check "channel --anchor northwest: the corner popup gets --anchor northwest"   '[[ $(menu_anchor "$args") == northwest ]]'
 run channel.sh --anchor southwest
-check "channel --anchor southwest: the native menu gets --anchor southwest"   '[[ $(menu_anchor "$args") == southwest ]]'
-DEMIARCH_ROFI_ANCHOR=southwest run channel.sh
-check "channel: the app drawer's corner in DEMIARCH_ROFI_ANCHOR places the menu"   '[[ $(menu_anchor "$args") == southwest ]]'
-DEMIARCH_ROFI_ANCHOR=southwest run channel.sh --anchor center
-check "channel: an explicit --anchor wins over DEMIARCH_ROFI_ANCHOR"   '[[ $(menu_anchor "$args") == center ]]'
+check "channel --anchor southwest: the corner popup gets --anchor southwest"   '[[ $(menu_anchor "$args") == southwest ]]'
+run channel.sh --anchor southeast
+check "channel --anchor southeast: bar update badge right-click popup stays in southeast"   '[[ $(menu_anchor "$args") == southeast ]]'
 out=$(bash "$installed/channel.sh" --anchor northwest current 2>&1)
 check "channel: current still works with --anchor" '[[ $out == main || $out == staging ]]'
 err=$(bash "$installed/channel.sh" bogus 2>&1 >/dev/null); rc=$?
 check "channel: an unknown option is still refused" '[[ $rc != 0 && $err == *"unknown option bogus"* ]]'
 
-# The Settings Hub passes its corner to the Update channel menu.
-hub_picks_channel() {  # settings.sh [ARGS]: open the hub, pick Update channel
-  local row
-  row=$(bash "$installed/settings.sh" list | awk -F'\t' '$1 == "update-channel" { print NR - 1; exit }')
-  : > "$MOCK/menu-args"
-  printf '%s\n' "$row" > "$MOCK/answers"
-  bash "$installed/$1" "${@:2}" >/dev/null 2>&1
-  args=$(chan_log)
-}
-hub_picks_channel settings.sh --anchor northwest
-check "settings hub --anchor northwest: Update channel opens in the top-left corner"   '[[ $(menu_anchor "$args") == northwest ]]'
-hub_picks_channel settings.sh
-check "settings hub opened centred: Update channel stays centred"   '[[ $args == *"--menu-id channel"* && $(menu_anchor "$args") == center ]]'
-
-# The app drawer (native GTK3 app-launcher.py) exports DEMIARCH_ROFI_ANCHOR for apps it launches.
-: > "$MOCK/menu-args"; rm -f "$MOCK/answers"
-DEMIARCH_ROFI_ANCHOR=southwest bash "$installed/settings.sh" launch update-channel >/dev/null 2>&1
-args=$(chan_log)
-check "app drawer --anchor southwest: Update channel from its desktop entry opens in the bottom-left corner"   '[[ $(menu_anchor "$args") == southwest ]]'
-: > "$MOCK/menu-args"
-DEMIARCH_ROFI_ANCHOR=center bash "$installed/settings.sh" launch update-channel >/dev/null 2>&1
-args=$(chan_log)
-check "app drawer opened centred: Update channel from its desktop entry stays centred"   '[[ $args == *"--menu-id channel"* && $(menu_anchor "$args") == center ]]'
+# Settings Hub & App Launcher open Update channel as a full centered GTK3 window (#326),
+# never forwarding a corner --anchor or DEMIARCH_ROFI_ANCHOR.
+check "settings.sh does not forward --anchor to channel.sh, windows.sh, or notifications.sh" \
+  '! grep -qE "words\[0\].*(channel|windows|notifications)\.sh" "$installed/settings.sh"'
+check "channel.sh --dump reports the current channel without opening a corner menu" \
+  'out=$(bash "$installed/channel.sh" --dump); grep -q "\"current\":" <<< "$out"'
 # Backdrop handoff (demiArch #196) belonged to the rofi backdrop watcher. The native menus
-# each draw and close their own backdrop, so switching menus writes no rofi handoff marker.
+# each draw and close their own backdrop, so no rofi handoff marker is written.
 handoff=$work/run/demiarch-rofi-handoff.$(id -u)
 rm -f "$handoff"; : > "$MOCK/menu-handoff"
-hub_picks_channel settings.sh --anchor northwest
-check "handoff: switching from the Settings Hub to Update channel writes no rofi handoff marker"   '[[ $(tr "\n" " " < "$MOCK/menu-handoff") == "no no " && ! -e $handoff ]]'
-rm -f "$handoff"; : > "$MOCK/menu-handoff"
-run channel.sh
-check "handoff: opening the Update channel menu on its own leaves no marker"   '[[ $(tr "\n" " " < "$MOCK/menu-handoff") == "no " && ! -e $handoff ]]'
+run channel.sh --anchor northwest
+check "handoff: opening the Update channel corner popup leaves no marker"   '[[ $(tr "\n" " " < "$MOCK/menu-handoff") == "no " && ! -e $handoff ]]'
 : > "$handoff"
 bash "$installed/channel.sh" current >/dev/null 2>&1
 check "handoff: channel.sh current does not remove a marker"   '[[ -e $handoff ]]'

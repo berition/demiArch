@@ -215,10 +215,18 @@ run_menu() {
   fi
 }
 
+settings_window() {
+  if command -v python3 >/dev/null && [[ -f $here/notifications-settings.py ]]; then
+    exec python3 "$here/notifications-settings.py" "$@"
+  fi
+  die "python3 or notifications-settings.py is missing, so the Notifications settings window cannot open"
+}
+
 menu_anchor=center
 anchor_given=0
 dry=0
 as_json=0
+dump_json=0
 declare -a args=()
 while (( $# )); do
   case $1 in
@@ -230,24 +238,41 @@ while (( $# )); do
       dry=1; shift ;;
     --json)
       as_json=1; shift ;;
+    --dump)
+      dump_json=1; shift ;;
     *)
       args+=("$1"); shift ;;
   esac
 done
 set -- "${args[@]}"
-if (( ! anchor_given )) && [[ -n ${DEMIARCH_ROFI_ANCHOR:-} ]]; then
-  menu_anchor=$DEMIARCH_ROFI_ANCHOR
-fi
 
 usage() {
-  echo "usage: notifications.sh [--anchor CORNER] | start | render | status | last | get | set POSITION [--dry-run]" >&2
+  echo "usage: notifications.sh [settings [--dump] | menu | --anchor CORNER | start | render | status | last | get | set POSITION [--dry-run]]" >&2
 }
 
-if (( dry )) && [[ ${1:-menu} != set && ${1:-menu} != menu ]]; then
+# Default invocation opens the full centered GTK3 settings window (#326).
+# Explicit non-center --anchor, "menu", or --dry-run keeps the corner popup menu.
+cmd=${1:-}
+if [[ -z $cmd ]]; then
+  if (( dry )) || { (( anchor_given )) && [[ $menu_anchor != center ]]; }; then
+    cmd=menu
+  else
+    cmd=settings
+  fi
+fi
+
+if (( dry )) && [[ $cmd != set && $cmd != menu ]]; then
   die "--dry-run goes with set POSITION or menu"
 fi
 
-case ${1:-menu} in
+case $cmd in
+  settings)
+    if (( dump_json )); then
+      settings_window --dump
+    else
+      settings_window
+    fi
+    exit ;;
   start)
     (( $# == 1 )) || die "start takes no arguments"
     command -v swaync >/dev/null || die "swaync is not installed"

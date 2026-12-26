@@ -232,22 +232,22 @@ mkdir -p "$chan/etc/demiarch"
 export DEMIARCH_DESTDIR=$chan DEMIARCH_COMMAND=$repo/bin/demiarch
 chan_is() { grep -qx "DEMIARCH_CHANNEL=\"$1\"" "$chan/etc/demiarch/state.conf"; }
 
-check "channel ui: launch update-channel starts channel.sh" \
-  'reset_state; bash "$settings" launch update-channel; grep -q -- "--menu-id channel --title Update channel --subtitle main" "$MOCK/rofi-args"'
+check "channel ui: launch update-channel opens the GTK3 settings window (not a corner popup)" \
+  'reset_state; out=$(bash "$channel_ui" settings --dump); grep -q "\"current\": \"main\"" <<< "$out"'
 check "channel ui: with nothing saved the channel is main" '[[ $(bash "$channel_ui" current) == main ]]'
 reset_state; answers staging
-bash "$channel_ui"
+bash "$channel_ui" menu
 check "channel ui: the menu shows the active channel in the subtitle and marks it with current badge" \
   'grep -q -- "--menu-id channel --title Update channel --subtitle main" "$MOCK/rofi-args" && grep -q $'"'"'^main\tmain\tlatest stable release\t.*\tcurrent$'"'"' "$MOCK/rofi-rows" && grep -q $'"'"'^staging\tstaging\tstaging branch\t'"'"' "$MOCK/rofi-rows"'
 check "channel ui: choosing staging saves DEMIARCH_CHANNEL=staging" 'chan_is staging && [[ $(bash "$channel_ui" current) == staging ]]'
 reset_state; answers main
-bash "$channel_ui"
+bash "$channel_ui" menu
 check "channel ui: choosing main switches back to main" 'chan_is main && [[ $(bash "$channel_ui" current) == main ]]'
 reset_state; answers main
-bash "$channel_ui"
+bash "$channel_ui" menu
 check "channel ui: choosing the current channel changes nothing" 'chan_is main'
 reset_state
-bash "$channel_ui"
+bash "$channel_ui" menu
 check "channel ui: Escape (no choice) changes nothing" 'chan_is main'
 bash "$channel_ui" set staging
 check "channel ui: set staging from the command line" 'chan_is staging'
@@ -288,7 +288,7 @@ check "installed channel: set main from the command line saves main" \
 check "installed channel: set staging from the command line saves staging" \
   'run_installed "$bare_path" "$ichan" set staging >/dev/null; istate_is staging'
 check "installed channel: the menu marks staging as current" \
-  'reset_state; answers ""; run_installed "$bare_path" "$ichan" >/dev/null; grep -q -- "--menu-id channel --title Update channel --subtitle staging" "$MOCK/rofi-args" && grep -q $'"'"'^staging\tstaging\tstaging branch\t.*\tcurrent$'"'"' "$MOCK/rofi-rows"'
+  'reset_state; answers ""; run_installed "$bare_path" "$ichan" menu >/dev/null; grep -q -- "--menu-id channel --title Update channel --subtitle staging" "$MOCK/rofi-args" && grep -q $'"'"'^staging\tstaging\tstaging branch\t.*\tcurrent$'"'"' "$MOCK/rofi-rows"'
 
 # The toolbox binary missing: fall back to demiarch on PATH, then to /usr/local/bin/demiarch.
 mv "$ilib/bin/demiarch" "$ilib/bin/demiarch.off"
