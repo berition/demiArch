@@ -739,9 +739,19 @@ with tempfile.TemporaryDirectory() as tmp:
                 sleeper.kill()
                 sleeper.wait()
 
-        # 8. demiarch_menu.close_app_launcher() / screensaver SIGTERM dismissal cleans up promptly.
+        # 8. demiarch_menu.close_app_launcher() dismisses the open drawer while keeping the daemon warm.
         assert os.path.exists(open_pidfile)
         assert menu_mod.close_app_launcher() is True
+        assert not os.path.exists(open_pidfile)
+        assert daemon_proc.poll() is None, "close_app_launcher killed the resident daemon"
+        assert mod.send_daemon_command("ping", sock_path=sock_path) == "pong"
+        assert mod.send_daemon_command("status", sock_path=sock_path) == "closed"
+        # Calling close_app_launcher() while idle leaves the daemon alive and returns False.
+        assert menu_mod.close_app_launcher() is False
+        assert daemon_proc.poll() is None
+        assert mod.send_daemon_command("ping", sock_path=sock_path) == "pong"
+        # Cleanly stop daemon via SIGTERM and confirm full cleanup.
+        daemon_proc.terminate()
         daemon_proc.wait(timeout=2.0)
         assert not os.path.exists(open_pidfile)
         assert not os.path.exists(daemon_pidfile)

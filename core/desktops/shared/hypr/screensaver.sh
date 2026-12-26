@@ -290,13 +290,21 @@ rofi_pids() {
   {
     pgrep -u "$uid" -x rofi 2>/dev/null
     layers=$(hyprctl layers -j 2>/dev/null)
+    local launcher_pidfile=${XDG_RUNTIME_DIR:-/tmp}/demiarch-app-launcher.$uid.pid launcher_pid=""
     if [[ -n $layers ]]; then
       for pid in $(jq -r '.. | objects | select(.namespace? == "rofi" or .namespace? == "demiarch-menu" or .namespace? == "demiarch-app-launcher") | .pid // empty' <<< "$layers" 2>/dev/null); do
-        [[ $pid =~ ^[0-9]+$ ]] && (( pid > 1 )) && [[ $(stat -c %u "/proc/$pid" 2>/dev/null) == "$uid" ]] && echo "$pid"
+        if [[ $pid =~ ^[0-9]+$ ]] && (( pid > 1 )) && [[ $(stat -c %u "/proc/$pid" 2>/dev/null) == "$uid" ]]; then
+          # Never target an idle resident app-launcher daemon.
+          if [[ ! -f $launcher_pidfile ]] \
+            && tr '\0' '\n' < "/proc/$pid/cmdline" 2>/dev/null | grep -qx -- '--daemon' \
+            && tr '\0' '\n' < "/proc/$pid/cmdline" 2>/dev/null | grep -qx '.*app-launcher\.py'; then
+            continue
+          fi
+          echo "$pid"
+        fi
       done
     fi
-    # The native app drawer records its pid in its pid file.
-    local launcher_pidfile=${XDG_RUNTIME_DIR:-/tmp}/demiarch-app-launcher.$uid.pid launcher_pid=""
+    # The native app drawer records its pid in its open-state pid file.
     if [[ -f $launcher_pidfile ]]; then
       read -r launcher_pid < "$launcher_pidfile" || true
       if [[ $launcher_pid =~ ^[0-9]+$ ]] && (( launcher_pid > 1 )) \
@@ -338,21 +346,32 @@ wait_rofi_gone() {
 # window in the background (#280). Close this account's rofi before the screensaver windows
 # open, and wait until it is gone. SIGTERM first; if rofi is still there after about 0.5 s,
 # SIGKILL, and wait again (#239, #280).
-# close_app_launcher: close this account's native app drawer (app-launcher.py) through the pid
-# in its pid file, when that pid still runs app-launcher.py. A stale pid file is removed.
+# close_app_launcher: dismiss this account's open native app drawer (app-launcher.py) through
+# its open-state pid file. When backed by the resident --daemon, dismiss via launcher.sh so
+# the daemon stays warm in memory; fall back to TERM/KILL for one-shot instances or an
+# unresponsive daemon. A stale pid file is removed.
 close_app_launcher() {
-  local pidfile=${XDG_RUNTIME_DIR:-/tmp}/demiarch-app-launcher.$uid.pid pid="" _
+  local pidfile=${XDG_RUNTIME_DIR:-/tmp}/demiarch-app-launcher.$uid.pid pid="" cmdline="" _
   [[ -f $pidfile ]] || return 0
   read -r pid < "$pidfile" || true
   if [[ $pid =~ ^[0-9]+$ ]] && (( pid > 1 )) \
-    && [[ $(stat -c %u "/proc/$pid" 2>/dev/null) == "$uid" ]] \
-    && tr '\0' '\n' < "/proc/$pid/cmdline" 2>/dev/null | grep -qx '.*app-launcher\.py'; then
-    kill -TERM "$pid" 2>/dev/null
-    for (( _ = 0; _ < 10; _++ )); do
-      kill -0 "$pid" 2>/dev/null || break
-      sleep 0.05
-    done
-    kill -0 "$pid" 2>/dev/null && kill -KILL "$pid" 2>/dev/null
+    && [[ $(stat -c %u "/proc/$pid" 2>/dev/null) == "$uid" ]]; then
+    cmdline=$(tr '\0' '\n' < "/proc/$pid/cmdline" 2>/dev/null || true)
+    if grep -qx '.*app-launcher\.py' <<< "$cmdline"; then
+      if grep -qx -- '--daemon' <<< "$cmdline" && [[ -f $here/launcher.sh ]]; then
+        bash "$here/launcher.sh" dismiss >/dev/null 2>&1 || true
+        for (( _ = 0; _ < 10; _++ )); do
+          [[ -f $pidfile ]] || return 0
+          sleep 0.05
+        done
+      fi
+      kill -TERM "$pid" 2>/dev/null
+      for (( _ = 0; _ < 10; _++ )); do
+        kill -0 "$pid" 2>/dev/null || break
+        sleep 0.05
+      done
+      kill -0 "$pid" 2>/dev/null && kill -KILL "$pid" 2>/dev/null
+    fi
   fi
   rm -f "$pidfile"
   return 0

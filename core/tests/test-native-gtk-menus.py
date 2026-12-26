@@ -586,5 +586,107 @@ Gtk.main()
         self.assertIn("HIGHLIGHT_SEPARATOR_OK", res.stdout)
 
 
+
+
+class TestAppLauncherDaemonDismissal(unittest.TestCase):
+    def test_idle_daemon_is_skipped_and_open_daemon_dismissed_via_socket(self):
+        import socket
+        import threading
+
+        with tempfile.TemporaryDirectory() as tmp:
+            old_rt = os.environ.get("XDG_RUNTIME_DIR")
+            os.environ["XDG_RUNTIME_DIR"] = tmp
+            uid = os.getuid()
+            sock_path = os.path.join(tmp, f"demiarch-app-launcher.{uid}.sock")
+            pidfile = os.path.join(tmp, f"demiarch-app-launcher.{uid}.pid")
+
+            # Fake resident daemon process with app-launcher.py --daemon in cmdline.
+            fake_script = os.path.join(tmp, "app-launcher.py")
+            with open(fake_script, "w", encoding="utf-8") as fh:
+                fh.write("import time; time.sleep(30)\n")
+
+            daemon_proc = subprocess.Popen([sys.executable, fake_script, "--daemon"])
+            received = []
+            stop_evt = threading.Event()
+            srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            srv.bind(sock_path)
+            srv.listen(4)
+            srv.settimeout(0.1)
+
+            def serve():
+                while not stop_evt.is_set():
+                    try:
+                        conn, _ = srv.accept()
+                    except socket.timeout:
+                        continue
+                    except OSError:
+                        break
+                    with conn:
+                        msg = conn.recv(256).decode("utf-8", "replace").strip()
+                        received.append(msg)
+                        if msg == "dismiss":
+                            try:
+                                os.remove(pidfile)
+                            except OSError:
+                                pass
+                            conn.sendall(b"closed\n")
+
+            t = threading.Thread(target=serve, daemon=True)
+            t.start()
+            try:
+                # 1. Idle daemon (no open pidfile): skipped by _app_launcher_pids and left alive.
+                self.assertNotIn(daemon_proc.pid, dm._app_launcher_pids())
+                self.assertFalse(dm.close_app_launcher())
+                self.assertIsNone(daemon_proc.poll())
+                self.assertEqual(received, [])
+
+                # 2. Open daemon (pidfile present): dismissed over socket and kept alive.
+                with open(pidfile, "w", encoding="utf-8") as fh:
+                    fh.write(f"{daemon_proc.pid}\n")
+                self.assertEqual(dm._app_launcher_pids(), [daemon_proc.pid])
+                self.assertTrue(dm.close_app_launcher())
+                self.assertEqual(received, ["dismiss"])
+                self.assertFalse(os.path.exists(pidfile))
+                self.assertIsNone(daemon_proc.poll())
+            finally:
+                stop_evt.set()
+                srv.close()
+                t.join(timeout=1.0)
+                if daemon_proc.poll() is None:
+                    daemon_proc.terminate()
+                    daemon_proc.wait(timeout=2.0)
+                if old_rt is None:
+                    os.environ.pop("XDG_RUNTIME_DIR", None)
+                else:
+                    os.environ["XDG_RUNTIME_DIR"] = old_rt
+
+    def test_oneshot_non_daemon_app_launcher_is_terminated(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            old_rt = os.environ.get("XDG_RUNTIME_DIR")
+            os.environ["XDG_RUNTIME_DIR"] = tmp
+            fake_script = os.path.join(tmp, "app-launcher.py")
+            with open(fake_script, "w", encoding="utf-8") as fh:
+                fh.write("import time; time.sleep(30)\n")
+
+            oneshot_proc = subprocess.Popen([sys.executable, fake_script, "--anchor", "center"])
+            try:
+                # Wait briefly for process to exec python3 with its argv.
+                deadline = time.monotonic() + 2.0
+                while time.monotonic() < deadline and oneshot_proc.pid not in dm._app_launcher_pids():
+                    time.sleep(0.02)
+                self.assertIn(oneshot_proc.pid, dm._app_launcher_pids())
+                self.assertTrue(dm.close_app_launcher())
+                oneshot_proc.wait(timeout=2.0)
+                self.assertIsNotNone(oneshot_proc.poll())
+            finally:
+                if oneshot_proc.poll() is None:
+                    oneshot_proc.kill()
+                    oneshot_proc.wait()
+                if old_rt is None:
+                    os.environ.pop("XDG_RUNTIME_DIR", None)
+                else:
+                    os.environ["XDG_RUNTIME_DIR"] = old_rt
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

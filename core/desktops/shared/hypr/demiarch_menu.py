@@ -18,6 +18,7 @@ import fcntl
 import json
 import os
 import signal
+import socket
 import subprocess
 import sys
 import time
@@ -410,25 +411,84 @@ def app_launcher_pidfile():
     return os.path.join(base, f"demiarch-app-launcher.{os.getuid()}.pid")
 
 
-def _is_app_launcher(pid):
-    """True when pid is a live process of this account running app-launcher.py."""
+def app_launcher_socket_path():
+    base = os.environ.get("XDG_RUNTIME_DIR") or "/tmp"
+    return os.path.join(base, f"demiarch-app-launcher.{os.getuid()}.sock")
+
+
+def _app_launcher_cmdline(pid):
+    """Return argv for a live process of this account, or None."""
     if not _pid_alive(pid):
-        return False
+        return None
     try:
         if os.stat(f"/proc/{pid}").st_uid != os.getuid():
-            return False
+            return None
         with open(f"/proc/{pid}/cmdline", "rb") as fh:
-            args = [a.decode("utf-8", "replace") for a in fh.read().split(b"\0") if a]
+            return [a.decode("utf-8", "replace") for a in fh.read().split(b"\0") if a]
+    except OSError:
+        return None
+
+
+def _app_launcher_script_args(pid):
+    """Return arguments passed to app-launcher.py if pid is running it directly, else None."""
+    args = _app_launcher_cmdline(pid)
+    if not args:
+        return None
+    exe = os.path.basename(args[0])
+    if exe == "app-launcher.py":
+        return args[1:]
+    if exe.startswith("python"):
+        i = 1
+        while i < len(args):
+            tok = args[i]
+            if tok in ("-c", "-m"):
+                return None
+            if tok.startswith("-"):
+                i += 2 if tok in ("-W", "-X") else 1
+                continue
+            if os.path.basename(tok) == "app-launcher.py":
+                return args[i + 1 :]
+            return None
+    return None
+
+
+def _is_app_launcher(pid, include_daemon=True):
+    """True when pid is a live process of this account running app-launcher.py."""
+    script_args = _app_launcher_script_args(pid)
+    if script_args is None:
+        return False
+    if not include_daemon and "--daemon" in script_args:
+        return False
+    return True
+
+
+def _is_app_launcher_daemon(pid):
+    """True when pid is a live resident app-launcher.py --daemon process."""
+    script_args = _app_launcher_script_args(pid)
+    return script_args is not None and "--daemon" in script_args
+
+
+def _dismiss_app_launcher_daemon(timeout_s=0.5):
+    """Ask the resident app launcher daemon to hide its drawer without exiting."""
+    sock_path = app_launcher_socket_path()
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+            sock.settimeout(timeout_s)
+            sock.connect(sock_path)
+            sock.sendall(b"dismiss\n")
+            sock.shutdown(socket.SHUT_WR)
+            reply = sock.recv(256).decode("utf-8", "replace").strip()
+            return reply in ("closed", "ok")
     except OSError:
         return False
-    return any(os.path.basename(a) == "app-launcher.py" for a in args[1:])
 
 
 def _app_launcher_pids():
     """Pids of this account's open native app drawer (app-launcher.py).
 
-    The pid file is trusted only when it still names an app-launcher.py process; a stale
-    or reused pid is dropped. Without a usable pid file, fall back to scanning /proc.
+    The open-state pid file is trusted only when it still names an app-launcher.py process;
+    a stale or reused pid is dropped. Without a usable pid file, fall back to scanning /proc
+    for non-daemon one-shot instances so an idle resident --daemon is never targeted.
     """
     path = app_launcher_pidfile()
     pids = []
@@ -452,22 +512,38 @@ def _app_launcher_pids():
         except OSError:
             entries = []
         for name in entries:
-            if name.isdigit() and int(name) != os.getpid() and _is_app_launcher(int(name)):
+            if (
+                name.isdigit()
+                and int(name) != os.getpid()
+                and _is_app_launcher(int(name), include_daemon=False)
+            ):
                 pids.append(int(name))
     return pids
 
 
 def close_app_launcher():
-    """Close an open native app drawer so menus never stack on top of it."""
+    """Close an open native app drawer so menus never stack on top of it.
+
+    Daemon-backed drawers are dismissed over the daemon socket so the resident process
+    stays warm in memory. One-shot app-launcher.py instances (and unresponsive daemons)
+    are terminated directly.
+    """
     pids = _app_launcher_pids()
+    if not pids:
+        return False
+    closed = False
     for pid in pids:
+        if _is_app_launcher_daemon(pid):
+            if _dismiss_app_launcher_daemon():
+                closed = True
+                continue
         _terminate_pid(pid)
-    if pids:
+        closed = True
         try:
             os.remove(app_launcher_pidfile())
         except OSError:
             pass
-    return bool(pids)
+    return closed
 
 
 def get_active_menu():
