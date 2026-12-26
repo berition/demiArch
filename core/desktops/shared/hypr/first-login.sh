@@ -16,17 +16,19 @@
 # gsettings icon theme stays Adwaita (#142), and the plugin build is skipped there (#143). A login
 # session has the bus, and plugins.sh build needs no root and no password.
 #
-# The "Setting up" screen: the setup is timed on this computer. It runs quietly in the background
-# and the screen only appears if the setup is still going after DEMIARCH_FIRST_LOGIN_SCREEN_AFTER
-# seconds (default 3). Esc, a key or a click closes the screen; the setup goes on.
-# It waits while the login loading screen is still up, so the two never stack. It is closed with
-# USR1 and then, if it is still there, TERM and KILL; it also ends by itself when this script is
-# gone, and after DEMIARCH_FIRST_LOGIN_SCREEN_MAX seconds (default 300) whatever happens.
+# The loading screen on a fresh install: there is only one loading screen, the login loading
+# screen (loading.sh + loading.py). On the first login of a fresh install, loading.sh keeps that
+# screen up while this setup runs, and changes its status text in place ("Setting up", then
+# "Building Hyprland plugins") once the desktop is ready, for up to
+# DEMIARCH_FIRST_LOGIN_SCREEN_MAX seconds (default 300). Esc, a key or a click closes the screen;
+# the setup goes on in the background. This script never opens a screen of its own: it only
+# reports that it started, which step it is on, and that it ended, in files in
+# $XDG_RUNTIME_DIR that loading.sh reads.
 #
 # Existing installs: the install writes first-login-fresh (in the chroot, from the plugins module)
 # for a new install only. An install that gets this through demiarch update has no such marker, so
 # its first login after the update still runs the setup (which builds missing or stale plugins),
-# but quietly: the "Setting up" screen is only ever shown on a fresh install.
+# but quietly: the loading screen only waits for the setup on a fresh install.
 #
 # State, in ~/.local/state/demiarch/:
 #   first-login-fresh      written by the install, only for a fresh install
@@ -46,10 +48,11 @@ tries_file=$state/first-login-tries
 fresh_marker=$state/first-login-fresh
 lock_file=$state/first-login.lock
 plugins=$here/plugins.sh
-screen_after=${DEMIARCH_FIRST_LOGIN_SCREEN_AFTER:-3}
-screen_max=${DEMIARCH_FIRST_LOGIN_SCREEN_MAX:-300}
-[[ $screen_max =~ ^[0-9]+$ ]] && (( screen_max > 0 )) || screen_max=300
-loading_lock=${XDG_RUNTIME_DIR:-/tmp}/demiarch-loading.$(id -u).lock
+runtime=${XDG_RUNTIME_DIR:-/tmp}
+login_id=${HYPRLAND_INSTANCE_SIGNATURE:-none}
+started_file=$runtime/demiarch-first-login.$(id -u).started
+phase_file=$runtime/demiarch-first-login.$(id -u).phase
+ended_file=$runtime/demiarch-first-login.$(id -u).ended
 max_tries=${DEMIARCH_FIRST_LOGIN_TRIES:-3}
 icon_theme=Papirus-Dark
 
@@ -102,63 +105,75 @@ icon_now() { timeout 10 gsettings get org.gnome.desktop.interface icon-theme 2>/
 # ── the plugins (#143) ────────────────────────────────────────────────────────────────────────
 plugins_skipped() { [[ -e $state/plugins-skip ]]; }
 
-# ── the "Setting up" screen ───────────────────────────────────────────────────────────────────
-screen_pid=''
-screen_shown=no
-# login_screen_up: loading.sh holds its lock while the login loading screen is up (15 s at most,
-# 20 s hard cap in loading.py).
-login_screen_up() {
-  [[ -e $loading_lock ]] || return 1
-  ! flock -n "$loading_lock" true 2>/dev/null
+# ── progress for the login loading screen ─────────────────────────────────────────────────────
+# loading.sh knows a fresh install's first-login setup is still to come from the markers on disk
+# (first-login-fresh, no first-login-done), before this script has started. These files tell it
+# what happens next, each tagged with this Hyprland session so a file left by an earlier login
+# is ignored:
+#   started   this setup began
+#   phase     the step it is on, shown as the loading screen's status text
+#   ended     this setup ended (finished, failed, or stopped)
+report_started() { mkdir -p "$runtime" 2>/dev/null; printf '%s\n' "$login_id" > "$started_file"; }
+report_phase()   { printf '%s\n%s\n' "$login_id" "$1" > "$phase_file.$$"; mv -f "$phase_file.$$" "$phase_file"; }
+report_ended()   { printf '%s\n' "$login_id" > "$ended_file.$$"; mv -f "$ended_file.$$" "$ended_file"; }
+
+worker=''
+# pgid_of PID: the process group of PID.
+pgid_of() { local st; st=$(cat "/proc/$1/stat" 2>/dev/null) || return 1; st=${st##*) }; set -- $st; echo "$3"; }
+# running PID: PID exists and is not a zombie (kill -0 is also true for a zombie).
+running() {
+  local st
+  st=$(awk '/^State:/ { print $2 }' "/proc/$1/status" 2>/dev/null) || return 1
+  [[ -n $st && $st != Z ]]
 }
-screen_allowed() { [[ -e $fresh_marker ]]; }
-screen_show() {
-  screen_allowed || return 0
-  command -v python3 >/dev/null 2>&1 || return 0
-  [[ -f $here/loading.py ]] || return 0
-  # --setup: "Setting up" under the mark, up until this script ends it; it ends by itself when this
-  # script is gone, and after $screen_max seconds at most.
-  python3 "$here/loading.py" --setup --parent $$ --max-seconds "$screen_max" >/dev/null 2>&1 8>&- &
-  screen_pid=$!
-  screen_shown=yes
-  log "the setup is still going after ${screen_after}s: showing the Setting up screen"
+# descendants PID: every child, grandchild, ... of PID.
+descendants() {
+  local c
+  for c in $(pgrep -P "$1" 2>/dev/null); do echo "$c"; descendants "$c"; done
 }
-# screen_maybe_show: the timer fired. Not while the login loading screen is up: check again soon.
-screen_maybe_show() {
-  [[ -e $state/first-login-steps-ended ]] && return 0
-  [[ -z $screen_pid ]] || return 0
-  if login_screen_up; then
-    ( sleep 0.5; kill -USR1 $$ 2>/dev/null ) 8>&- &
-    return 0
+# stop_worker: on shutdown or a stop signal, end the background steps (plugins.sh build and its
+# compilers) and their whole child tree, so nothing is left running in the session (a leftover
+# build kept systemd waiting on the session's stop job). The worker runs in its own process
+# group, so the group is signalled; any descendant outside it is signalled too. TERM first,
+# then KILL for whatever is still there after 2 seconds.
+stop_worker() {
+  local pids p i alive
+  [[ -n $worker ]] || return 0
+  pids=$(descendants "$worker")
+  if [[ $(pgid_of "$worker") == "$worker" && $worker != "$(pgid_of $$)" ]]; then
+    kill -TERM -- "-$worker" 2>/dev/null
   fi
-  screen_show
-}
-# screen_hide: fade it out (USR1); if it is still there after 2 seconds, TERM; after 1 more, KILL.
-screen_hide() {
-  local pid=$screen_pid i
-  screen_pid=''
-  [[ -n $pid ]] || return 0
-  kill -USR1 "$pid" 2>/dev/null
-  for (( i = 0; i < 20; i++ )); do kill -0 "$pid" 2>/dev/null || break; sleep 0.1; done
-  if kill -0 "$pid" 2>/dev/null; then
-    log "the Setting up screen did not close on USR1; closing it with TERM"
-    kill -TERM "$pid" 2>/dev/null
-    for (( i = 0; i < 10; i++ )); do kill -0 "$pid" 2>/dev/null || break; sleep 0.1; done
-    kill -0 "$pid" 2>/dev/null && kill -KILL "$pid" 2>/dev/null
+  kill -TERM "$worker" 2>/dev/null
+  for p in $pids; do kill -TERM "$p" 2>/dev/null; done
+  for (( i = 0; i < 20; i++ )); do
+    alive=no
+    running "$worker" && alive=yes
+    for p in $pids; do running "$p" && alive=yes; done
+    [[ $alive == no ]] && break
+    sleep 0.1
+  done
+  if [[ $(pgid_of "$worker") == "$worker" && $worker != "$(pgid_of $$)" ]]; then
+    kill -KILL -- "-$worker" 2>/dev/null
   fi
-  wait "$pid" 2>/dev/null
+  kill -KILL "$worker" 2>/dev/null
+  for p in $pids; do kill -KILL "$p" 2>/dev/null; done
+  wait "$worker" 2>/dev/null
+  worker=''
 }
+stop_and_exit() { stop_worker; report_ended; trap - EXIT; exit "$1"; }
 
 # ── the setup ─────────────────────────────────────────────────────────────────────────────────
 setup() {
-  local start t icons_ok=yes plugins_ok=yes n result total watcher=''
+  local start t icons_ok=yes plugins_ok=yes n result total
   mkdir -p "$state"
-  trap 'screen_hide; trap - EXIT; exit 143' TERM HUP
-  trap 'screen_hide; trap - EXIT; exit 130' INT
-  trap 'screen_hide' EXIT
-  rm -f "$state/first-login-steps-ended" "$state/first-login-icons-failed" "$state/first-login-plugins-failed"
+  # However this setup ends (finished, failed, or stopped), tell the login loading screen.
+  trap 'stop_and_exit 143' TERM HUP
+  trap 'stop_and_exit 130' INT
+  trap 'report_ended' EXIT
+  rm -f "$state/first-login-icons-failed" "$state/first-login-plugins-failed"
   exec 8>"$lock_file"
   if ! flock -n 8; then
+    trap - EXIT TERM HUP INT
     log "another first-login setup is running; this login only loads the plugins"
     "$plugins" login
     return 0
@@ -167,9 +182,14 @@ setup() {
   echo "$n" > "$tries_file"
   start=$(now)
   log "first-login setup started (try $n of $max_tries)"
+  rm -f "$ended_file"
+  report_started
+  report_phase "Setting up"
 
-  # The steps run in the background, so this shell can react to the timer while they run.
+  set -m
   (
+    # Started with job control on, so this worker is the leader of its own process group and a
+    # stop signal can end the whole build tree at once.
     t=$(now)
     icons_apply >> "$log_file" 2>&1
     if [[ -e $(icon_marker) ]]; then
@@ -180,6 +200,7 @@ setup() {
     fi
 
     t=$(now)
+    report_phase "Building Hyprland plugins"
     if plugins_skipped; then
       log "plugins: turned off ($state/plugins-skip exists), not built"
     elif "$plugins" build >> "$log_file" 2>&1; then
@@ -189,32 +210,14 @@ setup() {
       log "plugins: the build did not finish, after $(since "$t")s (see plugins-build-*.log)"
     fi
     since "$t" > "$state/first-login-plugin-seconds"
-    : > "$state/first-login-steps-ended"
   ) 8>&- &
-  local worker=$!
-
-  # The screen appears only if the setup is still going after $screen_after seconds.
-  if [[ $screen_after =~ ^[0-9]+([.][0-9]+)?$ ]]; then
-    # The trap goes in before the timer starts, so a timer that fires at once (0 seconds) can
-    # never reach a login script that has no USR1 handler yet and end it.
-    trap 'screen_maybe_show' USR1
-    ( sleep "$screen_after"; kill -USR1 $$ 2>/dev/null ) 8>&- &
-    watcher=$!
-  fi
+  worker=$!
+  set +m
   while kill -0 "$worker" 2>/dev/null; do wait "$worker" 2>/dev/null; done
-  if [[ -n $watcher ]]; then
-    trap ':' USR1
-    pkill -P "$watcher" 2>/dev/null
-    kill "$watcher" 2>/dev/null
-    wait "$watcher" 2>/dev/null
-  fi
-  trap ':' USR1
-  screen_hide
-  # A login-screen recheck that fires later sends USR1, which the trap above now ignores.
 
   [[ -e $state/first-login-icons-failed ]] && icons_ok=no
   [[ -e $state/first-login-plugins-failed ]] && plugins_ok=no
-  rm -f "$state/first-login-icons-failed" "$state/first-login-plugins-failed" "$state/first-login-steps-ended"
+  rm -f "$state/first-login-icons-failed" "$state/first-login-plugins-failed"
 
   # Load what is built now, in this session. While a failed step is still going to be tried again
   # at the next login, plugins.sh login does not send its "Hyprland plugins skipped ... Run:
@@ -239,12 +242,11 @@ setup() {
     echo "finished=$(date '+%Y-%m-%d %H:%M:%S')"
     echo "seconds=$total"
     echo "plugin_build_seconds=$(cat "$state/first-login-plugin-seconds")"
-    echo "screen_shown=$screen_shown"
     echo "icons=$icons_ok"
     echo "plugins=$plugins_ok"
     echo "try=$n"
   } > "$status_file"
-  log "first-login setup $result in ${total}s (Setting up screen shown: $screen_shown)"
+  log "first-login setup $result in ${total}s"
   return 0
 }
 
@@ -262,7 +264,9 @@ status() {
   else echo "Icon theme: not settled yet (gsettings icon-theme: $(icon_now))"; fi
   if plugins_skipped; then echo "Plugins: turned off ($state/plugins-skip exists)"
   else "$plugins" list 2>&1 | sed 's/^/  /'; fi
-  echo "Setting up screen: appears only if the setup is still going after ${screen_after}s"
+  if [[ -e $fresh_marker ]]; then
+    echo "Loading screen: on a fresh install's first login it stays up while the setup runs"
+  fi
   if [[ -f $status_file ]]; then
     echo "Last run:"
     while IFS= read -r k; do echo "  $k"; done < "$status_file"
@@ -279,7 +283,7 @@ case ${1:-status} in
   dry-run)
     if pending; then
       echo "The next login runs the first-login setup: the Papirus-Dark icon theme, then the Hyprland plugin build, then loads the plugins."
-      echo "The Setting up screen appears only if that is still going after ${screen_after}s."
+      [[ -e $fresh_marker ]] && echo "On this fresh install the login loading screen stays up while the setup runs."
     else
       echo "The next login only loads the Hyprland plugins."
     fi ;;
