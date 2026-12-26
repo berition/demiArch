@@ -517,6 +517,7 @@ loading_stubs() {
   printf '#!/bin/bash\n' > "$s/hyprctl"
   # The overlay: ends on SIGUSR1 (logging it), or by itself when asked to ("self-ends" file).
   printf '#!/bin/bash\ntrap "echo usr1 >> %q/overlay; exit 0" USR1\n[ -e %q/self-ends ] && exit 0\nwhile :; do sleep 0.05; done\n' "$work" "$work" > "$s/python3"
+  printf '#!/bin/bash\nexit 0\n' > "$s/swaync-client"  # never touch a real swaync (#358)
   chmod +x "$s"/*
 }
 loading_run() {  # loading_run [seconds]: run "loading.sh start" with a short timeout
