@@ -8,14 +8,19 @@ libgtk-layer-shell from LD_PRELOAD so launched apps never inherit layer-shell).
 """
 
 import ctypes
+import errno
+import fcntl
+import json
 import math
 import os
 import re
 import shlex
 import shutil
 import signal
+import socket
 import subprocess
 import sys
+import time
 from dataclasses import dataclass, field
 
 
@@ -125,6 +130,31 @@ def launcher_pidfile():
     return os.path.join(runtime_dir(), f"demiarch-app-launcher.{os.getuid()}.pid")
 
 
+def daemon_pidfile():
+    return os.path.join(runtime_dir(), f"demiarch-app-launcher-daemon.{os.getuid()}.pid")
+
+
+def daemon_lockfile():
+    return os.path.join(runtime_dir(), f"demiarch-app-launcher-daemon.{os.getuid()}.lock")
+
+
+def daemon_socket_path():
+    return os.path.join(runtime_dir(), f"demiarch-app-launcher.{os.getuid()}.sock")
+
+
+def daemon_cmdfile():
+    return os.path.join(runtime_dir(), f"demiarch-app-launcher.{os.getuid()}.cmd")
+
+
+def file_signature(path):
+    """Return (mtime_ns, size) for path, or None if missing/unreadable."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return (st.st_mtime_ns, st.st_size)
+
+
 def write_pidfile(path=None):
     target = path or launcher_pidfile()
     try:
@@ -231,6 +261,112 @@ def xdg_application_dirs(env=None):
             seen.add(norm)
             unique.append(norm)
     return unique
+
+
+def _walk_dir_mtimes(root, entries):
+    try:
+        st = os.stat(root)
+    except OSError:
+        entries.append((root, None, None))
+        return
+    entries.append((root, st.st_mtime_ns, st.st_ctime_ns))
+    try:
+        with os.scandir(root) as it:
+            subdirs = sorted(
+                entry.path for entry in it if entry.is_dir(follow_symlinks=False)
+            )
+    except OSError:
+        return
+    for subdir in subdirs:
+        _walk_dir_mtimes(subdir, entries)
+
+
+def apps_dir_signature(app_dirs=None, env=None):
+    """Return a lightweight directory mtime signature for XDG .desktop directories."""
+    roots = list(app_dirs) if app_dirs is not None else xdg_application_dirs(env=env)
+    entries = []
+    for root in roots:
+        _walk_dir_mtimes(root, entries)
+    return tuple(entries)
+
+
+def _pid_alive(pid):
+    if not isinstance(pid, int) or pid <= 1:
+        return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+
+def _terminate_pid(pid, timeout_s=0.3):
+    if not _pid_alive(pid):
+        return True
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except OSError:
+        return True
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        if not _pid_alive(pid):
+            return True
+        time.sleep(0.015)
+    try:
+        os.kill(pid, signal.SIGKILL)
+    except OSError:
+        return True
+    return True
+
+
+def dismiss_other_menus():
+    """Dismiss any open demiarch_menu.py or rofi menu without spawning subprocesses."""
+    uid = os.getuid()
+    menu_active = os.path.join(runtime_dir(), f"demiarch-menu-{uid}", "active.json")
+    if os.path.exists(menu_active):
+        try:
+            with open(menu_active, encoding="utf-8") as fh:
+                data = json.load(fh)
+        except (OSError, json.JSONDecodeError):
+            data = None
+        if isinstance(data, dict):
+            pid = data.get("pid")
+            if isinstance(pid, int) and pid > 1 and pid != os.getpid():
+                try:
+                    if os.stat(f"/proc/{pid}").st_uid == uid:
+                        _terminate_pid(pid)
+                except OSError:
+                    pass
+        try:
+            os.remove(menu_active)
+        except OSError:
+            pass
+
+    # Close any open rofi process of this account.
+    try:
+        proc_entries = os.listdir("/proc")
+    except OSError:
+        return
+    for name in proc_entries:
+        if not name.isdigit():
+            continue
+        pid = int(name)
+        if pid == os.getpid():
+            continue
+        try:
+            if os.stat(f"/proc/{pid}").st_uid != uid:
+                continue
+            with open(f"/proc/{pid}/comm", "rb") as fh:
+                comm = fh.read().strip()
+        except OSError:
+            continue
+        if comm == b"rofi":
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except OSError:
+                pass
 
 
 def _current_desktops(env=None):
@@ -749,7 +885,35 @@ def _import_demiarch_gtk():
         return None
 
 
-def create_launcher_window(anchor="center", apps=None, palette=None, initial_query=""):
+_SHARED_CSS_PROVIDER = None
+
+
+def _apply_css_palette(palette):
+    """Apply palette CSS to a single shared screen provider (never leaks providers)."""
+    global _SHARED_CSS_PROVIDER
+    Gdk, _GdkPixbuf, _GLib, Gtk, _Pango = _import_gtk()
+    screen = Gdk.Screen.get_default()
+    if _SHARED_CSS_PROVIDER is None:
+        _SHARED_CSS_PROVIDER = Gtk.CssProvider()
+        if screen is not None:
+            Gtk.StyleContext.add_provider_for_screen(
+                screen,
+                _SHARED_CSS_PROVIDER,
+                Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 10,
+            )
+    _SHARED_CSS_PROVIDER.load_from_data(build_launcher_css(palette).encode("utf-8"))
+    return _SHARED_CSS_PROVIDER
+
+
+def create_launcher_window(
+    anchor="center",
+    apps=None,
+    palette=None,
+    initial_query="",
+    daemon_mode=False,
+    icon_cache=None,
+    on_dismiss=None,
+):
     """Construct and return the GTK3 AppLauncherWindow."""
     try:
         import cairo
@@ -766,14 +930,8 @@ def create_launcher_window(anchor="center", apps=None, palette=None, initial_que
     if settings is not None:
         settings.set_property("gtk-application-prefer-dark-theme", True)
 
-    pal = palette if palette is not None else load_palette()
-    provider = Gtk.CssProvider()
-    provider.load_from_data(build_launcher_css(pal).encode("utf-8"))
-    screen = Gdk.Screen.get_default()
-    if screen is not None:
-        Gtk.StyleContext.add_provider_for_screen(
-            screen, provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 10
-        )
+    pal = dict(palette) if palette is not None else load_palette()
+    _apply_css_palette(pal)
 
     radii, visible_edges, bottom_up = frame_geometry_for_anchor(anchor)
     width = CENTER_WIDTH if anchor == "center" else CORNER_WIDTH
@@ -782,14 +940,26 @@ def create_launcher_window(anchor="center", apps=None, palette=None, initial_que
     class LauncherFrame(Gtk.EventBox):
         """Outer frame drawing demiarch-bar's 3px black outer ring + 3px 45deg gradient."""
 
-        def __init__(self):
+        def __init__(self, initial_pal, initial_radii, initial_edges):
             super().__init__()
+            self._pal = dict(initial_pal)
+            self._radii = initial_radii
+            self._visible_edges = dict(initial_edges)
             if cairo is not None:
                 self.set_visible_window(False)
                 self.set_app_paintable(True)
                 self.connect("draw", self._on_draw)
             else:
                 self.get_style_context().add_class("launcher-frame-fallback")
+
+        def set_palette(self, new_pal):
+            self._pal = dict(new_pal)
+            self.queue_draw()
+
+        def update_geometry(self, new_radii, new_edges):
+            self._radii = new_radii
+            self._visible_edges = dict(new_edges)
+            self.queue_draw()
 
         def _on_draw(self, widget, cr):
             alloc = widget.get_allocation()
@@ -798,11 +968,15 @@ def create_launcher_window(anchor="center", apps=None, palette=None, initial_que
             if w <= 2 or h <= 2:
                 return False
 
+            edges = self._visible_edges
+            cur_radii = self._radii
+            cur_pal = self._pal
+
             pad = OUTER_RING_WIDTH + BORDER_WIDTH / 2.0
-            inset_l = pad if visible_edges["left"] else 0.0
-            inset_r = pad if visible_edges["right"] else 0.0
-            inset_t = pad if visible_edges["top"] else 0.0
-            inset_b = pad if visible_edges["bottom"] else 0.0
+            inset_l = pad if edges["left"] else 0.0
+            inset_r = pad if edges["right"] else 0.0
+            inset_t = pad if edges["top"] else 0.0
+            inset_b = pad if edges["bottom"] else 0.0
 
             x = inset_l
             y = inset_t
@@ -810,24 +984,24 @@ def create_launcher_window(anchor="center", apps=None, palette=None, initial_que
             bh = max(1.0, h - inset_t - inset_b)
 
             # Translucent surface fill matching demiarch-bar.
-            _rounded_rect_path(cr, x, y, bw, bh, radii)
-            cr.set_source_rgba(*hex_to_rgba(pal["surface"], 0.90))
+            _rounded_rect_path(cr, x, y, bw, bh, cur_radii)
+            cr.set_source_rgba(*hex_to_rgba(cur_pal["surface"], 0.90))
             cr.fill()
 
             # Clip to hide borders on flush screen edges without corner notches.
             cr.save()
-            clip_x = (x - pad) if visible_edges["left"] else x
-            clip_y = (y - pad) if visible_edges["top"] else y
-            clip_r = (x + bw + pad) if visible_edges["right"] else (x + bw)
-            clip_b = (y + bh + pad) if visible_edges["bottom"] else (y + bh)
+            clip_x = (x - pad) if edges["left"] else x
+            clip_y = (y - pad) if edges["top"] else y
+            clip_r = (x + bw + pad) if edges["right"] else (x + bw)
+            clip_b = (y + bh + pad) if edges["bottom"] else (y + bh)
             cr.rectangle(clip_x, clip_y, max(0.0, clip_r - clip_x), max(0.0, clip_b - clip_y))
             cr.clip()
 
             ext = pad + BORDER_WIDTH + 4.0
-            sx = x - (0.0 if visible_edges["left"] else ext)
-            sy = y - (0.0 if visible_edges["top"] else ext)
-            sw = bw + (0.0 if visible_edges["left"] else ext) + (0.0 if visible_edges["right"] else ext)
-            sh = bh + (0.0 if visible_edges["top"] else ext) + (0.0 if visible_edges["bottom"] else ext)
+            sx = x - (0.0 if edges["left"] else ext)
+            sy = y - (0.0 if edges["top"] else ext)
+            sw = bw + (0.0 if edges["left"] else ext) + (0.0 if edges["right"] else ext)
+            sh = bh + (0.0 if edges["top"] else ext) + (0.0 if edges["bottom"] else ext)
 
             # 3px black outer ring
             ring_offset = (BORDER_WIDTH / 2.0) + (OUTER_RING_WIDTH / 2.0)
@@ -837,7 +1011,7 @@ def create_launcher_window(anchor="center", apps=None, palette=None, initial_que
                 sy - ring_offset,
                 sw + 2.0 * ring_offset,
                 sh + 2.0 * ring_offset,
-                _concentric_radii(radii, ring_offset),
+                _concentric_radii(cur_radii, ring_offset),
             )
             cr.set_source_rgba(0.0, 0.0, 0.0, 1.0)
             cr.set_line_width(OUTER_RING_WIDTH)
@@ -845,9 +1019,9 @@ def create_launcher_window(anchor="center", apps=None, palette=None, initial_que
 
             # 3px 45-degree primary -> tertiary gradient border
             grad = cairo.LinearGradient(x, y + bh, x + bw, y)
-            grad.add_color_stop_rgba(0.0, *hex_to_rgba(pal["primary"], 0.95))
-            grad.add_color_stop_rgba(1.0, *hex_to_rgba(pal["tertiary"], 0.95))
-            _rounded_rect_path(cr, sx, sy, sw, sh, radii)
+            grad.add_color_stop_rgba(0.0, *hex_to_rgba(cur_pal["primary"], 0.95))
+            grad.add_color_stop_rgba(1.0, *hex_to_rgba(cur_pal["tertiary"], 0.95))
+            _rounded_rect_path(cr, sx, sy, sw, sh, cur_radii)
             cr.set_source(grad)
             cr.set_line_width(BORDER_WIDTH)
             cr.stroke()
@@ -859,13 +1033,22 @@ def create_launcher_window(anchor="center", apps=None, palette=None, initial_que
         def __init__(self):
             super().__init__(title="App Launcher")
             self.anchor = anchor
+            self.palette = dict(pal)
             self.all_apps = list(apps) if apps is not None else discover_apps()
             self.filtered_apps = []
             self._icon_theme = Gtk.IconTheme.get_default()
-            self._icon_cache = {}
+            self._icon_cache = icon_cache if icon_cache is not None else {}
             self._backdrop = None
             self._closing = False
+            self._daemon_mode = bool(daemon_mode)
+            self._open = False
+            self._focus_out_source_id = None
+            self._rows_dirty = False
+            self._layer_shell_initialized = False
+            self._on_dismiss = on_dismiss
             self._launch_fn = launch_app
+            self._width = width
+            self._height = height
 
             self.set_decorated(False)
             self.set_app_paintable(True)
@@ -873,19 +1056,15 @@ def create_launcher_window(anchor="center", apps=None, palette=None, initial_que
             if visual is not None:
                 self.set_visual(visual)
             self.get_style_context().add_class("demiarch-launcher")
-            self.set_default_size(width, height)
-            self.set_size_request(width, height)
+            self.set_default_size(self._width, self._height)
+            self.set_size_request(self._width, self._height)
 
-            self.frame = LauncherFrame()
+            self.frame = LauncherFrame(self.palette, radii, visible_edges)
             self.add(self.frame)
 
-            pad = int(OUTER_RING_WIDTH + BORDER_WIDTH)
-            outer_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-            outer_box.set_margin_top(pad + 10 if visible_edges["top"] else 10)
-            outer_box.set_margin_bottom(pad + 10 if visible_edges["bottom"] else 10)
-            outer_box.set_margin_start(pad + 12 if visible_edges["left"] else 12)
-            outer_box.set_margin_end(pad + 12 if visible_edges["right"] else 12)
-            self.frame.add(outer_box)
+            self.outer_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+            self._apply_outer_margins(visible_edges)
+            self.frame.add(self.outer_box)
 
             # Search bar
             self.search_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
@@ -927,14 +1106,15 @@ def create_launcher_window(anchor="center", apps=None, palette=None, initial_que
             self.empty_label.show()
 
             if bottom_up:
-                outer_box.pack_start(self.scrolled, True, True, 0)
-                outer_box.pack_start(self.search_box, False, False, 0)
+                self.outer_box.pack_start(self.scrolled, True, True, 0)
+                self.outer_box.pack_start(self.search_box, False, False, 0)
             else:
-                outer_box.pack_start(self.search_box, False, False, 0)
-                outer_box.pack_start(self.scrolled, True, True, 0)
+                self.outer_box.pack_start(self.search_box, False, False, 0)
+                self.outer_box.pack_start(self.scrolled, True, True, 0)
 
             self.connect("key-press-event", self._on_key_press)
             self.connect("focus-out-event", self._on_focus_out)
+            self.connect("delete-event", self._on_delete_event)
             self.connect("destroy", self._on_destroy)
 
             self._place()
@@ -943,30 +1123,89 @@ def create_launcher_window(anchor="center", apps=None, palette=None, initial_que
             else:
                 self._populate("")
 
+        @property
+        def is_open(self):
+            return self._open
+
+        def _apply_outer_margins(self, edges):
+            pad = int(OUTER_RING_WIDTH + BORDER_WIDTH)
+            self.outer_box.set_margin_top(pad + 10 if edges["top"] else 10)
+            self.outer_box.set_margin_bottom(pad + 10 if edges["bottom"] else 10)
+            self.outer_box.set_margin_start(pad + 12 if edges["left"] else 12)
+            self.outer_box.set_margin_end(pad + 12 if edges["right"] else 12)
+
+        def set_palette(self, new_palette):
+            self.palette = dict(new_palette)
+            _apply_css_palette(self.palette)
+            self.frame.set_palette(self.palette)
+
+        def set_apps(self, new_apps):
+            self.all_apps = list(new_apps)
+            self._rows_dirty = True
+            if self._open:
+                self._populate(self.entry.get_text())
+                self._rows_dirty = False
+
+        def set_anchor(self, new_anchor):
+            target = new_anchor if new_anchor in VALID_ANCHORS else "center"
+            self.anchor = target
+            new_radii, new_edges, new_bottom_up = frame_geometry_for_anchor(target)
+            self._width = CENTER_WIDTH if target == "center" else CORNER_WIDTH
+            self._height = CENTER_HEIGHT if target == "center" else CORNER_HEIGHT
+
+            self.frame.update_geometry(new_radii, new_edges)
+            self._apply_outer_margins(new_edges)
+            if new_bottom_up:
+                self.outer_box.reorder_child(self.scrolled, 0)
+                self.outer_box.reorder_child(self.search_box, 1)
+            else:
+                self.outer_box.reorder_child(self.search_box, 0)
+                self.outer_box.reorder_child(self.scrolled, 1)
+
+            self.set_default_size(self._width, self._height)
+            self.set_size_request(self._width, self._height)
+            self.resize(self._width, self._height)
+            self._place()
+
+        def prewarm_icons(self):
+            for app in self.all_apps:
+                self._load_icon_pixbuf(app.icon)
+
         def _place(self):
             if LayerShell is not None and LayerShell.is_supported():
-                LayerShell.init_for_window(self)
-                LayerShell.set_namespace(self, LAUNCHER_NAMESPACE)
-                LayerShell.set_layer(self, LayerShell.Layer.OVERLAY)
-                LayerShell.set_keyboard_mode(self, LayerShell.KeyboardMode.EXCLUSIVE)
+                if not self._layer_shell_initialized:
+                    LayerShell.init_for_window(self)
+                    LayerShell.set_namespace(self, LAUNCHER_NAMESPACE)
+                    LayerShell.set_layer(self, LayerShell.Layer.OVERLAY)
+                    LayerShell.set_keyboard_mode(self, LayerShell.KeyboardMode.EXCLUSIVE)
+                    self._layer_shell_initialized = True
+
+                all_edges = (
+                    LayerShell.Edge.TOP,
+                    LayerShell.Edge.BOTTOM,
+                    LayerShell.Edge.LEFT,
+                    LayerShell.Edge.RIGHT,
+                )
+                edge_map = {
+                    "southwest": (LayerShell.Edge.BOTTOM, LayerShell.Edge.LEFT),
+                    "southeast": (LayerShell.Edge.BOTTOM, LayerShell.Edge.RIGHT),
+                    "northwest": (LayerShell.Edge.TOP, LayerShell.Edge.LEFT),
+                    "northeast": (LayerShell.Edge.TOP, LayerShell.Edge.RIGHT),
+                    "south": (LayerShell.Edge.BOTTOM,),
+                    "north": (LayerShell.Edge.TOP,),
+                    "west": (LayerShell.Edge.LEFT,),
+                    "east": (LayerShell.Edge.RIGHT,),
+                }
+                wanted = set(edge_map.get(self.anchor, ()))
+                for edge in all_edges:
+                    LayerShell.set_anchor(self, edge, edge in wanted)
+                    LayerShell.set_margin(self, edge, 0)
 
                 if self.anchor == "center":
                     LayerShell.set_exclusive_zone(self, -1)
                 else:
                     # exclusive_zone = 0 keeps anchored drawers cleanly above/below the 44px bar.
                     LayerShell.set_exclusive_zone(self, 0)
-                    edge_map = {
-                        "southwest": (LayerShell.Edge.BOTTOM, LayerShell.Edge.LEFT),
-                        "southeast": (LayerShell.Edge.BOTTOM, LayerShell.Edge.RIGHT),
-                        "northwest": (LayerShell.Edge.TOP, LayerShell.Edge.LEFT),
-                        "northeast": (LayerShell.Edge.TOP, LayerShell.Edge.RIGHT),
-                        "south": (LayerShell.Edge.BOTTOM,),
-                        "north": (LayerShell.Edge.TOP,),
-                        "west": (LayerShell.Edge.LEFT,),
-                        "east": (LayerShell.Edge.RIGHT,),
-                    }
-                    for edge in edge_map.get(self.anchor, ()):
-                        LayerShell.set_anchor(self, edge, True)
                     if self.anchor in ("southwest", "southeast", "south"):
                         LayerShell.set_margin(self, LayerShell.Edge.BOTTOM, 4)
                     elif self.anchor in ("northwest", "northeast", "north"):
@@ -988,25 +1227,90 @@ def create_launcher_window(anchor="center", apps=None, palette=None, initial_que
                 self.set_position(Gtk.WindowPosition.CENTER)
                 return
             geom = monitor.get_geometry()
+            w, h = self._width, self._height
             if self.anchor == "center":
-                x = geom.x + max(0, (geom.width - width) // 2)
-                y = geom.y + max(0, (geom.height - height) // 2)
+                x = geom.x + max(0, (geom.width - w) // 2)
+                y = geom.y + max(0, (geom.height - h) // 2)
             else:
                 if "west" in self.anchor:
                     x = geom.x
                 elif "east" in self.anchor:
-                    x = geom.x + max(0, geom.width - width)
+                    x = geom.x + max(0, geom.width - w)
                 else:
-                    x = geom.x + max(0, (geom.width - width) // 2)
+                    x = geom.x + max(0, (geom.width - w) // 2)
                 if "south" in self.anchor:
-                    y = geom.y + max(0, geom.height - BAR_HEIGHT - 4 - height)
+                    y = geom.y + max(0, geom.height - BAR_HEIGHT - 4 - h)
                 elif "north" in self.anchor:
                     y = geom.y + BAR_HEIGHT + 4
                 else:
-                    y = geom.y + max(0, (geom.height - height) // 2)
+                    y = geom.y + max(0, (geom.height - h) // 2)
             self.move(x, y)
 
+        def _reset_selection_and_scroll(self):
+            first = self.listbox.get_row_at_index(0)
+            if first is not None:
+                self.listbox.select_row(first)
+            vadj = self.scrolled.get_vadjustment()
+            if vadj is not None:
+                vadj.set_value(0.0)
+
+        def _reset_while_hidden(self):
+            if self._open:
+                return False
+            if self.entry.get_text():
+                self.entry.set_text("")
+                self._rows_dirty = False
+            elif self._rows_dirty:
+                self._populate("")
+                self._rows_dirty = False
+            else:
+                self._reset_selection_and_scroll()
+            return False
+
+        def _cancel_focus_out_timer(self):
+            if self._focus_out_source_id is not None:
+                try:
+                    GLib.source_remove(self._focus_out_source_id)
+                except Exception:
+                    pass
+                self._focus_out_source_id = None
+
+        def present_at(self, new_anchor="center"):
+            """Show (or re-anchor) the launcher cleanly at new_anchor."""
+            self._cancel_focus_out_timer()
+            self._closing = False
+            self._open = True
+            self._last_pointer_root = None
+
+            self.set_anchor(new_anchor)
+            if self.entry.get_text():
+                self.entry.set_text("")
+                self._rows_dirty = False
+            elif self._rows_dirty:
+                self._populate("")
+                self._rows_dirty = False
+            else:
+                self._reset_selection_and_scroll()
+
+            write_pidfile()
+            if self._backdrop is not None:
+                self._backdrop.destroy()
+                self._backdrop = None
+            if dg is not None:
+                self._backdrop = dg._PanelBackdrop(self.dismiss)
+                self._backdrop.show()
+
+            super().show_all()
+            if LayerShell is None or not LayerShell.is_supported():
+                self._place()
+            self.present()
+            self.entry.grab_focus()
+            self.entry.set_position(-1)
+            Gdk.flush()
+
         def show_all(self):
+            self._closing = False
+            self._open = True
             if self._backdrop is None and dg is not None:
                 self._backdrop = dg._PanelBackdrop(self.dismiss)
             if self._backdrop is not None:
@@ -1112,11 +1416,7 @@ def create_launcher_window(anchor="center", apps=None, palette=None, initial_que
             else:
                 self.count_label.set_text(f"{total} apps")
 
-            if shown > 0:
-                first = self.listbox.get_row_at_index(0)
-                if first is not None:
-                    self.listbox.select_row(first)
-                    self._scroll_row_into_view(first)
+            self._reset_selection_and_scroll()
 
         def _scroll_row_into_view(self, row):
             if row is None:
@@ -1158,9 +1458,10 @@ def create_launcher_window(anchor="center", apps=None, palette=None, initial_que
             if row is None or not hasattr(row, "app"):
                 return
             app = row.app
+            anchor_for_launch = self.anchor
             self.dismiss()
             try:
-                self._launch_fn(app, anchor=self.anchor)
+                self._launch_fn(app, anchor=anchor_for_launch)
             except OSError as err:
                 print(f"app-launcher: failed to launch {app.name}: {err}", file=sys.stderr)
 
@@ -1212,59 +1513,485 @@ def create_launcher_window(anchor="center", apps=None, palette=None, initial_que
             return False
 
         def _on_focus_out(self, *_):
-            if self._closing:
+            if self._closing or not self._open:
                 return False
             # On Wayland the backdrop handles outside clicks; this covers X11 fallback.
             if LayerShell is None or not LayerShell.is_supported():
-                GLib.timeout_add(120, self._close_if_unfocused)
+                self._cancel_focus_out_timer()
+                self._focus_out_source_id = GLib.timeout_add(120, self._close_if_unfocused)
             return False
 
         def _close_if_unfocused(self):
-            if not self._closing and not self.has_toplevel_focus():
+            self._focus_out_source_id = None
+            if not self._closing and self._open and not self.has_toplevel_focus():
                 self.dismiss()
             return False
 
+        def _on_delete_event(self, *_):
+            if self._daemon_mode:
+                self.dismiss()
+                return True
+            return False
+
         def dismiss(self):
+            self._cancel_focus_out_timer()
+            if self._daemon_mode:
+                if not self._open and self._closing:
+                    clear_pidfile()
+                    return
+                self._closing = True
+                self._open = False
+                if self._backdrop is not None:
+                    self._backdrop.destroy()
+                    self._backdrop = None
+                self.hide()
+                clear_pidfile()
+                Gdk.flush()
+                GLib.idle_add(self._reset_while_hidden)
+                if self._on_dismiss is not None:
+                    self._on_dismiss()
+                return
             if self._closing:
                 return
             self._closing = True
+            self._open = False
             self.close()
 
         def _on_destroy(self, *_):
             self._closing = True
+            self._open = False
             if self._backdrop is not None:
                 self._backdrop.destroy()
                 self._backdrop = None
             clear_pidfile()
-            if Gtk.main_level() > 0:
+            if not self._daemon_mode and Gtk.main_level() > 0:
                 Gtk.main_quit()
 
     return AppLauncherWindow()
 
 
+def _write_fifo_reply(path, text):
+    """Non-blocking reply to a client FIFO so a vanished caller never blocks the daemon."""
+    if not path:
+        return
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_NONBLOCK)
+    except OSError:
+        return
+    try:
+        os.write(fd, (text + "\n").encode("utf-8"))
+    except OSError:
+        pass
+    finally:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+
+
+def _install_unix_signal(GLib, sig, callback):
+    try:
+        from gi.repository import GLibUnix
+
+        GLibUnix.signal_add(GLib.PRIORITY_DEFAULT, sig, callback)
+        return
+    except (ImportError, AttributeError):
+        pass
+    if hasattr(GLib, "unix_signal_add"):
+        GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, sig, callback)
+        return
+    signal.signal(sig, lambda *_: GLib.idle_add(callback))
+
+
+def send_daemon_command(command, sock_path=None, timeout=1.0):
+    """Send a single line command to the resident daemon socket and return its reply."""
+    target = sock_path or daemon_socket_path()
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+        sock.settimeout(timeout)
+        sock.connect(target)
+        sock.sendall((command.strip() + "\n").encode("utf-8"))
+        sock.shutdown(socket.SHUT_WR)
+        chunks = []
+        while True:
+            data = sock.recv(1024)
+            if not data:
+                break
+            chunks.append(data)
+    return b"".join(chunks).decode("utf-8", "replace").strip()
+
+
+class LauncherDaemon:
+    """Resident pre-warmed GTK3 launcher daemon serving Unix socket + SIGUSR1 IPC."""
+
+    def __init__(self, initial_anchor="center", open_on_start=False, ready_fifo=None):
+        self.initial_anchor = initial_anchor if initial_anchor in VALID_ANCHORS else "center"
+        self.open_on_start = bool(open_on_start)
+        self.ready_fifo = ready_fifo
+        self._lock_fh = None
+        self._sock = None
+        self._sock_watch_id = None
+        self._shutting_down = False
+        self._colors_path = colors_path()
+        self._colors_sig = None
+        self._apps_sig = None
+        self._icon_cache = {}
+        self.window = None
+
+    def _acquire_single_instance(self):
+        lock_path = daemon_lockfile()
+        self._lock_fh = open(lock_path, "w", encoding="utf-8")
+        try:
+            fcntl.flock(self._lock_fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            self._lock_fh.close()
+            self._lock_fh = None
+            return False
+
+        sock_path = daemon_socket_path()
+        if os.path.exists(sock_path):
+            # Probe whether another daemon is actually listening before removing.
+            try:
+                reply = send_daemon_command("ping", sock_path=sock_path, timeout=0.3)
+                if reply == "pong":
+                    self._lock_fh.close()
+                    self._lock_fh = None
+                    return False
+            except OSError:
+                pass
+            try:
+                os.unlink(sock_path)
+            except OSError:
+                pass
+        return True
+
+    def _bind_socket(self, GLib):
+        sock_path = daemon_socket_path()
+        srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        srv.bind(sock_path)
+        os.chmod(sock_path, 0o600)
+        srv.listen(16)
+        srv.setblocking(False)
+        self._sock = srv
+        self._sock_watch_id = GLib.io_add_watch(
+            srv.fileno(), GLib.IO_IN, self._on_socket_accept
+        )
+
+    def reload_colors(self, force=False):
+        cur_path = colors_path()
+        cur_sig = file_signature(cur_path)
+        if not force and cur_path == self._colors_path and cur_sig == self._colors_sig:
+            return False
+        self._colors_path = cur_path
+        self._colors_sig = cur_sig
+        pal = load_palette(cur_path)
+        if self.window is not None:
+            self.window.set_palette(pal)
+        return True
+
+    def reload_apps(self, force=False):
+        cur_sig = apps_dir_signature()
+        if not force and cur_sig == self._apps_sig:
+            return False
+        self._apps_sig = cur_sig
+        apps = discover_apps()
+        if self.window is not None:
+            self.window.set_apps(apps)
+        return True
+
+    def _open_launcher(self, anchor):
+        dismiss_other_menus()
+        self.reload_colors(force=False)
+        self.reload_apps(force=False)
+        self.window.present_at(anchor)
+        return "opened"
+
+    def handle_command(self, raw_line):
+        parts = raw_line.strip().split()
+        if not parts:
+            return "error empty"
+        action = parts[0].lower()
+        anchor = parts[1] if len(parts) >= 2 and parts[1] in VALID_ANCHORS else "center"
+
+        if action == "ping":
+            return "pong"
+        if action == "status":
+            if self.window is not None and self.window.is_open:
+                return f"open {self.window.anchor}"
+            return "closed"
+        if action == "info":
+            w = self.window
+            payload = {
+                "open": bool(w is not None and w.is_open),
+                "anchor": w.anchor if w is not None else self.initial_anchor,
+                "apps": [a.name for a in w.all_apps] if w is not None else [],
+                "primary": w.palette.get("primary") if w is not None else None,
+                "surface": w.palette.get("surface") if w is not None else None,
+                "width": w._width if w is not None else None,
+                "height": w._height if w is not None else None,
+            }
+            return json.dumps(payload)
+        if action == "dismiss" or action == "close":
+            if self.window is not None and self.window.is_open:
+                self.window.dismiss()
+            return "closed"
+        if action == "open":
+            return self._open_launcher(anchor)
+        if action == "toggle":
+            if self.window is not None and self.window.is_open:
+                self.window.dismiss()
+                return "closed"
+            return self._open_launcher(anchor)
+        if action == "reload":
+            self.reload_colors(force=True)
+            self.reload_apps(force=True)
+            return "ok"
+        if action == "quit":
+            _Gdk, _GdkPixbuf, GLib, _Gtk, _Pango = _import_gtk()
+            GLib.idle_add(self.shutdown)
+            return "ok"
+        return f"error unknown:{action}"
+
+    def _on_socket_accept(self, _fd, _condition):
+        if self._sock is None or self._shutting_down:
+            return False
+        while True:
+            try:
+                conn, _ = self._sock.accept()
+            except OSError as err:
+                if err.errno in (errno.EAGAIN, errno.EWOULDBLOCK):
+                    break
+                break
+            try:
+                conn.settimeout(0.5)
+                raw = conn.recv(4096).decode("utf-8", "replace")
+                reply = self.handle_command(raw)
+                conn.sendall((reply + "\n").encode("utf-8"))
+            except OSError:
+                pass
+            finally:
+                try:
+                    conn.close()
+                except OSError:
+                    pass
+        return True
+
+    def _on_sigusr1(self):
+        cmd_path = daemon_cmdfile()
+        try:
+            with open(cmd_path, encoding="utf-8") as fh:
+                raw = fh.read().strip()
+        except OSError:
+            return True
+        try:
+            os.unlink(cmd_path)
+        except OSError:
+            pass
+        if not raw:
+            return True
+        # Format: "<action> [anchor] [reply_fifo]"
+        tokens = raw.split(None, 2)
+        reply_fifo = ""
+        if len(tokens) == 3:
+            cmd_line = f"{tokens[0]} {tokens[1]}"
+            reply_fifo = tokens[2]
+        elif len(tokens) == 2 and tokens[1].startswith("/"):
+            cmd_line = tokens[0]
+            reply_fifo = tokens[1]
+        else:
+            cmd_line = raw
+        reply = self.handle_command(cmd_line)
+        _write_fifo_reply(reply_fifo, reply)
+        return True
+
+    def _on_sigusr2(self):
+        self.reload_colors(force=True)
+        return True
+
+    def _on_icon_theme_changed(self, *_):
+        self._icon_cache.clear()
+        if self.window is not None:
+            self.window._rows_dirty = True
+            if self.window.is_open:
+                self.window._populate(self.window.entry.get_text())
+                self.window._rows_dirty = False
+
+    def shutdown(self, *_):
+        if self._shutting_down:
+            return False
+        self._shutting_down = True
+        _Gdk, _GdkPixbuf, GLib, Gtk, _Pango = _import_gtk()
+
+        if self._sock_watch_id is not None:
+            try:
+                GLib.source_remove(self._sock_watch_id)
+            except Exception:
+                pass
+            self._sock_watch_id = None
+        if self._sock is not None:
+            try:
+                self._sock.close()
+            except OSError:
+                pass
+            self._sock = None
+        if self.window is not None:
+            try:
+                self.window.dismiss()
+                self.window.destroy()
+            except Exception:
+                pass
+            self.window = None
+
+        clear_pidfile(launcher_pidfile())
+        clear_pidfile(daemon_pidfile())
+        for path in (daemon_socket_path(), daemon_cmdfile()):
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
+        if self._lock_fh is not None:
+            try:
+                fcntl.flock(self._lock_fh.fileno(), fcntl.LOCK_UN)
+                self._lock_fh.close()
+            except OSError:
+                pass
+            self._lock_fh = None
+
+        if Gtk.main_level() > 0:
+            Gtk.main_quit()
+        return False
+
+    def run(self):
+        Gdk, _GdkPixbuf, GLib, Gtk, _Pango = _import_gtk()
+
+        if not self._acquire_single_instance():
+            # Another daemon is already running; if --open was requested, forward via socket.
+            if self.open_on_start:
+                try:
+                    reply = send_daemon_command(f"open {self.initial_anchor}")
+                    _write_fifo_reply(self.ready_fifo, reply)
+                except OSError:
+                    pass
+            else:
+                _write_fifo_reply(self.ready_fifo, "ready")
+            return 0
+
+        try:
+            self._colors_path = colors_path()
+            self._colors_sig = file_signature(self._colors_path)
+            pal = load_palette(self._colors_path)
+
+            self._apps_sig = apps_dir_signature()
+            apps = discover_apps()
+
+            self.window = create_launcher_window(
+                anchor=self.initial_anchor,
+                apps=apps,
+                palette=pal,
+                daemon_mode=True,
+                icon_cache=self._icon_cache,
+            )
+
+            theme = Gtk.IconTheme.get_default()
+            if theme is not None:
+                theme.connect("changed", self._on_icon_theme_changed)
+
+            display = Gdk.Display.get_default()
+            if display is not None:
+                display.connect("closed", self.shutdown)
+
+            self._bind_socket(GLib)
+            write_pidfile(daemon_pidfile())
+
+            _install_unix_signal(GLib, signal.SIGTERM, self.shutdown)
+            _install_unix_signal(GLib, signal.SIGINT, self.shutdown)
+            _install_unix_signal(GLib, signal.SIGUSR1, self._on_sigusr1)
+            _install_unix_signal(GLib, signal.SIGUSR2, self._on_sigusr2)
+
+            if self.open_on_start:
+                reply = self._open_launcher(self.initial_anchor)
+                _write_fifo_reply(self.ready_fifo, reply)
+            else:
+                GLib.idle_add(lambda: (self.window.prewarm_icons(), False)[1])
+                _write_fifo_reply(self.ready_fifo, "ready")
+
+            Gtk.main()
+        finally:
+            self.shutdown()
+        return 0
+
+
+def parse_cli_argv(argv):
+    """Parse CLI flags for app-launcher.py."""
+    anchor, rest = parse_anchor_argv(argv)
+    daemon = False
+    open_on_start = False
+    ready_fifo = None
+    send_cmd = None
+    i = 0
+    while i < len(rest):
+        tok = rest[i]
+        if tok == "--daemon":
+            daemon = True
+            i += 1
+        elif tok == "--open":
+            open_on_start = True
+            i += 1
+        elif tok == "--once":
+            daemon = False
+            i += 1
+        elif tok == "--ready-fifo" and i + 1 < len(rest):
+            ready_fifo = rest[i + 1]
+            i += 2
+        elif tok.startswith("--ready-fifo="):
+            ready_fifo = tok.split("=", 1)[1]
+            i += 1
+        elif tok == "--send":
+            send_cmd = " ".join(rest[i + 1 :])
+            break
+        else:
+            i += 1
+    return {
+        "anchor": anchor,
+        "daemon": daemon,
+        "open_on_start": open_on_start,
+        "ready_fifo": ready_fifo,
+        "send_cmd": send_cmd,
+    }
+
+
 def main(argv=None):
-    anchor, _rest = parse_anchor_argv(sys.argv[1:] if argv is None else argv)
+    opts = parse_cli_argv(sys.argv[1:] if argv is None else argv)
+    if opts["send_cmd"]:
+        try:
+            print(send_daemon_command(opts["send_cmd"]))
+            return 0
+        except OSError as err:
+            print(f"app-launcher.py: daemon not reachable ({err})", file=sys.stderr)
+            return 1
+
     try:
         _Gdk, _GdkPixbuf, GLib, Gtk, _Pango = _import_gtk()
     except (ImportError, ValueError) as err:
         print(f"app-launcher.py: GTK3 is not available ({err})", file=sys.stderr)
         return 1
 
+    if opts["daemon"]:
+        daemon = LauncherDaemon(
+            initial_anchor=opts["anchor"],
+            open_on_start=opts["open_on_start"],
+            ready_fifo=opts["ready_fifo"],
+        )
+        return daemon.run()
+
     write_pidfile()
-    win = create_launcher_window(anchor=anchor)
+    win = create_launcher_window(anchor=opts["anchor"])
 
     def _handle_term(*_):
         GLib.idle_add(win.dismiss)
         return False
 
-    try:
-        from gi.repository import GLibUnix
-
-        GLibUnix.signal_add(GLib.PRIORITY_DEFAULT, signal.SIGTERM, _handle_term)
-        GLibUnix.signal_add(GLib.PRIORITY_DEFAULT, signal.SIGINT, _handle_term)
-    except (ImportError, AttributeError):
-        signal.signal(signal.SIGTERM, lambda *_: GLib.idle_add(win.dismiss))
-        signal.signal(signal.SIGINT, lambda *_: GLib.idle_add(win.dismiss))
+    _install_unix_signal(GLib, signal.SIGTERM, _handle_term)
+    _install_unix_signal(GLib, signal.SIGINT, _handle_term)
 
     win.show_all()
     try:
