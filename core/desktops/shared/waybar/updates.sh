@@ -301,14 +301,20 @@ case ${1:-show} in
   show)    show ;;
   refresh) refresh ;;
   update)
-    # Always a new Ghostty process (#246). Without --gtk-single-instance=false, a Ghostty
-    # that runs in single-instance mode (gtk-single-instance = true, or detect when it
-    # decides the launch is not from a terminal) hands the click to the Ghostty that owns
-    # org.demiarch.float. That request carries no command, so it only brings back the
-    # previous update window waiting at its end prompt and demiarch update never
-    # runs again. The badge is refreshed as soon as demiarch update finishes, and again
-    # when the window goes away, so closing it with Super+Q or the close button (which
-    # skips the read) still refreshes the badge. The EXIT trap runs on that hangup too.
+    # Prefer the native GTK3 updater when a GUI display is present, unless forced to terminal.
+    if [[ -n ${WAYLAND_DISPLAY:-}${DISPLAY:-} && -z ${DEMIARCH_UPDATER_TERMINAL:-} ]]; then
+      if [[ -n ${DEMIARCH_UPDATER_BIN:-} ]]; then
+        exec "$DEMIARCH_UPDATER_BIN"
+      fi
+      _upd_hypr=$(dirname "$(readlink -f "$0")")/../hypr
+      [[ -f $_upd_hypr/demiarch-updater.py ]] || _upd_hypr=${XDG_CONFIG_HOME:-$HOME/.config}/hypr
+      if [[ -f $_upd_hypr/demiarch-updater.py ]] && command -v python3 >/dev/null 2>&1; then
+        exec python3 "$_upd_hypr/demiarch-updater.py"
+      fi
+    fi
+    # Headless / non-GUI / fallback: always a new Ghostty process (#246). Without
+    # --gtk-single-instance=false, a Ghostty in single-instance mode hands the click to the
+    # existing org.demiarch.float window without running demiarch update.
     exec ghostty --class=org.demiarch.float --title="demiArch update" --gtk-single-instance=false -e bash -c \
       'trap '\''"$1" refresh >/dev/null 2>&1 || true'\'' EXIT
        demiarch update

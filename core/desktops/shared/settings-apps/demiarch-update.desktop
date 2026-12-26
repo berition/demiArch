@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Update
+GenericName=Settings
+Comment=Update the system, desktop, and vetted AUR packages
+Icon=system-software-update
+Exec=bash -c "exec ~/.config/hypr/settings.sh launch update"
+Keywords=settings;update;updater;upgrade;packages;system;
+Categories=Settings;DesktopSettings;
+StartupNotify=false
+X-demiArch-Action=updater.sh
+X-demiArch-Order=40

@@ -117,7 +117,7 @@ hl.window_rule({
 -- Password prompts stay on top and keep the keyboard.
 hl.window_rule({
   name = "password-prompts",
-  match = { class = "^(hyprpolkitagent|org.hyprland.polkitagent|.*polkit.*|pinentry-.*|gcr-prompter)$" },
+  match = { class = "^(hyprpolkitagent|org.hyprland.polkitagent|.*polkit.*|pinentry-.*|gcr-prompter|demiarch-updater-askpass)$" },
   float = true,
   center = true,
   pin = true,
@@ -133,6 +133,14 @@ hl.window_rule({
   float = true,
   center = true,
   size = { "monitor_w*0.45", "monitor_h*0.55" },
+  tag = "+no-place",
+})
+-- Native GTK3 updater window: floats centered cleanly without cascading.
+hl.window_rule({
+  name = "demiarch-updater",
+  match = { class = "^demiarch-updater$" },
+  float = true,
+  center = true,
   tag = "+no-place",
 })
 -- Fallback placement when a bar panel cannot use layer-shell: flush in the true corner.
