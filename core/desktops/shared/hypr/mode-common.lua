@@ -555,7 +555,15 @@ if hl.get_config("plugin.hyprbars.bar_height") ~= nil then
       ["hyprbars:no_bar"] = true })
     hl.window_rule({ name = "floating-no-bar-pip", match = { title = "^Picture-in-Picture$" }, ["hyprbars:no_bar"] = true })
   else
-    hl.config({ plugin = { hyprbars = { enabled = false } } })
+    -- plugin:hyprbars:enabled is a bool and Lua false is accepted, but on the live desktop the
+    -- bars kept drawing (outside the border, since bar_precedence_over_border stayed at its
+    -- default false) when this branch only set enabled = false (#411). Hide every bar with a
+    -- catch-all hyprbars:no_bar rule instead: a reload reapplies window rules to open windows
+    -- and hyprbars re-reads the rule in updateRules(), and new windows get it when they map.
+    -- A rule with no match never matches in Hyprland 0.57.2, so match every class.
+    hl.config({ plugin = { hyprbars = { enabled = false, bar_precedence_over_border = true } } })
+    hl.window_rule({ name = "demiarch-hyprbars-disabled", match = { class = ".*" },
+      ["hyprbars:no_bar"] = true })
   end
 end
 
