@@ -1096,6 +1096,69 @@ PY
     '[[ $wait_ui_rc == 0 ]] && grep -qx ok "$work/wait-ui.out" && ! grep -qE "Gtk-CRITICAL|Gdk-CRITICAL|Traceback" "$work/wait-ui.err"'
 fi
 
+
+# Startup app cards list "Wait on login" above the "Open on" / "Remove" row, so the wait
+# toggle at the bottom of one card is not next to the enable toggle of the next card.
+if command -v xvfb-run >/dev/null && python3 -c 'import gi; gi.require_version("Gtk", "3.0")' 2>/dev/null; then
+  xvfb-run -a python3 - "$hypr" <<'PY' > "$work/row-order.out" 2>"$work/row-order.err"
+import importlib.util, sys
+hypr = sys.argv[1]
+sys.path.insert(0, hypr)
+import gi
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gtk
+import demiarch_gtk as dg
+spec = importlib.util.spec_from_file_location("startup_settings", hypr + "/startup-settings.py")
+ss = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(ss)
+dg.init()
+win = ss.StartupSettings(dg, Gtk)
+
+def walk(w):
+    yield w
+    if isinstance(w, Gtk.Container):
+        for c in w.get_children():
+            yield from walk(c)
+
+def row_index(card, pred):
+    for i, child in enumerate(card.get_children()):
+        if any(pred(w) for w in walk(child)):
+            return i
+    return None
+
+def is_label(text):
+    return lambda w: isinstance(w, Gtk.Label) and w.get_text() == text
+
+def is_button(text):
+    return lambda w: isinstance(w, Gtk.Button) and w.get_label() == text
+
+app_cards = [c for c in win.apps_list.get_children()
+             if c.get_style_context().has_class("demiarch-card")]
+assert len(app_cards) >= 2, f"expected several app cards, got {len(app_cards)}"
+for card in app_cards:
+    kids = card.get_children()
+    head = row_index(card, lambda w: isinstance(w, Gtk.Switch))
+    wait = row_index(card, is_label("Wait on login"))
+    open_on = row_index(card, is_label("Open on"))
+    remove = row_index(card, is_button("Remove"))
+    assert None not in (head, wait, open_on, remove), (head, wait, open_on, remove)
+    assert head < wait, f"enable toggle row {head} should be above Wait on login row {wait}"
+    assert wait < open_on, f"Wait on login row {wait} should be above Open on row {open_on}"
+    assert open_on == remove, "Open on and Remove should share one row"
+    assert open_on == len(kids) - 1, "Open on / Remove should be the last row of an app card"
+
+for card in win.commands_list.get_children():
+    if not card.get_style_context().has_class("demiarch-card"):
+        continue
+    assert row_index(card, is_label("Wait on login")) is None, "command card gained Wait on login"
+    open_on = row_index(card, is_label("Open on"))
+    assert open_on == 1, f"command card Open on row moved to {open_on}"
+print("ok", len(app_cards))
+PY
+  row_order_rc=$?
+  check "card row order: app cards put Wait on login above the Open on / Remove row" \
+    '[[ $row_order_rc == 0 ]] && grep -q "^ok " "$work/row-order.out" && ! grep -qE "Gtk-CRITICAL|Gdk-CRITICAL|Traceback" "$work/row-order.err"'
+fi
 echo
 echo "$passed passed, $failed failed"
 (( failed == 0 ))
