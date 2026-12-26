@@ -41,6 +41,9 @@ hl.on("hyprland.start", function()
   -- Global app menu registrar and Hyprland watcher, before the bar reads its menu slots.
   hl.exec_cmd(home .. "/.config/waybar/appmenu.py daemon")
   hl.exec_cmd(home .. "/.config/hypr/bar.sh start")
+  -- Pre-warm the resident app launcher daemon, so the first open of the drawer is instant
+  -- (launcher.sh --daemon; does nothing when the daemon is already running).
+  hl.exec_cmd(home .. "/.config/hypr/launcher.sh --daemon")
   -- Blur and dim behind the bars while a rofi menu is open (#29, rofi-backdrop.py).
   hl.exec_cmd(home .. "/.config/hypr/rofi-backdrop.sh")
   hl.exec_cmd("nm-applet --indicator")
