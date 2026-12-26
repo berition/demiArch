@@ -1699,6 +1699,11 @@ check "screensaver terminal: no scrollbar and no scrollback, normal terminal con
 # and focused, the cursor is restored on exit, and mouse movement ends it (mocked).
 check "screensaver with rofi, fullscreen, cursor restore and mouse dismiss (mocked)" \
   bash "$repo/tests/test-screensaver-rofi-280.sh"
+# Screensaver always floating (demiArch #379): the screensaver window rule floats the
+# screensaver in both modes, and start, preview and run float every screensaver window before
+# making it fullscreen, so closing it does not reflow tiled windows in Tiling mode (mocked).
+check "screensaver always floating, so tiled windows do not reflow (mocked)" \
+  bash "$repo/tests/test-screensaver-float-379.sh"
 # Startup manager (demiArch #162): the Startup settings app in the registry, the command line
 # and saved list, launching each item onto its chosen workspace, the dry run, and the last action.
 check "startup manager: command line, saved items, workspace launch, dry run and hub entry (mocked)" \
