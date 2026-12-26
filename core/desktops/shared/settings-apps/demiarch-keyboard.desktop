@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Keyboard
+GenericName=Settings
+Comment=Swap Caps Lock and the Super (Windows) keys
+Icon=input-keyboard
+Exec=bash -c "exec ~/.config/hypr/settings.sh launch keyboard"
+Keywords=settings;keyboard;caps;capslock;super;windows;swap;keys;ergonomics;
+Categories=Settings;DesktopSettings;
+StartupNotify=false
+X-demiArch-Action=keyboard.sh
+X-demiArch-Order=27

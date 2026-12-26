@@ -298,6 +298,85 @@ local function layout_group(prefix)
   return group
 end
 
+-- Swap Caps Lock and Super (#388, Settings -> Keyboard): saved in
+-- ~/.config/demiarch/caps-super-swap (on or off; default off). xkeyboard-config has no option
+-- that swaps the two keys (caps:super only makes Caps Lock an extra Super), so when it is on,
+-- caps-super-swap.py builds a keymap from the keyboard settings in effect, with the Caps Lock
+-- key and the Super keys exchanged, and Hyprland loads it through input:kb_file. Other
+-- kb_options are compiled into that keymap, so they stay in effect. Off sets no kb_file.
+local function saved_caps_super_swap()
+  local cfg = os.getenv("XDG_CONFIG_HOME")
+  if cfg == nil or cfg == "" then cfg = home .. "/.config" end
+  local dir = cfg .. "/demiarch"
+  local path = dir .. "/caps-super-swap"
+  local function is_symlink(p)
+    return os.execute("[ -L " .. "'" .. p:gsub("'", "'\\''") .. "'" .. " ]") == true
+  end
+  if is_symlink(dir) or is_symlink(path) then return false end
+  local value = nil
+  local f = io.open(path, "r")
+  if f ~= nil then
+    -- A directory (or unreadable file) at the path falls back to off.
+    local ok, line = pcall(function() return f:read("*l") end)
+    f:close()
+    if ok and line ~= nil then value = line:match("^%s*(%S*)") end
+  end
+  if value == nil then return false end
+  value = value:lower()
+  return value == "on" or value == "true" or value == "yes" or value == "1"
+    or value == "enabled"
+end
+
+-- The keyboard settings in effect: kb_layout from input.lua (the hardware keymap), plus any
+-- kb_* a person set in the hardware layer or in display.lua, which is loaded after it.
+local function keyboard_settings()
+  local kb = { layout = "us" }
+  local cfg = os.getenv("XDG_CONFIG_HOME")
+  if cfg == nil or cfg == "" then cfg = home .. "/.config" end
+  for _, name in ipairs({ "hardware.lua", "display.lua" }) do
+    local f = io.open(cfg .. "/hypr/" .. name, "r")
+    if f ~= nil then
+      local read_ok, text = pcall(function() return f:read("*a") end)
+      f:close()
+      if read_ok and text ~= nil then
+        -- The hardware layer returns the console keymap, which input.lua uses as kb_layout.
+        if name == "hardware.lua" then
+          local km = text:match("\n%s*keymap%s*=%s*[\"']([^\"']+)[\"']")
+          if km ~= nil then kb.layout = km end
+        end
+        for line in (text .. "\n"):gmatch("([^\n]*)\n") do
+          if line:match("^%s*%-%-") == nil then
+            for key, value in line:gmatch("kb_(%a+)%s*=%s*[\"']([^\"']*)[\"']") do
+              if key == "layout" or key == "variant" or key == "model" or key == "rules"
+                or key == "options" or key == "file" then
+                kb[key] = value
+              end
+            end
+          end
+        end
+      end
+    end
+  end
+  return kb
+end
+
+local caps_super_keymap = nil
+if saved_caps_super_swap() then
+  local kb = keyboard_settings()
+  local script = hypr .. "caps-super-swap.py"
+  local function q(v) return "'" .. tostring(v or ""):gsub("'", "'\\''") .. "'" end
+  local cmd = "python3 " .. q(script) .. " render --layout " .. q(kb.layout)
+    .. " --variant " .. q(kb.variant) .. " --model " .. q(kb.model)
+    .. " --rules " .. q(kb.rules) .. " --options " .. q(kb.options)
+    .. " --kb-file " .. q(kb.file) .. " 2>/dev/null"
+  local pipe = io.popen(cmd, "r")
+  if pipe ~= nil then
+    local out = pipe:read("*l")
+    pipe:close()
+    if out ~= nil and out ~= "" then caps_super_keymap = out end
+  end
+end
+
 -- ── Shared layout, focus and input behavior ───────────────────────────────────────────────
 hl.config({
   -- Layout (#386): dwindle by default, or the layout and options saved in
@@ -315,7 +394,7 @@ hl.config({
   -- Focus on hover (#274, Settings -> Windows): hover-focus (1) in the modes the setting
   -- names, click-to-focus (2) in the others. Default tiling: hover-focus in Tiling mode,
   -- click-to-focus in Floating mode. Read again on every reload, so a mode switch applies it.
-  input = { follow_mouse = follow_mouse },
+  input = { follow_mouse = follow_mouse, kb_file = caps_super_keymap },
   -- Hide cursor while typing; only the mouse (and Super+H/J/K/L below) moves the cursor, so
   -- taskbar clicks, Alt+Tab and other focus changes never warp it.
   cursor = {
