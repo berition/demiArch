@@ -184,49 +184,66 @@ refresh() {
   pkill -RTMIN+8 -f "demiarch-bar\.py run" 2>/dev/null || pkill -RTMIN+8 -x waybar 2>/dev/null || true
 }
 
-# menu [--anchor CORNER]: the right-click menu (demiArch #182). A rofi dmenu in the launcher's
-# theme, like the power menu, flush in the bottom-right corner over the bar by default (the
+# menu [--anchor CORNER]: the right-click menu (demiArch #182). A native GTK3 +
+# gtk-layer-shell menu (demiarch_menu.py), flush in the bottom-right corner by default (the
 # update badge sits there). It is a toggle: a second right click while it is open closes it.
-# An open app drawer or other rofi menu is replaced by it.
 menu() {
-  local uid hypr choice
-  uid=$(id -u)
+  local hypr menu_py menu_anchor=southeast dry_run=0 as_json=0 choice
+  local -a margs=()
   # The hypr scripts sit next to this folder in the toolbox (shared/waybar, shared/hypr).
   hypr=$(dirname "$(readlink -f "$0")")/../hypr
-  [[ -f $hypr/rofi-anchor.sh ]] || hypr=${XDG_CONFIG_HOME:-$HOME/.config}/hypr
+  [[ -f $hypr/demiarch_menu.py ]] || hypr=${XDG_CONFIG_HOME:-$HOME/.config}/hypr
+  menu_py=$hypr/demiarch_menu.py
 
-  # shellcheck source=core/desktops/shared/hypr/rofi-anchor.sh
-  source "$hypr/rofi-anchor.sh"
-  rofi_anchor_take --anchor southeast "$@"
+  while (( $# )); do
+    case $1 in
+      --anchor|--corner)
+        menu_anchor=${2:-southeast}; shift 2 2>/dev/null || shift $# ;;
+      --anchor=*|--corner=*)
+        menu_anchor=${1#*=}; shift ;;
+      --dry-run)
+        dry_run=1; shift ;;
+      --json)
+        as_json=1; shift ;;
+      *)
+        shift ;;
+    esac
+  done
 
-  command -v rofi >/dev/null || { echo "updates.sh: rofi is not installed" >&2; return 1; }
+  local spec
+  spec='[
+    {"id": "releases", "label": "Releases",       "icon": "web-browser"},
+    {"id": "channel",  "label": "Update channel", "icon": "system-software-update"}
+  ]'
 
-  exec 9>"${XDG_RUNTIME_DIR:-/tmp}/demiarch-launcher.$uid.lock"
-  flock -n 9 || exit 0
-  if "$hypr/launcher.sh" running "-dmenu -p Updates"; then
-    pkill -u "$uid" -x rofi 2>/dev/null
-    exit 0
+  margs=(run --menu-id updates --title Updates --anchor "$menu_anchor" --width 260 --no-search --output id --stdin-format json)
+  (( dry_run )) && margs+=(--dry-run)
+  (( as_json )) && margs+=(--json)
+
+  if (( dry_run )); then
+    if [[ -n ${DEMIARCH_MENU_BIN:-} ]]; then
+      printf '%s\n' "$spec" | "$DEMIARCH_MENU_BIN" "${margs[@]}"
+    else
+      printf '%s\n' "$spec" | python3 "$menu_py" "${margs[@]}"
+    fi
+    return $?
   fi
-  pkill -u "$uid" -x rofi 2>/dev/null
-  exec 9>&-
 
-  "$hypr/rofi-backdrop.sh"  # blur and dim behind the bars while rofi is open (#29)
-  rofi_anchor_theme
-
-  # -format i gives the row number, so the labels never have to be matched back.
-  choice=$(printf '%s\n' "Releases" "Update channel" \
-    | rofi -dmenu -p Updates -no-custom -i -format i "${rofi_anchor_args[@]}" \
-        -theme-str 'window { width: 280px; height: 0px; } listview { lines: 2; fixed-height: false; } inputbar { children: [ prompt, entry ]; spacing: 8px; } prompt { text-color: @primary; } entry { placeholder: ""; }' "${rofi_anchor_late_args[@]}") || exit 0
+  if [[ -n ${DEMIARCH_MENU_BIN:-} ]]; then
+    choice=$(printf '%s\n' "$spec" | "$DEMIARCH_MENU_BIN" "${margs[@]}") || return 0
+  else
+    choice=$(printf '%s\n' "$spec" | python3 "$menu_py" "${margs[@]}") || return 0
+  fi
+  [[ -n $choice ]] || return 0
 
   case $choice in
-    0) exec xdg-open "$releases_page" ;;
-    1) # Keep the rofi backdrop up until the Update channel menu is open (#196).
-       : > "${XDG_RUNTIME_DIR:-/tmp}/demiarch-rofi-handoff.$(id -u)"
-       if [[ $rofi_anchor != center ]]; then
-         exec "$hypr/channel.sh" --anchor "$rofi_anchor"
-       else
-         exec "$hypr/channel.sh"
-       fi ;;
+    releases|0) exec xdg-open "$releases_page" ;;
+    channel|1)
+      if [[ $menu_anchor != center ]]; then
+        exec "$hypr/channel.sh" --anchor "$menu_anchor"
+      else
+        exec "$hypr/channel.sh"
+      fi ;;
   esac
 }
 

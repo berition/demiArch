@@ -259,29 +259,32 @@ no_reload_when_stopped() {
 check "set: with swaync not running, nothing is reloaded or started" no_reload_when_stopped
 
 # ── rofi menu ────────────────────────────────────────────────────────────────────────────
-menu_choice() {
-  run set bottom-right >/dev/null
-  : > "$mock/rofi-args"
-  : > "$work/run/demiarch-rofi-handoff.$(id -u)"
-  ROFI_ANSWER=3 run --anchor northwest >/dev/null || return 1
-  grep -q -- '-p Notifications: bottom-right' "$mock/rofi-args" || return 1
-  grep -q 'location: northwest' "$mock/rofi-args" || return 1
-  grep -q '^bottom-right .*(current)$' "$mock/rofi-rows" || return 1
-  [[ $(wc -l < "$mock/rofi-rows") == 6 ]] || return 1
-  [[ $(sed -n 4p "$mock/rofi-rows") == top-left* ]] || return 1
-  [[ ! -e $work/run/demiarch-rofi-handoff.$(id -u) ]] || return 1
+menu_lists_marks_and_saves() {
+  cat > "$work/bin/mock-menu" <<'MOCK'
+#!/usr/bin/env bash
+printf '%s\n' "$*" > "$MOCK/menu-args"
+cat > "$MOCK/menu-rows"
+[[ -n ${MENU_ANSWER:-} ]] || exit 1
+printf '%s\n' "$MENU_ANSWER"
+MOCK
+  chmod +x "$work/bin/mock-menu"
+  run set bottom-right >/dev/null || return 1
+  : > "$mock/menu-args"
+  DEMIARCH_MENU_BIN="$work/bin/mock-menu" MENU_ANSWER=top-left run --anchor northwest >/dev/null || return 1
+  grep -q -- '--menu-id notifications --title Notifications --subtitle bottom-right --anchor northwest' "$mock/menu-args" || return 1
+  grep -q $'^bottom-right\tbottom-right\t.*\tcurrent$' "$mock/menu-rows" || return 1
+  [[ $(wc -l < "$mock/menu-rows") == 6 ]] || return 1
+  [[ $(sed -n 4p "$mock/menu-rows") == top-left* ]] || return 1
   [[ $(run get) == top-left ]]
 }
-check "menu: lists the six positions, marks the current one, anchors to the corner, cleans the handoff, saves the choice" menu_choice
+check "menu: lists the six positions, marks the current one, anchors to the corner, and saves the choice" menu_lists_marks_and_saves
 
-menu_escape() {
-  run set bottom-right >/dev/null
-  run >/dev/null || return 1
-  [[ $(run get) == bottom-right ]]
+menu_escape_changes_nothing() {
+  DEMIARCH_MENU_BIN="$work/bin/mock-menu" MENU_ANSWER='' run >/dev/null || return 1
+  [[ $(run get) == top-left ]]
 }
-check "menu: Escape changes nothing" menu_escape
+check "menu: Escape changes nothing" menu_escape_changes_nothing
 
-# ── wiring ───────────────────────────────────────────────────────────────────────────────
 wiring() {
   local d
   [[ -x $script ]] || return 1
@@ -290,8 +293,7 @@ wiring() {
   done
   grep -q 'notifications.sh start' "$shared/hypr/autostart.lua" || return 1
   ! grep -q 'hl.exec_cmd("swaync")' "$shared/hypr/autostart.lua" || return 1
-  grep -q '${words\[0\]} == notifications.sh' "$shared/hypr/settings.sh" || return 1
-  grep -q '${words\[0\]##\*/} == notifications.sh' "$shared/hypr/settings.sh"
+  grep -qF '${words[0]} == notifications.sh' "$shared/hypr/settings.sh"
 }
 check "wiring: linked in both profiles, started by autostart, anchored and handed off by the Settings Hub" wiring
 

@@ -205,13 +205,23 @@ check "titlebars.sh set rejects invalid values" tb_reject_invalid
 
 tb_menu_works() {
   : > "$tb_log"
-  : > "$tb_run/demiarch-rofi-handoff.$(id -u)"
-  printf '2
-' > "$work/rofi-answer"  # index 2 = both (floating, tiling, both, never)
-  run_tb --anchor northwest >/dev/null
-  grep -q "^floating " "$work/rofi-rows"     && grep -q "^tiling " "$work/rofi-rows"     && grep -q "^both " "$work/rofi-rows"     && grep -q "^never .*(current)" "$work/rofi-rows"     && [[ ! -e $tb_run/demiarch-rofi-handoff.$(id -u) && $(run_tb current) == both ]]     && grep -qx "hyprctl reload" "$tb_log"
+  cat > "$work/mock-menu" <<'MOCK'
+#!/usr/bin/env bash
+printf '%s\n' "$*" > "$WORK_DIR/menu-args"
+cat > "$WORK_DIR/menu-rows"
+printf 'both\n'
+MOCK
+  chmod +x "$work/mock-menu"
+  WORK_DIR="$work" DEMIARCH_MENU_BIN="$work/mock-menu" run_tb --anchor northwest >/dev/null
+  grep -q -- "--menu-id titlebars --title Title bars --subtitle never --anchor northwest" "$work/menu-args" \
+    && grep -q $'^floating\t' "$work/menu-rows" \
+    && grep -q $'^tiling\t' "$work/menu-rows" \
+    && grep -q $'^both\t' "$work/menu-rows" \
+    && grep -q $'^never\t.*\tcurrent$' "$work/menu-rows" \
+    && [[ $(run_tb current) == both ]] \
+    && grep -qx "hyprctl reload" "$tb_log"
 }
-check "titlebars.sh menu lists all four options with (current), anchors, cleans handoff, and saves choice" tb_menu_works
+check "titlebars.sh menu lists all four options with current badge, anchors, and saves choice" tb_menu_works
 
 # ── 3. Settings Hub integration (anchor + handoff + profile links) ──────────────────────
 profiles_link_titlebars() {

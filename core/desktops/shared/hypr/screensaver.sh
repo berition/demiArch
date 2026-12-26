@@ -291,7 +291,7 @@ rofi_pids() {
     pgrep -u "$uid" -x rofi 2>/dev/null
     layers=$(hyprctl layers -j 2>/dev/null)
     if [[ -n $layers ]]; then
-      for pid in $(jq -r '.. | objects | select(.namespace? == "rofi") | .pid // empty' <<< "$layers" 2>/dev/null); do
+      for pid in $(jq -r '.. | objects | select(.namespace? == "rofi" or .namespace? == "demiarch-menu") | .pid // empty' <<< "$layers" 2>/dev/null); do
         [[ $pid =~ ^[0-9]+$ ]] && (( pid > 1 )) && [[ $(stat -c %u "/proc/$pid" 2>/dev/null) == "$uid" ]] && echo "$pid"
       done
     fi
@@ -329,6 +329,9 @@ wait_rofi_gone() {
 # open, and wait until it is gone. SIGTERM first; if rofi is still there after about 0.5 s,
 # SIGKILL, and wait again (#239, #280).
 close_rofi() {
+  if [[ -f $here/demiarch_menu.py ]] && command -v python3 >/dev/null 2>&1; then
+    python3 "$here/demiarch_menu.py" close >/dev/null 2>&1 || true
+  fi
   rofi_open || return 0
   signal_rofi TERM
   wait_rofi_gone 10 && return 0

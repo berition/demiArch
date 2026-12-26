@@ -1,24 +1,23 @@
 #!/usr/bin/env bash
-# The dA Settings Hub (the dA button in the top-left panel; demiArch #34). A launcher-style
-# rofi dmenu in the launcher's theme, like the power menu: a click outside it closes it. It
-# lists every built-in demiArch settings app from the shared registry, with its icon, and
-# typing filters the list by name, description and keywords.
+# The dA Settings Hub (the dA button in the top-left panel; demiArch #34). A native GTK3 +
+# gtk-layer-shell menu (demiarch_menu.py): a click outside or Esc closes it, and typing
+# filters the list by name, description and keywords.
 #
-#   settings.sh            the Settings Hub
-#   settings.sh list       the registered settings apps, one per line:
-#                          ID<TAB>NAME<TAB>COMMENT<TAB>ICON<TAB>KEYWORDS
-#   settings.sh launch ID  start one registered settings app (its X-demiArch-Action)
-#   settings.sh --anchor northwest
-#                          the Settings Hub flush in that true screen corner, over the bar (the bar's dA
-#                          button, demiArch #51). Without --anchor it opens centred.
+#   settings.sh                    the Settings Hub, centred
+#   settings.sh list               the registered settings apps, one per line:
+#                                  ID<TAB>NAME<TAB>COMMENT<TAB>ICON<TAB>KEYWORDS
+#   settings.sh launch ID          start one registered settings app (its X-demiArch-Action)
+#   settings.sh --anchor northwest the Settings Hub flush in that screen corner (the bar's dA button)
+#   settings.sh --corner top-left  alias for --anchor northwest
+#   settings.sh --dry-run [--json] validate menu spec and placement without opening a window
+#   settings.sh status [--json]    show active menu state and last action
+#   settings.sh last [--json]      show the last recorded menu action
 #
 # The registry is the folder settings-apps/ next to this script's folder in the toolbox
 # (core/desktops/shared/settings-apps/): one freedesktop .desktop file per settings app,
 # demiarch-ID.desktop. The same files are linked into ~/.local/share/applications by
-# "demiarch converge", so the main app launcher (rofi drun) lists them too (demiArch #33).
+# "demiarch converge", so the main app launcher lists them too (demiArch #33).
 # Their Exec line calls "settings.sh launch ID", so both places start an app the same way.
-# To add a settings app (for example the Wallpaper Manager, demiArch #32), add one
-# demiarch-ID.desktop file there with an X-demiArch-Action, and the next converge links it into place.
 #
 # X-demiArch-Action is what the app runs: "keys" shows the cheatsheet, anything else is a
 # command whose first word is looked for next to this script (display.sh). X-demiArch-Order
@@ -30,7 +29,15 @@ here=$(dirname "$(readlink -f "$0")")
 # installed mode is linked. Resolving the link would land in shared/hypr, which has none.
 invoked=$(cd "$(dirname "$0")" && pwd)
 registry=$(dirname "$here")/settings-apps
-uid=$(id -u)
+menu_py=$here/demiarch_menu.py
+
+run_menu() {
+  if [[ -n ${DEMIARCH_MENU_BIN:-} ]]; then
+    "$DEMIARCH_MENU_BIN" "$@"
+  else
+    python3 "$menu_py" "$@"
+  fi
+}
 
 notify() { command -v notify-send >/dev/null && notify-send -a demiArch "Settings" "$1" 2>/dev/null; return 0; }
 
@@ -73,8 +80,7 @@ list_apps() {
     [[ -n $id ]] || continue
     file=$(registry_file "$id")
     printf '%s	%s	%s	%s	%s
-' "$id" "$(entry_get "$file" Name)" \
-      "$(entry_get "$file" Comment)" "$(entry_get "$file" Icon)" "$(entry_get "$file" Keywords)"
+' "$id" "$(entry_get "$file" Name)"       "$(entry_get "$file" Comment)" "$(entry_get "$file" Icon)" "$(entry_get "$file" Keywords)"
   done < <(registry_ids)
 }
 
@@ -93,79 +99,74 @@ launch_app() {
   esac
   local -a words
   read -ra words <<< "$action"
-  # The Update channel menu is a rofi too, so it opens in the corner this hub (or the app
-  # drawer that started this launch) opened in (#167). Other settings apps are not rofi menus.
-  if [[ ( ${words[0]} == channel.sh || ${words[0]} == windows.sh || ${words[0]} == titlebars.sh || ${words[0]} == notifications.sh ) && $rofi_anchor != center ]]; then
-    words+=(--anchor "$rofi_anchor")
+  # Submenus inherit the corner this hub (or the app drawer that started this launch) opened in (#167).
+  if [[ ( ${words[0]} == channel.sh || ${words[0]} == windows.sh || ${words[0]} == titlebars.sh || ${words[0]} == notifications.sh ) && $menu_anchor != center ]]; then
+    words+=(--anchor "$menu_anchor")
   fi
   [[ ${words[0]} == /* || ! -e $here/${words[0]} ]] || words[0]=$here/${words[0]}
-  # Keep the rofi backdrop up while the Update channel menu replaces this rofi menu, so the
-  # blur and dim do not drop for a moment between the two (#196).
-  if [[ ${words[0]##*/} == channel.sh || ${words[0]##*/} == windows.sh || ${words[0]##*/} == titlebars.sh || ${words[0]##*/} == notifications.sh ]]; then
-    : > "${XDG_RUNTIME_DIR:-/tmp}/demiarch-rofi-handoff.$uid"
-  fi
   exec "${words[@]}"
 }
 
-# --anchor CORNER (the bar's dA button) opens the hub in that corner; none means centred.
-# shellcheck source=core/desktops/shared/hypr/rofi-anchor.sh
-source "$here/rofi-anchor.sh"
-rofi_anchor_take "$@"
-set -- "${rofi_anchor_rest[@]}"
+# Parse --anchor / --corner, --dry-run, --json while preserving positional subcommands.
+menu_anchor=center
+dry_run=0
+as_json=0
+declare -a rest=()
+while (( $# )); do
+  case $1 in
+    --anchor|--corner)
+      menu_anchor=${2:-center}; shift 2 2>/dev/null || shift $# ;;
+    --anchor=*|--corner=*)
+      menu_anchor=${1#*=}; shift ;;
+    --dry-run)
+      dry_run=1; shift ;;
+    --json)
+      as_json=1; shift ;;
+    *)
+      rest+=("$1"); shift ;;
+  esac
+done
+set -- "${rest[@]}"
 
 case ${1:-hub} in
   list)   list_apps; exit ;;
   launch)
-    # Started by the app drawer through the desktop entry: the drawer left its corner in
-    # DEMIARCH_ROFI_ANCHOR (#167).
-    if [[ $rofi_anchor == center && -n ${DEMIARCH_ROFI_ANCHOR:-} ]]; then
-      rofi_anchor_take --anchor "$DEMIARCH_ROFI_ANCHOR"
+    if [[ $menu_anchor == center && -n ${DEMIARCH_ROFI_ANCHOR:-} ]]; then
+      menu_anchor=$DEMIARCH_ROFI_ANCHOR
     fi
     launch_app "${2:-}"; exit ;;
+  status)
+    extra=()
+    (( as_json )) && extra+=(--json)
+    run_menu status "${extra[@]}"; exit $? ;;
+  last)
+    extra=()
+    (( as_json )) && extra+=(--json)
+    run_menu last "${extra[@]}"; exit $? ;;
   hub)    ;;
   -h|--help) sed -n '2,/^set /{ /^#/s/^# \{0,1\}//p }' "$0"; exit 0 ;;
-  *) echo "settings.sh: unknown option $1 (hub, list, launch ID)" >&2; exit 1 ;;
+  *) echo "settings.sh: unknown option $1 (hub, list, launch ID, status, last)" >&2; exit 1 ;;
 esac
 
-exec 9>"${XDG_RUNTIME_DIR:-/tmp}/demiarch-launcher.$uid.lock"
-flock -n 9 || exit 0
-
-if "$here/launcher.sh" running "-dmenu -p Settings"; then
-  pkill -u "$uid" -x rofi 2>/dev/null
-  exit 0
-fi
-# An open app drawer or power menu (rofi) is replaced by the Settings Hub.
-pkill -u "$uid" -x rofi 2>/dev/null
-exec 9>&-
-
-"$here/rofi-backdrop.sh"  # blur and dim behind the bars while rofi is open (#29)
-rofi_anchor_theme
-
-# One row per app: the name, shown with its icon (rofi's dmenu icon protocol).
-declare -a ids=()
-rows=()
+declare -a ids=() rows=()
 while IFS=$'\t' read -r id name comment icon keywords; do
   [[ -n $id ]] || continue
   ids+=("$id")
-  # The description follows the name; the keywords are searchable but not shown (meta).
-  label=$name
-  [[ -z $comment ]] || label="$name   $comment"
-  keywords=${keywords//;/,}
-  keywords=${keywords//\\/}
-  rows+=("$label\0icon\x1f${icon:-applications-system}\x1fmeta\x1f$keywords")
+  keywords=${keywords//;/ }
+  rows+=("$id"$'\t'"$name"$'\t'"$comment"$'\t'"${icon:-applications-system}"$'\t'"$keywords")
 done < <(list_apps)
 
 (( ${#ids[@]} )) || { notify "No settings apps are registered"; exit 0; }
 
-lines=${#ids[@]}
-(( lines > 8 )) && lines=8
-# -format i gives the row number, so names never have to be matched back. The window is the
-# hub's own box (420px wide, sized to the rows), as on the power menu, so a click outside it
-# closes the hub (#29).
-index=$(printf '%b\n' "${rows[@]}" \
-  | rofi -dmenu -i -no-custom -show-icons -format i -p Settings \
-      "${rofi_anchor_args[@]}" \
-      -theme-str "window { width: 420px; height: 0px; } listview { lines: $lines; fixed-height: false; } inputbar { children: [ prompt, entry ]; spacing: 8px; } prompt { text-color: @primary; } entry { placeholder: \"Search settings\"; }" "${rofi_anchor_late_args[@]}") || exit 0
+args=(run --menu-id settings --title Settings --anchor "$menu_anchor" --width 420 --search --placeholder "Search settings" --output id --stdin-format tsv)
+(( dry_run )) && args+=(--dry-run)
+(( as_json )) && args+=(--json)
 
-[[ $index =~ ^[0-9]+$ && $index -lt ${#ids[@]} ]] || exit 0
-launch_app "${ids[$index]}"
+if (( dry_run )); then
+  printf '%s\n' "${rows[@]}" | run_menu "${args[@]}"
+  exit $?
+fi
+
+pick=$(printf '%s\n' "${rows[@]}" | run_menu "${args[@]}") || exit 0
+[[ -n $pick ]] || exit 0
+launch_app "$pick"

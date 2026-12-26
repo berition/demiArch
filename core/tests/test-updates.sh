@@ -190,53 +190,49 @@ check "the bar's right click opens the updates menu in the bottom-right corner" 
 lay=$work/layout
 mkdir -p "$lay/waybar" "$lay/hypr" "$work/run"
 cp "$script" "$lay/waybar/updates.sh"
-cp "$repo/desktops/shared/waybar/config.jsonc" "$lay/waybar/config.jsonc"
-cp "$repo/desktops/shared/hypr/rofi-anchor.sh" "$repo/desktops/shared/hypr/launcher.sh" \
-  "$repo/desktops/shared/hypr/rofi-backdrop.sh" "$lay/hypr/"
-printf '#!/bin/sh\nprintf "%%s\\n" "$*" > "$MOCK/channel.log"\n' > "$lay/hypr/channel.sh"
+cp "$repo/desktops/shared/hypr/demiarch_menu.py" "$repo/desktops/shared/hypr/demiarch_gtk.py" "$lay/hypr/"
+channel_log=$mock/channel.log
+printf '#!/bin/sh\nprintf "%%s\n" "$*" > %q\n' "$channel_log" > "$lay/hypr/channel.sh"
 chmod +x "$lay/hypr/channel.sh"
 menu_script=$lay/waybar/updates.sh
-channel_log=$mock/channel.log
 
-# rofi records its arguments and its rows, then answers with $MOCK/rofi.choice (exit 1, as
-# when the menu is closed, when there is none).
-printf '#!/bin/sh\nprintf "%%s\\n" "$@" > "$MOCK/rofi.args"\ncat > "$MOCK/rofi.in"\nif [ -f "$MOCK/rofi.choice" ]; then cat "$MOCK/rofi.choice"; exit 0; fi\nexit 1\n' > "$bin/rofi"
-chmod +x "$bin/rofi"
-menu_env=(env "PATH=$bin:$PATH" "XDG_CACHE_HOME=$work/cache" "XDG_RUNTIME_DIR=$work/run" "DEMIARCH_TOOLBOX_DIR=$tb" "DEMIARCH_STATE_FILE=$work/state.conf")
-menu() { rm -f "$mock/rofi.args" "$mock/rofi.in" "$mock/xdg-open.log" "$channel_log"; "${menu_env[@]}" bash "$menu_script" menu "$@"; }
-rows() { tr '\n' '|' < "$mock/rofi.in" 2>/dev/null; }
+printf '#!/bin/sh\nprintf "%%s\n" "$*" > "$MOCK/xdg-open.log"\n' > "$bin/xdg-open"
+printf '#!/bin/sh\nprintf "%%s\n" "$@" > "$MOCK/menu.args"\ncat > "$MOCK/menu.in"\nif [ -f "$MOCK/menu.choice" ]; then cat "$MOCK/menu.choice"; exit 0; fi\nexit 1\n' > "$bin/mock-menu"
+chmod +x "$bin/xdg-open" "$bin/mock-menu"
+menu_env=(env "PATH=$bin:$PATH" "XDG_CACHE_HOME=$work/cache" "XDG_RUNTIME_DIR=$work/run" "DEMIARCH_TOOLBOX_DIR=$tb" "DEMIARCH_STATE_FILE=$work/state.conf" "MOCK=$mock" "DEMIARCH_MENU_BIN=$bin/mock-menu")
+menu() { rm -f "$mock/menu.args" "$mock/menu.in" "$mock/xdg-open.log" "$channel_log"; "${menu_env[@]}" bash "$menu_script" menu "$@"; }
 
-printf '0\n' > "$mock/rofi.choice"
-menu --anchor southeast
-check "the menu lists Releases and Update channel" '[[ $(rows) == "Releases|Update channel|" ]]'
-check "the menu uses the Updates prompt and returns the row number" \
-  'grep -qx -- "-p" "$mock/rofi.args" && grep -qx -- "Updates" "$mock/rofi.args" && grep -qx -- "-format" "$mock/rofi.args" && grep -qx -- "i" "$mock/rofi.args"'
-check "the menu opens in the bottom-right corner, over the bar" \
-  'grep -q "location: southeast" "$mock/rofi.args" && grep -q "anchor: southeast" "$mock/rofi.args" && grep -q -- "-no-click-to-exit" "$mock/rofi.args"'
-check "choosing Releases opens the releases page" \
-  '[[ $(cat "$mock/xdg-open.log" 2>/dev/null) == "https://github.com/berition/demiArch/releases" ]]'
-check "choosing Releases does not open the update channel" '[[ ! -e $channel_log ]]'
-check "choosing Releases does not mark a backdrop handoff (#196)" '[[ ! -e $work/run/demiarch-rofi-handoff.$(id -u) ]]'
-
-printf '1\n' > "$mock/rofi.choice"
-menu --anchor southeast
-check "choosing Update channel opens the update channel setting in the same corner" \
-  '[[ $(cat "$channel_log" 2>/dev/null) == "--anchor southeast" ]]'
-check "choosing Update channel does not open the releases page" '[[ ! -e $mock/xdg-open.log ]]'
-check "choosing Update channel marks the backdrop handoff so the backdrop stays up (#196)"   '[[ -e $work/run/demiarch-rofi-handoff.$(id -u) ]]'
-rm -f "$work/run/demiarch-rofi-handoff.$(id -u)"
-
-rm -f "$mock/rofi.choice"
-menu --anchor southeast
-check "closing the menu without a choice opens nothing" \
-  '[[ -s $mock/rofi.args && ! -e $mock/xdg-open.log && ! -e $channel_log ]]'
-
-printf '0\n' > "$mock/rofi.choice"
+printf 'releases\n' > "$mock/menu.choice"
 menu
-check "the menu defaults to the bottom-right corner" 'grep -q "location: southeast" "$mock/rofi.args"'
-menu --anchor center
-check "--anchor center opens the menu centred" '! grep -q "location:" "$mock/rofi.args"'
+check "menu offers Releases and Update channel" \
+  'grep -q "\"Releases\"" "$mock/menu.in" && grep -q "\"Update channel\"" "$mock/menu.in"'
+check "menu runs demiarch_menu with --menu-id updates and --title Updates" \
+  'grep -qx -- "--menu-id" "$mock/menu.args" && grep -qx -- "updates" "$mock/menu.args" && grep -qx -- "Updates" "$mock/menu.args"'
+check "menu opens in the bottom-right corner (southeast) by default" \
+  'grep -qx -- "--anchor" "$mock/menu.args" && grep -qx -- "southeast" "$mock/menu.args"'
+check "choosing Releases opens the demiArch GitHub releases page" \
+  '[[ $(cat "$mock/xdg-open.log" 2>/dev/null) == "https://github.com/berition/demiArch/releases" ]]'
 
+printf 'channel\n' > "$mock/menu.choice"
+menu
+check "choosing Update channel opens channel.sh in the same bottom-right corner" \
+  '[[ $(cat "$channel_log" 2>/dev/null) == "--anchor southeast" ]]'
+
+menu --anchor northeast
+check "menu forwards an explicit --anchor corner to channel.sh" \
+  'grep -qx -- "northeast" "$mock/menu.args" && [[ $(cat "$channel_log" 2>/dev/null) == "--anchor northeast" ]]'
+
+menu --anchor center
+check "--anchor center opens the menu centred" \
+  'grep -qx -- "center" "$mock/menu.args"'
+
+rm -f "$mock/menu.choice"
+menu
+check "closing the menu without a choice (Escape) does nothing" \
+  '[[ ! -e $mock/xdg-open.log && ! -e $channel_log ]]'
+
+check "dry-run validates the Updates menu without opening GTK" \
+  'XDG_RUNTIME_DIR="$work/run" bash "$menu_script" menu --dry-run --anchor southeast | grep -q "menu=updates"'
 # Left click is unchanged: it still runs demiarch update in a terminal.
 printf '#!/bin/sh\nprintf "%%s\\n" "$*" > "$MOCK/ghostty.log"\n' > "$bin/ghostty"
 chmod +x "$bin/ghostty"
@@ -245,8 +241,8 @@ check "left click still runs demiarch update in a terminal" \
   'grep -q -- "--title=demiArch update" "$mock/ghostty.log" && grep -q "demiarch update" "$repo/desktops/shared/waybar/updates.sh" && grep -q "\"on-click\": \"~/.config/waybar/updates.sh update\"" "$repo/desktops/shared/waybar/config.jsonc"'
 
 # A second right click while the menu is open closes it (a toggle, like the power menu).
-check "a second right click while the menu is open closes it" \
-  'grep -q "launcher.sh\" running \"-dmenu -p Updates\"" "$script"'
+check "a second right click while the menu is open closes it (native menu-id toggle)" \
+  'grep -q -- "--menu-id updates" "$script"'
 
 # Left click opens a fresh update terminal (#246). The mocked Ghostty records its arguments
 # one per line and then runs the -e command, like a Ghostty that is not in single-instance
