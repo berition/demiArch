@@ -6,7 +6,7 @@
 #   updates.sh refresh   look for updates now and rewrite the cache (show starts this by
 #                        itself in the background when the cache is old)
 #   updates.sh update    left click: run `demiarch update` in a terminal, then look again
-#   updates.sh finish    the update window's end prompt: Exit, Relog or Reboot (#272)
+#   updates.sh finish    the update window's end prompt: type exit, logout or reboot (#272, #38)
 #   updates.sh menu      right click: a small rofi menu in the bottom-right corner, with the
 #                        releases page and the update channel setting (demiArch #182)
 #   updates.sh releases  open the releases page in the browser ("roadmap" too)
@@ -248,59 +248,51 @@ menu() {
 }
 
 # finish: what the update window offers once demiarch update has finished, whether it
-# succeeded or failed (demiArch #272). It replaces the old "Press Enter to close." prompt with
-# three choices: Exit (close the window), Relog (log out of the session) and Reboot. Exit is
-# the safe default: Enter, Esc, q, Ctrl+D or the end of input all exit, and so does anything
-# that is not clearly Relog or Reboot. Relog and Reboot use the same commands as the power
-# menu (hyprctl dispatch 'hl.dsp.exit()' and systemctl reboot). Without a terminal on stdin
-# nothing is asked and nothing is done, so a non-interactive run never waits here.
-finish_choice() {
-  local key rest answer=''
-  while true; do
-    key=''
-    IFS= read -rsn1 key || { printf '\n'; FINISH_ANSWER="exit"; return 0; }
-    case $key in
-      '')  # Enter
-        printf '\n'; FINISH_ANSWER=${answer:-exit}; return 0 ;;
-      $'\e')
-        rest=''
-        IFS= read -rsn2 -t 0.1 rest || true
-        # A lone Esc exits; arrow keys and other sequences are ignored.
-        if [[ -z $rest ]]; then printf '\n'; FINISH_ANSWER="exit"; return 0; fi ;;
-      $'\177'|$'\b')
-        if [[ -n $answer ]]; then answer=${answer%?}; printf '\b \b'; fi ;;
-      $'\004')  # Ctrl+D
-        printf '\n'; FINISH_ANSWER="exit"; return 0 ;;
-      q|Q)
-        if [[ -z $answer ]]; then printf 'q\n'; FINISH_ANSWER="exit"; return 0; fi
-        answer+=$key; printf '%s' "$key" ;;
-      [[:print:]])
-        answer+=$key; printf '%s' "$key" ;;
-    esac
-  done
-}
-
+# succeeded or failed (demiArch #272, #38). It asks the user to type what to do next, with a
+# plain description of each command:
+#   exit    closes the update terminal
+#   logout  logs out of the session
+#   reboot  reboots the system
+# Nothing is the default: Enter alone or anything else asks again, with a short reminder, so
+# the window is not dismissed before the user has seen what it needs. Closing the window with
+# Super+Q or the close button, or the end of input, ends the prompt without doing anything.
+# logout and reboot use the same commands as the power menu (hyprctl dispatch
+# 'hl.dsp.exit()' and systemctl reboot). Without a terminal on stdin nothing is asked and
+# nothing is done, so a non-interactive run never waits here.
 finish() {
   [[ -t 0 ]] || return 0
-  local FINISH_ANSWER='' reply
-  printf '\n  What next?\n'
-  printf '    1) Exit    2) Relog (log out)    3) Reboot\n'
+  local reply warn='' danger='' reset=''
+  # logout and reboot change the session, so they are shown in the terminal's warning
+  # (yellow) and red colors to stand out from exit (#38). Standard ANSI palette colors
+  # follow the terminal theme. Colors only when the output is a terminal, and never when
+  # NO_COLOR is set, as in lib/common.sh.
+  if [[ -t 1 && -z ${NO_COLOR:-} ]]; then
+    warn=$'\033[33m' danger=$'\033[31m' reset=$'\033[0m'
+  fi
+  printf '\n  What next? Type one of these and press Enter:\n'
+  printf '    exit    closes the update terminal\n'
+  printf '    %slogout%s  logs out of the session\n' "$warn" "$reset"
+  printf '    %sreboot%s  reboots the system\n' "$danger" "$reset"
+  printf '  Or close this window with Super+Q or the close button.\n'
   while true; do
-    printf '  Choose [1] Exit: '
-    finish_choice
-    reply=${FINISH_ANSWER,,}
+    printf '  Type exit, logout or reboot: '
+    if ! IFS= read -r reply; then
+      printf '\n'
+      return 0
+    fi
     reply=${reply#"${reply%%[![:space:]]*}"}
     reply=${reply%"${reply##*[![:space:]]}"}
-    case $reply in
-      exit|1|e) return 0 ;;
-      relog|relogin|log\ out|logout|2|l)
+    case ${reply,,} in
+      exit) return 0 ;;
+      logout)
         hyprctl dispatch 'hl.dsp.exit()' >/dev/null 2>&1 \
           || echo "  Could not log out: hyprctl did not answer. Log out with Super+Escape, then Log out."
         return 0 ;;
-      reboot|restart|3|r)
+      reboot)
         systemctl reboot || echo "  Could not reboot: systemctl reboot failed. Restart with Super+Escape, then Restart."
         return 0 ;;
-      *) printf '  Please choose 1 (Exit), 2 (Relog) or 3 (Reboot).\n' ;;
+      *) printf '  Please type exit, %slogout%s or %sreboot%s, or close this window with Super+Q or the close button.\n' \
+           "$warn" "$reset" "$danger" "$reset" ;;
     esac
   done
 }

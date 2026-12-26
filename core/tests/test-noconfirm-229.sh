@@ -186,9 +186,9 @@ wizard_feed_and_error_tail_hide_questions() {
 }
 
 update_confirmation_still_shown() {
-  # The interactive "Proceed with the update? [y/N]" is printed by demiarch update itself,
+  # The interactive "Proceed with the update? [Y/n]" is printed by demiarch update itself,
   # not by a wrapped pacman, so it must still be in the source and not run through the filter.
-  grep -q 'read -r -p "Proceed with the update? \[y/N\] "' "$repo/tools/update" || return 1
+  grep -q 'read -r -p "Proceed with the update? \[Y/n\] "' "$repo/tools/update" || return 1
   ! grep -n 'hide_noconfirm' "$repo/tools/update" | grep -q 'Proceed with the update'
 }
 
@@ -202,7 +202,7 @@ check "real as_root still runs when passed through the wrapper" as_root_function
 check "real as_config_user and the helpers it calls are loaded in the wrapper" as_config_user_real_helpers_are_loaded
 check "the wrapper runs bash and keeps arguments with spaces, quotes and $ intact" bash_runs_the_command_and_keeps_arguments
 check "guided installer feed hides the questions and the log keeps them" wizard_feed_and_error_tail_hide_questions
-check "demiarch update still asks Proceed with the update? [y/N]" update_confirmation_still_shown
+check "demiarch update still asks Proceed with the update? [Y/n]" update_confirmation_still_shown
 
 printf '\n%d passed, %d failed\n' "$passed" "$failed"
 (( failed == 0 ))

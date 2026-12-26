@@ -46,7 +46,8 @@ fresh_machine() {
 
 
 # pty ANSWER ARGS...: run "demiarch update ARGS" on a pseudo-terminal, typing ANSWER once the
-# confirmation shows up (ANSWER may be empty to type nothing). Output goes to $FAKE/out.
+# confirmation shows up (ANSWER may be empty to type nothing; ENTER presses Enter alone,
+# EOF sends end of input). Output goes to $FAKE/out.
 pty() {
   local answer=$1; shift
   python3 - "$answer" "$FAKE/out" "$stubs" "$repo" "$FAKE" "$@" <<'EOF'
@@ -75,7 +76,14 @@ while time.time() < deadline:
         out += data
     if not sent and b"Proceed with the update?" in out:
         time.sleep(0.2)
-        os.write(fd, b"\x03" if answer == "CTRL-C" else answer.encode() + b"\n")
+        if answer == "CTRL-C":
+            os.write(fd, b"\x03")
+        elif answer == "EOF":
+            os.write(fd, b"\x04")  # end of input, as when the terminal is closed
+        elif answer == "ENTER":
+            os.write(fd, b"\n")
+        else:
+            os.write(fd, answer.encode() + b"\n")
         sent = True
 _, status = os.waitpid(pid, 0)
 open(out_path, "wb").write(out.replace(b"\r\n", b"\n"))
@@ -113,11 +121,37 @@ decline_never_calls_sudo() {
   [[ $(sudo_calls) == 0 ]] || { cat "$FAKE/calls" "$FAKE/out"; return 1; }
 }
 
-enter_defaults_to_no() {
+enter_defaults_to_yes() {
   fresh_machine
-  pty ' ' --no-sync --no-pacman --no-converge || { cat "$FAKE/out"; return 1; }
-  [[ $(sudo_calls) == 0 ]] || { cat "$FAKE/calls"; return 1; }
-  out_has 'stopped before asking for the sudo password'
+  pty ENTER --no-sync --no-pacman --no-converge || { cat "$FAKE/out"; return 1; }
+  out_has 'Proceed with the update? \[Y/n\]' || { cat "$FAKE/out"; return 1; }
+  ! out_has 'stopped before asking for the sudo password' || { cat "$FAKE/out"; return 1; }
+  [[ $(grep -c '^sudo -v$' "$FAKE/calls") == 1 ]] || { cat "$FAKE/calls" "$FAKE/out"; return 1; }
+}
+
+upper_y_proceeds() {
+  fresh_machine
+  pty Y --no-sync --no-pacman --no-converge || { cat "$FAKE/out"; return 1; }
+  [[ $(grep -c '^sudo -v$' "$FAKE/calls") == 1 ]] || { cat "$FAKE/calls" "$FAKE/out"; return 1; }
+}
+
+decline_variants_never_call_sudo() {
+  local answer
+  for answer in N no NO ' no '; do
+    fresh_machine
+    pty "$answer" --no-sync --no-pacman --no-converge || { cat "$FAKE/out"; return 1; }
+    out_has 'stopped before asking for the sudo password' || { echo "$answer"; cat "$FAKE/out"; return 1; }
+    [[ $(sudo_calls) == 0 ]] || { echo "$answer"; cat "$FAKE/calls"; return 1; }
+  done
+}
+
+eof_aborts_cleanly() {
+  fresh_machine
+  local rc=0
+  pty EOF --no-sync --no-pacman --no-converge || rc=$?
+  (( rc == 0 )) || { cat "$FAKE/out"; return 1; }
+  out_has 'stopped before asking for the sudo password' || { cat "$FAKE/out"; return 1; }
+  [[ $(sudo_calls) == 0 ]] || { cat "$FAKE/calls" "$FAKE/out"; return 1; }
 }
 
 ctrl_c_never_calls_sudo() {
@@ -172,7 +206,10 @@ no_sudo_mode_never_asks() {
 }
 
 check "declining the confirmation exits cleanly and never calls sudo (#207)" decline_never_calls_sudo
-check "Enter alone defaults to no and never calls sudo (#207)" enter_defaults_to_no
+check "Enter alone defaults to yes and calls sudo once (#38)" enter_defaults_to_yes
+check "Y proceeds and calls sudo once (#38)" upper_y_proceeds
+check "N, no, NO and ' no ' decline and never call sudo (#38)" decline_variants_never_call_sudo
+check "end of input at the confirmation aborts cleanly and never calls sudo (#38)" eof_aborts_cleanly
 check "Ctrl+C at the confirmation never calls sudo (#207)" ctrl_c_never_calls_sudo
 check "confirming shows the channel and build, asks, then calls sudo once (#207)" confirm_then_sudo_after_info
 check "--yes, -y and --noconfirm skip the confirmation and still call sudo (#207)" yes_flag_skips_confirmation

@@ -828,18 +828,21 @@ choose_branch() {
 }
 
 # confirm_before_sudo: after the channel and build are shown, ask whether to go on, before sudo
-# asks for the password (#207). Skipped with --yes, and when there is no terminal to answer on
-# (an unattended run goes on as before). Returns 1 when the answer is no or the input ends.
+# asks for the password (#207). Yes is the default (#38): Enter alone goes on, and only n or no
+# stops. Skipped with --yes, and when there is no terminal to answer on (an unattended run goes
+# on as before). Returns 1 when the answer is no or the input ends (the terminal was closed).
 confirm_before_sudo() {
   local reply
   [[ -z $YES && -z ${DEMIARCH_ASSUME_YES:-} ]] || return 0
   [[ -t 0 && -r /dev/tty ]] || return 0
-  if ! read -r -p "Proceed with the update? [y/N] " reply </dev/tty; then
+  if ! read -r -p "Proceed with the update? [Y/n] " reply </dev/tty; then
     printf '\n'
     info "stopped before asking for the sudo password; nothing was changed"
     return 1
   fi
-  if [[ $reply == [yY] || $reply == [yY][eE][sS] ]]; then return 0; fi
+  reply=${reply#"${reply%%[![:space:]]*}"}
+  reply=${reply%"${reply##*[![:space:]]}"}
+  if [[ -z $reply || $reply == [yY] || $reply == [yY][eE][sS] ]]; then return 0; fi
   info "stopped before asking for the sudo password; nothing was changed"
   return 1
 }
