@@ -879,6 +879,62 @@ def open_settings_window(title, width, height, subtitle=None, anchor=None, app_i
     return SettingsWindow(title, width, height, subtitle=subtitle)
 
 
+# ── Shared pieces of the GTK3 settings apps ──────────────────────────────────────────────
+#
+# Small widget builders that the Sound, Bluetooth, Network Manager and Displays apps used to
+# repeat. Each one builds exactly the widgets the apps built inline, so the look is unchanged.
+
+
+def add_extra_css(css_text):
+    """Load app-specific CSS above the shared demiArch stylesheet. Returns the provider."""
+    provider = Gtk.CssProvider()
+    provider.load_from_data(css_text.encode("utf-8"))
+    screen = Gdk.Screen.get_default()
+    if screen is not None:
+        Gtk.StyleContext.add_provider_for_screen(
+            screen, provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 1)
+    return provider
+
+
+def scrolled_card_list(win, spacing=10, margin_bottom=0):
+    """A vertical list box inside a vertically scrolling viewport, packed into win.content.
+
+    Returns (scroll, body); the app fills body with its section titles and cards.
+    """
+    scroll = Gtk.ScrolledWindow()
+    scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+    body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=spacing)
+    if margin_bottom:
+        body.set_margin_bottom(margin_bottom)
+    scroll.add(body)
+    win.content.pack_start(scroll, True, True, 0)
+    return scroll, body
+
+
+def add_section_title(body, title, css_class="nm-section-title"):
+    """Append a left-aligned section title to a card list. css_class=None leaves it unstyled."""
+    lbl = Gtk.Label(label=title, xalign=0)
+    if css_class:
+        style(lbl, css_class)
+    body.pack_start(lbl, False, False, 0)
+    return lbl
+
+
+def header_switch(label, callback, label_class=None):
+    """A label and a switch for a settings header bar. Returns (box, switch); the caller packs
+    the box into the header."""
+    box = Gtk.Box(spacing=6)
+    lbl = Gtk.Label(label=label)
+    if label_class:
+        style(lbl, label_class)
+    switch = Gtk.Switch()
+    switch.set_valign(Gtk.Align.CENTER)
+    switch.connect("state-set", callback)
+    box.pack_start(lbl, False, False, 0)
+    box.pack_start(switch, False, False, 0)
+    return box, switch
+
+
 # ── Clicked bar button kept visible over corner menus (#354) ─────────────────────────────
 #
 # Corner menus and panels sit flush in the screen corner on the overlay layer, above the
