@@ -823,5 +823,138 @@ with tempfile.TemporaryDirectory() as tmp:
         self.assertIn("DAEMON_TESTS_OK", res.stdout)
 
 
+
+
+class TestBarOutwardsAndPointerHover(unittest.TestCase):
+    def test_card_background_matches_demiarch_menu(self):
+        pal = mod.load_palette()
+        css = mod.build_launcher_css(pal)
+        self.assertIn(f"background-color: {pal['surface']};", css)
+        self.assertIn(f"background-color: {pal['container']};", css)
+        self.assertIn(f"background-color: alpha({pal['primary']}, 0.22);", css)
+        self.assertIn("background-image: none;", css)
+
+    @unittest.skipUnless(shutil.which("xvfb-run"), "xvfb-run not installed")
+    def test_southwest_bottom_up_sparse_alignment_and_wayland_hover(self):
+        script = r"""
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("al", sys.argv[1])
+m = importlib.util.module_from_spec(spec)
+sys.modules["al"] = m
+import gi; gi.require_version("Gtk", "3.0"); gi.require_version("Gdk", "3.0")
+spec.loader.exec_module(m)
+from gi.repository import Gdk, GLib, Gtk
+
+apps = [
+    m.DesktopApp(f"a{i:02d}.desktop", name, f"cmd{i}", generic_name=desc)
+    for i, (name, desc) in enumerate([
+        ("Alpha Terminal", "First ranked"),
+        ("Beta Browser", "Web"),
+        ("Chromium", "Web"),
+        ("Display", "Monitor"),
+        ("Editor", "Text"),
+        ("Files", "Manager"),
+        ("Ghostty", "GPU terminal"),
+        ("Htop", "Monitor"),
+        ("Image Viewer", "Photos"),
+        ("Kitty", "Terminal"),
+    ])
+]
+
+def pump(ms=120):
+    done = [False]
+    GLib.timeout_add(ms, lambda: (done.__setitem__(0, True), False)[1])
+    while not done[0]:
+        Gtk.main_iteration_do(True)
+
+win = m.create_launcher_window(anchor="southwest", apps=apps)
+win.show_all()
+pump(150)
+
+# 1. Bottom-up ordering: #1 ranked app is at bottom closest to search box and selected by default.
+rows = win.listbox.get_children()
+assert len(rows) == len(apps)
+assert rows[-1].app.name == "Alpha Terminal", rows[-1].app.name
+assert rows[-2].app.name == "Beta Browser", rows[-2].app.name
+assert win.listbox.get_selected_row() is rows[-1]
+
+# 2. Scrolled to the bottom on open.
+vadj = win.scrolled.get_vadjustment()
+max_val = max(0.0, vadj.get_upper() - vadj.get_page_size())
+assert abs(vadj.get_value() - max_val) <= 2.0, f"not scrolled to bottom: {vadj.get_value()} vs {max_val}"
+
+# 3. Up arrow moves visually upward from #1 (bottom) to #2.
+ev_up = Gdk.Event.new(Gdk.EventType.KEY_PRESS)
+ev_up.keyval = Gdk.KEY_Up
+win._on_key_press(win, ev_up)
+assert win.listbox.get_selected_row() is rows[-2]
+
+# 4. Home returns to primary (#1 at bottom); End jumps to visual top.
+ev_home = Gdk.Event.new(Gdk.EventType.KEY_PRESS)
+ev_home.keyval = Gdk.KEY_Home
+win._on_key_press(win, ev_home)
+assert win.listbox.get_selected_row() is rows[-1]
+ev_end = Gdk.Event.new(Gdk.EventType.KEY_PRESS)
+ev_end.keyval = Gdk.KEY_End
+win._on_key_press(win, ev_end)
+assert win.listbox.get_selected_row() is rows[0]
+
+# 5. Filtered sparse results (3 matches) hug the bottom right above search_box.
+win.entry.set_text("Terminal")
+pump(150)
+sparse = win.listbox.get_children()
+assert len(sparse) == 3, len(sparse)
+assert sparse[-1].app.name == "Alpha Terminal"
+assert win.listbox.get_selected_row() is sparse[-1]
+_, row_y = sparse[-1].translate_coordinates(win, 0, 0)
+_, search_y = win.search_box.translate_coordinates(win, 0, 0)
+assert row_y + sparse[-1].get_allocation().height > search_y - 30, f"sparse rows floated at top: row_y={row_y}, search_y={search_y}"
+
+# 6. Wayland-safe pointer hover: listbox motion with x_root=0, y_root=0 tracks cursor via local y.
+target_row = sparse[0]
+alloc = target_row.get_allocation()
+ev_motion = Gdk.Event.new(Gdk.EventType.MOTION_NOTIFY)
+ev_motion.x_root = 0.0
+ev_motion.y_root = 0.0
+ev_motion.x = 40.0
+ev_motion.y = float(alloc.y + alloc.height // 2)
+win._on_listbox_motion(win.listbox, ev_motion)
+assert win.listbox.get_selected_row() is target_row, "listbox motion did not follow cursor"
+
+# 7. EventBox inside each row receives pointer events with local coords even when root coords are 0.
+ev_box = sparse[1].get_child()
+assert isinstance(ev_box, Gtk.EventBox), type(ev_box)
+ev_box_motion = Gdk.Event.new(Gdk.EventType.MOTION_NOTIFY)
+ev_box_motion.x_root = 0.0
+ev_box_motion.y_root = 0.0
+ev_box_motion.x = 25.0
+ev_box_motion.y = 12.0
+win._on_row_pointer(ev_box, ev_box_motion, sparse[1])
+assert win.listbox.get_selected_row() is sparse[1], "event_box motion did not follow cursor"
+
+# 8. Switching anchor to center reverses back to top-down order.
+win.set_anchor("center")
+win._populate("")
+pump(100)
+center_rows = win.listbox.get_children()
+assert center_rows[0].app.name == "Alpha Terminal"
+assert win.listbox.get_selected_row() is center_rows[0]
+win.destroy()
+print("BAR_OUTWARDS_HOVER_OK")
+"""
+        env = dict(os.environ)
+        env.pop("DEMIARCH_NO_GTK", None)
+        res = subprocess.run(
+            ["xvfb-run", "-a", "-s", "-screen 0 1280x720x24", sys.executable, "-c", script, APP_LAUNCHER_PATH],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        self.assertEqual(res.returncode, 0, f"stdout={res.stdout}\nstderr={res.stderr}")
+        self.assertIn("BAR_OUTWARDS_HOVER_OK", res.stdout)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

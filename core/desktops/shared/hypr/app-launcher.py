@@ -324,14 +324,26 @@ def _terminate_pid(pid, timeout_s=0.3):
 def dismiss_other_menus():
     """Dismiss any open demiarch_menu.py or rofi menu without spawning subprocesses."""
     uid = os.getuid()
-    menu_active = os.path.join(runtime_dir(), f"demiarch-menu-{uid}", "active.json")
+    menu_dir = os.path.join(runtime_dir(), f"demiarch-menu-{uid}")
+    menu_sock = os.path.join(menu_dir, "menu.sock")
+    if os.path.exists(menu_sock):
+        try:
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+                sock.settimeout(0.35)
+                sock.connect(menu_sock)
+                sock.sendall(b'{"cmd": "close"}\n')
+                sock.shutdown(socket.SHUT_WR)
+                sock.recv(256)
+        except OSError:
+            pass
+    menu_active = os.path.join(menu_dir, "active.json")
     if os.path.exists(menu_active):
         try:
             with open(menu_active, encoding="utf-8") as fh:
                 data = json.load(fh)
         except (OSError, json.JSONDecodeError):
             data = None
-        if isinstance(data, dict):
+        if isinstance(data, dict) and not data.get("daemon"):
             pid = data.get("pid")
             if isinstance(pid, int) and pid > 1 and pid != os.getpid():
                 try:
@@ -339,10 +351,11 @@ def dismiss_other_menus():
                         _terminate_pid(pid)
                 except OSError:
                     pass
-        try:
-            os.remove(menu_active)
-        except OSError:
-            pass
+        if not (isinstance(data, dict) and data.get("daemon")):
+            try:
+                os.remove(menu_active)
+            except OSError:
+                pass
 
     # Close any open rofi process of this account.
     try:
@@ -713,19 +726,20 @@ def frame_geometry_for_anchor(anchor):
 
 
 def build_launcher_css(palette):
-    """Build GTK3 CSS matching demiarch-bar's matugen theme & typography."""
+    """Build GTK3 CSS matching demiarch_menu.py & demiarch-bar's matugen theme."""
     return f"""
 window.demiarch-launcher {{
   background-color: transparent;
+  background-image: none;
   color: {palette['text']};
   font-family: "Maple Mono NF", "Noto Sans", sans-serif;
   font-style: italic;
   font-size: 14px;
 }}
 .demiarch-launcher .launcher-frame-fallback {{
-  background-color: alpha({palette['surface']}, 0.92);
-  border: 3px solid {palette['primary']};
-  border-radius: 16px;
+  background-color: {palette['surface']};
+  border: 2px solid alpha({palette['primary']}, 0.55);
+  border-radius: 10px;
 }}
 .demiarch-launcher * {{
   min-height: 0;
@@ -733,9 +747,9 @@ window.demiarch-launcher {{
   box-shadow: none;
 }}
 .demiarch-launcher .launcher-search-box {{
-  background-color: alpha({palette['container']}, 0.95);
+  background-color: {palette['container']};
   border: 1px solid alpha({palette['primary']}, 0.35);
-  border-radius: 10px;
+  border-radius: 7px;
   padding: 4px 10px;
 }}
 .demiarch-launcher .launcher-search-box.focused {{
@@ -767,21 +781,24 @@ window.demiarch-launcher {{
 }}
 .demiarch-launcher row.launcher-row {{
   background-color: transparent;
-  border-radius: 9px;
+  border: 1px solid transparent;
+  border-radius: 7px;
   padding: 6px 10px;
-  margin: 1px 0;
-  transition: background-color 80ms ease;
+  margin: 2px 0;
+  transition: background-color 80ms ease, border-color 80ms ease;
 }}
 .demiarch-launcher row.launcher-row:selected,
 .demiarch-launcher row.launcher-row:selected:hover {{
-  background-color: {palette['primary']};
-  background-image: linear-gradient(45deg, {palette['primary']}, {palette['tertiary']});
+  background-color: alpha({palette['primary']}, 0.22);
+  background-image: none;
+  border-color: {palette['primary']};
 }}
 /* Only the selected row is highlighted; hovering another row never draws a
    second highlight box. Pointer motion selects the row under the pointer. */
 .demiarch-launcher row.launcher-row:hover:not(:selected) {{
   background-color: transparent;
   background-image: none;
+  border-color: transparent;
 }}
 .demiarch-launcher row.launcher-row .app-name {{
   color: {palette['text']};
@@ -795,10 +812,10 @@ window.demiarch-launcher {{
   font-style: italic;
 }}
 .demiarch-launcher row.launcher-row:selected .app-name {{
-  color: {palette['on_primary']};
+  color: {palette['text']};
 }}
 .demiarch-launcher row.launcher-row:selected .app-desc {{
-  color: {palette['on_tertiary']};
+  color: {palette['muted']};
 }}
 .demiarch-launcher .launcher-empty {{
   color: {palette['muted']};
@@ -972,7 +989,10 @@ def create_launcher_window(
             cur_radii = self._radii
             cur_pal = self._pal
 
-            pad = OUTER_RING_WIDTH + BORDER_WIDTH / 2.0
+            # Match demiarch_menu.py's dark card surface (#surface, opaque) and
+            # crisp 2px alpha(primary, 0.55) border with flush screen-edge clipping.
+            border_w = 2.0
+            pad = border_w / 2.0
             inset_l = pad if edges["left"] else 0.0
             inset_r = pad if edges["right"] else 0.0
             inset_t = pad if edges["top"] else 0.0
@@ -983,9 +1003,15 @@ def create_launcher_window(
             bw = max(1.0, w - inset_l - inset_r)
             bh = max(1.0, h - inset_t - inset_b)
 
-            # Translucent surface fill matching demiarch-bar.
+            # Clear backing to transparent so GTK theme background never bleeds through corners.
+            cr.save()
+            cr.set_operator(cairo.OPERATOR_CLEAR)
+            cr.paint()
+            cr.restore()
+
+            # Solid matugen @surface card fill matching demiarch_menu.py.
             _rounded_rect_path(cr, x, y, bw, bh, cur_radii)
-            cr.set_source_rgba(*hex_to_rgba(cur_pal["surface"], 0.90))
+            cr.set_source_rgba(*hex_to_rgba(cur_pal["surface"], 1.0))
             cr.fill()
 
             # Clip to hide borders on flush screen edges without corner notches.
@@ -997,33 +1023,15 @@ def create_launcher_window(
             cr.rectangle(clip_x, clip_y, max(0.0, clip_r - clip_x), max(0.0, clip_b - clip_y))
             cr.clip()
 
-            ext = pad + BORDER_WIDTH + 4.0
+            ext = pad + border_w + 4.0
             sx = x - (0.0 if edges["left"] else ext)
             sy = y - (0.0 if edges["top"] else ext)
             sw = bw + (0.0 if edges["left"] else ext) + (0.0 if edges["right"] else ext)
             sh = bh + (0.0 if edges["top"] else ext) + (0.0 if edges["bottom"] else ext)
 
-            # 3px black outer ring
-            ring_offset = (BORDER_WIDTH / 2.0) + (OUTER_RING_WIDTH / 2.0)
-            _rounded_rect_path(
-                cr,
-                sx - ring_offset,
-                sy - ring_offset,
-                sw + 2.0 * ring_offset,
-                sh + 2.0 * ring_offset,
-                _concentric_radii(cur_radii, ring_offset),
-            )
-            cr.set_source_rgba(0.0, 0.0, 0.0, 1.0)
-            cr.set_line_width(OUTER_RING_WIDTH)
-            cr.stroke()
-
-            # 3px 45-degree primary -> tertiary gradient border
-            grad = cairo.LinearGradient(x, y + bh, x + bw, y)
-            grad.add_color_stop_rgba(0.0, *hex_to_rgba(cur_pal["primary"], 0.95))
-            grad.add_color_stop_rgba(1.0, *hex_to_rgba(cur_pal["tertiary"], 0.95))
             _rounded_rect_path(cr, sx, sy, sw, sh, cur_radii)
-            cr.set_source(grad)
-            cr.set_line_width(BORDER_WIDTH)
+            cr.set_source_rgba(*hex_to_rgba(cur_pal["primary"], 0.55))
+            cr.set_line_width(border_w)
             cr.stroke()
 
             cr.restore()
@@ -1033,6 +1041,7 @@ def create_launcher_window(
         def __init__(self):
             super().__init__(title="App Launcher")
             self.anchor = anchor
+            self.bottom_up = bottom_up
             self.palette = dict(pal)
             self.all_apps = list(apps) if apps is not None else discover_apps()
             self.filtered_apps = []
@@ -1096,12 +1105,18 @@ def create_launcher_window(
             self.listbox = Gtk.ListBox()
             self.listbox.set_selection_mode(Gtk.SelectionMode.SINGLE)
             self.listbox.set_activate_on_single_click(True)
+            self.listbox.set_valign(Gtk.Align.END if self.bottom_up else Gtk.Align.START)
             self.listbox.connect("row-activated", self._on_row_activated)
+            self.listbox.add_events(
+                Gdk.EventMask.POINTER_MOTION_MASK | Gdk.EventMask.ENTER_NOTIFY_MASK
+            )
+            self.listbox.connect("motion-notify-event", self._on_listbox_motion)
             self.scrolled.add(self.listbox)
             self._last_pointer_root = None
 
             self.empty_label = Gtk.Label(label="No matching applications")
             self.empty_label.get_style_context().add_class("launcher-empty")
+            self.empty_label.set_valign(Gtk.Align.END if self.bottom_up else Gtk.Align.START)
             self.listbox.set_placeholder(self.empty_label)
             self.empty_label.show()
 
@@ -1128,11 +1143,11 @@ def create_launcher_window(
             return self._open
 
         def _apply_outer_margins(self, edges):
-            pad = int(OUTER_RING_WIDTH + BORDER_WIDTH)
+            pad = 2
             self.outer_box.set_margin_top(pad + 10 if edges["top"] else 10)
             self.outer_box.set_margin_bottom(pad + 10 if edges["bottom"] else 10)
-            self.outer_box.set_margin_start(pad + 12 if edges["left"] else 12)
-            self.outer_box.set_margin_end(pad + 12 if edges["right"] else 12)
+            self.outer_box.set_margin_start(pad + 10 if edges["left"] else 10)
+            self.outer_box.set_margin_end(pad + 10 if edges["right"] else 10)
 
         def set_palette(self, new_palette):
             self.palette = dict(new_palette)
@@ -1148,19 +1163,25 @@ def create_launcher_window(
 
         def set_anchor(self, new_anchor):
             target = new_anchor if new_anchor in VALID_ANCHORS else "center"
+            prev_bottom_up = self.bottom_up
             self.anchor = target
             new_radii, new_edges, new_bottom_up = frame_geometry_for_anchor(target)
+            self.bottom_up = new_bottom_up
             self._width = CENTER_WIDTH if target == "center" else CORNER_WIDTH
             self._height = CENTER_HEIGHT if target == "center" else CORNER_HEIGHT
 
             self.frame.update_geometry(new_radii, new_edges)
             self._apply_outer_margins(new_edges)
+            self.listbox.set_valign(Gtk.Align.END if new_bottom_up else Gtk.Align.START)
+            self.empty_label.set_valign(Gtk.Align.END if new_bottom_up else Gtk.Align.START)
             if new_bottom_up:
                 self.outer_box.reorder_child(self.scrolled, 0)
                 self.outer_box.reorder_child(self.search_box, 1)
             else:
                 self.outer_box.reorder_child(self.search_box, 0)
                 self.outer_box.reorder_child(self.scrolled, 1)
+            if new_bottom_up != prev_bottom_up:
+                self._rows_dirty = True
 
             self.set_default_size(self._width, self._height)
             self.set_size_request(self._width, self._height)
@@ -1246,13 +1267,25 @@ def create_launcher_window(
                     y = geom.y + max(0, (geom.height - h) // 2)
             self.move(x, y)
 
-        def _reset_selection_and_scroll(self):
-            first = self.listbox.get_row_at_index(0)
-            if first is not None:
-                self.listbox.select_row(first)
+        def _scroll_to_anchor_edge(self):
             vadj = self.scrolled.get_vadjustment()
-            if vadj is not None:
+            if vadj is None:
+                return False
+            if self.bottom_up:
+                vadj.set_value(max(0.0, vadj.get_upper() - vadj.get_page_size()))
+            else:
                 vadj.set_value(0.0)
+            return False
+
+        def _reset_selection_and_scroll(self):
+            count = len(self.filtered_apps)
+            if count > 0:
+                target_idx = (count - 1) if self.bottom_up else 0
+                target = self.listbox.get_row_at_index(target_idx)
+                if target is not None:
+                    self.listbox.select_row(target)
+            self._scroll_to_anchor_edge()
+            GLib.idle_add(self._scroll_to_anchor_edge)
 
         def _reset_while_hidden(self):
             if self._open:
@@ -1382,17 +1415,48 @@ def create_launcher_window(
                 vbox.pack_start(desc_lbl, False, False, 0)
 
             hbox.pack_start(vbox, True, True, 0)
-            row.add(hbox)
+            event_box = Gtk.EventBox()
+            event_box.set_visible_window(False)
+            event_box.set_above_child(True)
+            event_box.add(hbox)
+            event_box.add_events(Gdk.EventMask.ENTER_NOTIFY_MASK | Gdk.EventMask.POINTER_MOTION_MASK)
+            event_box.connect("enter-notify-event", self._on_row_pointer, row)
+            event_box.connect("motion-notify-event", self._on_row_pointer, row)
+            row.add(event_box)
+            # Also catch events directly on the row (and synthetic test emissions).
             row.add_events(Gdk.EventMask.ENTER_NOTIFY_MASK | Gdk.EventMask.POINTER_MOTION_MASK)
             row.connect("enter-notify-event", self._on_row_pointer, row)
             row.connect("motion-notify-event", self._on_row_pointer, row)
             return row
 
-        def _on_row_pointer(self, _widget, event, row):
+        def _pointer_coords(self, widget, event):
+            rx = round(getattr(event, "x_root", 0.0))
+            ry = round(getattr(event, "y_root", 0.0))
+            lx = getattr(event, "x", 0.0)
+            ly = getattr(event, "y", 0.0)
+            if (lx or ly) and widget is not None and self.listbox is not None:
+                translated = widget.translate_coordinates(
+                    self.listbox, int(round(lx)), int(round(ly))
+                )
+                if translated is not None:
+                    return (translated[0], translated[1])
+            return (rx, ry)
+
+        def _on_listbox_motion(self, listbox, event):
+            coords = (int(round(event.x)), int(round(event.y)))
+            if coords == self._last_pointer_root:
+                return False
+            self._last_pointer_root = coords
+            row = listbox.get_row_at_y(int(event.y))
+            if row is not None and row.get_selectable() and self.listbox.get_selected_row() is not row:
+                self.listbox.select_row(row)
+            return False
+
+        def _on_row_pointer(self, widget, event, row):
             # Select the row under the pointer only when the pointer actually
             # moved, so crossing events with unchanged coordinates (layout
             # changes, scrolling) cannot undo keyboard navigation.
-            coords = (round(event.x_root), round(event.y_root))
+            coords = self._pointer_coords(widget, event)
             if coords == self._last_pointer_root:
                 return False
             self._last_pointer_root = coords
@@ -1404,7 +1468,8 @@ def create_launcher_window(
             for child in self.listbox.get_children():
                 self.listbox.remove(child)
             self.filtered_apps = rank_apps(self.all_apps, query)
-            for app in self.filtered_apps:
+            ordered = list(reversed(self.filtered_apps)) if self.bottom_up else self.filtered_apps
+            for app in ordered:
                 row = self._make_row(app)
                 self.listbox.add(row)
             self.listbox.show_all()
@@ -1503,6 +1568,20 @@ def create_launcher_window(
                 return True
             if keyval == Gdk.KEY_Page_Up:
                 self._move_selection(-6)
+                return True
+            if keyval == Gdk.KEY_Home and self.filtered_apps:
+                idx = (len(self.filtered_apps) - 1) if self.bottom_up else 0
+                target = self.listbox.get_row_at_index(idx)
+                if target is not None:
+                    self.listbox.select_row(target)
+                    self._scroll_row_into_view(target)
+                return True
+            if keyval == Gdk.KEY_End and self.filtered_apps:
+                idx = 0 if self.bottom_up else (len(self.filtered_apps) - 1)
+                target = self.listbox.get_row_at_index(idx)
+                if target is not None:
+                    self.listbox.select_row(target)
+                    self._scroll_row_into_view(target)
                 return True
             # Route printable typing straight to the search entry if focus drifted.
             if not self.entry.has_focus():
