@@ -22,11 +22,11 @@ source "$repo/lib/state.sh"
 source "$repo/lib/snapshot.sh"
 source "$repo/lib/packages.sh"
 
-passed=0 failed=0
+n_passed=0 n_failed=0
 check() {
   local name=$1; shift
-  if "$@"; then echo "ok   $name"; passed=$(( passed + 1 ))
-  else echo "FAIL $name"; failed=$(( failed + 1 )); fi
+  if "$@"; then echo "ok   $name"; n_passed=$(( n_passed + 1 ))
+  else echo "FAIL $name"; n_failed=$(( n_failed + 1 )); fi
 }
 
 make_pacman_conf() {
@@ -317,9 +317,29 @@ MOCK
   [[ $(DEMIARCH_DESTDIR=$dest1 state_get DEMIARCH_SNAPSHOT) == "$target" ]] || return 1
   [[ $(DEMIARCH_DESTDIR=$dest1 state_get DEMIARCH_MIRRORS) == snapshot ]] || return 1
 
-  # b) demiarch update (system_upgrade) on an existing machine with no DEMIARCH_SNAPSHOT
+  # b) demiarch update (system_upgrade) on an existing machine with no DEMIARCH_SNAPSHOT:
+  # installs archlinux-keyring directly from the live mirror via pacman -U, then syncs the
+  # snapshot databases once (pacman -Sy) and upgrades with pacman -Suu.
   local dest2=$work/dest_unrec_upd mock2=$work/mock_unrec_upd log2=$work/unrec_upd.log
-  mkdir -p "$dest2/etc/demiarch" "$mock2"
+  local mirror=$work/live_mirror arch db_stage pkg_name
+  arch=$(uname -m)
+  pkg_name=archlinux-keyring-20261204-1-any.pkg.tar.zst
+  db_stage=$work/live_db_stage
+  mkdir -p "$dest2/etc/demiarch" "$dest2/etc/pacman.d" "$mock2" \
+    "$mirror/core/os/$arch" "$db_stage/archlinux-keyring-20261204-1"
+  cat > "$db_stage/archlinux-keyring-20261204-1/desc" <<DESC
+%FILENAME%
+$pkg_name
+
+%NAME%
+archlinux-keyring
+
+%VERSION%
+20261204-1
+DESC
+  tar -cf "$mirror/core/os/$arch/core.db" -C "$db_stage" archlinux-keyring-20261204-1
+  printf 'fake-keyring-pkg\n' > "$mirror/core/os/$arch/$pkg_name"
+  printf 'Server = file://%s/$repo/os/$arch\n' "$mirror" > "$dest2/etc/pacman.d/mirrorlist"
   make_pacman_conf "$dest2/etc/pacman.conf"
   printf 'DEMIARCH_VERSION="0.1.22"\n' > "$dest2/etc/demiarch/state.conf"
   cat > "$mock2/pacman" <<MOCK
@@ -337,8 +357,13 @@ MOCK
   : > "$log2"
   ( PATH=$mock2:$PATH DEMIARCH_DESTDIR=$dest2 DEMIARCH_NO_SUDO=1 \
     "$repo/bin/demiarch" update --no-sync --no-converge --yes >/dev/null ) || return 1
-  grep -qx "live: pacman -Sy --needed --noconfirm archlinux-keyring" "$log2" || return 1
-  grep -qx "snapshot: pacman -Syuu --noconfirm" "$log2" || return 1
+  local u_line sy_line suu_line
+  u_line=$(grep -n -E "^snapshot: pacman -U --needed --noconfirm .*/$pkg_name$" "$log2" | head -n 1 | cut -d: -f1)
+  sy_line=$(grep -n -x "snapshot: pacman -Sy --noconfirm" "$log2" | head -n 1 | cut -d: -f1)
+  suu_line=$(grep -n -x "snapshot: pacman -Suu --noconfirm" "$log2" | head -n 1 | cut -d: -f1)
+  [[ -n $u_line && -n $sy_line && -n $suu_line ]] || return 1
+  (( u_line < sy_line && sy_line < suu_line )) || return 1
+  [[ $(grep -c "pacman -Sy" "$log2") == 1 ]] || return 1
   [[ $(DEMIARCH_DESTDIR=$dest2 state_get DEMIARCH_SNAPSHOT) == "$target" ]] || return 1
   [[ $(DEMIARCH_DESTDIR=$dest2 state_get DEMIARCH_MIRRORS) == snapshot ]]
 }
@@ -381,5 +406,5 @@ check "RELEASING.md documents 2-week cadence and out-of-cycle security bumps" re
 check "unrecorded first pin refreshes archlinux-keyring from live mirrors before switching pacman.conf" unrecorded_first_pin_keyring_live_ok
 check "demiarch update --no-pacman does not move pacman.conf onto a different snapshot" update_no_pacman_keeps_snapshot_ok
 
-printf "\n%d passed, %d failed\n" "$passed" "$failed"
-(( failed == 0 ))
+printf "\n%d passed, %d failed\n" "$n_passed" "$n_failed"
+(( n_failed == 0 ))
