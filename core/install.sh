@@ -101,8 +101,17 @@ die() {
 # Until the user confirms, nothing on any drive is touched. Say so when something goes wrong,
 # so nobody panics, and say the opposite once drives have been changed.
 CHANGED=0
+# Temporary files for pacstrap: a copy of pacman.conf, and the hook directory that holds
+# back the mkinitcpio hook. Removed when the install ends, also on an error.
+PACSTRAP_TMP=""
+install_speedup_cleanup() {
+  [[ -z ${PACSTRAP_TMP:-} ]] || rm -rf -- "$PACSTRAP_TMP"
+  PACSTRAP_TMP=""
+}
+
 on_exit() {
   local exit_code=$?
+  install_speedup_cleanup
   if (( ${WIZ_ACTIVE:-0} )); then
     (( exit_code == 0 )) && { wiz_leave; return 0; }
     wiz_failed "$exit_code" "$CHANGED" "$LAST_ERROR"
@@ -1013,19 +1022,42 @@ log "Installing the base system"
 # The 32-bit drivers live in multilib, so pacstrap gets a copy of the live system's pacman.conf
 # with it switched on, and so does the new system once pacman has written its own.
 INSTALL_SNAPSHOT=$(snapshot_target_date "$REPOSITORY_DIRECTORY/core" 2>/dev/null || true)
-PACMAN_CONF=/etc/pacman.conf
-SNAP_TMP=""
+# pacstrap always gets a temporary copy of pacman.conf: with more parallel downloads, and
+# with a hook directory whose 90-mkinitcpio-install.hook replaces the real one, so the
+# initramfs is not built here and built again after mkinitcpio.conf is set up. The presets
+# and /boot/vmlinuz-* that hook would create are made by mkinitcpio_prepare_kernels later.
+PACSTRAP_TMP=$(mktemp -d /tmp/demiarch-pacstrap.XXXXXX)
+PACMAN_CONF=$PACSTRAP_TMP/pacman.conf
 if [[ -n $INSTALL_SNAPSHOT ]]; then
-  SNAP_TMP=$(mktemp -d /tmp/demiarch-snapshot.XXXXXX)
-  snapshot_make_temp_pacman_conf "$INSTALL_SNAPSHOT" "$SNAP_TMP" /etc/pacman.conf
-  PACMAN_CONF=$SNAP_TMP/pacman.conf
-  [[ $HW_LIB32_DRIVERS == yes ]] && pacman_conf_enable_multilib "$PACMAN_CONF"
-elif [[ $HW_LIB32_DRIVERS == yes ]]; then
-  PACMAN_CONF=$(mktemp /tmp/demiarch-pacman.XXXXXX.conf)
+  snapshot_make_temp_pacman_conf "$INSTALL_SNAPSHOT" "$PACSTRAP_TMP" /etc/pacman.conf
+else
   cp /etc/pacman.conf "$PACMAN_CONF"
-  chmod 0644 "$PACMAN_CONF"   # mktemp creates it as 0600
-  pacman_conf_enable_multilib "$PACMAN_CONF"
 fi
+chmod 0644 "$PACMAN_CONF"   # mktemp creates files as 0600
+[[ $HW_LIB32_DRIVERS == yes ]] && pacman_conf_enable_multilib "$PACMAN_CONF"
+pacman_conf_parallel_downloads "$PACMAN_CONF"
+mkdir -p "$PACSTRAP_TMP/hooks"
+cat > "$PACSTRAP_TMP/hooks/90-mkinitcpio-install.hook" <<'HOOK'
+[Trigger]
+Type = Path
+Operation = Install
+Operation = Upgrade
+Target = usr/lib/modules/*/vmlinuz
+
+[Trigger]
+Type = Package
+Operation = Install
+Operation = Upgrade
+Target = mkinitcpio
+Target = mkinitcpio-git
+
+[Action]
+Description = Holding back the initramfs build until the installer configures it...
+When = PostTransaction
+Exec = /usr/bin/true
+HOOK
+chmod 0644 "$PACSTRAP_TMP/hooks/90-mkinitcpio-install.hook"
+pacman_conf_add_hookdir "$PACMAN_CONF" "$PACSTRAP_TMP/hooks/"
 # A failed pacstrap is tried again up to twice, after clearing unfinished downloads (*.part)
 # from the package caches, so a stale .part file cannot make every retry fail with HTTP 416 (#212).
 pacstrap_rc=0
@@ -1038,11 +1070,13 @@ for pacstrap_attempt in 1 2; do
   hide_noconfirm_prompts pacstrap -C "$PACMAN_CONF" -K /mnt "${PACKAGES[@]}" || pacstrap_rc=$?
 done
 (( pacstrap_rc == 0 )) || die "pacstrap failed (exit $pacstrap_rc) after 3 attempts"
-[[ -z $SNAP_TMP ]] || rm -rf "$SNAP_TMP"
+install_speedup_cleanup
 if [[ -n $INSTALL_SNAPSHOT ]]; then
   DEMIARCH_DESTDIR=/mnt snapshot_apply "$INSTALL_SNAPSHOT"
 fi
 [[ $HW_LIB32_DRIVERS == yes ]] && pacman_conf_enable_multilib /mnt/etc/pacman.conf
+# Later package installs in the new system download several packages at once too.
+pacman_conf_parallel_downloads /mnt/etc/pacman.conf
 
 # ───────────────────────────────────────────────────────────────────────────────────── fstab ──
 log "Generating fstab"
@@ -1086,7 +1120,7 @@ ZRAM
 echo "==> Building initramfs"
 sed -i '/^HOOKS=/ s/ filesystems/ btrfs filesystems/' /etc/mkinitcpio.conf
 [[ -z $N ]] || sed -i '/^HOOKS=/ s/ kms//' /etc/mkinitcpio.conf
-mkinitcpio -P
+# The initramfs is built once, after this setup, by the installer below.
 
 # Users: one account for the person installing, in the wheel group, which may use sudo. The
 # account is created here, so the group applies from its first login. Root is locked below.
@@ -1099,6 +1133,14 @@ fi
 echo '%wheel ALL=(ALL:ALL) ALL' > /etc/sudoers.d/10-wheel
 chmod 440 /etc/sudoers.d/10-wheel
 CHROOT
+
+# One initramfs build, after mkinitcpio.conf is set up. pacstrap held its own build back.
+log "Building initramfs"
+mkinitcpio_prepare_kernels /mnt
+mkinitcpio_skip_fallback_presets /mnt
+mkinitcpio_conf_speedup /mnt/etc/mkinitcpio.conf
+arch-chroot /mnt mkinitcpio -P
+mkinitcpio_images_present /mnt || die "the initramfs was not built; the new system would not boot"
 
 # ────────────────────────────────────────────────────────────────────────────────── demiarch ──
 # The detected hardware, and the toolbox itself, so every demiarch tool works from the first
