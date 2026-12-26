@@ -45,6 +45,7 @@ if os.environ.get("DEMIARCH_NO_GTK") != "1":
 
 BAR_HEIGHT = 44
 UPDATER_NAMESPACE = "demiarch-updater"
+BACKDROP_NAMESPACE = "demiarch-bar-panel-backdrop"
 UPDATER_WIDTH = 560
 
 ANCHOR_ALIASES = {
@@ -660,6 +661,31 @@ def detect_up_to_date(log_text, exit_code):
     return has_marker and not has_applied
 
 
+REBOOT_BANNER_RE = re.compile(r"^#?\s*RESTART REQUIRED\s*#?$")
+LOGOUT_BANNER_RE = re.compile(r"^#?\s*LOG OUT AND BACK IN REQUIRED\s*#?$")
+
+
+def parse_post_update_advice(log_text):
+    """Parse exact reboot/logout advice banners emitted by core/tools/update.
+
+    core/tools/update's after_update_prompt() prints boxed banners containing
+    'RESTART REQUIRED' when a reboot is needed and 'LOG OUT AND BACK IN REQUIRED'
+    when logging out and back in is needed, or 'no restart or log out needed'
+    when neither applies.
+    """
+    needs_reboot = False
+    needs_logout = False
+    for raw_line in strip_ansi(log_text or "").splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        if REBOOT_BANNER_RE.match(line):
+            needs_reboot = True
+        elif LOGOUT_BANNER_RE.match(line):
+            needs_logout = True
+    return {"needs_reboot": needs_reboot, "needs_logout": needs_logout}
+
+
 def find_demiarch_cmd():
     if os.environ.get("DEMIARCH_COMMAND"):
         return os.environ["DEMIARCH_COMMAND"]
@@ -818,21 +844,16 @@ def compute_clamped_log_height(max_window_height, preferred=220):
 def compute_anchor_placement(anchor, width, height, bar_height=BAR_HEIGHT, monitor_geom=None):
     """Pure placement math for layer-shell edges, margins, and fallback (x, y).
 
-    On Wayland gtk-layer-shell, anchored windows use exclusive_zone = 0 with 0px
-    margins so Hyprland places them flush against the bar's exclusive zone
-    (matching demiarch_menu.py and app-launcher.py). In non-layer-shell fallback
-    mode (e.g. X11/Xvfb), fallback_x/fallback_y offset from the bar edge by
-    bar_height (44px) and sit flush (0px) against the screen side edge.
+    On Wayland gtk-layer-shell, anchored corner panels use exclusive_zone = -1
+    with 0px margins on Layer.OVERLAY so they sit flush in the screen corner
+    over the bar/tray — matching CornerPanelWindow (demiarch_gtk.py) and
+    calendar-panel.py 1:1. In non-layer-shell fallback mode (e.g. X11/Xvfb),
+    fallback_x/fallback_y sit flush at the monitor corner while max_height
+    stays capped at monitor_height - bar_height so the opposite bar stays clear.
     """
     norm = normalize_anchor(anchor)
     edges = list(ANCHOR_EDGES[norm])
     layer_margins = {"top": 0, "bottom": 0, "left": 0, "right": 0}
-    bar_offset_margins = {
-        "top": int(bar_height) if "top" in edges else 0,
-        "bottom": int(bar_height) if "bottom" in edges else 0,
-        "left": 0,
-        "right": 0,
-    }
 
     if monitor_geom is None:
         mx, my, mw, mh = 0, 0, 1920, 1080
@@ -862,9 +883,9 @@ def compute_anchor_placement(anchor, width, height, bar_height=BAR_HEIGHT, monit
             x = mx + max(0, (mw - w) // 2)
 
         if "top" in edges:
-            y = my + bh
+            y = my
         elif "bottom" in edges:
-            y = my + max(0, mh - bh - h)
+            y = my + max(0, mh - h)
         else:
             y = my + max(0, (mh - h) // 2)
 
@@ -872,8 +893,7 @@ def compute_anchor_placement(anchor, width, height, bar_height=BAR_HEIGHT, monit
         "anchor": norm,
         "edges": edges,
         "margins": layer_margins,
-        "bar_offset_margins": bar_offset_margins,
-        "exclusive_zone": -1 if norm == "center" else 0,
+        "exclusive_zone": -1,
         "fallback_x": x,
         "fallback_y": y,
         "max_width": max_width,
@@ -931,13 +951,73 @@ def _apply_css(Gdk, Gtk, palette):
 
 
 def _setup_rgba_window(win, Gdk):
+    win.set_app_paintable(True)
     screen = win.get_screen()
     visual = screen.get_rgba_visual() if screen is not None else None
-    if visual is not None and screen.is_composited():
+    if visual is not None:
         win.set_visual(visual)
-        win.set_app_paintable(True)
-    else:
+    if visual is None or not screen.is_composited():
         win.get_style_context().add_class("opaque-fallback")
+
+
+class _UpdaterBackdrop:
+    """Fullscreen transparent layer-shell click catcher matching demiarch_gtk._PanelBackdrop.
+
+    Uses BACKDROP_NAMESPACE ('demiarch-bar-panel-backdrop') on Layer.TOP with
+    exclusive_zone = -1 so rules.lua applies the exact same blur + dim_around
+    effect as the other corner panels and outside clicks dismiss the panel.
+    """
+
+    def __init__(self, on_click, Gdk, Gtk, LayerShell=None):
+        self.on_click = on_click
+        self.windows = []
+        ls = LayerShell if LayerShell is not None else _import_layer_shell()
+        display = Gdk.Display.get_default() if Gdk is not None else None
+        if ls is None or display is None or not ls.is_supported():
+            return
+        for index in range(display.get_n_monitors()):
+            window = Gtk.Window()
+            window.set_app_paintable(True)
+            visual = window.get_screen().get_rgba_visual()
+            if visual is not None:
+                window.set_visual(visual)
+            ls.init_for_window(window)
+            ls.set_namespace(window, BACKDROP_NAMESPACE)
+            ls.set_layer(window, ls.Layer.TOP)
+            ls.set_exclusive_zone(window, -1)
+            ls.set_keyboard_mode(window, ls.KeyboardMode.NONE)
+            for edge in (
+                ls.Edge.TOP,
+                ls.Edge.BOTTOM,
+                ls.Edge.LEFT,
+                ls.Edge.RIGHT,
+            ):
+                ls.set_anchor(window, edge, True)
+            monitor = display.get_monitor(index)
+            if monitor is not None:
+                ls.set_monitor(window, monitor)
+            window.add(Gtk.DrawingArea())
+            window.add_events(Gdk.EventMask.BUTTON_PRESS_MASK)
+            window.connect("button-press-event", self._clicked)
+            window.connect("delete-event", lambda *_: True)
+            self.windows.append(window)
+
+    def _clicked(self, *_args):
+        self.on_click()
+        return True
+
+    def show(self):
+        for window in self.windows:
+            window.show_all()
+
+    def hide(self):
+        for window in self.windows:
+            window.hide()
+
+    def destroy(self):
+        for window in self.windows:
+            window.destroy()
+        self.windows = []
 
 
 def run_askpass_dialog(prompt_text=None):
@@ -1071,6 +1151,12 @@ class UpdaterWindow:
         self.anchor = normalize_anchor(anchor)
         self._using_layer_shell = False
         self._placed = False
+        self._backdrop = None
+        self.hold_open = False
+        self._focus_out_source = None
+        self._closed = False
+        self.needs_logout = False
+        self.needs_reboot = False
         self.preview_state = preview_state
         self.update_cmd = update_cmd or [find_demiarch_cmd(), "update", "--yes"]
         updates_sh = find_updates_sh()
@@ -1114,6 +1200,8 @@ class UpdaterWindow:
 
         self.win.connect("delete-event", self._on_delete)
         self.win.connect("key-press-event", self._on_key_press)
+        self.win.connect("focus-out-event", self._on_focus_out)
+        self.win.connect("destroy", self._on_win_destroy)
 
         if self.preview_state:
             self._apply_preview_state(self.preview_state)
@@ -1301,11 +1389,15 @@ class UpdaterWindow:
         self.logout_btn = Gtk.Button(label="Log out")
         self.logout_btn.get_style_context().add_class("demiarch-updater-btn")
         self.logout_btn.get_style_context().add_class("warning")
+        self.logout_btn.set_no_show_all(True)
+        self.logout_btn.set_visible(False)
         self.logout_btn.connect("clicked", lambda *_: self.trigger_logout())
 
         self.reboot_btn = Gtk.Button(label="Reboot")
         self.reboot_btn.get_style_context().add_class("demiarch-updater-btn")
         self.reboot_btn.get_style_context().add_class("danger")
+        self.reboot_btn.set_no_show_all(True)
+        self.reboot_btn.set_visible(False)
         self.reboot_btn.connect("clicked", lambda *_: self.trigger_reboot())
 
         self.completion_actions.pack_start(self.close_btn, False, False, 0)
@@ -1496,8 +1588,20 @@ class UpdaterWindow:
             self.GLib.source_remove(self.pulse_source)
             self.pulse_source = None
 
+    def _apply_completion_button_visibility(self):
+        """Show Close always; show Log out / Reboot only when actually required."""
+        self.close_btn.set_no_show_all(False)
+        self.close_btn.set_visible(True)
+        self.logout_btn.set_no_show_all(not self.needs_logout)
+        self.logout_btn.set_visible(self.needs_logout)
+        self.reboot_btn.set_no_show_all(not self.needs_reboot)
+        self.reboot_btn.set_visible(self.needs_reboot)
+
     def _enter_running_view(self):
         self.state = "running"
+        self.needs_logout = False
+        self.needs_reboot = False
+        self.set_hold_open(True)
         self.subtitle_label.set_text("Applying updates — window will stay open when finished")
         self._set_pill("Updating…")
         self.close_x_btn.set_sensitive(False)
@@ -1508,6 +1612,7 @@ class UpdaterWindow:
         self.banner_box.set_no_show_all(True)
         self.completion_actions.set_visible(False)
         self.completion_actions.set_no_show_all(True)
+        self._apply_completion_button_visibility()
         self.action_feedback.set_visible(False)
         self.action_feedback.set_no_show_all(True)
         self.set_log_expanded(False)
@@ -1525,6 +1630,10 @@ class UpdaterWindow:
             ctx.remove_class(c)
 
         log_text = "".join(self.full_log_chunks)
+        advice = parse_post_update_advice(log_text)
+        self.needs_logout = bool(advice["needs_logout"])
+        self.needs_reboot = bool(advice["needs_reboot"])
+
         if exit_code != 0:
             self.state = "error"
             ctx.add_class("error")
@@ -1550,16 +1659,36 @@ class UpdaterWindow:
             self._set_pill("Complete", "success")
             self.subtitle_label.set_text("Update finished — choose what to do next")
             self.banner_title.set_text("Update complete")
-            self.banner_body.set_text(
-                "demiArch and system packages have been updated. Log out or reboot if a desktop or kernel update was installed."
-            )
+            if self.needs_reboot and self.needs_logout:
+                body = (
+                    "demiArch and system packages have been updated. "
+                    "A reboot or log out is required to finish applying the update."
+                )
+            elif self.needs_reboot:
+                body = (
+                    "demiArch and system packages have been updated. "
+                    "A reboot is required so the system does not keep running mismatched versions."
+                )
+            elif self.needs_logout:
+                body = (
+                    "demiArch and system packages have been updated. "
+                    "Log out and back in so the running session picks up the updated desktop."
+                )
+            else:
+                body = (
+                    "demiArch and system packages have been updated. "
+                    "No restart or log out is needed."
+                )
+            self.banner_body.set_text(body)
 
         self.banner_box.set_no_show_all(False)
         self.banner_box.set_visible(True)
         self.banner_box.show_all()
+        self._apply_completion_button_visibility()
         self.completion_actions.set_no_show_all(False)
         self.completion_actions.set_visible(True)
         self.completion_actions.show_all()
+        self.set_hold_open(False)
         self._sync_window_geometry()
 
     def start_update(self):
@@ -1756,6 +1885,56 @@ class UpdaterWindow:
             return True
         return False
 
+    def _create_backdrop(self):
+        return _UpdaterBackdrop(self._on_outside_click, self.Gdk, self.Gtk)
+
+    def _destroy_backdrop(self):
+        if self._backdrop is not None:
+            self._backdrop.destroy()
+            self._backdrop = None
+
+    def _cancel_focus_out_timer(self):
+        if self._focus_out_source is not None:
+            self.GLib.source_remove(self._focus_out_source)
+            self._focus_out_source = None
+
+    def set_hold_open(self, hold):
+        """Hold the panel open while an update or askpass dialog is active."""
+        self.hold_open = bool(hold)
+        if self.hold_open:
+            self._cancel_focus_out_timer()
+        if self._backdrop is not None:
+            if self.hold_open:
+                self._backdrop.hide()
+            else:
+                self._backdrop.show()
+
+    def _on_outside_click(self):
+        if self.hold_open or self.state == "running":
+            return
+        self.request_close()
+
+    def _on_focus_out(self, *_args):
+        if self.anchor == "center" or self.hold_open or self.state == "running":
+            return False
+        self._cancel_focus_out_timer()
+        self._focus_out_source = self.GLib.timeout_add(
+            120, self._close_if_still_unfocused
+        )
+        return False
+
+    def _close_if_still_unfocused(self):
+        self._focus_out_source = None
+        if self.anchor == "center" or self.hold_open or self.state == "running":
+            return False
+        if not self.win.has_toplevel_focus():
+            self.request_close()
+        return False
+
+    def _on_win_destroy(self, *_args):
+        self._cancel_focus_out_timer()
+        self._destroy_backdrop()
+
     def _on_key_press(self, _win, event):
         if event.keyval == self.Gdk.KEY_Escape and self.state in ("initial", "complete", "up-to-date", "error"):
             self.request_close()
@@ -1771,11 +1950,15 @@ class UpdaterWindow:
     def request_close(self):
         if self.state == "running":
             return
+        self._closed = True
+        self._cancel_focus_out_timer()
+        self._destroy_backdrop()
         self._stop_pulse()
         cleanup_askpass_wrapper(self.askpass_wrapper)
         self.askpass_wrapper = None
         self._cleanup_socket()
-        self.Gtk.main_quit()
+        if self.Gtk.main_level() > 0:
+            self.Gtk.main_quit()
 
     def show(self):
         self._configure_anchor_placement()
@@ -1787,15 +1970,24 @@ class UpdaterWindow:
             self.progress_box.set_visible(True)
             self.banner_box.set_visible(False)
             self.completion_actions.set_visible(False)
+            self._apply_completion_button_visibility()
             self.action_feedback.set_visible(False)
             self.log_scroll.set_visible(self.log_expanded)
         else:
             self.stack.set_visible_child_name("active")
             self.progress_box.set_visible(False)
             self.banner_box.set_visible(True)
+            self._apply_completion_button_visibility()
             self.completion_actions.set_visible(True)
             self.action_feedback.set_visible(False)
             self.log_scroll.set_visible(self.log_expanded)
+        if self.anchor != "center" and self._using_layer_shell:
+            if self._backdrop is None:
+                self._backdrop = self._create_backdrop()
+            if not self.hold_open and self.state != "running":
+                self._backdrop.show()
+            else:
+                self._backdrop.hide()
         self._sync_window_geometry()
 
 
