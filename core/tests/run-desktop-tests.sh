@@ -1331,6 +1331,8 @@ check "Super+H/J/K/L focuses, raises the newly focused window, and warps in both
   bash "$repo/tests/test-floating-raise-197.sh"
 check "Floating and Tiling unified behavior, Title bars setting, and Floating install default (#172)" \
   bash "$repo/tests/test-modes-titlebars-172.sh"
+check "Title bars off for the active mode hides hyprbars with a catch-all no_bar rule (#411)" \
+  bash "$repo/tests/test-hyprbars-disabled-411.sh"
 check "Windows settings page with Title bars and Focus on hover (#274)" \
   bash "$repo/tests/test-windows-settings-274.sh"
 check "Tiling defaults to dwindle, with layout and layout options in Windows settings (#386)" \
