@@ -213,6 +213,51 @@ check "run: SIGTERM restores the cursor (#280)" 'cursor_hidden && cursor_restore
 bash "$ss" stop >/dev/null 2>&1
 check "stop: restores the cursor" 'cursor_restored'
 
+
+# ─────────────────────── native app-launcher daemon preservation ──
+ss_rt=$(mktemp -d)
+fake_launcher_dir="$ss_rt/hypr"
+mkdir -p "$fake_launcher_dir"
+cp "$ss" "$fake_launcher_dir/screensaver.sh"
+chmod +x "$fake_launcher_dir/screensaver.sh"
+cat > "$fake_launcher_dir/app-launcher.py" <<'PY'
+import time
+time.sleep(60)
+PY
+cat > "$fake_launcher_dir/launcher.sh" <<'SH'
+#!/usr/bin/env bash
+if [[ ${1:-} == dismiss ]]; then
+  printf 'dismiss\n' >> "$XDG_RUNTIME_DIR/launcher-dismiss.log"
+  rm -f "$XDG_RUNTIME_DIR/demiarch-app-launcher.$(id -u).pid"
+fi
+SH
+chmod +x "$fake_launcher_dir/launcher.sh"
+
+# 1) Open daemon-backed drawer: screensaver start dismisses via launcher.sh and keeps --daemon alive.
+python3 "$fake_launcher_dir/app-launcher.py" --daemon &
+fake_daemon_pid=$!
+printf '%s\n' "$fake_daemon_pid" > "$ss_rt/demiarch-app-launcher.$(id -u).pid"
+XDG_RUNTIME_DIR="$ss_rt" bash "$fake_launcher_dir/screensaver.sh" start >/dev/null 2>&1
+check "app-launcher daemon: start dismisses an open drawer without killing --daemon"   '[[ -f "$ss_rt/launcher-dismiss.log" && ! -f "$ss_rt/demiarch-app-launcher.$(id -u).pid" ]] && kill -0 "$fake_daemon_pid" 2>/dev/null'
+
+# 2) Idle daemon (no pidfile, even if listed in hyprctl layers): left alive and untouched.
+rm -f "$ss_rt/launcher-dismiss.log"
+echo "$fake_daemon_pid" > "$MOCK/layer-pid"
+XDG_RUNTIME_DIR="$ss_rt" bash "$fake_launcher_dir/screensaver.sh" start >/dev/null 2>&1
+check "app-launcher daemon: idle --daemon is left alive and untouched"   '[[ ! -f "$ss_rt/launcher-dismiss.log" ]] && kill -0 "$fake_daemon_pid" 2>/dev/null'
+rm -f "$MOCK/layer-pid"
+kill -TERM "$fake_daemon_pid" 2>/dev/null; wait "$fake_daemon_pid" 2>/dev/null || true
+
+# 3) One-shot non-daemon app-launcher.py: still terminated on screensaver start.
+python3 "$fake_launcher_dir/app-launcher.py" --anchor center &
+fake_oneshot_pid=$!
+printf '%s\n' "$fake_oneshot_pid" > "$ss_rt/demiarch-app-launcher.$(id -u).pid"
+XDG_RUNTIME_DIR="$ss_rt" bash "$fake_launcher_dir/screensaver.sh" start >/dev/null 2>&1
+sleep 0.1
+check "app-launcher one-shot: non-daemon app-launcher.py is still terminated"   '! kill -0 "$fake_oneshot_pid" 2>/dev/null && [[ ! -f "$ss_rt/demiarch-app-launcher.$(id -u).pid" ]]'
+kill -KILL "$fake_oneshot_pid" 2>/dev/null || true
+rm -rf "$ss_rt"
+
 echo
 echo "$passed passed, $failed failed"
 (( failed == 0 ))
