@@ -939,5 +939,85 @@ print("REAL_POINTER_HOVER_OK")
         self.assertIn("REAL_POINTER_HOVER_OK", res.stdout)
 
 
+
+_FAKE_LAYER_SHELL = '''
+class _E:
+    TOP, BOTTOM, LEFT, RIGHT = "top", "bottom", "left", "right"
+
+
+class _L:
+    OVERLAY, TOP = "overlay", "top"
+
+
+class _K:
+    EXCLUSIVE, NONE, ON_DEMAND = "exclusive", "none", "on-demand"
+
+
+class FakeLayerShell:
+    """Records layer-shell calls per window; reports layer-shell as supported."""
+
+    Edge, Layer, KeyboardMode = _E, _L, _K
+
+    def __init__(self):
+        self.calls = []  # [(window, call)]; windows are kept referenced so ids are not reused
+
+    def is_supported(self):
+        return True
+
+    def __getattr__(self, name):
+        def record(win, *args):
+            self.calls.append((win, (name,) + args))
+        return record
+
+    def of(self, win, name):
+        return [c[1:] for w, c in self.calls if w is win and c[0] == name]
+'''
+
+
+class TestFlushCornerPlacement(unittest.TestCase):
+    """Corner anchors sit flush in the screen corner, over the bar (exclusive zone -1)."""
+
+    @unittest.skipUnless(shutil.which("xvfb-run"), "xvfb-run not installed")
+    def test_every_anchor_uses_overlay_layer_and_exclusive_zone_minus_one(self):
+        probe = """
+import os, sys
+sys.path.insert(0, os.environ['HYPR_DIR'])
+import demiarch_menu as dm
+from gi.repository import Gtk
+def pump():
+    while Gtk.events_pending():
+        Gtk.main_iteration_do(False)
+""" + _FAKE_LAYER_SHELL + """
+fake = FakeLayerShell()
+dm.dg._layer_shell = lambda: fake
+items = [{'id': 'lock', 'label': 'Lock'}]
+anchors = ('center', 'top-left', 'top-right', 'bottom-left', 'bottom-right',
+           'northwest', 'northeast', 'southwest', 'southeast', 'north', 'south', 'west', 'east')
+for anchor in anchors:
+    win = dm.MenuWindow(items=items, title='Power', anchor=anchor, width=260)
+    win.show_all()
+    pump()
+    assert fake.of(win, 'set_layer') == [('overlay',)], (anchor, fake.of(win, 'set_layer'))
+    assert fake.of(win, 'set_exclusive_zone') == [(-1,)], (anchor, fake.of(win, 'set_exclusive_zone'))
+    margins = fake.of(win, 'set_margin')
+    assert all(v == 0 for _edge, v in margins), (anchor, margins)
+    backdrop = win._backdrop
+    assert backdrop is not None and backdrop.windows, anchor
+    for bwin in backdrop.windows:
+        assert fake.of(bwin, 'set_layer') == [('top',)], (anchor, fake.of(bwin, 'set_layer'))
+        assert fake.of(bwin, 'set_exclusive_zone') == [(-1,)], (anchor, fake.of(bwin, 'set_exclusive_zone'))
+    win.destroy()
+print('MENU_LAYER_FLUSH_OK')
+"""
+        res = subprocess.run(
+            ["xvfb-run", "-a", "-s", "-screen 0 1280x800x24", sys.executable, "-c", probe],
+            env=dict(os.environ, HYPR_DIR=HYPR),
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        self.assertEqual(res.returncode, 0, f"stdout={res.stdout}\nstderr={res.stderr}")
+        self.assertIn("MENU_LAYER_FLUSH_OK", res.stdout)
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -1215,12 +1215,9 @@ def create_launcher_window(
                     LayerShell.set_anchor(self, edge, edge in wanted)
                     LayerShell.set_margin(self, edge, 0)
 
-                if self.anchor == "center":
-                    LayerShell.set_exclusive_zone(self, -1)
-                else:
-                    # exclusive_zone = 0 keeps anchored drawers flush against the 44px bar,
-                    # matching demiarch_menu.py's placement.
-                    LayerShell.set_exclusive_zone(self, 0)
+                # -1 ignores other surfaces' exclusive zones, so corner anchors sit
+                # flush in the screen corner (over the bar), matching CornerPanelWindow.
+                LayerShell.set_exclusive_zone(self, -1)
 
                 if dg is not None:
                     monitor, _ = dg._monitor_for_pointer()
@@ -1250,9 +1247,9 @@ def create_launcher_window(
                 else:
                     x = geom.x + max(0, (geom.width - w) // 2)
                 if "south" in self.anchor:
-                    y = geom.y + max(0, geom.height - BAR_HEIGHT - h)
+                    y = geom.y + max(0, geom.height - h)
                 elif "north" in self.anchor:
-                    y = geom.y + BAR_HEIGHT
+                    y = geom.y
                 else:
                     y = geom.y + max(0, (geom.height - h) // 2)
             self.move(x, y)

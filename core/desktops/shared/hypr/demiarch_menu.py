@@ -1415,7 +1415,9 @@ def _define_menu_window(dg, Gdk, GLib, Gtk, Pango):
                 LayerShell.init_for_window(self)
                 LayerShell.set_namespace(self, MENU_NAMESPACE)
                 LayerShell.set_layer(self, LayerShell.Layer.OVERLAY)
-                LayerShell.set_exclusive_zone(self, -1 if self.anchor == "center" else 0)
+                # -1 ignores other surfaces' exclusive zones, so corner anchors sit
+                # flush in the screen corner (over the bar), matching CornerPanelWindow.
+                LayerShell.set_exclusive_zone(self, -1)
                 LayerShell.set_keyboard_mode(self, LayerShell.KeyboardMode.EXCLUSIVE)
                 edge_map = {
                     "top": LayerShell.Edge.TOP,
