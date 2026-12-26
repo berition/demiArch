@@ -13,6 +13,7 @@ title = "demiArch wiki"
 locale = "en-us"
 disableKinds = ["taxonomy", "term", "rss"]
 enableRobotsTXT = false
+ignoreFiles = ["magic-lamp\\.md$"]
 
 [module]
   # docs/ is the content. README.md is left out of the folder mount and mounted
