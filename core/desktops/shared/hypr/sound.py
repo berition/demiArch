@@ -250,8 +250,7 @@ def run_gui(anchor=None):
 
 class SoundWindow:
     def __init__(self, dg, Gtk, Gdk, anchor=None):
-        self.dg, self.Gtk, self.Gdk = dg, Gtk, Gdk
-        self.anchor = anchor
+        self.dg, self.Gtk = dg, Gtk
         self.state = None
         self._suppress = False
         title = "Sound"
@@ -262,20 +261,10 @@ class SoundWindow:
             self.win = dg.SettingsWindow(title, 720, 640, subtitle="Loading…")
         self.win.add_header_button("Refresh", self.on_refresh, at_start=True)
 
-        mute_box = Gtk.Box(spacing=6)
-        mute_lbl = Gtk.Label(label="Mute")
-        self.mute_switch = Gtk.Switch()
-        self.mute_switch.set_valign(Gtk.Align.CENTER)
-        self.mute_switch.connect("state-set", self.on_mute)
-        mute_box.pack_start(mute_lbl, False, False, 0)
-        mute_box.pack_start(self.mute_switch, False, False, 0)
+        mute_box, self.mute_switch = dg.header_switch("Mute", self.on_mute)
         self.win.header.pack_end(mute_box)
 
-        self.scroll = Gtk.ScrolledWindow()
-        self.scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-        self.body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
-        self.scroll.add(self.body)
-        self.win.content.pack_start(self.scroll, True, True, 0)
+        self.scroll, self.body = dg.scrolled_card_list(self.win)
         self.refresh()
 
     def show_all(self):
@@ -341,9 +330,7 @@ class SoundWindow:
         self._suppress = False
 
     def _section(self, title):
-        lbl = self.Gtk.Label(label=title, xalign=0)
-        self.dg.style(lbl, "nm-section-title")
-        self.body.pack_start(lbl, False, False, 0)
+        self.dg.add_section_title(self.body, title)
 
     def _empty(self, message):
         card = self.Gtk.Box()

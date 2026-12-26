@@ -280,22 +280,23 @@ MOCK
 check "menu: lists the six positions, marks the current one, anchors to the corner, and saves the choice" menu_lists_marks_and_saves
 
 menu_escape_changes_nothing() {
-  DEMIARCH_MENU_BIN="$work/bin/mock-menu" MENU_ANSWER='' run >/dev/null || return 1
+  DEMIARCH_MENU_BIN="$work/bin/mock-menu" MENU_ANSWER='' run menu >/dev/null || return 1
   [[ $(run get) == top-left ]]
 }
 check "menu: Escape changes nothing" menu_escape_changes_nothing
 
 wiring() {
   local d
-  [[ -x $script ]] || return 1
+  [[ -x $script && -x $shared/hypr/notifications-settings.py ]] || return 1
   for d in floating tiling; do
     grep -q 'shared/hypr/notifications.sh:hypr/notifications.sh' "$repo/desktops/$d/profile.conf" || return 1
+    grep -q 'shared/hypr/notifications-settings.py:hypr/notifications-settings.py' "$repo/desktops/$d/profile.conf" || return 1
   done
   grep -q 'notifications.sh start' "$shared/hypr/autostart.lua" || return 1
   ! grep -q 'hl.exec_cmd("swaync")' "$shared/hypr/autostart.lua" || return 1
-  grep -qF '${words[0]} == notifications.sh' "$shared/hypr/settings.sh"
+  ! grep -qF '${words[0]} == notifications.sh' "$shared/hypr/settings.sh"
 }
-check "wiring: linked in both profiles, started by autostart, anchored and handed off by the Settings Hub" wiring
+check "wiring: linked in both profiles, started by autostart, opened as a full GTK3 window from the Settings Hub" wiring
 
 registry_entry() {
   local f=$shared/settings-apps/demiarch-notifications.desktop

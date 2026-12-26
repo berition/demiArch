@@ -7,7 +7,7 @@ bottom-center workspaces 1..N with spatially ordered inline taskbar and Chrome-s
 drag-and-drop, bottom-right SNI system tray + mode/updates/audio/network/Bluetooth/
 notifications), exact Hyprland superellipse corners and animated gradient borders,
 expanding hover previews with fixed exclusive zone, live in-place matugen reloads,
-optional OLED pixel-shift burn-in protection (off by default), taskbar pill geometry API,
+optional Windows-style auto-hide (off by default), taskbar pill geometry API,
 and a low-usage CLI.
 
 CLI usage (also reachable through ~/.config/hypr/bar.sh):
@@ -16,7 +16,7 @@ CLI usage (also reachable through ~/.config/hypr/bar.sh):
   demiarch-bar.py last                               print the last recorded action
   demiarch-bar.py get [KEY] [--json]                 read one or all settings
   demiarch-bar.py set KEY VALUE [--dry-run] [--json] update a setting without hand-editing
-  demiarch-bar.py oled [on|off|status] [OPTIONS]     inspect or toggle OLED pixel-shift mode
+  demiarch-bar.py auto-hide [on|off|status] [--dry-run]  inspect or toggle bar auto-hide
   demiarch-bar.py reload [--dry-run]                 reload palette & settings in-place
   demiarch-bar.py geometry [--address A] [--json]    query taskbar pill screen geometry
   demiarch-bar.py reset [--dry-run]                  reset bar settings to defaults
@@ -232,12 +232,7 @@ DEFAULT_CONFIG = {
     "spatial_taskbar_order": True,
     "chrome_dnd": True,
     "follow_dragged_window": "never",
-    "oled": {
-        "enabled": False,
-        "amplitude_px": 7,
-        "interval_sec": 60,
-        "padding_budget_px": 8,
-    },
+    "auto_hide": False,
     "modules": {
         "top_left": ["settings", "window-title", "appmenu"],
         "top_center": ["date", "clock"],
@@ -457,9 +452,39 @@ def _deep_merge(base, override):
     return out
 
 
+def _flag(value, default=False):
+    """Interpret booleans, numbers, and common on/off strings without treating 'false' as true."""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return value != 0
+    if isinstance(value, str):
+        low = value.strip().lower()
+        if low in ("true", "on", "yes", "1"):
+            return True
+        if low in ("false", "off", "no", "0", ""):
+            return False
+    return default
+
+
+def legacy_oled_enabled(cfg):
+    """Return the legacy OLED pixel-shift flag from a raw config, or None when absent."""
+    if not isinstance(cfg, dict) or "oled" not in cfg:
+        return None
+    oled = cfg.get("oled")
+    if isinstance(oled, dict):
+        return _flag(oled.get("enabled", False))
+    return _flag(oled, False)
+
+
 def validate_config(cfg):
-    """Clamp and validate a bar config dict, returning a clean normalized copy."""
-    merged = _deep_merge(DEFAULT_CONFIG, cfg if isinstance(cfg, dict) else {})
+    """Clamp and validate a bar config dict, returning a clean normalized copy.
+
+    Legacy OLED pixel-shift settings are migrated: when 'auto_hide' is absent, a legacy
+    'oled.enabled' value becomes 'auto_hide'. The stale 'oled' section is always dropped.
+    """
+    src = cfg if isinstance(cfg, dict) else {}
+    merged = _deep_merge(DEFAULT_CONFIG, src)
     merged["bar_height"] = max(28, min(72, int(merged.get("bar_height", BAR_HEIGHT))))
     merged["visible"] = bool(merged.get("visible", True))
     merged["show_top"] = bool(merged.get("show_top", True))
@@ -482,14 +507,14 @@ def validate_config(cfg):
         merged.get("follow_dragged_window"), default=FOLLOW_DRAGGED_WINDOW_DEFAULT
     )
 
-    oled = merged.get("oled") or {}
-    oled["enabled"] = bool(oled.get("enabled", False))
-    oled["padding_budget_px"] = max(2, min(16, int(oled.get("padding_budget_px", 8))))
-    oled["amplitude_px"] = max(
-        1, min(oled["padding_budget_px"], int(oled.get("amplitude_px", 7)))
-    )
-    oled["interval_sec"] = max(5, min(3600, int(oled.get("interval_sec", 60))))
-    merged["oled"] = oled
+    legacy = legacy_oled_enabled(src)
+    if "auto_hide" in src:
+        merged["auto_hide"] = _flag(src.get("auto_hide"), False)
+    elif legacy is not None:
+        merged["auto_hide"] = legacy
+    else:
+        merged["auto_hide"] = False
+    merged.pop("oled", None)
     return merged
 
 
@@ -525,7 +550,14 @@ def load_config(path=None, resolve_hyprland=False, visuals_path=None):
         data = dict(data)
         data.setdefault("rounding", hypr_r)
         data.setdefault("rounding_power", hypr_p)
-    return validate_config(data)
+    clean = validate_config(data)
+    if "oled" in data and os.path.isfile(target):
+        # Persist the OLED -> auto-hide migration so stale OLED keys do not linger on disk.
+        try:
+            _atomic_write_text(target, json.dumps(clean, indent=2, sort_keys=True) + "\n")
+        except OSError:
+            pass
+    return clean
 
 
 def save_config(cfg, path=None):
@@ -1181,44 +1213,175 @@ def border_gradient_endpoints(width, height, angle_deg):
     return (cx - dx, cy - dy, cx + dx, cy + dy)
 
 
-# ────────────────────────────────────────────────────── OLED Pixel-Shift Mode ──
+# ───────────────────────────────────────────────────────── Bar Auto-Hide ──
+
+AUTO_HIDE_IDLE_SEC = 0.7
+AUTO_HIDE_ANIM_SEC = 0.22
+AUTO_HIDE_TRIGGER_PX = 2
+AUTO_HIDE_POLL_MS = 400
+
+# Layer namespaces of bar menus and panels. Read from `hyprctl layers -j`, so menu
+# implementations (including any menu-source overlay) do not need changes.
+BAR_PANEL_NAMESPACES = frozenset(
+    {
+        "demiarch-menu",
+        "demiarch-menu-backdrop",
+        "demiarch-app-launcher",
+        "demiarch-bar-panel",
+        "demiarch-bar-panel-backdrop",
+        "demiarch-calendar",
+        "demiarch-updater",
+        "swaync-control-center",
+    }
+)
 
 
-class OledPixelShifter:
-    """Optional OLED burn-in protection (OFF by default).
+def ease_out_cubic(t):
+    """Ease-out curve for auto-hide slide and fade. t is clamped to [0, 1]."""
+    t = max(0.0, min(1.0, float(t)))
+    return 1.0 - (1.0 - t) ** 3
 
-    Slowly shifts bar elements by ~2-3x border width within a small padding budget so static
-    borders and text never stay locked to the same pixels without layout jumps or clipping.
-    """
 
-    def __init__(self, enabled=False, amplitude_px=7, interval_sec=60, padding_budget_px=8):
-        self.enabled = bool(enabled)
-        self.padding_budget_px = max(2, min(16, int(padding_budget_px)))
-        self.amplitude_px = max(1, min(self.padding_budget_px, int(amplitude_px)))
-        self.interval_sec = max(5, min(3600, int(interval_sec)))
+def auto_hide_progress(start_progress, target_progress, elapsed_sec, duration_sec=AUTO_HIDE_ANIM_SEC):
+    """Interpolate hide progress (0 revealed, 1 hidden) with an ease-out curve."""
+    start = max(0.0, min(1.0, float(start_progress)))
+    target = max(0.0, min(1.0, float(target_progress)))
+    if duration_sec <= 0:
+        return target
+    t = ease_out_cubic(float(elapsed_sec) / float(duration_sec))
+    return start + (target - start) * t
 
-    @classmethod
-    def from_config(cls, cfg):
-        oled = (cfg or {}).get("oled") or {}
-        return cls(
-            enabled=oled.get("enabled", False),
-            amplitude_px=oled.get("amplitude_px", 7),
-            interval_sec=oled.get("interval_sec", 60),
-            padding_budget_px=oled.get("padding_budget_px", 8),
-        )
 
-    def offset_for_time(self, timestamp_sec):
-        """Return deterministic (dx, dy) pixel shift for timestamp_sec, bounded by budget."""
-        if not self.enabled:
-            return (0.0, 0.0)
-        budget = float(min(self.amplitude_px, self.padding_budget_px))
-        orbit_sec = float(self.interval_sec) * 16.0
-        phase = (float(timestamp_sec) / orbit_sec) * (2.0 * math.pi)
-        dx = budget * math.sin(phase)
-        dy = (budget * 0.5) * math.sin(2.0 * phase)
-        dx = max(-budget, min(budget, round(dx, 2)))
-        dy = max(-budget, min(budget, round(dy, 2)))
-        return (dx, dy)
+def compute_bar_exclusive_zone(cfg):
+    """Exclusive zone in px. Auto-hide reserves no space so windows can use the full monitor."""
+    if bool((cfg or {}).get("auto_hide", False)):
+        return 0
+    return int((cfg or {}).get("bar_height", BAR_HEIGHT))
+
+
+def auto_hide_should_stay_revealed(
+    pointer_inside=False,
+    menu_open=False,
+    drag_active=False,
+    preview_visible=False,
+):
+    """Keep a bar edge revealed while hovered, while a panel is open, or during a drag."""
+    return bool(pointer_inside or menu_open or drag_active or preview_visible)
+
+
+def auto_hide_layer_margin(progress, bar_height):
+    """Layer-shell margin on the anchored edge. Negative values slide the surface off-screen."""
+    progress = max(0.0, min(1.0, float(progress)))
+    return -int(round(progress * max(0, int(bar_height))))
+
+
+def auto_hide_opacity(progress):
+    """Fade alongside the slide; fully hidden bars are transparent."""
+    progress = max(0.0, min(1.0, float(progress)))
+    return max(0.0, 1.0 - progress)
+
+
+def collect_layer_namespaces(layers):
+    """Collect layer-shell namespaces from `hyprctl layers -j` output."""
+    found = set()
+
+    def walk(node):
+        if isinstance(node, dict):
+            ns = node.get("namespace")
+            if isinstance(ns, str) and ns:
+                found.add(ns)
+            for value in node.values():
+                walk(value)
+        elif isinstance(node, list):
+            for item in node:
+                walk(item)
+
+    walk(layers)
+    return found
+
+
+def bar_panel_is_open(layers, namespaces=BAR_PANEL_NAMESPACES):
+    """True when a bar menu, launcher, calendar, updater, or panel layer is mapped."""
+    return bool(collect_layer_namespaces(layers) & set(namespaces))
+
+
+def read_bar_panel_open():
+    """Query Hyprland layers; failures count as no panel open."""
+    data = hyprctl_json(["layers"], timeout=1.0)
+    if data is None:
+        return False
+    return bar_panel_is_open(data)
+
+
+class AutoHideEdge:
+    """Per-edge auto-hide state: revealed progress, pointer, and idle deadline."""
+
+    def __init__(self):
+        self.progress = 0.0
+        self.target = 0.0
+        self.anim_from = 0.0
+        self.anim_started = None
+        self.pointer_inside = False
+        self.pointer_sources = set()
+        self.idle_since = None
+        self.hidden = False
+
+    def reset_revealed(self):
+        self.progress = 0.0
+        self.target = 0.0
+        self.anim_from = 0.0
+        self.anim_started = None
+        self.idle_since = None
+        self.hidden = False
+
+    def set_pointer(self, inside, source="bar"):
+        """Track pointer presence per source so a hidden trigger cannot clear bar hover."""
+        if inside:
+            self.pointer_sources.add(source)
+        else:
+            self.pointer_sources.discard(source)
+        self.pointer_inside = bool(self.pointer_sources)
+        if self.pointer_inside:
+            self.idle_since = None
+
+    def update(
+        self,
+        now,
+        hold=False,
+        enabled=True,
+        idle_sec=AUTO_HIDE_IDLE_SEC,
+        anim_sec=AUTO_HIDE_ANIM_SEC,
+    ):
+        """Advance state. Returns current progress (0 revealed, 1 hidden)."""
+        if not enabled:
+            self.reset_revealed()
+            return 0.0
+        stay = auto_hide_should_stay_revealed(pointer_inside=self.pointer_inside, menu_open=hold)
+        if stay:
+            self.idle_since = None
+            desired = 0.0
+        else:
+            if self.idle_since is None:
+                self.idle_since = now
+            if (now - self.idle_since) >= idle_sec:
+                desired = 1.0
+            else:
+                desired = 0.0 if self.target < 1.0 else self.target
+                if self.progress < 0.999 and self.target < 1.0:
+                    desired = 0.0
+        if desired != self.target:
+            # Re-entering while hiding reverses from the current progress.
+            self.target = desired
+            self.anim_from = self.progress
+            self.anim_started = now
+        if self.anim_started is not None:
+            elapsed = max(0.0, now - self.anim_started)
+            self.progress = auto_hide_progress(self.anim_from, self.target, elapsed, anim_sec)
+            if elapsed >= anim_sec:
+                self.progress = self.target
+                self.anim_started = None
+        self.hidden = self.progress >= 0.999
+        return self.progress
 
 
 # ─────────────────────────────────── Spatial Taskbar Ordering & Smooth Transitions ──
@@ -2325,7 +2488,7 @@ def _coerce_for_type(raw_value, existing, key):
 
 
 def set_config_key(cfg, key, raw_value):
-    """Set a top-level or dotted config key (e.g. 'oled.enabled', 'bar_height')."""
+    """Set a top-level or dotted config key (e.g. 'auto_hide', 'bar_height')."""
     updated = copy.deepcopy(cfg)
     parts = [p for p in str(key).split(".") if p]
     if not parts:
@@ -2368,7 +2531,7 @@ def collect_status():
         "visible": (not hidden) and bool(cfg["visible"]),
         "bar_height": cfg["bar_height"],
         "workspace_count": load_workspace_count(),
-        "oled": cfg["oled"],
+        "auto_hide": cfg["auto_hide"],
         "spatial_taskbar_order": cfg["spatial_taskbar_order"],
         "chrome_dnd": cfg["chrome_dnd"],
         "follow_dragged_window": cfg["follow_dragged_window"],
@@ -2571,59 +2734,6 @@ def compute_pill_base_margins(
         "end": bordered_pad if edges.get("right", True) else flush_pad,
         "top": bordered_pad if edges.get("top", True) else flush_pad,
         "bottom": bordered_pad if edges.get("bottom", True) else flush_pad,
-    }
-
-
-def compute_oled_margins(
-    dx,
-    dy,
-    enabled=False,
-    amplitude_px=0,
-    padding_budget_px=8,
-    base_h=6,
-    base_v=2,
-    base_start=None,
-    base_end=None,
-    base_top=None,
-    base_bottom=None,
-    max_h_budget=None,
-    max_v_budget=None,
-):
-    """Compute child widget margins and pill draw offset for OLED pixel shift without shrinking.
-
-    Returns dict with margin_start, margin_end, margin_top, margin_bottom, budget_x, budget_y,
-    dx, dy. Total horizontal and vertical margins stay constant across all shifts so child
-    widgets translate smoothly without shrinking or bloating the fixed bar height.
-    """
-    b_start = int(base_h if base_start is None else base_start)
-    b_end = int(base_h if base_end is None else base_end)
-    b_top = int(base_v if base_top is None else base_top)
-    b_bot = int(base_v if base_bottom is None else base_bottom)
-    if not enabled:
-        return {
-            "margin_start": b_start,
-            "margin_end": b_end,
-            "margin_top": b_top,
-            "margin_bottom": b_bot,
-            "budget_x": 0,
-            "budget_y": 0,
-            "dx": 0,
-            "dy": 0,
-        }
-    budget = max(0, min(int(padding_budget_px), int(amplitude_px)))
-    budget_x = budget if max_h_budget is None else max(0, min(budget, int(max_h_budget)))
-    budget_y = budget if max_v_budget is None else max(0, min(budget, int(max_v_budget)))
-    eff_dx = max(-budget_x, min(budget_x, int(dx)))
-    eff_dy = max(-budget_y, min(budget_y, int(dy)))
-    return {
-        "margin_start": b_start + budget_x + eff_dx,
-        "margin_end": b_end + budget_x - eff_dx,
-        "margin_top": b_top + budget_y + eff_dy,
-        "margin_bottom": b_bot + budget_y - eff_dy,
-        "budget_x": budget_x,
-        "budget_y": budget_y,
-        "dx": eff_dx,
-        "dy": eff_dy,
     }
 
 
@@ -3301,19 +3411,10 @@ def run_bar_daemon():
             self.inner = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
             self.inner.get_style_context().add_class("demiarch-pill-content")
             base = self._base_margins()
-            self._oled_state = compute_oled_margins(
-                0,
-                0,
-                enabled=False,
-                base_start=base["start"],
-                base_end=base["end"],
-                base_top=base["top"],
-                base_bottom=base["bottom"],
-            )
-            self.inner.set_margin_start(self._oled_state["margin_start"])
-            self.inner.set_margin_end(self._oled_state["margin_end"])
-            self.inner.set_margin_top(self._oled_state["margin_top"])
-            self.inner.set_margin_bottom(self._oled_state["margin_bottom"])
+            self.inner.set_margin_start(base["start"])
+            self.inner.set_margin_end(base["end"])
+            self.inner.set_margin_top(base["top"])
+            self.inner.set_margin_bottom(base["bottom"])
             self.add(self.inner)
             self.connect("draw", self._on_draw)
 
@@ -3327,34 +3428,6 @@ def run_bar_daemon():
                 outer_ring=bool(cfg.get("outer_border_ring", True)),
                 outer_ring_size=outer_ring_width(cfg),
             )
-
-        def apply_oled_shift(self, dx, dy):
-            if self.edge == "bottom" and self.slot == "center":
-                return False
-            oled_cfg = self.app.cfg.get("oled") or {}
-            base = self._base_margins()
-            state = compute_oled_margins(
-                dx,
-                dy,
-                enabled=bool(oled_cfg.get("enabled", False)),
-                amplitude_px=int(oled_cfg.get("amplitude_px", 7)),
-                padding_budget_px=int(oled_cfg.get("padding_budget_px", 8)),
-                base_start=base["start"],
-                base_end=base["end"],
-                base_top=base["top"],
-                base_bottom=base["bottom"],
-                max_h_budget=6,
-                max_v_budget=2,
-            )
-            if state == self._oled_state:
-                return False
-            self._oled_state = state
-            self.inner.set_margin_start(state["margin_start"])
-            self.inner.set_margin_end(state["margin_end"])
-            self.inner.set_margin_top(state["margin_top"])
-            self.inner.set_margin_bottom(state["margin_bottom"])
-            self.queue_draw()
-            return True
 
         def _on_draw(self, widget, cr):
             alloc = widget.get_allocation()
@@ -3420,35 +3493,11 @@ def run_bar_daemon():
             self.set_margin_start(2)
             self.set_margin_end(2)
             self.inner = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
-            self._oled_state = compute_oled_margins(0, 0, enabled=False, base_h=0, base_v=0)
             super().pack_start(self.inner, False, False, 0)
             self.connect("draw", self._on_draw)
 
         def pack_item(self, child):
             self.inner.pack_start(child, False, False, 0)
-
-        def apply_oled_shift(self, dx, dy):
-            oled_cfg = self.app.cfg.get("oled") or {}
-            state = compute_oled_margins(
-                dx,
-                dy,
-                enabled=bool(oled_cfg.get("enabled", False)),
-                amplitude_px=int(oled_cfg.get("amplitude_px", 7)),
-                padding_budget_px=int(oled_cfg.get("padding_budget_px", 8)),
-                base_h=0,
-                base_v=0,
-                max_h_budget=3,
-                max_v_budget=1,
-            )
-            if state == self._oled_state:
-                return False
-            self._oled_state = state
-            self.inner.set_margin_start(state["margin_start"])
-            self.inner.set_margin_end(state["margin_end"])
-            self.inner.set_margin_top(state["margin_top"])
-            self.inner.set_margin_bottom(state["margin_bottom"])
-            self.queue_draw()
-            return True
 
         def _on_draw(self, widget, cr):
             alloc = widget.get_allocation()
@@ -3796,7 +3845,6 @@ def run_bar_daemon():
         def __init__(self):
             self.cfg = load_config(resolve_hyprland=True)
             self.palette = load_palette()
-            self.shifter = OledPixelShifter.from_config(self.cfg)
             self.hypr = HyprlandState(workspace_count=load_workspace_count())
             self.geom = TaskbarGeometryRegistry()
             self.drag = ChromeDragController()
@@ -3820,6 +3868,12 @@ def run_bar_daemon():
             self._preview_win = None
             self._preview_hide_id = 0
             self._pending_input_wins = set()
+            self._panel_open = False
+            self._panel_checked_at = 0.0
+            self._auto_hide_timer_id = 0
+            self._panel_worker = CoalescingBackgroundWorker(
+                read_bar_panel_open, self._apply_panel_open, GLib.idle_add
+            )
             self._anim_timer_id = 0
             self._status_worker = CoalescingBackgroundWorker(
                 self._fetch_status_modules_bg, self._apply_status_modules, GLib.idle_add
@@ -3908,24 +3962,24 @@ def run_bar_daemon():
                 except OSError:
                     pass
                 self._ensure_anim_timer()
+            self._sync_auto_hide_mode()
             record_last_action("hide" if self.hidden else "show")
             return GLib.SOURCE_CONTINUE
 
         def _on_reload_signal(self):
             self.cfg = load_config(resolve_hyprland=True)
             self.palette = load_palette()
-            self.shifter = OledPixelShifter.from_config(self.cfg)
             self.hypr.workspace_count = load_workspace_count()
             self._apply_css()
             top_vis, bot_vis = compute_bar_visibility(self.hidden, self.cfg)
             for top_w, bot_w in self.windows_by_monitor.pairs():
                 self._set_bar_window_visible(top_w, top_vis)
                 self._set_bar_window_visible(bot_w, bot_vis)
-            self._apply_oled_to_all()
             self._rebuild_workspaces()
             self._refresh_top_left()
             self._ensure_anim_timer()
             self._queue_redraw_all()
+            self._sync_auto_hide_mode()
             record_last_action("reload in-place")
             return GLib.SOURCE_CONTINUE
 
@@ -3979,6 +4033,13 @@ def run_bar_daemon():
                 alloc = pill.get_allocation()
                 pill_allocs.append((True, coords[0], coords[1], alloc.width, alloc.height))
             rects = compute_input_rects(pill_allocs)
+            if (
+                self._auto_hide_on()
+                and getattr(win, "_autohide", None) is not None
+                and win._autohide.progress >= 0.999
+            ):
+                # Hidden auto-hide bars ignore pointer input; the edge trigger reveals them.
+                rects = []
             region = cairo.Region()
             for rx, ry, rw, rh in rects:
                 region.union(cairo.RectangleInt(rx, ry, rw, rh))
@@ -4000,7 +4061,9 @@ def run_bar_daemon():
                 GtkLayerShell.Edge.TOP if edge == "top" else GtkLayerShell.Edge.BOTTOM,
                 True,
             )
-            GtkLayerShell.set_exclusive_zone(win, int(self.cfg["bar_height"]))
+            GtkLayerShell.set_exclusive_zone(
+                win, compute_bar_exclusive_zone(self.cfg)
+            )
             win.set_decorated(False)
             win.set_app_paintable(True)
             win.get_style_context().add_class("demiarch-bar-window")
@@ -4133,6 +4196,7 @@ def run_bar_daemon():
             root.set_center_widget(center_pill)
             root.pack_end(right_pill, False, False, 0)
             win.add(root)
+            self._wire_bar_pointer(win, "top")
             win._monitor = monitor
             win._pills = (left_pill, center_pill, right_pill)
             for p in win._pills:
@@ -4277,6 +4341,7 @@ def run_bar_daemon():
             win.add_events(Gdk.EventMask.KEY_PRESS_MASK | Gdk.EventMask.FOCUS_CHANGE_MASK)
             win.connect("key-press-event", self._on_bottom_bar_key_press)
             win.connect("focus-out-event", self._on_bottom_bar_focus_out)
+            self._wire_bar_pointer(win, "bottom")
             win._pills = (left_pill, center_pill, right_pill)
             for p in win._pills:
                 p.connect("size-allocate", lambda _p, _a, w=win: self._schedule_input_shape(w))
@@ -4367,12 +4432,19 @@ def run_bar_daemon():
             top_w = self._build_top_bar(monitor)
             bot_w = self._build_bottom_bar(monitor)
             self.windows_by_monitor.attach(monitor, top_w, bot_w)
-            self._apply_oled_to_all()
             self._refresh_top_left()
             self._rebuild_workspaces()
             self._rebuild_tray()
+            self._sync_auto_hide_mode()
 
         def _detach_monitor(self, monitor):
+            for _mon, top_w, bot_w in list(self.windows_by_monitor.items()):
+                if _mon is monitor:
+                    for w in (top_w, bot_w):
+                        trigger = getattr(w, "_trigger", None) if w is not None else None
+                        if trigger is not None:
+                            trigger.destroy()
+                            w._trigger = None
             self.windows_by_monitor.detach(monitor)
 
         def _monitor_name(self, monitor):
@@ -4383,22 +4455,6 @@ def run_bar_daemon():
                 for w in (top_w, bot_w):
                     if w is not None and w.get_visible():
                         w.queue_draw()
-
-        def _apply_oled_to_all(self):
-            dx, dy = self.shifter.offset_for_time(time.monotonic())
-            for top_w, bot_w in self.windows_by_monitor.pairs():
-                for w in (top_w, bot_w):
-                    if w is None:
-                        continue
-                    changed = False
-                    for pill in getattr(w, "_pills", ()):
-                        if pill.apply_oled_shift(dx, dy):
-                            changed = True
-                    for ws_pill in getattr(w, "_ws_widgets", {}).values():
-                        if hasattr(ws_pill, "apply_oled_shift") and ws_pill.apply_oled_shift(dx, dy):
-                            changed = True
-                    if changed and w.get_visible():
-                        self._schedule_input_shape(w)
 
         def _refresh_clock(self):
             date_txt, time_txt = format_clock_cards()
@@ -4413,7 +4469,6 @@ def run_bar_daemon():
                     time_btn.set_label(time_txt)
                     if changed and top_w.get_visible():
                         self._schedule_input_shape(top_w)
-            self._apply_oled_to_all()
             return GLib.SOURCE_CONTINUE
 
         @staticmethod
@@ -4867,7 +4922,6 @@ def run_bar_daemon():
                 return
             remembered = read_minimized_origins()
             active_mon_count = len(self.windows_by_monitor)
-            dx, dy = self.shifter.offset_for_time(time.monotonic())
             for mon, _top_w, bot_w in self.windows_by_monitor.items():
                 if not (bot_w and hasattr(bot_w, "_widgets")):
                     continue
@@ -5177,7 +5231,6 @@ def run_bar_daemon():
                         ws_group.pack_item(card_ev)
                         bot_w._card_widgets[addr] = (ws_id, card_ev)
 
-                    ws_group.apply_oled_shift(dx, dy)
                     ws_box.pack_start(ws_group, False, False, 0)
                     bot_w._ws_widgets[ws_id] = ws_group
 
@@ -5492,10 +5545,225 @@ def run_bar_daemon():
             self._anim_timer_id = 0
             return GLib.SOURCE_REMOVE
 
+        def _auto_hide_on(self):
+            return bool(self.cfg.get("auto_hide", False))
+
+        def _edge_hold(self, edge):
+            """Holds that keep an edge revealed besides the pointer itself."""
+            if self._panel_open or self._popup_grab_active():
+                return True
+            if edge == "bottom":
+                if self.drag.active:
+                    return True
+                preview = self._preview_win
+                if preview is not None and preview.get_visible():
+                    return True
+            return False
+
+        def _popup_grab_active(self):
+            try:
+                return Gtk.grab_get_current() is not None
+            except Exception:
+                return False
+
+        def _iter_bar_edges(self):
+            for top_w, bot_w in self.windows_by_monitor.pairs():
+                if top_w is not None:
+                    yield "top", top_w
+                if bot_w is not None:
+                    yield "bottom", bot_w
+
+        def _apply_exclusive_zones(self):
+            zone = compute_bar_exclusive_zone(self.cfg)
+            for _edge, win in self._iter_bar_edges():
+                try:
+                    GtkLayerShell.set_exclusive_zone(win, int(zone))
+                except Exception:
+                    pass
+
+        def _apply_auto_hide_visual(self, edge, win):
+            state = getattr(win, "_autohide", None)
+            if state is None:
+                return
+            bar_h = int(self.cfg.get("bar_height", BAR_HEIGHT))
+            progress = state.progress if self._auto_hide_on() else 0.0
+            margin = auto_hide_layer_margin(progress, bar_h)
+            opacity = auto_hide_opacity(progress)
+            edge_enum = GtkLayerShell.Edge.TOP if edge == "top" else GtkLayerShell.Edge.BOTTOM
+            try:
+                GtkLayerShell.set_margin(win, edge_enum, int(margin))
+            except Exception:
+                pass
+            try:
+                win.set_opacity(opacity)
+            except Exception:
+                pass
+            hidden_now = progress >= 0.999
+            if getattr(win, "_autohide_input_hidden", None) != hidden_now:
+                win._autohide_input_hidden = hidden_now
+                self._schedule_input_shape(win)
+            self._sync_edge_trigger(edge, win, hidden_now)
+
+        def _sync_edge_trigger(self, edge, win, hidden_now):
+            trigger = getattr(win, "_trigger", None)
+            want = (
+                self._auto_hide_on()
+                and hidden_now
+                and not self.hidden
+                and win.get_visible()
+            )
+            if want and trigger is None:
+                trigger = self._build_edge_trigger(edge, win)
+                win._trigger = trigger
+            if trigger is None:
+                return
+            if want:
+                trigger.show_all()
+            else:
+                state = getattr(win, "_autohide", None)
+                if (
+                    trigger.get_visible()
+                    and state is not None
+                    and "trigger" in state.pointer_sources
+                ):
+                    # The strip sits above the revealed bar; keep the hover on the bar.
+                    state.set_pointer(True, "bar")
+                trigger.hide()
+                if state is not None:
+                    state.set_pointer(False, "trigger")
+
+        def _build_edge_trigger(self, edge, bar_win):
+            trigger = Gtk.Window(type=Gtk.WindowType.TOPLEVEL)
+            trigger.set_decorated(False)
+            trigger.set_app_paintable(True)
+            visual = trigger.get_screen().get_rgba_visual()
+            if visual:
+                trigger.set_visual(visual)
+            try:
+                GtkLayerShell.init_for_window(trigger)
+                # Overlay keeps the reveal strip reachable above ordinary windows.
+                GtkLayerShell.set_layer(trigger, GtkLayerShell.Layer.OVERLAY)
+                GtkLayerShell.set_namespace(trigger, "demiarch-bar-autohide")
+                GtkLayerShell.set_keyboard_mode(trigger, GtkLayerShell.KeyboardMode.NONE)
+                GtkLayerShell.set_exclusive_zone(trigger, -1)
+                monitor = getattr(bar_win, "_monitor", None)
+                if monitor is not None:
+                    GtkLayerShell.set_monitor(trigger, monitor)
+                GtkLayerShell.set_anchor(trigger, GtkLayerShell.Edge.LEFT, True)
+                GtkLayerShell.set_anchor(trigger, GtkLayerShell.Edge.RIGHT, True)
+                GtkLayerShell.set_anchor(
+                    trigger,
+                    GtkLayerShell.Edge.TOP if edge == "top" else GtkLayerShell.Edge.BOTTOM,
+                    True,
+                )
+            except Exception:
+                pass
+            trigger.set_size_request(-1, AUTO_HIDE_TRIGGER_PX)
+            trigger.add_events(
+                Gdk.EventMask.ENTER_NOTIFY_MASK | Gdk.EventMask.LEAVE_NOTIFY_MASK
+            )
+
+            def _draw(_w, cr):
+                cr.set_source_rgba(0, 0, 0, 0)
+                cr.set_operator(1)  # cairo.OPERATOR_SOURCE
+                cr.paint()
+                return False
+
+            trigger.connect("draw", _draw)
+            trigger.connect(
+                "enter-notify-event",
+                lambda _w, ev, e=edge, bw=bar_win: self._on_edge_pointer(e, bw, True, ev, "trigger"),
+            )
+            trigger.connect(
+                "leave-notify-event",
+                lambda _w, ev, e=edge, bw=bar_win: self._on_edge_pointer(e, bw, False, ev, "trigger"),
+            )
+            trigger._edge = edge
+            return trigger
+
+        def _on_edge_pointer(self, edge, win, inside, event, source="bar"):
+            detail = getattr(event, "detail", None)
+            if detail == Gdk.NotifyType.INFERIOR:
+                return False
+            state = getattr(win, "_autohide", None)
+            if state is None or not self._auto_hide_on():
+                return False
+            state.set_pointer(inside, source)
+            if inside:
+                state.idle_since = None
+            self._ensure_auto_hide_timer()
+            return False
+
+        def _wire_bar_pointer(self, win, edge):
+            win._edge = edge
+            win._autohide = AutoHideEdge()
+            win._trigger = None
+            win.add_events(Gdk.EventMask.ENTER_NOTIFY_MASK | Gdk.EventMask.LEAVE_NOTIFY_MASK)
+            win.connect(
+                "enter-notify-event",
+                lambda _w, ev, e=edge, bw=win: self._on_edge_pointer(e, bw, True, ev),
+            )
+            win.connect(
+                "leave-notify-event",
+                lambda _w, ev, e=edge, bw=win: self._on_edge_pointer(e, bw, False, ev),
+            )
+
+        def _ensure_auto_hide_timer(self):
+            if self._auto_hide_timer_id:
+                return
+            if not self._auto_hide_on():
+                return
+            self._auto_hide_timer_id = GLib.timeout_add(33, self._tick_auto_hide)
+
+        def _stop_auto_hide_timer(self):
+            if self._auto_hide_timer_id:
+                GLib.source_remove(self._auto_hide_timer_id)
+                self._auto_hide_timer_id = 0
+
+        def _tick_auto_hide(self):
+            if not self._auto_hide_on():
+                self._auto_hide_timer_id = 0
+                self._reset_auto_hide()
+                return GLib.SOURCE_REMOVE
+            now = time.monotonic()
+            if now - self._panel_checked_at >= (AUTO_HIDE_POLL_MS / 1000.0):
+                self._panel_checked_at = now
+                self._panel_worker.trigger()
+            for edge, win in self._iter_bar_edges():
+                state = getattr(win, "_autohide", None)
+                if state is None:
+                    continue
+                state.update(now, hold=self._edge_hold(edge), enabled=True)
+                self._apply_auto_hide_visual(edge, win)
+            return GLib.SOURCE_CONTINUE
+
+        def _apply_panel_open(self, is_open):
+            self._panel_open = bool(is_open)
+
+        def _reset_auto_hide(self):
+            for edge, win in self._iter_bar_edges():
+                state = getattr(win, "_autohide", None)
+                if state is not None:
+                    state.reset_revealed()
+                    state.pointer_inside = False
+                    state.pointer_sources.clear()
+                self._apply_auto_hide_visual(edge, win)
+            self._apply_exclusive_zones()
+
+        def _sync_auto_hide_mode(self):
+            """Apply exclusive zone and start or stop auto-hide after config changes."""
+            self._apply_exclusive_zones()
+            if self._auto_hide_on() and not self.hidden:
+                self._ensure_auto_hide_timer()
+            else:
+                self._stop_auto_hide_timer()
+                self._reset_auto_hide()
+
         def _start_timers(self):
             GLib.timeout_add(1000, self._refresh_clock)
             GLib.timeout_add(5000, self._refresh_status_modules)
             self._ensure_anim_timer()
+            self._sync_auto_hide_mode()
             self._refresh_clock()
             self._refresh_top_left()
             self._refresh_status_modules()
@@ -5553,17 +5821,11 @@ def cmd_status(args):
     if args.json:
         print(json.dumps(st, indent=2, sort_keys=True))
         return 0
-    oled = st["oled"]
-    oled_str = (
-        f"on (amplitude={oled['amplitude_px']}px, interval={oled['interval_sec']}s)"
-        if oled["enabled"]
-        else "off"
-    )
     print(f"running: {'yes' if st['running'] else 'no'}" + (f" (pid {st['pid']})" if st["pid"] else ""))
     print(f"visible: {'yes' if st['visible'] else 'no'}")
     print(f"height: {st['bar_height']}px")
     print(f"workspaces: {st['workspace_count']}")
-    print(f"oled: {oled_str}")
+    print(f"auto_hide: {'on' if st['auto_hide'] else 'off'}")
     print(f"spatial_taskbar_order: {'on' if st['spatial_taskbar_order'] else 'off'}")
     print(f"chrome_dnd: {'on' if st['chrome_dnd'] else 'off'}")
     print(f"follow_dragged_window: {st['follow_dragged_window']}")
@@ -5627,64 +5889,41 @@ def cmd_set(args):
     return 0
 
 
-def cmd_oled(args):
+def cmd_auto_hide(args):
     cfg = load_config()
     action = (args.action or "status").lower()
-    if action == "status" and args.amplitude is None and args.interval is None:
-        oled = cfg["oled"]
+    if action == "status":
+        enabled = bool(cfg["auto_hide"])
         if args.json:
-            print(json.dumps(oled, sort_keys=True))
+            print(json.dumps({"auto_hide": enabled}, sort_keys=True))
         else:
-            state = "on" if oled["enabled"] else "off"
-            print(
-                f"oled: {state} (amplitude={oled['amplitude_px']}px, "
-                f"interval={oled['interval_sec']}s, budget={oled['padding_budget_px']}px)"
-            )
+            print(f"auto-hide: {'on' if enabled else 'off'}")
         return 0
-
-    updated = copy.deepcopy(cfg)
-    if action == "on":
-        updated["oled"]["enabled"] = True
-    elif action == "off":
-        updated["oled"]["enabled"] = False
-    elif action != "status":
-        print(f"unknown oled action: {action}", file=sys.stderr)
+    if action not in ("on", "off"):
+        print(f"unknown auto-hide action: {action}", file=sys.stderr)
         return 2
 
-    if args.amplitude is not None:
-        updated["oled"]["amplitude_px"] = int(args.amplitude)
-    if args.interval is not None:
-        updated["oled"]["interval_sec"] = int(args.interval)
+    updated = copy.deepcopy(cfg)
+    updated["auto_hide"] = action == "on"
     updated = validate_config(updated)
+    enabled = bool(updated["auto_hide"])
 
     if args.dry_run:
-        payload = {"dry_run": True, "oled": updated["oled"]}
+        payload = {"dry_run": True, "auto_hide": enabled}
         if args.json:
             print(json.dumps(payload, sort_keys=True))
         else:
-            print(
-                f"dry-run: oled {'on' if updated['oled']['enabled'] else 'off'} "
-                f"(amplitude={updated['oled']['amplitude_px']}px, "
-                f"interval={updated['oled']['interval_sec']}s)"
-            )
+            print(f"dry-run: auto-hide {'on' if enabled else 'off'}")
         return 0
 
     save_config(updated)
     reloaded = signal_running_bar(signal.SIGUSR2)
-    state_lbl = "on" if updated["oled"]["enabled"] else "off"
-    record_last_action(
-        f"oled {state_lbl} amplitude={updated['oled']['amplitude_px']}px "
-        f"interval={updated['oled']['interval_sec']}s"
-    )
-    payload = {"dry_run": False, "oled": updated["oled"], "reloaded": reloaded}
+    record_last_action(f"auto-hide {'on' if enabled else 'off'}")
+    payload = {"dry_run": False, "auto_hide": enabled, "reloaded": reloaded}
     if args.json:
         print(json.dumps(payload, sort_keys=True))
     else:
-        print(
-            f"oled: {state_lbl} (amplitude={updated['oled']['amplitude_px']}px, "
-            f"interval={updated['oled']['interval_sec']}s)"
-            + (" [reloaded]" if reloaded else "")
-        )
+        print(f"auto-hide: {'on' if enabled else 'off'}" + (" [reloaded]" if reloaded else ""))
     return 0
 
 
@@ -5768,21 +6007,19 @@ def build_parser():
     sub.add_parser("last", help="Print the last recorded action")
 
     g = sub.add_parser("get", help="Read one or all config keys")
-    g.add_argument("key", nargs="?", help="Optional top-level or dotted key (e.g. oled.enabled)")
+    g.add_argument("key", nargs="?", help="Optional top-level or dotted key (e.g. auto_hide)")
     g.add_argument("--json", action="store_true", help="Output JSON")
 
     s = sub.add_parser("set", help="Set a config key without hand-editing bar.json")
-    s.add_argument("key", help="Top-level or dotted key (e.g. oled.enabled, bar_height)")
+    s.add_argument("key", help="Top-level or dotted key (e.g. auto_hide, bar_height)")
     s.add_argument("value", help="New value")
     s.add_argument("--dry-run", action="store_true", help="Preview change without saving")
     s.add_argument("--json", action="store_true", help="Output JSON")
 
-    ol = sub.add_parser("oled", help="Inspect or toggle OLED pixel-shift burn-in protection")
-    ol.add_argument("action", nargs="?", default="status", choices=["status", "on", "off"])
-    ol.add_argument("--amplitude", type=int, help="Shift amplitude in px (1..padding_budget)")
-    ol.add_argument("--interval", type=int, help="Shift interval in seconds (5..3600)")
-    ol.add_argument("--dry-run", action="store_true", help="Preview change without saving")
-    ol.add_argument("--json", action="store_true", help="Output JSON")
+    ah = sub.add_parser("auto-hide", help="Inspect or toggle Windows-style bar auto-hide")
+    ah.add_argument("action", nargs="?", default="status", choices=["status", "on", "off"])
+    ah.add_argument("--dry-run", action="store_true", help="Preview change without saving")
+    ah.add_argument("--json", action="store_true", help="Output JSON")
 
     rl = sub.add_parser("reload", help="Reload matugen palette and bar settings in-place")
     rl.add_argument("--dry-run", action="store_true", help="Preview reload without signaling")
@@ -5811,7 +6048,7 @@ def main(argv=None):
         "last": cmd_last,
         "get": cmd_get,
         "set": cmd_set,
-        "oled": cmd_oled,
+        "auto-hide": cmd_auto_hide,
         "reload": cmd_reload,
         "geometry": cmd_geometry,
         "reset": cmd_reset,

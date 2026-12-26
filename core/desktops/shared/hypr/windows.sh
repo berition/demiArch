@@ -230,10 +230,18 @@ menu_py=$here/demiarch_menu.py
 # shellcheck source=menu-helper.sh
 . "$here/menu-helper.sh"
 
+settings_window() {
+  if command -v python3 >/dev/null && [[ -f $here/windows-settings.py ]]; then
+    exec python3 "$here/windows-settings.py" "$@"
+  fi
+  die "python3 or windows-settings.py is missing, so the Windows settings window cannot open"
+}
+
 menu_anchor=center
 anchor_given=0
 dry=0
 as_json=0
+dump_json=0
 declare -a args=()
 while (( $# )); do
   case $1 in
@@ -245,26 +253,42 @@ while (( $# )); do
       dry=1; shift ;;
     --json)
       as_json=1; shift ;;
+    --dump)
+      dump_json=1; shift ;;
     *)
       args+=("$1"); shift ;;
   esac
 done
 set -- "${args[@]}"
-if (( ! anchor_given )) && [[ -n ${DEMIARCH_ROFI_ANCHOR:-} ]]; then
-  menu_anchor=$DEMIARCH_ROFI_ANCHOR
-fi
 
 usage() {
-  echo "usage: windows.sh [--anchor CORNER] | status | last | get [SETTING] | set SETTING VALUE [--dry-run] | title-bars | focus-on-hover | follow-dragged-window" >&2
+  echo "usage: windows.sh [settings [--dump] | menu | --anchor CORNER | status | last | get [SETTING] | set SETTING VALUE [--dry-run] | title-bars | focus-on-hover | follow-dragged-window]" >&2
 }
 
-cmd=${1:-menu}
+# Default invocation opens the full centered GTK3 settings window (#326).
+# Explicit non-center --anchor, "menu", "title-bars", "focus-on-hover", "follow-dragged-window", or --dry-run keeps the popup menu.
+cmd=${1:-}
+if [[ -z $cmd ]]; then
+  if (( dry )) || { (( anchor_given )) && [[ $menu_anchor != center ]]; }; then
+    cmd=menu
+  else
+    cmd=settings
+  fi
+fi
+
 direct_key=$(setting_key "$cmd")
-if (( dry )) && [[ $cmd != set && $cmd != menu && -z $direct_key ]]; then
+if (( dry )) && [[ $cmd != set && $cmd != menu && $cmd != settings && -z $direct_key ]]; then
   die "--dry-run goes with set SETTING VALUE or menu"
 fi
 
 case $cmd in
+  settings)
+    if (( dump_json )); then
+      settings_window --dump
+    else
+      settings_window
+    fi
+    exit ;;
   status)
     (( $# == 1 )) || die "status takes no arguments"
     status; exit ;;
@@ -298,7 +322,7 @@ case $cmd in
       usage; exit 1
     fi ;;
 esac
-start=${direct_key:-menu}
+start=${direct_key:-$cmd}
 
 # choose SETTING [NO_TOGGLE]: the choices of one setting, with the current one marked.
 # Returns 1 when the menu was closed without a choice (back to the Windows page).

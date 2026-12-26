@@ -314,27 +314,117 @@ class TestHyprlandLuaDispatchers(unittest.TestCase):
             self.assertNotIn(f'["{legacy}"', src)
 
 
-class TestOledPixelShift(unittest.TestCase):
-    def test_default_off_returns_zero(self):
+class TestAutoHide(unittest.TestCase):
+    def test_default_auto_hide_off_keeps_exclusive_zone(self):
         cfg = bar.validate_config({})
-        self.assertFalse(cfg["oled"]["enabled"])
-        shifter = bar.OledPixelShifter.from_config(cfg)
-        for t in (0, 60, 180, 999):
-            self.assertEqual(shifter.offset_for_time(t), (0.0, 0.0))
+        self.assertFalse(cfg["auto_hide"])
+        self.assertNotIn("oled", cfg)
+        self.assertEqual(bar.compute_bar_exclusive_zone(cfg), 44)
 
-    def test_enabled_stays_within_budget_and_moves_smoothly(self):
-        shifter = bar.OledPixelShifter(enabled=True, amplitude_px=7, interval_sec=60, padding_budget_px=8)
-        offsets = [shifter.offset_for_time(t * 60) for t in range(16)]
-        self.assertTrue(any(dx != 0.0 or dy != 0.0 for dx, dy in offsets))
-        for dx, dy in offsets:
-            self.assertLessEqual(abs(dx), 7.0)
-            self.assertLessEqual(abs(dy), 7.0)
-        # Consecutive 60s steps move gently (<= 3.5px)
-        for i in range(1, len(offsets)):
-            step_dx = abs(offsets[i][0] - offsets[i - 1][0])
-            step_dy = abs(offsets[i][1] - offsets[i - 1][1])
-            self.assertLessEqual(step_dx, 3.5)
-            self.assertLessEqual(step_dy, 3.5)
+    def test_enabled_auto_hide_releases_exclusive_zone(self):
+        cfg = bar.validate_config({"auto_hide": True})
+        self.assertTrue(cfg["auto_hide"])
+        self.assertEqual(bar.compute_bar_exclusive_zone(cfg), 0)
+
+    def test_legacy_oled_enabled_migrates_to_auto_hide(self):
+        on = bar.validate_config({"oled": {"enabled": True, "amplitude_px": 7}})
+        self.assertTrue(on["auto_hide"])
+        self.assertNotIn("oled", on)
+        off = bar.validate_config({"oled": {"enabled": False}})
+        self.assertFalse(off["auto_hide"])
+        self.assertNotIn("oled", off)
+        explicit = bar.validate_config({"auto_hide": False, "oled": {"enabled": True}})
+        self.assertFalse(explicit["auto_hide"])
+        self.assertNotIn("oled", explicit)
+
+    def test_load_config_persists_oled_migration(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "bar.json")
+            with open(path, "w", encoding="utf-8") as fh:
+                json.dump({"oled": {"enabled": True, "interval_sec": 60}}, fh)
+            cfg = bar.load_config(path)
+            self.assertTrue(cfg["auto_hide"])
+            with open(path, "r", encoding="utf-8") as fh:
+                saved = json.load(fh)
+            self.assertTrue(saved["auto_hide"])
+            self.assertNotIn("oled", saved)
+
+    def test_ease_out_slide_and_fade(self):
+        self.assertEqual(bar.ease_out_cubic(0), 0.0)
+        self.assertEqual(bar.ease_out_cubic(1), 1.0)
+        self.assertGreater(bar.ease_out_cubic(0.5), 0.5)
+        mid = bar.auto_hide_progress(0.0, 1.0, bar.AUTO_HIDE_ANIM_SEC / 2)
+        self.assertGreater(mid, 0.0)
+        self.assertLess(mid, 1.0)
+        self.assertEqual(bar.auto_hide_progress(0.0, 1.0, bar.AUTO_HIDE_ANIM_SEC), 1.0)
+        self.assertEqual(bar.auto_hide_layer_margin(0.0, 44), 0)
+        self.assertEqual(bar.auto_hide_layer_margin(1.0, 44), -44)
+        self.assertEqual(bar.auto_hide_opacity(0.0), 1.0)
+        self.assertEqual(bar.auto_hide_opacity(1.0), 0.0)
+
+    def test_idle_hide_reveal_holds_and_cancel(self):
+        edge = bar.AutoHideEdge()
+        now = 100.0
+        edge.update(now, enabled=True)
+        self.assertEqual(edge.progress, 0.0)
+        edge.update(now + bar.AUTO_HIDE_IDLE_SEC - 0.05, enabled=True)
+        self.assertEqual(edge.progress, 0.0)
+        edge.update(now + bar.AUTO_HIDE_IDLE_SEC, enabled=True)
+        edge.update(now + bar.AUTO_HIDE_IDLE_SEC + bar.AUTO_HIDE_ANIM_SEC, enabled=True)
+        self.assertEqual(edge.progress, 1.0)
+        self.assertTrue(edge.hidden)
+
+        edge.set_pointer(True, "trigger")
+        edge.update(now + 2.0, enabled=True)
+        edge.update(now + 2.0 + bar.AUTO_HIDE_ANIM_SEC, enabled=True)
+        self.assertEqual(edge.progress, 0.0)
+        self.assertFalse(edge.hidden)
+
+        edge.set_pointer(False, "trigger")
+        edge.update(now + 3.0, enabled=True)
+        edge.update(now + 3.0 + bar.AUTO_HIDE_IDLE_SEC, enabled=True)
+        edge.update(now + 3.0 + bar.AUTO_HIDE_IDLE_SEC + 0.05, enabled=True)
+        self.assertGreater(edge.progress, 0.0)
+        self.assertLess(edge.progress, 1.0)
+        edge.set_pointer(True, "bar")
+        edge.update(now + 3.0 + bar.AUTO_HIDE_IDLE_SEC + 0.06, enabled=True)
+        edge.update(now + 4.0, enabled=True)
+        self.assertEqual(edge.progress, 0.0)
+
+        edge.set_pointer(False, "bar")
+        held = bar.AutoHideEdge()
+        held.update(50.0, hold=True, enabled=True)
+        held.update(50.0 + 5.0, hold=True, enabled=True)
+        self.assertEqual(held.progress, 0.0)
+
+        disabled = bar.AutoHideEdge()
+        disabled.progress = 1.0
+        disabled.update(1.0, enabled=False)
+        self.assertEqual(disabled.progress, 0.0)
+
+    def test_stay_revealed_reasons_and_panel_namespaces(self):
+        self.assertFalse(bar.auto_hide_should_stay_revealed())
+        self.assertTrue(bar.auto_hide_should_stay_revealed(pointer_inside=True))
+        self.assertTrue(bar.auto_hide_should_stay_revealed(menu_open=True))
+        self.assertTrue(bar.auto_hide_should_stay_revealed(drag_active=True))
+        self.assertTrue(bar.auto_hide_should_stay_revealed(preview_visible=True))
+        layers = {
+            "DP-1": {
+                "levels": {
+                    "2": [{"namespace": "demiarch-calendar"}],
+                    "0": [{"namespace": "demiarch-bar-bottom"}],
+                }
+            }
+        }
+        self.assertTrue(bar.bar_panel_is_open(layers))
+        self.assertFalse(bar.bar_panel_is_open({"DP-1": {"levels": {"1": [{"namespace": "demiarch-bar-top"}]}}}))
+        for ns in (
+            "demiarch-menu",
+            "demiarch-app-launcher",
+            "demiarch-updater",
+            "demiarch-bar-panel",
+        ):
+            self.assertTrue(bar.bar_panel_is_open([{"namespace": ns}]), ns)
 
 
 class TestClockAndVisuals(unittest.TestCase):
@@ -438,31 +528,29 @@ class TestLowUsageCliAndBarSh(unittest.TestCase):
         cmd = ["bash", BAR_SH, *args] if use_sh else [sys.executable, BAR_PY, *args]
         return subprocess.run(cmd, env=self.env, capture_output=True, text=True, check=False)
 
-    def test_status_json_defaults_and_oled_off(self):
+    def test_status_json_defaults_and_auto_hide_off(self):
         res = self.run_cli("status", "--json")
         self.assertEqual(res.returncode, 0, res.stderr)
         data = json.loads(res.stdout)
         self.assertFalse(data["running"])
         self.assertEqual(data["bar_height"], 44)
-        self.assertFalse(data["oled"]["enabled"])
+        self.assertFalse(data["auto_hide"])
         self.assertEqual(data["workspace_count"], 5)
 
     def test_set_dry_run_and_persist_and_last_log(self):
-        dry = self.run_cli("set", "oled.enabled", "true", "--dry-run", "--json")
+        dry = self.run_cli("set", "auto_hide", "true", "--dry-run", "--json")
         self.assertEqual(dry.returncode, 0, dry.stderr)
         self.assertTrue(json.loads(dry.stdout)["dry_run"])
         self.assertFalse(os.path.exists(os.path.join(self.env["XDG_CONFIG_HOME"], "demiarch", "bar.json")))
 
-        real = self.run_cli("oled", "on", "--amplitude", "6", "--interval", "45", "--json")
+        real = self.run_cli("auto-hide", "on", "--json")
         self.assertEqual(real.returncode, 0, real.stderr)
         payload = json.loads(real.stdout)
-        self.assertTrue(payload["oled"]["enabled"])
-        self.assertEqual(payload["oled"]["amplitude_px"], 6)
-        self.assertEqual(payload["oled"]["interval_sec"], 45)
+        self.assertTrue(payload["auto_hide"])
 
         last = self.run_cli("last")
         self.assertEqual(last.returncode, 0)
-        self.assertIn("oled on amplitude=6px interval=45s", last.stdout)
+        self.assertIn("auto-hide on", last.stdout)
 
         # Invalid key fails cleanly
         bad = self.run_cli("set", "nonexistent.key", "1")
@@ -472,7 +560,7 @@ class TestLowUsageCliAndBarSh(unittest.TestCase):
         rst = self.run_cli("reset")
         self.assertEqual(rst.returncode, 0)
         st = json.loads(self.run_cli("status", "--json").stdout)
-        self.assertFalse(st["oled"]["enabled"])
+        self.assertFalse(st["auto_hide"])
 
     def test_geometry_api_query(self):
         reg = bar.TaskbarGeometryRegistry()
@@ -492,8 +580,58 @@ class TestLowUsageCliAndBarSh(unittest.TestCase):
         self.assertEqual(res.returncode, 0, res.stderr)
         data = json.loads(res.stdout)
         self.assertEqual(data["bar_height"], 44)
-        self.assertFalse(data["oled"]["enabled"])
+        self.assertFalse(data["auto_hide"])
 
+
+
+    def test_auto_hide_cli_status_on_off_and_dry_run(self):
+        status = self.run_cli("auto-hide", "status", use_sh=True)
+        self.assertEqual(status.returncode, 0, status.stderr)
+        self.assertEqual(status.stdout.strip(), "auto-hide: off")
+
+        dry = self.run_cli("auto-hide", "on", "--dry-run", "--json", use_sh=True)
+        self.assertEqual(dry.returncode, 0, dry.stderr)
+        payload = json.loads(dry.stdout)
+        self.assertTrue(payload["dry_run"])
+        self.assertTrue(payload["auto_hide"])
+        cfg_path = os.path.join(self.env["XDG_CONFIG_HOME"], "demiarch", "bar.json")
+        self.assertFalse(os.path.exists(cfg_path))
+
+        on = self.run_cli("auto-hide", "on", use_sh=True)
+        self.assertEqual(on.returncode, 0, on.stderr)
+        self.assertIn("auto-hide: on", on.stdout)
+        saved = json.loads(Path(cfg_path).read_text(encoding="utf-8"))
+        self.assertTrue(saved["auto_hide"])
+        self.assertNotIn("oled", saved)
+
+        off = self.run_cli("auto-hide", "off", "--json")
+        self.assertEqual(off.returncode, 0, off.stderr)
+        self.assertFalse(json.loads(off.stdout)["auto_hide"])
+
+        legacy = self.run_cli("oled", "on")
+        self.assertNotEqual(legacy.returncode, 0)
+
+    def test_cli_migrates_legacy_oled_config(self):
+        cfg_dir = os.path.join(self.env["XDG_CONFIG_HOME"], "demiarch")
+        os.makedirs(cfg_dir, exist_ok=True)
+        cfg_path = os.path.join(cfg_dir, "bar.json")
+        with open(cfg_path, "w", encoding="utf-8") as fh:
+            json.dump({"oled": {"enabled": True, "amplitude_px": 7}}, fh)
+        res = self.run_cli("get", "auto_hide", use_sh=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(res.stdout.strip(), "True")
+        saved = json.loads(Path(cfg_path).read_text(encoding="utf-8"))
+        self.assertTrue(saved["auto_hide"])
+        self.assertNotIn("oled", saved)
+
+        with open(cfg_path, "w", encoding="utf-8") as fh:
+            json.dump({"oled": {"enabled": False}}, fh)
+        res = self.run_cli("status", "--json")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertFalse(json.loads(res.stdout)["auto_hide"])
+        saved = json.loads(Path(cfg_path).read_text(encoding="utf-8"))
+        self.assertFalse(saved["auto_hide"])
+        self.assertNotIn("oled", saved)
 
 
 class TestAuditFixes292(unittest.TestCase):
@@ -503,21 +641,14 @@ class TestAuditFixes292(unittest.TestCase):
         self.assertEqual(cfg2["border_size"], 0.0)
         cfg3 = bar.set_config_key(cfg2, "border_size", "1")
         self.assertEqual(cfg3["border_size"], 1.0)
-        cfg4 = bar.set_config_key(cfg3, "oled.amplitude_px", "1")
-        self.assertEqual(cfg4["oled"]["amplitude_px"], 1)
-        cfg5 = bar.set_config_key(cfg4, "oled.amplitude_px", "0")
-        # validate_config clamps amplitude_px to >= 1, proving "0" parsed as int (not bool)
-        self.assertEqual(cfg5["oled"]["amplitude_px"], 1)
-        cfg5b = bar.set_config_key(cfg5, "rounding", "0")
+        cfg5b = bar.set_config_key(cfg3, "rounding", "0")
         self.assertEqual(cfg5b["rounding"], 0.0)
-        cfg6 = bar.set_config_key(cfg5, "oled.enabled", "1")
-        self.assertTrue(cfg6["oled"]["enabled"])
-        cfg7 = bar.set_config_key(cfg6, "oled.enabled", "0")
-        self.assertFalse(cfg7["oled"]["enabled"])
+        cfg6 = bar.set_config_key(cfg3, "auto_hide", "1")
+        self.assertTrue(cfg6["auto_hide"])
+        cfg7 = bar.set_config_key(cfg6, "auto_hide", "0")
+        self.assertFalse(cfg7["auto_hide"])
         with self.assertRaises(ValueError):
-            bar.set_config_key(cfg, "oled.amplitude_px", True)
-        with self.assertRaises(ValueError):
-            bar.set_config_key(cfg, "oled.enabled", "maybe")
+            bar.set_config_key(cfg, "auto_hide", "maybe")
 
     def test_group_clients_preserves_special_minimized_windows(self):
         clients = [
@@ -583,23 +714,6 @@ class TestAuditFixes292(unittest.TestCase):
         self.assertEqual(bar.compute_bar_visibility(False, {"show_top": True, "show_bottom": False}), (True, False))
         self.assertEqual(bar.compute_bar_visibility(False, {"show_top": False, "show_bottom": True}), (False, True))
         self.assertEqual(bar.compute_bar_visibility(False, {"show_top": False, "show_bottom": False}), (False, False))
-
-    def test_oled_margins_shift_children_without_shrinking_frame(self):
-        off = bar.compute_oled_margins(5, -3, enabled=False, amplitude_px=7, padding_budget_px=8)
-        self.assertEqual((off["margin_start"], off["margin_end"], off["dx"], off["dy"]), (6, 6, 0, 0))
-
-        m_pos = bar.compute_oled_margins(5, 3, enabled=True, amplitude_px=7, padding_budget_px=8)
-        m_neg = bar.compute_oled_margins(-5, -3, enabled=True, amplitude_px=7, padding_budget_px=8)
-        # Child margins actually shift by dx/dy
-        self.assertGreater(m_pos["margin_start"], m_neg["margin_start"])
-        self.assertLess(m_pos["margin_end"], m_neg["margin_end"])
-        self.assertGreater(m_pos["margin_top"], m_neg["margin_top"])
-        # Total horizontal and vertical margins remain invariant (zero frame shrinking)
-        self.assertEqual(m_pos["margin_start"] + m_pos["margin_end"], m_neg["margin_start"] + m_neg["margin_end"])
-        self.assertEqual(m_pos["margin_top"] + m_pos["margin_bottom"], m_neg["margin_top"] + m_neg["margin_bottom"])
-        # Clamped within padding_budget_px
-        m_clamp = bar.compute_oled_margins(99, -99, enabled=True, amplitude_px=12, padding_budget_px=8)
-        self.assertEqual((m_clamp["dx"], m_clamp["dy"]), (8, -8))
 
     def test_cairo_pill_inset_bounds_prevent_clipping(self):
         edges = bar.pill_visible_edges("top", "left", edge_flush=True)
@@ -956,19 +1070,6 @@ class TestAuditFixesVisualAndFunctional(unittest.TestCase):
         # Bottom-center container has 0 margins so WorkspacePills sit flush on bottom screen edge
         bot_center = bar.compute_pill_base_margins("bottom", "center", edge_flush=True, border_w=3.0, outer_ring=True)
         self.assertEqual(bot_center, {"start": 0, "end": 0, "top": 0, "bottom": 0})
-
-    def test_oled_shift_clamps_vertical_budget_inside_fixed_bar_height(self):
-        m = bar.compute_oled_margins(
-            7, -7, enabled=True, amplitude_px=7, padding_budget_px=8,
-            base_start=4, base_end=8, base_top=1, base_bottom=8,
-            max_h_budget=6, max_v_budget=2,
-        )
-        self.assertEqual(m["budget_x"], 6)
-        self.assertEqual(m["budget_y"], 2)
-        self.assertEqual(m["dx"], 6)
-        self.assertEqual(m["dy"], -2)
-        # Total vertical margins = 1 + 8 + 2*2 = 13px -> leaves 31px for 24-28px controls inside 44px
-        self.assertEqual(m["margin_top"] + m["margin_bottom"], 13)
 
     def test_taskbar_card_max_chars_prevents_horizontal_overflow(self):
         normal = bar.compute_taskbar_card_max_chars(5, monitor_width=1920, workspace_count=5)
