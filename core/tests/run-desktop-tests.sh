@@ -592,24 +592,24 @@ os_release_is_demiarch() {
   [[ ! -L $d/etc/os-release ]] && grep -qx 'NAME="demiArch"' "$d/etc/os-release" \
     && grep -qx "PRETTY_NAME=\"demiArch $version ($(cat "$repo/CODENAME"))\"" "$d/etc/os-release" \
     && grep -qx "VERSION_ID=\"$version\"" "$d/etc/os-release" \
-    && grep -qx 'VERSION_CODENAME="primavera"' "$d/etc/os-release" \
+    && grep -qx 'VERSION_CODENAME="paratus"' "$d/etc/os-release" \
     && grep -qx 'ID=arch' "$d/etc/os-release" && grep -qx 'BUILD_ID=rolling' "$d/etc/os-release" || return 1
   grep -q '^ID=[a-z]*$' "$d/etc/os-release" || return 1
   printf 'NAME="Arch Linux"\nPRETTY_NAME="Arch Linux"\nID=arch\nBUILD_ID=2027\n' > "$d/usr/lib/os-release"
   ( DEMIARCH_DESTDIR=$d desktop_os_release >/dev/null ) || return 1
   grep -qx 'BUILD_ID=2027' "$d/etc/os-release" || return 1
-  grep -qx "PRETTY_NAME=\"demiArch $version (Primavera)\"" "$d/etc/os-release" || return 1
+  grep -qx "PRETTY_NAME=\"demiArch $version (Paratus)\"" "$d/etc/os-release" || return 1
   rm "$d/etc/os-release"; echo 'NAME="mine"' > "$d/etc/os-release"
   ( DEMIARCH_DESTDIR=$d desktop_os_release >/dev/null ) || return 1
   [[ $(< "$d/etc/os-release") == 'NAME="mine"' ]] && grep -qx 'NAME="demiArch"' "$repo/../iso/overlay/airootfs/etc/os-release" \
     && grep -qx 'ID=arch' "$repo/../iso/overlay/airootfs/etc/os-release"
 }
 
-# core/CODENAME is Primavera, and demiarch_codename() reads it trimmed, or empty when it is missing.
+# core/CODENAME is Paratus, and demiarch_codename() reads it trimmed, or empty when it is missing.
 codename_is_read() {
   local root=$work/coderoot
-  [[ $(< "$repo/CODENAME") == Primavera ]] || return 1
-  [[ $(demiarch_codename) == Primavera ]] || return 1
+  [[ $(< "$repo/CODENAME") == Paratus ]] || return 1
+  [[ $(demiarch_codename) == Paratus ]] || return 1
   rm -rf "$root"; mkdir -p "$root"
   [[ -z $(DEMIARCH_ROOT=$root demiarch_codename) ]] || return 1
   printf '  CalVer Name \r\n' > "$root/CODENAME"
@@ -628,9 +628,9 @@ os_release_codename_fallbacks() {
   printf 'NAME="Arch Linux"\nPRETTY_NAME="Arch Linux"\nID=arch\nVERSION_ID="old"\nVERSION_CODENAME=archlinux\nHOME_URL="https://archlinux.org/"\n' > "$d/usr/lib/os-release"
   echo 0.1.22 > "$root/VERSION"; cp "$repo/CODENAME" "$root/CODENAME"
   ( DEMIARCH_ROOT=$root DEMIARCH_DESTDIR=$d desktop_os_release >/dev/null ) || return 1
-  grep -qx 'PRETTY_NAME="demiArch 0.1.22 (Primavera)"' "$d/etc/os-release" || return 1
+  grep -qx 'PRETTY_NAME="demiArch 0.1.22 (Paratus)"' "$d/etc/os-release" || return 1
   [[ $(grep -c '^VERSION_ID=' "$d/etc/os-release") == 1 ]] && grep -qx 'VERSION_ID="0.1.22"' "$d/etc/os-release" || return 1
-  [[ $(grep -c '^VERSION_CODENAME=' "$d/etc/os-release") == 1 ]] && grep -qx 'VERSION_CODENAME="primavera"' "$d/etc/os-release" || return 1
+  [[ $(grep -c '^VERSION_CODENAME=' "$d/etc/os-release") == 1 ]] && grep -qx 'VERSION_CODENAME="paratus"' "$d/etc/os-release" || return 1
   grep -qx 'HOME_URL="https://archlinux.org/"' "$d/etc/os-release" && grep -qx 'ID=arch' "$d/etc/os-release" || return 1
   # Running again changes nothing.
   cp "$d/etc/os-release" "$d/first"
@@ -645,7 +645,7 @@ os_release_codename_fallbacks() {
   # Unknown version.
   rm "$root/VERSION" "$d/etc/os-release"; cp "$repo/CODENAME" "$root/CODENAME"
   ( DEMIARCH_ROOT=$root DEMIARCH_DESTDIR=$d desktop_os_release >/dev/null ) || return 1
-  grep -qx 'PRETTY_NAME="demiArch"' "$d/etc/os-release" && grep -qx 'VERSION_CODENAME="primavera"' "$d/etc/os-release"
+  grep -qx 'PRETTY_NAME="demiArch"' "$d/etc/os-release" && grep -qx 'VERSION_CODENAME="paratus"' "$d/etc/os-release"
 }
 
 # No user-facing text still says Demiarch: the brand is demiArch; only URLs, the lowercase command,
@@ -1331,7 +1331,7 @@ check "Floating windows remember their position and size when switching to Tilin
   bash "$repo/tests/test-floating-geometry-179.sh"
 check "wobbly windows on with berition's settings, tiled windows excluded" wobbly_windows_like_berition
 check "/etc/os-release says demiArch and keeps ID=arch" os_release_is_demiarch
-check "demiarch_codename reads core/CODENAME (Primavera), trimmed or empty" codename_is_read
+check "demiarch_codename reads core/CODENAME (Paratus), trimmed or empty" codename_is_read
 check "/etc/os-release codename fallbacks, replaced VERSION_ID/VERSION_CODENAME" os_release_codename_fallbacks
 check "no user-facing text still says Demiarch" brand_is_demiarch
 check "every repo URL points at berition/demiArch" repo_urls_are_demiarch
