@@ -5,6 +5,7 @@ import importlib.util
 import json
 import math
 import os
+from pathlib import Path
 import shutil
 import subprocess
 import sys
@@ -93,7 +94,10 @@ class TestChromeDragAndDrop(unittest.TestCase):
         action = dnd.finish([1, 2, 3, 4, 5], silent=True)
         self.assertEqual(action.kind, "move_workspace")
         self.assertEqual(action.target_workspace, 2)
-        self.assertEqual(action.hyprctl_commands(), [["movetoworkspacesilent", "2,address:0xabc"]])
+        self.assertEqual(
+            action.hyprctl_commands(),
+            [['hl.dsp.window.move({ window = "address:0xabc", workspace = 2, follow = false })']],
+        )
 
     def test_drag_to_new_workspace_slot(self):
         dnd = bar.ChromeDragController()
@@ -105,7 +109,10 @@ class TestChromeDragAndDrop(unittest.TestCase):
         action = dnd.finish([1, 2, 3, 4, 5], silent=False)
         self.assertEqual(action.kind, "new_workspace")
         self.assertEqual(action.target_workspace, 6)
-        self.assertEqual(action.hyprctl_commands(), [["movetoworkspace", "6,address:0xabc"]])
+        self.assertEqual(
+            action.hyprctl_commands(),
+            [['hl.dsp.window.move({ window = "address:0xabc", workspace = 6, follow = true })']],
+        )
 
     def test_drag_reorder_swap_on_same_workspace(self):
         dnd = bar.ChromeDragController()
@@ -118,8 +125,46 @@ class TestChromeDragAndDrop(unittest.TestCase):
         self.assertEqual(action.swap_with, "r")
         self.assertEqual(
             action.hyprctl_commands(),
-            [["focuswindow", "address:0x1"], ["swapwindow", "r"]],
+            [
+                ['hl.dsp.focus({ window = "address:0x1" })'],
+                ['hl.dsp.window.swap({ direction = "r" })'],
+            ],
         )
+
+
+class TestHyprlandLuaDispatchers(unittest.TestCase):
+    """Workspace clicks and drags must use Hyprland 0.57 hl.dsp.* Lua dispatchers."""
+
+    LEGACY = ("workspace", "movetoworkspace", "movetoworkspacesilent", "focuswindow", "swapwindow")
+
+    def test_workspace_click_focuses_workspace(self):
+        self.assertEqual(bar.workspace_focus_expr(3), "hl.dsp.focus({ workspace = 3 })")
+        self.assertEqual(
+            bar.hyprctl_dispatch(bar.workspace_focus_expr(3), dry_run=True)["command"],
+            ["hyprctl", "dispatch", "hl.dsp.focus({ workspace = 3 })"],
+        )
+
+    def test_drag_commands_are_single_lua_dispatch_arguments(self):
+        move = bar.DragAction("move_workspace", "0xabc", target_workspace=2, silent=True)
+        follow = bar.DragAction("new_workspace", "0xabc", target_workspace=6, silent=False)
+        reorder = bar.DragAction("reorder", "0x1", swap_with="l")
+        for action in (move, follow, reorder):
+            for cmd in action.hyprctl_commands():
+                self.assertEqual(len(cmd), 1)
+                self.assertTrue(cmd[0].startswith("hl.dsp."), cmd)
+                self.assertNotIn(cmd[0], self.LEGACY)
+                sent = bar.hyprctl_dispatch(cmd[0], dry_run=True)["command"]
+                self.assertEqual(sent, ["hyprctl", "dispatch", cmd[0]])
+        self.assertEqual(
+            reorder.hyprctl_commands()[1],
+            ['hl.dsp.window.swap({ direction = "l" })'],
+        )
+
+    def test_bar_source_has_no_legacy_dispatch_calls(self):
+        src = Path(bar.__file__).read_text(encoding="utf-8")
+        for legacy in self.LEGACY:
+            self.assertNotIn(f'hyprctl_dispatch("{legacy}"', src)
+            self.assertNotIn(f'["{legacy}"', src)
 
 
 class TestOledPixelShift(unittest.TestCase):
