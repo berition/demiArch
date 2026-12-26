@@ -36,13 +36,23 @@ bar_py() {
   fi
 }
 
+pid_is_bar() {
+  local pid=$1
+  [[ $pid =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null || return 1
+  if [[ -r /proc/$pid/cmdline ]]; then
+    tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null | grep -q 'demiarch-bar\.py' || return 1
+  fi
+  return 0
+}
+
 running() {
   if [[ -r $pid_file ]]; then
     local pid
     read -r pid < "$pid_file" 2>/dev/null || pid=""
-    if [[ $pid =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null; then
+    if pid_is_bar "$pid"; then
       return 0
     fi
+    rm -f "$pid_file" 2>/dev/null || true
   fi
   pgrep -f -u "$(id -u)" 'demiarch-bar\.py run' >/dev/null 2>&1
 }
@@ -52,6 +62,53 @@ signal_bar() {
   pkill "-$sig" -f -u "$(id -u)" 'demiarch-bar\.py run' 2>/dev/null || true
 }
 
+resolve_session_env() {
+  local uid rt inst newest=""
+  uid=$(id -u)
+  if [[ -z ${XDG_RUNTIME_DIR:-} && -d /run/user/$uid ]]; then
+    export XDG_RUNTIME_DIR=/run/user/$uid
+  fi
+  rt=${XDG_RUNTIME_DIR:-}
+  if [[ -n $rt && -z ${WAYLAND_DISPLAY:-} ]]; then
+    for inst in "$rt"/wayland-*; do
+      [[ -S $inst ]] || continue
+      export WAYLAND_DISPLAY=${inst##*/}
+      break
+    done
+  fi
+  if [[ -n $rt && -d $rt/hypr && -z ${HYPRLAND_INSTANCE_SIGNATURE:-} ]]; then
+    for inst in "$rt"/hypr/*/; do
+      [[ -d $inst ]] || continue
+      inst=${inst%/}
+      [[ -S $inst/.socket.sock || -S $inst/.socket2.sock ]] || continue
+      if [[ -z $newest || $inst -nt $newest ]]; then
+        newest=$inst
+      fi
+    done
+    if [[ -n $newest ]]; then
+      export HYPRLAND_INSTANCE_SIGNATURE=${newest##*/}
+    fi
+  fi
+}
+
+find_layer_shell_preload() {
+  local candidate
+  for candidate in     /usr/lib/libgtk-layer-shell.so     /usr/lib/libgtk-layer-shell.so.0     /usr/lib64/libgtk-layer-shell.so     /usr/lib64/libgtk-layer-shell.so.0; do
+    if [[ -f $candidate ]]; then
+      printf '%s' "$candidate"
+      return 0
+    fi
+  done
+  if command -v ldconfig >/dev/null 2>&1; then
+    candidate=$(ldconfig -p 2>/dev/null | grep -m1 'libgtk-layer-shell\.so' | sed 's/.*=> //') || candidate=""
+    if [[ -n $candidate && -f $candidate ]]; then
+      printf '%s' "$candidate"
+      return 0
+    fi
+  fi
+  return 0
+}
+
 start() {
   local preserve_hidden=${1:-0}
   local py
@@ -59,6 +116,8 @@ start() {
   [[ -r $py ]] || { echo "demiarch-bar.py not found" >&2; return 1; }
   command -v python3 >/dev/null || { echo "python3 is not installed" >&2; return 1; }
   running && return 0
+
+  resolve_session_env
 
   # Ensure the matugen palette file exists so the bar and panels share colors immediately.
   local colors=${XDG_CONFIG_HOME:-$HOME/.config}/waybar/colors.css default=""
@@ -84,12 +143,22 @@ start() {
     log=/dev/null
   fi
 
-  local preload=""
-  if [[ -f /usr/lib/libgtk-layer-shell.so ]]; then
-    preload="/usr/lib/libgtk-layer-shell.so"
-  elif [[ -f /usr/lib/libgtk-layer-shell.so.0 ]]; then
-    preload="/usr/lib/libgtk-layer-shell.so.0"
+  local preload
+  preload=$(find_layer_shell_preload)
+
+  local -a launch_env=()
+  if [[ -n ${WAYLAND_DISPLAY:-} ]]; then
+    if [[ -z ${GDK_BACKEND:-} || ${GDK_BACKEND:-} == *,* ]]; then
+      launch_env+=("GDK_BACKEND=wayland")
+    fi
   fi
+  if [[ -n $preload ]]; then
+    launch_env+=("LD_PRELOAD=${preload}${LD_PRELOAD:+:$LD_PRELOAD}")
+  fi
+
+  local ts
+  ts=$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || printf 'now')
+  printf '[%s] bar.sh: starting %s (WAYLAND_DISPLAY=%s HYPRLAND_INSTANCE_SIGNATURE=%s preload=%s)\n'     "$ts" "$py" "${WAYLAND_DISPLAY:-unset}" "${HYPRLAND_INSTANCE_SIGNATURE:-unset}" "${preload:-none}"     >>"$log" 2>/dev/null || true
 
   # Detach from the caller's terminal (new session via setsid, or nohup) with stdin from
   # /dev/null, so the bar survives when the terminal that ran "demiarch update" closes (SIGHUP).
@@ -97,12 +166,12 @@ start() {
   if command -v setsid >/dev/null 2>&1; then
     detach=(setsid)
   fi
-  if [[ -n $preload ]]; then
-    LD_PRELOAD="${preload}${LD_PRELOAD:+:$LD_PRELOAD}" "${detach[@]}" python3 "$py" run </dev/null >>"$log" 2>&1 &
+  if (( ${#launch_env[@]} )); then
+    "${detach[@]}" env "${launch_env[@]}" python3 "$py" run </dev/null >>"$log" 2>&1 &
   else
     "${detach[@]}" python3 "$py" run </dev/null >>"$log" 2>&1 &
   fi
-  disown
+  disown 2>/dev/null || true
 }
 
 flip() { signal_bar USR1; }
@@ -127,10 +196,17 @@ stop_waybar() {
 
 stop_bar() {
   signal_bar TERM
-  for _ in 1 2 3 4 5 6 7 8 9 10; do
+  for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
     running || break
     sleep 0.1
   done
+  if running; then
+    signal_bar KILL
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
+      running || break
+      sleep 0.1
+    done
+  fi
   rm -f "$pid_file"
 }
 

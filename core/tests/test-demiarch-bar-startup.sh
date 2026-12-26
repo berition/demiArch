@@ -262,6 +262,56 @@ check "start: without setsid, stdin still comes from /dev/null" '[[ $(cat "$work
 stop_child
 rm -f "$work/launcher-pid"
 
+# ── recycled pid file, SIGKILL escalation, Wayland env auto-discovery ──
+# A live non-bar process whose PID happens to be in the stale pid file must not block start.
+reset_case
+sleep 30 &
+other_pid=$!
+printf '%s\n' "$other_pid" > "$work/run/demiarch-bar/pid"
+run_bar start; rc=$?
+wait_child || true
+check "start: a recycled pid file belonging to another process does not block start"   '[[ $rc == 0 ]] && launched'
+kill "$other_pid" 2>/dev/null || true
+wait "$other_pid" 2>/dev/null || true
+stop_child
+
+# A stuck bar that ignores SIGTERM must be escalated to SIGKILL so restart still starts a fresh bar.
+cat > "$work/bin/pkill" <<MOCK
+#!/bin/sh
+printf '%s\n' "\$*" >> "$work/pkill-log"
+for a in "\$@"; do last=\$a; done
+case "\$last" in
+  waybar) rm -f "$work/waybar-running" ;;
+  *demiarch-bar*)
+    case " \$* " in
+      *" -KILL "*) rm -f "$work/bar-running" ;;
+    esac ;;
+esac
+exit 0
+MOCK
+chmod +x "$work/bin/pkill"
+reset_case
+touch "$work/bar-running"
+run_bar restart; rc=$?
+wait_child || true
+check "restart: stuck bar ignoring SIGTERM is escalated to SIGKILL and restarted"   '[[ $rc == 0 ]] && grep -q -- "-TERM" "$work/pkill-log" && grep -q -- "-KILL" "$work/pkill-log" && launched'
+stop_child
+
+# Wayland env: GDK_BACKEND=wayland,x11 is narrowed to GDK_BACKEND=wayland when WAYLAND_DISPLAY is set,
+# and startup diagnostic line is written to bar.log.
+cat > "$work/bin/python3" <<MOCK
+#!/bin/sh
+printf '%s\n' "\$*" >> "$work/python-log"
+printf 'GDK_BACKEND=%s WAYLAND_DISPLAY=%s HYPRLAND_INSTANCE_SIGNATURE=%s\n'   "\${GDK_BACKEND:-}" "\${WAYLAND_DISPLAY:-}" "\${HYPRLAND_INSTANCE_SIGNATURE:-}" > "$work/child-env"
+touch "$work/bar-running"
+MOCK
+chmod +x "$work/bin/python3"
+reset_case
+env HOME="$work/home" XDG_CONFIG_HOME="$work/home/.config" XDG_RUNTIME_DIR="$work/run"   WAYLAND_DISPLAY=wayland-1 GDK_BACKEND=wayland,x11 PATH="$work/bin:$PATH"   bash "$bar" start < "$work/caller-stdin" > "$work/out" 2> "$work/err"; rc=$?
+sleep 0.3
+check "start: forces GDK_BACKEND=wayland when WAYLAND_DISPLAY is set and GDK_BACKEND is wayland,x11"   '[[ $rc == 0 ]] && grep -q "GDK_BACKEND=wayland " "$work/child-env"'
+check "start: writes timestamped diagnostic launch line to bar.log"   'grep -q "bar.sh: starting" "$log"'
+
 # ── signals ──
 check "signals: _setup_signals no longer calls GLib.unix_signal_add directly" \
   '! grep -q "GLib\.unix_signal_add(GLib.PRIORITY_DEFAULT, signal\." "$repo/desktops/shared/hypr/demiarch-bar.py"'
@@ -367,6 +417,35 @@ finally:
 expect("signals: falls back to GLib.unix_signal_add when GLibUnix is unavailable",
        len(calls) == 1 and calls[0][0] == "glib"
        and calls[0][1][:2] == (GLib.PRIORITY_DEFAULT, signal.SIGTERM))
+
+# Early signal guards catch SIGUSR2 and SIGRTMIN+10 during startup without killing the process.
+bar._EARLY_SIGNALS_SEEN.clear()
+bar.install_early_signal_guards()
+import os
+os.kill(os.getpid(), signal.SIGUSR2)
+os.kill(os.getpid(), bar.SIG_APPMENU)
+expect("signals: early signal guards catch SIGUSR2 and SIGRTMIN+10 without terminating",
+       signal.SIGUSR2 in bar._EARLY_SIGNALS_SEEN and bar.SIG_APPMENU in bar._EARLY_SIGNALS_SEEN)
+bar._EARLY_SIGNALS_SEEN.clear()
+
+# wait_for_graphical_display retries until a display appears instead of exiting immediately.
+attempts = {"n": 0}
+class _FakeGdk:
+    class Display:
+        @staticmethod
+        def get_default():
+            attempts["n"] += 1
+            return "wayland-display" if attempts["n"] >= 3 else None
+        @staticmethod
+        def open(_name):
+            return None
+class _FakeGtk:
+    @staticmethod
+    def init_check(_argv):
+        return (True, [])
+got_disp = bar.wait_for_graphical_display(_FakeGdk, _FakeGtk, timeout_sec=1.0, interval_sec=0.01)
+expect("startup: wait_for_graphical_display retries until Wayland display is ready",
+       got_disp == "wayland-display" and attempts["n"] >= 3)
 
 sys.exit(1 if failures else 0)
 PY

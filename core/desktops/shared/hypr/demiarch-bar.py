@@ -36,6 +36,7 @@ import sys
 import tempfile
 import threading
 import time
+import traceback
 
 
 def preload_gtk_layer_shell():
@@ -55,26 +56,64 @@ HERE = os.path.dirname(os.path.realpath(__file__))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
-# Visual constants matching Waybar parity with generous, concentric corner radii.
+# Visual constants matching Hyprland's decoration:rounding and decoration:rounding_power.
 BAR_HEIGHT = 44
 PREVIEW_HEADROOM = 196
-# Gradient border centerline radius: with 3px outer ring + 3px gradient border, outer ring edge
-# is 11.5 + 4.5 = 16.0px and inner pill edge is 11.5 - 1.5 = 10.0px (concentric with 6px inner
-# card corners across the 4px dark gap).
-SUPER_ROUNDING = 11.5
-# Circular arcs (power=2.0) match GTK3 CSS border-radius so pill frames and inner cards stay
-# genuinely rounded and geometrically concentric.
-SUPER_ROUNDING_POWER = 2.0
+DEFAULT_HYPR_ROUNDING = 7.0
+DEFAULT_HYPR_ROUNDING_POWER = 10.0
+INNER_CARD_GAP = 4.0
+
+
+def visuals_lua_path():
+    installed = os.path.join(
+        os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"),
+        "hypr",
+        "visuals.lua",
+    )
+    if os.path.isfile(installed):
+        return installed
+    return os.path.join(HERE, "visuals.lua")
+
+
+def parse_visuals_lua_rounding(path=None):
+    """Read decoration.rounding and decoration.rounding_power from visuals.lua."""
+    target = path or visuals_lua_path()
+    rounding = DEFAULT_HYPR_ROUNDING
+    power = DEFAULT_HYPR_ROUNDING_POWER
+    try:
+        with open(target, "r", encoding="utf-8", errors="replace") as fh:
+            text = fh.read()
+    except OSError:
+        return (rounding, power)
+    dec_match = re.search(r"\bdecoration\s*=\s*\{(.*?)\n\s*\}", text, re.S)
+    scope = dec_match.group(1) if dec_match else text
+    m_r = re.search(r"\brounding\s*=\s*([0-9]+(?:\.[0-9]+)?)", scope)
+    m_p = re.search(r"\brounding_power\s*=\s*([0-9]+(?:\.[0-9]+)?)", scope)
+    if m_r:
+        rounding = max(0.0, min(24.0, float(m_r.group(1))))
+    if m_p:
+        power = max(2.0, min(20.0, float(m_p.group(1))))
+    return (rounding, power)
+
+
+def concentric_inner_card_radii(rounding, inner_gap=INNER_CARD_GAP):
+    """Return concentric (big, grouped, ws_grouped) inner card radii for a given outer rounding."""
+    r_big = max(0, int(round(float(rounding) - float(inner_gap))))
+    r_grp = max(0, int(round(r_big * 0.5))) if r_big > 0 else 0
+    r_ws = max(0, min(r_grp, max(1, r_grp - 1))) if r_big > 0 else 0
+    return (r_big, r_grp, r_ws)
+
+
+SUPER_ROUNDING, SUPER_ROUNDING_POWER = parse_visuals_lua_rounding()
 BORDER_SIZE = 3.0
 # borders-plus-plus draws its extra border at the general border_size (border_size_1 = -1),
 # so the outer ring follows the configured border_size (3px by default).
 BORDERS_PLUS_PLUS_SIZE = BORDER_SIZE
-# Inactive workspace pills facing a neighbour: 5.5 + 4.5 = 10.0px outer ring edge,
-# 5.5 - 1.5 = 4.0px inner pill edge (visibly rounded, never 90° square).
-GROUPED_INNER_RADIUS = 5.5
-INNER_CARD_BIG_RADIUS = 6
-INNER_CARD_GROUPED_RADIUS = 3
-INNER_CARD_WS_GROUPED_RADIUS = 2
+# Inactive workspace pills facing a neighbour use a tighter proportional inner radius.
+GROUPED_INNER_RADIUS = max(0.0, round(SUPER_ROUNDING * 0.5, 1))
+INNER_CARD_BIG_RADIUS, INNER_CARD_GROUPED_RADIUS, INNER_CARD_WS_GROUPED_RADIUS = (
+    concentric_inner_card_radii(SUPER_ROUNDING)
+)
 # borders-plus-plus default extra border color, 0xee000000.
 OUTER_RING_COLOR = (0.0, 0.0, 0.0, 0.933)
 ACTIVE_WORKSPACE_LIFT_PX = 4
@@ -382,13 +421,40 @@ def validate_config(cfg):
     return merged
 
 
-def load_config(path=None):
+def _extract_hypr_option_number(payload):
+    if not isinstance(payload, dict):
+        return None
+    for key in ("float", "int"):
+        val = payload.get(key)
+        if isinstance(val, (int, float)) and not isinstance(val, bool):
+            return float(val)
+    return None
+
+
+def read_hyprland_rounding(visuals_path=None):
+    """Read live decoration:rounding & decoration:rounding_power from hyprctl, else visuals.lua."""
+    fallback_r, fallback_p = parse_visuals_lua_rounding(visuals_path)
+    live_r = _extract_hypr_option_number(hyprctl_json(["getoption", "decoration:rounding"]))
+    live_p = _extract_hypr_option_number(hyprctl_json(["getoption", "decoration:rounding_power"]))
+    rounding = fallback_r if live_r is None else max(0.0, min(24.0, live_r))
+    power = fallback_p if live_p is None else max(2.0, min(20.0, live_p))
+    return (rounding, power)
+
+
+def load_config(path=None, resolve_hyprland=False, visuals_path=None):
     target = path or bar_config_path()
     try:
         with open(target, "r", encoding="utf-8") as fh:
             data = json.load(fh)
     except (OSError, ValueError):
         data = {}
+    if not isinstance(data, dict):
+        data = {}
+    if resolve_hyprland and ("rounding" not in data or "rounding_power" not in data):
+        hypr_r, hypr_p = read_hyprland_rounding(visuals_path=visuals_path)
+        data = dict(data)
+        data.setdefault("rounding", hypr_r)
+        data.setdefault("rounding_power", hypr_p)
     return validate_config(data)
 
 
@@ -451,13 +517,12 @@ def hex_to_rgba(color_str, alpha=1.0):
     return (0.075, 0.075, 0.094, float(alpha))
 
 
-def build_bar_css(palette):
-    """Generate GTK3 CSS matching Waybar styling with generous concentric inner card corners."""
+def build_bar_css(palette, cfg=None):
+    """Generate GTK3 CSS matching Waybar styling with concentric inner card corners."""
     p = dict(DEFAULT_PALETTE)
     p.update(palette or {})
-    r_big = int(INNER_CARD_BIG_RADIUS)
-    r_grp = int(INNER_CARD_GROUPED_RADIUS)
-    r_ws = int(INNER_CARD_WS_GROUPED_RADIUS)
+    rounding = (cfg or {}).get("rounding", SUPER_ROUNDING)
+    r_big, r_grp, r_ws = concentric_inner_card_radii(rounding)
     return f"""
 @define-color surface {p['surface']};
 @define-color container {p['container']};
@@ -1627,6 +1692,8 @@ class HyprlandState:
             if addr:
                 self.urgent_addresses.add("0x" + addr if not addr.startswith("0x") else addr)
                 dirty.add("workspaces")
+        elif event == "configreloaded":
+            dirty.add("config")
         return dirty
 
 
@@ -2490,7 +2557,11 @@ def _draw_superellipse_pill(
     power = float(cfg.get("rounding_power", SUPER_ROUNDING_POWER))
     border_w = max(0.0, float(cfg.get("border_size", BORDER_SIZE)))
     ring_w = outer_ring_width(cfg)
-    pts = rounded_rect_points(x, y, w, h, radii, power=power, segments=10)
+    # Match Hyprland window geometry: radii is the inner surface corner radius (decoration:rounding);
+    # the gradient border centerline sits border_w / 2 outward and the outer ring sits ring_offset
+    # further outward, keeping surface, gradient border, and outer black ring strictly concentric.
+    border_radii = concentric_outer_radii(radii, border_w / 2.0)
+    pts = rounded_rect_points(x, y, w, h, border_radii, power=power, segments=16)
     if not pts:
         return
 
@@ -2527,7 +2598,7 @@ def _draw_superellipse_pill(
     sy = y - (0.0 if vis_t else ext)
     sw = w + (0.0 if vis_l else ext) + (0.0 if vis_r else ext)
     sh = h + (0.0 if vis_t else ext) + (0.0 if vis_b else ext)
-    stroke_pts = rounded_rect_points(sx, sy, sw, sh, radii, power=power, segments=10)
+    stroke_pts = rounded_rect_points(sx, sy, sw, sh, border_radii, power=power, segments=16)
 
     if cfg.get("outer_border_ring", True) and ring_w > 0:
         ring_offset = (border_w / 2.0) + (ring_w / 2.0)
@@ -2536,9 +2607,9 @@ def _draw_superellipse_pill(
             sy - ring_offset,
             sw + 2.0 * ring_offset,
             sh + 2.0 * ring_offset,
-            concentric_outer_radii(radii, ring_offset),
+            concentric_outer_radii(border_radii, ring_offset),
             power=power,
-            segments=10,
+            segments=16,
         )
         trace_path(outer_pts)
         cr.set_source_rgba(*OUTER_RING_COLOR)
@@ -2587,8 +2658,102 @@ SNI_WATCHER_XML = """
 """
 
 
+_EARLY_SIGNALS_SEEN = set()
+
+
+def install_early_signal_guards():
+    """Catch reload/toggle/RT signals before GTK imports so early signals never kill the bar."""
+    def _record(signum, _frame):
+        _EARLY_SIGNALS_SEEN.add(signum)
+
+    for sig in (
+        signal.SIGUSR1,
+        signal.SIGUSR2,
+        signal.SIGHUP,
+        SIG_UPDATES,
+        SIG_MODE,
+        SIG_APPMENU,
+    ):
+        try:
+            signal.signal(sig, _record)
+        except (OSError, ValueError):
+            pass
+
+
+def discover_hyprland_signature(rt_dir=None):
+    """Return HYPRLAND_INSTANCE_SIGNATURE, discovering the newest live socket if unset."""
+    rt = rt_dir or runtime_dir()
+    hypr_root = os.path.join(rt, "hypr")
+    sig = os.environ.get("HYPRLAND_INSTANCE_SIGNATURE") or ""
+    if sig:
+        inst = os.path.join(hypr_root, sig)
+        if os.path.exists(os.path.join(inst, ".socket.sock")) or os.path.exists(
+            os.path.join(inst, ".socket2.sock")
+        ):
+            return sig
+    if not os.path.isdir(hypr_root):
+        return sig
+    newest_sig = ""
+    newest_mtime = -1.0
+    try:
+        for name in os.listdir(hypr_root):
+            inst = os.path.join(hypr_root, name)
+            if not os.path.isdir(inst):
+                continue
+            if not (
+                os.path.exists(os.path.join(inst, ".socket.sock"))
+                or os.path.exists(os.path.join(inst, ".socket2.sock"))
+            ):
+                continue
+            try:
+                mtime = os.path.getmtime(inst)
+            except OSError:
+                mtime = 0.0
+            if mtime > newest_mtime:
+                newest_mtime = mtime
+                newest_sig = name
+    except OSError:
+        return sig
+    return newest_sig or sig
+
+
+def wait_for_graphical_display(Gdk, Gtk, timeout_sec=10.0, interval_sec=0.2):
+    """Wait briefly at early login for Wayland/GDK display readiness instead of exiting at once."""
+    display = Gdk.Display.get_default()
+    if display is not None:
+        return display
+    deadline = time.monotonic() + max(0.0, float(timeout_sec))
+    rt = runtime_dir()
+    while True:
+        if not os.environ.get("WAYLAND_DISPLAY") and os.path.isdir(rt):
+            try:
+                for name in sorted(os.listdir(rt)):
+                    if name.startswith("wayland-") and not name.endswith(".lock"):
+                        os.environ["WAYLAND_DISPLAY"] = name
+                        break
+            except OSError:
+                pass
+        try:
+            Gtk.init_check([])
+        except Exception:
+            pass
+        display = Gdk.Display.get_default()
+        if display is not None:
+            return display
+        try:
+            display = Gdk.Display.open(None)
+        except Exception:
+            display = None
+        if display is not None:
+            return display
+        if time.monotonic() >= deadline:
+            return None
+        time.sleep(interval_sec)
+
+
 def run_bar_daemon():
     """Run the native GTK3 + gtk-layer-shell bar across all connected monitors."""
+    install_early_signal_guards()
     import gi
 
     gi.require_version("Gtk", "3.0")
@@ -2603,9 +2768,18 @@ def run_bar_daemon():
     except (ValueError, ImportError):
         DbusmenuGtk3 = None
 
-    if Gdk.Display.get_default() is None:
-        print("demiarch-bar: no graphical display available", file=sys.stderr)
+    display = wait_for_graphical_display(Gdk, Gtk)
+    if display is None:
+        print("demiarch-bar: no graphical display available", file=sys.stderr, flush=True)
         return
+    if not GtkLayerShell.is_supported():
+        print(
+            "demiarch-bar: warning: gtk-layer-shell is not supported on this display "
+            f"(GDK_BACKEND={os.environ.get('GDK_BACKEND', 'unset')}, "
+            f"WAYLAND_DISPLAY={os.environ.get('WAYLAND_DISPLAY', 'unset')})",
+            file=sys.stderr,
+            flush=True,
+        )
     os.makedirs(bar_runtime_dir(), exist_ok=True)
     _atomic_write_text(pid_file_path(), f"{os.getpid()}\n")
 
@@ -3114,7 +3288,7 @@ def run_bar_daemon():
 
     class DemiArchBarApp:
         def __init__(self):
-            self.cfg = load_config()
+            self.cfg = load_config(resolve_hyprland=True)
             self.palette = load_palette()
             self.shifter = OledPixelShifter.from_config(self.cfg)
             self.hypr = HyprlandState(workspace_count=load_workspace_count())
@@ -3154,7 +3328,7 @@ def run_bar_daemon():
             self._start_timers()
 
         def _apply_css(self):
-            css = build_bar_css(self.palette).encode("utf-8")
+            css = build_bar_css(self.palette, self.cfg).encode("utf-8")
             self.css_provider.load_from_data(css)
             screen = Gdk.Screen.get_default()
             if screen:
@@ -3165,6 +3339,7 @@ def run_bar_daemon():
         def _setup_signals(self):
             unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGUSR1, self._on_toggle_signal)
             unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGUSR2, self._on_reload_signal)
+            unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGHUP, self._on_reload_signal)
             unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGTERM, self._on_quit_signal)
             unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGINT, self._on_quit_signal)
             # GLib.unix_signal_add rejects SIGRTMIN+8/9/10; use RealtimeSignalBridge + IO watch.
@@ -3177,6 +3352,17 @@ def run_bar_daemon():
                 GLib.IO_IN,
                 self._on_rt_pipe_ready,
             )
+            # Replay any signals that arrived during early startup before handlers were live.
+            deferred = set(_EARLY_SIGNALS_SEEN)
+            _EARLY_SIGNALS_SEEN.clear()
+            if signal.SIGUSR2 in deferred or signal.SIGHUP in deferred:
+                GLib.idle_add(self._on_reload_signal)
+            if signal.SIGUSR1 in deferred:
+                GLib.idle_add(self._on_toggle_signal)
+            if SIG_UPDATES in deferred or SIG_MODE in deferred:
+                GLib.idle_add(self._refresh_status_modules)
+            if SIG_APPMENU in deferred:
+                GLib.idle_add(self._refresh_top_left)
 
         def _on_rt_pipe_ready(self, _fd, _condition):
             self._rt_bridge.drain()
@@ -3214,7 +3400,7 @@ def run_bar_daemon():
             return GLib.SOURCE_CONTINUE
 
         def _on_reload_signal(self):
-            self.cfg = load_config()
+            self.cfg = load_config(resolve_hyprland=True)
             self.palette = load_palette()
             self.shifter = OledPixelShifter.from_config(self.cfg)
             self.hypr.workspace_count = load_workspace_count()
@@ -4316,6 +4502,10 @@ def run_bar_daemon():
             dirty = self.hypr.apply_event(line)
             if not dirty:
                 return GLib.SOURCE_REMOVE
+            if "config" in dirty:
+                self.cfg = load_config(resolve_hyprland=True)
+                self._apply_css()
+                self._queue_redraw_all()
             if "monitors" in dirty or "clients" in dirty:
                 self._refresh_hyprland_snapshot()
             else:
@@ -4435,9 +4625,10 @@ def run_bar_daemon():
             self._refresh_status_modules()
 
         def _start_hyprland_socket_thread(self):
-            sig = os.environ.get("HYPRLAND_INSTANCE_SIGNATURE")
+            sig = discover_hyprland_signature()
             if not sig:
                 return
+            os.environ.setdefault("HYPRLAND_INSTANCE_SIGNATURE", sig)
             sock_path = os.path.join(runtime_dir(), "hypr", sig, ".socket2.sock")
 
             def worker():
@@ -4467,6 +4658,10 @@ def run_bar_daemon():
         DemiArchBarApp()
         record_last_action("start")
         Gtk.main()
+    except Exception:
+        traceback.print_exc(file=sys.stderr)
+        sys.stderr.flush()
+        raise
     finally:
         try:
             os.unlink(pid_file_path())
@@ -4731,6 +4926,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     cmd = args.command or "status"
     if cmd == "run":
+        install_early_signal_guards()
         run_bar_daemon()
         return 0
     handlers = {
@@ -4747,4 +4943,6 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
+    if "run" in sys.argv[1:]:
+        install_early_signal_guards()
     raise SystemExit(main())
