@@ -300,6 +300,29 @@ bash "$wp" start
 check "#193 start: login without enabled/ still picks a wallpaper from the folder" \
   '[[ $(cat "$state_dir/wallpaper-current") == "$lib/"* ]]'
 
+# Login with an empty rotation: enabled/ exists but holds nothing, so start must not replace
+# the wallpaper the user chose with the default on every login.
+mkdir -p "$work/start-empty-lib/enabled"
+printf 'chosen' > "$work/start-empty-lib/chosen.jpg"
+printf '%s\n' "$work/start-empty-lib/chosen.jpg" > "$state_dir/wallpaper-current"
+reset_mock
+WALLPAPER_DIR=$work/start-empty-lib bash "$wp" start
+check "start: empty enabled/ and a recorded active wallpaper keeps that wallpaper" \
+  '[[ $(cat "$state_dir/wallpaper-current") == "$work/start-empty-lib/chosen.jpg" ]] && grep -q "^swaybg -m fill -i $work/start-empty-lib/chosen.jpg$" "$MOCK/log" && ! grep -q "demiarch-default.jpg" "$MOCK/log"'
+check "start: empty enabled/ and a recorded active wallpaper takes that wallpaper's colors again" \
+  'grep -q "^matugen image $work/start-empty-lib/chosen.jpg --source-color-index 0$" "$MOCK/log"'
+
+rm -f "$state_dir/wallpaper-current"
+reset_mock
+WALLPAPER_DIR=$work/start-empty-lib bash "$wp" start
+check "start: empty enabled/ and nothing recorded falls back to the default wallpaper" \
+  '[[ $(cat "$state_dir/wallpaper-current") == "$default_wp" ]]'
+printf '%s\n' "$work/start-empty-lib/deleted.jpg" > "$state_dir/wallpaper-current"
+reset_mock
+WALLPAPER_DIR=$work/start-empty-lib bash "$wp" start
+check "start: empty enabled/ and a deleted recorded wallpaper falls back to the default wallpaper" \
+  '[[ $(cat "$state_dir/wallpaper-current") == "$default_wp" ]]'
+
 check "#193 binds: Super+Alt+B still runs wallpaper.sh next" \
   'grep -q '\''"SUPER + ALT + B", hl.dsp.exec_cmd(hypr .. "wallpaper.sh next")'\'' "$shared/hypr/binds.lua"'
 
