@@ -795,6 +795,8 @@ class CornerPanelWindow(Gtk.Window):
             self._backdrop = _PanelBackdrop(self._outside_click)
         if not self.hold_open:
             self._backdrop.show()
+        # Keep the clicked bar button visible above the corner panel (#354).
+        show_bar_button_overlay(self, self.anchor, self.close)
 
     def _outside_click(self):
         if self.hold_open:
@@ -862,6 +864,7 @@ class CornerPanelWindow(Gtk.Window):
         if self._backdrop is not None:
             self._backdrop.destroy()
             self._backdrop = None
+        hide_bar_button_overlay(self)
         clear_panel_pid(self.app_id)
         Gtk.main_quit()
 
@@ -874,3 +877,229 @@ def open_settings_window(title, width, height, subtitle=None, anchor=None, app_i
         return CornerPanelWindow(title, width=min(width, 460), height=height,
                                  subtitle=subtitle, anchor=anchor, app_id=app_id)
     return SettingsWindow(title, width, height, subtitle=subtitle)
+
+
+# ── Clicked bar button kept visible over corner menus (#354) ─────────────────────────────
+#
+# Corner menus and panels sit flush in the screen corner on the overlay layer, above the
+# blurred backdrop, so they cover the bar button that opened them. demiarch-bar saves a
+# picture of that button's pill and its screen rectangle before it starts the menu. The menu
+# reads it back and shows the picture on a small overlay surface placed exactly over the
+# pill, above the menu, so the clicked button stays crisp while everything else is blurred.
+#
+# The bar marks the record with the time it was written and the corner it opens. A menu
+# started from the bar carries the record path in DEMIARCH_BAR_MENU_SOURCE and trusts it for
+# as long as that menu (and any submenu it execs) lives. The app launcher daemon does not
+# inherit that variable, so without it a record only counts for a few seconds after the
+# click. Centred menus opened by keybind never show the button.
+
+BAR_MENU_SOURCE_ENV = "DEMIARCH_BAR_MENU_SOURCE"
+BAR_MENU_SOURCE_MAX_AGE = 5.0
+BAR_BUTTON_OVERLAY_NAMESPACE = "demiarch-bar-button-overlay"
+CORNER_MENU_ANCHORS = ("northwest", "northeast", "southwest", "southeast")
+
+
+def bar_menu_source_path(environ=None):
+    env = os.environ if environ is None else environ
+    runtime = env.get("XDG_RUNTIME_DIR") or "/tmp"
+    return os.path.join(runtime, "demiarch-bar", "menu-source.json")
+
+
+def bar_menu_source_image_path(environ=None):
+    return os.path.splitext(bar_menu_source_path(environ))[0] + ".png"
+
+
+def read_bar_menu_source(anchor, environ=None, now=None, max_age=BAR_MENU_SOURCE_MAX_AGE):
+    """The clicked bar button record for a corner menu, or None when there is none.
+
+    Returns a dict with x, y, width, height (screen coordinates), monitor_x, monitor_y,
+    scale and image. None for centred menus, a missing or malformed record, a record for
+    another corner, or a stale record when the menu was not started with the record path.
+    """
+    import json
+    import time
+
+    env = os.environ if environ is None else environ
+    anchor = str(anchor or "center").strip().lower()
+    # "calendar" is the clock panel, opened from the top-centre date/time cards.
+    if anchor not in CORNER_MENU_ANCHORS and anchor != "calendar":
+        return None
+    from_bar = bool(env.get(BAR_MENU_SOURCE_ENV))
+    path = env.get(BAR_MENU_SOURCE_ENV) or bar_menu_source_path(env)
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    if str(data.get("anchor", "")).strip().lower() != anchor:
+        return None
+    try:
+        record = {
+            "x": int(data["x"]),
+            "y": int(data["y"]),
+            "width": int(data["width"]),
+            "height": int(data["height"]),
+            "monitor_x": int(data.get("monitor_x", 0)),
+            "monitor_y": int(data.get("monitor_y", 0)),
+            "scale": max(1, int(data.get("scale", 1))),
+            "written_at": float(data["written_at"]),
+        }
+    except (KeyError, TypeError, ValueError):
+        return None
+    if record["width"] <= 0 or record["height"] <= 0:
+        return None
+    if not from_bar:
+        current = time.time() if now is None else float(now)
+        age = current - record["written_at"]
+        if age < -max_age or age > max_age:
+            return None
+    image = data.get("image") or os.path.splitext(path)[0] + ".png"
+    if not os.path.isabs(image):
+        image = os.path.join(os.path.dirname(path), image)
+    if not os.path.isfile(image):
+        return None
+    record["image"] = image
+    record["button"] = str(data.get("button", ""))
+    record["monitor"] = str(data.get("monitor", ""))
+    return record
+
+
+def bar_button_overlay_margins(record):
+    """Top and left margins for an overlay anchored to the monitor's top-left corner."""
+    return (
+        max(0, int(record["y"]) - int(record.get("monitor_y", 0))),
+        max(0, int(record["x"]) - int(record.get("monitor_x", 0))),
+    )
+
+
+class BarButtonOverlay:
+    """Shows the clicked bar button's picture above a corner menu (#354).
+
+    A click on the picture calls on_click, which closes the menu, so clicking the visible
+    button toggles the menu the same way a click on the blurred backdrop does.
+    """
+
+    def __init__(self, anchor, on_click):
+        self.anchor = anchor
+        self.on_click = on_click
+        self.window = None
+        self.record = None
+
+    def show(self):
+        record = read_bar_menu_source(self.anchor)
+        if record is None:
+            self.hide()
+            return False
+        if self.window is not None and self.record == record:
+            self.window.show_all()
+            return True
+        self.hide()
+        LayerShell = _layer_shell()
+        if LayerShell is None or not LayerShell.is_supported():
+            return False
+        try:
+            import cairo
+            surface = cairo.ImageSurface.create_from_png(record["image"])
+        except Exception:
+            return False
+        scale = record["scale"]
+        window = Gtk.Window()
+        window.set_app_paintable(True)
+        visual = window.get_screen().get_rgba_visual()
+        if visual is not None:
+            window.set_visual(visual)
+        provider = Gtk.CssProvider()
+        provider.load_from_data(
+            b"window.demiarch-bar-button-overlay { background-color: transparent;"
+            b" background-image: none; }"
+        )
+        window.get_style_context().add_class("demiarch-bar-button-overlay")
+        window.get_style_context().add_provider(
+            provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
+        )
+        LayerShell.init_for_window(window)
+        LayerShell.set_namespace(window, BAR_BUTTON_OVERLAY_NAMESPACE)
+        LayerShell.set_layer(window, LayerShell.Layer.OVERLAY)
+        LayerShell.set_exclusive_zone(window, -1)
+        LayerShell.set_keyboard_mode(window, LayerShell.KeyboardMode.NONE)
+        LayerShell.set_anchor(window, LayerShell.Edge.TOP, True)
+        LayerShell.set_anchor(window, LayerShell.Edge.LEFT, True)
+        top, left = bar_button_overlay_margins(record)
+        LayerShell.set_margin(window, LayerShell.Edge.TOP, top)
+        LayerShell.set_margin(window, LayerShell.Edge.LEFT, left)
+        monitor = _monitor_at_origin(record["monitor_x"], record["monitor_y"])
+        if monitor is not None:
+            LayerShell.set_monitor(window, monitor)
+        window.set_size_request(record["width"], record["height"])
+        area = Gtk.DrawingArea()
+        area.set_size_request(record["width"], record["height"])
+
+        def _draw(_widget, cr):
+            cr.set_operator(cairo.OPERATOR_SOURCE)
+            cr.scale(1.0 / scale, 1.0 / scale)
+            cr.set_source_surface(surface, 0, 0)
+            cr.paint()
+            return False
+
+        area.connect("draw", _draw)
+        window.add(area)
+        window.add_events(Gdk.EventMask.BUTTON_PRESS_MASK)
+        window.connect("button-press-event", self._clicked)
+        window.connect("delete-event", lambda *_: True)
+        window.show_all()
+        self.window = window
+        self.record = record
+        return True
+
+    def _clicked(self, *_):
+        if self.on_click is not None:
+            self.on_click()
+        return True
+
+    def hide(self):
+        if self.window is not None:
+            self.window.destroy()
+            self.window = None
+        self.record = None
+
+    destroy = hide
+
+
+def _monitor_at_origin(x, y):
+    display = Gdk.Display.get_default()
+    if display is None:
+        return None
+    for index in range(display.get_n_monitors()):
+        monitor = display.get_monitor(index)
+        if monitor is None:
+            continue
+        geom = monitor.get_geometry()
+        if geom.x == x and geom.y == y:
+            return monitor
+    return None
+
+
+def show_bar_button_overlay(owner, anchor, on_click, attr="_bar_button_overlay"):
+    """Show (or refresh) the clicked-button overlay owned by a menu or panel."""
+    overlay = getattr(owner, attr, None)
+    if overlay is None:
+        overlay = BarButtonOverlay(anchor, on_click)
+        setattr(owner, attr, overlay)
+    overlay.anchor = anchor
+    try:
+        overlay.show()
+    except Exception:
+        pass
+    return overlay
+
+
+def hide_bar_button_overlay(owner, attr="_bar_button_overlay"):
+    overlay = getattr(owner, attr, None)
+    if overlay is not None:
+        try:
+            overlay.hide()
+        except Exception:
+            pass
+        setattr(owner, attr, None)

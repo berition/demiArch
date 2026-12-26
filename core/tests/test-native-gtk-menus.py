@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Unit and headless Xvfb GTK3 render tests for native demiArch menus (demiarch_menu.py)."""
 import json
+from pathlib import Path
 import os
 import shutil
 import subprocess
@@ -1018,6 +1019,137 @@ print('MENU_LAYER_FLUSH_OK')
         )
         self.assertEqual(res.returncode, 0, f"stdout={res.stdout}\nstderr={res.stderr}")
         self.assertIn("MENU_LAYER_FLUSH_OK", res.stdout)
+
+class TestBarButtonOverlayRecord(unittest.TestCase):
+    """Clicked bar button kept visible over corner menus (#354)."""
+
+    def setUp(self):
+        import demiarch_gtk
+
+        self.dg = demiarch_gtk
+        self.tmp = tempfile.TemporaryDirectory()
+        self.rt = self.tmp.name
+        self.dir = os.path.join(self.rt, "demiarch-bar")
+        os.makedirs(self.dir)
+        self.path = os.path.join(self.dir, "menu-source.json")
+        with open(os.path.join(self.dir, "menu-source.png"), "wb") as fh:
+            fh.write(b"\x89PNG\r\n\x1a\n")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def write(self, anchor="northwest", written_at=None, **extra):
+        record = {
+            "button": "settings",
+            "anchor": anchor,
+            "x": 1920,
+            "y": 40,
+            "width": 59,
+            "height": 44,
+            "monitor_x": 1920,
+            "monitor_y": 40,
+            "scale": 1,
+            "image": "menu-source.png",
+            "written_at": time.time() if written_at is None else written_at,
+        }
+        record.update(extra)
+        with open(self.path, "w", encoding="utf-8") as fh:
+            json.dump(record, fh)
+
+    def env(self, from_bar=False):
+        env = {"XDG_RUNTIME_DIR": self.rt}
+        if from_bar:
+            env[self.dg.BAR_MENU_SOURCE_ENV] = self.path
+        return env
+
+    def test_bar_started_corner_menu_reads_record(self):
+        self.write(written_at=time.time() - 600)  # old, but the bar passed the path
+        rec = self.dg.read_bar_menu_source("northwest", environ=self.env(from_bar=True))
+        self.assertIsNotNone(rec)
+        self.assertEqual((rec["x"], rec["y"], rec["width"], rec["height"]), (1920, 40, 59, 44))
+        self.assertEqual(rec["image"], os.path.join(self.dir, "menu-source.png"))
+
+    def test_overlay_margins_are_relative_to_monitor_origin(self):
+        self.write()
+        rec = self.dg.read_bar_menu_source("northwest", environ=self.env(from_bar=True))
+        self.assertEqual(self.dg.bar_button_overlay_margins(rec), (0, 0))
+        self.assertEqual(
+            self.dg.bar_button_overlay_margins(
+                {"x": 3700, "y": 1496, "monitor_x": 1920, "monitor_y": 100}
+            ),
+            (1396, 1780),
+        )
+
+    def test_centered_keybind_menu_never_shows_button(self):
+        self.write(anchor="northwest")
+        for anchor in ("center", "", None, "north", "south"):
+            self.assertIsNone(
+                self.dg.read_bar_menu_source(anchor, environ=self.env(from_bar=True))
+            )
+
+    def test_record_for_another_corner_is_ignored(self):
+        self.write(anchor="northwest")
+        self.assertIsNone(self.dg.read_bar_menu_source("southeast", environ=self.env(True)))
+        self.assertIsNone(self.dg.read_bar_menu_source("northeast", environ=self.env()))
+
+    def test_fallback_without_env_uses_five_second_window(self):
+        now = time.time()
+        self.write(anchor="southwest", written_at=now - 2.0)
+        self.assertIsNotNone(
+            self.dg.read_bar_menu_source("southwest", environ=self.env(), now=now)
+        )
+        self.write(anchor="southwest", written_at=now - 5.5)
+        self.assertIsNone(self.dg.read_bar_menu_source("southwest", environ=self.env(), now=now))
+        self.assertEqual(self.dg.BAR_MENU_SOURCE_MAX_AGE, 5.0)
+
+    def test_calendar_record_matches_calendar_panel(self):
+        self.write(anchor="calendar")
+        self.assertIsNotNone(self.dg.read_bar_menu_source("calendar", environ=self.env(True)))
+        self.assertIsNone(self.dg.read_bar_menu_source("northwest", environ=self.env(True)))
+
+    def test_missing_malformed_or_pictureless_record(self):
+        self.assertIsNone(self.dg.read_bar_menu_source("northwest", environ=self.env(True)))
+        with open(self.path, "w", encoding="utf-8") as fh:
+            fh.write("{not json")
+        self.assertIsNone(self.dg.read_bar_menu_source("northwest", environ=self.env(True)))
+        self.write(width=0)
+        self.assertIsNone(self.dg.read_bar_menu_source("northwest", environ=self.env(True)))
+        self.write()
+        os.unlink(os.path.join(self.dir, "menu-source.png"))
+        self.assertIsNone(self.dg.read_bar_menu_source("northwest", environ=self.env(True)))
+
+    def test_overlay_click_dismisses_menu(self):
+        calls = []
+        overlay = self.dg.BarButtonOverlay("northwest", lambda: calls.append("close"))
+        self.assertTrue(overlay._clicked(None, None))
+        self.assertEqual(calls, ["close"])
+        overlay.hide()
+        self.assertIsNone(overlay.window)
+
+    def test_menus_panels_launcher_updater_and_calendar_hook_overlay(self):
+        for name, show, hide in (
+            ("demiarch_menu.py", "dg.show_bar_button_overlay(self, self.anchor, self.cancel)",
+             "dg.hide_bar_button_overlay(self)"),
+            ("demiarch_gtk.py", "show_bar_button_overlay(self, self.anchor, self.close)",
+             "hide_bar_button_overlay(self)"),
+            ("app-launcher.py", "dg.show_bar_button_overlay(self, self.anchor, self.dismiss)",
+             "dg.hide_bar_button_overlay(self)"),
+            ("demiarch-updater.py",
+             "dg.show_bar_button_overlay(self, self.anchor, self.request_close)",
+             "_hide_bar_button_overlay(self)"),
+            ("calendar-panel.py", 'show_bar_button_overlay(self, "calendar", self.win.close)' ,
+             "hide_bar_button_overlay(self)"),
+        ):
+            text = Path(os.path.join(HYPR, name)).read_text(encoding="utf-8")
+            self.assertIn(show, text, name)
+            self.assertIn(hide, text, name)
+        updater = Path(os.path.join(HYPR, "demiarch-updater.py")).read_text(encoding="utf-8")
+        self.assertIn(
+            'if self.anchor != "center" and self._using_layer_shell:\n' 
+            "            # Keep the clicked updates button",
+            updater,
+        )
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
