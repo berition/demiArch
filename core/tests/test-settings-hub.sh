@@ -364,8 +364,8 @@ HOME=$work/apply-floating DEMIARCH_USER=$USER desktop_apply floating > /dev/null
 check "launcher: an existing file of the person's own is backed up before the link replaces it" \
   '[[ -L $apps/demiarch-keys.desktop ]] && grep -rq "^mine$" "$work/apply-floating/.local/state/demiarch/backups/"'
 
-check "launcher: the main launcher is rofi drun, which reads ~/.local/share/applications" \
-  'grep -q "exec rofi -show drun" "$shared/hypr/launcher.sh" && grep -q "modes: *\"drun\"" "$shared/rofi/config.rasi"'
+check "launcher: the main launcher is the native GTK3 app-launcher.py, which reads ~/.local/share/applications" \
+  'grep -q "app-launcher.py" "$shared/hypr/launcher.sh" && grep -q "xdg_application_dirs" "$shared/hypr/app-launcher.py"'
 check "hub: the dA button still opens settings.sh" \
   'grep -q "\"on-click\": \"~/.config/hypr/settings.sh --anchor northwest\"" "$shared/waybar/config.jsonc"'
 
