@@ -279,12 +279,12 @@ settings_window() {
 usage() { sed -n '2,/^set /{ /^#/s/^# \{0,1\}//p }' "$0"; }
 
 # ─────────────────────────────────────────────────────────────────────────── screensaver ──
-# rofi_pids: pids of this account's open rofi menus, as far as they can be listed. Every menu in
-# demiArch (the app drawer, the power menu, Settings, Update channel, ...) runs the rofi binary,
-# so its process name is "rofi". A rofi layer (namespace "rofi") whose process has another name
-# is found through the pid hyprctl layers reports. The backdrop (namespace
-# "demiarch-rofi-backdrop") is not a menu: its watcher, rofi-backdrop.py, runs for the whole
-# session and hides the backdrop by itself once no rofi is open, so it is left alone.
+# rofi_pids: pids of this account's open menus, as far as they can be listed. The menus in
+# demiArch (the app drawer, the power menu, Settings, Update channel, ...) are native GTK3
+# windows now; a leftover process named "rofi" is still listed. The native menu layers
+# (namespaces "demiarch-menu" and "demiarch-app-launcher") and any layer with namespace "rofi"
+# are found through the pid hyprctl layers reports. The menu backdrops are not menus and are
+# not listed, so they are left alone.
 rofi_pids() {
   local pid layers
   {
@@ -396,11 +396,13 @@ screensaver_windows() {
     '.[] | select(.class == $c or .initialClass == $c) | .address' 2>/dev/null
 }
 
-# show_on_top [TRIES]: make every screensaver window fullscreen and focus one of them. The
-# "screensaver" window rule (rules.lua) already asks for fullscreen, but Hyprland does not
-# apply it when the window opens without initial focus, for example while a rofi layer still
-# holds the keyboard. Setting fullscreen and focus here covers that case too (#280). Without
-# TRIES it returns at once when no screensaver window is listed yet.
+# show_on_top [TRIES]: make every screensaver window float and fullscreen, and focus one of
+# them. The "screensaver" window rule (rules.lua) already asks for floating and fullscreen,
+# but Hyprland does not apply window rules when the window opens without initial focus, for
+# example while a rofi layer still holds the keyboard. Setting them here covers that case too
+# (#280). Floating comes first: in Tiling mode a screensaver that opened tiled would take a
+# tile slot, and closing it would reflow the tiled windows underneath (#379). Without TRIES it
+# returns at once when no screensaver window is listed yet.
 show_on_top() {
   local tries=${1:-0} addr first="" _ clients
   for (( _ = 0; ; _++ )); do
@@ -413,6 +415,7 @@ show_on_top() {
     sleep 0.05
   done
   for addr in $(screensaver_windows); do
+    hyprctl dispatch "hl.dsp.window.float({ window = \"address:$addr\", action = \"set\" })" >/dev/null 2>&1
     hyprctl dispatch "hl.dsp.window.fullscreen({ window = \"address:$addr\", mode = \"fullscreen\", action = \"set\" })" >/dev/null 2>&1
   done
   hyprctl dispatch "hl.dsp.focus({ window = \"address:$first\" })" >/dev/null 2>&1
@@ -444,7 +447,7 @@ start() {
 --scrollbar=never --scrollback-limit=0 -e $0 run\")" >/dev/null
   done
   hyprctl dispatch "hl.dsp.focus({ monitor = \"$focused\" })" >/dev/null
-  # Give the windows up to about 2 s to map, then put them fullscreen and on top.
+  # Give the windows up to about 2 s to map, then float them and put them fullscreen and on top.
   show_on_top 40
 }
 

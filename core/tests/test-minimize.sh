@@ -480,21 +480,25 @@ STUB
 chmod +x "$work/bin/slow-lamp"
 export DEMIARCH_MAGIC_LAMP_BIN=$work/bin/slow-lamp
 
-# Disabled by default since v0.1.24: without an opt-in, minimize and restore never start magic-lamp.py.
+# Enabled by default again after v0.1.24 (#315): minimize and restore start magic-lamp.py.
 "$min" minimize 0xa
-sleep 0.3
-if [[ $(tags 0xa) == demiarch-minimized && ! -s $MOCK/lamp.log ]]; then
-  ok "default minimize does not spawn magic-lamp.py"
+for _ in 1 2 3 4 5 6 7 8 9 10; do grep -q '^animate minimize 0xa' "$MOCK/lamp.log" 2>/dev/null && break; sleep 0.1; done
+if [[ $(tags 0xa) == demiarch-minimized ]] && grep -q '^capture 0xa' "$MOCK/lamp.log" 2>/dev/null \
+  && grep -q '^animate minimize 0xa' "$MOCK/lamp.log" 2>/dev/null; then
+  ok "default minimize spawns magic-lamp.py"
 else
-  bad "default minimize does not spawn magic-lamp.py (tags: $(tags 0xa), lamp: $(cat "$MOCK/lamp.log" 2>/dev/null))"
+  bad "default minimize spawns magic-lamp.py (tags: $(tags 0xa), lamp: $(cat "$MOCK/lamp.log" 2>/dev/null))"
 fi
+sleep 4
+: > "$MOCK/lamp.log"
 "$min" restore 0xa
-sleep 0.3
-if [[ -z $(tags 0xa) && ! -s $MOCK/lamp.log ]]; then
-  ok "default restore does not spawn magic-lamp.py"
+if [[ -z $(tags 0xa) ]] && grep -q '^animate restore 0xa' "$MOCK/lamp.log" 2>/dev/null; then
+  ok "default restore spawns magic-lamp.py"
 else
-  bad "default restore does not spawn magic-lamp.py (tags: $(tags 0xa), lamp: $(cat "$MOCK/lamp.log" 2>/dev/null))"
+  bad "default restore spawns magic-lamp.py (tags: $(tags 0xa), lamp: $(cat "$MOCK/lamp.log" 2>/dev/null))"
 fi
+sleep 4
+: > "$MOCK/lamp.log"
 mkdir -p "$work/home/.config/demiarch"
 echo '{"enabled": false}' > "$work/home/.config/demiarch/magic-lamp.json"
 "$min" minimize 0xa

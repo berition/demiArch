@@ -305,14 +305,15 @@ check "wrapper: network-manager.sh --dump runs network-manager.py and outputs va
   check_cli_dump
 
 # ────────────────────────────────────────────────────── 3. Desktop & Hyprland wiring ──
-check "waybar: network module clicks launch ~/.config/hypr/network-manager.sh --anchor southeast (not nmtui)" \
-  'python3 - "$shared/waybar/config.jsonc" <<'\''PY'\''
-import json, re, sys
-bars = json.loads(re.sub(r"^ *//.*$", "", open(sys.argv[1]).read(), flags=re.M))
-net = next(b["network"] for b in bars if "network" in b)
-assert net["on-click"] == "~/.config/hypr/network-manager.sh --anchor southeast", net["on-click"]
+check "bar: the network button opens ~/.config/hypr/network-manager.sh --anchor southeast (not nmtui)" \
+  'bar=$shared/hypr/demiarch-bar.py
+python3 - "$bar" <<'\''PY'\''
+import sys
+src = open(sys.argv[1], encoding="utf-8").read()
+i = src.index("os.path.join(config_home(), \"hypr\", \"network-manager.sh\"),")
+assert "\"southeast\"" in src[i:i + 120], src[i:i + 120]
 PY
-! grep -q "nmtui" "$shared/waybar/config.jsonc"'
+! grep -q "nmtui" "$bar"'
 
 check "settings-apps: demiarch-network-manager.desktop is valid and wired to network-manager.sh" \
   'desktop-file-validate "$shared/settings-apps/demiarch-network-manager.desktop" && grep -q "^X-demiArch-Action=network-manager.sh$" "$shared/settings-apps/demiarch-network-manager.desktop"'

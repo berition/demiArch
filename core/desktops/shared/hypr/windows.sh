@@ -226,13 +226,9 @@ save() {
 
 # --anchor CORNER / --corner CORNER (#167): open in the corner of the menu that launched us.
 menu_py=$here/demiarch_menu.py
-run_menu() {
-  if [[ -n ${DEMIARCH_MENU_BIN:-} ]]; then
-    "$DEMIARCH_MENU_BIN" "$@"
-  else
-    python3 "$menu_py" "$@"
-  fi
-}
+# shellcheck source-path=SCRIPTDIR
+# shellcheck source=menu-helper.sh
+. "$here/menu-helper.sh"
 
 menu_anchor=center
 anchor_given=0

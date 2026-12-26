@@ -7,11 +7,10 @@
 #                                package version, and the commit "Hyprland --version-json" prints)
 #   NAME REPO REV DIR OUTPUT DESKTOPS TESTED
 #     NAME      the plugin's own name (what hyprctl plugin list shows)
-#     REPO      https://github.com/OWNER/NAME, built as the account, never as root
-#     REV       the full 40-character commit, never a branch or a tag: the build is the same
-#               for everybody. Upstream's own hyprpm.toml lists which commit goes with which Hyprland.
-#     DIR       the folder in the repo that "make all" runs in (. = the top)
-#     OUTPUT    the built .so, relative to the repo
+#     REPO      https://github.com/OWNER/NAME, or 'local' for an in-repo plugin beside plugins.sh
+#     REV       the full 40-character commit (or 'local' when REPO is 'local', stamped by source hash)
+#     DIR       the folder in the repo (or beside plugins.sh when 'local') that "make all" runs in (. = the top)
+#     OUTPUT    the built .so, relative to the repo (or relative to DIR when 'local')
 #     DESKTOPS  both | floating | tiling: which desktops load it
 #     TESTED    the Hyprland version this REV was built and loaded against; - = not checked yet
 #
@@ -23,3 +22,4 @@ borders-plus-plus https://github.com/hyprwm/hyprland-plugins 2e03a09a92ba8b0adcd
 hyprfocus         https://github.com/hyprwm/hyprland-plugins 2e03a09a92ba8b0adcd2840a69d84ffc2174b886 hyprfocus         hyprfocus/hyprfocus.so                 both 0.57.2
 hyprbars          https://github.com/hyprwm/hyprland-plugins 2e03a09a92ba8b0adcd2840a69d84ffc2174b886 hyprbars          hyprbars/hyprbars.so                   both     0.57.2
 dynamic-cursors   https://github.com/VirtCode/hypr-dynamic-cursors 2749c9d2c4377a3bb8d37bb3358c7f11fb77f2d2 .         out/dynamic-cursors.so                 both -
+demiarch-cursor   local                                             local                                    plugins/demiarch-cursor out/demiarch-cursor.so           both -

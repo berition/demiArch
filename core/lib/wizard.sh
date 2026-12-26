@@ -36,7 +36,6 @@ WIZ_CONFIRMED=0       # 1 once the person said yes to erasing on the review page
 WIZ_LOG=${DEMIARCH_INSTALL_LOG:-/tmp/demiarch-install.log}
 WIZ_STEPS=(Welcome Drive "Time & Keyboard" Account Review Install Done)
 WIZ_CURRENT_STEP=Welcome
-WIZ_ERROR_TEXT=''
 WIZ_TICKER_PID=''
 WIZ_STATE_FILE=''
 WIZ_WIFI_PASSPHRASE=''   # remembered only so a failed install can scrub it from the log
@@ -139,7 +138,6 @@ wiz_measure() {
     WIZ_BOX_W=$WIZ_COLS
   fi
   WIZ_INNER_W=$(( WIZ_BOX_W - 6 ))   # "│  " + inner + "  │"
-  WIZ_W=$WIZ_INNER_W
 
   if (( WIZ_ROWS >= 30 )); then
     WIZ_BOX_H=24
@@ -1800,10 +1798,7 @@ wiz_questions() {
 }
 
 # ──────────────────────────────────────────────────────────────────────────────── installing ──
-WIZ_STAGE_NAMES=()
-WIZ_STAGE_NOW=0
 WIZ_SUBSTEP=''
-WIZ_PCT=0
 WIZ_FEED_LINES=()
 
 # wiz_stage_of MESSAGE: which friendly stage one of install.sh's log lines belongs to.
@@ -2226,7 +2221,6 @@ wiz_draw_progress() {
   (( pct < prev_pct )) && pct=$prev_pct
   (( pct > 100 )) && pct=100
   [[ -w $WIZ_STATE_FILE ]] && printf '%d %d %d %d\n' "$now" "$pct" "$tick" "$stage_line" > "$WIZ_STATE_FILE"
-  WIZ_PCT=$pct
 
   elapsed=$(( SECONDS - WIZ_START_TIME ))
   printf -v line '%d:%02d' $(( elapsed / 60 )) $(( elapsed % 60 ))

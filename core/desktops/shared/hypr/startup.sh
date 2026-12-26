@@ -144,11 +144,6 @@ item_exists() {
   jq -e --arg id "$id" 'map(.id == $id) | any' <<< "$(items_json)" >/dev/null
 }
 
-item_field() {
-  local id=$1 field=$2
-  jq -r --arg id "$id" --arg field "$field" '.[] | select(.id == $id) | .[$field] // empty' <<< "$(items_json)"
-}
-
 slug_for() {
   local name=$1 slug n=2 base
   slug=$(printf '%s' "$name" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9]\+/-/g; s/^-//; s/-$//')
@@ -488,6 +483,127 @@ sys.exit(status if status >= 0 else 128 - status)
 ' "$command"
 }
 
+# write_place_classes NONCE: record the window classes each item on a chosen workspace is
+# expected to open, as WORKSPACE<TAB>CLASS lines (lower case) in place_dir/classes, so
+# place_windows can place a new window by its class when the window's pid cannot be tied to
+# the launch. The pid link is lost when Hyprland reports pid -1 (an XWayland window whose
+# process it could not resolve, which Steam can be), when the app is started through D-Bus or
+# a systemd user unit, or when it leaves the launch's process tree. Classes come from the
+# item's desktop entry (StartupWMClass and the desktop id), the program the command runs, and
+# "steam" and "steamwebhelper" for Steam and the demiarch-steam wrapper. A class claimed by two items on different
+# workspaces is left out, so it never places a window on the wrong workspace.
+write_place_classes() {
+  local nonce=$1 dir
+  dir=$(place_dir "$nonce")
+  mkdir -p "$dir" 2>/dev/null || return 0
+  command -v python3 >/dev/null 2>&1 || return 0
+  items_normalized | python3 -c '
+import json, os, shlex, sys
+
+out = sys.argv[1]
+try:
+    items = json.load(sys.stdin)
+except Exception:
+    sys.exit(0)
+
+home = os.path.expanduser("~")
+data_home = os.environ.get("XDG_DATA_HOME") or os.path.join(home, ".local/share")
+data_dirs = (os.environ.get("XDG_DATA_DIRS") or "/usr/local/share:/usr/share").split(":")
+app_dirs = [os.path.join(d, "applications") for d in [data_home] + data_dirs if d]
+
+def startup_wm_class(desktop_id):
+    name = desktop_id if desktop_id.endswith(".desktop") else desktop_id + ".desktop"
+    for directory in app_dirs:
+        for root, dirs, files in os.walk(directory):
+            dirs.sort()
+            for f in sorted(files):
+                if not f.endswith(".desktop"):
+                    continue
+                full = os.path.join(root, f)
+                if os.path.relpath(full, directory).replace(os.sep, "-") != name:
+                    continue
+                group = False
+                try:
+                    lines = open(full, encoding="utf-8", errors="replace").read().splitlines()
+                except OSError:
+                    return ""
+                for line in lines:
+                    line = line.strip()
+                    if line.startswith("["):
+                        group = line == "[Desktop Entry]"
+                    elif group and line.startswith("StartupWMClass="):
+                        return line.split("=", 1)[1].strip()
+                return ""
+    return ""
+
+WRAPPERS = {"env", "flatpak", "gio", "gtk-launch", "dex", "uwsm"}
+
+def program(command):
+    try:
+        args = shlex.split(command or "")
+    except ValueError:
+        args = (command or "").split()
+    while args:
+        head = os.path.basename(args[0])
+        if head in WRAPPERS or ("=" in args[0] and not args[0].startswith(("/", "."))):
+            args = args[1:]
+            while args and (args[0].startswith("-") or args[0] in ("app", "launch", "run")):
+                args = args[1:]
+            continue
+        return head
+    return ""
+
+claims = {}
+for item in items if isinstance(items, list) else []:
+    if not isinstance(item, dict) or item.get("enabled") is False:
+        continue
+    ws = str(item.get("workspace", "current"))
+    if not ws.isdigit():
+        continue
+    names = set()
+    desktop = str(item.get("desktop") or "")
+    if desktop:
+        base = desktop[:-len(".desktop")] if desktop.endswith(".desktop") else desktop
+        names.add(base)
+        names.add(startup_wm_class(desktop))
+    prog = program(str(item.get("command") or ""))
+    names.add(prog)
+    if prog in ("demiarch-steam", "steam") or desktop in ("steam", "steam.desktop"):
+        names.add("steam")
+        # Steam windows can also map under the web helper class.
+        names.add("steamwebhelper")
+    for n in names:
+        n = n.strip().casefold()
+        if n and "\t" not in n and "\n" not in n:
+            claims.setdefault(n, set()).add(ws)
+
+lines = ["%s\t%s" % (next(iter(wss)), n) for n, wss in sorted(claims.items()) if len(wss) == 1]
+try:
+    with open(out, "w") as f:
+        f.write("".join(line + "\n" for line in lines))
+except OSError:
+    pass
+' "$dir/classes" 2>/dev/null || true
+}
+
+# class_workspace CLASS INITIALCLASS NONCE: the workspace recorded for a window class by
+# write_place_classes, matching the class or the initial class. Fails when neither is recorded.
+class_workspace() {
+  local cls=${1:-} initial=${2:-} nonce=$3 file ws name
+  file=$(place_dir "$nonce")/classes
+  [[ -r $file ]] || return 1
+  cls=${cls,,}
+  initial=${initial,,}
+  [[ -n $cls || -n $initial ]] || return 1
+  while IFS=$'\t' read -r ws name; do
+    [[ -n $name ]] || continue
+    if [[ ( -n $cls && $name == "$cls" ) || ( -n $initial && $name == "$initial" ) ]]; then
+      valid_workspace_num "$ws" && { printf '%s' "$ws"; return 0; }
+    fi
+  done < "$file"
+  return 1
+}
+
 # proc_starttime PID: the start time of PID (field 22 of /proc/PID/stat), or nothing.
 proc_starttime() {
   local pid=$1 data fields
@@ -559,31 +675,87 @@ window_workspace() {
 # belongs to an item launched by this apply onto the item's workspace, without switching to it.
 # A window belongs to an item when its process, or one of its parents, was recorded by
 # run-marked for this apply, or carries this apply's environment marker.
-# Windows open before the launch, and windows of other processes, are left alone. Each window is
-# placed at most once, so moving it afterwards sticks. The watch ends after
+# Windows open before the launch, and windows of other processes, are left alone. A window is
+# not done after one move: until it has stayed on its workspace for
+# DEMIARCH_STARTUP_SETTLE_SECONDS (default 8) after first landing there, it is moved back
+# whenever it is seen elsewhere, so an app that pulls its window back to the active workspace
+# while it starts (Vesktop shows its main window after its splash closes) still ends up on its
+# workspace. After that it is settled, and moving it afterwards sticks. The watch ends after
 # DEMIARCH_STARTUP_PLACE_SECONDS (default 120), so windows the apps open later are not moved.
+# When the pid cannot be tied to the launch, a new window whose class or initial class is one
+# write_place_classes recorded for this apply is placed on that workspace instead. Every new
+# window is checked for the whole watch, so a splash or updater window and the main window that
+# replaces it (Steam, Vesktop) are both placed. A move that fails is logged to
+# $XDG_STATE_HOME/demiarch/startup-place.log and tried again on the next check.
 place_windows() {
   local nonce=$1 before=$2 seconds=${DEMIARCH_STARTUP_PLACE_SECONDS:-120}
-  local deadline clients address pid ws current seen placed=$'\n'
+  local settle=${DEMIARCH_STARTUP_SETTLE_SECONDS:-8}
+  local deadline clients address pid ws current cls initial mapped seen
+  local -A target_of landed_at settled
   [[ $nonce =~ ^[0-9]+$ ]] || return 0
   [[ $seconds =~ ^[0-9]+$ ]] || seconds=120
+  [[ $settle =~ ^[0-9]+$ ]] || settle=8
   command -v hyprctl >/dev/null && command -v jq >/dev/null || return 0
   seen=$'\n'$before$'\n'
   deadline=$(( SECONDS + seconds ))
   while :; do
     clients=$(hyprctl clients -j 2>/dev/null) || clients='[]'
-    while IFS=$'\t' read -r address pid current; do
+    # Fields are separated by US (0x1f), which is not whitespace, so an empty class or
+    # initial class does not shift the fields after it, as a tab separator would.
+    while IFS=$'\x1f' read -r address pid current cls initial mapped; do
       [[ $address =~ ^0x[0-9a-fA-F]+$ ]] || continue
-      [[ $seen == *$'\n'"$address"$'\n'* || $placed == *$'\n'"$address"$'\n'* ]] && continue
-      ws=$(window_workspace "$pid" "$nonce") || continue
-      placed+="$address"$'\n'
-      [[ $current == "$ws" ]] && continue
-      hyprctl dispatch "hl.dsp.window.move({ window = \"address:$address\", workspace = \"$ws\", follow = false })" >/dev/null 2>&1 || true
-    done < <(jq -r '.[] | [.address // "", .pid // 0, (.workspace.id // "")] | @tsv' <<< "$clients" 2>/dev/null)
+      [[ $seen == *$'\n'"$address"$'\n'* ]] && continue
+      [[ ${settled[$address]:-} == 1 ]] && continue
+      # hyprctl clients lists only mapped windows; a window reported as unmapped is checked
+      # again once it maps.
+      [[ $mapped == 0 ]] && continue
+      if [[ -n ${target_of[$address]:-} ]]; then
+        ws=${target_of[$address]}
+      else
+        ws=$(window_workspace "$pid" "$nonce") \
+          || ws=$(class_workspace "$cls" "$initial" "$nonce") || continue
+        target_of[$address]=$ws
+      fi
+      if [[ $current == "$ws" ]]; then
+        if [[ -z ${landed_at[$address]:-} ]]; then
+          landed_at[$address]=$SECONDS
+        elif (( SECONDS - landed_at[$address] >= settle )); then
+          settled[$address]=1
+        fi
+        continue
+      fi
+      # Not on its workspace: never landed there yet, or pulled away before it settled.
+      landed_at[$address]=''
+      move_to_workspace "$address" "$ws"
+    done < <(jq -r '.[] | [(.address // ""), (.pid // 0), (.workspace.id // ""), (.class // ""),
+                          (.initialClass // ""), (if .mapped == false then "0" else "1" end)]
+                        | map(tostring) | join("\u001f")' <<< "$clients" 2>/dev/null)
     (( SECONDS < deadline )) || break
     sleep 0.5
   done
   rm -rf "$(place_dir "$nonce")" 2>/dev/null || true
+}
+
+# move_to_workspace ADDRESS WORKSPACE: move a window to WORKSPACE without switching to it. A
+# failed move (hyprctl fails, or Hyprland answers with anything but ok) is logged.
+move_to_workspace() {
+  local address=$1 ws=$2 reply status=0
+  reply=$(hyprctl dispatch "hl.dsp.window.move({ window = \"address:$address\", workspace = \"$ws\", follow = false })" 2>&1) || status=$?
+  reply=${reply#"${reply%%[![:space:]]*}"}
+  reply=${reply%"${reply##*[![:space:]]}"}
+  if (( status != 0 )) || [[ -n $reply && $reply != ok ]]; then
+    log_place_failure "$address" "$ws" "$status" "$reply"
+  fi
+}
+
+# log_place_failure ADDRESS WORKSPACE STATUS REPLY: append a timestamped line to
+# $XDG_STATE_HOME/demiarch/startup-place.log.
+log_place_failure() {
+  local address=$1 ws=$2 status=$3 reply=$4
+  mkdir -p "$state" 2>/dev/null || return 0
+  printf '%s move of %s to workspace %s failed (exit %s): %s\n' \
+    "$(date '+%Y-%m-%d %H:%M:%S %z')" "$address" "$ws" "$status" "${reply:-no reply}" \
+    >> "$state/startup-place.log" 2>/dev/null || true
 }
 
 # ───────────────────────────────────────────────────────── login theme readiness (#243) ──
@@ -683,6 +855,7 @@ apply_items() {
     if [[ $workspace != current ]]; then
       nonce=$$
       before=$(client_addresses)
+      write_place_classes "$nonce"
       break
     fi
   done
@@ -693,7 +866,7 @@ apply_items() {
     fi
   done
   if [[ -n $nonce ]]; then
-    nohup bash "$here/startup.sh" place-windows "$nonce" "$before" >/dev/null 2>&1 &
+    nohup bash "$here/startup.sh" place-windows "$nonce" "$before" </dev/null >/dev/null 2>&1 &
   fi
   if (( ! login )); then
     log_last "apply ($launched items)"

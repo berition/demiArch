@@ -610,6 +610,111 @@ full_screen_run_ends_on_the_done_page() {
     && grep -qF 'Power off' "$work/screens.txt" && called 'systemctl reboot'
 }
 
+# ───────────────────────────────────────────────────────────── tarball download handoff ──
+# handoff_installer EXIT: an install.sh that records the screen and where its output goes
+# while it "downloads" the tarball, the way the real bootstrap prints in plain text.
+handoff_installer() {
+  mkdir -p "$work/site/main"
+  cat > "$work/site/main/install.sh" <<SCRIPT
+#!/usr/bin/env bash
+main() {
+  local -r release_tag=v9.9.9
+  cp "$work/raw" "$work/raw.at-start" 2>/dev/null || : > "$work/raw.at-start"
+  echo "BOOTSTRAP-PLAIN-OUTPUT downloading tarball"
+  echo "BOOTSTRAP-STDERR unpacking" >&2
+  printf '%s\n' "\$*" > "$work/installer.ran"
+  [[ -z \${HANDOFF_SLEEP:-} ]] || sleep "\$HANDOFF_SLEEP"
+  [[ "${1:-0}" != 0 ]] || echo "All done. Remove the USB stick, then type  reboot" \
+    >> "$DEMIARCH_INSTALL_LOG"
+  exit ${1:-0}
+}
+main "\$@"
+SCRIPT
+}
+
+# handoff_screen FILE: the drawn pages of a captured TUI output, escape codes removed.
+handoff_screen() {
+  sed -E 's/\x1b\[H/\n=====PAGE=====\n/g; s/\x1b\[[0-9;?]*[A-Za-z]//g' "$1"
+}
+
+full_screen_keeps_the_tui_during_the_tarball_download() {
+  reset_site; handoff_installer 0
+  printf '%s' "$ENTER" > "$work/keys"; : > "$work/raw"; rm -f "$work/raw.at-start"
+  status=0
+  ( source "$live"; prepare; LIVE_PLAIN=0
+    DEMIARCH_TUI_IN=$work/keys DEMIARCH_TUI_OUT=$work/raw
+    live_main ) > "$work/out.txt" 2>&1 || status=$?
+  handoff_screen "$work/raw.at-start" > "$work/at-start.txt"
+  # While install.sh ran, the pages were still up: entered, not left, showing the handoff page.
+  (( status == 0 )) && [[ -f $work/installer.ran ]] \
+    && grep -qF -- $'\033[?1049h' "$work/raw.at-start" \
+    && ! grep -qF -- $'\033[?1049l' "$work/raw.at-start" \
+    && grep -qF 'Getting demiArch' "$work/at-start.txt" \
+    && grep -qF 'Downloading demiArch' "$work/at-start.txt" \
+    && grep -qF 'Starting the installer' "$work/at-start.txt" \
+    && ! grep -qF 'BOOTSTRAP-PLAIN-OUTPUT' "$work/at-start.txt" \
+    && ! grep -qF 'BOOTSTRAP-PLAIN-OUTPUT' "$work/out.txt" \
+    && grep -qF 'BOOTSTRAP-PLAIN-OUTPUT' "$DEMIARCH_INSTALL_LOG" \
+    && grep -qF 'BOOTSTRAP-STDERR' "$DEMIARCH_INSTALL_LOG" \
+    && grep -qF 'demiArch is installed' <(handoff_screen "$work/raw")
+}
+
+full_screen_restores_the_terminal_when_the_installer_fails() {
+  reset_site; handoff_installer 1
+  printf '%s' "$ENTER" > "$work/keys"; : > "$work/raw"; rm -f "$work/raw.at-start"
+  status=0
+  # live_session, not live_main: the exit menu's first item is "start again", and a key file
+  # replays its Enter for every page, which would start the failing installer forever.
+  ( source "$live"; prepare; LIVE_PLAIN=0
+    DEMIARCH_TUI_IN=$work/keys DEMIARCH_TUI_OUT=$work/raw
+    live_session ) > "$work/out.txt" 2>&1 || status=$?
+  handoff_screen "$work/raw.at-start" > "$work/at-start.txt"
+  (( status == 10 )) && ! grep -qF -- $'\033[?1049l' "$work/raw.at-start" \
+    && grep -qF 'Getting demiArch' "$work/at-start.txt" \
+    && grep -qF 'BOOTSTRAP-STDERR' "$DEMIARCH_INSTALL_LOG" \
+    && grep -qF -- $'\033[?1049l' "$work/raw" \
+    && [[ $(tail -c 20 "$work/raw") == *$'\033[?1049l'* ]]
+}
+
+full_screen_restores_the_terminal_on_sigterm() {
+  reset_site; handoff_installer 0
+  # Earlier handoff tests leave installer.ran behind; remove it so the wait below sees this
+  # run's install.sh start, not a stale file, and SIGTERM lands during the download.
+  printf '%s' "$ENTER" > "$work/keys"; : > "$work/raw"; rm -f "$work/installer.ran"
+  local pid waited=0
+  ( source "$live"; prepare; LIVE_PLAIN=0; export HANDOFF_SLEEP=20
+    DEMIARCH_TUI_IN=$work/keys DEMIARCH_TUI_OUT=$work/raw
+    live_session ) > "$work/out.txt" 2>&1 &
+  pid=$!
+  while (( waited < 100 )) && [[ ! -f $work/installer.ran ]]; do sleep 0.1; waited=$(( waited + 1 )); done
+  [[ -f $work/installer.ran ]] || { kill -KILL "$pid" 2>/dev/null; return 1; }
+  ! grep -qF -- $'\033[?1049l' "$work/raw" || return 1
+  kill -TERM "$pid"
+  wait "$pid" 2>/dev/null || true
+  grep -qF -- $'\033[?1049l' "$work/raw"
+}
+
+full_screen_gives_the_screen_back_for_a_plain_installer() {
+  reset_site; handoff_installer 0
+  printf '%s' "$ENTER" > "$work/keys"; : > "$work/raw"; rm -f "$work/raw.at-start"
+  status=0
+  ( source "$live"; prepare; LIVE_PLAIN=0
+    DEMIARCH_TUI_IN=$work/keys DEMIARCH_TUI_OUT=$work/raw
+    live_main -- --plain ) > "$work/out.txt" 2>&1 || status=$?
+  grep -qF -- '--plain' "$work/installer.ran" \
+    && grep -qF -- $'\033[?1049l' "$work/raw.at-start" \
+    && ! grep -qF 'Getting demiArch' <(handoff_screen "$work/raw.at-start") \
+    && grep -qF 'BOOTSTRAP-PLAIN-OUTPUT' "$work/out.txt"
+}
+
+plain_run_keeps_the_bootstrap_output_visible() {
+  reset_site; handoff_installer 0
+  flow $'1\n2\n'
+  [[ -f $work/installer.ran ]] && out_has 'BOOTSTRAP-PLAIN-OUTPUT' \
+    && out_has 'BOOTSTRAP-STDERR' && ! out_has 'Getting demiArch' \
+    && ! grep -qF -- $'\033[?1049h' "$work/out.txt"
+}
+
 # ──────────────────────────────────────────────────────────────────── overlay and build ──
 installer_wrapper_and_help() {
   local wrapper=$overlay/usr/local/bin/demiarch-install
@@ -786,6 +891,11 @@ check "exit: all four ways out are offered" exit_menu_in_the_closed_list_names_a
 check "exit: Esc never traps the menu" esc_does_not_trap_the_exit_menu
 check "full screen: the welcome page" full_screen_welcome_page
 check "full screen: a finished install ends on the done page" full_screen_run_ends_on_the_done_page
+check "handoff: full screen stays up while install.sh downloads the tarball" full_screen_keeps_the_tui_during_the_tarball_download
+check "handoff: a failing installer gives the terminal back before the exit menu" full_screen_restores_the_terminal_when_the_installer_fails
+check "handoff: SIGTERM during the download gives the terminal back" full_screen_restores_the_terminal_on_sigterm
+check "handoff: --plain for the installer gives the screen back first" full_screen_gives_the_screen_back_for_a_plain_installer
+check "handoff: a plain run still shows the bootstrap output" plain_run_keeps_the_bootstrap_output_visible
 check "overlay: demiarch-install is a wrapper with help" installer_wrapper_and_help
 check "overlay: only tty1 starts the installer" tty1_starts_the_installer_and_the_others_do_not
 check "overlay: releng's own tty1 login is left alone" tty1_autologin_is_not_replaced

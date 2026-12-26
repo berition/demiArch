@@ -152,6 +152,8 @@ manifest_is_valid() {
   for n in borders-plus-plus hyprfocus hyprbars dynamic-cursors; do
     grep -Eq "^$n +https://github.com/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+ [0-9a-f]{40} " "$real_manifest" || return 1
   done
+  grep -Eq '^demiarch-cursor +local +local +plugins/demiarch-cursor +out/demiarch-cursor\.so +both ' "$real_manifest" || return 1
+  [[ -f $repo/desktops/shared/hypr/plugins/demiarch-cursor/Makefile ]] || return 1
   grep -Eq '^hyprland [0-9.]+ [0-9a-f]{40}$' "$real_manifest"
 }
 manifest_rejects_loose_revisions() {
@@ -518,6 +520,39 @@ check "build: skips live reload when running Hyprland has a different commit or 
 check "build: skips live reload when nothing was rebuilt (#185)" reload_skipped_when_already_up_to_date
 check "build: skips live reload on DEMIARCH_DRY_RUN or DEMIARCH_DESTDIR (#185)" reload_skipped_on_dry_run_or_destdir
 check "build: hyprctl failure during live reload never fails the build (#185)" reload_failure_does_not_fail_build
+
+
+local_plugin_build_stamp_and_rebuild() {
+  fresh
+  mkdir -p "$FAKE/local/plugins/demo-cursor/src"
+  printf 'all:\n# build: mkdir -p out && echo built-demo-v1 > out/demo-cursor.so\n' > "$FAKE/local/plugins/demo-cursor/Makefile"
+  printf '// v1\n' > "$FAKE/local/plugins/demo-cursor/src/main.cpp"
+  cat > "$FAKE/plugins.manifest" <<EOF
+hyprland 0.57.2 11cbc6c577b84ffb1edf4df3fc5b6128c3ae6947
+demo-cursor local local plugins/demo-cursor out/demo-cursor.so both -
+EOF
+  plug_env DEMIARCH_PLUGINS_LOCAL_ROOT="$FAKE/local" -- check || { cat "$FAKE/out"; return 1; }
+  plug_env DEMIARCH_PLUGINS_LOCAL_ROOT="$FAKE/local" -- build floating || { cat "$FAKE/out"; return 1; }
+  [[ -f $(data)/demo-cursor.so && -f $(data)/demo-cursor.stamp ]] || { cat "$FAKE/out"; return 1; }
+  [[ $(makes) -eq 1 ]] || return 1
+  # Second build with unchanged sources is a no-op
+  : > "$FAKE/calls"
+  plug_env DEMIARCH_PLUGINS_LOCAL_ROOT="$FAKE/local" -- build floating || return 1
+  [[ $(makes) -eq 0 ]] || { cat "$FAKE/out"; return 1; }
+  # Login loads the matching local plugin
+  : > "$FAKE/calls"
+  plug_env DEMIARCH_PLUGINS_LOCAL_ROOT="$FAKE/local" -- login || return 1
+  called "plugin load $(data)/demo-cursor\.so" || { cat "$FAKE/calls"; return 1; }
+  # Editing a source file invalidates the stamp: login skips it and build rebuilds it
+  printf '// v2\n' > "$FAKE/local/plugins/demo-cursor/src/main.cpp"
+  : > "$FAKE/calls"; : > "$FAKE/loaded"
+  plug_env DEMIARCH_PLUGINS_LOCAL_ROOT="$FAKE/local" -- login || return 1
+  ! called "plugin load $(data)/demo-cursor\.so" || return 1
+  : > "$FAKE/calls"
+  plug_env DEMIARCH_PLUGINS_LOCAL_ROOT="$FAKE/local" -- build floating || return 1
+  [[ $(makes) -eq 1 ]] || { cat "$FAKE/out"; return 1; }
+}
+check "local plugin: builds, stamps by source hash, loads at login, and rebuilds on change (#302)" local_plugin_build_stamp_and_rebuild
 
 echo
 echo "$passed passed, $failed failed"

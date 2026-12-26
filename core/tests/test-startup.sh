@@ -15,7 +15,21 @@ hypr=$repo/desktops/shared/hypr
 waybar=$repo/desktops/shared/waybar
 st=$hypr/startup.sh
 work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
+# apply starts "startup.sh place-windows" in the background, and it watches for
+# DEMIARCH_STARTUP_PLACE_SECONDS (120 by default). Keep that watch short, and stop any watcher
+# still running for this test's runtime directory on exit, so the test never leaves one behind.
+export DEMIARCH_STARTUP_PLACE_SECONDS=0
+stop_place_watchers() {
+  local proc pid
+  for proc in /proc/[0-9]*; do
+    pid=${proc#/proc/}
+    [[ -r $proc/cmdline ]] || continue
+    tr '\0' ' ' < "$proc/cmdline" 2>/dev/null | grep -q 'startup\.sh place-windows' || continue
+    tr '\0' '\n' < "$proc/environ" 2>/dev/null | grep -qxF "XDG_RUNTIME_DIR=$work/run" || continue
+    kill "$pid" 2>/dev/null || true
+  done
+}
+trap 'stop_place_watchers; rm -rf "$work"' EXIT
 
 passed=0 failed=0
 pass_() { echo "ok   $1"; passed=$(( passed + 1 )); }
@@ -184,7 +198,7 @@ check "mode-common.lua: custom start_workspace (2) and workspace_count (7) apply
   done
 '
 
-cp "$waybar/config.jsonc" "$waybar/clock-locale.sh" "$waybar/style.css" "$work/home/.config/waybar/"
+cp "$waybar/updates.sh" "$work/home/.config/waybar/"
 cat > "$work/bin/waybar" <<MOCK
 #!/bin/sh
 printf '%s\n' "\$*" > "$work/waybar-args"
@@ -757,7 +771,18 @@ sleep 60 >/dev/null 2>&1 & plain_pid=$!; pids+=("$plain_pid")
 cat > "$work/bin/hyprctl" <<'MOCK'
 #!/usr/bin/env bash
 printf 'hyprctl %s\n' "$*" >> "$MOCK/hyprctl"
-if [[ ${1:-} == clients ]]; then cat "$MOCK/clients"; fi
+if [[ ${1:-} == clients ]]; then cat "$MOCK/clients"; exit 0; fi
+# A window move answers ok and, like Hyprland, puts the window on that workspace in the mock
+# clients. While $MOCK/move-fail exists, the move fails instead.
+if [[ ${1:-} == dispatch && $* == *hl.dsp.window.move* ]]; then
+  if [[ -e $MOCK/move-fail ]]; then echo "error: move failed"; exit 1; fi
+  addr=$(sed -n 's/.*address:\(0x[0-9a-fA-F]*\).*/\1/p' <<< "$*")
+  ws=$(sed -n 's/.*workspace = "\([0-9]*\)".*/\1/p' <<< "$*")
+  if [[ -n $addr && -n $ws && -s $MOCK/clients ]]; then
+    jq --arg a "$addr" --argjson w "$ws"       'map(if .address == $a then .workspace = {id: $w, name: ($w | tostring)} else . end)'       "$MOCK/clients" > "$MOCK/clients.new" && mv "$MOCK/clients.new" "$MOCK/clients"
+  fi
+  echo ok
+fi
 MOCK
 chmod +x "$work/bin/hyprctl"
 cat > "$MOCK/clients" <<JSON
@@ -783,13 +808,14 @@ check "placement: a marked window already on its workspace is not moved" '! move
 check "placement: an unmarked window is left alone" '! moves | grep -q 0xb4'
 check "placement: a window marked by an earlier apply is left alone" '! moves | grep -q 0xb5'
 
-# The same window is placed once: if it is moved away afterwards, it is not pulled back.
+# A new watcher moves a marked window that is off its workspace once, not on every check.
 : > "$MOCK/hyprctl"
+jq 'map(if .address == "0xb1" then .workspace = {id: 3, name: "3"} else . end)' "$MOCK/clients"   > "$MOCK/clients.new" && mv "$MOCK/clients.new" "$MOCK/clients"
 DEMIARCH_STARTUP_PLACE_SECONDS=1 bash "$st" place-windows "$nonce" "0xb0" &
 watcher=$!
 sleep 0.3
 wait "$watcher"
-check "placement: a placed window is not moved again after it moves elsewhere" \
+check "placement: a marked window off its workspace is moved once by a new watcher" \
   '[[ $(moves | grep -c 0xb1) == 1 ]]'
 
 : > "$MOCK/hyprctl"
@@ -904,6 +930,235 @@ check "recorded: the record directory is removed after a multi-window launch" '[
 kill "$splash_pid" "$main_pid" "$plain2_pid" "$before2_pid" 2>/dev/null || true
 wait "$launcher3" 2>/dev/null || true
 
+
+# ───────────────────────────── class backstop for windows whose pid is not tied to the launch ──
+# Hyprland can report pid -1 for an XWayland window whose process it could not resolve (Steam),
+# and an app started through D-Bus or a systemd user unit, or one that leaves the launch's
+# process tree, has a pid outside run-marked's records. apply records the classes each item on
+# a chosen workspace opens (desktop id, StartupWMClass, command program, steam for
+# demiarch-steam), and place-windows places a new window by its class or initial class when
+# the pid does not match.
+mkdir -p "$HOME/.local/share/applications"
+cat > "$HOME/.local/share/applications/vesktop.desktop" <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=Vesktop
+Exec=vesktop %U
+StartupWMClass=vesktop
+EOF
+cat > "$HOME/.local/share/applications/steam.desktop" <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=Steam
+Exec=demiarch-steam %U
+EOF
+# Saved directly, as Startup apps saves them: add-app only lists installed programs, and
+# Vesktop and Steam need not be installed where the tests run.
+mkdir -p "$(dirname "$config")"
+cat > "$config" <<'EOF'
+{"start_workspace": 3, "workspace_count": 5, "items": [
+  {"id": "vesktop", "name": "Vesktop", "command": "vesktop", "enabled": true, "workspace": "1", "kind": "app", "desktop": "vesktop.desktop", "wait_on_login": true},
+  {"id": "steam", "name": "Steam", "command": "demiarch-steam", "enabled": true, "workspace": "4", "kind": "app", "desktop": "steam.desktop", "wait_on_login": true},
+  {"id": "grok-bot", "name": "Grok Bot", "command": "grok-bot", "enabled": true, "workspace": "current", "kind": "app", "desktop": "grok-bot.desktop", "wait_on_login": true}
+]}
+EOF
+: > "$MOCK/hyprctl"
+# Keep the watcher alive long enough to read the classes it was given.
+DEMIARCH_STARTUP_PLACE_SECONDS=2 bash "$st" apply > "$work/out" 2> "$work/err"
+classes_nonce=$(grep -o 'run-marked [0-9]* [0-9]*' "$MOCK/hyprctl" | head -1 | awk '{ print $3 }')
+classes_file=$(place_dir_of "${classes_nonce:-none}")/classes
+check "class backstop: apply records Vesktop's class on workspace 1 and Steam's on workspace 4" \
+  '[[ -r $classes_file ]] && grep -qxP "1\\tvesktop" "$classes_file" && grep -qxP "4\\tsteam" "$classes_file" && grep -qxP "4\\tsteamwebhelper" "$classes_file"'
+check "class backstop: an item on the current workspace records no class" \
+  '! grep -q "grok-bot" "$classes_file"'
+check "class backstop: startup apps launch through run-marked with the Lua exec rule" \
+  'grep -Eq "run-marked 1 [0-9]+ vesktop.*, \\{ workspace = .1 silent. \}\\)" "$MOCK/hyprctl" && grep -Eq "run-marked 4 [0-9]+ demiarch-steam.*, \\{ workspace = .4 silent. \}\\)" "$MOCK/hyprctl"'
+check "class backstop: no legacy movetoworkspace dispatcher is used to launch" \
+  '! grep -q "movetoworkspace" "$MOCK/hyprctl"'
+# The watcher apply started runs with the mock hyprctl and removes the directory when done.
+for _ in $(seq 1 100); do [[ -e $(place_dir_of "${classes_nonce:-none}") ]] || break; sleep 0.1; done
+
+# A watcher for nonce 9201 with the classes written by hand, as apply writes them. The window
+# processes are unrelated to any launch, so only the class can place them.
+rn=9201
+mkdir -p "$(place_dir_of "$rn")"
+printf "1\tvesktop\n4\tsteam\n4\tdemiarch-steam\n4\tsteamwebhelper\n" > "$(place_dir_of "$rn")/classes"
+sleep 70 >/dev/null 2>&1 & loose_pid=$!
+sleep 71 >/dev/null 2>&1 & loose_before=$!
+write_clients "[
+  {\"address\": \"0xf0\", \"pid\": $loose_before, \"class\": \"steam\", \"initialClass\": \"steam\", \"workspace\": {\"id\": 3, \"name\": \"3\"}},
+  {\"address\": \"0xf1\", \"pid\": -1, \"class\": \"steam\", \"initialClass\": \"steam\", \"workspace\": {\"id\": 3, \"name\": \"3\"}},
+  {\"address\": \"0xf2\", \"pid\": $loose_pid, \"class\": \"vesktop\", \"initialClass\": \"vesktop\", \"workspace\": {\"id\": 3, \"name\": \"3\"}},
+  {\"address\": \"0xf3\", \"pid\": $loose_pid, \"class\": \"Vesktop\", \"initialClass\": \"vesktop\", \"workspace\": {\"id\": 3, \"name\": \"3\"}},
+  {\"address\": \"0xf4\", \"pid\": $loose_pid, \"class\": \"grok-bot\", \"initialClass\": \"grok-bot\", \"workspace\": {\"id\": 3, \"name\": \"3\"}},
+  {\"address\": \"0xf5\", \"pid\": $loose_pid, \"class\": \"firefox\", \"initialClass\": \"firefox\", \"workspace\": {\"id\": 3, \"name\": \"3\"}},
+  {\"address\": \"0xf6\", \"pid\": -1, \"class\": \"steam\", \"initialClass\": \"steam\", \"workspace\": {\"id\": 4, \"name\": \"4\"}},
+  {\"address\": \"0xf7\", \"pid\": -1, \"class\": \"steamwebhelper\", \"initialClass\": \"steamwebhelper\", \"workspace\": {\"id\": 3, \"name\": \"3\"}},
+  {\"address\": \"0xf8\", \"pid\": -1, \"class\": \"Steam\", \"initialClass\": \"Steam\", \"workspace\": {\"id\": 3, \"name\": \"3\"}}
+]"
+: > "$MOCK/hyprctl"
+bash "$st" place-windows "$rn" "0xf0"
+check "class backstop: a Steam window with pid -1 moves to Steam's workspace, silently" \
+  'moves | grep -qF "hl.dsp.window.move({ window = \"address:0xf1\", workspace = \"4\", follow = false })"'
+check "class backstop: a Vesktop window whose pid is outside the launch moves to workspace 1" \
+  'moves | grep -qF "hl.dsp.window.move({ window = \"address:0xf2\", workspace = \"1\", follow = false })"'
+check "class backstop: a window matched by its initial class moves to its workspace" \
+  'moves | grep -qF "hl.dsp.window.move({ window = \"address:0xf3\", workspace = \"1\", follow = false })"'
+check "class backstop: a Steam window open before the launch is left alone" '! moves | grep -q 0xf0'
+check "class backstop: Grok Bot and unrelated windows are left alone" \
+  '! moves | grep -q 0xf4 && ! moves | grep -q 0xf5'
+check "class backstop: a Steam window already on its workspace is not moved" '! moves | grep -q 0xf6'
+check "class backstop: a Steam window mapped as steamwebhelper moves to Steam's workspace" \
+  'moves | grep -qF "hl.dsp.window.move({ window = \"address:0xf7\", workspace = \"4\", follow = false })"'
+check "class backstop: class matching ignores case (Steam)" \
+  'moves | grep -qF "hl.dsp.window.move({ window = \"address:0xf8\", workspace = \"4\", follow = false })"'
+check "class backstop: only the five misplaced startup windows are moved" '[[ $(moves | wc -l) == 5 ]]'
+check "class backstop: moves use the Hyprland 0.57 Lua dispatcher, not movetoworkspacesilent" \
+  '! grep -q movetoworkspace "$MOCK/hyprctl" && [[ $(grep -c "^hyprctl dispatch hl\.dsp\.window\.move" "$MOCK/hyprctl") == 5 ]]'
+
+# Splash then main window: Steam's updater window maps first, then closes, and the main window
+# maps later; Vesktop's splash maps, then its main window. Both stages are placed, and a
+# window the user opens later is still only moved while the watch runs.
+rn=9202
+mkdir -p "$(place_dir_of "$rn")"
+printf '1\tvesktop\n4\tsteam\n' > "$(place_dir_of "$rn")/classes"
+write_clients "[
+  {\"address\": \"0xa1\", \"pid\": -1, \"class\": \"steam\", \"initialClass\": \"steam\", \"title\": \"Steam - Updating\", \"workspace\": {\"id\": 3, \"name\": \"3\"}},
+  {\"address\": \"0xa2\", \"pid\": $loose_pid, \"class\": \"vesktop\", \"initialClass\": \"vesktop\", \"title\": \"Vesktop\", \"workspace\": {\"id\": 3, \"name\": \"3\"}}
+]"
+: > "$MOCK/hyprctl"
+DEMIARCH_STARTUP_PLACE_SECONDS=3 bash "$st" place-windows "$rn" "" &
+watcher=$!
+sleep 1
+write_clients "[
+  {\"address\": \"0xa3\", \"pid\": -1, \"class\": \"steam\", \"initialClass\": \"steam\", \"title\": \"Steam\", \"workspace\": {\"id\": 3, \"name\": \"3\"}},
+  {\"address\": \"0xa4\", \"pid\": $loose_pid, \"class\": \"vesktop\", \"initialClass\": \"vesktop\", \"title\": \"Discord\", \"workspace\": {\"id\": 3, \"name\": \"3\"}}
+]"
+wait "$watcher"
+check "splash: Steam's updater window moves to workspace 4" \
+  'moves | grep -qF "hl.dsp.window.move({ window = \"address:0xa1\", workspace = \"4\", follow = false })"'
+check "splash: Steam's main window, mapped after the updater closed, moves to workspace 4" \
+  'moves | grep -qF "hl.dsp.window.move({ window = \"address:0xa3\", workspace = \"4\", follow = false })"'
+check "splash: Vesktop's splash window moves to workspace 1" \
+  'moves | grep -qF "hl.dsp.window.move({ window = \"address:0xa2\", workspace = \"1\", follow = false })"'
+check "splash: Vesktop's main window, mapped after the splash, moves to workspace 1" \
+  'moves | grep -qF "hl.dsp.window.move({ window = \"address:0xa4\", workspace = \"1\", follow = false })"'
+check "splash: each splash and main window is moved once" '[[ $(moves | wc -l) == 4 ]]'
+check "splash: the record directory is removed when the watch ends" '[[ ! -e $(place_dir_of "$rn") ]]'
+
+# After the watch ends, a window of the same app opened later is not moved.
+rn=9203
+write_clients "[
+  {\"address\": \"0xa5\", \"pid\": -1, \"class\": \"steam\", \"initialClass\": \"steam\", \"workspace\": {\"id\": 2, \"name\": \"2\"}}
+]"
+: > "$MOCK/hyprctl"
+bash "$st" place-windows "$rn" ""
+check "class backstop: with no records left, a later Steam window is not moved" '[[ -z $(moves) ]]'
+kill "$loose_pid" "$loose_before" 2>/dev/null || true
+wait "$loose_pid" "$loose_before" 2>/dev/null || true
+
+# ───────────────────────────── keeping startup windows on their workspace until they settle ──
+# A window is not done after one move. Until it has stayed on its workspace for
+# DEMIARCH_STARTUP_SETTLE_SECONDS (default 8) after first landing there, place-windows moves it
+# back whenever it is seen elsewhere, so an app that pulls its window back to the active
+# workspace while it starts (Vesktop shows its main window after its splash closes) still ends
+# on its workspace. After that it is settled, and a move by the user sticks. Unmapped windows
+# wait until they map, and a failed move is logged and tried again.
+set_ws() {
+  jq --arg a "$1" --argjson w "$2" \
+    'map(if .address == $a then .workspace = {id: $w, name: ($w | tostring)} else . end)' \
+    "$MOCK/clients" > "$MOCK/clients.new" && mv "$MOCK/clients.new" "$MOCK/clients"
+}
+ws_of() { jq -r --arg a "$1" '.[] | select(.address == $a) | .workspace.id' "$MOCK/clients"; }
+place_log=$XDG_STATE_HOME/demiarch/startup-place.log
+sleep 80 >/dev/null 2>&1 & settle_pid=$!
+
+# Vesktop's main window lands on workspace 1, then is pulled back to the active workspace 3
+# while it starts.
+rn=9301
+mkdir -p "$(place_dir_of "$rn")"
+printf "1\tvesktop\n" > "$(place_dir_of "$rn")/classes"
+write_clients "[
+  {\"address\": \"0x91\", \"pid\": -1, \"class\": \"vesktop\", \"initialClass\": \"vesktop\", \"workspace\": {\"id\": 3, \"name\": \"3\"}}
+]"
+: > "$MOCK/hyprctl"
+DEMIARCH_STARTUP_PLACE_SECONDS=6 DEMIARCH_STARTUP_SETTLE_SECONDS=4 bash "$st" place-windows "$rn" "" &
+watcher=$!
+sleep 1
+landed_first=$(ws_of 0x91)
+set_ws 0x91 3
+sleep 1.5
+wait "$watcher"
+check "settle: Vesktop's window is moved to workspace 1" '[[ $landed_first == 1 ]]'
+check "settle: Vesktop pulled back to workspace 3 before it settled is moved back to workspace 1" \
+  '[[ $(ws_of 0x91) == 1 ]] && [[ $(moves | grep -c 0x91) == 2 ]]'
+
+# A move that fails is logged and tried again until the window lands.
+rn=9302
+mkdir -p "$(place_dir_of "$rn")"
+printf "1\tvesktop\n" > "$(place_dir_of "$rn")/classes"
+write_clients "[
+  {\"address\": \"0x92\", \"pid\": -1, \"class\": \"vesktop\", \"initialClass\": \"vesktop\", \"workspace\": {\"id\": 3, \"name\": \"3\"}}
+]"
+: > "$MOCK/hyprctl"
+rm -f "$place_log"
+: > "$MOCK/move-fail"
+DEMIARCH_STARTUP_PLACE_SECONDS=5 DEMIARCH_STARTUP_SETTLE_SECONDS=1 bash "$st" place-windows "$rn" "" &
+watcher=$!
+sleep 1.5
+rm -f "$MOCK/move-fail"
+wait "$watcher"
+check "failed move: a failed move is logged to startup-place.log" \
+  '[[ -s $place_log ]] && grep -q "move of 0x92 to workspace 1 failed (exit 1): error: move failed" "$place_log"'
+check "failed move: the move is tried again until the window lands on workspace 1" \
+  '[[ $(ws_of 0x92) == 1 ]] && [[ $(moves | grep -c 0x92) -ge 2 ]]'
+
+# Once a window has settled on its workspace, a move by the user is respected.
+rn=9303
+mkdir -p "$(place_dir_of "$rn")"
+printf "1\tvesktop\n" > "$(place_dir_of "$rn")/classes"
+write_clients "[
+  {\"address\": \"0x93\", \"pid\": -1, \"class\": \"vesktop\", \"initialClass\": \"vesktop\", \"workspace\": {\"id\": 3, \"name\": \"3\"}}
+]"
+: > "$MOCK/hyprctl"
+DEMIARCH_STARTUP_PLACE_SECONDS=6 DEMIARCH_STARTUP_SETTLE_SECONDS=1 bash "$st" place-windows "$rn" "" &
+watcher=$!
+sleep 3
+settled_ws=$(ws_of 0x93)
+set_ws 0x93 3
+sleep 1.5
+wait "$watcher"
+check "settled: the window is on workspace 1 before the user moves it" '[[ $settled_ws == 1 ]]'
+check "settled: a window the user moves after it settled is not dragged back" \
+  '[[ $(ws_of 0x93) == 3 ]] && [[ $(moves | grep -c 0x93) == 1 ]]'
+
+# An unmapped window is left until it maps. Its class and initial class are empty, and its pid
+# is recorded, so it is placed by its process.
+rn=9304
+bash "$st" run-marked 1 "$rn" 'env -u DEMIARCH_STARTUP_PLACE sleep 81' >/dev/null 2>&1 &
+launcher4=$!
+sleep 0.5
+unmapped_pid=$(child_pid "$(child_pid "$launcher4")")
+wait_recorded "$unmapped_pid" "$rn" || true
+printf "1\tvesktop\n" > "$(place_dir_of "$rn")/classes"
+write_clients "[
+  {\"address\": \"0x94\", \"pid\": ${unmapped_pid:-0}, \"class\": \"\", \"initialClass\": \"\", \"mapped\": false, \"workspace\": {\"id\": 3, \"name\": \"3\"}},
+  {\"address\": \"0x95\", \"pid\": $settle_pid, \"class\": \"\", \"initialClass\": \"vesktop\", \"workspace\": {\"id\": 3, \"name\": \"3\"}}
+]"
+: > "$MOCK/hyprctl"
+DEMIARCH_STARTUP_PLACE_SECONDS=5 DEMIARCH_STARTUP_SETTLE_SECONDS=1 bash "$st" place-windows "$rn" "" &
+watcher=$!
+sleep 1.2
+unmapped_moves=$(moves | grep -c 0x94)
+jq 'map(if .address == "0x94" then .mapped = true else . end)' "$MOCK/clients" > "$MOCK/clients.new" \
+  && mv "$MOCK/clients.new" "$MOCK/clients"
+wait "$watcher"
+check "unmapped: a window reported as unmapped is not moved while it is unmapped" '[[ $unmapped_moves == 0 ]]'
+check "unmapped: the window is placed by its recorded process once it maps, with empty class fields" \
+  '[[ $(ws_of 0x94) == 1 ]]'
+check "empty fields: a window with an empty class is placed by its initial class" '[[ $(ws_of 0x95) == 1 ]]'
+kill "$unmapped_pid" "$settle_pid" 2>/dev/null || true
+wait "$launcher4" "$settle_pid" 2>/dev/null || true
 
 # ───────────────────────────────────────── login theme readiness before startup apps (#243) ──
 # apply --login waits until the systemd user environment has WAYLAND_DISPLAY, gsettings
@@ -1094,6 +1349,122 @@ PY
   wait_ui_rc=$?
   check "wait-on-login UI: app cards have Wait on login toggle, command cards omit it, and toggling persists" \
     '[[ $wait_ui_rc == 0 ]] && grep -qx ok "$work/wait-ui.out" && ! grep -qE "Gtk-CRITICAL|Gdk-CRITICAL|Traceback" "$work/wait-ui.err"'
+fi
+
+
+# Startup app cards list "Wait on login" above the "Open on" / "Remove" row, so the wait
+# toggle at the bottom of one card is not next to the enable toggle of the next card.
+if command -v xvfb-run >/dev/null && python3 -c 'import gi; gi.require_version("Gtk", "3.0")' 2>/dev/null; then
+  xvfb-run -a python3 - "$hypr" <<'PY' > "$work/row-order.out" 2>"$work/row-order.err"
+import importlib.util, sys
+hypr = sys.argv[1]
+sys.path.insert(0, hypr)
+import gi
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gtk
+import demiarch_gtk as dg
+spec = importlib.util.spec_from_file_location("startup_settings", hypr + "/startup-settings.py")
+ss = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(ss)
+dg.init()
+win = ss.StartupSettings(dg, Gtk)
+
+def walk(w):
+    yield w
+    if isinstance(w, Gtk.Container):
+        for c in w.get_children():
+            yield from walk(c)
+
+def row_index(card, pred):
+    for i, child in enumerate(card.get_children()):
+        if any(pred(w) for w in walk(child)):
+            return i
+    return None
+
+def is_label(text):
+    return lambda w: isinstance(w, Gtk.Label) and w.get_text() == text
+
+def is_button(text):
+    return lambda w: isinstance(w, Gtk.Button) and w.get_label() == text
+
+app_cards = [c for c in win.apps_list.get_children()
+             if c.get_style_context().has_class("demiarch-card")]
+assert len(app_cards) >= 2, f"expected several app cards, got {len(app_cards)}"
+for card in app_cards:
+    kids = card.get_children()
+    head = row_index(card, lambda w: isinstance(w, Gtk.Switch))
+    wait = row_index(card, is_label("Wait on login"))
+    open_on = row_index(card, is_label("Open on"))
+    remove = row_index(card, is_button("Remove"))
+    assert None not in (head, wait, open_on, remove), (head, wait, open_on, remove)
+    assert head < wait, f"enable toggle row {head} should be above Wait on login row {wait}"
+    assert wait < open_on, f"Wait on login row {wait} should be above Open on row {open_on}"
+    assert open_on == remove, "Open on and Remove should share one row"
+    assert open_on == len(kids) - 1, "Open on / Remove should be the last row of an app card"
+
+for card in win.commands_list.get_children():
+    if not card.get_style_context().has_class("demiarch-card"):
+        continue
+    assert row_index(card, is_label("Wait on login")) is None, "command card gained Wait on login"
+    open_on = row_index(card, is_label("Open on"))
+    assert open_on == 1, f"command card Open on row moved to {open_on}"
+print("ok", len(app_cards))
+PY
+  row_order_rc=$?
+  check "card row order: app cards put Wait on login above the Open on / Remove row" \
+    '[[ $row_order_rc == 0 ]] && grep -q "^ok " "$work/row-order.out" && ! grep -qE "Gtk-CRITICAL|Gdk-CRITICAL|Traceback" "$work/row-order.err"'
+fi
+# demiArch #353: the + add cards in Startup apps and Startup commands span the full width
+# of their section, matching the startup item cards, with the + centered inside.
+if command -v xvfb-run >/dev/null && python3 -c 'import gi; gi.require_version("Gtk", "3.0")' 2>/dev/null; then
+  xvfb-run -a python3 - "$hypr" <<'PY' > "$work/plus-width.out" 2> "$work/plus-width.err"
+import importlib.util, sys
+hypr = sys.argv[1]
+sys.path.insert(0, hypr)
+import gi
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gtk
+import demiarch_gtk as dg
+spec = importlib.util.spec_from_file_location("startup_settings", hypr + "/startup-settings.py")
+ss = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(ss)
+dg.init()
+app = ss.StartupSettings(dg, Gtk)
+app.win.show_all()
+for _ in range(20):
+    while Gtk.events_pending():
+        Gtk.main_iteration()
+
+def item_cards(lst):
+    return [c for c in lst.get_children() if c.get_style_context().has_class("demiarch-card")]
+
+for section, button, lst in (("apps", app.add_app_button, app.apps_list),
+                            ("commands", app.add_command_button, app.commands_list)):
+    alloc = button.get_allocation()
+    cards = item_cards(lst)
+    label = button.get_child()
+    la = label.get_allocation()
+    full = (button.get_halign() == Gtk.Align.FILL and button.get_hexpand()
+            and alloc.width == lst.get_allocation().width
+            and all(c.get_allocation().width == alloc.width for c in cards)
+            and alloc.width > button.get_preferred_width()[0] * 2)
+    centered = (isinstance(label, Gtk.Label) and label.get_text() == "+"
+                and label.get_halign() == Gtk.Align.CENTER
+                and abs((la.x + la.width / 2) - (alloc.x + alloc.width / 2)) <= 1)
+    print(f"{section}: full_width={full} centered={centered} button_w={alloc.width}"
+          f" list_w={lst.get_allocation().width} item_cards={len(cards)}")
+PY
+  plus_width_rc=$?
+  check "ui #353: the + add card under Startup apps spans the full card width" \
+    '[[ $plus_width_rc == 0 ]] && grep -q "^apps: full_width=True " "$work/plus-width.out"'
+  check "ui #353: the + under Startup apps is centered inside its card" \
+    'grep -q "^apps: full_width=[A-Za-z]* centered=True " "$work/plus-width.out"'
+  check "ui #353: the + add card under Startup commands spans the full card width" \
+    'grep -q "^commands: full_width=True " "$work/plus-width.out"'
+  check "ui #353: the + under Startup commands is centered inside its card" \
+    'grep -q "^commands: full_width=[A-Za-z]* centered=True " "$work/plus-width.out"'
+  check "ui #353: the + add card checks raise no GTK errors" \
+    '! grep -qE "Gtk-CRITICAL|Gdk-CRITICAL|Traceback" "$work/plus-width.err"'
 fi
 
 echo

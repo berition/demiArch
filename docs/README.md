@@ -12,12 +12,17 @@ overview; these pages go into more detail where a guide needs it.
   way, with the guided installer.
 - [Install from the official Arch ISO](../README.md#install-from-the-official-arch-iso) —
   the bootstrap command and its options.
+- [Try demiArch in a virtual machine](vm.md) — VM settings for a smooth
+  Hyprland desktop, what demiArch does inside a VM, and what to expect
+  compared with bare metal.
 
 ## After install
 
 - [Magic-Lamp Minimize Animation](magic-lamp.md) — funnel minimize/restore animation into taskbar pills, settings, and CLI reference.
 - [Displays](displays.md) — multi-monitor arrangement, settings, hotplug
   profiles, and CLI reference.
+- [demiarch-bar](demiarch-bar.md) — the native GTK3 desktop bar: layout,
+  settings, and CLI reference.
 - [Keeping the system current](../README.md#after-install) — `demiarch update`
   and the other `demiarch` tools.
 - [If something goes wrong](../README.md#if-something-goes-wrong) — install
@@ -27,5 +32,7 @@ overview; these pages go into more detail where a guide needs it.
 
 - [Building the netinstall ISO](../README.md#building-the-netinstall-iso)
 - [Quick tests and ShellCheck](../README.md#development)
+- [Automated tests and live smoke tests](automated-live-testing.md) — `run-all.sh` for the
+  offline suites, and `live-smoke.sh` for a live Hyprland session or VM.
 - [Contributing](../CONTRIBUTING.md)
 - [Releasing](../RELEASING.md)

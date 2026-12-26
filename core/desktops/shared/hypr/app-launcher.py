@@ -61,10 +61,7 @@ CENTER_WIDTH = 640
 CENTER_HEIGHT = 460
 CORNER_WIDTH = 480
 CORNER_HEIGHT = 520
-BORDER_WIDTH = 2.0
-OUTER_RING_WIDTH = 0.0
 CORNER_BIG = 10.0
-CORNER_SMALL = 0.0
 ICON_SIZE = 28
 
 DEFAULT_PALETTE = {
@@ -879,36 +876,6 @@ window.demiarch-launcher {{
 """
 
 
-def _rounded_rect_path(cr, x, y, w, h, radii):
-    """Trace a rounded rectangle path with per-corner radii (tl, tr, br, bl)."""
-    tl, tr, br, bl = radii
-    max_r = min(w, h) / 2.0
-    tl = max(0.0, min(tl, max_r))
-    tr = max(0.0, min(tr, max_r))
-    br = max(0.0, min(br, max_r))
-    bl = max(0.0, min(bl, max_r))
-
-    cr.new_path()
-    cr.move_to(x + tl, y)
-    cr.line_to(x + w - tr, y)
-    if tr > 0:
-        cr.arc(x + w - tr, y + tr, tr, -math.pi / 2.0, 0.0)
-    cr.line_to(x + w, y + h - br)
-    if br > 0:
-        cr.arc(x + w - br, y + h - br, br, 0.0, math.pi / 2.0)
-    cr.line_to(x + bl, y + h)
-    if bl > 0:
-        cr.arc(x + bl, y + h - bl, bl, math.pi / 2.0, math.pi)
-    cr.line_to(x, y + tl)
-    if tl > 0:
-        cr.arc(x + tl, y + tl, tl, math.pi, 3.0 * math.pi / 2.0)
-    cr.close_path()
-
-
-def _concentric_radii(radii, offset):
-    return tuple((r + offset) if r > 0.0 else 0.0 for r in radii)
-
-
 def _import_gtk():
     import gi
 
@@ -1139,10 +1106,6 @@ def create_launcher_window(
         def is_open(self):
             return self._open
 
-        def _apply_outer_margins(self, edges):
-            # Inner padding is handled by .launcher-frame CSS to match demiarch_menu.py 1:1.
-            pass
-
         def set_palette(self, new_palette):
             self.palette = dict(new_palette)
             _apply_css_palette(self.palette)
@@ -1326,6 +1289,9 @@ def create_launcher_window(
             self.present()
             self.entry.grab_focus()
             self.entry.set_position(-1)
+            if dg is not None:
+                # Keep the clicked Apps button visible above the corner drawer (#354).
+                dg.show_bar_button_overlay(self, self.anchor, self.dismiss)
             Gdk.flush()
 
         def show_all(self):
@@ -1338,6 +1304,8 @@ def create_launcher_window(
             super().show_all()
             self.entry.grab_focus()
             self.entry.set_position(-1)
+            if dg is not None:
+                dg.show_bar_button_overlay(self, self.anchor, self.dismiss)
 
         def _load_icon_pixbuf(self, icon_name):
             key = icon_name or ""
@@ -1639,6 +1607,8 @@ def create_launcher_window(
                 if self._backdrop is not None:
                     self._backdrop.destroy()
                     self._backdrop = None
+                if dg is not None:
+                    dg.hide_bar_button_overlay(self)
                 self.hide()
                 clear_pidfile()
                 Gdk.flush()
@@ -1658,6 +1628,8 @@ def create_launcher_window(
             if self._backdrop is not None:
                 self._backdrop.destroy()
                 self._backdrop = None
+            if dg is not None:
+                dg.hide_bar_button_overlay(self)
             clear_pidfile()
             if not self._daemon_mode and Gtk.main_level() > 0:
                 Gtk.main_quit()

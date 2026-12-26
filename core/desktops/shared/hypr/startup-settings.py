@@ -486,11 +486,20 @@ class StartupSettings:
         return card
 
     def plus_button(self, tooltip):
-        """A + button that opens a section's add form (demiArch #253)."""
+        """A + card that opens a section's add form (demiArch #253).
+
+        demiArch #353: the card spans the full width of its section, the same width as
+        the startup item cards, with the + centered inside it.
+        """
         button = self.Gtk.Button(label="+")
         button.set_tooltip_text(tooltip)
         button.get_accessible().set_name(tooltip)
-        button.set_halign(self.Gtk.Align.START)
+        button.set_hexpand(True)
+        button.set_halign(self.Gtk.Align.FILL)
+        label = button.get_child()
+        if isinstance(label, self.Gtk.Label):
+            label.set_halign(self.Gtk.Align.CENTER)
+            label.set_xalign(0.5)
         return button
 
     def add_confirm_button(self, callback):
@@ -579,8 +588,8 @@ class StartupSettings:
         if item.get("kind") != "app":
             edit = Gtk.Button(label="Edit")
             row.pack_end(edit, False, False, 0)
-        card.pack_start(row, False, False, 0)
-
+        # App cards put "Wait on login" above "Open on" / "Remove", so the wait toggle
+        # is not right next to the enable toggle at the top of the next card.
         if item.get("kind") == "app":
             wait_row = Gtk.Box(spacing=8)
             wait_label = Gtk.Label(label="Wait on login", xalign=0)
@@ -600,6 +609,7 @@ class StartupSettings:
             wait_row.pack_start(wait_label, True, True, 0)
             wait_row.pack_end(wait_switch, False, False, 0)
             card.pack_start(wait_row, False, False, 0)
+        card.pack_start(row, False, False, 0)
 
         if item.get("kind") != "app":
             editor = Gtk.Box(spacing=8)
