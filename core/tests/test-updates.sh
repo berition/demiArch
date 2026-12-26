@@ -311,8 +311,8 @@ cache_changed() { for _ in $(seq 80); do [[ $(cache_stamp) != "$1" ]] && return 
 # would be reported by the shell).
 hold_fifo() { exec 8<> "$1"; }  # fd 8: first window, fd 9: second
 hold_open() { exec 9<> "$1"; }
-# The window waits at its end prompt once "Choose [1] Exit:" is on screen (#272).
-waiting_at_prompt() { local out=$2; for _ in $(seq 50); do grep -q 'Choose \[1\] Exit:' "$out" 2>/dev/null && kill -0 "$1" 2>/dev/null && return 0; sleep 0.1; done; return 1; }
+# The window waits at its end prompt once "Type exit, logout or reboot:" is on screen (#272, #38).
+waiting_at_prompt() { local out=$2; for _ in $(seq 50); do grep -q 'Type exit, logout or reboot:' "$out" 2>/dev/null && kill -0 "$1" 2>/dev/null && return 0; sleep 0.1; done; return 1; }
 
 rm -f "$mock/ghostty.args" "$mock/ghostty.launches" "$mock/order"
 before=$(cache_stamp)
@@ -356,10 +356,10 @@ kill -HUP "$update_pid2" 2>/dev/null || true
 check "closing the update window without pressing Enter still refreshes the badge" \
   'cache_changed "$before"'
 
-# Enter chooses Exit, the default, and closes the first window normally.
-printf '\n' >&8
+# Typing exit closes the first window normally; Enter alone would ask again (#38).
+printf 'exit\n' >&8
 for _ in $(seq 50); do kill -0 "$update_pid" 2>/dev/null || break; sleep 0.1; done
-check "pressing Enter chooses Exit and closes the update terminal (#272)" '! kill -0 "$update_pid" 2>/dev/null'
+check "typing exit closes the update terminal (#272, #38)" '! kill -0 "$update_pid" 2>/dev/null'
 wait "$update_pid2" 2>/dev/null || true
 
 printf '\n%d passed, %d failed\n' "$passed" "$failed"

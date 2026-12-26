@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # shellcheck disable=SC2034  # finish_rc, window_rc and nontty_rc are read inside the eval checks
 # shellcheck disable=SC2016  # the checks are eval strings, expanded when they run
-# The update window's end prompt (demiArch #272): once demiarch update has finished, whether
-# it succeeded or failed, the window offers Exit, Relog (log out) and Reboot instead of
-# "Press Enter to close.". Exit is the safe default. Runs shared/waybar/updates.sh on a
+# The update window's end prompt (demiArch #272, #38): once demiarch update has finished,
+# whether it succeeded or failed, the window asks the user to type exit, logout or reboot,
+# with a plain description of each. Enter alone or anything else asks again. Runs shared/waybar/updates.sh on a
 # pseudo-terminal with mocked ghostty, demiarch, hyprctl and systemctl.
 # No network, no Hyprland, no systemd, no Waybar.
 #
@@ -73,7 +73,7 @@ def pump(seconds):
 # Type only once the prompt is on screen, so keys such as Ctrl+D are not lost while the
 # terminal is still switching to single-key input.
 ready = time.time() + 5
-while b"Choose [1] Exit:" not in out and time.time() < ready:
+while b"Type exit, logout or reboot:" not in out and time.time() < ready:
     pump(0.1)
 for step in os.environ.get("FINISH_INPUT", "").split(";;"):
     if step == "":
@@ -89,9 +89,9 @@ for step in os.environ.get("FINISH_INPUT", "").split(";;"):
         continue
     os.write(fd, step.encode().decode("unicode_escape").encode("latin-1"))
     pump(0.3)
-# No input at all: close the prompt with Enter once it has been shown.
+# No input at all: type exit once the prompt has been shown, so the window closes.
 if not os.environ.get("FINISH_INPUT"):
-    os.write(fd, b"\n")
+    os.write(fd, b"exit\n")
 deadline = time.time() + 15
 status = 0
 while True:
@@ -140,100 +140,152 @@ window_with() {
 no_session_action() { [[ ! -s $mock/hyprctl.log && ! -s $mock/systemctl.log ]]; }
 logged_out() { [[ $(cat "$mock/hyprctl.log" 2>/dev/null) == "dispatch hl.dsp.exit()" && ! -s $mock/systemctl.log ]]; }
 rebooted() { [[ $(cat "$mock/systemctl.log" 2>/dev/null) == "reboot" && ! -s $mock/hyprctl.log ]]; }
-prompt_shown() { grep -q '1) Exit' "$mock/out" && grep -q '2) Relog (log out)' "$mock/out" && grep -q '3) Reboot' "$mock/out" && grep -q 'Choose \[1\] Exit:' "$mock/out"; }
+prompt_shown() { grep -q 'exit    closes the update terminal' "$mock/out" && grep -q 'logout  logs out of the session' "$mock/out" && grep -q 'reboot  reboots the system' "$mock/out" && grep -q 'Type exit, logout or reboot:' "$mock/out"; }
 
 finish_with ''
-check "the end prompt lists Exit, Relog (log out) and Reboot, with Exit as the default" \
-  'prompt_shown && ! grep -q "Press Enter to close" "$mock/out"'
+check "the end prompt describes exit, logout and reboot in plain words (#38)" \
+  'prompt_shown && ! grep -q "Press Enter to close" "$mock/out" && ! grep -q "1) Exit" "$mock/out"'
 
-finish_with '\n'
-check "Enter chooses Exit: neither relog nor reboot, and the prompt ends cleanly" \
+finish_with 'exit\n'
+check "exit closes the prompt: neither logout nor reboot" \
   '[[ $finish_rc -eq 0 ]] && no_session_action'
 
-finish_with '1\n'
-check "1 chooses Exit" '[[ $finish_rc -eq 0 ]] && no_session_action'
+finish_with 'EXIT\n'
+check "EXIT (upper case) closes the prompt" '[[ $finish_rc -eq 0 ]] && no_session_action'
 
-finish_with '2\n'
-check "2 chooses Relog, which runs hyprctl dispatch \"hl.dsp.exit()\"" \
+finish_with '  Exit  \n'
+check "exit with leading and trailing spaces closes the prompt" '[[ $finish_rc -eq 0 ]] && no_session_action'
+
+finish_with 'logout\n'
+check "logout runs hyprctl dispatch \"hl.dsp.exit()\"" \
   '[[ $finish_rc -eq 0 ]] && logged_out'
 
-finish_with 'relog\n'
-check "typing relog chooses Relog" '[[ $finish_rc -eq 0 ]] && logged_out'
+finish_with ' LogOut \n'
+check "logout in mixed case with spaces runs the logout command" '[[ $finish_rc -eq 0 ]] && logged_out'
 
-finish_with '3\n'
-check "3 chooses Reboot, which runs systemctl reboot" \
+finish_with 'reboot\n'
+check "reboot runs systemctl reboot" \
   '[[ $finish_rc -eq 0 ]] && rebooted'
 
-finish_with 'Reboot\n'
-check "typing Reboot chooses Reboot" '[[ $finish_rc -eq 0 ]] && rebooted'
+finish_with 'REBOOT\n'
+check "REBOOT (upper case) runs systemctl reboot" '[[ $finish_rc -eq 0 ]] && rebooted'
 
-finish_with '\x1b'
-check "Esc chooses Exit" '[[ $finish_rc -eq 0 ]] && no_session_action'
+finish_with '\n;;exit\n'
+check "Enter alone asks again instead of closing, then exit closes" \
+  '[[ $finish_rc -eq 0 ]] && grep -q "Please type exit, logout or reboot" "$mock/out" && [[ $(grep -c "Type exit, logout or reboot:" "$mock/out") -eq 2 ]] && no_session_action'
 
-finish_with 'q'
-check "q chooses Exit" '[[ $finish_rc -eq 0 ]] && no_session_action'
+finish_with 'maybe\n;;\n;;logout\n'
+check "unrecognized text and Enter ask again, then logout runs" \
+  '[[ $finish_rc -eq 0 ]] && [[ $(grep -c "Please type exit, logout or reboot" "$mock/out") -eq 2 ]] && logged_out'
+
+finish_with '2\n;;3\n;;reboot\n'
+check "the old numbers 2 and 3 are not commands any more: they ask again" \
+  '[[ $finish_rc -eq 0 ]] && [[ $(grep -c "Please type exit, logout or reboot" "$mock/out") -eq 2 ]] && rebooted'
+
+finish_with 'q\n;;exit\n'
+check "q is not a command any more: it asks again, then exit closes" \
+  '[[ $finish_rc -eq 0 ]] && grep -q "Please type exit, logout or reboot" "$mock/out" && no_session_action'
 
 finish_with '\x04'
-check "Ctrl+D (end of input) chooses Exit" '[[ $finish_rc -eq 0 ]] && no_session_action'
-
-finish_with '\x1b[B;;\n'
-check "an arrow key is ignored, and Enter afterwards still chooses Exit" \
+check "Ctrl+D (end of input) ends the prompt cleanly without logout or reboot" \
   '[[ $finish_rc -eq 0 ]] && no_session_action'
 
-finish_with '9\n;;\n'
-check "an unknown answer asks again, and Enter afterwards chooses Exit" \
-  '[[ $finish_rc -eq 0 ]] && grep -q "Please choose 1 (Exit), 2 (Relog) or 3 (Reboot)." "$mock/out" && no_session_action'
-
-finish_with '2\x7f\n'
-check "backspace removes a typed 2, so Enter afterwards chooses Exit" \
+finish_with '\n;;\x04'
+check "end of input after an empty Enter ends the prompt without looping" \
   '[[ $finish_rc -eq 0 ]] && no_session_action'
 
 # Not a terminal: nothing is asked, nothing is done, and it does not wait for input.
 reset_logs
 timeout 5 "${run_env[@]}" bash "$script" finish < /dev/null > "$mock/out" 2>&1
 nontty_rc=$?
-check "non-TTY stdin with no input: returns at once, asks nothing, no relog or reboot" \
+check "non-TTY stdin with no input: returns at once, asks nothing, no logout or reboot" \
   '[[ $nontty_rc -eq 0 && ! -s $mock/out ]] && no_session_action'
 reset_logs
-printf '3\n2\n' | timeout 5 "${run_env[@]}" bash "$script" finish > "$mock/out" 2>&1
+printf 'reboot\nlogout\n' | timeout 5 "${run_env[@]}" bash "$script" finish > "$mock/out" 2>&1
 nontty_rc=$?
-check "non-TTY stdin with 3 and 2 piped in: still no prompt, no relog or reboot" \
+check "non-TTY stdin with reboot and logout piped in: still no prompt, no logout or reboot" \
   '[[ $nontty_rc -eq 0 && ! -s $mock/out ]] && no_session_action'
 
 # The update window itself, after demiarch update succeeds and after it fails.
 for rc in 0 1; do
   if [[ $rc -eq 0 ]]; then outcome=succeeds; else outcome=fails; fi
 
-  window_with "$rc" '\n'
-  check "update $outcome: the window shows the end prompt, and Enter exits without relog or reboot" \
+  window_with "$rc" 'exit\n'
+  check "update $outcome: the window shows the end prompt, and exit closes without logout or reboot" \
     '[[ $window_rc -eq 0 ]] && grep -qx "demiarch update" "$mock/order" && prompt_shown && no_session_action'
 
-  window_with "$rc" '2\n'
-  check "update $outcome: choosing Relog runs hyprctl dispatch \"hl.dsp.exit()\"" \
+  window_with "$rc" '\n;;exit\n'
+  check "update $outcome: Enter alone keeps the window open and asks again" \
+    '[[ $window_rc -eq 0 ]] && grep -q "Please type exit, logout or reboot" "$mock/out" && no_session_action'
+
+  window_with "$rc" 'logout\n'
+  check "update $outcome: typing logout runs hyprctl dispatch \"hl.dsp.exit()\"" \
     '[[ $window_rc -eq 0 ]] && prompt_shown && logged_out'
 
-  window_with "$rc" '3\n'
-  check "update $outcome: choosing Reboot runs systemctl reboot" \
+  window_with "$rc" 'reboot\n'
+  check "update $outcome: typing reboot runs systemctl reboot" \
     '[[ $window_rc -eq 0 ]] && prompt_shown && rebooted'
 
-  window_with "$rc" '\x1b'
-  check "update $outcome: Esc exits without relog or reboot" \
-    '[[ $window_rc -eq 0 ]] && prompt_shown && no_session_action'
-
-  window_with "$rc" 'q'
-  check "update $outcome: q exits without relog or reboot" \
-    '[[ $window_rc -eq 0 ]] && prompt_shown && no_session_action'
-
   window_with "$rc" '@eof'
-  check "update $outcome: end of input exits without hanging, relog or reboot" \
+  check "update $outcome: end of input exits without hanging, logout or reboot" \
     '[[ $window_rc -eq 0 ]] && prompt_shown && no_session_action'
 done
 
-# A failed relog says so and still closes the prompt instead of asking again.
+# A failed logout says so and still closes the prompt instead of asking again.
 printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "$MOCK/hyprctl.log"\nexit 1\n' > "$bin/hyprctl"
-finish_with '2\n'
-check "when hyprctl fails, Relog reports it and the prompt still ends" \
-  '[[ $finish_rc -eq 0 ]] && grep -q "Could not log out" "$mock/out" && [[ $(grep -c "Choose \[1\] Exit:" "$mock/out") -eq 1 ]]'
+finish_with 'logout\n'
+check "when hyprctl fails, logout reports it and the prompt still ends" \
+  '[[ $finish_rc -eq 0 ]] && grep -q "Could not log out" "$mock/out" && [[ $(grep -c "Type exit, logout or reboot:" "$mock/out") -eq 1 ]]'
+
+# Colors (#38): logout in yellow and reboot in red on a terminal with color enabled, and no
+# ANSI escapes at all with NO_COLOR=1. The pty makes stdout a terminal.
+esc=$(printf '\033')
+finish_color() {
+  reset_logs
+  FINISH_INPUT='exit
+' timeout 20 "${run_env[@]}" "$@" python3 "$work/pty-runner.py" bash "$script" finish > "$mock/out" 2>&1
+  finish_rc=$?
+}
+has_ansi() { grep -q "$esc\[" "$mock/out"; }
+
+finish_color env -u NO_COLOR
+check "with color on a terminal, logout is yellow and reboot is red, and exit is not colored (#38)" \
+  '[[ $finish_rc -eq 0 ]] && grep -q "${esc}\[33mlogout${esc}\[0m  logs out of the session" "$mock/out" && grep -q "${esc}\[31mreboot${esc}\[0m  reboots the system" "$mock/out" && grep -q "^    exit    closes the update terminal" <(tr -d "\r" < "$mock/out") && ! grep -q "${esc}\[[0-9;]*mexit" "$mock/out"'
+
+finish_color env -u NO_COLOR FINISH_INPUT='huh
+;;exit
+'
+check "with color on a terminal, the reminder colors logout yellow and reboot red (#38)" \
+  '[[ $finish_rc -eq 0 ]] && grep -q "Please type exit, ${esc}\[33mlogout${esc}\[0m or ${esc}\[31mreboot${esc}\[0m, or close" "$mock/out"'
+
+finish_color env NO_COLOR=1
+check "NO_COLOR=1 on a terminal: the end prompt has no ANSI escapes (#38)" \
+  '[[ $finish_rc -eq 0 ]] && prompt_shown && ! has_ansi'
+
+finish_color env -u NO_COLOR NO_COLOR=1 FINISH_INPUT='huh
+;;exit
+'
+check "NO_COLOR=1 on a terminal: the reminder has no ANSI escapes either (#38)" \
+  '[[ $finish_rc -eq 0 ]] && grep -q "Please type exit, logout or reboot" "$mock/out" && ! has_ansi'
+
+# stdout not a terminal while stdin is: no colors even with color enabled. The prompt reads
+# from a pseudo-terminal, but its output goes to a pipe.
+reset_logs
+timeout 20 "${run_env[@]}" env -u NO_COLOR python3 - bash "$script" finish > "$mock/out" 2>&1 <<'PY'
+import os, pty, subprocess, sys, time
+master, slave = pty.openpty()
+p = subprocess.Popen(sys.argv[1:], stdin=slave, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+os.close(slave)
+time.sleep(0.5)
+os.write(master, b"huh\n")
+time.sleep(0.5)
+os.write(master, b"exit\n")
+out, _ = p.communicate(timeout=10)
+sys.stdout.buffer.write(out)
+sys.exit(p.returncode)
+PY
+nontty_rc=$?
+check "output that is not a terminal: the end prompt and its reminder have no ANSI escapes (#38)"   '[[ $nontty_rc -eq 0 ]] && grep -q "logout  logs out of the session" "$mock/out" && grep -q "Please type exit, logout or reboot" "$mock/out" && ! has_ansi'
 
 printf '\n%d passed, %d failed\n' "$passed" "$failed"
 (( failed == 0 ))

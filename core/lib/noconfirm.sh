@@ -8,7 +8,7 @@
 #
 # Only commands that run with --noconfirm are passed through here. Without --noconfirm pacman
 # writes its questions to standard error and waits for the answer, and those are left alone, as
-# is demiarch update's own "Proceed with the update? [y/N]".
+# is demiarch update's own "Proceed with the update? [Y/n]".
 #
 # When standard output is not a terminal (the guided installer's log file, a redirect, a pipe),
 # the command runs unchanged, so log files keep every line. The guided installer leaves these
