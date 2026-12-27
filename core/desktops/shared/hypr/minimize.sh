@@ -235,6 +235,9 @@ release_window_anim_later() {
   started=${rec_started:-$(date +%s)}
   [[ $started =~ ^[0-9]+$ ]] || started=$(date +%s)
   (
+    # This subshell inherits _no_anim_locked=1 from the parent, but not the lock itself
+    # (fd 8 is closed above), so it must take .lock on its own before touching the record.
+    _no_anim_locked=0
     local n=0 limit=100
     if [[ $overlay_pid =~ ^[0-9]+$ ]]; then
       while (( n < limit )) && kill -0 "$overlay_pid" 2>/dev/null; do

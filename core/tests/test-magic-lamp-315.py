@@ -6,6 +6,7 @@ monitor selection, clean fallbacks, watchdog timing, no_anim restore, ordering, 
 the opt-out switches.
 """
 
+import fcntl
 import importlib.machinery
 import importlib.util
 import json
@@ -638,6 +639,44 @@ class TestNoAnimSuppression(TestMinimizeShell):
         hypr = self.log("log")
         untag = self._stamp(hypr[max(i for i, e in enumerate(hypr) if "-demiarch-minimized" in e)])
         self.assertGreaterEqual(first_unset, untag)
+
+    def test_delayed_releaser_waits_for_no_anim_lock(self):
+        self.set_lamp(RESTORE_HOLD_STUB)
+        self.env["STUB_MIN_SLEEP"] = "0.8"
+        r = self.run_min("minimize", "0xa")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        record = os.path.join(self.record_dir(), "0xa")
+        self.assertTrue(os.path.exists(record))
+        lock_path = os.path.join(self.record_dir(), ".lock")
+        # Hold .lock from another process while the overlay is still running, so the delayed
+        # releaser reaches its release step while the lock is contended.
+        holder = open(lock_path, "a", encoding="utf-8")
+        fcntl.flock(holder, fcntl.LOCK_EX)
+        try:
+            with open(lock_path, "a", encoding="utf-8") as probe:
+                with self.assertRaises(BlockingIOError):
+                    fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            # Overlay ends (~0.8 s) plus the settle delay: the releaser must now be waiting.
+            time.sleep(1.8)
+            self.assertTrue(os.path.exists(record), "releaser removed the record without .lock")
+            self.assertEqual(self.unset_for("0xa"), [], self.no_anim_log())
+        finally:
+            fcntl.flock(holder, fcntl.LOCK_UN)
+            holder.close()
+        self.assertTrue(self.wait_for(lambda: len(self.unset_for("0xa")) == 1, tries=150),
+                        self.no_anim_log())
+        self.assertTrue(self.wait_for(lambda: not os.path.exists(record)))
+        # The lock is free again once the releaser finished (it unlocks just after removing
+        # the record, so poll briefly).
+        def lock_free():
+            with open(lock_path, "a", encoding="utf-8") as probe:
+                try:
+                    fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    return False
+                fcntl.flock(probe, fcntl.LOCK_UN)
+                return True
+        self.assertTrue(self.wait_for(lock_free), "releaser did not release .lock")
 
     def test_stale_records_respect_age_even_when_pid_was_reused(self):
         self.env["DEMIARCH_MAGIC_LAMP"] = "0"
