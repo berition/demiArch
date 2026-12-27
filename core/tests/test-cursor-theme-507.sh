@@ -60,10 +60,12 @@ visuals_adwaita() {
 check "visuals.lua: XCURSOR_THEME and HYPRCURSOR_THEME are Adwaita" visuals_adwaita
 
 autostart_adwaita() {
-  grep -qx '  hl.exec_cmd("gsettings set org.gnome.desktop.interface cursor-theme Adwaita")' "$autostart" &&
-    grep -q 'cursor-size 24' "$autostart"
+  # cursor.sh apply sets the saved gsettings cursor theme, or Adwaita 24 by default; separate
+  # Adwaita gsettings calls at login raced with it.
+  grep -q 'cursor.sh apply' "$autostart" &&
+    ! grep -q 'gsettings set org.gnome.desktop.interface cursor-theme' "$autostart"
 }
-check "autostart.lua: the gsettings cursor theme is Adwaita" autostart_adwaita
+check "autostart.lua: cursor.sh apply sets the gsettings cursor theme (Adwaita by default)" autostart_adwaita
 
 fallback_installed() {
   grep -qE '^repo="(.* )?adwaita-cursors( .*)?"$' "$repo/packages/hyprland.conf"

@@ -692,6 +692,37 @@ def load_overrides(environ=None):
     return clean
 
 
+CURSOR_APPLY_KEYS = (CURSOR_THEME_KEY, CURSOR_THEME_SIZE_KEY)
+
+
+def sync_cursor_theme(before, after, environ=None):
+    """Re-apply the cursor theme outside Hyprland when Advanced changed it.
+
+    Hyprland reads demiarch:cursor:theme and demiarch:cursor:theme_size from the generated
+    Lua, but GTK settings.ini, ~/.icons/default/index.theme, environment.d, gsettings and
+    hyprctl setcursor are written by `cursor.sh apply`. Run it when either key was saved or
+    reset here, so those stay in sync with Settings -> Cursor. Never raises.
+    """
+    if all(before.get(k) == after.get(k) for k in CURSOR_APPLY_KEYS):
+        return False
+    script = os.path.join(HERE, "cursor.sh")
+    if not os.path.isfile(script):
+        return False
+    env = os.environ if environ is None else environ
+    try:
+        res = subprocess.run(
+            ["bash", script, "apply"],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+            env=env,
+        )
+        return res.returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
 def save_overrides(overrides, environ=None, dry_run=False):
     clean = {}
     for key in sorted(overrides):
@@ -851,8 +882,10 @@ def set_setting(key, value, environ=None):
     """
     norm = validate_value(key, value)
     overrides = load_overrides(environ)
+    before = dict(overrides)
     overrides[key] = norm
     save_overrides(overrides, environ)
+    sync_cursor_theme(before, overrides, environ)
     return norm, reload_hyprland(environ)
 
 
@@ -866,8 +899,10 @@ def reset_setting(key, environ=None):
     overrides = load_overrides(environ)
     if key not in overrides:
         return False, False
+    before = dict(overrides)
     del overrides[key]
     save_overrides(overrides, environ)
+    sync_cursor_theme(before, overrides, environ)
     return True, reload_hyprland(environ)
 
 
@@ -1274,8 +1309,10 @@ def create_window():
                 current = load_overrides()
                 changed_elsewhere = current != self.overrides
                 self.overrides = current
+                before = dict(self.overrides)
                 self.overrides[key] = norm
                 save_overrides(self.overrides)
+                sync_cursor_theme(before, self.overrides)
                 reloaded = reload_hyprland()
                 if changed_elsewhere:
                     self.refresh_controls()
@@ -1296,8 +1333,10 @@ def create_window():
                 # Reload first so overrides saved by another Settings panel are kept (#501).
                 self.overrides = load_overrides()
                 if key in self.overrides:
+                    before = dict(self.overrides)
                     del self.overrides[key]
                     save_overrides(self.overrides)
+                    sync_cursor_theme(before, self.overrides)
                     if reload_hyprland():
                         self.live_values = query_live_values()
                     message = f"Reset {key} to default"
@@ -1321,9 +1360,11 @@ def create_window():
                         f"No modified settings in {CATEGORY_LABELS.get(cat, cat)}"
                     )
                     return
+                before = dict(self.overrides)
                 for k in removed:
                     del self.overrides[k]
                 save_overrides(self.overrides)
+                sync_cursor_theme(before, self.overrides)
                 if reload_hyprland():
                     self.live_values = query_live_values()
                 self.refresh_controls()
@@ -1344,9 +1385,11 @@ def create_window():
                 self.win.set_status("All Hyprland settings are already at defaults")
                 return
             count = len(self.overrides)
+            before = dict(self.overrides)
             self.overrides.clear()
             try:
                 save_overrides(self.overrides)
+                sync_cursor_theme(before, self.overrides)
                 if reload_hyprland():
                     self.live_values = query_live_values()
                 self.refresh_controls()
@@ -1455,8 +1498,10 @@ def main(argv=None):
             norm = validate_value(key, raw_val)
             overrides = load_overrides()
             overrides[key] = norm
+            before = load_overrides()
             save_overrides(overrides, dry_run=dry_run)
             if not dry_run:
+                sync_cursor_theme(before, overrides)
                 reload_hyprland()
             print(f"{key}={format_display_value(key, norm)}")
             return 0
@@ -1484,8 +1529,10 @@ def main(argv=None):
             else:
                 print("hyprland-settings: usage: reset [KEY | --category CATEGORY] [--dry-run]", file=sys.stderr)
                 return 1
+            before = load_overrides()
             save_overrides(overrides, dry_run=dry_run)
             if not dry_run:
+                sync_cursor_theme(before, overrides)
                 reload_hyprland()
             return 0
         except (ValueError, OSError) as err:
