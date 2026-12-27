@@ -462,16 +462,23 @@ migrate_rewrite_path() {
   fi
 }
 
+# migrate_same_file OLD NEW: true when OLD and NEW name the same file (hard link, symlink, or
+# the same directory under both names).
+migrate_same_file() {
+  [[ -e $1 || -L $1 ]] && [[ $1 -ef $2 ]]
+}
+
 # migrate_state_file FILE OLD NEW: rewrite saved paths under OLD to NEW, line by line. A path
-# is rewritten when the new path exists, or when the old path is gone (the file moved with its
-# folder); a path whose file is still at the old place stays as it is.
+# is rewritten when the old path is gone (the file moved with its folder), or when the old and
+# new paths are the same file; a path whose file is still at the old place, such as a file left
+# there by a name conflict during a merge, stays as it is.
 migrate_state_file() {
   local file=$1 old=$2 new=$3 line rewritten changed=0
   local -a lines=()
   [[ -f $file && ! -L $file ]] || return 0
   while IFS= read -r line || [[ -n $line ]]; do
     rewritten=$(migrate_rewrite_path "$line" "$old" "$new")
-    if [[ $rewritten != "$line" ]] && { [[ -e $rewritten ]] || [[ ! -e $line ]]; }; then
+    if [[ $rewritten != "$line" ]] && { { [[ ! -e $line && ! -L $line ]]; } || migrate_same_file "$line" "$rewritten"; }; then
       line=$rewritten
       changed=1
     fi
@@ -495,7 +502,7 @@ migrate_links() {
     target=$(readlink -- "$f") || continue
     rewritten=$(migrate_rewrite_path "$target" "$old" "$new")
     [[ $rewritten != "$target" ]] || continue
-    if [[ -e $rewritten || ! -e $target ]]; then
+    if [[ ! -e $target && ! -L $target ]] || migrate_same_file "$target" "$rewritten"; then
       ln -sfn -- "$rewritten" "$f" || true
     fi
   done

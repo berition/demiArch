@@ -175,6 +175,32 @@ check "#457 merge: files already in ~/Pictures/Wallpapers are not replaced" case
 check "#457 merge: conflicting files stay in the old folder, which is kept" case_9
 check "#457 merge: emptied subfolders of the old folder are removed" case_10
 
+# Merge with a conflicting filename: saved state and an absolute rotation symlink point at the
+# old file that stayed in the old folder, and must not switch to the different file of the same
+# name in ~/Pictures/Wallpapers. A file that moved without a conflict is still rewritten.
+new_home setup-merge-conflict
+old_library
+mkdir -p "$H/home/Pictures/Wallpapers/enabled"
+printf 'other-a' > "$H/home/Pictures/Wallpapers/a.jpg"
+ln -s -- "$H/home/Pictures/wallpapers/a.jpg" "$H/home/Pictures/wallpapers/enabled/abs-a.jpg"
+st=$H/home/.local/state/demiarch
+printf '%s\n' "$H/home/Pictures/wallpapers/a.jpg" > "$st/wallpaper-current"
+printf '%s\n' "$H/home/Pictures/wallpapers/a.jpg" > "$st/wallpapers-abc.queue"
+printf '%s\n' "$H/home/Pictures/wallpapers/nature/n.png" > "$st/wallpapers-abc.last"
+run_setup
+old=$H/home/Pictures/wallpapers
+new=$H/home/Pictures/Wallpapers
+case_27() { [[ $(cat "$old/a.jpg") == a && $(cat "$new/a.jpg") == other-a ]]; }
+case_28() { [[ $(cur) == "$old/a.jpg" ]]; }
+case_29() { [[ $(cat "$st/wallpapers-abc.queue") == "$old/a.jpg" ]]; }
+case_30() { [[ $(cat "$st/wallpapers-abc.last") == "$new/nature/n.png" ]]; }
+case_31() { [[ $(readlink "$new/enabled/abs-a.jpg") == "$old/a.jpg" && $(cat "$new/enabled/abs-a.jpg") == a ]]; }
+check "#457 merge conflict: both files are kept, each with its own contents" case_27
+check "#457 merge conflict: wallpaper-current still points at the old conflicting file" case_28
+check "#457 merge conflict: the rotation queue still points at the old conflicting file" case_29
+check "#457 merge conflict: a saved path whose file moved is rewritten to the new folder" case_30
+check "#457 merge conflict: an absolute rotation symlink still points at the old conflicting file" case_31
+
 # Old folder is a symlink.
 new_home setup-symlink
 mkdir -p "$H/external" "$H/home/Pictures"
