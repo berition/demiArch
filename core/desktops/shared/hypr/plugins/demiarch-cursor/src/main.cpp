@@ -12,6 +12,7 @@
 #include <hyprland/src/plugins/PluginAPI.hpp>
 #include <hyprland/src/pointer/PointerManager.hpp>
 #include <hyprland/src/pointer/cursor/CursorManager.hpp>
+#include <hyprland/src/render/Renderer.hpp>
 
 #include <algorithm>
 #include <bit>
@@ -52,11 +53,28 @@ struct PluginState {
 
 std::unique_ptr<PluginState> g_state;
 
-using OrigSetCursorFromName = void (*)(void*, const std::string&);
-using OrigSetCursorSurface  = void (*)(void*, SP<Desktop::View::CWLSurface>, const Vector2D&);
+// Shape tracking goes through the renderer entry points, not CCursorManager::setCursorFromName /
+// setCursorSurface. Hyprland refuses a second hook on a function that is already hooked, and
+// hypr-dynamic-cursors hooks both CCursorManager functions, so hooking them made this plugin fail
+// to load whenever dynamic-cursors loaded first (and would make dynamic-cursors fail if this
+// plugin loaded first). Every client, cursor-shape-protocol and override request reaches
+// CCursorManager through IHyprRenderer::setCursorFromName / setCursorSurface.
+using OrigRendererSetCursorFromName = void (*)(void*, const std::string&, bool);
+using OrigRendererSetCursorSurface  = void (*)(void*, SP<Desktop::View::CWLSurface>, int, int, bool);
 
-CFunctionHook* g_set_cursor_from_name_hook = nullptr;
-CFunctionHook* g_set_cursor_surface_hook   = nullptr;
+// CCursorManager replaces the displayed buffer without going through the renderer when the theme
+// is reloaded (updateTheme restores m_lastCursorName, and dynamic-cursors hooks updateTheme) and
+// when an animated theme cursor advances. Re-apply the themed cursor after those.
+using OrigSetCursorBuffer    = void (*)(void*, SP<Pointer::Cursor::CCursorBuffer>, const Vector2D&, const float&);
+using OrigPublishHyprcursor  = void (*)(void*);
+
+CFunctionHook* g_renderer_set_cursor_from_name_hook = nullptr;
+CFunctionHook* g_renderer_set_cursor_surface_hook   = nullptr;
+CFunctionHook* g_set_cursor_buffer_hook             = nullptr;
+CFunctionHook* g_publish_hyprcursor_hook            = nullptr;
+
+// publishHyprcursor() is private, so its address comes from the dynamic symbol table.
+constexpr const char* PUBLISH_HYPRCURSOR_SYMBOL = "_ZN7Pointer6Cursor14CCursorManager17publishHyprcursorEv";
 
 double steady_now_ms() {
     const auto now = Time::steadyNow().time_since_epoch();
@@ -161,21 +179,29 @@ void on_morph_timer(SP<CEventLoopTimer>, void*) {
     push_current_frame(Pointer::Cursor::mgr().get(), false);
 }
 
-void hk_set_cursor_from_name(void* thisptr, const std::string& name) {
+bool cursor_hidden() {
+    return g_pHyprRenderer && !g_pHyprRenderer->shouldRenderCursor();
+}
+
+void hk_renderer_set_cursor_from_name(void* thisptr, const std::string& name, bool force) {
     // Call original first so CCursorManager and hypr-dynamic-cursors stay in sync
     // (e.g. dynamic-cursors shape rules such as tilting over text).
-    reinterpret_cast<OrigSetCursorFromName>(g_set_cursor_from_name_hook->m_original)(thisptr, name);
+    reinterpret_cast<OrigRendererSetCursorFromName>(g_renderer_set_cursor_from_name_hook->m_original)(thisptr, name, force);
 
     if (!g_state || g_state->in_hook || !g_state->cfg.enabled->value())
         return;
 
+    // A hidden cursor is left alone; unhiding sets it again with force = true.
+    if (cursor_hidden() || !Pointer::Cursor::mgr())
+        return;
+
     g_state->in_hook = true;
     g_state->morph.set_shape_name(name, steady_now_ms());
-    push_current_frame(static_cast<Pointer::Cursor::CCursorManager*>(thisptr), false);
+    push_current_frame(Pointer::Cursor::mgr().get(), false);
     g_state->in_hook = false;
 }
 
-void hk_set_cursor_surface(void* thisptr, SP<Desktop::View::CWLSurface> surf, const Vector2D& hotspot) {
+void hk_renderer_set_cursor_surface(void* thisptr, SP<Desktop::View::CWLSurface> surf, int hotspot_x, int hotspot_y, bool force) {
     if (g_state) {
         const bool has_custom = surf && surf->resource();
         g_state->morph.set_custom_surface(has_custom);
@@ -183,7 +209,39 @@ void hk_set_cursor_surface(void* thisptr, SP<Desktop::View::CWLSurface> surf, co
             g_state->timer->updateTimeout(std::nullopt);
     }
 
-    reinterpret_cast<OrigSetCursorSurface>(g_set_cursor_surface_hook->m_original)(thisptr, surf, hotspot);
+    reinterpret_cast<OrigRendererSetCursorSurface>(g_renderer_set_cursor_surface_hook->m_original)(thisptr, surf, hotspot_x, hotspot_y, force);
+}
+
+// Puts the themed cursor back after CCursorManager displayed a theme buffer of its own.
+void reapply_after_theme_buffer(void* thisptr) {
+    if (!g_state || g_state->in_hook || !g_state->cfg.enabled->value())
+        return;
+    if (g_state->morph.is_custom_surface() || cursor_hidden())
+        return;
+
+    g_state->in_hook = true;
+    push_current_frame(static_cast<Pointer::Cursor::CCursorManager*>(thisptr), false);
+    g_state->in_hook = false;
+}
+
+void hk_set_cursor_buffer(void* thisptr, SP<Pointer::Cursor::CCursorBuffer> buf, const Vector2D& hotspot, const float& scale) {
+    reinterpret_cast<OrigSetCursorBuffer>(g_set_cursor_buffer_hook->m_original)(thisptr, buf, hotspot, scale);
+    reapply_after_theme_buffer(thisptr);
+}
+
+void hk_publish_hyprcursor(void* thisptr) {
+    reinterpret_cast<OrigPublishHyprcursor>(g_publish_hyprcursor_hook->m_original)(thisptr);
+    reapply_after_theme_buffer(thisptr);
+}
+
+void remove_hooks() {
+    for (auto** hk : {&g_renderer_set_cursor_from_name_hook, &g_renderer_set_cursor_surface_hook, &g_set_cursor_buffer_hook, &g_publish_hyprcursor_hook}) {
+        if (!*hk)
+            continue;
+        (*hk)->unhook();
+        HyprlandAPI::removeFunctionHook(g_handle, *hk);
+        *hk = nullptr;
+    }
 }
 
 } // namespace
@@ -238,22 +296,27 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
         g_pEventLoopManager->addTimer(g_state->timer);
 
     try {
-        g_set_cursor_from_name_hook = install_hook(
-            pmf_address(&Pointer::Cursor::CCursorManager::setCursorFromName),
-            reinterpret_cast<void*>(&hk_set_cursor_from_name),
-            "CCursorManager::setCursorFromName");
-        g_set_cursor_surface_hook = install_hook(
-            pmf_address(&Pointer::Cursor::CCursorManager::setCursorSurface),
-            reinterpret_cast<void*>(&hk_set_cursor_surface),
-            "CCursorManager::setCursorSurface");
+        g_renderer_set_cursor_from_name_hook = install_hook(
+            pmf_address(&Render::IHyprRenderer::setCursorFromName),
+            reinterpret_cast<void*>(&hk_renderer_set_cursor_from_name),
+            "IHyprRenderer::setCursorFromName");
+        g_renderer_set_cursor_surface_hook = install_hook(
+            pmf_address(&Render::IHyprRenderer::setCursorSurface),
+            reinterpret_cast<void*>(&hk_renderer_set_cursor_surface),
+            "IHyprRenderer::setCursorSurface");
+        g_set_cursor_buffer_hook = install_hook(
+            pmf_address(&Pointer::Cursor::CCursorManager::setCursorBuffer),
+            reinterpret_cast<void*>(&hk_set_cursor_buffer),
+            "CCursorManager::setCursorBuffer");
+
+        void* publish = dlsym(RTLD_DEFAULT, PUBLISH_HYPRCURSOR_SYMBOL);
+        if (!publish)
+            throw std::runtime_error("missing symbol for CCursorManager::publishHyprcursor");
+        g_publish_hyprcursor_hook = install_hook(publish, reinterpret_cast<void*>(&hk_publish_hyprcursor), "CCursorManager::publishHyprcursor");
     } catch (const std::exception& e) {
         if (g_state->timer && g_pEventLoopManager)
             g_pEventLoopManager->removeTimer(g_state->timer);
-        if (g_set_cursor_from_name_hook) {
-            g_set_cursor_from_name_hook->unhook();
-            HyprlandAPI::removeFunctionHook(g_handle, g_set_cursor_from_name_hook);
-            g_set_cursor_from_name_hook = nullptr;
-        }
+        remove_hooks();
         g_state.reset();
         HyprlandAPI::addNotification(
             g_handle,
@@ -278,16 +341,7 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
 }
 
 APICALL EXPORT void PLUGIN_EXIT() {
-    if (g_set_cursor_from_name_hook) {
-        g_set_cursor_from_name_hook->unhook();
-        HyprlandAPI::removeFunctionHook(g_handle, g_set_cursor_from_name_hook);
-        g_set_cursor_from_name_hook = nullptr;
-    }
-    if (g_set_cursor_surface_hook) {
-        g_set_cursor_surface_hook->unhook();
-        HyprlandAPI::removeFunctionHook(g_handle, g_set_cursor_surface_hook);
-        g_set_cursor_surface_hook = nullptr;
-    }
+    remove_hooks();
     if (g_state) {
         g_state->config_reloaded_listener.reset();
         if (g_state->timer && g_pEventLoopManager) {

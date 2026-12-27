@@ -92,7 +92,11 @@ case $1 in
               grep -v "^Plugin $(basename "$3" .so) " "$FAKE/loaded" > "$FAKE/loaded.tmp" 2>/dev/null || true
               mv -f "$FAKE/loaded.tmp" "$FAKE/loaded" ;;
       load)   [[ -e $FAKE/hyprctl-load-fail ]] && exit 1
-              echo "Plugin $(basename "$3" .so) by x:" >> "$FAKE/loaded" ;;
+              # Like Hyprland 0.57: a plugin that fails in PLUGIN_INIT prints an error that does not
+              # start with "error:", and hyprctl still exits 0. Success prints "ok".
+              if [[ -e $FAKE/hyprctl-load-error ]]; then cat "$FAKE/hyprctl-load-error"; exit 0; fi
+              echo "Plugin $(basename "$3" .so) by x:" >> "$FAKE/loaded"
+              echo ok ;;
     esac ;;
   reload) [[ -e $FAKE/hyprctl-reload-fail ]] && exit 1 ;;
 esac
@@ -553,6 +557,96 @@ EOF
   [[ $(makes) -eq 1 ]] || { cat "$FAKE/out"; return 1; }
 }
 check "local plugin: builds, stamps by source hash, loads at login, and rebuilds on change (#302)" local_plugin_build_stamp_and_rebuild
+
+# #484: hyprctl plugin load exits 0 even when the plugin fails in PLUGIN_INIT, so only "ok" counts.
+login_log() { echo "$FAKE/home/.local/state/demiarch/plugins-login.log"; }
+load_error_text='Plugin /x/demiarch-cursor.so could not be loaded: plugin crashed/threw in main: failed to hook CCursorManager::setCursorFromName'
+
+login_counts_ok_loads_as_loaded() {
+  fresh; plug build standard || return 1
+  : > "$FAKE/calls"; : > "$FAKE/loaded"
+  plug login || return 1
+  [[ $(grep -c '^Plugin ' "$FAKE/loaded") == 4 ]] || { cat "$FAKE/loaded"; return 1; }
+  called '^hyprctl reload' || { cat "$FAKE/calls"; return 1; }
+  ! called notify-send || { cat "$FAKE/calls"; return 1; }
+  ! grep -q 'failed to load' "$(login_log)" 2>/dev/null
+}
+
+login_detects_exit0_load_error() {
+  fresh; plug build standard || return 1
+  : > "$FAKE/calls"; : > "$FAKE/loaded"
+  printf '%s\n' "$load_error_text" > "$FAKE/hyprctl-load-error"
+  plug login || return 1
+  [[ $(grep -c '^hyprctl plugin load' "$FAKE/calls") == 4 ]] || { cat "$FAKE/calls"; return 1; }
+  # Not counted as loaded: nothing is loaded, so the config is not reloaded for plugin settings.
+  [[ ! -s $FAKE/loaded ]] || { cat "$FAKE/loaded"; return 1; }
+  ! called '^hyprctl reload' || { cat "$FAKE/calls"; return 1; }
+  called notify-send || { cat "$FAKE/calls"; return 1; }
+  grep -q 'Hyprland plugin hyprbars failed to load: .*plugin crashed/threw in main: failed to hook CCursorManager::setCursorFromName' "$(login_log)" \
+    || { cat "$(login_log)"; return 1; }
+  [[ $(grep -c 'failed to load' "$(login_log)") == 4 ]]
+}
+
+login_detects_nonzero_load_failure() {
+  fresh; plug build standard || return 1
+  : > "$FAKE/calls"; : > "$FAKE/loaded"
+  touch "$FAKE/hyprctl-load-fail"
+  plug login || return 1
+  [[ ! -s $FAKE/loaded ]] || { cat "$FAKE/loaded"; return 1; }
+  ! called '^hyprctl reload' || { cat "$FAKE/calls"; return 1; }
+  called notify-send || { cat "$FAKE/calls"; return 1; }
+  grep -q 'Hyprland plugin hyprbars failed to load: hyprctl exited 1' "$(login_log)" || { cat "$(login_log)"; return 1; }
+}
+
+reload_setup_484() {
+  fresh; plug build standard || return 1
+  printf 'Plugin hyprbars by Vaxry:\n' > "$FAKE/loaded"
+  sed -i '/^patch=/d' "$(data)/hyprbars.stamp"
+  : > "$FAKE/calls"
+}
+
+reload_counts_ok_load_as_reloaded() {
+  reload_setup_484
+  plug_env XDG_RUNTIME_DIR="$FAKE/run" HYPRLAND_INSTANCE_SIGNATURE=sig-live -- build standard || { cat "$FAKE/out"; return 1; }
+  called "^hyprctl plugin load $(data)/hyprbars.so$" || { cat "$FAKE/calls"; return 1; }
+  grep -q 'reloaded in running Hyprland: hyprbars' "$FAKE/out" || { cat "$FAKE/out"; return 1; }
+  ! grep -q 'could not reload' "$FAKE/out" || { cat "$FAKE/out"; return 1; }
+}
+
+reload_detects_exit0_load_error() {
+  reload_setup_484
+  printf '%s\n' "$load_error_text" > "$FAKE/hyprctl-load-error"
+  plug_env XDG_RUNTIME_DIR="$FAKE/run" HYPRLAND_INSTANCE_SIGNATURE=sig-live -- build standard || { cat "$FAKE/out"; return 1; }
+  called "^hyprctl plugin load $(data)/hyprbars.so$" || { cat "$FAKE/calls"; return 1; }
+  ! grep -q 'reloaded in running Hyprland' "$FAKE/out" || { cat "$FAKE/out"; return 1; }
+  ! called '^hyprctl reload$' || { cat "$FAKE/calls"; return 1; }
+  grep -q 'could not reload hyprbars' "$FAKE/out" || { cat "$FAKE/out"; return 1; }
+  grep -q 'Plugins: hyprbars did not load again: .*plugin crashed/threw in main: failed to hook' "$FAKE/out" || { cat "$FAKE/out"; return 1; }
+}
+
+reload_detects_nonzero_load_failure() {
+  reload_setup_484
+  touch "$FAKE/hyprctl-load-fail"
+  plug_env XDG_RUNTIME_DIR="$FAKE/run" HYPRLAND_INSTANCE_SIGNATURE=sig-live -- build standard || { cat "$FAKE/out"; return 1; }
+  ! grep -q 'reloaded in running Hyprland' "$FAKE/out" || { cat "$FAKE/out"; return 1; }
+  grep -q 'could not reload hyprbars' "$FAKE/out" || { cat "$FAKE/out"; return 1; }
+}
+
+cursor_plugin_avoids_dynamic_cursors_hooks() {
+  local src=$repo/desktops/shared/hypr/plugins/demiarch-cursor/src/main.cpp
+  [[ -f $src ]] || return 1
+  ! grep -Eq 'CCursorManager::setCursorFromName\b' <(grep -v '^[[:space:]]*//' "$src") || return 1
+  ! grep -Eq '&Pointer::Cursor::CCursorManager::setCursor(FromName|Surface)\b' "$src" || return 1
+  grep -q '&Render::IHyprRenderer::setCursorFromName' "$src" && grep -q '&Render::IHyprRenderer::setCursorSurface' "$src"
+}
+
+check "login: a plugin load that prints ok is counted as loaded (#484)" login_counts_ok_loads_as_loaded
+check "login: a plugin load that exits 0 with an error is skipped, logged, and not counted (#484)" login_detects_exit0_load_error
+check "login: a plugin load that exits non-zero is skipped, logged, and not counted (#484)" login_detects_nonzero_load_failure
+check "build: a live reload whose load prints ok is counted as reloaded (#484)" reload_counts_ok_load_as_reloaded
+check "build: a live reload whose load exits 0 with an error is reported as failed (#484)" reload_detects_exit0_load_error
+check "build: a live reload whose load exits non-zero is reported as failed (#484)" reload_detects_nonzero_load_failure
+check "demiarch-cursor: does not hook the CCursorManager functions dynamic-cursors hooks (#484)" cursor_plugin_avoids_dynamic_cursors_hooks
 
 echo
 echo "$passed passed, $failed failed"
