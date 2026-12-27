@@ -14,6 +14,7 @@
   cursor-settings.py install PATH [--json] install cursor themes from an archive or folder
   cursor-settings.py remove NAME           remove a user-installed cursor theme
   cursor-settings.py apply                 re-apply the saved theme to GTK, gsettings and Qt
+  cursor-settings.py pack ...              custom demiarch-cursor packs (cursor-settings.py pack --help)
 
 demiarch-cursor on/off, its size and morph duration, and the chosen theme and theme size are
 overrides in ~/.config/demiarch/hyprland-settings.json, the same store Settings -> Advanced
@@ -935,6 +936,26 @@ def run_gui():
             buttons.pack_start(folder_btn, False, False, 0)
             card.pack_start(buttons, False, False, 0)
 
+            # Card 4: custom demiarch-cursor packs (#519). Starts with the pack list and
+            # ends with import buttons, which differ from the theme radios above it.
+            card = self.card()
+            self.heading(
+                card,
+                "demiarch-cursor packs",
+                "Custom packs in ~/.config/demiarch/cursors. States a pack leaves out use the built-in shapes.",
+            )
+            self.pack_list = Gtk.ListBox()
+            self.pack_list.set_selection_mode(Gtk.SelectionMode.NONE)
+            card.pack_start(self.pack_list, False, False, 0)
+            pack_buttons = Gtk.Box(spacing=8)
+            pack_archive = Gtk.Button(label="Import pack archive...")
+            pack_archive.connect("clicked", self.on_pack_import, False)
+            pack_folder = Gtk.Button(label="Import pack folder...")
+            pack_folder.connect("clicked", self.on_pack_import, True)
+            pack_buttons.pack_start(pack_archive, False, False, 0)
+            pack_buttons.pack_start(pack_folder, False, False, 0)
+            card.pack_start(pack_buttons, False, False, 0)
+
             self.refresh()
             self.loading = False
             self.win.show_all()
@@ -1013,8 +1034,50 @@ def run_gui():
                     self.theme_list.add(row)
                     self.theme_rows.append((theme["name"], radio))
                 self.theme_list.show_all()
+                self.refresh_packs()
             finally:
                 self.loading = was
+
+        def refresh_packs(self):
+            sys.path.insert(0, HERE)
+            import cursor_packs
+
+            for child in self.pack_list.get_children():
+                self.pack_list.remove(child)
+            active = cursor_packs.active_pack()
+            entries = [{"name": "builtin", "valid": True, "states": [], "builtin": True}]
+            entries += cursor_packs.list_packs()
+            self.pack_rows = []
+            for pack in entries:
+                row = Gtk.ListBoxRow()
+                box = Gtk.Box(spacing=8)
+                box.set_border_width(4)
+                label = "Built-in shapes" if pack.get("builtin") else pack["name"]
+                radio = Gtk.RadioButton.new_with_label_from_widget(
+                    self.pack_rows[0][1] if self.pack_rows else None, label
+                )
+                radio.set_active(pack["name"] == active)
+                if not pack["valid"]:
+                    radio.set_sensitive(False)
+                radio.connect("toggled", self.on_pack, pack["name"])
+                box.pack_start(radio, True, True, 0)
+                if pack.get("builtin"):
+                    badge_text = "default"
+                elif pack["valid"]:
+                    badge_text = f"{len(pack['states'])} states"
+                else:
+                    badge_text = "invalid"
+                badge = Gtk.Label(label=badge_text)
+                dg.style(badge, "demiarch-badge")
+                box.pack_start(badge, False, False, 0)
+                if not pack.get("builtin"):
+                    remove = Gtk.Button(label="Remove")
+                    remove.connect("clicked", self.on_pack_remove, pack["name"])
+                    box.pack_end(remove, False, False, 0)
+                row.add(box)
+                self.pack_list.add(row)
+                self.pack_rows.append((pack["name"], radio))
+            self.pack_list.show_all()
 
         def _apply(self, setting, value):
             if self.loading:
@@ -1054,6 +1117,54 @@ def run_gui():
                 self.status(str(err), True)
             else:
                 self.status(f"Removed {name}")
+            self.refresh()
+
+        def on_pack(self, radio, name):
+            if self.loading or not radio.get_active():
+                return
+            sys.path.insert(0, HERE)
+            import cursor_packs
+
+            try:
+                cursor_packs.select_pack(name)
+            except (cursor_packs.PackError, OSError) as err:
+                self.status(str(err), True)
+            else:
+                self.status("Built-in shapes selected" if name == "builtin" else f"Selected pack {name}")
+            self.refresh()
+
+        def on_pack_remove(self, _button, name):
+            sys.path.insert(0, HERE)
+            import cursor_packs
+
+            try:
+                cursor_packs.remove_pack(name)
+            except (cursor_packs.PackError, OSError) as err:
+                self.status(str(err), True)
+            else:
+                self.status(f"Removed pack {name}")
+            self.refresh()
+
+        def on_pack_import(self, _button, folder):
+            sys.path.insert(0, HERE)
+            import cursor_packs
+
+            action = Gtk.FileChooserAction.SELECT_FOLDER if folder else Gtk.FileChooserAction.OPEN
+            dialog = Gtk.FileChooserDialog(
+                title="Import demiarch-cursor pack", transient_for=self.win, action=action
+            )
+            dialog.add_buttons("Cancel", Gtk.ResponseType.CANCEL, "Import", Gtk.ResponseType.OK)
+            response = dialog.run()
+            path = dialog.get_filename()
+            dialog.destroy()
+            if response != Gtk.ResponseType.OK or not path:
+                return
+            try:
+                result = cursor_packs.install_pack(path)
+            except (cursor_packs.PackError, OSError) as err:
+                self.status(str(err), True)
+            else:
+                self.status(f"Installed pack {result['name']}")
             self.refresh()
 
         def on_import(self, _button, folder):
@@ -1104,6 +1215,11 @@ def main(argv=None):
             return 1
         return 0
     cmd, rest = args[0], args[1:]
+    if cmd in ("pack", "packs"):
+        sys.path.insert(0, HERE)
+        import cursor_packs
+
+        return cursor_packs.main(rest)
     as_json = "--json" in rest
     rest = [a for a in rest if a != "--json"]
     try:

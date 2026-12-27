@@ -809,7 +809,7 @@ def gui_check(env):
                     walk(c)
 
         walk(win)
-        check("GTK3 window: three cards (demiarch-cursor, cursor theme, import)", len(cards) == 3, str(len(cards)))
+        check("GTK3 window: four cards (demiarch-cursor, cursor theme, import, demiarch-cursor packs)", len(cards) == 4, str(len(cards)))
         check("GTK3 window: one switch (demiarch-cursor on/off) and three spins (size, morph, theme size)", len(switches) == 1 and len(spins) == 3, f"{len(switches)} switches, {len(spins)} spins")
         check("GTK3 window: morph duration spin shows the saved default 330", any(s.get_value_as_int() == 330 for s in spins))
         labels = sorted(r.get_label() for r in radios)
@@ -822,7 +822,7 @@ def gui_check(env):
             detail.append((bottom, top))
             if set(bottom) & set(top):
                 ok = False
-        check("UI proximity: no identical controls at adjacent edges of neighboring cards", ok and len(cards) == 3, str(detail))
+        check("UI proximity: no identical controls at adjacent edges of neighboring cards", ok and len(cards) == 4, str(detail))
 
         # Changing the switch writes the shared store.
         if switches:
