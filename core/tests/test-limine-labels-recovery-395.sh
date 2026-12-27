@@ -376,5 +376,102 @@ check "a symlinked rescue helper is left alone" rescue_symlink_left_alone
 check "fresh install writes the rescue helper and drop-in, and still locks root" fresh_install_has_rescue
 check "Recovery flags are not duplicated on re-run" recovery_flags_not_duplicated
 
+
+# ───────────────────────────────────────────────────────────── Limine sub-entries ──
+# recovery_block: the /dA - Recovery entry and anything until the next top-level entry.
+recovery_block() {
+  awk '/^\/dA - Recovery$/ { on = 1; print; next } /^\/[^\/]/ { on = 0 } on' "$(conf)"
+}
+line_of() { grep -nxF -- "$1" "$(conf)" | head -1 | cut -d: -f1; }
+
+snapshots_under_fallback() {
+  local old_title=$1
+  existing
+  sed -i "s#^/Arch Linux (LTS fallback)\$#$old_title#" "$(conf)"
+  cat >> "$(conf)" <<'EOF'
+//Snapshots
+    protocol: linux
+    path: boot():/snap/vmlinuz-linux-lts
+    cmdline: root=UUID=snap rootflags=subvol=@snapshots rw
+    module_path: boot():/snap-ucode.img
+///snap1
+    cmdline: root=UUID=snap rw snapshot=1
+
+/Windows
+    protocol: efi
+    path: guid(1234):/EFI/Microsoft/Boot/bootmgfw.efi
+EOF
+  module || { cat "$FAKE/out"; return 1; }
+  # Snapshots stay under Fallback; Recovery comes after the whole sub-tree, before Windows.
+  (( $(line_of '/dA - Fallback') < $(line_of '//Snapshots') )) || { cat "$(conf)"; return 1; }
+  (( $(line_of '///snap1') < $(line_of '/dA - Recovery') )) || { cat "$(conf)"; return 1; }
+  (( $(line_of '/dA - Recovery') < $(line_of '/Windows') )) || { cat "$(conf)"; return 1; }
+  local rec
+  rec=$(recovery_block)
+  grep -qx '    cmdline: root=UUID=1234-abcd rootflags=subvol=@ rw quiet cryptdevice=UUID=cccc:crypt nomodeset systemd.unit=rescue.target' <<< "$rec" \
+    || { cat "$(conf)"; return 1; }
+  ! grep -q 'snap' <<< "$rec" || { cat "$(conf)"; return 1; }
+  ! grep -Eq '^[[:space:]]*/' <<< "$(tail -n +2 <<< "$rec")" || { cat "$(conf)"; return 1; }
+  grep -qx '    module_path: boot():/amd-ucode.img' <<< "$rec" || return 1
+  [[ $(grep -cx '/dA - Recovery' "$(conf)") == 1 ]] || return 1
+  cp "$(conf)" "$FAKE/before"
+  module || return 1
+  same_file "$FAKE/before" "$(conf)"
+}
+
+snapshots_under_new_fallback() { snapshots_under_fallback '/dA - Fallback'; }
+snapshots_under_old_fallback() { snapshots_under_fallback '/Arch Linux (LTS fallback)'; }
+
+fallback_as_subentry() {
+  fresh_machine
+  cat > "$(conf)" <<'EOF'
+timeout: 5
+
+/dA - Standard
+    protocol: linux
+    path: boot():/vmlinuz-linux
+    cmdline: root=UUID=1234-abcd rw
+
+/Other kernels
+//dA - Fallback
+    protocol: linux
+    path: boot():/vmlinuz-linux-lts
+    cmdline: root=UUID=1234-abcd rw fallback=1
+    module_path: boot():/ucode.img
+    module_path: boot():/initramfs-linux-lts.img
+///fallback child
+    cmdline: root=UUID=child rw
+//Sibling
+    protocol: linux
+    path: boot():/vmlinuz-linux-lts
+    cmdline: root=UUID=sibling rw
+    module_path: boot():/sibling.img
+
+/Windows
+    protocol: efi
+EOF
+  touch "$FAKE/root/boot/vmlinuz-linux-lts" "$FAKE/root/boot/initramfs-linux-lts.img"
+  module || { cat "$FAKE/out"; return 1; }
+  # Recovery is a top-level entry after the parent's whole sub-tree, before Windows.
+  (( $(line_of '//Sibling') < $(line_of '/dA - Recovery') )) || { cat "$(conf)"; return 1; }
+  (( $(line_of '/dA - Recovery') < $(line_of '/Windows') )) || { cat "$(conf)"; return 1; }
+  (( $(line_of '//dA - Fallback') < $(line_of '///fallback child') )) || return 1
+  (( $(line_of '///fallback child') < $(line_of '//Sibling') )) || return 1
+  local rec
+  rec=$(recovery_block)
+  grep -qx '    cmdline: root=UUID=1234-abcd rw fallback=1 nomodeset systemd.unit=rescue.target' <<< "$rec" \
+    || { cat "$(conf)"; return 1; }
+  grep -qx '    module_path: boot():/ucode.img' <<< "$rec" || return 1
+  ! grep -Eq 'child|sibling' <<< "$rec" || { cat "$(conf)"; return 1; }
+  ! grep -Eq '^[[:space:]]*/' <<< "$(tail -n +2 <<< "$rec")" || { cat "$(conf)"; return 1; }
+  cp "$(conf)" "$FAKE/before"
+  module || return 1
+  same_file "$FAKE/before" "$(conf)"
+}
+
+check "//Snapshots under /dA - Fallback: Recovery goes after the whole sub-tree, with Fallback's own cmdline" snapshots_under_new_fallback
+check "//Snapshots under /Arch Linux (LTS fallback): renamed, Recovery after the whole sub-tree" snapshots_under_old_fallback
+check "Fallback as a // sub-entry: Recovery goes after the parent top-level entry's sub-tree" fallback_as_subentry
+
 echo "$passed passed, $failed failed"
 (( failed == 0 ))

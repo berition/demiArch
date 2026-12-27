@@ -1205,9 +1205,10 @@ ROOT_UUID=$(blkid -s UUID -o value "$ROOT")
 MICROCODE_LINE=''
 # The fallback entry below uses the LTS kernel, for when an update leaves the main kernel
 # unable to boot. Limine starts the first entry, so /dA - Standard stays the default.
-# The recovery entry boots the LTS kernel into rescue mode (nomodeset, rescue.target), which
-# asks for the root password with sulogin. The root account stays locked, so no shell opens
-# without a password (issue #395).
+# The recovery entry boots the LTS kernel into rescue mode (nomodeset, rescue.target).
+# rescue.service runs demiarch-rescue-shell, which uses sulogin when root has a password, or
+# the password-authenticated user login when root is locked, so no shell opens without a
+# password (issue #395).
 # AMD processors: the IOMMU in passthrough mode, or the log fills with AMD-Vi
 # INVALID_DEVICE_REQUEST every few seconds on some boards. See kernel_cmdline_extra.
 KERNEL_EXTRA=$(kernel_cmdline_extra)

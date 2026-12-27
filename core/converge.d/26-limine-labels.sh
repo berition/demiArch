@@ -110,74 +110,97 @@ new=$(mktemp)
 trap 'rm -f "$new"' EXIT
 status=0
 awk -v images="$images_ready" '
-  function trim(t) { sub(/[[:space:]]+$/, "", t); return t }
-  function block_has(b, re,   i) {
-    for (i = start[b] + 1; i < start[b + 1]; i++) if (lines[i] ~ re) return 1
+  function trim(t) { sub(/^[[:space:]]+/, "", t); sub(/[[:space:]]+$/, "", t); return t }
+  # Header lines: optional indent, then one or more slashes. Depth is the slash count.
+  function is_header(line) { return line ~ /^[[:space:]]*\// }
+  function depth(line,   t) { t = line; sub(/^[[:space:]]*/, "", t); match(t, /^\/+/); return RLENGTH }
+  function name_of(line,   t) { t = trim(line); sub(/^\/+/, "", t); return trim(t) }
+  function prefix_of(line,   t, ind) { ind = line; sub(/[^[:space:]].*$/, "", ind); t = line; sub(/^[[:space:]]*/, "", t); match(t, /^\/+/); return ind substr(t, 1, RLENGTH) }
+  # own_end(e): last line of entry e before any following header (child, sibling or next entry).
+  function own_end(e) { return (e < entries ? hstart[e + 1] : n + 1) - 1 }
+  function own_has(e, re,   i) {
+    for (i = hstart[e] + 1; i <= own_end(e); i++) if (lines[i] ~ re) return 1
+    return 0
+  }
+  function top_of(e,   k) {
+    for (k = e; k >= 1; k--) if (hdepth[k] == 1) return k
     return 0
   }
   { lines[NR] = $0 }
   END {
     n = NR
-    count = 0
-    start[1] = n + 1
+    entries = 0; count = 0
     for (i = 1; i <= n; i++) {
-      if (lines[i] ~ /^\//) { count++; start[count] = i; titles[count] = trim(lines[i]) }
+      if (!is_header(lines[i])) continue
+      entries++; hstart[entries] = i; hdepth[entries] = depth(lines[i]); hname[entries] = name_of(lines[i])
+      if (hdepth[entries] == 1) { count++; tstart[count] = i; tend_entry[count] = entries }
     }
-    start[count + 1] = n + 1
-    if (count == 0) exit 3
+    if (entries == 0) exit 3
+    # Top-level block c runs from its header to the line before the next top-level header.
+    for (c = 1; c <= count; c++) tnext[c] = (c < count ? tstart[c + 1] : n + 1)
 
     has_standard = 0; has_fallback_title = 0; has_recovery = 0
-    for (b = 1; b <= count; b++) {
-      if (titles[b] == "/dA - Standard") has_standard = 1
-      if (titles[b] == "/dA - Fallback") has_fallback_title = 1
-      if (titles[b] == "/dA - Recovery") has_recovery = 1
+    for (e = 1; e <= entries; e++) {
+      if (hname[e] == "dA - Standard") has_standard = 1
+      if (hname[e] == "dA - Fallback") has_fallback_title = 1
+      if (hname[e] == "dA - Recovery") has_recovery = 1
     }
 
     standard = 0; fallback = 0; custom_lts = 0
-    for (b = 1; b <= count; b++) {
-      t = titles[b]
-      if (!standard && (t == "/dA - Standard" || (t == "/Arch Linux" && !has_standard))) standard = b
-      if (!fallback && (t == "/dA - Fallback" || (t == "/Arch Linux (LTS fallback)" && !has_fallback_title)))
-        fallback = b
-      if (!custom_lts && t != "/dA - Recovery" && block_has(b, "^[[:space:]]*path:.*vmlinuz-linux-lts[[:space:]]*$"))
-        custom_lts = b
+    for (e = 1; e <= entries; e++) {
+      nm = hname[e]
+      if (!standard && (nm == "dA - Standard" || (nm == "Arch Linux" && !has_standard))) standard = e
+      if (!fallback && (nm == "dA - Fallback" || (nm == "Arch Linux (LTS fallback)" && !has_fallback_title)))
+        fallback = e
+      if (!custom_lts && nm != "dA - Recovery" && own_has(e, "^[[:space:]]*path:.*vmlinuz-linux-lts[[:space:]]*$"))
+        custom_lts = e
     }
-    for (b = 1; b <= count && !standard; b++)
-      if (block_has(b, "^[[:space:]]*path:.*[/]vmlinuz-linux[[:space:]]*$")) standard = b
+    for (e = 1; e <= entries && !standard; e++)
+      if (own_has(e, "^[[:space:]]*path:.*[/]vmlinuz-linux[[:space:]]*$")) standard = e
     if (!fallback) fallback = custom_lts
 
-    source = fallback ? fallback : standard
-    add_recovery = (!has_recovery && images == 1 && source && block_has(source, "^[[:space:]]*cmdline:"))
-    if (!fallback) add_recovery = 0
+    add_recovery = (!has_recovery && images == 1 && fallback && own_has(fallback, "^[[:space:]]*cmdline:"))
+    insert_after = 0
+    if (add_recovery) {
+      parent = top_of(fallback)
+      if (!parent) add_recovery = 0
+      else for (c = 1; c <= count; c++) if (tend_entry[c] == parent) insert_after = c
+    }
 
     changed = 0
-    for (i = 1; i < start[1]; i++) print lines[i]
-    for (b = 1; b <= count; b++) {
-      t = titles[b]
-      head = lines[start[b]]
-      if (t == "/Arch Linux" && !has_standard) { head = "/dA - Standard"; changed = 1 }
-      else if (t == "/Arch Linux (LTS fallback)" && !has_fallback_title) { head = "/dA - Fallback"; changed = 1 }
-      print head
-      last = start[b + 1] - 1
-      if (add_recovery && b == fallback) {
-        while (last > start[b] && lines[last] ~ /^[[:space:]]*$/) last--
+    first = (count ? tstart[1] : n + 1)
+    for (i = 1; i < first; i++) print lines[i]
+    for (c = 1; c <= count; c++) {
+      # Print the top-level block, renaming known labels at any depth.
+      last = tnext[c] - 1
+      if (add_recovery && c == insert_after)
+        while (last > tstart[c] && lines[last] ~ /^[[:space:]]*$/) last--
+      for (i = tstart[c]; i <= last; i++) {
+        line = lines[i]
+        if (is_header(line)) {
+          nm = name_of(line)
+          if (nm == "Arch Linux" && !has_standard) { line = prefix_of(line) "dA - Standard"; changed = 1 }
+          else if (nm == "Arch Linux (LTS fallback)" && !has_fallback_title) { line = prefix_of(line) "dA - Fallback"; changed = 1 }
+        }
+        print line
       }
-      for (i = start[b] + 1; i <= last; i++) print lines[i]
-      if (add_recovery && b == fallback) {
+      if (add_recovery && c == insert_after) {
         print ""
-        print_recovery(b)
-        if (start[b + 1] <= n) print ""
+        print_recovery(fallback)
+        if (tnext[c] <= n) print ""
         changed = 1
       }
     }
     exit changed ? 0 : 3
   }
-  function print_recovery(b,   i, cmdline, indent, opts, k, words, w, j, has, out) {
+  function print_recovery(e,   i, cmdline, indent, opts, k, words, j, has, out, stop) {
+    stop = own_end(e)
     cmdline = ""
-    for (i = start[b] + 1; i < start[b + 1]; i++)
+    for (i = hstart[e] + 1; i <= stop; i++)
       if (cmdline == "" && lines[i] ~ /^[[:space:]]*cmdline:/) cmdline = lines[i]
     indent = cmdline
     sub(/cmdline:.*/, "", indent)
+    if (indent == "" && cmdline ~ /^cmdline:/) indent = "    "
     out = cmdline
     sub(/[[:space:]]+$/, "", out)
     split("nomodeset systemd.unit=rescue.target", opts, " ")
@@ -191,7 +214,7 @@ awk -v images="$images_ready" '
     print indent "protocol: linux"
     print indent "path: boot():/vmlinuz-linux-lts"
     print out
-    for (i = start[b] + 1; i < start[b + 1]; i++) {
+    for (i = hstart[e] + 1; i <= stop; i++) {
       if (lines[i] ~ /^[[:space:]]*module_path:/ && lines[i] !~ /initramfs-[^[:space:]\/]*\.img[[:space:]]*$/)
         print lines[i]
     }
