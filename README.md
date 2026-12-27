@@ -160,7 +160,7 @@ their screen corner, with the selected row filled in your wallpaper accent.
 [matugen](https://github.com/InioX/matugen) builds a palette from the
 current wallpaper and applies it across the desktop: Hyprland, the bar, the
 GTK3 menus and settings windows, notifications, Ghostty, btop, and more.
-Press `Super+Alt+B` for the next wallpaper in `~/Pictures/wallpapers`, or
+Press `Super+Alt+B` for the next wallpaper in `~/Pictures/Wallpapers`, or
 `Super+Alt+C` to take colors from what is on the screen. With no wallpapers
 of your own, the default `dA` wallpaper is shown and the colors come from
 it.
@@ -170,7 +170,7 @@ The **Wallpaper Manager** is a thumbnail gallery for pictures and videos
 rotate, and import new ones by adding files or dropping them onto the
 window. The top bar has a global **On / Custom / Off** control: On rotates
 every wallpaper, Custom rotates only the ones switched on, and Off shows
-the default `dA` wallpaper. Subfolders of `~/Pictures/wallpapers` show up
+the default `dA` wallpaper. Subfolders of `~/Pictures/Wallpapers` show up
 as folders; create, rename, and delete them in the window, and use
 **Move** to put a wallpaper in a folder. `wallpaper-manager.sh mode`,
 `status`, `folders`, and `move` do the same from a terminal.

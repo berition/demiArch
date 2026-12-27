@@ -38,8 +38,8 @@
 #   switched on in custom mode stay in their folder; enabled/ gets a symlink to them.
 #
 # Rotation pattern:
-#   - Library folder: ~/Pictures/wallpapers (override with WALLPAPER_DIR or DIR argument)
-#   - Rotation folder: ~/Pictures/wallpapers/enabled
+#   - Library folder: ~/Pictures/Wallpapers (override with WALLPAPER_DIR or DIR argument)
+#   - Rotation folder: ~/Pictures/Wallpapers/enabled
 #   Toggled-on wallpapers live in enabled/ and are rotated by wallpaper.sh. Toggled-off wallpapers
 #   stay in the library folder without ever being deleted. Supports images (png, jpg, jpeg, webp)
 #   and videos (mp4, mov, webm, mkv).
@@ -47,7 +47,7 @@ set -uo pipefail
 
 here=$(dirname "$(readlink -f "$0")")
 pictures=${XDG_PICTURES_DIR:-$HOME/Pictures}
-folder=${WALLPAPER_DIR:-$pictures/wallpapers}
+folder=${WALLPAPER_DIR:-$pictures/Wallpapers}
 folder=${folder%/}
 [[ -n $folder ]] || folder=/
 state=${XDG_STATE_HOME:-$HOME/.local/state}/demiarch
@@ -863,6 +863,12 @@ for a in "$@"; do
   if [[ $a == --dry-run ]]; then dry_run=1; else args+=("$a"); fi
 done
 set -- "${args[@]}"
+
+# Move an older ~/Pictures/wallpapers library to ~/Pictures/Wallpapers first (#457), except on
+# a dry run, which changes nothing.
+if (( ! dry_run )) && [[ -f $here/wallpaper.sh ]]; then
+  bash "$here/wallpaper.sh" migrate >/dev/null 2>&1 || true
+fi
 
 case ${1:-menu} in
   menu)    [[ -n ${2:-} ]] && set_folder "$2"; interactive ;;

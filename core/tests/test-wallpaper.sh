@@ -24,7 +24,7 @@ check() {
   fi
 }
 
-mkdir -p "$work/bin" "$work/mock" "$work/hypr" "$work/home/.config/hypr/wallpapers" "$work/home/Pictures/wallpapers" "$work/run"
+mkdir -p "$work/bin" "$work/mock" "$work/hypr" "$work/home/.config/hypr/wallpapers" "$work/home/Pictures/Wallpapers" "$work/run"
 cp "$shared/hypr/wallpaper.sh" "$shared/hypr/wallpaper-manager.sh" "$shared/hypr/wallpaper-manager.py" "$shared/hypr/demiarch_gtk.py" "$work/hypr/"
 cp "$shared/wallpapers/demiarch-default.jpg" "$work/home/.config/hypr/wallpapers/demiarch-default.jpg"
 cat > "$work/hypr/rofi-backdrop.sh" <<'MOCK'
@@ -109,7 +109,7 @@ export PYTHONDONTWRITEBYTECODE=1
 
 wm=$work/hypr/wallpaper-manager.sh
 wp=$work/hypr/wallpaper.sh
-lib=$HOME/Pictures/wallpapers
+lib=$HOME/Pictures/Wallpapers
 
 reset_mock() {
   : > "$MOCK/log"

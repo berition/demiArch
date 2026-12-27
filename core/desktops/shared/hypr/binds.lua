@@ -41,7 +41,7 @@ hl.bind("Print", hl.dsp.exec_cmd(hypr .. "screenshot.sh"))
 hl.bind("SUPER + SHIFT + S", hl.dsp.exec_cmd(hypr .. "screenshot.sh"))
 hl.bind("SUPER + ALT + S", hl.dsp.exec_cmd(hypr .. "screenshot.sh"))
 
--- Wallpaper (berition's Super+Alt+B): the next one from ~/Pictures/wallpapers, and the
+-- Wallpaper (berition's Super+Alt+B): the next one from ~/Pictures/Wallpapers, and the
 -- desktop recolors to match. Super+Alt+C takes the colors from what is on the screen.
 hl.bind("SUPER + ALT + B", hl.dsp.exec_cmd(hypr .. "wallpaper.sh next"))
 hl.bind("SUPER + ALT + C", hl.dsp.exec_cmd(hypr .. "wallpaper.sh screen"))

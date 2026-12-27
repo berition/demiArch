@@ -1180,6 +1180,30 @@ desktop_grok_bot_setup() {
   return 0
 }
 
+# desktop_wallpaper_dir_migrate HOME: run "wallpaper.sh migrate" from this toolbox as the
+# account (#457). A dry run only says what it would do. Pictures is the account's
+# XDG_PICTURES_DIR when this runs as that account, otherwise HOME/Pictures.
+desktop_wallpaper_dir_migrate() {
+  local home=$1 script=$DEMIARCH_ROOT/desktops/shared/hypr/wallpaper.sh pics
+  [[ -f $script ]] || return 0
+  pics=${XDG_PICTURES_DIR:-$home/Pictures}
+  [[ $EUID -eq 0 ]] && pics=$home/Pictures
+  if [[ -n ${DEMIARCH_DRY_RUN:-} ]]; then
+    if [[ -d $pics/wallpapers || -L $pics/wallpapers ]]; then
+      echo "would move $pics/wallpapers to $pics/Wallpapers"
+    fi
+    return 0
+  fi
+  [[ -d $home ]] || return 0
+  user_home_guard "$pics"
+  if [[ $EUID -eq 0 ]]; then
+    user_home_as_account "$home/Pictures" env -u XDG_PICTURES_DIR -u XDG_STATE_HOME \
+      bash "$script" migrate >/dev/null 2>&1 || warn "could not move $pics/wallpapers to $pics/Wallpapers"
+  else
+    HOME=$home bash "$script" migrate >/dev/null 2>&1 || warn "could not move $pics/wallpapers to $pics/Wallpapers"
+  fi
+}
+
 # desktop_colors_setup: what the matugen module runs. The color files matugen rewrites are the
 # account's own (real files, not links into the toolbox), so the first copy comes from the
 # toolbox here, berition's palette, and only when there is none yet.
@@ -1208,8 +1232,11 @@ desktop_colors_setup() {
   elif ! grep -q 'include[[:space:]]\+matugen.conf' "$dst"; then
     echo "your kitty.conf has no 'include matugen.conf' line, so kitty keeps its own colors"
   fi
+  # Existing installs keep their library in ~/Pictures/wallpapers: move it, and the saved
+  # wallpaper paths, to ~/Pictures/Wallpapers before the new folder is made (#457).
+  desktop_wallpaper_dir_migrate "$home"
   if [[ -z ${DEMIARCH_DRY_RUN:-} ]]; then
-    ensure_user_dir "${XDG_PICTURES_DIR:-$home/Pictures}/wallpapers"
+    ensure_user_dir "${XDG_PICTURES_DIR:-$home/Pictures}/Wallpapers"
     ensure_user_dir "$home/.local/state/demiarch"
     # matugen writes the GTK colors here, and does not make the folders itself.
     ensure_user_dir "$home/.config/gtk-4.0"
