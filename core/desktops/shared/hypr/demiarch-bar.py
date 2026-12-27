@@ -3187,6 +3187,71 @@ def compute_preview_position(card_local_x, card_w, preview_w, monitor_w, bar_hei
     return (margin_left, margin_bottom)
 
 
+# Widest text line in the hover preview title (#472). Matches the widest taskbar card, so a
+# long title wraps onto more lines instead of being cut off shorter than the card.
+PREVIEW_TITLE_MAX_WIDTH_PX = int(TASKBAR_CARD_MAX_OUTER_PX)
+# Gap kept between the hover preview and the left/right monitor edges.
+PREVIEW_EDGE_MARGIN_PX = 4
+# .demiarch-preview-box horizontal padding (12px each side) plus the 1px window border.
+PREVIEW_BOX_CHROME_PX = 26
+
+
+def preview_title_width_cap(monitor_w, max_px=PREVIEW_TITLE_MAX_WIDTH_PX):
+    """Widest hover preview title line in pixels, kept inside the monitor (#472)."""
+    mon_w = max(1, int(monitor_w or 1920))
+    room = mon_w - 2 * PREVIEW_EDGE_MARGIN_PX - PREVIEW_BOX_CHROME_PX
+    return max(1, min(int(max_px), room))
+
+
+def fit_preview_title_label(label, title, max_width_px):
+    """Show the full hover preview title, wrapping long titles within max_width_px (#472).
+
+    Returns the title line width the label asks for, in pixels.
+    """
+    from gi.repository import Pango
+
+    cap = max(1, int(max_width_px))
+    label.set_ellipsize(Pango.EllipsizeMode.NONE)
+    label.set_line_wrap(True)
+    label.set_line_wrap_mode(Pango.WrapMode.WORD_CHAR)
+    label.set_text(title)
+    natural = label.create_pango_layout(title).get_pixel_extents()[1].width
+    zero = label.create_pango_layout("0").get_pixel_extents()[1].width or 1
+    # max-width-chars counts digit widths and caps the natural width, so the popup's preferred
+    # width (used to place it) matches the wrapped width. The pixel request keeps titles that
+    # fit on one line from wrapping at the label's narrower minimum width.
+    label.set_max_width_chars(max(1, cap // zero))
+    label.set_size_request(max(1, min(int(natural), cap)), -1)
+    return max(1, min(int(natural), cap))
+
+
+def clamp_preview_origin(
+    card_x,
+    card_y,
+    card_w,
+    preview_w,
+    preview_h,
+    mon_x,
+    mon_y,
+    mon_w,
+    gap=8,
+    margin=PREVIEW_EDGE_MARGIN_PX,
+):
+    """Top-left screen position for a hover preview above its card, kept on the monitor (#472).
+
+    A preview taller than the space above the card stops at the top monitor edge.
+    """
+    mon_x = int(mon_x)
+    mon_w = max(1, int(mon_w or 1920))
+    pw = max(1, int(preview_w))
+    raw_x = int(round(float(card_x) + (float(card_w) - float(pw)) / 2.0))
+    left = mon_x + int(margin)
+    right = max(left, mon_x + mon_w - pw - int(margin))
+    px = max(left, min(right, raw_x))
+    py = max(int(mon_y), int(card_y) - max(1, int(preview_h)) - max(0, int(gap)))
+    return (px, py)
+
+
 class CoalescingBackgroundWorker:
     """Runs a blocking fetch function on a daemon thread and coalesces overlapping requests."""
 
@@ -5899,8 +5964,6 @@ def run_bar_daemon():
                 box.get_style_context().add_class("demiarch-preview-box")
                 t_lbl = Gtk.Label(xalign=0.0)
                 t_lbl.get_style_context().add_class("demiarch-preview-title")
-                t_lbl.set_max_width_chars(44)
-                t_lbl.set_ellipsize(3)
                 m_lbl = Gtk.Label(xalign=0.0)
                 m_lbl.get_style_context().add_class("demiarch-preview-meta")
                 box.pack_start(t_lbl, False, False, 0)
@@ -5913,15 +5976,22 @@ def run_bar_daemon():
             cls = (client.get("class") or "").strip()
             ws_id = (client.get("workspace") or {}).get("id", "")
             status = "minimized" if is_window_minimized(client) else f"workspace {ws_id}"
-            self._preview_win._title_lbl.set_text(title)
-            self._preview_win._meta_lbl.set_text(f"{cls} · {status}" if cls else status)
             mon = getattr(bot_w, "_monitor", None)
-            mon_w = 1920
+            mon_x, mon_y, mon_w = 0, 0, 1920
             if mon is not None and hasattr(mon, "get_geometry"):
                 try:
-                    mon_w = int(mon.get_geometry().width) or 1920
+                    geo = mon.get_geometry()
+                    mon_x, mon_y = int(geo.x), int(geo.y)
+                    mon_w = int(geo.width) or 1920
                 except Exception:
-                    mon_w = 1920
+                    mon_x, mon_y, mon_w = 0, 0, 1920
+            # Full title, wrapped within the card width instead of ellipsized (#472).
+            fit_preview_title_label(
+                self._preview_win._title_lbl, title, preview_title_width_cap(mon_w)
+            )
+            self._preview_win._meta_lbl.set_text(f"{cls} · {status}" if cls else status)
+            # The preview window is reused; let it shrink again after a long title.
+            self._preview_win.resize(1, 1)
             local_rect = self._window_rect_for_widget(bot_w, card_widget)
             if getattr(self._preview_win, "_use_layer_shell", False):
                 if mon is not None:
@@ -5939,9 +6009,12 @@ def run_bar_daemon():
                 rect = self._screen_rect_for_widget(bot_w, card_widget)
                 self._preview_win.show_all()
                 if rect:
-                    pw_w, pw_h = self._preview_win.get_size()
-                    px = max(0, int(rect[0] + (rect[2] - pw_w) / 2))
-                    py = max(0, int(rect[1] - pw_h - 8))
+                    _min_req, nat_req = self._preview_win.get_preferred_size()
+                    pw_w = max(nat_req.width, 120)
+                    pw_h = max(1, nat_req.height)
+                    px, py = clamp_preview_origin(
+                        rect[0], rect[1], rect[2], pw_w, pw_h, mon_x, mon_y, mon_w, gap=8
+                    )
                     self._preview_win.move(px, py)
 
         def _schedule_hide_hover_preview(self):
