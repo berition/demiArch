@@ -637,6 +637,30 @@ live_show_handoff() {
   live_show_steps "Getting demiArch"     "Downloading and unpacking the selected demiArch release. The installer opens by itself when that is done. Nothing on this computer is changed yet."
 }
 
+# live_report_installer_failure CAPTURED RC: keep a failed install.sh's output on screen.
+# The exit menu redraws the full-screen pages, which would otherwise replace the error
+# straight away (#444). When the output was captured to the install log (CAPTURED=1), its
+# tail is printed first. Then wait for Enter, but only when the full-screen pages are in
+# use; plain output stays on screen by itself. Does nothing when RC is 0.
+live_report_installer_failure() {
+  local captured=$1 rc=$2 answer='' pause_in
+  (( rc != 0 )) || return 0
+  (( LIVE_PLAIN )) && return 0
+  live_ui_leave
+  printf '\nThe installer stopped (exit status %s).\n' "$rc" >&2
+  if (( captured )) && [[ -s $LIVE_INSTALL_LOG ]]; then
+    printf 'Last lines of %s:\n' "$LIVE_INSTALL_LOG" >&2
+    tail -n 20 "$LIVE_INSTALL_LOG" \
+      | sed -E 's/\x1b\[[0-9;?]*[A-Za-z]//g' >&2 || true
+  fi
+  printf 'Press Enter to continue. ' >&2
+  pause_in=${DEMIARCH_TUI_IN:-/dev/tty}
+  if [[ -r $pause_in ]]; then
+    IFS= read -r answer < "$pause_in" || true
+  fi
+  printf '\n' >&2
+}
+
 # live_run_installer: hand the screen to install.sh. 0 only when it ran to the end.
 #
 # On the full-screen pages the screen is not given back here: install.sh prints its download
@@ -645,7 +669,8 @@ live_show_handoff() {
 # install.sh's own output goes to the install log so it cannot draw over the pages. When the
 # installer asked for plain text, the screen is given back first, as before.
 live_run_installer() {
-  local keep_tui=0
+  local keep_tui=0 pages_in_use=0
+  (( LIVE_TUI )) && pages_in_use=1
   if (( LIVE_TUI )) && ! live_installer_plain; then
     keep_tui=1
     live_show_handoff
@@ -674,6 +699,9 @@ live_run_installer() {
     bash "$LIVE_INSTALLER" "${run_args[@]}" || rc=$?
   fi
   live_log "installer ended with $rc"
+  if (( rc != 0 && pages_in_use )); then
+    live_report_installer_failure "$keep_tui" "$rc"
+  fi
   (( rc == 0 )) && grep -q 'All done\. Remove the USB stick' "$LIVE_INSTALL_LOG" 2>/dev/null \
     && return 0
   return 10

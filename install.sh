@@ -142,6 +142,29 @@ EOF
     printf '%s' "$tag"
   }
 
+  # confirm_unverified LABEL: ask before installing a download that has no published
+  # checksum (#444). Only asks when someone is at the terminal: the prompt goes to a
+  # terminal on standard output or standard error, and the answer is read from
+  # DEMIARCH_BOOTSTRAP_IN or /dev/tty, as --choose does. Default is No. Returns 0 only
+  # for y or yes; anything else, end of input, or no terminal returns 1.
+  confirm_unverified() {
+    local label=$1 answer='' prompt_in=${DEMIARCH_BOOTSTRAP_IN:-/dev/tty}
+    if [[ -z ${DEMIARCH_BOOTSTRAP_IN:-} ]]; then
+      [[ -t 1 || -t 2 ]] || return 1
+    fi
+    { exec 3< "$prompt_in"; } 2>/dev/null || return 1
+    warn "$label has no published checksum, so it can't be verified."
+    printf 'Install it anyway? [y/N] ' >&2
+    IFS= read -r -u 3 answer || answer=''
+    exec 3<&-
+    answer=${answer#"${answer%%[![:space:]]*}"}
+    answer=${answer%"${answer##*[![:space:]]}"}
+    case ${answer,,} in
+      y|yes) return 0 ;;
+    esac
+    return 1
+  }
+
   local dry_run=${DEMIARCH_DRY_RUN:-}
   [[ $dry_run == 0 ]] && dry_run=''
   local channel=${DEMIARCH_CHANNEL:-}
@@ -344,6 +367,8 @@ $actual_sha256. Nothing was changed."
     warn "checksum not verified (unverified download allowed on purpose); sha256 is $actual_sha256"
   elif [[ -n ${DEMIARCH_TARBALL_URL:-} ]]; then
     die "no SHA-256 is pinned for this download, so it can't be verified. Nothing was changed."
+  elif confirm_unverified "$target_label"; then
+    warn "checksum not verified (unverified download confirmed); sha256 is $actual_sha256"
   else
     die "$target_label has no published checksum, so it can't be verified. To install it \
 anyway, opt in with --allow-unverified or DEMIARCH_ALLOW_UNVERIFIED=1. Nothing was changed."

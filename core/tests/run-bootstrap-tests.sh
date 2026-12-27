@@ -189,5 +189,149 @@ check "core/install.sh refuses invalid --channel" nonzero \
   'is not a valid channel name' \
   bash "$repository_directory/core/install.sh" --channel 'bad/name' --dry-run
 
+# Interactive confirmation for an unverified target (#444). A pseudo-terminal stands in for
+# the terminal, so /dev/tty can be opened and the prompt is shown. The answer is typed once
+# the prompt appears; the special value EOF sends end-of-input instead.
+pty_bootstrap() {
+  local answer=$1; shift
+  python3 - "$answer" "$bootstrap" "$@" <<'PY'
+import os, pty, select, sys, time
+answer, bootstrap, *args = sys.argv[1:]
+pid, fd = pty.fork()
+if pid == 0:
+    os.execvp("bash", ["bash", bootstrap, *args])
+out = b""
+sent = False
+deadline = time.time() + 60
+status = None
+while time.time() < deadline:
+    ready, _, _ = select.select([fd], [], [], 0.5)
+    if ready:
+        try:
+            chunk = os.read(fd, 4096)
+        except OSError:
+            chunk = b""
+        if not chunk:
+            break
+        out += chunk
+        if not sent and b"[y/N]" in out:
+            sent = True
+            os.write(fd, b"\x04" if answer == "EOF" else answer.encode() + b"\n")
+    done, waited = os.waitpid(pid, os.WNOHANG)
+    if done:
+        status = waited
+        break
+else:
+    os.kill(pid, 9)
+    sys.stdout.write(out.decode(errors="replace"))
+    sys.exit(124)
+while True:
+    ready, _, _ = select.select([fd], [], [], 0.2)
+    if not ready:
+        break
+    try:
+        chunk = os.read(fd, 4096)
+    except OSError:
+        break
+    if not chunk:
+        break
+    out += chunk
+if status is None:
+    _, status = os.waitpid(pid, 0)
+sys.stdout.write(out.decode(errors="replace"))
+sys.exit(os.waitstatus_to_exitcode(status))
+PY
+}
+
+# pty_check NAME EXPECTED(zero|nonzero) PATTERN ANSWER [ENV=VALUE...]: run the bootstrap on a
+# pseudo-terminal with --channel staging --dry-run plus any extra options, typing ANSWER.
+pty_check() {
+  local name=$1 expected_status=$2 pattern=$3 answer=$4; shift 4
+  local output=$work_directory/pty-output status=0
+  local -a extra=()
+  local arg
+  for arg in "$@"; do
+    [[ $arg == --* ]] && extra+=("$arg")
+  done
+  local -a envs=()
+  for arg in "$@"; do
+    [[ $arg == --* ]] || envs+=("$arg")
+  done
+  env DEMIARCH_SYSROOT="$fixture_root" DEMIARCH_VIRT=kvm DEMIARCH_DISKS=/dev/vda \
+    DEMIARCH_HOSTNAME=test-machine DEMIARCH_USER=tester DEMIARCH_TIMEZONE=UTC \
+    DEMIARCH_LOCALE=en_US.UTF-8 DEMIARCH_KEYMAP=us DEMIARCH_REPO_URL="$fake_repo_url" \
+    "${envs[@]}" bash -c 'pty_bootstrap "$@"' _ "$answer" --channel staging --dry-run "${extra[@]}" \
+    > "$output" 2>&1 < /dev/null || status=$?
+  sed -i 's/\x1b\[[0-9;]*m//g' "$output"
+  local problem=''
+  if [[ $expected_status == zero ]] && (( status != 0 )); then problem="exited $status"; fi
+  if [[ $expected_status == nonzero ]] && (( status == 0 )); then problem="exited 0"; fi
+  grep -qE -- "$pattern" "$output" || problem="${problem:+$problem; }missing /$pattern/"
+  if [[ -n $problem ]]; then
+    echo "FAIL $name: $problem"; sed 's/^/    | /' "$output" | tail -n 15
+    failed=$(( failed + 1 ))
+  else
+    echo "ok   $name"; passed=$(( passed + 1 ))
+  fi
+}
+
+if command -v python3 > /dev/null; then
+  export -f pty_bootstrap
+  export bootstrap
+  pty_check "terminal: --channel staging prompts and y continues" zero \
+    'unverified download confirmed' y
+  pty_check "terminal: --channel staging prompts and yes continues" zero \
+    'unverified download confirmed' YES
+  pty_check "terminal: --channel staging n refuses" nonzero \
+    "can't be verified" n
+  pty_check "terminal: --channel staging empty answer defaults to No" nonzero \
+    "can't be verified" ''
+  pty_check "terminal: --channel staging end of input defaults to No" nonzero \
+    "can't be verified" EOF
+  pty_check "terminal: --allow-unverified skips the prompt" zero \
+    'allowed on purpose' '' --allow-unverified
+  pty_check "terminal: DEMIARCH_ALLOW_UNVERIFIED=1 skips the prompt" zero \
+    'allowed on purpose' '' DEMIARCH_ALLOW_UNVERIFIED=1
+  # The allowed cases must not have asked.
+  for allowed_case in --allow-unverified DEMIARCH_ALLOW_UNVERIFIED=1; do
+    output=$work_directory/pty-output status=0
+    if [[ $allowed_case == --* ]]; then
+      env DEMIARCH_SYSROOT="$fixture_root" DEMIARCH_VIRT=kvm DEMIARCH_DISKS=/dev/vda \
+        DEMIARCH_HOSTNAME=test-machine DEMIARCH_USER=tester DEMIARCH_TIMEZONE=UTC \
+        DEMIARCH_LOCALE=en_US.UTF-8 DEMIARCH_KEYMAP=us DEMIARCH_REPO_URL="$fake_repo_url" \
+        bash -c 'pty_bootstrap "$@"' _ '' --channel staging --dry-run \
+        "$allowed_case" > "$output" 2>&1 < /dev/null || status=$?
+    else
+      env DEMIARCH_SYSROOT="$fixture_root" DEMIARCH_VIRT=kvm DEMIARCH_DISKS=/dev/vda \
+        DEMIARCH_HOSTNAME=test-machine DEMIARCH_USER=tester DEMIARCH_TIMEZONE=UTC \
+        DEMIARCH_LOCALE=en_US.UTF-8 DEMIARCH_KEYMAP=us DEMIARCH_REPO_URL="$fake_repo_url" \
+        "$allowed_case" bash -c 'pty_bootstrap "$@"' _ '' \
+        --channel staging --dry-run > "$output" 2>&1 < /dev/null || status=$?
+    fi
+    if (( status == 0 )) && ! grep -qF '[y/N]' "$output"; then
+      echo "ok   terminal: $allowed_case does not show the prompt"; passed=$(( passed + 1 ))
+    else
+      echo "FAIL terminal: $allowed_case does not show the prompt (exit $status)"
+      sed 's/^/    | /' "$output" | tail -n 15
+      failed=$(( failed + 1 ))
+    fi
+  done
+else
+  echo "skip interactive unverified prompt tests (python3 is missing)"
+fi
+
+# Not a terminal (standard output and error redirected, as above): still refuses, no prompt.
+check "non-interactive --channel staging refuses without prompting" nonzero \
+  "can't be verified" \
+  env DEMIARCH_REPO_URL="$fake_repo_url" bash "$bootstrap" --channel staging --dry-run
+output=$work_directory/output
+env DEMIARCH_REPO_URL="$fake_repo_url" bash "$bootstrap" --channel staging --dry-run \
+  > "$output" 2>&1 < /dev/null || true
+if grep -qF '[y/N]' "$output"; then
+  echo "FAIL non-interactive --channel staging showed the prompt"; failed=$(( failed + 1 ))
+else
+  echo "ok   non-interactive --channel staging showed no prompt"; passed=$(( passed + 1 ))
+fi
+
 echo; echo "$passed passed, $failed failed"
 (( failed == 0 ))
