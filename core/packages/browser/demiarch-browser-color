@@ -3,7 +3,7 @@
 # demiarch-browser-color USER
 #
 # Puts USER's wallpaper color into Brave's machine policy, so the Brave Origin toolbar follows
-# the wallpaper (the way Omarchy and berition color Chromium browsers). Run as root by
+# the wallpaper (the way Omarchy colors Chromium browsers). Run as root by
 # demiarch-browser-color.service whenever matugen rewrites
 # ~USER/.local/state/demiarch/brave-color. There is no sudo rule for it: nobody runs it by hand.
 #

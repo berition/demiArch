@@ -1,6 +1,6 @@
 # Wallpaper colors. ~/.config/hypr/wallpaper.sh hands matugen a wallpaper (or a picture of
 # the screen) and matugen writes these files from it, then pokes each program to reload.
-# The same setup as berition: Hyprland borders, the terminal, the bar, notifications, the
+# The same setup throughout: Hyprland borders, the terminal, the bar, notifications, the
 # launcher, hyprtoolkit dialogs and the Brave Origin toolbar all follow the wallpaper.
 #
 # Every post_hook runs under a short timeout: when matugen runs without the desktop's session
@@ -13,7 +13,7 @@
 # your copy up and puts the link back, so keep a note of what you changed).
 [config]
 
-# The whole palette as "#hex = name" lines, the way berition keeps it. psy-gradient reads it
+# The whole palette as "#hex = name" lines, the way it is kept. psy-gradient reads it
 # to color fastfetch with the wallpaper colors.
 [templates.base]
 input_path = './templates/_base.conf'
@@ -58,7 +58,7 @@ input_path = './templates/swaync.css'
 output_path = '~/.config/swaync/colors.css'
 post_hook = 'timeout 5 swaync-client -rs >/dev/null 2>&1 || true'
 
-# The default apps, with berition's templates. A template for an app that is turned off only
+# The default apps, with the bundled templates. A template for an app that is turned off only
 # writes a file nobody reads. btop reloads its config and theme on SIGUSR2, so its hook
 # signals every running btop; Spotify's hook refreshes the Spicetify theme; Neovim reloads on SIGUSR1.
 [templates.btop]
@@ -92,7 +92,7 @@ output_path = '~/.local/state/demiarch/vesktop-theme.css'
 post_hook = 'timeout 5 "$HOME/.config/hypr/vesktop-theme.sh" sync'
 
 # Brave Origin takes its toolbar color from a machine policy in /etc/brave/policies/managed,
-# the way Omarchy and berition do it. matugen writes the color here, and wallpaper.sh hands
+# the way Omarchy does it. matugen writes the color here, and wallpaper.sh hands
 # it to the one root helper allowed to write that policy (see demiarch-browser-color).
 [templates.brave]
 input_path = './templates/brave.txt'

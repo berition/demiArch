@@ -2,7 +2,7 @@
 
 Settings apps are GTK3 windows, while the Settings Hub and the Everything Launcher stay rofi
 (demiArch #46). This module gives every settings app the same window setup, the demiArch dark
-palette (the wallpaper colors matugen writes for Waybar, PSY's berition palette until then),
+palette (the wallpaper colors matugen writes for Waybar, the first palette until then),
 the rounded cards, buttons and switches of the bar, and a WM_CLASS of org.demiarch.float so
 Hyprland floats and centers the window (rules.lua, "utilities-float").
 
@@ -57,7 +57,7 @@ ANCHORS = (
     "northwest", "northeast", "southwest", "southeast",
 )
 
-# PSY's berition palette, the same defaults as waybar/colors.css.
+# The first palette, the same defaults as waybar/colors.css.
 DEFAULTS = {
     "surface": "#131318",
     "container": "#1f1f25",

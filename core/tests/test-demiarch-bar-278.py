@@ -7,8 +7,10 @@ import math
 import os
 from pathlib import Path
 import shutil
+import signal
 import subprocess
 import sys
+import time
 import tempfile
 import unittest
 
@@ -2248,6 +2250,130 @@ class TestBrowserTaskbarTitlesAndCardMaxWidth(unittest.TestCase):
         # Cards without icons keep labels at the floor instead of going icon-only.
         plan = bar.compute_taskbar_card_layout([[(600, False)] * 20], 1920, 80, 520)
         self.assertFalse(any(io for _w, io in plan[0]))
+
+
+
+class TestSwayncWatcherCleanup(unittest.TestCase):
+    """'swaync-client -swb' is stopped with the bar and dies with it (no PPID 1 orphans)."""
+
+    def setUp(self):
+        bar._SWAYNC_STOP.clear()
+        with bar._SWAYNC_LOCK:
+            bar._SWAYNC_PROCS.clear()
+
+    tearDown = setUp
+
+    @staticmethod
+    def _sleeper():
+        return subprocess.Popen(
+            [sys.executable, "-c", "import time; time.sleep(60)"],
+            stdout=subprocess.PIPE,
+        )
+
+    def test_shutdown_terminates_and_reaps_watcher(self):
+        proc = self._sleeper()
+        try:
+            with bar._SWAYNC_LOCK:
+                bar._SWAYNC_PROCS.add(proc)
+            bar.stop_swaync_watchers()
+            self.assertIsNotNone(proc.returncode, "watcher was not reaped")
+            self.assertEqual(proc.returncode, -signal.SIGTERM)
+            self.assertTrue(bar._SWAYNC_STOP.is_set())
+            with bar._SWAYNC_LOCK:
+                self.assertEqual(bar._SWAYNC_PROCS, set())
+            # Stopping twice is harmless.
+            bar.stop_swaync_watchers()
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+
+    def test_stubborn_watcher_is_killed(self):
+        proc = subprocess.Popen(
+            [sys.executable, "-c",
+             "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(60)"],
+            stdout=subprocess.PIPE,
+        )
+        try:
+            time.sleep(0.3)
+            bar.stop_child_process(proc, timeout=0.5)
+            self.assertEqual(proc.returncode, -signal.SIGKILL)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+
+    def test_spawn_wires_pdeathsig_preexec(self):
+        seen = {}
+
+        class FakeProc:
+            stdout = None
+
+        def fake_popen(cmd, **kw):
+            seen["cmd"] = cmd
+            seen.update(kw)
+            return FakeProc()
+
+        proc = bar.spawn_swaync_watcher(popen=fake_popen)
+        self.assertEqual(seen["cmd"], ["swaync-client", "-swb"])
+        self.assertTrue(callable(seen.get("preexec_fn")))
+        with bar._SWAYNC_LOCK:
+            self.assertIn(proc, bar._SWAYNC_PROCS)
+        self.assertEqual(bar.PR_SET_PDEATHSIG, 1)
+        src = Path(BAR_PY).read_text(encoding="utf-8")
+        self.assertIn("libc.prctl(PR_SET_PDEATHSIG, int(signal.SIGTERM))", src)
+        self.assertIn("proc = spawn_swaync_watcher()", src)
+        # Quit signals and the end of the main loop both stop the watcher.
+        quit_body = src.split("def _on_quit_signal(self):")[1].split("return GLib.SOURCE_REMOVE")[0]
+        self.assertIn("stop_swaync_watchers()", quit_body)
+        self.assertGreaterEqual(src.count("stop_swaync_watchers()"), 3)
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "PR_SET_PDEATHSIG is Linux-only")
+    def test_watcher_dies_when_parent_is_killed(self):
+        # A parent process starts a child with the preexec helper, prints the child's pid,
+        # then waits. Killing the parent with SIGKILL must take the child down too.
+        parent_code = (
+            "import importlib.util, subprocess, sys, time\n"
+            "spec = importlib.util.spec_from_file_location('bar', sys.argv[1])\n"
+            "bar = importlib.util.module_from_spec(spec); spec.loader.exec_module(bar)\n"
+            "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'],"
+            " preexec_fn=bar.child_die_with_parent())\n"
+            "print(child.pid, flush=True)\n"
+            "time.sleep(60)\n"
+        )
+        parent = subprocess.Popen([sys.executable, "-c", parent_code, BAR_PY],
+                                  stdout=subprocess.PIPE, text=True)
+        child_pid = None
+        try:
+            with parent.stdout:
+                child_pid = int(parent.stdout.readline().strip())
+            self.assertTrue(os.path.exists(f"/proc/{child_pid}"))
+            parent.kill()
+            parent.wait(timeout=5)
+            deadline = time.time() + 5
+            while time.time() < deadline and os.path.exists(f"/proc/{child_pid}"):
+                try:
+                    stat = Path(f"/proc/{child_pid}/stat").read_text()
+                    state = stat[stat.rfind(")") + 2:].split()[0]
+                except OSError:
+                    break
+                if state == "Z":
+                    break
+                time.sleep(0.05)
+            alive = os.path.exists(f"/proc/{child_pid}")
+            if alive:
+                stat = Path(f"/proc/{child_pid}/stat").read_text()
+                alive = stat[stat.rfind(")") + 2:].split()[0] != "Z"
+            self.assertFalse(alive, "child survived its parent's SIGKILL")
+        finally:
+            if parent.poll() is None:
+                parent.kill()
+                parent.wait()
+            if child_pid is not None:
+                try:
+                    os.kill(child_pid, signal.SIGKILL)
+                except OSError:
+                    pass
 
 
 if __name__ == "__main__":

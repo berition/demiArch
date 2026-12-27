@@ -1271,7 +1271,7 @@ converge_sets_icon_theme() {
 }
 check "converge: papirus-icon-theme is installed and Papirus-Dark is the GTK icon theme on both desktops (#89)"   converge_sets_icon_theme
 
-# btop full config (demiArch #100): converge writes berition's full portable btop.conf for an
+# btop full config (demiArch #100): converge writes the full portable btop.conf for an
 # account without one, upgrades an untouched old 3-line first copy, leaves a btop.conf the
 # person changed alone, and a second converge changes nothing. The old demiarch-btop
 # restart wrapper is removed too.

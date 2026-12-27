@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # ──────────────────────────────────────────────────────────────────────────────────────────────
 # Tests for the full portable btop.conf (demiArch #100):
-#   - desktops/shared/btop/btop.conf is berition's full config: update_ms = 100, vim keys,
+#   - desktops/shared/btop/btop.conf is the full config: update_ms = 100, vim keys,
 #     rounded corners, braille graphs, the matugen theme, and no hardware-specific values;
 #   - desktop_btop_setup, in a temporary HOME:
 #       (a) a fresh account gets the full btop.conf;
@@ -42,7 +42,7 @@ shipped_full() {
   done
   (( $(grep -c '^[a-z_0-9]* = ' "$full") >= 80 ))
 }
-check "shipped: the full portable btop.conf with berition's settings and no hardware names" shipped_full
+check "shipped: the full portable btop.conf with the bundled settings and no hardware names" shipped_full
 
 # btop v1.4.8 defaults (demiArch #114): the header names v1.4.8, the settings changed in live
 # testing have their new values, the five keys new in v1.4.8 are present, and proc_per_core

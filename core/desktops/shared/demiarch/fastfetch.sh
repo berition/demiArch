@@ -1,7 +1,7 @@
 # shellcheck shell=bash
 # ──────────────────────────────────────────────────────────────────────────────────────────────
 # demiArch's bash settings for fastfetch: the dA logo beside a few lines of system info, in a
-# diagonal gradient of the wallpaper colors from psy-gradient, the way PSY runs it on berition.
+# diagonal gradient of the wallpaper colors from psy-gradient.
 # bash is demiArch's shell, and ~/.bashrc reads this file. It is a link into the demiArch
 # toolbox; put your own settings in ~/.bashrc instead.
 # ──────────────────────────────────────────────────────────────────────────────────────────────

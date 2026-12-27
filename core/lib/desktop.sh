@@ -1091,7 +1091,7 @@ desktop_user_dirs() {
 #   - the toolbar color watcher: matugen writes ~/.local/state/demiarch/brave-color, a root
 #     path unit notices, and demiarch-browser-color puts it into /etc/brave/policies/managed
 #     (root 0755 folders, root 0644 color.json). No sudo rule, nothing the account can write.
-#   - the default extensions (a policy file, extensions.json), a starting color, and on NVIDIA berition's flag against black fullscreen video.
+#   - the default extensions (a policy file, extensions.json), a starting color, and on NVIDIA the flag against black fullscreen video.
 #   - Brave Origin as the default browser, unless the account already picked another one.
 browser_brave_origin_setup() {
   local user home group dest=$DEMIARCH_DESTDIR unit
@@ -1159,7 +1159,7 @@ EOF2
     as_root systemctl start demiarch-browser-color.path 2>/dev/null || true
   fi
 
-  # berition: Chromium on NVIDIA can go black in real fullscreen through Wayland color
+  # Chromium on NVIDIA can go black in real fullscreen through Wayland color
   # management. The AUR launcher reads its flags from this file.
   hardware_ensure
   if [[ -n $HW_NVIDIA_DRIVER && ! -e $home/.config/brave-origin-flags.conf ]]; then
@@ -1241,7 +1241,7 @@ desktop_wallpaper_dir_migrate() {
 
 # desktop_colors_setup: what the matugen module runs. The color files matugen rewrites are the
 # account's own (real files, not links into the toolbox), so the first copy comes from the
-# toolbox here, berition's palette, and only when there is none yet.
+# toolbox here, the first palette, and only when there is none yet.
 desktop_colors_setup() {
   local user home pair src dst
   user=$(config_user)

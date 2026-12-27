@@ -40,7 +40,7 @@ CFG
 }
 
 # apps_first_copy SOURCE DEST: copy a file from the toolbox into the account, only when there is
-# none yet (the first colors, before matugen has run, are berition's palette).
+# none yet (the first colors, before matugen has run, are the first palette).
 apps_first_copy() {
   apps_write_once "$2" "${3:-644}" < "$1"
 }
@@ -134,7 +134,7 @@ desktop_fonts_setup() {
 }
 
 # ────────────────────────────────────────────────────────────────────────────────────── btop ──
-# desktop_btop_setup: the first theme and berition's full portable btop.conf (desktops/shared/btop/btop.conf) when the account has none.
+# desktop_btop_setup: the first theme and the full portable btop.conf (desktops/shared/btop/btop.conf) when the account has none.
 # An account that still has the untouched 3-line first copy earlier demiArch releases wrote gets
 # the full btop.conf in its place; any other btop.conf (edited, or rewritten by btop on exit)
 # is left alone. The old demiarch-btop restart wrapper earlier releases installed is removed:
@@ -191,20 +191,20 @@ desktop_btop_setup() {
 }
 
 # ────────────────────────────────────────────────────────────────────────────────────── nvim ──
-# desktop_nvim_setup: PSY's berition Neovim config, when the account has no ~/.config/nvim.
+# desktop_nvim_setup: the bundled Neovim config, when the account has no ~/.config/nvim.
 desktop_nvim_setup() {
   local home dst
   home=$(config_home)
   dst=$home/.config/nvim
   apps_first_copy "$DEMIARCH_ROOT/packages/nvim/matugen-theme.lua" "$home/.local/state/nvim/matugen-theme.lua"
   [[ -e $dst || -L $dst ]] && return 0
-  if [[ -n ${DEMIARCH_DRY_RUN:-} ]]; then echo "would copy berition's Neovim config to $dst"; return 0; fi
+  if [[ -n ${DEMIARCH_DRY_RUN:-} ]]; then echo "would copy the bundled Neovim config to $dst"; return 0; fi
   ensure_user_dir "$home/.config"
   user_home_guard "$dst"
   user_home_as_account "$dst" cp -r "$DEMIARCH_ROOT/packages/nvim/config" "$dst"
   user_home_as_account "$dst" chmod -R u+w "$dst"
   if [[ $EUID -eq 0 ]]; then user=$(config_user); chown -hR "$user:$(id -gn "$user")" "$dst"; fi
-  echo "copied berition's Neovim config to $dst"
+  echo "copied the bundled Neovim config to $dst"
 }
 
 # ─────────────────────────────────────────────────────────────────────────────────── spotify ──
@@ -275,7 +275,7 @@ vesktop_refresh_theme() {
   echo "updated the Vesktop theme (the old one is $dest.bak)"
 }
 
-# desktop_vesktop_setup: berition's midnight-discord theme (its first colors), switched on once.
+# desktop_vesktop_setup: the midnight-discord theme (its first colors), switched on once.
 # If you switch it off in Vesktop later, it stays off.
 desktop_vesktop_setup() {
   local home settings marker tmp
@@ -312,7 +312,7 @@ desktop_vesktop_setup() {
 }
 
 # ───────────────────────────────────────────────────────────────────────────────────── steam ──
-# Millennium and the Material-Theme skin (berition's, github.com/kuska1/Material-Theme, MIT),
+# Millennium and the Material-Theme skin (github.com/kuska1/Material-Theme, MIT),
 # pinned for this demiArch release. Millennium is its official Linux release tarball; the skin
 # is one commit's archive. Both checked against these SHA-256s.
 DEMIARCH_MILLENNIUM_VERSION=3.7.0
@@ -323,7 +323,7 @@ DEMIARCH_STEAM_SKIN_SHA256=fe6fbfa56a4a2fbd7368f4ea8af84073d5c9359884a08c8138eb5
 # desktop_steam_setup: Millennium in /usr/lib/millennium (where its bootstraps expect it) and
 # the skin in /usr/share/demiarch, both root's; demiarch-steam, which the launcher opens and
 # which hooks them into Steam from its first start; and the first Millennium settings
-# (berition's, with its updaters off) and colors. Also the pinned GE-Proton
+# (with its updaters off) and colors. Also the pinned GE-Proton
 # (steam_proton_ge_setup).
 desktop_steam_setup() {
   local home dest=$DEMIARCH_DESTDIR v=$DEMIARCH_MILLENNIUM_VERSION c=$DEMIARCH_STEAM_SKIN_COMMIT

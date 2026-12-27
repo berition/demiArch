@@ -67,6 +67,7 @@ import tempfile
 import threading
 import time
 import traceback
+import atexit
 
 
 def preload_gtk_layer_shell():
@@ -3149,6 +3150,106 @@ SWAYNC_ICONS = {
 }
 
 
+# ───────────────────────────────────────────── swaync-client watcher cleanup ──
+# The notification watcher ('swaync-client -swb') is a long-lived child. Without cleanup it
+# outlived bar restarts as an orphan (PPID 1), so it is stopped on exit and asks the kernel
+# to SIGTERM it if the bar dies for any reason, SIGKILL and crashes included.
+
+PR_SET_PDEATHSIG = 1
+_SWAYNC_STOP = threading.Event()
+_SWAYNC_PROCS = set()
+_SWAYNC_LOCK = threading.Lock()
+_LIBC = None
+
+
+def _linux_libc():
+    global _LIBC
+    if _LIBC is None and sys.platform.startswith("linux"):
+        try:
+            _LIBC = ctypes.CDLL(None, use_errno=True)
+        except OSError:
+            _LIBC = False
+    return _LIBC or None
+
+
+def child_die_with_parent(parent_pid=None):
+    """preexec_fn: ask the kernel to SIGTERM this child when its parent thread dies.
+
+    Runs in the child between fork and exec and only calls prctl and getppid through a
+    libc loaded before the fork, so it does not depend on locks other threads may hold.
+    """
+    libc = _linux_libc()
+    parent_pid = os.getpid() if parent_pid is None else parent_pid
+
+    def preexec():
+        if libc is not None:
+            libc.prctl(PR_SET_PDEATHSIG, int(signal.SIGTERM))
+        # The parent may already have died between fork and prctl.
+        getppid = libc.getppid if libc is not None else os.getppid
+        if getppid() != parent_pid:
+            os._exit(0)
+
+    return preexec
+
+
+def spawn_swaync_watcher(popen=subprocess.Popen):
+    """Start 'swaync-client -swb' tied to this bar process."""
+    proc = popen(
+        ["swaync-client", "-swb"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        text=True,
+        bufsize=1,
+        preexec_fn=child_die_with_parent(),
+    )
+    with _SWAYNC_LOCK:
+        _SWAYNC_PROCS.add(proc)
+    return proc
+
+
+def _forget_swaync_watcher(proc):
+    if proc is None:
+        return
+    with _SWAYNC_LOCK:
+        _SWAYNC_PROCS.discard(proc)
+
+
+def stop_child_process(proc, timeout=1.0):
+    """Terminate and reap a child process; kill it if it ignores SIGTERM."""
+    if proc is None:
+        return
+    try:
+        if proc.poll() is None:
+            proc.terminate()
+        try:
+            proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=timeout)
+    except (OSError, subprocess.SubprocessError):
+        pass
+    finally:
+        if proc.stdout is not None:
+            try:
+                proc.stdout.close()
+            except OSError:
+                pass
+
+
+def stop_swaync_watchers():
+    """Stop the notification watcher and keep it from being restarted."""
+    _SWAYNC_STOP.set()
+    with _SWAYNC_LOCK:
+        procs = list(_SWAYNC_PROCS)
+    for proc in procs:
+        stop_child_process(proc)
+        _forget_swaync_watcher(proc)
+
+
+atexit.register(stop_swaync_watchers)
+_linux_libc()
+
+
 def parse_swaync_line(line):
     """Parse one JSON line from 'swaync-client -swb' into bar notification state."""
     raw = (line or "").strip()
@@ -5510,6 +5611,7 @@ def run_bar_daemon():
             return GLib.SOURCE_CONTINUE
 
         def _on_quit_signal(self):
+            stop_swaync_watchers()
             self._rt_bridge.close()
             try:
                 os.unlink(pid_file_path())
@@ -7060,30 +7162,27 @@ def run_bar_daemon():
         def _start_swaync_thread(self):
             def worker():
                 backoff = 1.0
-                while True:
+                while not _SWAYNC_STOP.is_set():
                     proc = None
                     try:
-                        proc = subprocess.Popen(
-                            ["swaync-client", "-swb"],
-                            stdout=subprocess.PIPE,
-                            stderr=subprocess.DEVNULL,
-                            text=True,
-                            bufsize=1,
-                        )
+                        proc = spawn_swaync_watcher()
+                        if _SWAYNC_STOP.is_set():
+                            break
                         backoff = 1.0
                         if proc.stdout is not None:
                             for line in proc.stdout:
+                                if _SWAYNC_STOP.is_set():
+                                    break
                                 st = parse_swaync_line(line)
                                 GLib.idle_add(self._apply_swaync_state, st)
                     except OSError:
                         pass
                     finally:
-                        if proc is not None and proc.poll() is None:
-                            try:
-                                proc.terminate()
-                            except OSError:
-                                pass
-                    time.sleep(backoff)
+                        stop_child_process(proc)
+                        _forget_swaync_watcher(proc)
+                    if _SWAYNC_STOP.is_set():
+                        break
+                    _SWAYNC_STOP.wait(backoff)
                     backoff = min(10.0, backoff * 2.0)
 
             threading.Thread(target=worker, daemon=True).start()
@@ -7500,6 +7599,7 @@ def run_bar_daemon():
         sys.stderr.flush()
         raise
     finally:
+        stop_swaync_watchers()
         try:
             os.unlink(pid_file_path())
         except OSError:

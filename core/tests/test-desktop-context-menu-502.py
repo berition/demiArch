@@ -197,7 +197,8 @@ class Styling(unittest.TestCase):
         Path(self.colors).write_text(
             "@define-color surface #101010;\n@define-color primary #ff8800;\n", encoding="utf-8")
         css = dcm.build_css()
-        self.assertIn("background-color: #101010;", css)
+        self.assertIn("background-color: alpha(#101010, 0.88);", css)
+        self.assertNotIn("background-color: #101010;", css)
         self.assertIn("solid #ff8800;", css)
 
     def test_border_settings(self):
@@ -423,6 +424,90 @@ class Wiring(unittest.TestCase):
 
 def tearDownModule():
     shutil.rmtree(_TMP, ignore_errors=True)
+
+
+
+def _child_states():
+    """{pid: state} for direct children of this process, from /proc."""
+    states = {}
+    me = os.getpid()
+    for name in os.listdir("/proc"):
+        if not name.isdigit():
+            continue
+        try:
+            stat = Path(f"/proc/{name}/stat").read_text()
+        except OSError:
+            continue
+        rest = stat[stat.rfind(")") + 2:].split()
+        if int(rest[1]) == me:
+            states[int(name)] = rest[0]
+    return states
+
+
+class Polish(unittest.TestCase):
+    def setUp(self):
+        self.colors = os.path.join(HOME, ".config", "waybar", "colors.css")
+        if os.path.exists(self.colors):
+            os.remove(self.colors)
+
+    def test_menu_background_is_semi_transparent_surface(self):
+        css = dcm.build_css()
+        frame = css.split(".demiarch-desktop-menu-frame {")[1].split("}")[0]
+        m = re.search(r"background-color: alpha\((#[0-9a-fA-F]{6}), ([0-9.]+)\);", frame)
+        self.assertIsNotNone(m, frame)
+        alpha = float(m.group(2))
+        # Above the desktop-menu-blur ignore_alpha (0.3) so the blur applies, below 1 so it shows.
+        self.assertGreater(alpha, 0.3)
+        self.assertLess(alpha, 1.0)
+        self.assertEqual(alpha, dcm.MENU_SURFACE_ALPHA)
+        rules = read(os.path.join(HYPR, "rules.lua"))
+        self.assertRegex(rules, r'name = "desktop-menu-blur"[^\n]*ignore_alpha = 0\.3')
+        # Rows and the window itself stay transparent so only the frame paints the background.
+        window = css.split("window.demiarch-desktop-menu {")[1].split("}")[0]
+        self.assertIn("background-color: transparent;", window)
+
+    def test_launch_leaves_no_zombie_children(self):
+        before = set(_child_states())
+        for _ in range(3):
+            entry = {"label": "Short", "command": [sys.executable, "-c", "pass"]}
+            self.assertTrue(dcm.launch_entry(entry))
+        deadline = time.time() + 10
+        while time.time() < deadline:
+            left = {pid: st for pid, st in _child_states().items() if pid not in before}
+            if not left:
+                break
+            time.sleep(0.05)
+        left = {pid: st for pid, st in _child_states().items() if pid not in before}
+        self.assertEqual(left, {}, f"launched children left behind: {left}")
+        # SIGCHLD is untouched, so subprocess.run still reaps its own child.
+        res = subprocess.run([sys.executable, "-c", "print('ok')"], capture_output=True, text=True, timeout=10)
+        self.assertEqual(res.returncode, 0)
+        self.assertEqual(res.stdout.strip(), "ok")
+
+    def test_displays_icon_uses_symbolic_variant(self):
+        icons = {e["label"]: e["icon"] for e in dcm.menu_entries()}
+        self.assertEqual(icons["Displays"], "preferences-desktop-display")
+        self.assertEqual(
+            dcm.menu_icon_name(icons["Displays"], has_icon=lambda _n: True),
+            "preferences-desktop-display-symbolic",
+        )
+        # Falls back to the plain icon when the theme has no symbolic variant.
+        self.assertEqual(
+            dcm.menu_icon_name(icons["Displays"], has_icon=lambda _n: False),
+            "preferences-desktop-display",
+        )
+        for label in ("Wallpaper", "Settings", "Advanced"):
+            self.assertEqual(dcm.menu_icon_name(icons[label], has_icon=lambda _n: True), icons[label])
+        src = read(SCRIPT)
+        self.assertIn("menu_icon_name(entry[\"icon\"])", src)
+
+    def test_menu_images_use_text_color(self):
+        Path(self.colors).write_text("@define-color text #eeeeee;\n", encoding="utf-8")
+        css = dcm.build_css()
+        block = css.split(".demiarch-desktop-menu-list row image {")[1].split("}")[0]
+        self.assertIn("color: #eeeeee;", block)
+        label = css.split(".demiarch-desktop-menu-list row label {")[1].split("}")[0]
+        self.assertIn("color: #eeeeee;", label)
 
 
 if __name__ == "__main__":
