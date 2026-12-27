@@ -86,6 +86,7 @@ standalone=(
   test-updater-running-kernel-393
   test-welcome-notification-398
   test-cursor-theme-507
+  test-cursor-settings-516
   test-test-runners
   test-update-confirm-207
 )

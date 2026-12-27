@@ -105,10 +105,62 @@ PLUGIN_OPTIONS = [
         "max": 1000,
         "plugin": True,
     },
+    {
+        "key": "plugin:demiarch_cursor:enabled",
+        "category": "cursor",
+        "subsection": "demiarch-cursor",
+        "label": "Cursor Plugin Enabled",
+        "type": "bool",
+        "default": True,
+        "description": "Draw the demiarch-cursor pointer. When off, the chosen cursor theme is shown.",
+        "plugin": True,
+    },
+    {
+        "key": "plugin:demiarch_cursor:size",
+        "category": "cursor",
+        "subsection": "demiarch-cursor",
+        "label": "Cursor Plugin Size",
+        "type": "int",
+        "default": 0,
+        "description": "Logical size of the demiarch-cursor pointer in pixels (0 follows the cursor size).",
+        "min": 0,
+        "max": 128,
+        "plugin": True,
+    },
 ]
-for _opt in PLUGIN_OPTIONS:
+# Cursor theme choice (#516), saved by Settings -> Cursor. Not Hyprland config keys: they are
+# written to the generated Lua as hl.env lines, which user-settings.lua runs after visuals.lua.
+CURSOR_THEME_KEY = "demiarch:cursor:theme"
+CURSOR_THEME_SIZE_KEY = "demiarch:cursor:theme_size"
+CURSOR_ENV_OPTIONS = [
+    {
+        "key": CURSOR_THEME_KEY,
+        "category": "cursor",
+        "subsection": "theme",
+        "label": "Cursor Theme",
+        "type": "string",
+        "default": "Adwaita",
+        "description": "Cursor theme used when demiarch-cursor is off, and by GTK and Qt apps.",
+        "env": ("XCURSOR_THEME", "HYPRCURSOR_THEME"),
+    },
+    {
+        "key": CURSOR_THEME_SIZE_KEY,
+        "category": "cursor",
+        "subsection": "theme",
+        "label": "Cursor Theme Size",
+        "type": "int",
+        "default": 24,
+        "description": "Cursor theme size in pixels (HYPRCURSOR_SIZE and XCURSOR_SIZE).",
+        "min": 8,
+        "max": 256,
+        "env": ("XCURSOR_SIZE", "HYPRCURSOR_SIZE"),
+    },
+]
+for _opt in PLUGIN_OPTIONS + CURSOR_ENV_OPTIONS:
     BY_KEY[_opt["key"]] = _opt
-GUI_OPTIONS = OPTIONS + PLUGIN_OPTIONS
+GUI_OPTIONS = OPTIONS + PLUGIN_OPTIONS + CURSOR_ENV_OPTIONS
+
+CURSOR_THEME_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+ -]{0,127}$")
 
 
 def config_dir(environ=None):
@@ -309,6 +361,8 @@ def validate_value(key, raw_value, allow_hyprctl_hex=False):
             raise ValueError(f"{key}: NUL byte not allowed")
         if opt.get("choices"):
             _validate_str_choice(raw_value, opt["choices"])
+        if key == CURSOR_THEME_KEY and not CURSOR_THEME_NAME_RE.match(raw_value):
+            raise ValueError(f"{key}: invalid cursor theme name {raw_value!r}")
         return raw_value
 
     if kind == "color":
@@ -522,18 +576,21 @@ def render_lua_overrides(overrides):
     # Skip empty unset color/gradient overrides that cannot be passed as "" to LuaConfigColor
     effective = {}
     plugin_effective = {}
+    env_effective = {}
     for key in sorted(overrides):
         if key not in BY_KEY:
             continue
         val = validate_value(key, overrides[key])
         if BY_KEY[key]["type"] in ("color", "gradient") and val == "":
             continue
-        if BY_KEY[key].get("plugin"):
+        if BY_KEY[key].get("env"):
+            env_effective[key] = val
+        elif BY_KEY[key].get("plugin"):
             plugin_effective[key] = val
         else:
             effective[key] = val
 
-    plugin_lua = render_plugin_overrides(plugin_effective)
+    plugin_lua = render_plugin_overrides(plugin_effective) + render_env_overrides(env_effective)
 
     if not effective:
         return header + plugin_lua
@@ -586,6 +643,17 @@ def render_plugin_overrides(plugin_overrides):
         lines.append(f"  hl.config({nested})")
         lines.append("end")
     return "\n".join(lines) + "\n"
+
+
+def render_env_overrides(env_overrides):
+    """Render cursor theme overrides as hl.env lines (#516)."""
+    lines = []
+    for key in sorted(env_overrides):
+        value = env_overrides[key]
+        text = lua_escape_string(str(value))
+        for name in BY_KEY[key]["env"]:
+            lines.append(f"hl.env({lua_escape_string(name)}, {text})")
+    return "\n".join(lines) + "\n" if lines else ""
 
 
 def load_overrides(environ=None):

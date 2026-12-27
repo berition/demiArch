@@ -1,0 +1,703 @@
+#!/usr/bin/env python3
+"""Tests for #516: Cursor settings panel, cursor theme switching, and theme import.
+
+Runs cursor.sh / cursor-settings.py against a temporary HOME with mock hyprctl and
+gsettings, so nothing touches the real session. The GTK3 window check runs under Xvfb
+when this script is started with xvfb-run.
+"""
+import io
+import json
+import os
+import shutil
+import stat
+import subprocess
+import sys
+import tarfile
+import tempfile
+import zipfile
+
+TESTS_DIR = os.path.dirname(os.path.realpath(__file__))
+CORE_DIR = os.path.dirname(TESTS_DIR)
+HYPR_DIR = os.path.join(CORE_DIR, "desktops", "shared", "hypr")
+CURSOR_SH = os.path.join(HYPR_DIR, "cursor.sh")
+STORE_PY = os.path.join(HYPR_DIR, "hyprland-settings.py")
+
+passed = 0
+failed = 0
+
+
+def check(name, cond, detail=""):
+    global passed, failed
+    if cond:
+        print(f"ok   {name}")
+        passed += 1
+    else:
+        print(f"FAIL {name}" + (f" ({detail})" if detail else ""))
+        failed += 1
+
+
+class Env:
+    def __init__(self):
+        self.tmp = tempfile.mkdtemp(prefix="demiarch-516-", dir="/workspace")
+        self.home = os.path.join(self.tmp, "home")
+        self.cfg = os.path.join(self.home, ".config")
+        self.data = os.path.join(self.home, ".local", "share")
+        self.system = os.path.join(self.tmp, "system-icons")
+        self.bin = os.path.join(self.tmp, "bin")
+        self.log = os.path.join(self.tmp, "calls.log")
+        for d in (self.home, self.cfg, self.data, self.system, self.bin):
+            os.makedirs(d, exist_ok=True)
+        for tool in ("hyprctl", "gsettings"):
+            path = os.path.join(self.bin, tool)
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(f'#!/usr/bin/env bash\nprintf "{tool} %s\\n" "$*" >> "{self.log}"\nexit 0\n')
+            os.chmod(path, 0o755)
+        make_xcursor(os.path.join(self.system, "Adwaita"))
+
+    def env(self, live=False):
+        env = dict(os.environ)
+        env.update(
+            HOME=self.home,
+            XDG_CONFIG_HOME=self.cfg,
+            XDG_DATA_HOME=self.data,
+            XDG_DATA_DIRS=self.system + os.pathsep + (os.environ.get("XDG_DATA_DIRS") or "/usr/local/share:/usr/share"),
+            PATH=self.bin + os.pathsep + os.environ.get("PATH", ""),
+        )
+        env.pop("HYPRLAND_INSTANCE_SIGNATURE", None)
+        if live:
+            env["HYPRLAND_INSTANCE_SIGNATURE"] = "test"
+        return env
+
+    def run(self, *args, live=False):
+        return subprocess.run(
+            ["bash", CURSOR_SH, *args], env=self.env(live), capture_output=True, text=True, timeout=60
+        )
+
+    def store_run(self, *args):
+        return subprocess.run(
+            ["python3", STORE_PY, *args], env=self.env(), capture_output=True, text=True, timeout=60
+        )
+
+    @property
+    def json_path(self):
+        return os.path.join(self.cfg, "demiarch", "hyprland-settings.json")
+
+    @property
+    def lua_path(self):
+        return os.path.join(self.cfg, "demiarch", "hyprland-settings.lua")
+
+    @property
+    def icons(self):
+        return os.path.join(self.data, "icons")
+
+    def overrides(self):
+        try:
+            with open(self.json_path, encoding="utf-8") as fh:
+                return json.load(fh)
+        except FileNotFoundError:
+            return {}
+
+    def lua(self):
+        try:
+            with open(self.lua_path, encoding="utf-8") as fh:
+                return fh.read()
+        except FileNotFoundError:
+            return ""
+
+    def calls(self):
+        try:
+            with open(self.log, encoding="utf-8") as fh:
+                return fh.read()
+        except FileNotFoundError:
+            return ""
+
+    def cleanup(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+
+def make_xcursor(path, symlink=True):
+    os.makedirs(os.path.join(path, "cursors"), exist_ok=True)
+    with open(os.path.join(path, "index.theme"), "w", encoding="utf-8") as fh:
+        fh.write("[Icon Theme]\nName=Test\n")
+    with open(os.path.join(path, "cursors", "default"), "w", encoding="utf-8") as fh:
+        fh.write("x")
+    link = os.path.join(path, "cursors", "left_ptr")
+    if symlink and not os.path.lexists(link):
+        os.symlink("default", link)
+
+
+def make_hyprcursor(path):
+    os.makedirs(os.path.join(path, "hyprcursors"), exist_ok=True)
+    with open(os.path.join(path, "manifest.hl"), "w", encoding="utf-8") as fh:
+        fh.write("name = Test\n")
+
+
+def tar_add(tf, name, data=b"x", kind=tarfile.REGTYPE, link=""):
+    info = tarfile.TarInfo(name)
+    info.type = kind
+    info.linkname = link
+    if kind == tarfile.REGTYPE:
+        info.size = len(data)
+        tf.addfile(info, io.BytesIO(data))
+    else:
+        tf.addfile(info)
+
+
+def tar_theme(tf, prefix):
+    tar_add(tf, prefix + "index.theme", b"[Icon Theme]\n")
+    tar_add(tf, prefix + "cursors/default", b"x")
+    tar_add(tf, prefix + "cursors/left_ptr", kind=tarfile.SYMTYPE, link="default")
+
+
+def write_tar(path, build, mode="w:gz"):
+    with tarfile.open(path, mode) as tf:
+        build(tf)
+
+
+def names(env):
+    res = env.run("list", "--json")
+    return {t["name"]: t for t in json.loads(res.stdout)} if res.returncode == 0 else {}
+
+
+def status(env):
+    res = env.run("status", "--json")
+    return json.loads(res.stdout) if res.returncode == 0 else {}
+
+
+def installed_names(env):
+    try:
+        return sorted(n for n in os.listdir(env.icons) if not n.startswith("."))
+    except FileNotFoundError:
+        return []
+
+
+def main():
+    env = Env()
+    src = os.path.join(env.tmp, "src")
+    os.makedirs(src)
+    try:
+        # ── status and list ──
+        st = status(env)
+        check(
+            "status: defaults are demiarch-cursor on, size 0, morph 330, theme Adwaita, theme size 24",
+            st.get("enabled") is True and st.get("size") == 0 and st.get("morph_ms") == 330
+            and st.get("theme") == "Adwaita" and st.get("theme_size") == 24,
+            json.dumps(st),
+        )
+        res = env.run("status")
+        check("status: plain text lists the settings", "demiarch-cursor: on" in res.stdout and "morph: 330" in res.stdout)
+
+        make_xcursor(os.path.join(env.data, "icons", "Mine"))
+        make_hyprcursor(os.path.join(env.home, ".icons", "Hy"))
+        os.makedirs(os.path.join(env.data, "icons", "NotATheme"))
+        found = names(env)
+        check(
+            "list: finds Xcursor and Hyprcursor themes in ~/.local/share/icons, ~/.icons and system icons",
+            found.get("Mine", {}).get("kinds") == ["xcursor"]
+            and found.get("Hy", {}).get("kinds") == ["hyprcursor"]
+            and found.get("Adwaita", {}).get("scope") == "system"
+            and "NotATheme" not in found,
+            json.dumps(found),
+        )
+        check(
+            "list: user themes are removable, system themes are not",
+            found.get("Mine", {}).get("removable") is True and found.get("Adwaita", {}).get("removable") is False,
+        )
+        res = env.run("list")
+        check("list: plain text marks the active theme", "* Adwaita" in res.stdout and "Mine" in res.stdout)
+
+        # ── set / reset through the Advanced store ──
+        res = env.run("set", "enabled", "off", live=True)
+        ov = env.overrides()
+        check(
+            "set enabled off: saved in hyprland-settings.json and guarded in the generated Lua",
+            res.returncode == 0 and ov.get("plugin:demiarch_cursor:enabled") is False
+            and 'hl.get_config("plugin.demiarch_cursor.enabled") ~= nil' in env.lua()
+            and "enabled = false" in env.lua(),
+            res.stderr,
+        )
+        check("set enabled off (in Hyprland): reloads and applies the theme cursor", "hyprctl reload" in env.calls() and "hyprctl setcursor Adwaita 24" in env.calls(), env.calls())
+        env.run("set", "size", "36")
+        env.run("set", "morph", "150")
+        ov = env.overrides()
+        check(
+            "set size and morph: saved in the same store as Advanced",
+            ov.get("plugin:demiarch_cursor:size") == 36 and ov.get("plugin:demiarch_cursor:morph_ms") == 150,
+            json.dumps(ov),
+        )
+        res = env.run("set", "size", "5")
+        check("set size 5: refused (0 or 12-128)", res.returncode != 0 and env.overrides().get("plugin:demiarch_cursor:size") == 36)
+        res = env.run("set", "morph", "5000")
+        check("set morph 5000: refused (0-1000)", res.returncode != 0)
+
+        res = env.store_run("set", "plugin:demiarch_cursor:morph_ms", "420")
+        check(
+            "Advanced set morph_ms shows in Cursor status (single source of truth)",
+            res.returncode == 0 and status(env).get("morph_ms") == 420,
+            res.stderr,
+        )
+        env.run("set", "morph", "200")
+        res = env.store_run("get", "plugin:demiarch_cursor:morph_ms")
+        check("Cursor set morph shows in Advanced get", res.stdout.strip() == "200", res.stdout)
+        env.store_run("set", "general:border_size", "5")
+        env.run("set", "enabled", "on")
+        check("Cursor writes keep unrelated Advanced overrides", env.overrides().get("general:border_size") == 5)
+
+        res = env.run("set", "theme", "Mine", live=True)
+        lua = env.lua()
+        check(
+            "set theme Mine: saved in the store and written as hl.env lines",
+            res.returncode == 0 and env.overrides().get("demiarch:cursor:theme") == "Mine"
+            and 'hl.env("XCURSOR_THEME", "Mine")' in lua and 'hl.env("HYPRCURSOR_THEME", "Mine")' in lua,
+            res.stderr + lua,
+        )
+        if shutil.which("luac"):
+            parsed = subprocess.run(["luac", "-p", env.lua_path], capture_output=True, text=True)
+            check("generated Lua with cursor theme parses", parsed.returncode == 0, parsed.stderr)
+        gtk3 = os.path.join(env.cfg, "gtk-3.0", "settings.ini")
+        gtk4 = os.path.join(env.cfg, "gtk-4.0", "settings.ini")
+        text3 = open(gtk3, encoding="utf-8").read() if os.path.exists(gtk3) else ""
+        text4 = open(gtk4, encoding="utf-8").read() if os.path.exists(gtk4) else ""
+        check("set theme: GTK 3 and GTK 4 settings.ini get the cursor theme and size", "gtk-cursor-theme-name=Mine" in text3 and "gtk-cursor-theme-name=Mine" in text4 and "gtk-cursor-size=24" in text4, text3 + text4)
+        idx = os.path.join(env.home, ".icons", "default", "index.theme")
+        check("set theme: ~/.icons/default/index.theme inherits the theme", os.path.exists(idx) and "Inherits=Mine" in open(idx, encoding="utf-8").read())
+        envd = os.path.join(env.cfg, "environment.d", "90-demiarch-cursor.conf")
+        check("set theme: environment.d carries XCURSOR/HYPRCURSOR theme", os.path.exists(envd) and "XCURSOR_THEME=Mine" in open(envd, encoding="utf-8").read())
+        calls = env.calls()
+        check("set theme: gsettings and hyprctl setcursor use the theme", "gsettings set org.gnome.desktop.interface cursor-theme Mine" in calls and "hyprctl setcursor Mine" in calls, calls)
+
+        res = env.run("set", "theme-size", "48")
+        check(
+            "set theme-size 48: saved and written as hl.env size lines",
+            res.returncode == 0 and env.overrides().get("demiarch:cursor:theme_size") == 48
+            and 'hl.env("XCURSOR_SIZE", "48")' in env.lua() and 'hl.env("HYPRCURSOR_SIZE", "48")' in env.lua()
+            and "gtk-cursor-size=48" in open(gtk3, encoding="utf-8").read(),
+            res.stderr,
+        )
+        res = env.run("set", "theme", "DoesNotExist")
+        check("set theme: unknown theme refused", res.returncode != 0 and env.overrides().get("demiarch:cursor:theme") == "Mine")
+        res = env.run("set", "theme", "../../etc")
+        check("set theme: path-like name refused", res.returncode != 0)
+
+        # Advanced keeps the theme when it writes
+        env.store_run("set", "decoration:rounding", "9")
+        check("Advanced writes keep the cursor theme override", env.overrides().get("demiarch:cursor:theme") == "Mine")
+
+        os.remove(gtk3)
+        res = env.run("apply")
+        check("apply: rewrites GTK settings from the saved theme", res.returncode == 0 and "gtk-cursor-theme-name=Mine" in open(gtk3, encoding="utf-8").read(), res.stderr)
+
+        res = env.run("reset", "theme")
+        check("reset theme: back to Adwaita and hl.env lines removed", res.returncode == 0 and "demiarch:cursor:theme" not in env.overrides() and "XCURSOR_THEME" not in env.lua() and status(env).get("theme") == "Adwaita", res.stderr)
+        res = env.run("reset", "all")
+        ov = env.overrides()
+        check("reset all: cursor overrides removed", not any(k.startswith(("plugin:demiarch_cursor", "demiarch:cursor")) for k in ov), json.dumps(ov))
+
+        # ── import formats ──
+        make_xcursor(os.path.join(src, "ThemeA"))
+        make_xcursor(os.path.join(src, "wrap", "ThemeB"))
+        make_xcursor(os.path.join(src, "multi", "One"))
+        make_hyprcursor(os.path.join(src, "multi", "Two"))
+        write_tar(os.path.join(src, "a.tar.gz"), lambda t: t.add(os.path.join(src, "ThemeA"), "ThemeA"))
+        write_tar(os.path.join(src, "b.tar.xz"), lambda t: t.add(os.path.join(src, "wrap"), "wrap"), "w:xz")
+        write_tar(os.path.join(src, "c.tar.bz2"), lambda t: t.add(os.path.join(src, "multi"), "multi"), "w:bz2")
+        plain = os.path.join(src, "d.tar")
+        write_tar(plain, lambda t: t.add(os.path.join(src, "ThemeA"), "ThemeA"), "w")
+        have_zstd = shutil.which("zstd") is not None
+        if have_zstd:
+            subprocess.run(["zstd", "-q", "-f", plain, "-o", os.path.join(src, "d.tar.zst")], check=True)
+        with zipfile.ZipFile(os.path.join(src, "e.zip"), "w") as zf:
+            for root, dirs, files in os.walk(os.path.join(src, "wrap")):
+                for d in dirs + files:
+                    p = os.path.join(root, d)
+                    if os.path.islink(p):
+                        zi = zipfile.ZipInfo(os.path.relpath(p, src))
+                        zi.create_system = 3
+                        zi.external_attr = (stat.S_IFLNK | 0o777) << 16
+                        zf.writestr(zi, os.readlink(p))
+                for f in files:
+                    p = os.path.join(root, f)
+                    if not os.path.islink(p):
+                        zf.write(p, os.path.relpath(p, src))
+
+        res = env.run("install", os.path.join(src, "a.tar.gz"), "--json")
+        link = os.path.join(env.icons, "ThemeA", "cursors", "left_ptr")
+        check(
+            "install .tar.gz: theme installed, internal relative symlink kept",
+            res.returncode == 0 and [t["name"] for t in json.loads(res.stdout)] == ["ThemeA"]
+            and os.path.islink(link) and os.readlink(link) == "default",
+            res.stderr,
+        )
+        check("install: installed theme folder is readable (0755)", stat.S_IMODE(os.stat(os.path.join(env.icons, "ThemeA")).st_mode) == 0o755)
+        res = env.run("install", os.path.join(src, "b.tar.xz"))
+        check("install .tar.xz: single wrapper folder unpacked to the theme", res.returncode == 0 and "ThemeB" in installed_names(env), res.stderr)
+        res = env.run("install", os.path.join(src, "c.tar.bz2"))
+        check("install .tar.bz2: multi-theme archive installs every theme", res.returncode == 0 and {"One", "Two"} <= set(installed_names(env)), res.stderr)
+        check("install: Hyprcursor theme recognized", names(env).get("Two", {}).get("kinds") == ["hyprcursor"])
+        if have_zstd:
+            shutil.rmtree(os.path.join(env.icons, "ThemeA"))
+            res = env.run("install", os.path.join(src, "d.tar.zst"))
+            check("install .tar.zst: theme installed", res.returncode == 0 and "ThemeA" in installed_names(env), res.stderr)
+        else:
+            check("install .tar.zst: skipped (zstd not installed)", True)
+        shutil.rmtree(os.path.join(env.icons, "ThemeB"))
+        res = env.run("install", os.path.join(src, "e.zip"))
+        link = os.path.join(env.icons, "ThemeB", "cursors", "left_ptr")
+        check("install .zip: wrapper theme installed with its symlink", res.returncode == 0 and os.path.islink(link), res.stderr)
+        res = env.run("install", os.path.join(src, "ThemeA"))
+        check("install folder: replaces the existing user theme atomically", res.returncode == 0 and os.path.isfile(os.path.join(env.icons, "ThemeA", "index.theme")) and not any(n.startswith(".cursor-") for n in os.listdir(env.icons)), res.stderr)
+        res = env.run("install", os.path.join(src, "wrap"))
+        check("install folder: wrapper folder installs the theme inside", res.returncode == 0 and "ThemeB" in installed_names(env), res.stderr)
+        res = env.run("install", os.path.join(src, "multi"))
+        check("install folder: multi-theme folder installs every theme", res.returncode == 0, res.stderr)
+        res = env.run("set", "theme", "Two")
+        check("set theme: imported Hyprcursor theme can be selected", res.returncode == 0 and status(env).get("theme") == "Two", res.stderr)
+
+        # ── security guards ──
+        before = installed_names(env)
+
+        def bad(name, build, mode="w:gz"):
+            path = os.path.join(src, name)
+            write_tar(path, build, mode)
+            res = env.run("install", path)
+            leftovers = [n for n in os.listdir(env.icons) if n.startswith(".cursor-")]
+            return res.returncode != 0 and installed_names(env) == before and not leftovers, res.stderr.strip()
+
+        def trav(t):
+            tar_theme(t, "Evil/")
+            tar_add(t, "Evil/../../escape", b"x")
+        ok, err = bad("trav.tar.gz", trav)
+        check("guard: ../ path traversal rejected", ok and not os.path.exists(os.path.join(env.data, "escape")) and not os.path.exists(os.path.join(env.home, "escape")), err)
+
+        def absol(t):
+            tar_theme(t, "Abs/")
+            tar_add(t, "/tmp/demiarch-516-abs-escape", b"x")
+        ok, err = bad("abs.tar.gz", absol)
+        check("guard: absolute path rejected", ok and not os.path.exists("/tmp/demiarch-516-abs-escape"), err)
+
+        def backslash(t):
+            tar_theme(t, "Back/")
+            tar_add(t, "Back\\..\\..\\escape", b"x")
+        ok, err = bad("back.tar.gz", backslash)
+        check("guard: backslash traversal rejected", ok, err)
+
+        def esc_link(t):
+            tar_theme(t, "Esc/")
+            tar_add(t, "Esc/cursors/bad", kind=tarfile.SYMTYPE, link="../../../../etc/passwd")
+        ok, err = bad("esc.tar.gz", esc_link)
+        check("guard: symlink escaping the theme rejected", ok, err)
+
+        def abs_link(t):
+            tar_theme(t, "AbsL/")
+            tar_add(t, "AbsL/cursors/bad", kind=tarfile.SYMTYPE, link="/etc/passwd")
+        ok, err = bad("absl.tar.gz", abs_link)
+        check("guard: absolute symlink rejected", ok, err)
+
+        def chain(t):
+            tar_theme(t, "Chain/")
+            tar_add(t, "Chain/cursors/a", kind=tarfile.SYMTYPE, link="b")
+            tar_add(t, "Chain/cursors/b", kind=tarfile.SYMTYPE, link="../../../outside")
+        ok, err = bad("chain.tar.gz", chain)
+        check("guard: symlink chain escaping the theme rejected", ok, err)
+
+        def hard(t):
+            tar_theme(t, "Hard/")
+            tar_add(t, "Hard/cursors/h", kind=tarfile.LNKTYPE, link="../../outside")
+        ok, err = bad("hard.tar.gz", hard)
+        check("guard: hard link pointing outside rejected", ok, err)
+
+        def fifo(t):
+            tar_theme(t, "Fifo/")
+            tar_add(t, "Fifo/cursors/p", kind=tarfile.FIFOTYPE)
+        ok, err = bad("fifo.tar.gz", fifo)
+        check("guard: FIFO rejected", ok, err)
+
+        def big(t):
+            tar_theme(t, "Big/")
+            tar_add(t, "Big/cursors/big", b"\0" * (33 * 1024 * 1024))
+        ok, err = bad("big.tar.gz", big)
+        check("guard: file larger than 32 MB rejected", ok, err)
+
+        def many(t):
+            tar_theme(t, "Many/")
+            for i in range(5100):
+                tar_add(t, f"Many/cursors/f{i}", b"")
+        ok, err = bad("many.tar.gz", many)
+        check("guard: more than 5000 entries rejected", ok, err)
+
+        def deep(t):
+            tar_theme(t, "Deep/")
+            tar_add(t, "Deep/" + "/".join(["d"] * 14) + "/f", b"x")
+        ok, err = bad("deep.tar.gz", deep)
+        check("guard: nesting deeper than the limit rejected", ok, err)
+
+        zpath = os.path.join(src, "ztrav.zip")
+        with zipfile.ZipFile(zpath, "w") as zf:
+            zf.writestr("ZipEvil/index.theme", "[Icon Theme]\n")
+            zf.writestr("ZipEvil/cursors/default", "x")
+            zf.writestr("../zip-escape", "x")
+        res = env.run("install", zpath)
+        check("guard: zip ../ traversal rejected", res.returncode != 0 and installed_names(env) == before and not os.path.exists(os.path.join(env.data, "zip-escape")), res.stderr)
+
+        zpath = os.path.join(src, "zlink.zip")
+        with zipfile.ZipFile(zpath, "w") as zf:
+            zf.writestr("ZipLink/index.theme", "[Icon Theme]\n")
+            zf.writestr("ZipLink/cursors/default", "x")
+            zi = zipfile.ZipInfo("ZipLink/cursors/bad")
+            zi.create_system = 3
+            zi.external_attr = (stat.S_IFLNK | 0o777) << 16
+            zf.writestr(zi, "../../../outside")
+        res = env.run("install", zpath)
+        check("guard: zip symlink escaping the theme rejected", res.returncode != 0 and installed_names(env) == before, res.stderr)
+
+        folder = os.path.join(src, "FolderEsc")
+        make_xcursor(folder, symlink=False)
+        os.symlink("/etc/passwd", os.path.join(folder, "cursors", "bad"))
+        res = env.run("install", folder)
+        check("guard: folder with an absolute symlink rejected", res.returncode != 0 and installed_names(env) == before, res.stderr)
+
+        folder = os.path.join(src, "FolderFifo")
+        make_xcursor(folder)
+        os.mkfifo(os.path.join(folder, "cursors", "pipe"))
+        res = env.run("install", folder)
+        check("guard: folder with a FIFO rejected", res.returncode != 0 and installed_names(env) == before, res.stderr)
+
+        empty = os.path.join(src, "Empty")
+        os.makedirs(empty)
+        res = env.run("install", empty)
+        check("install: folder without a cursor theme rejected", res.returncode != 0, res.stderr)
+
+        # symlinked icons dir
+        env2 = Env()
+        try:
+            real = os.path.join(env2.home, "real-icons")
+            os.makedirs(real)
+            os.makedirs(os.path.join(env2.data, "icons"))
+            os.rmdir(os.path.join(env2.data, "icons"))
+            os.symlink(real, os.path.join(env2.data, "icons"))
+            res = env2.run("install", os.path.join(src, "a.tar.gz"))
+            check("guard: symlinked ~/.local/share/icons refused", res.returncode != 0 and os.listdir(real) == [], res.stderr)
+        finally:
+            env2.cleanup()
+
+        env3 = Env()
+        try:
+            real = os.path.join(env3.tmp, "real-share")
+            os.makedirs(real)
+            shutil.rmtree(env3.data)
+            os.symlink(real, env3.data)
+            res = env3.run("install", os.path.join(src, "a.tar.gz"))
+            check("guard: symlinked ~/.local/share refused", res.returncode != 0 and os.listdir(real) == [], res.stderr)
+        finally:
+            env3.cleanup()
+
+        # Regression: a wrapped theme whose symlink stays inside staging but climbs above
+        # the theme root, so it would escape ~/.local/share/icons once the theme is moved.
+        def wrapped_escape(t):
+            tar_theme(t, "wrapper/Evil/")
+            tar_add(t, "wrapper/outside-secret", b"secret")
+            tar_add(t, "wrapper/Evil/cursors/bad", kind=tarfile.SYMTYPE, link="../../../outside-secret")
+        before = installed_names(env)
+        ok, err = bad("wrapped-escape.tar.gz", wrapped_escape)
+        check("guard: wrapped theme symlink that stays in staging but escapes the theme root rejected (tar)", ok and "Evil" not in installed_names(env), err)
+
+        wfolder = os.path.join(src, "wfolder", "wrapper")
+        make_xcursor(os.path.join(wfolder, "Evil"))
+        with open(os.path.join(wfolder, "outside-secret"), "w", encoding="utf-8") as fh:
+            fh.write("secret")
+        os.symlink("../../../outside-secret", os.path.join(wfolder, "Evil", "cursors", "bad"))
+        res = env.run("install", os.path.join(src, "wfolder"))
+        check("guard: wrapped theme symlink escaping the theme root rejected (folder)", res.returncode != 0 and installed_names(env) == before, res.stderr)
+
+        zpath = os.path.join(src, "wrapped-escape.zip")
+        with zipfile.ZipFile(zpath, "w") as zf:
+            zf.writestr("wrapper/Evil/index.theme", "[Icon Theme]\n")
+            zf.writestr("wrapper/Evil/cursors/default", "x")
+            zf.writestr("wrapper/outside-secret", "secret")
+            zi = zipfile.ZipInfo("wrapper/Evil/cursors/bad")
+            zi.create_system = 3
+            zi.external_attr = (stat.S_IFLNK | 0o777) << 16
+            zf.writestr(zi, "../../../outside-secret")
+        res = env.run("install", zpath)
+        check("guard: wrapped theme symlink escaping the theme root rejected (zip)", res.returncode != 0 and installed_names(env) == before, res.stderr)
+
+        # A wrapped theme with an internal relative symlink is still accepted.
+        def wrapped_ok(t):
+            tar_theme(t, "wrapper/Good/")
+        path = os.path.join(src, "wrapped-ok.tar.gz")
+        write_tar(path, wrapped_ok)
+        res = env.run("install", path)
+        link = os.path.join(env.icons, "Good", "cursors", "left_ptr")
+        check("install: wrapped theme with an internal relative symlink still installs", res.returncode == 0 and os.path.islink(link), res.stderr)
+
+        # Regression: removal refuses a symlinked parent between $HOME and the theme dir.
+        for label, rel in (("~/.local/share", os.path.join(".local", "share")), ("~/.local", ".local")):
+            env4 = Env()
+            try:
+                make_xcursor(os.path.join(env4.data, "icons", "Victim"))
+                real = os.path.join(env4.tmp, "moved" + rel.replace(os.sep, "-"))
+                source = os.path.join(env4.home, rel)
+                shutil.move(source, real)
+                os.symlink(real, source)
+                victim = os.path.join(real, "icons", "Victim") if rel.endswith("share") else os.path.join(real, "share", "icons", "Victim")
+                res = env4.run("remove", "Victim")
+                check(f"remove: symlinked {label} refused and the theme kept", res.returncode != 0 and os.path.isdir(victim), res.stderr + " " + victim)
+            finally:
+                env4.cleanup()
+
+        # ── removal ──
+        res = env.run("remove", "Adwaita")
+        check("remove: system theme refused", res.returncode != 0 and os.path.isdir(os.path.join(env.system, "Adwaita")), res.stderr)
+        res = env.run("remove", "../Adwaita")
+        check("remove: path traversal refused", res.returncode != 0)
+        res = env.run("remove", "/usr/share/icons/Adwaita")
+        check("remove: absolute path refused", res.returncode != 0 and os.path.isdir("/usr/share/icons/Adwaita"))
+        outside = os.path.join(env.tmp, "outside-theme")
+        make_xcursor(outside)
+        os.symlink(outside, os.path.join(env.home, ".icons", "Linked"))
+        res = env.run("remove", "Linked")
+        check("remove: user symlink removed without touching its target", res.returncode == 0 and not os.path.lexists(os.path.join(env.home, ".icons", "Linked")) and os.path.isdir(outside), res.stderr)
+        env.run("set", "theme", "Two")
+        res = env.run("remove", "Two")
+        check("remove: user theme removed, and the chosen theme falls back to Adwaita", res.returncode == 0 and "Two" not in installed_names(env) and status(env).get("theme") == "Adwaita", res.stderr)
+        res = env.run("remove", "Hy")
+        check("remove: theme in ~/.icons removed", res.returncode == 0 and not os.path.exists(os.path.join(env.home, ".icons", "Hy")), res.stderr)
+
+        # ── wiring ──
+        autostart = open(os.path.join(HYPR_DIR, "autostart.lua"), encoding="utf-8").read()
+        check("autostart.lua: applies the saved cursor theme at login after the Adwaita defaults", 'cursor.sh apply' in autostart and autostart.index("cursor-size 24") < autostart.index("cursor.sh apply"))
+        for mode in ("floating", "tiling"):
+            text = open(os.path.join(CORE_DIR, "desktops", mode, "profile.conf"), encoding="utf-8").read()
+            check(f"profile ({mode}): cursor.sh and cursor-settings.py are linked", "shared/hypr/cursor.sh:hypr/cursor.sh" in text and "shared/hypr/cursor-settings.py:hypr/cursor-settings.py" in text)
+        desktop = open(os.path.join(CORE_DIR, "desktops", "shared", "settings-apps", "demiarch-cursor.desktop"), encoding="utf-8").read()
+        check("settings hub: Cursor entry launches cursor.sh", "X-demiArch-Action=cursor.sh" in desktop and "\nName=Cursor\n" in desktop)
+        runners = open(os.path.join(TESTS_DIR, "run-all.sh"), encoding="utf-8").read()
+        check("run-all.sh: registers test-cursor-settings-516", "test-cursor-settings-516" in runners)
+
+        gui_check(env)
+    finally:
+        env.cleanup()
+    print(f"\n{passed} passed, {failed} failed")
+    return 1 if failed else 0
+
+
+def _kind(widget, Gtk):
+    if isinstance(widget, Gtk.Switch):
+        return "switch"
+    if isinstance(widget, Gtk.SpinButton):
+        return "spin"
+    if isinstance(widget, Gtk.RadioButton):
+        return "radio"
+    if isinstance(widget, Gtk.CheckButton):
+        return "check"
+    if isinstance(widget, Gtk.ComboBox):
+        return "combo"
+    if isinstance(widget, Gtk.Button):
+        return "button"
+    return None
+
+
+def _edge_controls(card, Gtk):
+    """Controls on the first and last content rows of a card (skipping headings)."""
+    children = card.get_children()
+    rows = [c for c in children if not isinstance(c, Gtk.Label)]
+
+    def kinds(widget):
+        found = []
+        k = _kind(widget, Gtk)
+        if k:
+            found.append(k)
+        if isinstance(widget, Gtk.Container):
+            for c in widget.get_children():
+                found.extend(kinds(c))
+        return found
+
+    if not rows:
+        return [], []
+    return kinds(rows[0]), kinds(rows[-1])
+
+
+def gui_check(env):
+    if not os.environ.get("DISPLAY"):
+        check("GTK3 window: skipped (no DISPLAY; run under xvfb-run)", False)
+        return
+    make_xcursor(os.path.join(env.data, "icons", "GuiTheme"))
+    old = {k: os.environ.get(k) for k in ("HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_DATA_DIRS")}
+    os.environ.update({k: v for k, v in env.env().items() if k in old})
+    try:
+        import importlib.machinery
+        import importlib.util
+
+        sys.path.insert(0, HYPR_DIR)
+        loader = importlib.machinery.SourceFileLoader("cursor_settings_516", os.path.join(HYPR_DIR, "cursor-settings.py"))
+        spec = importlib.util.spec_from_loader(loader.name, loader)
+        mod = importlib.util.module_from_spec(spec)
+        loader.exec_module(mod)
+        import demiarch_gtk as dg
+
+        dg.init("demiarch-cursor-settings-test")
+        from gi.repository import Gtk
+
+        Gtk.main = lambda: None
+        mod.run_gui()
+        while Gtk.events_pending():
+            Gtk.main_iteration()
+        windows = [w for w in Gtk.Window.list_toplevels() if isinstance(w, dg.SettingsWindow)]
+        check("GTK3 window: Cursor settings window opens", len(windows) == 1, str(len(windows)))
+        if not windows:
+            return
+        win = windows[0]
+        check("GTK3 window: title is Cursor", win.get_title() == "Cursor", str(win.get_title()))
+        cards = []
+        switches = []
+        spins = []
+        radios = []
+
+        def walk(widget):
+            if isinstance(widget, Gtk.Switch):
+                switches.append(widget)
+            if isinstance(widget, Gtk.SpinButton):
+                spins.append(widget)
+            if isinstance(widget, Gtk.RadioButton):
+                radios.append(widget)
+            if isinstance(widget, Gtk.Container):
+                for c in widget.get_children():
+                    if "demiarch-card" in c.get_style_context().list_classes():
+                        cards.append(c)
+                    walk(c)
+
+        walk(win)
+        check("GTK3 window: three cards (demiarch-cursor, cursor theme, import)", len(cards) == 3, str(len(cards)))
+        check("GTK3 window: one switch (demiarch-cursor on/off) and three spins (size, morph, theme size)", len(switches) == 1 and len(spins) == 3, f"{len(switches)} switches, {len(spins)} spins")
+        check("GTK3 window: morph duration spin shows the saved default 330", any(s.get_value_as_int() == 330 for s in spins))
+        labels = sorted(r.get_label() for r in radios)
+        check("GTK3 window: theme list shows installed themes", "Adwaita" in labels and "GuiTheme" in labels, str(labels))
+        ok = True
+        detail = []
+        for a, b in zip(cards, cards[1:]):
+            _, bottom = _edge_controls(a, Gtk)
+            top, _ = _edge_controls(b, Gtk)
+            detail.append((bottom, top))
+            if set(bottom) & set(top):
+                ok = False
+        check("UI proximity: no identical controls at adjacent edges of neighboring cards", ok and len(cards) == 3, str(detail))
+
+        # Changing the switch writes the shared store.
+        if switches:
+            switches[0].set_active(False)
+            while Gtk.events_pending():
+                Gtk.main_iteration()
+            check("GTK3 window: turning demiarch-cursor off saves it in hyprland-settings.json", env.overrides().get("plugin:demiarch_cursor:enabled") is False, json.dumps(env.overrides()))
+        win.destroy()
+    except Exception as err:  # noqa: BLE001
+        check("GTK3 window: opens without error", False, repr(err))
+    finally:
+        for k, v in old.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
