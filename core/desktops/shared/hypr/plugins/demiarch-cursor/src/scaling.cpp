@@ -40,7 +40,10 @@ int compositor_cursor_size(float scaled_size, const std::vector<float>& connecte
 }
 
 int resolve_logical_size(int configured, int compositor_size) {
-    const int size = configured > 0 ? configured : (compositor_size > 0 ? compositor_size : kDefaultLogicalSize);
+    if (configured > 0)
+        return std::clamp(configured, kMinLogicalSize, kMaxLogicalSize);
+    const bool compositor_default = compositor_size <= 0 || compositor_size == kHyprlandDefaultCursorSize;
+    const int size = compositor_default ? kDefaultLogicalSize : compositor_size;
     return std::clamp(size, kMinLogicalSize, kMaxLogicalSize);
 }
 

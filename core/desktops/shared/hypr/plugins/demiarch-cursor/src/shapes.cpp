@@ -1,7 +1,6 @@
 #include "shapes.hpp"
 
 #include <algorithm>
-#include <array>
 #include <cctype>
 #include <cmath>
 #include <string>
@@ -57,62 +56,6 @@ float sd_pointer_ring(float x, float y) {
     return sd_ring(x, y, kRingRadius, kRingHalfWidth);
 }
 
-template <size_t N>
-float sd_polygon(float x, float y, const std::array<Vec2, N>& v) {
-    float d = (x - v[0].x) * (x - v[0].x) + (y - v[0].y) * (y - v[0].y);
-    float s = 1.0f;
-    for (size_t i = 0, j = N - 1; i < N; j = i, ++i) {
-        const float ex = v[j].x - v[i].x, ey = v[j].y - v[i].y;
-        const float wx = x - v[i].x, wy = y - v[i].y;
-        const float t = std::clamp((wx * ex + wy * ey) / (ex * ex + ey * ey), 0.0f, 1.0f);
-        const float bx = wx - ex * t, by = wy - ey * t;
-        d = std::min(d, bx * bx + by * by);
-        const bool c1 = y >= v[i].y;
-        const bool c2 = y < v[j].y;
-        const bool c3 = ex * wy > ey * wx;
-        if ((c1 && c2 && c3) || (!c1 && !c2 && !c3))
-            s = -s;
-    }
-    return s * std::sqrt(d);
-}
-
-// Thin vertical hourglass with rounded corners, centered at origin.
-float sd_hourglass(float x, float y) {
-    constexpr float r      = 0.06f;
-    constexpr float half_h = 0.62f - r;
-    constexpr float cap_w  = 0.26f - r;
-    constexpr float waist  = 0.08f - r;
-    // A short straight neck keeps the pinched waist from ending in a sharp notch.
-    constexpr float neck   = 0.06f;
-    static constexpr std::array<Vec2, 8> core{{
-        {-cap_w, -half_h}, {cap_w, -half_h},
-        {waist, -neck}, {waist, neck},
-        {cap_w, half_h}, {-cap_w, half_h},
-        {-waist, neck}, {-waist, -neck},
-    }};
-    return sd_polygon(x, y, core) - r;
-}
-
-// Rhombus centered at origin with half extents (bx, by).
-float sd_rhombus(float x, float y, float bx, float by) {
-    const float px = std::abs(x);
-    const float py = std::abs(y);
-    const float qx = bx - 2.0f * px;
-    const float qy = by - 2.0f * py;
-    const float h = std::clamp((qx * bx - qy * by) / (bx * bx + by * by), -1.0f, 1.0f);
-    const float d = std::hypot(px - 0.5f * bx * (1.0f - h), py - 0.5f * by * (1.0f + h));
-    const float side = px * by + py * bx - bx * by;
-    return side < 0.0f ? -d : d;
-}
-
-// Horizontal elongated diamond with rounded corners, centered at origin:
-// widest at the middle and tapering toward both ends, the inverse of the hourglass.
-float sd_diamond_h(float x, float y, float half_len = 0.64f, float half_w = 0.22f) {
-    constexpr float r = 0.045f;
-    // The rounded tips sit r beyond the core vertices.
-    return sd_rhombus(x, y, half_len - r, half_w - r) - r;
-}
-
 // Open rounded circular arc centered at origin, sweeping [-half_angle, +half_angle] around center_angle.
 float sd_arc(float x, float y, float radius, float half_w, float center_angle, float half_angle) {
     float c = std::cos(-center_angle);
@@ -127,6 +70,52 @@ float sd_arc(float x, float y, float radius, float half_w, float center_angle, f
     float ex = radius * std::cos(half_angle);
     float ey = radius * std::sin(half_angle);
     return std::hypot(rx - ex, ry - ey) - half_w;
+}
+
+
+// Vertical capsule (stadium) centered at the origin: segment half-length a, radius r.
+float sd_capsule_v(float x, float y, float a, float r) {
+    const float dy = y - std::clamp(y, -a, a);
+    return std::hypot(x, dy) - r;
+}
+
+// Hollow vertical capsule ring with a uniform band: the base ring squished sideways.
+float sd_capsule_ring_v(float x, float y) {
+    constexpr float half_w = kRingHalfWidth;
+    constexpr float outer_half_h = 0.72f;
+    constexpr float outer_half_w = outer_half_h / 2.2f;
+    constexpr float r = outer_half_w - half_w;
+    constexpr float a = outer_half_h - outer_half_w;
+    return std::abs(sd_capsule_v(x, y, a, r)) - half_w;
+}
+
+// Solid pinched I-beam: smooth waist, flared ends, concave V-notch at top and bottom.
+float sd_ibeam(float x, float y) {
+    constexpr float half_h   = 0.72f;
+    constexpr float half_w   = half_h / 2.5f; // width:height = 1:2.5
+    constexpr float waist    = 0.105f;
+    constexpr float notch    = 0.11f;
+    const float px = std::abs(x);
+    const float py = std::abs(y);
+    const float t = std::clamp(py / half_h, 0.0f, 1.0f);
+    const float s = t * t * (3.0f - 2.0f * t);
+    const float side = waist + (half_w - waist) * s;
+    const float edge = half_h - notch * (1.0f - std::clamp(px / half_w, 0.0f, 1.0f));
+    const float dside = px - side;
+    const float dend = py - edge;
+    if (dside > 0.0f && dend > 0.0f) return std::hypot(dside, dend);
+    return std::max(dside, dend);
+}
+
+// Four-lobed ring: the base ring pinched inward at the four diagonal corners.
+float sd_lobed_ring(float x, float y) {
+    constexpr float radius = kRingRadius;
+    constexpr float lobe   = 0.085f;
+    const float rho = std::hypot(x, y);
+    if (rho < 1e-6f) return (radius - lobe) - kRingHalfWidth;
+    const float c2 = (x * x - y * y) / (rho * rho);
+    const float c4 = 2.0f * c2 * c2 - 1.0f;
+    return std::abs(rho - (radius + lobe * c4)) - kRingHalfWidth;
 }
 
 std::string canonical_key(std::string_view name) {
@@ -292,38 +281,35 @@ float eval_shape_sdf(ShapeKind kind, float x, float y, float spin_phase_rad) {
             return sd_pointer_ring(x, y);
 
         case ShapeKind::Text:
-            // Thin hourglass with rounded corners
-            return sd_hourglass(x, y);
+            return sd_ibeam(x, y);
 
         case ShapeKind::Pointer:
             // Interactive target ring + tactile accent core dot
             return eval_ring_with_dot_sdf(x, y, kPointerDotRadius);
 
         case ShapeKind::ResizeEW:
-            return sd_diamond_h(x, y);
+            return sd_capsule_ring_v(y, x);
 
         case ShapeKind::ResizeNS:
-            return sd_diamond_h(y, x);
+            return sd_capsule_ring_v(x, y);
 
         case ShapeKind::ResizeNESW: {
             constexpr float inv_sqrt2 = 0.70710678f;
             float rx = (x - y) * inv_sqrt2;
             float ry = (x + y) * inv_sqrt2;
-            return sd_diamond_h(rx, ry);
+            return sd_capsule_ring_v(ry, rx);
         }
 
         case ShapeKind::ResizeNWSE: {
             constexpr float inv_sqrt2 = 0.70710678f;
             float rx = (x + y) * inv_sqrt2;
             float ry = (-x + y) * inv_sqrt2;
-            return sd_diamond_h(rx, ry);
+            return sd_capsule_ring_v(ry, rx);
         }
 
         case ShapeKind::Move: {
-            // Four-way: a horizontal and a vertical diamond
-            float h = sd_diamond_h(x, y, 0.64f, 0.17f);
-            float v = sd_diamond_h(y, x, 0.64f, 0.17f);
-            return smin(h, v, 0.04f);
+            // Four-way: the base ring pinched inward at the four diagonal corners
+            return sd_lobed_ring(x, y);
         }
 
         case ShapeKind::Grab: {

@@ -8,7 +8,9 @@ namespace demiarch::cursor {
 
 constexpr int   kMinLogicalSize = 12;
 constexpr int   kMaxLogicalSize = 128;
-constexpr int   kDefaultLogicalSize = 24;
+constexpr int   kDefaultLogicalSize = 32;
+// Hyprland's own default cursor size, which demiArch also ships (HYPRCURSOR_SIZE).
+constexpr int   kHyprlandDefaultCursorSize = 24;
 constexpr float kMinDisplayScale = 0.5f;
 constexpr float kMaxDisplayScale = 4.0f;
 
@@ -35,7 +37,9 @@ float select_display_scale(float active_scale, const std::vector<float>& connect
 // which is that size times the highest connected display scale (at least 1).
 int compositor_cursor_size(float scaled_size, const std::vector<float>& connected_scales);
 
-// configured > 0 is used as is; configured <= 0 follows the compositor cursor size.
+// configured > 0 is used as is. configured <= 0 (auto) uses the larger default logical
+// size while the compositor cursor size is Hyprland's default (or unknown), and follows
+// the compositor cursor size once that has been changed from its default.
 int resolve_logical_size(int configured, int compositor_size);
 
 CursorMetrics compute_cursor_metrics(int logical_size, float display_scale);
