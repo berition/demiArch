@@ -1347,6 +1347,8 @@ check "Notifications: shift clear of a panel open in the same corner (#384, mock
   bash "$repo/tests/test-notification-clearance-384.sh"
 check "Floating windows remember their position and size when switching to Tiling and back (#179, mock hyprctl)" \
   bash "$repo/tests/test-floating-geometry-179.sh"
+check "Tiled windows keep their order when switching to Floating and back to Tiling (#448, mock hyprctl)" \
+  bash "$repo/tests/test-tiling-order-448.sh"
 check "wobbly windows on with berition's settings, tiled windows excluded" wobbly_windows_like_berition
 check "/etc/os-release says demiArch and keeps ID=arch" os_release_is_demiarch
 check "demiarch_codename reads core/CODENAME (Paratus), trimmed or empty" codename_is_read
