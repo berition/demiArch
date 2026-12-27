@@ -88,10 +88,19 @@ CFunctionHook* install_hook(void* target, void* handler, const char* label) {
     return hk;
 }
 
+// Config::Values::CIntValue::value() returns Config::INTEGER (int64_t), which is
+// long on LP64 and long long on LLP64, so the int literal bounds cannot be
+// deduced together with it. Convert the bounds to the value's own type, then
+// narrow the clamped result to int.
+template <typename T>
+int clamp_config_int(T value, int lo, int hi) {
+    return static_cast<int>(std::clamp(value, static_cast<T>(lo), static_cast<T>(hi)));
+}
+
 void sync_config_values() {
     if (!g_state)
         return;
-    g_state->morph.set_duration_ms(static_cast<double>(std::clamp(g_state->cfg.morph_ms->value(), 0, 1000)));
+    g_state->morph.set_duration_ms(static_cast<double>(clamp_config_int(g_state->cfg.morph_ms->value(), 0, 1000)));
     g_state->palette_loader.set_override_path(g_state->cfg.palette_file->value());
 }
 
@@ -124,7 +133,7 @@ void push_current_frame(Pointer::Cursor::CCursorManager* mgr, bool force_palette
         return;
     }
 
-    const int logical_size = std::clamp(g_state->cfg.size->value(), 12, 128);
+    const int logical_size = clamp_config_int(g_state->cfg.size->value(), 12, 128);
     const float scale = cursor_scale_for(mgr, logical_size);
     const RasterImage img = rasterize_cursor(frame, g_state->palette_loader.palette(), logical_size, scale, PixelFormat::PremulBGRA8888);
 
@@ -137,7 +146,7 @@ void push_current_frame(Pointer::Cursor::CCursorManager* mgr, bool force_palette
 
     if (g_state->timer) {
         if (frame.animating) {
-            const int fps = std::clamp(g_state->cfg.fps->value(), 15, 240);
+            const int fps = clamp_config_int(g_state->cfg.fps->value(), 15, 240);
             const int delay_ms = std::max(4, 1000 / fps);
             g_state->timer->updateTimeout(std::chrono::milliseconds(delay_ms));
         } else {
