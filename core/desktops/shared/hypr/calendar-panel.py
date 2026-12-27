@@ -544,16 +544,10 @@ class CalendarPanel:
         return True
 
     def _on_destroy(self, *_args):
-        dg = self.dg
-        if hasattr(dg, "hide_bar_button_overlay"):
-            dg.hide_bar_button_overlay(self)
         Gtk.main_quit()
 
     def show(self):
         self.win.show_all()
-        if hasattr(self.dg, "show_bar_button_overlay"):
-            # Keep the clicked clock card visible above the panel (#354).
-            self.dg.show_bar_button_overlay(self, "calendar", self.win.close)
 
 
 def setup_layer_shell(win):
