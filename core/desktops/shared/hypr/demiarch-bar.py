@@ -96,6 +96,10 @@ BAR_HEIGHT = 44
 PREVIEW_HEADROOM = 196
 DEFAULT_HYPR_ROUNDING = 7.0
 DEFAULT_HYPR_ROUNDING_POWER = 10.0
+# staging saved this rounding_power into bar.json implicitly; without an explicit marker it is
+# treated as inherited from Hyprland rather than as a user override.
+LEGACY_STAGING_ROUNDING_POWER = 2.0
+ROUNDING_POWER_EXPLICIT_KEY = "rounding_power_explicit"
 INNER_CARD_GAP = 4.0
 
 
@@ -567,25 +571,102 @@ def load_config(path=None, resolve_hyprland=False, visuals_path=None):
         data = {}
     if not isinstance(data, dict):
         data = {}
+    data = dict(data)
+    # rounding_power follows Hyprland unless bar.json overrides it explicitly. staging wrote the
+    # whole validated config, including "rounding_power": 2.0, whenever any setting was saved, so a
+    # stored 2.0 without "rounding_power_explicit": true is that legacy default and is ignored.
+    # Any other stored rounding_power is a deliberate override, as is 2.0 with the explicit marker
+    # (written by "demiarch-bar set rounding_power 2").
+    power_explicit = bool(data.get(ROUNDING_POWER_EXPLICIT_KEY, False))
+    legacy_power = False
+    if "rounding_power" in data and not power_explicit:
+        try:
+            legacy_power = abs(float(data["rounding_power"]) - LEGACY_STAGING_ROUNDING_POWER) < 1e-9
+        except (TypeError, ValueError):
+            legacy_power = False
+    if legacy_power:
+        data.pop("rounding_power", None)
     if resolve_hyprland and ("rounding" not in data or "rounding_power" not in data):
         hypr_r, hypr_p = read_hyprland_rounding(visuals_path=visuals_path)
-        data = dict(data)
         data.setdefault("rounding", hypr_r)
         data.setdefault("rounding_power", hypr_p)
     clean = validate_config(data)
     if "oled" in data and os.path.isfile(target):
         # Persist the OLED -> auto-hide migration so stale OLED keys do not linger on disk.
         try:
-            _atomic_write_text(target, json.dumps(clean, indent=2, sort_keys=True) + "\n")
+            _atomic_write_text(
+                target, json.dumps(_config_for_disk(clean, data), indent=2, sort_keys=True) + "\n"
+            )
         except OSError:
             pass
     return clean
 
 
-def save_config(cfg, path=None):
+def _read_config_file(path):
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _rounding_override_explicit(disk, key):
+    """Whether bar.json on disk holds an explicit override for rounding or rounding_power."""
+    if key not in disk:
+        return False
+    if bool(disk.get(key + "_explicit", False)):
+        return True
+    if key == "rounding_power":
+        try:
+            # staging persisted 2.0 implicitly; any other value was chosen deliberately.
+            return abs(float(disk[key]) - LEGACY_STAGING_ROUNDING_POWER) >= 1e-9
+        except (TypeError, ValueError):
+            return False
+    # rounding is an override only when "demiarch-bar set rounding" marked it explicit.
+    return False
+
+
+def _config_for_disk(clean, previous):
+    """Return the config to write, omitting rounding keys that are not explicit overrides.
+
+    previous is the config currently on disk. Implicit rounding_power is left out so Hyprland's
+    rounding_power keeps applying; explicit overrides and their "*_explicit" markers are kept.
+    rounding is kept only when it was set explicitly.
+    """
+    out = dict(clean)
+    previous = previous if isinstance(previous, dict) else {}
+    for key in ("rounding", "rounding_power"):
+        marker = key + "_explicit"
+        if _rounding_override_explicit(previous, key) or bool(clean.get(marker, False)):
+            if bool(previous.get(marker, False)) or bool(clean.get(marker, False)):
+                out[marker] = True
+            else:
+                out.pop(marker, None)
+        else:
+            out.pop(key, None)
+            out.pop(marker, None)
+    return out
+
+
+def save_config(cfg, path=None, explicit_keys=()):
+    """Save bar settings without persisting an implicit rounding_power.
+
+    explicit_keys names rounding keys the user just set ("demiarch-bar set rounding_power ...");
+    those are written together with a "<key>_explicit": true marker. Overrides already explicit
+    in the file on disk are preserved.
+    """
     target = path or bar_config_path()
     clean = validate_config(cfg)
-    _atomic_write_text(target, json.dumps(clean, indent=2, sort_keys=True) + "\n")
+    previous = _read_config_file(target)
+    for key in explicit_keys:
+        if key in ("rounding", "rounding_power"):
+            previous[key] = clean[key]
+            previous[key + "_explicit"] = True
+            clean[key + "_explicit"] = True
+    _atomic_write_text(
+        target, json.dumps(_config_for_disk(clean, previous), indent=2, sort_keys=True) + "\n"
+    )
     return clean
 
 
@@ -3250,10 +3331,26 @@ def _draw_superellipse_pill(
     border_outer_pts = outline(half_border, border_w)
     ring_outer_pts = outline(half_border + ring_w, border_w + ring_w) if has_ring else None
 
-    if ring_outer_pts:
-        trace_path(ring_outer_pts)
-        cr.set_source_rgba(*OUTER_RING_COLOR)
+    def append_path(points):
+        cr.move_to(points[0][0], points[0][1])
+        for px, py in points[1:]:
+            cr.line_to(px, py)
+        cr.close_path()
+
+    def fill_band(outer_pts, inner_pts):
+        # Annulus between two superellipses, so the band never paints under the translucent
+        # interior that is filled afterwards.
+        cr.new_path()
+        append_path(outer_pts)
+        if inner_pts:
+            append_path(inner_pts)
+        cr.set_fill_rule(cairo.FILL_RULE_EVEN_ODD)
         cr.fill()
+        cr.set_fill_rule(cairo.FILL_RULE_WINDING)
+
+    if ring_outer_pts and border_outer_pts:
+        cr.set_source_rgba(*OUTER_RING_COLOR)
+        fill_band(ring_outer_pts, border_outer_pts)
 
     if border_w > 0 and border_outer_pts:
         x0, y0, x1, y1 = border_gradient_endpoints(w, h, border_angle_deg)
@@ -3263,9 +3360,8 @@ def _draw_superellipse_pill(
         tr, tg, tb, ta = hex_to_rgba(end_color, 0.92)
         grad.add_color_stop_rgba(0.0, pr, pg, pb, pa)
         grad.add_color_stop_rgba(1.0, tr, tg, tb, ta)
-        trace_path(border_outer_pts)
         cr.set_source(grad)
-        cr.fill()
+        fill_band(border_outer_pts, inner_pts)
 
     sr, sg, sb, sa = hex_to_rgba(palette.get("surface", DEFAULT_PALETTE["surface"]), 0.88)
     trace_path(inner_pts)
@@ -3369,12 +3465,19 @@ def _draw_held_drag_card(cr, anim, cfg, palette, border_angle_deg=45.0):
     # Outlines are filled bands between superellipses, not strokes: a stroke's normal offset
     # distorts the rounding_power 10 corner diagonal (#406).
     def band_outline(grow):
+        if grow >= 0.0:
+            band_radii = concentric_outer_radii(radii, grow)
+        else:
+            # Inset: shrink each rounded corner by the inset; square corners stay square.
+            band_radii = tuple(
+                max(0.0, float(r) + grow) if float(r) > 0.0 else 0.0 for r in radii
+            )
         return rounded_rect_points(
             dx - grow,
             dy - grow,
             dw + 2.0 * grow,
             dh + 2.0 * grow,
-            concentric_outer_radii(radii, grow),
+            band_radii,
             power=power,
             segments=20,
         )
@@ -3396,15 +3499,20 @@ def _draw_held_drag_card(cr, anim, cfg, palette, border_angle_deg=45.0):
     ring_grad = cairo.LinearGradient(dx + bx0, dy + by0, dx + bx1, dy + by1)
     ring_grad.add_color_stop_rgba(0.0, pr, pg, pb, 0.95 * alpha)
     ring_grad.add_color_stop_rgba(1.0, tr, tg, tb, 0.95 * alpha)
+
     # Gradient outline: previously a 1.5px stroke centred on the card edge (-0.75px to 0.75px).
+    # Drawn as an annulus after the card fill so the translucent interior keeps its own alpha.
     grad_outer = band_outline(0.75)
+    grad_inner = band_outline(-0.75)
     if grad_outer:
-        trace_path(grad_outer)
+        cr.new_path()
+        append_path(grad_outer)
+        if grad_inner:
+            append_path(grad_inner)
+        cr.set_fill_rule(cairo.FILL_RULE_EVEN_ODD)
         cr.set_source(ring_grad)
         cr.fill()
-    trace_path(card_pts)
-    cr.set_source(fill_grad)
-    cr.fill()
+        cr.set_fill_rule(cairo.FILL_RULE_WINDING)
 
     trace_path(card_pts)
     cr.clip()
@@ -6810,7 +6918,7 @@ def cmd_set(args):
         else:
             print(f"dry-run: set {args.key} = {new_val}")
         return 0
-    save_config(updated)
+    save_config(updated, explicit_keys=(str(args.key),))
     reloaded = signal_running_bar(signal.SIGUSR2)
     record_last_action(f"set {args.key}={new_val}")
     payload = {"dry_run": False, "key": args.key, "value": new_val, "reloaded": reloaded}

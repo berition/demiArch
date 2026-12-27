@@ -1917,6 +1917,142 @@ class TestHyprlandRoundingPowerPixels(unittest.TestCase):
         self.assertAlmostEqual(measured, self._axis_inset(13.0, 2.0), delta=0.12)
 
 
+
+class TestTranslucentInteriorsAndSavedRounding(unittest.TestCase):
+    """Border bands must not fill translucent interiors, and saved bar.json must not pin 2.0 (#406)."""
+
+    @classmethod
+    def setUpClass(cls):
+        try:
+            import cairo
+        except ImportError:
+            raise unittest.SkipTest("pycairo is required for Cairo pixel checks")
+        cls.cairo = cairo
+
+    def _bgra(self, surf, x, y):
+        data = surf.get_data()
+        i = y * surf.get_stride() + x * 4
+        return tuple(data[i:i + 4])
+
+    def test_pill_interior_keeps_translucent_surface(self):
+        cairo = self.cairo
+        cfg = dict(bar.DEFAULT_CONFIG)
+        width, height = 300, 44
+        surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, width, height)
+        cr = cairo.Context(surf)
+        radii = bar.pill_corner_radii("top", "left", cfg["rounding"], True)
+        edges = bar.pill_visible_edges("top", "left", True)
+        px, py, pw, ph = bar.compute_pill_draw_rect(width, height, edges, cfg["border_size"])
+        bar._draw_superellipse_pill(cr, px, py, pw, ph, radii, edges, cfg, bar.DEFAULT_PALETTE, 45.0)
+        surf.flush()
+        b, g, r, a = self._bgra(surf, 150, 20)
+        expected_a = int(round(0.88 * 255))
+        self.assertLess(a, 255, "pill interior must stay translucent")
+        self.assertAlmostEqual(a, expected_a, delta=2)
+        sr, sg, sb, _ = bar.hex_to_rgba(bar.DEFAULT_PALETTE["surface"], 1.0)
+        # Premultiplied storage: compare un-premultiplied channels with the surface color.
+        got = tuple(round(c * 255 / a) for c in (r, g, b))
+        want = tuple(round(c * 255) for c in (sr, sg, sb))
+        for gch, wch in zip(got, want):
+            self.assertAlmostEqual(gch, wch, delta=3)
+        # Border and ring are still drawn on the bottom edge.
+        edge = [self._bgra(surf, 150, y) for y in range(height - 1, height - 8, -1)]
+        self.assertTrue(any(px[3] > 200 and max(px[0], px[1], px[2]) < 20 for px in edge), edge)
+        self.assertTrue(any(px[3] > 200 and max(px[0], px[1], px[2]) > 60 for px in edge), edge)
+
+    def _held_card(self, minimized):
+        cairo = self.cairo
+        anim = bar.HeldCardDragAnimator()
+        anim.phase = "dragging"
+        anim.origin_rect = (10.0, 10.0, 120.0, 28.0)
+        anim.current_x = 10.0
+        anim.current_y = 10.0
+        anim.opacity = 1.0
+        anim.lift = 0.0
+        anim.minimized = minimized
+        surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, 160, 60)
+        cr = cairo.Context(surf)
+        bar._draw_held_drag_card(cr, anim, dict(bar.DEFAULT_CONFIG), bar.DEFAULT_PALETTE, 45.0)
+        surf.flush()
+        return self._bgra(surf, 70, 24)
+
+    def test_held_card_interior_keeps_translucent_fill(self):
+        for minimized, fill_alpha in ((False, 0.98), (True, 0.78)):
+            b, g, r, a = self._held_card(minimized)
+            self.assertLess(a, 255, f"minimized={minimized}")
+            self.assertAlmostEqual(a, int(round(fill_alpha * 255)), delta=2, msg=f"minimized={minimized}")
+            # Interior is the card gradient, not the darker outline: alpha matches the fill.
+            self.assertGreater(max(r, g, b), 100)
+
+    def _hyprctl(self):
+        return lambda args, timeout=2.0: (
+            {"option": "decoration:rounding", "int": 7, "set": True}
+            if args == ["getoption", "decoration:rounding"]
+            else {"option": "decoration:rounding_power", "float": 10.0, "set": True}
+        )
+
+    def test_legacy_saved_rounding_power_follows_hyprland(self):
+        orig = bar.hyprctl_json
+        bar.hyprctl_json = self._hyprctl()
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                path = os.path.join(tmp, "bar.json")
+                with open(path, "w", encoding="utf-8") as fh:
+                    json.dump({"auto_hide": True, "rounding": 7.0, "rounding_power": 2.0, "version": 1}, fh)
+                cfg = bar.load_config(path, resolve_hyprland=True)
+                self.assertEqual(cfg["rounding_power"], 10.0)
+                self.assertTrue(cfg["auto_hide"])
+
+                with open(path, "w", encoding="utf-8") as fh:
+                    json.dump({"rounding_power": 4.0}, fh)
+                self.assertEqual(bar.load_config(path, resolve_hyprland=True)["rounding_power"], 4.0)
+
+                with open(path, "w", encoding="utf-8") as fh:
+                    json.dump({"rounding_power": 2.0, "rounding_power_explicit": True}, fh)
+                self.assertEqual(bar.load_config(path, resolve_hyprland=True)["rounding_power"], 2.0)
+        finally:
+            bar.hyprctl_json = orig
+
+    def test_saving_unrelated_setting_does_not_persist_rounding(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "bar.json")
+            with open(path, "w", encoding="utf-8") as fh:
+                json.dump({"auto_hide": False, "rounding": 7.0, "rounding_power": 2.0}, fh)
+            cfg = bar.load_config(path)
+            cfg["auto_hide"] = True
+            cfg["follow_dragged_window"] = "always"
+            bar.save_config(cfg, path)
+            with open(path, encoding="utf-8") as fh:
+                saved = json.load(fh)
+            self.assertNotIn("rounding", saved)
+            self.assertNotIn("rounding_power", saved)
+            self.assertTrue(saved["auto_hide"])
+
+    def test_explicit_rounding_power_override_is_persisted(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "bar.json")
+            cfg = bar.load_config(path)
+            updated = bar.set_config_key(cfg, "rounding_power", "2")
+            bar.save_config(updated, path, explicit_keys=("rounding_power",))
+            with open(path, encoding="utf-8") as fh:
+                saved = json.load(fh)
+            self.assertEqual(saved["rounding_power"], 2.0)
+            self.assertTrue(saved["rounding_power_explicit"])
+            orig = bar.hyprctl_json
+            bar.hyprctl_json = self._hyprctl()
+            try:
+                self.assertEqual(bar.load_config(path, resolve_hyprland=True)["rounding_power"], 2.0)
+                # An unrelated save keeps the explicit override.
+                again = bar.load_config(path)
+                again["auto_hide"] = True
+                bar.save_config(again, path)
+                with open(path, encoding="utf-8") as fh:
+                    saved = json.load(fh)
+                self.assertEqual(saved["rounding_power"], 2.0)
+                self.assertTrue(saved["rounding_power_explicit"])
+            finally:
+                bar.hyprctl_json = orig
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
 
