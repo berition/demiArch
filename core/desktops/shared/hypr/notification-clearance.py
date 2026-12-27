@@ -128,6 +128,18 @@ def offset_path():
 
 # ── panel side: report the rectangle a panel covers ──────────────────────────────────────
 
+def _proc_state(pid):
+    """Process state letter from /proc/<pid>/stat ("Z" zombie, "X"/"x" dead), or ""."""
+    try:
+        with open(f"/proc/{pid}/stat", encoding="utf-8") as fh:
+            data = fh.read()
+        # The command name sits in parentheses and may itself contain spaces or parentheses.
+        fields = data[data.rindex(") ") + 2:].split()
+        return fields[0] if fields else ""
+    except (OSError, ValueError, IndexError):
+        return ""
+
+
 def _proc_start(pid):
     try:
         with open(f"/proc/{pid}/stat", encoding="utf-8") as fh:
@@ -365,6 +377,8 @@ def _alive(pid, start):
         pass
     except OSError:
         return False
+    if _proc_state(pid) in ("Z", "X", "x"):
+        return False  # zombie or dead: the panel is gone even though the PID still exists
     if start and _proc_start(pid) not in ("", str(start)):
         return False  # PID reused by another process
     return True
