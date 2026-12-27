@@ -56,6 +56,7 @@ standalone=(
   test-wallpaper-458
   test-wallpaper-461
   test-wallpaper-462
+  test-wallpaper-485
   test-vesktop-theme-422
   test-updater-click-410
   test-updater-channel-401
