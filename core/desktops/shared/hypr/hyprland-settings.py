@@ -704,7 +704,7 @@ def create_window():
             # Top toolbar: search + modified-only filter + live summary
             toolbar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
             self.search_entry = Gtk.SearchEntry()
-            self.search_entry.set_placeholder_text("Search all 407 Hyprland settings by name, key, or description...")
+            self.search_entry.set_placeholder_text("Search all 405 Hyprland settings by name, key, or description...")
             self.search_entry.connect("changed", self.on_search_changed)
             toolbar.pack_start(self.search_entry, True, True, 0)
 

@@ -73,14 +73,12 @@ defaults_match_source() {
     'dwindle:smart_split: false'
     'dwindle:smart_resizing: true'
     'dwindle:permanent_direction_override: false'
-    'dwindle:special_scale_factor: 1'
     'dwindle:split_width_multiplier: 1'
     'dwindle:use_active_for_splits: true'
     'dwindle:default_split_ratio: 1'
     'dwindle:split_bias: directional'
     'dwindle:precise_mouse_move: false'
     'master:allow_small_split: true'
-    'master:special_scale_factor: 1'
     'master:mfact: 0.4'
     'master:new_status: slave'
     'master:new_on_top: false'
@@ -104,8 +102,8 @@ defaults_match_source() {
     'scrolling:wrap_swapcol: true'
   )
   [[ $out == "$(printf '%s\n' "${want[@]}")" ]] || return 1
-  # 2 layout: + 11 dwindle: + 14 master: + 9 scrolling: options, plus the layout line.
-  [[ $(grep -c . <<< "$out") == 37 ]]
+  # 2 layout: + 10 dwindle: + 13 master: + 9 scrolling: options, plus the layout line.
+  [[ $(grep -c . <<< "$out") == 35 ]]
 }
 check "defaults list every Hyprland 0.57.2 layout option with demiArch's defaults" defaults_match_source
 
@@ -140,14 +138,12 @@ options_round_trip() {
   set_get dwindle:smart_split on true || return 1
   set_get dwindle:smart_resizing 0 false || return 1
   set_get dwindle:permanent_direction_override true true || return 1
-  set_get dwindle:special_scale_factor 0.8 0.8 || return 1
   set_get dwindle:split_width_multiplier 1.5 1.5 || return 1
   set_get dwindle:use_active_for_splits false false || return 1
   set_get dwindle:default_split_ratio 1.2 1.2 || return 1
   set_get dwindle:split_bias current current || return 1
   set_get dwindle:precise_mouse_move true true || return 1
   set_get master:allow_small_split false false || return 1
-  set_get master:special_scale_factor 0.5 0.5 || return 1
   set_get master:mfact 0.6 0.6 || return 1
   set_get master:new_status inherit inherit || return 1
   set_get master:new_on_top true true || return 1
@@ -172,7 +168,7 @@ options_round_trip() {
   # Dotted keys are accepted too.
   [[ $(run python3 "$layout_py" get master.mfact) == 0.6 ]] || return 1
   # Every option appears in status.
-  [[ $(grep -c . <<< "$(run bash "$windows_sh" layout status)") == 37 ]]
+  [[ $(grep -c . <<< "$(run bash "$windows_sh" layout status)") == 35 ]]
 }
 check "every layout:, dwindle:, master: and scrolling: option can be set and read back" \
   options_round_trip
@@ -198,7 +194,7 @@ assert d["default_layout"] == "dwindle"
 groups = {}
 for o in d["options"]:
     groups[o["group"]] = groups.get(o["group"], 0) + 1
-assert groups == {"layout": 2, "dwindle": 11, "master": 14, "scrolling": 9}, groups
+assert groups == {"layout": 2, "dwindle": 10, "master": 13, "scrolling": 9}, groups
 '
 }
 check "dump returns JSON with the 4 layouts and all option groups" dump_json
@@ -536,6 +532,65 @@ integer_float_text() {
   lua_config | grep -qx 'master.slave_count_for_center_master=3'
 }
 check "Lua: a hand-edited integer option written as 3.0 is applied as an integer" integer_float_text
+
+# ── Deprecated special_scale_factor (#442) ────────────────────────────────────────────────
+deprecated_removed() {
+  local f
+  for f in "$common" "$layout_py" "$hypr/hyprland-settings-schema.json"; do
+    ! grep -q 'special_scale_factor' "$f" || return 1
+  done
+  ! run python3 "$layout_py" dump | grep -q 'special_scale_factor' || return 1
+  ! lua_config | grep -q 'special_scale_factor'
+}
+check "#442: dwindle/master special_scale_factor are gone from mode-common.lua, tiling-layout.py and the schema" \
+  deprecated_removed
+
+deprecated_rejected() {
+  fresh
+  rejects dwindle:special_scale_factor 0.8 || return 1
+  rejects master:special_scale_factor 0.5 || return 1
+  rejects dwindle.special_scale_factor 0.8 || return 1
+  run bash "$windows_sh" layout get master:special_scale_factor >/dev/null 2>&1 && return 1
+  [[ ! -e $cfg ]]
+}
+check "#442: setting or getting the removed special_scale_factor options is rejected" \
+  deprecated_rejected
+
+deprecated_saved_ignored() {
+  fresh
+  cat > "$cfg" <<'EOF'
+# demiArch tiling layout (#386). Read by mode-common.lua.
+layout=master
+dwindle:special_scale_factor=0.8
+master.special_scale_factor=0.5
+master:mfact=0.6
+dwindle:preserve_split=true
+EOF
+  local out rc=0
+  out=$(lua_config) || return 1
+  grep -q 'special_scale_factor' <<< "$out" && rc=1
+  grep -qx 'general.layout=master' <<< "$out" || rc=1
+  grep -qx 'master.mfact=0.6' <<< "$out" || rc=1
+  grep -qx 'dwindle.preserve_split=true' <<< "$out" || rc=1
+  # The CLI loads the old file cleanly and does not list the removed options.
+  run bash "$windows_sh" layout status > "$work/st.out" 2>"$work/err" || rc=1
+  grep -q 'special_scale_factor' "$work/st.out" "$work/err" && rc=1
+  grep -qi traceback "$work/err" && rc=1
+  grep -qx 'master:mfact: 0.6' "$work/st.out" || rc=1
+  run python3 "$layout_py" dump > "$work/dump.out" 2>"$work/err" || rc=1
+  grep -q 'special_scale_factor' "$work/dump.out" && rc=1
+  grep -qi traceback "$work/err" && rc=1
+  # The next save rewrites the file without the removed keys and keeps the other choices.
+  run bash "$windows_sh" layout set master:orientation top >/dev/null 2>"$work/err" || rc=1
+  grep -q 'special_scale_factor' "$cfg" && rc=1
+  grep -qx 'master:mfact=0.6' "$cfg" || rc=1
+  grep -qx 'master:orientation=top' "$cfg" || rc=1
+  grep -qx 'layout=master' "$cfg" || rc=1
+  grep -q 'special_scale_factor' "$log" && rc=1
+  (( rc == 0 ))
+}
+check "#442: a saved tiling-layout with special_scale_factor loads cleanly, is never applied, and is dropped on the next save" \
+  deprecated_saved_ignored
 
 leftovers() { ! grep -q "$work" <<< "$(pgrep -af xvfb | grep -v pgrep || true)"; }
 check "no leftover xvfb processes from this test" leftovers
