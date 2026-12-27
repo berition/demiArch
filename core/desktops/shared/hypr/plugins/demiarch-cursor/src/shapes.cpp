@@ -79,32 +79,39 @@ float sd_capsule_v(float x, float y, float a, float r) {
     return std::hypot(x, dy) - r;
 }
 
-// Hollow vertical capsule ring with a uniform band: the base ring squished sideways.
-float sd_capsule_ring_v(float x, float y) {
-    constexpr float half_w = kRingHalfWidth;
-    constexpr float outer_half_h = 0.72f;
-    constexpr float outer_half_w = outer_half_h / 2.2f;
-    constexpr float r = outer_half_w - half_w;
-    constexpr float a = outer_half_h - outer_half_w;
-    return std::abs(sd_capsule_v(x, y, a, r)) - half_w;
+// Signed distance to a vertical vesica piscis (lens) centered at the origin:
+// the intersection of two circles of radius r whose centers sit at (-d, 0) and (d, 0).
+// The boundary is two circular arcs that meet at crisp pointed tips at (0, +/-sqrt(r*r - d*d)).
+float sd_vesica_v(float x, float y, float r, float d) {
+    x = std::abs(x);
+    y = std::abs(y);
+    const float b = std::sqrt(std::max(r * r - d * d, 0.0f));
+    return ((y - b) * d > x * b) ? std::hypot(x, y - b) : std::hypot(x + d, y) - r;
 }
 
-// Solid pinched I-beam: smooth waist, flared ends, concave V-notch at top and bottom.
-float sd_ibeam(float x, float y) {
-    constexpr float half_h   = 0.72f;
-    constexpr float half_w   = half_h / 2.5f; // width:height = 1:2.5
-    constexpr float waist    = 0.105f;
-    constexpr float notch    = 0.11f;
-    const float px = std::abs(x);
-    const float py = std::abs(y);
-    const float t = std::clamp(py / half_h, 0.0f, 1.0f);
-    const float s = t * t * (3.0f - 2.0f * t);
-    const float side = waist + (half_w - waist) * s;
-    const float edge = half_h - notch * (1.0f - std::clamp(px / half_w, 0.0f, 1.0f));
-    const float dside = px - side;
-    const float dend = py - edge;
-    if (dside > 0.0f && dend > 0.0f) return std::hypot(dside, dend);
-    return std::max(dside, dend);
+// Hollow vertical vesica ring: an outer vesica with the band cut out by a smaller vesica
+// whose arcs are concentric with the outer arcs (radius reduced by the full band width).
+// Offsetting a circular arc keeps it a circular arc, so the band has the base ring's
+// uniform thickness, the sides stay curved along their whole length, and both the outer
+// edge and the hollow cutout keep crisp pointed tips.
+float sd_vesica_ring_v(float x, float y) {
+    constexpr float band = 2.0f * kRingHalfWidth;
+    constexpr float outer_half_h = 0.72f;
+    constexpr float outer_half_w = outer_half_h / 2.2f;
+    // Outer vesica through (+/-outer_half_w, 0) and (0, +/-outer_half_h).
+    constexpr float outer_r = (outer_half_h * outer_half_h / outer_half_w + outer_half_w) / 2.0f;
+    constexpr float center_d = outer_r - outer_half_w;
+    constexpr float inner_r = outer_r - band;
+    return std::max(sd_vesica_v(x, y, outer_r, center_d), -sd_vesica_v(x, y, inner_r, center_d));
+}
+
+// Solid slim vertical line with rounded tips: a thin vertical capsule whose width
+// matches the base ring's band.
+float sd_text_line(float x, float y) {
+    constexpr float r = kRingHalfWidth;
+    constexpr float half_h = 0.72f;
+    constexpr float a = half_h - r;
+    return sd_capsule_v(x, y, a, r);
 }
 
 // Four-lobed ring: the base ring pinched inward at the four diagonal corners.
@@ -281,30 +288,30 @@ float eval_shape_sdf(ShapeKind kind, float x, float y, float spin_phase_rad) {
             return sd_pointer_ring(x, y);
 
         case ShapeKind::Text:
-            return sd_ibeam(x, y);
+            return sd_text_line(x, y);
 
         case ShapeKind::Pointer:
             // Interactive target ring + tactile accent core dot
             return eval_ring_with_dot_sdf(x, y, kPointerDotRadius);
 
         case ShapeKind::ResizeEW:
-            return sd_capsule_ring_v(y, x);
+            return sd_vesica_ring_v(y, x);
 
         case ShapeKind::ResizeNS:
-            return sd_capsule_ring_v(x, y);
+            return sd_vesica_ring_v(x, y);
 
         case ShapeKind::ResizeNESW: {
             constexpr float inv_sqrt2 = 0.70710678f;
             float rx = (x - y) * inv_sqrt2;
             float ry = (x + y) * inv_sqrt2;
-            return sd_capsule_ring_v(ry, rx);
+            return sd_vesica_ring_v(ry, rx);
         }
 
         case ShapeKind::ResizeNWSE: {
             constexpr float inv_sqrt2 = 0.70710678f;
             float rx = (x + y) * inv_sqrt2;
             float ry = (-x + y) * inv_sqrt2;
-            return sd_capsule_ring_v(ry, rx);
+            return sd_vesica_ring_v(ry, rx);
         }
 
         case ShapeKind::Move: {
