@@ -36,8 +36,8 @@ if loaded("plugin.hyprfocus.enable") then
   hl.animation({ leaf = "hyprfocusIn", enabled = true, speed = 1, bezier = "hyprfocus" })
 end
 
--- borders-plus-plus: an extra border around each window, with the plugin's own defaults, as
--- on berition. Nothing to set.
+-- borders-plus-plus: an extra border around each window, with the plugin's own defaults.
+-- Nothing to set.
 
 -- demiarch-cursor: matugen-themed cursor with smooth SDF shape morphing.
 -- size = 0 uses the 32 px logical default while Hyprland's cursor size (HYPRCURSOR_SIZE in

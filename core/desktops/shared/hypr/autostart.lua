@@ -28,7 +28,7 @@ hl.on("hyprland.start", function()
   hl.exec_cmd(home .. "/.config/hypr/display.sh hotplug watch")
   -- Sound. The sockets are also enabled for the account; this covers the first login.
   hl.exec_cmd("systemctl --user start pipewire.socket pipewire-pulse.socket wireplumber.service")
-  -- Dark GTK programs, like berition.
+  -- Dark GTK programs.
   hl.exec_cmd("gsettings set org.gnome.desktop.interface color-scheme prefer-dark")
   hl.exec_cmd("gsettings set org.gnome.desktop.interface gtk-theme Adwaita-dark")
   -- GTK programs use the same cursor as Hyprland (see visuals.lua).

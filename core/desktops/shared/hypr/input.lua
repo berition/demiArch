@@ -1,4 +1,4 @@
--- Input: fast key repeat (from berition), focus follows the mouse, and the keymap and
+-- Input: fast key repeat, focus follows the mouse, and the keymap and
 -- touchpad direction from the generated hardware layer.
 
 local hw = require("hardware")

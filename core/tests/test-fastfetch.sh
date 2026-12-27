@@ -95,7 +95,7 @@ check "config.jsonc is valid JSONC and has the Dec 12 logo and modules" config_v
 config_not_personal() {
   ! grep -qiE 'berition|psyberition|/home/[a-z]' "$ff_dir/config.jsonc" "$ff_dir/logo.ascii"
 }
-check "config.jsonc and logo.ascii hold no hardcoded personal or berition values" config_not_personal
+check "config.jsonc and logo.ascii hold no hardcoded personal or local machine values" config_not_personal
 
 logo_exists() { [[ -s $ff_dir/logo.ascii ]] && ! grep -q $'\t' "$ff_dir/logo.ascii"; }
 check "logo.ascii exists, is not empty, and has no tabs" logo_exists

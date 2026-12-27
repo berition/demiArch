@@ -1,9 +1,9 @@
--- Visuals: PSY's look from berition. Gradient borders, 8/16 gaps, rounded corners with a
+-- Visuals: the demiArch look. Gradient borders, 8/16 gaps, rounded corners with a
 -- soft squircle, unfocused windows slightly see-through.
 --
 -- The colors follow the wallpaper. ~/.config/hypr/wallpaper.sh has matugen write
 -- ~/.config/hypr/matugen/hyprland.lua (every color as a global m_<name>), then reloads
--- Hyprland. Until it first runs, the borders are berition's lavender and pink.
+-- Hyprland. Until it first runs, the borders are the first palette's lavender and pink.
 
 local home = os.getenv("HOME") or ""
 local matugen = home .. "/.config/hypr/matugen/hyprland.lua"
@@ -55,7 +55,7 @@ hl.config({
       passes = 2,
       vibrancy = 0.17,
     },
-    -- Wobbly windows, as PSY set them up on berition (Hyprland 0.57 and newer). Only floating
+    -- Wobbly windows, with the chosen settings (Hyprland 0.57 and newer). Only floating
     -- windows wobble: rules.lua turns it off for tiled ones.
     wobble = { enabled = true, intensity = 0.8, stiffness = 300, damping = 30, mesh = 20 },
   },

@@ -33,6 +33,7 @@ import socket
 import stat
 import subprocess
 import sys
+import threading
 
 _HERE = os.path.dirname(os.path.realpath(__file__))
 if _HERE not in sys.path:
@@ -76,15 +77,62 @@ def menu_entries(script=None):
     ]
 
 
+def _reap_child(proc):
+    """Wait for a launched app in a background thread so it never stays a zombie.
+
+    The daemon keeps running after the app it started exits, and nothing else waits for
+    that child, so without this every closed settings app would stay as a zombie process.
+    A thread per launch keeps the GTK main loop responsive and leaves SIGCHLD alone, so
+    any subprocess.run elsewhere still collects its own children.
+    """
+    def reap():
+        try:
+            proc.wait()
+        except Exception:
+            pass
+    threading.Thread(target=reap, name="desktop-menu-reaper", daemon=True).start()
+
+
 def launch_entry(entry, popen=subprocess.Popen):
     """Start an entry's settings app detached from this process."""
     try:
-        popen(list(entry["command"]), shell=False, start_new_session=True,
-              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        return True
+        proc = popen(list(entry["command"]), shell=False, start_new_session=True,
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                     stderr=subprocess.DEVNULL)
     except OSError as err:
         print(f"desktop-context-menu: cannot start {entry['label']}: {err}", file=sys.stderr)
         return False
+    if proc is not None and callable(getattr(proc, "wait", None)):
+        _reap_child(proc)
+    return True
+
+
+# Papirus draws preferences-desktop-display as a dark gray monitor, which nearly disappears
+# on the dark menu, while the other entries use light or colorful icons. Its symbolic
+# version is recolored by GTK to the row's text color, so it has the same contrast.
+SYMBOLIC_MENU_ICONS = {"preferences-desktop-display": "preferences-desktop-display-symbolic"}
+
+
+def menu_icon_name(icon, has_icon=None):
+    """The icon to show for a menu entry, preferring a symbolic variant when one exists."""
+    symbolic = SYMBOLIC_MENU_ICONS.get(icon)
+    if not symbolic:
+        return icon
+    if has_icon is None:
+        try:
+            import gi
+            gi.require_version("Gtk", "3.0")
+            from gi.repository import Gtk
+            theme = Gtk.IconTheme.get_default()
+            has_icon = theme.has_icon if theme is not None else None
+        except (ImportError, ValueError):
+            has_icon = None
+    if has_icon is None:
+        return symbolic
+    try:
+        return symbolic if has_icon(symbolic) else icon
+    except Exception:
+        return symbolic
 
 
 def clamp_menu_position(x, y, menu_w, menu_h, mon_w, mon_h, gap=EDGE_GAP):
@@ -216,7 +264,7 @@ window.demiarch-desktop-menu {{
   background-image: none;
 }}
 .demiarch-desktop-menu-frame {{
-  background-color: {surface};
+  background-color: alpha({surface}, {surface_alpha});
   color: {text};
   padding: 6px;
   font-family: "Maple Mono NF", "Noto Sans", sans-serif;
@@ -240,6 +288,9 @@ window.demiarch-desktop-menu {{
 .demiarch-desktop-menu-list row label {{
   color: {text};
 }}
+.demiarch-desktop-menu-list row image {{
+  color: {text};
+}}
 .demiarch-desktop-menu-catcher, .demiarch-desktop-menu-backdrop {{
   background-color: transparent;
   background-image: none;
@@ -247,11 +298,17 @@ window.demiarch-desktop-menu {{
 """
 
 
+# Background opacity of the menu frame: the same 0.88 the bar uses for its pill surfaces,
+# so the desktop-menu-blur rule (ignore_alpha 0.3) blurs what is behind the menu.
+MENU_SURFACE_ALPHA = 0.88
+
+
 def build_css(dg=None):
     """Menu CSS from the matugen palette, with the chosen border width, radius and color."""
     if dg is None:
         import demiarch_gtk as dg
     pal = dict(dg.palette())
+    pal["surface_alpha"] = f"{MENU_SURFACE_ALPHA:g}"
     css = MENU_CSS.format(**pal)
     css += dg.tooltip_border_css(primary=pal["primary"], selectors=(".demiarch-desktop-menu-frame",))
     return css
@@ -416,7 +473,7 @@ class DesktopMenu:
             row = Gtk.ListBoxRow()
             row.entry = entry
             line = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
-            image = Gtk.Image.new_from_icon_name(entry["icon"], Gtk.IconSize.MENU)
+            image = Gtk.Image.new_from_icon_name(menu_icon_name(entry["icon"]), Gtk.IconSize.MENU)
             line.pack_start(image, False, False, 0)
             line.pack_start(Gtk.Label(label=entry["label"], xalign=0), True, True, 0)
             row.add(line)

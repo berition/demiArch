@@ -91,7 +91,7 @@ layers_ok() {
     && ! find "$repo/desktops" -name 'hyprland.conf' | grep -q .
 }
 
-# Floating is Windows-like, tiling is berition's layout and keys.
+# Floating is Windows-like, tiling is the keyboard-driven layout and keys.
 modes_differ() {
   local common=$repo/desktops/shared/hypr/mode-common.lua
   local floating_only
@@ -200,7 +200,7 @@ matugen_templates_linked() {
   grep -q "output_path = '~/.config/btop/themes/matugen.theme'" "$repo/desktops/shared/matugen/config.toml"
 }
 
-# Neovim: berition's config on a fresh account, never over a config of the person's own.
+# Neovim: the bundled config on a fresh account, never over a config of the person's own.
 nvim_config_copied_once() {
   local home=$work/nvim-home
   mkdir -p "$home"
@@ -459,8 +459,8 @@ amd_iommu_pt() {
   cmp -s "$work/limine.before" "$dest/boot/limine.conf"
 }
 
-# PSY's berition keys (psyland/keybinds.lua) that fit demiArch's apps, on both desktops.
-berition_keys_shared() {
+# The default keys (psyland/keybinds.lua) that fit demiArch's apps, on both desktops.
+keys_shared() {
   local b=$repo/desktops/shared/hypr/binds.lua key
   local common=$repo/desktops/shared/hypr/mode-common.lua
   for key in '"SUPER + T", hl.dsp.exec_cmd(term)' '"SUPER + B", hl.dsp.exec_cmd("brave-origin --new-window")' \
@@ -549,8 +549,8 @@ loading_screen_works() {
   [[ ! -e $work/overlay ]]
 }
 
-# Wobbly windows as PSY set them up on berition: on, with these numbers, and tiled windows don't.
-wobbly_windows_like_berition() {
+# Wobbly windows with the chosen settings: on, with these numbers, and tiled windows don't.
+wobbly_windows_enabled() {
   local f=$repo/desktops/shared/hypr
   grep -qF 'wobble = { enabled = true, intensity = 0.8, stiffness = 300, damping = 30, mesh = 20 },' "$f/visuals.lua" \
     && grep -qF 'hl.window_rule({ match = { float = false }, no_wobble = true })' "$f/rules.lua"
@@ -851,7 +851,7 @@ browser_color_helper() {
   printf '"}, "Evil": "x\n' > "$home/.local/state/demiarch/brave-color"
   ! DEMIARCH_DESTDIR=$root bash -c "getent() { printf '%s:x:1:1::%s:/bin/bash\n' x '$home'; }; export -f getent; source '$helper'" _ "$USER" 2>/dev/null || return 1
   [[ $(cat "$root/etc/brave/policies/managed/color.json") == "$out" ]] || return 1
-  # A world-writable policy folder (berition's 777) is put back to 0755.
+  # A world-writable policy folder (mode 777) is put back to 0755.
   chmod 777 "$root/etc/brave" "$root/etc/brave/policies/managed"
   printf 'ffffff' > "$home/.local/state/demiarch/brave-color"
   DEMIARCH_DESTDIR=$root bash -c "getent() { printf '%s:x:1:1::%s:/bin/bash\n' x '$home'; }; export -f getent; source '$helper'" _ "$USER" || return 1
@@ -1251,14 +1251,14 @@ check "steam on the nvidia desktop gets lib32-nvidia-utils" steam_nvidia
 check "steam on the amd laptop gets lib32-vulkan-radeon even with LIB32_DRIVERS=no" steam_amd_even_when_lib32_off
 check "floating and tiling list real modules and real files" profiles_ok
 check "the entry file pulls in every small layer, and each is linked" layers_ok
-check "floating floats with Alt+Tab; tiling uses berition's layout and keys" modes_differ
+check "floating floats with Alt+Tab; tiling uses the keyboard-driven layout and keys" modes_differ
 check "rules cover games, Steam, dialogs, Picture-in-Picture and Xwayland" rules_cover_everyday_apps
 check "the terminal does not remember a huge size on the floating desktop" terminal_does_not_remember_size
 check "Ghostty is the terminal everywhere (binds, bar, screensaver, update button)" ghostty_is_the_terminal
 check "the Ghostty config is written once and then left alone" ghostty_config_written_once
 check "the default apps page and DEMIARCH_OPTIONAL_APPS agree, and both desktops install them" optional_apps_agree
 check "every matugen template is linked" matugen_templates_linked
-check "berition's Neovim config is copied once, never over your own" nvim_config_copied_once
+check "the bundled Neovim config is copied once, never over your own" nvim_config_copied_once
 check "Vesktop's midnight theme is turned on once" vesktop_theme_on_once
 check "Vesktop's theme file is refreshed once per release, old one kept as .bak" vesktop_theme_refreshed
 check "demiArch never sets GTK_THEME" no_gtk_theme_env
@@ -1323,7 +1323,7 @@ check "real graphics never get the virtual machine's software renderer" no_softw
 check "an old hardware layer loses the VM lines on a real NVIDIA desktop" old_vm_block_dropped
 check "NVIDIA keeps video memory over suspend, with the sleep services on" nvidia_sleep_set_up
 check "AMD processors get iommu=pt at install and through converge, once" amd_iommu_pt
-check "berition's keys that fit demiArch are on both desktops" berition_keys_shared
+check "the default keys that fit demiArch are on both desktops" keys_shared
 check "Floating Super+H/J/K/L focuses and warps; lock needs a second modifier (#170)" standard_focus_and_lock_keys
 
 # Floating Super+H/J/K/L also raises the newly focused window (#197).
@@ -1349,7 +1349,7 @@ check "Floating windows remember their position and size when switching to Tilin
   bash "$repo/tests/test-floating-geometry-179.sh"
 check "Tiled windows keep their order when switching to Floating and back to Tiling (#448, mock hyprctl)" \
   bash "$repo/tests/test-tiling-order-448.sh"
-check "wobbly windows on with berition's settings, tiled windows excluded" wobbly_windows_like_berition
+check "wobbly windows on with the chosen settings, tiled windows excluded" wobbly_windows_enabled
 check "/etc/os-release says demiArch and keeps ID=arch" os_release_is_demiarch
 check "demiarch_codename reads core/CODENAME (Paratus), trimmed or empty" codename_is_read
 check "/etc/os-release codename fallbacks, replaced VERSION_ID/VERSION_CODENAME" os_release_codename_fallbacks
@@ -2009,7 +2009,7 @@ check "spotify: Spicetify matugen theme applied on the very first start (#96, mo
 check "scaling: Xft.dpi for Steam and Spotify follow the Hyprland monitor scale (#99, #110, mocked)" \
   bash "$repo/tests/test-scaling.sh"
 
-# btop full config (demiArch #100): a fresh account gets berition's full portable btop.conf, an
+# btop full config (demiArch #100): a fresh account gets the full portable btop.conf, an
 # untouched old 3-line first copy is upgraded to it, and any other btop.conf is left alone.
 check "btop: full portable btop.conf, old 3-line stub upgraded, edited configs kept (#100, mocked)" \
   bash "$repo/tests/test-btop.sh"

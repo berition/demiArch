@@ -1,6 +1,6 @@
 # ──────────────────────────────────────────────────────────────────────────────────────────────
 # demiArch's nushell settings: fastfetch in the dA logo, colored by psy-gradient with the
-# wallpaper's colors, the way PSY runs it on berition. ~/.config/nushell/config.nu reads this
+# wallpaper's colors. ~/.config/nushell/config.nu reads this
 # file. It is a link into the demiArch toolbox; put your own settings in config.nu instead.
 # ──────────────────────────────────────────────────────────────────────────────────────────────
 # ~/.local/bin holds psy-gradient, so the pipeline finds it whatever the session's PATH is.
