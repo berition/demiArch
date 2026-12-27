@@ -155,6 +155,152 @@ for version in 4 3; do
   fi
 done
 
+# Close button on critical notifications (#463). swaync puts the close button in an overlay on
+# .notification-background, next to .notification rather than inside it, and gives a group the
+# class "critical" when it holds a critical notification. The close button of critical
+# notifications and of critical groups uses @urgent, in popups and in the control center.
+cat > "$work/css-close.py" <<'PY'
+import os, shutil, sys
+import gi
+swaync_dir, version = sys.argv[1], sys.argv[2]
+gi.require_version("Gtk", version + ".0")
+from gi.repository import Gtk, Gdk, GLib
+
+URGENT = (0xC1, 0xC2, 0xC3)
+TEXT = (0xF1, 0xF2, 0xF3)
+
+cfg = os.path.join(os.environ["CSS_WORK"], "close-gtk" + version)
+os.makedirs(cfg, exist_ok=True)
+with open(os.path.join(cfg, "colors.css"), "w", encoding="utf-8") as fh:
+    fh.write("@define-color surface #010203;\n@define-color container #040506;\n")
+    fh.write("@define-color text #f1f2f3;\n@define-color muted #808182;\n")
+    fh.write("@define-color primary #a1a2a3;\n@define-color tertiary #b1b2b3;\n")
+    fh.write("@define-color urgent #c1c2c3;\n")
+open(os.path.join(cfg, "demiarch-panel-offset.css"), "w", encoding="utf-8").close()
+shutil.copy(os.path.join(swaync_dir, "style.css"), os.path.join(cfg, "style.css"))
+
+errors = []
+provider = Gtk.CssProvider()
+provider.connect("parsing-error", lambda _p, _s, err: errors.append(str(err)))
+provider.load_from_path(os.path.join(cfg, "style.css"))
+assert not errors, f"GTK {version} CSS parse errors: {errors}"
+
+gtk4 = version == "4"
+if gtk4:
+    Gtk.init()
+    Gtk.StyleContext.add_provider_for_display(
+        Gdk.Display.get_default(), provider, Gtk.STYLE_PROVIDER_PRIORITY_USER)
+else:
+    Gtk.init_check()
+    Gtk.StyleContext.add_provider_for_screen(
+        Gdk.Screen.get_default(), provider, Gtk.STYLE_PROVIDER_PRIORITY_USER)
+
+def widget(kind, classes):
+    w = {"box": Gtk.Box, "overlay": Gtk.Overlay, "revealer": Gtk.Revealer,
+         "button": Gtk.Button}[kind]()
+    for c in classes:
+        if gtk4:
+            w.add_css_class(c)
+        else:
+            w.get_style_context().add_class(c)
+    return w
+
+def put(parent, child, overlay=False):
+    if overlay:
+        parent.add_overlay(child)
+    elif isinstance(parent, Gtk.Overlay):
+        parent.set_child(child) if gtk4 else parent.add(child)
+    elif gtk4:
+        if isinstance(parent, (Gtk.Window, Gtk.Revealer)):
+            parent.set_child(child)
+        else:
+            parent.append(child)
+    else:
+        parent.add(child)
+    return child
+
+windows = []
+
+def close_button(parent, classes=()):
+    holder = put(parent, widget("box", list(classes)), overlay=True)
+    revealer = put(holder, widget("revealer", []))
+    return put(revealer, widget("button", ["close-button", "circular"]))
+
+def notification(where, urgency):
+    top = Gtk.Window()
+    windows.append(top)
+    if where == "control-center":
+        outer = put(put(top, widget("box", ["control-center"])),
+                    widget("box", ["control-center-list"]))
+    else:
+        outer = put(top, widget("box", ["floating-notifications"]))
+    row = put(outer, widget("box", ["notification-row"]))
+    background = put(row, widget("overlay", ["notification-background"]))
+    put(background, widget("box", ["notification", urgency]))
+    return close_button(background)
+
+def group(critical):
+    top = Gtk.Window()
+    windows.append(top)
+    outer = put(top, widget("box", ["floating-notifications"]))
+    g = put(outer, widget("box", ["notification-group", "collapsed"]
+                          + (["critical"] if critical else [])))
+    overlay = put(g, widget("overlay", []))
+    put(overlay, widget("box", []))
+    return close_button(overlay, ["notification-group-close-button"])
+
+cases = {}
+for where in ("popup", "control-center"):
+    for urgency in ("critical", "normal"):
+        cases[(where, urgency)] = notification(where, urgency)
+for critical in (True, False):
+    cases[("group", "critical" if critical else "normal")] = group(critical)
+
+for top in windows:
+    if gtk4:
+        top.present()
+    else:
+        top.show_all()
+for _ in range(20):
+    if not GLib.MainContext.default().iteration(False):
+        break
+
+def rgb(w):
+    ctx = w.get_style_context()
+    c = ctx.get_color() if gtk4 else ctx.get_color(Gtk.StateFlags.NORMAL)
+    return tuple(round(v * 255) for v in (c.red, c.green, c.blue))
+
+for (where, urgency), button in cases.items():
+    want = URGENT if urgency == "critical" else TEXT
+    got = rgb(button)
+    assert got == want, f"GTK {version} {where} {urgency} close button: {got}, expected {want}"
+print(f"GTK {version}: critical close buttons are @urgent in popups, the control center "
+      "and groups; normal close buttons unchanged")
+PY
+
+for version in 4 3; do
+  if ! python3 -c "import gi; gi.require_version('Gtk', '$version.0'); from gi.repository import Gtk" \
+      >/dev/null 2>&1; then
+    echo "  SKIP  GTK $version is not available"
+    continue
+  fi
+  if out=$("${runner[@]}" python3 "$work/css-close.py" "$swaync_dir" "$version" 2>"$work/close-$version.err"); then
+    ok "style.css loads in GTK $version and critical close buttons are @urgent ($out)"
+  else
+    bad "critical close buttons in GTK $version: $out $(grep -v WARNING "$work/close-$version.err" | tail -n 3)"
+  fi
+done
+
+# Hover, active and focus on a critical close button keep the urgent color instead of primary.
+critical_close_states() {
+  local css=$swaync_dir/style.css state
+  for state in hover active focus; do
+    grep -Fq ".notification.critical ~ * .close-button:$state" "$css" || return 1
+    grep -Fq ".notification-group-close-button .close-button:$state" "$css" || return 1
+  done
+}
+check "critical close button hover, active and focus states use @urgent" critical_close_states
+
 # Hyprland config errors, the example in #417, are sent with critical urgency.
 config_errors_critical() {
   local fake=$work/ce
