@@ -880,10 +880,10 @@ class TestPillFrameLook(unittest.TestCase):
         self.assertAlmostEqual(px4, 1.5)
 
     def test_concentric_outer_radii_and_grouped_corners(self):
-        # Defaults match visuals.lua rounding = 7 with circular Cairo arcs (power = 2.0)
-        # matching Hyprland's rendered window corners and GTK3 CSS border-radius.
+        # Defaults match visuals.lua rounding = 7 and rounding_power = 10; Hyprland renders that
+        # exponent on a radius scaled by rounding_power / 2 (#406).
         self.assertEqual(bar.SUPER_ROUNDING, 7.0)
-        self.assertEqual(bar.SUPER_ROUNDING_POWER, 2.0)
+        self.assertEqual(bar.SUPER_ROUNDING_POWER, 10.0)
         self.assertEqual(bar.GROUPED_INNER_RADIUS, 3.5)
         self.assertEqual(bar.INNER_CARD_BIG_RADIUS, 3)
         self.assertEqual(bar.INNER_CARD_GROUPED_RADIUS, 2)
@@ -904,7 +904,7 @@ class TestPillFrameLook(unittest.TestCase):
         )
         with open(BAR_PY, encoding="utf-8") as fh:
             src = fh.read()
-        self.assertIn("concentric_outer_radii(border_radii, ring_offset)", src)
+        self.assertIn("concentric_outer_radii(radii, radius_grow)", src)
         self.assertIn("grouped=False,", src)
 
     def test_hyprland_rounding_parsing_live_override_and_superellipse_geometry(self):
@@ -919,9 +919,8 @@ class TestPillFrameLook(unittest.TestCase):
                 fh.write("hl.config({ decoration = {\n  rounding = 12,\n  rounding_power = 6.5,\n}\n})\n")
             self.assertEqual(bar.parse_visuals_lua_rounding(custom), (12.0, 6.5))
 
-            # read_hyprland_rounding prefers live decoration:rounding from hyprctl (falling back
-            # to visuals.lua) while keeping circular Cairo arcs (power=2.0) so p=10 never flattens
-            # corners into near-90deg squares.
+            # read_hyprland_rounding prefers live decoration:rounding and decoration:rounding_power
+            # from hyprctl, falling back to visuals.lua (#406).
             orig_hyprctl = bar.hyprctl_json
             try:
                 bar.hyprctl_json = lambda args, timeout=2.0: (
@@ -929,10 +928,10 @@ class TestPillFrameLook(unittest.TestCase):
                     if args == ["getoption", "decoration:rounding"]
                     else {"option": "decoration:rounding_power", "float": 10.0, "set": True}
                 )
-                self.assertEqual(bar.read_hyprland_rounding(custom), (9.0, 2.0))
+                self.assertEqual(bar.read_hyprland_rounding(custom), (9.0, 10.0))
                 cfg_live = bar.load_config(os.path.join(tmp, "missing.json"), resolve_hyprland=True, visuals_path=custom)
                 self.assertEqual(cfg_live["rounding"], 9.0)
-                self.assertEqual(cfg_live["rounding_power"], 2.0)
+                self.assertEqual(cfg_live["rounding_power"], 10.0)
 
                 # Explicit bar.json overrides (rounding and rounding_power) still win
                 cfg_path = os.path.join(tmp, "bar.json")
@@ -944,7 +943,7 @@ class TestPillFrameLook(unittest.TestCase):
 
                 # Fallback when hyprctl is unavailable
                 bar.hyprctl_json = lambda args, timeout=2.0: None
-                self.assertEqual(bar.read_hyprland_rounding(custom), (12.0, 2.0))
+                self.assertEqual(bar.read_hyprland_rounding(custom), (12.0, 6.5))
             finally:
                 bar.hyprctl_json = orig_hyprctl
 
@@ -959,20 +958,22 @@ class TestPillFrameLook(unittest.TestCase):
         st = bar.HyprlandState()
         self.assertIn("config", st.apply_event("configreloaded>>"))
 
-        # Default circular arc (p=2.0) visibly indents corners (>2px on r=7 inner, >3.5px on r=13 outer),
-        # whereas p=10 only indents ~0.47px on r=7 (virtually 90deg square).
-        pts_p10 = bar.superellipse_corner_points(0.0, 0.0, 7.0, 10.0, 0, segments=24)
-        pts_p2 = bar.superellipse_corner_points(0.0, 0.0, 7.0, bar.SUPER_ROUNDING_POWER, 0, segments=24)
-        pts_outer = bar.superellipse_corner_points(0.0, 0.0, 13.0, bar.SUPER_ROUNDING_POWER, 0, segments=24)
-        for px, py in pts_p10:
-            lhs = abs(px / 7.0) ** 10.0 + abs(py / 7.0) ** 10.0
+        # Hyprland's exponent p=10 on its scaled radius 7 * 10 / 2 = 35 keeps the corner visibly
+        # indented (~2.3px on the diagonal), unlike p=10 on the unscaled 7px radius (~0.47px).
+        self.assertAlmostEqual(bar.hyprland_corner_radius(7.0, 10.0), 35.0)
+        self.assertAlmostEqual(bar.hyprland_corner_radius(7.0, 2.0), 7.0)
+        self.assertEqual(bar.hyprland_corner_radius(0.0, 10.0), 0.0)
+        scaled = bar.hyprland_corner_radius(7.0, bar.SUPER_ROUNDING_POWER)
+        pts_scaled = bar.superellipse_corner_points(0.0, 0.0, scaled, bar.SUPER_ROUNDING_POWER, 0, segments=24)
+        pts_unscaled = bar.superellipse_corner_points(0.0, 0.0, 7.0, 10.0, 0, segments=24)
+        for px, py in pts_scaled:
+            lhs = abs(px / scaled) ** 10.0 + abs(py / scaled) ** 10.0
             self.assertAlmostEqual(lhs, 1.0, places=6)
-        mid10 = pts_p10[len(pts_p10) // 2]
-        mid2 = pts_p2[len(pts_p2) // 2]
-        mid_outer = pts_outer[len(pts_outer) // 2]
-        self.assertGreater(math.hypot(*mid10), math.hypot(*mid2))
-        self.assertGreater(7.0 - abs(mid2[0]), 2.0)
-        self.assertGreater(13.0 - abs(mid_outer[0]), 3.5)
+        mid_scaled = pts_scaled[len(pts_scaled) // 2]
+        mid_unscaled = pts_unscaled[len(pts_unscaled) // 2]
+        self.assertAlmostEqual(abs(mid_scaled[0]), scaled * 2.0 ** (-0.1), places=6)
+        self.assertGreater(scaled - abs(mid_scaled[0]), 2.0)
+        self.assertLess(7.0 - abs(mid_unscaled[0]), 0.5)
 
     def test_workspace_pill_corner_radii(self):
         r = bar.SUPER_ROUNDING
@@ -1719,6 +1720,201 @@ class TestNoPersistingBarMenuPill(unittest.TestCase):
             bar._spawn_detached(["settings.sh"])
         env = popen.call_args.kwargs["env"]
         self.assertNotIn("DEMIARCH_BAR_MENU_SOURCE", env)
+
+
+
+class TestHyprlandRoundingPowerPixels(unittest.TestCase):
+    """Headless Cairo pixel checks for Hyprland's rounding exponent on demiarch-bar (#406)."""
+
+    SCALE = 16
+
+    @classmethod
+    def setUpClass(cls):
+        try:
+            import cairo
+        except ImportError:
+            raise unittest.SkipTest("pycairo is required for Cairo pixel checks")
+        cls.cairo = cairo
+
+    def _cfg(self, **kw):
+        cfg = dict(bar.DEFAULT_CONFIG)
+        cfg.update(kw)
+        return cfg
+
+    def _render_pill(self, edge, slot, width, height, cfg, flush=None):
+        scale = self.SCALE
+        flush = cfg.get("edge_flush", True) if flush is None else flush
+        surf = self.cairo.ImageSurface(
+            self.cairo.FORMAT_ARGB32, int(width * scale), int(height * scale)
+        )
+        cr = self.cairo.Context(surf)
+        cr.scale(scale, scale)
+        radii = bar.pill_corner_radii(edge, slot, cfg["rounding"], flush)
+        edges = bar.pill_visible_edges(edge, slot, flush)
+        px, py, pw, ph = bar.compute_pill_draw_rect(
+            width,
+            height,
+            edges,
+            cfg["border_size"],
+            outer_ring=cfg["outer_border_ring"],
+            outer_ring_size=bar.outer_ring_width(cfg),
+        )
+        bar._draw_superellipse_pill(
+            cr, px, py, pw, ph, radii, edges, cfg, bar.DEFAULT_PALETTE, 45.0
+        )
+        surf.flush()
+        return surf
+
+    def _pixel(self, surf, x, y):
+        """Return (r, g, b, a) in 0..255 for device pixel (x, y)."""
+        if x < 0 or y < 0 or x >= surf.get_width() or y >= surf.get_height():
+            return (0, 0, 0, 0)
+        data = surf.get_data()
+        i = y * surf.get_stride() + x * 4
+        b, g, r, a = data[i], data[i + 1], data[i + 2], data[i + 3]
+        if a:
+            r, g, b = (min(255, round(c * 255 / a)) for c in (r, g, b))
+        return (r, g, b, a)
+
+    def _alpha_at(self, surf, lx, ly):
+        """Alpha at logical coordinate (lx, ly), sampled at the containing pixel."""
+        return self._pixel(surf, int(math.floor(lx * self.SCALE)), int(math.floor(ly * self.SCALE)))[3]
+
+    def _diagonal_axis_inset(self, surf, corner_x, corner_y, sx, sy, threshold=128):
+        """Axis distance from a corner to the silhouette along the 45-degree diagonal.
+
+        (sx, sy) point inward from the corner along each axis (-1 or +1).
+        """
+        step = 1.0 / (self.SCALE * 4)
+        t = 0.0
+        while t < 30.0:
+            lx = corner_x + sx * t
+            ly = corner_y + sy * t
+            # Sample the pixel that contains the point, nudged inward so the corner itself is inside.
+            x = int(math.floor(lx * self.SCALE + (0.5 if sx > 0 else -0.5)))
+            y = int(math.floor(ly * self.SCALE + (0.5 if sy > 0 else -0.5)))
+            if self._pixel(surf, x, y)[3] > threshold:
+                return t
+            t += step
+        return None
+
+    @staticmethod
+    def _outer_radius(rounding, power, border=3.0, ring=True):
+        radius = bar.hyprland_corner_radius(rounding, power)
+        if radius <= 0.0:
+            return 0.0
+        return radius + border + (border if ring else 0.0)
+
+    @staticmethod
+    def _axis_inset(radius, power):
+        return radius * (1.0 - 2.0 ** (-1.0 / power))
+
+    def test_rounded_corner_pixels_are_transparent_and_interior_is_opaque(self):
+        cfg = self._cfg()
+        width, height = 300.0, 44.0
+        surf = self._render_pill("top", "left", width, height, cfg)
+        # Top-left pill: only the bottom-right corner faces into the screen.
+        corner = self._pixel(surf, surf.get_width() - 1, surf.get_height() - 1)
+        self.assertEqual(corner[3], 0, "outermost bottom-right corner pixel should be transparent")
+        # Screen-flush corners stay square and reach the screen edge.
+        self.assertGreater(self._pixel(surf, 0, 0)[3], 200)
+        self.assertGreater(self._pixel(surf, surf.get_width() - 1, 0)[3], 200)
+        self.assertGreater(self._pixel(surf, 0, surf.get_height() - 1)[3], 200)
+        # Interior surface is painted.
+        self.assertGreater(self._alpha_at(surf, width / 2.0, height / 2.0), 200)
+
+        # Bottom edge away from the corner: black outer ring, then gradient border, then surface.
+        x = int(width / 2.0 * self.SCALE)
+        column = [self._pixel(surf, x, y) for y in range(surf.get_height() - 1, surf.get_height() - 1 - 9 * self.SCALE, -1)]
+        ring = column[int(1.0 * self.SCALE)]
+        border = column[int(4.0 * self.SCALE)]
+        surface = column[int(8.0 * self.SCALE)]
+        self.assertGreater(ring[3], 200)
+        self.assertLess(max(ring[0], ring[1], ring[2]), 20, f"outer ring should be black, got {ring}")
+        self.assertGreater(border[3], 200)
+        self.assertGreater(max(border[0], border[1], border[2]), 60, f"gradient border missing, got {border}")
+        self.assertGreater(surface[3], 200)
+        self.assertNotEqual(surface[:3], border[:3])
+
+    def test_diagonal_matches_hyprland_superellipse_exponent(self):
+        width, height = 300.0, 44.0
+        cfg = self._cfg()
+        self.assertEqual(cfg["rounding"], 7.0)
+        self.assertEqual(cfg["rounding_power"], 10.0)
+        surf = self._render_pill("top", "left", width, height, cfg)
+        measured = self._diagonal_axis_inset(surf, width, height, -1, -1)
+        expected = self._axis_inset(self._outer_radius(7.0, 10.0), 10.0)
+        circular = self._axis_inset(self._outer_radius(7.0, 2.0), 2.0)
+        unscaled = self._axis_inset(7.0 + 3.0 + 3.0, 10.0)
+        self.assertIsNotNone(measured)
+        self.assertAlmostEqual(measured, expected, delta=0.12)
+        # Distinct from a circular arc of the same configured rounding and from the unscaled
+        # exponent-10 corner that looks nearly square.
+        self.assertGreater(abs(measured - circular), 0.6)
+        self.assertGreater(measured - unscaled, 1.2)
+        self.assertGreater(measured, 2.0, "corner rounding should stay clearly visible")
+
+    def test_other_pills_and_floating_pills_keep_rounded_corners(self):
+        cfg = self._cfg()
+        cases = [
+            ("top", "center", 310.0, 44.0, True, [(0.0, 44.0, 1, -1), (310.0, 44.0, -1, -1)]),
+            ("top", "right", 220.0, 44.0, True, [(0.0, 44.0, 1, -1)]),
+            ("bottom", "left", 200.0, 44.0, True, [(200.0, 0.0, -1, 1)]),
+            ("bottom", "right", 220.0, 44.0, True, [(0.0, 0.0, 1, 1)]),
+            ("top", "left", 200.0, 44.0, False, [
+                (0.0, 0.0, 1, 1), (200.0, 0.0, -1, 1), (200.0, 44.0, -1, -1), (0.0, 44.0, 1, -1)
+            ]),
+        ]
+        for edge, slot, width, height, flush, corners in cases:
+            surf = self._render_pill(edge, slot, width, height, cfg, flush=flush)
+            for cx, cy, sx, sy in corners:
+                x = 0 if cx == 0.0 else surf.get_width() - 1
+                y = 0 if cy == 0.0 else surf.get_height() - 1
+                self.assertEqual(
+                    self._pixel(surf, x, y)[3], 0, f"{edge}/{slot} flush={flush} corner {(cx, cy)} square"
+                )
+                inset = self._diagonal_axis_inset(surf, cx, cy, sx, sy)
+                self.assertIsNotNone(inset)
+                self.assertGreater(inset, 0.8, f"{edge}/{slot} flush={flush} corner {(cx, cy)}")
+            self.assertGreater(self._alpha_at(surf, width / 2.0, height / 2.0), 200)
+
+    def test_edge_cases_zero_small_large_radius_and_circular_power(self):
+        width, height = 300.0, 44.0
+
+        # r = 0: square corner, outermost pixel painted.
+        cfg = self._cfg(rounding=0.0)
+        surf = self._render_pill("top", "left", width, height, cfg)
+        self.assertGreater(self._pixel(surf, surf.get_width() - 1, surf.get_height() - 1)[3], 200)
+
+        # Small radius: rounding 1, power 10 -> rendered radius 5, plus 6px of borders.
+        cfg = self._cfg(rounding=1.0)
+        surf = self._render_pill("top", "left", width, height, cfg)
+        self.assertEqual(self._pixel(surf, surf.get_width() - 1, surf.get_height() - 1)[3], 0)
+        measured = self._diagonal_axis_inset(surf, width, height, -1, -1)
+        self.assertAlmostEqual(measured, self._axis_inset(self._outer_radius(1.0, 10.0), 10.0), delta=0.12)
+
+        # Scaled radius 35 exceeds min(w, h) / 2 of the 44px pill, but the opposite corners are
+        # square on a flush pill, so the full Hyprland radius is kept.
+        self.assertGreater(bar.hyprland_corner_radius(7.0, 10.0), height / 2.0)
+        cfg = self._cfg()
+        surf = self._render_pill("top", "left", width, height, cfg)
+        measured = self._diagonal_axis_inset(surf, width, height, -1, -1)
+        clamped_outer = height / 2.0 + 3.0
+        self.assertGreater(measured, self._axis_inset(clamped_outer, 10.0) + 0.5)
+
+        # Floating pill: all four corners rounded, so each radius is limited to half the side.
+        surf = self._render_pill("top", "left", 200.0, 44.0, cfg, flush=False)
+        for x, y in ((0, 0), (surf.get_width() - 1, 0), (surf.get_width() - 1, surf.get_height() - 1), (0, surf.get_height() - 1)):
+            self.assertEqual(self._pixel(surf, x, y)[3], 0)
+        self.assertEqual(bar.fit_corner_radii(200.0, 44.0, (41.0, 41.0, 41.0, 41.0)), (22.0, 22.0, 22.0, 22.0))
+        self.assertEqual(bar.fit_corner_radii(295.5, 44.0, (0.0, 0.0, 41.0, 0.0)), (0.0, 0.0, 41.0, 0.0))
+
+        # p = 2 keeps circular arcs at the configured radius (scale factor 1).
+        cfg = self._cfg(rounding_power=2.0)
+        surf = self._render_pill("top", "left", width, height, cfg)
+        self.assertEqual(self._pixel(surf, surf.get_width() - 1, surf.get_height() - 1)[3], 0)
+        measured = self._diagonal_axis_inset(surf, width, height, -1, -1)
+        self.assertAlmostEqual(measured, self._axis_inset(13.0, 2.0), delta=0.12)
 
 
 if __name__ == "__main__":

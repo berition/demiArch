@@ -87,12 +87,15 @@ if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
 # Visual constants matching Hyprland's rendered window corners (visuals.lua + borders-plus-plus).
-# Circular arcs (power=2.0) match Hyprland's visible smooth window corners and GTK3 CSS
-# border-radius; a pure Cairo superellipse with p=10 at r=7 only indents 0.47px (looks 90° square).
+# Hyprland draws corners as the superellipse |x/R|^p + |y/R|^p = 1 with p = decoration:rounding_power,
+# and scales the configured decoration:rounding by p / 2 ("Make perceived roundness consistent"),
+# so rounding = 7 with rounding_power = 10 renders with R = 35px. Using p = 10 with the unscaled
+# 7px radius indents the corner by only ~0.47px and looks square; circular arcs (p = 2) keep the
+# rounding visible but lose the exponent. The bar therefore uses both the exponent and the scale.
 BAR_HEIGHT = 44
 PREVIEW_HEADROOM = 196
 DEFAULT_HYPR_ROUNDING = 7.0
-DEFAULT_HYPR_ROUNDING_POWER = 2.0
+DEFAULT_HYPR_ROUNDING_POWER = 10.0
 INNER_CARD_GAP = 4.0
 
 
@@ -139,8 +142,7 @@ def concentric_inner_card_radii(rounding, inner_gap=INNER_CARD_GAP):
     return (r_big, r_grp, r_ws)
 
 
-SUPER_ROUNDING = parse_visuals_lua_rounding()[0]
-SUPER_ROUNDING_POWER = DEFAULT_HYPR_ROUNDING_POWER
+SUPER_ROUNDING, SUPER_ROUNDING_POWER = parse_visuals_lua_rounding()
 BORDER_SIZE = 3.0
 # borders-plus-plus draws its extra border at the general border_size (border_size_1 = -1),
 # so the outer ring follows the configured border_size (3px by default).
@@ -529,11 +531,31 @@ def _extract_hypr_option_number(payload):
 
 
 def read_hyprland_rounding(visuals_path=None):
-    """Read live decoration:rounding from hyprctl (else visuals.lua); keep circular Cairo arcs."""
-    fallback_r, _fallback_p = parse_visuals_lua_rounding(visuals_path)
+    """Read live decoration:rounding and decoration:rounding_power from hyprctl, else visuals.lua."""
+    fallback_r, fallback_p = parse_visuals_lua_rounding(visuals_path)
     live_r = _extract_hypr_option_number(hyprctl_json(["getoption", "decoration:rounding"]))
+    live_p = _extract_hypr_option_number(hyprctl_json(["getoption", "decoration:rounding_power"]))
     rounding = fallback_r if live_r is None else max(0.0, min(24.0, live_r))
-    return (rounding, DEFAULT_HYPR_ROUNDING_POWER)
+    power = fallback_p if live_p is None else max(2.0, min(20.0, live_p))
+    return (rounding, power)
+
+
+def hyprland_corner_radius(radius, power):
+    """Scale a configured corner radius the way Hyprland renders it: radius * rounding_power / 2.
+
+    Hyprland's CWindowPresentation::rounding() multiplies decoration:rounding by
+    rounding_power / 2 before the superellipse of exponent rounding_power is drawn, which keeps
+    the visible corner size similar across exponents. Square corners (radius 0) stay square.
+    """
+    r = max(0.0, float(radius))
+    if r <= 0.0:
+        return 0.0
+    return r * max(2.0, float(power)) / 2.0
+
+
+def hyprland_corner_radii(radii, power):
+    """Apply hyprland_corner_radius() to each (tl, tr, br, bl) corner radius."""
+    return tuple(hyprland_corner_radius(r, power) for r in radii)
 
 
 def load_config(path=None, resolve_hyprland=False, visuals_path=None):
@@ -1154,9 +1176,28 @@ def superellipse_corner_points(cx, cy, radius, power, quadrant, segments=12):
     return pts
 
 
+def fit_corner_radii(w, h, radii):
+    """Clamp (tl, tr, br, bl) radii so neighbouring corners never overlap along an edge.
+
+    Each edge limits the sum of its two corner radii to the edge length, like CSS border-radius.
+    A corner whose neighbour on an edge is square may therefore use the full edge length, which
+    lets edge-flush bar pills keep Hyprland's scaled squircle radius (35px at rounding 7,
+    rounding_power 10) on a 44px tall pill instead of cutting it to half the height.
+    """
+    tl, tr, br, bl = [max(0.0, float(r)) for r in radii]
+    w = max(0.0, float(w))
+    h = max(0.0, float(h))
+    factor = 1.0
+    for a, b, limit in ((tl, tr, w), (bl, br, w), (tl, bl, h), (tr, br, h)):
+        total = a + b
+        if total > limit and total > 0.0:
+            factor = min(factor, limit / total)
+    return (tl * factor, tr * factor, br * factor, bl * factor)
+
+
 def rounded_rect_points(x, y, w, h, radii, power=SUPER_ROUNDING_POWER, segments=10):
     """Return polygon points for a rectangle with per-corner superellipse radii (tl, tr, br, bl)."""
-    tl, tr, br, bl = [max(0.0, min(float(r), min(w, h) / 2.0)) for r in radii]
+    tl, tr, br, bl = fit_corner_radii(w, h, radii)
     pts = []
     if tl > 0:
         pts.extend(superellipse_corner_points(x + tl, y + tl, tl, power, 3, segments))
@@ -3158,13 +3199,12 @@ def _draw_superellipse_pill(
     power = float(cfg.get("rounding_power", SUPER_ROUNDING_POWER))
     border_w = max(0.0, float(cfg.get("border_size", BORDER_SIZE)))
     ring_w = outer_ring_width(cfg)
-    # Match Hyprland window geometry: radii is the inner surface corner radius (decoration:rounding);
-    # the gradient border centerline sits border_w / 2 outward and the outer ring sits ring_offset
-    # further outward, keeping surface, gradient border, and outer black ring strictly concentric.
-    border_radii = concentric_outer_radii(radii, border_w / 2.0)
-    pts = rounded_rect_points(x, y, w, h, border_radii, power=power, segments=24)
-    if not pts:
-        return
+    # Match Hyprland window geometry: radii is the configured inner surface corner radius
+    # (decoration:rounding), scaled by rounding_power / 2 as Hyprland renders it; the gradient
+    # border centerline sits border_w / 2 outward and the outer ring sits ring_offset further
+    # outward, keeping surface, gradient border, and outer black ring strictly concentric.
+    radii = hyprland_corner_radii(radii, power)
+    has_ring = bool(cfg.get("outer_border_ring", True)) and ring_w > 0
 
     def trace_path(points):
         cr.new_path()
@@ -3173,51 +3213,49 @@ def _draw_superellipse_pill(
             cr.line_to(px, py)
         cr.close_path()
 
-    trace_path(pts)
-    sr, sg, sb, sa = hex_to_rgba(palette.get("surface", DEFAULT_PALETTE["surface"]), 0.88)
-    cr.set_source_rgba(sr, sg, sb, sa)
-    cr.fill()
-
-    cr.save()
     vis_l = bool(visible_edges.get("left", True))
     vis_r = bool(visible_edges.get("right", True))
     vis_t = bool(visible_edges.get("top", True))
     vis_b = bool(visible_edges.get("bottom", True))
-    outer_pad = (ring_w if cfg.get("outer_border_ring", True) else 0.0) + (border_w / 2.0)
-    # Clip right at the pill boundary on screen-flush edges (never inset by border_w), and extend
-    # the stroked paths outward past hidden edges so vertical strokes & outer ring reach 100% flush
-    # to the screen edge with zero 3px corner notches while suppressing the hidden edge's stroke.
-    clip_x = (x - outer_pad) if vis_l else x
-    clip_y = (y - outer_pad) if vis_t else y
-    clip_r = (x + w + outer_pad) if vis_r else (x + w)
-    clip_b = (y + h + outer_pad) if vis_b else (y + h)
-    cr.rectangle(clip_x, clip_y, max(0.0, clip_r - clip_x), max(0.0, clip_b - clip_y))
-    cr.clip()
 
-    ext = outer_pad + border_w + 4.0
-    sx = x - (0.0 if vis_l else ext)
-    sy = y - (0.0 if vis_t else ext)
-    sw = w + (0.0 if vis_l else ext) + (0.0 if vis_r else ext)
-    sh = h + (0.0 if vis_t else ext) + (0.0 if vis_b else ext)
-    stroke_pts = rounded_rect_points(sx, sy, sw, sh, border_radii, power=power, segments=24)
+    def outline(offset, radius_grow):
+        """Superellipse outline offset outward from the border centerline on visible edges.
 
-    if cfg.get("outer_border_ring", True) and ring_w > 0:
-        ring_offset = (border_w / 2.0) + (ring_w / 2.0)
-        outer_pts = rounded_rect_points(
-            sx - ring_offset,
-            sy - ring_offset,
-            sw + 2.0 * ring_offset,
-            sh + 2.0 * ring_offset,
-            concentric_outer_radii(border_radii, ring_offset),
+        Screen-flush edges stay on the centerline, which is the screen edge there, so the
+        surface, border, and ring all end flush with no corner notch.
+        """
+        left = offset if vis_l else 0.0
+        right = offset if vis_r else 0.0
+        top = offset if vis_t else 0.0
+        bottom = offset if vis_b else 0.0
+        return rounded_rect_points(
+            x - left,
+            y - top,
+            w + left + right,
+            h + top + bottom,
+            concentric_outer_radii(radii, radius_grow),
             power=power,
             segments=24,
         )
-        trace_path(outer_pts)
-        cr.set_source_rgba(*OUTER_RING_COLOR)
-        cr.set_line_width(ring_w)
-        cr.stroke()
 
-    if border_w > 0:
+    # Fill nested superellipses instead of stroking them. A Cairo stroke is offset along the
+    # curve normal, and for rounding_power 10 that parallel curve cuts ~0.34px deeper on the
+    # corner diagonal than Hyprland's outer edge, which is itself a superellipse of the outer
+    # radius (border.frag uses the same Lp distance for radiusOuter). Each band is therefore the
+    # area between two superellipses: outer ring, gradient border, then the inner surface.
+    half_border = border_w / 2.0
+    inner_pts = outline(-half_border, 0.0)
+    if not inner_pts:
+        return
+    border_outer_pts = outline(half_border, border_w)
+    ring_outer_pts = outline(half_border + ring_w, border_w + ring_w) if has_ring else None
+
+    if ring_outer_pts:
+        trace_path(ring_outer_pts)
+        cr.set_source_rgba(*OUTER_RING_COLOR)
+        cr.fill()
+
+    if border_w > 0 and border_outer_pts:
         x0, y0, x1, y1 = border_gradient_endpoints(w, h, border_angle_deg)
         grad = cairo.LinearGradient(x + x0, y + y0, x + x1, y + y1)
         start_color, end_color = pill_border_gradient_colors(palette, active=active)
@@ -3225,12 +3263,14 @@ def _draw_superellipse_pill(
         tr, tg, tb, ta = hex_to_rgba(end_color, 0.92)
         grad.add_color_stop_rgba(0.0, pr, pg, pb, pa)
         grad.add_color_stop_rgba(1.0, tr, tg, tb, ta)
-        trace_path(stroke_pts)
+        trace_path(border_outer_pts)
         cr.set_source(grad)
-        cr.set_line_width(border_w)
-        cr.stroke()
+        cr.fill()
 
-    cr.restore()
+    sr, sg, sb, sa = hex_to_rgba(palette.get("surface", DEFAULT_PALETTE["surface"]), 0.88)
+    trace_path(inner_pts)
+    cr.set_source_rgba(sr, sg, sb, sa)
+    cr.fill()
 
 
 def _draw_held_drag_card(cr, anim, cfg, palette, border_angle_deg=45.0):
@@ -3242,10 +3282,16 @@ def _draw_held_drag_card(cr, anim, cfg, palette, border_angle_deg=45.0):
 
     power = float(cfg.get("rounding_power", SUPER_ROUNDING_POWER))
     r_big, _r_grp, _r_ws = concentric_inner_card_radii(cfg.get("rounding", SUPER_ROUNDING))
-    r_card = max(3.0, float(r_big))
+    r_card = hyprland_corner_radius(max(3.0, float(r_big)), power)
 
     def trace_path(points):
         cr.new_path()
+        cr.move_to(points[0][0], points[0][1])
+        for px, py in points[1:]:
+            cr.line_to(px, py)
+        cr.close_path()
+
+    def append_path(points):
         cr.move_to(points[0][0], points[0][1])
         for px, py in points[1:]:
             cr.line_to(px, py)
@@ -3320,29 +3366,45 @@ def _draw_held_drag_card(cr, anim, cfg, palette, border_angle_deg=45.0):
     cr.set_source(fill_grad)
     cr.fill()
 
-    outer_pts = rounded_rect_points(
-        dx - 1.0,
-        dy - 1.0,
-        dw + 2.0,
-        dh + 2.0,
-        concentric_outer_radii(radii, 1.0),
-        power=power,
-        segments=20,
-    )
+    # Outlines are filled bands between superellipses, not strokes: a stroke's normal offset
+    # distorts the rounding_power 10 corner diagonal (#406).
+    def band_outline(grow):
+        return rounded_rect_points(
+            dx - grow,
+            dy - grow,
+            dw + 2.0 * grow,
+            dh + 2.0 * grow,
+            concentric_outer_radii(radii, grow),
+            power=power,
+            segments=20,
+        )
+
+    # Dark outline: previously a 1.5px stroke centred 1.0px outside the card (0.25px to 1.75px).
+    outer_pts = band_outline(1.75)
     if outer_pts:
-        trace_path(outer_pts)
+        inner_dark = band_outline(0.25)
+        cr.new_path()
+        append_path(outer_pts)
+        if inner_dark:
+            append_path(inner_dark)
+        cr.set_fill_rule(cairo.FILL_RULE_EVEN_ODD)
         cr.set_source_rgba(0.0, 0.0, 0.0, (0.45 + 0.35 * lift) * alpha)
-        cr.set_line_width(1.5)
-        cr.stroke()
+        cr.fill()
+        cr.set_fill_rule(cairo.FILL_RULE_WINDING)
 
     bx0, by0, bx1, by1 = border_gradient_endpoints(dw, dh, border_angle_deg)
     ring_grad = cairo.LinearGradient(dx + bx0, dy + by0, dx + bx1, dy + by1)
     ring_grad.add_color_stop_rgba(0.0, pr, pg, pb, 0.95 * alpha)
     ring_grad.add_color_stop_rgba(1.0, tr, tg, tb, 0.95 * alpha)
+    # Gradient outline: previously a 1.5px stroke centred on the card edge (-0.75px to 0.75px).
+    grad_outer = band_outline(0.75)
+    if grad_outer:
+        trace_path(grad_outer)
+        cr.set_source(ring_grad)
+        cr.fill()
     trace_path(card_pts)
-    cr.set_source(ring_grad)
-    cr.set_line_width(1.5)
-    cr.stroke()
+    cr.set_source(fill_grad)
+    cr.fill()
 
     trace_path(card_pts)
     cr.clip()
