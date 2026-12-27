@@ -10,8 +10,8 @@
 #                                       STATUS<TAB>KIND<TAB>ACTIVE<TAB>NAME<TAB>PATH
 #   wallpaper-manager.sh enable FILE    move a library wallpaper into enabled/
 #   wallpaper-manager.sh disable FILE   move an enabled wallpaper back to the library, never deleting it;
-#                                       when that leaves none in rotation, show the demiArch
-#                                       default wallpaper (#403)
+#                                       when that leaves none in rotation and it was the
+#                                       active wallpaper, show the demiArch default (#403)
 #   wallpaper-manager.sh toggle FILE    toggle FILE between enabled/ and the library folder
 #   wallpaper-manager.sh apply FILE     immediately switch to / preview FILE (colors + wallpaper)
 #   wallpaper-manager.sh next [DIR]     switch to the next wallpaper in rotation
@@ -185,17 +185,22 @@ rotation_empty() {
   return 0
 }
 
-# restore_default: show the demiArch default wallpaper and take its colors, through
-# wallpaper.sh next, which does exactly that while enabled/ is empty (#403). Nothing changes
-# when the default file is missing.
+# restore_default: show the demiArch default wallpaper and take its colors. wallpaper.sh set
+# records it as the active wallpaper, so login (start) and Super+Alt+B (next) keep showing it
+# while nothing is in rotation (#403). Nothing changes when the default file is missing.
 restore_default() {
   local default=${XDG_CONFIG_HOME:-$HOME/.config}/hypr/wallpapers/demiarch-default.jpg
   [[ -f $default ]] || return 0
-  "$here/wallpaper.sh" next "$folder" >/dev/null 2>&1 || true
+  "$here/wallpaper.sh" set "$default" >/dev/null 2>&1 || true
+}
+
+# recorded_current: the active wallpaper recorded in wallpaper-current, or nothing.
+recorded_current() {
+  head -n 1 "$state/wallpaper-current" 2>/dev/null || true
 }
 
 disable_wallpaper() {
-  local real status base dest
+  local real status base dest cur cur_real was_active=0
   real=$(resolve_target "$1")
   media_kind "$real" >/dev/null || die "unsupported wallpaper format: $real"
   status=$(target_status "$real") || die "file is outside wallpaper library ($folder): $real"
@@ -206,11 +211,24 @@ disable_wallpaper() {
   base=$(basename "$real")
   dest=$folder/$base
   [[ ! -e $dest ]] || die "cannot disable $base: already exists in $folder"
+  # Was the wallpaper being switched off the one on screen? Checked before the move, while it
+  # is still at its enabled/ path.
+  cur=$(recorded_current)
+  if [[ -n $cur ]]; then
+    cur_real=$(realpath -m -- "$cur" 2>/dev/null || printf '%s' "$cur")
+    [[ $cur_real == "$real" ]] && was_active=1
+  fi
   mv -- "$real" "$dest" || die "could not move $base out of rotation"
   update_current_if_moved "$real" "$dest"
-  # The last wallpaper in rotation was switched off: fall back to the default dA wallpaper
-  # right away, so the one switched off does not stay on screen (#403).
-  rotation_empty && restore_default
+  # The last wallpaper in rotation was switched off (#403). Show the default dA wallpaper when
+  # that wallpaper was the one on screen, or when nothing usable is recorded as active. A
+  # different library wallpaper chosen with Set Now stays on screen.
+  if rotation_empty; then
+    cur=$(recorded_current)
+    if (( was_active )) || [[ -z $cur || ! -f $cur ]]; then
+      restore_default
+    fi
+  fi
   printf '%s\n' "$dest"
 }
 
