@@ -467,7 +467,28 @@ if child is not None:
     # Pass termination on to the command, as running it directly would.
     for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
         signal.signal(sig, lambda s, _f: child.send_signal(s))
-    status = child.wait()
+    # Wait for the command, reaping orphaned descendants that were reparented here as they
+    # exit, so none of them stays a <defunct> zombie while a long-lived app keeps running.
+    # (Popen.wait() would only reap the command itself.)
+    status = None
+    while status is None:
+        try:
+            pid, waited = os.waitpid(-1, 0)
+        except InterruptedError:
+            continue
+        except ChildProcessError:
+            status = child.poll()
+            if status is None:
+                status = 0
+            break
+        if pid == child.pid:
+            status = os.waitstatus_to_exitcode(waited)
+            child.returncode = status
+    try:
+        while os.waitpid(-1, os.WNOHANG)[0] != 0:
+            pass
+    except ChildProcessError:
+        pass
     for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
         signal.signal(sig, signal.SIG_DFL)
 

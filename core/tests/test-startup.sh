@@ -1468,5 +1468,84 @@ PY
 fi
 
 echo
+# ───────────────────────────── subreaper reaps orphaned descendants while the command runs (#532) ──
+# A double-forked descendant is reparented to run-marked. When it exits while the launched
+# command is still running, run-marked has to reap it then, not only after the command exits.
+rn=9532
+zombie_probe=$work/zombie-probe.py
+cat > "$zombie_probe" <<'PY'
+import os, sys, time
+pid = os.fork()
+if pid == 0:
+    if os.fork() == 0:
+        with open(sys.argv[1], "w") as f:
+            f.write(str(os.getpid()))
+        time.sleep(0.5)
+        os._exit(0)
+    os._exit(0)
+time.sleep(float(sys.argv[2]))
+PY
+rm -f "$work/orphan.pid"
+bash "$st" run-marked 3 "$rn" "python3 '$zombie_probe' '$work/orphan.pid' 6" >/dev/null 2>&1 &
+launcher_z=$!
+for _ in $(seq 50); do [[ -s $work/orphan.pid ]] && break; sleep 0.1; done
+orphan_z=$(cat "$work/orphan.pid" 2>/dev/null)
+sleep 1.5
+subreaper_z=$(child_pid "$launcher_z")
+proc_state() { sed 's/.*) //' "/proc/$1/stat" 2>/dev/null | awk '{print $1}'; }
+command_running() {
+  local cmd
+  [[ -n $subreaper_z ]] || return 1
+  cmd=$(child_pid "$subreaper_z")
+  [[ -n $cmd ]] && [[ $(proc_state "$cmd") != Z ]]
+}
+check "subreaper: the launched command is still running after its orphaned descendant exited" command_running
+orphan_reaped() {
+  [[ -n $orphan_z ]] || return 1
+  [[ ! -e /proc/$orphan_z ]] && return 0
+  [[ $(proc_state "$orphan_z") != Z ]]
+}
+check "subreaper: an orphaned descendant that exits is reaped while the command still runs" orphan_reaped
+no_defunct_child() {
+  [[ -n $subreaper_z ]] && ! ps -o stat= --ppid "$subreaper_z" | grep -q Z
+}
+check "subreaper: no <defunct> child is left under run-marked while the command runs" no_defunct_child
+wait "$launcher_z" 2>/dev/null
+z_status=$?
+check "subreaper: run-marked exits 0 when the command exits 0" '[[ $z_status == 0 ]]'
+
+bash "$st" run-marked 3 9533 'exit 7' >/dev/null 2>&1
+seven=$?
+check "subreaper: run-marked keeps the command's exit code 7" '[[ $seven == 7 ]]'
+bash "$st" run-marked 3 9534 'kill -9 $$' >/dev/null 2>&1
+killed=$?
+check "subreaper: run-marked reports 128+9 when the command is killed by SIGKILL" '[[ $killed == 137 ]]'
+
+# Signals sent to run-marked reach the command, and the exit code is 128 + signal. Start it
+# with SIGINT at its default, since a background job would otherwise inherit SIGINT ignored.
+sig_reset=$work/sig-reset.py
+cat > "$sig_reset" <<'PY'
+import os, signal, sys
+for s in (signal.SIGINT, signal.SIGQUIT):
+    signal.signal(s, signal.SIG_DFL)
+os.execv("/bin/bash", ["bash"] + sys.argv[1:])
+PY
+for spec in TERM:143 INT:130 HUP:129; do
+  sig=${spec%%:*} want=${spec##*:}
+  python3 "$sig_reset" "$st" run-marked 3 9535 'sleep 45' >/dev/null 2>&1 &
+  launcher_s=$!
+  sleep 0.8
+  sub_s=$(child_pid "$launcher_s")
+  cmd_s=$(child_pid "$sub_s")
+  kill -"$sig" "$sub_s" 2>/dev/null
+  sleep 0.8
+  forwarded() { [[ -n $cmd_s ]] && { [[ ! -e /proc/$cmd_s ]] || [[ $(proc_state "$cmd_s") == Z ]]; }; }
+  check "subreaper: SIG$sig sent to run-marked is forwarded to the command" forwarded
+  wait "$launcher_s" 2>/dev/null
+  got=$?
+  check "subreaper: run-marked exits $want after SIG$sig" '[[ $got == "$want" ]]'
+  [[ -n $cmd_s ]] && kill "$cmd_s" 2>/dev/null
+done
+
 echo "$passed passed, $failed failed"
 (( failed == 0 ))

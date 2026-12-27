@@ -363,5 +363,63 @@ check "app-launcher.py set_anchor() re-reports the drawer when it is mapped" \
 
 if (( ! fallback_preexisting )); then rm -rf "$fallback"; fi
 
+# ───────────────────────────── defunct (zombie) panel processes (#532) ──
+# os.kill(pid, 0) and the start time still succeed for a zombie, so a panel whose process has
+# exited but has not been reaped by its parent used to count as open.
+position right bottom
+clear_reports
+python3 -c '
+import os, sys, time
+pid = os.fork()
+if pid == 0:
+    os._exit(0)
+with open(sys.argv[1], "w") as f:
+    f.write(str(pid))
+time.sleep(60)
+' "$work/zombie.pid" &
+zombie_parent=$!
+pids+=("$zombie_parent")
+for _ in $(seq 50); do [[ -s $work/zombie.pid ]] && break; sleep 0.1; done
+zombie=$(cat "$work/zombie.pid" 2>/dev/null)
+zombie_is_zombie() { [[ -n $zombie ]] && [[ $(sed 's/.*) //' "/proc/$zombie/stat" | awk '{print $1}') == Z ]]; }
+check "zombie panel: the test process really is a zombie (Z)" zombie_is_zombie
+report zombied 1500 520 420 560 "$zombie"
+apply
+zombie_clean() { offset_is base && [[ ! -e $state/zombied.json ]]; }
+check "zombie panel: a defunct panel process is dropped and the base gap restored" zombie_clean
+kill "$zombie_parent" 2>/dev/null
+wait "$zombie_parent" 2>/dev/null
+clear_reports
+
+# _alive() directly, with /proc/<pid>/stat mocked so the command name holds spaces and
+# parentheses, for the Z, X and x states, and live states that stay alive.
+alive_states() {
+  python3 - "$helper" <<'PY'
+import builtins, importlib.util, io, os, sys
+spec = importlib.util.spec_from_file_location("notification_clearance", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+pid = os.getpid()
+real_open = builtins.open
+state = {"value": "S"}
+def fake_open(path, *args, **kwargs):
+    if path == f"/proc/{pid}/stat":
+        tail = " 1 %d %d 0 -1 4194560" % (pid, pid)
+        return io.StringIO("%d (we ird) ) name) %s%s\n" % (pid, state["value"], tail))
+    return real_open(path, *args, **kwargs)
+builtins.open = fake_open
+results = {}
+for value in ("S", "R", "Z", "X", "x"):
+    state["value"] = value
+    results[value] = mod._alive(pid, None)
+builtins.open = real_open
+expected = {"S": True, "R": True, "Z": False, "X": False, "x": False}
+if results != expected:
+    print(results)
+    sys.exit(1)
+PY
+}
+check "zombie panel: _alive() is false for Z, X and x with spaces and parentheses in comm" alive_states
+
 printf '\n%d passed, %d failed\n' "$passed" "$failed"
 (( failed == 0 ))
