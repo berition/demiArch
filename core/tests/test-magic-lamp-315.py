@@ -805,7 +805,8 @@ class TestMagicLampHandshakeCli(unittest.TestCase):
         self.assertIn("state[\"holding\"] = True", final)
         hold = src[src.index("def on_hold_tick():"):src.index("def on_watchdog():")]
         self.assertIn("os.path.exists(hold_file)", hold)
-        self.assertIn("hold_deadline[0]", hold)
+        self.assertIn("HoldSettle(hold_deadline[0], settle_ms)", final)
+        self.assertIn("settle.step(", hold)
         tick = src[src.index("def on_tick():"):src.index("def finish_after_final():")]
         # The tick that reaches the end queues one more draw instead of quitting at once.
         self.assertIn("win.queue_draw()", tick)
@@ -813,6 +814,175 @@ class TestMagicLampHandshakeCli(unittest.TestCase):
         self.assertIn("frame_clock_seconds(frame_clock_holder[0]) - start_time[0]", tick)
         self.assertIn("start_time[0] = frame_clock_seconds(frame_clock_holder[0])", draw)
         self.assertNotIn("quit_loop()\n                return False\n            return True", tick)
+
+
+class TestHoldSettle(unittest.TestCase):
+    def test_default_settle_and_cli(self):
+        self.assertEqual(ml.HANDOFF_SETTLE_MS, 120)
+        parser = ml.build_parser()
+        self.assertEqual(parser.parse_args(["animate", "restore", "0xa"]).hold_settle_ms, 120)
+        args = parser.parse_args(["animate", "restore", "0xa", "--hold-settle-ms", "200"])
+        self.assertEqual(args.hold_settle_ms, 200)
+        self.assertEqual(ml.clamp_hold_settle_ms(-5), 0)
+        self.assertEqual(ml.clamp_hold_settle_ms(99999), ml.HANDOFF_SETTLE_MAX_MS)
+        self.assertEqual(ml.clamp_hold_settle_ms("bad"), 120)
+
+    def test_final_frame_is_held_until_settle_expires(self):
+        s = ml.HoldSettle(deadline=11.0, settle_ms=120)
+        self.assertFalse(s.step(10.0, False))
+        self.assertFalse(s.settling)
+        # Release does not close on the same tick.
+        self.assertFalse(s.step(10.1, True))
+        self.assertTrue(s.settling)
+        now = 10.1
+        closed_at = None
+        for _ in range(40):
+            now += 0.015
+            if s.step(now, True):
+                closed_at = now
+                break
+        self.assertIsNotNone(closed_at)
+        self.assertGreaterEqual(closed_at - 10.1, 0.12 - 1e-9)
+        self.assertLess(closed_at - 10.1, 0.12 + ml.HANDOFF_SETTLE_SLACK_S)
+
+    def test_settle_outlives_hold_deadline(self):
+        s = ml.HoldSettle(deadline=1.0, settle_ms=120)
+        self.assertFalse(s.step(0.99, True))
+        self.assertFalse(s.step(1.02, True))
+
+    def test_settle_needs_minimum_frames(self):
+        s = ml.HoldSettle(deadline=5.0, settle_ms=10, min_frames=3)
+        s.step(0.0, True)
+        self.assertFalse(s.step(0.02, True))
+        self.assertFalse(s.step(0.03, True))
+        self.assertTrue(s.step(0.04, True))
+
+    def test_timeout_and_zero_settle_close_at_once(self):
+        self.assertTrue(ml.HoldSettle(deadline=1.0).step(1.0, False))
+        self.assertTrue(ml.HoldSettle(deadline=1.0, settle_ms=0).step(0.5, True))
+
+    def test_overlay_wires_settle(self):
+        with open(MAGIC_LAMP_PATH, encoding="utf-8") as fh:
+            src = fh.read()
+        hold = src[src.index("def on_hold_tick():"):src.index("def on_watchdog():")]
+        self.assertIn("settle.step(time.monotonic(), os.path.exists(hold_file))", hold)
+        self.assertIn("win.queue_draw()", hold)
+        self.assertIn("HoldSettle(hold_deadline[0], settle_ms)", src)
+        self.assertIn("watchdog_s += settle_ms / 1000.0 + HANDOFF_SETTLE_SLACK_S", src)
+        self.assertIn("hold_settle_ms=clamp_hold_settle_ms(", src)
+
+    def test_restore_bounds_cover_settle(self):
+        worst = (ml.overlay_watchdog_seconds({"duration_ms": 1200}) + ml.HOLD_TIMEOUT_MS / 1000.0
+                 + ml.HANDOFF_SETTLE_MAX_MS / 1000.0 + ml.HANDOFF_SETTLE_SLACK_S + 1.0)
+        self.assertLess(worst, 8.0)
+        with open(MINIMIZE_SH_PATH, encoding="utf-8") as fh:
+            sh = fh.read()
+        self.assertIn("local n=0 limit=160", sh)
+        self.assertIn('run_lamp 8 "$lamp"', sh)
+
+
+class TestBorderCapture(TestMinimizeShell):
+    def setUp(self):
+        super().setUp()
+        body = MOCK_HYPRCTL.replace("  clients)", """  getoption)
+    if [[ -f $MOCK/options.json ]]; then
+      jq -c --arg k "$2" '.[$k] // empty' "$MOCK/options.json" | grep . || echo "no such option"
+    else echo "no such option"; fi ;;
+  monitors) cat "$MOCK/monitors.json" 2>/dev/null ;;
+  clients)""", 1)
+        self._write(os.path.join(self.bin_dir, "hyprctl"), body)
+        self.client(monitor=0)
+        self.write_json("monitors.json", [{"id": 0, "x": 0, "y": 0, "width": 1920, "height": 1080,
+                                           "scale": 1, "transform": 0}])
+        self.options({"general:border_size": {"int": 3}, "decoration:rounding": {"int": 7},
+                      "decoration:rounding_power": {"float": 10.0},
+                      "plugin:borders-plus-plus:add_borders": {"int": 1},
+                      "plugin:borders-plus-plus:border_size_1": {"int": -1},
+                      "plugin:borders-plus-plus:natural_rounding": {"bool": True}})
+
+    def write_json(self, name, data):
+        with open(os.path.join(self.mock, name), "w", encoding="utf-8") as fh:
+            json.dump(data, fh)
+
+    def options(self, opts):
+        self.write_json("options.json", opts)
+
+    def client(self, **fields):
+        path = os.path.join(self.mock, "clients.json")
+        with open(path, encoding="utf-8") as fh:
+            cl = json.load(fh)
+        cl[0].update(fields)
+        self.write_json("clients.json", cl)
+
+    def cycle(self):
+        r = self.run_min("minimize", "0xa")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stderr, "")
+        self.wait_for(lambda: any(e.startswith("animate minimize") for e in self.log("lamp.log")))
+        r = self.run_min("restore", "0xa")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.wait_for(lambda: any(e.startswith("animate restore") for e in self.log("lamp.log")))
+        lamp = self.log("lamp.log")
+        get = lambda p: next(e for e in lamp if e.startswith(p))
+        return get("capture"), get("animate minimize"), get("animate restore")
+
+    def test_expands_by_border_and_borders_plus_plus(self):
+        cap, mn, rs = self.cycle()
+        self.assertIn("--rect 114,74,912,612", cap)
+        for line in (mn, rs):
+            self.assertIn("--source 114,74,912,612", line)
+            self.assertIn("--outer-rounding 38 --rounding-power 10", line)
+            self.assertNotIn("--corner-clip", line)
+        frames = os.path.join(self.env["XDG_RUNTIME_DIR"], "demiarch", "minimized-frames")
+        if os.path.exists(frames):
+            with open(frames, encoding="utf-8") as fh:
+                self.assertEqual(fh.read().strip(), "")
+
+    def test_without_borders_plus_plus(self):
+        self.options({"general:border_size": {"int": 2}, "decoration:rounding": {"int": 8}})
+        cap, mn, _ = self.cycle()
+        self.assertIn("--rect 118,78,904,604", cap)
+        self.assertIn("--outer-rounding 10 --rounding-power 2", mn)
+
+    def test_clamped_to_scaled_monitor(self):
+        self.write_json("monitors.json", [{"id": 0, "x": 100, "y": 0, "width": 3840, "height": 2160,
+                                           "scale": 2, "transform": 0}])
+        self.client(at=[102, 0], size=[1918, 1080])
+        cap, mn, rs = self.cycle()
+        self.assertIn("--rect 100,0,1920,1080", cap)
+        for line in (mn, rs):
+            self.assertIn("--source 100,0,1920,1080", line)
+            self.assertIn("--corner-clip 4,6,6,6", line)
+
+    def test_failed_or_zero_options_fall_back(self):
+        for opts in ({}, {"general:border_size": {"int": 0}, "decoration:rounding": {"int": 0}}):
+            open(os.path.join(self.mock, "lamp.log"), "w").close()
+            self.options(opts)
+            cap, mn, rs = self.cycle()
+            self.assertIn("--rect 120,80,900,600", cap)
+            for line in (mn, rs):
+                self.assertIn("--source 120,80,900,600", line)
+                self.assertNotIn("--outer-rounding", line)
+
+    def test_borders_config_off(self):
+        cfg_dir = os.path.join(self.env["XDG_CONFIG_HOME"], "demiarch")
+        os.makedirs(cfg_dir)
+        with open(os.path.join(cfg_dir, "magic-lamp.json"), "w", encoding="utf-8") as fh:
+            json.dump({"borders": False}, fh)
+        cap, mn, _ = self.cycle()
+        self.assertIn("--rect 120,80,900,600", cap)
+        self.assertNotIn("--outer-rounding", mn)
+
+    def test_game_keeps_border_without_rounding(self):
+        self.client(tags=["game*"])
+        cap, mn, _ = self.cycle()
+        self.assertIn("--rect 114,74,912,612", cap)
+        self.assertNotIn("--outer-rounding", mn)
+
+
+# Run only the border tests, not the inherited ones again.
+for _name in [n for n in dir(TestMinimizeShell) if n.startswith("test_")]:
+    setattr(TestBorderCapture, _name, None)
 
 
 if __name__ == "__main__":

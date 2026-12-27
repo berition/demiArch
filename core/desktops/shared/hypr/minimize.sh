@@ -241,7 +241,7 @@ release_window_anim_later() {
     # (fd 8 is closed above), so it must take .lock on its own before touching the record.
     _no_anim_locked=0
     # Wait up to ~8 s for the overlay: the longest restore is 1200 ms of animation plus the
-    # 1 s hold and the overlay watchdog slack (#481).
+    # 1 s hold, the handoff settle and the overlay watchdog slack (#481, #495).
     local n=0 limit=160
     if [[ $overlay_pid =~ ^[0-9]+$ ]]; then
       while (( n < limit )) && kill -0 "$overlay_pid" 2>/dev/null; do
@@ -307,7 +307,7 @@ prune() {
 remember_origin() { remember "$origins" "$1" "$2"; }
 origin_of() { recall "$origins" "$1"; }
 forget_origin() { forget "$origins" "$1"; }
-prune_origins() { prune "$origins"; prune "$fullscreen_states"; prune "$tiled_states"; prune "$saved_rects"; }
+prune_origins() { prune "$origins"; prune "$fullscreen_states"; prune "$tiled_states"; prune "$saved_rects"; prune "$saved_frames"; }
 
 # ── maximized / fullscreen ───────────────────────────────────────────────────────────────
 # fullscreen_mode ADDRESS: 1 maximized, 2 fullscreen, 0 otherwise (hyprctl clients -j).
@@ -463,11 +463,142 @@ wait_lamp_done() {
   return 1
 }
 
+# ── window borders in the captured frame (#495) ──────────────────────────────────────────
+# The capture is expanded outward by the window's border thickness (general:border_size plus
+# any borders-plus-plus borders) and clamped to the monitor, and the outer corner radius is
+# handed to magic-lamp.py, which masks the corners transparent. The frame is computed once
+# while the window is still visible and reused on restore, because a minimized window has
+# no border of its own.
+#
+# hyprbars title bars sit above at/size, and with bar_precedence_over_border the top border
+# runs above that bar. hyprctl does not report whether a given window shows one, so the
+# capture stays limited to the border around the client rect.
+#
+# Frame record: PAD_L,PAD_T,PAD_R,PAD_B,OUTER_ROUNDING,ROUNDING_POWER,CLIP_L,CLIP_T,CLIP_R,CLIP_B
+# The pads are signed: a negative pad trims a part of the client rect that lies off the
+# monitor. The clips are how far the true outer rect extends past the captured one.
+saved_frames=$run_dir/minimized-frames
+
+magic_lamp_borders_enabled() {
+  local cfg=${XDG_CONFIG_HOME:-$HOME/.config}/demiarch/magic-lamp.json
+  if [[ -r $cfg ]] && jq -e '(.borders | tostring | ascii_downcase) | IN("false", "0", "no", "off")' "$cfg" >/dev/null 2>&1; then
+    return 1
+  fi
+  return 0
+}
+
+# hypr_option NAME: the option's numeric value (booleans as 1/0), or empty when unavailable.
+hypr_option() {
+  hyprctl getoption "$1" -j 2>/dev/null | jq -r '
+    if type != "object" then empty
+    elif (.int | type) == "number" then .int
+    elif (.float | type) == "number" then .float
+    elif (.bool | type) == "boolean" then (if .bool then 1 else 0 end)
+    else empty end' 2>/dev/null
+  return 0
+}
+
+# window_monitor_bounds ADDRESS: "X Y W H" of the window's monitor in logical pixels.
+window_monitor_bounds() {
+  local id
+  id=$(field "$1" '.monitor // empty')
+  [[ $id =~ ^-?[0-9]+$ ]] || return 0
+  hyprctl monitors -j 2>/dev/null | jq -r --argjson id "$id" '
+    if type != "array" then empty else
+    .[] | select(.id == $id)
+    | ((.scale // 1) | if . > 0 then . else 1 end) as $s
+    | (if ((.transform // 0) % 2) == 1 then [.height, .width] else [.width, .height] end) as $d
+    | "\(.x // 0 | floor) \(.y // 0 | floor) \($d[0] / $s | floor) \($d[1] / $s | floor)"
+    end' 2>/dev/null
+  return 0
+}
+
+# border_frame ADDRESS RECT: the frame record for that window, or empty for a plain capture.
+border_frame() {
+  local address=$1 rect=$2 border rounding power extra=0 count i size natural=1 bounds
+  magic_lamp_borders_enabled || return 0
+  # Fullscreen windows are drawn square and without borders.
+  [[ $(fullscreen_mode "$address") == 2 ]] && return 0
+  border=$(hypr_option general:border_size)
+  [[ $border =~ ^[0-9]+$ ]] || return 0
+  bounds=$(window_monitor_bounds "$address")
+  [[ $bounds =~ ^-?[0-9]+\ -?[0-9]+\ [0-9]+\ [0-9]+$ ]] || return 0
+  rounding=$(hypr_option decoration:rounding)
+  [[ $rounding =~ ^[0-9]+$ ]] || rounding=0
+  # Games are drawn with square corners (rules.lua).
+  has_tag "$address" game && rounding=0
+  power=$(hypr_option decoration:rounding_power)
+  [[ $power =~ ^[0-9]+(\.[0-9]+)?$ ]] || power=2
+  count=$(hypr_option plugin:borders-plus-plus:add_borders)
+  [[ $count =~ ^[0-9]+$ ]] || count=0
+  (( count > 9 )) && count=9
+  for (( i = 1; i <= count; i++ )); do
+    size=$(hypr_option "plugin:borders-plus-plus:border_size_$i")
+    [[ $size =~ ^-?[0-9]+$ ]] || size=-1
+    (( size < 0 )) && size=$border
+    extra=$(( extra + size ))
+  done
+  if (( extra > 0 )); then
+    natural=$(hypr_option plugin:borders-plus-plus:natural_rounding)
+    [[ $natural == 0 ]] || natural=1
+  fi
+  (( border + extra > 0 || rounding > 0 )) || return 0
+  jq -rn --arg rect "$rect" --arg mon "$bounds" --argjson b "$border" --argjson e "$extra" \
+    --argjson r "$rounding" --argjson p "$power" --argjson n "$natural" '
+    def r2: (. * 100 | round) / 100;
+    ($rect | split(",") | map(tonumber | round)) as [$x, $y, $w, $h]
+    | ($mon | split(" ") | map(tonumber)) as [$mx, $my, $mw, $mh]
+    | ($b + $e) as $t
+    | ([$p, 1] | max | [., 10] | min) as $pw
+    | ($r * $pw / 2) as $base
+    | (if $r <= 0 then 0
+       elif $e > 0 and $n == 1 then $base + $b
+       elif $e > 0 then $base + $t
+       else $base + $b - ($b * (1.41421356 - 1) * ([2 - $pw, 0] | max)) end) as $outer
+    | ($x - $t) as $ox0 | ($y - $t) as $oy0 | ($x + $w + $t) as $ox1 | ($y + $h + $t) as $oy1
+    | ([$ox0, $mx] | max) as $cx0 | ([$oy0, $my] | max) as $cy0
+    | ([$ox1, $mx + $mw] | min) as $cx1 | ([$oy1, $my + $mh] | min) as $cy1
+    | if $cx1 <= $cx0 or $cy1 <= $cy0 then empty else
+      [$x - $cx0, $y - $cy0, $cx1 - ($x + $w), $cy1 - ($y + $h), ($outer | r2), ($pw | r2),
+       $cx0 - $ox0, $cy0 - $oy0, $ox1 - $cx1, $oy1 - $cy1] | map(tostring) | join(",")
+      end' 2>/dev/null
+  return 0
+}
+
+FRAME_RE='^-?[0-9]+,-?[0-9]+,-?[0-9]+,-?[0-9]+,[0-9]+(\.[0-9]+)?,[0-9]+(\.[0-9]+)?,[0-9]+,[0-9]+,[0-9]+,[0-9]+$'
+
+# frame_rect RECT FRAME: RECT expanded by the frame's pads.
+frame_rect() {
+  local rect=$1 frame=$2 x y w h pad_l pad_t pad_r pad_b _rest
+  if [[ ! $frame =~ $FRAME_RE ]]; then printf '%s' "$rect"; return 0; fi
+  IFS=, read -r x y w h <<< "$rect"
+  IFS=, read -r pad_l pad_t pad_r pad_b _rest <<< "$frame"
+  if [[ ! $x =~ ^-?[0-9]+$ || ! $y =~ ^-?[0-9]+$ || ! $w =~ ^[0-9]+$ || ! $h =~ ^[0-9]+$ ]]; then
+    printf '%s' "$rect"; return 0
+  fi
+  printf '%d,%d,%d,%d' $(( x - pad_l )) $(( y - pad_t )) $(( w + pad_l + pad_r )) $(( h + pad_t + pad_b ))
+}
+
+# frame_args FRAME: set the frame_flags array with the corner mask flags for magic-lamp.py.
+frame_flags=()
+frame_args() {
+  local frame=$1 f=()
+  frame_flags=()
+  [[ $frame =~ $FRAME_RE ]] || return 0
+  IFS=, read -r -a f <<< "$frame"
+  [[ ${f[4]} == 0 ]] && return 0
+  frame_flags=(--outer-rounding "${f[4]}" --rounding-power "${f[5]}")
+  if [[ ${f[6]},${f[7]},${f[8]},${f[9]} != 0,0,0,0 ]]; then
+    frame_flags+=(--corner-clip "${f[6]},${f[7]},${f[8]},${f[9]}")
+  fi
+  return 0
+}
+
 
 # ── actions ──────────────────────────────────────────────────────────────────────────────
 minimize() {
   local address=$1 ws active next lamp='' rect='' ws_id='' lamp_log=/dev/null
-  local captured=0 ready_file='' lamp_pid='' suppress_anim=0
+  local captured=0 ready_file='' lamp_pid='' suppress_anim=0 frame='' lamp_rect=''
   window_exists "$address" || return 0
   is_minimized "$address" && return 0
   ws=$(window_workspace "$address")
@@ -478,17 +609,23 @@ minimize() {
   else
     forget "$saved_rects" "$address"
   fi
+  forget "$saved_frames" "$address"
   if ! revealed && [[ -n $rect ]] && lamp=$(magic_lamp_bin); then
     lamp_log=$(magic_lamp_log) || lamp_log=/dev/null
     ws_id=$(window_workspace_id "$address")
+    frame=$(border_frame "$address" "$rect")
+    lamp_rect=$(frame_rect "$rect" "$frame")
     # Capture before hiding. A failed capture (missing grim, timeout, error) exits non-zero,
     # and the overlay is then skipped entirely: plain minimize, no extra delay.
-    if run_lamp 2.5 "$lamp" capture "$address" --rect "$rect" >/dev/null 2>>"$lamp_log"; then
+    if run_lamp 2.5 "$lamp" capture "$address" --rect "$lamp_rect" >/dev/null 2>>"$lamp_log"; then
       captured=1
+      [[ $frame =~ $FRAME_RE ]] && remember "$saved_frames" "$address" "$frame"
     fi
     if (( captured )); then
-      local -a lamp_args=(animate minimize "$address" --source "$rect")
+      local -a lamp_args=(animate minimize "$address" --source "$lamp_rect")
       [[ -n $ws_id ]] && lamp_args+=(--workspace "$ws_id")
+      frame_args "$frame"
+      lamp_args+=("${frame_flags[@]}")
       mkdir -p "$run_dir/magic-lamp" 2>/dev/null || true
       ready_file=$run_dir/magic-lamp/ready-$address
       rm -f "$ready_file"
@@ -547,8 +684,8 @@ minimize() {
 
 restore() {
   local address=$1 ws origin lamp='' rect='' ws_id='' lamp_log=/dev/null suppress_anim=0
-  local lamp_pid='' done_file='' hold_file='' lamp_dir=$run_dir/magic-lamp status=0
-  window_exists "$address" || { forget_origin "$address"; forget "$fullscreen_states" "$address"; forget "$tiled_states" "$address"; forget "$saved_rects" "$address"; return 0; }
+  local lamp_pid='' done_file='' hold_file='' lamp_dir=$run_dir/magic-lamp status=0 frame=''
+  window_exists "$address" || { forget_origin "$address"; forget "$fullscreen_states" "$address"; forget "$tiled_states" "$address"; forget "$saved_rects" "$address"; forget "$saved_frames" "$address"; return 0; }
   ws=$(window_workspace "$address")
   if ! revealed && has_tag "$address" "$MIN_TAG" && lamp=$(magic_lamp_bin); then
     lamp_log=$(magic_lamp_log) || lamp_log=/dev/null
@@ -567,16 +704,22 @@ restore() {
       done_file=$lamp_dir/done-$address
       hold_file=$lamp_dir/hold-$address
       rm -f "$done_file" "$hold_file"
-      local -a lamp_args=(animate restore "$address" --source "$rect")
+      frame=$(recall "$saved_frames" "$address")
+      local -a lamp_args=(animate restore "$address" --source "$(frame_rect "$rect" "$frame")")
       [[ -n $ws_id ]] && lamp_args+=(--workspace "$ws_id")
+      frame_args "$frame"
+      lamp_args+=("${frame_flags[@]}")
       # The overlay paints its final frame (the full window image), signals --done-file and
       # keeps that frame on screen until --hold-file appears or the hold times out, so the
-      # live window can be shown underneath it without a gap (#315).
+      # live window can be shown underneath it without a gap (#315). Once --hold-file
+      # appears, the overlay holds that frame for its own settle window (120 ms by default)
+      # before closing, so minimize.sh does not wait for it (#495).
       lamp_args+=(--done-file "$done_file" --hold-file "$hold_file" --hold-timeout-ms "$RESTORE_HOLD_MS")
       # Bounded so a hung overlay can never block un-minimizing or hold minimize.lock.
       # fd 9 is closed so the overlay never keeps the lock.
       # Bounded above the overlay watchdog and hard timer for the longest duration_ms (1200)
-      # plus the hold: 1.2 s + 2 s + 1 s + 1 s, plus startup (#481).
+      # plus the hold and the handoff settle: 1.2 s + 2 s + 1 s + 0.3 s + 1 s, plus startup
+      # (#481, #495).
       run_lamp 8 "$lamp" "${lamp_args[@]}" >/dev/null 2>>"$lamp_log" 9>&- &
       lamp_pid=$!
       if wait_lamp_done "$done_file" "$lamp_pid"; then
@@ -609,9 +752,10 @@ restore() {
   tag "$address" "-$SHOW_TAG"
   forget_origin "$address"
   forget "$saved_rects" "$address"
+  forget "$saved_frames" "$address"
   focus "$address"
-  # The live window is shown: let the overlay drop its held final frame and close. The hold
-  # timeout covers this if minimize.sh dies before getting here.
+  # The live window is shown: let the overlay drop its held final frame after its settle
+  # window and close. The hold timeout covers this if minimize.sh dies before getting here.
   if [[ -n $hold_file ]]; then
     touch "$hold_file" 2>/dev/null || true
   fi
@@ -684,7 +828,7 @@ clear_all() {
       tag "$address" "-$SHOW_TAG"
     fi
   done
-  rm -f "$origins" "$fullscreen_states" "$tiled_states" "$saved_rects" "$revealed_flag"
+  rm -f "$origins" "$fullscreen_states" "$tiled_states" "$saved_rects" "$saved_frames" "$revealed_flag"
   local lamp=''
   if lamp=$(magic_lamp_bin); then
     "$lamp" clear-cache >/dev/null 2>&1 || true

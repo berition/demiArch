@@ -28,6 +28,11 @@ set -u
 if [[ ${1:-} == -j ]]; then shift; fi
 case ${1:-} in
   clients) cat "$MOCK/clients.json" ;;
+  getoption)
+    if [[ -f $MOCK/options.json ]]; then
+      jq -c --arg k "${2:-}" '.[$k] // empty' "$MOCK/options.json" | grep . || echo "no such option"
+    else echo "no such option"; fi ;;
+  monitors) [[ -f $MOCK/monitors.json ]] && cat "$MOCK/monitors.json" ;;
   activewindow)
     a=$(cat "$MOCK/active" 2>/dev/null)
     if [[ -n $a ]]; then jq --arg a "$a" '[.[] | select(.address == $a)][0] // {}' "$MOCK/clients.json"
@@ -639,6 +644,76 @@ if grep -A3 '^wait_lamp_ready()' "$min" | grep -q 'n < 60' && grep -A3 '^wait_la
   ok "overlay waits are ~600 ms for the first frame and ~3 s for the final frame (#481)"
 else bad "overlay waits are ~600 ms for the first frame and ~3 s for the final frame (#481)"; fi
 sleep 1.2
+
+# ── border capture and restore handoff (#495) ────────────────────────────────────────────
+cat > "$work/bin/fast-lamp" <<'STUB'
+#!/usr/bin/env bash
+echo "$*" >> "$MOCK/lamp.log"
+exit 0
+STUB
+chmod +x "$work/bin/fast-lamp"
+border_setup() {
+  setup standard
+  cat > "$MOCK/clients.json" <<'JSON'
+[{"address":"0xa","workspace":{"id":1,"name":"1"},"tags":[],"focusHistoryID":0,"floating":true,"monitor":0,"at":[100,100],"size":[800,600]}]
+JSON
+  echo 0xa > "$MOCK/active"
+  echo '[{"id":0,"x":0,"y":0,"width":1920,"height":1080,"scale":1,"transform":0}]' > "$MOCK/monitors.json"
+  cat > "$MOCK/options.json" <<'JSON'
+{"general:border_size":{"int":3},"decoration:rounding":{"int":7},"decoration:rounding_power":{"float":10.0},
+ "plugin:borders-plus-plus:add_borders":{"int":1},"plugin:borders-plus-plus:border_size_1":{"int":-1},
+ "plugin:borders-plus-plus:natural_rounding":{"bool":true}}
+JSON
+  : > "$MOCK/lamp.log"
+}
+border_cycle() {
+  DEMIARCH_MAGIC_LAMP=1 DEMIARCH_MAGIC_LAMP_BIN=$work/bin/fast-lamp "$min" minimize 0xa
+  for _ in 1 2 3 4 5 6 7 8 9 10; do grep -q '^animate minimize' "$MOCK/lamp.log" && break; sleep 0.05; done
+  DEMIARCH_MAGIC_LAMP=1 DEMIARCH_MAGIC_LAMP_BIN=$work/bin/fast-lamp "$min" restore 0xa
+  for _ in 1 2 3 4 5 6 7 8 9 10; do grep -q '^animate restore' "$MOCK/lamp.log" && break; sleep 0.05; done
+}
+
+border_setup
+border_cycle
+if grep -q '^capture 0xa --rect 94,94,812,612$' "$MOCK/lamp.log" \
+  && grep -q '^animate minimize 0xa --source 94,94,812,612 .*--outer-rounding 38 --rounding-power 10' "$MOCK/lamp.log" \
+  && grep -q '^animate restore 0xa --source 94,94,812,612 .*--outer-rounding 38 --rounding-power 10' "$MOCK/lamp.log"; then
+  ok "magic-lamp capture includes the window borders on minimize and restore (#495)"
+else bad "magic-lamp capture includes the window borders on minimize and restore (#495) ($(cat "$MOCK/lamp.log"))"; fi
+if [[ ! -s $run_dir/minimized-frames ]]; then ok "restore forgets the saved border frame (#495)"
+else bad "restore forgets the saved border frame (#495)"; fi
+if grep -q -- '--hold-file' "$MOCK/lamp.log" && ! grep -q 'sleep' <(sed -n '/^restore()/,/^}/p' "$min"); then
+  ok "restore signals the handoff without sleeping; the overlay owns the settle window (#495)"
+else bad "restore signals the handoff without sleeping; the overlay owns the settle window (#495)"; fi
+
+border_setup
+jq 'map(.at = [2, 2])' "$MOCK/clients.json" > "$MOCK/c" && mv "$MOCK/c" "$MOCK/clients.json"
+border_cycle
+if grep -q '^capture 0xa --rect 0,0,808,608$' "$MOCK/lamp.log" \
+  && grep -q -- '--corner-clip 4,4,0,0' "$MOCK/lamp.log"; then
+  ok "border capture is clamped to the monitor (#495)"
+else bad "border capture is clamped to the monitor (#495) ($(cat "$MOCK/lamp.log"))"; fi
+
+for opts in missing zero; do
+  border_setup
+  if [[ $opts == missing ]]; then rm "$MOCK/options.json"
+  else echo '{"general:border_size":{"int":0},"decoration:rounding":{"int":0}}' > "$MOCK/options.json"; fi
+  border_cycle
+  if grep -q '^capture 0xa --rect 100,100,800,600$' "$MOCK/lamp.log" \
+    && grep -q '^animate restore 0xa --source 100,100,800,600 ' "$MOCK/lamp.log" \
+    && ! grep -q -- '--outer-rounding' "$MOCK/lamp.log"; then
+    ok "border capture falls back to the client rect when options are $opts (#495)"
+  else bad "border capture falls back to the client rect when options are $opts (#495) ($(cat "$MOCK/lamp.log"))"; fi
+done
+
+border_setup
+mkdir -p "$work/home/.config/demiarch"
+echo '{"borders": false}' > "$work/home/.config/demiarch/magic-lamp.json"
+border_cycle
+rm -f "$work/home/.config/demiarch/magic-lamp.json"
+if grep -q '^capture 0xa --rect 100,100,800,600$' "$MOCK/lamp.log"; then
+  ok '"borders": false in magic-lamp.json keeps the plain client capture (#495)'
+else bad '"borders": false in magic-lamp.json keeps the plain client capture (#495)'; fi
 
 printf '\n%d passed, %d failed\n' "$passed" "$failed"
 (( failed == 0 ))
