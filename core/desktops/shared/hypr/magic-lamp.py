@@ -23,7 +23,7 @@ CLI:
                         [--workspace WS] [--monitor NAME] [--image PATH] [--ready-file PATH]
                         [--done-file PATH] [--hold-file PATH] [--hold-timeout-ms MS]
                         [--hold-settle-ms MS] [--outer-rounding PX] [--rounding-power P]
-                        [--corner-clip L,T,R,B]
+                        [--corner-clip L,T,R,B] [--renderer auto|gl|cairo]
                         [--dry-run] [--json]
   magic-lamp.py clear-cache [--address ADDR]
 """
@@ -1008,6 +1008,607 @@ def clear_frame_cache(address=None):
     return removed
 
 
+# ── Smooth Funnel Mesh (#514) ──────────────────────────────────────────────────────────────
+#
+# The funnel used to be painted as axis-aligned rectangular strips, one per slice, so the
+# curved side walls stepped sideways at every slice boundary. Both renderers now draw the
+# same triangle-strip mesh: row j sits on the boundary between slices j-1 and j, and its two
+# side vertices are the average of the neighbouring slices' sides, so consecutive rows are
+# joined by straight slanted edges instead of steps. The captured frame (with its border and
+# rounded-corner mask baked in) is mapped onto the mesh with linear filtering.
+
+RENDERERS = ("auto", "gl", "cairo")
+RENDERER_ENV = "DEMIARCH_MAGIC_LAMP_RENDERER"
+
+
+def resolve_renderer(requested=None, environ=None):
+    """Renderer choice from --renderer, else DEMIARCH_MAGIC_LAMP_RENDERER, else auto."""
+    environ = os.environ if environ is None else environ
+    for value in (requested, environ.get(RENDERER_ENV)):
+        if value is None:
+            continue
+        value = str(value).strip().lower()
+        if value in RENDERERS:
+            return value
+    return "auto"
+
+
+def _slice_sides(frame):
+    """Return (vertical, slices) with each slice as (along0, along1, side0, side1, u0, u1)."""
+    vertical = frame.get("edge", "bottom") in ("bottom", "top")
+    out = []
+    for sl in frame["slices"]:
+        sx, sy, sw, sh = sl["src"]
+        dx, dy, dw, dh = sl["dst"]
+        if vertical:
+            out.append((dy, dy + dh, dx, dx + dw, sy, sy + sh, sx, sx + sw))
+        else:
+            out.append((dx, dx + dw, dy, dy + dh, sx, sx + sw, sy, sy + sh))
+    return vertical, out
+
+
+def build_funnel_mesh(frame, source_size=None):
+    """Triangle-strip mesh for one funnel frame.
+
+    Returns {"vertical", "rows", "vertices", "strip"}:
+      rows: one dict per boundary j = 0..n with
+        along: position along the funnel axis (y for bottom/top edges, x for left/right)
+        side0, side1: the two curved-wall positions across the axis
+        t: texture coordinate along the funnel axis, 0..1
+        c0, c1: texture coordinates across the axis at side0 and side1, 0..1
+      vertices: [side0_0, side1_0, side0_1, side1_1, ...] as (x, y, u, v)
+      strip: vertex indices of the triangle strip (same order as vertices)
+    source_size is the logical (w, h) of the source window; texture coordinates are
+    normalised, so it only matters when slices were clamped and is otherwise unused.
+    """
+    vertical, slices = _slice_sides(frame)
+    n = len(slices)
+    rows = []
+    if n == 0:
+        return {"vertical": vertical, "rows": rows, "vertices": [], "strip": []}
+
+    # Texture extent along the funnel axis, from the slice source rects.
+    tex_along0 = slices[0][4]
+    tex_along1 = slices[-1][5]
+    tex_span = tex_along1 - tex_along0
+
+    for j in range(n + 1):
+        if j == 0:
+            along = slices[0][0]
+            s0, s1 = slices[0][2], slices[0][3]
+            tex = slices[0][4]
+        elif j == n:
+            along = slices[-1][1]
+            s0, s1 = slices[-1][2], slices[-1][3]
+            tex = slices[-1][5]
+        else:
+            prev, cur = slices[j - 1], slices[j]
+            along = (prev[1] + cur[0]) * 0.5
+            s0 = (prev[2] + cur[2]) * 0.5
+            s1 = (prev[3] + cur[3]) * 0.5
+            tex = (prev[5] + cur[4]) * 0.5
+        t = (tex - tex_along0) / tex_span if abs(tex_span) > 1e-9 else j / n
+        # Across-axis texture coordinates: the slice source spans the full window.
+        ref = slices[min(j, n - 1)]
+        c0, c1 = 0.0, 1.0
+        rows.append({"along": along, "side0": s0, "side1": s1, "t": t, "c0": c0, "c1": c1})
+        del ref
+
+    vertices = []
+    for row in rows:
+        if vertical:
+            vertices.append((row["side0"], row["along"], row["c0"], row["t"]))
+            vertices.append((row["side1"], row["along"], row["c1"], row["t"]))
+        else:
+            vertices.append((row["along"], row["side0"], row["t"], row["c0"]))
+            vertices.append((row["along"], row["side1"], row["t"], row["c1"]))
+    return {
+        "vertical": vertical,
+        "rows": rows,
+        "vertices": vertices,
+        "strip": list(range(len(vertices))),
+    }
+
+
+def mesh_triangles(mesh):
+    """Split the triangle strip into triangles, dropping degenerate ones.
+
+    Each triangle is ((x, y, u, v), (x, y, u, v), (x, y, u, v)).
+    """
+    verts = mesh["vertices"]
+    tris = []
+    for k in range(len(verts) - 2):
+        a, b, c = verts[k], verts[k + 1], verts[k + 2]
+        area = (b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1])
+        if abs(area) < 1e-9:
+            continue
+        tris.append((a, b, c))
+    return tris
+
+
+def affine_for_triangle(src, dst):
+    """Cairo-style affine (xx, yx, xy, yy, x0, y0) mapping src triangle onto dst triangle."""
+    (x0, y0), (x1, y1), (x2, y2) = src
+    (u0, v0), (u1, v1), (u2, v2) = dst
+    det = x0 * (y1 - y2) + x1 * (y2 - y0) + x2 * (y0 - y1)
+    if abs(det) < 1e-12:
+        return None
+
+    def solve(r0, r1, r2):
+        a = (r0 * (y1 - y2) + r1 * (y2 - y0) + r2 * (y0 - y1)) / det
+        b = (r0 * (x2 - x1) + r1 * (x0 - x2) + r2 * (x1 - x0)) / det
+        c = (r0 * (x1 * y2 - x2 * y1) + r1 * (x2 * y0 - x0 * y2) + r2 * (x0 * y1 - x1 * y0)) / det
+        return a, b, c
+
+    xx, xy, x0o = solve(u0, u1, u2)
+    yx, yy, y0o = solve(v0, v1, v2)
+    return (xx, yx, xy, yy, x0o, y0o)
+
+
+CAIRO_SUBSTRIP_PX = 1.5
+CAIRO_SUBSTRIP_MAX = 8
+
+
+def funnel_silhouette(mesh):
+    """Closed outer outline of the mesh: side0 down every row, side1 back up.
+
+    Points are (x, y). Consecutive rows are joined by the straight slanted wall edges.
+    """
+    rows = mesh["rows"]
+    if mesh["vertical"]:
+        left = [(r["side0"], r["along"]) for r in rows]
+        right = [(r["side1"], r["along"]) for r in reversed(rows)]
+    else:
+        left = [(r["along"], r["side0"]) for r in rows]
+        right = [(r["along"], r["side1"]) for r in reversed(rows)]
+    return left + right
+
+
+def funnel_substrips(mesh, max_shift=CAIRO_SUBSTRIP_PX, max_split=CAIRO_SUBSTRIP_MAX):
+    """Split each row span into thin axis-aligned sub-strips.
+
+    A span whose wall moves sideways by more than max_shift px is split into
+    k = min(max_split, ceil(shift / max_shift)) pieces, linearly interpolated between the
+    two rows. Each piece is a dict with along0, along1, the sides at both ends, and the
+    along-axis texture coordinates t0, t1.
+    """
+    rows = mesh["rows"]
+    out = []
+    for j in range(len(rows) - 1):
+        a, b = rows[j], rows[j + 1]
+        shift = max(abs(b["side0"] - a["side0"]), abs(b["side1"] - a["side1"]))
+        k = max(1, min(int(max_split), int(math.ceil(shift / max_shift - 1e-9))))
+
+        def at(f, a=a, b=b):
+            return {key: _lerp(a[key], b[key], f) for key in ("along", "side0", "side1", "t")}
+
+        for s in range(k):
+            p, q = at(s / k), at((s + 1) / k)
+            out.append({
+                "along0": p["along"], "along1": q["along"],
+                "side0_a": p["side0"], "side0_b": q["side0"],
+                "side1_a": p["side1"], "side1_b": q["side1"],
+                "t0": p["t"], "t1": q["t"],
+            })
+    return out
+
+
+def draw_funnel_cairo(cairo, ctx, surface, frame, scale_x=1.0, scale_y=1.0, alpha=1.0):
+    """Draw one funnel frame with smooth slanted side walls using Cairo (#514).
+
+    The context is clipped once to the continuous anti-aliased silhouette polygon through
+    every mesh row, so the outer walls are smooth slanted edges instead of per-slice steps.
+    Inside that clip, thin axis-aligned sub-strips paint the window. Each sub-strip maps
+    the source with one axis-aligned scale, so interior lines stay straight (no diagonal
+    zigzag), and it is painted across the union of its two ends' extents with EXTEND_PAD,
+    so the window border stays on the slanted wall instead of being clipped away where the
+    wall moves outward. Strips overlap by half a pixel along the funnel axis to avoid
+    hairline seams; when alpha < 1 they are drawn opaque into a group and composited once.
+    """
+    if alpha <= 0.0:
+        return
+    mesh = build_funnel_mesh(frame)
+    rows = mesh["rows"]
+    if len(rows) < 2:
+        return
+    img_w = surface.get_width()
+    img_h = surface.get_height()
+    if img_w <= 0 or img_h <= 0:
+        return
+    vertical = mesh["vertical"]
+
+    pattern = cairo.SurfacePattern(surface)
+    pattern.set_filter(cairo.FILTER_BILINEAR)
+    pattern.set_extend(cairo.EXTEND_PAD)
+
+    grouped = alpha < 1.0
+    ctx.save()
+    if grouped:
+        ctx.push_group()
+    outline = funnel_silhouette(mesh)
+    ctx.move_to(*outline[0])
+    for pt in outline[1:]:
+        ctx.line_to(*pt)
+    ctx.close_path()
+    ctx.clip()
+
+    for st in funnel_substrips(mesh):
+        a0, a1 = st["along0"], st["along1"]
+        if abs(a1 - a0) < 1e-6:
+            continue
+        m0 = (st["side0_a"] + st["side0_b"]) * 0.5
+        m1 = (st["side1_a"] + st["side1_b"]) * 0.5
+        mid_span = m1 - m0
+        if mid_span <= 0.01:
+            continue
+        lo = min(st["side0_a"], st["side0_b"]) - 0.5
+        hi = max(st["side1_a"], st["side1_b"]) + 0.5
+        # Along-axis overlap of half a pixel on each side.
+        pa0, pa1 = min(a0, a1) - 0.5, max(a0, a1) + 0.5
+        # Pattern matrix: source pixels from destination coordinates.
+        across_scale = (img_w if vertical else img_h) / mid_span
+        along_scale = ((img_h if vertical else img_w) * (st["t1"] - st["t0"])) / (a1 - a0)
+        if vertical:
+            # x_src = (x - m0) * across_scale; y_src = (t0 + (y - a0) * dt / da) * img_h
+            matrix = cairo.Matrix(across_scale, 0.0, 0.0, along_scale,
+                                  -m0 * across_scale, st["t0"] * img_h - a0 * along_scale)
+            rect = (lo, pa0, hi - lo, pa1 - pa0)
+        else:
+            matrix = cairo.Matrix(along_scale, 0.0, 0.0, across_scale,
+                                  st["t0"] * img_w - a0 * along_scale, -m0 * across_scale)
+            rect = (pa0, lo, pa1 - pa0, hi - lo)
+        pattern.set_matrix(matrix)
+        ctx.set_source(pattern)
+        ctx.rectangle(*rect)
+        ctx.fill()
+
+    if grouped:
+        ctx.pop_group_to_source()
+        ctx.paint_with_alpha(alpha)
+    ctx.restore()
+
+
+def gl_mesh_attributes(mesh):
+    """Vertex attributes for the GL triangle strip: (x, y, across * q, q, along).
+
+    q is the row's across-axis extent (width for bottom/top docks, height for left/right
+    docks). The across-axis texture coordinate is 0 on side0 and 1 on side1, multiplied by
+    q; the along-axis coordinate is passed unweighted. The fragment shader divides by the
+    interpolated q, which gives exact bilinear interpolation inside every trapezoid, so the
+    two triangles of a trapezoid agree on their shared diagonal (no zigzag seam).
+    """
+    out = []
+    vertical = mesh["vertical"]
+    for row in mesh["rows"]:
+        q = max(1e-4, row["side1"] - row["side0"])
+        t = row["t"]
+        if vertical:
+            out.append((row["side0"], row["along"], row["c0"] * q, q, t))
+            out.append((row["side1"], row["along"], row["c1"] * q, q, t))
+        else:
+            out.append((row["along"], row["side0"], row["c0"] * q, q, t))
+            out.append((row["along"], row["side1"], row["c1"] * q, q, t))
+    return out
+
+
+# ── GPU Mesh Renderer (#514) ───────────────────────────────────────────────────────────────
+#
+# Gtk.GLArea draws the same triangle-strip mesh on the GPU with linear texture filtering.
+# GL entry points come from libepoxy (GTK's own GL loader, which dispatches to desktop GL or
+# GLES), falling back to libGLESv2 / libGL, through ctypes, so no python-opengl package is
+# needed. Any failure (no GL library, no context, shader compile/link error, texture upload
+# error) switches the overlay to the smooth Cairo renderer.
+
+GL_TRIANGLE_STRIP = 0x0005
+GL_TEXTURE_2D = 0x0DE1
+GL_RGBA = 0x1908
+GL_UNSIGNED_BYTE = 0x1401
+GL_LINEAR = 0x2601
+GL_TEXTURE_MIN_FILTER = 0x2801
+GL_TEXTURE_MAG_FILTER = 0x2800
+GL_TEXTURE_WRAP_S = 0x2802
+GL_TEXTURE_WRAP_T = 0x2803
+GL_CLAMP_TO_EDGE = 0x812F
+GL_COLOR_BUFFER_BIT = 0x4000
+GL_BLEND = 0x0BE2
+GL_ONE = 1
+GL_ONE_MINUS_SRC_ALPHA = 0x0303
+GL_FLOAT = 0x1406
+GL_ARRAY_BUFFER = 0x8892
+GL_DYNAMIC_DRAW = 0x88E8
+GL_VERTEX_SHADER = 0x8B31
+GL_FRAGMENT_SHADER = 0x8B30
+GL_COMPILE_STATUS = 0x8B81
+GL_LINK_STATUS = 0x8B82
+GL_UNPACK_ALIGNMENT = 0x0CF5
+
+_GL_VERTEX_BODY = """
+attribute vec2 a_pos;
+attribute vec3 a_uv;
+uniform vec2 u_viewport;
+varying vec3 v_uv;
+void main() {
+  vec2 ndc = vec2(a_pos.x / u_viewport.x * 2.0 - 1.0, 1.0 - a_pos.y / u_viewport.y * 2.0);
+  gl_Position = vec4(ndc, 0.0, 1.0);
+  v_uv = a_uv;
+}
+"""
+
+_GL_FRAGMENT_BODY = """
+uniform sampler2D u_tex;
+uniform float u_alpha;
+uniform float u_vertical;
+varying vec3 v_uv;
+void main() {
+  // v_uv = (across * q, q, along): undo the q weight so the across-axis coordinate is
+  // the exact trapezoid (bilinear) interpolation instead of a per-triangle affine one.
+  float across = v_uv.x / max(v_uv.y, 1e-4);
+  float along = v_uv.z;
+  vec2 uv = u_vertical > 0.5 ? vec2(across, along) : vec2(along, across);
+  gl_FragColor = texture2D(u_tex, uv) * u_alpha;
+}
+"""
+
+GL_SHADER_VARIANTS = (
+    # highp keeps the q weights (pixel widths) and their division accurate on GLES.
+    ("#version 100\nprecision highp float;\n", "#version 100\nprecision highp float;\n"),
+    ("#version 100\nprecision mediump float;\n", "#version 100\nprecision mediump float;\n"),
+    ("", ""),
+    (
+        "#version 150\n#define attribute in\n#define varying out\n",
+        "#version 150\n#define varying in\n#define texture2D texture\n#define gl_FragColor fragColor\nout vec4 fragColor;\n",
+    ),
+)
+
+
+class GLUnavailable(Exception):
+    pass
+
+
+def load_gl_library(loader=None):
+    """Load a GL dispatch library with ctypes, or return None."""
+    import ctypes
+
+    loader = loader or (lambda name: ctypes.CDLL(name))
+    for name in ("libepoxy.so.0", "libepoxy.so", "libGLESv2.so.2", "libGL.so.1"):
+        try:
+            return loader(name)
+        except (OSError, AttributeError):
+            continue
+    return None
+
+
+def cairo_surface_to_rgba(surface):
+    """Return (width, height, bytes) of a Cairo ARGB32 surface as premultiplied RGBA."""
+    surface.flush()
+    w, h, stride = surface.get_width(), surface.get_height(), surface.get_stride()
+    data = bytes(surface.get_data())
+    out = bytearray(w * h * 4)
+    for y in range(h):
+        row = data[y * stride:y * stride + w * 4]
+        o = y * w * 4
+        # Cairo ARGB32 is native-endian 0xAARRGGBB, i.e. B, G, R, A on little-endian.
+        if sys.byteorder == "little":
+            out[o:o + w * 4:4] = row[2::4]
+            out[o + 1:o + w * 4:4] = row[1::4]
+            out[o + 2:o + w * 4:4] = row[0::4]
+            out[o + 3:o + w * 4:4] = row[3::4]
+        else:
+            out[o:o + w * 4] = row
+    return w, h, bytes(out)
+
+
+class GLMeshProgram:
+    """Compiled mesh shader plus texture and vertex buffer for one overlay."""
+
+    def __init__(self, gl):
+        import ctypes
+
+        self.ct = ctypes
+        self.gl = gl
+        self.program = None
+        self.texture = None
+        self.vbo = None
+        self.vao = None
+        self._bind_functions()
+
+    def _fn(self, name, restype, *argtypes):
+        c = self.ct
+        try:
+            fn = getattr(self.gl, name)
+        except AttributeError:
+            # Debian/Ubuntu libepoxy exports each GL entry point as a function-pointer
+            # variable named epoxy_<name> rather than as a function symbol.
+            address = c.c_void_p.in_dll(self.gl, "epoxy_" + name).value
+            if not address:
+                raise AttributeError(name)
+            fn = c.CFUNCTYPE(restype, *argtypes)(address)
+            return fn
+        fn.restype = restype
+        fn.argtypes = list(argtypes)
+        return fn
+
+    def _bind_functions(self):
+        c = self.ct
+        u, i, f, e = c.c_uint, c.c_int, c.c_float, c.c_uint
+        self.glCreateShader = self._fn("glCreateShader", u, e)
+        self.glShaderSource = self._fn("glShaderSource", None, u, i, c.POINTER(c.c_char_p), c.POINTER(i))
+        self.glCompileShader = self._fn("glCompileShader", None, u)
+        self.glGetShaderiv = self._fn("glGetShaderiv", None, u, e, c.POINTER(i))
+        self.glGetShaderInfoLog = self._fn("glGetShaderInfoLog", None, u, i, c.POINTER(i), c.c_char_p)
+        self.glCreateProgram = self._fn("glCreateProgram", u)
+        self.glAttachShader = self._fn("glAttachShader", None, u, u)
+        self.glLinkProgram = self._fn("glLinkProgram", None, u)
+        self.glGetProgramiv = self._fn("glGetProgramiv", None, u, e, c.POINTER(i))
+        self.glGetProgramInfoLog = self._fn("glGetProgramInfoLog", None, u, i, c.POINTER(i), c.c_char_p)
+        self.glDeleteShader = self._fn("glDeleteShader", None, u)
+        self.glUseProgram = self._fn("glUseProgram", None, u)
+        self.glGetAttribLocation = self._fn("glGetAttribLocation", i, u, c.c_char_p)
+        self.glGetUniformLocation = self._fn("glGetUniformLocation", i, u, c.c_char_p)
+        self.glUniform1f = self._fn("glUniform1f", None, i, f)
+        self.glUniform1i = self._fn("glUniform1i", None, i, i)
+        self.glUniform2f = self._fn("glUniform2f", None, i, f, f)
+        self.glGenBuffers = self._fn("glGenBuffers", None, i, c.POINTER(u))
+        self.glBindBuffer = self._fn("glBindBuffer", None, e, u)
+        self.glBufferData = self._fn("glBufferData", None, e, c.c_ssize_t, c.c_void_p, e)
+        self.glEnableVertexAttribArray = self._fn("glEnableVertexAttribArray", None, u)
+        self.glVertexAttribPointer = self._fn(
+            "glVertexAttribPointer", None, u, i, e, c.c_ubyte, i, c.c_void_p
+        )
+        self.glGenTextures = self._fn("glGenTextures", None, i, c.POINTER(u))
+        self.glBindTexture = self._fn("glBindTexture", None, e, u)
+        self.glTexParameteri = self._fn("glTexParameteri", None, e, e, i)
+        self.glTexImage2D = self._fn(
+            "glTexImage2D", None, e, i, i, i, i, i, e, e, c.c_void_p
+        )
+        self.glPixelStorei = self._fn("glPixelStorei", None, e, i)
+        self.glClearColor = self._fn("glClearColor", None, f, f, f, f)
+        self.glClear = self._fn("glClear", None, e)
+        self.glViewport = self._fn("glViewport", None, i, i, i, i)
+        self.glEnable = self._fn("glEnable", None, e)
+        self.glBlendFunc = self._fn("glBlendFunc", None, e, e)
+        self.glDrawArrays = self._fn("glDrawArrays", None, e, i, i)
+        self.glGetError = self._fn("glGetError", e)
+        self.glActiveTexture = self._fn("glActiveTexture", None, e)
+        try:
+            self.glGenVertexArrays = self._fn("glGenVertexArrays", None, i, c.POINTER(u))
+            self.glBindVertexArray = self._fn("glBindVertexArray", None, u)
+        except AttributeError:
+            self.glGenVertexArrays = None
+            self.glBindVertexArray = None
+
+    def _compile(self, kind, source):
+        c = self.ct
+        shader = self.glCreateShader(kind)
+        if not shader:
+            raise GLUnavailable("glCreateShader failed")
+        raw = source.encode("utf-8")
+        arr = (c.c_char_p * 1)(raw)
+        self.glShaderSource(shader, 1, arr, None)
+        self.glCompileShader(shader)
+        ok = c.c_int(0)
+        self.glGetShaderiv(shader, GL_COMPILE_STATUS, c.byref(ok))
+        if not ok.value:
+            log = c.create_string_buffer(1024)
+            self.glGetShaderInfoLog(shader, 1024, None, log)
+            self.glDeleteShader(shader)
+            raise GLUnavailable("shader compile failed: " + log.value.decode("utf-8", "replace").strip())
+        return shader
+
+    def build(self):
+        c = self.ct
+        errors = []
+        for vs_prefix, fs_prefix in GL_SHADER_VARIANTS:
+            try:
+                vs = self._compile(GL_VERTEX_SHADER, vs_prefix + _GL_VERTEX_BODY)
+                fs = self._compile(GL_FRAGMENT_SHADER, fs_prefix + _GL_FRAGMENT_BODY)
+            except GLUnavailable as exc:
+                errors.append(str(exc))
+                continue
+            program = self.glCreateProgram()
+            self.glAttachShader(program, vs)
+            self.glAttachShader(program, fs)
+            self.glLinkProgram(program)
+            ok = c.c_int(0)
+            self.glGetProgramiv(program, GL_LINK_STATUS, c.byref(ok))
+            self.glDeleteShader(vs)
+            self.glDeleteShader(fs)
+            if ok.value:
+                self.program = program
+                break
+            log = c.create_string_buffer(1024)
+            self.glGetProgramInfoLog(program, 1024, None, log)
+            errors.append("link failed: " + log.value.decode("utf-8", "replace").strip())
+        if self.program is None:
+            raise GLUnavailable("; ".join(errors) or "no shader variant compiled")
+        self.a_pos = self.glGetAttribLocation(self.program, b"a_pos")
+        self.a_uv = self.glGetAttribLocation(self.program, b"a_uv")
+        self.u_viewport = self.glGetUniformLocation(self.program, b"u_viewport")
+        self.u_alpha = self.glGetUniformLocation(self.program, b"u_alpha")
+        self.u_tex = self.glGetUniformLocation(self.program, b"u_tex")
+        self.u_vertical = self.glGetUniformLocation(self.program, b"u_vertical")
+        if self.a_pos < 0 or self.a_uv < 0:
+            raise GLUnavailable("shader attributes missing")
+        if self.glGenVertexArrays is not None:
+            vao = c.c_uint(0)
+            try:
+                self.glGenVertexArrays(1, c.byref(vao))
+                self.vao = vao.value or None
+            except Exception:
+                self.vao = None
+        vbo = c.c_uint(0)
+        self.glGenBuffers(1, c.byref(vbo))
+        self.vbo = vbo.value
+        if not self.vbo:
+            raise GLUnavailable("vertex buffer creation failed")
+
+    def upload_texture(self, surface):
+        c = self.ct
+        w, h, rgba = cairo_surface_to_rgba(surface)
+        if w <= 0 or h <= 0:
+            raise GLUnavailable("empty texture")
+        tex = c.c_uint(0)
+        self.glGenTextures(1, c.byref(tex))
+        if not tex.value:
+            raise GLUnavailable("texture creation failed")
+        self.texture = tex.value
+        self.glBindTexture(GL_TEXTURE_2D, self.texture)
+        self.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR)
+        self.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR)
+        self.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE)
+        self.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE)
+        self.glPixelStorei(GL_UNPACK_ALIGNMENT, 4)
+        buf = c.create_string_buffer(rgba, len(rgba))
+        self.glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, buf)
+        err = self.glGetError()
+        if err:
+            raise GLUnavailable(f"texture upload failed: GL error 0x{err:04x}")
+
+    def draw(self, mesh, viewport, framebuffer, alpha):
+        c = self.ct
+        fb_w, fb_h = framebuffer
+        self.glViewport(0, 0, max(1, int(fb_w)), max(1, int(fb_h)))
+        self.glClearColor(0.0, 0.0, 0.0, 0.0)
+        self.glClear(GL_COLOR_BUFFER_BIT)
+        verts = gl_mesh_attributes(mesh)
+        if alpha <= 0.0 or len(verts) < 3 or self.texture is None:
+            return
+        import array
+
+        data = array.array("f")
+        for x, y, aq, q, along in verts:
+            data.extend((x, y, aq, q, along))
+        raw = data.tobytes()
+        if self.vao and self.glBindVertexArray is not None:
+            self.glBindVertexArray(self.vao)
+        self.glUseProgram(self.program)
+        self.glBindBuffer(GL_ARRAY_BUFFER, self.vbo)
+        buf = c.create_string_buffer(raw, len(raw))
+        self.glBufferData(GL_ARRAY_BUFFER, len(raw), buf, GL_DYNAMIC_DRAW)
+        stride = 5 * 4
+        self.glEnableVertexAttribArray(self.a_pos)
+        self.glVertexAttribPointer(self.a_pos, 2, GL_FLOAT, 0, stride, None)
+        self.glEnableVertexAttribArray(self.a_uv)
+        self.glVertexAttribPointer(self.a_uv, 3, GL_FLOAT, 0, stride, c.c_void_p(2 * 4))
+        self.glActiveTexture(0x84C0)
+        self.glBindTexture(GL_TEXTURE_2D, self.texture)
+        if self.u_tex >= 0:
+            self.glUniform1i(self.u_tex, 0)
+        if self.u_viewport >= 0:
+            self.glUniform2f(self.u_viewport, max(1.0, float(viewport[0])), max(1.0, float(viewport[1])))
+        if self.u_alpha >= 0:
+            self.glUniform1f(self.u_alpha, float(alpha))
+        if self.u_vertical >= 0:
+            self.glUniform1f(self.u_vertical, 1.0 if mesh["vertical"] else 0.0)
+        # Premultiplied alpha, matching Wayland buffers and Cairo ARGB32.
+        self.glEnable(GL_BLEND)
+        self.glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA)
+        self.glDrawArrays(GL_TRIANGLE_STRIP, 0, len(verts))
+        err = self.glGetError()
+        if err:
+            raise GLUnavailable(f"draw failed: GL error 0x{err:04x}")
+
+
 # ── Transparent Click-Through GTK3 + gtk-layer-shell Overlay ───────────────────────────────
 
 
@@ -1183,6 +1784,7 @@ def play_gtk_overlay(
     hold_timeout_ms=HOLD_TIMEOUT_MS,
     hold_settle_ms=HANDOFF_SETTLE_MS,
     corner_mask=None,
+    renderer=None,
 ):
     """Play the funnel animation on a transparent, click-through gtk-layer-shell overlay."""
     try:
@@ -1201,6 +1803,7 @@ def play_gtk_overlay(
             hold_timeout_ms=hold_timeout_ms,
             hold_settle_ms=hold_settle_ms,
             corner_mask=corner_mask,
+            renderer=renderer,
         )
     except Exception as exc:  # never let an overlay error escape as a traceback
         ok, reason = False, f"overlay_error:{exc}"
@@ -1325,6 +1928,7 @@ def _play_gtk_overlay(
     hold_timeout_ms=HOLD_TIMEOUT_MS,
     hold_settle_ms=HANDOFF_SETTLE_MS,
     corner_mask=None,
+    renderer=None,
 ):
     if not os.environ.get("WAYLAND_DISPLAY"):
         return False, "no_wayland_display"
@@ -1513,6 +2117,37 @@ def _play_gtk_overlay(
             )
         ]
 
+        renderer_choice = resolve_renderer(renderer)
+        gl_state = {"area": None, "program": None, "active": False, "failed": False}
+
+        def mark_painted():
+            if not state["painted"]:
+                state["painted"] = True
+                start_time[0] = frame_clock_seconds(frame_clock_holder[0])
+                _signal_ready_file(ready_file)
+
+        def note_final_drawn():
+            if state["ending"] and not state["final_drawn"]:
+                state["final_drawn"] = True
+                GLib.idle_add(on_final_drawn)
+
+        def fall_back_to_cairo(reason):
+            if gl_state["failed"]:
+                return
+            gl_state["failed"] = True
+            gl_state["active"] = False
+            log_diagnostic("info", f"overlay {direction} {address}: GL renderer unavailable ({reason}); using Cairo")
+            area = gl_state["area"]
+            if area is not None:
+                try:
+                    area.hide()
+                except Exception:
+                    pass
+            try:
+                win.queue_draw()
+            except Exception:
+                pass
+
         def on_draw(_widget, ctx):
             try:
                 ctx.set_operator(cairo.OPERATOR_SOURCE)
@@ -1520,33 +2155,13 @@ def _play_gtk_overlay(
                 ctx.paint()
                 ctx.set_operator(cairo.OPERATOR_OVER)
 
+                if gl_state["active"]:
+                    # The GLArea child paints the mesh; keep the window itself transparent.
+                    # Its render handler records the painted and final frames.
+                    return False
+
                 frame = current_frame[0]
-                alpha = frame["alpha"]
-                if alpha > 0.0:
-                    vertical = frame.get("edge", "bottom") in ("bottom", "top")
-                    for sl in frame["slices"]:
-                        sx, sy, sw, sh = sl["src"]
-                        dx, dy, dw, dh = sl["dst"]
-                        if dw <= 0.5 or dh <= 0.5 or sw <= 0.0 or sh <= 0.0:
-                            continue
-                        isx = sx * scale_x
-                        isy = sy * scale_y
-                        isw = sw * scale_x
-                        ish = sh * scale_y
-                        ctx.save()
-                        if vertical:
-                            ctx.rectangle(dx, dy, dw, dh + 0.5)
-                        else:
-                            ctx.rectangle(dx, dy, dw + 0.5, dh)
-                        ctx.clip()
-                        ctx.translate(dx, dy)
-                        ctx.scale(dw / max(0.001, isw), dh / max(0.001, ish))
-                        ctx.set_source_surface(surface, -isx, -isy)
-                        pat = ctx.get_source()
-                        if pat is not None and hasattr(pat, "set_filter"):
-                            pat.set_filter(cairo.FILTER_BILINEAR)
-                        ctx.paint_with_alpha(alpha)
-                        ctx.restore()
+                draw_funnel_cairo(cairo, ctx, surface, frame, scale_x, scale_y, frame["alpha"])
             except Exception as exc:
                 log_diagnostic("error", f"overlay draw failed: {exc}")
                 GLib.idle_add(quit_loop)
@@ -1560,7 +2175,73 @@ def _play_gtk_overlay(
                 GLib.idle_add(on_final_drawn)
             return False
 
+        def on_gl_realize(area):
+            try:
+                area.make_current()
+                err = area.get_error()
+                if err is not None:
+                    raise GLUnavailable(f"GL context: {getattr(err, 'message', err)}")
+                lib = load_gl_library()
+                if lib is None:
+                    raise GLUnavailable("no GL library")
+                program = GLMeshProgram(lib)
+                program.build()
+                program.upload_texture(surface)
+                gl_state["program"] = program
+            except Exception as exc:
+                fall_back_to_cairo(exc)
+
+        def on_gl_render(area, _context):
+            if gl_state["failed"] or gl_state["program"] is None:
+                return True
+            try:
+                area.attach_buffers()
+                frame = current_frame[0]
+                scale = max(1, int(area.get_scale_factor()))
+                alloc = area.get_allocation()
+                gl_state["program"].draw(
+                    build_funnel_mesh(frame),
+                    (alloc.width, alloc.height),
+                    (alloc.width * scale, alloc.height * scale),
+                    frame["alpha"],
+                )
+            except Exception as exc:
+                fall_back_to_cairo(exc)
+                return True
+            gl_state["active"] = True
+            mark_painted()
+            note_final_drawn()
+            return True
+
+        if renderer_choice != "cairo":
+            try:
+                gl_area = Gtk.GLArea()
+                gl_area.set_has_alpha(True)
+                gl_area.set_has_depth_buffer(False)
+                gl_area.set_has_stencil_buffer(False)
+                gl_area.set_auto_render(True)
+                gl_area.connect("realize", on_gl_realize)
+                gl_area.connect("render", on_gl_render)
+                gl_state["area"] = gl_area
+                # Until GL has drawn once, the window's own draw paints the Cairo mesh, so a
+                # GLArea that never renders cannot leave the overlay blank.
+                win.add(gl_area)
+            except Exception as exc:
+                gl_state["area"] = None
+                fall_back_to_cairo(exc)
+
+        def queue_gl_render(*_args):
+            # Ticks and timers redraw the window; when GL paints the mesh, ask the GLArea to
+            # render the new frame as well.
+            area = gl_state["area"]
+            if area is not None and gl_state["active"]:
+                try:
+                    area.queue_render()
+                except Exception:
+                    pass
+
         win.connect("draw", on_draw)
+        win.connect("draw", queue_gl_render)
 
         def on_tick():
             if state["finished"]:
@@ -2392,6 +3073,7 @@ def cmd_animate(args):
         hold_timeout_ms=getattr(args, "hold_timeout_ms", None) or HOLD_TIMEOUT_MS,
         hold_settle_ms=clamp_hold_settle_ms(getattr(args, "hold_settle_ms", HANDOFF_SETTLE_MS)),
         corner_mask=corner_mask,
+        renderer=getattr(args, "renderer", None),
     )
     if played and plan["direction"] == "restore" and not cfg.get("cache_frames", True):
         clear_frame_cache(address=plan["address"])
@@ -2509,6 +3191,13 @@ def build_parser():
     p_anim.add_argument(
         "--corner-clip",
         help="L,T,R,B logical pixels of the window's outer rect cut off by the monitor edge",
+    )
+    p_anim.add_argument(
+        "--renderer",
+        choices=RENDERERS,
+        default=None,
+        help="Mesh renderer: auto (GL, falling back to Cairo), gl, or cairo; overrides "
+        + RENDERER_ENV,
     )
     p_anim.add_argument("--dry-run", action="store_true", help="Compute funnel frames without GUI")
     p_anim.add_argument("--json", action="store_true", help="Output JSON")

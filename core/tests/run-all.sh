@@ -73,6 +73,7 @@ standalone=(
   test-ly-sessions-236
   test-ly-settings-140
   test-magic-lamp-279
+  test-magic-lamp-514
   test-native-gtk-menus
   test-noconfirm-229
   test-notification-warning-error-417
