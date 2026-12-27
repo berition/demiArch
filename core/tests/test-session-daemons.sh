@@ -564,12 +564,16 @@ swaync_settings_change_reloads_in_place() {
   for f in config.json style.css; do
     setup; start_daemons
     swaync_client_stub
-    printf '{}\\n' > "$HOME_DIR/.config/swaync/config.json"
+    printf '{}\n' > "$HOME_DIR/.config/swaync/config.json"
     printf '/* style */\\n' > "$HOME_DIR/.config/swaync/style.css"
     start_as bash -c 'exec -a swaync sleep 600'; local swaync_pid=$LAST_PID
     sleep 0.3
     [[ -z $(reasons) ]] || { echo "unexpected before change:"; reasons; return 1; }
-    printf '/* changed %s */\\n' "$f" >> "$HOME_DIR/.config/swaync/$f"
+    if [[ $f == config.json ]]; then
+      printf '{"changed": "%s"}\n' "$f" > "$HOME_DIR/.config/swaync/$f"
+    else
+      printf '/* changed %s */\\n' "$f" >> "$HOME_DIR/.config/swaync/$f"
+    fi
     reasons > "$FAKE/reasons"
     grep -q 'the settings of swaync changed' "$FAKE/reasons" || { echo "$f change not seen before reload:"; reasons; return 1; }
     refresh || { cat "$FAKE/out"; return 1; }
@@ -581,18 +585,96 @@ swaync_settings_change_reloads_in_place() {
     ! grep -q 'LOG OUT AND BACK IN REQUIRED' "$FAKE/prompt-out" || { cat "$FAKE/prompt-out"; return 1; }
     # A later settings change after that reload is stale again until the next reload.
     sleep 0.2
-    printf '/* later */\\n' >> "$HOME_DIR/.config/swaync/$f"
+    if [[ $f == config.json ]]; then
+      printf '{"later": true}\n' > "$HOME_DIR/.config/swaync/$f"
+    else
+      printf '/* later */\\n' >> "$HOME_DIR/.config/swaync/$f"
+    fi
     reasons > "$FAKE/reasons"
     grep -q 'the settings of swaync changed' "$FAKE/reasons" || { echo "$f: later change not flagged:"; reasons; return 1; }
   done
 }
 
+
+# Record, at the moment swaync-client runs, whether the rendered config already contains
+# the template change. The rendered file is what swaync reads since #287.
+swaync_client_stub_records_rendered() {
+  cat > "$FAKE/bin/swaync-client" <<STUB
+#!/usr/bin/env bash
+rendered="\$HOME/.config/demiarch/swaync-config.json"
+if [[ -f \$rendered ]] && grep -q '"timeout": 3' "\$rendered"; then
+  printf 'rendered-before-reload yes\\n' >> "$FAKE/swaync-client-calls"
+else
+  printf 'rendered-before-reload no\\n' >> "$FAKE/swaync-client-calls"
+fi
+printf 'swaync-client %s\\n' "\$*" >> "$FAKE/swaync-client-calls"
+exit \${SWAYNC_CLIENT_RC:-0}
+STUB
+  chmod +x "$FAKE/bin/swaync-client"
+}
+
+swaync_template_change_reaches_rendered_config_before_reload() {
+  setup; start_daemons
+  swaync_client_stub_records_rendered
+  cp "$repo/desktops/shared/hypr/notifications.sh" "$HOME_DIR/.config/hypr/notifications.sh"
+  chmod +x "$HOME_DIR/.config/hypr/notifications.sh"
+  cp "$repo/desktops/shared/swaync/config.json" "$HOME_DIR/.config/swaync/config.json"
+  mkdir -p "$HOME_DIR/.config/demiarch"
+  printf 'top-left\n' > "$HOME_DIR/.config/demiarch/notification-position"
+  env HOME="$HOME_DIR" XDG_CONFIG_HOME="$HOME_DIR/.config" bash "$HOME_DIR/.config/hypr/notifications.sh" render >/dev/null
+  start_as bash -c 'exec -a swaync sleep 600'
+  sleep 0.3
+  python3 - "$HOME_DIR/.config/swaync/config.json" <<'PY'
+import json, sys
+p = sys.argv[1]
+c = json.load(open(p, encoding="utf-8"))
+c["timeout"] = 3
+json.dump(c, open(p, "w", encoding="utf-8"), indent=2)
+PY
+  reasons > "$FAKE/reasons"
+  grep -q 'the settings of swaync changed' "$FAKE/reasons" || { echo "template change not seen before reload:"; reasons; return 1; }
+  refresh || { cat "$FAKE/out"; return 1; }
+  grep -qx 'rendered-before-reload yes' "$FAKE/swaync-client-calls" || { echo "rendered config did not have the template change before swaync-client:"; cat "$FAKE/swaync-client-calls" 2>/dev/null; cat "$HOME_DIR/.config/demiarch/swaync-config.json" 2>/dev/null; cat "$FAKE/out"; return 1; }
+  grep -qx 'swaync-client -R -rs' "$FAKE/swaync-client-calls" || { echo "swaync was not reloaded in place:"; cat "$FAKE/swaync-client-calls" 2>/dev/null; return 1; }
+  python3 - "$HOME_DIR/.config/demiarch/swaync-config.json" <<'PY' || return 1
+import json, sys
+c = json.load(open(sys.argv[1], encoding="utf-8"))
+if c.get("timeout") != 3 or c.get("positionX") != "left" or c.get("positionY") != "top":
+    print("rendered config lost the change or the saved position:", c.get("timeout"), c.get("positionX"), c.get("positionY"))
+    raise SystemExit(1)
+PY
+  [[ -f $RT/demiarch-swaync-reloaded ]] || { echo "successful reload was not recorded"; cat "$FAKE/out"; return 1; }
+  reasons > "$FAKE/reasons"
+  ! grep -q 'swaync' "$FAKE/reasons" || { echo "still flagged after rendered reload:"; cat "$FAKE/reasons"; return 1; }
+}
+
+swaync_render_failure_does_not_record_reload() {
+  setup; start_daemons
+  swaync_client_stub
+  cp "$repo/desktops/shared/hypr/notifications.sh" "$HOME_DIR/.config/hypr/notifications.sh"
+  chmod +x "$HOME_DIR/.config/hypr/notifications.sh"
+  cp "$repo/desktops/shared/swaync/config.json" "$HOME_DIR/.config/swaync/config.json"
+  mkdir -p "$HOME_DIR/.config/demiarch"
+  env HOME="$HOME_DIR" XDG_CONFIG_HOME="$HOME_DIR/.config" bash "$HOME_DIR/.config/hypr/notifications.sh" render >/dev/null
+  start_as bash -c 'exec -a swaync sleep 600'
+  sleep 0.3
+  printf '{ not json\n' > "$HOME_DIR/.config/swaync/config.json"
+  rm -f "$RT/demiarch-swaync-reloaded"
+  refresh || { cat "$FAKE/out"; return 1; }
+  grep -q 'swaync config was not regenerated' "$FAKE/out" || { echo "failed render was not warned:"; cat "$FAKE/out"; return 1; }
+  [[ ! -e $FAKE/swaync-client-calls ]] || { echo "swaync-client ran after a failed render:"; cat "$FAKE/swaync-client-calls"; return 1; }
+  [[ ! -e $RT/demiarch-swaync-reloaded ]] || { echo "failed render recorded the reload time"; return 1; }
+  reasons > "$FAKE/reasons"
+  grep -q 'the settings of swaync changed' "$FAKE/reasons" || { echo "failed render did not keep the logout reason:"; reasons; return 1; }
+  prompt || { cat "$FAKE/prompt-out"; return 1; }
+  grep -q 'LOG OUT AND BACK IN REQUIRED' "$FAKE/prompt-out" || { echo "failed render cleared the logout prompt:"; cat "$FAKE/prompt-out"; return 1; }
+}
 swaync_reload_failure_still_asks_for_relog() {
   setup; start_daemons
   swaync_client_stub
   start_as bash -c 'exec -a swaync sleep 600'
   sleep 0.3
-  printf '{"changed": true}\\n' > "$HOME_DIR/.config/swaync/config.json"
+  printf '{"changed": true}\n' > "$HOME_DIR/.config/swaync/config.json"
   SWAYNC_CLIENT_RC=1 refresh || { cat "$FAKE/out"; return 1; }
   grep -q 'swaync was not reloaded' "$FAKE/out" || { cat "$FAKE/out"; return 1; }
   reasons > "$FAKE/reasons"
@@ -658,6 +740,10 @@ check "live refresh: changed swaync config.json or style.css reloads swaync in p
   swaync_settings_change_reloads_in_place
 check "live refresh: a failed swaync reload still asks for a log out and back in" \
   swaync_reload_failure_still_asks_for_relog
+check "live refresh: a swaync/config.json template change reaches the rendered config before swaync-client" \
+  swaync_template_change_reaches_rendered_config_before_reload
+check "live refresh: a failed swaync config render does not record the reload, so the log out prompt stays" \
+  swaync_render_failure_does_not_record_reload
 check "update prompt: a live-reloadable mode-common.lua edit does not ask for a log out, a hyprland.start change does" \
   mode_common_live_edit_does_not_ask_for_relog
 check "tarball swap: mode-common.lua flags only a change to its hyprland.start handlers" \
