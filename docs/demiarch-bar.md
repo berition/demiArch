@@ -13,7 +13,7 @@ Six edge-anchored pills sit flush against the screen edges at a fixed `44px` bar
 - **Bottom-center:** Persistent workspaces `1..N` (from `~/.config/demiarch/startup.json`, default `5`) with inline taskbar cards sorted spatially by Hyprland window geometry (`at: [x, y]`, left-to-right then top-to-bottom), smooth open/close/reorder transitions, Chrome-style drag-and-drop to reorder/swap or move windows across workspaces, and expanding upward hover previews inside transparent click-through headroom.
 - **Bottom-right:** System tray (`StatusNotifierItem` + `libdbusmenu-gtk3`), Floating/Tiling mode toggle, update badge, audio, network, Bluetooth, and notifications.
 
-Pills are drawn with circular Cairo corner arcs (`rounding = 7`, `rounding_power = 2.0` by default, unless `bar.json` sets another power), a `3px` matugen gradient border with animated `borderangle` rotation, and a `3px` outer ring in `rgba(0, 0, 0, 0.933)`, matching the `borders-plus-plus` frame. Inactive pills use the `on_primary` to `on_tertiary` gradient; the active workspace pill uses `primary` to `tertiary`. Each workspace in the bottom centre is its own pill: inactive pills sit `4px` lower with `3px` grouped corners facing a neighbour, and the active one rises to the full bar height with `7px` top corners.
+Pills are drawn with Hyprland's corner rounding exponent (`rounding = 7`, `rounding_power = 10.0` by default, read from Hyprland unless `bar.json` overrides them). Hyprland scales the radius by `rounding_power / 2`, so the corners use a 35px superellipse radius and stay visibly rounded, a `3px` matugen gradient border with animated `borderangle` rotation, and a `3px` outer ring in `rgba(0, 0, 0, 0.933)`, matching the `borders-plus-plus` frame. Inactive pills use the `on_primary` to `on_tertiary` gradient; the active workspace pill uses `primary` to `tertiary`. Each workspace in the bottom centre is its own pill: inactive pills sit `4px` lower with `3px` grouped corners facing a neighbour, and the active one rises to the full bar height with `7px` top corners.
 
 ## CLI commands
 
@@ -69,7 +69,7 @@ Stores bar settings. Missing keys fall back to defaults (including `auto_hide: f
   "show_bottom": true,
   "edge_flush": true,
   "rounding": 7.0,
-  "rounding_power": 2.0,
+  "rounding_power": 10.0,
   "border_size": 3.0,
   "outer_border_ring": true,
   "animate_border_angle": true,
