@@ -2053,6 +2053,69 @@ class TestTranslucentInteriorsAndSavedRounding(unittest.TestCase):
             finally:
                 bar.hyprctl_json = orig
 
+
+class TestRoundingConfigMigration(unittest.TestCase):
+    """OLED migration and hand-edited rounding in bar.json (#406)."""
+
+    def _hyprctl(self):
+        return lambda args, timeout=2.0: (
+            {"option": "decoration:rounding", "int": 7, "set": True}
+            if args == ["getoption", "decoration:rounding"]
+            else {"option": "decoration:rounding_power", "float": 10.0, "set": True}
+        )
+
+    def test_oled_migration_does_not_write_resolved_rounding_power(self):
+        orig = bar.hyprctl_json
+        bar.hyprctl_json = self._hyprctl()
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                path = os.path.join(tmp, "bar.json")
+                with open(path, "w", encoding="utf-8") as fh:
+                    json.dump(
+                        {"oled": {"enabled": True}, "rounding": 7.0, "rounding_power": 2.0},
+                        fh,
+                    )
+                cfg = bar.load_config(path, resolve_hyprland=True)
+                self.assertEqual(cfg["rounding_power"], 10.0)
+                self.assertTrue(cfg["auto_hide"])
+                with open(path, encoding="utf-8") as fh:
+                    saved = json.load(fh)
+                self.assertNotIn("oled", saved)
+                self.assertNotIn("rounding_power", saved)
+                self.assertNotIn("rounding_power_explicit", saved)
+                self.assertNotIn("rounding", saved)
+                again = bar.load_config(path, resolve_hyprland=True)
+                self.assertEqual(again["rounding_power"], 10.0)
+        finally:
+            bar.hyprctl_json = orig
+
+    def test_hand_edited_rounding_survives_unrelated_save(self):
+        orig = bar.hyprctl_json
+        bar.hyprctl_json = self._hyprctl()
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                path = os.path.join(tmp, "bar.json")
+                with open(path, "w", encoding="utf-8") as fh:
+                    json.dump({"rounding": 12.0, "rounding_power": 2.0, "auto_hide": False}, fh)
+                cfg = bar.load_config(path)
+                cfg["auto_hide"] = True
+                bar.save_config(cfg, path)
+                with open(path, encoding="utf-8") as fh:
+                    saved = json.load(fh)
+                self.assertEqual(saved["rounding"], 12.0)
+                self.assertNotIn("rounding_power", saved)
+                self.assertEqual(bar.load_config(path, resolve_hyprland=True)["rounding"], 12.0)
+
+                # Legacy staging rounding equal to Hyprland's current rounding is not pinned.
+                with open(path, "w", encoding="utf-8") as fh:
+                    json.dump({"rounding": 7.0, "rounding_power": 2.0}, fh)
+                bar.save_config(bar.load_config(path), path)
+                with open(path, encoding="utf-8") as fh:
+                    saved = json.load(fh)
+                self.assertNotIn("rounding", saved)
+        finally:
+            bar.hyprctl_json = orig
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
 

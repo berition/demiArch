@@ -571,6 +571,8 @@ def load_config(path=None, resolve_hyprland=False, visuals_path=None):
         data = {}
     if not isinstance(data, dict):
         data = {}
+    # Raw file contents, before legacy keys are dropped or Hyprland values are filled in.
+    raw = dict(data)
     data = dict(data)
     # rounding_power follows Hyprland unless bar.json overrides it explicitly. staging wrote the
     # whole validated config, including "rounding_power": 2.0, whenever any setting was saved, so a
@@ -595,7 +597,7 @@ def load_config(path=None, resolve_hyprland=False, visuals_path=None):
         # Persist the OLED -> auto-hide migration so stale OLED keys do not linger on disk.
         try:
             _atomic_write_text(
-                target, json.dumps(_config_for_disk(clean, data), indent=2, sort_keys=True) + "\n"
+                target, json.dumps(_config_for_disk(clean, raw), indent=2, sort_keys=True) + "\n"
             )
         except OSError:
             pass
@@ -623,8 +625,15 @@ def _rounding_override_explicit(disk, key):
             return abs(float(disk[key]) - LEGACY_STAGING_ROUNDING_POWER) >= 1e-9
         except (TypeError, ValueError):
             return False
-    # rounding is an override only when "demiarch-bar set rounding" marked it explicit.
-    return False
+    # staging saved the resolved rounding, which matches Hyprland's current rounding unless the
+    # file was hand-edited. Keep a stored rounding only when it differs from that value, or when
+    # "demiarch-bar set rounding" marked it explicit.
+    try:
+        stored = float(disk[key])
+    except (TypeError, ValueError):
+        return False
+    implicit = read_hyprland_rounding()[0]
+    return abs(stored - implicit) >= 1e-9
 
 
 def _config_for_disk(clean, previous):
@@ -632,7 +641,9 @@ def _config_for_disk(clean, previous):
 
     previous is the config currently on disk. Implicit rounding_power is left out so Hyprland's
     rounding_power keeps applying; explicit overrides and their "*_explicit" markers are kept.
-    rounding is kept only when it was set explicitly.
+    rounding is kept when it was set explicitly or differs from Hyprland's current rounding, so a
+    hand-edited value survives an unrelated save while a legacy staging "rounding": 7.0 does not
+    pin the default.
     """
     out = dict(clean)
     previous = previous if isinstance(previous, dict) else {}
