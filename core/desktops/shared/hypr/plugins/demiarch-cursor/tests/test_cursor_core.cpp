@@ -530,16 +530,18 @@ void test_resize_vesica() {
         // Rounded tips: just below each tip the outer half-width follows a circular cap of
         // radius tip_r (it grows like a square root), so the end is visibly rounded rather
         // than a sharp spike, while staying much narrower than the middle so the vesica taper remains.
-        constexpr float tip_r = 0.12f;
+        constexpr float outer_tip_r = 0.048f;
+        constexpr float inner_tip_r = 0.022f;
         bool rounded = true, not_blunt = true;
         for (float sgn : {1.0f, -1.0f}) {
             const float tip = body_extent(c.k, sgn * ux, sgn * uy);
-            for (float s : {0.02f, 0.04f}) {
+            // Close to the tip so both samples stay on the outer_tip_r circular cap.
+            for (float s : {0.008f, 0.016f}) {
                 const float hw = half_width_at(c.k, sgn * ux, sgn * uy, sgn * (tip - s));
-                const float circle = std::sqrt(std::max(2.0f * tip_r * s - s * s, 0.0f));
+                const float circle = std::sqrt(std::max(2.0f * outer_tip_r * s - s * s, 0.0f));
                 if (!near(hw, circle, 0.006f)) rounded = false;
-                // A sharp point would be near s * tan(41 deg) ~= 0.017 at s = 0.02.
-                if (!(hw > 0.045f)) rounded = false;
+                // A sharp point would be near 0.009 at s = 0.008.
+                if (!(hw > 0.018f)) rounded = false;
             }
             const float hw_cap = half_width_at(c.k, sgn * ux, sgn * uy, sgn * (tip - 0.04f));
             if (!(hw_cap < wid * 0.45f)) not_blunt = false;
@@ -549,11 +551,11 @@ void test_resize_vesica() {
 
         // Curved sides with no flat parallel middle: away from the rounded caps the outer edge
         // lies on the offset vesica's circular arc and narrows steadily toward each tip.
-        constexpr float base_h = outer_h - tip_r;
-        constexpr float base_w = outer_w - tip_r;
+        constexpr float base_h = outer_h - outer_tip_r;
+        constexpr float base_w = outer_w - outer_tip_r;
         constexpr float base_r = (base_h * base_h / base_w + base_w) / 2.0f;
         constexpr float base_d = base_r - base_w;
-        constexpr float side_r = base_r + tip_r;
+        constexpr float side_r = base_r + outer_tip_r;
         bool on_arc = true, narrowing = true;
         float prev_hw = 1e9f;
         for (int i = 0; i <= 12; ++i) {
@@ -577,12 +579,13 @@ void test_resize_vesica() {
         check(side_hits.size() == 2 && near(side_hits[1] - side_hits[0], band, 0.006f),
               (tag + "middle band thickness matching the base ring").c_str());
 
-        // Hollow cutout is a vesica whose tips are rounded by the same tip radius.
+        // Hollow cutout is a vesica whose tips are rounded by the smaller inner tip radius.
+        // Sample close to the tip so both samples stay on the inner_tip_r circular cap.
         const auto axis_hits = ray_crossings(c.k, ux, uy);
         const float inner_tip = axis_hits.size() == 2 ? axis_hits[0] : 0.0f;
         const float expected_inner_tip = std::sqrt(inner_r * inner_r - center_d * center_d);
         bool hole_rounded = axis_hits.size() == 2 && near(inner_tip, expected_inner_tip, 0.005f);
-        for (float s_tip : {0.02f, 0.04f}) {
+        for (float s_tip : {0.006f, 0.012f}) {
             const float along = inner_tip - s_tip;
             float e = 0.0f;
             for (int i = 0; i <= 4000; ++i) {
@@ -590,8 +593,9 @@ void test_resize_vesica() {
                 if (eval_shape_sdf(c.k, ux * along + vx * s, uy * along + vy * s) > 0.0f) e = s;
                 else break;
             }
-            const float circle = std::sqrt(std::max(2.0f * tip_r * s_tip - s_tip * s_tip, 0.0f));
-            if (!near(e, circle, 0.006f) || !(e > 0.045f)) hole_rounded = false;
+            const float circle = std::sqrt(std::max(2.0f * inner_tip_r * s_tip - s_tip * s_tip, 0.0f));
+            // A sharp cutout tip would be near 0.004 at s_tip = 0.006.
+            if (!near(e, circle, 0.004f) || !(e > 0.010f)) hole_rounded = false;
         }
         check(hole_rounded, (tag + "hollow cutout is a vesica with rounded tips").c_str());
 

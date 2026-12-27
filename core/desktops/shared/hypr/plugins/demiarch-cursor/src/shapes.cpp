@@ -90,23 +90,28 @@ float sd_vesica_v(float x, float y, float r, float d) {
 }
 
 // Hollow vertical vesica ring with smoothly rounded tips (#526).
-// Both the outer silhouette and the hollow cutout are outward offsets (by tip_r) of a
-// smaller vesica. Offsetting a vesica outward turns each sharp tip into a circular cap of
-// radius tip_r and turns each side arc into a concentric arc of radius increased by tip_r,
-// so the ring keeps its tapered mirrored-waterdrop outline. The base vesicas are shrunk by
-// tip_r in half-height and half-width so the offset ring keeps the original length (0.72),
-// width, and hollow size. At the middle of each side the band keeps the base ring's thickness.
-constexpr float kVesicaTipRadius = 0.12f;
+// Both the outer silhouette and the hollow cutout are outward offsets of a smaller vesica.
+// Offsetting a vesica outward turns each sharp tip into a circular cap of the offset radius
+// and turns each side arc into a concentric arc of radius increased by the same amount, so
+// the ring keeps its tapered mirrored-waterdrop outline. The base vesicas are shrunk by
+// their offset in half-height and half-width so the offset ring keeps the original length
+// (0.72), width, and hollow size. At the middle of each side the band keeps the base ring's
+// thickness. The outer tip radius is small (about a seventh of the half-width) so the taper
+// stays unmistakable, and the narrower hollow uses a proportionally smaller tip radius so
+// the band stays balanced toward the ends.
+constexpr float kVesicaOuterTipRadius = 0.048f;
+constexpr float kVesicaInnerTipRadius = 0.022f;
 
 float sd_vesica_ring_v(float x, float y) {
     constexpr float band = 2.0f * kRingHalfWidth;
     constexpr float outer_half_h = 0.72f;
     constexpr float outer_half_w = outer_half_h / 2.2f;
-    constexpr float tip_r = kVesicaTipRadius;
+    constexpr float outer_tip_r = kVesicaOuterTipRadius;
+    constexpr float inner_tip_r = kVesicaInnerTipRadius;
 
-    // Base outer vesica, shrunk by tip_r so the offset restores the original extents.
-    constexpr float base_h = outer_half_h - tip_r;
-    constexpr float base_w = outer_half_w - tip_r;
+    // Base outer vesica, shrunk by outer_tip_r so the offset restores the original extents.
+    constexpr float base_h = outer_half_h - outer_tip_r;
+    constexpr float base_w = outer_half_w - outer_tip_r;
     constexpr float base_r = (base_h * base_h / base_w + base_w) / 2.0f;
     constexpr float base_d = base_r - base_w;
 
@@ -117,14 +122,14 @@ float sd_vesica_ring_v(float x, float y) {
     const float inner_half_h = std::sqrt(std::max(inner_r * inner_r - center_d * center_d, 0.0f));
     constexpr float inner_half_w = outer_half_w - band;
 
-    // Base cutout vesica, shrunk by tip_r so its offset restores the original hollow size.
-    const float hole_h = inner_half_h - tip_r;
-    constexpr float hole_w = inner_half_w - tip_r;
+    // Base cutout vesica, shrunk by inner_tip_r so its offset restores the original hollow size.
+    const float hole_h = inner_half_h - inner_tip_r;
+    constexpr float hole_w = inner_half_w - inner_tip_r;
     const float hole_r = (hole_h * hole_h / hole_w + hole_w) / 2.0f;
     const float hole_d = hole_r - hole_w;
 
-    const float outer = sd_vesica_v(x, y, base_r, base_d) - tip_r;
-    const float hole = sd_vesica_v(x, y, hole_r, hole_d) - tip_r;
+    const float outer = sd_vesica_v(x, y, base_r, base_d) - outer_tip_r;
+    const float hole = sd_vesica_v(x, y, hole_r, hole_d) - inner_tip_r;
     return std::max(outer, -hole);
 }
 
