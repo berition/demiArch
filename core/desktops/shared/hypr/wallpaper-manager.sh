@@ -851,17 +851,48 @@ move_wallpaper() {
 }
 
 
+# refuse_symlink_entry ARG: refuse to delete when the library entry ARG names is itself a
+# symlink, looking it up the way resolve_any does but before symlinks are followed. A bare
+# basename is looked up in enabled/, then the library root, then the subfolders; a path is the
+# path as given. A rotation symlink in enabled/ stands for its wallpaper and is allowed.
+refuse_symlink_entry() {
+  local arg=$1 f entry
+  local -a hits=()
+  [[ -n $arg ]] || return 0
+  if [[ $arg != */* ]]; then
+    if [[ -e $folder/enabled/$arg || -L $folder/enabled/$arg || -e $folder/$arg ]]; then
+      if [[ -f $folder/enabled/$arg ]]; then
+        return 0
+      fi
+      entry=$folder/$arg
+    elif [[ -L $folder/$arg ]]; then
+      entry=$folder/$arg
+    else
+      while IFS= read -r f; do
+        [[ -n $f && ( -f $folder/$f/$arg || -L $folder/$f/$arg ) ]] && hits+=("$folder/$f/$arg")
+      done < <(library_folders)
+      (( ${#hits[@]} == 1 )) || return 0
+      entry=${hits[0]}
+    fi
+  else
+    entry=$arg
+    if [[ ! -e $entry && ! -L $entry && ( -e $folder/$arg || -L $folder/$arg ) ]]; then
+      entry=$folder/$arg
+    fi
+    if [[ -L $entry ]] && [[ $(realpath -m -- "$(dirname -- "$entry")") == "$(lib_real)/enabled" ]]; then
+      return 0
+    fi
+  fi
+  [[ ! -L $entry ]] || die "refusing to delete a symlink: $arg"
+}
+
 # delete_wallpaper FILE: remove a library wallpaper from disk (#458). Its rotation symlink in
 # enabled/, if any, is removed too. Only a regular file inside the library is removed, never a
 # symlink. When the deleted wallpaper was the one on screen, the next wallpaper in rotation is
 # shown, or the demiArch default when nothing is left to rotate.
 delete_wallpaper() {
   local real where status base link cur was_active=0 mode
-  # A symlink is refused, except a rotation symlink in enabled/, which stands for its target.
-  if [[ -L $1 ]] && [[ $(realpath -m -- "$(dirname -- "$1")") != "$(lib_real)/enabled" ]]; then
-    die "refusing to delete a symlink: $1"
-  fi
-  normalize_links
+  refuse_symlink_entry "$1"
   real=$(resolve_any "$1")
   [[ ! -L $real ]] || die "refusing to delete a symlink: $real"
   [[ -f $real ]] || die "wallpaper file not found: $real"
@@ -874,6 +905,7 @@ delete_wallpaper() {
     [[ $(realpath -m -- "$cur" 2>/dev/null || printf '%s' "$cur") == "$(realpath -m -- "$real")" ]] && was_active=1
   fi
   if (( dry_run )); then printf 'dry-run: delete %s\n' "$base"; return 0; fi
+  normalize_links
   if [[ $where != . && $status == enabled ]]; then
     link=$(enabled_link_for "$real" || true)
     [[ -n $link ]] && rm -f -- "$link"

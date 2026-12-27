@@ -289,6 +289,78 @@ class Wallpaper458(unittest.TestCase):
         self.assertEqual(res.returncode, 0)
         self.assertTrue(os.path.isfile(a))
 
+    def mgr_outside(self, *args):
+        """Run wallpaper-manager.sh from a working directory outside the library."""
+        cwd = tempfile.mkdtemp(prefix="wp458-cwd-", dir="/tmp")
+        try:
+            return subprocess.run(["bash", os.path.join(HYPR, "wallpaper-manager.sh"), *args],
+                                  env=os.environ.copy(), capture_output=True, text=True,
+                                  timeout=60, cwd=cwd)
+        finally:
+            shutil.rmtree(cwd, ignore_errors=True)
+
+    def test_delete_root_symlink_by_bare_name_from_outside_is_refused(self):
+        a = self.put("a.png")
+        link = os.path.join(self.lib, "link.png")
+        os.symlink(a, link)
+        res = self.mgr_outside("delete", "link.png")
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("refusing to delete a symlink", res.stderr)
+        self.assertTrue(os.path.islink(link))
+        self.assertTrue(os.path.isfile(a))
+
+    def test_delete_subfolder_symlink_by_bare_name_from_outside_is_refused(self):
+        n = self.put("nature/n.png")
+        link = os.path.join(self.lib, "nature", "blink.png")
+        os.symlink(n, link)
+        res = self.mgr_outside("delete", "blink.png")
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("refusing to delete a symlink", res.stderr)
+        self.assertTrue(os.path.islink(link))
+        self.assertTrue(os.path.isfile(n))
+        res = self.mgr_outside("delete", "nature/blink.png")
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("refusing to delete a symlink", res.stderr)
+        self.assertTrue(os.path.islink(link))
+        self.assertTrue(os.path.isfile(n))
+        # An absolute path to the symlink is refused too.
+        res = self.mgr_outside("delete", link)
+        self.assertNotEqual(res.returncode, 0)
+        self.assertTrue(os.path.islink(link) and os.path.isfile(n))
+
+    def test_delete_dry_run_leaves_old_rotation_links_alone(self):
+        root = self.put("same.png", "root")
+        sub = self.put("nature/same.png", "sub")
+        old = os.path.join(self.lib, "enabled", "same.png")
+        os.symlink("../nature/same.png", old)
+        before = sorted(os.listdir(os.path.join(self.lib, "enabled")))
+        res = self.mgr_outside("delete", root, "--dry-run")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("dry-run: delete same.png", res.stdout)
+        self.assertEqual(sorted(os.listdir(os.path.join(self.lib, "enabled"))), before)
+        self.assertTrue(os.path.islink(old))
+        self.assertEqual(os.readlink(old), "../nature/same.png")
+        self.assertTrue(os.path.isfile(root) and os.path.isfile(sub))
+
+    def test_delete_through_enabled_rotation_link_and_normal_files(self):
+        sub = self.put("nature/n.png", "sub")
+        other = self.put("other.png")
+        self.assertEqual(self.mgr("enable", sub).returncode, 0)
+        links = [f for f in os.listdir(os.path.join(self.lib, "enabled"))
+                 if os.path.islink(os.path.join(self.lib, "enabled", f))]
+        self.assertEqual(len(links), 1)
+        res = self.mgr_outside("delete", os.path.join(self.lib, "enabled", links[0]))
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertFalse(os.path.exists(sub))
+        self.assertEqual(os.listdir(os.path.join(self.lib, "enabled")), [])
+        res = self.mgr_outside("delete", "other.png")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertFalse(os.path.exists(other))
+        sub2 = self.put("nature/m.png", "m")
+        res = self.mgr_outside("delete", "m.png")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertFalse(os.path.exists(sub2))
+
     def test_delete_active_wallpaper_shows_another(self):
         a = self.put("enabled/a.png", "a")
         self.put("enabled/b.png", "b")
