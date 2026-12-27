@@ -165,14 +165,16 @@ Press `Super+Alt+B` for the next wallpaper in `~/Pictures/Wallpapers`, or
 of your own, the default `dA` wallpaper is shown and the colors come from
 it.
 
-The **Wallpaper Manager** is a thumbnail gallery for pictures and videos
-(`mpvpaper` plays videos): preview or set any wallpaper, choose which ones
-rotate, and import new ones by adding files or dropping them onto the
-window. The top bar has a global **On / Custom / Off** control: On rotates
-every wallpaper, Custom rotates only the ones switched on, and Off shows
-the default `dA` wallpaper. Subfolders of `~/Pictures/Wallpapers` show up
-as folders; create, rename, and delete them in the window, and use
-**Move** to put a wallpaper in a folder. `wallpaper-manager.sh mode`,
+The **Wallpaper Manager** is a thumbnail gallery for pictures and videos (`mpvpaper`
+plays videos): preview or set any wallpaper, choose which ones rotate, and import new
+ones by dropping them onto the window; **Add Wallpaper** opens the library in Files so
+files can be dragged in. The top bar has a global **On / Custom / Off** control: On
+rotates every wallpaper, Custom rotates only the ones switched on, and Off shows the
+default `dA` wallpaper. Subfolders of `~/Pictures/Wallpapers` show up as folders;
+create, rename, and delete them in the window, and use **Move** to put a wallpaper in a
+folder, or drag a wallpaper onto a folder. A search bar filters wallpapers by name, and
+Ctrl+Click or Shift+Click selects several wallpapers to switch them in or out of
+rotation, move them to a folder, or delete them together. `wallpaper-manager.sh mode`,
 `status`, `folders`, and `move` do the same from a terminal.
 
 <p align="center">

@@ -30,6 +30,8 @@
 #   wallpaper-manager.sh folder-rename OLD NEW [--dry-run]
 #   wallpaper-manager.sh folder-delete NAME [--dry-run]
 #                                       move its wallpapers back to the library, then remove it
+#   wallpaper-manager.sh delete FILE [--dry-run]
+#                                       remove a library wallpaper (and its rotation symlink)
 #   wallpaper-manager.sh move FILE FOLDER [--dry-run]
 #                                       move a wallpaper into FOLDER, or to the library with .
 #                                       Rotation state is kept. FILE may be in a subfolder.
@@ -849,6 +851,61 @@ move_wallpaper() {
 }
 
 
+# delete_wallpaper FILE: remove a library wallpaper from disk (#458). Its rotation symlink in
+# enabled/, if any, is removed too. Only a regular file inside the library is removed, never a
+# symlink. When the deleted wallpaper was the one on screen, the next wallpaper in rotation is
+# shown, or the demiArch default when nothing is left to rotate.
+delete_wallpaper() {
+  local real where status base link cur was_active=0 mode
+  # A symlink is refused, except a rotation symlink in enabled/, which stands for its target.
+  if [[ -L $1 ]] && [[ $(realpath -m -- "$(dirname -- "$1")") != "$(lib_real)/enabled" ]]; then
+    die "refusing to delete a symlink: $1"
+  fi
+  normalize_links
+  real=$(resolve_any "$1")
+  [[ ! -L $real ]] || die "refusing to delete a symlink: $real"
+  [[ -f $real ]] || die "wallpaper file not found: $real"
+  media_kind "$real" >/dev/null || die "unsupported wallpaper format: $real"
+  where=$(folder_of "$real") || die "file is outside wallpaper library ($folder): $real"
+  status=$(status_any "$real") || die "file is outside wallpaper library ($folder): $real"
+  base=$(basename "$real")
+  cur=$(recorded_current)
+  if [[ -n $cur ]]; then
+    [[ $(realpath -m -- "$cur" 2>/dev/null || printf '%s' "$cur") == "$(realpath -m -- "$real")" ]] && was_active=1
+  fi
+  if (( dry_run )); then printf 'dry-run: delete %s\n' "$base"; return 0; fi
+  if [[ $where != . && $status == enabled ]]; then
+    link=$(enabled_link_for "$real" || true)
+    [[ -n $link ]] && rm -f -- "$link"
+  fi
+  rm -f -- "$real" || die "could not delete $base"
+  if (( was_active )); then
+    mode=$(current_mode)
+    if [[ $mode == off ]] || { [[ $mode != on ]] && rotation_empty; }; then
+      restore_default
+    else
+      "$here/wallpaper.sh" next "$folder" >/dev/null 2>&1 || true
+      cur=$(recorded_current)
+      if [[ -z $cur || ! -e $cur ]]; then
+        restore_default
+      fi
+    fi
+    # Showing the next wallpaper or the default records it only once its renderer is running.
+    # If that did not happen, never leave the deleted file recorded as the active wallpaper.
+    cur=$(recorded_current)
+    if [[ -n $cur && $(realpath -m -- "$cur" 2>/dev/null || printf '%s' "$cur") == "$(realpath -m -- "$real")" ]]; then
+      default=${XDG_CONFIG_HOME:-$HOME/.config}/hypr/wallpapers/demiarch-default.jpg
+      if [[ -f $default ]]; then
+        printf '%s\n' "$default" > "$state/wallpaper-current"
+      else
+        rm -f -- "$state/wallpaper-current"
+      fi
+    fi
+  fi
+  record_last "delete $base"
+  printf '%s\n' "$base"
+}
+
 # ─────────────────────────────────────────────────────────────────────── GTK3 window ──
 interactive() {
   if command -v python3 >/dev/null && [[ -f $here/wallpaper-manager.py ]]; then
@@ -888,6 +945,7 @@ case ${1:-menu} in
   folder-rename) folder_rename "${2:-}" "${3:-}" ;;
   folder-delete) folder_delete "${2:-}" ;;
   move)    move_wallpaper "${2:-}" "${3:-}" ;;
+  delete)  delete_wallpaper "${2:-}" ;;
   -h|--help) sed -n '2,/^set /{ /^#/s/^# \{0,1\}//p }' "$0"; exit 0 ;;
-  *) echo "wallpaper-manager.sh: unknown command $1 (menu, list, list-all, enable, disable, toggle, apply, next, thumb, mode, status, last, folders, folder-create, folder-rename, folder-delete, move)" >&2; exit 1 ;;
+  *) echo "wallpaper-manager.sh: unknown command $1 (menu, list, list-all, enable, disable, toggle, apply, next, thumb, mode, status, last, folders, folder-create, folder-rename, folder-delete, move, delete)" >&2; exit 1 ;;
 esac
