@@ -230,6 +230,12 @@ lists the changes and asks first), refreshes your desktop settings, and
 says in plain words whether you should reboot. `--dry-run` prints the plan
 and changes nothing.
 
+Automatic updates are off by default. Turn them on with `demiarch auto-update
+enable` (or `demiarch update auto enable`), off with `demiarch auto-update
+disable`, and see the setting with `demiarch auto-update status`. When on, a
+daily system timer runs `demiarch update --yes` in the background. The Update
+window in the Settings Hub has the same switch.
+
 `demiarch` is on your path. Run it with no arguments for a menu, or call a
 tool by name; `demiarch help` lists the tools. To add software later, use
 `demiarch install`.
