@@ -5,6 +5,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
+#include <vector>
 
 namespace demiarch::cursor {
 
@@ -82,6 +84,109 @@ Vec2 hotspot_for(const CursorPack* pack, ShapeKind kind, const ShapeStyle& style
     return style.hotspot;
 }
 
+// Distance from the visible morphed silhouette, used for the outline and drop shadow
+// while a morph is in progress (#529).
+//
+// Linearly blending two distance fields, da + (db - da) * t, keeps the zero level set
+// but flattens the gradient in the gap between the shapes, so the raw value badly
+// underestimates the distance to the silhouette there and the outline and shadow bands
+// smear across empty space. The same happens around the Default <-> Pointer dot while
+// its radius is still negative: the field is positive everywhere near the center, yet
+// small enough to draw a dark smudge before any fill exists.
+//
+// Instead, the morphed field is sampled on a fine grid (kSilhouetteSupersample samples
+// per pixel, so silhouettes smaller than a pixel are still found). Every sample outside
+// the fill takes the distance to the nearest sample inside it, pulled back to the zero
+// crossing by linear interpolation along that segment. Samples with no fill anywhere
+// get a distance beyond the reach of the outline and shadow. Inside the fill the raw
+// value is kept, so the fill itself is unchanged.
+constexpr int kSilhouetteSupersample = 4;
+
+void silhouette_distance(std::vector<float>& field, int fw, float step, float reach) {
+    const float inf = std::numeric_limits<float>::infinity();
+    const size_t count = static_cast<size_t>(fw) * static_cast<size_t>(fw);
+    bool any_inside = false;
+    std::vector<float> g(count), tmp(count);
+    std::vector<int>   idx(count), tidx(count);
+    for (size_t i = 0; i < count; ++i) {
+        const bool inside = field[i] <= 0.0f;
+        any_inside = any_inside || inside;
+        g[i] = inside ? 0.0f : inf;
+        idx[i] = inside ? static_cast<int>(i) : -1;
+    }
+    if (!any_inside) {
+        for (float& v : field) v = std::max(v, reach);
+        return;
+    }
+
+    // Felzenszwalb-Huttenlocher squared Euclidean distance transform, carrying the
+    // index of the nearest inside sample. Lines without an inside sample stay infinite.
+    std::vector<int>   v(static_cast<size_t>(fw));
+    std::vector<float> z(static_cast<size_t>(fw) + 1);
+    auto dt1 = [&](const std::vector<float>& in, const std::vector<int>& in_idx,
+                   std::vector<float>& out, std::vector<int>& out_idx, int stride, int offset) {
+        auto at = [&](int q) { return offset + q * stride; };
+        int first = 0;
+        while (first < fw && !std::isfinite(in[at(first)])) ++first;
+        if (first == fw) {
+            for (int q = 0; q < fw; ++q) {
+                out[at(q)] = inf;
+                out_idx[at(q)] = -1;
+            }
+            return;
+        }
+        int k = 0;
+        v[0] = first;
+        z[0] = -inf;
+        z[1] = inf;
+        for (int q = first + 1; q < fw; ++q) {
+            if (!std::isfinite(in[at(q)])) continue;
+            float s = 0.0f;
+            while (true) {
+                const int p = v[k];
+                s = ((in[at(q)] + static_cast<float>(q * q)) - (in[at(p)] + static_cast<float>(p * p))) /
+                    (2.0f * static_cast<float>(q - p));
+                if (s <= z[k] && k > 0) {
+                    --k;
+                    continue;
+                }
+                break;
+            }
+            ++k;
+            v[k] = q;
+            z[k] = s;
+            z[k + 1] = inf;
+        }
+        k = 0;
+        for (int q = 0; q < fw; ++q) {
+            while (z[k + 1] < static_cast<float>(q)) ++k;
+            const int p = v[k];
+            out[at(q)] = static_cast<float>((q - p) * (q - p)) + in[at(p)];
+            out_idx[at(q)] = in_idx[at(p)];
+        }
+    };
+    for (int x = 0; x < fw; ++x) dt1(g, idx, tmp, tidx, fw, x);
+    for (int y = 0; y < fw; ++y) dt1(tmp, tidx, g, idx, 1, y * fw);
+
+    const std::vector<float> raw = field;
+    for (size_t i = 0; i < count; ++i) {
+        const float dp = raw[i];
+        if (dp <= 0.0f) continue;
+        const int q = idx[i];
+        if (q < 0) {
+            field[i] = std::max(dp, reach);
+            continue;
+        }
+        const int px = static_cast<int>(i % static_cast<size_t>(fw));
+        const int py = static_cast<int>(i / static_cast<size_t>(fw));
+        const int qx = q % fw;
+        const int qy = q / fw;
+        const float len = std::hypot(static_cast<float>(px - qx), static_cast<float>(py - qy)) * step;
+        const float dq = raw[static_cast<size_t>(q)];
+        field[i] = dq < 0.0f ? len * dp / (dp - dq) : len;
+    }
+}
+
 RasterImage rasterize_cursor(const MorphFrame& frame,
                              const Palette&    palette,
                              int               logical_size,
@@ -139,13 +244,64 @@ RasterImage rasterize_cursor(const MorphFrame& frame,
     const bool use_b_color = color_b && color_b->color_mode;
     const bool any_color = use_a_color || use_b_color;
 
+    // While morphing, outline and shadow follow the distance to the visible silhouette
+    // instead of the raw morphed field. Settled frames keep the direct evaluation.
+    const bool morphing = frame.from != frame.to && t > 0.0f && t < 1.0f;
+    const int  ss = kSilhouetteSupersample;
+    // Padding so the shadow sample (shifted up by shadow_dy) stays inside the grid.
+    const int  pad = static_cast<int>(std::ceil(shadow_dy / inv_half)) + 2;
+    const int  fw = (px_size + 2 * pad) * ss;
+    std::vector<float> silhouette;
+    if (morphing) {
+        silhouette.resize(static_cast<size_t>(fw) * static_cast<size_t>(fw));
+        for (int gy = 0; gy < fw; ++gy) {
+            const float ny = ((static_cast<float>(gy) + 0.5f) / static_cast<float>(ss) - static_cast<float>(pad)) * inv_half - 1.0f;
+            for (int gx = 0; gx < fw; ++gx) {
+                const float nx = ((static_cast<float>(gx) + 0.5f) / static_cast<float>(ss) - static_cast<float>(pad)) * inv_half - 1.0f;
+                silhouette[static_cast<size_t>(gy) * static_cast<size_t>(fw) + static_cast<size_t>(gx)] = eval_morphed(nx, ny);
+            }
+        }
+        const float step = inv_half / static_cast<float>(ss) * inv_pulse;
+        const float reach = outline_w + shadow_blur + shadow_dy + 2.0f * inv_half;
+        silhouette_distance(silhouette, fw, step, reach);
+    }
+    // Bilinear lookup at a point given in pixel coordinates (pixel centers at +0.5).
+    auto sample_silhouette = [&](float x, float y) -> float {
+        const float fx = (x + static_cast<float>(pad)) * static_cast<float>(ss) - 0.5f;
+        const float fy = (y + static_cast<float>(pad)) * static_cast<float>(ss) - 0.5f;
+        const int   x0 = static_cast<int>(std::floor(fx));
+        const int   y0 = static_cast<int>(std::floor(fy));
+        const float ax = fx - static_cast<float>(x0);
+        const float ay = fy - static_cast<float>(y0);
+        auto at = [&](int gx, int gy) {
+            gx = std::clamp(gx, 0, fw - 1);
+            gy = std::clamp(gy, 0, fw - 1);
+            return silhouette[static_cast<size_t>(gy) * static_cast<size_t>(fw) + static_cast<size_t>(gx)];
+        };
+        const float top = at(x0, y0) * (1.0f - ax) + at(x0 + 1, y0) * ax;
+        const float bot = at(x0, y0 + 1) * (1.0f - ax) + at(x0 + 1, y0 + 1) * ax;
+        return top * (1.0f - ay) + bot * ay;
+    };
+
     for (int py = 0; py < px_size; ++py) {
         const float ny = (static_cast<float>(py) + 0.5f) * inv_half - 1.0f;
         for (int px = 0; px < px_size; ++px) {
             const float nx = (static_cast<float>(px) + 0.5f) * inv_half - 1.0f;
 
-            const float d = eval_morphed(nx, ny);
-            const float d_shadow = eval_morphed(nx, ny - shadow_dy);
+            float d = 0.0f;
+            float d_shadow = 0.0f;
+            if (morphing) {
+                const float cx = static_cast<float>(px) + 0.5f;
+                const float cy = static_cast<float>(py) + 0.5f;
+                d = sample_silhouette(cx, cy);
+                d_shadow = sample_silhouette(cx, cy - shadow_dy / inv_half);
+                // The fill keeps the raw morphed field.
+                const float raw = eval_morphed(nx, ny);
+                if (raw <= 0.0f) d = raw;
+            } else {
+                d = eval_morphed(nx, ny);
+                d_shadow = eval_morphed(nx, ny - shadow_dy);
+            }
 
             // Soft drop shadow beneath the outlined silhouette
             const float shadow_a = 0.28f * (1.0f - smoothstep(outline_w * 0.5f, outline_w + shadow_blur, d_shadow));
