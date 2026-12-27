@@ -161,7 +161,7 @@ class SettingsWindows326Tests(unittest.TestCase):
             path = os.path.join(REPO, "desktops", mode, "profile.conf")
             with open(path, encoding="utf-8") as fh:
                 text = fh.read()
-            for fname in ("notifications-settings.py", "windows-settings.py", "channel.sh", "channel-settings.py"):
+            for fname in ("notifications-settings.py", "windows-settings.py", "channel.sh", "channel-settings.py", "apps.sh", "apps-settings.py"):
                 self.assertIn(f"shared/hypr/{fname}:hypr/{fname}", text)
 
     def test_xvfb_gtk3_windows_interactive(self):

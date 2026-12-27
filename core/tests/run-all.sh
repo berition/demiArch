@@ -62,6 +62,7 @@ standalone=(
   test-swaync-bar-gap-414
   test-titlebar-float-button-392
   test-tray-context-menu-397
+  test-apps-manager-407
   test-updater-running-kernel-393
   test-welcome-notification-398
   test-test-runners

@@ -241,6 +241,49 @@ window in the Settings Hub has the same switch.
 tool by name; `demiarch help` lists the tools. To add software later, use
 `demiarch install`.
 
+### Apps manager
+
+The **Apps** window in the dA Settings Hub lists demiArch's optional apps
+(Brave Origin, Grok Bot, Files, btop, Neovim, Spotify, Vesktop and Steam).
+Each one is **Not installed**, **User managed** (installed, but demiArch
+leaves it alone) or **Installed** (managed by demiArch). **Install** adds a
+missing app with demiArch's setup and theming. The **dA managed** switch
+takes over an app you installed yourself, or releases one without
+uninstalling it, so `demiarch converge` and `demiarch update` stop touching
+it.
+
+The same choices are on the command line:
+
+```
+demiarch apps                     every optional app and its state (same as status)
+demiarch apps status [--json]     every optional app and its state, in one read
+demiarch apps last [--json]       the last change the Apps manager made
+demiarch apps install spotify     install Spotify and let demiArch manage it
+demiarch apps manage btop         let demiArch manage btop, which is already installed
+demiarch apps unmanage nvim       release Neovim from demiArch; it stays installed
+demiarch apps install steam --dry-run   print the plan and change nothing
+```
+
+`--dry-run` works with `install`, `manage` and `unmanage`. A change asks for
+the sudo password once, because it is saved in `/etc/demiarch/local.conf`;
+`status` and `last` need no root.
+
+Which apps demiArch manages is the `SKIP_APPS` line in
+`/etc/demiarch/local.conf`: the apps left out or released, separated by
+spaces. While `local.conf` has no `SKIP_APPS` line, the choice made in the
+installer counts. The first change writes the line and keeps every other
+line in the file. You can also edit it yourself:
+
+```
+# /etc/demiarch/local.conf
+SKIP_APPS="spotify vesktop steam"   # demiArch leaves these three alone
+```
+
+Other examples: `SKIP_APPS="nvim"` makes only Neovim user managed, and
+`SKIP_APPS=""` lets demiArch manage every optional app. Names are
+`brave-origin`, `grok-bot`, `nautilus`, `btop`, `nvim`, `spotify`,
+`vesktop` and `steam`.
+
 ## If something goes wrong
 
 During install, everything printed is also saved in
