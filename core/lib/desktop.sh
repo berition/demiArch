@@ -941,22 +941,24 @@ desktop_ly_setup() {
 # desktop_ly_first_user: on a machine where nobody has logged in through ly yet, ly 1.4.1
 # shows the first account it lists, which is root (always listed, and first in passwd), so
 # with the password field focused a typed password would be tried for root, which is locked.
-# ly reads the last login from /etc/ly/save.txt: its first line is an index into the account
-# list it builds when that file names no accounts. Writing only that index, before any save
-# file exists, pre-selects the desktop account and leaves ly's own session choice alone.
-# A save.txt or save.ini that is already there is never touched.
+# ly reads the last login from /etc/ly/save.txt: the first line is an index into the
+# "account:session" lines below it, and a saved account brings back its saved session.
+# ly records the newest session (demiArch's Hyprland, index 1 after shell) only for the
+# account selected while sessions load, which is root, so every other account keeps
+# session 0, the shell. Writing "0" and "<account>:1" before any save file exists selects
+# the desktop account with Hyprland. The account lines replace only ly's saved list; the
+# login list still comes from passwd. A save.txt or save.ini already there is never touched.
 desktop_ly_first_user() {
-  local dir=$DEMIARCH_DESTDIR/etc/ly user index
+  local dir=$DEMIARCH_DESTDIR/etc/ly user
   [[ -e $dir/save.txt || -L $dir/save.txt || -e $dir/save.ini || -L $dir/save.ini ]] && return 0
   user=$(config_user) || return 0
-  index=$(desktop_ly_user_index "$user") || return 0
-  [[ -n $index ]] || return 0
+  desktop_ly_user_index "$user" >/dev/null || return 0
   if [[ -n ${DEMIARCH_DRY_RUN:-} ]]; then
     printf 'would write %s\n' "$dir/save.txt"
     return 0
   fi
   as_root install -d "$dir"
-  printf '%s\n' "$index" | as_root tee "$dir/save.txt" >/dev/null
+  printf '0\n%s:1\n' "$user" | as_root tee "$dir/save.txt" >/dev/null
   as_root chmod 644 "$dir/save.txt"
   printf 'wrote %s\n' "$dir/save.txt"
 }
