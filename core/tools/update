@@ -39,6 +39,9 @@
 #                                 its packages and desktop config (as converge --only)
 #   demiarch update --skip MODULE[,MODULE...]
 #                                 in the rebuild, run everything except these converge.d modules
+#   demiarch update auto [status|enable|disable|toggle|reset|last]
+#                                 automatic background updates, off by default (demiArch #390;
+#                                 the same as "demiarch auto-update", which lists every command)
 #
 # The steps, in order:
 #   1. demiArch itself. The newest toolbox for the ref is fetched from GitHub. A toolbox that is
@@ -1409,4 +1412,9 @@ main() {
   (( converge_rc == 0 )) || warn "the rebuild reported problems; see above"
   return "$converge_rc"
 }
+# "demiarch update auto ..." is the automatic updates setting (#390), not an update run.
+if [[ ${1:-} == auto ]]; then
+  shift
+  exec "$DEMIARCH_ROOT/tools/auto-update" "$@"
+fi
 main "$@"

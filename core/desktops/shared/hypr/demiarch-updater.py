@@ -1053,6 +1053,43 @@ def find_demiarch_cmd():
     return found or "/usr/local/bin/demiarch"
 
 
+
+def auto_update_state_path():
+    """The state file that holds DEMIARCH_AUTO_UPDATE (#390)."""
+    if os.environ.get("DEMIARCH_STATE_FILE"):
+        return os.environ["DEMIARCH_STATE_FILE"]
+    return os.environ.get("DEMIARCH_DESTDIR", "") + "/etc/demiarch/state.conf"
+
+
+def read_auto_update_status():
+    """Automatic updates (#390): on only when DEMIARCH_AUTO_UPDATE is "on" in the state
+    file, the same rule as "demiarch auto-update status". Missing or anything else is off,
+    the default. Read directly so opening the window never waits on another command.
+    """
+    value = ""
+    try:
+        with open(auto_update_state_path(), encoding="utf-8", errors="replace") as fh:
+            for raw in fh:
+                line = raw.strip()
+                if line.startswith("DEMIARCH_AUTO_UPDATE="):
+                    value = line.split("=", 1)[1].strip()
+                    if len(value) >= 2 and value[0] == '"' and value[-1] == '"':
+                        value = value[1:-1]
+                    break
+    except OSError:
+        pass
+    return {"auto_update": "on" if value == "on" else "off", "default": "off"}
+
+
+def auto_update_card_edges(cards):
+    """cards: lists of widget kinds per card, top to bottom. True when one card ends with a
+    switch and the next card starts with a switch (the adjacent-toggle rule)."""
+    for above, below in zip(cards, cards[1:]):
+        if above and below and above[-1] == "switch" and below[0] == "switch":
+            return True
+    return False
+
+
 def find_updates_sh():
     here = os.path.dirname(os.path.realpath(__file__))
     candidate = os.path.normpath(os.path.join(here, "..", "waybar", "updates.sh"))
@@ -1943,6 +1980,38 @@ class UpdaterWindow:
         sum_card.pack_start(self.summary_rows_box, False, False, 0)
         box.pack_start(sum_card, False, False, 0)
 
+        # Automatic updates card (#390): off by default. The switch sits in the card's only
+        # row; the cards above and below it have no switch.
+        auto_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        auto_card.get_style_context().add_class("demiarch-updater-card")
+        auto_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        auto_texts = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        auto_title = Gtk.Label(label="Automatic updates")
+        auto_title.set_xalign(0.0)
+        auto_title.get_style_context().add_class("demiarch-updater-section-title")
+        auto_texts.pack_start(auto_title, False, False, 0)
+        self.auto_update_detail = Gtk.Label(
+            label="Run system and demiArch updates in the background once a day. Off by default."
+        )
+        self.auto_update_detail.set_xalign(0.0)
+        self.auto_update_detail.set_line_wrap(True)
+        # Wrap instead of widening the window past UPDATER_WIDTH.
+        self.auto_update_detail.set_max_width_chars(44)
+        self.auto_update_detail.get_style_context().add_class("demiarch-updater-identity-line")
+        auto_texts.pack_start(self.auto_update_detail, False, False, 0)
+        auto_row.pack_start(auto_texts, True, True, 0)
+        self.auto_update_switch = Gtk.Switch()
+        self.auto_update_switch.set_valign(Gtk.Align.CENTER)
+        self.auto_update_switch.set_tooltip_text("Automatic updates (off by default)")
+        auto_row.pack_end(self.auto_update_switch, False, False, 0)
+        auto_card.pack_start(auto_row, False, False, 0)
+        box.pack_start(auto_card, False, False, 0)
+        self.auto_update_card = auto_card
+        self.auto_update_loading = True
+        self.auto_update_busy = False
+        self._sync_auto_update_switch()
+        self.auto_update_switch.connect("state-set", self._on_auto_update_switch)
+
         # Actions: Cancel & Update
         actions = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
         actions.set_halign(Gtk.Align.END)
@@ -1962,6 +2031,69 @@ class UpdaterWindow:
         box.pack_start(actions, False, False, 0)
 
         self.stack.add_named(box, "initial")
+
+    def _sync_auto_update_switch(self):
+        status = read_auto_update_status()
+        self.auto_update_loading = True
+        self.auto_update_switch.set_active(status["auto_update"] == "on")
+        self.auto_update_loading = False
+        if status["auto_update"] == "on":
+            self.auto_update_detail.set_text(
+                "On: system and demiArch updates run in the background once a day."
+            )
+        return status
+
+    def _on_auto_update_switch(self, _switch, state):
+        if self.auto_update_loading:
+            return False
+        if self.auto_update_busy:
+            return True
+        want = "on" if state else "off"
+        self.auto_update_busy = True
+        self.auto_update_switch.set_sensitive(False)
+        env = dict(os.environ)
+        created_askpass = False
+        if not env.get("SUDO_ASKPASS"):
+            self.auto_askpass_wrapper = create_askpass_wrapper(__file__, env)
+            env["SUDO_ASKPASS"] = self.auto_askpass_wrapper
+            created_askpass = True
+
+        def worker():
+            rc = 1
+            err = ""
+            try:
+                res = subprocess.run(
+                    [find_demiarch_cmd(), "auto-update", "enable" if want == "on" else "disable"],
+                    capture_output=True, text=True, timeout=300, env=env,
+                    stdin=subprocess.DEVNULL,
+                )
+                rc = res.returncode
+                lines = (res.stderr or "").strip().splitlines() or (res.stdout or "").strip().splitlines()
+                err = lines[-1] if lines else ""
+            except (OSError, subprocess.SubprocessError) as exc:
+                err = str(exc)
+            self.GLib.idle_add(self._finish_auto_update_switch, want, rc, err, created_askpass)
+
+        threading.Thread(target=worker, daemon=True).start()
+        return False
+
+    def _finish_auto_update_switch(self, want, rc, err, created_askpass):
+        if created_askpass:
+            cleanup_askpass_wrapper(getattr(self, "auto_askpass_wrapper", None))
+            self.auto_askpass_wrapper = None
+        self.auto_update_busy = False
+        self.auto_update_switch.set_sensitive(True)
+        status = self._sync_auto_update_switch()
+        if rc == 0 and status["auto_update"] == want:
+            self.auto_update_detail.set_text(
+                "On: system and demiArch updates run in the background once a day."
+                if want == "on"
+                else "Run system and demiArch updates in the background once a day. Off by default."
+            )
+        else:
+            detail = f": {strip_ansi(err)}" if err else ""
+            self.auto_update_detail.set_text(f"Automatic updates were not changed{detail}")
+        return False
 
     def _build_active_view(self):
         """Shared container for running + completion views (with collapsible log)."""

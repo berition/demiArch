@@ -1,0 +1,291 @@
+#!/usr/bin/env bash
+# title: Automatic updates
+# summary: Turn automatic background updates on or off (off by default)
+# order: 56
+# menu: no
+# ──────────────────────────────────────────────────────────────────────────────────────────────
+#   demiarch auto-update              show whether automatic updates are on (same as "status")
+#   demiarch auto-update status [--json]
+#                                     the setting, the default, the timer, and the last action
+#   demiarch auto-update get          on or off
+#   demiarch auto-update enable [--dry-run]
+#                                     turn automatic updates on and start the daily timer
+#   demiarch auto-update disable [--dry-run]
+#                                     turn them off and stop the timer
+#   demiarch auto-update on|off       the same as enable or disable
+#   demiarch auto-update toggle [--dry-run]
+#                                     switch the setting
+#   demiarch auto-update reset [--dry-run]
+#                                     back to the default (off)
+#   demiarch auto-update run          what the timer runs: "demiarch update --yes" in the
+#                                     background, only while automatic updates are on
+#   demiarch auto-update last         the last recorded action
+#   demiarch update auto ...          the same commands, under "demiarch update"
+#
+# Off by default, on fresh installs and on existing installs that never turned it on.
+# The setting is saved as DEMIARCH_AUTO_UPDATE in /etc/demiarch/state.conf, which only root
+# writes, so changing it asks for the sudo password once; showing it needs no root. The
+# timer is the system timer demiarch-auto-update.timer (daily, with a random delay of up to
+# an hour, and after boot when a run was missed). Its service runs "demiarch auto-update
+# run" as root, which does nothing unless the saved setting is on, skips the run when
+# another update or pacman is busy, and never asks a question. The last action is saved in
+# /var/lib/demiarch/auto-update.last. The Update window in the dA Settings Hub has the same
+# switch.
+# ──────────────────────────────────────────────────────────────────────────────────────────────
+set -euo pipefail
+source "$DEMIARCH_ROOT/lib/common.sh"
+source "$DEMIARCH_ROOT/lib/state.sh"
+
+usage() { awk '/^# ─/ { n++; next } n == 1 { sub(/^# ?/, ""); print } n > 1 { exit }' "$0"; }
+
+UNIT=demiarch-auto-update
+TIMER=$UNIT.timer
+SERVICE=$UNIT.service
+
+unit_dir() { printf '%s' "$DEMIARCH_DESTDIR/etc/systemd/system"; }
+timer_link() { printf '%s' "$(unit_dir)/timers.target.wants/$TIMER"; }
+last_file() { printf '%s' "${DEMIARCH_AUTO_UPDATE_LAST_FILE:-$DEMIARCH_DESTDIR/var/lib/demiarch/auto-update.last}"; }
+lock_file() { printf '%s' "${DEMIARCH_AUTO_UPDATE_LOCK:-$DEMIARCH_DESTDIR/run/demiarch-auto-update.lock}"; }
+pacman_lock() { printf '%s' "${DEMIARCH_PACMAN_LOCK:-$DEMIARCH_DESTDIR/var/lib/pacman/db.lck}"; }
+
+# auto_state: on only when the saved value is exactly on; missing or anything else is off.
+auto_state() {
+  local value
+  value=$(state_get DEMIARCH_AUTO_UPDATE || true)
+  if [[ $value == on ]]; then printf 'on'; else printf 'off'; fi
+}
+
+# use_systemctl: talk to systemd only on a real machine (no DEMIARCH_DESTDIR) where
+# systemctl can reach it. Otherwise the timer is tracked by its enable symlink, the same
+# link systemctl writes.
+use_systemctl() {
+  [[ -z $DEMIARCH_DESTDIR ]] || return 1
+  command -v systemctl >/dev/null 2>&1 || return 1
+  systemctl show-environment >/dev/null 2>&1
+}
+
+timer_state() {
+  if use_systemctl; then
+    if [[ $(systemctl is-enabled "$TIMER" 2>/dev/null || true) == enabled ]]; then
+      printf 'enabled'
+    else
+      printf 'disabled'
+    fi
+  elif [[ -L $(timer_link) ]]; then
+    printf 'enabled'
+  else
+    printf 'disabled'
+  fi
+}
+
+last_action() {
+  local file line
+  file=$(last_file)
+  if [[ -r $file ]]; then
+    line=$(head -n 1 "$file" || true)
+    [[ -z $line ]] || { printf '%s' "$line"; return 0; }
+  fi
+  printf 'none'
+}
+
+record_last() {
+  local file
+  file=$(last_file)
+  install -d -m 755 "$(dirname "$file")" 2>/dev/null || return 0
+  printf '%s %s\n' "$(date -Iseconds)" "$*" > "$file" 2>/dev/null || true
+}
+
+can_write_state() {
+  local file dir
+  file=$(state_file)
+  dir=$(dirname "$file")
+  if [[ -e $file ]]; then [[ -w $file ]]; return; fi
+  while [[ ! -d $dir ]]; do dir=$(dirname "$dir"); done
+  [[ -w $dir ]]
+}
+
+write_units() {
+  local dir toolbox
+  dir=$(unit_dir)
+  toolbox=${DEMIARCH_TOOLBOX_DIR:-/usr/local/lib/demiarch}
+  install -d -m 755 "$dir"
+  cat > "$dir/$SERVICE" <<EOF
+[Unit]
+Description=demiArch automatic update
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=$toolbox/bin/demiarch auto-update run
+Nice=10
+EOF
+  cat > "$dir/$TIMER" <<EOF
+[Unit]
+Description=demiArch automatic updates (daily, only while turned on)
+
+[Timer]
+OnCalendar=daily
+RandomizedDelaySec=1h
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+EOF
+  chmod 644 "$dir/$SERVICE" "$dir/$TIMER"
+}
+
+enable_timer() {
+  write_units
+  if use_systemctl; then
+    systemctl daemon-reload
+    systemctl enable --now "$TIMER"
+  else
+    install -d -m 755 "$(dirname "$(timer_link)")"
+    ln -sfn "../$TIMER" "$(timer_link)"
+  fi
+}
+
+disable_timer() {
+  if use_systemctl; then
+    if [[ -f $(unit_dir)/$TIMER ]] || [[ $(systemctl is-enabled "$TIMER" 2>/dev/null || true) == enabled ]]; then
+      systemctl disable --now "$TIMER" >/dev/null 2>&1 || true
+    fi
+  else
+    rm -f "$(timer_link)"
+  fi
+}
+
+show() {
+  local as_json=$1 state timer last
+  state=$(auto_state)
+  timer=$(timer_state)
+  last=$(last_action)
+  if (( as_json )); then
+    printf '{\n  "auto_update": "%s",\n  "default": "off",\n  "timer": "%s",\n  "last": "%s"\n}\n' \
+      "$state" "$timer" "${last//\"/\\\"}"
+  else
+    printf 'Auto-update: %s\n' "$state"
+    printf 'Default: off\n'
+    printf 'Timer: %s\n' "$timer"
+    printf 'Last: %s\n' "$last"
+  fi
+}
+
+# set_state on|off DRY_RUN
+set_state() {
+  local want=$1 dry=$2 now
+  now=$(auto_state)
+  if (( dry )); then
+    if [[ $want == on ]]; then
+      printf 'Would turn automatic updates on (now %s) and enable %s\n' "$now" "$TIMER"
+    else
+      printf 'Would turn automatic updates off (now %s) and disable %s\n' "$now" "$TIMER"
+    fi
+    return 0
+  fi
+  if ! can_write_state; then
+    [[ $EUID -ne 0 ]] || { warn "cannot write $(state_file)"; return 1; }
+    sudo_run_tool auto-update "$want"
+    return $?
+  fi
+  if [[ $want == off ]]; then
+    # Save off first: the service checks the setting, so a timer that cannot be stopped
+    # still does nothing.
+    state_set DEMIARCH_AUTO_UPDATE=off
+    disable_timer
+  else
+    enable_timer || { warn "could not enable $TIMER; automatic updates stay $now"; return 1; }
+    state_set DEMIARCH_AUTO_UPDATE=on
+  fi
+  record_last "turned $want"
+  ok "automatic updates: $want"
+  [[ $want == on ]] || return 0
+  printf '  the daily timer runs demiarch update --yes in the background\n'
+}
+
+# busy: another update or pacman holds the pacman database lock.
+busy() { [[ -e $(pacman_lock) ]]; }
+
+run_auto() {
+  local lock rc=0
+  if [[ $(auto_state) != on ]]; then
+    printf "%s\n" "automatic updates are off; nothing to do"
+    return 0
+  fi
+  if [[ $EUID -ne 0 && -z $DEMIARCH_DESTDIR ]]; then
+    warn "automatic updates run as root (the system timer starts them)"
+    return 1
+  fi
+  lock=$(lock_file)
+  install -d -m 755 "$(dirname "$lock")"
+  exec 9>"$lock"
+  if command -v flock >/dev/null 2>&1; then
+    if ! flock -n 9; then
+      printf "%s\n" "an automatic update is already running; skipping this run"
+      record_last "skipped: already running"
+      return 0
+    fi
+  fi
+  if busy; then
+    printf "%s\n" "pacman or another update is busy; skipping this automatic update"
+    record_last "skipped: pacman busy"
+    return 0
+  fi
+  record_last "started"
+  # No terminal, no questions: --yes lets pacman upgrade without asking.
+  DEMIARCH_ASSUME_YES=1 "$DEMIARCH_ROOT/bin/demiarch" update --yes </dev/null || rc=$?
+  if (( rc == 0 )); then
+    record_last "finished"
+  else
+    record_last "failed (exit $rc)"
+  fi
+  return "$rc"
+}
+
+as_json=0
+dry=0
+declare -a args=()
+for a in "$@"; do
+  case $a in
+    --json) as_json=1 ;;
+    -n|--dry-run) dry=1 ;;
+    *) args+=("$a") ;;
+  esac
+done
+set -- "${args[@]}"
+
+cmd=${1:-status}
+if (( dry )) && [[ $cmd != enable && $cmd != disable && $cmd != on && $cmd != off && $cmd != toggle && $cmd != reset ]]; then
+  warn "--dry-run goes with enable, disable, on, off, toggle, or reset"
+  exit 1
+fi
+
+case $cmd in
+  status)
+    (( $# == 1 )) || { warn "status takes no arguments"; exit 1; }
+    show "$as_json" ;;
+  get)
+    (( $# == 1 )) || { warn "get takes no arguments"; exit 1; }
+    auto_state; echo ;;
+  enable|on)
+    (( $# == 1 )) || { warn "$cmd takes no arguments"; exit 1; }
+    set_state on "$dry" ;;
+  disable|off)
+    (( $# == 1 )) || { warn "$cmd takes no arguments"; exit 1; }
+    set_state off "$dry" ;;
+  reset)
+    (( $# == 1 )) || { warn "reset takes no arguments"; exit 1; }
+    set_state off "$dry" ;;
+  toggle)
+    (( $# == 1 )) || { warn "toggle takes no arguments"; exit 1; }
+    if [[ $(auto_state) == on ]]; then set_state off "$dry"; else set_state on "$dry"; fi ;;
+  run)
+    (( $# == 1 )) || { warn "run takes no arguments"; exit 1; }
+    run_auto ;;
+  last)
+    (( $# == 1 )) || { warn "last takes no arguments"; exit 1; }
+    last_action; echo ;;
+  -h|--help|help) usage ;;
+  *) warn "unknown command $cmd"; usage >&2; exit 1 ;;
+esac

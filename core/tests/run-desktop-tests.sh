@@ -1339,6 +1339,8 @@ check "Tiling defaults to dwindle, with layout and layout options in Windows set
   bash "$repo/tests/test-tiling-layout-386.sh"
 check "Keyboard settings: swap Caps Lock and Super, off by default (#388)" \
   bash "$repo/tests/test-caps-super-swap-388.sh"
+check "Automatic updates toggle, off by default (#390)" \
+  bash "$repo/tests/test-auto-update-390.sh"
 check "Notifications: swaync popup position setting, bottom right by default (#287)" \
   bash "$repo/tests/test-swaync-position-287.sh"
 check "Notifications: shift clear of a panel open in the same corner (#384, mocked)" \
