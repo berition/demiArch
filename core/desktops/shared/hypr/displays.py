@@ -4,7 +4,7 @@
 Replaces the rofi-based display menu with a visual 2D monitor arrangement canvas (drag-and-drop
 with edge snapping, alignment guides, and on-screen Identify overlays), full per-monitor
 configuration (enable/disable, resolution, refresh rate, scaling, rotation/transform, extended
-vs mirrored, VRR, bit depth / HDR, primary monitor), safe apply with a revert countdown timer,
+vs mirrored, VRR, bit depth / HDR, primary monitor), safe apply with a revert countdown timer in its own confirmation popup,
 clean ~/.config/hypr/display.lua persistence applied live via `hyprctl eval`, and saved
 per-hardware-set hotplug profiles.
 
@@ -2118,6 +2118,7 @@ def run_gui():
             self._tx = None
             self._countdown_id = None
             self._countdown_left = 0
+            self._confirm_popup = None
 
             # Header actions
             self.identify_btn = Gtk.Button(label="Identify")
@@ -2136,21 +2137,6 @@ def run_gui():
             self.reset_btn.set_tooltip_text("Reset saved display overrides back to hardware defaults")
             self.reset_btn.connect("clicked", self.on_reset_all)
             self.win.header.pack_start(self.reset_btn)
-
-            # Countdown banner (hidden until Apply)
-            self.countdown_box = Gtk.Box(spacing=10)
-            self.countdown_box.get_style_context().add_class("displays-countdown")
-            self.countdown_label = Gtk.Label(label="", xalign=0)
-            self.countdown_label.get_style_context().add_class("countdown-text")
-            self.keep_btn = Gtk.Button(label="Keep changes")
-            self.keep_btn.get_style_context().add_class("suggested-action")
-            self.keep_btn.connect("clicked", lambda *_: self.finish_safe_apply(keep=True))
-            self.revert_now_btn = Gtk.Button(label="Revert")
-            self.revert_now_btn.connect("clicked", lambda *_: self.finish_safe_apply(keep=False))
-            self.countdown_box.pack_start(self.countdown_label, True, True, 0)
-            self.countdown_box.pack_end(self.keep_btn, False, False, 0)
-            self.countdown_box.pack_end(self.revert_now_btn, False, False, 0)
-            self.win.content.pack_start(self.countdown_box, False, False, 0)
 
             # Arrangement canvas card
             canvas_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
@@ -2289,7 +2275,6 @@ def run_gui():
 
             self.reload_live()
             self.win.show_all()
-            self.countdown_box.hide()
 
         def reload_live(self):
             self.live_monitors = load_monitors()
@@ -2606,6 +2591,9 @@ def run_gui():
 
         def on_apply(self, _btn):
             if self._tx is not None:
+                # A preview is already waiting for confirmation: bring its popup back
+                # instead of starting a second transaction, popup, or timer.
+                self.show_confirm_popup()
                 return
             if leaves_no_active_output(self.live_monitors, self.draft):
                 self.status_label.set_text(
@@ -2627,13 +2615,8 @@ def run_gui():
             self._countdown_left = confirm_seconds()
             self.apply_btn.set_sensitive(False)
             self.discard_btn.set_sensitive(False)
-            self.countdown_label.set_text(
-                f"Keep these display settings? Reverting in {self._countdown_left}s…"
-            )
-            self.countdown_box.show_all()
-            if self._countdown_id:
-                GLib.source_remove(self._countdown_id)
-            self._countdown_id = GLib.timeout_add_seconds(1, self._tick_countdown)
+            self.show_confirm_popup()
+            self._start_countdown()
 
         def _tick_countdown(self):
             if self._tx is None:
@@ -2643,18 +2626,115 @@ def run_gui():
             if self._countdown_left <= 0:
                 self.finish_safe_apply(keep=False)
                 return False
-            self.countdown_label.set_text(
-                f"Keep these display settings? Reverting in {self._countdown_left}s…"
-            )
+            self._refresh_confirm_popup()
             return True
 
-        def finish_safe_apply(self, keep):
+        # ── Keep/revert confirmation popup (#426) ──
+        def _countdown_text(self):
+            return f"Keep these display settings? Reverting in {self._countdown_left}s…"
+
+        def _start_countdown(self):
+            """Run exactly one countdown timer for the pending preview."""
+            self._stop_countdown()
+            self._countdown_id = GLib.timeout_add_seconds(1, self._tick_countdown)
+
+        def _stop_countdown(self):
             if self._countdown_id:
                 GLib.source_remove(self._countdown_id)
                 self._countdown_id = None
+
+        def show_confirm_popup(self):
+            """Show the confirmation as its own modal popup; reuse it if it is already open."""
+            if self._confirm_popup is not None:
+                self._refresh_confirm_popup()
+                self._confirm_popup.present()
+                return self._confirm_popup
+            dlg = Gtk.Dialog(
+                title="Keep these display settings?",
+                transient_for=self.win,
+                modal=True,
+            )
+            dlg.set_destroy_with_parent(True)
+            dg.style(dlg, "demiarch-settings")
+            dlg.set_resizable(False)
+            dlg.set_position(Gtk.WindowPosition.CENTER_ON_PARENT)
+            header = Gtk.HeaderBar(title="Keep these display settings?", show_close_button=True)
+            dlg.set_titlebar(header)
+
+            area = dlg.get_content_area()
+            area.set_spacing(10)
+            area.set_border_width(16)
+            card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+            card.get_style_context().add_class("displays-countdown")
+            self.countdown_label = Gtk.Label(label=self._countdown_text(), xalign=0)
+            self.countdown_label.get_style_context().add_class("countdown-text")
+            self.countdown_label.set_line_wrap(True)
+            hint = Gtk.Label(
+                label="Keep changes to save these settings, or Revert to go back.", xalign=0
+            )
+            hint.get_style_context().add_class("displays-muted")
+            hint.set_line_wrap(True)
+            card.pack_start(self.countdown_label, False, False, 0)
+            card.pack_start(hint, False, False, 0)
+            area.pack_start(card, True, True, 0)
+
+            self.revert_now_btn = Gtk.Button(label="Revert")
+            self.revert_now_btn.connect("clicked", lambda *_: self.finish_safe_apply(keep=False))
+            self.keep_btn = Gtk.Button(label="Keep changes")
+            self.keep_btn.get_style_context().add_class("suggested-action")
+            self.keep_btn.connect("clicked", lambda *_: self.finish_safe_apply(keep=True))
+            actions = dlg.get_action_area()
+            actions.pack_end(self.keep_btn, False, False, 0)
+            actions.pack_end(self.revert_now_btn, False, False, 0)
+
+            dlg.connect("delete-event", self._on_confirm_popup_delete)
+            dlg.connect("key-press-event", self._on_confirm_popup_key)
+            dlg.connect("destroy", self._on_confirm_popup_destroy)
+            self._confirm_popup = dlg
+            dlg.show_all()
+            self.keep_btn.grab_focus()
+            return dlg
+
+        def _refresh_confirm_popup(self):
+            if self._confirm_popup is not None:
+                self.countdown_label.set_text(self._countdown_text())
+
+        def _destroy_confirm_popup(self):
+            dlg = self._confirm_popup
+            self._confirm_popup = None
+            if dlg is not None:
+                dlg.destroy()
+
+        def _on_confirm_popup_delete(self, *_args):
+            # Close button: treat like Revert so an unconfirmed preview never stays applied.
+            if self._tx is not None:
+                self.finish_safe_apply(keep=False)
+            else:
+                self._destroy_confirm_popup()
+            return True
+
+        def _on_confirm_popup_key(self, _widget, event):
+            if event.keyval == Gdk.KEY_Escape:
+                if self._tx is not None:
+                    self.finish_safe_apply(keep=False)
+                else:
+                    self._destroy_confirm_popup()
+                return True
+            return False
+
+        def _on_confirm_popup_destroy(self, dlg):
+            if self._confirm_popup is not dlg:
+                return
+            # Destroyed from outside (e.g. with its parent): revert the pending preview.
+            self._confirm_popup = None
+            if self._tx is not None:
+                self.finish_safe_apply(keep=False)
+
+        def finish_safe_apply(self, keep):
+            self._stop_countdown()
             tx = self._tx
             self._tx = None
-            self.countdown_box.hide()
+            self._destroy_confirm_popup()
             if tx is not None:
                 if keep:
                     tx.commit()
@@ -2757,6 +2837,8 @@ def run_gui():
         def on_close(self, *_args):
             if self._tx is not None:
                 self.finish_safe_apply(keep=False)
+            else:
+                self._destroy_confirm_popup()
             Gtk.main_quit()
             return False
 
