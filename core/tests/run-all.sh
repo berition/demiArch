@@ -48,6 +48,7 @@ standalone=(
   test-bar-border-size-479
   test-bar-active-pill-anim-494
   test-borderangle-499
+  test-desktop-context-menu-502
   test-tooltip-borders-493
   test-displays-popup-426
   test-demiarch-bar-startup

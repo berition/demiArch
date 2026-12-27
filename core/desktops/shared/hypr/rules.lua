@@ -195,6 +195,9 @@ hl.window_rule({
 hl.layer_rule({ name = "bar-panel-backdrop-dim", match = { namespace = "^demiarch-bar-panel-backdrop$" }, dim_around = true, blur = true })
 hl.layer_rule({ name = "menu-backdrop-dim", match = { namespace = "^demiarch-menu-backdrop$" }, dim_around = true, blur = true })
 hl.layer_rule({ name = "menu-blur", match = { namespace = "^demiarch-menu$" }, blur = true, ignore_alpha = 0.3 })
+-- Desktop right-click menu (#502): blur behind the menu only. The catcher and the backdrop
+-- are fully transparent and get no rule.
+hl.layer_rule({ name = "desktop-menu-blur", match = { namespace = "^demiarch-desktop-menu$" }, blur = true, ignore_alpha = 0.3 })
 hl.layer_rule({ name = "app-launcher-blur", match = { namespace = "^demiarch-app-launcher$" }, blur = true, ignore_alpha = 0.3 })
 hl.layer_rule({ name = "updater-blur", match = { namespace = "^demiarch-updater$" }, blur = true, ignore_alpha = 0.3 })
 -- The bar opens and closes with a fade (layersIn/layersOut in visuals.lua). Naming the style on
