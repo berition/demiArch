@@ -201,7 +201,7 @@ session_tracked_files() {
       [[ -n $pkg ]] || continue
       for f in $configs; do [[ $f == - ]] || printf '%s\n' "$home/.config/$f"; done
     done <<'PKGS'
-swaync|swaync|swaync/config.json swaync/style.css swaync/colors.css
+swaync|swaync|swaync/config.json swaync/style.css
 hypridle|hypridle|hypr/hypridle.conf
 pipewire|pipewire|pipewire
 wireplumber|wireplumber|wireplumber
@@ -235,6 +235,10 @@ session_snapshot_files() {
     [[ -e $file ]] || continue
     printf '%s\t%s\t%s\n' "$file" "$(session_content_hash "$file")" "$(session_file_ctime "$file")" >> "$tmp"
   done < <(session_tracked_files "$home")
+  file=$home/.config/hypr/mode-common.lua
+  if [[ -e $file ]]; then
+    printf '%s\t%s\t%s\n' "$file#login-startup" "$(session_login_startup_hash "$file")" "$(session_file_ctime "$file")" >> "$tmp"
+  fi
   mv -f "$tmp" "$dir/session-file-snapshot" 2>/dev/null || rm -f "$tmp"
   session_owner_fix "$home" "$dir"
   return 0
@@ -432,18 +436,127 @@ session_daemon_marker() {
   printf '%s/demiarch-daemon-restart-failed' "$1"
 }
 
+# session_login_startup_hash FILE: SHA-256 of the hyprland.start handlers in a Lua config,
+# or "missing". Those handlers run only when the session starts, so a change to them needs a
+# new login. The rest of mode-common.lua (bindings, rules, settings) is read again on every
+# Hyprland reload, including the automatic reload when the file changes.
+#
+# A handler is the hl.on("hyprland.start" ...) call, from that line through the line where its
+# parentheses close again. Comment lines are left out, and leading and trailing blanks are
+# dropped, so comment or indentation edits do not count as a startup change.
+session_login_startup_hash() {
+  local file=$1
+  if [[ ! -f $file ]]; then printf 'missing'; return 0; fi
+  awk '
+    function delta(s,    i, c, d, q) {
+      d = 0; q = ""
+      for (i = 1; i <= length(s); i++) {
+        c = substr(s, i, 1)
+        if (q != "") { if (c == q) q = ""; continue }
+        if (c == "\"" || c == "'"'"'") { q = c; continue }
+        if (c == "(") d++
+        else if (c == ")") d--
+      }
+      return d
+    }
+    {
+      line = $0
+      sub(/^[ \t]+/, "", line)
+      sub(/[ \t]+$/, "", line)
+      if (line ~ /^--/) next
+      if (!grab && line ~ /hl\.on\([ \t]*"hyprland\.start"/) { grab = 1; depth = 0 }
+      if (grab) {
+        print line
+        depth += delta(line)
+        if (depth <= 0) grab = 0
+      }
+    }
+  ' "$file" | sha256sum | awk '{ print $1 }'
+}
+
+# session_login_startup_changed_after TIME FILE: true when the hyprland.start handlers of FILE
+# changed after TIME. The slice hash and the time it last changed are kept in the manifest
+# under "FILE#login-startup", with the same rules as session_file_changed_at:
+# - same slice hash as recorded: keep the recorded time
+# - other slice hash: the startup code changed, time = the file's ctime
+# - no record yet: compare with the copy in <toolbox>.previous, else with the slice hash in
+#   the snapshot taken before the update. With neither, there is no earlier startup code to
+#   compare with, so the slice is taken as unchanged (time 0) instead of flagging every edit.
+session_login_startup_changed_after() {
+  local started=$1 file=$2 home dir manifest snapshot key hash ctime rec mhash mts changed='' prev
+  [[ -n $started && -e $file ]] || return 1
+  home=$(session_home_of "$file")
+  [[ -n $home ]] || return 1
+  dir=$(session_state_dir "$home")
+  manifest=$dir/session-file-changes
+  snapshot=$dir/session-file-snapshot
+  key="$file#login-startup"
+  hash=$(session_login_startup_hash "$file")
+  ctime=$(session_file_ctime "$file")
+  rec=$(session_record_lookup "$key" "$manifest")
+  if [[ -n $rec ]]; then
+    mhash=${rec%%$'\t'*}
+    mts=${rec#*$'\t'}
+    if [[ $mhash == "$hash" ]]; then changed=$mts; else changed=$ctime; fi
+  else
+    prev=$(session_previous_copy "$file")
+    if [[ -n $prev ]]; then
+      if [[ $(session_login_startup_hash "$prev") == "$hash" ]]; then changed=0; else changed=$ctime; fi
+    else
+      rec=$(session_record_lookup "$key" "$snapshot")
+      if [[ -n $rec ]]; then
+        mhash=${rec%%$'\t'*}
+        mts=${rec#*$'\t'}
+        if [[ $mhash == "$hash" ]]; then changed=$mts; else changed=$ctime; fi
+      else
+        changed=0
+      fi
+    fi
+  fi
+  [[ $changed =~ ^[0-9]+(\.[0-9]+)?$ ]] || changed=0
+  if [[ ! -f $manifest ]] || [[ $(session_record_lookup "$key" "$manifest") != "$hash"$'\t'"$changed" ]]; then
+    session_manifest_store "$manifest" "$key" "$hash" "$changed"
+    [[ ! -d $dir ]] || session_owner_fix "$home" "$dir"
+  fi
+  awk -v c="$changed" -v s="$started" 'BEGIN { exit !(c > s) }'
+}
+
+# session_swaync_reload_marker RUNTIME: where a live refresh records the time it reloaded
+# swaync in place, so the update prompt does not ask for a logout for settings swaync already
+# loaded again.
+session_swaync_reload_marker() {
+  printf '%s/demiarch-swaync-reloaded' "$1"
+}
+
+# session_swaync_loaded_at STARTED RUNTIME: the later of the swaync start time and the time of
+# the last successful in-place reload recorded for this runtime directory.
+session_swaync_loaded_at() {
+  local started=$1 runtime=$2 marker reloaded=''
+  marker=$(session_swaync_reload_marker "$runtime")
+  [[ -f $marker ]] && reloaded=$(head -n 1 "$marker" 2>/dev/null || true)
+  if [[ $reloaded =~ ^[0-9]+(\.[0-9]+)?$ ]] && awk -v r="$reloaded" -v s="$started" 'BEGIN { exit !(r > s) }'; then
+    printf '%s' "$reloaded"
+  else
+    printf '%s' "$started"
+  fi
+}
+
 # session_stale_reasons UID HOME RUNTIME HYPRLAND_PID
 # Prints one line for each resident session process of UID that still runs old code:
 # - a demiArch daemon whose files changed after it started (not restarted, or the restart failed)
 # - a daemon a refresh stopped for a restart that did not come back (the marker file)
 # - a third-party session daemon whose package was upgraded after it started
-# - autostart.lua or mode-common.lua changed after Hyprland started, since the programs they
-#   start at login are only started again at the next login
+# - autostart.lua changed after Hyprland started, or the hyprland.start handlers in
+#   mode-common.lua changed after it started, since the programs they start at login are only
+#   started again at the next login. Other mode-common.lua edits are applied by a reload.
+# - swaync settings (config.json, style.css) changed after swaync started and after the last
+#   in-place reload recorded by the live refresh. swaync/colors.css is not checked: matugen
+#   rewrites it on wallpaper changes and reloads swaync itself.
 # Reads the marker file but leaves removing it to the caller.
 session_stale_reasons() {
   local uid=$1 home=$2 runtime=$3 hypr_pid=${4:-}
   local SESSION_DAEMON_HOME=$home SESSION_DAEMON_RUNTIME=$runtime
-  local name kind script arg files pid started installed marker line f
+  local name kind script arg files pid started installed marker line f loaded
   local -a stale=() running=()
 
   while IFS='|' read -r name kind script arg files _; do
@@ -492,14 +605,18 @@ session_stale_reasons() {
         printf '%s was updated; the running %s is still the old one\n' "$pkg" "$exe"
         break
       fi
-      if (( ${#cfg[@]} )) && session_files_changed_after "$started" "${cfg[@]}"; then
+      loaded=$started
+      # swaync reloads its config and stylesheet in place (swaync-client -R -rs) during the
+      # live refresh. Settings changed before that reload are already in use.
+      [[ $exe != swaync ]] || loaded=$(session_swaync_loaded_at "$started" "$runtime")
+      if (( ${#cfg[@]} )) && session_files_changed_after "$loaded" "${cfg[@]}"; then
         printf 'the settings of %s changed; the running %s still uses the old ones\n' "$exe" "$exe"
         break
       fi
     done
   done <<'PKGS'
 hyprpolkitagent|hyprpolkitagent|-
-swaync|swaync|swaync/config.json swaync/style.css swaync/colors.css
+swaync|swaync|swaync/config.json swaync/style.css
 nm-applet|nm-applet|-
 network-manager-applet|nm-applet|-
 hypridle|hypridle|hypr/hypridle.conf
@@ -511,11 +628,14 @@ PKGS
 
   if [[ -n $hypr_pid ]]; then
     started=$(session_proc_start "$hypr_pid")
-    for f in hypr/autostart.lua hypr/mode-common.lua; do
-      if session_files_changed_after "$started" "$home/.config/$f"; then
-        printf '%s changed; programs it starts at login keep running as they were\n' "${f#hypr/}"
-      fi
-    done
+    if session_files_changed_after "$started" "$home/.config/hypr/autostart.lua"; then
+      printf 'autostart.lua changed; programs it starts at login keep running as they were\n'
+    fi
+    # mode-common.lua is read again on every Hyprland reload. Only its hyprland.start
+    # handlers run at login alone, so only a change to those needs a new login.
+    if session_login_startup_changed_after "$started" "$home/.config/hypr/mode-common.lua"; then
+      printf 'mode-common.lua changed; programs it starts at login keep running as they were\n'
+    fi
   fi
   return 0
 }

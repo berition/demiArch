@@ -1039,7 +1039,8 @@ banner() {
 # daemon_relog_check: add to RELOG_REASONS every resident session process that still runs
 # code from before this update: a demiArch daemon the rebuild did not restart (or could not),
 # a daemon stopped for a restart that did not come back, a third-party session daemon whose
-# package was upgraded, and a changed autostart.lua or mode-common.lua. Only when the desktop
+# package was upgraded, a changed autostart.lua, or changed login-only startup code in
+# mode-common.lua. Only when the desktop
 # account has a running Hyprland session.
 daemon_relog_check() {
   local uid runtime reason hypr_pid='' marker

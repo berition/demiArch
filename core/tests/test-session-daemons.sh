@@ -279,8 +279,9 @@ prompt_autostart_change_asks_for_relog() {
   sleep 0.2
   printf -- '-- updated autostart\n' >> "$HOME_DIR/.config/hypr/autostart.lua"
   reasons > "$FAKE/reasons"; grep -q '^autostart.lua changed' "$FAKE/reasons" || { reasons; return 1; }
+  # A comment in mode-common.lua is read again on reload and does not need a new login.
   printf -- '-- updated mode-common\n' >> "$HOME_DIR/.config/hypr/mode-common.lua"
-  reasons > "$FAKE/reasons"; grep -q '^mode-common.lua changed' "$FAKE/reasons" || { reasons; return 1; }
+  reasons > "$FAKE/reasons"; ! grep -q 'mode-common.lua' "$FAKE/reasons" || { reasons; return 1; }
   prompt || { cat "$FAKE/prompt-out"; return 1; }
   grep -q 'LOG OUT AND BACK IN REQUIRED' "$FAKE/prompt-out" || { cat "$FAKE/prompt-out"; return 1; }
 }
@@ -515,7 +516,7 @@ check "update prompt: a daemon still running old code asks for a log out and bac
   prompt_stale_daemon_asks_for_relog
 check "update prompt: daemons restarted in place do not ask for a log out and back in" \
   prompt_restarted_daemons_do_not_ask_for_relog
-check "update prompt: a changed autostart.lua or mode-common.lua asks for a log out and back in" \
+check "update prompt: a changed autostart.lua asks for a log out and back in" \
   prompt_autostart_change_asks_for_relog
 check "update prompt: a changed third-party daemon config or package asks for a log out and back in" \
   prompt_third_party_change_asks_for_relog
@@ -532,6 +533,135 @@ check "config-errors.sh watch: SIGTERM stops watcher and reader, releases lock, 
   config_errors_watch_sigterm_releases_lock_and_restarts
 check "bar restart: stale bar restarted through bar.sh comes back fresh without failed marker" \
   bar_restart_flow_succeeds_without_marker
+
+
+swaync_colors_change_does_not_ask_for_relog() {
+  setup; start_daemons
+  start_as bash -c 'exec -a swaync sleep 600'
+  sleep 0.3
+  printf '@define-color bg #111111;\n' > "$HOME_DIR/.config/swaync/colors.css"
+  reasons > "$FAKE/reasons"
+  ! grep -q 'swaync' "$FAKE/reasons" || { echo "colors.css flagged swaync:"; cat "$FAKE/reasons"; return 1; }
+  printf '@define-color bg #222222;\n' > "$HOME_DIR/.config/swaync/colors.css"
+  refresh || { cat "$FAKE/out"; return 1; }
+  reasons > "$FAKE/reasons"
+  ! grep -q 'swaync' "$FAKE/reasons" || { echo "colors.css flagged swaync after refresh:"; cat "$FAKE/reasons"; return 1; }
+  prompt || { cat "$FAKE/prompt-out"; return 1; }
+  ! grep -q 'LOG OUT AND BACK IN REQUIRED' "$FAKE/prompt-out" || { cat "$FAKE/prompt-out"; return 1; }
+}
+
+swaync_client_stub() {
+  cat > "$FAKE/bin/swaync-client" <<STUB
+#!/usr/bin/env bash
+printf 'swaync-client %s\\n' "\$*" >> "$FAKE/swaync-client-calls"
+exit \${SWAYNC_CLIENT_RC:-0}
+STUB
+  chmod +x "$FAKE/bin/swaync-client"
+}
+
+swaync_settings_change_reloads_in_place() {
+  local f
+  for f in config.json style.css; do
+    setup; start_daemons
+    swaync_client_stub
+    printf '{}\\n' > "$HOME_DIR/.config/swaync/config.json"
+    printf '/* style */\\n' > "$HOME_DIR/.config/swaync/style.css"
+    start_as bash -c 'exec -a swaync sleep 600'; local swaync_pid=$LAST_PID
+    sleep 0.3
+    [[ -z $(reasons) ]] || { echo "unexpected before change:"; reasons; return 1; }
+    printf '/* changed %s */\\n' "$f" >> "$HOME_DIR/.config/swaync/$f"
+    reasons > "$FAKE/reasons"
+    grep -q 'the settings of swaync changed' "$FAKE/reasons" || { echo "$f change not seen before reload:"; reasons; return 1; }
+    refresh || { cat "$FAKE/out"; return 1; }
+    grep -qx 'swaync-client -R -rs' "$FAKE/swaync-client-calls" || { echo "$f: swaync was not reloaded in place:"; cat "$FAKE/swaync-client-calls" 2>/dev/null; cat "$FAKE/out"; return 1; }
+    alive "$swaync_pid" || { echo "$f: swaync was restarted instead of reloaded"; return 1; }
+    reasons > "$FAKE/reasons"
+    ! grep -q 'swaync' "$FAKE/reasons" || { echo "$f: still flagged after reload:"; cat "$FAKE/reasons"; return 1; }
+    prompt || { cat "$FAKE/prompt-out"; return 1; }
+    ! grep -q 'LOG OUT AND BACK IN REQUIRED' "$FAKE/prompt-out" || { cat "$FAKE/prompt-out"; return 1; }
+    # A later settings change after that reload is stale again until the next reload.
+    sleep 0.2
+    printf '/* later */\\n' >> "$HOME_DIR/.config/swaync/$f"
+    reasons > "$FAKE/reasons"
+    grep -q 'the settings of swaync changed' "$FAKE/reasons" || { echo "$f: later change not flagged:"; reasons; return 1; }
+  done
+}
+
+swaync_reload_failure_still_asks_for_relog() {
+  setup; start_daemons
+  swaync_client_stub
+  start_as bash -c 'exec -a swaync sleep 600'
+  sleep 0.3
+  printf '{"changed": true}\\n' > "$HOME_DIR/.config/swaync/config.json"
+  SWAYNC_CLIENT_RC=1 refresh || { cat "$FAKE/out"; return 1; }
+  grep -q 'swaync was not reloaded' "$FAKE/out" || { cat "$FAKE/out"; return 1; }
+  reasons > "$FAKE/reasons"
+  grep -q 'the settings of swaync changed' "$FAKE/reasons" || { echo "failed reload not flagged:"; reasons; return 1; }
+}
+
+mode_common_live_edit_does_not_ask_for_relog() {
+  setup; start_daemons
+  cat > "$HOME_DIR/.config/hypr/mode-common.lua" <<'LUA'
+hl.bind("SUPER + D", hl.dsp.exec_cmd("nautilus"))
+hl.on("hyprland.start", function()
+  hl.exec_cmd(hypr .. "welcome.sh")
+end)
+LUA
+  sleep 0.3
+  reasons > /dev/null
+  sleep 0.2
+  sed -i 's/SUPER + D/SUPER + E/' "$HOME_DIR/.config/hypr/mode-common.lua"
+  printf -- '-- live edit\\n' >> "$HOME_DIR/.config/hypr/mode-common.lua"
+  reasons > "$FAKE/reasons"
+  ! grep -q 'mode-common.lua' "$FAKE/reasons" || { echo "live mode-common.lua edit flagged:"; cat "$FAKE/reasons"; return 1; }
+  prompt || { cat "$FAKE/prompt-out"; return 1; }
+  ! grep -q 'LOG OUT AND BACK IN REQUIRED' "$FAKE/prompt-out" || { cat "$FAKE/prompt-out"; return 1; }
+  # Changing a hyprland.start handler is login-only and still asks for a log out.
+  sleep 0.2
+  sed -i 's/welcome.sh/welcome.sh --again/' "$HOME_DIR/.config/hypr/mode-common.lua"
+  reasons > "$FAKE/reasons"
+  grep -q '^mode-common.lua changed' "$FAKE/reasons" || { echo "startup change in mode-common.lua not flagged:"; reasons; return 1; }
+  # It stays flagged across a later live-only edit.
+  sleep 0.2
+  printf -- '-- another live edit\\n' >> "$HOME_DIR/.config/hypr/mode-common.lua"
+  reasons > "$FAKE/reasons"
+  grep -q '^mode-common.lua changed' "$FAKE/reasons" || { echo "startup change lost after live edit:"; reasons; return 1; }
+  printf -- '-- updated autostart\\n' >> "$HOME_DIR/.config/hypr/autostart.lua"
+  reasons > "$FAKE/reasons"
+  grep -q '^autostart.lua changed' "$FAKE/reasons" || { echo "autostart.lua change not flagged:"; reasons; return 1; }
+}
+
+mode_common_startup_change_across_tarball_swap() {
+  setup_tarball_toolbox
+  cat > "$TOOLBOX/desktops/shared/hypr/mode-common.lua" <<'LUA'
+hl.bind("SUPER + D", hl.dsp.exec_cmd("nautilus"))
+hl.on("hyprland.start", function()
+  hl.exec_cmd(hypr .. "windowpos.py")
+end)
+LUA
+  start_daemons
+  sleep 0.3
+  swap_tarball_toolbox
+  sed -i 's/SUPER + D/SUPER + E/' "$TOOLBOX/desktops/shared/hypr/mode-common.lua"
+  local r
+  r=$(reasons_with_toolbox)
+  ! grep -q 'mode-common.lua' <<< "$r" || { echo "live edit across tarball swap flagged:"; printf '%s\\n' "$r"; return 1; }
+  swap_tarball_toolbox
+  sed -i 's/windowpos.py/windowpos.py --new/' "$TOOLBOX/desktops/shared/hypr/mode-common.lua"
+  r=$(reasons_with_toolbox)
+  grep -q '^mode-common.lua changed' <<< "$r" || { echo "startup change across tarball swap missed:"; printf '%s\\n' "$r"; return 1; }
+}
+
+check "update prompt: a rewritten swaync/colors.css does not ask for a log out and back in" \
+  swaync_colors_change_does_not_ask_for_relog
+check "live refresh: changed swaync config.json or style.css reloads swaync in place instead of asking for a log out" \
+  swaync_settings_change_reloads_in_place
+check "live refresh: a failed swaync reload still asks for a log out and back in" \
+  swaync_reload_failure_still_asks_for_relog
+check "update prompt: a live-reloadable mode-common.lua edit does not ask for a log out, a hyprland.start change does" \
+  mode_common_live_edit_does_not_ask_for_relog
+check "tarball swap: mode-common.lua flags only a change to its hyprland.start handlers" \
+  mode_common_startup_change_across_tarball_swap
 
 echo "$passed passed, $failed failed"
 (( failed == 0 ))

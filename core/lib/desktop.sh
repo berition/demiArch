@@ -1559,6 +1559,7 @@ desktop_refresh_live_session() {
   fi
 
   desktop_restart_stale_daemons "$uid" "$runtime" "$stale_bar" "$bar_was_running"
+  desktop_reload_swaync "$uid"
   return 0
 }
 
@@ -1650,6 +1651,48 @@ desktop_restart_stale_daemons() {
 
   if (( ${#failed[@]} )); then
     printf '%s\n' "${failed[@]}" > "$marker" 2>/dev/null || true
+  fi
+  return 0
+}
+
+# desktop_reload_swaync UID: when the running swaync of this session still uses settings from
+# before swaync/config.json or swaync/style.css changed, reload them in place with
+# "swaync-client -R -rs" (config and stylesheet) and record the time, so the update prompt
+# does not ask for a log out. swaync/colors.css is not a reason: matugen rewrites it on
+# wallpaper changes and reloads swaync itself.
+# swaync-client talks to swaync over the session bus, so it runs with the session environment
+# found by desktop_refresh_live_session, as the account (runuser when root), under a timeout.
+# When swaync is not running there is nothing to reload. When the reload cannot run or fails,
+# nothing is recorded and the update prompt still asks for a log out.
+# Uses the caller's prefix, session, home, user, runtime and limit.
+desktop_reload_swaync() {
+  local uid=$1 SESSION_DAEMON_HOME=$home SESSION_DAEMON_RUNTIME=$runtime
+  local pid started loaded swaync_stale='' rc=0 marker
+  local -a cfg=("$home/.config/swaync/config.json" "$home/.config/swaync/style.css")
+  for pid in $(session_find_procs "$uid" exe swaync); do
+    started=$(session_proc_start "$pid")
+    [[ -n $started ]] || continue
+    loaded=$(session_swaync_loaded_at "$started" "$runtime")
+    if session_files_changed_after "$loaded" "${cfg[@]}"; then swaync_stale=1; fi
+  done
+  [[ -n $swaync_stale ]] || return 0
+  if ! command -v swaync-client >/dev/null 2>&1; then
+    warn "swaync-client is not installed, so swaync was not reloaded; log out and back in to use its new settings"
+    return 0
+  fi
+  if command -v timeout >/dev/null 2>&1; then
+    timeout --kill-after=2 "$limit" "${prefix[@]}" env HOME="$home" USER="$user" LOGNAME="$user" \
+      "${session[@]}" swaync-client -R -rs </dev/null >/dev/null 2>&1 || rc=$?
+  else
+    "${prefix[@]}" env HOME="$home" USER="$user" LOGNAME="$user" \
+      "${session[@]}" swaync-client -R -rs </dev/null >/dev/null 2>&1 || rc=$?
+  fi
+  if (( rc == 0 )); then
+    marker=$(session_swaync_reload_marker "$runtime")
+    printf '%s\n' "$(date +%s.%N | awk '{ printf "%.2f", $1 }')" > "$marker" 2>/dev/null || true
+    ok "reloaded swaync with the updated settings"
+  else
+    warn "swaync was not reloaded with its new settings; log out and back in to use them"
   fi
   return 0
 }
