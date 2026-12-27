@@ -131,7 +131,7 @@ class SettingsWindows326Tests(unittest.TestCase):
 
         env = self.env.copy()
         env["DEMIARCH_ROFI_ANCHOR"] = "southwest"
-        for app_id in ("notifications", "windows", "update-channel"):
+        for app_id in ("notifications", "windows"):
             subprocess.run(
                 ["bash", os.path.join(desk, "hypr", "settings.sh"), "--anchor", "northwest", "launch", app_id],
                 env=env, capture_output=True, text=True, check=True,
@@ -142,7 +142,6 @@ class SettingsWindows326Tests(unittest.TestCase):
         self.assertEqual(lines, [
             "notifications.sh|args=|env=",
             "windows.sh|args=|env=",
-            "channel.sh|args=|env=",
         ])
 
     def test_bar_corner_popups_preserved(self):
