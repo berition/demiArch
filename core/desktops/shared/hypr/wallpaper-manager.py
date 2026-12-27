@@ -262,6 +262,8 @@ class Gallery:
         self.visible = []        # wallpaper paths shown in the grid, in order
         self.items = []
         self.drag_paths = []
+        self._scroll_key = None     # (view, search) the grid was last built for (#462)
+        self._scroll_restore = None  # pending scroll restore after an in-place refresh
         self.mode = "custom"
         self._mode_sync = False
         self.win = dg.SettingsWindow("Wallpaper Manager", 1000, 700,
@@ -329,6 +331,7 @@ class Gallery:
 
     def _on_destroy(self, _win=None):
         self._destroyed = True
+        self.cancel_scroll_restore()
 
     def show_all(self):
         self.win.show_all()
@@ -400,12 +403,75 @@ class Gallery:
     def matches(self, it):
         return not self.query or self.query in it["name"].lower()
 
+    # ---------------------------------------------------------------- scroll position (#462)
+    def cancel_scroll_restore(self):
+        pending, self._scroll_restore = self._scroll_restore, None
+        if pending is None:
+            return
+        for obj, handler in pending["handlers"]:
+            if obj.handler_is_connected(handler):
+                obj.disconnect(handler)
+
+    def restore_scroll(self, value):
+        """Put the grid back at value once the rebuilt grid has been laid out. The rebuilt
+        content is only as tall as the viewport until then, so setting the value right away
+        would clamp it to 0. Gives up as soon as the user scrolls or the view changes."""
+        self.cancel_scroll_restore()
+        adj = self.scroll.get_vadjustment()
+        pending = {"value": value, "handlers": [], "done": False}
+        self._scroll_restore = pending
+
+        def apply(*_args):
+            if self._scroll_restore is not pending or self._destroyed:
+                return False
+            target = self.scroll_target(value)
+            if target is None:
+                return False
+            pending["done"] = True
+            adj.set_value(target)
+            self.cancel_scroll_restore()
+            return False
+
+        def on_value_changed(*_args):
+            # Before the restore lands, only GTK's own reset to the top is expected.
+            if not pending["done"] and adj.get_value() != 0:
+                self.cancel_scroll_restore()
+
+        pending["handlers"].append((self.scroll, self.scroll.connect("size-allocate", apply)))
+        pending["handlers"].append((adj, adj.connect("changed", apply)))
+        pending["handlers"].append((adj, adj.connect("value-changed", on_value_changed)))
+        # Fallback for when no allocation follows (the grid kept its size).
+        self.GLib.idle_add(apply)
+
+    def scroll_target(self, value):
+        """value clamped to the laid-out scroll range, or None while the new grid has not
+        been laid out yet."""
+        child = self.scroll.get_child()
+        if child is None or not child.get_mapped():
+            return None
+        inner = child.get_child() if isinstance(child, self.Gtk.Viewport) else child
+        if inner is not None and inner.get_allocated_height() <= 1:
+            return None
+        adj = self.scroll.get_vadjustment()
+        lower = adj.get_lower()
+        top = max(lower, adj.get_upper() - adj.get_page_size())
+        return min(max(value, lower), top)
+
     def populate(self, items):
         if self._destroyed:
             return
         Gtk = self.Gtk
         dirs = folders(self.folder)
-        self.rebuild_folder_bar(dirs)
+        self.rebuild_folder_bar(dirs)  # may fall back to the library if the folder is gone
+        key = (self.view, self.query)
+        keep = None
+        if self._scroll_key == key:
+            pending = self._scroll_restore
+            # An earlier refresh may not have put the scroll back yet.
+            keep = pending["value"] if pending is not None \
+                else self.scroll.get_vadjustment().get_value()
+        self.cancel_scroll_restore()
+        self._scroll_key = key
         child = self.scroll.get_child()
         if child is not None:
             self.scroll.remove(child)
@@ -462,6 +528,10 @@ class Gallery:
         self.win.set_status(self.status_text(items, len(shown)))
         self.update_selection_bar()
         self.scroll.show_all()
+        if keep:
+            self.restore_scroll(keep)
+        elif keep is None:
+            self.scroll.get_vadjustment().set_value(0)
 
     def status_text(self, items, shown=None):
         mode = self.mode
