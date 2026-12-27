@@ -364,7 +364,7 @@ def test_wiring():
 
     # hyprland.lua requires user-settings
     hl_txt = open(HYPRLAND_LUA, "r", encoding="utf-8").read()
-    check("wiring: hyprland.lua loads user-settings", 'require("user-settings")' in hl_txt)
+    check("wiring: hyprland.lua loads user-settings via pcall", 'pcall(require, "user-settings")' in hl_txt)
 
     # Both floating and tiling profile.conf link all 4 files
     required_links = (
@@ -386,6 +386,130 @@ def test_wiring():
     check("wiring: settings.sh list includes hyprland", "hyprland" in ids, str(ids))
 
 
+
+def test_descriptions_colors_corrupt_json_and_reset_refresh(mod):
+    # Direct unit checks for Hyprland 0.57.2 descriptions {:x} AARRGGBB serialization
+    check(
+        "descriptions color: 8-digit bare hex AARRGGBB -> rgba(RRGGBBAA)",
+        mod.validate_value("misc:col.splash", "ff112233") == "rgba(112233ff)"
+        and mod.validate_value("misc:col.splash", "55ffffff") == "rgba(ffffff55)",
+    )
+    check(
+        "descriptions color: leading-zero-dropped bare hex ('0', '112233', 'a112233')",
+        mod.validate_value("misc:col.splash", "0") == "rgba(00000000)"
+        and mod.validate_value("misc:col.splash", "112233") == "rgba(11223300)"
+        and mod.validate_value("misc:col.splash", "a112233") == "rgba(1122330a)",
+    )
+    check(
+        "descriptions color: unset -1 sentinel on optional color",
+        mod.validate_value("group:groupbar:text_color_inactive", "-1") == "",
+    )
+    check(
+        "descriptions gradient: bare hex AARRGGBB stops + angle",
+        mod.validate_value("general:col.active_border", "ffc1c1ff ffe9b9d3 45deg")
+        == "rgba(c1c1ffff) rgba(e9b9d3ff) 45deg"
+        and mod.validate_value("general:col.inactive_border", "ff444444 0deg")
+        == "rgba(444444ff)",
+    )
+
+    # Corrupt hyprland-settings.json returns {} instead of crashing
+    with tempfile.TemporaryDirectory() as tmp:
+        cfg_dir = os.path.join(tmp, ".config", "demiarch")
+        os.makedirs(cfg_dir)
+        env = dict(os.environ, HOME=tmp, XDG_CONFIG_HOME=os.path.join(tmp, ".config"))
+        jpath = os.path.join(cfg_dir, "hyprland-settings.json")
+        open(jpath, "w", encoding="utf-8").write("{corrupt json")
+        check("load_overrides: corrupt JSON falls back to {}", mod.load_overrides(env) == {})
+        open(jpath, "w", encoding="utf-8").write("[1, 2, 3]")
+        check("load_overrides: non-dict JSON falls back to {}", mod.load_overrides(env) == {})
+
+    # End-to-end mocked hyprctl descriptions (bare hex colors + gradients) & live_values refresh on reset
+    with tempfile.TemporaryDirectory() as tmp:
+        bin_dir = os.path.join(tmp, "bin")
+        os.makedirs(bin_dir)
+        state_file = os.path.join(tmp, "reloaded")
+        mock_hyprctl = os.path.join(bin_dir, "hyprctl")
+        with open(mock_hyprctl, "w", encoding="utf-8") as fh:
+            fh.write(
+                f"""#!/usr/bin/env bash
+if [[ $1 == reload ]]; then
+  touch "{state_file}"
+  exit 0
+fi
+if [[ $1 == descriptions ]]; then
+  if [[ -f "{state_file}" ]]; then
+    border=3
+  else
+    border=9
+  fi
+  printf '[{{"name":"general:border_size","current":%d}},{{"name":"misc:col.splash","current":"ff112233"}},{{"name":"decoration:shadow:color","current":"112233"}},{{"name":"general:col.active_border","current":"ffc1c1ff ffe9b9d3 45deg"}}]\\n' "$border"
+fi
+exit 0
+"""
+            )
+        os.chmod(mock_hyprctl, 0o755)
+        env = dict(
+            os.environ,
+            HOME=tmp,
+            XDG_CONFIG_HOME=os.path.join(tmp, ".config"),
+            PATH=f"{bin_dir}:{os.environ.get('PATH', '')}",
+            HYPRLAND_INSTANCE_SIGNATURE="test-sig",
+        )
+        live = mod.query_live_values(env)
+        check(
+            "query_live_values: parses live bare-hex colors and gradients from hyprctl descriptions",
+            live.get("misc:col.splash") == "rgba(112233ff)"
+            and live.get("decoration:shadow:color") == "rgba(11223300)"
+            and live.get("general:col.active_border") == "rgba(c1c1ffff) rgba(e9b9d3ff) 45deg",
+            str(live),
+        )
+
+        # Headless GUI test: apply_option immediately reveals Modified badge + Reset button,
+        # and reset_option refreshes live_values after hyprctl reload (9 -> 3).
+        gui_reset_probe = f"""
+import importlib.machinery, importlib.util, json
+loader = importlib.machinery.SourceFileLoader("hs_gui_rst", {json.dumps(SCRIPT_PY)})
+spec = importlib.util.spec_from_loader(loader.name, loader)
+mod = importlib.util.module_from_spec(spec)
+loader.exec_module(mod)
+
+ctrl, Gtk = mod.create_window()
+def pump():
+    while Gtk.events_pending():
+        Gtk.main_iteration()
+pump()
+
+assert ctrl.live_values["general:border_size"] == 9
+assert ctrl.live_values["general:col.active_border"] == "rgba(c1c1ffff) rgba(e9b9d3ff) 45deg"
+badge, rst = ctrl.row_widgets["general:border_size"]
+assert not badge.get_visible() and not rst.get_visible()
+
+# apply_option updates Modified badge and Reset button immediately without redraw
+ctrl.apply_option("general:border_size", 9)
+pump()
+assert badge.get_visible() and rst.get_visible()
+
+# reset_option reloads Hyprland and refreshes live_values (9 -> 3)
+ctrl.reset_option("general:border_size")
+pump()
+assert "general:border_size" not in ctrl.overrides
+assert ctrl.live_values["general:border_size"] == 3, f"stale live_values: {{ctrl.live_values}}"
+assert mod.effective_value("general:border_size", ctrl.overrides, ctrl.live_values) == 3
+
+ctrl.win.destroy()
+print("GUI_RESET_OK")
+"""
+        cmd = [sys.executable, "-c", gui_reset_probe]
+        if not os.environ.get("DISPLAY") and shutil.which("xvfb-run"):
+            cmd = ["xvfb-run", "-a", *cmd]
+        res = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=30)
+        check(
+            "gui reset & apply: apply reveals Modified/Reset immediately; reset refreshes live_values after reload",
+            res.returncode == 0 and "GUI_RESET_OK" in res.stdout,
+            (res.stderr or res.stdout).strip()[-400:],
+        )
+
+
 def main():
     mod = load_module()
     test_schema(mod)
@@ -393,6 +517,7 @@ def main():
     test_lua_execution(mod)
     test_persistence_symlinks_and_hyprctl(mod)
     test_gui_headless()
+    test_descriptions_colors_corrupt_json_and_reset_refresh(mod)
     test_wiring()
     print(f"Passed: {passed}, Failed: {failed}, Total: {passed + failed}")
     return 0 if failed == 0 else 1

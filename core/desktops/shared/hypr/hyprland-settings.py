@@ -33,6 +33,7 @@ RGBA_RE = re.compile(r"^rgba\(\s*([0-9a-fA-F]{8})\s*\)$")
 RGB_RE = re.compile(r"^rgb\(\s*([0-9a-fA-F]{6})\s*\)$")
 HEX_RE = re.compile(r"^#([0-9a-fA-F]{6}|[0-9a-fA-F]{8})$")
 HEX0X_RE = re.compile(r"^0x([0-9a-fA-F]{8})$", re.IGNORECASE)
+BARE_HEX_RE = re.compile(r"^[0-9a-fA-F]{1,8}$")
 ANGLE_RE = re.compile(r"^(-?\d+(?:\.\d+)?)\s*deg$", re.IGNORECASE)
 
 FONT_WEIGHT_NAMES = (
@@ -168,6 +169,12 @@ def _normalize_color_token(token):
         h = m.group(1).lower()
         # Hyprland 0xaarrggbb -> rgba(rrggbbaa)
         return f"rgba({h[2:8]}{h[0:2]})"
+    m = BARE_HEX_RE.match(s)
+    if m:
+        # Hyprland 0.57.2 descriptions formats Color ({:x}) and Gradient stops
+        # (CHyprColor::getAsHex() {:x}) as bare AARRGGBB hex without leading zeros.
+        h = s.lower().zfill(8)
+        return f"rgba({h[2:8]}{h[0:2]})"
     raise ValueError(
         f"invalid color {token!r}; expected rgba(RRGGBBAA), rgb(RRGGBB), or #RRGGBB"
     )
@@ -285,7 +292,7 @@ def validate_value(key, raw_value):
         if not isinstance(raw_value, str):
             raise ValueError(f"{key}: color must be a string (e.g. rgba(rrggbbaa))")
         s = raw_value.strip()
-        if s == "" and opt["default"] == "":
+        if s in ("", "-1") and opt["default"] == "":
             return ""
         return _normalize_color_token(s)
 
@@ -308,7 +315,7 @@ def validate_value(key, raw_value):
         if not isinstance(raw_value, str):
             raise ValueError(f"{key}: gradient must be a color/gradient string")
         s = raw_value.strip()
-        if s == "" and opt["default"] == "":
+        if s in ("", "-1") and opt["default"] == "":
             return ""
         tokens = s.split()
         if not tokens:
@@ -530,8 +537,11 @@ def load_overrides(environ=None):
     _check_not_symlink(path)
     if not os.path.exists(path):
         return {}
-    with open(path, "r", encoding="utf-8") as fh:
-        raw = json.load(fh)
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            raw = json.load(fh)
+    except (json.JSONDecodeError, ValueError, UnicodeDecodeError):
+        return {}
     if not isinstance(raw, dict):
         return {}
     clean = {}
@@ -561,13 +571,14 @@ def save_overrides(overrides, environ=None, dry_run=False):
 
 def in_hyprland(environ=None):
     env = os.environ if environ is None else environ
-    return bool(env.get("HYPRLAND_INSTANCE_SIGNATURE")) and shutil.which("hyprctl") is not None
+    return bool(env.get("HYPRLAND_INSTANCE_SIGNATURE")) and shutil.which("hyprctl", path=env.get("PATH")) is not None
 
 
 def query_live_values(environ=None):
     """Return {key: live_value} from `hyprctl descriptions` when in Hyprland."""
     if not in_hyprland(environ):
         return {}
+    env = os.environ if environ is None else environ
     try:
         res = subprocess.run(
             ["hyprctl", "descriptions"],
@@ -575,6 +586,7 @@ def query_live_values(environ=None):
             text=True,
             timeout=3,
             check=False,
+            env=env,
         )
         if res.returncode != 0 or not res.stdout.strip():
             return {}
@@ -600,6 +612,7 @@ def reload_hyprland(environ=None):
     """Reload Hyprland config so persisted overrides take effect immediately."""
     if not in_hyprland(environ):
         return False
+    env = os.environ if environ is None else environ
     try:
         res = subprocess.run(
             ["hyprctl", "reload"],
@@ -607,6 +620,7 @@ def reload_hyprland(environ=None):
             text=True,
             timeout=5,
             check=False,
+            env=env,
         )
         return res.returncode == 0
     except (OSError, subprocess.TimeoutExpired):
@@ -673,6 +687,7 @@ def create_window():
             self.loading = True
             self.cat_badges = {}
             self.cat_rows = {}
+            self.row_widgets = {}
 
             self.win = dg.SettingsWindow(
                 "Hyprland",
@@ -792,6 +807,7 @@ def create_window():
             return card
 
         def render_options(self):
+            self.row_widgets.clear()
             for child in self.opt_box.get_children():
                 self.opt_box.remove(child)
 
@@ -856,10 +872,11 @@ def create_window():
             dg.style(key_lbl, "demiarch-empty")
             title_line.pack_start(key_lbl, False, False, 0)
 
-            if is_mod:
-                mod_badge = Gtk.Label(label="Modified")
-                dg.style(mod_badge, "demiarch-badge")
-                title_line.pack_start(mod_badge, False, False, 0)
+            mod_badge = Gtk.Label(label="Modified")
+            dg.style(mod_badge, "demiarch-badge")
+            mod_badge.set_no_show_all(True)
+            mod_badge.set_visible(is_mod)
+            title_line.pack_start(mod_badge, False, False, 0)
             if opt.get("deprecated"):
                 dep_badge = Gtk.Label(label="Deprecated")
                 dg.style(dep_badge, "demiarch-badge")
@@ -879,12 +896,14 @@ def create_window():
             widget = self._build_control(opt, val)
             right.pack_start(widget, False, False, 0)
 
-            if is_mod:
-                rst = Gtk.Button(label="Reset")
-                rst.set_tooltip_text(f"Reset {key} to default ({opt['default']})")
-                rst.connect("clicked", lambda _b, k=key: self.reset_option(k))
-                right.pack_start(rst, False, False, 0)
+            rst = Gtk.Button(label="Reset")
+            rst.set_tooltip_text(f"Reset {key} to default ({opt['default']})")
+            rst.connect("clicked", lambda _b, k=key: self.reset_option(k))
+            rst.set_no_show_all(True)
+            rst.set_visible(is_mod)
+            right.pack_start(rst, False, False, 0)
 
+            self.row_widgets[key] = (mod_badge, rst)
             row.pack_end(right, False, False, 0)
             return row
 
@@ -1036,6 +1055,11 @@ def create_window():
                 save_overrides(self.overrides)
                 reloaded = reload_hyprland()
                 self.update_category_badges()
+                pair = self.row_widgets.get(key)
+                if pair is not None:
+                    mod_badge, rst_btn = pair
+                    mod_badge.set_visible(True)
+                    rst_btn.set_visible(True)
                 suffix = " (Hyprland reloaded)" if reloaded else " (saved)"
                 self.win.set_status(f"{key} = {format_display_value(key, norm)}{suffix}")
             except (ValueError, OSError) as err:
@@ -1046,7 +1070,8 @@ def create_window():
                 del self.overrides[key]
                 try:
                     save_overrides(self.overrides)
-                    reload_hyprland()
+                    if reload_hyprland():
+                        self.live_values = query_live_values()
                     self.update_category_badges()
                     self.render_options()
                     self.win.set_status(f"Reset {key} to default")
@@ -1063,7 +1088,8 @@ def create_window():
                 del self.overrides[k]
             try:
                 save_overrides(self.overrides)
-                reload_hyprland()
+                if reload_hyprland():
+                    self.live_values = query_live_values()
                 self.update_category_badges()
                 self.render_options()
                 self.win.set_status(f"Reset {len(removed)} setting(s) in {CATEGORY_LABELS.get(cat, cat)}")
@@ -1078,7 +1104,8 @@ def create_window():
             self.overrides.clear()
             try:
                 save_overrides(self.overrides)
-                reload_hyprland()
+                if reload_hyprland():
+                    self.live_values = query_live_values()
                 self.update_category_badges()
                 self.render_options()
                 self.win.set_status(f"Reset all {count} modified Hyprland setting(s) to defaults")
