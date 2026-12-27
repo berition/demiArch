@@ -1166,15 +1166,40 @@ def create_window():
             entry.connect("activate", lambda w, k=key: self.apply_option(k, w.get_text()))
             return entry
 
+        def refresh_controls(self):
+            """Redraw the option rows from self.overrides without writing anything back.
+
+            Settings apps run as separate processes, so the Windows and Keyboard panels can
+            change overrides while this window is open (#501). Rebuilding the rows picks
+            those changes up. self.loading stays set while the new controls are built and
+            shown, so a control that emits "changed" while it is set up cannot save.
+            """
+            was_loading = self.loading
+            self.loading = True
+            try:
+                self.update_category_badges()
+                self.render_options()
+                self.opt_box.show_all()
+            finally:
+                self.loading = was_loading
+
         def apply_option(self, key, raw_value):
             if self.loading:
                 return
             try:
                 norm = validate_value(key, raw_value)
+                # Reload first so overrides saved by another Settings panel since this
+                # window opened (or since its last edit) are kept (#501).
+                current = load_overrides()
+                changed_elsewhere = current != self.overrides
+                self.overrides = current
                 self.overrides[key] = norm
                 save_overrides(self.overrides)
                 reloaded = reload_hyprland()
-                self.update_category_badges()
+                if changed_elsewhere:
+                    self.refresh_controls()
+                else:
+                    self.update_category_badges()
                 pair = self.row_widgets.get(key)
                 if pair is not None:
                     mod_badge, rst_btn = pair
@@ -1186,38 +1211,55 @@ def create_window():
                 self.win.set_status(str(err), error=True)
 
         def reset_option(self, key):
-            if key in self.overrides:
-                del self.overrides[key]
-                try:
+            try:
+                # Reload first so overrides saved by another Settings panel are kept (#501).
+                self.overrides = load_overrides()
+                if key in self.overrides:
+                    del self.overrides[key]
                     save_overrides(self.overrides)
                     if reload_hyprland():
                         self.live_values = query_live_values()
-                    self.update_category_badges()
-                    self.render_options()
-                    self.win.set_status(f"Reset {key} to default")
-                except (ValueError, OSError) as err:
-                    self.win.set_status(str(err), error=True)
+                    message = f"Reset {key} to default"
+                else:
+                    message = f"{key} is already at its default"
+                self.refresh_controls()
+                self.win.set_status(message)
+            except (ValueError, OSError) as err:
+                self.win.set_status(str(err), error=True)
 
         def on_reset_category(self, _button):
             cat = self.active_category
-            removed = [k for k in list(self.overrides) if BY_KEY[k]["category"] == cat]
-            if not removed:
-                self.win.set_status(f"No modified settings in {CATEGORY_LABELS.get(cat, cat)}")
-                return
-            for k in removed:
-                del self.overrides[k]
             try:
+                # Reload first so overrides saved by another Settings panel are kept, and
+                # only the chosen category is reset (#501).
+                self.overrides = load_overrides()
+                removed = [k for k in list(self.overrides) if BY_KEY[k]["category"] == cat]
+                if not removed:
+                    self.refresh_controls()
+                    self.win.set_status(
+                        f"No modified settings in {CATEGORY_LABELS.get(cat, cat)}"
+                    )
+                    return
+                for k in removed:
+                    del self.overrides[k]
                 save_overrides(self.overrides)
                 if reload_hyprland():
                     self.live_values = query_live_values()
-                self.update_category_badges()
-                self.render_options()
+                self.refresh_controls()
                 self.win.set_status(f"Reset {len(removed)} setting(s) in {CATEGORY_LABELS.get(cat, cat)}")
             except (ValueError, OSError) as err:
                 self.win.set_status(str(err), error=True)
 
         def on_reset_all(self, _button):
+            # Reset All clears every override, including ones another Settings panel saved
+            # while this window was open, so start from what is on disk (#501).
+            try:
+                self.overrides = load_overrides()
+            except (ValueError, OSError) as err:
+                self.win.set_status(str(err), error=True)
+                return
             if not self.overrides:
+                self.refresh_controls()
                 self.win.set_status("All Hyprland settings are already at defaults")
                 return
             count = len(self.overrides)
@@ -1226,8 +1268,7 @@ def create_window():
                 save_overrides(self.overrides)
                 if reload_hyprland():
                     self.live_values = query_live_values()
-                self.update_category_badges()
-                self.render_options()
+                self.refresh_controls()
                 self.win.set_status(f"Reset all {count} modified Hyprland setting(s) to defaults")
             except (ValueError, OSError) as err:
                 self.win.set_status(str(err), error=True)

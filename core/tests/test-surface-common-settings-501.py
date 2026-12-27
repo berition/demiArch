@@ -579,6 +579,191 @@ def test_gui():
         env.close()
 
 
+
+ADVANCED_PROBE = r'''
+import importlib.machinery, importlib.util, json, os, sys
+HYPR = sys.argv[1]
+sys.path.insert(0, HYPR)
+
+def load(name, path):
+    loader = importlib.machinery.SourceFileLoader(name, path)
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    return mod
+
+store = load("store_adv_501", os.path.join(HYPR, "hyprland-settings.py"))
+import demiarch_gtk as dg
+dg.init()
+from gi.repository import Gtk
+
+def pump():
+    while Gtk.events_pending():
+        Gtk.main_iteration()
+
+def walk(widget):
+    yield widget
+    if isinstance(widget, Gtk.Container):
+        for child in widget.get_children():
+            yield from walk(child)
+
+def saved():
+    path = os.path.join(os.environ["XDG_CONFIG_HOME"], "demiarch", "hyprland-settings.json")
+    if not os.path.exists(path):
+        return {}
+    return json.load(open(path))
+
+def write_saved(data):
+    path = os.path.join(os.environ["XDG_CONFIG_HOME"], "demiarch", "hyprland-settings.json")
+    with open(path, "w") as fh:
+        json.dump(data, fh)
+
+def row_for(ctrl, key):
+    for row in walk(ctrl.opt_box):
+        if isinstance(row, Gtk.Box) and row.get_orientation() == Gtk.Orientation.HORIZONTAL:
+            labels = [w.get_text() for w in row.get_children()[0].get_children()[0].get_children()
+                      if isinstance(w, Gtk.Label)] if row.get_children() and isinstance(row.get_children()[0], Gtk.Box) and row.get_children()[0].get_children() else []
+            if key in labels:
+                return row
+    return None
+
+def shown_spin(ctrl, key):
+    row = row_for(ctrl, key)
+    if row is None:
+        return None
+    for w in walk(row):
+        if isinstance(w, Gtk.SpinButton):
+            return w.get_value_as_int()
+    return None
+
+def shown_modified(ctrl, key):
+    pair = ctrl.row_widgets.get(key)
+    return None if pair is None else pair[0].get_visible()
+
+def check(name, cond, detail=""):
+    print(("ok   " if cond else "FAIL ") + "advanced: " + name + ("" if cond else f" ({detail})"))
+
+def open_advanced():
+    ctrl, _gtk = store.create_window()
+    pump()
+    return ctrl
+
+def show(ctrl, category):
+    ctrl.search_entry.set_text("")
+    ctrl.cat_list.select_row(ctrl.cat_rows[category])
+    pump()
+
+# ---- apply in Advanced keeps a panel change made while Advanced was open ----
+write_saved({})
+ctrl = open_advanced()
+store.set_setting("general:border_size", 6)          # Windows panel, separate process
+ctrl.apply_option("decoration:rounding", 12)          # unrelated edit in Advanced
+pump()
+s = saved()
+check("apply: panel's border_size override survives an unrelated Advanced edit",
+      s.get("general:border_size") == 6 and s.get("decoration:rounding") == 12, str(s))
+check("apply: Advanced keeps the panel's override in memory",
+      ctrl.overrides.get("general:border_size") == 6, str(ctrl.overrides))
+show(ctrl, "general")
+check("apply: Advanced shows the panel's border_size value",
+      shown_spin(ctrl, "general:border_size") == 6, str(shown_spin(ctrl, "general:border_size")))
+check("apply: Advanced marks the panel's border_size as modified",
+      shown_modified(ctrl, "general:border_size") is True, str(shown_modified(ctrl, "general:border_size")))
+lua = open(os.path.join(os.environ["XDG_CONFIG_HOME"], "demiarch", "hyprland-settings.lua")).read()
+check("apply: generated Lua keeps both overrides", "border_size = 6" in lua and "rounding = 12" in lua, lua)
+
+# Refreshing must not write: a redraw with stale widgets must not save old values.
+before = saved()
+ctrl.loading = False
+ctrl.refresh_controls()
+pump()
+check("refresh: redrawing Advanced controls does not write the store", saved() == before, str(saved()))
+ctrl.win.destroy()
+
+# ---- per-option reset in Advanced keeps a panel change ----
+write_saved({"decoration:rounding": 9})
+ctrl = open_advanced()
+store.set_setting("general:border_size", 7)
+ctrl.reset_option("decoration:rounding")
+pump()
+s = saved()
+check("per-option reset: panel's border_size override survives resetting rounding",
+      s == {"general:border_size": 7}, str(s))
+show(ctrl, "general")
+check("per-option reset: Advanced shows the panel's border_size value",
+      shown_spin(ctrl, "general:border_size") == 7, str(shown_spin(ctrl, "general:border_size")))
+
+# Resetting an option that a panel already reset still refreshes and keeps other changes.
+store.set_setting("decoration:rounding", 4)
+ctrl.reset_option("decoration:rounding")
+store.reset_setting("decoration:rounding")
+ctrl.reset_option("decoration:rounding")
+pump()
+check("per-option reset: resetting an already-reset option keeps the panel's change",
+      saved() == {"general:border_size": 7}, str(saved()))
+ctrl.win.destroy()
+
+# ---- category reset in Advanced keeps a panel change in another category ----
+write_saved({"decoration:rounding": 9, "decoration:wobble:enabled": False})
+ctrl = open_advanced()
+store.set_setting("general:gaps_in", 3)
+show(ctrl, "decoration")
+ctrl.on_reset_category(None)
+pump()
+s = saved()
+check("category reset: panel's gaps_in override survives resetting Decoration",
+      s == {"general:gaps_in": 3}, str(s))
+show(ctrl, "general")
+gaps_row = row_for(ctrl, "general:gaps_in")
+gaps_text = None
+if gaps_row is not None:
+    for w in walk(gaps_row):
+        if isinstance(w, Gtk.Entry):
+            gaps_text = w.get_text()
+check("category reset: Advanced shows the panel's gaps_in value", gaps_text == "3", str(gaps_text))
+
+# Category reset when the category was modified only by a panel after Advanced opened.
+store.set_setting("animations:enabled", False)
+show(ctrl, "animations")
+ctrl.on_reset_category(None)
+pump()
+check("category reset: resets a category a panel modified while Advanced was open",
+      saved() == {"general:gaps_in": 3}, str(saved()))
+ctrl.win.destroy()
+
+# ---- Reset All clears everything on disk, including later panel changes ----
+write_saved({})
+ctrl = open_advanced()
+store.set_setting("input:sensitivity", -0.5)
+ctrl.on_reset_all(None)
+pump()
+check("reset all: clears overrides a panel saved while Advanced was open", saved() == {}, str(saved()))
+ctrl.win.destroy()
+print("ADV_DONE")
+'''
+
+
+def test_advanced_stale_cache():
+    env = Env(live=True)
+    try:
+        cmd = [sys.executable, "-c", ADVANCED_PROBE, HYPR_DIR]
+        if not os.environ.get("DISPLAY") and shutil.which("xvfb-run"):
+            cmd = ["xvfb-run", "-a", *cmd]
+        res = subprocess.run(cmd, env=env.env, capture_output=True, text=True, timeout=120)
+        lines = [
+            line for line in res.stdout.splitlines()
+            if line.startswith(("ok   advanced:", "FAIL advanced:"))
+        ]
+        for line in lines:
+            check(line[5:], line.startswith("ok"), "")
+        check(
+            "advanced headless (xvfb-run): stale-cache probe finished",
+            res.returncode == 0 and "ADV_DONE" in res.stdout and len(lines) >= 12,
+            (res.stderr or res.stdout).strip()[-800:],
+        )
+    finally:
+        env.close()
+
 def test_wiring():
     for mode in ("floating", "tiling"):
         path = os.path.join(CORE_DIR, "desktops", mode, "profile.conf")
@@ -614,6 +799,7 @@ def main():
     test_defaults_and_overrides(store)
     test_wiring()
     test_gui()
+    test_advanced_stale_cache()
     print(f"Passed: {passed}, Failed: {failed}, Total: {passed + failed}")
     return 1 if failed else 0
 
