@@ -22,7 +22,7 @@ float ease_out_cubic(float t);
 
 class MorphController {
   public:
-    explicit MorphController(double duration_ms = 160.0);
+    explicit MorphController(double duration_ms = 330.0);
 
     void set_duration_ms(double duration_ms);
     double duration_ms() const { return m_duration_ms; }
@@ -42,7 +42,7 @@ class MorphController {
     MorphFrame sample(double now_ms);
 
   private:
-    double    m_duration_ms    = 160.0;
+    double    m_duration_ms    = 330.0;
     ShapeKind m_from           = ShapeKind::Default;
     ShapeKind m_to             = ShapeKind::Default;
     double    m_start_ms       = 0.0;
