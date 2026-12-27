@@ -70,14 +70,51 @@ def gallery(folder):
     return items
 
 
+def gallery_all(folder):
+    """Every library wallpaper, including subfolders (#415). Each dict also has folder:
+    "." for the library root, otherwise the subfolder name."""
+    out = run_manager(["list-all"], folder).stdout
+    items = []
+    for line in out.splitlines():
+        parts = line.split("\t")
+        if len(parts) != 6:
+            continue
+        status, kind, active, name, path, where = parts
+        try:
+            thumb = run_manager(["thumb", path], folder, timeout=THUMB_TIMEOUT).stdout.strip()
+        except subprocess.TimeoutExpired:
+            thumb = "video-x-generic" if kind == "video" else ""
+        items.append({"status": status, "kind": kind, "active": active == "active",
+                      "name": name, "path": path, "thumb": thumb, "folder": where})
+    return items
+
+
+def folders(folder):
+    """Library subfolders as dicts: name, count, path."""
+    out = run_manager(["folders"], folder).stdout
+    found = []
+    for line in out.splitlines():
+        parts = line.split("\t")
+        if len(parts) == 3:
+            found.append({"name": parts[0], "count": parts[1], "path": parts[2]})
+    return found
+
+
+def current_mode(folder):
+    mode = run_manager(["mode"], folder).stdout.strip()
+    return mode if mode in ("on", "custom", "off") else "custom"
+
+
 def supported(name):
     return name.lower().endswith(IMAGE_EXT + VIDEO_EXT)
 
 
-def import_files(folder, files):
+def import_files(folder, files, into=None):
     """Copy files into the library folder (out of rotation until switched on). Returns
-    (imported paths, error messages). Never overwrites: a used name gets " (2)", " (3)", ..."""
-    os.makedirs(folder, exist_ok=True)
+    (imported paths, error messages). Never overwrites: a used name gets " (2)", " (3)", ...
+    into names a library subfolder to import into instead of the library root (#415)."""
+    dest_dir = folder if not into or into == "." else os.path.join(folder, into)
+    os.makedirs(dest_dir, exist_ok=True)
     done, errors = [], []
     enabled = os.path.join(folder, "enabled")
     for src in files:
@@ -89,15 +126,15 @@ def import_files(folder, files):
             errors.append(f"{name}: not a supported picture or video")
             continue
         stem, ext = os.path.splitext(name)
-        dest, n = os.path.join(folder, name), 2
-        while os.path.exists(dest) or os.path.exists(os.path.join(enabled, name)):
+        dest, n = os.path.join(dest_dir, name), 2
+        while os.path.exists(dest) or (dest_dir == folder and os.path.exists(os.path.join(enabled, name))):
             if os.path.realpath(src) in (os.path.realpath(dest),
                                          os.path.realpath(os.path.join(enabled, name))):
                 break
             name = f"{stem} ({n}){ext}"
-            dest, n = os.path.join(folder, name), n + 1
+            dest, n = os.path.join(dest_dir, name), n + 1
         if os.path.exists(dest) or os.path.realpath(os.path.dirname(src)) in (
-                os.path.realpath(folder), os.path.realpath(enabled)):
+                os.path.realpath(dest_dir), os.path.realpath(folder), os.path.realpath(enabled)):
             done.append(src)  # already in the library
             continue
         try:
@@ -143,6 +180,11 @@ def paths_from_uris(uris):
 
 def main(argv):
     args = argv[1:]
+    if args and args[0] == "--dump-all":
+        for it in gallery_all(library_dir(args[1] if len(args) > 1 else None)):
+            print("\t".join([it["status"], it["kind"], "active" if it["active"] else "-",
+                             it["name"], it["path"], it["folder"]]))
+        return 0
     if args and args[0] == "--dump":
         for it in gallery(library_dir(args[1] if len(args) > 1 else None)):
             print("\t".join([it["status"], it["kind"], "active" if it["active"] else "-",
@@ -176,6 +218,9 @@ class Gallery:
         self.busy = False
         self._destroyed = False
         self._thumb_cache = {}
+        self.view = "."          # "." is the library root, otherwise a subfolder name
+        self.mode = "custom"
+        self._mode_sync = False
         self.win = dg.SettingsWindow("Wallpaper Manager", 1000, 700,
                                      subtitle=folder.replace(os.path.expanduser("~"), "~", 1))
         self.win.connect("destroy", self._on_destroy)
@@ -184,6 +229,26 @@ class Gallery:
                                                       at_start=True)
         self.link_button.set_tooltip_text(f"Open {MOTIONBGS_URL} in the default browser")
         self.win.add_header_button("Next in Rotation", self.on_next, suggested=True)
+        # Global on / custom / off (#415), in the top bar.
+        mode_box = Gtk.Box(spacing=0)
+        self.dg.style(mode_box, "linked")
+        self.mode_buttons = {}
+        group = None
+        for key, label, tip in (
+                ("on", "On", "Rotate every wallpaper, including the ones in folders"),
+                ("custom", "Custom", "Rotate only the wallpapers switched on with In Rotation"),
+                ("off", "Off", "Show the demiArch default wallpaper and stop rotation")):
+            btn = Gtk.RadioButton.new_with_label_from_widget(group, label)
+            group = group or btn
+            btn.set_mode(False)  # look like a button, not a radio dot
+            btn.set_tooltip_text(tip)
+            btn.connect("toggled", self.on_mode, key)
+            mode_box.pack_start(btn, False, False, 0)
+            self.mode_buttons[key] = btn
+        self.win.header.pack_end(mode_box)
+        # Folder bar (#415): the library, its folders, and folder management.
+        self.folder_bar = Gtk.Box(spacing=6)
+        self.win.content.pack_start(self.folder_bar, False, False, 0)
         self.scroll = Gtk.ScrolledWindow()
         self.scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         self.win.content.pack_start(self.scroll, True, True, 0)
@@ -201,24 +266,76 @@ class Gallery:
         if self._destroyed:
             return
         if items is None:
-            items = gallery(self.folder)
+            items = gallery_all(self.folder)
+        self.mode = current_mode(self.folder)
+        self.sync_mode_buttons()
         self.populate(items)
+
+    def sync_mode_buttons(self):
+        self._mode_sync = True
+        for key, btn in self.mode_buttons.items():
+            btn.set_active(key == self.mode)
+        self._mode_sync = False
+
+    def rebuild_folder_bar(self, dirs):
+        Gtk = self.Gtk
+        for child in self.folder_bar.get_children():
+            self.folder_bar.remove(child)
+            child.destroy()
+        names = ["."] + [d["name"] for d in dirs]
+        if self.view not in names:
+            self.view = "."
+        lib = Gtk.Button(label="Library")
+        if self.view == ".":
+            self.dg.style(lib, "suggested-action")
+        lib.connect("clicked", lambda _b: self.open_folder("."))
+        self.folder_bar.pack_start(lib, False, False, 0)
+        for d in dirs:
+            label = d["name"] + " (" + d["count"] + ")"
+            btn = Gtk.Button(label=label)
+            if self.view == d["name"]:
+                self.dg.style(btn, "suggested-action")
+            btn.set_tooltip_text("Show the wallpapers in " + d["name"])
+            btn.connect("clicked", lambda _b, n=d["name"]: self.open_folder(n))
+            self.folder_bar.pack_start(btn, False, False, 0)
+        new = Gtk.Button(label="New Folder")
+        new.connect("clicked", self.on_new_folder)
+        self.folder_bar.pack_end(new, False, False, 0)
+        if self.view != ".":
+            delete = Gtk.Button(label="Delete Folder")
+            delete.set_tooltip_text("Move this folder's wallpapers back to the library and remove the folder")
+            delete.connect("clicked", self.on_delete_folder)
+            self.folder_bar.pack_end(delete, False, False, 0)
+            rename = Gtk.Button(label="Rename Folder")
+            rename.connect("clicked", self.on_rename_folder)
+            self.folder_bar.pack_end(rename, False, False, 0)
+        self.folder_bar.show_all()
+
+    def open_folder(self, name):
+        self.view = name
+        self.reload()
 
     def populate(self, items):
         if self._destroyed:
             return
         Gtk = self.Gtk
+        dirs = folders(self.folder)
+        self.rebuild_folder_bar(dirs)
         child = self.scroll.get_child()
         if child is not None:
             self.scroll.remove(child)
             child.destroy()
-        if not items:
+        shown = [it for it in items if it.get("folder", ".") == self.view]
+        if not shown and not (self.view == "." and dirs):
             box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
             box.set_valign(Gtk.Align.CENTER)
-            label = Gtk.Label(label="No wallpapers yet.\nUse \"Add Wallpaper\" or drop pictures"
-                                    " or videos here (.png, .jpg, .webp, .mp4, .mov, .webm,"
-                                    " .mkv).",
-                              justify=Gtk.Justification.CENTER)
+            if self.view == ".":
+                text = ("No wallpapers yet.\nUse \"Add Wallpaper\" or drop pictures"
+                        " or videos here (.png, .jpg, .webp, .mp4, .mov, .webm,"
+                        " .mkv).")
+            else:
+                text = "No wallpapers in " + self.view + ".\nUse \"Add Wallpaper\" or Move to put some here."
+            label = Gtk.Label(label=text, justify=Gtk.Justification.CENTER)
             self.dg.style(label, "demiarch-empty")
             box.pack_start(label, False, False, 0)
             add = Gtk.Button(label="Add Wallpaper")
@@ -227,8 +344,7 @@ class Gallery:
             add.connect("clicked", self.on_add)
             box.pack_start(add, False, False, 0)
             self.scroll.add(box)
-            self.win.set_status("The demiArch default wallpaper is shown while the library is"
-                                " empty.")
+            self.win.set_status(self.status_text(items))
         else:
             flow = Gtk.FlowBox()
             flow.set_valign(Gtk.Align.START)
@@ -238,15 +354,50 @@ class Gallery:
             flow.set_max_children_per_line(6)
             flow.set_column_spacing(8)
             flow.set_row_spacing(8)
-            for it in items:
+            if self.view == ".":
+                for d in dirs:
+                    flow.add(self.folder_card(d, items))
+            for it in shown:
                 flow.add(self.card(it))
             self.scroll.add(flow)
-            on = sum(1 for it in items if it["status"] == "enabled")
-            active = next((it["name"] for it in items if it["active"]), None)
-            self.win.set_status(f"{on} in rotation · {len(items)} total"
-                                + (f" · showing {active}" if active else
-                                   " · showing the demiArch default or another picture"))
+            self.win.set_status(self.status_text(items))
         self.scroll.show_all()
+
+    def status_text(self, items):
+        mode = self.mode
+        if mode == "on":
+            on = len(items)
+        elif mode == "off":
+            on = 0
+        else:
+            on = sum(1 for it in items if it["status"] == "enabled")
+        active = next((it["name"] for it in items if it["active"]), None)
+        where = "" if self.view == "." else " · folder " + self.view
+        return (mode + " · " + str(on) + " in rotation · " + str(len(items)) + " total" + where
+                + (" · showing " + active if active else
+                   " · showing the demiArch default or another picture"))
+
+    def folder_card(self, d, items):
+        """A folder tile. It has no In Rotation switch, so it never puts a switch next to
+        the switch at the bottom of a neighboring wallpaper card."""
+        Gtk = self.Gtk
+        frame = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        self.dg.style(frame, "demiarch-card")
+        icon = Gtk.Image.new_from_icon_name("folder", Gtk.IconSize.DIALOG)
+        icon.set_size_request(CARD_W, CARD_H)
+        button = Gtk.Button()
+        self.dg.style(button, "flat")
+        button.add(icon)
+        button.set_tooltip_text("Open " + d["name"])
+        button.connect("clicked", lambda _b, n=d["name"]: self.open_folder(n))
+        frame.pack_start(button, True, True, 0)
+        name = Gtk.Label(label=d["name"], xalign=0)
+        name.set_ellipsize(3)
+        self.dg.style(name, "name")
+        frame.pack_start(name, False, False, 0)
+        count = Gtk.Label(label=d["count"] + " wallpaper(s)", xalign=0)
+        frame.pack_start(count, False, False, 0)
+        return frame
 
     def thumbnail(self, it):
         Gtk, GdkPixbuf = self.Gtk, self.GdkPixbuf
@@ -308,7 +459,12 @@ class Gallery:
         rot = Gtk.Label(label="In Rotation")
         row.pack_start(rot, False, False, 0)
         switch = Gtk.Switch()
-        switch.set_active(it["status"] == "enabled")
+        if self.mode == "on":
+            switch.set_active(True)
+        elif self.mode == "off":
+            switch.set_active(False)
+        else:
+            switch.set_active(it["status"] == "enabled")
         switch.connect("state-set", self.on_toggle, it["path"])
         row.pack_start(switch, False, False, 0)
         setnow = Gtk.Button(label="Set Now")
@@ -319,8 +475,27 @@ class Gallery:
             self.dg.style(setnow, "suggested-action")
         setnow.connect("clicked", lambda _b, p=it["path"]: self.on_apply(p))
         row.pack_end(setnow, False, False, 0)
+        move = Gtk.MenuButton(label="Move")
+        move.set_tooltip_text("Move this wallpaper to a folder")
+        move.set_popup(self.move_menu(it))
+        row.pack_end(move, False, False, 0)
         frame.pack_start(row, False, False, 0)
         return frame
+
+    def move_menu(self, it):
+        Gtk = self.Gtk
+        menu = Gtk.Menu()
+        here = it.get("folder", ".")
+        choices = [(".", "Library")] + [(d["name"], d["name"]) for d in folders(self.folder)]
+        for key, label in choices:
+            item = Gtk.MenuItem(label=label)
+            if key == here:
+                item.set_sensitive(False)
+            else:
+                item.connect("activate", lambda _i, p=it["path"], k=key: self.on_move(p, k))
+            menu.append(item)
+        menu.show_all()
+        return menu
 
     # ---------------------------------------------------------------- drag and drop (#198)
     def _setup_drop(self):
@@ -373,7 +548,7 @@ class Gallery:
         if self._destroyed:
             return False
         paths, skipped = paths_from_uris(uris)
-        done, errors = import_files(self.folder, paths) if paths else ([], [])
+        done, errors = import_files(self.folder, paths, None if self.view == "." else self.view) if paths else ([], [])
         errors += [f"{u}: not a local file" for u in skipped]
         self.reload()
         if errors:
@@ -387,6 +562,77 @@ class Gallery:
         return bool(done)
 
     # ---------------------------------------------------------------- actions
+    def ask_name(self, title, initial=""):
+        Gtk = self.Gtk
+        dlg = Gtk.Dialog(title=title, transient_for=self.win, modal=True)
+        dlg.add_buttons("_Cancel", Gtk.ResponseType.CANCEL, "_OK", Gtk.ResponseType.ACCEPT)
+        entry = Gtk.Entry()
+        entry.set_text(initial)
+        entry.set_activates_default(True)
+        dlg.set_default_response(Gtk.ResponseType.ACCEPT)
+        box = dlg.get_content_area()
+        box.set_border_width(12)
+        box.add(entry)
+        dlg.show_all()
+        name = entry.get_text().strip() if dlg.run() == Gtk.ResponseType.ACCEPT else None
+        dlg.destroy()
+        return name or None
+
+    def run_folder_command(self, args, ok_view=None):
+        res = run_manager(args, self.folder)
+        if res.returncode != 0:
+            msg = (res.stderr.strip().splitlines() or ["could not change folders"])[-1]
+            self.reload()
+            self.win.set_status(msg.replace("wallpaper-manager.sh: ", ""), error=True)
+            return False
+        if ok_view is not None:
+            self.view = ok_view
+        self.reload()
+        return True
+
+    def on_new_folder(self, _b=None):
+        name = self.ask_name("New Folder")
+        if name and self.run_folder_command(["folder-create", name], ok_view=name):
+            self.win.set_status("Created folder " + name)
+
+    def on_rename_folder(self, _b=None):
+        if self.view == ".":
+            return
+        name = self.ask_name("Rename Folder", self.view)
+        if name and name != self.view and self.run_folder_command(
+                ["folder-rename", self.view, name], ok_view=name):
+            self.win.set_status("Renamed folder to " + name)
+
+    def on_delete_folder(self, _b=None):
+        if self.view == ".":
+            return
+        Gtk = self.Gtk
+        dlg = Gtk.MessageDialog(transient_for=self.win, modal=True,
+                                message_type=Gtk.MessageType.QUESTION,
+                                buttons=Gtk.ButtonsType.OK_CANCEL,
+                                text="Delete folder " + self.view + "?")
+        dlg.format_secondary_text("Its wallpapers move back to the library. Nothing is deleted.")
+        ok = dlg.run() == Gtk.ResponseType.OK
+        dlg.destroy()
+        if ok and self.run_folder_command(["folder-delete", self.view], ok_view="."):
+            self.win.set_status("Folder removed; its wallpapers are back in the library")
+
+    def on_move(self, path, dest):
+        if self.run_folder_command(["move", path, dest]):
+            self.win.set_status("Moved " + os.path.basename(path) + " to "
+                                + ("the library" if dest == "." else dest))
+
+    def on_mode(self, button, key):
+        if self._mode_sync or not button.get_active() or key == self.mode:
+            return
+        res = run_manager(["mode", key], self.folder, detach=True)
+        if res.returncode != 0:
+            msg = (res.stderr.strip().splitlines() or ["could not change the mode"])[-1]
+            self.reload()
+            self.win.set_status(msg.replace("wallpaper-manager.sh: ", ""), error=True)
+            return
+        self.reload()
+
     def on_open_motionbgs(self, _b=None):
         if not open_url(MOTIONBGS_URL):
             self.win.set_status(f"Could not open {MOTIONBGS_URL}: no URL opener found",
@@ -419,7 +665,7 @@ class Gallery:
 
         def work():
             res = run_manager(["apply", path], self.folder, detach=True)
-            return res, gallery(self.folder)
+            return res, gallery_all(self.folder)
 
         def done(payload):
             res, items = payload
@@ -438,7 +684,7 @@ class Gallery:
 
         def work():
             res = run_manager(["next"], self.folder, detach=True)
-            return res, gallery(self.folder)
+            return res, gallery_all(self.folder)
 
         def done(payload):
             res, items = payload
@@ -448,7 +694,9 @@ class Gallery:
         self.background(work, done)
 
     def on_toggle(self, switch, state, path):
-        res = run_manager(["toggle", path], self.folder)
+        # enable/disable rather than toggle, so the switch position is what gets applied
+        # even when the global mode shows every switch on or off (#415).
+        res = run_manager(["enable" if state else "disable", path], self.folder)
         if res.returncode != 0:
             msg = (res.stderr.strip().splitlines() or ["could not move it"])[-1]
             self.GLib.idle_add(self.reload_with_error, msg)
@@ -483,7 +731,7 @@ class Gallery:
         dlg.destroy()
         if not files:
             return
-        done, errors = import_files(self.folder, files)
+        done, errors = import_files(self.folder, files, None if self.view == "." else self.view)
         self.reload()
         if errors:
             self.win.set_status("Could not add: " + "; ".join(errors), error=True)
