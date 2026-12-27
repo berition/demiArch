@@ -1,6 +1,7 @@
 #pragma once
 
 #include "morph.hpp"
+#include "pack.hpp"
 #include "palette.hpp"
 
 #include <cstdint>
@@ -33,6 +34,7 @@ RasterImage rasterize_cursor(const MorphFrame& frame,
                              const Palette&    palette,
                              int               logical_size,
                              float             scale  = 1.0f,
-                             PixelFormat       format = PixelFormat::PremulBGRA8888);
+                             PixelFormat       format = PixelFormat::PremulBGRA8888,
+                             const CursorPack* pack   = nullptr);
 
 } // namespace demiarch::cursor

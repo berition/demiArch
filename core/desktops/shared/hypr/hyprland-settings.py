@@ -127,6 +127,16 @@ PLUGIN_OPTIONS = [
         "max": 128,
         "plugin": True,
     },
+    {
+        "key": "plugin:demiarch_cursor:pack",
+        "category": "cursor",
+        "subsection": "demiarch-cursor",
+        "label": "Cursor Pack",
+        "type": "string",
+        "default": "",
+        "description": "Custom demiarch-cursor pack in ~/.config/demiarch/cursors (empty uses the built-in shapes).",
+        "plugin": True,
+    },
 ]
 # Cursor theme choice (#516), saved by Settings -> Cursor. Not Hyprland config keys: they are
 # written to the generated Lua as hl.env lines, which user-settings.lua runs after visuals.lua.
@@ -161,6 +171,7 @@ for _opt in PLUGIN_OPTIONS + CURSOR_ENV_OPTIONS:
 GUI_OPTIONS = OPTIONS + PLUGIN_OPTIONS + CURSOR_ENV_OPTIONS
 
 CURSOR_THEME_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+ -]{0,127}$")
+CURSOR_PACK_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 
 
 def config_dir(environ=None):
@@ -363,6 +374,8 @@ def validate_value(key, raw_value, allow_hyprctl_hex=False):
             _validate_str_choice(raw_value, opt["choices"])
         if key == CURSOR_THEME_KEY and not CURSOR_THEME_NAME_RE.match(raw_value):
             raise ValueError(f"{key}: invalid cursor theme name {raw_value!r}")
+        if key == "plugin:demiarch_cursor:pack" and raw_value not in ("", "builtin") and not CURSOR_PACK_NAME_RE.match(raw_value):
+            raise ValueError(f"{key}: invalid cursor pack name {raw_value!r}")
         return raw_value
 
     if kind == "color":
