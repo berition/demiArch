@@ -692,7 +692,11 @@ def load_overrides(environ=None):
     return clean
 
 
-CURSOR_APPLY_KEYS = (CURSOR_THEME_KEY, CURSOR_THEME_SIZE_KEY)
+CURSOR_PLUGIN_ENABLED_KEY = "plugin:demiarch_cursor:enabled"
+GENERATED_CURSOR_THEME = "demiarch"
+# Turning demiarch-cursor on or off changes which theme is the default (#517), so it
+# re-applies the theme the same way a theme or theme size change does.
+CURSOR_APPLY_KEYS = (CURSOR_THEME_KEY, CURSOR_THEME_SIZE_KEY, CURSOR_PLUGIN_ENABLED_KEY)
 
 
 def sync_cursor_theme(before, after, environ=None):
@@ -700,8 +704,9 @@ def sync_cursor_theme(before, after, environ=None):
 
     Hyprland reads demiarch:cursor:theme and demiarch:cursor:theme_size from the generated
     Lua, but GTK settings.ini, ~/.icons/default/index.theme, environment.d, gsettings and
-    hyprctl setcursor are written by `cursor.sh apply`. Run it when either key was saved or
-    reset here, so those stay in sync with Settings -> Cursor. Never raises.
+    hyprctl setcursor are written by `cursor.sh apply`. Run it when one of those keys, or
+    plugin:demiarch_cursor:enabled, was saved or reset here, so those stay in sync with
+    Settings -> Cursor. Never raises.
     """
     if all(before.get(k) == after.get(k) for k in CURSOR_APPLY_KEYS):
         return False
@@ -795,9 +800,30 @@ def reload_hyprland(environ=None):
         return False
 
 
-def effective_value(key, overrides, live_values=None):
+def generated_cursor_theme_installed(environ=None):
+    """True when the generated demiarch Xcursor theme (#517) is in a user icon folder."""
+    env = os.environ if environ is None else environ
+    home = env.get("HOME") or os.path.expanduser("~")
+    data = env.get("XDG_DATA_HOME") or os.path.join(home, ".local", "share")
+    for base in (os.path.join(data, "icons"), os.path.join(home, ".icons")):
+        theme = os.path.join(base, GENERATED_CURSOR_THEME)
+        if os.path.isdir(os.path.join(theme, "cursors")) and os.path.isfile(
+            os.path.join(theme, "index.theme")
+        ):
+            return True
+    return False
+
+
+def effective_value(key, overrides, live_values=None, environ=None):
     if key in overrides:
         return overrides[key]
+    if key == CURSOR_THEME_KEY:
+        # #517: with no theme chosen, apps use the generated demiarch theme while
+        # demiarch-cursor is on and that theme is installed. Show the same default here
+        # that cursor-settings.py and user-settings.lua apply.
+        enabled = overrides.get(CURSOR_PLUGIN_ENABLED_KEY, True)
+        if enabled is not False and generated_cursor_theme_installed(environ):
+            return GENERATED_CURSOR_THEME
     if live_values and key in live_values:
         return live_values[key]
     return BY_KEY[key]["default"]
@@ -823,7 +849,7 @@ def build_dump(environ=None):
     for opt in OPTIONS:
         key = opt["key"]
         entry = dict(opt)
-        entry["value"] = effective_value(key, overrides, live)
+        entry["value"] = effective_value(key, overrides, live, environ)
         entry["modified"] = key in overrides
         items.append(entry)
     return {
@@ -850,7 +876,7 @@ def read_setting(key, environ=None):
     live = query_live_values(environ)
     return {
         "key": key,
-        "value": effective_value(key, overrides, live),
+        "value": effective_value(key, overrides, live, environ),
         "modified": key in overrides,
         "default": BY_KEY[key]["default"],
     }
@@ -866,7 +892,7 @@ def read_settings(keys, environ=None):
     return {
         key: {
             "key": key,
-            "value": effective_value(key, overrides, live),
+            "value": effective_value(key, overrides, live, environ),
             "modified": key in overrides,
             "default": BY_KEY[key]["default"],
         }
@@ -1314,7 +1340,8 @@ def create_window():
                 save_overrides(self.overrides)
                 sync_cursor_theme(before, self.overrides)
                 reloaded = reload_hyprland()
-                if changed_elsewhere:
+                if changed_elsewhere or key == CURSOR_PLUGIN_ENABLED_KEY:
+                    # Toggling demiarch-cursor can change the default Cursor Theme shown.
                     self.refresh_controls()
                 else:
                     self.update_category_badges()
