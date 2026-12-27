@@ -95,7 +95,7 @@ class KeyboardSettings:
                 msg.replace("keyboard.sh: ", "").replace("caps-super-swap: ", ""),
                                 error=True)
         else:
-            self.win.set_status("Swap Caps Lock and Super: %s (Hyprland reloaded)" % value)
+            self.win.set_status("Swap Caps Lock and Super: %s" % value)
         self.reload()
 
     def on_switch(self, _switch, state):

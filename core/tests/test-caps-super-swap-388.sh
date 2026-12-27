@@ -446,6 +446,13 @@ persists() {
 }
 check "the saved choice lives in ~/.config/demiarch, which updates never replace" persists
 
+status_text() {
+  # #465: toggling reports "Swap Caps Lock and Super: on|off" without "(Hyprland reloaded)".
+  grep -q 'set_status("Swap Caps Lock and Super: %s" % value)' "$hypr/keyboard-settings.py" || return 1
+  ! grep -q 'Hyprland reloaded' "$hypr/keyboard-settings.py"
+}
+check "Keyboard settings status has no '(Hyprland reloaded)' (#465)" status_text
+
 if command -v xvfb-run >/dev/null && python3 -c 'import gi' 2>/dev/null; then
   fresh
   cat > "$work/gtk.py" <<EOF
@@ -466,8 +473,15 @@ assert isinstance(app.win, dg.SettingsWindow)
 assert not app.switch.get_active()
 app.switch.set_active(True)
 assert ks.read_settings()["swap_caps_super"] == "on", ks.read_settings()
+# #465: the status names the new state without "(Hyprland reloaded)".
+status = app.win.status.get_text()
+assert status == "Swap Caps Lock and Super: on", status
+assert "(Hyprland reloaded)" not in status, status
 app.switch.set_active(False)
 assert ks.read_settings()["swap_caps_super"] == "off"
+status = app.win.status.get_text()
+assert status == "Swap Caps Lock and Super: off", status
+assert "(Hyprland reloaded)" not in status, status
 app.switch.set_active(True)
 app.on_reset()
 assert ks.read_settings()["swap_caps_super"] == "off"
