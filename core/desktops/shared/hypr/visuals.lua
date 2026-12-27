@@ -16,16 +16,10 @@ local palette = {
   on_tertiary = m_on_tertiary or "rgba(46263aff)",
 }
 
--- The cursor: GoogleDot-Black, which the hyprland module downloads into
--- ~/.local/share/icons. Until it is there, Adwaita.
-local cursor_theme = "Adwaita"
-local cursor_index = io.open(home .. "/.local/share/icons/GoogleDot-Black/index.theme", "r")
-if cursor_index then
-  cursor_index:close()
-  cursor_theme = "GoogleDot-Black"
-end
-hl.env("XCURSOR_THEME", cursor_theme)
-hl.env("HYPRCURSOR_THEME", cursor_theme)
+-- The cursor theme: Adwaita (adwaita-cursors), used wherever demiarch-cursor is not drawing
+-- the pointer.
+hl.env("XCURSOR_THEME", "Adwaita")
+hl.env("HYPRCURSOR_THEME", "Adwaita")
 hl.env("XCURSOR_SIZE", "24")
 hl.env("HYPRCURSOR_SIZE", "24")
 
