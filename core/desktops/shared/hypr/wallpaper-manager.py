@@ -524,6 +524,10 @@ class Gallery:
                     flow.add(self.folder_card(d, items))
             for it in shown:
                 flow.add(self.card(it))
+            # Labels and padding inside a card have no input window, so presses there
+            # land on the grid itself; pick the card under the pointer (#485).
+            flow.add_events(self.Gdk.EventMask.BUTTON_PRESS_MASK)
+            flow.connect("button-press-event", self.on_grid_press)
             self.scroll.add(flow)
         self.win.set_status(self.status_text(items, len(shown)))
         self.update_selection_bar()
@@ -680,7 +684,11 @@ class Gallery:
         button.add(self.thumbnail(it))
         if it["active"]:
             button.set_tooltip_text("Currently showing")
-            button.set_sensitive(False)
+            # Kept sensitive so Ctrl/Shift+Click and drags still reach it (#485);
+            # it has no clicked handler, so a plain click does nothing. The thumbnail
+            # is dimmed the way an insensitive button would dim it.
+            button.set_can_focus(False)
+            button.get_child().set_sensitive(False)
         else:
             button.set_tooltip_text("Set this wallpaper now")
             button.connect("clicked", lambda _b, p=it["path"]: self.on_apply(p))
@@ -722,10 +730,12 @@ class Gallery:
         setnow = Gtk.Button(label="Set Now")
         if it["active"]:
             setnow.set_label("Showing")
-            setnow.set_sensitive(False)
+            # Kept sensitive so Ctrl/Shift+Click and drags still reach it (#485);
+            # it has no clicked handler, so a plain click does nothing.
+            setnow.set_can_focus(False)
         else:
             self.dg.style(setnow, "suggested-action")
-        setnow.connect("clicked", lambda _b, p=it["path"]: self.on_apply(p))
+            setnow.connect("clicked", lambda _b, p=it["path"]: self.on_apply(p))
         row.pack_end(setnow, False, False, 0)
         move = Gtk.MenuButton(label="Move")
         move.set_tooltip_text("Move this wallpaper to a folder")
@@ -768,6 +778,22 @@ class Gallery:
             self.anchor = path
         self.refresh_selection()
         return True
+
+    def on_grid_press(self, flow, event):
+        """Ctrl+Click or Shift+Click on a card's labels or padding selects that card."""
+        if event.button != 1:
+            return False
+        if not event.state & (self.Gdk.ModifierType.CONTROL_MASK
+                              | self.Gdk.ModifierType.SHIFT_MASK):
+            return False
+        # get_child_at_pos is None in the spacing between cards, so a click in a gap
+        # does not select a neighbor.
+        fb = flow.get_child_at_pos(int(event.x), int(event.y))
+        card = fb.get_child() if fb is not None else None
+        path = getattr(card, "wallpaper_path", None)
+        if path is None:
+            return False
+        return self.on_card_press(flow, event, path)
 
     def refresh_selection(self):
         """Update card highlights, the bulk action bar and the status without rebuilding."""
