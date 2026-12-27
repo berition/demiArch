@@ -702,7 +702,9 @@ class TestMinimizeShIntegration(unittest.TestCase):
         self.assertEqual(r2.returncode, 0)
         with open(timeout_log, encoding="utf-8") as fh:
             logged = fh.read()
-        self.assertIn("TIMEOUT:-k 0.5 3 ", logged)
+        # The restore overlay runs in the background and may hold its final frame for up to
+        # 1 s, so its limit is 5 s (#315).
+        self.assertIn("TIMEOUT:-k 0.5 5 ", logged)
         self.assertIn("animate restore 0xa", logged)
         # Capture and the minimize overlay are bounded too (#315).
         self.assertIn("TIMEOUT:-k 0.5 2.5 ", logged)

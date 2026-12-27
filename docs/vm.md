@@ -136,7 +136,11 @@ are links into the demiArch checkout, and `demiarch converge` puts a file
 that was changed by hand back to the shipped version (the old copy goes to
 `~/.local/state/demiarch/backups/`).
 
-The Magic-Lamp minimize animation is off by default, so it needs no change.
+The Magic-Lamp minimize animation is on by default again after v0.1.24. If it
+stutters when the desktop is drawn in software, turn it off with
+`DEMIARCH_MAGIC_LAMP=0` or `~/.config/hypr/magic-lamp.py disable`; windows then
+minimize and restore without the funnel. See
+[Magic-Lamp Minimize Animation](magic-lamp.md).
 
 ### Display resolution and scaling
 
