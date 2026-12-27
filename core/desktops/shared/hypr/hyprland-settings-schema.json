@@ -1,6 +1,6 @@
 {
   "hyprland_version": "0.57.2",
-  "option_count": 407,
+  "option_count": 405,
   "categories": [
     "general",
     "decoration",
@@ -3937,18 +3937,6 @@
       "description": "if enabled, makes the preselect direction persist."
     },
     {
-      "key": "dwindle:special_scale_factor",
-      "category": "dwindle",
-      "subsection": "",
-      "label": "Special Scale Factor",
-      "type": "float",
-      "default": 1,
-      "description": "specifies the scale factor of windows on the special workspace",
-      "min": 0,
-      "max": 1,
-      "deprecated": true
-    },
-    {
       "key": "dwindle:split_width_multiplier",
       "category": "dwindle",
       "subsection": "",
@@ -4011,18 +3999,6 @@
       "type": "bool",
       "default": false,
       "description": "enable adding additional master windows in a horizontal split style"
-    },
-    {
-      "key": "master:special_scale_factor",
-      "category": "master",
-      "subsection": "",
-      "label": "Special Scale Factor",
-      "type": "float",
-      "default": 1,
-      "description": "the scale of the special workspace windows.",
-      "min": 0,
-      "max": 1,
-      "deprecated": true
     },
     {
       "key": "master:mfact",
