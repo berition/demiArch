@@ -14,7 +14,9 @@
 #     ~/.local/share/demiarch/screenshot-freeze/, and not built again while the source is the same;
 #   - a changed source is built again; a failed rebuild keeps the last build;
 #   - every monitor is captured with grim -o, and monitors.txt lists them, before the overlay
-#     runs; the overlay gets the work folder and the Pictures folder;
+#     runs; the overlay gets the work folder and the Pictures/Screenshots folder;
+#   - Pictures/Screenshots is created when it (or Pictures itself) is missing, also under
+#     XDG_PICTURES_DIR, and captures are not saved in the root of Pictures;
 #   - a failed first build stops with a message and never starts grim or the overlay;
 #   - when the real compiler and GTK 3 / gtk-layer-shell headers are installed, the source
 #     compiles without warnings (skipped otherwise);
@@ -143,9 +145,43 @@ capture_before_overlay() {
   (( grim1 < ov && grim2 < ov )) || return 1
   grep -q '^monitors: 0 0;2560 0;$' "$LOG" || return 1
   grep -qx '0.png' "$LOG" && grep -qx '1.png' "$LOG" && grep -qx 'monitors.txt' "$LOG" || return 1
-  grep -q "^overlay /tmp/.* $H/Pictures$" "$LOG"
+  grep -q "^overlay /tmp/.* $H/Pictures/Screenshots$" "$LOG"
 }
-check "run: both monitors captured with grim -o and listed before the overlay starts; overlay gets Pictures" capture_before_overlay
+check "run: both monitors captured with grim -o and listed before the overlay starts; overlay gets Pictures/Screenshots" capture_before_overlay
+
+screenshots_dir_created() {
+  # The first run started with no Pictures folder at all.
+  [[ -d $H/Pictures/Screenshots && ! -L $H/Pictures/Screenshots ]] || return 1
+  # Nothing is handed the root of Pictures any more.
+  ! grep -q "^overlay /tmp/.* $H/Pictures$" "$LOG"
+}
+check "save folder: Pictures/Screenshots is created automatically when Pictures is absent" screenshots_dir_created
+
+screenshots_dir_created_again() {
+  local H3=$work/home3
+  mkdir -p "$H3/Pictures"
+  : > "$LOG"
+  env -i PATH="$mock:/usr/bin:/bin" HOME="$H3" LOG="$LOG" sh "$script" >/dev/null 2>&1 || return 1
+  [[ -d $H3/Pictures/Screenshots ]] && grep -q "^overlay /tmp/.* $H3/Pictures/Screenshots$" "$LOG"
+}
+check "save folder: Pictures/Screenshots is created when Pictures exists without it" screenshots_dir_created_again
+
+xdg_pictures_dir_used() {
+  local H4=$work/home4 pics=$work/xdg-pics
+  mkdir -p "$H4" "$pics"
+  : > "$LOG"
+  env -i PATH="$mock:/usr/bin:/bin" HOME="$H4" XDG_PICTURES_DIR="$pics" LOG="$LOG" \
+    sh "$script" >/dev/null 2>&1 || return 1
+  [[ -d $pics/Screenshots && ! -e $H4/Pictures ]] &&
+    grep -q "^overlay /tmp/.* $pics/Screenshots$" "$LOG"
+}
+check "save folder: XDG_PICTURES_DIR/Screenshots is used and created when XDG_PICTURES_DIR is set" xdg_pictures_dir_used
+
+notification_names_folder() {
+  grep -qF '\"%s is in Pictures/Screenshots and on the clipboard\"' "$source_c" &&
+  ! grep -qF 'is in Pictures and on the clipboard' "$source_c"
+}
+check "notification: the saved message says Pictures/Screenshots" notification_names_folder
 
 second_run_no_build() {
   run_shot || return 1
@@ -241,7 +277,8 @@ run_release() {
   cat "$release_dir/$name.out"
   (( rc == 0 )) || return 1
   if (( expect )); then
-    grep -q '^wl-copy --type image/png' "$LOG" && grep -q '^notify-send -i .*Screenshot saved' "$LOG"
+    grep -q '^wl-copy --type image/png' "$LOG" && grep -q '^notify-send -i .*Screenshot saved' "$LOG" &&
+      grep -qF 'is in Pictures/Screenshots and on the clipboard' "$LOG"
   else
     ! grep -q '^wl-copy \|^notify-send ' "$LOG"
   fi
