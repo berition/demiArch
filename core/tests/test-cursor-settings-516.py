@@ -581,6 +581,7 @@ def main():
         runners = open(os.path.join(TESTS_DIR, "run-all.sh"), encoding="utf-8").read()
         check("run-all.sh: registers test-cursor-settings-516", "test-cursor-settings-516" in runners)
 
+        polish_checks()
         gui_check(env)
     finally:
         env.cleanup()
@@ -701,6 +702,216 @@ def qa_checks(env):
           f"reloads={reloads} " + res.stderr)
 
 
+def polish_checks():
+    """Advanced default Cursor Theme, re-apply on demiarch-cursor toggle, generated theme guard."""
+    env = Env()
+    try:
+        gtk3 = os.path.join(env.cfg, "gtk-3.0", "settings.ini")
+        envd = os.path.join(env.cfg, "environment.d", "90-demiarch-cursor.conf")
+
+        def text(path):
+            return open(path, encoding="utf-8").read() if os.path.exists(path) else ""
+
+        def adv_get(key):
+            return env.store_run("get", key).stdout.strip()
+
+        # 1. Advanced default display for Cursor Theme.
+        check("Advanced get demiarch:cursor:theme: Adwaita while the generated theme is not installed",
+              adv_get("demiarch:cursor:theme") == "Adwaita", adv_get("demiarch:cursor:theme"))
+        make_xcursor(os.path.join(env.icons, "demiarch"))
+        got = adv_get("demiarch:cursor:theme")
+        check("Advanced get demiarch:cursor:theme: demiarch when it is the active default",
+              got == "demiarch", got)
+        rd = subprocess.run(
+            ["python3", "-c",
+             "import importlib.machinery, importlib.util, json; "
+             "l = importlib.machinery.SourceFileLoader('hs', " + json.dumps(STORE_PY) + "); "
+             "s = importlib.util.spec_from_loader(l.name, l); m = importlib.util.module_from_spec(s); "
+             "l.exec_module(m); print(json.dumps(m.read_setting('demiarch:cursor:theme')))"],
+            env=env.env(), capture_output=True, text=True, timeout=60)
+        rd_val = json.loads(rd.stdout).get("value") if rd.returncode == 0 else rd.stderr
+        check("Advanced read_setting demiarch:cursor:theme: demiarch when it is the active default",
+              rd_val == "demiarch", str(rd_val))
+        check("Advanced get agrees with cursor.sh status",
+              status(env).get("theme") == "demiarch", json.dumps(status(env)))
+        env.store_run("set", "plugin:demiarch_cursor:enabled", "false")
+        got = adv_get("demiarch:cursor:theme")
+        check("Advanced get demiarch:cursor:theme: Adwaita after demiarch-cursor is turned off",
+              got == "Adwaita", got)
+        env.store_run("reset", "plugin:demiarch_cursor:enabled")
+        got = adv_get("demiarch:cursor:theme")
+        check("Advanced get demiarch:cursor:theme: demiarch again after demiarch-cursor is reset",
+              got == "demiarch", got)
+        make_xcursor(os.path.join(env.icons, "Adv"))
+        env.store_run("set", "demiarch:cursor:theme", "Adv")
+        got = adv_get("demiarch:cursor:theme")
+        check("Advanced get demiarch:cursor:theme: a chosen theme is shown as chosen",
+              got == "Adv", got)
+        env.store_run("reset", "demiarch:cursor:theme")
+
+        # 2. Re-apply when plugin:demiarch_cursor:enabled changes in Advanced.
+        env.run("apply")
+        check("setup: apply writes demiarch while demiarch-cursor is on",
+              "gtk-cursor-theme-name=demiarch" in text(gtk3), text(gtk3))
+        res = env.store_run("set", "plugin:demiarch_cursor:enabled", "false")
+        check("Advanced set plugin:demiarch_cursor:enabled off re-applies the theme (Adwaita)",
+              res.returncode == 0 and "gtk-cursor-theme-name=Adwaita" in text(gtk3)
+              and "XCURSOR_THEME=Adwaita" in text(envd),
+              res.stderr + text(gtk3) + text(envd))
+        res = env.store_run("reset", "plugin:demiarch_cursor:enabled")
+        check("Advanced reset plugin:demiarch_cursor:enabled re-applies the theme (demiarch)",
+              res.returncode == 0 and "gtk-cursor-theme-name=demiarch" in text(gtk3)
+              and "XCURSOR_THEME=demiarch" in text(envd),
+              res.stderr + text(gtk3) + text(envd))
+        env.store_run("set", "plugin:demiarch_cursor:enabled", "false")
+        before = text(gtk3)
+        res = env.store_run("reset", "plugin:demiarch_cursor:enabled", "--dry-run")
+        check("Advanced reset plugin:demiarch_cursor:enabled --dry-run leaves GTK settings alone",
+              res.returncode == 0 and text(gtk3) == before
+              and env.overrides().get("plugin:demiarch_cursor:enabled") is False,
+              res.stderr + text(gtk3))
+        env.store_run("reset", "plugin:demiarch_cursor:enabled")
+
+        # 3. The generated demiarch theme cannot be removed.
+        theme_dir = os.path.join(env.icons, "demiarch")
+        res = env.run("remove", "demiarch")
+        check("remove: the generated demiarch theme is refused and kept",
+              res.returncode != 0 and os.path.isdir(theme_dir)
+              and "generated" in res.stderr and "cannot be removed" in res.stderr,
+              res.stderr)
+        listed = names(env).get("demiarch", {})
+        check("list: the generated demiarch theme is still listed as a user theme",
+              listed.get("scope") == "user", json.dumps(listed))
+    finally:
+        env.cleanup()
+
+
+def advanced_gui_check(env, Gtk):
+    """Advanced window shows the effective default Cursor Theme and follows the toggle."""
+    import importlib.machinery
+    import importlib.util
+
+    loader = importlib.machinery.SourceFileLoader("hyprland_settings_polish", STORE_PY)
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    ctrl, Gtk = mod.create_window()
+
+    def pump():
+        while Gtk.events_pending():
+            Gtk.main_iteration()
+
+    def count_widgets(widget):
+        n = 1
+        if isinstance(widget, Gtk.Container):
+            for c in widget.get_children():
+                n += count_widgets(c)
+        return n
+
+    def theme_text():
+        found = []
+
+        def walk(widget):
+            if isinstance(widget, Gtk.Entry):
+                found.append(widget)
+            if isinstance(widget, Gtk.Container):
+                for c in widget.get_children():
+                    walk(c)
+
+        # The Cursor Theme row is the box holding the "demiarch:cursor:theme" key label.
+        rows = []
+
+        def find_rows(widget):
+            if isinstance(widget, Gtk.Box):
+                labels = []
+
+                def labs(w):
+                    if isinstance(w, Gtk.Label):
+                        labels.append(w.get_text())
+                    if isinstance(w, Gtk.Container):
+                        for c in w.get_children():
+                            labs(c)
+
+                labs(widget)
+                if "demiarch:cursor:theme" in labels:
+                    rows.append(widget)
+            if isinstance(widget, Gtk.Container):
+                for c in widget.get_children():
+                    find_rows(c)
+
+        find_rows(ctrl.opt_box)
+        if not rows:
+            return None
+        for row in sorted(rows, key=count_widgets):
+            found = []
+            walk(row)
+            if found:
+                return found[0].get_text()
+        return None
+
+    def switch_for_enabled():
+        rows = []
+
+        def find_rows(widget):
+            if isinstance(widget, Gtk.Box):
+                labels = []
+
+                def labs(w):
+                    if isinstance(w, Gtk.Label):
+                        labels.append(w.get_text())
+                    if isinstance(w, Gtk.Container):
+                        for c in w.get_children():
+                            labs(c)
+
+                labs(widget)
+                if "plugin:demiarch_cursor:enabled" in labels:
+                    rows.append(widget)
+            if isinstance(widget, Gtk.Container):
+                for c in widget.get_children():
+                    find_rows(c)
+
+        find_rows(ctrl.opt_box)
+        found = []
+
+        def walk(widget):
+            if isinstance(widget, Gtk.Switch):
+                found.append(widget)
+            if isinstance(widget, Gtk.Container):
+                for c in widget.get_children():
+                    walk(c)
+
+        for row in sorted(rows, key=count_widgets):
+            found = []
+            walk(row)
+            if found:
+                return found[0]
+        return None
+
+    try:
+        pump()
+        ctrl.cat_list.select_row(ctrl.cat_rows["cursor"])
+        pump()
+        shown = theme_text()
+        check("Advanced window: Cursor Theme shows demiarch when it is the active default",
+              shown == "demiarch", str(shown))
+        sw = switch_for_enabled()
+        check("Advanced window: Cursor Plugin Enabled switch is present", sw is not None)
+        if sw is not None:
+            sw.set_active(False)
+            pump()
+            shown = theme_text()
+            check("Advanced window: Cursor Theme shows Adwaita after demiarch-cursor is switched off",
+                  shown == "Adwaita" and env.overrides().get("plugin:demiarch_cursor:enabled") is False,
+                  str(shown) + " " + json.dumps(env.overrides()))
+            ctrl.reset_option("plugin:demiarch_cursor:enabled")
+            pump()
+            shown = theme_text()
+            check("Advanced window: Cursor Theme shows demiarch again after demiarch-cursor is reset",
+                  shown == "demiarch", str(shown))
+    finally:
+        ctrl.win.destroy()
+
+
 def _kind(widget, Gtk):
     if isinstance(widget, Gtk.Switch):
         return "switch"
@@ -742,6 +953,7 @@ def gui_check(env):
         check("GTK3 window: skipped (no DISPLAY; run under xvfb-run)", False)
         return
     make_xcursor(os.path.join(env.data, "icons", "GuiTheme"))
+    make_xcursor(os.path.join(env.data, "icons", "demiarch"))
     old = {k: os.environ.get(k) for k in ("HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_DATA_DIRS")}
     os.environ.update({k: v for k, v in env.env().items() if k in old})
     try:
@@ -823,6 +1035,56 @@ def gui_check(env):
             if set(bottom) & set(top):
                 ok = False
         check("UI proximity: no identical controls at adjacent edges of neighboring cards", ok and len(cards) == 4, str(detail))
+
+        # The generated demiarch theme has no Remove button; other user themes keep theirs.
+        rows = {}
+
+        def theme_rows(widget):
+            if isinstance(widget, Gtk.ListBoxRow):
+                radios_in, buttons_in = [], []
+
+                def inner(w):
+                    if isinstance(w, Gtk.RadioButton):
+                        radios_in.append(w.get_label())
+                    if isinstance(w, Gtk.Button) and not isinstance(w, Gtk.RadioButton) and w.get_label() == "Remove":
+                        buttons_in.append(w)
+                    if isinstance(w, Gtk.Container):
+                        for c in w.get_children():
+                            inner(c)
+
+                inner(widget)
+                if len(radios_in) == 1:
+                    rows[radios_in[0]] = len(buttons_in)
+                return
+            if isinstance(widget, Gtk.Container):
+                for c in widget.get_children():
+                    theme_rows(c)
+
+        theme_rows(win)
+        check("GTK3 window: the generated demiarch theme shows no Remove button",
+              rows.get("demiarch") == 0, str(rows))
+        check("GTK3 window: other user themes still show Remove, system Adwaita does not",
+              rows.get("GuiTheme") == 1 and rows.get("Adwaita") == 0, str(rows))
+        cards = []
+
+        def walk_cards(widget):
+            if isinstance(widget, Gtk.Container):
+                for c in widget.get_children():
+                    if "demiarch-card" in c.get_style_context().list_classes():
+                        cards.append(c)
+                    walk_cards(c)
+
+        walk_cards(win)
+        ok = len(cards) == 4
+        detail = []
+        for a, b in zip(cards, cards[1:]):
+            _, bottom = _edge_controls(a, Gtk)
+            top, _ = _edge_controls(b, Gtk)
+            detail.append((bottom, top))
+            if set(bottom) & set(top):
+                ok = False
+        check("UI proximity: still holds with the generated demiarch theme listed", ok, str(detail))
+        advanced_gui_check(env, Gtk)
 
         # Changing the switch writes the shared store.
         if switches:

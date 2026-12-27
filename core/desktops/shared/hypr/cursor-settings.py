@@ -846,6 +846,10 @@ def remove_theme(name, environ=None):
     name = str(name).strip()
     if not THEME_NAME_RE.match(name) or name in (".", "..") or "/" in name:
         raise CursorError(f"invalid theme name: {name!r}")
+    if name == GENERATED_THEME:
+        raise CursorError(
+            f"{GENERATED_THEME} is the generated cursor theme and cannot be removed"
+        )
     removed = []
     bases = user_icon_dirs(environ)
     # Check every folder from the icon dir up to $HOME before removing anything, so a
@@ -1026,7 +1030,7 @@ def run_gui():
                     badge = Gtk.Label(label=", ".join(theme["kinds"]) + " · " + theme["scope"])
                     dg.style(badge, "demiarch-badge")
                     box.pack_start(badge, False, False, 0)
-                    if theme["removable"]:
+                    if theme["removable"] and theme["name"] != GENERATED_THEME:
                         remove = Gtk.Button(label="Remove")
                         remove.connect("clicked", self.on_remove, theme["name"])
                         box.pack_end(remove, False, False, 0)
