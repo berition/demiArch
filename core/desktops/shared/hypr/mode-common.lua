@@ -511,8 +511,10 @@ hl.window_rule({
   decorate = false,
 })
 
+-- Welcome notification, only on the first login (#398): welcome.sh keeps a persistent marker
+-- in ~/.local/state/demiarch/welcome-shown and stays quiet once it exists.
 hl.on("hyprland.start", function()
-  hl.exec_cmd([[sh -c 'sleep 2; notify-send demiArch "Click Apps or press Super+Space to open programs. Super+/ lists the keys."']])
+  hl.exec_cmd(hypr .. "welcome.sh")
 end)
 
 -- ── Title bars (hyprbars plugin, optional via Settings -> Windows, #172, #274) ───────────
