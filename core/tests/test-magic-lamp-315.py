@@ -231,7 +231,15 @@ class TestFallbacksAndWatchdog(unittest.TestCase):
     def test_watchdog_is_bounded_by_duration(self):
         self.assertAlmostEqual(ml.overlay_watchdog_seconds({"duration_ms": 260}), 2.5)
         self.assertAlmostEqual(ml.overlay_watchdog_seconds({"duration_ms": 1200}), 3.2)
-        self.assertLess(ml.overlay_watchdog_seconds({"duration_ms": 1200}) + 1.0, 5.0)
+        self.assertAlmostEqual(ml.overlay_watchdog_seconds({}), 3.0)
+        self.assertAlmostEqual(ml.overlay_watchdog_seconds({"duration_ms": "bad"}), 3.0)
+        # The watchdog plus its 1 s hard timer fits inside minimize.sh's 6 s minimize limit (#481).
+        self.assertLess(ml.overlay_watchdog_seconds({"duration_ms": 1200}) + 1.0, 6.0)
+        with open(MINIMIZE_SH_PATH, encoding="utf-8") as fh:
+            sh = fh.read()
+        self.assertIn('run_lamp 6 "$lamp"', sh)
+        self.assertIn('run_lamp 8 "$lamp"', sh)
+        self.assertIn("NO_ANIM_STALE_S=16", sh)
 
     def _cli(self, *args, env_extra=None):
         env = os.environ.copy()
@@ -801,6 +809,9 @@ class TestMagicLampHandshakeCli(unittest.TestCase):
         tick = src[src.index("def on_tick():"):src.index("def finish_after_final():")]
         # The tick that reaches the end queues one more draw instead of quitting at once.
         self.assertIn("win.queue_draw()", tick)
+        # Progress follows the frame clock's frame time (#481).
+        self.assertIn("frame_clock_seconds(frame_clock_holder[0]) - start_time[0]", tick)
+        self.assertIn("start_time[0] = frame_clock_seconds(frame_clock_holder[0])", draw)
         self.assertNotIn("quit_loop()\n                return False\n            return True", tick)
 
 

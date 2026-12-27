@@ -8,13 +8,19 @@ To turn it off, set `DEMIARCH_MAGIC_LAMP=0` in the session environment, set `DEM
 
 ## How it works
 
-- **Minimize:** Before hiding a window, `minimize.sh` captures a quick frame of the window and caches it in `$XDG_RUNTIME_DIR/demiarch/magic-lamp/frames/`. If the capture succeeds, `magic-lamp.py` starts the click-through `gtk-layer-shell` funnel overlay before the window is tagged `demiarch-minimized`, and `minimize.sh` waits at most about 250 ms for the overlay's first frame so the window disappears underneath it. The overlay reads the window's taskbar pill coordinates from `demiarch-bar`'s `geometry.json` (`$XDG_RUNTIME_DIR/demiarch-bar/geometry.json`, or `/tmp/demiarch-bar/geometry.json` when `XDG_RUNTIME_DIR` is unset).
-- **Restore:** `magic-lamp.py` reverses the funnel animation out of the taskbar pill to the window's geometry using the cached frame. It paints the final frame, the full window image, and keeps it on screen while `minimize.sh` reveals and focuses the live window underneath it, so there is no blank gap between the overlay and the window. The overlay then closes; if `minimize.sh` never signals it, it closes by itself after the hold timeout (1 s). For windows that were tiled, maximized, or fullscreen before minimizing, the rect saved before minimizing is used as the destination. `minimize.sh` waits at most about 3 s for the final frame, then shows the window whatever the overlay did, and the overlay process is bounded by `timeout` (5 s, then killed).
+- **Minimize:** Before hiding a window, `minimize.sh` captures a quick frame of the window and caches it in `$XDG_RUNTIME_DIR/demiarch/magic-lamp/frames/`. If the capture succeeds, `magic-lamp.py` starts the click-through `gtk-layer-shell` funnel overlay before the window is tagged `demiarch-minimized`, and `minimize.sh` waits at most about 600 ms for the overlay's first frame so the window disappears underneath it. The overlay reads the window's taskbar pill coordinates from `demiarch-bar`'s `geometry.json` (`$XDG_RUNTIME_DIR/demiarch-bar/geometry.json`, or `/tmp/demiarch-bar/geometry.json` when `XDG_RUNTIME_DIR` is unset).
+- **Restore:** `magic-lamp.py` reverses the funnel animation out of the taskbar pill to the window's geometry using the cached frame. It paints the final frame, the full window image, and keeps it on screen while `minimize.sh` reveals and focuses the live window underneath it, so there is no blank gap between the overlay and the window. The overlay then closes; if `minimize.sh` never signals it, it closes by itself after the hold timeout (1 s). For windows that were tiled, maximized, or fullscreen before minimizing, the rect saved before minimizing is used as the destination. `minimize.sh` waits at most about 3 s for the final frame, then shows the window whatever the overlay did, and the overlay process is bounded by `timeout` (8 s for restore and 6 s for minimize, then killed).
 - **Target and monitors:** Target geometry is computed in the window's own monitor coordinates (monitor offset, logical size, scale, and 90/270 degree rotation). The overlay is placed on that monitor rather than the first one. When the pill rect is unknown, stale, or on another monitor, the funnel targets the center of the bar edge on the window's monitor: the bottom bar, or the top bar when `bar.json` hides the bottom bar (`"show_bottom": false`). Top, bottom, left, and right edges are supported, and targets are clamped inside the monitor.
-- **Hyprland animations:** While the funnel is actually shown, `minimize.sh` sets the window's `no_anim` property so Hyprland's own fade or resize animation does not play behind it. Hyprland checks `no_anim` on every animation tick, so the property stays set until the overlay has finished, plus a short settle delay, and is then released with `unset`. `unset` only removes this override, so a window rule that sets `no_anim` (for example for games) keeps applying. Each suppression carries a token, so an older release never clears a newer minimize or restore of the same window. If `minimize.sh` is interrupted, its exit trap releases the property; records left by a killed run are released on the next `minimize.sh` run once their processes are gone or they are more than 8 s old.
+- **Hyprland animations:** While the funnel is actually shown, `minimize.sh` sets the window's `no_anim` property so Hyprland's own fade or resize animation does not play behind it. Hyprland checks `no_anim` on every animation tick, so the property stays set until the overlay has finished, plus a short settle delay, and is then released with `unset`. `unset` only removes this override, so a window rule that sets `no_anim` (for example for games) keeps applying. Each suppression carries a token, so an older release never clears a newer minimize or restore of the same window. If `minimize.sh` is interrupted, its exit trap releases the property; records left by a killed run are released on the next `minimize.sh` run once their processes are gone or they are more than 16 s old.
+- **No geometry flash:** On minimize, `minimize.sh` tags the window `demiarch-minimized` before taking it out of maximized or fullscreen and before floating a tiled window. On restore, it puts that geometry back while the window is still hidden and only then removes the tag and focuses the window. The overlay window itself uses a transparent background.
+- **Frame pacing:** The overlay advances on GTK's frame clock, once per compositor frame, and computes progress from that clock's frame time. A fixed timer at `fps` is used only when the frame clock is unavailable.
 - **Graceful fallback:** If disabled, if Hyprland's `animations:enabled` is off, if the window or monitor geometry is unknown, if frame capture fails or times out, or if the overlay cannot start (no Wayland display, no GTK or gtk-layer-shell, no matching monitor), the animation is skipped and normal minimize/restore proceeds. A failed capture also removes any older cached frame.
 - **Watchdog:** An overlay that does not finish within its duration plus about 2 s is closed, and a hard timer exits the process shortly after, so no overlay stays on screen.
 - **Rapid toggles:** Starting a new animation for a window address automatically cancels any in-flight overlay for that same address.
+
+## App minimize buttons
+
+Some apps draw their own title bar and send `xdg_toplevel.set_minimized` when its minimize button is pressed. Hyprland 0.57.2 ignores that request, so the in-repo `demiarch-minimize` plugin listens for it and forwards it as the `window.minimize` event, which runs `minimize.sh`. Only mapped native Wayland windows are forwarded; XWayland windows are skipped so X11 games cannot minimize themselves. The plugin is built and loaded with the other plugins in `plugins.manifest` and can be turned off with `plugin.demiarch_minimize.enabled`.
 
 ## CLI commands
 
@@ -58,7 +64,7 @@ Stored at `~/.config/demiarch/magic-lamp.json` (written automatically by `set`, 
   "cache_frames": true,
   "capture_timeout_ms": 1000,
   "curve": "ease_in_out_cubic",
-  "duration_ms": 260,
+  "duration_ms": 1000,
   "edge": "auto",
   "enabled": true,
   "fps": 60,
@@ -71,8 +77,8 @@ Stored at `~/.config/demiarch/magic-lamp.json` (written automatically by `set`, 
 | Key | Type / Allowed values | Default | Description |
 | --- | --- | --- | --- |
 | `enabled` | boolean | `true` | Turn the funnel minimize/restore animation on or off (enabled by default again after v0.1.24) |
-| `duration_ms` | integer (`80..1200`) | `260` | Animation duration in milliseconds |
-| `fps` | integer (`24..240`) | `60` | Target overlay frame rate |
+| `duration_ms` | integer (`80..1200`) | `1000` | Animation duration in milliseconds |
+| `fps` | integer (`24..240`) | `60` | Frame rate of the fallback timer, used only when GTK's frame clock is unavailable |
 | `slices` | integer (`8..96`) | `32` | Number of warped horizontal or vertical strips |
 | `curve` | `ease_in_out_cubic`, `ease_out_quint`, `ease_in_out_sine`, `linear` | `ease_in_out_cubic` | Timing curve |
 | `style` | `funnel`, `taper`, `suction` | `funnel` | Funnel envelope shape |
@@ -80,3 +86,5 @@ Stored at `~/.config/demiarch/magic-lamp.json` (written automatically by `set`, 
 | `capture_timeout_ms` | integer (`50..2000`) | `1000` | Maximum time to wait for frame capture before falling back |
 | `cache_frames` | boolean | `true` | Keep captured frames in runtime dir for restore animations |
 | `respect_hyprland_animations` | boolean | `true` | Skip automatically when Hyprland `animations:enabled` is `0` |
+
+An existing `magic-lamp.json` keeps the `duration_ms` saved in it. Run `~/.config/hypr/magic-lamp.py set duration_ms 1000` to use the current default without resetting other settings.

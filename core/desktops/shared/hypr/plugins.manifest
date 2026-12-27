@@ -23,3 +23,4 @@ hyprfocus         https://github.com/hyprwm/hyprland-plugins 2e03a09a92ba8b0adcd
 hyprbars          https://github.com/hyprwm/hyprland-plugins 2e03a09a92ba8b0adcd2840a69d84ffc2174b886 hyprbars          hyprbars/hyprbars.so                   both     0.57.2
 dynamic-cursors   https://github.com/VirtCode/hypr-dynamic-cursors 2749c9d2c4377a3bb8d37bb3358c7f11fb77f2d2 .         out/dynamic-cursors.so                 both -
 demiarch-cursor   local                                             local                                    plugins/demiarch-cursor out/demiarch-cursor.so           both -
+demiarch-minimize local                                             local                                    plugins/demiarch-minimize out/demiarch-minimize.so       both -

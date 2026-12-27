@@ -327,7 +327,7 @@ class TestGeometryAndCli(unittest.TestCase):
         # Enabled by default again after v0.1.24 (#315).
         self.assertTrue(ml.DEFAULT_CONFIG["enabled"])
         self.assertTrue(st["enabled"])
-        self.assertEqual(st["duration_ms"], 260)
+        self.assertEqual(st["duration_ms"], 1000)
         self.assertFalse(st["geometry_available"])
 
         r_plain = self._run_cli("status")
@@ -358,7 +358,7 @@ class TestGeometryAndCli(unittest.TestCase):
 
         self.assertEqual(self._run_cli("reset").returncode, 0)
         reset_cfg = json.loads(self._run_cli("config", "--json").stdout)
-        self.assertEqual(reset_cfg["duration_ms"], 260)
+        self.assertEqual(reset_cfg["duration_ms"], 1000)
         self.assertTrue(reset_cfg["enabled"])
 
     def test_cli_animate_dry_run_with_geometry_and_fallback(self):
@@ -703,12 +703,13 @@ class TestMinimizeShIntegration(unittest.TestCase):
         with open(timeout_log, encoding="utf-8") as fh:
             logged = fh.read()
         # The restore overlay runs in the background and may hold its final frame for up to
-        # 1 s, so its limit is 5 s (#315).
-        self.assertIn("TIMEOUT:-k 0.5 5 ", logged)
-        self.assertIn("animate restore 0xa", logged)
-        # Capture and the minimize overlay are bounded too (#315).
+        # 1 s after an animation of up to 1.2 s, so its limit is 8 s (#315, #481).
+        restore_lines = [ln for ln in logged.splitlines() if "animate restore 0xa" in ln]
+        minimize_lines = [ln for ln in logged.splitlines() if "animate minimize 0xa" in ln]
+        self.assertTrue(restore_lines and restore_lines[0].startswith("TIMEOUT:-k 0.5 8 "), logged)
+        # Capture and the minimize overlay are bounded too (#315, #481).
         self.assertIn("TIMEOUT:-k 0.5 2.5 ", logged)
-        self.assertIn("TIMEOUT:-k 0.5 4 ", logged)
+        self.assertTrue(minimize_lines and minimize_lines[0].startswith("TIMEOUT:-k 0.5 6 "), logged)
         with open(os.path.join(self.mock_dir, "clients.json"), encoding="utf-8") as fh:
             cl = json.load(fh)
         self.assertNotIn("demiarch-minimized", cl[0]["tags"])
@@ -947,7 +948,91 @@ class TestCaptureFixes(unittest.TestCase):
 
 
 
+class TestOverlayPacingAndBackground(unittest.TestCase):
+    """#481: frame-clock pacing and a transparent overlay window."""
+
+    def test_default_duration_is_1000(self):
+        self.assertEqual(ml.DEFAULT_CONFIG["duration_ms"], 1000)
+        self.assertEqual(ml.DEFAULT_CONFIG["curve"], "ease_in_out_cubic")
+
+    def test_frame_clock_time_and_fallback(self):
+        import types
+
+        clock = types.SimpleNamespace(get_frame_time=lambda: 2_500_000)
+        self.assertEqual(ml.frame_clock_seconds(clock), 2.5)
+        for missing in (None, object(), types.SimpleNamespace(get_frame_time=lambda: 0)):
+            before = time.monotonic()
+            now = ml.frame_clock_seconds(missing)
+            self.assertTrue(before <= now <= time.monotonic())
+
+    def test_start_frame_clock_hands_over_the_clock(self):
+        import types
+
+        callbacks = []
+        win = types.SimpleNamespace(add_tick_callback=callbacks.append)
+        holder = [None]
+        seen = []
+        self.assertTrue(ml.start_frame_clock(win, lambda: seen.append(holder[0]) or True, holder))
+        clock = object()
+        self.assertTrue(callbacks[0](win, clock))
+        self.assertEqual(seen, [clock])
+
+        self.assertFalse(ml.start_frame_clock(object(), lambda: True))
+
+        def refuse(_cb):
+            raise RuntimeError("no frame clock")
+
+        self.assertFalse(ml.start_frame_clock(types.SimpleNamespace(add_tick_callback=refuse), lambda: True))
+
+    def test_overlay_uses_frame_clock_before_timer(self):
+        with open(MAGIC_LAMP_PATH, encoding="utf-8") as fh:
+            src = fh.read()
+        self.assertIn("if not start_frame_clock(win, on_tick, frame_clock_holder):\n"
+                      "            GLib.timeout_add(interval_ms, on_tick)", src)
+        tick = src[src.index("def on_tick():"):src.index("def finish_after_final():")]
+        self.assertIn("frame_clock_seconds(frame_clock_holder[0])", tick)
+
+    def test_overlay_window_is_transparent_before_mapping(self):
+        import types
+
+        css = ml.OVERLAY_TRANSPARENT_CSS.decode()
+        self.assertIn("window, window.background { background: transparent; background-color: transparent; "
+                      "background-image: none; box-shadow: none; }", css)
+
+        loaded, applied = [], []
+
+        class Provider:
+            def load_from_data(self, data):
+                loaded.append(data)
+
+        gtk = types.SimpleNamespace(
+            CssProvider=Provider,
+            STYLE_PROVIDER_PRIORITY_APPLICATION=600,
+            StyleContext=types.SimpleNamespace(add_provider_for_screen=lambda *args: applied.append("screen")),
+            StateFlags=types.SimpleNamespace(NORMAL=0),
+        )
+        win = types.SimpleNamespace(get_style_context=lambda: types.SimpleNamespace(
+            add_provider=lambda *args: applied.append("window")))
+        ml.apply_transparent_background(gtk, types.SimpleNamespace(), object(), win)
+        self.assertEqual(loaded, [ml.OVERLAY_TRANSPARENT_CSS])
+        self.assertEqual(applied, ["screen", "window"])
+
+        with open(MAGIC_LAMP_PATH, encoding="utf-8") as fh:
+            src = fh.read()
+        body = src[src.index("def _play_gtk_overlay("):]
+        self.assertLess(body.index("apply_transparent_background(Gtk, Gdk, screen, win)"),
+                        body.index("win.show_all()"))
+
+
 class TestWiringAndDocs(unittest.TestCase):
+    def test_docs_cover_481_followup(self):
+        with open(DOCS_PATH, encoding="utf-8") as fh:
+            docs = fh.read()
+        self.assertIn('"duration_ms": 1000', docs)
+        self.assertNotIn("260", docs)
+        self.assertIn("demiarch-minimize", docs)
+        self.assertIn("xdg_toplevel.set_minimized", docs)
+
     def test_profiles_link_magic_lamp(self):
         for prof in (FLOATING_PROFILE, TILING_PROFILE):
             with open(prof, encoding="utf-8") as fh:
