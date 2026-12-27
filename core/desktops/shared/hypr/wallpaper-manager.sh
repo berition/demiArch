@@ -9,7 +9,9 @@
 #   wallpaper-manager.sh list [DIR]     list wallpapers as:
 #                                       STATUS<TAB>KIND<TAB>ACTIVE<TAB>NAME<TAB>PATH
 #   wallpaper-manager.sh enable FILE    move a library wallpaper into enabled/
-#   wallpaper-manager.sh disable FILE   move an enabled wallpaper back to the library (never deletes)
+#   wallpaper-manager.sh disable FILE   move an enabled wallpaper back to the library, never deleting it;
+#                                       when that leaves none in rotation, show the demiArch
+#                                       default wallpaper (#403)
 #   wallpaper-manager.sh toggle FILE    toggle FILE between enabled/ and the library folder
 #   wallpaper-manager.sh apply FILE     immediately switch to / preview FILE (colors + wallpaper)
 #   wallpaper-manager.sh next [DIR]     switch to the next wallpaper in rotation
@@ -167,6 +169,31 @@ enable_wallpaper() {
   printf '%s\n' "$dest"
 }
 
+# rotation_empty: enabled/ exists (some wallpaper was switched on at least once) but holds no
+# supported wallpaper, so every wallpaper has been switched off.
+rotation_empty() {
+  local f
+  [[ -d $folder/enabled ]] || return 1
+  shopt -s nullglob nocaseglob
+  for f in "$folder/enabled"/*.{png,jpg,jpeg,webp,mp4,mov,webm,mkv}; do
+    if [[ -f $f ]] && media_kind "$f" >/dev/null; then
+      shopt -u nullglob nocaseglob
+      return 1
+    fi
+  done
+  shopt -u nullglob nocaseglob
+  return 0
+}
+
+# restore_default: show the demiArch default wallpaper and take its colors, through
+# wallpaper.sh next, which does exactly that while enabled/ is empty (#403). Nothing changes
+# when the default file is missing.
+restore_default() {
+  local default=${XDG_CONFIG_HOME:-$HOME/.config}/hypr/wallpapers/demiarch-default.jpg
+  [[ -f $default ]] || return 0
+  "$here/wallpaper.sh" next "$folder" >/dev/null 2>&1 || true
+}
+
 disable_wallpaper() {
   local real status base dest
   real=$(resolve_target "$1")
@@ -181,6 +208,9 @@ disable_wallpaper() {
   [[ ! -e $dest ]] || die "cannot disable $base: already exists in $folder"
   mv -- "$real" "$dest" || die "could not move $base out of rotation"
   update_current_if_moved "$real" "$dest"
+  # The last wallpaper in rotation was switched off: fall back to the default dA wallpaper
+  # right away, so the one switched off does not stay on screen (#403).
+  rotation_empty && restore_default
   printf '%s\n' "$dest"
 }
 

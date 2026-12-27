@@ -3,13 +3,16 @@
 # the colors from it, and every program that follows matugen recolors (Hyprland borders, Ghostty,
 # the bar, notifications, the launcher, the Brave Origin toolbar).
 #
-#   wallpaper.sh start        at login: the next wallpaper in rotation (enabled/), or, with none
-#                             in rotation, the active wallpaper and its colors again; with
-#                             nothing recorded yet, a wallpaper from a flat folder, else the
-#                             demiArch default wallpaper and its colors
+#   wallpaper.sh start        at login: the next wallpaper in rotation (enabled/); when every
+#                             wallpaper has been switched off (enabled/ exists but is empty),
+#                             the demiArch default wallpaper and its colors (#403); when no
+#                             wallpaper was ever switched on (no enabled/), the active
+#                             wallpaper again, or, with nothing recorded yet, a wallpaper from
+#                             the flat folder, else the demiArch default wallpaper
 #   wallpaper.sh next [DIR]   show the next wallpaper in rotation (DIR/enabled) and take its
-#                             colors; with none in rotation, show the active wallpaper again
-#                             and take its colors again (Super+Alt+B)
+#                             colors; when every wallpaper has been switched off, the demiArch
+#                             default wallpaper; with no enabled/ folder, the active wallpaper
+#                             again and its colors again (Super+Alt+B)
 #   wallpaper.sh set FILE     show one specific picture or video and take its colors
 #   wallpaper.sh screen       take the colors from a picture of the screen (Super+Alt+C)
 #   wallpaper.sh colors FILE  take the colors from one picture or video
@@ -20,9 +23,11 @@
 # is installed; without it a video shows its first frame). When an enabled/ subfolder exists,
 # rotation picks only from enabled/ so toggled-off wallpapers stay in the library folder without
 # being deleted (managed by wallpaper-manager.sh). Each wallpaper in rotation is shown once before
-# any repeats. Super+Alt+B only uses wallpapers in enabled/; with none there it refreshes the
-# active wallpaper instead (#193). Login (start) picks from the folder itself only when there is
-# no enabled/ folder and no active wallpaper is recorded yet. A different folder:
+# any repeats. Super+Alt+B only uses wallpapers in enabled/. When enabled/ exists but is empty,
+# every wallpaper has been switched off, so the demiArch default wallpaper is shown (#403); with
+# no enabled/ folder it refreshes the active wallpaper instead (#193). Login (start) picks from
+# the folder itself only when there is no enabled/ folder and no active wallpaper is recorded
+# yet. A different folder:
 # wallpaper.sh next /some/folder. The default wallpaper is
 # ~/.config/hypr/wallpapers/demiarch-default.jpg; your own folder is never written to.
 set -uo pipefail
@@ -307,16 +312,32 @@ refresh_active() {
   apply "$file"
 }
 
-# next DIR: Super+Alt+B and the Wallpaper Manager's "Next in Rotation" (#193). Wallpapers in
-# rotation are the ones in DIR/enabled. With one or more there, show the next of them (one
-# re-applies itself). With none there, or no enabled/ folder at all, refresh the active
-# wallpaper and its colors instead of picking a wallpaper that is not in rotation.
+# show_default: the demiArch default wallpaper and its colors, when every wallpaper has been
+# switched off (#403). Without the default file, refresh the active wallpaper as before.
+show_default() {
+  if [[ -f $default ]]; then
+    apply "$default"
+  else
+    refresh_active
+  fi
+}
+
+# next DIR: Super+Alt+B and the Wallpaper Manager's "Next in Rotation" (#193, #403). Wallpapers
+# in rotation are the ones in DIR/enabled. With one or more there, show the next of them (one
+# re-applies itself). When enabled/ exists but holds none, every wallpaper has been switched
+# off, so show the demiArch default wallpaper. With no enabled/ folder at all, no wallpaper was
+# ever switched on: refresh the active wallpaper and its colors instead of picking a wallpaper
+# that is not in rotation.
 next() {
   local dir=${1:-$folder} file
   dir=${dir%/}
   [[ -n $dir ]] || dir=/
-  if [[ -d $dir/enabled ]] && file=$(pick "$dir"); then
-    apply "$file"
+  if [[ -d $dir/enabled ]]; then
+    if file=$(pick "$dir"); then
+      apply "$file"
+    else
+      show_default
+    fi
     return
   fi
   refresh_active
@@ -351,11 +372,14 @@ case ${1:-next} in
     if [[ -d $folder/enabled ]] && file=$(pick "$folder"); then
       # Wallpapers in rotation: the next one.
       apply "$file"
+    elif [[ -d $folder/enabled ]]; then
+      # enabled/ exists but is empty: every wallpaper has been switched off, so show the
+      # demiArch default wallpaper and its colors instead of the one switched off last (#403).
+      show_default
     elif [[ -n $current && -f $current ]]; then
-      # Nothing in rotation, whether enabled/ is empty or was never created (no wallpaper was
-      # ever toggled into rotation): keep the active wallpaper and its colors, like next does
-      # (#193). Without this, a missing enabled/ made pick fall back to the library folder and
-      # replace the chosen wallpaper on every login.
+      # No enabled/ folder (no wallpaper was ever toggled into rotation): keep the active
+      # wallpaper and its colors, like next does (#193). Without this, a missing enabled/ made
+      # pick fall back to the library folder and replace the chosen wallpaper on every login.
       refresh_active
     elif [[ ! -d $folder/enabled ]] && file=$(pick "$folder"); then
       # A flat folder with nothing recorded yet: pick from the folder.
