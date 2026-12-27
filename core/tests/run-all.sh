@@ -46,6 +46,8 @@ standalone=(
   test-demiarch-bar-278
   test-bar-hover-preview-472
   test-bar-border-size-479
+  test-bar-active-pill-anim-494
+  test-tooltip-borders-493
   test-displays-popup-426
   test-demiarch-bar-startup
   test-gtk-updater

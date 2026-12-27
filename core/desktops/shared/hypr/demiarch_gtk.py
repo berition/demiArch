@@ -15,6 +15,7 @@ Hyprland floats and centers the window (rules.lua, "utilities-float").
 Without GTK3 / python-gobject the import raises ImportError; callers fall back gracefully.
 """
 import ctypes
+import json
 import os
 import re
 import stat
@@ -280,6 +281,159 @@ window.demiarch-calendar-overlay {{
 """
 
 
+# ─────────────────────────────────────────────── Tooltip borders (#493) ──
+# Tooltips follow the user's Hyprland border settings: general:border_size (width),
+# decoration:rounding (corner radius) and general:col.active_border (color). User overrides
+# live in ~/.config/demiarch/hyprland-settings.json (Settings -> Hyprland); otherwise the
+# shipped visuals.lua values apply (border_size 3, rounding 7, primary/tertiary gradient).
+
+TOOLTIP_BORDER_SIZE_DEFAULT = 3.0
+TOOLTIP_ROUNDING_DEFAULT = 7.0
+_TOOLTIP_BORDER_KEYS = (
+    "general:border_size",
+    "decoration:rounding",
+    "general:col.active_border",
+)
+
+
+def hyprland_settings_overrides_path():
+    return os.path.join(config_home(), "demiarch", "hyprland-settings.json")
+
+
+def hyprland_visuals_path():
+    installed = os.path.join(config_home(), "hypr", "visuals.lua")
+    if os.path.isfile(installed):
+        return installed
+    return os.path.join(os.path.dirname(os.path.realpath(__file__)), "visuals.lua")
+
+
+def read_hyprland_settings_overrides(path=None):
+    """Saved Hyprland settings overrides as a dict ({} when missing or unreadable)."""
+    try:
+        with open(path or hyprland_settings_overrides_path(), encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError, UnicodeDecodeError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _tooltip_number(value):
+    if isinstance(value, bool) or value is None:
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    if number != number or number in (float("inf"), float("-inf")):
+        return None
+    return number
+
+
+def _visuals_lua_number(section, key, path=None):
+    try:
+        with open(path or hyprland_visuals_path(), encoding="utf-8", errors="replace") as fh:
+            text = fh.read()
+    except OSError:
+        return None
+    block = re.search(r"\b" + section + r"\s*=\s*\{(.*?)\n\s*\}", text, re.S)
+    scope = block.group(1) if block else text
+    match = re.search(r"\b" + key + r"\s*=\s*([0-9]+(?:\.[0-9]+)?)", scope)
+    return float(match.group(1)) if match else None
+
+
+def hyprland_color_to_css(token):
+    """Convert one Hyprland color token (rgba(RRGGBBAA), rgb(), #hex, 0xAARRGGBB) to CSS."""
+    s = str(token or "").strip().lower()
+    rgba = None
+    m = re.fullmatch(r"rgba?\(\s*([0-9a-f]{6}|[0-9a-f]{8})\s*\)", s)
+    if m:
+        rgba = m.group(1)
+    elif re.fullmatch(r"#?[0-9a-f]{6}|#?[0-9a-f]{8}", s):
+        rgba = s.lstrip("#")
+    else:
+        m = re.fullmatch(r"0x([0-9a-f]{8})", s)
+        if m:  # Hyprland 0xAARRGGBB
+            rgba = m.group(1)[2:] + m.group(1)[:2]
+    if rgba is None:
+        return None
+    if len(rgba) == 6 or rgba[6:] == "ff":
+        return "#" + rgba[:6]
+    alpha = int(rgba[6:], 16) / 255.0
+    return "rgba({}, {}, {}, {:.3f})".format(
+        int(rgba[0:2], 16), int(rgba[2:4], 16), int(rgba[4:6], 16), alpha
+    )
+
+
+def active_border_css_color(value):
+    """First color of a saved active_border gradient as CSS, or None when unset/invalid.
+
+    GTK3 cannot draw a gradient border with rounded corners, so a multi-stop gradient uses
+    its first stop. Hyprland gradients read "<color> [<color> ...] [<angle>deg]".
+    """
+    if isinstance(value, dict):
+        colors = value.get("colors")
+        value = colors[0] if isinstance(colors, list) and colors else None
+    if isinstance(value, (list, tuple)):
+        value = value[0] if value else None
+    if not isinstance(value, str):
+        return None
+    for token in value.split():
+        css = hyprland_color_to_css(token)
+        if css is not None:
+            return css
+    return None
+
+
+def _css_px(value):
+    value = max(0.0, float(value))
+    if abs(value - round(value)) < 1e-9:
+        return str(int(round(value)))
+    return ("%.2f" % value).rstrip("0").rstrip(".")
+
+
+def tooltip_border_settings(overrides=None, visuals_path=None, border_size=None, rounding=None):
+    """Tooltip border width, radius and color (None color = follow the theme primary).
+
+    border_size / rounding, when given, replace the resolved Hyprland values (the bar passes
+    its effective values, which already honor bar.json overrides and the live Hyprland ones).
+    """
+    saved = read_hyprland_settings_overrides() if overrides is None else overrides
+    if not isinstance(saved, dict):
+        saved = {}
+    width = _tooltip_number(border_size)
+    if width is None:
+        width = _tooltip_number(saved.get("general:border_size"))
+    if width is None:
+        width = _visuals_lua_number("general", "border_size", visuals_path)
+    if width is None:
+        width = TOOLTIP_BORDER_SIZE_DEFAULT
+    radius = _tooltip_number(rounding)
+    if radius is None:
+        radius = _tooltip_number(saved.get("decoration:rounding"))
+    if radius is None:
+        radius = _visuals_lua_number("decoration", "rounding", visuals_path)
+    if radius is None:
+        radius = TOOLTIP_ROUNDING_DEFAULT
+    color = active_border_css_color(saved.get("general:col.active_border"))
+    return {"border_size": max(0.0, width), "rounding": max(0.0, radius), "color": color}
+
+
+def tooltip_border_css(
+    settings=None, primary="@primary", selectors=("tooltip", "tooltip.background")
+):
+    """CSS rules giving the tooltip selectors the configured border width, radius and color."""
+    s = settings or tooltip_border_settings()
+    color = s.get("color") or primary
+    body = (
+        " {\n"
+        "  border: " + _css_px(s["border_size"]) + "px solid " + color + ";\n"
+        "  border-radius: " + _css_px(s["rounding"]) + "px;\n"
+        "}\n"
+    )
+    # One rule per selector, so each selector (e.g. "tooltip {") stays easy to find.
+    return "".join(selector + body for selector in selectors)
+
+
 _WATCH_EVENTS = {
     Gio.FileMonitorEvent.CHANGED,
     Gio.FileMonitorEvent.CHANGES_DONE_HINT,
@@ -290,6 +444,7 @@ _WATCH_EVENTS = {
 }
 _theme_monitor = None
 _theme_provider = None
+_tooltip_border_monitors = []
 _theme_pending = None
 
 
@@ -316,7 +471,17 @@ def palette(path=None):
 
 
 def stylesheet(colors=None, path=None):
-    return CSS.format(**(colors or palette(path)))
+    colors = colors or palette(path)
+    # Tooltips follow the chosen border settings (#493).
+    tooltips = (
+        "\ntooltip {\n"
+        "  background-color: " + colors["container"] + ";\n"
+        "  color: " + colors["text"] + ";\n"
+        "}\n"
+        + tooltip_border_css(primary=colors["primary"])
+        + "\ntooltip label {\n  color: " + colors["text"] + ";\n}\n"
+    )
+    return CSS.format(**colors) + tooltips
 
 
 def watch_colors(provider, path=None, debounce_ms=50, initial_css=None):
@@ -359,7 +524,41 @@ def watch_colors(provider, path=None, debounce_ms=50, initial_css=None):
 
     monitor.connect("changed", on_changed)
     _theme_monitor = monitor
+    _watch_tooltip_border_sources(on_changed)
     return monitor
+
+
+def _watch_tooltip_border_sources(on_changed):
+    """Reload the stylesheet when the saved Hyprland border settings change (#493).
+
+    Watches the directories holding ~/.config/demiarch/hyprland-settings.json and
+    ~/.config/hypr/visuals.lua, so atomic replacements and files created later are seen.
+    """
+    global _tooltip_border_monitors
+    for mon in _tooltip_border_monitors:
+        mon.cancel()
+    _tooltip_border_monitors = []
+    watched = {
+        os.path.dirname(hyprland_settings_overrides_path()): "hyprland-settings.json",
+        os.path.dirname(os.path.join(config_home(), "hypr", "visuals.lua")): "visuals.lua",
+    }
+    for directory, name in watched.items():
+        try:
+            # Watch the nearest existing parent instead of creating config directories.
+            while not os.path.isdir(directory) and os.path.dirname(directory) != directory:
+                directory = os.path.dirname(directory)
+            mon = Gio.File.new_for_path(directory).monitor_directory(
+                Gio.FileMonitorFlags.WATCH_MOVES, None)
+        except (OSError, GLib.Error):
+            continue
+
+        def handler(_monitor, file, other_file, event_type, _name=name):
+            names = [f.get_basename() for f in (file, other_file) if f is not None]
+            if _name in names:
+                on_changed(_monitor, file, other_file, event_type)
+
+        mon.connect("changed", handler)
+        _tooltip_border_monitors.append(mon)
 
 
 def init(wm_class=APP_CLASS):

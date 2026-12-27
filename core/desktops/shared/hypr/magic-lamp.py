@@ -22,6 +22,8 @@ CLI:
   magic-lamp.py animate <minimize|restore> <address> [--source X,Y,W,H] [--target X,Y,W,H]
                         [--workspace WS] [--monitor NAME] [--image PATH] [--ready-file PATH]
                         [--done-file PATH] [--hold-file PATH] [--hold-timeout-ms MS]
+                        [--hold-settle-ms MS] [--outer-rounding PX] [--rounding-power P]
+                        [--corner-clip L,T,R,B]
                         [--dry-run] [--json]
   magic-lamp.py clear-cache [--address ADDR]
 """
@@ -43,6 +45,11 @@ from dataclasses import dataclass
 
 LAYER_NAMESPACE = "demiarch-magic-lamp"
 HOLD_TIMEOUT_MS = 1000
+# How long a restore overlay keeps its final frame after the live window was revealed.
+HANDOFF_SETTLE_MS = 120
+HANDOFF_MIN_FRAMES = 3
+HANDOFF_SETTLE_SLACK_S = 0.15
+HANDOFF_SETTLE_MAX_MS = 1000
 ADDR_RE = re.compile(r"^0x[0-9a-fA-F]+$")
 
 VALID_CURVES = (
@@ -58,13 +65,14 @@ DEFAULT_CONFIG = {
     "enabled": True,
     "duration_ms": 1000,
     "fps": 60,
-    "slices": 32,
+    "slices": 48,
     "curve": "ease_in_out_cubic",
     "style": "funnel",
     "edge": "auto",
     "capture_timeout_ms": 1000,
     "cache_frames": True,
     "respect_hyprland_animations": True,
+    "borders": True,
 }
 
 CONFIG_SCHEMA = {
@@ -78,6 +86,7 @@ CONFIG_SCHEMA = {
     "capture_timeout_ms": ("int", (50, 2000)),
     "cache_frames": ("bool", None),
     "respect_hyprland_animations": ("bool", None),
+    "borders": ("bool", None),
 }
 
 
@@ -413,15 +422,35 @@ def infer_edge(source, target, bounds=None):
     return "right" if dx >= 0.0 else "left"
 
 
+def _smootherstep(u):
+    u = _clamp01(u)
+    return u * u * u * (u * (u * 6.0 - 15.0) + 10.0)
+
+
 def _funnel_profile(u, style):
     u = _clamp01(u)
     if style == "funnel":
-        return _smoothstep(u)
+        return _smootherstep(u)
     if style == "taper":
         return u
     if style == "suction":
         return u ** 0.55
     raise ValueError(f"unknown style: {style}")
+
+
+# Funnel phases on the minimize timeline (#495). The pinch phase forms the funnel and pulls
+# the edge nearest the dock onto it; the pour phase then slides the rest of the window
+# through that funnel. Each phase applies the configured curve once.
+PINCH_END = 0.32
+POUR_START = 0.10
+
+
+def funnel_phases(timeline, curve="ease_in_out_cubic"):
+    """Return (pinch, pour) in [0, 1] for a point on the minimize timeline."""
+    timeline = _clamp01(timeline)
+    pinch = ease(timeline / PINCH_END, curve)
+    pour = ease((timeline - POUR_START) / (1.0 - POUR_START), curve)
+    return pinch, pour
 
 
 def compute_funnel_frame(
@@ -430,13 +459,17 @@ def compute_funnel_frame(
     progress,
     *,
     direction="minimize",
-    slices=32,
+    slices=48,
     curve="ease_in_out_cubic",
     style="funnel",
     edge="auto",
     bounds=None,
 ):
     """Compute warped source->destination strip geometry for one animation frame.
+
+    The funnel envelope is fixed in screen space between the window's far edge and the
+    dock target, so strips narrow as they travel into it and the silhouette stays anchored
+    to the target (#495).
 
     Returns a dict with:
       direction, progress, effective_progress, edge, alpha, slices
@@ -449,6 +482,8 @@ def compute_funnel_frame(
         raise ValueError("source rect must be valid")
     if not target.is_valid():
         raise ValueError("target rect must be valid")
+    if style not in VALID_STYLES:
+        raise ValueError(f"unknown style: {style}")
     n = max(1, int(slices))
 
     raw_p = _clamp01(progress)
@@ -459,91 +494,60 @@ def compute_funnel_frame(
     if resolved_edge not in ("bottom", "top", "left", "right"):
         raise ValueError(f"invalid edge: {resolved_edge!r}")
 
-    near_t = _smoothstep(min(1.0, eff_p / 0.55)) if eff_p < 0.55 else 1.0
-    slide_raw = _clamp01((eff_p - 0.15) / 0.85)
-    far_t = _smoothstep(slide_raw)
-    pinch = min(1.0, eff_p * 1.65)
-    collapse = slide_raw ** 1.4
+    timeline = raw_p if direction == "minimize" else (1.0 - raw_p)
+    pinch, pour = funnel_phases(timeline, curve)
+
+    vertical = resolved_edge in ("bottom", "top")
+    forward = resolved_edge in ("bottom", "right")
+    if vertical:
+        s0, s1, t0, t1 = source.y, source.bottom, target.y, target.bottom
+        c0, c1, d0, d1 = source.x, source.right, target.x, target.right
+    else:
+        s0, s1, t0, t1 = source.x, source.right, target.x, target.right
+        c0, c1, d0, d1 = source.y, source.bottom, target.y, target.bottom
+
+    # Work in a frame where "along" grows toward the dock.
+    far_s, near_s = (s0, s1) if forward else (-s1, -s0)
+    far_t, near_t = (t0, t1) if forward else (-t1, -t0)
+
+    far = _lerp(far_s, far_t, pour)
+    near = _lerp(near_s, near_t, pinch)
+    if near < far:
+        near = far
+
+    # The envelope runs from the window's far edge to where the dock target begins.
+    env_start = far_s
+    env_end = far_t if far_t > far_s + 1.0 else max(near_t, far_s + 1.0)
+    env_span = env_end - env_start
 
     slice_list = []
-
-    if resolved_edge == "bottom":
-        y_near = _lerp(source.bottom, target.bottom, near_t)
-        y_far = _lerp(source.y, target.y, far_t)
-        if y_near < y_far:
-            y_near = y_far
-        for i in range(n):
-            u0 = i / n
-            u1 = (i + 1) / n
-            u_mid = (i + 0.5) / n
-            k_base = _funnel_profile(u_mid, style) * pinch
-            k = k_base + (1.0 - k_base) * collapse
-            dx0 = _lerp(source.x, target.x, k)
-            dx1 = _lerp(source.right, target.right, k)
-            dy0 = _lerp(y_far, y_near, u0)
-            dy1 = _lerp(y_far, y_near, u1)
-            dst = Rect(dx0, dy0, max(0.0, dx1 - dx0), max(0.0, dy1 - dy0)).clamp(bounds)
+    for i in range(n):
+        u0 = i / n
+        u1 = (i + 1) / n
+        a0 = u0 if forward else 1.0 - u1
+        a1 = u1 if forward else 1.0 - u0
+        p0 = _lerp(far, near, a0)
+        p1 = _lerp(far, near, a1)
+        mid = (p0 + p1) * 0.5
+        k = _funnel_profile((mid - env_start) / env_span, style) * pinch
+        # Close any remainder as the pour finishes, in case the envelope ends past the target.
+        if pour > 0.0 and env_end > far_t:
+            k = k + (1.0 - k) * (pour ** 2)
+        if timeline >= 1.0:
+            k = 1.0
+        q0 = _lerp(c0, d0, k)
+        q1 = _lerp(c1, d1, k)
+        lo, hi = (p0, p1) if forward else (-p1, -p0)
+        if vertical:
+            dst = Rect(q0, lo, max(0.0, q1 - q0), max(0.0, hi - lo)).clamp(bounds)
             src = (0.0, u0 * source.h, source.w, (u1 - u0) * source.h)
-            slice_list.append({"index": i, "src": src, "dst": (dst.x, dst.y, dst.w, dst.h)})
-
-    elif resolved_edge == "top":
-        y_near = _lerp(source.y, target.y, near_t)
-        y_far = _lerp(source.bottom, target.bottom, far_t)
-        if y_far < y_near:
-            y_far = y_near
-        for i in range(n):
-            v0 = i / n
-            v1 = (i + 1) / n
-            u_mid = 1.0 - (i + 0.5) / n
-            k_base = _funnel_profile(u_mid, style) * pinch
-            k = k_base + (1.0 - k_base) * collapse
-            dx0 = _lerp(source.x, target.x, k)
-            dx1 = _lerp(source.right, target.right, k)
-            dy0 = _lerp(y_near, y_far, v0)
-            dy1 = _lerp(y_near, y_far, v1)
-            dst = Rect(dx0, dy0, max(0.0, dx1 - dx0), max(0.0, dy1 - dy0)).clamp(bounds)
-            src = (0.0, v0 * source.h, source.w, (v1 - v0) * source.h)
-            slice_list.append({"index": i, "src": src, "dst": (dst.x, dst.y, dst.w, dst.h)})
-
-    elif resolved_edge == "right":
-        x_near = _lerp(source.right, target.right, near_t)
-        x_far = _lerp(source.x, target.x, far_t)
-        if x_near < x_far:
-            x_near = x_far
-        for i in range(n):
-            u0 = i / n
-            u1 = (i + 1) / n
-            u_mid = (i + 0.5) / n
-            k_base = _funnel_profile(u_mid, style) * pinch
-            k = k_base + (1.0 - k_base) * collapse
-            dx0 = _lerp(x_far, x_near, u0)
-            dx1 = _lerp(x_far, x_near, u1)
-            dy0 = _lerp(source.y, target.y, k)
-            dy1 = _lerp(source.bottom, target.bottom, k)
-            dst = Rect(dx0, dy0, max(0.0, dx1 - dx0), max(0.0, dy1 - dy0)).clamp(bounds)
+        else:
+            dst = Rect(lo, q0, max(0.0, hi - lo), max(0.0, q1 - q0)).clamp(bounds)
             src = (u0 * source.w, 0.0, (u1 - u0) * source.w, source.h)
-            slice_list.append({"index": i, "src": src, "dst": (dst.x, dst.y, dst.w, dst.h)})
+        slice_list.append({"index": i, "src": src, "dst": (dst.x, dst.y, dst.w, dst.h)})
 
-    else:  # left
-        x_near = _lerp(source.x, target.x, near_t)
-        x_far = _lerp(source.right, target.right, far_t)
-        if x_far < x_near:
-            x_far = x_near
-        for i in range(n):
-            v0 = i / n
-            v1 = (i + 1) / n
-            u_mid = 1.0 - (i + 0.5) / n
-            k_base = _funnel_profile(u_mid, style) * pinch
-            k = k_base + (1.0 - k_base) * collapse
-            dx0 = _lerp(x_near, x_far, v0)
-            dx1 = _lerp(x_near, x_far, v1)
-            dy0 = _lerp(source.y, target.y, k)
-            dy1 = _lerp(source.bottom, target.bottom, k)
-            dst = Rect(dx0, dy0, max(0.0, dx1 - dx0), max(0.0, dy1 - dy0)).clamp(bounds)
-            src = (v0 * source.w, 0.0, (v1 - v0) * source.w, source.h)
-            slice_list.append({"index": i, "src": src, "dst": (dst.x, dst.y, dst.w, dst.h)})
-
-    alpha = 1.0 if eff_p <= 0.88 else max(0.0, (1.0 - eff_p) / 0.12)
+    fade_p = ease(timeline, curve)
+    alpha = 1.0 if fade_p <= 0.88 else max(0.0, (1.0 - fade_p) / 0.12)
 
     return {
         "direction": direction,
@@ -1022,6 +1026,147 @@ def _preload_layer_shell():
     return False
 
 
+# ── Restore Handoff Settle (#495) ──────────────────────────────────────────────────────────
+
+
+def clamp_hold_settle_ms(value):
+    try:
+        ms = int(value)
+    except (TypeError, ValueError):
+        return HANDOFF_SETTLE_MS
+    return max(0, min(HANDOFF_SETTLE_MAX_MS, ms))
+
+
+class HoldSettle:
+    """Decide when a restore overlay may drop its held final frame.
+
+    While waiting for the hold file the overlay stays up until the hold deadline. Once the
+    hold file appears, the final frame stays for settle_ms more (and at least
+    HANDOFF_MIN_FRAMES ticks), so the compositor has composited the revealed window
+    underneath before the overlay goes away.
+    """
+
+    def __init__(self, deadline, settle_ms=HANDOFF_SETTLE_MS, min_frames=HANDOFF_MIN_FRAMES):
+        self.deadline = float(deadline)
+        self.settle_s = clamp_hold_settle_ms(settle_ms) / 1000.0
+        self.min_frames = max(0, int(min_frames))
+        self.released_at = None
+        self.frames = 0
+
+    @property
+    def settling(self):
+        return self.released_at is not None
+
+    def step(self, now, released):
+        """Advance one tick. Returns True when the overlay should close."""
+        if self.released_at is None:
+            if released:
+                if self.settle_s <= 0.0:
+                    return True
+                self.released_at = now
+                self.frames = 0
+                return False
+            return now >= self.deadline
+        self.frames += 1
+        elapsed = now - self.released_at
+        if elapsed >= self.settle_s + HANDOFF_SETTLE_SLACK_S:
+            return True
+        return elapsed >= self.settle_s and self.frames >= self.min_frames
+
+
+# ── Rounded-Corner Mask (#495) ─────────────────────────────────────────────────────────────
+
+
+def parse_insets(text):
+    """Parse L,T,R,B non-negative insets."""
+    if not text:
+        return (0.0, 0.0, 0.0, 0.0)
+    parts = [p.strip() for p in str(text).split(",")]
+    if len(parts) != 4:
+        raise ValueError(f"insets must be L,T,R,B, got {text!r}")
+    vals = tuple(float(p) for p in parts)
+    if any((not math.isfinite(v)) or v < 0.0 for v in vals):
+        raise ValueError(f"insets must be non-negative, got {text!r}")
+    return vals
+
+
+def corner_mask_outline(width, height, radius, power=2.0, clip=(0.0, 0.0, 0.0, 0.0), steps=24):
+    """Outline of a superellipse-cornered rectangle in surface pixels.
+
+    clip is how far the window's true outer rectangle extends past each side of the surface
+    (because the capture was clamped to the monitor), so a corner cut off by the monitor
+    edge is not rounded at the cut.
+    """
+    left, top, right, bottom = clip
+    x0, y0 = -left, -top
+    x1, y1 = width + right, height + bottom
+    r = max(0.0, min(float(radius), (x1 - x0) * 0.5, (y1 - y0) * 0.5))
+    if r <= 0.0:
+        return [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+    p = max(1.0, min(10.0, float(power) if power else 2.0))
+    e = 2.0 / p
+    n = max(4, int(steps))
+    pts = []
+    corners = (
+        (x1 - r, y0 + r, -math.pi / 2),
+        (x1 - r, y1 - r, 0.0),
+        (x0 + r, y1 - r, math.pi / 2),
+        (x0 + r, y0 + r, math.pi),
+    )
+    for cx, cy, start in corners:
+        for i in range(n + 1):
+            a = start + (math.pi / 2) * i / n
+            c, s = math.cos(a), math.sin(a)
+            px = cx + r * math.copysign(abs(c) ** e, c)
+            py = cy + r * math.copysign(abs(s) ** e, s)
+            pts.append((px, py))
+    return pts
+
+
+def mask_rounded_surface(cairo, surface, radius, power=2.0, clip=(0.0, 0.0, 0.0, 0.0), scale=(1.0, 1.0)):
+    """Return a copy of surface with everything outside its rounded corners transparent.
+
+    radius and clip are in logical pixels; scale converts them to surface pixels. The mask
+    is baked into the source once, so every warped strip carries the transparent corners.
+    """
+    if not radius or radius <= 0.0:
+        return surface
+    w, h = surface.get_width(), surface.get_height()
+    sx, sy = scale
+    s = (sx + sy) * 0.5
+    left, top, right, bottom = clip
+    outline = corner_mask_outline(
+        w, h, radius * s, power, (left * sx, top * sy, right * sx, bottom * sy)
+    )
+    masked = cairo.ImageSurface(cairo.FORMAT_ARGB32, w, h)
+    ctx = cairo.Context(masked)
+    ctx.move_to(*outline[0])
+    for pt in outline[1:]:
+        ctx.line_to(*pt)
+    ctx.close_path()
+    ctx.set_source_surface(surface, 0, 0)
+    ctx.fill()
+    masked.flush()
+    return masked
+
+
+def resolve_corner_mask(cfg, args):
+    """Corner mask requested on the command line, or None when borders are off or square."""
+    if not cfg.get("borders", True):
+        return None
+    try:
+        radius = float(getattr(args, "outer_rounding", 0.0) or 0.0)
+        power = float(getattr(args, "rounding_power", 2.0) or 2.0)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(radius) or radius <= 0.0:
+        return None
+    if not math.isfinite(power) or power <= 0.0:
+        power = 2.0
+    clip = parse_insets(getattr(args, "corner_clip", None))
+    return {"outer_rounding": radius, "rounding_power": power, "clip": clip}
+
+
 def play_gtk_overlay(
     address,
     direction,
@@ -1036,6 +1181,8 @@ def play_gtk_overlay(
     done_file=None,
     hold_file=None,
     hold_timeout_ms=HOLD_TIMEOUT_MS,
+    hold_settle_ms=HANDOFF_SETTLE_MS,
+    corner_mask=None,
 ):
     """Play the funnel animation on a transparent, click-through gtk-layer-shell overlay."""
     try:
@@ -1052,6 +1199,8 @@ def play_gtk_overlay(
             done_file=done_file,
             hold_file=hold_file,
             hold_timeout_ms=hold_timeout_ms,
+            hold_settle_ms=hold_settle_ms,
+            corner_mask=corner_mask,
         )
     except Exception as exc:  # never let an overlay error escape as a traceback
         ok, reason = False, f"overlay_error:{exc}"
@@ -1174,6 +1323,8 @@ def _play_gtk_overlay(
     done_file=None,
     hold_file=None,
     hold_timeout_ms=HOLD_TIMEOUT_MS,
+    hold_settle_ms=HANDOFF_SETTLE_MS,
+    corner_mask=None,
 ):
     if not os.environ.get("WAYLAND_DISPLAY"):
         return False, "no_wayland_display"
@@ -1236,6 +1387,19 @@ def _play_gtk_overlay(
     scale_x = img_w / max(1.0, local_src.w)
     scale_y = img_h / max(1.0, local_src.h)
 
+    if corner_mask and cfg.get("borders", True):
+        try:
+            surface = mask_rounded_surface(
+                cairo,
+                surface,
+                corner_mask.get("outer_rounding", 0.0),
+                corner_mask.get("rounding_power", 2.0),
+                corner_mask.get("clip", (0.0, 0.0, 0.0, 0.0)),
+                (scale_x, scale_y),
+            )
+        except Exception as exc:
+            log_diagnostic("warning", f"corner mask skipped: {exc}")
+
     cancel_active_animation(address)
     register_active_animation(address)
 
@@ -1250,8 +1414,10 @@ def _play_gtk_overlay(
     }
     duration_s = max(0.05, float(cfg["duration_ms"]) / 1000.0)
     watchdog_s = overlay_watchdog_seconds(cfg)
+    settle_ms = clamp_hold_settle_ms(hold_settle_ms)
     if hold_file:
         watchdog_s += max(0.05, float(hold_timeout_ms) / 1000.0)
+        watchdog_s += settle_ms / 1000.0 + HANDOFF_SETTLE_SLACK_S
     prev_handlers = {}
 
     def destroy_window():
@@ -1332,6 +1498,7 @@ def _play_gtk_overlay(
         start_time = [time.monotonic()]
         frame_clock_holder = [None]
         hold_deadline = [0.0]
+        hold_settle = [None]
         current_frame = [
             compute_funnel_frame(
                 local_src,
@@ -1448,15 +1615,25 @@ def _play_gtk_overlay(
             # (hold_file appears) or the hold times out, so there is no gap between them.
             state["holding"] = True
             hold_deadline[0] = time.monotonic() + max(0.05, float(hold_timeout_ms) / 1000.0)
+            hold_settle[0] = HoldSettle(hold_deadline[0], settle_ms)
             GLib.timeout_add(15, on_hold_tick)
             return False
 
         def on_hold_tick():
             if state["finished"]:
                 return False
-            if os.path.exists(hold_file) or time.monotonic() >= hold_deadline[0]:
+            # After the live window is revealed, keep the final unwarped frame (t = 1.0) on
+            # screen for a short settle window, so Hyprland has composited that window with
+            # no_anim and full opacity before the overlay disappears (#495).
+            settle = hold_settle[0]
+            if settle.step(time.monotonic(), os.path.exists(hold_file)):
                 quit_loop()
                 return False
+            if settle.settling and win is not None:
+                try:
+                    win.queue_draw()
+                except Exception:
+                    pass
             return True
 
         def on_watchdog():
@@ -1880,6 +2057,7 @@ def build_status(cfg):
         "capture_timeout_ms": cfg["capture_timeout_ms"],
         "cache_frames": cfg["cache_frames"],
         "respect_hyprland_animations": cfg["respect_hyprland_animations"],
+        "borders": cfg.get("borders", True),
         "capture_backend": detect_capture_backend(),
         "geometry_available": geom is not None and (geom_windows > 0 or geom_workspaces > 0),
         "geometry_windows": geom_windows,
@@ -1905,7 +2083,7 @@ def cmd_status(args):
     )
     print(
         f"capture:    backend={st['capture_backend']} timeout={st['capture_timeout_ms']}ms "
-        f"cached_frames={st['cached_frames']}"
+        f"cached_frames={st['cached_frames']} borders={'on' if st['borders'] else 'off'}"
     )
     print(
         f"geometry:   {'ready' if st['geometry_available'] else 'unavailable'} "
@@ -2078,6 +2256,7 @@ def cmd_animate(args):
     try:
         src = parse_rect(args.source) if args.source else None
         tgt = parse_rect(args.target) if args.target else None
+        corner_mask = resolve_corner_mask(cfg, args)
     except ValueError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
@@ -2145,6 +2324,8 @@ def cmd_animate(args):
             "source": plan["source"].to_dict(),
             "target": plan["target"].to_dict(),
             "image_available": bool(plan["image_path"]),
+            "corner_mask": corner_mask,
+            "hold_settle_ms": clamp_hold_settle_ms(getattr(args, "hold_settle_ms", HANDOFF_SETTLE_MS)),
             "samples": samples,
         }
         record_last_action(
@@ -2209,6 +2390,8 @@ def cmd_animate(args):
         done_file=getattr(args, "done_file", None),
         hold_file=getattr(args, "hold_file", None),
         hold_timeout_ms=getattr(args, "hold_timeout_ms", None) or HOLD_TIMEOUT_MS,
+        hold_settle_ms=clamp_hold_settle_ms(getattr(args, "hold_settle_ms", HANDOFF_SETTLE_MS)),
+        corner_mask=corner_mask,
     )
     if played and plan["direction"] == "restore" and not cfg.get("cache_frames", True):
         clear_frame_cache(address=plan["address"])
@@ -2304,6 +2487,28 @@ def build_parser():
         type=int,
         default=HOLD_TIMEOUT_MS,
         help="Maximum time to keep the final frame while waiting for --hold-file",
+    )
+    p_anim.add_argument(
+        "--hold-settle-ms",
+        type=int,
+        default=HANDOFF_SETTLE_MS,
+        help="Time to keep the final frame after --hold-file appears (0..1000)",
+    )
+    p_anim.add_argument(
+        "--outer-rounding",
+        type=float,
+        default=0.0,
+        help="Outer corner radius of the captured window in logical pixels; 0 disables masking",
+    )
+    p_anim.add_argument(
+        "--rounding-power",
+        type=float,
+        default=2.0,
+        help="Superellipse exponent of the rounded corners (decoration:rounding_power)",
+    )
+    p_anim.add_argument(
+        "--corner-clip",
+        help="L,T,R,B logical pixels of the window's outer rect cut off by the monitor edge",
     )
     p_anim.add_argument("--dry-run", action="store_true", help="Compute funnel frames without GUI")
     p_anim.add_argument("--json", action="store_true", help="Output JSON")

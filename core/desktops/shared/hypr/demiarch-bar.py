@@ -805,6 +805,64 @@ def hex_to_rgba(color_str, alpha=1.0):
     return (0.075, 0.075, 0.094, float(alpha))
 
 
+
+def _import_demiarch_gtk():
+    """Import the shared demiarch_gtk helpers (tooltip borders, #493), or None."""
+    try:
+        import demiarch_gtk
+
+        return demiarch_gtk
+    except Exception:
+        return None
+
+
+def bar_tooltip_border_settings(cfg=None):
+    """Border settings for bar tooltips and the taskbar hover preview (#493).
+
+    Width and radius are the bar's effective border_size and rounding, which follow
+    Hyprland's general:border_size and decoration:rounding unless bar.json overrides them.
+    The color is a saved general:col.active_border override (first gradient stop), or None
+    to use the theme @primary.
+    """
+    cfg = cfg or {}
+    dg = _import_demiarch_gtk()
+    if dg is not None and hasattr(dg, "tooltip_border_settings"):
+        return dg.tooltip_border_settings(
+            border_size=cfg.get("border_size", BORDER_SIZE),
+            rounding=cfg.get("rounding", SUPER_ROUNDING),
+        )
+    try:
+        width = max(0.0, float(cfg.get("border_size", BORDER_SIZE)))
+    except (TypeError, ValueError):
+        width = BORDER_SIZE
+    try:
+        radius = max(0.0, float(cfg.get("rounding", SUPER_ROUNDING)))
+    except (TypeError, ValueError):
+        radius = SUPER_ROUNDING
+    return {"border_size": width, "rounding": radius, "color": None}
+
+
+def _tooltip_border_css(settings, selectors):
+    dg = _import_demiarch_gtk()
+    if dg is not None and hasattr(dg, "tooltip_border_css"):
+        return dg.tooltip_border_css(settings, selectors=selectors).rstrip("\n")
+
+    def px(value):
+        value = max(0.0, float(value))
+        if abs(value - round(value)) < 1e-9:
+            return str(int(round(value)))
+        return ("%.2f" % value).rstrip("0").rstrip(".")
+
+    color = settings.get("color") or "@primary"
+    body = (
+        " {\n"
+        "  border: " + px(settings["border_size"]) + "px solid " + color + ";\n"
+        "  border-radius: " + px(settings["rounding"]) + "px;\n"
+        "}\n"
+    )
+    return "".join(selector + body for selector in selectors).rstrip("\n")
+
+
 def build_bar_css(palette, cfg=None):
     """Generate GTK3 CSS matching Waybar styling with concentric inner card corners."""
     p = dict(DEFAULT_PALETTE)
@@ -812,6 +870,9 @@ def build_bar_css(palette, cfg=None):
     rounding = (cfg or {}).get("rounding", SUPER_ROUNDING)
     r_big, r_grp, r_ws = concentric_inner_card_radii(rounding)
     ws_group_pad = workspace_group_padding(cfg)
+    tooltip_settings = bar_tooltip_border_settings(cfg)
+    tooltip_borders = _tooltip_border_css(tooltip_settings, ("tooltip", "tooltip.background"))
+    preview_borders = _tooltip_border_css(tooltip_settings, ("window.demiarch-preview-window",))
     return f"""
 @define-color surface {p['surface']};
 @define-color container {p['container']};
@@ -839,9 +900,14 @@ window.demiarch-bar-window {{
 tooltip {{
   background-color: @container;
   color: @text;
-  border: 1px solid @primary;
-  border-radius: 8px;
 }}
+
+tooltip.background {{
+  background-color: @container;
+  color: @text;
+}}
+
+{tooltip_borders}
 
 tooltip label {{
   color: @text;
@@ -1246,9 +1312,9 @@ button.demiarch-tray-menu-item:disabled label {{
 window.demiarch-preview-window {{
   background-color: alpha(@surface, 0.96);
   color: @text;
-  border: 1px solid alpha(@primary, 0.75);
-  border-radius: 6px;
 }}
+
+{preview_borders}
 
 .demiarch-preview-box {{
   padding: 8px 12px;
@@ -2033,6 +2099,73 @@ class TaskbarCardAnim:
             or self.width_factor != target_w
             or self.opacity != target_o
         )
+
+
+# Active window title card sizing animation (#494). The bar's hover tooltips and the taskbar
+# hover preview have no sizing animation, so the title card reuses the exponential easing of
+# the taskbar card transitions (TaskbarCardAnim): each frame moves a fraction
+# 1 - exp(-dt * speed) of the remaining distance, and retargets from the current width.
+TITLE_PILL_ANIM_SPEED = 10.0
+TITLE_PILL_ANIM_FRAME_MS = 16
+TITLE_PILL_SNAP_PX = 0.5
+
+
+class TitlePillWidthAnim:
+    """Width animation state for the active window title card (#494)."""
+
+    def __init__(self, speed=TITLE_PILL_ANIM_SPEED):
+        self.speed = float(speed)
+        self.current = 0.0
+        self.target = 0.0
+        self.running = False
+        self.initialized = False
+
+    def snap_to(self, width):
+        """Jump to width without animating."""
+        width = max(0.0, float(width))
+        self.current = width
+        self.target = width
+        self.running = False
+        self.initialized = True
+
+    def set_target(self, width, animate=True):
+        """Aim at width from the current width. Returns True while an animation should run."""
+        width = max(0.0, float(width))
+        if not self.initialized or not animate:
+            self.snap_to(width)
+            return False
+        self.target = width
+        if abs(self.current - self.target) <= TITLE_PILL_SNAP_PX:
+            self.current = self.target
+            self.running = False
+            return False
+        self.running = True
+        return True
+
+    def step(self, dt_sec):
+        """Advance toward the target. Returns True while still animating."""
+        if not self.running:
+            return False
+        t = 1.0 - math.exp(-max(0.0, float(dt_sec)) * self.speed)
+        self.current += (self.target - self.current) * t
+        if abs(self.current - self.target) <= TITLE_PILL_SNAP_PX:
+            self.current = self.target
+            self.running = False
+        return self.running
+
+
+def title_pill_animations_enabled(settings=None):
+    """Whether GTK animations are enabled (gtk-enable-animations); True when unknown."""
+    try:
+        if settings is None:
+            from gi.repository import Gtk
+
+            settings = Gtk.Settings.get_default()
+        if settings is None:
+            return True
+        return bool(settings.get_property("gtk-enable-animations"))
+    except Exception:
+        return True
 
 
 class TaskbarTransitionState:
@@ -4183,6 +4316,43 @@ def run_bar_daemon():
     os.makedirs(bar_runtime_dir(), exist_ok=True)
     _atomic_write_text(pid_file_path(), f"{os.getpid()}\n")
 
+    class TitleClip(Gtk.ScrolledWindow):
+        """Clips the active title label to the animated card width without ellipsizing (#494)."""
+
+        def __init__(self):
+            super().__init__()
+            self.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.NEVER)
+            self.set_shadow_type(Gtk.ShadowType.NONE)
+            self.set_propagate_natural_width(True)
+            self.set_propagate_natural_height(True)
+
+        def do_get_preferred_width(self):
+            _minimum, natural = Gtk.ScrolledWindow.do_get_preferred_width(self)
+            return 0, natural
+
+        def do_get_preferred_width_for_height(self, height):
+            _minimum, natural = Gtk.ScrolledWindow.do_get_preferred_width_for_height(self, height)
+            return 0, natural
+
+    class TitlePillBox(Gtk.Box):
+        """Active window title card whose width is driven while it expands or contracts (#494)."""
+
+        def __init__(self):
+            super().__init__(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
+            self.anim_width = None
+
+        def do_get_preferred_width(self):
+            minimum, natural = Gtk.Box.do_get_preferred_width(self)
+            if self.anim_width is None:
+                # Report the natural width as the minimum too, like the plain label did
+                # before it sat in a clip container whose minimum is small (#494).
+                return natural, natural
+            width = max(0, int(round(self.anim_width)))
+            return width, width
+
+        def do_get_preferred_width_for_height(self, height):
+            return self.do_get_preferred_width()
+
     class PillFrame(Gtk.EventBox):
         """One edge-anchored pill rendered with Cairo superellipse borders."""
 
@@ -5468,14 +5638,20 @@ def run_bar_daemon():
             )
             left_pill.inner.pack_start(settings_btn, False, False, 0)
 
-            title_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
+            title_box = TitlePillBox()
             title_box.get_style_context().add_class("demiarch-grad-card")
             title_box.get_style_context().add_class("demiarch-top-left-card")
             title_box.get_style_context().add_class("demiarch-title-card")
             title_lbl = Gtk.Label(label="")
             title_lbl.set_ellipsize(3)
             title_lbl.set_max_width_chars(MAX_TITLE_LEN)
-            title_box.pack_start(title_lbl, False, False, 0)
+            # The clip keeps the label at its full width and cuts it off at the card edge
+            # while the card width animates (#494).
+            title_clip = TitleClip()
+            title_clip.add(title_lbl)
+            title_box.pack_start(title_clip, True, True, 0)
+            title_box._title_clip = title_clip
+            title_box._title_label = title_lbl
             title_box.set_no_show_all(True)
             title_box.set_visible(False)
             left_pill.inner.pack_start(title_box, False, False, 0)
@@ -5857,11 +6033,8 @@ def run_bar_daemon():
             for top_w, _bot_w in self.windows_by_monitor.pairs():
                 if not (top_w and hasattr(top_w, "_widgets")):
                     continue
-                top_w._widgets["title"].set_text(title)
                 title_box = top_w._widgets["title_box"]
-                title_box.set_visible(bool(title))
-                if title:
-                    top_w._widgets["title"].show()
+                self._set_title_pill(top_w, title)
                 menu_box = top_w._widgets["menu_box"]
                 for child in list(menu_box.get_children()):
                     menu_box.remove(child)
@@ -5885,12 +6058,169 @@ def run_bar_daemon():
                     menu_btns.append(btn)
                 menu_box.set_visible(bool(appmenu_slots))
                 visible_top_left = [top_w._widgets["settings"]]
-                if title:
+                # A card collapsing to an empty title stays visible until it finishes (#494).
+                if title_box.get_visible():
                     visible_top_left.append(title_box)
                 visible_top_left.extend(menu_btns)
                 self._update_card_position_classes(visible_top_left)
                 if top_w.get_visible():
                     self._schedule_input_shape(top_w)
+
+        @staticmethod
+        def _title_pill_floor(pill):
+            """Narrowest width the title card can take without negative content (#494).
+
+            Below its horizontal padding plus border GTK warns about a negative content
+            width, so a collapse to an empty title stops here and then hides the card.
+            """
+            try:
+                ctx = pill.get_style_context()
+                state = ctx.get_state()
+                pad = ctx.get_padding(state)
+                border = ctx.get_border(state)
+                floor = pad.left + pad.right + border.left + border.right
+            except Exception:
+                floor = 20
+            return float(max(1, floor))
+
+        def _title_pill_natural_width(self, pill):
+            """Settled width of the title card for its current label text."""
+            label = pill._title_label
+            saved_anim = pill.anim_width
+            saved_ellipsize = label.get_ellipsize()
+            pill.anim_width = None
+            label.set_ellipsize(3)
+            try:
+                _minimum, natural = pill.get_preferred_width()
+            finally:
+                label.set_ellipsize(saved_ellipsize)
+                pill.anim_width = saved_anim
+            return float(natural)
+
+        def _apply_title_pill_width(self, pill, width):
+            floor = self._title_pill_floor(pill)
+            pill.anim_width = max(floor, float(width))
+            pill._title_label.set_ellipsize(0)
+            pill.queue_resize()
+
+        def _stop_title_pill_timer(self, pill):
+            timer_id = getattr(pill, "_title_anim_timer", 0)
+            if timer_id:
+                try:
+                    GLib.source_remove(timer_id)
+                except Exception:
+                    pass
+            pill._title_anim_timer = 0
+
+        def _ensure_title_pill_timer(self, pill):
+            if not getattr(pill, "_title_anim_timer", 0):
+                pill._title_anim_last_ts = time.monotonic()
+                pill._title_anim_timer = GLib.timeout_add(
+                    TITLE_PILL_ANIM_FRAME_MS, self._tick_title_pill, pill
+                )
+
+        def _settle_title_pill(self, pill):
+            """Finish the title card at its target: natural width, or hidden when empty."""
+            label = pill._title_label
+            pill.anim_width = None
+            label.set_ellipsize(3)
+            if getattr(pill, "_title_target_empty", False):
+                pill.set_visible(False)
+                label.set_text("")
+                if pill._title_anim.initialized:
+                    pill._title_anim.snap_to(0.0)
+                self._refresh_title_card_positions(pill)
+            else:
+                pill.queue_resize()
+
+        def _tick_title_pill(self, pill):
+            anim = pill._title_anim
+            now = time.monotonic()
+            dt = max(0.001, min(0.1, now - pill._title_anim_last_ts))
+            pill._title_anim_last_ts = now
+            if anim.step(dt):
+                self._apply_title_pill_width(pill, anim.current)
+                return GLib.SOURCE_CONTINUE
+            pill._title_anim_timer = 0
+            self._settle_title_pill(pill)
+            return GLib.SOURCE_REMOVE
+
+        def _refresh_title_card_positions(self, pill):
+            top_w = getattr(pill, "_title_top_w", None)
+            if top_w is None or not hasattr(top_w, "_widgets"):
+                return
+            menu_box = top_w._widgets["menu_box"]
+            visible = [top_w._widgets["settings"]]
+            if pill.get_visible():
+                visible.append(pill)
+            if menu_box.get_visible():
+                visible.extend(menu_box.get_children())
+            self._update_card_position_classes(visible)
+            if top_w.get_visible():
+                self._schedule_input_shape(top_w)
+
+        def _set_title_pill(self, top_w, title):
+            """Show title in the active window title card, animating its width (#494)."""
+            pill = top_w._widgets["title_box"]
+            label = top_w._widgets["title"]
+            title = title or ""
+            if not hasattr(pill, "_title_anim"):
+                pill._title_anim = TitlePillWidthAnim()
+                pill._title_anim_timer = 0
+                pill._title_text = None
+                pill._title_target_empty = True
+            pill._title_top_w = top_w
+            anim = pill._title_anim
+            first = not anim.initialized
+            if not first and pill._title_text == title:
+                return
+            previous = pill._title_text
+            pill._title_text = title
+            animate = (not first) and title_pill_animations_enabled()
+            floor = self._title_pill_floor(pill)
+
+            if title:
+                label.set_text(title)
+                was_hidden = not pill.get_visible()
+                pill._title_target_empty = False
+                pill.set_no_show_all(True)
+                pill.show()
+                pill._title_clip.show()
+                label.show()
+                target = self._title_pill_natural_width(pill)
+                if not animate:
+                    self._stop_title_pill_timer(pill)
+                    anim.snap_to(target)
+                    self._settle_title_pill(pill)
+                    return
+                if (was_hidden or not previous) and not anim.running:
+                    anim.snap_to(floor)
+                if anim.set_target(target, animate=True):
+                    self._apply_title_pill_width(pill, anim.current)
+                    self._ensure_title_pill_timer(pill)
+                else:
+                    self._stop_title_pill_timer(pill)
+                    self._settle_title_pill(pill)
+                return
+
+            # Empty title: collapse to the padding floor, then hide.
+            if first or not pill.get_visible() or not animate:
+                self._stop_title_pill_timer(pill)
+                pill._title_target_empty = True
+                if not first:
+                    anim.snap_to(0.0)
+                # An empty first refresh leaves the card uninitialized, so the first
+                # title (often delivered by the initial Hyprland snapshot) appears
+                # at its full width instead of expanding from hidden (#494).
+                self._settle_title_pill(pill)
+                return
+            pill._title_target_empty = True
+            if anim.set_target(floor, animate=True):
+                self._apply_title_pill_width(pill, anim.current)
+                self._ensure_title_pill_timer(pill)
+            else:
+                self._stop_title_pill_timer(pill)
+                self._settle_title_pill(pill)
 
         def _resolve_app_icon_pixbuf(self, app_class, size=16):
             theme = Gtk.IconTheme.get_default()
