@@ -217,6 +217,313 @@ restore_floating_geometry() {
   done <<< "$plan"
 }
 
+tiling_order_py=$(cat <<'PY'
+import json, sys
+
+TOL = 3.0
+
+def leaves(node):
+    if node[0] == "leaf":
+        return [node[1]]
+    return leaves(node[2]) + leaves(node[3])
+
+def build_tree(ws):
+    """Rebuild a dwindle tree from window rectangles: [x, y, w, h] per address."""
+    if len(ws) == 1:
+        a = next(iter(ws))
+        return ("leaf", a)
+    items = sorted(ws.items(), key=lambda kv: kv[1][0])
+    for i in range(1, len(items)):
+        left, right = items[:i], items[i:]
+        if max(g[0] + g[2] for _, g in left) <= min(g[0] for _, g in right) + TOL:
+            return ("v", None, build_tree(dict(left)), build_tree(dict(right)))
+    items = sorted(ws.items(), key=lambda kv: kv[1][1])
+    for i in range(1, len(items)):
+        top, bottom = items[:i], items[i:]
+        if max(g[1] + g[3] for _, g in top) <= min(g[1] for _, g in bottom) + TOL:
+            return ("h", None, build_tree(dict(top)), build_tree(dict(bottom)))
+    return None
+
+def columns(ws):
+    cols = []
+    for a, g in sorted(ws.items(), key=lambda kv: kv[1][0]):
+        for c in cols:
+            if g[0] < c["r"] - TOL and g[0] + g[2] > c["l"] + TOL:
+                c["items"].append(a)
+                c["l"] = min(c["l"], g[0]); c["r"] = max(c["r"], g[0] + g[2])
+                break
+        else:
+            cols.append({"l": g[0], "r": g[0] + g[2], "items": [a]})
+    for c in cols:
+        c["items"].sort(key=lambda a: ws[a][1])
+    return cols
+
+def rows(ws):
+    rs = []
+    for a, g in sorted(ws.items(), key=lambda kv: kv[1][1]):
+        for r in rs:
+            if g[1] < r["b"] - TOL and g[1] + g[3] > r["t"] + TOL:
+                r["items"].append(a)
+                r["t"] = min(r["t"], g[1]); r["b"] = max(r["b"], g[1] + g[3])
+                break
+        else:
+            rs.append({"t": g[1], "b": g[1] + g[3], "items": [a]})
+    for r in rs:
+        r["items"].sort(key=lambda a: ws[a][0])
+    return rs
+
+def master_order(ws, opts):
+    """Master list order: masters first (top to bottom / left to right), then slaves."""
+    if len(ws) <= 1:
+        return list(ws)
+    orient = opts.get("orientation", "center")
+    fallback = opts.get("center_master_fallback", "left")
+    try:
+        need = int(opts.get("slave_count_for_center_master", 3))
+    except (TypeError, ValueError):
+        need = 3
+    cols = columns(ws)
+    rws = rows(ws)
+    if orient == "center":
+        if len(cols) == 3:
+            left, mid, right = cols
+            slaves = len(left["items"]) + len(right["items"])
+            first_right = fallback == "right"
+            a = right["items"] if first_right else left["items"]
+            b = left["items"] if first_right else right["items"]
+            merged = []
+            for i in range(max(len(a), len(b))):
+                if i < len(a): merged.append(a[i])
+                if i < len(b): merged.append(b[i])
+            return mid["items"] + merged
+        orient = fallback if fallback in ("left", "right", "top", "bottom") else "left"
+    if orient in ("left", "right"):
+        if len(cols) == 1:
+            return cols[0]["items"]
+        if len(cols) == 2:
+            m, s = (cols[0], cols[1]) if orient == "left" else (cols[1], cols[0])
+            return m["items"] + s["items"]
+        return None
+    if orient in ("top", "bottom"):
+        if len(rws) == 1:
+            return rws[0]["items"]
+        if len(rws) == 2:
+            m, s = (rws[0], rws[1]) if orient == "top" else (rws[1], rws[0])
+            return m["items"] + s["items"]
+        return None
+    return None
+
+def tags(c):
+    return [str(t).rstrip("*") for t in (c.get("tags") or [])]
+
+def is_candidate(c, tiled_only):
+    if c.get("mapped") is False or c.get("hidden") is True:
+        return False
+    if tiled_only and c.get("floating") is not False:
+        return False
+    if c.get("pinned") is True:
+        return False
+    if str((c.get("workspace") or {}).get("name", "")).startswith("special"):
+        return False
+    if any(t in ("demiarch-minimized", "demiarch-revealed") for t in tags(c)):
+        return False
+    a = c.get("address")
+    return isinstance(a, str) and a.startswith("0x")
+
+def geom(c):
+    at, size = c.get("at"), c.get("size")
+    if not (isinstance(at, list) and isinstance(size, list) and len(at) == 2 and len(size) == 2):
+        return None
+    try:
+        return [float(at[0]), float(at[1]), float(size[0]), float(size[1])]
+    except (TypeError, ValueError):
+        return None
+
+def by_workspace(clients, tiled_only):
+    out = {}
+    for c in clients:
+        if not is_candidate(c, tiled_only):
+            continue
+        g = geom(c)
+        if g is None or g[2] <= 0 or g[3] <= 0:
+            continue
+        ws = str((c.get("workspace") or {}).get("id"))
+        out.setdefault(ws, {})[c["address"]] = dict(g=g, fullscreen=(c.get("fullscreen") or 0) != 0,
+                                                   floating=c.get("floating") is True)
+    return out
+
+def cmd_save(layout):
+    clients = json.load(sys.stdin)
+    snap = {"layout": layout, "workspaces": {}}
+    for ws, wins in by_workspace(clients, True).items():
+        if any(w["fullscreen"] for w in wins.values()):
+            continue
+        snap["workspaces"][ws] = {a: w["g"] for a, w in wins.items()}
+    json.dump(snap, sys.stdout)
+    print()
+
+def dwindle_plan(tree, current, emit):
+    # current: the tiled window occupying the node's area.
+    if tree[0] == "leaf":
+        if tree[1] != current:
+            emit("swap", current, tree[1])
+        return
+    _, _, first, second = tree
+    if current in leaves(first):
+        side, keep, other = ("r" if tree[0] == "v" else "d"), first, second
+    else:
+        side, keep, other = ("l" if tree[0] == "v" else "u"), second, first
+    placed = leaves(other)[0]
+    emit("focus", current)
+    emit("preselect", side)
+    emit("tile", placed)
+    if keep is first:
+        dwindle_plan(first, current, emit)
+        dwindle_plan(second, placed, emit)
+    else:
+        dwindle_plan(second, current, emit)
+        dwindle_plan(first, placed, emit)
+
+def cmd_restore(opts):
+    saved = json.load(open(sys.argv[2]))
+    clients = json.load(sys.stdin)
+    layout = sys.argv[3]
+    if not isinstance(saved, dict) or not isinstance(saved.get("workspaces"), dict):
+        return
+    now = by_workspace(clients, False)
+    out = []
+    for ws, sg in saved["workspaces"].items():
+        if not isinstance(sg, dict) or ws not in now:
+            continue
+        cur = now[ws]
+        if any(w["fullscreen"] for w in cur.values()):
+            continue
+        tiled = {a: w for a, w in cur.items() if not w["floating"]}
+        kept = [a for a in sg if a in tiled]
+        if not kept:
+            continue
+        extras = [a for a in tiled if a not in sg]
+        geo = {a: sg[a] for a in kept}
+        if layout == "dwindle":
+            tree = build_tree(geo)
+            if tree is None:
+                continue
+            for a in kept + extras:
+                out.append(("float", a))
+            first = leaves(tree)[0]
+            out.append(("tile", first))
+            dwindle_plan(tree, first, lambda *c: out.append(c))
+            # Windows opened or moved here while floating go after the saved ones: each splits
+            # the last window of the tree on its right.
+            last = leaves(tree)[-1]
+            for a in extras:
+                out.append(("focus", last))
+                out.append(("preselect", "r"))
+                out.append(("tile", a))
+                last = a
+        elif layout == "master":
+            want = master_order(geo, opts)
+            have = master_order({a: w["g"] for a, w in tiled.items()}, opts)
+            if want is None or have is None:
+                continue
+            want = [a for a in want if a in tiled]
+            rest = [a for a in have if a not in want]
+            target = want + rest
+            have = list(have)
+            for i, a in enumerate(target):
+                if have[i] != a:
+                    j = have.index(a)
+                    out.append(("swap", have[i], a))
+                    have[i], have[j] = have[j], have[i]
+    for c in out:
+        print("\t".join(c))
+
+if __name__ == "__main__":
+    if sys.argv[1] == "save":
+        cmd_save(sys.argv[2] if len(sys.argv) > 2 else "dwindle")
+    else:
+        opts = json.loads(sys.argv[4]) if len(sys.argv) > 4 else {}
+        cmd_restore(opts)
+PY
+)
+
+# ── tiling order across mode switches (#448) ─────────────────────────────────────────────
+# Leaving Tiling for Floating floats the tiled windows, and Hyprland drops them from the
+# layout. Coming back tiles them again one by one, and each one is placed next to the focused
+# window (dwindle) or by the master insertion options, so the tiled order came back changed.
+# The tiled windows of every workspace are saved with their geometry when leaving Tiling, in
+# $XDG_RUNTIME_DIR/demiarch/tiling-order.json, and the order is put back when returning.
+#
+# dwindle: the layout tree is rebuilt from the saved rectangles. The saved windows are floated,
+# the first one is tiled, and each split inserts one saved window on the side it had, next to
+# the window (or area) it shared that split with (preselect chooses the side). A swap is only
+# needed if a leaf ended up with another window.
+# master: the master list order is read from the rectangles (master column or row, then the
+# slaves), and windows are swapped into the saved order.
+# Windows closed while floating drop out; windows opened or moved onto the workspace while
+# floating go after the saved ones. Intentionally floating, pinned, minimized and
+# special-workspace windows are not part of the order. A workspace with a fullscreen or
+# maximized tiled window is left as it is.
+tiling_order_file=$run_dir/tiling-order.json
+
+current_layout() {
+  local layout
+  layout=$(hyprctl getoption general:layout -j 2>/dev/null | jq -r '.str // empty' 2>/dev/null) || layout=''
+  [[ -n $layout ]] && echo "$layout" || echo dwindle
+}
+
+save_tiling_order() {
+  local clients snapshot tmp layout
+  rm -f "$tiling_order_file" 2>/dev/null || true
+  clients=$(hyprctl clients -j 2>/dev/null) || return 0
+  layout=$(current_layout)
+  snapshot=$(python3 -c "$tiling_order_py" save "$layout" <<< "$clients" 2>/dev/null) || return 0
+  [[ -n $snapshot ]] || return 0
+  mkdir -p "$run_dir" 2>/dev/null || return 0
+  tmp=$(mktemp "$tiling_order_file.XXXXXX" 2>/dev/null) || return 0
+  printf '%s\n' "$snapshot" > "$tmp"
+  mv -f "$tmp" "$tiling_order_file"
+}
+
+restore_tiling_order() {
+  local clients plan layout opts op a b active monitors mons
+  [[ -r $tiling_order_file ]] || return 0
+  clients=$(hyprctl clients -j 2>/dev/null) || return 0
+  layout=$(current_layout)
+  opts='{}'
+  if [[ $layout == master ]]; then
+    opts=$(for k in orientation center_master_fallback slave_count_for_center_master; do
+      hyprctl getoption "master:$k" -j 2>/dev/null || echo '{}'
+    done | jq -sc '{orientation: (.[0].str // "center"), center_master_fallback: (.[1].str // "left"), slave_count_for_center_master: (.[2].int // 3)}' 2>/dev/null) || opts='{}'
+    [[ -n $opts ]] || opts='{}'
+  fi
+  plan=$(python3 -c "$tiling_order_py" restore "$tiling_order_file" "$layout" "$opts" <<< "$clients" 2>/dev/null) || return 0
+  [[ -n $plan ]] || return 0
+  active=$(hyprctl activewindow -j 2>/dev/null | jq -r '.address // empty' 2>/dev/null) || active=''
+  monitors=$(hyprctl monitors -j 2>/dev/null) || monitors='[]'
+  while IFS=$'\t' read -r op a b; do
+    case $op in
+      float) [[ $a =~ ^0x[0-9a-fA-F]+$ ]] && hyprctl dispatch "hl.dsp.window.float({ action = \"set\", window = \"address:$a\" })" >/dev/null 2>&1 || true ;;
+      tile)  [[ $a =~ ^0x[0-9a-fA-F]+$ ]] && hyprctl dispatch "hl.dsp.window.float({ action = \"unset\", window = \"address:$a\" })" >/dev/null 2>&1 || true ;;
+      focus) [[ $a =~ ^0x[0-9a-fA-F]+$ ]] && hyprctl dispatch "hl.dsp.focus({ window = \"address:$a\" })" >/dev/null 2>&1 || true ;;
+      preselect) [[ $a =~ ^[lrud]$ ]] && hyprctl dispatch "hl.dsp.layout(\"preselect $a\")" >/dev/null 2>&1 || true ;;
+      swap) [[ $a =~ ^0x[0-9a-fA-F]+$ && $b =~ ^0x[0-9a-fA-F]+$ ]] && hyprctl dispatch "hl.dsp.window.swap({ window = \"address:$a\", target = \"address:$b\" })" >/dev/null 2>&1 || true ;;
+    esac
+  done <<< "$plan"
+  # Put back the workspaces that were in view and the focused window.
+  while IFS=$'\t' read -r mons a; do
+    [[ -n $mons && -n $a ]] || continue
+    hyprctl dispatch "hl.dsp.focus({ monitor = \"$mons\" })" >/dev/null 2>&1 || true
+    hyprctl dispatch "hl.dsp.focus({ workspace = \"$a\" })" >/dev/null 2>&1 || true
+  done < <(jq -r '.[] | "\(.name)\t\(.activeWorkspace.name // empty)"' <<< "$monitors" 2>/dev/null || true)
+  mons=$(jq -r '.[] | select(.focused == true) | .name' <<< "$monitors" 2>/dev/null | head -n 1) || mons=''
+  [[ -n $mons ]] && hyprctl dispatch "hl.dsp.focus({ monitor = \"$mons\" })" >/dev/null 2>&1 || true
+  if [[ $active =~ ^0x[0-9a-fA-F]+$ ]]; then
+    hyprctl dispatch "hl.dsp.focus({ window = \"address:$active\" })" >/dev/null 2>&1 || true
+  fi
+  rm -f "$tiling_order_file" 2>/dev/null || true
+}
+
 refresh_bar() {
   pkill -RTMIN+9 -f -u "$(id -u)" "demiarch-bar\.py run" >/dev/null 2>&1 || pkill -RTMIN+9 -x -u "$(id -u)" waybar >/dev/null 2>&1 || true
 }
@@ -240,9 +547,11 @@ apply_mode() {
   if in_hyprland; then
     # Before the reload and before the windows are tiled, while they still sit where they were.
     if [[ $previous == floating && $mode == tiling ]]; then save_floating_geometry; fi
+    if [[ $previous == tiling && $mode == floating ]]; then save_tiling_order; fi
     hyprctl reload >/dev/null 2>&1 || warn "Hyprland did not reload; the new mode starts at the next login"
     switch_windows "$mode"
     if [[ $previous == tiling && $mode == floating ]]; then restore_floating_geometry; fi
+    if [[ $previous == floating && $mode == tiling ]]; then restore_tiling_order; fi
   fi
   refresh_bar
   echo "$mode"
