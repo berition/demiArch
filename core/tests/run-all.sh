@@ -45,6 +45,7 @@ standalone=(
   test-config-errors
   test-demiarch-bar-278
   test-bar-hover-preview-472
+  test-bar-border-size-479
   test-displays-popup-426
   test-demiarch-bar-startup
   test-gtk-updater

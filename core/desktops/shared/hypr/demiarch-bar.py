@@ -135,6 +135,30 @@ def parse_visuals_lua_rounding(path=None):
     return (rounding, power)
 
 
+def clamp_bar_border_size(value):
+    """Clamp a border width to the range demiarch-bar draws (0 disables the border)."""
+    return max(MIN_BAR_BORDER_SIZE, min(MAX_BAR_BORDER_SIZE, float(value)))
+
+
+def parse_visuals_lua_border_size(path=None):
+    """Read general.border_size from visuals.lua, falling back to the shipped default."""
+    target = path or visuals_lua_path()
+    try:
+        with open(target, "r", encoding="utf-8", errors="replace") as fh:
+            text = fh.read()
+    except OSError:
+        return BORDER_SIZE
+    gen_match = re.search(r"\bgeneral\s*=\s*\{(.*?)\n\s*\}", text, re.S)
+    scope = gen_match.group(1) if gen_match else text
+    m_b = re.search(r"\bborder_size\s*=\s*([0-9]+(?:\.[0-9]+)?)", scope)
+    if not m_b:
+        return BORDER_SIZE
+    try:
+        return clamp_bar_border_size(m_b.group(1))
+    except (TypeError, ValueError):
+        return BORDER_SIZE
+
+
 def concentric_inner_card_radii(rounding, inner_gap=INNER_CARD_GAP):
     """Return concentric (big, grouped, ws_grouped) inner card radii for a given outer rounding."""
     r = max(0.0, float(rounding))
@@ -151,6 +175,15 @@ BORDER_SIZE = 3.0
 # borders-plus-plus draws its extra border at the general border_size (border_size_1 = -1),
 # so the outer ring follows the configured border_size (3px by default).
 BORDERS_PLUS_PLUS_SIZE = BORDER_SIZE
+# border_size follows Hyprland's general:border_size unless bar.json overrides it (#479).
+# Older versions saved the whole validated config, including "border_size": 3.0, whenever any
+# setting was saved, so a stored 3.0 without "border_size_explicit": true is that legacy
+# default and is ignored. Any other stored border_size is a deliberate override, as is 3.0
+# with the explicit marker (written by "demiarch-bar set border_size 3").
+LEGACY_SAVED_BORDER_SIZE = BORDER_SIZE
+BORDER_SIZE_EXPLICIT_KEY = "border_size_explicit"
+MIN_BAR_BORDER_SIZE = 0.0
+MAX_BAR_BORDER_SIZE = 8.0
 # Inactive workspace pills facing a neighbour use a tighter proportional inner radius.
 GROUPED_INNER_RADIUS = max(0.0, round(SUPER_ROUNDING * 0.5, 1))
 INNER_CARD_BIG_RADIUS, INNER_CARD_GROUPED_RADIUS, INNER_CARD_WS_GROUPED_RADIUS = (
@@ -500,7 +533,7 @@ def validate_config(cfg):
     merged["rounding_power"] = max(
         2.0, min(20.0, float(merged.get("rounding_power", SUPER_ROUNDING_POWER)))
     )
-    merged["border_size"] = max(0.0, min(8.0, float(merged.get("border_size", BORDER_SIZE))))
+    merged["border_size"] = clamp_bar_border_size(merged.get("border_size", BORDER_SIZE))
     merged["outer_border_ring"] = bool(merged.get("outer_border_ring", True))
     merged["animate_border_angle"] = bool(merged.get("animate_border_angle", True))
     merged["hover_previews"] = bool(merged.get("hover_previews", True))
@@ -542,6 +575,14 @@ def read_hyprland_rounding(visuals_path=None):
     rounding = fallback_r if live_r is None else max(0.0, min(24.0, live_r))
     power = fallback_p if live_p is None else max(2.0, min(20.0, live_p))
     return (rounding, power)
+
+
+def read_hyprland_border_size(visuals_path=None):
+    """Read live general:border_size from hyprctl, else visuals.lua, else the default (3)."""
+    live = _extract_hypr_option_number(hyprctl_json(["getoption", "general:border_size"]))
+    if live is None or not math.isfinite(live):
+        return parse_visuals_lua_border_size(visuals_path)
+    return clamp_bar_border_size(live)
 
 
 def hyprland_corner_radius(radius, power):
@@ -592,6 +633,12 @@ def load_config(path=None, resolve_hyprland=False, visuals_path=None):
         hypr_r, hypr_p = read_hyprland_rounding(visuals_path=visuals_path)
         data.setdefault("rounding", hypr_r)
         data.setdefault("rounding_power", hypr_p)
+    # border_size follows Hyprland's general:border_size unless bar.json overrides it.
+    if not _border_size_override_explicit(data):
+        data.pop("border_size", None)
+        data.pop(BORDER_SIZE_EXPLICIT_KEY, None)
+        if resolve_hyprland:
+            data["border_size"] = read_hyprland_border_size(visuals_path=visuals_path)
     clean = validate_config(data)
     if "oled" in data and os.path.isfile(target):
         # Persist the OLED -> auto-hide migration so stale OLED keys do not linger on disk.
@@ -636,6 +683,19 @@ def _rounding_override_explicit(disk, key):
     return abs(stored - implicit) >= 1e-9
 
 
+def _border_size_override_explicit(disk):
+    """Whether bar.json on disk holds an explicit border_size override."""
+    if not isinstance(disk, dict) or "border_size" not in disk:
+        return False
+    if bool(disk.get(BORDER_SIZE_EXPLICIT_KEY, False)):
+        return True
+    try:
+        # Older versions persisted 3.0 implicitly; any other value was chosen deliberately.
+        return abs(float(disk["border_size"]) - LEGACY_SAVED_BORDER_SIZE) >= 1e-9
+    except (TypeError, ValueError):
+        return False
+
+
 def _config_for_disk(clean, previous):
     """Return the config to write, omitting rounding keys that are not explicit overrides.
 
@@ -657,21 +717,33 @@ def _config_for_disk(clean, previous):
         else:
             out.pop(key, None)
             out.pop(marker, None)
+    # border_size is kept only as an explicit override so Hyprland's general:border_size keeps
+    # applying; a legacy saved 3.0 is dropped on the next save.
+    if _border_size_override_explicit(previous) or bool(clean.get(BORDER_SIZE_EXPLICIT_KEY, False)):
+        if bool(previous.get(BORDER_SIZE_EXPLICIT_KEY, False)) or bool(
+            clean.get(BORDER_SIZE_EXPLICIT_KEY, False)
+        ):
+            out[BORDER_SIZE_EXPLICIT_KEY] = True
+        else:
+            out.pop(BORDER_SIZE_EXPLICIT_KEY, None)
+    else:
+        out.pop("border_size", None)
+        out.pop(BORDER_SIZE_EXPLICIT_KEY, None)
     return out
 
 
 def save_config(cfg, path=None, explicit_keys=()):
-    """Save bar settings without persisting an implicit rounding_power.
+    """Save bar settings without persisting an implicit rounding_power or border_size.
 
-    explicit_keys names rounding keys the user just set ("demiarch-bar set rounding_power ...");
-    those are written together with a "<key>_explicit": true marker. Overrides already explicit
-    in the file on disk are preserved.
+    explicit_keys names rounding or border_size keys the user just set ("demiarch-bar set
+    rounding_power ..."); those are written together with a "<key>_explicit": true marker.
+    Overrides already explicit in the file on disk are preserved.
     """
     target = path or bar_config_path()
     clean = validate_config(cfg)
     previous = _read_config_file(target)
     for key in explicit_keys:
-        if key in ("rounding", "rounding_power"):
+        if key in ("rounding", "rounding_power", "border_size"):
             previous[key] = clean[key]
             previous[key + "_explicit"] = True
             clean[key + "_explicit"] = True
@@ -739,6 +811,7 @@ def build_bar_css(palette, cfg=None):
     p.update(palette or {})
     rounding = (cfg or {}).get("rounding", SUPER_ROUNDING)
     r_big, r_grp, r_ws = concentric_inner_card_radii(rounding)
+    ws_group_pad = workspace_group_padding(cfg)
     return f"""
 @define-color surface {p['surface']};
 @define-color container {p['container']};
@@ -993,10 +1066,11 @@ button.demiarch-tray-menu-item:disabled label {{
   background-image: linear-gradient(45deg, @tertiary, @primary);
 }}
 
-/* Bottom-center per-workspace pills: 6px frame + 4px dark gap on top/sides, 4px gap on bottom */
+/* Bottom-center per-workspace pills: border + ring frame plus a 4px dark gap on top/sides,
+   4px gap on the bottom screen edge */
 .demiarch-ws-group {{
   margin: 0;
-  padding: 10px 10px 4px 10px;
+  padding: {ws_group_pad}px {ws_group_pad}px 4px {ws_group_pad}px;
 }}
 
 .demiarch-ws-group.drag-hover {{
@@ -1760,8 +1834,10 @@ def format_taskbar_title(title, app_class=""):
 
 
 # Taskbar window card sizing (#387). Pixel chrome measured from the bar CSS:
-# .demiarch-ws-group padding 10px left/right + 2px start/end margins, inner spacing 4px,
+# .demiarch-ws-group padding left/right + 2px start/end margins, inner spacing 4px,
 # .demiarch-card padding 0 10px, 16px icon + 4px box spacing before the label.
+# Workspace-pill chrome follows border_size (see taskbar_ws_pill_chrome); this is the
+# shipped border_size 3 value (10 + 10 + 2 + 2) used when no cfg is given.
 TASKBAR_WS_PILL_CHROME_PX = 24.0
 TASKBAR_CARD_GAP_PX = 4.0
 TASKBAR_EMPTY_WS_BUTTON_PX = 36.0
@@ -1799,12 +1875,27 @@ def compute_taskbar_available_width(
     return max(0.0, mon_w - 2.0 * (side + max(0.0, float(side_gap))))
 
 
-def taskbar_chrome_width(workspace_card_counts, empty_button_width=TASKBAR_EMPTY_WS_BUTTON_PX):
+def taskbar_ws_pill_chrome(cfg=None):
+    """Chrome of one bottom-center workspace pill: left/right padding plus 2px start/end margins.
+
+    The padding follows border_size (workspace_group_padding), so the chrome is 12px at
+    border_size 0, 24px at 3 and 44px at 8 (outer ring on). Without cfg the shipped
+    border_size 3 value TASKBAR_WS_PILL_CHROME_PX is returned.
+    """
+    if cfg is None:
+        return TASKBAR_WS_PILL_CHROME_PX
+    return 2.0 * float(workspace_group_padding(cfg)) + 4.0
+
+
+def taskbar_chrome_width(
+    workspace_card_counts, empty_button_width=TASKBAR_EMPTY_WS_BUTTON_PX, cfg=None
+):
     """Width of workspace pill frames, gaps between cards and empty-workspace number buttons."""
+    pill_chrome = taskbar_ws_pill_chrome(cfg)
     total = 0.0
     for n in workspace_card_counts or []:
         n = max(0, int(n))
-        total += TASKBAR_WS_PILL_CHROME_PX
+        total += pill_chrome
         if n == 0:
             total += max(0.0, float(empty_button_width))
         else:
@@ -1849,6 +1940,7 @@ def compute_taskbar_card_layout(
     monitor_width,
     left_width=0.0,
     right_width=0.0,
+    cfg=None,
 ):
     """Plan taskbar card widths from available bar space and the current cards.
 
@@ -1863,7 +1955,7 @@ def compute_taskbar_card_layout(
     if not flat:
         return [[] for _ in groups]
     avail = compute_taskbar_available_width(monitor_width, left_width, right_width)
-    chrome = taskbar_chrome_width(counts)
+    chrome = taskbar_chrome_width(counts, cfg=cfg)
     for_cards = max(0.0, avail - chrome)
     # Cap each card's natural width so one long title cannot stretch across the bar (#449).
     naturals = [min(float(nat), TASKBAR_CARD_MAX_OUTER_PX) for nat, _icon in flat]
@@ -3102,6 +3194,44 @@ def compute_pill_base_margins(
     }
 
 
+def workspace_group_padding(cfg):
+    """Top/left/right CSS padding for a bottom-center workspace pill under cfg.
+
+    Matches the bordered edge-pill content margin: ceil(border + outer ring) + 4px dark gap.
+    The bottom stays a 4px gap because workspace pills sit flush on the bottom screen edge.
+    """
+    cfg = cfg or {}
+    bw = max(0.0, float(cfg.get("border_size", BORDER_SIZE)))
+    rw = outer_ring_width(cfg) if bool(cfg.get("outer_border_ring", True)) else 0.0
+    return int(math.ceil(bw + rw)) + 4
+
+
+def pill_content_margins(edge, slot, cfg):
+    """Inner content margins for an edge pill under cfg's border_size and outer ring."""
+    cfg = cfg or {}
+    return compute_pill_base_margins(
+        edge,
+        slot,
+        edge_flush=bool(cfg.get("edge_flush", True)),
+        border_w=cfg.get("border_size", BORDER_SIZE),
+        outer_ring=bool(cfg.get("outer_border_ring", True)),
+        outer_ring_size=outer_ring_width(cfg),
+    )
+
+
+def apply_pill_content_margins(pill, cfg):
+    """Re-apply inner content margins to an existing edge pill after a config reload."""
+    inner = getattr(pill, "inner", None)
+    if inner is None:
+        return None
+    base = pill_content_margins(pill.edge, pill.slot, cfg)
+    inner.set_margin_start(base["start"])
+    inner.set_margin_end(base["end"])
+    inner.set_margin_top(base["top"])
+    inner.set_margin_bottom(base["bottom"])
+    return base
+
+
 def resolve_monitor_name(monitor, hypr_monitors, focused_monitor=""):
     """Match a GdkMonitor to its Hyprland monitor name, handling fractional/scaled outputs."""
     mons = hypr_monitors or {}
@@ -4074,15 +4204,7 @@ def run_bar_daemon():
             self.connect("draw", self._on_draw)
 
         def _base_margins(self):
-            cfg = self.app.cfg
-            return compute_pill_base_margins(
-                self.edge,
-                self.slot,
-                edge_flush=bool(cfg.get("edge_flush", True)),
-                border_w=cfg.get("border_size", BORDER_SIZE),
-                outer_ring=bool(cfg.get("outer_border_ring", True)),
-                outer_ring_size=outer_ring_width(cfg),
-            )
+            return pill_content_margins(self.edge, self.slot, self.app.cfg)
 
         def _on_draw(self, widget, cr):
             alloc = widget.get_allocation()
@@ -5195,6 +5317,10 @@ def run_bar_daemon():
                 self._set_bar_window_visible(bot_w, bot_vis)
             self._rebuild_workspaces()
             self._refresh_top_left()
+            self._refresh_pill_margins()
+            # A rebuild deferred mid-drag would otherwise leave card widths planned for the
+            # previous workspace-pill chrome.
+            self._replan_taskbar_card_widths()
             self._ensure_anim_timer()
             self._queue_redraw_all()
             self._sync_auto_hide_mode()
@@ -5645,6 +5771,24 @@ def run_bar_daemon():
         def _monitor_name(self, monitor):
             return resolve_monitor_name(monitor, self.hypr.monitors, self.hypr.focused_monitor)
 
+        def _refresh_pill_margins(self):
+            # Edge pills are built once, so their content margins must follow a changed
+            # border_size (Hyprland general:border_size or bar.json) on reload.
+            for top_w, bot_w in self.windows_by_monitor.pairs():
+                for w in (top_w, bot_w):
+                    for pill in getattr(w, "_pills", ()) or ():
+                        apply_pill_content_margins(pill, self.cfg)
+
+        def _replan_taskbar_card_widths(self):
+            """Re-plan taskbar card widths after workspace-pill padding/chrome changes (#479)."""
+            if self.drag.active and self.drag.dragging:
+                # Keep card geometry stable mid-drag; the deferred rebuild re-plans afterwards.
+                self._pending_ws_rebuild = True
+                return
+            for _top_w, bot_w in self.windows_by_monitor.pairs():
+                if bot_w is not None:
+                    self._apply_taskbar_card_widths(bot_w)
+
         def _queue_redraw_all(self):
             for top_w, bot_w in self.windows_by_monitor.pairs():
                 for w in (top_w, bot_w):
@@ -6084,6 +6228,7 @@ def run_bar_daemon():
                 mon_w,
                 left_width=left_w,
                 right_width=right_w,
+                cfg=getattr(self, "cfg", None),
             )
             for gi_, (row, plan_row) in enumerate(zip(groups, plan)):
                 for rec, (_nat, has_icon, chrome), (budget, icon_only) in zip(
@@ -6649,6 +6794,9 @@ def run_bar_daemon():
             if "config" in dirty:
                 self.cfg = load_config(resolve_hyprland=True)
                 self._apply_css()
+                self._refresh_pill_margins()
+                # Workspace-pill padding follows border_size, so card widths must be re-planned.
+                self._replan_taskbar_card_widths()
                 self._queue_redraw_all()
             if "monitors" in dirty or "clients" in dirty:
                 self._refresh_hyprland_snapshot()
