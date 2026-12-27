@@ -168,7 +168,12 @@ it.
 The **Wallpaper Manager** is a thumbnail gallery for pictures and videos
 (`mpvpaper` plays videos): preview or set any wallpaper, choose which ones
 rotate, and import new ones by adding files or dropping them onto the
-window.
+window. The top bar has a global **On / Custom / Off** control: On rotates
+every wallpaper, Custom rotates only the ones switched on, and Off shows
+the default `dA` wallpaper. Subfolders of `~/Pictures/wallpapers` show up
+as folders; create, rename, and delete them in the window, and use
+**Move** to put a wallpaper in a folder. `wallpaper-manager.sh mode`,
+`status`, `folders`, and `move` do the same from a terminal.
 
 <p align="center">
   <img src="docs/images/btop.webp" alt="Full-screen btop system monitor themed with matugen colors from the wallpaper" width="100%">
