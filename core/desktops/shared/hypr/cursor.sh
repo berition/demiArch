@@ -10,9 +10,14 @@
 #   cursor.sh install PATH [--json] install cursor themes from an archive or folder
 #   cursor.sh remove NAME           remove a user-installed cursor theme
 #   cursor.sh apply                 re-apply the saved theme to GTK, gsettings and Qt
+#   cursor.sh generate [ARGS]       write the demiarch Xcursor theme from the matugen palette (#517)
 set -uo pipefail
 
 here=$(dirname "$(readlink -f "$0")")
+if [[ ${1:-} == generate ]]; then
+  shift
+  exec bash "$here/cursor-theme-gen.sh" "$@"
+fi
 if command -v python3 >/dev/null && [[ -f $here/cursor-settings.py ]]; then
   exec python3 "$here/cursor-settings.py" "$@"
 fi

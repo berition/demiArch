@@ -11,8 +11,48 @@ if cfg == nil or cfg == "" then
 end
 
 local overrides = cfg .. "/demiarch/hyprland-settings.lua"
+-- The demiarch Xcursor theme (#517): while demiarch-cursor is on and no cursor theme was
+-- chosen in Settings -> Cursor, apps that draw their own cursor (XWayland, legacy apps) use
+-- the generated demiarch theme. A chosen theme wins, and turning demiarch-cursor off falls
+-- back to the chosen theme or Adwaita (visuals.lua). Runs even when no overrides file exists.
+local function apply_generated_cursor_theme()
+  local data = os.getenv("XDG_DATA_HOME")
+  local home = os.getenv("HOME") or ""
+  if data == nil or data == "" then
+    if home == "" then return end
+    data = home .. "/.local/share"
+  end
+  local function exists(path)
+    local fh = io.open(path, "r")
+    if fh == nil then return false end
+    fh:close()
+    return true
+  end
+  local installed = exists(data .. "/icons/demiarch/index.theme")
+    or (home ~= "" and exists(home .. "/.icons/demiarch/index.theme"))
+  if not installed then return end
+
+  local chosen = false
+  local enabled = true
+  local jf = io.open(cfg .. "/demiarch/hyprland-settings.json", "r")
+  if jf ~= nil then
+    local ok, text = pcall(function() return jf:read("*a") end)
+    jf:close()
+    if ok and type(text) == "string" then
+      if text:match('"demiarch:cursor:theme"%s*:') ~= nil then chosen = true end
+      if text:match('"plugin:demiarch_cursor:enabled"%s*:%s*false') ~= nil then enabled = false end
+    end
+  end
+  if chosen or not enabled then return end
+  hl.env("XCURSOR_THEME", "demiarch")
+  hl.env("HYPRCURSOR_THEME", "demiarch")
+end
+
 local f = io.open(overrides, "r")
-if f == nil then return end
+if f == nil then
+  pcall(apply_generated_cursor_theme)
+  return
+end
 local read_ok, text = pcall(function() return f:read("*a") end)
 f:close()
 if not read_ok or text == nil then return end
@@ -38,5 +78,5 @@ for line in (text .. "\n"):gmatch("([^\n]*)\n") do
 end
 
 local chunk = load(table.concat(kept, "\n"), "@" .. overrides, "t")
-if chunk == nil then return end
-pcall(chunk)
+if chunk ~= nil then pcall(chunk) end
+pcall(apply_generated_cursor_theme)

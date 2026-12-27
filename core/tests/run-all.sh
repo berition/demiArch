@@ -88,6 +88,7 @@ standalone=(
   test-welcome-notification-398
   test-cursor-theme-507
   test-cursor-settings-516
+  test-xcursor-theme-517
   test-test-runners
   test-update-confirm-207
 )

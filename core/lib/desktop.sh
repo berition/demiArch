@@ -895,6 +895,20 @@ desktop_cursor_setup() {
       warn "could not remove the unused GoogleDot-Black cursor theme $theme"
     fi
   done
+  # The demiarch Xcursor theme (#517): XWayland and legacy apps that draw their own cursor
+  # use XCURSOR_THEME, so write ~/.local/share/icons/demiarch from the demiarch-cursor shapes
+  # and the current matugen palette on every install/converge. A failure only warns.
+  local gen=$DEMIARCH_ROOT/desktops/shared/hypr/cursor-theme-gen.sh
+  if [[ -f $gen ]]; then
+    if [[ -n ${DEMIARCH_DRY_RUN:-} ]]; then
+      echo "would write the demiarch cursor theme to $home/.local/share/icons/demiarch"
+    else
+      user_home_guard "$home/.local/share/icons/demiarch" parents
+      if ! user_home_as_account "$home/.local/share/icons" env HOME="$home" XDG_DATA_HOME="$home/.local/share" XDG_CONFIG_HOME="$home/.config" bash "$gen" >/dev/null; then
+        warn "could not write the demiarch cursor theme"
+      fi
+    fi
+  fi
   return 0
 }
 
