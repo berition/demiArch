@@ -163,6 +163,189 @@ class TestFunnelMath(unittest.TestCase):
         self.assertEqual(len(set(widths.values())), len(ml.VALID_STYLES))
 
 
+    def test_default_slices_is_48(self):
+        self.assertEqual(ml.DEFAULT_CONFIG["slices"], 48)
+        frame = ml.compute_funnel_frame(self.src, self.bottom_pill, 0.5, edge="bottom")
+        self.assertEqual(len(frame["slices"]), 48)
+
+    def test_two_phase_pinch_then_pour(self):
+        self.assertEqual(ml.funnel_phases(0.0), (0.0, 0.0))
+        self.assertEqual(ml.funnel_phases(1.0), (1.0, 1.0))
+        pinch, pour = ml.funnel_phases(ml.POUR_START)
+        self.assertGreater(pinch, 0.0)
+        self.assertEqual(pour, 0.0)
+        pinch, pour = ml.funnel_phases(ml.PINCH_END)
+        self.assertAlmostEqual(pinch, 1.0)
+        self.assertLess(pour, 0.5)
+        # Each phase applies the configured curve exactly once.
+        for curve in ml.VALID_CURVES:
+            t = 0.2
+            pinch, pour = ml.funnel_phases(t, curve)
+            self.assertAlmostEqual(pinch, ml.ease(t / ml.PINCH_END, curve))
+            self.assertAlmostEqual(pour, ml.ease((t - ml.POUR_START) / (1.0 - ml.POUR_START), curve))
+            prev = (0.0, 0.0)
+            for step in range(101):
+                cur = ml.funnel_phases(step / 100.0, curve)
+                self.assertGreaterEqual(cur[0], prev[0] - 1e-9)
+                self.assertGreaterEqual(cur[1], prev[1] - 1e-9)
+                prev = cur
+
+    @staticmethod
+    def _bbox(frame):
+        d = [s["dst"] for s in frame["slices"]]
+        x0 = min(v[0] for v in d)
+        y0 = min(v[1] for v in d)
+        x1 = max(v[0] + v[2] for v in d)
+        y1 = max(v[1] + v[3] for v in d)
+        return (x0, y0, x1 - x0, y1 - y0)
+
+    def _assert_rect(self, got, want):
+        for g, w in zip(got, (want.x, want.y, want.w, want.h)):
+            self.assertAlmostEqual(g, w, places=6)
+
+    def test_geometry_all_edges_and_directions(self):
+        import math
+
+        cases = (("bottom", self.bottom_pill), ("top", self.top_pill),
+                 ("left", self.left_pill), ("right", self.right_pill))
+        for edge, pill in cases:
+            axis = 1 if edge in ("top", "bottom") else 0
+            for direction in ("minimize", "restore"):
+                for t in (0.0, 0.25, 0.5, 0.75, 1.0):
+                    frame = ml.compute_funnel_frame(self.src, pill, t, direction=direction, edge=edge)
+                    prev = None
+                    for sl in frame["slices"]:
+                        dst = sl["dst"]
+                        self.assertTrue(all(math.isfinite(v) for v in dst + tuple(sl["src"])))
+                        self.assertGreaterEqual(dst[2], 0.0)
+                        self.assertGreaterEqual(dst[3], 0.0)
+                        if prev is not None:
+                            # Strips stay in order and contiguous, never inverted.
+                            self.assertAlmostEqual(prev[axis] + prev[axis + 2], dst[axis], places=6)
+                        prev = dst
+                    timeline = t if direction == "minimize" else 1.0 - t
+                    if timeline == 0.0:
+                        self._assert_rect(self._bbox(frame), self.src)
+                    elif timeline == 1.0:
+                        self._assert_rect(self._bbox(frame), pill)
+
+    def test_dock_edge_stays_anchored_after_pinch(self):
+        cases = (("bottom", self.bottom_pill), ("top", self.top_pill),
+                 ("left", self.left_pill), ("right", self.right_pill))
+        for edge, pill in cases:
+            for step in range(int(ml.PINCH_END * 100) + 1, 101):
+                x, y, w, h = self._bbox(ml.compute_funnel_frame(self.src, pill, step / 100.0, edge=edge))
+                near = {"bottom": (y + h, pill.bottom), "top": (y, pill.y),
+                        "left": (x, pill.x), "right": (x + w, pill.right)}[edge]
+                self.assertAlmostEqual(near[0], near[1], places=6, msg=f"{edge} {step}")
+
+    def test_restore_mirrors_minimize_geometry(self):
+        for t in (0.1, 0.3, 0.6, 0.9):
+            a = ml.compute_funnel_frame(self.src, self.bottom_pill, t, direction="minimize", edge="bottom")
+            b = ml.compute_funnel_frame(self.src, self.bottom_pill, 1.0 - t, direction="restore", edge="bottom")
+            for sa, sb in zip(a["slices"], b["slices"]):
+                for va, vb in zip(sa["dst"], sb["dst"]):
+                    self.assertAlmostEqual(va, vb, places=6)
+            self.assertAlmostEqual(a["alpha"], b["alpha"], places=3)
+
+    def test_overlapping_target_still_collapses(self):
+        pill = ml.Rect(300, 50, 100, 40)
+        frame = ml.compute_funnel_frame(self.src, pill, 1.0, edge="bottom")
+        self._assert_rect(self._bbox(frame), pill)
+
+
+class TestCornerMask(unittest.TestCase):
+    def test_borders_default_on(self):
+        self.assertTrue(ml.DEFAULT_CONFIG["borders"])
+        self.assertEqual(ml.CONFIG_SCHEMA["borders"][0], "bool")
+
+    def test_outline_cuts_corners(self):
+        pts = ml.corner_mask_outline(200, 100, 20)
+        self.assertTrue(all(-1e-9 <= x <= 200 + 1e-9 and -1e-9 <= y <= 100 + 1e-9 for x, y in pts))
+        self.assertNotIn((0.0, 0.0), pts)
+        # The diagonal point of a circular corner lies on the circle.
+        diag = min(pts, key=lambda p: abs((200 - p[0]) - p[1]) + (0 if p[0] > 100 and p[1] < 50 else 1e9))
+        self.assertAlmostEqual(200 - diag[0], 20 - 20 / 2 ** 0.5, delta=0.5)
+
+    def test_superellipse_power_fills_corner_more(self):
+        def diag(power):
+            pts = ml.corner_mask_outline(200, 200, 40, power)
+            return min(abs(p[0]) + abs(p[1]) for p in pts)
+        self.assertLess(diag(10.0), diag(2.0))
+
+    def test_clipped_side_is_not_rounded_at_the_cut(self):
+        pts = ml.corner_mask_outline(200, 100, 20, 2.0, (30, 0, 0, 0))
+        self.assertAlmostEqual(min(p[0] for p in pts), -30.0)
+
+    def test_square_outline_without_radius(self):
+        self.assertEqual(len(ml.corner_mask_outline(10, 10, 0)), 4)
+
+    def test_mask_is_baked_into_argb_surface(self):
+        import types
+
+        calls = []
+
+        class Surface:
+            def __init__(self, fmt=None, w=400, h=200):
+                self.fmt, self.w, self.h = fmt, w, h
+            def get_width(self):
+                return self.w
+            def get_height(self):
+                return self.h
+            def flush(self):
+                calls.append("flush")
+
+        class Ctx:
+            def __init__(self, s):
+                self.pts = []
+            def move_to(self, x, y):
+                self.pts.append((x, y))
+            def line_to(self, x, y):
+                self.pts.append((x, y))
+            def close_path(self):
+                calls.append(("path", list(self.pts)))
+            def set_source_surface(self, s, x, y):
+                calls.append(("source", s))
+            def fill(self):
+                calls.append("fill")
+
+        fake = types.SimpleNamespace(ImageSurface=Surface, Context=Ctx, FORMAT_ARGB32="argb")
+        src = Surface()
+        self.assertIs(ml.mask_rounded_surface(fake, src, 0), src)
+        out = ml.mask_rounded_surface(fake, src, 10, 2.0, (0, 0, 0, 0), (2.0, 2.0))
+        self.assertEqual((out.fmt, out.w, out.h), ("argb", 400, 200))
+        path = calls[0][1]
+        # The radius is scaled from logical to surface pixels.
+        self.assertAlmostEqual(path[0][0], 380.0)
+        self.assertEqual(calls[1], ("source", src))
+        self.assertEqual(calls[2:], ["fill", "flush"])
+
+    def test_resolve_corner_mask(self):
+        parser = ml.build_parser()
+        cfg = dict(ml.DEFAULT_CONFIG)
+        args = parser.parse_args(["animate", "minimize", "0xa"])
+        self.assertIsNone(ml.resolve_corner_mask(cfg, args))
+        args = parser.parse_args(["animate", "minimize", "0xa", "--outer-rounding", "38",
+                                  "--rounding-power", "10", "--corner-clip", "4,0,0,2"])
+        mask = ml.resolve_corner_mask(cfg, args)
+        self.assertEqual(mask["outer_rounding"], 38.0)
+        self.assertEqual(mask["rounding_power"], 10.0)
+        self.assertEqual(mask["clip"], (4.0, 0.0, 0.0, 2.0))
+        cfg["borders"] = False
+        self.assertIsNone(ml.resolve_corner_mask(cfg, args))
+        with self.assertRaises(ValueError):
+            ml.parse_insets("1,2,3")
+        with self.assertRaises(ValueError):
+            ml.parse_insets("-1,0,0,0")
+
+    def test_overlay_applies_corner_mask(self):
+        with open(MAGIC_LAMP_PATH, encoding="utf-8") as fh:
+            src = fh.read()
+        body = src[src.index("def _play_gtk_overlay("):src.index("def on_draw(")]
+        self.assertIn("surface = mask_rounded_surface(", body)
+        self.assertIn("corner_mask=corner_mask", src[src.index("def cmd_animate("):])
+
+
 class TestGeometryAndCli(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -1032,6 +1215,13 @@ class TestWiringAndDocs(unittest.TestCase):
         self.assertNotIn("260", docs)
         self.assertIn("demiarch-minimize", docs)
         self.assertIn("xdg_toplevel.set_minimized", docs)
+
+    def test_docs_cover_495_polish(self):
+        with open(DOCS_PATH, encoding="utf-8") as fh:
+            docs = fh.read()
+        for needle in ('"slices": 48', '"borders": true', "--hold-settle-ms", "120 ms",
+                       "borders-plus-plus", "hyprbars", "pinch"):
+            self.assertIn(needle, docs)
 
     def test_profiles_link_magic_lamp(self):
         for prof in (FLOATING_PROFILE, TILING_PROFILE):

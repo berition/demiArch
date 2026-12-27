@@ -9,7 +9,9 @@ To turn it off, set `DEMIARCH_MAGIC_LAMP=0` in the session environment, set `DEM
 ## How it works
 
 - **Minimize:** Before hiding a window, `minimize.sh` captures a quick frame of the window and caches it in `$XDG_RUNTIME_DIR/demiarch/magic-lamp/frames/`. If the capture succeeds, `magic-lamp.py` starts the click-through `gtk-layer-shell` funnel overlay before the window is tagged `demiarch-minimized`, and `minimize.sh` waits at most about 600 ms for the overlay's first frame so the window disappears underneath it. The overlay reads the window's taskbar pill coordinates from `demiarch-bar`'s `geometry.json` (`$XDG_RUNTIME_DIR/demiarch-bar/geometry.json`, or `/tmp/demiarch-bar/geometry.json` when `XDG_RUNTIME_DIR` is unset).
-- **Restore:** `magic-lamp.py` reverses the funnel animation out of the taskbar pill to the window's geometry using the cached frame. It paints the final frame, the full window image, and keeps it on screen while `minimize.sh` reveals and focuses the live window underneath it, so there is no blank gap between the overlay and the window. The overlay then closes; if `minimize.sh` never signals it, it closes by itself after the hold timeout (1 s). For windows that were tiled, maximized, or fullscreen before minimizing, the rect saved before minimizing is used as the destination. `minimize.sh` waits at most about 3 s for the final frame, then shows the window whatever the overlay did, and the overlay process is bounded by `timeout` (8 s for restore and 6 s for minimize, then killed).
+- **Restore:** `magic-lamp.py` reverses the funnel animation out of the taskbar pill to the window's geometry using the cached frame. It paints the final frame, the full window image, and keeps it on screen while `minimize.sh` reveals and focuses the live window underneath it, so there is no blank gap between the overlay and the window. Once `minimize.sh` signals that the window is shown, the overlay keeps that final frame for a settle window of 120 ms (`--hold-settle-ms`, `0..1000`) so Hyprland has composited the window underneath before the overlay closes. If `minimize.sh` never signals it, it closes by itself after the hold timeout (1 s). For windows that were tiled, maximized, or fullscreen before minimizing, the rect saved before minimizing is used as the destination. `minimize.sh` waits at most about 3 s for the final frame, then shows the window whatever the overlay did, and the overlay process is bounded by `timeout` (8 s for restore and 6 s for minimize, then killed).
+- **Funnel shape:** The animation has two overlapping phases. The pinch phase, over the first third, forms the funnel and pulls the edge nearest the taskbar pill onto it. The pour phase then slides the rest of the window through that funnel. The funnel's outline stays fixed between the window's far edge and the pill, so the edge at the pill stays anchored and strips narrow as they travel into it. Each phase applies `curve` once. Restore plays the same motion in reverse.
+- **Window borders:** With `borders` on, `minimize.sh` reads `general:border_size`, `decoration:rounding`, `decoration:rounding_power` and, when the plugin is loaded, the `plugin:borders-plus-plus` border sizes. It expands the captured frame by the total border thickness, clamped to the window's monitor, and `magic-lamp.py` makes the area outside the rounded corners transparent. The same frame is used on restore. If those options cannot be read or are `0`, the plain window frame is used. Fullscreen windows use the plain frame, and games keep square corners. `hyprbars` title bars are not included, because Hyprland does not report whether a given window shows one; on a window with such a title bar, the top strip of the frame is the bottom of the title bar instead of the border above it.
 - **Target and monitors:** Target geometry is computed in the window's own monitor coordinates (monitor offset, logical size, scale, and 90/270 degree rotation). The overlay is placed on that monitor rather than the first one. When the pill rect is unknown, stale, or on another monitor, the funnel targets the center of the bar edge on the window's monitor: the bottom bar, or the top bar when `bar.json` hides the bottom bar (`"show_bottom": false`). Top, bottom, left, and right edges are supported, and targets are clamped inside the monitor.
 - **Hyprland animations:** While the funnel is actually shown, `minimize.sh` sets the window's `no_anim` property so Hyprland's own fade or resize animation does not play behind it. Hyprland checks `no_anim` on every animation tick, so the property stays set until the overlay has finished, plus a short settle delay, and is then released with `unset`. `unset` only removes this override, so a window rule that sets `no_anim` (for example for games) keeps applying. Each suppression carries a token, so an older release never clears a newer minimize or restore of the same window. If `minimize.sh` is interrupted, its exit trap releases the property; records left by a killed run are released on the next `minimize.sh` run once their processes are gone or they are more than 16 s old.
 - **No geometry flash:** On minimize, `minimize.sh` tags the window `demiarch-minimized` before taking it out of maximized or fullscreen and before floating a tiled window. On restore, it puts that geometry back while the window is still hidden and only then removes the tag and focuses the window. The overlay window itself uses a transparent background.
@@ -40,7 +42,8 @@ Some apps draw their own title bar and send `xdg_toplevel.set_minimized` when it
 # Change settings without hand-editing JSON
 ~/.config/hypr/magic-lamp.py set duration_ms 220
 ~/.config/hypr/magic-lamp.py set fps 60
-~/.config/hypr/magic-lamp.py set slices 32
+~/.config/hypr/magic-lamp.py set slices 48
+~/.config/hypr/magic-lamp.py set borders false
 ~/.config/hypr/magic-lamp.py set style funnel
 ~/.config/hypr/magic-lamp.py set curve ease_in_out_cubic
 ~/.config/hypr/magic-lamp.py set edge auto
@@ -61,6 +64,7 @@ Stored at `~/.config/demiarch/magic-lamp.json` (written automatically by `set`, 
 
 ```json
 {
+  "borders": true,
   "cache_frames": true,
   "capture_timeout_ms": 1000,
   "curve": "ease_in_out_cubic",
@@ -69,7 +73,7 @@ Stored at `~/.config/demiarch/magic-lamp.json` (written automatically by `set`, 
   "enabled": true,
   "fps": 60,
   "respect_hyprland_animations": true,
-  "slices": 32,
+  "slices": 48,
   "style": "funnel"
 }
 ```
@@ -79,12 +83,13 @@ Stored at `~/.config/demiarch/magic-lamp.json` (written automatically by `set`, 
 | `enabled` | boolean | `true` | Turn the funnel minimize/restore animation on or off (enabled by default again after v0.1.24) |
 | `duration_ms` | integer (`80..1200`) | `1000` | Animation duration in milliseconds |
 | `fps` | integer (`24..240`) | `60` | Frame rate of the fallback timer, used only when GTK's frame clock is unavailable |
-| `slices` | integer (`8..96`) | `32` | Number of warped horizontal or vertical strips |
+| `slices` | integer (`8..96`) | `48` | Number of warped horizontal or vertical strips |
 | `curve` | `ease_in_out_cubic`, `ease_out_quint`, `ease_in_out_sine`, `linear` | `ease_in_out_cubic` | Timing curve |
 | `style` | `funnel`, `taper`, `suction` | `funnel` | Funnel envelope shape |
 | `edge` | `auto`, `bottom`, `top`, `left`, `right` | `auto` | Bar edge direction (`auto` infers from pill coordinates) |
 | `capture_timeout_ms` | integer (`50..2000`) | `1000` | Maximum time to wait for frame capture before falling back |
 | `cache_frames` | boolean | `true` | Keep captured frames in runtime dir for restore animations |
 | `respect_hyprland_animations` | boolean | `true` | Skip automatically when Hyprland `animations:enabled` is `0` |
+| `borders` | boolean | `true` | Include the window borders in the captured frame and mask its rounded corners |
 
-An existing `magic-lamp.json` keeps the `duration_ms` saved in it. Run `~/.config/hypr/magic-lamp.py set duration_ms 1000` to use the current default without resetting other settings.
+An existing `magic-lamp.json` keeps the `duration_ms` and `slices` saved in it. Run `~/.config/hypr/magic-lamp.py set duration_ms 1000` or `~/.config/hypr/magic-lamp.py set slices 48` to use the current defaults without resetting other settings.
