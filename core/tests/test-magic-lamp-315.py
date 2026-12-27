@@ -20,6 +20,7 @@ REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 HYPR = os.path.join(REPO_ROOT, "core", "desktops", "shared", "hypr")
 MAGIC_LAMP_PATH = os.path.join(HYPR, "magic-lamp.py")
 MINIMIZE_SH_PATH = os.path.join(HYPR, "minimize.sh")
+UNSET = 'prop = "no_anim", value = "unset"'
 
 
 def load_magic_lamp():
@@ -279,7 +280,7 @@ case ${1:-} in
   activeworkspace) echo '{"name":"1","id":1}' ;;
   dispatch)
     shift; d=$*
-    echo "$d" >> "$MOCK/log"
+    echo "$(date +%s.%N) $d" >> "$MOCK/log"
     python3 - "$MOCK" "$d" <<'PYEOF'
 import json, re, sys
 m, d = sys.argv[1], sys.argv[2]
@@ -353,6 +354,10 @@ class TestMinimizeShell(unittest.TestCase):
         return subprocess.run([MINIMIZE_SH_PATH, *args], env=self.env, capture_output=True,
                               text=True, check=False, timeout=timeout)
 
+    @staticmethod
+    def _stamp(line):
+        return float(line.split(" ", 1)[0])
+
     def tags(self):
         with open(os.path.join(self.mock, "clients.json"), encoding="utf-8") as fh:
             return next(c for c in json.load(fh) if c["address"] == "0xa").get("tags", [])
@@ -385,23 +390,30 @@ class TestMinimizeShell(unittest.TestCase):
         self.assertIn("--ready-file", lamp[anim])
         tag = next(i for i, e in enumerate(hypr) if "+demiarch-minimized" in e)
         on = next(i for i, e in enumerate(hypr) if 'prop = "no_anim", value = "1"' in e)
-        off = next(i for i, e in enumerate(hypr) if 'prop = "no_anim", value = "0"' in e)
+        self.assertTrue(self.wait_for(lambda: any(UNSET in e for e in self.log("log"))))
+        hypr = self.log("log")
+        off = next(i for i, e in enumerate(hypr) if UNSET in e)
         self.assertLess(on, tag)
         self.assertLess(tag, off)
+        # Released only after the overlay finished plus the settle delay, never with "0".
+        self.assertGreaterEqual(self._stamp(hypr[off]) - self._stamp(hypr[tag]), 0.1)
+        self.assertFalse(any('value = "0"' in e for e in hypr))
 
         r = self.run_min("restore", "0xa")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertNotIn("demiarch-minimized", self.tags())
+        self.assertTrue(self.wait_for(lambda: sum(UNSET in e for e in self.log("log")) == 2))
         hypr = self.log("log")
         rest = next(i for i, e in enumerate(self.log("lamp.log")) if e.startswith("animate restore 0xa"))
         self.assertGreaterEqual(rest, 0)
         untag = max(i for i, e in enumerate(hypr) if "-demiarch-minimized" in e)
         ons = [i for i, e in enumerate(hypr) if 'prop = "no_anim", value = "1"' in e]
-        offs = [i for i, e in enumerate(hypr) if 'prop = "no_anim", value = "0"' in e]
+        offs = [i for i, e in enumerate(hypr) if UNSET in e]
         self.assertEqual(len(ons), 2)
         self.assertEqual(len(offs), 2)
         self.assertLess(ons[1], untag)
         self.assertLess(untag, offs[1])
+        self.assertFalse(any('value = "0"' in e for e in hypr))
 
     def test_failed_capture_skips_overlay_and_no_anim(self):
         self.env["STUB_CAPTURE_EXIT"] = "1"
@@ -483,6 +495,274 @@ class TestMinimizeShell(unittest.TestCase):
         self.env["DEMIARCH_MAGIC_LAMP"] = "1"
         self.env["DEMIARCH_MAGIC_LAMP_DISABLE"] = "1"
         self._assert_not_spawned()
+
+
+RESTORE_HOLD_STUB = r'''
+echo "$*" >> "$MOCK/lamp.log"
+if [[ ${1:-} == capture ]]; then exit "${STUB_CAPTURE_EXIT:-0}"; fi
+if [[ ${1:-} == animate ]]; then
+  ready=""; done_f=""; hold_f=""; prev=""
+  for a in "$@"; do
+    [[ $prev == --ready-file ]] && ready=$a
+    [[ $prev == --done-file ]] && done_f=$a
+    [[ $prev == --hold-file ]] && hold_f=$a
+    prev=$a
+  done
+  if [[ -n $ready && ${STUB_READY:-1} == 1 ]]; then touch "$ready"; fi
+  if [[ ${2:-} == minimize ]]; then sleep "${STUB_MIN_SLEEP:-0}"; exit 0; fi
+  if [[ -n ${STUB_RESTORE_EXIT:-} ]]; then exit "$STUB_RESTORE_EXIT"; fi
+  sleep "${STUB_RESTORE_DELAY:-0.2}"
+  [[ -n $done_f ]] && touch "$done_f"
+  n=0
+  while [[ -n $hold_f ]] && (( n < 300 )); do
+    if [[ -e $hold_f ]]; then echo "$(date +%s.%N) hold-seen" >> "$MOCK/events"; exit 0; fi
+    sleep 0.01; n=$(( n + 1 ))
+  done
+  echo "$(date +%s.%N) hold-timeout" >> "$MOCK/events"
+fi
+exit 0
+'''
+
+
+class TestNoAnimSuppression(TestMinimizeShell):
+    def events(self):
+        return self.log("events")
+
+    def no_anim_log(self):
+        return [e for e in self.log("log") if "no_anim" in e]
+
+    def record_dir(self):
+        return os.path.join(self.env["XDG_RUNTIME_DIR"], "demiarch", "magic-lamp", "no-anim")
+
+    def write_record(self, address, owner, releaser, started):
+        os.makedirs(self.record_dir(), exist_ok=True)
+        with open(os.path.join(self.record_dir(), address), "w", encoding="utf-8") as fh:
+            fh.write(f"tok.{address} {owner} {releaser} {started}\n")
+
+    def add_window(self, address):
+        path = os.path.join(self.mock, "clients.json")
+        with open(path, encoding="utf-8") as fh:
+            cl = json.load(fh)
+        cl.append(dict(cl[0], address=address, tags=[]))
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(cl, fh)
+
+    def tags_of(self, address):
+        with open(os.path.join(self.mock, "clients.json"), encoding="utf-8") as fh:
+            return next(c for c in json.load(fh) if c["address"] == address).get("tags", [])
+
+    def unset_for(self, address):
+        return [e for e in self.no_anim_log() if UNSET in e and f"address:{address}" in e]
+
+    def test_release_uses_unset_and_waits_for_overlay_to_exit(self):
+        self.set_lamp(RESTORE_HOLD_STUB)
+        self.env["STUB_MIN_SLEEP"] = "0.6"
+        r = self.run_min("minimize", "0xa")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stderr, "")
+        # The overlay is still running after minimize.sh returned: no_anim stays suppressed.
+        time.sleep(0.3)
+        log = self.no_anim_log()
+        self.assertEqual(len(log), 1, log)
+        self.assertIn('value = "1"', log[0])
+        self.assertTrue(self.wait_for(lambda: len(self.unset_for("0xa")) == 1, tries=150))
+        log = self.no_anim_log()
+        self.assertEqual(len(log), 2, log)
+        self.assertIn(UNSET, log[1])
+        self.assertGreaterEqual(self._stamp(log[1]) - self._stamp(log[0]), 0.6)
+        self.assertFalse(any('value = "0"' in e for e in log))
+        self.assertTrue(self.wait_for(lambda: not os.path.exists(os.path.join(self.record_dir(), "0xa"))))
+
+    def test_restore_shows_window_before_releasing_hold(self):
+        self.set_lamp(RESTORE_HOLD_STUB)
+        self.assertEqual(self.run_min("minimize", "0xa").returncode, 0)
+        self.assertTrue(self.wait_for(lambda: len(self.unset_for("0xa")) == 1))
+        r = self.run_min("restore", "0xa")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stderr, "")
+        self.assertNotIn("demiarch-minimized", self.tags())
+        rest = next(e for e in self.log("lamp.log") if e.startswith("animate restore 0xa"))
+        for flag in ("--done-file", "--hold-file", "--hold-timeout-ms"):
+            self.assertIn(flag, rest)
+        self.assertTrue(self.wait_for(lambda: any("hold-seen" in e for e in self.events())))
+        self.assertFalse(any("hold-timeout" in e for e in self.events()))
+        hypr = self.log("log")
+        untag = max(i for i, e in enumerate(hypr) if "-demiarch-minimized" in e)
+        ons = [i for i, e in enumerate(hypr) if 'value = "1"' in e and "no_anim" in e]
+        self.assertEqual(len(ons), 2)
+        # Suppressed before the live window is shown.
+        self.assertLess(ons[1], untag)
+        held = self._stamp(next(e for e in self.events() if "hold-seen" in e))
+        # The hold is released only after the window was shown.
+        self.assertGreaterEqual(held, self._stamp(hypr[untag]))
+        self.assertTrue(self.wait_for(lambda: len(self.unset_for("0xa")) == 2))
+        release = self.unset_for("0xa")[1]
+        self.assertGreaterEqual(self._stamp(release), held)
+
+    def test_restore_overlay_failing_before_final_frame_does_not_suppress(self):
+        self.set_lamp(RESTORE_HOLD_STUB)
+        self.run_min("minimize", "0xa")
+        self.assertTrue(self.wait_for(lambda: len(self.unset_for("0xa")) == 1))
+        self.env["STUB_RESTORE_EXIT"] = "1"
+        started = time.time()
+        r = self.run_min("restore", "0xa")
+        self.assertEqual(r.returncode, 0)
+        self.assertLess(time.time() - started, 3.0)
+        self.assertNotIn("demiarch-minimized", self.tags())
+        time.sleep(0.4)
+        self.assertEqual(len([e for e in self.no_anim_log() if 'value = "1"' in e]), 1)
+        # The hold file is still written so nothing can stay held.
+        self.assertTrue(os.path.exists(os.path.join(self.env["XDG_RUNTIME_DIR"], "demiarch", "magic-lamp", "hold-0xa")))
+
+    def test_older_releaser_does_not_clear_newer_suppression(self):
+        self.set_lamp(RESTORE_HOLD_STUB)
+        self.env["STUB_MIN_SLEEP"] = "0.8"
+        self.run_min("minimize", "0xa")
+        # Restore the same window while the minimize overlay (and its releaser) is still pending.
+        self.env["STUB_RESTORE_DELAY"] = "0.1"
+        self.run_min("restore", "0xa")
+        self.assertNotIn("demiarch-minimized", self.tags())
+        log_at_restore = self.no_anim_log()
+        ons = [e for e in log_at_restore if 'value = "1"' in e]
+        self.assertEqual(len(ons), 2, log_at_restore)
+        # The restore overlay holds its final frame until minimize.sh writes the hold file and
+        # then exits, so the restore suppression is released shortly after restore returns.
+        self.assertTrue(self.wait_for(lambda: len(self.unset_for("0xa")) >= 1, tries=150))
+        first_unset = self._stamp(self.unset_for("0xa")[0])
+        # The older minimize releaser fires when its overlay ends (~0.8 s after minimize) plus
+        # the settle delay; it must not release the restore's suppression.
+        time.sleep(1.2)
+        unsets = self.unset_for("0xa")
+        self.assertEqual(len(unsets), 1, self.no_anim_log())
+        self.assertEqual(self._stamp(unsets[0]), first_unset)
+        hypr = self.log("log")
+        untag = self._stamp(hypr[max(i for i, e in enumerate(hypr) if "-demiarch-minimized" in e)])
+        self.assertGreaterEqual(first_unset, untag)
+
+    def test_stale_records_respect_age_even_when_pid_was_reused(self):
+        self.env["DEMIARCH_MAGIC_LAMP"] = "0"
+        self.add_window("0xb")
+        self.add_window("0xc")
+        self.add_window("0xd")
+        now = int(time.time())
+        live = str(os.getpid())
+        dead = subprocess.Popen(["true"])
+        dead.wait()
+        # 0xb: old record whose owner PID is alive again (reused) -> stale by age.
+        self.write_record("0xb", live, 0, now - 60)
+        # 0xc: recent record whose owner and releaser are gone -> stale.
+        self.write_record("0xc", dead.pid, 0, now)
+        # 0xd: recent record with a live owner -> kept.
+        self.write_record("0xd", live, 0, now)
+
+        def minimized_noop():
+            # "adopt" runs recovery without touching windows' minimize state here.
+            return self.run_min("adopt")
+
+        r = minimized_noop()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(len(self.unset_for("0xb")), 1, self.no_anim_log())
+        self.assertEqual(len(self.unset_for("0xc")), 1, self.no_anim_log())
+        self.assertEqual(self.unset_for("0xd"), [])
+        self.assertFalse(os.path.exists(os.path.join(self.record_dir(), "0xb")))
+        self.assertFalse(os.path.exists(os.path.join(self.record_dir(), "0xc")))
+        self.assertTrue(os.path.exists(os.path.join(self.record_dir(), "0xd")))
+
+    def test_concurrent_windows_release_independently(self):
+        self.set_lamp(RESTORE_HOLD_STUB)
+        self.add_window("0xb")
+        self.env["STUB_MIN_SLEEP"] = "0.3"
+        self.run_min("minimize", "0xa")
+        self.run_min("minimize", "0xb")
+        self.assertIn("demiarch-minimized", self.tags_of("0xa"))
+        self.assertIn("demiarch-minimized", self.tags_of("0xb"))
+        self.assertTrue(self.wait_for(lambda: self.unset_for("0xa") and self.unset_for("0xb"), tries=150))
+        time.sleep(0.3)
+        self.assertEqual(len(self.unset_for("0xa")), 1)
+        self.assertEqual(len(self.unset_for("0xb")), 1)
+        self.run_min("restore", "0xb")
+        self.assertNotIn("demiarch-minimized", self.tags_of("0xb"))
+        self.assertIn("demiarch-minimized", self.tags_of("0xa"))
+        self.assertTrue(self.wait_for(lambda: len(self.unset_for("0xb")) == 2, tries=150))
+        self.assertEqual(len(self.unset_for("0xa")), 1)
+
+    def test_restore_of_closed_window_leaves_no_record(self):
+        r = self.run_min("restore", "0xdead")
+        self.assertEqual(r.returncode, 0)
+        self.assertEqual(self.no_anim_log(), [])
+        d = self.record_dir()
+        self.assertFalse(os.path.isdir(d) and [f for f in os.listdir(d) if f.startswith("0x")])
+
+    def test_killed_minimize_releases_no_anim_on_signal(self):
+        self.set_lamp(RESTORE_HOLD_STUB)
+        # Slow the tag dispatch down so minimize.sh can be killed after it suppressed no_anim
+        # but before it handed the window to the delayed releaser.
+        mock = os.path.join(self.bin_dir, "hyprctl")
+        with open(mock, encoding="utf-8") as fh:
+            body = fh.read()
+        body = body.replace('    shift; d=$*\n', '    shift; d=$*\n    [[ $d == *window.tag* && -n ${MOCK_TAG_SLEEP:-} ]] && sleep "$MOCK_TAG_SLEEP"\n', 1)
+        with open(mock, "w", encoding="utf-8") as fh:
+            fh.write(body)
+        self.env["MOCK_TAG_SLEEP"] = "3"
+        proc = subprocess.Popen([MINIMIZE_SH_PATH, "minimize", "0xa"], env=self.env,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.assertTrue(self.wait_for(lambda: any('value = "1"' in e for e in self.no_anim_log())))
+        self.assertEqual(self.unset_for("0xa"), [])
+        proc.terminate()
+        proc.communicate(timeout=10)
+        self.assertTrue(self.wait_for(lambda: len(self.unset_for("0xa")) == 1), self.no_anim_log())
+        self.assertFalse(os.path.exists(os.path.join(self.record_dir(), "0xa")))
+
+
+class TestMagicLampHandshakeCli(unittest.TestCase):
+    def run_cli(self, *args, env=None):
+        return subprocess.run([sys.executable, MAGIC_LAMP_PATH, *args], capture_output=True,
+                              text=True, check=False, timeout=20, env=env)
+
+    def test_animate_help_lists_handshake_flags(self):
+        r = self.run_cli("animate", "--help")
+        self.assertEqual(r.returncode, 0)
+        for flag in ("--done-file", "--hold-file", "--hold-timeout-ms", "--ready-file"):
+            self.assertIn(flag, r.stdout)
+
+    def test_parser_defaults_and_values(self):
+        parser = ml.build_parser()
+        args = parser.parse_args(["animate", "restore", "0xa"])
+        self.assertIsNone(args.done_file)
+        self.assertIsNone(args.hold_file)
+        self.assertEqual(args.hold_timeout_ms, ml.HOLD_TIMEOUT_MS)
+        args = parser.parse_args(["animate", "restore", "0xa", "--done-file", "d", "--hold-file", "h",
+                                  "--hold-timeout-ms", "400"])
+        self.assertEqual((args.done_file, args.hold_file, args.hold_timeout_ms), ("d", "h", 400))
+
+    def test_dry_run_accepts_handshake_flags(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env = os.environ.copy()
+            env.update({"XDG_RUNTIME_DIR": tmp, "XDG_CONFIG_HOME": os.path.join(tmp, "c")})
+            env.pop("DEMIARCH_MAGIC_LAMP", None)
+            r = self.run_cli("animate", "restore", "0xa", "--source", "10,10,100,100",
+                             "--target", "50,500,40,20", "--dry-run", "--json",
+                             "--done-file", os.path.join(tmp, "done"),
+                             "--hold-file", os.path.join(tmp, "hold"),
+                             "--hold-timeout-ms", "300", env=env)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertTrue(json.loads(r.stdout).get("ok", True))
+
+    def test_overlay_draws_final_frame_then_signals_done_and_holds(self):
+        with open(MAGIC_LAMP_PATH, encoding="utf-8") as fh:
+            src = fh.read()
+        draw = src[src.index("def on_draw("):src.index('win.connect("draw", on_draw)')]
+        self.assertIn('state["ending"] and not state["final_drawn"]', draw)
+        final = src[src.index("def on_final_drawn():"):src.index("def on_hold_tick():")]
+        self.assertIn("_signal_ready_file(done_file)", final)
+        self.assertIn("state[\"holding\"] = True", final)
+        hold = src[src.index("def on_hold_tick():"):src.index("def on_watchdog():")]
+        self.assertIn("os.path.exists(hold_file)", hold)
+        self.assertIn("hold_deadline[0]", hold)
+        tick = src[src.index("def on_tick():"):src.index("def finish_after_final():")]
+        # The tick that reaches the end queues one more draw instead of quitting at once.
+        self.assertIn("win.queue_draw()", tick)
+        self.assertNotIn("quit_loop()\n                return False\n            return True", tick)
 
 
 if __name__ == "__main__":

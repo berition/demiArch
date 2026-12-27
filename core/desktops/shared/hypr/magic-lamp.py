@@ -21,6 +21,7 @@ CLI:
   magic-lamp.py capture <address> [--rect X,Y,W,H] [--output PATH] [--dry-run] [--json]
   magic-lamp.py animate <minimize|restore> <address> [--source X,Y,W,H] [--target X,Y,W,H]
                         [--workspace WS] [--monitor NAME] [--image PATH] [--ready-file PATH]
+                        [--done-file PATH] [--hold-file PATH] [--hold-timeout-ms MS]
                         [--dry-run] [--json]
   magic-lamp.py clear-cache [--address ADDR]
 """
@@ -41,6 +42,7 @@ import time
 from dataclasses import dataclass
 
 LAYER_NAMESPACE = "demiarch-magic-lamp"
+HOLD_TIMEOUT_MS = 1000
 ADDR_RE = re.compile(r"^0x[0-9a-fA-F]+$")
 
 VALID_CURVES = (
@@ -1031,6 +1033,9 @@ def play_gtk_overlay(
     monitor_name=None,
     bounds=None,
     ready_file=None,
+    done_file=None,
+    hold_file=None,
+    hold_timeout_ms=HOLD_TIMEOUT_MS,
 ):
     """Play the funnel animation on a transparent, click-through gtk-layer-shell overlay."""
     try:
@@ -1044,6 +1049,9 @@ def play_gtk_overlay(
             monitor_name=monitor_name,
             bounds=bounds,
             ready_file=ready_file,
+            done_file=done_file,
+            hold_file=hold_file,
+            hold_timeout_ms=hold_timeout_ms,
         )
     except Exception as exc:  # never let an overlay error escape as a traceback
         ok, reason = False, f"overlay_error:{exc}"
@@ -1099,6 +1107,9 @@ def _play_gtk_overlay(
     monitor_name=None,
     bounds=None,
     ready_file=None,
+    done_file=None,
+    hold_file=None,
+    hold_timeout_ms=HOLD_TIMEOUT_MS,
 ):
     if not os.environ.get("WAYLAND_DISPLAY"):
         return False, "no_wayland_display"
@@ -1165,9 +1176,18 @@ def _play_gtk_overlay(
     register_active_animation(address)
 
     win = None
-    state = {"finished": False, "painted": False, "watchdog": False}
+    state = {
+        "finished": False,
+        "painted": False,
+        "watchdog": False,
+        "ending": False,
+        "final_drawn": False,
+        "holding": False,
+    }
     duration_s = max(0.05, float(cfg["duration_ms"]) / 1000.0)
     watchdog_s = overlay_watchdog_seconds(cfg)
+    if hold_file:
+        watchdog_s += max(0.05, float(hold_timeout_ms) / 1000.0)
     prev_handlers = {}
 
     def destroy_window():
@@ -1242,6 +1262,7 @@ def _play_gtk_overlay(
         fps = max(24, int(cfg["fps"]))
         interval_ms = max(4, int(round(1000.0 / fps)))
         start_time = [time.monotonic()]
+        hold_deadline = [0.0]
         current_frame = [
             compute_funnel_frame(
                 local_src,
@@ -1298,6 +1319,9 @@ def _play_gtk_overlay(
                 state["painted"] = True
                 start_time[0] = time.monotonic()
                 _signal_ready_file(ready_file)
+            if state["ending"] and not state["final_drawn"]:
+                state["final_drawn"] = True
+                GLib.idle_add(on_final_drawn)
             return False
 
         win.connect("draw", on_draw)
@@ -1325,6 +1349,43 @@ def _play_gtk_overlay(
                 quit_loop()
                 return False
             if progress >= 1.0:
+                # Paint the final frame before finishing, so a restore ends on the full
+                # window image instead of the previous tick's frame.
+                if not state["ending"]:
+                    state["ending"] = True
+                    state["final_drawn"] = False
+                    try:
+                        win.queue_draw()
+                    except Exception:
+                        quit_loop()
+                    GLib.timeout_add(250, finish_after_final)
+                return False
+            return True
+
+        def finish_after_final():
+            # The final frame was never drawn (surface gone); finish anyway.
+            if not state["final_drawn"] and not state["holding"]:
+                on_final_drawn()
+            return False
+
+        def on_final_drawn():
+            if state["finished"] or state["holding"]:
+                return False
+            _signal_ready_file(done_file)
+            if not hold_file:
+                quit_loop()
+                return False
+            # Keep the final frame on screen until the caller has shown the live window
+            # (hold_file appears) or the hold times out, so there is no gap between them.
+            state["holding"] = True
+            hold_deadline[0] = time.monotonic() + max(0.05, float(hold_timeout_ms) / 1000.0)
+            GLib.timeout_add(15, on_hold_tick)
+            return False
+
+        def on_hold_tick():
+            if state["finished"]:
+                return False
+            if os.path.exists(hold_file) or time.monotonic() >= hold_deadline[0]:
                 quit_loop()
                 return False
             return True
@@ -2071,6 +2132,9 @@ def cmd_animate(args):
         monitor_name=plan["monitor"],
         bounds=plan["bounds"],
         ready_file=getattr(args, "ready_file", None),
+        done_file=getattr(args, "done_file", None),
+        hold_file=getattr(args, "hold_file", None),
+        hold_timeout_ms=getattr(args, "hold_timeout_ms", None) or HOLD_TIMEOUT_MS,
     )
     if played and plan["direction"] == "restore" and not cfg.get("cache_frames", True):
         clear_frame_cache(address=plan["address"])
@@ -2152,6 +2216,20 @@ def build_parser():
     p_anim.add_argument(
         "--ready-file",
         help="Path created once the overlay has painted its first frame",
+    )
+    p_anim.add_argument(
+        "--done-file",
+        help="Path created once the overlay has painted its final frame",
+    )
+    p_anim.add_argument(
+        "--hold-file",
+        help="Keep the final frame on screen until this path exists or the hold times out",
+    )
+    p_anim.add_argument(
+        "--hold-timeout-ms",
+        type=int,
+        default=HOLD_TIMEOUT_MS,
+        help="Maximum time to keep the final frame while waiting for --hold-file",
     )
     p_anim.add_argument("--dry-run", action="store_true", help="Compute funnel frames without GUI")
     p_anim.add_argument("--json", action="store_true", help="Output JSON")

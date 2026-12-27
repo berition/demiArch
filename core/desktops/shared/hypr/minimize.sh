@@ -69,31 +69,196 @@ sel() { printf 'window = "address:%s"' "$1"; }
 focus() { dispatch "hl.dsp.focus({ $(sel "$1") })"; }
 
 # Hyprland window animation suppression while magic-lamp owns the transition (#315).
-# The EXIT trap guarantees no_anim is cleared even if the script is interrupted.
+# The window's no_anim property is set before the window is hidden or shown and is only
+# released after the funnel overlay has finished (plus a short settle delay), because
+# Hyprland checks no_anim on animation ticks: clearing it right after the tag change can
+# let the fade/resize animation run alongside the funnel.
+#
+# Suppression is released with "unset", which drops only the set_prop override, so a
+# window rule that sets no_anim (for example games) keeps applying.
+#
+# Each suppressed window has a record in $run_dir/magic-lamp/no-anim/ADDRESS holding a
+# token. A detached releaser clears the property only while the record still carries its
+# own token, so a newer minimize/restore of the same window takes ownership and an older
+# releaser never clears it early. If minimize.sh dies before handing off, the EXIT trap
+# releases the property; if it is killed outright, or the releaser dies, the next
+# minimize.sh run releases records whose owner and releaser are both gone.
+no_anim_dir=$run_dir/magic-lamp/no-anim
+NO_ANIM_SETTLE_S=0.15
+NO_ANIM_STALE_S=8
+# Longest time the restore overlay keeps its final frame waiting for the live window.
+RESTORE_HOLD_MS=1000
+
 set_no_anim() {
   dispatch "hl.dsp.window.set_prop({ $(sel "$1"), prop = \"no_anim\", value = \"$2\" })"
 }
 
 _no_anim_addr=''
-_cleanup_no_anim() {
-  if [[ -n $_no_anim_addr ]]; then
-    local a=$_no_anim_addr
-    _no_anim_addr=''
-    set_no_anim "$a" 0
+_no_anim_token=''
+_no_anim_seq=0
+
+no_anim_record() { printf '%s/%s' "$no_anim_dir" "$1"; }
+
+# Record format: TOKEN OWNER_PID RELEASER_PID START_EPOCH
+#
+# Every change to a record (claim, hand-off, release, stale recovery) is made while holding
+# $no_anim_dir/.lock, so a releaser that finishes early can never race with the hand-off and
+# leave a record behind, and two runs never interleave a read and a write of one record.
+read_no_anim_record() {
+  rec_token='' rec_owner='' rec_releaser='' rec_started=''
+  [[ -r $1 ]] && read -r rec_token rec_owner rec_releaser rec_started < "$1"
+  return 0
+}
+
+write_no_anim_record() {
+  local file tmp
+  file=$(no_anim_record "$1")
+  mkdir -p "$no_anim_dir" 2>/dev/null || return 0
+  tmp=$(mktemp "$file.XXXXXX" 2>/dev/null) || return 0
+  printf '%s %s %s %s\n' "$2" "$3" "$4" "$5" > "$tmp"
+  mv -f "$tmp" "$file"
+}
+
+# PID 0 means "no process" in a record; kill -0 0 would signal the caller's own process group.
+pid_alive() { [[ $1 =~ ^[1-9][0-9]*$ ]] && kill -0 "$1" 2>/dev/null; }
+
+# Holders run in the foreground shell (or the releaser subshell), never in a background job of
+# their own, so a waiter never keeps a caller's pipe or command substitution open.
+no_anim_locked() { [[ ${_no_anim_locked:-0} == 1 ]]; }
+
+lock_no_anim() {
+  no_anim_locked && return 0
+  mkdir -p "$no_anim_dir" 2>/dev/null || return 0
+  if exec 8>"$no_anim_dir/.lock" 2>/dev/null && flock -w 5 8 2>/dev/null; then
+    _no_anim_locked=1
   fi
+  return 0
+}
+
+unlock_no_anim() {
+  no_anim_locked || return 0
+  _no_anim_locked=0
+  flock -u 8 2>/dev/null
+  exec 8>&-
+  return 0
+}
+
+# Drop the record and the set_prop override. "unset" leaves window rules that set no_anim
+# (for example games) in effect, unlike "0", which would override them.
+release_no_anim_record() {
+  local address=$1 file
+  file=$(no_anim_record "$address")
+  rm -f "$file"
+  window_exists "$address" && set_no_anim "$address" unset
+  return 0
+}
+
+_cleanup_no_anim() {
+  local a=$_no_anim_addr
+  [[ -n $a ]] || return 0
+  _no_anim_addr=''
+  load_clients
+  lock_no_anim
+  read_no_anim_record "$(no_anim_record "$a")"
+  # Only release if this run still owns the record (it was not handed to a releaser, and no
+  # newer transition of the same window took it over).
+  if [[ -z $rec_token || $rec_token == "$_no_anim_token" ]]; then
+    release_no_anim_record "$a"
+  fi
+  unlock_no_anim
+  return 0
+}
+
+on_signal() {
+  trap - EXIT
+  _cleanup_no_anim
+  exit 0
 }
 trap _cleanup_no_anim EXIT
+trap on_signal HUP INT TERM
 
-suppress_window_anim() {
-  _no_anim_addr=$1
-  set_no_anim "$1" 1
+# Release records left behind by a killed minimize.sh or releaser. A record is stale once its
+# owner and releaser are both gone, or once it is older than NO_ANIM_STALE_S: a transition
+# never lasts that long, so an old record whose PID now belongs to an unrelated process (PID
+# reuse) is still cleaned up. A live transition refreshes the time when it claims the record.
+recover_stale_no_anim() {
+  local file address now age
+  [[ -d $no_anim_dir ]] || return 0
+  now=$(date +%s)
+  lock_no_anim
+  for file in "$no_anim_dir"/0x*; do
+    [[ -e $file ]] || continue
+    address=${file##*/}
+    [[ $address =~ ^0x[0-9a-fA-F]+$ ]] || continue
+    read_no_anim_record "$file"
+    age=''
+    [[ $rec_started =~ ^[0-9]+$ ]] && age=$(( now - rec_started ))
+    if [[ -z $age ]] || (( age >= NO_ANIM_STALE_S )); then
+      release_no_anim_record "$address"
+      continue
+    fi
+    pid_alive "$rec_owner" && continue
+    pid_alive "$rec_releaser" && continue
+    release_no_anim_record "$address"
+  done
+  unlock_no_anim
+  return 0
 }
 
-restore_window_anim() {
-  if [[ $_no_anim_addr == "$1" ]]; then
-    _no_anim_addr=''
-    set_no_anim "$1" 0
+suppress_window_anim() {
+  local address=$1
+  _no_anim_seq=$(( _no_anim_seq + 1 ))
+  _no_anim_token="$$.$RANDOM.$_no_anim_seq"
+  _no_anim_addr=$address
+  lock_no_anim
+  # A new token takes the record over from any earlier transition of the same window, whose
+  # releaser then leaves no_anim alone. The claim time is refreshed for stale recovery.
+  write_no_anim_record "$address" "$_no_anim_token" "$$" 0 "$(date +%s)"
+  set_no_anim "$address" 1
+  unlock_no_anim
+}
+
+# Hand the suppressed window to a detached releaser that waits for the overlay process
+# (if any) to exit, waits a short settle delay, and then releases no_anim unless a newer
+# transition has taken over the record.
+release_window_anim_later() {
+  local address=$1 overlay_pid=${2:-} token=$_no_anim_token started releaser
+  [[ $_no_anim_addr == "$address" ]] || return 0
+  _no_anim_addr=''
+  lock_no_anim
+  read_no_anim_record "$(no_anim_record "$address")"
+  if [[ -n $rec_token && $rec_token != "$token" ]]; then
+    # A newer transition already owns the window; leave its suppression in place.
+    unlock_no_anim
+    return 0
   fi
+  started=${rec_started:-$(date +%s)}
+  [[ $started =~ ^[0-9]+$ ]] || started=$(date +%s)
+  (
+    local n=0 limit=100
+    if [[ $overlay_pid =~ ^[0-9]+$ ]]; then
+      while (( n < limit )) && kill -0 "$overlay_pid" 2>/dev/null; do
+        sleep 0.05
+        n=$(( n + 1 ))
+      done
+    fi
+    sleep "$NO_ANIM_SETTLE_S"
+    load_clients
+    lock_no_anim
+    read_no_anim_record "$(no_anim_record "$address")"
+    [[ $rec_token == "$token" ]] && release_no_anim_record "$address"
+    unlock_no_anim
+    exit 0
+  ) 9>&- 8>&- >/dev/null 2>&1 &
+  releaser=$!
+  # Record the releaser while still holding the lock, so a releaser that has already
+  # finished cannot have its removed record written back.
+  read_no_anim_record "$(no_anim_record "$address")"
+  if [[ $rec_token == "$token" ]]; then
+    write_no_anim_record "$address" "$token" "$$" "$releaser" "$started"
+  fi
+  unlock_no_anim
+  return 0
 }
 
 # ── remembered state (one "address<TAB>value" file per kind) ──────────────────────────────
@@ -276,6 +441,19 @@ wait_lamp_ready() {
   return 1
 }
 
+# Wait (at most ~3 s) until the restore overlay has painted its final frame, or until it
+# exits. Returns 0 only when the final frame is on screen.
+wait_lamp_done() {
+  local done_file=$1 pid=$2 n=0
+  while (( n < 300 )); do
+    [[ -e $done_file ]] && return 0
+    kill -0 "$pid" 2>/dev/null || { [[ -e $done_file ]]; return; }
+    sleep 0.01
+    n=$(( n + 1 ))
+  done
+  return 1
+}
+
 
 # ── actions ──────────────────────────────────────────────────────────────────────────────
 minimize() {
@@ -348,13 +526,15 @@ minimize() {
       | sort_by(.focusHistoryID // 1000000) | .[0].address // empty' <<< "$clients" 2>/dev/null)
     [[ -n $next ]] && focus "$next"
   fi
-  (( suppress_anim )) && restore_window_anim "$address"
+  # Release only after the funnel overlay has finished and a short settle delay (#315).
+  (( suppress_anim )) && release_window_anim_later "$address" "$lamp_pid"
   load_clients
   prune_origins
 }
 
 restore() {
   local address=$1 ws origin lamp='' rect='' ws_id='' lamp_log=/dev/null suppress_anim=0
+  local lamp_pid='' done_file='' hold_file='' lamp_dir=$run_dir/magic-lamp status=0
   window_exists "$address" || { forget_origin "$address"; forget "$fullscreen_states" "$address"; forget "$tiled_states" "$address"; forget "$saved_rects" "$address"; return 0; }
   ws=$(window_workspace "$address")
   if ! revealed && has_tag "$address" "$MIN_TAG" && lamp=$(magic_lamp_bin); then
@@ -370,17 +550,33 @@ restore() {
     fi
     ws_id=$(window_workspace_id "$address")
     if [[ -n $rect ]]; then
+      mkdir -p "$lamp_dir" 2>/dev/null || true
+      done_file=$lamp_dir/done-$address
+      hold_file=$lamp_dir/hold-$address
+      rm -f "$done_file" "$hold_file"
       local -a lamp_args=(animate restore "$address" --source "$rect")
       [[ -n $ws_id ]] && lamp_args+=(--workspace "$ws_id")
-      # Bound the synchronous restore animation so a hung overlay can never block
-      # un-minimizing the window or hold minimize.lock (max duration_ms is 1200).
-      # The window is un-minimized below no matter how the overlay exits.
-      if run_lamp 3 "$lamp" "${lamp_args[@]}" >/dev/null 2>>"$lamp_log"; then
+      # The overlay paints its final frame (the full window image), signals --done-file and
+      # keeps that frame on screen until --hold-file appears or the hold times out, so the
+      # live window can be shown underneath it without a gap (#315).
+      lamp_args+=(--done-file "$done_file" --hold-file "$hold_file" --hold-timeout-ms "$RESTORE_HOLD_MS")
+      # Bounded so a hung overlay can never block un-minimizing or hold minimize.lock (max
+      # duration_ms is 1200, plus the hold). fd 9 is closed so the overlay never keeps the lock.
+      run_lamp 5 "$lamp" "${lamp_args[@]}" >/dev/null 2>>"$lamp_log" 9>&- &
+      lamp_pid=$!
+      if wait_lamp_done "$done_file" "$lamp_pid"; then
         suppress_anim=1
+      elif ! kill -0 "$lamp_pid" 2>/dev/null; then
+        # No final-frame signal: an older magic-lamp.py without --done-file that played the
+        # whole animation still exits 0, and its overlay is already gone.
+        status=0
+        wait "$lamp_pid" 2>/dev/null || status=$?
+        lamp_pid=''
+        (( status == 0 )) && suppress_anim=1
       fi
     fi
   fi
-  # Suppress Hyprland's fade-in as the live window replaces the finished overlay (#315).
+  # Suppress Hyprland's fade-in as the live window replaces the overlay's final frame (#315).
   (( suppress_anim )) && suppress_window_anim "$address"
   if [[ $ws == special:minimized ]]; then
     # Minimized by an older config: put it back on the workspace it came from.
@@ -397,7 +593,13 @@ restore() {
   focus "$address"
   show_fullscreen "$address"
   forget "$fullscreen_states" "$address"
-  (( suppress_anim )) && restore_window_anim "$address"
+  # The live window is shown: let the overlay drop its held final frame and close. The hold
+  # timeout covers this if minimize.sh dies before getting here.
+  if [[ -n $hold_file ]]; then
+    touch "$hold_file" 2>/dev/null || true
+  fi
+  # Release only after the overlay has closed and a short settle delay (#315).
+  (( suppress_anim )) && release_window_anim_later "$address" "$lamp_pid"
   load_clients
   prune_origins
 }
@@ -480,6 +682,7 @@ mkdir -p "$run_dir" 2>/dev/null
 exec 9>"$run_dir/minimize.lock" 2>/dev/null && flock -w 5 9 2>/dev/null
 
 load_clients
+recover_stale_no_anim
 
 case $cmd in
   minimize|toggle)
