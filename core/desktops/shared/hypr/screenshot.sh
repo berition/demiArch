@@ -9,7 +9,8 @@
 # the source changes (an update, for example). The compiler and pkg-config come with base-devel,
 # which the Hyprland plugins module installs; gtk3 and gtk-layer-shell come with the loading
 # screen module.
-dir=${XDG_PICTURES_DIR:-$HOME/Pictures}
+# Captures are saved in Pictures/Screenshots (capital S, like Pictures), created if missing.
+dir=${XDG_PICTURES_DIR:-$HOME/Pictures}/Screenshots
 mkdir -p "$dir"
 
 here=$(dirname "$(readlink -f "$0")")

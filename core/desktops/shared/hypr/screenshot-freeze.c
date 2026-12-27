@@ -104,7 +104,7 @@ static void save_selection(Screen *screen) {
     }
     char *base = g_path_get_basename(path);
     char *note = g_strdup_printf(
-        "notify-send -i %s \"Screenshot saved\" \"%s is in Pictures and on the clipboard\"",
+        "notify-send -i %s \"Screenshot saved\" \"%s is in Pictures/Screenshots and on the clipboard\"",
         quoted, base);
     if (system(note) != 0) {
         /* Notification is optional. */

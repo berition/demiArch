@@ -36,7 +36,7 @@ for i = 1, 10 do
   hl.bind("SUPER + F" .. i, hl.dsp.window.move({ workspace = i }))
 end
 
--- Screenshots: drag to choose an area. Saved to Pictures and copied.
+-- Screenshots: drag to choose an area. Saved to Pictures/Screenshots and copied.
 hl.bind("Print", hl.dsp.exec_cmd(hypr .. "screenshot.sh"))
 hl.bind("SUPER + SHIFT + S", hl.dsp.exec_cmd(hypr .. "screenshot.sh"))
 hl.bind("SUPER + ALT + S", hl.dsp.exec_cmd(hypr .. "screenshot.sh"))
