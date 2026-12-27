@@ -1834,8 +1834,10 @@ def format_taskbar_title(title, app_class=""):
 
 
 # Taskbar window card sizing (#387). Pixel chrome measured from the bar CSS:
-# .demiarch-ws-group padding 10px left/right + 2px start/end margins, inner spacing 4px,
+# .demiarch-ws-group padding left/right + 2px start/end margins, inner spacing 4px,
 # .demiarch-card padding 0 10px, 16px icon + 4px box spacing before the label.
+# Workspace-pill chrome follows border_size (see taskbar_ws_pill_chrome); this is the
+# shipped border_size 3 value (10 + 10 + 2 + 2) used when no cfg is given.
 TASKBAR_WS_PILL_CHROME_PX = 24.0
 TASKBAR_CARD_GAP_PX = 4.0
 TASKBAR_EMPTY_WS_BUTTON_PX = 36.0
@@ -1873,12 +1875,27 @@ def compute_taskbar_available_width(
     return max(0.0, mon_w - 2.0 * (side + max(0.0, float(side_gap))))
 
 
-def taskbar_chrome_width(workspace_card_counts, empty_button_width=TASKBAR_EMPTY_WS_BUTTON_PX):
+def taskbar_ws_pill_chrome(cfg=None):
+    """Chrome of one bottom-center workspace pill: left/right padding plus 2px start/end margins.
+
+    The padding follows border_size (workspace_group_padding), so the chrome is 12px at
+    border_size 0, 24px at 3 and 44px at 8 (outer ring on). Without cfg the shipped
+    border_size 3 value TASKBAR_WS_PILL_CHROME_PX is returned.
+    """
+    if cfg is None:
+        return TASKBAR_WS_PILL_CHROME_PX
+    return 2.0 * float(workspace_group_padding(cfg)) + 4.0
+
+
+def taskbar_chrome_width(
+    workspace_card_counts, empty_button_width=TASKBAR_EMPTY_WS_BUTTON_PX, cfg=None
+):
     """Width of workspace pill frames, gaps between cards and empty-workspace number buttons."""
+    pill_chrome = taskbar_ws_pill_chrome(cfg)
     total = 0.0
     for n in workspace_card_counts or []:
         n = max(0, int(n))
-        total += TASKBAR_WS_PILL_CHROME_PX
+        total += pill_chrome
         if n == 0:
             total += max(0.0, float(empty_button_width))
         else:
@@ -1923,6 +1940,7 @@ def compute_taskbar_card_layout(
     monitor_width,
     left_width=0.0,
     right_width=0.0,
+    cfg=None,
 ):
     """Plan taskbar card widths from available bar space and the current cards.
 
@@ -1937,7 +1955,7 @@ def compute_taskbar_card_layout(
     if not flat:
         return [[] for _ in groups]
     avail = compute_taskbar_available_width(monitor_width, left_width, right_width)
-    chrome = taskbar_chrome_width(counts)
+    chrome = taskbar_chrome_width(counts, cfg=cfg)
     for_cards = max(0.0, avail - chrome)
     # Cap each card's natural width so one long title cannot stretch across the bar (#449).
     naturals = [min(float(nat), TASKBAR_CARD_MAX_OUTER_PX) for nat, _icon in flat]
@@ -5300,6 +5318,9 @@ def run_bar_daemon():
             self._rebuild_workspaces()
             self._refresh_top_left()
             self._refresh_pill_margins()
+            # A rebuild deferred mid-drag would otherwise leave card widths planned for the
+            # previous workspace-pill chrome.
+            self._replan_taskbar_card_widths()
             self._ensure_anim_timer()
             self._queue_redraw_all()
             self._sync_auto_hide_mode()
@@ -5758,6 +5779,16 @@ def run_bar_daemon():
                     for pill in getattr(w, "_pills", ()) or ():
                         apply_pill_content_margins(pill, self.cfg)
 
+        def _replan_taskbar_card_widths(self):
+            """Re-plan taskbar card widths after workspace-pill padding/chrome changes (#479)."""
+            if self.drag.active and self.drag.dragging:
+                # Keep card geometry stable mid-drag; the deferred rebuild re-plans afterwards.
+                self._pending_ws_rebuild = True
+                return
+            for _top_w, bot_w in self.windows_by_monitor.pairs():
+                if bot_w is not None:
+                    self._apply_taskbar_card_widths(bot_w)
+
         def _queue_redraw_all(self):
             for top_w, bot_w in self.windows_by_monitor.pairs():
                 for w in (top_w, bot_w):
@@ -6197,6 +6228,7 @@ def run_bar_daemon():
                 mon_w,
                 left_width=left_w,
                 right_width=right_w,
+                cfg=getattr(self, "cfg", None),
             )
             for gi_, (row, plan_row) in enumerate(zip(groups, plan)):
                 for rec, (_nat, has_icon, chrome), (budget, icon_only) in zip(
@@ -6763,6 +6795,8 @@ def run_bar_daemon():
                 self.cfg = load_config(resolve_hyprland=True)
                 self._apply_css()
                 self._refresh_pill_margins()
+                # Workspace-pill padding follows border_size, so card widths must be re-planned.
+                self._replan_taskbar_card_widths()
                 self._queue_redraw_all()
             if "monitors" in dirty or "clients" in dirty:
                 self._refresh_hyprland_snapshot()

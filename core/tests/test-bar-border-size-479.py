@@ -4,6 +4,7 @@ import importlib.util
 import json
 import math
 import os
+from pathlib import Path
 import re
 import shutil
 import sys
@@ -293,6 +294,188 @@ class TestBorderSizeGeometry(unittest.TestCase):
         src = Path(BAR_PY).read_text(encoding="utf-8")
         self.assertEqual(src.count("self._refresh_pill_margins()"), 2)
         self.assertIn("win._pills = (left_pill, center_pill, right_pill)", src)
+
+
+
+class TestTaskbarWorkspacePillChrome(unittest.TestCase):
+    """Taskbar card planning counts workspace-pill chrome that follows border_size (#479)."""
+
+    # border_size -> (workspace group padding, chrome per workspace pill)
+    EXPECTED = {0.0: (4, 12.0), 3.0: (10, 24.0), 8.0: (20, 44.0)}
+
+    def _cfg(self, **kw):
+        cfg = dict(bar.DEFAULT_CONFIG)
+        cfg.update(kw)
+        return cfg
+
+    def test_pill_chrome_derives_from_group_padding(self):
+        for b, (pad, chrome) in self.EXPECTED.items():
+            cfg = self._cfg(border_size=b)
+            self.assertEqual(bar.workspace_group_padding(cfg), pad, b)
+            self.assertEqual(bar.taskbar_ws_pill_chrome(cfg), chrome, b)
+            self.assertEqual(chrome, 2 * bar.workspace_group_padding(cfg) + 4, b)
+        # Without the outer ring only the border itself is reserved (padding 12 at 8).
+        self.assertEqual(
+            bar.taskbar_ws_pill_chrome(self._cfg(border_size=8.0, outer_border_ring=False)), 28.0
+        )
+        # Omitting cfg keeps the shipped border_size 3 chrome.
+        self.assertEqual(bar.taskbar_ws_pill_chrome(), 24.0)
+        self.assertEqual(bar.taskbar_ws_pill_chrome(None), bar.TASKBAR_WS_PILL_CHROME_PX)
+
+    def test_taskbar_chrome_width_scales_with_border_size(self):
+        counts = [3, 0, 1]
+        # gaps between cards: (3 - 1) * 4 = 8; empty workspace button: 36.
+        extra = 8 + 36 + 0
+        for b, (_pad, chrome) in self.EXPECTED.items():
+            cfg = self._cfg(border_size=b)
+            self.assertEqual(bar.taskbar_chrome_width(counts, cfg=cfg), 3 * chrome + extra, b)
+            self.assertEqual(bar.taskbar_chrome_width([0], cfg=cfg), chrome + 36, b)
+            self.assertEqual(bar.taskbar_chrome_width([], cfg=cfg), 0, b)
+        # cfg omitted (and border_size 3) match the previous fixed 24px chrome.
+        self.assertEqual(bar.taskbar_chrome_width(counts), 3 * 24 + extra)
+        self.assertEqual(
+            bar.taskbar_chrome_width(counts, cfg=self._cfg(border_size=3.0)),
+            bar.taskbar_chrome_width(counts),
+        )
+
+    def test_card_layout_accounts_for_border_size_chrome(self):
+        # Squeezed but still labelled cards, so the chrome directly changes card budgets
+        # (icon-only cards would instead sit at their fixed icon width).
+        cards = [[(600, True)], [(600, True)], [(600, True)]]
+        mon_w, left, right = 1920, 80, 520
+        avail = bar.compute_taskbar_available_width(mon_w, left, right)
+
+        def total(plan):
+            return sum(b for row in plan for b, _io in row)
+
+        plans = {}
+        for b, (_pad, chrome) in self.EXPECTED.items():
+            cfg = self._cfg(border_size=b)
+            plan = bar.compute_taskbar_card_layout(cards, mon_w, left, right, cfg=cfg)
+            plans[b] = plan
+            gaps = 0.0  # one card per workspace pill: no gaps between cards
+            self.assertAlmostEqual(total(plan), avail - (3 * chrome + gaps), places=3, msg=b)
+        # Larger borders leave less room for cards; smaller borders leave more.
+        self.assertLess(total(plans[8.0]), total(plans[3.0]))
+        self.assertGreater(total(plans[0.0]), total(plans[3.0]))
+        # Omitting cfg is unchanged from before and equals border_size 3.
+        base = bar.compute_taskbar_card_layout(cards, mon_w, left, right)
+        self.assertEqual(base, plans[3.0])
+        self.assertEqual(bar.compute_taskbar_card_layout(cards, mon_w, left, right, cfg=None), base)
+
+    def _load_methods(self):
+        import textwrap
+        import types
+
+        src = Path(BAR_PY).read_text(encoding="utf-8")
+        ns = dict(vars(bar))
+        ns["GLib"] = types.SimpleNamespace(
+            SOURCE_CONTINUE=True, SOURCE_REMOVE=False, idle_add=lambda *a, **k: 0
+        )
+        chunks = [
+            ("        def _on_reload_signal(self):", "        def _on_updates_signal(self):"),
+            ("        def _replan_taskbar_card_widths(self):", "        def _queue_redraw_all(self):"),
+            ("        def _handle_hyprland_event(self, line):", "        def _fetch_status_modules_bg(self):"),
+        ]
+        for start, end in chunks:
+            exec(textwrap.dedent(src[src.index(start) : src.index(end)]), ns)
+        return ns
+
+    def _fake_app(self, ns, border_after, dragging=False):
+        import types
+
+        calls = []
+        app = types.SimpleNamespace()
+        app.cfg = self._cfg(border_size=3.0)
+        app.palette = {}
+        app.hidden = False
+        app.drag = types.SimpleNamespace(active=dragging, dragging=dragging)
+        app._pending_ws_rebuild = False
+        bots = [types.SimpleNamespace(name="a"), types.SimpleNamespace(name="b")]
+        app.windows_by_monitor = types.SimpleNamespace(pairs=lambda: [(None, b) for b in bots])
+        app.hypr = types.SimpleNamespace(
+            workspace_count=5,
+            apply_event=lambda line: bar.HyprlandState(workspace_count=5).apply_event(line),
+        )
+        app.load_calls = []
+
+        def load_config(resolve_hyprland=False):
+            app.load_calls.append(resolve_hyprland)
+            return self._cfg(border_size=border_after)
+
+        ns["load_config"] = load_config
+        ns["load_palette"] = lambda: {}
+        ns["load_workspace_count"] = lambda: 5
+        ns["record_last_action"] = lambda *a, **k: None
+        ns["compute_bar_visibility"] = lambda hidden, cfg: (True, True)
+        app._apply_css = lambda: calls.append(("css", app.cfg["border_size"]))
+        app._set_bar_window_visible = lambda *a: None
+        app._rebuild_workspaces = lambda: calls.append(
+            ("rebuild", app.cfg["border_size"], app.drag.dragging)
+        )
+        app._refresh_top_left = lambda: None
+        app._refresh_pill_margins = lambda: calls.append(("margins", app.cfg["border_size"]))
+        app._ensure_anim_timer = lambda: None
+        app._queue_redraw_all = lambda: None
+        app._sync_auto_hide_mode = lambda: None
+        app._refresh_hyprland_snapshot = lambda: None
+
+        def apply_widths(bot_w):
+            calls.append(("widths", bot_w.name, app.cfg["border_size"]))
+
+        app._apply_taskbar_card_widths = apply_widths
+        app._replan_taskbar_card_widths = types.MethodType(ns["_replan_taskbar_card_widths"], app)
+        app._on_reload_signal = types.MethodType(ns["_on_reload_signal"], app)
+        app._handle_hyprland_event = types.MethodType(ns["_handle_hyprland_event"], app)
+        return app, calls
+
+    def test_configreloaded_replans_taskbar_card_widths(self):
+        ns = self._load_methods()
+        for b in (0.0, 8.0):
+            app, calls = self._fake_app(ns, b)
+            app._handle_hyprland_event("configreloaded>>")
+            self.assertEqual(app.cfg["border_size"], b)
+            self.assertEqual(app.load_calls, [True])
+            widths = [c for c in calls if c[0] == "widths"]
+            self.assertEqual(widths, [("widths", "a", b), ("widths", "b", b)], b)
+            # Re-planned after the new CSS/margins are applied.
+            self.assertLess(calls.index(("margins", b)), calls.index(widths[0]))
+
+    def test_configreloaded_mid_drag_defers_replan(self):
+        ns = self._load_methods()
+        app, calls = self._fake_app(ns, 8.0, dragging=True)
+        app._handle_hyprland_event("configreloaded>>")
+        self.assertEqual([c for c in calls if c[0] == "widths"], [])
+        self.assertTrue(app._pending_ws_rebuild)
+
+    def test_unrelated_events_do_not_replan(self):
+        ns = self._load_methods()
+        app, calls = self._fake_app(ns, 8.0)
+        app._handle_hyprland_event("workspace>>2")
+        self.assertEqual([c for c in calls if c[0] == "widths"], [])
+
+    def test_reload_signal_replans_taskbar_card_widths(self):
+        ns = self._load_methods()
+        for b in (0.0, 8.0):
+            app, calls = self._fake_app(ns, b)
+            app._on_reload_signal()
+            self.assertEqual(app.cfg["border_size"], b)
+            self.assertIn(("rebuild", b, False), calls)
+            widths = [c for c in calls if c[0] == "widths"]
+            self.assertEqual(widths, [("widths", "a", b), ("widths", "b", b)], b)
+
+    def test_reload_signal_mid_drag_defers_replan(self):
+        ns = self._load_methods()
+        app, calls = self._fake_app(ns, 0.0, dragging=True)
+        app._on_reload_signal()
+        self.assertEqual([c for c in calls if c[0] == "widths"], [])
+        self.assertTrue(app._pending_ws_rebuild)
+
+    def test_card_width_planning_uses_current_cfg(self):
+        src = Path(BAR_PY).read_text(encoding="utf-8")
+        start = src.index("        def _apply_taskbar_card_widths(self, bot_w):")
+        end = src.index("        def _on_bottom_bar_width_changed(self, bot_w):")
+        self.assertIn("cfg=getattr(self, \"cfg\", None),", src[start:end])
 
 
 def _have_cairo():
