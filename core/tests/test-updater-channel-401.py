@@ -322,5 +322,151 @@ class UpdaterChannelWindowTests(unittest.TestCase):
             pump(self.Gtk, 30)
 
 
+@unittest.skipUnless(os.environ.get("DISPLAY"), "needs a display (xvfb-run)")
+class CornerUpdaterFocusOutTests(unittest.TestCase):
+    """Corner (--anchor) updater must stay open while the channel dropdown, a
+    channel switch, or an auto-update toggle holds focus elsewhere (#401)."""
+
+    # Reuse the fixture helpers without re-running the inherited tests.
+    setUp = UpdaterChannelWindowTests.setUp
+    tearDown = UpdaterChannelWindowTests.tearDown
+    write_state = UpdaterChannelWindowTests.write_state
+    write_cache = UpdaterChannelWindowTests.write_cache
+    write_fake = UpdaterChannelWindowTests.write_fake
+    calls = UpdaterChannelWindowTests.calls
+
+    def open_corner(self):
+        w = UPD.UpdaterWindow(refresh_cmd=[self.refresh], anchor="southeast")
+        self.windows.append(w)
+        w.show()
+        pump(self.Gtk, 120)
+        self.assertEqual(w.anchor, "southeast")
+        return w
+
+    def lose_focus(self, w, wait_ms=320):
+        """Focus leaves the corner updater; wait past the 120 ms close timer."""
+        w._on_focus_out()
+        pump(self.Gtk, wait_ms)
+
+    def write_slow_auto_fake(self):
+        d = chr(36)
+        script = "\n".join([
+            "#!/usr/bin/env bash",
+            "printf '%s\\n' \"" + d + "*\" >> \"" + d + "FAKE_CHANNEL_LOG\"",
+            "if [[ " + d + "1 == auto-update ]]; then",
+            "  sleep 0.6",
+            "  if [[ " + d + "2 == enable ]]; then v=on; else v=off; fi",
+            "  printf 'DEMIARCH_AUTO_UPDATE=\"%s\"\\n' \"" + d + "v\" >> \"" + d + "FAKE_CHANNEL_STATE\"",
+            "fi",
+            "exit 0",
+            "",
+        ])
+        with open(self.fake, "w", encoding="utf-8") as fh:
+            fh.write(script)
+        os.chmod(self.fake, 0o755)
+
+    def test_dropdown_popup_holds_corner_updater_open(self):
+        w = self.open_corner()
+        w.channel_combo.popup()
+        pump(self.Gtk, 120)
+        self.assertTrue(w.channel_combo.get_property("popup-shown"))
+        self.assertTrue(w.hold_open)
+        self.lose_focus(w)
+        self.assertFalse(w._closed, "focus-out while the channel dropdown is open must not close the corner updater")
+        w._on_outside_click()
+        self.assertFalse(w._closed, "outside click while the channel dropdown is open must not close it")
+
+        w.channel_combo.popdown()
+        pump(self.Gtk, 120)
+        self.assertFalse(w.channel_combo.get_property("popup-shown"))
+        self.assertFalse(w.hold_open)
+        self.lose_focus(w)
+        self.assertTrue(w._closed, "corner updater must close on focus-out again once the dropdown is closed")
+
+    def test_channel_switch_holds_corner_updater_open(self):
+        w = self.open_corner()
+        # Dropdown opens, a channel is picked: the popup closes as the switch starts.
+        w.channel_combo.popup()
+        pump(self.Gtk, 80)
+        w.channel_combo.set_active_id("staging")
+        w.channel_combo.popdown()
+        pump(self.Gtk, 40)
+        self.assertTrue(w.channel_busy)
+        self.assertFalse(w.channel_combo.get_property("popup-shown"))
+        self.assertTrue(w.hold_open, "channel switch must keep the hold after the dropdown closes")
+        self.lose_focus(w)
+        self.assertFalse(w._closed, "focus-out during a channel switch must not close the corner updater")
+        self.assertTrue(w.channel_busy, "switch should still be running while focus is lost")
+
+        # Update must not start while the channel is being saved.
+        w.start_update()
+        self.assertEqual(w.state, "initial")
+        self.assertFalse(any(c.startswith("update") for c in self.calls()), self.calls())
+
+        self.assertTrue(wait_until(self.Gtk, lambda: not w.channel_busy))
+        self.assertEqual(UPD.read_saved_channel(self.state), "staging")
+        self.assertFalse(w._closed, "corner updater must still be open after the channel switch saves")
+        self.assertFalse(w.hold_open)
+        self.lose_focus(w)
+        self.assertTrue(w._closed, "corner updater must close on focus-out again after the channel switch")
+
+    def test_auto_update_toggle_holds_corner_updater_open(self):
+        self.write_slow_auto_fake()
+        w = self.open_corner()
+        w.auto_update_switch.set_active(True)
+        pump(self.Gtk, 40)
+        self.assertTrue(w.auto_update_busy)
+        self.assertTrue(w.hold_open)
+        self.lose_focus(w)
+        self.assertFalse(w._closed, "focus-out during an auto-update toggle must not close the corner updater")
+        self.assertTrue(w.auto_update_busy, "toggle should still be saving while focus is lost")
+
+        w.start_update()
+        self.assertEqual(w.state, "initial", "start_update must be ignored while the auto-update toggle saves")
+
+        self.assertTrue(wait_until(self.Gtk, lambda: not w.auto_update_busy))
+        self.assertEqual(UPD.read_auto_update_status()["auto_update"], "on")
+        self.assertFalse(w._closed)
+        self.assertFalse(w.hold_open)
+        self.lose_focus(w)
+        self.assertTrue(w._closed, "corner updater must close on focus-out again after the auto-update toggle")
+
+    def test_releasing_one_hold_keeps_other_holds(self):
+        w = self.open_corner()
+        w.channel_busy = True
+        w._sync_hold_open()
+        w.channel_combo.popup()
+        pump(self.Gtk, 80)
+        w.channel_combo.popdown()
+        pump(self.Gtk, 80)
+        self.assertTrue(w.hold_open, "closing the dropdown must not drop the hold while a channel switch runs")
+        w.set_hold_open(True)
+        w.set_hold_open(False)
+        self.assertTrue(w.hold_open, "clearing the update hold must not drop a channel-switch hold")
+        w.auto_update_busy = True
+        w.channel_busy = False
+        w._sync_hold_open()
+        self.assertTrue(w.hold_open, "finishing the channel switch must not drop an auto-update hold")
+        self.lose_focus(w)
+        self.assertFalse(w._closed)
+        w.auto_update_busy = False
+        w._sync_hold_open()
+        self.assertFalse(w.hold_open)
+        self.lose_focus(w)
+        self.assertTrue(w._closed)
+
+    def test_start_update_guarded_while_channel_busy(self):
+        w = self.open_corner()
+        w.channel_busy = True
+        w.start_update()
+        self.assertEqual(w.state, "initial")
+        self.assertFalse(w._closed)
+        w.channel_busy = False
+        w.auto_update_busy = True
+        w.start_update()
+        self.assertEqual(w.state, "initial")
+        w.auto_update_busy = False
+
+
 if __name__ == "__main__":
     unittest.main()

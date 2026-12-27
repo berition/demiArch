@@ -1892,7 +1892,10 @@ class UpdaterWindow:
         self._using_layer_shell = False
         self._placed = False
         self._backdrop = None
-        self.hold_open = False
+        # Explicit hold from an update run or inline auth. The effective hold_open
+        # also covers the channel dropdown and channel / auto-update saves (#401).
+        self._hold_open = False
+        self.channel_popup_open = False
         self._focus_out_source = None
         self._closed = False
         self.needs_logout = False
@@ -2071,6 +2074,8 @@ class UpdaterWindow:
         self.channel_busy = False
         self._sync_channel_combo()
         self.channel_combo.connect("changed", self._on_channel_changed)
+        # The dropdown popup can take focus from a corner updater on Wayland (#401).
+        self.channel_combo.connect("notify::popup-shown", self._on_channel_popup_shown)
 
         # Automatic updates card (#390): off by default. The switch sits in the card's only
         # row; the cards above and below it have no switch.
@@ -2144,6 +2149,7 @@ class UpdaterWindow:
             return True
         want = "on" if state else "off"
         self.auto_update_busy = True
+        self._sync_hold_open()
         self.auto_update_switch.set_sensitive(False)
         env = dict(os.environ)
         created_askpass = False
@@ -2176,6 +2182,7 @@ class UpdaterWindow:
             cleanup_askpass_wrapper(getattr(self, "auto_askpass_wrapper", None))
             self.auto_askpass_wrapper = None
         self.auto_update_busy = False
+        self._sync_hold_open()
         self.auto_update_switch.set_sensitive(True)
         status = self._sync_auto_update_switch()
         if rc == 0 and status["auto_update"] == want:
@@ -2206,6 +2213,10 @@ class UpdaterWindow:
         self.channel_combo.set_sensitive(sensitive)
         self.update_btn.set_sensitive(sensitive)
 
+    def _on_channel_popup_shown(self, combo, _pspec=None):
+        self.channel_popup_open = bool(combo.get_property("popup-shown"))
+        self._sync_hold_open()
+
     def _on_channel_changed(self, combo):
         if self.channel_loading:
             return
@@ -2216,6 +2227,9 @@ class UpdaterWindow:
             self._sync_channel_combo()
             return
         self.channel_busy = True
+        # Hold before the popup finishes closing, so releasing the popup hold
+        # cannot drop hold_open while the channel save (and its askpass) runs.
+        self._sync_hold_open()
         self._set_channel_controls_sensitive(False)
         self.auto_update_switch.set_sensitive(False)
         self.channel_detail.set_text(f"Switching update channel to {channel_choice_label(target)}…")
@@ -2258,6 +2272,7 @@ class UpdaterWindow:
             cleanup_askpass_wrapper(getattr(self, "channel_askpass_wrapper", None))
             self.channel_askpass_wrapper = None
         self.channel_busy = False
+        self._sync_hold_open()
         self._set_channel_controls_sensitive(True)
         if not self.auto_update_busy:
             self.auto_update_switch.set_sensitive(True)
@@ -2947,6 +2962,8 @@ class UpdaterWindow:
     def start_update(self):
         if self.state != "initial":
             return
+        if self.channel_busy or self.auto_update_busy:
+            return
         self._enter_running_view()
         self.append_log(f"$ {' '.join(self.update_cmd)}\n")
 
@@ -3208,13 +3225,44 @@ class UpdaterWindow:
             self.GLib.source_remove(self._focus_out_source)
             self._focus_out_source = None
 
+    @property
+    def hold_open(self):
+        """True while any reason to keep a corner updater open is active.
+
+        Reasons are independent: an update run or inline auth (set_hold_open),
+        the channel dropdown popup, a channel switch, and an auto-update toggle.
+        Releasing one never drops the hold while another is still active.
+        """
+        popup = bool(getattr(self, "channel_popup_open", False))
+        combo = getattr(self, "channel_combo", None)
+        if combo is not None:
+            try:
+                popup = popup or bool(combo.get_property("popup-shown"))
+            except Exception:
+                pass
+        return bool(
+            getattr(self, "_hold_open", False)
+            or getattr(self, "channel_busy", False)
+            or getattr(self, "auto_update_busy", False)
+            or popup
+        )
+
+    @hold_open.setter
+    def hold_open(self, hold):
+        self._hold_open = bool(hold)
+
     def set_hold_open(self, hold):
         """Hold the panel open while an update or askpass dialog is active."""
-        self.hold_open = bool(hold)
-        if self.hold_open:
+        self._hold_open = bool(hold)
+        self._sync_hold_open()
+
+    def _sync_hold_open(self):
+        """Apply the effective hold to a pending focus-out close and the backdrop."""
+        held = self.hold_open
+        if held:
             self._cancel_focus_out_timer()
         if self._backdrop is not None:
-            if self.hold_open:
+            if held or self.state == "running" or self.auth_active:
                 self._backdrop.hide()
             else:
                 self._backdrop.show()
