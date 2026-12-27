@@ -141,6 +141,15 @@ window.demiarch-settings {{
   color: {text};
 }}
 .demiarch-settings list row:hover {{ background-color: alpha({primary}, 0.08); }}
+/* Keep a visible selected row (Advanced category sidebar, Startup app picker). */
+.demiarch-settings list row:selected,
+.demiarch-settings list row:selected:hover {{
+  background-color: alpha({primary}, 0.22);
+  background-image: none;
+  color: {text};
+  box-shadow: inset 3px 0 0 {primary};
+}}
+.demiarch-settings list row:selected label {{ color: {text}; }}
 .demiarch-settings entry, .demiarch-settings spinbutton {{
   background-color: {surface};
   background-image: none;

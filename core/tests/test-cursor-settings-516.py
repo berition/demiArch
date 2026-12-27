@@ -8,6 +8,7 @@ when this script is started with xvfb-run.
 import io
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -636,6 +637,17 @@ def qa_checks(env):
     gtk_src = open(os.path.join(HYPR_DIR, "demiarch_gtk.py"), encoding="utf-8").read()
     check("demiarch_gtk CSS styles settings lists and spin buttons",
           ".demiarch-settings list" in gtk_src and ".demiarch-settings spinbutton" in gtk_src)
+    # The CSS template doubles braces, and palette placeholders like {primary} contain braces,
+    # so read from the rule's opening brace to its closing "}}".
+    start = gtk_src.find(".demiarch-settings list row:selected")
+    opened = gtk_src.find("{", start) if start >= 0 else -1
+    closed = gtk_src.find("}}", opened) if opened >= 0 else -1
+    block = gtk_src[opened:closed] if closed >= 0 else ""
+    sel_bg = re.search(r"background-color:\s*([^;]+);", block)
+    bg = sel_bg.group(1).strip() if sel_bg else ""
+    check("demiarch_gtk CSS keeps a visible highlight on selected list rows",
+          bool(bg) and "transparent" not in bg and not re.search(r",\s*0(?:\.0+)?\s*\)\s*$", bg),
+          bg or "no row:selected rule")
 
     # Advanced -> Cursor sync.
     make_xcursor(os.path.join(env.icons, "Adv"))
@@ -656,7 +668,12 @@ def qa_checks(env):
     check("Advanced set demiarch:cursor:theme_size re-applies the GTK cursor size",
           res.returncode == 0 and "gtk-cursor-theme-size=40" in gtk3_text() and "XCURSOR_SIZE=40" in envd_text(),
           res.stderr + gtk3_text())
-    res = env.store_run("set", "demiarch:cursor:theme", "Adv", "--dry-run")
+    before_dry = gtk3_text()
+    res = env.store_run("reset", "demiarch:cursor:theme", "--dry-run")
+    check("Advanced reset demiarch:cursor:theme --dry-run leaves the saved theme and GTK settings alone",
+          res.returncode == 0 and env.overrides().get("demiarch:cursor:theme") == "Adv"
+          and "gtk-cursor-theme-name=Adv" in gtk3_text() and gtk3_text() == before_dry,
+          res.stderr + gtk3_text())
     res = env.store_run("reset", "demiarch:cursor:theme")
     check("Advanced reset demiarch:cursor:theme re-applies the default theme",
           res.returncode == 0 and "gtk-cursor-theme-name=Adwaita" in gtk3_text() and "XCURSOR_THEME=Adwaita" in envd_text(),
