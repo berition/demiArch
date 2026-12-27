@@ -12,16 +12,24 @@ setup and theming. Installed apps get a "dA managed" switch: on means demiArch m
 app, off releases it without uninstalling it.
 
 Every read and change goes through "demiarch apps", so the window and the command line
-behave the same. Changes run on a background thread with the themed sudo password prompt,
-so the window never freezes, and every control is disabled while one is running.
+behave the same. Changes run on a background thread, so the window never freezes, and every
+control is disabled while one is running.
 
-  apps-settings.py          the Apps window
-  apps-settings.py --dump   print the app states as JSON (no display needed)
+When a change needs the sudo password, sudo asks this window through SUDO_ASKPASS, and the
+window shows the password prompt inline inside the app's own card instead of opening a
+separate authentication window (demiArch #478). The password travels back to sudo over a
+private 0600 Unix socket and sudo's own askpass pipe, never through arguments, the
+environment, files or logs. While a change runs, the card shows a pulsing progress bar.
+
+  apps-settings.py                          the Apps window
+  apps-settings.py --dump                   print the app states as JSON (no display needed)
+  apps-settings.py --askpass-ipc [PROMPT]   SUDO_ASKPASS helper used by the Apps window
 """
 import json
 import os
 import shlex
 import shutil
+import socket
 import stat
 import subprocess
 import sys
@@ -92,10 +100,11 @@ def last_line(res):
     return lines[-1] if lines else ""
 
 
-def create_askpass_wrapper(env=None):
-    """A private 0700 SUDO_ASKPASS wrapper that opens the themed updater password dialog.
+def create_askpass_wrapper(env=None, ipc_socket=None):
+    """A private 0700 SUDO_ASKPASS wrapper that asks this window for the password over the
+    private Unix socket ipc_socket (apps-settings.py --askpass-ipc).
 
-    sudo's env_reset can strip the display variables, so they are written into the wrapper.
+    The socket path is not a secret. The password itself never goes into the wrapper.
     """
     src_env = os.environ if env is None else env
     tmp_dir = tempfile.mkdtemp(prefix="demiarch-askpass-")
@@ -112,9 +121,10 @@ def create_askpass_wrapper(env=None):
     ):
         if src_env.get(key):
             lines.append(f"export {key}={shlex.quote(src_env[key])}")
-    updater = os.path.join(HERE, "demiarch-updater.py")
+    lines.append(f"export DEMIARCH_APPS_ASKPASS_SOCKET={shlex.quote(ipc_socket or '')}")
     lines.append(
-        f"exec {shlex.quote(sys.executable or 'python3')} {shlex.quote(updater)} --askpass \"$@\""
+        f"exec {shlex.quote(sys.executable or 'python3')} "
+        f"{shlex.quote(os.path.realpath(__file__))} --askpass-ipc \"$@\""
     )
     with open(wrapper, "w", encoding="utf-8") as fh:
         fh.write("\n".join(lines) + "\n")
@@ -135,12 +145,184 @@ def cleanup_askpass_wrapper(wrapper):
         pass
 
 
+class AskpassIpcServer:
+    """Private 0700/0600 Unix socket server that answers SUDO_ASKPASS requests.
+
+    Each request waits until the window answers it (password submitted or cancelled).
+    The password is kept in memory only and is never written to disk, arguments,
+    environment variables or logs.
+    """
+
+    def __init__(self, on_request):
+        self._on_request = on_request
+        self._lock = threading.Lock()
+        self._closed = False
+        self._pending = []
+        self.tmp_dir = tempfile.mkdtemp(prefix="demiarch-apps-askpass-")
+        os.chmod(self.tmp_dir, 0o700)
+        self.socket_path = os.path.join(self.tmp_dir, "askpass.sock")
+        self._sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self._sock.bind(self.socket_path)
+        os.chmod(self.socket_path, 0o600)
+        self._sock.listen(4)
+        self._sock.settimeout(0.2)
+        self._thread = threading.Thread(target=self._serve, daemon=True)
+        self._thread.start()
+
+    def _serve(self):
+        while not self._closed:
+            try:
+                conn, _ = self._sock.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            threading.Thread(target=self._handle_conn, args=(conn,), daemon=True).start()
+
+    def _handle_conn(self, conn):
+        try:
+            conn.settimeout(5.0)
+            chunks = []
+            while True:
+                data = conn.recv(4096)
+                if not data:
+                    break
+                chunks.append(data)
+                if b"\n" in data or sum(len(c) for c in chunks) > 16384:
+                    break
+            raw = b"".join(chunks).decode("utf-8", errors="replace").strip()
+            prompt = ""
+            if raw:
+                try:
+                    req = json.loads(raw.splitlines()[0])
+                    if isinstance(req, dict):
+                        prompt = str(req.get("prompt") or "")
+                except ValueError:
+                    prompt = ""
+
+            done = threading.Event()
+            reply = {"ok": False, "password": ""}
+            state = {"answered": False}
+
+            def respond(ok, password=""):
+                with self._lock:
+                    if state["answered"]:
+                        return
+                    state["answered"] = True
+                    reply["ok"] = bool(ok)
+                    reply["password"] = str(password) if ok else ""
+                    if respond in self._pending:
+                        self._pending.remove(respond)
+                done.set()
+
+            with self._lock:
+                closed = self._closed
+                if not closed:
+                    self._pending.append(respond)
+            if closed:
+                respond(False)
+            else:
+                try:
+                    self._on_request(prompt, respond)
+                except Exception:
+                    respond(False)
+
+            while not done.wait(0.1):
+                if self._closed:
+                    respond(False)
+                    break
+
+            payload = json.dumps({
+                "ok": bool(reply["ok"]),
+                "password": reply["password"] if reply["ok"] else "",
+            }) + "\n"
+            reply["password"] = ""
+            conn.sendall(payload.encode("utf-8"))
+        except OSError:
+            pass
+        finally:
+            try:
+                conn.close()
+            except OSError:
+                pass
+
+    def cancel_pending(self):
+        """Answer every waiting request with a cancel."""
+        with self._lock:
+            pending = list(self._pending)
+        for respond in pending:
+            respond(False)
+
+    def close(self):
+        with self._lock:
+            self._closed = True
+            pending = list(self._pending)
+        for respond in pending:
+            respond(False)
+        try:
+            self._sock.close()
+        except OSError:
+            pass
+        if self._thread.is_alive():
+            self._thread.join(timeout=1.0)
+        try:
+            if os.path.exists(self.socket_path):
+                os.unlink(self.socket_path)
+            if os.path.isdir(self.tmp_dir):
+                os.rmdir(self.tmp_dir)
+        except OSError:
+            pass
+
+
+def run_askpass_ipc(socket_path, prompt_text=None):
+    """SUDO_ASKPASS helper: ask the Apps window and print the password for sudo."""
+    if not socket_path:
+        return 1
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+            s.settimeout(600.0)
+            s.connect(socket_path)
+            s.sendall((json.dumps({"prompt": prompt_text or ""}) + "\n").encode("utf-8"))
+            s.shutdown(socket.SHUT_WR)
+            chunks = []
+            while True:
+                data = s.recv(4096)
+                if not data:
+                    break
+                chunks.append(data)
+                if b"\n" in data:
+                    break
+        raw = b"".join(chunks).decode("utf-8", errors="replace").strip()
+        if not raw:
+            return 1
+        resp = json.loads(raw.splitlines()[0])
+        if isinstance(resp, dict) and resp.get("ok"):
+            sys.stdout.write(str(resp.get("password", "")) + "\n")
+            sys.stdout.flush()
+            return 0
+    except (OSError, ValueError):
+        return 1
+    return 1
+
+
 class AppsSettings:
     def __init__(self, dg, Gtk, GLib):
         self.dg, self.Gtk, self.GLib = dg, Gtk, GLib
         self.busy = False
+        self.closed = False
         self.rows = {}
         self.controls = []
+        self.active_app = None
+        self.active_action = None
+        self.askpass_server = None
+        self.askpass_wrapper = None
+        self.auth_respond = None
+        self.auth_app = None
+        self.auth_attempts = 0
+        self.auth_cancelled = False
+        self.pulse_source = 0
+        self.pulse_count = 0
+        self.proc = None
         self.win = dg.SettingsWindow(
             "Apps",
             680,
@@ -178,6 +360,7 @@ class AppsSettings:
 
         self.list_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         box.pack_start(self.list_box, False, False, 0)
+        self.win.connect("destroy", self.on_destroy)
         self.reload()
 
     # ── rendering ────────────────────────────────────────────────────────────────────
@@ -242,13 +425,75 @@ class AppsSettings:
         self.controls.append(control)
         card.pack_start(head, False, False, 0)
 
+        # Progress and inline authentication sit between the header and the description,
+        # so the card's bottom edge stays its description text and never puts buttons
+        # against the next card's header control.
+        progress_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        progress_box.set_no_show_all(True)
+        progress_row = Gtk.Box(spacing=8)
+        spinner = Gtk.Spinner()
+        progress_row.pack_start(spinner, False, False, 0)
+        progress_label = Gtk.Label(label="", xalign=0)
+        progress_label.set_line_wrap(True)
+        dg.style(progress_label, "demiarch-empty")
+        progress_row.pack_start(progress_label, True, True, 0)
+        progress_box.pack_start(progress_row, False, False, 0)
+        progress = Gtk.ProgressBar()
+        progress_box.pack_start(progress, False, False, 0)
+        card.pack_start(progress_box, False, False, 0)
+
+        auth_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        auth_box.set_no_show_all(True)
+        auth_prompt = Gtk.Label(
+            label="Enter your password to allow this change:", xalign=0
+        )
+        auth_prompt.set_line_wrap(True)
+        auth_box.pack_start(auth_prompt, False, False, 0)
+        auth_entry = Gtk.Entry()
+        auth_entry.set_visibility(False)
+        auth_entry.set_invisible_char("\u2022")
+        auth_entry.set_placeholder_text("Password")
+        auth_entry.set_input_purpose(Gtk.InputPurpose.PASSWORD)
+        auth_entry.connect("activate", self.on_auth_submit)
+        auth_box.pack_start(auth_entry, False, False, 0)
+        auth_error = Gtk.Label(label="", xalign=0)
+        auth_error.set_line_wrap(True)
+        auth_error.set_no_show_all(True)
+        dg.style(auth_error, "demiarch-status")
+        auth_error.get_style_context().add_class("error")
+        auth_box.pack_start(auth_error, False, False, 0)
+        auth_actions = Gtk.Box(spacing=8)
+        auth_actions.set_halign(Gtk.Align.END)
+        auth_cancel = Gtk.Button(label="Cancel")
+        auth_cancel.connect("clicked", self.on_auth_cancel)
+        auth_ok = Gtk.Button(label="Authenticate")
+        dg.style(auth_ok, "suggested-action")
+        auth_ok.connect("clicked", self.on_auth_submit)
+        auth_actions.pack_start(auth_cancel, False, False, 0)
+        auth_actions.pack_start(auth_ok, False, False, 0)
+        auth_box.pack_start(auth_actions, False, False, 0)
+        card.pack_start(auth_box, False, False, 0)
+
         desc = Gtk.Label(label=APP_DESCRIPTIONS.get(app_id, ""), xalign=0)
         desc.set_line_wrap(True)
         desc.set_max_width_chars(44)
         dg.style(desc, "demiarch-empty")
         card.pack_start(desc, False, False, 0)
 
-        self.rows[app_id] = {"state": state, "control": control, "badge": badge, "card": card}
+        self.rows[app_id] = {
+            "state": state,
+            "control": control,
+            "badge": badge,
+            "card": card,
+            "progress_box": progress_box,
+            "progress": progress,
+            "progress_label": progress_label,
+            "spinner": spinner,
+            "auth_box": auth_box,
+            "auth_entry": auth_entry,
+            "auth_error": auth_error,
+            "auth_prompt": auth_prompt,
+        }
         return card
 
     def set_controls_sensitive(self, sensitive):
@@ -275,44 +520,259 @@ class AppsSettings:
             return
         self.start_change("manage" if want else "unmanage", app_id)
 
-    def start_change(self, action, app_id):
-        if self.busy:
-            return
-        self.busy = True
-        self.set_controls_sensitive(False)
-        name = next(
+    # ── progress ─────────────────────────────────────────────────────────────────────
+    PROGRESS_TEXT = {
+        "install": "Installing {name}…",
+        "manage": "Taking over {name}…",
+        "unmanage": "Releasing {name}…",
+    }
+
+    def app_name(self, app_id):
+        return next(
             (a.get("name") for a in self.data.get("apps", []) if a.get("id") == app_id),
             app_id,
         )
+
+    def show_progress(self, app_id, action):
+        row = self.rows.get(app_id)
+        if not row:
+            return
+        text = self.PROGRESS_TEXT[action].format(name=self.app_name(app_id))
+        row["progress_label"].set_text(text)
+        row["progress"].set_fraction(0.0)
+        row["progress_box"].set_no_show_all(False)
+        row["progress_box"].show_all()
+        row["spinner"].start()
+        if not self.pulse_source:
+            self.pulse_source = self.GLib.timeout_add(120, self.pulse_progress)
+
+    def pulse_progress(self):
+        row = self.rows.get(self.active_app) if self.busy and not self.closed else None
+        if not row:
+            self.pulse_source = 0
+            return False
+        row["progress"].pulse()
+        self.pulse_count += 1
+        return True
+
+    def stop_progress(self):
+        if self.pulse_source:
+            self.GLib.source_remove(self.pulse_source)
+            self.pulse_source = 0
+        for row in self.rows.values():
+            spinner = row.get("spinner")
+            if spinner is not None:
+                spinner.stop()
+            box = row.get("progress_box")
+            if box is not None:
+                box.hide()
+                box.set_no_show_all(True)
+
+    # ── inline authentication ────────────────────────────────────────────────────────
+    def on_askpass_request(self, prompt, respond):
+        """Called from the askpass server thread."""
+        if self.closed:
+            respond(False)
+            return
+        self.GLib.idle_add(self.show_inline_auth, prompt, respond)
+
+    def show_inline_auth(self, prompt, respond):
+        if self.closed or not self.busy:
+            respond(False)
+            return False
+        # A newer request replaces an older prompt that was never answered.
+        if self.auth_respond is not None and self.auth_respond is not respond:
+            old = self.auth_respond
+            self.auth_respond = None
+            old(False)
+        self.hide_inline_auth()
+        app_id = self.active_app
+        row = self.rows.get(app_id)
+        if not row:
+            respond(False)
+            return False
+        self.auth_attempts += 1
+        self.auth_respond = respond
+        self.auth_app = app_id
+        entry = row["auth_entry"]
+        entry.set_text("")
+        msg = (prompt or "").strip()
+        row["auth_prompt"].set_text(
+            msg if msg else "Enter your password to allow this change:"
+        )
+        if self.auth_attempts > 1:
+            row["auth_error"].set_text("Incorrect password. Try again or press Cancel.")
+            row["auth_error"].set_no_show_all(False)
+            row["auth_error"].show()
+        else:
+            row["auth_error"].set_text("")
+            row["auth_error"].hide()
+            row["auth_error"].set_no_show_all(True)
+        row["progress_label"].set_text("Waiting for your password…")
+        row["auth_box"].set_no_show_all(False)
+        row["auth_box"].show_all()
+        if self.auth_attempts <= 1:
+            row["auth_error"].hide()
+        entry.grab_focus()
+        self.win.set_status(f"Password needed for {self.app_name(app_id)}")
+        return False
+
+    def hide_inline_auth(self):
+        """Hide every inline prompt and clear its password entry."""
+        for row in self.rows.values():
+            entry = row.get("auth_entry")
+            if entry is not None:
+                entry.set_text("")
+            err = row.get("auth_error")
+            if err is not None:
+                err.set_text("")
+                err.hide()
+                err.set_no_show_all(True)
+            box = row.get("auth_box")
+            if box is not None:
+                box.hide()
+                box.set_no_show_all(True)
+        self.auth_app = None
+
+    def on_auth_submit(self, *_args):
+        respond = self.auth_respond
+        row = self.rows.get(self.auth_app)
+        if respond is None or row is None:
+            return
+        entry = row["auth_entry"]
+        password = entry.get_text()
+        entry.set_text("")
+        if not password:
+            row["auth_error"].set_text("Enter your password or press Cancel.")
+            row["auth_error"].set_no_show_all(False)
+            row["auth_error"].show()
+            entry.grab_focus()
+            return
+        self.auth_respond = None
+        app_id = self.auth_app
+        self.hide_inline_auth()
+        prow = self.rows.get(app_id)
+        if prow and self.active_action:
+            prow["progress_label"].set_text(
+                self.PROGRESS_TEXT[self.active_action].format(name=self.app_name(app_id))
+            )
+        respond(True, password)
+        password = ""
+
+    def on_auth_cancel(self, *_args):
+        respond = self.auth_respond
+        if respond is None:
+            return
+        self.auth_respond = None
+        self.auth_cancelled = True
+        self.hide_inline_auth()
+        respond(False)
+
+    def on_destroy(self, *_args):
+        self.closed = True
+        self.stop_progress()
+        respond = self.auth_respond
+        self.auth_respond = None
+        self.hide_inline_auth()
+        if respond is not None:
+            respond(False)
+        if self.askpass_server is not None:
+            self.askpass_server.close()
+            self.askpass_server = None
+        proc = self.proc
+        if proc is not None and proc.poll() is None:
+            try:
+                proc.terminate()
+            except OSError:
+                pass
+        cleanup_askpass_wrapper(self.askpass_wrapper)
+        self.askpass_wrapper = None
+
+    def start_change(self, action, app_id):
+        if self.busy or self.closed:
+            return
+        self.busy = True
+        self.active_app = app_id
+        self.active_action = action
+        self.auth_attempts = 0
+        self.auth_cancelled = False
+        self.auth_respond = None
+        self.set_controls_sensitive(False)
+        row = self.rows.get(app_id)
+        if row is not None:
+            row["control"].set_sensitive(False)
+        name = self.app_name(app_id)
         verbs = {"install": "Installing", "manage": "Taking over", "unmanage": "Releasing"}
         self.win.set_status(f"{verbs[action]} {name}…")
+        self.show_progress(app_id, action)
+
         env = dict(os.environ)
         wrapper = None
-        if not env.get("SUDO_ASKPASS"):
-            try:
-                wrapper = create_askpass_wrapper(env)
-                env["SUDO_ASKPASS"] = wrapper
-            except OSError:
-                wrapper = None
+        server = None
+        try:
+            server = AskpassIpcServer(self.on_askpass_request)
+            wrapper = create_askpass_wrapper(env, server.socket_path)
+            env["SUDO_ASKPASS"] = wrapper
+        except OSError:
+            if server is not None:
+                server.close()
+                server = None
+            cleanup_askpass_wrapper(wrapper)
+            wrapper = None
+            env.pop("SUDO_ASKPASS", None)
+        self.askpass_server = server
+        self.askpass_wrapper = wrapper
 
         def worker():
             rc, err = 1, ""
             try:
-                res = run_apps([action, app_id], timeout=3600, env=env)
-                rc = res.returncode
-                err = last_line(res)
-            except subprocess.TimeoutExpired:
-                err = "timed out"
+                proc = subprocess.Popen(
+                    [find_demiarch(), "apps", action, app_id],
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    stdin=subprocess.DEVNULL,
+                    text=True,
+                    env=env,
+                )
+                self.proc = proc
+                try:
+                    out, serr = proc.communicate(timeout=3600)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    out, serr = proc.communicate()
+                    err = "timed out"
+                rc = proc.returncode if proc.returncode is not None else 1
+                if not err:
+                    err = last_line(subprocess.CompletedProcess([], rc, out, serr))
             except (OSError, subprocess.SubprocessError) as exc:
                 err = str(exc)
-            self.GLib.idle_add(self.finish_change, action, app_id, name, rc, err, wrapper)
+            self.GLib.idle_add(self.finish_change, action, app_id, name, rc, err)
 
         threading.Thread(target=worker, daemon=True).start()
 
-    def finish_change(self, action, app_id, name, rc, err, wrapper):
-        cleanup_askpass_wrapper(wrapper)
+    def finish_change(self, action, app_id, name, rc, err):
+        respond = self.auth_respond
+        self.auth_respond = None
+        if respond is not None:
+            respond(False)
+        self.stop_progress()
+        self.hide_inline_auth()
+        if self.askpass_server is not None:
+            self.askpass_server.close()
+            self.askpass_server = None
+        cleanup_askpass_wrapper(self.askpass_wrapper)
+        self.askpass_wrapper = None
+        self.proc = None
+        cancelled = self.auth_cancelled
         self.busy = False
+        self.active_app = None
+        self.active_action = None
+        if self.closed:
+            return False
         self.reload()
+        if cancelled:
+            self.win.set_status(f"Authentication cancelled; {name} was not changed")
+            return False
         state = (self.rows.get(app_id) or {}).get("state")
         expected = {"install": "installed", "manage": "installed", "unmanage": "user-managed"}[action]
         if rc == 0 and state == expected:
@@ -333,6 +793,10 @@ def main(argv):
     if "--dump" in argv[1:]:
         print(json.dumps(read_status(), indent=2))
         return 0
+    if "--askpass-ipc" in argv[1:]:
+        idx = argv.index("--askpass-ipc")
+        prompt = argv[idx + 1] if len(argv) > idx + 1 else ""
+        return run_askpass_ipc(os.environ.get("DEMIARCH_APPS_ASKPASS_SOCKET", ""), prompt)
     if HERE not in sys.path:
         sys.path.insert(0, HERE)
     try:
