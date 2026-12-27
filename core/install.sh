@@ -1204,7 +1204,10 @@ log "Installing the Limine bootloader"
 ROOT_UUID=$(blkid -s UUID -o value "$ROOT")
 MICROCODE_LINE=''
 # The fallback entry below uses the LTS kernel, for when an update leaves the main kernel
-# unable to boot. Limine starts the first entry, so /Arch Linux stays the default.
+# unable to boot. Limine starts the first entry, so /dA - Standard stays the default.
+# The recovery entry boots the LTS kernel into rescue mode (nomodeset, rescue.target), which
+# asks for the root password with sulogin. The root account stays locked, so no shell opens
+# without a password (issue #395).
 # AMD processors: the IOMMU in passthrough mode, or the log fills with AMD-Vi
 # INVALID_DEVICE_REQUEST every few seconds on some boards. See kernel_cmdline_extra.
 KERNEL_EXTRA=$(kernel_cmdline_extra)
@@ -1217,20 +1220,39 @@ cp /mnt/usr/share/limine/BOOTX64.EFI /mnt/boot/EFI/BOOT/BOOTX64.EFI   # fallback
 {
   echo "timeout: 5"
   echo
-  echo "/Arch Linux"
+  echo "/dA - Standard"
   echo "    protocol: linux"
   echo "    path: boot():/vmlinuz-linux"
   echo "    cmdline: root=UUID=$ROOT_UUID rootflags=subvol=@ rw$KERNEL_EXTRA"
   [[ -n $MICROCODE_LINE ]] && echo "$MICROCODE_LINE"
   echo "    module_path: boot():/initramfs-linux.img"
   echo
-  echo "/Arch Linux (LTS fallback)"
+  echo "/dA - Fallback"
   echo "    protocol: linux"
   echo "    path: boot():/vmlinuz-linux-lts"
   echo "    cmdline: root=UUID=$ROOT_UUID rootflags=subvol=@ rw$KERNEL_EXTRA"
   [[ -n $MICROCODE_LINE ]] && echo "$MICROCODE_LINE"
   echo "    module_path: boot():/initramfs-linux-lts.img"
+  echo
+  echo "/dA - Recovery"
+  echo "    protocol: linux"
+  echo "    path: boot():/vmlinuz-linux-lts"
+  echo "    cmdline: root=UUID=$ROOT_UUID rootflags=subvol=@ rw$KERNEL_EXTRA nomodeset systemd.unit=rescue.target"
+  [[ -n $MICROCODE_LINE ]] && echo "$MICROCODE_LINE"
+  echo "    module_path: boot():/initramfs-linux-lts.img"
 } > /mnt/boot/limine.conf
+
+# Recovery boots rescue.target. The root account is locked below, and sulogin then refuses
+# the console, so rescue.service runs demiarch-rescue-shell: sulogin when root has a
+# password, otherwise the normal login prompt. Either way a password is asked for.
+install -D -m 755 "$REPOSITORY_DIRECTORY/core/tools/demiarch-rescue-shell" /mnt/usr/local/bin/demiarch-rescue-shell
+install -d -m 755 /mnt/etc/systemd/system/rescue.service.d
+cat > /mnt/etc/systemd/system/rescue.service.d/10-demiarch-rescue.conf <<'DROPIN'
+[Service]
+ExecStart=
+ExecStart=-/usr/local/bin/demiarch-rescue-shell
+DROPIN
+chmod 644 /mnt/etc/systemd/system/rescue.service.d/10-demiarch-rescue.conf
 
 mkdir -p /mnt/etc/pacman.d/hooks
 # One hook per copy, since a hook runs a single command.
