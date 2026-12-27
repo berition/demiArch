@@ -3,6 +3,10 @@
 # the colors from it, and every program that follows matugen recolors (Hyprland borders, Ghostty,
 # the bar, notifications, the launcher, the Brave Origin toolbar).
 #
+#   The global mode saved by the Wallpaper Manager (#415) changes start and next: "on" rotates
+#   every library wallpaper, including subfolders; "custom" (the default) is the behavior
+#   described above; "off" keeps the demiArch default wallpaper on screen.
+#
 #   wallpaper.sh start        at login: the next wallpaper in rotation (enabled/), or, with none
 #                             in rotation, the active wallpaper and its colors again; with
 #                             nothing recorded yet, a wallpaper from a flat folder, else the
@@ -133,6 +137,19 @@ wait_for_monitor() {
   done
 }
 
+# Global Wallpaper Manager mode (#415), saved in wallpaper-mode: on (every library wallpaper
+# rotates, including the ones in subfolders), custom (only enabled/ rotates, the behavior
+# before #415), or off (the demiArch default wallpaper stays on screen). With no saved mode,
+# custom keeps the earlier behavior unchanged.
+wallpaper_mode() {
+  local m
+  m=$(head -n 1 "$state/wallpaper-mode" 2>/dev/null | tr -d '[:space:]' || true)
+  case $m in
+    on|off|custom) printf '%s' "$m" ;;
+    *) printf 'custom' ;;
+  esac
+}
+
 # rotation_dir DIR: when DIR/enabled exists, rotation reads only from DIR/enabled; otherwise
 # DIR itself (keeping plain flat folders working as before).
 rotation_dir() {
@@ -144,15 +161,65 @@ rotation_dir() {
   fi
 }
 
+# collect_media DIR: append the supported wallpapers directly inside DIR to the array "all".
+# A symlink counts only while its target exists, and is listed by its target path, so a
+# wallpaper linked into enabled/ from a subfolder is the same entry as the file itself.
+collect_media() {
+  local dir=$1 f real
+  [[ -d $dir ]] || return 0
+  shopt -s nullglob nocaseglob
+  for f in "$dir"/*.{png,jpg,jpeg,webp,mp4,mov,webm,mkv}; do
+    [[ -f $f ]] || continue
+    if [[ -L $f ]]; then
+      real=$(realpath -- "$f" 2>/dev/null) || continue
+      all+=("$real")
+    else
+      all+=("$f")
+    fi
+  done
+  shopt -u nullglob nocaseglob
+}
+
+# collect_all DIR: every library wallpaper for mode on: DIR, DIR/enabled, and each subfolder
+# of DIR (one level; enabled/ and hidden folders are not library folders). Duplicates by real
+# path are dropped.
+collect_all() {
+  local dir=$1 d name real seen=$'\n'
+  local -a uniq=()
+  collect_media "$dir"
+  collect_media "$dir/enabled"
+  shopt -s nullglob dotglob
+  for d in "$dir"/*/; do
+    d=${d%/}
+    [[ -L $d ]] && continue
+    name=${d##*/}
+    [[ $name == enabled || $name == .* ]] && continue
+    collect_media "$d"
+  done
+  shopt -u nullglob dotglob
+  for f in "${all[@]}"; do
+    real=$(realpath -m -- "$f" 2>/dev/null || printf '%s' "$f")
+    [[ $seen == *$'\n'"$real"$'\n'* ]] && continue
+    seen+=$'\n'"$real"$'\n'
+    uniq+=("$f")
+  done
+  all=("${uniq[@]}")
+}
+
 # pick DIR: the next wallpaper. One queue per folder; a finished round starts again, never
 # with the wallpaper shown last.
 pick() {
   local dir key queue last next f
   local -a all=()
-  dir=$(rotation_dir "$1")
-  shopt -s nullglob nocaseglob
-  for f in "$dir"/*.{png,jpg,jpeg,webp,mp4,mov,webm,mkv}; do [[ -f $f ]] && all+=("$f"); done
-  shopt -u nullglob nocaseglob
+  dir=${1%/}
+  [[ -n $dir ]] || dir=/
+  if [[ $(wallpaper_mode) == on ]]; then
+    # Mode on rotates the whole library, so the queue is keyed by the library folder.
+    collect_all "$dir"
+  else
+    dir=$(rotation_dir "$dir")
+    collect_media "$dir"
+  fi
   (( ${#all[@]} )) || return 1
   key=$(realpath "$dir" | sha256sum | cut -c1-12)
   queue=$state/wallpapers-$key.queue last=$state/wallpapers-$key.last
@@ -313,10 +380,20 @@ refresh_active() {
 # re-applies itself). With none there, or no enabled/ folder at all, refresh the active
 # wallpaper and its colors instead of picking a wallpaper that is not in rotation.
 next() {
-  local dir=${1:-$folder} file
+  local dir=${1:-$folder} file mode
   dir=${dir%/}
   [[ -n $dir ]] || dir=/
-  if [[ -d $dir/enabled ]] && file=$(pick "$dir"); then
+  mode=$(wallpaper_mode)
+  if [[ $mode == off ]]; then
+    # Wallpapers are switched off globally (#415): keep the demiArch default on screen.
+    [[ -f $default ]] && apply "$default"
+    return
+  fi
+  if [[ $mode == on ]] && file=$(pick "$dir"); then
+    apply "$file"
+    return
+  fi
+  if [[ $mode != on && -d $dir/enabled ]] && file=$(pick "$dir"); then
     apply "$file"
     return
   fi
@@ -349,7 +426,18 @@ case ${1:-next} in
     mkdir -p "$folder"
     # The wallpaper recorded as active, if it is still there.
     current=$(head -n 1 "$state/wallpaper-current" 2>/dev/null || true)
-    if [[ -d $folder/enabled ]] && file=$(pick "$folder"); then
+    mode=$(wallpaper_mode)
+    if [[ $mode == off ]]; then
+      # Wallpapers are switched off globally (#415): the demiArch default and its colors.
+      if [[ -f $default ]]; then
+        apply "$default"
+      else
+        sleep 2
+        screen
+      fi
+    elif [[ $mode == on ]] && file=$(pick "$folder"); then
+      apply "$file"
+    elif [[ $mode != on && -d $folder/enabled ]] && file=$(pick "$folder"); then
       # Wallpapers in rotation: the next one.
       apply "$file"
     elif [[ -n $current && -f $current ]]; then
