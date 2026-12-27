@@ -539,7 +539,7 @@ if hl.get_config("plugin.hyprbars.bar_height") ~= nil then
       hide_on_csd = true,
       on_double_click = [[hyprctl dispatch 'hl.dsp.window.fullscreen({ action = "toggle", mode = "maximized" })']],
     } } })
-    -- Buttons are added right to left: close, maximize, minimize.
+    -- Buttons are added right to left: close, maximize, minimize, float (#392).
     local fg = m_on_surface or "rgba(e4e1e9ff)"
     hl.plugin.hyprbars.add_button({ bg_color = m_error or "rgba(ffb4abff)", fg_color = m_on_error or "rgba(690005ff)",
       size = 14, icon = "✕", action = [[hyprctl dispatch 'hl.dsp.window.close()']] })
@@ -549,6 +549,11 @@ if hl.get_config("plugin.hyprbars.bar_height") ~= nil then
     hl.plugin.hyprbars.add_button({ bg_color = m_surface_container_highest or "rgba(35343aff)", fg_color = fg,
       size = 14, icon = "–",
       action = minimize_sh .. " minimize" })
+    -- Floating toggle (#392), left of minimize. hyprbars focuses the clicked window before it
+    -- runs the button command, so this toggles that window, like Super+E.
+    hl.plugin.hyprbars.add_button({ bg_color = m_surface_container_highest or "rgba(35343aff)", fg_color = fg,
+      size = 14, icon = "❐",
+      action = [[hyprctl dispatch 'hl.dsp.window.float({ action = "toggle" })']] })
     -- No bar on games, minimized windows, or Picture-in-Picture.
     hl.window_rule({ name = "floating-no-bar-games", match = { tag = "game" }, ["hyprbars:no_bar"] = true })
     hl.window_rule({ name = "floating-minimized-no-bar", match = { tag = "demiarch-minimized" },

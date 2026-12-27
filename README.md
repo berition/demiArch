@@ -117,7 +117,7 @@ tiled side by side and driven from the keyboard. Switch instantly with
 or `demiarch mode toggle`. Your choice is kept across logins.
 
 Both modes share the same keys, the same panels, familiar window controls
-(title bar minimize, maximize, and close), in-place minimize and restore
+(title bar floating toggle, minimize, maximize, and close), in-place minimize and restore
 from the taskbar with a funnel animation, and the global app menu of the
 focused app in the top panel. `Super+/` shows every key.
 

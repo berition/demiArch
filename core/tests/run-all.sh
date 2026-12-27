@@ -58,6 +58,7 @@ standalone=(
   test-session-daemons
   test-session-log-233
   test-swaync-bar-gap-414
+  test-titlebar-float-button-392
   test-test-runners
   test-update-confirm-207
 )
