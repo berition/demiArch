@@ -51,6 +51,7 @@ standalone=(
   test-hyprland-settings-420
   test-wallpaper-415
   test-wallpaper-dir-457
+  test-wallpaper-458
   test-vesktop-theme-422
   test-updater-click-410
   test-updater-channel-401

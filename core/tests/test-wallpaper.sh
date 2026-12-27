@@ -493,7 +493,7 @@ WALLPAPER_DIR=$lib python3 "$py" --import "$work/import/readme.txt" >/dev/null 2
 check "gallery: import refuses unsupported files" '[[ $rc != 0 && ! -e "$lib/readme.txt" ]]'
 
 check "gallery: the window is a GTK3 app using the shared demiArch GTK helper"  \
-  'grep -q "import demiarch_gtk" "$py" && grep -q "Gtk.FileChooserDialog" "$py" && grep -q "Gtk.Switch" "$py" && ! grep -q "rofi" "$work/hypr/wallpaper-manager.sh"'
+  'grep -q "import demiarch_gtk" "$py" && grep -q "open_in_files" "$py" && ! grep -q "Gtk.FileChooserDialog" "$py" && grep -q "Gtk.Switch" "$py" && ! grep -q "rofi" "$work/hypr/wallpaper-manager.sh"'
 check "gallery: shared helper uses the org.demiarch.float class and the demiArch palette"  \
   'grep -q "org.demiarch.float" "$work/hypr/demiarch_gtk.py" && grep -q "#131318" "$work/hypr/demiarch_gtk.py" && grep -q "waybar/colors.css" "$work/hypr/demiarch_gtk.py"'
 python3 "$wm" 2>/dev/null
