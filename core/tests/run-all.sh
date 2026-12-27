@@ -46,6 +46,7 @@ standalone=(
   test-demiarch-bar-278
   test-demiarch-bar-startup
   test-gtk-updater
+  test-hyprland-default-wallpaper-391
   test-updater-click-410
   test-updater-restart-banner-389
   test-installer-channel-200

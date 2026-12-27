@@ -81,9 +81,16 @@ hl.config({
   },
 
   misc = {
+    -- No built-in wallpaper, logo or splash before the wallpaper (swaybg/mpvpaper) is up
+    -- (#391).
+    -- force_default_wallpaper only picks which built-in wallpaper; disable_hyprland_logo is
+    -- what stops Hyprland from drawing one, and then the background is background_color.
     force_default_wallpaper = 0,
-    disable_hyprland_logo = false,
+    disable_hyprland_logo = true,
     disable_splash_rendering = true,
+    -- Dark surface color of the default palette (#131318), as a color string: Hyprland's Lua
+    -- config only takes colors as strings such as "rgba(RRGGBBAA)".
+    background_color = "rgba(131318ff)",
     -- If the lock screen ever crashes, a new hyprlock can take the lock over again
     -- (from a TTY: hyprctl --instance 0 dispatch 'hl.dsp.exec_cmd("hyprlock")') instead of a
     -- dead session.
