@@ -374,6 +374,78 @@ class AutoUpdateInlineAuthTests(unittest.TestCase):
         self.assertTrue(w.auth_box.get_visible())
         w._cancel_inline_auth()
 
+    def test_stale_queued_prompt_after_close_answers_without_error(self):
+        w = self.open_window()
+        w.auto_update_switch.set_active(True)
+        self.wait_prompt(w)
+        w.request_close()
+        self.assertTrue(w._closed)
+        self.assertTrue(wait_until(self.Gtk, lambda: not w.auto_update_busy))
+        replies = []
+        # A prompt queued with idle_add can run after the window has closed.
+        self.assertFalse(w._show_auto_update_auth("[sudo] password:", lambda ok, pw="": replies.append((ok, pw))))
+        self.assertEqual(replies, [(False, "")])
+        self.assertFalse(w.auth_active)
+
+    def test_stale_queued_prompt_after_toggle_finished_answers_without_error(self):
+        w = self.open_window()
+        w.auto_update_switch.set_active(True)
+        self.wait_prompt(w)
+        self.submit(w, PASSWORD)
+        self.assert_settled(w, "on")
+        replies = []
+        self.assertFalse(w._show_auto_update_auth("[sudo] password:", lambda ok, pw="": replies.append((ok, pw))))
+        self.assertEqual(replies, [(False, "")])
+        self.assertFalse(w.auth_active)
+        self.assertFalse(w.auth_box.get_visible())
+        self.assertFalse(w._hold_open)
+
+    def assert_hold_released(self, w):
+        self.assertFalse(w._hold_open, "toggle's inline prompt must release its hold when it finishes")
+        self.assertFalse(w._auto_update_hold_open)
+        self.assertFalse(w.hold_open)
+
+    def test_hold_open_released_after_success(self):
+        w = self.open_window()
+        self.assertFalse(w._hold_open)
+        w.auto_update_switch.set_active(True)
+        self.wait_prompt(w)
+        self.assertTrue(w._hold_open)
+        self.submit(w, PASSWORD)
+        self.assert_settled(w, "on")
+        self.assert_hold_released(w)
+
+    def test_hold_open_released_after_cancel(self):
+        w = self.open_window()
+        w.auto_update_switch.set_active(True)
+        self.wait_prompt(w)
+        self.assertTrue(w._hold_open)
+        w.auth_cancel_btn.clicked()
+        self.assert_settled(w, "off")
+        self.assert_hold_released(w)
+
+    def test_hold_open_released_after_failure(self):
+        w = self.open_window()
+        w.auto_update_switch.set_active(True)
+        self.wait_prompt(w)
+        for _ in range(3):
+            self.assertTrue(wait_until(self.Gtk, lambda: w.auth_active))
+            self.submit(w, "nope-477")
+        self.assert_settled(w, "off")
+        self.assertIn("not changed", w.auto_update_detail.get_text())
+        self.assert_hold_released(w)
+
+    def test_toggle_does_not_release_hold_it_did_not_take(self):
+        w = self.open_window()
+        # Stand in for a hold an update run already owns.
+        w.set_hold_open(True)
+        w.auto_update_switch.set_active(True)
+        self.wait_prompt(w)
+        self.assertFalse(w._auto_update_hold_open)
+        self.submit(w, PASSWORD)
+        self.assert_settled(w, "on")
+        self.assertTrue(w._hold_open, "finishing the toggle must not drop a hold it did not take")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

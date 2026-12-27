@@ -1911,6 +1911,8 @@ class UpdaterWindow:
         self.auth_attempt = 0
         self._auth_respond = None
         self._auth_for_auto_update = False
+        # True while the Automatic updates inline prompt owns _hold_open (#477).
+        self._auto_update_hold_open = False
         self.auto_askpass_server = None
         self.pre_update_status = None
         self.applied_transition = None
@@ -2201,6 +2203,10 @@ class UpdaterWindow:
             if self.state == "initial":
                 self._set_pill("Ready")
         self.auto_update_busy = False
+        if self._auto_update_hold_open:
+            self._auto_update_hold_open = False
+            if self.state != "running":
+                self._hold_open = False
         self._sync_hold_open()
         self.auto_update_switch.set_sensitive(True)
         status = self._sync_auto_update_switch()
@@ -2696,9 +2702,13 @@ class UpdaterWindow:
     def _show_auto_update_auth(self, prompt_text, respond_fn):
         """Inline password prompt for an Automatic updates toggle (#477)."""
         if self._closed or not self.auto_update_busy:
-            respond(False, "")
+            respond_fn(False, "")
             return False
         self._auth_for_auto_update = True
+        # Remember whether this prompt is the one that takes the hold, so the
+        # toggle can release it afterwards without dropping a hold an update set.
+        if not self._hold_open:
+            self._auto_update_hold_open = True
         self._place_auth_box("initial")
         msg = (prompt_text or "").strip() or "Enter your password to change automatic updates:"
         return self._show_inline_auth(msg, respond_fn)
