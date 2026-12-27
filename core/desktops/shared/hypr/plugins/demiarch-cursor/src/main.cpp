@@ -28,6 +28,7 @@
 #include <vector>
 
 #include "morph.hpp"
+#include "pack.hpp"
 #include "palette.hpp"
 #include "rasterizer.hpp"
 #include "scaling.hpp"
@@ -44,6 +45,7 @@ struct PluginConfig {
     SP<Config::Values::CIntValue>    morph_ms;
     SP<Config::Values::CIntValue>    fps;
     SP<Config::Values::CStringValue> palette_file;
+    SP<Config::Values::CStringValue> pack;
 };
 
 struct PluginState {
@@ -56,6 +58,11 @@ struct PluginState {
     std::vector<CHyprSignalListener> display_listeners;
     CursorMetricsTracker metrics;
     bool                 in_hook = false;
+    CursorPack           pack;
+    bool                 pack_loaded = false;
+    std::string          pack_name;
+    std::int64_t         pack_stamp_seen = 0;
+    bool                 pack_failed = false;
 };
 
 std::unique_ptr<PluginState> g_state;
@@ -149,6 +156,42 @@ CursorMetrics current_cursor_metrics(Pointer::Cursor::CCursorManager* mgr) {
     return compute_cursor_metrics(resolve_logical_size(configured, compositor), select_display_scale(active, connected));
 }
 
+
+// Load the selected custom pack (#519), reloading when the selection or the pack files change.
+void refresh_pack() {
+    if (!g_state || !g_state->cfg.pack)
+        return;
+    const std::string name = g_state->cfg.pack->value();
+    if (name.empty() || name == "builtin") {
+        if (g_state->pack_loaded || !g_state->pack_name.empty()) {
+            g_state->pack = CursorPack{};
+            g_state->pack_loaded = false;
+            g_state->pack_name.clear();
+            g_state->pack_failed = false;
+        }
+        return;
+    }
+    const std::int64_t stamp = pack_stamp(pack_directory_for(name));
+    if (name == g_state->pack_name && stamp == g_state->pack_stamp_seen && (g_state->pack_loaded || g_state->pack_failed))
+        return;
+    g_state->pack_name = name;
+    g_state->pack_stamp_seen = stamp;
+    CursorPack loaded;
+    std::string error;
+    if (load_cursor_pack(name, loaded, error)) {
+        for (const auto& w : loaded.warnings)
+            Log::logger->log(Log::WARN, std::format("[demiarch-cursor] pack {}: {}", name, w));
+        g_state->pack = std::move(loaded);
+        g_state->pack_loaded = true;
+        g_state->pack_failed = false;
+    } else {
+        Log::logger->log(Log::WARN, std::format("[demiarch-cursor] pack {} not used: {}; using built-in shapes", name, error));
+        g_state->pack = CursorPack{};
+        g_state->pack_loaded = false;
+        g_state->pack_failed = true;
+    }
+}
+
 void push_current_frame(Pointer::Cursor::CCursorManager* mgr, bool force_palette = false) {
     if (!g_state || !mgr || !g_state->cfg.enabled->value())
         return;
@@ -159,6 +202,7 @@ void push_current_frame(Pointer::Cursor::CCursorManager* mgr, bool force_palette
     }
 
     sync_config_values();
+    refresh_pack();
     g_state->palette_loader.refresh(force_palette);
 
     const double now_ms = steady_now_ms();
@@ -171,7 +215,8 @@ void push_current_frame(Pointer::Cursor::CCursorManager* mgr, bool force_palette
 
     const CursorMetrics metrics = current_cursor_metrics(mgr);
     g_state->metrics.update(metrics);
-    const RasterImage img = rasterize_cursor(frame, g_state->palette_loader.palette(), metrics.logical_size, metrics.display_scale, PixelFormat::PremulBGRA8888);
+    const RasterImage img = rasterize_cursor(frame, g_state->palette_loader.palette(), metrics.logical_size, metrics.display_scale, PixelFormat::PremulBGRA8888,
+                                    g_state->pack_loaded ? &g_state->pack : nullptr);
 
     const Vector2D px_size{static_cast<double>(img.width), static_cast<double>(img.height)};
     const Vector2D px_hotspot{static_cast<double>(img.hotspot_x), static_cast<double>(img.hotspot_y)};
@@ -332,12 +377,15 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
         Config::Values::SIntValueOptions{.min = 15, .max = 240});
     g_state->cfg.palette_file = makeShared<Config::Values::CStringValue>(
         "plugin:demiarch_cursor:palette_file", "Optional matugen palette file override", std::string{""});
+    g_state->cfg.pack = makeShared<Config::Values::CStringValue>(
+        "plugin:demiarch_cursor:pack", "Custom cursor pack in ~/.config/demiarch/cursors (empty or builtin = built-in shapes)", std::string{""});
 
     HyprlandAPI::addConfigValueV2(g_handle, g_state->cfg.enabled);
     HyprlandAPI::addConfigValueV2(g_handle, g_state->cfg.size);
     HyprlandAPI::addConfigValueV2(g_handle, g_state->cfg.morph_ms);
     HyprlandAPI::addConfigValueV2(g_handle, g_state->cfg.fps);
     HyprlandAPI::addConfigValueV2(g_handle, g_state->cfg.palette_file);
+    HyprlandAPI::addConfigValueV2(g_handle, g_state->cfg.pack);
 
     HyprlandAPI::reloadConfig();
     sync_config_values();

@@ -89,6 +89,7 @@ standalone=(
   test-cursor-theme-507
   test-cursor-settings-516
   test-xcursor-theme-517
+  test-cursor-packs-519
   test-test-runners
   test-update-confirm-207
 )

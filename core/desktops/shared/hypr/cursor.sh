@@ -11,6 +11,7 @@
 #   cursor.sh remove NAME           remove a user-installed cursor theme
 #   cursor.sh apply                 re-apply the saved theme to GTK, gsettings and Qt
 #   cursor.sh generate [ARGS]       write the demiarch Xcursor theme from the matugen palette (#517)
+#   cursor.sh pack ...              custom demiarch-cursor packs (#519); cursor.sh pack --help lists the commands
 set -uo pipefail
 
 here=$(dirname "$(readlink -f "$0")")
