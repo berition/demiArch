@@ -60,6 +60,7 @@ standalone=(
   test-session-log-233
   test-swaync-bar-gap-414
   test-titlebar-float-button-392
+  test-tray-context-menu-397
   test-updater-running-kernel-393
   test-test-runners
   test-update-confirm-207

@@ -705,6 +705,66 @@ separator {{
   margin: 4px 6px;
 }}
 
+/* Tray right-click menus are layer-shell windows built from the dbusmenu layout (#397). */
+window.demiarch-tray-menu-window {{
+  background-color: transparent;
+}}
+
+.demiarch-tray-menu {{
+  background-color: @container;
+  color: @text;
+  border: 1px solid alpha(@primary, 0.35);
+  border-radius: 8px;
+  padding: 4px 0;
+}}
+
+.demiarch-tray-menu scrolledwindow,
+.demiarch-tray-menu viewport {{
+  background-color: transparent;
+  border: none;
+}}
+
+button.demiarch-tray-menu-item {{
+  background-color: transparent;
+  background-image: none;
+  border: none;
+  box-shadow: none;
+  text-shadow: none;
+  color: @text;
+  padding: 4px 10px;
+  margin: 0 4px;
+  min-height: 22px;
+  min-width: 0;
+  border-radius: 4px;
+}}
+
+button.demiarch-tray-menu-item:hover,
+button.demiarch-tray-menu-item.submenu-open {{
+  background-color: alpha(@primary, 0.25);
+  color: @text;
+}}
+
+button.demiarch-tray-menu-item:disabled,
+button.demiarch-tray-menu-item:disabled label {{
+  background-color: transparent;
+  color: @muted;
+}}
+
+.demiarch-tray-menu-item label {{
+  color: inherit;
+}}
+
+.demiarch-tray-menu-indicator {{
+  color: @primary;
+  min-width: 14px;
+}}
+
+.demiarch-tray-menu separator {{
+  background-color: alpha(@text, 0.2);
+  min-height: 1px;
+  margin: 4px 6px;
+}}
+
 .demiarch-pill-content {{
   background-color: transparent;
   color: @text;
@@ -3479,6 +3539,189 @@ def wait_for_graphical_display(Gdk, Gtk, timeout_sec=10.0, interval_sec=0.2):
         time.sleep(interval_sec)
 
 
+DBUSMENU_IFACE = "com.canonical.dbusmenu"
+TRAY_MENU_GAP = 4
+TRAY_MENU_PAD = 4
+TRAY_MENU_TIMEOUT_MS = 1500
+
+
+def dbusmenu_label_text(label):
+    """Strip dbusmenu mnemonic underscores ("_Open" -> "Open", "__" -> "_")."""
+    text = str(label or "")
+    out = []
+    i = 0
+    while i < len(text):
+        if text[i] == "_":
+            if i + 1 < len(text) and text[i + 1] == "_":
+                out.append("_")
+                i += 2
+                continue
+            i += 1
+            continue
+        out.append(text[i])
+        i += 1
+    return "".join(out)
+
+
+def _dbusmenu_plain(value):
+    unpack = getattr(value, "unpack", None)
+    if callable(unpack):
+        try:
+            return _dbusmenu_plain(unpack())
+        except Exception:
+            return value
+    if isinstance(value, dict):
+        return {str(k): _dbusmenu_plain(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_dbusmenu_plain(v) for v in value]
+    return value
+
+
+def parse_dbusmenu_layout(layout):
+    """Turn a com.canonical.dbusmenu GetLayout node (id, props, children) into a dict tree.
+
+    Accepts plain tuples/lists or GLib.Variant values. Invisible items are dropped.
+    """
+    node = _dbusmenu_plain(layout)
+    if not isinstance(node, (list, tuple)) or len(node) < 1:
+        return None
+    try:
+        item_id = int(node[0])
+    except (TypeError, ValueError):
+        return None
+    props = node[1] if len(node) > 1 and isinstance(node[1], dict) else {}
+    raw_children = node[2] if len(node) > 2 and isinstance(node[2], (list, tuple)) else []
+    children = []
+    for child in raw_children:
+        parsed = parse_dbusmenu_layout(child)
+        if parsed is not None and parsed["visible"]:
+            children.append(parsed)
+    icon_data = props.get("icon-data") or b""
+    if isinstance(icon_data, (list, tuple)):
+        try:
+            icon_data = bytes(int(b) & 0xFF for b in icon_data)
+        except (TypeError, ValueError):
+            icon_data = b""
+    elif not isinstance(icon_data, (bytes, bytearray)):
+        icon_data = b""
+    try:
+        toggle_state = int(props.get("toggle-state", 0) or 0)
+    except (TypeError, ValueError):
+        toggle_state = 0
+    item_type = str(props.get("type", "standard") or "standard")
+    return {
+        "id": item_id,
+        "label": dbusmenu_label_text(props.get("label", "")),
+        "enabled": bool(props.get("enabled", True)),
+        "visible": bool(props.get("visible", True)),
+        "separator": item_type == "separator",
+        "toggle_type": str(props.get("toggle-type", "") or ""),
+        "toggle_state": toggle_state,
+        "submenu": str(props.get("children-display", "") or "") == "submenu" or bool(children),
+        "icon_name": str(props.get("icon-name", "") or ""),
+        "icon_data": bytes(icon_data),
+        "children": children,
+    }
+
+
+def dbusmenu_has_entries(node):
+    """True when a parsed layout has at least one visible child to show."""
+    return bool(node and node.get("children"))
+
+
+def _monitor_tuple(monitor_geom):
+    if monitor_geom is None:
+        return 0, 0, 1920, 1080
+    if isinstance(monitor_geom, dict):
+        return (
+            int(monitor_geom.get("x", 0)),
+            int(monitor_geom.get("y", 0)),
+            int(monitor_geom.get("width", 1920)),
+            int(monitor_geom.get("height", 1080)),
+        )
+    return tuple(int(v) for v in monitor_geom)
+
+
+def compute_tray_menu_placement(
+    item_rect,
+    menu_w,
+    menu_h,
+    monitor_geom=None,
+    bar_height=BAR_HEIGHT,
+    bar_edge="bottom",
+    gap=TRAY_MENU_GAP,
+    pad=TRAY_MENU_PAD,
+):
+    """Place a tray context menu just outside the bar, aligned with the clicked tray icon.
+
+    Returns layer-shell margins from the monitor's left edge and from the bar's edge, the
+    equivalent screen rectangle, and the height the menu may use before it has to scroll.
+    """
+    mx, my, mw, mh = _monitor_tuple(monitor_geom)
+    ix, _iy, _iw, _ih = (int(v) for v in item_rect)
+    menu_w = max(1, int(menu_w))
+    menu_h = max(1, int(menu_h))
+    bh = max(0, int(bar_height))
+    edge = "top" if bar_edge == "top" else "bottom"
+
+    min_left = mx + pad
+    max_left = mx + mw - pad - menu_w
+    left = min_left if max_left < min_left else min(max(ix, min_left), max_left)
+
+    available = max(1, mh - bh - gap - pad)
+    height = min(menu_h, available)
+    if edge == "bottom":
+        margin_bar = bh + gap
+        top = my + mh - margin_bar - height
+    else:
+        margin_bar = bh + gap
+        top = my + margin_bar
+    return {
+        "bar_edge": edge,
+        "margin_left": int(left - mx),
+        "margin_bar": int(margin_bar),
+        "x": int(left),
+        "y": int(top),
+        "width": int(menu_w),
+        "height": int(height),
+        "max_height": int(available),
+    }
+
+
+def compute_tray_submenu_placement(parent_rect, row_y, menu_w, menu_h, monitor_geom=None,
+                                   pad=TRAY_MENU_PAD):
+    """Place a submenu beside its parent menu, level with the row that opened it.
+
+    Opens to the right of the parent, or to its left when there is no room on the right.
+    """
+    mx, my, mw, mh = _monitor_tuple(monitor_geom)
+    px, _py, pw, _ph = (int(v) for v in parent_rect)
+    menu_w = max(1, int(menu_w))
+    menu_h = max(1, int(menu_h))
+    x = px + pw
+    side = "right"
+    if x + menu_w > mx + mw - pad:
+        x = px - menu_w
+        side = "left"
+    x = min(max(x, mx + pad), max(mx + pad, mx + mw - pad - menu_w))
+    available = max(1, mh - 2 * pad)
+    height = min(menu_h, available)
+    y = int(row_y)
+    if y + height > my + mh - pad:
+        y = my + mh - pad - height
+    y = max(y, my + pad)
+    return {
+        "side": side,
+        "margin_left": int(x - mx),
+        "margin_top": int(y - my),
+        "x": int(x),
+        "y": int(y),
+        "width": int(menu_w),
+        "height": int(height),
+        "max_height": int(available),
+    }
+
+
 def run_bar_daemon():
     """Run the native GTK3 + gtk-layer-shell bar across all connected monitors."""
     install_early_signal_guards()
@@ -3489,12 +3732,6 @@ def run_bar_daemon():
     gi.require_version("GdkPixbuf", "2.0")
     gi.require_version("GtkLayerShell", "0.1")
     from gi.repository import Gdk, GdkPixbuf, Gio, GLib, Gtk, GtkLayerShell
-
-    try:
-        gi.require_version("DbusmenuGtk3", "0.4")
-        from gi.repository import DbusmenuGtk3
-    except (ValueError, ImportError):
-        DbusmenuGtk3 = None
 
     display = wait_for_graphical_display(Gdk, Gtk)
     if display is None:
@@ -3665,6 +3902,13 @@ def run_bar_daemon():
             self.conn = None
             self._own_id = 0
             self._active_menu = None
+            self._active_backdrop = None
+            self._active_menu_info = None
+            self._active_anchor = None
+            self._menu_monitor_geom = None
+            self._pending_menu = None
+            self._menu_generation = 0
+            self._layout_sub_id = 0
             self._reg_id = 0
             self._host_name = f"org.kde.StatusNotifierHost-{os.getpid()}"
             self._sub_ids = []
@@ -3939,20 +4183,541 @@ def run_bar_daemon():
                 None,
             )
 
-        def popup_menu(self, info, event):
-            menu_path = info.get("menu_path") or ""
-            if DbusmenuGtk3 is not None and menu_path:
+        def popup_menu(self, info, event, widget=None):
+            """Open a tray item's context menu once its dbusmenu layout has arrived (#397).
+
+            Nothing is mapped before GetLayout returns, so the menu is never shown empty.
+            Items without a dbusmenu, or whose layout is empty or fails, fall back to the
+            StatusNotifierItem ContextMenu call.
+            """
+            self.close_tray_menu()
+            x_root = int(getattr(event, "x_root", 0) or 0)
+            y_root = int(getattr(event, "y_root", 0) or 0)
+            menu_path = str(info.get("menu_path") or "")
+            # "/" is the D-Bus null object path some items report when they have no dbusmenu.
+            if not self.conn or not menu_path or menu_path == "/":
+                self.activate_item(info, "ContextMenu", x_root, y_root)
+                return True
+            anchor = self._tray_anchor(widget, x_root, y_root)
+            self._menu_generation += 1
+            generation = self._menu_generation
+            self._pending_menu = {
+                "generation": generation,
+                "info": dict(info),
+                "menu_path": menu_path,
+                "anchor": anchor,
+                "x_root": x_root,
+                "y_root": y_root,
+            }
+            service = info["service"]
+
+            def _after_about_to_show(conn, result):
                 try:
-                    menu = DbusmenuGtk3.Menu.new(info["service"], menu_path)
-                    # Keep a reference so PyGObject does not collect the menu while it is open.
-                    self._active_menu = menu
-                    menu.show_all()
-                    menu.popup_at_pointer(event)
-                    return True
+                    conn.call_finish(result)
+                except GLib.Error:
+                    pass
+                if self._pending_is(generation):
+                    self._request_layout(generation, service, menu_path)
+
+            # Apps that build their menu on demand refresh it in AboutToShow.
+            self.conn.call(
+                service,
+                menu_path,
+                DBUSMENU_IFACE,
+                "AboutToShow",
+                GLib.Variant("(i)", (0,)),
+                GLib.VariantType("(b)"),
+                Gio.DBusCallFlags.NONE,
+                TRAY_MENU_TIMEOUT_MS,
+                None,
+                _after_about_to_show,
+            )
+            return True
+
+        def _pending_is(self, generation):
+            pending = self._pending_menu
+            return pending is not None and pending["generation"] == generation
+
+        def _request_layout(self, generation, service, menu_path):
+            def _on_layout(conn, result):
+                pending = self._pending_menu
+                if pending is None or pending["generation"] != generation:
+                    return
+                node = None
+                try:
+                    res = conn.call_finish(result)
+                    node = parse_dbusmenu_layout(res.unpack()[1])
+                except GLib.Error:
+                    node = None
+                self._pending_menu = None
+                if not dbusmenu_has_entries(node):
+                    self.activate_item(
+                        pending["info"], "ContextMenu", pending["x_root"], pending["y_root"]
+                    )
+                    return
+                self._show_tray_menu(pending, node)
+
+            self.conn.call(
+                service,
+                menu_path,
+                DBUSMENU_IFACE,
+                "GetLayout",
+                GLib.Variant("(iias)", (0, -1, [])),
+                GLib.VariantType("(u(ia{sv}av))"),
+                Gio.DBusCallFlags.NONE,
+                TRAY_MENU_TIMEOUT_MS,
+                None,
+                _on_layout,
+            )
+
+        def _about_to_show(self, item_id):
+            menu = self._active_menu_info
+            if not self.conn or not menu:
+                return
+            self.conn.call(
+                menu["service"],
+                menu["menu_path"],
+                DBUSMENU_IFACE,
+                "AboutToShow",
+                GLib.Variant("(i)", (int(item_id),)),
+                GLib.VariantType("(b)"),
+                Gio.DBusCallFlags.NONE,
+                TRAY_MENU_TIMEOUT_MS,
+                None,
+                None,
+            )
+
+        def _menu_event(self, item_id, event_id):
+            menu = self._active_menu_info
+            if not self.conn or not menu:
+                return
+            self.conn.call(
+                menu["service"],
+                menu["menu_path"],
+                DBUSMENU_IFACE,
+                "Event",
+                GLib.Variant(
+                    "(isvu)",
+                    (int(item_id), str(event_id), GLib.Variant("i", 0), int(time.time())),
+                ),
+                None,
+                Gio.DBusCallFlags.NONE,
+                TRAY_MENU_TIMEOUT_MS,
+                None,
+                None,
+            )
+
+        def _tray_anchor(self, widget, x_root, y_root):
+            """Screen rectangle of the clicked tray icon, its monitor, and the bar edge."""
+            anchor = {
+                "item_rect": (int(x_root), int(y_root), 1, 1),
+                "monitor_geom": (0, 0, 1920, 1080),
+                "monitor": None,
+                "bar_edge": "bottom",
+                "bar_height": int(self.app.cfg.get("bar_height", BAR_HEIGHT)),
+            }
+            if widget is None:
+                return anchor
+            win = widget.get_toplevel()
+            if win is None or not isinstance(win, Gtk.Window):
+                return anchor
+            coords = widget.translate_coordinates(win, 0, 0)
+            alloc = widget.get_allocation()
+            mon = getattr(win, "_monitor", None)
+            anchor["monitor"] = mon
+            anchor["bar_edge"] = getattr(win, "_edge", "bottom") or "bottom"
+            if mon is not None and hasattr(mon, "get_geometry"):
+                geo = mon.get_geometry()
+                anchor["monitor_geom"] = (geo.x, geo.y, geo.width, geo.height)
+            if coords is not None and alloc.width > 0 and alloc.height > 0:
+                win_h = win.get_allocation().height
+                if win_h <= 1:
+                    win_h = anchor["bar_height"]
+                ox, oy = bar_pill_screen_origin(
+                    anchor["bar_edge"], anchor["monitor_geom"], win_h
+                )
+                anchor["item_rect"] = (
+                    int(ox + coords[0]),
+                    int(oy + coords[1]),
+                    int(alloc.width),
+                    int(alloc.height),
+                )
+            return anchor
+
+        def _show_tray_menu(self, pending, node):
+            anchor = pending["anchor"]
+            self._active_menu_info = {
+                "service": pending["info"]["service"],
+                "menu_path": pending["menu_path"],
+            }
+            self._menu_monitor_geom = anchor["monitor_geom"]
+            self._active_anchor = anchor
+            backdrop = TrayMenuBackdrop(self, anchor["monitor"])
+            menu = TrayMenuWindow(self, node["children"], anchor["monitor"], keyboard=True)
+            # Keep references so PyGObject does not collect the windows while they are open.
+            self._active_backdrop = backdrop
+            self._active_menu = menu
+            backdrop.show_all()
+            menu.realize()
+            menu.place_root(
+                anchor["item_rect"],
+                anchor["monitor_geom"],
+                anchor["bar_height"],
+                anchor["bar_edge"],
+            )
+            menu.show_all()
+            menu.present()
+            self._layout_sub_id = self.conn.signal_subscribe(
+                pending["info"]["service"],
+                DBUSMENU_IFACE,
+                "LayoutUpdated",
+                pending["menu_path"],
+                None,
+                Gio.DBusSignalFlags.NONE,
+                self._on_layout_updated,
+            )
+
+        def _on_layout_updated(self, _conn, _sender, _path, _iface, _sig, _params):
+            menu = self._active_menu
+            info = self._active_menu_info
+            if menu is None or not info or not self.conn:
+                return
+
+            def _refreshed(conn, result):
+                if self._active_menu is not menu:
+                    return
+                try:
+                    node = parse_dbusmenu_layout(conn.call_finish(result).unpack()[1])
+                except GLib.Error:
+                    return
+                if not dbusmenu_has_entries(node):
+                    return
+                menu.close_submenu()
+                menu.build(node["children"])
+                anchor = self._active_anchor
+                if anchor is not None:
+                    menu.place_root(
+                        anchor["item_rect"],
+                        anchor["monitor_geom"],
+                        anchor["bar_height"],
+                        anchor["bar_edge"],
+                    )
+
+            self.conn.call(
+                info["service"],
+                info["menu_path"],
+                DBUSMENU_IFACE,
+                "GetLayout",
+                GLib.Variant("(iias)", (0, -1, [])),
+                GLib.VariantType("(u(ia{sv}av))"),
+                Gio.DBusCallFlags.NONE,
+                TRAY_MENU_TIMEOUT_MS,
+                None,
+                _refreshed,
+            )
+
+        def close_tray_menu(self):
+            self._pending_menu = None
+            self._menu_generation += 1
+            if self._layout_sub_id and self.conn:
+                try:
+                    self.conn.signal_unsubscribe(self._layout_sub_id)
+                except GLib.Error:
+                    pass
+            self._layout_sub_id = 0
+            menu = self._active_menu
+            self._active_menu = None
+            if menu is not None:
+                menu.close_submenu()
+                menu.destroy()
+            backdrop = self._active_backdrop
+            self._active_backdrop = None
+            if backdrop is not None:
+                backdrop.destroy()
+            self._active_menu_info = None
+            self._active_anchor = None
+
+    class TrayMenuWindow(Gtk.Window):
+        """One level of a tray context menu, shown as its own layer-shell surface (#397).
+
+        A GTK3 Gtk.Menu is an xdg_popup of the 44px bar surface; on Wayland that popup is
+        constrained to the bar and shows up as a tiny clipped box. A separate layer-shell
+        window is placed by the compositor relative to the monitor, so it opens at full
+        size just outside the bar, like the native demiArch menus.
+        """
+
+        def __init__(self, host, entries, monitor, keyboard=True):
+            super().__init__(type=Gtk.WindowType.TOPLEVEL)
+            self.host = host
+            self.entries = list(entries)
+            self.monitor = monitor
+            self.rows = []
+            self.submenu = None
+            self.submenu_row = None
+            self.placement = None
+            self.set_decorated(False)
+            self.set_resizable(False)
+            self.set_skip_taskbar_hint(True)
+            self.set_app_paintable(True)
+            visual = self.get_screen().get_rgba_visual()
+            if visual:
+                self.set_visual(visual)
+            self.get_style_context().add_class("demiarch-tray-menu-window")
+            self.use_layer_shell = False
+            try:
+                if GtkLayerShell.is_supported():
+                    GtkLayerShell.init_for_window(self)
+                    GtkLayerShell.set_namespace(self, "demiarch-tray-menu")
+                    GtkLayerShell.set_layer(self, GtkLayerShell.Layer.OVERLAY)
+                    GtkLayerShell.set_exclusive_zone(self, -1)
+                    GtkLayerShell.set_keyboard_mode(
+                        self,
+                        GtkLayerShell.KeyboardMode.EXCLUSIVE
+                        if keyboard
+                        else GtkLayerShell.KeyboardMode.NONE,
+                    )
+                    if monitor is not None:
+                        GtkLayerShell.set_monitor(self, monitor)
+                    GtkLayerShell.set_anchor(self, GtkLayerShell.Edge.LEFT, True)
+                    self.use_layer_shell = True
+            except Exception:
+                self.use_layer_shell = False
+            if not self.use_layer_shell:
+                self.set_type_hint(Gdk.WindowTypeHint.POPUP_MENU)
+
+            frame = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+            frame.get_style_context().add_class("demiarch-tray-menu")
+            self.scroll = Gtk.ScrolledWindow()
+            self.scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+            self.scroll.set_propagate_natural_width(True)
+            self.scroll.set_propagate_natural_height(True)
+            self.list_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+            self.scroll.add(self.list_box)
+            frame.pack_start(self.scroll, True, True, 0)
+            self.add(frame)
+            self.build(self.entries)
+            self.connect("key-press-event", self._on_key_press)
+
+        def build(self, entries):
+            self.entries = list(entries)
+            for child in list(self.list_box.get_children()):
+                self.list_box.remove(child)
+            self.rows = []
+            for entry in self.entries:
+                if entry["separator"]:
+                    sep = Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL)
+                    self.list_box.pack_start(sep, False, False, 0)
+                    continue
+                row = self._build_row(entry)
+                self.list_box.pack_start(row, False, False, 0)
+                self.rows.append(row)
+            self.list_box.show_all()
+
+        def _indicator(self, entry):
+            kind = entry["toggle_type"]
+            if kind == "checkmark":
+                return "\u2713" if entry["toggle_state"] == 1 else ""
+            if kind == "radio":
+                return "\u25cf" if entry["toggle_state"] == 1 else ""
+            return ""
+
+        def _icon(self, entry):
+            data = entry.get("icon_data") or b""
+            if data:
+                try:
+                    loader = GdkPixbuf.PixbufLoader()
+                    loader.write(data)
+                    loader.close()
+                    pb = loader.get_pixbuf()
+                    if pb is not None:
+                        if pb.get_width() != 16 or pb.get_height() != 16:
+                            pb = pb.scale_simple(16, 16, GdkPixbuf.InterpType.BILINEAR)
+                        return Gtk.Image.new_from_pixbuf(pb)
                 except Exception:
                     pass
-            self.activate_item(info, "ContextMenu", event.x_root, event.y_root)
+            name = entry.get("icon_name") or ""
+            if name:
+                return Gtk.Image.new_from_icon_name(name, Gtk.IconSize.MENU)
+            return None
+
+        def _build_row(self, entry):
+            btn = Gtk.Button()
+            btn.set_relief(Gtk.ReliefStyle.NONE)
+            btn.get_style_context().add_class("demiarch-tray-menu-item")
+            btn.set_sensitive(bool(entry["enabled"]))
+            box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            has_toggles = any(e["toggle_type"] in ("checkmark", "radio") for e in self.entries)
+            if has_toggles:
+                mark = Gtk.Label(label=self._indicator(entry))
+                mark.set_xalign(0.5)
+                mark.get_style_context().add_class("demiarch-tray-menu-indicator")
+                box.pack_start(mark, False, False, 0)
+            icon = self._icon(entry)
+            if icon is not None:
+                box.pack_start(icon, False, False, 0)
+            label = Gtk.Label(label=entry["label"])
+            label.set_xalign(0.0)
+            box.pack_start(label, True, True, 0)
+            if entry["submenu"]:
+                arrow = Gtk.Label(label="\u203a")
+                box.pack_end(arrow, False, False, 0)
+            btn.add(box)
+            btn._entry = entry
+            btn.connect("clicked", self._on_row_clicked, entry)
+            btn.connect("enter-notify-event", self._on_row_enter, entry)
+            btn.show_all()
+            return btn
+
+        def natural_size(self):
+            _min, nat = self.get_preferred_size()
+            return max(1, nat.width), max(1, nat.height)
+
+        def limit_height(self, max_height):
+            _min, nat = self.scroll.get_preferred_size()
+            if nat.height > max_height:
+                self.scroll.set_max_content_height(int(max_height))
+                self.scroll.set_propagate_natural_height(True)
+            else:
+                self.scroll.set_max_content_height(-1)
+
+        def place_root(self, item_rect, monitor_geom, bar_height, bar_edge):
+            probe = compute_tray_menu_placement(
+                item_rect, 1, 1, monitor_geom, bar_height=bar_height, bar_edge=bar_edge
+            )
+            self.limit_height(probe["max_height"])
+            w, h = self.natural_size()
+            place = compute_tray_menu_placement(
+                item_rect, w, h, monitor_geom, bar_height=bar_height, bar_edge=bar_edge
+            )
+            self.placement = place
+            if self.use_layer_shell:
+                GtkLayerShell.set_margin(self, GtkLayerShell.Edge.LEFT, place["margin_left"])
+                if place["bar_edge"] == "top":
+                    GtkLayerShell.set_anchor(self, GtkLayerShell.Edge.TOP, True)
+                    GtkLayerShell.set_margin(self, GtkLayerShell.Edge.TOP, place["margin_bar"])
+                else:
+                    GtkLayerShell.set_anchor(self, GtkLayerShell.Edge.BOTTOM, True)
+                    GtkLayerShell.set_margin(self, GtkLayerShell.Edge.BOTTOM, place["margin_bar"])
+            else:
+                self.move(place["x"], place["y"])
+            return place
+
+        def place_submenu(self, parent_rect, row_y, monitor_geom):
+            probe = compute_tray_submenu_placement(parent_rect, row_y, 1, 1, monitor_geom)
+            self.limit_height(probe["max_height"])
+            w, h = self.natural_size()
+            place = compute_tray_submenu_placement(parent_rect, row_y, w, h, monitor_geom)
+            self.placement = place
+            if self.use_layer_shell:
+                GtkLayerShell.set_anchor(self, GtkLayerShell.Edge.TOP, True)
+                GtkLayerShell.set_margin(self, GtkLayerShell.Edge.LEFT, place["margin_left"])
+                GtkLayerShell.set_margin(self, GtkLayerShell.Edge.TOP, place["margin_top"])
+            else:
+                self.move(place["x"], place["y"])
+            return place
+
+        def screen_rect(self):
+            place = self.placement or {"x": 0, "y": 0}
+            w, h = self.natural_size()
+            return (place["x"], place["y"], w, h)
+
+        def close_submenu(self):
+            if self.submenu is not None:
+                sub, self.submenu = self.submenu, None
+                sub.close_submenu()
+                sub.destroy()
+            if self.submenu_row is not None:
+                self.submenu_row.get_style_context().remove_class("submenu-open")
+                self.submenu_row = None
+
+        def open_submenu(self, row, entry):
+            if self.submenu_row is row and self.submenu is not None:
+                return
+            self.close_submenu()
+            children = [c for c in entry["children"] if c["visible"]]
+            if not children:
+                return
+            sub = TrayMenuWindow(self.host, children, self.monitor, keyboard=False)
+            row_coords = row.translate_coordinates(self, 0, 0) or (0, 0)
+            row_y = self.screen_rect()[1] + row_coords[1]
+            sub.place_submenu(self.screen_rect(), row_y, self.host._menu_monitor_geom)
+            sub.show_all()
+            self.submenu = sub
+            self.submenu_row = row
+            row.get_style_context().add_class("submenu-open")
+            self.host._about_to_show(entry["id"])
+
+        def _on_row_clicked(self, row, entry):
+            if entry["submenu"]:
+                self.open_submenu(row, entry)
+                return
+            self.host._menu_event(entry["id"], "clicked")
+            self.host.close_tray_menu()
+
+        def _on_row_enter(self, row, _event, entry):
+            if entry["submenu"] and entry["enabled"]:
+                self.open_submenu(row, entry)
+            elif self.submenu is not None and self.submenu_row is not row:
+                self.close_submenu()
+            return False
+
+        def _on_key_press(self, _w, event):
+            if event.keyval == Gdk.KEY_Escape:
+                self.host.close_tray_menu()
+                return True
+            return False
+
+    class TrayMenuBackdrop(Gtk.Window):
+        """Transparent full-monitor layer surface that closes the tray menu on any click."""
+
+        def __init__(self, host, monitor):
+            super().__init__(type=Gtk.WindowType.TOPLEVEL)
+            self.host = host
+            self.set_decorated(False)
+            self.set_app_paintable(True)
+            visual = self.get_screen().get_rgba_visual()
+            if visual:
+                self.set_visual(visual)
+            self.use_layer_shell = False
+            try:
+                if GtkLayerShell.is_supported():
+                    GtkLayerShell.init_for_window(self)
+                    GtkLayerShell.set_namespace(self, "demiarch-tray-menu-backdrop")
+                    GtkLayerShell.set_layer(self, GtkLayerShell.Layer.OVERLAY)
+                    GtkLayerShell.set_exclusive_zone(self, -1)
+                    GtkLayerShell.set_keyboard_mode(self, GtkLayerShell.KeyboardMode.NONE)
+                    if monitor is not None:
+                        GtkLayerShell.set_monitor(self, monitor)
+                    for edge in (
+                        GtkLayerShell.Edge.TOP,
+                        GtkLayerShell.Edge.BOTTOM,
+                        GtkLayerShell.Edge.LEFT,
+                        GtkLayerShell.Edge.RIGHT,
+                    ):
+                        GtkLayerShell.set_anchor(self, edge, True)
+                    self.use_layer_shell = True
+            except Exception:
+                self.use_layer_shell = False
+            self.connect("draw", self._on_draw)
+            self.add_events(Gdk.EventMask.BUTTON_PRESS_MASK)
+            self.connect("button-press-event", self._on_click)
+            self.connect("key-press-event", self._on_key)
+
+        def _on_draw(self, _w, cr):
+            cr.set_source_rgba(0, 0, 0, 0)
+            cr.set_operator(1)  # cairo.OPERATOR_SOURCE
+            cr.paint()
+            return False
+
+        def _on_click(self, *_args):
+            self.host.close_tray_menu()
             return True
+
+        def _on_key(self, _w, event):
+            if event.keyval == Gdk.KEY_Escape:
+                self.host.close_tray_menu()
+                return True
+            return False
 
     class TaskbarLabelCap(Gtk.Bin):
         """Caps a taskbar card label at a pixel width so it ellipsizes there (#387).
@@ -5567,7 +6332,7 @@ def run_bar_daemon():
                     def _on_tray_click(_w, event, item_info=info):
                         if event.button == 1:
                             if item_info.get("item_is_menu") and item_info.get("menu_path"):
-                                return self.sni_host.popup_menu(item_info, event)
+                                return self.sni_host.popup_menu(item_info, event, _w)
                             self.sni_host.activate_item(
                                 item_info, "Activate", event.x_root, event.y_root
                             )
@@ -5578,7 +6343,7 @@ def run_bar_daemon():
                             )
                             return True
                         if event.button == 3:
-                            return self.sni_host.popup_menu(item_info, event)
+                            return self.sni_host.popup_menu(item_info, event, _w)
                         return False
 
                     def _on_tray_scroll(_w, event, item_info=info):

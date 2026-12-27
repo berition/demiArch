@@ -843,7 +843,7 @@ class TestAuditFixes292(unittest.TestCase):
         self.assertIn('"swaync-client", "-d", "-sw"', py_text)
         self.assertIn('"swaync-client", "-swb"', py_text)
         self.assertIn("resolve_mark_svg_path", py_text)
-        self.assertIn("DbusmenuGtk3", py_text)
+        self.assertIn("com.canonical.dbusmenu", py_text)
         self.assertIn("GLib.idle_add(self._handle_hyprland_event, line)", py_text)
         self.assertIn("if self.hidden:\n                return GLib.SOURCE_CONTINUE", py_text)
 
