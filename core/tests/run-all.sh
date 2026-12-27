@@ -50,6 +50,7 @@ standalone=(
   test-updater-click-410
   test-updater-restart-banner-389
   test-installer-channel-200
+  test-limine-labels-recovery-395
   test-lua55-for-loop-const
   test-ly-sessions-236
   test-magic-lamp-279

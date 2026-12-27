@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The LTS fallback kernel on existing installs (issue #351). Fresh installs get linux-lts,
-# linux-lts-headers and the /Arch Linux (LTS fallback) Limine entry from install.sh (#134);
+# linux-lts-headers and the /dA - Fallback Limine entry from install.sh (#134, labels #395);
 # this gives the same to installs made before that. It runs before 30-kernel-options.sh, so a
 # new fallback entry gets this computer's kernel options in the same run.
 #
@@ -72,12 +72,20 @@ if (( ${#todo[@]} )); then
 fi
 
 # ─────────────────────────────────────────────────────────────────────────── Limine entry ──
-LTS_TITLE='/Arch Linux (LTS fallback)'
+LTS_TITLE='/dA - Fallback'
+OLD_LTS_TITLE='/Arch Linux (LTS fallback)'
 
-# lts_entry_present: the fallback title, or any entry that already boots the LTS kernel.
+# lts_entry_present: the fallback title (new or old), or any entry that already boots the
+# LTS kernel, except /dA - Recovery (26-limine-labels.sh), which boots the LTS kernel too.
 lts_entry_present() {
   grep -qxF "$LTS_TITLE" "$conf" && return 0
-  grep -Eq '^[[:space:]]*path:.*vmlinuz-linux-lts[[:space:]]*$' "$conf"
+  grep -qxF "$OLD_LTS_TITLE" "$conf" && return 0
+  awk '
+    function flush() { if (lts && !recovery) found = 1 }
+    /^\// { flush(); lts = 0; recovery = ($0 ~ /^\/dA - Recovery[[:space:]]*$/); next }
+    /^[[:space:]]*path:.*vmlinuz-linux-lts[[:space:]]*$/ { lts = 1 }
+    END { flush(); exit !found }
+  ' "$conf"
 }
 
 if lts_entry_present; then exit 0; fi
@@ -96,7 +104,7 @@ fi
 # The entry that boots the stock kernel: the one install.sh writes, else the first entry
 # whose path is /vmlinuz-linux.
 entry=$(awk '
-  function flush() { if (block != "" && !found && (title == "/Arch Linux" || stock)) { out = block; found = 1 } }
+  function flush() { if (block != "" && !found && (title == "/Arch Linux" || title == "/dA - Standard" || stock)) { out = block; found = 1 } }
   /^\/[^\/]/ {
     flush(); block = $0 "\n"; title = $0; sub(/[[:space:]]+$/, "", title); stock = 0; next
   }

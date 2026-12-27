@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # ──────────────────────────────────────────────────────────────────────────────────────────────
 # Checks converge.d/25-lts-fallback.sh (issue #351): the LTS fallback kernel, its headers and
-# the /Arch Linux (LTS fallback) Limine entry on installs made before #134. No root, no network,
+# the /dA - Fallback Limine entry on installs made before #134. No root, no network,
 # no real pacman: each case is a fake machine in a temporary folder (DEMIARCH_DESTDIR), and
 # pacman and sudo are stubs that write down what they were asked.
 #
@@ -85,14 +85,14 @@ same_file() { [[ $(sha256sum < "$1") == "$(sha256sum < "$2")" ]]; }
 out_has() { grep -q -- "$1" "$FAKE/out"; }
 installed() { grep -qx -- "$1" "$FAKE/installed"; }
 conf() { printf '%s' "$FAKE/root/boot/limine.conf"; }
-lts_entries() { grep -cxF '/Arch Linux (LTS fallback)' "$(conf)" || true; }
+lts_entries() { grep -cxF '/dA - Fallback' "$(conf)" || true; }
 backups() { find "$FAKE/root/var/lib/demiarch/backups" -name limine.conf 2>/dev/null | wc -l; }
 
 expected_added() {
   old_limine
   cat <<'EOF'
 
-/Arch Linux (LTS fallback)
+/dA - Fallback
     protocol: linux
     path: boot():/vmlinuz-linux-lts
     cmdline: root=UUID=1234-abcd rootflags=subvol=@ rw quiet
@@ -110,7 +110,7 @@ adds_packages_and_entry() {
   expected_added > "$FAKE/expected"; same_file "$FAKE/expected" "$(conf)" || { diff <(expected_added) "$(conf)"; return 1; }
   # The old file is backed up, and the stock kernel stays the first entry.
   [[ $(backups) == 1 ]] || return 1
-  [[ $(grep -m1 '^/' "$(conf)") == '/Arch Linux' ]]
+  [[ $(grep -m1 "^/" "$(conf)") == "/dA - Standard" ]] || [[ $(grep -m1 "^/" "$(conf)") == "/Arch Linux" ]]
 }
 
 second_run_is_noop() {
@@ -152,7 +152,7 @@ keeps_custom_entries_and_cmdline() {
   # The custom option quiet is copied to the fallback entry.
   [[ $(grep -cx '    cmdline: root=UUID=1234-abcd rootflags=subvol=@ rw quiet' "$(conf)") == 2 ]] || return 1
   # The fallback goes after the custom entry, so the first entry is still the default.
-  (( $(grep -nx '/Windows' "$(conf)" | cut -d: -f1) < $(grep -nxF '/Arch Linux (LTS fallback)' "$(conf)" | cut -d: -f1) ))
+  (( $(grep -nx '/Windows' "$(conf)" | cut -d: -f1) < $(grep -nxF '/dA - Fallback' "$(conf)" | cut -d: -f1) ))
 }
 
 no_trailing_newline() {
@@ -189,7 +189,7 @@ dry_run_changes_nothing() {
   cp "$(conf)" "$FAKE/before"
   module DEMIARCH_DRY_RUN=1 || { cat "$FAKE/out"; return 1; }
   out_has 'would install: linux-lts linux-lts-headers' || return 1
-  out_has 'would add /Arch Linux (LTS fallback)' || return 1
+  out_has 'would add /dA - Fallback' || return 1
   same_file "$FAKE/before" "$(conf)" && [[ $(backups) == 0 ]] || return 1
   ! grep -Eq '^pacman (-S|-R)' "$FAKE/calls" && ! installed linux-lts || return 1
   # Dry run with everything installed but the entry missing.
@@ -197,7 +197,7 @@ dry_run_changes_nothing() {
   touch "$FAKE/root/boot/vmlinuz-linux-lts" "$FAKE/root/boot/initramfs-linux-lts.img"
   cp "$(conf)" "$FAKE/before"
   module DEMIARCH_DRY_RUN=1 || return 1
-  out_has 'would add /Arch Linux (LTS fallback)' && ! out_has 'would install' || return 1
+  out_has 'would add /dA - Fallback' && ! out_has 'would install' || return 1
   same_file "$FAKE/before" "$(conf)"
 }
 
