@@ -7,6 +7,9 @@ Shows every wallpaper in ~/Pictures/Wallpapers and ~/Pictures/Wallpapers/enabled
 and the library folder; "Add Wallpaper" opens the library in the file manager, and files
 dropped onto the window are imported; "Next in Rotation" advances.
 
+#461: folder cards show a preview grid of up to four wallpapers inside the folder instead of
+the generic folder icon, which remains only for empty folders.
+
 #458: a search entry filters the cards by name; Ctrl+Click and Shift+Click select several
 cards for bulk rotation, move, and delete; dragging a card onto a folder (or the Library
 button) moves it there, together with the rest of the selection when it is selected.
@@ -30,6 +33,8 @@ MANAGER = os.path.join(HERE, "wallpaper-manager.sh")
 IMAGE_EXT = (".png", ".jpg", ".jpeg", ".webp")
 VIDEO_EXT = (".mp4", ".mov", ".webm", ".mkv")
 CARD_W, CARD_H = 300, 170
+# Wallpapers shown in a folder card's preview grid (#461).
+FOLDER_PREVIEW_MAX = 4
 # Neutral outside link (#198): the button shows the site's domain and nothing else.
 MOTIONBGS_URL = "https://motionbgs.com"
 DROP_TARGET_URI_LIST = 0
@@ -478,15 +483,23 @@ class Gallery:
 
     def folder_card(self, d, items):
         """A folder tile. It has no In Rotation switch, so it never puts a switch next to
-        the switch at the bottom of a neighboring wallpaper card."""
+        the switch at the bottom of a neighboring wallpaper card. The folder icon is
+        replaced by a 2x2 preview of the wallpapers inside (#461), and stays only when the
+        folder is empty."""
         Gtk = self.Gtk
         frame = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         self.dg.style(frame, "demiarch-card")
-        icon = Gtk.Image.new_from_icon_name("folder", Gtk.IconSize.DIALOG)
-        icon.set_size_request(CARD_W, CARD_H)
+        inside = [it for it in items if it.get("folder", ".") == d["name"]]
+        preview = self.folder_preview(inside[:FOLDER_PREVIEW_MAX]) if inside else None
+        if preview is None:
+            preview = Gtk.Image.new_from_icon_name("folder", Gtk.IconSize.DIALOG)
+            frame.folder_preview = []
+        else:
+            frame.folder_preview = [it["path"] for it in inside[:FOLDER_PREVIEW_MAX]]
+        preview.set_size_request(CARD_W, CARD_H)
         button = Gtk.Button()
         self.dg.style(button, "flat")
-        button.add(icon)
+        button.add(preview)
         button.set_tooltip_text("Open " + d["name"])
         button.connect("clicked", lambda _b, n=d["name"]: self.open_folder(n))
         self.make_folder_drop_target(button, d["name"])
@@ -500,8 +513,10 @@ class Gallery:
         frame.pack_start(count, False, False, 0)
         return frame
 
-    def thumbnail(self, it):
-        Gtk, GdkPixbuf = self.Gtk, self.GdkPixbuf
+    def thumb_pixbuf(self, it):
+        """The cached, scaled thumbnail pixbuf for a wallpaper, or None when it cannot be
+        shown (missing, unreadable, or a generic icon name instead of a file)."""
+        GdkPixbuf = self.GdkPixbuf
         thumb = it["thumb"]
         if thumb and os.path.isfile(thumb):
             try:
@@ -511,9 +526,71 @@ class Gallery:
                 if pb is None:
                     pb = GdkPixbuf.Pixbuf.new_from_file_at_scale(thumb, CARD_W, CARD_H, True)
                     self._thumb_cache[key] = pb
-                return Gtk.Image.new_from_pixbuf(pb)
+                return pb
             except (GLibError, OSError):
                 pass
+        return None
+
+    def folder_preview(self, picks):
+        """A CARD_W x CARD_H image built from up to four wallpapers of a folder (#461):
+        one fills the tile, two sit side by side, three or four form a 2x2 grid. A wallpaper
+        whose thumbnail cannot be loaded shows its generic picture or video icon instead."""
+        Gtk, GdkPixbuf = self.Gtk, self.GdkPixbuf
+        canvas = GdkPixbuf.Pixbuf.new(GdkPixbuf.Colorspace.RGB, True, 8, CARD_W, CARD_H)
+        canvas.fill(0x00000000)
+        gap = 4
+        n = len(picks)
+        if n == 1:
+            cells = [(0, 0, CARD_W, CARD_H)]
+        elif n == 2:
+            half = (CARD_W - gap) // 2
+            cells = [(0, 0, half, CARD_H), (half + gap, 0, CARD_W - half - gap, CARD_H)]
+        else:
+            cw, ch = (CARD_W - gap) // 2, (CARD_H - gap) // 2
+            cells = [(0, 0, cw, ch), (cw + gap, 0, CARD_W - cw - gap, ch),
+                     (0, ch + gap, cw, CARD_H - ch - gap),
+                     (cw + gap, ch + gap, CARD_W - cw - gap, CARD_H - ch - gap)]
+        for it, (x, y, w, h) in zip(picks, cells):
+            pb = self.thumb_pixbuf(it)
+            if pb is not None and pb.get_width() > 0 and pb.get_height() > 0:
+                self.paint_cover(canvas, pb, x, y, w, h)
+            else:
+                self.paint_placeholder(canvas, it, x, y, w, h)
+        return Gtk.Image.new_from_pixbuf(canvas)
+
+    def paint_cover(self, canvas, pb, x, y, w, h):
+        """Scale pb to cover the cell and crop it centered, so cells have no empty bands."""
+        GdkPixbuf = self.GdkPixbuf
+        scale = max(w / pb.get_width(), h / pb.get_height())
+        sw = max(w, int(round(pb.get_width() * scale)))
+        sh = max(h, int(round(pb.get_height() * scale)))
+        scaled = pb.scale_simple(sw, sh, GdkPixbuf.InterpType.BILINEAR)
+        if scaled is None:
+            return
+        ox, oy = (sw - w) // 2, (sh - h) // 2
+        scaled.copy_area(ox, oy, w, h, canvas, x, y)
+
+    def paint_placeholder(self, canvas, it, x, y, w, h):
+        Gtk = self.Gtk
+        canvas_cell = self.GdkPixbuf.Pixbuf.new(self.GdkPixbuf.Colorspace.RGB, True, 8, w, h)
+        canvas_cell.fill(0x80808040)
+        canvas_cell.copy_area(0, 0, w, h, canvas, x, y)
+        icon = "video-x-generic" if it["kind"] == "video" else "image-x-generic"
+        try:
+            size = max(16, min(w, h) // 2)
+            pb = Gtk.IconTheme.get_default().load_icon(icon, size, 0)
+        except GLibError:
+            pb = None
+        if pb is None:
+            return
+        pw, ph = min(pb.get_width(), w), min(pb.get_height(), h)
+        pb.copy_area(0, 0, pw, ph, canvas, x + (w - pw) // 2, y + (h - ph) // 2)
+
+    def thumbnail(self, it):
+        Gtk = self.Gtk
+        pb = self.thumb_pixbuf(it)
+        if pb is not None:
+            return Gtk.Image.new_from_pixbuf(pb)
         icon = "video-x-generic" if it["kind"] == "video" else "image-x-generic"
         img = Gtk.Image.new_from_icon_name(icon, Gtk.IconSize.DIALOG)
         img.set_size_request(CARD_W, CARD_H)
