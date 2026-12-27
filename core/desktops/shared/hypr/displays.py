@@ -2648,6 +2648,8 @@ def run_gui():
             if self._confirm_popup is not None:
                 self._refresh_confirm_popup()
                 self._confirm_popup.present()
+                # Revert holds focus, so Space/Enter on a broken or black screen reverts.
+                self.revert_now_btn.grab_focus()
                 return self._confirm_popup
             dlg = Gtk.Dialog(
                 title="Keep these display settings?",
@@ -2692,7 +2694,8 @@ def run_gui():
             dlg.connect("destroy", self._on_confirm_popup_destroy)
             self._confirm_popup = dlg
             dlg.show_all()
-            self.keep_btn.grab_focus()
+            # Focus Revert, not Keep changes: a blind Space/Enter must never save a broken mode.
+            self.revert_now_btn.grab_focus()
             return dlg
 
         def _refresh_confirm_popup(self):

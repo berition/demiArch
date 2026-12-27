@@ -344,12 +344,111 @@ class TestConfirmPopup(PopupTestCase):
         self.assertIn("1.25", self.read_lua() or "")
 
 
+    def _focused_label(self, dlg):
+        focus = dlg.get_focus()
+        return focus.get_label() if focus is not None and hasattr(focus, "get_label") else None
+
+    def test_popup_opens_with_revert_focused_not_keep(self):
+        app = self.gui_window()
+        self.start_preview(app)
+        dlg = app._confirm_popup
+        self.assertIs(dlg.get_focus(), app.revert_now_btn, self._focused_label(dlg))
+        self.assertTrue(app.revert_now_btn.is_focus())
+        self.assertFalse(app.keep_btn.is_focus())
+        self.assertIsNot(dlg.get_focus(), app.keep_btn)
+
+    def test_represent_while_open_keeps_revert_focused(self):
+        app = self.gui_window()
+        self.start_preview(app)
+        dlg = app._confirm_popup
+        app.keep_btn.grab_focus()
+        self.assertTrue(app.keep_btn.is_focus())
+        self.start_preview(app, scale=1.25)
+        self.assertIs(app._confirm_popup, dlg)
+        self.assertIs(dlg.get_focus(), app.revert_now_btn, self._focused_label(dlg))
+        self.assertFalse(app.keep_btn.is_focus())
+
+
 class TestSourceShape(unittest.TestCase):
     def test_inline_banner_removed(self):
         with open(os.path.join(HYPR_DIR, "displays.py"), encoding="utf-8") as fh:
             src = fh.read()
         self.assertNotIn("countdown_box", src)
         self.assertIn("transient_for=self.win", src)
+
+
+    def test_keep_button_never_grabs_focus(self):
+        with open(os.path.join(HYPR_DIR, "displays.py"), encoding="utf-8") as fh:
+            src = fh.read()
+        self.assertNotIn("keep_btn.grab_focus", src)
+        self.assertIn("revert_now_btn.grab_focus", src)
+
+
+def _lua_rule_blocks(text):
+    """Return each hl.window_rule({...}) block in file order."""
+    blocks = []
+    lines = text.splitlines()
+    i = 0
+    while i < len(lines):
+        if lines[i].lstrip().startswith("hl.window_rule({"):
+            block = [lines[i]]
+            while not lines[i].rstrip().endswith("})") and i + 1 < len(lines):
+                i += 1
+                block.append(lines[i])
+            blocks.append("\n".join(block))
+        i += 1
+    return blocks
+
+
+class TestConfirmPopupRule(unittest.TestCase):
+    """The popup shares org.demiarch.float with the settings windows, and GTK3 does not mark
+    GTK dialogs modal, so dialogs-float never matches it. A later rule must override the
+    utilities-float 45% x 55% size with a compact one."""
+
+    @classmethod
+    def setUpClass(cls):
+        with open(os.path.join(HYPR_DIR, "rules.lua"), encoding="utf-8") as fh:
+            cls.rules = fh.read()
+        cls.blocks = _lua_rule_blocks(cls.rules)
+
+    def _index(self, name):
+        for i, block in enumerate(self.blocks):
+            if f'name = "{name}"' in block:
+                return i
+        self.fail(f"rule {name} not found in rules.lua")
+
+    def test_rule_matches_popup_class_and_title(self):
+        import re
+        block = self.blocks[self._index("displays-confirm-popup")]
+        cls_re = re.search(r'class = "([^"]+)"', block).group(1)
+        title_re = re.search(r'title = "([^"]+)"', block).group(1)
+        for wm_class in ("org.demiarch.float", "demiarch-float"):
+            self.assertIsNotNone(re.search(cls_re, wm_class), wm_class)
+        self.assertIsNone(re.search(cls_re, "org.demiarch.floatx"))
+        self.assertIsNotNone(re.search(title_re, "Keep these display settings?"))
+        self.assertIsNone(re.search(title_re, "Displays"))
+        self.assertIsNone(re.search(title_re, "Keep these display settings"))
+
+    def test_rule_is_compact_floating_centered_and_not_placed(self):
+        import re
+        block = self.blocks[self._index("displays-confirm-popup")]
+        self.assertIn("float = true", block)
+        self.assertIn("center = true", block)
+        self.assertIn('tag = "+no-place"', block)
+        size = re.search(r"size = \{ ([^,]+), ([^}]+) \}", block)
+        self.assertIsNotNone(size, block)
+        for dim in size.groups():
+            dim = dim.strip().strip('"')
+            self.assertNotIn("monitor_", dim, "popup size must be fixed, not a monitor fraction")
+            self.assertTrue(dim.isdigit(), dim)
+        width, height = (int(d.strip().strip('"')) for d in size.groups())
+        self.assertLessEqual(width, 600)
+        self.assertLessEqual(height, 300)
+
+    def test_rule_comes_after_utilities_float(self):
+        self.assertLess(self._index("utilities-float"), self._index("displays-confirm-popup"))
+        utilities = self.blocks[self._index("utilities-float")]
+        self.assertIn("org.demiarch.float", utilities)
 
 
 if __name__ == "__main__":
