@@ -13,7 +13,15 @@ demiarch=$repo/bin/demiarch
 updater=$repo/desktops/shared/hypr/demiarch-updater.py
 
 work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
+sleepers=$work/sleepers
+: > "$sleepers"
+cleanup() {
+  local pid
+  while read -r pid; do [[ -z $pid ]] || kill "$pid" 2>/dev/null || true; done < "$sleepers"
+  for pid in $(jobs -p); do kill "$pid" 2>/dev/null || true; done
+  rm -rf "$work"
+}
+trap cleanup EXIT
 
 passed=0 failed=0
 ok()  { printf '  OK    %s\n' "$1"; passed=$((passed + 1)); }
@@ -159,6 +167,10 @@ cp -a "$repo/." "$stub/"
 cat > "$stub/tools/update" <<'STUB'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$CALLS"
+# STUB_DETACH: leave a background process running, as the log-out notification does.
+if [[ -n ${STUB_DETACH:-} ]]; then sleep 30 & echo $! >> "$STUB_DETACH"; fi
+# STUB_HOLD: stay in the update until the file exists.
+while [[ -n ${STUB_HOLD:-} && ! -e $STUB_HOLD ]]; do sleep 0.1; done
 exit "${STUB_RC:-0}"
 STUB
 chmod +x "$stub/tools/update"
@@ -195,6 +207,182 @@ sauto disable >/dev/null
 : > "$calls"
 sauto run >/dev/null
 check "run after disable does not update" no_calls
+
+# Lock fd leak: a background process left by the update must not keep the auto-update lock.
+sauto enable >/dev/null
+: > "$calls"
+env STUB_DETACH="$sleepers" DEMIARCH_DESTDIR="$root" CALLS="$calls" "$stub/bin/demiarch" auto-update run >/dev/null
+sleep 0.2
+: > "$calls"
+second_out=$(sauto run 2>&1)
+second_run_not_skipped() {
+  [[ $(cat "$calls") == "--yes" ]] && ! grep -q "already running" <<< "$second_out" &&
+    [[ $(sauto last) == *" finished" ]]
+}
+check "a background process left by the update does not hold the auto-update lock" second_run_not_skipped
+while read -r pid; do kill "$pid" 2>/dev/null || true; done < "$sleepers"
+: > "$sleepers"
+
+# Shared update lock: a manual or Update window "demiarch update" holds
+# $DEMIARCH_DESTDIR/run/demiarch-update.lock while it runs, before pacman starts.
+ulock=$root/run/demiarch-update.lock
+: > "$calls"
+mkdir -p "$root/run"
+exec 6>"$ulock"
+flock -n 6
+sauto run >/dev/null
+check "run skips while a manual update holds the update lock" no_calls
+recorded_update_busy() { sauto last | grep -q "skipped: update already running$"; }
+check "run records the update-already-running skip" recorded_update_busy
+exec 6>&-
+: > "$calls"
+sauto run >/dev/null
+check "run updates again once the update lock is free" ran_yes
+
+# While the automatic update runs, it holds the shared update lock.
+hold=$work/release-stub
+rm -f "$hold"
+: > "$calls"
+env STUB_HOLD="$hold" DEMIARCH_DESTDIR="$root" CALLS="$calls" "$stub/bin/demiarch" auto-update run > "$work/auto-hold.out" 2>&1 &
+auto_pid=$!
+for _ in $(seq 50); do [[ -s $calls ]] && break; sleep 0.1; done
+auto_holds_update_lock() {
+  [[ -s $calls ]] || return 1
+  ! flock -n "$ulock" true
+}
+check "the automatic update holds the update lock while it runs" auto_holds_update_lock
+touch "$hold"
+wait "$auto_pid"
+auto_releases_update_lock() { flock -n "$ulock" true; }
+check "the automatic update releases the update lock when it ends" auto_releases_update_lock
+rm -f "$hold"
+
+# The real "demiarch update": shared lock, the hand-over to the new toolbox, and the
+# detached log-out notification.
+# shellcheck source=core/lib/state.sh
+source "$repo/lib/state.sh"
+real=$work/real; export real
+rtb=$real/lib/demiarch
+rroot=$real/root
+rstubs=$real/stubs
+remote=$real/remote
+mkdir -p "$rtb" "$rstubs" "$rroot/etc/demiarch" "$rroot/var/lib/pacman" "$rroot/run" "$real/home"
+printf '%s:x:%s:%s::%s:/bin/bash\n' "$(id -un)" "$(id -u)" "$(id -g)" "$real/home" > "$real/passwd"
+toolbox_copy "$repo" "$rtb"
+chmod -R u+w "$rtb"
+rulock=$rroot/run/demiarch-update.lock
+
+# The stub bodies are written literally on purpose.
+# shellcheck disable=SC2016
+stub() { printf '#!/usr/bin/env bash\n%s\n' "$2" > "$rstubs/$1"; chmod +x "$rstubs/$1"; }
+# shellcheck disable=SC2016
+stub pacman 'case $1 in -Q) echo "linux 6.12.1.arch1-1" ;; esac
+exit 0'
+stub snapper 'exit 1'
+stub uname 'echo 6.12.1-arch1-1'
+# shellcheck disable=SC2016
+stub getent '[[ $1 == passwd ]] || exit 2
+if [[ -n ${2:-} ]]; then grep "^$2:" "$real/passwd"; else cat "$real/passwd"; fi'
+
+# A local repository standing in for GitHub, with a newer toolbox (VERSION 9.9.9).
+mkdir -p "$remote"
+cp -a "$repo" "$remote/core"
+echo 9.9.9 > "$remote/core/VERSION"
+git -C "$remote" init -q -b main
+git -C "$remote" -c user.name=t -c user.email=t@t add -A
+git -C "$remote" -c user.name=t -c user.email=t@t commit -qm "release 9.9.9"
+git -C "$remote" -c user.name=t -c user.email=t@t tag -a v9.9.9 -m v9.9.9
+git -C "$remote" archive --prefix=Demiarch-test/ -o "$real/remote.tar.gz" HEAD
+mkdir -p "$remote/releases/download/v9.9.9"
+printf '%s  Demiarch-9.9.9.tar.gz\n' "$(sha256sum "$real/remote.tar.gz" | cut -d' ' -f1)" \
+  > "$remote/releases/download/v9.9.9/Demiarch-9.9.9.tar.gz.sha256"
+DEMIARCH_STATE_FILE=$rroot/etc/demiarch/state.conf state_set \
+  DEMIARCH_PROFILE=standard DEMIARCH_USER="$(id -un)" DEMIARCH_REPO_URL="$remote" DEMIARCH_REF=main
+
+# rupdate [ARGS...]: the real update tool on the fake machine, from the release tag, no rebuild.
+rupdate() {
+  env -u DEMIARCH_UPDATE_LOCKED -u DEMIARCH_UPDATE_REEXEC \
+    PATH="$rstubs:$PATH" HOME="$real/home" \
+    DEMIARCH_RELEASES_API=https://api.github.com/repos/test/test/releases/latest \
+    DEMIARCH_REPO_URL="$remote" DEMIARCH_UPDATE_TARBALL_URL="file://$real/remote.tar.gz" \
+    DEMIARCH_DESTDIR="$rroot" DEMIARCH_TOOLBOX_DIR="$rtb" DEMIARCH_NO_SUDO=1 \
+    NO_COLOR=1 "$rtb/bin/demiarch" update --ref v9.9.9 --no-converge --yes "$@" < /dev/null
+}
+
+# Hold the lock, as an update in its download or snapshot step does (no pacman lock).
+exec 6>"$rulock"
+flock -n 6
+held_out=$(rupdate --no-sync --no-pacman 2>&1); held_rc=$?
+second_update_refused() {
+  [[ $held_rc -ne 0 ]] && grep -q "another demiArch update is already running" <<< "$held_out"
+}
+check "demiarch update refuses to run while another update holds the update lock" second_update_refused
+dry_out=$(rupdate --no-sync --no-pacman --dry-run 2>&1); dry_rc=$?
+dry_run_not_blocked() { [[ $dry_rc -eq 0 ]] && ! grep -q "already running" <<< "$dry_out"; }
+check "demiarch update --dry-run is not blocked by the update lock" dry_run_not_blocked
+exec 6>&-
+
+free_out=$(rupdate --no-sync --no-pacman 2>&1); free_rc=$?
+update_runs_when_free() { [[ $free_rc -eq 0 ]] || { printf '%s\n' "$free_out"; return 1; }; }
+check "demiarch update runs when the update lock is free" update_runs_when_free
+lock_released_after_update() { flock -n "$rulock" true; }
+check "demiarch update releases the update lock when it ends" lock_released_after_update
+
+# Sync and hand over to the new toolbox (DEMIARCH_UPDATE_REEXEC=1): no waiting for itself.
+hand_out=$(rupdate 2>&1); hand_rc=$?
+handover_keeps_lock() {
+  if [[ $hand_rc -eq 0 ]] && grep -q "now running demiArch 9.9.9" <<< "$hand_out" &&
+    ! grep -q "already running" <<< "$hand_out"; then return 0; fi
+  printf '%s\n' "$hand_out"
+  return 1
+}
+check "the hand-over to the new toolbox keeps the update lock without waiting for itself" handover_keeps_lock
+check "the update lock is free after the hand-over" lock_released_after_update
+
+# The detached log-out notification (notify-send --wait) must not keep the update lock.
+uid=$(id -u)
+mkdir -p "$real/run/$uid/hypr/sig-live" "$real/home/.config/hypr" "$real/modules/6.12.1-arch1-1"
+python3 -c 'import socket,sys
+for p in sys.argv[1:]:
+    s = socket.socket(socket.AF_UNIX); s.bind(p); s.close()' \
+  "$real/run/$uid/bus" "$real/run/$uid/wayland-1" "$real/run/$uid/hypr/sig-live/.socket.sock"
+# shellcheck disable=SC2016
+stub hyprctl 'if [[ $1 == version ]]; then
+  printf "{\\n    \"commit\": \"%s\",\\n    \"abiHash\": \"%s\"\\n}\\n" "$(cat "$real/running-commit")" "$(cat "$real/running-abi")"
+fi'
+# shellcheck disable=SC2016
+stub Hyprland 'printf "{\\n    \"commit\": \"%s\",\\n    \"abiHash\": \"%s\"\\n}\\n" "$(cat "$real/installed-commit")" "$(cat "$real/installed-abi")"'
+# shellcheck disable=SC2016
+stub notify-send 'printf "%s\\n" "$*" >> "$real/notify-calls"
+for a in "$@"; do [[ $a == --wait ]] && exec -a dm390notify sleep 30; done
+exit 0'
+# shellcheck disable=SC2016
+stub pacman 'case $1 in
+  -Q) cat "$real/versions" ;;
+  -Syu|-Syuu|-Su|-Suu) [[ -f $real/versions.after ]] && cp "$real/versions.after" "$real/versions" ;;
+esac
+exit 0'
+printf 'linux 6.12.1.arch1-1\nhyprland 0.57.2-1\n' > "$real/versions"
+printf 'linux 6.12.1.arch1-1\nhyprland 0.58.0-1\n' > "$real/versions.after"
+echo aaaaaaa1111 > "$real/running-commit"; echo abi-1 > "$real/running-abi"
+echo bbbbbbb2222 > "$real/installed-commit"; echo abi-1 > "$real/installed-abi"
+rm -f "$real/notify-calls"
+relog_out=$(unset XDG_RUNTIME_DIR HYPRLAND_INSTANCE_SIGNATURE WAYLAND_DISPLAY
+  export DEMIARCH_RUN_USER_ROOT="$real/run" DEMIARCH_MODULES_DIR="$real/modules"
+  rupdate --no-sync 2>&1); relog_rc=$?
+for _ in $(seq 50); do [[ -s $real/notify-calls ]] && break; sleep 0.1; done
+relog_shown() {
+  if [[ $relog_rc -eq 0 ]] && grep -q -- "--wait" "$real/notify-calls"; then return 0; fi
+  printf '%s\n' "$relog_out"; cat "$real/notify-calls" 2>/dev/null
+  return 1
+}
+check "an update that needs a log out shows the waiting notification" relog_shown
+relog_does_not_hold_lock() {
+  pgrep -f '^dm390notify' >/dev/null || { echo "notification not waiting"; return 1; }
+  flock -n "$rulock" true
+}
+check "the waiting log-out notification does not hold the update lock" relog_does_not_hold_lock
+for pid in $(pgrep -f '^dm390notify'); do kill "$pid" 2>/dev/null || true; done
 
 # Headless GTK: the Update window's switch.
 if command -v xvfb-run >/dev/null && python3 -c 'import gi' 2>/dev/null; then

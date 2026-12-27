@@ -46,6 +46,9 @@ unit_dir() { printf '%s' "$DEMIARCH_DESTDIR/etc/systemd/system"; }
 timer_link() { printf '%s' "$(unit_dir)/timers.target.wants/$TIMER"; }
 last_file() { printf '%s' "${DEMIARCH_AUTO_UPDATE_LAST_FILE:-$DEMIARCH_DESTDIR/var/lib/demiarch/auto-update.last}"; }
 lock_file() { printf '%s' "${DEMIARCH_AUTO_UPDATE_LOCK:-$DEMIARCH_DESTDIR/run/demiarch-auto-update.lock}"; }
+# The lock every real "demiarch update" run holds (core/tools/update), manual or from the
+# Update window, from before it downloads until it has finished.
+update_lock_file() { printf '%s' "${DEMIARCH_UPDATE_LOCK:-$DEMIARCH_DESTDIR/run/demiarch-update.lock}"; }
 pacman_lock() { printf '%s' "${DEMIARCH_PACMAN_LOCK:-$DEMIARCH_DESTDIR/var/lib/pacman/db.lck}"; }
 
 # auto_state: on only when the saved value is exactly on; missing or anything else is off.
@@ -208,7 +211,7 @@ set_state() {
 busy() { [[ -e $(pacman_lock) ]]; }
 
 run_auto() {
-  local lock rc=0
+  local lock rc=0 update_locked=0
   if [[ $(auto_state) != on ]]; then
     printf "%s\n" "automatic updates are off; nothing to do"
     return 0
@@ -227,6 +230,20 @@ run_auto() {
       return 0
     fi
   fi
+  # Hold the shared update lock across "demiarch update --yes", which is told
+  # (DEMIARCH_UPDATE_LOCKED=1) that its caller holds it, so there is no gap in which a manual
+  # update could start, and no waiting for this run itself.
+  update_locked=0
+  if command -v flock >/dev/null 2>&1; then
+    if { exec 8>"$(update_lock_file)"; } 2>/dev/null; then
+      if ! flock -n 8; then
+        printf "%s\n" "an update is already running; skipping this automatic update"
+        record_last "skipped: update already running"
+        return 0
+      fi
+      update_locked=1
+    fi
+  fi
   if busy; then
     printf "%s\n" "pacman or another update is busy; skipping this automatic update"
     record_last "skipped: pacman busy"
@@ -234,7 +251,11 @@ run_auto() {
   fi
   record_last "started"
   # No terminal, no questions: --yes lets pacman upgrade without asking.
-  DEMIARCH_ASSUME_YES=1 "$DEMIARCH_ROOT/bin/demiarch" update --yes </dev/null || rc=$?
+  # fd 9 and fd 8 are closed for the child, so nothing it leaves running in the background
+  # (such as the log-out notification) keeps either lock after this run ends.
+  local -a locked_env=()
+  (( update_locked == 0 )) || locked_env=(DEMIARCH_UPDATE_LOCKED=1)
+  env DEMIARCH_ASSUME_YES=1 "${locked_env[@]}" "$DEMIARCH_ROOT/bin/demiarch" update --yes </dev/null 8>&- 9>&- || rc=$?
   if (( rc == 0 )); then
     record_last "finished"
   else

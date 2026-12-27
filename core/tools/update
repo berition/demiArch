@@ -829,10 +829,12 @@ hyprctl dispatch "hl.dsp.exit()" >/dev/null 2>&1 || true'
     "Log out and back in required"
     "$(printf '%s\n' "${RELOG_REASONS[@]}")
 Log out when you are ready: choose Log out here, or Super+Escape, then Log out.")
+  # Close the update lock (fd 8) for the detached notification: it waits until answered, and
+  # must not keep the lock after the update has finished.
   if command -v setsid >/dev/null 2>&1; then
-    setsid -f "${cmd[@]}" </dev/null >/dev/null 2>&1 || true
+    setsid -f "${cmd[@]}" </dev/null >/dev/null 2>&1 8>&- || true
   else
-    "${cmd[@]}" </dev/null >/dev/null 2>&1 &
+    "${cmd[@]}" </dev/null >/dev/null 2>&1 8>&- &
     disown || true
   fi
   return 0
@@ -1308,6 +1310,22 @@ main() {
     return $?
   elif [[ $EUID -eq 0 && -z $DRY_RUN && -z ${DEMIARCH_NO_SUDO:-} ]]; then
     update_require_trusted_root "$DEMIARCH_ROOT"
+  fi
+
+  # One update at a time (#390): hold the shared update lock for the rest of this run, so a
+  # second "demiarch update" and the automatic update see this one. Taken here, after the
+  # sudo step (the root process locks) and never on a dry run. The hand-over to the new
+  # toolbox keeps fd 8 open across exec and sets DEMIARCH_UPDATE_LOCKED=1, so the second run
+  # keeps the lock instead of waiting for itself; the automatic update holds the lock itself
+  # and sets the same variable.
+  if [[ -z $DRY_RUN && ${DEMIARCH_UPDATE_LOCKED:-} != 1 ]] && command -v flock >/dev/null 2>&1; then
+    update_lock=${DEMIARCH_UPDATE_LOCK:-$DEMIARCH_DESTDIR/run/demiarch-update.lock}
+    if install -d -m 755 "$(dirname "$update_lock")" 2>/dev/null && { exec 8>"$update_lock"; } 2>/dev/null; then
+      if ! flock -n 8; then
+        die "another demiArch update is already running; try again when it has finished"
+      fi
+      export DEMIARCH_UPDATE_LOCKED=1
+    fi
   fi
 
   if [[ -n $DRY_RUN ]]; then
