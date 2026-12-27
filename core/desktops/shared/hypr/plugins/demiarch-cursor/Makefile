@@ -17,9 +17,17 @@ endif
 
 CORE_CXXFLAGS := -O2 -std=c++20 -Wall -Wextra -Werror -Isrc
 
-.PHONY: all test clean
+GEN_SRCS    := $(CORE_SRCS) src/xcursor_gen.cpp
 
-all: $(OUTPUT)
+.PHONY: all gen test clean
+
+all: $(OUTPUT) gen
+
+gen: out/demiarch-cursor-gen
+
+out/demiarch-cursor-gen: $(GEN_SRCS)
+	@mkdir -p $(dir $@)
+	$(CXX) $(CORE_CXXFLAGS) $^ -o $@
 
 $(OUTPUT): $(PLUGIN_OBJS)
 	@mkdir -p $(dir $@)
@@ -33,8 +41,13 @@ out/test_cursor_core: $(CORE_SRCS) tests/test_cursor_core.cpp
 	@mkdir -p $(dir $@)
 	$(CXX) $(CORE_CXXFLAGS) $^ -o $@
 
-test: out/test_cursor_core
+out/test_xcursor_gen: $(CORE_SRCS) tests/test_xcursor_gen.cpp out/demiarch-cursor-gen
+	@mkdir -p $(dir $@)
+	$(CXX) $(CORE_CXXFLAGS) $(CORE_SRCS) tests/test_xcursor_gen.cpp -o $@
+
+test: out/test_cursor_core out/test_xcursor_gen
 	./out/test_cursor_core
+	./out/test_xcursor_gen
 
 clean:
 	$(RM) -r out

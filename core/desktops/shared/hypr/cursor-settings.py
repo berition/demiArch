@@ -38,6 +38,9 @@ ENABLED_KEY = "plugin:demiarch_cursor:enabled"
 SIZE_KEY = "plugin:demiarch_cursor:size"
 MORPH_KEY = "plugin:demiarch_cursor:morph_ms"
 DEFAULT_THEME = "Adwaita"
+# The generated demiarch Xcursor theme (#517), used by apps while demiarch-cursor is on
+# and no other cursor theme was chosen.
+GENERATED_THEME = "demiarch"
 DEFAULT_THEME_SIZE = 24
 
 SETTING_KEYS = {
@@ -200,9 +203,17 @@ def read_state(environ=None):
     values = store.read_settings(
         [ENABLED_KEY, SIZE_KEY, MORPH_KEY, THEME_KEY, THEME_SIZE_KEY], environ
     )
+    enabled = bool(values[ENABLED_KEY]["value"])
+    chosen = bool(values[THEME_KEY]["modified"])
     theme = values[THEME_KEY]["value"] or DEFAULT_THEME
+    # #517: while demiarch-cursor is on and no theme was chosen, apps use the generated
+    # demiarch theme when it is installed. A chosen theme wins, and turning
+    # demiarch-cursor off falls back to the chosen theme or Adwaita.
+    if not chosen and enabled and find_theme(GENERATED_THEME, environ) is not None:
+        theme = GENERATED_THEME
     return {
-        "enabled": bool(values[ENABLED_KEY]["value"]),
+        "enabled": enabled,
+        "theme_chosen": chosen,
         "size": int(values[SIZE_KEY]["value"]),
         "morph_ms": int(values[MORPH_KEY]["value"]),
         "theme": theme,

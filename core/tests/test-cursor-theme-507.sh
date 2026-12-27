@@ -149,9 +149,11 @@ check "cleanup: a GoogleDot-Black symlink is removed without touching its target
 nothing_to_do() {
   fresh
   setup || return 1
-  [[ ! -s $MOCK_LOG && ! -s $H/out && ! -e $H/.local/share/icons ]]
+  # Since #517 the setup also writes the generated demiarch cursor theme, quietly.
+  [[ ! -s $MOCK_LOG && ! -s $H/out && -f $H/.local/share/icons/demiarch/index.theme ]] &&
+    [[ ! -e $H/.local/share/icons/GoogleDot-Black ]]
 }
-check "cleanup: nothing to remove, nothing downloaded, nothing printed" nothing_to_do
+check "cleanup: nothing to remove, nothing downloaded, nothing printed (writes the demiarch theme, #517)" nothing_to_do
 
 dry_run() {
   fresh
