@@ -1674,6 +1674,15 @@ super_d_e_keybinds() {
 }
 check "Super+D opens the file manager and Super+E toggles floating (#385)" super_d_e_keybinds
 
+# GNOME Files shows video thumbnails only when a video thumbnailer is installed (#460).
+# ffmpegthumbnailer registers .mp4, .mov, .mkv and .webm and brings ffmpeg for decoding.
+files_video_thumbnailer() {
+  local pkgs
+  pkgs=$(sed -n 's/^repo="\(.*\)"$/\1/p' "$repo/packages/nautilus.conf")
+  [[ " $pkgs " == *" nautilus "* && " $pkgs " == *" ffmpegthumbnailer "* ]]
+}
+check "Files: the nautilus module installs ffmpegthumbnailer for video thumbnails (#460)" files_video_thumbnailer
+
 # Super+arrows move/swap the active window; Super+A cycles outputs; Super+Alt+A opens Sound (#385).
 super_arrows_and_audio_keybinds() {
   local d common=$repo/desktops/shared/hypr/mode-common.lua binds=$repo/desktops/shared/hypr/binds.lua
