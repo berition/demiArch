@@ -932,5 +932,56 @@ check "build: the overlay layers onto a releng profile" build_layers_the_overlay
 check "build: a changed releng is noticed" build_notices_a_releng_it_no_longer_understands
 check "workflow: the free Actions build is wired up" workflow_builds_the_iso_the_free_way
 
+# ───────────────────────────────────────────────────────────── failure output (#444) ──
+full_screen_failure_shows_the_captured_output() {
+  reset_site; handoff_installer 1
+  printf '%s' "$ENTER" > "$work/keys"; : > "$work/raw"; rm -f "$work/raw.at-start"
+  status=0
+  ( source "$live"; prepare; LIVE_PLAIN=0
+    DEMIARCH_TUI_IN=$work/keys DEMIARCH_TUI_OUT=$work/raw
+    live_session ) > "$work/out.txt" 2>&1 || status=$?
+  (( status == 10 )) && grep -qF 'The installer stopped (exit status 1).' "$work/out.txt" \
+    && grep -qF 'BOOTSTRAP-STDERR' "$work/out.txt" \
+    && grep -qF 'Press Enter to continue.' "$work/out.txt" \
+    && grep -qF -- $'\033[?1049l' "$work/raw"
+}
+
+full_screen_failure_keeps_visible_output_until_enter() {
+  reset_site; handoff_installer 1
+  printf '%s' "$ENTER" > "$work/keys"; : > "$work/raw"
+  status=0
+  # --plain makes the installer print on the terminal, so the screen is given back first.
+  ( source "$live"; prepare; LIVE_PLAIN=0
+    DEMIARCH_TUI_IN=$work/keys DEMIARCH_TUI_OUT=$work/raw
+    live_session -- --plain ) > "$work/out.txt" 2>&1 || status=$?
+  (( status == 10 )) && grep -qF 'BOOTSTRAP-STDERR' "$work/out.txt" \
+    && grep -qF 'The installer stopped (exit status 1).' "$work/out.txt" \
+    && grep -qF 'Press Enter to continue.' "$work/out.txt"
+}
+
+full_screen_success_does_not_pause_for_a_failure() {
+  reset_site; handoff_installer 0
+  printf '%s' "$ENTER" > "$work/keys"; : > "$work/raw"
+  status=0
+  ( source "$live"; prepare; LIVE_PLAIN=0
+    DEMIARCH_TUI_IN=$work/keys DEMIARCH_TUI_OUT=$work/raw
+    live_session ) > "$work/out.txt" 2>&1 || status=$?
+  (( status == 0 )) && ! grep -qF 'The installer stopped' "$work/out.txt" \
+    && ! grep -qF 'Press Enter to continue.' "$work/out.txt"
+}
+
+plain_failure_does_not_add_a_pause() {
+  reset_site
+  fake_installer "$work/bundled/install.sh" 1 v0.1.4 no
+  flow '1\n4\n'
+  out_has 'The installer closed' && ! out_has 'Press Enter to continue.' \
+    && called 'systemctl poweroff'
+}
+
+check "failure: full-screen run shows captured installer output" full_screen_failure_shows_the_captured_output
+check "failure: full-screen run keeps visible output until Enter" full_screen_failure_keeps_visible_output_until_enter
+check "failure: full-screen success does not pause" full_screen_success_does_not_pause_for_a_failure
+check "failure: plain run does not add a pause" plain_failure_does_not_add_a_pause
+
 printf '\n%d passed, %d failed\n' "$passed" "$failed"
 (( failed == 0 ))
