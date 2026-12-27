@@ -1,8 +1,10 @@
 #include "morph.hpp"
 #include "palette.hpp"
 #include "rasterizer.hpp"
+#include "scaling.hpp"
 #include "shapes.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <filesystem>
@@ -10,6 +12,7 @@
 #include <iostream>
 #include <string>
 #include <thread>
+#include <vector>
 
 using namespace demiarch::cursor;
 
@@ -253,6 +256,236 @@ void test_rasterizer() {
     check(all_non_empty, "rasterize_cursor: all 13 shapes render visible solid silhouettes");
 }
 
+MorphFrame settled(ShapeKind k) {
+    MorphFrame f{};
+    f.from = k;
+    f.to = k;
+    return f;
+}
+
+MorphFrame between(ShapeKind a, ShapeKind b, float t) {
+    MorphFrame f{};
+    f.from = a;
+    f.to = b;
+    f.raw_progress = t;
+    f.eased_progress = t;
+    return f;
+}
+
+Rgba pixel_at(const RasterImage& img, int x, int y) {
+    const size_t i = (static_cast<size_t>(y) * static_cast<size_t>(img.width) + static_cast<size_t>(x)) * 4;
+    return Rgba{img.pixels[i], img.pixels[i + 1], img.pixels[i + 2], img.pixels[i + 3]};
+}
+
+// Width of a shape across the axis (ux, uy) at distance 'along' from the center.
+float width_across(ShapeKind k, float ux, float uy, float along) {
+    const float cx = ux * along, cy = uy * along;
+    float lo = 1e9f, hi = -1e9f;
+    constexpr int n = 2000;
+    for (int i = 0; i <= n; ++i) {
+        const float s = -1.0f + 2.0f * static_cast<float>(i) / static_cast<float>(n);
+        if (eval_shape_sdf(k, cx - uy * s, cy + ux * s) <= 0.0f) {
+            lo = std::min(lo, s);
+            hi = std::max(hi, s);
+        }
+    }
+    return hi >= lo ? hi - lo : 0.0f;
+}
+
+// Furthest inside point along the direction (ux, uy).
+float extent_along(ShapeKind k, float ux, float uy) {
+    float e = 0.0f;
+    for (int i = 0; i <= 1000; ++i) {
+        const float s = static_cast<float>(i) / 1000.0f;
+        if (eval_shape_sdf(k, ux * s, uy * s) <= 0.0f)
+            e = s;
+    }
+    return e;
+}
+
+void test_display_scaling() {
+    struct Case { float scale; int px; };
+    for (const Case c : {Case{1.0f, 24}, Case{1.25f, 30}, Case{1.5f, 36}, Case{2.0f, 48}}) {
+        const CursorMetrics m = compute_cursor_metrics(24, c.scale);
+        const RasterImage img = rasterize_cursor(settled(ShapeKind::Default), Palette{}, m.logical_size, m.display_scale);
+        const Vec2 hs = logical_hotspot(img.hotspot_x, img.hotspot_y, m);
+        const std::string tag = "scaling " + std::to_string(c.scale) + "x: ";
+        check(m.pixel_size == c.px && img.width == c.px && img.height == c.px, (tag + "buffer pixel size").c_str());
+        check(near(static_cast<float>(img.width) / m.buffer_scale, 24.0f), (tag + "logical size preserved").c_str());
+        check(near(img.hotspot_x, static_cast<float>(c.px) / 2.0f) && near(hs.x, 12.0f) && near(hs.y, 12.0f),
+              (tag + "hotspot in buffer and logical pixels").c_str());
+    }
+
+    // A size that rounds to a whole pixel still maps back to the exact logical size.
+    const CursorMetrics odd = compute_cursor_metrics(25, 1.25f);
+    check(odd.pixel_size == 31 && near(static_cast<float>(odd.pixel_size) / odd.buffer_scale, 25.0f),
+          "scaling: rounded buffer keeps exact logical size");
+    const Vec2 odd_hs = logical_hotspot(15.5f, 15.5f, odd);
+    check(near(odd_hs.x, 12.5f) && near(odd_hs.y, 12.5f), "scaling: rounded buffer hotspot stays centered");
+
+    check(near(select_display_scale(1.5f, {1.0f, 1.5f, 2.0f}), 1.5f), "scaling: uses the display under the pointer");
+    check(near(select_display_scale(0.0f, {1.0f, 2.0f}), 2.0f), "scaling: falls back to the highest display scale");
+    check(near(select_display_scale(0.0f, {}), 1.0f), "scaling: 1x with no displays");
+    check(near(sanitize_display_scale(8.0f), kMaxDisplayScale) && near(sanitize_display_scale(-1.0f), 1.0f),
+          "scaling: clamps out-of-range scales");
+
+    check(compositor_cursor_size(36.0f, {1.0f, 1.5f}) == 24 && compositor_cursor_size(64.0f, {2.0f}) == 32 &&
+          compositor_cursor_size(24.0f, {0.8f}) == 24 && compositor_cursor_size(0.0f, {}) == 24,
+          "scaling: recovers Hyprland's cursor size");
+    check(resolve_logical_size(0, 32) == 32 && resolve_logical_size(20, 32) == 20 &&
+          resolve_logical_size(4, 32) == kMinLogicalSize && resolve_logical_size(500, 32) == kMaxLogicalSize,
+          "scaling: size 0 follows Hyprland, explicit size wins");
+
+    CursorMetricsTracker tracker;
+    check(!tracker.valid() && tracker.update(compute_cursor_metrics(24, 1.0f)), "scaling: first metrics recorded");
+    check(!tracker.update(compute_cursor_metrics(24, 1.0f)), "scaling: unchanged display does not re-render");
+    check(tracker.update(compute_cursor_metrics(24, 1.5f)) && tracker.current().pixel_size == 36,
+          "scaling: live display scale change re-renders");
+    check(tracker.update(compute_cursor_metrics(32, 1.5f)) && tracker.current().pixel_size == 48,
+          "scaling: live cursor size change re-renders");
+}
+
+void test_default_and_pointer() {
+    Palette pal{};
+    const ShapeStyle def = style_for_shape(ShapeKind::Default, pal);
+    const ShapeStyle ptr = style_for_shape(ShapeKind::Pointer, pal);
+    check(def.fill == pal.primary && ptr.fill == pal.tertiary && def.outline == ptr.outline,
+          "default/pointer: primary vs tertiary fill with a shared outline");
+
+    Palette mixed{};
+    mixed.surface = Rgba{0xf8, 0xf8, 0xfc, 0xff};
+    mixed.primary = Rgba{0x20, 0x30, 0x80, 0xff};
+    mixed.tertiary = Rgba{0xe0, 0xe0, 0xf0, 0xff};
+    check(style_for_shape(ShapeKind::Default, mixed).outline == style_for_shape(ShapeKind::Pointer, mixed).outline,
+          "default/pointer: outline never flips between the two");
+
+    bool same_ring = true;
+    for (int i = 0; i < 64; ++i) {
+        const float a = static_cast<float>(i) * 6.2831853f / 64.0f;
+        for (float r : {0.36f, 0.46f, 0.55f, 0.7f}) {
+            const float x = std::cos(a) * r, y = std::sin(a) * r;
+            if (!near(eval_shape_sdf(ShapeKind::Default, x, y), eval_shape_sdf(ShapeKind::Pointer, x, y)))
+                same_ring = false;
+        }
+    }
+    check(same_ring, "default/pointer: identical ring outline");
+    check(eval_shape_sdf(ShapeKind::Default, 0.0f, 0.0f) > 0.3f && eval_shape_sdf(ShapeKind::Pointer, 0.0f, 0.0f) < 0.0f,
+          "default/pointer: center dot only on pointer");
+
+    const RasterImage di = rasterize_cursor(settled(ShapeKind::Default), pal, 64, 1.0f, PixelFormat::StraightRGBA8888);
+    const RasterImage pi = rasterize_cursor(settled(ShapeKind::Pointer), pal, 64, 1.0f, PixelFormat::StraightRGBA8888);
+    const int ring_x = 32 + static_cast<int>(0.46f * 32.0f);
+    check(pixel_at(di, 32, 32).a == 0 && pixel_at(pi, 32, 32) == pal.tertiary, "default/pointer: rendered center");
+    check(pixel_at(di, ring_x, 32) == pal.primary && pixel_at(pi, ring_x, 32) == pal.tertiary, "default/pointer: rendered ring color");
+
+    bool alpha_match = true;
+    for (int y = 0; y < 64; ++y)
+        for (int x = 0; x < 64; ++x) {
+            const float nx = (static_cast<float>(x) + 0.5f) / 32.0f - 1.0f;
+            const float ny = (static_cast<float>(y) + 0.5f) / 32.0f - 1.0f;
+            if (std::hypot(nx, ny) > 0.4f && pixel_at(di, x, y).a != pixel_at(pi, x, y).a)
+                alpha_match = false;
+        }
+    check(alpha_match, "default/pointer: rendered silhouettes match");
+
+    MorphController mc(160.0);
+    mc.set_shape(ShapeKind::Default, 0.0);
+    mc.set_shape(ShapeKind::Pointer, 0.0);
+    const MorphFrame mid = mc.sample(80.0);
+    check(mid.animating && near(mid.scale_pulse, 1.0f), "default/pointer: transition keeps the ring still");
+
+    float prev = 1e9f;
+    bool grows = true, ring_fixed = true;
+    for (int i = 1; i < 20; ++i) {
+        const float t = static_cast<float>(i) / 20.0f;
+        const MorphFrame f = between(ShapeKind::Default, ShapeKind::Pointer, t);
+        const float d = eval_morph_sdf(f, 0.0f, 0.0f);
+        if (d >= prev) grows = false;
+        prev = d;
+        if (!near(eval_morph_sdf(f, 0.46f, 0.0f), eval_shape_sdf(ShapeKind::Default, 0.46f, 0.0f)))
+            ring_fixed = false;
+        const MorphFrame back = between(ShapeKind::Pointer, ShapeKind::Default, 1.0f - t);
+        if (!near(eval_morph_sdf(back, 0.0f, 0.0f), d, 1e-3f)) grows = false;
+    }
+    check(grows && ring_fixed, "default/pointer: dot grows smoothly inside a fixed ring");
+    check(eval_morph_sdf(between(ShapeKind::Default, ShapeKind::Pointer, 0.6f), 0.0f, 0.0f) < 0.0f,
+          "default/pointer: dot is visible mid-transition");
+
+    const RasterImage start = rasterize_cursor(between(ShapeKind::Default, ShapeKind::Pointer, 0.001f), pal, 64, 1.0f, PixelFormat::StraightRGBA8888);
+    check(pixel_at(start, 32, 32).a == 0, "default/pointer: no dot pops in at the start");
+    const RasterImage half = rasterize_cursor(between(ShapeKind::Default, ShapeKind::Pointer, 0.5f), pal, 64, 1.0f, PixelFormat::StraightRGBA8888);
+    check(pixel_at(half, ring_x, 32) == lerp_rgba(pal.primary, pal.tertiary, 0.5f), "default/pointer: color blends through the transition");
+}
+
+void test_text_hourglass() {
+    const ShapeKind k = ShapeKind::Text;
+    const float waist = width_across(k, 0.0f, 1.0f, 0.0f);
+    const float cap = width_across(k, 0.0f, 1.0f, 0.52f);
+    const float len = extent_along(k, 0.0f, 1.0f);
+    check(waist > 0.1f && cap > 2.5f * waist, "text: pinched hourglass waist narrower than the caps");
+    check(len > 0.55f && cap < len, "text: thin and tall");
+
+    bool symmetric = true;
+    for (int i = 0; i <= 20; ++i)
+        for (int j = 0; j <= 20; ++j) {
+            const float x = static_cast<float>(i) / 20.0f, y = static_cast<float>(j) / 20.0f;
+            const float d = eval_shape_sdf(k, x, y);
+            if (!near(d, eval_shape_sdf(k, -x, y), 1e-3f) || !near(d, eval_shape_sdf(k, x, -y), 1e-3f))
+                symmetric = false;
+        }
+    check(symmetric, "text: symmetric on both axes");
+
+    // Rounded corners: the bounding-box corner of the cap is outside the shape.
+    float max_w = 0.0f;
+    for (int i = 0; i <= 60; ++i)
+        max_w = std::max(max_w, width_across(k, 0.0f, 1.0f, static_cast<float>(i) / 100.0f));
+    check(eval_shape_sdf(k, max_w * 0.5f - 0.005f, len - 0.005f) > 0.0f &&
+          width_across(k, 0.0f, 1.0f, len - 0.005f) < max_w,
+          "text: rounded cap corners");
+    const Vec2 hs = style_for_shape(k, Palette{}).hotspot;
+    check(near(hs.x, 0.5f) && near(hs.y, 0.5f), "text: centered hotspot");
+}
+
+void test_resize_diamonds() {
+    constexpr float q = 0.70710678f;
+    struct Case { ShapeKind k; float ux, uy; const char* name; };
+    for (const Case c : {Case{ShapeKind::ResizeEW, 1.0f, 0.0f, "ew"}, Case{ShapeKind::ResizeNS, 0.0f, 1.0f, "ns"},
+                         Case{ShapeKind::ResizeNESW, q, -q, "nesw"}, Case{ShapeKind::ResizeNWSE, q, q, "nwse"}}) {
+        const std::string tag = std::string("resize ") + c.name + ": ";
+        const float len = extent_along(c.k, c.ux, c.uy);
+        const float back = extent_along(c.k, -c.ux, -c.uy);
+        const float mid = width_across(c.k, c.ux, c.uy, 0.0f);
+        const float quarter = width_across(c.k, c.ux, c.uy, len * 0.5f);
+        const float tip = width_across(c.k, c.ux, c.uy, len * 0.9f);
+        check(len > 0.5f && near(len, back, 0.002f) && 2.0f * len > 2.0f * mid, (tag + "elongated along its axis").c_str());
+        check(mid > quarter && quarter > tip && tip > 0.0f, (tag + "diamond widest at the middle").c_str());
+        check(near(quarter, width_across(c.k, c.ux, c.uy, -len * 0.5f), 0.003f), (tag + "symmetric").c_str());
+    }
+
+    const float hx = extent_along(ShapeKind::Move, 1.0f, 0.0f);
+    const float vy = extent_along(ShapeKind::Move, 0.0f, 1.0f);
+    const float diag = extent_along(ShapeKind::Move, q, q);
+    check(hx > 0.5f && near(hx, vy, 0.002f) && diag < 0.5f * hx, "move: four-way diamond");
+}
+
+void test_new_shape_morphs() {
+    Palette pal{};
+    bool ok = true;
+    for (ShapeKind a : {ShapeKind::Default, ShapeKind::Text, ShapeKind::ResizeEW, ShapeKind::Move}) {
+        for (ShapeKind b : {ShapeKind::Text, ShapeKind::Pointer, ShapeKind::ResizeNESW, ShapeKind::Grab}) {
+            if (a == b) continue;
+            for (float t : {0.25f, 0.5f, 0.75f}) {
+                const RasterImage img = rasterize_cursor(between(a, b, t), pal, 32, 1.0f, PixelFormat::StraightRGBA8888);
+                int solid = 0;
+                for (size_t i = 3; i < img.pixels.size(); i += 4)
+                    if (img.pixels[i] > 200) ++solid;
+                if (solid < 20) ok = false;
+            }
+        }
+    }
+    check(ok, "morph: new shapes stay visible mid-transition");
+}
+
 } // namespace
 
 int main() {
@@ -261,6 +494,11 @@ int main() {
     test_name_normalization();
     test_morph_state_machine();
     test_rasterizer();
+    test_display_scaling();
+    test_default_and_pointer();
+    test_text_hourglass();
+    test_resize_diamonds();
+    test_new_shape_morphs();
 
     std::cout << "\n" << g_passed << " passed, " << g_failed << " failed\n";
     return g_failed == 0 ? 0 : 1;

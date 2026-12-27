@@ -49,4 +49,14 @@ ShapeStyle style_for_shape(ShapeKind kind, const Palette& palette);
 // Negative values are inside the cursor body, 0 is the boundary, positive is outside.
 float eval_shape_sdf(ShapeKind kind, float x, float y, float spin_phase_rad = 0.0f);
 
+// Radius of the Pointer shape's center dot in normalized cursor space.
+constexpr float kPointerDotRadius = 0.16f;
+
+// True for the Default <-> Pointer pair, which shares one outline.
+bool is_default_pointer_pair(ShapeKind a, ShapeKind b);
+
+// The shared Default/Pointer ring plus a center dot of the given radius.
+// A negative radius keeps the dot hidden until it grows past the outline width.
+float eval_ring_with_dot_sdf(float x, float y, float dot_radius);
+
 } // namespace demiarch::cursor

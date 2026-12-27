@@ -99,7 +99,8 @@ MorphFrame MorphController::sample(double now_ms) {
         float raw = static_cast<float>(std::clamp(elapsed / m_duration_ms, 0.0, 1.0));
         frame.raw_progress = raw;
         frame.eased_progress = ease_out_cubic(raw);
-        frame.scale_pulse = 1.0f + 0.055f * std::sin(kPi * raw);
+        // Default and Pointer share one outline, so only the color and dot change.
+        frame.scale_pulse = is_default_pointer_pair(m_from, m_to) ? 1.0f : 1.0f + 0.055f * std::sin(kPi * raw);
         if (raw >= 1.0f) {
             m_from = m_to;
             m_morphing = false;

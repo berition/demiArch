@@ -1,6 +1,7 @@
 #include "shapes.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <cmath>
 #include <string>
@@ -49,13 +50,67 @@ float smin(float a, float b, float k) {
     return std::min(a, b) - h * h * k * 0.25f;
 }
 
-// Horizontal double-headed resize arrow centered at origin.
-float sd_double_arrow_h(float x, float y) {
-    float ax = std::abs(x);
-    float ay = std::abs(y);
-    float shaft = sd_capsule(x, y, -0.44f, 0.0f, 0.44f, 0.0f, 0.068f);
-    float wing = sd_capsule(ax, ay, 0.58f, 0.0f, 0.34f, 0.24f, 0.068f);
-    return smin(shaft, wing, 0.04f);
+constexpr float kRingRadius = 0.46f;
+constexpr float kRingHalfWidth = 0.088f;
+
+float sd_pointer_ring(float x, float y) {
+    return sd_ring(x, y, kRingRadius, kRingHalfWidth);
+}
+
+template <size_t N>
+float sd_polygon(float x, float y, const std::array<Vec2, N>& v) {
+    float d = (x - v[0].x) * (x - v[0].x) + (y - v[0].y) * (y - v[0].y);
+    float s = 1.0f;
+    for (size_t i = 0, j = N - 1; i < N; j = i, ++i) {
+        const float ex = v[j].x - v[i].x, ey = v[j].y - v[i].y;
+        const float wx = x - v[i].x, wy = y - v[i].y;
+        const float t = std::clamp((wx * ex + wy * ey) / (ex * ex + ey * ey), 0.0f, 1.0f);
+        const float bx = wx - ex * t, by = wy - ey * t;
+        d = std::min(d, bx * bx + by * by);
+        const bool c1 = y >= v[i].y;
+        const bool c2 = y < v[j].y;
+        const bool c3 = ex * wy > ey * wx;
+        if ((c1 && c2 && c3) || (!c1 && !c2 && !c3))
+            s = -s;
+    }
+    return s * std::sqrt(d);
+}
+
+// Thin vertical hourglass with rounded corners, centered at origin.
+float sd_hourglass(float x, float y) {
+    constexpr float r      = 0.06f;
+    constexpr float half_h = 0.62f - r;
+    constexpr float cap_w  = 0.26f - r;
+    constexpr float waist  = 0.08f - r;
+    // A short straight neck keeps the pinched waist from ending in a sharp notch.
+    constexpr float neck   = 0.06f;
+    static constexpr std::array<Vec2, 8> core{{
+        {-cap_w, -half_h}, {cap_w, -half_h},
+        {waist, -neck}, {waist, neck},
+        {cap_w, half_h}, {-cap_w, half_h},
+        {-waist, neck}, {-waist, -neck},
+    }};
+    return sd_polygon(x, y, core) - r;
+}
+
+// Rhombus centered at origin with half extents (bx, by).
+float sd_rhombus(float x, float y, float bx, float by) {
+    const float px = std::abs(x);
+    const float py = std::abs(y);
+    const float qx = bx - 2.0f * px;
+    const float qy = by - 2.0f * py;
+    const float h = std::clamp((qx * bx - qy * by) / (bx * bx + by * by), -1.0f, 1.0f);
+    const float d = std::hypot(px - 0.5f * bx * (1.0f - h), py - 0.5f * by * (1.0f + h));
+    const float side = px * by + py * bx - bx * by;
+    return side < 0.0f ? -d : d;
+}
+
+// Horizontal elongated diamond with rounded corners, centered at origin:
+// widest at the middle and tapering toward both ends, the inverse of the hourglass.
+float sd_diamond_h(float x, float y, float half_len = 0.64f, float half_w = 0.22f) {
+    constexpr float r = 0.045f;
+    // The rounded tips sit r beyond the core vertices.
+    return sd_rhombus(x, y, half_len - r, half_w - r) - r;
 }
 
 // Open rounded circular arc centered at origin, sweeping [-half_angle, +half_angle] around center_angle.
@@ -211,57 +266,63 @@ ShapeStyle style_for_shape(ShapeKind kind, const Palette& palette) {
             break;
     }
 
+    // Pointer keeps Default's outline so switching between them never flips the outline.
+    const Rgba outline = contrasting_outline(kind == ShapeKind::Pointer ? palette.primary : fill, palette);
+
     return ShapeStyle{
         .fill = fill,
-        .outline = contrasting_outline(fill, palette),
+        .outline = outline,
         .hotspot = Vec2{0.5f, 0.5f},
     };
+}
+
+bool is_default_pointer_pair(ShapeKind a, ShapeKind b) {
+    return (a == ShapeKind::Default && b == ShapeKind::Pointer) ||
+           (a == ShapeKind::Pointer && b == ShapeKind::Default);
+}
+
+float eval_ring_with_dot_sdf(float x, float y, float dot_radius) {
+    return std::min(sd_pointer_ring(x, y), sd_circle(x, y, dot_radius));
 }
 
 float eval_shape_sdf(ShapeKind kind, float x, float y, float spin_phase_rad) {
     switch (kind) {
         case ShapeKind::Default:
-            // Sleek matugen dot (centered, GoogleDot-inspired silhouette)
-            return sd_circle(x, y, 0.34f);
+            // Same ring as Pointer, without the center dot
+            return sd_pointer_ring(x, y);
 
-        case ShapeKind::Text: {
-            // Crisp vertical I-beam with subtle horizontal serifs
-            float stem = sd_capsule(x, y, 0.0f, -0.56f, 0.0f, 0.56f, 0.072f);
-            float top_serif = sd_capsule(x, y, -0.22f, -0.56f, 0.22f, -0.56f, 0.058f);
-            float bot_serif = sd_capsule(x, y, -0.22f, 0.56f, 0.22f, 0.56f, 0.058f);
-            return smin(stem, std::min(top_serif, bot_serif), 0.05f);
-        }
+        case ShapeKind::Text:
+            // Thin hourglass with rounded corners
+            return sd_hourglass(x, y);
 
-        case ShapeKind::Pointer: {
+        case ShapeKind::Pointer:
             // Interactive target ring + tactile accent core dot
-            float ring = sd_ring(x, y, 0.46f, 0.088f);
-            float core = sd_circle(x, y, 0.16f);
-            return std::min(ring, core);
-        }
+            return eval_ring_with_dot_sdf(x, y, kPointerDotRadius);
 
         case ShapeKind::ResizeEW:
-            return sd_double_arrow_h(x, y);
+            return sd_diamond_h(x, y);
 
         case ShapeKind::ResizeNS:
-            return sd_double_arrow_h(y, x);
+            return sd_diamond_h(y, x);
 
         case ShapeKind::ResizeNESW: {
             constexpr float inv_sqrt2 = 0.70710678f;
             float rx = (x - y) * inv_sqrt2;
             float ry = (x + y) * inv_sqrt2;
-            return sd_double_arrow_h(rx, ry);
+            return sd_diamond_h(rx, ry);
         }
 
         case ShapeKind::ResizeNWSE: {
             constexpr float inv_sqrt2 = 0.70710678f;
             float rx = (x + y) * inv_sqrt2;
             float ry = (-x + y) * inv_sqrt2;
-            return sd_double_arrow_h(rx, ry);
+            return sd_diamond_h(rx, ry);
         }
 
         case ShapeKind::Move: {
-            float h = sd_double_arrow_h(x, y);
-            float v = sd_double_arrow_h(y, x);
+            // Four-way: a horizontal and a vertical diamond
+            float h = sd_diamond_h(x, y, 0.64f, 0.17f);
+            float v = sd_diamond_h(y, x, 0.64f, 0.17f);
             return smin(h, v, 0.04f);
         }
 
@@ -301,7 +362,7 @@ float eval_shape_sdf(ShapeKind kind, float x, float y, float spin_phase_rad) {
         }
     }
 
-    return sd_circle(x, y, 0.34f);
+    return sd_pointer_ring(x, y);
 }
 
 } // namespace demiarch::cursor
