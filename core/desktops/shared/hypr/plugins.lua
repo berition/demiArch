@@ -40,8 +40,9 @@ end
 -- on berition. Nothing to set.
 
 -- demiarch-cursor: matugen-themed cursor with smooth SDF shape morphing.
--- size = 0 follows Hyprland's cursor size (HYPRCURSOR_SIZE in visuals.lua); set 12-128 to
--- fix a logical size. The cursor is drawn at the scale of the display under the pointer.
+-- size = 0 uses the 32 px logical default while Hyprland's cursor size (HYPRCURSOR_SIZE in
+-- visuals.lua) is its default 24, and follows Hyprland's cursor size if that is changed;
+-- set 12-128 to fix a logical size. The cursor is drawn at the scale of the display under the pointer.
 if loaded("plugin.demiarch_cursor.enabled") then
   hl.config({ plugin = { demiarch_cursor = {
     enabled = true,

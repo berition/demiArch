@@ -292,17 +292,6 @@ float width_across(ShapeKind k, float ux, float uy, float along) {
     return hi >= lo ? hi - lo : 0.0f;
 }
 
-// Furthest inside point along the direction (ux, uy).
-float extent_along(ShapeKind k, float ux, float uy) {
-    float e = 0.0f;
-    for (int i = 0; i <= 1000; ++i) {
-        const float s = static_cast<float>(i) / 1000.0f;
-        if (eval_shape_sdf(k, ux * s, uy * s) <= 0.0f)
-            e = s;
-    }
-    return e;
-}
-
 void test_display_scaling() {
     struct Case { float scale; int px; };
     for (const Case c : {Case{1.0f, 24}, Case{1.25f, 30}, Case{1.5f, 36}, Case{2.0f, 48}}) {
@@ -330,11 +319,30 @@ void test_display_scaling() {
           "scaling: clamps out-of-range scales");
 
     check(compositor_cursor_size(36.0f, {1.0f, 1.5f}) == 24 && compositor_cursor_size(64.0f, {2.0f}) == 32 &&
-          compositor_cursor_size(24.0f, {0.8f}) == 24 && compositor_cursor_size(0.0f, {}) == 24,
+          compositor_cursor_size(24.0f, {0.8f}) == 24 && compositor_cursor_size(0.0f, {}) == 32,
           "scaling: recovers Hyprland's cursor size");
     check(resolve_logical_size(0, 32) == 32 && resolve_logical_size(20, 32) == 20 &&
           resolve_logical_size(4, 32) == kMinLogicalSize && resolve_logical_size(500, 32) == kMaxLogicalSize,
-          "scaling: size 0 follows Hyprland, explicit size wins");
+          "scaling: explicit size wins");
+    check(kDefaultLogicalSize == 32 && resolve_logical_size(0, 24) == 32 && resolve_logical_size(0, 0) == 32 &&
+          resolve_logical_size(-1, 24) == 32,
+          "scaling: size 0 uses the larger 32 px default while Hyprland's cursor size is 24 (#512)");
+    check(resolve_logical_size(0, 40) == 40 && resolve_logical_size(0, 16) == 16 && resolve_logical_size(0, 28) == 28,
+          "scaling: size 0 follows a changed Hyprland cursor size");
+    check(resolve_logical_size(24, 24) == 24 && resolve_logical_size(20, 24) == 20 && resolve_logical_size(48, 24) == 48,
+          "scaling: explicit size > 0 overrides the larger default");
+
+    // Auto size (size = 0) on the shipped Hyprland cursor size, including 3840x2160 at 1.5x.
+    const int auto_logical = resolve_logical_size(0, compositor_cursor_size(24.0f * 1.5f, {1.0f, 1.5f}));
+    struct AutoCase { float scale; int px; };
+    bool auto_ok = auto_logical == 32;
+    for (const AutoCase c : {AutoCase{1.0f, 32}, AutoCase{1.5f, 48}, AutoCase{2.0f, 64}}) {
+        const CursorMetrics m = compute_cursor_metrics(auto_logical, c.scale);
+        const RasterImage img = rasterize_cursor(settled(ShapeKind::Default), Palette{}, m.logical_size, m.display_scale);
+        auto_ok = auto_ok && m.pixel_size == c.px && img.width == c.px && img.height == c.px &&
+                  near(img.hotspot_x, static_cast<float>(c.px) / 2.0f);
+    }
+    check(auto_ok, "scaling: size 0 renders 32 px at 1x, 48 px at 1.5x (4K), and 64 px at 2x");
 
     CursorMetricsTracker tracker;
     check(!tracker.valid() && tracker.update(compute_cursor_metrics(24, 1.0f)), "scaling: first metrics recorded");
@@ -417,13 +425,217 @@ void test_default_and_pointer() {
     check(pixel_at(half, ring_x, 32) == lerp_rgba(pal.primary, pal.tertiary, 0.5f), "default/pointer: color blends through the transition");
 }
 
-void test_text_hourglass() {
+enum class Ink { Clear, Outline, Fill };
+
+Ink ink_at(const RasterImage& img, int x, int y) {
+    if (x < 0 || y < 0 || x >= img.width || y >= img.height) return Ink::Clear;
+    const Rgba p = pixel_at(img, x, y);
+    if (p.a < 128) return Ink::Clear;
+    const int lum = (static_cast<int>(p.r) + static_cast<int>(p.g) + static_cast<int>(p.b)) / 3;
+    return lum < 80 ? Ink::Outline : Ink::Fill;
+}
+
+// Ink at a normalized point of a settled shape rendered at 128 px.
+Ink ink_norm(ShapeKind k, float nx, float ny, int size = 128) {
+    const RasterImage img = rasterize_cursor(settled(k), Palette{}, size, 1.0f, PixelFormat::StraightRGBA8888);
+    const int x = static_cast<int>(std::lround((nx + 1.0f) * 0.5f * static_cast<float>(img.width) - 0.5f));
+    const int y = static_cast<int>(std::lround((ny + 1.0f) * 0.5f * static_cast<float>(img.height) - 0.5f));
+    return ink_at(img, x, y);
+}
+
+// Largest |coordinate| of any pixel with visible alpha (body, outline, or shadow) for a frame.
+float visible_box_extent(const MorphFrame& f, int logical, float scale) {
+    const RasterImage img = rasterize_cursor(f, Palette{}, logical, scale, PixelFormat::StraightRGBA8888);
+    float ext = 0.0f;
+    for (int y = 0; y < img.height; ++y)
+        for (int x = 0; x < img.width; ++x) {
+            if (pixel_at(img, x, y).a < 8) continue;
+            const float nx = (static_cast<float>(x) + 0.5f) * 2.0f / static_cast<float>(img.width) - 1.0f;
+            const float ny = (static_cast<float>(y) + 0.5f) * 2.0f / static_cast<float>(img.height) - 1.0f;
+            ext = std::max(ext, std::max(std::abs(nx), std::abs(ny)));
+        }
+    return ext;
+}
+
+// The body and its dark outline (alpha > 128) stay off the buffer edge, and only a faint
+// tail of the drop shadow (alpha <= 72) may reach the edge at an explicit size of 24.
+bool border_clear(const MorphFrame& f, int logical, float scale) {
+    const RasterImage img = rasterize_cursor(f, Palette{}, logical, scale, PixelFormat::StraightRGBA8888);
+    auto ok = [&](int x, int y) {
+        const uint8_t a = pixel_at(img, x, y).a;
+        return a <= 72;
+    };
+    for (int i = 0; i < img.width; ++i) {
+        if (!ok(i, 0) || !ok(i, img.height - 1) || !ok(0, i) || !ok(img.width - 1, i)) return false;
+    }
+    for (int y = 0; y < img.height; ++y)
+        for (int x = 0; x < img.width; ++x)
+            if (pixel_at(img, x, y).a > 128 && (x == 0 || y == 0 || x == img.width - 1 || y == img.height - 1))
+                return false;
+    return true;
+}
+
+// Body extent (SDF <= 0) along a unit direction from the center.
+float body_extent(ShapeKind k, float ux, float uy) {
+    float e = 0.0f;
+    for (int i = 0; i <= 4000; ++i) {
+        const float s = static_cast<float>(i) / 4000.0f * 1.2f;
+        if (eval_shape_sdf(k, ux * s, uy * s) <= 0.0f) e = s;
+    }
+    return e;
+}
+
+// Zero crossings of the SDF along a ray from the center (band edges).
+std::vector<float> ray_crossings(ShapeKind k, float ux, float uy) {
+    std::vector<float> out;
+    float prev = eval_shape_sdf(k, 0.0f, 0.0f);
+    for (int i = 1; i <= 6000; ++i) {
+        const float s = static_cast<float>(i) / 6000.0f * 1.2f;
+        const float d = eval_shape_sdf(k, ux * s, uy * s);
+        if ((prev > 0.0f) != (d > 0.0f)) out.push_back(s);
+        prev = d;
+    }
+    return out;
+}
+
+void test_resize_ovals() {
+    struct Case { ShapeKind k; float angle; const char* name; };
+    const Case cases[] = {
+        {ShapeKind::ResizeNS, 1.5707963f, "ns"},
+        {ShapeKind::ResizeEW, 0.0f, "ew"},
+        {ShapeKind::ResizeNWSE, 0.7853982f, "nwse"},
+        {ShapeKind::ResizeNESW, -0.7853982f, "nesw"},
+    };
+    for (const Case& c : cases) {
+        const std::string tag = std::string("resize ") + c.name + ": ";
+        const float ux = std::cos(c.angle), uy = std::sin(c.angle);
+        const float len = body_extent(c.k, ux, uy);
+        const float wid = body_extent(c.k, -uy, ux);
+        const float ratio = len / wid;
+        check(len > 0.66f && ratio > 2.1f && ratio < 2.3f, (tag + "tall hollow oval, aspect ~1:2.2").c_str());
+        check(eval_shape_sdf(c.k, 0.0f, 0.0f) > 0.1f && ink_norm(c.k, 0.0f, 0.0f) == Ink::Clear,
+              (tag + "hollow center").c_str());
+
+        // Uniform band: the colored band has the base ring's thickness on the short sides and the tips.
+        const auto side = ray_crossings(c.k, -uy, ux);
+        const auto tip = ray_crossings(c.k, ux, uy);
+        const float ring_band = 2.0f * 0.088f;
+        check(side.size() == 2 && tip.size() == 2 && near(side[1] - side[0], ring_band, 0.01f) &&
+              near(tip[1] - tip[0], ring_band, 0.01f),
+              (tag + "uniform band thickness matching the base ring").c_str());
+
+        // Rendered: dark outer outline, colored band, dark inner outline, hollow middle, on both axes.
+        auto band_profile = [&](float dx, float dy) {
+            std::vector<Ink> seq;
+            for (int i = 0; i <= 240; ++i) {
+                const float s = static_cast<float>(i) / 240.0f * 1.0f;
+                seq.push_back(ink_norm(c.k, dx * s, dy * s));
+            }
+            // collapse runs
+            std::vector<Ink> runs;
+            for (Ink v : seq) if (runs.empty() || runs.back() != v) runs.push_back(v);
+            return runs;
+        };
+        auto expect_ring_runs = [](const std::vector<Ink>& runs) {
+            // from center: clear, outline, fill, outline, clear
+            return runs.size() == 5 && runs[0] == Ink::Clear && runs[1] == Ink::Outline && runs[2] == Ink::Fill &&
+                   runs[3] == Ink::Outline && runs[4] == Ink::Clear;
+        };
+        const bool short_ok = expect_ring_runs(band_profile(-uy, ux)) && expect_ring_runs(band_profile(uy, -ux));
+        // tips: crossings differ, but run structure is the same
+        auto tip_runs = [&](float dx, float dy) {
+            std::vector<Ink> runs;
+            for (int i = 0; i <= 240; ++i) {
+                const float s = static_cast<float>(i) / 240.0f;
+                const Ink v = ink_norm(c.k, dx * s, dy * s);
+                if (runs.empty() || runs.back() != v) runs.push_back(v);
+            }
+            return runs;
+        };
+        const bool tip_ok = expect_ring_runs(tip_runs(ux, uy)) && expect_ring_runs(tip_runs(-ux, -uy));
+        check(short_ok && tip_ok, (tag + "dark outer and inner outlines around the colored band").c_str());
+
+        // Same oval rotated: compare against the vertical oval rotated into this orientation.
+        bool rotated_same = true;
+        for (int i = 0; i <= 40; ++i)
+            for (int j = 0; j <= 40; ++j) {
+                const float x = -1.0f + 2.0f * static_cast<float>(i) / 40.0f;
+                const float y = -1.0f + 2.0f * static_cast<float>(j) / 40.0f;
+                // rotate (x, y) so the long axis direction maps to +y
+                // Coordinates in the oval's own frame: along = dot(p, u), across = dot(p, perp)
+                const float along = x * ux + y * uy;
+                const float across = -x * uy + y * ux;
+                if (!near(eval_shape_sdf(c.k, x, y), eval_shape_sdf(ShapeKind::ResizeNS, across, along), 1e-4f))
+                    rotated_same = false;
+            }
+        check(rotated_same, (tag + "is the vertical oval rotated onto its axis").c_str());
+
+        bool symmetric = true;
+        for (int i = 0; i <= 20; ++i)
+            for (int j = 0; j <= 20; ++j) {
+                const float x = static_cast<float>(i) / 20.0f, y = static_cast<float>(j) / 20.0f;
+                const float d = eval_shape_sdf(c.k, x, y);
+                if (!near(d, eval_shape_sdf(c.k, -x, -y), 1e-4f)) symmetric = false;
+            }
+        check(symmetric, (tag + "point symmetric").c_str());
+    }
+
+    // 90-degree relationship between vertical and horizontal, and between the diagonals.
+    bool ew_rot = true, diag_rot = true;
+    for (int i = 0; i <= 30; ++i)
+        for (int j = 0; j <= 30; ++j) {
+            const float x = -1.0f + 2.0f * static_cast<float>(i) / 30.0f;
+            const float y = -1.0f + 2.0f * static_cast<float>(j) / 30.0f;
+            if (!near(eval_shape_sdf(ShapeKind::ResizeEW, x, y), eval_shape_sdf(ShapeKind::ResizeNS, -y, x), 1e-4f))
+                ew_rot = false;
+            // NESW is NWSE mirrored across the x axis
+            if (!near(eval_shape_sdf(ShapeKind::ResizeNESW, x, y), eval_shape_sdf(ShapeKind::ResizeNWSE, x, -y), 1e-4f))
+                diag_rot = false;
+        }
+    check(ew_rot, "resize ew: vertical oval rotated 90 degrees");
+    check(diag_rot, "resize diagonals: +45 and -45 degree ovals mirror each other");
+}
+
+void test_text_ibeam() {
     const ShapeKind k = ShapeKind::Text;
+    check(eval_shape_sdf(k, 0.0f, 0.0f) < 0.0f && ink_norm(k, 0.0f, 0.0f) == Ink::Fill,
+          "text: solid waist, not hollow");
+
+    float max_w = 0.0f, max_h = 0.0f;
+    for (int i = 0; i < 800; ++i)
+        for (int j = 0; j < 800; ++j) {
+            const float x = -1.0f + 2.0f * (static_cast<float>(i) + 0.5f) / 800.0f;
+            const float y = -1.0f + 2.0f * (static_cast<float>(j) + 0.5f) / 800.0f;
+            if (eval_shape_sdf(k, x, y) <= 0.0f) {
+                max_w = std::max(max_w, std::abs(x));
+                max_h = std::max(max_h, std::abs(y));
+            }
+        }
+    const float ratio = max_h / max_w;
+    check(max_h > 0.66f && ratio > 2.35f && ratio < 2.65f, "text: tall narrow I-beam, aspect ~1:2.5");
+
     const float waist = width_across(k, 0.0f, 1.0f, 0.0f);
-    const float cap = width_across(k, 0.0f, 1.0f, 0.52f);
-    const float len = extent_along(k, 0.0f, 1.0f);
-    check(waist > 0.1f && cap > 2.5f * waist, "text: pinched hourglass waist narrower than the caps");
-    check(len > 0.55f && cap < len, "text: thin and tall");
+    const float flare = width_across(k, 0.0f, 1.0f, max_h * 0.8f);
+    check(waist > 0.1f && flare > 1.8f * waist && width_across(k, 0.0f, 1.0f, max_h * 0.4f) > waist,
+          "text: sides pinch to a slim waist and flare toward the ends");
+
+    // Concave V-notch: the center of each end is recessed relative to the horns beside it.
+    const float center_end = body_extent(k, 0.0f, -1.0f);
+    float horn = 0.0f;
+    for (int i = 0; i <= 400; ++i) {
+        const float x = max_w * static_cast<float>(i) / 400.0f;
+        float e = 0.0f;
+        for (int j = 0; j <= 2000; ++j) {
+            const float s = static_cast<float>(j) / 2000.0f * 1.2f;
+            if (eval_shape_sdf(k, x, -s) <= 0.0f) e = s;
+        }
+        horn = std::max(horn, e);
+    }
+    check(horn > center_end + 0.06f && near(center_end, body_extent(k, 0.0f, 1.0f), 1e-3f) && near(horn, max_h, 0.01f),
+          "text: concave V-notch centered in the top and bottom ends");
+    check(eval_shape_sdf(k, 0.0f, -(center_end + horn) * 0.5f) > 0.0f &&
+          eval_shape_sdf(k, max_w * 0.8f, -(center_end + horn) * 0.5f) < 0.0f,
+          "text: notch cuts into the end between the horns");
 
     bool symmetric = true;
     for (int i = 0; i <= 20; ++i)
@@ -435,37 +647,99 @@ void test_text_hourglass() {
         }
     check(symmetric, "text: symmetric on both axes");
 
-    // Rounded corners: the bounding-box corner of the cap is outside the shape.
-    float max_w = 0.0f;
-    for (int i = 0; i <= 60; ++i)
-        max_w = std::max(max_w, width_across(k, 0.0f, 1.0f, static_cast<float>(i) / 100.0f));
-    check(eval_shape_sdf(k, max_w * 0.5f - 0.005f, len - 0.005f) > 0.0f &&
-          width_across(k, 0.0f, 1.0f, len - 0.005f) < max_w,
-          "text: rounded cap corners");
+    // Dark outer outline around the solid fill at the waist.
+    std::vector<Ink> runs;
+    for (int i = 0; i <= 240; ++i) {
+        const Ink v = ink_norm(k, static_cast<float>(i) / 240.0f, 0.0f);
+        if (runs.empty() || runs.back() != v) runs.push_back(v);
+    }
+    check(runs.size() == 3 && runs[0] == Ink::Fill && runs[1] == Ink::Outline && runs[2] == Ink::Clear,
+          "text: dark outer outline around the solid body");
     const Vec2 hs = style_for_shape(k, Palette{}).hotspot;
     check(near(hs.x, 0.5f) && near(hs.y, 0.5f), "text: centered hotspot");
 }
 
-void test_resize_diamonds() {
+void test_move_lobed_ring() {
+    const ShapeKind k = ShapeKind::Move;
     constexpr float q = 0.70710678f;
-    struct Case { ShapeKind k; float ux, uy; const char* name; };
-    for (const Case c : {Case{ShapeKind::ResizeEW, 1.0f, 0.0f, "ew"}, Case{ShapeKind::ResizeNS, 0.0f, 1.0f, "ns"},
-                         Case{ShapeKind::ResizeNESW, q, -q, "nesw"}, Case{ShapeKind::ResizeNWSE, q, q, "nwse"}}) {
-        const std::string tag = std::string("resize ") + c.name + ": ";
-        const float len = extent_along(c.k, c.ux, c.uy);
-        const float back = extent_along(c.k, -c.ux, -c.uy);
-        const float mid = width_across(c.k, c.ux, c.uy, 0.0f);
-        const float quarter = width_across(c.k, c.ux, c.uy, len * 0.5f);
-        const float tip = width_across(c.k, c.ux, c.uy, len * 0.9f);
-        check(len > 0.5f && near(len, back, 0.002f) && 2.0f * len > 2.0f * mid, (tag + "elongated along its axis").c_str());
-        check(mid > quarter && quarter > tip && tip > 0.0f, (tag + "diamond widest at the middle").c_str());
-        check(near(quarter, width_across(c.k, c.ux, c.uy, -len * 0.5f), 0.003f), (tag + "symmetric").c_str());
-    }
+    check(eval_shape_sdf(k, 0.0f, 0.0f) > 0.1f && ink_norm(k, 0.0f, 0.0f) == Ink::Clear, "move: hollow center");
 
-    const float hx = extent_along(ShapeKind::Move, 1.0f, 0.0f);
-    const float vy = extent_along(ShapeKind::Move, 0.0f, 1.0f);
-    const float diag = extent_along(ShapeKind::Move, q, q);
-    check(hx > 0.5f && near(hx, vy, 0.002f) && diag < 0.5f * hx, "move: four-way diamond");
+    const float card = body_extent(k, 1.0f, 0.0f);
+    const float diag = body_extent(k, q, q);
+    check(card > 0.58f && card > diag + 0.1f, "move: N/S/E/W lobes reach further than the diagonal pinches");
+    check(diag < body_extent(ShapeKind::Default, q, q) - 0.04f && near(card, body_extent(ShapeKind::Default, 1.0f, 0.0f), 0.1f),
+          "move: base ring pinched inward at the diagonals");
+
+    bool four_fold = true, mirror = true;
+    for (int i = 0; i <= 30; ++i)
+        for (int j = 0; j <= 30; ++j) {
+            const float x = -1.0f + 2.0f * static_cast<float>(i) / 30.0f;
+            const float y = -1.0f + 2.0f * static_cast<float>(j) / 30.0f;
+            const float d = eval_shape_sdf(k, x, y);
+            if (!near(d, eval_shape_sdf(k, -y, x), 1e-4f)) four_fold = false;
+            if (!near(d, eval_shape_sdf(k, y, x), 1e-4f) || !near(d, eval_shape_sdf(k, -x, y), 1e-4f)) mirror = false;
+        }
+    check(four_fold && mirror, "move: 4-fold rotational symmetry");
+
+    bool lobes_equal = near(card, body_extent(k, -1.0f, 0.0f), 1e-3f) && near(card, body_extent(k, 0.0f, 1.0f), 1e-3f) &&
+                       near(card, body_extent(k, 0.0f, -1.0f), 1e-3f);
+    check(lobes_equal, "move: four equal lobes");
+
+    for (const auto& dir : {Vec2{1.0f, 0.0f}, Vec2{q, q}, Vec2{0.0f, 1.0f}}) {
+        std::vector<Ink> runs;
+        for (int i = 0; i <= 240; ++i) {
+            const float s = static_cast<float>(i) / 240.0f;
+            const Ink v = ink_norm(k, dir.x * s, dir.y * s);
+            if (runs.empty() || runs.back() != v) runs.push_back(v);
+        }
+        const bool ok = runs.size() == 5 && runs[0] == Ink::Clear && runs[1] == Ink::Outline && runs[2] == Ink::Fill &&
+                        runs[3] == Ink::Outline && runs[4] == Ink::Clear;
+        check(ok, dir.x == q ? "move: dark outer and inner outlines on a diagonal pinch"
+                             : "move: dark outer and inner outlines on a lobe");
+    }
+}
+
+void test_shape_bounds_and_morphs() {
+    const ShapeKind shapes[] = {ShapeKind::Default, ShapeKind::Pointer, ShapeKind::ResizeNS, ShapeKind::ResizeEW,
+                                ShapeKind::ResizeNWSE, ShapeKind::ResizeNESW, ShapeKind::Text, ShapeKind::Move};
+    bool inside = true, finite = true, visible = true;
+    for (ShapeKind k : shapes) {
+        for (const auto& m : {Vec2{32.0f, 1.0f}, Vec2{32.0f, 1.5f}, Vec2{32.0f, 2.0f}, Vec2{24.0f, 1.0f}}) {
+            const int logical = static_cast<int>(m.x);
+            if (!border_clear(settled(k), logical, m.y)) inside = false;
+            MorphFrame pulsed = settled(k);
+            pulsed.scale_pulse = 1.055f;
+            if (!border_clear(pulsed, logical, m.y)) inside = false;
+        }
+        if (visible_box_extent(settled(k), 64, 1.0f) > 0.9f) inside = false;
+    }
+    check(inside, "bounds: default, pointer, resize, text, and move stay inside the buffer with margin");
+
+    for (ShapeKind b : shapes) {
+        for (ShapeKind a : {ShapeKind::Default, ShapeKind::Pointer}) {
+            for (int i = 0; i <= 20; ++i) {
+                const float t = static_cast<float>(i) / 20.0f;
+                MorphFrame f = between(a, b, t);
+                f.scale_pulse = 1.0f + 0.055f * std::sin(3.14159265f * t);
+                int solid = 0;
+                for (int y = 0; y < 64; ++y)
+                    for (int x = 0; x < 64; ++x) {
+                        const float nx = (static_cast<float>(x) + 0.5f) / 32.0f - 1.0f;
+                        const float ny = (static_cast<float>(y) + 0.5f) / 32.0f - 1.0f;
+                        const float d = eval_morph_sdf(f, nx, ny);
+                        if (!std::isfinite(d)) finite = false;
+                    }
+                const RasterImage img = rasterize_cursor(f, Palette{}, 32, 1.5f, PixelFormat::StraightRGBA8888);
+                for (size_t p = 3; p < img.pixels.size(); p += 4)
+                    if (img.pixels[p] > 200) ++solid;
+                if (solid < 20) visible = false;
+                if (!border_clear(f, 32, 1.5f)) inside = false;
+            }
+        }
+    }
+    check(finite, "morph: no NaN or inf while morphing to the new shapes");
+    check(visible, "morph: shapes stay visible throughout morphs from default and pointer");
+    check(inside, "morph: intermediate frames stay inside the buffer");
 }
 
 void test_new_shape_morphs() {
@@ -506,8 +780,10 @@ int main() {
     test_rasterizer();
     test_display_scaling();
     test_default_and_pointer();
-    test_text_hourglass();
-    test_resize_diamonds();
+    test_resize_ovals();
+    test_text_ibeam();
+    test_move_lobed_ring();
+    test_shape_bounds_and_morphs();
     test_new_shape_morphs();
     test_default_morph_duration();
 
