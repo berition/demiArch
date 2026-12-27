@@ -22,13 +22,18 @@ def _load_updater():
     return mod
 
 
-class OverlayOverlapSourceTests(unittest.TestCase):
-    def test_corner_updater_skips_bar_pill_picture_when_it_covers_the_window(self):
+class NoBarPillPictureTests(unittest.TestCase):
+    def test_updater_does_not_draw_the_bar_pill_picture(self):
+        # The bar pill picture overlay (#354) covered the Update button (#410).
+        # It was removed for #402, so nothing is drawn above the updater.
         with open(UPDATER_PY, encoding="utf-8") as fh:
             src = fh.read()
-        self.assertIn("def _sync_bar_button_overlay(self):", src)
-        self.assertIn("dg.hide_bar_button_overlay(self)", src)
-        self.assertIn("dg.show_bar_button_overlay(self, self.anchor, self.request_close)", src)
+        for gone in (
+            "bar_button_overlay",
+            "menu-source",
+            "_updater_screen_rect",
+        ):
+            self.assertNotIn(gone, src)
         self.assertNotIn("click_through", src)
         self.assertNotIn("input_shape_combine_region", src)
 
@@ -123,33 +128,6 @@ def pump(ms=200):
 w = mod.UpdaterWindow(anchor="southeast")
 w.show()
 pump(200)
-
-class FakeDG:
-    def __init__(self, record):
-        self.record = record
-        self.shown = 0
-        self.hidden = 0
-    def read_bar_menu_source(self, anchor):
-        return self.record
-    def show_bar_button_overlay(self, owner, anchor, on_click):
-        self.shown += 1
-    def hide_bar_button_overlay(self, owner):
-        self.hidden += 1
-
-ux, uy, uw, uh = w._updater_screen_rect()
-# The bottom-right pill reaches the corner, so it overlaps the flush updater.
-overlap = {"x": ux + uw - 400, "y": uy + uh - 44, "width": 400, "height": 44}
-fake = FakeDG(overlap)
-mod._import_demiarch_gtk = lambda: fake
-w._sync_bar_button_overlay()
-assert fake.hidden == 1 and fake.shown == 0, (fake.hidden, fake.shown)
-
-# A pill that stays clear of the updater is still shown above the bar.
-clear = {"x": ux - 200, "y": uy + uh - 44, "width": 120, "height": 44}
-fake2 = FakeDG(clear)
-mod._import_demiarch_gtk = lambda: fake2
-w._sync_bar_button_overlay()
-assert fake2.shown == 1 and fake2.hidden == 0, (fake2.shown, fake2.hidden)
 
 stub_dir = tempfile.mkdtemp(prefix="upd410-stub-")
 stub = os.path.join(stub_dir, "demiarch")

@@ -1675,10 +1675,11 @@ class TestFollowDraggedWindowSetting(unittest.TestCase):
             self.assertEqual(res_bad.returncode, 2)
 
 
-class TestBarMenuSourceRecord(unittest.TestCase):
-    """Clicked bar button record for corner menus (#354)."""
+class TestNoPersistingBarMenuPill(unittest.TestCase):
+    """Bar buttons open their menus without a persisting pill picture (#402)."""
 
     def test_screen_origin_top_and_bottom_edges(self):
+        # Still used to place tray context menus (#397).
         self.assertEqual(bar.bar_pill_screen_origin("top", (0, 0, 1920, 1080), 44), (0, 0))
         self.assertEqual(bar.bar_pill_screen_origin("bottom", (0, 0, 1920, 1080), 44), (0, 1036))
         # Second monitor offset.
@@ -1687,48 +1688,37 @@ class TestBarMenuSourceRecord(unittest.TestCase):
         )
         self.assertEqual(bar.bar_pill_screen_origin("top", (1920, 100, 2560, 1440), 44), (1920, 100))
 
-    def test_record_paths_live_in_bar_runtime_dir(self):
-        with tempfile.TemporaryDirectory() as rt:
-            with __import__("unittest").mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR": rt}):
-                self.assertEqual(
-                    bar.bar_menu_source_path(), os.path.join(rt, "demiarch-bar", "menu-source.json")
-                )
-                self.assertEqual(
-                    bar.bar_menu_source_image_path(),
-                    os.path.join(rt, "demiarch-bar", "menu-source.png"),
-                )
+    def test_bar_does_not_save_a_clicked_pill_picture(self):
+        src = Path(BAR_PY).read_text(encoding="utf-8")
+        for gone in (
+            "menu-source",
+            "DEMIARCH_BAR_MENU_SOURCE",
+            "_open_bar_menu",
+            "_record_bar_menu_source",
+            "pill.draw(cr)",
+        ):
+            self.assertNotIn(gone, src)
+        for gone in ("bar_menu_source_path", "clear_bar_menu_source", "BAR_MENU_SOURCE_ENV"):
+            self.assertFalse(hasattr(bar, gone), gone)
 
-    def test_clear_removes_record_and_picture(self):
-        with tempfile.TemporaryDirectory() as rt:
-            with __import__("unittest").mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR": rt}):
-                os.makedirs(bar.bar_runtime_dir(), exist_ok=True)
-                for path in (bar.bar_menu_source_path(), bar.bar_menu_source_image_path()):
-                    with open(path, "w", encoding="utf-8") as fh:
-                        fh.write("x")
-                bar.clear_bar_menu_source()
-                self.assertFalse(os.path.exists(bar.bar_menu_source_path()))
-                self.assertFalse(os.path.exists(bar.bar_menu_source_image_path()))
-                bar.clear_bar_menu_source()  # already gone: no error
+    def test_menu_buttons_spawn_their_menus_directly(self):
+        src = Path(BAR_PY).read_text(encoding="utf-8")
+        for cmd in (
+            '[os.path.join(config_home(), "hypr", "launcher.sh"), "--anchor", "southwest"]',
+            '[os.path.join(config_home(), "hypr", "settings.sh"), "--anchor", "northwest"]',
+            '[os.path.join(config_home(), "hypr", "power.sh"), "--anchor", "northeast"]',
+            '[os.path.join(config_home(), "hypr", "calendar-panel.py")]',
+            '_spawn_detached(updates_click_cmd("bottom"))',
+        ):
+            self.assertIn(cmd, src)
 
-    def test_spawn_detached_passes_record_path_only_when_given(self):
+    def test_spawn_detached_does_not_pass_a_record_path(self):
         from unittest import mock
 
         with mock.patch.object(bar.subprocess, "Popen") as popen:
-            bar._spawn_detached(["settings.sh"], {bar.BAR_MENU_SOURCE_ENV: "/run/x/menu-source.json"})
-        self.assertEqual(
-            popen.call_args.kwargs["env"]["DEMIARCH_BAR_MENU_SOURCE"], "/run/x/menu-source.json"
-        )
-        with mock.patch.object(bar.subprocess, "Popen") as popen:
             bar._spawn_detached(["settings.sh"])
-        self.assertNotIn("DEMIARCH_BAR_MENU_SOURCE", popen.call_args.kwargs["env"])
-
-    def test_menu_buttons_record_before_opening(self):
-        src = Path(BAR_PY).read_text(encoding="utf-8")
-        for button in ("settings", "power", "apps", "audio", "network", "bluetooth", "calendar"):
-            self.assertIn(f'"{button}",', src)
-        self.assertGreaterEqual(src.count("self._open_bar_menu("), 9)
-        self.assertIn("pill.draw(cr)", src)
-        self.assertIn("surface.set_device_scale(scale, scale)", src)
+        env = popen.call_args.kwargs["env"]
+        self.assertNotIn("DEMIARCH_BAR_MENU_SOURCE", env)
 
 
 if __name__ == "__main__":
