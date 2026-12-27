@@ -1672,6 +1672,93 @@ def truncate_title(title, max_len=MAX_TASKBAR_TITLE_LEN):
     return text[: max(1, max_len - 1)] + "…"
 
 
+# Browser taskbar title cleanup (#449). A window counts as a browser when its class matches a
+# known browser or its title ends with a known browser suffix.
+BROWSER_CLASS_TOKENS = frozenset(
+    {
+        "brave",
+        "chrome",
+        "chromium",
+        "firefox",
+        "zen",
+        "librewolf",
+        "vivaldi",
+        "edge",
+        "opera",
+        "floorp",
+        "waterfox",
+        "thorium",
+        "mercury",
+        "firedragon",
+        "mullvad",
+        "epiphany",
+        "falkon",
+        "midori",
+        "qutebrowser",
+    }
+)
+# Longest names first so "Google Chrome" wins over "Chrome".
+BROWSER_SUFFIX_NAMES = (
+    "Brave Browser",
+    "Brave Origin",
+    "Brave",
+    "Google Chrome",
+    "Chrome",
+    "Chromium",
+    "Mozilla Firefox",
+    "Firefox Developer Edition",
+    "Firefox Nightly",
+    "Firefox",
+    "Zen Browser",
+    "Zen",
+    "LibreWolf",
+    "Vivaldi",
+    "Microsoft Edge",
+    "Edge",
+    "Opera GX",
+    "Opera",
+    "Floorp",
+    "Waterfox",
+    "Thorium",
+)
+# Trailing " - Brave", " — Mozilla Firefox", " – Chromium", optionally with a profile or
+# private-browsing note after the browser name (" - Google Chrome (Work)").
+BROWSER_SUFFIX_RE = re.compile(
+    r"\s+[-\u2010-\u2015\u2212]\s+(?:"
+    + "|".join(re.escape(name) for name in BROWSER_SUFFIX_NAMES)
+    + r")(?:\s+(?:Private Browsing|Incognito))?(?:\s+\([^()]*\))?\s*$",
+    re.IGNORECASE,
+)
+
+
+def is_browser_class(app_class):
+    """True when a Hyprland window class / app ID belongs to a known browser."""
+    tokens = [t for t in re.split(r"[^a-z0-9]+", str(app_class or "").lower()) if t]
+    return any(t in BROWSER_CLASS_TOKENS for t in tokens)
+
+
+def format_taskbar_title(title, app_class=""):
+    """Shorten a browser window title for its taskbar card (#449).
+
+    Browser titles lose their trailing browser suffix and everything from the first ": "
+    (colon followed by a space), so "https://example.com" and "localhost:8080" stay intact.
+    Non-browser titles are returned unchanged. If cleanup would leave nothing, the title
+    without its suffix (or the original title) is kept instead.
+    """
+    text = str(title or "").strip()
+    if not text:
+        return text
+    stripped = BROWSER_SUFFIX_RE.sub("", text).strip()
+    had_suffix = stripped != text
+    if not had_suffix and not is_browser_class(app_class):
+        return text
+    base = stripped if stripped else text
+    head = base.split(": ", 1)[0].strip()
+    if head:
+        return head
+    return base
+
+
 # Taskbar window card sizing (#387). Pixel chrome measured from the bar CSS:
 # .demiarch-ws-group padding 10px left/right + 2px start/end margins, inner spacing 4px,
 # .demiarch-card padding 0 10px, 16px icon + 4px box spacing before the label.
@@ -1687,6 +1774,8 @@ TASKBAR_CARD_MIN_OUTER_PX = 40.0
 TASKBAR_CARD_MIN_LABEL_PX = 28.0
 # Below this outer width a card with an icon drops its label (icon-only), as before.
 TASKBAR_ICON_ONLY_OUTER_PX = 72.0
+# Largest outer width of one taskbar card, even when the bar has room to spare (#449).
+TASKBAR_CARD_MAX_OUTER_PX = 320.0
 # Fallback side-pill widths before the left/right pills have a measurable size.
 TASKBAR_FALLBACK_LEFT_PX = 80.0
 TASKBAR_FALLBACK_RIGHT_PX = 600.0
@@ -1776,7 +1865,8 @@ def compute_taskbar_card_layout(
     avail = compute_taskbar_available_width(monitor_width, left_width, right_width)
     chrome = taskbar_chrome_width(counts)
     for_cards = max(0.0, avail - chrome)
-    naturals = [float(nat) for nat, _icon in flat]
+    # Cap each card's natural width so one long title cannot stretch across the bar (#449).
+    naturals = [min(float(nat), TASKBAR_CARD_MAX_OUTER_PX) for nat, _icon in flat]
     budgets = distribute_taskbar_card_widths(naturals, for_cards)
     icon_only = [
         bool(icon) and b < TASKBAR_ICON_ONLY_OUTER_PX and b < nat - 0.5
@@ -6065,10 +6155,11 @@ def run_bar_daemon():
                         pixbuf = self._resolve_app_icon_pixbuf(app_cls, 16)
                         if pixbuf is not None:
                             card_box.pack_start(Gtk.Image.new_from_pixbuf(pixbuf), False, False, 0)
-                        # Full title; _apply_taskbar_card_widths caps it in pixels.
-                        card_label_text = (
-                            client.get("title") or client.get("class") or addr
-                        ).strip()
+                        # Browser titles are shortened (#449); the hover preview keeps the full
+                        # title. _apply_taskbar_card_widths caps the label in pixels.
+                        card_label_text = format_taskbar_title(
+                            client.get("title") or client.get("class") or addr, app_cls
+                        ) or (client.get("class") or addr)
                         lbl = Gtk.Label(label=card_label_text)
                         lbl.set_ellipsize(3)
                         lbl_cap = TaskbarLabelCap(lbl)
