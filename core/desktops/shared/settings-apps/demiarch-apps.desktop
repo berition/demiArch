@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Apps
+GenericName=Settings
+Comment=Install optional apps and choose which ones are managed
+Icon=system-software-install
+Exec=bash -c "exec ~/.config/hypr/settings.sh launch apps"
+Keywords=settings;apps;install;manage;applications;optional;
+Categories=Settings;DesktopSettings;
+StartupNotify=false
+X-demiArch-Action=apps.sh
+X-demiArch-Order=37

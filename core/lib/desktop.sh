@@ -331,10 +331,37 @@ DEMIARCH_OPTIONAL_APPS="brave-origin grok-bot nautilus btop nvim spotify vesktop
 # shellcheck disable=SC2034  # used by install.sh and wizard.sh
 DEMIARCH_DEFAULT_OFF_APPS="grok-bot spotify vesktop steam"
 
+# desktop_local_skip_apps: SKIP_APPS from /etc/demiarch/local.conf, the apps the Apps manager
+# (#407) turned off or released from demiArch management after the install. Prints the value
+# and succeeds when local.conf has the key (an empty value means no app is turned off);
+# fails when there is no such key, so the installer's DEMIARCH_SKIP_APPS in state.conf counts.
+# Read as plain KEY=VALUE text, never sourced.
+desktop_local_skip_apps() {
+  local file line raw found=1
+  file=${DEMIARCH_LOCAL_CONF:-$DEMIARCH_DESTDIR/etc/demiarch/local.conf}
+  [[ -f $file && -r $file ]] || return 1
+  while IFS= read -r line || [[ -n $line ]]; do
+    line=${line%$'\r'}
+    line=${line#"${line%%[![:space:]]*}"}
+    [[ $line == export[[:space:]]* ]] && { line=${line#export}; line=${line#"${line%%[![:space:]]*}"}; }
+    [[ $line == SKIP_APPS=* ]] || continue
+    raw=${line#SKIP_APPS=}
+    raw=${raw#"${raw%%[![:space:]]*}"}
+    if [[ $raw == \"* ]]; then raw=${raw#\"}; raw=${raw%%\"*}
+    elif [[ $raw == \'* ]]; then raw=${raw#\'}; raw=${raw%%\'*}
+    else raw=${raw%%#*}; raw=${raw%"${raw##*[![:space:]]}"}
+    fi
+    found=0
+  done < "$file"
+  (( found == 0 )) || return 1
+  printf '%s' "$raw"
+}
+
 # desktop_skipped_apps: the optional apps turned off, one word each (unknown names ignored).
 desktop_skipped_apps() {
   local raw app out=()
   if [[ -v DEMIARCH_SKIP_APPS ]]; then raw=$DEMIARCH_SKIP_APPS
+  elif raw=$(desktop_local_skip_apps); then :
   else raw=$(state_get DEMIARCH_SKIP_APPS 2>/dev/null || true); fi
   raw=${raw//,/ }
   # The file manager used to be Thunar; an old choice to leave it out still counts.
