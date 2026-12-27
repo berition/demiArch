@@ -310,8 +310,11 @@ def _read_text(path):
         return "" if not os.path.exists(path) else None
 
 
-def _set_ini_keys(path, keys, section="Settings"):
-    """Set KEY=VALUE pairs in an ini-style file, keeping every other line."""
+def _set_ini_keys(path, keys, section="Settings", drop=()):
+    """Set KEY=VALUE pairs in an ini-style file, keeping every other line.
+
+    Keys named in drop are removed from that section (stale keys from earlier builds).
+    """
     text = _read_text(path)
     if text is None:
         raise CursorError(f"refusing to write through symlink or unreadable file: {path}")
@@ -332,6 +335,8 @@ def _set_ini_keys(path, keys, section="Settings"):
             continue
         if in_section and "=" in stripped and not stripped.startswith("#"):
             key = stripped.split("=", 1)[0].strip()
+            if key in drop:
+                continue
             if key in keys:
                 if key in pending:
                     out.append(f"{key}={pending.pop(key)}")
@@ -365,7 +370,11 @@ def apply_theme(environ=None):
     for gtk in ("gtk-3.0", "gtk-4.0"):
         path = os.path.join(cfg, gtk, "settings.ini")
         try:
-            _set_ini_keys(path, {"gtk-cursor-theme-name": theme, "gtk-cursor-size": str(size)})
+            _set_ini_keys(
+                path,
+                {"gtk-cursor-theme-name": theme, "gtk-cursor-theme-size": str(size)},
+                drop=("gtk-cursor-size",),
+            )
             result["written"].append(path)
         except (CursorError, OSError) as err:
             result["errors"].append(str(err))
@@ -848,8 +857,8 @@ def remove_theme(name, environ=None):
         raise CursorError(f"cursor theme not installed: {name}")
     state = read_state(environ)
     if state["theme"] == name and find_theme(name, environ) is None:
+        # reset_setting already reloads Hyprland when the override was removed.
         store.reset_setting(THEME_KEY, environ)
-        store.reload_hyprland(environ)
     apply_theme(environ)
     return removed
 
@@ -858,7 +867,8 @@ def remove_theme(name, environ=None):
 def run_gui():
     import demiarch_gtk as dg
 
-    dg.init("demiarch-cursor-settings")
+    # Default class org.demiarch.float, so utilities-float in rules.lua floats and centres it.
+    dg.init()
     from gi.repository import Gtk
 
     class CursorWindow:

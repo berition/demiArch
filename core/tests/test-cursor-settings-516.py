@@ -258,7 +258,7 @@ def main():
         gtk4 = os.path.join(env.cfg, "gtk-4.0", "settings.ini")
         text3 = open(gtk3, encoding="utf-8").read() if os.path.exists(gtk3) else ""
         text4 = open(gtk4, encoding="utf-8").read() if os.path.exists(gtk4) else ""
-        check("set theme: GTK 3 and GTK 4 settings.ini get the cursor theme and size", "gtk-cursor-theme-name=Mine" in text3 and "gtk-cursor-theme-name=Mine" in text4 and "gtk-cursor-size=24" in text4, text3 + text4)
+        check("set theme: GTK 3 and GTK 4 settings.ini get the cursor theme and size", "gtk-cursor-theme-name=Mine" in text3 and "gtk-cursor-theme-name=Mine" in text4 and "gtk-cursor-theme-size=24" in text4 and "gtk-cursor-size=" not in text3 + text4, text3 + text4)
         idx = os.path.join(env.home, ".icons", "default", "index.theme")
         check("set theme: ~/.icons/default/index.theme inherits the theme", os.path.exists(idx) and "Inherits=Mine" in open(idx, encoding="utf-8").read())
         envd = os.path.join(env.cfg, "environment.d", "90-demiarch-cursor.conf")
@@ -271,7 +271,7 @@ def main():
             "set theme-size 48: saved and written as hl.env size lines",
             res.returncode == 0 and env.overrides().get("demiarch:cursor:theme_size") == 48
             and 'hl.env("XCURSOR_SIZE", "48")' in env.lua() and 'hl.env("HYPRCURSOR_SIZE", "48")' in env.lua()
-            and "gtk-cursor-size=48" in open(gtk3, encoding="utf-8").read(),
+            and "gtk-cursor-theme-size=48" in open(gtk3, encoding="utf-8").read(),
             res.stderr,
         )
         res = env.run("set", "theme", "DoesNotExist")
@@ -565,7 +565,13 @@ def main():
 
         # ── wiring ──
         autostart = open(os.path.join(HYPR_DIR, "autostart.lua"), encoding="utf-8").read()
-        check("autostart.lua: applies the saved cursor theme at login after the Adwaita defaults", 'cursor.sh apply' in autostart and autostart.index("cursor-size 24") < autostart.index("cursor.sh apply"))
+        check(
+            "autostart.lua: cursor.sh apply is the only login cursor writer (no racing Adwaita defaults)",
+            "cursor.sh apply" in autostart
+            and "gsettings set org.gnome.desktop.interface cursor-theme" not in autostart
+            and "gsettings set org.gnome.desktop.interface cursor-size" not in autostart,
+        )
+        qa_checks(env)
         for mode in ("floating", "tiling"):
             text = open(os.path.join(CORE_DIR, "desktops", mode, "profile.conf"), encoding="utf-8").read()
             check(f"profile ({mode}): cursor.sh and cursor-settings.py are linked", "shared/hypr/cursor.sh:hypr/cursor.sh" in text and "shared/hypr/cursor-settings.py:hypr/cursor-settings.py" in text)
@@ -579,6 +585,103 @@ def main():
         env.cleanup()
     print(f"\n{passed} passed, {failed} failed")
     return 1 if failed else 0
+
+
+def qa_checks(env):
+    """Live-QA follow-ups for #516: GTK key cleanup, float class, dark styling, Advanced sync,
+    and a single Hyprland reload when removing the chosen theme."""
+    # Stale gtk-cursor-size from the earlier build is removed, other keys and sections stay.
+    stale = (
+        "[Settings]\n"
+        "gtk-theme-name=Adwaita-dark\n"
+        "gtk-cursor-size=24\n"
+        "gtk-cursor-theme-name=Old\n"
+        "\n[Other]\n"
+        "gtk-cursor-size=99\n"
+    )
+    for gtk in ("gtk-3.0", "gtk-4.0"):
+        d = os.path.join(env.cfg, gtk)
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, "settings.ini"), "w", encoding="utf-8") as fh:
+            fh.write(stale)
+    res = env.run("apply")
+    texts = []
+    for gtk in ("gtk-3.0", "gtk-4.0"):
+        with open(os.path.join(env.cfg, gtk, "settings.ini"), encoding="utf-8") as fh:
+            texts.append(fh.read())
+    settings_sections = [t.split("[Other]")[0] for t in texts]
+    check(
+        "apply: writes gtk-cursor-theme-size and removes stale gtk-cursor-size from [Settings]",
+        res.returncode == 0
+        and all("gtk-cursor-theme-size=" in t for t in settings_sections)
+        and all("gtk-cursor-size" not in t for t in settings_sections)
+        and all("gtk-theme-name=Adwaita-dark" in t for t in texts)
+        and all("[Other]\ngtk-cursor-size=99" in t for t in texts),
+        repr(texts) + res.stderr,
+    )
+    src = open(os.path.join(HYPR_DIR, "cursor-settings.py"), encoding="utf-8").read()
+    cursor_sh = open(CURSOR_SH, encoding="utf-8").read()
+    check("gtk-cursor-size is not written by cursor-settings.py or cursor.sh",
+          '"gtk-cursor-size":' not in src and "gtk-cursor-size" not in cursor_sh)
+
+    # Window class: same default as the other settings apps, floated by utilities-float.
+    check("Cursor settings uses the default dg.init() class like the other settings apps",
+          "\n    dg.init()\n" in src and 'dg.init("demiarch-cursor-settings")' not in src)
+    rules = open(os.path.join(HYPR_DIR, "rules.lua"), encoding="utf-8").read()
+    util = rules.split('name = "utilities-float"', 1)[1].split("})", 1)[0]
+    check("rules.lua: utilities-float floats and centres org.demiarch.float",
+          "org.demiarch.float" in util and "float = true" in util and "center = true" in util)
+
+    # Dark styling for lists and spin buttons in the shared settings CSS.
+    gtk_src = open(os.path.join(HYPR_DIR, "demiarch_gtk.py"), encoding="utf-8").read()
+    check("demiarch_gtk CSS styles settings lists and spin buttons",
+          ".demiarch-settings list" in gtk_src and ".demiarch-settings spinbutton" in gtk_src)
+
+    # Advanced -> Cursor sync.
+    make_xcursor(os.path.join(env.icons, "Adv"))
+    gtk3 = os.path.join(env.cfg, "gtk-3.0", "settings.ini")
+    envd = os.path.join(env.cfg, "environment.d", "90-demiarch-cursor.conf")
+
+    def gtk3_text():
+        return open(gtk3, encoding="utf-8").read() if os.path.exists(gtk3) else ""
+
+    def envd_text():
+        return open(envd, encoding="utf-8").read() if os.path.exists(envd) else ""
+
+    res = env.store_run("set", "demiarch:cursor:theme", "Adv")
+    check("Advanced set demiarch:cursor:theme re-applies GTK settings.ini and environment.d",
+          res.returncode == 0 and "gtk-cursor-theme-name=Adv" in gtk3_text() and "XCURSOR_THEME=Adv" in envd_text(),
+          res.stderr + gtk3_text() + envd_text())
+    res = env.store_run("set", "demiarch:cursor:theme_size", "40")
+    check("Advanced set demiarch:cursor:theme_size re-applies the GTK cursor size",
+          res.returncode == 0 and "gtk-cursor-theme-size=40" in gtk3_text() and "XCURSOR_SIZE=40" in envd_text(),
+          res.stderr + gtk3_text())
+    res = env.store_run("set", "demiarch:cursor:theme", "Adv", "--dry-run")
+    res = env.store_run("reset", "demiarch:cursor:theme")
+    check("Advanced reset demiarch:cursor:theme re-applies the default theme",
+          res.returncode == 0 and "gtk-cursor-theme-name=Adwaita" in gtk3_text() and "XCURSOR_THEME=Adwaita" in envd_text(),
+          res.stderr + gtk3_text() + envd_text())
+    env.store_run("set", "demiarch:cursor:theme", "Adv")
+    env.store_run("set", "demiarch:cursor:theme_size", "44")
+    res = env.store_run("reset", "--category", "cursor")
+    check("Advanced reset --category cursor re-applies the default theme and size",
+          res.returncode == 0 and "gtk-cursor-theme-name=Adwaita" in gtk3_text() and "gtk-cursor-theme-size=24" in gtk3_text(),
+          res.stderr + gtk3_text())
+    env.store_run("set", "demiarch:cursor:theme", "Adv")
+    res = env.store_run("reset")
+    check("Advanced reset (all) re-applies the default theme",
+          res.returncode == 0 and "gtk-cursor-theme-name=Adwaita" in gtk3_text(), res.stderr + gtk3_text())
+
+    # Removing the chosen theme reloads Hyprland once.
+    make_xcursor(os.path.join(env.icons, "Gone"))
+    env.run("set", "theme", "Gone")
+    if os.path.exists(env.log):
+        os.remove(env.log)
+    res = env.run("remove", "Gone", live=True)
+    reloads = env.calls().count("hyprctl reload")
+    check("remove: chosen theme falls back and reloads Hyprland once",
+          res.returncode == 0 and status(env).get("theme") == "Adwaita" and reloads == 1,
+          f"reloads={reloads} " + res.stderr)
 
 
 def _kind(widget, Gtk):
@@ -634,6 +737,7 @@ def gui_check(env):
         mod = importlib.util.module_from_spec(spec)
         loader.exec_module(mod)
         import demiarch_gtk as dg
+        from gi.repository import GLib
 
         dg.init("demiarch-cursor-settings-test")
         from gi.repository import Gtk
@@ -648,6 +752,27 @@ def gui_check(env):
             return
         win = windows[0]
         check("GTK3 window: title is Cursor", win.get_title() == "Cursor", str(win.get_title()))
+        check("GTK3 window: app id / WM_CLASS is org.demiarch.float", GLib.get_prgname() == "org.demiarch.float", str(GLib.get_prgname()))
+        lists, spin_widgets = [], []
+
+        def find_lists(widget):
+            if isinstance(widget, Gtk.ListBox):
+                lists.append(widget)
+            if isinstance(widget, Gtk.SpinButton):
+                spin_widgets.append(widget)
+            if isinstance(widget, Gtk.Container):
+                for c in widget.get_children():
+                    find_lists(c)
+
+        find_lists(win)
+        dark = all(
+            w.get_style_context().get_background_color(Gtk.StateFlags.NORMAL).alpha == 0
+            or w.get_style_context().get_background_color(Gtk.StateFlags.NORMAL).red < 0.3
+            for w in lists
+        )
+        spin_dark = all(w.get_style_context().get_background_color(Gtk.StateFlags.NORMAL).red < 0.3 for w in spin_widgets)
+        check("GTK3 window: theme list and spin buttons have a dark background", bool(lists) and dark and spin_dark,
+              str([(type(w).__name__, w.get_style_context().get_background_color(Gtk.StateFlags.NORMAL).to_string()) for w in lists + spin_widgets]))
         cards = []
         switches = []
         spins = []

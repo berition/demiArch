@@ -133,6 +133,27 @@ window.demiarch-settings {{
 }}
 .demiarch-status.error {{ color: {urgent}; border-top-color: {urgent}; }}
 .demiarch-empty {{ color: {muted}; font-size: 13pt; }}
+/* Lists, rows and number/text entries follow the dark cards instead of the GTK theme's
+   own (often light) background, e.g. the Cursor theme list and its spin buttons. */
+.demiarch-settings list, .demiarch-settings list row {{
+  background-color: transparent;
+  background-image: none;
+  color: {text};
+}}
+.demiarch-settings list row:hover {{ background-color: alpha({primary}, 0.08); }}
+.demiarch-settings entry, .demiarch-settings spinbutton {{
+  background-color: {surface};
+  background-image: none;
+  color: {text};
+  border: 1px solid alpha({primary}, 0.40);
+  border-radius: 7px;
+}}
+.demiarch-settings spinbutton button {{
+  background-color: transparent;
+  background-image: none;
+  border-color: transparent;
+  color: {text};
+}}
 .demiarch-settings scrolledwindow, .demiarch-settings viewport, .demiarch-settings flowbox,
 .demiarch-settings flowboxchild {{ background-color: transparent; }}
 .demiarch-settings flowboxchild {{ padding: 4px; border-radius: 10px; }}
