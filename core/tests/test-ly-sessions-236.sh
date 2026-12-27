@@ -223,6 +223,41 @@ dry_run_changes_nothing() {
   [[ -f $(sessions)/hyprland.desktop ]]
 }
 
+# ─────────────────────────────────────────────────────────────────────── password focus (#445) ──
+# ly focuses the field named by default_input. Before anyone has logged in, ly lists root first,
+# so the desktop account is pre-selected through /etc/ly/save.txt (only its index line, so ly
+# keeps its own default session).
+password_focus_on_fresh_install() {
+  fresh_machine
+  # passwd order: root, daemon, alex -> alex is index 1
+  printf 'root:x:0:0::/root:/bin/bash\ndaemon:x:1:1::/:/usr/bin/nologin\nalex:x:1000:1000::%s:/bin/bash\n' \
+    "$FAKE/home/alex" > "$FAKE/passwd"
+  run_tool install --profile floating --yes || { cat "$FAKE/out"; return 1; }
+  grep -qx 'default_input = password' "$(ly_config)" || return 1
+  ! grep -qx 'default_input = login' "$(ly_config)" || return 1
+  [[ $(cat "$FAKE/root/etc/ly/save.txt") == 1 ]] || return 1
+  [[ $(wc -l < "$FAKE/root/etc/ly/save.txt") == 1 ]]
+}
+
+converge_keeps_existing_save() {
+  fresh_machine
+  mkdir -p "$FAKE/root/etc/ly"
+  printf '0\nroot:0\nalex:1\n' > "$FAKE/root/etc/ly/save.txt"
+  run_tool converge || { cat "$FAKE/out"; return 1; }
+  [[ $(cat "$FAKE/root/etc/ly/save.txt") == $'0\nroot:0\nalex:1' ]] || return 1
+  grep -qx 'default_input = password' "$(ly_config)" || return 1
+  rm "$FAKE/root/etc/ly/save.txt"
+  printf '[save]\nuser = alex\n' > "$FAKE/root/etc/ly/save.ini"
+  run_tool converge || return 1
+  [[ ! -e $FAKE/root/etc/ly/save.txt ]]
+}
+
+dry_run_writes_no_save() {
+  fresh_machine
+  run_tool converge --dry-run || { cat "$FAKE/out"; return 1; }
+  [[ ! -e $FAKE/root/etc/ly/save.txt ]]
+}
+
 check "fresh install: ly config and a sessions folder with only demiArch's Hyprland" \
   fresh_install_sets_up_ly
 check "fresh converge: ly config and a sessions folder with only demiArch's Hyprland" \
@@ -237,6 +272,11 @@ check "converge replaces a link in place of the managed folder" converge_replace
 check "running converge or install again changes nothing and duplicates no keys" \
   second_run_changes_nothing
 check "dry run reports the sessions folder and changes nothing" dry_run_changes_nothing
+
+check "fresh install: ly focuses the password field and pre-selects the desktop account" \
+  password_focus_on_fresh_install
+check "converge leaves an existing ly save.txt or save.ini alone" converge_keeps_existing_save
+check "dry run writes no ly save.txt" dry_run_writes_no_save
 
 echo "$passed passed, $failed failed"
 (( failed == 0 ))
