@@ -44,6 +44,7 @@ standalone=(
   test-app-launcher
   test-config-errors
   test-demiarch-bar-278
+  test-displays-popup-426
   test-demiarch-bar-startup
   test-gtk-updater
   test-hyprland-default-wallpaper-391

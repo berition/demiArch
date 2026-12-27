@@ -139,6 +139,18 @@ hl.window_rule({
   size = { "monitor_w*0.45", "monitor_h*0.55" },
   tag = "+no-place",
 })
+-- The Displays "Keep these display settings?" popup is a GTK3 dialog in the Displays process,
+-- so its class is org.demiarch.float and GTK3 does not mark it modal (no xdg_dialog_v1).
+-- utilities-float above would stretch it to 45% x 55% of the monitor. Match it by title after
+-- that rule and keep it at its own compact size, floating and centred.
+hl.window_rule({
+  name = "displays-confirm-popup",
+  match = { class = "^(org.demiarch.float|demiarch-float)$", title = "^Keep these display settings[?]$" },
+  float = true,
+  center = true,
+  size = { 420, 160 },
+  tag = "+no-place",
+})
 -- Native GTK3 updater window: floats centered cleanly without cascading.
 hl.window_rule({
   name = "demiarch-updater",
