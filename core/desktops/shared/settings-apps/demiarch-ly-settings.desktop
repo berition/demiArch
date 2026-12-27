@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Login Screen
+GenericName=Settings
+Comment=Change the ly login screen background, colors, clocks and layout
+Icon=system-lock-screen
+Exec=bash -c "exec ~/.config/hypr/settings.sh launch ly-settings"
+Keywords=settings;login;ly;display manager;greeter;background;gradient;purple;
+Categories=Settings;DesktopSettings;
+StartupNotify=false
+X-demiArch-Action=ly-settings.sh
+X-demiArch-Order=41

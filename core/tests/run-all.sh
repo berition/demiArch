@@ -66,6 +66,7 @@ standalone=(
   test-limine-labels-recovery-395
   test-lua55-for-loop-const
   test-ly-sessions-236
+  test-ly-settings-140
   test-magic-lamp-279
   test-native-gtk-menus
   test-noconfirm-229

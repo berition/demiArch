@@ -917,6 +917,44 @@ desktop_cursor_setup() {
   return 0
 }
 
+# desktop_ly_config SRC DEST: install the default ly config SRC at DEST, with the settings
+# saved by ly-settings.sh (DEST.demiarch-overrides) applied on top. Without saved settings it
+# is managed_file. A symlink in place of the saved settings is ignored.
+desktop_ly_config() {
+  local src=$1 dest=$2 overrides=$2.demiarch-overrides tmp line key value
+  if [[ -L $overrides || ! -f $overrides ]]; then
+    managed_file "$src" "$dest" 644
+    return
+  fi
+  tmp=$(mktemp "${TMPDIR:-/tmp}/demiarch-ly.XXXXXX")
+  cp "$src" "$tmp"
+  while IFS= read -r line || [[ -n $line ]]; do
+    [[ $line =~ ^[[:space:]]*# || $line != *=* ]] && continue
+    key=${line%%=*}
+    key=${key//[[:space:]]/}
+    value=${line#*=}
+    value=${value#"${value%%[![:space:]]*}"}
+    case $key in
+      animation|animation_frame_delay|animation_timeout_sec|bg|fg|border_fg|error_bg|error_fg|\
+      colormix_col1|colormix_col2|colormix_col3|default_input|clock|bigclock|bigclock_12hr|\
+      bigclock_seconds|hide_borders|hide_key_hints|blank_box) ;;
+      *) continue ;;
+    esac
+    if grep -qE "^[[:space:]]*${key}[[:space:]]*=" "$tmp"; then
+      # The value comes through the environment and is joined literally, so &, \ and
+      # other characters in it (clock formats) are kept as they are.
+      LY_OVERRIDE_KEY="$key" LY_OVERRIDE_VAL="$value" awk '
+        !done && $0 !~ /^[[:space:]]*#/ && $0 ~ "^[[:space:]]*" ENVIRON["LY_OVERRIDE_KEY"] "[[:space:]]*=" {
+          print substr($0, 1, index($0, "=")) " " ENVIRON["LY_OVERRIDE_VAL"]; done=1; next }
+        { print }' "$tmp" > "$tmp.new" && mv "$tmp.new" "$tmp"
+    else
+      printf "%s = %s\n" "$key" "$value" >> "$tmp"
+    fi
+  done < "$overrides"
+  managed_file "$tmp" "$dest" 644
+  rm -f "$tmp" "$tmp.new"
+}
+
 # desktop_ly_setup: a TUI login that offers the Hyprland session.
 # Arch's ly package ships ly@.service. Upstream and the ArchWiki enable it on tty2 and
 # disable getty@tty2.service, because both would otherwise own that TTY. Sessions in
@@ -925,8 +963,10 @@ desktop_cursor_setup() {
 desktop_ly_setup() {
   local src=$DEMIARCH_ROOT/packages/ly/config.ini
   [[ -f $src ]] || die "missing the default ly config: $src"
-  # The violet colormix login, in the wallpaper palette.
-  managed_file "$src" "$DEMIARCH_DESTDIR/etc/ly/config.ini" 644
+  # The soft dA purple gradient login (#140), in the wallpaper palette. Settings changed with
+  # the Login Screen settings are kept in config.ini.demiarch-overrides and applied again here,
+  # so converge does not undo them.
+  desktop_ly_config "$src" "$DEMIARCH_DESTDIR/etc/ly/config.ini"
   desktop_ly_sessions
   desktop_ly_first_user
   # ly@tty2.service already Conflicts= with getty on the same TTY; disabling getty avoids a
