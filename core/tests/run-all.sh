@@ -58,6 +58,7 @@ standalone=(
   test-vesktop-theme-422
   test-updater-click-410
   test-updater-channel-401
+  test-updater-auto-auth-477
   test-updater-restart-banner-389
   test-installer-channel-200
   test-limine-labels-recovery-395

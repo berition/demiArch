@@ -1910,6 +1910,10 @@ class UpdaterWindow:
         self.auth_active = False
         self.auth_attempt = 0
         self._auth_respond = None
+        self._auth_for_auto_update = False
+        # True while the Automatic updates inline prompt owns _hold_open (#477).
+        self._auto_update_hold_open = False
+        self.auto_askpass_server = None
         self.pre_update_status = None
         self.applied_transition = None
         self.post_notices = None
@@ -2121,6 +2125,7 @@ class UpdaterWindow:
         actions.pack_start(self.update_btn, False, False, 0)
         box.pack_start(actions, False, False, 0)
 
+        self.initial_box = box
         self.stack.add_named(box, "initial")
 
     def _sync_auto_update_switch(self):
@@ -2139,7 +2144,7 @@ class UpdaterWindow:
             return False
         if self.auto_update_busy:
             return True
-        if self.channel_busy:
+        if self.channel_busy or self.auth_active or self.state != "initial":
             return True
         want = "on" if state else "off"
         self.auto_update_busy = True
@@ -2147,8 +2152,17 @@ class UpdaterWindow:
         self.auto_update_switch.set_sensitive(False)
         env = dict(os.environ)
         created_askpass = False
+        # Ask for the sudo password inline in this window, the same way a normal
+        # update does (#477), instead of opening the separate --askpass dialog.
         if not env.get("SUDO_ASKPASS"):
-            self.auto_askpass_wrapper = create_askpass_wrapper(__file__, env)
+            self.auto_askpass_server = AskpassIpcServer(
+                lambda prompt, respond: self.GLib.idle_add(
+                    self._show_auto_update_auth, prompt, respond
+                )
+            )
+            self.auto_askpass_wrapper = create_askpass_wrapper(
+                __file__, env, ipc_socket=self.auto_askpass_server.socket_path
+            )
             env["SUDO_ASKPASS"] = self.auto_askpass_wrapper
             created_askpass = True
 
@@ -2171,11 +2185,28 @@ class UpdaterWindow:
         threading.Thread(target=worker, daemon=True).start()
         return False
 
+    def _close_auto_askpass(self):
+        server = getattr(self, "auto_askpass_server", None)
+        if server is not None:
+            server.close()
+            self.auto_askpass_server = None
+
     def _finish_auto_update_switch(self, want, rc, err, created_askpass):
         if created_askpass:
+            self._close_auto_askpass()
             cleanup_askpass_wrapper(getattr(self, "auto_askpass_wrapper", None))
             self.auto_askpass_wrapper = None
+        if getattr(self, "_auth_for_auto_update", False):
+            self._auth_for_auto_update = False
+            self._hide_inline_auth()
+            self.auth_attempt = 0
+            if self.state == "initial":
+                self._set_pill("Ready")
         self.auto_update_busy = False
+        if self._auto_update_hold_open:
+            self._auto_update_hold_open = False
+            if self.state != "running":
+                self._hold_open = False
         self._sync_hold_open()
         self.auto_update_switch.set_sensitive(True)
         status = self._sync_auto_update_switch()
@@ -2453,6 +2484,7 @@ class UpdaterWindow:
         self.completion_actions.pack_start(self.reboot_btn, False, False, 0)
         box.pack_start(self.completion_actions, False, False, 0)
 
+        self.active_box = box
         self.stack.add_named(box, "active")
 
     def _populate_initial_status(self, data):
@@ -2645,6 +2677,42 @@ class UpdaterWindow:
         self.reboot_btn.set_no_show_all(not self.needs_reboot)
         self.reboot_btn.set_visible(self.needs_reboot)
 
+    def _place_auth_box(self, where):
+        """Keep the one inline password card on the page that is showing.
+
+        It lives under the progress card on the active page for an update. While an
+        Automatic updates toggle waits for the password (#477), it moves under the
+        Automatic updates card on the initial page, then goes back.
+        """
+        parent = self.auth_box.get_parent()
+        if where == "initial":
+            target, anchor = self.initial_box, self.auto_update_card
+        else:
+            target, anchor = self.active_box, self.progress_box
+        if parent is not target:
+            if parent is not None:
+                parent.remove(self.auth_box)
+            target.pack_start(self.auth_box, False, False, 0)
+        children = target.get_children()
+        # The window may already be destroyed (closed while the prompt was open);
+        # then there is nothing left to order.
+        if anchor in children and self.auth_box in children:
+            target.reorder_child(self.auth_box, children.index(anchor) + 1)
+
+    def _show_auto_update_auth(self, prompt_text, respond_fn):
+        """Inline password prompt for an Automatic updates toggle (#477)."""
+        if self._closed or not self.auto_update_busy:
+            respond_fn(False, "")
+            return False
+        self._auth_for_auto_update = True
+        # Remember whether this prompt is the one that takes the hold, so the
+        # toggle can release it afterwards without dropping a hold an update set.
+        if not self._hold_open:
+            self._auto_update_hold_open = True
+        self._place_auth_box("initial")
+        msg = (prompt_text or "").strip() or "Enter your password to change automatic updates:"
+        return self._show_inline_auth(msg, respond_fn)
+
     def _show_inline_auth(self, prompt_text, respond_fn):
         """Show the embedded administrator password prompt inside the updater window."""
         self.auth_active = True
@@ -2685,6 +2753,11 @@ class UpdaterWindow:
         self.auth_error_label.set_no_show_all(True)
         self.auth_box.set_visible(False)
         self.auth_box.set_no_show_all(True)
+        # Between a wrong password and sudo's next prompt the card stays on the
+        # initial page; it goes back to the update page once the toggle is done.
+        if not getattr(self, "_auth_for_auto_update", False) or not self.auto_update_busy:
+            self._auth_for_auto_update = False
+            self._place_auth_box("active")
         self._sync_window_geometry()
 
     def _submit_inline_auth(self):
@@ -2699,9 +2772,10 @@ class UpdaterWindow:
             self.auth_entry.grab_focus()
             return
         respond = self._auth_respond
+        auto = getattr(self, "_auth_for_auto_update", False)
         self._hide_inline_auth()
         self.stage_label.set_text("Authenticating…")
-        self._set_pill("Updating…")
+        self._set_pill("Authenticating…" if auto else "Updating…")
         if respond is not None:
             respond(True, pw)
 
@@ -3292,6 +3366,9 @@ class UpdaterWindow:
         if self.askpass_server is not None:
             self.askpass_server.close()
             self.askpass_server = None
+        # Closing while an Automatic updates toggle waits for the password cancels
+        # that prompt, so the background command does not sit waiting (#477).
+        self._close_auto_askpass()
         cleanup_askpass_wrapper(self.askpass_wrapper)
         self.askpass_wrapper = None
         cleanup_notify_shim(self.notify_shim_dir)
