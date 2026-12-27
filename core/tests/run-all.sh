@@ -85,6 +85,7 @@ standalone=(
   test-apps-manager-478
   test-updater-running-kernel-393
   test-welcome-notification-398
+  test-cursor-theme-507
   test-test-runners
   test-update-confirm-207
 )

@@ -32,7 +32,8 @@ hl.on("hyprland.start", function()
   hl.exec_cmd("gsettings set org.gnome.desktop.interface color-scheme prefer-dark")
   hl.exec_cmd("gsettings set org.gnome.desktop.interface gtk-theme Adwaita-dark")
   -- GTK programs use the same cursor as Hyprland (see visuals.lua).
-  hl.exec_cmd([[sh -c 'theme=Adwaita; [ -f "$HOME/.local/share/icons/GoogleDot-Black/index.theme" ] && theme=GoogleDot-Black; gsettings set org.gnome.desktop.interface cursor-theme "$theme"; gsettings set org.gnome.desktop.interface cursor-size 24']])
+  hl.exec_cmd("gsettings set org.gnome.desktop.interface cursor-theme Adwaita")
+  hl.exec_cmd("gsettings set org.gnome.desktop.interface cursor-size 24")
   hl.exec_cmd("hyprpolkitagent")
   -- swaync with the saved notification position (#287, notifications.sh).
   hl.exec_cmd(home .. "/.config/hypr/notifications.sh start")
