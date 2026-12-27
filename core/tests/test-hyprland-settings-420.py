@@ -297,6 +297,11 @@ def pump():
         Gtk.main_iteration()
 pump()
 
+# #500: the window title is the user-facing label "Advanced", not the compositor name
+assert ctrl.win.get_title() == "Advanced", f"window title is {{ctrl.win.get_title()!r}}"
+header_bar = ctrl.win.get_titlebar()
+assert header_bar.get_title() == "Advanced", f"header title is {{header_bar.get_title()!r}}"
+
 assert len(ctrl.cat_rows) == 22, f"expected 22 categories, got {{len(ctrl.cat_rows)}}"
 
 # Check UI proximity rule: every rendered card starts with a header box + separator
@@ -339,18 +344,27 @@ print("GUI_OK")
             cmd = ["xvfb-run", "-a", *cmd]
         res = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=30)
         check(
-            "gui headless (xvfb-run): GTK3 window, 22 categories, search, apply, modified filter, reset, card header rule",
+            "gui headless (xvfb-run): GTK3 window titled Advanced, 22 categories, search, apply, modified filter, reset, card header rule",
             res.returncode == 0 and "GUI_OK" in res.stdout,
             (res.stderr or res.stdout).strip()[-400:],
         )
 
 
-def test_wiring():
+def test_wiring(mod):
     # Desktop file validity & #252 rules
     if shutil.which("desktop-file-validate"):
         r_dfv = subprocess.run(["desktop-file-validate", DESKTOP_FILE], capture_output=True, text=True)
         check("wiring: demiarch-hyprland.desktop passes desktop-file-validate", r_dfv.returncode == 0, r_dfv.stderr)
     df_txt = open(DESKTOP_FILE, "r", encoding="utf-8").read()
+    df_lines = df_txt.splitlines()
+    check(
+        "#500: desktop entry Name=Advanced, filename demiarch-hyprland.desktop and Keywords keep hyprland",
+        "Name=Advanced" in df_lines
+        and "Name=Hyprland" not in df_lines
+        and os.path.basename(DESKTOP_FILE) == "demiarch-hyprland.desktop"
+        and any(line.startswith("Keywords=") and "hyprland" in line.split("=", 1)[1].split(";") for line in df_lines)
+        and "Exec=bash -c \"exec ~/.config/hypr/settings.sh launch hyprland\"" in df_lines,
+    )
     check(
         "wiring: desktop entry has GenericName=Settings, action=hyprland-settings.sh, no demiarch in Comment/Keywords",
         "GenericName=Settings" in df_txt
@@ -384,6 +398,23 @@ def test_wiring():
     r_list = subprocess.run(["bash", os.path.join(HYPR_DIR, "settings.sh"), "list"], capture_output=True, text=True)
     ids = [line.split("\t")[0] for line in r_list.stdout.splitlines() if line]
     check("wiring: settings.sh list includes hyprland", "hyprland" in ids, str(ids))
+    hub_rows = [line.split("\t") for line in r_list.stdout.splitlines() if line.startswith("hyprland\t")]
+    check(
+        "#500: Settings Hub lists the hyprland entry as Advanced while its id stays hyprland",
+        len(hub_rows) == 1 and hub_rows[0][0] == "hyprland" and hub_rows[0][1] == "Advanced",
+        str(hub_rows),
+    )
+    check(
+        "#500: internal script names hyprland-settings.py/.sh and schema are unchanged",
+        all(os.path.isfile(pth) for pth in (SCRIPT_PY, SCRIPT_SH, SCHEMA_JSON)),
+    )
+    lua_txt = mod.render_lua_overrides({"general:border_size": 4})
+    check(
+        "#500: generated Lua header points to Settings -> Advanced",
+        "-- edit via Settings -> Advanced or hyprland-settings.sh." in lua_txt
+        and "Settings -> Hyprland" not in lua_txt,
+        lua_txt.splitlines()[:3],
+    )
 
 
 
@@ -669,7 +700,7 @@ def main():
     test_persistence_symlinks_and_hyprctl(mod)
     test_gui_headless()
     test_descriptions_colors_corrupt_json_and_reset_refresh(mod)
-    test_wiring()
+    test_wiring(mod)
     test_deprecated_special_scale_factor_removed(mod)
     print(f"Passed: {passed}, Failed: {failed}, Total: {passed + failed}")
     return 0 if failed == 0 else 1
