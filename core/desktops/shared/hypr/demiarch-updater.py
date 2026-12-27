@@ -3209,16 +3209,36 @@ class UpdaterWindow:
         self._hold_open = bool(hold)
         self._sync_hold_open()
 
+    def _backdrop_should_hide(self):
+        """True when the fullscreen backdrop must be unmapped.
+
+        The backdrop sits on the TOP layer, above normal windows, so it is hidden
+        while an update, inline auth, or a channel / auto-update save can show a
+        separate askpass window. The channel dropdown is an xdg_popup of the
+        updater, so the backdrop stays mapped while only that popup is open and
+        the background blur from the backdrop layer rule stays in place (#452).
+        """
+        return bool(
+            getattr(self, "_hold_open", False)
+            or getattr(self, "channel_busy", False)
+            or getattr(self, "auto_update_busy", False)
+            or self.state == "running"
+            or self.auth_active
+        )
+
+    def _sync_backdrop(self):
+        if self._backdrop is None:
+            return
+        if self._backdrop_should_hide():
+            self._backdrop.hide()
+        else:
+            self._backdrop.show()
+
     def _sync_hold_open(self):
         """Apply the effective hold to a pending focus-out close and the backdrop."""
-        held = self.hold_open
-        if held:
+        if self.hold_open:
             self._cancel_focus_out_timer()
-        if self._backdrop is not None:
-            if held or self.state == "running" or self.auth_active:
-                self._backdrop.hide()
-            else:
-                self._backdrop.show()
+        self._sync_backdrop()
 
     def _on_outside_click(self):
         if self.hold_open or self.state == "running" or self.auth_active:
@@ -3319,10 +3339,7 @@ class UpdaterWindow:
         if self.anchor != "center" and self._using_layer_shell:
             if self._backdrop is None:
                 self._backdrop = self._create_backdrop()
-            if not self.hold_open and self.state != "running" and not self.auth_active:
-                self._backdrop.show()
-            else:
-                self._backdrop.hide()
+            self._sync_backdrop()
         self._sync_window_geometry()
         if self.auth_active:
             self.auth_entry.grab_focus()
