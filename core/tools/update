@@ -835,16 +835,125 @@ Log out when you are ready: choose Log out here, or Super+Escape, then Log out."
   return 0
 }
 
+# banner_columns: set BANNER_COLS to the width of the terminal the banner is printed to, or to
+# nothing when the output is not a terminal and COLUMNS is unset (piped output, as in the GTK
+# updater's log). A COLUMNS value that is not a positive number is ignored. On a terminal, the
+# size comes from COLUMNS when it is usable, else from stty, else 80. The result goes in a
+# variable, not stdout, so the terminal check is not fooled by a command substitution.
+banner_columns() {
+  local size cols=''
+  BANNER_COLS=''
+  if [[ ${COLUMNS:-} =~ ^[0-9]+$ ]] && (( 10#$COLUMNS > 0 )); then
+    BANNER_COLS=$(( 10#$COLUMNS ))
+    return 0
+  fi
+  [[ -t 1 ]] || return 0
+  size=$(stty size <&1 2>/dev/null) || size=''
+  [[ -n $size ]] || size=$(stty size < /dev/tty 2>/dev/null) || size=''
+  cols=${size##* }
+  if [[ $cols =~ ^[0-9]+$ ]] && (( 10#$cols > 0 )); then
+    BANNER_COLS=$(( 10#$cols ))
+  else
+    BANNER_COLS=80
+  fi
+}
+
+# banner_wrap TEXT WIDTH: print TEXT split into lines of at most WIDTH characters, breaking at
+# spaces. A continuation line keeps the leading spaces of TEXT (and of a "- " list item after
+# them), so wrapped reasons stay indented under their item. A word longer than the room left is
+# broken.
+banner_wrap() {
+  local text=$1 width=$2 indent rest line word prefix piece avail
+  if (( width < 1 )); then width=1; fi
+  if (( ${#text} <= width )); then printf '%s\n' "$text"; return 0; fi
+  local lead
+  lead=${text%%[! ]*}
+  rest=${text#"$lead"}
+  indent=$lead
+  [[ $rest == '- '* ]] && indent="$indent  "
+  (( ${#indent} + 4 > width )) && indent=''
+  line=''
+  prefix=$lead
+  while [[ -n $rest ]]; do
+    word=${rest%% *}
+    if [[ $rest == *' '* ]]; then rest=${rest#* }; else rest=''; fi
+    while :; do
+      avail=$(( width - ${#prefix} - ${#line} - ( ${#line} > 0 ? 1 : 0 ) ))
+      if (( ${#word} <= avail )); then
+        if [[ -n $line ]]; then line="$line $word"; else line=$word; fi
+        break
+      fi
+      if [[ -n $line ]]; then
+        printf '%s%s\n' "$prefix" "$line"
+        line='' prefix=$indent
+        continue
+      fi
+      # Nothing on this line yet and the word still does not fit: break the word.
+      (( avail < 1 )) && avail=1
+      piece=${word:0:avail}
+      printf '%s%s\n' "$prefix" "$piece"
+      word=${word:avail}
+      prefix=$indent
+    done
+  done
+  [[ -z $line ]] || printf '%s%s\n' "$prefix" "$line"
+}
+
 # banner KIND LINE...: a boxed message in the terminal. KIND restart is red, relog yellow.
+# The box is as wide as its longest line plus the borders and padding, but never wider than
+# the terminal (#389): the top and bottom borders are as long as the lines between them, and
+# on a narrow terminal the lines inside wrap instead of pushing the right border onto the
+# next line. When the terminal is too narrow for the first line (the title) between borders,
+# the lines are printed without the box.
 banner() {
-  local kind=$1 color line width=0 bar
+  local kind=$1 color line width=0 bar cols pad=2 box inner plain='' piece
+  local -a wrapped=()
   shift
   if [[ $kind == restart ]]; then color=$C_RED$C_BOLD; else color=$C_YELLOW$C_BOLD; fi
   for line in "$@"; do (( ${#line} > width )) && width=${#line}; done
-  printf -v bar '%*s' "$(( width + 4 ))" ''
+  banner_columns
+  cols=$BANNER_COLS
+  box=$(( width + 6 ))
+  if [[ -n $cols ]] && (( cols < box )); then
+    box=$cols
+    # Shrink the padding before the title would have to wrap.
+    while (( pad > 0 && box - 2 - 2 * pad < ${#1} )); do pad=$(( pad - 1 )); done
+    (( box - 2 - 2 * pad < ${#1} )) && plain=1
+  fi
+
+  if [[ -n $plain ]]; then
+    printf '\n'
+    local first=1
+    for line in "$@"; do
+      if [[ -n $first ]]; then
+        # The title stays on one line so the GTK updater still recognizes the banner.
+        first=''
+        printf '%s%s%s\n' "$color" "$line" "$C_RESET"
+        continue
+      fi
+      if [[ -z $line ]]; then printf '\n'; continue; fi
+      while IFS= read -r piece; do printf '%s%s%s\n' "$color" "$piece" "$C_RESET"; done \
+        < <(banner_wrap "$line" "$cols")
+    done
+    return 0
+  fi
+
+  inner=$(( box - 2 - 2 * pad ))
+  printf -v bar '%*s' "$box" ''
   bar=${bar// /#}
+  printf -v pad '%*s' "$pad" ''
   printf '\n%s%s%s\n' "$color" "$bar" "$C_RESET"
-  for line in "$@"; do printf '%s#  %-*s  #%s\n' "$color" "$width" "$line" "$C_RESET"; done
+  for line in "$@"; do
+    wrapped=()
+    if [[ -z $line ]]; then
+      wrapped=('')
+    else
+      mapfile -t wrapped < <(banner_wrap "$line" "$inner")
+    fi
+    for piece in "${wrapped[@]}"; do
+      printf '%s#%s%-*s%s#%s\n' "$color" "$pad" "$inner" "$piece" "$pad" "$C_RESET"
+    done
+  done
   printf '%s%s%s\n' "$color" "$bar" "$C_RESET"
 }
 
