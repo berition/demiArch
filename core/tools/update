@@ -74,6 +74,7 @@ info() { printf '  %s\n' "$*"; }
 DRY_RUN=${DEMIARCH_DRY_RUN:-}
 [[ $DRY_RUN == 0 ]] && DRY_RUN=''
 REBOOT_REASONS=()
+RUNNING_KERNEL=''
 RELOG_REASONS=()
 
 # ─────────────────────────────────────────────────────────────────────────────────── 1. sync ──
@@ -416,6 +417,12 @@ watched_versions() {
   local kernels='linux(-lts|-zen|-hardened|-rt)?' graphics='nvidia[a-z0-9-]*|mesa|vulkan-[a-z]+'
   pacman -Q 2>/dev/null \
     | grep -E "^($kernels|$graphics|systemd|glibc|[a-z]+-ucode) " || true
+  # Other installed kernels, such as linux-cachyos, so a change to the running one is seen
+  # even when its modules folder stays (#393). Headers, firmware and docs are not kernels.
+  pacman -Q 2>/dev/null \
+    | grep -E '^linux-[a-z0-9._+-]+ ' \
+    | grep -Ev '^linux-(lts|zen|hardened|rt) |-(headers|docs) ' \
+    | grep -Ev '^linux-(firmware|api-headers)' || true
 }
 
 # snapshot_preview_pending DATE: list package changes against snapshot DATE using a temporary
@@ -646,7 +653,72 @@ the problem and run demiarch update again."
 }
 
 # ──────────────────────────────────────────────────────────────────── 5. restart or relog ──
+# running_kernel_package: print the package of the kernel that is running, such as linux or
+# linux-lts, or nothing when it cannot be told. Arch kernels record it in
+# /usr/lib/modules/<release>/pkgbase. Otherwise the package that owns that folder is asked,
+# then the release name is read: -archN is linux, and -lts, -zen, -hardened and -rt name
+# those kernels. Call it before the upgrade: upgrading the running kernel removes its
+# modules folder (#393).
+running_kernel_package() {
+  local running modules base owner
+  running=$(uname -r)
+  modules=${DEMIARCH_MODULES_DIR:-/usr/lib/modules}
+  if [[ -r $modules/$running/pkgbase ]]; then
+    base=$(tr -d '[:space:]' < "$modules/$running/pkgbase")
+    if [[ $base =~ ^[a-zA-Z0-9._+-]+$ ]]; then echo "$base"; return 0; fi
+  fi
+  if [[ -d $modules/$running ]]; then
+    owner=$(pacman -Qoq "$modules/$running" 2>/dev/null | head -n1 || true)
+    if [[ $owner =~ ^linux[a-zA-Z0-9._+-]*$ ]]; then echo "$owner"; return 0; fi
+  fi
+  case $running in
+    *-lts)      echo linux-lts ;;
+    *-zen)      echo linux-zen ;;
+    *-hardened) echo linux-hardened ;;
+    *-rt)       echo linux-rt ;;
+    *-arch[0-9]*) echo linux ;;
+  esac
+}
+
+# kernel_package NAME: true when NAME is a kernel image package.
+kernel_package() {
+  case $1 in
+    linux-firmware*|linux-api-headers|*-headers|*-docs) return 1 ;;
+    linux|linux-*) return 0 ;;
+  esac
+  return 1
+}
+
+# nvidia_kernel_package NAME: for an NVIDIA module package built for one kernel, print that
+# kernel package (nvidia and nvidia-open are built for linux, nvidia-lts for linux-lts).
+# Prints nothing for DKMS packages, which build for every kernel, and for user-space
+# packages such as nvidia-utils.
+nvidia_kernel_package() {
+  local flavor
+  case $1 in
+    nvidia|nvidia-open) echo linux ;;
+    *dkms*) ;;
+    nvidia-open-*)
+      flavor=${1#nvidia-open-}
+      case $flavor in lts|zen|hardened|rt) echo "linux-$flavor" ;; esac ;;
+    nvidia-*)
+      flavor=${1#nvidia-}
+      case $flavor in lts|zen|hardened|rt) echo "linux-$flavor" ;; esac ;;
+  esac
+}
+
+# other_kernel NAME: true when NAME belongs to a kernel other than the running one, so its
+# change does not need a restart. When the running kernel is not known, nothing is skipped.
+other_kernel() {
+  local target=''
+  [[ -n $RUNNING_KERNEL ]] || return 1
+  if kernel_package "$1"; then target=$1
+  else target=$(nvidia_kernel_package "$1"); fi
+  [[ -n $target && $target != "$RUNNING_KERNEL" ]]
+}
+
 # reboot_check BEFORE AFTER: fill REBOOT_REASONS with why a restart is needed, if it is.
+# RUNNING_KERNEL is the running kernel's package, found before the upgrade.
 reboot_check() {
   local before=$1 after=$2 running modules name old new
   running=$(uname -r)
@@ -659,6 +731,8 @@ starts the new one")
     [[ -n $name ]] || continue
     old=$(awk -v n="$name" '$1 == n { print $2 }' <<< "$before")
     [[ $old == "$new" ]] && continue
+    # Another installed kernel, or its NVIDIA modules, can change without a restart (#393).
+    if other_kernel "$name"; then continue; fi
     case $name in
       linux*)   REBOOT_REASONS+=("kernel $name ${old:-new} -> $new") ;;
       nvidia*|mesa|vulkan-*) REBOOT_REASONS+=("graphics driver $name ${old:-new} -> $new") ;;
@@ -1366,6 +1440,8 @@ main() {
 
   local before after session_before session_after
   before=$(watched_versions)
+  # Before the upgrade, which can remove the running kernel's modules folder (#393).
+  RUNNING_KERNEL=$(running_kernel_package)
   # First upgrade from an older update script that did not snapshot before sync_toolbox:
   # snapshot non-symlinked files (such as matugen colors) before rebuild rewrites them.
   if [[ -z $DRY_RUN ]]; then
