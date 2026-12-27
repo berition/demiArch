@@ -692,6 +692,203 @@ print("LUA_CURRENT_OK")
         )
 
 
+def test_cursor_morph_duration_503(mod):
+    """#503: cursor morph duration (plugin:demiarch_cursor:morph_ms) in Advanced settings."""
+    key = "plugin:demiarch_cursor:morph_ms"
+    check(
+        "#503: morph_ms is a settings option with default 330 and plugin range 0-1000",
+        key in mod.BY_KEY
+        and mod.BY_KEY[key]["default"] == 330
+        and mod.BY_KEY[key]["min"] == 0
+        and mod.BY_KEY[key]["max"] == 1000
+        and mod.BY_KEY[key]["category"] == "cursor",
+    )
+    check(
+        "#503: morph_ms stays outside the 405-option Hyprland catalog but is shown in the GUI",
+        len(mod.OPTIONS) == 405 and all(o["key"] != key for o in mod.OPTIONS) and key in [o["key"] for o in mod.GUI_OPTIONS],
+    )
+    plugins_lua = os.path.join(HYPR_DIR, "plugins.lua")
+    with open(plugins_lua, encoding="utf-8") as fh:
+        plugins_text = fh.read()
+    check("#503: shipped plugins.lua default morph_ms is 330", "morph_ms = 330," in plugins_text and "morph_ms = 160" not in plugins_text)
+
+    for bad in ("1001", "-1", "abc", "3.5", ""):
+        try:
+            mod.validate_value(key, bad)
+            ok = False
+        except ValueError:
+            ok = True
+        check(f"#503: morph_ms rejects invalid value {bad!r}", ok)
+    check(
+        "#503: morph_ms accepts 0, 330, and 1000",
+        [mod.validate_value(key, v) for v in ("0", 330, "1000")] == [0, 330, 1000],
+    )
+
+    with tempfile.TemporaryDirectory() as tmp:
+        bin_dir = os.path.join(tmp, "bin")
+        os.makedirs(bin_dir)
+        log_file = os.path.join(tmp, "hyprctl.log")
+        mock = os.path.join(bin_dir, "hyprctl")
+        with open(mock, "w", encoding="utf-8") as fh:
+            fh.write(f'#!/usr/bin/env bash\nprintf \'%s\\n\' "$*" >> "{log_file}"\nexit 0\n')
+        os.chmod(mock, 0o755)
+        cfg_home = os.path.join(tmp, ".config")
+        env = dict(
+            os.environ,
+            HOME=tmp,
+            XDG_CONFIG_HOME=cfg_home,
+            PATH=f"{bin_dir}:{os.environ.get('PATH', '')}",
+            HYPRLAND_INSTANCE_SIGNATURE="test-sig",
+        )
+        lua_path = os.path.join(cfg_home, "demiarch", "hyprland-settings.lua")
+        json_path = os.path.join(cfg_home, "demiarch", "hyprland-settings.json")
+
+        def run(*args):
+            return subprocess.run([sys.executable, SCRIPT_PY, *args], env=env, capture_output=True, text=True, timeout=20)
+
+        def reloads():
+            if not os.path.exists(log_file):
+                return 0
+            with open(log_file, encoding="utf-8") as fh:
+                return sum(1 for line in fh if line.strip() == "reload")
+
+        r = run("get", key)
+        check("#503: get morph_ms reports the 330 default when unset", r.returncode == 0 and r.stdout.strip() == "330", r.stdout + r.stderr)
+
+        before = reloads()
+        r = run("set", key, "450")
+        saved = json.load(open(json_path, encoding="utf-8")) if os.path.exists(json_path) else {}
+        lua_text = open(lua_path, encoding="utf-8").read() if os.path.exists(lua_path) else ""
+        check(
+            "#503: set morph_ms persists the override in hyprland-settings.json and .lua",
+            r.returncode == 0
+            and saved.get(key) == 450
+            and 'hl.get_config("plugin.demiarch_cursor.enabled") ~= nil' in lua_text
+            and "morph_ms = 450" in lua_text,
+            r.stdout + r.stderr + lua_text,
+        )
+        check("#503: set morph_ms reloads Hyprland so the change applies live", reloads() == before + 1, f"reloads {before} -> {reloads()}")
+        r = run("get", key)
+        check("#503: get morph_ms returns the saved override", r.stdout.strip() == "450", r.stdout + r.stderr)
+
+        # Existing Hyprland overrides saved alongside stay intact.
+        run("set", "general:border_size", "3")
+        saved = json.load(open(json_path, encoding="utf-8"))
+        check("#503: morph_ms override coexists with Hyprland overrides", saved.get(key) == 450 and saved.get("general:border_size") == 3, str(saved))
+
+        if shutil.which("lua"):
+            harness = f"""
+local calls = {{}}
+local plugin_loaded = true
+hl = {{
+  config = function(tbl) calls[#calls + 1] = tbl end,
+  get_config = function(k) if plugin_loaded and k == "plugin.demiarch_cursor.enabled" then return true end return nil end,
+}}
+dofile({json.dumps(USER_SETTINGS_LUA)})
+local morph, border = nil, nil
+for _, c in ipairs(calls) do
+  if c.plugin and c.plugin.demiarch_cursor then morph = c.plugin.demiarch_cursor.morph_ms end
+  if c.general then border = c.general.border_size end
+end
+assert(morph == 450, "morph override not applied: " .. tostring(morph))
+assert(border == 3, "border override lost")
+calls = {{}}
+plugin_loaded = false
+dofile({json.dumps(USER_SETTINGS_LUA)})
+for _, c in ipairs(calls) do assert(c.plugin == nil, "plugin override applied while plugin not loaded") end
+print("LUA_MORPH_OK")
+"""
+            res = subprocess.run(["lua", "-e", harness], env=env, capture_output=True, text=True, timeout=10)
+            check(
+                "#503: generated Lua applies morph_ms when demiarch-cursor is loaded and skips it when not",
+                res.returncode == 0 and "LUA_MORPH_OK" in res.stdout,
+                res.stderr.strip(),
+            )
+
+        r = run("set", key, "5000")
+        saved = json.load(open(json_path, encoding="utf-8"))
+        check("#503: out-of-range morph_ms is rejected and the saved override is kept", r.returncode != 0 and saved.get(key) == 450, r.stderr)
+
+        r = run("reset", "--category", "cursor")
+        saved = json.load(open(json_path, encoding="utf-8"))
+        r2 = run("get", key)
+        check(
+            "#503: reset --category cursor removes the morph_ms override and restores 330",
+            r.returncode == 0 and key not in saved and saved.get("general:border_size") == 3 and r2.stdout.strip() == "330",
+            str(saved) + r2.stdout,
+        )
+
+    # GUI: the control is rendered in the Cursor category, and applying it persists.
+    with tempfile.TemporaryDirectory() as tmp:
+        env = dict(os.environ, HOME=tmp, XDG_CONFIG_HOME=os.path.join(tmp, ".config"))
+        env.pop("HYPRLAND_INSTANCE_SIGNATURE", None)
+        probe = f"""
+import importlib.machinery, importlib.util, json, os
+loader = importlib.machinery.SourceFileLoader("hs_gui_503", {json.dumps(SCRIPT_PY)})
+spec = importlib.util.spec_from_loader(loader.name, loader)
+mod = importlib.util.module_from_spec(spec)
+loader.exec_module(mod)
+ctrl, Gtk = mod.create_window()
+def pump():
+    while Gtk.events_pending():
+        Gtk.main_iteration()
+pump()
+key = "plugin:demiarch_cursor:morph_ms"
+ctrl.cat_list.select_row(ctrl.cat_rows["cursor"])
+pump()
+assert key in ctrl.row_widgets, "morph_ms row missing from Cursor category"
+def find_spin(widget):
+    if isinstance(widget, Gtk.SpinButton):
+        return widget
+    if isinstance(widget, Gtk.Container):
+        for child in widget.get_children():
+            found = find_spin(child)
+            if found is not None:
+                return found
+    return None
+spins = []
+for card in ctrl.opt_box.get_children():
+    children = card.get_children()
+    assert isinstance(children[0], Gtk.Box) and isinstance(children[1], Gtk.Separator), "card header rule"
+    sp = find_spin(card)
+for card in ctrl.opt_box.get_children():
+    titles = []
+def walk(w, out):
+    if isinstance(w, Gtk.Label):
+        out.append(w.get_text())
+    if isinstance(w, Gtk.Container):
+        for c in w.get_children():
+            walk(c, out)
+labels = []
+walk(ctrl.opt_box, labels)
+assert "Cursor Morph Duration" in labels, labels
+assert mod.effective_value(key, ctrl.overrides, ctrl.live_values) == 330
+ctrl.apply_option(key, 275)
+pump()
+assert ctrl.overrides.get(key) == 275, ctrl.overrides
+path = os.path.join(os.environ["XDG_CONFIG_HOME"], "demiarch", "hyprland-settings.json")
+assert json.load(open(path))[key] == 275
+ctrl.search_entry.set_text("morph")
+pump()
+assert [o["key"] for o in ctrl.filtered_options()] == [key]
+ctrl.search_entry.set_text("")
+ctrl.reset_option(key)
+pump()
+assert key not in ctrl.overrides
+ctrl.win.destroy()
+print("GUI_MORPH_OK")
+"""
+        cmd = [sys.executable, "-c", probe]
+        if not os.environ.get("DISPLAY") and shutil.which("xvfb-run"):
+            cmd = ["xvfb-run", "-a", *cmd]
+        res = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=60)
+        check(
+            "#503: GUI shows Cursor Morph Duration in Cursor, defaults to 330, saves and resets an override",
+            res.returncode == 0 and "GUI_MORPH_OK" in res.stdout,
+            (res.stderr or res.stdout).strip()[-500:],
+        )
+
+
 def main():
     mod = load_module()
     test_schema(mod)
@@ -702,6 +899,7 @@ def main():
     test_descriptions_colors_corrupt_json_and_reset_refresh(mod)
     test_wiring(mod)
     test_deprecated_special_scale_factor_removed(mod)
+    test_cursor_morph_duration_503(mod)
     print(f"Passed: {passed}, Failed: {failed}, Total: {passed + failed}")
     return 0 if failed == 0 else 1
 

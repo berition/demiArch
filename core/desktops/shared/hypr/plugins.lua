@@ -46,7 +46,7 @@ if loaded("plugin.demiarch_cursor.enabled") then
   hl.config({ plugin = { demiarch_cursor = {
     enabled = true,
     size = 0,
-    morph_ms = 160,
+    morph_ms = 330,
     fps = 60,
   } } })
 end

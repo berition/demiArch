@@ -88,6 +88,28 @@ def load_schema(path=SCHEMA_PATH):
 
 SCHEMA_DATA, OPTIONS, BY_KEY, CATEGORIES = load_schema()
 
+# demiarch-cursor plugin settings (#503). These are not part of the Hyprland 0.57.2 catalog,
+# so they stay out of OPTIONS (and its 405 count) and are listed separately in the GUI.
+# The plugin clamps morph_ms to 0-1000 (main.cpp), and 0 disables morphing.
+CURSOR_MORPH_KEY = "plugin:demiarch_cursor:morph_ms"
+PLUGIN_OPTIONS = [
+    {
+        "key": CURSOR_MORPH_KEY,
+        "category": "cursor",
+        "subsection": "demiarch-cursor",
+        "label": "Cursor Morph Duration",
+        "type": "int",
+        "default": 330,
+        "description": "How long the cursor takes to morph between shapes, in milliseconds (0 disables morphing).",
+        "min": 0,
+        "max": 1000,
+        "plugin": True,
+    },
+]
+for _opt in PLUGIN_OPTIONS:
+    BY_KEY[_opt["key"]] = _opt
+GUI_OPTIONS = OPTIONS + PLUGIN_OPTIONS
+
 
 def config_dir(environ=None):
     env = os.environ if environ is None else environ
@@ -499,16 +521,22 @@ def render_lua_overrides(overrides):
     )
     # Skip empty unset color/gradient overrides that cannot be passed as "" to LuaConfigColor
     effective = {}
+    plugin_effective = {}
     for key in sorted(overrides):
         if key not in BY_KEY:
             continue
         val = validate_value(key, overrides[key])
         if BY_KEY[key]["type"] in ("color", "gradient") and val == "":
             continue
-        effective[key] = val
+        if BY_KEY[key].get("plugin"):
+            plugin_effective[key] = val
+        else:
+            effective[key] = val
+
+    plugin_lua = render_plugin_overrides(plugin_effective)
 
     if not effective:
-        return header
+        return header + plugin_lua
 
     tree = {}
     for key, val in effective.items():
@@ -532,7 +560,32 @@ def render_lua_overrides(overrides):
         return lines
 
     body = "\n".join(emit(tree, 1))
-    return f"{header}\nhl.config({{\n{body}\n}})\n"
+    return f"{header}\nhl.config({{\n{body}\n}})\n" + plugin_lua
+
+
+def render_plugin_overrides(plugin_overrides):
+    """Render plugin overrides, each guarded so an unloaded plugin is not an unknown key.
+
+    plugins.lua only sets a plugin's keys when that plugin is loaded (hl.get_config is not
+    nil); the same guard keeps a saved override from raising a config error on a computer
+    where the plugin is missing or stale. user-settings.lua runs after plugins.lua, so a
+    saved value wins over the shipped default.
+    """
+    if not plugin_overrides:
+        return ""
+    lines = []
+    for key in sorted(plugin_overrides):
+        segs = lua_config_segments(key)
+        # plugin.<name>.<option>
+        guard = ".".join(segs[:-1]) + ".enabled"
+        value = format_lua_value(key, plugin_overrides[key])
+        nested = value
+        for seg in reversed(segs):
+            nested = "{ " + seg + " = " + nested + " }"
+        lines.append(f'if hl.get_config("{guard}") ~= nil then')
+        lines.append(f"  hl.config({nested})")
+        lines.append("end")
+    return "\n".join(lines) + "\n"
 
 
 def load_overrides(environ=None):
@@ -766,7 +819,7 @@ def create_window():
         def update_category_badges(self):
             by_cat_total = {}
             by_cat_mod = {}
-            for opt in OPTIONS:
+            for opt in GUI_OPTIONS:
                 c = opt["category"]
                 by_cat_total[c] = by_cat_total.get(c, 0) + 1
                 if opt["key"] in self.overrides:
@@ -780,7 +833,7 @@ def create_window():
         def filtered_options(self):
             q = self.search_text.strip().lower()
             out = []
-            for opt in OPTIONS:
+            for opt in GUI_OPTIONS:
                 if self.modified_only and opt["key"] not in self.overrides:
                     continue
                 if q:

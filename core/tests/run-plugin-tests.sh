@@ -680,6 +680,16 @@ check "demiarch-cursor: does not hook the CCursorManager functions dynamic-curso
 check "demiarch-cursor: follows display scale and Hyprland's cursor size (#491)" cursor_plugin_follows_display_scale
 check "demiarch-minimize: forwards Wayland minimize requests without function hooks (#481)" minimize_plugin_forwards_state_requests
 
+cursor_plugin_default_morph_ms_330() {
+  local dir=$repo/desktops/shared/hypr/plugins/demiarch-cursor
+  grep -A4 'demiarch_cursor = {' "$repo/desktops/shared/hypr/plugins.lua" | grep -q '^    morph_ms = 330,$' || return 1
+  grep -A1 '"plugin:demiarch_cursor:morph_ms"' "$dir/src/main.cpp" | grep -q 'morphing)", 330,' || return 1
+  grep -q 'duration_ms = 330.0' "$dir/src/morph.hpp" || return 1
+  ! grep -Eq 'morph_ms = 160|morphing)", 160,' "$repo/desktops/shared/hypr/plugins.lua" "$dir/src/main.cpp"
+}
+
+check "demiarch-cursor: default morph_ms is 330 in plugins.lua and the plugin (#503)" cursor_plugin_default_morph_ms_330
+
 echo
 echo "$passed passed, $failed failed"
 [[ $failed -eq 0 ]]
