@@ -741,7 +741,8 @@ REBOOT_BANNER_RE = re.compile(r"^#?\s*RESTART REQUIRED\s*#?$")
 LOGOUT_BANNER_RE = re.compile(r"^#?\s*LOG OUT AND BACK IN REQUIRED\s*#?$")
 
 
-_BANNER_BORDER_RE = re.compile(r"^#{10,}$")
+# A banner narrowed to a small terminal has a short border (#389).
+_BANNER_BORDER_RE = re.compile(r"^#{4,}$")
 _BANNER_BOILERPLATE_PREFIXES = (
     "a reboot is needed",
     "mismatched versions:",
@@ -777,12 +778,6 @@ def parse_post_update_advice(log_text):
     }
 
 
-def _strip_banner_box(line):
-    s = line.strip()
-    if s.startswith("#") and s.endswith("#") and len(s) >= 2:
-        s = s[1:-1].strip()
-    return s
-
 
 def _is_banner_boilerplate(text):
     low = text.strip().lower()
@@ -800,31 +795,67 @@ def parse_post_update_notices(log_text, captured_notifications=None):
     extra_notices = []
 
     active_kind = None
+    # Reasons of the banner being read, as [text, indent of its "- ", open for continuation].
+    # A banner narrowed to the terminal (#389) wraps long reasons onto continuation lines,
+    # which are indented further than their "- " item.
+    banner_items = []
+
+    def finish_banner():
+        nonlocal active_kind
+        if active_kind is not None:
+            target = reboot_reasons if active_kind == "reboot" else relog_reasons
+            for item, _indent, _open in banner_items:
+                if item not in target:
+                    target.append(item)
+        banner_items.clear()
+        active_kind = None
+
     for raw_line in strip_ansi(log_text or "").splitlines():
         line = raw_line.strip()
         if not line:
             continue
         if _BANNER_BORDER_RE.match(line):
-            active_kind = None
+            finish_banner()
             continue
         if REBOOT_BANNER_RE.match(line):
+            finish_banner()
             needs_reboot = True
             active_kind = "reboot"
             continue
         if LOGOUT_BANNER_RE.match(line):
+            finish_banner()
             needs_logout = True
             active_kind = "relog"
             continue
-        if active_kind is not None:
-            inner = _strip_banner_box(line)
-            if not inner or _is_banner_boilerplate(inner):
-                continue
-            item = inner[2:].strip() if inner.startswith("- ") else inner
-            if not item or _is_banner_boilerplate(item):
-                continue
-            target = reboot_reasons if active_kind == "reboot" else relog_reasons
-            if item not in target:
-                target.append(item)
+        if active_kind is None:
+            continue
+        body = raw_line.rstrip()
+        if body.lstrip().startswith("#"):
+            body = body.lstrip()[1:]
+            if body.endswith("#"):
+                body = body[:-1]
+            # Drop the box padding but keep the indentation of the text itself.
+            if body.startswith("  "):
+                body = body[2:]
+            elif body.startswith(" "):
+                body = body[1:]
+        body = body.rstrip()
+        inner = body.strip()
+        indent = len(body) - len(body.lstrip(" "))
+        if _is_banner_boilerplate(inner):
+            for entry in banner_items:
+                entry[2] = False
+            continue
+        if inner.startswith("- "):
+            item = inner[2:].strip()
+            if item and not _is_banner_boilerplate(item):
+                banner_items.append([item, indent, True])
+            continue
+        if banner_items and banner_items[-1][2] and indent > banner_items[-1][1]:
+            banner_items[-1][0] = f"{banner_items[-1][0]} {inner}".strip()
+            continue
+        # Lines that are neither items nor their continuations are not reasons.
+    finish_banner()
 
     seen_extra = set()
     for note in captured_notifications or ():
