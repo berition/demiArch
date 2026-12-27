@@ -12,6 +12,7 @@
 #include <iostream>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 using namespace demiarch::cursor;
@@ -826,6 +827,119 @@ void test_new_shape_morphs() {
     check(ok, "morph: new shapes stay visible mid-transition");
 }
 
+// #529: during morphs the outline and drop shadow must hug the visible morphed
+// silhouette instead of smearing across empty space.
+void test_morph_outline_shadow_tight() {
+    const Palette pal{};
+    const ShapeKind shapes[] = {ShapeKind::Default, ShapeKind::Text,     ShapeKind::Pointer,  ShapeKind::ResizeNS,
+                                ShapeKind::ResizeEW, ShapeKind::Move,   ShapeKind::Grab,     ShapeKind::Crosshair,
+                                ShapeKind::NotAllowed};
+    struct Size { int logical; float scale; };
+    const Size sizes[] = {{48, 1.0f}, {32, 1.5f}, {32, 2.0f}};
+
+    bool tight = true;
+    bool dot_clean = true;
+    int  checked = 0;
+    for (const Size sz : sizes) {
+        const int px_size = compute_cursor_metrics(sz.logical, sz.scale).pixel_size;
+        const float inv_half = 2.0f / static_cast<float>(px_size);
+        const float aa = inv_half * 0.85f;
+        const float outline_w = std::max(inv_half * 1.45f * sz.scale, 0.075f);
+        const float shadow_blur = inv_half * 2.2f * sz.scale;
+        const float shadow_dy = inv_half * 1.1f * sz.scale;
+        // Farthest reach of outline or shadow from the fill, in pixels, plus margin for
+        // anti-aliasing, the pixel grid, and the distance estimate.
+        const float reach_px = (outline_w + shadow_blur + shadow_dy) / inv_half + 2.5f;
+
+        for (ShapeKind a : shapes) {
+            for (ShapeKind b : shapes) {
+                if (a == b) continue;
+                for (float t : {0.1f, 0.2f, 0.3f, 0.4f, 0.5f, 0.6f, 0.7f, 0.8f, 0.9f}) {
+                    const MorphFrame f = between(a, b, t);
+                    const RasterImage img = rasterize_cursor(f, pal, sz.logical, sz.scale, PixelFormat::StraightRGBA8888);
+                    // Fill mask from the raw morphed field (fill coverage starts below +aa).
+                    std::vector<std::pair<int, int>> fill;
+                    std::vector<float> raw(static_cast<size_t>(px_size) * static_cast<size_t>(px_size));
+                    for (int y = 0; y < px_size; ++y) {
+                        for (int x = 0; x < px_size; ++x) {
+                            const float nx = (static_cast<float>(x) + 0.5f) * inv_half - 1.0f;
+                            const float ny = (static_cast<float>(y) + 0.5f) * inv_half - 1.0f;
+                            const float d = eval_morph_sdf(f, nx, ny, outline_w);
+                            raw[static_cast<size_t>(y) * static_cast<size_t>(px_size) + static_cast<size_t>(x)] = d;
+                            if (d < aa) fill.emplace_back(x, y);
+                        }
+                    }
+                    ++checked;
+                    for (int y = 0; y < px_size; ++y) {
+                        for (int x = 0; x < px_size; ++x) {
+                            const float d = raw[static_cast<size_t>(y) * static_cast<size_t>(px_size) + static_cast<size_t>(x)];
+                            if (d < aa) continue;
+                            float best = 1e9f;
+                            for (const auto& [fx, fy] : fill)
+                                best = std::min(best, std::hypot(static_cast<float>(fx - x), static_cast<float>(fy - y)));
+                            if (best <= reach_px) continue;
+                            // Far from every filled pixel: nothing may be drawn here.
+                            if (pixel_at(img, x, y).a > 6) tight = false;
+                        }
+                    }
+
+                    if (is_default_pointer_pair(a, b)) {
+                        // Before the dot has any fill, the center stays clear.
+                        const float dc = eval_morph_sdf(f, 0.0f, 0.0f, outline_w);
+                        if (dc >= aa && pixel_at(img, px_size / 2, px_size / 2).a > 6) dot_clean = false;
+                        if (dc >= aa && pixel_at(img, px_size / 2 - 1, px_size / 2).a > 6) dot_clean = false;
+                    }
+                }
+            }
+        }
+    }
+    check(checked > 0 && tight, "morph smear: outline and shadow stay within reach of the visible fill mid-morph (#529)");
+    check(dot_clean, "morph smear: no dark dot smudge before the Default/Pointer dot fill appears (#529)");
+
+    // Once the dot has fill, it carries its own outline.
+    bool dot_outlined = true;
+    for (float t : {0.5f, 0.6f}) {
+        const RasterImage img = rasterize_cursor(between(ShapeKind::Default, ShapeKind::Pointer, t), pal, 64, 1.0f,
+                                                 PixelFormat::StraightRGBA8888);
+        bool dark_near_center = false;
+        for (int y = 28; y < 36; ++y)
+            for (int x = 28; x < 36; ++x) {
+                const Rgba p = pixel_at(img, x, y);
+                if (p.a > 200 && (static_cast<int>(p.r) + p.g + p.b) / 3 < 80) dark_near_center = true;
+            }
+        if (!dark_near_center) dot_outlined = false;
+    }
+    check(dot_outlined, "morph smear: the visible Default/Pointer dot keeps a dark outline (#529)");
+
+    // Settled endpoints keep their outline and drop shadow.
+    bool endpoints = true;
+    for (ShapeKind k : shapes) {
+        for (const MorphFrame& f : {settled(k), between(ShapeKind::Default, k, 0.0f), between(k, ShapeKind::Pointer, 1.0f)}) {
+            const RasterImage img = rasterize_cursor(f, pal, 64, 1.0f, PixelFormat::StraightRGBA8888);
+            int outline = 0, shadow = 0;
+            for (int y = 0; y < img.height; ++y)
+                for (int x = 0; x < img.width; ++x) {
+                    const Rgba p = pixel_at(img, x, y);
+                    const int lum = (static_cast<int>(p.r) + p.g + p.b) / 3;
+                    if (p.a > 200 && lum < 80) ++outline;
+                    if (p.a > 4 && p.a < 80 && lum < 40) ++shadow;
+                }
+            if (outline < 20 || shadow < 10) endpoints = false;
+        }
+        // A frame that starts or ends a morph at rest renders exactly like the settled shape.
+        const RasterImage base = rasterize_cursor(settled(k), pal, 48, 1.5f, PixelFormat::StraightRGBA8888);
+        MorphFrame start = between(k, ShapeKind::Text, 0.0f);
+        MorphFrame end = between(ShapeKind::Text, k, 1.0f);
+        if (k == ShapeKind::Text) {
+            start = between(k, ShapeKind::Grab, 0.0f);
+            end = between(ShapeKind::Grab, k, 1.0f);
+        }
+        if (rasterize_cursor(start, pal, 48, 1.5f, PixelFormat::StraightRGBA8888).pixels != base.pixels) endpoints = false;
+        if (rasterize_cursor(end, pal, 48, 1.5f, PixelFormat::StraightRGBA8888).pixels != base.pixels) endpoints = false;
+    }
+    check(endpoints, "morph smear: settled endpoints keep their outline and shadow and render unchanged (#529)");
+}
+
 void test_default_morph_duration() {
     // #503: the default shape morph duration is 330 ms.
     MorphController mc;
@@ -852,6 +966,7 @@ int main() {
     test_shape_bounds_and_morphs();
     test_new_shape_morphs();
     test_default_morph_duration();
+    test_morph_outline_shadow_tight();
 
     std::cout << "\n" << g_passed << " passed, " << g_failed << " failed\n";
     return g_failed == 0 ? 0 : 1;
