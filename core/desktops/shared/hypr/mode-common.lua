@@ -586,3 +586,14 @@ end)
 hl.on("hyprland.start", function()
   hl.exec_cmd(hypr .. "minimize.sh adopt")
 end)
+
+-- Vesktop theme (#422): while Vesktop runs closed to the tray, a theme that matugen generated
+-- stays staged outside Vesktop's themes folder (vesktop-theme.sh). When a Vesktop window maps,
+-- install it. The script does nothing when no staged theme differs from the installed one.
+hl.on("window.open", function(w)
+  if w == nil then return end
+  local class = tostring(w.class or ""):lower()
+  local initial = tostring(w.initial_class or ""):lower()
+  if class ~= "vesktop" and initial ~= "vesktop" then return end
+  hl.exec_cmd(hypr .. "vesktop-theme.sh open")
+end)

@@ -80,9 +80,13 @@ input_path = './templates/steam.css'
 output_path = '~/.local/state/demiarch/steam-matugen.css'
 post_hook = 'timeout 5 demiarch-steam colors >/dev/null 2>&1 || true'
 
+# Vesktop: written outside Vesktop's themes folder, then copied to
+# ~/.config/vesktop/themes/midnight-discord.css by vesktop-theme.sh, which leaves the themes
+# folder alone while Vesktop runs closed to the tray (#422).
 [templates.vesktop]
 input_path = './templates/vesktop.css'
-output_path = '~/.config/vesktop/themes/midnight-discord.css'
+output_path = '~/.local/state/demiarch/vesktop-theme.css'
+post_hook = 'timeout 5 "$HOME/.config/hypr/vesktop-theme.sh" sync'
 
 # Brave Origin takes its toolbar color from a machine policy in /etc/brave/policies/managed,
 # the way Omarchy and berition do it. matugen writes the color here, and wallpaper.sh hands
