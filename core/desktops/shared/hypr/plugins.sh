@@ -242,6 +242,34 @@ session_env() {
   SESSION_ENV+=("HYPRLAND_INSTANCE_SIGNATURE=$sig")
 }
 
+# hypr_plugin_load [--session] SO: load a plugin and succeed only when it really loaded.
+# Hyprland answers "ok" on success, but a plugin that fails inside PLUGIN_INIT (for example
+# "Plugin PATH could not be loaded: plugin crashed/threw in main: failed to hook ...") comes back
+# as an error text that does not start with "error:", so hyprctl still exits 0. A load therefore
+# counts only when hyprctl exits 0 AND its trimmed output is exactly "ok". On failure the trimmed
+# output (or the exit status when there is none) is left in hypr_plugin_load_error.
+# --session runs hyprctl with the SESSION_ENV found by session_env (live reload after a build).
+hypr_plugin_load_error=''
+hypr_plugin_load() {
+  local session=0 out='' rc=0
+  if [[ ${1:-} == --session ]]; then session=1; shift; fi
+  if (( session )); then
+    out=$(env "${SESSION_ENV[@]}" timeout 20 hyprctl plugin load "$1" 2>&1) || rc=$?
+  else
+    out=$(timeout 20 hyprctl plugin load "$1" 2>&1) || rc=$?
+  fi
+  out=${out#"${out%%[![:space:]]*}"}
+  out=${out%"${out##*[![:space:]]}"}
+  hypr_plugin_load_error=$out
+  if (( rc != 0 )); then
+    [[ -n $hypr_plugin_load_error ]] || hypr_plugin_load_error="hyprctl exited $rc"
+    return 1
+  fi
+  [[ $out == ok ]] && return 0
+  [[ -n $hypr_plugin_load_error ]] || hypr_plugin_load_error="hyprctl printed nothing"
+  return 1
+}
+
 # reload_rebuilt HL NAME...: when a Hyprland session with the same commit and ABI as HL is
 # running, unload and reload any rebuilt plugin that is already loaded in that session, then
 # reload the Hyprland config so new plugin keys apply. Never fails the build.
@@ -264,11 +292,14 @@ reload_rebuilt() {
   fi
   for name in "$@"; do
     grep -qE "^Plugin $name( |$)" <<< "$list" || continue
+    hypr_plugin_load_error=''
     if env "${SESSION_ENV[@]}" timeout 20 hyprctl plugin unload "$data/$name.so" >/dev/null 2>&1 \
-       && env "${SESSION_ENV[@]}" timeout 20 hyprctl plugin load "$data/$name.so" >/dev/null 2>&1; then
+       && hypr_plugin_load --session "$data/$name.so"; then
       reloaded+=("$name")
     else
       failed_reload+=("$name")
+      [[ -z $hypr_plugin_load_error ]] \
+        || echo "Plugins: $name did not load again: $hypr_plugin_load_error"
     fi
   done
   if (( ${#reloaded[@]} )); then
@@ -376,7 +407,12 @@ login() {
     want=$(printf 'rev=%s\nhyprland=%s\nabi=%s' "$rev" "${hl%%$'\t'*}" "${hl##*$'\t'}")
     # Stale: not built, a different commit of the plugin, or built for another Hyprland or ABI.
     if [[ -f $data/$name.so && $have == "$want" ]]; then
-      if timeout 20 hyprctl plugin load "$data/$name.so" >/dev/null 2>&1; then loaded+=("$name"); else skipped+=("$name"); fi
+      if hypr_plugin_load "$data/$name.so"; then
+        loaded+=("$name")
+      else
+        skipped+=("$name")
+        echo "Hyprland plugin $name failed to load: $hypr_plugin_load_error" >> "$state/plugins-login.log"
+      fi
     else
       skipped+=("$name")
     fi
