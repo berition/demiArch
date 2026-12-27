@@ -325,7 +325,7 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
         "plugin:demiarch_cursor:size", "Logical cursor size in pixels (0 follows Hyprland's cursor size)", 0,
         Config::Values::SIntValueOptions{.min = 0, .max = 128});
     g_state->cfg.morph_ms = makeShared<Config::Values::CIntValue>(
-        "plugin:demiarch_cursor:morph_ms", "Shape morph duration in milliseconds (0 disables morphing)", 160,
+        "plugin:demiarch_cursor:morph_ms", "Shape morph duration in milliseconds (0 disables morphing)", 330,
         Config::Values::SIntValueOptions{.min = 0, .max = 1000});
     g_state->cfg.fps = makeShared<Config::Values::CIntValue>(
         "plugin:demiarch_cursor:fps", "Morph animation frame rate", 60,

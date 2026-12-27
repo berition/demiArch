@@ -486,6 +486,16 @@ void test_new_shape_morphs() {
     check(ok, "morph: new shapes stay visible mid-transition");
 }
 
+void test_default_morph_duration() {
+    // #503: the default shape morph duration is 330 ms.
+    MorphController mc;
+    check(mc.duration_ms() == 330.0, "morph: default duration is 330 ms (#503)");
+    MorphController explicit_duration(160.0);
+    check(explicit_duration.duration_ms() == 160.0, "morph: an explicit duration is kept");
+    mc.set_duration_ms(0.0);
+    check(mc.duration_ms() == 0.0, "morph: duration 0 (morphing disabled) is kept");
+}
+
 } // namespace
 
 int main() {
@@ -499,6 +509,7 @@ int main() {
     test_text_hourglass();
     test_resize_diamonds();
     test_new_shape_morphs();
+    test_default_morph_duration();
 
     std::cout << "\n" << g_passed << " passed, " << g_failed << " failed\n";
     return g_failed == 0 ? 0 : 1;
