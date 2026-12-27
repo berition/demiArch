@@ -493,19 +493,6 @@ float outer_hit(ShapeKind k, float ox, float oy, float ux, float uy) {
     return e;
 }
 
-// Zero crossings of the SDF along the line through 'origin' in unit direction (ux, uy).
-std::vector<float> line_crossings(ShapeKind k, float ox, float oy, float ux, float uy) {
-    std::vector<float> out;
-    float prev = eval_shape_sdf(k, ox, oy);
-    for (int i = 1; i <= 8000; ++i) {
-        const float s = static_cast<float>(i) / 8000.0f * 1.6f;
-        const float d = eval_shape_sdf(k, ox + ux * s, oy + uy * s);
-        if ((prev > 0.0f) != (d > 0.0f)) out.push_back(s);
-        prev = d;
-    }
-    return out;
-}
-
 // Half-width of the body across the long axis, at distance 'along' from the center.
 float half_width_at(ShapeKind k, float ux, float uy, float along) {
     return outer_hit(k, ux * along, uy * along, -uy, ux);
@@ -540,78 +527,73 @@ void test_resize_vesica() {
         check(eval_shape_sdf(c.k, 0.0f, 0.0f) > 0.1f && ink_norm(c.k, 0.0f, 0.0f) == Ink::Clear,
               (tag + "hollow center").c_str());
 
-        // Pointed tips: near a crisp point the half-width grows in proportion to the distance
-        // from the tip, while a rounded pill cap grows much faster (as a square root).
-        bool pointed = true;
+        // Rounded tips: just below each tip the outer half-width follows a circular cap of
+        // radius tip_r (it grows like a square root), so the end is visibly rounded rather
+        // than a sharp spike, while staying much narrower than the middle so the vesica taper remains.
+        constexpr float tip_r = 0.12f;
+        bool rounded = true, not_blunt = true;
         for (float sgn : {1.0f, -1.0f}) {
             const float tip = body_extent(c.k, sgn * ux, sgn * uy);
-            const float hw_near = half_width_at(c.k, sgn * ux, sgn * uy, sgn * (tip - 0.02f));
-            const float hw_far = half_width_at(c.k, sgn * ux, sgn * uy, sgn * (tip - 0.06f));
-            if (!(hw_near / 0.02f < 1.4f && hw_far / 0.06f < 1.4f && hw_near < 0.035f)) pointed = false;
+            for (float s : {0.02f, 0.04f}) {
+                const float hw = half_width_at(c.k, sgn * ux, sgn * uy, sgn * (tip - s));
+                const float circle = std::sqrt(std::max(2.0f * tip_r * s - s * s, 0.0f));
+                if (!near(hw, circle, 0.006f)) rounded = false;
+                // A sharp point would be near s * tan(41 deg) ~= 0.017 at s = 0.02.
+                if (!(hw > 0.045f)) rounded = false;
+            }
+            const float hw_cap = half_width_at(c.k, sgn * ux, sgn * uy, sgn * (tip - 0.04f));
+            if (!(hw_cap < wid * 0.45f)) not_blunt = false;
         }
-        check(pointed, (tag + "crisp pointed tips at both ends").c_str());
+        check(rounded, (tag + "smoothly rounded tips at both ends").c_str());
+        check(not_blunt, (tag + "rounded tips still taper well below the middle width").c_str());
 
-        // Curved sides with no flat parallel middle: the outer edge lies on the vesica's circular
-        // arc and narrows steadily from the middle toward each tip.
+        // Curved sides with no flat parallel middle: away from the rounded caps the outer edge
+        // lies on the offset vesica's circular arc and narrows steadily toward each tip.
+        constexpr float base_h = outer_h - tip_r;
+        constexpr float base_w = outer_w - tip_r;
+        constexpr float base_r = (base_h * base_h / base_w + base_w) / 2.0f;
+        constexpr float base_d = base_r - base_w;
+        constexpr float side_r = base_r + tip_r;
         bool on_arc = true, narrowing = true;
         float prev_hw = 1e9f;
-        for (int i = 0; i <= 16; ++i) {
-            const float along = outer_h * 0.95f * static_cast<float>(i) / 16.0f;
+        for (int i = 0; i <= 12; ++i) {
+            const float along = base_h * 0.85f * static_cast<float>(i) / 12.0f;
             const float hw = half_width_at(c.k, ux, uy, along);
-            // Point on the outer edge, relative to the arc center at -center_d on the short axis.
-            const float px = vx * (hw + center_d), py = vy * (hw + center_d);
+            // Point on the outer edge, relative to the base arc center at -base_d on the short axis.
+            const float px = vx * (hw + base_d), py = vy * (hw + base_d);
             const float qx = ux * along, qy = uy * along;
-            if (!near(std::hypot(px + qx, py + qy), outer_r, 0.004f)) on_arc = false;
+            if (!near(std::hypot(px + qx, py + qy), side_r, 0.004f)) on_arc = false;
             if (i > 0 && hw > prev_hw + 0.001f) narrowing = false;
             prev_hw = hw;
         }
         const float hw_mid = half_width_at(c.k, ux, uy, 0.0f);
         const float hw_quarter = half_width_at(c.k, ux, uy, outer_h * 0.3f);
-        check(on_arc, (tag + "sides follow the vesica's circular arcs").c_str());
+        check(on_arc, (tag + "sides follow the offset vesica's circular arcs").c_str());
         check(narrowing && hw_quarter < hw_mid - 0.015f,
               (tag + "sides curve continuously with no flat parallel middle").c_str());
 
-        // Uniform band: along rays from an arc center, the outer edge, inner edge, and the
-        // colored band between them keep the base ring's thickness.
-        bool uniform = true;
-        for (float side : {1.0f, -1.0f}) {
-            const float cx = side * vx * center_d, cy = side * vy * center_d;
-            for (int i = -6; i <= 6; ++i) {
-                const float a = static_cast<float>(i) / 6.0f * 0.62f;  // radians around the long axis
-                // Rays leave the arc center toward the opposite side, where its arcs lie.
-                const float dx = -side * (vx * std::cos(a)) + ux * std::sin(a);
-                const float dy = -side * (vy * std::cos(a)) + uy * std::sin(a);
-                const float n = std::hypot(dx, dy);
-                const auto hits = line_crossings(c.k, cx, cy, dx / n, dy / n);
-                // The ray crosses the near side's band first, then the far side's band, whose
-                // arcs are centered here: inner edge of the band, then outer edge.
-                const size_t n_hits = hits.size();
-                if (n_hits != 4 || !near(hits[n_hits - 1] - hits[n_hits - 2], band, 0.006f) ||
-                    !near(hits[n_hits - 1], outer_r, 0.004f) || !near(hits[n_hits - 2], inner_r, 0.004f))
-                    uniform = false;
-            }
-        }
+        // Band thickness at the middle of each side matches the base ring.
         const auto side_hits = ray_crossings(c.k, vx, vy);
-        check(uniform && side_hits.size() == 2 && near(side_hits[1] - side_hits[0], band, 0.006f),
-              (tag + "uniform band thickness matching the base ring").c_str());
+        check(side_hits.size() == 2 && near(side_hits[1] - side_hits[0], band, 0.006f),
+              (tag + "middle band thickness matching the base ring").c_str());
 
-        // Hollow cutout is itself a vesica with pointed tips.
+        // Hollow cutout is a vesica whose tips are rounded by the same tip radius.
         const auto axis_hits = ray_crossings(c.k, ux, uy);
         const float inner_tip = axis_hits.size() == 2 ? axis_hits[0] : 0.0f;
         const float expected_inner_tip = std::sqrt(inner_r * inner_r - center_d * center_d);
-        const float cut_near = [&] {
-            // half-width of the hollow interior just below its tip
-            const float along = inner_tip - 0.02f;
+        bool hole_rounded = axis_hits.size() == 2 && near(inner_tip, expected_inner_tip, 0.005f);
+        for (float s_tip : {0.02f, 0.04f}) {
+            const float along = inner_tip - s_tip;
             float e = 0.0f;
             for (int i = 0; i <= 4000; ++i) {
                 const float s = static_cast<float>(i) / 4000.0f * 0.5f;
                 if (eval_shape_sdf(c.k, ux * along + vx * s, uy * along + vy * s) > 0.0f) e = s;
                 else break;
             }
-            return e;
-        }();
-        check(axis_hits.size() == 2 && near(inner_tip, expected_inner_tip, 0.005f) && cut_near / 0.02f < 1.6f,
-              (tag + "hollow cutout is a vesica with pointed tips").c_str());
+            const float circle = std::sqrt(std::max(2.0f * tip_r * s_tip - s_tip * s_tip, 0.0f));
+            if (!near(e, circle, 0.006f) || !(e > 0.045f)) hole_rounded = false;
+        }
+        check(hole_rounded, (tag + "hollow cutout is a vesica with rounded tips").c_str());
 
         // Rendered: dark outer outline, colored band, dark inner outline, hollow middle, on both axes.
         auto runs_along = [&](float dx, float dy) {

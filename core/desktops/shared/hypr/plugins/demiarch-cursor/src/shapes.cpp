@@ -89,20 +89,43 @@ float sd_vesica_v(float x, float y, float r, float d) {
     return ((y - b) * d > x * b) ? std::hypot(x, y - b) : std::hypot(x + d, y) - r;
 }
 
-// Hollow vertical vesica ring: an outer vesica with the band cut out by a smaller vesica
-// whose arcs are concentric with the outer arcs (radius reduced by the full band width).
-// Offsetting a circular arc keeps it a circular arc, so the band has the base ring's
-// uniform thickness, the sides stay curved along their whole length, and both the outer
-// edge and the hollow cutout keep crisp pointed tips.
+// Hollow vertical vesica ring with smoothly rounded tips (#526).
+// Both the outer silhouette and the hollow cutout are outward offsets (by tip_r) of a
+// smaller vesica. Offsetting a vesica outward turns each sharp tip into a circular cap of
+// radius tip_r and turns each side arc into a concentric arc of radius increased by tip_r,
+// so the ring keeps its tapered mirrored-waterdrop outline. The base vesicas are shrunk by
+// tip_r in half-height and half-width so the offset ring keeps the original length (0.72),
+// width, and hollow size. At the middle of each side the band keeps the base ring's thickness.
+constexpr float kVesicaTipRadius = 0.12f;
+
 float sd_vesica_ring_v(float x, float y) {
     constexpr float band = 2.0f * kRingHalfWidth;
     constexpr float outer_half_h = 0.72f;
     constexpr float outer_half_w = outer_half_h / 2.2f;
-    // Outer vesica through (+/-outer_half_w, 0) and (0, +/-outer_half_h).
+    constexpr float tip_r = kVesicaTipRadius;
+
+    // Base outer vesica, shrunk by tip_r so the offset restores the original extents.
+    constexpr float base_h = outer_half_h - tip_r;
+    constexpr float base_w = outer_half_w - tip_r;
+    constexpr float base_r = (base_h * base_h / base_w + base_w) / 2.0f;
+    constexpr float base_d = base_r - base_w;
+
+    // Original cutout: arcs concentric with the unrounded outer vesica, one band narrower.
     constexpr float outer_r = (outer_half_h * outer_half_h / outer_half_w + outer_half_w) / 2.0f;
     constexpr float center_d = outer_r - outer_half_w;
     constexpr float inner_r = outer_r - band;
-    return std::max(sd_vesica_v(x, y, outer_r, center_d), -sd_vesica_v(x, y, inner_r, center_d));
+    const float inner_half_h = std::sqrt(std::max(inner_r * inner_r - center_d * center_d, 0.0f));
+    constexpr float inner_half_w = outer_half_w - band;
+
+    // Base cutout vesica, shrunk by tip_r so its offset restores the original hollow size.
+    const float hole_h = inner_half_h - tip_r;
+    constexpr float hole_w = inner_half_w - tip_r;
+    const float hole_r = (hole_h * hole_h / hole_w + hole_w) / 2.0f;
+    const float hole_d = hole_r - hole_w;
+
+    const float outer = sd_vesica_v(x, y, base_r, base_d) - tip_r;
+    const float hole = sd_vesica_v(x, y, hole_r, hole_d) - tip_r;
+    return std::max(outer, -hole);
 }
 
 // Solid slim vertical line with rounded tips: a thin vertical capsule whose width
