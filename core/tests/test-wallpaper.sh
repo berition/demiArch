@@ -268,8 +268,12 @@ check "#193 next: 1 in rotation takes that wallpaper's colors again" \
 WALLPAPER_DIR=$work/one-lib bash "$wm" disable "$work/one-lib/enabled/solo.jpg" >/dev/null
 reset_mock
 bash "$wp" next "$work/one-lib"
-check "#193 next: rotation emptied, active is the former rotation wallpaper: it is refreshed" \
-  '[[ $(cat "$state_dir/wallpaper-current") == "$work/one-lib/solo.jpg" ]] && grep -q "^matugen image $work/one-lib/solo.jpg --source-color-index 0$" "$MOCK/log"'
+check "#403 disable: switching off the last rotation wallpaper shows the default dA wallpaper" \
+  '[[ $(cat "$state_dir/wallpaper-current") == "$default_wp" ]] && [[ -f $work/one-lib/solo.jpg && ! -e $work/one-lib/enabled/solo.jpg ]]'
+reset_mock
+bash "$wp" next "$work/one-lib"
+check "#403 next: rotation emptied, so the default dA wallpaper is shown instead of the former one" \
+  '[[ $(cat "$state_dir/wallpaper-current") == "$default_wp" ]] && grep -q "^swaybg -m fill -i $default_wp$" "$MOCK/log" && grep -q "^matugen image $default_wp --source-color-index 0$" "$MOCK/log" && ! grep -q "$work/one-lib/solo.jpg" "$MOCK/log"'
 
 mkdir -p "$work/none-lib"
 rm -f "$state_dir/wallpaper-current"
@@ -953,6 +957,152 @@ PY'
 else
   echo "skip xvfb-run not installed: #198 GTK checks"
 fi
+
+# ───────────────────────────────────── disabling all wallpapers falls back to default (#403) ──
+# Every wallpaper can be switched off. When the last one in rotation is switched off, the
+# demiArch default wallpaper and its colors come back right away; next (Super+Alt+B) and login
+# keep showing it while enabled/ stays empty; switching a wallpaper back on brings rotation back.
+all_lib=$work/all-off-lib
+mkdir -p "$all_lib/enabled"
+printf 'one' > "$all_lib/enabled/one.jpg"
+printf 'two' > "$all_lib/enabled/two.png"
+printf 'three' > "$all_lib/three.webp"
+reset_mock
+WALLPAPER_DIR=$all_lib bash "$wp" set "$all_lib/enabled/one.jpg"
+WALLPAPER_DIR=$all_lib bash "$wm" disable "$all_lib/enabled/two.png" >/dev/null
+check "#403 disable: switching off one of two rotation wallpapers does not change the wallpaper" \
+  '[[ $(cat "$state_dir/wallpaper-current") == "$all_lib/enabled/one.jpg" ]] && ! grep -q "demiarch-default.jpg" "$MOCK/log"'
+
+reset_mock
+out=$(WALLPAPER_DIR=$all_lib bash "$wm" toggle "$all_lib/enabled/one.jpg")
+check "#403 toggle: the last wallpaper in rotation can be switched off (no guard keeps one on)" \
+  '[[ $out == "$all_lib/one.jpg" && -f $all_lib/one.jpg && -d $all_lib/enabled ]] && ! compgen -G "$all_lib/enabled/*" >/dev/null'
+check "#403 toggle: switching off the last wallpaper shows the default dA wallpaper right away" \
+  '[[ $(cat "$state_dir/wallpaper-current") == "$default_wp" ]] && grep -q "^swaybg -m fill -i $default_wp$" "$MOCK/log"'
+check "#403 toggle: switching off the last wallpaper takes the default dA wallpaper's colors" \
+  'grep -q "^matugen image $default_wp --source-color-index 0$" "$MOCK/log"'
+check "#403 toggle: the switched-off wallpapers are kept in the library, not deleted" \
+  '[[ $(WALLPAPER_DIR=$all_lib bash "$wm" list | grep -c "^disabled") == 3 ]] && ! WALLPAPER_DIR=$all_lib bash "$wm" list | grep -q "^enabled"'
+check "#403 gallery: with all wallpapers off, no card is marked active" \
+  '! python3 "$work/hypr/wallpaper-manager.py" --dump "$all_lib" | grep -q "	active	"'
+
+reset_mock
+WALLPAPER_DIR=$all_lib bash "$wm" next >/dev/null
+check "#403 next: the Wallpaper Manager's Next in Rotation keeps the default while all are off" \
+  '[[ $(cat "$state_dir/wallpaper-current") == "$default_wp" ]] && ! grep -q "$all_lib/" "$MOCK/log"'
+reset_mock
+WALLPAPER_DIR=$all_lib bash "$wp" start
+check "#403 start: login keeps the default dA wallpaper while all wallpapers are off" \
+  '[[ $(cat "$state_dir/wallpaper-current") == "$default_wp" ]] && ! grep -q "$all_lib/" "$MOCK/log"'
+
+# Switching a wallpaper that is already off changes nothing.
+reset_mock
+WALLPAPER_DIR=$all_lib bash "$wm" disable "$all_lib/three.webp" >/dev/null
+check "#403 disable: an already switched-off wallpaper stays a no-op while all are off" \
+  '[[ $(cat "$state_dir/wallpaper-current") == "$default_wp" ]] && ! grep -q "^swaybg " "$MOCK/log"'
+
+# Re-enabling: rotation works again, and next/start pick from it instead of the default.
+WALLPAPER_DIR=$all_lib bash "$wm" enable "$all_lib/two.png" >/dev/null
+check "#403 enable: switching a wallpaper back on moves it into enabled/ again" \
+  '[[ -f $all_lib/enabled/two.png && ! -e $all_lib/two.png ]]'
+reset_mock
+WALLPAPER_DIR=$all_lib bash "$wp" next
+check "#403 next: after re-enabling, the rotation wallpaper is shown instead of the default" \
+  '[[ $(cat "$state_dir/wallpaper-current") == "$all_lib/enabled/two.png" ]] && grep -q "^swaybg -m fill -i $all_lib/enabled/two.png$" "$MOCK/log"'
+reset_mock
+WALLPAPER_DIR=$all_lib bash "$wp" start
+check "#403 start: after re-enabling, login picks from rotation instead of the default" \
+  '[[ $(cat "$state_dir/wallpaper-current") == "$all_lib/enabled/two.png" ]] && ! grep -q "demiarch-default.jpg" "$MOCK/log"'
+
+# Switching the re-enabled wallpaper off again returns to the default.
+reset_mock
+WALLPAPER_DIR=$all_lib bash "$wm" disable "$all_lib/enabled/two.png" >/dev/null
+check "#403 disable: switching the re-enabled wallpaper off again returns to the default" \
+  '[[ $(cat "$state_dir/wallpaper-current") == "$default_wp" ]] && grep -q "^matugen image $default_wp --source-color-index 0$" "$MOCK/log"'
+
+# Videos count as rotation too: switching off the last video falls back the same way.
+vid_lib=$work/all-off-video-lib
+mkdir -p "$vid_lib/enabled"
+printf 'vid' > "$vid_lib/enabled/loop.mp4"
+reset_mock
+WALLPAPER_DIR=$vid_lib bash "$wp" set "$vid_lib/enabled/loop.mp4"
+WALLPAPER_DIR=$vid_lib bash "$wm" disable "$vid_lib/enabled/loop.mp4" >/dev/null
+check "#403 disable: switching off the last video wallpaper shows the default dA wallpaper" \
+  '[[ $(cat "$state_dir/wallpaper-current") == "$default_wp" && -f $vid_lib/loop.mp4 ]]'
+
+# Without the default file, switching off the last wallpaper still succeeds and leaves the
+# wallpaper on screen as it was.
+nodef_lib=$work/all-off-nodefault-lib
+mkdir -p "$nodef_lib/enabled"
+printf 'solo' > "$nodef_lib/enabled/solo.jpg"
+WALLPAPER_DIR=$nodef_lib bash "$wp" set "$nodef_lib/enabled/solo.jpg"
+mv "$default_wp" "$work/default-saved.jpg"
+WALLPAPER_DIR=$nodef_lib bash "$wm" disable "$nodef_lib/enabled/solo.jpg" >/dev/null; rc=$?
+check "#403 disable: without the default file, switching off the last wallpaper still succeeds" \
+  '[[ $rc == 0 && -f $nodef_lib/solo.jpg && $(cat "$state_dir/wallpaper-current") == "$nodef_lib/solo.jpg" ]]'
+mv "$work/default-saved.jpg" "$default_wp"
+
+# Set Now on a library wallpaper after all wallpapers were switched off: that choice is the
+# recorded active wallpaper, so login and Super+Alt+B keep it instead of the default (#337).
+setnow_lib=$work/all-off-setnow-lib
+mkdir -p "$setnow_lib/enabled"
+printf 'rot' > "$setnow_lib/enabled/rot.jpg"
+printf 'lib' > "$setnow_lib/lib.png"
+reset_mock
+WALLPAPER_DIR=$setnow_lib bash "$wp" set "$setnow_lib/enabled/rot.jpg"
+WALLPAPER_DIR=$setnow_lib bash "$wm" disable "$setnow_lib/enabled/rot.jpg" >/dev/null
+check "#403 Set Now: switching off the last (active) rotation wallpaper shows the default" \
+  '[[ $(cat "$state_dir/wallpaper-current") == "$default_wp" ]]'
+reset_mock
+WALLPAPER_DIR=$setnow_lib bash "$wp" start
+check "#403 Set Now: login keeps the default after all wallpapers were switched off" \
+  '[[ $(cat "$state_dir/wallpaper-current") == "$default_wp" ]] && ! grep -q "$setnow_lib/" "$MOCK/log"'
+reset_mock
+WALLPAPER_DIR=$setnow_lib bash "$wp" next
+check "#403 Set Now: next keeps the default after all wallpapers were switched off" \
+  '[[ $(cat "$state_dir/wallpaper-current") == "$default_wp" ]] && ! grep -q "$setnow_lib/" "$MOCK/log"'
+WALLPAPER_DIR=$setnow_lib bash "$wm" apply "$setnow_lib/lib.png" >/dev/null
+check "#403 Set Now: applying a library wallpaper while all are off shows it" \
+  '[[ $(cat "$state_dir/wallpaper-current") == "$setnow_lib/lib.png" ]]'
+reset_mock
+WALLPAPER_DIR=$setnow_lib bash "$wp" start
+check "#403 Set Now: login keeps the library wallpaper chosen with Set Now (empty enabled/)" \
+  '[[ $(cat "$state_dir/wallpaper-current") == "$setnow_lib/lib.png" ]] && grep -q "^swaybg -m fill -i $setnow_lib/lib.png$" "$MOCK/log" && ! grep -q "demiarch-default.jpg" "$MOCK/log"'
+reset_mock
+WALLPAPER_DIR=$setnow_lib bash "$wp" next
+check "#403 Set Now: next keeps the library wallpaper chosen with Set Now (empty enabled/)" \
+  '[[ $(cat "$state_dir/wallpaper-current") == "$setnow_lib/lib.png" ]] && grep -q "^swaybg -m fill -i $setnow_lib/lib.png$" "$MOCK/log" && ! grep -q "demiarch-default.jpg" "$MOCK/log"'
+
+# Set Now on library wallpaper B while rotation wallpaper A is enabled: switching A off empties
+# rotation, but B is on screen and was not switched off, so B stays.
+keep_lib=$work/all-off-keep-lib
+mkdir -p "$keep_lib/enabled"
+printf 'a' > "$keep_lib/enabled/a.jpg"
+printf 'b' > "$keep_lib/b.png"
+reset_mock
+WALLPAPER_DIR=$keep_lib bash "$wp" set "$keep_lib/enabled/a.jpg"
+WALLPAPER_DIR=$keep_lib bash "$wm" apply "$keep_lib/b.png" >/dev/null
+check "#403 Set Now: library wallpaper B is active while rotation wallpaper A is enabled" \
+  '[[ $(cat "$state_dir/wallpaper-current") == "$keep_lib/b.png" && -f $keep_lib/enabled/a.jpg ]]'
+reset_mock
+WALLPAPER_DIR=$keep_lib bash "$wm" disable "$keep_lib/enabled/a.jpg" >/dev/null
+check "#403 Set Now: switching off the last rotation wallpaper keeps a different Set Now wallpaper" \
+  '[[ $(cat "$state_dir/wallpaper-current") == "$keep_lib/b.png" && -f $keep_lib/a.jpg ]] && ! grep -q "demiarch-default.jpg" "$MOCK/log"'
+reset_mock
+WALLPAPER_DIR=$keep_lib bash "$wp" start
+WALLPAPER_DIR=$keep_lib bash "$wp" next
+check "#403 Set Now: login and next keep that Set Now wallpaper after rotation was emptied" \
+  '[[ $(cat "$state_dir/wallpaper-current") == "$keep_lib/b.png" ]] && ! grep -q "demiarch-default.jpg" "$MOCK/log"'
+
+# Nothing recorded as active when the last rotation wallpaper is switched off: the default.
+nocur_lib=$work/all-off-nocurrent-lib
+mkdir -p "$nocur_lib/enabled"
+printf 'solo' > "$nocur_lib/enabled/solo.jpg"
+rm -f "$state_dir/wallpaper-current"
+WALLPAPER_DIR=$nocur_lib bash "$wm" disable "$nocur_lib/enabled/solo.jpg" >/dev/null
+check "#403 disable: switching off the last rotation wallpaper with nothing recorded shows the default" \
+  '[[ $(cat "$state_dir/wallpaper-current") == "$default_wp" ]]'
+kill_renderers
 
 printf '\n%d passed, %d failed\n' "$passed" "$failed"
 (( failed == 0 ))
