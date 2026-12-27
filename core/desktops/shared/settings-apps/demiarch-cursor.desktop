@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Cursor
+GenericName=Settings
+Comment=Turn the morphing cursor on or off, change its size, and choose or import cursor themes
+Icon=preferences-desktop-theme
+Exec=bash -c "exec ~/.config/hypr/settings.sh launch cursor"
+Keywords=settings;cursor;pointer;mouse;theme;size;morph;import;
+Categories=Settings;DesktopSettings;
+StartupNotify=false
+X-demiArch-Action=cursor.sh
+X-demiArch-Order=28
