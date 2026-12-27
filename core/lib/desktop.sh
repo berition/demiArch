@@ -928,6 +928,7 @@ desktop_ly_setup() {
   # The violet colormix login, in the wallpaper palette.
   managed_file "$src" "$DEMIARCH_DESTDIR/etc/ly/config.ini" 644
   desktop_ly_sessions
+  desktop_ly_first_user
   # ly@tty2.service already Conflicts= with getty on the same TTY; disabling getty avoids a
   # race. Disable a leftover sddm unit if an older install still has it, so only ly greets.
   desktop_disable_unit getty@tty2.service
@@ -935,6 +936,55 @@ desktop_ly_setup() {
     desktop_disable_unit sddm.service
   fi
   desktop_quiet_console
+}
+
+# desktop_ly_first_user: on a machine where nobody has logged in through ly yet, ly 1.4.1
+# shows the first account it lists, which is root (always listed, and first in passwd), so
+# with the password field focused a typed password would be tried for root, which is locked.
+# ly reads the last login from /etc/ly/save.txt: the first line is an index into the
+# "account:session" lines below it, and a saved account brings back its saved session.
+# ly records the newest session (demiArch's Hyprland, index 1 after shell) only for the
+# account selected while sessions load, which is root, so every other account keeps
+# session 0, the shell. Writing "0" and "<account>:1" before any save file exists selects
+# the desktop account with Hyprland. The account lines replace only ly's saved list; the
+# login list still comes from passwd. A save.txt or save.ini already there is never touched.
+desktop_ly_first_user() {
+  local dir=$DEMIARCH_DESTDIR/etc/ly user
+  [[ -e $dir/save.txt || -L $dir/save.txt || -e $dir/save.ini || -L $dir/save.ini ]] && return 0
+  user=$(config_user) || return 0
+  desktop_ly_user_index "$user" >/dev/null || return 0
+  if [[ -n ${DEMIARCH_DRY_RUN:-} ]]; then
+    printf 'would write %s\n' "$dir/save.txt"
+    return 0
+  fi
+  as_root install -d "$dir"
+  printf '0\n%s:1\n' "$user" | as_root tee "$dir/save.txt" >/dev/null
+  as_root chmod 644 "$dir/save.txt"
+  printf 'wrote %s\n' "$dir/save.txt"
+}
+
+# desktop_ly_user_index USER: USER's place in the account list ly 1.4.1 builds from passwd:
+# root, accounts with a UID from UID_MIN to UID_MAX in login.defs (1000 to 60000 when that
+# cannot be read), and systemd-homed accounts (60001 to 60513), in passwd order.
+desktop_ly_user_index() {
+  local user=$1 defs=$DEMIARCH_DESTDIR/etc/login.defs uid_min='' uid_max='' key value
+  if [[ -r $defs ]]; then
+    while read -r key value _; do
+      case $key in
+        UID_MIN) [[ $value =~ ^[0-9]+$ ]] && uid_min=$value ;;
+        UID_MAX) [[ $value =~ ^[0-9]+$ ]] && uid_max=$value ;;
+      esac
+    done < "$defs"
+  fi
+  if [[ -z $uid_min && -z $uid_max ]]; then uid_min=1000; uid_max=60000; fi
+  getent passwd | awk -F: -v user="$user" -v lo="${uid_min:-0}" -v hi="${uid_max:-0}" '
+    $1 == "" { next }
+    $3 == 0 || ($3 >= lo && $3 <= hi) || ($3 >= 60001 && $3 <= 60513) {
+      if ($1 == user) { print n; found = 1; exit }
+      n++
+    }
+    END { if (!found) exit 1 }
+  '
 }
 
 # desktop_ly_sessions: the folder ly reads its Wayland sessions from, holding only
