@@ -10,9 +10,10 @@ set -euo pipefail
 
 here=$(dirname "$(readlink -f "$0")")
 
-die() { echo "sound.sh: $*" >&2; notify "$*"; exit 1; }
+die() { echo "sound.sh: $*" >&2; notify "$*" critical; exit 1; }
 
-notify() { command -v notify-send >/dev/null && notify-send -a demiArch "Sound" "$1" || true; }
+# notify MESSAGE [URGENCY]: normal urgency unless the caller passes critical (errors, #417).
+notify() { command -v notify-send >/dev/null && notify-send -a demiArch -u "${2:-normal}" "Sound" "$1" || true; }
 
 if [[ ${1:-} == cycle-output ]]; then
   if command -v python3 >/dev/null && [[ -f $here/sound.py ]]; then

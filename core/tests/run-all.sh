@@ -57,6 +57,7 @@ standalone=(
   test-magic-lamp-279
   test-native-gtk-menus
   test-noconfirm-229
+  test-notification-warning-error-417
   test-session-daemons
   test-session-log-233
   test-swaync-bar-gap-414

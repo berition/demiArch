@@ -183,7 +183,7 @@ failed_first_build_stops() {
   local rc=$?
   (( rc != 0 )) || return 1
   ! grep -q '^grim \|^overlay ' "$LOG" && grep -q 'could not build the screenshot overlay' "$work/err" &&
-    grep -q '^notify-send Screenshot failed' "$LOG"
+    grep -q '^notify-send -u critical Screenshot failed' "$LOG"
 }
 check "failed first build: stops with a message, no capture and no overlay" failed_first_build_stops
 

@@ -19,7 +19,7 @@ overlay=$cache/screenshot-freeze
 
 fail() {
   echo "screenshot: $1" >&2
-  notify-send "Screenshot failed" "$1" 2>/dev/null || true
+  notify-send -u critical "Screenshot failed" "$1" 2>/dev/null || true
   exit 1
 }
 

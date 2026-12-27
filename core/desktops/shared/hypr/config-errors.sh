@@ -77,11 +77,12 @@ escape() {
 }
 
 # notify BODY: send to the notification daemon, giving swaync a few seconds to come up at login.
+# Critical urgency (#417): swaync shows the error in red text and keeps it until it is dismissed.
 notify() {
   local body=$1 i
   command -v notify-send >/dev/null || return 0
   for (( i = 0; i < 10; i++ )); do
-    if timeout 5 notify-send -a demiArch -u normal -- "Hyprland config error" "$(escape "$body")" \
+    if timeout 5 notify-send -a demiArch -u critical -- "Hyprland config error" "$(escape "$body")" \
         >/dev/null 2>&1; then
       return 0
     fi

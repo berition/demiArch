@@ -188,7 +188,7 @@ check "--no-exec hangs: bounded by the timeout, Spotify still launched" t_downlo
 t_spicetify_fails() {
   fresh
   FAKE_SPICETIFY_FAILS=1 run || return 1
-  logged 'backup apply' && logged 'restore backup apply' && logged 'notify-send Spotify' && logged 'launch '
+  logged 'backup apply' && logged 'restore backup apply' && logged 'notify-send -u critical Spotify' && logged 'launch '
 }
 check "spicetify fails: restore is tried, a notification is sent, Spotify still launched" t_spicetify_fails
 

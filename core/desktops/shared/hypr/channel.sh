@@ -39,7 +39,8 @@ find_demiarch() {
 }
 demiarch=$(find_demiarch)
 
-notify() { command -v notify-send >/dev/null && notify-send -a demiArch "Update channel" "$1" 2>/dev/null; return 0; }
+# notify MESSAGE [URGENCY]: normal urgency unless the caller passes critical (warnings, #417).
+notify() { command -v notify-send >/dev/null && notify-send -a demiArch -u "${2:-normal}" "Update channel" "$1" 2>/dev/null; return 0; }
 
 current() {
   local now
@@ -84,15 +85,15 @@ save() {
     if (( rc == 0 )) && [[ $(current) == "$name" ]]; then
       notify "Update channel: $name ($(follows "$name"))"
     else
-      notify "The update channel was not changed"
+      notify "The update channel was not changed" critical
     fi
     return "$rc"
   else
-    notify "Changing the update channel needs the sudo password. Run in a terminal: sudo demiarch channel set $name"
+    notify "Changing the update channel needs the sudo password. Run in a terminal: sudo demiarch channel set $name" critical
     return 1
   fi
   if (( rc == 0 )); then notify "Update channel: $name ($(follows "$name"))"
-  else notify "Could not change the update channel${out:+: $out}"
+  else notify "Could not change the update channel${out:+: $out}" critical
   fi
   return "$rc"
 }
