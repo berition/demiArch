@@ -231,8 +231,9 @@ class Wallpaper415(unittest.TestCase):
         self.mgr("folder-create", "nature")
         self.mgr("move", os.path.join(self.lib, "enabled", "a.png"), "nature")
         self.assertTrue(os.path.isfile(os.path.join(self.lib, "nature", "a.png")))
-        link = os.path.join(self.lib, "enabled", "a.png")
+        link = os.path.join(self.lib, "enabled", "folder--6--nature--a.png")
         self.assertTrue(os.path.islink(link))
+        self.assertFalse(os.path.lexists(os.path.join(self.lib, "enabled", "a.png")))
         rows = self.mgr("list-all").stdout
         self.assertIn("enabled\timage", rows)
         self.mgr("move", os.path.join(self.lib, "nature", "a.png"), ".")
@@ -243,10 +244,12 @@ class Wallpaper415(unittest.TestCase):
         path = self.put("nature/n.png")
         self.mgr("enable", path)
         self.assertTrue(os.path.isfile(path))
-        self.assertTrue(os.path.islink(os.path.join(self.lib, "enabled", "n.png")))
+        link = os.path.join(self.lib, "enabled", "folder--6--nature--n.png")
+        self.assertTrue(os.path.islink(link))
+        self.assertEqual(os.path.realpath(link), os.path.realpath(path))
         self.mgr("disable", path)
         self.assertTrue(os.path.isfile(path))
-        self.assertFalse(os.path.lexists(os.path.join(self.lib, "enabled", "n.png")))
+        self.assertFalse(os.path.lexists(link))
 
     def test_delete_enabled_folder_wallpaper_keeps_name(self):
         path = self.put("nature/n.png")
@@ -273,6 +276,124 @@ class Wallpaper415(unittest.TestCase):
         self.assertEqual(folders["n.png"], "nature")
         dump = self.run_cmd(["python3", self.py, "--dump", self.lib]).stdout.splitlines()
         self.assertEqual(len(dump), 1)
+
+    def enabled_links(self):
+        d = os.path.join(self.lib, "enabled")
+        if not os.path.isdir(d):
+            return {}
+        return {n: os.path.realpath(os.path.join(d, n)) for n in os.listdir(d)
+                if os.path.islink(os.path.join(d, n))}
+
+    def rotation_targets(self):
+        """Real paths of the wallpapers in enabled/, as wallpaper.sh rotation sees them."""
+        d = os.path.join(self.lib, "enabled")
+        found = set()
+        for n in os.listdir(d) if os.path.isdir(d) else []:
+            p = os.path.join(d, n)
+            if os.path.isfile(p) and n.lower().endswith((".png", ".jpg", ".jpeg", ".webp")):
+                found.add(os.path.realpath(p))
+        return found
+
+    def statuses(self):
+        rows = {}
+        for line in self.mgr("list-all").stdout.splitlines():
+            parts = line.split("	")
+            rows[(parts[5], parts[3])] = parts[0]
+        return rows
+
+    def test_same_basename_in_root_and_subfolder(self):
+        root = self.put("same.png", "root")
+        sub = self.put("nature/same.png", "sub")
+        # Subfolder first, so the old bare-basename link would take enabled/same.png.
+        self.assertEqual(self.mgr("enable", sub).returncode, 0)
+        res = self.mgr("enable", root)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        link = os.path.join(self.lib, "enabled", "folder--6--nature--same.png")
+        self.assertTrue(os.path.islink(link))
+        self.assertEqual(os.path.realpath(link), os.path.realpath(sub))
+        root_enabled = os.path.join(self.lib, "enabled", "same.png")
+        self.assertTrue(os.path.isfile(root_enabled))
+        self.assertFalse(os.path.islink(root_enabled))
+        self.assertEqual(self.rotation_targets(), {os.path.realpath(root_enabled), os.path.realpath(sub)})
+        st = self.statuses()
+        self.assertEqual(st[(".", "same.png")], "enabled")
+        self.assertEqual(st[("nature", "same.png")], "enabled")
+        self.assertEqual(self.status()["rotation"], "2")
+        # list names the symlink by the wallpaper's own name.
+        names = sorted(line.split("	")[3] for line in self.mgr("list").stdout.splitlines())
+        self.assertEqual(names, ["same.png", "same.png"])
+        # Rotation reaches both.
+        seen = set()
+        for _ in range(6):
+            self.wall("next")
+            seen.add(os.path.realpath(self.current()))
+        self.assertEqual(seen, {os.path.realpath(root_enabled), os.path.realpath(sub)})
+        # Disabling the subfolder one removes only its link; the root one stays.
+        self.assertEqual(self.mgr("disable", sub).returncode, 0)
+        self.assertFalse(os.path.lexists(link))
+        self.assertTrue(os.path.isfile(root_enabled))
+        self.assertEqual(self.mgr("enable", sub).returncode, 0)
+        self.assertTrue(os.path.islink(link))
+        # Moving the subfolder one back to the library keeps it in rotation under its own name.
+        self.mgr("disable", root_enabled)
+        self.assertTrue(os.path.isfile(root))
+
+    def test_same_basename_survives_leaving_on(self):
+        root = self.put("same.png", "root")
+        sub = self.put("nature/same.png", "sub")
+        other = self.put("other.png", "other")
+        self.mgr("enable", sub)
+        self.mgr("enable", root)
+        self.mgr("mode", "on")
+        self.assertEqual(self.mgr("mode", "custom").returncode, 0)
+        root_enabled = os.path.join(self.lib, "enabled", "same.png")
+        self.assertEqual(self.rotation_targets(), {os.path.realpath(root_enabled), os.path.realpath(sub)})
+        # Leaving on by switching one wallpaper off puts every other wallpaper in rotation.
+        self.mgr("mode", "on")
+        res = self.mgr("disable", other)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(self.mode_saved(), "custom")
+        self.assertTrue(os.path.isfile(other))
+        self.assertEqual(self.rotation_targets(), {os.path.realpath(root_enabled), os.path.realpath(sub)})
+        st = self.statuses()
+        self.assertEqual(st[(".", "same.png")], "enabled")
+        self.assertEqual(st[("nature", "same.png")], "enabled")
+        self.assertEqual(st[(".", "other.png")], "disabled")
+        self.assertEqual(self.status()["rotation"], "2")
+
+    def test_same_basename_two_subfolders_and_rename(self):
+        a = self.put("nature/same.png", "a")
+        b = self.put("city/same.png", "b")
+        root = self.put("same.png", "root")
+        for p in (a, b, root):
+            self.assertEqual(self.mgr("enable", p).returncode, 0)
+        links = self.enabled_links()
+        self.assertEqual(sorted(links), ["folder--4--city--same.png", "folder--6--nature--same.png"])
+        self.assertEqual(self.status()["rotation"], "3")
+        self.assertEqual(self.mgr("folder-rename", "nature", "woods").returncode, 0)
+        links = self.enabled_links()
+        self.assertEqual(sorted(links), ["folder--4--city--same.png", "folder--5--woods--same.png"])
+        self.assertEqual(links["folder--5--woods--same.png"],
+                         os.path.realpath(os.path.join(self.lib, "woods", "same.png")))
+        self.assertEqual(self.status()["rotation"], "3")
+        self.assertEqual(self.mgr("folder-delete", "woods").returncode, 0)
+        self.assertEqual(self.status()["rotation"], "3")
+        self.assertEqual(sorted(self.enabled_links()), ["folder--4--city--same.png"])
+
+    def test_old_bare_basename_link_is_renamed(self):
+        root = self.put("same.png", "root")
+        sub = self.put("nature/same.png", "sub")
+        os.makedirs(os.path.join(self.lib, "enabled"))
+        old = os.path.join(self.lib, "enabled", "same.png")
+        os.symlink("../nature/same.png", old)
+        res = self.mgr("enable", root)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertTrue(os.path.isfile(old))
+        self.assertFalse(os.path.islink(old))
+        link = os.path.join(self.lib, "enabled", "folder--6--nature--same.png")
+        self.assertTrue(os.path.islink(link))
+        self.assertEqual(os.path.realpath(link), os.path.realpath(sub))
+        self.assertEqual(self.status()["rotation"], "2")
 
     def test_gtk_mode_folders_and_adjacent_edges(self):
         self.put("a.png")

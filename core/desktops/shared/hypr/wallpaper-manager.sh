@@ -149,8 +149,9 @@ list_wallpapers() {
       for f in "$dir/enabled"/*.{png,jpg,jpeg,webp,mp4,mov,webm,mkv}; do
         [[ -f $f ]] || continue
         kind=$(media_kind "$f") || continue
-        name=$(basename "$f")
         real=$(realpath -m -- "$f" 2>/dev/null || printf '%s' "$f")
+        # A symlink from a subfolder is listed by the wallpaper's own name, not the link name.
+        name=$(basename "$real")
         active=-
         [[ -n $cur && $real == "$cur" ]] && active=active
         printf '%s\t%s\t%s\t%s\t%s\t%s\n' "${name,,}" "enabled" "$kind" "$active" "$name" "$f"
@@ -191,6 +192,7 @@ enable_wallpaper() {
     printf '%s\n' "$real"
     return 0
   fi
+  normalize_links
   if [[ $where != . ]]; then
     put_in_rotation "$real" || die "could not put $(basename "$real") into rotation"
     printf '%s\n' "$real"
@@ -237,6 +239,7 @@ recorded_current() {
 
 disable_wallpaper() {
   local real status base dest cur cur_real was_active=0 where mode link
+  normalize_links
   real=$(resolve_any "$1")
   media_kind "$real" >/dev/null || die "unsupported wallpaper format: $real"
   status=$(status_any "$real") || die "file is outside wallpaper library ($folder): $real"
@@ -495,28 +498,65 @@ each_library_file() {
   done < <(library_folders)
 }
 
-# link_name_for PATH: a free name in enabled/ for a symlink to PATH.
+# link_prefix_for FOLDER: the prefix every rotation symlink for FOLDER's wallpapers starts
+# with: "folder--<length of FOLDER>--<FOLDER>--". The length makes the split between folder
+# and wallpaper name unambiguous.
+link_prefix_for() {
+  printf 'folder--%s--%s--' "${#1}" "$1"
+}
+
+# link_name_for PATH: the name in enabled/ for a symlink to a subfolder wallpaper. It is always
+# folder-prefixed ("folder--6--nature--same.png"), never the bare basename, so a library-root
+# wallpaper with the same basename can always move into enabled/ under its own name (#415).
+# No leading dot, so the rotation globs in enabled/ see it. Only when a library-root wallpaper
+# happens to be named like that prefixed name does it get " (2)", " (3)", and so on.
 link_name_for() {
-  local real=$1 base stem ext where cand n=2
+  local real=$1 base stem ext prefix cand n=2
   base=$(basename "$real")
-  if [[ ! -e $folder/enabled/$base && ! -L $folder/enabled/$base ]]; then
-    printf '%s' "$base"
-    return
-  fi
-  where=$(folder_of "$real")
-  stem=${base%.*}; ext=${base##*.}
-  cand="$where - $stem.$ext"
+  prefix=$(link_prefix_for "$(folder_of "$real")")
+  if [[ $base == *.* ]]; then stem=${base%.*}; ext=.${base##*.}; else stem=$base; ext=; fi
+  # Keep the name within the 255-byte filename limit, and keep its extension so the
+  # rotation globs still match it.
+  while (( $(printf '%s' "$prefix$stem$ext" | wc -c) > 255 )) && [[ -n $stem ]]; do
+    stem=${stem%?}
+  done
+  cand=$prefix$stem$ext
   while [[ -e $folder/enabled/$cand || -L $folder/enabled/$cand ]]; do
-    cand="$where - $stem ($n).$ext"
+    cand="$prefix$stem ($n)$ext"
+    while (( $(printf '%s' "$cand" | wc -c) > 255 )); do
+      stem=${stem%?}
+      cand="$prefix$stem ($n)$ext"
+    done
     n=$(( n + 1 ))
   done
   printf '%s' "$cand"
+}
+
+# normalize_links: give every rotation symlink to a subfolder wallpaper its folder-prefixed
+# name. Links made before the prefix was always used carry the bare basename, which blocks a
+# library-root wallpaper of the same name. Links are found by target everywhere, so renaming
+# them changes nothing else.
+normalize_links() {
+  local f target where name
+  [[ -d $folder/enabled ]] || return 0
+  shopt -s nullglob
+  for f in "$folder/enabled"/*; do
+    [[ -L $f ]] || continue
+    target=$(realpath -e -- "$f" 2>/dev/null) || continue
+    where=$(folder_of "$target") || continue
+    [[ $where != . ]] || continue
+    name=${f##*/}
+    [[ $name == "$(link_prefix_for "$where")"* ]] && continue
+    mv -n -- "$f" "$folder/enabled/$(link_name_for "$target")" || true
+  done
+  shopt -u nullglob
 }
 
 # put_in_rotation PATH: make one library wallpaper rotate in custom mode. Top-level files move
 # into enabled/ as before; subfolder files get a symlink in enabled/ and stay in their folder.
 put_in_rotation() {
   local real=$1 where base dest
+  normalize_links
   where=$(folder_of "$real") || return 1
   [[ $(status_any "$real") == enabled ]] && return 0
   mkdir -p "$folder/enabled"
@@ -690,6 +730,7 @@ folder_rename() {
     fi
   done
   shopt -u nullglob
+  normalize_links
   base=$(recorded_current)
   if [[ -n $base ]]; then
     target=$(realpath -m -- "$base" 2>/dev/null || printf '%s' "$base")
@@ -721,6 +762,7 @@ folder_delete() {
   check_folder_name "$name"
   [[ -d $folder/$name && ! -L $folder/$name ]] || die "folder not found: $name"
   if (( dry_run )); then printf 'dry-run: delete folder %s (contents move to the library)\n' "$name"; return 0; fi
+  normalize_links
   shopt -s nullglob dotglob
   for f in "$folder/$name"/*; do
     [[ -f $f && ! -L $f ]] || continue
@@ -771,6 +813,7 @@ move_wallpaper() {
   if [[ $where == "$dest_folder" ]]; then printf '%s\n' "$real"; return 0; fi
   base=$(basename "$real")
   if (( dry_run )); then printf 'dry-run: move %s from %s to %s\n' "$base" "$where" "$dest_folder"; return 0; fi
+  normalize_links
   if (( enabled_before )) && [[ $where != . ]]; then
     link=$(enabled_link_for "$real" || true)
   fi
