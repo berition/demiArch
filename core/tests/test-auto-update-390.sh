@@ -384,6 +384,37 @@ relog_does_not_hold_lock() {
 check "the waiting log-out notification does not hold the update lock" relog_does_not_hold_lock
 for pid in $(pgrep -f '^dm390notify'); do kill "$pid" 2>/dev/null || true; done
 
+# A background process started by the rebuild (such as the Brave policy refresh) must not
+# keep the shared update lock after a manual "demiarch update" has finished. The sleeper's
+# output is detached so the update does not wait for it, but it keeps every other inherited fd.
+cp "$rtb/tools/rebuild" "$real/rebuild.saved"
+cat > "$rtb/tools/rebuild" <<'EOF'
+#!/usr/bin/env bash
+# Stands in for the rebuild; leaves a detached sleeper that keeps every inherited fd.
+sleep 30 </dev/null >/dev/null 2>&1 &
+echo "$!" >> "$STUB_SLEEPERS"
+: > "$STUB_REBUILD_RAN"
+EOF
+chmod +x "$rtb/tools/rebuild"
+rm -f "$real/rebuild-ran"
+rebuild_out=$(env -u DEMIARCH_UPDATE_LOCKED -u DEMIARCH_UPDATE_REEXEC   PATH="$rstubs:$PATH" HOME="$real/home"   DEMIARCH_RELEASES_API=https://api.github.com/repos/test/test/releases/latest   DEMIARCH_REPO_URL="$remote" DEMIARCH_UPDATE_TARBALL_URL="file://$real/remote.tar.gz"   DEMIARCH_DESTDIR="$rroot" DEMIARCH_TOOLBOX_DIR="$rtb" DEMIARCH_NO_SUDO=1   STUB_SLEEPERS="$sleepers" STUB_REBUILD_RAN="$real/rebuild-ran"   NO_COLOR=1 "$rtb/bin/demiarch" update --ref v9.9.9 --no-sync --yes < /dev/null 2>&1); rebuild_rc=$?
+rebuild_ran() {
+  if [[ $rebuild_rc -eq 0 && -e $real/rebuild-ran ]]; then return 0; fi
+  printf '%s\n' "$rebuild_out"
+  return 1
+}
+check "a manual demiarch update runs the rebuild" rebuild_ran
+rebuild_sleeper_does_not_hold_lock() {
+  local pid alive=1
+  while read -r pid; do [[ -n $pid ]] && kill -0 "$pid" 2>/dev/null && alive=0; done < "$sleepers"
+  (( alive == 0 )) || { echo "rebuild sleeper not running"; return 1; }
+  flock -n "$rulock" true
+}
+check "a background process left by the rebuild does not hold the update lock" rebuild_sleeper_does_not_hold_lock
+while read -r pid; do [[ -z $pid ]] || kill "$pid" 2>/dev/null || true; done < "$sleepers"
+: > "$sleepers"
+cp "$real/rebuild.saved" "$rtb/tools/rebuild"
+
 # Headless GTK: the Update window's switch.
 if command -v xvfb-run >/dev/null && python3 -c 'import gi' 2>/dev/null; then
   fresh

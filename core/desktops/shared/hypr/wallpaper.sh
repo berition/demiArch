@@ -335,7 +335,7 @@ browser() {
     grep -qi "#$hex" "$policy" 2>/dev/null && break
     sleep 0.25
   done
-  9>&- brave-origin --refresh-platform-policy --no-startup-window </dev/null >/dev/null 2>&1 &
+  8>&- 9>&- brave-origin --refresh-platform-policy --no-startup-window </dev/null >/dev/null 2>&1 &
   return 0
 }
 
