@@ -1121,12 +1121,14 @@ class TestAuditFixesVisualAndFunctional(unittest.TestCase):
         self.assertEqual(
             bar.compute_taskbar_card_layout([[], [], []], 1920, 80, 520), [[], [], []]
         )
-        # One long title expands well past the old 16-character (~150px) cap.
+        # One long title expands past the old 16-character (~150px) cap, up to the
+        # per-card maximum width (#449).
         plan = bar.compute_taskbar_card_layout([[(600, True)], [], [], [], []], 1920, 80, 520)
         self.assertEqual(len(plan), 5)
         width, icon_only = plan[0][0]
         self.assertFalse(icon_only)
-        self.assertGreater(width, 400)
+        self.assertGreater(width, 150)
+        self.assertEqual(width, bar.TASKBAR_CARD_MAX_OUTER_PX)
         # A short single title is not stretched.
         plan = bar.compute_taskbar_card_layout([[(90, True)]], 1920, 80, 520)
         self.assertEqual(plan, [[(90.0, False)]])
@@ -1169,7 +1171,8 @@ class TestAuditFixesVisualAndFunctional(unittest.TestCase):
         self.assertGreaterEqual(min(wide), min(full))
         self.assertGreaterEqual(min(full), min(narrow))
         self.assertGreaterEqual(min(narrow), min(portrait))
-        self.assertEqual(min(wide), 600)
+        # Wide monitors have room for the natural width, but cards stop at the maximum (#449).
+        self.assertEqual(min(wide), bar.TASKBAR_CARD_MAX_OUTER_PX)
         self.assertTrue(all(w > 0 for w in portrait))
         # Wider side pills (e.g. many tray icons) reduce the card budget.
         busy = widths(1920, 800)
@@ -2115,6 +2118,137 @@ class TestRoundingConfigMigration(unittest.TestCase):
                 self.assertNotIn("rounding", saved)
         finally:
             bar.hyprctl_json = orig
+
+
+class TestBrowserTaskbarTitlesAndCardMaxWidth(unittest.TestCase):
+    """Browser taskbar title cleanup and the per-card maximum width (#449)."""
+
+    def test_strips_trailing_browser_suffix(self):
+        cases = [
+            ("New Tab - Brave", "brave-browser", "New Tab"),
+            ("Inbox (3) - Google Chrome", "google-chrome", "Inbox (3)"),
+            ("Docs - Chromium", "chromium", "Docs"),
+            ("Article - Mozilla Firefox", "firefox", "Article"),
+            ("Article \u2014 Mozilla Firefox", "firefox", "Article"),
+            ("Article \u2013 Mozilla Firefox", "firefox", "Article"),
+            ("Article \u2014 Mozilla Firefox Private Browsing", "firefox", "Article"),
+            ("Tab - Zen Browser", "zen", "Tab"),
+            ("Tab - LibreWolf", "librewolf", "Tab"),
+            ("Tab - Vivaldi", "vivaldi-stable", "Tab"),
+            ("Tab - Microsoft Edge", "microsoft-edge", "Tab"),
+            ("Tab - Opera", "opera", "Tab"),
+            ("Tab - Floorp", "floorp", "Tab"),
+            ("Tab - Waterfox", "waterfox", "Tab"),
+            ("Mail - Google Chrome (Work)", "google-chrome", "Mail"),
+            ("news - brave", "Brave-browser", "news"),
+        ]
+        for title, cls, want in cases:
+            with self.subTest(title=title, cls=cls):
+                self.assertEqual(bar.format_taskbar_title(title, cls), want)
+
+    def test_truncates_browser_titles_at_colon_space(self):
+        self.assertEqual(
+            bar.format_taskbar_title(
+                "Website - path: long description - Brave", "brave-browser"
+            ),
+            "Website - path",
+        )
+        self.assertEqual(
+            bar.format_taskbar_title("GitHub: Where the world builds software", "firefox"),
+            "GitHub",
+        )
+        # First ": " wins; later ones are dropped with the rest.
+        self.assertEqual(
+            bar.format_taskbar_title("A: b: c - Chromium", "chromium"), "A"
+        )
+
+    def test_keeps_urls_and_ports_without_colon_space(self):
+        for title in ("https://example.com", "http://localhost:8080/app", "localhost:8080"):
+            with self.subTest(title=title):
+                self.assertEqual(
+                    bar.format_taskbar_title(title + " - Brave", "brave-browser"), title
+                )
+                self.assertEqual(bar.format_taskbar_title(title, "firefox"), title)
+
+    def test_suffix_detection_without_known_class(self):
+        self.assertEqual(bar.format_taskbar_title("Something: detail - Brave", ""), "Something")
+        self.assertEqual(
+            bar.format_taskbar_title("Something - Mozilla Firefox", "unknown-app"), "Something"
+        )
+
+    def test_browser_class_matching(self):
+        for cls in (
+            "brave-browser",
+            "brave-origin",
+            "google-chrome",
+            "chromium",
+            "firefox",
+            "org.mozilla.firefox",
+            "zen",
+            "librewolf",
+            "vivaldi-stable",
+            "microsoft-edge",
+            "opera",
+            "floorp",
+            "waterfox",
+        ):
+            with self.subTest(cls=cls):
+                self.assertTrue(bar.is_browser_class(cls))
+        for cls in ("", "com.mitchellh.ghostty", "code", "org.gnome.Nautilus", "vesktop"):
+            with self.subTest(cls=cls):
+                self.assertFalse(bar.is_browser_class(cls))
+
+    def test_edge_cases_never_produce_empty_label(self):
+        self.assertEqual(bar.format_taskbar_title("Brave", "brave-browser"), "Brave")
+        self.assertEqual(bar.format_taskbar_title("Mozilla Firefox", "firefox"), "Mozilla Firefox")
+        self.assertEqual(bar.format_taskbar_title(": something", "firefox"), ": something")
+        self.assertEqual(
+            bar.format_taskbar_title(": something - Brave", "brave-browser"), ": something"
+        )
+        self.assertEqual(bar.format_taskbar_title("", "firefox"), "")
+        self.assertEqual(bar.format_taskbar_title(None, "firefox"), "")
+        for title in (" - Brave", ": x - Brave", "Brave - Brave"):
+            with self.subTest(title=title):
+                self.assertTrue(bar.format_taskbar_title(title, "brave-browser").strip())
+
+    def test_non_browser_titles_are_unchanged(self):
+        for title, cls in (
+            ("notes: draft", "com.mitchellh.ghostty"),
+            ("main.py - nvim: status", "nvim"),
+            ("Report - LibreOffice Writer", "libreoffice-writer"),
+            ("Song - Artist", "spotify"),
+            ("Chat \u2014 Vesktop", "vesktop"),
+        ):
+            with self.subTest(title=title):
+                self.assertEqual(bar.format_taskbar_title(title, cls), title)
+
+    def test_cards_use_cleaned_title_and_preview_keeps_full_title(self):
+        src = Path(BAR_PY).read_text(encoding="utf-8")
+        self.assertIn("card_label_text = format_taskbar_title(", src)
+        self.assertIn(
+            'title = (client.get("title") or client.get("class") or "Window").strip()', src
+        )
+
+    def test_card_max_width_caps_long_titles_and_keeps_short_ones(self):
+        cap = bar.TASKBAR_CARD_MAX_OUTER_PX
+        self.assertGreater(cap, 150)
+        self.assertLess(cap, 600)
+        plan = bar.compute_taskbar_card_layout([[(1400, True)], [], [], [], []], 1920, 80, 520)
+        self.assertEqual(plan[0][0], (cap, False))
+        plan = bar.compute_taskbar_card_layout([[(120, True), (900, False)]], 1920, 80, 520)
+        self.assertEqual(plan[0], [(120.0, False), (cap, False)])
+
+    def test_card_max_width_preserves_crowded_shrink_and_icon_only(self):
+        # Crowded bars still shrink below the cap exactly as before.
+        plan = bar.compute_taskbar_card_layout([[(600, True)] * 8], 1920, 80, 520)
+        widths = [w for w, _io in plan[0]]
+        self.assertTrue(all(w < bar.TASKBAR_CARD_MAX_OUTER_PX for w in widths), widths)
+        plan = bar.compute_taskbar_card_layout([[(600, True)] * 20], 1920, 80, 520)
+        self.assertTrue(all(io for _w, io in plan[0]))
+        # Cards without icons keep labels at the floor instead of going icon-only.
+        plan = bar.compute_taskbar_card_layout([[(600, False)] * 20], 1920, 80, 520)
+        self.assertFalse(any(io for _w, io in plan[0]))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
