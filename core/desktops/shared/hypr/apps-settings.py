@@ -42,7 +42,7 @@ APP_DESCRIPTIONS = {
     "grok-bot": "The Grok Bot app, kept up to date by demiArch.",
     "nautilus": "GNOME Files, the file manager.",
     "btop": "The btop system monitor, in the wallpaper colors.",
-    "nvim": "Neovim, set up like berition, in the wallpaper colors.",
+    "nvim": "Neovim with demiArch config, in the wallpaper colors.",
     "spotify": "Spotify, themed by Spicetify in the wallpaper colors.",
     "vesktop": "Vesktop (Discord), with the midnight theme in the wallpaper colors.",
     "steam": "Steam, with Millennium and Material-Theme in the wallpaper colors.",

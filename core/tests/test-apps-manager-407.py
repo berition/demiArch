@@ -28,6 +28,7 @@ log=${STUB_LOG:-/dev/null}
 printf 'pacman %s\n' "$*" >> "$log"
 installed() { grep -qx -- "$1" "$STUB_INSTALLED" 2>/dev/null; }
 case ${1:-} in
+  -Qqo) exit 1 ;;
   -Q)
     shift; [[ ${1:-} == -- ]] && shift
     for p in "$@"; do installed "$p" && echo "$p 1.0-1" || exit 1; done ;;
@@ -40,6 +41,14 @@ case ${1:-} in
   -Si) exit 1 ;;
 esac
 exit 0
+'''
+
+CURL = r'''#!/usr/bin/env bash
+# Stub curl: records the URL and fails, so a pinned download never leaves the machine.
+url=
+for a in "$@"; do [[ $a == http* ]] && url=$a; done
+printf 'curl %s\n' "$url" >> "${STUB_LOG:-/dev/null}"
+exit 22
 '''
 
 SUDO = r'''#!/usr/bin/env bash
@@ -64,7 +73,7 @@ class Base(unittest.TestCase):
             fh.write("btop\nneovim\nspotify-launcher\n")
         with open(os.path.join(self.root, "etc", "demiarch", "state.conf"), "w", encoding="utf-8") as fh:
             fh.write('DEMIARCH_PROFILE="floating"\nDEMIARCH_SKIP_APPS="spotify vesktop steam"\n')
-        for name, body in (("pacman", PACMAN), ("sudo", SUDO)):
+        for name, body in (("pacman", PACMAN), ("sudo", SUDO), ("curl", CURL)):
             path = os.path.join(self.bin, name)
             with open(path, "w", encoding="utf-8") as fh:
                 fh.write(body)
@@ -82,6 +91,7 @@ class Base(unittest.TestCase):
         })
         self.env.pop("DEMIARCH_SKIP_APPS", None)
         self.env.pop("DEMIARCH_LOCAL_CONF", None)
+        self.env.pop("DEMIARCH_SKIP_PACKAGES", None)
 
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
@@ -166,6 +176,45 @@ class CliTests(Base):
         res = self.apps("manage", "spotify")
         self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
         self.assertEqual(self.states()["spotify"], "installed")
+
+    def stub_log(self):
+        if not os.path.exists(self.log):
+            return ""
+        with open(self.log, encoding="utf-8") as fh:
+            return fh.read()
+
+    def test_manage_installs_missing_pinned_theming(self):
+        # Turning on demiArch management for a Spotify or Steam installed by hand must still
+        # install the pinned theming (Spicetify, Millennium, Material-Theme) when it is missing.
+        # DEMIARCH_SKIP_PACKAGES would make apps_install_pinned return before downloading.
+        spice = os.path.join(self.root, "usr", "local", "lib", "demiarch-spicetify")
+        self.assertFalse(os.path.exists(os.path.join(spice, ".demiarch-version")))
+        res = self.apps("manage", "spotify")
+        self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
+        self.assertEqual(self.states()["spotify"], "installed")
+        log = self.stub_log()
+        self.assertIn("spicetify/cli/releases/download/", log)
+        self.assertIn("could not download Spicetify", res.stdout + res.stderr)
+
+        with open(self.installed, "a", encoding="utf-8") as fh:
+            fh.write("steam\n")
+        self.assertEqual(self.states()["steam"], "user-managed")
+        open(self.log, "w", encoding="utf-8").close()
+        res = self.apps("manage", "steam")
+        self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
+        self.assertEqual(self.states()["steam"], "installed")
+        log = self.stub_log()
+        self.assertIn("Millennium/releases/download/", log)
+        self.assertIn("Material-Theme/tar.gz/", log)
+
+        # A dry run plans the same pinned install and still changes nothing.
+        self.set_local('SKIP_APPS="spotify steam"\n')
+        open(self.log, "w", encoding="utf-8").close()
+        res = self.apps("manage", "spotify", "--dry-run")
+        self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
+        self.assertIn("would install Spicetify", res.stdout)
+        self.assertNotIn("curl ", self.stub_log())
+        self.assertEqual(self.states()["spotify"], "user-managed")
 
     def test_install(self):
         res = self.apps("install", "nautilus")

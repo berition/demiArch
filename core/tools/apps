@@ -326,14 +326,15 @@ do_manage() {
   list=$(skip_without "$app")
   if (( DRY )); then
     echo "would write SKIP_APPS=\"$list\" to $(local_conf)"
-    DEMIARCH_DRY_RUN=1 DEMIARCH_SKIP_PACKAGES=1 run_module "$app" || rc=$?
+    DEMIARCH_DRY_RUN=1 run_module "$app" || rc=$?
     echo "would let demiArch manage $(app_title "$app") and apply its setup and theming"
     return "$rc"
   fi
   lock_changes
   write_skip "$list"
-  # Setup and theming only: the app is already installed, so packages are left alone.
-  DEMIARCH_SKIP_PACKAGES=1 run_module "$app" 7>&- || rc=$?
+  # Setup and theming, including pinned theming assets that are missing. Packages the
+  # module needs are installed only when they are missing.
+  run_module "$app" 7>&- || rc=$?
   if (( rc )); then
     record_last "manage $app: managed by demiArch, some setup steps failed"
     warn "$(app_title "$app") is managed by demiArch now, but some setup steps failed; demiarch converge tries again"
