@@ -283,7 +283,7 @@ def ensure_writable(path):
     ovr = overrides_path(path)
     if os.geteuid() != 0 and not (writable(path) and writable(ovr)):
         raise SettingsError(
-            f"{path} is not writable; run this command with sudo, e.g. sudo ly-settings.sh ...",
+            f"{path} is not writable; run this command with sudo, e.g. sudo ~/.config/hypr/ly-settings.sh ...",
             EXIT_NEEDS_ROOT,
         )
 
@@ -299,10 +299,11 @@ def save(path, changes=None, reset=False):
         defaults = load_defaults()
         # Keys missing from the file keep ly's own default, so reset does not add them.
         lines = apply_values(lines, {k: defaults[k] for k in ORDER}, append=False)
+        # Write the defaults first, so a failed write keeps the saved settings.
+        atomic_write(path, lines)
         ovr = overrides_path(path)
         if os.path.lexists(ovr):
             os.unlink(ovr)
-        atomic_write(path, lines)
         return
     lines = apply_values(lines, changes)
     overrides.update(changes)

@@ -941,9 +941,11 @@ desktop_ly_config() {
       *) continue ;;
     esac
     if grep -qE "^[[:space:]]*${key}[[:space:]]*=" "$tmp"; then
-      awk -v k="$key" -v v="$value" '
-        !done && $0 !~ /^[[:space:]]*#/ && $0 ~ "^[[:space:]]*" k "[[:space:]]*=" {
-          sub(/=.*/, "= " v); done=1 }
+      # The value comes through the environment and is joined literally, so &, \ and
+      # other characters in it (clock formats) are kept as they are.
+      LY_OVERRIDE_KEY="$key" LY_OVERRIDE_VAL="$value" awk '
+        !done && $0 !~ /^[[:space:]]*#/ && $0 ~ "^[[:space:]]*" ENVIRON["LY_OVERRIDE_KEY"] "[[:space:]]*=" {
+          print substr($0, 1, index($0, "=")) " " ENVIRON["LY_OVERRIDE_VAL"]; done=1; next }
         { print }' "$tmp" > "$tmp.new" && mv "$tmp.new" "$tmp"
     else
       printf "%s = %s\n" "$key" "$value" >> "$tmp"

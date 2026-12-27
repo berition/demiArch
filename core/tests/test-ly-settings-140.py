@@ -257,8 +257,27 @@ class TestCli(Base):
         res = self.cli("set", "hide_borders", "true")
         self.assertEqual(res.returncode, 3, res.stderr)
         self.assertIn("sudo", res.stderr)
+        self.assertIn("sudo ~/.config/hypr/ly-settings.sh", res.stderr)
         self.assertEqual(read(self.config), before)
         self.assertEqual(self.cli("status").returncode, 0)
+
+    def test_failed_reset_keeps_saved_settings(self):
+        from unittest import mock
+        self.assertEqual(self.cli("preset", "solid-purple").returncode, 0)
+        ovr = self.config + ".demiarch-overrides"
+        saved = read(ovr)
+        before = read(self.config)
+        spec = importlib.util.spec_from_file_location("ly_settings_reset", LY_PY)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        with mock.patch.object(mod, "atomic_write", side_effect=OSError("disk full")):
+            with self.assertRaises(OSError):
+                mod.save(self.config, reset=True)
+        self.assertTrue(os.path.exists(ovr), "a failed reset must keep the saved settings")
+        self.assertEqual(read(ovr), saved)
+        self.assertEqual(read(self.config), before)
+        self.assertEqual(self.cli("reset").returncode, 0)
+        self.assertFalse(os.path.exists(ovr))
 
 
 class TestConverge(Base):
@@ -316,6 +335,17 @@ class TestConverge(Base):
             fh.write("animation = doom\n")
         dest = self.converge_config(other, symlink=True)
         self.assertEqual(parse(dest)["animation"], "colormix")
+
+    def test_clock_with_ampersand_and_backslash_survives_verbatim(self):
+        for clock in ("%a & %H:%M", "%H\\%M & x", "a&b \\1 \\&"):
+            res = self.cli("set", "clock", clock)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertEqual(parse(self.config)["clock"], clock)
+            saved = read(self.config + ".demiarch-overrides")
+            dest = self.converge_config(saved)
+            self.assertEqual(parse(dest)["clock"], clock)
+            line = [l for l in read(dest).splitlines() if l.startswith("clock =")]
+            self.assertEqual(line, ["clock = " + clock])
 
 
 def load_module():
