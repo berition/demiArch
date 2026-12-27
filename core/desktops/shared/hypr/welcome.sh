@@ -10,14 +10,62 @@
 # that is a symlink counts as shown and is never written through. When the state directory
 # cannot be created or the marker cannot be written, the notification is still shown: a missing
 # marker only means it may show again next login.
+#
+# The marker is kept only once notify-send has succeeded. When this run claimed the marker and
+# notify-send fails (for example swaync is not up yet), or the session ends with TERM or INT
+# during the delay or while notify-send runs, the marker is removed again, so the next login
+# shows the welcome notification. Only the marker this run claimed is removed, and never a
+# symlink.
 set -uo pipefail
 
 delay=${DEMIARCH_WELCOME_DELAY:-2}
 message='Click Apps or press Super+Space to open programs. Super+/ lists the keys.'
 
+claimed=0
+marker=''
+sleep_pid=''
+notify_pid=''
+
+# release_marker: remove the marker this run claimed, unless it is gone or a symlink now.
+release_marker() {
+  (( claimed )) || return 0
+  claimed=0
+  if [[ -n $marker && ! -L $marker ]]; then
+    rm -f -- "$marker"
+  fi
+}
+
+stop_child() {
+  [[ -n $1 ]] || return 0
+  kill "$1" 2>/dev/null || true
+  wait "$1" 2>/dev/null || true
+}
+
+# TERM or INT before notify-send succeeded: stop the child, give the marker back, exit cleanly.
+on_signal() {
+  trap - TERM INT
+  stop_child "$sleep_pid"
+  stop_child "$notify_pid"
+  release_marker
+  exit 0
+}
+trap on_signal TERM INT
+
 show() {
-  sleep "$delay"
-  notify-send demiArch "$message"
+  sleep "$delay" &
+  sleep_pid=$!
+  wait "$sleep_pid" 2>/dev/null || true
+  sleep_pid=''
+  notify-send demiArch "$message" &
+  notify_pid=$!
+  local rc=0
+  wait "$notify_pid" || rc=$?
+  notify_pid=''
+  if (( rc != 0 )); then
+    release_marker
+  fi
+  trap - TERM INT
+  return 0
 }
 
 state_home=${XDG_STATE_HOME:-}
@@ -60,4 +108,5 @@ if ! ln -- "$tmp" "$marker" 2>/dev/null; then
   exit 0
 fi
 rm -f -- "$tmp"
+claimed=1
 show

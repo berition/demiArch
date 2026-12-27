@@ -156,6 +156,48 @@ MOCK
   return $rc
 }
 
+# notify_fails_then_next_login_shows: notify-send fails on the first login, so the marker it
+# claimed is removed; the next login, with notify-send working, shows the welcome notification
+# and keeps the marker.
+notify_fails_then_next_login_shows() {
+  fresh notifyfail
+  cat > "$work/bin/notify-send" <<'MOCK'
+#!/usr/bin/env bash
+exit 1
+MOCK
+  login
+  local rc=$? first_gone=0
+  [[ $rc == 0 && $(shown) == 0 && ! -e $(marker) && ! -L $(marker) ]] && first_gone=1
+  [[ $(find "$FAKE/home/.local/state/demiarch" -mindepth 1 2>/dev/null | wc -l) == 0 ]] || first_gone=0
+  cat > "$work/bin/notify-send" <<'MOCK'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$NOTIFY_LOG"
+MOCK
+  login; login
+  (( first_gone )) && [[ $(shown) == 1 && -f $(marker) && ! -L $(marker) ]]
+}
+
+# terminated_during_delay_releases_marker SIGNAL: the first login is sent SIGNAL during the
+# delay, before notify-send runs. The marker is removed, and the next login shows the welcome
+# notification and keeps the marker.
+terminated_during_delay_releases_marker() {
+  local sig=$1 pid i released=0
+  fresh "term-$sig"
+  env -u XDG_STATE_HOME HOME="$FAKE/home" NOTIFY_LOG="$FAKE/notify.log" DEMIARCH_WELCOME_DELAY=30 \
+    PATH="$work/bin:$PATH" bash "$script" > "$FAKE/out" 2>&1 &
+  pid=$!
+  for (( i = 0; i < 100; i++ )); do
+    [[ -e $(marker) ]] && break
+    sleep 0.05
+  done
+  [[ -e $(marker) ]] || { kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; return 1; }
+  kill -"$sig" "$pid"
+  wait "$pid" || true
+  [[ $(shown) == 0 && ! -e $(marker) && ! -L $(marker) ]] && released=1
+  login; login
+  (( released )) && [[ $(shown) == 1 && -f $(marker) ]]
+}
+
 # mode-common.lua under a stubbed hl: the start handler runs welcome.sh from ~/.config/hypr.
 lua_starts_welcome() {
   command -v lua >/dev/null 2>&1 || command -v lua5.4 >/dev/null 2>&1 || { echo "lua not installed"; return 1; }
@@ -199,6 +241,8 @@ check "marker is a dangling symlink: target not created" dangling_symlink_marker
 check "state directory is a symlink: nothing written through it" symlink_state_dir_not_written_through
 check "no HOME and no XDG_STATE_HOME: still shows" no_home_still_shows
 check "hard link fails and no marker: still shows" link_failure_without_marker_still_shows
+check "notify-send fails: marker removed, next login shows it and keeps the marker" notify_fails_then_next_login_shows
+check "SIGTERM during the delay: marker removed, next login shows it" terminated_during_delay_releases_marker TERM
 check "mode-common.lua: hyprland.start runs welcome.sh in both modes" lua_starts_welcome
 
 echo "Passed: $passed, Failed: $failed"
