@@ -54,6 +54,7 @@ standalone=(
   test-gtk-updater
   test-hyprland-default-wallpaper-391
   test-hyprland-settings-420
+  test-surface-common-settings-501
   test-wallpaper-415
   test-wallpaper-dir-457
   test-wallpaper-458

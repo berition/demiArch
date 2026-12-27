@@ -726,6 +726,70 @@ def build_dump(environ=None):
     }
 
 
+def read_setting(key, environ=None):
+    """Effective value of KEY as Settings -> Advanced shows it (#501).
+
+    Returns {"key", "value", "modified", "default"}. Top-level Settings panels use this so
+    they read the same hyprland-settings.json overrides and live values as Advanced.
+    """
+    if key not in BY_KEY:
+        raise ValueError(f"unknown Hyprland option: {key!r}")
+    overrides = load_overrides(environ)
+    live = query_live_values(environ)
+    return {
+        "key": key,
+        "value": effective_value(key, overrides, live),
+        "modified": key in overrides,
+        "default": BY_KEY[key]["default"],
+    }
+
+
+def read_settings(keys, environ=None):
+    """read_setting for several keys, querying live values once (#501)."""
+    for key in keys:
+        if key not in BY_KEY:
+            raise ValueError(f"unknown Hyprland option: {key!r}")
+    overrides = load_overrides(environ)
+    live = query_live_values(environ)
+    return {
+        key: {
+            "key": key,
+            "value": effective_value(key, overrides, live),
+            "modified": key in overrides,
+            "default": BY_KEY[key]["default"],
+        }
+        for key in keys
+    }
+
+
+def set_setting(key, value, environ=None):
+    """Save KEY as an override, regenerate the Lua overrides, and reload Hyprland (#501).
+
+    Same validation, atomic writes, and symlink refusal as `hyprland-settings.py set`.
+    Returns (normalized_value, reloaded).
+    """
+    norm = validate_value(key, value)
+    overrides = load_overrides(environ)
+    overrides[key] = norm
+    save_overrides(overrides, environ)
+    return norm, reload_hyprland(environ)
+
+
+def reset_setting(key, environ=None):
+    """Remove the override for KEY so the shipped value applies again (#501).
+
+    Writes and reloads only when KEY was overridden. Returns (removed, reloaded).
+    """
+    if key not in BY_KEY:
+        raise ValueError(f"unknown Hyprland option: {key!r}")
+    overrides = load_overrides(environ)
+    if key not in overrides:
+        return False, False
+    del overrides[key]
+    save_overrides(overrides, environ)
+    return True, reload_hyprland(environ)
+
+
 def create_window():
     sys.path.insert(0, HERE)
     import demiarch_gtk as dg

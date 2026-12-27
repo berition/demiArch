@@ -8,6 +8,9 @@ Configure per-mode window behavior for Floating and Tiling modes:
     window card to another workspace switches to that workspace (#339)
   - Tiling layout (#386): dwindle (default), master, scrolling, or monocle, and every layout
     option Hyprland 0.57.2 offers for them (tiling-layout.py)
+  - Borders and spacing (#501): border size, corner rounding, gaps, animations, and wobbly
+    windows. These read and write the same ~/.config/demiarch/hyprland-settings.json overrides
+    as Settings -> Advanced (common-settings.py), so a change in either place shows in both.
 
 Every change goes through windows.sh so the window and the command line behave the same.
 
@@ -62,6 +65,21 @@ STATE_KEYS = {
 }
 
 
+def _common_ui():
+    import importlib.machinery
+    import importlib.util
+
+    if "common_settings_ui" in sys.modules:
+        return sys.modules["common_settings_ui"]
+    path = os.path.join(HERE, "common-settings.py")
+    loader = importlib.machinery.SourceFileLoader("common_settings_ui", path)
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules["common_settings_ui"] = mod
+    loader.exec_module(mod)
+    return mod
+
+
 def run_script(args):
     return subprocess.run(
         ["bash", SCRIPT, *args], capture_output=True, text=True, timeout=30
@@ -108,7 +126,18 @@ def read_settings():
     data = parse_status(res.stdout)
     data["defaults"] = dict(DEFAULTS)
     data["layout"] = read_layout()
+    data["common"] = read_common()
     return data
+
+
+def read_common():
+    """Effective borders/spacing values from the Advanced store (#501)."""
+    try:
+        ui = _common_ui()
+        store = ui.load_store(HERE)
+        return store.read_settings([key for key, _l, _d, _c in ui.WINDOWS_SETTINGS])
+    except (ImportError, OSError, ValueError):
+        return {}
 
 
 def run_layout(args):
@@ -188,6 +217,11 @@ class WindowsSettings:
             FOLLOW_CHOICES,
         )
 
+        # Borders and spacing card (#501). It starts with number controls and ends with the
+        # Animations and Wobbly windows switches; the Tiling layout card below starts with a
+        # drop-down, so no two switches sit at the facing edges of neighboring cards.
+        self.build_common_card(box)
+
         # Tiling layout card (#386). It starts with a drop-down, not the radio grid the card
         # above ends with, so controls from the two cards do not look grouped together.
         self.build_layout_card(box)
@@ -266,6 +300,36 @@ class WindowsSettings:
         card.pack_start(grid, False, False, 0)
 
         return badge, radios, rows
+
+    def build_common_card(self, parent):
+        Gtk, dg = self.Gtk, self.dg
+        ui = _common_ui()
+
+        card = self.card(parent)
+        head = Gtk.Box(spacing=8)
+        title = Gtk.Label(label="Borders and spacing", xalign=0)
+        dg.style(title, "name")
+        head.pack_start(title, True, True, 0)
+        card.pack_start(head, False, False, 0)
+
+        hint = Gtk.Label(
+            label="Window borders, corner rounding, gaps, animations, and wobbly windows. "
+                  "These are the same settings as Settings -> Advanced, and changes apply "
+                  "right away.",
+            xalign=0,
+        )
+        hint.set_line_wrap(True)
+        dg.style(hint, "demiarch-empty")
+        card.pack_start(hint, False, False, 0)
+
+        store = ui.load_store(HERE)
+        self.common = ui.CommonSettingsSection(
+            store, dg, Gtk, ui.WINDOWS_SETTINGS, self.common_status
+        )
+        self.common.build(card)
+
+    def common_status(self, message, error=False):
+        self.win.set_status(message, error=error)
 
     def build_layout_card(self, parent):
         Gtk, dg = self.Gtk, self.dg
@@ -491,6 +555,7 @@ class WindowsSettings:
             self.shown_layout = layout["layout"]
         self.show_option_values(layout)
 
+        self.common.refresh()
         self.loading = False
 
     def apply(self, setting, value):
@@ -529,12 +594,13 @@ class WindowsSettings:
         layout_res = run_script(["layout", "reset"])
         if layout_res.returncode != 0:
             errors.append("could not reset the tiling layout")
+        errors.extend(self.common.reset_all())
         if errors:
             self.win.set_status("; ".join(errors), error=True)
         else:
             self.win.set_status(
                 "Back to defaults (Title bars: floating, Focus on hover: tiling, "
-                "Follow dragged window: never, Tiling layout: dwindle)"
+                "Follow dragged window: never, Tiling layout: dwindle, borders and spacing)"
             )
         self.reload()
 
