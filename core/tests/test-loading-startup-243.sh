@@ -302,6 +302,128 @@ if command -v xvfb-run >/dev/null && python3 -c 'import gi; gi.require_version("
   check "loading.py: Xvfb --preview renders cleanly and exits on SIGUSR1 without GTK criticals"     '[[ $xvfb_rc == 0 ]] && ! grep -qE "Gtk-CRITICAL|Gdk-CRITICAL|Traceback|TypeError" "$work/loading-xvfb.err"'
 fi
 
+# loading.py: the pointer is hidden on every overlay window while the loading screen is shown (#446).
+check "loading.py: blank cursor prefers the 'none' name, falls back to BLANK_CURSOR, and tolerates no display"   'python3 - "$loading_py" <<'"'"'PY'"'"'
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("loading_mod", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+Gdk = mod.Gdk
+
+class Display:
+    pass
+
+class Cursor:
+    def __init__(self, kind):
+        self.kind = kind
+
+none_cursor, blank_cursor = Cursor("none"), Cursor("blank")
+calls = []
+
+def patch(new_from_name, new_for_display):
+    Gdk.Cursor.new_from_name = staticmethod(new_from_name)
+    Gdk.Cursor.new_for_display = staticmethod(new_for_display)
+
+def by_name_ok(display, name):
+    calls.append(("name", name))
+    return none_cursor
+
+def by_name_null(display, name):
+    calls.append(("name", name))
+    raise TypeError("constructor returned NULL")
+
+def by_name_none(display, name):
+    calls.append(("name", name))
+    return None
+
+def for_display_ok(display, kind):
+    calls.append(("type", kind))
+    return blank_cursor
+
+def for_display_fail(display, kind):
+    calls.append(("type", kind))
+    raise TypeError("constructor returned NULL")
+
+assert mod.blank_cursor(None) is None
+patch(by_name_ok, for_display_ok)
+assert mod.blank_cursor(Display()) is none_cursor
+assert calls == [("name", "none")], calls
+for missing in (by_name_null, by_name_none):
+    calls.clear()
+    patch(missing, for_display_ok)
+    assert mod.blank_cursor(Display()) is blank_cursor
+    assert calls == [("name", "none"), ("type", Gdk.CursorType.BLANK_CURSOR)], calls
+patch(by_name_null, for_display_fail)
+assert mod.blank_cursor(Display()) is None
+
+# hide_overlay_cursor never raises for missing widgets, unrealized windows, or cursor failures.
+mod.hide_overlay_cursor(None)
+class Unrealized:
+    def get_window(self):
+        return None
+mod.hide_overlay_cursor(Unrealized())
+class Broken:
+    def get_window(self):
+        raise RuntimeError("no window")
+mod.hide_overlay_cursor(Broken())
+PY'
+
+if command -v xvfb-run >/dev/null && python3 -c 'import gi; gi.require_version("Gtk", "3.0")' 2>/dev/null; then
+  timeout 90 xvfb-run -a -s "-screen 0 1280x720x24" python3 - "$loading_py" >"$work/loading-cursor.out" 2>"$work/loading-cursor.err" <<'PY'
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("loading_mod", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+Gdk, Gtk = mod.Gdk, mod.Gtk
+
+def is_blank(window):
+    gdk_window = window.get_window()
+    cursor = gdk_window.get_cursor() if gdk_window is not None else None
+    return cursor is not None and cursor.get_cursor_type() == Gdk.CursorType.BLANK_CURSOR
+
+def descendants(widget):
+    yield widget
+    if isinstance(widget, Gtk.Container):
+        for child in widget.get_children():
+            yield from descendants(child)
+
+# Several overlay windows, as with one layer-shell window per monitor.
+for index in range(3):
+    mod.open_window(index, layer_shell=False)
+assert len(mod.windows) == 3, len(mod.windows)
+for window in mod.windows:
+    assert window.get_realized(), "overlay window not realized"
+    assert is_blank(window), "overlay window cursor is not blank"
+    top = window.get_window()
+    # Child widgets draw on the top-level Gdk.Window, so they show the same hidden cursor.
+    for widget in descendants(window):
+        assert widget.get_window() == top, type(widget).__name__
+
+# A window realized after it was opened gets the hidden cursor from the "realize" handler.
+late = Gtk.Window()
+late.connect("realize", mod.hide_overlay_cursor)
+assert late.get_window() is None
+late.realize()
+assert is_blank(late), "cursor not hidden when the window was realized later"
+
+# Fallback: the "none" cursor name is unavailable.
+def unavailable(display, name):
+    raise TypeError("constructor returned NULL")
+Gdk.Cursor.new_from_name = staticmethod(unavailable)
+mod.open_window(0, layer_shell=False)
+assert is_blank(mod.windows[-1]), "BLANK_CURSOR fallback did not hide the cursor"
+
+# No cursor can be created: the overlay still opens.
+Gdk.Cursor.new_for_display = staticmethod(unavailable)
+mod.open_window(0, layer_shell=False)
+assert mod.windows[-1].get_realized()
+assert mod.windows[-1].get_window().get_cursor() is None
+print("cursor checks ok")
+PY
+  cursor_rc=$?
+  check "loading.py: Xvfb overlay windows hide the pointer, including later realize and BLANK_CURSOR fallback"     '[[ $cursor_rc == 0 ]] && grep -q "cursor checks ok" "$work/loading-cursor.out" && ! grep -qE "Gtk-CRITICAL|Gdk-CRITICAL|Traceback|TypeError" "$work/loading-cursor.err"'
+fi
+
 
 # ── One continuous loading screen on the first login of a fresh install ─────────────────────────
 # loading.sh keeps the same overlay up while first-login.sh does its setup, and changes the status
