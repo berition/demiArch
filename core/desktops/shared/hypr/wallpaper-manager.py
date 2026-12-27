@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Wallpaper Manager: a native GTK3 thumbnail gallery (demiArch #46).
 
-Shows every wallpaper in ~/Pictures/wallpapers and ~/Pictures/wallpapers/enabled as a card
+Shows every wallpaper in ~/Pictures/Wallpapers and ~/Pictures/Wallpapers/enabled as a card
 (pictures, and a cached ffmpeg frame for .mp4/.mov/.webm/.mkv videos). Click a card or its
 "Set Now" button to show it right away; the "In Rotation" switch moves it between enabled/
 and the library folder; "Add Wallpaper" imports files; "Next in Rotation" advances.
@@ -37,7 +37,7 @@ def library_dir(arg=None):
     if env:
         return env.rstrip("/") or "/"
     pics = os.environ.get("XDG_PICTURES_DIR") or os.path.expanduser("~/Pictures")
-    return os.path.join(pics, "wallpapers")
+    return os.path.join(pics, "Wallpapers")
 
 
 # Seconds a thumbnail lookup may take before the card falls back to a generic icon, so one

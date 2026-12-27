@@ -45,7 +45,7 @@ class Wallpaper415(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="wp415-")
         self.home = os.path.join(self.tmp, "home")
-        self.lib = os.path.join(self.home, "Pictures", "wallpapers")
+        self.lib = os.path.join(self.home, "Pictures", "Wallpapers")
         self.state = os.path.join(self.home, ".local", "state", "demiarch")
         self.bin = os.path.join(self.tmp, "bin")
         self.log = os.path.join(self.tmp, "mock.log")
