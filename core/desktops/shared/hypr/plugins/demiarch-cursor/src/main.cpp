@@ -8,11 +8,13 @@
 #include <hyprland/src/helpers/memory/Memory.hpp>
 #include <hyprland/src/helpers/time/Time.hpp>
 #include <hyprland/src/managers/eventLoop/EventLoopManager.hpp>
+#include <hyprland/src/output/Monitor.hpp>
 #include <hyprland/src/plugins/HookSystem.hpp>
 #include <hyprland/src/plugins/PluginAPI.hpp>
 #include <hyprland/src/pointer/PointerManager.hpp>
 #include <hyprland/src/pointer/cursor/CursorManager.hpp>
 #include <hyprland/src/render/Renderer.hpp>
+#include <hyprland/src/state/MonitorState.hpp>
 
 #include <algorithm>
 #include <bit>
@@ -23,10 +25,12 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 #include "morph.hpp"
 #include "palette.hpp"
 #include "rasterizer.hpp"
+#include "scaling.hpp"
 
 namespace {
 
@@ -48,6 +52,9 @@ struct PluginState {
     MorphController      morph;
     SP<CEventLoopTimer>  timer;
     CHyprSignalListener  config_reloaded_listener;
+    SP<CEventLoopTimer>  scale_timer;
+    std::vector<CHyprSignalListener> display_listeners;
+    CursorMetricsTracker metrics;
     bool                 in_hook = false;
 };
 
@@ -122,13 +129,24 @@ void sync_config_values() {
     g_state->palette_loader.set_override_path(g_state->cfg.palette_file->value());
 }
 
-float cursor_scale_for(Pointer::Cursor::CCursorManager* mgr, int logical_size) {
-    if (!mgr || logical_size <= 0)
-        return 1.0f;
-    const float scaled = mgr->getScaledSize();
-    if (scaled <= 0.0f)
-        return 1.0f;
-    return std::clamp(std::ceil(scaled / static_cast<float>(logical_size)), 1.0f, 4.0f);
+// Size the cursor for the display under the pointer.
+CursorMetrics current_cursor_metrics(Pointer::Cursor::CCursorManager* mgr) {
+    std::vector<float> connected;
+    float active = 0.0f;
+    if (State::monitorState()) {
+        for (const auto& m : State::monitorState()->monitors()) {
+            if (m)
+                connected.push_back(m->m_scale);
+        }
+        if (Pointer::mgr()) {
+            if (const auto m = State::monitorState()->query().vec(Pointer::mgr()->position()).run())
+                active = m->m_scale;
+        }
+    }
+
+    const int configured = clamp_config_int(g_state->cfg.size->value(), 0, kMaxLogicalSize);
+    const int compositor = compositor_cursor_size(mgr->getScaledSize(), connected);
+    return compute_cursor_metrics(resolve_logical_size(configured, compositor), select_display_scale(active, connected));
 }
 
 void push_current_frame(Pointer::Cursor::CCursorManager* mgr, bool force_palette = false) {
@@ -151,16 +169,17 @@ void push_current_frame(Pointer::Cursor::CCursorManager* mgr, bool force_palette
         return;
     }
 
-    const int logical_size = clamp_config_int(g_state->cfg.size->value(), 12, 128);
-    const float scale = cursor_scale_for(mgr, logical_size);
-    const RasterImage img = rasterize_cursor(frame, g_state->palette_loader.palette(), logical_size, scale, PixelFormat::PremulBGRA8888);
+    const CursorMetrics metrics = current_cursor_metrics(mgr);
+    g_state->metrics.update(metrics);
+    const RasterImage img = rasterize_cursor(frame, g_state->palette_loader.palette(), metrics.logical_size, metrics.display_scale, PixelFormat::PremulBGRA8888);
 
     const Vector2D px_size{static_cast<double>(img.width), static_cast<double>(img.height)};
     const Vector2D px_hotspot{static_cast<double>(img.hotspot_x), static_cast<double>(img.hotspot_y)};
-    const Vector2D logical_hotspot{px_hotspot.x / static_cast<double>(scale), px_hotspot.y / static_cast<double>(scale)};
+    const Vec2 hs = logical_hotspot(img.hotspot_x, img.hotspot_y, metrics);
+    const Vector2D hotspot{static_cast<double>(hs.x), static_cast<double>(hs.y)};
 
     auto buf = makeShared<Pointer::Cursor::CCursorBuffer>(img.pixels.data(), px_size, px_hotspot);
-    mgr->setCursorBuffer(buf, logical_hotspot, scale);
+    mgr->setCursorBuffer(buf, hotspot, metrics.buffer_scale);
 
     if (g_state->timer) {
         if (frame.animating) {
@@ -181,6 +200,39 @@ void on_morph_timer(SP<CEventLoopTimer>, void*) {
 
 bool cursor_hidden() {
     return g_pHyprRenderer && !g_pHyprRenderer->shouldRenderCursor();
+}
+
+// Re-render when the display scale under the pointer or the cursor size changed.
+void on_scale_timer(SP<CEventLoopTimer>, void*) {
+    if (!g_state || g_state->in_hook || !Pointer::Cursor::mgr() || !g_state->cfg.enabled->value())
+        return;
+    if (g_state->morph.is_custom_surface() || cursor_hidden())
+        return;
+
+    auto* mgr = Pointer::Cursor::mgr().get();
+    if (g_state->metrics.valid() && current_cursor_metrics(mgr) == g_state->metrics.current())
+        return;
+
+    g_state->in_hook = true;
+    push_current_frame(mgr, false);
+    g_state->in_hook = false;
+}
+
+// Deferred so CCursorManager has applied the new layout or cursor size first.
+void schedule_scale_check() {
+    if (g_state && g_state->scale_timer)
+        g_state->scale_timer->updateTimeout(std::chrono::milliseconds(1));
+}
+
+void on_pointer_moved(const Vector2D& pos) {
+    if (!g_state || !g_state->metrics.valid() || !State::monitorState())
+        return;
+    const auto& monitors = State::monitorState()->monitors();
+    if (monitors.size() < 2)
+        return;
+    const auto m = State::monitorState()->query().vec(pos).run();
+    if (m && sanitize_display_scale(m->m_scale) != g_state->metrics.current().display_scale)
+        schedule_scale_check();
 }
 
 void hk_renderer_set_cursor_from_name(void* thisptr, const std::string& name, bool force) {
@@ -270,8 +322,8 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
     g_state->cfg.enabled = makeShared<Config::Values::CBoolValue>(
         "plugin:demiarch_cursor:enabled", "Enable matugen morphing cursor", true);
     g_state->cfg.size = makeShared<Config::Values::CIntValue>(
-        "plugin:demiarch_cursor:size", "Logical cursor size in pixels", 24,
-        Config::Values::SIntValueOptions{.min = 12, .max = 128});
+        "plugin:demiarch_cursor:size", "Logical cursor size in pixels (0 follows Hyprland's cursor size)", 0,
+        Config::Values::SIntValueOptions{.min = 0, .max = 128});
     g_state->cfg.morph_ms = makeShared<Config::Values::CIntValue>(
         "plugin:demiarch_cursor:morph_ms", "Shape morph duration in milliseconds (0 disables morphing)", 160,
         Config::Values::SIntValueOptions{.min = 0, .max = 1000});
@@ -292,8 +344,11 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
     g_state->palette_loader.refresh(true);
 
     g_state->timer = makeShared<CEventLoopTimer>(std::nullopt, on_morph_timer, nullptr);
-    if (g_pEventLoopManager)
+    g_state->scale_timer = makeShared<CEventLoopTimer>(std::nullopt, on_scale_timer, nullptr);
+    if (g_pEventLoopManager) {
         g_pEventLoopManager->addTimer(g_state->timer);
+        g_pEventLoopManager->addTimer(g_state->scale_timer);
+    }
 
     try {
         g_renderer_set_cursor_from_name_hook = install_hook(
@@ -316,6 +371,8 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
     } catch (const std::exception& e) {
         if (g_state->timer && g_pEventLoopManager)
             g_pEventLoopManager->removeTimer(g_state->timer);
+        if (g_state->scale_timer && g_pEventLoopManager)
+            g_pEventLoopManager->removeTimer(g_state->scale_timer);
         remove_hooks();
         g_state.reset();
         HyprlandAPI::addNotification(
@@ -333,6 +390,15 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
         push_current_frame(Pointer::Cursor::mgr().get(), true);
     });
 
+    // Follow display scale changes and moves between displays with different scales.
+    auto& events = Event::bus()->m_events;
+    g_state->display_listeners.push_back(events.monitor.layoutChanged.listen([] { schedule_scale_check(); }));
+    g_state->display_listeners.push_back(events.monitor.added.listen([](PHLMONITOR) { schedule_scale_check(); }));
+    g_state->display_listeners.push_back(events.monitor.removed.listen([](PHLMONITOR) { schedule_scale_check(); }));
+    g_state->display_listeners.push_back(events.monitor.focused.listen([](PHLMONITOR) { schedule_scale_check(); }));
+    g_state->display_listeners.push_back(events.config.props_refreshed.listen([](const bool) { schedule_scale_check(); }));
+    g_state->display_listeners.push_back(events.input.mouse.move.listen([](Vector2D pos, Event::SCallbackInfo&) { on_pointer_moved(pos); }));
+
     g_state->morph.set_shape(ShapeKind::Default, steady_now_ms());
     if (Pointer::Cursor::mgr())
         push_current_frame(Pointer::Cursor::mgr().get(), true);
@@ -344,6 +410,12 @@ APICALL EXPORT void PLUGIN_EXIT() {
     remove_hooks();
     if (g_state) {
         g_state->config_reloaded_listener.reset();
+        g_state->display_listeners.clear();
+        if (g_state->scale_timer && g_pEventLoopManager) {
+            g_state->scale_timer->updateTimeout(std::nullopt);
+            g_pEventLoopManager->removeTimer(g_state->scale_timer);
+            g_state->scale_timer.reset();
+        }
         if (g_state->timer && g_pEventLoopManager) {
             g_state->timer->updateTimeout(std::nullopt);
             g_pEventLoopManager->removeTimer(g_state->timer);

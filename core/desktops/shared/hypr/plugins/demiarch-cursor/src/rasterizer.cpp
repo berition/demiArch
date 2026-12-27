@@ -1,4 +1,5 @@
 #include "rasterizer.hpp"
+#include "scaling.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -19,15 +20,41 @@ uint8_t to_u8(float v) {
 
 } // namespace
 
+float eval_morph_sdf(const MorphFrame& frame, float x, float y, float outline_w) {
+    const float t = std::clamp(frame.eased_progress, 0.0f, 1.0f);
+    if (frame.from == frame.to || t >= 1.0f)
+        return eval_shape_sdf(frame.to, x, y, frame.spin_phase_rad);
+    if (t <= 0.0f)
+        return eval_shape_sdf(frame.from, x, y, frame.spin_phase_rad);
+
+    if (is_default_pointer_pair(frame.from, frame.to)) {
+        // Grow the dot out of the center instead of blending distance fields,
+        // which would hold the dot back until late in the transition.
+        const float amount = frame.to == ShapeKind::Pointer ? t : 1.0f - t;
+        // Start below the reach of the outline and shadow so nothing pops in,
+        // cross that hidden range quickly, then grow the dot over the rest.
+        const float hidden = -2.6f * outline_w;
+        const float visible = -outline_w;
+        constexpr float lead = 0.15f;
+        const float radius = amount < lead
+            ? hidden + (visible - hidden) * (amount / lead)
+            : visible + (kPointerDotRadius - visible) * ((amount - lead) / (1.0f - lead));
+        return eval_ring_with_dot_sdf(x, y, radius);
+    }
+
+    const float da = eval_shape_sdf(frame.from, x, y, frame.spin_phase_rad);
+    const float db = eval_shape_sdf(frame.to, x, y, frame.spin_phase_rad);
+    return da + (db - da) * t;
+}
+
 RasterImage rasterize_cursor(const MorphFrame& frame,
                              const Palette&    palette,
                              int               logical_size,
                              float             scale,
                              PixelFormat       format) {
-    logical_size = std::clamp(logical_size, 12, 128);
-    scale = std::clamp(scale, 1.0f, 4.0f);
-
-    const int px_size = std::max(12, static_cast<int>(std::lround(static_cast<float>(logical_size) * scale)));
+    const CursorMetrics metrics = compute_cursor_metrics(logical_size, scale);
+    const int px_size = metrics.pixel_size;
+    scale = metrics.buffer_scale;
 
     const ShapeStyle style_a = style_for_shape(frame.from, palette);
     const ShapeStyle style_b = style_for_shape(frame.to, palette);
@@ -65,17 +92,7 @@ RasterImage rasterize_cursor(const MorphFrame& frame,
     const float ob = static_cast<float>(outline_c.b) / 255.0f;
 
     auto eval_morphed = [&](float nx, float ny) -> float {
-        const float sx = nx * inv_pulse;
-        const float sy = ny * inv_pulse;
-        if (frame.from == frame.to || t >= 1.0f) {
-            return eval_shape_sdf(frame.to, sx, sy, frame.spin_phase_rad);
-        }
-        if (t <= 0.0f) {
-            return eval_shape_sdf(frame.from, sx, sy, frame.spin_phase_rad);
-        }
-        const float da = eval_shape_sdf(frame.from, sx, sy, frame.spin_phase_rad);
-        const float db = eval_shape_sdf(frame.to, sx, sy, frame.spin_phase_rad);
-        return da + (db - da) * t;
+        return eval_morph_sdf(frame, nx * inv_pulse, ny * inv_pulse, outline_w);
     };
 
     for (int py = 0; py < px_size; ++py) {

@@ -24,6 +24,10 @@ struct RasterImage {
     std::vector<uint8_t> pixels;
 };
 
+// Signed distance of a morph frame in normalized cursor space, before the scale pulse.
+// outline_w is the outline width in the same space; it sets where the Pointer dot starts growing.
+float eval_morph_sdf(const MorphFrame& frame, float x, float y, float outline_w = 0.12f);
+
 // Render a morph frame into a square cursor buffer of size round(logical_size * scale).
 RasterImage rasterize_cursor(const MorphFrame& frame,
                              const Palette&    palette,

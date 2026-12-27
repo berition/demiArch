@@ -642,6 +642,19 @@ cursor_plugin_avoids_dynamic_cursors_hooks() {
   grep -q '&Render::IHyprRenderer::setCursorFromName' "$src" && grep -q '&Render::IHyprRenderer::setCursorSurface' "$src"
 }
 
+cursor_plugin_follows_display_scale() {
+  local dir=$repo/desktops/shared/hypr/plugins/demiarch-cursor src
+  src=$dir/src/main.cpp
+  [[ -f $src && -f $dir/src/scaling.cpp ]] || return 1
+  grep -q 'src/scaling.cpp' "$dir/Makefile" || return 1
+  grep -q 'State::monitorState()->query().vec(' "$src" || return 1
+  grep -q 'events.monitor.layoutChanged.listen' "$src" || return 1
+  grep -q 'events.input.mouse.move.listen' "$src" || return 1
+  grep -q 'mgr->setCursorBuffer(buf, hotspot, metrics.buffer_scale)' "$src" || return 1
+  grep -q 'display_listeners.clear()' "$src" || return 1
+  grep -A4 'demiarch_cursor = {' "$repo/desktops/shared/hypr/plugins.lua" | grep -q 'size = 0,'
+}
+
 minimize_plugin_forwards_state_requests() {
   local dir=$repo/desktops/shared/hypr/plugins/demiarch-minimize src
   src=$dir/src/main.cpp
@@ -664,6 +677,7 @@ check "build: a live reload whose load prints ok is counted as reloaded (#484)" 
 check "build: a live reload whose load exits 0 with an error is reported as failed (#484)" reload_detects_exit0_load_error
 check "build: a live reload whose load exits non-zero is reported as failed (#484)" reload_detects_nonzero_load_failure
 check "demiarch-cursor: does not hook the CCursorManager functions dynamic-cursors hooks (#484)" cursor_plugin_avoids_dynamic_cursors_hooks
+check "demiarch-cursor: follows display scale and Hyprland's cursor size (#491)" cursor_plugin_follows_display_scale
 check "demiarch-minimize: forwards Wayland minimize requests without function hooks (#481)" minimize_plugin_forwards_state_requests
 
 echo
