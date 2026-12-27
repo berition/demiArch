@@ -40,6 +40,9 @@ hl.on("hyprland.start", function()
   hl.exec_cmd(home .. "/.config/hypr/config-errors.sh watch")
   -- Move notifications clear of a panel open in their corner (#384, notification-clearance.py).
   hl.exec_cmd("python3 " .. home .. "/.config/hypr/notification-clearance.py watch")
+  -- Desktop right-click menu (#502): a transparent BOTTOM layer catcher per monitor opens
+  -- Wallpaper, Displays, Settings and Advanced on a right-click on empty desktop space.
+  hl.exec_cmd("python3 " .. home .. "/.config/hypr/desktop-context-menu.py daemon")
   -- Global app menu registrar and Hyprland watcher, before the bar reads its menu slots.
   hl.exec_cmd(home .. "/.config/waybar/appmenu.py daemon")
   hl.exec_cmd(home .. "/.config/hypr/bar.sh start")
