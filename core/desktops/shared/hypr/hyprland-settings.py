@@ -150,7 +150,7 @@ def _atomic_write(path, content):
         raise
 
 
-def _normalize_color_token(token):
+def _normalize_color_token(token, allow_hyprctl_hex=False):
     s = str(token).strip()
     m = RGBA_RE.match(s)
     if m:
@@ -169,12 +169,13 @@ def _normalize_color_token(token):
         h = m.group(1).lower()
         # Hyprland 0xaarrggbb -> rgba(rrggbbaa)
         return f"rgba({h[2:8]}{h[0:2]})"
-    m = BARE_HEX_RE.match(s)
-    if m:
-        # Hyprland 0.57.2 descriptions formats Color ({:x}) and Gradient stops
-        # (CHyprColor::getAsHex() {:x}) as bare AARRGGBB hex without leading zeros.
-        h = s.lower().zfill(8)
-        return f"rgba({h[2:8]}{h[0:2]})"
+    if allow_hyprctl_hex:
+        m = BARE_HEX_RE.match(s)
+        if m:
+            # Hyprland 0.57.2 descriptions formats Color ({:x}) and Gradient stops
+            # (CHyprColor::getAsHex() {:x}) as bare AARRGGBB hex without leading zeros.
+            h = s.lower().zfill(8)
+            return f"rgba({h[2:8]}{h[0:2]})"
     raise ValueError(
         f"invalid color {token!r}; expected rgba(RRGGBBAA), rgb(RRGGBB), or #RRGGBB"
     )
@@ -218,7 +219,7 @@ def _validate_str_choice(value, choices):
     raise ValueError(f"value {value!r} not allowed; expected one of {allowed}")
 
 
-def validate_value(key, raw_value):
+def validate_value(key, raw_value, allow_hyprctl_hex=False):
     """Validate and normalize a value for Hyprland option KEY."""
     if not isinstance(key, str) or not KEY_RE.match(key) or key not in BY_KEY:
         raise ValueError(f"unknown Hyprland option: {key!r}")
@@ -292,16 +293,16 @@ def validate_value(key, raw_value):
         if not isinstance(raw_value, str):
             raise ValueError(f"{key}: color must be a string (e.g. rgba(rrggbbaa))")
         s = raw_value.strip()
-        if s in ("", "-1") and opt["default"] == "":
+        if opt["default"] == "" and (s == "" or (allow_hyprctl_hex and s == "-1")):
             return ""
-        return _normalize_color_token(s)
+        return _normalize_color_token(s, allow_hyprctl_hex=allow_hyprctl_hex)
 
     if kind == "gradient":
         if isinstance(raw_value, dict):
             colors = raw_value.get("colors")
             if not isinstance(colors, list) or not colors:
                 raise ValueError(f"{key}: gradient colors must be a non-empty list")
-            norm_colors = [_normalize_color_token(c) for c in colors]
+            norm_colors = [_normalize_color_token(c, allow_hyprctl_hex=allow_hyprctl_hex) for c in colors]
             angle = raw_value.get("angle", 0)
             try:
                 angle_f = float(angle)
@@ -315,7 +316,9 @@ def validate_value(key, raw_value):
         if not isinstance(raw_value, str):
             raise ValueError(f"{key}: gradient must be a color/gradient string")
         s = raw_value.strip()
-        if s in ("", "-1") and opt["default"] == "":
+        if opt["default"] == "" and (s == "" or (allow_hyprctl_hex and s == "-1")):
+            return ""
+        if allow_hyprctl_hex and opt["default"] == "" and s.lower() in ("ffffffff 0deg", "rgba(ffffffff) 0deg"):
             return ""
         tokens = s.split()
         if not tokens:
@@ -330,7 +333,7 @@ def validate_value(key, raw_value):
             color_tokens = tokens
         if not color_tokens:
             raise ValueError(f"{key}: gradient needs at least one color")
-        norm_colors = [_normalize_color_token(t) for t in color_tokens]
+        norm_colors = [_normalize_color_token(t, allow_hyprctl_hex=allow_hyprctl_hex) for t in color_tokens]
         if len(norm_colors) == 1 and (angle_f is None or angle_f == 0):
             return norm_colors[0]
         if angle_f is None:
@@ -600,7 +603,7 @@ def query_live_values(environ=None):
             name = item.get("name")
             if name in BY_KEY and "current" in item:
                 try:
-                    live[name] = validate_value(name, item["current"])
+                    live[name] = validate_value(name, item["current"], allow_hyprctl_hex=True)
                 except ValueError:
                     pass
         return live

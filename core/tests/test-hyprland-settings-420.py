@@ -388,29 +388,49 @@ def test_wiring():
 
 
 def test_descriptions_colors_corrupt_json_and_reset_refresh(mod):
-    # Direct unit checks for Hyprland 0.57.2 descriptions {:x} AARRGGBB serialization
+    # Direct unit checks for Hyprland 0.57.2 descriptions {:x} AARRGGBB serialization (allow_hyprctl_hex=True)
     check(
         "descriptions color: 8-digit bare hex AARRGGBB -> rgba(RRGGBBAA)",
-        mod.validate_value("misc:col.splash", "ff112233") == "rgba(112233ff)"
-        and mod.validate_value("misc:col.splash", "55ffffff") == "rgba(ffffff55)",
+        mod.validate_value("misc:col.splash", "ff112233", allow_hyprctl_hex=True) == "rgba(112233ff)"
+        and mod.validate_value("misc:col.splash", "55ffffff", allow_hyprctl_hex=True) == "rgba(ffffff55)",
     )
     check(
         "descriptions color: leading-zero-dropped bare hex ('0', '112233', 'a112233')",
-        mod.validate_value("misc:col.splash", "0") == "rgba(00000000)"
-        and mod.validate_value("misc:col.splash", "112233") == "rgba(11223300)"
-        and mod.validate_value("misc:col.splash", "a112233") == "rgba(1122330a)",
+        mod.validate_value("misc:col.splash", "0", allow_hyprctl_hex=True) == "rgba(00000000)"
+        and mod.validate_value("misc:col.splash", "112233", allow_hyprctl_hex=True) == "rgba(11223300)"
+        and mod.validate_value("misc:col.splash", "a112233", allow_hyprctl_hex=True) == "rgba(1122330a)",
     )
     check(
         "descriptions color: unset -1 sentinel on optional color",
-        mod.validate_value("group:groupbar:text_color_inactive", "-1") == "",
+        mod.validate_value("group:groupbar:text_color_inactive", "-1", allow_hyprctl_hex=True) == "",
     )
     check(
         "descriptions gradient: bare hex AARRGGBB stops + angle",
-        mod.validate_value("general:col.active_border", "ffc1c1ff ffe9b9d3 45deg")
+        mod.validate_value("general:col.active_border", "ffc1c1ff ffe9b9d3 45deg", allow_hyprctl_hex=True)
         == "rgba(c1c1ffff) rgba(e9b9d3ff) 45deg"
-        and mod.validate_value("general:col.inactive_border", "ff444444 0deg")
+        and mod.validate_value("general:col.inactive_border", "ff444444 0deg", allow_hyprctl_hex=True)
         == "rgba(444444ff)",
     )
+    check(
+        "descriptions gradient: unset ffffffff 0deg on optional inactive shadow/glow treated as ''",
+        mod.validate_value("decoration:shadow:color_inactive", "ffffffff 0deg", allow_hyprctl_hex=True) == ""
+        and mod.validate_value("decoration:glow:color_inactive", "rgba(ffffffff) 0deg", allow_hyprctl_hex=True) == "",
+    )
+
+    # Typed user input (allow_hyprctl_hex=False) must reject bare hex tokens
+    bare_rejected = True
+    for k, bad in (
+        ("misc:col.splash", "ff0000"),
+        ("misc:col.splash", "ff0000ff"),
+        ("general:col.active_border", "ff0000 45deg"),
+        ("general:col.active_border", "ff0000ff"),
+    ):
+        try:
+            mod.validate_value(k, bad)
+            bare_rejected = False
+        except ValueError:
+            pass
+    check("typed input: rejects bare hex tokens ('ff0000', 'ff0000ff', 'ff0000 45deg')", bare_rejected)
 
     # Corrupt hyprland-settings.json returns {} instead of crashing
     with tempfile.TemporaryDirectory() as tmp:
