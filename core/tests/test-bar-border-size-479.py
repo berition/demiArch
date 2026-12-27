@@ -4,6 +4,7 @@ import importlib.util
 import json
 import math
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -238,6 +239,22 @@ class TestBorderSizeGeometry(unittest.TestCase):
             bar.pill_content_margins("bottom", "center", self._cfg(border_size=4.0)),
             {"start": 0, "end": 0, "top": 0, "bottom": 0},
         )
+
+    def test_workspace_group_padding_scales_with_border_size(self):
+        expected = {0.0: 4, 3.0: 10, 8.0: 20}
+        for b, pad in expected.items():
+            cfg = self._cfg(border_size=b)
+            css = bar.build_bar_css({}, cfg)
+            m = re.search(r"\.demiarch-ws-group \{\s*margin: 0;\s*padding: ([^;]+);", css)
+            self.assertIsNotNone(m, b)
+            self.assertEqual(m.group(1).strip(), f"{pad}px {pad}px 4px {pad}px", b)
+            # Same bordered inset the edge pills use for their content margins.
+            self.assertEqual(pad, bar.pill_content_margins("top", "left", cfg)["end"], b)
+        # Without the outer ring only the border itself is reserved.
+        css = bar.build_bar_css({}, self._cfg(border_size=8.0, outer_border_ring=False))
+        self.assertIn("padding: 12px 12px 4px 12px;", css)
+        # No cfg keeps the shipped border_size 3 padding.
+        self.assertIn("padding: 10px 10px 4px 10px;", bar.build_bar_css({}))
 
     def test_reload_reapplies_content_margins(self):
         class Inner:

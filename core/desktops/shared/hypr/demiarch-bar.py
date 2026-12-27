@@ -811,6 +811,7 @@ def build_bar_css(palette, cfg=None):
     p.update(palette or {})
     rounding = (cfg or {}).get("rounding", SUPER_ROUNDING)
     r_big, r_grp, r_ws = concentric_inner_card_radii(rounding)
+    ws_group_pad = workspace_group_padding(cfg)
     return f"""
 @define-color surface {p['surface']};
 @define-color container {p['container']};
@@ -1065,10 +1066,11 @@ button.demiarch-tray-menu-item:disabled label {{
   background-image: linear-gradient(45deg, @tertiary, @primary);
 }}
 
-/* Bottom-center per-workspace pills: 6px frame + 4px dark gap on top/sides, 4px gap on bottom */
+/* Bottom-center per-workspace pills: border + ring frame plus a 4px dark gap on top/sides,
+   4px gap on the bottom screen edge */
 .demiarch-ws-group {{
   margin: 0;
-  padding: 10px 10px 4px 10px;
+  padding: {ws_group_pad}px {ws_group_pad}px 4px {ws_group_pad}px;
 }}
 
 .demiarch-ws-group.drag-hover {{
@@ -3172,6 +3174,18 @@ def compute_pill_base_margins(
         "top": bordered_pad if edges.get("top", True) else flush_pad,
         "bottom": bordered_pad if edges.get("bottom", True) else flush_pad,
     }
+
+
+def workspace_group_padding(cfg):
+    """Top/left/right CSS padding for a bottom-center workspace pill under cfg.
+
+    Matches the bordered edge-pill content margin: ceil(border + outer ring) + 4px dark gap.
+    The bottom stays a 4px gap because workspace pills sit flush on the bottom screen edge.
+    """
+    cfg = cfg or {}
+    bw = max(0.0, float(cfg.get("border_size", BORDER_SIZE)))
+    rw = outer_ring_width(cfg) if bool(cfg.get("outer_border_ring", True)) else 0.0
+    return int(math.ceil(bw + rw)) + 4
 
 
 def pill_content_margins(edge, slot, cfg):
