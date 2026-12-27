@@ -468,5 +468,87 @@ class CornerUpdaterFocusOutTests(unittest.TestCase):
         w.auto_update_busy = False
 
 
+class FakeBackdrop:
+    def __init__(self):
+        self.shown = False
+
+    def show(self):
+        self.shown = True
+
+    def hide(self):
+        self.shown = False
+
+    def destroy(self):
+        self.shown = False
+
+
+@unittest.skipUnless(os.environ.get("DISPLAY"), "needs a display (xvfb-run)")
+class ChannelDropdownBackdropTests(unittest.TestCase):
+    """Opening the channel dropdown must not unmap the blur backdrop (#452)."""
+
+    setUp = UpdaterChannelWindowTests.setUp
+    tearDown = UpdaterChannelWindowTests.tearDown
+    write_state = UpdaterChannelWindowTests.write_state
+    write_cache = UpdaterChannelWindowTests.write_cache
+    write_fake = UpdaterChannelWindowTests.write_fake
+    calls = UpdaterChannelWindowTests.calls
+    open_corner = CornerUpdaterFocusOutTests.open_corner
+    lose_focus = CornerUpdaterFocusOutTests.lose_focus
+
+    def attach_backdrop(self, w):
+        backdrop = FakeBackdrop()
+        w._backdrop = backdrop
+        w._sync_backdrop()
+        self.assertTrue(backdrop.shown, "corner backdrop must be shown before the dropdown opens")
+        return backdrop
+
+    def test_dropdown_keeps_backdrop_mapped(self):
+        w = self.open_corner()
+        backdrop = self.attach_backdrop(w)
+        w.channel_combo.popup()
+        pump(self.Gtk, 120)
+        self.assertTrue(w.channel_combo.get_property("popup-shown"))
+        self.assertTrue(w.hold_open)
+        self.assertTrue(
+            backdrop.shown,
+            "channel dropdown must leave the blur backdrop mapped",
+        )
+        w._on_outside_click()
+        self.assertFalse(w._closed, "outside click while the dropdown is open must not close the updater")
+        self.lose_focus(w)
+        self.assertFalse(w._closed)
+
+        w.channel_combo.popdown()
+        pump(self.Gtk, 120)
+        self.assertFalse(w.hold_open)
+        self.assertTrue(backdrop.shown, "backdrop must stay mapped after the dropdown closes")
+
+    def test_channel_switch_still_hides_backdrop(self):
+        w = self.open_corner()
+        backdrop = self.attach_backdrop(w)
+        w.channel_combo.popup()
+        pump(self.Gtk, 80)
+        self.assertTrue(backdrop.shown)
+        w.channel_combo.set_active_id("staging")
+        w.channel_combo.popdown()
+        pump(self.Gtk, 40)
+        self.assertTrue(w.channel_busy)
+        self.assertFalse(
+            backdrop.shown,
+            "a channel save can open a separate askpass window, so the backdrop hides",
+        )
+        self.assertTrue(wait_until(self.Gtk, lambda: not w.channel_busy))
+        self.assertTrue(backdrop.shown, "backdrop must return after the channel save finishes")
+
+    def test_explicit_hold_still_hides_backdrop(self):
+        w = self.open_corner()
+        backdrop = self.attach_backdrop(w)
+        w.set_hold_open(True)
+        self.assertFalse(backdrop.shown)
+        w.set_hold_open(False)
+        self.assertTrue(backdrop.shown)
+
+
+
 if __name__ == "__main__":
     unittest.main()
