@@ -14,7 +14,7 @@
 # The channel is a name saved as DEMIARCH_CHANNEL in /etc/demiarch/state.conf (demiArch #42),
 # which only root writes. Switching asks for the sudo password once; showing needs no root.
 # demiarch update follows the saved channel unless --ref (or DEMIARCH_REF) is given for that
-# run. The dA Settings Hub has the same choice under "Update channel".
+# run. The demiArch Updater has the same choice in its "Update channel" dropdown (#401).
 # ──────────────────────────────────────────────────────────────────────────────────────────────
 set -euo pipefail
 source "$DEMIARCH_ROOT/lib/common.sh"

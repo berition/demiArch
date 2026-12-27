@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Update channel: which demiArch the machine follows when it updates (demiArch #42).
-# Opened from the dA Settings Hub (settings.sh), the updates right-click menu, and the main
-# launcher. A native GTK3 + gtk-layer-shell menu (demiarch_menu.py) listing the known
-# channels with the current one marked.
+# Opened from the updates right-click menu on the bar (the Settings Hub no longer lists an
+# Update channel entry; the demiArch Updater has the channel dropdown, #401). A native GTK3 +
+# gtk-layer-shell menu (demiarch_menu.py) listing the known channels with the current one
+# marked.
 #
 #   channel.sh [--anchor CORNER]
 #                         the menu, centred, or in CORNER with --anchor / --corner (#167)

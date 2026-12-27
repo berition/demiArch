@@ -347,6 +347,20 @@ window.demiarch-updater-window.opaque-fallback {{
   font-style: normal;
   font-size: 9.5pt;
 }}
+.demiarch-updater-frame combobox.demiarch-updater-channel button {{
+  background-color: {container};
+  background-image: none;
+  color: {text};
+  border: 1px solid alpha({primary}, 0.35);
+  border-radius: 7px;
+  padding: 4px 10px;
+  text-shadow: none;
+  box-shadow: none;
+}}
+.demiarch-updater-frame combobox.demiarch-updater-channel button:hover {{
+  background-color: alpha({primary}, 0.18);
+  border-color: {primary};
+}}
 .demiarch-updater-frame button.demiarch-updater-btn {{
   background-color: {container};
   background-image: none;
@@ -1079,6 +1093,53 @@ def read_auto_update_status():
     except OSError:
         pass
     return {"auto_update": "on" if value == "on" else "off", "default": "off"}
+
+
+KNOWN_CHANNELS = ("main", "staging")
+
+
+def read_saved_channel(path=None):
+    """The saved update channel (#401): DEMIARCH_CHANNEL in the state file, "main" when
+    none is saved. "stable" means main, the same as "demiarch channel"."""
+    value = (parse_state_conf(path or auto_update_state_path()).get("DEMIARCH_CHANNEL") or "").strip()
+    if not value or value == "stable":
+        return "main"
+    return value
+
+
+def channel_choice_label(name):
+    if name == "main":
+        return "Stable (main)"
+    if name == "staging":
+        return "Staging"
+    return name
+
+
+def channel_choices(current):
+    """Channels offered by the Update channel dropdown: main, staging, and the saved
+    channel when it is some other branch."""
+    names = list(KNOWN_CHANNELS)
+    if current and current not in names:
+        names.append(current)
+    return names
+
+
+def channel_detail_text(name):
+    if name == "main":
+        return "Follows the latest stable demiArch release. Changes apply on the next update."
+    if name == "staging":
+        return "Follows the staging branch with upcoming fixes and features. Changes apply on the next update."
+    return f"Follows the {name} branch. Changes apply on the next update."
+
+
+def adjacent_control_edges(cards):
+    """cards: lists of control kinds per card, top to bottom. True when one card ends with
+    a control and the next card starts with the same kind of control (the adjacent-control
+    rule), for example two switches or two dropdowns touching across the gap."""
+    for above, below in zip(cards, cards[1:]):
+        if above and below and above[-1] == below[0]:
+            return True
+    return False
 
 
 def auto_update_card_edges(cards):
@@ -1831,7 +1892,10 @@ class UpdaterWindow:
         self._using_layer_shell = False
         self._placed = False
         self._backdrop = None
-        self.hold_open = False
+        # Explicit hold from an update run or inline auth. The effective hold_open
+        # also covers the channel dropdown and channel / auto-update saves (#401).
+        self._hold_open = False
+        self.channel_popup_open = False
         self._focus_out_source = None
         self._closed = False
         self.needs_logout = False
@@ -1980,6 +2044,39 @@ class UpdaterWindow:
         sum_card.pack_start(self.summary_rows_box, False, False, 0)
         box.pack_start(sum_card, False, False, 0)
 
+        # Update channel card (#401): a dropdown, so it is a different control from the
+        # Automatic updates switch in the card below it. The choice is saved through
+        # "demiarch channel set" on a background thread.
+        ch_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        ch_card.get_style_context().add_class("demiarch-updater-card")
+        ch_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        ch_texts = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        ch_title = Gtk.Label(label="Update channel")
+        ch_title.set_xalign(0.0)
+        ch_title.get_style_context().add_class("demiarch-updater-section-title")
+        ch_texts.pack_start(ch_title, False, False, 0)
+        self.channel_detail = Gtk.Label(label="")
+        self.channel_detail.set_xalign(0.0)
+        self.channel_detail.set_line_wrap(True)
+        self.channel_detail.set_max_width_chars(44)
+        self.channel_detail.get_style_context().add_class("demiarch-updater-identity-line")
+        ch_texts.pack_start(self.channel_detail, False, False, 0)
+        ch_row.pack_start(ch_texts, True, True, 0)
+        self.channel_combo = Gtk.ComboBoxText()
+        self.channel_combo.set_valign(Gtk.Align.CENTER)
+        self.channel_combo.get_style_context().add_class("demiarch-updater-channel")
+        self.channel_combo.set_tooltip_text("Which demiArch branch updates follow")
+        ch_row.pack_end(self.channel_combo, False, False, 0)
+        ch_card.pack_start(ch_row, False, False, 0)
+        box.pack_start(ch_card, False, False, 0)
+        self.channel_card = ch_card
+        self.channel_loading = True
+        self.channel_busy = False
+        self._sync_channel_combo()
+        self.channel_combo.connect("changed", self._on_channel_changed)
+        # The dropdown popup can take focus from a corner updater on Wayland (#401).
+        self.channel_combo.connect("notify::popup-shown", self._on_channel_popup_shown)
+
         # Automatic updates card (#390): off by default. The switch sits in the card's only
         # row; the cards above and below it have no switch.
         auto_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
@@ -2048,8 +2145,11 @@ class UpdaterWindow:
             return False
         if self.auto_update_busy:
             return True
+        if self.channel_busy:
+            return True
         want = "on" if state else "off"
         self.auto_update_busy = True
+        self._sync_hold_open()
         self.auto_update_switch.set_sensitive(False)
         env = dict(os.environ)
         created_askpass = False
@@ -2082,6 +2182,7 @@ class UpdaterWindow:
             cleanup_askpass_wrapper(getattr(self, "auto_askpass_wrapper", None))
             self.auto_askpass_wrapper = None
         self.auto_update_busy = False
+        self._sync_hold_open()
         self.auto_update_switch.set_sensitive(True)
         status = self._sync_auto_update_switch()
         if rc == 0 and status["auto_update"] == want:
@@ -2093,6 +2194,101 @@ class UpdaterWindow:
         else:
             detail = f": {strip_ansi(err)}" if err else ""
             self.auto_update_detail.set_text(f"Automatic updates were not changed{detail}")
+        return False
+
+    def _sync_channel_combo(self):
+        """Show the saved channel in the dropdown without starting a switch."""
+        current = read_saved_channel()
+        self.channel_loading = True
+        self.channel_combo.remove_all()
+        for name in channel_choices(current):
+            self.channel_combo.append(name, channel_choice_label(name))
+        self.channel_combo.set_active_id(current)
+        self.channel_loading = False
+        self.channel_current = current
+        self.channel_detail.set_text(channel_detail_text(current))
+        return current
+
+    def _set_channel_controls_sensitive(self, sensitive):
+        self.channel_combo.set_sensitive(sensitive)
+        self.update_btn.set_sensitive(sensitive)
+
+    def _on_channel_popup_shown(self, combo, _pspec=None):
+        self.channel_popup_open = bool(combo.get_property("popup-shown"))
+        self._sync_hold_open()
+
+    def _on_channel_changed(self, combo):
+        if self.channel_loading:
+            return
+        target = combo.get_active_id()
+        if not target or target == self.channel_current:
+            return
+        if self.channel_busy or self.auto_update_busy or self.state != "initial":
+            self._sync_channel_combo()
+            return
+        self.channel_busy = True
+        # Hold before the popup finishes closing, so releasing the popup hold
+        # cannot drop hold_open while the channel save (and its askpass) runs.
+        self._sync_hold_open()
+        self._set_channel_controls_sensitive(False)
+        self.auto_update_switch.set_sensitive(False)
+        self.channel_detail.set_text(f"Switching update channel to {channel_choice_label(target)}…")
+        env = dict(os.environ)
+        created_askpass = False
+        if not env.get("SUDO_ASKPASS"):
+            self.channel_askpass_wrapper = create_askpass_wrapper(__file__, env)
+            env["SUDO_ASKPASS"] = self.channel_askpass_wrapper
+            created_askpass = True
+
+        def worker():
+            rc = 1
+            err = ""
+            try:
+                res = subprocess.run(
+                    [find_demiarch_cmd(), "channel", "set", target],
+                    capture_output=True, text=True, timeout=300, env=env,
+                    stdin=subprocess.DEVNULL,
+                )
+                rc = res.returncode
+                lines = (res.stderr or "").strip().splitlines() or (res.stdout or "").strip().splitlines()
+                err = lines[-1] if lines else ""
+            except (OSError, subprocess.SubprocessError) as exc:
+                err = str(exc)
+            if rc == 0 and self.refresh_cmd:
+                # Recount pending updates for the new channel; the cache is rewritten in place.
+                try:
+                    subprocess.run(
+                        self.refresh_cmd, capture_output=True, timeout=300,
+                        stdin=subprocess.DEVNULL,
+                    )
+                except (OSError, subprocess.SubprocessError):
+                    pass
+            self.GLib.idle_add(self._finish_channel_switch, target, rc, err, created_askpass)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _finish_channel_switch(self, target, rc, err, created_askpass):
+        if created_askpass:
+            cleanup_askpass_wrapper(getattr(self, "channel_askpass_wrapper", None))
+            self.channel_askpass_wrapper = None
+        self.channel_busy = False
+        self._sync_hold_open()
+        self._set_channel_controls_sensitive(True)
+        if not self.auto_update_busy:
+            self.auto_update_switch.set_sensitive(True)
+        current = self._sync_channel_combo()
+        # Refresh the channel line, build line, and pending updates for the saved channel.
+        self.status_data = collect_initial_status()
+        if self.state == "initial":
+            self._populate_initial_status(self.status_data)
+            self._kickoff_async_drift_check()
+        if rc == 0 and current == target:
+            self.channel_detail.set_text(
+                f"Switched to {channel_choice_label(target)}. " + channel_detail_text(target)
+            )
+        else:
+            detail = f": {strip_ansi(err)}" if err else ""
+            self.channel_detail.set_text(f"The update channel was not changed{detail}")
         return False
 
     def _build_active_view(self):
@@ -2766,6 +2962,8 @@ class UpdaterWindow:
     def start_update(self):
         if self.state != "initial":
             return
+        if self.channel_busy or self.auto_update_busy:
+            return
         self._enter_running_view()
         self.append_log(f"$ {' '.join(self.update_cmd)}\n")
 
@@ -3027,13 +3225,44 @@ class UpdaterWindow:
             self.GLib.source_remove(self._focus_out_source)
             self._focus_out_source = None
 
+    @property
+    def hold_open(self):
+        """True while any reason to keep a corner updater open is active.
+
+        Reasons are independent: an update run or inline auth (set_hold_open),
+        the channel dropdown popup, a channel switch, and an auto-update toggle.
+        Releasing one never drops the hold while another is still active.
+        """
+        popup = bool(getattr(self, "channel_popup_open", False))
+        combo = getattr(self, "channel_combo", None)
+        if combo is not None:
+            try:
+                popup = popup or bool(combo.get_property("popup-shown"))
+            except Exception:
+                pass
+        return bool(
+            getattr(self, "_hold_open", False)
+            or getattr(self, "channel_busy", False)
+            or getattr(self, "auto_update_busy", False)
+            or popup
+        )
+
+    @hold_open.setter
+    def hold_open(self, hold):
+        self._hold_open = bool(hold)
+
     def set_hold_open(self, hold):
         """Hold the panel open while an update or askpass dialog is active."""
-        self.hold_open = bool(hold)
-        if self.hold_open:
+        self._hold_open = bool(hold)
+        self._sync_hold_open()
+
+    def _sync_hold_open(self):
+        """Apply the effective hold to a pending focus-out close and the backdrop."""
+        held = self.hold_open
+        if held:
             self._cancel_focus_out_timer()
         if self._backdrop is not None:
-            if self.hold_open:
+            if held or self.state == "running" or self.auth_active:
                 self._backdrop.hide()
             else:
                 self._backdrop.show()

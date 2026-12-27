@@ -48,6 +48,7 @@ standalone=(
   test-gtk-updater
   test-hyprland-default-wallpaper-391
   test-updater-click-410
+  test-updater-channel-401
   test-updater-restart-banner-389
   test-installer-channel-200
   test-limine-labels-recovery-395

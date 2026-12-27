@@ -146,7 +146,7 @@ can auto-hide, and `Super+Shift+B` hides or shows it.
 Click the `dA` button for the **Settings Hub**, a searchable list of every
 built-in settings app: Displays, Wallpaper Manager, Network Manager, Sound,
 Bluetooth, Startup, Windows, Notifications, Screensaver, Keys / Cheatsheet,
-Update, and Update channel. Menus opened from a bar button sit flush in
+and Update. Menus opened from a bar button sit flush in
 their screen corner, with the selected row filled in your wallpaper accent.
 
 <p align="center">
@@ -224,8 +224,9 @@ demiarch update
 
 It follows your update channel: `main` (the latest stable release, the
 default) or `staging`. Switch with `demiarch channel set staging` or
-`demiarch channel set main`, or from the Settings Hub under **Update
-channel**. It updates demiArch itself, upgrades system packages (pacman
+`demiarch channel set main`, or with the
+**Update channel** dropdown in the demiArch Updater. It updates demiArch
+itself, upgrades system packages (pacman
 lists the changes and asks first), refreshes your desktop settings, and
 says in plain words whether you should reboot. `--dry-run` prints the plan
 and changes nothing.

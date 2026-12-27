@@ -96,8 +96,8 @@ answers() { printf '%s\n' "$@" > "$MOCK/answers"; }
 rows_text() { tr '\0\037' '|' < "$MOCK/rofi-rows"; }
 
 # ─────────────────────────────────────────────────────────────────────── registry ──
-check "registry: list shows Keys / Cheatsheet, Displays, Windows, Notifications, Keyboard, Wallpaper Manager, Network Manager, Sound, Bluetooth, Startup, Screensaver, and Update channel in order, with descriptions and icons" \
-  '[[ $(bash "$settings" list) == "$(printf "keys\tKeys / Cheatsheet\tEvery keyboard shortcut of the desktop\tinput-keyboard\tsettings;keys;keybindings;shortcuts;cheatsheet;help;\ndisplay-settings\tDisplays\tArrange monitors and configure resolution, refresh rate, scale, rotation, VRR, HDR and profiles\tpreferences-desktop-display\tsettings;displays;display;monitor;screen;resolution;refresh;scale;rotation;mirror;vrr;hdr;profiles;\nwindows\tWindows\tTitle bars, focus on hover, workspace follow for dragged taskbar windows, and the tiling layout\tpreferences-system-windows\tsettings;windows;title;bars;titlebars;hyprbars;focus;hover;follow;mouse;floating;tiling;drag;taskbar;workspace;layout;dwindle;master;\nnotifications\tNotifications\tChoose the screen corner where notification popups appear\tpreferences-system-notifications\tsettings;notifications;popups;position;corner;swaync;\nkeyboard\tKeyboard\tSwap Caps Lock and the Super (Windows) keys\tinput-keyboard\tsettings;keyboard;caps;capslock;super;windows;swap;keys;ergonomics;\nwallpaper-manager\tWallpaper Manager\tToggle wallpapers in rotation and preview them\tpreferences-desktop-wallpaper\tsettings;wallpaper;background;rotation;theme;video;\nnetwork-manager\tNetwork Manager\tManage Wi-Fi, wired connections, VPNs and saved profiles\tnetwork-workgroup\tsettings;network;wifi;ethernet;vpn;internet;connections;\nsound\tSound\tChange the volume, mute, and default speakers, headphones and microphone\tmultimedia-volume-control\tsettings;sound;audio;volume;mute;speakers;headphones;microphone;pulse;pipewire;\nbluetooth\tBluetooth\tTurn Bluetooth on or off, and pair, connect or forget devices\tbluetooth\tsettings;bluetooth;pair;devices;wireless;\nstartup\tStartup\tChoose what launches at Hyprland startup and which workspace each item opens on\tsystem-run\tsettings;startup;autostart;login;workspace;apps;\nscreensaver\tScreensaver\tTurn the screensaver on or off, its idle time, effects, ASCII art and preview\tpreferences-desktop-screensaver\tsettings;screensaver;idle;effects;ascii;art;preview;lock;screen;\nupdate\tUpdate\tUpdate the system, desktop, and vetted AUR packages\tsystem-software-update\tsettings;update;updater;upgrade;packages;system;\nupdate-channel\tUpdate channel\tFollow the stable releases (main) or the staging branch when updating\tsystem-software-update\tsettings;update;channel;staging;debug;release;branch;")" ]]'
+check "registry: list shows Keys / Cheatsheet, Displays, Windows, Notifications, Keyboard, Wallpaper Manager, Network Manager, Sound, Bluetooth, Startup, Screensaver, and Update in order, with descriptions and icons" \
+  '[[ $(bash "$settings" list) == "$(printf "keys\tKeys / Cheatsheet\tEvery keyboard shortcut of the desktop\tinput-keyboard\tsettings;keys;keybindings;shortcuts;cheatsheet;help;\ndisplay-settings\tDisplays\tArrange monitors and configure resolution, refresh rate, scale, rotation, VRR, HDR and profiles\tpreferences-desktop-display\tsettings;displays;display;monitor;screen;resolution;refresh;scale;rotation;mirror;vrr;hdr;profiles;\nwindows\tWindows\tTitle bars, focus on hover, workspace follow for dragged taskbar windows, and the tiling layout\tpreferences-system-windows\tsettings;windows;title;bars;titlebars;hyprbars;focus;hover;follow;mouse;floating;tiling;drag;taskbar;workspace;layout;dwindle;master;\nnotifications\tNotifications\tChoose the screen corner where notification popups appear\tpreferences-system-notifications\tsettings;notifications;popups;position;corner;swaync;\nkeyboard\tKeyboard\tSwap Caps Lock and the Super (Windows) keys\tinput-keyboard\tsettings;keyboard;caps;capslock;super;windows;swap;keys;ergonomics;\nwallpaper-manager\tWallpaper Manager\tToggle wallpapers in rotation and preview them\tpreferences-desktop-wallpaper\tsettings;wallpaper;background;rotation;theme;video;\nnetwork-manager\tNetwork Manager\tManage Wi-Fi, wired connections, VPNs and saved profiles\tnetwork-workgroup\tsettings;network;wifi;ethernet;vpn;internet;connections;\nsound\tSound\tChange the volume, mute, and default speakers, headphones and microphone\tmultimedia-volume-control\tsettings;sound;audio;volume;mute;speakers;headphones;microphone;pulse;pipewire;\nbluetooth\tBluetooth\tTurn Bluetooth on or off, and pair, connect or forget devices\tbluetooth\tsettings;bluetooth;pair;devices;wireless;\nstartup\tStartup\tChoose what launches at Hyprland startup and which workspace each item opens on\tsystem-run\tsettings;startup;autostart;login;workspace;apps;\nscreensaver\tScreensaver\tTurn the screensaver on or off, its idle time, effects, ASCII art and preview\tpreferences-desktop-screensaver\tsettings;screensaver;idle;effects;ascii;art;preview;lock;screen;\nupdate\tUpdate\tUpdate the system, desktop, and vetted AUR packages\tsystem-software-update\tsettings;update;updater;upgrade;packages;system;")" ]]'
 
 registry_valid() {
   local f id
@@ -165,7 +165,7 @@ Hidden=true
 X-demiArch-Action=keys
 EOF
 check "registry: a new entry appears in list without an order, after the ordered ones; Hidden=true entries stay out" \
-  '[[ $(bash "$settings" list | cut -f1 | tr "\n" " ") == "keys display-settings windows notifications keyboard wallpaper-manager network-manager sound bluetooth startup screensaver update update-channel sample-tool " ]]'
+  '[[ $(bash "$settings" list | cut -f1 | tr "\n" " ") == "keys display-settings windows notifications keyboard wallpaper-manager network-manager sound bluetooth startup screensaver update sample-tool " ]]'
 reset_state
 bash "$settings" launch wallpaper-manager
 check "registry: launch wallpaper-manager starts wallpaper-manager.sh" 'grep -qx "wallpaper-manager.sh " "$MOCK/log"'
@@ -189,7 +189,7 @@ bash "$settings"
 check "hub: native menu gets a searchable menu (--menu-id settings, --title Settings, --search)" \
   'grep -q -- "--menu-id settings --title Settings --anchor center --width 420 --search" "$MOCK/rofi-args" && grep -q "Search settings" "$MOCK/rofi-args"'
 check "hub: the rows are the registry entries in order, with id, name, description, icon and searchable keywords" \
-  '[[ $(wc -l < "$MOCK/rofi-rows") == 14 ]] && grep -q $'"'"'^keys\tKeys / Cheatsheet\t'"'"' "$MOCK/rofi-rows" && grep -q $'"'"'^sample-tool\tSample Tool\tExample future settings app\tpreferences-other\tsample future tool '"'"' "$MOCK/rofi-rows"'
+  '[[ $(wc -l < "$MOCK/rofi-rows") == 13 ]] && grep -q $'"'"'^keys\tKeys / Cheatsheet\t'"'"' "$MOCK/rofi-rows" && grep -q $'"'"'^sample-tool\tSample Tool\tExample future settings app\tpreferences-other\tsample future tool '"'"' "$MOCK/rofi-rows"'
 check "hub: choosing display-settings starts Displays" 'grep -qx "display.sh " "$MOCK/log"'
 reset_state; answers keys
 bash "$settings"
@@ -224,7 +224,7 @@ check "hub: an empty answer starts nothing" '! grep -qv "^pkill " "$MOCK/log"'
 rm -f "$desk/settings-apps/demiarch-sample-tool.desktop" "$desk/settings-apps/demiarch-hidden.desktop"
 
 # ─────────────────────────────────────────────── Update channel (demiArch #42) ──
-# channel.sh, opened from the hub: the rofi menu of channels, and saving through
+# channel.sh, opened from the bar updates menu: the rofi menu of channels, and saving through
 # "demiarch channel". A fake machine state lives in $work/chan (DEMIARCH_DESTDIR).
 channel_ui=$desk/hypr/channel.sh
 chan=$work/chan
@@ -232,7 +232,9 @@ mkdir -p "$chan/etc/demiarch"
 export DEMIARCH_DESTDIR=$chan DEMIARCH_COMMAND=$repo/bin/demiarch
 chan_is() { grep -qx "DEMIARCH_CHANNEL=\"$1\"" "$chan/etc/demiarch/state.conf"; }
 
-check "channel ui: launch update-channel opens the GTK3 settings window (not a corner popup)" \
+check "channel ui: the Settings Hub no longer lists a separate Update channel entry (#401)" \
+  '! [[ -e $desk/settings-apps/demiarch-update-channel.desktop ]] && ! bash "$settings" list | cut -f1 | grep -qx update-channel'
+check "channel ui: channel.sh settings still opens the GTK3 settings window (not a corner popup)" \
   'reset_state; out=$(bash "$channel_ui" settings --dump); grep -q "\"current\": \"main\"" <<< "$out"'
 check "channel ui: with nothing saved the channel is main" '[[ $(bash "$channel_ui" current) == main ]]'
 reset_state; answers staging
