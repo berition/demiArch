@@ -277,21 +277,6 @@ Rgba pixel_at(const RasterImage& img, int x, int y) {
     return Rgba{img.pixels[i], img.pixels[i + 1], img.pixels[i + 2], img.pixels[i + 3]};
 }
 
-// Width of a shape across the axis (ux, uy) at distance 'along' from the center.
-float width_across(ShapeKind k, float ux, float uy, float along) {
-    const float cx = ux * along, cy = uy * along;
-    float lo = 1e9f, hi = -1e9f;
-    constexpr int n = 2000;
-    for (int i = 0; i <= n; ++i) {
-        const float s = -1.0f + 2.0f * static_cast<float>(i) / static_cast<float>(n);
-        if (eval_shape_sdf(k, cx - uy * s, cy + ux * s) <= 0.0f) {
-            lo = std::min(lo, s);
-            hi = std::max(hi, s);
-        }
-    }
-    return hi >= lo ? hi - lo : 0.0f;
-}
-
 void test_display_scaling() {
     struct Case { float scale; int px; };
     for (const Case c : {Case{1.0f, 24}, Case{1.25f, 30}, Case{1.5f, 36}, Case{2.0f, 48}}) {
@@ -498,7 +483,35 @@ std::vector<float> ray_crossings(ShapeKind k, float ux, float uy) {
     return out;
 }
 
-void test_resize_ovals() {
+// Outermost point (SDF <= 0) of shape k along the line through 'origin' in unit direction (ux, uy).
+float outer_hit(ShapeKind k, float ox, float oy, float ux, float uy) {
+    float e = 0.0f;
+    for (int i = 0; i <= 6000; ++i) {
+        const float s = static_cast<float>(i) / 6000.0f * 1.6f;
+        if (eval_shape_sdf(k, ox + ux * s, oy + uy * s) <= 0.0f) e = s;
+    }
+    return e;
+}
+
+// Zero crossings of the SDF along the line through 'origin' in unit direction (ux, uy).
+std::vector<float> line_crossings(ShapeKind k, float ox, float oy, float ux, float uy) {
+    std::vector<float> out;
+    float prev = eval_shape_sdf(k, ox, oy);
+    for (int i = 1; i <= 8000; ++i) {
+        const float s = static_cast<float>(i) / 8000.0f * 1.6f;
+        const float d = eval_shape_sdf(k, ox + ux * s, oy + uy * s);
+        if ((prev > 0.0f) != (d > 0.0f)) out.push_back(s);
+        prev = d;
+    }
+    return out;
+}
+
+// Half-width of the body across the long axis, at distance 'along' from the center.
+float half_width_at(ShapeKind k, float ux, float uy, float along) {
+    return outer_hit(k, ux * along, uy * along, -uy, ux);
+}
+
+void test_resize_vesica() {
     struct Case { ShapeKind k; float angle; const char* name; };
     const Case cases[] = {
         {ShapeKind::ResizeNS, 1.5707963f, "ns"},
@@ -506,44 +519,102 @@ void test_resize_ovals() {
         {ShapeKind::ResizeNWSE, 0.7853982f, "nwse"},
         {ShapeKind::ResizeNESW, -0.7853982f, "nesw"},
     };
+    // Outer vesica: half-height 0.72, half-width 0.72 / 2.2. Its arcs are circles of radius
+    // outer_r centered at +/-center_d on the short axis; the cutout arcs share those centers.
+    constexpr float outer_h = 0.72f;
+    constexpr float outer_w = outer_h / 2.2f;
+    constexpr float outer_r = (outer_h * outer_h / outer_w + outer_w) / 2.0f;
+    constexpr float center_d = outer_r - outer_w;
+    constexpr float band = 2.0f * 0.088f;
+    constexpr float inner_r = outer_r - band;
+
     for (const Case& c : cases) {
         const std::string tag = std::string("resize ") + c.name + ": ";
-        const float ux = std::cos(c.angle), uy = std::sin(c.angle);
+        const float ux = std::cos(c.angle), uy = std::sin(c.angle);   // long axis
+        const float vx = -uy, vy = ux;                               // short axis
         const float len = body_extent(c.k, ux, uy);
-        const float wid = body_extent(c.k, -uy, ux);
+        const float wid = body_extent(c.k, vx, vy);
         const float ratio = len / wid;
-        check(len > 0.66f && ratio > 2.1f && ratio < 2.3f, (tag + "tall hollow oval, aspect ~1:2.2").c_str());
+        check(near(len, outer_h, 0.005f) && near(wid, outer_w, 0.005f) && ratio > 2.1f && ratio < 2.3f,
+              (tag + "tall hollow vesica, aspect ~1:2.2").c_str());
         check(eval_shape_sdf(c.k, 0.0f, 0.0f) > 0.1f && ink_norm(c.k, 0.0f, 0.0f) == Ink::Clear,
               (tag + "hollow center").c_str());
 
-        // Uniform band: the colored band has the base ring's thickness on the short sides and the tips.
-        const auto side = ray_crossings(c.k, -uy, ux);
-        const auto tip = ray_crossings(c.k, ux, uy);
-        const float ring_band = 2.0f * 0.088f;
-        check(side.size() == 2 && tip.size() == 2 && near(side[1] - side[0], ring_band, 0.01f) &&
-              near(tip[1] - tip[0], ring_band, 0.01f),
+        // Pointed tips: near a crisp point the half-width grows in proportion to the distance
+        // from the tip, while a rounded pill cap grows much faster (as a square root).
+        bool pointed = true;
+        for (float sgn : {1.0f, -1.0f}) {
+            const float tip = body_extent(c.k, sgn * ux, sgn * uy);
+            const float hw_near = half_width_at(c.k, sgn * ux, sgn * uy, sgn * (tip - 0.02f));
+            const float hw_far = half_width_at(c.k, sgn * ux, sgn * uy, sgn * (tip - 0.06f));
+            if (!(hw_near / 0.02f < 1.4f && hw_far / 0.06f < 1.4f && hw_near < 0.035f)) pointed = false;
+        }
+        check(pointed, (tag + "crisp pointed tips at both ends").c_str());
+
+        // Curved sides with no flat parallel middle: the outer edge lies on the vesica's circular
+        // arc and narrows steadily from the middle toward each tip.
+        bool on_arc = true, narrowing = true;
+        float prev_hw = 1e9f;
+        for (int i = 0; i <= 16; ++i) {
+            const float along = outer_h * 0.95f * static_cast<float>(i) / 16.0f;
+            const float hw = half_width_at(c.k, ux, uy, along);
+            // Point on the outer edge, relative to the arc center at -center_d on the short axis.
+            const float px = vx * (hw + center_d), py = vy * (hw + center_d);
+            const float qx = ux * along, qy = uy * along;
+            if (!near(std::hypot(px + qx, py + qy), outer_r, 0.004f)) on_arc = false;
+            if (i > 0 && hw > prev_hw + 0.001f) narrowing = false;
+            prev_hw = hw;
+        }
+        const float hw_mid = half_width_at(c.k, ux, uy, 0.0f);
+        const float hw_quarter = half_width_at(c.k, ux, uy, outer_h * 0.3f);
+        check(on_arc, (tag + "sides follow the vesica's circular arcs").c_str());
+        check(narrowing && hw_quarter < hw_mid - 0.015f,
+              (tag + "sides curve continuously with no flat parallel middle").c_str());
+
+        // Uniform band: along rays from an arc center, the outer edge, inner edge, and the
+        // colored band between them keep the base ring's thickness.
+        bool uniform = true;
+        for (float side : {1.0f, -1.0f}) {
+            const float cx = side * vx * center_d, cy = side * vy * center_d;
+            for (int i = -6; i <= 6; ++i) {
+                const float a = static_cast<float>(i) / 6.0f * 0.62f;  // radians around the long axis
+                // Rays leave the arc center toward the opposite side, where its arcs lie.
+                const float dx = -side * (vx * std::cos(a)) + ux * std::sin(a);
+                const float dy = -side * (vy * std::cos(a)) + uy * std::sin(a);
+                const float n = std::hypot(dx, dy);
+                const auto hits = line_crossings(c.k, cx, cy, dx / n, dy / n);
+                // The ray crosses the near side's band first, then the far side's band, whose
+                // arcs are centered here: inner edge of the band, then outer edge.
+                const size_t n_hits = hits.size();
+                if (n_hits != 4 || !near(hits[n_hits - 1] - hits[n_hits - 2], band, 0.006f) ||
+                    !near(hits[n_hits - 1], outer_r, 0.004f) || !near(hits[n_hits - 2], inner_r, 0.004f))
+                    uniform = false;
+            }
+        }
+        const auto side_hits = ray_crossings(c.k, vx, vy);
+        check(uniform && side_hits.size() == 2 && near(side_hits[1] - side_hits[0], band, 0.006f),
               (tag + "uniform band thickness matching the base ring").c_str());
 
-        // Rendered: dark outer outline, colored band, dark inner outline, hollow middle, on both axes.
-        auto band_profile = [&](float dx, float dy) {
-            std::vector<Ink> seq;
-            for (int i = 0; i <= 240; ++i) {
-                const float s = static_cast<float>(i) / 240.0f * 1.0f;
-                seq.push_back(ink_norm(c.k, dx * s, dy * s));
+        // Hollow cutout is itself a vesica with pointed tips.
+        const auto axis_hits = ray_crossings(c.k, ux, uy);
+        const float inner_tip = axis_hits.size() == 2 ? axis_hits[0] : 0.0f;
+        const float expected_inner_tip = std::sqrt(inner_r * inner_r - center_d * center_d);
+        const float cut_near = [&] {
+            // half-width of the hollow interior just below its tip
+            const float along = inner_tip - 0.02f;
+            float e = 0.0f;
+            for (int i = 0; i <= 4000; ++i) {
+                const float s = static_cast<float>(i) / 4000.0f * 0.5f;
+                if (eval_shape_sdf(c.k, ux * along + vx * s, uy * along + vy * s) > 0.0f) e = s;
+                else break;
             }
-            // collapse runs
-            std::vector<Ink> runs;
-            for (Ink v : seq) if (runs.empty() || runs.back() != v) runs.push_back(v);
-            return runs;
-        };
-        auto expect_ring_runs = [](const std::vector<Ink>& runs) {
-            // from center: clear, outline, fill, outline, clear
-            return runs.size() == 5 && runs[0] == Ink::Clear && runs[1] == Ink::Outline && runs[2] == Ink::Fill &&
-                   runs[3] == Ink::Outline && runs[4] == Ink::Clear;
-        };
-        const bool short_ok = expect_ring_runs(band_profile(-uy, ux)) && expect_ring_runs(band_profile(uy, -ux));
-        // tips: crossings differ, but run structure is the same
-        auto tip_runs = [&](float dx, float dy) {
+            return e;
+        }();
+        check(axis_hits.size() == 2 && near(inner_tip, expected_inner_tip, 0.005f) && cut_near / 0.02f < 1.6f,
+              (tag + "hollow cutout is a vesica with pointed tips").c_str());
+
+        // Rendered: dark outer outline, colored band, dark inner outline, hollow middle, on both axes.
+        auto runs_along = [&](float dx, float dy) {
             std::vector<Ink> runs;
             for (int i = 0; i <= 240; ++i) {
                 const float s = static_cast<float>(i) / 240.0f;
@@ -552,23 +623,26 @@ void test_resize_ovals() {
             }
             return runs;
         };
-        const bool tip_ok = expect_ring_runs(tip_runs(ux, uy)) && expect_ring_runs(tip_runs(-ux, -uy));
-        check(short_ok && tip_ok, (tag + "dark outer and inner outlines around the colored band").c_str());
+        auto expect_ring_runs = [](const std::vector<Ink>& runs) {
+            return runs.size() == 5 && runs[0] == Ink::Clear && runs[1] == Ink::Outline && runs[2] == Ink::Fill &&
+                   runs[3] == Ink::Outline && runs[4] == Ink::Clear;
+        };
+        check(expect_ring_runs(runs_along(vx, vy)) && expect_ring_runs(runs_along(-vx, -vy)) &&
+              expect_ring_runs(runs_along(ux, uy)) && expect_ring_runs(runs_along(-ux, -uy)),
+              (tag + "dark outer and inner outlines around the colored band").c_str());
 
-        // Same oval rotated: compare against the vertical oval rotated into this orientation.
+        // Same vesica rotated: compare against the vertical vesica rotated into this orientation.
         bool rotated_same = true;
         for (int i = 0; i <= 40; ++i)
             for (int j = 0; j <= 40; ++j) {
                 const float x = -1.0f + 2.0f * static_cast<float>(i) / 40.0f;
                 const float y = -1.0f + 2.0f * static_cast<float>(j) / 40.0f;
-                // rotate (x, y) so the long axis direction maps to +y
-                // Coordinates in the oval's own frame: along = dot(p, u), across = dot(p, perp)
                 const float along = x * ux + y * uy;
-                const float across = -x * uy + y * ux;
+                const float across = x * vx + y * vy;
                 if (!near(eval_shape_sdf(c.k, x, y), eval_shape_sdf(ShapeKind::ResizeNS, across, along), 1e-4f))
                     rotated_same = false;
             }
-        check(rotated_same, (tag + "is the vertical oval rotated onto its axis").c_str());
+        check(rotated_same, (tag + "is the vertical vesica rotated onto its axis").c_str());
 
         bool symmetric = true;
         for (int i = 0; i <= 20; ++i)
@@ -592,50 +666,56 @@ void test_resize_ovals() {
             if (!near(eval_shape_sdf(ShapeKind::ResizeNESW, x, y), eval_shape_sdf(ShapeKind::ResizeNWSE, x, -y), 1e-4f))
                 diag_rot = false;
         }
-    check(ew_rot, "resize ew: vertical oval rotated 90 degrees");
-    check(diag_rot, "resize diagonals: +45 and -45 degree ovals mirror each other");
+    check(ew_rot, "resize ew: vertical vesica rotated 90 degrees");
+    check(diag_rot, "resize diagonals: +45 and -45 degree vesicas mirror each other");
 }
 
-void test_text_ibeam() {
+void test_text_line() {
     const ShapeKind k = ShapeKind::Text;
+    constexpr float half_w = 0.088f;  // base ring band half-width
+    constexpr float half_h = 0.72f;
     check(eval_shape_sdf(k, 0.0f, 0.0f) < 0.0f && ink_norm(k, 0.0f, 0.0f) == Ink::Fill,
-          "text: solid waist, not hollow");
+          "text: solid line, not hollow");
 
-    float max_w = 0.0f, max_h = 0.0f;
-    for (int i = 0; i < 800; ++i)
-        for (int j = 0; j < 800; ++j) {
-            const float x = -1.0f + 2.0f * (static_cast<float>(i) + 0.5f) / 800.0f;
-            const float y = -1.0f + 2.0f * (static_cast<float>(j) + 0.5f) / 800.0f;
-            if (eval_shape_sdf(k, x, y) <= 0.0f) {
-                max_w = std::max(max_w, std::abs(x));
-                max_h = std::max(max_h, std::abs(y));
-            }
-        }
-    const float ratio = max_h / max_w;
-    check(max_h > 0.66f && ratio > 2.35f && ratio < 2.65f, "text: tall narrow I-beam, aspect ~1:2.5");
+    const float top = body_extent(k, 0.0f, -1.0f);
+    const float bottom = body_extent(k, 0.0f, 1.0f);
+    const float wid = body_extent(k, 1.0f, 0.0f);
+    check(near(top, half_h, 0.005f) && near(bottom, half_h, 0.005f) && near(wid, half_w, 0.003f) &&
+          top / wid > 7.0f,
+          "text: slim vertical line, width matches the ring band");
 
-    const float waist = width_across(k, 0.0f, 1.0f, 0.0f);
-    const float flare = width_across(k, 0.0f, 1.0f, max_h * 0.8f);
-    check(waist > 0.1f && flare > 1.8f * waist && width_across(k, 0.0f, 1.0f, max_h * 0.4f) > waist,
-          "text: sides pinch to a slim waist and flare toward the ends");
-
-    // Concave V-notch: the center of each end is recessed relative to the horns beside it.
-    const float center_end = body_extent(k, 0.0f, -1.0f);
-    float horn = 0.0f;
-    for (int i = 0; i <= 400; ++i) {
-        const float x = max_w * static_cast<float>(i) / 400.0f;
-        float e = 0.0f;
-        for (int j = 0; j <= 2000; ++j) {
-            const float s = static_cast<float>(j) / 2000.0f * 1.2f;
-            if (eval_shape_sdf(k, x, -s) <= 0.0f) e = s;
-        }
-        horn = std::max(horn, e);
+    // Straight stem: the width is constant along the straight part, with no flare.
+    const float stem_a = half_h - half_w;
+    bool straight = true;
+    for (int i = -10; i <= 10; ++i) {
+        const float y = stem_a * static_cast<float>(i) / 10.0f;
+        if (!near(half_width_at(k, 0.0f, 1.0f, y), half_w, 0.003f)) straight = false;
     }
-    check(horn > center_end + 0.06f && near(center_end, body_extent(k, 0.0f, 1.0f), 1e-3f) && near(horn, max_h, 0.01f),
-          "text: concave V-notch centered in the top and bottom ends");
-    check(eval_shape_sdf(k, 0.0f, -(center_end + horn) * 0.5f) > 0.0f &&
-          eval_shape_sdf(k, max_w * 0.8f, -(center_end + horn) * 0.5f) < 0.0f,
-          "text: notch cuts into the end between the horns");
+    check(straight, "text: straight sides with no flare");
+
+    // No notch: the center of each end reaches as far as any point beside it.
+    bool no_notch = true;
+    for (float sgn : {-1.0f, 1.0f}) {
+        for (int i = 0; i <= 40; ++i) {
+            const float x = half_w * static_cast<float>(i) / 40.0f;
+            float e = 0.0f;
+            for (int j = 0; j <= 2000; ++j) {
+                const float s = static_cast<float>(j) / 2000.0f * 1.2f;
+                if (eval_shape_sdf(k, x, sgn * s) <= 0.0f) e = s;
+            }
+            if (e > top + 0.003f) no_notch = false;
+        }
+    }
+    check(no_notch, "text: no notch at the top or bottom ends");
+
+    // Rounded tips: near a rounded end the half-width grows like a semicircle (fast, as a square root).
+    bool rounded = true;
+    for (float sgn : {-1.0f, 1.0f}) {
+        const float hw = half_width_at(k, 0.0f, 1.0f, sgn * (top - 0.015f));
+        const float circle = std::sqrt(std::max(half_w * half_w - (half_w - 0.015f) * (half_w - 0.015f), 0.0f));
+        if (!(near(hw, circle, 0.004f) && hw > 0.035f && hw < half_w)) rounded = false;
+    }
+    check(rounded, "text: rounded tips");
 
     bool symmetric = true;
     for (int i = 0; i <= 20; ++i)
@@ -647,7 +727,7 @@ void test_text_ibeam() {
         }
     check(symmetric, "text: symmetric on both axes");
 
-    // Dark outer outline around the solid fill at the waist.
+    // Dark outer outline around the solid fill at the middle.
     std::vector<Ink> runs;
     for (int i = 0; i <= 240; ++i) {
         const Ink v = ink_norm(k, static_cast<float>(i) / 240.0f, 0.0f);
@@ -780,8 +860,8 @@ int main() {
     test_rasterizer();
     test_display_scaling();
     test_default_and_pointer();
-    test_resize_ovals();
-    test_text_ibeam();
+    test_resize_vesica();
+    test_text_line();
     test_move_lobed_ring();
     test_shape_bounds_and_morphs();
     test_new_shape_morphs();
