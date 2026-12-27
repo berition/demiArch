@@ -1666,9 +1666,37 @@ def _monitor_for_pointer(Gdk):
     return display.get_primary_monitor() or display.get_monitor(0)
 
 
+def _tooltip_border_css(palette):
+    """Tooltip colors plus the chosen border width, radius and color (#493)."""
+    base = (
+        "\ntooltip {\n"
+        "  background-color: " + palette["container"] + ";\n"
+        "  color: " + palette["text"] + ";\n"
+        "}\n"
+    )
+    here = os.path.dirname(os.path.realpath(__file__))
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    dg = _import_demiarch_gtk()
+    if dg is not None and hasattr(dg, "tooltip_border_css"):
+        borders = dg.tooltip_border_css(primary=palette["primary"])
+    else:
+        borders = (
+            "tooltip {\n"
+            "  background-color: " + palette["container"] + ";\n"
+            "}\n"
+            "tooltip.background {\n"
+            "  border: 3px solid " + palette["primary"] + ";\n"
+            "  border-radius: 7px;\n"
+            "}\n"
+        )
+    return base + borders + "\ntooltip label {\n  color: " + palette["text"] + ";\n}\n"
+
+
 def _apply_css(Gdk, Gtk, palette):
     provider = Gtk.CssProvider()
-    provider.load_from_data(UPDATER_CSS.format(**palette).encode("utf-8"))
+    css = UPDATER_CSS.format(**palette) + _tooltip_border_css(palette)
+    provider.load_from_data(css.encode("utf-8"))
     screen = Gdk.Screen.get_default()
     if screen is not None:
         Gtk.StyleContext.add_provider_for_screen(

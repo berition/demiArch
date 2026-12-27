@@ -805,6 +805,64 @@ def hex_to_rgba(color_str, alpha=1.0):
     return (0.075, 0.075, 0.094, float(alpha))
 
 
+
+def _import_demiarch_gtk():
+    """Import the shared demiarch_gtk helpers (tooltip borders, #493), or None."""
+    try:
+        import demiarch_gtk
+
+        return demiarch_gtk
+    except Exception:
+        return None
+
+
+def bar_tooltip_border_settings(cfg=None):
+    """Border settings for bar tooltips and the taskbar hover preview (#493).
+
+    Width and radius are the bar's effective border_size and rounding, which follow
+    Hyprland's general:border_size and decoration:rounding unless bar.json overrides them.
+    The color is a saved general:col.active_border override (first gradient stop), or None
+    to use the theme @primary.
+    """
+    cfg = cfg or {}
+    dg = _import_demiarch_gtk()
+    if dg is not None and hasattr(dg, "tooltip_border_settings"):
+        return dg.tooltip_border_settings(
+            border_size=cfg.get("border_size", BORDER_SIZE),
+            rounding=cfg.get("rounding", SUPER_ROUNDING),
+        )
+    try:
+        width = max(0.0, float(cfg.get("border_size", BORDER_SIZE)))
+    except (TypeError, ValueError):
+        width = BORDER_SIZE
+    try:
+        radius = max(0.0, float(cfg.get("rounding", SUPER_ROUNDING)))
+    except (TypeError, ValueError):
+        radius = SUPER_ROUNDING
+    return {"border_size": width, "rounding": radius, "color": None}
+
+
+def _tooltip_border_css(settings, selectors):
+    dg = _import_demiarch_gtk()
+    if dg is not None and hasattr(dg, "tooltip_border_css"):
+        return dg.tooltip_border_css(settings, selectors=selectors).rstrip("\n")
+
+    def px(value):
+        value = max(0.0, float(value))
+        if abs(value - round(value)) < 1e-9:
+            return str(int(round(value)))
+        return ("%.2f" % value).rstrip("0").rstrip(".")
+
+    color = settings.get("color") or "@primary"
+    body = (
+        " {\n"
+        "  border: " + px(settings["border_size"]) + "px solid " + color + ";\n"
+        "  border-radius: " + px(settings["rounding"]) + "px;\n"
+        "}\n"
+    )
+    return "".join(selector + body for selector in selectors).rstrip("\n")
+
+
 def build_bar_css(palette, cfg=None):
     """Generate GTK3 CSS matching Waybar styling with concentric inner card corners."""
     p = dict(DEFAULT_PALETTE)
@@ -812,6 +870,9 @@ def build_bar_css(palette, cfg=None):
     rounding = (cfg or {}).get("rounding", SUPER_ROUNDING)
     r_big, r_grp, r_ws = concentric_inner_card_radii(rounding)
     ws_group_pad = workspace_group_padding(cfg)
+    tooltip_settings = bar_tooltip_border_settings(cfg)
+    tooltip_borders = _tooltip_border_css(tooltip_settings, ("tooltip", "tooltip.background"))
+    preview_borders = _tooltip_border_css(tooltip_settings, ("window.demiarch-preview-window",))
     return f"""
 @define-color surface {p['surface']};
 @define-color container {p['container']};
@@ -839,9 +900,14 @@ window.demiarch-bar-window {{
 tooltip {{
   background-color: @container;
   color: @text;
-  border: 1px solid @primary;
-  border-radius: 8px;
 }}
+
+tooltip.background {{
+  background-color: @container;
+  color: @text;
+}}
+
+{tooltip_borders}
 
 tooltip label {{
   color: @text;
@@ -1246,9 +1312,9 @@ button.demiarch-tray-menu-item:disabled label {{
 window.demiarch-preview-window {{
   background-color: alpha(@surface, 0.96);
   color: @text;
-  border: 1px solid alpha(@primary, 0.75);
-  border-radius: 6px;
 }}
+
+{preview_borders}
 
 .demiarch-preview-box {{
   padding: 8px 12px;
