@@ -85,7 +85,9 @@ focus() { dispatch "hl.dsp.focus({ $(sel "$1") })"; }
 # minimize.sh run releases records whose owner and releaser are both gone.
 no_anim_dir=$run_dir/magic-lamp/no-anim
 NO_ANIM_SETTLE_S=0.15
-NO_ANIM_STALE_S=8
+# A restore overlay can live for the longest animation (duration_ms up to 1200) plus its
+# watchdog slack and the 1 s hold, so a live record can be older than a few seconds (#481).
+NO_ANIM_STALE_S=16
 # Longest time the restore overlay keeps its final frame waiting for the live window.
 RESTORE_HOLD_MS=1000
 
@@ -238,7 +240,9 @@ release_window_anim_later() {
     # This subshell inherits _no_anim_locked=1 from the parent, but not the lock itself
     # (fd 8 is closed above), so it must take .lock on its own before touching the record.
     _no_anim_locked=0
-    local n=0 limit=100
+    # Wait up to ~8 s for the overlay: the longest restore is 1200 ms of animation plus the
+    # 1 s hold and the overlay watchdog slack (#481).
+    local n=0 limit=160
     if [[ $overlay_pid =~ ^[0-9]+$ ]]; then
       while (( n < limit )) && kill -0 "$overlay_pid" 2>/dev/null; do
         sleep 0.05
@@ -430,12 +434,13 @@ run_lamp() {
   fi
 }
 
-# Wait briefly (at most ~250 ms) until the minimize overlay has painted its first frame over
+# Wait briefly (at most ~600 ms) until the minimize overlay has painted its first frame over
 # the still-visible window, or until it exits on fallback, so hiding the window does not
-# leave a blank gap. Never waits longer than that.
+# leave a blank gap. GTK startup alone can take well over 100 ms, so a shorter wait could
+# hide the window before the overlay maps (#481). Never waits longer than that.
 wait_lamp_ready() {
   local ready=$1 pid=$2 n=0
-  while (( n < 25 )); do
+  while (( n < 60 )); do
     [[ -e $ready ]] && return 0
     kill -0 "$pid" 2>/dev/null || return 1
     sleep 0.01
@@ -445,7 +450,8 @@ wait_lamp_ready() {
 }
 
 # Wait (at most ~3 s) until the restore overlay has painted its final frame, or until it
-# exits. Returns 0 only when the final frame is on screen.
+# exits. Returns 0 only when the final frame is on screen. The default animation is 1000 ms
+# (up to 1200 ms), plus overlay startup, so the wait leaves comfortable slack (#481).
 wait_lamp_done() {
   local done_file=$1 pid=$2 n=0
   while (( n < 300 )); do
@@ -489,7 +495,9 @@ minimize() {
       lamp_args+=(--ready-file "$ready_file")
       # Start the overlay before hiding the window and wait briefly for its first frame.
       # fd 9 is closed so the overlay never keeps minimize.lock held.
-      run_lamp 4 "$lamp" "${lamp_args[@]}" >/dev/null 2>>"$lamp_log" 9>&- &
+      # Bounded above the overlay watchdog and hard timer for the longest duration_ms (1200):
+      # 1.2 s + 2 s + 1 s, plus startup (#481).
+      run_lamp 6 "$lamp" "${lamp_args[@]}" >/dev/null 2>>"$lamp_log" 9>&- &
       lamp_pid=$!
       # Only treat the funnel as active when the overlay really painted its first frame;
       # if it fell back, Hyprland's own animation stays as usual.
@@ -502,6 +510,10 @@ minimize() {
   remember_origin "$address" "$ws"
   # Keep Hyprland's own fade/resize animation from playing behind the funnel (#315).
   (( suppress_anim )) && suppress_window_anim "$address"
+  active=$(active_address)
+  # Hide the window before changing its geometry, so leaving maximized/fullscreen or
+  # floating a tiled window never shows on screen (#481).
+  if revealed; then tag "$address" "+$SHOW_TAG"; else tag "$address" "+$MIN_TAG"; fi
   local fs
   fs=$(fullscreen_mode "$address")
   if [[ $fs == 1 || $fs == 2 ]]; then
@@ -516,8 +528,6 @@ minimize() {
   else
     forget "$tiled_states" "$address"
   fi
-  active=$(active_address)
-  if revealed; then tag "$address" "+$SHOW_TAG"; else tag "$address" "+$MIN_TAG"; fi
   # The hidden window must not keep the keyboard: focus the most recently used (lowest
   # focusHistoryID) window of the same workspace that is not minimized. Focusing the workspace
   # itself would do nothing, since it is already active.
@@ -563,9 +573,11 @@ restore() {
       # keeps that frame on screen until --hold-file appears or the hold times out, so the
       # live window can be shown underneath it without a gap (#315).
       lamp_args+=(--done-file "$done_file" --hold-file "$hold_file" --hold-timeout-ms "$RESTORE_HOLD_MS")
-      # Bounded so a hung overlay can never block un-minimizing or hold minimize.lock (max
-      # duration_ms is 1200, plus the hold). fd 9 is closed so the overlay never keeps the lock.
-      run_lamp 5 "$lamp" "${lamp_args[@]}" >/dev/null 2>>"$lamp_log" 9>&- &
+      # Bounded so a hung overlay can never block un-minimizing or hold minimize.lock.
+      # fd 9 is closed so the overlay never keeps the lock.
+      # Bounded above the overlay watchdog and hard timer for the longest duration_ms (1200)
+      # plus the hold: 1.2 s + 2 s + 1 s + 1 s, plus startup (#481).
+      run_lamp 8 "$lamp" "${lamp_args[@]}" >/dev/null 2>>"$lamp_log" 9>&- &
       lamp_pid=$!
       if wait_lamp_done "$done_file" "$lamp_pid"; then
         suppress_anim=1
@@ -587,15 +599,17 @@ restore() {
     [[ $origin =~ ^[0-9]+$ ]] || origin=$(hyprctl activeworkspace -j 2>/dev/null | jq -r '.name // empty')
     [[ -n $origin ]] && dispatch "hl.dsp.window.move({ $(sel "$address"), workspace = \"$origin\", follow = false })"
   fi
+  # Put tiled and maximized/fullscreen geometry back while the window is still hidden, so
+  # it reappears in its final geometry instead of jumping into it (#481).
+  show_tiled "$address"
+  forget "$tiled_states" "$address"
+  show_fullscreen "$address"
+  forget "$fullscreen_states" "$address"
   tag "$address" "-$MIN_TAG"
   tag "$address" "-$SHOW_TAG"
   forget_origin "$address"
   forget "$saved_rects" "$address"
-  show_tiled "$address"
-  forget "$tiled_states" "$address"
   focus "$address"
-  show_fullscreen "$address"
-  forget "$fullscreen_states" "$address"
   # The live window is shown: let the overlay drop its held final frame and close. The hold
   # timeout covers this if minimize.sh dies before getting here.
   if [[ -n $hold_file ]]; then

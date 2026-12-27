@@ -588,5 +588,57 @@ else
 fi
 unset DEMIARCH_MAGIC_LAMP_BIN DEMIARCH_MAGIC_LAMP_DISABLE DEMIARCH_MAGIC_LAMP
 
+# ── no geometry flash (#481) ─────────────────────────────────────────────────────────────
+# line_of PATTERN: line number of the first dispatch in $MOCK/log matching PATTERN (0 if none).
+line_of() { local n; n=$(grep -n -m1 -F -- "$1" "$MOCK/log" | cut -d: -f1); echo "${n:-0}"; }
+# before FIRST SECOND: both dispatches happened, FIRST before SECOND.
+before() { local x y; x=$(line_of "$1"); y=$(line_of "$2"); (( x > 0 && y > 0 && x < y )); }
+
+for mode in 1 2; do
+  if [[ $mode == 1 ]]; then name=maximized; else name=fullscreen; fi
+  setup tiling; windows
+  export DEMIARCH_MAGIC_LAMP_DISABLE=1
+  setfs 0xa "$mode"
+  "$min" minimize 0xa
+  hide='window.tag({ window = "address:0xa", tag = "+demiarch-minimized" })'
+  if before "$hide" "window.fullscreen({ window = \"address:0xa\", mode = \"$name\", action = \"unset\" })" \
+    && before "$hide" 'window.float({ window = "address:0xa", action = "set" })'; then
+    ok "minimizing a tiled $name window hides it before changing its geometry (#481)"
+  else bad "minimizing a tiled $name window hides it before changing its geometry (#481) ($(cat "$MOCK/log"))"; fi
+
+  : > "$MOCK/log"
+  "$min" restore 0xa
+  show='window.tag({ window = "address:0xa", tag = "-demiarch-minimized" })'
+  if before 'window.float({ window = "address:0xa", action = "unset" })' "$show" \
+    && before "window.fullscreen({ window = \"address:0xa\", mode = \"$name\", action = \"set\" })" "$show" \
+    && before "$show" 'hl.dsp.focus({ window = "address:0xa" })'; then
+    ok "restoring a tiled $name window restores its geometry before showing and focusing it (#481)"
+  else bad "restoring a tiled $name window restores its geometry before showing and focusing it (#481) ($(cat "$MOCK/log"))"; fi
+  unset DEMIARCH_MAGIC_LAMP_DISABLE
+done
+
+# An overlay whose first frame takes longer than the old ~250 ms wait is still used (#481).
+setup standard; windows
+jq 'map(. + {at: [100, 100], size: [800, 600]})' "$MOCK/clients.json" > "$MOCK/c" && mv "$MOCK/c" "$MOCK/clients.json"
+cat > "$work/bin/late-lamp" <<'STUB'
+#!/usr/bin/env bash
+if [[ ${1:-} == animate ]]; then
+  while (( $# )); do
+    if [[ $1 == --ready-file ]]; then sleep 0.4; : > "$2"; sleep 0.5; exit 0; fi
+    shift
+  done
+fi
+exit 0
+STUB
+chmod +x "$work/bin/late-lamp"
+DEMIARCH_MAGIC_LAMP=1 DEMIARCH_MAGIC_LAMP_BIN=$work/bin/late-lamp "$min" minimize 0xa
+if [[ $(tags 0xa) == demiarch-minimized ]] && grep -q 'no_anim' "$MOCK/log"; then
+  ok "minimize waits for an overlay whose first frame arrives after ~400 ms (#481)"
+else bad "minimize waits for an overlay whose first frame arrives after ~400 ms (#481)"; fi
+if grep -A3 '^wait_lamp_ready()' "$min" | grep -q 'n < 60' && grep -A3 '^wait_lamp_done()' "$min" | grep -q 'n < 300'; then
+  ok "overlay waits are ~600 ms for the first frame and ~3 s for the final frame (#481)"
+else bad "overlay waits are ~600 ms for the first frame and ~3 s for the final frame (#481)"; fi
+sleep 1.2
+
 printf '\n%d passed, %d failed\n' "$passed" "$failed"
 (( failed == 0 ))

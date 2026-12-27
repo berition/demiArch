@@ -48,3 +48,11 @@ if loaded("plugin.demiarch_cursor.enabled") then
     fps = 60,
   } } })
 end
+
+-- demiarch-minimize: forwards a Wayland app's own minimize button (xdg_toplevel.set_minimized)
+-- to the window.minimize handler in mode-common.lua (#481).
+if loaded("plugin.demiarch_minimize.enabled") then
+  hl.config({ plugin = { demiarch_minimize = {
+    enabled = true,
+  } } })
+end

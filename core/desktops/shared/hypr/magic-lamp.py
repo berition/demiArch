@@ -56,7 +56,7 @@ VALID_EDGES = ("auto", "bottom", "top", "left", "right")
 
 DEFAULT_CONFIG = {
     "enabled": True,
-    "duration_ms": 260,
+    "duration_ms": 1000,
     "fps": 60,
     "slices": 32,
     "curve": "ease_in_out_cubic",
@@ -1060,6 +1060,70 @@ def play_gtk_overlay(
     return ok, reason
 
 
+OVERLAY_TRANSPARENT_CSS = b"""
+window, window.background { background: transparent; background-color: transparent; background-image: none; box-shadow: none; }
+window.csd, decoration { background: transparent; background-color: transparent; background-image: none; box-shadow: none; }
+"""
+
+
+def apply_transparent_background(Gtk, Gdk, screen, win):
+    """Make the overlay window's background transparent before it is mapped (#481)."""
+    try:
+        provider = Gtk.CssProvider()
+        provider.load_from_data(OVERLAY_TRANSPARENT_CSS)
+        if screen is not None:
+            Gtk.StyleContext.add_provider_for_screen(
+                screen, provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 1
+            )
+        win.get_style_context().add_provider(provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 1)
+    except Exception:
+        pass
+    try:
+        transparent = Gdk.RGBA()
+        transparent.red = transparent.green = transparent.blue = transparent.alpha = 0.0
+        # Older GTK 3 still honours this for the window background.
+        if hasattr(win, "override_background_color"):
+            win.override_background_color(Gtk.StateFlags.NORMAL, transparent)
+    except Exception:
+        pass
+
+
+def frame_clock_seconds(frame_clock):
+    """The frame clock's monotonic frame time in seconds, or time.monotonic() without one."""
+    if frame_clock is not None:
+        try:
+            frame_us = frame_clock.get_frame_time()
+            if frame_us > 0:
+                return frame_us / 1_000_000.0
+        except Exception:
+            pass
+    return time.monotonic()
+
+
+def start_frame_clock(win, on_tick, clock_holder=None):
+    """Schedule on_tick on every frame-clock tick. Returns False if that is unavailable.
+
+    clock_holder, when given, is a one-item list that receives the frame clock of each tick,
+    so on_tick can read its frame time without taking arguments.
+    """
+    if not hasattr(win, "add_tick_callback"):
+        return False
+
+    def on_frame(_widget, frame_clock):
+        try:
+            if clock_holder is not None:
+                clock_holder[0] = frame_clock
+            return bool(on_tick())
+        except Exception:
+            return False
+
+    try:
+        win.add_tick_callback(on_frame)
+    except Exception:
+        return False
+    return True
+
+
 def _gdk_monitor_entries(display):
     entries = []
     for idx in range(display.get_n_monitors()):
@@ -1231,6 +1295,10 @@ def _play_gtk_overlay(
         win.set_decorated(False)
         win.set_app_paintable(True)
         screen = win.get_screen()
+        # GTK draws the theme's window background before the draw handler runs, and a
+        # full-monitor overlay with an opaque background flashes the whole screen when it
+        # maps or unmaps (#481). Force a transparent background from the first frame.
+        apply_transparent_background(Gtk, Gdk, screen, win)
         visual = screen.get_rgba_visual()
         if visual is not None:
             win.set_visual(visual)
@@ -1262,6 +1330,7 @@ def _play_gtk_overlay(
         fps = max(24, int(cfg["fps"]))
         interval_ms = max(4, int(round(1000.0 / fps)))
         start_time = [time.monotonic()]
+        frame_clock_holder = [None]
         hold_deadline = [0.0]
         current_frame = [
             compute_funnel_frame(
@@ -1317,7 +1386,7 @@ def _play_gtk_overlay(
                 return False
             if not state["painted"]:
                 state["painted"] = True
-                start_time[0] = time.monotonic()
+                start_time[0] = frame_clock_seconds(frame_clock_holder[0])
                 _signal_ready_file(ready_file)
             if state["ending"] and not state["final_drawn"]:
                 state["final_drawn"] = True
@@ -1330,7 +1399,7 @@ def _play_gtk_overlay(
             if state["finished"]:
                 return False
             try:
-                elapsed = time.monotonic() - start_time[0]
+                elapsed = max(0.0, frame_clock_seconds(frame_clock_holder[0]) - start_time[0])
                 progress = min(1.0, elapsed / duration_s)
                 current_frame[0] = compute_funnel_frame(
                     local_src,
@@ -1415,7 +1484,12 @@ def _play_gtk_overlay(
         win.show_all()
         apply_click_through(win)
         start_time[0] = time.monotonic()
-        GLib.timeout_add(interval_ms, on_tick)
+        # Drive frames from the window's frame clock, which fires once per compositor frame,
+        # so a 1000 ms funnel advances evenly. A fixed GLib timer drifts against the
+        # compositor's refresh and bunches or skips frames, which looks choppy (#481).
+        # Progress is still computed from elapsed time, so the duration stays exact.
+        if not start_frame_clock(win, on_tick, frame_clock_holder):
+            GLib.timeout_add(interval_ms, on_tick)
         GLib.timeout_add(int(watchdog_s * 1000), on_watchdog)
         # If the first frame is never drawn (surface never mapped), do not sit until the watchdog.
         GLib.timeout_add(1500, lambda: True if state["painted"] else quit_loop())
@@ -1637,9 +1711,9 @@ def select_overlay_monitor(monitors, *, monitor_name=None, bounds=None, source=N
 def overlay_watchdog_seconds(cfg):
     """Hard lifetime for an overlay process: animation duration plus generous slack."""
     try:
-        duration = float(cfg.get("duration_ms", 260)) / 1000.0
+        duration = float(cfg.get("duration_ms", 1000)) / 1000.0
     except (TypeError, ValueError):
-        duration = 0.26
+        duration = 1.0
     return max(0.5, duration) + 2.0
 
 

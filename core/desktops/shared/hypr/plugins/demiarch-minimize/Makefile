@@ -1,0 +1,39 @@
+PLUGIN_NAME := demiarch-minimize
+OUTPUT      := out/$(PLUGIN_NAME).so
+
+PLUGIN_SRCS := src/main.cpp
+PLUGIN_OBJS := $(patsubst src/%.cpp, out/%.o, $(PLUGIN_SRCS))
+
+CXX      ?= g++
+CXXFLAGS ?= -O2 -Wall -Wextra
+
+HYPR_CFLAGS := $(shell pkg-config --cflags hyprland pixman-1 libdrm 2>/dev/null | sed 's#-I\([^ ]*/hyprland\)\($$\| \)#-I\1 -I\1/src #g')
+
+PLUGIN_CXXFLAGS := $(CXXFLAGS) -fPIC -std=c++23 $(HYPR_CFLAGS)
+ifeq ($(CXX),g++)
+    PLUGIN_CXXFLAGS += --no-gnu-unique
+endif
+
+CORE_CXXFLAGS := -O2 -std=c++20 -Wall -Wextra -Werror -Isrc
+
+.PHONY: all test clean
+
+all: $(OUTPUT)
+
+$(OUTPUT): $(PLUGIN_OBJS)
+	@mkdir -p $(dir $@)
+	$(CXX) -shared $^ $(LDFLAGS) -o $@
+
+out/%.o: src/%.cpp src/minimize_core.hpp
+	@mkdir -p $(dir $@)
+	$(CXX) $(PLUGIN_CXXFLAGS) -c $< -o $@
+
+out/test_minimize_core: tests/test_minimize_core.cpp src/minimize_core.hpp
+	@mkdir -p $(dir $@)
+	$(CXX) $(CORE_CXXFLAGS) $< -o $@
+
+test: out/test_minimize_core
+	./out/test_minimize_core
+
+clean:
+	$(RM) -r out

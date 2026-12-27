@@ -158,6 +158,8 @@ manifest_is_valid() {
   done
   grep -Eq '^demiarch-cursor +local +local +plugins/demiarch-cursor +out/demiarch-cursor\.so +both ' "$real_manifest" || return 1
   [[ -f $repo/desktops/shared/hypr/plugins/demiarch-cursor/Makefile ]] || return 1
+  grep -Eq '^demiarch-minimize +local +local +plugins/demiarch-minimize +out/demiarch-minimize\.so +both ' "$real_manifest" || return 1
+  [[ -f $repo/desktops/shared/hypr/plugins/demiarch-minimize/Makefile ]] || return 1
   grep -Eq '^hyprland [0-9.]+ [0-9a-f]{40}$' "$real_manifest"
 }
 manifest_rejects_loose_revisions() {
@@ -640,6 +642,21 @@ cursor_plugin_avoids_dynamic_cursors_hooks() {
   grep -q '&Render::IHyprRenderer::setCursorFromName' "$src" && grep -q '&Render::IHyprRenderer::setCursorSurface' "$src"
 }
 
+minimize_plugin_forwards_state_requests() {
+  local dir=$repo/desktops/shared/hypr/plugins/demiarch-minimize src
+  src=$dir/src/main.cpp
+  [[ -f $src && -f $dir/src/minimize_core.hpp && -f $dir/tests/test_minimize_core.cpp ]] || return 1
+  grep -q 'm_events.stateRequest.listen' "$src" || return 1
+  grep -q 'window.minimize.emit(w, true)' "$src" || return 1
+  grep -q 'events.create.listen' "$src" && grep -q 'events.open.listen' "$src" && grep -q 'events.destroy.listen' "$src" || return 1
+  grep -q 'Desktop::windowState()->windows()' "$src" || return 1
+  grep -q 'window_listeners.clear()' "$src" || return 1
+  grep -q 'WINDOW_BACKEND_WAYLAND' "$src" && grep -q 'shouldForwardMinimizeRequest(is_wayland, w->mapped()' "$src" || return 1
+  ! grep -Eq 'createFunctionHook|CFunctionHook' "$src" || return 1
+  grep -q 'loaded("plugin.demiarch_minimize.enabled")' "$repo/desktops/shared/hypr/plugins.lua" || return 1
+  grep -q 'demiarch-minimize' "$repo/desktops/shared/hypr/mode-common.lua"
+}
+
 check "login: a plugin load that prints ok is counted as loaded (#484)" login_counts_ok_loads_as_loaded
 check "login: a plugin load that exits 0 with an error is skipped, logged, and not counted (#484)" login_detects_exit0_load_error
 check "login: a plugin load that exits non-zero is skipped, logged, and not counted (#484)" login_detects_nonzero_load_failure
@@ -647,6 +664,7 @@ check "build: a live reload whose load prints ok is counted as reloaded (#484)" 
 check "build: a live reload whose load exits 0 with an error is reported as failed (#484)" reload_detects_exit0_load_error
 check "build: a live reload whose load exits non-zero is reported as failed (#484)" reload_detects_nonzero_load_failure
 check "demiarch-cursor: does not hook the CCursorManager functions dynamic-cursors hooks (#484)" cursor_plugin_avoids_dynamic_cursors_hooks
+check "demiarch-minimize: forwards Wayland minimize requests without function hooks (#481)" minimize_plugin_forwards_state_requests
 
 echo
 echo "$passed passed, $failed failed"

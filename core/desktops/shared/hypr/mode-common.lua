@@ -484,8 +484,9 @@ local minimize_sh = hypr .. "minimize.sh"
 -- Hyprland 0.57.2 only emits window.minimize for wlr-foreign-toplevel requests (for example a
 -- taskbar or panel asking through that protocol), not for a client-side title bar's own
 -- minimize button, which sends xdg_toplevel::set_minimized: CWindow::onUpdateState() drops
--- request.minimized, so no Lua event or IPC event fires for it. Super+Down, the hyprbars
--- minimize button and taskbar pill clicks call minimize.sh directly and are unaffected.
+-- request.minimized. The demiarch-minimize plugin listens for that request on mapped Wayland
+-- windows and emits window.minimize for it (#481); without the plugin, those buttons do
+-- nothing. The hyprbars minimize button and taskbar pill clicks call minimize.sh directly.
 -- Super+Down no longer minimizes (#385); minimizing stays on the title bar and the taskbar.
 hl.on("window.minimize", function(w, minimized)
   if w == nil or w.address == nil then return end
