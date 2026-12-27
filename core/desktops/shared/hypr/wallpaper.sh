@@ -47,7 +47,8 @@ lock_wallpaper() {
 
 protected_signals=0
 
-say() { notify-send -a demiArch "Wallpaper" "$1" 2>/dev/null || echo "$1" >&2; }
+# say MESSAGE: a wallpaper warning or error; critical urgency shows it in red and keeps it (#417).
+say() { notify-send -a demiArch -u critical "Wallpaper" "$1" 2>/dev/null || echo "$1" >&2; }
 
 is_video() {
   case ${1,,} in

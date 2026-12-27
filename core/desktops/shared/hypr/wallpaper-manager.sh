@@ -36,7 +36,7 @@ thumb_dir=$cache/wallpaper-thumbs
 
 mkdir -p "$state" "$thumb_dir"
 
-notify() { command -v notify-send >/dev/null && notify-send -a demiArch "Wallpaper Manager" "$1" 2>/dev/null; return 0; }
+notify() { command -v notify-send >/dev/null && notify-send -a demiArch -u critical "Wallpaper Manager" "$1" 2>/dev/null; return 0; }
 die() { echo "wallpaper-manager.sh: $*" >&2; notify "$*"; exit 1; }
 
 

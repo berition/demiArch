@@ -35,7 +35,8 @@ menu_py=$here/demiarch_menu.py
 # shellcheck source=menu-helper.sh
 . "$here/menu-helper.sh"
 
-notify() { command -v notify-send >/dev/null && notify-send -a demiArch "Settings" "$1" 2>/dev/null; return 0; }
+# notify MESSAGE [URGENCY]: normal urgency unless the caller passes critical (errors, #417).
+notify() { command -v notify-send >/dev/null && notify-send -a demiArch -u "${2:-normal}" "Settings" "$1" 2>/dev/null; return 0; }
 
 # parse_desktop_entry FILE: parse the [Desktop Entry] group in pure bash (zero subprocess forks).
 # Populates _de_type, _de_hidden, _de_action, _de_order, _de_name, _de_comment, _de_icon, _de_keywords.
@@ -102,7 +103,7 @@ launch_app() {
   local id=$1 file action
   [[ $id =~ ^[a-z0-9][a-z0-9-]*$ ]] || { echo "settings.sh: not a settings app id: $id" >&2; return 1; }
   file=$(registry_file "$id")
-  [[ -f $file ]] || { echo "settings.sh: there is no settings app called $id" >&2; notify "There is no settings app called $id"; return 1; }
+  [[ -f $file ]] || { echo "settings.sh: there is no settings app called $id" >&2; notify "There is no settings app called $id" critical; return 1; }
   parse_desktop_entry "$file"
   action=$_de_action
   case $action in
@@ -168,7 +169,7 @@ while IFS=$'\t' read -r id name comment icon keywords; do
   rows+=("$id"$'\t'"$name"$'\t'"$comment"$'\t'"${icon:-applications-system}"$'\t'"$keywords")
 done < <(list_apps)
 
-(( ${#ids[@]} )) || { notify "No settings apps are registered"; exit 0; }
+(( ${#ids[@]} )) || { notify "No settings apps are registered" critical; exit 0; }
 
 args=(run --menu-id settings --title Settings --anchor "$menu_anchor" --width 420 --search --placeholder "Search settings" --output id --stdin-format tsv)
 (( dry_run )) && args+=(--dry-run)

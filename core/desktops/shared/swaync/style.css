@@ -208,6 +208,30 @@ blankwindow,
   margin-right: 8px;
 }
 
+/* Warning and error notifications (#417). demiArch sends them with critical urgency
+   (notify-send -u critical), and swaync gives a critical notification the class "critical"
+   and keeps it on screen until it is dismissed (timeout-critical 0 in config.json). Their
+   summary, body and time use the theme's error color (@urgent, matugen's error color), in
+   popups and in the control center. These rules repeat the text selectors above plus
+   .critical, so they are more specific and win over the normal text colors. */
+.notification-row .notification-background .notification.critical
+  .notification-default-action .notification-content .text-box .summary,
+.notification-row .notification-background .notification.critical
+  .notification-default-action .notification-content .text-box .body,
+.control-center .control-center-list .notification.critical
+  .notification-default-action .notification-content .text-box .summary,
+.control-center .control-center-list .notification.critical
+  .notification-default-action .notification-content .text-box .body {
+  color: @urgent;
+}
+
+.notification-row .notification-background .notification.critical
+  .notification-default-action .notification-content .text-box .time,
+.control-center .control-center-list .notification.critical
+  .notification-default-action .notification-content .text-box .time {
+  color: @urgent;
+}
+
 /* Grouped notifications. */
 .notification-group .notification-group-headers,
 .notification-group .notification-group-header,

@@ -298,7 +298,7 @@ if theme; then
         || spicetify -q restore backup apply >/dev/null 2>&1; then
       mkdir -p "$state" && xpui_hash > "$stamp"
     else
-      notify-send Spotify "The demiArch theme could not be applied; Spotify starts without it." 2>/dev/null || true
+      notify-send -u critical Spotify "The demiArch theme could not be applied; Spotify starts without it." 2>/dev/null || true
     fi
   fi
 fi
