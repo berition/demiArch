@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Hyprland
+GenericName=Settings
+Comment=Configure all Hyprland compositor, decoration, input, layout, and rendering settings
+Icon=preferences-system
+Exec=bash -c "exec ~/.config/hypr/settings.sh launch hyprland"
+Categories=Settings;DesktopSettings;
+Keywords=hyprland;compositor;decoration;rounding;blur;gaps;borders;animations;input;touchpad;gestures;layout;dwindle;master;scrolling;aspect ratio;render;cursor;
+Terminal=false
+X-demiArch-Action=hyprland-settings.sh
+X-demiArch-Order=24
