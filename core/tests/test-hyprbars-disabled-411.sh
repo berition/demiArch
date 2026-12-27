@@ -113,7 +113,7 @@ check_combo() {
     grep -qx 'CFG enabled=true' <<< "$out" || return 1
     grep -qx 'CFG bar_precedence_over_border=true' <<< "$out" || return 1
     grep -qx 'CFG bar_height=28' <<< "$out" || return 1
-    grep -qx 'BUTTONS=3' <<< "$out" || return 1
+    grep -qx 'BUTTONS=4' <<< "$out" || return 1
     ! grep -q 'demiarch-hyprbars-disabled' <<< "$out" || return 1
     grep -q 'name=floating-no-bar-games' <<< "$out" || return 1
     grep -q 'name=floating-minimized-no-bar' <<< "$out" || return 1
@@ -150,7 +150,7 @@ switch_back_restores() {
   t=$(eval_common tiling floating) || return 1
   f=$(eval_common floating floating) || return 1
   grep -qxF "$CATCHALL" <<< "$t" || return 1
-  ! grep -q 'demiarch-hyprbars-disabled' <<< "$f" && grep -qx 'BUTTONS=3' <<< "$f"
+  ! grep -q 'demiarch-hyprbars-disabled' <<< "$f" && grep -qx 'BUTTONS=4' <<< "$f"
 }
 check "switching back Tiling -> Floating removes the catch-all rule and restores the buttons" switch_back_restores
 

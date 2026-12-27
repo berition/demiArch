@@ -126,7 +126,7 @@ check_hyprbars_matrix() {
   out=$(eval_mode_common "$mode" "$setting") || return 1
   grep -qx "HYPRBARS_ENABLED=$want" <<< "$out" || return 1
   if [[ $want == true ]]; then
-    grep -qx "HYPRBARS_BUTTONS=3" <<< "$out"
+    grep -qx "HYPRBARS_BUTTONS=4" <<< "$out"
   else
     grep -qx "HYPRBARS_BUTTONS=0" <<< "$out"
   fi
