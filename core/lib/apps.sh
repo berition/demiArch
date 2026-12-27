@@ -252,6 +252,16 @@ vesktop_refresh_theme() {
     return 0
   fi
   if [[ -n ${DEMIARCH_DRY_RUN:-} ]]; then echo "would update the Vesktop theme $dest"; return 0; fi
+  # While Vesktop runs closed to the tray, a write in its themes folder shows an error dialog
+  # (#422). Stage this release's file instead, and note it, so vesktop-theme.sh installs it
+  # once a Vesktop window is mapped or Vesktop is not running. A later matugen run replaces
+  # the staged file with the same theme in the wallpaper colors.
+  if [[ $(HOME=$home "$DEMIARCH_ROOT/desktops/shared/hypr/vesktop-theme.sh" state 2>/dev/null) == tray-only ]]; then
+    ensure_user_dir "$home/.local/state/demiarch"
+    user_home_write "$home/.local/state/demiarch/vesktop-theme.css" < "$src"
+    printf '%s\n' "$sum" | user_home_write "$sum_file"
+    return 0
+  fi
   user_home_guard "$dest"
   user_home_guard "$dest.bak"
   [[ -e $dest.bak ]] || user_home_as_account "$dest" cp -p "$dest" "$dest.bak"
@@ -270,8 +280,18 @@ vesktop_refresh_theme() {
 desktop_vesktop_setup() {
   local home settings marker tmp
   home=$(config_home)
-  apps_first_copy "$DEMIARCH_ROOT/desktops/shared/vesktop/themes/midnight-discord.css" \
-    "$home/.config/vesktop/themes/midnight-discord.css"
+  # Same as vesktop_refresh_theme: no write in the themes folder while Vesktop is tray-only (#422).
+  if [[ -e $home/.config/vesktop/themes/midnight-discord.css ]] ||
+     [[ $(HOME=$home "$DEMIARCH_ROOT/desktops/shared/hypr/vesktop-theme.sh" state 2>/dev/null) != tray-only ]]; then
+    apps_first_copy "$DEMIARCH_ROOT/desktops/shared/vesktop/themes/midnight-discord.css" \
+      "$home/.config/vesktop/themes/midnight-discord.css"
+  elif [[ ! -e $home/.local/state/demiarch/vesktop-theme.css && -z ${DEMIARCH_DRY_RUN:-} ]]; then
+    # Tray-only and no theme yet: stage the release's file, so vesktop-theme.sh installs it
+    # when a Vesktop window maps or Vesktop is not running.
+    ensure_user_dir "$home/.local/state/demiarch"
+    user_home_write "$home/.local/state/demiarch/vesktop-theme.css" \
+      < "$DEMIARCH_ROOT/desktops/shared/vesktop/themes/midnight-discord.css"
+  fi
   vesktop_refresh_theme "$home"
   settings=$home/.config/vesktop/settings/settings.json
   marker=$home/.local/state/demiarch/vesktop-theme
