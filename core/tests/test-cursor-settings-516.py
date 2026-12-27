@@ -491,6 +491,60 @@ def main():
         finally:
             env3.cleanup()
 
+        # Regression: a wrapped theme whose symlink stays inside staging but climbs above
+        # the theme root, so it would escape ~/.local/share/icons once the theme is moved.
+        def wrapped_escape(t):
+            tar_theme(t, "wrapper/Evil/")
+            tar_add(t, "wrapper/outside-secret", b"secret")
+            tar_add(t, "wrapper/Evil/cursors/bad", kind=tarfile.SYMTYPE, link="../../../outside-secret")
+        before = installed_names(env)
+        ok, err = bad("wrapped-escape.tar.gz", wrapped_escape)
+        check("guard: wrapped theme symlink that stays in staging but escapes the theme root rejected (tar)", ok and "Evil" not in installed_names(env), err)
+
+        wfolder = os.path.join(src, "wfolder", "wrapper")
+        make_xcursor(os.path.join(wfolder, "Evil"))
+        with open(os.path.join(wfolder, "outside-secret"), "w", encoding="utf-8") as fh:
+            fh.write("secret")
+        os.symlink("../../../outside-secret", os.path.join(wfolder, "Evil", "cursors", "bad"))
+        res = env.run("install", os.path.join(src, "wfolder"))
+        check("guard: wrapped theme symlink escaping the theme root rejected (folder)", res.returncode != 0 and installed_names(env) == before, res.stderr)
+
+        zpath = os.path.join(src, "wrapped-escape.zip")
+        with zipfile.ZipFile(zpath, "w") as zf:
+            zf.writestr("wrapper/Evil/index.theme", "[Icon Theme]\n")
+            zf.writestr("wrapper/Evil/cursors/default", "x")
+            zf.writestr("wrapper/outside-secret", "secret")
+            zi = zipfile.ZipInfo("wrapper/Evil/cursors/bad")
+            zi.create_system = 3
+            zi.external_attr = (stat.S_IFLNK | 0o777) << 16
+            zf.writestr(zi, "../../../outside-secret")
+        res = env.run("install", zpath)
+        check("guard: wrapped theme symlink escaping the theme root rejected (zip)", res.returncode != 0 and installed_names(env) == before, res.stderr)
+
+        # A wrapped theme with an internal relative symlink is still accepted.
+        def wrapped_ok(t):
+            tar_theme(t, "wrapper/Good/")
+        path = os.path.join(src, "wrapped-ok.tar.gz")
+        write_tar(path, wrapped_ok)
+        res = env.run("install", path)
+        link = os.path.join(env.icons, "Good", "cursors", "left_ptr")
+        check("install: wrapped theme with an internal relative symlink still installs", res.returncode == 0 and os.path.islink(link), res.stderr)
+
+        # Regression: removal refuses a symlinked parent between $HOME and the theme dir.
+        for label, rel in (("~/.local/share", os.path.join(".local", "share")), ("~/.local", ".local")):
+            env4 = Env()
+            try:
+                make_xcursor(os.path.join(env4.data, "icons", "Victim"))
+                real = os.path.join(env4.tmp, "moved" + rel.replace(os.sep, "-"))
+                source = os.path.join(env4.home, rel)
+                shutil.move(source, real)
+                os.symlink(real, source)
+                victim = os.path.join(real, "icons", "Victim") if rel.endswith("share") else os.path.join(real, "share", "icons", "Victim")
+                res = env4.run("remove", "Victim")
+                check(f"remove: symlinked {label} refused and the theme kept", res.returncode != 0 and os.path.isdir(victim), res.stderr + " " + victim)
+            finally:
+                env4.cleanup()
+
         # ── removal ──
         res = env.run("remove", "Adwaita")
         check("remove: system theme refused", res.returncode != 0 and os.path.isdir(os.path.join(env.system, "Adwaita")), res.stderr)

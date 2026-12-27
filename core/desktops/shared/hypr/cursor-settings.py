@@ -757,12 +757,16 @@ def install_themes(path, environ=None, replace=True):
     try:
         budget = _Budget()
         _stage_source(path, stage, budget)
-        _verify_links(stage)
         roots = _theme_roots(stage)
         if not roots:
             raise CursorError(
                 "no cursor theme found (need cursors/ with index.theme, or hyprcursors/ with manifest.hl)"
             )
+        # Check symlinks against each theme root, not the staging folder: a theme inside a
+        # wrapper folder is moved out of the wrapper, so a link that stays inside staging
+        # could still climb out of the installed theme.
+        for root in roots:
+            _verify_links(root)
         planned = []
         for root in roots:
             name = os.path.basename(root) if root != stage else _name_from_source(path)
@@ -802,14 +806,32 @@ def install_themes(path, environ=None, replace=True):
     return installed
 
 
+def _check_no_symlink_parents(path, environ=None):
+    """Refuse PATH if it or any folder above it up to $HOME is a symlink."""
+    probe = path
+    home = os.path.normpath(home_dir(environ))
+    while True:
+        if _is_link(probe):
+            raise CursorError(f"refusing symlinked folder: {probe}")
+        if os.path.normpath(probe) in (home, "/"):
+            break
+        nxt = os.path.dirname(probe)
+        if nxt == probe:
+            break
+        probe = nxt
+
+
 def remove_theme(name, environ=None):
     name = str(name).strip()
     if not THEME_NAME_RE.match(name) or name in (".", "..") or "/" in name:
         raise CursorError(f"invalid theme name: {name!r}")
     removed = []
-    for base in user_icon_dirs(environ):
-        if _is_link(base):
-            raise CursorError(f"refusing symlinked folder: {base}")
+    bases = user_icon_dirs(environ)
+    # Check every folder from the icon dir up to $HOME before removing anything, so a
+    # symlinked ~/.local/share (or ~/.local) cannot redirect the removal.
+    for base in bases:
+        _check_no_symlink_parents(base, environ)
+    for base in bases:
         path = os.path.join(base, name)
         if not os.path.lexists(path):
             continue
