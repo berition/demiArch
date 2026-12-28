@@ -191,7 +191,7 @@ class Styling(unittest.TestCase):
         self.assertIn(".demiarch-desktop-menu-frame {", css)
         self.assertRegex(css, r"\.demiarch-desktop-menu-frame \{\n  border: \d+px solid ")
         self.assertIn("border-radius:", css)
-        self.assertIn(".demiarch-desktop-menu-list row:hover", css)
+        self.assertIn(".demiarch-desktop-menu-list:not(.kb-nav) row:hover", css)
 
     def test_matugen_colors(self):
         Path(self.colors).write_text(
@@ -508,6 +508,437 @@ class Polish(unittest.TestCase):
         self.assertIn("color: #eeeeee;", block)
         label = css.split(".demiarch-desktop-menu-list row label {")[1].split("}")[0]
         self.assertIn("color: #eeeeee;", label)
+
+
+# ─────────────────────────────────────────────── #547 highlight, #548 trigger ──
+
+LUA_TRIGGER = os.path.join(HYPR, "desktop-context-menu-trigger.lua")
+
+LUA_HARNESS = r'''
+local dir = assert(os.getenv("DCM_HYPR"))
+_G.DEMIARCH_DESKTOP_MENU_NO_BIND = true
+local M = dofile(dir .. "/desktop-context-menu-trigger.lua")
+local fails, count = 0, 0
+local function check(name, got, want)
+  count = count + 1
+  if got ~= want then
+    fails = fails + 1
+    print("FAIL " .. name .. ": got " .. tostring(got) .. ", want " .. tostring(want))
+  else
+    print("ok " .. name)
+  end
+end
+
+local mon1 = { name = "DP-1", x = 0, y = 0, width = 3840, height = 2160,
+               active_workspace = { id = 1, name = "1" } }
+local function win(t)
+  local w = { mapped = true, hidden = false, pinned = false, fullscreen = 0,
+              monitor = { name = "DP-1" }, workspace = { id = 1, name = "1" }, tags = {} }
+  for k, v in pairs(t) do w[k] = v end
+  return w
+end
+local function snap(x, y, windows, layers, extra)
+  local s = { cursor = { x = x, y = y }, monitor = mon1, windows = windows or {},
+              layers = layers or {}, border_size = 3, hyprbars = true }
+  for k, v in pairs(extra or {}) do s[k] = v end
+  return s
+end
+
+check("empty workspace opens", M.decide(snap(1900, 1000)), "open")
+
+local tiled = win({ at = { x = 1160, y = 60 }, size = { x = 1520, y = 2080 } })
+check("4:3 left margin opens", M.decide(snap(400, 1000, { tiled })), "open")
+check("4:3 right margin opens", M.decide(snap(3400, 1000, { tiled })), "open")
+check("inside tiled window passes", M.decide(snap(1900, 1000, { tiled })), "pass")
+check("inside 28px titlebar passes", M.decide(snap(1900, 60 - 3 - 14, { tiled })), "pass")
+check("just above titlebar opens", M.decide(snap(1900, 60 - 3 - 28 - 1, { tiled })), "open")
+check("border beside window passes", M.decide(snap(1160 - 2, 1000, { tiled })), "pass")
+check("outside border opens", M.decide(snap(1160 - 4, 1000, { tiled })), "open")
+check("titlebar strip without hyprbars opens",
+      M.decide(snap(1900, 60 - 3 - 14, { tiled }, nil, { hyprbars = false })), "open")
+
+local float = win({ at = { x = 300, y = 300 }, size = { x = 900, y = 600 } })
+check("floating empty space beside opens", M.decide(snap(2000, 600, { float })), "open")
+check("floating empty space below opens", M.decide(snap(700, 1500, { float })), "open")
+check("inside floating window passes", M.decide(snap(700, 600, { float })), "pass")
+check("floating titlebar passes", M.decide(snap(700, 300 - 20, { float })), "pass")
+
+local other_ws = win({ at = { x = 0, y = 0 }, size = { x = 3840, y = 2160 },
+                       workspace = { id = 2, name = "2" } })
+check("window on another workspace ignored", M.decide(snap(1900, 1000, { other_ws })), "open")
+local minimized = win({ at = { x = 0, y = 0 }, size = { x = 3840, y = 2160 },
+                        tags = { "demiarch-minimized*" } })
+check("minimized window ignored", M.decide(snap(1900, 1000, { minimized })), "open")
+
+local mon2 = { name = "DP-2", x = 3840, y = 0, width = 1920, height = 1080,
+               active_workspace = { id = 3, name = "3" } }
+local on_mon1 = win({ at = { x = 0, y = 0 }, size = { x = 3840, y = 2160 } })
+local s = snap(4000, 500, { on_mon1 })
+s.monitor = mon2
+check("second monitor empty opens (global coords)", M.decide(s), "open")
+local on_mon2 = win({ at = { x = 4200, y = 200 }, size = { x = 800, y = 600 },
+                      monitor = { name = "DP-2" }, workspace = { id = 3, name = "3" } })
+s = snap(4500, 500, { on_mon1, on_mon2 })
+s.monitor = mon2
+check("second monitor inside window passes", M.decide(s), "pass")
+s = snap(5300, 500, { on_mon1, on_mon2 })
+s.monitor = mon2
+check("second monitor beside window opens", M.decide(s), "open")
+local mon_above = { name = "DP-3", x = 0, y = -1080, width = 1920, height = 1080,
+                    active_workspace = { id = 4, name = "4" } }
+s = snap(100, -900, {})
+s.monitor = mon_above
+check("monitor above opens (negative y)", M.decide(s), "open")
+
+local top = { namespace = "some-panel", layer = 2, x = 100, y = 100, w = 400, h = 300,
+              monitor = { name = "DP-1" } }
+check("TOP layer passes", M.decide(snap(200, 200, {}, { top })), "pass")
+check("outside TOP layer opens", M.decide(snap(900, 200, {}, { top })), "open")
+local overlay = { namespace = "launcher", layer = 3, x = 0, y = 0, w = 3840, h = 2160,
+                  monitor = { name = "DP-1" } }
+check("OVERLAY layer passes", M.decide(snap(200, 200, {}, { overlay })), "pass")
+local bar = { namespace = "demiarch-bar-top", layer = 1, x = 20, y = 8, w = 300, h = 36,
+              monitor = { name = "DP-1" } }
+check("bar pill passes", M.decide(snap(100, 20, {}, { bar })), "pass")
+local wallpaper = { namespace = "mpvpaper", layer = 0, x = 0, y = 0, w = 3840, h = 2160,
+                    monitor = { name = "DP-1" } }
+local catcher = { namespace = "demiarch-desktop-menu-catcher", layer = 1, x = 0, y = 0,
+                  w = 3840, h = 2160, monitor = { name = "DP-1" } }
+check("wallpaper and catcher do not block", M.decide(snap(100, 900, {}, { wallpaper, catcher })), "open")
+local other_top = { namespace = "some-panel", layer = 2, x = 0, y = 0, w = 1920, h = 1080,
+                    monitor = { name = "DP-2" } }
+check("TOP layer on another monitor ignored", M.decide(snap(100, 900, {}, { other_top })), "open")
+
+local fs = win({ at = { x = 0, y = 0 }, size = { x = 3840, y = 2160 }, fullscreen = 2 })
+check("fullscreen passes", M.decide(snap(10, 10, { fs })), "pass")
+
+local backdrop = { namespace = "demiarch-desktop-menu-backdrop", layer = 2, x = 0, y = 0,
+                   w = 3840, h = 2160, monitor = { name = "DP-1" } }
+check("menu already open passes", M.decide(snap(400, 1000, { tiled }, { backdrop })), "pass")
+
+check("missing cursor passes", M.decide({ monitor = mon1 }), "pass")
+
+local rt = assert(os.getenv("XDG_RUNTIME_DIR"))
+local uid
+do
+  local f = io.open("/proc/self/status")
+  uid = f:read("*a"):match("\nUid:%s*(%d+)")
+  f:close()
+end
+check("no daemon pid file: not sent", tostring(M.request_open(1, 2, "DP-1")), "false")
+local child = io.popen("sleep 30 & echo $!")
+local pid = tonumber(child:read("*l"))
+child:close()
+local pf = io.open(string.format("%s/demiarch-desktop-menu.%s.pid", rt, uid), "w")
+pf:write(pid .. "\n")
+pf:close()
+check("request_open signals daemon", tostring(M.request_open(4400.4, 1399.6, "DP-2")), "true")
+local of = io.open(string.format("%s/demiarch-desktop-menu.%s.open", rt, uid))
+local content = of and of:read("*a") or ""
+if of then of:close() end
+check("coordinate file content", content, "4400 1400 DP-2\n")
+os.execute("kill " .. pid .. " 2>/dev/null")
+
+print(string.format("LUA %d checks, %d failed", count, fails))
+os.exit(fails == 0 and 0 or 1)
+'''
+
+
+class TriggerLua548(unittest.TestCase):
+    def test_lua_decisions(self):
+        lua = shutil.which("lua") or shutil.which("lua5.4")
+        if not lua:
+            self.skipTest("lua not installed")
+        script = os.path.join(_TMP, "trigger-test.lua")
+        Path(script).write_text(LUA_HARNESS, encoding="utf-8")
+        env = dict(os.environ, DCM_HYPR=HYPR)
+        res = subprocess.run([lua, script], capture_output=True, text=True, env=env, timeout=60)
+        print(res.stdout.strip())
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertRegex(res.stdout, r"LUA \d+ checks, 0 failed")
+
+    def test_trigger_binds_plain_right_click(self):
+        text = read(LUA_TRIGGER)
+        self.assertIn('M.RIGHT_BUTTON = "mouse:273"', text)
+        self.assertIn("auto_consuming = true", text)
+        self.assertIn("DEMIARCH_DESKTOP_MENU_NO_BIND", text)
+        self.assertIn("kill -USR1", text)
+        self.assertIn("demiarch-desktop-menu.%s.open", text)
+        self.assertIn("demiarch-desktop-menu.%s.pid", text)
+
+
+class Highlight547(unittest.TestCase):
+    def test_css_drops_selected_highlight(self):
+        css = dcm.build_css()
+        self.assertNotRegex(css, r"row:hover,s*.demiarch-desktop-menu-list row:selected")
+        self.assertIn(".demiarch-desktop-menu-list:not(.kb-nav) row:hover {", css)
+        self.assertIn(".demiarch-desktop-menu-list.kb-nav row.kb-focus {", css)
+        selected = css.split(".demiarch-desktop-menu-list row:selected,")[1].split("}")[0]
+        self.assertIn("background-color: transparent;", selected)
+        self.assertIn("outline-style: none;", selected)
+
+
+@unittest.skipUnless(os.environ.get("DISPLAY"), "needs a display")
+class GtkHighlight547(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        import gi
+        gi.require_version("Gtk", "3.0")
+        gi.require_version("Gdk", "3.0")
+        from gi.repository import Gdk, Gtk
+        cls.Gdk, cls.Gtk = Gdk, Gtk
+        cls.app = dcm.DesktopMenu()
+        cls.app.install_css()
+
+    def setUp(self):
+        self.app.close_menu()
+        self.launched = []
+        self._orig = dcm.launch_entry
+        dcm.launch_entry = lambda entry, popen=None: self.launched.append(entry["label"]) or True
+        self.monitor = self.Gdk.Display.get_default().get_monitor(0)
+
+    def tearDown(self):
+        dcm.launch_entry = self._orig
+        self.app.close_menu()
+
+    def pump(self):
+        while self.Gtk.events_pending():
+            self.Gtk.main_iteration_do(False)
+
+    def rows(self):
+        return list(self.app.menu_box.get_children())
+
+    def state(self):
+        box = self.app.menu_box
+        kb = "kb-nav" in box.get_style_context().list_classes()
+        focus = [i for i, r in enumerate(self.rows())
+                 if "kb-focus" in r.get_style_context().list_classes()]
+        selected = list(box.get_selected_rows())
+        return kb, focus, len(selected)
+
+    def key(self, keyval, shift=False):
+        ev = self.Gdk.Event.new(self.Gdk.EventType.KEY_PRESS)
+        ev.keyval = keyval
+        if shift:
+            ev.state = self.Gdk.ModifierType.SHIFT_MASK
+        handled = self.app.menu.emit("key-press-event", ev)
+        self.pump()
+        return handled
+
+    def hover(self, index, motion=True):
+        row = self.rows()[index]
+        kind = self.Gdk.EventType.MOTION_NOTIFY if motion else self.Gdk.EventType.ENTER_NOTIFY
+        row.emit("motion-notify-event" if motion else "enter-notify-event", self.Gdk.Event.new(kind))
+        self.pump()
+
+    def test_initial_open_has_no_highlight(self):
+        win = self.app.open_menu(self.monitor, 50, 50)
+        self.pump()
+        self.assertEqual(self.state(), (False, [], 0))
+        self.assertEqual(self.app.menu_box.get_selection_mode(), self.Gtk.SelectionMode.NONE)
+        focus = win.get_focus()
+        self.assertNotIn(focus, self.rows())
+        self.assertIsNot(focus, self.app.menu_box)
+
+    def test_hover_highlights_only_hovered_row(self):
+        self.app.open_menu(self.monitor, 50, 50)
+        self.pump()
+        self.hover(2, motion=False)
+        self.assertEqual(self.state(), (False, [], 0))
+
+    def test_keyboard_nav_marks_one_row(self):
+        self.app.open_menu(self.monitor, 50, 50)
+        self.pump()
+        self.assertTrue(self.key(self.Gdk.KEY_Down))
+        self.assertEqual(self.state(), (True, [0], 0))
+        self.key(self.Gdk.KEY_Down)
+        self.assertEqual(self.state(), (True, [1], 0))
+        self.key(self.Gdk.KEY_Tab)
+        self.assertEqual(self.state(), (True, [2], 0))
+        self.key(self.Gdk.KEY_Up)
+        self.assertEqual(self.state(), (True, [1], 0))
+        self.key(self.Gdk.KEY_Tab, shift=True)
+        self.assertEqual(self.state(), (True, [0], 0))
+        self.key(self.Gdk.KEY_Up)
+        self.assertEqual(self.state(), (True, [3], 0))
+        self.key(self.Gdk.KEY_Down)
+        self.assertEqual(self.state(), (True, [0], 0))
+
+    def test_up_first_goes_to_last_row(self):
+        self.app.open_menu(self.monitor, 50, 50)
+        self.pump()
+        self.key(self.Gdk.KEY_Up)
+        self.assertEqual(self.state(), (True, [3], 0))
+
+    def test_pointer_hover_clears_keyboard_highlight(self):
+        self.app.open_menu(self.monitor, 50, 50)
+        self.pump()
+        self.key(self.Gdk.KEY_Down)
+        self.key(self.Gdk.KEY_Down)
+        self.assertEqual(self.state(), (True, [1], 0))
+        self.hover(3)
+        self.assertEqual(self.state(), (False, [], 0))
+        self.key(self.Gdk.KEY_Down)
+        self.assertEqual(self.state(), (True, [0], 0))
+
+    def test_enter_activates_focused_row(self):
+        self.app.open_menu(self.monitor, 50, 50)
+        self.pump()
+        self.key(self.Gdk.KEY_Return)
+        self.assertIsNotNone(self.app.menu)
+        self.assertEqual(self.launched, [])
+        self.key(self.Gdk.KEY_Down)
+        self.key(self.Gdk.KEY_Down)
+        self.assertTrue(self.key(self.Gdk.KEY_Return))
+        self.assertEqual(self.launched, ["Displays"])
+        self.assertIsNone(self.app.menu)
+
+    def test_space_activates_focused_row(self):
+        self.app.open_menu(self.monitor, 50, 50)
+        self.pump()
+        self.key(self.Gdk.KEY_Up)
+        self.key(self.Gdk.KEY_space)
+        self.assertEqual(self.launched, ["Advanced"])
+        self.assertIsNone(self.app.menu)
+
+    def test_escape_closes_after_keyboard_nav(self):
+        self.app.open_menu(self.monitor, 50, 50)
+        self.pump()
+        self.key(self.Gdk.KEY_Down)
+        self.assertTrue(self.key(self.Gdk.KEY_Escape))
+        self.assertIsNone(self.app.menu)
+        self.assertEqual(self.launched, [])
+
+    def test_click_activates_row(self):
+        self.app.open_menu(self.monitor, 50, 50)
+        self.pump()
+        box = self.app.menu_box
+        self.assertTrue(box.get_activate_on_single_click())
+        box.emit("row-activated", self.rows()[0])
+        self.assertEqual(self.launched, ["Wallpaper"])
+        self.assertIsNone(self.app.menu)
+
+    def test_reopen_resets_highlight(self):
+        self.app.open_menu(self.monitor, 50, 50)
+        self.pump()
+        self.key(self.Gdk.KEY_Down)
+        self.app.open_menu(self.monitor, 60, 60)
+        self.pump()
+        self.assertEqual(self.state(), (False, [], 0))
+
+
+class Coordinates548(unittest.TestCase):
+    def test_parse_open_request(self):
+        self.assertEqual(dcm.parse_open_request("4400 1400 DP-2\n"), (4400.0, 1400.0, "DP-2"))
+        self.assertEqual(dcm.parse_open_request("10 20"), (10.0, 20.0, None))
+        for bad in ("", "10", "a b", "1 2 3 4", "nan 1", "inf 2"):
+            self.assertIsNone(dcm.parse_open_request(bad), bad)
+
+    def test_request_file_is_read_and_removed(self):
+        path = dcm.open_request_path()
+        self.assertEqual(os.path.dirname(path), RUN)
+        self.assertIsNone(dcm.read_open_request())
+        Path(path).write_text("4400 1400 DP-2\n", encoding="utf-8")
+        self.assertEqual(dcm.read_open_request(), (4400.0, 1400.0, "DP-2"))
+        self.assertFalse(os.path.exists(path))
+        Path(path).write_text("garbage\n", encoding="utf-8")
+        self.assertIsNone(dcm.read_open_request())
+        self.assertFalse(os.path.exists(path))
+
+    def test_pick_monitor(self):
+        geoms = [(0, 0, 1920, 1080), (1920, 0, 2560, 1440), (0, -1080, 1920, 1080)]
+        self.assertEqual(dcm.pick_monitor_index(geoms, 100, 100), 0)
+        self.assertEqual(dcm.pick_monitor_index(geoms, 4400, 1400), 1)
+        self.assertEqual(dcm.pick_monitor_index(geoms, 100, -900), 2)
+        self.assertEqual(dcm.pick_monitor_index(geoms, 1919, 0), 0)
+        self.assertEqual(dcm.pick_monitor_index(geoms, 1920, 0), 1)
+        self.assertIsNone(dcm.pick_monitor_index([], 0, 0))
+        self.assertEqual(dcm.pick_monitor_index(geoms, 9000, 5000, "B", ["A", "B", "C"]), 1)
+        self.assertEqual(dcm.pick_monitor_index(geoms, -50, 500), 0)
+
+    def test_global_to_monitor_local_and_clamping(self):
+        geom = (1920, 0, 2560, 1440)
+        lx, ly = dcm.monitor_local(4400, 1400, geom)
+        self.assertEqual((lx, ly), (2480, 1400))
+        self.assertEqual(dcm.clamp_menu_position(lx, ly, 220, 150, geom[2], geom[3]), (2260, 1250))
+        lx, ly = dcm.monitor_local(2000, 100, geom)
+        self.assertEqual(dcm.clamp_menu_position(lx, ly, 220, 150, geom[2], geom[3]), (80, 100))
+
+    def test_cli_open_without_daemon_fails_cleanly(self):
+        for args in (("--open", "100", "200"), ("show", "100", "200", "DP-1")):
+            res = cli(*args)
+            self.assertEqual(res.returncode, 1, res.stderr)
+            self.assertIn("not running", res.stderr)
+        for args in (("--open",), ("--open", "x", "2"), ("show", "1")):
+            res = cli(*args)
+            self.assertEqual(res.returncode, 2, (args, res.stderr))
+
+    def test_daemon_handles_sigusr1(self):
+        src = read(SCRIPT)
+        self.assertIn("signal.SIGUSR1, on_usr1", src)
+        self.assertIn("app.open_from_request_file()", src)
+
+
+@unittest.skipUnless(os.environ.get("DISPLAY"), "needs a display")
+class GtkCoordinates548(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        import gi
+        gi.require_version("Gtk", "3.0")
+        gi.require_version("Gdk", "3.0")
+        from gi.repository import Gdk
+        cls.Gdk = Gdk
+        cls.app = dcm.DesktopMenu()
+
+    def setUp(self):
+        self.app.close_menu()
+        self.opened = []
+        self._orig = self.app.open_menu
+
+        def spy(monitor, x, y):
+            g = monitor.get_geometry()
+            self.opened.append(((g.x, g.y, g.width, g.height), x, y))
+            return self._orig(monitor, x, y)
+
+        self.app.open_menu = spy
+
+    def tearDown(self):
+        self.app.open_menu = self._orig
+        self.app.close_menu()
+
+    def test_open_at_global_uses_monitor_local_coordinates(self):
+        g = self.Gdk.Display.get_default().get_monitor(0).get_geometry()
+        self.assertEqual(self.app.handle(f"show {g.x + 120} {g.y + 80}"), "ok")
+        self.assertEqual(self.opened[-1][1:], (120, 80))
+        self.assertIsNotNone(self.app.menu)
+
+    def test_sigusr1_request_file_opens_menu(self):
+        g = self.Gdk.Display.get_default().get_monitor(0).get_geometry()
+        Path(dcm.open_request_path()).write_text(f"{g.x + 300:.0f} {g.y + 200:.0f} \n", encoding="utf-8")
+        self.assertTrue(self.app.open_from_request_file())
+        self.assertEqual(self.opened[-1][1:], (300, 200))
+        self.assertFalse(os.path.exists(dcm.open_request_path()))
+        self.app.close_menu()
+        self.assertFalse(self.app.open_from_request_file())
+        self.assertIsNone(self.app.menu)
+
+    def test_bad_show_arguments(self):
+        self.assertEqual(self.app.handle("show a b"), "error bad coordinates")
+        self.assertIsNone(self.app.menu)
+
+
+class Wiring548(unittest.TestCase):
+    def test_autostart_loads_trigger(self):
+        text = read(os.path.join(HYPR, "autostart.lua"))
+        self.assertIn('pcall(require, "desktop-context-menu-trigger")', text)
+        self.assertLess(text.index('require, "desktop-context-menu-trigger"'),
+                        text.index('hl.on("hyprland.start"'))
+
+    def test_profiles_link_trigger(self):
+        for mode in ("floating", "tiling"):
+            text = read(os.path.join(CORE, "desktops", mode, "profile.conf"))
+            self.assertIn("shared/hypr/desktop-context-menu-trigger.lua:"
+                          "hypr/desktop-context-menu-trigger.lua", text)
 
 
 if __name__ == "__main__":

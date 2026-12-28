@@ -17,6 +17,12 @@ hl.env("GTK_MODULES", "appmenu-gtk-module")
 
 local home = os.getenv("HOME") or ""
 
+-- Desktop right-click beside windows (#548): an unmodified right-click on visible empty
+-- desktop that Hyprland still counts as a window (the layout slot beside a single tiled
+-- window, the border grab area in the outer gaps) opens the desktop menu at the pointer.
+-- Bound when the config loads, so it is set again on every reload.
+pcall(require, "desktop-context-menu-trigger")
+
 hl.on("hyprland.start", function()
   -- The loading screen first, so the login is never a bare desktop being built. It ends when
   -- the desktop is up, on a key or click, or after 15 seconds (loading.sh, off to disable).
