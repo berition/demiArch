@@ -6,6 +6,16 @@
 
 namespace demiarch::cursor {
 
+// How built-in shapes move between each other (#551).
+enum class MorphStyle {
+    Parametric, // ring-based shapes deform continuously as one connected shape
+    Blend,      // linear blend of the two distance fields
+};
+
+// "parametric" or "blend"; anything else falls back to Parametric.
+MorphStyle parse_morph_style(std::string_view name);
+const char* morph_style_name(MorphStyle style);
+
 struct MorphFrame {
     ShapeKind from           = ShapeKind::Default;
     ShapeKind to             = ShapeKind::Default;
@@ -15,6 +25,7 @@ struct MorphFrame {
     float     spin_phase_rad = 0.0f; // continuous phase for Wait/Progress
     bool      animating      = false;
     bool      custom_surface = false;
+    MorphStyle style         = MorphStyle::Parametric;
 };
 
 // Smooth ease-out cubic curve in [0, 1].
@@ -26,6 +37,9 @@ class MorphController {
 
     void set_duration_ms(double duration_ms);
     double duration_ms() const { return m_duration_ms; }
+
+    void set_style(MorphStyle style) { m_style = style; }
+    MorphStyle style() const { return m_style; }
 
     // Request transition to a named Wayland/XCursor shape.
     // Also clears custom_surface fallback state.
@@ -43,6 +57,7 @@ class MorphController {
 
   private:
     double    m_duration_ms    = 330.0;
+    MorphStyle m_style         = MorphStyle::Parametric;
     ShapeKind m_from           = ShapeKind::Default;
     ShapeKind m_to             = ShapeKind::Default;
     double    m_start_ms       = 0.0;

@@ -1,6 +1,7 @@
 #include "rasterizer.hpp"
 #include "scaling.hpp"
 
+#include "parametric.hpp"
 #include "shapes.hpp"
 
 #include <algorithm>
@@ -38,6 +39,12 @@ float default_pointer_dot_radius(const MorphFrame& frame, float outline_w) {
         : visible + (kPointerDotRadius - visible) * ((amount - lead) / (1.0f - lead));
 }
 
+bool uses_parametric_morph(const MorphFrame& frame, const CursorPack* pack) {
+    if (frame.style != MorphStyle::Parametric || !is_parametric_pair(frame.from, frame.to))
+        return false;
+    return !(pack && (pack->shape(frame.from) || pack->shape(frame.to)));
+}
+
 float eval_morph_sdf(const MorphFrame& frame, float x, float y, float outline_w) {
     const float t = std::clamp(frame.eased_progress, 0.0f, 1.0f);
     if (frame.from == frame.to || t >= 1.0f)
@@ -49,6 +56,25 @@ float eval_morph_sdf(const MorphFrame& frame, float x, float y, float outline_w)
         // Grow the dot out of the center instead of blending distance fields,
         // which would hold the dot back until late in the transition.
         return eval_ring_with_dot_sdf(x, y, default_pointer_dot_radius(frame, outline_w));
+    }
+
+    if (uses_parametric_morph(frame)) {
+        struct Cache {
+            bool            valid = false;
+            ShapeKind       from = ShapeKind::Default, to = ShapeKind::Default;
+            float           t = 0.0f, outline_w = 0.0f;
+            ParametricMorph morph;
+        };
+        thread_local Cache cache;
+        if (!cache.valid || cache.from != frame.from || cache.to != frame.to || cache.t != t || cache.outline_w != outline_w) {
+            cache.morph = make_parametric_morph(frame.from, frame.to, t, outline_w);
+            cache.from = frame.from;
+            cache.to = frame.to;
+            cache.t = t;
+            cache.outline_w = outline_w;
+            cache.valid = true;
+        }
+        return parametric_sdf(cache.morph, x, y);
     }
 
     const float da = eval_shape_sdf(frame.from, x, y, frame.spin_phase_rad);
@@ -329,7 +355,21 @@ RasterImage rasterize_cursor(const MorphFrame& frame,
     // 1 on the center dot, 0 on the outer ring. The blend sits in the empty gap between
     // the dot (radius 0.16, plus the usual ~0.075 outline) and the ring's inner edge
     // (0.372, minus that outline), so both fills and their outlines keep pure colors.
+    // Parametric morphs (#551) deform one connected ring, so their field is a true
+    // distance and needs no silhouette distance transform.
+    const bool parametric = frame.from != frame.to && t > 0.0f && t < 1.0f && uses_parametric_morph(frame, pack);
+    ParametricMorph pm;
+    if (parametric)
+        pm = make_parametric_morph(frame.from, frame.to, t, outline_w);
+
     auto dot_weight = [&](float nx, float ny) {
+        if (parametric) {
+            if (pm.core_size <= 0.0f) return 0.0f;
+            const float sx = nx * inv_pulse, sy = ny * inv_pulse;
+            const float core = parametric_core_sdf(pm, sx, sy);
+            const float body = parametric_body_sdf(pm, sx, sy);
+            return smoothstep(-0.03f, 0.03f, body - core);
+        }
         const float r = std::hypot(nx * inv_pulse, ny * inv_pulse);
         return 1.0f - smoothstep(0.235f, 0.297f, r);
     };
@@ -349,7 +389,7 @@ RasterImage rasterize_cursor(const MorphFrame& frame,
     const bool exact_ring_dot = morphing && is_default_pointer_pair(frame.from, frame.to) &&
                                 !(pack && (pack->shape(frame.from) || pack->shape(frame.to)));
     const bool hidden_dot = exact_ring_dot && default_pointer_dot_radius(frame, outline_w) <= 0.0f;
-    const bool use_silhouette = morphing && !exact_ring_dot;
+    const bool use_silhouette = morphing && !exact_ring_dot && !parametric;
     const int  ss = kSilhouetteSupersample;
     // Padding so the shadow sample (shifted up by shadow_dy) stays inside the grid.
     const int  pad = static_cast<int>(std::ceil(shadow_dy / inv_half)) + 2;
@@ -445,6 +485,9 @@ RasterImage rasterize_cursor(const MorphFrame& frame,
                     raw = eval_morphed(nx, ny);
                 }
                 if (raw <= 0.0f) d = raw;
+            } else if (parametric) {
+                d = parametric_sdf(pm, nx * inv_pulse, ny * inv_pulse, true);
+                d_shadow = parametric_sdf(pm, nx * inv_pulse, (ny - shadow_dy) * inv_pulse, true);
             } else if (hidden_dot) {
                 // The hidden dot leaves the field positive but small near the center;
                 // the ring alone is the visible silhouette.

@@ -1,7 +1,7 @@
 PLUGIN_NAME := demiarch-cursor
 OUTPUT      := out/$(PLUGIN_NAME).so
 
-CORE_SRCS   := src/palette.cpp src/shapes.cpp src/morph.cpp src/scaling.cpp src/rasterizer.cpp src/pack.cpp
+CORE_SRCS   := src/palette.cpp src/shapes.cpp src/parametric.cpp src/morph.cpp src/scaling.cpp src/rasterizer.cpp src/pack.cpp
 PLUGIN_SRCS := $(CORE_SRCS) src/main.cpp
 PLUGIN_OBJS := $(patsubst src/%.cpp, out/%.o, $(PLUGIN_SRCS))
 

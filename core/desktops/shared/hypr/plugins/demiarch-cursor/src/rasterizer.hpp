@@ -29,6 +29,10 @@ struct RasterImage {
 // outline_w is the outline width in the same space; it sets where the Pointer dot starts growing.
 float eval_morph_sdf(const MorphFrame& frame, float x, float y, float outline_w = 0.12f);
 
+// True when this in-progress frame is drawn with the parametric morph (#551).
+// Blend style, non-ring shapes, and pack overrides of either shape use the SDF blend.
+bool uses_parametric_morph(const MorphFrame& frame, const CursorPack* pack = nullptr);
+
 // Render a morph frame into a square cursor buffer of size round(logical_size * scale).
 RasterImage rasterize_cursor(const MorphFrame& frame,
                              const Palette&    palette,

@@ -12,7 +12,7 @@ here=$(dirname "$(readlink -f "$0")")
 src=$here/plugins/demiarch-cursor/src
 cache=${XDG_DATA_HOME:-$HOME/.local/share}/demiarch/cursor-gen
 gen=$cache/demiarch-cursor-gen
-files=(palette.cpp palette.hpp shapes.cpp shapes.hpp morph.cpp morph.hpp scaling.cpp scaling.hpp
+files=(palette.cpp palette.hpp shapes.cpp shapes.hpp parametric.cpp parametric.hpp morph.cpp morph.hpp scaling.cpp scaling.hpp
   pack.cpp pack.hpp rasterizer.cpp rasterizer.hpp xcursor_gen.cpp)
 
 fail() {
@@ -47,7 +47,7 @@ if [[ -f $src/xcursor_gen.cpp ]]; then
       mkdir -p "$cache" || fail "could not create $cache"
       tmp=$cache/.demiarch-cursor-gen.$$
       srcs=()
-      for f in palette.cpp shapes.cpp morph.cpp scaling.cpp pack.cpp rasterizer.cpp xcursor_gen.cpp; do
+      for f in palette.cpp shapes.cpp parametric.cpp morph.cpp scaling.cpp pack.cpp rasterizer.cpp xcursor_gen.cpp; do
         srcs+=("$src/$f")
       done
       if g++ -O2 -std=c++20 -Wall -Wextra -I"$src" "${srcs[@]}" -lpng -o "$tmp" > "$cache/build.log" 2>&1; then

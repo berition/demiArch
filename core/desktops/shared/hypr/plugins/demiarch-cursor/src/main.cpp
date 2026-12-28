@@ -43,6 +43,7 @@ struct PluginConfig {
     SP<Config::Values::CBoolValue>   enabled;
     SP<Config::Values::CIntValue>    size;
     SP<Config::Values::CIntValue>    morph_ms;
+    SP<Config::Values::CStringValue> morph_style;
     SP<Config::Values::CIntValue>    fps;
     SP<Config::Values::CStringValue> palette_file;
     SP<Config::Values::CStringValue> pack;
@@ -133,6 +134,7 @@ void sync_config_values() {
     if (!g_state)
         return;
     g_state->morph.set_duration_ms(static_cast<double>(clamp_config_int(g_state->cfg.morph_ms->value(), 0, 1000)));
+    g_state->morph.set_style(parse_morph_style(g_state->cfg.morph_style->value()));
     g_state->palette_loader.set_override_path(g_state->cfg.palette_file->value());
 }
 
@@ -372,6 +374,8 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
     g_state->cfg.morph_ms = makeShared<Config::Values::CIntValue>(
         "plugin:demiarch_cursor:morph_ms", "Shape morph duration in milliseconds (0 disables morphing)", 330,
         Config::Values::SIntValueOptions{.min = 0, .max = 1000});
+    g_state->cfg.morph_style = makeShared<Config::Values::CStringValue>(
+        "plugin:demiarch_cursor:morph_style", "Shape morph style: parametric or blend", std::string{"parametric"});
     g_state->cfg.fps = makeShared<Config::Values::CIntValue>(
         "plugin:demiarch_cursor:fps", "Morph animation frame rate", 60,
         Config::Values::SIntValueOptions{.min = 15, .max = 240});
@@ -383,6 +387,7 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
     HyprlandAPI::addConfigValueV2(g_handle, g_state->cfg.enabled);
     HyprlandAPI::addConfigValueV2(g_handle, g_state->cfg.size);
     HyprlandAPI::addConfigValueV2(g_handle, g_state->cfg.morph_ms);
+    HyprlandAPI::addConfigValueV2(g_handle, g_state->cfg.morph_style);
     HyprlandAPI::addConfigValueV2(g_handle, g_state->cfg.fps);
     HyprlandAPI::addConfigValueV2(g_handle, g_state->cfg.palette_file);
     HyprlandAPI::addConfigValueV2(g_handle, g_state->cfg.pack);

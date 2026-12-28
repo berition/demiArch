@@ -870,7 +870,7 @@ path = os.path.join(os.environ["XDG_CONFIG_HOME"], "demiarch", "hyprland-setting
 assert json.load(open(path))[key] == 275
 ctrl.search_entry.set_text("morph")
 pump()
-assert [o["key"] for o in ctrl.filtered_options()] == [key]
+assert [o["key"] for o in ctrl.filtered_options()] == [key, "plugin:demiarch_cursor:morph_style"]
 ctrl.search_entry.set_text("")
 ctrl.reset_option(key)
 pump()

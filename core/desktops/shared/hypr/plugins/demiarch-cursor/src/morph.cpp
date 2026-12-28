@@ -16,6 +16,14 @@ float ease_out_cubic(float t) {
     return 1.0f - inv * inv * inv;
 }
 
+MorphStyle parse_morph_style(std::string_view name) {
+    return name == "blend" ? MorphStyle::Blend : MorphStyle::Parametric;
+}
+
+const char* morph_style_name(MorphStyle style) {
+    return style == MorphStyle::Blend ? "blend" : "parametric";
+}
+
 MorphController::MorphController(double duration_ms)
     : m_duration_ms(std::max(0.0, duration_ms)) {}
 
@@ -81,6 +89,7 @@ MorphFrame MorphController::sample(double now_ms) {
     frame.from = m_from;
     frame.to = m_to;
     frame.custom_surface = m_custom_surface;
+    frame.style = m_style;
 
     if (m_custom_surface) {
         frame.raw_progress = 1.0f;
