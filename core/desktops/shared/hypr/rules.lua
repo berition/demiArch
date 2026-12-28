@@ -195,8 +195,22 @@ hl.window_rule({
 hl.layer_rule({ name = "bar-panel-backdrop-dim", match = { namespace = "^demiarch-bar-panel-backdrop$" }, dim_around = true, blur = true })
 hl.layer_rule({ name = "menu-backdrop-dim", match = { namespace = "^demiarch-menu-backdrop$" }, dim_around = true, blur = true })
 hl.layer_rule({ name = "menu-blur", match = { namespace = "^demiarch-menu$" }, blur = true, ignore_alpha = 0.3 })
--- Desktop right-click menu (#502): blur behind the menu only. The catcher and the backdrop
--- are fully transparent and get no rule.
+-- Desktop right-click menu (#502): blur behind the menu only. The backdrop is fully
+-- transparent and gets no rule.
+--
+-- The catcher (#555): demiarch-bar sits on BOTTOM too, and Hyprland stacks surfaces of one
+-- layer in map order, so a catcher mapped after the bar (a daemon restart, as in
+-- demiarch update) covered the bar strips and swallowed clicks on the bar. arrangeLayers
+-- stable-sorts each layer by the order rule, highest first, and draws and hit-tests from
+-- the bottom of that list up, so a higher order puts the catcher below every BOTTOM surface
+-- with the default order 0, whatever the map order. The catcher keeps exclusive zone -1 and
+-- stays on BOTTOM, so it still covers the whole monitor, including the bar strips' gaps
+-- between pills and the strips while auto-hide reserves no space.
+hl.layer_rule({
+  name = "desktop-menu-catcher-below-bar",
+  match = { namespace = "^demiarch-desktop-menu-catcher$" },
+  order = 1,
+})
 hl.layer_rule({ name = "desktop-menu-blur", match = { namespace = "^demiarch-desktop-menu$" }, blur = true, ignore_alpha = 0.3 })
 hl.layer_rule({ name = "app-launcher-blur", match = { namespace = "^demiarch-app-launcher$" }, blur = true, ignore_alpha = 0.3 })
 hl.layer_rule({ name = "updater-blur", match = { namespace = "^demiarch-updater$" }, blur = true, ignore_alpha = 0.3 })
