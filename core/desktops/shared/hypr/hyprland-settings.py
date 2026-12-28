@@ -106,6 +106,17 @@ PLUGIN_OPTIONS = [
         "plugin": True,
     },
     {
+        "key": "plugin:demiarch_cursor:morph_style",
+        "category": "cursor",
+        "subsection": "demiarch-cursor",
+        "label": "Cursor Morph Style",
+        "type": "string",
+        "default": "parametric",
+        "choices": ["parametric", "blend"],
+        "description": "How the cursor morphs between shapes: parametric keeps ring shapes in one piece, blend is the linear distance-field blend.",
+        "plugin": True,
+    },
+    {
         "key": "plugin:demiarch_cursor:enabled",
         "category": "cursor",
         "subsection": "demiarch-cursor",

@@ -5,8 +5,8 @@
 #   cursor.sh                       open the GTK3 Cursor settings window
 #   cursor.sh status [--json]       demiarch-cursor settings and the chosen theme
 #   cursor.sh list [--json]         installed Xcursor and Hyprcursor themes
-#   cursor.sh set SETTING VALUE     theme NAME, theme-size N, enabled on|off, size N, morph MS
-#   cursor.sh reset SETTING         enabled, size, morph, theme, theme-size, or all
+#   cursor.sh set SETTING VALUE     theme NAME, theme-size N, enabled on|off, size N, morph MS, morph-style parametric|blend
+#   cursor.sh reset SETTING         enabled, size, morph, morph-style, theme, theme-size, or all
 #   cursor.sh install PATH [--json] install cursor themes from an archive or folder
 #   cursor.sh remove NAME           remove a user-installed cursor theme
 #   cursor.sh apply                 re-apply the saved theme to GTK, gsettings and Qt

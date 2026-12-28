@@ -9,14 +9,15 @@
   cursor-settings.py set enabled on|off    turn demiarch-cursor on or off
   cursor-settings.py set size N            demiarch-cursor size (0 follows the cursor size)
   cursor-settings.py set morph MS          demiarch-cursor morph duration in milliseconds
-  cursor-settings.py reset SETTING         back to the default (enabled, size, morph, theme,
-                                           theme-size, or all)
+  cursor-settings.py set morph-style STYLE demiarch-cursor morph style: parametric or blend
+  cursor-settings.py reset SETTING         back to the default (enabled, size, morph, morph-style,
+                                           theme, theme-size, or all)
   cursor-settings.py install PATH [--json] install cursor themes from an archive or folder
   cursor-settings.py remove NAME           remove a user-installed cursor theme
   cursor-settings.py apply                 re-apply the saved theme to GTK, gsettings and Qt
   cursor-settings.py pack ...              custom demiarch-cursor packs (cursor-settings.py pack --help)
 
-demiarch-cursor on/off, its size and morph duration, and the chosen theme and theme size are
+demiarch-cursor on/off, its size, morph duration and morph style, and the chosen theme and theme size are
 overrides in ~/.config/demiarch/hyprland-settings.json, the same store Settings -> Advanced
 uses. hyprland-settings.py writes ~/.config/demiarch/hyprland-settings.lua from it, and
 user-settings.lua loads that file after plugins.lua and visuals.lua.
@@ -38,6 +39,9 @@ sys.path.insert(0, HERE)
 ENABLED_KEY = "plugin:demiarch_cursor:enabled"
 SIZE_KEY = "plugin:demiarch_cursor:size"
 MORPH_KEY = "plugin:demiarch_cursor:morph_ms"
+MORPH_STYLE_KEY = "plugin:demiarch_cursor:morph_style"
+MORPH_STYLES = ("parametric", "blend")
+DEFAULT_MORPH_STYLE = "parametric"
 DEFAULT_THEME = "Adwaita"
 # The generated demiarch Xcursor theme (#517), used by apps while demiarch-cursor is on
 # and no other cursor theme was chosen.
@@ -48,6 +52,11 @@ SETTING_KEYS = {
     "enabled": ENABLED_KEY,
     "size": SIZE_KEY,
     "morph": MORPH_KEY,
+    "morph-style": MORPH_STYLE_KEY,
+}
+# Alternate spellings accepted on the command line.
+SETTING_ALIASES = {
+    "morph_style": "morph-style",
 }
 
 MAX_TOTAL_BYTES = 100 * 1024 * 1024
@@ -202,7 +211,7 @@ def find_theme(name, environ=None):
 # ───────────────────────────────────────────────────────────── settings store ──
 def read_state(environ=None):
     values = store.read_settings(
-        [ENABLED_KEY, SIZE_KEY, MORPH_KEY, THEME_KEY, THEME_SIZE_KEY], environ
+        [ENABLED_KEY, SIZE_KEY, MORPH_KEY, MORPH_STYLE_KEY, THEME_KEY, THEME_SIZE_KEY], environ
     )
     enabled = bool(values[ENABLED_KEY]["value"])
     chosen = bool(values[THEME_KEY]["modified"])
@@ -217,6 +226,7 @@ def read_state(environ=None):
         "theme_chosen": chosen,
         "size": int(values[SIZE_KEY]["value"]),
         "morph_ms": int(values[MORPH_KEY]["value"]),
+        "morph_style": _morph_style_or_default(values[MORPH_STYLE_KEY]["value"]),
         "theme": theme,
         "theme_size": int(values[THEME_SIZE_KEY]["value"]),
         "modified": {name: values[key]["modified"] for name, key in SETTING_KEYS.items()},
@@ -234,8 +244,18 @@ def _parse_bool(text):
     raise CursorError(f"expected on or off, got {text!r}")
 
 
+def _morph_style_or_default(value):
+    text = str(value).strip().lower()
+    return text if text in MORPH_STYLES else DEFAULT_MORPH_STYLE
+
+
+def canonical_setting(setting):
+    return SETTING_ALIASES.get(setting, setting)
+
+
 def set_value(setting, value, environ=None):
     """Save one cursor setting in the Advanced store, reload, and re-apply the theme."""
+    setting = canonical_setting(setting)
     if setting not in SETTING_KEYS:
         raise CursorError(f"unknown setting: {setting}")
     key = SETTING_KEYS[setting]
@@ -249,6 +269,10 @@ def set_value(setting, value, environ=None):
         if number != 0 and not 12 <= number <= 128:
             raise CursorError("size: expected 0 (follow the cursor size) or 12-128")
         value = number
+    if setting == "morph-style":
+        value = str(value).strip().lower()
+        if value not in MORPH_STYLES:
+            raise CursorError(f"morph-style: expected parametric or blend, got {value!r}")
     if setting == "theme":
         value = str(value).strip()
         if find_theme(value, environ) is None:
@@ -262,6 +286,7 @@ def set_value(setting, value, environ=None):
 
 
 def reset_value(setting, environ=None):
+    setting = canonical_setting(setting)
     names = list(SETTING_KEYS) if setting == "all" else [setting]
     for name in names:
         if name not in SETTING_KEYS:
@@ -896,7 +921,8 @@ def run_gui():
             _scroll, self.body = dg.scrolled_card_list(self.win, spacing=12)
             self.cards = []
 
-            # Card 1: demiarch-cursor. Header, switch row, then size and morph spins.
+            # Card 1: demiarch-cursor. Header, switch row, size spin, morph style dropdown,
+            # then the morph duration spin, so the card still ends with a spin.
             card = self.card()
             self.heading(card, "demiarch-cursor", "The themed pointer that morphs between shapes.")
             self.enabled_switch = Gtk.Switch()
@@ -906,6 +932,21 @@ def run_gui():
             self.size_spin = self.spin(0, 128, self.on_size)
             card.pack_start(
                 self.row("Size", self.size_spin, "0 follows the cursor theme size."), False, False, 0
+            )
+            self.morph_style_combo = Gtk.ComboBoxText()
+            self.morph_style_combo.append("parametric", "Parametric")
+            self.morph_style_combo.append("blend", "SDF Blend")
+            self.morph_style_combo.set_active_id(DEFAULT_MORPH_STYLE)
+            self.morph_style_combo.connect("changed", self.on_morph_style)
+            card.pack_start(
+                self.row(
+                    "Morph style",
+                    self.morph_style_combo,
+                    "Parametric keeps ring shapes in one piece; SDF Blend is the linear blend.",
+                ),
+                False,
+                False,
+                0,
             )
             self.morph_spin = self.spin(0, 1000, self.on_morph)
             card.pack_start(
@@ -1014,6 +1055,7 @@ def run_gui():
                     self.enabled_switch.set_active(state["enabled"])
                     self.size_spin.set_value(state["size"])
                     self.morph_spin.set_value(state["morph_ms"])
+                    self.morph_style_combo.set_active_id(state["morph_style"])
                     self.theme_size_spin.set_value(state["theme_size"])
                     for child in self.theme_list.get_children():
                         self.theme_list.remove(child)
@@ -1108,6 +1150,11 @@ def run_gui():
 
         def on_morph(self, widget):
             self._apply("morph", widget.get_value_as_int())
+
+        def on_morph_style(self, widget):
+            style = widget.get_active_id()
+            if style:
+                self._apply("morph-style", style)
 
         def on_theme_size(self, widget):
             self._apply("theme-size", widget.get_value_as_int())
@@ -1207,6 +1254,7 @@ def _print_status(as_json):
     print(f"demiarch-cursor: {'on' if state['enabled'] else 'off'}")
     print(f"size: {state['size']}")
     print(f"morph: {state['morph_ms']}")
+    print(f"morph-style: {state['morph_style']}")
     print(f"theme: {state['theme']}" + ("" if theme else " (not installed)"))
     print(f"theme-size: {state['theme_size']}")
 

@@ -48,6 +48,7 @@ if loaded("plugin.demiarch_cursor.enabled") then
     enabled = true,
     size = 0,
     morph_ms = 330,
+    morph_style = "parametric",
     fps = 60,
   } } })
 end

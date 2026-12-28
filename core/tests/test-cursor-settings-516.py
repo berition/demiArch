@@ -582,11 +582,120 @@ def main():
         check("run-all.sh: registers test-cursor-settings-516", "test-cursor-settings-516" in runners)
 
         polish_checks()
+        morph_style_checks(env)
         gui_check(env)
     finally:
         env.cleanup()
     print(f"\n{passed} passed, {failed} failed")
     return 1 if failed else 0
+
+
+def morph_style_checks(env):
+    """#551: morph_style (parametric / blend, default parametric) through cursor.sh, Advanced, and plugins.lua."""
+    key = "plugin:demiarch_cursor:morph_style"
+    st = status(env)
+    res = env.run("status")
+    check("#551: status reports the default morph style parametric",
+          st.get("morph_style") == "parametric" and "morph-style: parametric" in res.stdout, res.stdout)
+
+    res = env.run("set", "morph-style", "blend")
+    lua = env.lua()
+    check("#551: set morph-style blend saves plugin:demiarch_cursor:morph_style and writes guarded Lua",
+          res.returncode == 0 and env.overrides().get(key) == "blend"
+          and 'hl.get_config("plugin.demiarch_cursor.enabled") ~= nil' in lua and 'morph_style = "blend"' in lua,
+          res.stdout + res.stderr + lua)
+    if shutil.which("luac"):
+        parsed = subprocess.run(["luac", "-p", env.lua_path], capture_output=True, text=True)
+        check("#551: generated Lua with morph_style parses", parsed.returncode == 0, parsed.stderr)
+    check("#551: status --json shows blend", status(env).get("morph_style") == "blend")
+
+    res = env.run("set", "morph_style", "parametric")
+    check("#551: set morph_style (underscore spelling) accepts parametric",
+          res.returncode == 0 and env.overrides().get(key) == "parametric", res.stderr)
+    res = env.run("set", "morph-style", "Blend")
+    check("#551: morph style names are case-insensitive", res.returncode == 0 and env.overrides().get(key) == "blend", res.stderr)
+    res = env.run("set", "morph-style", "linear")
+    check("#551: set morph-style linear is refused and leaves blend saved",
+          res.returncode != 0 and env.overrides().get(key) == "blend" and "parametric or blend" in res.stderr, res.stderr)
+
+    res = env.store_run("set", key, "parametric")
+    check("#551: Advanced set morph_style shows in Cursor status", res.returncode == 0 and status(env).get("morph_style") == "parametric", res.stderr)
+    env.run("set", "morph-style", "blend")
+    res = env.store_run("get", key)
+    check("#551: Cursor set morph-style shows in Advanced get", res.stdout.strip() == "blend", res.stdout)
+    res = env.store_run("set", key, "wobble")
+    check("#551: Advanced refuses a morph_style outside parametric / blend",
+          res.returncode != 0 and env.overrides().get(key) == "blend", res.stderr)
+
+    res = env.run("reset", "morph_style")
+    check("#551: reset morph_style returns to the default parametric",
+          res.returncode == 0 and key not in env.overrides() and status(env).get("morph_style") == "parametric", res.stderr)
+    env.run("set", "morph-style", "blend")
+    res = env.run("reset", "morph-style")
+    check("#551: reset morph-style returns to the default parametric",
+          res.returncode == 0 and key not in env.overrides() and status(env).get("morph_style") == "parametric", res.stderr)
+
+    import importlib.machinery
+    import importlib.util
+
+    loader = importlib.machinery.SourceFileLoader("hyprland_settings_551", STORE_PY)
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    opt = mod.BY_KEY.get(key, {})
+    check("#551: Advanced lists morph_style as a cursor plugin option with choices parametric / blend, default parametric",
+          opt.get("type") == "string" and opt.get("choices") == ["parametric", "blend"]
+          and opt.get("default") == "parametric" and opt.get("plugin") is True and opt.get("category") == "cursor"
+          and key in [o["key"] for o in mod.GUI_OPTIONS], json.dumps(opt))
+    check("#551: morph_style stays outside the 405-option Hyprland catalog",
+          len(mod.OPTIONS) == 405 and all(o["key"] != key for o in mod.OPTIONS))
+    plugins_lua = open(os.path.join(HYPR_DIR, "plugins.lua"), encoding="utf-8").read()
+    check("#551: shipped plugins.lua default morph_style is parametric", 'morph_style = "parametric",' in plugins_lua)
+    main_cpp = open(os.path.join(HYPR_DIR, "plugins", "demiarch-cursor", "src", "main.cpp"), encoding="utf-8").read()
+    check("#551: the plugin registers morph_style with default parametric",
+          '"plugin:demiarch_cursor:morph_style"' in main_cpp and 'std::string{"parametric"}' in main_cpp)
+
+
+def morph_style_gui_check(win, cards, Gtk):
+    """#551: Morph style dropdown sits between Size and Morph duration on the demiarch-cursor card."""
+    combos = []
+
+    def walk(widget):
+        if isinstance(widget, Gtk.ComboBoxText):
+            combos.append(widget)
+        if isinstance(widget, Gtk.Container):
+            for c in widget.get_children():
+                walk(c)
+
+    walk(win)
+    items = []
+    if len(combos) == 1:
+        model = combos[0].get_model()
+        items = [row[0] for row in model]
+    check("#551: GTK3 window: one Morph style dropdown with Parametric and SDF Blend",
+          len(combos) == 1 and items == ["Parametric", "SDF Blend"], f"{len(combos)} combos, {items}")
+    if not cards:
+        return
+    order = []
+
+    def rows(widget):
+        if isinstance(widget, Gtk.SpinButton):
+            order.append("spin")
+        elif isinstance(widget, Gtk.ComboBox):
+            order.append("combo")
+        elif isinstance(widget, Gtk.Switch):
+            order.append("switch")
+        if isinstance(widget, Gtk.Container):
+            for c in widget.get_children():
+                rows(c)
+
+    for child in cards[0].get_children():
+        rows(child)
+    check("#551: GTK3 window: Morph style dropdown is between the Size and Morph duration spins",
+          order == ["switch", "spin", "combo", "spin"], str(order))
+    if len(combos) == 1:
+        check("#551: GTK3 window: Morph style dropdown shows the saved default Parametric",
+              combos[0].get_active_id() == "parametric", str(combos[0].get_active_id()))
 
 
 def qa_checks(env):
@@ -1035,6 +1144,7 @@ def gui_check(env):
             if set(bottom) & set(top):
                 ok = False
         check("UI proximity: no identical controls at adjacent edges of neighboring cards", ok and len(cards) == 4, str(detail))
+        morph_style_gui_check(win, cards, Gtk)
 
         # The generated demiarch theme has no Remove button; other user themes keep theirs.
         rows = {}

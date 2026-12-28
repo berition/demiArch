@@ -1,4 +1,6 @@
 #include "morph.hpp"
+#include "pack.hpp"
+#include "parametric.hpp"
 #include "palette.hpp"
 #include "rasterizer.hpp"
 #include "scaling.hpp"
@@ -273,6 +275,12 @@ MorphFrame between(ShapeKind a, ShapeKind b, float t) {
     return f;
 }
 
+MorphFrame blend_between(ShapeKind a, ShapeKind b, float t) {
+    MorphFrame f = between(a, b, t);
+    f.style = MorphStyle::Blend;
+    return f;
+}
+
 Rgba pixel_at(const RasterImage& img, int x, int y) {
     const size_t i = (static_cast<size_t>(y) * static_cast<size_t>(img.width) + static_cast<size_t>(x)) * 4;
     return Rgba{img.pixels[i], img.pixels[i + 1], img.pixels[i + 2], img.pixels[i + 3]};
@@ -524,7 +532,7 @@ void test_pointer_two_tone() {
         const Rgba of = os.fill;
         for (float t : {0.25f, 0.5f, 0.75f}) {
             for (const auto& ends : {std::pair{ShapeKind::Pointer, other}, std::pair{other, ShapeKind::Pointer}}) {
-                const RasterImage img = render(between(ends.first, ends.second, t), pal);
+                const RasterImage img = render(blend_between(ends.first, ends.second, t), pal);
                 const bool from_ptr = ends.first == ShapeKind::Pointer;
                 const Rgba ring_want = from_ptr ? lerp_rgba(pal.primary, of, t) : lerp_rgba(of, pal.primary, t);
                 const Rgba dot_want = from_ptr ? lerp_rgba(pal.tertiary, of, t) : lerp_rgba(of, pal.tertiary, t);
@@ -1098,14 +1106,14 @@ void test_morph_perf_thin_outlines() {
         return p.a > 150 && (static_cast<int>(p.r) + p.g + p.b) / 3 < 80;
     };
     bool thin = true;
-    for (const MorphFrame& f : {between(ShapeKind::Grab, ShapeKind::ResizeNS, 0.35f),
-                               between(ShapeKind::ResizeNS, ShapeKind::Grab, 0.65f)}) {
+    for (const MorphFrame& f : {blend_between(ShapeKind::Grab, ShapeKind::ResizeNS, 0.35f),
+                               blend_between(ShapeKind::ResizeNS, ShapeKind::Grab, 0.65f)}) {
         const RasterImage img = rasterize_cursor(f, pal, 48, 2.0f, PixelFormat::StraightRGBA8888);
         // Thin side outlines beside the left and right lobes.
         if (!dark_outline(img, 24, 36) || !dark_outline(img, 71, 36)) thin = false;
     }
-    for (const MorphFrame& f : {between(ShapeKind::Grab, ShapeKind::ResizeEW, 0.35f),
-                               between(ShapeKind::ResizeEW, ShapeKind::Grab, 0.65f)}) {
+    for (const MorphFrame& f : {blend_between(ShapeKind::Grab, ShapeKind::ResizeEW, 0.35f),
+                               blend_between(ShapeKind::ResizeEW, ShapeKind::Grab, 0.65f)}) {
         const RasterImage img = rasterize_cursor(f, pal, 48, 2.0f, PixelFormat::StraightRGBA8888);
         // Thin outlines along the top of the morphed shape.
         if (!dark_outline(img, 37, 23) || !dark_outline(img, 59, 23)) thin = false;
@@ -1116,7 +1124,7 @@ void test_morph_perf_thin_outlines() {
     // so nothing may be drawn there even though the blended field is small.
     bool gap_clear = true;
     {
-        const RasterImage img = rasterize_cursor(between(ShapeKind::Grab, ShapeKind::ResizeEW, 0.5f), pal, 48, 2.0f,
+        const RasterImage img = rasterize_cursor(blend_between(ShapeKind::Grab, ShapeKind::ResizeEW, 0.5f), pal, 48, 2.0f,
                                                  PixelFormat::StraightRGBA8888);
         for (int y = 44; y < 52; ++y)
             for (int x = 44; x < 52; ++x)
@@ -1143,6 +1151,247 @@ void test_morph_perf_thin_outlines() {
         if (t >= 0.75f && !close_rgba(center_pixel(img), pal.tertiary, 6)) dp = false;
     }
     check(dp, "morph perf: Default <-> Pointer fast path keeps anti-smear and two-tone Pointer colors (#542, #529, #540)");
+}
+
+// #551: parametric morph style (default) deforms ring shapes as one connected shape;
+// blend keeps the linear distance-field blend.
+struct FillComponents {
+    int body = 0; // connected fill pieces that are not a center core/dot
+    int core = 0; // connected fill pieces lying wholly near the center
+};
+
+FillComponents fill_components(const MorphFrame& f, int n = 192) {
+    const float outline_w = 0.075f;
+    std::vector<char> inside(static_cast<size_t>(n) * static_cast<size_t>(n), 0);
+    const float step = 2.0f / static_cast<float>(n);
+    for (int y = 0; y < n; ++y) {
+        for (int x = 0; x < n; ++x) {
+            const float nx = (static_cast<float>(x) + 0.5f) * step - 1.0f;
+            const float ny = (static_cast<float>(y) + 0.5f) * step - 1.0f;
+            inside[static_cast<size_t>(y) * static_cast<size_t>(n) + static_cast<size_t>(x)] =
+                eval_morph_sdf(f, nx, ny, outline_w) < 0.0f ? 1 : 0;
+        }
+    }
+    FillComponents out;
+    std::vector<char> seen(inside.size(), 0);
+    std::vector<int> stack;
+    for (int start = 0; start < n * n; ++start) {
+        if (!inside[static_cast<size_t>(start)] || seen[static_cast<size_t>(start)]) continue;
+        stack.assign(1, start);
+        seen[static_cast<size_t>(start)] = 1;
+        int count = 0;
+        bool central = true;
+        while (!stack.empty()) {
+            const int i = stack.back();
+            stack.pop_back();
+            ++count;
+            const int x = i % n, y = i / n;
+            const float nx = (static_cast<float>(x) + 0.5f) * step - 1.0f;
+            const float ny = (static_cast<float>(y) + 0.5f) * step - 1.0f;
+            if (std::hypot(nx, ny) > 0.34f) central = false;
+            for (int dy = -1; dy <= 1; ++dy) {
+                for (int dx = -1; dx <= 1; ++dx) {
+                    const int xx = x + dx, yy = y + dy;
+                    if (xx < 0 || yy < 0 || xx >= n || yy >= n) continue;
+                    const size_t j = static_cast<size_t>(yy) * static_cast<size_t>(n) + static_cast<size_t>(xx);
+                    if (inside[j] && !seen[j]) {
+                        seen[j] = 1;
+                        stack.push_back(static_cast<int>(j));
+                    }
+                }
+            }
+        }
+        if (count < 4) continue;
+        if (central) ++out.core;
+        else ++out.body;
+    }
+    return out;
+}
+
+void test_parametric_morph_style() {
+    const Palette pal{};
+    MorphController mc;
+    check(mc.style() == MorphStyle::Parametric, "morph style: parametric is the default (#551)");
+    check(parse_morph_style("blend") == MorphStyle::Blend && parse_morph_style("parametric") == MorphStyle::Parametric
+              && parse_morph_style("") == MorphStyle::Parametric && parse_morph_style("other") == MorphStyle::Parametric,
+          "morph style: 'blend' selects the SDF blend, anything else is parametric (#551)");
+    check(std::string(morph_style_name(MorphStyle::Blend)) == "blend"
+              && std::string(morph_style_name(MorphStyle::Parametric)) == "parametric",
+          "morph style: names round-trip (#551)");
+    mc.set_style(MorphStyle::Blend);
+    mc.set_shape_name("default", 0.0);
+    mc.set_shape_name("text", 10.0);
+    check(mc.sample(100.0).style == MorphStyle::Blend, "morph style: sampled frames carry the selected style (#551)");
+    mc.set_style(MorphStyle::Parametric);
+    check(mc.sample(100.0).style == MorphStyle::Parametric, "morph style: switching back to parametric reaches frames (#551)");
+
+    struct Pair { ShapeKind a, b; const char* name; };
+    const Pair ring_pairs[] = {
+        {ShapeKind::Default, ShapeKind::Text, "Default -> Text"},
+        {ShapeKind::Default, ShapeKind::ResizeNS, "Default -> ResizeNS"},
+        {ShapeKind::Default, ShapeKind::ResizeEW, "Default -> ResizeEW"},
+        {ShapeKind::Default, ShapeKind::ResizeNESW, "Default -> ResizeNESW"},
+        {ShapeKind::Default, ShapeKind::Grab, "Default -> Grab"},
+        {ShapeKind::Default, ShapeKind::Move, "Default -> Move"},
+        {ShapeKind::Pointer, ShapeKind::Text, "Pointer -> Text"},
+        {ShapeKind::Pointer, ShapeKind::ResizeNS, "Pointer -> ResizeNS"},
+    };
+
+    // Both modes agree exactly with the settled shapes at the endpoints.
+    bool endpoints = true;
+    for (const Pair& p : ring_pairs) {
+        for (MorphStyle style : {MorphStyle::Parametric, MorphStyle::Blend}) {
+            for (const auto& ends : {std::pair{p.a, p.b}, std::pair{p.b, p.a}}) {
+                MorphFrame start = between(ends.first, ends.second, 0.0f);
+                MorphFrame end = between(ends.first, ends.second, 1.0f);
+                start.style = end.style = style;
+                const auto a = rasterize_cursor(start, pal, 48, 1.5f, PixelFormat::StraightRGBA8888).pixels;
+                const auto b = rasterize_cursor(end, pal, 48, 1.5f, PixelFormat::StraightRGBA8888).pixels;
+                if (a != rasterize_cursor(settled(ends.first), pal, 48, 1.5f, PixelFormat::StraightRGBA8888).pixels) endpoints = false;
+                if (b != rasterize_cursor(settled(ends.second), pal, 48, 1.5f, PixelFormat::StraightRGBA8888).pixels) endpoints = false;
+            }
+        }
+    }
+    check(endpoints, "morph style: both modes render the settled shapes exactly at t = 0 and t = 1 (#551)");
+
+    // Parametric: the ring body stays one connected piece mid-morph (a center dot or
+    // Grab core may sit separately inside it).
+    bool connected = true;
+    bool selected = true;
+    std::string broken;
+    for (const Pair& p : ring_pairs) {
+        for (const auto& ends : {std::pair{p.a, p.b}, std::pair{p.b, p.a}}) {
+            for (float t : {0.25f, 0.5f, 0.75f}) {
+                const MorphFrame f = between(ends.first, ends.second, t);
+                if (!uses_parametric_morph(f)) selected = false;
+                const FillComponents c = fill_components(f);
+                if (c.body != 1) {
+                    connected = false;
+                    broken += std::string(" ") + p.name + "@" + std::to_string(t);
+                }
+            }
+        }
+    }
+    check(selected, "morph style: ring-shape pairs use the parametric morph by default (#551)");
+    if (!connected) std::cout << "     split ring body:" << broken << "\n";
+    check(connected, "morph style: parametric ring body stays one connected piece at t = 0.25, 0.5, 0.75 (#551)");
+
+    // The SDF blend still breaks Default -> Text into separate pieces, so the two modes differ.
+    bool blend_splits = false;
+    bool differs = false;
+    for (float t : {0.25f, 0.5f, 0.75f}) {
+        if (fill_components(blend_between(ShapeKind::Default, ShapeKind::Text, t)).body > 1) blend_splits = true;
+        const auto a = rasterize_cursor(between(ShapeKind::Default, ShapeKind::Text, t), pal, 64, 1.0f, PixelFormat::StraightRGBA8888).pixels;
+        const auto b = rasterize_cursor(blend_between(ShapeKind::Default, ShapeKind::Text, t), pal, 64, 1.0f, PixelFormat::StraightRGBA8888).pixels;
+        if (a != b) differs = true;
+    }
+    check(blend_splits && differs, "morph style: blend keeps the linear SDF blend, which splits Default -> Text (#551)");
+
+    // Blend mode never takes the parametric path.
+    bool blend_plain = true;
+    for (const Pair& p : ring_pairs)
+        if (uses_parametric_morph(blend_between(p.a, p.b, 0.5f))) blend_plain = false;
+    check(blend_plain, "morph style: blend mode uses the SDF blend for every pair (#551)");
+
+    // Non-ring shapes fall back to the SDF blend even in parametric mode.
+    bool fallback = true;
+    for (ShapeKind other : {ShapeKind::Crosshair, ShapeKind::NotAllowed, ShapeKind::Wait}) {
+        for (ShapeKind ring : {ShapeKind::Default, ShapeKind::Text, ShapeKind::Pointer, ShapeKind::Grab}) {
+            for (const auto& ends : {std::pair{ring, other}, std::pair{other, ring}}) {
+                for (float t : {0.25f, 0.5f, 0.75f}) {
+                    const MorphFrame f = between(ends.first, ends.second, t);
+                    if (uses_parametric_morph(f) || is_parametric_pair(ends.first, ends.second)) fallback = false;
+                    MorphFrame b = f;
+                    b.style = MorphStyle::Blend;
+                    if (rasterize_cursor(f, pal, 48, 1.5f, PixelFormat::StraightRGBA8888).pixels
+                        != rasterize_cursor(b, pal, 48, 1.5f, PixelFormat::StraightRGBA8888).pixels) fallback = false;
+                }
+            }
+        }
+    }
+    check(fallback, "morph style: Crosshair, NotAllowed and Wait fall back to the SDF blend (#551)");
+
+    // A custom pack that overrides either shape falls back to the SDF blend.
+    {
+        CursorPack pack;
+        PackShape disc;
+        disc.grid = 64;
+        disc.width = disc.height = 64;
+        disc.sdf.resize(64 * 64);
+        for (int y = 0; y < 64; ++y)
+            for (int x = 0; x < 64; ++x) {
+                const float nx = (static_cast<float>(x) + 0.5f) / 32.0f - 1.0f;
+                const float ny = (static_cast<float>(y) + 0.5f) / 32.0f - 1.0f;
+                disc.sdf[static_cast<size_t>(y) * 64 + static_cast<size_t>(x)] = std::hypot(nx, ny) - 0.6f;
+            }
+        pack.shapes[static_cast<size_t>(ShapeKind::Text)] = disc;
+        bool pack_fallback = pack.shape(ShapeKind::Text) != nullptr && pack.shape(ShapeKind::Default) == nullptr;
+        for (const auto& ends : {std::pair{ShapeKind::Default, ShapeKind::Text}, std::pair{ShapeKind::Text, ShapeKind::Default},
+                                 std::pair{ShapeKind::Text, ShapeKind::ResizeNS}}) {
+            for (float t : {0.25f, 0.5f, 0.75f}) {
+                const MorphFrame f = between(ends.first, ends.second, t);
+                if (uses_parametric_morph(f, &pack)) pack_fallback = false;
+                MorphFrame b = f;
+                b.style = MorphStyle::Blend;
+                const auto a = rasterize_cursor(f, pal, 48, 1.5f, PixelFormat::StraightRGBA8888, &pack).pixels;
+                const auto c = rasterize_cursor(b, pal, 48, 1.5f, PixelFormat::StraightRGBA8888, &pack).pixels;
+                if (a != c) pack_fallback = false;
+            }
+        }
+        // Pairs the pack leaves built-in still use the parametric morph.
+        if (!uses_parametric_morph(between(ShapeKind::Default, ShapeKind::ResizeNS, 0.5f), &pack)) pack_fallback = false;
+        check(pack_fallback, "morph style: custom-pack shapes fall back to the SDF blend (#551)");
+    }
+
+    // #529 smear check across parametric pairs, including mixed families and Grabbing.
+    const ShapeKind shapes[] = {ShapeKind::Default, ShapeKind::Text, ShapeKind::Pointer, ShapeKind::ResizeNS,
+                                ShapeKind::ResizeEW, ShapeKind::ResizeNESW, ShapeKind::ResizeNWSE, ShapeKind::Move,
+                                ShapeKind::Grab, ShapeKind::Grabbing};
+    struct Size { int logical; float scale; };
+    const Size sizes[] = {{48, 1.0f}, {32, 2.0f}};
+    bool tight = true;
+    int checked = 0;
+    for (const Size sz : sizes) {
+        const int px_size = compute_cursor_metrics(sz.logical, sz.scale).pixel_size;
+        const float inv_half = 2.0f / static_cast<float>(px_size);
+        const float aa = inv_half * 0.85f;
+        const float outline_w = std::max(inv_half * 1.45f * sz.scale, 0.075f);
+        const float shadow_blur = inv_half * 2.2f * sz.scale;
+        const float shadow_dy = inv_half * 1.1f * sz.scale;
+        const float reach_px = (outline_w + shadow_blur + shadow_dy) / inv_half + 2.5f;
+        for (ShapeKind a : shapes) {
+            for (ShapeKind b : shapes) {
+                if (a == b) continue;
+                for (float t : {0.1f, 0.25f, 0.4f, 0.5f, 0.6f, 0.75f, 0.9f}) {
+                    const MorphFrame f = between(a, b, t);
+                    const RasterImage img = rasterize_cursor(f, pal, sz.logical, sz.scale, PixelFormat::StraightRGBA8888);
+                    std::vector<std::pair<int, int>> fill;
+                    std::vector<float> raw(static_cast<size_t>(px_size) * static_cast<size_t>(px_size));
+                    for (int y = 0; y < px_size; ++y) {
+                        for (int x = 0; x < px_size; ++x) {
+                            const float nx = (static_cast<float>(x) + 0.5f) * inv_half - 1.0f;
+                            const float ny = (static_cast<float>(y) + 0.5f) * inv_half - 1.0f;
+                            const float d = eval_morph_sdf(f, nx, ny, outline_w);
+                            raw[static_cast<size_t>(y) * static_cast<size_t>(px_size) + static_cast<size_t>(x)] = d;
+                            if (d < aa) fill.emplace_back(x, y);
+                        }
+                    }
+                    ++checked;
+                    for (int y = 0; y < px_size; ++y) {
+                        for (int x = 0; x < px_size; ++x) {
+                            if (raw[static_cast<size_t>(y) * static_cast<size_t>(px_size) + static_cast<size_t>(x)] < aa) continue;
+                            float best = 1e9f;
+                            for (const auto& [fx, fy] : fill)
+                                best = std::min(best, std::hypot(static_cast<float>(fx - x), static_cast<float>(fy - y)));
+                            if (best <= reach_px) continue;
+                            if (pixel_at(img, x, y).a > 6) tight = false;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    check(checked > 0 && tight, "morph style: parametric pairs, mixed families included, keep outline and shadow tight (#551, #529)");
 }
 
 void test_default_morph_duration() {
@@ -1174,6 +1423,7 @@ int main() {
     test_default_morph_duration();
     test_morph_outline_shadow_tight();
     test_morph_perf_thin_outlines();
+    test_parametric_morph_style();
 
     std::cout << "\n" << g_passed << " passed, " << g_failed << " failed\n";
     return g_failed == 0 ? 0 : 1;
