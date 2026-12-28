@@ -62,6 +62,7 @@ import math
 import os
 import re
 import socket
+import stat
 import subprocess
 import tempfile
 import threading
@@ -3326,6 +3327,152 @@ def sni_pixmap_to_rgba(width, height, argb_bytes):
     return bytes(out)
 
 
+
+SNI_TRAY_CACHE_NAME = "sni-tray-items.json"
+SNI_TRAY_CACHE_MAX_ENTRIES = 128
+SNI_TRAY_CACHE_MAX_BYTES = 64 * 1024
+SNI_ITEM_NAME_PREFIX = "org.kde.StatusNotifierItem-"
+_SNI_BUS_NAME_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,255}$")
+_SNI_OBJECT_PATH_RE = re.compile(r"^/(?:[A-Za-z0-9_]+(?:/[A-Za-z0-9_]+)*)?$")
+
+
+def sni_tray_cache_path():
+    """Runtime cache of live tray (bus_name, object_path) pairs (#544)."""
+    dg = _import_demiarch_gtk()
+    try:
+        base = dg.secure_runtime_dir() if dg is not None else runtime_dir()
+    except Exception:
+        base = runtime_dir()
+    return os.path.join(base, "demiarch", SNI_TRAY_CACHE_NAME)
+
+
+def _sni_cache_dir_ok(directory, create=False):
+    if create:
+        try:
+            os.mkdir(directory, 0o700)
+        except FileExistsError:
+            pass
+        except OSError:
+            return False
+    try:
+        st = os.lstat(directory)
+    except OSError:
+        return False
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+        return False
+    if st.st_uid != os.getuid() or (st.st_mode & 0o002):
+        return False
+    return True
+
+
+def valid_sni_cache_pair(bus_name, object_path):
+    if not isinstance(bus_name, str) or not isinstance(object_path, str):
+        return False
+    if not bus_name or not _SNI_BUS_NAME_RE.match(bus_name):
+        return False
+    if not object_path.startswith("/") or len(object_path) > 255:
+        return False
+    return bool(_SNI_OBJECT_PATH_RE.match(object_path))
+
+
+def normalize_sni_cache_entries(data):
+    if isinstance(data, dict):
+        data = data.get("items")
+    if not isinstance(data, list):
+        return []
+    out = []
+    seen = set()
+    for entry in data:
+        if isinstance(entry, dict):
+            bus_name = entry.get("bus_name")
+            object_path = entry.get("object_path")
+        elif isinstance(entry, (list, tuple)) and len(entry) == 2:
+            bus_name, object_path = entry
+        else:
+            continue
+        if not valid_sni_cache_pair(bus_name, object_path):
+            continue
+        pair = (bus_name, object_path)
+        if pair in seen:
+            continue
+        seen.add(pair)
+        out.append(pair)
+        if len(out) >= SNI_TRAY_CACHE_MAX_ENTRIES:
+            break
+    return out
+
+
+def load_sni_tray_cache(path=None):
+    """Load cached tray pairs. Refuses symlinks, non-regular files, and bad JSON."""
+    path = path or sni_tray_cache_path()
+    directory = os.path.dirname(path)
+    if not _sni_cache_dir_ok(directory, create=False):
+        return []
+    fd = None
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid():
+            return []
+        if st.st_size > SNI_TRAY_CACHE_MAX_BYTES:
+            return []
+        with os.fdopen(fd, "r", encoding="utf-8") as fh:
+            fd = None
+            raw = fh.read(SNI_TRAY_CACHE_MAX_BYTES + 1)
+    except (OSError, UnicodeError):
+        return []
+    finally:
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+    if len(raw) > SNI_TRAY_CACHE_MAX_BYTES:
+        return []
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError:
+        return []
+    return normalize_sni_cache_entries(data)
+
+
+def save_sni_tray_cache(entries, path=None):
+    """Atomically write tray pairs with mode 0600. Never raises."""
+    path = path or sni_tray_cache_path()
+    directory = os.path.dirname(path)
+    if not _sni_cache_dir_ok(directory, create=True):
+        return False
+    pairs = normalize_sni_cache_entries(list(entries))
+    payload = json.dumps({"items": [[bus, obj] for bus, obj in pairs]}, separators=(",", ":"))
+    tmp = None
+    try:
+        fd, tmp = tempfile.mkstemp(prefix=".sni-tray-items.", suffix=".tmp", dir=directory)
+        try:
+            os.fchmod(fd, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(payload)
+                fh.flush()
+                os.fsync(fh.fileno())
+        except Exception:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+            raise
+        os.replace(tmp, path)
+        tmp = None
+        return True
+    except OSError as exc:
+        print(f"demiarch-bar: could not write tray cache: {exc}", file=sys.stderr, flush=True)
+        return False
+    finally:
+        if tmp is not None:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+
+
 class SniWatcherState:
     """Pure state tracker for org.kde.StatusNotifierWatcher items and hosts."""
 
@@ -4611,6 +4758,9 @@ def run_bar_daemon():
             self._host_name = f"org.kde.StatusNotifierHost-{os.getpid()}"
             self._sub_ids = []
             self._item_sub_ids = {}
+            # Loaded before owning the watcher name: acquisition can run synchronously
+            # and must not rewrite the cache before cached items are recovered (#544).
+            self._pending_cache = load_sni_tray_cache()
             self.start()
 
         def start(self):
@@ -4650,6 +4800,202 @@ def run_bar_daemon():
                 self._on_watcher_get_property,
                 None,
             )
+            self._recover_existing_items(conn)
+
+        def _recover_existing_items(self, conn):
+            """Re-discover tray items that were running before this bar started (#544)."""
+            self._emit_host_registered(conn)
+            try:
+                conn.call(
+                    "org.freedesktop.DBus",
+                    "/org/freedesktop/DBus",
+                    "org.freedesktop.DBus",
+                    "ListNames",
+                    None,
+                    GLib.VariantType("(as)"),
+                    Gio.DBusCallFlags.NONE,
+                    2000,
+                    None,
+                    self._on_list_names,
+                )
+            except GLib.Error:
+                pass
+            for bus_name, object_path in list(self._pending_cache):
+                self._probe_cached_item(conn, bus_name, object_path)
+
+        def _emit_host_registered(self, conn):
+            try:
+                conn.emit_signal(
+                    None,
+                    SNI_WATCHER_OBJ_PATH,
+                    SNI_WATCHER_BUS_NAME,
+                    "StatusNotifierHostRegistered",
+                    None,
+                )
+            except GLib.Error:
+                pass
+
+        def _on_list_names(self, conn, result):
+            try:
+                names = conn.call_finish(result).unpack()[0]
+            except GLib.Error:
+                return
+            for name in names or ():
+                if not isinstance(name, str) or not name.startswith(SNI_ITEM_NAME_PREFIX):
+                    continue
+                key = f"{name}/StatusNotifierItem"
+                if key in self.state.items:
+                    continue
+                self._probe_sni_item(conn, name, "/StatusNotifierItem", cached=False)
+
+        def _probe_cached_item(self, conn, bus_name, object_path):
+            def _on_owner(c, result):
+                alive = False
+                try:
+                    alive = bool(c.call_finish(result).unpack()[0])
+                except GLib.Error:
+                    alive = False
+                if not alive:
+                    self._drop_pending_cache(bus_name, object_path)
+                    return
+                self._probe_sni_item(c, bus_name, object_path, cached=True)
+
+            try:
+                conn.call(
+                    "org.freedesktop.DBus",
+                    "/org/freedesktop/DBus",
+                    "org.freedesktop.DBus",
+                    "NameHasOwner",
+                    GLib.Variant("(s)", (bus_name,)),
+                    GLib.VariantType("(b)"),
+                    Gio.DBusCallFlags.NONE,
+                    2000,
+                    None,
+                    _on_owner,
+                )
+            except GLib.Error:
+                self._drop_pending_cache(bus_name, object_path)
+
+        def _probe_sni_item(self, conn, bus_name, object_path, cached):
+            def _on_props(c, result):
+                try:
+                    props = c.call_finish(result).unpack()[0]
+                except GLib.Error:
+                    if cached:
+                        self._drop_pending_cache(bus_name, object_path)
+                    return
+                if not isinstance(props, dict):
+                    if cached:
+                        self._drop_pending_cache(bus_name, object_path)
+                    return
+                item_id = str(props.get("Id") or "")
+                self._resolve_owner_and_add(c, bus_name, object_path, item_id, cached)
+
+            try:
+                conn.call(
+                    bus_name,
+                    object_path,
+                    "org.freedesktop.DBus.Properties",
+                    "GetAll",
+                    GLib.Variant("(s)", ("org.kde.StatusNotifierItem",)),
+                    GLib.VariantType("(a{sv})"),
+                    Gio.DBusCallFlags.NONE,
+                    1500,
+                    None,
+                    _on_props,
+                )
+            except GLib.Error:
+                if cached:
+                    self._drop_pending_cache(bus_name, object_path)
+
+        def _resolve_owner_and_add(self, conn, bus_name, object_path, item_id, cached):
+            def _finish(owner):
+                if not owner:
+                    if cached:
+                        self._drop_pending_cache(bus_name, object_path)
+                    return
+                if not self._recovered_duplicate(bus_name, object_path, owner, item_id):
+                    if object_path == "/StatusNotifierItem":
+                        raw = bus_name
+                    else:
+                        raw = f"{bus_name}{object_path}"
+                    self._add_item(raw, owner)
+                    info = self.state.items.get(f"{bus_name}{object_path}")
+                    if info is not None:
+                        info["owner"] = owner
+                        stored = self.app.sni_items.get(info["key"])
+                        if stored is not None:
+                            stored["owner"] = owner
+                if cached:
+                    self._drop_pending_cache(bus_name, object_path, persist=False)
+                    self._persist_sni_cache()
+
+            if bus_name.startswith(":"):
+                _finish(bus_name)
+                return
+
+            def _on_name_owner(c, result):
+                owner = None
+                try:
+                    owner = c.call_finish(result).unpack()[0]
+                except GLib.Error:
+                    owner = None
+                _finish(owner)
+
+            try:
+                conn.call(
+                    "org.freedesktop.DBus",
+                    "/org/freedesktop/DBus",
+                    "org.freedesktop.DBus",
+                    "GetNameOwner",
+                    GLib.Variant("(s)", (bus_name,)),
+                    GLib.VariantType("(s)"),
+                    Gio.DBusCallFlags.NONE,
+                    2000,
+                    None,
+                    _on_name_owner,
+                )
+            except GLib.Error:
+                _finish(None)
+
+        def _recovered_duplicate(self, bus_name, object_path, owner, item_id):
+            key = f"{bus_name}{object_path}"
+            if key in self.state.items:
+                return True
+            for info in self.state.items.values():
+                existing_owner = info.get("owner") or info.get("sender") or ""
+                same_owner = bool(owner) and (
+                    existing_owner == owner or info.get("service") == owner
+                )
+                if not same_owner:
+                    continue
+                if info.get("path") == object_path:
+                    return True
+                existing_id = str(info.get("id") or "")
+                if item_id and existing_id and existing_id == item_id:
+                    return True
+            return False
+
+        def _drop_pending_cache(self, bus_name, object_path, persist=True):
+            pair = (bus_name, object_path)
+            if pair in self._pending_cache:
+                self._pending_cache = [p for p in self._pending_cache if p != pair]
+            if persist:
+                self._persist_sni_cache()
+
+        def _persist_sni_cache(self):
+            pairs = []
+            seen = set()
+            for info in self.state.items.values():
+                pair = (info.get("service"), info.get("path"))
+                if pair[0] and pair[1] and pair not in seen:
+                    seen.add(pair)
+                    pairs.append(pair)
+            for pair in self._pending_cache:
+                if pair not in seen:
+                    seen.add(pair)
+                    pairs.append(pair)
+            save_sni_tray_cache(pairs)
 
         def _on_watcher_lost(self, conn, _name):
             # Another StatusNotifierWatcher owns the name; attach as a host client.
@@ -4743,10 +5089,14 @@ def run_bar_daemon():
             if new_owner:
                 return
             removed = self.state.remove_by_owner(name)
+            for key, info in list(self.state.items.items()):
+                if info.get("owner") == name:
+                    removed.append(self.state.items.pop(key))
             for item in removed:
                 self._cleanup_item_subs(item["key"])
                 self.app.sni_items.pop(item["key"], None)
             if removed:
+                self._persist_sni_cache()
                 GLib.idle_add(self.app._rebuild_tray)
 
         def _cleanup_item_subs(self, key):
@@ -4787,6 +5137,7 @@ def run_bar_daemon():
                     )
                 )
             self._item_sub_ids[key] = subs
+            self._persist_sni_cache()
             self._fetch_item_props(key)
 
         def _remove_item(self, key):
@@ -4805,6 +5156,7 @@ def run_bar_daemon():
                         )
                     except GLib.Error:
                         pass
+                self._persist_sni_cache()
                 GLib.idle_add(self.app._rebuild_tray)
 
         def _fetch_item_props(self, key):
@@ -4834,6 +5186,7 @@ def run_bar_daemon():
                     cur["tooltip"] = str(tt[2] or tt[3] if len(tt) > 3 else tt[2] or cur["title"])
                 else:
                     cur["tooltip"] = cur["title"]
+                self._dedupe_tray_items()
                 self.app._rebuild_tray()
 
             self.conn.call(
@@ -4848,6 +5201,34 @@ def run_bar_daemon():
                 None,
                 _done,
             )
+
+
+        def _dedupe_tray_items(self):
+            """Drop the same app recovered under both a unique name and a well-known name."""
+            seen = []
+            drop = []
+            for key, info in list(self.state.items.items()):
+                owner = info.get("owner") or info.get("sender") or ""
+                item_id = str(info.get("id") or "")
+                path = info.get("path")
+                dup = False
+                for prev in seen:
+                    prev_owner = prev.get("owner") or prev.get("sender") or ""
+                    if not owner or owner != prev_owner:
+                        if not (owner and prev.get("service") == owner):
+                            if not (prev_owner and info.get("service") == prev_owner):
+                                continue
+                    if prev.get("path") == path or (
+                        item_id and str(prev.get("id") or "") == item_id
+                    ):
+                        dup = True
+                        break
+                if dup:
+                    drop.append(key)
+                else:
+                    seen.append(info)
+            for key in drop:
+                self._remove_item(key)
 
         def activate_item(self, info, method, x, y):
             if not self.conn:
