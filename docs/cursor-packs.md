@@ -91,6 +91,29 @@ picture's own colors, see [`cursor.json`](#cursorjson).
   Click its name in the list.
 - **The pack list has no effect.** Check that **Use demiarch-cursor** is on.
 
+### Why some apps show a different pointer
+
+Most windows on the desktop use the pointer that demiArch draws, so a new
+cursor pack shows up there right away. Some apps draw the pointer
+themselves instead. Steam, some web browsers and other apps built with web
+technology, apps installed as Flatpaks, and many games can do this.
+
+These apps look up a standard cursor theme when they start, and they do not
+read cursor packs. So they can show a pointer that looks different from
+your pack, and an app that was already open can keep showing the pointer it
+loaded when it started.
+
+The simple fix:
+
+- **Close the app completely and open it again.** This is usually enough.
+- **If it still shows the old pointer, log out and log back in.** Some
+  cursor settings are only read when you log in.
+- **Many games draw their own pointer inside the game.** Restarting will
+  not make those games use your cursor pack or the system cursor.
+
+The technical details are in
+[Apps that draw their own pointer](#apps-that-draw-their-own-pointer).
+
 ---
 
 ## Technical Reference
@@ -419,6 +442,87 @@ Install and validation refuse:
 - a manifest image name that is not a `.png` file inside the pack
 - a symlinked `~/.config`, `~/.config/demiarch`, or packs folder
 
+### Apps that draw their own pointer
+
+demiarch-cursor draws the pointer for windows that ask the compositor for a
+cursor shape. Some apps load a cursor theme themselves and draw the pointer
+on their own. Those apps use an Xcursor theme, not demiarch-cursor packs.
+
+#### Steam and other XWayland apps
+
+Steam's interface and other apps that run through XWayland read an Xcursor
+theme when they start. They look for it through:
+
+- the `XCURSOR_THEME` and `XCURSOR_SIZE` environment variables
+- `~/.icons/default/index.theme`, whose `Inherits` line names the default
+  theme
+- the theme's cursor files in `~/.local/share/icons/<theme>/cursors/`,
+  `~/.icons/<theme>/cursors/`, or a system icon folder such as
+  `/usr/share/icons/<theme>/cursors/`
+
+They do not load demiarch-cursor PNG packs. They also cannot load a
+Hyprcursor-only theme, which stores its files in `hyprcursors/` instead of
+`cursors/`.
+
+Which theme they get depends on the cursor settings:
+
+- While **Use demiarch-cursor** is on and no cursor theme has been chosen,
+  demiArch points these apps at the generated `demiarch` Xcursor theme in
+  `~/.local/share/icons/demiarch`, when that theme is installed. It is built
+  from the built-in demiarch-cursor shapes and the matugen palette, and it
+  does not include pack images, so these apps show the built-in shapes even
+  while a pack is selected.
+- A cursor theme chosen in **Settings -> Cursor** is used instead.
+- When demiarch-cursor is off and no theme was chosen, the theme is
+  `Adwaita`.
+
+Cursor settings writes the theme and size for apps in several places:
+
+| Location | What is written |
+| --- | --- |
+| `~/.config/environment.d/90-demiarch-cursor.conf` | `XCURSOR_THEME`, `HYPRCURSOR_THEME`, `XCURSOR_SIZE`, `HYPRCURSOR_SIZE` |
+| GTK 3 and GTK 4 `settings.ini` | `gtk-cursor-theme-name`, `gtk-cursor-theme-size` |
+| `~/.icons/default/index.theme` | `Inherits=<theme>` |
+| gsettings `org.gnome.desktop.interface` | `cursor-theme`, `cursor-size` |
+
+Hyprland itself sets `XCURSOR_THEME`, `HYPRCURSOR_THEME`,
+`XCURSOR_SIZE`, and `HYPRCURSOR_SIZE` for the programs it starts, from
+`visuals.lua` and the generated `hyprland-settings.lua`.
+
+An app that is already running keeps the cursor it loaded when it started.
+Restart the app to load the current theme. `environment.d` is read when the
+user session starts, so log out and back in when a program was started with
+the environment from login.
+
+#### Electron, Chromium, and Qt apps
+
+Electron and Chromium apps, and Qt apps, read the cursor theme and size from
+`XCURSOR_THEME` and `XCURSOR_SIZE`, and from the GTK cursor settings, when
+they start. They keep that choice for as long as they run. Restart the app
+after changing the cursor theme or size. If the app was started with the
+environment from login, log out and back in so it starts with the updated
+values from `environment.d`.
+
+Like XWayland apps, they do not use cursor pack PNGs.
+
+#### Flatpak apps
+
+A Flatpak app runs in a sandbox. To use a cursor theme installed for the
+user, it needs read access to the folders where user themes are stored:
+`~/.local/share/icons` (the `xdg-data/icons` folder) and `~/.icons`. If
+the sandbox cannot read those folders, the app can only use a theme that is
+available inside the sandbox, which can look like a default pointer.
+demiArch does not change Flatpak permissions. After giving a Flatpak app
+read access to those folders, restart the app.
+
+#### Games and custom pointers
+
+Some games and apps draw the pointer themselves as part of their own
+picture, instead of asking the system for a cursor. Those pointers ignore
+the system cursor theme, Hyprcursor themes, and demiarch-cursor packs.
+Restarting the app or logging in again does not change a pointer that the
+game draws itself.
+
 ### Troubleshooting
 
 | Symptom | Cause and fix |
@@ -430,3 +534,4 @@ Install and validation refuse:
 | The pack is installed but the pointer did not change | Installing does not select a pack. Select it in **Settings -> Cursor** or with `cursor.sh pack select NAME`. |
 | Selecting a pack has no visible effect | **Use demiarch-cursor** is off. Turn it on. |
 | `source contains more than one pack` | The archive or folder holds several packs. Install each pack folder separately. |
+| Steam or another app still shows the old or default pointer | The app draws its own cursor from the Xcursor theme and does not use cursor packs, or it was started before the change. Restart the app, then log out and back in if it still shows the old pointer. See [Apps that draw their own pointer](#apps-that-draw-their-own-pointer). A Flatpak app may be unable to read `~/.local/share/icons` or `~/.icons`. A game that draws its own pointer will not use the system cursor. |
