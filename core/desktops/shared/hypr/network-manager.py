@@ -771,7 +771,7 @@ class NetworkManagerWindow:
 
     # ------------------------------------------------------------------ rendering
     def render(self, state):
-        with dg.preserve_scroll(dg.scrolled_ancestor(self.body)):
+        with self.dg.preserve_scroll(self.dg.scrolled_ancestor(self.body)):
             for child in list(self.body.get_children()):
                 self.body.remove(child)
 

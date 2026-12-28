@@ -544,7 +544,7 @@ class CalendarPanel:
         return True
 
     def _on_destroy(self, *_args):
-        Gtk.main_quit()
+        self.Gtk.main_quit()
 
     def show(self):
         self.win.show_all()

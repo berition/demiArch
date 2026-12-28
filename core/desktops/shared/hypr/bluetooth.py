@@ -253,7 +253,7 @@ class BluetoothWindow:
         self._run_async("Scanning for devices…" if scan else "Refreshing Bluetooth…", work, done)
 
     def render(self, state):
-        with dg.preserve_scroll(dg.scrolled_ancestor(self.body)):
+        with self.dg.preserve_scroll(self.dg.scrolled_ancestor(self.body)):
             for child in list(self.body.get_children()):
                 self.body.remove(child)
             adapter = state["adapter"]
