@@ -897,6 +897,60 @@ def _tooltip_border_css(settings, selectors):
     return "".join(selector + body for selector in selectors).rstrip("\n")
 
 
+# GTK3 places a GtkTooltipWindow's child GtkBox 6px inside the window edge whatever the
+# window border width (measured under Xvfb with GTK 3.24), so the child needs this margin to
+# sit directly against the outer ring.
+TOOLTIP_CHILD_INSET_PX = 6.0
+
+
+def _css_px(value):
+    value = float(value)
+    if abs(value - round(value)) < 1e-9:
+        return str(int(round(value)))
+    return ("%.2f" % value).rstrip("0").rstrip(".")
+
+
+def bar_tooltip_outer_ring_css(cfg, settings):
+    """Secondary outer black ring for bar tooltips, matching the bar's outer ring (#582).
+
+    The ring is the border of the tooltip window (tooltip / tooltip.background), with the
+    outer corner radius grown by the ring width so it stays concentric with the primary
+    border. The primary border, background and content move to the tooltip's child box
+    (tooltip > box). Returns "" when the outer ring is off or has zero width, which keeps
+    the single primary border on the tooltip window.
+    """
+    cfg = cfg or {}
+    if not bool(cfg.get("outer_border_ring", True)):
+        return ""
+    ring = outer_ring_width(cfg)
+    if ring <= 0:
+        return ""
+    radius = max(0.0, float(settings["rounding"]))
+    outer_radius = radius + ring if radius > 0 else 0.0
+    red, green, blue, alpha = OUTER_RING_COLOR
+    color = "rgba(%d, %d, %d, %s)" % (
+        round(red * 255),
+        round(green * 255),
+        round(blue * 255),
+        ("%.3f" % alpha).rstrip("0").rstrip("."),
+    )
+    inner = _tooltip_border_css(settings, ("tooltip > box", "tooltip.background > box"))
+    margin = ring - TOOLTIP_CHILD_INSET_PX
+    return (
+        "\ntooltip,\ntooltip.background {\n"
+        "  background-color: transparent;\n"
+        "  border: " + _css_px(ring) + "px solid " + color + ";\n"
+        "  border-radius: " + _css_px(outer_radius) + "px;\n"
+        "  padding: 0;\n"
+        "}\n\n"
+        + inner + "\n"
+        "\ntooltip > box,\ntooltip.background > box {\n"
+        "  background-color: @container;\n"
+        "  margin: " + _css_px(margin) + "px;\n"
+        "}\n"
+    )
+
+
 def build_bar_css(palette, cfg=None):
     """Generate GTK3 CSS matching Waybar styling with concentric inner card corners."""
     p = dict(DEFAULT_PALETTE)
@@ -906,6 +960,7 @@ def build_bar_css(palette, cfg=None):
     ws_group_pad = workspace_group_padding(cfg)
     tooltip_settings = bar_tooltip_border_settings(cfg)
     tooltip_borders = _tooltip_border_css(tooltip_settings, ("tooltip", "tooltip.background"))
+    tooltip_borders += bar_tooltip_outer_ring_css(cfg, tooltip_settings)
     preview_borders = _tooltip_border_css(tooltip_settings, ("window.demiarch-preview-window",))
     return f"""
 @define-color surface {p['surface']};
