@@ -19,6 +19,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import textwrap
 import time
 import unittest
 
@@ -1142,6 +1143,171 @@ class CatcherBelowBar555(unittest.TestCase):
         block = lua.split("M.BOTTOM_INPUT_NAMESPACES = {")[1].split("}")[0]
         self.assertNotIn("catcher", block)
 
+
+
+# ───────────────────────────────────────────── SIGUSR1 delivery (#565) ──
+
+DAEMON_CHILD = textwrap.dedent(
+    """
+    import importlib.util, json, os, sys
+    hypr, log = sys.argv[1], sys.argv[2]
+    sys.path.insert(0, hypr)
+    import gi
+    gi.require_version("Gtk", "3.0")
+    from gi.repository import GLib, Gtk
+    if os.environ.get("DCM_HIDE_UNIX_SIGNAL_ADD") == "1":
+        # Behave like a PyGObject/GLib combination without GLib.unix_signal_add.
+        import builtins
+        real_hasattr = hasattr
+        builtins.hasattr = lambda o, n: (
+            False if (n == "unix_signal_add" and o is GLib) else real_hasattr(o, n)
+        )
+    spec = importlib.util.spec_from_file_location(
+        "dcm", os.path.join(hypr, "desktop-context-menu.py"))
+    dcm = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(dcm)
+    import demiarch_gtk as dg
+    # gtk-layer-shell is not supported on X11/Xvfb; let the daemon run anyway.
+    ls = dg._layer_shell()
+    ls.is_supported = lambda: True
+    for name in ("init_for_window", "set_layer", "set_anchor", "set_exclusive_zone",
+                 "set_keyboard_mode", "set_namespace", "set_monitor"):
+        if hasattr(ls, name):
+            setattr(ls, name, lambda *a, **k: None)
+    orig_open = dcm.DesktopMenu.open_menu
+
+    def spy(self, monitor, x, y):
+        with open(log, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps([x, y]) + chr(10))
+        return orig_open(self, monitor, x, y)
+
+    dcm.DesktopMenu.open_menu = spy
+    sys.exit(dcm.run_daemon())
+    """
+)
+
+HELPER_CHILD = textwrap.dedent(
+    """
+    import os, signal, sys
+    sys.path.insert(0, sys.argv[1])
+    import gi
+    gi.require_version("Gtk", "3.0")
+    from gi.repository import GLib, Gtk
+    import demiarch_gtk as dg
+    hits = []
+
+    def on_usr2():
+        hits.append(1)
+        print("hit", len(hits), flush=True)
+        return True  # a GLib-style return value must not reschedule the callback
+
+    dg.install_shutdown_signals(quit_loop=True)
+    print("watch", dg.install_glib_signal(signal.SIGUSR2, on_usr2), flush=True)
+    Gtk.main()
+    """
+)
+
+
+def wait_until(predicate, timeout=5.0):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        time.sleep(0.05)
+    return predicate()
+
+
+def catches_sigusr1(pid):
+    """True once pid has a handler installed for SIGUSR1 (SigCgt bit)."""
+    try:
+        status = Path(f"/proc/{pid}/status").read_text(encoding="utf-8")
+    except OSError:
+        return False
+    for line in status.splitlines():
+        if line.startswith("SigCgt:"):
+            return bool(int(line.split()[1], 16) & (1 << (signal.SIGUSR1 - 1)))
+    return False
+
+
+@unittest.skipUnless(os.environ.get("DISPLAY"), "needs a display")
+class Sigusr1Delivery565(unittest.TestCase):
+    def run_daemon(self, hide_unix_signal_add):
+        log = os.path.join(_TMP, f"opens-{int(hide_unix_signal_add)}.log")
+        env = dict(os.environ)
+        env["DCM_HIDE_UNIX_SIGNAL_ADD"] = "1" if hide_unix_signal_add else "0"
+        proc = subprocess.Popen(
+            [sys.executable, "-c", DAEMON_CHILD, HYPR, log], env=env,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        self.addCleanup(self.stop, proc)
+        self.assertTrue(wait_until(dcm.daemon_running), "daemon did not start")
+        # The lock is taken before SIGUSR1 is registered; wait until the daemon catches it.
+        self.assertTrue(wait_until(lambda: catches_sigusr1(proc.pid)), "SIGUSR1 not registered")
+        return proc, log
+
+    def stop(self, proc):
+        if proc.poll() is None:
+            proc.send_signal(signal.SIGTERM)
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=5)
+
+    def check_repeated_sigusr1(self, hide_unix_signal_add):
+        proc, log = self.run_daemon(hide_unix_signal_add)
+        request = dcm.open_request_path()
+        for i in range(3):
+            Path(request).write_text(f"{100 + i} {200 + i}\n", encoding="utf-8")
+            os.kill(proc.pid, signal.SIGUSR1)
+            self.assertTrue(
+                wait_until(lambda: not os.path.exists(request)),
+                f"SIGUSR1 #{i + 1}: open-request file was not consumed",
+            )
+            self.assertTrue(
+                wait_until(
+                    lambda: os.path.exists(log)
+                    and len(Path(log).read_text().splitlines()) == i + 1
+                ),
+                f"SIGUSR1 #{i + 1}: menu was not opened",
+            )
+        time.sleep(0.5)
+        opens = [json.loads(line) for line in Path(log).read_text().splitlines()]
+        self.assertEqual(opens, [[100.0, 200.0], [101.0, 201.0], [102.0, 202.0]])
+        self.assertIsNone(proc.poll(), "daemon exited")
+
+    def test_repeated_sigusr1_opens_menu_at_requested_position(self):
+        self.check_repeated_sigusr1(False)
+
+    def test_repeated_sigusr1_without_glib_unix_signal_add(self):
+        self.check_repeated_sigusr1(True)
+
+    def test_daemon_registers_sigusr1_without_glib_signal_apis(self):
+        src = read(SCRIPT)
+        self.assertIn("dg.install_glib_signal(signal.SIGUSR1, on_usr1)", src)
+        code = "\n".join(
+            line for line in src.splitlines() if not line.lstrip().startswith("#")
+        )
+        self.assertNotIn("unix_signal_add", code)
+        self.assertNotIn("GLibUnix", code)
+
+    def test_shared_helper_delivers_repeated_signals_once_each(self):
+        proc = subprocess.Popen(
+            [sys.executable, "-c", HELPER_CHILD, HYPR],
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
+        )
+        self.addCleanup(self.stop, proc)
+        self.assertEqual(proc.stdout.readline().strip().split()[0], "watch")
+        for i in range(3):
+            proc.send_signal(signal.SIGUSR2)
+            self.assertEqual(proc.stdout.readline().strip(), f"hit {i + 1}")
+        time.sleep(0.4)
+        self.assertIsNone(proc.poll())
+        proc.send_signal(signal.SIGTERM)
+        proc.wait(timeout=5)
+        rest = proc.stdout.read()
+        proc.stdout.close()
+        self.assertNotIn("hit 4", rest)
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

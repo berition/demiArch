@@ -534,8 +534,8 @@ def main():
         open_window(0, layer_shell=False)
     pulse_source_id = GLib.timeout_add(PULSE_MS, pulse_tick)
     dots_source_id = GLib.timeout_add(DOTS_MS, dots_tick)
-    GLib.unix_signal_add(GLib.PRIORITY_HIGH, signal.SIGUSR1, leave)
     # SIGTERM/SIGINT fade out and exit promptly even when the main thread is blocked (#561).
+    _dg = None
     try:
         _here = os.path.dirname(os.path.realpath(__file__))
         if _here not in sys.path:
@@ -543,8 +543,15 @@ def main():
         import demiarch_gtk as _dg
         _dg.install_shutdown_signals(on_shutdown=leave, quit_loop=False)
     except Exception:
+        _dg = None
         GLib.unix_signal_add(GLib.PRIORITY_HIGH, signal.SIGTERM, leave)
         GLib.unix_signal_add(GLib.PRIORITY_HIGH, signal.SIGINT, leave)
+    # SIGUSR1 ends the overlay. A self-pipe watch delivers it without GLib.unix_signal_add(),
+    # which is missing on some PyGObject/GLib combinations (#565).
+    if _dg is not None and hasattr(_dg, "install_glib_signal"):
+        _dg.install_glib_signal(signal.SIGUSR1, leave)
+    else:
+        signal.signal(signal.SIGUSR1, lambda *_: GLib.idle_add(lambda: leave() and False))
     GLib.timeout_add(HARD_TIMEOUT_MS, leave)
     if PARENT is not None:
         GLib.timeout_add(500, parent_gone)

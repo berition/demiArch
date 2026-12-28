@@ -1315,8 +1315,19 @@ def _show_popup(slot_index, items, meta, bus):
     win.show_all()
     gtk_menu.popup_at_widget(win, Gdk.Gravity.SOUTH_WEST, Gdk.Gravity.NORTH_WEST, None)
     # Another click (same slot: close; other slot: replace) ends this popup via SIGTERM.
-    from gi.repository import GLib
-    GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGTERM, lambda *_a: Gtk.main_quit() or False)
+    # Close on SIGTERM without GLib.unix_signal_add(), which is missing on some
+    # PyGObject/GLib combinations (#565).
+    try:
+        _hypr = os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "hypr")
+        _hypr = os.path.normpath(_hypr)
+        if _hypr not in sys.path:
+            sys.path.insert(0, _hypr)
+        import demiarch_gtk as _dg
+        _dg.install_shutdown_signals(
+            on_shutdown=Gtk.main_quit, signals=(signal.SIGTERM,), quit_loop=False
+        )
+    except Exception:
+        signal.signal(signal.SIGTERM, lambda *_a: Gtk.main_quit())
     Gtk.main()
     return 0
 
