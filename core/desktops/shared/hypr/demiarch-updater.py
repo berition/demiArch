@@ -3502,6 +3502,13 @@ def main(argv=None):
 
     app = UpdaterWindow(preview_state=args.preview_state, anchor=args.anchor)
     app.show()
+    # SIGTERM/SIGINT exit promptly even when the main thread is blocked, for example
+    # while a Reboot or Log out command is running (#561).
+    try:
+        import demiarch_gtk as _dg
+        _dg.install_shutdown_signals()
+    except Exception:
+        pass
     app.Gtk.main()
     return 0
 

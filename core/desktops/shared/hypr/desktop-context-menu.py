@@ -882,14 +882,6 @@ def run_daemon():
         Gtk.main_quit()
         return False
 
-    sig_add = getattr(GLib, "unix_signal_add", None)
-    try:
-        import gi
-        gi.require_version("GLibUnix", "2.0")
-        from gi.repository import GLibUnix
-        sig_add = GLibUnix.signal_add
-    except (ImportError, ValueError):
-        pass
     def on_usr1(*_):
         # desktop-context-menu-trigger.lua (#548) wrote the pointer position and signaled.
         try:
@@ -899,13 +891,19 @@ def run_daemon():
                   file=sys.stderr)
         return True
 
-    if sig_add is not None:
-        for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
-            sig_add(GLib.PRIORITY_HIGH, sig, on_stop)
-        sig_add(GLib.PRIORITY_HIGH, signal.SIGUSR1, on_usr1)
+    # SIGTERM/SIGINT/SIGHUP stop the daemon even when the main thread is blocked (#561).
+    import demiarch_gtk as dg
+
+    dg.install_shutdown_signals(
+        on_shutdown=on_stop,
+        signals=(signal.SIGTERM, signal.SIGINT, signal.SIGHUP),
+        quit_loop=False,
+    )
+    # GLib.unix_signal_add wakes the loop for SIGUSR1; GLibUnix.signal_add is not
+    # introspectable on every PyGObject version.
+    if hasattr(GLib, "unix_signal_add"):
+        GLib.unix_signal_add(GLib.PRIORITY_HIGH, signal.SIGUSR1, on_usr1)
     else:
-        for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
-            signal.signal(sig, lambda *_: GLib.idle_add(Gtk.main_quit))
         signal.signal(signal.SIGUSR1, lambda *_: GLib.idle_add(on_usr1))
 
     try:

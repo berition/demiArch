@@ -1785,11 +1785,11 @@ def cmd_daemon():
         _sig_add = _GLibUnix.signal_add
     except Exception:
         _sig_add = getattr(GLib, "unix_signal_add", None)
-    if _sig_add is not None:
-        for _sig in (signal.SIGTERM, signal.SIGINT):
-            _sig_add(GLib.PRIORITY_HIGH, _sig, _on_shutdown_signal)
-        if hasattr(signal, "SIGUSR2"):
-            _sig_add(GLib.PRIORITY_DEFAULT, signal.SIGUSR2, _on_reload_signal)
+    # SIGTERM/SIGINT exit promptly even when the main thread is blocked (#561).
+    import demiarch_gtk as _dg
+    _dg.install_shutdown_signals(on_shutdown=_on_shutdown_signal, quit_loop=False)
+    if _sig_add is not None and hasattr(signal, "SIGUSR2"):
+        _sig_add(GLib.PRIORITY_DEFAULT, signal.SIGUSR2, _on_reload_signal)
 
     try:
         Gtk.main()
@@ -1945,12 +1945,9 @@ def cmd_run(args):
             _sig_add = _GLibUnix.signal_add
         except Exception:
             _sig_add = getattr(GLib, "unix_signal_add", None)
-        if _sig_add is not None:
-            for _sig in (signal.SIGTERM, signal.SIGINT):
-                _sig_add(GLib.PRIORITY_HIGH, _sig, _on_signal)
-        else:
-            signal.signal(signal.SIGTERM, _on_signal)
-            signal.signal(signal.SIGINT, _on_signal)
+        # SIGTERM/SIGINT exit promptly even when the main thread is blocked (#561).
+        import demiarch_gtk as _dg
+        _dg.install_shutdown_signals(on_shutdown=_on_signal, quit_loop=False)
         win.show_all()
         Gtk.main()
     finally:

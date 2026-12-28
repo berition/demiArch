@@ -1990,8 +1990,9 @@ class LauncherDaemon:
             self._bind_socket(GLib)
             write_pidfile(daemon_pidfile())
 
-            _install_unix_signal(GLib, signal.SIGTERM, self.shutdown)
-            _install_unix_signal(GLib, signal.SIGINT, self.shutdown)
+            # SIGTERM/SIGINT exit promptly even when the main thread is blocked (#561).
+            import demiarch_gtk as _dg
+            _dg.install_shutdown_signals(on_shutdown=self.shutdown, quit_loop=False)
             _install_unix_signal(GLib, signal.SIGUSR1, self._on_sigusr1)
             _install_unix_signal(GLib, signal.SIGUSR2, self._on_sigusr2)
 
@@ -2078,8 +2079,9 @@ def main(argv=None):
         GLib.idle_add(win.dismiss)
         return False
 
-    _install_unix_signal(GLib, signal.SIGTERM, _handle_term)
-    _install_unix_signal(GLib, signal.SIGINT, _handle_term)
+    # SIGTERM/SIGINT exit promptly even when the main thread is blocked (#561).
+    import demiarch_gtk as _dg
+    _dg.install_shutdown_signals(on_shutdown=win.dismiss, quit_loop=True)
 
     win.show_all()
     try:

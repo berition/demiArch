@@ -1417,3 +1417,118 @@ def scrolled_ancestor(widget):
             return parent
         parent = parent.get_parent()
     return None
+
+
+# ───────────────────────────────────────────── SIGTERM / SIGINT shutdown (#561) ──
+
+def install_shutdown_signals(
+    on_shutdown=None, grace_seconds=1.5, signals=None, quit_loop=True
+):
+    """Exit promptly on SIGTERM/SIGINT, idle in Gtk.main() or with the main thread blocked.
+
+    A caught SIGTERM must never leave a GTK3 process alive until systemd's 90 s stop timeout
+    (#561). Two cases matter:
+    - Idle in Gtk.main(): PyGObject wakes the loop when a signal arrives, so a Python
+      signal handler runs and can shut down gracefully.
+    - Main thread blocked outside the loop (subprocess, D-Bus, Wayland, sleep): neither a
+      handler that only calls Gtk.main_quit() nor GLib.unix_signal_add() ends the process,
+      because both need the loop (or the blocking call) to finish first.
+
+    The handler writes the signal number to a non-blocking pipe and then runs the graceful
+    shutdown: on_shutdown, and Gtk.main_quit() when quit_loop is true. A daemon watcher thread
+    reads the pipe and waits grace_seconds for the graceful shutdown to start. If it
+    starts, the watcher allows a bounded extra time for it to finish. If the process is still
+    alive after that, or the graceful shutdown never started because the main thread is
+    blocked, the watcher calls os._exit(128 + signum).
+
+    signal.set_wakeup_fd() is not used: PyGObject installs its own wakeup fd while a GLib loop
+    runs and would replace it. Other signals (SIGUSR1, SIGUSR2, SIGHUP, realtime signals) keep
+    their own handlers and never reach this pipe.
+
+    Returns the watcher thread, or None when the handlers could not be installed.
+    """
+    import signal as _signal
+    import threading as _threading
+    import time as _time
+
+    if signals is None:
+        signals = (_signal.SIGTERM, _signal.SIGINT)
+    signals = tuple(int(s) for s in signals)
+    try:
+        read_fd, write_fd = os.pipe()
+    except OSError:
+        return None
+    os.set_blocking(read_fd, False)
+    os.set_blocking(write_fd, False)
+    try:
+        os.set_inheritable(read_fd, False)
+        os.set_inheritable(write_fd, False)
+    except (AttributeError, OSError):
+        pass
+
+    def _graceful():
+        started.set()
+        try:
+            if on_shutdown is not None:
+                on_shutdown()
+            if quit_loop and Gtk.main_level() > 0:
+                Gtk.main_quit()
+        except Exception:
+            pass
+        return False
+
+    def _notify(signum, _frame):
+        # Arm the forced-exit fallback first, so a graceful shutdown that blocks cannot
+        # keep the process alive.
+        try:
+            os.write(write_fd, bytes([int(signum) & 0xFF]))
+        except OSError:
+            pass
+        # Run the graceful shutdown here, as the previous handlers did, so it also happens
+        # when the caller invokes the handler directly and when no loop iteration follows.
+        _graceful()
+
+    installed = False
+    for sig in signals:
+        try:
+            _signal.signal(sig, _notify)
+            installed = True
+        except (OSError, ValueError):
+            pass
+    if not installed:
+        os.close(read_fd)
+        os.close(write_fd)
+        return None
+
+    started = _threading.Event()
+
+    def _watch():
+        import select as _select
+
+        signum = None
+        while signum is None:
+            try:
+                ready, _, _ = _select.select([read_fd], [], [], None)
+            except (InterruptedError, OSError):
+                continue
+            if not ready:
+                continue
+            try:
+                data = os.read(read_fd, 64)
+            except BlockingIOError:
+                continue
+            except OSError:
+                return
+            for byte in data:
+                if byte in signals:
+                    signum = byte
+                    break
+        grace = max(0.0, float(grace_seconds))
+        if started.wait(grace):
+            # Graceful shutdown began on the main loop; give it a bounded time to finish.
+            _time.sleep(max(grace, 3.0))
+        os._exit(128 + int(signum))
+
+    watcher = _threading.Thread(target=_watch, name="demiarch-shutdown", daemon=True)
+    watcher.start()
+    return watcher

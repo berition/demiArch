@@ -5898,8 +5898,13 @@ def run_bar_daemon():
             unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGUSR1, self._on_toggle_signal)
             unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGUSR2, self._on_reload_signal)
             unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGHUP, self._on_reload_signal)
-            unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGTERM, self._on_quit_signal)
-            unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGINT, self._on_quit_signal)
+            # SIGTERM/SIGINT exit promptly even when the main thread is blocked (#561).
+            dg = _import_demiarch_gtk()
+            if dg is not None and hasattr(dg, "install_shutdown_signals"):
+                dg.install_shutdown_signals(on_shutdown=self._on_quit_signal, quit_loop=False)
+            else:
+                unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGTERM, self._on_quit_signal)
+                unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGINT, self._on_quit_signal)
             # GLib.unix_signal_add rejects SIGRTMIN+8/9/10; use RealtimeSignalBridge + IO watch.
             self._rt_bridge.register(SIG_UPDATES, self._on_updates_signal)
             self._rt_bridge.register(SIG_MODE, self._on_mode_signal)

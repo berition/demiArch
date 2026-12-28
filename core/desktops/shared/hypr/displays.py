@@ -2856,8 +2856,13 @@ def run_gui():
                 pass
         Gtk.main_quit()
 
-    signal.signal(signal.SIGTERM, _on_quit_signal)
-    signal.signal(signal.SIGINT, _on_quit_signal)
+    # SIGTERM exits promptly even when the main thread is blocked; the unconfirmed-preview
+    # revert still runs first when the main loop can run it (#561).
+    dg.install_shutdown_signals(
+        on_shutdown=lambda: _on_quit_signal(None, None),
+        grace_seconds=2.0,
+        quit_loop=False,
+    )
     Gtk.main()
     return 0
 

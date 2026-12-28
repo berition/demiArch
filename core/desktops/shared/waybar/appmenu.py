@@ -1020,8 +1020,17 @@ def run_daemon():
         daemon.stop()
         loop.quit()
 
-    signal.signal(signal.SIGTERM, _quit)
-    signal.signal(signal.SIGINT, _quit)
+    # SIGTERM/SIGINT exit promptly even when the main thread is blocked (#561).
+    try:
+        _hypr = os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "hypr")
+        _hypr = os.path.normpath(_hypr)
+        if _hypr not in sys.path:
+            sys.path.insert(0, _hypr)
+        import demiarch_gtk as _dg
+        _dg.install_shutdown_signals(on_shutdown=_quit, quit_loop=False)
+    except Exception:
+        signal.signal(signal.SIGTERM, _quit)
+        signal.signal(signal.SIGINT, _quit)
     daemon.start()
     try:
         loop.run()
