@@ -48,9 +48,16 @@ if loaded("plugin.demiarch_cursor.enabled") then
     enabled = true,
     size = 0,
     morph_ms = 330,
-    morph_style = "parametric",
     fps = 60,
   } } })
+  -- morph_style was added after the other demiarch-cursor keys. After an update, the
+  -- previous demiarch-cursor.so can stay loaded until the next login, and it does not
+  -- register morph_style, so setting it then is an unknown config key.
+  if loaded("plugin.demiarch_cursor.morph_style") then
+    hl.config({ plugin = { demiarch_cursor = {
+      morph_style = "parametric",
+    } } })
+  end
 end
 
 -- demiarch-minimize: forwards a Wayland app's own minimize button (xdg_toplevel.set_minimized)

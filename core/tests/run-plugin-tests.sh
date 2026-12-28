@@ -690,6 +690,61 @@ cursor_plugin_default_morph_ms_330() {
 
 check "demiarch-cursor: default morph_ms is 330 in plugins.lua and the plugin (#503)" cursor_plugin_default_morph_ms_330
 
+# morph_style (#551) is newer than the other demiarch-cursor keys. Run plugins.lua with a mock
+# hl where the older plugin is loaded (enabled exists, morph_style does not) and check that
+# morph_style is not set, while the other cursor defaults still are.
+cursor_plugin_guards_morph_style() {
+  local file=$repo/desktops/shared/hypr/plugins.lua
+  command -v lua >/dev/null || return 1
+  grep -q 'loaded("plugin.demiarch_cursor.morph_style")' "$file" || return 1
+  lua - "$file" <<'LUA'
+local path = arg[1]
+local function run(keys)
+  local set = {}
+  for _, k in ipairs(keys) do set[k] = true end
+  local calls = {}
+  hl = {
+    get_config = function(k) if set[k] then return true end return nil end,
+    config = function(tbl) calls[#calls + 1] = tbl end,
+    curve = function() end,
+    animation = function() end,
+    plugin = {},
+  }
+  assert(loadfile(path))()
+  return calls
+end
+local function cursor_values(calls)
+  local values = {}
+  for _, c in ipairs(calls) do
+    local cur = c.plugin and c.plugin.demiarch_cursor
+    if cur then for k, v in pairs(cur) do values[k] = v end end
+  end
+  return values
+end
+
+local old = cursor_values(run({
+  "plugin.demiarch_cursor.enabled",
+  "plugin.demiarch_cursor.size",
+  "plugin.demiarch_cursor.morph_ms",
+  "plugin.demiarch_cursor.fps",
+}))
+assert(old.morph_style == nil, "morph_style set while the older plugin is loaded")
+assert(old.enabled == true and old.size == 0 and old.morph_ms == 330 and old.fps == 60,
+  "older plugin lost the other cursor defaults")
+
+local new = cursor_values(run({
+  "plugin.demiarch_cursor.enabled",
+  "plugin.demiarch_cursor.morph_style",
+}))
+assert(new.morph_style == "parametric", "morph_style default missing for the current plugin")
+
+local none = cursor_values(run({}))
+assert(next(none) == nil, "cursor settings applied while the plugin is not loaded")
+LUA
+}
+
+check "demiarch-cursor: plugins.lua sets morph_style only when the loaded plugin registers it (#551)" cursor_plugin_guards_morph_style
+
 echo
 echo "$passed passed, $failed failed"
 [[ $failed -eq 0 ]]

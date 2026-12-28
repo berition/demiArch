@@ -602,7 +602,7 @@ def morph_style_checks(env):
     lua = env.lua()
     check("#551: set morph-style blend saves plugin:demiarch_cursor:morph_style and writes guarded Lua",
           res.returncode == 0 and env.overrides().get(key) == "blend"
-          and 'hl.get_config("plugin.demiarch_cursor.enabled") ~= nil' in lua and 'morph_style = "blend"' in lua,
+          and 'hl.get_config("plugin.demiarch_cursor.morph_style") ~= nil' in lua and 'morph_style = "blend"' in lua,
           res.stdout + res.stderr + lua)
     if shutil.which("luac"):
         parsed = subprocess.run(["luac", "-p", env.lua_path], capture_output=True, text=True)
@@ -654,6 +654,67 @@ def morph_style_checks(env):
     main_cpp = open(os.path.join(HYPR_DIR, "plugins", "demiarch-cursor", "src", "main.cpp"), encoding="utf-8").read()
     check("#551: the plugin registers morph_style with default parametric",
           '"plugin:demiarch_cursor:morph_style"' in main_cpp and 'std::string{"parametric"}' in main_cpp)
+    morph_style_old_plugin_checks(env)
+
+
+def morph_style_old_plugin_checks(env):
+    # Upgrade: an older demiarch-cursor.so still loaded after an update registers enabled but not morph_style.
+    if not shutil.which("lua"):
+        return
+    user_settings = os.path.join(HYPR_DIR, "user-settings.lua")
+    harness = '''
+local calls = {}
+local known = {}
+for _, k in ipairs(arg) do known[k] = true end
+hl = {
+  config = function(tbl) calls[#calls + 1] = tbl end,
+  get_config = function(k) if known[k] then return true end return nil end,
+  env = function() end,
+}
+dofile(os.getenv("USER_SETTINGS_LUA"))
+local style, morph = nil, nil
+for _, c in ipairs(calls) do
+  local cur = c.plugin and c.plugin.demiarch_cursor
+  if cur and cur.morph_style ~= nil then style = cur.morph_style end
+  if cur and cur.morph_ms ~= nil then morph = cur.morph_ms end
+end
+print("style=" .. tostring(style) .. " morph_ms=" .. tostring(morph))
+'''
+
+    def run_user_settings(*keys):
+        run_env = dict(env.env(), USER_SETTINGS_LUA=user_settings)
+        res = subprocess.run(["lua", "-", *keys], input=harness, env=run_env, capture_output=True, text=True, timeout=10)
+        return res.returncode, res.stdout.strip(), res.stderr.strip()
+
+    env.run("set", "morph-style", "blend")
+    env.run("set", "morph", "400")
+    lua = env.lua()
+    old_lua = lua.replace(
+        'hl.get_config("plugin.demiarch_cursor.morph_style") ~= nil',
+        'hl.get_config("plugin.demiarch_cursor.enabled") ~= nil',
+    )
+    check("#551: saved morph_style override is guarded on morph_style itself, not only on enabled",
+          'if hl.get_config("plugin.demiarch_cursor.morph_style") ~= nil then' in lua
+          and 'if hl.get_config("plugin.demiarch_cursor.enabled") ~= nil then' in lua,
+          lua)
+
+    rc, out, err = run_user_settings("plugin.demiarch_cursor.enabled")
+    check("#551: generated Lua skips a saved morph_style while an older plugin (enabled, no morph_style) is loaded",
+          rc == 0 and out == "style=nil morph_ms=400", out + err)
+    rc, out, err = run_user_settings("plugin.demiarch_cursor.enabled", "plugin.demiarch_cursor.morph_style")
+    check("#551: generated Lua applies a saved morph_style when the loaded plugin registers it",
+          rc == 0 and out == "style=blend morph_ms=400", out + err)
+
+    with open(env.lua_path, "w", encoding="utf-8") as fh:
+        fh.write(old_lua)
+    rc, out, err = run_user_settings("plugin.demiarch_cursor.enabled")
+    check("#551: user-settings.lua drops a morph_style block saved with the older enabled guard while an older plugin is loaded",
+          rc == 0 and out == "style=nil morph_ms=400", out + err)
+    rc, out, err = run_user_settings("plugin.demiarch_cursor.enabled", "plugin.demiarch_cursor.morph_style")
+    check("#551: user-settings.lua keeps a morph_style block saved with the older enabled guard when the plugin registers it",
+          rc == 0 and out == "style=blend morph_ms=400", out + err)
+    env.run("reset", "morph-style")
+    env.run("reset", "morph")
 
 
 def morph_style_gui_check(win, cards, Gtk):
