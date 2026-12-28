@@ -237,7 +237,7 @@ def _monitor_geometry(window, Gdk):
     return (g.x, g.y, g.width, g.height)
 
 
-def track(window, anchor, widget=None, enabled=True):
+def track(window, anchor, widget=None, enabled=True, offset=(0, 0)):
     """Report window's covered rectangle while it is mapped.
 
     anchor: the corner the panel sits in (compass or top-left style names). A callable is
@@ -246,6 +246,8 @@ def track(window, anchor, widget=None, enabled=True):
     calendar). Its allocation, relative to the window, is reported instead.
     enabled: False when the window is not a layer surface placed at anchor (fallbacks).
     A callable is read each time.
+    offset: (dx, dy) added to the anchored rectangle, for a floating window placed a
+    little away from its anchor, such as the calendar card below the top bar (#536).
     Never raises: a panel must open normally even when reporting fails.
     """
     try:
@@ -285,6 +287,11 @@ def track(window, anchor, widget=None, enabled=True):
                 if w <= 1 or h <= 1:
                     return False
                 rect = anchored_rect(a, w, h, monitor)
+                try:
+                    dx, dy = offset() if callable(offset) else offset
+                except Exception:  # noqa: BLE001
+                    dx, dy = 0, 0
+                rect = (rect[0] + int(dx), rect[1] + int(dy), rect[2], rect[3])
             if getattr(window, "_demiarch_clearance_last", None) != (rect, monitor):
                 window._demiarch_clearance_last = (rect, monitor)
                 write_report(window, rect, monitor)

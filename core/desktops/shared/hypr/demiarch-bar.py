@@ -199,6 +199,9 @@ MAX_TITLE_LEN = 60
 MAX_TASKBAR_TITLE_LEN = 24
 MAX_APPMENU_SLOTS = 8
 TASKBAR_IGNORE_CLASSES = frozenset({"wofi", "rofi"})
+# Floating bar popups (Sound, Bluetooth, Network, Calendar) are classed
+# org.demiarch.panel.<anchor> and stay out of the taskbar (#536).
+TASKBAR_POPUP_CLASS_PREFIX = "org.demiarch.panel"
 
 NAMESPACE_TOP = "demiarch-bar-top"
 NAMESPACE_BOTTOM = "demiarch-bar-bottom"
@@ -1669,12 +1672,26 @@ def bar_panel_is_open(layers, namespaces=BAR_PANEL_NAMESPACES):
     return bool(collect_layer_namespaces(layers) & set(namespaces))
 
 
+def bar_popup_window_is_open(clients):
+    """True when a floating bar popup window (Sound, Bluetooth, Network, Calendar) is mapped."""
+    for c in clients or ():
+        if isinstance(c, dict) and c.get("mapped", True) and is_bar_popup_class(c.get("class")):
+            return True
+    return False
+
+
 def read_bar_panel_open():
-    """Query Hyprland layers; failures count as no panel open."""
+    """Query Hyprland layers and clients; failures count as no panel open.
+
+    Bar menus, the launcher, the updater and swaync are layer surfaces. The Sound,
+    Bluetooth, Network and Calendar popups are floating windows (#536), so mapped
+    clients with their popup class count as an open panel too.
+    """
     data = hyprctl_json(["layers"], timeout=1.0)
-    if data is None:
-        return False
-    return bar_panel_is_open(data)
+    if data is not None and bar_panel_is_open(data):
+        return True
+    clients = hyprctl_json(["clients"], timeout=1.0)
+    return bar_popup_window_is_open(clients)
 
 
 class AutoHideEdge:
@@ -1768,6 +1785,12 @@ def is_window_minimized(client):
     )
 
 
+def is_bar_popup_class(cls):
+    """True for a floating bar popup class: org.demiarch.panel or org.demiarch.panel.<name>."""
+    cls = (cls or "").strip().lower()
+    return cls == TASKBAR_POPUP_CLASS_PREFIX or cls.startswith(TASKBAR_POPUP_CLASS_PREFIX + ".")
+
+
 def filter_taskbar_clients(clients, ignore_classes=TASKBAR_IGNORE_CLASSES):
     """Filter Hyprland clients -j entries down to taskbar-eligible windows."""
     result = []
@@ -1777,7 +1800,7 @@ def filter_taskbar_clients(clients, ignore_classes=TASKBAR_IGNORE_CLASSES):
         if not c.get("mapped", True):
             continue
         cls = (c.get("class") or "").strip().lower()
-        if cls in ignore_classes:
+        if cls in ignore_classes or is_bar_popup_class(cls):
             continue
         addr = c.get("address")
         if not addr:
