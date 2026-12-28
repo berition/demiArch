@@ -1763,6 +1763,7 @@ def show_identify_overlays(plan, standalone=True):
     dg.add_extra_css(extra_displays_css(pal))
 
     display = Gdk.Display.get_default()
+    screen = Gdk.Screen.get_default()
     gdk_monitors = []
     if display is not None:
         for i in range(display.get_n_monitors()):
