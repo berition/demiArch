@@ -617,6 +617,58 @@ check("menu already open passes", M.decide(snap(400, 1000, { tiled }, { backdrop
 
 check("missing cursor passes", M.decide({ monitor = mon1 }), "pass")
 
+-- Hyprland 0.57.2 object shapes: monitors, windows, workspaces and layer surfaces are
+-- userdata with an __index metamethod (objects/LuaMonitor.cpp, LuaWindow.cpp,
+-- LuaWorkspace.cpp, LuaLayerSurface.cpp); lists, win.at, win.size and the cursor
+-- position are plain tables.
+local function ud(fields)
+  local u = io.tmpfile()
+  debug.setmetatable(u, { __index = fields })
+  return u
+end
+local umon1 = ud({ name = "DP-1", x = 0, y = 0, width = 3840, height = 2160,
+                   scale = 1, active_workspace = ud({ id = 1, name = "1" }) })
+local function uwin(t)
+  local w = { mapped = true, hidden = false, pinned = false, fullscreen = 0,
+              monitor = ud({ name = "DP-1" }), workspace = ud({ id = 1, name = "1" }),
+              tags = {}, title = "", xwayland = false }
+  for k, v in pairs(t) do w[k] = v end
+  return ud(w)
+end
+local function usnap(x, y, windows, layers, extra)
+  local s = { cursor = { x = x, y = y }, monitor = umon1, windows = windows or {},
+              layers = layers or {}, border_size = 3, hyprbars = true }
+  for k, v in pairs(extra or {}) do s[k] = v end
+  return s
+end
+check("userdata monitor is an object", M.is_object(umon1), true)
+check("userdata: empty workspace opens", M.decide(usnap(1900, 1000)), "open")
+local utiled = uwin({ at = { x = 1160, y = 60 }, size = { x = 1520, y = 2080 } })
+check("userdata: 4:3 left margin opens", M.decide(usnap(400, 1000, { utiled })), "open")
+check("userdata: 4:3 right margin opens", M.decide(usnap(3400, 1000, { utiled })), "open")
+check("userdata: inside tiled window passes", M.decide(usnap(1900, 1000, { utiled })), "pass")
+check("userdata: titlebar passes", M.decide(usnap(1900, 60 - 3 - 14, { utiled })), "pass")
+local umin = uwin({ at = { x = 0, y = 0 }, size = { x = 3840, y = 2160 },
+                    tags = { "demiarch-minimized*" } })
+check("userdata: minimized window ignored", M.decide(usnap(1900, 1000, { umin })), "open")
+local uother = uwin({ at = { x = 0, y = 0 }, size = { x = 3840, y = 2160 },
+                      workspace = ud({ id = 2, name = "2" }) })
+check("userdata: other workspace ignored", M.decide(usnap(1900, 1000, { uother })), "open")
+local umon2 = ud({ name = "DP-2", x = 3840, y = 0, width = 1920, height = 1080,
+                   active_workspace = ud({ id = 3, name = "3" }) })
+local us = usnap(5300, 500, { utiled, uwin({ at = { x = 4200, y = 200 }, size = { x = 800, y = 600 },
+                                             monitor = ud({ name = "DP-2" }),
+                                             workspace = ud({ id = 3, name = "3" }) }) })
+us.monitor = umon2
+check("userdata: second monitor beside window opens", M.decide(us), "open")
+local ubar = ud({ namespace = "demiarch-bar-top", layer = 1, x = 20, y = 8, w = 300, h = 36,
+                  mapped = true, monitor = ud({ name = "DP-1" }) })
+check("userdata: bar pill passes", M.decide(usnap(100, 20, {}, { ubar })), "pass")
+local utop = ud({ namespace = "some-panel", layer = 2, x = 100, y = 100, w = 400, h = 300,
+                  mapped = true, monitor = ud({ name = "DP-1" }) })
+check("userdata: TOP layer passes", M.decide(usnap(200, 200, {}, { utop })), "pass")
+check("userdata: outside TOP layer opens", M.decide(usnap(900, 200, {}, { utop })), "open")
+
 local rt = assert(os.getenv("XDG_RUNTIME_DIR"))
 local uid
 do
@@ -625,7 +677,8 @@ do
   f:close()
 end
 check("no daemon pid file: not sent", tostring(M.request_open(1, 2, "DP-1")), "false")
-local child = io.popen("sleep 30 & echo $!")
+-- Ignore SIGUSR1 so the stand-in daemon survives the first signal.
+local child = io.popen([[sh -c 'trap "" USR1; sleep 30 & echo $!; wait' &]])
 local pid = tonumber(child:read("*l"))
 child:close()
 local pf = io.open(string.format("%s/demiarch-desktop-menu.%s.pid", rt, uid), "w")
@@ -636,6 +689,36 @@ local of = io.open(string.format("%s/demiarch-desktop-menu.%s.open", rt, uid))
 local content = of and of:read("*a") or ""
 if of then of:close() end
 check("coordinate file content", content, "4400 1400 DP-2\n")
+
+-- Live path: snapshot() through hl.* returning Hyprland 0.57.2 shapes, then the bind
+-- callback. hl.get_config accepts "general:border_size" and "general.border_size"
+-- (LuaBindingsConfigRules.cpp hlGetConfig replaces ':' with '.').
+local config_keys = {}
+_G.hl = {
+  get_cursor_pos = function() return { x = 400, y = 1000 } end,
+  get_monitor_at_cursor = function() return umon1 end,
+  get_windows = function() return { utiled } end,
+  get_layers = function() return { ubar } end,
+  get_config = function(key)
+    config_keys[#config_keys + 1] = key
+    if key == "general:border_size" or key == "general.border_size" then return 3 end
+    return nil, "unknown config key"
+  end,
+}
+local snap_ok, live = pcall(function() return M.decide(M.snapshot()) end)
+check("live snapshot with userdata decides", snap_ok and live, "open")
+local click = M.on_right_click()
+check("live right-click beside 4:3 window signals daemon", tostring(click.pass_event), "false")
+local of2 = io.open(string.format("%s/demiarch-desktop-menu.%s.open", rt, uid))
+local content2 = of2 and of2:read("*a") or ""
+if of2 then of2:close() end
+check("live right-click writes pointer position", content2, "400 1000 DP-1\n")
+hl.get_cursor_pos = function() return { x = 1900, y = 1000 } end
+local click_in = M.on_right_click()
+check("live right-click inside window passes", tostring(click_in.pass_event), "true")
+hl.get_cursor_pos = function() return { x = 100, y = 20 } end
+local click_bar = M.on_right_click()
+check("live right-click on bar pill passes", tostring(click_bar.pass_event), "true")
 os.execute("kill " .. pid .. " 2>/dev/null")
 
 print(string.format("LUA %d checks, %d failed", count, fails))
@@ -724,11 +807,20 @@ class GtkHighlight547(unittest.TestCase):
         self.pump()
         return handled
 
-    def hover(self, index, motion=True):
-        row = self.rows()[index]
+    def hover(self, index, motion=True, target=None):
+        # Real pointer events go to the GdkWindow under the pointer. Gtk.ListBoxRow has
+        # none (GTK3 NO_WINDOW), so deliver them to the ListBox, as GTK does.
+        if target is None:
+            target = self.app.menu_box
         kind = self.Gdk.EventType.MOTION_NOTIFY if motion else self.Gdk.EventType.ENTER_NOTIFY
-        row.emit("motion-notify-event" if motion else "enter-notify-event", self.Gdk.Event.new(kind))
+        ev = self.Gdk.Event.new(kind)
+        alloc = self.rows()[index].get_allocation()
+        ev.x, ev.y = alloc.x + alloc.width / 2, alloc.y + alloc.height / 2
+        self._seq = getattr(self, "_seq", 0) + 1
+        ev.x_root, ev.y_root = 100 + self._seq * 7, 200 + self._seq * 5
+        target.emit("motion-notify-event" if motion else "enter-notify-event", ev)
         self.pump()
+        return ev
 
     def test_initial_open_has_no_highlight(self):
         win = self.app.open_menu(self.monitor, 50, 50)
@@ -816,6 +908,57 @@ class GtkHighlight547(unittest.TestCase):
         box.emit("row-activated", self.rows()[0])
         self.assertEqual(self.launched, ["Wallpaper"])
         self.assertIsNone(self.app.menu)
+
+    def test_pointer_events_reach_windowed_widgets_not_rows(self):
+        win = self.app.open_menu(self.monitor, 50, 50)
+        self.pump()
+        self.assertFalse(self.rows()[0].get_has_window(), "Gtk.ListBoxRow is NO_WINDOW")
+        self.assertTrue(self.app.menu_box.get_has_window())
+        self.assertTrue(win.get_has_window())
+        for target in (self.app.menu_box, win):
+            mask = target.get_events()
+            self.assertTrue(mask & self.Gdk.EventMask.POINTER_MOTION_MASK)
+            self.assertTrue(mask & self.Gdk.EventMask.ENTER_NOTIFY_MASK)
+
+    def test_list_motion_after_keyboard_nav_returns_to_hover(self):
+        self.app.open_menu(self.monitor, 50, 50)
+        self.pump()
+        self.key(self.Gdk.KEY_Down)
+        self.assertEqual(self.state(), (True, [0], 0))
+        self.hover(2, target=self.app.menu_box)
+        self.assertEqual(self.state(), (False, [], 0))
+
+    def test_list_enter_after_keyboard_nav_returns_to_hover(self):
+        self.app.open_menu(self.monitor, 50, 50)
+        self.pump()
+        self.key(self.Gdk.KEY_Down)
+        self.key(self.Gdk.KEY_Down)
+        self.assertEqual(self.state(), (True, [1], 0))
+        self.hover(3, motion=False, target=self.app.menu_box)
+        self.assertEqual(self.state(), (False, [], 0))
+
+    def test_window_motion_after_keyboard_nav_returns_to_hover(self):
+        win = self.app.open_menu(self.monitor, 50, 50)
+        self.pump()
+        self.key(self.Gdk.KEY_Up)
+        self.assertEqual(self.state(), (True, [3], 0))
+        self.hover(0, target=win)
+        self.assertEqual(self.state(), (False, [], 0))
+        # Keyboard navigation still works afterwards.
+        self.key(self.Gdk.KEY_Down)
+        self.assertEqual(self.state(), (True, [0], 0))
+
+    def test_motion_at_unchanged_position_keeps_keyboard_highlight(self):
+        self.app.open_menu(self.monitor, 50, 50)
+        self.pump()
+        ev = self.hover(1)
+        self.key(self.Gdk.KEY_Down)
+        self.assertEqual(self.state(), (True, [0], 0))
+        again = self.Gdk.Event.new(self.Gdk.EventType.MOTION_NOTIFY)
+        again.x_root, again.y_root = ev.x_root, ev.y_root
+        self.app.menu_box.emit("motion-notify-event", again)
+        self.pump()
+        self.assertEqual(self.state(), (True, [0], 0))
 
     def test_reopen_resets_highlight(self):
         self.app.open_menu(self.monitor, 50, 50)
@@ -932,6 +1075,19 @@ class Wiring548(unittest.TestCase):
         self.assertIn('pcall(require, "desktop-context-menu-trigger")', text)
         self.assertLess(text.index('require, "desktop-context-menu-trigger"'),
                         text.index('hl.on("hyprland.start"'))
+
+    def test_main_config_puts_hypr_dir_on_package_path(self):
+        # Hyprland 0.57.2 resolves require("name") against package.path, which starts
+        # with <main config dir>/?.lua (ConfigManager.cpp reinitLuaState). hyprland.lua
+        # also adds ~/.config/hypr/?.lua itself before it requires autostart.
+        text = read(os.path.join(HYPR, "hyprland.lua"))
+        self.assertIn('package.path = home .. "/.config/hypr/?.lua;" .. package.path', text)
+        self.assertLess(text.index("package.path ="), text.index('require("autostart")'))
+
+    def test_trigger_accepts_userdata_objects(self):
+        lua = read(LUA_TRIGGER)
+        self.assertNotIn('type(mon) ~= "table"', lua)
+        self.assertIn('return t == "table" or t == "userdata"', lua)
 
     def test_profiles_link_trigger(self):
         for mode in ("floating", "tiling"):

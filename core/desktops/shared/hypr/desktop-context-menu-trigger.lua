@@ -47,6 +47,16 @@ local function inside(x, y, rx, ry, rw, rh)
   return x >= rx and y >= ry and x < rx + rw and y < ry + rh
 end
 
+-- Hyprland 0.57.2 hands monitors, windows, workspaces and layer surfaces to Lua as
+-- userdata with an __index metamethod (HL.Monitor, HL.Window, HL.Workspace,
+-- HL.LayerSurface), not as plain tables. Only lists, win.at, win.size and the cursor
+-- position are tables. Accept both so field reads work on the real objects.
+local function is_object(v)
+  local t = type(v)
+  return t == "table" or t == "userdata"
+end
+M.is_object = is_object
+
 local function has_tag(win, tag)
   local tags = win.tags
   if type(tags) ~= "table" then return false end
@@ -137,7 +147,7 @@ end
 -- Returns "open" when the pointer is on visible, unobstructed empty desktop, else "pass".
 function M.decide(s)
   local cur, mon = s.cursor, s.monitor
-  if type(cur) ~= "table" or type(mon) ~= "table" then return "pass" end
+  if not is_object(cur) or not is_object(mon) then return "pass" end
   local x, y = tonumber(cur.x), tonumber(cur.y)
   if x == nil or y == nil then return "pass" end
 
