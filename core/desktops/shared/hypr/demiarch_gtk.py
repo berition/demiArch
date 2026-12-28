@@ -208,10 +208,26 @@ window.demiarch-panel, .demiarch-panel {{
 }}
 .demiarch-panel switch:checked {{ background-color: {primary}; }}
 .demiarch-panel switch slider {{ background-color: {text}; border-radius: 12px; }}
-/* Floating corner popups (#536): Hyprland draws the border, rounding and shadow. */
 .demiarch-panel-frame {{
   background-color: {surface};
-  border-width: 0;
+  border-style: solid;
+  border-color: alpha({primary}, 0.55);
+}}
+.demiarch-panel-frame.southeast {{
+  border-radius: 7px 0 0 0;
+  border-width: 3px 0 0 3px;
+}}
+.demiarch-panel-frame.southwest {{
+  border-radius: 0 7px 0 0;
+  border-width: 3px 3px 0 0;
+}}
+.demiarch-panel-frame.northeast {{
+  border-radius: 0 0 0 7px;
+  border-width: 0 0 3px 3px;
+}}
+.demiarch-panel-frame.northwest {{
+  border-radius: 0 0 7px 0;
+  border-width: 0 3px 3px 0;
 }}
 .demiarch-panel scrolledwindow, .demiarch-panel viewport {{ background-color: transparent; }}
 .demiarch-panel scale trough {{
@@ -236,6 +252,8 @@ window.demiarch-calendar-overlay {{
 .demiarch-calendar {{
   background-color: {surface};
   color: {text};
+  border: 3px solid {primary};
+  border-radius: 7px;
   padding: 12px 14px 14px 14px;
   font-family: "Maple Mono NF", "Noto Sans", sans-serif;
   font-style: italic;
@@ -681,7 +699,7 @@ def secure_runtime_dir(environ=None):
 _clearance_module = None
 
 
-def track_panel_clearance(window, anchor, widget=None, enabled=True, offset=(0, 0)):
+def track_panel_clearance(window, anchor, widget=None, enabled=True):
     """Report a panel's covered rectangle so notifications move clear of it (#384).
 
     Loads notification-clearance.py next to this file once and calls its track(). Does
@@ -704,8 +722,7 @@ def track_panel_clearance(window, anchor, widget=None, enabled=True, offset=(0, 
                 loader.exec_module(module)
                 _clearance_module = module
         if _clearance_module:
-            _clearance_module.track(window, anchor, widget=widget, enabled=enabled,
-                                    offset=offset)
+            _clearance_module.track(window, anchor, widget=widget, enabled=enabled)
     except Exception:  # noqa: BLE001 - clearance is best effort
         pass
 
@@ -819,59 +836,36 @@ class _PanelBackdrop:
         self.windows = []
 
 
-PANEL_CORNER_GAP = 8  # px between a floating corner popup and the monitor edges (#536)
-
-
-def panel_window_class(anchor):
-    """WM class / Wayland app id of a corner popup opened at anchor (#536).
-
-    rules.lua matches "org.demiarch.panel.<anchor>" to float, pin and place the popup in
-    that corner, and demiarch-bar keeps every org.demiarch.panel* class out of the taskbar.
-    """
-    anchor = anchor if anchor in ANCHORS and anchor != "center" else "southeast"
-    return f"{PANEL_CLASS}.{anchor}"
-
-
-def set_window_class(wm_class):
-    """Set the Wayland app id (GLib prgname) and the X11 WM_CLASS for windows mapped next."""
-    GLib.set_prgname(wm_class)
-    Gdk.set_program_class(wm_class)
-
-
 class CornerPanelWindow(Gtk.Window):
-    """A bar popup opened as a normal floating window in a screen corner (#536).
+    """A bar panel flush in a screen corner, with the edge-anchored pill look.
 
-    Opened with --anchor from a bar button. The window class is org.demiarch.panel.<anchor>,
-    so the Hyprland rules in rules.lua float and pin it, place it in that corner and leave it
-    at its own size. It is an ordinary window afterwards, so it can be dragged, and it gets
-    Hyprland's own border, rounding, shadow and wobble instead of a CSS border.
-    It closes when it loses focus or on Esc. Call set_hold_open(True) while a step needs
-    typing so a stray focus change does not discard what was entered.
+    Opened with --anchor from a Waybar button. A quick view closes on a click outside or
+    Esc. Call set_hold_open(True) while a step needs typing so a stray click does not
+    discard what was entered.
     """
 
     def __init__(self, title, width=420, height=560, subtitle=None,
                  anchor="southeast", app_id="panel"):
         super().__init__(title=title)
         self.hold_open = False
-        self.anchor = anchor if anchor in ANCHORS and anchor != "center" else "southeast"
+        self.anchor = anchor if anchor in ANCHORS else "southeast"
         self.app_id = app_id
-        self.window_class = panel_window_class(self.anchor)
-        # Before the window is realized, so Hyprland sees this class when it maps.
-        set_window_class(self.window_class)
         self.set_default_size(width, height)
         self._panel_width = width
         self._fit_pending = False
         self._fitting = False
         self._fitted_height = None
         self._watched_scrolls = set()
-        # The scrolled body asks for only its minimum height, so without an explicit
-        # request the panel collapses to a short strip (#225). Keep the width request, and
-        # set the height request from the content in _fit_height: compact when the content
-        # is short, growing up to the active monitor's available height, then scrolling
-        # (#247).
+        # gtk-layer-shell sizes the layer surface from the window's allocation, which
+        # follows the size request rather than set_default_size. The scrolled body asks
+        # for only its minimum height, so without an explicit request the anchored panel
+        # collapses to a short strip (#225). Keep the width request, and set the height
+        # request from the content in _fit_height: compact when the content is short,
+        # growing up to the active monitor's available height, then scrolling (#247).
         self.set_size_request(width, -1)
         self.set_decorated(False)
         style(self, "demiarch-panel", "demiarch-settings")
+        self._backdrop = None
         self._placed = False
 
         header = Gtk.HeaderBar(title=title, show_close_button=True)
@@ -904,18 +898,9 @@ class CornerPanelWindow(Gtk.Window):
         # gtk-layer-shell requires init before the window is realized.
         self._place()
         # Notifications in the same corner move clear of this panel while it is open (#384).
-        track_panel_clearance(self, lambda: self.anchor, offset=self._clearance_offset)
-
-    def _clearance_offset(self):
-        """Shift from the flush anchor to the floating popup, PANEL_CORNER_GAP inside (#536)."""
-        gap = PANEL_CORNER_GAP
-        edges = self.anchor
-        dx = gap if "west" in edges else (-gap if "east" in edges else 0)
-        dy = gap if "north" in edges else (-gap if "south" in edges else 0)
-        return dx, dy
+        track_panel_clearance(self, lambda: self.anchor)
 
     def _show_descendants(self, widget):
-
         """Show every child without mapping the panel itself."""
         if isinstance(widget, Gtk.Container):
             for child in widget.get_children():
@@ -1051,6 +1036,11 @@ class CornerPanelWindow(Gtk.Window):
     def set_hold_open(self, hold):
         """Keep the panel open while a typing step is showing."""
         self.hold_open = bool(hold)
+        if self._backdrop is not None:
+            if self.hold_open:
+                self._backdrop.hide()
+            else:
+                self._backdrop.show()
 
     def on_key_press(self, _widget, event):
         if event.keyval == Gdk.KEY_Escape:
@@ -1087,11 +1077,20 @@ class CornerPanelWindow(Gtk.Window):
             self._fit_height()
         super().show_all()
         self._place()
+        if self._backdrop is None:
+            self._backdrop = _PanelBackdrop(self._outside_click)
+        if not self.hold_open:
+            self._backdrop.show()
+
+    def _outside_click(self):
+        if self.hold_open:
+            return
+        self.close()
 
     def _on_focus_out(self, *_):
         if self.hold_open:
             return False
-        # A click elsewhere moves focus away, which closes the popup like a click outside.
+        # Layer-shell panels also close from the backdrop; this covers the fallback window.
         GLib.timeout_add(120, self._close_if_still_unfocused)
         return False
 
@@ -1103,39 +1102,52 @@ class CornerPanelWindow(Gtk.Window):
         return False
 
     def _place(self):
-        """Ask for the corner position; Hyprland's window rules place it on Wayland.
-
-        A Wayland client cannot position its own toplevel, so rules.lua ("bar-corner-panel")
-        moves the window to its corner by class. On X11 the request below is honoured.
-        """
         if self._placed:
             return
-        self._placed = True
-        display = Gdk.Display.get_default()
-        monitor, _ = _monitor_for_pointer()
-        if monitor is None and display is not None:
-            monitor = display.get_primary_monitor()
-        if monitor is None:
+        LayerShell = _layer_shell()
+        if LayerShell is not None and LayerShell.is_supported():
+            LayerShell.init_for_window(self)
+            LayerShell.set_namespace(self, PANEL_NAMESPACE)
+            LayerShell.set_layer(self, LayerShell.Layer.OVERLAY)
+            LayerShell.set_exclusive_zone(self, -1)
+            LayerShell.set_keyboard_mode(self, LayerShell.KeyboardMode.ON_DEMAND)
+            anchors = {
+                "southeast": (LayerShell.Edge.BOTTOM, LayerShell.Edge.RIGHT),
+                "southwest": (LayerShell.Edge.BOTTOM, LayerShell.Edge.LEFT),
+                "northeast": (LayerShell.Edge.TOP, LayerShell.Edge.RIGHT),
+                "northwest": (LayerShell.Edge.TOP, LayerShell.Edge.LEFT),
+                "south": (LayerShell.Edge.BOTTOM,),
+                "north": (LayerShell.Edge.TOP,),
+                "east": (LayerShell.Edge.RIGHT,),
+                "west": (LayerShell.Edge.LEFT,),
+            }
+            for edge in anchors.get(self.anchor, anchors["southeast"]):
+                LayerShell.set_anchor(self, edge, True)
+            monitor, _ = _monitor_for_pointer()
+            if monitor is not None:
+                LayerShell.set_monitor(self, monitor)
+            self._placed = True
             return
-        geom = monitor.get_geometry()
-        width, height = self.get_size()
-        gap = PANEL_CORNER_GAP
-        edges = self.anchor
-        if "west" in edges:
-            x = geom.x + gap
-        elif "east" in edges:
-            x = geom.x + geom.width - width - gap
-        else:
-            x = geom.x + (geom.width - width) // 2
-        if "north" in edges:
-            y = geom.y + gap
-        elif "south" in edges:
-            y = geom.y + geom.height - height - gap
-        else:
-            y = geom.y + (geom.height - height) // 2
-        self.move(x, y)
+        # Fallback when layer-shell is unavailable: a floating window in the corner.
+        self.set_type_hint(Gdk.WindowTypeHint.DIALOG)
+        display = Gdk.Display.get_default()
+        monitor = display.get_primary_monitor() if display is not None else None
+        if monitor is not None:
+            geom = monitor.get_geometry()
+            width, height = self.get_size()
+            x = geom.x + geom.width - width
+            y = geom.y + geom.height - height
+            if "west" in self.anchor or self.anchor == "west":
+                x = geom.x
+            if "north" in self.anchor or self.anchor == "north":
+                y = geom.y
+            self.move(x, y)
+        self._placed = True
 
     def _on_destroy(self, *_):
+        if self._backdrop is not None:
+            self._backdrop.destroy()
+            self._backdrop = None
         clear_panel_pid(self.app_id)
         Gtk.main_quit()
 

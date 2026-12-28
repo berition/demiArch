@@ -187,7 +187,7 @@ Gtk.main()
 if not result["ok"]:
     raise SystemExit(result["err"])
 PY'
-  check "focus-out closes the floating calendar window and Escape closes it" \
+  check "outside click closes the panel and inside click keeps it open" \
     'env -u LC_ALL -u LC_TIME LANG=en_GB.UTF-8 XDG_CONFIG_HOME='"$work"'/home/.config HOME='"$work"'/home xvfb-run -a python3 - "'"$panel"'" "'"$shared"'/hypr" <<"PY"
 import importlib.util, sys
 panel_path, hypr = sys.argv[1:3]
@@ -202,46 +202,46 @@ spec = importlib.util.spec_from_file_location("calendar_panel", panel_path)
 cp = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(cp)
 
-def pump(ms=300):
-    end = GLib.get_monotonic_time() + ms * 1000
-    while GLib.get_monotonic_time() < end:
-        while Gtk.events_pending():
-            Gtk.main_iteration_do(False)
+def pump():
+    while Gtk.events_pending():
+        Gtk.main_iteration()
+
+def send_click(widget, x, y):
+    event = Gdk.Event.new(Gdk.EventType.BUTTON_PRESS)
+    event.window = widget.get_window()
+    event.send_event = True
+    event.time = Gtk.get_current_event_time()
+    event.x = float(x)
+    event.y = float(y)
+    event.button = 1
+    Gtk.main_do_event(event)
+    pump()
 
 def open_panel():
     dg.init(cp.APP_CLASS)
     app = cp.CalendarPanel(dg, Gtk, GLib, Gdk)
-    app.closed = False
-    app.win.close = lambda: setattr(app, "closed", True)
+    app.win.set_default_size(640, 520)
     app.show()
     pump()
-    # The window is the card itself, not a fullscreen overlay (#536).
-    assert app.win.get_child() is app.panel
-    assert not hasattr(app, "overlay")
+    assert app.panel.get_visible_window() is False
+    assert app.panel.get_window() == app.overlay.get_window(), (
+        "panel EventBox has no Gdk window of its own")
     return app
 
-assert cp.APP_CLASS == "org.demiarch.panel.calendar", cp.APP_CLASS
-
-# Focus stays: the delayed check leaves the panel open.
-kept = open_panel()
-kept.win.has_toplevel_focus = lambda: True
-kept._on_focus_out()
+# Inside click: a point on the card must leave the panel open.
+inside = open_panel()
+alloc = inside.panel.get_allocation()
+ox, oy = inside.panel.translate_coordinates(inside.overlay, 0, 0)
+assert alloc.width > 0 and alloc.height > 0, (alloc.width, alloc.height)
+send_click(inside.overlay, ox + alloc.width / 2, oy + alloc.height / 2)
+assert inside.win.get_visible(), "inside click closed the panel"
+inside.win.hide()
 pump()
-assert not kept.closed, "focus-out closed the panel while it still had focus"
-pump()
 
-# Focus lost: the panel closes.
-lost = open_panel()
-lost.win.has_toplevel_focus = lambda: False
-lost._on_focus_out()
-pump()
-assert lost.closed, "focus-out left the panel open"
-
-esc = open_panel()
-class Key:
-    keyval = Gdk.KEY_Escape
-assert esc.on_key(esc.win, Key()) is True
-assert esc.closed, "Escape left the panel open"
+# Outside click: a point on the overlay beside the card must close the panel.
+outside = open_panel()
+send_click(outside.overlay, 4, 4)
+assert not outside.win.get_visible(), "outside click left the panel open"
 PY'
 else
   echo "note calendar: GTK3 or xvfb-run is missing; the live panel was not opened"
@@ -304,8 +304,75 @@ else
 fi
 
 if command -v xvfb-run >/dev/null && python3 -c 'import gi; gi.require_version("Gtk", "3.0")' 2>/dev/null; then
-  check "calendar is a floating card window, not a layer-shell overlay" \
-    '! grep -q "setup_layer_shell" '"$panel"' && ! grep -q "GtkLayerShell" '"$panel"' && grep -q "focus-out-event" '"$panel"' && grep -q "bar-calendar-popup" '"$shared"'/hypr/rules.lua'
+  check "startup outside click before the card is ready keeps the panel open, later outside click closes it" \
+    'env -u LC_ALL -u LC_TIME LANG=en_GB.UTF-8 XDG_CONFIG_HOME='"$work"'/home/.config HOME='"$work"'/home xvfb-run -a python3 - '"$panel"' '"$shared"'/hypr <<"PY"
+import importlib.util, sys
+panel_path, hypr = sys.argv[1:3]
+sys.path.insert(0, hypr)
+import demiarch_gtk as dg
+import gi
+gi.require_version("Gtk", "3.0")
+gi.require_version("Gdk", "3.0")
+from gi.repository import Gdk, GLib, Gtk
+
+spec = importlib.util.spec_from_file_location("calendar_panel", panel_path)
+cp = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(cp)
+
+class Ev:
+    def __init__(self, x, y):
+        self.x = float(x)
+        self.y = float(y)
+
+def pump():
+    while Gtk.events_pending():
+        Gtk.main_iteration()
+
+def send_click(widget, x, y):
+    event = Gdk.Event.new(Gdk.EventType.BUTTON_PRESS)
+    event.window = widget.get_window()
+    event.send_event = True
+    event.time = Gtk.get_current_event_time()
+    event.x = float(x)
+    event.y = float(y)
+    event.button = 1
+    Gtk.main_do_event(event)
+    pump()
+
+dg.init(cp.APP_CLASS)
+app = cp.CalendarPanel(dg, Gtk, GLib, Gdk)
+app.win.set_default_size(640, 520)
+
+# Before the window is mapped, an outside click must not dismiss the panel.
+assert app._outside_armed is False, "outside clicks must start disarmed"
+app.on_outside(app.overlay, Ev(4, 4))
+
+app.show()
+pump()
+# Mapped, but pretend the idle arm has not run yet: an outside click is ignored.
+app._outside_armed = False
+send_click(app.overlay, 4, 4)
+assert app.win.get_visible(), "outside click during startup closed the panel"
+
+# An unallocated card is treated as not ready even if armed.
+app._outside_armed = True
+real_alloc = app.panel.get_allocation
+class Zero:
+    width = 0
+    height = 0
+app.panel.get_allocation = lambda: Zero()
+app.on_outside(app.overlay, Ev(4, 4))
+assert app.win.get_visible(), "outside click before allocation closed the panel"
+app.panel.get_allocation = real_alloc
+
+# After startup settles, a real outside click still closes the panel.
+ctx = GLib.MainContext.default()
+for _ in range(50):
+    ctx.iteration(False)
+assert app._outside_armed, "outside clicks were not armed after map"
+send_click(app.overlay, 4, 4)
+assert not app.win.get_visible(), "outside click after startup left the panel open"
+PY'
 fi
 
 printf '\n%d passed, %d failed\n' "$passed" "$failed"
