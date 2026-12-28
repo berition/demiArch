@@ -30,6 +30,12 @@ dispatch() { hyprctl dispatch "$1" >/dev/null 2>&1 || true; }
 # set. Tiling leaves warps on so Super+H/J/K/L still move the cursor; Floating turns warps
 # off. Saving the pointer and putting it back after the click keeps the taskbar from
 # jumping the cursor in either mode, without changing those key binds.
+#
+# Only the immediate actions (focus and close) are wrapped here. Minimize and restore wait
+# for the magic-lamp animation, so saving the pointer before that animation and putting it
+# back afterwards would snap it to the click and discard any movement made while the
+# animation played (#539). Those calls pass --keep-cursor instead, and minimize.sh saves
+# and restores the pointer right around its own focus dispatch, after the animation.
 cursor_x=''
 cursor_y=''
 save_cursor() {
@@ -62,8 +68,8 @@ minimized() {
      " $tags " == *" demiarch-revealed "* ]]
 }
 
-minimize() { "$minimize_sh" minimize "$address"; }
-restore() { "$minimize_sh" restore "$address"; }
+minimize() { "$minimize_sh" --keep-cursor minimize "$address"; }
+restore() { "$minimize_sh" --keep-cursor restore "$address"; }
 
 toggle_minimize() {
   if minimized; then restore
@@ -71,10 +77,11 @@ toggle_minimize() {
   fi
 }
 
-save_cursor
-
 case $button in
-  2) dispatch "hl.dsp.window.close({ $sel })" ;;
+  2)
+    save_cursor
+    dispatch "hl.dsp.window.close({ $sel })"
+    restore_cursor ;;
   3) toggle_minimize ;;
   *)
     if minimized; then
@@ -82,8 +89,8 @@ case $button in
     elif [[ $active == "$address" ]]; then
       toggle_minimize
     else
+      save_cursor
       focus
+      restore_cursor
     fi ;;
 esac
-
-restore_cursor
