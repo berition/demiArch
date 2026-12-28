@@ -646,6 +646,7 @@ class SettingsWindow(Gtk.Window):
         root.pack_start(self.status_box, False, False, 0)
         self.connect("destroy", Gtk.main_quit)
         self.connect("key-press-event", self.on_key_press)
+        install_window_scroll_guards(self)
 
     def on_key_press(self, _widget, event):
         """Esc closes the window, like the other demiArch settings menus."""
@@ -890,6 +891,7 @@ class CornerPanelWindow(Gtk.Window):
 
         self.connect("destroy", self._on_destroy)
         self.connect("key-press-event", self.on_key_press)
+        install_window_scroll_guards(self)
         self.connect("focus-out-event", self._on_focus_out)
         self.connect("check-resize", self._on_check_resize)
         write_panel_pid(app_id)
@@ -1214,3 +1216,204 @@ def header_switch(label, callback, label_class=None):
     box.pack_start(lbl, False, False, 0)
     box.pack_start(switch, False, False, 0)
     return box, switch
+
+
+# ── Scroll position across control updates (#549) ───────────────────────────────────────
+#
+# Gtk.Viewport scrolls its focus adjustment whenever a descendant becomes the focus child.
+# A programmatic focus change (the inline password prompt in Login Screen grabs focus on an
+# entry at the top, a rebuilt row drops focus) therefore jumps the view, often back to the
+# top. Pointing the viewport's focus adjustments at private dummy adjustments stops that,
+# and keyboard focus movement (Tab, Shift+Tab, arrow keys) scrolls the focused widget into
+# view itself, so keyboard navigation still follows focus.
+#
+# Rebuilding the children of a scrolled area can also drop the scroll position to 0 when the
+# emptied content is laid out before the new rows are added. preserve_scroll() keeps the
+# saved position across that rebuild and the layout passes that follow it.
+
+_KEYBOARD_FOCUS_KEYS = None
+
+
+def _keyboard_focus_keys():
+    global _KEYBOARD_FOCUS_KEYS
+    if _KEYBOARD_FOCUS_KEYS is None:
+        _KEYBOARD_FOCUS_KEYS = {
+            Gdk.KEY_Tab, Gdk.KEY_ISO_Left_Tab, Gdk.KEY_KP_Tab,
+            Gdk.KEY_Up, Gdk.KEY_Down, Gdk.KEY_Left, Gdk.KEY_Right,
+            Gdk.KEY_KP_Up, Gdk.KEY_KP_Down, Gdk.KEY_KP_Left, Gdk.KEY_KP_Right,
+        }
+    return _KEYBOARD_FOCUS_KEYS
+
+
+def _dummy_adjustment():
+    return Gtk.Adjustment(value=0, lower=0, upper=1e9, step_increment=1,
+                          page_increment=10, page_size=1)
+
+
+def install_scroll_guard(scroll):
+    """Stop programmatic focus changes from scrolling a Gtk.ScrolledWindow.
+
+    Wheel, scrollbar, and keyboard scrolling are unchanged. Returns the scrolled window.
+    """
+    if getattr(scroll, "_demiarch_scroll_guard", False):
+        return scroll
+    child = scroll.get_child()
+    if not isinstance(child, Gtk.Viewport):
+        return scroll
+    scroll._demiarch_scroll_guard = True
+    # Keep references so the dummy adjustments live as long as the viewport.
+    scroll._demiarch_dummy_vadj = _dummy_adjustment()
+    scroll._demiarch_dummy_hadj = _dummy_adjustment()
+    child.set_focus_vadjustment(scroll._demiarch_dummy_vadj)
+    child.set_focus_hadjustment(scroll._demiarch_dummy_hadj)
+    return scroll
+
+
+def _scrolled_windows_in(widget, found):
+    if isinstance(widget, Gtk.ScrolledWindow):
+        found.append(widget)
+    if isinstance(widget, Gtk.Container):
+        for child in widget.get_children():
+            _scrolled_windows_in(child, found)
+    return found
+
+
+def _scroll_focus_into_view(window):
+    focus = window.get_focus()
+    if focus is None:
+        return False
+    for scroll in _scrolled_windows_in(window, []):
+        if not focus.is_ancestor(scroll):
+            continue
+        child = scroll.get_child()
+        content = child.get_child() if isinstance(child, Gtk.Viewport) else child
+        if content is None:
+            continue
+        pos = focus.translate_coordinates(content, 0, 0)
+        if not pos:
+            continue
+        alloc = focus.get_allocation()
+        x, y = pos
+        scroll.get_vadjustment().clamp_page(y, y + alloc.height)
+        scroll.get_hadjustment().clamp_page(x, x + alloc.width)
+    return False
+
+
+def install_window_scroll_guards(window):
+    """Guard every scrolled area in a settings window and keep keyboard focus in view."""
+    for scroll in _scrolled_windows_in(window, []):
+        install_scroll_guard(scroll)
+    if getattr(window, "_demiarch_scroll_keys", False):
+        return
+    window._demiarch_scroll_keys = True
+
+    def on_key(_widget, event):
+        if event.keyval in _keyboard_focus_keys():
+            GLib.idle_add(_scroll_focus_into_view, window)
+        return False
+
+    def on_map(_widget, _event):
+        for scroll in _scrolled_windows_in(window, []):
+            install_scroll_guard(scroll)
+        return False
+
+    window.connect("key-press-event", on_key)
+    window.connect("map-event", on_map)
+
+
+def _clamp_adjustment(adj, value):
+    lower = adj.get_lower()
+    upper = max(lower, adj.get_upper() - adj.get_page_size())
+    return min(max(value, lower), upper)
+
+
+class preserve_scroll:
+    """Keep a Gtk.ScrolledWindow's scroll position across a rebuild or refresh.
+
+    Usage:
+        with dg.preserve_scroll(scroll):
+            rebuild()
+
+    The position saved on entry is restored after the block and again on the following
+    layout passes, clamped to the valid range. A wheel, scrollbar, or button scroll by the
+    user during those passes ends the restore so it never fights the user.
+    """
+
+    def __init__(self, scroll):
+        self.scroll = scroll
+        self.saved_v = 0.0
+        self.saved_h = 0.0
+        self.active = False
+        self.handlers = []
+        self.user_moved = False
+
+    def __enter__(self):
+        if self.scroll is None:
+            return self
+        vadj = self.scroll.get_vadjustment()
+        hadj = self.scroll.get_hadjustment()
+        self.saved_v = vadj.get_value()
+        self.saved_h = hadj.get_value()
+        self.active = True
+        self.handlers.append((vadj, vadj.connect("value-changed", self._on_value_changed)))
+        self.handlers.append((vadj, vadj.connect("changed", self._on_changed)))
+        self.handlers.append((self.scroll, self.scroll.connect("scroll-event", self._on_user)))
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        if self.scroll is None or not self.active:
+            return False
+        self._restore()
+        GLib.idle_add(self._restore_idle)
+        GLib.timeout_add(50, self._finish)
+        return False
+
+    def _on_user(self, *_args):
+        self.user_moved = True
+        return False
+
+    def _on_value_changed(self, _adj):
+        if self.active and not self.user_moved:
+            self._restore()
+
+    def _on_changed(self, _adj):
+        if self.active and not self.user_moved:
+            self._restore()
+
+    def _restore(self):
+        if not self.active or self.user_moved or self.scroll is None:
+            return
+        vadj = self.scroll.get_vadjustment()
+        hadj = self.scroll.get_hadjustment()
+        target_v = _clamp_adjustment(vadj, self.saved_v)
+        target_h = _clamp_adjustment(hadj, self.saved_h)
+        if abs(vadj.get_value() - target_v) > 0.01:
+            vadj.set_value(target_v)
+        if abs(hadj.get_value() - target_h) > 0.01:
+            hadj.set_value(target_h)
+
+    def _restore_idle(self):
+        self._restore()
+        return False
+
+    def _finish(self):
+        self._restore()
+        self.active = False
+        for obj, hid in self.handlers:
+            try:
+                obj.disconnect(hid)
+            except Exception:
+                pass
+        self.handlers = []
+        return False
+
+
+
+def scrolled_ancestor(widget):
+    """The Gtk.ScrolledWindow that contains widget, or None."""
+    parent = widget.get_parent() if widget is not None else None
+    while parent is not None:
+        if isinstance(parent, Gtk.ScrolledWindow):
+            return parent
+        parent = parent.get_parent()
+    return None

@@ -474,6 +474,41 @@ class TestGui(Base):
         self.assertTrue(self.app.switches["blank_box"].get_active(), "cancel restores the switch")
         self.assertIsNone(self.app.askpass_wrapper)
 
+    def find_scroll(self):
+        found = []
+
+        def walk(widget):
+            if isinstance(widget, self.Gtk.ScrolledWindow):
+                found.append(widget)
+            if isinstance(widget, self.Gtk.Container):
+                for child in widget.get_children():
+                    walk(child)
+
+        walk(self.app.win)
+        return found[0]
+
+    def test_sudo_prompt_keeps_scroll_position(self):
+        """A toggle that needs sudo shows the password prompt without jumping to the top."""
+        self.need_password()
+        self.app.win.resize(640, 400)
+        self.pump(0.3)
+        scroll = self.find_scroll()
+        adj = scroll.get_vadjustment()
+        self.assertGreater(adj.get_upper() - adj.get_page_size(), 200)
+        target = min(700.0, adj.get_upper() - adj.get_page_size())
+        adj.set_value(target)
+        self.pump(0.2)
+        before = adj.get_value()
+        self.assertGreater(before, 100)
+        self.assertFalse(self.app.auth.is_ancestor(scroll))
+        self.app.switches["hide_borders"].set_active(True)
+        self.assertTrue(self.wait_for(lambda: self.app.auth.get_visible()), "inline prompt not shown")
+        self.pump(0.4)
+        self.assertTrue(self.app.auth.get_mapped())
+        self.assertTrue(self.app.auth_entry.has_focus() or self.app.win.get_focus() is self.app.auth_entry)
+        self.assertAlmostEqual(adj.get_value(), before, delta=2.0)
+        self.assertGreater(adj.get_value(), 100)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

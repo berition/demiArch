@@ -1006,82 +1006,84 @@ def run_gui():
             self.win.set_status(text, error=error)
 
         def refresh(self):
-            was = self.loading
-            self.loading = True
-            try:
-                state = read_state()
-                self.enabled_switch.set_active(state["enabled"])
-                self.size_spin.set_value(state["size"])
-                self.morph_spin.set_value(state["morph_ms"])
-                self.theme_size_spin.set_value(state["theme_size"])
-                for child in self.theme_list.get_children():
-                    self.theme_list.remove(child)
-                self.theme_rows = []
-                for theme in discover_themes():
+            with dg.preserve_scroll(dg.scrolled_ancestor(self.theme_list)):
+                was = self.loading
+                self.loading = True
+                try:
+                    state = read_state()
+                    self.enabled_switch.set_active(state["enabled"])
+                    self.size_spin.set_value(state["size"])
+                    self.morph_spin.set_value(state["morph_ms"])
+                    self.theme_size_spin.set_value(state["theme_size"])
+                    for child in self.theme_list.get_children():
+                        self.theme_list.remove(child)
+                    self.theme_rows = []
+                    for theme in discover_themes():
+                        row = Gtk.ListBoxRow()
+                        box = Gtk.Box(spacing=8)
+                        box.set_border_width(4)
+                        radio = Gtk.RadioButton.new_with_label_from_widget(
+                            self.theme_rows[0][1] if self.theme_rows else None, theme["name"]
+                        )
+                        radio.set_active(theme["name"] == state["theme"])
+                        radio.connect("toggled", self.on_theme, theme["name"])
+                        box.pack_start(radio, True, True, 0)
+                        badge = Gtk.Label(label=", ".join(theme["kinds"]) + " · " + theme["scope"])
+                        dg.style(badge, "demiarch-badge")
+                        box.pack_start(badge, False, False, 0)
+                        if theme["removable"] and theme["name"] != GENERATED_THEME:
+                            remove = Gtk.Button(label="Remove")
+                            remove.connect("clicked", self.on_remove, theme["name"])
+                            box.pack_end(remove, False, False, 0)
+                        row.add(box)
+                        self.theme_list.add(row)
+                        self.theme_rows.append((theme["name"], radio))
+                    self.theme_list.show_all()
+                    self.refresh_packs()
+                finally:
+                    self.loading = was
+
+        def refresh_packs(self):
+            with dg.preserve_scroll(dg.scrolled_ancestor(self.pack_list)):
+                sys.path.insert(0, HERE)
+                import cursor_packs
+
+                for child in self.pack_list.get_children():
+                    self.pack_list.remove(child)
+                active = cursor_packs.active_pack()
+                entries = [{"name": "builtin", "valid": True, "states": [], "builtin": True}]
+                entries += cursor_packs.list_packs()
+                self.pack_rows = []
+                for pack in entries:
                     row = Gtk.ListBoxRow()
                     box = Gtk.Box(spacing=8)
                     box.set_border_width(4)
+                    label = "Built-in shapes" if pack.get("builtin") else pack["name"]
                     radio = Gtk.RadioButton.new_with_label_from_widget(
-                        self.theme_rows[0][1] if self.theme_rows else None, theme["name"]
+                        self.pack_rows[0][1] if self.pack_rows else None, label
                     )
-                    radio.set_active(theme["name"] == state["theme"])
-                    radio.connect("toggled", self.on_theme, theme["name"])
+                    radio.set_active(pack["name"] == active)
+                    if not pack["valid"]:
+                        radio.set_sensitive(False)
+                    radio.connect("toggled", self.on_pack, pack["name"])
                     box.pack_start(radio, True, True, 0)
-                    badge = Gtk.Label(label=", ".join(theme["kinds"]) + " · " + theme["scope"])
+                    if pack.get("builtin"):
+                        badge_text = "default"
+                    elif pack["valid"]:
+                        badge_text = f"{len(pack['states'])} states"
+                    else:
+                        badge_text = "invalid"
+                    badge = Gtk.Label(label=badge_text)
                     dg.style(badge, "demiarch-badge")
                     box.pack_start(badge, False, False, 0)
-                    if theme["removable"] and theme["name"] != GENERATED_THEME:
+                    if not pack.get("builtin"):
                         remove = Gtk.Button(label="Remove")
-                        remove.connect("clicked", self.on_remove, theme["name"])
+                        remove.connect("clicked", self.on_pack_remove, pack["name"])
                         box.pack_end(remove, False, False, 0)
                     row.add(box)
-                    self.theme_list.add(row)
-                    self.theme_rows.append((theme["name"], radio))
-                self.theme_list.show_all()
-                self.refresh_packs()
-            finally:
-                self.loading = was
-
-        def refresh_packs(self):
-            sys.path.insert(0, HERE)
-            import cursor_packs
-
-            for child in self.pack_list.get_children():
-                self.pack_list.remove(child)
-            active = cursor_packs.active_pack()
-            entries = [{"name": "builtin", "valid": True, "states": [], "builtin": True}]
-            entries += cursor_packs.list_packs()
-            self.pack_rows = []
-            for pack in entries:
-                row = Gtk.ListBoxRow()
-                box = Gtk.Box(spacing=8)
-                box.set_border_width(4)
-                label = "Built-in shapes" if pack.get("builtin") else pack["name"]
-                radio = Gtk.RadioButton.new_with_label_from_widget(
-                    self.pack_rows[0][1] if self.pack_rows else None, label
-                )
-                radio.set_active(pack["name"] == active)
-                if not pack["valid"]:
-                    radio.set_sensitive(False)
-                radio.connect("toggled", self.on_pack, pack["name"])
-                box.pack_start(radio, True, True, 0)
-                if pack.get("builtin"):
-                    badge_text = "default"
-                elif pack["valid"]:
-                    badge_text = f"{len(pack['states'])} states"
-                else:
-                    badge_text = "invalid"
-                badge = Gtk.Label(label=badge_text)
-                dg.style(badge, "demiarch-badge")
-                box.pack_start(badge, False, False, 0)
-                if not pack.get("builtin"):
-                    remove = Gtk.Button(label="Remove")
-                    remove.connect("clicked", self.on_pack_remove, pack["name"])
-                    box.pack_end(remove, False, False, 0)
-                row.add(box)
-                self.pack_list.add(row)
-                self.pack_rows.append((pack["name"], radio))
-            self.pack_list.show_all()
+                    self.pack_list.add(row)
+                    self.pack_rows.append((pack["name"], radio))
+                self.pack_list.show_all()
 
         def _apply(self, setting, value):
             if self.loading:

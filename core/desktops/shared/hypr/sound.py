@@ -289,46 +289,47 @@ class SoundWindow:
                 self.win.header.set_subtitle("No output")
 
     def render(self, state):
-        for child in list(self.body.get_children()):
-            self.body.remove(child)
-        default_sink = next((s for s in state["sinks"] if s["default"]), None)
-        self._suppress = True
-        self.mute_switch.set_active(bool(default_sink and default_sink["mute"]))
+        with dg.preserve_scroll(dg.scrolled_ancestor(self.body)):
+            for child in list(self.body.get_children()):
+                self.body.remove(child)
+            default_sink = next((s for s in state["sinks"] if s["default"]), None)
+            self._suppress = True
+            self.mute_switch.set_active(bool(default_sink and default_sink["mute"]))
 
-        if not state["available"]:
-            self.body.pack_start(self._empty(state["error"] or "Sound server is not running."),
-                                 False, False, 0)
+            if not state["available"]:
+                self.body.pack_start(self._empty(state["error"] or "Sound server is not running."),
+                                     False, False, 0)
+                self.body.show_all()
+                return
+
+            self._section("Output")
+            if default_sink:
+                self.body.pack_start(self._volume_card(default_sink, self.on_sink_volume), False, False, 0)
+            if not state["sinks"]:
+                self.body.pack_start(self._empty("No output devices found."), False, False, 0)
+            else:
+                for sink in state["sinks"]:
+                    self.body.pack_start(self._device_card(sink, "sink"), False, False, 0)
+
+            self._section("Input")
+            default_source = next((s for s in state["sources"] if s["default"]), None)
+            if default_source:
+                self.body.pack_start(self._volume_card(default_source, self.on_source_volume),
+                                     False, False, 0)
+            if not state["sources"]:
+                self.body.pack_start(self._empty("No input devices found."), False, False, 0)
+            else:
+                for source in state["sources"]:
+                    self.body.pack_start(self._device_card(source, "source"), False, False, 0)
+
+            self._section("Applications")
+            if not state["streams"]:
+                self.body.pack_start(self._empty("No application streams playing."), False, False, 0)
+            else:
+                for stream in state["streams"]:
+                    self.body.pack_start(self._volume_card(stream, self.on_stream_volume), False, False, 0)
             self.body.show_all()
-            return
-
-        self._section("Output")
-        if default_sink:
-            self.body.pack_start(self._volume_card(default_sink, self.on_sink_volume), False, False, 0)
-        if not state["sinks"]:
-            self.body.pack_start(self._empty("No output devices found."), False, False, 0)
-        else:
-            for sink in state["sinks"]:
-                self.body.pack_start(self._device_card(sink, "sink"), False, False, 0)
-
-        self._section("Input")
-        default_source = next((s for s in state["sources"] if s["default"]), None)
-        if default_source:
-            self.body.pack_start(self._volume_card(default_source, self.on_source_volume),
-                                 False, False, 0)
-        if not state["sources"]:
-            self.body.pack_start(self._empty("No input devices found."), False, False, 0)
-        else:
-            for source in state["sources"]:
-                self.body.pack_start(self._device_card(source, "source"), False, False, 0)
-
-        self._section("Applications")
-        if not state["streams"]:
-            self.body.pack_start(self._empty("No application streams playing."), False, False, 0)
-        else:
-            for stream in state["streams"]:
-                self.body.pack_start(self._volume_card(stream, self.on_stream_volume), False, False, 0)
-        self.body.show_all()
-        self._suppress = False
+            self._suppress = False
 
     def _section(self, title):
         self.dg.add_section_title(self.body, title)

@@ -253,51 +253,52 @@ class BluetoothWindow:
         self._run_async("Scanning for devices…" if scan else "Refreshing Bluetooth…", work, done)
 
     def render(self, state):
-        for child in list(self.body.get_children()):
-            self.body.remove(child)
-        adapter = state["adapter"]
-        self._suppress = True
-        self.power_switch.set_active(bool(adapter.get("powered")))
-        self._suppress = False
+        with dg.preserve_scroll(dg.scrolled_ancestor(self.body)):
+            for child in list(self.body.get_children()):
+                self.body.remove(child)
+            adapter = state["adapter"]
+            self._suppress = True
+            self.power_switch.set_active(bool(adapter.get("powered")))
+            self._suppress = False
 
-        if not state["available"]:
-            self.body.pack_start(self._empty(state["error"] or "Bluetooth is not available."),
-                                 False, False, 0)
+            if not state["available"]:
+                self.body.pack_start(self._empty(state["error"] or "Bluetooth is not available."),
+                                     False, False, 0)
+                self.body.show_all()
+                return
+
+            if not adapter["powered"]:
+                self.body.pack_start(self._empty("Bluetooth is turned off.", "Turn On",
+                                                 lambda _b: self._set_power(True)), False, False, 0)
+                self.body.show_all()
+                return
+
+            connected = [d for d in state["devices"] if d["connected"]]
+            paired = [d for d in state["devices"] if d["paired"] and not d["connected"]]
+            nearby = [d for d in state["devices"] if not d["paired"]]
+
+            self._section("Connected")
+            if not connected:
+                self.body.pack_start(self._empty("No devices connected."), False, False, 0)
+            else:
+                for dev in connected:
+                    self.body.pack_start(self._device_card(dev), False, False, 0)
+
+            self._section("Paired")
+            if not paired:
+                self.body.pack_start(self._empty("No paired devices."), False, False, 0)
+            else:
+                for dev in paired:
+                    self.body.pack_start(self._device_card(dev), False, False, 0)
+
+            self._section("Nearby")
+            if not nearby:
+                self.body.pack_start(self._empty("No nearby devices yet. Scan to look again.",
+                                                 "Scan", self.on_scan), False, False, 0)
+            else:
+                for dev in nearby:
+                    self.body.pack_start(self._device_card(dev), False, False, 0)
             self.body.show_all()
-            return
-
-        if not adapter["powered"]:
-            self.body.pack_start(self._empty("Bluetooth is turned off.", "Turn On",
-                                             lambda _b: self._set_power(True)), False, False, 0)
-            self.body.show_all()
-            return
-
-        connected = [d for d in state["devices"] if d["connected"]]
-        paired = [d for d in state["devices"] if d["paired"] and not d["connected"]]
-        nearby = [d for d in state["devices"] if not d["paired"]]
-
-        self._section("Connected")
-        if not connected:
-            self.body.pack_start(self._empty("No devices connected."), False, False, 0)
-        else:
-            for dev in connected:
-                self.body.pack_start(self._device_card(dev), False, False, 0)
-
-        self._section("Paired")
-        if not paired:
-            self.body.pack_start(self._empty("No paired devices."), False, False, 0)
-        else:
-            for dev in paired:
-                self.body.pack_start(self._device_card(dev), False, False, 0)
-
-        self._section("Nearby")
-        if not nearby:
-            self.body.pack_start(self._empty("No nearby devices yet. Scan to look again.",
-                                             "Scan", self.on_scan), False, False, 0)
-        else:
-            for dev in nearby:
-                self.body.pack_start(self._device_card(dev), False, False, 0)
-        self.body.show_all()
 
     def _section(self, title):
         # Bluetooth section titles were never given the nm-section-title style; keep that.

@@ -1068,52 +1068,54 @@ def create_window():
             self.opt_box.pack_start(card, False, False, 0)
             return card
 
-        def render_options(self):
-            self.row_widgets.clear()
-            for child in self.opt_box.get_children():
-                self.opt_box.remove(child)
+        def render_options(self, preserve=False):
+            guard = dg.preserve_scroll(self.opt_scroll if preserve else None)
+            with guard:
+                self.row_widgets.clear()
+                for child in self.opt_box.get_children():
+                    self.opt_box.remove(child)
 
-            opts = self.filtered_options()
-            if not opts:
-                empty_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
-                dg.style(empty_card, "demiarch-card")
-                msg = (
-                    "No modified Hyprland settings yet."
-                    if self.modified_only and not self.search_text.strip()
-                    else "No matching Hyprland settings."
-                )
-                lbl = Gtk.Label(label=msg, xalign=0)
-                dg.style(lbl, "demiarch-empty")
-                empty_card.pack_start(lbl, False, False, 0)
-                self.opt_box.pack_start(empty_card, False, False, 0)
+                opts = self.filtered_options()
+                if not opts:
+                    empty_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+                    dg.style(empty_card, "demiarch-card")
+                    msg = (
+                        "No modified Hyprland settings yet."
+                        if self.modified_only and not self.search_text.strip()
+                        else "No matching Hyprland settings."
+                    )
+                    lbl = Gtk.Label(label=msg, xalign=0)
+                    dg.style(lbl, "demiarch-empty")
+                    empty_card.pack_start(lbl, False, False, 0)
+                    self.opt_box.pack_start(empty_card, False, False, 0)
+                    self.opt_box.show_all()
+                    return
+
+                # Group options into sections (category + subsection)
+                groups = []
+                group_map = {}
+                for opt in opts:
+                    cat_title = CATEGORY_LABELS.get(opt["category"], opt["category"].title())
+                    sub = opt.get("subsection") or ""
+                    sec_title = f"{cat_title} · {sub.replace(':', ' › ')}" if sub else cat_title
+                    if sec_title not in group_map:
+                        group_map[sec_title] = []
+                        groups.append((sec_title, group_map[sec_title]))
+                    group_map[sec_title].append(opt)
+
+                for sec_title, sec_opts in groups:
+                    card = self._make_card(sec_title, len(sec_opts))
+                    for idx, opt in enumerate(sec_opts):
+                        if idx > 0:
+                            card.pack_start(
+                                Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL),
+                                False,
+                                False,
+                                0,
+                            )
+                        card.pack_start(self._build_option_row(opt), False, False, 0)
+
                 self.opt_box.show_all()
-                return
-
-            # Group options into sections (category + subsection)
-            groups = []
-            group_map = {}
-            for opt in opts:
-                cat_title = CATEGORY_LABELS.get(opt["category"], opt["category"].title())
-                sub = opt.get("subsection") or ""
-                sec_title = f"{cat_title} · {sub.replace(':', ' › ')}" if sub else cat_title
-                if sec_title not in group_map:
-                    group_map[sec_title] = []
-                    groups.append((sec_title, group_map[sec_title]))
-                group_map[sec_title].append(opt)
-
-            for sec_title, sec_opts in groups:
-                card = self._make_card(sec_title, len(sec_opts))
-                for idx, opt in enumerate(sec_opts):
-                    if idx > 0:
-                        card.pack_start(
-                            Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL),
-                            False,
-                            False,
-                            0,
-                        )
-                    card.pack_start(self._build_option_row(opt), False, False, 0)
-
-            self.opt_box.show_all()
 
         def _build_option_row(self, opt):
             key = opt["key"]
@@ -1320,7 +1322,7 @@ def create_window():
             self.loading = True
             try:
                 self.update_category_badges()
-                self.render_options()
+                self.render_options(preserve=True)
                 self.opt_box.show_all()
             finally:
                 self.loading = was_loading

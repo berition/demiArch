@@ -771,84 +771,85 @@ class NetworkManagerWindow:
 
     # ------------------------------------------------------------------ rendering
     def render(self, state):
-        for child in list(self.body.get_children()):
-            self.body.remove(child)
+        with dg.preserve_scroll(dg.scrolled_ancestor(self.body)):
+            for child in list(self.body.get_children()):
+                self.body.remove(child)
 
-        self.win.header.set_subtitle(self._header_subtitle(state))
+            self.win.header.set_subtitle(self._header_subtitle(state))
 
-        self._suppress_wifi_signal = True
-        self.wifi_switch.set_active(bool(state["wifi_enabled"]))
-        self._suppress_wifi_signal = False
-        self.wifi_hdr.set_visible(bool(state["has_wifi"]))
-        self.rescan_btn.set_visible(bool(state["has_wifi"] and state["wifi_enabled"]))
+            self._suppress_wifi_signal = True
+            self.wifi_switch.set_active(bool(state["wifi_enabled"]))
+            self._suppress_wifi_signal = False
+            self.wifi_hdr.set_visible(bool(state["has_wifi"]))
+            self.rescan_btn.set_visible(bool(state["has_wifi"] and state["wifi_enabled"]))
 
-        if not state["nm_available"]:
-            card = self._empty_card(
-                state["error"] or "NetworkManager is not running.",
-                button_label="Retry",
-                callback=self.on_refresh,
-            )
-            self.body.pack_start(card, False, False, 0)
+            if not state["nm_available"]:
+                card = self._empty_card(
+                    state["error"] or "NetworkManager is not running.",
+                    button_label="Retry",
+                    callback=self.on_refresh,
+                )
+                self.body.pack_start(card, False, False, 0)
+                self.body.show_all()
+                return
+
+            # 1. Active Connections
+            self._add_section_header("Active Connections")
+            if not state["active_connections"]:
+                self.body.pack_start(self._empty_card("No active network connections."), False, False, 0)
+            else:
+                for conn in state["active_connections"]:
+                    self.body.pack_start(self._active_card(conn), False, False, 0)
+
+            # 2. Wi-Fi Networks
+            self._add_section_header("Wi-Fi Networks")
+            if not state["has_wifi"]:
+                self.body.pack_start(
+                    self._empty_card("No Wi-Fi hardware detected on this machine."),
+                    False, False, 0,
+                )
+            elif not state["wifi_enabled"]:
+                self.body.pack_start(
+                    self._empty_card(
+                        "Wi-Fi radio is turned off.",
+                        button_label="Turn Wi-Fi On",
+                        callback=lambda _b: self._toggle_wifi(True),
+                    ),
+                    False, False, 0,
+                )
+            elif not state["wifi_networks"]:
+                self.body.pack_start(
+                    self._empty_card(
+                        "No Wi-Fi networks found nearby.",
+                        button_label="Rescan",
+                        callback=self.on_rescan,
+                    ),
+                    False, False, 0,
+                )
+            else:
+                for net in state["wifi_networks"]:
+                    self.body.pack_start(self._wifi_card(net), False, False, 0)
+
+            # 3. VPN Connections
+            self._add_section_header("VPN Connections")
+            if not state["vpn_profiles"]:
+                self.body.pack_start(
+                    self._empty_card("No VPN profiles configured in NetworkManager."),
+                    False, False, 0,
+                )
+            else:
+                for vpn in state["vpn_profiles"]:
+                    self.body.pack_start(self._vpn_card(vpn), False, False, 0)
+
+            # 4. Saved Profiles
+            self._add_section_header("Saved Profiles")
+            if not state["saved_profiles"]:
+                self.body.pack_start(self._empty_card("No saved network profiles."), False, False, 0)
+            else:
+                for prof in state["saved_profiles"]:
+                    self.body.pack_start(self._saved_profile_card(prof), False, False, 0)
+
             self.body.show_all()
-            return
-
-        # 1. Active Connections
-        self._add_section_header("Active Connections")
-        if not state["active_connections"]:
-            self.body.pack_start(self._empty_card("No active network connections."), False, False, 0)
-        else:
-            for conn in state["active_connections"]:
-                self.body.pack_start(self._active_card(conn), False, False, 0)
-
-        # 2. Wi-Fi Networks
-        self._add_section_header("Wi-Fi Networks")
-        if not state["has_wifi"]:
-            self.body.pack_start(
-                self._empty_card("No Wi-Fi hardware detected on this machine."),
-                False, False, 0,
-            )
-        elif not state["wifi_enabled"]:
-            self.body.pack_start(
-                self._empty_card(
-                    "Wi-Fi radio is turned off.",
-                    button_label="Turn Wi-Fi On",
-                    callback=lambda _b: self._toggle_wifi(True),
-                ),
-                False, False, 0,
-            )
-        elif not state["wifi_networks"]:
-            self.body.pack_start(
-                self._empty_card(
-                    "No Wi-Fi networks found nearby.",
-                    button_label="Rescan",
-                    callback=self.on_rescan,
-                ),
-                False, False, 0,
-            )
-        else:
-            for net in state["wifi_networks"]:
-                self.body.pack_start(self._wifi_card(net), False, False, 0)
-
-        # 3. VPN Connections
-        self._add_section_header("VPN Connections")
-        if not state["vpn_profiles"]:
-            self.body.pack_start(
-                self._empty_card("No VPN profiles configured in NetworkManager."),
-                False, False, 0,
-            )
-        else:
-            for vpn in state["vpn_profiles"]:
-                self.body.pack_start(self._vpn_card(vpn), False, False, 0)
-
-        # 4. Saved Profiles
-        self._add_section_header("Saved Profiles")
-        if not state["saved_profiles"]:
-            self.body.pack_start(self._empty_card("No saved network profiles."), False, False, 0)
-        else:
-            for prof in state["saved_profiles"]:
-                self.body.pack_start(self._saved_profile_card(prof), False, False, 0)
-
-        self.body.show_all()
 
     def _add_section_header(self, title):
         self.dg.add_section_title(self.body, title)

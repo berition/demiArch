@@ -418,24 +418,25 @@ class WindowsSettings:
         return row
 
     def fill_options(self, data):
-        layout = data["layout"]
-        for box in (self.shared_box, self.options_box):
-            for child in box.get_children():
-                box.remove(child)
-        self.option_widgets = {}
-        count = 0
-        for option in data["options"]:
-            if option["group"] == "layout":
-                self.shared_box.pack_start(self.option_row(option), False, False, 0)
-            elif option["group"] == layout:
-                self.options_box.pack_start(self.option_row(option), False, False, 0)
-                count += 1
-        title = f"{layout} options"
-        if count == 0:
-            title = f"{layout} has no layout options"
-        self.layout_options_title.set_text(title)
-        self.shared_box.show_all()
-        self.options_box.show_all()
+        with self.dg.preserve_scroll(self.dg.scrolled_ancestor(self.options_box)):
+            layout = data["layout"]
+            for box in (self.shared_box, self.options_box):
+                for child in box.get_children():
+                    box.remove(child)
+            self.option_widgets = {}
+            count = 0
+            for option in data["options"]:
+                if option["group"] == "layout":
+                    self.shared_box.pack_start(self.option_row(option), False, False, 0)
+                elif option["group"] == layout:
+                    self.options_box.pack_start(self.option_row(option), False, False, 0)
+                    count += 1
+            title = f"{layout} options"
+            if count == 0:
+                title = f"{layout} has no layout options"
+            self.layout_options_title.set_text(title)
+            self.shared_box.show_all()
+            self.options_box.show_all()
 
     def show_option_values(self, data):
         for option in data["options"]:
