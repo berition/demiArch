@@ -660,7 +660,7 @@ void test_resize_vesica() {
 void test_text_line() {
     const ShapeKind k = ShapeKind::Text;
     constexpr float half_w = 0.088f;  // base ring band half-width
-    constexpr float half_h = 0.72f;
+    constexpr float half_h = 0.58f;
     check(eval_shape_sdf(k, 0.0f, 0.0f) < 0.0f && ink_norm(k, 0.0f, 0.0f) == Ink::Fill,
           "text: solid line, not hollow");
 
@@ -668,8 +668,14 @@ void test_text_line() {
     const float bottom = body_extent(k, 0.0f, 1.0f);
     const float wid = body_extent(k, 1.0f, 0.0f);
     check(near(top, half_h, 0.005f) && near(bottom, half_h, 0.005f) && near(wid, half_w, 0.003f) &&
-          top / wid > 7.0f,
+          top / wid > 6.0f,
           "text: slim vertical line, width matches the ring band");
+
+    // Height (#537): equal to or just taller than the default ring's outer edge, well under the old 0.72.
+    const float ring_outer = body_extent(ShapeKind::Default, 0.0f, -1.0f);
+    check(near(ring_outer, 0.548f, 0.005f) && top >= ring_outer - 0.003f && top <= ring_outer * 1.10f &&
+              top < 0.72f * 0.9f,
+          "text: height is just taller than the default ring and well under the old 0.72");
 
     // Straight stem: the width is constant along the straight part, with no flare.
     const float stem_a = half_h - half_w;

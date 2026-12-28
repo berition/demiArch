@@ -137,7 +137,9 @@ float sd_vesica_ring_v(float x, float y) {
 // matches the base ring's band.
 float sd_text_line(float x, float y) {
     constexpr float r = kRingHalfWidth;
-    constexpr float half_h = 0.72f;
+    // Total half-height, including the rounded tip: just taller than the default ring's
+    // outer edge (kRingRadius + kRingHalfWidth = 0.548).
+    constexpr float half_h = 0.58f;
     constexpr float a = half_h - r;
     return sd_capsule_v(x, y, a, r);
 }
