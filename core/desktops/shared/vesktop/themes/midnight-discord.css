@@ -73,29 +73,29 @@ body {
     --colors: on; /* off: discord default colors, on: midnight custom colors */
 
     /* text colors */
-    --text-0: #3d2b3a; /* text on colored elements */
-    --text-1: #ffd7f4; /* other normally white text */
-    --text-2: #ffd7f4; /* headings and important text */
-    --text-3: #ffd7f4; /* normal text */
+    --text-0: #4c1f48; /* text on colored elements */
+    --text-1: #ecdfe5; /* other normally white text */
+    --text-2: #ecdfe5; /* headings and important text */
+    --text-3: #ecdfe5; /* normal text */
     --text-4: #f2b3e5; /* icon buttons and channels */
-    --text-5: #804d79; /* muted channels/chats and timestamps */
+    --text-5: #d1c2cb; /* muted channels/chats and timestamps */
 
     /* background and dark colors */
-    --bg-1: #804d79; /* dark buttons when clicked */
+    --bg-1: #3a3337; /* dark buttons when clicked */
     --bg-2: #554150; /* dark buttons */
     --bg-3: #000000; /* spacing, secondary elements */
-    --bg-4: #271624; /* main background color */
+    --bg-4: #171216; /* main background color */
     --hover: #663560; /* channels and buttons when hovered */
     --active: #663560; /* channels and buttons when clicked or selected */
     --active-2: var(--active); /* extra state for transparent buttons */
-    --message-hover: #3d2b3a; /* messages when hovered */
+    --message-hover: #2f282d; /* messages when hovered */
 
     /* accent colors */
     --accent-1: #00aacc; /* links and other accent text */
     --accent-2: #f2b3e5; /* small accent elements */
     --accent-3: #f2b3e5; /* accent buttons */
-    --accent-4: #ffd7f4; /* accent buttons when hovered */
-    --accent-5: #ffd7f4; /* accent buttons when clicked */
+    --accent-4: #f2b3e5; /* accent buttons when hovered */
+    --accent-5: #f2b3e5; /* accent buttons when clicked */
     --accent-new: var(--accent-2); /* stuff that's normally red like mute/deafen buttons */
     --mention: #4c1f48; /* background of messages that mention you */
     --mention-hover: #663560; /* background of messages that mention you when hovered */
