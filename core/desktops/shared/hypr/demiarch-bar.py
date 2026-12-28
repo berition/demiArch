@@ -653,6 +653,35 @@ def load_config(path=None, resolve_hyprland=False, visuals_path=None):
     return clean
 
 
+def reduced_effects_active():
+    """True while the Reduced Effects / Low-Power preset (#531) is on.
+
+    The state is ~/.config/demiarch/reduced-effects.json, written by hyprland-settings.py.
+    A missing, unreadable, or symlinked file means off.
+    """
+    path = os.path.join(config_home(), "demiarch", "reduced-effects.json")
+    try:
+        st = os.lstat(path)
+        if not stat.S_ISREG(st.st_mode):
+            return False
+        with open(path, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return False
+    return isinstance(data, dict) and data.get("enabled") is True
+
+
+def apply_reduced_effects(cfg):
+    """Pause the bar's continuous border rotation while Reduced Effects is on (#531).
+
+    Only the in-memory config changes; bar.json keeps the user's animate_border_angle.
+    """
+    if reduced_effects_active() and cfg.get("animate_border_angle", True):
+        cfg = dict(cfg)
+        cfg["animate_border_angle"] = False
+    return cfg
+
+
 def _read_config_file(path):
     try:
         with open(path, "r", encoding="utf-8") as fh:
@@ -5835,7 +5864,7 @@ def run_bar_daemon():
 
     class DemiArchBarApp:
         def __init__(self):
-            self.cfg = load_config(resolve_hyprland=True)
+            self.cfg = apply_reduced_effects(load_config(resolve_hyprland=True))
             self.palette = load_palette()
             self.hypr = HyprlandState(workspace_count=load_workspace_count())
             self.geom = TaskbarGeometryRegistry()
@@ -5964,7 +5993,7 @@ def run_bar_daemon():
             return GLib.SOURCE_CONTINUE
 
         def _on_reload_signal(self):
-            self.cfg = load_config(resolve_hyprland=True)
+            self.cfg = apply_reduced_effects(load_config(resolve_hyprland=True))
             self.palette = load_palette()
             self.hypr.workspace_count = load_workspace_count()
             self._apply_css()
@@ -7607,7 +7636,7 @@ def run_bar_daemon():
             if not dirty:
                 return GLib.SOURCE_REMOVE
             if "config" in dirty:
-                self.cfg = load_config(resolve_hyprland=True)
+                self.cfg = apply_reduced_effects(load_config(resolve_hyprland=True))
                 self._apply_css()
                 self._refresh_pill_margins()
                 # Workspace-pill padding follows border_size, so card widths must be re-planned.

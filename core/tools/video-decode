@@ -1,0 +1,166 @@
+#!/usr/bin/env bash
+# title: Video Decode
+# summary: Check browser hardware video decode (VA-API) readiness
+# order: 46
+# menu: no
+# ──────────────────────────────────────────────────────────────────────────────────────────────
+#   demiarch video-decode          check VA-API hardware video decode readiness (#531)
+#   demiarch video-decode --json   the same as JSON
+#
+# Reports, without changing anything:
+#   - the graphics devices and their kernel drivers
+#   - libva and the VA-API driver for each GPU: Intel uses intel-media-driver (iHD), AMD uses
+#     the radeonsi driver from mesa, and NVIDIA uses libva-nvidia-driver
+#   - vainfo, when libva-utils is installed
+#   - Brave Origin flags (~/.config/brave-origin-flags.conf, read by its launcher) and whether
+#     they turn hardware video decode off
+#   - Firefox preferences that turn hardware video decoding off
+#
+# Brave Origin (Chromium) and Firefox both try VA-API hardware video decode by default on
+# Linux, so on Intel and AMD no browser flags are needed when the VA-API driver is installed.
+# Exit status: 0 when every detected Intel or AMD GPU has its VA-API driver and no browser
+# setting turns hardware decode off, 1 otherwise.
+# ──────────────────────────────────────────────────────────────────────────────────────────────
+set -uo pipefail
+
+as_json=0
+case ${1:-} in
+  '') ;;
+  --json) as_json=1 ;;
+  -h|--help) awk '/^# ─/ { n++; next } n == 1 { sub(/^# ?/, ""); print } n > 1 { exit }' "$0"; exit 0 ;;
+  *) echo "demiarch video-decode: unknown option $1 (use --json)" >&2; exit 2 ;;
+esac
+
+sysroot=${DEMIARCH_SYSROOT:-}
+config_home=${XDG_CONFIG_HOME:-$HOME/.config}
+
+lib_dirs=("$sysroot/usr/lib" "$sysroot/usr/lib64")
+have_lib() {
+  local d
+  for d in "${lib_dirs[@]}"; do
+    [[ -e $d/$1 ]] && return 0
+  done
+  return 1
+}
+have_va_driver() {
+  local d
+  for d in "${lib_dirs[@]}"; do
+    [[ -e $d/dri/$1 ]] && return 0
+  done
+  return 1
+}
+
+problems=0
+notes=()
+gpus=()
+
+libva=missing
+have_lib libva.so.2 && libva=installed
+
+# Graphics devices: DRM cards with a PCI vendor.
+for card in "$sysroot"/sys/class/drm/card[0-9]*; do
+  [[ -e $card/device/vendor ]] || continue
+  name=${card##*/}
+  [[ $name =~ ^card[0-9]+$ ]] || continue
+  vendor_id=$(cat "$card/device/vendor" 2>/dev/null)
+  driver=$(basename "$(readlink "$card/device/driver" 2>/dev/null)" 2>/dev/null)
+  case $vendor_id in
+    0x8086) vendor=intel ;;
+    0x1002) vendor=amd ;;
+    0x10de) vendor=nvidia ;;
+    *) vendor=other ;;
+  esac
+  va=n/a
+  case $vendor in
+    intel)
+      if have_va_driver iHD_drv_video.so; then va=installed
+      elif have_va_driver i965_drv_video.so; then va=installed
+      else va=missing; problems=$((problems + 1)); fi ;;
+    amd)
+      if have_va_driver radeonsi_drv_video.so; then va=installed
+      else va=missing; problems=$((problems + 1)); fi ;;
+    nvidia)
+      if have_va_driver nvidia_drv_video.so; then va=installed; else va=missing; fi ;;
+  esac
+  gpus+=("$name|$vendor|${driver:-unknown}|$va")
+done
+(( ${#gpus[@]} )) || notes+=("no graphics device found in $sysroot/sys/class/drm")
+[[ $libva == installed ]] || { notes+=("libva is not installed"); problems=$((problems + 1)); }
+
+vainfo_result="not installed (libva-utils)"
+if [[ -z $sysroot ]] && command -v vainfo >/dev/null 2>&1; then
+  if vainfo_out=$(vainfo 2>&1); then
+    profiles=$(grep -c 'VAEntrypointVLD' <<< "$vainfo_out")
+    driver_line=$(grep -m 1 -i 'Driver version' <<< "$vainfo_out" | sed 's/^[[:space:]]*//')
+    vainfo_result="ok: $profiles decode profiles${driver_line:+, $driver_line}"
+  else
+    vainfo_result="failed: $(tail -n 1 <<< "$vainfo_out")"
+  fi
+fi
+
+# Brave Origin: flags from ~/.config/brave-origin-flags.conf, one per line.
+brave_flags=$config_home/brave-origin-flags.conf
+brave_state="no flags file (Brave defaults)"
+brave_decode=default
+if [[ -L $brave_flags ]]; then
+  brave_state="flags file is a symlink; not read"
+elif [[ -f $brave_flags ]]; then
+  brave_state="flags file present"
+  while IFS= read -r line || [[ -n $line ]]; do
+    [[ $line =~ ^[[:space:]]*(#|$) ]] && continue
+    if [[ $line =~ ^--disable-features=.*(AcceleratedVideoDecodeLinux|VaapiVideoDecoder) ]] \
+      || [[ $line =~ ^--disable-accelerated-video-decode ]]; then
+      brave_decode=disabled
+    fi
+  done < "$brave_flags"
+fi
+if [[ $brave_decode == disabled ]]; then
+  notes+=("Brave Origin flags turn hardware video decode off")
+  problems=$((problems + 1))
+fi
+
+# Firefox: user.js and prefs.js in each profile.
+firefox_decode=default
+firefox_profiles=0
+for prefs in "$HOME"/.mozilla/firefox/*/user.js "$HOME"/.mozilla/firefox/*/prefs.js \
+  "$config_home"/mozilla/firefox/*/user.js "$config_home"/mozilla/firefox/*/prefs.js; do
+  [[ -f $prefs && ! -L $prefs ]] || continue
+  firefox_profiles=$((firefox_profiles + 1))
+  if grep -Eq 'user_pref\("media\.hardware-video-decoding\.enabled",[[:space:]]*false\)' "$prefs"; then
+    firefox_decode=disabled
+  fi
+done
+if [[ $firefox_decode == disabled ]]; then
+  notes+=("a Firefox profile turns hardware video decoding off")
+  problems=$((problems + 1))
+fi
+
+if (( as_json )); then
+  printf '{\n  "libva": "%s",\n  "vainfo": "%s",\n' "$libva" "$vainfo_result"
+  printf '  "gpus": ['
+  sep=""
+  for g in "${gpus[@]}"; do
+    IFS='|' read -r name vendor driver va <<< "$g"
+    printf '%s{"card": "%s", "vendor": "%s", "driver": "%s", "va_driver": "%s"}' "$sep" "$name" "$vendor" "$driver" "$va"
+    sep=", "
+  done
+  printf '],\n  "brave_flags": "%s",\n  "brave_hardware_decode": "%s",\n' "$brave_state" "$brave_decode"
+  printf '  "firefox_hardware_decode": "%s",\n  "ready": %s\n}\n' "$firefox_decode" "$( (( problems == 0 )) && echo true || echo false )"
+else
+  printf 'VA-API hardware video decode check (#531)\n'
+  printf '  libva: %s\n' "$libva"
+  for g in "${gpus[@]}"; do
+    IFS='|' read -r name vendor driver va <<< "$g"
+    printf '  %s: %s (kernel driver %s), VA-API driver %s\n' "$name" "$vendor" "$driver" "$va"
+  done
+  printf '  vainfo: %s\n' "$vainfo_result"
+  printf '  Brave Origin: %s, hardware decode %s\n' "$brave_state" "$brave_decode"
+  printf '  Firefox: hardware decode %s (%s profile files read)\n' "$firefox_decode" "$firefox_profiles"
+  for n in "${notes[@]}"; do printf '  note: %s\n' "$n"; done
+  if (( problems == 0 )); then
+    printf 'Result: ready for hardware video decode.\n'
+  else
+    printf 'Result: %d problem(s) found.\n' "$problems"
+  fi
+fi
+(( problems == 0 ))
