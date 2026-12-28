@@ -310,8 +310,8 @@ check "profiles: sound, bluetooth, bar-panel and gtk helper linked in both float
 check "packages: pavucontrol and bluetui are no longer installed for the bar" \
   '! grep -q pavucontrol "$repo/packages/waybar.conf" && ! grep -q bluetui "$repo/packages/bluetooth.conf"'
 
-check "corner panel helper: southeast pill look, outside-click backdrop, hold-open for typing" \
-  'grep -q "class CornerPanelWindow" "$shared/hypr/demiarch_gtk.py" && grep -q "demiarch-bar-panel-backdrop" "$shared/hypr/demiarch_gtk.py" && grep -q "border-radius: 7px 0 0 0" "$shared/hypr/demiarch_gtk.py" && grep -q "set_hold_open" "$shared/hypr/demiarch_gtk.py" && grep -q "set_hold_open" "$shared/hypr/network-manager.py" && grep -q "set_hold_open" "$shared/hypr/bluetooth.py"'
+check "corner panel helper: floating popup class, no CSS pill border, hold-open for typing" \
+  'grep -q "class CornerPanelWindow" "$shared/hypr/demiarch_gtk.py" && grep -q "def panel_window_class" "$shared/hypr/demiarch_gtk.py" && ! grep -q "border-radius: 7px 0 0 0" "$shared/hypr/demiarch_gtk.py" && ! grep -q "LayerShell.init_for_window(self)" "$shared/hypr/demiarch_gtk.py" && grep -q "set_hold_open" "$shared/hypr/demiarch_gtk.py" && grep -q "set_hold_open" "$shared/hypr/network-manager.py" && grep -q "set_hold_open" "$shared/hypr/bluetooth.py"'
 
 check_forget_holds_panel() {
   PYTHONDONTWRITEBYTECODE=1 python3 - "$shared/hypr/network-manager.py" "$shared/hypr/bluetooth.py" "$shared/hypr/sound.py" "$shared/hypr/demiarch_gtk.py" <<'PY'

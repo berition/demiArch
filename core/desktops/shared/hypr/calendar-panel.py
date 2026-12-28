@@ -4,8 +4,10 @@
 A native GTK3 panel on the shared demiarch_gtk.py helper. It opens under the clock in the
 same card style as the bar menus, follows the user's locale for date order, 12/24 hour time
 and the first day of the week (the same locale the clock uses, #49), and recolors live when
-matugen writes new wallpaper colors (#120). Clicking outside the panel, pressing Esc, or
-clicking the clock again closes it.
+matugen writes new wallpaper colors (#120). It is a normal floating window (class
+org.demiarch.panel.calendar) that Hyprland places under the clock at the top centre (#536),
+with Hyprland's own border, rounding, shadow and wobble. It closes when it loses focus, on
+Esc, or when the clock is clicked again.
 
   calendar-panel.py              toggle the panel (Waybar clock on-click)
   calendar-panel.py --dump       print the locale model and this month as JSON (tests)
@@ -49,8 +51,7 @@ if HERE not in sys.path:
 BAR_HEIGHT = 44
 PANEL_GAP = 4
 PANEL_WIDTH = 308
-NAMESPACE = "demiarch-calendar"
-APP_CLASS = "org.demiarch.calendar"
+APP_CLASS = "org.demiarch.panel.calendar"
 DEFAULT_DATE_ORDER = "day"  # shipped clock is day-first when no locale is set (#49)
 DEFAULT_HOUR_12 = False
 DEFAULT_FIRST_WEEKDAY = 2  # Monday: day-first locales; C/POSIX have no user locale
@@ -368,17 +369,7 @@ class CalendarPanel:
         self.win = Gtk.Window(type=Gtk.WindowType.TOPLEVEL)
         self.win.set_title("Calendar")
         self.win.set_decorated(False)
-        self.win.set_app_paintable(True)
-        dg.style(self.win, "demiarch-calendar-overlay")
-        visual = self.win.get_screen().get_rgba_visual()
-        if visual is not None:
-            self.win.set_visual(visual)
-
-        self.overlay = Gtk.EventBox()
-        self.overlay.set_visible_window(True)
-        self.overlay.connect("button-press-event", self.on_outside)
-        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-        self.overlay.add(root)
+        dg.style(self.win, "demiarch-calendar-window")
 
         self.panel = Gtk.EventBox()
         self.panel.set_visible_window(False)
@@ -420,24 +411,10 @@ class CalendarPanel:
         self.day_grid.set_column_spacing(2)
         card.pack_start(self.day_grid, False, False, 0)
 
-        align = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
-        align.set_halign(Gtk.Align.CENTER)
-        align.pack_start(self.panel, False, False, 0)
-        root.pack_start(align, False, False, 0)
-        root.set_margin_top(BAR_HEIGHT + PANEL_GAP)
-        spacer = Gtk.Box()
-        root.pack_start(spacer, True, True, 0)
-
-        self.win.add(self.overlay)
+        self.win.add(self.panel)
         self.win.connect("destroy", self._on_destroy)
         self.win.connect("key-press-event", self.on_key)
-        self.win.connect("button-press-event", self.on_outside)
-        # Ignore outside clicks until the window is mapped and the card is allocated.
-        # A click delivered while the overlay is mapping, before the card has an
-        # allocation, would otherwise look like an outside click and close the panel
-        # immediately (a brief flash).
-        self._outside_armed = False
-        self.win.connect("map-event", self._on_map)
+        self.win.connect("focus-out-event", self._on_focus_out)
         self.refresh()
         GLib.timeout_add_seconds(1, self.tick)
 
@@ -505,73 +482,21 @@ class CalendarPanel:
             return True
         return False
 
-    def click_inside_card(self, widget, event):
-        """True when the click lands on the calendar card.
-
-        The panel EventBox has no Gdk window of its own (visible_window is False), so
-        event.window cannot tell a card click from an overlay click. Use coordinates.
-        """
-        if widget is self.panel:
-            x, y = event.x, event.y
-        else:
-            translated = widget.translate_coordinates(
-                self.panel, int(event.x), int(event.y))
-            if translated is None:
-                return False
-            x, y = translated
-        alloc = self.panel.get_allocation()
-        return 0 <= x < alloc.width and 0 <= y < alloc.height
-
-    def _on_map(self, *_args):
-        # After the map settles and the card is allocated, not a fixed delay.
-        self.GLib.idle_add(self._arm_outside)
+    def _on_focus_out(self, *_args):
+        # A click elsewhere moves focus away, which closes the panel like a click outside.
+        self.GLib.timeout_add(120, self._close_if_still_unfocused)
         return False
 
-    def _arm_outside(self):
-        self._outside_armed = True
+    def _close_if_still_unfocused(self):
+        if not self.win.has_toplevel_focus():
+            self.win.close()
         return False
-
-    def on_outside(self, widget, event):
-        # A click on the transparent overlay (outside the card) closes the panel.
-        if not self._outside_armed:
-            return False
-        alloc = self.panel.get_allocation()
-        if alloc.width <= 1 or alloc.height <= 1:
-            return False
-        if self.click_inside_card(widget, event):
-            return False
-        self.win.close()
-        return True
 
     def _on_destroy(self, *_args):
         self.Gtk.main_quit()
 
     def show(self):
         self.win.show_all()
-
-
-def setup_layer_shell(win):
-    try:
-        import gi
-        gi.require_version("GtkLayerShell", "0.1")
-        from gi.repository import GtkLayerShell
-    except (ImportError, ValueError):
-        return False
-    if not GtkLayerShell.is_supported():
-        return False
-    GtkLayerShell.init_for_window(win)
-    GtkLayerShell.set_layer(win, GtkLayerShell.Layer.OVERLAY)
-    GtkLayerShell.set_namespace(win, NAMESPACE)
-    GtkLayerShell.set_exclusive_zone(win, -1)
-    GtkLayerShell.set_keyboard_mode(win, GtkLayerShell.KeyboardMode.ON_DEMAND)
-    for edge in (
-        GtkLayerShell.Edge.TOP,
-        GtkLayerShell.Edge.BOTTOM,
-        GtkLayerShell.Edge.LEFT,
-        GtkLayerShell.Edge.RIGHT,
-    ):
-        GtkLayerShell.set_anchor(win, edge, True)
-    return True
 
 
 def run_panel():
@@ -591,16 +516,13 @@ def run_panel():
     try:
         dg.init(APP_CLASS)
         panel = CalendarPanel(dg, Gtk, GLib, Gdk)
-        layered = setup_layer_shell(panel.win)
-        if layered and hasattr(dg, "track_panel_clearance"):
-            # The calendar surface covers the screen; report the card at the top centre (#384).
-            dg.track_panel_clearance(panel.win, "north", widget=panel.panel)
+        if hasattr(dg, "track_panel_clearance"):
+            # The card sits at the top centre, just below the top bar (#384, #536).
+            dg.track_panel_clearance(
+                panel.win, "north", offset=(0, BAR_HEIGHT + PANEL_GAP))
         # SIGTERM exits promptly even when the main thread is blocked (#561).
         dg.install_shutdown_signals()
         panel.show()
-        if not layered:
-            panel.win.set_default_size(640, 520)
-            panel.win.set_position(Gtk.WindowPosition.CENTER)
         Gtk.main()
         return 0
     finally:
