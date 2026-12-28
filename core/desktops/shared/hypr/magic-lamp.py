@@ -2324,15 +2324,28 @@ def _play_gtk_overlay(
                 quit_loop()
             return False
 
-        for sig, handler in (
-            (signal.SIGTERM, on_signal),
-            (signal.SIGINT, on_signal),
-            (signal.SIGHUP, on_signal),
-        ):
-            try:
-                prev_handlers[sig] = signal.signal(sig, handler)
-            except (OSError, ValueError):
-                pass
+        # SIGTERM/SIGINT/SIGHUP end the overlay promptly even when the main thread is
+        # blocked, for example in a capture subprocess (#561).
+        try:
+            _here = os.path.dirname(os.path.realpath(__file__))
+            if _here not in sys.path:
+                sys.path.insert(0, _here)
+            import demiarch_gtk as _dg
+            _dg.install_shutdown_signals(
+                on_shutdown=quit_loop,
+                signals=(signal.SIGTERM, signal.SIGINT, signal.SIGHUP),
+                quit_loop=False,
+            )
+        except Exception:
+            for sig, handler in (
+                (signal.SIGTERM, on_signal),
+                (signal.SIGINT, on_signal),
+                (signal.SIGHUP, on_signal),
+            ):
+                try:
+                    prev_handlers[sig] = signal.signal(sig, handler)
+                except (OSError, ValueError):
+                    pass
         try:
             prev_handlers[signal.SIGALRM] = signal.signal(signal.SIGALRM, on_alarm)
             signal.setitimer(signal.ITIMER_REAL, watchdog_s + 1.0)

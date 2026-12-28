@@ -595,7 +595,8 @@ def run_panel():
         if layered and hasattr(dg, "track_panel_clearance"):
             # The calendar surface covers the screen; report the card at the top centre (#384).
             dg.track_panel_clearance(panel.win, "north", widget=panel.panel)
-        GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGTERM, lambda *_a: Gtk.main_quit() or False)
+        # SIGTERM exits promptly even when the main thread is blocked (#561).
+        dg.install_shutdown_signals()
         panel.show()
         if not layered:
             panel.win.set_default_size(640, 520)
