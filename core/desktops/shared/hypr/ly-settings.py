@@ -612,7 +612,6 @@ class LoginScreenSettings:
         scroll = Gtk.ScrolledWindow()
         scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         scroll.add(box)
-        self.win.content.pack_start(scroll, True, True, 0)
 
         # Inline authentication, hidden until a save needs the sudo password.
         self.auth = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
@@ -633,7 +632,10 @@ class LoginScreenSettings:
         self.auth.pack_start(row, False, False, 0)
         self.auth_error = Gtk.Label(label="", xalign=0)
         self.auth.pack_start(self.auth_error, False, False, 0)
-        box.pack_start(self.auth, False, False, 0)
+        # Keep the password prompt outside the scrolled list so showing it and focusing
+        # the entry does not scroll the settings back to the top (#549).
+        self.win.content.pack_start(self.auth, False, False, 0)
+        self.win.content.pack_start(scroll, True, True, 0)
         self.auth.set_no_show_all(True)
 
         # Presets

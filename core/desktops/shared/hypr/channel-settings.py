@@ -129,69 +129,70 @@ class ChannelSettings:
         self.reload()
 
     def reload(self):
-        Gtk, dg = self.Gtk, self.dg
-        data = read_settings()
-        self.current = data["current"]
+        with self.dg.preserve_scroll(self.dg.scrolled_ancestor(self.channels_box)):
+            Gtk, dg = self.Gtk, self.dg
+            data = read_settings()
+            self.current = data["current"]
 
-        for child in list(self.channels_box.get_children()):
-            self.channels_box.remove(child)
-        self.switch_buttons = []
+            for child in list(self.channels_box.get_children()):
+                self.channels_box.remove(child)
+            self.switch_buttons = []
 
-        for ch in data["channels"]:
-            card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
-            dg.style(card, "demiarch-card")
-            if ch["current"]:
-                dg.style(card, "active")
+            for ch in data["channels"]:
+                card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+                dg.style(card, "demiarch-card")
+                if ch["current"]:
+                    dg.style(card, "active")
 
-            row = Gtk.Box(spacing=12)
-            texts = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+                row = Gtk.Box(spacing=12)
+                texts = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
 
-            title_row = Gtk.Box(spacing=8)
-            title = Gtk.Label(label=ch["title"], xalign=0)
-            dg.style(title, "name")
-            title_row.pack_start(title, False, False, 0)
-            follows = Gtk.Label(label=ch["follows"], xalign=0)
-            dg.style(follows, "demiarch-empty")
-            title_row.pack_start(follows, False, False, 0)
-            texts.pack_start(title_row, False, False, 0)
+                title_row = Gtk.Box(spacing=8)
+                title = Gtk.Label(label=ch["title"], xalign=0)
+                dg.style(title, "name")
+                title_row.pack_start(title, False, False, 0)
+                follows = Gtk.Label(label=ch["follows"], xalign=0)
+                dg.style(follows, "demiarch-empty")
+                title_row.pack_start(follows, False, False, 0)
+                texts.pack_start(title_row, False, False, 0)
 
-            desc = Gtk.Label(label=ch["description"], xalign=0)
-            desc.set_line_wrap(True)
-            dg.style(desc, "demiarch-empty")
-            texts.pack_start(desc, False, False, 0)
+                desc = Gtk.Label(label=ch["description"], xalign=0)
+                desc.set_line_wrap(True)
+                dg.style(desc, "demiarch-empty")
+                texts.pack_start(desc, False, False, 0)
 
-            row.pack_start(texts, True, True, 0)
+                row.pack_start(texts, True, True, 0)
 
-            if ch["current"]:
-                badge = Gtk.Label(label="Current")
-                badge.set_valign(Gtk.Align.CENTER)
-                dg.style(badge, "demiarch-badge")
-                row.pack_end(badge, False, False, 0)
+                if ch["current"]:
+                    badge = Gtk.Label(label="Current")
+                    badge.set_valign(Gtk.Align.CENTER)
+                    dg.style(badge, "demiarch-badge")
+                    row.pack_end(badge, False, False, 0)
+                else:
+                    btn = Gtk.Button(label=f"Switch to {ch['id']}")
+                    btn.set_valign(Gtk.Align.CENTER)
+                    dg.style(btn, "suggested-action")
+                    btn.set_sensitive(not self.busy)
+                    btn.connect("clicked", self.on_switch, ch["id"])
+                    row.pack_end(btn, False, False, 0)
+                    self.switch_buttons.append(btn)
+
+                card.pack_start(row, False, False, 0)
+                self.channels_box.pack_start(card, False, False, 0)
+
+            self.channels_box.show_all()
+
+            if data["can_write"]:
+                note = (
+                    f"Saved in {data['state_path']}. Changes take effect on the next "
+                    "demiArch update."
+                )
             else:
-                btn = Gtk.Button(label=f"Switch to {ch['id']}")
-                btn.set_valign(Gtk.Align.CENTER)
-                dg.style(btn, "suggested-action")
-                btn.set_sensitive(not self.busy)
-                btn.connect("clicked", self.on_switch, ch["id"])
-                row.pack_end(btn, False, False, 0)
-                self.switch_buttons.append(btn)
-
-            card.pack_start(row, False, False, 0)
-            self.channels_box.pack_start(card, False, False, 0)
-
-        self.channels_box.show_all()
-
-        if data["can_write"]:
-            note = (
-                f"Saved in {data['state_path']}. Changes take effect on the next "
-                "demiArch update."
-            )
-        else:
-            note = (
-                f"Saved in {data['state_path']}. Switching channels requires administrator "
-                "privileges and may open a password prompt."
-            )
-        self.info_label.set_text(note)
+                note = (
+                    f"Saved in {data['state_path']}. Switching channels requires administrator "
+                    "privileges and may open a password prompt."
+                )
+            self.info_label.set_text(note)
 
     def set_busy(self, busy):
         self.busy = busy

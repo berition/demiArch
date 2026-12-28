@@ -365,23 +365,24 @@ class AppsSettings:
 
     # ── rendering ────────────────────────────────────────────────────────────────────
     def reload(self):
-        Gtk, dg = self.Gtk, self.dg
-        data = read_status()
-        self.data = data
-        for child in list(self.list_box.get_children()):
-            self.list_box.remove(child)
-        self.rows = {}
-        self.controls = []
-        apps = data.get("apps") or []
-        if not apps:
-            empty = Gtk.Label(label=data.get("error") or "No demiArch apps were found", xalign=0)
-            empty.set_line_wrap(True)
-            dg.style(empty, "demiarch-empty")
-            self.list_box.pack_start(empty, False, False, 0)
-        for app in apps:
-            self.list_box.pack_start(self.app_card(app), False, False, 0)
-        self.list_box.show_all()
-        self.set_controls_sensitive(not self.busy)
+        with self.dg.preserve_scroll(self.dg.scrolled_ancestor(self.list_box)):
+            Gtk, dg = self.Gtk, self.dg
+            data = read_status()
+            self.data = data
+            for child in list(self.list_box.get_children()):
+                self.list_box.remove(child)
+            self.rows = {}
+            self.controls = []
+            apps = data.get("apps") or []
+            if not apps:
+                empty = Gtk.Label(label=data.get("error") or "No demiArch apps were found", xalign=0)
+                empty.set_line_wrap(True)
+                dg.style(empty, "demiarch-empty")
+                self.list_box.pack_start(empty, False, False, 0)
+            for app in apps:
+                self.list_box.pack_start(self.app_card(app), False, False, 0)
+            self.list_box.show_all()
+            self.set_controls_sensitive(not self.busy)
 
     def app_card(self, app):
         """One app: name, state badge and its control on the header row, description below.
