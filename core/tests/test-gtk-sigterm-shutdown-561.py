@@ -185,7 +185,11 @@ class Wiring(unittest.TestCase):
 
     def test_desktop_context_menu_avoids_missing_glibunix_signal_add(self):
         text = Path(HYPR, "desktop-context-menu.py").read_text(encoding="utf-8")
-        self.assertNotIn("GLibUnix.signal_add", text.replace("# GLib.unix_signal_add wakes the loop for SIGUSR1; GLibUnix.signal_add is not", ""))
+        code = "\n".join(
+            line for line in text.splitlines() if not line.lstrip().startswith("#")
+        )
+        self.assertNotIn("GLibUnix.signal_add", code)
+        self.assertNotIn("unix_signal_add", code)
         self.assertNotIn("unix_signal_add(GLib.PRIORITY_HIGH, sig, on_stop)", text)
 
     def test_bar_keeps_reload_signals(self):

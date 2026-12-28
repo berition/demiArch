@@ -1532,3 +1532,70 @@ def install_shutdown_signals(
     watcher = _threading.Thread(target=_watch, name="demiarch-shutdown", daemon=True)
     watcher.start()
     return watcher
+
+
+# ───────────────────────────────────────────── Unix signals on the GLib loop (#565) ──
+
+_glib_signal_pipes = []
+
+
+def install_glib_signal(signum, callback):
+    """Call callback() on the GLib main loop whenever signum arrives.
+
+    Uses only signal.signal() and a self-pipe watched with GLib.io_add_watch(), so it does
+    not depend on GLib.unix_signal_add() or GLibUnix.signal_add*(), which differ between
+    PyGObject and GLib versions (#565). The Python handler only writes one byte to a
+    non-blocking, close-on-exec pipe; the IO watch drains the pipe and calls callback()
+    once per batch on the main thread. callback()'s return value is ignored, so a callback
+    written for GLib sources (returning True) cannot make it repeat.
+
+    Returns the watch id, or None when the signal could not be installed.
+    """
+    import signal as _signal
+
+    try:
+        read_fd, write_fd = os.pipe()
+    except OSError:
+        return None
+    for fd in (read_fd, write_fd):
+        os.set_blocking(fd, False)
+        try:
+            os.set_inheritable(fd, False)
+        except (AttributeError, OSError):
+            pass
+
+    def _notify(_signum, _frame):
+        try:
+            os.write(write_fd, b"\x01")
+        except OSError:
+            pass
+
+    def _on_readable(_fd, _condition):
+        got = False
+        while True:
+            try:
+                chunk = os.read(read_fd, 64)
+            except BlockingIOError:
+                break
+            except OSError:
+                break
+            if not chunk:
+                break
+            got = True
+        if got:
+            try:
+                callback()
+            except Exception as err:  # keep the watch and the process alive
+                print(f"demiarch_gtk: signal {int(signum)} callback failed: {err}",
+                      file=sys.stderr)
+        return True
+
+    try:
+        _signal.signal(int(signum), _notify)
+    except (OSError, ValueError):
+        os.close(read_fd)
+        os.close(write_fd)
+        return None
+    watch_id = GLib.io_add_watch(read_fd, GLib.PRIORITY_DEFAULT, GLib.IO_IN, _on_readable)
+    _glib_signal_pipes.append((read_fd, write_fd, _notify, _on_readable))
+    return watch_id
