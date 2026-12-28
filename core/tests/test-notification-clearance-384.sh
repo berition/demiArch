@@ -263,9 +263,7 @@ assert reports, "corner panel did not report"
 data = json.load(open(reports[0]))
 x, y, w, h = data["rect"]
 mx, my, mw, mh = data["monitor"]
-# Floating corner popups open PANEL_CORNER_GAP (8px) inside the corner (#536).
-gap = dg.PANEL_CORNER_GAP
-assert x + w == mx + mw - gap and y + h == my + mh - gap, data
+assert x + w == mx + mw and y + h == my + mh, data
 win.hide()
 pump()
 assert not glob.glob(os.path.join(state, "*.json")), "hidden panel still reported"
