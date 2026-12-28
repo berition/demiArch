@@ -18,9 +18,21 @@ anywhere outside closes it; Escape and losing keyboard focus close it too.
   desktop-context-menu.py daemon          run the catcher (single instance per runtime dir)
   desktop-context-menu.py status [--json] show whether the daemon runs and the menu entries
   desktop-context-menu.py show            open the menu at the pointer (asks the daemon)
+  desktop-context-menu.py show X Y [MON]  open the menu at global coordinates X, Y
+  desktop-context-menu.py --open X Y [MON]  same as "show X Y [MON]"
   desktop-context-menu.py close           close the open menu
   desktop-context-menu.py stop            stop the daemon
   desktop-context-menu.py entries [--json] print the menu entries and their launch commands
+
+Right-clicks on visible empty desktop beside windows (#548) are caught by
+desktop-context-menu-trigger.lua inside Hyprland, because Hyprland hit-tests tiled windows
+against their whole layout slot and the border grab area covers the outer gaps. The trigger
+writes the global pointer position to demiarch-desktop-menu.<uid>.open in the runtime
+directory and sends SIGUSR1 to the daemon, which opens the menu there.
+
+Highlighting (#547): no row is highlighted when the menu opens. The row under the pointer
+is highlighted, or, after Up, Down or Tab, the keyboard row (.kb-focus) only. GTK's own
+selection and focus of the first row are not drawn.
 
 Menu entries start the same settings apps as the Settings Hub, through
 "settings.sh launch ID" (Wallpaper Manager, Displays, Advanced) or "settings.sh" (the hub).
@@ -203,6 +215,66 @@ def pid_path():
     return os.path.join(secure_runtime_dir(), f"demiarch-desktop-menu.{os.getuid()}.pid")
 
 
+def open_request_path():
+    """Coordinate file written by desktop-context-menu-trigger.lua before SIGUSR1."""
+    return os.path.join(secure_runtime_dir(), f"demiarch-desktop-menu.{os.getuid()}.open")
+
+
+def parse_open_request(text):
+    """Parse "X Y [MONITOR]" (global coordinates). Returns (x, y, monitor or None) or None."""
+    parts = (text or "").split()
+    if len(parts) < 2 or len(parts) > 3:
+        return None
+    try:
+        x, y = float(parts[0]), float(parts[1])
+    except ValueError:
+        return None
+    if x != x or y != y or abs(x) == float("inf") or abs(y) == float("inf"):
+        return None
+    monitor = parts[2] if len(parts) == 3 else None
+    return x, y, monitor
+
+
+def read_open_request(path=None):
+    """Read and remove the trigger's coordinate file. None when missing or malformed."""
+    path = path or open_request_path()
+    try:
+        with open(path, encoding="utf-8") as fh:
+            text = fh.read(256)
+    except OSError:
+        return None
+    try:
+        os.unlink(path)
+    except OSError:
+        pass
+    return parse_open_request(text)
+
+
+def pick_monitor_index(geoms, gx, gy, name=None, names=None):
+    """Index of the monitor for global (gx, gy).
+
+    geoms is a list of (x, y, width, height). The monitor containing the point wins; a
+    named monitor is used when the point is on none; otherwise the nearest monitor.
+    """
+    if not geoms:
+        return None
+    for i, (x, y, w, h) in enumerate(geoms):
+        if x <= gx < x + w and y <= gy < y + h:
+            return i
+    if name and names:
+        for i, n in enumerate(names):
+            if n == name:
+                return i
+
+    def dist(g):
+        x, y, w, h = g
+        dx = max(x - gx, 0, gx - (x + w - 1))
+        dy = max(y - gy, 0, gy - (y + h - 1))
+        return dx * dx + dy * dy
+
+    return min(range(len(geoms)), key=lambda i: dist(geoms[i]))
+
+
 def acquire_lock():
     """Take the single-instance lock. Returns the open file, or None when held elsewhere."""
     try:
@@ -280,8 +352,20 @@ window.demiarch-desktop-menu {{
   margin: 1px 0;
   transition: background-color 80ms ease, border-color 80ms ease;
 }}
-.demiarch-desktop-menu-list row:hover,
-.demiarch-desktop-menu-list row:selected {{
+.demiarch-desktop-menu-list row:selected,
+.demiarch-desktop-menu-list row:focus,
+.demiarch-desktop-menu-list row:checked {{
+  background-color: transparent;
+  border-color: transparent;
+  outline-style: none;
+  outline-width: 0;
+  box-shadow: none;
+}}
+.demiarch-desktop-menu-list:not(.kb-nav) row:hover {{
+  background-color: alpha({primary}, 0.22);
+  border-color: {primary};
+}}
+.demiarch-desktop-menu-list.kb-nav row.kb-focus {{
   background-color: alpha({primary}, 0.22);
   border-color: {primary};
 }}
@@ -465,13 +549,22 @@ class DesktopMenu:
         frame.set_size_request(MENU_WIDTH, -1)
         win.add(frame)
         box = Gtk.ListBox()
-        box.set_selection_mode(Gtk.SelectionMode.SINGLE)
+        # No GTK selection (#547): GTK selects and focuses the first row when the list is
+        # shown, which drew its highlight next to the hovered row. Highlighting is done
+        # with :hover and the .kb-focus class instead.
+        box.set_selection_mode(Gtk.SelectionMode.NONE)
+        box.set_can_focus(False)
         box.get_style_context().add_class("demiarch-desktop-menu-list")
+        box.set_activate_on_single_click(True)
         frame.pack_start(box, True, True, 0)
         entries = menu_entries()
         for entry in entries:
             row = Gtk.ListBoxRow()
             row.entry = entry
+            row.set_can_focus(False)
+            row.add_events(Gdk.EventMask.ENTER_NOTIFY_MASK | Gdk.EventMask.POINTER_MOTION_MASK)
+            row.connect("enter-notify-event", self._row_pointer, box)
+            row.connect("motion-notify-event", self._row_pointer, box)
             line = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
             image = Gtk.Image.new_from_icon_name(menu_icon_name(entry["icon"]), Gtk.IconSize.MENU)
             line.pack_start(image, False, False, 0)
@@ -479,7 +572,9 @@ class DesktopMenu:
             row.add(line)
             box.add(row)
         box.connect("row-activated", self._row_activated)
-        box.connect("motion-notify-event", lambda *_: False)
+        box.unselect_all()
+        self.menu_box = box
+        self.kb_index = None
 
         win.add_events(Gdk.EventMask.KEY_PRESS_MASK)
         win.connect("key-press-event", self._menu_key)
@@ -498,6 +593,10 @@ class DesktopMenu:
                 win.move(geom.x + mx, geom.y + my)
         self.menu = win
         win.present()
+        box.unselect_all()
+        focused = win.get_focus()
+        if focused is not None and focused is not win:
+            win.set_focus(None)
         return win
 
     def _row_activated(self, _box, row):
@@ -506,10 +605,72 @@ class DesktopMenu:
         if entry is not None:
             launch_entry(entry)
 
+    # highlighting (#547)
+    def _rows(self):
+        box = getattr(self, "menu_box", None)
+        return list(box.get_children()) if box is not None else []
+
+    def clear_keyboard_highlight(self):
+        box = getattr(self, "menu_box", None)
+        if box is None:
+            return
+        box.get_style_context().remove_class("kb-nav")
+        for row in box.get_children():
+            row.get_style_context().remove_class("kb-focus")
+        box.unselect_all()
+        self.kb_index = None
+
+    def _row_pointer(self, _row, event, box):
+        # Pointer movement takes over from keyboard navigation: only the hovered row shows.
+        if box is getattr(self, "menu_box", None) and \
+                event.type in (self.Gdk.EventType.MOTION_NOTIFY, self.Gdk.EventType.ENTER_NOTIFY):
+            if "kb-nav" in box.get_style_context().list_classes():
+                self.clear_keyboard_highlight()
+        return False
+
+    def move_keyboard_focus(self, step):
+        rows = self._rows()
+        if not rows:
+            return None
+        box = self.menu_box
+        if self.kb_index is None:
+            index = 0 if step > 0 else len(rows) - 1
+        else:
+            index = (self.kb_index + step) % len(rows)
+        box.get_style_context().add_class("kb-nav")
+        for i, row in enumerate(rows):
+            ctx = row.get_style_context()
+            if i == index:
+                ctx.add_class("kb-focus")
+            else:
+                ctx.remove_class("kb-focus")
+        box.unselect_all()
+        self.kb_index = index
+        return index
+
+    def activate_keyboard_focus(self):
+        rows = self._rows()
+        if self.kb_index is None or not (0 <= self.kb_index < len(rows)):
+            return False
+        self._row_activated(self.menu_box, rows[self.kb_index])
+        return True
+
     def _menu_key(self, _win, event):
-        if is_escape(event.keyval):
+        key = event.keyval
+        Gdk = self.Gdk
+        if is_escape(key):
             self.close_menu()
             return True
+        shift = bool(event.state & Gdk.ModifierType.SHIFT_MASK)
+        if key in (Gdk.KEY_Down, Gdk.KEY_KP_Down) or (key in (Gdk.KEY_Tab, Gdk.KEY_KP_Tab) and not shift):
+            self.move_keyboard_focus(1)
+            return True
+        if key in (Gdk.KEY_Up, Gdk.KEY_KP_Up) or key == Gdk.KEY_ISO_Left_Tab \
+                or (key in (Gdk.KEY_Tab, Gdk.KEY_KP_Tab) and shift):
+            self.move_keyboard_focus(-1)
+            return True
+        if key in (Gdk.KEY_Return, Gdk.KEY_KP_Enter, Gdk.KEY_ISO_Enter, Gdk.KEY_space):
+            return self.activate_keyboard_focus()
         return False
 
     def _menu_focus_out(self, *_):
@@ -522,6 +683,8 @@ class DesktopMenu:
         return False
 
     def close_menu(self):
+        self.menu_box = None
+        self.kb_index = None
         if self.menu is not None:
             self.menu.destroy()
             self.menu = None
@@ -567,13 +730,50 @@ class DesktopMenu:
         geom = monitor.get_geometry()
         return monitor, gx - geom.x, gy - geom.y
 
+    def monitor_for_global(self, gx, gy, name=None):
+        """(monitor, names) for global coordinates; names are unknown to GTK3, so None."""
+        display = self.Gdk.Display.get_default()
+        if display is None or display.get_n_monitors() == 0:
+            return None
+        monitors = [display.get_monitor(i) for i in range(display.get_n_monitors())]
+        geoms = []
+        for mon in monitors:
+            g = mon.get_geometry()
+            geoms.append((g.x, g.y, g.width, g.height))
+        index = pick_monitor_index(geoms, gx, gy, name, None)
+        return monitors[index] if index is not None else None
+
+    def open_at_global(self, gx, gy, monitor_name=None):
+        """Open the menu at global compositor coordinates (gx, gy) (#548)."""
+        monitor = self.monitor_for_global(gx, gy, monitor_name)
+        if monitor is None:
+            return False
+        geom = monitor.get_geometry()
+        mx, my = monitor_local(gx, gy, (geom.x, geom.y, geom.width, geom.height))
+        self.open_menu(monitor, mx, my)
+        return True
+
+    def open_from_request_file(self):
+        req = read_open_request()
+        if req is None:
+            return False
+        return self.open_at_global(*req)
+
     def handle(self, command):
+        parts = command.split()
+        if parts and parts[0] == "show":
+            if len(parts) == 1:
+                monitor, x, y = self.pointer_target()
+                if monitor is None:
+                    return "error no monitor"
+                self.open_menu(monitor, x, y)
+                return "ok"
+            req = parse_open_request(" ".join(parts[1:]))
+            if req is None:
+                return "error bad coordinates"
+            return "ok" if self.open_at_global(*req) else "error no monitor"
         if command == "show":
-            monitor, x, y = self.pointer_target()
-            if monitor is None:
-                return "error no monitor"
-            self.open_menu(monitor, x, y)
-            return "ok"
+            return "error bad coordinates"
         if command == "close":
             self.close_menu()
             return "ok"
@@ -613,6 +813,10 @@ def run_daemon():
 
     with open(pid_path(), "w", encoding="utf-8") as fh:
         fh.write(f"{os.getpid()}\n")
+    try:
+        os.unlink(open_request_path())
+    except OSError:
+        pass
 
     app.install_css()
     app.rebuild_catchers()
@@ -660,12 +864,23 @@ def run_daemon():
         sig_add = GLibUnix.signal_add
     except (ImportError, ValueError):
         pass
+    def on_usr1(*_):
+        # desktop-context-menu-trigger.lua (#548) wrote the pointer position and signaled.
+        try:
+            app.open_from_request_file()
+        except Exception as err:  # keep the daemon alive on a bad request
+            print(f"desktop-context-menu: cannot open at requested position: {err}",
+                  file=sys.stderr)
+        return True
+
     if sig_add is not None:
         for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
             sig_add(GLib.PRIORITY_HIGH, sig, on_stop)
+        sig_add(GLib.PRIORITY_HIGH, signal.SIGUSR1, on_usr1)
     else:
         for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
             signal.signal(sig, lambda *_: GLib.idle_add(Gtk.main_quit))
+        signal.signal(signal.SIGUSR1, lambda *_: GLib.idle_add(on_usr1))
 
     try:
         Gtk.main()
@@ -674,7 +889,7 @@ def run_daemon():
         for win in list(app.catchers.values()):
             win.destroy()
         server.close()
-        for p in (path, pid_path()):
+        for p in (path, pid_path(), open_request_path()):
             try:
                 os.unlink(p)
             except OSError:
@@ -685,7 +900,8 @@ def run_daemon():
 
 def usage():
     print(
-        "usage: desktop-context-menu.py daemon | status [--json] | show | close | stop\n"
+        "usage: desktop-context-menu.py daemon | status [--json] | show [X Y [MONITOR]] | close | stop\n"
+        "       desktop-context-menu.py --open X Y [MONITOR]\n"
         "       desktop-context-menu.py entries [--json]",
         file=sys.stderr,
     )
@@ -725,8 +941,19 @@ def main(argv=None):
             for e in info["entries"]:
                 print(f"  {e['label']}: {' '.join(e['command'])}")
         return 0
+    if cmd == "--open":
+        if parse_open_request(" ".join(argv[1:])) is None:
+            usage()
+            return 2
+        cmd, argv = "show", ["show"] + argv[1:]
     if cmd in ("show", "close", "stop"):
-        reply = send_request(cmd)
+        request = cmd
+        if cmd == "show" and len(argv) > 1:
+            if parse_open_request(" ".join(argv[1:])) is None:
+                usage()
+                return 2
+            request = "show " + " ".join(argv[1:])
+        reply = send_request(request)
         if reply is None:
             print("desktop-context-menu: the daemon is not running", file=sys.stderr)
             return 1
