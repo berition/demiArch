@@ -10,6 +10,11 @@
 #   minimize.sh adopt                tag windows left on special:minimized (older sessions)
 #   minimize.sh clear-all            un-minimize every window (switching to Tiling mode)
 #
+# --keep-cursor (before or after the command) keeps the pointer where it is when minimize or
+# restore focuses a window, the way a taskbar click does. The position is read right before
+# that focus dispatch, after the magic-lamp animation, and put back right after it, so
+# pointer movement during the animation is kept (#539). taskbar.sh passes it.
+#
 # A minimized window stays on its own workspace, so it stays in that workspace's inline
 # taskbar. It is tagged "demiarch-minimized"; a window rule in mode-common.lua makes tagged
 # windows invisible and deaf to clicks and focus. show-desktop swaps the tag for
@@ -43,6 +48,33 @@ saved_rects=$run_dir/minimized-rects
 command -v hyprctl >/dev/null && command -v jq >/dev/null || exit 0
 
 dispatch() { hyprctl dispatch "$1" >/dev/null 2>&1 || true; }
+
+# --keep-cursor: remember the pointer and put it back after a focus dispatch, which warps
+# the cursor unless cursor.no_warps is set. Saved as late as possible, just before the
+# dispatch that can warp, so it never reaches back across the magic-lamp animation (#539).
+keep_cursor=0
+cursor_x=''
+cursor_y=''
+save_cursor() {
+  (( keep_cursor )) || return 0
+  local pos
+  cursor_x=''
+  cursor_y=''
+  pos=$(hyprctl -j cursorpos 2>/dev/null) || return 0
+  cursor_x=$(jq -r '.x // empty' <<< "$pos" 2>/dev/null)
+  cursor_y=$(jq -r '.y // empty' <<< "$pos" 2>/dev/null)
+  [[ $cursor_x =~ ^-?[0-9]+([.][0-9]+)?$ && $cursor_y =~ ^-?[0-9]+([.][0-9]+)?$ ]] || {
+    cursor_x=''
+    cursor_y=''
+  }
+}
+restore_cursor() {
+  (( keep_cursor )) || return 0
+  [[ -n $cursor_x && -n $cursor_y ]] || return 0
+  dispatch "hl.dsp.cursor.move({ x = $cursor_x, y = $cursor_y })"
+  cursor_x=''
+  cursor_y=''
+}
 
 clients=''
 load_clients() { clients=$(hyprctl clients -j 2>/dev/null) || clients='[]'; }
@@ -674,7 +706,13 @@ minimize() {
         | select(.address != $a and .workspace.name == $ws)
         | select([ (.tags // [])[] | sub("\\*$"; "") ] | (index($m) or index($s)) | not) ]
       | sort_by(.focusHistoryID // 1000000) | .[0].address // empty' <<< "$clients" 2>/dev/null)
-    [[ -n $next ]] && focus "$next"
+    if [[ -n $next ]]; then
+      # Read the pointer after the overlay wait and right before the focus that can warp
+      # it, then put it back right after (#539).
+      save_cursor
+      focus "$next"
+      restore_cursor
+    fi
   fi
   # Release only after the funnel overlay has finished and a short settle delay (#315).
   (( suppress_anim )) && release_window_anim_later "$address" "$lamp_pid"
@@ -753,7 +791,10 @@ restore() {
   forget_origin "$address"
   forget "$saved_rects" "$address"
   forget "$saved_frames" "$address"
+  # The restore animation has finished by now: read the pointer here, not before it (#539).
+  save_cursor
   focus "$address"
+  restore_cursor
   # The live window is shown: let the overlay drop its held final frame after its settle
   # window and close. The hold timeout covers this if minimize.sh dies before getting here.
   if [[ -n $hold_file ]]; then
@@ -834,6 +875,13 @@ clear_all() {
     "$lamp" clear-cache >/dev/null 2>&1 || true
   fi
 }
+
+# Pull --keep-cursor out wherever it appears; the rest keeps its positional meaning.
+args=()
+for a in "$@"; do
+  if [[ $a == --keep-cursor ]]; then keep_cursor=1; else args+=("$a"); fi
+done
+set -- "${args[@]}"
 
 cmd=${1:-}
 arg=${2:-}

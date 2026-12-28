@@ -40,7 +40,8 @@ case ${1:-} in
   activeworkspace) printf '{"name":"%s","id":%s}\n' "$(cat "$MOCK/workspace")" "$(cat "$MOCK/workspace")" ;;
   cursorpos)
     if [[ -f $MOCK/cursor.json ]]; then cat "$MOCK/cursor.json"
-    else echo '{"x":40,"y":50}'; fi ;;
+    else echo '{"x":40,"y":50}'; fi
+    echo "cursorpos $(jq -r '"\(.x),\(.y)"' "$MOCK/cursor.json" 2>/dev/null)" >> "$MOCK/log" ;;
   dispatch)
     shift; d=$*
     echo "$d" >> "$MOCK/log"
@@ -714,6 +715,135 @@ rm -f "$work/home/.config/demiarch/magic-lamp.json"
 if grep -q '^capture 0xa --rect 100,100,800,600$' "$MOCK/lamp.log"; then
   ok '"borders": false in magic-lamp.json keeps the plain client capture (#495)'
 else bad '"borders": false in magic-lamp.json keeps the plain client capture (#495)'; fi
+
+
+# ── cursor snap-back after the magic-lamp animation (#539) ────────────────────────────────
+# The pointer moves while the animation plays (the stub moves it). A taskbar restore or
+# minimize must keep that movement: the position is read after the animation and right
+# before the focus dispatch, and that position is put back, not the click position.
+cat > "$work/bin/cursor-lamp" <<'STUB'
+#!/usr/bin/env bash
+# Mock magic-lamp.py: logs its arguments, moves the pointer mid-animation, and signals
+# --ready-file (minimize) or --done-file (restore) once the animation is over.
+echo "lamp $*" >> "$MOCK/log"
+[[ ${1:-} == animate ]] || exit 0
+kind=$2
+ready='' done_file=''
+while (( $# )); do
+  case $1 in
+    --ready-file) ready=$2 ;;
+    --done-file) done_file=$2 ;;
+  esac
+  shift
+done
+sleep 0.3
+echo '{"x":300,"y":400}' > "$MOCK/cursor.json"
+echo "lamp moved cursor to 300,400" >> "$MOCK/log"
+sleep 0.3
+if [[ $kind == minimize && -n $ready ]]; then : > "$ready"; fi
+if [[ $kind == restore && -n $done_file ]]; then : > "$done_file"; fi
+echo "lamp $kind animation finished" >> "$MOCK/log"
+sleep 0.2
+exit 0
+STUB
+chmod +x "$work/bin/cursor-lamp"
+
+# log_line PATTERN: line number of the first log line containing PATTERN (0 if none).
+log_line() { local n; n=$(grep -n -m1 -F -- "$1" "$MOCK/log" | cut -d: -f1); echo "${n:-0}"; }
+# ordered A B C...: every pattern occurs, in that order.
+ordered() {
+  local prev=0 pat n
+  for pat in "$@"; do
+    n=$(log_line "$pat")
+    (( n > prev )) || return 1
+    prev=$n
+  done
+}
+cursor_lamp_setup() {
+  setup "$1"; windows
+  jq 'map(. + {at: [100, 100], size: [800, 600]})' "$MOCK/clients.json" > "$MOCK/c" && mv "$MOCK/c" "$MOCK/clients.json"
+  export DEMIARCH_MAGIC_LAMP=1 DEMIARCH_MAGIC_LAMP_BIN=$work/bin/cursor-lamp
+}
+
+for mode in standard tiling; do
+  # Restore by left-clicking a minimized window.
+  cursor_lamp_setup "$mode"
+  DEMIARCH_MAGIC_LAMP=0 "$min" minimize 0xb
+  echo '{"x":40,"y":50}' > "$MOCK/cursor.json"
+  : > "$MOCK/log"
+  "$tb" 0xb 1
+  if [[ -z $(tags 0xb) && $(active) == 0xb && $(cursor) == 300,400 ]] \
+    && ordered 'lamp animate restore 0xb' 'lamp restore animation finished' 'cursorpos 300,400' \
+      'hl.dsp.focus({ window = "address:0xb" })' 'cursor.move({ x = 300, y = 400' \
+    && ! grep -q 'cursorpos 40,50' "$MOCK/log" && ! grep -q 'cursor.move({ x = 40, y = 50' "$MOCK/log"; then
+    ok "taskbar: restoring in $mode keeps cursor movement made during the magic-lamp animation (#539)"
+  else
+    bad "taskbar: restoring in $mode keeps cursor movement made during the magic-lamp animation (#539) (cursor $(cursor), log: $(tr '\\n' ';' < "$MOCK/log"))"
+  fi
+
+  # Minimize by left-clicking the focused window: focus moves to the next window.
+  cursor_lamp_setup "$mode"
+  : > "$MOCK/log"
+  "$tb" 0xa 1
+  if [[ $(tags 0xa) == demiarch-minimized && $(cursor) == 300,400 ]] \
+    && ordered 'lamp animate minimize 0xa' 'lamp moved cursor to 300,400' 'cursorpos 300,400' \
+      'hl.dsp.focus(' 'cursor.move({ x = 300, y = 400' \
+    && ! grep -q 'cursorpos 40,50' "$MOCK/log" && ! grep -q 'cursor.move({ x = 40, y = 50' "$MOCK/log"; then
+    ok "taskbar: minimizing the focused window in $mode keeps cursor movement made during the animation (#539)"
+  else
+    bad "taskbar: minimizing the focused window in $mode keeps cursor movement made during the animation (#539) (cursor $(cursor), log: $(tr '\\n' ';' < "$MOCK/log"))"
+  fi
+
+  # Right-click restore goes through the same path.
+  cursor_lamp_setup "$mode"
+  DEMIARCH_MAGIC_LAMP=0 "$min" minimize 0xb
+  echo '{"x":40,"y":50}' > "$MOCK/cursor.json"
+  : > "$MOCK/log"
+  "$tb" 0xb 3
+  if [[ -z $(tags 0xb) && $(cursor) == 300,400 ]] && ! grep -q 'cursor.move({ x = 40, y = 50' "$MOCK/log"; then
+    ok "taskbar: right-click restore in $mode keeps cursor movement made during the animation (#539)"
+  else
+    bad "taskbar: right-click restore in $mode keeps cursor movement made during the animation (#539) (cursor $(cursor))"
+  fi
+done
+
+# Without --keep-cursor, minimize.sh leaves the focus warp alone (hyprbars, key binds).
+cursor_lamp_setup standard
+DEMIARCH_MAGIC_LAMP=0 "$min" minimize 0xb
+echo '{"x":40,"y":50}' > "$MOCK/cursor.json"
+: > "$MOCK/log"
+"$min" restore 0xb
+if [[ $(cursor) == 800,600 ]] && ! grep -q 'cursor.move' "$MOCK/log"; then
+  ok "restore without --keep-cursor does not move the cursor back (#539)"
+else bad "restore without --keep-cursor does not move the cursor back (#539) (cursor $(cursor))"; fi
+if "$min" --keep-cursor restore nonsense >/dev/null 2>&1; then bad "--keep-cursor does not hide a bad address"
+else ok "--keep-cursor does not hide a bad address"; fi
+
+# Immediate focus and close still put the pointer back where the click was.
+for mode in standard tiling; do
+  setup "$mode"; windows
+  "$tb" 0xc 1
+  if [[ $(active) == 0xc && $(cursor) == 40,50 ]]; then
+    ok "taskbar: focusing a window in $mode still leaves the cursor (#539)"
+  else bad "taskbar: focusing a window in $mode still leaves the cursor (#539) (cursor $(cursor))"; fi
+  setup "$mode"; windows
+  "$tb" 0xd 2
+  if [[ $(cursor) == 40,50 ]] && grep -q 'window.close({ window = "address:0xd" })' "$MOCK/log"; then
+    ok "taskbar: closing a window in $mode still leaves the cursor (#539)"
+  else bad "taskbar: closing a window in $mode still leaves the cursor (#539) (cursor $(cursor))"; fi
+done
+
+# Right-click minimize of a window that is not focused does not focus anything, so the
+# pointer is left alone.
+cursor_lamp_setup standard
+: > "$MOCK/log"
+"$tb" 0xb 3
+if [[ $(tags 0xb) == demiarch-minimized && $(cursor) == 300,400 ]] && ! grep -q 'cursor.move' "$MOCK/log"; then
+  ok "taskbar: right-click minimize of an unfocused window leaves the moved cursor (#539)"
+else bad "taskbar: right-click minimize of an unfocused window leaves the moved cursor (#539) (cursor $(cursor))"; fi
+
+unset DEMIARCH_MAGIC_LAMP DEMIARCH_MAGIC_LAMP_BIN
+sleep 0.5
 
 printf '\n%d passed, %d failed\n' "$passed" "$failed"
 (( failed == 0 ))
