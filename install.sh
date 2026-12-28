@@ -83,12 +83,12 @@ main() {
   }
   # integrity: end
 
-  local -r release_tag=v0.1.25
+  local -r release_tag=v0.1.26
   local repository_url=${DEMIARCH_REPO_URL:-https://github.com/berition/demiArch}
   repository_url=${repository_url%/}
-  # SHA-256 of the v0.1.25 GitHub tag archive (see RELEASING.md).
+  # SHA-256 of the v0.1.26 GitHub tag archive (see RELEASING.md).
   local -r pinned_tarball_sha256=\
-'4d142db930b8842a79ef8503aeec2e019402b27304971090c040a78fba28fdef'
+'dcc989b2d3f2a6881f85d58b4df79a2681c751e2df05e5968fce4d0c1e5da726'
 
   say()  { printf '\033[1;34m==>\033[0m %s\n' "$*"; }
   warn() { printf '\033[1;33mwarning:\033[0m %s\n' "$*" >&2; }
