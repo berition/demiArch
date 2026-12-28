@@ -1,15 +1,130 @@
 # Custom demiarch-cursor packs
 
+## Quick start
+
+### What is a cursor pack?
+
+A **cursor pack** is a folder of cursor pictures that changes how your mouse
+pointer looks. demiArch draws the pointer with its own built-in shapes, which
+smoothly change from one shape into the next and take on the colors of your
+desktop. A cursor pack swaps some or all of those shapes for pictures you
+choose.
+
+You only need to provide the pictures you want to change. Any cursor you leave
+out keeps the built-in demiArch look.
+
+### Two ways to change your pointer
+
+**Settings -> Cursor** offers two kinds of custom looks:
+
+| | demiArch cursor packs | Standard cursor themes |
+| --- | --- | --- |
+| What you provide | One still PNG picture for each cursor shape | A ready-made cursor theme (Xcursor or Hyprcursor) |
+| Changing shape | Smoothly morphs from one shape into the next | Switches straight to the new shape |
+| Colors | Follows your desktop colors, which come from your wallpaper (simple one-color pictures are recolored; full-color pictures keep their own colors) | Keeps the theme's own colors |
+| Moving pictures | No looping animation for a single shape | Can play looping animated cursors |
+
+Choose a cursor pack if you want your own shapes with smooth morphing and
+colors that match your desktop. Choose a standard cursor theme if you want
+looping animated cursors. The technical details are in
+[Cursor packs and standard cursor themes](#cursor-packs-and-standard-cursor-themes).
+
+### Use a cursor pack you downloaded
+
+1. Open the **Settings Hub** with the `dA` button in the top-left corner, then
+   open **Cursor**. You can also run `~/.config/hypr/cursor.sh` in a terminal.
+2. Make sure **Use demiarch-cursor** is switched on. Packs only show while
+   demiarch-cursor draws the pointer.
+3. Scroll to the **demiarch-cursor packs** card.
+4. If the pack came as a downloaded file (a compressed archive such as a
+   `.zip`), click **Import pack archive...** and pick the file. If it came as
+   a folder, click **Import pack folder...** and pick the folder.
+5. The pack appears in the list. Click its name to use it. Your pointer
+   changes right away.
+
+Importing only adds the pack to the list. It does not switch to it, so
+remember step 5.
+
+You can also copy a pack folder straight into
+`~/.config/demiarch/cursors/`. It shows up in the list the next time the
+Cursor window refreshes.
+
+### Make your own cursor pack
+
+1. **Draw your cursors.** Make one PNG picture for each cursor you want to
+   change. A PNG is a common picture format that every image editor can save.
+   Square pictures work best, for example 64 x 64 or 128 x 128 pixels. Leave
+   the area around the cursor see-through (transparent) if your editor can do
+   that; otherwise draw a dark cursor on a light background.
+2. **Name each picture after the cursor it replaces.** For example,
+   `default.png` is the normal arrow, `pointer.png` is the hand shown over
+   links, and `text.png` is the text cursor. The full list of names is in
+   [Cursor states](#cursor-states).
+3. **Put the pictures in one folder.** Give the folder a simple name, such as
+   `my-pack`, using only letters, numbers, dots, dashes, and underscores.
+4. **Add the folder.** In **Settings -> Cursor**, on the
+   **demiarch-cursor packs** card, click **Import pack folder...** and pick
+   your folder.
+5. **Use it.** Click your pack's name in the list.
+
+You do not need to draw every cursor. Any cursor you skip keeps the built-in
+demiArch shape.
+
+To fine-tune a pack, for example to choose where a cursor clicks or to keep a
+picture's own colors, see [`cursor.json`](#cursorjson).
+
+### Switch back or remove a pack
+
+- **Switch back to the built-in look:** on the **demiarch-cursor packs** card,
+  click **Built-in shapes**.
+- **Switch to another pack:** click that pack's name.
+- **Remove a pack:** click **Remove** next to it. If that pack was in use, the
+  built-in shapes come back automatically.
+
+### If something does not work
+
+- **The pack shows "invalid" and cannot be picked.** One of its pictures or
+  its settings file has a problem. Run
+  `~/.config/hypr/cursor.sh pack validate PACK-NAME` in a terminal to see
+  why. See [Troubleshooting](#troubleshooting).
+- **Nothing changed after importing.** Importing does not select the pack.
+  Click its name in the list.
+- **The pack list has no effect.** Check that **Use demiarch-cursor** is on.
+
+---
+
+## Technical Reference
+
+### Overview
+
 demiarch-cursor draws the pointer from built-in shapes that morph into each
-other and follow the desktop colors. A **cursor pack** replaces some or all of
-those shapes with your own PNG images. Each image is converted to a signed
-distance field when the pack loads, so custom shapes still morph smoothly and
-still take the theme colors.
+other and follow the desktop colors. A cursor pack replaces some or all of
+those shapes with PNG images. Each image is converted to a signed distance
+field (SDF) when the pack loads, so custom shapes still morph and, in mask
+mode, still take the theme colors.
 
-Packs live in `~/.config/demiarch/cursors/<pack-name>/`. Install, check, and
-select them with `cursor.sh pack ...` or from **Settings -> Cursor**.
+Packs live in `~/.config/demiarch/cursors/<pack-name>/` (or
+`$XDG_CONFIG_HOME/demiarch/cursors/<pack-name>/` when `XDG_CONFIG_HOME` is
+set). Install, check, and select them with `cursor.sh pack ...` or from
+**Settings -> Cursor**.
 
-## Pack layout
+### Cursor packs and standard cursor themes
+
+| | demiarch-cursor packs | Xcursor / Hyprcursor themes |
+| --- | --- | --- |
+| Source | One static PNG per cursor state in a pack folder | A theme folder with `cursors/` (Xcursor) or `hyprcursors/` (Hyprcursor) |
+| When it is shown | While **Use demiarch-cursor** (`plugin:demiarch_cursor:enabled`) is on | When demiarch-cursor is off, and by apps that draw their own cursors |
+| Transitions | Morphs between states over the morph duration; pack shapes always use the linear SDF blend | No shape morphing |
+| Colors | Mask shapes are recolored from the matugen palette; full-color shapes keep their pixels | The theme's own pixels |
+| Animation | No per-state frame animation. The `wait` state spins its image continuously, as the built-in `wait` shape does | Looping animated cursors are supported by the theme formats on Hyprland |
+| Settings card | **demiarch-cursor packs** | **Cursor theme** and **Import cursor theme** |
+
+The generated `demiarch` Xcursor theme (`cursor.sh generate`, written to
+`~/.local/share/icons/demiarch`) is built from the built-in demiarch-cursor
+shapes and the matugen palette. It does not include pack images, so apps that
+draw their own cursor from the Xcursor theme show the built-in shapes.
+
+### Pack layout
 
 A pack is one folder. The folder name is the pack name unless you pass
 `--name`.
@@ -35,18 +150,22 @@ my-pack/
 A pack needs at least one usable state image. Any state without an image uses
 the built-in demiarch-cursor shape for that state.
 
-The same folder can be packed as a `.tar.gz`, `.tar.xz`, `.tar.bz2`, `.tar.zst`,
-or `.zip` archive. The archive may contain the pack files at its root or inside
-one folder. An archive that contains more than one pack is refused; install
-each pack separately.
+The same folder can be packed as an archive. Supported formats are
+`.tar.gz`, `.tgz`, `.tar.xz`, `.txz`, `.tar.bz2`, `.tbz2`, `.tbz`,
+`.tar.zst`, `.tzst`, `.tar`, and `.zip`. `.tar.zst` and `.tzst` need
+`zstd`. The pack files may be at the archive root or inside a folder (nested
+folders are searched up to four levels). An archive that contains more than
+one pack is refused; install each pack separately. When the pack files are at
+the archive root, the pack name comes from the archive file name without its
+suffix.
 
-### Pack names
+#### Pack names
 
 A pack name starts with a letter or digit, is at most 64 characters, and uses
 only letters, digits, `.`, `_`, and `-`. `builtin` is reserved for the built-in
 shapes.
 
-### Images
+#### Images
 
 | Rule | Value |
 | --- | --- |
@@ -68,7 +187,7 @@ How the shape is read:
 
 SVG and other formats are not read directly. Export them to PNG first.
 
-### Cursor states
+#### Cursor states
 
 | State | File | Alternate file |
 | --- | --- | --- |
@@ -86,9 +205,16 @@ SVG and other formats are not read directly. Export them to PNG first.
 | `not-allowed` | `not-allowed.png` | |
 | `wait` | `wait.png` | |
 
-PNG files that do not name a state are ignored, with a warning.
+PNG files that do not name a state are ignored, with a warning. To use a file
+with another name, such as `hand.png`, map it in `cursor.json`.
 
-## `cursor.json`
+Cursor names that apps request are mapped to these states. For example,
+`left_ptr` and `arrow` use `default`, `hand2` and `pointing_hand` use
+`pointer`, `xterm` and `ibeam` use `text`, `fleur` uses `move`,
+`watch` and `progress` use `wait`, and `no-drop` and `forbidden` use
+`not-allowed`.
+
+### `cursor.json`
 
 `cursor.json` is optional and must be a JSON object of at most 64 KB.
 
@@ -118,35 +244,77 @@ PNG files that do not name a state are ignored, with a warning.
 A state entry is either a PNG file name inside the pack, or an object with any
 of `image`, `color_mode`, `hotspot`, and `scale`. A per-state value overrides
 the pack default. Resize states also accept the alternate key, for example
-`ns-resize` for `resize-ns`.
+`ns-resize` for `resize-ns`. An image name must be a `.png` file directly
+inside the pack, start with a letter or digit, and use only letters, digits,
+`.`, `_`, and `-`.
 
-Unknown keys and unknown state names are ignored with a warning. Invalid JSON,
-an unknown `color_mode`, a hotspot outside its range, a scale outside
-`0.25`-`2`, or a state that names a missing image makes the pack invalid.
+Validation (`cursor.sh pack validate` and install) treats unknown keys and
+unknown state names as warnings and ignores them. It rejects invalid JSON, a
+non-string `name`, an unknown `color_mode`, a hotspot outside its range, a
+scale outside `0.25`-`2`, or a state that names a missing image, and marks the
+pack invalid.
 
-### Hotspots
+The plugin loader is more lenient with a pack that was copied into place by
+hand: an invalid value inside one state entry skips that state with a warning,
+so that state uses the built-in shape. An invalid top-level `color_mode`,
+`hotspot`, `scale`, or `states`, or invalid JSON, makes the plugin skip the
+whole pack and use the built-in shapes.
+
+#### Hotspots
 
 The hotspot is the point that clicks. It defaults to the center of the image.
 
 - `[x, y]`: normalized, each value from `0` to `1`. `[0, 0]` is the top-left
-  corner and `[1, 1]` is the bottom-right corner.
+  corner and `[1, 1]` is the bottom-right corner of the square canvas.
 - `{ "x": ..., "y": ..., "unit": "normalized" }`: the same normalized range.
 - `{ "x": ..., "y": ..., "unit": "px" }`: pixels from the top-left of that
   state's image.
 
-### Color modes and theming
+During a morph, the hotspot moves smoothly from the old state's hotspot to the
+new state's hotspot.
+
+#### Scale
+
+`scale` changes the size of the image inside the cursor canvas, from `0.25`
+(a quarter size) to `2` (double size). The overall cursor size is still set by
+the demiarch-cursor **Size** setting.
+
+#### Color modes and theming
 
 | `color_mode` | Behavior |
 | --- | --- |
-| `auto` | Default. Full-color art keeps its own colors. A monochrome image is treated as a mask and recolored from the desktop palette. |
+| `auto` | Default. Full-color art keeps its own colors. A monochrome image is treated as a mask and recolored from the desktop palette. An image counts as full-color when any drawn pixel's color channels differ by more than 24. |
 | `mask` (also `mono`, `theme`) | Always recolor the shape from the desktop palette, even if the image has colors. |
 | `color` (also `full`, `original`) | Always keep the image's own colors. |
 
 Mask shapes use the distance field, so they morph into the next shape and
 follow palette changes. Full-color shapes keep their pixels and blend during a
-morph.
+morph. Full-color shapes are drawn without the themed outline.
 
-## Fallback
+### Morphing with custom packs
+
+demiarch-cursor has two morph styles for the built-in shapes, set by
+**Morph style** in **Settings -> Cursor** or `cursor.sh set morph-style
+parametric|blend`:
+
+- `parametric` (default) deforms the built-in ring shapes continuously, so
+  they stay in one piece.
+- `blend` uses the linear SDF blend `da + (db - da) * t`.
+
+Custom pack shapes always use the linear SDF blend, whichever morph style is
+selected. When a morph starts or ends on a state that the pack provides, the
+transition blends the two distance fields linearly. The parametric morph is
+only used when both states of the transition use built-in shapes. The same
+applies to the built-in `default` <-> `pointer` transition, which grows a
+center dot: if the pack replaces `default` or `pointer`, that transition also
+uses the linear blend. States the pack leaves out still use their built-in
+shapes, so a transition between two built-in states keeps the selected morph
+style.
+
+The `wait` image of a pack spins continuously, like the built-in `wait`
+shape. Packs do not play frame-by-frame animation.
+
+### Fallback
 
 - A state the pack leaves out uses the built-in shape.
 - A state whose image is broken is skipped, and that state uses the built-in
@@ -156,7 +324,11 @@ morph.
 - Removing the active pack, or selecting `builtin`, returns to the built-in
   shapes.
 
-## Command-line interface
+The plugin checks the pack folder, `cursor.json`, and its images for changes
+and reloads the pack when they change, so editing a pack in place takes effect
+without logging out.
+
+### Command-line interface
 
 Commands are available through `~/.config/hypr/cursor.sh`:
 
@@ -169,6 +341,11 @@ cursor.sh pack select NAME|builtin [--dry-run] [--json]
 cursor.sh pack remove NAME [--dry-run] [--json]
 cursor.sh pack log [--json]                    last pack action
 ```
+
+`cursor.sh pack --help` prints this list. `packs` is accepted for `pack`,
+`import` for `install`, `use` for `select`, and `uninstall` for `remove`.
+`cursor.sh pack select` also accepts `none` and `default-shapes` for
+`builtin`.
 
 Output is one short line per pack or action, plus a line for each warning.
 `--json` prints the same result as JSON. `--dry-run` reports what install,
@@ -204,28 +381,52 @@ cursor.sh pack remove my-pack
 cursor.sh pack log
 ```
 
+Installing a pack does not select it. Run `cursor.sh pack select NAME`
+afterwards.
+
 The selected pack is stored as `plugin:demiarch_cursor:pack` in
 `~/.config/demiarch/hyprland-settings.json`. Changing other cursor settings,
 such as `cursor.sh set size 40`, leaves that selection in place. The generated
 `~/.config/demiarch/hyprland-settings.lua` sets `plugin.demiarch_cursor.pack`.
-The last pack action is recorded in
-`~/.local/state/demiarch/cursor-packs.log`.
+Selecting a pack saves the setting and reloads Hyprland. The last pack action
+is recorded in `~/.local/state/demiarch/cursor-packs.log` (or under
+`$XDG_STATE_HOME`), which keeps the last 20 actions.
 
-## Settings
+### Settings
 
 Open **Cursor** from the `dA` Settings Hub or run `cursor.sh`. The
 **demiarch-cursor packs** card lists **Built-in shapes** and every installed
 pack. Choose a pack to use it. **Import pack archive...** and
 **Import pack folder...** install a pack with the same checks as
-`cursor.sh pack install`. An invalid installed pack is shown as invalid and
-cannot be selected.
+`cursor.sh pack install`, and do not select it. Each installed pack shows how
+many states it provides, and has a **Remove** button. An invalid installed
+pack is shown as invalid and cannot be selected.
 
-## Safety checks
+Packs are only drawn while **Use demiarch-cursor** is on. When it is off, the
+selected **Cursor theme** is used instead.
+
+### Safety checks
 
 Install and validation refuse:
 
 - a symlinked source, pack folder, manifest, or image
-- an archive member whose path leaves the pack (`..` or an absolute path)
+- an archive member whose path leaves the pack (`..`, an absolute path, or a
+  Windows drive path)
+- an archive that unpacks to more than 100 MB, has more than 5000 entries, or
+  has a member larger than 32 MB
 - a symlink that points outside the pack
 - a pack name that is a path or `builtin`
 - a manifest image name that is not a `.png` file inside the pack
+- a symlinked `~/.config`, `~/.config/demiarch`, or packs folder
+
+### Troubleshooting
+
+| Symptom | Cause and fix |
+| --- | --- |
+| A pack is listed as invalid | Run `cursor.sh pack validate NAME` and read the errors. Common causes are a non-PNG image, an image outside 8-512 pixels, a fully transparent or fully filled image, or a `cursor.json` error. |
+| A picture is ignored | Its file name does not match a state. Rename it to a state name, or map it in `cursor.json` under `states`. |
+| One cursor still shows the built-in shape | The pack has no image for that state, or that state's image was skipped. `cursor.sh pack status` and `cursor.sh pack validate NAME` show which states a pack provides. |
+| `pack already installed` | Use `cursor.sh pack install PATH --replace`, or remove the old pack first. |
+| The pack is installed but the pointer did not change | Installing does not select a pack. Select it in **Settings -> Cursor** or with `cursor.sh pack select NAME`. |
+| Selecting a pack has no visible effect | **Use demiarch-cursor** is off. Turn it on. |
+| `source contains more than one pack` | The archive or folder holds several packs. Install each pack folder separately. |
