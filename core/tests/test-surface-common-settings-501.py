@@ -442,9 +442,10 @@ titles = []
 for card in cards:
     label = next((w.get_text() for w in walk(card) if isinstance(w, Gtk.Label)), "")
     titles.append(label)
-check("windows: card order is summary, title bars, focus, follow, borders and spacing, layout",
-      titles[:6] == ["Current desktop mode", "Title bars", "Focus on hover",
-                     "Follow dragged window", "Borders and spacing", "Tiling layout"],
+check("windows: card order is summary, title bars, focus, follow, reduced effects, borders and spacing, layout",
+      titles[:7] == ["Current desktop mode", "Title bars", "Focus on hover",
+                     "Follow dragged window", "Reduced Effects / Low-Power",
+                     "Borders and spacing", "Tiling layout"],
       str(titles))
 violations = []
 for a, b in zip(cards, cards[1:]):

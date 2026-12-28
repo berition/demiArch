@@ -48,14 +48,43 @@ local function apply_generated_cursor_theme()
   hl.env("HYPRCURSOR_THEME", "demiarch")
 end
 
+-- Reduced Effects / Low-Power preset (#531): ~/.config/demiarch/reduced-effects.json holds
+-- {"enabled": true} while the preset is on. It is applied after the saved overrides, so it
+-- wins while on, and turning it off brings back exactly the overrides or defaults from
+-- before, because the preset never changes hyprland-settings.json. Runs even when no
+-- overrides file exists.
+local function apply_reduced_effects()
+  local state = io.open(cfg .. "/demiarch/reduced-effects.json", "r")
+  if state == nil then return end
+  local ok, text = pcall(function() return state:read("*a") end)
+  state:close()
+  if not ok or type(text) ~= "string" then return end
+  if text:match('"enabled"%s*:%s*true') == nil then return end
+  hl.config({
+    decoration = {
+      blur = { enabled = false },
+      shadow = { enabled = false },
+      wobble = { enabled = false },
+    },
+    animations = { enabled = false },
+  })
+  -- The borderangle loop keeps redrawing the gradient border while nothing else changes,
+  -- which stops VFR from letting the GPU idle. Stop it explicitly as well.
+  hl.animation({ leaf = "borderangle", enabled = false })
+end
+
 local f = io.open(overrides, "r")
 if f == nil then
   pcall(apply_generated_cursor_theme)
+  pcall(apply_reduced_effects)
   return
 end
 local read_ok, text = pcall(function() return f:read("*a") end)
 f:close()
-if not read_ok or text == nil then return end
+if not read_ok or text == nil then
+  pcall(apply_reduced_effects)
+  return
+end
 
 -- Upgrade (#442): a file generated before dwindle.special_scale_factor and
 -- master.special_scale_factor were removed can still set them, and Hyprland 0.57.2 warns
@@ -107,3 +136,4 @@ end
 local chunk = load(table.concat(kept, "\n"), "@" .. overrides, "t")
 if chunk ~= nil then pcall(chunk) end
 pcall(apply_generated_cursor_theme)
+pcall(apply_reduced_effects)
