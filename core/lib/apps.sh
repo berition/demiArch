@@ -191,9 +191,61 @@ desktop_btop_setup() {
 }
 
 # ────────────────────────────────────────────────────────────────────────────────────── nvim ──
-# desktop_nvim_setup: the bundled Neovim config, when the account has no ~/.config/nvim.
+# nvim_link_vi: /usr/local/bin/vi -> nvim, so running vi starts Neovim (#571). Runs on every
+# converge while Neovim is managed. /usr/local/bin comes before /usr/bin in PATH, so a vi from
+# another package in /usr/bin stays installed and untouched. A symlink at /usr/local/bin/vi that
+# points elsewhere is replaced; a real file there is never overwritten. Nothing happens when
+# Neovim is not installed. Paths honour DEMIARCH_DESTDIR, and a dry run only says what it would do.
+nvim_link_vi() {
+  local root=${DEMIARCH_DESTDIR:-} target='' link dir current
+  link=$root/usr/local/bin/vi
+  dir=$root/usr/local/bin
+  if [[ -x $root/usr/bin/nvim ]]; then
+    target=/usr/bin/nvim
+  elif [[ -z $root ]] && target=$(command -v nvim 2>/dev/null) && [[ -x $target ]]; then
+    [[ $target == /* ]] || target=$(readlink -f "$target")
+  else
+    return 0
+  fi
+  if [[ -L $link ]]; then
+    current=$(readlink "$link")
+    [[ $current == "$target" ]] && return 0
+    if [[ -n ${DEMIARCH_DRY_RUN:-} ]]; then echo "would point $link at $target"; return 0; fi
+  elif [[ -e $link ]]; then
+    echo "$link is not a symlink, so it is left alone and vi is not linked to Neovim"
+    return 0
+  elif [[ -n ${DEMIARCH_DRY_RUN:-} ]]; then
+    echo "would link $link to $target"
+    return 0
+  fi
+  if ! nvim_root_write install -d -m 0755 "$dir" || ! nvim_root_write ln -sfn "$target" "$link"; then
+    warn "could not link $link to $target; demiarch converge tries again"
+  elif [[ -n ${current:-} ]]; then
+    echo "pointed $link at $target"
+  else
+    echo "linked $link to $target"
+  fi
+  return 0
+}
+
+# nvim_root_write COMMAND...: COMMAND on a system path. Directly when this is root or the
+# path is under a DEMIARCH_DESTDIR the current user can write (the tests' fake machine),
+# otherwise through as_root.
+nvim_root_write() {
+  if [[ $EUID -ne 0 && -n ${DEMIARCH_DESTDIR:-} ]]; then
+    local probe=$DEMIARCH_DESTDIR
+    while [[ ! -e $probe && $probe == */* ]]; do probe=${probe%/*}; done
+    [[ -n $probe ]] || probe=/
+    if [[ -w $probe ]]; then "$@"; return; fi
+  fi
+  as_root "$@"
+}
+
+# desktop_nvim_setup: vi linked to Neovim, and the bundled Neovim config, when the account has
+# no ~/.config/nvim.
 desktop_nvim_setup() {
   local home dst
+  nvim_link_vi
   home=$(config_home)
   dst=$home/.config/nvim
   apps_first_copy "$DEMIARCH_ROOT/packages/nvim/matugen-theme.lua" "$home/.local/state/nvim/matugen-theme.lua"
