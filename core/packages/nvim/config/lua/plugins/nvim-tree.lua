@@ -18,6 +18,11 @@
     api.config.mappings.default_on_attach(bufnr)
     -- Ctrl+B closes the tree from inside it too, in both Standard and Vim mode.
     vim.keymap.set({ "n", "i" }, "<C-b>", api.tree.close, { buffer = bufnr, silent = true, desc = "Close the file tree" })
+    -- One click opens a file or folds a folder, like other editors' sidebars (the default needs two).
+    vim.keymap.set("n", "<LeftRelease>", function()
+      local node = api.tree.get_node_under_cursor()
+      if node then api.node.open.edit() end
+    end, { buffer = bufnr, silent = true, desc = "Open with one click" })
   end,
 -- ─────────────────────────────────────────────────────────────────────────────────────────────
 } local function open_on_start()
