@@ -265,9 +265,8 @@ class TestGtkCss(Base):
             for label, css in self.cases(settings).items():
                 css_path = os.path.join(_TMP, "case.css")
                 Path(css_path).write_text(css)
-                out = subprocess.run(
-                    [sys.executable, script, css_path], capture_output=True, text=True, timeout=30
-                )
+                cmd = [sys.executable, script, css_path] + (["inner"] if label == "bar" else [])
+                out = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
                 self.assertEqual(out.returncode, 0, out.stderr)
                 width, color = json.loads(out.stdout.strip().splitlines()[-1])
                 self.assertEqual(width, expect[0], label)
@@ -304,7 +303,10 @@ def dump():
         pb = Gdk.pixbuf_get_from_window(w.get_window(), 0, 0, W, H)
         n = pb.get_n_channels(); px = pb.get_pixels(); rs = pb.get_rowstride()
         o = (H // 2) * rs
-        result["v"] = [width, list(px[o:o + 3])]
+        # Bar tooltips draw the outer black ring as the window border (#582); the primary
+        # border is then the next band, starting at x = ring width.
+        i = int(round(width)) * n if len(sys.argv) > 2 and sys.argv[2] == "inner" else 0
+        result["v"] = [width, list(px[o + i:o + i + 3])]
     print(json.dumps(result.get("v", [-1, [0, 0, 0]])))
     Gtk.main_quit()
     return False

@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+# title: Reduced Effects
+# summary: Turn the Reduced Effects / Low-Power preset on or off
+# order: 45
+# menu: no
+# ──────────────────────────────────────────────────────────────────────────────────────────────
+#   demiarch reduced-effects           show whether the preset is on (same as "status")
+#   demiarch reduced-effects status    show whether the preset is on
+#   demiarch reduced-effects on        turn the preset on
+#   demiarch reduced-effects off       turn the preset off
+#   demiarch reduced-effects toggle    switch the preset
+#   --json                             print the status as JSON
+#
+# Reduced Effects / Low-Power (#531) is for low-power integrated graphics. While it is on,
+# blur, shadows, wobbly windows, animations, the continuous borderangle loop, and the bar's
+# border rotation are off. It is the same switch as Settings -> Windows -> Reduced Effects /
+# Low-Power. The state is ~/.config/demiarch/reduced-effects.json; saved Hyprland settings are
+# not changed, so turning the preset off brings back the previous or default values.
+# ──────────────────────────────────────────────────────────────────────────────────────────────
+set -uo pipefail
+
+script=""
+for candidate in \
+  "${XDG_CONFIG_HOME:-$HOME/.config}/hypr/hyprland-settings.py" \
+  "$DEMIARCH_ROOT/desktops/shared/hypr/hyprland-settings.py"; do
+  if [[ -f $candidate ]]; then script=$candidate; break; fi
+done
+if [[ -z $script ]] || ! command -v python3 >/dev/null; then
+  echo "demiarch reduced-effects: python3 or hyprland-settings.py is missing" >&2
+  exit 1
+fi
+exec python3 "$script" reduced-effects "$@"

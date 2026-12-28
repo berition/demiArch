@@ -208,26 +208,10 @@ window.demiarch-panel, .demiarch-panel {{
 }}
 .demiarch-panel switch:checked {{ background-color: {primary}; }}
 .demiarch-panel switch slider {{ background-color: {text}; border-radius: 12px; }}
+/* Floating corner popups (#536): Hyprland draws the border, rounding and shadow. */
 .demiarch-panel-frame {{
   background-color: {surface};
-  border-style: solid;
-  border-color: alpha({primary}, 0.55);
-}}
-.demiarch-panel-frame.southeast {{
-  border-radius: 7px 0 0 0;
-  border-width: 3px 0 0 3px;
-}}
-.demiarch-panel-frame.southwest {{
-  border-radius: 0 7px 0 0;
-  border-width: 3px 3px 0 0;
-}}
-.demiarch-panel-frame.northeast {{
-  border-radius: 0 0 0 7px;
-  border-width: 0 0 3px 3px;
-}}
-.demiarch-panel-frame.northwest {{
-  border-radius: 0 0 7px 0;
-  border-width: 0 3px 3px 0;
+  border-width: 0;
 }}
 .demiarch-panel scrolledwindow, .demiarch-panel viewport {{ background-color: transparent; }}
 .demiarch-panel scale trough {{
@@ -252,8 +236,6 @@ window.demiarch-calendar-overlay {{
 .demiarch-calendar {{
   background-color: {surface};
   color: {text};
-  border: 3px solid {primary};
-  border-radius: 7px;
   padding: 12px 14px 14px 14px;
   font-family: "Maple Mono NF", "Noto Sans", sans-serif;
   font-style: italic;
@@ -699,7 +681,7 @@ def secure_runtime_dir(environ=None):
 _clearance_module = None
 
 
-def track_panel_clearance(window, anchor, widget=None, enabled=True):
+def track_panel_clearance(window, anchor, widget=None, enabled=True, offset=(0, 0)):
     """Report a panel's covered rectangle so notifications move clear of it (#384).
 
     Loads notification-clearance.py next to this file once and calls its track(). Does
@@ -722,7 +704,8 @@ def track_panel_clearance(window, anchor, widget=None, enabled=True):
                 loader.exec_module(module)
                 _clearance_module = module
         if _clearance_module:
-            _clearance_module.track(window, anchor, widget=widget, enabled=enabled)
+            _clearance_module.track(window, anchor, widget=widget, enabled=enabled,
+                                    offset=offset)
     except Exception:  # noqa: BLE001 - clearance is best effort
         pass
 
@@ -836,36 +819,59 @@ class _PanelBackdrop:
         self.windows = []
 
 
-class CornerPanelWindow(Gtk.Window):
-    """A bar panel flush in a screen corner, with the edge-anchored pill look.
+PANEL_CORNER_GAP = 8  # px between a floating corner popup and the monitor edges (#536)
 
-    Opened with --anchor from a Waybar button. A quick view closes on a click outside or
-    Esc. Call set_hold_open(True) while a step needs typing so a stray click does not
-    discard what was entered.
+
+def panel_window_class(anchor):
+    """WM class / Wayland app id of a corner popup opened at anchor (#536).
+
+    rules.lua matches "org.demiarch.panel.<anchor>" to float, pin and place the popup in
+    that corner, and demiarch-bar keeps every org.demiarch.panel* class out of the taskbar.
+    """
+    anchor = anchor if anchor in ANCHORS and anchor != "center" else "southeast"
+    return f"{PANEL_CLASS}.{anchor}"
+
+
+def set_window_class(wm_class):
+    """Set the Wayland app id (GLib prgname) and the X11 WM_CLASS for windows mapped next."""
+    GLib.set_prgname(wm_class)
+    Gdk.set_program_class(wm_class)
+
+
+class CornerPanelWindow(Gtk.Window):
+    """A bar popup opened as a normal floating window in a screen corner (#536).
+
+    Opened with --anchor from a bar button. The window class is org.demiarch.panel.<anchor>,
+    so the Hyprland rules in rules.lua float and pin it, place it in that corner and leave it
+    at its own size. It is an ordinary window afterwards, so it can be dragged, and it gets
+    Hyprland's own border, rounding, shadow and wobble instead of a CSS border.
+    It closes when it loses focus or on Esc. Call set_hold_open(True) while a step needs
+    typing so a stray focus change does not discard what was entered.
     """
 
     def __init__(self, title, width=420, height=560, subtitle=None,
                  anchor="southeast", app_id="panel"):
         super().__init__(title=title)
         self.hold_open = False
-        self.anchor = anchor if anchor in ANCHORS else "southeast"
+        self.anchor = anchor if anchor in ANCHORS and anchor != "center" else "southeast"
         self.app_id = app_id
+        self.window_class = panel_window_class(self.anchor)
+        # Before the window is realized, so Hyprland sees this class when it maps.
+        set_window_class(self.window_class)
         self.set_default_size(width, height)
         self._panel_width = width
         self._fit_pending = False
         self._fitting = False
         self._fitted_height = None
         self._watched_scrolls = set()
-        # gtk-layer-shell sizes the layer surface from the window's allocation, which
-        # follows the size request rather than set_default_size. The scrolled body asks
-        # for only its minimum height, so without an explicit request the anchored panel
-        # collapses to a short strip (#225). Keep the width request, and set the height
-        # request from the content in _fit_height: compact when the content is short,
-        # growing up to the active monitor's available height, then scrolling (#247).
+        # The scrolled body asks for only its minimum height, so without an explicit
+        # request the panel collapses to a short strip (#225). Keep the width request, and
+        # set the height request from the content in _fit_height: compact when the content
+        # is short, growing up to the active monitor's available height, then scrolling
+        # (#247).
         self.set_size_request(width, -1)
         self.set_decorated(False)
         style(self, "demiarch-panel", "demiarch-settings")
-        self._backdrop = None
         self._placed = False
 
         header = Gtk.HeaderBar(title=title, show_close_button=True)
@@ -898,9 +904,18 @@ class CornerPanelWindow(Gtk.Window):
         # gtk-layer-shell requires init before the window is realized.
         self._place()
         # Notifications in the same corner move clear of this panel while it is open (#384).
-        track_panel_clearance(self, lambda: self.anchor)
+        track_panel_clearance(self, lambda: self.anchor, offset=self._clearance_offset)
+
+    def _clearance_offset(self):
+        """Shift from the flush anchor to the floating popup, PANEL_CORNER_GAP inside (#536)."""
+        gap = PANEL_CORNER_GAP
+        edges = self.anchor
+        dx = gap if "west" in edges else (-gap if "east" in edges else 0)
+        dy = gap if "north" in edges else (-gap if "south" in edges else 0)
+        return dx, dy
 
     def _show_descendants(self, widget):
+
         """Show every child without mapping the panel itself."""
         if isinstance(widget, Gtk.Container):
             for child in widget.get_children():
@@ -1036,11 +1051,6 @@ class CornerPanelWindow(Gtk.Window):
     def set_hold_open(self, hold):
         """Keep the panel open while a typing step is showing."""
         self.hold_open = bool(hold)
-        if self._backdrop is not None:
-            if self.hold_open:
-                self._backdrop.hide()
-            else:
-                self._backdrop.show()
 
     def on_key_press(self, _widget, event):
         if event.keyval == Gdk.KEY_Escape:
@@ -1077,20 +1087,11 @@ class CornerPanelWindow(Gtk.Window):
             self._fit_height()
         super().show_all()
         self._place()
-        if self._backdrop is None:
-            self._backdrop = _PanelBackdrop(self._outside_click)
-        if not self.hold_open:
-            self._backdrop.show()
-
-    def _outside_click(self):
-        if self.hold_open:
-            return
-        self.close()
 
     def _on_focus_out(self, *_):
         if self.hold_open:
             return False
-        # Layer-shell panels also close from the backdrop; this covers the fallback window.
+        # A click elsewhere moves focus away, which closes the popup like a click outside.
         GLib.timeout_add(120, self._close_if_still_unfocused)
         return False
 
@@ -1102,52 +1103,39 @@ class CornerPanelWindow(Gtk.Window):
         return False
 
     def _place(self):
+        """Ask for the corner position; Hyprland's window rules place it on Wayland.
+
+        A Wayland client cannot position its own toplevel, so rules.lua ("bar-corner-panel")
+        moves the window to its corner by class. On X11 the request below is honoured.
+        """
         if self._placed:
             return
-        LayerShell = _layer_shell()
-        if LayerShell is not None and LayerShell.is_supported():
-            LayerShell.init_for_window(self)
-            LayerShell.set_namespace(self, PANEL_NAMESPACE)
-            LayerShell.set_layer(self, LayerShell.Layer.OVERLAY)
-            LayerShell.set_exclusive_zone(self, -1)
-            LayerShell.set_keyboard_mode(self, LayerShell.KeyboardMode.ON_DEMAND)
-            anchors = {
-                "southeast": (LayerShell.Edge.BOTTOM, LayerShell.Edge.RIGHT),
-                "southwest": (LayerShell.Edge.BOTTOM, LayerShell.Edge.LEFT),
-                "northeast": (LayerShell.Edge.TOP, LayerShell.Edge.RIGHT),
-                "northwest": (LayerShell.Edge.TOP, LayerShell.Edge.LEFT),
-                "south": (LayerShell.Edge.BOTTOM,),
-                "north": (LayerShell.Edge.TOP,),
-                "east": (LayerShell.Edge.RIGHT,),
-                "west": (LayerShell.Edge.LEFT,),
-            }
-            for edge in anchors.get(self.anchor, anchors["southeast"]):
-                LayerShell.set_anchor(self, edge, True)
-            monitor, _ = _monitor_for_pointer()
-            if monitor is not None:
-                LayerShell.set_monitor(self, monitor)
-            self._placed = True
-            return
-        # Fallback when layer-shell is unavailable: a floating window in the corner.
-        self.set_type_hint(Gdk.WindowTypeHint.DIALOG)
-        display = Gdk.Display.get_default()
-        monitor = display.get_primary_monitor() if display is not None else None
-        if monitor is not None:
-            geom = monitor.get_geometry()
-            width, height = self.get_size()
-            x = geom.x + geom.width - width
-            y = geom.y + geom.height - height
-            if "west" in self.anchor or self.anchor == "west":
-                x = geom.x
-            if "north" in self.anchor or self.anchor == "north":
-                y = geom.y
-            self.move(x, y)
         self._placed = True
+        display = Gdk.Display.get_default()
+        monitor, _ = _monitor_for_pointer()
+        if monitor is None and display is not None:
+            monitor = display.get_primary_monitor()
+        if monitor is None:
+            return
+        geom = monitor.get_geometry()
+        width, height = self.get_size()
+        gap = PANEL_CORNER_GAP
+        edges = self.anchor
+        if "west" in edges:
+            x = geom.x + gap
+        elif "east" in edges:
+            x = geom.x + geom.width - width - gap
+        else:
+            x = geom.x + (geom.width - width) // 2
+        if "north" in edges:
+            y = geom.y + gap
+        elif "south" in edges:
+            y = geom.y + geom.height - height - gap
+        else:
+            y = geom.y + (geom.height - height) // 2
+        self.move(x, y)
 
     def _on_destroy(self, *_):
-        if self._backdrop is not None:
-            self._backdrop.destroy()
-            self._backdrop = None
         clear_panel_pid(self.app_id)
         Gtk.main_quit()
 
@@ -1417,6 +1405,242 @@ def scrolled_ancestor(widget):
             return parent
         parent = parent.get_parent()
     return None
+
+
+# ───────────────────────────────────────────── Pointer cursor on clickable controls (#533) ──
+#
+# GTK3 has no CSS cursor property, so the pointer (hand) cursor is set on the GdkWindow under
+# the pointer while it is over a clickable control, and cleared again elsewhere. One motion /
+# crossing handler per toplevel hit-tests the widget tree, so controls added later (rebuilt
+# rows, tray items, taskbar cards) are covered without wiring each one. Text entries and
+# text views keep their own text window cursor, insensitive controls and plain areas keep
+# the default cursor. Custom click targets (bar taskbar cards, tray items, the Displays
+# canvas) opt in with set_pointer_cursor(widget).
+
+POINTER_CURSOR_CLASS = "demiarch-pointer"
+_pointer_cursors = {}
+_pointer_watch_installed = False
+
+
+def set_pointer_cursor(widget, enabled=True):
+    """Mark a custom click target (EventBox, DrawingArea, row) so it shows the pointer cursor."""
+    if widget is None:
+        return widget
+    ctx = widget.get_style_context()
+    if enabled:
+        ctx.add_class(POINTER_CURSOR_CLASS)
+    else:
+        ctx.remove_class(POINTER_CURSOR_CLASS)
+    return widget
+
+
+def _pointer_cursor(display, name="pointer"):
+    key = (id(display), name)
+    cursor = _pointer_cursors.get(key)
+    if cursor is None:
+        try:
+            cursor = Gdk.Cursor.new_from_name(display, name)
+        except Exception:
+            cursor = None
+        if cursor is None and name == "pointer":
+            try:
+                cursor = Gdk.Cursor.new_for_display(display, Gdk.CursorType.HAND2)
+            except Exception:
+                cursor = None
+        _pointer_cursors[key] = cursor
+    return cursor
+
+
+def _is_text_widget(widget):
+    return isinstance(widget, (Gtk.Entry, Gtk.TextView))
+
+
+def _widget_is_clickable(widget):
+    """True when widget itself (not an ancestor) is a clickable control."""
+    if isinstance(widget, Gtk.Button):  # also Toggle, Check, Radio, Link, MenuButton
+        return True
+    if isinstance(widget, (Gtk.Switch, Gtk.ComboBox, Gtk.MenuItem)):
+        return True
+    model_button = getattr(Gtk, "ModelButton", None)
+    if model_button is not None and isinstance(widget, model_button):
+        return True
+    if isinstance(widget, Gtk.ListBoxRow):
+        return bool(widget.get_activatable() or widget.get_selectable())
+    try:
+        if widget.get_style_context().has_class(POINTER_CURSOR_CLASS):
+            return True
+    except Exception:
+        pass
+    return False
+
+
+def pointer_cursor_target(widget):
+    """Decide the cursor for the widget under the pointer.
+
+    Returns "pointer" over a sensitive clickable control, "text" over editable text, and
+    None for the default cursor. A clickable ancestor wins over plain children (a label in
+    a button), but editable text keeps the text cursor even inside a clickable row.
+    """
+    if widget is None:
+        return None
+    chain = []
+    cur = widget
+    while cur is not None:
+        chain.append(cur)
+        if isinstance(cur, Gtk.Window):
+            break
+        cur = cur.get_parent()
+    for item in chain:
+        if _is_text_widget(item):
+            # Buttons inside a text widget do not exist; spin buttons keep the text cursor
+            # over their entry. Still allow a clickable ancestor only if it is not the text.
+            return "text"
+        if isinstance(item, Gtk.Label):
+            try:
+                if item.get_current_uri():
+                    return "pointer"
+            except Exception:
+                pass
+        if _widget_is_clickable(item):
+            if item.is_sensitive():
+                return "pointer"
+            # An insensitive control is not clickable; keep looking at ancestors only if
+            # the control does not swallow the area. Insensitive widgets pass events on,
+            # so an enclosing clickable row still counts.
+            continue
+    return None
+
+
+def _toplevel_point(toplevel, event):
+    window = getattr(event, "window", None)
+    top_window = toplevel.get_window()
+    x = float(getattr(event, "x", 0.0) or 0.0)
+    y = float(getattr(event, "y", 0.0) or 0.0)
+    guard = 0
+    while window is not None and top_window is not None and window != top_window and guard < 32:
+        px, py = window.get_position()
+        x += px
+        y += py
+        window = window.get_parent()
+        guard += 1
+    return x, y
+
+
+def _widget_contains(toplevel, widget, x, y):
+    if not widget.get_visible() or not widget.get_child_visible():
+        return False
+    translated = widget.translate_coordinates(toplevel, 0, 0)
+    if translated is None:
+        return False
+    alloc = widget.get_allocation()
+    wx, wy = translated
+    return wx <= x < wx + alloc.width and wy <= y < wy + alloc.height
+
+
+def widget_at_point(toplevel, x, y):
+    """Deepest visible widget of toplevel under (x, y) in toplevel coordinates."""
+    best = toplevel
+
+    def visit(widget):
+        nonlocal best
+        children = []
+        if isinstance(widget, Gtk.Container):
+            children = list(widget.get_children())
+        # Later children and overlay children are drawn on top; check them first.
+        for child in reversed(children):
+            if _widget_contains(toplevel, child, x, y):
+                best = child
+                visit(child)
+                return
+
+    visit(toplevel)
+    return best
+
+
+def _apply_pointer_cursor(toplevel, _event, desired):
+    """Set or clear the pointer cursor on the toplevel's GdkWindow.
+
+    Child GdkWindows inherit the toplevel cursor unless they set their own, and text
+    entries give their text window the text cursor, so only the toplevel is changed.
+    """
+    top_window = toplevel.get_window()
+    if top_window is None:
+        return
+    pointer = _pointer_cursor(toplevel.get_display(), "pointer")
+    if pointer is None:
+        return
+    current = top_window.get_cursor()
+    if desired == "pointer":
+        if current != pointer:
+            top_window.set_cursor(pointer)
+    elif current == pointer:
+        top_window.set_cursor(None)
+
+
+def _on_pointer_cursor_motion(toplevel, event):
+    try:
+        if getattr(event, "type", None) == Gdk.EventType.LEAVE_NOTIFY:
+            detail = getattr(event, "detail", None)
+            if detail != Gdk.NotifyType.INFERIOR:
+                _apply_pointer_cursor(toplevel, event, None)
+            return False
+        mode = getattr(event, "mode", None)
+        if mode in (Gdk.CrossingMode.GRAB, Gdk.CrossingMode.UNGRAB):
+            return False
+        x, y = _toplevel_point(toplevel, event)
+        target = widget_at_point(toplevel, x, y)
+        desired = pointer_cursor_target(target)
+        _apply_pointer_cursor(toplevel, event, "pointer" if desired == "pointer" else None)
+    except Exception:
+        pass
+    return False
+
+
+def install_pointer_cursor_window(window):
+    """Track the pointer on one toplevel and switch the cursor over clickable controls."""
+    if window is None or getattr(window, "_demiarch_pointer_cursor_installed", False):
+        return window
+    window._demiarch_pointer_cursor_installed = True
+    window.add_events(
+        Gdk.EventMask.POINTER_MOTION_MASK
+        | Gdk.EventMask.ENTER_NOTIFY_MASK
+        | Gdk.EventMask.LEAVE_NOTIFY_MASK
+    )
+    window.connect("motion-notify-event", _on_pointer_cursor_motion)
+    window.connect("enter-notify-event", _on_pointer_cursor_motion)
+    window.connect("leave-notify-event", _on_pointer_cursor_motion)
+    return window
+
+
+def _on_widget_realize_for_pointer(widget):
+    try:
+        if isinstance(widget, Gtk.Window):
+            install_pointer_cursor_window(widget)
+    except Exception:
+        pass
+    return True
+
+
+def install_pointer_cursors():
+    """Install the pointer-cursor tracking for every toplevel, including ones created later."""
+    global _pointer_watch_installed
+    if _pointer_watch_installed:
+        return
+    _pointer_watch_installed = True
+    try:
+        from gi.repository import GObject
+        GObject.add_emission_hook(Gtk.Widget, "realize", _on_widget_realize_for_pointer)
+    except Exception:
+        pass
+    try:
+        for win in Gtk.Window.list_toplevels():
+            if win.get_realized():
+                install_pointer_cursor_window(win)
+    except Exception:
+        pass
+
+
+install_pointer_cursors()
 
 
 # ───────────────────────────────────────────── SIGTERM / SIGINT shutdown (#561) ──

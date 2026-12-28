@@ -204,12 +204,14 @@ matugen_templates_linked() {
 nvim_config_copied_once() {
   local home=$work/nvim-home
   mkdir -p "$home"
-  ( HOME=$home USER=$(id -un) DEMIARCH_USER=$(id -un) desktop_nvim_setup >/dev/null ) || return 1
+  ( HOME=$home USER=$(id -un) DEMIARCH_USER=$(id -un) DEMIARCH_DESTDIR=$work/nvim-root \
+    desktop_nvim_setup >/dev/null ) || return 1
   [[ -f $home/.config/nvim/init.lua && -f $home/.config/nvim/lazy-lock.json \
     && -f $home/.local/state/nvim/matugen-theme.lua ]] || return 1
   grep -q 'stdpath"state".."/matugen-theme.lua"' "$home/.config/nvim/lua/configs/matugen.lua" || return 1
   rm -rf "$home/.config/nvim"; mkdir -p "$home/.config/nvim"; echo mine > "$home/.config/nvim/init.lua"
-  ( HOME=$home USER=$(id -un) DEMIARCH_USER=$(id -un) desktop_nvim_setup >/dev/null ) || return 1
+  ( HOME=$home USER=$(id -un) DEMIARCH_USER=$(id -un) DEMIARCH_DESTDIR=$work/nvim-root \
+    desktop_nvim_setup >/dev/null ) || return 1
   [[ $(< "$home/.config/nvim/init.lua") == mine && ! -e $home/.config/nvim/lua ]]
 }
 
@@ -1259,6 +1261,16 @@ check "the Ghostty config is written once and then left alone" ghostty_config_wr
 check "the default apps page and DEMIARCH_OPTIONAL_APPS agree, and both desktops install them" optional_apps_agree
 check "every matugen template is linked" matugen_templates_linked
 check "the bundled Neovim config is copied once, never over your own" nvim_config_copied_once
+
+# vi -> nvim (#571): desktop_nvim_setup links /usr/local/bin/vi to Neovim, idempotently, and
+# never over a real file there.
+check "nvim: vi is linked to Neovim, idempotently, never over a real file (#571)" \
+  bash "$repo/tests/test-nvim-vi-symlink-571.sh"
+
+# Neovim Standard / Vim modes (#573). Static checks always run; the headless Neovim
+# checks are skipped when nvim is not installed.
+check "nvim: Standard mode by default, Vim mode toggle, shared shortcuts and chrome (#573)" \
+  python3 "$repo/tests/test-nvim-mode-573.py"
 check "Vesktop's midnight theme is turned on once" vesktop_theme_on_once
 check "Vesktop's theme file is refreshed once per release, old one kept as .bak" vesktop_theme_refreshed
 check "demiArch never sets GTK_THEME" no_gtk_theme_env

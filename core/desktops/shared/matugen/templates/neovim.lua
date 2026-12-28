@@ -1,11 +1,11 @@
 -- ─────────────────────────────────────────────────────────────────────────────────────────────
   require('base16-colorscheme').setup({
-    base00 = '{{colors.on_secondary_fixed.default.hex}}',
-    base01 = '{{colors.on_primary.default.hex}}',
-    base02 = '{{colors.inverse_primary.default.hex}}',
-    base03 = '{{colors.inverse_primary.default.hex}}',
-    base04 = '{{colors.on_primary_container.default.hex}}',
-    base05 = '{{colors.on_primary_container.default.hex}}',
+    base00 = '{{colors.surface.default.hex}}',
+    base01 = '{{colors.surface_container.default.hex}}',
+    base02 = '{{colors.surface_container_high.default.hex}}',
+    base03 = '{{colors.outline.default.hex}}',
+    base04 = '{{colors.on_surface_variant.default.hex}}',
+    base05 = '{{colors.on_surface.default.hex}}',
     base06 = '#ff0000', -- ???
     base07 = '#00ff00', -- ???
     base08 = '#bb4040',
@@ -24,11 +24,11 @@
 -- ─────────────────────────────────────────────────────────────────────────────────────────────
   vim.api.nvim_set_hl(0, 'Visual', {
     bg = '{{colors.primary_container.default.hex}}',
-    fg = '{{colors.on_secondary_fixed.default.hex}}',
+    fg = '{{colors.on_primary_container.default.hex}}',
   })
 -- ─────────────────────────────────────────────────────────────────────────────────────────────
   set_hl_mutliple({ 'TSComment', 'Comment' }, {
-    fg = '{{colors.inverse_primary.default.hex}}',
+    fg = '{{colors.on_surface_variant.default.hex}}',
     italic = true,
   })
 -- ─────────────────────────────────────────────────────────────────────────────────────────────

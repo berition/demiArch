@@ -199,6 +199,9 @@ MAX_TITLE_LEN = 60
 MAX_TASKBAR_TITLE_LEN = 24
 MAX_APPMENU_SLOTS = 8
 TASKBAR_IGNORE_CLASSES = frozenset({"wofi", "rofi"})
+# Floating bar popups (Sound, Bluetooth, Network, Calendar) are classed
+# org.demiarch.panel.<anchor> and stay out of the taskbar (#536).
+TASKBAR_POPUP_CLASS_PREFIX = "org.demiarch.panel"
 
 NAMESPACE_TOP = "demiarch-bar-top"
 NAMESPACE_BOTTOM = "demiarch-bar-bottom"
@@ -653,6 +656,35 @@ def load_config(path=None, resolve_hyprland=False, visuals_path=None):
     return clean
 
 
+def reduced_effects_active():
+    """True while the Reduced Effects / Low-Power preset (#531) is on.
+
+    The state is ~/.config/demiarch/reduced-effects.json, written by hyprland-settings.py.
+    A missing, unreadable, or symlinked file means off.
+    """
+    path = os.path.join(config_home(), "demiarch", "reduced-effects.json")
+    try:
+        st = os.lstat(path)
+        if not stat.S_ISREG(st.st_mode):
+            return False
+        with open(path, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return False
+    return isinstance(data, dict) and data.get("enabled") is True
+
+
+def apply_reduced_effects(cfg):
+    """Pause the bar's continuous border rotation while Reduced Effects is on (#531).
+
+    Only the in-memory config changes; bar.json keeps the user's animate_border_angle.
+    """
+    if reduced_effects_active() and cfg.get("animate_border_angle", True):
+        cfg = dict(cfg)
+        cfg["animate_border_angle"] = False
+    return cfg
+
+
 def _read_config_file(path):
     try:
         with open(path, "r", encoding="utf-8") as fh:
@@ -865,6 +897,60 @@ def _tooltip_border_css(settings, selectors):
     return "".join(selector + body for selector in selectors).rstrip("\n")
 
 
+# GTK3 places a GtkTooltipWindow's child GtkBox 6px inside the window edge whatever the
+# window border width (measured under Xvfb with GTK 3.24), so the child needs this margin to
+# sit directly against the outer ring.
+TOOLTIP_CHILD_INSET_PX = 6.0
+
+
+def _css_px(value):
+    value = float(value)
+    if abs(value - round(value)) < 1e-9:
+        return str(int(round(value)))
+    return ("%.2f" % value).rstrip("0").rstrip(".")
+
+
+def bar_tooltip_outer_ring_css(cfg, settings):
+    """Secondary outer black ring for bar tooltips, matching the bar's outer ring (#582).
+
+    The ring is the border of the tooltip window (tooltip / tooltip.background), with the
+    outer corner radius grown by the ring width so it stays concentric with the primary
+    border. The primary border, background and content move to the tooltip's child box
+    (tooltip > box). Returns "" when the outer ring is off or has zero width, which keeps
+    the single primary border on the tooltip window.
+    """
+    cfg = cfg or {}
+    if not bool(cfg.get("outer_border_ring", True)):
+        return ""
+    ring = outer_ring_width(cfg)
+    if ring <= 0:
+        return ""
+    radius = max(0.0, float(settings["rounding"]))
+    outer_radius = radius + ring if radius > 0 else 0.0
+    red, green, blue, alpha = OUTER_RING_COLOR
+    color = "rgba(%d, %d, %d, %s)" % (
+        round(red * 255),
+        round(green * 255),
+        round(blue * 255),
+        ("%.3f" % alpha).rstrip("0").rstrip("."),
+    )
+    inner = _tooltip_border_css(settings, ("tooltip > box", "tooltip.background > box"))
+    margin = ring - TOOLTIP_CHILD_INSET_PX
+    return (
+        "\ntooltip,\ntooltip.background {\n"
+        "  background-color: transparent;\n"
+        "  border: " + _css_px(ring) + "px solid " + color + ";\n"
+        "  border-radius: " + _css_px(outer_radius) + "px;\n"
+        "  padding: 0;\n"
+        "}\n\n"
+        + inner + "\n"
+        "\ntooltip > box,\ntooltip.background > box {\n"
+        "  background-color: @container;\n"
+        "  margin: " + _css_px(margin) + "px;\n"
+        "}\n"
+    )
+
+
 def build_bar_css(palette, cfg=None):
     """Generate GTK3 CSS matching Waybar styling with concentric inner card corners."""
     p = dict(DEFAULT_PALETTE)
@@ -874,6 +960,7 @@ def build_bar_css(palette, cfg=None):
     ws_group_pad = workspace_group_padding(cfg)
     tooltip_settings = bar_tooltip_border_settings(cfg)
     tooltip_borders = _tooltip_border_css(tooltip_settings, ("tooltip", "tooltip.background"))
+    tooltip_borders += bar_tooltip_outer_ring_css(cfg, tooltip_settings)
     preview_borders = _tooltip_border_css(tooltip_settings, ("window.demiarch-preview-window",))
     return f"""
 @define-color surface {p['surface']};
@@ -1640,12 +1727,26 @@ def bar_panel_is_open(layers, namespaces=BAR_PANEL_NAMESPACES):
     return bool(collect_layer_namespaces(layers) & set(namespaces))
 
 
+def bar_popup_window_is_open(clients):
+    """True when a floating bar popup window (Sound, Bluetooth, Network, Calendar) is mapped."""
+    for c in clients or ():
+        if isinstance(c, dict) and c.get("mapped", True) and is_bar_popup_class(c.get("class")):
+            return True
+    return False
+
+
 def read_bar_panel_open():
-    """Query Hyprland layers; failures count as no panel open."""
+    """Query Hyprland layers and clients; failures count as no panel open.
+
+    Bar menus, the launcher, the updater and swaync are layer surfaces. The Sound,
+    Bluetooth, Network and Calendar popups are floating windows (#536), so mapped
+    clients with their popup class count as an open panel too.
+    """
     data = hyprctl_json(["layers"], timeout=1.0)
-    if data is None:
-        return False
-    return bar_panel_is_open(data)
+    if data is not None and bar_panel_is_open(data):
+        return True
+    clients = hyprctl_json(["clients"], timeout=1.0)
+    return bar_popup_window_is_open(clients)
 
 
 class AutoHideEdge:
@@ -1739,6 +1840,12 @@ def is_window_minimized(client):
     )
 
 
+def is_bar_popup_class(cls):
+    """True for a floating bar popup class: org.demiarch.panel or org.demiarch.panel.<name>."""
+    cls = (cls or "").strip().lower()
+    return cls == TASKBAR_POPUP_CLASS_PREFIX or cls.startswith(TASKBAR_POPUP_CLASS_PREFIX + ".")
+
+
 def filter_taskbar_clients(clients, ignore_classes=TASKBAR_IGNORE_CLASSES):
     """Filter Hyprland clients -j entries down to taskbar-eligible windows."""
     result = []
@@ -1748,7 +1855,7 @@ def filter_taskbar_clients(clients, ignore_classes=TASKBAR_IGNORE_CLASSES):
         if not c.get("mapped", True):
             continue
         cls = (c.get("class") or "").strip().lower()
-        if cls in ignore_classes:
+        if cls in ignore_classes or is_bar_popup_class(cls):
             continue
         addr = c.get("address")
         if not addr:
@@ -5835,7 +5942,7 @@ def run_bar_daemon():
 
     class DemiArchBarApp:
         def __init__(self):
-            self.cfg = load_config(resolve_hyprland=True)
+            self.cfg = apply_reduced_effects(load_config(resolve_hyprland=True))
             self.palette = load_palette()
             self.hypr = HyprlandState(workspace_count=load_workspace_count())
             self.geom = TaskbarGeometryRegistry()
@@ -5964,7 +6071,7 @@ def run_bar_daemon():
             return GLib.SOURCE_CONTINUE
 
         def _on_reload_signal(self):
-            self.cfg = load_config(resolve_hyprland=True)
+            self.cfg = apply_reduced_effects(load_config(resolve_hyprland=True))
             self.palette = load_palette()
             self.hypr.workspace_count = load_workspace_count()
             self._apply_css()
@@ -7161,6 +7268,10 @@ def run_bar_daemon():
                         addr = str(client.get("address") or "")
                         card_ev = Gtk.EventBox()
                         card_ev.set_visible_window(False)
+                        # Taskbar cards are click targets: show the pointer cursor (#533).
+                        dg_cursor = _import_demiarch_gtk()
+                        if dg_cursor is not None and hasattr(dg_cursor, "set_pointer_cursor"):
+                            dg_cursor.set_pointer_cursor(card_ev)
                         card_ev.add_events(
                             Gdk.EventMask.BUTTON_PRESS_MASK
                             | Gdk.EventMask.BUTTON_RELEASE_MASK
@@ -7482,6 +7593,10 @@ def run_bar_daemon():
                     ev = Gtk.EventBox()
                     ev.set_visible_window(False)
                     ev.get_style_context().add_class("demiarch-tray-item")
+                    # Tray items are click targets: show the pointer cursor (#533).
+                    dg_cursor = _import_demiarch_gtk()
+                    if dg_cursor is not None and hasattr(dg_cursor, "set_pointer_cursor"):
+                        dg_cursor.set_pointer_cursor(ev)
                     ev.add_events(Gdk.EventMask.BUTTON_PRESS_MASK | Gdk.EventMask.SCROLL_MASK)
                     ev.set_tooltip_text(info.get("tooltip") or info.get("title") or "")
                     ev.add(self._make_sni_icon(info, size=18))
@@ -7607,7 +7722,7 @@ def run_bar_daemon():
             if not dirty:
                 return GLib.SOURCE_REMOVE
             if "config" in dirty:
-                self.cfg = load_config(resolve_hyprland=True)
+                self.cfg = apply_reduced_effects(load_config(resolve_hyprland=True))
                 self._apply_css()
                 self._refresh_pill_margins()
                 # Workspace-pill padding follows border_size, so card widths must be re-planned.

@@ -13,6 +13,8 @@ so overrides apply cleanly on `hyprctl reload` and persist across updates.
   hyprland-settings.py set KEY VALUE [--dry-run]
   hyprland-settings.py reset [KEY | --category C] [--dry-run]
   hyprland-settings.py status [--json]     show override count and paths
+  hyprland-settings.py reduced-effects [status|on|off|toggle] [--json]
+                                           Reduced Effects / Low-Power preset (#531)
   hyprland-settings.py dump                dump full schema + current values as JSON
 """
 import json
@@ -948,6 +950,132 @@ def reset_setting(key, environ=None):
     return True, reload_hyprland(environ)
 
 
+# Reduced Effects / Low-Power preset (#531).
+#
+# The preset is a layer, not a set of overrides: its state lives in its own file,
+# ~/.config/demiarch/reduced-effects.json ({"enabled": true|false}), and user-settings.lua
+# applies it after the saved overrides on every Hyprland start and reload. While it is on,
+# blur, shadows, wobble, all animations, and the continuous borderangle loop are off, and
+# demiarch-bar pauses its own border rotation. hyprland-settings.json is never changed, so
+# turning the preset off brings back exactly the values that applied before (saved overrides
+# or the shipped defaults).
+REDUCED_EFFECTS_KEYS = (
+    "decoration:blur:enabled",
+    "decoration:shadow:enabled",
+    "decoration:wobble:enabled",
+    "animations:enabled",
+)
+
+
+def reduced_effects_path(environ=None):
+    return os.path.join(config_dir(environ), "reduced-effects.json")
+
+
+def reduced_effects_enabled(environ=None):
+    """True when the preset is on. A missing, unreadable, or symlinked file means off."""
+    path = reduced_effects_path(environ)
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    if not stat.S_ISREG(st.st_mode):
+        return False
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return False
+    return isinstance(data, dict) and data.get("enabled") is True
+
+
+def reload_bar(environ=None):
+    """Ask a running demiarch-bar to reload its settings in place (SIGUSR2). Never raises."""
+    script = os.path.join(HERE, "bar.sh")
+    if not os.path.isfile(script):
+        return False
+    env = os.environ if environ is None else environ
+    try:
+        res = subprocess.run(
+            ["bash", script, "reload"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+            env=env,
+        )
+        return res.returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def set_reduced_effects(enabled, environ=None):
+    """Turn the preset on or off. Returns (enabled, changed, hyprland_reloaded)."""
+    enabled = bool(enabled)
+    path = reduced_effects_path(environ)
+    _check_not_symlink(path)
+    if reduced_effects_enabled(environ) == enabled:
+        return enabled, False, False
+    _atomic_write(path, json.dumps({"enabled": enabled}, indent=2) + "\n")
+    reloaded = reload_hyprland(environ)
+    reload_bar(environ)
+    return enabled, True, reloaded
+
+
+def reduced_effects_status(environ=None):
+    overrides = load_overrides(environ)
+    live = query_live_values(environ)
+    return {
+        "enabled": reduced_effects_enabled(environ),
+        "state_file": reduced_effects_path(environ),
+        "disables": list(REDUCED_EFFECTS_KEYS) + ["borderangle loop", "bar border rotation"],
+        "saved": {
+            key: {
+                "value": effective_value(key, overrides, live, environ),
+                "modified": key in overrides,
+            }
+            for key in REDUCED_EFFECTS_KEYS
+        },
+    }
+
+
+def reduced_effects_cli(rest, environ=None):
+    """reduced-effects [status|on|off|toggle] [--json]"""
+    as_json = "--json" in rest
+    pos = [a for a in rest if a != "--json"]
+    action = pos[0] if pos else "status"
+    if len(pos) > 1 or action not in ("status", "on", "off", "toggle"):
+        print(
+            "hyprland-settings: usage: reduced-effects [status|on|off|toggle] [--json]",
+            file=sys.stderr,
+        )
+        return 1
+    try:
+        changed = False
+        reloaded = False
+        if action != "status":
+            want = {"on": True, "off": False}.get(action)
+            if want is None:
+                want = not reduced_effects_enabled(environ)
+            _enabled, changed, reloaded = set_reduced_effects(want, environ)
+        info = reduced_effects_status(environ)
+    except (ValueError, OSError) as err:
+        print(f"hyprland-settings: {err}", file=sys.stderr)
+        return 1
+    info["changed"] = changed
+    if as_json:
+        print(json.dumps(info, indent=2))
+    else:
+        print("Reduced Effects / Low-Power: " + ("on" if info["enabled"] else "off"))
+        if info["enabled"]:
+            print("Blur, shadows, wobble, animations, and the borderangle loop are off.")
+        if action != "status" and changed:
+            print(
+                "Hyprland reloaded."
+                if reloaded
+                else "Applies on the next Hyprland start or reload."
+            )
+    return 0
+
 def create_window():
     sys.path.insert(0, HERE)
     import demiarch_gtk as dg
@@ -1477,6 +1605,9 @@ def main(argv=None):
     if cmd in ("-h", "--help"):
         print(__doc__.strip())
         return 0
+
+    if cmd in ("reduced-effects", "reduced"):
+        return reduced_effects_cli(rest)
 
     if cmd == "list":
         category = None

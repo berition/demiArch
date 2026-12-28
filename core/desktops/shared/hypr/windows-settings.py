@@ -217,6 +217,12 @@ class WindowsSettings:
             FOLLOW_CHOICES,
         )
 
+        # Reduced Effects / Low-Power card (#531). It sits between "Follow dragged window",
+        # which ends in radio buttons, and "Borders and spacing", which starts with number
+        # controls, and its switch is in the header row, so no two neighboring cards have
+        # switches or radios on their facing edges.
+        self.build_reduced_effects_card(box)
+
         # Borders and spacing card (#501). It starts with number controls and ends with the
         # Animations and Wobbly windows switches; the Tiling layout card below starts with a
         # drop-down, so no two switches sit at the facing edges of neighboring cards.
@@ -227,6 +233,58 @@ class WindowsSettings:
         self.build_layout_card(box)
 
         self.reload()
+
+    def build_reduced_effects_card(self, parent):
+        Gtk, dg = self.Gtk, self.dg
+        card = self.card(parent)
+        head = Gtk.Box(spacing=8)
+        title = Gtk.Label(label="Reduced Effects / Low-Power", xalign=0)
+        dg.style(title, "name")
+        head.pack_start(title, True, True, 0)
+        self.reduced_switch = Gtk.Switch()
+        self.reduced_switch.set_valign(Gtk.Align.CENTER)
+        self.reduced_switch.set_tooltip_text("Turn Reduced Effects / Low-Power on or off")
+        self.reduced_switch.connect("state-set", self.on_reduced_effects)
+        head.pack_end(self.reduced_switch, False, False, 0)
+        card.pack_start(head, False, False, 0)
+
+        hint = Gtk.Label(
+            label="For low-power integrated graphics. Turns off blur, shadows, wobbly windows, "
+                  "animations, the rotating border gradient, and the bar's border rotation "
+                  "together. Your own settings are kept and come back when this is turned off.",
+            xalign=0,
+        )
+        hint.set_line_wrap(True)
+        dg.style(hint, "demiarch-empty")
+        card.pack_start(hint, False, False, 0)
+
+    def reduced_store(self):
+        return _common_ui().load_store(HERE)
+
+    def on_reduced_effects(self, _widget, state):
+        if self.loading:
+            return False
+        try:
+            store = self.reduced_store()
+            _enabled, changed, reloaded = store.set_reduced_effects(bool(state))
+        except (ImportError, ValueError, OSError) as err:
+            self.win.set_status(str(err), error=True)
+            self.reload()
+            return False
+        if changed:
+            applied = "Hyprland reloaded" if reloaded else "applies on the next Hyprland reload"
+            self.win.set_status(
+                "Reduced Effects / Low-Power " + ("on" if state else "off") + f" ({applied})"
+            )
+        self.reload()
+        return False
+
+    def refresh_reduced_effects(self):
+        try:
+            enabled = self.reduced_store().reduced_effects_enabled()
+        except (ImportError, OSError, ValueError):
+            enabled = False
+        self.reduced_switch.set_active(bool(enabled))
 
     def card(self, parent):
         card = self.Gtk.Box(orientation=self.Gtk.Orientation.VERTICAL, spacing=8)
@@ -557,6 +615,7 @@ class WindowsSettings:
         self.show_option_values(layout)
 
         self.common.refresh()
+        self.refresh_reduced_effects()
         self.loading = False
 
     def apply(self, setting, value):
@@ -596,6 +655,10 @@ class WindowsSettings:
         if layout_res.returncode != 0:
             errors.append("could not reset the tiling layout")
         errors.extend(self.common.reset_all())
+        try:
+            self.reduced_store().set_reduced_effects(False)
+        except (ImportError, ValueError, OSError) as err:
+            errors.append(str(err))
         if errors:
             self.win.set_status("; ".join(errors), error=True)
         else:

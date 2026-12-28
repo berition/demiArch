@@ -289,7 +289,7 @@ class SoundWindow:
                 self.win.header.set_subtitle("No output")
 
     def render(self, state):
-        with dg.preserve_scroll(dg.scrolled_ancestor(self.body)):
+        with self.dg.preserve_scroll(self.dg.scrolled_ancestor(self.body)):
             for child in list(self.body.get_children()):
                 self.body.remove(child)
             default_sink = next((s for s in state["sinks"] if s["default"]), None)

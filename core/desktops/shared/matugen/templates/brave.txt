@@ -1,1 +1,1 @@
-{{colors.on_secondary_fixed.default.hex}}
+{{colors.surface.default.hex}}
