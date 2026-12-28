@@ -1877,6 +1877,8 @@ def run_gui():
             self.connect("motion-notify-event", self.on_motion)
             self.connect("button-release-event", self.on_button_release)
             self.connect("key-press-event", self.on_key_press)
+            # Monitors on the canvas can be clicked and dragged (#533).
+            dg.set_pointer_cursor(self)
 
         def _compute_rects(self):
             rects = {}

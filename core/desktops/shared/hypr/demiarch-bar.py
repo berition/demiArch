@@ -7190,6 +7190,10 @@ def run_bar_daemon():
                         addr = str(client.get("address") or "")
                         card_ev = Gtk.EventBox()
                         card_ev.set_visible_window(False)
+                        # Taskbar cards are click targets: show the pointer cursor (#533).
+                        dg_cursor = _import_demiarch_gtk()
+                        if dg_cursor is not None and hasattr(dg_cursor, "set_pointer_cursor"):
+                            dg_cursor.set_pointer_cursor(card_ev)
                         card_ev.add_events(
                             Gdk.EventMask.BUTTON_PRESS_MASK
                             | Gdk.EventMask.BUTTON_RELEASE_MASK
@@ -7511,6 +7515,10 @@ def run_bar_daemon():
                     ev = Gtk.EventBox()
                     ev.set_visible_window(False)
                     ev.get_style_context().add_class("demiarch-tray-item")
+                    # Tray items are click targets: show the pointer cursor (#533).
+                    dg_cursor = _import_demiarch_gtk()
+                    if dg_cursor is not None and hasattr(dg_cursor, "set_pointer_cursor"):
+                        dg_cursor.set_pointer_cursor(ev)
                     ev.add_events(Gdk.EventMask.BUTTON_PRESS_MASK | Gdk.EventMask.SCROLL_MASK)
                     ev.set_tooltip_text(info.get("tooltip") or info.get("title") or "")
                     ev.add(self._make_sni_icon(info, size=18))

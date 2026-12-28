@@ -1419,6 +1419,242 @@ def scrolled_ancestor(widget):
     return None
 
 
+# ───────────────────────────────────────────── Pointer cursor on clickable controls (#533) ──
+#
+# GTK3 has no CSS cursor property, so the pointer (hand) cursor is set on the GdkWindow under
+# the pointer while it is over a clickable control, and cleared again elsewhere. One motion /
+# crossing handler per toplevel hit-tests the widget tree, so controls added later (rebuilt
+# rows, tray items, taskbar cards) are covered without wiring each one. Text entries and
+# text views keep their own text window cursor, insensitive controls and plain areas keep
+# the default cursor. Custom click targets (bar taskbar cards, tray items, the Displays
+# canvas) opt in with set_pointer_cursor(widget).
+
+POINTER_CURSOR_CLASS = "demiarch-pointer"
+_pointer_cursors = {}
+_pointer_watch_installed = False
+
+
+def set_pointer_cursor(widget, enabled=True):
+    """Mark a custom click target (EventBox, DrawingArea, row) so it shows the pointer cursor."""
+    if widget is None:
+        return widget
+    ctx = widget.get_style_context()
+    if enabled:
+        ctx.add_class(POINTER_CURSOR_CLASS)
+    else:
+        ctx.remove_class(POINTER_CURSOR_CLASS)
+    return widget
+
+
+def _pointer_cursor(display, name="pointer"):
+    key = (id(display), name)
+    cursor = _pointer_cursors.get(key)
+    if cursor is None:
+        try:
+            cursor = Gdk.Cursor.new_from_name(display, name)
+        except Exception:
+            cursor = None
+        if cursor is None and name == "pointer":
+            try:
+                cursor = Gdk.Cursor.new_for_display(display, Gdk.CursorType.HAND2)
+            except Exception:
+                cursor = None
+        _pointer_cursors[key] = cursor
+    return cursor
+
+
+def _is_text_widget(widget):
+    return isinstance(widget, (Gtk.Entry, Gtk.TextView))
+
+
+def _widget_is_clickable(widget):
+    """True when widget itself (not an ancestor) is a clickable control."""
+    if isinstance(widget, Gtk.Button):  # also Toggle, Check, Radio, Link, MenuButton
+        return True
+    if isinstance(widget, (Gtk.Switch, Gtk.ComboBox, Gtk.MenuItem)):
+        return True
+    model_button = getattr(Gtk, "ModelButton", None)
+    if model_button is not None and isinstance(widget, model_button):
+        return True
+    if isinstance(widget, Gtk.ListBoxRow):
+        return bool(widget.get_activatable() or widget.get_selectable())
+    try:
+        if widget.get_style_context().has_class(POINTER_CURSOR_CLASS):
+            return True
+    except Exception:
+        pass
+    return False
+
+
+def pointer_cursor_target(widget):
+    """Decide the cursor for the widget under the pointer.
+
+    Returns "pointer" over a sensitive clickable control, "text" over editable text, and
+    None for the default cursor. A clickable ancestor wins over plain children (a label in
+    a button), but editable text keeps the text cursor even inside a clickable row.
+    """
+    if widget is None:
+        return None
+    chain = []
+    cur = widget
+    while cur is not None:
+        chain.append(cur)
+        if isinstance(cur, Gtk.Window):
+            break
+        cur = cur.get_parent()
+    for item in chain:
+        if _is_text_widget(item):
+            # Buttons inside a text widget do not exist; spin buttons keep the text cursor
+            # over their entry. Still allow a clickable ancestor only if it is not the text.
+            return "text"
+        if isinstance(item, Gtk.Label):
+            try:
+                if item.get_current_uri():
+                    return "pointer"
+            except Exception:
+                pass
+        if _widget_is_clickable(item):
+            if item.is_sensitive():
+                return "pointer"
+            # An insensitive control is not clickable; keep looking at ancestors only if
+            # the control does not swallow the area. Insensitive widgets pass events on,
+            # so an enclosing clickable row still counts.
+            continue
+    return None
+
+
+def _toplevel_point(toplevel, event):
+    window = getattr(event, "window", None)
+    top_window = toplevel.get_window()
+    x = float(getattr(event, "x", 0.0) or 0.0)
+    y = float(getattr(event, "y", 0.0) or 0.0)
+    guard = 0
+    while window is not None and top_window is not None and window != top_window and guard < 32:
+        px, py = window.get_position()
+        x += px
+        y += py
+        window = window.get_parent()
+        guard += 1
+    return x, y
+
+
+def _widget_contains(toplevel, widget, x, y):
+    if not widget.get_visible() or not widget.get_child_visible():
+        return False
+    translated = widget.translate_coordinates(toplevel, 0, 0)
+    if translated is None:
+        return False
+    alloc = widget.get_allocation()
+    wx, wy = translated
+    return wx <= x < wx + alloc.width and wy <= y < wy + alloc.height
+
+
+def widget_at_point(toplevel, x, y):
+    """Deepest visible widget of toplevel under (x, y) in toplevel coordinates."""
+    best = toplevel
+
+    def visit(widget):
+        nonlocal best
+        children = []
+        if isinstance(widget, Gtk.Container):
+            children = list(widget.get_children())
+        # Later children and overlay children are drawn on top; check them first.
+        for child in reversed(children):
+            if _widget_contains(toplevel, child, x, y):
+                best = child
+                visit(child)
+                return
+
+    visit(toplevel)
+    return best
+
+
+def _apply_pointer_cursor(toplevel, _event, desired):
+    """Set or clear the pointer cursor on the toplevel's GdkWindow.
+
+    Child GdkWindows inherit the toplevel cursor unless they set their own, and text
+    entries give their text window the text cursor, so only the toplevel is changed.
+    """
+    top_window = toplevel.get_window()
+    if top_window is None:
+        return
+    pointer = _pointer_cursor(toplevel.get_display(), "pointer")
+    if pointer is None:
+        return
+    current = top_window.get_cursor()
+    if desired == "pointer":
+        if current != pointer:
+            top_window.set_cursor(pointer)
+    elif current == pointer:
+        top_window.set_cursor(None)
+
+
+def _on_pointer_cursor_motion(toplevel, event):
+    try:
+        if getattr(event, "type", None) == Gdk.EventType.LEAVE_NOTIFY:
+            detail = getattr(event, "detail", None)
+            if detail != Gdk.NotifyType.INFERIOR:
+                _apply_pointer_cursor(toplevel, event, None)
+            return False
+        mode = getattr(event, "mode", None)
+        if mode in (Gdk.CrossingMode.GRAB, Gdk.CrossingMode.UNGRAB):
+            return False
+        x, y = _toplevel_point(toplevel, event)
+        target = widget_at_point(toplevel, x, y)
+        desired = pointer_cursor_target(target)
+        _apply_pointer_cursor(toplevel, event, "pointer" if desired == "pointer" else None)
+    except Exception:
+        pass
+    return False
+
+
+def install_pointer_cursor_window(window):
+    """Track the pointer on one toplevel and switch the cursor over clickable controls."""
+    if window is None or getattr(window, "_demiarch_pointer_cursor_installed", False):
+        return window
+    window._demiarch_pointer_cursor_installed = True
+    window.add_events(
+        Gdk.EventMask.POINTER_MOTION_MASK
+        | Gdk.EventMask.ENTER_NOTIFY_MASK
+        | Gdk.EventMask.LEAVE_NOTIFY_MASK
+    )
+    window.connect("motion-notify-event", _on_pointer_cursor_motion)
+    window.connect("enter-notify-event", _on_pointer_cursor_motion)
+    window.connect("leave-notify-event", _on_pointer_cursor_motion)
+    return window
+
+
+def _on_widget_realize_for_pointer(widget):
+    try:
+        if isinstance(widget, Gtk.Window):
+            install_pointer_cursor_window(widget)
+    except Exception:
+        pass
+    return True
+
+
+def install_pointer_cursors():
+    """Install the pointer-cursor tracking for every toplevel, including ones created later."""
+    global _pointer_watch_installed
+    if _pointer_watch_installed:
+        return
+    _pointer_watch_installed = True
+    try:
+        from gi.repository import GObject
+        GObject.add_emission_hook(Gtk.Widget, "realize", _on_widget_realize_for_pointer)
+    except Exception:
+        pass
+    try:
+        for win in Gtk.Window.list_toplevels():
+            if win.get_realized():
+                install_pointer_cursor_window(win)
+    except Exception:
+        pass
+
+
+install_pointer_cursors()
+
+
 # ───────────────────────────────────────────── SIGTERM / SIGINT shutdown (#561) ──
 
 def install_shutdown_signals(
