@@ -17,6 +17,9 @@ button) moves it there, together with the rest of the selection when it is selec
 The library actions go through wallpaper-manager.sh (list, toggle, apply, next, thumb), so the
 command line and the window behave the same.
 
+#574: a Color Scheme dropdown picks the matugen color scheme (Fruit Salad by default). Choosing
+one runs wallpaper.sh scheme NAME, which saves it and re-themes the active wallpaper.
+
   wallpaper-manager.py [DIR]          the gallery window
   wallpaper-manager.py --dump [DIR]   print the gallery model (tests, no display needed)
   wallpaper-manager.py --import FILE... [via WALLPAPER_DIR]
@@ -30,6 +33,20 @@ from urllib.parse import unquote, urlparse
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 MANAGER = os.path.join(HERE, "wallpaper-manager.sh")
+WALLPAPER = os.path.join(HERE, "wallpaper.sh")
+# matugen color schemes (#574): (scheme name, label), in the order wallpaper.sh schemes lists.
+COLOR_SCHEMES = (
+    ("scheme-fruit-salad", "Fruit Salad"),
+    ("scheme-tonal-spot", "Tonal Spot"),
+    ("scheme-vibrant", "Vibrant"),
+    ("scheme-expressive", "Expressive"),
+    ("scheme-rainbow", "Rainbow"),
+    ("scheme-fidelity", "Fidelity"),
+    ("scheme-content", "Content"),
+    ("scheme-neutral", "Neutral"),
+    ("scheme-monochrome", "Monochrome"),
+)
+DEFAULT_COLOR_SCHEME = "scheme-fruit-salad"
 IMAGE_EXT = (".png", ".jpg", ".jpeg", ".webp")
 VIDEO_EXT = (".mp4", ".mov", ".webm", ".mkv")
 CARD_W, CARD_H = 300, 170
@@ -115,6 +132,23 @@ def folders(folder):
 def current_mode(folder):
     mode = run_manager(["mode"], folder).stdout.strip()
     return mode if mode in ("on", "custom", "off") else "custom"
+
+
+def current_color_scheme():
+    """The saved matugen color scheme (#574), read through wallpaper.sh scheme so the default
+    and the fallback for an invalid value match the command line."""
+    try:
+        out = subprocess.run(["bash", WALLPAPER, "scheme"], stdin=subprocess.DEVNULL,
+                             capture_output=True, text=True, timeout=10).stdout.strip()
+    except (OSError, subprocess.TimeoutExpired):
+        out = ""
+    return out if out in dict(COLOR_SCHEMES) else DEFAULT_COLOR_SCHEME
+
+
+def set_color_scheme(name):
+    """Save a color scheme and re-theme the active wallpaper (wallpaper.sh scheme NAME)."""
+    return subprocess.run(["bash", WALLPAPER, "scheme", name], stdin=subprocess.DEVNULL,
+                          capture_output=True, text=True, start_new_session=True)
 
 
 def supported(name):
@@ -266,6 +300,9 @@ class Gallery:
         self._scroll_restore = None  # pending scroll restore after an in-place refresh
         self.mode = "custom"
         self._mode_sync = False
+        self.color_scheme = DEFAULT_COLOR_SCHEME
+        self._scheme_sync = False
+        self._scheme_pending = None  # scheme chosen while an earlier change is still running
         self.win = dg.SettingsWindow("Wallpaper Manager", 1000, 700,
                                      subtitle=folder.replace(os.path.expanduser("~"), "~", 1))
         self.win.connect("destroy", self._on_destroy)
@@ -294,6 +331,21 @@ class Gallery:
         # Folder bar (#415): the library, its folders, and folder management.
         self.folder_bar = Gtk.Box(spacing=6)
         self.win.content.pack_start(self.folder_bar, False, False, 0)
+        # Color scheme (#574): a dropdown in its own row under the folder bar. It is not a
+        # switch, so it never sits next to the In Rotation switches on the cards below.
+        scheme_bar = Gtk.Box(spacing=8)
+        scheme_label = Gtk.Label(label="Color Scheme", xalign=0)
+        scheme_bar.pack_start(scheme_label, False, False, 0)
+        self.scheme_combo = Gtk.ComboBoxText()
+        for key, label in COLOR_SCHEMES:
+            self.scheme_combo.append(key, label)
+        self.scheme_combo.set_tooltip_text(
+            "How matugen builds the desktop colors from the wallpaper")
+        scheme_label.set_mnemonic_widget(self.scheme_combo)
+        self.scheme_combo.connect("changed", self.on_color_scheme)
+        scheme_bar.pack_start(self.scheme_combo, False, False, 0)
+        self.win.content.pack_start(scheme_bar, False, False, 0)
+        self.scheme_bar = scheme_bar
         # Search (#458): filters the cards in the current folder by name.
         self.search = Gtk.SearchEntry()
         self.search.set_placeholder_text("Search wallpapers")
@@ -346,7 +398,16 @@ class Gallery:
         self.items = items
         self.mode = current_mode(self.folder)
         self.sync_mode_buttons()
+        if self._scheme_pending is None:
+            self.sync_color_scheme()
         self.populate(items)
+
+    def sync_color_scheme(self, scheme=None):
+        """Show scheme (or the saved one) in the dropdown without treating it as a choice."""
+        self.color_scheme = scheme or current_color_scheme()
+        self._scheme_sync = True
+        self.scheme_combo.set_active_id(self.color_scheme)
+        self._scheme_sync = False
 
     def sync_mode_buttons(self):
         self._mode_sync = True
@@ -1174,6 +1235,39 @@ class Gallery:
             return
         self.reload()
 
+    def on_color_scheme(self, combo):
+        if self._scheme_sync or self._destroyed:
+            return
+        name = combo.get_active_id()
+        if not name or name == self.color_scheme:
+            return
+        if self.busy:
+            # Another wallpaper action is running: apply this choice when it finishes.
+            self._scheme_pending = name
+            return
+        self.apply_color_scheme(name)
+
+    def apply_color_scheme(self, name):
+        label = dict(COLOR_SCHEMES).get(name, name)
+        self.win.set_status(f"Applying the {label} color scheme…")
+
+        def work():
+            # The grid is not rebuilt afterwards, so the scroll position stays where it is.
+            return set_color_scheme(name), None
+
+        def done(payload):
+            res, _items = payload
+            if res.returncode != 0:
+                msg = (res.stderr.strip().splitlines() or ["could not change the color scheme"])[-1]
+                self.sync_color_scheme()
+                self.win.set_status("Could not change the color scheme: "
+                                    + msg.replace("wallpaper.sh: ", ""), error=True)
+            else:
+                self.sync_color_scheme(name)
+                self.win.set_status(f"Color scheme: {label}")
+        if not self.background(work, done):
+            self._scheme_pending = name
+
     def on_open_motionbgs(self, _b=None):
         if not open_url(MOTIONBGS_URL):
             self.win.set_status(f"Could not open {MOTIONBGS_URL}: no URL opener found",
@@ -1195,6 +1289,11 @@ class Gallery:
             if self._destroyed:
                 return False
             done(result)
+            # A color scheme chosen while this action ran (#574).
+            pending, self._scheme_pending = self._scheme_pending, None
+            if pending and pending != self.color_scheme and not self.busy:
+                self.sync_color_scheme(pending)
+                self.apply_color_scheme(pending)
             return False
         threading.Thread(target=run, daemon=True).start()
         return True
