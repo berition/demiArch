@@ -19,6 +19,10 @@
 #   wallpaper.sh colors FILE  take the colors from one picture or video
 #   wallpaper.sh theme        run matugen again on the wallpaper shown last (demiarch rebuild)
 #   wallpaper.sh migrate      move ~/Pictures/wallpapers and saved wallpaper paths to ~/Pictures/Wallpapers (#457)
+#   wallpaper.sh scheme       print the matugen color scheme in use (scheme-fruit-salad by default)
+#   wallpaper.sh scheme NAME  save a color scheme and re-theme the active wallpaper with it
+#                             (NAME is scheme-vibrant, or vibrant, Vibrant, tonal_spot, ...)
+#   wallpaper.sh schemes      list the supported matugen color schemes
 #   wallpaper.sh browser      tell a running Brave Origin about a new toolbar color (matugen runs it)
 #
 # Wallpapers live in ~/Pictures/Wallpapers (pictures, or .mp4/.mov/.webm/.mkv videos when mpvpaper
@@ -52,6 +56,82 @@ lock_wallpaper() {
 
 protected_signals=0
 
+# Color scheme (#574): the matugen scheme type (-t) used for every palette. Saved in
+# color-scheme; scheme-fruit-salad when nothing is saved, or the saved value is not one of
+# the supported schemes.
+color_schemes=(scheme-fruit-salad scheme-tonal-spot scheme-vibrant scheme-expressive
+               scheme-rainbow scheme-fidelity scheme-content scheme-neutral scheme-monochrome)
+
+# normalize_scheme NAME: print the canonical scheme-* name for NAME, accepting the full name
+# or the shorthand without "scheme-", in any case, with spaces or underscores for hyphens.
+# Returns 1 for an unknown name.
+normalize_scheme() {
+  local name=${1,,} s
+  name=${name#"${name%%[![:space:]]*}"}
+  name=${name%"${name##*[![:space:]]}"}
+  name=${name//_/-}
+  name=${name// /-}
+  [[ $name == scheme-* ]] || name=scheme-$name
+  for s in "${color_schemes[@]}"; do
+    [[ $name == "$s" ]] && { printf '%s' "$s"; return 0; }
+  done
+  return 1
+}
+
+# color_scheme: the saved scheme, or scheme-fruit-salad when it is unset, empty, invalid, or
+# a symlink.
+color_scheme() {
+  local saved=''
+  if [[ -f $state/color-scheme && ! -L $state/color-scheme ]]; then
+    saved=$(head -n 1 "$state/color-scheme" 2>/dev/null || true)
+  fi
+  normalize_scheme "$saved" 2>/dev/null || printf 'scheme-fruit-salad'
+}
+
+# save_color_scheme SCHEME: write SCHEME atomically (temp file + rename). A symlink at
+# color-scheme is replaced by the rename, never written through.
+save_color_scheme() {
+  local tmp
+  [[ -d $state && ! -L $state ]] || { echo "${0##*/}: $state is not a directory" >&2; return 1; }
+  tmp=$(mktemp "$state/.color-scheme.XXXXXX") || return 1
+  if printf '%s\n' "$1" > "$tmp" && chmod 644 "$tmp" && mv -fT -- "$tmp" "$state/color-scheme"; then
+    return 0
+  fi
+  rm -f -- "$tmp"
+  return 1
+}
+
+# scheme [NAME]: without NAME, print the active scheme. With NAME, save it and re-theme the
+# wallpaper shown last (like theme), so the new scheme shows right away. With nothing recorded
+# yet, the demiArch default wallpaper is re-themed; with no wallpaper at all, the scheme is
+# still saved.
+scheme_command() {
+  local name scheme file
+  if (( $# == 0 )); then
+    color_scheme; printf '\n'
+    return 0
+  fi
+  if (( $# > 1 )); then
+    echo "usage: ${0##*/} scheme [NAME]" >&2
+    return 1
+  fi
+  name=$1
+  if [[ -z $name ]] || ! scheme=$(normalize_scheme "$name"); then
+    echo "${0##*/}: unknown color scheme: $name (see ${0##*/} schemes)" >&2
+    return 1
+  fi
+  save_color_scheme "$scheme" || { echo "${0##*/}: could not save the color scheme" >&2; return 1; }
+  printf '%s\n' "$scheme"
+  lock_wallpaper
+  file=$(head -n 1 "$state/wallpaper-current" 2>/dev/null || true)
+  [[ -f $file && -r $file ]] || file=$default
+  if [[ -f $file && -r $file ]]; then
+    colors "$file"
+  fi
+  return 0
+}
+
+
 # say MESSAGE: a wallpaper warning or error; critical urgency shows it in red and keeps it (#417).
 say() { notify-send -a demiArch -u critical "Wallpaper" "$1" 2>/dev/null || echo "$1" >&2; }
 
@@ -74,20 +154,21 @@ extract_frame() {
 # holds fd 9 until matugen finishes. Restore TERM inside the detached session so timeout(1) in
 # matugen post_hooks still works.
 run_matugen() {
-  local frame=$1
+  local frame=$1 scheme
+  scheme=$(color_scheme)
   if command -v setsid >/dev/null 2>&1; then
     setsid -w bash -c '
       exec 9>&- 2>/dev/null || true
       trap "" HUP INT PIPE
       trap - TERM
-      exec matugen image "$1" --source-color-index 0 </dev/null >/dev/null 2>&1
-    ' _ "$frame"
+      exec matugen image "$1" --source-color-index 0 -t "$2" </dev/null >/dev/null 2>&1
+    ' _ "$frame" "$scheme"
   else
     (
       exec 9>&- 2>/dev/null || true
       trap '' HUP INT PIPE
       trap - TERM
-      exec matugen image "$frame" --source-color-index 0 </dev/null >/dev/null 2>&1
+      exec matugen image "$frame" --source-color-index 0 -t "$scheme" </dev/null >/dev/null 2>&1
     )
   fi
 }
@@ -602,5 +683,7 @@ case ${1:-next} in
            [[ -f $file && -r $file ]] || file=$default
            [[ -f $file ]] && colors "$file" ;;
   migrate) migrate_wallpapers_dir ;;
-  *)       sed -n '2,21p' "$0" >&2; exit 1 ;;
+  scheme)  shift; scheme_command "$@" ;;
+  schemes) printf '%s\n' "${color_schemes[@]}" ;;
+  *)       sed -n '2,26p' "$0" >&2; exit 1 ;;
 esac
