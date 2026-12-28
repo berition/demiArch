@@ -1087,6 +1087,64 @@ void test_morph_outline_shadow_tight() {
     check(endpoints, "morph smear: settled endpoints keep their outline and shadow and render unchanged (#529)");
 }
 
+void test_morph_perf_thin_outlines() {
+    // #542: the morph silhouette distance uses one sample per pixel. Thin morphed
+    // features can cross a pixel without covering its center, so pixels whose
+    // center is just outside the fill but whose area contains it are seeded too.
+    // Those thin outlines must stay dark instead of disappearing.
+    const Palette pal{};
+    auto dark_outline = [](const RasterImage& img, int x, int y) {
+        const Rgba p = pixel_at(img, x, y);
+        return p.a > 150 && (static_cast<int>(p.r) + p.g + p.b) / 3 < 80;
+    };
+    bool thin = true;
+    for (const MorphFrame& f : {between(ShapeKind::Grab, ShapeKind::ResizeNS, 0.35f),
+                               between(ShapeKind::ResizeNS, ShapeKind::Grab, 0.65f)}) {
+        const RasterImage img = rasterize_cursor(f, pal, 48, 2.0f, PixelFormat::StraightRGBA8888);
+        // Thin side outlines beside the left and right lobes.
+        if (!dark_outline(img, 24, 36) || !dark_outline(img, 71, 36)) thin = false;
+    }
+    for (const MorphFrame& f : {between(ShapeKind::Grab, ShapeKind::ResizeEW, 0.35f),
+                               between(ShapeKind::ResizeEW, ShapeKind::Grab, 0.65f)}) {
+        const RasterImage img = rasterize_cursor(f, pal, 48, 2.0f, PixelFormat::StraightRGBA8888);
+        // Thin outlines along the top of the morphed shape.
+        if (!dark_outline(img, 37, 23) || !dark_outline(img, 59, 23)) thin = false;
+    }
+    check(thin, "morph perf: thin Grab <-> resize outlines stay dark mid-morph at one sample per pixel (#542)");
+
+    // The gap between the side lobes has no visible fill mid-morph in Grab <-> ResizeEW,
+    // so nothing may be drawn there even though the blended field is small.
+    bool gap_clear = true;
+    {
+        const RasterImage img = rasterize_cursor(between(ShapeKind::Grab, ShapeKind::ResizeEW, 0.5f), pal, 48, 2.0f,
+                                                 PixelFormat::StraightRGBA8888);
+        for (int y = 44; y < 52; ++y)
+            for (int x = 44; x < 52; ++x)
+                if (pixel_at(img, x, y).a > 6) gap_clear = false;
+    }
+    check(gap_clear, "morph perf: no outline or shadow smear in the empty gap mid-morph (#542, #529)");
+
+    // Default <-> Pointer takes the exact ring/dot path and keeps its invariants:
+    // no dot smudge before the dot fill appears, a primary ring, and a tertiary dot.
+    bool dp = true;
+    const float aa96 = (2.0f / 96.0f) * 0.85f;
+    const float outline96 = std::max((2.0f / 96.0f) * 1.45f * 2.0f, 0.075f);
+    for (float t : {0.05f, 0.1f, 0.15f}) {
+        for (const MorphFrame& f : {between(ShapeKind::Default, ShapeKind::Pointer, t),
+                                   between(ShapeKind::Pointer, ShapeKind::Default, 1.0f - t)}) {
+            const RasterImage img = rasterize_cursor(f, pal, 48, 2.0f, PixelFormat::StraightRGBA8888);
+            if (eval_morph_sdf(f, 0.0f, 0.0f, outline96) >= aa96 && pixel_at(img, 48, 48).a > 6) dp = false;
+        }
+    }
+    for (float t : {0.5f, 0.75f, 1.0f}) {
+        const RasterImage img = rasterize_cursor(between(ShapeKind::Default, ShapeKind::Pointer, t), pal, 64, 1.0f,
+                                                 PixelFormat::StraightRGBA8888);
+        if (!close_rgba(ring_pixel(img), pal.primary, 6)) dp = false;
+        if (t >= 0.75f && !close_rgba(center_pixel(img), pal.tertiary, 6)) dp = false;
+    }
+    check(dp, "morph perf: Default <-> Pointer fast path keeps anti-smear and two-tone Pointer colors (#542, #529, #540)");
+}
+
 void test_default_morph_duration() {
     // #503: the default shape morph duration is 330 ms.
     MorphController mc;
@@ -1115,6 +1173,7 @@ int main() {
     test_new_shape_morphs();
     test_default_morph_duration();
     test_morph_outline_shadow_tight();
+    test_morph_perf_thin_outlines();
 
     std::cout << "\n" << g_passed << " passed, " << g_failed << " failed\n";
     return g_failed == 0 ? 0 : 1;
