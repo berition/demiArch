@@ -391,7 +391,6 @@ class Wiring(unittest.TestCase):
     def test_layer_rules(self):
         text = read(os.path.join(HYPR, "rules.lua"))
         self.assertRegex(text, r'layer_rule\(\{ name = "desktop-menu-blur", match = \{ namespace = "\^demiarch-desktop-menu\$" \}, blur = true')
-        self.assertNotIn("demiarch-desktop-menu-catcher", text)
         self.assertNotIn("demiarch-desktop-menu-backdrop", text)
 
     def test_profile_links(self):
@@ -939,6 +938,53 @@ class Wiring548(unittest.TestCase):
             text = read(os.path.join(CORE, "desktops", mode, "profile.conf"))
             self.assertIn("shared/hypr/desktop-context-menu-trigger.lua:"
                           "hypr/desktop-context-menu-trigger.lua", text)
+
+
+class CatcherBelowBar555(unittest.TestCase):
+    """#555: the catcher must never stack above demiarch-bar on the shared BOTTOM layer."""
+
+    def rules(self):
+        return read(os.path.join(HYPR, "rules.lua"))
+
+    def test_catcher_order_rule_puts_it_below_default_order(self):
+        text = self.rules()
+        m = re.search(
+            r'hl\.layer_rule\(\{\s*name = "desktop-menu-catcher-below-bar",\s*'
+            r'match = \{ namespace = "\^demiarch-desktop-menu-catcher\$" \},\s*'
+            r'order = (-?\d+),\s*\}\)',
+            text,
+        )
+        self.assertIsNotNone(m, "catcher order layer rule missing")
+        # Hyprland stable-sorts a layer by order, highest first, and hit-tests from the end,
+        # so an order above the default 0 keeps the catcher below the bar in any map order.
+        self.assertGreater(int(m.group(1)), 0)
+
+    def test_bar_keeps_default_order_and_bottom_layer(self):
+        text = self.rules()
+        for rule in re.findall(r"hl\.layer_rule\(\{(.*?)\}\)", text, re.S):
+            if "demiarch-bar" in rule and "catcher" not in rule:
+                self.assertNotRegex(rule, r"\border\s*=")
+        bar = read(os.path.join(HYPR, "demiarch-bar.py"))
+        self.assertIn("GtkLayerShell.set_layer(win, GtkLayerShell.Layer.BOTTOM)", bar)
+
+    def test_catcher_stays_on_bottom_with_full_monitor_extent(self):
+        src = read(SCRIPT)
+        self.assertIn(
+            "self._layer(win, CATCHER_NAMESPACE, ls.Layer.BOTTOM,"
+            " ls.KeyboardMode.NONE, monitor)",
+            src,
+        )
+        self.assertNotIn("ls.Layer.BACKGROUND", src)
+        # exclusive zone -1 keeps the catcher over the whole monitor
+        # (bar strip gaps, auto-hide).
+        self.assertIn("ls.set_exclusive_zone(win, -1)", src)
+
+    def test_trigger_still_ignores_catcher_and_passes_bar(self):
+        lua = read(os.path.join(HYPR, "desktop-context-menu-trigger.lua"))
+        self.assertIn('["demiarch-bar-top"] = true', lua)
+        self.assertIn('["demiarch-bar-bottom"] = true', lua)
+        block = lua.split("M.BOTTOM_INPUT_NAMESPACES = {")[1].split("}")[0]
+        self.assertNotIn("catcher", block)
 
 
 if __name__ == "__main__":

@@ -8,6 +8,9 @@ layers, then BACKGROUND layers (the swaybg / mpvpaper wallpaper). So the catcher
 pointer events on empty desktop space: a right-click there opens the menu at the pointer,
 while right-clicks on windows, the bar, the dock and fullscreen windows never reach it.
 The wallpaper is on BACKGROUND, below BOTTOM, and shows through the transparent catcher.
+demiarch-bar is on BOTTOM as well, and surfaces of one layer stack in map order, so a layer
+rule in rules.lua gives the catcher order 1 and keeps it below the bar strips whatever the
+start or restart order (#555).
 Left and middle clicks on empty desktop space do nothing on demiArch (there are no desktop
 icons and no drag selection), so passing them to the catcher changes nothing visible.
 
