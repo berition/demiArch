@@ -28,6 +28,11 @@ set -u
 if [[ ${1:-} == -j ]]; then shift; fi
 case ${1:-} in
   clients) cat "$MOCK/clients.json" ;;
+  getoption)
+    if [[ -f $MOCK/options.json ]]; then
+      jq -c --arg k "${2:-}" '.[$k] // empty' "$MOCK/options.json" | grep . || echo "no such option"
+    else echo "no such option"; fi ;;
+  monitors) [[ -f $MOCK/monitors.json ]] && cat "$MOCK/monitors.json" ;;
   activewindow)
     a=$(cat "$MOCK/active" 2>/dev/null)
     if [[ -n $a ]]; then jq --arg a "$a" '[.[] | select(.address == $a)][0] // {}' "$MOCK/clients.json"
@@ -35,7 +40,8 @@ case ${1:-} in
   activeworkspace) printf '{"name":"%s","id":%s}\n' "$(cat "$MOCK/workspace")" "$(cat "$MOCK/workspace")" ;;
   cursorpos)
     if [[ -f $MOCK/cursor.json ]]; then cat "$MOCK/cursor.json"
-    else echo '{"x":40,"y":50}'; fi ;;
+    else echo '{"x":40,"y":50}'; fi
+    echo "cursorpos $(jq -r '"\(.x),\(.y)"' "$MOCK/cursor.json" 2>/dev/null)" >> "$MOCK/log" ;;
   dispatch)
     shift; d=$*
     echo "$d" >> "$MOCK/log"
@@ -208,21 +214,21 @@ t1=$(tags 0xb)
 if [[ $t1 == demiarch-minimized && -z $(tags 0xb) && $(active) == 0xb ]]; then ok "toggle minimizes, then restores"
 else bad "toggle minimizes, then restores ($t1 / $(tags 0xb))"; fi
 
-# ── show-desktop (Super+D) ───────────────────────────────────────────────────────────────
+# ── show-desktop ───────────────────────────────────────────────────────────────
 setup standard; windows
 "$min" minimize 0xb
 "$min" minimize 0xd
 "$min" show-desktop
 if [[ $(tags 0xb) == demiarch-revealed && $(tags 0xd) == demiarch-revealed && -e $run_dir/minimized-revealed ]]; then
-  ok "Super+D reveals minimized windows in place"
-else bad "Super+D reveals minimized windows in place ($(tags 0xb) / $(tags 0xd))"; fi
+  ok "show-desktop reveals minimized windows in place"
+else bad "show-desktop reveals minimized windows in place ($(tags 0xb) / $(tags 0xd))"; fi
 "$min" minimize 0xc
 if [[ $(tags 0xc) == demiarch-revealed ]]; then ok "a window minimized while revealed is revealed too"
 else bad "a window minimized while revealed is revealed too ($(tags 0xc))"; fi
 "$min" show-desktop
 if [[ $(tags 0xb) == demiarch-minimized && $(tags 0xc) == demiarch-minimized && $(tags 0xd) == demiarch-minimized &&
-      ! -e $run_dir/minimized-revealed && $(ws 0xb) == 1 ]]; then ok "Super+D again hides the revealed windows"
-else bad "Super+D again hides the revealed windows ($(tags 0xb) / $(tags 0xc) / $(tags 0xd))"; fi
+      ! -e $run_dir/minimized-revealed && $(ws 0xb) == 1 ]]; then ok "show-desktop again hides the revealed windows"
+else bad "show-desktop again hides the revealed windows ($(tags 0xb) / $(tags 0xc) / $(tags 0xd))"; fi
 
 # ── adopt ────────────────────────────────────────────────────────────────────────────────
 setup standard; windows
@@ -238,8 +244,8 @@ touch "$work/run/demiarch/minimized-revealed" 2>/dev/null || { mkdir -p "$work/r
 jq 'map(if .address == "0xd" then .workspace = {id: -98, name: "special:minimized"} else . end)' \
   "$MOCK/clients.json" > "$MOCK/c" && mv "$MOCK/c" "$MOCK/clients.json"
 "$min" adopt
-if [[ $(ws 0xd) == 1 && $(tags 0xd) == demiarch-revealed ]]; then ok "adopt uses demiarch-revealed while Super+D is showing minimized windows"
-else bad "adopt uses demiarch-revealed while Super+D is showing minimized windows ($(tags 0xd))"; fi
+if [[ $(ws 0xd) == 1 && $(tags 0xd) == demiarch-revealed ]]; then ok "adopt uses demiarch-revealed while show-desktop is showing minimized windows"
+else bad "adopt uses demiarch-revealed while show-desktop is showing minimized windows ($(tags 0xd))"; fi
 
 # ── taskbar clicks ───────────────────────────────────────────────────────────────────────
 setup standard; windows
@@ -348,13 +354,13 @@ for mode in 1 2; do
     ok "the $name window is unset by address"
   else bad "the $name window is unset by address"; fi
 
-  # Super+D shows it as it was, and hides it out of that state again.
+  # show-desktop shows it as it was, and hides it out of that state again.
   "$min" show-desktop
   r1=$(fs 0xb)
   "$min" show-desktop
   if [[ $r1 == "$mode" && $(fs 0xb) == 0 && $(tags 0xb) == demiarch-minimized ]] && grep -q 0xb <<< "$(fsstate)"; then
-    ok "Super+D shows a minimized $name window $name, and hides it out of $name again"
-  else bad "Super+D shows a minimized $name window $name, and hides it out of $name again ($r1 / $(fs 0xb))"; fi
+    ok "show-desktop shows a minimized $name window $name, and hides it out of $name again"
+  else bad "show-desktop shows a minimized $name window $name, and hides it out of $name again ($r1 / $(fs 0xb))"; fi
 
   "$min" restore 0xb
   if [[ -z $(tags 0xb) && $(fs 0xb) == "$mode" && $(active) == 0xb && -z $(fsstate) ]]; then
@@ -362,7 +368,7 @@ for mode in 1 2; do
   else bad "restoring a $name window makes it $name again and forgets the saved state (fs $(fs 0xb), saved $(fsstate))"; fi
 done
 
-# A window minimized while Super+D shows the minimized windows stays as it is until hidden.
+# A window minimized while show-desktop shows the minimized windows stays as it is until hidden.
 setup standard; windows
 setfs 0xb 1
 "$min" show-desktop
@@ -370,8 +376,8 @@ setfs 0xb 1
 m1=$(fs 0xb)
 "$min" show-desktop
 if [[ $m1 == 1 && $(fs 0xb) == 0 && $(tags 0xb) == demiarch-minimized ]]; then
-  ok "a maximized window minimized while revealed stays maximized until Super+D hides it"
-else bad "a maximized window minimized while revealed stays maximized until Super+D hides it ($m1 / $(fs 0xb))"; fi
+  ok "a maximized window minimized while revealed stays maximized until show-desktop hides it"
+else bad "a maximized window minimized while revealed stays maximized until show-desktop hides it ($m1 / $(fs 0xb))"; fi
 
 # Plain windows never get a fullscreen dispatch.
 setup standard; windows
@@ -387,14 +393,14 @@ setup standard; windows
 setfs 0xb 1
 "$min" show-desktop
 if [[ $(fs 0xb) == 0 && $(tags 0xb) == demiarch-minimized ]] && grep -q $'0xb\t1' <<< "$(fsstate)"; then
-  ok "Super+D re-hide unsets and saves a window maximized while revealed"
-else bad "Super+D re-hide unsets and saves a window maximized while revealed (fs $(fs 0xb), saved $(fsstate))"; fi
+  ok "show-desktop re-hide unsets and saves a window maximized while revealed"
+else bad "show-desktop re-hide unsets and saves a window maximized while revealed (fs $(fs 0xb), saved $(fsstate))"; fi
 "$min" show-desktop
 setfs 0xb 2
 "$min" show-desktop
 if [[ $(fs 0xb) == 0 && $(tags 0xb) == demiarch-minimized ]] && grep -q $'0xb\t2' <<< "$(fsstate)"; then
-  ok "Super+D re-hide updates saved state when switched from maximized to fullscreen while revealed"
-else bad "Super+D re-hide updates saved state when switched from maximized to fullscreen while revealed (fs $(fs 0xb), saved $(fsstate))"; fi
+  ok "show-desktop re-hide updates saved state when switched from maximized to fullscreen while revealed"
+else bad "show-desktop re-hide updates saved state when switched from maximized to fullscreen while revealed (fs $(fs 0xb), saved $(fsstate))"; fi
 "$min" restore 0xb
 if [[ $(fs 0xb) == 2 && -z $(fsstate) ]]; then ok "restoring applies the fullscreen state set while revealed"
 else bad "restoring applies the fullscreen state set while revealed (fs $(fs 0xb), saved $(fsstate))"; fi
@@ -435,8 +441,8 @@ setup standard; windows
 "$min" minimize 0xb
 "$min" show-desktop
 "$min" clear-all
-if [[ -z $(tags 0xb) && ! -e $run_dir/minimized-revealed ]]; then ok "clear-all also clears revealed windows and the Super+D flag"
-else bad "clear-all also clears revealed windows and the Super+D flag ($(tags 0xb))"; fi
+if [[ -z $(tags 0xb) && ! -e $run_dir/minimized-revealed ]]; then ok "clear-all also clears revealed windows and the show-desktop flag"
+else bad "clear-all also clears revealed windows and the show-desktop flag ($(tags 0xb))"; fi
 
 # Legacy window on special:minimized goes back to its workspace.
 setup standard; windows
@@ -480,21 +486,25 @@ STUB
 chmod +x "$work/bin/slow-lamp"
 export DEMIARCH_MAGIC_LAMP_BIN=$work/bin/slow-lamp
 
-# Disabled by default since v0.1.24: without an opt-in, minimize and restore never start magic-lamp.py.
+# Enabled by default again after v0.1.24 (#315): minimize and restore start magic-lamp.py.
 "$min" minimize 0xa
-sleep 0.3
-if [[ $(tags 0xa) == demiarch-minimized && ! -s $MOCK/lamp.log ]]; then
-  ok "default minimize does not spawn magic-lamp.py"
+for _ in 1 2 3 4 5 6 7 8 9 10; do grep -q '^animate minimize 0xa' "$MOCK/lamp.log" 2>/dev/null && break; sleep 0.1; done
+if [[ $(tags 0xa) == demiarch-minimized ]] && grep -q '^capture 0xa' "$MOCK/lamp.log" 2>/dev/null \
+  && grep -q '^animate minimize 0xa' "$MOCK/lamp.log" 2>/dev/null; then
+  ok "default minimize spawns magic-lamp.py"
 else
-  bad "default minimize does not spawn magic-lamp.py (tags: $(tags 0xa), lamp: $(cat "$MOCK/lamp.log" 2>/dev/null))"
+  bad "default minimize spawns magic-lamp.py (tags: $(tags 0xa), lamp: $(cat "$MOCK/lamp.log" 2>/dev/null))"
 fi
+sleep 4
+: > "$MOCK/lamp.log"
 "$min" restore 0xa
-sleep 0.3
-if [[ -z $(tags 0xa) && ! -s $MOCK/lamp.log ]]; then
-  ok "default restore does not spawn magic-lamp.py"
+if [[ -z $(tags 0xa) ]] && grep -q '^animate restore 0xa' "$MOCK/lamp.log" 2>/dev/null; then
+  ok "default restore spawns magic-lamp.py"
 else
-  bad "default restore does not spawn magic-lamp.py (tags: $(tags 0xa), lamp: $(cat "$MOCK/lamp.log" 2>/dev/null))"
+  bad "default restore spawns magic-lamp.py (tags: $(tags 0xa), lamp: $(cat "$MOCK/lamp.log" 2>/dev/null))"
 fi
+sleep 4
+: > "$MOCK/lamp.log"
 mkdir -p "$work/home/.config/demiarch"
 echo '{"enabled": false}' > "$work/home/.config/demiarch/magic-lamp.json"
 "$min" minimize 0xa
@@ -575,14 +585,265 @@ fi
 if [[ $(tags 0xe) == demiarch-minimized ]]; then
   "$min" restore 0xe
   if [[ -z $(tags 0xe) && $(active) == 0xe && $(fs 0xe) == 0 ]]; then
-    ok "grok-bot client minimizes with Super+Down toggle and restores cleanly"
+    ok "grok-bot client minimizes with minimize.sh toggle and restores cleanly"
   else
-    bad "grok-bot client minimizes with Super+Down toggle and restores cleanly (tags: $(tags 0xe))"
+    bad "grok-bot client minimizes with minimize.sh toggle and restores cleanly (tags: $(tags 0xe))"
   fi
 else
-  bad "grok-bot client minimizes with Super+Down toggle and restores cleanly (toggle did not minimize)"
+  bad "grok-bot client minimizes with minimize.sh toggle and restores cleanly (toggle did not minimize)"
 fi
 unset DEMIARCH_MAGIC_LAMP_BIN DEMIARCH_MAGIC_LAMP_DISABLE DEMIARCH_MAGIC_LAMP
+
+# ── no geometry flash (#481) ─────────────────────────────────────────────────────────────
+# line_of PATTERN: line number of the first dispatch in $MOCK/log matching PATTERN (0 if none).
+line_of() { local n; n=$(grep -n -m1 -F -- "$1" "$MOCK/log" | cut -d: -f1); echo "${n:-0}"; }
+# before FIRST SECOND: both dispatches happened, FIRST before SECOND.
+before() { local x y; x=$(line_of "$1"); y=$(line_of "$2"); (( x > 0 && y > 0 && x < y )); }
+
+for mode in 1 2; do
+  if [[ $mode == 1 ]]; then name=maximized; else name=fullscreen; fi
+  setup tiling; windows
+  export DEMIARCH_MAGIC_LAMP_DISABLE=1
+  setfs 0xa "$mode"
+  "$min" minimize 0xa
+  hide='window.tag({ window = "address:0xa", tag = "+demiarch-minimized" })'
+  if before "$hide" "window.fullscreen({ window = \"address:0xa\", mode = \"$name\", action = \"unset\" })" \
+    && before "$hide" 'window.float({ window = "address:0xa", action = "set" })'; then
+    ok "minimizing a tiled $name window hides it before changing its geometry (#481)"
+  else bad "minimizing a tiled $name window hides it before changing its geometry (#481) ($(cat "$MOCK/log"))"; fi
+
+  : > "$MOCK/log"
+  "$min" restore 0xa
+  show='window.tag({ window = "address:0xa", tag = "-demiarch-minimized" })'
+  if before 'window.float({ window = "address:0xa", action = "unset" })' "$show" \
+    && before "window.fullscreen({ window = \"address:0xa\", mode = \"$name\", action = \"set\" })" "$show" \
+    && before "$show" 'hl.dsp.focus({ window = "address:0xa" })'; then
+    ok "restoring a tiled $name window restores its geometry before showing and focusing it (#481)"
+  else bad "restoring a tiled $name window restores its geometry before showing and focusing it (#481) ($(cat "$MOCK/log"))"; fi
+  unset DEMIARCH_MAGIC_LAMP_DISABLE
+done
+
+# An overlay whose first frame takes longer than the old ~250 ms wait is still used (#481).
+setup standard; windows
+jq 'map(. + {at: [100, 100], size: [800, 600]})' "$MOCK/clients.json" > "$MOCK/c" && mv "$MOCK/c" "$MOCK/clients.json"
+cat > "$work/bin/late-lamp" <<'STUB'
+#!/usr/bin/env bash
+if [[ ${1:-} == animate ]]; then
+  while (( $# )); do
+    if [[ $1 == --ready-file ]]; then sleep 0.4; : > "$2"; sleep 0.5; exit 0; fi
+    shift
+  done
+fi
+exit 0
+STUB
+chmod +x "$work/bin/late-lamp"
+DEMIARCH_MAGIC_LAMP=1 DEMIARCH_MAGIC_LAMP_BIN=$work/bin/late-lamp "$min" minimize 0xa
+if [[ $(tags 0xa) == demiarch-minimized ]] && grep -q 'no_anim' "$MOCK/log"; then
+  ok "minimize waits for an overlay whose first frame arrives after ~400 ms (#481)"
+else bad "minimize waits for an overlay whose first frame arrives after ~400 ms (#481)"; fi
+if grep -A3 '^wait_lamp_ready()' "$min" | grep -q 'n < 60' && grep -A3 '^wait_lamp_done()' "$min" | grep -q 'n < 300'; then
+  ok "overlay waits are ~600 ms for the first frame and ~3 s for the final frame (#481)"
+else bad "overlay waits are ~600 ms for the first frame and ~3 s for the final frame (#481)"; fi
+sleep 1.2
+
+# ── border capture and restore handoff (#495) ────────────────────────────────────────────
+cat > "$work/bin/fast-lamp" <<'STUB'
+#!/usr/bin/env bash
+echo "$*" >> "$MOCK/lamp.log"
+exit 0
+STUB
+chmod +x "$work/bin/fast-lamp"
+border_setup() {
+  setup standard
+  cat > "$MOCK/clients.json" <<'JSON'
+[{"address":"0xa","workspace":{"id":1,"name":"1"},"tags":[],"focusHistoryID":0,"floating":true,"monitor":0,"at":[100,100],"size":[800,600]}]
+JSON
+  echo 0xa > "$MOCK/active"
+  echo '[{"id":0,"x":0,"y":0,"width":1920,"height":1080,"scale":1,"transform":0}]' > "$MOCK/monitors.json"
+  cat > "$MOCK/options.json" <<'JSON'
+{"general:border_size":{"int":3},"decoration:rounding":{"int":7},"decoration:rounding_power":{"float":10.0},
+ "plugin:borders-plus-plus:add_borders":{"int":1},"plugin:borders-plus-plus:border_size_1":{"int":-1},
+ "plugin:borders-plus-plus:natural_rounding":{"bool":true}}
+JSON
+  : > "$MOCK/lamp.log"
+}
+border_cycle() {
+  DEMIARCH_MAGIC_LAMP=1 DEMIARCH_MAGIC_LAMP_BIN=$work/bin/fast-lamp "$min" minimize 0xa
+  for _ in 1 2 3 4 5 6 7 8 9 10; do grep -q '^animate minimize' "$MOCK/lamp.log" && break; sleep 0.05; done
+  DEMIARCH_MAGIC_LAMP=1 DEMIARCH_MAGIC_LAMP_BIN=$work/bin/fast-lamp "$min" restore 0xa
+  for _ in 1 2 3 4 5 6 7 8 9 10; do grep -q '^animate restore' "$MOCK/lamp.log" && break; sleep 0.05; done
+}
+
+border_setup
+border_cycle
+if grep -q '^capture 0xa --rect 94,94,812,612$' "$MOCK/lamp.log" \
+  && grep -q '^animate minimize 0xa --source 94,94,812,612 .*--outer-rounding 38 --rounding-power 10' "$MOCK/lamp.log" \
+  && grep -q '^animate restore 0xa --source 94,94,812,612 .*--outer-rounding 38 --rounding-power 10' "$MOCK/lamp.log"; then
+  ok "magic-lamp capture includes the window borders on minimize and restore (#495)"
+else bad "magic-lamp capture includes the window borders on minimize and restore (#495) ($(cat "$MOCK/lamp.log"))"; fi
+if [[ ! -s $run_dir/minimized-frames ]]; then ok "restore forgets the saved border frame (#495)"
+else bad "restore forgets the saved border frame (#495)"; fi
+if grep -q -- '--hold-file' "$MOCK/lamp.log" && ! grep -q 'sleep' <(sed -n '/^restore()/,/^}/p' "$min"); then
+  ok "restore signals the handoff without sleeping; the overlay owns the settle window (#495)"
+else bad "restore signals the handoff without sleeping; the overlay owns the settle window (#495)"; fi
+
+border_setup
+jq 'map(.at = [2, 2])' "$MOCK/clients.json" > "$MOCK/c" && mv "$MOCK/c" "$MOCK/clients.json"
+border_cycle
+if grep -q '^capture 0xa --rect 0,0,808,608$' "$MOCK/lamp.log" \
+  && grep -q -- '--corner-clip 4,4,0,0' "$MOCK/lamp.log"; then
+  ok "border capture is clamped to the monitor (#495)"
+else bad "border capture is clamped to the monitor (#495) ($(cat "$MOCK/lamp.log"))"; fi
+
+for opts in missing zero; do
+  border_setup
+  if [[ $opts == missing ]]; then rm "$MOCK/options.json"
+  else echo '{"general:border_size":{"int":0},"decoration:rounding":{"int":0}}' > "$MOCK/options.json"; fi
+  border_cycle
+  if grep -q '^capture 0xa --rect 100,100,800,600$' "$MOCK/lamp.log" \
+    && grep -q '^animate restore 0xa --source 100,100,800,600 ' "$MOCK/lamp.log" \
+    && ! grep -q -- '--outer-rounding' "$MOCK/lamp.log"; then
+    ok "border capture falls back to the client rect when options are $opts (#495)"
+  else bad "border capture falls back to the client rect when options are $opts (#495) ($(cat "$MOCK/lamp.log"))"; fi
+done
+
+border_setup
+mkdir -p "$work/home/.config/demiarch"
+echo '{"borders": false}' > "$work/home/.config/demiarch/magic-lamp.json"
+border_cycle
+rm -f "$work/home/.config/demiarch/magic-lamp.json"
+if grep -q '^capture 0xa --rect 100,100,800,600$' "$MOCK/lamp.log"; then
+  ok '"borders": false in magic-lamp.json keeps the plain client capture (#495)'
+else bad '"borders": false in magic-lamp.json keeps the plain client capture (#495)'; fi
+
+
+# ── cursor snap-back after the magic-lamp animation (#539) ────────────────────────────────
+# The pointer moves while the animation plays (the stub moves it). A taskbar restore or
+# minimize must keep that movement: the position is read after the animation and right
+# before the focus dispatch, and that position is put back, not the click position.
+cat > "$work/bin/cursor-lamp" <<'STUB'
+#!/usr/bin/env bash
+# Mock magic-lamp.py: logs its arguments, moves the pointer mid-animation, and signals
+# --ready-file (minimize) or --done-file (restore) once the animation is over.
+echo "lamp $*" >> "$MOCK/log"
+[[ ${1:-} == animate ]] || exit 0
+kind=$2
+ready='' done_file=''
+while (( $# )); do
+  case $1 in
+    --ready-file) ready=$2 ;;
+    --done-file) done_file=$2 ;;
+  esac
+  shift
+done
+sleep 0.3
+echo '{"x":300,"y":400}' > "$MOCK/cursor.json"
+echo "lamp moved cursor to 300,400" >> "$MOCK/log"
+sleep 0.3
+if [[ $kind == minimize && -n $ready ]]; then : > "$ready"; fi
+if [[ $kind == restore && -n $done_file ]]; then : > "$done_file"; fi
+echo "lamp $kind animation finished" >> "$MOCK/log"
+sleep 0.2
+exit 0
+STUB
+chmod +x "$work/bin/cursor-lamp"
+
+# log_line PATTERN: line number of the first log line containing PATTERN (0 if none).
+log_line() { local n; n=$(grep -n -m1 -F -- "$1" "$MOCK/log" | cut -d: -f1); echo "${n:-0}"; }
+# ordered A B C...: every pattern occurs, in that order.
+ordered() {
+  local prev=0 pat n
+  for pat in "$@"; do
+    n=$(log_line "$pat")
+    (( n > prev )) || return 1
+    prev=$n
+  done
+}
+cursor_lamp_setup() {
+  setup "$1"; windows
+  jq 'map(. + {at: [100, 100], size: [800, 600]})' "$MOCK/clients.json" > "$MOCK/c" && mv "$MOCK/c" "$MOCK/clients.json"
+  export DEMIARCH_MAGIC_LAMP=1 DEMIARCH_MAGIC_LAMP_BIN=$work/bin/cursor-lamp
+}
+
+for mode in standard tiling; do
+  # Restore by left-clicking a minimized window.
+  cursor_lamp_setup "$mode"
+  DEMIARCH_MAGIC_LAMP=0 "$min" minimize 0xb
+  echo '{"x":40,"y":50}' > "$MOCK/cursor.json"
+  : > "$MOCK/log"
+  "$tb" 0xb 1
+  if [[ -z $(tags 0xb) && $(active) == 0xb && $(cursor) == 300,400 ]] \
+    && ordered 'lamp animate restore 0xb' 'lamp restore animation finished' 'cursorpos 300,400' \
+      'hl.dsp.focus({ window = "address:0xb" })' 'cursor.move({ x = 300, y = 400' \
+    && ! grep -q 'cursorpos 40,50' "$MOCK/log" && ! grep -q 'cursor.move({ x = 40, y = 50' "$MOCK/log"; then
+    ok "taskbar: restoring in $mode keeps cursor movement made during the magic-lamp animation (#539)"
+  else
+    bad "taskbar: restoring in $mode keeps cursor movement made during the magic-lamp animation (#539) (cursor $(cursor), log: $(tr '\\n' ';' < "$MOCK/log"))"
+  fi
+
+  # Minimize by left-clicking the focused window: focus moves to the next window.
+  cursor_lamp_setup "$mode"
+  : > "$MOCK/log"
+  "$tb" 0xa 1
+  if [[ $(tags 0xa) == demiarch-minimized && $(cursor) == 300,400 ]] \
+    && ordered 'lamp animate minimize 0xa' 'lamp moved cursor to 300,400' 'cursorpos 300,400' \
+      'hl.dsp.focus(' 'cursor.move({ x = 300, y = 400' \
+    && ! grep -q 'cursorpos 40,50' "$MOCK/log" && ! grep -q 'cursor.move({ x = 40, y = 50' "$MOCK/log"; then
+    ok "taskbar: minimizing the focused window in $mode keeps cursor movement made during the animation (#539)"
+  else
+    bad "taskbar: minimizing the focused window in $mode keeps cursor movement made during the animation (#539) (cursor $(cursor), log: $(tr '\\n' ';' < "$MOCK/log"))"
+  fi
+
+  # Right-click restore goes through the same path.
+  cursor_lamp_setup "$mode"
+  DEMIARCH_MAGIC_LAMP=0 "$min" minimize 0xb
+  echo '{"x":40,"y":50}' > "$MOCK/cursor.json"
+  : > "$MOCK/log"
+  "$tb" 0xb 3
+  if [[ -z $(tags 0xb) && $(cursor) == 300,400 ]] && ! grep -q 'cursor.move({ x = 40, y = 50' "$MOCK/log"; then
+    ok "taskbar: right-click restore in $mode keeps cursor movement made during the animation (#539)"
+  else
+    bad "taskbar: right-click restore in $mode keeps cursor movement made during the animation (#539) (cursor $(cursor))"
+  fi
+done
+
+# Without --keep-cursor, minimize.sh leaves the focus warp alone (hyprbars, key binds).
+cursor_lamp_setup standard
+DEMIARCH_MAGIC_LAMP=0 "$min" minimize 0xb
+echo '{"x":40,"y":50}' > "$MOCK/cursor.json"
+: > "$MOCK/log"
+"$min" restore 0xb
+if [[ $(cursor) == 800,600 ]] && ! grep -q 'cursor.move' "$MOCK/log"; then
+  ok "restore without --keep-cursor does not move the cursor back (#539)"
+else bad "restore without --keep-cursor does not move the cursor back (#539) (cursor $(cursor))"; fi
+if "$min" --keep-cursor restore nonsense >/dev/null 2>&1; then bad "--keep-cursor does not hide a bad address"
+else ok "--keep-cursor does not hide a bad address"; fi
+
+# Immediate focus and close still put the pointer back where the click was.
+for mode in standard tiling; do
+  setup "$mode"; windows
+  "$tb" 0xc 1
+  if [[ $(active) == 0xc && $(cursor) == 40,50 ]]; then
+    ok "taskbar: focusing a window in $mode still leaves the cursor (#539)"
+  else bad "taskbar: focusing a window in $mode still leaves the cursor (#539) (cursor $(cursor))"; fi
+  setup "$mode"; windows
+  "$tb" 0xd 2
+  if [[ $(cursor) == 40,50 ]] && grep -q 'window.close({ window = "address:0xd" })' "$MOCK/log"; then
+    ok "taskbar: closing a window in $mode still leaves the cursor (#539)"
+  else bad "taskbar: closing a window in $mode still leaves the cursor (#539) (cursor $(cursor))"; fi
+done
+
+# Right-click minimize of a window that is not focused does not focus anything, so the
+# pointer is left alone.
+cursor_lamp_setup standard
+: > "$MOCK/log"
+"$tb" 0xb 3
+if [[ $(tags 0xb) == demiarch-minimized && $(cursor) == 300,400 ]] && ! grep -q 'cursor.move' "$MOCK/log"; then
+  ok "taskbar: right-click minimize of an unfocused window leaves the moved cursor (#539)"
+else bad "taskbar: right-click minimize of an unfocused window leaves the moved cursor (#539) (cursor $(cursor))"; fi
+
+unset DEMIARCH_MAGIC_LAMP DEMIARCH_MAGIC_LAMP_BIN
+sleep 0.5
 
 printf '\n%d passed, %d failed\n' "$passed" "$failed"
 (( failed == 0 ))

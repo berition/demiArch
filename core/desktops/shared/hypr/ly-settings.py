@@ -1,0 +1,1041 @@
+#!/usr/bin/env python3
+"""Login screen settings for ly (demiArch #140).
+
+Inspect and change the ly login screen: the background preset (the default is a soft dA
+purple gradient), the animation, the colors, the field focused first, the clocks, and the
+borders, key hints and box background. Every change goes through this file, so the window
+and the command line behave the same.
+
+  ly-settings.py                      the settings window
+  ly-settings.py --dump               the current settings as JSON (no display needed)
+  ly-settings.py status               every setting, one "key = value" line each
+  ly-settings.py get KEY              one value
+  ly-settings.py set KEY VALUE        change one setting
+  ly-settings.py preset NAME          apply a preset (purple-gradient, solid-purple, colormix, none)
+  ly-settings.py presets              the preset names
+  ly-settings.py reset                back to the demiArch defaults
+  ly-settings.py keys                 the settings that can be changed
+
+Options: --config PATH   the ly config to use (default: $LY_CONFIG, else /etc/ly/config.ini)
+
+Only real ly 1.4.1 config.ini keys are accepted, and values are checked the way ly reads
+them. Comments and other lines stay as they are. The changed settings are also recorded in
+PATH.demiarch-overrides, which "demiarch converge" applies again after it writes the default
+config, so an update does not undo them.
+
+/etc/ly/config.ini belongs to root. When it is not writable, the command line says to run it
+with sudo (exit 3). The window asks for the sudo password inline and runs the same command
+through "sudo -A"; the password goes to sudo over its askpass pipe only.
+"""
+import json
+import os
+import re
+import shlex
+import stat
+import subprocess
+import sys
+import tempfile
+
+DEFAULT_CONFIG = "/etc/ly/config.ini"
+OVERRIDES_SUFFIX = ".demiarch-overrides"
+HERE = os.path.dirname(os.path.realpath(__file__))
+DEFAULTS_FILE = os.path.normpath(os.path.join(HERE, "..", "..", "..", "packages", "ly", "config.ini"))
+EXIT_NEEDS_ROOT = 3
+
+ANIMATIONS = ("none", "doom", "matrix", "colormix", "gameoflife", "dur_file")
+INPUTS = ("info_line", "session", "login", "password")
+BIGCLOCKS = ("none", "en", "fa")
+BOOLS = ("true", "false")
+
+# key: (kind, extra)
+KEYS = {
+    "animation": ("enum", ANIMATIONS),
+    "animation_frame_delay": ("int", (0, 65535)),
+    "animation_timeout_sec": ("int", (0, 4095)),
+    "bg": ("color", None),
+    "fg": ("color", None),
+    "border_fg": ("color", None),
+    "error_bg": ("color", None),
+    "error_fg": ("color", None),
+    "colormix_col1": ("color", None),
+    "colormix_col2": ("color", None),
+    "colormix_col3": ("color", None),
+    "default_input": ("enum", INPUTS),
+    "clock": ("text", None),
+    "bigclock": ("enum", BIGCLOCKS),
+    "bigclock_12hr": ("bool", None),
+    "bigclock_seconds": ("bool", None),
+    "hide_borders": ("bool", None),
+    "hide_key_hints": ("bool", None),
+    "blank_box": ("bool", None),
+}
+ORDER = list(KEYS)
+
+# ly's own defaults, for a key missing from both the config and the demiArch defaults.
+LY_DEFAULTS = {
+    "animation": "none",
+    "animation_frame_delay": "5",
+    "animation_timeout_sec": "0",
+    "bg": "0x00000000",
+    "fg": "0x00FFFFFF",
+    "border_fg": "0x00FFFFFF",
+    "error_bg": "0x00000000",
+    "error_fg": "0x01FF0000",
+    "colormix_col1": "0x00FF0000",
+    "colormix_col2": "0x000000FF",
+    "colormix_col3": "0x20000000",
+    "default_input": "login",
+    "clock": "null",
+    "bigclock": "none",
+    "bigclock_12hr": "false",
+    "bigclock_seconds": "false",
+    "hide_borders": "false",
+    "hide_key_hints": "false",
+    "blank_box": "true",
+}
+
+# The soft dA purple gradient: ly 1.4.1 has no static gradient, so colormix with three close
+# purple tones and a slow frame delay.
+PRESETS = {
+    "purple-gradient": {
+        "animation": "colormix",
+        "animation_frame_delay": "60",
+        "animation_timeout_sec": "0",
+        "bg": "0x002a1d55",
+        "error_bg": "0x002a1d55",
+        "colormix_col1": "0x002a1d55",
+        "colormix_col2": "0x003a2380",
+        "colormix_col3": "0x00523886",
+    },
+    "solid-purple": {
+        "animation": "none",
+        "bg": "0x003a2380",
+        "error_bg": "0x003a2380",
+    },
+    "colormix": {
+        "animation": "colormix",
+        "animation_frame_delay": "5",
+        "animation_timeout_sec": "0",
+        "bg": "0x00141218",
+        "error_bg": "0x00141218",
+        "colormix_col1": "0x00141218",
+        "colormix_col2": "0x003a2380",
+        "colormix_col3": "0x00764a9e",
+    },
+    "none": {
+        "animation": "none",
+    },
+}
+PRESET_ORDER = ("purple-gradient", "solid-purple", "colormix", "none")
+
+
+class SettingsError(Exception):
+    def __init__(self, message, code=1):
+        super().__init__(message)
+        self.code = code
+
+
+def config_path(explicit=None):
+    return explicit or os.environ.get("LY_CONFIG") or DEFAULT_CONFIG
+
+
+def overrides_path(path):
+    return path + OVERRIDES_SUFFIX
+
+
+LINE_RE = re.compile(r"^(\s*)([A-Za-z0-9_]+)(\s*=\s*)(.*?)(\s*)$")
+
+
+def read_lines(path):
+    with open(path, "r", encoding="utf-8", errors="surrogateescape") as fh:
+        return fh.read().splitlines(keepends=True)
+
+
+def parse_values(lines):
+    values = {}
+    for line in lines:
+        m = LINE_RE.match(line.rstrip("\n"))
+        if m and not line.lstrip().startswith("#"):
+            values[m.group(2)] = m.group(4)
+    return values
+
+
+def check_not_symlink(path, what):
+    if os.path.islink(path):
+        raise SettingsError(f"refusing to use a symlink as the {what}: {path}")
+
+
+def load_defaults():
+    values = dict(LY_DEFAULTS)
+    if os.path.isfile(DEFAULTS_FILE):
+        values.update({k: v for k, v in parse_values(read_lines(DEFAULTS_FILE)).items() if k in KEYS})
+    return values
+
+
+def current_settings(path):
+    if not os.path.isfile(path):
+        raise SettingsError(f"there is no ly config at {path}")
+    values = parse_values(read_lines(path))
+    defaults = load_defaults()
+    return {k: values.get(k, defaults[k]) for k in ORDER}
+
+
+# ------------------------------------------------------------------------------- validation ──
+COLOR_RE = re.compile(r"^0[xX][0-9a-fA-F]{1,8}$")
+
+
+def validate(key, value):
+    if key not in KEYS:
+        raise SettingsError(f"unknown setting: {key} (see: ly-settings.sh keys)")
+    kind, extra = KEYS[key]
+    value = value.strip()
+    if kind == "enum":
+        if value not in extra:
+            raise SettingsError(f"{key} must be one of: {', '.join(extra)}")
+        return value
+    if kind == "bool":
+        low = value.lower()
+        if low in ("true", "1", "yes", "on"):
+            return "true"
+        if low in ("false", "0", "no", "off"):
+            return "false"
+        raise SettingsError(f"{key} must be true or false")
+    if kind == "int":
+        if not re.fullmatch(r"[0-9]+", value):
+            raise SettingsError(f"{key} must be a whole number from {extra[0]} to {extra[1]}")
+        n = int(value)
+        if not extra[0] <= n <= extra[1]:
+            raise SettingsError(f"{key} must be a whole number from {extra[0]} to {extra[1]}")
+        return str(n)
+    if kind == "color":
+        if COLOR_RE.fullmatch(value):
+            return "0x" + value[2:].lower().rjust(8, "0")
+        if re.fullmatch(r"#[0-9a-fA-F]{6}", value):
+            return "0x00" + value[1:].lower()
+        raise SettingsError(f"{key} must be a ly color in 0xSSRRGGBB format, e.g. 0x003a2380")
+    if kind == "text":
+        if value == "":
+            return "null"
+        if any(ord(c) < 32 for c in value) or "\n" in value:
+            raise SettingsError(f"{key} cannot contain control characters")
+        # ly treats # as the start of a comment.
+        if "#" in value.replace("\\#", ""):
+            raise SettingsError(f"{key}: write \\# for a # character")
+        return value
+    raise SettingsError(f"unknown setting: {key}")
+
+
+# ------------------------------------------------------------------------------------ files ──
+def apply_values(lines, changes, append=True):
+    """Lines with each changed key replaced in place, or added at the end if missing."""
+    out = list(lines)
+    newline = "\n"
+    if out and not out[-1].endswith("\n"):
+        out[-1] += "\n"
+    remaining = dict(changes)
+    for i, line in enumerate(out):
+        if line.lstrip().startswith("#"):
+            continue
+        m = LINE_RE.match(line.rstrip("\n"))
+        if m and m.group(2) in remaining:
+            key = m.group(2)
+            out[i] = f"{m.group(1)}{key}{m.group(3)}{remaining.pop(key)}\n"
+    for key, value in (remaining.items() if append else []):
+        out.append(f"{key} = {value}{newline}")
+    return out
+
+
+def atomic_write(path, lines, mode=0o644):
+    directory = os.path.dirname(os.path.abspath(path))
+    fd, tmp = tempfile.mkstemp(prefix=".ly-settings-", dir=directory)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", errors="surrogateescape") as fh:
+            fh.writelines(lines)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.chmod(tmp, mode)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def read_overrides(path):
+    ovr = overrides_path(path)
+    if os.path.islink(ovr):
+        raise SettingsError(f"refusing to use a symlink as the saved settings: {ovr}")
+    if not os.path.isfile(ovr):
+        return {}
+    return {k: v for k, v in parse_values(read_lines(ovr)).items() if k in KEYS}
+
+
+def writable(path):
+    directory = os.path.dirname(os.path.abspath(path))
+    if os.path.exists(path):
+        return os.access(path, os.W_OK) and os.access(directory, os.W_OK)
+    return os.access(directory, os.W_OK)
+
+
+def ensure_writable(path):
+    ovr = overrides_path(path)
+    if os.geteuid() != 0 and not (writable(path) and writable(ovr)):
+        raise SettingsError(
+            f"{path} is not writable; run this command with sudo, e.g. sudo ~/.config/hypr/ly-settings.sh ...",
+            EXIT_NEEDS_ROOT,
+        )
+
+
+def save(path, changes=None, reset=False):
+    check_not_symlink(path, "ly config")
+    if not os.path.isfile(path):
+        raise SettingsError(f"there is no ly config at {path}")
+    overrides = {} if reset else read_overrides(path)
+    ensure_writable(path)
+    lines = read_lines(path)
+    if reset:
+        defaults = load_defaults()
+        # Keys missing from the file keep ly's own default, so reset does not add them.
+        lines = apply_values(lines, {k: defaults[k] for k in ORDER}, append=False)
+        # Write the defaults first, so a failed write keeps the saved settings.
+        atomic_write(path, lines)
+        ovr = overrides_path(path)
+        if os.path.lexists(ovr):
+            os.unlink(ovr)
+        return
+    lines = apply_values(lines, changes)
+    overrides.update(changes)
+    atomic_write(path, lines)
+    header = [
+        "# Written by demiArch Login Screen settings (ly-settings.sh).\n",
+        "# demiarch converge applies these to /etc/ly/config.ini after writing the defaults.\n",
+    ]
+    atomic_write(overrides_path(path), header + [f"{k} = {overrides[k]}\n" for k in ORDER if k in overrides])
+
+
+# -------------------------------------------------------------------------------------- CLI ──
+def usage(code=1):
+    print(__doc__.strip().split("\n\nOnly real")[0].split("\n", 1)[1].strip(), file=sys.stderr if code else sys.stdout)
+    return code
+
+
+def cli(argv, path):
+    if not argv:
+        return usage()
+    cmd, args = argv[0], argv[1:]
+    if cmd in ("-h", "--help", "help"):
+        return usage(0)
+    if cmd == "keys":
+        for k in ORDER:
+            kind, extra = KEYS[k]
+            if kind == "enum":
+                detail = ", ".join(extra)
+            elif kind == "int":
+                detail = f"{extra[0]}..{extra[1]}"
+            elif kind == "color":
+                detail = "0xSSRRGGBB"
+            elif kind == "bool":
+                detail = "true, false"
+            else:
+                detail = "text, or null"
+            print(f"{k}\t{detail}")
+        return 0
+    if cmd == "presets":
+        print("\n".join(PRESET_ORDER))
+        return 0
+    if cmd in ("status", "show"):
+        for k, v in current_settings(path).items():
+            print(f"{k} = {v}")
+        return 0
+    if cmd == "get":
+        if len(args) != 1:
+            raise SettingsError("usage: get KEY")
+        if args[0] not in KEYS:
+            raise SettingsError(f"unknown setting: {args[0]} (see: ly-settings.sh keys)")
+        print(current_settings(path)[args[0]])
+        return 0
+    if cmd == "set":
+        if len(args) != 2:
+            raise SettingsError("usage: set KEY VALUE")
+        value = validate(args[0], args[1])
+        save(path, {args[0]: value})
+        print(f"{args[0]} = {value}")
+        return 0
+    if cmd == "preset":
+        if len(args) != 1 or args[0] not in PRESETS:
+            raise SettingsError(f"usage: preset NAME ({', '.join(PRESET_ORDER)})")
+        save(path, dict(PRESETS[args[0]]))
+        print(f"preset = {args[0]}")
+        return 0
+    if cmd == "reset":
+        save(path, reset=True)
+        print("reset = demiArch defaults")
+        return 0
+    raise SettingsError(f"unknown command: {cmd}")
+
+
+def matching_preset(settings):
+    for name in PRESET_ORDER:
+        if all(settings.get(k) == v for k, v in PRESETS[name].items()):
+            return name
+    return ""
+
+
+# -------------------------------------------------------------------------------------- GUI ──
+def ly_color_to_hex(value):
+    """#rrggbb for a ly 0xSSRRGGBB color, or None for the terminal default."""
+    try:
+        n = int(value, 0)
+    except ValueError:
+        return None
+    if n == 0:
+        return None
+    return "#%06x" % (n & 0xFFFFFF)
+
+
+import socket
+import threading
+
+
+def create_askpass_wrapper(ipc_socket):
+    """A private 0700 SUDO_ASKPASS wrapper that asks this window for the password over the
+    private Unix socket ipc_socket (ly-settings.py --askpass-ipc).
+
+    The socket path is not a secret. The password itself never goes into the wrapper.
+    """
+    tmp_dir = tempfile.mkdtemp(prefix="demiarch-ly-askpass-")
+    os.chmod(tmp_dir, 0o700)
+    wrapper = os.path.join(tmp_dir, "askpass.sh")
+    lines = [
+        "#!/usr/bin/env bash",
+        "set -euo pipefail",
+        f"export DEMIARCH_LY_ASKPASS_SOCKET={shlex.quote(ipc_socket or '')}",
+        f"exec {shlex.quote(sys.executable or 'python3')} "
+        f"{shlex.quote(os.path.realpath(__file__))} --askpass-ipc \"$@\"",
+    ]
+    with open(wrapper, "w", encoding="utf-8") as fh:
+        fh.write("\n".join(lines) + "\n")
+    os.chmod(wrapper, stat.S_IRUSR | stat.S_IWUSR | stat.S_IXUSR)
+    return wrapper
+
+
+def cleanup_askpass_wrapper(wrapper):
+    if not wrapper:
+        return
+    try:
+        parent = os.path.dirname(wrapper)
+        if os.path.exists(wrapper):
+            os.unlink(wrapper)
+        if parent and os.path.basename(parent).startswith("demiarch-ly-askpass-"):
+            os.rmdir(parent)
+    except OSError:
+        pass
+
+
+class AskpassIpcServer:
+    """Private 0700/0600 Unix socket server that answers SUDO_ASKPASS requests.
+
+    Each request waits until the window answers it (password submitted or cancelled).
+    The password is kept in memory only and is never written to disk, arguments,
+    environment variables or logs.
+    """
+
+    def __init__(self, on_request):
+        self._on_request = on_request
+        self._lock = threading.Lock()
+        self._closed = False
+        self._pending = []
+        self.tmp_dir = tempfile.mkdtemp(prefix="demiarch-ly-askpass-")
+        os.chmod(self.tmp_dir, 0o700)
+        self.socket_path = os.path.join(self.tmp_dir, "askpass.sock")
+        self._sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self._sock.bind(self.socket_path)
+        os.chmod(self.socket_path, 0o600)
+        self._sock.listen(4)
+        self._sock.settimeout(0.2)
+        self._thread = threading.Thread(target=self._serve, daemon=True)
+        self._thread.start()
+
+    def _serve(self):
+        while not self._closed:
+            try:
+                conn, _ = self._sock.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            threading.Thread(target=self._handle_conn, args=(conn,), daemon=True).start()
+
+    def _handle_conn(self, conn):
+        try:
+            conn.settimeout(5.0)
+            chunks = []
+            while True:
+                data = conn.recv(4096)
+                if not data:
+                    break
+                chunks.append(data)
+                if b"\n" in data or sum(len(c) for c in chunks) > 16384:
+                    break
+            raw = b"".join(chunks).decode("utf-8", errors="replace").strip()
+            prompt = ""
+            if raw:
+                try:
+                    req = json.loads(raw.splitlines()[0])
+                    if isinstance(req, dict):
+                        prompt = str(req.get("prompt") or "")
+                except ValueError:
+                    prompt = ""
+
+            done = threading.Event()
+            reply = {"ok": False, "password": ""}
+            state = {"answered": False}
+
+            def respond(ok, password=""):
+                with self._lock:
+                    if state["answered"]:
+                        return
+                    state["answered"] = True
+                    reply["ok"] = bool(ok)
+                    reply["password"] = str(password) if ok else ""
+                    if respond in self._pending:
+                        self._pending.remove(respond)
+                done.set()
+
+            with self._lock:
+                closed = self._closed
+                if not closed:
+                    self._pending.append(respond)
+            if closed:
+                respond(False)
+            else:
+                try:
+                    self._on_request(prompt, respond)
+                except Exception:
+                    respond(False)
+
+            while not done.wait(0.1):
+                if self._closed:
+                    respond(False)
+                    break
+
+            payload = json.dumps({
+                "ok": bool(reply["ok"]),
+                "password": reply["password"] if reply["ok"] else "",
+            }) + "\n"
+            reply["password"] = ""
+            conn.sendall(payload.encode("utf-8"))
+        except OSError:
+            pass
+        finally:
+            try:
+                conn.close()
+            except OSError:
+                pass
+
+    def close(self):
+        with self._lock:
+            self._closed = True
+            pending = list(self._pending)
+        for respond in pending:
+            respond(False)
+        try:
+            self._sock.close()
+        except OSError:
+            pass
+        if self._thread.is_alive():
+            self._thread.join(timeout=1.0)
+        try:
+            if os.path.exists(self.socket_path):
+                os.unlink(self.socket_path)
+            if os.path.isdir(self.tmp_dir):
+                os.rmdir(self.tmp_dir)
+        except OSError:
+            pass
+
+
+def run_askpass_ipc(socket_path, prompt_text=None):
+    """SUDO_ASKPASS helper: ask the Login Screen window and print the password for sudo."""
+    if not socket_path:
+        return 1
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+            s.settimeout(600.0)
+            s.connect(socket_path)
+            s.sendall((json.dumps({"prompt": prompt_text or ""}) + "\n").encode("utf-8"))
+            s.shutdown(socket.SHUT_WR)
+            chunks = []
+            while True:
+                data = s.recv(4096)
+                if not data:
+                    break
+                chunks.append(data)
+                if b"\n" in data:
+                    break
+        raw = b"".join(chunks).decode("utf-8", errors="replace").strip()
+        if not raw:
+            return 1
+        resp = json.loads(raw.splitlines()[0])
+        if isinstance(resp, dict) and resp.get("ok"):
+            sys.stdout.write(str(resp.get("password", "")) + "\n")
+            sys.stdout.flush()
+            return 0
+    except (OSError, ValueError):
+        return 1
+    return 1
+
+
+class LoginScreenSettings:
+    COLOR_KEYS = ("bg", "fg", "border_fg", "error_bg", "error_fg",
+                  "colormix_col1", "colormix_col2", "colormix_col3")
+
+    def __init__(self, dg, Gtk, Gdk, GLib, path):
+        self.dg, self.Gtk, self.Gdk, self.GLib = dg, Gtk, Gdk, GLib
+        self.path = path
+        self.loading = True
+        self.busy = False
+        self.closed = False
+        self.proc = None
+        self.askpass_server = None
+        self.askpass_wrapper = None
+        self.auth_respond = None
+        self.auth_attempts = 0
+        self.auth_cancelled = False
+        self.win = dg.SettingsWindow("Login Screen", 640, 700,
+                                     subtitle="The ly login screen: background, colors and layout")
+        self.win.add_header_button("Reset to demiArch defaults", self.on_reset)
+        self.win.connect("destroy", self.on_destroy)
+
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        scroll = Gtk.ScrolledWindow()
+        scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        scroll.add(box)
+
+        # Inline authentication, hidden until a save needs the sudo password.
+        self.auth = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        dg.style(self.auth, "demiarch-card")
+        self.auth_label = Gtk.Label(label="Enter your password to save the login screen settings:", xalign=0)
+        self.auth.pack_start(self.auth_label, False, False, 0)
+        row = Gtk.Box(spacing=8)
+        self.auth_entry = Gtk.Entry()
+        self.auth_entry.set_visibility(False)
+        self.auth_entry.connect("activate", self.on_auth_submit)
+        row.pack_start(self.auth_entry, True, True, 0)
+        ok = Gtk.Button(label="Unlock")
+        ok.connect("clicked", self.on_auth_submit)
+        cancel = Gtk.Button(label="Cancel")
+        cancel.connect("clicked", self.on_auth_cancel)
+        row.pack_start(ok, False, False, 0)
+        row.pack_start(cancel, False, False, 0)
+        self.auth.pack_start(row, False, False, 0)
+        self.auth_error = Gtk.Label(label="", xalign=0)
+        self.auth.pack_start(self.auth_error, False, False, 0)
+        # Keep the password prompt outside the scrolled list so showing it and focusing
+        # the entry does not scroll the settings back to the top (#549).
+        self.win.content.pack_start(self.auth, False, False, 0)
+        self.win.content.pack_start(scroll, True, True, 0)
+        self.auth.set_no_show_all(True)
+
+        # Presets
+        card = self.card(box)
+        card.pack_start(Gtk.Label(label="Background preset", xalign=0), False, False, 0)
+        hint = Gtk.Label(
+            label="The default is a soft dA purple gradient. ly 1.4.1 has no still gradient, so it "
+                  "uses its color mixing animation with close purple tones and slow frames.",
+            xalign=0)
+        hint.set_line_wrap(True)
+        dg.style(hint, "demiarch-empty")
+        card.pack_start(hint, False, False, 0)
+        row = Gtk.Box(spacing=8)
+        self.preset_buttons = {}
+        labels = {"purple-gradient": "Soft dA purple gradient", "solid-purple": "Solid dA purple",
+                  "colormix": "Classic colormix", "none": "No animation"}
+        for name in PRESET_ORDER:
+            b = Gtk.Button(label=labels[name])
+            b.connect("clicked", self.on_preset, name)
+            row.pack_start(b, False, False, 0)
+            self.preset_buttons[name] = b
+        card.pack_start(row, False, False, 0)
+        self.preset_label = Gtk.Label(label="", xalign=0)
+        dg.style(self.preset_label, "demiarch-empty")
+        card.pack_start(self.preset_label, False, False, 0)
+
+        # Animation
+        card = self.card(box)
+        self.animation = self.combo_row(card, "Animation", ANIMATIONS, "animation")
+        self.frame_delay = self.spin_row(card, "Frame delay (ms)", 0, 65535, "animation_frame_delay")
+        self.timeout = self.spin_row(card, "Stop animation after (seconds, 0 = never)", 0, 4095,
+                                     "animation_timeout_sec")
+
+        # Colors
+        card = self.card(box)
+        card.pack_start(Gtk.Label(label="Colors", xalign=0), False, False, 0)
+        self.colors = {}
+        names = {"bg": "Background", "fg": "Text", "border_fg": "Border", "error_bg": "Error background",
+                 "error_fg": "Error text", "colormix_col1": "Gradient color 1",
+                 "colormix_col2": "Gradient color 2", "colormix_col3": "Gradient color 3"}
+        for key in self.COLOR_KEYS:
+            row = Gtk.Box(spacing=8)
+            row.pack_start(Gtk.Label(label=names[key], xalign=0), True, True, 0)
+            entry = Gtk.Entry()
+            entry.set_width_chars(12)
+            entry.connect("activate", self.on_color_entry, key)
+            button = Gtk.ColorButton()
+            button.connect("color-set", self.on_color_button, key)
+            row.pack_start(entry, False, False, 0)
+            row.pack_start(button, False, False, 0)
+            card.pack_start(row, False, False, 0)
+            self.colors[key] = (entry, button)
+
+        # Layout: choices first, then the switches together in one card.
+        card = self.card(box)
+        self.default_input = self.combo_row(card, "Focus first", INPUTS, "default_input")
+        self.bigclock = self.combo_row(card, "Big clock", BIGCLOCKS, "bigclock")
+        row = Gtk.Box(spacing=8)
+        row.pack_start(Gtk.Label(label="Clock format (strftime, null hides it)", xalign=0), True, True, 0)
+        self.clock = Gtk.Entry()
+        self.clock.connect("activate", self.on_clock)
+        row.pack_start(self.clock, False, False, 0)
+        card.pack_start(row, False, False, 0)
+
+        card = self.card(box)
+        self.switches = {}
+        for key, title, sub in (
+            ("bigclock_12hr", "Big clock in 12-hour format", "Off uses 24-hour format"),
+            ("bigclock_seconds", "Big clock shows seconds", ""),
+            ("hide_borders", "Hide the box borders", ""),
+            ("hide_key_hints", "Hide the key hints", "The power keys shown at the bottom"),
+            ("blank_box", "Solid box background", "Off makes the login box transparent"),
+        ):
+            self.switches[key] = self.switch_row(card, title, sub, key)
+
+        self.reload()
+
+    def card(self, parent):
+        card = self.Gtk.Box(orientation=self.Gtk.Orientation.VERTICAL, spacing=6)
+        self.dg.style(card, "demiarch-card")
+        parent.pack_start(card, False, False, 0)
+        return card
+
+    def combo_row(self, card, title, values, key):
+        row = self.Gtk.Box(spacing=8)
+        row.pack_start(self.Gtk.Label(label=title, xalign=0), True, True, 0)
+        combo = self.Gtk.ComboBoxText()
+        for v in values:
+            combo.append(v, v)
+        combo.connect("changed", self.on_combo, key)
+        row.pack_start(combo, False, False, 0)
+        card.pack_start(row, False, False, 0)
+        return combo
+
+    def spin_row(self, card, title, lo, hi, key):
+        row = self.Gtk.Box(spacing=8)
+        row.pack_start(self.Gtk.Label(label=title, xalign=0), True, True, 0)
+        spin = self.Gtk.SpinButton.new_with_range(lo, hi, 1)
+        spin.set_digits(0)
+        spin.connect("value-changed", self.on_spin, key)
+        row.pack_start(spin, False, False, 0)
+        card.pack_start(row, False, False, 0)
+        return spin
+
+    def switch_row(self, card, title, subtitle, key):
+        row = self.Gtk.Box(spacing=8)
+        texts = self.Gtk.Box(orientation=self.Gtk.Orientation.VERTICAL)
+        texts.pack_start(self.Gtk.Label(label=title, xalign=0), False, False, 0)
+        if subtitle:
+            sub = self.Gtk.Label(label=subtitle, xalign=0)
+            self.dg.style(sub, "demiarch-empty")
+            texts.pack_start(sub, False, False, 0)
+        row.pack_start(texts, True, True, 0)
+        switch = self.Gtk.Switch()
+        switch.set_valign(self.Gtk.Align.CENTER)
+        switch.connect("state-set", self.on_switch, key)
+        row.pack_end(switch, False, False, 0)
+        card.pack_start(row, False, False, 0)
+        return switch
+
+    # ------------------------------------------------------------------ state
+    def command(self, args):
+        return [sys.executable or "python3", os.path.realpath(__file__), "--config", self.path, *args]
+
+    def reload(self):
+        self.loading = True
+        try:
+            s = current_settings(self.path)
+        except SettingsError as err:
+            self.win.set_status(str(err), error=True)
+            self.loading = False
+            return
+        self.settings = s
+        self.animation.set_active_id(s["animation"] if s["animation"] in ANIMATIONS else None)
+        self.frame_delay.set_value(int(s["animation_frame_delay"]) if s["animation_frame_delay"].isdigit() else 5)
+        self.timeout.set_value(int(s["animation_timeout_sec"]) if s["animation_timeout_sec"].isdigit() else 0)
+        for key, (entry, button) in self.colors.items():
+            entry.set_text(s[key])
+            hexcolor = ly_color_to_hex(s[key])
+            rgba = self.Gdk.RGBA()
+            rgba.parse(hexcolor or "#000000")
+            button.set_rgba(rgba)
+        self.default_input.set_active_id(s["default_input"])
+        self.bigclock.set_active_id(s["bigclock"])
+        self.clock.set_text(s["clock"])
+        for key, switch in self.switches.items():
+            switch.set_active(s[key] == "true")
+        preset = matching_preset(s)
+        self.preset_label.set_text(f"Current preset: {preset}" if preset else "Current preset: custom")
+        self.loading = False
+
+    def apply(self, args, ok_text):
+        """Save through the CLI. When the config is not writable, run the same command with
+        sudo -A, which asks this window for the password inline."""
+        if self.busy or self.closed:
+            return False
+        res = subprocess.run(self.command(args), capture_output=True, text=True, timeout=30,
+                             stdin=subprocess.DEVNULL)
+        if res.returncode != EXIT_NEEDS_ROOT:
+            self.finish(res.returncode, res.stderr, ok_text)
+            return res.returncode == 0
+        self.start_sudo(args, ok_text)
+        return False
+
+    def finish(self, rc, stderr, ok_text, cancelled=False):
+        if cancelled:
+            self.win.set_status("Not saved")
+        elif rc != 0:
+            msg = (stderr.strip().splitlines() or ["could not save"])[-1]
+            self.win.set_status(msg.replace("ly-settings: ", ""), error=True)
+        else:
+            self.win.set_status(ok_text)
+        self.reload()
+
+    # ------------------------------------------------------------------ inline auth
+    def start_sudo(self, args, ok_text):
+        self.busy = True
+        self.auth_attempts = 0
+        self.auth_cancelled = False
+        self.auth_respond = None
+        self.win.set_status("Saving needs your password…")
+        try:
+            server = AskpassIpcServer(self.on_askpass_request)
+            wrapper = create_askpass_wrapper(server.socket_path)
+        except OSError as err:
+            self.busy = False
+            self.win.set_status(f"Could not ask for the password ({err}); run ly-settings.sh with sudo",
+                                error=True)
+            self.reload()
+            return
+        self.askpass_server = server
+        self.askpass_wrapper = wrapper
+        env = dict(os.environ)
+        env["SUDO_ASKPASS"] = wrapper
+        cmd = ["sudo", "-A", "-k", *self.command(args)]
+
+        def worker():
+            try:
+                proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                        stdin=subprocess.DEVNULL, text=True, env=env)
+                self.proc = proc
+                _out, err = proc.communicate(timeout=900)
+                rc = proc.returncode
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                rc, err = 1, str(exc)
+            self.GLib.idle_add(self.sudo_done, rc, err or "", ok_text)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def sudo_done(self, rc, err, ok_text):
+        cancelled = self.auth_cancelled
+        self.proc = None
+        self.auth_respond = None
+        self.hide_inline_auth()
+        self.teardown_askpass()
+        self.busy = False
+        if self.closed:
+            return False
+        if rc != 0 and not cancelled and ("password" in err.lower() or "authentication" in err.lower()):
+            err = "The password was not accepted, so nothing was saved"
+        self.finish(rc, err, ok_text, cancelled=cancelled)
+        return False
+
+    def teardown_askpass(self):
+        if self.askpass_server is not None:
+            self.askpass_server.close()
+            self.askpass_server = None
+        cleanup_askpass_wrapper(self.askpass_wrapper)
+        self.askpass_wrapper = None
+
+    def on_askpass_request(self, prompt, respond):
+        """Called from the askpass server thread."""
+        if self.closed:
+            respond(False)
+            return
+        self.GLib.idle_add(self.show_inline_auth, prompt, respond)
+
+    def show_inline_auth(self, prompt, respond):
+        if self.closed or not self.busy:
+            respond(False)
+            return False
+        # A newer request replaces an older prompt that was never answered.
+        if self.auth_respond is not None and self.auth_respond is not respond:
+            old = self.auth_respond
+            self.auth_respond = None
+            old(False)
+        self.auth_attempts += 1
+        self.auth_respond = respond
+        self.auth_entry.set_text("")
+        msg = (prompt or "").strip()
+        self.auth_label.set_text(msg if msg else "Enter your password to save the login screen settings:")
+        if self.auth_attempts > 1:
+            self.auth_error.set_text("Incorrect password. Try again or press Cancel.")
+            self.auth_error.show()
+        else:
+            self.auth_error.set_text("")
+            self.auth_error.hide()
+        self.auth.set_no_show_all(False)
+        self.auth.show_all()
+        if self.auth_attempts <= 1:
+            self.auth_error.hide()
+        self.auth_entry.grab_focus()
+        self.win.set_status("Password needed to save the login screen settings")
+        return False
+
+    def hide_inline_auth(self):
+        """Hide the inline prompt and clear its password entry."""
+        self.auth_entry.set_text("")
+        self.auth_error.set_text("")
+        self.auth_error.hide()
+        self.auth.hide()
+        self.auth.set_no_show_all(True)
+
+    def on_auth_submit(self, *_args):
+        respond = self.auth_respond
+        if respond is None:
+            return
+        password = self.auth_entry.get_text()
+        self.auth_entry.set_text("")
+        if not password:
+            self.auth_error.set_text("Enter your password or press Cancel.")
+            self.auth_error.show()
+            self.auth_entry.grab_focus()
+            return
+        self.auth_respond = None
+        self.hide_inline_auth()
+        self.win.set_status("Saving…")
+        respond(True, password)
+        password = ""
+
+    def on_auth_cancel(self, *_args):
+        respond = self.auth_respond
+        self.auth_cancelled = True
+        self.auth_respond = None
+        self.hide_inline_auth()
+        if respond is not None:
+            respond(False)
+
+    def on_destroy(self, *_args):
+        self.closed = True
+        respond = self.auth_respond
+        self.auth_respond = None
+        self.hide_inline_auth()
+        if respond is not None:
+            respond(False)
+        proc = self.proc
+        if proc is not None and proc.poll() is None:
+            try:
+                proc.terminate()
+            except OSError:
+                pass
+        self.teardown_askpass()
+
+    # ------------------------------------------------------------------ actions
+    def on_preset(self, _b, name):
+        self.apply(["preset", name], f"Preset: {name}")
+
+    def on_combo(self, combo, key):
+        if not self.loading and combo.get_active_id():
+            self.apply(["set", key, combo.get_active_id()], f"{key} = {combo.get_active_id()}")
+
+    def on_spin(self, spin, key):
+        if not self.loading:
+            v = str(int(spin.get_value()))
+            self.apply(["set", key, v], f"{key} = {v}")
+
+    def on_switch(self, _s, state, key):
+        if not self.loading:
+            v = "true" if state else "false"
+            self.apply(["set", key, v], f"{key} = {v}")
+        return False
+
+    def on_color_entry(self, entry, key):
+        self.apply(["set", key, entry.get_text()], f"{key} saved")
+
+    def on_color_button(self, button, key):
+        if self.loading:
+            return
+        c = button.get_rgba()
+        value = "#%02x%02x%02x" % (round(c.red * 255), round(c.green * 255), round(c.blue * 255))
+        self.apply(["set", key, value], f"{key} saved")
+
+    def on_clock(self, entry):
+        self.apply(["set", "clock", entry.get_text()], "Clock saved")
+
+    def on_reset(self, _b=None):
+        self.apply(["reset"], "Back to the demiArch defaults")
+
+
+def gui(path):
+    if HERE not in sys.path:
+        sys.path.insert(0, HERE)
+    try:
+        import demiarch_gtk as dg
+        import gi
+        gi.require_version("Gtk", "3.0")
+        from gi.repository import Gdk, GLib, Gtk
+    except (ImportError, ValueError) as err:
+        print(f"ly-settings: GTK3 is not available ({err}); use ly-settings.sh instead", file=sys.stderr)
+        return 1
+    dg.init()
+    app = LoginScreenSettings(dg, Gtk, Gdk, GLib, path)
+    app.win.show_all()
+    app.auth.hide()
+    Gtk.main()
+    return 0
+
+
+def main(argv):
+    if "--askpass-ipc" in argv[1:]:
+        idx = argv.index("--askpass-ipc")
+        prompt = argv[idx + 1] if len(argv) > idx + 1 else ""
+        return run_askpass_ipc(os.environ.get("DEMIARCH_LY_ASKPASS_SOCKET", ""), prompt)
+    args = list(argv[1:])
+    explicit = None
+    if "--config" in args:
+        i = args.index("--config")
+        if i + 1 >= len(args):
+            print("ly-settings: --config needs a path", file=sys.stderr)
+            return 1
+        explicit = args[i + 1]
+        del args[i:i + 2]
+    path = config_path(explicit)
+    try:
+        if "--dump" in args:
+            s = current_settings(path)
+            s["preset"] = matching_preset(s)
+            s["config"] = path
+            print(json.dumps(s, indent=2))
+            return 0
+        if not args:
+            return gui(path)
+        return cli(args, path)
+    except SettingsError as err:
+        print(f"ly-settings: {err}", file=sys.stderr)
+        return err.code
+    except PermissionError as err:
+        print(f"ly-settings: {err.filename} is not writable; run this command with sudo", file=sys.stderr)
+        return EXIT_NEEDS_ROOT
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

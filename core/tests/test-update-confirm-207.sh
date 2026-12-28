@@ -56,7 +56,7 @@ answer, out_path, stubs, repo, fake = sys.argv[1:6]
 args = sys.argv[6:]
 env = dict(os.environ, PATH=stubs + ":" + os.environ["PATH"], HOME=fake + "/home",
            DEMIARCH_DESTDIR=fake + "/root", DEMIARCH_TOOLBOX_DIR=repo, NO_COLOR="1",
-           DEMIARCH_SUDO_KEEPALIVE_SECONDS="1")
+           DEMIARCH_SUDO_KEEPALIVE_SECONDS="1", DEMIARCH_ALLOW_UNTRUSTED_ROOT="1")
 env.pop("DEMIARCH_NO_SUDO", None)
 pid, fd = pty.fork()
 if pid == 0:
@@ -95,7 +95,8 @@ plain() {
   local rc=0
   local PLAIN_ARGS=(--no-sync --no-pacman --no-converge)
   env PATH="$stubs:$PATH" HOME="$FAKE/home" DEMIARCH_DESTDIR="$FAKE/root" \
-    DEMIARCH_TOOLBOX_DIR="$repo" NO_COLOR=1 DEMIARCH_SUDO_KEEPALIVE_SECONDS=1 "$@" \
+    DEMIARCH_TOOLBOX_DIR="$repo" NO_COLOR=1 DEMIARCH_SUDO_KEEPALIVE_SECONDS=1 \
+    DEMIARCH_ALLOW_UNTRUSTED_ROOT=1 "$@" \
     "$repo/bin/demiarch" update "${PLAIN_ARGS[@]}" > "$FAKE/out" 2>&1 < /dev/null || rc=$?
   return "$rc"
 }

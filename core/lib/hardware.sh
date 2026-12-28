@@ -117,12 +117,114 @@ hardware_detect_virtualization() {
   return 0
 }
 
-# hardware_software_render: yes when Hyprland has to draw without a GPU: a virtual machine with
-# no real NVIDIA, AMD or Intel graphics passed through to it. Real graphics always win.
-hardware_software_render() {
+# hardware_vm_guest_graphics: yes in a virtual machine with no real NVIDIA, AMD or Intel
+# graphics passed through to it. Real graphics always win.
+hardware_vm_guest_graphics() {
   [[ $HW_VIRTUALIZATION != none ]] || return 1
   [[ " ${HW_GPU_VENDORS:-} " != *" nvidia "* && " ${HW_GPU_VENDORS:-} " != *" amd "* \
     && " ${HW_GPU_VENDORS:-} " != *" intel "* ]]
+}
+
+# hardware_driver_name PATH: the kernel driver bound to a sysfs device, or nothing.
+hardware_driver_name() {
+  local link
+  link=$(readlink "$1/driver" 2>/dev/null) || return 0
+  printf '%s' "${link##*/}"
+}
+
+# hardware_render_node DEVICE: the /dev/dri/renderD* node of the DRM device DEVICE, if it has
+# one. A render node alone does not mean 3D: virtio-gpu and vmwgfx create one either way.
+hardware_render_node() {
+  local device want node name
+  device=$(readlink -f "$1" 2>/dev/null) || return 1
+  want=$device
+  for node in "$(hardware_root)"/sys/class/drm/renderD*; do
+    [[ -e $node/device ]] || continue
+    [[ $(readlink -f "$node/device" 2>/dev/null) == "$want" ]] || continue
+    name=${node##*/}
+    [[ -e "$(hardware_root)/dev/dri/$name" ]] || continue
+    printf '%s' "$(hardware_root)/dev/dri/$name"
+    return 0
+  done
+  return 1
+}
+
+# hardware_virtio_virgl DEVICE: yes when this virtio-gpu negotiated VIRTIO_GPU_F_VIRGL.
+# /sys/bus/virtio/devices/virtioN/features is the negotiated feature bit string, and bit 0 is
+# VIRGL. The virtio device sits under the PCI device.
+hardware_virtio_virgl() {
+  local child features
+  for child in "$1"/virtio*; do
+    [[ -r $child/features ]] || continue
+    features=$(hardware_read "$child/features")
+    [[ ${features:0:1} == 1 ]] && return 0
+  done
+  return 1
+}
+
+# hardware_vmwgfx_3d DEVICE NODE: yes when vmwgfx reports DRM_VMW_PARAM_3D.
+# On a saved machine (DEMIARCH_SYSROOT) the answer is the file DEVICE/.demiarch-3d, because a
+# fixture cannot answer an ioctl. Missing or unreadable means no.
+hardware_vmwgfx_3d() {
+  local device=$1 node=$2 answer
+  if ! hardware_on_real_root; then
+    answer=$(hardware_read "$device/.demiarch-3d")
+    [[ $answer == 1 || $answer == yes ]]
+    return
+  fi
+  command -v python3 >/dev/null 2>&1 || return 1
+  python3 - "$node" <<'PY'
+import fcntl, os, struct, sys
+# DRM_IOCTL_VMW_GET_PARAM, DRM_VMW_PARAM_3D = 2. struct drm_vmw_getparam_arg is
+# value (__u64), param (__u32), pad (__u32).
+request = 0xC0106440
+try:
+    fd = os.open(sys.argv[1], os.O_RDWR)
+except OSError:
+    sys.exit(1)
+try:
+    buf = bytearray(struct.pack("QII", 0, 2, 0))
+    fcntl.ioctl(fd, request, buf, True)
+    value = struct.unpack("QII", buf)[0]
+except OSError:
+    sys.exit(1)
+finally:
+    os.close(fd)
+sys.exit(0 if value == 1 else 1)
+PY
+}
+
+# hardware_vm_3d_accel: yes when a virtual display adapter clearly has 3D acceleration:
+# virtio-gpu with VirGL, or vmwgfx (VMware SVGA, or VirtualBox VMSVGA) reporting 3D.
+# Anything unclear (no driver, no render node, qxl, bochs, cirrus, simpledrm, vboxvideo,
+# virtio-gpu without VirGL) is no, so Hyprland keeps the software renderer.
+hardware_vm_3d_accel() {
+  local device class driver node
+  for device in "$(hardware_root)"/sys/bus/pci/devices/*; do
+    [[ -d $device ]] || continue
+    class=$(hardware_read "$device/class")
+    [[ $class == 0x03* ]] || continue
+    driver=$(hardware_driver_name "$device")
+    node=$(hardware_render_node "$device") || continue
+    case $driver in
+      virtio_gpu)
+        hardware_virtio_virgl "$device" && return 0
+        ;;
+      vmwgfx)
+        hardware_vmwgfx_3d "$device" "$node" && return 0
+        ;;
+    esac
+  done
+  return 1
+}
+
+# hardware_software_render: yes when Hyprland has to draw without a GPU: a virtual machine
+# with no real NVIDIA, AMD or Intel graphics passed through, and no virtual GPU with clear
+# 3D acceleration.
+hardware_software_render() {
+  hardware_vm_guest_graphics || return 1
+  hardware_vm_3d_accel && return 1
+  return 0
 }
 
 # kernel_cmdline_extra: kernel options this computer needs, each with a leading space (or
@@ -330,14 +432,41 @@ hardware_choose_gpu_packages() {
 
 # hardware_local_setting KEY: a personal choice from local.conf, or nothing. DEMIARCH_<KEY> in
 # the environment wins, then the file named by DEMIARCH_LOCAL_CONF, then
-# /etc/demiarch/local.conf. The file is read in a subshell, so nothing else leaks out of it.
+# /etc/demiarch/local.conf. Parsed as plain KEY=VALUE text (like state_get), never sourced.
 hardware_local_setting() {
-  local key=$1 variable="DEMIARCH_$1" file
+  local key=$1 variable="DEMIARCH_$1" file line raw value='' found=0
   if [[ -n ${!variable:-} ]]; then printf '%s' "${!variable}"; return 0; fi
+  [[ $key =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || return 0
   file=${DEMIARCH_LOCAL_CONF:-$(hardware_root)/etc/demiarch/local.conf}
-  [[ -r $file ]] || return 0
-  # shellcheck disable=SC1090
-  ( set +u; source "$file" >/dev/null 2>&1; printf '%s' "${!key-}" ) || true
+  [[ -f $file && -r $file ]] || return 0
+  while IFS= read -r line || [[ -n $line ]]; do
+    line=${line%$'\r'}
+    # Strip leading whitespace and ignore comments / blank lines.
+    line=${line#"${line%%[![:space:]]*}"}
+    [[ -z $line || $line == \#* ]] && continue
+    [[ $line == export[[:space:]]* ]] && {
+      line=${line#export}
+      line=${line#"${line%%[![:space:]]*}"}
+    }
+    if [[ $line == "$key="* ]]; then
+      raw=${line#*=}
+      raw=${raw#"${raw%%[![:space:]]*}"}
+      if [[ $raw == \"* ]]; then
+        raw=${raw#\"}
+        raw=${raw%%\"*}
+      elif [[ $raw == \'* ]]; then
+        raw=${raw#\'}
+        raw=${raw%%\'*}
+      else
+        raw=${raw%%#*}
+        raw=${raw%"${raw##*[![:space:]]}"}
+      fi
+      value=$raw
+      found=1
+    fi
+  done < "$file"
+  (( found )) && printf '%s' "$value"
+  return 0
 }
 
 # ────────────────────────────────────────────────────────────────────────────────────── boot ──

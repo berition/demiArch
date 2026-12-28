@@ -58,6 +58,7 @@ hl = {
       fullscreen = function() return "fullscreen" end,
       float = function() return "float" end,
       swap = function() return "swap" end,
+      move = function() return "move" end,
       resize = function() return "resize" end,
       drag = function() return "drag" end,
     },
@@ -140,6 +141,7 @@ hl = {
       fullscreen = function() return "fullscreen" end,
       float = function() return "float" end,
       swap = function() return "swap" end,
+      move = function() return "move" end,
       resize = function() return "resize" end,
       drag = function() return "drag" end,
     },
@@ -205,11 +207,11 @@ menu_start() { rm -f "$work"/rofi-*; : > "$w_log"; printf '%s\n' "$@" > "$work/r
 printf 'floating\n' > "$w_home/.local/state/demiarch/desktop-mode"
 
 defaults() {
-  [[ $(run_w get title-bars) == floating && $(run_w get focus-on-hover) == tiling ]] \
-    && [[ $(run_w get) == "$(printf 'title-bars: floating\nfocus-on-hover: tiling')" ]] \
-    && [[ $(run_w status) == "$(printf 'Title bars: floating\nFocus on hover: tiling\nMode: floating\nfollow_mouse: 2')" ]]
+  [[ $(run_w get title-bars) == floating && $(run_w get focus-on-hover) == tiling && $(run_w get follow-dragged-window) == never ]] \
+    && [[ $(run_w get) == "$(printf 'title-bars: floating\nfocus-on-hover: tiling\nfollow-dragged-window: never\nlayout: dwindle')" ]] \
+    && [[ $(run_w status) == "$(printf 'Title bars: floating\nFocus on hover: tiling\nFollow dragged window: never\nLayout: dwindle\nMode: floating\nfollow_mouse: 2')" ]]
 }
-check "defaults: Title bars floating, Focus on hover tiling; status shows click-to-focus (2) in Floating" defaults
+check "defaults: Title bars floating, Focus on hover tiling, Follow dragged window never; status shows click-to-focus (2) in Floating" defaults
 
 set_focus_both() {
   : > "$w_log"
@@ -283,6 +285,27 @@ invalid_saved_falls_back() {
 }
 check "an invalid saved Focus on hover reads as the default tiling" invalid_saved_falls_back
 
+follow_drag_cli() {
+  local out
+  out=$(run_w set follow-dragged-window when-empty --dry-run) || return 1
+  [[ $out == "dry-run: would set Follow dragged window from never to empty and reload demiarch-bar" ]] \
+    && [[ $(run_w get follow-dragged-window) == never ]] || return 1
+  local st
+  run_w set follow-dragged-window when-empty >/dev/null || return 1
+  st=$(run_w status)
+  [[ $(run_w get follow-dragged-window) == empty ]] \
+    && [[ $(HOME=$w_home XDG_CONFIG_HOME=$w_home/.config python3 "$repo/desktops/shared/hypr/demiarch-bar.py" get follow_dragged_window) == empty ]] \
+    && [[ $st == *$'\nFollow dragged window: empty\n'* ]] || return 1
+  run_w set follow-drag always >/dev/null || return 1
+  [[ $(run_w get follow-dragged-window) == always ]] || return 1
+  ! run_w set follow-dragged-window sometimes 2>/dev/null || return 1
+  [[ $(run_w get follow-dragged-window) == always ]] || return 1
+  printf '{"follow_dragged_window": "bogus"}\n' > "$w_home/.config/demiarch/bar.json"
+  [[ $(run_w get follow-dragged-window) == never ]] || return 1
+  run_w set follow-dragged-window never >/dev/null || return 1
+}
+check "follow-dragged-window CLI: dry-run, alias normalization, bar.json persistence, invalid rejection and fallback" follow_drag_cli
+
 # ── 3. native GTK menu: the Windows page and its submenus ───────────────────────────────
 cat > "$w_bin/mock-menu" <<'MOCK'
 #!/usr/bin/env bash
@@ -327,7 +350,7 @@ check "menu: Windows page lists both settings, opens Title bars submenu, saves, 
 
 menu_focus_submenu() {
   menu_start "focus-on-hover" "both" ""
-  run_w_menu >/dev/null
+  run_w_menu menu >/dev/null
   grep -q -- '--menu-id windows-focus-on-hover --title Focus on hover --subtitle tiling' "$work/menu-args.2" \
     && grep -q $'^tiling\ttiling\t.*\tcurrent$' "$work/menu-rows.2" \
     && [[ $(run_w get focus-on-hover) == both ]]
@@ -336,7 +359,7 @@ check "menu: Focus on hover submenu marks current value and saves choice" menu_f
 
 menu_escape_goes_back() {
   menu_start "title-bars" "" ""
-  run_w_menu >/dev/null
+  run_w_menu menu >/dev/null
   [[ $(cat "$work/menu-count") == 3 && $(run_w get title-bars) == both ]]
 }
 check "Escape in a submenu goes back to the Windows page and changes nothing" menu_escape_goes_back
@@ -348,21 +371,44 @@ menu_direct_focus() {
 }
 check "windows.sh focus-on-hover opens that submenu directly and exits after the choice" menu_direct_focus
 
+menu_follow_drag_submenu() {
+  run_w set follow-dragged-window never >/dev/null
+  menu_start "follow-dragged-window" "empty" ""
+  # A bare windows.sh now opens the GTK3 settings window (#326); "menu" keeps the popup page.
+  run_w_menu menu >/dev/null
+  grep -q $'^follow-dragged-window\tFollow dragged window\t.*\tnever$' "$work/menu-rows.1" \
+    && grep -q -- '--menu-id windows-follow-dragged-window --title Follow dragged window --subtitle never' "$work/menu-args.2" \
+    && grep -q $'^never\tNever\t.*\tcurrent$' "$work/menu-rows.2" \
+    && grep -q $'^empty\tWhen workspace is left empty\t' "$work/menu-rows.2" \
+    && grep -q $'^always\tAlways\t' "$work/menu-rows.2" \
+    && [[ $(run_w get follow-dragged-window) == empty ]] \
+    && grep -q $'^follow-dragged-window\tFollow dragged window\t.*\tempty$' "$work/menu-rows.3"
+}
+check "menu: Follow dragged window submenu shows all 3 modes, marks current, saves and refreshes" menu_follow_drag_submenu
+
+menu_direct_follow_drag() {
+  menu_start "always"
+  run_w_menu follow-dragged-window >/dev/null
+  [[ $(cat "$work/menu-count") == 1 && $(run_w get follow-dragged-window) == always ]]
+}
+check "windows.sh follow-dragged-window opens that submenu directly and exits after the choice" menu_direct_follow_drag
+
 # ── 4. Wiring: profiles, Settings Hub, registry entry, stale link cleanup ─────────────────
 profiles_link_windows() {
   local p
   for p in floating tiling; do
     grep -q "shared/hypr/windows.sh:hypr/windows.sh" "$repo/desktops/$p/profile.conf" || return 1
+    grep -q "shared/hypr/windows-settings.py:hypr/windows-settings.py" "$repo/desktops/$p/profile.conf" || return 1
     grep -q "shared/hypr/titlebars.sh:hypr/titlebars.sh" "$repo/desktops/$p/profile.conf" || return 1
   done
-  [[ -x $windows_sh ]]
+  [[ -x $windows_sh && -x $repo/desktops/shared/hypr/windows-settings.py ]]
 }
-check "windows.sh is executable and linked in both floating and tiling profiles" profiles_link_windows
+check "windows.sh and windows-settings.py are executable and linked in both floating and tiling profiles" profiles_link_windows
 
 settings_wires_windows() {
-  grep -q 'windows.sh' "$settings_sh"
+  ! grep -qF '${words[0]} == windows.sh' "$settings_sh"
 }
-check "settings.sh anchors windows.sh" settings_wires_windows
+check "settings.sh opens windows.sh as a full window without a corner anchor (#326)" settings_wires_windows
 
 registry_windows() {
   [[ ! -e $registry/demiarch-title-bars.desktop ]] || return 1

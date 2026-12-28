@@ -8,7 +8,7 @@ set -euo pipefail
 
 here=$(dirname "$(readlink -f "$0")")
 
-notify() { command -v notify-send >/dev/null && notify-send -a demiArch "Bluetooth" "$1" || true; }
+notify() { command -v notify-send >/dev/null && notify-send -a demiArch -u critical "Bluetooth" "$1" || true; }
 die() { echo "bluetooth.sh: $*" >&2; notify "$*"; exit 1; }
 
 # shellcheck source=core/desktops/shared/hypr/bar-panel.sh

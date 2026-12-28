@@ -5,12 +5,14 @@ local home = os.getenv("HOME") or ""
 local hypr = home .. "/.config/hypr/"
 local term = "ghostty"
 
--- Apps (berition's keys, mapped to the apps demiArch installs)
+-- Apps (the default keys, mapped to the apps demiArch installs)
 hl.bind("SUPER + SPACE", hl.dsp.exec_cmd(hypr .. "launcher.sh"))
 hl.bind("SUPER + T", hl.dsp.exec_cmd(term))
 hl.bind("SUPER + Return", hl.dsp.exec_cmd(term))
 hl.bind("SUPER + W", hl.dsp.exec_cmd("brave-origin --new-window"))
-hl.bind("SUPER + A", hl.dsp.exec_cmd(hypr .. "sound.sh"))
+-- Super+A cycles the audio output devices; Super+Alt+A opens the Sound panel (#385).
+hl.bind("SUPER + A", hl.dsp.exec_cmd(hypr .. "sound.sh cycle-output"))
+hl.bind("SUPER + ALT + A", hl.dsp.exec_cmd(hypr .. "sound.sh"))
 hl.bind("SUPER + N", hl.dsp.exec_cmd("swaync-client -t -sw"))
 hl.bind("SUPER + B", hl.dsp.exec_cmd("brave-origin --new-window"))
 hl.bind("SUPER + SHIFT + B", hl.dsp.exec_cmd(hypr .. "bar.sh toggle"))
@@ -25,7 +27,7 @@ hl.bind("SUPER + F", hl.dsp.window.fullscreen({ action = "toggle" }))
 hl.bind("SUPER + mouse:272", hl.dsp.window.drag(), { mouse = true })
 hl.bind("SUPER + mouse:273", hl.dsp.window.resize(), { mouse = true })
 
--- Workspaces: Super+1..0 switch. Super+Shift+number (or berition's Super+F1..F10) moves
+-- Workspaces: Super+1..0 switch. Super+Shift+number (or Super+F1..F10) moves
 -- the window there.
 for i = 1, 10 do
   local key = i % 10
@@ -34,12 +36,12 @@ for i = 1, 10 do
   hl.bind("SUPER + F" .. i, hl.dsp.window.move({ workspace = i }))
 end
 
--- Screenshots: drag to choose an area. Saved to Pictures and copied.
+-- Screenshots: drag to choose an area. Saved to Pictures/Screenshots and copied.
 hl.bind("Print", hl.dsp.exec_cmd(hypr .. "screenshot.sh"))
 hl.bind("SUPER + SHIFT + S", hl.dsp.exec_cmd(hypr .. "screenshot.sh"))
 hl.bind("SUPER + ALT + S", hl.dsp.exec_cmd(hypr .. "screenshot.sh"))
 
--- Wallpaper (berition's Super+Alt+B): the next one from ~/Pictures/wallpapers, and the
+-- Wallpaper (Super+Alt+B): the next one from ~/Pictures/Wallpapers, and the
 -- desktop recolors to match. Super+Alt+C takes the colors from what is on the screen.
 hl.bind("SUPER + ALT + B", hl.dsp.exec_cmd(hypr .. "wallpaper.sh next"))
 hl.bind("SUPER + ALT + C", hl.dsp.exec_cmd(hypr .. "wallpaper.sh screen"))
@@ -57,7 +59,7 @@ hl.bind("XF86AudioPrev", hl.dsp.exec_cmd("playerctl previous"), { locked = true 
 hl.bind("XF86AudioPlay", hl.dsp.exec_cmd("playerctl play-pause"), { locked = true })
 hl.bind("XF86AudioPause", hl.dsp.exec_cmd("playerctl play-pause"), { locked = true })
 
--- Cursor zoom (berition): Super + scroll wheel zooms around the pointer. The pointer slows
+-- Cursor zoom: Super + scroll wheel zooms around the pointer. The pointer slows
 -- down as it zooms in, so it stays as easy to aim, and is back to normal (input.lua's
 -- sensitivity 0) at no zoom.
 local function zoom(factor)

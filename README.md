@@ -60,17 +60,18 @@ demiArch is early. Read the review page — or a `--dry-run` plan on your own
 machine — before you confirm.
 
 The usual way is the netinstall USB stick. It boots straight into the guided
-installer, so there is no shell and no command to type. The stick does not
-carry a copy of demiArch itself: each time it boots, it downloads the latest
-verified release, so a stick you flashed months ago still installs what is
-current.
+installer, so there is no shell and no command to type. The stick carries the
+`install.sh` bootstrap and its SHA-256, checks that copy before running it,
+and downloads the pinned, checksum-verified demiArch release.
 
 You need a UEFI computer, a network connection, and one or more whole disks
 you are willing to erase.
 
 1. Download the ISO and its `.sha256` file from the
    [`iso-latest` release](https://github.com/berition/demiArch/releases/tag/iso-latest).
-2. Check the image with `sha256sum -c` and that `.sha256` file.
+2. Check the image with `sha256sum -c` and that `.sha256` file (you can
+   also verify the GitHub build provenance attestation with
+   `gh attestation verify <iso> -R berition/demiArch`).
 3. Write it to a USB stick with a tool that writes the image as is
    (balenaEtcher, Rufus in DD mode, or `dd`). This erases the stick.
 4. Boot the computer from the stick in UEFI mode and pick **demiArch
@@ -116,7 +117,7 @@ tiled side by side and driven from the keyboard. Switch instantly with
 or `demiarch mode toggle`. Your choice is kept across logins.
 
 Both modes share the same keys, the same panels, familiar window controls
-(title bar minimize, maximize, and close), in-place minimize and restore
+(title bar floating toggle, minimize, maximize, and close), in-place minimize and restore
 from the taskbar with a funnel animation, and the global app menu of the
 focused app in the top panel. `Super+/` shows every key.
 
@@ -145,7 +146,7 @@ can auto-hide, and `Super+Shift+B` hides or shows it.
 Click the `dA` button for the **Settings Hub**, a searchable list of every
 built-in settings app: Displays, Wallpaper Manager, Network Manager, Sound,
 Bluetooth, Startup, Windows, Notifications, Screensaver, Keys / Cheatsheet,
-Update, and Update channel. Menus opened from a bar button sit flush in
+and Update. Menus opened from a bar button sit flush in
 their screen corner, with the selected row filled in your wallpaper accent.
 
 <p align="center">
@@ -159,15 +160,22 @@ their screen corner, with the selected row filled in your wallpaper accent.
 [matugen](https://github.com/InioX/matugen) builds a palette from the
 current wallpaper and applies it across the desktop: Hyprland, the bar, the
 GTK3 menus and settings windows, notifications, Ghostty, btop, and more.
-Press `Super+Alt+B` for the next wallpaper in `~/Pictures/wallpapers`, or
+Press `Super+Alt+B` for the next wallpaper in `~/Pictures/Wallpapers`, or
 `Super+Alt+C` to take colors from what is on the screen. With no wallpapers
 of your own, the default `dA` wallpaper is shown and the colors come from
 it.
 
-The **Wallpaper Manager** is a thumbnail gallery for pictures and videos
-(`mpvpaper` plays videos): preview or set any wallpaper, choose which ones
-rotate, and import new ones by adding files or dropping them onto the
-window.
+The **Wallpaper Manager** is a thumbnail gallery for pictures and videos (`mpvpaper`
+plays videos): preview or set any wallpaper, choose which ones rotate, and import new
+ones by dropping them onto the window; **Add Wallpaper** opens the library in Files so
+files can be dragged in. The top bar has a global **On / Custom / Off** control: On
+rotates every wallpaper, Custom rotates only the ones switched on, and Off shows the
+default `dA` wallpaper. Subfolders of `~/Pictures/Wallpapers` show up as folders;
+create, rename, and delete them in the window, and use **Move** to put a wallpaper in a
+folder, or drag a wallpaper onto a folder. A search bar filters wallpapers by name, and
+Ctrl+Click or Shift+Click selects several wallpapers to switch them in or out of
+rotation, move them to a folder, or delete them together. `wallpaper-manager.sh mode`,
+`status`, `folders`, and `move` do the same from a terminal.
 
 <p align="center">
   <img src="docs/images/btop.webp" alt="Full-screen btop system monitor themed with matugen colors from the wallpaper" width="100%">
@@ -223,15 +231,65 @@ demiarch update
 
 It follows your update channel: `main` (the latest stable release, the
 default) or `staging`. Switch with `demiarch channel set staging` or
-`demiarch channel set main`, or from the Settings Hub under **Update
-channel**. It updates demiArch itself, upgrades system packages (pacman
+`demiarch channel set main`, or with the
+**Update channel** dropdown in the demiArch Updater. It updates demiArch
+itself, upgrades system packages (pacman
 lists the changes and asks first), refreshes your desktop settings, and
 says in plain words whether you should reboot. `--dry-run` prints the plan
 and changes nothing.
 
+Automatic updates are off by default. Turn them on with `demiarch auto-update
+enable` (or `demiarch update auto enable`), off with `demiarch auto-update
+disable`, and see the setting with `demiarch auto-update status`. When on, a
+daily system timer runs `demiarch update --yes` in the background. The Update
+window in the Settings Hub has the same switch.
+
 `demiarch` is on your path. Run it with no arguments for a menu, or call a
 tool by name; `demiarch help` lists the tools. To add software later, use
 `demiarch install`.
+
+### Apps manager
+
+The **Apps** window in the dA Settings Hub lists demiArch's optional apps
+(Brave Origin, Grok Bot, Files, btop, Neovim, Spotify, Vesktop and Steam).
+Each one is **Not installed**, **User managed** (installed, but demiArch
+leaves it alone) or **Installed** (managed by demiArch). **Install** adds a
+missing app with demiArch's setup and theming. The **dA managed** switch
+takes over an app you installed yourself, or releases one without
+uninstalling it, so `demiarch converge` and `demiarch update` stop touching
+it.
+
+The same choices are on the command line:
+
+```
+demiarch apps                     every optional app and its state (same as status)
+demiarch apps status [--json]     every optional app and its state, in one read
+demiarch apps last [--json]       the last change the Apps manager made
+demiarch apps install spotify     install Spotify and let demiArch manage it
+demiarch apps manage btop         let demiArch manage btop, which is already installed
+demiarch apps unmanage nvim       release Neovim from demiArch; it stays installed
+demiarch apps install steam --dry-run   print the plan and change nothing
+```
+
+`--dry-run` works with `install`, `manage` and `unmanage`. A change asks for
+the sudo password once, because it is saved in `/etc/demiarch/local.conf`;
+`status` and `last` need no root.
+
+Which apps demiArch manages is the `SKIP_APPS` line in
+`/etc/demiarch/local.conf`: the apps left out or released, separated by
+spaces. While `local.conf` has no `SKIP_APPS` line, the choice made in the
+installer counts. The first change writes the line and keeps every other
+line in the file. You can also edit it yourself:
+
+```
+# /etc/demiarch/local.conf
+SKIP_APPS="spotify vesktop steam"   # demiArch leaves these three alone
+```
+
+Other examples: `SKIP_APPS="nvim"` makes only Neovim user managed, and
+`SKIP_APPS=""` lets demiArch manage every optional app. Names are
+`brave-origin`, `grok-bot`, `nautilus`, `btop`, `nvim`, `spotify`,
+`vesktop` and `steam`.
 
 ## If something goes wrong
 
@@ -290,10 +348,11 @@ How a release is tagged and pinned is in [RELEASING.md](RELEASING.md).
 ## Building the netinstall ISO
 
 `iso/build.sh` layers a small overlay onto Arch's own `releng` archiso
-profile. See [`iso/build.sh`](iso/build.sh) and
+profile and bundles `install.sh` with its SHA-256 in
+`/usr/local/share/demiarch`. See [`iso/build.sh`](iso/build.sh) and
 [the ISO workflow](.github/workflows/build-iso.yml). The published stick is
-rebuilt on request and every quarter; demiArch releases do not need a new
-ISO, because each boot downloads the current pinned release.
+rebuilt on request and every quarter, and the workflow attests the ISO with
+keyless GitHub build provenance.
 
 ## Development
 

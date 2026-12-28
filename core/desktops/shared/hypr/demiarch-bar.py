@@ -7,7 +7,7 @@ bottom-center workspaces 1..N with spatially ordered inline taskbar and Chrome-s
 drag-and-drop, bottom-right SNI system tray + mode/updates/audio/network/Bluetooth/
 notifications), exact Hyprland superellipse corners and animated gradient borders,
 expanding hover previews with fixed exclusive zone, live in-place matugen reloads,
-optional OLED pixel-shift burn-in protection (off by default), taskbar pill geometry API,
+optional Windows-style auto-hide (off by default), taskbar pill geometry API,
 and a low-usage CLI.
 
 CLI usage (also reachable through ~/.config/hypr/bar.sh):
@@ -16,7 +16,7 @@ CLI usage (also reachable through ~/.config/hypr/bar.sh):
   demiarch-bar.py last                               print the last recorded action
   demiarch-bar.py get [KEY] [--json]                 read one or all settings
   demiarch-bar.py set KEY VALUE [--dry-run] [--json] update a setting without hand-editing
-  demiarch-bar.py oled [on|off|status] [OPTIONS]     inspect or toggle OLED pixel-shift mode
+  demiarch-bar.py auto-hide [on|off|status] [--dry-run]  inspect or toggle bar auto-hide
   demiarch-bar.py reload [--dry-run]                 reload palette & settings in-place
   demiarch-bar.py geometry [--address A] [--json]    query taskbar pill screen geometry
   demiarch-bar.py reset [--dry-run]                  reset bar settings to defaults
@@ -62,11 +62,13 @@ import math
 import os
 import re
 import socket
+import stat
 import subprocess
 import tempfile
 import threading
 import time
 import traceback
+import atexit
 
 
 def preload_gtk_layer_shell():
@@ -87,12 +89,19 @@ if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
 # Visual constants matching Hyprland's rendered window corners (visuals.lua + borders-plus-plus).
-# Circular arcs (power=2.0) match Hyprland's visible smooth window corners and GTK3 CSS
-# border-radius; a pure Cairo superellipse with p=10 at r=7 only indents 0.47px (looks 90° square).
+# Hyprland draws corners as the superellipse |x/R|^p + |y/R|^p = 1 with p = decoration:rounding_power,
+# and scales the configured decoration:rounding by p / 2 ("Make perceived roundness consistent"),
+# so rounding = 7 with rounding_power = 10 renders with R = 35px. Using p = 10 with the unscaled
+# 7px radius indents the corner by only ~0.47px and looks square; circular arcs (p = 2) keep the
+# rounding visible but lose the exponent. The bar therefore uses both the exponent and the scale.
 BAR_HEIGHT = 44
 PREVIEW_HEADROOM = 196
 DEFAULT_HYPR_ROUNDING = 7.0
-DEFAULT_HYPR_ROUNDING_POWER = 2.0
+DEFAULT_HYPR_ROUNDING_POWER = 10.0
+# staging saved this rounding_power into bar.json implicitly; without an explicit marker it is
+# treated as inherited from Hyprland rather than as a user override.
+LEGACY_STAGING_ROUNDING_POWER = 2.0
+ROUNDING_POWER_EXPLICIT_KEY = "rounding_power_explicit"
 INNER_CARD_GAP = 4.0
 
 
@@ -128,6 +137,30 @@ def parse_visuals_lua_rounding(path=None):
     return (rounding, power)
 
 
+def clamp_bar_border_size(value):
+    """Clamp a border width to the range demiarch-bar draws (0 disables the border)."""
+    return max(MIN_BAR_BORDER_SIZE, min(MAX_BAR_BORDER_SIZE, float(value)))
+
+
+def parse_visuals_lua_border_size(path=None):
+    """Read general.border_size from visuals.lua, falling back to the shipped default."""
+    target = path or visuals_lua_path()
+    try:
+        with open(target, "r", encoding="utf-8", errors="replace") as fh:
+            text = fh.read()
+    except OSError:
+        return BORDER_SIZE
+    gen_match = re.search(r"\bgeneral\s*=\s*\{(.*?)\n\s*\}", text, re.S)
+    scope = gen_match.group(1) if gen_match else text
+    m_b = re.search(r"\bborder_size\s*=\s*([0-9]+(?:\.[0-9]+)?)", scope)
+    if not m_b:
+        return BORDER_SIZE
+    try:
+        return clamp_bar_border_size(m_b.group(1))
+    except (TypeError, ValueError):
+        return BORDER_SIZE
+
+
 def concentric_inner_card_radii(rounding, inner_gap=INNER_CARD_GAP):
     """Return concentric (big, grouped, ws_grouped) inner card radii for a given outer rounding."""
     r = max(0.0, float(rounding))
@@ -139,12 +172,20 @@ def concentric_inner_card_radii(rounding, inner_gap=INNER_CARD_GAP):
     return (r_big, r_grp, r_ws)
 
 
-SUPER_ROUNDING = parse_visuals_lua_rounding()[0]
-SUPER_ROUNDING_POWER = DEFAULT_HYPR_ROUNDING_POWER
+SUPER_ROUNDING, SUPER_ROUNDING_POWER = parse_visuals_lua_rounding()
 BORDER_SIZE = 3.0
 # borders-plus-plus draws its extra border at the general border_size (border_size_1 = -1),
 # so the outer ring follows the configured border_size (3px by default).
 BORDERS_PLUS_PLUS_SIZE = BORDER_SIZE
+# border_size follows Hyprland's general:border_size unless bar.json overrides it (#479).
+# Older versions saved the whole validated config, including "border_size": 3.0, whenever any
+# setting was saved, so a stored 3.0 without "border_size_explicit": true is that legacy
+# default and is ignored. Any other stored border_size is a deliberate override, as is 3.0
+# with the explicit marker (written by "demiarch-bar set border_size 3").
+LEGACY_SAVED_BORDER_SIZE = BORDER_SIZE
+BORDER_SIZE_EXPLICIT_KEY = "border_size_explicit"
+MIN_BAR_BORDER_SIZE = 0.0
+MAX_BAR_BORDER_SIZE = 8.0
 # Inactive workspace pills facing a neighbour use a tighter proportional inner radius.
 GROUPED_INNER_RADIUS = max(0.0, round(SUPER_ROUNDING * 0.5, 1))
 INNER_CARD_BIG_RADIUS, INNER_CARD_GROUPED_RADIUS, INNER_CARD_WS_GROUPED_RADIUS = (
@@ -175,6 +216,46 @@ DEFAULT_PALETTE = {
     "urgent": "#ffb4ab",
 }
 
+FOLLOW_DRAGGED_WINDOW_MODES = ("never", "empty", "always")
+FOLLOW_DRAGGED_WINDOW_DEFAULT = "never"
+_FOLLOW_DRAGGED_WINDOW_ALIASES = {
+    "never": "never",
+    "empty": "empty",
+    "when-empty": "empty",
+    "when_empty": "empty",
+    "always": "always",
+}
+
+
+def normalize_follow_dragged_window(value, default=None):
+    """Normalize a follow_dragged_window mode (never, empty, always)."""
+    if isinstance(value, str):
+        key = value.strip().lower()
+        if key in _FOLLOW_DRAGGED_WINDOW_ALIASES:
+            return _FOLLOW_DRAGGED_WINDOW_ALIASES[key]
+    if default is not None:
+        return default
+    raise ValueError("follow_dragged_window must be one of: never, empty, always")
+
+
+def should_follow_dragged_window(
+    mode, source_workspace, source_window_count, active_workspace=None
+):
+    """Return True if dropping a dragged taskbar window should switch to its destination."""
+    norm = normalize_follow_dragged_window(mode, default=FOLLOW_DRAGGED_WINDOW_DEFAULT)
+    if norm == "always":
+        return True
+    if norm == "never":
+        return False
+    if (
+        active_workspace is not None
+        and source_workspace is not None
+        and int(source_workspace) != int(active_workspace)
+    ):
+        return False
+    return int(source_window_count) <= 1
+
+
 DEFAULT_CONFIG = {
     "version": 1,
     "bar_height": BAR_HEIGHT,
@@ -191,12 +272,8 @@ DEFAULT_CONFIG = {
     "preview_headroom": PREVIEW_HEADROOM,
     "spatial_taskbar_order": True,
     "chrome_dnd": True,
-    "oled": {
-        "enabled": False,
-        "amplitude_px": 7,
-        "interval_sec": 60,
-        "padding_budget_px": 8,
-    },
+    "follow_dragged_window": "never",
+    "auto_hide": False,
     "modules": {
         "top_left": ["settings", "window-title", "appmenu"],
         "top_center": ["date", "clock"],
@@ -416,9 +493,39 @@ def _deep_merge(base, override):
     return out
 
 
+def _flag(value, default=False):
+    """Interpret booleans, numbers, and common on/off strings without treating 'false' as true."""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return value != 0
+    if isinstance(value, str):
+        low = value.strip().lower()
+        if low in ("true", "on", "yes", "1"):
+            return True
+        if low in ("false", "off", "no", "0", ""):
+            return False
+    return default
+
+
+def legacy_oled_enabled(cfg):
+    """Return the legacy OLED pixel-shift flag from a raw config, or None when absent."""
+    if not isinstance(cfg, dict) or "oled" not in cfg:
+        return None
+    oled = cfg.get("oled")
+    if isinstance(oled, dict):
+        return _flag(oled.get("enabled", False))
+    return _flag(oled, False)
+
+
 def validate_config(cfg):
-    """Clamp and validate a bar config dict, returning a clean normalized copy."""
-    merged = _deep_merge(DEFAULT_CONFIG, cfg if isinstance(cfg, dict) else {})
+    """Clamp and validate a bar config dict, returning a clean normalized copy.
+
+    Legacy OLED pixel-shift settings are migrated: when 'auto_hide' is absent, a legacy
+    'oled.enabled' value becomes 'auto_hide'. The stale 'oled' section is always dropped.
+    """
+    src = cfg if isinstance(cfg, dict) else {}
+    merged = _deep_merge(DEFAULT_CONFIG, src)
     merged["bar_height"] = max(28, min(72, int(merged.get("bar_height", BAR_HEIGHT))))
     merged["visible"] = bool(merged.get("visible", True))
     merged["show_top"] = bool(merged.get("show_top", True))
@@ -428,7 +535,7 @@ def validate_config(cfg):
     merged["rounding_power"] = max(
         2.0, min(20.0, float(merged.get("rounding_power", SUPER_ROUNDING_POWER)))
     )
-    merged["border_size"] = max(0.0, min(8.0, float(merged.get("border_size", BORDER_SIZE))))
+    merged["border_size"] = clamp_bar_border_size(merged.get("border_size", BORDER_SIZE))
     merged["outer_border_ring"] = bool(merged.get("outer_border_ring", True))
     merged["animate_border_angle"] = bool(merged.get("animate_border_angle", True))
     merged["hover_previews"] = bool(merged.get("hover_previews", True))
@@ -437,15 +544,18 @@ def validate_config(cfg):
     )
     merged["spatial_taskbar_order"] = bool(merged.get("spatial_taskbar_order", True))
     merged["chrome_dnd"] = bool(merged.get("chrome_dnd", True))
-
-    oled = merged.get("oled") or {}
-    oled["enabled"] = bool(oled.get("enabled", False))
-    oled["padding_budget_px"] = max(2, min(16, int(oled.get("padding_budget_px", 8))))
-    oled["amplitude_px"] = max(
-        1, min(oled["padding_budget_px"], int(oled.get("amplitude_px", 7)))
+    merged["follow_dragged_window"] = normalize_follow_dragged_window(
+        merged.get("follow_dragged_window"), default=FOLLOW_DRAGGED_WINDOW_DEFAULT
     )
-    oled["interval_sec"] = max(5, min(3600, int(oled.get("interval_sec", 60))))
-    merged["oled"] = oled
+
+    legacy = legacy_oled_enabled(src)
+    if "auto_hide" in src:
+        merged["auto_hide"] = _flag(src.get("auto_hide"), False)
+    elif legacy is not None:
+        merged["auto_hide"] = legacy
+    else:
+        merged["auto_hide"] = False
+    merged.pop("oled", None)
     return merged
 
 
@@ -460,11 +570,39 @@ def _extract_hypr_option_number(payload):
 
 
 def read_hyprland_rounding(visuals_path=None):
-    """Read live decoration:rounding from hyprctl (else visuals.lua); keep circular Cairo arcs."""
-    fallback_r, _fallback_p = parse_visuals_lua_rounding(visuals_path)
+    """Read live decoration:rounding and decoration:rounding_power from hyprctl, else visuals.lua."""
+    fallback_r, fallback_p = parse_visuals_lua_rounding(visuals_path)
     live_r = _extract_hypr_option_number(hyprctl_json(["getoption", "decoration:rounding"]))
+    live_p = _extract_hypr_option_number(hyprctl_json(["getoption", "decoration:rounding_power"]))
     rounding = fallback_r if live_r is None else max(0.0, min(24.0, live_r))
-    return (rounding, DEFAULT_HYPR_ROUNDING_POWER)
+    power = fallback_p if live_p is None else max(2.0, min(20.0, live_p))
+    return (rounding, power)
+
+
+def read_hyprland_border_size(visuals_path=None):
+    """Read live general:border_size from hyprctl, else visuals.lua, else the default (3)."""
+    live = _extract_hypr_option_number(hyprctl_json(["getoption", "general:border_size"]))
+    if live is None or not math.isfinite(live):
+        return parse_visuals_lua_border_size(visuals_path)
+    return clamp_bar_border_size(live)
+
+
+def hyprland_corner_radius(radius, power):
+    """Scale a configured corner radius the way Hyprland renders it: radius * rounding_power / 2.
+
+    Hyprland's CWindowPresentation::rounding() multiplies decoration:rounding by
+    rounding_power / 2 before the superellipse of exponent rounding_power is drawn, which keeps
+    the visible corner size similar across exponents. Square corners (radius 0) stay square.
+    """
+    r = max(0.0, float(radius))
+    if r <= 0.0:
+        return 0.0
+    return r * max(2.0, float(power)) / 2.0
+
+
+def hyprland_corner_radii(radii, power):
+    """Apply hyprland_corner_radius() to each (tl, tr, br, bl) corner radius."""
+    return tuple(hyprland_corner_radius(r, power) for r in radii)
 
 
 def load_config(path=None, resolve_hyprland=False, visuals_path=None):
@@ -476,18 +614,144 @@ def load_config(path=None, resolve_hyprland=False, visuals_path=None):
         data = {}
     if not isinstance(data, dict):
         data = {}
+    # Raw file contents, before legacy keys are dropped or Hyprland values are filled in.
+    raw = dict(data)
+    data = dict(data)
+    # rounding_power follows Hyprland unless bar.json overrides it explicitly. staging wrote the
+    # whole validated config, including "rounding_power": 2.0, whenever any setting was saved, so a
+    # stored 2.0 without "rounding_power_explicit": true is that legacy default and is ignored.
+    # Any other stored rounding_power is a deliberate override, as is 2.0 with the explicit marker
+    # (written by "demiarch-bar set rounding_power 2").
+    power_explicit = bool(data.get(ROUNDING_POWER_EXPLICIT_KEY, False))
+    legacy_power = False
+    if "rounding_power" in data and not power_explicit:
+        try:
+            legacy_power = abs(float(data["rounding_power"]) - LEGACY_STAGING_ROUNDING_POWER) < 1e-9
+        except (TypeError, ValueError):
+            legacy_power = False
+    if legacy_power:
+        data.pop("rounding_power", None)
     if resolve_hyprland and ("rounding" not in data or "rounding_power" not in data):
         hypr_r, hypr_p = read_hyprland_rounding(visuals_path=visuals_path)
-        data = dict(data)
         data.setdefault("rounding", hypr_r)
         data.setdefault("rounding_power", hypr_p)
-    return validate_config(data)
+    # border_size follows Hyprland's general:border_size unless bar.json overrides it.
+    if not _border_size_override_explicit(data):
+        data.pop("border_size", None)
+        data.pop(BORDER_SIZE_EXPLICIT_KEY, None)
+        if resolve_hyprland:
+            data["border_size"] = read_hyprland_border_size(visuals_path=visuals_path)
+    clean = validate_config(data)
+    if "oled" in data and os.path.isfile(target):
+        # Persist the OLED -> auto-hide migration so stale OLED keys do not linger on disk.
+        try:
+            _atomic_write_text(
+                target, json.dumps(_config_for_disk(clean, raw), indent=2, sort_keys=True) + "\n"
+            )
+        except OSError:
+            pass
+    return clean
 
 
-def save_config(cfg, path=None):
+def _read_config_file(path):
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _rounding_override_explicit(disk, key):
+    """Whether bar.json on disk holds an explicit override for rounding or rounding_power."""
+    if key not in disk:
+        return False
+    if bool(disk.get(key + "_explicit", False)):
+        return True
+    if key == "rounding_power":
+        try:
+            # staging persisted 2.0 implicitly; any other value was chosen deliberately.
+            return abs(float(disk[key]) - LEGACY_STAGING_ROUNDING_POWER) >= 1e-9
+        except (TypeError, ValueError):
+            return False
+    # staging saved the resolved rounding, which matches Hyprland's current rounding unless the
+    # file was hand-edited. Keep a stored rounding only when it differs from that value, or when
+    # "demiarch-bar set rounding" marked it explicit.
+    try:
+        stored = float(disk[key])
+    except (TypeError, ValueError):
+        return False
+    implicit = read_hyprland_rounding()[0]
+    return abs(stored - implicit) >= 1e-9
+
+
+def _border_size_override_explicit(disk):
+    """Whether bar.json on disk holds an explicit border_size override."""
+    if not isinstance(disk, dict) or "border_size" not in disk:
+        return False
+    if bool(disk.get(BORDER_SIZE_EXPLICIT_KEY, False)):
+        return True
+    try:
+        # Older versions persisted 3.0 implicitly; any other value was chosen deliberately.
+        return abs(float(disk["border_size"]) - LEGACY_SAVED_BORDER_SIZE) >= 1e-9
+    except (TypeError, ValueError):
+        return False
+
+
+def _config_for_disk(clean, previous):
+    """Return the config to write, omitting rounding keys that are not explicit overrides.
+
+    previous is the config currently on disk. Implicit rounding_power is left out so Hyprland's
+    rounding_power keeps applying; explicit overrides and their "*_explicit" markers are kept.
+    rounding is kept when it was set explicitly or differs from Hyprland's current rounding, so a
+    hand-edited value survives an unrelated save while a legacy staging "rounding": 7.0 does not
+    pin the default.
+    """
+    out = dict(clean)
+    previous = previous if isinstance(previous, dict) else {}
+    for key in ("rounding", "rounding_power"):
+        marker = key + "_explicit"
+        if _rounding_override_explicit(previous, key) or bool(clean.get(marker, False)):
+            if bool(previous.get(marker, False)) or bool(clean.get(marker, False)):
+                out[marker] = True
+            else:
+                out.pop(marker, None)
+        else:
+            out.pop(key, None)
+            out.pop(marker, None)
+    # border_size is kept only as an explicit override so Hyprland's general:border_size keeps
+    # applying; a legacy saved 3.0 is dropped on the next save.
+    if _border_size_override_explicit(previous) or bool(clean.get(BORDER_SIZE_EXPLICIT_KEY, False)):
+        if bool(previous.get(BORDER_SIZE_EXPLICIT_KEY, False)) or bool(
+            clean.get(BORDER_SIZE_EXPLICIT_KEY, False)
+        ):
+            out[BORDER_SIZE_EXPLICIT_KEY] = True
+        else:
+            out.pop(BORDER_SIZE_EXPLICIT_KEY, None)
+    else:
+        out.pop("border_size", None)
+        out.pop(BORDER_SIZE_EXPLICIT_KEY, None)
+    return out
+
+
+def save_config(cfg, path=None, explicit_keys=()):
+    """Save bar settings without persisting an implicit rounding_power or border_size.
+
+    explicit_keys names rounding or border_size keys the user just set ("demiarch-bar set
+    rounding_power ..."); those are written together with a "<key>_explicit": true marker.
+    Overrides already explicit in the file on disk are preserved.
+    """
     target = path or bar_config_path()
     clean = validate_config(cfg)
-    _atomic_write_text(target, json.dumps(clean, indent=2, sort_keys=True) + "\n")
+    previous = _read_config_file(target)
+    for key in explicit_keys:
+        if key in ("rounding", "rounding_power", "border_size"):
+            previous[key] = clean[key]
+            previous[key + "_explicit"] = True
+            clean[key + "_explicit"] = True
+    _atomic_write_text(
+        target, json.dumps(_config_for_disk(clean, previous), indent=2, sort_keys=True) + "\n"
+    )
     return clean
 
 
@@ -543,12 +807,74 @@ def hex_to_rgba(color_str, alpha=1.0):
     return (0.075, 0.075, 0.094, float(alpha))
 
 
+
+def _import_demiarch_gtk():
+    """Import the shared demiarch_gtk helpers (tooltip borders, #493), or None."""
+    try:
+        import demiarch_gtk
+
+        return demiarch_gtk
+    except Exception:
+        return None
+
+
+def bar_tooltip_border_settings(cfg=None):
+    """Border settings for bar tooltips and the taskbar hover preview (#493).
+
+    Width and radius are the bar's effective border_size and rounding, which follow
+    Hyprland's general:border_size and decoration:rounding unless bar.json overrides them.
+    The color is a saved general:col.active_border override (first gradient stop), or None
+    to use the theme @primary.
+    """
+    cfg = cfg or {}
+    dg = _import_demiarch_gtk()
+    if dg is not None and hasattr(dg, "tooltip_border_settings"):
+        return dg.tooltip_border_settings(
+            border_size=cfg.get("border_size", BORDER_SIZE),
+            rounding=cfg.get("rounding", SUPER_ROUNDING),
+        )
+    try:
+        width = max(0.0, float(cfg.get("border_size", BORDER_SIZE)))
+    except (TypeError, ValueError):
+        width = BORDER_SIZE
+    try:
+        radius = max(0.0, float(cfg.get("rounding", SUPER_ROUNDING)))
+    except (TypeError, ValueError):
+        radius = SUPER_ROUNDING
+    return {"border_size": width, "rounding": radius, "color": None}
+
+
+def _tooltip_border_css(settings, selectors):
+    dg = _import_demiarch_gtk()
+    if dg is not None and hasattr(dg, "tooltip_border_css"):
+        return dg.tooltip_border_css(settings, selectors=selectors).rstrip("\n")
+
+    def px(value):
+        value = max(0.0, float(value))
+        if abs(value - round(value)) < 1e-9:
+            return str(int(round(value)))
+        return ("%.2f" % value).rstrip("0").rstrip(".")
+
+    color = settings.get("color") or "@primary"
+    body = (
+        " {\n"
+        "  border: " + px(settings["border_size"]) + "px solid " + color + ";\n"
+        "  border-radius: " + px(settings["rounding"]) + "px;\n"
+        "}\n"
+    )
+    return "".join(selector + body for selector in selectors).rstrip("\n")
+
+
 def build_bar_css(palette, cfg=None):
     """Generate GTK3 CSS matching Waybar styling with concentric inner card corners."""
     p = dict(DEFAULT_PALETTE)
     p.update(palette or {})
     rounding = (cfg or {}).get("rounding", SUPER_ROUNDING)
     r_big, r_grp, r_ws = concentric_inner_card_radii(rounding)
+    ws_group_pad = workspace_group_padding(cfg)
+    tooltip_settings = bar_tooltip_border_settings(cfg)
+    tooltip_borders = _tooltip_border_css(tooltip_settings, ("tooltip", "tooltip.background"))
+    preview_borders = _tooltip_border_css(tooltip_settings, ("window.demiarch-preview-window",))
     return f"""
 @define-color surface {p['surface']};
 @define-color container {p['container']};
@@ -576,9 +902,14 @@ window.demiarch-bar-window {{
 tooltip {{
   background-color: @container;
   color: @text;
-  border: 1px solid @primary;
-  border-radius: 8px;
 }}
+
+tooltip.background {{
+  background-color: @container;
+  color: @text;
+}}
+
+{tooltip_borders}
 
 tooltip label {{
   color: @text;
@@ -624,6 +955,66 @@ menu separator,
 .menu separator,
 .context-menu separator,
 separator {{
+  background-color: alpha(@text, 0.2);
+  min-height: 1px;
+  margin: 4px 6px;
+}}
+
+/* Tray right-click menus are layer-shell windows built from the dbusmenu layout (#397). */
+window.demiarch-tray-menu-window {{
+  background-color: transparent;
+}}
+
+.demiarch-tray-menu {{
+  background-color: @container;
+  color: @text;
+  border: 1px solid alpha(@primary, 0.35);
+  border-radius: 8px;
+  padding: 4px 0;
+}}
+
+.demiarch-tray-menu scrolledwindow,
+.demiarch-tray-menu viewport {{
+  background-color: transparent;
+  border: none;
+}}
+
+button.demiarch-tray-menu-item {{
+  background-color: transparent;
+  background-image: none;
+  border: none;
+  box-shadow: none;
+  text-shadow: none;
+  color: @text;
+  padding: 4px 10px;
+  margin: 0 4px;
+  min-height: 22px;
+  min-width: 0;
+  border-radius: 4px;
+}}
+
+button.demiarch-tray-menu-item:hover,
+button.demiarch-tray-menu-item.submenu-open {{
+  background-color: alpha(@primary, 0.25);
+  color: @text;
+}}
+
+button.demiarch-tray-menu-item:disabled,
+button.demiarch-tray-menu-item:disabled label {{
+  background-color: transparent;
+  color: @muted;
+}}
+
+.demiarch-tray-menu-item label {{
+  color: inherit;
+}}
+
+.demiarch-tray-menu-indicator {{
+  color: @primary;
+  min-width: 14px;
+}}
+
+.demiarch-tray-menu separator {{
   background-color: alpha(@text, 0.2);
   min-height: 1px;
   margin: 4px 6px;
@@ -743,14 +1134,15 @@ separator {{
   background-image: linear-gradient(45deg, @tertiary, @primary);
 }}
 
-/* Bottom-center per-workspace pills: 6px frame + 4px dark gap on top/sides, 4px gap on bottom */
+/* Bottom-center per-workspace pills: border + ring frame plus a 4px dark gap on top/sides,
+   4px gap on the bottom screen edge */
 .demiarch-ws-group {{
   margin: 0;
-  padding: 10px 10px 4px 10px;
+  padding: {ws_group_pad}px {ws_group_pad}px 4px {ws_group_pad}px;
 }}
 
 .demiarch-ws-group.drag-hover {{
-  background-color: alpha(@primary, 0.20);
+  background-color: alpha(@primary, 0.22);
 }}
 
 /* Empty workspace number card */
@@ -823,6 +1215,11 @@ separator {{
 
 .demiarch-card.minimized {{
   opacity: 0.62;
+}}
+
+.demiarch-card.drag-source-ghost {{
+  opacity: 0.26;
+  box-shadow: inset 0 0 0 1px alpha(@primary, 0.65);
 }}
 
 /* Per-corner rounding for workspace number & taskbar window cards */
@@ -917,9 +1314,9 @@ separator {{
 window.demiarch-preview-window {{
   background-color: alpha(@surface, 0.96);
   color: @text;
-  border: 1px solid alpha(@primary, 0.75);
-  border-radius: 6px;
 }}
+
+{preview_borders}
 
 .demiarch-preview-box {{
   padding: 8px 12px;
@@ -1013,9 +1410,28 @@ def superellipse_corner_points(cx, cy, radius, power, quadrant, segments=12):
     return pts
 
 
+def fit_corner_radii(w, h, radii):
+    """Clamp (tl, tr, br, bl) radii so neighbouring corners never overlap along an edge.
+
+    Each edge limits the sum of its two corner radii to the edge length, like CSS border-radius.
+    A corner whose neighbour on an edge is square may therefore use the full edge length, which
+    lets edge-flush bar pills keep Hyprland's scaled squircle radius (35px at rounding 7,
+    rounding_power 10) on a 44px tall pill instead of cutting it to half the height.
+    """
+    tl, tr, br, bl = [max(0.0, float(r)) for r in radii]
+    w = max(0.0, float(w))
+    h = max(0.0, float(h))
+    factor = 1.0
+    for a, b, limit in ((tl, tr, w), (bl, br, w), (tl, bl, h), (tr, br, h)):
+        total = a + b
+        if total > limit and total > 0.0:
+            factor = min(factor, limit / total)
+    return (tl * factor, tr * factor, br * factor, bl * factor)
+
+
 def rounded_rect_points(x, y, w, h, radii, power=SUPER_ROUNDING_POWER, segments=10):
     """Return polygon points for a rectangle with per-corner superellipse radii (tl, tr, br, bl)."""
-    tl, tr, br, bl = [max(0.0, min(float(r), min(w, h) / 2.0)) for r in radii]
+    tl, tr, br, bl = fit_corner_radii(w, h, radii)
     pts = []
     if tl > 0:
         pts.extend(superellipse_corner_points(x + tl, y + tl, tl, power, 3, segments))
@@ -1132,44 +1548,175 @@ def border_gradient_endpoints(width, height, angle_deg):
     return (cx - dx, cy - dy, cx + dx, cy + dy)
 
 
-# ────────────────────────────────────────────────────── OLED Pixel-Shift Mode ──
+# ───────────────────────────────────────────────────────── Bar Auto-Hide ──
+
+AUTO_HIDE_IDLE_SEC = 0.7
+AUTO_HIDE_ANIM_SEC = 0.22
+AUTO_HIDE_TRIGGER_PX = 2
+AUTO_HIDE_POLL_MS = 400
+
+# Layer namespaces of bar menus and panels. Read from `hyprctl layers -j`, so menu
+# implementations do not need changes.
+BAR_PANEL_NAMESPACES = frozenset(
+    {
+        "demiarch-menu",
+        "demiarch-menu-backdrop",
+        "demiarch-app-launcher",
+        "demiarch-bar-panel",
+        "demiarch-bar-panel-backdrop",
+        "demiarch-calendar",
+        "demiarch-updater",
+        "swaync-control-center",
+    }
+)
 
 
-class OledPixelShifter:
-    """Optional OLED burn-in protection (OFF by default).
+def ease_out_cubic(t):
+    """Ease-out curve for auto-hide slide and fade. t is clamped to [0, 1]."""
+    t = max(0.0, min(1.0, float(t)))
+    return 1.0 - (1.0 - t) ** 3
 
-    Slowly shifts bar elements by ~2-3x border width within a small padding budget so static
-    borders and text never stay locked to the same pixels without layout jumps or clipping.
-    """
 
-    def __init__(self, enabled=False, amplitude_px=7, interval_sec=60, padding_budget_px=8):
-        self.enabled = bool(enabled)
-        self.padding_budget_px = max(2, min(16, int(padding_budget_px)))
-        self.amplitude_px = max(1, min(self.padding_budget_px, int(amplitude_px)))
-        self.interval_sec = max(5, min(3600, int(interval_sec)))
+def auto_hide_progress(start_progress, target_progress, elapsed_sec, duration_sec=AUTO_HIDE_ANIM_SEC):
+    """Interpolate hide progress (0 revealed, 1 hidden) with an ease-out curve."""
+    start = max(0.0, min(1.0, float(start_progress)))
+    target = max(0.0, min(1.0, float(target_progress)))
+    if duration_sec <= 0:
+        return target
+    t = ease_out_cubic(float(elapsed_sec) / float(duration_sec))
+    return start + (target - start) * t
 
-    @classmethod
-    def from_config(cls, cfg):
-        oled = (cfg or {}).get("oled") or {}
-        return cls(
-            enabled=oled.get("enabled", False),
-            amplitude_px=oled.get("amplitude_px", 7),
-            interval_sec=oled.get("interval_sec", 60),
-            padding_budget_px=oled.get("padding_budget_px", 8),
-        )
 
-    def offset_for_time(self, timestamp_sec):
-        """Return deterministic (dx, dy) pixel shift for timestamp_sec, bounded by budget."""
-        if not self.enabled:
-            return (0.0, 0.0)
-        budget = float(min(self.amplitude_px, self.padding_budget_px))
-        orbit_sec = float(self.interval_sec) * 16.0
-        phase = (float(timestamp_sec) / orbit_sec) * (2.0 * math.pi)
-        dx = budget * math.sin(phase)
-        dy = (budget * 0.5) * math.sin(2.0 * phase)
-        dx = max(-budget, min(budget, round(dx, 2)))
-        dy = max(-budget, min(budget, round(dy, 2)))
-        return (dx, dy)
+def compute_bar_exclusive_zone(cfg):
+    """Exclusive zone in px. Auto-hide reserves no space so windows can use the full monitor."""
+    if bool((cfg or {}).get("auto_hide", False)):
+        return 0
+    return int((cfg or {}).get("bar_height", BAR_HEIGHT))
+
+
+def auto_hide_should_stay_revealed(
+    pointer_inside=False,
+    menu_open=False,
+    drag_active=False,
+    preview_visible=False,
+):
+    """Keep a bar edge revealed while hovered, while a panel is open, or during a drag."""
+    return bool(pointer_inside or menu_open or drag_active or preview_visible)
+
+
+def auto_hide_layer_margin(progress, bar_height):
+    """Layer-shell margin on the anchored edge. Negative values slide the surface off-screen."""
+    progress = max(0.0, min(1.0, float(progress)))
+    return -int(round(progress * max(0, int(bar_height))))
+
+
+def auto_hide_opacity(progress):
+    """Fade alongside the slide; fully hidden bars are transparent."""
+    progress = max(0.0, min(1.0, float(progress)))
+    return max(0.0, 1.0 - progress)
+
+
+def collect_layer_namespaces(layers):
+    """Collect layer-shell namespaces from `hyprctl layers -j` output."""
+    found = set()
+
+    def walk(node):
+        if isinstance(node, dict):
+            ns = node.get("namespace")
+            if isinstance(ns, str) and ns:
+                found.add(ns)
+            for value in node.values():
+                walk(value)
+        elif isinstance(node, list):
+            for item in node:
+                walk(item)
+
+    walk(layers)
+    return found
+
+
+def bar_panel_is_open(layers, namespaces=BAR_PANEL_NAMESPACES):
+    """True when a bar menu, launcher, calendar, updater, or panel layer is mapped."""
+    return bool(collect_layer_namespaces(layers) & set(namespaces))
+
+
+def read_bar_panel_open():
+    """Query Hyprland layers; failures count as no panel open."""
+    data = hyprctl_json(["layers"], timeout=1.0)
+    if data is None:
+        return False
+    return bar_panel_is_open(data)
+
+
+class AutoHideEdge:
+    """Per-edge auto-hide state: revealed progress, pointer, and idle deadline."""
+
+    def __init__(self):
+        self.progress = 0.0
+        self.target = 0.0
+        self.anim_from = 0.0
+        self.anim_started = None
+        self.pointer_inside = False
+        self.pointer_sources = set()
+        self.idle_since = None
+        self.hidden = False
+
+    def reset_revealed(self):
+        self.progress = 0.0
+        self.target = 0.0
+        self.anim_from = 0.0
+        self.anim_started = None
+        self.idle_since = None
+        self.hidden = False
+
+    def set_pointer(self, inside, source="bar"):
+        """Track pointer presence per source so a hidden trigger cannot clear bar hover."""
+        if inside:
+            self.pointer_sources.add(source)
+        else:
+            self.pointer_sources.discard(source)
+        self.pointer_inside = bool(self.pointer_sources)
+        if self.pointer_inside:
+            self.idle_since = None
+
+    def update(
+        self,
+        now,
+        hold=False,
+        enabled=True,
+        idle_sec=AUTO_HIDE_IDLE_SEC,
+        anim_sec=AUTO_HIDE_ANIM_SEC,
+    ):
+        """Advance state. Returns current progress (0 revealed, 1 hidden)."""
+        if not enabled:
+            self.reset_revealed()
+            return 0.0
+        stay = auto_hide_should_stay_revealed(pointer_inside=self.pointer_inside, menu_open=hold)
+        if stay:
+            self.idle_since = None
+            desired = 0.0
+        else:
+            if self.idle_since is None:
+                self.idle_since = now
+            if (now - self.idle_since) >= idle_sec:
+                desired = 1.0
+            else:
+                desired = 0.0 if self.target < 1.0 else self.target
+                if self.progress < 0.999 and self.target < 1.0:
+                    desired = 0.0
+        if desired != self.target:
+            # Re-entering while hiding reverses from the current progress.
+            self.target = desired
+            self.anim_from = self.progress
+            self.anim_started = now
+        if self.anim_started is not None:
+            elapsed = max(0.0, now - self.anim_started)
+            self.progress = auto_hide_progress(self.anim_from, self.target, elapsed, anim_sec)
+            if elapsed >= anim_sec:
+                self.progress = self.target
+                self.anim_started = None
+        self.hidden = self.progress >= 0.999
+        return self.progress
 
 
 # ─────────────────────────────────── Spatial Taskbar Ordering & Smooth Transitions ──
@@ -1267,22 +1814,243 @@ def truncate_title(title, max_len=MAX_TASKBAR_TITLE_LEN):
     return text[: max(1, max_len - 1)] + "…"
 
 
-def compute_taskbar_card_max_chars(total_cards, monitor_width=1920, workspace_count=5):
-    """Compute a per-card label character cap so crowded workspaces stay within monitor_width.
+# Browser taskbar title cleanup (#449). A window counts as a browser when its class matches a
+# known browser or its title ends with a known browser suffix.
+BROWSER_CLASS_TOKENS = frozenset(
+    {
+        "brave",
+        "chrome",
+        "chromium",
+        "firefox",
+        "zen",
+        "librewolf",
+        "vivaldi",
+        "edge",
+        "opera",
+        "floorp",
+        "waterfox",
+        "thorium",
+        "mercury",
+        "firedragon",
+        "mullvad",
+        "epiphany",
+        "falkon",
+        "midori",
+        "qutebrowser",
+    }
+)
+# Longest names first so "Google Chrome" wins over "Chrome".
+BROWSER_SUFFIX_NAMES = (
+    "Brave Browser",
+    "Brave Origin",
+    "Brave",
+    "Google Chrome",
+    "Chrome",
+    "Chromium",
+    "Mozilla Firefox",
+    "Firefox Developer Edition",
+    "Firefox Nightly",
+    "Firefox",
+    "Zen Browser",
+    "Zen",
+    "LibreWolf",
+    "Vivaldi",
+    "Microsoft Edge",
+    "Edge",
+    "Opera GX",
+    "Opera",
+    "Floorp",
+    "Waterfox",
+    "Thorium",
+)
+# Trailing " - Brave", " — Mozilla Firefox", " – Chromium", optionally with a profile or
+# private-browsing note after the browser name (" - Google Chrome (Work)").
+BROWSER_SUFFIX_RE = re.compile(
+    r"\s+[-\u2010-\u2015\u2212]\s+(?:"
+    + "|".join(re.escape(name) for name in BROWSER_SUFFIX_NAMES)
+    + r")(?:\s+(?:Private Browsing|Incognito))?(?:\s+\([^()]*\))?\s*$",
+    re.IGNORECASE,
+)
 
-    Returns 0 when cards should collapse to icon-only to avoid horizontal overflow.
+
+def is_browser_class(app_class):
+    """True when a Hyprland window class / app ID belongs to a known browser."""
+    tokens = [t for t in re.split(r"[^a-z0-9]+", str(app_class or "").lower()) if t]
+    return any(t in BROWSER_CLASS_TOKENS for t in tokens)
+
+
+def format_taskbar_title(title, app_class=""):
+    """Shorten a browser window title for its taskbar card (#449).
+
+    Browser titles lose their trailing browser suffix and everything from the first ": "
+    (colon followed by a space), so "https://example.com" and "localhost:8080" stay intact.
+    Non-browser titles are returned unchanged. If cleanup would leave nothing, the title
+    without its suffix (or the original title) is kept instead.
     """
-    mon_w = max(640, int(monitor_width or 1920))
-    ws_n = max(1, int(workspace_count or 1))
-    cards_n = max(1, int(total_cards or 1))
-    # Reserve space for bottom-left Apps pill (~76px), bottom-right status/tray pill (~600px),
-    # inter-pill breathing room (~84px), and per-workspace pill border/padding chrome (~26px each).
-    avail_w = max(200, mon_w - 760 - 26 * ws_n)
-    per_card_px = avail_w / float(cards_n)
-    if per_card_px < 78.0:
-        return 0
-    chars = int((per_card_px - 44.0) / 9.5)
-    return max(4, min(16, chars))
+    text = str(title or "").strip()
+    if not text:
+        return text
+    stripped = BROWSER_SUFFIX_RE.sub("", text).strip()
+    had_suffix = stripped != text
+    if not had_suffix and not is_browser_class(app_class):
+        return text
+    base = stripped if stripped else text
+    head = base.split(": ", 1)[0].strip()
+    if head:
+        return head
+    return base
+
+
+# Taskbar window card sizing (#387). Pixel chrome measured from the bar CSS:
+# .demiarch-ws-group padding left/right + 2px start/end margins, inner spacing 4px,
+# .demiarch-card padding 0 10px, 16px icon + 4px box spacing before the label.
+# Workspace-pill chrome follows border_size (see taskbar_ws_pill_chrome); this is the
+# shipped border_size 3 value (10 + 10 + 2 + 2) used when no cfg is given.
+TASKBAR_WS_PILL_CHROME_PX = 24.0
+TASKBAR_CARD_GAP_PX = 4.0
+TASKBAR_EMPTY_WS_BUTTON_PX = 36.0
+TASKBAR_CARD_PAD_PX = 20.0
+TASKBAR_CARD_ICON_PX = 16.0
+TASKBAR_CARD_ICON_GAP_PX = 4.0
+TASKBAR_SIDE_GAP_PX = 12.0
+# Smallest card kept clickable when crowded: icon + padding, or a short ellipsized label.
+TASKBAR_CARD_MIN_OUTER_PX = 40.0
+TASKBAR_CARD_MIN_LABEL_PX = 28.0
+# Below this outer width a card with an icon drops its label (icon-only), as before.
+TASKBAR_ICON_ONLY_OUTER_PX = 72.0
+# Largest outer width of one taskbar card, even when the bar has room to spare (#449).
+TASKBAR_CARD_MAX_OUTER_PX = 320.0
+# Fallback side-pill widths before the left/right pills have a measurable size.
+TASKBAR_FALLBACK_LEFT_PX = 80.0
+TASKBAR_FALLBACK_RIGHT_PX = 600.0
+
+
+def compute_taskbar_available_width(
+    monitor_width,
+    left_width=0.0,
+    right_width=0.0,
+    side_gap=TASKBAR_SIDE_GAP_PX,
+):
+    """Horizontal space the centred workspace/taskbar group may occupy without overlap.
+
+    The group is centred on the monitor, so the wider of the bottom-left and bottom-right
+    pills limits it on both sides; side_gap keeps breathing room next to each pill.
+    """
+    mon_w = float(monitor_width or 0) or 1920.0
+    left = float(left_width or 0) or TASKBAR_FALLBACK_LEFT_PX
+    right = float(right_width or 0) or TASKBAR_FALLBACK_RIGHT_PX
+    side = max(0.0, left, right)
+    return max(0.0, mon_w - 2.0 * (side + max(0.0, float(side_gap))))
+
+
+def taskbar_ws_pill_chrome(cfg=None):
+    """Chrome of one bottom-center workspace pill: left/right padding plus 2px start/end margins.
+
+    The padding follows border_size (workspace_group_padding), so the chrome is 12px at
+    border_size 0, 24px at 3 and 44px at 8 (outer ring on). Without cfg the shipped
+    border_size 3 value TASKBAR_WS_PILL_CHROME_PX is returned.
+    """
+    if cfg is None:
+        return TASKBAR_WS_PILL_CHROME_PX
+    return 2.0 * float(workspace_group_padding(cfg)) + 4.0
+
+
+def taskbar_chrome_width(
+    workspace_card_counts, empty_button_width=TASKBAR_EMPTY_WS_BUTTON_PX, cfg=None
+):
+    """Width of workspace pill frames, gaps between cards and empty-workspace number buttons."""
+    pill_chrome = taskbar_ws_pill_chrome(cfg)
+    total = 0.0
+    for n in workspace_card_counts or []:
+        n = max(0, int(n))
+        total += pill_chrome
+        if n == 0:
+            total += max(0.0, float(empty_button_width))
+        else:
+            total += (n - 1) * TASKBAR_CARD_GAP_PX
+    return total
+
+
+def distribute_taskbar_card_widths(
+    natural_widths,
+    available_for_cards,
+    min_width=TASKBAR_CARD_MIN_OUTER_PX,
+):
+    """Fair outer-width budget per card (water-filling), never stretching past natural width.
+
+    Cards keep their natural width while everything fits. When crowded, short cards keep
+    their natural width and the remaining space is shared equally by the longer cards, so
+    unused space from short titles goes to titles that need it. Budgets never drop below
+    min_width, even when the floors together overflow the bar.
+    """
+    naturals = [max(0.0, float(w)) for w in (natural_widths or [])]
+    n = len(naturals)
+    if n == 0:
+        return []
+    avail = max(0.0, float(available_for_cards))
+    floor = max(1.0, float(min_width))
+    if sum(naturals) <= avail:
+        return list(naturals)
+    assigned = [0.0] * n
+    remaining_space = avail
+    remaining_count = n
+    for i in sorted(range(n), key=lambda k: naturals[k]):
+        share = remaining_space / remaining_count
+        assigned[i] = min(naturals[i], max(0.0, share))
+        remaining_space -= assigned[i]
+        remaining_count -= 1
+    # Keep the clickable floor even when the floors together overflow the bar.
+    return [max(floor, a) for a in assigned]
+
+
+def compute_taskbar_card_layout(
+    cards_by_workspace,
+    monitor_width,
+    left_width=0.0,
+    right_width=0.0,
+    cfg=None,
+):
+    """Plan taskbar card widths from available bar space and the current cards.
+
+    cards_by_workspace: list (one per workspace pill) of lists of (natural_outer_px, has_icon).
+    Returns a list of the same shape of (outer_budget_px, icon_only) pairs. A card whose
+    budget is below TASKBAR_ICON_ONLY_OUTER_PX and that has an icon becomes icon-only; the
+    freed space is redistributed once to the remaining labelled cards.
+    """
+    groups = [list(g or []) for g in (cards_by_workspace or [])]
+    counts = [len(g) for g in groups]
+    flat = [c for g in groups for c in g]
+    if not flat:
+        return [[] for _ in groups]
+    avail = compute_taskbar_available_width(monitor_width, left_width, right_width)
+    chrome = taskbar_chrome_width(counts, cfg=cfg)
+    for_cards = max(0.0, avail - chrome)
+    # Cap each card's natural width so one long title cannot stretch across the bar (#449).
+    naturals = [min(float(nat), TASKBAR_CARD_MAX_OUTER_PX) for nat, _icon in flat]
+    budgets = distribute_taskbar_card_widths(naturals, for_cards)
+    icon_only = [
+        bool(icon) and b < TASKBAR_ICON_ONLY_OUTER_PX and b < nat - 0.5
+        for (nat, icon), b in zip(flat, budgets)
+    ]
+    if any(icon_only):
+        icon_outer = TASKBAR_CARD_PAD_PX + TASKBAR_CARD_ICON_PX
+        labelled = [i for i, io in enumerate(icon_only) if not io]
+        rest = for_cards - icon_outer * sum(1 for io in icon_only if io)
+        redo = distribute_taskbar_card_widths([naturals[i] for i in labelled], max(0.0, rest))
+        for i, b in zip(labelled, redo):
+            budgets[i] = b
+        for i, io in enumerate(icon_only):
+            if io:
+                budgets[i] = min(naturals[i], icon_outer)
+    out = []
+    k = 0
+    for g in groups:
+        row = []
+        for _c in g:
+            row.append((float(budgets[k]), bool(icon_only[k])))
+            k += 1
+        out.append(row)
+    return out
 
 
 def filter_clients_for_monitor(clients, monitor_name, hypr_monitors, active_monitor_count=1):
@@ -1333,6 +2101,73 @@ class TaskbarCardAnim:
             or self.width_factor != target_w
             or self.opacity != target_o
         )
+
+
+# Active window title card sizing animation (#494). The bar's hover tooltips and the taskbar
+# hover preview have no sizing animation, so the title card reuses the exponential easing of
+# the taskbar card transitions (TaskbarCardAnim): each frame moves a fraction
+# 1 - exp(-dt * speed) of the remaining distance, and retargets from the current width.
+TITLE_PILL_ANIM_SPEED = 10.0
+TITLE_PILL_ANIM_FRAME_MS = 16
+TITLE_PILL_SNAP_PX = 0.5
+
+
+class TitlePillWidthAnim:
+    """Width animation state for the active window title card (#494)."""
+
+    def __init__(self, speed=TITLE_PILL_ANIM_SPEED):
+        self.speed = float(speed)
+        self.current = 0.0
+        self.target = 0.0
+        self.running = False
+        self.initialized = False
+
+    def snap_to(self, width):
+        """Jump to width without animating."""
+        width = max(0.0, float(width))
+        self.current = width
+        self.target = width
+        self.running = False
+        self.initialized = True
+
+    def set_target(self, width, animate=True):
+        """Aim at width from the current width. Returns True while an animation should run."""
+        width = max(0.0, float(width))
+        if not self.initialized or not animate:
+            self.snap_to(width)
+            return False
+        self.target = width
+        if abs(self.current - self.target) <= TITLE_PILL_SNAP_PX:
+            self.current = self.target
+            self.running = False
+            return False
+        self.running = True
+        return True
+
+    def step(self, dt_sec):
+        """Advance toward the target. Returns True while still animating."""
+        if not self.running:
+            return False
+        t = 1.0 - math.exp(-max(0.0, float(dt_sec)) * self.speed)
+        self.current += (self.target - self.current) * t
+        if abs(self.current - self.target) <= TITLE_PILL_SNAP_PX:
+            self.current = self.target
+            self.running = False
+        return self.running
+
+
+def title_pill_animations_enabled(settings=None):
+    """Whether GTK animations are enabled (gtk-enable-animations); True when unknown."""
+    try:
+        if settings is None:
+            from gi.repository import Gtk
+
+            settings = Gtk.Settings.get_default()
+        if settings is None:
+            return True
+        return bool(settings.get_property("gtk-enable-animations"))
+    except Exception:
+        return True
 
 
 class TaskbarTransitionState:
@@ -1438,6 +2273,7 @@ class ChromeDragController:
         self.hover_workspace = None
         self.hover_new_workspace = False
         self.hover_swap_direction = None
+        self.hover_swap_address = None
 
     def begin(self, address, source_workspace, x, y):
         self.active = True
@@ -1451,6 +2287,7 @@ class ChromeDragController:
         self.hover_workspace = None
         self.hover_new_workspace = False
         self.hover_swap_direction = None
+        self.hover_swap_address = None
 
     def update(self, x, y, workspace_rects, card_rects, new_ws_rect=None):
         """Update pointer position and resolve current drop target."""
@@ -1470,6 +2307,7 @@ class ChromeDragController:
         self.hover_workspace = None
         self.hover_new_workspace = False
         self.hover_swap_direction = None
+        self.hover_swap_address = None
 
         if new_ws_rect and _point_in_rect(self.current_x, self.current_y, new_ws_rect):
             self.hover_new_workspace = True
@@ -1492,30 +2330,51 @@ class ChromeDragController:
             if rect[0] <= self.current_x <= rect[0] + rect[2]:
                 if self.current_x < src_cx and self.current_x <= mid_x:
                     self.hover_swap_direction = "l"
+                    self.hover_swap_address = addr
                     return
                 if self.current_x > src_cx and self.current_x >= mid_x:
                     self.hover_swap_direction = "r"
+                    self.hover_swap_address = addr
                     return
 
-    def finish(self, existing_workspaces, silent=True):
+    def finish(
+        self,
+        existing_workspaces,
+        silent=None,
+        follow_mode=None,
+        source_window_count=None,
+        active_workspace=None,
+    ):
         """Finish drag and return a DragAction describing the Hyprland operation."""
         if not self.active or not self.dragging or not self.address:
             self.cancel()
             return DragAction("none", None)
+        if silent is not None:
+            eff_silent = bool(silent)
+        elif follow_mode is not None:
+            count = 1 if source_window_count is None else int(source_window_count)
+            eff_silent = not should_follow_dragged_window(
+                follow_mode,
+                self.source_workspace,
+                count,
+                active_workspace=active_workspace,
+            )
+        else:
+            eff_silent = True
         addr = self.address
         action = DragAction("none", addr)
         if self.hover_new_workspace:
             next_ws = (max(existing_workspaces) + 1) if existing_workspaces else 1
             action = DragAction(
-                "new_workspace", addr, target_workspace=next_ws, silent=silent
+                "new_workspace", addr, target_workspace=next_ws, silent=eff_silent
             )
         elif self.hover_workspace is not None and self.hover_workspace != self.source_workspace:
             action = DragAction(
-                "move_workspace", addr, target_workspace=self.hover_workspace, silent=silent
+                "move_workspace", addr, target_workspace=self.hover_workspace, silent=eff_silent
             )
         elif self.hover_swap_direction in ("l", "r", "u", "d"):
             action = DragAction(
-                "reorder", addr, swap_with=self.hover_swap_direction, silent=silent
+                "reorder", addr, swap_with=self.hover_swap_direction, silent=eff_silent
             )
         self.cancel()
         return action
@@ -1528,11 +2387,214 @@ class ChromeDragController:
         self.hover_workspace = None
         self.hover_new_workspace = False
         self.hover_swap_direction = None
+        self.hover_swap_address = None
 
 
 def _point_in_rect(x, y, rect):
     rx, ry, rw, rh = rect
     return rx <= x <= (rx + rw) and ry <= y <= (ry + rh)
+
+
+def clamp_held_card_position(x, y, card_w, card_h, bar_w, bar_h, pad_x=4.0, pad_y=2.0):
+    """Clamp floating held card top-left (x, y) within bottom bar bounds."""
+    cw = max(1.0, float(card_w))
+    ch = max(1.0, float(card_h))
+    bw = max(cw + 2.0 * float(pad_x), float(bar_w))
+    bh = max(ch + 2.0 * float(pad_y), float(bar_h))
+    min_x = float(pad_x)
+    max_x = max(min_x, bw - cw - float(pad_x))
+    min_y = float(pad_y)
+    max_y = max(min_y, bh - ch - float(pad_y))
+    return (
+        max(min_x, min(max_x, float(x))),
+        max(min_y, min(max_y, float(y))),
+    )
+
+
+class HeldCardDragAnimator:
+    """Smooth damped floating held-card animation state for taskbar drag-and-drop."""
+
+    FOLLOW_SPEED = 24.0
+    SETTLE_SPEED = 20.0
+    LIFT_SPEED = 18.0
+    LIFT_OFFSET_Y = 3.0
+    SETTLE_EPS_PX = 0.5
+    LIFT_EPS = 0.02
+
+    def __init__(self):
+        self.reset()
+
+    def reset(self):
+        self.phase = "idle"
+        self.address = None
+        self.source_workspace = None
+        self.label = ""
+        self.icon_class = ""
+        self.pixbuf = None
+        self.active_window = False
+        self.minimized = False
+        self.urgent = False
+        self.origin_rect = (0.0, 0.0, 0.0, 0.0)
+        self.bar_width = 1920.0
+        self.bar_height = float(BAR_HEIGHT)
+        self.grab_offset_x = 0.0
+        self.grab_offset_y = 0.0
+        self.current_x = 0.0
+        self.current_y = 0.0
+        self.target_x = 0.0
+        self.target_y = 0.0
+        self.lift = 0.0
+        self.opacity = 0.0
+        self.hover_workspace = None
+        self.hover_new_workspace = False
+        self.hover_swap_direction = None
+        self.insertion_x = None
+        self.insertion_y = 0.0
+        self.insertion_h = 0.0
+
+    @property
+    def is_active(self):
+        return self.phase != "idle"
+
+    def start_drag(
+        self,
+        address,
+        source_workspace,
+        origin_rect,
+        pointer_x,
+        pointer_y,
+        bar_width,
+        bar_height,
+        label="",
+        icon_class="",
+        pixbuf=None,
+        active_window=False,
+        minimized=False,
+        urgent=False,
+        press_x=None,
+        press_y=None,
+    ):
+        """Activate lifted floating held-card tracking once drag threshold is crossed."""
+        ox, oy, ow, oh = (float(v) for v in origin_rect)
+        self.phase = "dragging"
+        self.address = str(address)
+        self.source_workspace = int(source_workspace)
+        self.origin_rect = (ox, oy, max(24.0, ow), max(18.0, oh))
+        self.bar_width = max(1.0, float(bar_width))
+        self.bar_height = max(1.0, float(bar_height))
+        self.label = str(label or "")
+        self.icon_class = str(icon_class or "")
+        self.pixbuf = pixbuf
+        self.active_window = bool(active_window)
+        self.minimized = bool(minimized)
+        self.urgent = bool(urgent)
+
+        anchor_x = float(press_x) if press_x is not None else float(pointer_x)
+        anchor_y = float(press_y) if press_y is not None else float(pointer_y)
+        self.grab_offset_x = max(0.0, min(self.origin_rect[2], anchor_x - ox))
+        self.grab_offset_y = max(0.0, min(self.origin_rect[3], anchor_y - oy))
+
+        self.current_x = ox
+        self.current_y = oy
+        self.lift = 0.0
+        self.opacity = 1.0
+        self.hover_workspace = None
+        self.hover_new_workspace = False
+        self.hover_swap_direction = None
+        self.insertion_x = None
+        self.update_pointer(pointer_x, pointer_y)
+
+    def update_pointer(
+        self,
+        pointer_x,
+        pointer_y,
+        hover_workspace=None,
+        hover_new_workspace=False,
+        hover_swap_direction=None,
+        insertion_rect=None,
+    ):
+        """Update target position and drop-target feedback while dragging."""
+        if self.phase != "dragging":
+            return
+        _ox, oy, cw, ch = self.origin_rect
+        raw_x = float(pointer_x) - self.grab_offset_x
+        raw_y = oy - self.LIFT_OFFSET_Y + (float(pointer_y) - (oy + self.grab_offset_y)) * 0.25
+        self.target_x, self.target_y = clamp_held_card_position(
+            raw_x, raw_y, cw, ch, self.bar_width, self.bar_height
+        )
+        self.hover_workspace = hover_workspace
+        self.hover_new_workspace = bool(hover_new_workspace)
+        self.hover_swap_direction = hover_swap_direction
+        if hover_swap_direction in ("l", "r") and insertion_rect is not None:
+            ix, iy, iw, ih = (float(v) for v in insertion_rect)
+            self.insertion_x = ix if hover_swap_direction == "l" else (ix + iw)
+            self.insertion_y = iy
+            self.insertion_h = ih
+        else:
+            self.insertion_x = None
+
+    def begin_settle(self, target_rect=None):
+        """Smoothly settle the held card into target_rect on a valid drop."""
+        if self.phase == "idle":
+            return
+        self.phase = "settling"
+        self.hover_workspace = None
+        self.hover_new_workspace = False
+        self.hover_swap_direction = None
+        self.insertion_x = None
+        _ox, oy, cw, ch = self.origin_rect
+        if target_rect is not None:
+            tx, ty, tw, th = (float(v) for v in target_rect)
+            dest_x = tx + (tw - cw) / 2.0
+            dest_y = ty + (th - ch) / 2.0
+            self.target_x, self.target_y = clamp_held_card_position(
+                dest_x, dest_y, cw, ch, self.bar_width, self.bar_height
+            )
+        else:
+            self.target_x, self.target_y = clamp_held_card_position(
+                self.current_x, oy, cw, ch, self.bar_width, self.bar_height
+            )
+
+    def begin_cancel(self):
+        """Smoothly spring the held card back to its origin slot on cancel or invalid drop."""
+        if self.phase == "idle":
+            return
+        self.phase = "canceling"
+        self.hover_workspace = None
+        self.hover_new_workspace = False
+        self.hover_swap_direction = None
+        self.insertion_x = None
+        ox, oy, cw, ch = self.origin_rect
+        self.target_x, self.target_y = clamp_held_card_position(
+            ox, oy, cw, ch, self.bar_width, self.bar_height
+        )
+
+    def step(self, dt_sec):
+        """Advance smooth damped interpolation by dt_sec. Returns True while still active."""
+        if self.phase == "idle":
+            return False
+        dt = max(0.0, min(0.1, float(dt_sec)))
+        pos_speed = self.FOLLOW_SPEED if self.phase == "dragging" else self.SETTLE_SPEED
+        t_pos = 1.0 - math.exp(-dt * pos_speed)
+        t_lift = 1.0 - math.exp(-dt * self.LIFT_SPEED)
+        target_lift = 1.0 if self.phase == "dragging" else 0.0
+
+        self.current_x += (self.target_x - self.current_x) * t_pos
+        self.current_y += (self.target_y - self.current_y) * t_pos
+        self.lift += (target_lift - self.lift) * t_lift
+
+        if self.phase in ("settling", "canceling"):
+            dist = math.hypot(self.target_x - self.current_x, self.target_y - self.current_y)
+            if self.phase == "settling":
+                self.opacity = max(0.0, min(1.0, self.lift * 1.4 + 0.15))
+            if dist <= self.SETTLE_EPS_PX and self.lift <= self.LIFT_EPS:
+                self.reset()
+                return False
+        return True
+
+    def current_rect(self):
+        """Return current floating card rect (x, y, w, h)."""
+        return (self.current_x, self.current_y, self.origin_rect[2], self.origin_rect[3])
 
 
 # ────────────────────────────────────────── Taskbar Pill Screen Geometry API ──
@@ -1930,6 +2992,18 @@ def _sanitized_spawn_env(env=None):
     return clean
 
 
+def bar_pill_screen_origin(edge, monitor_geom, bar_window_height):
+    """Screen (x, y) of a bar window's top-left corner.
+
+    monitor_geom is the monitor's logical geometry (x, y, width, height). The top bar starts
+    at the monitor's top edge; the bottom bar ends at the monitor's bottom edge.
+    """
+    mx, my, _mw, mh = (int(v) for v in monitor_geom)
+    if edge == "top":
+        return mx, my
+    return mx, my + mh - int(bar_window_height)
+
+
 def _spawn_detached(cmd):
     try:
         subprocess.Popen(
@@ -2006,7 +3080,7 @@ def _coerce_for_type(raw_value, existing, key):
 
 
 def set_config_key(cfg, key, raw_value):
-    """Set a top-level or dotted config key (e.g. 'oled.enabled', 'bar_height')."""
+    """Set a top-level or dotted config key (e.g. 'auto_hide', 'bar_height')."""
     updated = copy.deepcopy(cfg)
     parts = [p for p in str(key).split(".") if p]
     if not parts:
@@ -2020,7 +3094,10 @@ def set_config_key(cfg, key, raw_value):
     if leaf not in cur:
         raise KeyError(f"unknown config key: {key}")
     existing = cur[leaf]
-    cur[leaf] = _coerce_for_type(raw_value, existing, key)
+    if str(key) == "follow_dragged_window":
+        cur[leaf] = normalize_follow_dragged_window(raw_value)
+    else:
+        cur[leaf] = _coerce_for_type(raw_value, existing, key)
     return validate_config(updated)
 
 
@@ -2046,9 +3123,10 @@ def collect_status():
         "visible": (not hidden) and bool(cfg["visible"]),
         "bar_height": cfg["bar_height"],
         "workspace_count": load_workspace_count(),
-        "oled": cfg["oled"],
+        "auto_hide": cfg["auto_hide"],
         "spatial_taskbar_order": cfg["spatial_taskbar_order"],
         "chrome_dnd": cfg["chrome_dnd"],
+        "follow_dragged_window": cfg["follow_dragged_window"],
         "hover_previews": cfg["hover_previews"],
         "config_path": bar_config_path(),
         "palette_path": colors_css_path(),
@@ -2071,6 +3149,106 @@ SWAYNC_ICONS = {
     "dnd-inhibited-notification": "󰂛",
     "dnd-inhibited-none": "󰂛",
 }
+
+
+# ───────────────────────────────────────────── swaync-client watcher cleanup ──
+# The notification watcher ('swaync-client -swb') is a long-lived child. Without cleanup it
+# outlived bar restarts as an orphan (PPID 1), so it is stopped on exit and asks the kernel
+# to SIGTERM it if the bar dies for any reason, SIGKILL and crashes included.
+
+PR_SET_PDEATHSIG = 1
+_SWAYNC_STOP = threading.Event()
+_SWAYNC_PROCS = set()
+_SWAYNC_LOCK = threading.Lock()
+_LIBC = None
+
+
+def _linux_libc():
+    global _LIBC
+    if _LIBC is None and sys.platform.startswith("linux"):
+        try:
+            _LIBC = ctypes.CDLL(None, use_errno=True)
+        except OSError:
+            _LIBC = False
+    return _LIBC or None
+
+
+def child_die_with_parent(parent_pid=None):
+    """preexec_fn: ask the kernel to SIGTERM this child when its parent thread dies.
+
+    Runs in the child between fork and exec and only calls prctl and getppid through a
+    libc loaded before the fork, so it does not depend on locks other threads may hold.
+    """
+    libc = _linux_libc()
+    parent_pid = os.getpid() if parent_pid is None else parent_pid
+
+    def preexec():
+        if libc is not None:
+            libc.prctl(PR_SET_PDEATHSIG, int(signal.SIGTERM))
+        # The parent may already have died between fork and prctl.
+        getppid = libc.getppid if libc is not None else os.getppid
+        if getppid() != parent_pid:
+            os._exit(0)
+
+    return preexec
+
+
+def spawn_swaync_watcher(popen=subprocess.Popen):
+    """Start 'swaync-client -swb' tied to this bar process."""
+    proc = popen(
+        ["swaync-client", "-swb"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        text=True,
+        bufsize=1,
+        preexec_fn=child_die_with_parent(),
+    )
+    with _SWAYNC_LOCK:
+        _SWAYNC_PROCS.add(proc)
+    return proc
+
+
+def _forget_swaync_watcher(proc):
+    if proc is None:
+        return
+    with _SWAYNC_LOCK:
+        _SWAYNC_PROCS.discard(proc)
+
+
+def stop_child_process(proc, timeout=1.0):
+    """Terminate and reap a child process; kill it if it ignores SIGTERM."""
+    if proc is None:
+        return
+    try:
+        if proc.poll() is None:
+            proc.terminate()
+        try:
+            proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=timeout)
+    except (OSError, subprocess.SubprocessError):
+        pass
+    finally:
+        if proc.stdout is not None:
+            try:
+                proc.stdout.close()
+            except OSError:
+                pass
+
+
+def stop_swaync_watchers():
+    """Stop the notification watcher and keep it from being restarted."""
+    _SWAYNC_STOP.set()
+    with _SWAYNC_LOCK:
+        procs = list(_SWAYNC_PROCS)
+    for proc in procs:
+        stop_child_process(proc)
+        _forget_swaync_watcher(proc)
+
+
+atexit.register(stop_swaync_watchers)
+_linux_libc()
 
 
 def parse_swaync_line(line):
@@ -2147,6 +3325,152 @@ def sni_pixmap_to_rgba(width, height, argb_bytes):
         out[i + 2] = b
         out[i + 3] = a
     return bytes(out)
+
+
+
+SNI_TRAY_CACHE_NAME = "sni-tray-items.json"
+SNI_TRAY_CACHE_MAX_ENTRIES = 128
+SNI_TRAY_CACHE_MAX_BYTES = 64 * 1024
+SNI_ITEM_NAME_PREFIX = "org.kde.StatusNotifierItem-"
+_SNI_BUS_NAME_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,255}$")
+_SNI_OBJECT_PATH_RE = re.compile(r"^/(?:[A-Za-z0-9_]+(?:/[A-Za-z0-9_]+)*)?$")
+
+
+def sni_tray_cache_path():
+    """Runtime cache of live tray (bus_name, object_path) pairs (#544)."""
+    dg = _import_demiarch_gtk()
+    try:
+        base = dg.secure_runtime_dir() if dg is not None else runtime_dir()
+    except Exception:
+        base = runtime_dir()
+    return os.path.join(base, "demiarch", SNI_TRAY_CACHE_NAME)
+
+
+def _sni_cache_dir_ok(directory, create=False):
+    if create:
+        try:
+            os.mkdir(directory, 0o700)
+        except FileExistsError:
+            pass
+        except OSError:
+            return False
+    try:
+        st = os.lstat(directory)
+    except OSError:
+        return False
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+        return False
+    if st.st_uid != os.getuid() or (st.st_mode & 0o002):
+        return False
+    return True
+
+
+def valid_sni_cache_pair(bus_name, object_path):
+    if not isinstance(bus_name, str) or not isinstance(object_path, str):
+        return False
+    if not bus_name or not _SNI_BUS_NAME_RE.match(bus_name):
+        return False
+    if not object_path.startswith("/") or len(object_path) > 255:
+        return False
+    return bool(_SNI_OBJECT_PATH_RE.match(object_path))
+
+
+def normalize_sni_cache_entries(data):
+    if isinstance(data, dict):
+        data = data.get("items")
+    if not isinstance(data, list):
+        return []
+    out = []
+    seen = set()
+    for entry in data:
+        if isinstance(entry, dict):
+            bus_name = entry.get("bus_name")
+            object_path = entry.get("object_path")
+        elif isinstance(entry, (list, tuple)) and len(entry) == 2:
+            bus_name, object_path = entry
+        else:
+            continue
+        if not valid_sni_cache_pair(bus_name, object_path):
+            continue
+        pair = (bus_name, object_path)
+        if pair in seen:
+            continue
+        seen.add(pair)
+        out.append(pair)
+        if len(out) >= SNI_TRAY_CACHE_MAX_ENTRIES:
+            break
+    return out
+
+
+def load_sni_tray_cache(path=None):
+    """Load cached tray pairs. Refuses symlinks, non-regular files, and bad JSON."""
+    path = path or sni_tray_cache_path()
+    directory = os.path.dirname(path)
+    if not _sni_cache_dir_ok(directory, create=False):
+        return []
+    fd = None
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid():
+            return []
+        if st.st_size > SNI_TRAY_CACHE_MAX_BYTES:
+            return []
+        with os.fdopen(fd, "r", encoding="utf-8") as fh:
+            fd = None
+            raw = fh.read(SNI_TRAY_CACHE_MAX_BYTES + 1)
+    except (OSError, UnicodeError):
+        return []
+    finally:
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+    if len(raw) > SNI_TRAY_CACHE_MAX_BYTES:
+        return []
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError:
+        return []
+    return normalize_sni_cache_entries(data)
+
+
+def save_sni_tray_cache(entries, path=None):
+    """Atomically write tray pairs with mode 0600. Never raises."""
+    path = path or sni_tray_cache_path()
+    directory = os.path.dirname(path)
+    if not _sni_cache_dir_ok(directory, create=True):
+        return False
+    pairs = normalize_sni_cache_entries(list(entries))
+    payload = json.dumps({"items": [[bus, obj] for bus, obj in pairs]}, separators=(",", ":"))
+    tmp = None
+    try:
+        fd, tmp = tempfile.mkstemp(prefix=".sni-tray-items.", suffix=".tmp", dir=directory)
+        try:
+            os.fchmod(fd, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(payload)
+                fh.flush()
+                os.fsync(fh.fileno())
+        except Exception:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+            raise
+        os.replace(tmp, path)
+        tmp = None
+        return True
+    except OSError as exc:
+        print(f"demiarch-bar: could not write tray cache: {exc}", file=sys.stderr, flush=True)
+        return False
+    finally:
+        if tmp is not None:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
 
 
 class SniWatcherState:
@@ -2251,57 +3575,42 @@ def compute_pill_base_margins(
     }
 
 
-def compute_oled_margins(
-    dx,
-    dy,
-    enabled=False,
-    amplitude_px=0,
-    padding_budget_px=8,
-    base_h=6,
-    base_v=2,
-    base_start=None,
-    base_end=None,
-    base_top=None,
-    base_bottom=None,
-    max_h_budget=None,
-    max_v_budget=None,
-):
-    """Compute child widget margins and pill draw offset for OLED pixel shift without shrinking.
+def workspace_group_padding(cfg):
+    """Top/left/right CSS padding for a bottom-center workspace pill under cfg.
 
-    Returns dict with margin_start, margin_end, margin_top, margin_bottom, budget_x, budget_y,
-    dx, dy. Total horizontal and vertical margins stay constant across all shifts so child
-    widgets translate smoothly without shrinking or bloating the fixed bar height.
+    Matches the bordered edge-pill content margin: ceil(border + outer ring) + 4px dark gap.
+    The bottom stays a 4px gap because workspace pills sit flush on the bottom screen edge.
     """
-    b_start = int(base_h if base_start is None else base_start)
-    b_end = int(base_h if base_end is None else base_end)
-    b_top = int(base_v if base_top is None else base_top)
-    b_bot = int(base_v if base_bottom is None else base_bottom)
-    if not enabled:
-        return {
-            "margin_start": b_start,
-            "margin_end": b_end,
-            "margin_top": b_top,
-            "margin_bottom": b_bot,
-            "budget_x": 0,
-            "budget_y": 0,
-            "dx": 0,
-            "dy": 0,
-        }
-    budget = max(0, min(int(padding_budget_px), int(amplitude_px)))
-    budget_x = budget if max_h_budget is None else max(0, min(budget, int(max_h_budget)))
-    budget_y = budget if max_v_budget is None else max(0, min(budget, int(max_v_budget)))
-    eff_dx = max(-budget_x, min(budget_x, int(dx)))
-    eff_dy = max(-budget_y, min(budget_y, int(dy)))
-    return {
-        "margin_start": b_start + budget_x + eff_dx,
-        "margin_end": b_end + budget_x - eff_dx,
-        "margin_top": b_top + budget_y + eff_dy,
-        "margin_bottom": b_bot + budget_y - eff_dy,
-        "budget_x": budget_x,
-        "budget_y": budget_y,
-        "dx": eff_dx,
-        "dy": eff_dy,
-    }
+    cfg = cfg or {}
+    bw = max(0.0, float(cfg.get("border_size", BORDER_SIZE)))
+    rw = outer_ring_width(cfg) if bool(cfg.get("outer_border_ring", True)) else 0.0
+    return int(math.ceil(bw + rw)) + 4
+
+
+def pill_content_margins(edge, slot, cfg):
+    """Inner content margins for an edge pill under cfg's border_size and outer ring."""
+    cfg = cfg or {}
+    return compute_pill_base_margins(
+        edge,
+        slot,
+        edge_flush=bool(cfg.get("edge_flush", True)),
+        border_w=cfg.get("border_size", BORDER_SIZE),
+        outer_ring=bool(cfg.get("outer_border_ring", True)),
+        outer_ring_size=outer_ring_width(cfg),
+    )
+
+
+def apply_pill_content_margins(pill, cfg):
+    """Re-apply inner content margins to an existing edge pill after a config reload."""
+    inner = getattr(pill, "inner", None)
+    if inner is None:
+        return None
+    base = pill_content_margins(pill.edge, pill.slot, cfg)
+    inner.set_margin_start(base["start"])
+    inner.set_margin_end(base["end"])
+    inner.set_margin_top(base["top"])
+    inner.set_margin_bottom(base["bottom"])
+    return base
 
 
 def resolve_monitor_name(monitor, hypr_monitors, focused_monitor=""):
@@ -2387,6 +3696,71 @@ def compute_preview_position(card_local_x, card_w, preview_w, monitor_w, bar_hei
     margin_left = max(4, min(max(4, mon_w - pw - 4), raw_left))
     margin_bottom = max(0, int(bar_height)) + max(0, int(gap))
     return (margin_left, margin_bottom)
+
+
+# Widest text line in the hover preview title (#472). Matches the widest taskbar card, so a
+# long title wraps onto more lines instead of being cut off shorter than the card.
+PREVIEW_TITLE_MAX_WIDTH_PX = int(TASKBAR_CARD_MAX_OUTER_PX)
+# Gap kept between the hover preview and the left/right monitor edges.
+PREVIEW_EDGE_MARGIN_PX = 4
+# .demiarch-preview-box horizontal padding (12px each side) plus the 1px window border.
+PREVIEW_BOX_CHROME_PX = 26
+
+
+def preview_title_width_cap(monitor_w, max_px=PREVIEW_TITLE_MAX_WIDTH_PX):
+    """Widest hover preview title line in pixels, kept inside the monitor (#472)."""
+    mon_w = max(1, int(monitor_w or 1920))
+    room = mon_w - 2 * PREVIEW_EDGE_MARGIN_PX - PREVIEW_BOX_CHROME_PX
+    return max(1, min(int(max_px), room))
+
+
+def fit_preview_title_label(label, title, max_width_px):
+    """Show the full hover preview title, wrapping long titles within max_width_px (#472).
+
+    Returns the title line width the label asks for, in pixels.
+    """
+    from gi.repository import Pango
+
+    cap = max(1, int(max_width_px))
+    label.set_ellipsize(Pango.EllipsizeMode.NONE)
+    label.set_line_wrap(True)
+    label.set_line_wrap_mode(Pango.WrapMode.WORD_CHAR)
+    label.set_text(title)
+    natural = label.create_pango_layout(title).get_pixel_extents()[1].width
+    zero = label.create_pango_layout("0").get_pixel_extents()[1].width or 1
+    # max-width-chars counts digit widths and caps the natural width, so the popup's preferred
+    # width (used to place it) matches the wrapped width. The pixel request keeps titles that
+    # fit on one line from wrapping at the label's narrower minimum width.
+    label.set_max_width_chars(max(1, cap // zero))
+    label.set_size_request(max(1, min(int(natural), cap)), -1)
+    return max(1, min(int(natural), cap))
+
+
+def clamp_preview_origin(
+    card_x,
+    card_y,
+    card_w,
+    preview_w,
+    preview_h,
+    mon_x,
+    mon_y,
+    mon_w,
+    gap=8,
+    margin=PREVIEW_EDGE_MARGIN_PX,
+):
+    """Top-left screen position for a hover preview above its card, kept on the monitor (#472).
+
+    A preview taller than the space above the card stops at the top monitor edge.
+    """
+    mon_x = int(mon_x)
+    mon_w = max(1, int(mon_w or 1920))
+    pw = max(1, int(preview_w))
+    raw_x = int(round(float(card_x) + (float(card_w) - float(pw)) / 2.0))
+    left = mon_x + int(margin)
+    right = max(left, mon_x + mon_w - pw - int(margin))
+    px = max(left, min(right, raw_x))
+    py = max(int(mon_y), int(card_y) - max(1, int(preview_h)) - max(0, int(gap)))
+    return (px, py)
 
 
 class CoalescingBackgroundWorker:
@@ -2583,13 +3957,12 @@ def _draw_superellipse_pill(
     power = float(cfg.get("rounding_power", SUPER_ROUNDING_POWER))
     border_w = max(0.0, float(cfg.get("border_size", BORDER_SIZE)))
     ring_w = outer_ring_width(cfg)
-    # Match Hyprland window geometry: radii is the inner surface corner radius (decoration:rounding);
-    # the gradient border centerline sits border_w / 2 outward and the outer ring sits ring_offset
-    # further outward, keeping surface, gradient border, and outer black ring strictly concentric.
-    border_radii = concentric_outer_radii(radii, border_w / 2.0)
-    pts = rounded_rect_points(x, y, w, h, border_radii, power=power, segments=24)
-    if not pts:
-        return
+    # Match Hyprland window geometry: radii is the configured inner surface corner radius
+    # (decoration:rounding), scaled by rounding_power / 2 as Hyprland renders it; the gradient
+    # border centerline sits border_w / 2 outward and the outer ring sits ring_offset further
+    # outward, keeping surface, gradient border, and outer black ring strictly concentric.
+    radii = hyprland_corner_radii(radii, power)
+    has_ring = bool(cfg.get("outer_border_ring", True)) and ring_w > 0
 
     def trace_path(points):
         cr.new_path()
@@ -2598,51 +3971,65 @@ def _draw_superellipse_pill(
             cr.line_to(px, py)
         cr.close_path()
 
-    trace_path(pts)
-    sr, sg, sb, sa = hex_to_rgba(palette.get("surface", DEFAULT_PALETTE["surface"]), 0.88)
-    cr.set_source_rgba(sr, sg, sb, sa)
-    cr.fill()
-
-    cr.save()
     vis_l = bool(visible_edges.get("left", True))
     vis_r = bool(visible_edges.get("right", True))
     vis_t = bool(visible_edges.get("top", True))
     vis_b = bool(visible_edges.get("bottom", True))
-    outer_pad = (ring_w if cfg.get("outer_border_ring", True) else 0.0) + (border_w / 2.0)
-    # Clip right at the pill boundary on screen-flush edges (never inset by border_w), and extend
-    # the stroked paths outward past hidden edges so vertical strokes & outer ring reach 100% flush
-    # to the screen edge with zero 3px corner notches while suppressing the hidden edge's stroke.
-    clip_x = (x - outer_pad) if vis_l else x
-    clip_y = (y - outer_pad) if vis_t else y
-    clip_r = (x + w + outer_pad) if vis_r else (x + w)
-    clip_b = (y + h + outer_pad) if vis_b else (y + h)
-    cr.rectangle(clip_x, clip_y, max(0.0, clip_r - clip_x), max(0.0, clip_b - clip_y))
-    cr.clip()
 
-    ext = outer_pad + border_w + 4.0
-    sx = x - (0.0 if vis_l else ext)
-    sy = y - (0.0 if vis_t else ext)
-    sw = w + (0.0 if vis_l else ext) + (0.0 if vis_r else ext)
-    sh = h + (0.0 if vis_t else ext) + (0.0 if vis_b else ext)
-    stroke_pts = rounded_rect_points(sx, sy, sw, sh, border_radii, power=power, segments=24)
+    def outline(offset, radius_grow):
+        """Superellipse outline offset outward from the border centerline on visible edges.
 
-    if cfg.get("outer_border_ring", True) and ring_w > 0:
-        ring_offset = (border_w / 2.0) + (ring_w / 2.0)
-        outer_pts = rounded_rect_points(
-            sx - ring_offset,
-            sy - ring_offset,
-            sw + 2.0 * ring_offset,
-            sh + 2.0 * ring_offset,
-            concentric_outer_radii(border_radii, ring_offset),
+        Screen-flush edges stay on the centerline, which is the screen edge there, so the
+        surface, border, and ring all end flush with no corner notch.
+        """
+        left = offset if vis_l else 0.0
+        right = offset if vis_r else 0.0
+        top = offset if vis_t else 0.0
+        bottom = offset if vis_b else 0.0
+        return rounded_rect_points(
+            x - left,
+            y - top,
+            w + left + right,
+            h + top + bottom,
+            concentric_outer_radii(radii, radius_grow),
             power=power,
             segments=24,
         )
-        trace_path(outer_pts)
-        cr.set_source_rgba(*OUTER_RING_COLOR)
-        cr.set_line_width(ring_w)
-        cr.stroke()
 
-    if border_w > 0:
+    # Fill nested superellipses instead of stroking them. A Cairo stroke is offset along the
+    # curve normal, and for rounding_power 10 that parallel curve cuts ~0.34px deeper on the
+    # corner diagonal than Hyprland's outer edge, which is itself a superellipse of the outer
+    # radius (border.frag uses the same Lp distance for radiusOuter). Each band is therefore the
+    # area between two superellipses: outer ring, gradient border, then the inner surface.
+    half_border = border_w / 2.0
+    inner_pts = outline(-half_border, 0.0)
+    if not inner_pts:
+        return
+    border_outer_pts = outline(half_border, border_w)
+    ring_outer_pts = outline(half_border + ring_w, border_w + ring_w) if has_ring else None
+
+    def append_path(points):
+        cr.move_to(points[0][0], points[0][1])
+        for px, py in points[1:]:
+            cr.line_to(px, py)
+        cr.close_path()
+
+    def fill_band(outer_pts, inner_pts):
+        # Annulus between two superellipses, so the band never paints under the translucent
+        # interior that is filled afterwards.
+        cr.new_path()
+        append_path(outer_pts)
+        if inner_pts:
+            append_path(inner_pts)
+        cr.set_fill_rule(cairo.FILL_RULE_EVEN_ODD)
+        cr.fill()
+        cr.set_fill_rule(cairo.FILL_RULE_WINDING)
+
+    if ring_outer_pts and border_outer_pts:
+        cr.set_source_rgba(*OUTER_RING_COLOR)
+        fill_band(ring_outer_pts, border_outer_pts)
+
+    if border_w > 0 and border_outer_pts:
         x0, y0, x1, y1 = border_gradient_endpoints(w, h, border_angle_deg)
         grad = cairo.LinearGradient(x + x0, y + y0, x + x1, y + y1)
         start_color, end_color = pill_border_gradient_colors(palette, active=active)
@@ -2650,10 +4037,222 @@ def _draw_superellipse_pill(
         tr, tg, tb, ta = hex_to_rgba(end_color, 0.92)
         grad.add_color_stop_rgba(0.0, pr, pg, pb, pa)
         grad.add_color_stop_rgba(1.0, tr, tg, tb, ta)
-        trace_path(stroke_pts)
         cr.set_source(grad)
-        cr.set_line_width(border_w)
-        cr.stroke()
+        fill_band(border_outer_pts, inner_pts)
+
+    sr, sg, sb, sa = hex_to_rgba(palette.get("surface", DEFAULT_PALETTE["surface"]), 0.88)
+    trace_path(inner_pts)
+    cr.set_source_rgba(sr, sg, sb, sa)
+    cr.fill()
+
+
+def _draw_held_drag_card(cr, anim, cfg, palette, border_angle_deg=45.0):
+    """Draw the floating lifted held taskbar card and optional reorder insertion bar."""
+    import cairo  # imported lazily so CLI/unit tests never require pycairo on headless hosts
+
+    if anim is None or not anim.is_active:
+        return
+
+    power = float(cfg.get("rounding_power", SUPER_ROUNDING_POWER))
+    r_big, _r_grp, _r_ws = concentric_inner_card_radii(cfg.get("rounding", SUPER_ROUNDING))
+    r_card = hyprland_corner_radius(max(3.0, float(r_big)), power)
+
+    def trace_path(points):
+        cr.new_path()
+        cr.move_to(points[0][0], points[0][1])
+        for px, py in points[1:]:
+            cr.line_to(px, py)
+        cr.close_path()
+
+    def append_path(points):
+        cr.move_to(points[0][0], points[0][1])
+        for px, py in points[1:]:
+            cr.line_to(px, py)
+        cr.close_path()
+
+    if anim.phase == "dragging" and anim.insertion_x is not None:
+        ix = float(anim.insertion_x)
+        iy = float(anim.insertion_y) + 2.0
+        ih = max(12.0, float(anim.insertion_h) - 4.0)
+        bar_pts = rounded_rect_points(
+            ix - 1.5, iy, 3.0, ih, (1.5, 1.5, 1.5, 1.5), power=power, segments=8
+        )
+        if bar_pts:
+            trace_path(bar_pts)
+            cr.set_source_rgba(0.0, 0.0, 0.0, 0.55)
+            cr.set_line_width(2.0)
+            cr.stroke_preserve()
+            pr, pg, pb, _ = hex_to_rgba(
+                palette.get("primary", DEFAULT_PALETTE["primary"]), 0.98
+            )
+            cr.set_source_rgba(pr, pg, pb, 0.98)
+            cr.fill()
+
+    x, y, w, h = anim.current_rect()
+    if w <= 2.0 or h <= 2.0:
+        return
+    alpha = max(0.0, min(1.0, float(anim.opacity)))
+    if alpha <= 0.01:
+        return
+    lift = max(0.0, min(1.0, float(anim.lift)))
+    grow_x = 1.5 * lift
+    grow_y = 0.75 * lift
+    dx = x - grow_x
+    dy = y - grow_y
+    dw = w + 2.0 * grow_x
+    dh = h + 2.0 * grow_y
+    radii = (r_card, r_card, r_card, r_card)
+
+    cr.save()
+
+    if lift > 0.02:
+        for spread, s_alpha in ((4.0, 0.14), (2.2, 0.22), (1.0, 0.30)):
+            s_pts = rounded_rect_points(
+                dx - spread * 0.5,
+                dy + 1.5 * lift,
+                dw + spread,
+                dh + spread * 0.7,
+                concentric_outer_radii(radii, spread * 0.5),
+                power=power,
+                segments=16,
+            )
+            if s_pts:
+                trace_path(s_pts)
+                cr.set_source_rgba(0.0, 0.0, 0.0, s_alpha * lift * alpha)
+                cr.fill()
+
+    card_pts = rounded_rect_points(dx, dy, dw, dh, radii, power=power, segments=20)
+    if not card_pts:
+        cr.restore()
+        return
+
+    gx0, gy0, gx1, gy1 = border_gradient_endpoints(dw, dh, 45.0)
+    fill_grad = cairo.LinearGradient(dx + gx0, dy + gy0, dx + gx1, dy + gy1)
+    p_col = palette.get("primary", DEFAULT_PALETTE["primary"])
+    t_col = palette.get("tertiary", DEFAULT_PALETTE["tertiary"])
+    pr, pg, pb, _ = hex_to_rgba(p_col, 1.0)
+    tr, tg, tb, _ = hex_to_rgba(t_col, 1.0)
+    fill_alpha = (0.78 if anim.minimized else 0.98) * alpha
+    fill_grad.add_color_stop_rgba(0.0, pr, pg, pb, fill_alpha)
+    fill_grad.add_color_stop_rgba(1.0, tr, tg, tb, fill_alpha)
+    trace_path(card_pts)
+    cr.set_source(fill_grad)
+    cr.fill()
+
+    # Outlines are filled bands between superellipses, not strokes: a stroke's normal offset
+    # distorts the rounding_power 10 corner diagonal (#406).
+    def band_outline(grow):
+        if grow >= 0.0:
+            band_radii = concentric_outer_radii(radii, grow)
+        else:
+            # Inset: shrink each rounded corner by the inset; square corners stay square.
+            band_radii = tuple(
+                max(0.0, float(r) + grow) if float(r) > 0.0 else 0.0 for r in radii
+            )
+        return rounded_rect_points(
+            dx - grow,
+            dy - grow,
+            dw + 2.0 * grow,
+            dh + 2.0 * grow,
+            band_radii,
+            power=power,
+            segments=20,
+        )
+
+    # Dark outline: previously a 1.5px stroke centred 1.0px outside the card (0.25px to 1.75px).
+    outer_pts = band_outline(1.75)
+    if outer_pts:
+        inner_dark = band_outline(0.25)
+        cr.new_path()
+        append_path(outer_pts)
+        if inner_dark:
+            append_path(inner_dark)
+        cr.set_fill_rule(cairo.FILL_RULE_EVEN_ODD)
+        cr.set_source_rgba(0.0, 0.0, 0.0, (0.45 + 0.35 * lift) * alpha)
+        cr.fill()
+        cr.set_fill_rule(cairo.FILL_RULE_WINDING)
+
+    bx0, by0, bx1, by1 = border_gradient_endpoints(dw, dh, border_angle_deg)
+    ring_grad = cairo.LinearGradient(dx + bx0, dy + by0, dx + bx1, dy + by1)
+    ring_grad.add_color_stop_rgba(0.0, pr, pg, pb, 0.95 * alpha)
+    ring_grad.add_color_stop_rgba(1.0, tr, tg, tb, 0.95 * alpha)
+
+    # Gradient outline: previously a 1.5px stroke centred on the card edge (-0.75px to 0.75px).
+    # Drawn as an annulus after the card fill so the translucent interior keeps its own alpha.
+    grad_outer = band_outline(0.75)
+    grad_inner = band_outline(-0.75)
+    if grad_outer:
+        cr.new_path()
+        append_path(grad_outer)
+        if grad_inner:
+            append_path(grad_inner)
+        cr.set_fill_rule(cairo.FILL_RULE_EVEN_ODD)
+        cr.set_source(ring_grad)
+        cr.fill()
+        cr.set_fill_rule(cairo.FILL_RULE_WINDING)
+
+    trace_path(card_pts)
+    cr.clip()
+
+    pad_l = 10.0
+    pad_r = 10.0
+    cursor_x = dx + pad_l
+    if anim.pixbuf is not None:
+        try:
+            from gi.repository import Gdk
+
+            iw = float(anim.pixbuf.get_width())
+            ih = float(anim.pixbuf.get_height())
+            iy = dy + (dh - ih) / 2.0
+            Gdk.cairo_set_source_pixbuf(cr, anim.pixbuf, cursor_x, iy)
+            cr.paint_with_alpha(alpha)
+            cursor_x += iw + 4.0
+        except Exception:
+            pass
+
+    if anim.label:
+        avail_w = max(8.0, (dx + dw - pad_r) - cursor_x)
+        text_col = palette.get(
+            "urgent" if anim.urgent else "surface", DEFAULT_PALETTE["surface"]
+        )
+        tr_c, tg_c, tb_c, _ = hex_to_rgba(text_col, alpha)
+        cr.set_source_rgba(tr_c, tg_c, tb_c, alpha)
+        drawn_pango = False
+        try:
+            import gi
+
+            gi.require_version("Pango", "1.0")
+            gi.require_version("PangoCairo", "1.0")
+            from gi.repository import Pango, PangoCairo
+
+            layout = PangoCairo.create_layout(cr)
+            desc = Pango.FontDescription.from_string(
+                "Maple Mono NF, JetBrainsMono Nerd Font, Noto Sans, sans-serif Italic"
+            )
+            desc.set_absolute_size(int(14 * Pango.SCALE))
+            if anim.urgent:
+                desc.set_weight(Pango.Weight.BOLD)
+            layout.set_font_description(desc)
+            layout.set_ellipsize(Pango.EllipsizeMode.END)
+            layout.set_width(int(avail_w * Pango.SCALE))
+            layout.set_text(anim.label, -1)
+            _ink, logical = layout.get_pixel_extents()
+            ty = dy + (dh - logical.height) / 2.0
+            cr.move_to(cursor_x, ty)
+            PangoCairo.show_layout(cr, layout)
+            drawn_pango = True
+        except Exception:
+            drawn_pango = False
+
+        if not drawn_pango:
+            cr.select_font_face(
+                "sans-serif", cairo.FONT_SLANT_ITALIC, cairo.FONT_WEIGHT_NORMAL
+            )
+            cr.set_font_size(13.0)
+            ext = cr.text_extents(anim.label)
+            ty = dy + (dh + ext.height) / 2.0
+            cr.move_to(cursor_x, ty)
+            cr.show_text(anim.label)
 
     cr.restore()
 
@@ -2756,6 +4355,189 @@ def wait_for_graphical_display(Gdk, Gtk, timeout_sec=10.0, interval_sec=0.2):
         time.sleep(interval_sec)
 
 
+DBUSMENU_IFACE = "com.canonical.dbusmenu"
+TRAY_MENU_GAP = 4
+TRAY_MENU_PAD = 4
+TRAY_MENU_TIMEOUT_MS = 1500
+
+
+def dbusmenu_label_text(label):
+    """Strip dbusmenu mnemonic underscores ("_Open" -> "Open", "__" -> "_")."""
+    text = str(label or "")
+    out = []
+    i = 0
+    while i < len(text):
+        if text[i] == "_":
+            if i + 1 < len(text) and text[i + 1] == "_":
+                out.append("_")
+                i += 2
+                continue
+            i += 1
+            continue
+        out.append(text[i])
+        i += 1
+    return "".join(out)
+
+
+def _dbusmenu_plain(value):
+    unpack = getattr(value, "unpack", None)
+    if callable(unpack):
+        try:
+            return _dbusmenu_plain(unpack())
+        except Exception:
+            return value
+    if isinstance(value, dict):
+        return {str(k): _dbusmenu_plain(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_dbusmenu_plain(v) for v in value]
+    return value
+
+
+def parse_dbusmenu_layout(layout):
+    """Turn a com.canonical.dbusmenu GetLayout node (id, props, children) into a dict tree.
+
+    Accepts plain tuples/lists or GLib.Variant values. Invisible items are dropped.
+    """
+    node = _dbusmenu_plain(layout)
+    if not isinstance(node, (list, tuple)) or len(node) < 1:
+        return None
+    try:
+        item_id = int(node[0])
+    except (TypeError, ValueError):
+        return None
+    props = node[1] if len(node) > 1 and isinstance(node[1], dict) else {}
+    raw_children = node[2] if len(node) > 2 and isinstance(node[2], (list, tuple)) else []
+    children = []
+    for child in raw_children:
+        parsed = parse_dbusmenu_layout(child)
+        if parsed is not None and parsed["visible"]:
+            children.append(parsed)
+    icon_data = props.get("icon-data") or b""
+    if isinstance(icon_data, (list, tuple)):
+        try:
+            icon_data = bytes(int(b) & 0xFF for b in icon_data)
+        except (TypeError, ValueError):
+            icon_data = b""
+    elif not isinstance(icon_data, (bytes, bytearray)):
+        icon_data = b""
+    try:
+        toggle_state = int(props.get("toggle-state", 0) or 0)
+    except (TypeError, ValueError):
+        toggle_state = 0
+    item_type = str(props.get("type", "standard") or "standard")
+    return {
+        "id": item_id,
+        "label": dbusmenu_label_text(props.get("label", "")),
+        "enabled": bool(props.get("enabled", True)),
+        "visible": bool(props.get("visible", True)),
+        "separator": item_type == "separator",
+        "toggle_type": str(props.get("toggle-type", "") or ""),
+        "toggle_state": toggle_state,
+        "submenu": str(props.get("children-display", "") or "") == "submenu" or bool(children),
+        "icon_name": str(props.get("icon-name", "") or ""),
+        "icon_data": bytes(icon_data),
+        "children": children,
+    }
+
+
+def dbusmenu_has_entries(node):
+    """True when a parsed layout has at least one visible child to show."""
+    return bool(node and node.get("children"))
+
+
+def _monitor_tuple(monitor_geom):
+    if monitor_geom is None:
+        return 0, 0, 1920, 1080
+    if isinstance(monitor_geom, dict):
+        return (
+            int(monitor_geom.get("x", 0)),
+            int(monitor_geom.get("y", 0)),
+            int(monitor_geom.get("width", 1920)),
+            int(monitor_geom.get("height", 1080)),
+        )
+    return tuple(int(v) for v in monitor_geom)
+
+
+def compute_tray_menu_placement(
+    item_rect,
+    menu_w,
+    menu_h,
+    monitor_geom=None,
+    bar_height=BAR_HEIGHT,
+    bar_edge="bottom",
+    gap=TRAY_MENU_GAP,
+    pad=TRAY_MENU_PAD,
+):
+    """Place a tray context menu just outside the bar, aligned with the clicked tray icon.
+
+    Returns layer-shell margins from the monitor's left edge and from the bar's edge, the
+    equivalent screen rectangle, and the height the menu may use before it has to scroll.
+    """
+    mx, my, mw, mh = _monitor_tuple(monitor_geom)
+    ix, _iy, _iw, _ih = (int(v) for v in item_rect)
+    menu_w = max(1, int(menu_w))
+    menu_h = max(1, int(menu_h))
+    bh = max(0, int(bar_height))
+    edge = "top" if bar_edge == "top" else "bottom"
+
+    min_left = mx + pad
+    max_left = mx + mw - pad - menu_w
+    left = min_left if max_left < min_left else min(max(ix, min_left), max_left)
+
+    available = max(1, mh - bh - gap - pad)
+    height = min(menu_h, available)
+    if edge == "bottom":
+        margin_bar = bh + gap
+        top = my + mh - margin_bar - height
+    else:
+        margin_bar = bh + gap
+        top = my + margin_bar
+    return {
+        "bar_edge": edge,
+        "margin_left": int(left - mx),
+        "margin_bar": int(margin_bar),
+        "x": int(left),
+        "y": int(top),
+        "width": int(menu_w),
+        "height": int(height),
+        "max_height": int(available),
+    }
+
+
+def compute_tray_submenu_placement(parent_rect, row_y, menu_w, menu_h, monitor_geom=None,
+                                   pad=TRAY_MENU_PAD):
+    """Place a submenu beside its parent menu, level with the row that opened it.
+
+    Opens to the right of the parent, or to its left when there is no room on the right.
+    """
+    mx, my, mw, mh = _monitor_tuple(monitor_geom)
+    px, _py, pw, _ph = (int(v) for v in parent_rect)
+    menu_w = max(1, int(menu_w))
+    menu_h = max(1, int(menu_h))
+    x = px + pw
+    side = "right"
+    if x + menu_w > mx + mw - pad:
+        x = px - menu_w
+        side = "left"
+    x = min(max(x, mx + pad), max(mx + pad, mx + mw - pad - menu_w))
+    available = max(1, mh - 2 * pad)
+    height = min(menu_h, available)
+    y = int(row_y)
+    if y + height > my + mh - pad:
+        y = my + mh - pad - height
+    y = max(y, my + pad)
+    return {
+        "side": side,
+        "margin_left": int(x - mx),
+        "margin_top": int(y - my),
+        "x": int(x),
+        "y": int(y),
+        "width": int(menu_w),
+        "height": int(height),
+        "max_height": int(available),
+    }
+
+
 def run_bar_daemon():
     """Run the native GTK3 + gtk-layer-shell bar across all connected monitors."""
     install_early_signal_guards()
@@ -2766,12 +4548,6 @@ def run_bar_daemon():
     gi.require_version("GdkPixbuf", "2.0")
     gi.require_version("GtkLayerShell", "0.1")
     from gi.repository import Gdk, GdkPixbuf, Gio, GLib, Gtk, GtkLayerShell
-
-    try:
-        gi.require_version("DbusmenuGtk3", "0.4")
-        from gi.repository import DbusmenuGtk3
-    except (ValueError, ImportError):
-        DbusmenuGtk3 = None
 
     display = wait_for_graphical_display(Gdk, Gtk)
     if display is None:
@@ -2788,6 +4564,43 @@ def run_bar_daemon():
     os.makedirs(bar_runtime_dir(), exist_ok=True)
     _atomic_write_text(pid_file_path(), f"{os.getpid()}\n")
 
+    class TitleClip(Gtk.ScrolledWindow):
+        """Clips the active title label to the animated card width without ellipsizing (#494)."""
+
+        def __init__(self):
+            super().__init__()
+            self.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.NEVER)
+            self.set_shadow_type(Gtk.ShadowType.NONE)
+            self.set_propagate_natural_width(True)
+            self.set_propagate_natural_height(True)
+
+        def do_get_preferred_width(self):
+            _minimum, natural = Gtk.ScrolledWindow.do_get_preferred_width(self)
+            return 0, natural
+
+        def do_get_preferred_width_for_height(self, height):
+            _minimum, natural = Gtk.ScrolledWindow.do_get_preferred_width_for_height(self, height)
+            return 0, natural
+
+    class TitlePillBox(Gtk.Box):
+        """Active window title card whose width is driven while it expands or contracts (#494)."""
+
+        def __init__(self):
+            super().__init__(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
+            self.anim_width = None
+
+        def do_get_preferred_width(self):
+            minimum, natural = Gtk.Box.do_get_preferred_width(self)
+            if self.anim_width is None:
+                # Report the natural width as the minimum too, like the plain label did
+                # before it sat in a clip container whose minimum is small (#494).
+                return natural, natural
+            width = max(0, int(round(self.anim_width)))
+            return width, width
+
+        def do_get_preferred_width_for_height(self, height):
+            return self.do_get_preferred_width()
+
     class PillFrame(Gtk.EventBox):
         """One edge-anchored pill rendered with Cairo superellipse borders."""
 
@@ -2801,60 +4614,15 @@ def run_bar_daemon():
             self.inner = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
             self.inner.get_style_context().add_class("demiarch-pill-content")
             base = self._base_margins()
-            self._oled_state = compute_oled_margins(
-                0,
-                0,
-                enabled=False,
-                base_start=base["start"],
-                base_end=base["end"],
-                base_top=base["top"],
-                base_bottom=base["bottom"],
-            )
-            self.inner.set_margin_start(self._oled_state["margin_start"])
-            self.inner.set_margin_end(self._oled_state["margin_end"])
-            self.inner.set_margin_top(self._oled_state["margin_top"])
-            self.inner.set_margin_bottom(self._oled_state["margin_bottom"])
+            self.inner.set_margin_start(base["start"])
+            self.inner.set_margin_end(base["end"])
+            self.inner.set_margin_top(base["top"])
+            self.inner.set_margin_bottom(base["bottom"])
             self.add(self.inner)
             self.connect("draw", self._on_draw)
 
         def _base_margins(self):
-            cfg = self.app.cfg
-            return compute_pill_base_margins(
-                self.edge,
-                self.slot,
-                edge_flush=bool(cfg.get("edge_flush", True)),
-                border_w=cfg.get("border_size", BORDER_SIZE),
-                outer_ring=bool(cfg.get("outer_border_ring", True)),
-                outer_ring_size=outer_ring_width(cfg),
-            )
-
-        def apply_oled_shift(self, dx, dy):
-            if self.edge == "bottom" and self.slot == "center":
-                return False
-            oled_cfg = self.app.cfg.get("oled") or {}
-            base = self._base_margins()
-            state = compute_oled_margins(
-                dx,
-                dy,
-                enabled=bool(oled_cfg.get("enabled", False)),
-                amplitude_px=int(oled_cfg.get("amplitude_px", 7)),
-                padding_budget_px=int(oled_cfg.get("padding_budget_px", 8)),
-                base_start=base["start"],
-                base_end=base["end"],
-                base_top=base["top"],
-                base_bottom=base["bottom"],
-                max_h_budget=6,
-                max_v_budget=2,
-            )
-            if state == self._oled_state:
-                return False
-            self._oled_state = state
-            self.inner.set_margin_start(state["margin_start"])
-            self.inner.set_margin_end(state["margin_end"])
-            self.inner.set_margin_top(state["margin_top"])
-            self.inner.set_margin_bottom(state["margin_bottom"])
-            self.queue_draw()
-            return True
+            return pill_content_margins(self.edge, self.slot, self.app.cfg)
 
         def _on_draw(self, widget, cr):
             alloc = widget.get_allocation()
@@ -2920,35 +4688,11 @@ def run_bar_daemon():
             self.set_margin_start(2)
             self.set_margin_end(2)
             self.inner = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
-            self._oled_state = compute_oled_margins(0, 0, enabled=False, base_h=0, base_v=0)
             super().pack_start(self.inner, False, False, 0)
             self.connect("draw", self._on_draw)
 
         def pack_item(self, child):
             self.inner.pack_start(child, False, False, 0)
-
-        def apply_oled_shift(self, dx, dy):
-            oled_cfg = self.app.cfg.get("oled") or {}
-            state = compute_oled_margins(
-                dx,
-                dy,
-                enabled=bool(oled_cfg.get("enabled", False)),
-                amplitude_px=int(oled_cfg.get("amplitude_px", 7)),
-                padding_budget_px=int(oled_cfg.get("padding_budget_px", 8)),
-                base_h=0,
-                base_v=0,
-                max_h_budget=3,
-                max_v_budget=1,
-            )
-            if state == self._oled_state:
-                return False
-            self._oled_state = state
-            self.inner.set_margin_start(state["margin_start"])
-            self.inner.set_margin_end(state["margin_end"])
-            self.inner.set_margin_top(state["margin_top"])
-            self.inner.set_margin_bottom(state["margin_bottom"])
-            self.queue_draw()
-            return True
 
         def _on_draw(self, widget, cr):
             alloc = widget.get_allocation()
@@ -2978,6 +4722,7 @@ def run_bar_daemon():
                 outer_ring=bool(cfg.get("outer_border_ring", True)),
                 outer_ring_size=outer_ring_width(cfg),
             )
+            drag_hover = self.get_style_context().has_class("drag-hover")
             _draw_superellipse_pill(
                 cr,
                 px,
@@ -2989,7 +4734,7 @@ def run_bar_daemon():
                 cfg,
                 self.app.palette,
                 self.app.border_angle_deg,
-                active=self.active,
+                active=(self.active or drag_hover),
             )
             return False
 
@@ -3002,10 +4747,20 @@ def run_bar_daemon():
             self.conn = None
             self._own_id = 0
             self._active_menu = None
+            self._active_backdrop = None
+            self._active_menu_info = None
+            self._active_anchor = None
+            self._menu_monitor_geom = None
+            self._pending_menu = None
+            self._menu_generation = 0
+            self._layout_sub_id = 0
             self._reg_id = 0
             self._host_name = f"org.kde.StatusNotifierHost-{os.getpid()}"
             self._sub_ids = []
             self._item_sub_ids = {}
+            # Loaded before owning the watcher name: acquisition can run synchronously
+            # and must not rewrite the cache before cached items are recovered (#544).
+            self._pending_cache = load_sni_tray_cache()
             self.start()
 
         def start(self):
@@ -3045,6 +4800,202 @@ def run_bar_daemon():
                 self._on_watcher_get_property,
                 None,
             )
+            self._recover_existing_items(conn)
+
+        def _recover_existing_items(self, conn):
+            """Re-discover tray items that were running before this bar started (#544)."""
+            self._emit_host_registered(conn)
+            try:
+                conn.call(
+                    "org.freedesktop.DBus",
+                    "/org/freedesktop/DBus",
+                    "org.freedesktop.DBus",
+                    "ListNames",
+                    None,
+                    GLib.VariantType("(as)"),
+                    Gio.DBusCallFlags.NONE,
+                    2000,
+                    None,
+                    self._on_list_names,
+                )
+            except GLib.Error:
+                pass
+            for bus_name, object_path in list(self._pending_cache):
+                self._probe_cached_item(conn, bus_name, object_path)
+
+        def _emit_host_registered(self, conn):
+            try:
+                conn.emit_signal(
+                    None,
+                    SNI_WATCHER_OBJ_PATH,
+                    SNI_WATCHER_BUS_NAME,
+                    "StatusNotifierHostRegistered",
+                    None,
+                )
+            except GLib.Error:
+                pass
+
+        def _on_list_names(self, conn, result):
+            try:
+                names = conn.call_finish(result).unpack()[0]
+            except GLib.Error:
+                return
+            for name in names or ():
+                if not isinstance(name, str) or not name.startswith(SNI_ITEM_NAME_PREFIX):
+                    continue
+                key = f"{name}/StatusNotifierItem"
+                if key in self.state.items:
+                    continue
+                self._probe_sni_item(conn, name, "/StatusNotifierItem", cached=False)
+
+        def _probe_cached_item(self, conn, bus_name, object_path):
+            def _on_owner(c, result):
+                alive = False
+                try:
+                    alive = bool(c.call_finish(result).unpack()[0])
+                except GLib.Error:
+                    alive = False
+                if not alive:
+                    self._drop_pending_cache(bus_name, object_path)
+                    return
+                self._probe_sni_item(c, bus_name, object_path, cached=True)
+
+            try:
+                conn.call(
+                    "org.freedesktop.DBus",
+                    "/org/freedesktop/DBus",
+                    "org.freedesktop.DBus",
+                    "NameHasOwner",
+                    GLib.Variant("(s)", (bus_name,)),
+                    GLib.VariantType("(b)"),
+                    Gio.DBusCallFlags.NONE,
+                    2000,
+                    None,
+                    _on_owner,
+                )
+            except GLib.Error:
+                self._drop_pending_cache(bus_name, object_path)
+
+        def _probe_sni_item(self, conn, bus_name, object_path, cached):
+            def _on_props(c, result):
+                try:
+                    props = c.call_finish(result).unpack()[0]
+                except GLib.Error:
+                    if cached:
+                        self._drop_pending_cache(bus_name, object_path)
+                    return
+                if not isinstance(props, dict):
+                    if cached:
+                        self._drop_pending_cache(bus_name, object_path)
+                    return
+                item_id = str(props.get("Id") or "")
+                self._resolve_owner_and_add(c, bus_name, object_path, item_id, cached)
+
+            try:
+                conn.call(
+                    bus_name,
+                    object_path,
+                    "org.freedesktop.DBus.Properties",
+                    "GetAll",
+                    GLib.Variant("(s)", ("org.kde.StatusNotifierItem",)),
+                    GLib.VariantType("(a{sv})"),
+                    Gio.DBusCallFlags.NONE,
+                    1500,
+                    None,
+                    _on_props,
+                )
+            except GLib.Error:
+                if cached:
+                    self._drop_pending_cache(bus_name, object_path)
+
+        def _resolve_owner_and_add(self, conn, bus_name, object_path, item_id, cached):
+            def _finish(owner):
+                if not owner:
+                    if cached:
+                        self._drop_pending_cache(bus_name, object_path)
+                    return
+                if not self._recovered_duplicate(bus_name, object_path, owner, item_id):
+                    if object_path == "/StatusNotifierItem":
+                        raw = bus_name
+                    else:
+                        raw = f"{bus_name}{object_path}"
+                    self._add_item(raw, owner)
+                    info = self.state.items.get(f"{bus_name}{object_path}")
+                    if info is not None:
+                        info["owner"] = owner
+                        stored = self.app.sni_items.get(info["key"])
+                        if stored is not None:
+                            stored["owner"] = owner
+                if cached:
+                    self._drop_pending_cache(bus_name, object_path, persist=False)
+                    self._persist_sni_cache()
+
+            if bus_name.startswith(":"):
+                _finish(bus_name)
+                return
+
+            def _on_name_owner(c, result):
+                owner = None
+                try:
+                    owner = c.call_finish(result).unpack()[0]
+                except GLib.Error:
+                    owner = None
+                _finish(owner)
+
+            try:
+                conn.call(
+                    "org.freedesktop.DBus",
+                    "/org/freedesktop/DBus",
+                    "org.freedesktop.DBus",
+                    "GetNameOwner",
+                    GLib.Variant("(s)", (bus_name,)),
+                    GLib.VariantType("(s)"),
+                    Gio.DBusCallFlags.NONE,
+                    2000,
+                    None,
+                    _on_name_owner,
+                )
+            except GLib.Error:
+                _finish(None)
+
+        def _recovered_duplicate(self, bus_name, object_path, owner, item_id):
+            key = f"{bus_name}{object_path}"
+            if key in self.state.items:
+                return True
+            for info in self.state.items.values():
+                existing_owner = info.get("owner") or info.get("sender") or ""
+                same_owner = bool(owner) and (
+                    existing_owner == owner or info.get("service") == owner
+                )
+                if not same_owner:
+                    continue
+                if info.get("path") == object_path:
+                    return True
+                existing_id = str(info.get("id") or "")
+                if item_id and existing_id and existing_id == item_id:
+                    return True
+            return False
+
+        def _drop_pending_cache(self, bus_name, object_path, persist=True):
+            pair = (bus_name, object_path)
+            if pair in self._pending_cache:
+                self._pending_cache = [p for p in self._pending_cache if p != pair]
+            if persist:
+                self._persist_sni_cache()
+
+        def _persist_sni_cache(self):
+            pairs = []
+            seen = set()
+            for info in self.state.items.values():
+                pair = (info.get("service"), info.get("path"))
+                if pair[0] and pair[1] and pair not in seen:
+                    seen.add(pair)
+                    pairs.append(pair)
+            for pair in self._pending_cache:
+                if pair not in seen:
+                    seen.add(pair)
+                    pairs.append(pair)
+            save_sni_tray_cache(pairs)
 
         def _on_watcher_lost(self, conn, _name):
             # Another StatusNotifierWatcher owns the name; attach as a host client.
@@ -3138,10 +5089,14 @@ def run_bar_daemon():
             if new_owner:
                 return
             removed = self.state.remove_by_owner(name)
+            for key, info in list(self.state.items.items()):
+                if info.get("owner") == name:
+                    removed.append(self.state.items.pop(key))
             for item in removed:
                 self._cleanup_item_subs(item["key"])
                 self.app.sni_items.pop(item["key"], None)
             if removed:
+                self._persist_sni_cache()
                 GLib.idle_add(self.app._rebuild_tray)
 
         def _cleanup_item_subs(self, key):
@@ -3182,6 +5137,7 @@ def run_bar_daemon():
                     )
                 )
             self._item_sub_ids[key] = subs
+            self._persist_sni_cache()
             self._fetch_item_props(key)
 
         def _remove_item(self, key):
@@ -3200,6 +5156,7 @@ def run_bar_daemon():
                         )
                     except GLib.Error:
                         pass
+                self._persist_sni_cache()
                 GLib.idle_add(self.app._rebuild_tray)
 
         def _fetch_item_props(self, key):
@@ -3229,6 +5186,7 @@ def run_bar_daemon():
                     cur["tooltip"] = str(tt[2] or tt[3] if len(tt) > 3 else tt[2] or cur["title"])
                 else:
                     cur["tooltip"] = cur["title"]
+                self._dedupe_tray_items()
                 self.app._rebuild_tray()
 
             self.conn.call(
@@ -3243,6 +5201,34 @@ def run_bar_daemon():
                 None,
                 _done,
             )
+
+
+        def _dedupe_tray_items(self):
+            """Drop the same app recovered under both a unique name and a well-known name."""
+            seen = []
+            drop = []
+            for key, info in list(self.state.items.items()):
+                owner = info.get("owner") or info.get("sender") or ""
+                item_id = str(info.get("id") or "")
+                path = info.get("path")
+                dup = False
+                for prev in seen:
+                    prev_owner = prev.get("owner") or prev.get("sender") or ""
+                    if not owner or owner != prev_owner:
+                        if not (owner and prev.get("service") == owner):
+                            if not (prev_owner and info.get("service") == prev_owner):
+                                continue
+                    if prev.get("path") == path or (
+                        item_id and str(prev.get("id") or "") == item_id
+                    ):
+                        dup = True
+                        break
+                if dup:
+                    drop.append(key)
+                else:
+                    seen.append(info)
+            for key in drop:
+                self._remove_item(key)
 
         def activate_item(self, info, method, x, y):
             if not self.conn:
@@ -3276,29 +5262,590 @@ def run_bar_daemon():
                 None,
             )
 
-        def popup_menu(self, info, event):
-            menu_path = info.get("menu_path") or ""
-            if DbusmenuGtk3 is not None and menu_path:
+        def popup_menu(self, info, event, widget=None):
+            """Open a tray item's context menu once its dbusmenu layout has arrived (#397).
+
+            Nothing is mapped before GetLayout returns, so the menu is never shown empty.
+            Items without a dbusmenu, or whose layout is empty or fails, fall back to the
+            StatusNotifierItem ContextMenu call.
+            """
+            self.close_tray_menu()
+            x_root = int(getattr(event, "x_root", 0) or 0)
+            y_root = int(getattr(event, "y_root", 0) or 0)
+            menu_path = str(info.get("menu_path") or "")
+            # "/" is the D-Bus null object path some items report when they have no dbusmenu.
+            if not self.conn or not menu_path or menu_path == "/":
+                self.activate_item(info, "ContextMenu", x_root, y_root)
+                return True
+            anchor = self._tray_anchor(widget, x_root, y_root)
+            self._menu_generation += 1
+            generation = self._menu_generation
+            self._pending_menu = {
+                "generation": generation,
+                "info": dict(info),
+                "menu_path": menu_path,
+                "anchor": anchor,
+                "x_root": x_root,
+                "y_root": y_root,
+            }
+            service = info["service"]
+
+            def _after_about_to_show(conn, result):
                 try:
-                    menu = DbusmenuGtk3.Menu.new(info["service"], menu_path)
-                    # Keep a reference so PyGObject does not collect the menu while it is open.
-                    self._active_menu = menu
-                    menu.show_all()
-                    menu.popup_at_pointer(event)
-                    return True
+                    conn.call_finish(result)
+                except GLib.Error:
+                    pass
+                if self._pending_is(generation):
+                    self._request_layout(generation, service, menu_path)
+
+            # Apps that build their menu on demand refresh it in AboutToShow.
+            self.conn.call(
+                service,
+                menu_path,
+                DBUSMENU_IFACE,
+                "AboutToShow",
+                GLib.Variant("(i)", (0,)),
+                GLib.VariantType("(b)"),
+                Gio.DBusCallFlags.NONE,
+                TRAY_MENU_TIMEOUT_MS,
+                None,
+                _after_about_to_show,
+            )
+            return True
+
+        def _pending_is(self, generation):
+            pending = self._pending_menu
+            return pending is not None and pending["generation"] == generation
+
+        def _request_layout(self, generation, service, menu_path):
+            def _on_layout(conn, result):
+                pending = self._pending_menu
+                if pending is None or pending["generation"] != generation:
+                    return
+                node = None
+                try:
+                    res = conn.call_finish(result)
+                    node = parse_dbusmenu_layout(res.unpack()[1])
+                except GLib.Error:
+                    node = None
+                self._pending_menu = None
+                if not dbusmenu_has_entries(node):
+                    self.activate_item(
+                        pending["info"], "ContextMenu", pending["x_root"], pending["y_root"]
+                    )
+                    return
+                self._show_tray_menu(pending, node)
+
+            self.conn.call(
+                service,
+                menu_path,
+                DBUSMENU_IFACE,
+                "GetLayout",
+                GLib.Variant("(iias)", (0, -1, [])),
+                GLib.VariantType("(u(ia{sv}av))"),
+                Gio.DBusCallFlags.NONE,
+                TRAY_MENU_TIMEOUT_MS,
+                None,
+                _on_layout,
+            )
+
+        def _about_to_show(self, item_id):
+            menu = self._active_menu_info
+            if not self.conn or not menu:
+                return
+            self.conn.call(
+                menu["service"],
+                menu["menu_path"],
+                DBUSMENU_IFACE,
+                "AboutToShow",
+                GLib.Variant("(i)", (int(item_id),)),
+                GLib.VariantType("(b)"),
+                Gio.DBusCallFlags.NONE,
+                TRAY_MENU_TIMEOUT_MS,
+                None,
+                None,
+            )
+
+        def _menu_event(self, item_id, event_id):
+            menu = self._active_menu_info
+            if not self.conn or not menu:
+                return
+            self.conn.call(
+                menu["service"],
+                menu["menu_path"],
+                DBUSMENU_IFACE,
+                "Event",
+                GLib.Variant(
+                    "(isvu)",
+                    (int(item_id), str(event_id), GLib.Variant("i", 0), int(time.time())),
+                ),
+                None,
+                Gio.DBusCallFlags.NONE,
+                TRAY_MENU_TIMEOUT_MS,
+                None,
+                None,
+            )
+
+        def _tray_anchor(self, widget, x_root, y_root):
+            """Screen rectangle of the clicked tray icon, its monitor, and the bar edge."""
+            anchor = {
+                "item_rect": (int(x_root), int(y_root), 1, 1),
+                "monitor_geom": (0, 0, 1920, 1080),
+                "monitor": None,
+                "bar_edge": "bottom",
+                "bar_height": int(self.app.cfg.get("bar_height", BAR_HEIGHT)),
+            }
+            if widget is None:
+                return anchor
+            win = widget.get_toplevel()
+            if win is None or not isinstance(win, Gtk.Window):
+                return anchor
+            coords = widget.translate_coordinates(win, 0, 0)
+            alloc = widget.get_allocation()
+            mon = getattr(win, "_monitor", None)
+            anchor["monitor"] = mon
+            anchor["bar_edge"] = getattr(win, "_edge", "bottom") or "bottom"
+            if mon is not None and hasattr(mon, "get_geometry"):
+                geo = mon.get_geometry()
+                anchor["monitor_geom"] = (geo.x, geo.y, geo.width, geo.height)
+            if coords is not None and alloc.width > 0 and alloc.height > 0:
+                win_h = win.get_allocation().height
+                if win_h <= 1:
+                    win_h = anchor["bar_height"]
+                ox, oy = bar_pill_screen_origin(
+                    anchor["bar_edge"], anchor["monitor_geom"], win_h
+                )
+                anchor["item_rect"] = (
+                    int(ox + coords[0]),
+                    int(oy + coords[1]),
+                    int(alloc.width),
+                    int(alloc.height),
+                )
+            return anchor
+
+        def _show_tray_menu(self, pending, node):
+            anchor = pending["anchor"]
+            self._active_menu_info = {
+                "service": pending["info"]["service"],
+                "menu_path": pending["menu_path"],
+            }
+            self._menu_monitor_geom = anchor["monitor_geom"]
+            self._active_anchor = anchor
+            backdrop = TrayMenuBackdrop(self, anchor["monitor"])
+            menu = TrayMenuWindow(self, node["children"], anchor["monitor"], keyboard=True)
+            # Keep references so PyGObject does not collect the windows while they are open.
+            self._active_backdrop = backdrop
+            self._active_menu = menu
+            backdrop.show_all()
+            menu.realize()
+            menu.place_root(
+                anchor["item_rect"],
+                anchor["monitor_geom"],
+                anchor["bar_height"],
+                anchor["bar_edge"],
+            )
+            menu.show_all()
+            menu.present()
+            self._layout_sub_id = self.conn.signal_subscribe(
+                pending["info"]["service"],
+                DBUSMENU_IFACE,
+                "LayoutUpdated",
+                pending["menu_path"],
+                None,
+                Gio.DBusSignalFlags.NONE,
+                self._on_layout_updated,
+            )
+
+        def _on_layout_updated(self, _conn, _sender, _path, _iface, _sig, _params):
+            menu = self._active_menu
+            info = self._active_menu_info
+            if menu is None or not info or not self.conn:
+                return
+
+            def _refreshed(conn, result):
+                if self._active_menu is not menu:
+                    return
+                try:
+                    node = parse_dbusmenu_layout(conn.call_finish(result).unpack()[1])
+                except GLib.Error:
+                    return
+                if not dbusmenu_has_entries(node):
+                    return
+                menu.close_submenu()
+                menu.build(node["children"])
+                anchor = self._active_anchor
+                if anchor is not None:
+                    menu.place_root(
+                        anchor["item_rect"],
+                        anchor["monitor_geom"],
+                        anchor["bar_height"],
+                        anchor["bar_edge"],
+                    )
+
+            self.conn.call(
+                info["service"],
+                info["menu_path"],
+                DBUSMENU_IFACE,
+                "GetLayout",
+                GLib.Variant("(iias)", (0, -1, [])),
+                GLib.VariantType("(u(ia{sv}av))"),
+                Gio.DBusCallFlags.NONE,
+                TRAY_MENU_TIMEOUT_MS,
+                None,
+                _refreshed,
+            )
+
+        def close_tray_menu(self):
+            self._pending_menu = None
+            self._menu_generation += 1
+            if self._layout_sub_id and self.conn:
+                try:
+                    self.conn.signal_unsubscribe(self._layout_sub_id)
+                except GLib.Error:
+                    pass
+            self._layout_sub_id = 0
+            menu = self._active_menu
+            self._active_menu = None
+            if menu is not None:
+                menu.close_submenu()
+                menu.destroy()
+            backdrop = self._active_backdrop
+            self._active_backdrop = None
+            if backdrop is not None:
+                backdrop.destroy()
+            self._active_menu_info = None
+            self._active_anchor = None
+
+    class TrayMenuWindow(Gtk.Window):
+        """One level of a tray context menu, shown as its own layer-shell surface (#397).
+
+        A GTK3 Gtk.Menu is an xdg_popup of the 44px bar surface; on Wayland that popup is
+        constrained to the bar and shows up as a tiny clipped box. A separate layer-shell
+        window is placed by the compositor relative to the monitor, so it opens at full
+        size just outside the bar, like the native demiArch menus.
+        """
+
+        def __init__(self, host, entries, monitor, keyboard=True):
+            super().__init__(type=Gtk.WindowType.TOPLEVEL)
+            self.host = host
+            self.entries = list(entries)
+            self.monitor = monitor
+            self.rows = []
+            self.submenu = None
+            self.submenu_row = None
+            self.placement = None
+            self.set_decorated(False)
+            self.set_resizable(False)
+            self.set_skip_taskbar_hint(True)
+            self.set_app_paintable(True)
+            visual = self.get_screen().get_rgba_visual()
+            if visual:
+                self.set_visual(visual)
+            self.get_style_context().add_class("demiarch-tray-menu-window")
+            self.use_layer_shell = False
+            try:
+                if GtkLayerShell.is_supported():
+                    GtkLayerShell.init_for_window(self)
+                    GtkLayerShell.set_namespace(self, "demiarch-tray-menu")
+                    GtkLayerShell.set_layer(self, GtkLayerShell.Layer.OVERLAY)
+                    GtkLayerShell.set_exclusive_zone(self, -1)
+                    GtkLayerShell.set_keyboard_mode(
+                        self,
+                        GtkLayerShell.KeyboardMode.EXCLUSIVE
+                        if keyboard
+                        else GtkLayerShell.KeyboardMode.NONE,
+                    )
+                    if monitor is not None:
+                        GtkLayerShell.set_monitor(self, monitor)
+                    GtkLayerShell.set_anchor(self, GtkLayerShell.Edge.LEFT, True)
+                    self.use_layer_shell = True
+            except Exception:
+                self.use_layer_shell = False
+            if not self.use_layer_shell:
+                self.set_type_hint(Gdk.WindowTypeHint.POPUP_MENU)
+
+            frame = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+            frame.get_style_context().add_class("demiarch-tray-menu")
+            self.scroll = Gtk.ScrolledWindow()
+            self.scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+            self.scroll.set_propagate_natural_width(True)
+            self.scroll.set_propagate_natural_height(True)
+            self.list_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+            self.scroll.add(self.list_box)
+            frame.pack_start(self.scroll, True, True, 0)
+            self.add(frame)
+            self.build(self.entries)
+            self.connect("key-press-event", self._on_key_press)
+
+        def build(self, entries):
+            self.entries = list(entries)
+            for child in list(self.list_box.get_children()):
+                self.list_box.remove(child)
+            self.rows = []
+            for entry in self.entries:
+                if entry["separator"]:
+                    sep = Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL)
+                    self.list_box.pack_start(sep, False, False, 0)
+                    continue
+                row = self._build_row(entry)
+                self.list_box.pack_start(row, False, False, 0)
+                self.rows.append(row)
+            self.list_box.show_all()
+
+        def _indicator(self, entry):
+            kind = entry["toggle_type"]
+            if kind == "checkmark":
+                return "\u2713" if entry["toggle_state"] == 1 else ""
+            if kind == "radio":
+                return "\u25cf" if entry["toggle_state"] == 1 else ""
+            return ""
+
+        def _icon(self, entry):
+            data = entry.get("icon_data") or b""
+            if data:
+                try:
+                    loader = GdkPixbuf.PixbufLoader()
+                    loader.write(data)
+                    loader.close()
+                    pb = loader.get_pixbuf()
+                    if pb is not None:
+                        if pb.get_width() != 16 or pb.get_height() != 16:
+                            pb = pb.scale_simple(16, 16, GdkPixbuf.InterpType.BILINEAR)
+                        return Gtk.Image.new_from_pixbuf(pb)
                 except Exception:
                     pass
-            self.activate_item(info, "ContextMenu", event.x_root, event.y_root)
+            name = entry.get("icon_name") or ""
+            if name:
+                return Gtk.Image.new_from_icon_name(name, Gtk.IconSize.MENU)
+            return None
+
+        def _build_row(self, entry):
+            btn = Gtk.Button()
+            btn.set_relief(Gtk.ReliefStyle.NONE)
+            btn.get_style_context().add_class("demiarch-tray-menu-item")
+            btn.set_sensitive(bool(entry["enabled"]))
+            box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            has_toggles = any(e["toggle_type"] in ("checkmark", "radio") for e in self.entries)
+            if has_toggles:
+                mark = Gtk.Label(label=self._indicator(entry))
+                mark.set_xalign(0.5)
+                mark.get_style_context().add_class("demiarch-tray-menu-indicator")
+                box.pack_start(mark, False, False, 0)
+            icon = self._icon(entry)
+            if icon is not None:
+                box.pack_start(icon, False, False, 0)
+            label = Gtk.Label(label=entry["label"])
+            label.set_xalign(0.0)
+            box.pack_start(label, True, True, 0)
+            if entry["submenu"]:
+                arrow = Gtk.Label(label="\u203a")
+                box.pack_end(arrow, False, False, 0)
+            btn.add(box)
+            btn._entry = entry
+            btn.connect("clicked", self._on_row_clicked, entry)
+            btn.connect("enter-notify-event", self._on_row_enter, entry)
+            btn.show_all()
+            return btn
+
+        def natural_size(self):
+            _min, nat = self.get_preferred_size()
+            return max(1, nat.width), max(1, nat.height)
+
+        def limit_height(self, max_height):
+            _min, nat = self.scroll.get_preferred_size()
+            if nat.height > max_height:
+                self.scroll.set_max_content_height(int(max_height))
+                self.scroll.set_propagate_natural_height(True)
+            else:
+                self.scroll.set_max_content_height(-1)
+
+        def place_root(self, item_rect, monitor_geom, bar_height, bar_edge):
+            probe = compute_tray_menu_placement(
+                item_rect, 1, 1, monitor_geom, bar_height=bar_height, bar_edge=bar_edge
+            )
+            self.limit_height(probe["max_height"])
+            w, h = self.natural_size()
+            place = compute_tray_menu_placement(
+                item_rect, w, h, monitor_geom, bar_height=bar_height, bar_edge=bar_edge
+            )
+            self.placement = place
+            if self.use_layer_shell:
+                GtkLayerShell.set_margin(self, GtkLayerShell.Edge.LEFT, place["margin_left"])
+                if place["bar_edge"] == "top":
+                    GtkLayerShell.set_anchor(self, GtkLayerShell.Edge.TOP, True)
+                    GtkLayerShell.set_margin(self, GtkLayerShell.Edge.TOP, place["margin_bar"])
+                else:
+                    GtkLayerShell.set_anchor(self, GtkLayerShell.Edge.BOTTOM, True)
+                    GtkLayerShell.set_margin(self, GtkLayerShell.Edge.BOTTOM, place["margin_bar"])
+            else:
+                self.move(place["x"], place["y"])
+            return place
+
+        def place_submenu(self, parent_rect, row_y, monitor_geom):
+            probe = compute_tray_submenu_placement(parent_rect, row_y, 1, 1, monitor_geom)
+            self.limit_height(probe["max_height"])
+            w, h = self.natural_size()
+            place = compute_tray_submenu_placement(parent_rect, row_y, w, h, monitor_geom)
+            self.placement = place
+            if self.use_layer_shell:
+                GtkLayerShell.set_anchor(self, GtkLayerShell.Edge.TOP, True)
+                GtkLayerShell.set_margin(self, GtkLayerShell.Edge.LEFT, place["margin_left"])
+                GtkLayerShell.set_margin(self, GtkLayerShell.Edge.TOP, place["margin_top"])
+            else:
+                self.move(place["x"], place["y"])
+            return place
+
+        def screen_rect(self):
+            place = self.placement or {"x": 0, "y": 0}
+            w, h = self.natural_size()
+            return (place["x"], place["y"], w, h)
+
+        def close_submenu(self):
+            if self.submenu is not None:
+                sub, self.submenu = self.submenu, None
+                sub.close_submenu()
+                sub.destroy()
+            if self.submenu_row is not None:
+                self.submenu_row.get_style_context().remove_class("submenu-open")
+                self.submenu_row = None
+
+        def open_submenu(self, row, entry):
+            if self.submenu_row is row and self.submenu is not None:
+                return
+            self.close_submenu()
+            children = [c for c in entry["children"] if c["visible"]]
+            if not children:
+                return
+            sub = TrayMenuWindow(self.host, children, self.monitor, keyboard=False)
+            row_coords = row.translate_coordinates(self, 0, 0) or (0, 0)
+            row_y = self.screen_rect()[1] + row_coords[1]
+            sub.place_submenu(self.screen_rect(), row_y, self.host._menu_monitor_geom)
+            sub.show_all()
+            self.submenu = sub
+            self.submenu_row = row
+            row.get_style_context().add_class("submenu-open")
+            self.host._about_to_show(entry["id"])
+
+        def _on_row_clicked(self, row, entry):
+            if entry["submenu"]:
+                self.open_submenu(row, entry)
+                return
+            self.host._menu_event(entry["id"], "clicked")
+            self.host.close_tray_menu()
+
+        def _on_row_enter(self, row, _event, entry):
+            if entry["submenu"] and entry["enabled"]:
+                self.open_submenu(row, entry)
+            elif self.submenu is not None and self.submenu_row is not row:
+                self.close_submenu()
+            return False
+
+        def _on_key_press(self, _w, event):
+            if event.keyval == Gdk.KEY_Escape:
+                self.host.close_tray_menu()
+                return True
+            return False
+
+    class TrayMenuBackdrop(Gtk.Window):
+        """Transparent full-monitor layer surface that closes the tray menu on any click."""
+
+        def __init__(self, host, monitor):
+            super().__init__(type=Gtk.WindowType.TOPLEVEL)
+            self.host = host
+            self.set_decorated(False)
+            self.set_app_paintable(True)
+            visual = self.get_screen().get_rgba_visual()
+            if visual:
+                self.set_visual(visual)
+            self.use_layer_shell = False
+            try:
+                if GtkLayerShell.is_supported():
+                    GtkLayerShell.init_for_window(self)
+                    GtkLayerShell.set_namespace(self, "demiarch-tray-menu-backdrop")
+                    GtkLayerShell.set_layer(self, GtkLayerShell.Layer.OVERLAY)
+                    GtkLayerShell.set_exclusive_zone(self, -1)
+                    GtkLayerShell.set_keyboard_mode(self, GtkLayerShell.KeyboardMode.NONE)
+                    if monitor is not None:
+                        GtkLayerShell.set_monitor(self, monitor)
+                    for edge in (
+                        GtkLayerShell.Edge.TOP,
+                        GtkLayerShell.Edge.BOTTOM,
+                        GtkLayerShell.Edge.LEFT,
+                        GtkLayerShell.Edge.RIGHT,
+                    ):
+                        GtkLayerShell.set_anchor(self, edge, True)
+                    self.use_layer_shell = True
+            except Exception:
+                self.use_layer_shell = False
+            self.connect("draw", self._on_draw)
+            self.add_events(Gdk.EventMask.BUTTON_PRESS_MASK)
+            self.connect("button-press-event", self._on_click)
+            self.connect("key-press-event", self._on_key)
+
+        def _on_draw(self, _w, cr):
+            cr.set_source_rgba(0, 0, 0, 0)
+            cr.set_operator(1)  # cairo.OPERATOR_SOURCE
+            cr.paint()
+            return False
+
+        def _on_click(self, *_args):
+            self.host.close_tray_menu()
             return True
+
+        def _on_key(self, _w, event):
+            if event.keyval == Gdk.KEY_Escape:
+                self.host.close_tray_menu()
+                return True
+            return False
+
+    class TaskbarLabelCap(Gtk.Bin):
+        """Caps a taskbar card label at a pixel width so it ellipsizes there (#387).
+
+        Reports min(child, cap) for both minimum and natural width, so a long title never
+        asks for more than its budget while a short title keeps its natural width.
+        """
+
+        def __init__(self, child):
+            super().__init__()
+            self._cap = None
+            self.add(child)
+
+        def set_cap(self, cap):
+            cap = None if cap is None else max(1, int(math.floor(float(cap))))
+            if cap != self._cap:
+                self._cap = cap
+                self.queue_resize()
+
+        def _limit(self, minimum, natural):
+            if self._cap is None:
+                return minimum, natural
+            return min(minimum, self._cap), min(natural, self._cap)
+
+        def do_get_preferred_width(self):
+            child = self.get_child()
+            if child is None:
+                return 0, 0
+            return self._limit(*child.get_preferred_width())
+
+        def do_get_preferred_width_for_height(self, height):
+            child = self.get_child()
+            if child is None:
+                return 0, 0
+            return self._limit(*child.get_preferred_width_for_height(height))
 
     class DemiArchBarApp:
         def __init__(self):
             self.cfg = load_config(resolve_hyprland=True)
             self.palette = load_palette()
-            self.shifter = OledPixelShifter.from_config(self.cfg)
             self.hypr = HyprlandState(workspace_count=load_workspace_count())
             self.geom = TaskbarGeometryRegistry()
             self.drag = ChromeDragController()
+            self.drag_anim = HeldCardDragAnimator()
+            self._drag_anim_timer_id = 0
+            self._drag_anim_last_ts = 0.0
+            self._drag_anim_win = None
+            self._drag_meta = None
+            self._pending_ws_rebuild = False
             self.transitions_by_ws = {}
             self.border_angle_deg = 45.0
             # Single owner of initial hidden state (no bar.sh double-toggle).
@@ -3313,6 +5860,12 @@ def run_bar_daemon():
             self._preview_win = None
             self._preview_hide_id = 0
             self._pending_input_wins = set()
+            self._panel_open = False
+            self._panel_checked_at = 0.0
+            self._auto_hide_timer_id = 0
+            self._panel_worker = CoalescingBackgroundWorker(
+                read_bar_panel_open, self._apply_panel_open, GLib.idle_add
+            )
             self._anim_timer_id = 0
             self._status_worker = CoalescingBackgroundWorker(
                 self._fetch_status_modules_bg, self._apply_status_modules, GLib.idle_add
@@ -3345,8 +5898,13 @@ def run_bar_daemon():
             unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGUSR1, self._on_toggle_signal)
             unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGUSR2, self._on_reload_signal)
             unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGHUP, self._on_reload_signal)
-            unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGTERM, self._on_quit_signal)
-            unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGINT, self._on_quit_signal)
+            # SIGTERM/SIGINT exit promptly even when the main thread is blocked (#561).
+            dg = _import_demiarch_gtk()
+            if dg is not None and hasattr(dg, "install_shutdown_signals"):
+                dg.install_shutdown_signals(on_shutdown=self._on_quit_signal, quit_loop=False)
+            else:
+                unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGTERM, self._on_quit_signal)
+                unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGINT, self._on_quit_signal)
             # GLib.unix_signal_add rejects SIGRTMIN+8/9/10; use RealtimeSignalBridge + IO watch.
             self._rt_bridge.register(SIG_UPDATES, self._on_updates_signal)
             self._rt_bridge.register(SIG_MODE, self._on_mode_signal)
@@ -3401,24 +5959,28 @@ def run_bar_daemon():
                 except OSError:
                     pass
                 self._ensure_anim_timer()
+            self._sync_auto_hide_mode()
             record_last_action("hide" if self.hidden else "show")
             return GLib.SOURCE_CONTINUE
 
         def _on_reload_signal(self):
             self.cfg = load_config(resolve_hyprland=True)
             self.palette = load_palette()
-            self.shifter = OledPixelShifter.from_config(self.cfg)
             self.hypr.workspace_count = load_workspace_count()
             self._apply_css()
             top_vis, bot_vis = compute_bar_visibility(self.hidden, self.cfg)
             for top_w, bot_w in self.windows_by_monitor.pairs():
                 self._set_bar_window_visible(top_w, top_vis)
                 self._set_bar_window_visible(bot_w, bot_vis)
-            self._apply_oled_to_all()
             self._rebuild_workspaces()
             self._refresh_top_left()
+            self._refresh_pill_margins()
+            # A rebuild deferred mid-drag would otherwise leave card widths planned for the
+            # previous workspace-pill chrome.
+            self._replan_taskbar_card_widths()
             self._ensure_anim_timer()
             self._queue_redraw_all()
+            self._sync_auto_hide_mode()
             record_last_action("reload in-place")
             return GLib.SOURCE_CONTINUE
 
@@ -3435,6 +5997,7 @@ def run_bar_daemon():
             return GLib.SOURCE_CONTINUE
 
         def _on_quit_signal(self):
+            stop_swaync_watchers()
             self._rt_bridge.close()
             try:
                 os.unlink(pid_file_path())
@@ -3472,6 +6035,13 @@ def run_bar_daemon():
                 alloc = pill.get_allocation()
                 pill_allocs.append((True, coords[0], coords[1], alloc.width, alloc.height))
             rects = compute_input_rects(pill_allocs)
+            if (
+                self._auto_hide_on()
+                and getattr(win, "_autohide", None) is not None
+                and win._autohide.progress >= 0.999
+            ):
+                # Hidden auto-hide bars ignore pointer input; the edge trigger reveals them.
+                rects = []
             region = cairo.Region()
             for rx, ry, rw, rh in rects:
                 region.union(cairo.RectangleInt(rx, ry, rw, rh))
@@ -3493,7 +6063,9 @@ def run_bar_daemon():
                 GtkLayerShell.Edge.TOP if edge == "top" else GtkLayerShell.Edge.BOTTOM,
                 True,
             )
-            GtkLayerShell.set_exclusive_zone(win, int(self.cfg["bar_height"]))
+            GtkLayerShell.set_exclusive_zone(
+                win, compute_bar_exclusive_zone(self.cfg)
+            )
             win.set_decorated(False)
             win.set_app_paintable(True)
             win.get_style_context().add_class("demiarch-bar-window")
@@ -3554,14 +6126,20 @@ def run_bar_daemon():
             )
             left_pill.inner.pack_start(settings_btn, False, False, 0)
 
-            title_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
+            title_box = TitlePillBox()
             title_box.get_style_context().add_class("demiarch-grad-card")
             title_box.get_style_context().add_class("demiarch-top-left-card")
             title_box.get_style_context().add_class("demiarch-title-card")
             title_lbl = Gtk.Label(label="")
             title_lbl.set_ellipsize(3)
             title_lbl.set_max_width_chars(MAX_TITLE_LEN)
-            title_box.pack_start(title_lbl, False, False, 0)
+            # The clip keeps the label at its full width and cuts it off at the card edge
+            # while the card width animates (#494).
+            title_clip = TitleClip()
+            title_clip.add(title_lbl)
+            title_box.pack_start(title_clip, True, True, 0)
+            title_box._title_clip = title_clip
+            title_box._title_label = title_lbl
             title_box.set_no_show_all(True)
             title_box.set_visible(False)
             left_pill.inner.pack_start(title_box, False, False, 0)
@@ -3611,6 +6189,7 @@ def run_bar_daemon():
             root.set_center_widget(center_pill)
             root.pack_end(right_pill, False, False, 0)
             win.add(root)
+            self._wire_bar_pointer(win, "top")
             win._monitor = monitor
             win._pills = (left_pill, center_pill, right_pill)
             for p in win._pills:
@@ -3730,7 +6309,21 @@ def run_bar_daemon():
             root.pack_start(left_pill, False, False, 0)
             root.set_center_widget(center_pill)
             root.pack_end(right_pill, False, False, 0)
-            win.add(root)
+            overlay = Gtk.Overlay()
+            overlay.add(root)
+            drag_da = Gtk.DrawingArea()
+            drag_da.set_app_paintable(True)
+            drag_da.set_no_show_all(True)
+            drag_da.set_visible(False)
+            drag_da.connect("draw", lambda _w, cr, bw=win: self._on_drag_overlay_draw(bw, cr))
+            overlay.add_overlay(drag_da)
+            overlay.set_overlay_pass_through(drag_da, True)
+            win.add(overlay)
+            win._drag_overlay = drag_da
+            win.add_events(Gdk.EventMask.KEY_PRESS_MASK | Gdk.EventMask.FOCUS_CHANGE_MASK)
+            win.connect("key-press-event", self._on_bottom_bar_key_press)
+            win.connect("focus-out-event", self._on_bottom_bar_focus_out)
+            self._wire_bar_pointer(win, "bottom")
             win._pills = (left_pill, center_pill, right_pill)
             for p in win._pills:
                 p.connect("size-allocate", lambda _p, _a, w=win: self._schedule_input_shape(w))
@@ -3739,6 +6332,12 @@ def run_bar_daemon():
             win._card_widgets = {}
             win._new_ws_widget = None
             ws_box.connect("size-allocate", lambda *_a: GLib.idle_add(self._sync_taskbar_geometry))
+            # Re-plan card widths when the monitor/bar or the side pills change width (#387).
+            for sized in (win, left_pill, right_pill):
+                sized.connect(
+                    "size-allocate",
+                    lambda *_a, w=win: GLib.idle_add(self._on_bottom_bar_width_changed, w),
+                )
             win._widgets = {
                 "apps_btn": apps_btn,
                 "ws_box": ws_box,
@@ -3750,7 +6349,7 @@ def run_bar_daemon():
                 "bluetooth": bt_btn,
                 "notifications": notif_btn,
             }
-            root.show_all()
+            overlay.show_all()
             self._update_bottom_right_card_positions(win)
             _top_vis, bot_vis = compute_bar_visibility(self.hidden, self.cfg)
             if bot_vis:
@@ -3765,7 +6364,7 @@ def run_bar_daemon():
                         "menu",
                         "--anchor",
                         "southeast",
-                    ]
+                    ],
                 )
                 return True
             return False
@@ -3818,38 +6417,47 @@ def run_bar_daemon():
             top_w = self._build_top_bar(monitor)
             bot_w = self._build_bottom_bar(monitor)
             self.windows_by_monitor.attach(monitor, top_w, bot_w)
-            self._apply_oled_to_all()
             self._refresh_top_left()
             self._rebuild_workspaces()
             self._rebuild_tray()
+            self._sync_auto_hide_mode()
 
         def _detach_monitor(self, monitor):
+            for _mon, top_w, bot_w in list(self.windows_by_monitor.items()):
+                if _mon is monitor:
+                    for w in (top_w, bot_w):
+                        trigger = getattr(w, "_trigger", None) if w is not None else None
+                        if trigger is not None:
+                            trigger.destroy()
+                            w._trigger = None
             self.windows_by_monitor.detach(monitor)
 
         def _monitor_name(self, monitor):
             return resolve_monitor_name(monitor, self.hypr.monitors, self.hypr.focused_monitor)
+
+        def _refresh_pill_margins(self):
+            # Edge pills are built once, so their content margins must follow a changed
+            # border_size (Hyprland general:border_size or bar.json) on reload.
+            for top_w, bot_w in self.windows_by_monitor.pairs():
+                for w in (top_w, bot_w):
+                    for pill in getattr(w, "_pills", ()) or ():
+                        apply_pill_content_margins(pill, self.cfg)
+
+        def _replan_taskbar_card_widths(self):
+            """Re-plan taskbar card widths after workspace-pill padding/chrome changes (#479)."""
+            if self.drag.active and self.drag.dragging:
+                # Keep card geometry stable mid-drag; the deferred rebuild re-plans afterwards.
+                self._pending_ws_rebuild = True
+                return
+            for _top_w, bot_w in self.windows_by_monitor.pairs():
+                if bot_w is not None:
+                    self._apply_taskbar_card_widths(bot_w)
 
         def _queue_redraw_all(self):
             for top_w, bot_w in self.windows_by_monitor.pairs():
                 for w in (top_w, bot_w):
                     if w is not None and w.get_visible():
                         w.queue_draw()
-
-        def _apply_oled_to_all(self):
-            dx, dy = self.shifter.offset_for_time(time.monotonic())
-            for top_w, bot_w in self.windows_by_monitor.pairs():
-                for w in (top_w, bot_w):
-                    if w is None:
-                        continue
-                    changed = False
-                    for pill in getattr(w, "_pills", ()):
-                        if pill.apply_oled_shift(dx, dy):
-                            changed = True
-                    for ws_pill in getattr(w, "_ws_widgets", {}).values():
-                        if hasattr(ws_pill, "apply_oled_shift") and ws_pill.apply_oled_shift(dx, dy):
-                            changed = True
-                    if changed and w.get_visible():
-                        self._schedule_input_shape(w)
 
         def _refresh_clock(self):
             date_txt, time_txt = format_clock_cards()
@@ -3864,7 +6472,6 @@ def run_bar_daemon():
                     time_btn.set_label(time_txt)
                     if changed and top_w.get_visible():
                         self._schedule_input_shape(top_w)
-            self._apply_oled_to_all()
             return GLib.SOURCE_CONTINUE
 
         @staticmethod
@@ -3914,11 +6521,8 @@ def run_bar_daemon():
             for top_w, _bot_w in self.windows_by_monitor.pairs():
                 if not (top_w and hasattr(top_w, "_widgets")):
                     continue
-                top_w._widgets["title"].set_text(title)
                 title_box = top_w._widgets["title_box"]
-                title_box.set_visible(bool(title))
-                if title:
-                    top_w._widgets["title"].show()
+                self._set_title_pill(top_w, title)
                 menu_box = top_w._widgets["menu_box"]
                 for child in list(menu_box.get_children()):
                     menu_box.remove(child)
@@ -3942,12 +6546,169 @@ def run_bar_daemon():
                     menu_btns.append(btn)
                 menu_box.set_visible(bool(appmenu_slots))
                 visible_top_left = [top_w._widgets["settings"]]
-                if title:
+                # A card collapsing to an empty title stays visible until it finishes (#494).
+                if title_box.get_visible():
                     visible_top_left.append(title_box)
                 visible_top_left.extend(menu_btns)
                 self._update_card_position_classes(visible_top_left)
                 if top_w.get_visible():
                     self._schedule_input_shape(top_w)
+
+        @staticmethod
+        def _title_pill_floor(pill):
+            """Narrowest width the title card can take without negative content (#494).
+
+            Below its horizontal padding plus border GTK warns about a negative content
+            width, so a collapse to an empty title stops here and then hides the card.
+            """
+            try:
+                ctx = pill.get_style_context()
+                state = ctx.get_state()
+                pad = ctx.get_padding(state)
+                border = ctx.get_border(state)
+                floor = pad.left + pad.right + border.left + border.right
+            except Exception:
+                floor = 20
+            return float(max(1, floor))
+
+        def _title_pill_natural_width(self, pill):
+            """Settled width of the title card for its current label text."""
+            label = pill._title_label
+            saved_anim = pill.anim_width
+            saved_ellipsize = label.get_ellipsize()
+            pill.anim_width = None
+            label.set_ellipsize(3)
+            try:
+                _minimum, natural = pill.get_preferred_width()
+            finally:
+                label.set_ellipsize(saved_ellipsize)
+                pill.anim_width = saved_anim
+            return float(natural)
+
+        def _apply_title_pill_width(self, pill, width):
+            floor = self._title_pill_floor(pill)
+            pill.anim_width = max(floor, float(width))
+            pill._title_label.set_ellipsize(0)
+            pill.queue_resize()
+
+        def _stop_title_pill_timer(self, pill):
+            timer_id = getattr(pill, "_title_anim_timer", 0)
+            if timer_id:
+                try:
+                    GLib.source_remove(timer_id)
+                except Exception:
+                    pass
+            pill._title_anim_timer = 0
+
+        def _ensure_title_pill_timer(self, pill):
+            if not getattr(pill, "_title_anim_timer", 0):
+                pill._title_anim_last_ts = time.monotonic()
+                pill._title_anim_timer = GLib.timeout_add(
+                    TITLE_PILL_ANIM_FRAME_MS, self._tick_title_pill, pill
+                )
+
+        def _settle_title_pill(self, pill):
+            """Finish the title card at its target: natural width, or hidden when empty."""
+            label = pill._title_label
+            pill.anim_width = None
+            label.set_ellipsize(3)
+            if getattr(pill, "_title_target_empty", False):
+                pill.set_visible(False)
+                label.set_text("")
+                if pill._title_anim.initialized:
+                    pill._title_anim.snap_to(0.0)
+                self._refresh_title_card_positions(pill)
+            else:
+                pill.queue_resize()
+
+        def _tick_title_pill(self, pill):
+            anim = pill._title_anim
+            now = time.monotonic()
+            dt = max(0.001, min(0.1, now - pill._title_anim_last_ts))
+            pill._title_anim_last_ts = now
+            if anim.step(dt):
+                self._apply_title_pill_width(pill, anim.current)
+                return GLib.SOURCE_CONTINUE
+            pill._title_anim_timer = 0
+            self._settle_title_pill(pill)
+            return GLib.SOURCE_REMOVE
+
+        def _refresh_title_card_positions(self, pill):
+            top_w = getattr(pill, "_title_top_w", None)
+            if top_w is None or not hasattr(top_w, "_widgets"):
+                return
+            menu_box = top_w._widgets["menu_box"]
+            visible = [top_w._widgets["settings"]]
+            if pill.get_visible():
+                visible.append(pill)
+            if menu_box.get_visible():
+                visible.extend(menu_box.get_children())
+            self._update_card_position_classes(visible)
+            if top_w.get_visible():
+                self._schedule_input_shape(top_w)
+
+        def _set_title_pill(self, top_w, title):
+            """Show title in the active window title card, animating its width (#494)."""
+            pill = top_w._widgets["title_box"]
+            label = top_w._widgets["title"]
+            title = title or ""
+            if not hasattr(pill, "_title_anim"):
+                pill._title_anim = TitlePillWidthAnim()
+                pill._title_anim_timer = 0
+                pill._title_text = None
+                pill._title_target_empty = True
+            pill._title_top_w = top_w
+            anim = pill._title_anim
+            first = not anim.initialized
+            if not first and pill._title_text == title:
+                return
+            previous = pill._title_text
+            pill._title_text = title
+            animate = (not first) and title_pill_animations_enabled()
+            floor = self._title_pill_floor(pill)
+
+            if title:
+                label.set_text(title)
+                was_hidden = not pill.get_visible()
+                pill._title_target_empty = False
+                pill.set_no_show_all(True)
+                pill.show()
+                pill._title_clip.show()
+                label.show()
+                target = self._title_pill_natural_width(pill)
+                if not animate:
+                    self._stop_title_pill_timer(pill)
+                    anim.snap_to(target)
+                    self._settle_title_pill(pill)
+                    return
+                if (was_hidden or not previous) and not anim.running:
+                    anim.snap_to(floor)
+                if anim.set_target(target, animate=True):
+                    self._apply_title_pill_width(pill, anim.current)
+                    self._ensure_title_pill_timer(pill)
+                else:
+                    self._stop_title_pill_timer(pill)
+                    self._settle_title_pill(pill)
+                return
+
+            # Empty title: collapse to the padding floor, then hide.
+            if first or not pill.get_visible() or not animate:
+                self._stop_title_pill_timer(pill)
+                pill._title_target_empty = True
+                if not first:
+                    anim.snap_to(0.0)
+                # An empty first refresh leaves the card uninitialized, so the first
+                # title (often delivered by the initial Hyprland snapshot) appears
+                # at its full width instead of expanding from hidden (#494).
+                self._settle_title_pill(pill)
+                return
+            pill._title_target_empty = True
+            if anim.set_target(floor, animate=True):
+                self._apply_title_pill_width(pill, anim.current)
+                self._ensure_title_pill_timer(pill)
+            else:
+                self._stop_title_pill_timer(pill)
+                self._settle_title_pill(pill)
 
         def _resolve_app_icon_pixbuf(self, app_class, size=16):
             theme = Gtk.IconTheme.get_default()
@@ -3990,14 +6751,122 @@ def run_bar_daemon():
                 ox, oy = 0, 0
             return (ox + local[0], oy + local[1], local[2], local[3])
 
-        def _clear_drag_visuals(self, bw):
+        def _clear_drag_visuals(self, bw, clear_ghost=False):
             if bw is None:
                 return
             if getattr(bw, "_new_ws_widget", None) is not None:
                 bw._new_ws_widget.set_visible(False)
                 bw._new_ws_widget.get_style_context().remove_class("hover")
             for wdg in getattr(bw, "_ws_widgets", {}).values():
-                wdg.get_style_context().remove_class("drag-hover")
+                ctx = wdg.get_style_context()
+                if ctx.has_class("drag-hover"):
+                    ctx.remove_class("drag-hover")
+                    wdg.queue_draw()
+            if clear_ghost:
+                for _wid, card_ev in getattr(bw, "_card_widgets", {}).values():
+                    child = card_ev.get_child() if hasattr(card_ev, "get_child") else None
+                    if child is not None:
+                        child.get_style_context().remove_class("drag-source-ghost")
+
+        def _set_source_card_ghost(self, bw, addr, ghost):
+            if bw is None or not addr:
+                return
+            entry = getattr(bw, "_card_widgets", {}).get(addr)
+            if not entry:
+                return
+            _wid, card_ev = entry
+            child = card_ev.get_child() if hasattr(card_ev, "get_child") else None
+            if child is None:
+                return
+            ctx = child.get_style_context()
+            if ghost:
+                ctx.add_class("drag-source-ghost")
+            else:
+                ctx.remove_class("drag-source-ghost")
+
+        def _on_drag_overlay_draw(self, bw, cr):
+            if bw is not self._drag_anim_win or not self.drag_anim.is_active:
+                return False
+            _draw_held_drag_card(
+                cr, self.drag_anim, self.cfg, self.palette, self.border_angle_deg
+            )
+            return False
+
+        def _ensure_drag_anim_timer(self, bw):
+            self._drag_anim_win = bw
+            overlay = getattr(bw, "_drag_overlay", None)
+            if overlay is not None:
+                overlay.set_visible(True)
+                overlay.queue_draw()
+            self._drag_anim_last_ts = time.monotonic()
+            if not self._drag_anim_timer_id:
+                self._drag_anim_timer_id = GLib.timeout_add(16, self._tick_drag_anim)
+
+        def _tick_drag_anim(self):
+            now = time.monotonic()
+            dt = max(0.001, min(0.05, now - self._drag_anim_last_ts))
+            self._drag_anim_last_ts = now
+            still_running = self.drag_anim.step(dt)
+            bw = self._drag_anim_win
+            overlay = getattr(bw, "_drag_overlay", None) if bw is not None else None
+            if still_running:
+                if overlay is not None:
+                    overlay.queue_draw()
+                return GLib.SOURCE_CONTINUE
+            self._finish_drag_animation(bw)
+            return GLib.SOURCE_REMOVE
+
+        def _finish_drag_animation(self, bw=None):
+            if self._drag_anim_timer_id:
+                try:
+                    GLib.source_remove(self._drag_anim_timer_id)
+                except Exception:
+                    pass
+                self._drag_anim_timer_id = 0
+            target_bw = bw if bw is not None else self._drag_anim_win
+            self.drag_anim.reset()
+            self._drag_meta = None
+            if target_bw is not None:
+                self._clear_drag_visuals(target_bw, clear_ghost=True)
+                overlay = getattr(target_bw, "_drag_overlay", None)
+                if overlay is not None:
+                    overlay.set_visible(False)
+                    overlay.queue_draw()
+            self._drag_anim_win = None
+            if self._pending_ws_rebuild:
+                self._pending_ws_rebuild = False
+                self._rebuild_workspaces()
+
+        def _cancel_active_drag(self, bw, animate=True):
+            was_dragging = self.drag.active and self.drag.dragging
+            self.drag.cancel()
+            self._drag_meta = None
+            self._clear_drag_visuals(bw, clear_ghost=(not animate or not was_dragging))
+            if animate and was_dragging and self.drag_anim.is_active:
+                self.drag_anim.begin_cancel()
+                self._ensure_drag_anim_timer(bw)
+            else:
+                self._finish_drag_animation(bw)
+
+        def _on_bottom_bar_key_press(self, bw, event):
+            if event.keyval == Gdk.KEY_Escape and self.drag.active:
+                self._cancel_active_drag(bw, animate=True)
+                return True
+            return False
+
+        def _on_bottom_bar_focus_out(self, bw, _event):
+            if self.drag.active and self.drag.dragging:
+                self._cancel_active_drag(bw, animate=True)
+            return False
+
+        def _resolve_drop_target_rect(self, bw, ws_rects, card_rects, new_rect):
+            if self.drag.hover_new_workspace and new_rect is not None:
+                return new_rect
+            if self.drag.hover_workspace is not None:
+                return ws_rects.get(self.drag.hover_workspace)
+            if self.drag.hover_swap_direction in ("l", "r") and self.drag.hover_swap_address:
+                return card_rects.get(self.drag.hover_swap_address)
+            return None
 
         def _sync_taskbar_geometry(self):
             self.geom.windows.clear()
@@ -4057,8 +6926,6 @@ def run_bar_daemon():
                 box.get_style_context().add_class("demiarch-preview-box")
                 t_lbl = Gtk.Label(xalign=0.0)
                 t_lbl.get_style_context().add_class("demiarch-preview-title")
-                t_lbl.set_max_width_chars(44)
-                t_lbl.set_ellipsize(3)
                 m_lbl = Gtk.Label(xalign=0.0)
                 m_lbl.get_style_context().add_class("demiarch-preview-meta")
                 box.pack_start(t_lbl, False, False, 0)
@@ -4071,15 +6938,22 @@ def run_bar_daemon():
             cls = (client.get("class") or "").strip()
             ws_id = (client.get("workspace") or {}).get("id", "")
             status = "minimized" if is_window_minimized(client) else f"workspace {ws_id}"
-            self._preview_win._title_lbl.set_text(title)
-            self._preview_win._meta_lbl.set_text(f"{cls} · {status}" if cls else status)
             mon = getattr(bot_w, "_monitor", None)
-            mon_w = 1920
+            mon_x, mon_y, mon_w = 0, 0, 1920
             if mon is not None and hasattr(mon, "get_geometry"):
                 try:
-                    mon_w = int(mon.get_geometry().width) or 1920
+                    geo = mon.get_geometry()
+                    mon_x, mon_y = int(geo.x), int(geo.y)
+                    mon_w = int(geo.width) or 1920
                 except Exception:
-                    mon_w = 1920
+                    mon_x, mon_y, mon_w = 0, 0, 1920
+            # Full title, wrapped within the card width instead of ellipsized (#472).
+            fit_preview_title_label(
+                self._preview_win._title_lbl, title, preview_title_width_cap(mon_w)
+            )
+            self._preview_win._meta_lbl.set_text(f"{cls} · {status}" if cls else status)
+            # The preview window is reused; let it shrink again after a long title.
+            self._preview_win.resize(1, 1)
             local_rect = self._window_rect_for_widget(bot_w, card_widget)
             if getattr(self._preview_win, "_use_layer_shell", False):
                 if mon is not None:
@@ -4097,9 +6971,12 @@ def run_bar_daemon():
                 rect = self._screen_rect_for_widget(bot_w, card_widget)
                 self._preview_win.show_all()
                 if rect:
-                    pw_w, pw_h = self._preview_win.get_size()
-                    px = max(0, int(rect[0] + (rect[2] - pw_w) / 2))
-                    py = max(0, int(rect[1] - pw_h - 8))
+                    _min_req, nat_req = self._preview_win.get_preferred_size()
+                    pw_w = max(nat_req.width, 120)
+                    pw_h = max(1, nat_req.height)
+                    px, py = clamp_preview_origin(
+                        rect[0], rect[1], rect[2], pw_w, pw_h, mon_x, mon_y, mon_w, gap=8
+                    )
                     self._preview_win.move(px, py)
 
         def _schedule_hide_hover_preview(self):
@@ -4113,10 +6990,111 @@ def run_bar_daemon():
                 self._preview_win.hide()
             return GLib.SOURCE_REMOVE
 
+        @staticmethod
+        def _widget_natural_width(widget):
+            if widget is None:
+                return 0
+            try:
+                _minimum, natural = widget.get_preferred_width()
+            except Exception:
+                natural = 0
+            alloc = widget.get_allocation().width if widget.get_realized() else 0
+            return max(int(natural or 0), int(alloc or 0) if alloc > 1 else 0)
+
+        def _bottom_bar_width(self, bot_w, mon):
+            width = 0
+            if bot_w is not None and bot_w.get_realized():
+                width = int(bot_w.get_allocation().width)
+            if width <= 1 and mon is not None and hasattr(mon, "get_geometry"):
+                try:
+                    width = int(mon.get_geometry().width)
+                except Exception:
+                    width = 0
+            return width if width > 1 else 1920
+
+        def _apply_taskbar_card_widths(self, bot_w):
+            """Size taskbar card labels from available bar space and card count (#387)."""
+            groups = getattr(bot_w, "_taskbar_cards", None)
+            if groups is None:
+                return
+            pills = getattr(bot_w, "_pills", None) or (None, None, None)
+            left_w = self._widget_natural_width(pills[0])
+            right_w = self._widget_natural_width(pills[2])
+            mon_w = self._bottom_bar_width(bot_w, getattr(bot_w, "_monitor", None))
+            measured = []
+            for ws_cards in groups:
+                row = []
+                for rec in ws_cards:
+                    # Natural label width ignores any cap applied earlier.
+                    cap = rec["cap"]
+                    prev = cap._cap
+                    cap._cap = None
+                    # A label hidden by an earlier icon-only pass reports 0; measure it shown.
+                    rec["label"].set_no_show_all(False)
+                    cap.set_no_show_all(False)
+                    rec["label"].set_visible(True)
+                    cap.set_visible(True)
+                    _mn, label_nat = rec["label"].get_preferred_width()
+                    cap._cap = prev
+                    chrome = TASKBAR_CARD_PAD_PX
+                    if rec["has_icon"]:
+                        chrome += TASKBAR_CARD_ICON_PX + TASKBAR_CARD_ICON_GAP_PX
+                    row.append((chrome + float(label_nat), bool(rec["has_icon"]), chrome))
+                measured.append(row)
+            plan = compute_taskbar_card_layout(
+                [[(nat, icon) for nat, icon, _ch in row] for row in measured],
+                mon_w,
+                left_width=left_w,
+                right_width=right_w,
+                cfg=getattr(self, "cfg", None),
+            )
+            for gi_, (row, plan_row) in enumerate(zip(groups, plan)):
+                for rec, (_nat, has_icon, chrome), (budget, icon_only) in zip(
+                    row, measured[gi_], plan_row
+                ):
+                    if icon_only and has_icon:
+                        # no_show_all keeps them hidden when the bar is shown again (show_all).
+                        rec["cap"].set_no_show_all(True)
+                        rec["label"].set_no_show_all(True)
+                        rec["cap"].set_visible(False)
+                        rec["label"].set_visible(False)
+                        continue
+                    rec["label"].set_no_show_all(False)
+                    rec["cap"].set_no_show_all(False)
+                    rec["label"].set_visible(True)
+                    rec["cap"].set_visible(True)
+                    label_cap = max(TASKBAR_CARD_MIN_LABEL_PX, float(budget) - chrome)
+                    if float(budget) >= _nat - 0.5:
+                        rec["cap"].set_cap(None)
+                    else:
+                        rec["cap"].set_cap(label_cap)
+            bot_w._taskbar_width_sig = (mon_w, left_w, right_w)
+
+        def _on_bottom_bar_width_changed(self, bot_w):
+            groups = getattr(bot_w, "_taskbar_cards", None)
+            if groups is None:
+                return False
+            if self.drag.active and self.drag.dragging:
+                # Keep card geometry stable mid-drag; re-plan once the drag finishes.
+                self._pending_ws_rebuild = True
+                return False
+            pills = getattr(bot_w, "_pills", None) or (None, None, None)
+            sig = (
+                self._bottom_bar_width(bot_w, getattr(bot_w, "_monitor", None)),
+                self._widget_natural_width(pills[0]),
+                self._widget_natural_width(pills[2]),
+            )
+            if sig != getattr(bot_w, "_taskbar_width_sig", None):
+                self._apply_taskbar_card_widths(bot_w)
+                GLib.idle_add(self._sync_taskbar_geometry)
+            return False
+
         def _rebuild_workspaces(self):
+            if self.drag.active and self.drag.dragging:
+                self._pending_ws_rebuild = True
+                return
             remembered = read_minimized_origins()
             active_mon_count = len(self.windows_by_monitor)
-            dx, dy = self.shifter.offset_for_time(time.monotonic())
             for mon, _top_w, bot_w in self.windows_by_monitor.items():
                 if not (bot_w and hasattr(bot_w, "_widgets")):
                     continue
@@ -4142,17 +7120,10 @@ def run_bar_daemon():
                 bot_w._card_widgets = {}
                 taskbar_sh = os.path.join(config_home(), "waybar", "taskbar.sh")
 
-                mon_w = 1920
-                if mon is not None and hasattr(mon, "get_geometry"):
-                    try:
-                        mon_w = int(mon.get_geometry().width) or 1920
-                    except Exception:
-                        mon_w = 1920
+                mon_w = self._bottom_bar_width(bot_w, mon)
                 ws_items = list(grouped.items())
-                total_cards = sum(len(cs) for _wid, cs in ws_items)
-                card_max_chars = compute_taskbar_card_max_chars(
-                    total_cards, monitor_width=mon_w, workspace_count=len(ws_items)
-                )
+                # Per workspace pill: built card records, filled below and sized after show_all.
+                built_cards = []
 
                 for ws_index, (ws_id, ws_clients) in enumerate(ws_items):
                     tr = self.transitions_by_ws.setdefault(ws_id, TaskbarTransitionState())
@@ -4166,6 +7137,9 @@ def run_bar_daemon():
                     ws_is_last = ws_index == len(ws_items) - 1
                     tl_outer_cls = "ws-card-tl-big" if (ws_is_active or ws_is_first) else "ws-card-tl-ws"
                     tr_outer_cls = "ws-card-tr-big" if (ws_is_active or ws_is_last) else "ws-card-tr-ws"
+
+                    ws_cards = []
+                    built_cards.append(ws_cards)
 
                     # Match Waybar: show the workspace number button only on empty workspaces.
                     if not ws_clients:
@@ -4207,24 +7181,43 @@ def run_bar_daemon():
                             card_ctx.add_class("minimized")
                         if addr in self.hypr.urgent_addresses:
                             card_ctx.add_class("urgent")
+                        if (
+                            self.drag_anim.phase == "canceling"
+                            and self.drag_anim.address == addr
+                        ):
+                            card_ctx.add_class("drag-source-ghost")
 
-                        pixbuf = self._resolve_app_icon_pixbuf(
-                            client.get("class") or client.get("initialClass") or "", 16
-                        )
+                        app_cls = client.get("class") or client.get("initialClass") or ""
+                        pixbuf = self._resolve_app_icon_pixbuf(app_cls, 16)
                         if pixbuf is not None:
                             card_box.pack_start(Gtk.Image.new_from_pixbuf(pixbuf), False, False, 0)
-                        if card_max_chars > 0 or pixbuf is None:
-                            eff_chars = max(5, card_max_chars)
-                            lbl = Gtk.Label(
-                                label=truncate_title(
-                                    client.get("title") or client.get("class") or addr,
-                                    eff_chars,
-                                )
-                            )
-                            lbl.set_ellipsize(3)
-                            lbl.set_max_width_chars(eff_chars)
-                            card_box.pack_start(lbl, False, False, 0)
+                        # Browser titles are shortened (#449); the hover preview keeps the full
+                        # title. _apply_taskbar_card_widths caps the label in pixels.
+                        card_label_text = format_taskbar_title(
+                            client.get("title") or client.get("class") or addr, app_cls
+                        ) or (client.get("class") or addr)
+                        lbl = Gtk.Label(label=card_label_text)
+                        lbl.set_ellipsize(3)
+                        lbl_cap = TaskbarLabelCap(lbl)
+                        card_box.pack_start(lbl_cap, False, False, 0)
                         card_ev.add(card_box)
+                        ws_cards.append(
+                            {
+                                "box": card_box,
+                                "cap": lbl_cap,
+                                "label": lbl,
+                                "has_icon": pixbuf is not None,
+                            }
+                        )
+
+                        card_meta = {
+                            "label": card_label_text,
+                            "icon_class": app_cls,
+                            "pixbuf": pixbuf,
+                            "active_window": addr == self.hypr.active_window_address,
+                            "minimized": is_window_minimized(client),
+                            "urgent": addr in self.hypr.urgent_addresses,
+                        }
 
                         def _event_to_win(widget, ev, bw=bot_w):
                             coords = widget.translate_coordinates(bw, int(ev.x), int(ev.y))
@@ -4232,16 +7225,20 @@ def run_bar_daemon():
                                 return (float(coords[0]), float(coords[1]))
                             return (float(ev.x), float(ev.y))
 
-                        def _on_press(widget, ev, a=addr, wid=ws_id, bw=bot_w):
+                        def _on_press(widget, ev, a=addr, wid=ws_id, bw=bot_w, meta=card_meta):
                             self._hide_hover_preview()
                             if ev.button == 1 and self.cfg.get("chrome_dnd", True):
+                                if self.drag_anim.is_active:
+                                    self._finish_drag_animation(bw)
                                 lx, ly = _event_to_win(widget, ev, bw)
                                 self.drag.begin(a, wid, lx, ly)
+                                self._drag_meta = meta
                             return True
 
                         def _on_motion(widget, ev, bw=bot_w):
                             if not self.drag.active:
                                 return False
+                            was_dragging = self.drag.dragging
                             lx, ly = _event_to_win(widget, ev, bw)
                             ws_rects = {
                                 wid: self._window_rect_for_widget(bw, wdg)
@@ -4255,6 +7252,48 @@ def run_bar_daemon():
                             card_rects = {k: v for k, v in card_rects.items() if v}
                             new_rect = self._window_rect_for_widget(bw, bw._new_ws_widget)
                             self.drag.update(lx, ly, ws_rects, card_rects, new_rect)
+                            if self.drag.dragging:
+                                if not was_dragging:
+                                    origin_rect = card_rects.get(self.drag.address) or (
+                                        lx - 60.0,
+                                        max(2.0, ly - 11.0),
+                                        120.0,
+                                        22.0,
+                                    )
+                                    bw_alloc = bw.get_allocation()
+                                    meta = self._drag_meta or {}
+                                    self.drag_anim.start_drag(
+                                        self.drag.address,
+                                        self.drag.source_workspace,
+                                        origin_rect,
+                                        lx,
+                                        ly,
+                                        max(1.0, float(bw_alloc.width)),
+                                        max(1.0, float(bw_alloc.height)),
+                                        label=meta.get("label", ""),
+                                        icon_class=meta.get("icon_class", ""),
+                                        pixbuf=meta.get("pixbuf"),
+                                        active_window=meta.get("active_window", False),
+                                        minimized=meta.get("minimized", False),
+                                        urgent=meta.get("urgent", False),
+                                        press_x=self.drag.start_x,
+                                        press_y=self.drag.start_y,
+                                    )
+                                    self._set_source_card_ghost(bw, self.drag.address, True)
+                                    self._ensure_drag_anim_timer(bw)
+                                swap_rect = (
+                                    card_rects.get(self.drag.hover_swap_address)
+                                    if self.drag.hover_swap_address
+                                    else None
+                                )
+                                self.drag_anim.update_pointer(
+                                    lx,
+                                    ly,
+                                    hover_workspace=self.drag.hover_workspace,
+                                    hover_new_workspace=self.drag.hover_new_workspace,
+                                    hover_swap_direction=self.drag.hover_swap_direction,
+                                    insertion_rect=swap_rect,
+                                )
                             if bw._new_ws_widget is not None:
                                 bw._new_ws_widget.set_visible(self.drag.dragging)
                                 ctx = bw._new_ws_widget.get_style_context()
@@ -4264,32 +7303,95 @@ def run_bar_daemon():
                                     ctx.remove_class("hover")
                             for wid, wdg in bw._ws_widgets.items():
                                 ctx = wdg.get_style_context()
-                                if self.drag.hover_workspace == wid:
+                                had_hover = ctx.has_class("drag-hover")
+                                want_hover = self.drag.hover_workspace == wid
+                                if want_hover and not had_hover:
                                     ctx.add_class("drag-hover")
-                                else:
+                                    wdg.queue_draw()
+                                elif not want_hover and had_hover:
                                     ctx.remove_class("drag-hover")
+                                    wdg.queue_draw()
                             return True
 
-                        def _on_release(_w, ev, a=addr, bw=bot_w, sh=taskbar_sh):
+                        def _on_release(
+                            _w,
+                            ev,
+                            a=addr,
+                            bw=bot_w,
+                            sh=taskbar_sh,
+                            mname=mon_name,
+                            fallback_active=active_ws,
+                        ):
                             was_dragging = self.drag.active and self.drag.dragging
                             if was_dragging:
-                                action = self.drag.finish(list(bw._ws_widgets.keys()))
+                                ws_rects = {
+                                    wid: self._window_rect_for_widget(bw, wdg)
+                                    for wid, wdg in bw._ws_widgets.items()
+                                }
+                                ws_rects = {k: v for k, v in ws_rects.items() if v}
+                                card_rects = {
+                                    ca: self._window_rect_for_widget(bw, c_wdg)
+                                    for ca, (_wid, c_wdg) in bw._card_widgets.items()
+                                }
+                                card_rects = {k: v for k, v in card_rects.items() if v}
+                                new_rect = self._window_rect_for_widget(bw, bw._new_ws_widget)
+                                target_rect = self._resolve_drop_target_rect(
+                                    bw, ws_rects, card_rects, new_rect
+                                )
+                                src_ws = self.drag.source_workspace
+                                src_count = sum(
+                                    1
+                                    for _ca, (c_wid, _cw) in bw._card_widgets.items()
+                                    if c_wid == src_ws
+                                )
+                                cur_active_ws = self.hypr.active_workspace_by_monitor.get(
+                                    mname, fallback_active
+                                )
+                                follow_mode = self.cfg.get(
+                                    "follow_dragged_window", FOLLOW_DRAGGED_WINDOW_DEFAULT
+                                )
+                                action = self.drag.finish(
+                                    list(bw._ws_widgets.keys()),
+                                    follow_mode=follow_mode,
+                                    source_window_count=src_count,
+                                    active_workspace=cur_active_ws,
+                                )
+                                self._drag_meta = None
                                 self._clear_drag_visuals(bw)
                                 for cmd in action.hyprctl_commands():
                                     hyprctl_dispatch(cmd[0], cmd[1] if len(cmd) > 1 else "")
                                 if action.kind != "none":
+                                    if self.drag_anim.is_active:
+                                        self.drag_anim.begin_settle(target_rect)
+                                        self._ensure_drag_anim_timer(bw)
                                     record_last_action(f"drag {action.kind} {a}")
                                     GLib.timeout_add(80, self._refresh_hyprland_snapshot_once)
+                                else:
+                                    if self.drag_anim.is_active:
+                                        self.drag_anim.begin_cancel()
+                                        self._ensure_drag_anim_timer(bw)
+                                    else:
+                                        self._clear_drag_visuals(bw, clear_ghost=True)
+                                if self._pending_ws_rebuild:
+                                    self._pending_ws_rebuild = False
+                                    self._rebuild_workspaces()
                                 return True
                             self.drag.cancel()
-                            self._clear_drag_visuals(bw)
+                            self._drag_meta = None
+                            self._clear_drag_visuals(bw, clear_ghost=True)
                             if ev.button in (1, 2, 3):
                                 _spawn_detached([sh, a, str(ev.button)])
                             return True
 
+                        def _on_grab_broken(_w, _ev, bw=bot_w):
+                            if self.drag.active:
+                                self._cancel_active_drag(bw, animate=True)
+                            return False
+
                         card_ev.connect("button-press-event", _on_press)
                         card_ev.connect("motion-notify-event", _on_motion)
                         card_ev.connect("button-release-event", _on_release)
+                        card_ev.connect("grab-broken-event", _on_grab_broken)
                         card_ev.connect(
                             "enter-notify-event",
                             lambda _w, _e, c=client, bw=bot_w, cw=card_ev: (
@@ -4304,7 +7406,6 @@ def run_bar_daemon():
                         ws_group.pack_item(card_ev)
                         bot_w._card_widgets[addr] = (ws_id, card_ev)
 
-                    ws_group.apply_oled_shift(dx, dy)
                     ws_box.pack_start(ws_group, False, False, 0)
                     bot_w._ws_widgets[ws_id] = ws_group
 
@@ -4318,6 +7419,9 @@ def run_bar_daemon():
 
                 ws_box.show_all()
                 new_slot.set_visible(False)
+                bot_w._taskbar_cards = built_cards
+                bot_w._taskbar_monitor_width = mon_w
+                self._apply_taskbar_card_widths(bot_w)
                 if bot_w.get_visible():
                     self._schedule_input_shape(bot_w)
             self._ensure_anim_timer()
@@ -4385,7 +7489,7 @@ def run_bar_daemon():
                     def _on_tray_click(_w, event, item_info=info):
                         if event.button == 1:
                             if item_info.get("item_is_menu") and item_info.get("menu_path"):
-                                return self.sni_host.popup_menu(item_info, event)
+                                return self.sni_host.popup_menu(item_info, event, _w)
                             self.sni_host.activate_item(
                                 item_info, "Activate", event.x_root, event.y_root
                             )
@@ -4396,7 +7500,7 @@ def run_bar_daemon():
                             )
                             return True
                         if event.button == 3:
-                            return self.sni_host.popup_menu(item_info, event)
+                            return self.sni_host.popup_menu(item_info, event, _w)
                         return False
 
                     def _on_tray_scroll(_w, event, item_info=info):
@@ -4444,30 +7548,27 @@ def run_bar_daemon():
         def _start_swaync_thread(self):
             def worker():
                 backoff = 1.0
-                while True:
+                while not _SWAYNC_STOP.is_set():
                     proc = None
                     try:
-                        proc = subprocess.Popen(
-                            ["swaync-client", "-swb"],
-                            stdout=subprocess.PIPE,
-                            stderr=subprocess.DEVNULL,
-                            text=True,
-                            bufsize=1,
-                        )
+                        proc = spawn_swaync_watcher()
+                        if _SWAYNC_STOP.is_set():
+                            break
                         backoff = 1.0
                         if proc.stdout is not None:
                             for line in proc.stdout:
+                                if _SWAYNC_STOP.is_set():
+                                    break
                                 st = parse_swaync_line(line)
                                 GLib.idle_add(self._apply_swaync_state, st)
                     except OSError:
                         pass
                     finally:
-                        if proc is not None and proc.poll() is None:
-                            try:
-                                proc.terminate()
-                            except OSError:
-                                pass
-                    time.sleep(backoff)
+                        stop_child_process(proc)
+                        _forget_swaync_watcher(proc)
+                    if _SWAYNC_STOP.is_set():
+                        break
+                    _SWAYNC_STOP.wait(backoff)
                     backoff = min(10.0, backoff * 2.0)
 
             threading.Thread(target=worker, daemon=True).start()
@@ -4508,6 +7609,9 @@ def run_bar_daemon():
             if "config" in dirty:
                 self.cfg = load_config(resolve_hyprland=True)
                 self._apply_css()
+                self._refresh_pill_margins()
+                # Workspace-pill padding follows border_size, so card widths must be re-planned.
+                self._replan_taskbar_card_widths()
                 self._queue_redraw_all()
             if "monitors" in dirty or "clients" in dirty:
                 self._refresh_hyprland_snapshot()
@@ -4619,10 +7723,225 @@ def run_bar_daemon():
             self._anim_timer_id = 0
             return GLib.SOURCE_REMOVE
 
+        def _auto_hide_on(self):
+            return bool(self.cfg.get("auto_hide", False))
+
+        def _edge_hold(self, edge):
+            """Holds that keep an edge revealed besides the pointer itself."""
+            if self._panel_open or self._popup_grab_active():
+                return True
+            if edge == "bottom":
+                if self.drag.active:
+                    return True
+                preview = self._preview_win
+                if preview is not None and preview.get_visible():
+                    return True
+            return False
+
+        def _popup_grab_active(self):
+            try:
+                return Gtk.grab_get_current() is not None
+            except Exception:
+                return False
+
+        def _iter_bar_edges(self):
+            for top_w, bot_w in self.windows_by_monitor.pairs():
+                if top_w is not None:
+                    yield "top", top_w
+                if bot_w is not None:
+                    yield "bottom", bot_w
+
+        def _apply_exclusive_zones(self):
+            zone = compute_bar_exclusive_zone(self.cfg)
+            for _edge, win in self._iter_bar_edges():
+                try:
+                    GtkLayerShell.set_exclusive_zone(win, int(zone))
+                except Exception:
+                    pass
+
+        def _apply_auto_hide_visual(self, edge, win):
+            state = getattr(win, "_autohide", None)
+            if state is None:
+                return
+            bar_h = int(self.cfg.get("bar_height", BAR_HEIGHT))
+            progress = state.progress if self._auto_hide_on() else 0.0
+            margin = auto_hide_layer_margin(progress, bar_h)
+            opacity = auto_hide_opacity(progress)
+            edge_enum = GtkLayerShell.Edge.TOP if edge == "top" else GtkLayerShell.Edge.BOTTOM
+            try:
+                GtkLayerShell.set_margin(win, edge_enum, int(margin))
+            except Exception:
+                pass
+            try:
+                win.set_opacity(opacity)
+            except Exception:
+                pass
+            hidden_now = progress >= 0.999
+            if getattr(win, "_autohide_input_hidden", None) != hidden_now:
+                win._autohide_input_hidden = hidden_now
+                self._schedule_input_shape(win)
+            self._sync_edge_trigger(edge, win, hidden_now)
+
+        def _sync_edge_trigger(self, edge, win, hidden_now):
+            trigger = getattr(win, "_trigger", None)
+            want = (
+                self._auto_hide_on()
+                and hidden_now
+                and not self.hidden
+                and win.get_visible()
+            )
+            if want and trigger is None:
+                trigger = self._build_edge_trigger(edge, win)
+                win._trigger = trigger
+            if trigger is None:
+                return
+            if want:
+                trigger.show_all()
+            else:
+                state = getattr(win, "_autohide", None)
+                if (
+                    trigger.get_visible()
+                    and state is not None
+                    and "trigger" in state.pointer_sources
+                ):
+                    # The strip sits above the revealed bar; keep the hover on the bar.
+                    state.set_pointer(True, "bar")
+                trigger.hide()
+                if state is not None:
+                    state.set_pointer(False, "trigger")
+
+        def _build_edge_trigger(self, edge, bar_win):
+            trigger = Gtk.Window(type=Gtk.WindowType.TOPLEVEL)
+            trigger.set_decorated(False)
+            trigger.set_app_paintable(True)
+            visual = trigger.get_screen().get_rgba_visual()
+            if visual:
+                trigger.set_visual(visual)
+            try:
+                GtkLayerShell.init_for_window(trigger)
+                # Overlay keeps the reveal strip reachable above ordinary windows.
+                GtkLayerShell.set_layer(trigger, GtkLayerShell.Layer.OVERLAY)
+                GtkLayerShell.set_namespace(trigger, "demiarch-bar-autohide")
+                GtkLayerShell.set_keyboard_mode(trigger, GtkLayerShell.KeyboardMode.NONE)
+                GtkLayerShell.set_exclusive_zone(trigger, -1)
+                monitor = getattr(bar_win, "_monitor", None)
+                if monitor is not None:
+                    GtkLayerShell.set_monitor(trigger, monitor)
+                GtkLayerShell.set_anchor(trigger, GtkLayerShell.Edge.LEFT, True)
+                GtkLayerShell.set_anchor(trigger, GtkLayerShell.Edge.RIGHT, True)
+                GtkLayerShell.set_anchor(
+                    trigger,
+                    GtkLayerShell.Edge.TOP if edge == "top" else GtkLayerShell.Edge.BOTTOM,
+                    True,
+                )
+            except Exception:
+                pass
+            trigger.set_size_request(-1, AUTO_HIDE_TRIGGER_PX)
+            trigger.add_events(
+                Gdk.EventMask.ENTER_NOTIFY_MASK | Gdk.EventMask.LEAVE_NOTIFY_MASK
+            )
+
+            def _draw(_w, cr):
+                cr.set_source_rgba(0, 0, 0, 0)
+                cr.set_operator(1)  # cairo.OPERATOR_SOURCE
+                cr.paint()
+                return False
+
+            trigger.connect("draw", _draw)
+            trigger.connect(
+                "enter-notify-event",
+                lambda _w, ev, e=edge, bw=bar_win: self._on_edge_pointer(e, bw, True, ev, "trigger"),
+            )
+            trigger.connect(
+                "leave-notify-event",
+                lambda _w, ev, e=edge, bw=bar_win: self._on_edge_pointer(e, bw, False, ev, "trigger"),
+            )
+            trigger._edge = edge
+            return trigger
+
+        def _on_edge_pointer(self, edge, win, inside, event, source="bar"):
+            detail = getattr(event, "detail", None)
+            if detail == Gdk.NotifyType.INFERIOR:
+                return False
+            state = getattr(win, "_autohide", None)
+            if state is None or not self._auto_hide_on():
+                return False
+            state.set_pointer(inside, source)
+            if inside:
+                state.idle_since = None
+            self._ensure_auto_hide_timer()
+            return False
+
+        def _wire_bar_pointer(self, win, edge):
+            win._edge = edge
+            win._autohide = AutoHideEdge()
+            win._trigger = None
+            win.add_events(Gdk.EventMask.ENTER_NOTIFY_MASK | Gdk.EventMask.LEAVE_NOTIFY_MASK)
+            win.connect(
+                "enter-notify-event",
+                lambda _w, ev, e=edge, bw=win: self._on_edge_pointer(e, bw, True, ev),
+            )
+            win.connect(
+                "leave-notify-event",
+                lambda _w, ev, e=edge, bw=win: self._on_edge_pointer(e, bw, False, ev),
+            )
+
+        def _ensure_auto_hide_timer(self):
+            if self._auto_hide_timer_id:
+                return
+            if not self._auto_hide_on():
+                return
+            self._auto_hide_timer_id = GLib.timeout_add(33, self._tick_auto_hide)
+
+        def _stop_auto_hide_timer(self):
+            if self._auto_hide_timer_id:
+                GLib.source_remove(self._auto_hide_timer_id)
+                self._auto_hide_timer_id = 0
+
+        def _tick_auto_hide(self):
+            if not self._auto_hide_on():
+                self._auto_hide_timer_id = 0
+                self._reset_auto_hide()
+                return GLib.SOURCE_REMOVE
+            now = time.monotonic()
+            if now - self._panel_checked_at >= (AUTO_HIDE_POLL_MS / 1000.0):
+                self._panel_checked_at = now
+                self._panel_worker.trigger()
+            for edge, win in self._iter_bar_edges():
+                state = getattr(win, "_autohide", None)
+                if state is None:
+                    continue
+                state.update(now, hold=self._edge_hold(edge), enabled=True)
+                self._apply_auto_hide_visual(edge, win)
+            return GLib.SOURCE_CONTINUE
+
+        def _apply_panel_open(self, is_open):
+            self._panel_open = bool(is_open)
+
+        def _reset_auto_hide(self):
+            for edge, win in self._iter_bar_edges():
+                state = getattr(win, "_autohide", None)
+                if state is not None:
+                    state.reset_revealed()
+                    state.pointer_inside = False
+                    state.pointer_sources.clear()
+                self._apply_auto_hide_visual(edge, win)
+            self._apply_exclusive_zones()
+
+        def _sync_auto_hide_mode(self):
+            """Apply exclusive zone and start or stop auto-hide after config changes."""
+            self._apply_exclusive_zones()
+            if self._auto_hide_on() and not self.hidden:
+                self._ensure_auto_hide_timer()
+            else:
+                self._stop_auto_hide_timer()
+                self._reset_auto_hide()
+
         def _start_timers(self):
             GLib.timeout_add(1000, self._refresh_clock)
             GLib.timeout_add(5000, self._refresh_status_modules)
             self._ensure_anim_timer()
+            self._sync_auto_hide_mode()
             self._refresh_clock()
             self._refresh_top_left()
             self._refresh_status_modules()
@@ -4666,6 +7985,7 @@ def run_bar_daemon():
         sys.stderr.flush()
         raise
     finally:
+        stop_swaync_watchers()
         try:
             os.unlink(pid_file_path())
         except OSError:
@@ -4680,19 +8000,14 @@ def cmd_status(args):
     if args.json:
         print(json.dumps(st, indent=2, sort_keys=True))
         return 0
-    oled = st["oled"]
-    oled_str = (
-        f"on (amplitude={oled['amplitude_px']}px, interval={oled['interval_sec']}s)"
-        if oled["enabled"]
-        else "off"
-    )
     print(f"running: {'yes' if st['running'] else 'no'}" + (f" (pid {st['pid']})" if st["pid"] else ""))
     print(f"visible: {'yes' if st['visible'] else 'no'}")
     print(f"height: {st['bar_height']}px")
     print(f"workspaces: {st['workspace_count']}")
-    print(f"oled: {oled_str}")
+    print(f"auto_hide: {'on' if st['auto_hide'] else 'off'}")
     print(f"spatial_taskbar_order: {'on' if st['spatial_taskbar_order'] else 'off'}")
     print(f"chrome_dnd: {'on' if st['chrome_dnd'] else 'off'}")
+    print(f"follow_dragged_window: {st['follow_dragged_window']}")
     print(f"hover_previews: {'on' if st['hover_previews'] else 'off'}")
     print(f"config: {st['config_path']}")
     print(f"palette: {st['palette_path']} (primary {st['palette_primary']})")
@@ -4742,7 +8057,7 @@ def cmd_set(args):
         else:
             print(f"dry-run: set {args.key} = {new_val}")
         return 0
-    save_config(updated)
+    save_config(updated, explicit_keys=(str(args.key),))
     reloaded = signal_running_bar(signal.SIGUSR2)
     record_last_action(f"set {args.key}={new_val}")
     payload = {"dry_run": False, "key": args.key, "value": new_val, "reloaded": reloaded}
@@ -4753,64 +8068,41 @@ def cmd_set(args):
     return 0
 
 
-def cmd_oled(args):
+def cmd_auto_hide(args):
     cfg = load_config()
     action = (args.action or "status").lower()
-    if action == "status" and args.amplitude is None and args.interval is None:
-        oled = cfg["oled"]
+    if action == "status":
+        enabled = bool(cfg["auto_hide"])
         if args.json:
-            print(json.dumps(oled, sort_keys=True))
+            print(json.dumps({"auto_hide": enabled}, sort_keys=True))
         else:
-            state = "on" if oled["enabled"] else "off"
-            print(
-                f"oled: {state} (amplitude={oled['amplitude_px']}px, "
-                f"interval={oled['interval_sec']}s, budget={oled['padding_budget_px']}px)"
-            )
+            print(f"auto-hide: {'on' if enabled else 'off'}")
         return 0
-
-    updated = copy.deepcopy(cfg)
-    if action == "on":
-        updated["oled"]["enabled"] = True
-    elif action == "off":
-        updated["oled"]["enabled"] = False
-    elif action != "status":
-        print(f"unknown oled action: {action}", file=sys.stderr)
+    if action not in ("on", "off"):
+        print(f"unknown auto-hide action: {action}", file=sys.stderr)
         return 2
 
-    if args.amplitude is not None:
-        updated["oled"]["amplitude_px"] = int(args.amplitude)
-    if args.interval is not None:
-        updated["oled"]["interval_sec"] = int(args.interval)
+    updated = copy.deepcopy(cfg)
+    updated["auto_hide"] = action == "on"
     updated = validate_config(updated)
+    enabled = bool(updated["auto_hide"])
 
     if args.dry_run:
-        payload = {"dry_run": True, "oled": updated["oled"]}
+        payload = {"dry_run": True, "auto_hide": enabled}
         if args.json:
             print(json.dumps(payload, sort_keys=True))
         else:
-            print(
-                f"dry-run: oled {'on' if updated['oled']['enabled'] else 'off'} "
-                f"(amplitude={updated['oled']['amplitude_px']}px, "
-                f"interval={updated['oled']['interval_sec']}s)"
-            )
+            print(f"dry-run: auto-hide {'on' if enabled else 'off'}")
         return 0
 
     save_config(updated)
     reloaded = signal_running_bar(signal.SIGUSR2)
-    state_lbl = "on" if updated["oled"]["enabled"] else "off"
-    record_last_action(
-        f"oled {state_lbl} amplitude={updated['oled']['amplitude_px']}px "
-        f"interval={updated['oled']['interval_sec']}s"
-    )
-    payload = {"dry_run": False, "oled": updated["oled"], "reloaded": reloaded}
+    record_last_action(f"auto-hide {'on' if enabled else 'off'}")
+    payload = {"dry_run": False, "auto_hide": enabled, "reloaded": reloaded}
     if args.json:
         print(json.dumps(payload, sort_keys=True))
     else:
-        print(
-            f"oled: {state_lbl} (amplitude={updated['oled']['amplitude_px']}px, "
-            f"interval={updated['oled']['interval_sec']}s)"
-            + (" [reloaded]" if reloaded else "")
-        )
+        print(f"auto-hide: {'on' if enabled else 'off'}" + (" [reloaded]" if reloaded else ""))
     return 0
 
 
@@ -4894,21 +8186,19 @@ def build_parser():
     sub.add_parser("last", help="Print the last recorded action")
 
     g = sub.add_parser("get", help="Read one or all config keys")
-    g.add_argument("key", nargs="?", help="Optional top-level or dotted key (e.g. oled.enabled)")
+    g.add_argument("key", nargs="?", help="Optional top-level or dotted key (e.g. auto_hide)")
     g.add_argument("--json", action="store_true", help="Output JSON")
 
     s = sub.add_parser("set", help="Set a config key without hand-editing bar.json")
-    s.add_argument("key", help="Top-level or dotted key (e.g. oled.enabled, bar_height)")
+    s.add_argument("key", help="Top-level or dotted key (e.g. auto_hide, bar_height)")
     s.add_argument("value", help="New value")
     s.add_argument("--dry-run", action="store_true", help="Preview change without saving")
     s.add_argument("--json", action="store_true", help="Output JSON")
 
-    ol = sub.add_parser("oled", help="Inspect or toggle OLED pixel-shift burn-in protection")
-    ol.add_argument("action", nargs="?", default="status", choices=["status", "on", "off"])
-    ol.add_argument("--amplitude", type=int, help="Shift amplitude in px (1..padding_budget)")
-    ol.add_argument("--interval", type=int, help="Shift interval in seconds (5..3600)")
-    ol.add_argument("--dry-run", action="store_true", help="Preview change without saving")
-    ol.add_argument("--json", action="store_true", help="Output JSON")
+    ah = sub.add_parser("auto-hide", help="Inspect or toggle Windows-style bar auto-hide")
+    ah.add_argument("action", nargs="?", default="status", choices=["status", "on", "off"])
+    ah.add_argument("--dry-run", action="store_true", help="Preview change without saving")
+    ah.add_argument("--json", action="store_true", help="Output JSON")
 
     rl = sub.add_parser("reload", help="Reload matugen palette and bar settings in-place")
     rl.add_argument("--dry-run", action="store_true", help="Preview reload without signaling")
@@ -4937,7 +8227,7 @@ def main(argv=None):
         "last": cmd_last,
         "get": cmd_get,
         "set": cmd_set,
-        "oled": cmd_oled,
+        "auto-hide": cmd_auto_hide,
         "reload": cmd_reload,
         "geometry": cmd_geometry,
         "reset": cmd_reset,
@@ -4949,3 +8239,5 @@ if __name__ == "__main__":
     if "run" in sys.argv[1:]:
         install_early_signal_guards()
     raise SystemExit(main())
+
+

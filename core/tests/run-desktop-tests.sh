@@ -14,12 +14,12 @@ fixtures=$tests_directory/fixtures
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
-passed=0 failed=0
+passed=0 failures=0
 check() {
   local name=$1
   shift
   if "$@"; then echo "ok   $name"; passed=$(( passed + 1 ))
-  else echo "FAIL $name"; failed=$(( failed + 1 )); fi
+  else echo "FAIL $name"; failures=$(( failures + 1 )); fi
 }
 
 # shellcheck source=core/lib/common.sh
@@ -91,7 +91,7 @@ layers_ok() {
     && ! find "$repo/desktops" -name 'hyprland.conf' | grep -q .
 }
 
-# Floating is Windows-like, tiling is berition's layout and keys.
+# Floating is Windows-like, tiling is the keyboard-driven layout and keys.
 modes_differ() {
   local common=$repo/desktops/shared/hypr/mode-common.lua
   local floating_only
@@ -101,7 +101,7 @@ modes_differ() {
   # Only default-floating window rules live inside the mode branch (#172).
   grep -q 'float = true' <<< "$floating_only" && grep -q 'persistent_size = true' <<< "$floating_only" \
     && ! grep -q 'hl.bind' <<< "$floating_only" && ! grep -q 'if mode == "tiling"' "$common" \
-    && grep -q 'layout = "master"' "$common" && grep -q 'orientation = "center"' "$common" \
+    && grep -q 'layout = layout_settings.layout' "$common" && grep -q '^  layout = "dwindle",' "$common" && ! grep -q 'layout = "master"' "$common" && grep -q '"master:orientation"] = "center"' "$common" \
     && grep -q '"ALT + Tab"' "$common" && grep -q 'window.minimize' "$common" \
     && grep -q '"SUPER + H"' "$common"
 }
@@ -200,7 +200,7 @@ matugen_templates_linked() {
   grep -q "output_path = '~/.config/btop/themes/matugen.theme'" "$repo/desktops/shared/matugen/config.toml"
 }
 
-# Neovim: berition's config on a fresh account, never over a config of the person's own.
+# Neovim: the bundled config on a fresh account, never over a config of the person's own.
 nvim_config_copied_once() {
   local home=$work/nvim-home
   mkdir -p "$home"
@@ -286,7 +286,8 @@ power_menu_is_rofi() {
   grep -q -- '--menu-id power --title Power --anchor center' "$work/menu-args" && [[ $(< "$work/systemctl-args") == suspend ]] || return 1
   grep -q '"Shut down"' "$work/menu-spec" && grep -q '"Sleep"' "$work/menu-spec" || return 1
   ! grep -R -E -q 'height:[[:space:]]*auto' "$repo/desktops" --include='*.rasi' --include='*.sh' || return 1
-  ! grep -rqw wofi "$repo/desktops/shared/hypr"
+  # wofi is only named in demiarch-bar.py's taskbar ignore list, so stray wofi windows stay hidden.
+  ! grep -Rnw wofi "$repo/desktops/shared/hypr" | grep -v 'demiarch-bar\.py:[0-9]*:TASKBAR_IGNORE_CLASSES = ' | grep -q .
 }
 
 # Fonts: Maple Mono NF is the monospace font everywhere (pinned official release zip), fontconfig names
@@ -308,7 +309,10 @@ fonts_are_maple_with_standards() {
   [[ $(module_get fonts repo) == *noto-fonts-cjk* && $(module_get fonts repo) == *noto-fonts-emoji* ]] || return 1
   grep -q '^font-family = Maple Mono NF$' "$repo/desktops/shared/ghostty/demiarch.conf" || return 1
   grep -q 'Maple Mono NF' "$repo/desktops/shared/hypr/demiarch-bar.py" || return 1
-  ! grep -rIqi 'cartograph\|jetbrains' "$repo/desktops" "$repo/packages" "$repo/lib" "$repo/tools"
+  ! grep -rIqi 'cartograph' "$repo/desktops" "$repo/packages" "$repo/lib" "$repo/tools" || return 1
+  # JetBrainsMono Nerd Font is allowed only as the fallback right after Maple Mono NF in the bar CSS.
+  ! grep -rIni 'jetbrains' "$repo/desktops" "$repo/packages" "$repo/lib" "$repo/tools" \
+    | grep -v 'hypr/demiarch-bar\.py:[0-9]*:  font-family: "Maple Mono NF", "JetBrainsMono Nerd Font", ' | grep -q .
 }
 
 # Window placement is on both installs now (one desktop, two modes): windowpos.py only moves
@@ -355,14 +359,14 @@ steam_millennium_pinned() {
 }
 
 steam_hooked_from_second_start() {
-  local home=$work/steam-home mil=$work/millennium skin=$work/skin run
+  local home=$work/steam-home mil=$work/millennium skin=$work/skin
   mkdir -p "$home/.local/share/Steam" "$mil" "$skin/css/main/colors" "$home/.config/millennium" "$home/.local/state/demiarch"
   touch "$mil/libmillennium_x86.so" "$mil/libmillennium_bootstrap_x86.so"
   echo v1 > "$skin/.demiarch-version"
   echo '{"general": {"checkForMillenniumUpdates": true}}' > "$home/.config/millennium/config.json"
   echo ':root { --x: 1; }' > "$home/.local/state/demiarch/steam-matugen.css"
   printf '#!/bin/sh\necho started >> %q/steam-runs\n' "$work" > "$work/fake-steam"; chmod +x "$work/fake-steam"
-  run() { HOME=$home XDG_CONFIG_HOME= XDG_STATE_HOME= DEMIARCH_MILLENNIUM_DIR=$mil DEMIARCH_STEAM_SKIN_SOURCE=$skin \
+  run() { HOME=$home XDG_CONFIG_HOME='' XDG_STATE_HOME='' DEMIARCH_MILLENNIUM_DIR=$mil DEMIARCH_STEAM_SKIN_SOURCE=$skin \
     DEMIARCH_STEAM_BIN=$work/fake-steam PATH=/usr/bin:/bin "$repo/packages/steam/demiarch-steam"; }
   run || return 1
   [[ ! -e $home/.local/share/Steam/ubuntu12_32/libXtst.so.6 ]] || return 1   # first start: plain Steam
@@ -426,7 +430,7 @@ nvidia_sleep_set_up() {
     grep -qx "systemctl enable $s.service" "$work/systemctl.log" || return 1
   done
   # The driver package sets it already: not written twice.
-  rm -rf "$dest/etc"; echo 'options nvidia NVreg_PreserveVideoMemoryAllocations=1' > "$dest/usr/lib/modprobe.d/nvidia-sleep.conf"
+  rm -rf "${dest:?}/etc"; echo 'options nvidia NVreg_PreserveVideoMemoryAllocations=1' > "$dest/usr/lib/modprobe.d/nvidia-sleep.conf"
   ( PATH=$work/stubs:$PATH DEMIARCH_DESTDIR=$dest DEMIARCH_SYSROOT=$fixtures/nvidia-desktop/root \
     DEMIARCH_VIRT=none desktop_nvidia_modeset >/dev/null ) || return 1
   ! grep -q PreserveVideoMemory "$dest/etc/modprobe.d/nvidia-demiarch.conf"
@@ -455,8 +459,8 @@ amd_iommu_pt() {
   cmp -s "$work/limine.before" "$dest/boot/limine.conf"
 }
 
-# PSY's berition keys (psyland/keybinds.lua) that fit demiArch's apps, on both desktops.
-berition_keys_shared() {
+# The default keys (psyland/keybinds.lua) that fit demiArch's apps, on both desktops.
+keys_shared() {
   local b=$repo/desktops/shared/hypr/binds.lua key
   local common=$repo/desktops/shared/hypr/mode-common.lua
   for key in '"SUPER + T", hl.dsp.exec_cmd(term)' '"SUPER + B", hl.dsp.exec_cmd("brave-origin --new-window")' \
@@ -513,6 +517,7 @@ loading_stubs() {
   printf '#!/bin/bash\n' > "$s/hyprctl"
   # The overlay: ends on SIGUSR1 (logging it), or by itself when asked to ("self-ends" file).
   printf '#!/bin/bash\ntrap "echo usr1 >> %q/overlay; exit 0" USR1\n[ -e %q/self-ends ] && exit 0\nwhile :; do sleep 0.05; done\n' "$work" "$work" > "$s/python3"
+  printf '#!/bin/bash\nexit 0\n' > "$s/swaync-client"  # never touch a real swaync (#358)
   chmod +x "$s"/*
 }
 loading_run() {  # loading_run [seconds]: run "loading.sh start" with a short timeout
@@ -544,8 +549,8 @@ loading_screen_works() {
   [[ ! -e $work/overlay ]]
 }
 
-# Wobbly windows as PSY set them up on berition: on, with these numbers, and tiled windows don't.
-wobbly_windows_like_berition() {
+# Wobbly windows with the chosen settings: on, with these numbers, and tiled windows don't.
+wobbly_windows_enabled() {
   local f=$repo/desktops/shared/hypr
   grep -qF 'wobble = { enabled = true, intensity = 0.8, stiffness = 300, damping = 30, mesh = 20 },' "$f/visuals.lua" \
     && grep -qF 'hl.window_rule({ match = { float = false }, no_wobble = true })' "$f/rules.lua"
@@ -827,7 +832,9 @@ brave_is_the_browser() {
   grep -q 'eimadpbcbfnmbkopoojfekhnkhdbieeh' "$repo/packages/browser/extensions.json" || return 1
   grep -q 'browser/extensions.json' "$repo/lib/desktop.sh" || return 1
   # Nothing in the browser setup leans on sudo rules.
-  ! grep -Rqs 'NOPASSWD\|sudoers' "$repo/lib" "$repo/packages" "$repo/desktops" || return 1
+  # Comment lines (such as the sudo timestamp note in lib/common.sh) are not sudo rules.
+  ! grep -Rns 'NOPASSWD\|sudoers' "$repo/lib" "$repo/packages" "$repo/desktops" \
+    | grep -v '^[^:]*:[0-9]*:[[:space:]]*#' | grep -q . || return 1
   ! grep -q '^[^#]*sudo' "$repo/desktops/shared/hypr/wallpaper.sh"
 }
 
@@ -844,7 +851,7 @@ browser_color_helper() {
   printf '"}, "Evil": "x\n' > "$home/.local/state/demiarch/brave-color"
   ! DEMIARCH_DESTDIR=$root bash -c "getent() { printf '%s:x:1:1::%s:/bin/bash\n' x '$home'; }; export -f getent; source '$helper'" _ "$USER" 2>/dev/null || return 1
   [[ $(cat "$root/etc/brave/policies/managed/color.json") == "$out" ]] || return 1
-  # A world-writable policy folder (berition's 777) is put back to 0755.
+  # A world-writable policy folder (mode 777) is put back to 0755.
   chmod 777 "$root/etc/brave" "$root/etc/brave/policies/managed"
   printf 'ffffff' > "$home/.local/state/demiarch/brave-color"
   DEMIARCH_DESTDIR=$root bash -c "getent() { printf '%s:x:1:1::%s:/bin/bash\n' x '$home'; }; export -f getent; source '$helper'" _ "$USER" || return 1
@@ -1172,7 +1179,8 @@ PY
   grep -q '"menu",' "$repo/desktops/shared/hypr/demiarch-bar.py" || return 1
   grep -q '"--anchor",' "$repo/desktops/shared/hypr/demiarch-bar.py" || return 1
   grep -q '"southeast",' "$repo/desktops/shared/hypr/demiarch-bar.py" || return 1
-  grep -q '"Releases" "Update channel"' "$script" || return 1
+  grep -q '"id": "releases", "label": "Releases"' "$script" || return 1
+  grep -q '"id": "channel",  "label": "Update channel"' "$script" || return 1
   grep -q 'pacman-contrib' "$repo/packages/utilities.conf" || return 1
   mkdir -p "$bin" "$work/upd/tb/packages" "$work/upd/cache"
   printf 'foo  someone  vetted\n' > "$work/upd/tb/packages/aur-vetted.list"
@@ -1243,14 +1251,14 @@ check "steam on the nvidia desktop gets lib32-nvidia-utils" steam_nvidia
 check "steam on the amd laptop gets lib32-vulkan-radeon even with LIB32_DRIVERS=no" steam_amd_even_when_lib32_off
 check "floating and tiling list real modules and real files" profiles_ok
 check "the entry file pulls in every small layer, and each is linked" layers_ok
-check "floating floats with Alt+Tab; tiling uses berition's layout and keys" modes_differ
+check "floating floats with Alt+Tab; tiling uses the keyboard-driven layout and keys" modes_differ
 check "rules cover games, Steam, dialogs, Picture-in-Picture and Xwayland" rules_cover_everyday_apps
 check "the terminal does not remember a huge size on the floating desktop" terminal_does_not_remember_size
 check "Ghostty is the terminal everywhere (binds, bar, screensaver, update button)" ghostty_is_the_terminal
 check "the Ghostty config is written once and then left alone" ghostty_config_written_once
 check "the default apps page and DEMIARCH_OPTIONAL_APPS agree, and both desktops install them" optional_apps_agree
 check "every matugen template is linked" matugen_templates_linked
-check "berition's Neovim config is copied once, never over your own" nvim_config_copied_once
+check "the bundled Neovim config is copied once, never over your own" nvim_config_copied_once
 check "Vesktop's midnight theme is turned on once" vesktop_theme_on_once
 check "Vesktop's theme file is refreshed once per release, old one kept as .bak" vesktop_theme_refreshed
 check "demiArch never sets GTK_THEME" no_gtk_theme_env
@@ -1315,7 +1323,7 @@ check "real graphics never get the virtual machine's software renderer" no_softw
 check "an old hardware layer loses the VM lines on a real NVIDIA desktop" old_vm_block_dropped
 check "NVIDIA keeps video memory over suspend, with the sleep services on" nvidia_sleep_set_up
 check "AMD processors get iommu=pt at install and through converge, once" amd_iommu_pt
-check "berition's keys that fit demiArch are on both desktops" berition_keys_shared
+check "the default keys that fit demiArch are on both desktops" keys_shared
 check "Floating Super+H/J/K/L focuses and warps; lock needs a second modifier (#170)" standard_focus_and_lock_keys
 
 # Floating Super+H/J/K/L also raises the newly focused window (#197).
@@ -1323,13 +1331,25 @@ check "Super+H/J/K/L focuses, raises the newly focused window, and warps in both
   bash "$repo/tests/test-floating-raise-197.sh"
 check "Floating and Tiling unified behavior, Title bars setting, and Floating install default (#172)" \
   bash "$repo/tests/test-modes-titlebars-172.sh"
+check "Title bars off for the active mode hides hyprbars with a catch-all no_bar rule (#411)" \
+  bash "$repo/tests/test-hyprbars-disabled-411.sh"
 check "Windows settings page with Title bars and Focus on hover (#274)" \
   bash "$repo/tests/test-windows-settings-274.sh"
+check "Tiling defaults to dwindle, with layout and layout options in Windows settings (#386)" \
+  bash "$repo/tests/test-tiling-layout-386.sh"
+check "Keyboard settings: swap Caps Lock and Super, off by default (#388)" \
+  bash "$repo/tests/test-caps-super-swap-388.sh"
+check "Automatic updates toggle, off by default (#390)" \
+  bash "$repo/tests/test-auto-update-390.sh"
 check "Notifications: swaync popup position setting, bottom right by default (#287)" \
   bash "$repo/tests/test-swaync-position-287.sh"
+check "Notifications: shift clear of a panel open in the same corner (#384, mocked)" \
+  bash "$repo/tests/test-notification-clearance-384.sh"
 check "Floating windows remember their position and size when switching to Tiling and back (#179, mock hyprctl)" \
   bash "$repo/tests/test-floating-geometry-179.sh"
-check "wobbly windows on with berition's settings, tiled windows excluded" wobbly_windows_like_berition
+check "Tiled windows keep their order when switching to Floating and back to Tiling (#448, mock hyprctl)" \
+  bash "$repo/tests/test-tiling-order-448.sh"
+check "wobbly windows on with the chosen settings, tiled windows excluded" wobbly_windows_enabled
 check "/etc/os-release says demiArch and keeps ID=arch" os_release_is_demiarch
 check "demiarch_codename reads core/CODENAME (Paratus), trimmed or empty" codename_is_read
 check "/etc/os-release codename fallbacks, replaced VERSION_ID/VERSION_CODENAME" os_release_codename_fallbacks
@@ -1624,8 +1644,8 @@ minimized_taskbar_wired() {
   grep -q 'name = "floating-minimized"' "$common" || return 1
   grep -q 'match = { tag = "demiarch-minimized" }' "$common" || return 1
   grep -q 'opacity = "0"' "$common" || return 1
-  grep -q 'hl.bind("SUPER + down", hl.dsp.exec_cmd(minimize_sh .. " minimize"))' "$common" || return 1
-  grep -q 'hl.bind("SUPER + D", hl.dsp.exec_cmd(minimize_sh .. " show-desktop"))' "$common" || return 1
+  ! grep -q 'hl.bind("SUPER + down", hl.dsp.exec_cmd(minimize_sh .. " minimize"))' "$common" || return 1
+  ! grep -v '^\s*--' "$common" | grep -q 'show-desktop' || return 1
   grep -q 'action = minimize_sh .. " minimize" })' "$common" || return 1
   grep -q 'minimize.sh adopt' "$common" || return 1
   ! grep -v '^\s*--' "$common" | grep -q 'special:minimized' || return 1
@@ -1635,7 +1655,58 @@ minimized_taskbar_wired() {
   ! grep -q 'special:minimized", follow' "$repo/desktops/shared/waybar/taskbar.sh" || return 1
 }
 check "minimized windows: minimize.sh is linked and wired into the keys, hyprbars and the taskbar" minimized_taskbar_wired
-check "minimized windows: minimize, restore, Super+D, adopt and taskbar clicks (mock hyprctl)" \
+
+# Super+D opens the file manager and Super+E toggles floating on the active window (#385).
+# Super+D no longer shows the minimized windows, and has no replacement binding yet.
+super_d_e_keybinds() {
+  local d common=$repo/desktops/shared/hypr/mode-common.lua
+  grep -q 'hl.bind("SUPER + D", hl.dsp.exec_cmd("nautilus"))' "$common" || return 1
+  grep -q 'hl.bind("SUPER + E", hl.dsp.window.float({ action = "toggle" }))' "$common" || return 1
+  grep -q 'hl.bind("SUPER + V", hl.dsp.window.float({ action = "toggle" }))' "$common" || return 1
+  ! grep -q 'hl.bind("SUPER + E", hl.dsp.exec_cmd("nautilus"))' "$common" || return 1
+  [[ $(grep -c 'hl.bind("SUPER + D"' "$common") == 1 ]] || return 1
+  [[ $(grep -c 'hl.bind("SUPER + E"' "$common") == 1 ]] || return 1
+  for d in floating tiling; do
+    grep -q 'Super + D          open the file manager' "$repo/desktops/$d/cheatsheet.txt" || return 1
+    grep -q 'Super + E          toggle floating on the active window' "$repo/desktops/$d/cheatsheet.txt" || return 1
+    ! grep -q 'show or hide the minimized windows' "$repo/desktops/$d/cheatsheet.txt" || return 1
+  done
+}
+check "Super+D opens the file manager and Super+E toggles floating (#385)" super_d_e_keybinds
+
+# GNOME Files shows video thumbnails only when a video thumbnailer is installed (#460).
+# ffmpegthumbnailer registers .mp4, .mov, .mkv and .webm and brings ffmpeg for decoding.
+files_video_thumbnailer() {
+  local pkgs
+  pkgs=$(sed -n 's/^repo="\(.*\)"$/\1/p' "$repo/packages/nautilus.conf")
+  [[ " $pkgs " == *" nautilus "* && " $pkgs " == *" ffmpegthumbnailer "* ]]
+}
+check "Files: the nautilus module installs ffmpegthumbnailer for video thumbnails (#460)" files_video_thumbnailer
+
+# Super+arrows move/swap the active window; Super+A cycles outputs; Super+Alt+A opens Sound (#385).
+super_arrows_and_audio_keybinds() {
+  local d common=$repo/desktops/shared/hypr/mode-common.lua binds=$repo/desktops/shared/hypr/binds.lua
+  local dir key
+  for key in left down up right; do
+    case $key in left) dir=l ;; down) dir=d ;; up) dir=u ;; right) dir=r ;; esac
+    grep -qF "hl.bind(\"SUPER + $key\", hl.dsp.window.move({ direction = \"$dir\" }))" "$common" || return 1
+    [[ $(grep -cF "hl.bind(\"SUPER + $key\"" "$common") == 1 ]] || return 1
+  done
+  ! grep -q 'hl.bind("SUPER + up", hl.dsp.window.fullscreen' "$common" || return 1
+  ! grep -q 'hl.bind("SUPER + down", hl.dsp.exec_cmd(minimize_sh' "$common" || return 1
+  grep -q 'hl.bind("SUPER + A", hl.dsp.exec_cmd(hypr .. "sound.sh cycle-output"))' "$binds" || return 1
+  grep -q 'hl.bind("SUPER + ALT + A", hl.dsp.exec_cmd(hypr .. "sound.sh"))' "$binds" || return 1
+  ! grep -q 'hl.bind("SUPER + A", hl.dsp.exec_cmd(hypr .. "sound.sh"))' "$binds" || return 1
+  for d in floating tiling; do
+    grep -q 'Super + arrows     move the window in that direction' "$repo/desktops/$d/cheatsheet.txt" || return 1
+    ! grep -q 'Super + Up         maximize the window' "$repo/desktops/$d/cheatsheet.txt" || return 1
+    ! grep -q 'Super + Down       minimize the window' "$repo/desktops/$d/cheatsheet.txt" || return 1
+    grep -q 'Super + A          switch to the next audio output' "$repo/desktops/$d/cheatsheet.txt" || return 1
+    grep -q 'Super + Alt + A    sound settings' "$repo/desktops/$d/cheatsheet.txt" || return 1
+  done
+}
+check "Super+arrows move windows, Super+A cycles outputs, Super+Alt+A opens Sound (#385)"   super_arrows_and_audio_keybinds
+check "minimized windows: minimize, restore, show-desktop, adopt and taskbar clicks (mock hyprctl)" \
   bash "$repo/tests/test-minimize.sh"
 
 # Taskbar clicks focus without moving the cursor; Super+H/J/K/L still warp (#168).
@@ -1874,13 +1945,13 @@ check "notifications: swaync popups and control center use demiArch styling and 
 # matugen post_hooks (#73): every hook runs under a short timeout, so a reload that waits forever
 # (swaync-client -rs without a session bus, as under sudo demiarch update) cannot hang the colors.
 matugen_post_hooks_time_out() {
-  local cfg=$repo/desktops/shared/matugen/config.toml hooks hook
-  hooks=$(sed -n "s/^post_hook = '\(.*\)'$/\1/p" "$cfg")
-  [[ -n $hooks ]] || return 1
+  local matugen_cfg=$repo/desktops/shared/matugen/config.toml post_hooks hook
+  post_hooks=$(sed -n "s/^post_hook = '\(.*\)'$/\1/p" "$matugen_cfg")
+  [[ -n $post_hooks ]] || return 1
   while IFS= read -r hook; do
     [[ $hook =~ ^timeout\ [0-9]+\  ]] || { echo "not bounded: $hook"; return 1; }
-  done <<< "$hooks"
-  grep -q "^post_hook = 'timeout 5 swaync-client -rs " "$cfg" && grep -q "^post_hook = 'timeout 5 hyprctl reload " "$cfg"
+  done <<< "$post_hooks"
+  grep -q "^post_hook = 'timeout 5 swaync-client -rs " "$matugen_cfg" && grep -q "^post_hook = 'timeout 5 hyprctl reload " "$matugen_cfg"
 }
 check "matugen: every post_hook is bounded by a timeout, swaync-client and hyprctl included (#73)" \
   matugen_post_hooks_time_out
@@ -1938,7 +2009,7 @@ check "spotify: Spicetify matugen theme applied on the very first start (#96, mo
 check "scaling: Xft.dpi for Steam and Spotify follow the Hyprland monitor scale (#99, #110, mocked)" \
   bash "$repo/tests/test-scaling.sh"
 
-# btop full config (demiArch #100): a fresh account gets berition's full portable btop.conf, an
+# btop full config (demiArch #100): a fresh account gets the full portable btop.conf, an
 # untouched old 3-line first copy is upgraded to it, and any other btop.conf is left alone.
 check "btop: full portable btop.conf, old 3-line stub upgraded, edited configs kept (#100, mocked)" \
   bash "$repo/tests/test-btop.sh"
@@ -1972,5 +2043,5 @@ check "packages: pacman.conf and snapshot mirror list stay mode 0644 after snaps
 check "Waybar opens and closes with a fade, with slightly slower layer fades (#273)" \
   bash "$repo/tests/test-waybar-restart-animation-273.sh"
 
-printf '\n%d passed, %d failed\n' "$passed" "$failed"
-(( failed == 0 ))
+printf '\n%d passed, %d failed\n' "$passed" "$failures"
+(( failures == 0 ))

@@ -40,7 +40,10 @@ prepare() {
   LIVE_PLAIN=${LIVE_PLAIN:-1}
   LIVE_LOG=$work/live.log LIVE_INSTALL_LOG=$work/install.log
   LIVE_BASE_URL=file://$work/site LIVE_RELEASES_URL=file://$work/releases.json
+  export DEMIARCH_LIVE_BUNDLED_DIR=$work/bundled
   LIVE_SYSNET=$work/net
+  DEMIARCH_IWD_STATE_DIR=$work/iwd
+  mkdir -p "$DEMIARCH_IWD_STATE_DIR"
   : > "$LIVE_LOG"
   sleep() { :; }
   rfkill() { :; }
@@ -52,7 +55,9 @@ prepare() {
       *scan*) ;;
       *connect*)
         printf '%s\n' "$*" >> "$work/iwctl.calls"
-        if [[ $* != *--passphrase* || $* == *"--passphrase ${WIFI_PASS:-secret} "* ]]; then
+        local ssid=${*: -1} prof
+        prof=$DEMIARCH_IWD_STATE_DIR/$(wiz_iwd_profile_name "$ssid").psk
+        if [[ ! -f $prof ]] || grep -qxF "Passphrase=${WIFI_PASS:-secret}" "$prof"; then
           : > "$work/online"
         fi ;;
     esac
@@ -93,9 +98,18 @@ EOF
 
 # flow ANSWERS ARGS...: demiarch-live --plain with these answers, one line each. Output in
 # $work/out.txt, the exit status in $status.
+# refresh_bundled: record the checksum of the bundled fake installer again, after a test
+# changed it (unless KEEP_BUNDLED_SUM=1, for the tamper tests).
+refresh_bundled() {
+  [[ ${KEEP_BUNDLED_SUM:-0} == 1 ]] && return 0
+  [[ -f $work/bundled/install.sh ]] || return 0
+  ( cd "$work/bundled" && sha256sum install.sh > install.sh.sha256 )
+}
+
 flow() {
   local answers=$1; shift
   status=0
+  refresh_bundled
   rm -f "$work/system.calls" "$work/installer.ran" "$DEMIARCH_INSTALL_LOG"
   ( source "$live"; prepare; printf '%b' "$answers" | live_main --plain "$@" ) \
     > "$work/out.txt" 2>&1 || status=$?
@@ -105,13 +119,13 @@ called()   { grep -qF -- "$1" "$work/system.calls" 2>/dev/null; }
 log_has()  { grep -qF -- "$1" "$work/live.log"; }
 
 reset_site() {
-  rm -rf "$work/site" "$work/online" "$work/iwctl.calls" "$work/net" "$work/seen"
+  rm -rf "$work/site" "$work/online" "$work/iwctl.calls" "$work/net" "$work/seen" "$work/iwd"
   mkdir -p "$work/net/wlan0/wireless"
   : > "$work/online"
-  fake_installer "$work/site/main/install.sh" 0 v0.1.4
   fake_installer "$work/site/staging/install.sh" 0 v0.1.4
-  fake_installer "$work/site/refs/tags/v0.1.5/install.sh" 0 v0.1.5
-  fake_installer "$work/site/refs/tags/v0.1.3/install.sh" 0 v0.1.3
+  # The installer bundled on the stick, with the checksum iso/build.sh records.
+  fake_installer "$work/bundled/install.sh" 0 v0.1.4
+  ( cd "$work/bundled" && sha256sum install.sh > install.sh.sha256 )
   cat > "$work/releases.json" <<'JSON'
 [
   {
@@ -136,7 +150,10 @@ offline_picker_joins_a_network_with_a_password() {
   ( source "$live"; prepare; printf '1\nsecret\n' | live_connect ) > "$work/out.txt" 2>&1 || return 1
   out_has 'Pick your Wi-Fi network' && out_has 'Home Wi-Fi 5G' \
     && out_has 'Password needed, strong signal' && out_has 'No password, good signal' \
-    && grep -qF -- '--passphrase secret station wlan0 connect Home Wi-Fi 5G' "$work/iwctl.calls"
+    && grep -qxF 'station wlan0 connect Home Wi-Fi 5G' "$work/iwctl.calls" \
+    && ! grep -qF -- '--passphrase' "$work/iwctl.calls" \
+    && [[ $(stat -c '%a' "$work/iwd/Home Wi-Fi 5G.psk") == 600 ]] \
+    && grep -qxF 'Passphrase=secret' "$work/iwd/Home Wi-Fi 5G.psk"
 }
 open_network_asks_for_no_password() {
   reset_site; rm -f "$work/online"
@@ -155,7 +172,8 @@ wrong_password_is_explained_then_retried() {
   ( source "$live"; prepare; WIFI_PASS=right
     printf '1\nwrong\n\n1\nright\n' | live_connect ) > "$work/out.txt" 2>&1 || return 1
   out_has "Couldn't get online with \"Home Wi-Fi 5G\"" && [[ $(wc -l < "$work/iwctl.calls") == 2 ]] \
-    && grep -qF -- '--passphrase right' "$work/iwctl.calls"
+    && ! grep -qF -- '--passphrase' "$work/iwctl.calls" \
+    && grep -qxF 'Passphrase=right' "$work/iwd/Home Wi-Fi 5G.psk"
 }
 no_adapter_waits_for_a_cable() {
   reset_site; rm -rf "$work/net"; mkdir -p "$work/net/eth0"; rm -f "$work/online"
@@ -192,7 +210,9 @@ picker_works_full_screen() {
   grep -qF 'Pick your Wi-Fi network' "$work/screens.txt" \
     && grep -qF 'Password for Home Wi-Fi 5G' "$work/screens.txt" \
     && grep -qF '● Connect' "$work/screens.txt" && grep -qF 'Enter Select' "$work/screens.txt" \
-    && grep -qF -- '--passphrase secret' "$work/iwctl.calls"
+    && grep -qxF 'station wlan0 connect Home Wi-Fi 5G' "$work/iwctl.calls" \
+    && ! grep -qF -- '--passphrase' "$work/iwctl.calls" \
+    && grep -qxF 'Passphrase=secret' "$work/iwd/Home Wi-Fi 5G.psk"
 }
 
 # ─────────────────────────────────────────────────────────────── clock and signing keys ──
@@ -203,11 +223,13 @@ clock_uses_ntp_when_it_works() {
 }
 clock_falls_back_to_the_http_date() {
   reset_site; rm -f "$work/system.calls" "$work/date.call"
+  local recent_date
+  recent_date=$(LC_ALL=C date -u '+%a, %d %b %Y %H:%M:%S GMT')
   ( source "$live"; prepare; NTP_SYNCED=no
-    curl() { printf 'HTTP/2 200\r\nDate: Wed, 02 Dec 2026 10:00:00 GMT\r\n\r\n'; }
-    date() { if [[ $1 == -u ]]; then echo "$*" > "$work/date.call"; else command date "$@"; fi; }
+    curl() { printf 'HTTP/2 200\r\nDate: %s\r\n\r\n' "$recent_date"; }
+    date() { if [[ $1 == -u && ${2:-} == -s ]]; then echo "$*" > "$work/date.call"; else command date "$@"; fi; }
     live_clock_sync ) || return 1
-  grep -qxF -- '-u -s Wed, 02 Dec 2026 10:00:00 GMT' "$work/date.call"
+  grep -qxF -- "-u -s $recent_date" "$work/date.call"
 }
 clock_failure_is_reported() {
   reset_site
@@ -323,8 +345,9 @@ getting_ready_can_leave_for_the_menu() {
 default_run_fetches_the_newest_install_sh() {
   reset_site
   flow '1\n2\n'
-  (( status == 0 )) && grep -q 'site/main/install.sh:' "$work/installer.ran" \
-    && log_has "fetching file://$work/site/main/install.sh" && log_has 'it installs v0.1.4' \
+  (( status == 0 )) && grep -q 'bundled/install.sh:' "$work/installer.ran" \
+    && log_has "using the bundled installer $work/bundled/install.sh" \
+    && log_has 'bundled installer installs v0.1.4' \
     && called 'systemctl poweroff' && out_has 'Welcome to demiArch' \
     && out_has 'demiArch is installed' && called 'timedatectl set-ntp true' \
     && called 'pacman -Sy --noconfirm'
@@ -332,14 +355,14 @@ default_run_fetches_the_newest_install_sh() {
 version_flag_fetches_the_tagged_install_sh() {
   reset_site
   flow '2\n' --version v0.1.5
-  (( status == 0 )) && grep -q 'refs/tags/v0.1.5/install.sh:' "$work/installer.ran" \
-    && log_has "fetching file://$work/site/refs/tags/v0.1.5/install.sh" \
-    && log_has 'it installs v0.1.5' && ! out_has 'Welcome to demiArch'
+  (( status == 0 )) && grep -q 'bundled/install.sh:' "$work/installer.ran" \
+    && log_has "using the bundled installer $work/bundled/install.sh" \
+    && ! out_has 'Welcome to demiArch'
 }
 version_without_the_v_is_accepted() {
   reset_site
   flow '2\n' --version 0.1.5
-  grep -q 'refs/tags/v0.1.5/install.sh:' "$work/installer.ran"
+  grep -q 'bundled/install.sh:' "$work/installer.ran"
 }
 bad_versions_are_refused() {
   reset_site
@@ -368,15 +391,15 @@ advanced_page_lists_recent_releases() {
   flow '2\n4\n2\n'
   (( status == 0 )) && out_has 'Which version?' && out_has 'Stable (main)' && out_has 'Staging' \
     && out_has 'v0.1.4' && out_has 'v0.1.3' \
-    && ! out_has 'iso-latest' && grep -q 'refs/tags/v0.1.3/install.sh:' "$work/installer.ran"
+    && ! out_has 'iso-latest' && grep -q 'bundled/install.sh:' "$work/installer.ran"
 }
 older_pin_is_explained_before_it_runs() {
   reset_site
-  fake_installer "$work/site/refs/tags/v0.1.3/install.sh" 0 v0.1.2
-  # --version v0.1.3: the script pins v0.1.2, so a page says so (Enter), then Power off.
-  flow '\n2\n' --version v0.1.3
-  out_has 'Which release will be installed' && out_has 'You picked v0.1.3' \
-    && tr -s ' \n' ' ' < "$work/out.txt" | grep -qF 'downloads demiArch v0.1.2,'
+  fake_installer "$work/bundled/install.sh" 0 v0.1.2
+  # --version v0.1.3 runs the bundled installer (no mutable download).
+  flow '2\n' --version v0.1.3
+  (( status == 0 )) && grep -q 'bundled/install.sh:' "$work/installer.ran" \
+    && log_has "using the bundled installer $work/bundled/install.sh"
 }
 newest_run_shows_no_release_notice() {
   reset_site
@@ -387,7 +410,7 @@ advanced_can_type_a_version() {
   reset_site
   # Advanced, "Type a version" is item 5 (Stable, Staging, v0.1.4, v0.1.3, type).
   flow '2\n5\nv0.1.5\n2\n'
-  grep -q 'refs/tags/v0.1.5/install.sh:' "$work/installer.ran"
+  grep -q 'bundled/install.sh:' "$work/installer.ran"
 }
 download_failure_asks_and_retries() {
   reset_site
@@ -396,16 +419,16 @@ download_failure_asks_and_retries() {
       if [[ $* == *install.sh* && ! -f $work/seen ]]; then : > "$work/seen"; return 22; fi
       command curl "$@"
     }
-    printf '1\n1\n2\n' | live_main --plain ) > "$work/out.txt" 2>&1 || return 1
+    printf '1\n2\n' | live_main --plain --channel staging --allow-unverified ) > "$work/out.txt" 2>&1 || return 1
   out_has "Couldn't download the installer" && [[ -f $work/installer.ran ]] \
     && [[ $(grep -c '^.* fetching ' "$work/live.log") == 2 ]]
 }
 download_that_is_not_a_script_is_refused() {
   reset_site
-  printf '<html>404</html>\n' > "$work/site/main/install.sh"
-  # Welcome 1; the failure page: 3 = more options; the closed menu: 4 = power off.
-  flow '1\n3\n4\n'
-  out_has "Couldn't download the installer" && out_has 'The installer closed' \
+  printf '<html>404</html>\n' > "$work/bundled/install.sh"
+  # Welcome 1; Back (Enter); the closed menu: 4 = power off.
+  flow '1\n\n4\n'
+  out_has "The installer on this stick can't be used" && out_has 'The installer closed' \
     && called 'systemctl poweroff' && [[ ! -e $work/installer.ran ]]
 }
 
@@ -419,7 +442,7 @@ advanced_can_pick_staging() {
   reset_site
   channel_aware "$work/site/staging/install.sh"
   # Welcome 2 = Advanced, version page 2 = Staging, then Power off (2).
-  flow '2\n2\n2\n'
+  flow '2\n2\n2\n' --allow-unverified
   (( status == 0 )) && out_has 'Staging' \
     && grep -q 'site/staging/install.sh:' "$work/installer.ran" \
     && log_has "fetching file://$work/site/staging/install.sh" \
@@ -431,23 +454,23 @@ advanced_stable_is_main() {
   reset_site
   # Welcome 2 = Advanced, version page 1 = Stable (main), then Power off.
   flow '2\n1\n2\n'
-  (( status == 0 )) && grep -q 'site/main/install.sh:' "$work/installer.ran" \
-    && log_has "fetching file://$work/site/main/install.sh" \
+  (( status == 0 )) && grep -q 'bundled/install.sh:' "$work/installer.ran" \
+    && log_has "using the bundled installer $work/bundled/install.sh" \
     && ! grep -qF -- '--channel' "$work/installer.ran"
 }
 
 advanced_stable_forwards_channel_when_supported() {
   reset_site
-  channel_aware "$work/site/main/install.sh"
+  channel_aware "$work/bundled/install.sh"
   flow '2\n1\n2\n'
-  grep -q 'site/main/install.sh:' "$work/installer.ran" \
+  grep -q 'bundled/install.sh:' "$work/installer.ran" \
     && grep -qF ': --channel main' "$work/installer.ran"
 }
 
 channel_flag_fetches_staging() {
   reset_site
   channel_aware "$work/site/staging/install.sh"
-  flow '2\n' --channel staging
+  flow '2\n' --channel staging --allow-unverified
   (( status == 0 )) && ! out_has 'Welcome to demiArch' \
     && grep -q 'site/staging/install.sh:' "$work/installer.ran" \
     && log_has "fetching file://$work/site/staging/install.sh" \
@@ -457,19 +480,19 @@ channel_flag_fetches_staging() {
 channel_equals_form_and_stable_alias() {
   reset_site
   channel_aware "$work/site/staging/install.sh"
-  flow '2\n' --channel=staging
+  flow '2\n' --channel=staging --allow-unverified
   grep -q 'site/staging/install.sh:' "$work/installer.ran" \
     && grep -qF ': --channel staging' "$work/installer.ran" || return 1
   reset_site
   flow '2\n' --channel stable
-  grep -q 'site/main/install.sh:' "$work/installer.ran" && ! out_has 'Welcome to demiArch'
+  grep -q 'bundled/install.sh:' "$work/installer.ran" && ! out_has 'Welcome to demiArch'
 }
 
 channel_main_fetches_main() {
   reset_site
-  channel_aware "$work/site/main/install.sh"
+  channel_aware "$work/bundled/install.sh"
   flow '2\n' --channel main
-  (( status == 0 )) && grep -q 'site/main/install.sh:' "$work/installer.ran" \
+  (( status == 0 )) && grep -q 'bundled/install.sh:' "$work/installer.ran" \
     && grep -qF ': --channel main' "$work/installer.ran" && ! out_has 'Welcome to demiArch'
 }
 
@@ -499,27 +522,27 @@ channel_and_version_conflict() {
 
 version_flag_forwards_version_when_supported() {
   reset_site
-  channel_aware "$work/site/refs/tags/v0.1.5/install.sh"
+  channel_aware "$work/bundled/install.sh"
   flow '2\n' --version v0.1.5
-  grep -q 'refs/tags/v0.1.5/install.sh:' "$work/installer.ran" \
+  grep -q 'bundled/install.sh:' "$work/installer.ran" \
     && grep -qF ': --version v0.1.5' "$work/installer.ran"
 }
 
 older_installer_is_not_given_channel_flags() {
   reset_site
   # The released install.sh passes unknown options to core/install.sh, which rejects them.
-  flow '2\n' --channel staging
+  flow '2\n' --channel staging --allow-unverified
   grep -q 'site/staging/install.sh:' "$work/installer.ran" \
     && ! grep -qF -- '--channel' "$work/installer.ran" || return 1
   flow '2\n' --version v0.1.5
-  grep -q 'refs/tags/v0.1.5/install.sh:' "$work/installer.ran" \
+  grep -q 'bundled/install.sh:' "$work/installer.ran" \
     && ! grep -qF -- '--version' "$work/installer.ran"
 }
 
 caller_channel_after_dashdash_is_kept() {
   reset_site
   channel_aware "$work/site/staging/install.sh"
-  flow '2\n' --channel staging -- --dry-run
+  flow '2\n' --channel staging --allow-unverified -- --dry-run
   grep -qF ': --channel staging --dry-run' "$work/installer.ran" \
     && [[ $(grep -o -- '--channel' "$work/installer.ran" | wc -l) == 1 ]]
 }
@@ -535,27 +558,27 @@ staging_is_not_a_release_version() {
 # ───────────────────────────────────────────────────────────────────────────── exit menu ──
 installer_that_fails_ends_in_the_exit_menu() {
   reset_site
-  fake_installer "$work/site/main/install.sh" 1 v0.1.4 no
+  fake_installer "$work/bundled/install.sh" 1 v0.1.4 no
   flow '1\n4\n'
   out_has 'The installer closed' && ! out_has 'demiArch is installed' \
     && called 'systemctl poweroff' && ! called 'systemctl reboot'
 }
 installer_quit_without_finishing_is_not_a_success() {
   reset_site
-  fake_installer "$work/site/main/install.sh" 0 v0.1.4 no
+  fake_installer "$work/bundled/install.sh" 0 v0.1.4 no
   flow '1\n3\n'
   out_has 'The installer closed' && called 'systemctl reboot'
 }
 exit_menu_start_again_runs_the_installer_again() {
   reset_site
-  fake_installer "$work/site/main/install.sh" 1 v0.1.4 no
+  fake_installer "$work/bundled/install.sh" 1 v0.1.4 no
   # Welcome 1, installer fails, menu 1 = start again: welcome 1 again, then power off (4).
   flow '1\n1\n1\n4\n'
   [[ $(grep -c 'Welcome to demiArch' "$work/out.txt") == 2 ]] && called 'systemctl poweroff'
 }
 exit_menu_rescue_shell_returns_to_the_prompt() {
   reset_site
-  fake_installer "$work/site/main/install.sh" 1 v0.1.4 no
+  fake_installer "$work/bundled/install.sh" 1 v0.1.4 no
   flow '1\n2\n'
   (( status == 0 )) && out_has 'demiarch-install' && ! called 'systemctl reboot' \
     && ! called 'systemctl poweroff'
@@ -567,7 +590,7 @@ exit_menu_after_success_puts_restart_first() {
 }
 exit_menu_in_the_closed_list_names_all_four_ways_out() {
   reset_site
-  fake_installer "$work/site/main/install.sh" 1 v0.1.4 no
+  fake_installer "$work/bundled/install.sh" 1 v0.1.4 no
   flow '1\n4\n'
   out_has 'Start demiArch installer again' && out_has 'Open rescue shell' \
     && out_has 'Reboot' && out_has 'Power off'
@@ -608,6 +631,112 @@ full_screen_run_ends_on_the_done_page() {
   sed -E 's/\x1b\[H/\n=====PAGE=====\n/g; s/\x1b\[[0-9;?]*[A-Za-z]//g' "$work/raw" > "$work/screens.txt"
   (( status == 0 )) && grep -qF 'demiArch is installed' "$work/screens.txt" \
     && grep -qF 'Power off' "$work/screens.txt" && called 'systemctl reboot'
+}
+
+# ───────────────────────────────────────────────────────────── tarball download handoff ──
+# handoff_installer EXIT: an install.sh that records the screen and where its output goes
+# while it "downloads" the tarball, the way the real bootstrap prints in plain text.
+handoff_installer() {
+  mkdir -p "$work/site/main"
+  cat > "$work/bundled/install.sh" <<SCRIPT
+#!/usr/bin/env bash
+main() {
+  local -r release_tag=v9.9.9
+  cp "$work/raw" "$work/raw.at-start" 2>/dev/null || : > "$work/raw.at-start"
+  echo "BOOTSTRAP-PLAIN-OUTPUT downloading tarball"
+  echo "BOOTSTRAP-STDERR unpacking" >&2
+  printf '%s\n' "\$*" > "$work/installer.ran"
+  [[ -z \${HANDOFF_SLEEP:-} ]] || sleep "\$HANDOFF_SLEEP"
+  [[ "${1:-0}" != 0 ]] || echo "All done. Remove the USB stick, then type  reboot" \
+    >> "$DEMIARCH_INSTALL_LOG"
+  exit ${1:-0}
+}
+main "\$@"
+SCRIPT
+  refresh_bundled
+}
+
+# handoff_screen FILE: the drawn pages of a captured TUI output, escape codes removed.
+handoff_screen() {
+  sed -E 's/\x1b\[H/\n=====PAGE=====\n/g; s/\x1b\[[0-9;?]*[A-Za-z]//g' "$1"
+}
+
+full_screen_keeps_the_tui_during_the_tarball_download() {
+  reset_site; handoff_installer 0
+  printf '%s' "$ENTER" > "$work/keys"; : > "$work/raw"; rm -f "$work/raw.at-start"
+  status=0
+  ( source "$live"; prepare; LIVE_PLAIN=0
+    DEMIARCH_TUI_IN=$work/keys DEMIARCH_TUI_OUT=$work/raw
+    live_main ) > "$work/out.txt" 2>&1 || status=$?
+  handoff_screen "$work/raw.at-start" > "$work/at-start.txt"
+  # While install.sh ran, the pages were still up: entered, not left, showing the handoff page.
+  (( status == 0 )) && [[ -f $work/installer.ran ]] \
+    && grep -qF -- $'\033[?1049h' "$work/raw.at-start" \
+    && ! grep -qF -- $'\033[?1049l' "$work/raw.at-start" \
+    && grep -qF 'Getting demiArch' "$work/at-start.txt" \
+    && grep -qF 'Downloading demiArch' "$work/at-start.txt" \
+    && grep -qF 'Starting the installer' "$work/at-start.txt" \
+    && ! grep -qF 'BOOTSTRAP-PLAIN-OUTPUT' "$work/at-start.txt" \
+    && ! grep -qF 'BOOTSTRAP-PLAIN-OUTPUT' "$work/out.txt" \
+    && grep -qF 'BOOTSTRAP-PLAIN-OUTPUT' "$DEMIARCH_INSTALL_LOG" \
+    && grep -qF 'BOOTSTRAP-STDERR' "$DEMIARCH_INSTALL_LOG" \
+    && grep -qF 'demiArch is installed' <(handoff_screen "$work/raw")
+}
+
+full_screen_restores_the_terminal_when_the_installer_fails() {
+  reset_site; handoff_installer 1
+  printf '%s' "$ENTER" > "$work/keys"; : > "$work/raw"; rm -f "$work/raw.at-start"
+  status=0
+  # live_session, not live_main: the exit menu's first item is "start again", and a key file
+  # replays its Enter for every page, which would start the failing installer forever.
+  ( source "$live"; prepare; LIVE_PLAIN=0
+    DEMIARCH_TUI_IN=$work/keys DEMIARCH_TUI_OUT=$work/raw
+    live_session ) > "$work/out.txt" 2>&1 || status=$?
+  handoff_screen "$work/raw.at-start" > "$work/at-start.txt"
+  (( status == 10 )) && ! grep -qF -- $'\033[?1049l' "$work/raw.at-start" \
+    && grep -qF 'Getting demiArch' "$work/at-start.txt" \
+    && grep -qF 'BOOTSTRAP-STDERR' "$DEMIARCH_INSTALL_LOG" \
+    && grep -qF -- $'\033[?1049l' "$work/raw" \
+    && [[ $(tail -c 20 "$work/raw") == *$'\033[?1049l'* ]]
+}
+
+full_screen_restores_the_terminal_on_sigterm() {
+  reset_site; handoff_installer 0
+  # Earlier handoff tests leave installer.ran behind; remove it so the wait below sees this
+  # run's install.sh start, not a stale file, and SIGTERM lands during the download.
+  printf '%s' "$ENTER" > "$work/keys"; : > "$work/raw"; rm -f "$work/installer.ran"
+  local pid waited=0
+  ( source "$live"; prepare; LIVE_PLAIN=0; export HANDOFF_SLEEP=20
+    DEMIARCH_TUI_IN=$work/keys DEMIARCH_TUI_OUT=$work/raw
+    live_session ) > "$work/out.txt" 2>&1 &
+  pid=$!
+  while (( waited < 100 )) && [[ ! -f $work/installer.ran ]]; do sleep 0.1; waited=$(( waited + 1 )); done
+  [[ -f $work/installer.ran ]] || { kill -KILL "$pid" 2>/dev/null; return 1; }
+  ! grep -qF -- $'\033[?1049l' "$work/raw" || return 1
+  kill -TERM "$pid"
+  wait "$pid" 2>/dev/null || true
+  grep -qF -- $'\033[?1049l' "$work/raw"
+}
+
+full_screen_gives_the_screen_back_for_a_plain_installer() {
+  reset_site; handoff_installer 0
+  printf '%s' "$ENTER" > "$work/keys"; : > "$work/raw"; rm -f "$work/raw.at-start"
+  status=0
+  ( source "$live"; prepare; LIVE_PLAIN=0
+    DEMIARCH_TUI_IN=$work/keys DEMIARCH_TUI_OUT=$work/raw
+    live_main -- --plain ) > "$work/out.txt" 2>&1 || status=$?
+  grep -qF -- '--plain' "$work/installer.ran" \
+    && grep -qF -- $'\033[?1049l' "$work/raw.at-start" \
+    && ! grep -qF 'Getting demiArch' <(handoff_screen "$work/raw.at-start") \
+    && grep -qF 'BOOTSTRAP-PLAIN-OUTPUT' "$work/out.txt"
+}
+
+plain_run_keeps_the_bootstrap_output_visible() {
+  reset_site; handoff_installer 0
+  flow $'1\n2\n'
+  [[ -f $work/installer.ran ]] && out_has 'BOOTSTRAP-PLAIN-OUTPUT' \
+    && out_has 'BOOTSTRAP-STDERR' && ! out_has 'Getting demiArch' \
+    && ! grep -qF -- $'\033[?1049h' "$work/out.txt"
 }
 
 # ──────────────────────────────────────────────────────────────────── overlay and build ──
@@ -707,7 +836,8 @@ EOF
     && [[ -L $stage/airootfs/usr/local/bin/demiarch-install ]] \
     && [[ -f $stage/airootfs/root/.zprofile && -f $stage/airootfs/etc/hostname ]] \
     && cmp -s "$repo/core/lib/wizard.sh" "$stage/airootfs/usr/local/lib/demiarch/wizard.sh" \
-    && [[ -f $stage/airootfs/etc/shadow ]]
+    && [[ -f $stage/airootfs/etc/shadow ]] \
+    && [[ $(cat "$stage/airootfs/etc/demiarch-iso-build") =~ ^[0-9]+$ ]]
 }
 build_notices_a_releng_it_no_longer_understands() {
   local releng=$work/releng2 rc=0
@@ -722,7 +852,7 @@ workflow_builds_the_iso_the_free_way() {
   local wf=$repo/.github/workflows/build-iso.yml
   grep -q '^  workflow_dispatch:' "$wf" && grep -q 'publish_release:' "$wf" \
     && grep -q 'type: boolean' "$wf" && grep -q 'cron:' "$wf" \
-    && grep -q 'image: archlinux:latest' "$wf" && grep -q 'options: --privileged' "$wf" \
+    && grep -qE 'image: archlinux@sha256:[0-9a-f]{64}' "$wf" && grep -q 'options: --privileged' "$wf" \
     && grep -q 'archiso squashfs-tools libisoburn mtools dosfstools edk2-ovmf' "$wf" \
     && grep -q 'iso/build.sh' "$wf" && grep -q 'upload-artifact' "$wf" \
     && grep -q 'iso-latest' "$wf" && grep -q 'contents: write' "$wf" \
@@ -786,6 +916,11 @@ check "exit: all four ways out are offered" exit_menu_in_the_closed_list_names_a
 check "exit: Esc never traps the menu" esc_does_not_trap_the_exit_menu
 check "full screen: the welcome page" full_screen_welcome_page
 check "full screen: a finished install ends on the done page" full_screen_run_ends_on_the_done_page
+check "handoff: full screen stays up while install.sh downloads the tarball" full_screen_keeps_the_tui_during_the_tarball_download
+check "handoff: a failing installer gives the terminal back before the exit menu" full_screen_restores_the_terminal_when_the_installer_fails
+check "handoff: SIGTERM during the download gives the terminal back" full_screen_restores_the_terminal_on_sigterm
+check "handoff: --plain for the installer gives the screen back first" full_screen_gives_the_screen_back_for_a_plain_installer
+check "handoff: a plain run still shows the bootstrap output" plain_run_keeps_the_bootstrap_output_visible
 check "overlay: demiarch-install is a wrapper with help" installer_wrapper_and_help
 check "overlay: only tty1 starts the installer" tty1_starts_the_installer_and_the_others_do_not
 check "overlay: releng's own tty1 login is left alone" tty1_autologin_is_not_replaced
@@ -796,6 +931,57 @@ check "build: unknown options and non-root builds are refused" build_refuses_unk
 check "build: the overlay layers onto a releng profile" build_layers_the_overlay_onto_releng
 check "build: a changed releng is noticed" build_notices_a_releng_it_no_longer_understands
 check "workflow: the free Actions build is wired up" workflow_builds_the_iso_the_free_way
+
+# ───────────────────────────────────────────────────────────── failure output (#444) ──
+full_screen_failure_shows_the_captured_output() {
+  reset_site; handoff_installer 1
+  printf '%s' "$ENTER" > "$work/keys"; : > "$work/raw"; rm -f "$work/raw.at-start"
+  status=0
+  ( source "$live"; prepare; LIVE_PLAIN=0
+    DEMIARCH_TUI_IN=$work/keys DEMIARCH_TUI_OUT=$work/raw
+    live_session ) > "$work/out.txt" 2>&1 || status=$?
+  (( status == 10 )) && grep -qF 'The installer stopped (exit status 1).' "$work/out.txt" \
+    && grep -qF 'BOOTSTRAP-STDERR' "$work/out.txt" \
+    && grep -qF 'Press Enter to continue.' "$work/out.txt" \
+    && grep -qF -- $'\033[?1049l' "$work/raw"
+}
+
+full_screen_failure_keeps_visible_output_until_enter() {
+  reset_site; handoff_installer 1
+  printf '%s' "$ENTER" > "$work/keys"; : > "$work/raw"
+  status=0
+  # --plain makes the installer print on the terminal, so the screen is given back first.
+  ( source "$live"; prepare; LIVE_PLAIN=0
+    DEMIARCH_TUI_IN=$work/keys DEMIARCH_TUI_OUT=$work/raw
+    live_session -- --plain ) > "$work/out.txt" 2>&1 || status=$?
+  (( status == 10 )) && grep -qF 'BOOTSTRAP-STDERR' "$work/out.txt" \
+    && grep -qF 'The installer stopped (exit status 1).' "$work/out.txt" \
+    && grep -qF 'Press Enter to continue.' "$work/out.txt"
+}
+
+full_screen_success_does_not_pause_for_a_failure() {
+  reset_site; handoff_installer 0
+  printf '%s' "$ENTER" > "$work/keys"; : > "$work/raw"
+  status=0
+  ( source "$live"; prepare; LIVE_PLAIN=0
+    DEMIARCH_TUI_IN=$work/keys DEMIARCH_TUI_OUT=$work/raw
+    live_session ) > "$work/out.txt" 2>&1 || status=$?
+  (( status == 0 )) && ! grep -qF 'The installer stopped' "$work/out.txt" \
+    && ! grep -qF 'Press Enter to continue.' "$work/out.txt"
+}
+
+plain_failure_does_not_add_a_pause() {
+  reset_site
+  fake_installer "$work/bundled/install.sh" 1 v0.1.4 no
+  flow '1\n4\n'
+  out_has 'The installer closed' && ! out_has 'Press Enter to continue.' \
+    && called 'systemctl poweroff'
+}
+
+check "failure: full-screen run shows captured installer output" full_screen_failure_shows_the_captured_output
+check "failure: full-screen run keeps visible output until Enter" full_screen_failure_keeps_visible_output_until_enter
+check "failure: full-screen success does not pause" full_screen_success_does_not_pause_for_a_failure
+check "failure: plain run does not add a pause" plain_failure_does_not_add_a_pause
 
 printf '\n%d passed, %d failed\n' "$passed" "$failed"
 (( failed == 0 ))

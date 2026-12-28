@@ -67,6 +67,8 @@ check_overlay() {
     && $(readlink "$overlay/usr/local/bin/demiarch-install") == demiarch-live ]] \
     || bad "demiarch-install is not a symlink to demiarch-live"
   [[ -f $repo/core/lib/wizard.sh ]] || bad "core/lib/wizard.sh is missing (the pages come from it)"
+  [[ -f $repo/install.sh ]] || bad "install.sh is missing (it is bundled on the stick)"
+  bash -n "$repo/install.sh" 2>/dev/null || bad "install.sh has a syntax error"
   bash -n "$repo/core/lib/wizard.sh" 2>/dev/null || bad "core/lib/wizard.sh has a syntax error"
   [[ $(cat "$overlay/etc/hostname" 2>/dev/null) == demiarch ]] || bad "etc/hostname is not demiarch"
   { grep -q 'demiarch-live' "$overlay/root/.zprofile" \
@@ -104,6 +106,15 @@ stage_profile() {
   cp -a "$overlay/." "$dest/airootfs/"
   install -d "$dest/airootfs/usr/local/lib/demiarch"
   install -m 644 "$repo/core/lib/wizard.sh" "$dest/airootfs/usr/local/lib/demiarch/wizard.sh"
+  # The installer itself travels on the stick, with its SHA-256, so demiarch-live runs a
+  # checked copy instead of downloading install.sh from a mutable branch (#381).
+  install -d "$dest/airootfs/usr/local/share/demiarch"
+  install -m 755 "$repo/install.sh" "$dest/airootfs/usr/local/share/demiarch/install.sh"
+  ( cd "$dest/airootfs/usr/local/share/demiarch" && sha256sum install.sh > install.sh.sha256 )
+  chmod 644 "$dest/airootfs/usr/local/share/demiarch/install.sh.sha256"
+  # demiarch-live uses this as the floor for a plausible clock when NTP is blocked.
+  printf '%s\n' "${SOURCE_DATE_EPOCH:-$(date +%s)}" > "$dest/airootfs/etc/demiarch-iso-build"
+  chmod 644 "$dest/airootfs/etc/demiarch-iso-build"
   {
     printf '\n# ── demiArch branding (iso/profiledef.sh) ──\n'
     cat "$here/profiledef.sh"

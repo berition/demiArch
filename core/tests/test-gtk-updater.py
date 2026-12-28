@@ -663,5 +663,345 @@ print("XVFB_GTK_OK")
         self.assertNotIn("Gdk-CRITICAL", res.stderr)
 
 
+
+class InlineAuthNoticesAndTransitionTests(unittest.TestCase):
+    def test_askpass_ipc_submit_cancel_retry_permissions_and_cleanup(self):
+        prompts = []
+        responses = [
+            (True, "wrong-first-pw"),
+            (True, "s3cr3t-second-pw!"),
+            (False, ""),
+        ]
+
+        def on_request(prompt, respond):
+            prompts.append(prompt)
+            ok, pw = responses.pop(0)
+            respond(ok, pw)
+
+        srv = UPD.AskpassIpcServer(on_request)
+        wrapper = None
+        try:
+            dir_mode = stat.S_IMODE(os.stat(srv.tmp_dir).st_mode)
+            sock_mode = stat.S_IMODE(os.stat(srv.socket_path).st_mode)
+            self.assertEqual(dir_mode, 0o700)
+            self.assertEqual(sock_mode, 0o600)
+
+            wrapper = UPD.create_askpass_wrapper(
+                UPDATER_PY,
+                env={"HOME": "/home/test"},
+                ipc_socket=srv.socket_path,
+            )
+            with open(wrapper, encoding="utf-8") as fh:
+                wrapper_body = fh.read()
+            self.assertIn("--askpass-ipc", wrapper_body)
+            self.assertIn("DEMIARCH_ASKPASS_SOCKET=", wrapper_body)
+            self.assertNotIn("s3cr3t-second-pw!", wrapper_body)
+
+            # Attempt 1 (simulating initial sudo prompt)
+            r1 = subprocess.run(
+                [wrapper, "[sudo] password for user:"],
+                capture_output=True, text=True, timeout=10,
+            )
+            self.assertEqual(r1.returncode, 0, r1.stderr)
+            self.assertEqual(r1.stdout, "wrong-first-pw\n")
+
+            # Attempt 2 (simulating sudo retry)
+            r2 = subprocess.run(
+                [wrapper, "[sudo] password for user:"],
+                capture_output=True, text=True, timeout=10,
+            )
+            self.assertEqual(r2.returncode, 0, r2.stderr)
+            self.assertEqual(r2.stdout, "s3cr3t-second-pw!\n")
+
+            # Attempt 3 (user cancels)
+            r3 = subprocess.run(
+                [wrapper, "[sudo] password for user:"],
+                capture_output=True, text=True, timeout=10,
+            )
+            self.assertNotEqual(r3.returncode, 0)
+            self.assertEqual(r3.stdout, "")
+
+            self.assertEqual(len(prompts), 3)
+            self.assertEqual(prompts[0], "[sudo] password for user:")
+            # Ensure no password file was written in IPC or wrapper temp dirs
+            self.assertEqual(os.listdir(srv.tmp_dir), ["askpass.sock"])
+        finally:
+            tmp_dir = srv.tmp_dir
+            sock_path = srv.socket_path
+            srv.close()
+            UPD.cleanup_askpass_wrapper(wrapper)
+            self.assertFalse(os.path.exists(sock_path))
+            self.assertFalse(os.path.exists(tmp_dir))
+
+    def test_notify_shim_suppresses_and_captures_without_blocking(self):
+        shim_dir, capture_path = UPD.create_notify_shim()
+        try:
+            self.assertEqual(stat.S_IMODE(os.stat(shim_dir).st_mode), 0o700)
+            self.assertEqual(stat.S_IMODE(os.stat(capture_path).st_mode), 0o600)
+            env = dict(os.environ)
+            env["PATH"] = f"{shim_dir}:{env.get('PATH', '')}"
+            env["DEMIARCH_NOTIFY_CAPTURE"] = capture_path
+
+            # Simulate core/tools/update's --wait relog notification and critical reboot notification
+            res1 = subprocess.run(
+                [
+                    "notify-send", "-a", "demiArch", "-u", "normal", "-t", "0",
+                    "--wait", "-A", "logout=Log out", "-A", "later=Later", "--",
+                    "Log out and back in required",
+                    "Hyprland was updated; this session still runs the old Hyprland\nLog out when you are ready.",
+                ],
+                env=env, capture_output=True, text=True, timeout=5,
+            )
+            self.assertEqual(res1.returncode, 0)
+
+            res2 = subprocess.run(
+                [
+                    "notify-send", "-a", "demiArch", "-u", "critical", "--",
+                    "Custom update notice", "Plugin cache rebuilt cleanly.",
+                ],
+                env=env, capture_output=True, text=True, timeout=5,
+            )
+            self.assertEqual(res2.returncode, 0)
+
+            captured = UPD.read_captured_notifications(capture_path)
+            self.assertEqual(len(captured), 2)
+            self.assertEqual(captured[0]["summary"], "Log out and back in required")
+            self.assertEqual(captured[1]["summary"], "Custom update notice")
+            self.assertEqual(captured[1]["urgency"], "critical")
+
+            notices = UPD.parse_post_update_notices("", captured_notifications=captured)
+            self.assertTrue(notices["needs_logout"])
+            self.assertFalse(notices["needs_reboot"])
+            self.assertIn(
+                "Hyprland was updated; this session still runs the old Hyprland",
+                notices["relog_reasons"],
+            )
+            self.assertEqual(len(notices["extra_notices"]), 1)
+            self.assertEqual(notices["extra_notices"][0]["summary"], "Custom update notice")
+        finally:
+            UPD.cleanup_notify_shim(shim_dir)
+            self.assertFalse(os.path.exists(shim_dir))
+
+    def test_parse_post_update_notices_extracts_banner_reasons_and_deduplicates(self):
+        log_out = (
+            "\x1b[31m\x1b[1m############################################################\x1b[0m\n"
+            "\x1b[31m\x1b[1m#  RESTART REQUIRED                                        #\x1b[0m\n"
+            "\x1b[31m\x1b[1m#  A reboot is needed so the system does not keep running  #\x1b[0m\n"
+            "\x1b[31m\x1b[1m#  mismatched versions:                                    #\x1b[0m\n"
+            "\x1b[31m\x1b[1m#    - kernel linux 6.12.1 -> 6.12.2                       #\x1b[0m\n"
+            "\x1b[31m\x1b[1m#    - graphics mesa 24.3.1 -> 24.3.2                      #\x1b[0m\n"
+            "\x1b[31m\x1b[1m#  Restart when you are ready: Super+Escape, then Restart. #\x1b[0m\n"
+            "\x1b[31m\x1b[1m############################################################\x1b[0m\n"
+        )
+        captured = [
+            {
+                "urgency": "critical",
+                "summary": "Restart required",
+                "body": "kernel linux 6.12.1 -> 6.12.2\nRestart when you are ready: Super+Escape, then Restart.",
+            }
+        ]
+        notices = UPD.parse_post_update_notices(log_out, captured_notifications=captured)
+        self.assertTrue(notices["needs_reboot"])
+        self.assertFalse(notices["needs_logout"])
+        self.assertEqual(
+            notices["reboot_reasons"],
+            ["kernel linux 6.12.1 -> 6.12.2", "graphics mesa 24.3.1 -> 24.3.2"],
+        )
+        self.assertEqual(notices["extra_notices"], [])
+
+    def test_parse_applied_transition_stable_staging_commit_and_noop(self):
+        # Stable release upgrade
+        t_stable = UPD.parse_applied_transition(
+            "Channel: stable\nVersion: 0.1.23 > 0.1.24\n✓ demiArch updated: 0.1.23 -> 0.1.24 (a1b2c3d from v0.1.24)\n",
+            pre_status={"channel": "main", "installed_version": "0.1.23"},
+            post_status={"installed_version": "0.1.24"},
+            up_to_date=False,
+            exit_code=0,
+        )
+        self.assertEqual(t_stable["label"], "Version: 0.1.23 -> 0.1.24")
+        self.assertTrue(t_stable["changed"])
+
+        # Staging numeric drift upgrade
+        t_drift = UPD.parse_applied_transition(
+            "Channel: staging\nDrift: #155 > #159\n",
+            pre_status={"channel": "staging", "installed_drift": "155"},
+            post_status={"installed_drift": "159"},
+            up_to_date=False,
+            exit_code=0,
+        )
+        self.assertEqual(t_drift["label"], "Drift: #155 -> #159")
+        self.assertTrue(t_drift["changed"])
+
+        # Staging commit-hash fallback when drift counts are absent
+        t_commit = UPD.parse_applied_transition(
+            "Channel: staging\n✓ demiArch updated: 0.1.24 -> 0.1.24 (a1b2c3d from staging)\n",
+            pre_status={"channel": "staging", "installed_commit": "945114f012345678"},
+            post_status={"installed_commit": "a1b2c3d987654321"},
+            up_to_date=False,
+            exit_code=0,
+        )
+        self.assertEqual(t_commit["label"], "Drift: #945114f -> #a1b2c3d")
+        self.assertTrue(t_commit["changed"])
+
+        # Already up to date
+        t_noop = UPD.parse_applied_transition(
+            "Channel: stable\nVersion: 0.1.24 > 0.1.24\nAlready up to date.\n",
+            pre_status={"channel": "main", "installed_version": "0.1.24"},
+            post_status={"installed_version": "0.1.24"},
+            up_to_date=True,
+            exit_code=0,
+        )
+        self.assertEqual(t_noop["label"], "Version: 0.1.24 (up to date)")
+        self.assertFalse(t_noop["changed"])
+
+        # System packages updated while demiArch version unchanged
+        t_sys = UPD.parse_applied_transition(
+            "Channel: stable\nVersion: 0.1.24 > 0.1.24\nUpgrading mesa...\n",
+            pre_status={"channel": "main", "installed_version": "0.1.24"},
+            post_status={"installed_version": "0.1.24"},
+            up_to_date=False,
+            exit_code=0,
+        )
+        self.assertEqual(t_sys["label"], "Version: 0.1.24 (system packages updated)")
+        self.assertFalse(t_sys["changed"])
+
+        # Failed update before completion
+        t_fail = UPD.parse_applied_transition(
+            "Channel: stable\nVersion: 0.1.23 > 0.1.24\nerror: failed\n",
+            pre_status={"channel": "main", "installed_version": "0.1.23"},
+            post_status={"installed_version": "0.1.23"},
+            up_to_date=False,
+            exit_code=1,
+        )
+        self.assertEqual(t_fail["label"], "Target version: 0.1.23 -> 0.1.24 (not completed)")
+        self.assertFalse(t_fail["changed"])
+
+    @unittest.skipUnless(shutil.which("xvfb-run"), "xvfb-run not available")
+    def test_xvfb_inline_auth_retry_notify_suppression_and_transition(self):
+        script = r"""
+import importlib.util, os, stat, sys, tempfile, time
+spec = importlib.util.spec_from_file_location("demiarch_updater", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+import gi
+gi.require_version("Gdk", "3.0")
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gdk, Gtk
+
+def pump(ms=60):
+    end = time.monotonic() + ms / 1000.0
+    while time.monotonic() < end:
+        while Gtk.events_pending():
+            Gtk.main_iteration_do(False)
+        time.sleep(0.01)
+
+def wait_for(pred, timeout=8.0):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        pump(30)
+        if pred():
+            return True
+    return False
+
+with tempfile.TemporaryDirectory() as tmp:
+    # Fake update script that prompts SUDO_ASKPASS twice (retry), calls notify-send, and emits a relog banner
+    fake_upd = os.path.join(tmp, "fake-update.sh")
+    with open(fake_upd, "w") as fh:
+        fh.write(
+            "#!/usr/bin/env bash\n"
+            "set -euo pipefail\n"
+            "echo 'Channel: stable'\n"
+            "echo 'Version: 0.1.23 > 0.1.24'\n"
+            "pw1=$(\"$SUDO_ASKPASS\" '[sudo] password for user:')\n"
+            "if [[ $pw1 != 'good-pass-340' ]]; then\n"
+            "  pw2=$(\"$SUDO_ASKPASS\" '[sudo] password for user:')\n"
+            "  [[ $pw2 == 'good-pass-340' ]] || exit 1\n"
+            "fi\n"
+            "echo '✓ demiArch updated: 0.1.23 -> 0.1.24 (a1b2c3d from v0.1.24)'\n"
+            "notify-send -a demiArch -u normal --wait -A logout='Log out' -- "
+            "'Log out and back in required' 'Hyprland was updated; this session still runs the old Hyprland'\n"
+            "notify-send -a demiArch -u normal -- 'Extra notice' 'Matugen theme refreshed.'\n"
+            "echo '############################################################'\n"
+            "echo '#  LOG OUT AND BACK IN REQUIRED                            #'\n"
+            "echo '#    - Hyprland was updated; this session still runs old   #'\n"
+            "echo '############################################################'\n"
+            "exit 0\n"
+        )
+    os.chmod(fake_upd, 0o755)
+
+    for anchor in ("southeast", "center"):
+        w = mod.UpdaterWindow(update_cmd=[fake_upd], refresh_cmd=None, anchor=anchor)
+        w.show()
+        pump(60)
+        w.start_update()
+
+        # First askpass request appears inline inside the updater window
+        assert wait_for(lambda: w.auth_active and w.auth_attempt == 1), f"first auth prompt did not appear ({anchor})"
+        assert w.auth_box.get_visible(), "inline auth_box must be visible"
+        assert w.hold_open, "hold_open must stay True during inline auth"
+        # Focus-out and outside-click must NOT close while auth is active
+        w._on_outside_click()
+        w._on_focus_out()
+        w._close_if_still_unfocused()
+        assert not w._closed, f"window must not dismiss during inline auth ({anchor})"
+
+        # Submit wrong password first -> triggers retry with error feedback
+        w.auth_entry.set_text("wrong-pass")
+        w._submit_inline_auth()
+        assert wait_for(lambda: w.auth_active and w.auth_attempt == 2), f"retry prompt did not appear ({anchor})"
+        assert w.auth_error_label.get_visible(), "retry must show inline error feedback"
+        assert "Incorrect password" in w.auth_error_label.get_text()
+
+        # Submit correct password -> completes update
+        w.auth_entry.set_text("good-pass-340")
+        w._submit_inline_auth()
+        assert wait_for(lambda: w.state == "complete"), f"update did not complete ({anchor}), state={w.state}"
+
+        # Password must never appear in logs
+        full_log = "".join(w.full_log_chunks)
+        assert "good-pass-340" not in full_log
+        assert "wrong-pass" not in full_log
+
+        # Version transition and in-window notice card must be visible
+        assert w.transition_label.get_visible(), "transition_label must be visible"
+        assert w.transition_label.get_text() == "Version: 0.1.23 -> 0.1.24", w.transition_label.get_text()
+        assert w.notice_box.get_visible(), "notice_box must be visible"
+        assert w.logout_btn.get_visible(), "logout_btn must be visible"
+        assert not w.reboot_btn.get_visible(), "reboot_btn must stay hidden"
+        assert w.askpass_server is None and w.notify_shim_dir is None, "IPC/shim must be cleaned up"
+
+        w.win.destroy()
+        pump(40)
+
+    # Verify Escape cancels inline auth without closing the running window
+    w_esc = mod.UpdaterWindow(preview_state="auth", anchor="southeast")
+    cancelled = []
+    w_esc._auth_respond = lambda ok, pw="": cancelled.append(ok)
+    w_esc.show()
+    pump(50)
+    class FakeEv:
+        keyval = Gdk.KEY_Escape
+    handled = w_esc._on_key_press(w_esc.win, FakeEv())
+    assert handled is True
+    assert cancelled == [False]
+    assert not w_esc.auth_active
+    assert not w_esc._closed
+    w_esc.win.destroy()
+    pump(30)
+
+print("XVFB_INLINE_AUTH_OK")
+"""
+        res = subprocess.run(
+            ["xvfb-run", "-a", "-s", "-screen 0 1280x800x24", sys.executable, "-c", script, UPDATER_PY],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        self.assertEqual(res.returncode, 0, f"stdout={res.stdout}\nstderr={res.stderr}")
+        self.assertIn("XVFB_INLINE_AUTH_OK", res.stdout)
+        self.assertNotIn("Gtk-CRITICAL", res.stderr)
+        self.assertNotIn("Gdk-CRITICAL", res.stderr)
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+

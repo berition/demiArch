@@ -14,6 +14,32 @@ from pathlib import Path
 _BLOCK_SIZE = 4 * 1024 * 1024
 
 
+def _validate_entry_name(name: object) -> str:
+    if not isinstance(name, str) or not name:
+        raise ValueError(f"unsafe asar entry name: {name!r}")
+    if name in (".", ".."):
+        raise ValueError(f"unsafe asar entry name: {name!r}")
+    if "/" in name or "\\" in name or "\x00" in name or os.path.isabs(name):
+        raise ValueError(f"unsafe asar entry name: {name!r}")
+    return name
+
+
+def _safe_dest_path(dest: Path, dest_resolved: Path, rel: str) -> Path:
+    if dest.is_symlink():
+        raise ValueError(f"refusing symlink destination root: {dest}")
+    cur = dest
+    if rel:
+        for part in rel.split("/"):
+            _validate_entry_name(part)
+            cur = cur / part
+            if cur.is_symlink():
+                raise ValueError(f"refusing symlink in destination: {cur}")
+    resolved = cur.resolve()
+    if not resolved.is_relative_to(dest_resolved):
+        raise ValueError(f"asar path escapes destination: {rel!r}")
+    return cur
+
+
 def _read_header(blob: bytes) -> tuple[dict, int]:
     pickle_size = struct.unpack_from("<I", blob, 4)[0]
     header_buf = blob[8 : 8 + pickle_size]
@@ -23,23 +49,41 @@ def _read_header(blob: bytes) -> tuple[dict, int]:
 
 
 def _walk_extract(
-    node: dict, prefix: str, dest: Path, blob: bytes, data_offset: int
+    node: dict,
+    prefix: str,
+    dest: Path,
+    dest_resolved: Path,
+    blob: bytes,
+    data_offset: int,
 ) -> None:
+    if not isinstance(node, dict):
+        raise ValueError(f"malformed asar node at {prefix!r}")
+    if "link" in node:
+        raise ValueError(f"refusing symlink entry in asar: {prefix!r}")
     files = node.get("files")
     if files is not None:
-        target = dest / prefix if prefix else dest
+        if not isinstance(files, dict):
+            raise ValueError(f"malformed asar directory at {prefix!r}")
+        target = _safe_dest_path(dest, dest_resolved, prefix) if prefix else dest
+        if target.is_symlink():
+            raise ValueError(f"refusing symlink directory: {target}")
         target.mkdir(parents=True, exist_ok=True)
         for name, child in files.items():
+            _validate_entry_name(name)
             child_prefix = f"{prefix}/{name}" if prefix else name
-            _walk_extract(child, child_prefix, dest, blob, data_offset)
+            _walk_extract(child, child_prefix, dest, dest_resolved, blob, data_offset)
         return
 
-    path = dest / prefix
+    path = _safe_dest_path(dest, dest_resolved, prefix)
     path.parent.mkdir(parents=True, exist_ok=True)
+    if path.is_symlink():
+        raise ValueError(f"refusing symlink file target: {path}")
     if node.get("unpacked"):
         return
     offset = int(node["offset"])
     size = int(node["size"])
+    if offset < 0 or size < 0 or data_offset + offset + size > len(blob):
+        raise ValueError(f"asar entry out of bounds: {prefix!r}")
     start = data_offset + offset
     path.write_bytes(blob[start : start + size])
     if node.get("executable"):
@@ -47,10 +91,13 @@ def _walk_extract(
 
 
 def extract(asar_path: Path, dest: Path) -> None:
+    if dest.is_symlink():
+        raise ValueError(f"refusing symlink destination: {dest}")
     blob = asar_path.read_bytes()
     header, data_offset = _read_header(blob)
     dest.mkdir(parents=True, exist_ok=True)
-    _walk_extract(header, "", dest, blob, data_offset)
+    dest_resolved = dest.resolve()
+    _walk_extract(header, "", dest, dest_resolved, blob, data_offset)
 
 
 def unpacked_paths(asar_path: Path) -> set[str]:
@@ -59,9 +106,12 @@ def unpacked_paths(asar_path: Path) -> set[str]:
     found: set[str] = set()
 
     def walk(node: dict, prefix: str) -> None:
+        if "link" in node:
+            raise ValueError(f"refusing symlink entry in asar: {prefix!r}")
         files = node.get("files")
         if files is not None:
             for name, child in files.items():
+                _validate_entry_name(name)
                 walk(child, f"{prefix}/{name}" if prefix else name)
             return
         if node.get("unpacked"):
@@ -124,17 +174,51 @@ def pack(src: Path, asar_path: Path, unpacked: set[str]) -> None:
     asar_path.write_bytes(prefix + header_pickle + b"".join(blobs))
 
 
+def _copy_tree_no_symlinks(src: Path, dest: Path, dest_resolved: Path) -> None:
+    if src.is_symlink():
+        raise ValueError(f"refusing symlink unpacked directory: {src}")
+    for root, dirs, files in os.walk(src, followlinks=False):
+        root_path = Path(root)
+        rel_root = root_path.relative_to(src)
+        rel_prefix = "" if rel_root == Path(".") else rel_root.as_posix()
+        for dname in dirs:
+            _validate_entry_name(dname)
+            src_dir = root_path / dname
+            if src_dir.is_symlink():
+                raise ValueError(f"refusing symlink in unpacked tree: {src_dir}")
+            rel_dir = f"{rel_prefix}/{dname}" if rel_prefix else dname
+            target_dir = _safe_dest_path(dest, dest_resolved, rel_dir)
+            target_dir.mkdir(parents=True, exist_ok=True)
+        for fname in files:
+            _validate_entry_name(fname)
+            src_file = root_path / fname
+            if src_file.is_symlink():
+                raise ValueError(f"refusing symlink in unpacked tree: {src_file}")
+            rel_file = f"{rel_prefix}/{fname}" if rel_prefix else fname
+            target_file = _safe_dest_path(dest, dest_resolved, rel_file)
+            target_file.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(src_file, target_file)
+            shutil.copymode(src_file, target_file)
+
+
 def inject_tray(asar_path: Path, unpacked_dir: Path, tray_path: Path) -> None:
     """Keep the asar packed. Add a main-process wrapper and rewrite package.json."""
+    if tray_path.is_symlink():
+        raise ValueError(f"refusing symlink tray file: {tray_path}")
     keep_unpacked = unpacked_paths(asar_path)
     with tempfile.TemporaryDirectory(prefix="asar-inject-") as tmp:
         dest = Path(tmp) / "app"
         extract(asar_path, dest)
-        if unpacked_dir.is_dir():
-            shutil.copytree(unpacked_dir, dest, dirs_exist_ok=True)
-        tray_dest = dest / "dist" / "electron-main" / "linux-tray.cjs"
+        dest_resolved = dest.resolve()
+        if unpacked_dir.exists() or unpacked_dir.is_symlink():
+            if unpacked_dir.is_symlink():
+                raise ValueError(f"refusing symlink unpacked directory: {unpacked_dir}")
+            if unpacked_dir.is_dir():
+                _copy_tree_no_symlinks(unpacked_dir, dest, dest_resolved)
+        tray_dest = _safe_dest_path(dest, dest_resolved, "dist/electron-main/linux-tray.cjs")
+        tray_dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(tray_path, tray_dest)
-        pkg_path = dest / "package.json"
+        pkg_path = _safe_dest_path(dest, dest_resolved, "package.json")
         data = json.loads(pkg_path.read_text())
         data["main"] = "dist/electron-main/linux-tray.cjs"
         pkg_path.write_text(json.dumps(data, indent=2) + "\n")

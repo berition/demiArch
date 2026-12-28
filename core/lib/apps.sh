@@ -12,9 +12,9 @@ apps_write_once() {
   if [[ -e $dest || -L $dest ]]; then cat >/dev/null; return 0; fi
   if [[ -n ${DEMIARCH_DRY_RUN:-} ]]; then cat >/dev/null; echo "would write the first $dest"; return 0; fi
   ensure_user_dir "$(dirname "$dest")"
-  cat > "$dest"
-  chmod "$mode" "$dest"
-  if [[ $EUID -eq 0 ]]; then user=$(config_user); chown "$user:$(id -gn "$user")" "$dest"; fi
+  user_home_write "$dest"
+  user_home_chmod "$mode" "$dest"
+  if [[ $EUID -eq 0 ]]; then user=$(config_user); chown -h "$user:$(id -gn "$user")" "$dest"; fi
   echo "wrote $dest"
 }
 
@@ -40,7 +40,7 @@ CFG
 }
 
 # apps_first_copy SOURCE DEST: copy a file from the toolbox into the account, only when there is
-# none yet (the first colors, before matugen has run, are berition's palette).
+# none yet (the first colors, before matugen has run, are the first palette).
 apps_first_copy() {
   apps_write_once "$2" "${3:-644}" < "$1"
 }
@@ -134,7 +134,7 @@ desktop_fonts_setup() {
 }
 
 # ────────────────────────────────────────────────────────────────────────────────────── btop ──
-# desktop_btop_setup: the first theme and berition's full portable btop.conf (desktops/shared/btop/btop.conf) when the account has none.
+# desktop_btop_setup: the first theme and the full portable btop.conf (desktops/shared/btop/btop.conf) when the account has none.
 # An account that still has the untouched 3-line first copy earlier demiArch releases wrote gets
 # the full btop.conf in its place; any other btop.conf (edited, or rewritten by btop on exit)
 # is left alone. The old demiarch-btop restart wrapper earlier releases installed is removed:
@@ -160,9 +160,10 @@ btop_conf_is_old_stub() {
 btop_conf_replace() {
   local dest=$1 source=$2 user
   if [[ -n ${DEMIARCH_DRY_RUN:-} ]]; then echo "would replace the old btop.conf stub $dest"; return 0; fi
-  cp "$source" "$dest"
-  chmod 644 "$dest"
-  if [[ $EUID -eq 0 ]]; then user=$(config_user); chown "$user:$(id -gn "$user")" "$dest"; fi
+  user_home_guard "$dest"
+  user_home_as_account "$dest" cp "$source" "$dest"
+  user_home_chmod 644 "$dest"
+  if [[ $EUID -eq 0 ]]; then user=$(config_user); chown -h "$user:$(id -gn "$user")" "$dest"; fi
   echo "replaced the old btop.conf stub $dest"
 }
 
@@ -190,19 +191,20 @@ desktop_btop_setup() {
 }
 
 # ────────────────────────────────────────────────────────────────────────────────────── nvim ──
-# desktop_nvim_setup: PSY's berition Neovim config, when the account has no ~/.config/nvim.
+# desktop_nvim_setup: the bundled Neovim config, when the account has no ~/.config/nvim.
 desktop_nvim_setup() {
   local home dst
   home=$(config_home)
   dst=$home/.config/nvim
   apps_first_copy "$DEMIARCH_ROOT/packages/nvim/matugen-theme.lua" "$home/.local/state/nvim/matugen-theme.lua"
   [[ -e $dst || -L $dst ]] && return 0
-  if [[ -n ${DEMIARCH_DRY_RUN:-} ]]; then echo "would copy berition's Neovim config to $dst"; return 0; fi
+  if [[ -n ${DEMIARCH_DRY_RUN:-} ]]; then echo "would copy the bundled Neovim config to $dst"; return 0; fi
   ensure_user_dir "$home/.config"
-  cp -r "$DEMIARCH_ROOT/packages/nvim/config" "$dst"
-  chmod -R u+w "$dst"
-  if [[ $EUID -eq 0 ]]; then user=$(config_user); chown -R "$user:$(id -gn "$user")" "$dst"; fi
-  echo "copied berition's Neovim config to $dst"
+  user_home_guard "$dst"
+  user_home_as_account "$dst" cp -r "$DEMIARCH_ROOT/packages/nvim/config" "$dst"
+  user_home_as_account "$dst" chmod -R u+w "$dst"
+  if [[ $EUID -eq 0 ]]; then user=$(config_user); chown -hR "$user:$(id -gn "$user")" "$dst"; fi
+  echo "copied the bundled Neovim config to $dst"
 }
 
 # ─────────────────────────────────────────────────────────────────────────────────── spotify ──
@@ -246,28 +248,50 @@ vesktop_refresh_theme() {
     [[ $(< "$sum_file") == "$sum" ]] && return 0
   elif cmp -s "$src" "$dest"; then
     # Just copied from the toolbox: nothing to replace, only note which version it is.
-    [[ -n ${DEMIARCH_DRY_RUN:-} ]] || { ensure_user_dir "${sum_file%/*}"; printf '%s\n' "$sum" > "$sum_file"; }
+    [[ -n ${DEMIARCH_DRY_RUN:-} ]] || { ensure_user_dir "${sum_file%/*}"; printf '%s\n' "$sum" | user_home_write "$sum_file"; }
     return 0
   fi
   if [[ -n ${DEMIARCH_DRY_RUN:-} ]]; then echo "would update the Vesktop theme $dest"; return 0; fi
-  [[ -e $dest.bak ]] || cp -p "$dest" "$dest.bak"
-  cp "$src" "$dest"
+  # While Vesktop runs closed to the tray, a write in its themes folder shows an error dialog
+  # (#422). Stage this release's file instead, and note it, so vesktop-theme.sh installs it
+  # once a Vesktop window is mapped or Vesktop is not running. A later matugen run replaces
+  # the staged file with the same theme in the wallpaper colors.
+  if [[ $(HOME=$home "$DEMIARCH_ROOT/desktops/shared/hypr/vesktop-theme.sh" state 2>/dev/null) == tray-only ]]; then
+    ensure_user_dir "$home/.local/state/demiarch"
+    user_home_write "$home/.local/state/demiarch/vesktop-theme.css" < "$src"
+    printf '%s\n' "$sum" | user_home_write "$sum_file"
+    return 0
+  fi
+  user_home_guard "$dest"
+  user_home_guard "$dest.bak"
+  [[ -e $dest.bak ]] || user_home_as_account "$dest" cp -p "$dest" "$dest.bak"
+  user_home_as_account "$dest" cp "$src" "$dest"
   ensure_user_dir "${sum_file%/*}"
-  printf '%s\n' "$sum" > "$sum_file"
+  printf '%s\n' "$sum" | user_home_write "$sum_file"
   if [[ $EUID -eq 0 ]]; then
     user=$(config_user)
-    chown "$user:$(id -gn "$user")" "$dest" "$dest.bak" "$sum_file"
+    chown -h "$user:$(id -gn "$user")" "$dest" "$dest.bak" "$sum_file"
   fi
   echo "updated the Vesktop theme (the old one is $dest.bak)"
 }
 
-# desktop_vesktop_setup: berition's midnight-discord theme (its first colors), switched on once.
+# desktop_vesktop_setup: the midnight-discord theme (its first colors), switched on once.
 # If you switch it off in Vesktop later, it stays off.
 desktop_vesktop_setup() {
   local home settings marker tmp
   home=$(config_home)
-  apps_first_copy "$DEMIARCH_ROOT/desktops/shared/vesktop/themes/midnight-discord.css" \
-    "$home/.config/vesktop/themes/midnight-discord.css"
+  # Same as vesktop_refresh_theme: no write in the themes folder while Vesktop is tray-only (#422).
+  if [[ -e $home/.config/vesktop/themes/midnight-discord.css ]] ||
+     [[ $(HOME=$home "$DEMIARCH_ROOT/desktops/shared/hypr/vesktop-theme.sh" state 2>/dev/null) != tray-only ]]; then
+    apps_first_copy "$DEMIARCH_ROOT/desktops/shared/vesktop/themes/midnight-discord.css" \
+      "$home/.config/vesktop/themes/midnight-discord.css"
+  elif [[ ! -e $home/.local/state/demiarch/vesktop-theme.css && -z ${DEMIARCH_DRY_RUN:-} ]]; then
+    # Tray-only and no theme yet: stage the release's file, so vesktop-theme.sh installs it
+    # when a Vesktop window maps or Vesktop is not running.
+    ensure_user_dir "$home/.local/state/demiarch"
+    user_home_write "$home/.local/state/demiarch/vesktop-theme.css" \
+      < "$DEMIARCH_ROOT/desktops/shared/vesktop/themes/midnight-discord.css"
+  fi
   vesktop_refresh_theme "$home"
   settings=$home/.config/vesktop/settings/settings.json
   marker=$home/.local/state/demiarch/vesktop-theme
@@ -277,7 +301,7 @@ desktop_vesktop_setup() {
     command -v jq >/dev/null || return 0
     tmp=$(mktemp)
     if jq '.enabledThemes = ((.enabledThemes // []) + ["midnight-discord.css"] | unique)' "$settings" > "$tmp"; then
-      cat "$tmp" > "$settings"
+      user_home_write "$settings" < "$tmp"
     fi
     rm -f "$tmp"
   else
@@ -288,7 +312,7 @@ desktop_vesktop_setup() {
 }
 
 # ───────────────────────────────────────────────────────────────────────────────────── steam ──
-# Millennium and the Material-Theme skin (berition's, github.com/kuska1/Material-Theme, MIT),
+# Millennium and the Material-Theme skin (github.com/kuska1/Material-Theme, MIT),
 # pinned for this demiArch release. Millennium is its official Linux release tarball; the skin
 # is one commit's archive. Both checked against these SHA-256s.
 DEMIARCH_MILLENNIUM_VERSION=3.7.0
@@ -299,7 +323,7 @@ DEMIARCH_STEAM_SKIN_SHA256=fe6fbfa56a4a2fbd7368f4ea8af84073d5c9359884a08c8138eb5
 # desktop_steam_setup: Millennium in /usr/lib/millennium (where its bootstraps expect it) and
 # the skin in /usr/share/demiarch, both root's; demiarch-steam, which the launcher opens and
 # which hooks them into Steam from its first start; and the first Millennium settings
-# (berition's, with its updaters off) and colors. Also the pinned GE-Proton
+# (with its updaters off) and colors. Also the pinned GE-Proton
 # (steam_proton_ge_setup).
 desktop_steam_setup() {
   local home dest=$DEMIARCH_DESTDIR v=$DEMIARCH_MILLENNIUM_VERSION c=$DEMIARCH_STEAM_SKIN_COMMIT
@@ -423,8 +447,8 @@ CFG
       echo "would add '$text' to $dst"
     else
       # Keep the file itself (permissions, and a link stays a link); end it with a newline first.
-      [[ -z $(tail -c1 "$dst") ]] || printf '\n' >> "$dst"
-      printf '%s\n%s\n' "$comment" "$text" >> "$dst"
+      [[ -z $(tail -c1 "$dst") ]] || printf '\n' | user_home_append "$dst"
+      printf '%s\n%s\n' "$comment" "$text" | user_home_append "$dst"
       echo "added '$text' to $dst"
     fi
   fi
@@ -500,8 +524,8 @@ desktop_audio_marker() { [[ -e $audio_state/$1 ]]; }
 
 desktop_audio_mark() {
   ensure_user_dir "$audio_state"
-  : > "$audio_state/$1"
-  if [[ $EUID -eq 0 ]]; then chown "$audio_user:$(id -gn "$audio_user")" "$audio_state/$1"; fi
+  user_home_write "$audio_state/$1" < /dev/null
+  if [[ $EUID -eq 0 ]]; then chown -h "$audio_user:$(id -gn "$audio_user")" "$audio_state/$1"; fi
   return 0
 }
 
@@ -727,7 +751,9 @@ desktop_icons_gtk_file() {
       echo "would add gtk-icon-theme-name=$desktop_icons_theme to $file"
       return 0
     fi
-    # Edit a linked file in place of its target, so the link stays.
+    # Edit a linked file in place of its target, so the link stays. As root, a link in the
+    # home is refused instead (#382).
+    user_home_guard "$file"
     real=$(readlink -f "$file")
     tmp=$(mktemp "${TMPDIR:-/tmp}/demiarch-icons.XXXXXX") || return 0
     if grep -qiE '^[[:space:]]*\[Settings\][[:space:]]*$' "$real"; then
@@ -739,7 +765,7 @@ desktop_icons_gtk_file() {
     else
       { printf '[Settings]\ngtk-icon-theme-name=%s\n' "$desktop_icons_theme"; cat "$real"; } > "$tmp"
     fi
-    cat "$tmp" > "$real" && rm -f "$tmp"
+    user_home_write "$real" < "$tmp" && rm -f "$tmp"
     echo "icons: $file now uses the $desktop_icons_theme icon theme"
     return 0
   fi
@@ -748,8 +774,8 @@ desktop_icons_gtk_file() {
     return 0
   fi
   ensure_user_dir "$(dirname "$file")"
-  printf '[Settings]\ngtk-icon-theme-name=%s\n' "$desktop_icons_theme" > "$file"
-  chmod 644 "$file"
+  printf '[Settings]\ngtk-icon-theme-name=%s\n' "$desktop_icons_theme" | user_home_write "$file"
+  user_home_chmod 644 "$file"
   desktop_icons_chown "$file"
   echo "wrote $file"
 }
@@ -811,7 +837,7 @@ desktop_icons_setup() {
     echo "icons: the gsettings icon theme stays $current, which was picked by hand"
   fi
   ensure_user_dir "$icons_state"
-  printf '%s\n' "$desktop_icons_theme" > "$marker"
+  printf '%s\n' "$desktop_icons_theme" | user_home_write "$marker"
   desktop_icons_chown "$marker"
   return 0
 }

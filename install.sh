@@ -46,6 +46,43 @@
 main() {
   set -euo pipefail
 
+  # integrity: begin
+  # integrity_is_sha256 SUM: true when SUM is 64 hexadecimal digits.
+  integrity_is_sha256() { [[ $1 =~ ^[0-9a-fA-F]{64}$ ]]; }
+
+  # integrity_is_release_tag REF: true for a release tag such as v0.1.24.
+  integrity_is_release_tag() { [[ $1 =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; }
+
+  # integrity_unverified_allowed: true when unverified branch builds were opted in.
+  integrity_unverified_allowed() { [[ ${DEMIARCH_ALLOW_UNVERIFIED:-} == 1 ]]; }
+
+  # integrity_release_checksum_url REPO_URL TAG: where TAG's published checksum file is.
+  integrity_release_checksum_url() {
+    local repo=${1%/} tag=$2
+    [[ $repo == /* ]] && repo=file://$repo
+    printf '%s/releases/download/%s/Demiarch-%s.tar.gz.sha256\n' "$repo" "$tag" "${tag#v}"
+  }
+
+  # integrity_fetch_release_sha256 REPO_URL TAG: print the SHA-256 published with TAG.
+  # Returns 1 when the file cannot be downloaded, 2 when it is not one valid sha256sum line.
+  integrity_fetch_release_sha256() {
+    local url text sum
+    url=$(integrity_release_checksum_url "$1" "$2")
+    text=$(curl -fsSL --proto '=https,file' --retry 3 --max-time 60 "$url" 2>/dev/null) || return 1
+    sum=${text%%[[:space:]]*}
+    integrity_is_sha256 "$sum" || return 2
+    printf '%s\n' "${sum,,}"
+  }
+
+  # integrity_check_file FILE EXPECTED: 0 match, 1 mismatch, 2 EXPECTED is not a SHA-256.
+  integrity_check_file() {
+    local actual
+    integrity_is_sha256 "$2" || return 2
+    actual=$(sha256sum "$1" | cut -d' ' -f1)
+    [[ ${2,,} == "$actual" ]]
+  }
+  # integrity: end
+
   local -r release_tag=v0.1.24
   local repository_url=${DEMIARCH_REPO_URL:-https://github.com/berition/demiArch}
   repository_url=${repository_url%/}
@@ -105,6 +142,29 @@ EOF
     printf '%s' "$tag"
   }
 
+  # confirm_unverified LABEL: ask before installing a download that has no published
+  # checksum (#444). Only asks when someone is at the terminal: the prompt goes to a
+  # terminal on standard output or standard error, and the answer is read from
+  # DEMIARCH_BOOTSTRAP_IN or /dev/tty, as --choose does. Default is No. Returns 0 only
+  # for y or yes; anything else, end of input, or no terminal returns 1.
+  confirm_unverified() {
+    local label=$1 answer='' prompt_in=${DEMIARCH_BOOTSTRAP_IN:-/dev/tty}
+    if [[ -z ${DEMIARCH_BOOTSTRAP_IN:-} ]]; then
+      [[ -t 1 || -t 2 ]] || return 1
+    fi
+    { exec 3< "$prompt_in"; } 2>/dev/null || return 1
+    warn "$label has no published checksum, so it can't be verified."
+    printf 'Install it anyway? [y/N] ' >&2
+    IFS= read -r -u 3 answer || answer=''
+    exec 3<&-
+    answer=${answer#"${answer%%[![:space:]]*}"}
+    answer=${answer%"${answer##*[![:space:]]}"}
+    case ${answer,,} in
+      y|yes) return 0 ;;
+    esac
+    return 1
+  }
+
   local dry_run=${DEMIARCH_DRY_RUN:-}
   [[ $dry_run == 0 ]] && dry_run=''
   local channel=${DEMIARCH_CHANNEL:-}
@@ -148,6 +208,9 @@ EOF
         version=${1#--version=}
         [[ -n $version ]] || die "--version needs a release tag (for example $release_tag)"
         choice_explicit=1
+        ;;
+      --allow-unverified)
+        export DEMIARCH_ALLOW_UNVERIFIED=1
         ;;
       --choose)
         choose=1
@@ -238,9 +301,6 @@ touched. (A dry run works anywhere: add --dry-run.)"
     target_label="$channel branch (channel $channel)"
   fi
 
-  if [[ -z $expected_sha256 && -n $is_pinned_release ]]; then
-    expected_sha256=$pinned_tarball_sha256
-  fi
 
   local tool
   for tool in curl tar sha256sum mktemp; do
@@ -258,19 +318,60 @@ touched. (A dry run works anywhere: add --dry-run.)"
   curl -fsSL --proto '=https,file' --retry 3 -o "$tarball_path" "$tarball_url" \
     || die "could not download $tarball_url"
 
-  local actual_sha256
+  # Which SHA-256 this download must have (#381). An explicit DEMIARCH_TARBALL_SHA256 wins;
+  # the pinned release uses the pin above; any other release tag uses the checksum file
+  # published with that release. A branch has no published checksum.
+  local actual_sha256 release_being_fetched='' checksum_source='' fetch_rc=0
+  if [[ -n $expected_sha256 ]] && ! integrity_is_sha256 "$expected_sha256"; then
+    die "DEMIARCH_TARBALL_SHA256 is not a SHA-256 (64 hexadecimal digits). Nothing was changed."
+  fi
+  if [[ -n $expected_sha256 ]]; then
+    checksum_source='the SHA-256 given in DEMIARCH_TARBALL_SHA256'
+  elif [[ -n ${DEMIARCH_TARBALL_URL:-} ]]; then
+    checksum_source=''
+  elif [[ -n $is_pinned_release ]]; then
+    expected_sha256=$pinned_tarball_sha256
+    checksum_source="the checksum pinned for $release_tag"
+  else
+    if [[ -n $version ]]; then
+      release_being_fetched=$version
+    fi
+    if [[ -n $release_being_fetched ]] && integrity_is_release_tag "$release_being_fetched"; then
+      expected_sha256=$(integrity_fetch_release_sha256 "$repository_url" "$release_being_fetched") \
+        || fetch_rc=$?
+      if (( fetch_rc == 1 )); then
+        die "could not download the checksum published with $release_being_fetched ($(
+          integrity_release_checksum_url "$repository_url" "$release_being_fetched")). \
+Nothing was changed."
+      elif (( fetch_rc == 2 )); then
+        die "the checksum published with $release_being_fetched is not a valid SHA-256. \
+Nothing was changed."
+      fi
+      checksum_source="the checksum published with $release_being_fetched"
+    fi
+  fi
+
   actual_sha256=$(sha256sum "$tarball_path" | cut -d' ' -f1)
   if [[ -n $expected_sha256 ]]; then
-    [[ ${expected_sha256,,} == "$actual_sha256" ]] \
+    local check_rc=0
+    integrity_check_file "$tarball_path" "$expected_sha256" || check_rc=$?
+    (( check_rc != 2 )) || die "the expected checksum for $target_label is not a valid SHA-256. \
+Nothing was changed."
+    (( check_rc == 0 )) \
       || die "checksum mismatch for $tarball_url: expected $expected_sha256, got \
 $actual_sha256. Nothing was changed."
-    say "Checksum verified ($actual_sha256)"
-  elif [[ -z ${DEMIARCH_TARBALL_URL:-} ]]; then
-    warn "no checksum is pinned for $target_label; downloaded over HTTPS (SHA-256 $actual_sha256)"
-  elif [[ -n $dry_run && ${DEMIARCH_ALLOW_UNVERIFIED:-} == 1 ]]; then
-    warn "checksum not verified (DEMIARCH_ALLOW_UNVERIFIED=1); sha256 is $actual_sha256"
-  else
+    say "Checksum verified ($actual_sha256, $checksum_source)"
+  elif [[ -n ${DEMIARCH_TARBALL_URL:-} && -z $dry_run ]]; then
     die "no SHA-256 is pinned for this download, so it can't be verified. Nothing was changed."
+  elif integrity_unverified_allowed; then
+    warn "checksum not verified (unverified download allowed on purpose); sha256 is $actual_sha256"
+  elif [[ -n ${DEMIARCH_TARBALL_URL:-} ]]; then
+    die "no SHA-256 is pinned for this download, so it can't be verified. Nothing was changed."
+  elif confirm_unverified "$target_label"; then
+    warn "checksum not verified (unverified download confirmed); sha256 is $actual_sha256"
+  else
+    die "$target_label has no published checksum, so it can't be verified. To install it \
+anyway, opt in with --allow-unverified or DEMIARCH_ALLOW_UNVERIFIED=1. Nothing was changed."
   fi
 
   mkdir -p "$source_directory"

@@ -373,12 +373,12 @@ aur_install() {
     # $1 / $@ are expanded by the inner bash, not this one.
     # shellcheck disable=SC2016
     if (( ${#yes[@]} )); then
-      hide_noconfirm_prompts as_config_user bash -c 'cd "$1" && shift && makepkg --needed "$@"' bash "$dir" "${yes[@]}"
+      hide_noconfirm_prompts as_config_user bash -c 'source "$DEMIARCH_ROOT/lib/packages.sh"; cd "$1" && shift && makepkg_fast --needed "$@"' bash "$dir" "${yes[@]}"
     else
-      as_config_user bash -c 'cd "$1" && shift && makepkg --needed "$@"' bash "$dir"
+      as_config_user bash -c 'source "$DEMIARCH_ROOT/lib/packages.sh"; cd "$1" && shift && makepkg_fast --needed "$@"' bash "$dir"
     fi
     # shellcheck disable=SC2016
-    mapfile -t built < <(as_config_user bash -c 'cd "$1" && makepkg --packagelist' bash "$dir")
+    mapfile -t built < <(as_config_user bash -c 'source "$DEMIARCH_ROOT/lib/packages.sh"; cd "$1" && makepkg_fast --packagelist' bash "$dir")
     # A split package lists every subpackage; install the ones that were built (debug packages
     # are not needed).
     for file in "${built[@]}"; do
@@ -392,9 +392,9 @@ aur_install() {
     fi
   else
     if (( ${#yes[@]} )); then
-      hide_noconfirm_prompts bash -c 'cd "$1" && shift && makepkg -si --needed "$@"' bash "$dir" "${yes[@]}"
+      hide_noconfirm_prompts bash -c 'source "$DEMIARCH_ROOT/lib/packages.sh"; cd "$1" && shift && makepkg_fast -si --needed "$@"' bash "$dir" "${yes[@]}"
     else
-      (cd "$dir" && makepkg -si --needed)
+      (cd "$dir" && makepkg_fast -si --needed)
     fi
   fi
   _AUR_BUILT+="$base "
@@ -650,8 +650,10 @@ module_install() {
   [[ -n $setup || $multilib == yes || $gpu32 == yes ]] && configuring=1
 
   if (( ${#need_repo[@]} + ${#need_aur[@]} == 0 )); then
-    if (( ! configuring )); then ok "already installed"; return 0; fi
-    ok "packages already installed"
+    # Packages the batch installed moments ago were not installed before this run, so the
+    # module is reported as installed, as it was when each module installed its own packages.
+    if (( ! configuring )) && ! profile_batch_installed "$repo"; then ok "already installed"; return 0; fi
+    (( ! configuring )) || ok "packages already installed"
   elif [[ -n ${DEMIARCH_DRY_RUN:-} ]]; then
     (( ${#need_repo[@]} )) && printf 'would install from the repositories: %s\n' "${need_repo[*]}"
     (( ${#need_aur[@]} ))  && printf 'would build from the AUR: %s\n' "${need_aur[*]}"
@@ -720,6 +722,7 @@ install_profile() {
   name=$(desktop_profile_name "$1")
   reason=$(desktop_profile_ready "$name") || die "$reason"
   log "Desktop: $(desktop_profile_get "$name" title)"
+  DEMIARCH_PROFILE=$name profile_batch_repo_install "$name"
   for module in $(desktop_wanted_modules "$name"); do
     if ! DEMIARCH_PROFILE=$name module_install "$module"; then
       rc=1
@@ -732,3 +735,306 @@ install_profile() {
   fi
   return "$rc"
 }
+# ───────────────────────────────────────────────────────────── fresh install speedups (#357) ──
+# Safe defaults that shorten a fresh install, with guardrails for small machines. Each
+# function only touches the file it is given, and gives the same result when run twice.
+
+# pacman_conf_parallel_downloads FILE [COUNT]: let pacman download COUNT packages at once
+# (default 10). Arch ships "ParallelDownloads = 5"; that stock value, a commented line, or no
+# line at all becomes COUNT. Any other value was chosen by someone and is kept as it is.
+pacman_conf_parallel_downloads() {
+  local file=$1 want=${2:-10} current
+  [[ -f $file ]] || return 0
+  current=$(sed -nE 's/^[[:space:]]*ParallelDownloads[[:space:]]*=[[:space:]]*([0-9]+).*/\1/p' "$file" | head -n1)
+  if [[ -n $current && $current != 5 && $current != "$want" ]]; then
+    return 0
+  fi
+  [[ $current == "$want" ]] && return 0
+  if grep -qE '^[[:space:]]*ParallelDownloads[[:space:]]*=' "$file"; then
+    sed -i -E "s/^[[:space:]]*ParallelDownloads[[:space:]]*=.*/ParallelDownloads = $want/" "$file"
+  elif grep -qE '^[[:space:]]*#[[:space:]]*ParallelDownloads[[:space:]]*=' "$file"; then
+    sed -i -E "0,/^[[:space:]]*#[[:space:]]*ParallelDownloads[[:space:]]*=.*/s//ParallelDownloads = $want/" "$file"
+  elif grep -qE '^[[:space:]]*\[options\]' "$file"; then
+    sed -i -E "0,/^[[:space:]]*\[options\]/s//[options]\nParallelDownloads = $want/" "$file"
+  else
+    printf '\n[options]\nParallelDownloads = %s\n' "$want" >> "$file"
+  fi
+  return 0
+}
+
+# pacman_conf_add_hookdir FILE DIR: add DIR as the last (highest priority) HookDir of a
+# pacman.conf. When the file names no HookDir, the default /etc/pacman.d/hooks is listed
+# first, because naming any HookDir replaces that default.
+pacman_conf_add_hookdir() {
+  local file=$1 dir=$2 tmp lines=() line inserted=0 in_options=0 have_options=0
+  [[ -f $file ]] || return 0
+  # HookDir only counts inside [options]; at the end of the file it would land in the last
+  # repository section and be ignored. So the new lines go at the end of [options].
+  grep -qE '^[[:space:]]*\[options\]' "$file" && have_options=1
+  if (( ! have_options )); then
+    tmp=$(mktemp "$file.XXXXXX") || return 1
+    { printf '[options]\n'; cat "$file"; } > "$tmp" && chmod --reference="$file" "$tmp" && mv -f "$tmp" "$file" || return 1
+  fi
+  mapfile -t lines < "$file"
+  tmp=$(mktemp "$file.XXXXXX") || return 1
+  {
+    for line in "${lines[@]}"; do
+      if [[ $line =~ ^[[:space:]]*\[ ]]; then
+        if (( in_options && ! inserted )); then
+          _pacman_conf_hookdir_lines "$file" "$dir"
+          inserted=1
+        fi
+        [[ $line =~ ^[[:space:]]*\[options\] ]] && in_options=1 || in_options=0
+      fi
+      printf '%s\n' "$line"
+    done
+    if (( ! inserted )); then
+      _pacman_conf_hookdir_lines "$file" "$dir"
+    fi
+  } > "$tmp" && chmod --reference="$file" "$tmp" && mv -f "$tmp" "$file"
+}
+
+_pacman_conf_hookdir_lines() {
+  local file=$1 dir=$2
+  if ! grep -qE '^[[:space:]]*HookDir[[:space:]]*=' "$file"; then
+    printf 'HookDir = /etc/pacman.d/hooks/\n'
+  fi
+  printf 'HookDir = %s\n' "$dir"
+}
+
+# mem_available_mib: memory that can be used now, in MiB (MemAvailable, else MemTotal).
+mem_available_mib() {
+  local mib
+  if [[ -n ${DEMIARCH_BUILD_MEM_MIB:-} ]]; then printf '%s' "$DEMIARCH_BUILD_MEM_MIB"; return 0; fi
+  mib=$(awk '/^MemAvailable:/ { print int($2 / 1024); found = 1; exit }
+             /^MemTotal:/ { total = int($2 / 1024) }
+             END { if (!found && total) print total }' "${DEMIARCH_MEMINFO:-/proc/meminfo}" 2>/dev/null)
+  [[ $mib =~ ^[0-9]+$ ]] || mib=1024
+  printf '%s' "$mib"
+}
+
+# build_jobs: how many compile jobs a local build may use: the CPU count, capped so each job
+# has about 1 GiB of available memory, and 1 job when less than 2 GiB is available. Never 0.
+build_jobs() {
+  local cpus mem by_mem jobs
+  cpus=${DEMIARCH_BUILD_CPUS:-$(nproc 2>/dev/null || echo 1)}
+  [[ $cpus =~ ^[0-9]+$ ]] && (( cpus >= 1 )) || cpus=1
+  mem=$(mem_available_mib)
+  by_mem=$(( mem / 1024 ))
+  (( by_mem >= 1 )) || by_mem=1
+  (( mem >= 2048 )) || by_mem=1
+  jobs=$cpus
+  (( by_mem < jobs )) && jobs=$by_mem
+  printf '%s' "$jobs"
+}
+
+# makepkg_setting_files: the makepkg.conf files makepkg reads for the build account.
+makepkg_setting_files() {
+  local home=${HOME:-}
+  # As root, AUR builds run as the config account, so read that account's settings.
+  if [[ $EUID -eq 0 ]] && declare -F config_user >/dev/null; then
+    home=$(config_home "$(config_user)" 2>/dev/null) || home=${HOME:-}
+  fi
+  printf '%s\n' "${DEMIARCH_MAKEPKG_CONF:-/etc/makepkg.conf}"
+  if [[ -n $home ]]; then
+    # runuser keeps the caller's environment, so XDG_CONFIG_HOME can be the one of root, who
+    # started the build. The account's own ~/.config is always read as well, so a setting
+    # there is never missed.
+    printf '%s\n' "$home/.config/pacman/makepkg.conf"
+    if [[ -n ${XDG_CONFIG_HOME:-} && $XDG_CONFIG_HOME != "$home/.config" ]]; then
+      printf '%s\n' "$XDG_CONFIG_HOME/pacman/makepkg.conf"
+    fi
+    printf '%s\n' "$home/.makepkg.conf"
+  fi
+}
+
+# makepkg_setting_set NAME: true when an uncommented NAME= line is in a makepkg.conf file.
+makepkg_setting_set() {
+  local f
+  while IFS= read -r f; do
+    [[ -f $f ]] && grep -qE "^[[:space:]]*$1[[:space:]]*=" "$f" && return 0
+  done < <(makepkg_setting_files)
+  return 1
+}
+
+# makepkg_pkgext_custom: true when a makepkg.conf asks for a package format other than the
+# stock .pkg.tar.zst.
+makepkg_pkgext_custom() {
+  local f v
+  while IFS= read -r f; do
+    [[ -f $f ]] || continue
+    v=$(sed -nE "s/^[[:space:]]*PKGEXT[[:space:]]*=[[:space:]]*['\"]?([^'\"]*)['\"]?.*/\1/p" "$f" | tail -n1)
+    [[ -z $v || $v == .pkg.tar.zst ]] || return 0
+  done < <(makepkg_setting_files)
+  return 1
+}
+
+# makepkg_fast ARGS...: run makepkg for a local AUR build with speedups:
+#   MAKEFLAGS=-jN with N from build_jobs, unless MAKEFLAGS is set in the environment or in a
+#   makepkg.conf (then that choice is kept);
+#   PKGEXT=.pkg.tar, so the package is not compressed just before pacman unpacks it, unless
+#   PKGEXT is set in the environment or a makepkg.conf chose another format.
+# Nothing is written to any config file.
+makepkg_fast() {
+  local -a envs=()
+  if [[ -z ${MAKEFLAGS:-} ]] && ! makepkg_setting_set MAKEFLAGS; then
+    envs+=("MAKEFLAGS=-j$(build_jobs)")
+  fi
+  if [[ -z ${PKGEXT:-} ]] && ! makepkg_pkgext_custom; then
+    envs+=("PKGEXT=.pkg.tar")
+  fi
+  # Prefix assignments, not env: env would not find a makepkg that is a shell function (tests
+  # use one), and a subshell keeps the assignments from staying set afterwards.
+  if (( ${#envs[@]} )); then
+    ( export "${envs[@]}"; makepkg "$@" )
+  else
+    makepkg "$@"
+  fi
+}
+
+# profile_batch_repo_install PROFILE: install the official packages of every module of a
+# desktop profile (and of the modules they depend on) in one pacman transaction, so the
+# post-install hooks run once instead of once per module. Packages already installed are
+# left out. When this transaction fails, nothing is reported as failed: each module then
+# installs its own packages as before, with the usual retries.
+# Packages that were missing before the batch and installed by it (space separated).
+_PROFILE_BATCH_INSTALLED=' '
+
+profile_batch_repo_install() {
+  local profile=$1 module dep repo
+  local -a mods=() pkgs=() need=() todo=()
+  local seen_modules=' ' want_multilib=0
+  _PROFILE_BATCH_INSTALLED=' '
+  [[ -z ${DEMIARCH_DRY_RUN:-} && -z ${DEMIARCH_SKIP_PACKAGES:-} ]] || return 0
+  read -ra todo <<< "$(desktop_wanted_modules "$profile" | tr '\n' ' ')"
+  while (( ${#todo[@]} )); do
+    module=${todo[0]}
+    todo=("${todo[@]:1}")
+    [[ $seen_modules != *" $module "* && -f $DEMIARCH_PACKAGES_DIR/$module.conf ]] || continue
+    seen_modules+="$module "
+    mods+=("$module")
+    for dep in $(module_get "$module" depends); do todo+=("$dep"); done
+  done
+  for module in "${mods[@]}"; do
+    repo=$(module_repo_packages "$module")
+    read -ra pkgs <<< "$repo"
+    if (( ${#pkgs[@]} )); then
+      mapfile -t -O "${#need[@]}" need < <(missing "${pkgs[@]}")
+    fi
+    [[ $(module_get "$module" multilib) == yes || $(module_get "$module" gpu32) == yes ]] && want_multilib=1
+  done
+  (( ${#need[@]} )) || return 0
+  mapfile -t need < <(printf '%s\n' "${need[@]}" | awk '!seen[$0]++')
+  (( want_multilib == 0 )) || ensure_multilib
+  log "Installing ${#need[@]} official desktop packages in one transaction"
+  repo_install "${need[@]}" \
+    || { pacman_clear_partial_downloads; warn "installing the desktop packages in one transaction failed; installing them module by module"; }
+  # Remember what the batch installed, also when it failed partway, so module_install can
+  # tell "installed just now" from "was already installed".
+  local -a still=()
+  mapfile -t still < <(missing "${need[@]}")
+  local pkg
+  for pkg in "${need[@]}"; do
+    [[ " ${still[*]} " == *" $pkg "* ]] || _PROFILE_BATCH_INSTALLED+="$pkg "
+  done
+  return 0
+}
+
+# profile_batch_installed PACKAGES: true when the batch of this profile install installed
+# one of PACKAGES (a space separated list).
+profile_batch_installed() {
+  local pkg
+  for pkg in $1; do
+    [[ $_PROFILE_BATCH_INSTALLED == *" $pkg "* ]] && return 0
+  done
+  return 1
+}
+
+# ─────────────────────────────────────────────────────────────────── initramfs speedups ──
+# mkinitcpio_prepare_kernels ROOT: what the mkinitcpio pacman hook does besides building the
+# images: create the preset of each installed kernel, and copy each kernel to /boot. Used
+# when that hook is held back during pacstrap, and again before the single rebuild.
+mkinitcpio_prepare_kernels() {
+  local root=$1 dir pkgbase preset kver dest template
+  template=$root/usr/share/mkinitcpio/hook.preset
+  for dir in "$root"/usr/lib/modules/*/; do
+    [[ -f $dir/pkgbase && -f $dir/vmlinuz ]] || continue
+    pkgbase=$(< "$dir/pkgbase")
+    [[ $pkgbase =~ ^[a-zA-Z0-9._+-]+$ ]] || continue
+    preset=$root/etc/mkinitcpio.d/$pkgbase.preset
+    if [[ ! -e $preset ]]; then
+      mkdir -p "$root/etc/mkinitcpio.d"
+      if [[ -e $preset.pacsave ]]; then
+        mv -- "$preset.pacsave" "$preset"
+      elif [[ -f $template ]]; then
+        sed "s|%PKGBASE%|$pkgbase|g" "$template" > "$preset"
+        chmod 0644 "$preset"
+      else
+        printf "ALL_kver=\"/boot/vmlinuz-%s\"\nPRESETS=('default')\ndefault_image=\"/boot/initramfs-%s.img\"\n" \
+          "$pkgbase" "$pkgbase" > "$preset"
+        chmod 0644 "$preset"
+      fi
+    fi
+    kver=$(sed -nE "s/^[[:space:]]*ALL_kver[[:space:]]*=[[:space:]]*[\"']?([^\"']*)[\"']?.*/\1/p" "$preset" | tail -n1)
+    [[ -n $kver ]] || kver=/boot/vmlinuz-$pkgbase
+    # A kernel version instead of a path means the preset boots the kernel in place.
+    [[ $kver == /* ]] || continue
+    dest=$root$kver
+    mkdir -p "$(dirname "$dest")"
+    install -m 644 "$dir/vmlinuz" "$dest"
+  done
+}
+
+# mkinitcpio_skip_fallback_presets ROOT: drop the fallback image from every preset that lists
+# it. Limine only starts the default images of linux and linux-lts. Presets without a
+# fallback are left alone.
+mkinitcpio_skip_fallback_presets() {
+  local root=$1 preset
+  for preset in "$root"/etc/mkinitcpio.d/*.preset; do
+    [[ -f $preset ]] || continue
+    grep -qE "^[[:space:]]*PRESETS=.*fallback" "$preset" || continue
+    sed -i -E "/^[[:space:]]*PRESETS=/ s/['\"]?fallback['\"]?//g; /^[[:space:]]*PRESETS=/ s/[[:space:]]+/ /g" "$preset"
+  done
+}
+
+# mkinitcpio_conf_speedup FILE: compress with zstd on every CPU thread (-T0), or on one
+# thread when less than 2 GiB of memory is available. A compression or options line that is
+# already uncommented is kept as it is.
+mkinitcpio_conf_speedup() {
+  local file=$1 threads=-T0 mem
+  [[ -f $file ]] || return 0
+  mem=$(mem_available_mib)
+  (( mem >= 2048 )) || threads=-T1
+  if ! grep -qE '^[[:space:]]*COMPRESSION=' "$file"; then
+    if grep -qE '^[[:space:]]*#COMPRESSION="zstd"' "$file"; then
+      sed -i -E 's/^[[:space:]]*#COMPRESSION="zstd"/COMPRESSION="zstd"/' "$file"
+    else
+      printf '\nCOMPRESSION="zstd"\n' >> "$file"
+    fi
+  fi
+  grep -qE '^[[:space:]]*COMPRESSION="?zstd"?[[:space:]]*$' "$file" || return 0
+  grep -qE '^[[:space:]]*COMPRESSION_OPTIONS=' "$file" && return 0
+  if grep -qE '^[[:space:]]*#COMPRESSION_OPTIONS=' "$file"; then
+    sed -i -E "s/^[[:space:]]*#COMPRESSION_OPTIONS=.*/COMPRESSION_OPTIONS=($threads)/" "$file"
+  else
+    printf 'COMPRESSION_OPTIONS=(%s)\n' "$threads" >> "$file"
+  fi
+  return 0
+}
+
+# mkinitcpio_images_present ROOT: true when the default image of every preset exists and is
+# not empty, and there is at least one. The install stops otherwise, so a system never ends
+# up without its initramfs.
+mkinitcpio_images_present() {
+  local root=$1 preset img found=0
+  for preset in "$root"/etc/mkinitcpio.d/*.preset; do
+    [[ -f $preset ]] || continue
+    img=$(sed -nE "s/^[[:space:]]*default_image[[:space:]]*=[[:space:]]*[\"']?([^\"']*)[\"']?.*/\1/p" "$preset" | tail -n1)
+    [[ -n $img ]] || img=/boot/initramfs-${preset##*/}
+    img=${img%.preset}
+    [[ -s $root$img ]] || return 1
+    found=1
+  done
+  (( found ))
+}
+

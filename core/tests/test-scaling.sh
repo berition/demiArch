@@ -292,7 +292,7 @@ t_profiles() {
   [[ -x $xdpi ]]
 }
 check "both desktops link xdpi.sh into ~/.config/hypr, and it is executable" t_profiles
-t_display() { grep -q 'sync_xdpi' "$repo/desktops/shared/hypr/display.sh"; }
+t_display() { grep -q 'sync_xdpi' "$repo/desktops/shared/hypr/displays.py"; }
 check "display.sh syncs Xft.dpi after display changes" t_display
 t_package() { [[ $(grep '^repo=' "$repo/packages/hyprland.conf") == *xorg-xrdb* ]]; }
 check "the Hyprland package list installs xorg-xrdb" t_package

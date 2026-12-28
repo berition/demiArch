@@ -17,7 +17,17 @@ tests_directory=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 repo=$(cd "$tests_directory/.." && pwd)
 fixtures=$tests_directory/fixtures
 work=$(mktemp -d); export work
-trap 'rm -rf "$work"' EXIT
+# Stop processes started for a fake home (HOME or XDG_RUNTIME_DIR under $work), such as the
+# notification clearance watcher (#384) that the live refresh starts through the hyprctl stub.
+kill_fake_home_procs() {
+  local p env
+  for p in $(ps -u "$(id -u)" -o pid= 2>/dev/null); do
+    [[ $p == "$$" || ! -r /proc/$p/environ ]] && continue
+    env=$(tr '\0' '\n' < "/proc/$p/environ" 2>/dev/null | grep -E '^(HOME|XDG_RUNTIME_DIR)=' || true)
+    if grep -qF "$work/" <<< "$env"; then kill -KILL "$p" 2>/dev/null || true; fi
+  done
+}
+trap 'kill_fake_home_procs; rm -rf "$work"' EXIT
 
 passed=0 failed=0
 check() {
@@ -254,6 +264,9 @@ make_remote() {
   git -C "$remote" -c user.name=t -c user.email=t@t commit -qm "release ${1:-9.9.9}"
   git -C "$remote" -c user.name=t -c user.email=t@t tag -a v9.9.9 -m v9.9.9
   git -C "$remote" archive --prefix=Demiarch-test/ -o "$work/remote.tar.gz" HEAD
+  mkdir -p "$remote/releases/download/v9.9.9"
+  printf '%s  Demiarch-9.9.9.tar.gz\n' "$(sha256sum "$work/remote.tar.gz" | cut -d' ' -f1)" \
+    > "$remote/releases/download/v9.9.9/Demiarch-9.9.9.tar.gz.sha256"
 }
 remote_head() { git -C "$remote" rev-parse HEAD; }
 update() {
@@ -314,11 +327,24 @@ update_checks_download() {
   local before rc=0
   before=$(cat "$TOOLBOX/VERSION")
   update --no-pacman --no-converge --sha256 0000 || rc=$?
+  (( rc != 0 )) && out_has 'not a SHA-256' || return 1
+  rc=0; update --no-pacman --no-converge --sha256 0000000000000000000000000000000000000000000000000000000000000000 || rc=$?
   (( rc != 0 )) && out_has 'checksum mismatch' || return 1
+  [[ $(cat "$TOOLBOX/VERSION") == "$before" ]] || return 1
+  # Missing published checksum file fails closed.
+  rm -f "$remote/releases/download/v9.9.9/Demiarch-9.9.9.tar.gz.sha256"
+  rc=0; update --no-pacman --no-converge || rc=$?
+  (( rc != 0 )) && out_has 'could not download the checksum published with v9.9.9' || return 1
+  [[ $(cat "$TOOLBOX/VERSION") == "$before" ]] || return 1
+  # Unverified branch without opt-in fails closed.
+  rc=0; update --ref main --no-pacman --no-converge || rc=$?
+  (( rc != 0 )) && out_has "can't be verified" || return 1
   [[ $(cat "$TOOLBOX/VERSION") == "$before" ]] || return 1
   rm "$remote/core/tools/update"
   git -C "$remote" -c user.name=t -c user.email=t@t commit -qam broken
   git -C "$remote" archive --prefix=Demiarch-test/ -o "$work/remote.tar.gz" HEAD
+  printf '%s  Demiarch-9.9.9.tar.gz\n' "$(sha256sum "$work/remote.tar.gz" | cut -d' ' -f1)" \
+    > "$remote/releases/download/v9.9.9/Demiarch-9.9.9.tar.gz.sha256"
   rc=0; update --no-pacman --no-converge || rc=$?
   (( rc != 0 )) && out_has 'does not look right' || return 1
   [[ $(cat "$TOOLBOX/VERSION") == "$before" && ! -e $FAKE/lib/demiarch.previous ]] \
@@ -588,7 +614,7 @@ sudo_asked_once() {
     DEMIARCH_AUR_RPC="file://$work/no-aur" \
     DEMIARCH_MODULES_DIR="$FAKE/root/usr/lib/modules" \
     DEMIARCH_SYSROOT="$fixtures/amd-laptop/root" DEMIARCH_VIRT=none NO_COLOR=1 \
-    DEMIARCH_SUDO_KEEPALIVE_SECONDS=1 \
+    DEMIARCH_SUDO_KEEPALIVE_SECONDS=1 DEMIARCH_ALLOW_UNTRUSTED_ROOT=1 \
     "$TOOLBOX/bin/demiarch" "$@" > "$FAKE/out" 2>&1 < /dev/null || { cat "$FAKE/out"; return 1; }
   [[ $(grep -c '^sudo -v$' "$FAKE/calls") == 1 ]] || { cat "$FAKE/calls"; return 1; }
   ! pgrep -f demiarch-sudo-keepalive >/dev/null
@@ -603,6 +629,7 @@ update_runs_no_hyprpm_and_no_second_sudo() {
     DEMIARCH_AUR_RPC="file://$work/no-aur" \
     DEMIARCH_MODULES_DIR="$FAKE/root/usr/lib/modules" \
     DEMIARCH_SYSROOT="$fixtures/amd-laptop/root" DEMIARCH_VIRT=none NO_COLOR=1 \
+    DEMIARCH_ALLOW_UNTRUSTED_ROOT=1 \
     "$TOOLBOX/bin/demiarch" update --no-sync --no-pacman > "$FAKE/out" 2>&1 < /dev/null \
     || { rm -f "$stubs/hyprpm"; cat "$FAKE/out"; return 1; }
   rm -f "$stubs/hyprpm"
@@ -696,6 +723,8 @@ update_brings_new_codename() {
   echo Nextname > "$remote/core/CODENAME"
   git -C "$remote" -c user.name=t -c user.email=t@t commit -qam "new codename"
   git -C "$remote" archive --prefix=Demiarch-test/ -o "$work/remote.tar.gz" HEAD
+  printf '%s  Demiarch-9.9.9.tar.gz\n' "$(sha256sum "$work/remote.tar.gz" | cut -d' ' -f1)" \
+    > "$remote/releases/download/v9.9.9/Demiarch-9.9.9.tar.gz.sha256"
   update --no-pacman --no-converge || { cat "$FAKE/out"; return 1; }
   [[ $(cat "$TOOLBOX/CODENAME") == Nextname ]] || return 1
   [[ $(DEMIARCH_ROOT=$TOOLBOX demiarch_codename) == Nextname ]]
@@ -711,7 +740,7 @@ update_follows_latest_stable() {
   fresh_machine; saved_state standard; make_remote
   update rebuild --no-pacman --no-converge && out_has '^  Version: .* > 9\.9\.9$' || return 1
   fresh_machine; saved_state standard; make_remote
-  update --ref main --no-pacman --no-converge || return 1
+  update --ref main --allow-unverified --no-pacman --no-converge || return 1
   ! out_has 'Latest stable release' || return 1
   fresh_machine; saved_state standard; make_remote
   FAKE_LATEST='' update --no-pacman --no-converge && return 1
@@ -844,7 +873,7 @@ update_follows_current_repo_after_migration() {
   fresh_machine; saved_state none "$u"; make_remote
   DEMIARCH_RELEASES_API=https://api.github.com/repos/test/test/releases/latest \
   DEMIARCH_REPO_URL=$u DEMIARCH_UPDATE_TARBALL_URL=file://$work/remote.tar.gz \
-    run update --no-pacman --no-converge --repo "$u" || { cat "$FAKE/out"; return 1; }
+    run update --no-pacman --no-converge --repo "$u" --sha256 "$(sha256sum "$work/remote.tar.gz" | cut -d' ' -f1)" || { cat "$FAKE/out"; return 1; }
   [[ $(state_of DEMIARCH_REPO_URL) == "$DEMIARCH_DEFAULT_REPO_URL" ]] || return 1
   ! grep -E 'Updating demiArch|fetch|download' "$FAKE/out" | grep -qF "$u" \
     || { cat "$FAKE/out"; return 1; }
@@ -926,7 +955,7 @@ channel_persists_and_switches_back() {
   [[ $(state_of DEMIARCH_PROFILE) == standard && $(state_of DEMIARCH_REF) == main ]] || return 1
   run channel && out_has '^Update channel: staging (the staging branch)' || return 1
   run channel list && out_has '^\* staging' || return 1
-  update_by_ref --no-pacman --no-converge || { cat "$FAKE/out"; return 1; }
+  update_by_ref --allow-unverified --no-pacman --no-converge || { cat "$FAKE/out"; return 1; }
   out_has '^  Channel: staging$' && out_has '^  Drift: #[0-9?]#* > #[0-9][0-9]*$' && ! out_has 'following staging' || { cat "$FAKE/out"; return 1; }
   ! out_has 'Latest stable release' || return 1
   [[ $(cat "$TOOLBOX/VERSION") == 9.9.10-staging ]] || { cat "$FAKE/out"; return 1; }
@@ -956,7 +985,7 @@ channel_ref_flag_overrides() {
   # --ref staging on the main channel follows staging for that run, and saves nothing.
   run channel main || return 1
   fresh_toolbox_again
-  update_by_ref --ref staging --no-pacman --no-converge || { cat "$FAKE/out"; return 1; }
+  update_by_ref --ref staging --allow-unverified --no-pacman --no-converge || { cat "$FAKE/out"; return 1; }
   [[ $(cat "$TOOLBOX/VERSION") == 9.9.10-staging ]] || { cat "$FAKE/out"; return 1; }
   channel_is main
 }
@@ -965,7 +994,7 @@ channel_saved_main_beats_saved_ref() {
   # A saved channel of main means the latest stable release even if DEMIARCH_REF names a branch.
   fresh_machine; saved_state standard; make_remote_with_staging
   DEMIARCH_STATE_FILE=$FAKE/root/etc/demiarch/state.conf state_set DEMIARCH_REF=staging
-  update_by_ref --no-pacman --no-converge || return 1
+  update_by_ref --allow-unverified --no-pacman --no-converge || return 1
   [[ $(cat "$TOOLBOX/VERSION") == 9.9.10-staging ]] || return 1
   run channel main || return 1
   fresh_toolbox_again
@@ -1242,7 +1271,7 @@ converge_sets_icon_theme() {
 }
 check "converge: papirus-icon-theme is installed and Papirus-Dark is the GTK icon theme on both desktops (#89)"   converge_sets_icon_theme
 
-# btop full config (demiArch #100): converge writes berition's full portable btop.conf for an
+# btop full config (demiArch #100): converge writes the full portable btop.conf for an
 # account without one, upgrades an untouched old 3-line first copy, leaves a btop.conf the
 # person changed alone, and a second converge changes nothing. The old demiarch-btop
 # restart wrapper is removed too.
@@ -1591,13 +1620,15 @@ live_refresh_active_session() {
     live_wait_for_watch || { echo "root=$root: watcher not started"; cat "$FAKE/out" "$FAKE/live-calls" 2>/dev/null; live_cleanup; return 1; }
     grep -qx 'bar restart' "$FAKE/live-calls" || { cat "$FAKE/live-calls"; live_cleanup; return 1; }
     live_wait_for_bar || { echo "root=$root: bar not restarted"; cat "$FAKE/live-calls" "$FAKE/hyprctl-calls" 2>/dev/null; live_cleanup; return 1; }
-    # Both daemons are started by Hyprland (hl.dsp.exec_cmd), and runuser only runs hyprctl (#284).
-    [[ $(grep -c '^hyprctl dispatch hl.dsp.exec_cmd(' "$FAKE/hyprctl-calls") == 2 ]] || { cat "$FAKE/hyprctl-calls"; live_cleanup; return 1; }
+    # The bar, the config error watcher and the notification clearance watcher (#384) are
+    # started by Hyprland (hl.dsp.exec_cmd), and runuser only runs hyprctl (#284).
+    [[ $(grep -c '^hyprctl dispatch hl.dsp.exec_cmd(' "$FAKE/hyprctl-calls") == 3 ]] || { cat "$FAKE/hyprctl-calls"; live_cleanup; return 1; }
+    grep -q 'hl.dsp.exec_cmd(.*notification-clearance\.py watch")' "$FAKE/hyprctl-calls" || { cat "$FAKE/hyprctl-calls"; live_cleanup; return 1; }
     grep -q 'hl.dsp.exec_cmd(.*bar\.sh restart")' "$FAKE/hyprctl-calls" || { cat "$FAKE/hyprctl-calls"; live_cleanup; return 1; }
     grep -q 'hl.dsp.exec_cmd(.*config-errors\.sh watch")' "$FAKE/hyprctl-calls" || { cat "$FAKE/hyprctl-calls"; live_cleanup; return 1; }
     grep -q "sig=sig-live runtime=$FAKE/run/$(id -u)$" "$FAKE/hyprctl-calls" || { cat "$FAKE/hyprctl-calls"; live_cleanup; return 1; }
     if (( root )); then
-      [[ $(grep -c "^runuser -u $(id -un) -- " "$FAKE/runuser-calls") == 2 ]] || { cat "$FAKE/runuser-calls"; live_cleanup; return 1; }
+      [[ $(grep -c "^runuser -u $(id -un) -- " "$FAKE/runuser-calls") == 3 ]] || { cat "$FAKE/runuser-calls"; live_cleanup; return 1; }
       ! grep -v ' hyprctl dispatch ' "$FAKE/runuser-calls" | grep -q . || { echo "runuser ran something other than hyprctl"; cat "$FAKE/runuser-calls"; live_cleanup; return 1; }
     else
       [[ ! -e $FAKE/runuser-calls ]] || { live_cleanup; return 1; }

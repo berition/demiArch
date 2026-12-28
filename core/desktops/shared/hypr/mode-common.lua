@@ -108,25 +108,289 @@ hl.on("hyprland.start", function()
 end)
 hl.bind("SUPER + ALT + M", hl.dsp.exec_cmd("demiarch mode toggle"))
 
+-- Tiling layout (#386): the layout and its options, saved by Settings -> Windows or
+-- "windows.sh layout" in ~/.config/demiarch/tiling-layout ("key=value" lines, Hyprland option
+-- names). Without a saved layout the layout is dwindle. Unknown keys and invalid values are
+-- ignored, so a damaged file falls back to the defaults. Keys and ranges follow Hyprland 0.57.2.
+local layout_defaults = {
+  layout = "dwindle",
+  ["layout:single_window_aspect_ratio"] = "4,3",
+  ["layout:single_window_aspect_ratio_tolerance"] = "0.1",
+  ["dwindle:force_split"] = "follow_mouse",
+  ["dwindle:preserve_split"] = "false",
+  ["dwindle:smart_split"] = "false",
+  ["dwindle:smart_resizing"] = "true",
+  ["dwindle:permanent_direction_override"] = "false",
+  ["dwindle:split_width_multiplier"] = "1",
+  ["dwindle:use_active_for_splits"] = "true",
+  ["dwindle:default_split_ratio"] = "1",
+  ["dwindle:split_bias"] = "directional",
+  ["dwindle:precise_mouse_move"] = "false",
+  ["master:allow_small_split"] = "true",
+  ["master:mfact"] = "0.4",
+  ["master:new_status"] = "slave",
+  ["master:new_on_top"] = "false",
+  ["master:new_on_active"] = "none",
+  ["master:orientation"] = "center",
+  ["master:slave_count_for_center_master"] = "3",
+  ["master:center_master_fallback"] = "left",
+  ["master:center_ignores_reserved"] = "false",
+  ["master:smart_resizing"] = "true",
+  ["master:drop_at_cursor"] = "true",
+  ["master:always_keep_position"] = "false",
+  ["master:focus_master_on_close"] = "false",
+  ["scrolling:fullscreen_on_one_column"] = "true",
+  ["scrolling:column_width"] = "0.5",
+  ["scrolling:focus_fit_method"] = "fit",
+  ["scrolling:follow_focus"] = "1",
+  ["scrolling:follow_min_visible"] = "0.4",
+  ["scrolling:explicit_column_widths"] = "0.333, 0.5, 0.667, 1.0",
+  ["scrolling:direction"] = "right",
+  ["scrolling:wrap_focus"] = "true",
+  ["scrolling:wrap_swapcol"] = "true",
+}
+
+local function one_of(...)
+  local set = {}
+  for _, v in ipairs({ ... }) do set[v] = true end
+  return function(v) return set[v] and v or nil end
+end
+
+local function as_bool(v)
+  if v == "true" then return true end
+  if v == "false" then return false end
+  return nil
+end
+
+local function as_number(lo, hi, whole)
+  return function(v)
+    local n = tonumber(v)
+    if n == nil or n ~= n or n < lo or n > hi then return nil end
+    if whole then
+      -- Hand-edited "3.0" must still reach Hyprland as an integer, not a Lua 5.4 float.
+      n = math.tointeger(n)
+      if n == nil then return nil end
+    end
+    return n
+  end
+end
+
+local function as_vec2(v)
+  local a, b = v:match("^%s*([%d%.]+)%s*,%s*([%d%.]+)%s*$")
+  a, b = tonumber(a), tonumber(b)
+  if a == nil or b == nil or a < 0 or a > 1000 or b < 0 or b > 1000 then return nil end
+  return { a, b }
+end
+
+local function as_widths(v)
+  local count = 0
+  for part in (v .. ","):gmatch("([^,]*),") do
+    local trimmed = part:match("^%s*(.-)%s*$")
+    if trimmed ~= "" then
+      local n = tonumber(trimmed)
+      if n == nil or n <= 0 then return nil end
+      count = count + 1
+    end
+  end
+  if count == 0 then return nil end
+  return v
+end
+
+local layout_parsers = {
+  layout = one_of("dwindle", "master", "scrolling", "monocle"),
+  ["layout:single_window_aspect_ratio"] = as_vec2,
+  ["layout:single_window_aspect_ratio_tolerance"] = as_number(0, 1),
+  ["dwindle:force_split"] = function(v)
+    return ({ follow_mouse = 0, left = 1, right = 2, ["0"] = 0, ["1"] = 1, ["2"] = 2 })[v]
+  end,
+  ["dwindle:preserve_split"] = as_bool,
+  ["dwindle:smart_split"] = as_bool,
+  ["dwindle:smart_resizing"] = as_bool,
+  ["dwindle:permanent_direction_override"] = as_bool,
+  ["dwindle:split_width_multiplier"] = as_number(0.1, 3),
+  ["dwindle:use_active_for_splits"] = as_bool,
+  ["dwindle:default_split_ratio"] = as_number(0.1, 1.9),
+  ["dwindle:split_bias"] = function(v)
+    return ({ directional = 0, current = 1, ["0"] = 0, ["1"] = 1 })[v]
+  end,
+  ["dwindle:precise_mouse_move"] = as_bool,
+  ["master:allow_small_split"] = as_bool,
+  ["master:mfact"] = as_number(0, 1),
+  ["master:new_status"] = one_of("master", "slave", "inherit"),
+  ["master:new_on_top"] = as_bool,
+  ["master:new_on_active"] = one_of("before", "after", "none"),
+  ["master:orientation"] = one_of("left", "right", "top", "bottom", "center"),
+  ["master:slave_count_for_center_master"] = as_number(0, 10, true),
+  ["master:center_master_fallback"] = one_of("left", "right", "top", "bottom"),
+  ["master:center_ignores_reserved"] = as_bool,
+  ["master:smart_resizing"] = as_bool,
+  ["master:drop_at_cursor"] = as_bool,
+  ["master:always_keep_position"] = as_bool,
+  ["master:focus_master_on_close"] = as_bool,
+  ["scrolling:fullscreen_on_one_column"] = as_bool,
+  ["scrolling:column_width"] = as_number(0.1, 1.0),
+  ["scrolling:focus_fit_method"] = function(v)
+    return ({ center = 0, fit = 1, ["0"] = 0, ["1"] = 1 })[v]
+  end,
+  ["scrolling:follow_focus"] = function(v)
+    return ({ ["0"] = 0, ["1"] = 1, ["2"] = 2 })[v]
+  end,
+  ["scrolling:follow_min_visible"] = as_number(0, 1),
+  ["scrolling:explicit_column_widths"] = as_widths,
+  ["scrolling:direction"] = one_of("left", "right", "up", "down"),
+  ["scrolling:wrap_focus"] = as_bool,
+  ["scrolling:wrap_swapcol"] = as_bool,
+}
+
+local function saved_layout()
+  local values = {}
+  for k, v in pairs(layout_defaults) do values[k] = v end
+  local cfg = os.getenv("XDG_CONFIG_HOME")
+  if cfg == nil or cfg == "" then cfg = home .. "/.config" end
+  -- Like tiling-layout.py, ignore the file when it or its folder ~/.config/demiarch is a
+  -- symlink, so both sides agree on the defaults. Lua has no lstat, so ask test(1).
+  local dir = cfg .. "/demiarch"
+  local path = dir .. "/tiling-layout"
+  local function is_symlink(p)
+    return os.execute("[ -L " .. "'" .. p:gsub("'", "'\\''") .. "'" .. " ]") == true
+  end
+  if not is_symlink(dir) and not is_symlink(path) then
+    local f = io.open(path, "r")
+    if f ~= nil then
+      -- A directory (or unreadable file) at the path falls back to the defaults.
+      local ok = pcall(function()
+        for line in f:lines() do
+          local key, value = line:match("^%s*([%w_:%.%-]+)%s*=%s*(.-)%s*$")
+          if key ~= nil then
+            key = key:gsub("%.", ":")
+            if key == "tiling-layout" or key == "tiling_layout" then key = "layout" end
+            if layout_parsers[key] ~= nil and value ~= "" then values[key] = value end
+          end
+        end
+      end)
+      f:close()
+      if not ok then
+        for k, v in pairs(layout_defaults) do values[k] = v end
+      end
+    end
+  end
+  local parsed = {}
+  for key, parse in pairs(layout_parsers) do
+    local v = parse(values[key])
+    if v == nil then v = parse(layout_defaults[key]) end
+    parsed[key] = v
+  end
+  return parsed
+end
+
+local layout_settings = saved_layout()
+
+local function layout_group(prefix)
+  local group = {}
+  for key, value in pairs(layout_settings) do
+    local name = key:match("^" .. prefix .. ":(.+)$")
+    if name ~= nil then group[name] = value end
+  end
+  return group
+end
+
+-- Swap Caps Lock and Super (#388, Settings -> Keyboard): saved in
+-- ~/.config/demiarch/caps-super-swap (on or off; default off). xkeyboard-config has no option
+-- that swaps the two keys (caps:super only makes Caps Lock an extra Super), so when it is on,
+-- caps-super-swap.py builds a keymap from the keyboard settings in effect, with the Caps Lock
+-- key and the Super keys exchanged, and Hyprland loads it through input:kb_file. Other
+-- kb_options are compiled into that keymap, so they stay in effect. Off sets no kb_file.
+local function saved_caps_super_swap()
+  local cfg = os.getenv("XDG_CONFIG_HOME")
+  if cfg == nil or cfg == "" then cfg = home .. "/.config" end
+  local dir = cfg .. "/demiarch"
+  local path = dir .. "/caps-super-swap"
+  local function is_symlink(p)
+    return os.execute("[ -L " .. "'" .. p:gsub("'", "'\\''") .. "'" .. " ]") == true
+  end
+  if is_symlink(dir) or is_symlink(path) then return false end
+  local value = nil
+  local f = io.open(path, "r")
+  if f ~= nil then
+    -- A directory (or unreadable file) at the path falls back to off.
+    local ok, line = pcall(function() return f:read("*l") end)
+    f:close()
+    if ok and line ~= nil then value = line:match("^%s*(%S*)") end
+  end
+  if value == nil then return false end
+  value = value:lower()
+  return value == "on" or value == "true" or value == "yes" or value == "1"
+    or value == "enabled"
+end
+
+-- The keyboard settings in effect: kb_layout from input.lua (the hardware keymap), plus any
+-- kb_* a person set in the hardware layer or in display.lua, which is loaded after it.
+local function keyboard_settings()
+  local kb = { layout = "us" }
+  local cfg = os.getenv("XDG_CONFIG_HOME")
+  if cfg == nil or cfg == "" then cfg = home .. "/.config" end
+  for _, name in ipairs({ "hardware.lua", "display.lua" }) do
+    local f = io.open(cfg .. "/hypr/" .. name, "r")
+    if f ~= nil then
+      local read_ok, text = pcall(function() return f:read("*a") end)
+      f:close()
+      if read_ok and text ~= nil then
+        -- The hardware layer returns the console keymap, which input.lua uses as kb_layout.
+        if name == "hardware.lua" then
+          local km = text:match("\n%s*keymap%s*=%s*[\"']([^\"']+)[\"']")
+          if km ~= nil then kb.layout = km end
+        end
+        for line in (text .. "\n"):gmatch("([^\n]*)\n") do
+          if line:match("^%s*%-%-") == nil then
+            for key, value in line:gmatch("kb_(%a+)%s*=%s*[\"']([^\"']*)[\"']") do
+              if key == "layout" or key == "variant" or key == "model" or key == "rules"
+                or key == "options" or key == "file" then
+                kb[key] = value
+              end
+            end
+          end
+        end
+      end
+    end
+  end
+  return kb
+end
+
+local caps_super_keymap = nil
+if saved_caps_super_swap() then
+  local kb = keyboard_settings()
+  local script = hypr .. "caps-super-swap.py"
+  local function q(v) return "'" .. tostring(v or ""):gsub("'", "'\\''") .. "'" end
+  local cmd = "python3 " .. q(script) .. " render --layout " .. q(kb.layout)
+    .. " --variant " .. q(kb.variant) .. " --model " .. q(kb.model)
+    .. " --rules " .. q(kb.rules) .. " --options " .. q(kb.options)
+    .. " --kb-file " .. q(kb.file) .. " 2>/dev/null"
+  local pipe = io.popen(cmd, "r")
+  if pipe ~= nil then
+    local out = pipe:read("*l")
+    pipe:close()
+    if out ~= nil and out ~= "" then caps_super_keymap = out end
+  end
+end
+
 -- ── Shared layout, focus and input behavior ───────────────────────────────────────────────
 hl.config({
+  -- Layout (#386): dwindle by default, or the layout and options saved in
+  -- ~/.config/demiarch/tiling-layout. The master defaults keep demiArch's centred master.
   general = {
-    layout = "master",
+    layout = layout_settings.layout,
     no_focus_fallback = true,
   },
-  layout = { single_window_aspect_ratio = { 4, 3 } },
-  master = {
-    allow_small_split = true,
-    orientation = "center",
-    mfact = 0.4,
-    slave_count_for_center_master = 3,
-  },
+  layout = layout_group("layout"),
+  dwindle = layout_group("dwindle"),
+  master = layout_group("master"),
+  scrolling = layout_group("scrolling"),
   -- New windows get the focus.
   misc = { focus_on_activate = true },
   -- Focus on hover (#274, Settings -> Windows): hover-focus (1) in the modes the setting
   -- names, click-to-focus (2) in the others. Default tiling: hover-focus in Tiling mode,
   -- click-to-focus in Floating mode. Read again on every reload, so a mode switch applies it.
-  input = { follow_mouse = follow_mouse },
+  input = { follow_mouse = follow_mouse, kb_file = caps_super_keymap },
   -- Hide cursor while typing; only the mouse (and Super+H/J/K/L below) moves the cursor, so
   -- taskbar clicks, Alt+Tab and other focus changes never warp it.
   cursor = {
@@ -161,10 +425,10 @@ hl.bind("ALT + SHIFT + Tab", function()
   hl.dispatch(hl.dsp.window.alter_zorder({ mode = "top" }))
 end)
 hl.bind("SUPER + R", hl.dsp.exec_cmd(home .. "/.config/hypr/launcher.sh"))
-hl.bind("SUPER + E", hl.dsp.exec_cmd("nautilus"))
+hl.bind("SUPER + D", hl.dsp.exec_cmd("nautilus"))
+hl.bind("SUPER + E", hl.dsp.window.float({ action = "toggle" }))
 hl.bind("SUPER + SHIFT + L", hl.dsp.exec_cmd("loginctl lock-session"))
 hl.bind("SUPER + ALT + L", hl.dsp.exec_cmd("loginctl lock-session"))
-hl.bind("SUPER + up", hl.dsp.window.fullscreen({ action = "toggle", mode = "maximized" }))
 hl.bind("SUPER + V", hl.dsp.window.float({ action = "toggle" }))
 hl.bind("SUPER + M", hl.dsp.layout("addmaster"))
 hl.bind("SUPER + CTRL + M", hl.dsp.layout("removemaster"))
@@ -188,6 +452,14 @@ hl.bind("SUPER + J", function() focus_dir_and_warp("d") end)
 hl.bind("SUPER + K", function() focus_dir_and_warp("u") end)
 hl.bind("SUPER + L", function() focus_dir_and_warp("r") end)
 
+-- Super+arrows move the active window in that direction (#385): a tiled window swaps with
+-- its neighbour, and a floating window moves to that edge of the screen. This replaces
+-- Super+Up (maximize) and Super+Down (minimize). Super+Shift+arrows still swap.
+hl.bind("SUPER + left", hl.dsp.window.move({ direction = "l" }))
+hl.bind("SUPER + down", hl.dsp.window.move({ direction = "d" }))
+hl.bind("SUPER + up", hl.dsp.window.move({ direction = "u" }))
+hl.bind("SUPER + right", hl.dsp.window.move({ direction = "r" }))
+
 -- Swap windows with Super+Shift+arrows.
 hl.bind("SUPER + SHIFT + left", hl.dsp.window.swap({ direction = "l" }))
 hl.bind("SUPER + SHIFT + down", hl.dsp.window.swap({ direction = "d" }))
@@ -203,18 +475,19 @@ hl.bind("SUPER + CTRL + L", hl.dsp.window.resize({ x = 10, y = 0, relative = tru
 
 hl.bind("ALT + mouse:272", hl.dsp.window.drag(), { mouse = true })
 
--- Minimize: Super+Down, the hyprbars minimize button, an app's own minimize request and the
+-- Minimize: the hyprbars minimize button, an app's own minimize request and the
 -- taskbar all go through minimize.sh. A minimized window stays on its own workspace, so it
 -- stays in that workspace's taskbar, and is hidden there by the rule below (tag
--- demiarch-minimized). Super+D shows or hides the minimized windows in place.
+-- demiarch-minimized). minimize.sh show-desktop shows or hides the minimized windows in
+-- place; it has no key binding for now (#385 moved Super+D to the file manager).
 local minimize_sh = hypr .. "minimize.sh"
-hl.bind("SUPER + D", hl.dsp.exec_cmd(minimize_sh .. " show-desktop"))
-hl.bind("SUPER + down", hl.dsp.exec_cmd(minimize_sh .. " minimize"))
 -- Hyprland 0.57.2 only emits window.minimize for wlr-foreign-toplevel requests (for example a
 -- taskbar or panel asking through that protocol), not for a client-side title bar's own
 -- minimize button, which sends xdg_toplevel::set_minimized: CWindow::onUpdateState() drops
--- request.minimized, so no Lua event or IPC event fires for it. Super+Down, the hyprbars
--- minimize button and taskbar pill clicks call minimize.sh directly and are unaffected.
+-- request.minimized. The demiarch-minimize plugin listens for that request on mapped Wayland
+-- windows and emits window.minimize for it (#481); without the plugin, those buttons do
+-- nothing. The hyprbars minimize button and taskbar pill clicks call minimize.sh directly.
+-- Super+Down no longer minimizes (#385); minimizing stays on the title bar and the taskbar.
 hl.on("window.minimize", function(w, minimized)
   if w == nil or w.address == nil then return end
   local address = w.address
@@ -235,8 +508,10 @@ hl.window_rule({
   decorate = false,
 })
 
+-- Welcome notification, only on the first login (#398): welcome.sh keeps a persistent marker
+-- in ~/.local/state/demiarch/welcome-shown and stays quiet once it exists.
 hl.on("hyprland.start", function()
-  hl.exec_cmd([[sh -c 'sleep 2; notify-send demiArch "Click Apps or press Super+Space to open programs. Super+/ lists the keys."']])
+  hl.exec_cmd(hypr .. "welcome.sh")
 end)
 
 -- ── Title bars (hyprbars plugin, optional via Settings -> Windows, #172, #274) ───────────
@@ -263,7 +538,7 @@ if hl.get_config("plugin.hyprbars.bar_height") ~= nil then
       hide_on_csd = true,
       on_double_click = [[hyprctl dispatch 'hl.dsp.window.fullscreen({ action = "toggle", mode = "maximized" })']],
     } } })
-    -- Buttons are added right to left: close, maximize, minimize.
+    -- Buttons are added right to left: close, maximize, minimize, float (#392).
     local fg = m_on_surface or "rgba(e4e1e9ff)"
     hl.plugin.hyprbars.add_button({ bg_color = m_error or "rgba(ffb4abff)", fg_color = m_on_error or "rgba(690005ff)",
       size = 14, icon = "✕", action = [[hyprctl dispatch 'hl.dsp.window.close()']] })
@@ -273,13 +548,26 @@ if hl.get_config("plugin.hyprbars.bar_height") ~= nil then
     hl.plugin.hyprbars.add_button({ bg_color = m_surface_container_highest or "rgba(35343aff)", fg_color = fg,
       size = 14, icon = "–",
       action = minimize_sh .. " minimize" })
+    -- Floating toggle (#392), left of minimize. hyprbars focuses the clicked window before it
+    -- runs the button command, so this toggles that window, like Super+E.
+    hl.plugin.hyprbars.add_button({ bg_color = m_surface_container_highest or "rgba(35343aff)", fg_color = fg,
+      size = 14, icon = "❐",
+      action = [[hyprctl dispatch 'hl.dsp.window.float({ action = "toggle" })']] })
     -- No bar on games, minimized windows, or Picture-in-Picture.
     hl.window_rule({ name = "floating-no-bar-games", match = { tag = "game" }, ["hyprbars:no_bar"] = true })
     hl.window_rule({ name = "floating-minimized-no-bar", match = { tag = "demiarch-minimized" },
       ["hyprbars:no_bar"] = true })
     hl.window_rule({ name = "floating-no-bar-pip", match = { title = "^Picture-in-Picture$" }, ["hyprbars:no_bar"] = true })
   else
-    hl.config({ plugin = { hyprbars = { enabled = false } } })
+    -- plugin:hyprbars:enabled is a bool and Lua false is accepted, but on the live desktop the
+    -- bars kept drawing (outside the border, since bar_precedence_over_border stayed at its
+    -- default false) when this branch only set enabled = false (#411). Hide every bar with a
+    -- catch-all hyprbars:no_bar rule instead: a reload reapplies window rules to open windows
+    -- and hyprbars re-reads the rule in updateRules(), and new windows get it when they map.
+    -- A rule with no match never matches in Hyprland 0.57.2, so match every class.
+    hl.config({ plugin = { hyprbars = { enabled = false, bar_precedence_over_border = true } } })
+    hl.window_rule({ name = "demiarch-hyprbars-disabled", match = { class = ".*" },
+      ["hyprbars:no_bar"] = true })
   end
 end
 
@@ -294,4 +582,15 @@ end)
 -- minimized, so they show up in its taskbar.
 hl.on("hyprland.start", function()
   hl.exec_cmd(hypr .. "minimize.sh adopt")
+end)
+
+-- Vesktop theme (#422): while Vesktop runs closed to the tray, a theme that matugen generated
+-- stays staged outside Vesktop's themes folder (vesktop-theme.sh). When a Vesktop window maps,
+-- install it. The script does nothing when no staged theme differs from the installed one.
+hl.on("window.open", function(w)
+  if w == nil then return end
+  local class = tostring(w.class or ""):lower()
+  local initial = tostring(w.initial_class or ""):lower()
+  if class ~= "vesktop" and initial ~= "vesktop" then return end
+  hl.exec_cmd(hypr .. "vesktop-theme.sh open")
 end)

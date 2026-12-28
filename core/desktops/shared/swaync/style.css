@@ -208,6 +208,53 @@ blankwindow,
   margin-right: 8px;
 }
 
+/* Warning and error notifications (#417). demiArch sends them with critical urgency
+   (notify-send -u critical), and swaync gives a critical notification the class "critical"
+   and keeps it on screen until it is dismissed (timeout-critical 0 in config.json). Their
+   summary, body and time use the theme's error color (@urgent, matugen's error color), in
+   popups and in the control center. These rules repeat the text selectors above plus
+   .critical, so they are more specific and win over the normal text colors. */
+.notification-row .notification-background .notification.critical
+  .notification-default-action .notification-content .text-box .summary,
+.notification-row .notification-background .notification.critical
+  .notification-default-action .notification-content .text-box .body,
+.control-center .control-center-list .notification.critical
+  .notification-default-action .notification-content .text-box .summary,
+.control-center .control-center-list .notification.critical
+  .notification-default-action .notification-content .text-box .body {
+  color: @urgent;
+}
+
+.notification-row .notification-background .notification.critical
+  .notification-default-action .notification-content .text-box .time,
+.control-center .control-center-list .notification.critical
+  .notification-default-action .notification-content .text-box .time {
+  color: @urgent;
+}
+
+/* Close button on critical notifications (#463). swaync puts the close button in an overlay
+   on .notification-background, next to .notification rather than inside it, so the button is
+   a descendant of the sibling that follows .notification.critical. The close button of a
+   collapsed group sits inside .notification-group, which gets .critical when the group holds
+   a critical notification. Both use @urgent, like the critical text and border, in popups and
+   in the control center, including hover, active and focus. */
+.notification-row .notification-background .notification.critical ~ * .close-button,
+.notification-group.critical .notification-group-close-button .close-button {
+  color: @urgent;
+  border-color: @urgent;
+}
+
+.notification-row .notification-background .notification.critical ~ * .close-button:hover,
+.notification-row .notification-background .notification.critical ~ * .close-button:active,
+.notification-row .notification-background .notification.critical ~ * .close-button:focus,
+.notification-group.critical .notification-group-close-button .close-button:hover,
+.notification-group.critical .notification-group-close-button .close-button:active,
+.notification-group.critical .notification-group-close-button .close-button:focus {
+  background: alpha(@urgent, 0.18);
+  border-color: @urgent;
+  color: @urgent;
+}
+
 /* Grouped notifications. */
 .notification-group .notification-group-headers,
 .notification-group .notification-group-header,
@@ -309,3 +356,8 @@ blankwindow,
   border-radius: 7px;
   box-shadow: none;
 }
+
+/* Panel clearance (#384): notification-clearance.py writes this file next to the
+   ~/.config/swaync/style.css link while a panel is open in the notification corner, so the
+   popups move clear of it. It is empty otherwise. */
+@import "demiarch-panel-offset.css";

@@ -11,7 +11,7 @@ set -euo pipefail
 
 here=$(dirname "$(readlink -f "$0")")
 
-notify() { command -v notify-send >/dev/null && notify-send -a demiArch "Network Manager" "$1" || true; }
+notify() { command -v notify-send >/dev/null && notify-send -a demiArch -u critical "Network Manager" "$1" || true; }
 die() { echo "network-manager.sh: $*" >&2; notify "$*"; exit 1; }
 
 # --dump is a headless CLI path and never toggles a bar panel.

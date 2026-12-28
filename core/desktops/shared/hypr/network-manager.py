@@ -11,9 +11,11 @@ with terse escaped output (-t -e yes) and safe subprocess argument lists.
 """
 import json
 import os
+import secrets
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 
 HERE = os.path.dirname(os.path.realpath(__file__))
@@ -257,9 +259,9 @@ def build_wifi_rescan_cmd(nmcli=None):
 
 
 def build_wifi_connect_cmd(ssid, password=None, hidden=False, ifname=None, nmcli=None):
+    """The open-network connect command. A password is never put on the command line;
+    connect_wifi() passes it through a mode 0600 passwd-file instead."""
     cmd = [nmcli_binary(nmcli), "device", "wifi", "connect", ssid]
-    if password is not None and password != "":
-        cmd.extend(["password", password])
     if hidden:
         cmd.extend(["hidden", "yes"])
     if ifname:
@@ -469,8 +471,88 @@ def rescan_wifi(nmcli=None):
     return _exec_cmd(build_wifi_rescan_cmd(nmcli=nmcli), timeout=NMCLI_CONNECT_TIMEOUT)
 
 
-def connect_wifi(ssid, password=None, hidden=False, ifname=None, nmcli=None):
-    cmd = build_wifi_connect_cmd(ssid, password=password, hidden=hidden, ifname=ifname, nmcli=nmcli)
+def _run_nmcli(cmd, timeout):
+    """Run nmcli; return (returncode, stdout, stderr) or (None, "", error text)."""
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, check=False)
+    except FileNotFoundError:
+        return None, "", "nmcli is not installed"
+    except subprocess.TimeoutExpired:
+        return None, "", "NetworkManager timed out"
+    except OSError as exc:
+        return None, "", str(exc)
+    return proc.returncode, proc.stdout, proc.stderr
+
+
+def wifi_key_mgmt(security):
+    """NetworkManager key-mgmt for a scanned personal network.
+
+    nmcli's SECURITY column reads like "WPA2", "WPA3", "WPA2 WPA3" or "WPA1 WPA2".
+    A WPA3-Personal-only network (WPA3 or SAE, with no WPA1/WPA2) needs "sae";
+    WPA1, WPA2, WPA2/WPA3 transition mode, and unknown security keep "wpa-psk".
+    """
+    tokens = set((security or "").upper().replace("/", " ").replace(",", " ").split())
+    wpa3 = bool(tokens & {"WPA3", "SAE"})
+    legacy = bool(tokens & {"WPA", "WPA1", "WPA2"})
+    return "sae" if wpa3 and not legacy else "wpa-psk"
+
+
+def _connect_wifi_with_password(ssid, password, hidden=False, ifname=None, nmcli=None, security=None):
+    """Join a secured network without the password on any command line.
+
+    A profile is added without the secret, then activated with
+    `nmcli connection up ... passwd-file FILE`, where FILE is a mode 0600 temporary file
+    that only this account can read. The file is removed afterwards, and the profile is
+    deleted unless activation succeeded, including when writing the password file raises.
+    """
+    if "\n" in password or "\r" in password:
+        return {"ok": False, "error": "the password cannot contain line breaks", "needs_password": True}
+    binary = nmcli_binary(nmcli)
+    name = f"demiarch-wifi-{os.getpid()}-{secrets.token_hex(4)}"
+    add = [binary, "connection", "add", "type", "wifi", "con-name", name, "ssid", ssid,
+           "--", "wifi-sec.key-mgmt", wifi_key_mgmt(security)]
+    if hidden:
+        add.extend(["802-11-wireless.hidden", "yes"])
+    if ifname:
+        add.extend(["ifname", ifname])
+    code, _out, err = _run_nmcli(add, NMCLI_CONNECT_TIMEOUT)
+    if code != 0:
+        message = err if code is None else _clean_error(err, _out, secret=password)
+        return {"ok": False, "error": message, "needs_password": _is_auth_error(message)}
+
+    passwd_file = None
+    activated = False
+    code, out, err = None, "", ""
+    try:
+        fd, passwd_file = tempfile.mkstemp(prefix="demiarch-wifi-")
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(f"802-11-wireless-security.psk:{password}\n")
+        up = [binary, "connection", "up", "id", name, "passwd-file", passwd_file]
+        if ifname:
+            up.extend(["ifname", ifname])
+        code, out, err = _run_nmcli(up, NMCLI_CONNECT_TIMEOUT)
+        activated = code == 0
+    finally:
+        if passwd_file is not None:
+            try:
+                os.unlink(passwd_file)
+            except OSError:
+                pass
+        if not activated:
+            # A failed or interrupted attempt leaves no half-made profile behind.
+            _run_nmcli([binary, "connection", "delete", "id", name], NMCLI_TIMEOUT)
+    if activated:
+        return {"ok": True, "error": None, "needs_password": False}
+    message = err if code is None else _clean_error(err, out, secret=password)
+    return {"ok": False, "error": message, "needs_password": _is_auth_error(message)}
+
+
+def connect_wifi(ssid, password=None, hidden=False, ifname=None, nmcli=None, security=None):
+    if password is not None and password != "":
+        return _connect_wifi_with_password(ssid, password, hidden=hidden, ifname=ifname, nmcli=nmcli,
+                                           security=security)
+    cmd = build_wifi_connect_cmd(ssid, hidden=hidden, ifname=ifname, nmcli=nmcli)
     return _exec_cmd(cmd, timeout=NMCLI_CONNECT_TIMEOUT, secret=password)
 
 
@@ -579,13 +661,7 @@ def run_gui(anchor=None):
         return 1
 
     dg.init(dg.PANEL_CLASS if anchor else dg.APP_CLASS)
-    provider = Gtk.CssProvider()
-    provider.load_from_data(EXTRA_CSS.format(**dg.palette()).encode("utf-8"))
-    screen = Gdk.Screen.get_default()
-    if screen is not None:
-        Gtk.StyleContext.add_provider_for_screen(
-            screen, provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 1
-        )
+    dg.add_extra_css(EXTRA_CSS.format(**dg.palette()))
 
     app = NetworkManagerWindow(dg, Gtk, Gdk, GLib, anchor=anchor)
     app.show_all()
@@ -595,11 +671,10 @@ def run_gui(anchor=None):
 
 class NetworkManagerWindow:
     def __init__(self, dg, Gtk, Gdk, GLib, anchor=None):
-        self.dg, self.Gtk, self.Gdk, self.GLib = dg, Gtk, Gdk, GLib
+        self.dg, self.Gtk, self.GLib = dg, Gtk, GLib
         self.busy = False
         self.state = None
         self._suppress_wifi_signal = False
-        self.anchor = anchor
 
         if anchor:
             self.win = dg.open_settings_window(
@@ -614,23 +689,12 @@ class NetworkManagerWindow:
         self.rescan_btn.connect("clicked", self.on_rescan)
         self.win.header.pack_end(self.rescan_btn)
 
-        wifi_hdr = Gtk.Box(spacing=6)
-        wifi_lbl = Gtk.Label(label="Wi-Fi")
-        dg.style(wifi_lbl, "nm-muted")
-        self.wifi_switch = Gtk.Switch()
-        self.wifi_switch.set_valign(Gtk.Align.CENTER)
-        self.wifi_switch.connect("state-set", self.on_wifi_switch)
-        wifi_hdr.pack_start(wifi_lbl, False, False, 0)
-        wifi_hdr.pack_start(self.wifi_switch, False, False, 0)
+        wifi_hdr, self.wifi_switch = dg.header_switch("Wi-Fi", self.on_wifi_switch,
+                                                     label_class="nm-muted")
         self.wifi_hdr = wifi_hdr
         self.win.header.pack_end(wifi_hdr)
 
-        self.scroll = Gtk.ScrolledWindow()
-        self.scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-        self.body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
-        self.body.set_margin_bottom(8)
-        self.scroll.add(self.body)
-        self.win.content.pack_start(self.scroll, True, True, 0)
+        self.scroll, self.body = dg.scrolled_card_list(self.win, margin_bottom=8)
 
         self.win.set_status("Loading network status…")
         self.refresh(rescan=False)
@@ -707,89 +771,88 @@ class NetworkManagerWindow:
 
     # ------------------------------------------------------------------ rendering
     def render(self, state):
-        for child in list(self.body.get_children()):
-            self.body.remove(child)
+        with dg.preserve_scroll(dg.scrolled_ancestor(self.body)):
+            for child in list(self.body.get_children()):
+                self.body.remove(child)
 
-        self.win.header.set_subtitle(self._header_subtitle(state))
+            self.win.header.set_subtitle(self._header_subtitle(state))
 
-        self._suppress_wifi_signal = True
-        self.wifi_switch.set_active(bool(state["wifi_enabled"]))
-        self._suppress_wifi_signal = False
-        self.wifi_hdr.set_visible(bool(state["has_wifi"]))
-        self.rescan_btn.set_visible(bool(state["has_wifi"] and state["wifi_enabled"]))
+            self._suppress_wifi_signal = True
+            self.wifi_switch.set_active(bool(state["wifi_enabled"]))
+            self._suppress_wifi_signal = False
+            self.wifi_hdr.set_visible(bool(state["has_wifi"]))
+            self.rescan_btn.set_visible(bool(state["has_wifi"] and state["wifi_enabled"]))
 
-        if not state["nm_available"]:
-            card = self._empty_card(
-                state["error"] or "NetworkManager is not running.",
-                button_label="Retry",
-                callback=self.on_refresh,
-            )
-            self.body.pack_start(card, False, False, 0)
+            if not state["nm_available"]:
+                card = self._empty_card(
+                    state["error"] or "NetworkManager is not running.",
+                    button_label="Retry",
+                    callback=self.on_refresh,
+                )
+                self.body.pack_start(card, False, False, 0)
+                self.body.show_all()
+                return
+
+            # 1. Active Connections
+            self._add_section_header("Active Connections")
+            if not state["active_connections"]:
+                self.body.pack_start(self._empty_card("No active network connections."), False, False, 0)
+            else:
+                for conn in state["active_connections"]:
+                    self.body.pack_start(self._active_card(conn), False, False, 0)
+
+            # 2. Wi-Fi Networks
+            self._add_section_header("Wi-Fi Networks")
+            if not state["has_wifi"]:
+                self.body.pack_start(
+                    self._empty_card("No Wi-Fi hardware detected on this machine."),
+                    False, False, 0,
+                )
+            elif not state["wifi_enabled"]:
+                self.body.pack_start(
+                    self._empty_card(
+                        "Wi-Fi radio is turned off.",
+                        button_label="Turn Wi-Fi On",
+                        callback=lambda _b: self._toggle_wifi(True),
+                    ),
+                    False, False, 0,
+                )
+            elif not state["wifi_networks"]:
+                self.body.pack_start(
+                    self._empty_card(
+                        "No Wi-Fi networks found nearby.",
+                        button_label="Rescan",
+                        callback=self.on_rescan,
+                    ),
+                    False, False, 0,
+                )
+            else:
+                for net in state["wifi_networks"]:
+                    self.body.pack_start(self._wifi_card(net), False, False, 0)
+
+            # 3. VPN Connections
+            self._add_section_header("VPN Connections")
+            if not state["vpn_profiles"]:
+                self.body.pack_start(
+                    self._empty_card("No VPN profiles configured in NetworkManager."),
+                    False, False, 0,
+                )
+            else:
+                for vpn in state["vpn_profiles"]:
+                    self.body.pack_start(self._vpn_card(vpn), False, False, 0)
+
+            # 4. Saved Profiles
+            self._add_section_header("Saved Profiles")
+            if not state["saved_profiles"]:
+                self.body.pack_start(self._empty_card("No saved network profiles."), False, False, 0)
+            else:
+                for prof in state["saved_profiles"]:
+                    self.body.pack_start(self._saved_profile_card(prof), False, False, 0)
+
             self.body.show_all()
-            return
-
-        # 1. Active Connections
-        self._add_section_header("Active Connections")
-        if not state["active_connections"]:
-            self.body.pack_start(self._empty_card("No active network connections."), False, False, 0)
-        else:
-            for conn in state["active_connections"]:
-                self.body.pack_start(self._active_card(conn), False, False, 0)
-
-        # 2. Wi-Fi Networks
-        self._add_section_header("Wi-Fi Networks")
-        if not state["has_wifi"]:
-            self.body.pack_start(
-                self._empty_card("No Wi-Fi hardware detected on this machine."),
-                False, False, 0,
-            )
-        elif not state["wifi_enabled"]:
-            self.body.pack_start(
-                self._empty_card(
-                    "Wi-Fi radio is turned off.",
-                    button_label="Turn Wi-Fi On",
-                    callback=lambda _b: self._toggle_wifi(True),
-                ),
-                False, False, 0,
-            )
-        elif not state["wifi_networks"]:
-            self.body.pack_start(
-                self._empty_card(
-                    "No Wi-Fi networks found nearby.",
-                    button_label="Rescan",
-                    callback=self.on_rescan,
-                ),
-                False, False, 0,
-            )
-        else:
-            for net in state["wifi_networks"]:
-                self.body.pack_start(self._wifi_card(net), False, False, 0)
-
-        # 3. VPN Connections
-        self._add_section_header("VPN Connections")
-        if not state["vpn_profiles"]:
-            self.body.pack_start(
-                self._empty_card("No VPN profiles configured in NetworkManager."),
-                False, False, 0,
-            )
-        else:
-            for vpn in state["vpn_profiles"]:
-                self.body.pack_start(self._vpn_card(vpn), False, False, 0)
-
-        # 4. Saved Profiles
-        self._add_section_header("Saved Profiles")
-        if not state["saved_profiles"]:
-            self.body.pack_start(self._empty_card("No saved network profiles."), False, False, 0)
-        else:
-            for prof in state["saved_profiles"]:
-                self.body.pack_start(self._saved_profile_card(prof), False, False, 0)
-
-        self.body.show_all()
 
     def _add_section_header(self, title):
-        lbl = self.Gtk.Label(label=title, xalign=0)
-        self.dg.style(lbl, "nm-section-title")
-        self.body.pack_start(lbl, False, False, 0)
+        self.dg.add_section_title(self.body, title)
 
     def _empty_card(self, message, button_label=None, callback=None):
         Gtk = self.Gtk
@@ -1202,7 +1265,8 @@ class NetworkManagerWindow:
                 return
 
         def work():
-            res = connect_wifi(ssid, password=password, hidden=net["hidden"])
+            res = connect_wifi(ssid, password=password, hidden=net["hidden"],
+                               security=net.get("security"))
             state = collect_state(rescan=False)
             return res, state
 

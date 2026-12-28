@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Notifications settings (#287): where swaync shows notification popups, opened from the dA
-# Settings Hub (settings.sh) and the main launcher. A rofi dmenu in the launcher's theme, like
-# the Windows page.
+# Settings Hub (settings.sh) and the main launcher. A native GTK3 + gtk-layer-shell menu
+# (demiarch_menu.py), like the Windows page.
 #
 #   notifications.sh [--anchor CORNER]    the position choices, centred, or in CORNER with
 #                                         --anchor (#167)
@@ -126,6 +126,25 @@ runs_rendered() {
 
 bounded() { if command -v timeout >/dev/null; then timeout 5 "$@"; else "$@"; fi; }
 
+# Panel clearance (#384): notification-clearance.py keeps notifications clear of a panel open
+# in their corner by writing ~/.config/swaync/demiarch-panel-offset.css, which style.css
+# imports. The offset file must exist before swaync loads the stylesheet, and a new position
+# can change which panels the notifications need to clear.
+offset_css=$config_home/swaync/demiarch-panel-offset.css
+clearance=$here/notification-clearance.py
+
+ensure_offset_css() {
+  [[ -e $offset_css ]] && return 0
+  mkdir -p "$(dirname "$offset_css")" 2>/dev/null || return 0
+  printf '%s\n' '/* demiArch #384: written by notification-clearance.py while a panel is open. */' \
+    > "$offset_css" 2>/dev/null || true
+}
+
+recompute_clearance() {
+  [[ -f $clearance ]] && command -v python3 >/dev/null || return 0
+  bounded python3 "$clearance" apply >/dev/null 2>&1 || true
+}
+
 start_swaync() {
   if [[ -f $style ]]; then
     setsid swaync -c "$rendered" -s "$style" >/dev/null 2>&1 9>&- &
@@ -202,23 +221,28 @@ save() {
   mv -f "$tmp" "$setting_file" || return 1
   render || return 1
   apply
+  recompute_clearance
   notify "Notifications" "Notification position: $position ($(describe "$position"))"
 }
 
 # --anchor CORNER / --corner CORNER (#167): open in the corner of the menu that launched us.
 menu_py=$here/demiarch_menu.py
-run_menu() {
-  if [[ -n ${DEMIARCH_MENU_BIN:-} ]]; then
-    "$DEMIARCH_MENU_BIN" "$@"
-  else
-    python3 "$menu_py" "$@"
+# shellcheck source-path=SCRIPTDIR
+# shellcheck source=menu-helper.sh
+. "$here/menu-helper.sh"
+
+settings_window() {
+  if command -v python3 >/dev/null && [[ -f $here/notifications-settings.py ]]; then
+    exec python3 "$here/notifications-settings.py" "$@"
   fi
+  die "python3 or notifications-settings.py is missing, so the Notifications settings window cannot open"
 }
 
 menu_anchor=center
 anchor_given=0
 dry=0
 as_json=0
+dump_json=0
 declare -a args=()
 while (( $# )); do
   case $1 in
@@ -230,27 +254,45 @@ while (( $# )); do
       dry=1; shift ;;
     --json)
       as_json=1; shift ;;
+    --dump)
+      dump_json=1; shift ;;
     *)
       args+=("$1"); shift ;;
   esac
 done
 set -- "${args[@]}"
-if (( ! anchor_given )) && [[ -n ${DEMIARCH_ROFI_ANCHOR:-} ]]; then
-  menu_anchor=$DEMIARCH_ROFI_ANCHOR
-fi
 
 usage() {
-  echo "usage: notifications.sh [--anchor CORNER] | start | render | status | last | get | set POSITION [--dry-run]" >&2
+  echo "usage: notifications.sh [settings [--dump] | menu | --anchor CORNER | start | render | status | last | get | set POSITION [--dry-run]]" >&2
 }
 
-if (( dry )) && [[ ${1:-menu} != set && ${1:-menu} != menu ]]; then
+# Default invocation opens the full centered GTK3 settings window (#326).
+# Explicit non-center --anchor, "menu", or --dry-run keeps the corner popup menu.
+cmd=${1:-}
+if [[ -z $cmd ]]; then
+  if (( dry )) || { (( anchor_given )) && [[ $menu_anchor != center ]]; }; then
+    cmd=menu
+  else
+    cmd=settings
+  fi
+fi
+
+if (( dry )) && [[ $cmd != set && $cmd != menu ]]; then
   die "--dry-run goes with set POSITION or menu"
 fi
 
-case ${1:-menu} in
+case $cmd in
+  settings)
+    if (( dump_json )); then
+      settings_window --dump
+    else
+      settings_window
+    fi
+    exit ;;
   start)
     (( $# == 1 )) || die "start takes no arguments"
     command -v swaync >/dev/null || die "swaync is not installed"
+    ensure_offset_css
     [[ -z $(swaync_pids) ]] || exit 0
     if render; then
       start_swaync
@@ -261,6 +303,7 @@ case ${1:-menu} in
   render)
     (( $# == 1 )) || die "render takes no arguments"
     render || exit 1
+    recompute_clearance
     printf '%s\n' "$rendered"
     exit ;;
   status)

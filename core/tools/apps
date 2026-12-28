@@ -1,0 +1,390 @@
+#!/usr/bin/env bash
+# title: Apps
+# summary: Install optional apps and choose which ones demiArch manages
+# order: 56
+# menu: no
+# ──────────────────────────────────────────────────────────────────────────────────────────────
+#   demiarch apps                          every optional app and its state (same as "status")
+#   demiarch apps status [--json]          every optional app and its state, in one read
+#   demiarch apps list [--json]            the same as status
+#   demiarch apps install APP [--dry-run]  install APP the way the installer does (its package
+#                                          module: packages, links and setup), and let
+#                                          demiArch manage it
+#   demiarch apps manage APP [--dry-run]   let demiArch manage an app that is installed outside
+#                                          demiArch: its setup and theming are applied now
+#   demiarch apps unmanage APP [--dry-run] release APP from demiArch management without
+#                                          uninstalling it; converge leaves it alone
+#   demiarch apps last [--json]            the last change the Apps manager made
+#   demiarch apps --dry-run ...            with install, manage or unmanage: print the plan
+#                                          and change nothing
+#
+# APP is one of: brave-origin grok-bot nautilus btop nvim spotify vesktop steam
+# (brave, files, neovim, discord and grok are accepted as other names).
+#
+# Each app is in one of three states:
+#   not installed   the app is not on this machine
+#   user managed    the app is installed, but demiArch does not manage it: it was left out at
+#                   install, or released with "unmanage". converge does not install, theme
+#                   or touch it.
+#   installed       the app is installed and managed by demiArch: converge keeps its setup
+#                   and theming up to date.
+#
+# Which apps demiArch manages is saved as SKIP_APPS in /etc/demiarch/local.conf, the apps
+# left out or released, separated by spaces. While local.conf has no SKIP_APPS line, the
+# installer's choice (DEMIARCH_SKIP_APPS in /etc/demiarch/state.conf) counts. The first change
+# writes SKIP_APPS to local.conf and keeps every other line there. Only root writes that file,
+# so a change asks for the sudo password once; status and last need no root. A dry run never
+# asks for it.
+#
+# The Apps window in the dA Settings Hub runs these same commands.
+# ──────────────────────────────────────────────────────────────────────────────────────────────
+set -euo pipefail
+source "$DEMIARCH_ROOT/lib/common.sh"
+source "$DEMIARCH_ROOT/lib/packages.sh"
+source "$DEMIARCH_ROOT/lib/state.sh"
+
+usage() { awk '/^# ─/ { n++; next } n == 1 { sub(/^# ?/, ""); print } n > 1 { exit }' "$0"; }
+
+APPS=$DEMIARCH_OPTIONAL_APPS
+
+local_conf() { printf '%s' "${DEMIARCH_LOCAL_CONF:-$DEMIARCH_DESTDIR/etc/demiarch/local.conf}"; }
+last_file() { printf '%s' "${DEMIARCH_APPS_LAST_FILE:-$DEMIARCH_DESTDIR/var/lib/demiarch/apps.last}"; }
+
+# app_name NAME: the module name NAME means, or nothing.
+app_name() {
+  case ${1:-} in
+    brave|brave-origin|browser) printf 'brave-origin' ;;
+    grok|grok-bot|grokbot)      printf 'grok-bot' ;;
+    files|nautilus)             printf 'nautilus' ;;
+    btop)                       printf 'btop' ;;
+    nvim|neovim)                printf 'nvim' ;;
+    spotify)                    printf 'spotify' ;;
+    vesktop|discord)            printf 'vesktop' ;;
+    steam)                      printf 'steam' ;;
+  esac
+}
+
+app_title() {
+  case $1 in
+    brave-origin) printf 'Brave Origin' ;;
+    grok-bot)     printf 'Grok Bot' ;;
+    nautilus)     printf 'Files' ;;
+    btop)         printf 'btop' ;;
+    nvim)         printf 'Neovim' ;;
+    spotify)      printf 'Spotify' ;;
+    vesktop)      printf 'Vesktop' ;;
+    steam)        printf 'Steam' ;;
+    *)            printf '%s' "$1" ;;
+  esac
+}
+
+# The package that shows the app itself is installed.
+app_package() {
+  case $1 in
+    brave-origin) printf 'brave-origin-bin' ;;
+    grok-bot)     printf 'grok-bot-bin' ;;
+    nautilus)     printf 'nautilus' ;;
+    btop)         printf 'btop' ;;
+    nvim)         printf 'neovim' ;;
+    spotify)      printf 'spotify-launcher' ;;
+    vesktop)      printf 'vesktop-bin' ;;
+    steam)        printf 'steam' ;;
+  esac
+}
+
+state_label() {
+  case $1 in
+    not-installed) printf 'Not installed' ;;
+    user-managed)  printf 'User managed' ;;
+    installed)     printf 'Installed' ;;
+  esac
+}
+
+# skipped_list: the apps demiArch does not manage, space separated.
+desktop_profile_for_state() {
+  local profile
+  profile=$(state_get DEMIARCH_PROFILE 2>/dev/null || true)
+  printf '%s' "${profile:-}"
+}
+
+app_is_installed() {
+  local pkg
+  pkg=$(app_package "$1")
+  command -v pacman >/dev/null 2>&1 || return 1
+  pacman -Q -- "$pkg" >/dev/null 2>&1 7>&- && return 0
+  # Spotify installed by hand from the AUR is the spotify package.
+  [[ $1 == spotify ]] && pacman -Q -- spotify >/dev/null 2>&1 7>&-
+}
+
+app_is_managed() {
+  local skipped
+  skipped=" $(desktop_skipped_apps) "
+  [[ $skipped != *" $1 "* ]]
+}
+
+# app_state APP: not-installed, user-managed or installed.
+app_state() {
+  if ! app_is_installed "$1"; then printf 'not-installed'
+  elif app_is_managed "$1"; then printf 'installed'
+  else printf 'user-managed'
+  fi
+}
+
+managed_source() {
+  if desktop_local_skip_apps >/dev/null 2>&1; then printf 'local.conf'
+  elif state_get DEMIARCH_SKIP_APPS >/dev/null 2>&1; then printf 'state.conf'
+  else printf 'default'
+  fi
+}
+
+last_action() {
+  local file line
+  file=$(last_file)
+  if [[ -r $file ]]; then
+    line=$(head -n 1 "$file" || true)
+    [[ -z $line ]] || { printf '%s' "$line"; return 0; }
+  fi
+  printf 'none'
+}
+
+record_last() {
+  local file
+  file=$(last_file)
+  install -d -m 755 "$(dirname "$file")" 2>/dev/null || return 0
+  printf '%s %s\n' "$(date -Iseconds 7>&-)" "$*" > "$file" 2>/dev/null || true
+}
+
+json_escape() {
+  local s=$1
+  s=${s//\\/\\\\}
+  s=${s//\"/\\\"}
+  s=${s//$'\n'/\\n}
+  s=${s//$'\t'/\\t}
+  printf '%s' "$s"
+}
+
+show_status() {
+  local json=$1 app state managed first=1 skipped
+  skipped=$(desktop_skipped_apps)
+  if (( json )); then
+    printf '{"apps":['
+    for app in $APPS; do
+      state=$(app_state "$app")
+      managed=false; app_is_managed "$app" && managed=true
+      (( first )) || printf ','
+      first=0
+      printf '{"id":"%s","name":"%s","package":"%s","state":"%s","state_label":"%s","managed":%s}' \
+        "$app" "$(json_escape "$(app_title "$app")")" "$(app_package "$app")" "$state" "$(state_label "$state")" "$managed"
+    done
+    printf '],"unmanaged":"%s","managed_from":"%s","local_conf":"%s","last":"%s"}\n' \
+      "$skipped" "$(managed_source)" "$(json_escape "$(local_conf)")" "$(json_escape "$(last_action)")"
+    return 0
+  fi
+  printf '%-13s %-14s %-14s %s\n' APP NAME STATE MANAGED
+  for app in $APPS; do
+    state=$(app_state "$app")
+    managed=no; app_is_managed "$app" && managed=yes
+    printf '%-13s %-14s %-14s %s\n' "$app" "$(app_title "$app")" "$(state_label "$state")" "$managed"
+  done
+  printf 'Not managed by demiArch: %s\n' "${skipped:-none}"
+  printf 'Last action: %s\n' "$(last_action)"
+}
+
+show_last() {
+  local last
+  last=$(last_action)
+  if (( $1 )); then printf '{"last":"%s"}\n' "$(json_escape "$last")"
+  else printf '%s\n' "$last"; fi
+}
+
+# can_write FILE: this run may write FILE (root, or the file or its folder is writable, as in
+# the tests' DEMIARCH_DESTDIR).
+can_write() {
+  local file=$1 dir
+  [[ $EUID -eq 0 ]] && return 0
+  if [[ -e $file ]]; then [[ -w $file ]]; return; fi
+  dir=$(dirname "$file")
+  while [[ ! -d $dir ]]; do dir=$(dirname "$dir"); done
+  [[ -w $dir ]]
+}
+
+# write_skip LIST: save LIST as SKIP_APPS in local.conf, keeping every other line.
+write_skip() {
+  local list=$1 file line tmp wrote=0
+  file=$(local_conf)
+  install -d -m 755 "$(dirname "$file")"
+  tmp=$(mktemp "$file.XXXXXX")
+  if [[ -f $file ]]; then
+    while IFS= read -r line || [[ -n $line ]]; do
+      if [[ ${line#"${line%%[![:space:]]*}"} =~ ^(export[[:space:]]+)?SKIP_APPS= ]]; then
+        (( wrote )) || printf 'SKIP_APPS="%s"\n' "$list" >> "$tmp"
+        wrote=1
+        continue
+      fi
+      printf '%s\n' "$line" >> "$tmp"
+    done < "$file"
+  fi
+  (( wrote )) || printf 'SKIP_APPS="%s"\n' "$list" >> "$tmp"
+  chmod 644 "$tmp"
+  mv -f "$tmp" "$file"
+}
+
+# skip_with APP / skip_without APP: the current unmanaged list plus or minus APP, in the
+# canonical app order.
+skip_with() {
+  local skipped app
+  local out=()
+  skipped=" $(desktop_skipped_apps) $1 "
+  for app in $APPS; do [[ $skipped == *" $app "* ]] && out+=("$app"); done
+  printf '%s' "${out[*]:-}"
+}
+skip_without() {
+  local skipped app
+  local out=()
+  skipped=" $(desktop_skipped_apps) "
+  for app in $APPS; do
+    [[ $app == "$1" ]] && continue
+    [[ $skipped == *" $app "* ]] && out+=("$app")
+  done
+  printf '%s' "${out[*]:-}"
+}
+
+need_app() {
+  local name
+  name=$(app_name "${1:-}")
+  [[ -n $name ]] || { warn "which app? one of: $APPS${1:+ (not $1)}"; exit 1; }
+  printf '%s' "$name"
+}
+
+# elevate ACTION APP DRY: re-run as root through sudo when this run cannot write.
+elevate() {
+  local -a args=("$1" "$2")
+  (( $3 )) && args+=(--dry-run)
+  if (( $3 )); then return 0; fi
+  can_write "$(local_conf)" && return 0
+  sudo_run_tool apps "${args[@]}"
+  exit $?
+}
+
+lock_changes() {
+  local dir lock
+  dir=$DEMIARCH_DESTDIR/run/demiarch
+  [[ -d $dir ]] || dir=${TMPDIR:-/tmp}
+  lock=$dir/demiarch-apps.lock
+  exec 7>"$lock" || return 0
+  if ! flock -w 600 7; then warn "another Apps manager change is still running"; exit 1; fi
+}
+
+run_module() {
+  local app=$1 rc=0 user
+  user=$(state_get DEMIARCH_USER 2>/dev/null || true)
+  [[ -z $user ]] || export DEMIARCH_USER=$user
+  export DEMIARCH_ASSUME_YES=1
+  module_install "$app" 7>&- || rc=$?
+  return "$rc"
+}
+
+do_install() {
+  local app state list rc=0
+  app=$(need_app "${1:-}")
+  state=$(app_state "$app")
+  if [[ $state == installed ]]; then
+    echo "$(app_title "$app") is already installed and managed by demiArch"
+    return 0
+  fi
+  elevate install "$app" "$DRY"
+  list=$(skip_without "$app")
+  if (( DRY )); then
+    echo "would write SKIP_APPS=\"$list\" to $(local_conf)"
+    DEMIARCH_DRY_RUN=1 run_module "$app" || rc=$?
+    echo "would install $(app_title "$app") and let demiArch manage it"
+    return "$rc"
+  fi
+  lock_changes
+  run_module "$app" 7>&- || rc=$?
+  if (( rc )) || ! app_is_installed "$app"; then
+    record_last "install $app failed"
+    warn "$(app_title "$app") was not installed; demiArch management is unchanged"
+    return 1
+  fi
+  write_skip "$list"
+  record_last "install $app: installed, managed by demiArch"
+  ok "$(app_title "$app") is installed and managed by demiArch"
+}
+
+do_manage() {
+  local app state list rc=0
+  app=$(need_app "${1:-}")
+  state=$(app_state "$app")
+  case $state in
+    installed)
+      echo "$(app_title "$app") is already managed by demiArch"; return 0 ;;
+    not-installed)
+      warn "$(app_title "$app") is not installed; use: demiarch apps install $app"; return 1 ;;
+  esac
+  elevate manage "$app" "$DRY"
+  list=$(skip_without "$app")
+  if (( DRY )); then
+    echo "would write SKIP_APPS=\"$list\" to $(local_conf)"
+    DEMIARCH_DRY_RUN=1 run_module "$app" || rc=$?
+    echo "would let demiArch manage $(app_title "$app") and apply its setup and theming"
+    return "$rc"
+  fi
+  lock_changes
+  write_skip "$list"
+  # Setup and theming, including pinned theming assets that are missing. Packages the
+  # module needs are installed only when they are missing.
+  run_module "$app" 7>&- || rc=$?
+  if (( rc )); then
+    record_last "manage $app: managed by demiArch, some setup steps failed"
+    warn "$(app_title "$app") is managed by demiArch now, but some setup steps failed; demiarch converge tries again"
+    return 1
+  fi
+  record_last "manage $app: managed by demiArch"
+  ok "$(app_title "$app") is managed by demiArch"
+}
+
+do_unmanage() {
+  local app state list
+  app=$(need_app "${1:-}")
+  state=$(app_state "$app")
+  case $state in
+    user-managed)
+      echo "$(app_title "$app") is already user managed"; return 0 ;;
+    not-installed)
+      warn "$(app_title "$app") is not installed, so there is nothing to release"; return 1 ;;
+  esac
+  elevate unmanage "$app" "$DRY"
+  list=$(skip_with "$app")
+  if (( DRY )); then
+    echo "would write SKIP_APPS=\"$list\" to $(local_conf)"
+    echo "would release $(app_title "$app") from demiArch management; it stays installed"
+    return 0
+  fi
+  lock_changes
+  write_skip "$list"
+  record_last "unmanage $app: user managed, still installed"
+  ok "$(app_title "$app") is user managed now and stays installed; demiArch leaves it alone"
+}
+
+JSON=0
+DRY=0
+declare -a rest=()
+for arg in "$@"; do
+  case $arg in
+    --json) JSON=1 ;;
+    --dry-run) DRY=1 ;;
+    *) rest+=("$arg") ;;
+  esac
+done
+set -- "${rest[@]}"
+
+case ${1:-status} in
+  status|list) show_status "$JSON" ;;
+  last)        show_last "$JSON" ;;
+  install)     do_install "${2:-}" ;;
+  manage|enable) do_manage "${2:-}" ;;
+  unmanage|disable|release) do_unmanage "${2:-}" ;;
+  -h|--help|help) usage ;;
+  *) warn "unknown command $1"; usage >&2; exit 1 ;;
+esac

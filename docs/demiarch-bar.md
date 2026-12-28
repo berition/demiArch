@@ -13,7 +13,7 @@ Six edge-anchored pills sit flush against the screen edges at a fixed `44px` bar
 - **Bottom-center:** Persistent workspaces `1..N` (from `~/.config/demiarch/startup.json`, default `5`) with inline taskbar cards sorted spatially by Hyprland window geometry (`at: [x, y]`, left-to-right then top-to-bottom), smooth open/close/reorder transitions, Chrome-style drag-and-drop to reorder/swap or move windows across workspaces, and expanding upward hover previews inside transparent click-through headroom.
 - **Bottom-right:** System tray (`StatusNotifierItem` + `libdbusmenu-gtk3`), Floating/Tiling mode toggle, update badge, audio, network, Bluetooth, and notifications.
 
-Pills are drawn with circular Cairo corner arcs (`rounding = 7`, `rounding_power = 2.0` by default, unless `bar.json` sets another power), a `3px` matugen gradient border with animated `borderangle` rotation, and a `3px` outer ring in `rgba(0, 0, 0, 0.933)`, matching the `borders-plus-plus` frame. Inactive pills use the `on_primary` to `on_tertiary` gradient; the active workspace pill uses `primary` to `tertiary`. Each workspace in the bottom centre is its own pill: inactive pills sit `4px` lower with `3px` grouped corners facing a neighbour, and the active one rises to the full bar height with `7px` top corners.
+Pills are drawn with Hyprland's corner rounding exponent (`rounding = 7`, `rounding_power = 10.0` by default, read from Hyprland unless `bar.json` overrides them). Hyprland scales the radius by `rounding_power / 2`, so the corners use a 35px superellipse radius and stay visibly rounded, a matugen gradient border with animated `borderangle` rotation, and an outer ring in `rgba(0, 0, 0, 0.933)`, matching the `borders-plus-plus` frame. The border and the outer ring are each as wide as Hyprland's `general:border_size` (`3` by default), so bar borders match window borders; `border_size = 0` draws no border or ring. The bar picks up a changed `border_size` when Hyprland reloads its config, and values above `8` are drawn as `8px`. A `border_size` in `bar.json` overrides Hyprland only when it was set with `demiarch-bar set border_size` or edited to a value other than `3`. Inactive pills use the `on_primary` to `on_tertiary` gradient; the active workspace pill uses `primary` to `tertiary`. Each workspace in the bottom centre is its own pill: inactive pills sit `4px` lower with `3px` grouped corners facing a neighbour, and the active one rises to the full bar height with `7px` top corners.
 
 ## CLI commands
 
@@ -35,14 +35,15 @@ All commands work through `~/.config/hypr/bar.sh` or `~/.config/hypr/demiarch-ba
 
 # Read and update settings without hand-editing config files
 ~/.config/hypr/bar.sh get
-~/.config/hypr/bar.sh get oled.enabled
+~/.config/hypr/bar.sh get auto_hide
 ~/.config/hypr/bar.sh set bar_height 44 --dry-run
 ~/.config/hypr/bar.sh set hover_previews false
 
-# OLED pixel-shift burn-in protection (off by default)
-~/.config/hypr/bar.sh oled status
-~/.config/hypr/bar.sh oled on --amplitude 7 --interval 60
-~/.config/hypr/bar.sh oled off --dry-run
+# Windows-style auto-hide (off by default)
+~/.config/hypr/bar.sh auto-hide status
+~/.config/hypr/bar.sh auto-hide on
+~/.config/hypr/bar.sh auto-hide off --dry-run
+~/.config/hypr/bar.sh set auto_hide true
 
 # Query taskbar pill screen geometry (for minimize animations)
 ~/.config/hypr/bar.sh geometry --json
@@ -57,7 +58,7 @@ All commands work through `~/.config/hypr/bar.sh` or `~/.config/hypr/demiarch-ba
 
 ### `~/.config/demiarch/bar.json`
 
-Stores bar settings. Missing keys fall back to defaults (including `oled.enabled: false`).
+Stores bar settings. Missing keys fall back to defaults (including `auto_hide: false`).
 
 ```json
 {
@@ -68,7 +69,7 @@ Stores bar settings. Missing keys fall back to defaults (including `oled.enabled
   "show_bottom": true,
   "edge_flush": true,
   "rounding": 7.0,
-  "rounding_power": 2.0,
+  "rounding_power": 10.0,
   "border_size": 3.0,
   "outer_border_ring": true,
   "animate_border_angle": true,
@@ -76,14 +77,23 @@ Stores bar settings. Missing keys fall back to defaults (including `oled.enabled
   "preview_headroom": 196,
   "spatial_taskbar_order": true,
   "chrome_dnd": true,
-  "oled": {
-    "enabled": false,
-    "amplitude_px": 7,
-    "interval_sec": 60,
-    "padding_budget_px": 8
-  }
+  "auto_hide": false
 }
 ```
+
+## Auto-hide
+
+`auto_hide` is off by default. When it is on, the top and bottom bars slide off their screen
+edge after a short idle delay and fade out, and the bar reserves no exclusive zone, so windows
+can use the full monitor. A thin invisible strip at that edge reveals the bar when the pointer
+reaches it. The bar stays revealed while the pointer is over it or its hover preview, while a
+bar menu, launcher, calendar, updater, or panel is open, and while a taskbar drag is active.
+Re-entering cancels a pending hide. Top and bottom edges hide and reveal independently, except
+that an open bar panel keeps both revealed.
+
+A legacy `bar.json` that still has `oled.enabled: true` is migrated to `auto_hide: true`, and
+`oled.enabled: false` becomes `auto_hide: false`. The stale `oled` section is removed when the
+config is next read. If `auto_hide` is already set, it wins and `oled` is dropped.
 
 ### `~/.config/waybar/colors.css`
 

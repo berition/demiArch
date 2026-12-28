@@ -7,6 +7,7 @@ southeast corner panel when opened from the bar with --anchor southeast.
   sound.py                     open the GTK3 Sound window
   sound.py --anchor southeast  open the bar corner panel
   sound.py --dump              print sinks, sources and streams as JSON (tests, headless)
+  sound.py --cycle-output      switch to the next audio output (Super+A) and print its name
 """
 import json
 import os
@@ -250,8 +251,7 @@ def run_gui(anchor=None):
 
 class SoundWindow:
     def __init__(self, dg, Gtk, Gdk, anchor=None):
-        self.dg, self.Gtk, self.Gdk = dg, Gtk, Gdk
-        self.anchor = anchor
+        self.dg, self.Gtk = dg, Gtk
         self.state = None
         self._suppress = False
         title = "Sound"
@@ -262,20 +262,10 @@ class SoundWindow:
             self.win = dg.SettingsWindow(title, 720, 640, subtitle="Loading…")
         self.win.add_header_button("Refresh", self.on_refresh, at_start=True)
 
-        mute_box = Gtk.Box(spacing=6)
-        mute_lbl = Gtk.Label(label="Mute")
-        self.mute_switch = Gtk.Switch()
-        self.mute_switch.set_valign(Gtk.Align.CENTER)
-        self.mute_switch.connect("state-set", self.on_mute)
-        mute_box.pack_start(mute_lbl, False, False, 0)
-        mute_box.pack_start(self.mute_switch, False, False, 0)
+        mute_box, self.mute_switch = dg.header_switch("Mute", self.on_mute)
         self.win.header.pack_end(mute_box)
 
-        self.scroll = Gtk.ScrolledWindow()
-        self.scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-        self.body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
-        self.scroll.add(self.body)
-        self.win.content.pack_start(self.scroll, True, True, 0)
+        self.scroll, self.body = dg.scrolled_card_list(self.win)
         self.refresh()
 
     def show_all(self):
@@ -299,51 +289,50 @@ class SoundWindow:
                 self.win.header.set_subtitle("No output")
 
     def render(self, state):
-        for child in list(self.body.get_children()):
-            self.body.remove(child)
-        default_sink = next((s for s in state["sinks"] if s["default"]), None)
-        self._suppress = True
-        self.mute_switch.set_active(bool(default_sink and default_sink["mute"]))
+        with dg.preserve_scroll(dg.scrolled_ancestor(self.body)):
+            for child in list(self.body.get_children()):
+                self.body.remove(child)
+            default_sink = next((s for s in state["sinks"] if s["default"]), None)
+            self._suppress = True
+            self.mute_switch.set_active(bool(default_sink and default_sink["mute"]))
 
-        if not state["available"]:
-            self.body.pack_start(self._empty(state["error"] or "Sound server is not running."),
-                                 False, False, 0)
+            if not state["available"]:
+                self.body.pack_start(self._empty(state["error"] or "Sound server is not running."),
+                                     False, False, 0)
+                self.body.show_all()
+                return
+
+            self._section("Output")
+            if default_sink:
+                self.body.pack_start(self._volume_card(default_sink, self.on_sink_volume), False, False, 0)
+            if not state["sinks"]:
+                self.body.pack_start(self._empty("No output devices found."), False, False, 0)
+            else:
+                for sink in state["sinks"]:
+                    self.body.pack_start(self._device_card(sink, "sink"), False, False, 0)
+
+            self._section("Input")
+            default_source = next((s for s in state["sources"] if s["default"]), None)
+            if default_source:
+                self.body.pack_start(self._volume_card(default_source, self.on_source_volume),
+                                     False, False, 0)
+            if not state["sources"]:
+                self.body.pack_start(self._empty("No input devices found."), False, False, 0)
+            else:
+                for source in state["sources"]:
+                    self.body.pack_start(self._device_card(source, "source"), False, False, 0)
+
+            self._section("Applications")
+            if not state["streams"]:
+                self.body.pack_start(self._empty("No application streams playing."), False, False, 0)
+            else:
+                for stream in state["streams"]:
+                    self.body.pack_start(self._volume_card(stream, self.on_stream_volume), False, False, 0)
             self.body.show_all()
-            return
-
-        self._section("Output")
-        if default_sink:
-            self.body.pack_start(self._volume_card(default_sink, self.on_sink_volume), False, False, 0)
-        if not state["sinks"]:
-            self.body.pack_start(self._empty("No output devices found."), False, False, 0)
-        else:
-            for sink in state["sinks"]:
-                self.body.pack_start(self._device_card(sink, "sink"), False, False, 0)
-
-        self._section("Input")
-        default_source = next((s for s in state["sources"] if s["default"]), None)
-        if default_source:
-            self.body.pack_start(self._volume_card(default_source, self.on_source_volume),
-                                 False, False, 0)
-        if not state["sources"]:
-            self.body.pack_start(self._empty("No input devices found."), False, False, 0)
-        else:
-            for source in state["sources"]:
-                self.body.pack_start(self._device_card(source, "source"), False, False, 0)
-
-        self._section("Applications")
-        if not state["streams"]:
-            self.body.pack_start(self._empty("No application streams playing."), False, False, 0)
-        else:
-            for stream in state["streams"]:
-                self.body.pack_start(self._volume_card(stream, self.on_stream_volume), False, False, 0)
-        self.body.show_all()
-        self._suppress = False
+            self._suppress = False
 
     def _section(self, title):
-        lbl = self.Gtk.Label(label=title, xalign=0)
-        self.dg.style(lbl, "nm-section-title")
-        self.body.pack_start(lbl, False, False, 0)
+        self.dg.add_section_title(self.body, title)
 
     def _empty(self, message):
         card = self.Gtk.Box()
@@ -457,11 +446,44 @@ def _take_anchor(argv):
     return anchor, rest
 
 
+
+def cycle_output(pactl=None):
+    """Switch the default output to the next sink, and move playback there (Super+A).
+
+    Returns (ok, message). The message names the new output, or says why nothing changed.
+    """
+    state = collect_state(pactl=pactl)
+    if state.get("error"):
+        return False, state["error"]
+    sinks = [s for s in state.get("sinks", []) if s.get("name")]
+    if not sinks:
+        return False, "No audio output found"
+    if len(sinks) == 1:
+        return True, "Only one audio output: " + (sinks[0].get("description") or sinks[0]["name"])
+    current = state.get("default_sink") or ""
+    index = next((i for i, s in enumerate(sinks) if s["name"] == current), -1)
+    nxt = sinks[(index + 1) % len(sinks)]
+    result = set_default_sink(nxt["name"], pactl=pactl)
+    if not result["ok"]:
+        return False, result["error"] or "Could not switch the audio output"
+    # Streams already playing stay on the old output unless they are moved.
+    rc, out, _ = run_pactl(["list", "sink-inputs", "short"], pactl=pactl)
+    if rc == 0:
+        for line in out.splitlines():
+            stream = line.split("\t", 1)[0].strip()
+            if stream.isdigit():
+                run_pactl(["move-sink-input", stream, nxt["name"]], pactl=pactl)
+    return True, "Output: " + (nxt.get("description") or nxt["name"])
+
 def main(argv):
     anchor, rest = _take_anchor(argv)
     if "--dump" in rest:
         print(json.dumps(collect_state(), indent=2))
         return 0
+    if "--cycle-output" in rest:
+        ok, message = cycle_output()
+        print(message)
+        return 0 if ok else 1
     return run_gui(anchor=anchor)
 
 

@@ -2,7 +2,7 @@
 
 Settings apps are GTK3 windows, while the Settings Hub and the Everything Launcher stay rofi
 (demiArch #46). This module gives every settings app the same window setup, the demiArch dark
-palette (the wallpaper colors matugen writes for Waybar, PSY's berition palette until then),
+palette (the wallpaper colors matugen writes for Waybar, the first palette until then),
 the rounded cards, buttons and switches of the bar, and a WM_CLASS of org.demiarch.float so
 Hyprland floats and centers the window (rules.lua, "utilities-float").
 
@@ -15,8 +15,10 @@ Hyprland floats and centers the window (rules.lua, "utilities-float").
 Without GTK3 / python-gobject the import raises ImportError; callers fall back gracefully.
 """
 import ctypes
+import json
 import os
 import re
+import stat
 import sys
 
 
@@ -55,7 +57,7 @@ ANCHORS = (
     "northwest", "northeast", "southwest", "southeast",
 )
 
-# PSY's berition palette, the same defaults as waybar/colors.css.
+# The first palette, the same defaults as waybar/colors.css.
 DEFAULTS = {
     "surface": "#131318",
     "container": "#1f1f25",
@@ -131,6 +133,36 @@ window.demiarch-settings {{
 }}
 .demiarch-status.error {{ color: {urgent}; border-top-color: {urgent}; }}
 .demiarch-empty {{ color: {muted}; font-size: 13pt; }}
+/* Lists, rows and number/text entries follow the dark cards instead of the GTK theme's
+   own (often light) background, e.g. the Cursor theme list and its spin buttons. */
+.demiarch-settings list, .demiarch-settings list row {{
+  background-color: transparent;
+  background-image: none;
+  color: {text};
+}}
+.demiarch-settings list row:hover {{ background-color: alpha({primary}, 0.08); }}
+/* Keep a visible selected row (Advanced category sidebar, Startup app picker). */
+.demiarch-settings list row:selected,
+.demiarch-settings list row:selected:hover {{
+  background-color: alpha({primary}, 0.22);
+  background-image: none;
+  color: {text};
+  box-shadow: inset 3px 0 0 {primary};
+}}
+.demiarch-settings list row:selected label {{ color: {text}; }}
+.demiarch-settings entry, .demiarch-settings spinbutton {{
+  background-color: {surface};
+  background-image: none;
+  color: {text};
+  border: 1px solid alpha({primary}, 0.40);
+  border-radius: 7px;
+}}
+.demiarch-settings spinbutton button {{
+  background-color: transparent;
+  background-image: none;
+  border-color: transparent;
+  color: {text};
+}}
 .demiarch-settings scrolledwindow, .demiarch-settings viewport, .demiarch-settings flowbox,
 .demiarch-settings flowboxchild {{ background-color: transparent; }}
 .demiarch-settings flowboxchild {{ padding: 4px; border-radius: 10px; }}
@@ -279,6 +311,159 @@ window.demiarch-calendar-overlay {{
 """
 
 
+# ─────────────────────────────────────────────── Tooltip borders (#493) ──
+# Tooltips follow the user's Hyprland border settings: general:border_size (width),
+# decoration:rounding (corner radius) and general:col.active_border (color). User overrides
+# live in ~/.config/demiarch/hyprland-settings.json (Settings -> Hyprland); otherwise the
+# shipped visuals.lua values apply (border_size 3, rounding 7, primary/tertiary gradient).
+
+TOOLTIP_BORDER_SIZE_DEFAULT = 3.0
+TOOLTIP_ROUNDING_DEFAULT = 7.0
+_TOOLTIP_BORDER_KEYS = (
+    "general:border_size",
+    "decoration:rounding",
+    "general:col.active_border",
+)
+
+
+def hyprland_settings_overrides_path():
+    return os.path.join(config_home(), "demiarch", "hyprland-settings.json")
+
+
+def hyprland_visuals_path():
+    installed = os.path.join(config_home(), "hypr", "visuals.lua")
+    if os.path.isfile(installed):
+        return installed
+    return os.path.join(os.path.dirname(os.path.realpath(__file__)), "visuals.lua")
+
+
+def read_hyprland_settings_overrides(path=None):
+    """Saved Hyprland settings overrides as a dict ({} when missing or unreadable)."""
+    try:
+        with open(path or hyprland_settings_overrides_path(), encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError, UnicodeDecodeError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _tooltip_number(value):
+    if isinstance(value, bool) or value is None:
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    if number != number or number in (float("inf"), float("-inf")):
+        return None
+    return number
+
+
+def _visuals_lua_number(section, key, path=None):
+    try:
+        with open(path or hyprland_visuals_path(), encoding="utf-8", errors="replace") as fh:
+            text = fh.read()
+    except OSError:
+        return None
+    block = re.search(r"\b" + section + r"\s*=\s*\{(.*?)\n\s*\}", text, re.S)
+    scope = block.group(1) if block else text
+    match = re.search(r"\b" + key + r"\s*=\s*([0-9]+(?:\.[0-9]+)?)", scope)
+    return float(match.group(1)) if match else None
+
+
+def hyprland_color_to_css(token):
+    """Convert one Hyprland color token (rgba(RRGGBBAA), rgb(), #hex, 0xAARRGGBB) to CSS."""
+    s = str(token or "").strip().lower()
+    rgba = None
+    m = re.fullmatch(r"rgba?\(\s*([0-9a-f]{6}|[0-9a-f]{8})\s*\)", s)
+    if m:
+        rgba = m.group(1)
+    elif re.fullmatch(r"#?[0-9a-f]{6}|#?[0-9a-f]{8}", s):
+        rgba = s.lstrip("#")
+    else:
+        m = re.fullmatch(r"0x([0-9a-f]{8})", s)
+        if m:  # Hyprland 0xAARRGGBB
+            rgba = m.group(1)[2:] + m.group(1)[:2]
+    if rgba is None:
+        return None
+    if len(rgba) == 6 or rgba[6:] == "ff":
+        return "#" + rgba[:6]
+    alpha = int(rgba[6:], 16) / 255.0
+    return "rgba({}, {}, {}, {:.3f})".format(
+        int(rgba[0:2], 16), int(rgba[2:4], 16), int(rgba[4:6], 16), alpha
+    )
+
+
+def active_border_css_color(value):
+    """First color of a saved active_border gradient as CSS, or None when unset/invalid.
+
+    GTK3 cannot draw a gradient border with rounded corners, so a multi-stop gradient uses
+    its first stop. Hyprland gradients read "<color> [<color> ...] [<angle>deg]".
+    """
+    if isinstance(value, dict):
+        colors = value.get("colors")
+        value = colors[0] if isinstance(colors, list) and colors else None
+    if isinstance(value, (list, tuple)):
+        value = value[0] if value else None
+    if not isinstance(value, str):
+        return None
+    for token in value.split():
+        css = hyprland_color_to_css(token)
+        if css is not None:
+            return css
+    return None
+
+
+def _css_px(value):
+    value = max(0.0, float(value))
+    if abs(value - round(value)) < 1e-9:
+        return str(int(round(value)))
+    return ("%.2f" % value).rstrip("0").rstrip(".")
+
+
+def tooltip_border_settings(overrides=None, visuals_path=None, border_size=None, rounding=None):
+    """Tooltip border width, radius and color (None color = follow the theme primary).
+
+    border_size / rounding, when given, replace the resolved Hyprland values (the bar passes
+    its effective values, which already honor bar.json overrides and the live Hyprland ones).
+    """
+    saved = read_hyprland_settings_overrides() if overrides is None else overrides
+    if not isinstance(saved, dict):
+        saved = {}
+    width = _tooltip_number(border_size)
+    if width is None:
+        width = _tooltip_number(saved.get("general:border_size"))
+    if width is None:
+        width = _visuals_lua_number("general", "border_size", visuals_path)
+    if width is None:
+        width = TOOLTIP_BORDER_SIZE_DEFAULT
+    radius = _tooltip_number(rounding)
+    if radius is None:
+        radius = _tooltip_number(saved.get("decoration:rounding"))
+    if radius is None:
+        radius = _visuals_lua_number("decoration", "rounding", visuals_path)
+    if radius is None:
+        radius = TOOLTIP_ROUNDING_DEFAULT
+    color = active_border_css_color(saved.get("general:col.active_border"))
+    return {"border_size": max(0.0, width), "rounding": max(0.0, radius), "color": color}
+
+
+def tooltip_border_css(
+    settings=None, primary="@primary", selectors=("tooltip", "tooltip.background")
+):
+    """CSS rules giving the tooltip selectors the configured border width, radius and color."""
+    s = settings or tooltip_border_settings()
+    color = s.get("color") or primary
+    body = (
+        " {\n"
+        "  border: " + _css_px(s["border_size"]) + "px solid " + color + ";\n"
+        "  border-radius: " + _css_px(s["rounding"]) + "px;\n"
+        "}\n"
+    )
+    # One rule per selector, so each selector (e.g. "tooltip {") stays easy to find.
+    return "".join(selector + body for selector in selectors)
+
+
 _WATCH_EVENTS = {
     Gio.FileMonitorEvent.CHANGED,
     Gio.FileMonitorEvent.CHANGES_DONE_HINT,
@@ -289,6 +474,7 @@ _WATCH_EVENTS = {
 }
 _theme_monitor = None
 _theme_provider = None
+_tooltip_border_monitors = []
 _theme_pending = None
 
 
@@ -315,7 +501,17 @@ def palette(path=None):
 
 
 def stylesheet(colors=None, path=None):
-    return CSS.format(**(colors or palette(path)))
+    colors = colors or palette(path)
+    # Tooltips follow the chosen border settings (#493).
+    tooltips = (
+        "\ntooltip {\n"
+        "  background-color: " + colors["container"] + ";\n"
+        "  color: " + colors["text"] + ";\n"
+        "}\n"
+        + tooltip_border_css(primary=colors["primary"])
+        + "\ntooltip label {\n  color: " + colors["text"] + ";\n}\n"
+    )
+    return CSS.format(**colors) + tooltips
 
 
 def watch_colors(provider, path=None, debounce_ms=50, initial_css=None):
@@ -358,7 +554,41 @@ def watch_colors(provider, path=None, debounce_ms=50, initial_css=None):
 
     monitor.connect("changed", on_changed)
     _theme_monitor = monitor
+    _watch_tooltip_border_sources(on_changed)
     return monitor
+
+
+def _watch_tooltip_border_sources(on_changed):
+    """Reload the stylesheet when the saved Hyprland border settings change (#493).
+
+    Watches the directories holding ~/.config/demiarch/hyprland-settings.json and
+    ~/.config/hypr/visuals.lua, so atomic replacements and files created later are seen.
+    """
+    global _tooltip_border_monitors
+    for mon in _tooltip_border_monitors:
+        mon.cancel()
+    _tooltip_border_monitors = []
+    watched = {
+        os.path.dirname(hyprland_settings_overrides_path()): "hyprland-settings.json",
+        os.path.dirname(os.path.join(config_home(), "hypr", "visuals.lua")): "visuals.lua",
+    }
+    for directory, name in watched.items():
+        try:
+            # Watch the nearest existing parent instead of creating config directories.
+            while not os.path.isdir(directory) and os.path.dirname(directory) != directory:
+                directory = os.path.dirname(directory)
+            mon = Gio.File.new_for_path(directory).monitor_directory(
+                Gio.FileMonitorFlags.WATCH_MOVES, None)
+        except (OSError, GLib.Error):
+            continue
+
+        def handler(_monitor, file, other_file, event_type, _name=name):
+            names = [f.get_basename() for f in (file, other_file) if f is not None]
+            if _name in names:
+                on_changed(_monitor, file, other_file, event_type)
+
+        mon.connect("changed", handler)
+        _tooltip_border_monitors.append(mon)
 
 
 def init(wm_class=APP_CLASS):
@@ -416,6 +646,7 @@ class SettingsWindow(Gtk.Window):
         root.pack_start(self.status_box, False, False, 0)
         self.connect("destroy", Gtk.main_quit)
         self.connect("key-press-event", self.on_key_press)
+        install_window_scroll_guards(self)
 
     def on_key_press(self, _widget, event):
         """Esc closes the window, like the other demiArch settings menus."""
@@ -444,8 +675,60 @@ class SettingsWindow(Gtk.Window):
             ctx.remove_class("error")
 
 
+def secure_runtime_dir(environ=None):
+    """Return XDG_RUNTIME_DIR, or a user-private 0700 fallback directory in /tmp."""
+    env = os.environ if environ is None else environ
+    xdg = env.get("XDG_RUNTIME_DIR")
+    if xdg:
+        return xdg
+    uid = os.getuid()
+    fallback = f"/tmp/demiarch-runtime-{uid}"
+    try:
+        os.mkdir(fallback, 0o700)
+    except FileExistsError:
+        pass
+    st = os.lstat(fallback)
+    if not stat.S_ISDIR(st.st_mode) or st.st_uid != uid or (st.st_mode & 0o777) != 0o700:
+        raise RuntimeError(
+            f"unsafe runtime fallback directory {fallback!r}: "
+            f"expected directory owned by uid {uid} with mode 0700"
+        )
+    return fallback
+
+
+_clearance_module = None
+
+
+def track_panel_clearance(window, anchor, widget=None, enabled=True):
+    """Report a panel's covered rectangle so notifications move clear of it (#384).
+
+    Loads notification-clearance.py next to this file once and calls its track(). Does
+    nothing, and never raises, when that helper is missing or fails.
+    """
+    global _clearance_module
+    try:
+        if _clearance_module is None:
+            import importlib.machinery
+            import importlib.util
+            path = os.path.join(os.path.dirname(os.path.realpath(__file__)),
+                                "notification-clearance.py")
+            if not os.path.isfile(path):
+                _clearance_module = False
+            else:
+                loader = importlib.machinery.SourceFileLoader(
+                    "demiarch_notification_clearance", path)
+                spec = importlib.util.spec_from_loader(loader.name, loader)
+                module = importlib.util.module_from_spec(spec)
+                loader.exec_module(module)
+                _clearance_module = module
+        if _clearance_module:
+            _clearance_module.track(window, anchor, widget=widget, enabled=enabled)
+    except Exception:  # noqa: BLE001 - clearance is best effort
+        pass
+
+
 def panel_pidfile():
-    runtime = os.environ.get("XDG_RUNTIME_DIR") or "/tmp"
+    runtime = secure_runtime_dir()
     return os.path.join(runtime, f"demiarch-bar-panel.{os.getuid()}")
 
 
@@ -608,11 +891,14 @@ class CornerPanelWindow(Gtk.Window):
 
         self.connect("destroy", self._on_destroy)
         self.connect("key-press-event", self.on_key_press)
+        install_window_scroll_guards(self)
         self.connect("focus-out-event", self._on_focus_out)
         self.connect("check-resize", self._on_check_resize)
         write_panel_pid(app_id)
         # gtk-layer-shell requires init before the window is realized.
         self._place()
+        # Notifications in the same corner move clear of this panel while it is open (#384).
+        track_panel_clearance(self, lambda: self.anchor)
 
     def _show_descendants(self, widget):
         """Show every child without mapping the panel itself."""
@@ -874,3 +1160,375 @@ def open_settings_window(title, width, height, subtitle=None, anchor=None, app_i
         return CornerPanelWindow(title, width=min(width, 460), height=height,
                                  subtitle=subtitle, anchor=anchor, app_id=app_id)
     return SettingsWindow(title, width, height, subtitle=subtitle)
+
+
+# ── Shared pieces of the GTK3 settings apps ──────────────────────────────────────────────
+#
+# Small widget builders that the Sound, Bluetooth, Network Manager and Displays apps used to
+# repeat. Each one builds exactly the widgets the apps built inline, so the look is unchanged.
+
+
+def add_extra_css(css_text):
+    """Load app-specific CSS above the shared demiArch stylesheet. Returns the provider."""
+    provider = Gtk.CssProvider()
+    provider.load_from_data(css_text.encode("utf-8"))
+    screen = Gdk.Screen.get_default()
+    if screen is not None:
+        Gtk.StyleContext.add_provider_for_screen(
+            screen, provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 1)
+    return provider
+
+
+def scrolled_card_list(win, spacing=10, margin_bottom=0):
+    """A vertical list box inside a vertically scrolling viewport, packed into win.content.
+
+    Returns (scroll, body); the app fills body with its section titles and cards.
+    """
+    scroll = Gtk.ScrolledWindow()
+    scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+    body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=spacing)
+    if margin_bottom:
+        body.set_margin_bottom(margin_bottom)
+    scroll.add(body)
+    win.content.pack_start(scroll, True, True, 0)
+    return scroll, body
+
+
+def add_section_title(body, title, css_class="nm-section-title"):
+    """Append a left-aligned section title to a card list. css_class=None leaves it unstyled."""
+    lbl = Gtk.Label(label=title, xalign=0)
+    if css_class:
+        style(lbl, css_class)
+    body.pack_start(lbl, False, False, 0)
+    return lbl
+
+
+def header_switch(label, callback, label_class=None):
+    """A label and a switch for a settings header bar. Returns (box, switch); the caller packs
+    the box into the header."""
+    box = Gtk.Box(spacing=6)
+    lbl = Gtk.Label(label=label)
+    if label_class:
+        style(lbl, label_class)
+    switch = Gtk.Switch()
+    switch.set_valign(Gtk.Align.CENTER)
+    switch.connect("state-set", callback)
+    box.pack_start(lbl, False, False, 0)
+    box.pack_start(switch, False, False, 0)
+    return box, switch
+
+
+# ── Scroll position across control updates (#549) ───────────────────────────────────────
+#
+# Gtk.Viewport scrolls its focus adjustment whenever a descendant becomes the focus child.
+# A programmatic focus change (the inline password prompt in Login Screen grabs focus on an
+# entry at the top, a rebuilt row drops focus) therefore jumps the view, often back to the
+# top. Pointing the viewport's focus adjustments at private dummy adjustments stops that,
+# and keyboard focus movement (Tab, Shift+Tab, arrow keys) scrolls the focused widget into
+# view itself, so keyboard navigation still follows focus.
+#
+# Rebuilding the children of a scrolled area can also drop the scroll position to 0 when the
+# emptied content is laid out before the new rows are added. preserve_scroll() keeps the
+# saved position across that rebuild and the layout passes that follow it.
+
+_KEYBOARD_FOCUS_KEYS = None
+
+
+def _keyboard_focus_keys():
+    global _KEYBOARD_FOCUS_KEYS
+    if _KEYBOARD_FOCUS_KEYS is None:
+        _KEYBOARD_FOCUS_KEYS = {
+            Gdk.KEY_Tab, Gdk.KEY_ISO_Left_Tab, Gdk.KEY_KP_Tab,
+            Gdk.KEY_Up, Gdk.KEY_Down, Gdk.KEY_Left, Gdk.KEY_Right,
+            Gdk.KEY_KP_Up, Gdk.KEY_KP_Down, Gdk.KEY_KP_Left, Gdk.KEY_KP_Right,
+        }
+    return _KEYBOARD_FOCUS_KEYS
+
+
+def _dummy_adjustment():
+    return Gtk.Adjustment(value=0, lower=0, upper=1e9, step_increment=1,
+                          page_increment=10, page_size=1)
+
+
+def install_scroll_guard(scroll):
+    """Stop programmatic focus changes from scrolling a Gtk.ScrolledWindow.
+
+    Wheel, scrollbar, and keyboard scrolling are unchanged. Returns the scrolled window.
+    """
+    if getattr(scroll, "_demiarch_scroll_guard", False):
+        return scroll
+    child = scroll.get_child()
+    if not isinstance(child, Gtk.Viewport):
+        return scroll
+    scroll._demiarch_scroll_guard = True
+    # Keep references so the dummy adjustments live as long as the viewport.
+    scroll._demiarch_dummy_vadj = _dummy_adjustment()
+    scroll._demiarch_dummy_hadj = _dummy_adjustment()
+    child.set_focus_vadjustment(scroll._demiarch_dummy_vadj)
+    child.set_focus_hadjustment(scroll._demiarch_dummy_hadj)
+    return scroll
+
+
+def _scrolled_windows_in(widget, found):
+    if isinstance(widget, Gtk.ScrolledWindow):
+        found.append(widget)
+    if isinstance(widget, Gtk.Container):
+        for child in widget.get_children():
+            _scrolled_windows_in(child, found)
+    return found
+
+
+def _scroll_focus_into_view(window):
+    focus = window.get_focus()
+    if focus is None:
+        return False
+    for scroll in _scrolled_windows_in(window, []):
+        if not focus.is_ancestor(scroll):
+            continue
+        child = scroll.get_child()
+        content = child.get_child() if isinstance(child, Gtk.Viewport) else child
+        if content is None:
+            continue
+        pos = focus.translate_coordinates(content, 0, 0)
+        if not pos:
+            continue
+        alloc = focus.get_allocation()
+        x, y = pos
+        scroll.get_vadjustment().clamp_page(y, y + alloc.height)
+        scroll.get_hadjustment().clamp_page(x, x + alloc.width)
+    return False
+
+
+def install_window_scroll_guards(window):
+    """Guard every scrolled area in a settings window and keep keyboard focus in view."""
+    for scroll in _scrolled_windows_in(window, []):
+        install_scroll_guard(scroll)
+    if getattr(window, "_demiarch_scroll_keys", False):
+        return
+    window._demiarch_scroll_keys = True
+
+    def on_key(_widget, event):
+        if event.keyval in _keyboard_focus_keys():
+            GLib.idle_add(_scroll_focus_into_view, window)
+        return False
+
+    def on_map(_widget, _event):
+        for scroll in _scrolled_windows_in(window, []):
+            install_scroll_guard(scroll)
+        return False
+
+    window.connect("key-press-event", on_key)
+    window.connect("map-event", on_map)
+
+
+def _clamp_adjustment(adj, value):
+    lower = adj.get_lower()
+    upper = max(lower, adj.get_upper() - adj.get_page_size())
+    return min(max(value, lower), upper)
+
+
+class preserve_scroll:
+    """Keep a Gtk.ScrolledWindow's scroll position across a rebuild or refresh.
+
+    Usage:
+        with dg.preserve_scroll(scroll):
+            rebuild()
+
+    The position saved on entry is restored after the block and again on the following
+    layout passes, clamped to the valid range. A wheel, scrollbar, or button scroll by the
+    user during those passes ends the restore so it never fights the user.
+    """
+
+    def __init__(self, scroll):
+        self.scroll = scroll
+        self.saved_v = 0.0
+        self.saved_h = 0.0
+        self.active = False
+        self.handlers = []
+        self.user_moved = False
+
+    def __enter__(self):
+        if self.scroll is None:
+            return self
+        vadj = self.scroll.get_vadjustment()
+        hadj = self.scroll.get_hadjustment()
+        self.saved_v = vadj.get_value()
+        self.saved_h = hadj.get_value()
+        self.active = True
+        self.handlers.append((vadj, vadj.connect("value-changed", self._on_value_changed)))
+        self.handlers.append((vadj, vadj.connect("changed", self._on_changed)))
+        self.handlers.append((self.scroll, self.scroll.connect("scroll-event", self._on_user)))
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        if self.scroll is None or not self.active:
+            return False
+        self._restore()
+        GLib.idle_add(self._restore_idle)
+        GLib.timeout_add(50, self._finish)
+        return False
+
+    def _on_user(self, *_args):
+        self.user_moved = True
+        return False
+
+    def _on_value_changed(self, _adj):
+        if self.active and not self.user_moved:
+            self._restore()
+
+    def _on_changed(self, _adj):
+        if self.active and not self.user_moved:
+            self._restore()
+
+    def _restore(self):
+        if not self.active or self.user_moved or self.scroll is None:
+            return
+        vadj = self.scroll.get_vadjustment()
+        hadj = self.scroll.get_hadjustment()
+        target_v = _clamp_adjustment(vadj, self.saved_v)
+        target_h = _clamp_adjustment(hadj, self.saved_h)
+        if abs(vadj.get_value() - target_v) > 0.01:
+            vadj.set_value(target_v)
+        if abs(hadj.get_value() - target_h) > 0.01:
+            hadj.set_value(target_h)
+
+    def _restore_idle(self):
+        self._restore()
+        return False
+
+    def _finish(self):
+        self._restore()
+        self.active = False
+        for obj, hid in self.handlers:
+            try:
+                obj.disconnect(hid)
+            except Exception:
+                pass
+        self.handlers = []
+        return False
+
+
+
+def scrolled_ancestor(widget):
+    """The Gtk.ScrolledWindow that contains widget, or None."""
+    parent = widget.get_parent() if widget is not None else None
+    while parent is not None:
+        if isinstance(parent, Gtk.ScrolledWindow):
+            return parent
+        parent = parent.get_parent()
+    return None
+
+
+# ───────────────────────────────────────────── SIGTERM / SIGINT shutdown (#561) ──
+
+def install_shutdown_signals(
+    on_shutdown=None, grace_seconds=1.5, signals=None, quit_loop=True
+):
+    """Exit promptly on SIGTERM/SIGINT, idle in Gtk.main() or with the main thread blocked.
+
+    A caught SIGTERM must never leave a GTK3 process alive until systemd's 90 s stop timeout
+    (#561). Two cases matter:
+    - Idle in Gtk.main(): PyGObject wakes the loop when a signal arrives, so a Python
+      signal handler runs and can shut down gracefully.
+    - Main thread blocked outside the loop (subprocess, D-Bus, Wayland, sleep): neither a
+      handler that only calls Gtk.main_quit() nor GLib.unix_signal_add() ends the process,
+      because both need the loop (or the blocking call) to finish first.
+
+    The handler writes the signal number to a non-blocking pipe and then runs the graceful
+    shutdown: on_shutdown, and Gtk.main_quit() when quit_loop is true. A daemon watcher thread
+    reads the pipe and waits grace_seconds for the graceful shutdown to start. If it
+    starts, the watcher allows a bounded extra time for it to finish. If the process is still
+    alive after that, or the graceful shutdown never started because the main thread is
+    blocked, the watcher calls os._exit(128 + signum).
+
+    signal.set_wakeup_fd() is not used: PyGObject installs its own wakeup fd while a GLib loop
+    runs and would replace it. Other signals (SIGUSR1, SIGUSR2, SIGHUP, realtime signals) keep
+    their own handlers and never reach this pipe.
+
+    Returns the watcher thread, or None when the handlers could not be installed.
+    """
+    import signal as _signal
+    import threading as _threading
+    import time as _time
+
+    if signals is None:
+        signals = (_signal.SIGTERM, _signal.SIGINT)
+    signals = tuple(int(s) for s in signals)
+    try:
+        read_fd, write_fd = os.pipe()
+    except OSError:
+        return None
+    os.set_blocking(read_fd, False)
+    os.set_blocking(write_fd, False)
+    try:
+        os.set_inheritable(read_fd, False)
+        os.set_inheritable(write_fd, False)
+    except (AttributeError, OSError):
+        pass
+
+    def _graceful():
+        started.set()
+        try:
+            if on_shutdown is not None:
+                on_shutdown()
+            if quit_loop and Gtk.main_level() > 0:
+                Gtk.main_quit()
+        except Exception:
+            pass
+        return False
+
+    def _notify(signum, _frame):
+        # Arm the forced-exit fallback first, so a graceful shutdown that blocks cannot
+        # keep the process alive.
+        try:
+            os.write(write_fd, bytes([int(signum) & 0xFF]))
+        except OSError:
+            pass
+        # Run the graceful shutdown here, as the previous handlers did, so it also happens
+        # when the caller invokes the handler directly and when no loop iteration follows.
+        _graceful()
+
+    installed = False
+    for sig in signals:
+        try:
+            _signal.signal(sig, _notify)
+            installed = True
+        except (OSError, ValueError):
+            pass
+    if not installed:
+        os.close(read_fd)
+        os.close(write_fd)
+        return None
+
+    started = _threading.Event()
+
+    def _watch():
+        import select as _select
+
+        signum = None
+        while signum is None:
+            try:
+                ready, _, _ = _select.select([read_fd], [], [], None)
+            except (InterruptedError, OSError):
+                continue
+            if not ready:
+                continue
+            try:
+                data = os.read(read_fd, 64)
+            except BlockingIOError:
+                continue
+            except OSError:
+                return
+            for byte in data:
+                if byte in signals:
+                    signum = byte
+                    break
+        grace = max(0.0, float(grace_seconds))
+        if started.wait(grace):
+            # Graceful shutdown began on the main loop; give it a bounded time to finish.
+            _time.sleep(max(grace, 3.0))
+        os._exit(128 + int(signum))
+
+    watcher = _threading.Thread(target=_watch, name="demiarch-shutdown", daemon=True)
+    watcher.start()
+    return watcher

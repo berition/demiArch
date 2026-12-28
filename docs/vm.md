@@ -129,14 +129,27 @@ For the current session, turn them off with:
 hyprctl eval 'hl.config({ decoration = { blur = { enabled = false }, shadow = { enabled = false } }, animations = { enabled = false } })'
 ```
 
-This lasts until Hyprland reloads its config or you log in again. demiArch
-has no settings page for blur or animations, and no user config file that
-loads after `visuals.lua`. The shared Hyprland files in `~/.config/hypr`
-are links into the demiArch checkout, and `demiarch converge` puts a file
-that was changed by hand back to the shipped version (the old copy goes to
+This lasts until Hyprland reloads its config or you log in again.
+
+To keep them off, use **Advanced** in the `dA` Settings Hub, which lists
+every Hyprland setting, including `decoration:blur:enabled`,
+`decoration:shadow:enabled`, and `animations:enabled`. The same changes can
+be made with `~/.config/hypr/hyprland-settings.sh set KEY VALUE`. Advanced
+saves the choices in `~/.config/demiarch/hyprland-settings.json` and writes
+`~/.config/demiarch/hyprland-settings.lua`. `~/.config/hypr/user-settings.lua`
+loads that file after the managed Hyprland layers, so these choices win over
+`visuals.lua` and survive updates.
+
+The shared Hyprland files in `~/.config/hypr` are links into the demiArch
+checkout, and `demiarch converge` puts a file that was changed by hand back
+to the shipped version (the old copy goes to
 `~/.local/state/demiarch/backups/`).
 
-The Magic-Lamp minimize animation is off by default, so it needs no change.
+The Magic-Lamp minimize animation is on by default again after v0.1.24. If it
+stutters when the desktop is drawn in software, turn it off with
+`DEMIARCH_MAGIC_LAMP=0` or `~/.config/hypr/magic-lamp.py disable`; windows then
+minimize and restore without the funnel. See
+[Magic-Lamp Minimize Animation](magic-lamp.md).
 
 ### Display resolution and scaling
 

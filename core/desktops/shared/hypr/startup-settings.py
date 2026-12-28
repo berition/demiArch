@@ -486,11 +486,20 @@ class StartupSettings:
         return card
 
     def plus_button(self, tooltip):
-        """A + button that opens a section's add form (demiArch #253)."""
+        """A + card that opens a section's add form (demiArch #253).
+
+        demiArch #353: the card spans the full width of its section, the same width as
+        the startup item cards, with the + centered inside it.
+        """
         button = self.Gtk.Button(label="+")
         button.set_tooltip_text(tooltip)
         button.get_accessible().set_name(tooltip)
-        button.set_halign(self.Gtk.Align.START)
+        button.set_hexpand(True)
+        button.set_halign(self.Gtk.Align.FILL)
+        label = button.get_child()
+        if isinstance(label, self.Gtk.Label):
+            label.set_halign(self.Gtk.Align.CENTER)
+            label.set_xalign(0.5)
         return button
 
     def add_confirm_button(self, callback):
@@ -520,30 +529,31 @@ class StartupSettings:
             container.remove(child)
 
     def reload(self):
-        self.loading = True
-        self.start_ws_combo.set_active_id(str(read_start_workspace()))
-        self.ws_count_combo.set_active_id(str(read_workspace_count()))
-        self.clear(self.apps_list)
-        self.clear(self.commands_list)
-        apps, commands = split_items(read_items())
-        if not apps:
-            empty = self.Gtk.Label(label="No startup apps yet. Use the + button below.", xalign=0)
-            self.dg.style(empty, "demiarch-empty")
-            self.apps_list.pack_start(empty, False, False, 0)
-        for item in apps:
-            self.apps_list.pack_start(self.item_card(item), False, False, 0)
-        if not commands:
-            empty = self.Gtk.Label(label="No startup commands yet. Use the + button below.", xalign=0)
-            self.dg.style(empty, "demiarch-empty")
-            self.commands_list.pack_start(empty, False, False, 0)
-        for item in commands:
-            self.commands_list.pack_start(self.item_card(item), False, False, 0)
-        last = last_action()
-        if last and last != "none":
-            self.win.set_status(f"Last action: {last}")
-        self.apps_list.show_all()
-        self.commands_list.show_all()
-        self.loading = False
+        with self.dg.preserve_scroll(self.dg.scrolled_ancestor(self.apps_list)):
+            self.loading = True
+            self.start_ws_combo.set_active_id(str(read_start_workspace()))
+            self.ws_count_combo.set_active_id(str(read_workspace_count()))
+            self.clear(self.apps_list)
+            self.clear(self.commands_list)
+            apps, commands = split_items(read_items())
+            if not apps:
+                empty = self.Gtk.Label(label="No startup apps yet. Use the + button below.", xalign=0)
+                self.dg.style(empty, "demiarch-empty")
+                self.apps_list.pack_start(empty, False, False, 0)
+            for item in apps:
+                self.apps_list.pack_start(self.item_card(item), False, False, 0)
+            if not commands:
+                empty = self.Gtk.Label(label="No startup commands yet. Use the + button below.", xalign=0)
+                self.dg.style(empty, "demiarch-empty")
+                self.commands_list.pack_start(empty, False, False, 0)
+            for item in commands:
+                self.commands_list.pack_start(self.item_card(item), False, False, 0)
+            last = last_action()
+            if last and last != "none":
+                self.win.set_status(f"Last action: {last}")
+            self.apps_list.show_all()
+            self.commands_list.show_all()
+            self.loading = False
 
     def item_card(self, item):
         Gtk = self.Gtk

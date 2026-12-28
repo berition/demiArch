@@ -47,17 +47,115 @@ config_home() {
 # under the account's home back to that account.
 ensure_user_dir() {
   local dir=$1 user home group current
-  install -d "$dir"
+  user_home_guard "$dir"
+  if home=$(user_home_root_for) && [[ $dir == "${home%/}"/* ]]; then
+    # Made as the account, after existing folders on the way are handed to it, so a folder
+    # an earlier root run left behind does not stop it.
+    home=${home%/}
+    user=$(config_user)
+    group=$(id -gn "$user")
+    current=$dir
+    while [[ $current == "$home"/* ]]; do
+      if [[ -d $current ]]; then chown -h "$user:$group" "$current"; fi
+      current=$(dirname "$current")
+    done
+    user_home_as_account "$dir" install -d "$dir"
+  else
+    install -d "$dir"
+  fi
   [[ $EUID -eq 0 ]] || return 0
   user=$(config_user)
   home=$(config_home "$user")
+  home=${home%/}
   [[ $dir == "$home"/* ]] || return 0
   group=$(id -gn "$user")
   current=$dir
   while [[ $current == "$home"/* ]]; do
-    chown "$user:$group" "$current"
+    chown -h "$user:$group" "$current"
     current=$(dirname "$current")
   done
+}
+
+# ─────────────────────────────────────────────────────────────── symlink-safe home writes ──
+# Root-run converge, rebuild and update write into the account's home. A symlink planted
+# there (say ~/.config -> /etc) would make root write, truncate or chown whatever it points
+# at. So when this runs as root for another account (#382):
+#   - every component below the home, down to the path itself, must not be a symlink;
+#   - directories are made, and files written, copied, linked, moved and removed, as the
+#     account through runuser, so a symlink swapped in after the check only reaches what the
+#     account could reach itself;
+#   - ownership is handed over with chown -h, which never follows a symlink.
+# Run as the account itself, nothing changes: its own symlinks (a ~/.config kept in a
+# dotfiles repository, say) keep working.
+
+# user_home_root_for: the account's home when this runs as root for another account,
+# otherwise nothing (and a non-zero status).
+user_home_root_for() {
+  local user
+  [[ $EUID -eq 0 ]] || return 1
+  user=$(config_user 2>/dev/null) || return 1
+  [[ -n $user && $user != root ]] || return 1
+  config_home "$user" 2>/dev/null
+}
+
+# user_home_guard PATH [parents]: refuse PATH when it, or a folder between the account's home
+# and it, is a symlink. "parents" checks only the folders above PATH, for operations that act
+# on a symlink itself (removing it, moving it, replacing it with a link).
+user_home_guard() {
+  local path=$1 scope=${2:-all} home rel current part
+  local -a parts=()
+  home=$(user_home_root_for) || return 0
+  home=${home%/}
+  [[ -n $home && $path == "$home"/* ]] || return 0
+  rel=${path#"$home"/}
+  if [[ $scope == parents ]]; then
+    if [[ $rel == */* ]]; then rel=${rel%/*}; else rel=''; fi
+  fi
+  IFS=/ read -r -a parts <<< "$rel"
+  current=$home
+  for part in "${parts[@]}"; do
+    [[ -n $part && $part != . ]] || continue
+    [[ $part != .. ]] || die "refusing $path: it has a .. component under $home"
+    current=$current/$part
+    if [[ -L $current ]]; then
+      die "refusing to follow the symlink $current in $home (as root, demiArch does not write through symlinks in the home)"
+    fi
+  done
+  return 0
+}
+
+# user_home_as_account PATH COMMAND...: COMMAND as the account when this runs as root for
+# another account and PATH is in that account's home, otherwise COMMAND directly.
+user_home_as_account() {
+  local path=$1 user home runner
+  shift
+  if home=$(user_home_root_for) && [[ $path == "${home%/}"/* ]]; then
+    user=$(config_user)
+    runner=$(command -v runuser 2>/dev/null || true)
+    [[ -n $runner || ! -x /usr/sbin/runuser ]] || runner=/usr/sbin/runuser
+    [[ -n $runner && -x $runner ]] || die "runuser is missing, so root will not write into $home"
+    "$runner" -u "$user" -- env HOME="$home" USER="$user" LOGNAME="$user" "$@"
+  else
+    "$@"
+  fi
+}
+
+# user_home_write PATH: standard input becomes PATH (truncated), written as the account.
+user_home_write() {
+  user_home_guard "$1"
+  user_home_as_account "$1" bash -c 'cat > "$1"' bash "$1"
+}
+
+# user_home_append PATH: standard input is appended to PATH, as the account.
+user_home_append() {
+  user_home_guard "$1"
+  user_home_as_account "$1" bash -c 'cat >> "$1"' bash "$1"
+}
+
+# user_home_chmod MODE PATH: chmod PATH as the account.
+user_home_chmod() {
+  user_home_guard "$2"
+  user_home_as_account "$2" chmod "$1" "$2"
 }
 
 # conf_get FILE KEY: the value of one KEY="value" line. Empty when the key is absent.
@@ -117,7 +215,8 @@ managed_backup() {
   dest=$(managed_backup_path "$file")
   if [[ $dest == */.local/state/demiarch/backups/* ]]; then
     ensure_user_dir "$(dirname "$dest")"
-    mv -f "$file" "$dest"
+    user_home_guard "$file" parents
+    user_home_as_account "$file" mv -f "$file" "$dest"
     if [[ $EUID -eq 0 ]]; then
       user=$(config_user); group=$(id -gn "$user")
       chown -hR "$user:$group" "$dest"
@@ -148,14 +247,15 @@ managed_link() {
     return 0
   fi
   ensure_user_dir "$(dirname "$dest")"
+  user_home_guard "$dest" parents
   if [[ -L $dest && $(readlink "$dest") == "$DEMIARCH_ROOT"/* ]]; then
-    rm -f "$dest"   # one of ours, for another profile: nothing of the person's to keep
+    user_home_as_account "$dest" rm -f "$dest"   # one of ours, for another profile: nothing of the person's to keep
   elif [[ -L $dest || -d $dest ]]; then
     managed_backup "$dest"
   elif [[ -e $dest ]]; then
-    if managed_same "$dest" "$source"; then rm -f "$dest"; else managed_backup "$dest"; fi
+    if managed_same "$dest" "$source"; then user_home_as_account "$dest" rm -f "$dest"; else managed_backup "$dest"; fi
   fi
-  ln -sfn "$source" "$dest"
+  user_home_as_account "$dest" ln -sfn "$source" "$dest"
   if [[ $EUID -eq 0 ]]; then
     user=$(config_user); group=$(id -gn "$user")
     chown -h "$user:$group" "$dest"
@@ -231,10 +331,37 @@ DEMIARCH_OPTIONAL_APPS="brave-origin grok-bot nautilus btop nvim spotify vesktop
 # shellcheck disable=SC2034  # used by install.sh and wizard.sh
 DEMIARCH_DEFAULT_OFF_APPS="grok-bot spotify vesktop steam"
 
+# desktop_local_skip_apps: SKIP_APPS from /etc/demiarch/local.conf, the apps the Apps manager
+# (#407) turned off or released from demiArch management after the install. Prints the value
+# and succeeds when local.conf has the key (an empty value means no app is turned off);
+# fails when there is no such key, so the installer's DEMIARCH_SKIP_APPS in state.conf counts.
+# Read as plain KEY=VALUE text, never sourced.
+desktop_local_skip_apps() {
+  local file line raw found=1
+  file=${DEMIARCH_LOCAL_CONF:-$DEMIARCH_DESTDIR/etc/demiarch/local.conf}
+  [[ -f $file && -r $file ]] || return 1
+  while IFS= read -r line || [[ -n $line ]]; do
+    line=${line%$'\r'}
+    line=${line#"${line%%[![:space:]]*}"}
+    [[ $line == export[[:space:]]* ]] && { line=${line#export}; line=${line#"${line%%[![:space:]]*}"}; }
+    [[ $line == SKIP_APPS=* ]] || continue
+    raw=${line#SKIP_APPS=}
+    raw=${raw#"${raw%%[![:space:]]*}"}
+    if [[ $raw == \"* ]]; then raw=${raw#\"}; raw=${raw%%\"*}
+    elif [[ $raw == \'* ]]; then raw=${raw#\'}; raw=${raw%%\'*}
+    else raw=${raw%%#*}; raw=${raw%"${raw##*[![:space:]]}"}
+    fi
+    found=0
+  done < "$file"
+  (( found == 0 )) || return 1
+  printf '%s' "$raw"
+}
+
 # desktop_skipped_apps: the optional apps turned off, one word each (unknown names ignored).
 desktop_skipped_apps() {
   local raw app out=()
   if [[ -v DEMIARCH_SKIP_APPS ]]; then raw=$DEMIARCH_SKIP_APPS
+  elif raw=$(desktop_local_skip_apps); then :
   else raw=$(state_get DEMIARCH_SKIP_APPS 2>/dev/null || true); fi
   raw=${raw//,/ }
   # The file manager used to be Thunar; an old choice to leave it out still counts.
@@ -311,12 +438,17 @@ EOF
     fi
   fi
 
-  # A virtual machine with no real GPU: software rendering gets Hyprland onto the screen.
-  # Never next to real graphics (hardware_software_render).
-  if hardware_software_render; then
+  # A virtual machine with no real GPU keeps software cursors: hardware cursors are often
+  # broken on virtual display adapters, with or without 3D. Software rendering is only
+  # forced when that adapter has no clear 3D acceleration. Never next to real graphics.
+  if hardware_vm_guest_graphics; then
     echo
-    echo "-- Virtual machine: draw with the software renderer."
-    echo 'hl.env("LIBGL_ALWAYS_SOFTWARE", "1")'
+    if hardware_software_render; then
+      echo "-- Virtual machine: draw with the software renderer."
+      echo 'hl.env("LIBGL_ALWAYS_SOFTWARE", "1")'
+    else
+      echo "-- Virtual machine: the virtual GPU has 3D acceleration."
+    fi
     echo 'hl.env("WLR_NO_HARDWARE_CURSORS", "1")'
   fi
 
@@ -370,22 +502,32 @@ EOF
 
 # desktop_machine_drop_vm_block FILE: an older demiArch wrote the virtual machine's software
 # renderer into the hardware layer of some real computers (see hardware_detect_virtualization).
-# Take those three lines out again, after a backup, when this computer has real graphics.
+# Take those lines out again, after a backup, when this computer has real graphics, or when
+# it is a virtual machine whose virtual GPU has 3D acceleration (then the software cursor stays).
 desktop_machine_drop_vm_block() {
   local file=$1 tmp user
   grep -qx -- '-- Virtual machine: draw with the software renderer.' "$file" || return 0
   hardware_ensure
   hardware_software_render && return 0
   if [[ -n ${DEMIARCH_DRY_RUN:-} ]]; then
-    echo "would take the virtual machine's software renderer out of $file (this computer has real graphics)"
+    echo "would take the virtual machine's software renderer out of $file"
     return 0
   fi
   tmp=$(mktemp)
-  sed -e '/^-- Virtual machine: draw with the software renderer\.$/d' \
-    -e '/^hl\.env("LIBGL_ALWAYS_SOFTWARE", "1")$/d' -e '/^hl\.env("WLR_NO_HARDWARE_CURSORS", "1")$/d' \
-    "$file" > "$tmp"
-  cp -p "$file" "$file.demiarch-tmp" && managed_backup "$file.demiarch-tmp" >/dev/null
-  cat "$tmp" > "$file"
+  if hardware_vm_guest_graphics; then
+    # Still a virtual machine, but its virtual GPU has 3D acceleration: drop only the
+    # software renderer and keep the software cursor.
+    sed -e 's/^-- Virtual machine: draw with the software renderer\.$/-- Virtual machine: the virtual GPU has 3D acceleration./' \
+      -e '/^hl\.env("LIBGL_ALWAYS_SOFTWARE", "1")$/d' "$file" > "$tmp"
+  else
+    sed -e '/^-- Virtual machine: draw with the software renderer\.$/d' \
+      -e '/^hl\.env("LIBGL_ALWAYS_SOFTWARE", "1")$/d' -e '/^hl\.env("WLR_NO_HARDWARE_CURSORS", "1")$/d' \
+      "$file" > "$tmp"
+  fi
+  user_home_guard "$file"
+  user_home_guard "$file.demiarch-tmp"
+  user_home_as_account "$file" cp -p "$file" "$file.demiarch-tmp" && managed_backup "$file.demiarch-tmp" >/dev/null
+  user_home_write "$file" < "$tmp"
   rm -f "$tmp"
   MANAGED_CHANGED=$(( MANAGED_CHANGED + 1 ))
   echo "took the virtual machine's software renderer out of $file"
@@ -408,11 +550,11 @@ desktop_write_machine() {
     return 0
   fi
   ensure_user_dir "$home/.config/hypr"
-  desktop_machine_text > "$file"
+  desktop_machine_text | user_home_write "$file"
   if [[ $EUID -eq 0 ]]; then
     user=$(config_user)
     group=$(id -gn "$user")
-    chown "$user:$group" "$file"
+    chown -h "$user:$group" "$file"
   fi
   printf 'wrote the hardware layer to %s\n' "$file"
 }
@@ -456,7 +598,8 @@ desktop_remove_retired_links() {
     if [[ -n ${DEMIARCH_DRY_RUN:-} ]]; then
       printf 'would remove %s (its file is gone)\n' "$dest"
     else
-      rm -f "$dest"
+      user_home_guard "$dest" parents
+      user_home_as_account "$dest" rm -f "$dest"
       printf 'removed %s (its file is gone)\n' "$dest"
     fi
   done
@@ -464,8 +607,8 @@ desktop_remove_retired_links() {
 
 # desktop_link_settings_apps: the shared registry of built-in demiArch settings apps
 # (core/desktops/shared/settings-apps/demiarch-ID.desktop, demiArch #33 and #34). Each entry is
-# linked into the account's ~/.local/share/applications, where the main app launcher (rofi
-# drun) finds it, so the launcher lists the settings apps next to the regular apps. The dA
+# linked into the account's ~/.local/share/applications, where the main app launcher (the
+# native app drawer, app-launcher.py) finds it, so the launcher lists the settings apps next to the regular apps. The dA
 # Settings Hub (settings.sh) reads the same files. A new registry file is linked by the next
 # converge; a link of ours whose registry file is gone is removed.
 desktop_link_settings_apps() {
@@ -487,7 +630,8 @@ desktop_link_settings_apps() {
     if [[ -n ${DEMIARCH_DRY_RUN:-} ]]; then
       printf 'would remove %s (its settings app is gone)\n' "$link"
     else
-      rm -f "$link"
+      user_home_guard "$link" parents
+      user_home_as_account "$link" rm -f "$link"
       printf 'removed %s (its settings app is gone)\n' "$link"
     fi
   done
@@ -512,9 +656,9 @@ desktop_mode_migrate() {
       return 0
     fi
     ensure_user_dir "$(dirname "$file")"
-    printf '%s\n' "$name" > "$file"
+    printf '%s\n' "$name" | user_home_write "$file"
     if [[ $EUID -eq 0 ]]; then
-      user=$(config_user); group=$(id -gn "$user"); chown "$user:$group" "$file"
+      user=$(config_user); group=$(id -gn "$user"); chown -h "$user:$group" "$file"
     fi
     echo "saved the desktop mode $name in $file"
     return 0
@@ -526,9 +670,9 @@ desktop_mode_migrate() {
       echo "would rename the saved desktop mode standard to floating in $file"
       return 0
     fi
-    printf '%s\n' floating > "$file"
+    printf '%s\n' floating | user_home_write "$file"
     if [[ $EUID -eq 0 ]]; then
-      user=$(config_user); group=$(id -gn "$user"); chown "$user:$group" "$file"
+      user=$(config_user); group=$(id -gn "$user"); chown -h "$user:$group" "$file"
     fi
     echo "renamed the saved desktop mode standard to floating in $file"
     return 0
@@ -544,9 +688,9 @@ desktop_mode_migrate() {
     return 0
   fi
   ensure_user_dir "$(dirname "$file")"
-  printf '%s\n' "$previous" > "$file"
+  printf '%s\n' "$previous" | user_home_write "$file"
   if [[ $EUID -eq 0 ]]; then
-    user=$(config_user); group=$(id -gn "$user"); chown "$user:$group" "$file"
+    user=$(config_user); group=$(id -gn "$user"); chown -h "$user:$group" "$file"
   fi
   echo "kept this install's desktop mode $previous in $file"
 }
@@ -603,8 +747,8 @@ desktop_session_env() {
   local pair dest=$DEMIARCH_DESTDIR
   {
     echo '# Generated by demiArch. Read by the Hyprland session before it starts.'
-    if hardware_software_render; then
-      echo 'LIBGL_ALWAYS_SOFTWARE=1'
+    if hardware_vm_guest_graphics; then
+      hardware_software_render && echo 'LIBGL_ALWAYS_SOFTWARE=1'
       echo 'WLR_NO_HARDWARE_CURSORS=1'
     fi
     for pair in $HW_HYPRLAND_ENV; do
@@ -731,45 +875,79 @@ desktop_os_release() {
   } | managed_text "$file" 644
 }
 
-# desktop_cursor_setup: the GoogleDot-Black cursor theme (ful1e5/Google_Cursor, GPL-3.0) in
-# the account's ~/.local/share/icons, on both desktops. visuals.lua and autostart.lua use it
-# when it is there and Adwaita until then. It is the official prebuilt release, checked
-# against a pinned SHA-256, not the AUR package (which builds it with python-clickgen from
-# the AUR). Runs on every converge, and does nothing once the theme is in place. A failed
-# download is a warning, never a failed install.
+# desktop_cursor_setup: the cursor theme is Adwaita (the adwaita-cursors package of the
+# hyprland module), which visuals.lua and autostart.lua set; demiarch-cursor draws the pointer
+# while it is loaded. Earlier versions downloaded the GoogleDot-Black cursor theme into the
+# account's ~/.local/share/icons, and nothing uses it any more, so a copy left by an earlier
+# version is removed on every converge (also ~/.icons, where cursor themes are looked up too).
+# Only that folder is removed; other cursor themes in the same place stay.
 desktop_cursor_setup() {
-  local home icons theme url sha tmp
+  local home dir theme
   home=$(config_home)
-  icons=$home/.local/share/icons
-  theme=$icons/GoogleDot-Black
-  url=https://github.com/ful1e5/Google_Cursor/releases/download/v2.0.0/GoogleDot-Black.tar.gz
-  sha=f9d84dccabfac08626a1a48cdbc4af909154988f3d66d39013a844fcafbd00e3
-  [[ -f $theme/index.theme && -e $theme/cursors/left_ptr ]] && return 0
-  if [[ -n ${DEMIARCH_DRY_RUN:-} ]]; then echo "would download the GoogleDot-Black cursor theme to $theme"; return 0; fi
-  if [[ -n ${DEMIARCH_SKIP_PACKAGES:-} ]]; then return 0; fi
-  tmp=$(mktemp -d)
-  if ! curl -fsSL --proto '=https' --tlsv1.2 --max-time 120 --retry 3 --retry-delay 2 -o "$tmp/cursor.tar.gz" "$url"; then
-    warn "could not download the GoogleDot-Black cursor theme; the cursor stays Adwaita until demiarch converge tries again"
-    rm -rf "$tmp"
-    return 0
+  for dir in "$home/.local/share/icons" "$home/.icons"; do
+    theme=$dir/GoogleDot-Black
+    [[ -e $theme || -L $theme ]] || continue
+    if [[ -n ${DEMIARCH_DRY_RUN:-} ]]; then echo "would remove the unused GoogleDot-Black cursor theme $theme"; continue; fi
+    user_home_guard "$theme" parents
+    if user_home_as_account "$theme" rm -rf -- "$theme"; then
+      echo "removed the unused GoogleDot-Black cursor theme $theme"
+    else
+      warn "could not remove the unused GoogleDot-Black cursor theme $theme"
+    fi
+  done
+  # The demiarch Xcursor theme (#517): XWayland and legacy apps that draw their own cursor
+  # use XCURSOR_THEME, so write ~/.local/share/icons/demiarch from the demiarch-cursor shapes
+  # and the current matugen palette on every install/converge. A failure only warns.
+  local gen=$DEMIARCH_ROOT/desktops/shared/hypr/cursor-theme-gen.sh
+  if [[ -f $gen ]]; then
+    if [[ -n ${DEMIARCH_DRY_RUN:-} ]]; then
+      echo "would write the demiarch cursor theme to $home/.local/share/icons/demiarch"
+    else
+      user_home_guard "$home/.local/share/icons/demiarch" parents
+      if ! user_home_as_account "$home/.local/share/icons" env HOME="$home" XDG_DATA_HOME="$home/.local/share" XDG_CONFIG_HOME="$home/.config" bash "$gen" >/dev/null; then
+        warn "could not write the demiarch cursor theme"
+      fi
+    fi
   fi
-  if [[ $(sha256sum "$tmp/cursor.tar.gz" | awk '{ print $1 }') != "$sha" ]]; then
-    warn "the GoogleDot-Black cursor download does not match its pinned checksum; not installing it"
-    rm -rf "$tmp"
-    return 0
-  fi
-  ensure_user_dir "$icons"
-  # A half-unpacked theme from an earlier try is replaced.
-  rm -rf "$theme"
-  if tar -xzf "$tmp/cursor.tar.gz" -C "$icons" && [[ -f $theme/index.theme ]]; then
-    [[ $EUID -eq 0 ]] && chown -R "$(config_user):$(id -gn "$(config_user)")" "$theme"
-    echo "GoogleDot-Black cursor theme installed in $theme"
-  else
-    rm -rf "$theme"
-    warn "could not unpack the GoogleDot-Black cursor theme; the cursor stays Adwaita"
-  fi
-  rm -rf "$tmp"
   return 0
+}
+
+# desktop_ly_config SRC DEST: install the default ly config SRC at DEST, with the settings
+# saved by ly-settings.sh (DEST.demiarch-overrides) applied on top. Without saved settings it
+# is managed_file. A symlink in place of the saved settings is ignored.
+desktop_ly_config() {
+  local src=$1 dest=$2 overrides=$2.demiarch-overrides tmp line key value
+  if [[ -L $overrides || ! -f $overrides ]]; then
+    managed_file "$src" "$dest" 644
+    return
+  fi
+  tmp=$(mktemp "${TMPDIR:-/tmp}/demiarch-ly.XXXXXX")
+  cp "$src" "$tmp"
+  while IFS= read -r line || [[ -n $line ]]; do
+    [[ $line =~ ^[[:space:]]*# || $line != *=* ]] && continue
+    key=${line%%=*}
+    key=${key//[[:space:]]/}
+    value=${line#*=}
+    value=${value#"${value%%[![:space:]]*}"}
+    case $key in
+      animation|animation_frame_delay|animation_timeout_sec|bg|fg|border_fg|error_bg|error_fg|\
+      colormix_col1|colormix_col2|colormix_col3|default_input|clock|bigclock|bigclock_12hr|\
+      bigclock_seconds|hide_borders|hide_key_hints|blank_box) ;;
+      *) continue ;;
+    esac
+    if grep -qE "^[[:space:]]*${key}[[:space:]]*=" "$tmp"; then
+      # The value comes through the environment and is joined literally, so &, \ and
+      # other characters in it (clock formats) are kept as they are.
+      LY_OVERRIDE_KEY="$key" LY_OVERRIDE_VAL="$value" awk '
+        !done && $0 !~ /^[[:space:]]*#/ && $0 ~ "^[[:space:]]*" ENVIRON["LY_OVERRIDE_KEY"] "[[:space:]]*=" {
+          print substr($0, 1, index($0, "=")) " " ENVIRON["LY_OVERRIDE_VAL"]; done=1; next }
+        { print }' "$tmp" > "$tmp.new" && mv "$tmp.new" "$tmp"
+    else
+      printf "%s = %s\n" "$key" "$value" >> "$tmp"
+    fi
+  done < "$overrides"
+  managed_file "$tmp" "$dest" 644
+  rm -f "$tmp" "$tmp.new"
 }
 
 # desktop_ly_setup: a TUI login that offers the Hyprland session.
@@ -780,9 +958,12 @@ desktop_cursor_setup() {
 desktop_ly_setup() {
   local src=$DEMIARCH_ROOT/packages/ly/config.ini
   [[ -f $src ]] || die "missing the default ly config: $src"
-  # The violet colormix login, in the wallpaper palette.
-  managed_file "$src" "$DEMIARCH_DESTDIR/etc/ly/config.ini" 644
+  # The soft dA purple gradient login (#140), in the wallpaper palette. Settings changed with
+  # the Login Screen settings are kept in config.ini.demiarch-overrides and applied again here,
+  # so converge does not undo them.
+  desktop_ly_config "$src" "$DEMIARCH_DESTDIR/etc/ly/config.ini"
   desktop_ly_sessions
+  desktop_ly_first_user
   # ly@tty2.service already Conflicts= with getty on the same TTY; disabling getty avoids a
   # race. Disable a leftover sddm unit if an older install still has it, so only ly greets.
   desktop_disable_unit getty@tty2.service
@@ -790,6 +971,55 @@ desktop_ly_setup() {
     desktop_disable_unit sddm.service
   fi
   desktop_quiet_console
+}
+
+# desktop_ly_first_user: on a machine where nobody has logged in through ly yet, ly 1.4.1
+# shows the first account it lists, which is root (always listed, and first in passwd), so
+# with the password field focused a typed password would be tried for root, which is locked.
+# ly reads the last login from /etc/ly/save.txt: the first line is an index into the
+# "account:session" lines below it, and a saved account brings back its saved session.
+# ly records the newest session (demiArch's Hyprland, index 1 after shell) only for the
+# account selected while sessions load, which is root, so every other account keeps
+# session 0, the shell. Writing "0" and "<account>:1" before any save file exists selects
+# the desktop account with Hyprland. The account lines replace only ly's saved list; the
+# login list still comes from passwd. A save.txt or save.ini already there is never touched.
+desktop_ly_first_user() {
+  local dir=$DEMIARCH_DESTDIR/etc/ly user
+  [[ -e $dir/save.txt || -L $dir/save.txt || -e $dir/save.ini || -L $dir/save.ini ]] && return 0
+  user=$(config_user) || return 0
+  desktop_ly_user_index "$user" >/dev/null || return 0
+  if [[ -n ${DEMIARCH_DRY_RUN:-} ]]; then
+    printf 'would write %s\n' "$dir/save.txt"
+    return 0
+  fi
+  as_root install -d "$dir"
+  printf '0\n%s:1\n' "$user" | as_root tee "$dir/save.txt" >/dev/null
+  as_root chmod 644 "$dir/save.txt"
+  printf 'wrote %s\n' "$dir/save.txt"
+}
+
+# desktop_ly_user_index USER: USER's place in the account list ly 1.4.1 builds from passwd:
+# root, accounts with a UID from UID_MIN to UID_MAX in login.defs (1000 to 60000 when that
+# cannot be read), and systemd-homed accounts (60001 to 60513), in passwd order.
+desktop_ly_user_index() {
+  local user=$1 defs=$DEMIARCH_DESTDIR/etc/login.defs uid_min='' uid_max='' key value
+  if [[ -r $defs ]]; then
+    while read -r key value _; do
+      case $key in
+        UID_MIN) [[ $value =~ ^[0-9]+$ ]] && uid_min=$value ;;
+        UID_MAX) [[ $value =~ ^[0-9]+$ ]] && uid_max=$value ;;
+      esac
+    done < "$defs"
+  fi
+  if [[ -z $uid_min && -z $uid_max ]]; then uid_min=1000; uid_max=60000; fi
+  getent passwd | awk -F: -v user="$user" -v lo="${uid_min:-0}" -v hi="${uid_max:-0}" '
+    $1 == "" { next }
+    $3 == 0 || ($3 >= lo && $3 <= hi) || ($3 >= 60001 && $3 <= 60513) {
+      if ($1 == user) { print n; found = 1; exit }
+      n++
+    }
+    END { if (!found) exit 1 }
+  '
 }
 
 # desktop_ly_sessions: the folder ly reads its Wayland sessions from, holding only
@@ -861,7 +1091,7 @@ desktop_user_dirs() {
 #   - the toolbar color watcher: matugen writes ~/.local/state/demiarch/brave-color, a root
 #     path unit notices, and demiarch-browser-color puts it into /etc/brave/policies/managed
 #     (root 0755 folders, root 0644 color.json). No sudo rule, nothing the account can write.
-#   - the default extensions (a policy file, extensions.json), a starting color, and on NVIDIA berition's flag against black fullscreen video.
+#   - the default extensions (a policy file, extensions.json), a starting color, and on NVIDIA the flag against black fullscreen video.
 #   - Brave Origin as the default browser, unless the account already picked another one.
 browser_brave_origin_setup() {
   local user home group dest=$DEMIARCH_DESTDIR unit
@@ -929,14 +1159,14 @@ EOF2
     as_root systemctl start demiarch-browser-color.path 2>/dev/null || true
   fi
 
-  # berition: Chromium on NVIDIA can go black in real fullscreen through Wayland color
+  # Chromium on NVIDIA can go black in real fullscreen through Wayland color
   # management. The AUR launcher reads its flags from this file.
   hardware_ensure
   if [[ -n $HW_NVIDIA_DRIVER && ! -e $home/.config/brave-origin-flags.conf ]]; then
     ensure_user_dir "$home/.config"
     printf '# Brave Origin flags, one per line. On NVIDIA, Wayland color management can make\n# real fullscreen go black (hyprwm/Hyprland#12120).\n--disable-features=WaylandWpColorManagerV1\n' \
-      > "$home/.config/brave-origin-flags.conf"
-    if [[ $EUID -eq 0 ]]; then group=$(id -gn "$user"); chown "$user:$group" "$home/.config/brave-origin-flags.conf"; fi
+      | user_home_write "$home/.config/brave-origin-flags.conf"
+    if [[ $EUID -eq 0 ]]; then group=$(id -gn "$user"); chown -h "$user:$group" "$home/.config/brave-origin-flags.conf"; fi
   fi
 
   # The default browser, unless the account chose one that is not Firefox.
@@ -985,9 +1215,33 @@ desktop_grok_bot_setup() {
   return 0
 }
 
+# desktop_wallpaper_dir_migrate HOME: run "wallpaper.sh migrate" from this toolbox as the
+# account (#457). A dry run only says what it would do. Pictures is the account's
+# XDG_PICTURES_DIR when this runs as that account, otherwise HOME/Pictures.
+desktop_wallpaper_dir_migrate() {
+  local home=$1 script=$DEMIARCH_ROOT/desktops/shared/hypr/wallpaper.sh pics
+  [[ -f $script ]] || return 0
+  pics=${XDG_PICTURES_DIR:-$home/Pictures}
+  [[ $EUID -eq 0 ]] && pics=$home/Pictures
+  if [[ -n ${DEMIARCH_DRY_RUN:-} ]]; then
+    if [[ -d $pics/wallpapers || -L $pics/wallpapers ]]; then
+      echo "would move $pics/wallpapers to $pics/Wallpapers"
+    fi
+    return 0
+  fi
+  [[ -d $home ]] || return 0
+  user_home_guard "$pics"
+  if [[ $EUID -eq 0 ]]; then
+    user_home_as_account "$home/Pictures" env -u XDG_PICTURES_DIR -u XDG_STATE_HOME \
+      bash "$script" migrate >/dev/null 2>&1 || warn "could not move $pics/wallpapers to $pics/Wallpapers"
+  else
+    HOME=$home bash "$script" migrate >/dev/null 2>&1 || warn "could not move $pics/wallpapers to $pics/Wallpapers"
+  fi
+}
+
 # desktop_colors_setup: what the matugen module runs. The color files matugen rewrites are the
 # account's own (real files, not links into the toolbox), so the first copy comes from the
-# toolbox here, berition's palette, and only when there is none yet.
+# toolbox here, the first palette, and only when there is none yet.
 desktop_colors_setup() {
   local user home pair src dst
   user=$(config_user)
@@ -997,8 +1251,9 @@ desktop_colors_setup() {
     [[ -e $dst ]] && continue
     if [[ -n ${DEMIARCH_DRY_RUN:-} ]]; then echo "would write the first $dst"; continue; fi
     ensure_user_dir "$(dirname "$dst")"
-    install -m 644 "$src" "$dst"
-    [[ $EUID -eq 0 ]] && chown "$user:$(id -gn "$user")" "$dst"
+    user_home_guard "$dst"
+    user_home_as_account "$dst" install -m 644 "$src" "$dst"
+    [[ $EUID -eq 0 ]] && chown -h "$user:$(id -gn "$user")" "$dst"
   done
   # kitty reads the wallpaper colors through an include; a kitty.conf of your own is left alone.
   dst=$home/.config/kitty/kitty.conf
@@ -1006,14 +1261,17 @@ desktop_colors_setup() {
     if [[ -n ${DEMIARCH_DRY_RUN:-} ]]; then echo "would write $dst"
     else
       ensure_user_dir "$(dirname "$dst")"
-      printf '# kitty settings. The colors follow the wallpaper (matugen writes matugen.conf).\nfont_family Maple Mono NF\ninclude matugen.conf\n' > "$dst"
-      [[ $EUID -eq 0 ]] && chown "$user:$(id -gn "$user")" "$dst"
+      printf '# kitty settings. The colors follow the wallpaper (matugen writes matugen.conf).\nfont_family Maple Mono NF\ninclude matugen.conf\n' | user_home_write "$dst"
+      [[ $EUID -eq 0 ]] && chown -h "$user:$(id -gn "$user")" "$dst"
     fi
   elif ! grep -q 'include[[:space:]]\+matugen.conf' "$dst"; then
     echo "your kitty.conf has no 'include matugen.conf' line, so kitty keeps its own colors"
   fi
+  # Existing installs keep their library in ~/Pictures/wallpapers: move it, and the saved
+  # wallpaper paths, to ~/Pictures/Wallpapers before the new folder is made (#457).
+  desktop_wallpaper_dir_migrate "$home"
   if [[ -z ${DEMIARCH_DRY_RUN:-} ]]; then
-    ensure_user_dir "${XDG_PICTURES_DIR:-$home/Pictures}/wallpapers"
+    ensure_user_dir "${XDG_PICTURES_DIR:-$home/Pictures}/Wallpapers"
     ensure_user_dir "$home/.local/state/demiarch"
     # matugen writes the GTK colors here, and does not make the folders itself.
     ensure_user_dir "$home/.config/gtk-4.0"
@@ -1040,7 +1298,9 @@ desktop_gtk_dark_key() {
       echo "would add ${key}=${value} to $file"
       return 0
     fi
-    # Edit a linked file in place of its target, so the link stays.
+    # Edit a linked file in place of its target, so the link stays. As root, a link in the
+    # home is refused instead (#382).
+    user_home_guard "$file"
     real=$(readlink -f "$file")
     tmp=$(mktemp "${TMPDIR:-/tmp}/demiarch-gtk.XXXXXX") || return 0
     if grep -qiE '^[[:space:]]*\[Settings\][[:space:]]*$' "$real"; then
@@ -1052,7 +1312,7 @@ desktop_gtk_dark_key() {
     else
       { printf '[Settings]\n%s=%s\n' "$key" "$value"; cat "$real"; } > "$tmp"
     fi
-    cat "$tmp" > "$real" && rm -f "$tmp"
+    user_home_write "$real" < "$tmp" && rm -f "$tmp"
     return 0
   fi
   if [[ -n ${DEMIARCH_DRY_RUN:-} ]]; then
@@ -1060,10 +1320,10 @@ desktop_gtk_dark_key() {
     return 0
   fi
   ensure_user_dir "$(dirname "$file")"
-  printf '[Settings]\n%s=%s\n' "$key" "$value" > "$file"
-  chmod 644 "$file"
+  printf '[Settings]\n%s=%s\n' "$key" "$value" | user_home_write "$file"
+  user_home_chmod 644 "$file"
   if [[ $EUID -eq 0 ]]; then
-    chown "$(config_user):$(id -gn "$(config_user)")" "$file"
+    chown -h "$(config_user):$(id -gn "$(config_user)")" "$file"
   fi
   return 0
 }
@@ -1109,8 +1369,8 @@ desktop_plugins_setup() {
     # A fresh install: first-login.sh may show its "Setting up" screen on the first login. An
     # install that gets first-login.sh through an update never gets this marker (#144).
     if ensure_user_dir "$home/.local/state/demiarch" 2>/dev/null; then
-      : > "$home/.local/state/demiarch/first-login-fresh"
-      chown "$user:$(id -gn "$user")" "$home/.local/state/demiarch/first-login-fresh" 2>/dev/null || true
+      user_home_write "$home/.local/state/demiarch/first-login-fresh" < /dev/null
+      chown -h "$user:$(id -gn "$user")" "$home/.local/state/demiarch/first-login-fresh" 2>/dev/null || true
     fi
     return 0
   fi
@@ -1129,7 +1389,8 @@ desktop_plugins_setup() {
 desktop_plugins_leave_hyprpm() {
   local user=$1 home=$2 dir entry name
   local -a others=()
-  rm -f -- "$home/.local/state/demiarch/plugins-built"
+  user_home_guard "$home/.local/state/demiarch/plugins-built" parents
+  user_home_as_account "$home/.local/state/demiarch/plugins-built" rm -f -- "$home/.local/state/demiarch/plugins-built"
   dir=${DEMIARCH_HYPRPM_CACHE:-/var/cache/hyprpm}/$user
   [[ -d $dir && ! -L $dir ]] || return 0
   for entry in "$dir"/*/; do
@@ -1234,6 +1495,8 @@ desktop_refresh_live_session() {
   [[ -x $bar ]] || bar=$DEMIARCH_ROOT/desktops/shared/hypr/bar.sh
   errors=$home/.config/hypr/config-errors.sh
   [[ -x $errors ]] || errors=$DEMIARCH_ROOT/desktops/shared/hypr/config-errors.sh
+  clearance=$home/.config/hypr/notification-clearance.py
+  [[ -f $clearance ]] || clearance=$DEMIARCH_ROOT/desktops/shared/hypr/notification-clearance.py
 
   if [[ $EUID -eq 0 && $user != root ]]; then
     command -v runuser >/dev/null 2>&1 || return 0
@@ -1249,7 +1512,7 @@ desktop_refresh_live_session() {
   # Resident daemons whose code changed since they started are restarted below. Remember
   # which ones were stale (and whether a bar was running) before the bar restart, which
   # replaces the bar either way.
-  local stale_bar='' stale_errors='' bar_was_running=''
+  local stale_bar='' stale_errors='' stale_clearance='' bar_was_running=''
   local -a old_bar_pids=()
   local SESSION_DAEMON_HOME=$home SESSION_DAEMON_RUNTIME=$runtime
   mapfile -t old_bar_pids < <(session_find_procs "$uid" script demiarch-bar.py run)
@@ -1261,6 +1524,9 @@ desktop_refresh_live_session() {
   fi
   if [[ -n $(session_daemon_stale_pids "$uid" "$home" script config-errors.sh watch "hypr/config-errors.sh") ]]; then
     stale_errors=1
+  fi
+  if [[ -n $(session_daemon_stale_pids "$uid" "$home" script notification-clearance.py watch "hypr/notification-clearance.py") ]]; then
+    stale_clearance=1
   fi
 
   if [[ -x $bar ]]; then
@@ -1280,7 +1546,15 @@ desktop_refresh_live_session() {
     fi
   fi
 
+  # Same for the notification clearance watcher (#384): start it when it is not running yet
+  # (a session from before it existed) or is already fresh; a stale one is restarted below.
+  if [[ -f $clearance ]] && command -v python3 >/dev/null 2>&1 && [[ -z $stale_clearance ]]; then
+    desktop_hyprland_exec "${start_env[@]}" python3 "$clearance" watch \
+      || warn "the notification clearance watcher was not started; it starts at the next login"
+  fi
+
   desktop_restart_stale_daemons "$uid" "$runtime" "$stale_bar" "$bar_was_running"
+  desktop_reload_swaync "$uid"
   return 0
 }
 
@@ -1372,6 +1646,75 @@ desktop_restart_stale_daemons() {
 
   if (( ${#failed[@]} )); then
     printf '%s\n' "${failed[@]}" > "$marker" 2>/dev/null || true
+  fi
+  return 0
+}
+
+# desktop_reload_swaync UID: when the running swaync of this session still uses settings from
+# before swaync/config.json or swaync/style.css changed, regenerate the rendered config
+# (~/.config/demiarch/swaync-config.json, from the swaync/config.json template) and reload
+# swaync in place with "swaync-client -R -rs" (config and stylesheet), then record the time,
+# so the update prompt does not ask for a log out. swaync/colors.css is not a reason: matugen
+# rewrites it on wallpaper changes and reloads swaync itself.
+# swaync-client talks to swaync over the session bus, so it runs with the session environment
+# found by desktop_refresh_live_session, as the account (runuser when root), under a timeout.
+# When swaync is not running there is nothing to reload. When the reload cannot run or fails,
+# nothing is recorded and the update prompt still asks for a log out.
+# Uses the caller's prefix, session, home, user, runtime and limit.
+desktop_reload_swaync() {
+  local uid=$1 SESSION_DAEMON_HOME=$home SESSION_DAEMON_RUNTIME=$runtime
+  local pid started loaded swaync_stale='' rc=0 marker
+  local -a cfg=("$home/.config/swaync/config.json" "$home/.config/swaync/style.css")
+  for pid in $(session_find_procs "$uid" exe swaync); do
+    started=$(session_proc_start "$pid")
+    [[ -n $started ]] || continue
+    loaded=$(session_swaync_loaded_at "$started" "$runtime")
+    if session_files_changed_after "$loaded" "${cfg[@]}"; then swaync_stale=1; fi
+  done
+  [[ -n $swaync_stale ]] || return 0
+  if ! command -v swaync-client >/dev/null 2>&1; then
+    warn "swaync-client is not installed, so swaync was not reloaded; log out and back in to use its new settings"
+    return 0
+  fi
+  # Since #287, login starts swaync with -c ~/.config/demiarch/swaync-config.json, rendered
+  # from the ~/.config/swaync/config.json template by notifications.sh. Regenerating that
+  # file before the reload is what makes a template change reach the running swaync.
+  # A failed render leaves the previous rendered copy, so the reload is skipped and the
+  # reload time is not recorded: the update prompt still asks for a log out.
+  local renderer='' render_rc=0
+  if [[ -f $home/.config/hypr/notifications.sh ]]; then
+    renderer=$home/.config/hypr/notifications.sh
+  elif [[ -n ${DEMIARCH_ROOT:-} && -f $DEMIARCH_ROOT/desktops/shared/hypr/notifications.sh ]]; then
+    renderer=$DEMIARCH_ROOT/desktops/shared/hypr/notifications.sh
+  fi
+  if [[ -z $renderer ]]; then
+    warn "notifications.sh is missing, so the swaync config was not regenerated; log out and back in to use its new settings"
+    return 0
+  fi
+  if command -v timeout >/dev/null 2>&1; then
+    timeout --kill-after=2 "$limit" "${prefix[@]}" env HOME="$home" USER="$user" LOGNAME="$user" \
+      "${session[@]}" bash "$renderer" render </dev/null >/dev/null 2>&1 || render_rc=$?
+  else
+    "${prefix[@]}" env HOME="$home" USER="$user" LOGNAME="$user" \
+      "${session[@]}" bash "$renderer" render </dev/null >/dev/null 2>&1 || render_rc=$?
+  fi
+  if (( render_rc != 0 )); then
+    warn "the swaync config was not regenerated from its template; log out and back in to use its new settings"
+    return 0
+  fi
+  if command -v timeout >/dev/null 2>&1; then
+    timeout --kill-after=2 "$limit" "${prefix[@]}" env HOME="$home" USER="$user" LOGNAME="$user" \
+      "${session[@]}" swaync-client -R -rs </dev/null >/dev/null 2>&1 || rc=$?
+  else
+    "${prefix[@]}" env HOME="$home" USER="$user" LOGNAME="$user" \
+      "${session[@]}" swaync-client -R -rs </dev/null >/dev/null 2>&1 || rc=$?
+  fi
+  if (( rc == 0 )); then
+    marker=$(session_swaync_reload_marker "$runtime")
+    printf '%s\n' "$(date +%s.%N | awk '{ printf "%.2f", $1 }')" > "$marker" 2>/dev/null || true
+    ok "reloaded swaync with the updated settings"
+  else
+    warn "swaync was not reloaded with its new settings; log out and back in to use them"
   fi
   return 0
 }

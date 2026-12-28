@@ -72,20 +72,32 @@ if grep -qx ly "$work/db"; then
   echo "ok   the modules after swaync are still installed"; passed=$((passed+1))
 else echo "FAIL the modules after swaync were not installed"; failed=$((failed+1)); fi
 
-# The first attempt to install swaync fails, the first retry works: the install succeeds, and swaync
-# is asked for exactly twice.
+# Since #357 the desktop's official packages are first installed in one pacman transaction, and
+# each module then installs what is still missing, with the same retries as before. So swaync is
+# counted in every pacman call that names it, the batch included, and a call after the batch
+# must name swaync alone (the retries are still for just the missing package).
+# swaync_calls: prints "<calls naming swaync> <calls after the first that name other packages>".
+swaync_calls() {
+  awk '{ for (i = 1; i <= NF; i++) if ($i == "swaync") { n++; if (n > 1 && NF > 1) bad++; break } }
+       END { print n + 0, bad + 0 }' "$work/db.calls"
+}
+
+# The first attempt to install swaync (the batch) fails, the module's own install works: the
+# install succeeds, and swaync is asked for exactly twice.
 status=$(run_profile swaync 1)
-tries=$(grep -cx swaync "$work/db.calls" || true)
+read -r tries later_mixed <<< "$(swaync_calls)"
 if (( status == 0 )) && grep -qx swaync "$work/db" && grep -q 'Notifications is installed' "$work/out" \
-   && ! grep -q 'not installed' "$work/out" && (( tries == 2 )); then
+   && ! grep -q 'not installed' "$work/out" && (( tries == 2 )) && (( later_mixed == 0 )); then
   echo "ok   a swaync install that fails once succeeds on the retry"; passed=$((passed+1))
 else echo "FAIL a swaync install that fails once did not succeed on the retry (exit $status, swaync asked for $tries times)"; failed=$((failed+1)); fi
 
-# Every attempt fails: swaync is asked for three times (the install and two retries), then reported.
+# Every attempt fails: swaync is asked for four times (the batch, the module's install and two
+# retries), then reported. The module still gets its install and exactly two retries.
 status=$(run_profile swaync)
-tries=$(grep -cx swaync "$work/db.calls" || true)
-retry_pkgs=$(grep -vx swaync "$work/db.calls" | grep -w swaync || true)
-if (( status != 0 )) && (( tries == 3 )) && [[ -z $retry_pkgs ]] \
+read -r tries later_mixed <<< "$(swaync_calls)"
+if (( status != 0 )) && (( tries == 4 )) && (( later_mixed == 0 )) \
+   && grep -q 'Notifications: trying again to install: swaync (retry 1 of 2)' "$work/out" \
+   && grep -q 'Notifications: trying again to install: swaync (retry 2 of 2)' "$work/out" \
    && grep -q 'Notifications: not installed: swaync (pacman exited with 1)' "$work/out"; then
   echo "ok   a swaync install that keeps failing is retried twice, then reported"; passed=$((passed+1))
 else echo "FAIL a swaync install that keeps failing was not retried exactly twice (exit $status, swaync asked for $tries times)"; failed=$((failed+1)); fi

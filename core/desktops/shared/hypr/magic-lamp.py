@@ -5,8 +5,11 @@ Captures a window frame, reads the window's exact taskbar pill coordinates from
 demiarch-bar's geometry.json, and plays a click-through gtk-layer-shell funnel-warp
 animation pouring into (minimize) or emerging from (restore) that taskbar pill.
 
-Falls back cleanly to normal minimize/restore whenever disabled, Hyprland animations
-are off, pill geometry is unavailable, or frame capture fails.
+Enabled by default again after v0.1.24 (#315). Falls back cleanly to normal
+minimize/restore whenever disabled, Hyprland animations are off, the window's monitor
+or geometry is unknown, or frame capture fails. When the taskbar pill geometry is
+unavailable, the funnel targets the center of the bar edge on the window's monitor.
+A watchdog tears the overlay down if it does not finish on time.
 
 CLI:
   magic-lamp.py status [--json]
@@ -17,7 +20,11 @@ CLI:
   magic-lamp.py reset
   magic-lamp.py capture <address> [--rect X,Y,W,H] [--output PATH] [--dry-run] [--json]
   magic-lamp.py animate <minimize|restore> <address> [--source X,Y,W,H] [--target X,Y,W,H]
-                        [--workspace WS] [--monitor NAME] [--image PATH] [--dry-run] [--json]
+                        [--workspace WS] [--monitor NAME] [--image PATH] [--ready-file PATH]
+                        [--done-file PATH] [--hold-file PATH] [--hold-timeout-ms MS]
+                        [--hold-settle-ms MS] [--outer-rounding PX] [--rounding-power P]
+                        [--corner-clip L,T,R,B] [--renderer auto|gl|cairo]
+                        [--dry-run] [--json]
   magic-lamp.py clear-cache [--address ADDR]
 """
 
@@ -37,6 +44,12 @@ import time
 from dataclasses import dataclass
 
 LAYER_NAMESPACE = "demiarch-magic-lamp"
+HOLD_TIMEOUT_MS = 1000
+# How long a restore overlay keeps its final frame after the live window was revealed.
+HANDOFF_SETTLE_MS = 120
+HANDOFF_MIN_FRAMES = 3
+HANDOFF_SETTLE_SLACK_S = 0.15
+HANDOFF_SETTLE_MAX_MS = 1000
 ADDR_RE = re.compile(r"^0x[0-9a-fA-F]+$")
 
 VALID_CURVES = (
@@ -49,16 +62,17 @@ VALID_STYLES = ("funnel", "taper", "suction")
 VALID_EDGES = ("auto", "bottom", "top", "left", "right")
 
 DEFAULT_CONFIG = {
-    "enabled": False,
-    "duration_ms": 260,
+    "enabled": True,
+    "duration_ms": 1000,
     "fps": 60,
-    "slices": 32,
+    "slices": 48,
     "curve": "ease_in_out_cubic",
     "style": "funnel",
     "edge": "auto",
     "capture_timeout_ms": 1000,
     "cache_frames": True,
     "respect_hyprland_animations": True,
+    "borders": True,
 }
 
 CONFIG_SCHEMA = {
@@ -72,6 +86,7 @@ CONFIG_SCHEMA = {
     "capture_timeout_ms": ("int", (50, 2000)),
     "cache_frames": ("bool", None),
     "respect_hyprland_animations": ("bool", None),
+    "borders": ("bool", None),
 }
 
 
@@ -407,15 +422,35 @@ def infer_edge(source, target, bounds=None):
     return "right" if dx >= 0.0 else "left"
 
 
+def _smootherstep(u):
+    u = _clamp01(u)
+    return u * u * u * (u * (u * 6.0 - 15.0) + 10.0)
+
+
 def _funnel_profile(u, style):
     u = _clamp01(u)
     if style == "funnel":
-        return _smoothstep(u)
+        return _smootherstep(u)
     if style == "taper":
         return u
     if style == "suction":
         return u ** 0.55
     raise ValueError(f"unknown style: {style}")
+
+
+# Funnel phases on the minimize timeline (#495). The pinch phase forms the funnel and pulls
+# the edge nearest the dock onto it; the pour phase then slides the rest of the window
+# through that funnel. Each phase applies the configured curve once.
+PINCH_END = 0.32
+POUR_START = 0.10
+
+
+def funnel_phases(timeline, curve="ease_in_out_cubic"):
+    """Return (pinch, pour) in [0, 1] for a point on the minimize timeline."""
+    timeline = _clamp01(timeline)
+    pinch = ease(timeline / PINCH_END, curve)
+    pour = ease((timeline - POUR_START) / (1.0 - POUR_START), curve)
+    return pinch, pour
 
 
 def compute_funnel_frame(
@@ -424,13 +459,17 @@ def compute_funnel_frame(
     progress,
     *,
     direction="minimize",
-    slices=32,
+    slices=48,
     curve="ease_in_out_cubic",
     style="funnel",
     edge="auto",
     bounds=None,
 ):
     """Compute warped source->destination strip geometry for one animation frame.
+
+    The funnel envelope is fixed in screen space between the window's far edge and the
+    dock target, so strips narrow as they travel into it and the silhouette stays anchored
+    to the target (#495).
 
     Returns a dict with:
       direction, progress, effective_progress, edge, alpha, slices
@@ -443,6 +482,8 @@ def compute_funnel_frame(
         raise ValueError("source rect must be valid")
     if not target.is_valid():
         raise ValueError("target rect must be valid")
+    if style not in VALID_STYLES:
+        raise ValueError(f"unknown style: {style}")
     n = max(1, int(slices))
 
     raw_p = _clamp01(progress)
@@ -453,91 +494,60 @@ def compute_funnel_frame(
     if resolved_edge not in ("bottom", "top", "left", "right"):
         raise ValueError(f"invalid edge: {resolved_edge!r}")
 
-    near_t = _smoothstep(min(1.0, eff_p / 0.55)) if eff_p < 0.55 else 1.0
-    slide_raw = _clamp01((eff_p - 0.15) / 0.85)
-    far_t = _smoothstep(slide_raw)
-    pinch = min(1.0, eff_p * 1.65)
-    collapse = slide_raw ** 1.4
+    timeline = raw_p if direction == "minimize" else (1.0 - raw_p)
+    pinch, pour = funnel_phases(timeline, curve)
+
+    vertical = resolved_edge in ("bottom", "top")
+    forward = resolved_edge in ("bottom", "right")
+    if vertical:
+        s0, s1, t0, t1 = source.y, source.bottom, target.y, target.bottom
+        c0, c1, d0, d1 = source.x, source.right, target.x, target.right
+    else:
+        s0, s1, t0, t1 = source.x, source.right, target.x, target.right
+        c0, c1, d0, d1 = source.y, source.bottom, target.y, target.bottom
+
+    # Work in a frame where "along" grows toward the dock.
+    far_s, near_s = (s0, s1) if forward else (-s1, -s0)
+    far_t, near_t = (t0, t1) if forward else (-t1, -t0)
+
+    far = _lerp(far_s, far_t, pour)
+    near = _lerp(near_s, near_t, pinch)
+    if near < far:
+        near = far
+
+    # The envelope runs from the window's far edge to where the dock target begins.
+    env_start = far_s
+    env_end = far_t if far_t > far_s + 1.0 else max(near_t, far_s + 1.0)
+    env_span = env_end - env_start
 
     slice_list = []
-
-    if resolved_edge == "bottom":
-        y_near = _lerp(source.bottom, target.bottom, near_t)
-        y_far = _lerp(source.y, target.y, far_t)
-        if y_near < y_far:
-            y_near = y_far
-        for i in range(n):
-            u0 = i / n
-            u1 = (i + 1) / n
-            u_mid = (i + 0.5) / n
-            k_base = _funnel_profile(u_mid, style) * pinch
-            k = k_base + (1.0 - k_base) * collapse
-            dx0 = _lerp(source.x, target.x, k)
-            dx1 = _lerp(source.right, target.right, k)
-            dy0 = _lerp(y_far, y_near, u0)
-            dy1 = _lerp(y_far, y_near, u1)
-            dst = Rect(dx0, dy0, max(0.0, dx1 - dx0), max(0.0, dy1 - dy0)).clamp(bounds)
+    for i in range(n):
+        u0 = i / n
+        u1 = (i + 1) / n
+        a0 = u0 if forward else 1.0 - u1
+        a1 = u1 if forward else 1.0 - u0
+        p0 = _lerp(far, near, a0)
+        p1 = _lerp(far, near, a1)
+        mid = (p0 + p1) * 0.5
+        k = _funnel_profile((mid - env_start) / env_span, style) * pinch
+        # Close any remainder as the pour finishes, in case the envelope ends past the target.
+        if pour > 0.0 and env_end > far_t:
+            k = k + (1.0 - k) * (pour ** 2)
+        if timeline >= 1.0:
+            k = 1.0
+        q0 = _lerp(c0, d0, k)
+        q1 = _lerp(c1, d1, k)
+        lo, hi = (p0, p1) if forward else (-p1, -p0)
+        if vertical:
+            dst = Rect(q0, lo, max(0.0, q1 - q0), max(0.0, hi - lo)).clamp(bounds)
             src = (0.0, u0 * source.h, source.w, (u1 - u0) * source.h)
-            slice_list.append({"index": i, "src": src, "dst": (dst.x, dst.y, dst.w, dst.h)})
-
-    elif resolved_edge == "top":
-        y_near = _lerp(source.y, target.y, near_t)
-        y_far = _lerp(source.bottom, target.bottom, far_t)
-        if y_far < y_near:
-            y_far = y_near
-        for i in range(n):
-            v0 = i / n
-            v1 = (i + 1) / n
-            u_mid = 1.0 - (i + 0.5) / n
-            k_base = _funnel_profile(u_mid, style) * pinch
-            k = k_base + (1.0 - k_base) * collapse
-            dx0 = _lerp(source.x, target.x, k)
-            dx1 = _lerp(source.right, target.right, k)
-            dy0 = _lerp(y_near, y_far, v0)
-            dy1 = _lerp(y_near, y_far, v1)
-            dst = Rect(dx0, dy0, max(0.0, dx1 - dx0), max(0.0, dy1 - dy0)).clamp(bounds)
-            src = (0.0, v0 * source.h, source.w, (v1 - v0) * source.h)
-            slice_list.append({"index": i, "src": src, "dst": (dst.x, dst.y, dst.w, dst.h)})
-
-    elif resolved_edge == "right":
-        x_near = _lerp(source.right, target.right, near_t)
-        x_far = _lerp(source.x, target.x, far_t)
-        if x_near < x_far:
-            x_near = x_far
-        for i in range(n):
-            u0 = i / n
-            u1 = (i + 1) / n
-            u_mid = (i + 0.5) / n
-            k_base = _funnel_profile(u_mid, style) * pinch
-            k = k_base + (1.0 - k_base) * collapse
-            dx0 = _lerp(x_far, x_near, u0)
-            dx1 = _lerp(x_far, x_near, u1)
-            dy0 = _lerp(source.y, target.y, k)
-            dy1 = _lerp(source.bottom, target.bottom, k)
-            dst = Rect(dx0, dy0, max(0.0, dx1 - dx0), max(0.0, dy1 - dy0)).clamp(bounds)
+        else:
+            dst = Rect(lo, q0, max(0.0, hi - lo), max(0.0, q1 - q0)).clamp(bounds)
             src = (u0 * source.w, 0.0, (u1 - u0) * source.w, source.h)
-            slice_list.append({"index": i, "src": src, "dst": (dst.x, dst.y, dst.w, dst.h)})
+        slice_list.append({"index": i, "src": src, "dst": (dst.x, dst.y, dst.w, dst.h)})
 
-    else:  # left
-        x_near = _lerp(source.x, target.x, near_t)
-        x_far = _lerp(source.right, target.right, far_t)
-        if x_far < x_near:
-            x_far = x_near
-        for i in range(n):
-            v0 = i / n
-            v1 = (i + 1) / n
-            u_mid = 1.0 - (i + 0.5) / n
-            k_base = _funnel_profile(u_mid, style) * pinch
-            k = k_base + (1.0 - k_base) * collapse
-            dx0 = _lerp(x_near, x_far, v0)
-            dx1 = _lerp(x_near, x_far, v1)
-            dy0 = _lerp(source.y, target.y, k)
-            dy1 = _lerp(source.bottom, target.bottom, k)
-            dst = Rect(dx0, dy0, max(0.0, dx1 - dx0), max(0.0, dy1 - dy0)).clamp(bounds)
-            src = (v0 * source.w, 0.0, (v1 - v0) * source.w, source.h)
-            slice_list.append({"index": i, "src": src, "dst": (dst.x, dst.y, dst.w, dst.h)})
-
-    alpha = 1.0 if eff_p <= 0.88 else max(0.0, (1.0 - eff_p) / 0.12)
+    fade_p = ease(timeline, curve)
+    alpha = 1.0 if fade_p <= 0.88 else max(0.0, (1.0 - fade_p) / 0.12)
 
     return {
         "direction": direction,
@@ -722,15 +732,7 @@ def query_window_info(address):
         mon_name = mon_obj.get("name") if mon_obj else None
         bounds = None
         if mon_obj:
-            try:
-                scale = float(mon_obj.get("scale") or 1.0) or 1.0
-                mw = float(mon_obj.get("width", 0)) / scale
-                mh = float(mon_obj.get("height", 0)) / scale
-                bounds = Rect(float(mon_obj.get("x", 0)), float(mon_obj.get("y", 0)), mw, mh)
-                if not bounds.is_valid():
-                    bounds = None
-            except (TypeError, ValueError):
-                bounds = None
+            bounds = _monitor_rect_from_entry(mon_obj)
         return {
             "address": addr,
             "rect": rect,
@@ -760,14 +762,7 @@ def query_monitor_bounds(monitor_name=None):
         chosen = monitors[0]
     if not isinstance(chosen, dict):
         return None
-    try:
-        scale = float(chosen.get("scale") or 1.0) or 1.0
-        mw = float(chosen.get("width", 0)) / scale
-        mh = float(chosen.get("height", 0)) / scale
-        rect = Rect(float(chosen.get("x", 0)), float(chosen.get("y", 0)), mw, mh)
-        return rect if rect.is_valid() else None
-    except (TypeError, ValueError):
-        return None
+    return _monitor_rect_from_entry(chosen)
 
 
 def detect_capture_backend():
@@ -1013,6 +1008,607 @@ def clear_frame_cache(address=None):
     return removed
 
 
+# ── Smooth Funnel Mesh (#514) ──────────────────────────────────────────────────────────────
+#
+# The funnel used to be painted as axis-aligned rectangular strips, one per slice, so the
+# curved side walls stepped sideways at every slice boundary. Both renderers now draw the
+# same triangle-strip mesh: row j sits on the boundary between slices j-1 and j, and its two
+# side vertices are the average of the neighbouring slices' sides, so consecutive rows are
+# joined by straight slanted edges instead of steps. The captured frame (with its border and
+# rounded-corner mask baked in) is mapped onto the mesh with linear filtering.
+
+RENDERERS = ("auto", "gl", "cairo")
+RENDERER_ENV = "DEMIARCH_MAGIC_LAMP_RENDERER"
+
+
+def resolve_renderer(requested=None, environ=None):
+    """Renderer choice from --renderer, else DEMIARCH_MAGIC_LAMP_RENDERER, else auto."""
+    environ = os.environ if environ is None else environ
+    for value in (requested, environ.get(RENDERER_ENV)):
+        if value is None:
+            continue
+        value = str(value).strip().lower()
+        if value in RENDERERS:
+            return value
+    return "auto"
+
+
+def _slice_sides(frame):
+    """Return (vertical, slices) with each slice as (along0, along1, side0, side1, u0, u1)."""
+    vertical = frame.get("edge", "bottom") in ("bottom", "top")
+    out = []
+    for sl in frame["slices"]:
+        sx, sy, sw, sh = sl["src"]
+        dx, dy, dw, dh = sl["dst"]
+        if vertical:
+            out.append((dy, dy + dh, dx, dx + dw, sy, sy + sh, sx, sx + sw))
+        else:
+            out.append((dx, dx + dw, dy, dy + dh, sx, sx + sw, sy, sy + sh))
+    return vertical, out
+
+
+def build_funnel_mesh(frame, source_size=None):
+    """Triangle-strip mesh for one funnel frame.
+
+    Returns {"vertical", "rows", "vertices", "strip"}:
+      rows: one dict per boundary j = 0..n with
+        along: position along the funnel axis (y for bottom/top edges, x for left/right)
+        side0, side1: the two curved-wall positions across the axis
+        t: texture coordinate along the funnel axis, 0..1
+        c0, c1: texture coordinates across the axis at side0 and side1, 0..1
+      vertices: [side0_0, side1_0, side0_1, side1_1, ...] as (x, y, u, v)
+      strip: vertex indices of the triangle strip (same order as vertices)
+    source_size is the logical (w, h) of the source window; texture coordinates are
+    normalised, so it only matters when slices were clamped and is otherwise unused.
+    """
+    vertical, slices = _slice_sides(frame)
+    n = len(slices)
+    rows = []
+    if n == 0:
+        return {"vertical": vertical, "rows": rows, "vertices": [], "strip": []}
+
+    # Texture extent along the funnel axis, from the slice source rects.
+    tex_along0 = slices[0][4]
+    tex_along1 = slices[-1][5]
+    tex_span = tex_along1 - tex_along0
+
+    for j in range(n + 1):
+        if j == 0:
+            along = slices[0][0]
+            s0, s1 = slices[0][2], slices[0][3]
+            tex = slices[0][4]
+        elif j == n:
+            along = slices[-1][1]
+            s0, s1 = slices[-1][2], slices[-1][3]
+            tex = slices[-1][5]
+        else:
+            prev, cur = slices[j - 1], slices[j]
+            along = (prev[1] + cur[0]) * 0.5
+            s0 = (prev[2] + cur[2]) * 0.5
+            s1 = (prev[3] + cur[3]) * 0.5
+            tex = (prev[5] + cur[4]) * 0.5
+        t = (tex - tex_along0) / tex_span if abs(tex_span) > 1e-9 else j / n
+        # Across-axis texture coordinates: the slice source spans the full window.
+        ref = slices[min(j, n - 1)]
+        c0, c1 = 0.0, 1.0
+        rows.append({"along": along, "side0": s0, "side1": s1, "t": t, "c0": c0, "c1": c1})
+        del ref
+
+    vertices = []
+    for row in rows:
+        if vertical:
+            vertices.append((row["side0"], row["along"], row["c0"], row["t"]))
+            vertices.append((row["side1"], row["along"], row["c1"], row["t"]))
+        else:
+            vertices.append((row["along"], row["side0"], row["t"], row["c0"]))
+            vertices.append((row["along"], row["side1"], row["t"], row["c1"]))
+    return {
+        "vertical": vertical,
+        "rows": rows,
+        "vertices": vertices,
+        "strip": list(range(len(vertices))),
+    }
+
+
+def mesh_triangles(mesh):
+    """Split the triangle strip into triangles, dropping degenerate ones.
+
+    Each triangle is ((x, y, u, v), (x, y, u, v), (x, y, u, v)).
+    """
+    verts = mesh["vertices"]
+    tris = []
+    for k in range(len(verts) - 2):
+        a, b, c = verts[k], verts[k + 1], verts[k + 2]
+        area = (b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1])
+        if abs(area) < 1e-9:
+            continue
+        tris.append((a, b, c))
+    return tris
+
+
+def affine_for_triangle(src, dst):
+    """Cairo-style affine (xx, yx, xy, yy, x0, y0) mapping src triangle onto dst triangle."""
+    (x0, y0), (x1, y1), (x2, y2) = src
+    (u0, v0), (u1, v1), (u2, v2) = dst
+    det = x0 * (y1 - y2) + x1 * (y2 - y0) + x2 * (y0 - y1)
+    if abs(det) < 1e-12:
+        return None
+
+    def solve(r0, r1, r2):
+        a = (r0 * (y1 - y2) + r1 * (y2 - y0) + r2 * (y0 - y1)) / det
+        b = (r0 * (x2 - x1) + r1 * (x0 - x2) + r2 * (x1 - x0)) / det
+        c = (r0 * (x1 * y2 - x2 * y1) + r1 * (x2 * y0 - x0 * y2) + r2 * (x0 * y1 - x1 * y0)) / det
+        return a, b, c
+
+    xx, xy, x0o = solve(u0, u1, u2)
+    yx, yy, y0o = solve(v0, v1, v2)
+    return (xx, yx, xy, yy, x0o, y0o)
+
+
+CAIRO_SUBSTRIP_PX = 1.5
+CAIRO_SUBSTRIP_MAX = 8
+
+
+def funnel_silhouette(mesh):
+    """Closed outer outline of the mesh: side0 down every row, side1 back up.
+
+    Points are (x, y). Consecutive rows are joined by the straight slanted wall edges.
+    """
+    rows = mesh["rows"]
+    if mesh["vertical"]:
+        left = [(r["side0"], r["along"]) for r in rows]
+        right = [(r["side1"], r["along"]) for r in reversed(rows)]
+    else:
+        left = [(r["along"], r["side0"]) for r in rows]
+        right = [(r["along"], r["side1"]) for r in reversed(rows)]
+    return left + right
+
+
+def funnel_substrips(mesh, max_shift=CAIRO_SUBSTRIP_PX, max_split=CAIRO_SUBSTRIP_MAX):
+    """Split each row span into thin axis-aligned sub-strips.
+
+    A span whose wall moves sideways by more than max_shift px is split into
+    k = min(max_split, ceil(shift / max_shift)) pieces, linearly interpolated between the
+    two rows. Each piece is a dict with along0, along1, the sides at both ends, and the
+    along-axis texture coordinates t0, t1.
+    """
+    rows = mesh["rows"]
+    out = []
+    for j in range(len(rows) - 1):
+        a, b = rows[j], rows[j + 1]
+        shift = max(abs(b["side0"] - a["side0"]), abs(b["side1"] - a["side1"]))
+        k = max(1, min(int(max_split), int(math.ceil(shift / max_shift - 1e-9))))
+
+        def at(f, a=a, b=b):
+            return {key: _lerp(a[key], b[key], f) for key in ("along", "side0", "side1", "t")}
+
+        for s in range(k):
+            p, q = at(s / k), at((s + 1) / k)
+            out.append({
+                "along0": p["along"], "along1": q["along"],
+                "side0_a": p["side0"], "side0_b": q["side0"],
+                "side1_a": p["side1"], "side1_b": q["side1"],
+                "t0": p["t"], "t1": q["t"],
+            })
+    return out
+
+
+def draw_funnel_cairo(cairo, ctx, surface, frame, scale_x=1.0, scale_y=1.0, alpha=1.0):
+    """Draw one funnel frame with smooth slanted side walls using Cairo (#514).
+
+    The context is clipped once to the continuous anti-aliased silhouette polygon through
+    every mesh row, so the outer walls are smooth slanted edges instead of per-slice steps.
+    Inside that clip, thin axis-aligned sub-strips paint the window. Each sub-strip maps
+    the source with one axis-aligned scale, so interior lines stay straight (no diagonal
+    zigzag), and it is painted across the union of its two ends' extents with EXTEND_PAD,
+    so the window border stays on the slanted wall instead of being clipped away where the
+    wall moves outward. Strips overlap by half a pixel along the funnel axis to avoid
+    hairline seams; when alpha < 1 they are drawn opaque into a group and composited once.
+    """
+    if alpha <= 0.0:
+        return
+    mesh = build_funnel_mesh(frame)
+    rows = mesh["rows"]
+    if len(rows) < 2:
+        return
+    img_w = surface.get_width()
+    img_h = surface.get_height()
+    if img_w <= 0 or img_h <= 0:
+        return
+    vertical = mesh["vertical"]
+
+    pattern = cairo.SurfacePattern(surface)
+    pattern.set_filter(cairo.FILTER_BILINEAR)
+    pattern.set_extend(cairo.EXTEND_PAD)
+
+    grouped = alpha < 1.0
+    ctx.save()
+    if grouped:
+        ctx.push_group()
+    outline = funnel_silhouette(mesh)
+    ctx.move_to(*outline[0])
+    for pt in outline[1:]:
+        ctx.line_to(*pt)
+    ctx.close_path()
+    ctx.clip()
+
+    for st in funnel_substrips(mesh):
+        a0, a1 = st["along0"], st["along1"]
+        if abs(a1 - a0) < 1e-6:
+            continue
+        m0 = (st["side0_a"] + st["side0_b"]) * 0.5
+        m1 = (st["side1_a"] + st["side1_b"]) * 0.5
+        mid_span = m1 - m0
+        if mid_span <= 0.01:
+            continue
+        lo = min(st["side0_a"], st["side0_b"]) - 0.5
+        hi = max(st["side1_a"], st["side1_b"]) + 0.5
+        # Along-axis overlap of half a pixel on each side.
+        pa0, pa1 = min(a0, a1) - 0.5, max(a0, a1) + 0.5
+        # Pattern matrix: source pixels from destination coordinates.
+        across_scale = (img_w if vertical else img_h) / mid_span
+        along_scale = ((img_h if vertical else img_w) * (st["t1"] - st["t0"])) / (a1 - a0)
+        if vertical:
+            # x_src = (x - m0) * across_scale; y_src = (t0 + (y - a0) * dt / da) * img_h
+            matrix = cairo.Matrix(across_scale, 0.0, 0.0, along_scale,
+                                  -m0 * across_scale, st["t0"] * img_h - a0 * along_scale)
+            rect = (lo, pa0, hi - lo, pa1 - pa0)
+        else:
+            matrix = cairo.Matrix(along_scale, 0.0, 0.0, across_scale,
+                                  st["t0"] * img_w - a0 * along_scale, -m0 * across_scale)
+            rect = (pa0, lo, pa1 - pa0, hi - lo)
+        pattern.set_matrix(matrix)
+        ctx.set_source(pattern)
+        ctx.rectangle(*rect)
+        ctx.fill()
+
+    if grouped:
+        ctx.pop_group_to_source()
+        ctx.paint_with_alpha(alpha)
+    ctx.restore()
+
+
+def gl_mesh_attributes(mesh):
+    """Vertex attributes for the GL triangle strip: (x, y, across * q, q, along).
+
+    q is the row's across-axis extent (width for bottom/top docks, height for left/right
+    docks). The across-axis texture coordinate is 0 on side0 and 1 on side1, multiplied by
+    q; the along-axis coordinate is passed unweighted. The fragment shader divides by the
+    interpolated q, which gives exact bilinear interpolation inside every trapezoid, so the
+    two triangles of a trapezoid agree on their shared diagonal (no zigzag seam).
+    """
+    out = []
+    vertical = mesh["vertical"]
+    for row in mesh["rows"]:
+        q = max(1e-4, row["side1"] - row["side0"])
+        t = row["t"]
+        if vertical:
+            out.append((row["side0"], row["along"], row["c0"] * q, q, t))
+            out.append((row["side1"], row["along"], row["c1"] * q, q, t))
+        else:
+            out.append((row["along"], row["side0"], row["c0"] * q, q, t))
+            out.append((row["along"], row["side1"], row["c1"] * q, q, t))
+    return out
+
+
+# ── GPU Mesh Renderer (#514) ───────────────────────────────────────────────────────────────
+#
+# Gtk.GLArea draws the same triangle-strip mesh on the GPU with linear texture filtering.
+# GL entry points come from libepoxy (GTK's own GL loader, which dispatches to desktop GL or
+# GLES), falling back to libGLESv2 / libGL, through ctypes, so no python-opengl package is
+# needed. Any failure (no GL library, no context, shader compile/link error, texture upload
+# error) switches the overlay to the smooth Cairo renderer.
+
+GL_TRIANGLE_STRIP = 0x0005
+GL_TEXTURE_2D = 0x0DE1
+GL_RGBA = 0x1908
+GL_UNSIGNED_BYTE = 0x1401
+GL_LINEAR = 0x2601
+GL_TEXTURE_MIN_FILTER = 0x2801
+GL_TEXTURE_MAG_FILTER = 0x2800
+GL_TEXTURE_WRAP_S = 0x2802
+GL_TEXTURE_WRAP_T = 0x2803
+GL_CLAMP_TO_EDGE = 0x812F
+GL_COLOR_BUFFER_BIT = 0x4000
+GL_BLEND = 0x0BE2
+GL_ONE = 1
+GL_ONE_MINUS_SRC_ALPHA = 0x0303
+GL_FLOAT = 0x1406
+GL_ARRAY_BUFFER = 0x8892
+GL_DYNAMIC_DRAW = 0x88E8
+GL_VERTEX_SHADER = 0x8B31
+GL_FRAGMENT_SHADER = 0x8B30
+GL_COMPILE_STATUS = 0x8B81
+GL_LINK_STATUS = 0x8B82
+GL_UNPACK_ALIGNMENT = 0x0CF5
+
+_GL_VERTEX_BODY = """
+attribute vec2 a_pos;
+attribute vec3 a_uv;
+uniform vec2 u_viewport;
+varying vec3 v_uv;
+void main() {
+  vec2 ndc = vec2(a_pos.x / u_viewport.x * 2.0 - 1.0, 1.0 - a_pos.y / u_viewport.y * 2.0);
+  gl_Position = vec4(ndc, 0.0, 1.0);
+  v_uv = a_uv;
+}
+"""
+
+_GL_FRAGMENT_BODY = """
+uniform sampler2D u_tex;
+uniform float u_alpha;
+uniform float u_vertical;
+varying vec3 v_uv;
+void main() {
+  // v_uv = (across * q, q, along): undo the q weight so the across-axis coordinate is
+  // the exact trapezoid (bilinear) interpolation instead of a per-triangle affine one.
+  float across = v_uv.x / max(v_uv.y, 1e-4);
+  float along = v_uv.z;
+  vec2 uv = u_vertical > 0.5 ? vec2(across, along) : vec2(along, across);
+  gl_FragColor = texture2D(u_tex, uv) * u_alpha;
+}
+"""
+
+GL_SHADER_VARIANTS = (
+    # highp keeps the q weights (pixel widths) and their division accurate on GLES.
+    ("#version 100\nprecision highp float;\n", "#version 100\nprecision highp float;\n"),
+    ("#version 100\nprecision mediump float;\n", "#version 100\nprecision mediump float;\n"),
+    ("", ""),
+    (
+        "#version 150\n#define attribute in\n#define varying out\n",
+        "#version 150\n#define varying in\n#define texture2D texture\n#define gl_FragColor fragColor\nout vec4 fragColor;\n",
+    ),
+)
+
+
+class GLUnavailable(Exception):
+    pass
+
+
+def load_gl_library(loader=None):
+    """Load a GL dispatch library with ctypes, or return None."""
+    import ctypes
+
+    loader = loader or (lambda name: ctypes.CDLL(name))
+    for name in ("libepoxy.so.0", "libepoxy.so", "libGLESv2.so.2", "libGL.so.1"):
+        try:
+            return loader(name)
+        except (OSError, AttributeError):
+            continue
+    return None
+
+
+def cairo_surface_to_rgba(surface):
+    """Return (width, height, bytes) of a Cairo ARGB32 surface as premultiplied RGBA."""
+    surface.flush()
+    w, h, stride = surface.get_width(), surface.get_height(), surface.get_stride()
+    data = bytes(surface.get_data())
+    out = bytearray(w * h * 4)
+    for y in range(h):
+        row = data[y * stride:y * stride + w * 4]
+        o = y * w * 4
+        # Cairo ARGB32 is native-endian 0xAARRGGBB, i.e. B, G, R, A on little-endian.
+        if sys.byteorder == "little":
+            out[o:o + w * 4:4] = row[2::4]
+            out[o + 1:o + w * 4:4] = row[1::4]
+            out[o + 2:o + w * 4:4] = row[0::4]
+            out[o + 3:o + w * 4:4] = row[3::4]
+        else:
+            out[o:o + w * 4] = row
+    return w, h, bytes(out)
+
+
+class GLMeshProgram:
+    """Compiled mesh shader plus texture and vertex buffer for one overlay."""
+
+    def __init__(self, gl):
+        import ctypes
+
+        self.ct = ctypes
+        self.gl = gl
+        self.program = None
+        self.texture = None
+        self.vbo = None
+        self.vao = None
+        self._bind_functions()
+
+    def _fn(self, name, restype, *argtypes):
+        c = self.ct
+        try:
+            fn = getattr(self.gl, name)
+        except AttributeError:
+            # Debian/Ubuntu libepoxy exports each GL entry point as a function-pointer
+            # variable named epoxy_<name> rather than as a function symbol.
+            address = c.c_void_p.in_dll(self.gl, "epoxy_" + name).value
+            if not address:
+                raise AttributeError(name)
+            fn = c.CFUNCTYPE(restype, *argtypes)(address)
+            return fn
+        fn.restype = restype
+        fn.argtypes = list(argtypes)
+        return fn
+
+    def _bind_functions(self):
+        c = self.ct
+        u, i, f, e = c.c_uint, c.c_int, c.c_float, c.c_uint
+        self.glCreateShader = self._fn("glCreateShader", u, e)
+        self.glShaderSource = self._fn("glShaderSource", None, u, i, c.POINTER(c.c_char_p), c.POINTER(i))
+        self.glCompileShader = self._fn("glCompileShader", None, u)
+        self.glGetShaderiv = self._fn("glGetShaderiv", None, u, e, c.POINTER(i))
+        self.glGetShaderInfoLog = self._fn("glGetShaderInfoLog", None, u, i, c.POINTER(i), c.c_char_p)
+        self.glCreateProgram = self._fn("glCreateProgram", u)
+        self.glAttachShader = self._fn("glAttachShader", None, u, u)
+        self.glLinkProgram = self._fn("glLinkProgram", None, u)
+        self.glGetProgramiv = self._fn("glGetProgramiv", None, u, e, c.POINTER(i))
+        self.glGetProgramInfoLog = self._fn("glGetProgramInfoLog", None, u, i, c.POINTER(i), c.c_char_p)
+        self.glDeleteShader = self._fn("glDeleteShader", None, u)
+        self.glUseProgram = self._fn("glUseProgram", None, u)
+        self.glGetAttribLocation = self._fn("glGetAttribLocation", i, u, c.c_char_p)
+        self.glGetUniformLocation = self._fn("glGetUniformLocation", i, u, c.c_char_p)
+        self.glUniform1f = self._fn("glUniform1f", None, i, f)
+        self.glUniform1i = self._fn("glUniform1i", None, i, i)
+        self.glUniform2f = self._fn("glUniform2f", None, i, f, f)
+        self.glGenBuffers = self._fn("glGenBuffers", None, i, c.POINTER(u))
+        self.glBindBuffer = self._fn("glBindBuffer", None, e, u)
+        self.glBufferData = self._fn("glBufferData", None, e, c.c_ssize_t, c.c_void_p, e)
+        self.glEnableVertexAttribArray = self._fn("glEnableVertexAttribArray", None, u)
+        self.glVertexAttribPointer = self._fn(
+            "glVertexAttribPointer", None, u, i, e, c.c_ubyte, i, c.c_void_p
+        )
+        self.glGenTextures = self._fn("glGenTextures", None, i, c.POINTER(u))
+        self.glBindTexture = self._fn("glBindTexture", None, e, u)
+        self.glTexParameteri = self._fn("glTexParameteri", None, e, e, i)
+        self.glTexImage2D = self._fn(
+            "glTexImage2D", None, e, i, i, i, i, i, e, e, c.c_void_p
+        )
+        self.glPixelStorei = self._fn("glPixelStorei", None, e, i)
+        self.glClearColor = self._fn("glClearColor", None, f, f, f, f)
+        self.glClear = self._fn("glClear", None, e)
+        self.glViewport = self._fn("glViewport", None, i, i, i, i)
+        self.glEnable = self._fn("glEnable", None, e)
+        self.glBlendFunc = self._fn("glBlendFunc", None, e, e)
+        self.glDrawArrays = self._fn("glDrawArrays", None, e, i, i)
+        self.glGetError = self._fn("glGetError", e)
+        self.glActiveTexture = self._fn("glActiveTexture", None, e)
+        try:
+            self.glGenVertexArrays = self._fn("glGenVertexArrays", None, i, c.POINTER(u))
+            self.glBindVertexArray = self._fn("glBindVertexArray", None, u)
+        except AttributeError:
+            self.glGenVertexArrays = None
+            self.glBindVertexArray = None
+
+    def _compile(self, kind, source):
+        c = self.ct
+        shader = self.glCreateShader(kind)
+        if not shader:
+            raise GLUnavailable("glCreateShader failed")
+        raw = source.encode("utf-8")
+        arr = (c.c_char_p * 1)(raw)
+        self.glShaderSource(shader, 1, arr, None)
+        self.glCompileShader(shader)
+        ok = c.c_int(0)
+        self.glGetShaderiv(shader, GL_COMPILE_STATUS, c.byref(ok))
+        if not ok.value:
+            log = c.create_string_buffer(1024)
+            self.glGetShaderInfoLog(shader, 1024, None, log)
+            self.glDeleteShader(shader)
+            raise GLUnavailable("shader compile failed: " + log.value.decode("utf-8", "replace").strip())
+        return shader
+
+    def build(self):
+        c = self.ct
+        errors = []
+        for vs_prefix, fs_prefix in GL_SHADER_VARIANTS:
+            try:
+                vs = self._compile(GL_VERTEX_SHADER, vs_prefix + _GL_VERTEX_BODY)
+                fs = self._compile(GL_FRAGMENT_SHADER, fs_prefix + _GL_FRAGMENT_BODY)
+            except GLUnavailable as exc:
+                errors.append(str(exc))
+                continue
+            program = self.glCreateProgram()
+            self.glAttachShader(program, vs)
+            self.glAttachShader(program, fs)
+            self.glLinkProgram(program)
+            ok = c.c_int(0)
+            self.glGetProgramiv(program, GL_LINK_STATUS, c.byref(ok))
+            self.glDeleteShader(vs)
+            self.glDeleteShader(fs)
+            if ok.value:
+                self.program = program
+                break
+            log = c.create_string_buffer(1024)
+            self.glGetProgramInfoLog(program, 1024, None, log)
+            errors.append("link failed: " + log.value.decode("utf-8", "replace").strip())
+        if self.program is None:
+            raise GLUnavailable("; ".join(errors) or "no shader variant compiled")
+        self.a_pos = self.glGetAttribLocation(self.program, b"a_pos")
+        self.a_uv = self.glGetAttribLocation(self.program, b"a_uv")
+        self.u_viewport = self.glGetUniformLocation(self.program, b"u_viewport")
+        self.u_alpha = self.glGetUniformLocation(self.program, b"u_alpha")
+        self.u_tex = self.glGetUniformLocation(self.program, b"u_tex")
+        self.u_vertical = self.glGetUniformLocation(self.program, b"u_vertical")
+        if self.a_pos < 0 or self.a_uv < 0:
+            raise GLUnavailable("shader attributes missing")
+        if self.glGenVertexArrays is not None:
+            vao = c.c_uint(0)
+            try:
+                self.glGenVertexArrays(1, c.byref(vao))
+                self.vao = vao.value or None
+            except Exception:
+                self.vao = None
+        vbo = c.c_uint(0)
+        self.glGenBuffers(1, c.byref(vbo))
+        self.vbo = vbo.value
+        if not self.vbo:
+            raise GLUnavailable("vertex buffer creation failed")
+
+    def upload_texture(self, surface):
+        c = self.ct
+        w, h, rgba = cairo_surface_to_rgba(surface)
+        if w <= 0 or h <= 0:
+            raise GLUnavailable("empty texture")
+        tex = c.c_uint(0)
+        self.glGenTextures(1, c.byref(tex))
+        if not tex.value:
+            raise GLUnavailable("texture creation failed")
+        self.texture = tex.value
+        self.glBindTexture(GL_TEXTURE_2D, self.texture)
+        self.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR)
+        self.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR)
+        self.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE)
+        self.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE)
+        self.glPixelStorei(GL_UNPACK_ALIGNMENT, 4)
+        buf = c.create_string_buffer(rgba, len(rgba))
+        self.glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, buf)
+        err = self.glGetError()
+        if err:
+            raise GLUnavailable(f"texture upload failed: GL error 0x{err:04x}")
+
+    def draw(self, mesh, viewport, framebuffer, alpha):
+        c = self.ct
+        fb_w, fb_h = framebuffer
+        self.glViewport(0, 0, max(1, int(fb_w)), max(1, int(fb_h)))
+        self.glClearColor(0.0, 0.0, 0.0, 0.0)
+        self.glClear(GL_COLOR_BUFFER_BIT)
+        verts = gl_mesh_attributes(mesh)
+        if alpha <= 0.0 or len(verts) < 3 or self.texture is None:
+            return
+        import array
+
+        data = array.array("f")
+        for x, y, aq, q, along in verts:
+            data.extend((x, y, aq, q, along))
+        raw = data.tobytes()
+        if self.vao and self.glBindVertexArray is not None:
+            self.glBindVertexArray(self.vao)
+        self.glUseProgram(self.program)
+        self.glBindBuffer(GL_ARRAY_BUFFER, self.vbo)
+        buf = c.create_string_buffer(raw, len(raw))
+        self.glBufferData(GL_ARRAY_BUFFER, len(raw), buf, GL_DYNAMIC_DRAW)
+        stride = 5 * 4
+        self.glEnableVertexAttribArray(self.a_pos)
+        self.glVertexAttribPointer(self.a_pos, 2, GL_FLOAT, 0, stride, None)
+        self.glEnableVertexAttribArray(self.a_uv)
+        self.glVertexAttribPointer(self.a_uv, 3, GL_FLOAT, 0, stride, c.c_void_p(2 * 4))
+        self.glActiveTexture(0x84C0)
+        self.glBindTexture(GL_TEXTURE_2D, self.texture)
+        if self.u_tex >= 0:
+            self.glUniform1i(self.u_tex, 0)
+        if self.u_viewport >= 0:
+            self.glUniform2f(self.u_viewport, max(1.0, float(viewport[0])), max(1.0, float(viewport[1])))
+        if self.u_alpha >= 0:
+            self.glUniform1f(self.u_alpha, float(alpha))
+        if self.u_vertical >= 0:
+            self.glUniform1f(self.u_vertical, 1.0 if mesh["vertical"] else 0.0)
+        # Premultiplied alpha, matching Wayland buffers and Cairo ARGB32.
+        self.glEnable(GL_BLEND)
+        self.glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA)
+        self.glDrawArrays(GL_TRIANGLE_STRIP, 0, len(verts))
+        err = self.glGetError()
+        if err:
+            raise GLUnavailable(f"draw failed: GL error 0x{err:04x}")
+
+
 # ── Transparent Click-Through GTK3 + gtk-layer-shell Overlay ───────────────────────────────
 
 
@@ -1031,6 +1627,147 @@ def _preload_layer_shell():
     return False
 
 
+# ── Restore Handoff Settle (#495) ──────────────────────────────────────────────────────────
+
+
+def clamp_hold_settle_ms(value):
+    try:
+        ms = int(value)
+    except (TypeError, ValueError):
+        return HANDOFF_SETTLE_MS
+    return max(0, min(HANDOFF_SETTLE_MAX_MS, ms))
+
+
+class HoldSettle:
+    """Decide when a restore overlay may drop its held final frame.
+
+    While waiting for the hold file the overlay stays up until the hold deadline. Once the
+    hold file appears, the final frame stays for settle_ms more (and at least
+    HANDOFF_MIN_FRAMES ticks), so the compositor has composited the revealed window
+    underneath before the overlay goes away.
+    """
+
+    def __init__(self, deadline, settle_ms=HANDOFF_SETTLE_MS, min_frames=HANDOFF_MIN_FRAMES):
+        self.deadline = float(deadline)
+        self.settle_s = clamp_hold_settle_ms(settle_ms) / 1000.0
+        self.min_frames = max(0, int(min_frames))
+        self.released_at = None
+        self.frames = 0
+
+    @property
+    def settling(self):
+        return self.released_at is not None
+
+    def step(self, now, released):
+        """Advance one tick. Returns True when the overlay should close."""
+        if self.released_at is None:
+            if released:
+                if self.settle_s <= 0.0:
+                    return True
+                self.released_at = now
+                self.frames = 0
+                return False
+            return now >= self.deadline
+        self.frames += 1
+        elapsed = now - self.released_at
+        if elapsed >= self.settle_s + HANDOFF_SETTLE_SLACK_S:
+            return True
+        return elapsed >= self.settle_s and self.frames >= self.min_frames
+
+
+# ── Rounded-Corner Mask (#495) ─────────────────────────────────────────────────────────────
+
+
+def parse_insets(text):
+    """Parse L,T,R,B non-negative insets."""
+    if not text:
+        return (0.0, 0.0, 0.0, 0.0)
+    parts = [p.strip() for p in str(text).split(",")]
+    if len(parts) != 4:
+        raise ValueError(f"insets must be L,T,R,B, got {text!r}")
+    vals = tuple(float(p) for p in parts)
+    if any((not math.isfinite(v)) or v < 0.0 for v in vals):
+        raise ValueError(f"insets must be non-negative, got {text!r}")
+    return vals
+
+
+def corner_mask_outline(width, height, radius, power=2.0, clip=(0.0, 0.0, 0.0, 0.0), steps=24):
+    """Outline of a superellipse-cornered rectangle in surface pixels.
+
+    clip is how far the window's true outer rectangle extends past each side of the surface
+    (because the capture was clamped to the monitor), so a corner cut off by the monitor
+    edge is not rounded at the cut.
+    """
+    left, top, right, bottom = clip
+    x0, y0 = -left, -top
+    x1, y1 = width + right, height + bottom
+    r = max(0.0, min(float(radius), (x1 - x0) * 0.5, (y1 - y0) * 0.5))
+    if r <= 0.0:
+        return [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+    p = max(1.0, min(10.0, float(power) if power else 2.0))
+    e = 2.0 / p
+    n = max(4, int(steps))
+    pts = []
+    corners = (
+        (x1 - r, y0 + r, -math.pi / 2),
+        (x1 - r, y1 - r, 0.0),
+        (x0 + r, y1 - r, math.pi / 2),
+        (x0 + r, y0 + r, math.pi),
+    )
+    for cx, cy, start in corners:
+        for i in range(n + 1):
+            a = start + (math.pi / 2) * i / n
+            c, s = math.cos(a), math.sin(a)
+            px = cx + r * math.copysign(abs(c) ** e, c)
+            py = cy + r * math.copysign(abs(s) ** e, s)
+            pts.append((px, py))
+    return pts
+
+
+def mask_rounded_surface(cairo, surface, radius, power=2.0, clip=(0.0, 0.0, 0.0, 0.0), scale=(1.0, 1.0)):
+    """Return a copy of surface with everything outside its rounded corners transparent.
+
+    radius and clip are in logical pixels; scale converts them to surface pixels. The mask
+    is baked into the source once, so every warped strip carries the transparent corners.
+    """
+    if not radius or radius <= 0.0:
+        return surface
+    w, h = surface.get_width(), surface.get_height()
+    sx, sy = scale
+    s = (sx + sy) * 0.5
+    left, top, right, bottom = clip
+    outline = corner_mask_outline(
+        w, h, radius * s, power, (left * sx, top * sy, right * sx, bottom * sy)
+    )
+    masked = cairo.ImageSurface(cairo.FORMAT_ARGB32, w, h)
+    ctx = cairo.Context(masked)
+    ctx.move_to(*outline[0])
+    for pt in outline[1:]:
+        ctx.line_to(*pt)
+    ctx.close_path()
+    ctx.set_source_surface(surface, 0, 0)
+    ctx.fill()
+    masked.flush()
+    return masked
+
+
+def resolve_corner_mask(cfg, args):
+    """Corner mask requested on the command line, or None when borders are off or square."""
+    if not cfg.get("borders", True):
+        return None
+    try:
+        radius = float(getattr(args, "outer_rounding", 0.0) or 0.0)
+        power = float(getattr(args, "rounding_power", 2.0) or 2.0)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(radius) or radius <= 0.0:
+        return None
+    if not math.isfinite(power) or power <= 0.0:
+        power = 2.0
+    clip = parse_insets(getattr(args, "corner_clip", None))
+    return {"outer_rounding": radius, "rounding_power": power, "clip": clip}
+
+
 def play_gtk_overlay(
     address,
     direction,
@@ -1041,21 +1778,138 @@ def play_gtk_overlay(
     *,
     monitor_name=None,
     bounds=None,
+    ready_file=None,
+    done_file=None,
+    hold_file=None,
+    hold_timeout_ms=HOLD_TIMEOUT_MS,
+    hold_settle_ms=HANDOFF_SETTLE_MS,
+    corner_mask=None,
+    renderer=None,
 ):
     """Play the funnel animation on a transparent, click-through gtk-layer-shell overlay."""
-    ok, reason = _play_gtk_overlay(
-        address,
-        direction,
-        source,
-        target,
-        image_path,
-        cfg,
-        monitor_name=monitor_name,
-        bounds=bounds,
-    )
+    try:
+        ok, reason = _play_gtk_overlay(
+            address,
+            direction,
+            source,
+            target,
+            image_path,
+            cfg,
+            monitor_name=monitor_name,
+            bounds=bounds,
+            ready_file=ready_file,
+            done_file=done_file,
+            hold_file=hold_file,
+            hold_timeout_ms=hold_timeout_ms,
+            hold_settle_ms=hold_settle_ms,
+            corner_mask=corner_mask,
+            renderer=renderer,
+        )
+    except Exception as exc:  # never let an overlay error escape as a traceback
+        ok, reason = False, f"overlay_error:{exc}"
     if not ok:
         log_diagnostic("fallback", f"overlay {direction} {normalize_address(address) or address} failed: {reason}")
     return ok, reason
+
+
+OVERLAY_TRANSPARENT_CSS = b"""
+window, window.background { background: transparent; background-color: transparent; background-image: none; box-shadow: none; }
+window.csd, decoration { background: transparent; background-color: transparent; background-image: none; box-shadow: none; }
+"""
+
+
+def apply_transparent_background(Gtk, Gdk, screen, win):
+    """Make the overlay window's background transparent before it is mapped (#481)."""
+    try:
+        provider = Gtk.CssProvider()
+        provider.load_from_data(OVERLAY_TRANSPARENT_CSS)
+        if screen is not None:
+            Gtk.StyleContext.add_provider_for_screen(
+                screen, provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 1
+            )
+        win.get_style_context().add_provider(provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 1)
+    except Exception:
+        pass
+    try:
+        transparent = Gdk.RGBA()
+        transparent.red = transparent.green = transparent.blue = transparent.alpha = 0.0
+        # Older GTK 3 still honours this for the window background.
+        if hasattr(win, "override_background_color"):
+            win.override_background_color(Gtk.StateFlags.NORMAL, transparent)
+    except Exception:
+        pass
+
+
+def frame_clock_seconds(frame_clock):
+    """The frame clock's monotonic frame time in seconds, or time.monotonic() without one."""
+    if frame_clock is not None:
+        try:
+            frame_us = frame_clock.get_frame_time()
+            if frame_us > 0:
+                return frame_us / 1_000_000.0
+        except Exception:
+            pass
+    return time.monotonic()
+
+
+def start_frame_clock(win, on_tick, clock_holder=None):
+    """Schedule on_tick on every frame-clock tick. Returns False if that is unavailable.
+
+    clock_holder, when given, is a one-item list that receives the frame clock of each tick,
+    so on_tick can read its frame time without taking arguments.
+    """
+    if not hasattr(win, "add_tick_callback"):
+        return False
+
+    def on_frame(_widget, frame_clock):
+        try:
+            if clock_holder is not None:
+                clock_holder[0] = frame_clock
+            return bool(on_tick())
+        except Exception:
+            return False
+
+    try:
+        win.add_tick_callback(on_frame)
+    except Exception:
+        return False
+    return True
+
+
+def _gdk_monitor_entries(display):
+    entries = []
+    for idx in range(display.get_n_monitors()):
+        m = display.get_monitor(idx)
+        if m is None:
+            continue
+        connector = None
+        if hasattr(m, "get_connector"):
+            try:
+                connector = m.get_connector() or None
+            except Exception:
+                connector = None
+        try:
+            geo = m.get_geometry()
+            rect = Rect(float(geo.x), float(geo.y), float(geo.width), float(geo.height))
+        except Exception:
+            rect = None
+        entries.append((m, connector, rect))
+    return entries
+
+
+def _signal_ready_file(path):
+    if not path:
+        return
+    try:
+        parent = os.path.dirname(path)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        tmp = f"{path}.{os.getpid()}.tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            fh.write("ready\n")
+        os.replace(tmp, path)
+    except OSError:
+        pass
 
 
 def _play_gtk_overlay(
@@ -1068,11 +1922,20 @@ def _play_gtk_overlay(
     *,
     monitor_name=None,
     bounds=None,
+    ready_file=None,
+    done_file=None,
+    hold_file=None,
+    hold_timeout_ms=HOLD_TIMEOUT_MS,
+    hold_settle_ms=HANDOFF_SETTLE_MS,
+    corner_mask=None,
+    renderer=None,
 ):
     if not os.environ.get("WAYLAND_DISPLAY"):
         return False, "no_wayland_display"
     if not image_path or not os.path.isfile(image_path):
         return False, "no_frame_image"
+    if source is None or not source.is_valid() or target is None or not target.is_valid():
+        return False, "invalid_geometry"
 
     _preload_layer_shell()
     try:
@@ -1102,54 +1965,110 @@ def _play_gtk_overlay(
     if img_w <= 0 or img_h <= 0:
         return False, "empty_image"
 
+    display = Gdk.Display.get_default()
+    if display is None:
+        return False, "no_gdk_display"
+
+    entries = _gdk_monitor_entries(display)
+    gdk_monitor = select_overlay_monitor(
+        entries, monitor_name=monitor_name, bounds=bounds, source=source
+    )
+    if gdk_monitor is None:
+        return False, "monitor_unavailable"
+    mon_geo = next(rect for m, _c, rect in entries if m is gdk_monitor)
+    if mon_geo is None or not mon_geo.is_valid():
+        return False, "monitor_geometry_unavailable"
+
+    # Work in coordinates local to the overlay's own monitor.
+    local_bounds = Rect(0.0, 0.0, mon_geo.w, mon_geo.h)
+    local_src = to_monitor_local(source, mon_geo).clamp(local_bounds)
+    local_tgt = to_monitor_local(target, mon_geo).clamp(local_bounds)
+    if not local_src.is_valid():
+        return False, "source_outside_monitor"
+    if not local_tgt.is_valid():
+        return False, "target_outside_monitor"
+
+    scale_x = img_w / max(1.0, local_src.w)
+    scale_y = img_h / max(1.0, local_src.h)
+
+    if corner_mask and cfg.get("borders", True):
+        try:
+            surface = mask_rounded_surface(
+                cairo,
+                surface,
+                corner_mask.get("outer_rounding", 0.0),
+                corner_mask.get("rounding_power", 2.0),
+                corner_mask.get("clip", (0.0, 0.0, 0.0, 0.0)),
+                (scale_x, scale_y),
+            )
+        except Exception as exc:
+            log_diagnostic("warning", f"corner mask skipped: {exc}")
+
     cancel_active_animation(address)
     register_active_animation(address)
 
+    win = None
+    state = {
+        "finished": False,
+        "painted": False,
+        "watchdog": False,
+        "ending": False,
+        "final_drawn": False,
+        "holding": False,
+    }
+    duration_s = max(0.05, float(cfg["duration_ms"]) / 1000.0)
+    watchdog_s = overlay_watchdog_seconds(cfg)
+    settle_ms = clamp_hold_settle_ms(hold_settle_ms)
+    if hold_file:
+        watchdog_s += max(0.05, float(hold_timeout_ms) / 1000.0)
+        watchdog_s += settle_ms / 1000.0 + HANDOFF_SETTLE_SLACK_S
+    prev_handlers = {}
+
+    def destroy_window():
+        nonlocal win
+        if win is not None:
+            w, win = win, None
+            try:
+                w.hide()
+            except Exception:
+                pass
+            try:
+                w.destroy()
+            except Exception:
+                pass
+
+    def quit_loop():
+        state["finished"] = True
+        try:
+            if Gtk.main_level() > 0:
+                Gtk.main_quit()
+        except Exception:
+            pass
+        return False
+
+    def on_signal(_signum, _frame):
+        # Leave the GTK loop from the main loop itself; destroy happens in finally.
+        try:
+            GLib.idle_add(quit_loop)
+        except Exception:
+            pass
+
+    def on_alarm(_signum, _frame):
+        # Hard watchdog: the GTK loop did not finish in time (hung compositor or main loop).
+        log_diagnostic("watchdog", f"overlay {direction} {address} exceeded {watchdog_s:.1f}s; exiting")
+        destroy_window()
+        unregister_active_animation(address)
+        os._exit(0)
+
     try:
-        display = Gdk.Display.get_default()
-        if display is None:
-            return False, "no_gdk_display"
-
-        gdk_monitor = None
-        mon_geo = None
-        n_mons = display.get_n_monitors()
-        for idx in range(n_mons):
-            m = display.get_monitor(idx)
-            if m is None:
-                continue
-            geo = m.get_geometry()
-            if monitor_name and hasattr(m, "get_model"):
-                if getattr(m, "get_connector", lambda: None)() == monitor_name:
-                    gdk_monitor = m
-                    mon_geo = geo
-                    break
-            if (
-                geo.x <= source.cx <= geo.x + geo.width
-                and geo.y <= source.cy <= geo.y + geo.height
-            ):
-                gdk_monitor = m
-                mon_geo = geo
-        if gdk_monitor is None and n_mons > 0:
-            gdk_monitor = display.get_monitor(0)
-            mon_geo = gdk_monitor.get_geometry()
-
-        offset_x = float(mon_geo.x) if mon_geo is not None else 0.0
-        offset_y = float(mon_geo.y) if mon_geo is not None else 0.0
-        local_bounds = (
-            Rect(0.0, 0.0, float(mon_geo.width), float(mon_geo.height))
-            if mon_geo is not None
-            else bounds
-        )
-        local_src = Rect(source.x - offset_x, source.y - offset_y, source.w, source.h)
-        local_tgt = Rect(target.x - offset_x, target.y - offset_y, target.w, target.h)
-
-        scale_x = img_w / max(1.0, local_src.w)
-        scale_y = img_h / max(1.0, local_src.h)
-
         win = Gtk.Window(type=Gtk.WindowType.TOPLEVEL)
         win.set_decorated(False)
         win.set_app_paintable(True)
         screen = win.get_screen()
+        # GTK draws the theme's window background before the draw handler runs, and a
+        # full-monitor overlay with an opaque background flashes the whole screen when it
+        # maps or unmaps (#481). Force a transparent background from the first frame.
+        apply_transparent_background(Gtk, Gdk, screen, win)
         visual = screen.get_rgba_visual()
         if visual is not None:
             win.set_visual(visual)
@@ -1159,8 +2078,7 @@ def _play_gtk_overlay(
         GtkLayerShell.set_namespace(win, LAYER_NAMESPACE)
         GtkLayerShell.set_exclusive_zone(win, -1)
         GtkLayerShell.set_keyboard_mode(win, GtkLayerShell.KeyboardMode.NONE)
-        if gdk_monitor is not None:
-            GtkLayerShell.set_monitor(win, gdk_monitor)
+        GtkLayerShell.set_monitor(win, gdk_monitor)
         for edge_enum in (
             GtkLayerShell.Edge.TOP,
             GtkLayerShell.Edge.BOTTOM,
@@ -1170,15 +2088,21 @@ def _play_gtk_overlay(
             GtkLayerShell.set_anchor(win, edge_enum, True)
 
         def apply_click_through(widget, *_args):
-            widget.input_shape_combine_region(cairo.Region())
+            try:
+                widget.input_shape_combine_region(cairo.Region())
+            except Exception:
+                pass
 
         win.connect("realize", apply_click_through)
         win.connect("size-allocate", apply_click_through)
+        win.connect("destroy", lambda *_a: quit_loop())
 
-        duration_s = max(0.05, float(cfg["duration_ms"]) / 1000.0)
         fps = max(24, int(cfg["fps"]))
         interval_ms = max(4, int(round(1000.0 / fps)))
         start_time = [time.monotonic()]
+        frame_clock_holder = [None]
+        hold_deadline = [0.0]
+        hold_settle = [None]
         current_frame = [
             compute_funnel_frame(
                 local_src,
@@ -1193,76 +2117,475 @@ def _play_gtk_overlay(
             )
         ]
 
+        renderer_choice = resolve_renderer(renderer)
+        gl_state = {"area": None, "program": None, "active": False, "failed": False}
+
+        def mark_painted():
+            if not state["painted"]:
+                state["painted"] = True
+                start_time[0] = frame_clock_seconds(frame_clock_holder[0])
+                _signal_ready_file(ready_file)
+
+        def note_final_drawn():
+            if state["ending"] and not state["final_drawn"]:
+                state["final_drawn"] = True
+                GLib.idle_add(on_final_drawn)
+
+        def fall_back_to_cairo(reason):
+            if gl_state["failed"]:
+                return
+            gl_state["failed"] = True
+            gl_state["active"] = False
+            log_diagnostic("info", f"overlay {direction} {address}: GL renderer unavailable ({reason}); using Cairo")
+            area = gl_state["area"]
+            if area is not None:
+                try:
+                    area.hide()
+                except Exception:
+                    pass
+            try:
+                win.queue_draw()
+            except Exception:
+                pass
+
         def on_draw(_widget, ctx):
-            ctx.set_operator(cairo.OPERATOR_SOURCE)
-            ctx.set_source_rgba(0.0, 0.0, 0.0, 0.0)
-            ctx.paint()
-            ctx.set_operator(cairo.OPERATOR_OVER)
+            try:
+                ctx.set_operator(cairo.OPERATOR_SOURCE)
+                ctx.set_source_rgba(0.0, 0.0, 0.0, 0.0)
+                ctx.paint()
+                ctx.set_operator(cairo.OPERATOR_OVER)
 
-            frame = current_frame[0]
-            alpha = frame["alpha"]
-            if alpha <= 0.0:
+                if gl_state["active"]:
+                    # The GLArea child paints the mesh; keep the window itself transparent.
+                    # Its render handler records the painted and final frames.
+                    return False
+
+                frame = current_frame[0]
+                draw_funnel_cairo(cairo, ctx, surface, frame, scale_x, scale_y, frame["alpha"])
+            except Exception as exc:
+                log_diagnostic("error", f"overlay draw failed: {exc}")
+                GLib.idle_add(quit_loop)
                 return False
-
-            for sl in frame["slices"]:
-                sx, sy, sw, sh = sl["src"]
-                dx, dy, dw, dh = sl["dst"]
-                if dw <= 0.5 or dh <= 0.5 or sw <= 0.0 or sh <= 0.0:
-                    continue
-                isx = sx * scale_x
-                isy = sy * scale_y
-                isw = sw * scale_x
-                ish = sh * scale_y
-                ctx.save()
-                ctx.rectangle(dx, dy, dw, dh + 0.5)
-                ctx.clip()
-                ctx.translate(dx, dy)
-                ctx.scale(dw / max(0.001, isw), dh / max(0.001, ish))
-                ctx.set_source_surface(surface, -isx, -isy)
-                pat = ctx.get_source()
-                if pat is not None and hasattr(pat, "set_filter"):
-                    pat.set_filter(cairo.FILTER_BILINEAR)
-                ctx.paint_with_alpha(alpha)
-                ctx.restore()
+            if not state["painted"]:
+                state["painted"] = True
+                start_time[0] = frame_clock_seconds(frame_clock_holder[0])
+                _signal_ready_file(ready_file)
+            if state["ending"] and not state["final_drawn"]:
+                state["final_drawn"] = True
+                GLib.idle_add(on_final_drawn)
             return False
 
+        def on_gl_realize(area):
+            try:
+                area.make_current()
+                err = area.get_error()
+                if err is not None:
+                    raise GLUnavailable(f"GL context: {getattr(err, 'message', err)}")
+                lib = load_gl_library()
+                if lib is None:
+                    raise GLUnavailable("no GL library")
+                program = GLMeshProgram(lib)
+                program.build()
+                program.upload_texture(surface)
+                gl_state["program"] = program
+            except Exception as exc:
+                fall_back_to_cairo(exc)
+
+        def on_gl_render(area, _context):
+            if gl_state["failed"] or gl_state["program"] is None:
+                return True
+            try:
+                area.attach_buffers()
+                frame = current_frame[0]
+                scale = max(1, int(area.get_scale_factor()))
+                alloc = area.get_allocation()
+                gl_state["program"].draw(
+                    build_funnel_mesh(frame),
+                    (alloc.width, alloc.height),
+                    (alloc.width * scale, alloc.height * scale),
+                    frame["alpha"],
+                )
+            except Exception as exc:
+                fall_back_to_cairo(exc)
+                return True
+            gl_state["active"] = True
+            mark_painted()
+            note_final_drawn()
+            return True
+
+        if renderer_choice != "cairo":
+            try:
+                gl_area = Gtk.GLArea()
+                gl_area.set_has_alpha(True)
+                gl_area.set_has_depth_buffer(False)
+                gl_area.set_has_stencil_buffer(False)
+                gl_area.set_auto_render(True)
+                gl_area.connect("realize", on_gl_realize)
+                gl_area.connect("render", on_gl_render)
+                gl_state["area"] = gl_area
+                # Until GL has drawn once, the window's own draw paints the Cairo mesh, so a
+                # GLArea that never renders cannot leave the overlay blank.
+                win.add(gl_area)
+            except Exception as exc:
+                gl_state["area"] = None
+                fall_back_to_cairo(exc)
+
+        def queue_gl_render(*_args):
+            # Ticks and timers redraw the window; when GL paints the mesh, ask the GLArea to
+            # render the new frame as well.
+            area = gl_state["area"]
+            if area is not None and gl_state["active"]:
+                try:
+                    area.queue_render()
+                except Exception:
+                    pass
+
         win.connect("draw", on_draw)
+        win.connect("draw", queue_gl_render)
 
         def on_tick():
-            elapsed = time.monotonic() - start_time[0]
-            progress = min(1.0, elapsed / duration_s)
-            current_frame[0] = compute_funnel_frame(
-                local_src,
-                local_tgt,
-                progress,
-                direction=direction,
-                slices=cfg["slices"],
-                curve=cfg["curve"],
-                style=cfg["style"],
-                edge=cfg["edge"],
-                bounds=local_bounds,
-            )
-            win.queue_draw()
+            if state["finished"]:
+                return False
+            try:
+                elapsed = max(0.0, frame_clock_seconds(frame_clock_holder[0]) - start_time[0])
+                progress = min(1.0, elapsed / duration_s)
+                current_frame[0] = compute_funnel_frame(
+                    local_src,
+                    local_tgt,
+                    progress,
+                    direction=direction,
+                    slices=cfg["slices"],
+                    curve=cfg["curve"],
+                    style=cfg["style"],
+                    edge=cfg["edge"],
+                    bounds=local_bounds,
+                )
+                win.queue_draw()
+            except Exception as exc:
+                log_diagnostic("error", f"overlay tick failed: {exc}")
+                quit_loop()
+                return False
             if progress >= 1.0:
-                Gtk.main_quit()
+                # Paint the final frame before finishing, so a restore ends on the full
+                # window image instead of the previous tick's frame.
+                if not state["ending"]:
+                    state["ending"] = True
+                    state["final_drawn"] = False
+                    try:
+                        win.queue_draw()
+                    except Exception:
+                        quit_loop()
+                    GLib.timeout_add(250, finish_after_final)
                 return False
             return True
 
-        def on_signal(_signum, _frame):
-            GLib.idle_add(Gtk.main_quit)
+        def finish_after_final():
+            # The final frame was never drawn (surface gone); finish anyway.
+            if not state["final_drawn"] and not state["holding"]:
+                on_final_drawn()
+            return False
 
-        signal.signal(signal.SIGTERM, on_signal)
-        signal.signal(signal.SIGINT, on_signal)
+        def on_final_drawn():
+            if state["finished"] or state["holding"]:
+                return False
+            _signal_ready_file(done_file)
+            if not hold_file:
+                quit_loop()
+                return False
+            # Keep the final frame on screen until the caller has shown the live window
+            # (hold_file appears) or the hold times out, so there is no gap between them.
+            state["holding"] = True
+            hold_deadline[0] = time.monotonic() + max(0.05, float(hold_timeout_ms) / 1000.0)
+            hold_settle[0] = HoldSettle(hold_deadline[0], settle_ms)
+            GLib.timeout_add(15, on_hold_tick)
+            return False
+
+        def on_hold_tick():
+            if state["finished"]:
+                return False
+            # After the live window is revealed, keep the final unwarped frame (t = 1.0) on
+            # screen for a short settle window, so Hyprland has composited that window with
+            # no_anim and full opacity before the overlay disappears (#495).
+            settle = hold_settle[0]
+            if settle.step(time.monotonic(), os.path.exists(hold_file)):
+                quit_loop()
+                return False
+            if settle.settling and win is not None:
+                try:
+                    win.queue_draw()
+                except Exception:
+                    pass
+            return True
+
+        def on_watchdog():
+            if not state["finished"]:
+                state["watchdog"] = True
+                log_diagnostic("watchdog", f"overlay {direction} {address} did not finish in time")
+                quit_loop()
+            return False
+
+        # SIGTERM/SIGINT/SIGHUP end the overlay promptly even when the main thread is
+        # blocked, for example in a capture subprocess (#561).
+        try:
+            _here = os.path.dirname(os.path.realpath(__file__))
+            if _here not in sys.path:
+                sys.path.insert(0, _here)
+            import demiarch_gtk as _dg
+            _dg.install_shutdown_signals(
+                on_shutdown=quit_loop,
+                signals=(signal.SIGTERM, signal.SIGINT, signal.SIGHUP),
+                quit_loop=False,
+            )
+        except Exception:
+            for sig, handler in (
+                (signal.SIGTERM, on_signal),
+                (signal.SIGINT, on_signal),
+                (signal.SIGHUP, on_signal),
+            ):
+                try:
+                    prev_handlers[sig] = signal.signal(sig, handler)
+                except (OSError, ValueError):
+                    pass
+        try:
+            prev_handlers[signal.SIGALRM] = signal.signal(signal.SIGALRM, on_alarm)
+            signal.setitimer(signal.ITIMER_REAL, watchdog_s + 1.0)
+        except (OSError, ValueError, AttributeError):
+            pass
 
         win.show_all()
         apply_click_through(win)
         start_time[0] = time.monotonic()
-        GLib.timeout_add(interval_ms, on_tick)
+        # Drive frames from the window's frame clock, which fires once per compositor frame,
+        # so a 1000 ms funnel advances evenly. A fixed GLib timer drifts against the
+        # compositor's refresh and bunches or skips frames, which looks choppy (#481).
+        # Progress is still computed from elapsed time, so the duration stays exact.
+        if not start_frame_clock(win, on_tick, frame_clock_holder):
+            GLib.timeout_add(interval_ms, on_tick)
+        GLib.timeout_add(int(watchdog_s * 1000), on_watchdog)
+        # If the first frame is never drawn (surface never mapped), do not sit until the watchdog.
+        GLib.timeout_add(1500, lambda: True if state["painted"] else quit_loop())
         Gtk.main()
-        win.destroy()
+        if state["watchdog"]:
+            return False, "overlay_watchdog"
+        if not state["painted"]:
+            return False, "overlay_never_painted"
         return True, "played"
+    except Exception as exc:
+        return False, f"overlay_error:{exc}"
     finally:
+        try:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+        except (OSError, ValueError, AttributeError):
+            pass
+        destroy_window()
         unregister_active_animation(address)
+
+
+# ── Monitor-Local Target & Edge Math (#315) ─────────────────────────────────────────────────
+
+FALLBACK_PILL_WIDTH = 120.0
+FALLBACK_PILL_HEIGHT = 36.0
+DEFAULT_BAR_HEIGHT = 36.0
+
+
+def monitor_logical_size(mon):
+    """Logical (layout) size of a hyprctl monitor entry, accounting for scale and transform.
+
+    Hyprland reports the mode's pixel width/height; scale divides them, and 90/270 degree
+    transforms (odd transform values) swap the axes.
+    """
+    scale = float(mon.get("scale") or 1.0) or 1.0
+    if scale <= 0.0:
+        scale = 1.0
+    mw = float(mon.get("width", 0))
+    mh = float(mon.get("height", 0))
+    try:
+        transform = int(mon.get("transform") or 0)
+    except (TypeError, ValueError):
+        transform = 0
+    if transform % 2 == 1:
+        mw, mh = mh, mw
+    return mw / scale, mh / scale
+
+
+def _monitor_rect_from_entry(mon):
+    try:
+        mw, mh = monitor_logical_size(mon)
+        rect = Rect(float(mon.get("x", 0)), float(mon.get("y", 0)), mw, mh)
+        return rect if rect.is_valid() else None
+    except (TypeError, ValueError):
+        return None
+
+
+def bar_config_path():
+    return os.path.join(config_dir(), "bar.json")
+
+
+def read_bar_layout(path=None):
+    """Taskbar edge and bar height from demiarch-bar's bar.json (read-only).
+
+    The taskbar lives on the bottom bar unless that bar is hidden ("show_bottom": false)
+    while the top bar is shown. Returns {"edge": "bottom"|"top", "bar_height": float}.
+    """
+    edge = "bottom"
+    bar_height = DEFAULT_BAR_HEIGHT
+    target = path or bar_config_path()
+    try:
+        with open(target, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, json.JSONDecodeError):
+        data = None
+    if isinstance(data, dict):
+        if data.get("show_bottom") is False and data.get("show_top") is not False:
+            edge = "top"
+        try:
+            h = float(data.get("bar_height", DEFAULT_BAR_HEIGHT))
+            if math.isfinite(h) and h > 0:
+                bar_height = h
+        except (TypeError, ValueError):
+            pass
+    return {"edge": edge, "bar_height": bar_height}
+
+
+def to_monitor_local(rect, bounds):
+    """Translate a global layout rect into coordinates relative to the monitor origin."""
+    if rect is None or bounds is None:
+        return rect
+    return Rect(rect.x - bounds.x, rect.y - bounds.y, rect.w, rect.h)
+
+
+def _overlap_area(a, b):
+    w = min(a.right, b.right) - max(a.x, b.x)
+    h = min(a.bottom, b.bottom) - max(a.y, b.y)
+    if w <= 0.0 or h <= 0.0:
+        return 0.0
+    return w * h
+
+
+def edge_center_target(local_bounds, edge, bar_height=DEFAULT_BAR_HEIGHT):
+    """Fallback target: a pill-sized rect centered on the given edge of the monitor."""
+    if local_bounds is None or not local_bounds.is_valid():
+        return None
+    if edge not in ("bottom", "top", "left", "right"):
+        edge = "bottom"
+    thickness = bar_height if bar_height and bar_height > 0 else DEFAULT_BAR_HEIGHT
+    if edge in ("bottom", "top"):
+        w = min(FALLBACK_PILL_WIDTH, local_bounds.w)
+        h = min(thickness, local_bounds.h)
+        x = local_bounds.x + (local_bounds.w - w) * 0.5
+        y = local_bounds.bottom - h if edge == "bottom" else local_bounds.y
+    else:
+        w = min(thickness, local_bounds.w)
+        h = min(FALLBACK_PILL_WIDTH, local_bounds.h)
+        x = local_bounds.right - w if edge == "right" else local_bounds.x
+        y = local_bounds.y + (local_bounds.h - h) * 0.5
+    rect = Rect(x, y, w, h).clamp(local_bounds)
+    return rect if rect.is_valid() else None
+
+
+def resolve_target(
+    source,
+    pill_rect,
+    bounds,
+    *,
+    pill_monitor=None,
+    monitor_name=None,
+    edge_pref="auto",
+    bar_layout=None,
+):
+    """Resolve the funnel target and bar edge in the window monitor's local coordinates.
+
+    source, pill_rect and bounds are global layout coordinates; bounds is the window's
+    monitor. Returns a dict with global "target", monitor-local "local_source",
+    "local_target", "local_bounds", the resolved "edge", and "pill_source"
+    ("window"/"workspace" when the pill was used, otherwise "edge_center").
+    Returns None when the source or monitor bounds are unusable.
+    """
+    if source is None or not source.is_valid() or bounds is None or not bounds.is_valid():
+        return None
+    layout = bar_layout or {"edge": "bottom", "bar_height": DEFAULT_BAR_HEIGHT}
+    local_bounds = Rect(0.0, 0.0, bounds.w, bounds.h)
+    local_source = to_monitor_local(source, bounds).clamp(local_bounds)
+    if not local_source.is_valid():
+        return None
+
+    pill_ok = pill_rect is not None and pill_rect.is_valid()
+    if pill_ok and pill_monitor and monitor_name and pill_monitor != monitor_name:
+        pill_ok = False
+    if pill_ok and _overlap_area(pill_rect, bounds) <= 0.0:
+        pill_ok = False
+
+    local_target = None
+    if pill_ok:
+        cand = to_monitor_local(pill_rect, bounds).clamp(local_bounds)
+        if cand.is_valid():
+            local_target = cand
+        else:
+            pill_ok = False
+
+    if edge_pref in ("bottom", "top", "left", "right"):
+        edge = edge_pref
+    elif pill_ok:
+        edge = infer_edge(local_source, local_target, local_bounds)
+    else:
+        edge = layout.get("edge") or "bottom"
+
+    if not pill_ok:
+        local_target = edge_center_target(local_bounds, edge, layout.get("bar_height"))
+        if local_target is None:
+            return None
+
+    target = Rect(local_target.x + bounds.x, local_target.y + bounds.y, local_target.w, local_target.h)
+    return {
+        "target": target,
+        "local_source": local_source,
+        "local_target": local_target,
+        "local_bounds": local_bounds,
+        "edge": edge,
+        "pill_used": bool(pill_ok),
+    }
+
+
+def select_overlay_monitor(monitors, *, monitor_name=None, bounds=None, source=None):
+    """Pick the Gdk.Monitor that shows the window, or None instead of guessing monitor 0.
+
+    monitors is a list of (monitor, connector_or_None, Rect geometry). Match by connector
+    name when GDK exposes it, otherwise by the monitor whose geometry overlaps the
+    window's Hyprland monitor bounds most, then by the monitor containing the source
+    center. A single-monitor setup uses that monitor.
+    """
+    mons = [m for m in monitors if m is not None and m[2] is not None]
+    if not mons:
+        return None
+    if monitor_name:
+        for m in mons:
+            if m[1] and m[1] == monitor_name:
+                return m[0]
+    if bounds is not None and bounds.is_valid():
+        best, best_area = None, 0.0
+        for m in mons:
+            area = _overlap_area(m[2], bounds)
+            if area > best_area:
+                best, best_area = m[0], area
+        if best is not None:
+            return best
+    if source is not None and source.is_valid():
+        for m in mons:
+            g = m[2]
+            if g.x <= source.cx < g.right and g.y <= source.cy < g.bottom:
+                return m[0]
+    if len(mons) == 1:
+        return mons[0]
+    return None
+
+
+def overlay_watchdog_seconds(cfg):
+    """Hard lifetime for an overlay process: animation duration plus generous slack."""
+    try:
+        duration = float(cfg.get("duration_ms", 1000)) / 1000.0
+    except (TypeError, ValueError):
+        duration = 1.0
+    return max(0.5, duration) + 2.0
 
 
 # ── High-Level Animation Plan & Execution ──────────────────────────────────────────────────
@@ -1281,6 +2604,7 @@ def plan_animation(
     image_path=None,
     geometry_path=None,
     dry_run=False,
+    bar_config=None,
 ):
     """Resolve geometry, preferences, and capture plan for an animation."""
     addr = normalize_address(address)
@@ -1295,7 +2619,7 @@ def plan_animation(
             return {"ok": False, "reason": "hyprland_animations_disabled"}
 
     win_info = None
-    if source_rect is None or workspace is None or monitor_name is None:
+    if source_rect is None or workspace is None or monitor_name is None or bounds is None:
         win_info = query_window_info(addr)
         if win_info:
             if source_rect is None:
@@ -1311,25 +2635,52 @@ def plan_animation(
         return {"ok": False, "reason": "source_geometry_unavailable"}
 
     pill_source = "explicit"
+    pill_monitor = None
     if target_rect is None:
         pill_rect, pill_mon, pill_kind = lookup_pill_geometry(
             addr, workspace=workspace, geometry_path=geometry_path
         )
-        if pill_rect is None:
-            return {"ok": False, "reason": "pill_geometry_unavailable"}
         target_rect = pill_rect
-        pill_source = pill_kind
-        if monitor_name is None:
-            monitor_name = pill_mon
+        pill_monitor = pill_mon
+        if pill_rect is not None:
+            pill_source = pill_kind
 
     if bounds is None and monitor_name:
         bounds = query_monitor_bounds(monitor_name)
+    if bounds is None and (win_info is None or not monitor_name):
+        # No monitor known for the window: use the monitor containing the source, if any.
+        bounds = _monitor_bounds_containing(source_rect)
+    if bounds is None or not bounds.is_valid():
+        if target_rect is None:
+            return {"ok": False, "reason": "pill_geometry_unavailable"}
+        # Without monitor bounds keep the explicit/pill target as-is (legacy behaviour).
+        resolved_edge = (
+            infer_edge(source_rect, target_rect, None) if cfg["edge"] == "auto" else cfg["edge"]
+        )
+        resolved = None
+    else:
+        resolved = resolve_target(
+            source_rect,
+            target_rect,
+            bounds,
+            pill_monitor=pill_monitor,
+            monitor_name=monitor_name,
+            edge_pref=cfg["edge"],
+            bar_layout=read_bar_layout(bar_config),
+        )
+        if resolved is None:
+            return {"ok": False, "reason": "source_outside_monitor"}
+        target_rect = resolved["target"]
+        if pill_source != "explicit" and not resolved["pill_used"]:
+            pill_source = "edge_center"
+        resolved_edge = resolved["edge"]
+        source_rect = Rect(
+            resolved["local_source"].x + bounds.x,
+            resolved["local_source"].y + bounds.y,
+            resolved["local_source"].w,
+            resolved["local_source"].h,
+        )
 
-    resolved_edge = (
-        infer_edge(source_rect, target_rect, bounds)
-        if cfg["edge"] == "auto"
-        else cfg["edge"]
-    )
     frame_count = max(2, int(round(cfg["duration_ms"] * cfg["fps"] / 1000.0)))
 
     chosen_image = image_path
@@ -1338,7 +2689,7 @@ def plan_animation(
         if cand and os.path.isfile(cand):
             chosen_image = cand
 
-    return {
+    plan = {
         "ok": True,
         "address": addr,
         "direction": direction,
@@ -1357,6 +2708,28 @@ def plan_animation(
         "style": cfg["style"],
         "image_path": chosen_image,
     }
+    if resolved is not None:
+        plan["local_source"] = resolved["local_source"]
+        plan["local_target"] = resolved["local_target"]
+    return plan
+
+
+def _monitor_bounds_containing(rect):
+    """Bounds of the Hyprland monitor that overlaps rect most, or None."""
+    monitors = _hyprctl_json(["monitors"])
+    if not isinstance(monitors, list) or rect is None:
+        return None
+    best, best_area = None, 0.0
+    for m in monitors:
+        if not isinstance(m, dict):
+            continue
+        cand = _monitor_rect_from_entry(m)
+        if cand is None:
+            continue
+        area = _overlap_area(cand, rect)
+        if area > best_area:
+            best, best_area = cand, area
+    return best
 
 
 # ── CLI Commands ───────────────────────────────────────────────────────────────────────────
@@ -1378,6 +2751,7 @@ def build_status(cfg):
         "capture_timeout_ms": cfg["capture_timeout_ms"],
         "cache_frames": cfg["cache_frames"],
         "respect_hyprland_animations": cfg["respect_hyprland_animations"],
+        "borders": cfg.get("borders", True),
         "capture_backend": detect_capture_backend(),
         "geometry_available": geom is not None and (geom_windows > 0 or geom_workspaces > 0),
         "geometry_windows": geom_windows,
@@ -1403,7 +2777,7 @@ def cmd_status(args):
     )
     print(
         f"capture:    backend={st['capture_backend']} timeout={st['capture_timeout_ms']}ms "
-        f"cached_frames={st['cached_frames']}"
+        f"cached_frames={st['cached_frames']} borders={'on' if st['borders'] else 'off'}"
     )
     print(
         f"geometry:   {'ready' if st['geometry_available'] else 'unavailable'} "
@@ -1504,7 +2878,7 @@ def cmd_capture(args):
         record_last_action("capture", "skipped", address=addr, reason="disabled")
         if args.json:
             print(json.dumps({"ok": False, "address": addr, "reason": "disabled"}))
-        return 0
+        return 1
     if cfg.get("respect_hyprland_animations", True) and not args.dry_run and not args.force:
         if not hyprland_animations_enabled():
             record_last_action(
@@ -1516,7 +2890,7 @@ def cmd_capture(args):
                         {"ok": False, "address": addr, "reason": "hyprland_animations_disabled"}
                     )
                 )
-            return 0
+            return 1
 
     rect = parse_rect(args.rect) if args.rect else None
     if rect is None:
@@ -1527,7 +2901,7 @@ def cmd_capture(args):
         record_last_action("capture", "fallback", address=addr, reason="source_geometry_unavailable")
         if args.json:
             print(json.dumps({"ok": False, "address": addr, "reason": "source_geometry_unavailable"}))
-        return 0
+        return 1
 
     out_path = args.output or cached_frame_path(addr)
     if args.dry_run:
@@ -1549,6 +2923,9 @@ def cmd_capture(args):
     ok, saved, method = capture_window_frame(
         addr, rect, output_path=out_path, timeout_ms=cfg["capture_timeout_ms"]
     )
+    if not ok and not args.output:
+        # Drop any older frame so a later restore never animates a stale image.
+        clear_frame_cache(address=addr)
     record_last_action(
         "capture",
         "ok" if ok else "fallback",
@@ -1564,7 +2941,8 @@ def cmd_capture(args):
                 sort_keys=True,
             )
         )
-    return 0
+    # Non-zero tells minimize.sh to skip the overlay and use a plain minimize.
+    return 0 if ok else 1
 
 
 def cmd_animate(args):
@@ -1572,6 +2950,7 @@ def cmd_animate(args):
     try:
         src = parse_rect(args.source) if args.source else None
         tgt = parse_rect(args.target) if args.target else None
+        corner_mask = resolve_corner_mask(cfg, args)
     except ValueError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
@@ -1601,7 +2980,7 @@ def cmd_animate(args):
             print(json.dumps(plan, indent=2, sort_keys=True))
         elif args.dry_run:
             print(f"fallback ({plan['reason']})")
-        return 0
+        return 0 if args.dry_run else 1
 
     if args.dry_run:
         samples = {}
@@ -1639,6 +3018,8 @@ def cmd_animate(args):
             "source": plan["source"].to_dict(),
             "target": plan["target"].to_dict(),
             "image_available": bool(plan["image_path"]),
+            "corner_mask": corner_mask,
+            "hold_settle_ms": clamp_hold_settle_ms(getattr(args, "hold_settle_ms", HANDOFF_SETTLE_MS)),
             "samples": samples,
         }
         record_last_action(
@@ -1685,17 +3066,27 @@ def cmd_animate(args):
         )
         if args.json:
             print(json.dumps({"ok": False, "reason": "no_captured_frame"}))
-        return 0
+        return 1
 
+    draw_cfg = dict(cfg)
+    if plan.get("edge") in ("bottom", "top", "left", "right"):
+        draw_cfg["edge"] = plan["edge"]
     played, reason = play_gtk_overlay(
         plan["address"],
         plan["direction"],
         plan["source"],
         plan["target"],
         img,
-        cfg,
+        draw_cfg,
         monitor_name=plan["monitor"],
         bounds=plan["bounds"],
+        ready_file=getattr(args, "ready_file", None),
+        done_file=getattr(args, "done_file", None),
+        hold_file=getattr(args, "hold_file", None),
+        hold_timeout_ms=getattr(args, "hold_timeout_ms", None) or HOLD_TIMEOUT_MS,
+        hold_settle_ms=clamp_hold_settle_ms(getattr(args, "hold_settle_ms", HANDOFF_SETTLE_MS)),
+        corner_mask=corner_mask,
+        renderer=getattr(args, "renderer", None),
     )
     if played and plan["direction"] == "restore" and not cfg.get("cache_frames", True):
         clear_frame_cache(address=plan["address"])
@@ -1714,7 +3105,7 @@ def cmd_animate(args):
     )
     if args.json:
         print(json.dumps({"ok": played, "reason": reason}, indent=2, sort_keys=True))
-    return 0
+    return 0 if played else 1
 
 
 def build_parser():
@@ -1774,6 +3165,53 @@ def build_parser():
     p_anim.add_argument("--workspace", help="Workspace id for pill fallback lookup")
     p_anim.add_argument("--monitor", help="Target monitor connector name")
     p_anim.add_argument("--image", help="Pre-captured window PNG path")
+    p_anim.add_argument(
+        "--ready-file",
+        help="Path created once the overlay has painted its first frame",
+    )
+    p_anim.add_argument(
+        "--done-file",
+        help="Path created once the overlay has painted its final frame",
+    )
+    p_anim.add_argument(
+        "--hold-file",
+        help="Keep the final frame on screen until this path exists or the hold times out",
+    )
+    p_anim.add_argument(
+        "--hold-timeout-ms",
+        type=int,
+        default=HOLD_TIMEOUT_MS,
+        help="Maximum time to keep the final frame while waiting for --hold-file",
+    )
+    p_anim.add_argument(
+        "--hold-settle-ms",
+        type=int,
+        default=HANDOFF_SETTLE_MS,
+        help="Time to keep the final frame after --hold-file appears (0..1000)",
+    )
+    p_anim.add_argument(
+        "--outer-rounding",
+        type=float,
+        default=0.0,
+        help="Outer corner radius of the captured window in logical pixels; 0 disables masking",
+    )
+    p_anim.add_argument(
+        "--rounding-power",
+        type=float,
+        default=2.0,
+        help="Superellipse exponent of the rounded corners (decoration:rounding_power)",
+    )
+    p_anim.add_argument(
+        "--corner-clip",
+        help="L,T,R,B logical pixels of the window's outer rect cut off by the monitor edge",
+    )
+    p_anim.add_argument(
+        "--renderer",
+        choices=RENDERERS,
+        default=None,
+        help="Mesh renderer: auto (GL, falling back to Cairo), gl, or cairo; overrides "
+        + RENDERER_ENV,
+    )
     p_anim.add_argument("--dry-run", action="store_true", help="Compute funnel frames without GUI")
     p_anim.add_argument("--json", action="store_true", help="Output JSON")
     p_anim.set_defaults(func=cmd_animate)
@@ -1784,7 +3222,17 @@ def build_parser():
 def main(argv=None):
     parser = build_parser()
     args = parser.parse_args(argv)
-    return int(args.func(args) or 0)
+    try:
+        return int(args.func(args) or 0)
+    except KeyboardInterrupt:
+        return 0
+    except Exception as exc:
+        # Animation commands must never fail loudly; minimize.sh treats any exit as a fallback.
+        log_diagnostic("error", f"{getattr(args, 'command', '?')} failed: {exc}")
+        if getattr(args, "command", None) in ("capture", "animate"):
+            return 1
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":

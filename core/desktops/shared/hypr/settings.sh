@@ -31,15 +31,12 @@ invoked=$(cd "$(dirname "$0")" && pwd)
 registry=$(dirname "$here")/settings-apps
 menu_py=$here/demiarch_menu.py
 
-run_menu() {
-  if [[ -n ${DEMIARCH_MENU_BIN:-} ]]; then
-    "$DEMIARCH_MENU_BIN" "$@"
-  else
-    python3 "$menu_py" "$@"
-  fi
-}
+# shellcheck source-path=SCRIPTDIR
+# shellcheck source=menu-helper.sh
+. "$here/menu-helper.sh"
 
-notify() { command -v notify-send >/dev/null && notify-send -a demiArch "Settings" "$1" 2>/dev/null; return 0; }
+# notify MESSAGE [URGENCY]: normal urgency unless the caller passes critical (errors, #417).
+notify() { command -v notify-send >/dev/null && notify-send -a demiArch -u "${2:-normal}" "Settings" "$1" 2>/dev/null; return 0; }
 
 # parse_desktop_entry FILE: parse the [Desktop Entry] group in pure bash (zero subprocess forks).
 # Populates _de_type, _de_hidden, _de_action, _de_order, _de_name, _de_comment, _de_icon, _de_keywords.
@@ -106,7 +103,7 @@ launch_app() {
   local id=$1 file action
   [[ $id =~ ^[a-z0-9][a-z0-9-]*$ ]] || { echo "settings.sh: not a settings app id: $id" >&2; return 1; }
   file=$(registry_file "$id")
-  [[ -f $file ]] || { echo "settings.sh: there is no settings app called $id" >&2; notify "There is no settings app called $id"; return 1; }
+  [[ -f $file ]] || { echo "settings.sh: there is no settings app called $id" >&2; notify "There is no settings app called $id" critical; return 1; }
   parse_desktop_entry "$file"
   action=$_de_action
   case $action in
@@ -117,10 +114,8 @@ launch_app() {
   esac
   local -a words
   read -ra words <<< "$action"
-  # Submenus inherit the corner this hub (or the app drawer that started this launch) opened in (#167).
-  if [[ ( ${words[0]} == channel.sh || ${words[0]} == windows.sh || ${words[0]} == titlebars.sh || ${words[0]} == notifications.sh ) && $menu_anchor != center ]]; then
-    words+=(--anchor "$menu_anchor")
-  fi
+  # Main Settings Hub entries open as full centered GTK3 windows (#326), never corner popups.
+  unset DEMIARCH_ROFI_ANCHOR
   [[ ${words[0]} == /* || ! -e $here/${words[0]} ]] || words[0]=$here/${words[0]}
   exec "${words[@]}"
 }
@@ -174,7 +169,7 @@ while IFS=$'\t' read -r id name comment icon keywords; do
   rows+=("$id"$'\t'"$name"$'\t'"$comment"$'\t'"${icon:-applications-system}"$'\t'"$keywords")
 done < <(list_apps)
 
-(( ${#ids[@]} )) || { notify "No settings apps are registered"; exit 0; }
+(( ${#ids[@]} )) || { notify "No settings apps are registered" critical; exit 0; }
 
 args=(run --menu-id settings --title Settings --anchor "$menu_anchor" --width 420 --search --placeholder "Search settings" --output id --stdin-format tsv)
 (( dry_run )) && args+=(--dry-run)

@@ -17,6 +17,12 @@ hl.env("GTK_MODULES", "appmenu-gtk-module")
 
 local home = os.getenv("HOME") or ""
 
+-- Desktop right-click beside windows (#548): an unmodified right-click on visible empty
+-- desktop that Hyprland still counts as a window (the layout slot beside a single tiled
+-- window, the border grab area in the outer gaps) opens the desktop menu at the pointer.
+-- Bound when the config loads, so it is set again on every reload.
+pcall(require, "desktop-context-menu-trigger")
+
 hl.on("hyprland.start", function()
   -- The loading screen first, so the login is never a bare desktop being built. It ends when
   -- the desktop is up, on a key or click, or after 15 seconds (loading.sh, off to disable).
@@ -28,16 +34,23 @@ hl.on("hyprland.start", function()
   hl.exec_cmd(home .. "/.config/hypr/display.sh hotplug watch")
   -- Sound. The sockets are also enabled for the account; this covers the first login.
   hl.exec_cmd("systemctl --user start pipewire.socket pipewire-pulse.socket wireplumber.service")
-  -- Dark GTK programs, like berition.
+  -- Dark GTK programs.
   hl.exec_cmd("gsettings set org.gnome.desktop.interface color-scheme prefer-dark")
   hl.exec_cmd("gsettings set org.gnome.desktop.interface gtk-theme Adwaita-dark")
   -- GTK programs use the same cursor as Hyprland (see visuals.lua).
-  hl.exec_cmd([[sh -c 'theme=Adwaita; [ -f "$HOME/.local/share/icons/GoogleDot-Black/index.theme" ] && theme=GoogleDot-Black; gsettings set org.gnome.desktop.interface cursor-theme "$theme"; gsettings set org.gnome.desktop.interface cursor-size 24']])
+  -- Cursor theme chosen in Settings -> Cursor (#516). apply writes the saved theme and size to
+  -- gsettings, or Adwaita 24 by default, so separate Adwaita defaults here could race with it.
+  hl.exec_cmd(home .. "/.config/hypr/cursor.sh apply")
   hl.exec_cmd("hyprpolkitagent")
   -- swaync with the saved notification position (#287, notifications.sh).
   hl.exec_cmd(home .. "/.config/hypr/notifications.sh start")
   -- Config errors as swaync notifications: checks once now and after every reload (#186).
   hl.exec_cmd(home .. "/.config/hypr/config-errors.sh watch")
+  -- Move notifications clear of a panel open in their corner (#384, notification-clearance.py).
+  hl.exec_cmd("python3 " .. home .. "/.config/hypr/notification-clearance.py watch")
+  -- Desktop right-click menu (#502): a transparent BOTTOM layer catcher per monitor opens
+  -- Wallpaper, Displays, Settings and Advanced on a right-click on empty desktop space.
+  hl.exec_cmd("python3 " .. home .. "/.config/hypr/desktop-context-menu.py daemon")
   -- Global app menu registrar and Hyprland watcher, before the bar reads its menu slots.
   hl.exec_cmd(home .. "/.config/waybar/appmenu.py daemon")
   hl.exec_cmd(home .. "/.config/hypr/bar.sh start")

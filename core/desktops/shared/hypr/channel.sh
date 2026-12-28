@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Update channel: which demiArch the machine follows when it updates (demiArch #42).
-# Opened from the dA Settings Hub (settings.sh), the updates right-click menu, and the main
-# launcher. A native GTK3 + gtk-layer-shell menu (demiarch_menu.py) listing the known
-# channels with the current one marked.
+# Opened from the updates right-click menu on the bar (the Settings Hub no longer lists an
+# Update channel entry; the demiArch Updater has the channel dropdown, #401). A native GTK3 +
+# gtk-layer-shell menu (demiarch_menu.py) listing the known channels with the current one
+# marked.
 #
 #   channel.sh [--anchor CORNER]
 #                         the menu, centred, or in CORNER with --anchor / --corner (#167)
@@ -20,13 +21,9 @@ here=$(dirname "$(readlink -f "$0")")
 toolbox=$(cd "$here/../../.." && pwd)
 menu_py=$here/demiarch_menu.py
 
-run_menu() {
-  if [[ -n ${DEMIARCH_MENU_BIN:-} ]]; then
-    "$DEMIARCH_MENU_BIN" "$@"
-  else
-    python3 "$menu_py" "$@"
-  fi
-}
+# shellcheck source-path=SCRIPTDIR
+# shellcheck source=menu-helper.sh
+. "$here/menu-helper.sh"
 
 find_demiarch() {
   local found
@@ -42,7 +39,8 @@ find_demiarch() {
 }
 demiarch=$(find_demiarch)
 
-notify() { command -v notify-send >/dev/null && notify-send -a demiArch "Update channel" "$1" 2>/dev/null; return 0; }
+# notify MESSAGE [URGENCY]: normal urgency unless the caller passes critical (warnings, #417).
+notify() { command -v notify-send >/dev/null && notify-send -a demiArch -u "${2:-normal}" "Update channel" "$1" 2>/dev/null; return 0; }
 
 current() {
   local now
@@ -87,23 +85,32 @@ save() {
     if (( rc == 0 )) && [[ $(current) == "$name" ]]; then
       notify "Update channel: $name ($(follows "$name"))"
     else
-      notify "The update channel was not changed"
+      notify "The update channel was not changed" critical
     fi
     return "$rc"
   else
-    notify "Changing the update channel needs the sudo password. Run in a terminal: sudo demiarch channel set $name"
+    notify "Changing the update channel needs the sudo password. Run in a terminal: sudo demiarch channel set $name" critical
     return 1
   fi
   if (( rc == 0 )); then notify "Update channel: $name ($(follows "$name"))"
-  else notify "Could not change the update channel${out:+: $out}"
+  else notify "Could not change the update channel${out:+: $out}" critical
   fi
   return "$rc"
+}
+
+settings_window() {
+  if command -v python3 >/dev/null && [[ -f $here/channel-settings.py ]]; then
+    exec python3 "$here/channel-settings.py" "$@"
+  fi
+  echo "channel.sh: python3 or channel-settings.py is missing, so the Update channel window cannot open" >&2
+  exit 1
 }
 
 menu_anchor=center
 anchor_given=0
 dry_run=0
 as_json=0
+dump_json=0
 declare -a rest=()
 while (( $# )); do
   case $1 in
@@ -115,16 +122,34 @@ while (( $# )); do
       dry_run=1; shift ;;
     --json)
       as_json=1; shift ;;
+    --dump)
+      dump_json=1; shift ;;
     *)
       rest+=("$1"); shift ;;
   esac
 done
 set -- "${rest[@]}"
-if (( ! anchor_given )) && [[ -n ${DEMIARCH_ROFI_ANCHOR:-} ]]; then
-  menu_anchor=$DEMIARCH_ROFI_ANCHOR
+
+# Default invocation opens the full centered GTK3 settings window (#326).
+# Explicit non-center --anchor (e.g. bar update badge right-click menu), "menu", or --dry-run
+# keeps the corner popup menu.
+cmd=${1:-}
+if [[ -z $cmd ]]; then
+  if (( dry_run )) || { (( anchor_given )) && [[ $menu_anchor != center ]]; }; then
+    cmd=menu
+  else
+    cmd=settings
+  fi
 fi
 
-case ${1:-menu} in
+case $cmd in
+  settings)
+    if (( dump_json )); then
+      settings_window --dump
+    else
+      settings_window
+    fi
+    exit ;;
   current) current; echo; exit ;;
   set)     save "${2:-}"; exit ;;
   status)
@@ -137,7 +162,7 @@ case ${1:-menu} in
     run_menu last "${extra[@]}"; exit $? ;;
   menu)    ;;
   -h|--help) sed -n '2,/^set /{ /^#/s/^# \{0,1\}//p }' "$0"; exit 0 ;;
-  *) echo "channel.sh: unknown option $1 (menu, current, set NAME, status, last)" >&2; exit 1 ;;
+  *) echo "channel.sh: unknown option $1 (settings, menu, current, set NAME, status, last)" >&2; exit 1 ;;
 esac
 
 now=$(current)

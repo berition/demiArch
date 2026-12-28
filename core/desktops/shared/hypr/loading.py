@@ -378,6 +378,40 @@ def leave(*_):
     return True
 
 
+def blank_cursor(display):
+    """A fully transparent pointer cursor for display, or None if it cannot be created."""
+    if display is None:
+        return None
+    cursor = None
+    try:
+        cursor = Gdk.Cursor.new_from_name(display, "none")
+    except (TypeError, ValueError):
+        # PyGObject raises TypeError when the constructor returns NULL (name not in the theme).
+        cursor = None
+    if cursor is None:
+        try:
+            cursor = Gdk.Cursor.new_for_display(display, Gdk.CursorType.BLANK_CURSOR)
+        except (TypeError, ValueError):
+            cursor = None
+    return cursor
+
+
+def hide_overlay_cursor(widget, *_args):
+    """Hide the pointer over a realized overlay window. Does nothing before the window is realized."""
+    if widget is None:
+        return
+    try:
+        gdk_window = widget.get_window()
+        if gdk_window is None:
+            return
+        cursor = blank_cursor(gdk_window.get_display())
+        if cursor is not None:
+            gdk_window.set_cursor(cursor)
+    except Exception:
+        # A missing cursor must never keep the loading screen from showing.
+        pass
+
+
 def build_content(mark_height=168):
     """Build the centered loading screen widget hierarchy."""
     outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
@@ -459,7 +493,12 @@ def open_window(monitor_index, layer_shell=True):
     window.add_events(Gdk.EventMask.BUTTON_PRESS_MASK | Gdk.EventMask.KEY_PRESS_MASK)
     window.connect("button-press-event", leave)
     window.connect("key-press-event", leave)
+    # Hide the pointer while the overlay is shown. The child widgets share the top-level
+    # Gdk.Window, so its cursor covers the whole overlay. "realize" covers a window that is
+    # realized later; the call after show_all() covers one that is already realized.
+    window.connect("realize", hide_overlay_cursor)
     window.show_all()
+    hide_overlay_cursor(window)
     windows.append(window)
 
 
@@ -496,8 +535,16 @@ def main():
     pulse_source_id = GLib.timeout_add(PULSE_MS, pulse_tick)
     dots_source_id = GLib.timeout_add(DOTS_MS, dots_tick)
     GLib.unix_signal_add(GLib.PRIORITY_HIGH, signal.SIGUSR1, leave)
-    GLib.unix_signal_add(GLib.PRIORITY_HIGH, signal.SIGTERM, leave)
-    GLib.unix_signal_add(GLib.PRIORITY_HIGH, signal.SIGINT, leave)
+    # SIGTERM/SIGINT fade out and exit promptly even when the main thread is blocked (#561).
+    try:
+        _here = os.path.dirname(os.path.realpath(__file__))
+        if _here not in sys.path:
+            sys.path.insert(0, _here)
+        import demiarch_gtk as _dg
+        _dg.install_shutdown_signals(on_shutdown=leave, quit_loop=False)
+    except Exception:
+        GLib.unix_signal_add(GLib.PRIORITY_HIGH, signal.SIGTERM, leave)
+        GLib.unix_signal_add(GLib.PRIORITY_HIGH, signal.SIGINT, leave)
     GLib.timeout_add(HARD_TIMEOUT_MS, leave)
     if PARENT is not None:
         GLib.timeout_add(500, parent_gone)

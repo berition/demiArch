@@ -1,9 +1,9 @@
--- Visuals: PSY's look from berition. Gradient borders, 8/16 gaps, rounded corners with a
+-- Visuals: the demiArch look. Gradient borders, 8/16 gaps, rounded corners with a
 -- soft squircle, unfocused windows slightly see-through.
 --
 -- The colors follow the wallpaper. ~/.config/hypr/wallpaper.sh has matugen write
 -- ~/.config/hypr/matugen/hyprland.lua (every color as a global m_<name>), then reloads
--- Hyprland. Until it first runs, the borders are berition's lavender and pink.
+-- Hyprland. Until it first runs, the borders are the first palette's lavender and pink.
 
 local home = os.getenv("HOME") or ""
 local matugen = home .. "/.config/hypr/matugen/hyprland.lua"
@@ -16,16 +16,10 @@ local palette = {
   on_tertiary = m_on_tertiary or "rgba(46263aff)",
 }
 
--- The cursor: GoogleDot-Black, which the hyprland module downloads into
--- ~/.local/share/icons. Until it is there, Adwaita.
-local cursor_theme = "Adwaita"
-local cursor_index = io.open(home .. "/.local/share/icons/GoogleDot-Black/index.theme", "r")
-if cursor_index then
-  cursor_index:close()
-  cursor_theme = "GoogleDot-Black"
-end
-hl.env("XCURSOR_THEME", cursor_theme)
-hl.env("HYPRCURSOR_THEME", cursor_theme)
+-- The cursor theme: Adwaita (adwaita-cursors), used wherever demiarch-cursor is not drawing
+-- the pointer.
+hl.env("XCURSOR_THEME", "Adwaita")
+hl.env("HYPRCURSOR_THEME", "Adwaita")
 hl.env("XCURSOR_SIZE", "24")
 hl.env("HYPRCURSOR_SIZE", "24")
 
@@ -61,7 +55,7 @@ hl.config({
       passes = 2,
       vibrancy = 0.17,
     },
-    -- Wobbly windows, as PSY set them up on berition (Hyprland 0.57 and newer). Only floating
+    -- Wobbly windows, with the chosen settings (Hyprland 0.57 and newer). Only floating
     -- windows wobble: rules.lua turns it off for tiled ones.
     wobble = { enabled = true, intensity = 0.8, stiffness = 300, damping = 30, mesh = 20 },
   },
@@ -81,9 +75,16 @@ hl.config({
   },
 
   misc = {
+    -- No built-in wallpaper, logo or splash before the wallpaper (swaybg/mpvpaper) is up
+    -- (#391).
+    -- force_default_wallpaper only picks which built-in wallpaper; disable_hyprland_logo is
+    -- what stops Hyprland from drawing one, and then the background is background_color.
     force_default_wallpaper = 0,
-    disable_hyprland_logo = false,
+    disable_hyprland_logo = true,
     disable_splash_rendering = true,
+    -- Dark surface color of the default palette (#131318), as a color string: Hyprland's Lua
+    -- config only takes colors as strings such as "rgba(RRGGBBAA)".
+    background_color = "rgba(131318ff)",
     -- If the lock screen ever crashes, a new hyprlock can take the lock over again
     -- (from a TTY: hyprctl --instance 0 dispatch 'hl.dsp.exec_cmd("hyprlock")') instead of a
     -- dead session.
@@ -105,7 +106,7 @@ hl.curve("easy", { type = "spring", mass = 1, stiffness = 238.1191, damping = 24
 
 hl.animation({ leaf = "global", enabled = true, speed = 10, bezier = "default" })
 hl.animation({ leaf = "border", enabled = true, speed = 5.39, bezier = "easeOutQuint" })
-hl.animation({ leaf = "borderangle", enabled = true, speed = 1, bezier = "loop" })
+hl.animation({ leaf = "borderangle", enabled = true, speed = 33, bezier = "loop", style = "loop" })
 hl.animation({ leaf = "windows", enabled = true, speed = 4.79, spring = "easy" })
 hl.animation({ leaf = "windowsIn", enabled = true, speed = 4.1, spring = "easy", style = "popin 87%" })
 hl.animation({ leaf = "windowsOut", enabled = true, speed = 1.49, bezier = "linear", style = "popin 87%" })

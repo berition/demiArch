@@ -163,6 +163,189 @@ class TestFunnelMath(unittest.TestCase):
         self.assertEqual(len(set(widths.values())), len(ml.VALID_STYLES))
 
 
+    def test_default_slices_is_48(self):
+        self.assertEqual(ml.DEFAULT_CONFIG["slices"], 48)
+        frame = ml.compute_funnel_frame(self.src, self.bottom_pill, 0.5, edge="bottom")
+        self.assertEqual(len(frame["slices"]), 48)
+
+    def test_two_phase_pinch_then_pour(self):
+        self.assertEqual(ml.funnel_phases(0.0), (0.0, 0.0))
+        self.assertEqual(ml.funnel_phases(1.0), (1.0, 1.0))
+        pinch, pour = ml.funnel_phases(ml.POUR_START)
+        self.assertGreater(pinch, 0.0)
+        self.assertEqual(pour, 0.0)
+        pinch, pour = ml.funnel_phases(ml.PINCH_END)
+        self.assertAlmostEqual(pinch, 1.0)
+        self.assertLess(pour, 0.5)
+        # Each phase applies the configured curve exactly once.
+        for curve in ml.VALID_CURVES:
+            t = 0.2
+            pinch, pour = ml.funnel_phases(t, curve)
+            self.assertAlmostEqual(pinch, ml.ease(t / ml.PINCH_END, curve))
+            self.assertAlmostEqual(pour, ml.ease((t - ml.POUR_START) / (1.0 - ml.POUR_START), curve))
+            prev = (0.0, 0.0)
+            for step in range(101):
+                cur = ml.funnel_phases(step / 100.0, curve)
+                self.assertGreaterEqual(cur[0], prev[0] - 1e-9)
+                self.assertGreaterEqual(cur[1], prev[1] - 1e-9)
+                prev = cur
+
+    @staticmethod
+    def _bbox(frame):
+        d = [s["dst"] for s in frame["slices"]]
+        x0 = min(v[0] for v in d)
+        y0 = min(v[1] for v in d)
+        x1 = max(v[0] + v[2] for v in d)
+        y1 = max(v[1] + v[3] for v in d)
+        return (x0, y0, x1 - x0, y1 - y0)
+
+    def _assert_rect(self, got, want):
+        for g, w in zip(got, (want.x, want.y, want.w, want.h)):
+            self.assertAlmostEqual(g, w, places=6)
+
+    def test_geometry_all_edges_and_directions(self):
+        import math
+
+        cases = (("bottom", self.bottom_pill), ("top", self.top_pill),
+                 ("left", self.left_pill), ("right", self.right_pill))
+        for edge, pill in cases:
+            axis = 1 if edge in ("top", "bottom") else 0
+            for direction in ("minimize", "restore"):
+                for t in (0.0, 0.25, 0.5, 0.75, 1.0):
+                    frame = ml.compute_funnel_frame(self.src, pill, t, direction=direction, edge=edge)
+                    prev = None
+                    for sl in frame["slices"]:
+                        dst = sl["dst"]
+                        self.assertTrue(all(math.isfinite(v) for v in dst + tuple(sl["src"])))
+                        self.assertGreaterEqual(dst[2], 0.0)
+                        self.assertGreaterEqual(dst[3], 0.0)
+                        if prev is not None:
+                            # Strips stay in order and contiguous, never inverted.
+                            self.assertAlmostEqual(prev[axis] + prev[axis + 2], dst[axis], places=6)
+                        prev = dst
+                    timeline = t if direction == "minimize" else 1.0 - t
+                    if timeline == 0.0:
+                        self._assert_rect(self._bbox(frame), self.src)
+                    elif timeline == 1.0:
+                        self._assert_rect(self._bbox(frame), pill)
+
+    def test_dock_edge_stays_anchored_after_pinch(self):
+        cases = (("bottom", self.bottom_pill), ("top", self.top_pill),
+                 ("left", self.left_pill), ("right", self.right_pill))
+        for edge, pill in cases:
+            for step in range(int(ml.PINCH_END * 100) + 1, 101):
+                x, y, w, h = self._bbox(ml.compute_funnel_frame(self.src, pill, step / 100.0, edge=edge))
+                near = {"bottom": (y + h, pill.bottom), "top": (y, pill.y),
+                        "left": (x, pill.x), "right": (x + w, pill.right)}[edge]
+                self.assertAlmostEqual(near[0], near[1], places=6, msg=f"{edge} {step}")
+
+    def test_restore_mirrors_minimize_geometry(self):
+        for t in (0.1, 0.3, 0.6, 0.9):
+            a = ml.compute_funnel_frame(self.src, self.bottom_pill, t, direction="minimize", edge="bottom")
+            b = ml.compute_funnel_frame(self.src, self.bottom_pill, 1.0 - t, direction="restore", edge="bottom")
+            for sa, sb in zip(a["slices"], b["slices"]):
+                for va, vb in zip(sa["dst"], sb["dst"]):
+                    self.assertAlmostEqual(va, vb, places=6)
+            self.assertAlmostEqual(a["alpha"], b["alpha"], places=3)
+
+    def test_overlapping_target_still_collapses(self):
+        pill = ml.Rect(300, 50, 100, 40)
+        frame = ml.compute_funnel_frame(self.src, pill, 1.0, edge="bottom")
+        self._assert_rect(self._bbox(frame), pill)
+
+
+class TestCornerMask(unittest.TestCase):
+    def test_borders_default_on(self):
+        self.assertTrue(ml.DEFAULT_CONFIG["borders"])
+        self.assertEqual(ml.CONFIG_SCHEMA["borders"][0], "bool")
+
+    def test_outline_cuts_corners(self):
+        pts = ml.corner_mask_outline(200, 100, 20)
+        self.assertTrue(all(-1e-9 <= x <= 200 + 1e-9 and -1e-9 <= y <= 100 + 1e-9 for x, y in pts))
+        self.assertNotIn((0.0, 0.0), pts)
+        # The diagonal point of a circular corner lies on the circle.
+        diag = min(pts, key=lambda p: abs((200 - p[0]) - p[1]) + (0 if p[0] > 100 and p[1] < 50 else 1e9))
+        self.assertAlmostEqual(200 - diag[0], 20 - 20 / 2 ** 0.5, delta=0.5)
+
+    def test_superellipse_power_fills_corner_more(self):
+        def diag(power):
+            pts = ml.corner_mask_outline(200, 200, 40, power)
+            return min(abs(p[0]) + abs(p[1]) for p in pts)
+        self.assertLess(diag(10.0), diag(2.0))
+
+    def test_clipped_side_is_not_rounded_at_the_cut(self):
+        pts = ml.corner_mask_outline(200, 100, 20, 2.0, (30, 0, 0, 0))
+        self.assertAlmostEqual(min(p[0] for p in pts), -30.0)
+
+    def test_square_outline_without_radius(self):
+        self.assertEqual(len(ml.corner_mask_outline(10, 10, 0)), 4)
+
+    def test_mask_is_baked_into_argb_surface(self):
+        import types
+
+        calls = []
+
+        class Surface:
+            def __init__(self, fmt=None, w=400, h=200):
+                self.fmt, self.w, self.h = fmt, w, h
+            def get_width(self):
+                return self.w
+            def get_height(self):
+                return self.h
+            def flush(self):
+                calls.append("flush")
+
+        class Ctx:
+            def __init__(self, s):
+                self.pts = []
+            def move_to(self, x, y):
+                self.pts.append((x, y))
+            def line_to(self, x, y):
+                self.pts.append((x, y))
+            def close_path(self):
+                calls.append(("path", list(self.pts)))
+            def set_source_surface(self, s, x, y):
+                calls.append(("source", s))
+            def fill(self):
+                calls.append("fill")
+
+        fake = types.SimpleNamespace(ImageSurface=Surface, Context=Ctx, FORMAT_ARGB32="argb")
+        src = Surface()
+        self.assertIs(ml.mask_rounded_surface(fake, src, 0), src)
+        out = ml.mask_rounded_surface(fake, src, 10, 2.0, (0, 0, 0, 0), (2.0, 2.0))
+        self.assertEqual((out.fmt, out.w, out.h), ("argb", 400, 200))
+        path = calls[0][1]
+        # The radius is scaled from logical to surface pixels.
+        self.assertAlmostEqual(path[0][0], 380.0)
+        self.assertEqual(calls[1], ("source", src))
+        self.assertEqual(calls[2:], ["fill", "flush"])
+
+    def test_resolve_corner_mask(self):
+        parser = ml.build_parser()
+        cfg = dict(ml.DEFAULT_CONFIG)
+        args = parser.parse_args(["animate", "minimize", "0xa"])
+        self.assertIsNone(ml.resolve_corner_mask(cfg, args))
+        args = parser.parse_args(["animate", "minimize", "0xa", "--outer-rounding", "38",
+                                  "--rounding-power", "10", "--corner-clip", "4,0,0,2"])
+        mask = ml.resolve_corner_mask(cfg, args)
+        self.assertEqual(mask["outer_rounding"], 38.0)
+        self.assertEqual(mask["rounding_power"], 10.0)
+        self.assertEqual(mask["clip"], (4.0, 0.0, 0.0, 2.0))
+        cfg["borders"] = False
+        self.assertIsNone(ml.resolve_corner_mask(cfg, args))
+        with self.assertRaises(ValueError):
+            ml.parse_insets("1,2,3")
+        with self.assertRaises(ValueError):
+            ml.parse_insets("-1,0,0,0")
+
+    def test_overlay_applies_corner_mask(self):
+        with open(MAGIC_LAMP_PATH, encoding="utf-8") as fh:
+            src = fh.read()
+        body = src[src.index("def _play_gtk_overlay("):src.index("def on_draw(")]
+        self.assertIn("surface = mask_rounded_surface(", body)
+        self.assertIn("corner_mask=corner_mask", src[src.index("def cmd_animate("):])
+
+
 class TestGeometryAndCli(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -324,15 +507,15 @@ class TestGeometryAndCli(unittest.TestCase):
         r = self._run_cli("status", "--json")
         self.assertEqual(r.returncode, 0, r.stderr)
         st = json.loads(r.stdout)
-        # Disabled by default since v0.1.24.
-        self.assertFalse(ml.DEFAULT_CONFIG["enabled"])
-        self.assertFalse(st["enabled"])
-        self.assertEqual(st["duration_ms"], 260)
+        # Enabled by default again after v0.1.24 (#315).
+        self.assertTrue(ml.DEFAULT_CONFIG["enabled"])
+        self.assertTrue(st["enabled"])
+        self.assertEqual(st["duration_ms"], 1000)
         self.assertFalse(st["geometry_available"])
 
         r_plain = self._run_cli("status")
         self.assertEqual(r_plain.returncode, 0)
-        self.assertIn("magic-lamp: disabled", r_plain.stdout)
+        self.assertIn("magic-lamp: enabled", r_plain.stdout)
 
         self.assertEqual(self._run_cli("enable").returncode, 0)
         self.assertTrue(json.loads(self._run_cli("config", "--json").stdout)["enabled"])
@@ -358,8 +541,8 @@ class TestGeometryAndCli(unittest.TestCase):
 
         self.assertEqual(self._run_cli("reset").returncode, 0)
         reset_cfg = json.loads(self._run_cli("config", "--json").stdout)
-        self.assertEqual(reset_cfg["duration_ms"], 260)
-        self.assertFalse(reset_cfg["enabled"])
+        self.assertEqual(reset_cfg["duration_ms"], 1000)
+        self.assertTrue(reset_cfg["enabled"])
 
     def test_cli_animate_dry_run_with_geometry_and_fallback(self):
         self._write_geometry(
@@ -371,15 +554,14 @@ class TestGeometryAndCli(unittest.TestCase):
                 "workspaces": {},
             }
         )
-        # Off by default: a dry run reports disabled until the animation is opted into.
+        # Enabled by default again after v0.1.24 (#315): a dry run plans the animation.
         r_default = self._run_cli(
             "animate", "minimize", "0x1234",
             "--source", "100,100,800,600",
             "--dry-run", "--json",
         )
         self.assertEqual(r_default.returncode, 0, r_default.stderr)
-        self.assertEqual(json.loads(r_default.stdout)["reason"], "disabled")
-        self.assertEqual(self._run_cli("enable").returncode, 0)
+        self.assertTrue(json.loads(r_default.stdout)["ok"])
 
         r = self._run_cli(
             "animate", "minimize", "0x1234",
@@ -589,13 +771,13 @@ class TestMinimizeShIntegration(unittest.TestCase):
         self.assertEqual(r2.returncode, 0)
         self.assertNotIn("demiarch-minimized", self._tags())
 
-    def test_default_minimize_and_restore_do_not_spawn_magic_lamp(self):
+    def test_default_minimize_and_restore_spawn_magic_lamp(self):
         self.env.pop("DEMIARCH_MAGIC_LAMP", None)
         self._minimize_and_restore()
-        self.assertEqual(self._lamp_events(), [])
-        r3 = subprocess.run([MINIMIZE_SH_PATH, "clear-all"], env=self.env, check=False)
-        self.assertEqual(r3.returncode, 0)
-        self.assertEqual(self._lamp_events(), [])
+        ev = self._lamp_events()
+        self.assertTrue(any(e.startswith("LAMP:capture 0xa") for e in ev), ev)
+        self.assertTrue(any(e.startswith("LAMP:animate minimize 0xa") for e in ev), ev)
+        self.assertTrue(any(e.startswith("LAMP:animate restore 0xa") for e in ev), ev)
 
     def test_config_enabled_false_does_not_spawn_magic_lamp(self):
         self.env.pop("DEMIARCH_MAGIC_LAMP", None)
@@ -603,11 +785,12 @@ class TestMinimizeShIntegration(unittest.TestCase):
         self._minimize_and_restore()
         self.assertEqual(self._lamp_events(), [])
 
-    def test_config_without_enabled_key_does_not_spawn_magic_lamp(self):
+    def test_config_without_enabled_key_spawns_magic_lamp(self):
         self.env.pop("DEMIARCH_MAGIC_LAMP", None)
         self._write_config({"duration_ms": 200})
         self._minimize_and_restore()
-        self.assertEqual(self._lamp_events(), [])
+        ev = self._lamp_events()
+        self.assertTrue(any(e.startswith("LAMP:capture 0xa") for e in ev), ev)
 
     def test_env_opt_in_invokes_magic_lamp(self):
         self.env["DEMIARCH_MAGIC_LAMP"] = "1"
@@ -653,8 +836,9 @@ class TestMinimizeShIntegration(unittest.TestCase):
         cap_idx = next(i for i, e in enumerate(ev) if e.startswith("LAMP:capture 0xa --rect 120,80,900,600"))
         tag_idx = next(i for i, e in enumerate(ev) if "+demiarch-minimized" in e)
         anim_idx = next(i for i, e in enumerate(ev) if "LAMP:animate minimize 0xa --source 120,80,900,600 --workspace 1" in e)
-        self.assertLess(cap_idx, tag_idx)
-        self.assertLess(tag_idx, anim_idx)
+        # The overlay starts before the window is hidden so its first frame covers it (#315).
+        self.assertLess(cap_idx, anim_idx)
+        self.assertLess(anim_idx, tag_idx)
 
         r2 = subprocess.run([MINIMIZE_SH_PATH, "restore", "0xa"], env=self.env, check=False)
         self.assertEqual(r2.returncode, 0)
@@ -685,6 +869,7 @@ class TestMinimizeShIntegration(unittest.TestCase):
             fh.write(
                 "#!/usr/bin/env bash\n"
                 "echo \"TIMEOUT:$*\" >> \"$TIMEOUT_LOG\"\n"
+                "if [[ ${1:-} == -k ]]; then shift 2; fi\n"
                 "shift\n"
                 "exec \"$@\"\n"
             )
@@ -700,9 +885,14 @@ class TestMinimizeShIntegration(unittest.TestCase):
         self.assertEqual(r2.returncode, 0)
         with open(timeout_log, encoding="utf-8") as fh:
             logged = fh.read()
-        self.assertIn("TIMEOUT:3 ", logged)
-        self.assertIn("animate restore 0xa", logged)
-        self.assertNotIn("animate minimize", logged)
+        # The restore overlay runs in the background and may hold its final frame for up to
+        # 1 s after an animation of up to 1.2 s, so its limit is 8 s (#315, #481).
+        restore_lines = [ln for ln in logged.splitlines() if "animate restore 0xa" in ln]
+        minimize_lines = [ln for ln in logged.splitlines() if "animate minimize 0xa" in ln]
+        self.assertTrue(restore_lines and restore_lines[0].startswith("TIMEOUT:-k 0.5 8 "), logged)
+        # Capture and the minimize overlay are bounded too (#315, #481).
+        self.assertIn("TIMEOUT:-k 0.5 2.5 ", logged)
+        self.assertTrue(minimize_lines and minimize_lines[0].startswith("TIMEOUT:-k 0.5 6 "), logged)
         with open(os.path.join(self.mock_dir, "clients.json"), encoding="utf-8") as fh:
             cl = json.load(fh)
         self.assertNotIn("demiarch-minimized", cl[0]["tags"])
@@ -941,7 +1131,98 @@ class TestCaptureFixes(unittest.TestCase):
 
 
 
+class TestOverlayPacingAndBackground(unittest.TestCase):
+    """#481: frame-clock pacing and a transparent overlay window."""
+
+    def test_default_duration_is_1000(self):
+        self.assertEqual(ml.DEFAULT_CONFIG["duration_ms"], 1000)
+        self.assertEqual(ml.DEFAULT_CONFIG["curve"], "ease_in_out_cubic")
+
+    def test_frame_clock_time_and_fallback(self):
+        import types
+
+        clock = types.SimpleNamespace(get_frame_time=lambda: 2_500_000)
+        self.assertEqual(ml.frame_clock_seconds(clock), 2.5)
+        for missing in (None, object(), types.SimpleNamespace(get_frame_time=lambda: 0)):
+            before = time.monotonic()
+            now = ml.frame_clock_seconds(missing)
+            self.assertTrue(before <= now <= time.monotonic())
+
+    def test_start_frame_clock_hands_over_the_clock(self):
+        import types
+
+        callbacks = []
+        win = types.SimpleNamespace(add_tick_callback=callbacks.append)
+        holder = [None]
+        seen = []
+        self.assertTrue(ml.start_frame_clock(win, lambda: seen.append(holder[0]) or True, holder))
+        clock = object()
+        self.assertTrue(callbacks[0](win, clock))
+        self.assertEqual(seen, [clock])
+
+        self.assertFalse(ml.start_frame_clock(object(), lambda: True))
+
+        def refuse(_cb):
+            raise RuntimeError("no frame clock")
+
+        self.assertFalse(ml.start_frame_clock(types.SimpleNamespace(add_tick_callback=refuse), lambda: True))
+
+    def test_overlay_uses_frame_clock_before_timer(self):
+        with open(MAGIC_LAMP_PATH, encoding="utf-8") as fh:
+            src = fh.read()
+        self.assertIn("if not start_frame_clock(win, on_tick, frame_clock_holder):\n"
+                      "            GLib.timeout_add(interval_ms, on_tick)", src)
+        tick = src[src.index("def on_tick():"):src.index("def finish_after_final():")]
+        self.assertIn("frame_clock_seconds(frame_clock_holder[0])", tick)
+
+    def test_overlay_window_is_transparent_before_mapping(self):
+        import types
+
+        css = ml.OVERLAY_TRANSPARENT_CSS.decode()
+        self.assertIn("window, window.background { background: transparent; background-color: transparent; "
+                      "background-image: none; box-shadow: none; }", css)
+
+        loaded, applied = [], []
+
+        class Provider:
+            def load_from_data(self, data):
+                loaded.append(data)
+
+        gtk = types.SimpleNamespace(
+            CssProvider=Provider,
+            STYLE_PROVIDER_PRIORITY_APPLICATION=600,
+            StyleContext=types.SimpleNamespace(add_provider_for_screen=lambda *args: applied.append("screen")),
+            StateFlags=types.SimpleNamespace(NORMAL=0),
+        )
+        win = types.SimpleNamespace(get_style_context=lambda: types.SimpleNamespace(
+            add_provider=lambda *args: applied.append("window")))
+        ml.apply_transparent_background(gtk, types.SimpleNamespace(), object(), win)
+        self.assertEqual(loaded, [ml.OVERLAY_TRANSPARENT_CSS])
+        self.assertEqual(applied, ["screen", "window"])
+
+        with open(MAGIC_LAMP_PATH, encoding="utf-8") as fh:
+            src = fh.read()
+        body = src[src.index("def _play_gtk_overlay("):]
+        self.assertLess(body.index("apply_transparent_background(Gtk, Gdk, screen, win)"),
+                        body.index("win.show_all()"))
+
+
 class TestWiringAndDocs(unittest.TestCase):
+    def test_docs_cover_481_followup(self):
+        with open(DOCS_PATH, encoding="utf-8") as fh:
+            docs = fh.read()
+        self.assertIn('"duration_ms": 1000', docs)
+        self.assertNotIn("260", docs)
+        self.assertIn("demiarch-minimize", docs)
+        self.assertIn("xdg_toplevel.set_minimized", docs)
+
+    def test_docs_cover_495_polish(self):
+        with open(DOCS_PATH, encoding="utf-8") as fh:
+            docs = fh.read()
+        for needle in ('"slices": 48', '"borders": true', "--hold-settle-ms", "120 ms",
+                       "borders-plus-plus", "hyprbars", "pinch"):
+            self.assertIn(needle, docs)
+
     def test_profiles_link_magic_lamp(self):
         for prof in (FLOATING_PROFILE, TILING_PROFILE):
             with open(prof, encoding="utf-8") as fh:
@@ -955,12 +1236,15 @@ class TestWiringAndDocs(unittest.TestCase):
         self.assertIn('namespace = "^demiarch-magic-lamp$"', text)
         self.assertIn("no_anim = true", text)
 
-    def test_docs_note_disabled_by_default(self):
+    def test_docs_note_enabled_by_default_after_release(self):
         with open(DOCS_PATH, encoding="utf-8") as fh:
             docs = fh.read()
-        self.assertIn("Disabled by default in v0.1.24", docs)
-        self.assertIn("DEMIARCH_MAGIC_LAMP=1", docs)
-        self.assertIn('"enabled": true', docs)
+        self.assertNotIn("Disabled by default in v0.1.24", docs)
+        self.assertIn("enabled by default again after v0.1.24", docs)
+        self.assertIn("DEMIARCH_MAGIC_LAMP=0", docs)
+        self.assertIn("DEMIARCH_MAGIC_LAMP_DISABLE=1", docs)
+        self.assertIn('"enabled": false', docs)
+        self.assertIn("no_anim", docs)
 
     def test_docs_exist_and_linked(self):
         self.assertTrue(os.path.isfile(DOCS_PATH))

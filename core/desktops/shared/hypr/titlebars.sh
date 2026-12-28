@@ -18,13 +18,9 @@ menu_py=$here/demiarch_menu.py
 config_dir=${XDG_CONFIG_HOME:-$HOME/.config}/demiarch
 config_file=$config_dir/hyprbars
 
-run_menu() {
-  if [[ -n ${DEMIARCH_MENU_BIN:-} ]]; then
-    "$DEMIARCH_MENU_BIN" "$@"
-  else
-    python3 "$menu_py" "$@"
-  fi
-}
+# shellcheck source-path=SCRIPTDIR
+# shellcheck source=menu-helper.sh
+. "$here/menu-helper.sh"
 
 notify() { command -v notify-send >/dev/null && notify-send -a demiArch "Title bars" "$1" 2>/dev/null; return 0; }
 

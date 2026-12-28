@@ -1,0 +1,4259 @@
+{
+  "hyprland_version": "0.57.2",
+  "option_count": 405,
+  "categories": [
+    "general",
+    "decoration",
+    "animations",
+    "input",
+    "gestures",
+    "group",
+    "misc",
+    "layers",
+    "binds",
+    "xwayland",
+    "opengl",
+    "render",
+    "cursor",
+    "ecosystem",
+    "debug",
+    "layout",
+    "dwindle",
+    "master",
+    "scrolling",
+    "experimental",
+    "input-capture",
+    "quirks"
+  ],
+  "options": [
+    {
+      "key": "general:border_size",
+      "category": "general",
+      "subsection": "",
+      "label": "Border Size",
+      "type": "int",
+      "default": 1,
+      "description": "size of the border around windows",
+      "min": 0,
+      "max": 20
+    },
+    {
+      "key": "general:gaps_in",
+      "category": "general",
+      "subsection": "",
+      "label": "Gaps In",
+      "type": "css_gap",
+      "default": 5,
+      "description": "gaps between windows"
+    },
+    {
+      "key": "general:gaps_out",
+      "category": "general",
+      "subsection": "",
+      "label": "Gaps Out",
+      "type": "css_gap",
+      "default": 20,
+      "description": "gaps between windows and monitor edges"
+    },
+    {
+      "key": "general:float_gaps",
+      "category": "general",
+      "subsection": "",
+      "label": "Float Gaps",
+      "type": "css_gap",
+      "default": 0,
+      "description": "gaps between windows and monitor edges for floating windows"
+    },
+    {
+      "key": "general:gaps_workspaces",
+      "category": "general",
+      "subsection": "",
+      "label": "Gaps Workspaces",
+      "type": "int",
+      "default": 0,
+      "description": "gaps between workspaces. Stacks with gaps_out.",
+      "min": 0,
+      "max": 100
+    },
+    {
+      "key": "general:col.inactive_border",
+      "category": "general",
+      "subsection": "",
+      "label": "Color: Inactive Border",
+      "type": "gradient",
+      "default": "rgba(444444ff)",
+      "description": "border color for inactive windows"
+    },
+    {
+      "key": "general:col.active_border",
+      "category": "general",
+      "subsection": "",
+      "label": "Color: Active Border",
+      "type": "gradient",
+      "default": "rgba(ffffffff)",
+      "description": "border color for the active window"
+    },
+    {
+      "key": "general:col.nogroup_border",
+      "category": "general",
+      "subsection": "",
+      "label": "Color: Nogroup Border",
+      "type": "gradient",
+      "default": "rgba(ffaaffff)",
+      "description": "inactive border color for window that cannot be added to a group"
+    },
+    {
+      "key": "general:col.nogroup_border_active",
+      "category": "general",
+      "subsection": "",
+      "label": "Color: Nogroup Border Active",
+      "type": "gradient",
+      "default": "rgba(ff00ffff)",
+      "description": "active border color for window that cannot be added to a group"
+    },
+    {
+      "key": "general:layout",
+      "category": "general",
+      "subsection": "",
+      "label": "Layout",
+      "type": "string",
+      "default": "dwindle",
+      "description": "which layout to use. [dwindle/master/scrolling/monocle/lua:<name>]"
+    },
+    {
+      "key": "general:no_focus_fallback",
+      "category": "general",
+      "subsection": "",
+      "label": "No Focus Fallback",
+      "type": "bool",
+      "default": false,
+      "description": "if true, will not fall back to the next available window when moving focus in a direction where no window was found"
+    },
+    {
+      "key": "general:resize_on_border",
+      "category": "general",
+      "subsection": "",
+      "label": "Resize On Border",
+      "type": "bool",
+      "default": false,
+      "description": "enables resizing windows by clicking and dragging on borders and gaps"
+    },
+    {
+      "key": "general:extend_border_grab_area",
+      "category": "general",
+      "subsection": "",
+      "label": "Extend Border Grab Area",
+      "type": "int",
+      "default": 15,
+      "description": "extends the area around the border where you can click and drag on, only used when general:resize_on_border is on.",
+      "min": 0,
+      "max": 100
+    },
+    {
+      "key": "general:hover_icon_on_border",
+      "category": "general",
+      "subsection": "",
+      "label": "Hover Icon On Border",
+      "type": "bool",
+      "default": true,
+      "description": "show a cursor icon when hovering over borders, only used when general:resize_on_border is on."
+    },
+    {
+      "key": "general:allow_tearing",
+      "category": "general",
+      "subsection": "",
+      "label": "Allow Tearing",
+      "type": "bool",
+      "default": false,
+      "description": "master switch for allowing tearing to occur."
+    },
+    {
+      "key": "general:resize_corner",
+      "category": "general",
+      "subsection": "",
+      "label": "Resize Corner",
+      "type": "int",
+      "default": 0,
+      "description": "force floating windows to use a specific corner when being resized (1-4 going clockwise from top left, 0 to disable)",
+      "min": 0,
+      "max": 4,
+      "map": {
+        "disable": 0,
+        "top_left": 1,
+        "top_right": 2,
+        "bottom_right": 3,
+        "bottom_left": 4
+      }
+    },
+    {
+      "key": "general:snap:enabled",
+      "category": "general",
+      "subsection": "snap",
+      "label": "Enabled",
+      "type": "bool",
+      "default": false,
+      "description": "enable snapping for floating windows"
+    },
+    {
+      "key": "general:snap:window_gap",
+      "category": "general",
+      "subsection": "snap",
+      "label": "Window Gap",
+      "type": "int",
+      "default": 10,
+      "description": "minimum gap in pixels between windows before snapping",
+      "min": 0,
+      "max": 100
+    },
+    {
+      "key": "general:snap:monitor_gap",
+      "category": "general",
+      "subsection": "snap",
+      "label": "Monitor Gap",
+      "type": "int",
+      "default": 10,
+      "description": "minimum gap in pixels between window and monitor edges before snapping",
+      "min": 0,
+      "max": 100
+    },
+    {
+      "key": "general:snap:border_overlap",
+      "category": "general",
+      "subsection": "snap",
+      "label": "Border Overlap",
+      "type": "bool",
+      "default": false,
+      "description": "if true, windows snap such that only one border's worth of space is between them"
+    },
+    {
+      "key": "general:snap:respect_gaps",
+      "category": "general",
+      "subsection": "snap",
+      "label": "Respect Gaps",
+      "type": "bool",
+      "default": false,
+      "description": "if true, snapping will respect gaps between windows"
+    },
+    {
+      "key": "general:modal_parent_blocking",
+      "category": "general",
+      "subsection": "",
+      "label": "Modal Parent Blocking",
+      "type": "bool",
+      "default": true,
+      "description": "if true, parent windows of modals will not be interactive."
+    },
+    {
+      "key": "general:locale",
+      "category": "general",
+      "subsection": "",
+      "label": "Locale",
+      "type": "string",
+      "default": "",
+      "description": "overrides the system locale"
+    },
+    {
+      "key": "decoration:rounding",
+      "category": "decoration",
+      "subsection": "",
+      "label": "Rounding",
+      "type": "int",
+      "default": 0,
+      "description": "rounded corners' radius (in layout px)",
+      "min": 0,
+      "max": 100
+    },
+    {
+      "key": "decoration:rounding_power",
+      "category": "decoration",
+      "subsection": "",
+      "label": "Rounding Power",
+      "type": "float",
+      "default": 2,
+      "description": "rounding power of corners (2 is a circle)",
+      "min": 1,
+      "max": 10
+    },
+    {
+      "key": "decoration:active_opacity",
+      "category": "decoration",
+      "subsection": "",
+      "label": "Active Opacity",
+      "type": "float",
+      "default": 1,
+      "description": "opacity of active windows.",
+      "min": 0,
+      "max": 1
+    },
+    {
+      "key": "decoration:inactive_opacity",
+      "category": "decoration",
+      "subsection": "",
+      "label": "Inactive Opacity",
+      "type": "float",
+      "default": 1,
+      "description": "opacity of inactive windows.",
+      "min": 0,
+      "max": 1
+    },
+    {
+      "key": "decoration:fullscreen_opacity",
+      "category": "decoration",
+      "subsection": "",
+      "label": "Fullscreen Opacity",
+      "type": "float",
+      "default": 1,
+      "description": "opacity of fullscreen windows.",
+      "min": 0,
+      "max": 1
+    },
+    {
+      "key": "decoration:shadow:enabled",
+      "category": "decoration",
+      "subsection": "shadow",
+      "label": "Enabled",
+      "type": "bool",
+      "default": true,
+      "description": "enable drop shadows on windows"
+    },
+    {
+      "key": "decoration:shadow:range",
+      "category": "decoration",
+      "subsection": "shadow",
+      "label": "Range",
+      "type": "int",
+      "default": 4,
+      "description": "Shadow range (size) in layout px",
+      "min": 0,
+      "max": 100
+    },
+    {
+      "key": "decoration:shadow:render_power",
+      "category": "decoration",
+      "subsection": "shadow",
+      "label": "Render Power",
+      "type": "int",
+      "default": 3,
+      "description": "in what power to render the falloff (more power, the faster the falloff)",
+      "min": 1,
+      "max": 4
+    },
+    {
+      "key": "decoration:shadow:sharp",
+      "category": "decoration",
+      "subsection": "shadow",
+      "label": "Sharp",
+      "type": "bool",
+      "default": false,
+      "description": "whether the shadow should be sharp or not."
+    },
+    {
+      "key": "decoration:shadow:color",
+      "category": "decoration",
+      "subsection": "shadow",
+      "label": "Color",
+      "type": "gradient",
+      "default": "rgba(1a1a1aee)",
+      "description": "shadow's color. Alpha dictates shadow's opacity."
+    },
+    {
+      "key": "decoration:shadow:color_inactive",
+      "category": "decoration",
+      "subsection": "shadow",
+      "label": "Color Inactive",
+      "type": "gradient",
+      "default": "",
+      "description": "inactive shadow color. (if not set, will fall back to col.shadow)"
+    },
+    {
+      "key": "decoration:shadow:offset",
+      "category": "decoration",
+      "subsection": "shadow",
+      "label": "Offset",
+      "type": "vec2",
+      "default": [
+        0,
+        0
+      ],
+      "description": "shadow's rendering offset.",
+      "vec2_min": [
+        -250,
+        -250
+      ],
+      "vec2_max": [
+        250,
+        250
+      ]
+    },
+    {
+      "key": "decoration:shadow:scale",
+      "category": "decoration",
+      "subsection": "shadow",
+      "label": "Scale",
+      "type": "float",
+      "default": 1,
+      "description": "shadow's scale.",
+      "min": 0.01,
+      "max": 2
+    },
+    {
+      "key": "decoration:glow:enabled",
+      "category": "decoration",
+      "subsection": "glow",
+      "label": "Enabled",
+      "type": "bool",
+      "default": false,
+      "description": "enable inner glow on windows"
+    },
+    {
+      "key": "decoration:glow:range",
+      "category": "decoration",
+      "subsection": "glow",
+      "label": "Range",
+      "type": "int",
+      "default": 10,
+      "description": "glow range (size) in layout px",
+      "min": 0,
+      "max": 100
+    },
+    {
+      "key": "decoration:glow:render_power",
+      "category": "decoration",
+      "subsection": "glow",
+      "label": "Render Power",
+      "type": "int",
+      "default": 3,
+      "description": "in what power to render the falloff (more power, the faster the falloff)",
+      "min": 1,
+      "max": 4
+    },
+    {
+      "key": "decoration:glow:color",
+      "category": "decoration",
+      "subsection": "glow",
+      "label": "Color",
+      "type": "gradient",
+      "default": "rgba(33ccffee)",
+      "description": "glow's color. Alpha dictates glow's opacity."
+    },
+    {
+      "key": "decoration:glow:color_inactive",
+      "category": "decoration",
+      "subsection": "glow",
+      "label": "Color Inactive",
+      "type": "gradient",
+      "default": "",
+      "description": "inactive glow color. (if not set, will fall back to decoration:glow:color)"
+    },
+    {
+      "key": "decoration:dim_modal",
+      "category": "decoration",
+      "subsection": "",
+      "label": "Dim Modal",
+      "type": "bool",
+      "default": true,
+      "description": "enables dimming of parents of modal windows"
+    },
+    {
+      "key": "decoration:dim_inactive",
+      "category": "decoration",
+      "subsection": "",
+      "label": "Dim Inactive",
+      "type": "bool",
+      "default": false,
+      "description": "enables dimming of inactive windows"
+    },
+    {
+      "key": "decoration:dim_strength",
+      "category": "decoration",
+      "subsection": "",
+      "label": "Dim Strength",
+      "type": "float",
+      "default": 0.5,
+      "description": "how much inactive windows should be dimmed",
+      "min": 0,
+      "max": 1
+    },
+    {
+      "key": "decoration:dim_special",
+      "category": "decoration",
+      "subsection": "",
+      "label": "Dim Special",
+      "type": "float",
+      "default": 0.2,
+      "description": "how much to dim the rest of the screen by when a special workspace is open.",
+      "min": 0,
+      "max": 1
+    },
+    {
+      "key": "decoration:dim_around",
+      "category": "decoration",
+      "subsection": "",
+      "label": "Dim Around",
+      "type": "float",
+      "default": 0.4,
+      "description": "how much the dimaround window rule should dim by.",
+      "min": 0,
+      "max": 1
+    },
+    {
+      "key": "decoration:screen_shader",
+      "category": "decoration",
+      "subsection": "",
+      "label": "Screen Shader",
+      "type": "string",
+      "default": "",
+      "description": "a path to a custom shader to be applied at the end of rendering."
+    },
+    {
+      "key": "decoration:border_part_of_window",
+      "category": "decoration",
+      "subsection": "",
+      "label": "Border Part Of Window",
+      "type": "bool",
+      "default": true,
+      "description": "whether the border should be treated as a part of the window."
+    },
+    {
+      "key": "decoration:blur:enabled",
+      "category": "decoration",
+      "subsection": "blur",
+      "label": "Enabled",
+      "type": "bool",
+      "default": true,
+      "description": "enable window background blur"
+    },
+    {
+      "key": "decoration:blur:variant",
+      "category": "decoration",
+      "subsection": "blur",
+      "label": "Variant",
+      "type": "int",
+      "default": 0,
+      "description": "set the blur variant. Blur variants enhance regular blur, but may increase GPU and CPU usage, significantly so if they are animated.",
+      "min": 0,
+      "max": 10,
+      "map": {
+        "kawase": 0,
+        "frost": 1,
+        "ripple": 2,
+        "drops": 3,
+        "water": 4,
+        "fluid_jar": 5,
+        "prism": 6,
+        "heat_shimmer": 7,
+        "acrylic": 8,
+        "aurora": 9,
+        "haze": 10
+      }
+    },
+    {
+      "key": "decoration:blur:size",
+      "category": "decoration",
+      "subsection": "blur",
+      "label": "Size",
+      "type": "int",
+      "default": 8,
+      "description": "blur size (distance)",
+      "min": 0,
+      "max": 100
+    },
+    {
+      "key": "decoration:blur:passes",
+      "category": "decoration",
+      "subsection": "blur",
+      "label": "Passes",
+      "type": "int",
+      "default": 1,
+      "description": "the amount of passes to perform",
+      "min": 0,
+      "max": 10
+    },
+    {
+      "key": "decoration:blur:ignore_opacity",
+      "category": "decoration",
+      "subsection": "blur",
+      "label": "Ignore Opacity",
+      "type": "bool",
+      "default": true,
+      "description": "make the blur layer ignore the opacity of the window"
+    },
+    {
+      "key": "decoration:blur:new_optimizations",
+      "category": "decoration",
+      "subsection": "blur",
+      "label": "New Optimizations",
+      "type": "bool",
+      "default": true,
+      "description": "whether to enable further optimizations to the blur."
+    },
+    {
+      "key": "decoration:blur:xray",
+      "category": "decoration",
+      "subsection": "blur",
+      "label": "Xray",
+      "type": "bool",
+      "default": false,
+      "description": "if enabled, floating windows will ignore tiled windows in their blur."
+    },
+    {
+      "key": "decoration:blur:proportional",
+      "category": "decoration",
+      "subsection": "blur",
+      "label": "Proportional",
+      "type": "bool",
+      "default": false,
+      "description": "if enabled, blur strength will be proportional to pixel opacity"
+    },
+    {
+      "key": "decoration:blur:noise",
+      "category": "decoration",
+      "subsection": "blur",
+      "label": "Noise",
+      "type": "float",
+      "default": 0.0117,
+      "description": "how much noise to apply.",
+      "min": 0,
+      "max": 1
+    },
+    {
+      "key": "decoration:blur:contrast",
+      "category": "decoration",
+      "subsection": "blur",
+      "label": "Contrast",
+      "type": "float",
+      "default": 0.8916,
+      "description": "contrast modulation for blur.",
+      "min": 0,
+      "max": 2
+    },
+    {
+      "key": "decoration:blur:brightness",
+      "category": "decoration",
+      "subsection": "blur",
+      "label": "Brightness",
+      "type": "float",
+      "default": 1,
+      "description": "brightness modulation for blur.",
+      "min": 0,
+      "max": 2
+    },
+    {
+      "key": "decoration:blur:vibrancy",
+      "category": "decoration",
+      "subsection": "blur",
+      "label": "Vibrancy",
+      "type": "float",
+      "default": 0.1696,
+      "description": "Increase saturation of blurred colors.",
+      "min": 0,
+      "max": 1
+    },
+    {
+      "key": "decoration:blur:vibrancy_darkness",
+      "category": "decoration",
+      "subsection": "blur",
+      "label": "Vibrancy Darkness",
+      "type": "float",
+      "default": 0,
+      "description": "How strong the effect of vibrancy is on dark areas.",
+      "min": 0,
+      "max": 1
+    },
+    {
+      "key": "decoration:blur:special",
+      "category": "decoration",
+      "subsection": "blur",
+      "label": "Special",
+      "type": "bool",
+      "default": false,
+      "description": "whether to blur behind the special workspace (note: expensive)"
+    },
+    {
+      "key": "decoration:blur:popups",
+      "category": "decoration",
+      "subsection": "blur",
+      "label": "Popups",
+      "type": "bool",
+      "default": false,
+      "description": "whether to blur popups (e.g. right-click menus)"
+    },
+    {
+      "key": "decoration:blur:popups_ignorealpha",
+      "category": "decoration",
+      "subsection": "blur",
+      "label": "Popups Ignorealpha",
+      "type": "float",
+      "default": 0.2,
+      "description": "works like ignorealpha in layer rules. If pixel opacity is below set value, will not blur.",
+      "min": 0,
+      "max": 1
+    },
+    {
+      "key": "decoration:blur:input_methods",
+      "category": "decoration",
+      "subsection": "blur",
+      "label": "Input Methods",
+      "type": "bool",
+      "default": false,
+      "description": "whether to blur input methods (e.g. fcitx5)"
+    },
+    {
+      "key": "decoration:blur:input_methods_ignorealpha",
+      "category": "decoration",
+      "subsection": "blur",
+      "label": "Input Methods Ignorealpha",
+      "type": "float",
+      "default": 0.2,
+      "description": "works like ignorealpha in layer rules. If pixel opacity is below set value, will not blur.",
+      "min": 0,
+      "max": 1
+    },
+    {
+      "key": "decoration:blur:glass:refraction",
+      "category": "decoration",
+      "subsection": "blur:glass",
+      "label": "Refraction",
+      "type": "float",
+      "default": 20,
+      "description": "maximum refraction displacement for glass blur types in pixels",
+      "min": 0,
+      "max": 20
+    },
+    {
+      "key": "decoration:blur:glass:size",
+      "category": "decoration",
+      "subsection": "blur:glass",
+      "label": "Size",
+      "type": "float",
+      "default": 40,
+      "description": "pattern size for glass blur types in pixels",
+      "min": 4,
+      "max": 512
+    },
+    {
+      "key": "decoration:blur:glass:roughness",
+      "category": "decoration",
+      "subsection": "blur:glass",
+      "label": "Roughness",
+      "type": "float",
+      "default": 1,
+      "description": "strength of the glass relief shading",
+      "min": 0,
+      "max": 1
+    },
+    {
+      "key": "decoration:blur:acrylic:refraction",
+      "category": "decoration",
+      "subsection": "blur:acrylic",
+      "label": "Refraction",
+      "type": "float",
+      "default": 24,
+      "description": "maximum acrylic lens displacement in pixels",
+      "min": 0,
+      "max": 48
+    },
+    {
+      "key": "decoration:blur:acrylic:bulb",
+      "category": "decoration",
+      "subsection": "blur:acrylic",
+      "label": "Bulb",
+      "type": "float",
+      "default": 48,
+      "description": "width of the curved acrylic edge in pixels",
+      "min": 4,
+      "max": 256
+    },
+    {
+      "key": "decoration:blur:acrylic:clarity",
+      "category": "decoration",
+      "subsection": "blur:acrylic",
+      "label": "Clarity",
+      "type": "float",
+      "default": 0.82,
+      "description": "amount of sharp backdrop transmitted through the acrylic surface",
+      "min": 0,
+      "max": 1
+    },
+    {
+      "key": "decoration:blur:acrylic:aberration",
+      "category": "decoration",
+      "subsection": "blur:acrylic",
+      "label": "Aberration",
+      "type": "float",
+      "default": 0.025,
+      "description": "relative chromatic separation in the acrylic lens",
+      "min": 0,
+      "max": 0.25
+    },
+    {
+      "key": "decoration:blur:acrylic:tint",
+      "category": "decoration",
+      "subsection": "blur:acrylic",
+      "label": "Tint",
+      "type": "color",
+      "default": "rgba(eef5ff14)",
+      "description": "acrylic tint color. Alpha controls optical absorption."
+    },
+    {
+      "key": "decoration:blur:drops:speed",
+      "category": "decoration",
+      "subsection": "blur:drops",
+      "label": "Speed",
+      "type": "float",
+      "default": 3,
+      "description": "animation speed for drops blur. 0 disables the animation. Enabling will significantly increase GPU usage.",
+      "min": 0,
+      "max": 10
+    },
+    {
+      "key": "decoration:blur:heat_shimmer:speed",
+      "category": "decoration",
+      "subsection": "blur:heat_shimmer",
+      "label": "Speed",
+      "type": "float",
+      "default": 1,
+      "description": "animation speed for heat shimmer blur. 0 disables the animation. Enabling will increase GPU usage.",
+      "min": 0,
+      "max": 10
+    },
+    {
+      "key": "decoration:blur:aurora:speed",
+      "category": "decoration",
+      "subsection": "blur:aurora",
+      "label": "Speed",
+      "type": "float",
+      "default": 1,
+      "description": "animation speed for aurora blur. 0 freezes the animation. Enabling will increase GPU usage.",
+      "min": 0,
+      "max": 10
+    },
+    {
+      "key": "decoration:blur:aurora:intensity",
+      "category": "decoration",
+      "subsection": "blur:aurora",
+      "label": "Intensity",
+      "type": "float",
+      "default": 0.35,
+      "description": "strength of the aurora color contribution",
+      "min": 0,
+      "max": 1
+    },
+    {
+      "key": "decoration:blur:aurora:color1",
+      "category": "decoration",
+      "subsection": "blur:aurora",
+      "label": "Color1",
+      "type": "color",
+      "default": "rgba(f0a0ff29)",
+      "description": "first aurora curtain color. Alpha controls its contribution."
+    },
+    {
+      "key": "decoration:blur:aurora:color2",
+      "category": "decoration",
+      "subsection": "blur:aurora",
+      "label": "Color2",
+      "type": "color",
+      "default": "rgba(4dffff7a)",
+      "description": "second aurora curtain color. Alpha controls its contribution."
+    },
+    {
+      "key": "decoration:blur:haze:intensity",
+      "category": "decoration",
+      "subsection": "blur:haze",
+      "label": "Intensity",
+      "type": "float",
+      "default": 0.35,
+      "description": "strength of the haze pearlescent sheen",
+      "min": 0,
+      "max": 1
+    },
+    {
+      "key": "decoration:blur:haze:iridescence",
+      "category": "decoration",
+      "subsection": "blur:haze",
+      "label": "Iridescence",
+      "type": "float",
+      "default": 0.7,
+      "description": "strength of the haze pearlescent color shift",
+      "min": 0,
+      "max": 1
+    },
+    {
+      "key": "decoration:blur:ripple:strength",
+      "category": "decoration",
+      "subsection": "blur:ripple",
+      "label": "Strength",
+      "type": "float",
+      "default": 30,
+      "description": "maximum refraction displacement of click ripples in pixels",
+      "min": 0,
+      "max": 32
+    },
+    {
+      "key": "decoration:blur:ripple:radius",
+      "category": "decoration",
+      "subsection": "blur:ripple",
+      "label": "Radius",
+      "type": "float",
+      "default": 400,
+      "description": "maximum radius of click ripples in pixels",
+      "min": 1,
+      "max": 1000
+    },
+    {
+      "key": "decoration:blur:ripple:width",
+      "category": "decoration",
+      "subsection": "blur:ripple",
+      "label": "Width",
+      "type": "float",
+      "default": 32,
+      "description": "width of click ripple waves in pixels",
+      "min": 1,
+      "max": 200
+    },
+    {
+      "key": "decoration:blur:ripple:duration",
+      "category": "decoration",
+      "subsection": "blur:ripple",
+      "label": "Duration",
+      "type": "float",
+      "default": 0.45,
+      "description": "duration of click ripples in seconds",
+      "min": 0.05,
+      "max": 5
+    },
+    {
+      "key": "decoration:blur:water:strength",
+      "category": "decoration",
+      "subsection": "blur:water",
+      "label": "Strength",
+      "type": "float",
+      "default": 32,
+      "description": "maximum refraction displacement and injection strength for water blur in pixels",
+      "min": 0,
+      "max": 32
+    },
+    {
+      "key": "decoration:blur:water:radius",
+      "category": "decoration",
+      "subsection": "blur:water",
+      "label": "Radius",
+      "type": "float",
+      "default": 20,
+      "description": "pointer radius for water blur in pixels",
+      "min": 1,
+      "max": 1000
+    },
+    {
+      "key": "decoration:blur:water:speed",
+      "category": "decoration",
+      "subsection": "blur:water",
+      "label": "Speed",
+      "type": "float",
+      "default": 0.76,
+      "description": "propagation speed for water blur",
+      "min": 0,
+      "max": 10
+    },
+    {
+      "key": "decoration:blur:water:damping",
+      "category": "decoration",
+      "subsection": "blur:water",
+      "label": "Damping",
+      "type": "float",
+      "default": 0.95,
+      "description": "decay damping for water blur",
+      "min": 0,
+      "max": 1
+    },
+    {
+      "key": "decoration:blur:water:duration",
+      "category": "decoration",
+      "subsection": "blur:water",
+      "label": "Duration",
+      "type": "float",
+      "default": 12,
+      "description": "maximum water blur animation duration in seconds",
+      "min": 0.5,
+      "max": 60
+    },
+    {
+      "key": "decoration:blur:fluid_jar:color",
+      "category": "decoration",
+      "subsection": "blur:fluid_jar",
+      "label": "Color",
+      "type": "color",
+      "default": "rgba(3399ffcc)",
+      "description": "fluid color for fluid jar blur"
+    },
+    {
+      "key": "decoration:blur:fluid_jar:speed",
+      "category": "decoration",
+      "subsection": "blur:fluid_jar",
+      "label": "Speed",
+      "type": "float",
+      "default": 3.7,
+      "description": "animation speed for fluid jar blur",
+      "min": 0,
+      "max": 10
+    },
+    {
+      "key": "decoration:blur:fluid_jar:fill_amount",
+      "category": "decoration",
+      "subsection": "blur:fluid_jar",
+      "label": "Fill Amount",
+      "type": "float",
+      "default": 0.5,
+      "description": "fill amount for fluid jar blur",
+      "min": 0,
+      "max": 1
+    },
+    {
+      "key": "decoration:blur:fluid_jar:mass",
+      "category": "decoration",
+      "subsection": "blur:fluid_jar",
+      "label": "Mass",
+      "type": "float",
+      "default": 1.4,
+      "description": "inertial mass for fluid jar blur",
+      "min": 0.1,
+      "max": 10
+    },
+    {
+      "key": "decoration:blur:fluid_jar:precision",
+      "category": "decoration",
+      "subsection": "blur:fluid_jar",
+      "label": "Precision",
+      "type": "float",
+      "default": 2,
+      "description": "fluid simulation precision multiplier. 2x is a good compromise. 4x is expensive. 8x is extreme and unnecessary.",
+      "min": 0.5,
+      "max": 8
+    },
+    {
+      "key": "decoration:blur:fluid_jar:turbulence",
+      "category": "decoration",
+      "subsection": "blur:fluid_jar",
+      "label": "Turbulence",
+      "type": "float",
+      "default": 1.2,
+      "description": "interior fluid turbulence multiplier",
+      "min": 0,
+      "max": 5
+    },
+    {
+      "key": "decoration:blur:fluid_jar:distortion",
+      "category": "decoration",
+      "subsection": "blur:fluid_jar",
+      "label": "Distortion",
+      "type": "float",
+      "default": 8,
+      "description": "fluid refraction distortion multiplier",
+      "min": 0,
+      "max": 10
+    },
+    {
+      "key": "decoration:motion_blur:enabled",
+      "category": "decoration",
+      "subsection": "motion_blur",
+      "label": "Enabled",
+      "type": "bool",
+      "default": false,
+      "description": "enable motion blur for moving and resizing windows"
+    },
+    {
+      "key": "decoration:motion_blur:samples",
+      "category": "decoration",
+      "subsection": "motion_blur",
+      "label": "Samples",
+      "type": "int",
+      "default": 7,
+      "description": "amount of samples used for motion blur",
+      "min": 1,
+      "max": 64
+    },
+    {
+      "key": "decoration:wobble:enabled",
+      "category": "decoration",
+      "subsection": "wobble",
+      "label": "Enabled",
+      "type": "bool",
+      "default": false,
+      "description": "enable wobble deformation for moving and resizing windows"
+    },
+    {
+      "key": "decoration:wobble:mesh",
+      "category": "decoration",
+      "subsection": "wobble",
+      "label": "Mesh",
+      "type": "int",
+      "default": 12,
+      "description": "amount of wobble mesh vertices per edge",
+      "min": 2,
+      "max": 32
+    },
+    {
+      "key": "decoration:wobble:stiffness",
+      "category": "decoration",
+      "subsection": "wobble",
+      "label": "Stiffness",
+      "type": "float",
+      "default": 200,
+      "description": "spring stiffness for wobble deformation",
+      "min": 0.0001,
+      "max": 1000
+    },
+    {
+      "key": "decoration:wobble:damping",
+      "category": "decoration",
+      "subsection": "wobble",
+      "label": "Damping",
+      "type": "float",
+      "default": 12,
+      "description": "spring damping for wobble deformation",
+      "min": 0,
+      "max": 1000
+    },
+    {
+      "key": "decoration:wobble:mass",
+      "category": "decoration",
+      "subsection": "wobble",
+      "label": "Mass",
+      "type": "float",
+      "default": 1,
+      "description": "spring mass for wobble deformation",
+      "min": 0.0001,
+      "max": 1000
+    },
+    {
+      "key": "decoration:wobble:intensity",
+      "category": "decoration",
+      "subsection": "wobble",
+      "label": "Intensity",
+      "type": "float",
+      "default": 0.2,
+      "description": "wobble deformation impulse multiplier",
+      "min": 0,
+      "max": 2
+    },
+    {
+      "key": "decoration:wobble:value_epsilon",
+      "category": "decoration",
+      "subsection": "wobble",
+      "label": "Value Epsilon",
+      "type": "float",
+      "default": 0.25,
+      "description": "position epsilon below which wobble is considered stable",
+      "min": 0,
+      "max": 100
+    },
+    {
+      "key": "decoration:wobble:velocity_epsilon",
+      "category": "decoration",
+      "subsection": "wobble",
+      "label": "Velocity Epsilon",
+      "type": "float",
+      "default": 2,
+      "description": "velocity epsilon below which wobble is considered stable",
+      "min": 0,
+      "max": 1000
+    },
+    {
+      "key": "animations:enabled",
+      "category": "animations",
+      "subsection": "",
+      "label": "Enabled",
+      "type": "bool",
+      "default": true,
+      "description": "enable animations"
+    },
+    {
+      "key": "animations:workspace_wraparound",
+      "category": "animations",
+      "subsection": "",
+      "label": "Workspace Wraparound",
+      "type": "bool",
+      "default": false,
+      "description": "changes the direction of slide animations between the first and last workspaces"
+    },
+    {
+      "key": "input:kb_model",
+      "category": "input",
+      "subsection": "",
+      "label": "Kb Model",
+      "type": "string",
+      "default": "",
+      "description": "Appropriate XKB keymap parameter."
+    },
+    {
+      "key": "input:kb_layout",
+      "category": "input",
+      "subsection": "",
+      "label": "Kb Layout",
+      "type": "string",
+      "default": "us",
+      "description": "Appropriate XKB keymap parameter"
+    },
+    {
+      "key": "input:kb_variant",
+      "category": "input",
+      "subsection": "",
+      "label": "Kb Variant",
+      "type": "string",
+      "default": "",
+      "description": "Appropriate XKB keymap parameter"
+    },
+    {
+      "key": "input:kb_options",
+      "category": "input",
+      "subsection": "",
+      "label": "Kb Options",
+      "type": "string",
+      "default": "",
+      "description": "Appropriate XKB keymap parameter"
+    },
+    {
+      "key": "input:kb_rules",
+      "category": "input",
+      "subsection": "",
+      "label": "Kb Rules",
+      "type": "string",
+      "default": "",
+      "description": "Appropriate XKB keymap parameter"
+    },
+    {
+      "key": "input:kb_file",
+      "category": "input",
+      "subsection": "",
+      "label": "Kb File",
+      "type": "string",
+      "default": "",
+      "description": "Appropriate XKB keymap file"
+    },
+    {
+      "key": "input:numlock_by_default",
+      "category": "input",
+      "subsection": "",
+      "label": "Numlock By Default",
+      "type": "bool",
+      "default": false,
+      "description": "Engage numlock by default."
+    },
+    {
+      "key": "input:resolve_binds_by_sym",
+      "category": "input",
+      "subsection": "",
+      "label": "Resolve Binds By Sym",
+      "type": "bool",
+      "default": false,
+      "description": "Determines how keybinds act when multiple layouts are used."
+    },
+    {
+      "key": "input:repeat_rate",
+      "category": "input",
+      "subsection": "",
+      "label": "Repeat Rate",
+      "type": "int",
+      "default": 25,
+      "description": "The repeat rate for held-down keys, in repeats per second.",
+      "min": 0,
+      "max": 200
+    },
+    {
+      "key": "input:repeat_delay",
+      "category": "input",
+      "subsection": "",
+      "label": "Repeat Delay",
+      "type": "int",
+      "default": 600,
+      "description": "Delay before a held-down key is repeated, in milliseconds.",
+      "min": 0,
+      "max": 2000
+    },
+    {
+      "key": "input:sensitivity",
+      "category": "input",
+      "subsection": "",
+      "label": "Sensitivity",
+      "type": "float",
+      "default": 0,
+      "description": "Sets the mouse input sensitivity. Value is clamped to the range -1.0 to 1.0.",
+      "min": -1,
+      "max": 1
+    },
+    {
+      "key": "input:accel_profile",
+      "category": "input",
+      "subsection": "",
+      "label": "Accel Profile",
+      "type": "string",
+      "default": "",
+      "description": "Sets the cursor acceleration profile. [adaptive/flat/custom]",
+      "choices": [
+        "adaptive",
+        "flat",
+        "custom*"
+      ]
+    },
+    {
+      "key": "input:force_no_accel",
+      "category": "input",
+      "subsection": "",
+      "label": "Force No Accel",
+      "type": "bool",
+      "default": false,
+      "description": "Force no cursor acceleration."
+    },
+    {
+      "key": "input:rotation",
+      "category": "input",
+      "subsection": "",
+      "label": "Rotation",
+      "type": "int",
+      "default": 0,
+      "description": "Sets the rotation of a device in degrees clockwise. Value is clamped to the range 0 to 359.",
+      "min": 0,
+      "max": 359
+    },
+    {
+      "key": "input:left_handed",
+      "category": "input",
+      "subsection": "",
+      "label": "Left Handed",
+      "type": "bool",
+      "default": false,
+      "description": "Switches RMB and LMB"
+    },
+    {
+      "key": "input:scroll_points",
+      "category": "input",
+      "subsection": "",
+      "label": "Scroll Points",
+      "type": "string",
+      "default": "",
+      "description": "Sets the scroll acceleration profile, when accel_profile is set to custom."
+    },
+    {
+      "key": "input:scroll_method",
+      "category": "input",
+      "subsection": "",
+      "label": "Scroll Method",
+      "type": "string",
+      "default": "",
+      "description": "Sets the scroll method. [2fg/edge/on_button_down/no_scroll]",
+      "choices": [
+        "2fg",
+        "edge",
+        "on_button_down",
+        "no_scroll"
+      ]
+    },
+    {
+      "key": "input:scroll_button",
+      "category": "input",
+      "subsection": "",
+      "label": "Scroll Button",
+      "type": "int",
+      "default": 0,
+      "description": "Sets the scroll button. 0 means default.",
+      "min": 0,
+      "max": 300
+    },
+    {
+      "key": "input:scroll_button_lock",
+      "category": "input",
+      "subsection": "",
+      "label": "Scroll Button Lock",
+      "type": "bool",
+      "default": false,
+      "description": "If the scroll button lock is enabled, the button does not need to be held down."
+    },
+    {
+      "key": "input:scroll_factor",
+      "category": "input",
+      "subsection": "",
+      "label": "Scroll Factor",
+      "type": "float",
+      "default": 1,
+      "description": "Multiplier added to scroll movement for external mice.",
+      "min": 0,
+      "max": 100
+    },
+    {
+      "key": "input:natural_scroll",
+      "category": "input",
+      "subsection": "",
+      "label": "Natural Scroll",
+      "type": "bool",
+      "default": false,
+      "description": "Inverts scrolling direction."
+    },
+    {
+      "key": "input:follow_mouse",
+      "category": "input",
+      "subsection": "",
+      "label": "Follow Mouse",
+      "type": "int",
+      "default": 1,
+      "description": "Specify if and how cursor movement should affect window focus.",
+      "min": 0,
+      "max": 3,
+      "map": {
+        "disabled": 0,
+        "follow": 1,
+        "detached": 2,
+        "separate": 3
+      }
+    },
+    {
+      "key": "input:follow_mouse_threshold",
+      "category": "input",
+      "subsection": "",
+      "label": "Follow Mouse Threshold",
+      "type": "float",
+      "default": 0,
+      "description": "The smallest distance in logical pixels the mouse needs to travel for the window under it to get focused."
+    },
+    {
+      "key": "input:swallow_focus_click",
+      "category": "input",
+      "subsection": "",
+      "label": "Swallow Focus Click",
+      "type": "bool",
+      "default": false,
+      "description": "If enabled, the click that changes window focus is not forwarded to the window."
+    },
+    {
+      "key": "input:focus_on_close",
+      "category": "input",
+      "subsection": "",
+      "label": "Focus On Close",
+      "type": "int",
+      "default": 0,
+      "description": "Controls the window focus behavior when a window is closed.",
+      "min": 0,
+      "max": 2,
+      "map": {
+        "next": 0,
+        "cursor": 1,
+        "mru": 2
+      }
+    },
+    {
+      "key": "input:mouse_refocus",
+      "category": "input",
+      "subsection": "",
+      "label": "Mouse Refocus",
+      "type": "bool",
+      "default": true,
+      "description": "if disabled, mouse focus won't switch to the hovered window unless the mouse crosses a window boundary when follow_mouse=1."
+    },
+    {
+      "key": "input:float_switch_override_focus",
+      "category": "input",
+      "subsection": "",
+      "label": "Float Switch Override Focus",
+      "type": "int",
+      "default": 1,
+      "description": "If enabled (1 or 2), focus will change to the window under the cursor when changing from tiled-to-floating and vice versa. If 2, focus will also follow mouse on float-to-float switches.",
+      "min": 0,
+      "max": 2
+    },
+    {
+      "key": "input:special_fallthrough",
+      "category": "input",
+      "subsection": "",
+      "label": "Special Fallthrough",
+      "type": "bool",
+      "default": false,
+      "description": "if enabled, having only floating windows in the special workspace will not block focusing windows in the regular workspace."
+    },
+    {
+      "key": "input:off_window_axis_events",
+      "category": "input",
+      "subsection": "",
+      "label": "Off Window Axis Events",
+      "type": "int",
+      "default": 1,
+      "description": "How to handle axis events around a focused window.",
+      "min": 0,
+      "max": 3,
+      "map": {
+        "ignore": 0,
+        "send": 1,
+        "clamp": 2,
+        "warp": 3
+      }
+    },
+    {
+      "key": "input:emulate_discrete_scroll",
+      "category": "input",
+      "subsection": "",
+      "label": "Emulate Discrete Scroll",
+      "type": "int",
+      "default": 1,
+      "description": "Emulates discrete scrolling from high resolution scrolling events.",
+      "min": 0,
+      "max": 2,
+      "map": {
+        "disable": 0,
+        "non_standard": 1,
+        "force_all": 2
+      }
+    },
+    {
+      "key": "input:follow_mouse_shrink",
+      "category": "input",
+      "subsection": "",
+      "label": "Follow Mouse Shrink",
+      "type": "int",
+      "default": 0,
+      "description": "Shrinks the inactive window hitboxes used for focus detection by the specified number of pixels. This creates a dead zone in gaps between windows where moving the cursor will not change focus. Works only with follow_mouse = 1.",
+      "min": 0,
+      "max": 300
+    },
+    {
+      "key": "input:touchpad:disable_while_typing",
+      "category": "input",
+      "subsection": "touchpad",
+      "label": "Disable While Typing",
+      "type": "bool",
+      "default": true,
+      "description": "Disable the touchpad while typing."
+    },
+    {
+      "key": "input:touchpad:natural_scroll",
+      "category": "input",
+      "subsection": "touchpad",
+      "label": "Natural Scroll",
+      "type": "bool",
+      "default": false,
+      "description": "Inverts scrolling direction."
+    },
+    {
+      "key": "input:touchpad:scroll_factor",
+      "category": "input",
+      "subsection": "touchpad",
+      "label": "Scroll Factor",
+      "type": "float",
+      "default": 1,
+      "description": "Multiplier applied to the amount of scroll movement.",
+      "min": 0,
+      "max": 100
+    },
+    {
+      "key": "input:touchpad:middle_button_emulation",
+      "category": "input",
+      "subsection": "touchpad",
+      "label": "Middle Button Emulation",
+      "type": "bool",
+      "default": false,
+      "description": "Sending LMB and RMB simultaneously will be interpreted as a middle click."
+    },
+    {
+      "key": "input:touchpad:tap_button_map",
+      "category": "input",
+      "subsection": "touchpad",
+      "label": "Tap Button Map",
+      "type": "string",
+      "default": "",
+      "description": "Sets the tap button mapping for touchpad button emulation. [lrm/lmr]",
+      "choices": [
+        "lrm",
+        "lmr"
+      ]
+    },
+    {
+      "key": "input:touchpad:clickfinger_behavior",
+      "category": "input",
+      "subsection": "touchpad",
+      "label": "Clickfinger Behavior",
+      "type": "bool",
+      "default": false,
+      "description": "Button presses with 1, 2, or 3 fingers will be mapped to LMB, RMB, and MMB respectively."
+    },
+    {
+      "key": "input:touchpad:tap-to-click",
+      "category": "input",
+      "subsection": "touchpad",
+      "label": "Tap To Click",
+      "type": "bool",
+      "default": true,
+      "description": "Tapping on the touchpad with 1, 2, or 3 fingers will send LMB, RMB, and MMB respectively."
+    },
+    {
+      "key": "input:touchpad:drag_lock",
+      "category": "input",
+      "subsection": "touchpad",
+      "label": "Drag Lock",
+      "type": "int",
+      "default": 0,
+      "description": "When enabled, lifting the finger off while dragging will not drop the dragged item.",
+      "min": 0,
+      "max": 2
+    },
+    {
+      "key": "input:touchpad:tap-and-drag",
+      "category": "input",
+      "subsection": "touchpad",
+      "label": "Tap And Drag",
+      "type": "bool",
+      "default": true,
+      "description": "Sets the tap and drag mode for the touchpad"
+    },
+    {
+      "key": "input:touchpad:flip_x",
+      "category": "input",
+      "subsection": "touchpad",
+      "label": "Flip X",
+      "type": "bool",
+      "default": false,
+      "description": "Inverts the horizontal movement of the touchpad"
+    },
+    {
+      "key": "input:touchpad:flip_y",
+      "category": "input",
+      "subsection": "touchpad",
+      "label": "Flip Y",
+      "type": "bool",
+      "default": false,
+      "description": "Inverts the vertical movement of the touchpad"
+    },
+    {
+      "key": "input:touchpad:drag_3fg",
+      "category": "input",
+      "subsection": "touchpad",
+      "label": "Drag 3fg",
+      "type": "int",
+      "default": 0,
+      "description": "Whether to use 3 or 4 finger drag.",
+      "min": 0,
+      "max": 2,
+      "map": {
+        "disable": 0,
+        "3_finger": 1,
+        "4_finger": 2
+      }
+    },
+    {
+      "key": "input:touchdevice:transform",
+      "category": "input",
+      "subsection": "touchdevice",
+      "label": "Transform",
+      "type": "int",
+      "default": 0,
+      "description": "Transform the input from touchdevices.",
+      "min": 0,
+      "max": 6
+    },
+    {
+      "key": "input:touchdevice:output",
+      "category": "input",
+      "subsection": "touchdevice",
+      "label": "Output",
+      "type": "string",
+      "default": "[[Auto]]",
+      "description": "The monitor to bind touch devices."
+    },
+    {
+      "key": "input:touchdevice:enabled",
+      "category": "input",
+      "subsection": "touchdevice",
+      "label": "Enabled",
+      "type": "bool",
+      "default": true,
+      "description": "Whether input is enabled for touch devices."
+    },
+    {
+      "key": "input:virtualkeyboard:share_states",
+      "category": "input",
+      "subsection": "virtualkeyboard",
+      "label": "Share States",
+      "type": "int",
+      "default": 2,
+      "description": "Unify key down states and modifier states with other keyboards.",
+      "min": 0,
+      "max": 2,
+      "map": {
+        "disable": 0,
+        "enable": 1,
+        "only_non_ime": 2
+      }
+    },
+    {
+      "key": "input:virtualkeyboard:release_pressed_on_close",
+      "category": "input",
+      "subsection": "virtualkeyboard",
+      "label": "Release Pressed On Close",
+      "type": "bool",
+      "default": false,
+      "description": "Release all pressed keys by virtual keyboard on close."
+    },
+    {
+      "key": "input:tablet:enabled",
+      "category": "input",
+      "subsection": "tablet",
+      "label": "Enabled",
+      "type": "bool",
+      "default": true,
+      "description": "Whether input is enabled for tablets."
+    },
+    {
+      "key": "input:tablet:transform",
+      "category": "input",
+      "subsection": "tablet",
+      "label": "Transform",
+      "type": "int",
+      "default": 0,
+      "description": "transform the input from tablets.",
+      "min": 0,
+      "max": 6
+    },
+    {
+      "key": "input:tablet:output",
+      "category": "input",
+      "subsection": "tablet",
+      "label": "Output",
+      "type": "string",
+      "default": "",
+      "description": "the monitor to bind tablets."
+    },
+    {
+      "key": "input:tablet:region_position",
+      "category": "input",
+      "subsection": "tablet",
+      "label": "Region Position",
+      "type": "vec2",
+      "default": [
+        0,
+        0
+      ],
+      "description": "position of the mapped region in monitor layout.",
+      "vec2_min": [
+        -100000,
+        -100000
+      ],
+      "vec2_max": [
+        100000,
+        100000
+      ]
+    },
+    {
+      "key": "input:tablet:absolute_region_position",
+      "category": "input",
+      "subsection": "tablet",
+      "label": "Absolute Region Position",
+      "type": "bool",
+      "default": false,
+      "description": "whether to treat the region_position as an absolute position in monitor layout."
+    },
+    {
+      "key": "input:tablet:region_size",
+      "category": "input",
+      "subsection": "tablet",
+      "label": "Region Size",
+      "type": "vec2",
+      "default": [
+        0,
+        0
+      ],
+      "description": "size of the mapped region.",
+      "vec2_min": [
+        1,
+        1
+      ],
+      "vec2_max": [
+        100000,
+        100000
+      ]
+    },
+    {
+      "key": "input:tablet:relative_input",
+      "category": "input",
+      "subsection": "tablet",
+      "label": "Relative Input",
+      "type": "bool",
+      "default": false,
+      "description": "whether the input should be relative"
+    },
+    {
+      "key": "input:tablet:left_handed",
+      "category": "input",
+      "subsection": "tablet",
+      "label": "Left Handed",
+      "type": "bool",
+      "default": false,
+      "description": "if enabled, the tablet will be rotated 180 degrees"
+    },
+    {
+      "key": "input:tablet:active_area_size",
+      "category": "input",
+      "subsection": "tablet",
+      "label": "Active Area Size",
+      "type": "vec2",
+      "default": [
+        0,
+        0
+      ],
+      "description": "size of tablet's active area in mm",
+      "vec2_min": [
+        0,
+        0
+      ],
+      "vec2_max": [
+        5000,
+        5000
+      ]
+    },
+    {
+      "key": "input:tablet:active_area_position",
+      "category": "input",
+      "subsection": "tablet",
+      "label": "Active Area Position",
+      "type": "vec2",
+      "default": [
+        0,
+        0
+      ],
+      "description": "position of the active area in mm",
+      "vec2_min": [
+        0,
+        0
+      ],
+      "vec2_max": [
+        5000,
+        5000
+      ]
+    },
+    {
+      "key": "input:tablettool:eraser_button_mode",
+      "category": "input",
+      "subsection": "tablettool",
+      "label": "Eraser Button Mode",
+      "type": "int",
+      "default": 0,
+      "description": "Change the eraser button behavior on the tool. When set to 0, use the default hardware behavior of the tool. When set to 1, the eraser button on the tool sends a button event instead.",
+      "min": 0,
+      "max": 6
+    },
+    {
+      "key": "input:tablettool:eraser_button_override",
+      "category": "input",
+      "subsection": "tablettool",
+      "label": "Eraser Button Override",
+      "type": "int",
+      "default": 0,
+      "description": "Set a button to be button event when eraser_button_mode is set to 1. Has to be an int, cannot be a string. Must be a valid button (e.g. BTN_STYLUS) excluding fake buttons (e.g. BTN_TOOL_*) and keys (KEY_*). Check wev if you have any doubts regarding the ID. 0 means default.",
+      "min": 0
+    },
+    {
+      "key": "input:tablettool:pressure_range_min",
+      "category": "input",
+      "subsection": "tablettool",
+      "label": "Pressure Range Min",
+      "type": "float",
+      "default": -1,
+      "description": "Set the minimum pressure range for the tool, a negative number will set the default minimum pressure value. This is usually 0.0",
+      "min": -1,
+      "max": 1
+    },
+    {
+      "key": "input:tablettool:pressure_range_max",
+      "category": "input",
+      "subsection": "tablettool",
+      "label": "Pressure Range Max",
+      "type": "float",
+      "default": -1,
+      "description": "Set the maximum pressure range for the tool, a negative number will set the default maximum pressure value. This is usually 1.0",
+      "min": -1,
+      "max": 1
+    },
+    {
+      "key": "gestures:workspace_swipe_distance",
+      "category": "gestures",
+      "subsection": "",
+      "label": "Workspace Swipe Distance",
+      "type": "int",
+      "default": 300,
+      "description": "in px, the distance of the touchpad gesture",
+      "min": 0,
+      "max": 2000
+    },
+    {
+      "key": "gestures:workspace_swipe_touch",
+      "category": "gestures",
+      "subsection": "",
+      "label": "Workspace Swipe Touch",
+      "type": "bool",
+      "default": false,
+      "description": "enable workspace swiping from the edge of a touchscreen"
+    },
+    {
+      "key": "gestures:workspace_swipe_invert",
+      "category": "gestures",
+      "subsection": "",
+      "label": "Workspace Swipe Invert",
+      "type": "bool",
+      "default": true,
+      "description": "invert the direction (touchpad only)"
+    },
+    {
+      "key": "gestures:workspace_swipe_touch_invert",
+      "category": "gestures",
+      "subsection": "",
+      "label": "Workspace Swipe Touch Invert",
+      "type": "bool",
+      "default": false,
+      "description": "invert the direction (touchscreen only)"
+    },
+    {
+      "key": "gestures:workspace_swipe_min_speed_to_force",
+      "category": "gestures",
+      "subsection": "",
+      "label": "Workspace Swipe Min Speed To Force",
+      "type": "int",
+      "default": 30,
+      "description": "minimum speed in px per timepoint to force the change ignoring cancel_ratio.",
+      "min": 0,
+      "max": 200
+    },
+    {
+      "key": "gestures:workspace_swipe_cancel_ratio",
+      "category": "gestures",
+      "subsection": "",
+      "label": "Workspace Swipe Cancel Ratio",
+      "type": "float",
+      "default": 0.5,
+      "description": "how much the swipe has to proceed in order to commence it.",
+      "min": 0,
+      "max": 1
+    },
+    {
+      "key": "gestures:workspace_swipe_create_new",
+      "category": "gestures",
+      "subsection": "",
+      "label": "Workspace Swipe Create New",
+      "type": "bool",
+      "default": true,
+      "description": "whether a swipe right on the last workspace should create a new one."
+    },
+    {
+      "key": "gestures:workspace_swipe_direction_lock",
+      "category": "gestures",
+      "subsection": "",
+      "label": "Workspace Swipe Direction Lock",
+      "type": "bool",
+      "default": true,
+      "description": "if enabled, switching direction will be locked when you swipe past the direction_lock_threshold."
+    },
+    {
+      "key": "gestures:workspace_swipe_direction_lock_threshold",
+      "category": "gestures",
+      "subsection": "",
+      "label": "Workspace Swipe Direction Lock Threshold",
+      "type": "int",
+      "default": 10,
+      "description": "in px, the distance to swipe before direction lock activates.",
+      "min": 0,
+      "max": 200
+    },
+    {
+      "key": "gestures:workspace_swipe_forever",
+      "category": "gestures",
+      "subsection": "",
+      "label": "Workspace Swipe Forever",
+      "type": "bool",
+      "default": false,
+      "description": "if enabled, swiping will not clamp at the neighboring workspaces but continue to the further ones."
+    },
+    {
+      "key": "gestures:workspace_swipe_use_r",
+      "category": "gestures",
+      "subsection": "",
+      "label": "Workspace Swipe Use R",
+      "type": "bool",
+      "default": false,
+      "description": "if enabled, swiping will use the r prefix instead of the m prefix for finding workspaces."
+    },
+    {
+      "key": "gestures:close_max_timeout",
+      "category": "gestures",
+      "subsection": "",
+      "label": "Close Max Timeout",
+      "type": "int",
+      "default": 1000,
+      "description": "Timeout for closing windows with the close gesture, in ms.",
+      "min": 10,
+      "max": 2000
+    },
+    {
+      "key": "gestures:scrolling:move_snap_to_grid",
+      "category": "gestures",
+      "subsection": "scrolling",
+      "label": "Move Snap To Grid",
+      "type": "bool",
+      "default": true,
+      "description": "When releasing the scroll move gesture, whether it shoud try to snap to the grid."
+    },
+    {
+      "key": "gestures:scrolling:move_snap_cursor",
+      "category": "gestures",
+      "subsection": "scrolling",
+      "label": "Move Snap Cursor",
+      "type": "bool",
+      "default": true,
+      "description": "When releasing the scroll move gesture, whether it shoud snap the cursor to the newly focused window."
+    },
+    {
+      "key": "group:insert_after_current",
+      "category": "group",
+      "subsection": "",
+      "label": "Insert After Current",
+      "type": "bool",
+      "default": true,
+      "description": "whether new windows in a group spawn after current or at group tail"
+    },
+    {
+      "key": "group:focus_removed_window",
+      "category": "group",
+      "subsection": "",
+      "label": "Focus Removed Window",
+      "type": "bool",
+      "default": true,
+      "description": "whether Hyprland should focus on the window that has just been moved out of the group"
+    },
+    {
+      "key": "group:merge_groups_on_drag",
+      "category": "group",
+      "subsection": "",
+      "label": "Merge Groups On Drag",
+      "type": "bool",
+      "default": true,
+      "description": "whether window groups can be dragged into other groups"
+    },
+    {
+      "key": "group:merge_groups_on_groupbar",
+      "category": "group",
+      "subsection": "",
+      "label": "Merge Groups On Groupbar",
+      "type": "bool",
+      "default": true,
+      "description": "whether one group will be merged with another when dragged into its groupbar"
+    },
+    {
+      "key": "group:col.border_active",
+      "category": "group",
+      "subsection": "",
+      "label": "Color: Border Active",
+      "type": "gradient",
+      "default": "rgba(ffff0066)",
+      "description": "active group border color"
+    },
+    {
+      "key": "group:col.border_inactive",
+      "category": "group",
+      "subsection": "",
+      "label": "Color: Border Inactive",
+      "type": "gradient",
+      "default": "rgba(77770066)",
+      "description": "inactive group border color"
+    },
+    {
+      "key": "group:col.border_locked_inactive",
+      "category": "group",
+      "subsection": "",
+      "label": "Color: Border Locked Inactive",
+      "type": "gradient",
+      "default": "rgba(ff550066)",
+      "description": "inactive locked group border color"
+    },
+    {
+      "key": "group:col.border_locked_active",
+      "category": "group",
+      "subsection": "",
+      "label": "Color: Border Locked Active",
+      "type": "gradient",
+      "default": "rgba(77550066)",
+      "description": "active locked group border color"
+    },
+    {
+      "key": "group:auto_group",
+      "category": "group",
+      "subsection": "",
+      "label": "Auto Group",
+      "type": "bool",
+      "default": true,
+      "description": "automatically group new windows"
+    },
+    {
+      "key": "group:drag_into_group",
+      "category": "group",
+      "subsection": "",
+      "label": "Drag Into Group",
+      "type": "int",
+      "default": 1,
+      "description": "whether dragging a window into a unlocked group will merge them.",
+      "min": 0,
+      "max": 2,
+      "map": {
+        "disabled": 0,
+        "enabled": 1,
+        "only_into_groupbar": 2
+      }
+    },
+    {
+      "key": "group:merge_floated_into_tiled_on_groupbar",
+      "category": "group",
+      "subsection": "",
+      "label": "Merge Floated Into Tiled On Groupbar",
+      "type": "bool",
+      "default": false,
+      "description": "whether dragging a floating window into a tiled window groupbar will merge them"
+    },
+    {
+      "key": "group:group_on_movetoworkspace",
+      "category": "group",
+      "subsection": "",
+      "label": "Group On Movetoworkspace",
+      "type": "bool",
+      "default": false,
+      "description": "whether using movetoworkspace[silent] will merge the window into the workspace's solitary unlocked group"
+    },
+    {
+      "key": "group:groupbar:enabled",
+      "category": "group",
+      "subsection": "groupbar",
+      "label": "Enabled",
+      "type": "bool",
+      "default": true,
+      "description": "enables groupbars"
+    },
+    {
+      "key": "group:groupbar:disable_when_only",
+      "category": "group",
+      "subsection": "groupbar",
+      "label": "Disable When Only",
+      "type": "bool",
+      "default": false,
+      "description": "disable if contains single window. Considered only if enabled == true"
+    },
+    {
+      "key": "group:groupbar:font_family",
+      "category": "group",
+      "subsection": "groupbar",
+      "label": "Font Family",
+      "type": "string",
+      "default": "[[EMPTY]]",
+      "description": "font used to display groupbar titles"
+    },
+    {
+      "key": "group:groupbar:font_weight_active",
+      "category": "group",
+      "subsection": "groupbar",
+      "label": "Font Weight Active",
+      "type": "font_weight",
+      "default": 400,
+      "description": "weight of the font used to display active groupbar titles"
+    },
+    {
+      "key": "group:groupbar:font_weight_inactive",
+      "category": "group",
+      "subsection": "groupbar",
+      "label": "Font Weight Inactive",
+      "type": "font_weight",
+      "default": 400,
+      "description": "weight of the font used to display inactive groupbar titles"
+    },
+    {
+      "key": "group:groupbar:font_size",
+      "category": "group",
+      "subsection": "groupbar",
+      "label": "Font Size",
+      "type": "int",
+      "default": 8,
+      "description": "font size of groupbar title",
+      "min": 2,
+      "max": 64
+    },
+    {
+      "key": "group:groupbar:gradients",
+      "category": "group",
+      "subsection": "groupbar",
+      "label": "Gradients",
+      "type": "bool",
+      "default": false,
+      "description": "enables gradients"
+    },
+    {
+      "key": "group:groupbar:height",
+      "category": "group",
+      "subsection": "groupbar",
+      "label": "Height",
+      "type": "int",
+      "default": 14,
+      "description": "height of the groupbar",
+      "min": 1,
+      "max": 64
+    },
+    {
+      "key": "group:groupbar:indicator_gap",
+      "category": "group",
+      "subsection": "groupbar",
+      "label": "Indicator Gap",
+      "type": "int",
+      "default": 0,
+      "description": "height of the gap between the groupbar indicator and title",
+      "min": 0,
+      "max": 64
+    },
+    {
+      "key": "group:groupbar:indicator_height",
+      "category": "group",
+      "subsection": "groupbar",
+      "label": "Indicator Height",
+      "type": "int",
+      "default": 3,
+      "description": "height of the groupbar indicator",
+      "min": 0,
+      "max": 64
+    },
+    {
+      "key": "group:groupbar:stacked",
+      "category": "group",
+      "subsection": "groupbar",
+      "label": "Stacked",
+      "type": "bool",
+      "default": false,
+      "description": "render the groupbar as a vertical stack"
+    },
+    {
+      "key": "group:groupbar:priority",
+      "category": "group",
+      "subsection": "groupbar",
+      "label": "Priority",
+      "type": "int",
+      "default": 3,
+      "description": "sets the decoration priority for groupbars",
+      "min": 0,
+      "max": 6
+    },
+    {
+      "key": "group:groupbar:render_titles",
+      "category": "group",
+      "subsection": "groupbar",
+      "label": "Render Titles",
+      "type": "bool",
+      "default": true,
+      "description": "whether to render titles in the group bar decoration"
+    },
+    {
+      "key": "group:groupbar:scrolling",
+      "category": "group",
+      "subsection": "groupbar",
+      "label": "Scrolling",
+      "type": "bool",
+      "default": true,
+      "description": "whether scrolling in the groupbar changes group active window"
+    },
+    {
+      "key": "group:groupbar:middle_click_close",
+      "category": "group",
+      "subsection": "groupbar",
+      "label": "Middle Click Close",
+      "type": "bool",
+      "default": true,
+      "description": "whether middle clicking the groupbar closes the clicked window"
+    },
+    {
+      "key": "group:groupbar:rounding",
+      "category": "group",
+      "subsection": "groupbar",
+      "label": "Rounding",
+      "type": "int",
+      "default": 1,
+      "description": "how much to round the groupbar",
+      "min": 0,
+      "max": 40
+    },
+    {
+      "key": "group:groupbar:rounding_power",
+      "category": "group",
+      "subsection": "groupbar",
+      "label": "Rounding Power",
+      "type": "float",
+      "default": 2,
+      "description": "rounding power of groupbar corners (2 is a circle)",
+      "min": 1,
+      "max": 10
+    },
+    {
+      "key": "group:groupbar:gradient_rounding",
+      "category": "group",
+      "subsection": "groupbar",
+      "label": "Gradient Rounding",
+      "type": "int",
+      "default": 2,
+      "description": "how much to round the groupbar gradient",
+      "min": 0,
+      "max": 40
+    },
+    {
+      "key": "group:groupbar:gradient_rounding_power",
+      "category": "group",
+      "subsection": "groupbar",
+      "label": "Gradient Rounding Power",
+      "type": "float",
+      "default": 2,
+      "description": "rounding power of groupbar gradient corners (2 is a circle)",
+      "min": 1,
+      "max": 10
+    },
+    {
+      "key": "group:groupbar:round_only_edges",
+      "category": "group",
+      "subsection": "groupbar",
+      "label": "Round Only Edges",
+      "type": "bool",
+      "default": true,
+      "description": "if yes, will only round at the groupbar edges"
+    },
+    {
+      "key": "group:groupbar:gradient_round_only_edges",
+      "category": "group",
+      "subsection": "groupbar",
+      "label": "Gradient Round Only Edges",
+      "type": "bool",
+      "default": true,
+      "description": "if yes, will only round at the groupbar gradient edges"
+    },
+    {
+      "key": "group:groupbar:text_color",
+      "category": "group",
+      "subsection": "groupbar",
+      "label": "Text Color",
+      "type": "color",
+      "default": "rgba(ffffffff)",
+      "description": "color for window titles in the groupbar"
+    },
+    {
+      "key": "group:groupbar:text_color_inactive",
+      "category": "group",
+      "subsection": "groupbar",
+      "label": "Text Color Inactive",
+      "type": "color",
+      "default": "",
+      "description": "color for inactive windows' titles in the groupbar"
+    },
+    {
+      "key": "group:groupbar:text_color_locked_active",
+      "category": "group",
+      "subsection": "groupbar",
+      "label": "Text Color Locked Active",
+      "type": "color",
+      "default": "",
+      "description": "color for the active window's title in a locked group"
+    },
+    {
+      "key": "group:groupbar:text_color_locked_inactive",
+      "category": "group",
+      "subsection": "groupbar",
+      "label": "Text Color Locked Inactive",
+      "type": "color",
+      "default": "",
+      "description": "color for inactive windows' titles in locked groups"
+    },
+    {
+      "key": "group:groupbar:col.active",
+      "category": "group",
+      "subsection": "groupbar",
+      "label": "Color: Active",
+      "type": "gradient",
+      "default": "rgba(ffff0066)",
+      "description": "active group border color"
+    },
+    {
+      "key": "group:groupbar:col.inactive",
+      "category": "group",
+      "subsection": "groupbar",
+      "label": "Color: Inactive",
+      "type": "gradient",
+      "default": "rgba(77770066)",
+      "description": "inactive (out of focus) group border color"
+    },
+    {
+      "key": "group:groupbar:col.locked_active",
+      "category": "group",
+      "subsection": "groupbar",
+      "label": "Color: Locked Active",
+      "type": "gradient",
+      "default": "rgba(ff550066)",
+      "description": "active locked group border color"
+    },
+    {
+      "key": "group:groupbar:col.locked_inactive",
+      "category": "group",
+      "subsection": "groupbar",
+      "label": "Color: Locked Inactive",
+      "type": "gradient",
+      "default": "rgba(77550066)",
+      "description": "inactive locked group border color"
+    },
+    {
+      "key": "group:groupbar:gaps_out",
+      "category": "group",
+      "subsection": "groupbar",
+      "label": "Gaps Out",
+      "type": "int",
+      "default": 2,
+      "description": "gap between gradients and window",
+      "min": 0,
+      "max": 20
+    },
+    {
+      "key": "group:groupbar:gaps_in",
+      "category": "group",
+      "subsection": "groupbar",
+      "label": "Gaps In",
+      "type": "int",
+      "default": 2,
+      "description": "gap between gradients",
+      "min": 0,
+      "max": 20
+    },
+    {
+      "key": "group:groupbar:keep_upper_gap",
+      "category": "group",
+      "subsection": "groupbar",
+      "label": "Keep Upper Gap",
+      "type": "bool",
+      "default": true,
+      "description": "keep an upper gap above gradient"
+    },
+    {
+      "key": "group:groupbar:text_offset",
+      "category": "group",
+      "subsection": "groupbar",
+      "label": "Text Offset",
+      "type": "int",
+      "default": 0,
+      "description": "set an offset for a text",
+      "min": -20,
+      "max": 20
+    },
+    {
+      "key": "group:groupbar:text_padding",
+      "category": "group",
+      "subsection": "groupbar",
+      "label": "Text Padding",
+      "type": "int",
+      "default": 0,
+      "description": "set horizontal padding for a text",
+      "min": 0,
+      "max": 22
+    },
+    {
+      "key": "group:groupbar:blur",
+      "category": "group",
+      "subsection": "groupbar",
+      "label": "Blur",
+      "type": "bool",
+      "default": false,
+      "description": "enable background blur for groupbars"
+    },
+    {
+      "key": "misc:disable_hyprland_logo",
+      "category": "misc",
+      "subsection": "",
+      "label": "Disable Hyprland Logo",
+      "type": "bool",
+      "default": false,
+      "description": "disables the random Hyprland logo / anime girl background. :("
+    },
+    {
+      "key": "misc:disable_splash_rendering",
+      "category": "misc",
+      "subsection": "",
+      "label": "Disable Splash Rendering",
+      "type": "bool",
+      "default": false,
+      "description": "disables the Hyprland splash rendering."
+    },
+    {
+      "key": "misc:col.splash",
+      "category": "misc",
+      "subsection": "",
+      "label": "Color: Splash",
+      "type": "color",
+      "default": "rgba(ffffff55)",
+      "description": "Changes the color of the splash text."
+    },
+    {
+      "key": "misc:font_family",
+      "category": "misc",
+      "subsection": "",
+      "label": "Font Family",
+      "type": "string",
+      "default": "Sans",
+      "description": "Set the global default font to render the text."
+    },
+    {
+      "key": "misc:splash_font_family",
+      "category": "misc",
+      "subsection": "",
+      "label": "Splash Font Family",
+      "type": "string",
+      "default": "[[EMPTY]]",
+      "description": "Changes the font used to render the splash text."
+    },
+    {
+      "key": "misc:force_default_wallpaper",
+      "category": "misc",
+      "subsection": "",
+      "label": "Force Default Wallpaper",
+      "type": "int",
+      "default": -1,
+      "description": "Force any of the 3 default wallpapers. [-1/0/1/2]",
+      "min": -1,
+      "max": 2
+    },
+    {
+      "key": "misc:vrr",
+      "category": "misc",
+      "subsection": "",
+      "label": "Vrr",
+      "type": "int",
+      "default": 0,
+      "description": "controls the VRR (Adaptive Sync) of your monitors",
+      "min": 0,
+      "max": 3,
+      "map": {
+        "off": 0,
+        "on": 1,
+        "fullscreen": 2,
+        "fullscreen_game": 3
+      }
+    },
+    {
+      "key": "misc:mouse_move_enables_dpms",
+      "category": "misc",
+      "subsection": "",
+      "label": "Mouse Move Enables Dpms",
+      "type": "bool",
+      "default": false,
+      "description": "If DPMS is set to off, wake up the monitors if the mouse moves"
+    },
+    {
+      "key": "misc:key_press_enables_dpms",
+      "category": "misc",
+      "subsection": "",
+      "label": "Key Press Enables Dpms",
+      "type": "bool",
+      "default": false,
+      "description": "If DPMS is set to off, wake up the monitors if a key is pressed."
+    },
+    {
+      "key": "misc:name_vk_after_proc",
+      "category": "misc",
+      "subsection": "",
+      "label": "Name Vk After Proc",
+      "type": "bool",
+      "default": true,
+      "description": "Name virtual keyboards after the processes that create them."
+    },
+    {
+      "key": "misc:always_follow_on_dnd",
+      "category": "misc",
+      "subsection": "",
+      "label": "Always Follow On Dnd",
+      "type": "bool",
+      "default": true,
+      "description": "Will make mouse focus follow the mouse when drag and dropping."
+    },
+    {
+      "key": "misc:layers_hog_keyboard_focus",
+      "category": "misc",
+      "subsection": "",
+      "label": "Layers Hog Keyboard Focus",
+      "type": "bool",
+      "default": true,
+      "description": "If true, will make keyboard-interactive layers keep their focus on mouse move.",
+      "deprecated": true
+    },
+    {
+      "key": "misc:animate_manual_resizes",
+      "category": "misc",
+      "subsection": "",
+      "label": "Animate Manual Resizes",
+      "type": "bool",
+      "default": false,
+      "description": "If true, will animate manual window resizes/moves"
+    },
+    {
+      "key": "misc:animate_mouse_windowdragging",
+      "category": "misc",
+      "subsection": "",
+      "label": "Animate Mouse Windowdragging",
+      "type": "bool",
+      "default": false,
+      "description": "If true, will animate windows being dragged by mouse."
+    },
+    {
+      "key": "misc:disable_autoreload",
+      "category": "misc",
+      "subsection": "",
+      "label": "Disable Autoreload",
+      "type": "bool",
+      "default": false,
+      "description": "If true, the config will not reload automatically on save."
+    },
+    {
+      "key": "misc:enable_swallow",
+      "category": "misc",
+      "subsection": "",
+      "label": "Enable Swallow",
+      "type": "bool",
+      "default": false,
+      "description": "Enable window swallowing"
+    },
+    {
+      "key": "misc:swallow_regex",
+      "category": "misc",
+      "subsection": "",
+      "label": "Swallow Regex",
+      "type": "string",
+      "default": "",
+      "description": "The class regex to be used for windows that should be swallowed."
+    },
+    {
+      "key": "misc:swallow_exception_regex",
+      "category": "misc",
+      "subsection": "",
+      "label": "Swallow Exception Regex",
+      "type": "string",
+      "default": "",
+      "description": "The title regex to be used for windows that should not be swallowed."
+    },
+    {
+      "key": "misc:focus_on_activate",
+      "category": "misc",
+      "subsection": "",
+      "label": "Focus On Activate",
+      "type": "bool",
+      "default": false,
+      "description": "Whether Hyprland should focus an app that requests to be focused."
+    },
+    {
+      "key": "misc:mouse_move_focuses_monitor",
+      "category": "misc",
+      "subsection": "",
+      "label": "Mouse Move Focuses Monitor",
+      "type": "bool",
+      "default": true,
+      "description": "Whether mouse moving into a different monitor should focus it"
+    },
+    {
+      "key": "misc:allow_session_lock_restore",
+      "category": "misc",
+      "subsection": "",
+      "label": "Allow Session Lock Restore",
+      "type": "bool",
+      "default": false,
+      "description": "if true, will allow you to restart a lockscreen app in case it crashes."
+    },
+    {
+      "key": "misc:session_lock_xray",
+      "category": "misc",
+      "subsection": "",
+      "label": "Session Lock Xray",
+      "type": "bool",
+      "default": false,
+      "description": "keep rendering workspaces below your lockscreen"
+    },
+    {
+      "key": "misc:session_lock_blur",
+      "category": "misc",
+      "subsection": "",
+      "label": "Session Lock Blur",
+      "type": "bool",
+      "default": false,
+      "description": "Enable blur for lockscreen. You probably want to enable `session_lock_xray`."
+    },
+    {
+      "key": "misc:background_color",
+      "category": "misc",
+      "subsection": "",
+      "label": "Background Color",
+      "type": "color",
+      "default": "rgba(111111ff)",
+      "description": "change the background color."
+    },
+    {
+      "key": "misc:close_special_on_empty",
+      "category": "misc",
+      "subsection": "",
+      "label": "Close Special On Empty",
+      "type": "bool",
+      "default": true,
+      "description": "close the special workspace if the last window is removed"
+    },
+    {
+      "key": "misc:on_focus_under_fullscreen",
+      "category": "misc",
+      "subsection": "",
+      "label": "On Focus Under Fullscreen",
+      "type": "int",
+      "default": 2,
+      "description": "if there is a fullscreen or maximized window, decide whether a tiled window requested to focus should replace it.",
+      "min": 0,
+      "max": 2,
+      "map": {
+        "ignore": 0,
+        "take_over": 1,
+        "exit_fullscreen": 2
+      }
+    },
+    {
+      "key": "misc:exit_window_retains_fullscreen",
+      "category": "misc",
+      "subsection": "",
+      "label": "Exit Window Retains Fullscreen",
+      "type": "int",
+      "default": 0,
+      "description": "whether closing a fullscreen window makes the next focused window to be fullscreened",
+      "min": 0,
+      "max": 3,
+      "map": {
+        "disable": 0,
+        "enable": 1,
+        "only_when_grouped": 2,
+        "only_when_nongrouped": 3
+      }
+    },
+    {
+      "key": "misc:initial_workspace_tracking",
+      "category": "misc",
+      "subsection": "",
+      "label": "Initial Workspace Tracking",
+      "type": "int",
+      "default": 1,
+      "description": "if enabled, windows will open on the workspace they were invoked on.",
+      "min": 0,
+      "max": 2
+    },
+    {
+      "key": "misc:initial_workspace_token_timeout",
+      "category": "misc",
+      "subsection": "",
+      "label": "Initial Workspace Token Timeout",
+      "type": "int",
+      "default": 10,
+      "description": "the time in seconds a window has to open on its invoked workspace before the tracking token expires.",
+      "min": 1,
+      "max": 3600
+    },
+    {
+      "key": "misc:middle_click_paste",
+      "category": "misc",
+      "subsection": "",
+      "label": "Middle Click Paste",
+      "type": "bool",
+      "default": true,
+      "description": "whether to enable middle-click-paste (aka primary selection)"
+    },
+    {
+      "key": "misc:render_unfocused_fps",
+      "category": "misc",
+      "subsection": "",
+      "label": "Render Unfocused Fps",
+      "type": "int",
+      "default": 15,
+      "description": "the maximum limit for renderunfocused windows' fps in the background",
+      "min": 1,
+      "max": 120
+    },
+    {
+      "key": "misc:disable_xdg_env_checks",
+      "category": "misc",
+      "subsection": "",
+      "label": "Disable Xdg Env Checks",
+      "type": "bool",
+      "default": false,
+      "description": "disable the warning if XDG environment is externally managed"
+    },
+    {
+      "key": "misc:disable_hyprland_guiutils_check",
+      "category": "misc",
+      "subsection": "",
+      "label": "Disable Hyprland Guiutils Check",
+      "type": "bool",
+      "default": false,
+      "description": "disable the warning if hyprland-guiutils is missing"
+    },
+    {
+      "key": "misc:disable_watchdog_warning",
+      "category": "misc",
+      "subsection": "",
+      "label": "Disable Watchdog Warning",
+      "type": "bool",
+      "default": false,
+      "description": "whether to disable the warning about not using start-hyprland."
+    },
+    {
+      "key": "misc:lockdead_screen_delay",
+      "category": "misc",
+      "subsection": "",
+      "label": "Lockdead Screen Delay",
+      "type": "int",
+      "default": 1000,
+      "description": "the delay in ms after the lockdead screen appears.",
+      "min": 0,
+      "max": 5000
+    },
+    {
+      "key": "misc:enable_anr_dialog",
+      "category": "misc",
+      "subsection": "",
+      "label": "Enable Anr Dialog",
+      "type": "bool",
+      "default": true,
+      "description": "whether to enable the ANR (app not responding) dialog when your apps hang"
+    },
+    {
+      "key": "misc:anr_missed_pings",
+      "category": "misc",
+      "subsection": "",
+      "label": "Anr Missed Pings",
+      "type": "int",
+      "default": 5,
+      "description": "number of missed pings before showing the ANR dialog",
+      "min": 1,
+      "max": 20
+    },
+    {
+      "key": "misc:screencopy_force_8b",
+      "category": "misc",
+      "subsection": "",
+      "label": "Screencopy Force 8b",
+      "type": "bool",
+      "default": true,
+      "description": "forces 8 bit screencopy"
+    },
+    {
+      "key": "misc:disable_scale_notification",
+      "category": "misc",
+      "subsection": "",
+      "label": "Disable Scale Notification",
+      "type": "bool",
+      "default": false,
+      "description": "disables notification popup when a monitor fails to set a suitable scale"
+    },
+    {
+      "key": "misc:size_limits_tiled",
+      "category": "misc",
+      "subsection": "",
+      "label": "Size Limits Tiled",
+      "type": "bool",
+      "default": false,
+      "description": "whether to apply minsize and maxsize rules to tiled windows"
+    },
+    {
+      "key": "misc:bell_sound",
+      "category": "misc",
+      "subsection": "",
+      "label": "Bell Sound",
+      "type": "string",
+      "default": "default",
+      "description": "path to custom wav/ogg system bell. `none` or an empty string mute it. `default` uses the system's current one."
+    },
+    {
+      "key": "misc:new_float_force_onscreen",
+      "category": "misc",
+      "subsection": "",
+      "label": "New Float Force Onscreen",
+      "type": "int",
+      "default": 2,
+      "description": "whether new floating windows must be placed fully/partially on-screen"
+    },
+    {
+      "key": "misc:float_force_onscreen",
+      "category": "misc",
+      "subsection": "",
+      "label": "Float Force Onscreen",
+      "type": "int",
+      "default": 0,
+      "description": "whether existing floating windows must remain fully/partially on-screen"
+    },
+    {
+      "key": "layers:allow_new_top_layers_over_existing_fullscreen",
+      "category": "layers",
+      "subsection": "",
+      "label": "Allow New Top Layers Over Existing Fullscreen",
+      "type": "bool",
+      "default": true,
+      "description": "If false, newly mapped layers are not allowed to render over existing covering fullscreen window. Note that fullscreen hides all pre-existing top layers regardless of this setting"
+    },
+    {
+      "key": "layers:layers_hog_keyboard_focus",
+      "category": "layers",
+      "subsection": "",
+      "label": "Layers Hog Keyboard Focus",
+      "type": "bool",
+      "default": true,
+      "description": "If true, will make keyboard-interactive layers keep their focus on mouse move."
+    },
+    {
+      "key": "binds:pass_mouse_when_bound",
+      "category": "binds",
+      "subsection": "",
+      "label": "Pass Mouse When Bound",
+      "type": "bool",
+      "default": false,
+      "description": "if disabled, will not pass the mouse events to apps / dragging windows around if a keybind has been triggered."
+    },
+    {
+      "key": "binds:scroll_event_delay",
+      "category": "binds",
+      "subsection": "",
+      "label": "Scroll Event Delay",
+      "type": "int",
+      "default": 300,
+      "description": "in ms, how many ms to wait after a scroll event to allow passing another one for the binds.",
+      "min": 0,
+      "max": 2000
+    },
+    {
+      "key": "binds:workspace_back_and_forth",
+      "category": "binds",
+      "subsection": "",
+      "label": "Workspace Back And Forth",
+      "type": "int",
+      "default": 0,
+      "description": "An attempt to switch to the currently focused workspace will instead switch to the previous workspace.",
+      "min": 0,
+      "max": 2,
+      "map": {
+        "disabled": 0,
+        "all_monitors": 1,
+        "per_monitor": 2
+      }
+    },
+    {
+      "key": "binds:hide_special_on_workspace_change",
+      "category": "binds",
+      "subsection": "",
+      "label": "Hide Special On Workspace Change",
+      "type": "bool",
+      "default": false,
+      "description": "If enabled, changing the active workspace will hide the special workspace on the monitor."
+    },
+    {
+      "key": "binds:allow_workspace_cycles",
+      "category": "binds",
+      "subsection": "",
+      "label": "Allow Workspace Cycles",
+      "type": "bool",
+      "default": false,
+      "description": "If enabled, workspaces don't forget their previous workspace."
+    },
+    {
+      "key": "binds:workspace_center_on",
+      "category": "binds",
+      "subsection": "",
+      "label": "Workspace Center On",
+      "type": "int",
+      "default": 1,
+      "description": "Whether switching workspaces should center the cursor on the workspace (0) or on the last active window (1)",
+      "min": 0,
+      "max": 1
+    },
+    {
+      "key": "binds:focus_preferred_method",
+      "category": "binds",
+      "subsection": "",
+      "label": "Focus Preferred Method",
+      "type": "int",
+      "default": 0,
+      "description": "sets the preferred focus finding method when using focuswindow/movewindow/etc with a direction.",
+      "min": 0,
+      "max": 1
+    },
+    {
+      "key": "binds:ignore_group_lock",
+      "category": "binds",
+      "subsection": "",
+      "label": "Ignore Group Lock",
+      "type": "bool",
+      "default": false,
+      "description": "If enabled, dispatchers like moveintogroup, moveoutofgroup and movewindoworgroup will ignore lock per group."
+    },
+    {
+      "key": "binds:movefocus_cycles_fullscreen",
+      "category": "binds",
+      "subsection": "",
+      "label": "Movefocus Cycles Fullscreen",
+      "type": "bool",
+      "default": false,
+      "description": "If enabled, when on a fullscreen window, movefocus will cycle fullscreen."
+    },
+    {
+      "key": "binds:movefocus_cycles_groupfirst",
+      "category": "binds",
+      "subsection": "",
+      "label": "Movefocus Cycles Groupfirst",
+      "type": "bool",
+      "default": false,
+      "description": "If enabled, when in a grouped window, movefocus will cycle windows in the groups first."
+    },
+    {
+      "key": "binds:disable_keybind_grabbing",
+      "category": "binds",
+      "subsection": "",
+      "label": "Disable Keybind Grabbing",
+      "type": "bool",
+      "default": false,
+      "description": "If enabled, apps that request keybinds to be disabled will not be able to do so."
+    },
+    {
+      "key": "binds:window_direction_monitor_fallback",
+      "category": "binds",
+      "subsection": "",
+      "label": "Window Direction Monitor Fallback",
+      "type": "bool",
+      "default": true,
+      "description": "If enabled, moving a window or focus over the edge of a monitor with a direction will move it to the next monitor."
+    },
+    {
+      "key": "binds:allow_pin_fullscreen",
+      "category": "binds",
+      "subsection": "",
+      "label": "Allow Pin Fullscreen",
+      "type": "bool",
+      "default": false,
+      "description": "Allows fullscreen to pinned windows, and restore their pinned status afterwards"
+    },
+    {
+      "key": "binds:client_requested_fs_uses_layout_handler",
+      "category": "binds",
+      "subsection": "",
+      "label": "Client Requested Fs Uses Layout Handler",
+      "type": "bool",
+      "default": true,
+      "description": "If false, client requested FS will use default FS handler"
+    },
+    {
+      "key": "binds:drag_threshold",
+      "category": "binds",
+      "subsection": "",
+      "label": "Drag Threshold",
+      "type": "int",
+      "default": 0,
+      "description": "Movement threshold in pixels for window dragging and c/g bind flags. 0 to disable.",
+      "min": 0
+    },
+    {
+      "key": "binds:drag_center_window",
+      "category": "binds",
+      "subsection": "",
+      "label": "Drag Center Window",
+      "type": "bool",
+      "default": true,
+      "description": "If enabled, dragging a tiled or fullscreen window will center it on the cursor when it becomes floating."
+    },
+    {
+      "key": "xwayland:enabled",
+      "category": "xwayland",
+      "subsection": "",
+      "label": "Enabled",
+      "type": "bool",
+      "default": true,
+      "description": "allow running applications using X11"
+    },
+    {
+      "key": "xwayland:use_nearest_neighbor",
+      "category": "xwayland",
+      "subsection": "",
+      "label": "Use Nearest Neighbor",
+      "type": "bool",
+      "default": true,
+      "description": "uses the nearest neighbor filtering for xwayland apps, making them pixelated rather than blurry"
+    },
+    {
+      "key": "xwayland:force_zero_scaling",
+      "category": "xwayland",
+      "subsection": "",
+      "label": "Force Zero Scaling",
+      "type": "bool",
+      "default": false,
+      "description": "forces a scale of 1 on xwayland windows on scaled displays."
+    },
+    {
+      "key": "xwayland:create_abstract_socket",
+      "category": "xwayland",
+      "subsection": "",
+      "label": "Create Abstract Socket",
+      "type": "bool",
+      "default": false,
+      "description": "Create the abstract Unix domain socket for XWayland"
+    },
+    {
+      "key": "opengl:nvidia_anti_flicker",
+      "category": "opengl",
+      "subsection": "",
+      "label": "Nvidia Anti Flicker",
+      "type": "bool",
+      "default": true,
+      "description": "reduces flickering on nvidia at the cost of possible frame drops on lower-end GPUs."
+    },
+    {
+      "key": "render:direct_scanout",
+      "category": "render",
+      "subsection": "",
+      "label": "Direct Scanout",
+      "type": "int",
+      "default": 0,
+      "description": "Enables direct scanout.",
+      "min": 0,
+      "max": 2,
+      "map": {
+        "disable": 0,
+        "enable": 1,
+        "auto": 2
+      }
+    },
+    {
+      "key": "render:expand_undersized_textures",
+      "category": "render",
+      "subsection": "",
+      "label": "Expand Undersized Textures",
+      "type": "bool",
+      "default": true,
+      "description": "Whether to expand textures that have not yet resized to be larger."
+    },
+    {
+      "key": "render:xp_mode",
+      "category": "render",
+      "subsection": "",
+      "label": "Xp Mode",
+      "type": "bool",
+      "default": false,
+      "description": "Disable back buffer and bottom layer rendering."
+    },
+    {
+      "key": "render:ctm_animation",
+      "category": "render",
+      "subsection": "",
+      "label": "Ctm Animation",
+      "type": "int",
+      "default": 2,
+      "description": "Whether to enable a fade animation for CTM changes.",
+      "min": 0,
+      "max": 2,
+      "map": {
+        "disable": 0,
+        "enable": 1,
+        "auto": 2
+      }
+    },
+    {
+      "key": "render:cm_enabled",
+      "category": "render",
+      "subsection": "",
+      "label": "Cm Enabled",
+      "type": "bool",
+      "default": true,
+      "description": "Enable Color Management pipelines (requires restart to fully take effect)"
+    },
+    {
+      "key": "render:send_content_type",
+      "category": "render",
+      "subsection": "",
+      "label": "Send Content Type",
+      "type": "bool",
+      "default": true,
+      "description": "Report content type to allow monitor profile autoswitch"
+    },
+    {
+      "key": "render:cm_auto_hdr",
+      "category": "render",
+      "subsection": "",
+      "label": "Cm Auto Hdr",
+      "type": "int",
+      "default": 1,
+      "description": "Auto-switch to hdr mode when fullscreen app is in hdr",
+      "min": 0,
+      "max": 2,
+      "map": {
+        "disable": 0,
+        "hdr": 1,
+        "hdredid": 2
+      }
+    },
+    {
+      "key": "render:new_render_scheduling",
+      "category": "render",
+      "subsection": "",
+      "label": "New Render Scheduling",
+      "type": "bool",
+      "default": false,
+      "description": "enable new render scheduling, which should improve FPS on underpowered devices."
+    },
+    {
+      "key": "render:async_commit",
+      "category": "render",
+      "subsection": "",
+      "label": "Async Commit",
+      "type": "bool",
+      "default": false,
+      "description": "Submit eligible output commits asynchronously."
+    },
+    {
+      "key": "render:non_shader_cm",
+      "category": "render",
+      "subsection": "",
+      "label": "Non Shader Cm",
+      "type": "int",
+      "default": 3,
+      "description": "Enable CM without shader.",
+      "min": 0,
+      "max": 3,
+      "map": {
+        "disable": 0,
+        "always": 1,
+        "ondemand": 2,
+        "ignore": 3
+      }
+    },
+    {
+      "key": "render:cm_sdr_eotf",
+      "category": "render",
+      "subsection": "",
+      "label": "Cm Sdr Eotf",
+      "type": "string",
+      "default": "default",
+      "description": "Default transfer function for displaying SDR apps."
+    },
+    {
+      "key": "render:commit_timing_enabled",
+      "category": "render",
+      "subsection": "",
+      "label": "Commit Timing Enabled",
+      "type": "bool",
+      "default": true,
+      "description": "Enable commit timing proto. Requires restart"
+    },
+    {
+      "key": "render:icc_vcgt_enabled",
+      "category": "render",
+      "subsection": "",
+      "label": "Icc Vcgt Enabled",
+      "type": "bool",
+      "default": true,
+      "description": "Enable sending VCGT ramps to KMS with ICC profiles"
+    },
+    {
+      "key": "render:use_shader_blur_blend",
+      "category": "render",
+      "subsection": "",
+      "label": "Use Shader Blur Blend",
+      "type": "bool",
+      "default": false,
+      "description": "Use experimental blurred bg blending"
+    },
+    {
+      "key": "render:use_fp16",
+      "category": "render",
+      "subsection": "",
+      "label": "Use Fp16",
+      "type": "int",
+      "default": 2,
+      "description": "Use experimental internal FP16 buffer.",
+      "min": 0,
+      "max": 2,
+      "map": {
+        "disable": 0,
+        "enable": 1,
+        "auto": 2
+      }
+    },
+    {
+      "key": "render:keep_unmodified_copy",
+      "category": "render",
+      "subsection": "",
+      "label": "Keep Unmodified Copy",
+      "type": "int",
+      "default": 2,
+      "description": "Keep umodified SDR frame copy for sreensharing.",
+      "min": 0,
+      "max": 2,
+      "map": {
+        "disable": 0,
+        "enable": 1,
+        "auto": 2
+      }
+    },
+    {
+      "key": "render:non_shader_cm_interop",
+      "category": "render",
+      "subsection": "",
+      "label": "Non Shader Cm Interop",
+      "type": "int",
+      "default": 2,
+      "description": "non_shader_cm interaction with ctm proto (hyprsunset and similar).",
+      "min": 0,
+      "max": 2,
+      "map": {
+        "disable": 0,
+        "enable": 1,
+        "auto": 2
+      }
+    },
+    {
+      "key": "render:fp16_sdr_tf",
+      "category": "render",
+      "subsection": "",
+      "label": "Fp16 Sdr Tf",
+      "type": "int",
+      "default": 0,
+      "description": "Internal workbuffer transfer function for fp16 in SDR mode",
+      "min": 0,
+      "max": 1,
+      "map": {
+        "monitor": 0,
+        "linear": 1
+      }
+    },
+    {
+      "key": "render:not_shown_fifo_lock",
+      "category": "render",
+      "subsection": "",
+      "label": "Not Shown Fifo Lock",
+      "type": "int",
+      "default": 0,
+      "description": "Control fifo locking for not shown surfaces. always - use fifo lock for any surface, ignore_unfocused - ignore render_unfocused windows, never - skip locking invisible surfaces",
+      "min": 0,
+      "max": 2,
+      "map": {
+        "always": 0,
+        "ignore_unfocused": 1,
+        "never": 2
+      }
+    },
+    {
+      "key": "cursor:invisible",
+      "category": "cursor",
+      "subsection": "",
+      "label": "Invisible",
+      "type": "bool",
+      "default": false,
+      "description": "don't render cursors"
+    },
+    {
+      "key": "cursor:no_hardware_cursors",
+      "category": "cursor",
+      "subsection": "",
+      "label": "No Hardware Cursors",
+      "type": "int",
+      "default": 2,
+      "description": "disables hardware cursors.",
+      "min": 0,
+      "max": 2,
+      "map": {
+        "Disabled": 0,
+        "Enabled": 1,
+        "Auto": 2
+      }
+    },
+    {
+      "key": "cursor:no_break_fs_vrr",
+      "category": "cursor",
+      "subsection": "",
+      "label": "No Break Fs Vrr",
+      "type": "int",
+      "default": 2,
+      "description": "disables scheduling new frames on cursor movement for fullscreen apps with VRR enabled.",
+      "min": 0,
+      "max": 2,
+      "map": {
+        "disable": 0,
+        "enable": 1,
+        "auto": 2
+      }
+    },
+    {
+      "key": "cursor:min_refresh_rate",
+      "category": "cursor",
+      "subsection": "",
+      "label": "Min Refresh Rate",
+      "type": "int",
+      "default": 24,
+      "description": "minimum refresh rate for cursor movement when no_break_fs_vrr is active.",
+      "min": 10,
+      "max": 500
+    },
+    {
+      "key": "cursor:hotspot_padding",
+      "category": "cursor",
+      "subsection": "",
+      "label": "Hotspot Padding",
+      "type": "int",
+      "default": 0,
+      "description": "the padding, in logical px, between screen edges and the cursor",
+      "min": 0,
+      "max": 20
+    },
+    {
+      "key": "cursor:inactive_timeout",
+      "category": "cursor",
+      "subsection": "",
+      "label": "Inactive Timeout",
+      "type": "float",
+      "default": 0,
+      "description": "in seconds, after how many seconds of cursor's inactivity to hide it. Set to 0 for never.",
+      "min": 0,
+      "max": 1000
+    },
+    {
+      "key": "cursor:no_warps",
+      "category": "cursor",
+      "subsection": "",
+      "label": "No Warps",
+      "type": "bool",
+      "default": false,
+      "description": "if true, will not warp the cursor in many cases"
+    },
+    {
+      "key": "cursor:persistent_warps",
+      "category": "cursor",
+      "subsection": "",
+      "label": "Persistent Warps",
+      "type": "bool",
+      "default": false,
+      "description": "When a window is refocused, the cursor returns to its last position relative to that window."
+    },
+    {
+      "key": "cursor:warp_on_change_workspace",
+      "category": "cursor",
+      "subsection": "",
+      "label": "Warp On Change Workspace",
+      "type": "int",
+      "default": 0,
+      "description": "Move the cursor to the last focused window after changing the workspace.",
+      "min": 0,
+      "max": 2,
+      "map": {
+        "disable": 0,
+        "enable": 1,
+        "force": 2
+      }
+    },
+    {
+      "key": "cursor:warp_on_monitor_change",
+      "category": "cursor",
+      "subsection": "",
+      "label": "Warp On Monitor Change",
+      "type": "int",
+      "default": -1,
+      "description": "Move the cursor to the last focused window when focusing a different monitor.",
+      "min": -1,
+      "max": 2,
+      "map": {
+        "same_as_warp_on_change_workspace": -1,
+        "disable": 0,
+        "enable": 1,
+        "force": 2
+      }
+    },
+    {
+      "key": "cursor:warp_on_toggle_special",
+      "category": "cursor",
+      "subsection": "",
+      "label": "Warp On Toggle Special",
+      "type": "int",
+      "default": 0,
+      "description": "Move the cursor to the last focused window when toggling a special workspace.",
+      "min": 0,
+      "max": 2,
+      "map": {
+        "disable": 0,
+        "enable": 1,
+        "force": 2
+      }
+    },
+    {
+      "key": "cursor:default_monitor",
+      "category": "cursor",
+      "subsection": "",
+      "label": "Default Monitor",
+      "type": "string",
+      "default": "",
+      "description": "the name of a default monitor for the cursor to be set to on startup"
+    },
+    {
+      "key": "cursor:zoom_factor",
+      "category": "cursor",
+      "subsection": "",
+      "label": "Zoom Factor",
+      "type": "float",
+      "default": 1,
+      "description": "the factor to zoom by around the cursor. 1 means no zoom.",
+      "min": 1,
+      "max": 10
+    },
+    {
+      "key": "cursor:zoom_rigid",
+      "category": "cursor",
+      "subsection": "",
+      "label": "Zoom Rigid",
+      "type": "bool",
+      "default": false,
+      "description": "whether the zoom should follow the cursor rigidly or loosely"
+    },
+    {
+      "key": "cursor:zoom_disable_aa",
+      "category": "cursor",
+      "subsection": "",
+      "label": "Zoom Disable Aa",
+      "type": "bool",
+      "default": false,
+      "description": "If enabled, when zooming, no antialiasing will be used"
+    },
+    {
+      "key": "cursor:zoom_detached_camera",
+      "category": "cursor",
+      "subsection": "",
+      "label": "Zoom Detached Camera",
+      "type": "bool",
+      "default": true,
+      "description": "Detaches the camera from the mouse when zoomed in"
+    },
+    {
+      "key": "cursor:enable_hyprcursor",
+      "category": "cursor",
+      "subsection": "",
+      "label": "Enable Hyprcursor",
+      "type": "bool",
+      "default": true,
+      "description": "whether to enable hyprcursor support"
+    },
+    {
+      "key": "cursor:hide_on_key_press",
+      "category": "cursor",
+      "subsection": "",
+      "label": "Hide On Key Press",
+      "type": "bool",
+      "default": false,
+      "description": "Hides the cursor when you press any key until the mouse is moved."
+    },
+    {
+      "key": "cursor:hide_on_touch",
+      "category": "cursor",
+      "subsection": "",
+      "label": "Hide On Touch",
+      "type": "bool",
+      "default": true,
+      "description": "Hides the cursor when the last input was a touch input until a mouse input is done."
+    },
+    {
+      "key": "cursor:hide_on_tablet",
+      "category": "cursor",
+      "subsection": "",
+      "label": "Hide On Tablet",
+      "type": "bool",
+      "default": false,
+      "description": "Hides the cursor when the last input was a tablet input until a mouse input is done."
+    },
+    {
+      "key": "cursor:use_cpu_buffer",
+      "category": "cursor",
+      "subsection": "",
+      "label": "Use Cpu Buffer",
+      "type": "int",
+      "default": 2,
+      "description": "Makes HW cursors use a CPU buffer.",
+      "min": 0,
+      "max": 2,
+      "map": {
+        "disable": 0,
+        "enable": 1,
+        "auto": 2
+      }
+    },
+    {
+      "key": "cursor:sync_gsettings_theme",
+      "category": "cursor",
+      "subsection": "",
+      "label": "Sync Gsettings Theme",
+      "type": "bool",
+      "default": true,
+      "description": "sync xcursor theme with gsettings"
+    },
+    {
+      "key": "cursor:warp_back_after_non_mouse_input",
+      "category": "cursor",
+      "subsection": "",
+      "label": "Warp Back After Non Mouse Input",
+      "type": "bool",
+      "default": false,
+      "description": "warp the cursor back to where it was after using a non-mouse input to move it."
+    },
+    {
+      "key": "ecosystem:no_update_news",
+      "category": "ecosystem",
+      "subsection": "",
+      "label": "No Update News",
+      "type": "bool",
+      "default": false,
+      "description": "disable the popup that shows up when you update hyprland to a new version."
+    },
+    {
+      "key": "ecosystem:no_donation_nag",
+      "category": "ecosystem",
+      "subsection": "",
+      "label": "No Donation Nag",
+      "type": "bool",
+      "default": false,
+      "description": "disable the popup that shows up twice a year encouraging to donate."
+    },
+    {
+      "key": "ecosystem:enforce_permissions",
+      "category": "ecosystem",
+      "subsection": "",
+      "label": "Enforce Permissions",
+      "type": "bool",
+      "default": false,
+      "description": "whether to enable permission control."
+    },
+    {
+      "key": "debug:overlay",
+      "category": "debug",
+      "subsection": "",
+      "label": "Overlay",
+      "type": "bool",
+      "default": false,
+      "description": "print the debug performance overlay."
+    },
+    {
+      "key": "debug:damage_blink",
+      "category": "debug",
+      "subsection": "",
+      "label": "Damage Blink",
+      "type": "bool",
+      "default": false,
+      "description": "flash damaged areas"
+    },
+    {
+      "key": "debug:gl_debugging",
+      "category": "debug",
+      "subsection": "",
+      "label": "Gl Debugging",
+      "type": "bool",
+      "default": false,
+      "description": "enable OpenGL debugging and error checking."
+    },
+    {
+      "key": "debug:disable_logs",
+      "category": "debug",
+      "subsection": "",
+      "label": "Disable Logs",
+      "type": "bool",
+      "default": true,
+      "description": "disable logging to a file"
+    },
+    {
+      "key": "debug:disable_time",
+      "category": "debug",
+      "subsection": "",
+      "label": "Disable Time",
+      "type": "bool",
+      "default": true,
+      "description": "disables time logging"
+    },
+    {
+      "key": "debug:damage_tracking",
+      "category": "debug",
+      "subsection": "",
+      "label": "Damage Tracking",
+      "type": "int",
+      "default": 2,
+      "description": "redraw only the needed bits of the display.",
+      "min": 0,
+      "max": 2,
+      "map": {
+        "disable": 0,
+        "monitor": 1,
+        "full": 2
+      }
+    },
+    {
+      "key": "debug:enable_stdout_logs",
+      "category": "debug",
+      "subsection": "",
+      "label": "Enable Stdout Logs",
+      "type": "bool",
+      "default": false,
+      "description": "enables logging to stdout"
+    },
+    {
+      "key": "debug:manual_crash",
+      "category": "debug",
+      "subsection": "",
+      "label": "Manual Crash",
+      "type": "int",
+      "default": 0,
+      "description": "set to 1 and then back to 0 to crash Hyprland.",
+      "min": 0,
+      "max": 1
+    },
+    {
+      "key": "debug:suppress_errors",
+      "category": "debug",
+      "subsection": "",
+      "label": "Suppress Errors",
+      "type": "bool",
+      "default": false,
+      "description": "if true, do not display config file parsing errors."
+    },
+    {
+      "key": "debug:disable_scale_checks",
+      "category": "debug",
+      "subsection": "",
+      "label": "Disable Scale Checks",
+      "type": "bool",
+      "default": false,
+      "description": "disables verification of the scale factors."
+    },
+    {
+      "key": "debug:error_limit",
+      "category": "debug",
+      "subsection": "",
+      "label": "Error Limit",
+      "type": "int",
+      "default": 5,
+      "description": "limits the number of displayed config file parsing errors.",
+      "min": 0,
+      "max": 20
+    },
+    {
+      "key": "debug:error_position",
+      "category": "debug",
+      "subsection": "",
+      "label": "Error Position",
+      "type": "int",
+      "default": 0,
+      "description": "sets the position of the error bar.",
+      "min": 0,
+      "max": 1,
+      "map": {
+        "top": 0,
+        "bottom": 1
+      }
+    },
+    {
+      "key": "debug:colored_stdout_logs",
+      "category": "debug",
+      "subsection": "",
+      "label": "Colored Stdout Logs",
+      "type": "bool",
+      "default": true,
+      "description": "enables colors in the stdout logs."
+    },
+    {
+      "key": "debug:log_damage",
+      "category": "debug",
+      "subsection": "",
+      "label": "Log Damage",
+      "type": "bool",
+      "default": false,
+      "description": "enables logging the damage."
+    },
+    {
+      "key": "debug:pass",
+      "category": "debug",
+      "subsection": "",
+      "label": "Pass",
+      "type": "bool",
+      "default": false,
+      "description": "enables render pass debugging."
+    },
+    {
+      "key": "debug:full_cm_proto",
+      "category": "debug",
+      "subsection": "",
+      "label": "Full Cm Proto",
+      "type": "bool",
+      "default": false,
+      "description": "claims support for all cm proto features (requires restart)"
+    },
+    {
+      "key": "debug:ds_handle_same_buffer",
+      "category": "debug",
+      "subsection": "",
+      "label": "Ds Handle Same Buffer",
+      "type": "bool",
+      "default": true,
+      "description": "Special case for DS with unmodified buffer"
+    },
+    {
+      "key": "debug:ds_handle_same_buffer_fifo",
+      "category": "debug",
+      "subsection": "",
+      "label": "Ds Handle Same Buffer Fifo",
+      "type": "bool",
+      "default": true,
+      "description": "Special case for DS with unmodified buffer unlocks fifo"
+    },
+    {
+      "key": "debug:render_solitary_wo_damage",
+      "category": "debug",
+      "subsection": "",
+      "label": "Render Solitary Wo Damage",
+      "type": "bool",
+      "default": false,
+      "description": "Render solitary window with empty damage"
+    },
+    {
+      "key": "debug:vfr",
+      "category": "debug",
+      "subsection": "",
+      "label": "Vfr",
+      "type": "bool",
+      "default": true,
+      "description": "controls the VFR status of Hyprland. Do not turn off unless debugging"
+    },
+    {
+      "key": "debug:invalidate_buffers",
+      "category": "debug",
+      "subsection": "",
+      "label": "Invalidate Buffers",
+      "type": "int",
+      "default": 1,
+      "description": "allow buffer invalidation.",
+      "min": 0,
+      "max": 1,
+      "map": {
+        "disable": 0,
+        "enable": 1
+      }
+    },
+    {
+      "key": "debug:invalidate_fp16",
+      "category": "debug",
+      "subsection": "",
+      "label": "Invalidate Fp16",
+      "type": "int",
+      "default": 1,
+      "description": "allow fp16 buffer invalidation.",
+      "min": 0,
+      "max": 2,
+      "map": {
+        "disable": 0,
+        "enable": 1,
+        "auto": 2
+      },
+      "deprecated": true
+    },
+    {
+      "key": "layout:single_window_aspect_ratio",
+      "category": "layout",
+      "subsection": "",
+      "label": "Single Window Aspect Ratio",
+      "type": "vec2",
+      "default": [
+        0,
+        0
+      ],
+      "description": "If specified, whenever only a single window is open, it will be coerced into the specified aspect ratio.",
+      "vec2_min": [
+        0,
+        0
+      ],
+      "vec2_max": [
+        1000,
+        1000
+      ]
+    },
+    {
+      "key": "layout:single_window_aspect_ratio_tolerance",
+      "category": "layout",
+      "subsection": "",
+      "label": "Single Window Aspect Ratio Tolerance",
+      "type": "float",
+      "default": 0.1,
+      "description": "Minimum distance for single_window_aspect_ratio to take effect.",
+      "min": 0,
+      "max": 1
+    },
+    {
+      "key": "dwindle:force_split",
+      "category": "dwindle",
+      "subsection": "",
+      "label": "Force Split",
+      "type": "int",
+      "default": 0,
+      "description": "force a split direction for new windows",
+      "min": 0,
+      "max": 2,
+      "map": {
+        "follow_mouse": 0,
+        "left": 1,
+        "right": 2
+      }
+    },
+    {
+      "key": "dwindle:preserve_split",
+      "category": "dwindle",
+      "subsection": "",
+      "label": "Preserve Split",
+      "type": "bool",
+      "default": false,
+      "description": "if enabled, the split will not change regardless of what happens to the container."
+    },
+    {
+      "key": "dwindle:smart_split",
+      "category": "dwindle",
+      "subsection": "",
+      "label": "Smart Split",
+      "type": "bool",
+      "default": false,
+      "description": "if enabled, allows a more precise control over the window split direction based on the cursor's position."
+    },
+    {
+      "key": "dwindle:smart_resizing",
+      "category": "dwindle",
+      "subsection": "",
+      "label": "Smart Resizing",
+      "type": "bool",
+      "default": true,
+      "description": "if enabled, resizing direction will be determined by the mouse's position on the window."
+    },
+    {
+      "key": "dwindle:permanent_direction_override",
+      "category": "dwindle",
+      "subsection": "",
+      "label": "Permanent Direction Override",
+      "type": "bool",
+      "default": false,
+      "description": "if enabled, makes the preselect direction persist."
+    },
+    {
+      "key": "dwindle:split_width_multiplier",
+      "category": "dwindle",
+      "subsection": "",
+      "label": "Split Width Multiplier",
+      "type": "float",
+      "default": 1,
+      "description": "specifies the auto-split width multiplier",
+      "min": 0.1,
+      "max": 3
+    },
+    {
+      "key": "dwindle:use_active_for_splits",
+      "category": "dwindle",
+      "subsection": "",
+      "label": "Use Active For Splits",
+      "type": "bool",
+      "default": true,
+      "description": "whether to prefer the active window or the mouse position for splits"
+    },
+    {
+      "key": "dwindle:default_split_ratio",
+      "category": "dwindle",
+      "subsection": "",
+      "label": "Default Split Ratio",
+      "type": "float",
+      "default": 1,
+      "description": "the default split ratio on window open.",
+      "min": 0.1,
+      "max": 1.9
+    },
+    {
+      "key": "dwindle:split_bias",
+      "category": "dwindle",
+      "subsection": "",
+      "label": "Split Bias",
+      "type": "int",
+      "default": 0,
+      "description": "specifies which window will receive the split ratio.",
+      "min": 0,
+      "max": 1,
+      "map": {
+        "directional": 0,
+        "current": 1
+      }
+    },
+    {
+      "key": "dwindle:precise_mouse_move",
+      "category": "dwindle",
+      "subsection": "",
+      "label": "Precise Mouse Move",
+      "type": "bool",
+      "default": false,
+      "description": "if enabled, bindm movewindow will drop the window more precisely depending on where your mouse is."
+    },
+    {
+      "key": "master:allow_small_split",
+      "category": "master",
+      "subsection": "",
+      "label": "Allow Small Split",
+      "type": "bool",
+      "default": false,
+      "description": "enable adding additional master windows in a horizontal split style"
+    },
+    {
+      "key": "master:mfact",
+      "category": "master",
+      "subsection": "",
+      "label": "Mfact",
+      "type": "float",
+      "default": 0.55,
+      "description": "the size as a percentage of the master window.",
+      "min": 0,
+      "max": 1
+    },
+    {
+      "key": "master:new_status",
+      "category": "master",
+      "subsection": "",
+      "label": "New Status",
+      "type": "string",
+      "default": "slave",
+      "description": "`master`: new window becomes master; `slave`: new windows are added to slave stack; `inherit`: inherit from focused window"
+    },
+    {
+      "key": "master:new_on_top",
+      "category": "master",
+      "subsection": "",
+      "label": "New On Top",
+      "type": "bool",
+      "default": false,
+      "description": "whether a newly open window should be on the top of the stack"
+    },
+    {
+      "key": "master:new_on_active",
+      "category": "master",
+      "subsection": "",
+      "label": "New On Active",
+      "type": "string",
+      "default": "none",
+      "description": "`before`, `after`: place new window relative to the focused window; `none`: place new window according to new_on_top."
+    },
+    {
+      "key": "master:orientation",
+      "category": "master",
+      "subsection": "",
+      "label": "Orientation",
+      "type": "string",
+      "default": "left",
+      "description": "default placement of the master area"
+    },
+    {
+      "key": "master:slave_count_for_center_master",
+      "category": "master",
+      "subsection": "",
+      "label": "Slave Count For Center Master",
+      "type": "int",
+      "default": 2,
+      "description": "when using orientation=center, make the master window centered only when at least this many slave windows are open.",
+      "min": 0,
+      "max": 10
+    },
+    {
+      "key": "master:center_master_fallback",
+      "category": "master",
+      "subsection": "",
+      "label": "Center Master Fallback",
+      "type": "string",
+      "default": "left",
+      "description": "Set fallback for center master when slaves are less than slave_count_for_center_master"
+    },
+    {
+      "key": "master:center_ignores_reserved",
+      "category": "master",
+      "subsection": "",
+      "label": "Center Ignores Reserved",
+      "type": "bool",
+      "default": false,
+      "description": "centers the master window on monitor ignoring reserved areas"
+    },
+    {
+      "key": "master:smart_resizing",
+      "category": "master",
+      "subsection": "",
+      "label": "Smart Resizing",
+      "type": "bool",
+      "default": true,
+      "description": "if enabled, resizing direction will be determined by the mouse's position on the window."
+    },
+    {
+      "key": "master:drop_at_cursor",
+      "category": "master",
+      "subsection": "",
+      "label": "Drop At Cursor",
+      "type": "bool",
+      "default": true,
+      "description": "when enabled, dragging and dropping windows will put them at the cursor position."
+    },
+    {
+      "key": "master:always_keep_position",
+      "category": "master",
+      "subsection": "",
+      "label": "Always Keep Position",
+      "type": "bool",
+      "default": false,
+      "description": "whether to keep the master window in its configured position when there are no slave windows"
+    },
+    {
+      "key": "master:focus_master_on_close",
+      "category": "master",
+      "subsection": "",
+      "label": "Focus Master On Close",
+      "type": "bool",
+      "default": false,
+      "description": "when enabled, closing a window focuses the master window"
+    },
+    {
+      "key": "scrolling:fullscreen_on_one_column",
+      "category": "scrolling",
+      "subsection": "",
+      "label": "Fullscreen On One Column",
+      "type": "bool",
+      "default": true,
+      "description": "when enabled, a single column on a workspace will always span the entire screen."
+    },
+    {
+      "key": "scrolling:column_width",
+      "category": "scrolling",
+      "subsection": "",
+      "label": "Column Width",
+      "type": "float",
+      "default": 0.5,
+      "description": "the default width of a column.",
+      "min": 0.1,
+      "max": 1
+    },
+    {
+      "key": "scrolling:focus_fit_method",
+      "category": "scrolling",
+      "subsection": "",
+      "label": "Focus Fit Method",
+      "type": "int",
+      "default": 1,
+      "description": "When a column is focused, what method should be used to bring it into view",
+      "min": 0,
+      "max": 1,
+      "map": {
+        "center": 0,
+        "fit": 1
+      }
+    },
+    {
+      "key": "scrolling:follow_focus",
+      "category": "scrolling",
+      "subsection": "",
+      "label": "Follow Focus",
+      "type": "int",
+      "default": 1,
+      "description": "Behaviour of the scrolling tape when a window is in focus. 0: Focus doesn't cause tape move. 1: Focus may cause tape move, mouse click always moves the tape. 2: Focus may cause tape move."
+    },
+    {
+      "key": "scrolling:follow_min_visible",
+      "category": "scrolling",
+      "subsection": "",
+      "label": "Follow Min Visible",
+      "type": "float",
+      "default": 0.4,
+      "description": "when a window is focused, require that at least a given fraction of it is visible for focus to follow",
+      "min": 0,
+      "max": 1
+    },
+    {
+      "key": "scrolling:explicit_column_widths",
+      "category": "scrolling",
+      "subsection": "",
+      "label": "Explicit Column Widths",
+      "type": "string",
+      "default": "0.333, 0.5, 0.667, 1.0",
+      "description": "A comma-separated list of preconfigured widths for colresize +conf/-conf"
+    },
+    {
+      "key": "scrolling:direction",
+      "category": "scrolling",
+      "subsection": "",
+      "label": "Direction",
+      "type": "string",
+      "default": "right",
+      "description": "Direction in which new windows appear and the layout scrolls"
+    },
+    {
+      "key": "scrolling:wrap_focus",
+      "category": "scrolling",
+      "subsection": "",
+      "label": "Wrap Focus",
+      "type": "bool",
+      "default": true,
+      "description": "Determines if column focus wraps around"
+    },
+    {
+      "key": "scrolling:wrap_swapcol",
+      "category": "scrolling",
+      "subsection": "",
+      "label": "Wrap Swapcol",
+      "type": "bool",
+      "default": true,
+      "description": "Determines if column movement wraps around"
+    },
+    {
+      "key": "experimental:wp_cm_1_2",
+      "category": "experimental",
+      "subsection": "",
+      "label": "Wp Cm 1 2",
+      "type": "bool",
+      "default": true,
+      "description": "Allow wp-cm-v1 version 2"
+    },
+    {
+      "key": "input-capture:capture_modifiers",
+      "category": "input-capture",
+      "subsection": "",
+      "label": "Capture Modifiers",
+      "type": "bool",
+      "default": false,
+      "description": "If enabled, modifiers are also captured and sent to the program"
+    },
+    {
+      "key": "input-capture:enforce_barriers",
+      "category": "input-capture",
+      "subsection": "",
+      "label": "Enforce Barriers",
+      "type": "bool",
+      "default": true,
+      "description": "If enabled, throw a wayland error when a invalid barrier is received"
+    },
+    {
+      "key": "quirks:prefer_hdr",
+      "category": "quirks",
+      "subsection": "",
+      "label": "Prefer Hdr",
+      "type": "int",
+      "default": 0,
+      "description": "Prefer HDR mode.",
+      "min": 0,
+      "max": 2,
+      "map": {
+        "disable": 0,
+        "enable": 1,
+        "gamescope_only": 2
+      }
+    },
+    {
+      "key": "quirks:skip_non_kms_dmabuf_formats",
+      "category": "quirks",
+      "subsection": "",
+      "label": "Skip Non Kms Dmabuf Formats",
+      "type": "bool",
+      "default": false,
+      "description": "Do not report dmabuf formats which cannot be imported into KMS"
+    }
+  ]
+}

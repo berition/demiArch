@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Unit and headless Xvfb GTK3 render tests for native demiArch menus (demiarch_menu.py)."""
 import json
+from pathlib import Path
 import os
 import shutil
 import subprocess
@@ -1018,6 +1019,55 @@ print('MENU_LAYER_FLUSH_OK')
         )
         self.assertEqual(res.returncode, 0, f"stdout={res.stdout}\nstderr={res.stderr}")
         self.assertIn("MENU_LAYER_FLUSH_OK", res.stdout)
+
+class TestNoPersistingBarButtonOverlay(unittest.TestCase):
+    """No menu or panel redraws the clicked bar pill above itself (#402).
+
+    The #354 overlay drew a picture of the clicked bar pill on the overlay layer above
+    the corner menu. Corner menus sit flush in the screen corner, so that picture landed
+    on the menu's own content (the launcher search box, the updater's Update button).
+    """
+
+    SOURCES = (
+        "demiarch-bar.py",
+        "demiarch_gtk.py",
+        "demiarch_menu.py",
+        "app-launcher.py",
+        "demiarch-updater.py",
+        "calendar-panel.py",
+    )
+
+    def test_overlay_helpers_are_removed(self):
+        import demiarch_gtk
+
+        for name in (
+            "BarButtonOverlay",
+            "show_bar_button_overlay",
+            "hide_bar_button_overlay",
+            "read_bar_menu_source",
+            "bar_button_overlay_margins",
+            "BAR_MENU_SOURCE_ENV",
+        ):
+            self.assertFalse(hasattr(demiarch_gtk, name), name)
+
+    def test_no_source_references_the_pill_picture_overlay(self):
+        for name in self.SOURCES:
+            text = Path(os.path.join(HYPR, name)).read_text(encoding="utf-8")
+            for gone in (
+                "bar_button_overlay",
+                "menu-source",
+                "DEMIARCH_BAR_MENU_SOURCE",
+                "demiarch-bar-button-overlay",
+            ):
+                self.assertNotIn(gone, text, f"{name}: {gone}")
+
+    def test_corner_menus_still_close_from_backdrop_and_escape(self):
+        menu = Path(os.path.join(HYPR, "demiarch_menu.py")).read_text(encoding="utf-8")
+        self.assertIn("self._backdrop = _MenuBackdrop(self.cancel)", menu)
+        launcher = Path(os.path.join(HYPR, "app-launcher.py")).read_text(encoding="utf-8")
+        self.assertIn("dg._PanelBackdrop(self.dismiss)", launcher)
+        self.assertIn("KEY_Escape", launcher)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

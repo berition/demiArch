@@ -101,8 +101,17 @@ die() {
 # Until the user confirms, nothing on any drive is touched. Say so when something goes wrong,
 # so nobody panics, and say the opposite once drives have been changed.
 CHANGED=0
+# Temporary files for pacstrap: a copy of pacman.conf, and the hook directory that holds
+# back the mkinitcpio hook. Removed when the install ends, also on an error.
+PACSTRAP_TMP=""
+install_speedup_cleanup() {
+  [[ -z ${PACSTRAP_TMP:-} ]] || rm -rf -- "$PACSTRAP_TMP"
+  PACSTRAP_TMP=""
+}
+
 on_exit() {
   local exit_code=$?
+  install_speedup_cleanup
   if (( ${WIZ_ACTIVE:-0} )); then
     (( exit_code == 0 )) && { wiz_leave; return 0; }
     wiz_failed "$exit_code" "$CHANGED" "$LAST_ERROR"
@@ -170,6 +179,8 @@ source "$DEMIARCH_ROOT/lib/packages.sh"
 source "$DEMIARCH_ROOT/lib/state.sh"
 # shellcheck source=core/lib/wizard.sh
 source "$DEMIARCH_ROOT/lib/wizard.sh"
+# shellcheck source=core/lib/integrity.sh
+source "$DEMIARCH_ROOT/lib/integrity.sh"
 INSTALL_CHANNEL=''
 if [[ -n ${DEMIARCH_CHANNEL:-} ]]; then
   INSTALL_CHANNEL=$(channel_name "$DEMIARCH_CHANNEL")
@@ -241,19 +252,35 @@ install_choice_matches() {
 # install_fetch_source SOURCE DEST: download and unpack SOURCE into DEST/demiarch.
 # Prints the reason and returns 1 on failure.
 install_fetch_source() {
-  local source=$1 dest=$2 repo url expected='' actual kind=${1%%:*} name=${1#*:}
+  local source=$1 dest=$2 repo url expected='' kind=${1%%:*} name=${1#*:}
   repo=${DEMIARCH_REPO_URL:-https://github.com/berition/demiArch}
   repo=${repo%/}
   if [[ $kind == tag ]]; then url=$repo/archive/refs/tags/$name.tar.gz
   else url=$repo/archive/refs/heads/$name.tar.gz; fi
   curl -fsSL --proto '=https,file' --retry 3 -o "$dest/demiarch.tar.gz" "$url" || {
     printf 'could not download %s' "$url"; return 1; }
-  if [[ $kind == tag && $name == "$(install_pinned_release)" && $url != file://* ]]; then
-    expected=$(install_pinned_sha256)
-    actual=$(sha256sum "$dest/demiarch.tar.gz" | cut -d' ' -f1)
-    if [[ -n $expected && ${expected,,} != "$actual" ]]; then
-      printf 'checksum mismatch for %s' "$url"; return 1
+  # Release tarballs are verified (#381): the pin in install.sh for the pinned release, the
+  # checksum file published with the release for any other release tag. A branch has no
+  # published checksum and needs --allow-unverified or DEMIARCH_ALLOW_UNVERIFIED=1.
+  local fetch_rc=0 check_rc=0
+  expected=${DEMIARCH_TARBALL_SHA256:-}
+  if [[ -z $expected && $kind == tag ]]; then
+    if [[ $name == "$(install_pinned_release)" ]]; then
+      expected=$(install_pinned_sha256)
+      [[ -n $expected ]] || { printf 'no checksum is pinned for %s' "$name"; return 1; }
+    elif integrity_is_release_tag "$name"; then
+      expected=$(integrity_fetch_release_sha256 "$repo" "$name") || fetch_rc=$?
+      (( fetch_rc != 1 )) || { printf 'could not download the checksum published with %s' "$name"; return 1; }
+      (( fetch_rc != 2 )) || { printf 'the checksum published with %s is not a valid SHA-256' "$name"; return 1; }
     fi
+  fi
+  if [[ -n $expected ]]; then
+    integrity_check_file "$dest/demiarch.tar.gz" "$expected" || check_rc=$?
+    (( check_rc != 2 )) || { printf 'the expected checksum for %s is not a valid SHA-256' "$url"; return 1; }
+    (( check_rc == 0 )) || { printf 'checksum mismatch for %s' "$url"; return 1; }
+  elif ! integrity_unverified_allowed; then
+    printf '%s has no published checksum, so it cannot be verified (opt in with DEMIARCH_ALLOW_UNVERIFIED=1)' "${source#*:}"
+    return 1
   fi
   mkdir -p "$dest/demiarch"
   tar -xzf "$dest/demiarch.tar.gz" -C "$dest/demiarch" --strip-components=1 || {
@@ -432,7 +459,7 @@ ok_fullname() {
   return 0
 }
 ok_timezone() {
-  [[ -f /usr/share/zoneinfo/$1 ]] && return
+  wiz_valid_timezone "$1" && return 0
   echo "unknown time zone; it looks like America/New_York or Europe/Paris"; return 1
 }
 ok_locale() {
@@ -489,12 +516,8 @@ connect_internet() {
         iwctl station "$wifi" get-networks | sed 's/\x1b\[[0-9;]*m//g'
         read_answer network "Wi-Fi name: "
         read_answer passphrase "Wi-Fi password (leave empty if there is none): " -s; echo
-        if [[ -n $passphrase ]]; then
-          iwctl --passphrase "$passphrase" station "$wifi" connect "$network" \
-            || warn "couldn't connect, try again"
-        else
-          iwctl station "$wifi" connect "$network" || warn "couldn't connect, try again"
-        fi
+        wiz_iwctl_connect "$wifi" "$network" "$passphrase" \
+          || warn "couldn't connect, try again"
         sleep 5
       fi
     else
@@ -718,8 +741,12 @@ esac
 # ───────────────────────────────────────────────────────────────────────────────── questions ──
 log "A few questions about you"
 if [[ -z ${DEMIARCH_TIMEZONE:-} ]]; then
-  timezone_guess=$(curl -fsS -m 5 https://ipapi.co/timezone 2>/dev/null || true)
-  [[ -n $timezone_guess && -f /usr/share/zoneinfo/$timezone_guess ]] || timezone_guess=UTC
+  if [[ -n $DRY_RUN ]]; then
+    timezone_guess=UTC
+  else
+    timezone_guess=$(curl -fsS -m 5 https://ipapi.co/timezone 2>/dev/null || true)
+  fi
+  wiz_valid_timezone "${timezone_guess:-}" || timezone_guess=UTC
 fi
 
 ask DEMIARCH_HOSTNAME "Name for this computer (letters, numbers, dashes)" "demiarch" ok_hostname
@@ -1013,19 +1040,42 @@ log "Installing the base system"
 # The 32-bit drivers live in multilib, so pacstrap gets a copy of the live system's pacman.conf
 # with it switched on, and so does the new system once pacman has written its own.
 INSTALL_SNAPSHOT=$(snapshot_target_date "$REPOSITORY_DIRECTORY/core" 2>/dev/null || true)
-PACMAN_CONF=/etc/pacman.conf
-SNAP_TMP=""
+# pacstrap always gets a temporary copy of pacman.conf: with more parallel downloads, and
+# with a hook directory whose 90-mkinitcpio-install.hook replaces the real one, so the
+# initramfs is not built here and built again after mkinitcpio.conf is set up. The presets
+# and /boot/vmlinuz-* that hook would create are made by mkinitcpio_prepare_kernels later.
+PACSTRAP_TMP=$(mktemp -d /tmp/demiarch-pacstrap.XXXXXX)
+PACMAN_CONF=$PACSTRAP_TMP/pacman.conf
 if [[ -n $INSTALL_SNAPSHOT ]]; then
-  SNAP_TMP=$(mktemp -d /tmp/demiarch-snapshot.XXXXXX)
-  snapshot_make_temp_pacman_conf "$INSTALL_SNAPSHOT" "$SNAP_TMP" /etc/pacman.conf
-  PACMAN_CONF=$SNAP_TMP/pacman.conf
-  [[ $HW_LIB32_DRIVERS == yes ]] && pacman_conf_enable_multilib "$PACMAN_CONF"
-elif [[ $HW_LIB32_DRIVERS == yes ]]; then
-  PACMAN_CONF=$(mktemp /tmp/demiarch-pacman.XXXXXX.conf)
+  snapshot_make_temp_pacman_conf "$INSTALL_SNAPSHOT" "$PACSTRAP_TMP" /etc/pacman.conf
+else
   cp /etc/pacman.conf "$PACMAN_CONF"
-  chmod 0644 "$PACMAN_CONF"   # mktemp creates it as 0600
-  pacman_conf_enable_multilib "$PACMAN_CONF"
 fi
+chmod 0644 "$PACMAN_CONF"   # mktemp creates files as 0600
+[[ $HW_LIB32_DRIVERS == yes ]] && pacman_conf_enable_multilib "$PACMAN_CONF"
+pacman_conf_parallel_downloads "$PACMAN_CONF"
+mkdir -p "$PACSTRAP_TMP/hooks"
+cat > "$PACSTRAP_TMP/hooks/90-mkinitcpio-install.hook" <<'HOOK'
+[Trigger]
+Type = Path
+Operation = Install
+Operation = Upgrade
+Target = usr/lib/modules/*/vmlinuz
+
+[Trigger]
+Type = Package
+Operation = Install
+Operation = Upgrade
+Target = mkinitcpio
+Target = mkinitcpio-git
+
+[Action]
+Description = Holding back the initramfs build until the installer configures it...
+When = PostTransaction
+Exec = /usr/bin/true
+HOOK
+chmod 0644 "$PACSTRAP_TMP/hooks/90-mkinitcpio-install.hook"
+pacman_conf_add_hookdir "$PACMAN_CONF" "$PACSTRAP_TMP/hooks/"
 # A failed pacstrap is tried again up to twice, after clearing unfinished downloads (*.part)
 # from the package caches, so a stale .part file cannot make every retry fail with HTTP 416 (#212).
 pacstrap_rc=0
@@ -1038,11 +1088,13 @@ for pacstrap_attempt in 1 2; do
   hide_noconfirm_prompts pacstrap -C "$PACMAN_CONF" -K /mnt "${PACKAGES[@]}" || pacstrap_rc=$?
 done
 (( pacstrap_rc == 0 )) || die "pacstrap failed (exit $pacstrap_rc) after 3 attempts"
-[[ -z $SNAP_TMP ]] || rm -rf "$SNAP_TMP"
+install_speedup_cleanup
 if [[ -n $INSTALL_SNAPSHOT ]]; then
   DEMIARCH_DESTDIR=/mnt snapshot_apply "$INSTALL_SNAPSHOT"
 fi
 [[ $HW_LIB32_DRIVERS == yes ]] && pacman_conf_enable_multilib /mnt/etc/pacman.conf
+# Later package installs in the new system download several packages at once too.
+pacman_conf_parallel_downloads /mnt/etc/pacman.conf
 
 # ───────────────────────────────────────────────────────────────────────────────────── fstab ──
 log "Generating fstab"
@@ -1052,6 +1104,7 @@ genfstab -U /mnt | sed -E 's/,subvolid=[0-9]+//' >> /mnt/etc/fstab
 
 # ───────────────────────────────────────────────────────────────────────────────── configure ──
 log "Configuring the new system"
+wiz_valid_timezone "$DEMIARCH_TIMEZONE" || die "invalid time zone: $DEMIARCH_TIMEZONE"
 arch-chroot /mnt env \
   H="$DEMIARCH_HOSTNAME" U="$DEMIARCH_USER" FN="${DEMIARCH_FULLNAME:-}" \
   TZ_="$DEMIARCH_TIMEZONE" L="$DEMIARCH_LOCALE" K="$DEMIARCH_KEYMAP" \
@@ -1086,7 +1139,7 @@ ZRAM
 echo "==> Building initramfs"
 sed -i '/^HOOKS=/ s/ filesystems/ btrfs filesystems/' /etc/mkinitcpio.conf
 [[ -z $N ]] || sed -i '/^HOOKS=/ s/ kms//' /etc/mkinitcpio.conf
-mkinitcpio -P
+# The initramfs is built once, after this setup, by the installer below.
 
 # Users: one account for the person installing, in the wheel group, which may use sudo. The
 # account is created here, so the group applies from its first login. Root is locked below.
@@ -1099,6 +1152,14 @@ fi
 echo '%wheel ALL=(ALL:ALL) ALL' > /etc/sudoers.d/10-wheel
 chmod 440 /etc/sudoers.d/10-wheel
 CHROOT
+
+# One initramfs build, after mkinitcpio.conf is set up. pacstrap held its own build back.
+log "Building initramfs"
+mkinitcpio_prepare_kernels /mnt
+mkinitcpio_skip_fallback_presets /mnt
+mkinitcpio_conf_speedup /mnt/etc/mkinitcpio.conf
+arch-chroot /mnt mkinitcpio -P
+mkinitcpio_images_present /mnt || die "the initramfs was not built; the new system would not boot"
 
 # ────────────────────────────────────────────────────────────────────────────────── demiarch ──
 # The detected hardware, and the toolbox itself, so every demiarch tool works from the first
@@ -1143,7 +1204,11 @@ log "Installing the Limine bootloader"
 ROOT_UUID=$(blkid -s UUID -o value "$ROOT")
 MICROCODE_LINE=''
 # The fallback entry below uses the LTS kernel, for when an update leaves the main kernel
-# unable to boot. Limine starts the first entry, so /Arch Linux stays the default.
+# unable to boot. Limine starts the first entry, so /dA - Standard stays the default.
+# The recovery entry boots the LTS kernel into rescue mode (nomodeset, rescue.target).
+# rescue.service runs demiarch-rescue-shell, which uses sulogin when root has a password, or
+# the password-authenticated user login when root is locked, so no shell opens without a
+# password (issue #395).
 # AMD processors: the IOMMU in passthrough mode, or the log fills with AMD-Vi
 # INVALID_DEVICE_REQUEST every few seconds on some boards. See kernel_cmdline_extra.
 KERNEL_EXTRA=$(kernel_cmdline_extra)
@@ -1156,20 +1221,39 @@ cp /mnt/usr/share/limine/BOOTX64.EFI /mnt/boot/EFI/BOOT/BOOTX64.EFI   # fallback
 {
   echo "timeout: 5"
   echo
-  echo "/Arch Linux"
+  echo "/dA - Standard"
   echo "    protocol: linux"
   echo "    path: boot():/vmlinuz-linux"
   echo "    cmdline: root=UUID=$ROOT_UUID rootflags=subvol=@ rw$KERNEL_EXTRA"
   [[ -n $MICROCODE_LINE ]] && echo "$MICROCODE_LINE"
   echo "    module_path: boot():/initramfs-linux.img"
   echo
-  echo "/Arch Linux (LTS fallback)"
+  echo "/dA - Fallback"
   echo "    protocol: linux"
   echo "    path: boot():/vmlinuz-linux-lts"
   echo "    cmdline: root=UUID=$ROOT_UUID rootflags=subvol=@ rw$KERNEL_EXTRA"
   [[ -n $MICROCODE_LINE ]] && echo "$MICROCODE_LINE"
   echo "    module_path: boot():/initramfs-linux-lts.img"
+  echo
+  echo "/dA - Recovery"
+  echo "    protocol: linux"
+  echo "    path: boot():/vmlinuz-linux-lts"
+  echo "    cmdline: root=UUID=$ROOT_UUID rootflags=subvol=@ rw$KERNEL_EXTRA nomodeset systemd.unit=rescue.target"
+  [[ -n $MICROCODE_LINE ]] && echo "$MICROCODE_LINE"
+  echo "    module_path: boot():/initramfs-linux-lts.img"
 } > /mnt/boot/limine.conf
+
+# Recovery boots rescue.target. The root account is locked below, and sulogin then refuses
+# the console, so rescue.service runs demiarch-rescue-shell: sulogin when root has a
+# password, otherwise the normal login prompt. Either way a password is asked for.
+install -D -m 755 "$REPOSITORY_DIRECTORY/core/tools/demiarch-rescue-shell" /mnt/usr/local/bin/demiarch-rescue-shell
+install -d -m 755 /mnt/etc/systemd/system/rescue.service.d
+cat > /mnt/etc/systemd/system/rescue.service.d/10-demiarch-rescue.conf <<'DROPIN'
+[Service]
+ExecStart=
+ExecStart=-/usr/local/bin/demiarch-rescue-shell
+DROPIN
+chmod 644 /mnt/etc/systemd/system/rescue.service.d/10-demiarch-rescue.conf
 
 mkdir -p /mnt/etc/pacman.d/hooks
 # One hook per copy, since a hook runs a single command.
@@ -1200,8 +1284,11 @@ efibootmgr --create --disk "$BOOT_DISK" --part 1 \
 # The chosen password belongs to the new account, which can use sudo. The root account itself
 # is locked, so there is only one password to remember.
 log "Setting your password"
+chpasswd_rc=0
 printf '%s:%s\n' "$DEMIARCH_USER" "$DEMIARCH_PASSWORD" \
-  | arch-chroot /mnt chpasswd
+  | arch-chroot /mnt chpasswd || chpasswd_rc=$?
+unset DEMIARCH_PASSWORD
+(( chpasswd_rc == 0 )) || exit "$chpasswd_rc"
 arch-chroot /mnt passwd -l root >/dev/null
 
 # ─────────────────────────────────────────────────────────────────────────────────── desktop ──

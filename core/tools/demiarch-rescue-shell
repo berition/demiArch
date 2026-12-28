@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# The rescue shell for the dA - Recovery boot entry (issue #395), started by the drop-in
+# /etc/systemd/system/rescue.service.d/10-demiarch-rescue.conf.
+#
+# demiArch locks the root account (passwd -l root). With root locked, sulogin refuses to
+# open the console, so rescue mode would not give a usable shell. This keeps root locked and
+# never turns on a passwordless rescue shell:
+#   - root has a usable password: the standard systemd-sulogin-shell, which asks for it.
+#   - root is locked (password field empty, or starting with ! or *): the standard login
+#     prompt, so the person signs in with their own account and uses sudo.
+# Both ask for a password. If the shadow file cannot be read, login is used.
+set -uo pipefail
+
+shadow=${DEMIARCH_SHADOW:-/etc/shadow}
+sulogin_shell=${DEMIARCH_SULOGIN_SHELL:-/usr/lib/systemd/systemd-sulogin-shell}
+login=${DEMIARCH_LOGIN:-/usr/bin/login}
+
+root_hash=''
+if [[ -r $shadow ]]; then
+  root_hash=$(awk -F: '$1 == "root" { print $2; exit }' "$shadow" 2>/dev/null) || root_hash=''
+fi
+
+if [[ -n $root_hash && $root_hash != '!'* && $root_hash != '*'* ]]; then
+  exec "$sulogin_shell" rescue
+fi
+
+echo "Root account is locked; sign in with your user account and use sudo."
+exec "$login"

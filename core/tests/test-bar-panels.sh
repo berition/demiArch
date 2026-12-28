@@ -378,8 +378,8 @@ check_toggle() {
 check "toggle: pressing the same bar panel button closes the running panel" \
   check_toggle
 
-check "keyboard: Super+A opens the GTK Sound window, not pavucontrol" \
-  'grep -q "sound.sh" "$shared/hypr/binds.lua" && ! grep -q pavucontrol "$shared/hypr/binds.lua"'
+check "keyboard: Super+Alt+A opens the GTK Sound window, not pavucontrol" \
+  'grep -qF "SUPER + ALT + A" "$shared/hypr/binds.lua" && grep -qF "sound.sh" "$shared/hypr/binds.lua" && ! grep -q pavucontrol "$shared/hypr/binds.lua"'
 
 check "syntax & lint: Python compiles and ShellCheck is clean" \
   'python3 -c "import py_compile, sys
@@ -632,6 +632,40 @@ if command -v xvfb-run >/dev/null && python3 -c 'import gi; gi.require_version("
 else
   echo "  SKIP  xvfb-run or GTK3 is missing; anchored corner panel height was not checked"
 fi
+
+# Super+A runs sound.sh cycle-output, which switches to the next sink and moves playback (#385).
+cycle_output_next_sink() {
+  local bin=$work/cycle-bin state=$work/cycle-state out
+  mkdir -p "$bin" "$state"
+  printf 'sink0\n' > "$state/default"
+  cat > "$bin/pactl" <<'MOCK'
+#!/usr/bin/env bash
+state=${CYCLE_STATE:?}
+printf '%s\n' "$*" >> "$state/log"
+case "$*" in
+  info) printf 'Default Sink: %s\nDefault Source: source0\n' "$(cat "$state/default")" ;;
+  get-default-sink) cat "$state/default" ;;
+  get-default-source) echo source0 ;;
+  "-f json list sinks")
+    printf '%s\n' '[{"index":1,"name":"sink0","description":"Speakers","mute":false,"volume":{"mono":{"value_percent":"40%"}}},{"index":2,"name":"sink1","description":"Headphones","mute":false,"volume":{"mono":{"value_percent":"40%"}}}]' ;;
+  "-f json list sources") echo '[]' ;;
+  "-f json list sink-inputs") echo '[]' ;;
+  "list sink-inputs short") printf '7\t1\tprotocol\tfloat32le\tRUNNING\n' ;;
+  set-default-sink\ *) printf '%s\n' "$2" > "$state/default" ;;
+  move-sink-input\ *) ;;
+  *) exit 1 ;;
+esac
+MOCK
+  chmod +x "$bin/pactl"
+  : > "$state/log"
+  out=$(PATH=$bin:$PATH CYCLE_STATE=$state PYTHONDONTWRITEBYTECODE=1 bash "$shared/hypr/sound.sh" cycle-output) || return 1
+  [[ $out == 'Output: Headphones' && $(cat "$state/default") == sink1 ]] || { echo "  first: $out / $(cat "$state/default")"; return 1; }
+  grep -qx 'move-sink-input 7 sink1' "$state/log" || { echo "  streams not moved"; cat "$state/log"; return 1; }
+  out=$(PATH=$bin:$PATH CYCLE_STATE=$state PYTHONDONTWRITEBYTECODE=1 bash "$shared/hypr/sound.sh" cycle-output) || return 1
+  [[ $out == 'Output: Speakers' && $(cat "$state/default") == sink0 ]] || { echo "  wrap: $out / $(cat "$state/default")"; return 1; }
+}
+check "Super+A: sound.sh cycle-output switches to the next output, moves playback, and wraps (#385)" \
+  cycle_output_next_sink
 
 printf '\n%d passed, %d failed\n' "$passed" "$failed"
 (( failed == 0 ))

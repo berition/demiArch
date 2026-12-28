@@ -18,6 +18,7 @@ import shlex
 import shutil
 import signal
 import socket
+import stat
 import subprocess
 import sys
 import time
@@ -119,8 +120,29 @@ def colors_path():
     return os.path.join(config_home(), "waybar", "colors.css")
 
 
+def _secure_runtime_dir(environ=None):
+    """Return XDG_RUNTIME_DIR, or a user-private 0700 fallback directory in /tmp."""
+    env = os.environ if environ is None else environ
+    xdg = env.get("XDG_RUNTIME_DIR")
+    if xdg:
+        return xdg
+    uid = os.getuid()
+    fallback = f"/tmp/demiarch-runtime-{uid}"
+    try:
+        os.mkdir(fallback, 0o700)
+    except FileExistsError:
+        pass
+    st = os.lstat(fallback)
+    if not stat.S_ISDIR(st.st_mode) or st.st_uid != uid or (st.st_mode & 0o777) != 0o700:
+        raise RuntimeError(
+            f"unsafe runtime fallback directory {fallback!r}: "
+            f"expected directory owned by uid {uid} with mode 0700"
+        )
+    return fallback
+
+
 def runtime_dir():
-    return os.environ.get("XDG_RUNTIME_DIR") or "/tmp"
+    return _secure_runtime_dir()
 
 
 def launcher_pidfile():
@@ -1005,6 +1027,10 @@ def create_launcher_window(
             super().__init__(title="App Launcher")
             self.anchor = anchor
             self.bottom_up = bottom_up
+            if dg is not None and hasattr(dg, "track_panel_clearance"):
+                # Reported while shown in a corner; hiding the drawer unmaps it and clears
+                # the report, and showing it again reports the current anchor (#384).
+                dg.track_panel_clearance(self, lambda: self.anchor)
             self.palette = dict(pal)
             self.all_apps = list(apps) if apps is not None else discover_apps()
             self.filtered_apps = []
@@ -1143,6 +1169,10 @@ def create_launcher_window(
             self.set_size_request(self._width, self._height)
             self.resize(self._width, self._height)
             self._place()
+            refresh = getattr(self, "_demiarch_clearance_refresh", None)
+            if refresh is not None and self.get_mapped():
+                # Report the drawer again at its new corner while it stays open (#384).
+                refresh()
 
         def prewarm_icons(self):
             for app in self.all_apps:
@@ -1960,8 +1990,9 @@ class LauncherDaemon:
             self._bind_socket(GLib)
             write_pidfile(daemon_pidfile())
 
-            _install_unix_signal(GLib, signal.SIGTERM, self.shutdown)
-            _install_unix_signal(GLib, signal.SIGINT, self.shutdown)
+            # SIGTERM/SIGINT exit promptly even when the main thread is blocked (#561).
+            import demiarch_gtk as _dg
+            _dg.install_shutdown_signals(on_shutdown=self.shutdown, quit_loop=False)
             _install_unix_signal(GLib, signal.SIGUSR1, self._on_sigusr1)
             _install_unix_signal(GLib, signal.SIGUSR2, self._on_sigusr2)
 
@@ -2048,8 +2079,9 @@ def main(argv=None):
         GLib.idle_add(win.dismiss)
         return False
 
-    _install_unix_signal(GLib, signal.SIGTERM, _handle_term)
-    _install_unix_signal(GLib, signal.SIGINT, _handle_term)
+    # SIGTERM/SIGINT exit promptly even when the main thread is blocked (#561).
+    import demiarch_gtk as _dg
+    _dg.install_shutdown_signals(on_shutdown=win.dismiss, quit_loop=True)
 
     win.show_all()
     try:

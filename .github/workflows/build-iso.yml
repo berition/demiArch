@@ -45,7 +45,7 @@ jobs:
     name: Quick checks
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: ShellCheck and the ISO tests
         run: |
           shellcheck -x iso/build.sh iso/profiledef.sh \
@@ -60,14 +60,14 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 90
     container:
-      image: archlinux:latest
+      image: archlinux@sha256:ff915a70e9b20e35d4bd0b596df4d5955ad252c3df03b9fcc8f71890ea5ae334 # archlinux:latest
       options: --privileged
     steps:
       - name: Install the build tools
         run: |
           pacman -Syu --noconfirm --needed \
             archiso squashfs-tools libisoburn mtools dosfstools edk2-ovmf git
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Build
         # --no-sandbox: pacman's download sandbox needs Landlock, which a container on a
         # hosted runner may not have. The packages are still checked against Arch's keys.
@@ -76,7 +76,7 @@ jobs:
           ls -lh out
       - name: Check the checksum file
         run: cd out && sha256sum --check ./*.sha256
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: demiarch-netinstall-iso
           path: |
@@ -86,9 +86,30 @@ jobs:
           compression-level: 0
           retention-days: 30
 
+  attest:
+    name: Attest the ISO
+    needs: build
+    runs-on: ubuntu-latest
+    # Keyless: GitHub signs the attestation with a short-lived token, so no secret is needed.
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: demiarch-netinstall-iso
+          path: dist
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          # Only the ISO: publish renames it and writes a new .sha256 that names the
+          # published file, so a .sha256 attested here would not be the published one.
+          # The ISO bytes are unchanged by the rename.
+          subject-path: dist/*.iso
+
   publish:
     name: Publish iso-latest
-    needs: build
+    needs: [build, attest]
     if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.publish_release)
     runs-on: ubuntu-latest
     permissions:
@@ -97,7 +118,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: demiarch-netinstall-iso
           path: dist
@@ -105,22 +126,45 @@ jobs:
         run: |
           set -euo pipefail
           cd dist
-          dated=$(ls demiarch-netinstall-*-x86_64.iso)
+          # iso/build.sh names the image demiarch-netinstall-<date>-x86_64.iso.
+          mapfile -t built < <(find . -maxdepth 1 -name 'demiarch-netinstall-*-x86_64.iso' -printf '%f\n' | sort)
+          if (( ${#built[@]} != 1 )); then
+            echo "Expected one demiarch-netinstall-<date>-x86_64.iso in the artifact, found ${#built[@]}." >&2
+            exit 1
+          fi
+          dated=${built[0]}
+          stable=demiarch-netinstall-x86_64.iso
           # One file name that never changes, so the download link never changes.
-          cp "$dated" demiarch-netinstall-x86_64.iso
-          sha256sum demiarch-netinstall-x86_64.iso > demiarch-netinstall-x86_64.iso.sha256
-          sum=$(cut -d' ' -f1 demiarch-netinstall-x86_64.iso.sha256)
+          cp "$dated" "$stable"
+          sha256sum "$stable" > "$stable.sha256"
+          # The checksum file must name the published ISO, or sha256sum -c looks for another file.
+          if [[ $(awk 'NR == 1 { print $2 }' "$stable.sha256") != "$stable" ]]; then
+            echo "$stable.sha256 does not name $stable:" >&2
+            cat "$stable.sha256" >&2
+            exit 1
+          fi
+          sha256sum --check "$stable.sha256"
+          sum=$(cut -d' ' -f1 "$stable.sha256")
+          # GitHub removes the block's indentation, so the notes start at column 0.
+          # Backticks are escaped because an unquoted heredoc would run them as commands.
           cat > notes.md <<EOF
           The demiArch universal netinstall ISO. Flash it to a USB stick, boot it, and follow
           the pages. It downloads the newest demiArch installer, so you do not need a new
           stick for every release. This release is rebuilt every quarter and on request, and
           its files are replaced each time.
 
-          Built: ${dated} from commit ${GITHUB_SHA}
+          Built from \`${dated}\` at commit \`${GITHUB_SHA}\`.
 
-          SHA-256: ${sum}
+          Files:
 
-          Download: https://github.com/${GH_REPO}/releases/download/iso-latest/demiarch-netinstall-x86_64.iso
+          - \`${stable}\`
+          - \`${stable}.sha256\`
+
+          SHA-256: \`${sum}\`
+
+          Download: https://github.com/${GH_REPO}/releases/download/iso-latest/${stable}
+
+          Check the download with \`sha256sum -c ${stable}.sha256\`.
           EOF
           if gh release view iso-latest >/dev/null 2>&1; then
             # Point the tag at this commit, then replace the files and the text.
@@ -131,5 +175,17 @@ jobs:
             gh release create iso-latest --target "${GITHUB_SHA}" --latest=false \
               --title "demiArch netinstall ISO (latest)" --notes-file notes.md
           fi
-          gh release upload iso-latest --clobber \
-            demiarch-netinstall-x86_64.iso demiarch-netinstall-x86_64.iso.sha256
+          gh release upload iso-latest --clobber "$stable" "$stable.sha256"
+          # Older publishes left dated ISO and checksum files behind. gh release upload
+          # --clobber only replaces files with the same name, so remove any other
+          # demiarch-netinstall ISO or checksum asset and keep only the stable pair.
+          gh release view iso-latest --json assets --jq '.assets[].name' \
+            | while IFS= read -r asset; do
+                case "$asset" in
+                  "$stable" | "$stable.sha256") ;;
+                  demiarch-netinstall-*.iso | demiarch-netinstall-*.iso.sha256)
+                    echo "Removing stale asset: $asset"
+                    gh release delete-asset iso-latest "$asset" --yes
+                    ;;
+                esac
+              done

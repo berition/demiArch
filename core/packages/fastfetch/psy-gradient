@@ -10,7 +10,7 @@
 # wallpaper, so the gradient follows the theme with nothing else to set up. demiArch writes the
 # same palette for Hyprland as well (~/.config/hypr/matugen/hyprland.lua, every color as
 # m_<name>), so that file is read when _base.conf is not there yet, and until matugen has run
-# at all the gradient uses demiArch's first palette (berition's).
+# at all the gradient uses demiArch's first palette.
 # ──────────────────────────────────────────────────────────────────────────────────────────────
 set -euo pipefail
 config=${XDG_CONFIG_HOME:-$HOME/.config}
@@ -36,7 +36,7 @@ lookup() {
   return 0
 }
 
-# The first palette: berition's, the one demiArch shows until matugen writes the wallpaper's.
+# The first palette: the one demiArch shows until matugen writes the wallpaper's.
 first_palette='#c1c1ff = primary
 #e1dfff = on_primary_container
 #c5c4dd = secondary

@@ -19,6 +19,7 @@ import json
 import locale
 import os
 import signal
+import stat
 import subprocess
 import sys
 import time
@@ -55,8 +56,29 @@ DEFAULT_HOUR_12 = False
 DEFAULT_FIRST_WEEKDAY = 2  # Monday: day-first locales; C/POSIX have no user locale
 
 
+def _secure_runtime_dir(environ=None):
+    """Return XDG_RUNTIME_DIR, or a user-private 0700 fallback directory in /tmp."""
+    env = os.environ if environ is None else environ
+    xdg = env.get("XDG_RUNTIME_DIR")
+    if xdg:
+        return xdg
+    uid = os.getuid()
+    fallback = f"/tmp/demiarch-runtime-{uid}"
+    try:
+        os.mkdir(fallback, 0o700)
+    except FileExistsError:
+        pass
+    st = os.lstat(fallback)
+    if not stat.S_ISDIR(st.st_mode) or st.st_uid != uid or (st.st_mode & 0o777) != 0o700:
+        raise RuntimeError(
+            f"unsafe runtime fallback directory {fallback!r}: "
+            f"expected directory owned by uid {uid} with mode 0700"
+        )
+    return fallback
+
+
 def runtime_dir():
-    return os.environ.get("XDG_RUNTIME_DIR") or "/tmp"
+    return _secure_runtime_dir()
 
 
 def state_dir():
@@ -407,7 +429,7 @@ class CalendarPanel:
         root.pack_start(spacer, True, True, 0)
 
         self.win.add(self.overlay)
-        self.win.connect("destroy", Gtk.main_quit)
+        self.win.connect("destroy", self._on_destroy)
         self.win.connect("key-press-event", self.on_key)
         self.win.connect("button-press-event", self.on_outside)
         # Ignore outside clicks until the window is mapped and the card is allocated.
@@ -521,6 +543,9 @@ class CalendarPanel:
         self.win.close()
         return True
 
+    def _on_destroy(self, *_args):
+        Gtk.main_quit()
+
     def show(self):
         self.win.show_all()
 
@@ -567,7 +592,11 @@ def run_panel():
         dg.init(APP_CLASS)
         panel = CalendarPanel(dg, Gtk, GLib, Gdk)
         layered = setup_layer_shell(panel.win)
-        GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGTERM, lambda *_a: Gtk.main_quit() or False)
+        if layered and hasattr(dg, "track_panel_clearance"):
+            # The calendar surface covers the screen; report the card at the top centre (#384).
+            dg.track_panel_clearance(panel.win, "north", widget=panel.panel)
+        # SIGTERM exits promptly even when the main thread is blocked (#561).
+        dg.install_shutdown_signals()
         panel.show()
         if not layered:
             panel.win.set_default_size(640, 520)

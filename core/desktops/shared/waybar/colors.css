@@ -1,4 +1,4 @@
-/* The bar's colors until matugen first runs: PSY's berition palette. matugen replaces the
+/* The bar's colors until matugen first runs: the first palette. matugen replaces the
    copy in ~/.config/waybar/colors.css with the wallpaper's colors. */
 @define-color surface #131318;
 @define-color container #1f1f25;

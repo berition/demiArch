@@ -1,5 +1,5 @@
 /* demiArch wiki theme.
-   Colors are PSY's berition palette, the fallback demiArch uses until matugen runs
+   Colors are demiArch's built-in fallback palette, used until matugen runs
    (core/desktops/shared/waybar/colors.css, rofi/colors.rasi, swaync/colors.css):
    lavender #c1c1ff and pink #e9b9d3 on the deep violet-grey #131318.
    Fonts follow demiArch's fontconfig: Noto Sans for text, Maple Mono NF for code. */

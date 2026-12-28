@@ -18,7 +18,8 @@ Open **Displays** from the `dA` Settings Hub or the app launcher, or run
   fullscreen only), bit depth (8-bit / 10-bit), color management / HDR presets,
   and primary monitor selection.
 - **Safe apply with revert timer:** Live changes start a 15-second countdown
-  (**Keep changes** / **Revert**). Unconfirmed changes roll back automatically.
+  (**Keep changes** / **Revert**) in its own confirmation popup. Closing the popup
+  or pressing Escape reverts, and unconfirmed changes roll back automatically.
 - **Saved hotplug profiles:** Save layouts keyed by the connected monitor
   hardware set (EDID make, model, and serial) and auto-apply them when monitors
   are plugged in or unplugged.

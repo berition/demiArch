@@ -92,7 +92,11 @@ case $1 in
               grep -v "^Plugin $(basename "$3" .so) " "$FAKE/loaded" > "$FAKE/loaded.tmp" 2>/dev/null || true
               mv -f "$FAKE/loaded.tmp" "$FAKE/loaded" ;;
       load)   [[ -e $FAKE/hyprctl-load-fail ]] && exit 1
-              echo "Plugin $(basename "$3" .so) by x:" >> "$FAKE/loaded" ;;
+              # Like Hyprland 0.57: a plugin that fails in PLUGIN_INIT prints an error that does not
+              # start with "error:", and hyprctl still exits 0. Success prints "ok".
+              if [[ -e $FAKE/hyprctl-load-error ]]; then cat "$FAKE/hyprctl-load-error"; exit 0; fi
+              echo "Plugin $(basename "$3" .so) by x:" >> "$FAKE/loaded"
+              echo ok ;;
     esac ;;
   reload) [[ -e $FAKE/hyprctl-reload-fail ]] && exit 1 ;;
 esac
@@ -152,6 +156,10 @@ manifest_is_valid() {
   for n in borders-plus-plus hyprfocus hyprbars dynamic-cursors; do
     grep -Eq "^$n +https://github.com/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+ [0-9a-f]{40} " "$real_manifest" || return 1
   done
+  grep -Eq '^demiarch-cursor +local +local +plugins/demiarch-cursor +out/demiarch-cursor\.so +both ' "$real_manifest" || return 1
+  [[ -f $repo/desktops/shared/hypr/plugins/demiarch-cursor/Makefile ]] || return 1
+  grep -Eq '^demiarch-minimize +local +local +plugins/demiarch-minimize +out/demiarch-minimize\.so +both ' "$real_manifest" || return 1
+  [[ -f $repo/desktops/shared/hypr/plugins/demiarch-minimize/Makefile ]] || return 1
   grep -Eq '^hyprland [0-9.]+ [0-9a-f]{40}$' "$real_manifest"
 }
 manifest_rejects_loose_revisions() {
@@ -518,6 +526,224 @@ check "build: skips live reload when running Hyprland has a different commit or 
 check "build: skips live reload when nothing was rebuilt (#185)" reload_skipped_when_already_up_to_date
 check "build: skips live reload on DEMIARCH_DRY_RUN or DEMIARCH_DESTDIR (#185)" reload_skipped_on_dry_run_or_destdir
 check "build: hyprctl failure during live reload never fails the build (#185)" reload_failure_does_not_fail_build
+
+
+local_plugin_build_stamp_and_rebuild() {
+  fresh
+  mkdir -p "$FAKE/local/plugins/demo-cursor/src"
+  printf 'all:\n# build: mkdir -p out && echo built-demo-v1 > out/demo-cursor.so\n' > "$FAKE/local/plugins/demo-cursor/Makefile"
+  printf '// v1\n' > "$FAKE/local/plugins/demo-cursor/src/main.cpp"
+  cat > "$FAKE/plugins.manifest" <<EOF
+hyprland 0.57.2 11cbc6c577b84ffb1edf4df3fc5b6128c3ae6947
+demo-cursor local local plugins/demo-cursor out/demo-cursor.so both -
+EOF
+  plug_env DEMIARCH_PLUGINS_LOCAL_ROOT="$FAKE/local" -- check || { cat "$FAKE/out"; return 1; }
+  plug_env DEMIARCH_PLUGINS_LOCAL_ROOT="$FAKE/local" -- build floating || { cat "$FAKE/out"; return 1; }
+  [[ -f $(data)/demo-cursor.so && -f $(data)/demo-cursor.stamp ]] || { cat "$FAKE/out"; return 1; }
+  [[ $(makes) -eq 1 ]] || return 1
+  # Second build with unchanged sources is a no-op
+  : > "$FAKE/calls"
+  plug_env DEMIARCH_PLUGINS_LOCAL_ROOT="$FAKE/local" -- build floating || return 1
+  [[ $(makes) -eq 0 ]] || { cat "$FAKE/out"; return 1; }
+  # Login loads the matching local plugin
+  : > "$FAKE/calls"
+  plug_env DEMIARCH_PLUGINS_LOCAL_ROOT="$FAKE/local" -- login || return 1
+  called "plugin load $(data)/demo-cursor\.so" || { cat "$FAKE/calls"; return 1; }
+  # Editing a source file invalidates the stamp: login skips it and build rebuilds it
+  printf '// v2\n' > "$FAKE/local/plugins/demo-cursor/src/main.cpp"
+  : > "$FAKE/calls"; : > "$FAKE/loaded"
+  plug_env DEMIARCH_PLUGINS_LOCAL_ROOT="$FAKE/local" -- login || return 1
+  ! called "plugin load $(data)/demo-cursor\.so" || return 1
+  : > "$FAKE/calls"
+  plug_env DEMIARCH_PLUGINS_LOCAL_ROOT="$FAKE/local" -- build floating || return 1
+  [[ $(makes) -eq 1 ]] || { cat "$FAKE/out"; return 1; }
+}
+check "local plugin: builds, stamps by source hash, loads at login, and rebuilds on change (#302)" local_plugin_build_stamp_and_rebuild
+
+# #484: hyprctl plugin load exits 0 even when the plugin fails in PLUGIN_INIT, so only "ok" counts.
+login_log() { echo "$FAKE/home/.local/state/demiarch/plugins-login.log"; }
+load_error_text='Plugin /x/demiarch-cursor.so could not be loaded: plugin crashed/threw in main: failed to hook CCursorManager::setCursorFromName'
+
+login_counts_ok_loads_as_loaded() {
+  fresh; plug build standard || return 1
+  : > "$FAKE/calls"; : > "$FAKE/loaded"
+  plug login || return 1
+  [[ $(grep -c '^Plugin ' "$FAKE/loaded") == 4 ]] || { cat "$FAKE/loaded"; return 1; }
+  called '^hyprctl reload' || { cat "$FAKE/calls"; return 1; }
+  ! called notify-send || { cat "$FAKE/calls"; return 1; }
+  ! grep -q 'failed to load' "$(login_log)" 2>/dev/null
+}
+
+login_detects_exit0_load_error() {
+  fresh; plug build standard || return 1
+  : > "$FAKE/calls"; : > "$FAKE/loaded"
+  printf '%s\n' "$load_error_text" > "$FAKE/hyprctl-load-error"
+  plug login || return 1
+  [[ $(grep -c '^hyprctl plugin load' "$FAKE/calls") == 4 ]] || { cat "$FAKE/calls"; return 1; }
+  # Not counted as loaded: nothing is loaded, so the config is not reloaded for plugin settings.
+  [[ ! -s $FAKE/loaded ]] || { cat "$FAKE/loaded"; return 1; }
+  ! called '^hyprctl reload' || { cat "$FAKE/calls"; return 1; }
+  called notify-send || { cat "$FAKE/calls"; return 1; }
+  grep -q 'Hyprland plugin hyprbars failed to load: .*plugin crashed/threw in main: failed to hook CCursorManager::setCursorFromName' "$(login_log)" \
+    || { cat "$(login_log)"; return 1; }
+  [[ $(grep -c 'failed to load' "$(login_log)") == 4 ]]
+}
+
+login_detects_nonzero_load_failure() {
+  fresh; plug build standard || return 1
+  : > "$FAKE/calls"; : > "$FAKE/loaded"
+  touch "$FAKE/hyprctl-load-fail"
+  plug login || return 1
+  [[ ! -s $FAKE/loaded ]] || { cat "$FAKE/loaded"; return 1; }
+  ! called '^hyprctl reload' || { cat "$FAKE/calls"; return 1; }
+  called notify-send || { cat "$FAKE/calls"; return 1; }
+  grep -q 'Hyprland plugin hyprbars failed to load: hyprctl exited 1' "$(login_log)" || { cat "$(login_log)"; return 1; }
+}
+
+reload_setup_484() {
+  fresh; plug build standard || return 1
+  printf 'Plugin hyprbars by Vaxry:\n' > "$FAKE/loaded"
+  sed -i '/^patch=/d' "$(data)/hyprbars.stamp"
+  : > "$FAKE/calls"
+}
+
+reload_counts_ok_load_as_reloaded() {
+  reload_setup_484
+  plug_env XDG_RUNTIME_DIR="$FAKE/run" HYPRLAND_INSTANCE_SIGNATURE=sig-live -- build standard || { cat "$FAKE/out"; return 1; }
+  called "^hyprctl plugin load $(data)/hyprbars.so$" || { cat "$FAKE/calls"; return 1; }
+  grep -q 'reloaded in running Hyprland: hyprbars' "$FAKE/out" || { cat "$FAKE/out"; return 1; }
+  ! grep -q 'could not reload' "$FAKE/out" || { cat "$FAKE/out"; return 1; }
+}
+
+reload_detects_exit0_load_error() {
+  reload_setup_484
+  printf '%s\n' "$load_error_text" > "$FAKE/hyprctl-load-error"
+  plug_env XDG_RUNTIME_DIR="$FAKE/run" HYPRLAND_INSTANCE_SIGNATURE=sig-live -- build standard || { cat "$FAKE/out"; return 1; }
+  called "^hyprctl plugin load $(data)/hyprbars.so$" || { cat "$FAKE/calls"; return 1; }
+  ! grep -q 'reloaded in running Hyprland' "$FAKE/out" || { cat "$FAKE/out"; return 1; }
+  ! called '^hyprctl reload$' || { cat "$FAKE/calls"; return 1; }
+  grep -q 'could not reload hyprbars' "$FAKE/out" || { cat "$FAKE/out"; return 1; }
+  grep -q 'Plugins: hyprbars did not load again: .*plugin crashed/threw in main: failed to hook' "$FAKE/out" || { cat "$FAKE/out"; return 1; }
+}
+
+reload_detects_nonzero_load_failure() {
+  reload_setup_484
+  touch "$FAKE/hyprctl-load-fail"
+  plug_env XDG_RUNTIME_DIR="$FAKE/run" HYPRLAND_INSTANCE_SIGNATURE=sig-live -- build standard || { cat "$FAKE/out"; return 1; }
+  ! grep -q 'reloaded in running Hyprland' "$FAKE/out" || { cat "$FAKE/out"; return 1; }
+  grep -q 'could not reload hyprbars' "$FAKE/out" || { cat "$FAKE/out"; return 1; }
+}
+
+cursor_plugin_avoids_dynamic_cursors_hooks() {
+  local src=$repo/desktops/shared/hypr/plugins/demiarch-cursor/src/main.cpp
+  [[ -f $src ]] || return 1
+  ! grep -Eq 'CCursorManager::setCursorFromName\b' <(grep -v '^[[:space:]]*//' "$src") || return 1
+  ! grep -Eq '&Pointer::Cursor::CCursorManager::setCursor(FromName|Surface)\b' "$src" || return 1
+  grep -q '&Render::IHyprRenderer::setCursorFromName' "$src" && grep -q '&Render::IHyprRenderer::setCursorSurface' "$src"
+}
+
+cursor_plugin_follows_display_scale() {
+  local dir=$repo/desktops/shared/hypr/plugins/demiarch-cursor src
+  src=$dir/src/main.cpp
+  [[ -f $src && -f $dir/src/scaling.cpp ]] || return 1
+  grep -q 'src/scaling.cpp' "$dir/Makefile" || return 1
+  grep -q 'State::monitorState()->query().vec(' "$src" || return 1
+  grep -q 'events.monitor.layoutChanged.listen' "$src" || return 1
+  grep -q 'events.input.mouse.move.listen' "$src" || return 1
+  grep -q 'mgr->setCursorBuffer(buf, hotspot, metrics.buffer_scale)' "$src" || return 1
+  grep -q 'display_listeners.clear()' "$src" || return 1
+  grep -A4 'demiarch_cursor = {' "$repo/desktops/shared/hypr/plugins.lua" | grep -q 'size = 0,'
+}
+
+minimize_plugin_forwards_state_requests() {
+  local dir=$repo/desktops/shared/hypr/plugins/demiarch-minimize src
+  src=$dir/src/main.cpp
+  [[ -f $src && -f $dir/src/minimize_core.hpp && -f $dir/tests/test_minimize_core.cpp ]] || return 1
+  grep -q 'm_events.stateRequest.listen' "$src" || return 1
+  grep -q 'window.minimize.emit(w, true)' "$src" || return 1
+  grep -q 'events.create.listen' "$src" && grep -q 'events.open.listen' "$src" && grep -q 'events.destroy.listen' "$src" || return 1
+  grep -q 'Desktop::windowState()->windows()' "$src" || return 1
+  grep -q 'window_listeners.clear()' "$src" || return 1
+  grep -q 'WINDOW_BACKEND_WAYLAND' "$src" && grep -q 'shouldForwardMinimizeRequest(is_wayland, w->mapped()' "$src" || return 1
+  ! grep -Eq 'createFunctionHook|CFunctionHook' "$src" || return 1
+  grep -q 'loaded("plugin.demiarch_minimize.enabled")' "$repo/desktops/shared/hypr/plugins.lua" || return 1
+  grep -q 'demiarch-minimize' "$repo/desktops/shared/hypr/mode-common.lua"
+}
+
+check "login: a plugin load that prints ok is counted as loaded (#484)" login_counts_ok_loads_as_loaded
+check "login: a plugin load that exits 0 with an error is skipped, logged, and not counted (#484)" login_detects_exit0_load_error
+check "login: a plugin load that exits non-zero is skipped, logged, and not counted (#484)" login_detects_nonzero_load_failure
+check "build: a live reload whose load prints ok is counted as reloaded (#484)" reload_counts_ok_load_as_reloaded
+check "build: a live reload whose load exits 0 with an error is reported as failed (#484)" reload_detects_exit0_load_error
+check "build: a live reload whose load exits non-zero is reported as failed (#484)" reload_detects_nonzero_load_failure
+check "demiarch-cursor: does not hook the CCursorManager functions dynamic-cursors hooks (#484)" cursor_plugin_avoids_dynamic_cursors_hooks
+check "demiarch-cursor: follows display scale and Hyprland's cursor size (#491)" cursor_plugin_follows_display_scale
+check "demiarch-minimize: forwards Wayland minimize requests without function hooks (#481)" minimize_plugin_forwards_state_requests
+
+cursor_plugin_default_morph_ms_330() {
+  local dir=$repo/desktops/shared/hypr/plugins/demiarch-cursor
+  grep -A4 'demiarch_cursor = {' "$repo/desktops/shared/hypr/plugins.lua" | grep -q '^    morph_ms = 330,$' || return 1
+  grep -A1 '"plugin:demiarch_cursor:morph_ms"' "$dir/src/main.cpp" | grep -q 'morphing)", 330,' || return 1
+  grep -q 'duration_ms = 330.0' "$dir/src/morph.hpp" || return 1
+  ! grep -Eq 'morph_ms = 160|morphing)", 160,' "$repo/desktops/shared/hypr/plugins.lua" "$dir/src/main.cpp"
+}
+
+check "demiarch-cursor: default morph_ms is 330 in plugins.lua and the plugin (#503)" cursor_plugin_default_morph_ms_330
+
+# morph_style (#551) is newer than the other demiarch-cursor keys. Run plugins.lua with a mock
+# hl where the older plugin is loaded (enabled exists, morph_style does not) and check that
+# morph_style is not set, while the other cursor defaults still are.
+cursor_plugin_guards_morph_style() {
+  local file=$repo/desktops/shared/hypr/plugins.lua
+  command -v lua >/dev/null || return 1
+  grep -q 'loaded("plugin.demiarch_cursor.morph_style")' "$file" || return 1
+  lua - "$file" <<'LUA'
+local path = arg[1]
+local function run(keys)
+  local set = {}
+  for _, k in ipairs(keys) do set[k] = true end
+  local calls = {}
+  hl = {
+    get_config = function(k) if set[k] then return true end return nil end,
+    config = function(tbl) calls[#calls + 1] = tbl end,
+    curve = function() end,
+    animation = function() end,
+    plugin = {},
+  }
+  assert(loadfile(path))()
+  return calls
+end
+local function cursor_values(calls)
+  local values = {}
+  for _, c in ipairs(calls) do
+    local cur = c.plugin and c.plugin.demiarch_cursor
+    if cur then for k, v in pairs(cur) do values[k] = v end end
+  end
+  return values
+end
+
+local old = cursor_values(run({
+  "plugin.demiarch_cursor.enabled",
+  "plugin.demiarch_cursor.size",
+  "plugin.demiarch_cursor.morph_ms",
+  "plugin.demiarch_cursor.fps",
+}))
+assert(old.morph_style == nil, "morph_style set while the older plugin is loaded")
+assert(old.enabled == true and old.size == 0 and old.morph_ms == 330 and old.fps == 60,
+  "older plugin lost the other cursor defaults")
+
+local new = cursor_values(run({
+  "plugin.demiarch_cursor.enabled",
+  "plugin.demiarch_cursor.morph_style",
+}))
+assert(new.morph_style == "parametric", "morph_style default missing for the current plugin")
+
+local none = cursor_values(run({}))
+assert(next(none) == nil, "cursor settings applied while the plugin is not loaded")
+LUA
+}
+
+check "demiarch-cursor: plugins.lua sets morph_style only when the loaded plugin registers it (#551)" cursor_plugin_guards_morph_style
 
 echo
 echo "$passed passed, $failed failed"

@@ -134,15 +134,19 @@ sudo_session_start() {
 sudo_run_tool() {
   local tool=$1 rc=0
   shift
+  # sudo drops the environment. An update that already holds the shared update lock (the
+  # automatic update, #390) passes that on, so the root run does not wait for its caller.
+  local -a keep=()
+  [[ ${DEMIARCH_UPDATE_LOCKED:-} != 1 ]] || keep=(DEMIARCH_UPDATE_LOCKED=1)
   if _sudo_use_askpass; then
     command -v sudo >/dev/null || die "this needs root. Run it as root: demiarch $tool"
     # Single sudo -A invocation guarantees at most one askpass prompt even without a TTY
     # when sudoers uses timestamp_type=tty.
-    sudo -A env DEMIARCH_SUDO_SESSION=1 "$DEMIARCH_ROOT/bin/demiarch" "$tool" "$@" || rc=$?
+    sudo -A env DEMIARCH_SUDO_SESSION=1 "${keep[@]}" "$DEMIARCH_ROOT/bin/demiarch" "$tool" "$@" || rc=$?
     return "$rc"
   fi
   sudo_session_start "$tool"
-  sudo env DEMIARCH_SUDO_SESSION=1 "$DEMIARCH_ROOT/bin/demiarch" "$tool" "$@" || rc=$?
+  sudo env DEMIARCH_SUDO_SESSION=1 "${keep[@]}" "$DEMIARCH_ROOT/bin/demiarch" "$tool" "$@" || rc=$?
   sudo_session_stop
   return "$rc"
 }

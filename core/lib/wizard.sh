@@ -36,7 +36,6 @@ WIZ_CONFIRMED=0       # 1 once the person said yes to erasing on the review page
 WIZ_LOG=${DEMIARCH_INSTALL_LOG:-/tmp/demiarch-install.log}
 WIZ_STEPS=(Welcome Drive "Time & Keyboard" Account Review Install Done)
 WIZ_CURRENT_STEP=Welcome
-WIZ_ERROR_TEXT=''
 WIZ_TICKER_PID=''
 WIZ_STATE_FILE=''
 WIZ_WIFI_PASSPHRASE=''   # remembered only so a failed install can scrub it from the log
@@ -139,7 +138,6 @@ wiz_measure() {
     WIZ_BOX_W=$WIZ_COLS
   fi
   WIZ_INNER_W=$(( WIZ_BOX_W - 6 ))   # "│  " + inner + "  │"
-  WIZ_W=$WIZ_INNER_W
 
   if (( WIZ_ROWS >= 30 )); then
     WIZ_BOX_H=24
@@ -1118,6 +1116,62 @@ wiz_input() {
 }
 
 # ──────────────────────────────────────────────────────────────────────────────── Wi-Fi ──
+# wiz_iwd_profile_name SSID: the iwd profile file name for an SSID (without the suffix).
+# iwd keeps the SSID as it is when it only has letters, digits, spaces, "_" and "-", and
+# otherwise writes "=" followed by the lower-case hex of its bytes.
+wiz_iwd_profile_name() {
+  local ssid=$1
+  if [[ $ssid =~ ^[A-Za-z0-9\ _-]+$ ]]; then
+    printf '%s' "$ssid"
+  else
+    printf '=%s' "$(printf '%s' "$ssid" | LC_ALL=C od -An -v -tx1 | tr -d ' \n')"
+  fi
+}
+
+# wiz_iwd_escape PASSPHRASE: escape a value the way iwd's settings files expect: backslash,
+# tab and carriage return are backslash-escaped, and so is a leading space (\s).
+wiz_iwd_escape() {
+  local value=$1 out='' char i
+  for (( i = 0; i < ${#value}; i++ )); do
+    char=${value:i:1}
+    case $char in
+      \\) out+='\\' ;;
+      $'\t') out+='\t' ;;
+      $'\r') out+='\r' ;;
+      ' ') if (( i == 0 )); then out+='\s'; else out+=' '; fi ;;
+      *) out+=$char ;;
+    esac
+  done
+  printf '%s' "$out"
+}
+
+# wiz_iwctl_connect INTERFACE SSID PASSPHRASE [HIDDEN]: join a Wi-Fi network with iwctl
+# without putting the passphrase on the command line, where any local account could read it
+# from /proc. The passphrase goes into an iwd network profile (mode 0600, written to a
+# temporary file and renamed) in iwd's state directory, which iwd reads when it connects.
+# DEMIARCH_IWD_STATE_DIR overrides that directory (tests). Returns iwctl's status, or 1 when
+# the profile could not be written.
+wiz_iwctl_connect() {
+  local interface=$1 ssid=$2 passphrase=$3 hidden=${4:-0}
+  local directory=${DEMIARCH_IWD_STATE_DIR:-/var/lib/iwd} profile temporary
+  local -a command=(iwctl station "$interface")
+  if [[ $hidden == 1 ]]; then command+=(connect-hidden "$ssid"); else command+=(connect "$ssid"); fi
+  if [[ -n $passphrase ]]; then
+    [[ $passphrase != *$'\n'* && -n $ssid ]] || return 1
+    profile=$directory/$(wiz_iwd_profile_name "$ssid").psk
+    [[ -d $directory ]] || { mkdir -p -- "$directory" && chmod 700 -- "$directory"; } || return 1
+    temporary=$(umask 077; mktemp "$directory/.demiarch-wifi.XXXXXX") || return 1
+    chmod 600 -- "$temporary" || { rm -f -- "$temporary"; return 1; }
+    {
+      printf '[Security]\nPassphrase=%s\n' "$(wiz_iwd_escape "$passphrase")"
+      [[ $hidden == 1 ]] && printf '\n[Settings]\nHidden=true\n'
+      true
+    } > "$temporary" || { rm -f -- "$temporary"; return 1; }
+    mv -f -- "$temporary" "$profile" || { rm -f -- "$temporary"; return 1; }
+  fi
+  "${command[@]}"
+}
+
 # wiz_parse_networks: the text of "iwctl station X get-networks" on standard input; one line
 # per network on standard output: name, security and signal separated by tabs.
 wiz_parse_networks() {
@@ -1193,11 +1247,7 @@ wiz_wifi() {
     fi
     wiz_page_start Wi-Fi "Connecting to $name" "This takes a few seconds."
     wiz_page_end "Please wait"
-    if [[ -n $passphrase ]]; then
-      iwctl --passphrase "$passphrase" station "$wifi" connect "$name" >/dev/null 2>&1 || true
-    else
-      iwctl station "$wifi" connect "$name" >/dev/null 2>&1 || true
-    fi
+    wiz_iwctl_connect "$wifi" "$name" "$passphrase" >/dev/null 2>&1 || true
     for i in 1 2 3 4 5 6 7 8; do have_internet && break; sleep 2; done
     have_internet || wiz_message Wi-Fi "That didn't work"       "Couldn't get online with \"$name\". Check the password and try again, or pick another network." "Try again" || true
   done
@@ -1454,6 +1504,26 @@ wiz_screen_layout() {
   esac
 }
 
+# wiz_valid_timezone TZ: true when TZ is a safe, known IANA time zone name.
+# Rejects empty values, leading/trailing slashes, empty segments, "." / ".." segments,
+# and characters outside [A-Za-z0-9._+-/], then checks timedatectl list-timezones (when
+# available) or /usr/share/zoneinfo/<TZ>.
+wiz_valid_timezone() {
+  local tz=${1:-}
+  [[ -n $tz ]] || return 1
+  [[ $tz != /* && $tz != */ && $tz != *//* ]] || return 1
+  [[ $tz != . && $tz != .. && $tz != ./* && $tz != ../* && $tz != */. && $tz != */.. && $tz != */./* && $tz != */../* ]] || return 1
+  [[ $tz =~ ^[A-Za-z0-9_+.-]+(/[A-Za-z0-9_+.-]+)*$ ]] || return 1
+  if command -v timedatectl >/dev/null 2>&1; then
+    local listed
+    if listed=$(timedatectl list-timezones 2>/dev/null) && [[ -n $listed ]]; then
+      grep -qxF -- "$tz" <<< "$listed"
+      return $?
+    fi
+  fi
+  [[ -f /usr/share/zoneinfo/$tz ]]
+}
+
 wiz_screen_timezone() {
   local guess=${WIZ_TIMEZONE:-${DEMIARCH_TIMEZONE:-}} region zone
   local -a regions=() zones=() all_zones=() items=()
@@ -1461,8 +1531,8 @@ wiz_screen_timezone() {
   if [[ -z $guess ]]; then
     if [[ -n ${DRY_RUN:-} ]]; then guess=UTC
     else guess=$(curl -fsS -m 3 https://ipapi.co/timezone 2>/dev/null || true); fi
-    [[ -n $guess && -f /usr/share/zoneinfo/$guess ]] || guess=UTC
   fi
+  wiz_valid_timezone "${guess:-}" || guess=UTC
   while true; do
     wiz_menu "Time & Keyboard" "What is your time zone?"       "The clock and calendar use this. Network time sync (NTP) is enabled automatically." 0       "$guess|The best guess for where this computer is"       "Search all time zones|Type any city or region name (e.g. Los Angeles, London, Tokyo)"       "Browse by region and city|Pick your region first, then your city (both searchable)" || return 1
     if [[ $WIZ_CHOICE == 0 ]]; then
@@ -1565,7 +1635,7 @@ wiz_screen_desktop() {
 WIZ_APPS=(
   "brave-origin|Brave Origin browser|With Vimium, Enhancer for YouTube and Dark Reader added"
   "grok-bot|Grok Bot|The assistant app; opens with Super+G"
-  "nautilus|Files (GNOME Files)|Opens with Super+E"
+  "nautilus|Files (GNOME Files)|Opens with Super+D"
   "btop|btop system monitor|In the wallpaper colors"
   "nvim|Neovim|In the wallpaper colors"
   "spotify|Spotify|Themed by Spicetify in the wallpaper colors"
@@ -1800,10 +1870,7 @@ wiz_questions() {
 }
 
 # ──────────────────────────────────────────────────────────────────────────────── installing ──
-WIZ_STAGE_NAMES=()
-WIZ_STAGE_NOW=0
 WIZ_SUBSTEP=''
-WIZ_PCT=0
 WIZ_FEED_LINES=()
 
 # wiz_stage_of MESSAGE: which friendly stage one of install.sh's log lines belongs to.
@@ -2226,7 +2293,6 @@ wiz_draw_progress() {
   (( pct < prev_pct )) && pct=$prev_pct
   (( pct > 100 )) && pct=100
   [[ -w $WIZ_STATE_FILE ]] && printf '%d %d %d %d\n' "$now" "$pct" "$tick" "$stage_line" > "$WIZ_STATE_FILE"
-  WIZ_PCT=$pct
 
   elapsed=$(( SECONDS - WIZ_START_TIME ))
   printf -v line '%d:%02d' $(( elapsed / 60 )) $(( elapsed % 60 ))

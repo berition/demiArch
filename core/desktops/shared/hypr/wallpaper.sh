@@ -1,7 +1,11 @@
 #!/usr/bin/env bash
-# Wallpaper and wallpaper colors, the way berition does it: pick a wallpaper, let matugen take
+# Wallpaper and wallpaper colors: pick a wallpaper, let matugen take
 # the colors from it, and every program that follows matugen recolors (Hyprland borders, Ghostty,
 # the bar, notifications, the launcher, the Brave Origin toolbar).
+#
+#   The global mode saved by the Wallpaper Manager (#415) changes start and next: "on" rotates
+#   every library wallpaper, including subfolders; "custom" (the default) is the behavior
+#   described above; "off" keeps the demiArch default wallpaper on screen.
 #
 #   wallpaper.sh start        at login: the next wallpaper in rotation (enabled/), or, with none
 #                             in rotation, the active wallpaper and its colors again; with
@@ -14,9 +18,10 @@
 #   wallpaper.sh screen       take the colors from a picture of the screen (Super+Alt+C)
 #   wallpaper.sh colors FILE  take the colors from one picture or video
 #   wallpaper.sh theme        run matugen again on the wallpaper shown last (demiarch rebuild)
+#   wallpaper.sh migrate      move ~/Pictures/wallpapers and saved wallpaper paths to ~/Pictures/Wallpapers (#457)
 #   wallpaper.sh browser      tell a running Brave Origin about a new toolbar color (matugen runs it)
 #
-# Wallpapers live in ~/Pictures/wallpapers (pictures, or .mp4/.mov/.webm/.mkv videos when mpvpaper
+# Wallpapers live in ~/Pictures/Wallpapers (pictures, or .mp4/.mov/.webm/.mkv videos when mpvpaper
 # is installed; without it a video shows its first frame). When an enabled/ subfolder exists,
 # rotation picks only from enabled/ so toggled-off wallpapers stay in the library folder without
 # being deleted (managed by wallpaper-manager.sh). Each wallpaper in rotation is shown once before
@@ -28,7 +33,7 @@
 set -uo pipefail
 
 pictures=${XDG_PICTURES_DIR:-$HOME/Pictures}
-folder=${WALLPAPER_DIR:-$pictures/wallpapers}
+folder=${WALLPAPER_DIR:-$pictures/Wallpapers}
 default=${XDG_CONFIG_HOME:-$HOME/.config}/hypr/wallpapers/demiarch-default.jpg
 state=${XDG_STATE_HOME:-$HOME/.local/state}/demiarch
 cache=${XDG_CACHE_HOME:-$HOME/.cache}/demiarch
@@ -47,7 +52,8 @@ lock_wallpaper() {
 
 protected_signals=0
 
-say() { notify-send -a demiArch "Wallpaper" "$1" 2>/dev/null || echo "$1" >&2; }
+# say MESSAGE: a wallpaper warning or error; critical urgency shows it in red and keeps it (#417).
+say() { notify-send -a demiArch -u critical "Wallpaper" "$1" 2>/dev/null || echo "$1" >&2; }
 
 is_video() {
   case ${1,,} in
@@ -132,6 +138,19 @@ wait_for_monitor() {
   done
 }
 
+# Global Wallpaper Manager mode (#415), saved in wallpaper-mode: on (every library wallpaper
+# rotates, including the ones in subfolders), custom (only enabled/ rotates, the behavior
+# before #415), or off (the demiArch default wallpaper stays on screen). With no saved mode,
+# custom keeps the earlier behavior unchanged.
+wallpaper_mode() {
+  local m
+  m=$(head -n 1 "$state/wallpaper-mode" 2>/dev/null | tr -d '[:space:]' || true)
+  case $m in
+    on|off|custom) printf '%s' "$m" ;;
+    *) printf 'custom' ;;
+  esac
+}
+
 # rotation_dir DIR: when DIR/enabled exists, rotation reads only from DIR/enabled; otherwise
 # DIR itself (keeping plain flat folders working as before).
 rotation_dir() {
@@ -143,15 +162,65 @@ rotation_dir() {
   fi
 }
 
+# collect_media DIR: append the supported wallpapers directly inside DIR to the array "all".
+# A symlink counts only while its target exists, and is listed by its target path, so a
+# wallpaper linked into enabled/ from a subfolder is the same entry as the file itself.
+collect_media() {
+  local dir=$1 f real
+  [[ -d $dir ]] || return 0
+  shopt -s nullglob nocaseglob
+  for f in "$dir"/*.{png,jpg,jpeg,webp,mp4,mov,webm,mkv}; do
+    [[ -f $f ]] || continue
+    if [[ -L $f ]]; then
+      real=$(realpath -- "$f" 2>/dev/null) || continue
+      all+=("$real")
+    else
+      all+=("$f")
+    fi
+  done
+  shopt -u nullglob nocaseglob
+}
+
+# collect_all DIR: every library wallpaper for mode on: DIR, DIR/enabled, and each subfolder
+# of DIR (one level; enabled/ and hidden folders are not library folders). Duplicates by real
+# path are dropped.
+collect_all() {
+  local dir=$1 d name real seen=$'\n'
+  local -a uniq=()
+  collect_media "$dir"
+  collect_media "$dir/enabled"
+  shopt -s nullglob dotglob
+  for d in "$dir"/*/; do
+    d=${d%/}
+    [[ -L $d ]] && continue
+    name=${d##*/}
+    [[ $name == enabled || $name == .* ]] && continue
+    collect_media "$d"
+  done
+  shopt -u nullglob dotglob
+  for f in "${all[@]}"; do
+    real=$(realpath -m -- "$f" 2>/dev/null || printf '%s' "$f")
+    [[ $seen == *$'\n'"$real"$'\n'* ]] && continue
+    seen+=$'\n'"$real"$'\n'
+    uniq+=("$f")
+  done
+  all=("${uniq[@]}")
+}
+
 # pick DIR: the next wallpaper. One queue per folder; a finished round starts again, never
 # with the wallpaper shown last.
 pick() {
   local dir key queue last next f
   local -a all=()
-  dir=$(rotation_dir "$1")
-  shopt -s nullglob nocaseglob
-  for f in "$dir"/*.{png,jpg,jpeg,webp,mp4,mov,webm,mkv}; do [[ -f $f ]] && all+=("$f"); done
-  shopt -u nullglob nocaseglob
+  dir=${1%/}
+  [[ -n $dir ]] || dir=/
+  if [[ $(wallpaper_mode) == on ]]; then
+    # Mode on rotates the whole library, so the queue is keyed by the library folder.
+    collect_all "$dir"
+  else
+    dir=$(rotation_dir "$dir")
+    collect_media "$dir"
+  fi
   (( ${#all[@]} )) || return 1
   key=$(realpath "$dir" | sha256sum | cut -c1-12)
   queue=$state/wallpapers-$key.queue last=$state/wallpapers-$key.last
@@ -221,6 +290,14 @@ show() {
     protected_signals=1
     restore=1
     trap '' HUP INT TERM PIPE
+  fi
+  # Never hand a missing or unreadable file to swaybg or mpvpaper (#457).
+  if [[ ! -f $file || ! -r $file ]]; then
+    if (( restore )); then
+      protected_signals=0
+      trap - HUP INT TERM PIPE
+    fi
+    return 1
   fi
   old=$(renderer_pids)
   wait_for_monitor
@@ -295,15 +372,17 @@ apply() {
 }
 
 # refresh_active: show the wallpaper recorded as current again and take its colors again (#193).
-# When nothing is recorded yet, or the recorded file is gone, the demiArch default wallpaper is
-# used; with no default either, nothing changes and the command still succeeds.
+# When nothing is recorded yet, or the recorded file is gone (moved or deleted) or unreadable,
+# the demiArch default wallpaper is used (#457). refresh_active only runs when nothing is in
+# rotation, so it never picks a wallpaper that is not in rotation (#193). With no default
+# either, nothing changes and the command still succeeds.
 refresh_active() {
   local file
   file=$(head -n 1 "$state/wallpaper-current" 2>/dev/null || true)
-  if [[ -z $file || ! -f $file ]]; then
+  if [[ -z $file || ! -f $file || ! -r $file ]]; then
     file=$default
   fi
-  [[ -f $file ]] || return 0
+  [[ -f $file && -r $file ]] || return 0
   apply "$file"
 }
 
@@ -312,10 +391,20 @@ refresh_active() {
 # re-applies itself). With none there, or no enabled/ folder at all, refresh the active
 # wallpaper and its colors instead of picking a wallpaper that is not in rotation.
 next() {
-  local dir=${1:-$folder} file
+  local dir=${1:-$folder} file mode
   dir=${dir%/}
   [[ -n $dir ]] || dir=/
-  if [[ -d $dir/enabled ]] && file=$(pick "$dir"); then
+  mode=$(wallpaper_mode)
+  if [[ $mode == off ]]; then
+    # Wallpapers are switched off globally (#415): keep the demiArch default on screen.
+    [[ -f $default ]] && apply "$default"
+    return
+  fi
+  if [[ $mode == on ]] && file=$(pick "$dir"); then
+    apply "$file"
+    return
+  fi
+  if [[ $mode != on && -d $dir/enabled ]] && file=$(pick "$dir"); then
     apply "$file"
     return
   fi
@@ -335,20 +424,152 @@ browser() {
     grep -qi "#$hex" "$policy" 2>/dev/null && break
     sleep 0.25
   done
-  9>&- brave-origin --refresh-platform-policy --no-startup-window </dev/null >/dev/null 2>&1 &
+  8>&- 9>&- brave-origin --refresh-platform-policy --no-startup-window </dev/null >/dev/null 2>&1 &
   return 0
 }
 
+# migrate_wallpapers_dir: move the library from ~/Pictures/wallpapers to ~/Pictures/Wallpapers
+# (#457), with its saved state. Idempotent: once nothing is left under the old name, nothing
+# changes. Never loses files:
+#   - the old folder is a symlink: left alone; when the new name is free, the new name gets a
+#     symlink to the same target, unless that would point the new name at itself
+#   - both names are the same directory (case-insensitive filesystem): nothing is moved
+#   - only the old folder exists: renamed
+#   - both exist as separate folders: the old one's contents move into the new one without
+#     replacing anything already there; entries whose names are taken stay, and the old folder
+#     is removed only once it is empty
+migrate_merge_dir() {
+  local src=$1 dst=$2 entry name
+  shopt -s nullglob dotglob
+  for entry in "$src"/*; do
+    name=${entry##*/}
+    if [[ ! -e $dst/$name && ! -L $dst/$name ]]; then
+      mv -n -- "$entry" "$dst/$name" 2>/dev/null || true
+    elif [[ -d $entry && ! -L $entry && -d $dst/$name && ! -L $dst/$name ]]; then
+      migrate_merge_dir "$entry" "$dst/$name"
+    fi
+  done
+  shopt -u nullglob dotglob
+  rmdir -- "$src" 2>/dev/null || true
+}
+
+# migrate_rewrite_path PATH OLD NEW: PATH with the OLD prefix replaced by NEW, printed.
+migrate_rewrite_path() {
+  local path=$1 old=$2 new=$3
+  if [[ $path == "$old" ]]; then printf '%s' "$new"
+  elif [[ $path == "$old/"* ]]; then printf '%s/%s' "$new" "${path#"$old"/}"
+  else printf '%s' "$path"
+  fi
+}
+
+# migrate_same_file OLD NEW: true when OLD and NEW name the same file (hard link, symlink, or
+# the same directory under both names).
+migrate_same_file() {
+  [[ -e $1 || -L $1 ]] && [[ $1 -ef $2 ]]
+}
+
+# migrate_state_file FILE OLD NEW: rewrite saved paths under OLD to NEW, line by line. A path
+# is rewritten when the old path is gone (the file moved with its folder), or when the old and
+# new paths are the same file; a path whose file is still at the old place, such as a file left
+# there by a name conflict during a merge, stays as it is.
+migrate_state_file() {
+  local file=$1 old=$2 new=$3 line rewritten changed=0
+  local -a lines=()
+  [[ -f $file && ! -L $file ]] || return 0
+  while IFS= read -r line || [[ -n $line ]]; do
+    rewritten=$(migrate_rewrite_path "$line" "$old" "$new")
+    if [[ $rewritten != "$line" ]] && { { [[ ! -e $line && ! -L $line ]]; } || migrate_same_file "$line" "$rewritten"; }; then
+      line=$rewritten
+      changed=1
+    fi
+    lines+=("$line")
+  done < "$file"
+  (( changed )) || return 0
+  if (( ${#lines[@]} )); then printf '%s\n' "${lines[@]}" > "$file.tmp.$$" && mv -f -- "$file.tmp.$$" "$file"
+  else : > "$file"
+  fi
+}
+
+# migrate_links DIR OLD NEW: rotation symlinks in DIR/enabled with an absolute target under OLD
+# point at NEW instead, under the same rule as migrate_state_file. Relative targets
+# (../FOLDER/FILE) move with the folder and stay valid.
+migrate_links() {
+  local dir=$1 old=$2 new=$3 f target rewritten
+  [[ -d $dir/enabled ]] || return 0
+  shopt -s nullglob dotglob
+  for f in "$dir/enabled"/*; do
+    [[ -L $f ]] || continue
+    target=$(readlink -- "$f") || continue
+    rewritten=$(migrate_rewrite_path "$target" "$old" "$new")
+    [[ $rewritten != "$target" ]] || continue
+    if [[ ! -e $target && ! -L $target ]] || migrate_same_file "$target" "$rewritten"; then
+      ln -sfn -- "$rewritten" "$f" || true
+    fi
+  done
+  shopt -u nullglob dotglob
+}
+
+migrate_wallpapers_dir() {
+  local old=${pictures%/}/wallpapers new=${pictures%/}/Wallpapers target resolved f
+  local -a state_files=()
+  if [[ -L $old ]]; then
+    if [[ ! -e $new && ! -L $new ]]; then
+      target=$(readlink -- "$old")
+      if [[ $target == /* ]]; then resolved=$(realpath -m -- "$target" 2>/dev/null || printf '%s' "$target")
+      else resolved=$(realpath -m -- "${pictures%/}/$target" 2>/dev/null || printf '%s' "$target")
+      fi
+      # A target that is the new name itself (or leads back to it) would make a loop.
+      # Compared with the names themselves, not realpath: realpath follows the old symlink.
+      if [[ $resolved != "$new" && $resolved != "$old" && $resolved != "$(dirname -- "$new")" ]]; then
+        ln -s -- "$target" "$new" 2>/dev/null || true
+      fi
+    fi
+  elif [[ -d $old ]]; then
+    if [[ -e $new || -L $new ]] && [[ $old -ef $new ]]; then
+      : # Same directory under both names: nothing to move.
+    elif [[ ! -e $new && ! -L $new ]]; then
+      mv -T -- "$old" "$new" 2>/dev/null || true
+    elif [[ -d $new && ! -L $new ]]; then
+      migrate_merge_dir "$old" "$new"
+    fi
+  fi
+  # Saved state follows the new name once the new folder is reachable.
+  [[ -d $new ]] || return 0
+  state_files=("$state/wallpaper-current" "$state/wallpaper-manager-last")
+  shopt -s nullglob
+  state_files+=("$state"/wallpapers-*.queue "$state"/wallpapers-*.last)
+  shopt -u nullglob
+  for f in "${state_files[@]}"; do
+    migrate_state_file "$f" "$old" "$new"
+  done
+  migrate_links "$new" "$old" "$new"
+  if [[ -d $old && ! -L $old ]] && ! [[ $old -ef $new ]]; then
+    migrate_links "$old" "$old" "$new"
+  fi
+}
+
 case ${1:-next} in
-  start|next|set|screen|colors|theme) lock_wallpaper ;;
+  start|next|set|screen|colors|theme|migrate) lock_wallpaper ;;
 esac
 
 case ${1:-next} in
   start)
+    migrate_wallpapers_dir
     mkdir -p "$folder"
     # The wallpaper recorded as active, if it is still there.
     current=$(head -n 1 "$state/wallpaper-current" 2>/dev/null || true)
-    if [[ -d $folder/enabled ]] && file=$(pick "$folder"); then
+    mode=$(wallpaper_mode)
+    if [[ $mode == off ]]; then
+      # Wallpapers are switched off globally (#415): the demiArch default and its colors.
+      if [[ -f $default ]]; then
+        apply "$default"
+      else
+        sleep 2
+        screen
+      fi
+    elif [[ $mode == on ]] && file=$(pick "$folder"); then
+      apply "$file"
+    elif [[ $mode != on && -d $folder/enabled ]] && file=$(pick "$folder"); then
       # Wallpapers in rotation: the next one.
       apply "$file"
     elif [[ -n $current && -f $current ]]; then
@@ -368,15 +589,18 @@ case ${1:-next} in
       sleep 2
       screen
     fi ;;
-  next)    next "${2:-$folder}" ;;
+  next)    migrate_wallpapers_dir
+           next "${2:-$folder}" ;;
   set)     [[ -n ${2:-} && -f $2 ]] || { echo "usage: ${0##*/} set FILE" >&2; exit 1; }
            apply "$2" ;;
   screen)  screen ;;
   colors)  [[ -n ${2:-} && -f $2 ]] || { echo "usage: ${0##*/} colors FILE" >&2; exit 1; }
            colors "$2" ;;
   browser) browser ;;
-  theme)   file=$(head -n 1 "$state/wallpaper-current" 2>/dev/null)
-           [[ -f $file ]] || file=$default
+  theme)   migrate_wallpapers_dir
+           file=$(head -n 1 "$state/wallpaper-current" 2>/dev/null)
+           [[ -f $file && -r $file ]] || file=$default
            [[ -f $file ]] && colors "$file" ;;
-  *)       sed -n '2,20p' "$0" >&2; exit 1 ;;
+  migrate) migrate_wallpapers_dir ;;
+  *)       sed -n '2,21p' "$0" >&2; exit 1 ;;
 esac
