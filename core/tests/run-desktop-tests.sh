@@ -1266,6 +1266,11 @@ check "the bundled Neovim config is copied once, never over your own" nvim_confi
 # never over a real file there.
 check "nvim: vi is linked to Neovim, idempotently, never over a real file (#571)" \
   bash "$repo/tests/test-nvim-vi-symlink-571.sh"
+
+# Neovim Standard / Vim modes (#573). Static checks always run; the headless Neovim
+# checks are skipped when nvim is not installed.
+check "nvim: Standard mode by default, Vim mode toggle, shared shortcuts and chrome (#573)" \
+  python3 "$repo/tests/test-nvim-mode-573.py"
 check "Vesktop's midnight theme is turned on once" vesktop_theme_on_once
 check "Vesktop's theme file is refreshed once per release, old one kept as .bak" vesktop_theme_refreshed
 check "demiArch never sets GTK_THEME" no_gtk_theme_env
