@@ -226,23 +226,69 @@ RasterImage rasterize_cursor(const MorphFrame& frame,
     const float shadow_dy = inv_half * 1.1f * scale;
     const float inv_pulse = (frame.scale_pulse > 0.1f) ? (1.0f / frame.scale_pulse) : 1.0f;
 
-    const float fr = static_cast<float>(fill_c.r) / 255.0f;
-    const float fg = static_cast<float>(fill_c.g) / 255.0f;
-    const float fb = static_cast<float>(fill_c.b) / 255.0f;
-
-    const float or_ = static_cast<float>(outline_c.r) / 255.0f;
-    const float og = static_cast<float>(outline_c.g) / 255.0f;
-    const float ob = static_cast<float>(outline_c.b) / 255.0f;
-
-    auto eval_morphed = [&](float nx, float ny) -> float {
-        return morph_sdf(frame, nx * inv_pulse, ny * inv_pulse, outline_w, pack);
-    };
-
     const PackShape* color_a = pack ? pack->shape(frame.from) : nullptr;
     const PackShape* color_b = pack ? pack->shape(frame.to) : nullptr;
     const bool use_a_color = color_a && color_a->color_mode;
     const bool use_b_color = color_b && color_b->color_mode;
     const bool any_color = use_a_color || use_b_color;
+
+    auto chan = [](uint8_t v) { return static_cast<float>(v) / 255.0f; };
+
+    // Two-tone Pointer (#540): the outer ring uses palette.primary, matching Default,
+    // and only the center dot uses palette.tertiary. Each part keeps an outline that
+    // contrasts with its own fill. Frames where neither side is the built-in Pointer
+    // keep the single blended fill and outline.
+    const bool settled = frame.from == frame.to || t >= 1.0f || t <= 0.0f;
+    const ShapeKind settled_kind = (frame.from == frame.to || t >= 1.0f) ? frame.to : frame.from;
+    const bool from_pointer = frame.from == ShapeKind::Pointer && !(pack && pack->shape(ShapeKind::Pointer));
+    const bool to_pointer = frame.to == ShapeKind::Pointer && !(pack && pack->shape(ShapeKind::Pointer));
+    const bool two_tone = !any_color && (settled ? settled_kind == ShapeKind::Pointer &&
+                                                       !(pack && pack->shape(ShapeKind::Pointer))
+                                                 : (from_pointer || to_pointer));
+
+    Rgba ring_fill = fill_c, dot_fill = fill_c, ring_outline = outline_c, dot_outline = outline_c;
+    if (two_tone) {
+        const ShapeKind ka = settled ? settled_kind : frame.from;
+        const ShapeKind kb = settled ? settled_kind : frame.to;
+        const float kt = settled ? 0.0f : t;
+        const ShapeStyle sa = settled ? style_for_shape(settled_kind, palette) : style_a;
+        const ShapeStyle sb = settled ? sa : style_b;
+        const bool pa = ka == ShapeKind::Pointer;
+        const bool pb = kb == ShapeKind::Pointer;
+        ring_fill = lerp_rgba(pa ? palette.primary : sa.fill, pb ? palette.primary : sb.fill, kt);
+        dot_fill = lerp_rgba(pa ? palette.tertiary : sa.fill, pb ? palette.tertiary : sb.fill, kt);
+        ring_outline = lerp_rgba(sa.outline, sb.outline, kt);
+        dot_outline = lerp_rgba(pa ? contrasting_outline(palette.tertiary, palette) : sa.outline,
+                                pb ? contrasting_outline(palette.tertiary, palette) : sb.outline, kt);
+        if (!settled && is_default_pointer_pair(frame.from, frame.to)) {
+            // The dot only exists as the Pointer dot, so it is tertiary from the moment it appears.
+            dot_fill = palette.tertiary;
+            dot_outline = contrasting_outline(palette.tertiary, palette);
+        }
+    }
+
+    const float fr = chan(ring_fill.r);
+    const float fg = chan(ring_fill.g);
+    const float fb = chan(ring_fill.b);
+
+    const float or_ = chan(ring_outline.r);
+    const float og = chan(ring_outline.g);
+    const float ob = chan(ring_outline.b);
+
+    const float dfr = chan(dot_fill.r), dfg = chan(dot_fill.g), dfb = chan(dot_fill.b);
+    const float dor = chan(dot_outline.r), dog = chan(dot_outline.g), dob = chan(dot_outline.b);
+
+    // 1 on the center dot, 0 on the outer ring. The blend sits in the empty gap between
+    // the dot (radius 0.16, plus the usual ~0.075 outline) and the ring's inner edge
+    // (0.372, minus that outline), so both fills and their outlines keep pure colors.
+    auto dot_weight = [&](float nx, float ny) {
+        const float r = std::hypot(nx * inv_pulse, ny * inv_pulse);
+        return 1.0f - smoothstep(0.235f, 0.297f, r);
+    };
+
+    auto eval_morphed = [&](float nx, float ny) -> float {
+        return morph_sdf(frame, nx * inv_pulse, ny * inv_pulse, outline_w, pack);
+    };
 
     // While morphing, outline and shadow follow the distance to the visible silhouette
     // instead of the raw morphed field. Settled frames keep the direct evaluation.
@@ -367,21 +413,35 @@ RasterImage rasterize_cursor(const MorphFrame& frame,
             float out_b = 0.0f;
             float out_a = shadow_a;
 
+            float pfr = fr, pfg = fg, pfb = fb;
+            float por = or_, pog = og, pob = ob;
+            if (two_tone) {
+                const float w = dot_weight(nx, ny);
+                if (w > 0.0f) {
+                    pfr = fr + (dfr - fr) * w;
+                    pfg = fg + (dfg - fg) * w;
+                    pfb = fb + (dfb - fb) * w;
+                    por = or_ + (dor - or_) * w;
+                    pog = og + (dog - og) * w;
+                    pob = ob + (dob - ob) * w;
+                }
+            }
+
             // Composite outline over shadow
             if (outline_cov > 0.0f) {
                 const float inv_o = 1.0f - outline_cov;
-                out_r = or_ * outline_cov + out_r * inv_o;
-                out_g = og * outline_cov + out_g * inv_o;
-                out_b = ob * outline_cov + out_b * inv_o;
+                out_r = por * outline_cov + out_r * inv_o;
+                out_g = pog * outline_cov + out_g * inv_o;
+                out_b = pob * outline_cov + out_b * inv_o;
                 out_a = outline_cov + out_a * inv_o;
             }
 
             // Composite fill over outline
             if (fill_cov > 0.0f) {
                 const float inv_f = 1.0f - fill_cov;
-                out_r = fr * fill_cov + out_r * inv_f;
-                out_g = fg * fill_cov + out_g * inv_f;
-                out_b = fb * fill_cov + out_b * inv_f;
+                out_r = pfr * fill_cov + out_r * inv_f;
+                out_g = pfg * fill_cov + out_g * inv_f;
+                out_b = pfb * fill_cov + out_b * inv_f;
                 out_a = fill_cov + out_a * inv_f;
             }
 
