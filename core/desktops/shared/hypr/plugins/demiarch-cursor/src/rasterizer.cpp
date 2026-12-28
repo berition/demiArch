@@ -24,6 +24,20 @@ uint8_t to_u8(float v) {
 
 } // namespace
 
+// Radius of the growing/shrinking center dot during a built-in Default <-> Pointer morph.
+float default_pointer_dot_radius(const MorphFrame& frame, float outline_w) {
+    const float t = std::clamp(frame.eased_progress, 0.0f, 1.0f);
+    const float amount = frame.to == ShapeKind::Pointer ? t : 1.0f - t;
+    // Start below the reach of the outline and shadow so nothing pops in,
+    // cross that hidden range quickly, then grow the dot over the rest.
+    const float hidden = -2.6f * outline_w;
+    const float visible = -outline_w;
+    constexpr float lead = 0.15f;
+    return amount < lead
+        ? hidden + (visible - hidden) * (amount / lead)
+        : visible + (kPointerDotRadius - visible) * ((amount - lead) / (1.0f - lead));
+}
+
 float eval_morph_sdf(const MorphFrame& frame, float x, float y, float outline_w) {
     const float t = std::clamp(frame.eased_progress, 0.0f, 1.0f);
     if (frame.from == frame.to || t >= 1.0f)
@@ -34,16 +48,7 @@ float eval_morph_sdf(const MorphFrame& frame, float x, float y, float outline_w)
     if (is_default_pointer_pair(frame.from, frame.to)) {
         // Grow the dot out of the center instead of blending distance fields,
         // which would hold the dot back until late in the transition.
-        const float amount = frame.to == ShapeKind::Pointer ? t : 1.0f - t;
-        // Start below the reach of the outline and shadow so nothing pops in,
-        // cross that hidden range quickly, then grow the dot over the rest.
-        const float hidden = -2.6f * outline_w;
-        const float visible = -outline_w;
-        constexpr float lead = 0.15f;
-        const float radius = amount < lead
-            ? hidden + (visible - hidden) * (amount / lead)
-            : visible + (kPointerDotRadius - visible) * ((amount - lead) / (1.0f - lead));
-        return eval_ring_with_dot_sdf(x, y, radius);
+        return eval_ring_with_dot_sdf(x, y, default_pointer_dot_radius(frame, outline_w));
     }
 
     const float da = eval_shape_sdf(frame.from, x, y, frame.spin_phase_rad);
@@ -94,35 +99,72 @@ Vec2 hotspot_for(const CursorPack* pack, ShapeKind kind, const ShapeStyle& style
 // its radius is still negative: the field is positive everywhere near the center, yet
 // small enough to draw a dark smudge before any fill exists.
 //
-// Instead, the morphed field is sampled on a fine grid (kSilhouetteSupersample samples
-// per pixel, so silhouettes smaller than a pixel are still found). Every sample outside
+// Instead, the morphed field is sampled on a grid with one sample per pixel center.
+// Every sample outside
 // the fill takes the distance to the nearest sample inside it, pulled back to the zero
 // crossing by linear interpolation along that segment. Samples with no fill anywhere
 // get a distance beyond the reach of the outline and shadow. Inside the fill the raw
 // value is kept, so the fill itself is unchanged.
-constexpr int kSilhouetteSupersample = 4;
+constexpr int kSilhouetteSupersample = 1;
 
-void silhouette_distance(std::vector<float>& field, int fw, float step, float reach) {
+// Scratch storage reused across morph frames so the distance transform does not
+// allocate on every frame (#542).
+struct SilhouetteScratch {
+    std::vector<float> field;
+    std::vector<float> g, tmp, raw;
+    // Offset from a thin-feature seed's pixel center to the zero contour, in
+    // normalized units; negative when the sample is not a thin-feature seed.
+    std::vector<float> seed_off;
+    std::vector<int>   idx, tidx, v;
+    std::vector<float> z;
+};
+
+void silhouette_distance(SilhouetteScratch& scratch, int fw, float step, float reach) {
+    std::vector<float>& field = scratch.field;
     const float inf = std::numeric_limits<float>::infinity();
     const size_t count = static_cast<size_t>(fw) * static_cast<size_t>(fw);
     bool any_inside = false;
-    std::vector<float> g(count), tmp(count);
-    std::vector<int>   idx(count), tidx(count);
+    scratch.g.resize(count);
+    scratch.tmp.resize(count);
+    scratch.idx.resize(count);
+    scratch.tidx.resize(count);
+    std::vector<float>& g = scratch.g;
+    std::vector<float>& tmp = scratch.tmp;
+    std::vector<int>&   idx = scratch.idx;
+    std::vector<int>&   tidx = scratch.tidx;
+    // Seeds are the samples inside the fill (d <= 0) plus thin-feature samples
+    // whose pixel contains the fill even though the pixel center is outside it
+    // (seed_off >= 0). A thin-feature sample is seeded with its squared distance
+    // to the zero contour, in grid cells, so the outline wraps it at the right
+    // offset instead of starting a full cell away. Samples with 0 < d < aa that
+    // do not contain the fill (the flattened gap between shapes) stay unseeded,
+    // so the outline and shadow do not smear there.
     for (size_t i = 0; i < count; ++i) {
-        const bool inside = field[i] <= 0.0f;
-        any_inside = any_inside || inside;
-        g[i] = inside ? 0.0f : inf;
-        idx[i] = inside ? static_cast<int>(i) : -1;
+        const float d = field[i];
+        float seed = inf;
+        if (d <= 0.0f) {
+            seed = 0.0f;
+        } else if (scratch.seed_off[i] >= 0.0f) {
+            const float cells = scratch.seed_off[i] / step;
+            seed = cells * cells;
+        }
+        const bool seeded = std::isfinite(seed);
+        any_inside = any_inside || seeded;
+        g[i] = seed;
+        idx[i] = seeded ? static_cast<int>(i) : -1;
     }
     if (!any_inside) {
+        scratch.raw.assign(field.begin(), field.end());
         for (float& v : field) v = std::max(v, reach);
         return;
     }
 
     // Felzenszwalb-Huttenlocher squared Euclidean distance transform, carrying the
     // index of the nearest inside sample. Lines without an inside sample stay infinite.
-    std::vector<int>   v(static_cast<size_t>(fw));
-    std::vector<float> z(static_cast<size_t>(fw) + 1);
+    scratch.v.resize(static_cast<size_t>(fw));
+    scratch.z.resize(static_cast<size_t>(fw) + 1);
+    std::vector<int>&   v = scratch.v;
+    std::vector<float>& z = scratch.z;
     auto dt1 = [&](const std::vector<float>& in, const std::vector<int>& in_idx,
                    std::vector<float>& out, std::vector<int>& out_idx, int stride, int offset) {
         auto at = [&](int q) { return offset + q * stride; };
@@ -168,7 +210,8 @@ void silhouette_distance(std::vector<float>& field, int fw, float step, float re
     for (int x = 0; x < fw; ++x) dt1(g, idx, tmp, tidx, fw, x);
     for (int y = 0; y < fw; ++y) dt1(tmp, tidx, g, idx, 1, y * fw);
 
-    const std::vector<float> raw = field;
+    scratch.raw.assign(field.begin(), field.end());
+    const std::vector<float>& raw = scratch.raw;
     for (size_t i = 0; i < count; ++i) {
         const float dp = raw[i];
         if (dp <= 0.0f) continue;
@@ -183,7 +226,12 @@ void silhouette_distance(std::vector<float>& field, int fw, float step, float re
         const int qy = q / fw;
         const float len = std::hypot(static_cast<float>(px - qx), static_cast<float>(py - qy)) * step;
         const float dq = raw[static_cast<size_t>(q)];
-        field[i] = dq < 0.0f ? len * dp / (dp - dq) : len;
+        if (dq > 0.0f) {
+            // Nearest seed is a thin-feature sample: add its offset to the contour.
+            field[i] = len + scratch.seed_off[static_cast<size_t>(q)];
+        } else {
+            field[i] = dq < 0.0f ? len * dp / (dp - dq) : len;
+        }
     }
 }
 
@@ -293,12 +341,22 @@ RasterImage rasterize_cursor(const MorphFrame& frame,
     // While morphing, outline and shadow follow the distance to the visible silhouette
     // instead of the raw morphed field. Settled frames keep the direct evaluation.
     const bool morphing = frame.from != frame.to && t > 0.0f && t < 1.0f;
+    // Built-in Default <-> Pointer morphs grow a dot inside the shared ring, so the
+    // morphed field is already an exact Euclidean distance: the ring plus the dot when
+    // the dot radius is positive, and the ring alone while the dot is still hidden
+    // (radius <= 0). Those frames skip the silhouette distance transform (#542).
+    // Pack overrides of either shape blend distance fields instead and keep it.
+    const bool exact_ring_dot = morphing && is_default_pointer_pair(frame.from, frame.to) &&
+                                !(pack && (pack->shape(frame.from) || pack->shape(frame.to)));
+    const bool hidden_dot = exact_ring_dot && default_pointer_dot_radius(frame, outline_w) <= 0.0f;
+    const bool use_silhouette = morphing && !exact_ring_dot;
     const int  ss = kSilhouetteSupersample;
     // Padding so the shadow sample (shifted up by shadow_dy) stays inside the grid.
     const int  pad = static_cast<int>(std::ceil(shadow_dy / inv_half)) + 2;
     const int  fw = (px_size + 2 * pad) * ss;
-    std::vector<float> silhouette;
-    if (morphing) {
+    thread_local SilhouetteScratch scratch;
+    std::vector<float>& silhouette = scratch.field;
+    if (use_silhouette) {
         silhouette.resize(static_cast<size_t>(fw) * static_cast<size_t>(fw));
         for (int gy = 0; gy < fw; ++gy) {
             const float ny = ((static_cast<float>(gy) + 0.5f) / static_cast<float>(ss) - static_cast<float>(pad)) * inv_half - 1.0f;
@@ -309,7 +367,40 @@ RasterImage rasterize_cursor(const MorphFrame& frame,
         }
         const float step = inv_half / static_cast<float>(ss) * inv_pulse;
         const float reach = outline_w + shadow_blur + shadow_dy + 2.0f * inv_half;
-        silhouette_distance(silhouette, fw, step, reach);
+        // Thin features can cross a pixel without covering its center, so no
+        // sample is <= 0 and seeding only those samples loses the feature's
+        // outline. For samples just outside the fill (0 < d < aa), look for the
+        // fill inside the pixel on the same 4x4 sub-pixel lattice the earlier
+        // supersampled grid used, and record the distance from the pixel center
+        // to the zero contour along the segment to the nearest inside sub-sample.
+        const size_t grid_count = static_cast<size_t>(fw) * static_cast<size_t>(fw);
+        scratch.seed_off.assign(grid_count, -1.0f);
+        constexpr int kSub = 4;
+        for (int gy = 0; gy < fw; ++gy) {
+            for (int gx = 0; gx < fw; ++gx) {
+                const size_t gi = static_cast<size_t>(gy) * static_cast<size_t>(fw) + static_cast<size_t>(gx);
+                const float d = silhouette[gi];
+                if (d <= 0.0f || d >= aa) continue;
+                const float px0 = static_cast<float>(gx - pad);
+                const float py0 = static_cast<float>(gy - pad);
+                float best = -1.0f;
+                for (int sy = 0; sy < kSub; ++sy) {
+                    const float oy = (static_cast<float>(sy) + 0.5f) / static_cast<float>(kSub) - 0.5f;
+                    const float ny = (py0 + 0.5f + oy) * inv_half - 1.0f;
+                    for (int sx = 0; sx < kSub; ++sx) {
+                        const float ox = (static_cast<float>(sx) + 0.5f) / static_cast<float>(kSub) - 0.5f;
+                        const float nx = (px0 + 0.5f + ox) * inv_half - 1.0f;
+                        const float ds = eval_morphed(nx, ny);
+                        if (ds > 0.0f) continue;
+                        const float seg = std::hypot(ox, oy) * step;
+                        const float dist = ds < 0.0f ? seg * d / (d - ds) : seg;
+                        if (best < 0.0f || dist < best) best = dist;
+                    }
+                }
+                scratch.seed_off[gi] = best;
+            }
+        }
+        silhouette_distance(scratch, fw, step, reach);
     }
     // Bilinear lookup at a point given in pixel coordinates (pixel centers at +0.5).
     auto sample_silhouette = [&](float x, float y) -> float {
@@ -336,14 +427,29 @@ RasterImage rasterize_cursor(const MorphFrame& frame,
 
             float d = 0.0f;
             float d_shadow = 0.0f;
-            if (morphing) {
+            if (use_silhouette) {
                 const float cx = static_cast<float>(px) + 0.5f;
                 const float cy = static_cast<float>(py) + 0.5f;
-                d = sample_silhouette(cx, cy);
                 d_shadow = sample_silhouette(cx, cy - shadow_dy / inv_half);
-                // The fill keeps the raw morphed field.
-                const float raw = eval_morphed(nx, ny);
+                // The fill keeps the raw morphed field. At one sample per pixel the
+                // grid sample is the pixel center, so reuse it instead of evaluating
+                // the morphed field again (#542).
+                float raw;
+                if (ss == 1) {
+                    const size_t gi = static_cast<size_t>(py + pad) * static_cast<size_t>(fw) +
+                                      static_cast<size_t>(px + pad);
+                    d = silhouette[gi];
+                    raw = scratch.raw[gi];
+                } else {
+                    d = sample_silhouette(cx, cy);
+                    raw = eval_morphed(nx, ny);
+                }
                 if (raw <= 0.0f) d = raw;
+            } else if (hidden_dot) {
+                // The hidden dot leaves the field positive but small near the center;
+                // the ring alone is the visible silhouette.
+                d = eval_shape_sdf(ShapeKind::Default, nx * inv_pulse, ny * inv_pulse);
+                d_shadow = eval_shape_sdf(ShapeKind::Default, nx * inv_pulse, (ny - shadow_dy) * inv_pulse);
             } else {
                 d = eval_morphed(nx, ny);
                 d_shadow = eval_morphed(nx, ny - shadow_dy);
