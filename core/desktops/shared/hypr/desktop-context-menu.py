@@ -565,9 +565,6 @@ class DesktopMenu:
             row = Gtk.ListBoxRow()
             row.entry = entry
             row.set_can_focus(False)
-            row.add_events(Gdk.EventMask.ENTER_NOTIFY_MASK | Gdk.EventMask.POINTER_MOTION_MASK)
-            row.connect("enter-notify-event", self._row_pointer, box)
-            row.connect("motion-notify-event", self._row_pointer, box)
             line = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
             image = Gtk.Image.new_from_icon_name(menu_icon_name(entry["icon"]), Gtk.IconSize.MENU)
             line.pack_start(image, False, False, 0)
@@ -579,6 +576,16 @@ class DesktopMenu:
         self.menu_box = box
         self.kb_index = None
 
+        # Pointer motion back to hover (#547): Gtk.ListBoxRow is a NO_WINDOW widget in
+        # GTK3, so real enter and motion events never reach a row. They are delivered to
+        # the widget owning the GdkWindow under the pointer: the Gtk.ListBox over the
+        # rows, the menu window over the frame padding. Listen on both.
+        pointer_mask = Gdk.EventMask.ENTER_NOTIFY_MASK | Gdk.EventMask.POINTER_MOTION_MASK
+        self._pointer_pos = None
+        for target in (win, box):
+            target.add_events(pointer_mask)
+            target.connect("enter-notify-event", self._menu_pointer)
+            target.connect("motion-notify-event", self._menu_pointer)
         win.add_events(Gdk.EventMask.KEY_PRESS_MASK)
         win.connect("key-press-event", self._menu_key)
         win.connect("focus-out-event", self._menu_focus_out)
@@ -622,6 +629,22 @@ class DesktopMenu:
             row.get_style_context().remove_class("kb-focus")
         box.unselect_all()
         self.kb_index = None
+
+    def _menu_pointer(self, _widget, event):
+        # Real pointer enter or motion over the open menu takes over from keyboard
+        # navigation. Motion reported at an unchanged pointer position (for example a
+        # synthetic event after a key press or a redraw) does not count as movement.
+        if self.menu is None or getattr(self, "menu_box", None) is None:
+            return False
+        if event.type not in (self.Gdk.EventType.MOTION_NOTIFY, self.Gdk.EventType.ENTER_NOTIFY):
+            return False
+        pos = (getattr(event, "x_root", None), getattr(event, "y_root", None))
+        last = getattr(self, "_pointer_pos", None)
+        if pos != (None, None):
+            self._pointer_pos = pos
+        if event.type == self.Gdk.EventType.MOTION_NOTIFY and last is not None and last == pos:
+            return False
+        return self._row_pointer(None, event, self.menu_box)
 
     def _row_pointer(self, _row, event, box):
         # Pointer movement takes over from keyboard navigation: only the hovered row shows.
