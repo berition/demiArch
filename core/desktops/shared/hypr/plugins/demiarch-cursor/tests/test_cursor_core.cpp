@@ -370,7 +370,8 @@ void test_default_and_pointer() {
     const RasterImage pi = rasterize_cursor(settled(ShapeKind::Pointer), pal, 64, 1.0f, PixelFormat::StraightRGBA8888);
     const int ring_x = 32 + static_cast<int>(0.46f * 32.0f);
     check(pixel_at(di, 32, 32).a == 0 && pixel_at(pi, 32, 32) == pal.tertiary, "default/pointer: rendered center");
-    check(pixel_at(di, ring_x, 32) == pal.primary && pixel_at(pi, ring_x, 32) == pal.tertiary, "default/pointer: rendered ring color");
+    check(pixel_at(di, ring_x, 32) == pal.primary && pixel_at(pi, ring_x, 32) == pal.primary,
+          "default/pointer: pointer ring keeps the default primary color (#540)");
 
     bool alpha_match = true;
     for (int y = 0; y < 64; ++y)
@@ -408,7 +409,147 @@ void test_default_and_pointer() {
     const RasterImage start = rasterize_cursor(between(ShapeKind::Default, ShapeKind::Pointer, 0.001f), pal, 64, 1.0f, PixelFormat::StraightRGBA8888);
     check(pixel_at(start, 32, 32).a == 0, "default/pointer: no dot pops in at the start");
     const RasterImage half = rasterize_cursor(between(ShapeKind::Default, ShapeKind::Pointer, 0.5f), pal, 64, 1.0f, PixelFormat::StraightRGBA8888);
-    check(pixel_at(half, ring_x, 32) == lerp_rgba(pal.primary, pal.tertiary, 0.5f), "default/pointer: color blends through the transition");
+    check(pixel_at(half, ring_x, 32) == pal.primary, "default/pointer: ring stays primary through the transition (#540)");
+}
+
+bool close_rgba(Rgba a, Rgba b, int tol = 2) {
+    return std::abs(int(a.r) - int(b.r)) <= tol && std::abs(int(a.g) - int(b.g)) <= tol &&
+           std::abs(int(a.b) - int(b.b)) <= tol && std::abs(int(a.a) - int(b.a)) <= tol;
+}
+
+Rgba ring_pixel(const RasterImage& img) {
+    const int c = img.width / 2;
+    return pixel_at(img, c + static_cast<int>(std::lround(0.46f * static_cast<float>(c))), c);
+}
+
+Rgba center_pixel(const RasterImage& img) {
+    return pixel_at(img, img.width / 2, img.height / 2);
+}
+
+float pixel_radius(const RasterImage& img, int x, int y) {
+    const float half = static_cast<float>(img.width) / 2.0f;
+    const float nx = (static_cast<float>(x) + 0.5f) / half - 1.0f;
+    const float ny = (static_cast<float>(y) + 0.5f) / half - 1.0f;
+    return std::hypot(nx, ny);
+}
+
+float smoothstep_t(float e0, float e1, float x) {
+    const float t = std::clamp((x - e0) / (e1 - e0), 0.0f, 1.0f);
+    return t * t * (3.0f - 2.0f * t);
+}
+
+// Dot weight used by the rasterizer: 1 on the center dot, 0 on the outer ring.
+float dot_weight_at(float r) {
+    return 1.0f - smoothstep_t(0.235f, 0.297f, r);
+}
+
+int channel_diff(Rgba a, Rgba b) {
+    return std::max({std::abs(int(a.r) - int(b.r)), std::abs(int(a.g) - int(b.g)), std::abs(int(a.b) - int(b.b))});
+}
+
+// True when c lies on the segment from 'outline' to 'fill' (fill antialiased over its outline),
+// or is the fill itself.
+bool on_fill_outline_segment(Rgba c, Rgba fill, Rgba outline, int tol = 4) {
+    if (channel_diff(c, fill) <= tol) return true;
+    const float fx = float(fill.r) - float(outline.r);
+    const float fy = float(fill.g) - float(outline.g);
+    const float fz = float(fill.b) - float(outline.b);
+    const float denom = fx * fx + fy * fy + fz * fz;
+    if (denom < 1.0f) return channel_diff(c, outline) <= tol;
+    float a = ((float(c.r) - float(outline.r)) * fx + (float(c.g) - float(outline.g)) * fy +
+               (float(c.b) - float(outline.b)) * fz) / denom;
+    a = std::clamp(a, 0.0f, 1.0f);
+    const Rgba proj{
+        static_cast<uint8_t>(std::lround(float(outline.r) + fx * a)),
+        static_cast<uint8_t>(std::lround(float(outline.g) + fy * a)),
+        static_cast<uint8_t>(std::lround(float(outline.b) + fz * a)),
+        255,
+    };
+    return channel_diff(c, proj) <= tol;
+}
+
+void test_pointer_two_tone() {
+    const auto render = [](const MorphFrame& f, const Palette& pal, int size = 64) {
+        return rasterize_cursor(f, pal, size, 1.0f, PixelFormat::StraightRGBA8888);
+    };
+
+    Palette pal{};
+    const RasterImage pi = render(settled(ShapeKind::Pointer), pal);
+    check(close_rgba(ring_pixel(pi), pal.primary) && close_rgba(center_pixel(pi), pal.tertiary),
+          "two-tone pointer: settled ring is primary and center dot is tertiary (#540)");
+
+    // Light theme where tertiary needs a different outline than primary.
+    Palette mixed{};
+    mixed.surface = Rgba{0xf8, 0xf8, 0xfc, 0xff};
+    mixed.primary = Rgba{0x20, 0x30, 0x80, 0xff};
+    mixed.tertiary = Rgba{0xe0, 0xe0, 0xf0, 0xff};
+    const RasterImage mi = render(settled(ShapeKind::Pointer), mixed);
+    const Rgba ring_outline = style_for_shape(ShapeKind::Default, mixed).outline;
+    const Rgba dot_outline = contrasting_outline(mixed.tertiary, mixed);
+    const Rgba dot_edge = pixel_at(mi, 38, 32);  // radius ~0.20, just outside the dot
+    const Rgba ring_edge = pixel_at(mi, 50, 32); // radius ~0.58, just outside the ring
+    check(ring_outline != dot_outline && close_rgba(dot_edge, dot_outline, 3) && close_rgba(ring_edge, ring_outline, 3),
+          "two-tone pointer: dot and ring outlines each contrast with their own fill (#540)");
+    check(close_rgba(ring_pixel(mi), mixed.primary) && close_rgba(center_pixel(mi), mixed.tertiary),
+          "two-tone pointer: light theme keeps primary ring and tertiary dot (#540)");
+
+    // Sample by how far the dot has grown: 0.5 and 0.75 of the way from Default to Pointer.
+    bool dp_ok = true;
+    const Rgba pal_outline = style_for_shape(ShapeKind::Default, pal).outline;
+    for (float amount : {0.5f, 0.75f}) {
+        for (const MorphFrame& f : {between(ShapeKind::Default, ShapeKind::Pointer, amount),
+                                   between(ShapeKind::Pointer, ShapeKind::Default, 1.0f - amount)}) {
+            const RasterImage img = render(f, pal);
+            if (!close_rgba(ring_pixel(img), pal.primary)) dp_ok = false;
+            // The dot is small at amount 0.5, so its center is antialiased over its outline;
+            // every opaque pixel near the center must still lie between tertiary and that outline.
+            int seen = 0;
+            for (int y = 0; y < img.height; ++y)
+                for (int x = 0; x < img.width; ++x) {
+                    const Rgba c = pixel_at(img, x, y);
+                    if (pixel_radius(img, x, y) > 0.03f || c.a != 255) continue;
+                    ++seen;
+                    if (!on_fill_outline_segment(c, pal.tertiary, pal_outline)) dp_ok = false;
+                }
+            if (seen == 0) dp_ok = false;
+            if (amount >= 0.75f && !close_rgba(center_pixel(img), pal.tertiary)) dp_ok = false;
+        }
+    }
+    check(dp_ok, "two-tone pointer: Default <-> Pointer keeps a primary ring and a tertiary dot mid-morph (#540)");
+
+    bool other_ok = true;
+    int checked = 0;
+    for (ShapeKind other : {ShapeKind::Text, ShapeKind::ResizeNS, ShapeKind::Grab, ShapeKind::NotAllowed}) {
+        const ShapeStyle os = style_for_shape(other, pal);
+        const Rgba of = os.fill;
+        for (float t : {0.25f, 0.5f, 0.75f}) {
+            for (const auto& ends : {std::pair{ShapeKind::Pointer, other}, std::pair{other, ShapeKind::Pointer}}) {
+                const RasterImage img = render(between(ends.first, ends.second, t), pal);
+                const bool from_ptr = ends.first == ShapeKind::Pointer;
+                const Rgba ring_want = from_ptr ? lerp_rgba(pal.primary, of, t) : lerp_rgba(of, pal.primary, t);
+                const Rgba dot_want = from_ptr ? lerp_rgba(pal.tertiary, of, t) : lerp_rgba(of, pal.tertiary, t);
+                const Rgba ring_ol = lerp_rgba(style_for_shape(ShapeKind::Pointer, pal).outline, os.outline, from_ptr ? t : 1.0f - t);
+                const Rgba dot_ol = lerp_rgba(contrasting_outline(pal.tertiary, pal), os.outline, from_ptr ? t : 1.0f - t);
+                for (int y = 0; y < img.height; ++y)
+                    for (int x = 0; x < img.width; ++x) {
+                        const Rgba c = pixel_at(img, x, y);
+                        if (c.a != 255) continue;
+                        const float w = dot_weight_at(pixel_radius(img, x, y));
+                        const Rgba fill = lerp_rgba(ring_want, dot_want, w);
+                        const Rgba outline = lerp_rgba(ring_ol, dot_ol, w);
+                        ++checked;
+                        // Opaque pixels are fill, outline, or fill antialiased over outline.
+                        if (!on_fill_outline_segment(c, fill, outline, 5) && channel_diff(c, outline) > 5)
+                            other_ok = false;
+                    }
+            }
+        }
+        const RasterImage base = render(settled(other), pal);
+        if (render(between(ShapeKind::Pointer, other, 1.0f), pal).pixels != base.pixels) other_ok = false;
+        if (render(between(other, ShapeKind::Pointer, 0.0f), pal).pixels != base.pixels) other_ok = false;
+    }
+    check(other_ok && checked > 0,
+          "two-tone pointer: Pointer <-> other shapes blend ring and dot colors cleanly (#540)");
 }
 
 enum class Ink { Clear, Outline, Fill };
@@ -966,6 +1107,7 @@ int main() {
     test_rasterizer();
     test_display_scaling();
     test_default_and_pointer();
+    test_pointer_two_tone();
     test_resize_vesica();
     test_text_line();
     test_move_lobed_ring();
