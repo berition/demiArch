@@ -659,6 +659,11 @@ def render_plugin_overrides(plugin_overrides):
         segs = lua_config_segments(key)
         # plugin.<name>.<option>
         guard = ".".join(segs[:-1]) + ".enabled"
+        # morph_style was added after the other demiarch-cursor keys, so an older
+        # demiarch-cursor.so that is still loaded after an update has enabled but not
+        # morph_style. Guard this override on the key itself.
+        if key == "plugin:demiarch_cursor:morph_style":
+            guard = ".".join(segs)
         value = format_lua_value(key, plugin_overrides[key])
         nested = value
         for seg in reversed(segs):

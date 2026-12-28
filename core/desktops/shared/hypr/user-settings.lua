@@ -77,6 +77,33 @@ for line in (text .. "\n"):gmatch("([^\n]*)\n") do
   if not deprecated then kept[#kept + 1] = line end
 end
 
+-- Upgrade: a hyprland-settings.lua saved before morph_style got its own guard sets
+-- plugin.demiarch_cursor.morph_style behind a check on plugin.demiarch_cursor.enabled.
+-- While an older demiarch-cursor.so is still loaded after an update, enabled exists but
+-- morph_style does not, so drop that block until the loaded plugin registers morph_style.
+-- Each plugin override is one guarded block of three lines.
+if type(hl) == "table" and type(hl.get_config) == "function"
+    and hl.get_config("plugin.demiarch_cursor.morph_style") == nil then
+  local filtered = {}
+  local i = 1
+  while i <= #kept do
+    local line = kept[i]
+    local body = kept[i + 1]
+    local close = kept[i + 2]
+    if line:match('^%s*if hl%.get_config%("plugin%.demiarch_cursor%.[%a_]+"%) ~= nil then%s*$') ~= nil
+        and body ~= nil
+        and body:match("^%s*hl%.config%(%{ plugin = %{ demiarch_cursor = %{ morph_style = .*%} %} %}%)%s*$") ~= nil
+        and close ~= nil
+        and close:match("^%s*end%s*$") ~= nil then
+      i = i + 3
+    else
+      filtered[#filtered + 1] = line
+      i = i + 1
+    end
+  end
+  kept = filtered
+end
+
 local chunk = load(table.concat(kept, "\n"), "@" .. overrides, "t")
 if chunk ~= nil then pcall(chunk) end
 pcall(apply_generated_cursor_theme)
