@@ -899,12 +899,10 @@ def run_daemon():
         signals=(signal.SIGTERM, signal.SIGINT, signal.SIGHUP),
         quit_loop=False,
     )
-    # GLib.unix_signal_add wakes the loop for SIGUSR1; GLibUnix.signal_add is not
-    # introspectable on every PyGObject version.
-    if hasattr(GLib, "unix_signal_add"):
-        GLib.unix_signal_add(GLib.PRIORITY_HIGH, signal.SIGUSR1, on_usr1)
-    else:
-        signal.signal(signal.SIGUSR1, lambda *_: GLib.idle_add(on_usr1))
+    # SIGUSR1 from desktop-context-menu-trigger.lua opens the menu at the pointer. A
+    # self-pipe watch delivers it without GLib.unix_signal_add() or GLibUnix.signal_add*(),
+    # which differ between PyGObject and GLib versions (#565).
+    dg.install_glib_signal(signal.SIGUSR1, on_usr1)
 
     try:
         Gtk.main()
