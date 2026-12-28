@@ -203,8 +203,11 @@ def _copy_tree_no_symlinks(src: Path, dest: Path, dest_resolved: Path) -> None:
 
 def inject_tray(asar_path: Path, unpacked_dir: Path, tray_path: Path) -> None:
     """Keep the asar packed. Add a main-process wrapper and rewrite package.json."""
-    if tray_path.is_symlink():
-        raise ValueError(f"refusing symlink tray file: {tray_path}")
+    # makepkg symlinks local source=() files into $srcdir/, so follow a symlink
+    # on tray_path and verify the resolved target is a regular file.
+    tray_resolved = tray_path.resolve(strict=True)
+    if not tray_resolved.is_file():
+        raise ValueError(f"tray file is not a regular file: {tray_path}")
     keep_unpacked = unpacked_paths(asar_path)
     with tempfile.TemporaryDirectory(prefix="asar-inject-") as tmp:
         dest = Path(tmp) / "app"

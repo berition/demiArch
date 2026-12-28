@@ -311,6 +311,11 @@ ea.extract(good, out_inj)
 assert json.loads((out_inj / "package.json").read_text())["main"] == "dist/electron-main/linux-tray.cjs"
 assert (out_inj / "dist" / "electron-main" / "linux-tray.cjs").read_text() == "module.exports = {};\n"
 assert (out_inj / "helper.txt").read_text() == "ok\n"
+srcdir = work / "srcdir"
+srcdir.mkdir()
+tray_link = srcdir / "linux-tray.cjs"
+os.symlink(tray, tray_link)
+ea.inject_tray(good, unpacked, tray_link)
 
 bad_names = ["", ".", "..", "/etc/passwd", "a/b", "a\\b", "bad\x00name"]
 for i, bad in enumerate(bad_names):
