@@ -2376,6 +2376,93 @@ class TestSwayncWatcherCleanup(unittest.TestCase):
                     pass
 
 
+
+class TestSniTrayRecovery544(unittest.TestCase):
+    """Tray icons survive a demiarch-bar restart (#544)."""
+
+    def test_cache_symlink_and_malformed_json_are_refused(self):
+        with tempfile.TemporaryDirectory(prefix="sni-544-cache-") as tmp:
+            runtime = os.path.join(tmp, "run")
+            os.makedirs(runtime, mode=0o700)
+            old = os.environ.get("XDG_RUNTIME_DIR")
+            os.environ["XDG_RUNTIME_DIR"] = runtime
+            try:
+                cache_dir = os.path.join(runtime, "demiarch")
+                os.makedirs(cache_dir, mode=0o700)
+                path = os.path.join(cache_dir, "sni-tray-items.json")
+                target = os.path.join(tmp, "outside.json")
+                with open(target, "w", encoding="utf-8") as fh:
+                    json.dump({"items": [[":1.42", "/org/ayatana/NotificationItem/app"]]}, fh)
+                os.symlink(target, path)
+                self.assertEqual(bar.load_sni_tray_cache(path), [])
+                os.unlink(path)
+                with open(path, "w", encoding="utf-8") as fh:
+                    fh.write("{not json")
+                self.assertEqual(bar.load_sni_tray_cache(path), [])
+                with open(path, "w", encoding="utf-8") as fh:
+                    json.dump(
+                        {
+                            "items": [
+                                [":1.42", "/org/ayatana/NotificationItem/app"],
+                                [1, "/StatusNotifierItem"],
+                                ["", "/StatusNotifierItem"],
+                                [":1.7", "relative"],
+                                [":1.8", "/ok"],
+                            ]
+                        },
+                        fh,
+                    )
+                self.assertEqual(
+                    bar.load_sni_tray_cache(path),
+                    [(":1.42", "/org/ayatana/NotificationItem/app"), (":1.8", "/ok")],
+                )
+                self.assertTrue(bar.save_sni_tray_cache([(":1.9", "/StatusNotifierItem")], path))
+                self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
+                self.assertFalse(os.path.islink(path))
+                self.assertEqual(
+                    bar.load_sni_tray_cache(path), [(":1.9", "/StatusNotifierItem")]
+                )
+            finally:
+                if old is None:
+                    os.environ.pop("XDG_RUNTIME_DIR", None)
+                else:
+                    os.environ["XDG_RUNTIME_DIR"] = old
+
+    def test_tray_recovery_across_bar_restart_on_private_bus(self):
+        if not shutil.which("dbus-run-session"):
+            self.skipTest("dbus-run-session not installed")
+        with tempfile.TemporaryDirectory(prefix="sni-544-bus-") as tmp:
+            runtime = os.path.join(tmp, "run")
+            os.makedirs(runtime, mode=0o700)
+            probe = os.path.join(tmp, "probe.py")
+            with open(probe, "w", encoding="utf-8") as fh:
+                fh.write(SNI_RECOVERY_PROBE)
+            env = dict(
+                os.environ,
+                BAR_PY=BAR_PY,
+                XDG_RUNTIME_DIR=runtime,
+                HOME=os.path.join(tmp, "home"),
+                PYTHONUNBUFFERED="1",
+            )
+            proc = subprocess.run(
+                ["dbus-run-session", "--", sys.executable, probe],
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=90,
+            )
+        lines = [
+            ln for ln in proc.stdout.splitlines()
+            if ln.startswith(("ok ", "FAIL ", "FAILURES"))
+        ]
+        print("\n".join(lines))
+        self.assertEqual(proc.returncode, 0, proc.stdout[-4000:] + proc.stderr[-4000:])
+        self.assertIn("FAILURES 0", proc.stdout)
+        self.assertGreaterEqual(sum(1 for ln in lines if ln.startswith("ok ")), 4)
+
+
+SNI_RECOVERY_PROBE = "\nimport ast\nimport json\nimport os\nimport sys\nimport textwrap\nimport time\nimport traceback\nimport importlib.util\n\nimport gi\ngi.require_version(\"Gio\", \"2.0\")\nfrom gi.repository import Gio, GLib\n\nBAR_PY = os.environ[\"BAR_PY\"]\nspec = importlib.util.spec_from_file_location(\"demiarch_bar\", BAR_PY)\nbar = importlib.util.module_from_spec(spec)\nspec.loader.exec_module(bar)\nsrc = open(BAR_PY, encoding=\"utf-8\").read()\nsegment = None\nfor node in ast.walk(ast.parse(src)):\n    if isinstance(node, ast.ClassDef) and node.name == \"SniTrayHost\":\n        segment = ast.get_source_segment(src, node)\n        break\nns = dict(bar.__dict__)\nns.update(Gio=Gio, GLib=GLib)\nexec(textwrap.dedent(segment), ns)\nHost = ns[\"SniTrayHost\"]\n\nITEM_XML = \"\"\"\n<node>\n  <interface name=\"org.kde.StatusNotifierItem\">\n    <property name=\"Id\" type=\"s\" access=\"read\"/>\n    <property name=\"Title\" type=\"s\" access=\"read\"/>\n    <property name=\"Status\" type=\"s\" access=\"read\"/>\n  </interface>\n</node>\n\"\"\"\n\nfailures = []\n\n\ndef check(name, cond, detail=\"\"):\n    if cond:\n        print(\"ok \" + name, flush=True)\n    else:\n        print(\"FAIL \" + name + (\" \" + str(detail) if detail else \"\"), flush=True)\n        failures.append(name)\n\n\ndef pump(predicate, timeout=4.0):\n    ctx = GLib.MainContext.default()\n    deadline = time.time() + timeout\n    while time.time() < deadline:\n        while ctx.pending():\n            ctx.iteration(False)\n        if predicate():\n            return True\n        time.sleep(0.02)\n    while ctx.pending():\n        ctx.iteration(False)\n    return bool(predicate())\n\n\nclass App:\n    def __init__(self):\n        self.sni_items = {}\n        self.cfg = {}\n\n    def _rebuild_tray(self):\n        return False\n\n\ndef start_host():\n    host = Host(App())\n    pump(lambda: bool(host._reg_id), timeout=3.0)\n    return host\n\n\ndef stop_host(host):\n    if host._own_id:\n        Gio.bus_unown_name(host._own_id)\n        host._own_id = 0\n    if host._reg_id and host.conn:\n        try:\n            host.conn.unregister_object(host._reg_id)\n        except Exception:\n            pass\n        host._reg_id = 0\n    pump(lambda: False, timeout=0.2)\n\n\ndef connect():\n    return Gio.DBusConnection.new_for_address_sync(os.environ['DBUS_SESSION_BUS_ADDRESS'], Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT | Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION, None, None)\n\n\ndef export_item(conn, path, item_id):\n    node = Gio.DBusNodeInfo.new_for_xml(ITEM_XML)\n    props = {\"Id\": item_id, \"Title\": item_id, \"Status\": \"Active\"}\n\n    def get_prop(_c, _s, _p, _i, name):\n        value = props.get(name)\n        if value is None:\n            return None\n        return GLib.Variant(\"s\", value)\n\n    return conn.register_object(path, node.interfaces[0], None, get_prop, None)\n\n\ndef own(conn, name):\n    Gio.bus_own_name_on_connection(conn, name, Gio.BusNameOwnerFlags.NONE, None, None)\n\n\ndef register(conn, raw_id):\n    done = {}\n\n    def _done(c, result):\n        try:\n            c.call_finish(result)\n            done[\"ok\"] = True\n        except GLib.Error as exc:\n            done[\"err\"] = str(exc)\n        done[\"finished\"] = True\n\n    conn.call(\n        \"org.kde.StatusNotifierWatcher\",\n        \"/StatusNotifierWatcher\",\n        \"org.kde.StatusNotifierWatcher\",\n        \"RegisterStatusNotifierItem\",\n        GLib.Variant(\"(s)\", (raw_id,)),\n        None,\n        Gio.DBusCallFlags.NONE,\n        3000,\n        None,\n        _done,\n    )\n    pump(lambda: done.get(\"finished\"), timeout=4.0)\n    return bool(done.get(\"ok\"))\n\n\ndef cache_path():\n    return os.path.join(os.environ[\"XDG_RUNTIME_DIR\"], \"demiarch\", \"sni-tray-items.json\")\n\n\ndef cache_items():\n    path = cache_path()\n    if not os.path.exists(path):\n        return []\n    with open(path, encoding=\"utf-8\") as fh:\n        return json.load(fh).get(\"items\", [])\n\n\ntry:\n    listener = connect()\n    seen = []\n    listener.signal_subscribe(\n        None,\n        \"org.kde.StatusNotifierWatcher\",\n        \"StatusNotifierHostRegistered\",\n        \"/StatusNotifierWatcher\",\n        None,\n        Gio.DBusSignalFlags.NONE,\n        lambda *_a: seen.append(True),\n    )\n    host = start_host()\n    check(\"watcher object registered\", bool(host._reg_id), host._reg_id)\n    check(\n        \"StatusNotifierHostRegistered emitted on acquire\",\n        pump(lambda: bool(seen)),\n        seen,\n    )\n    stop_host(host)\n\n    item = connect()\n    export_item(item, \"/StatusNotifierItem\", \"kde-item\")\n    own(item, \"org.kde.StatusNotifierItem-4242-1\")\n    host = start_host()\n    listed = \"org.kde.StatusNotifierItem-4242-1/StatusNotifierItem\"\n    check(\n        \"ListNames scan recovers org.kde.StatusNotifierItem-*\",\n        pump(lambda: listed in host.state.items),\n        host.state.registered_item_ids,\n    )\n    check(\n        \"ListNames scan does not add unrelated names\",\n        host.state.registered_item_ids == [listed],\n        host.state.registered_item_ids,\n    )\n    stop_host(host)\n\n    ayatana = connect()\n    apath = \"/org/ayatana/NotificationItem/app\"\n    export_item(ayatana, apath, \"ayatana-app\")\n    unique = ayatana.get_unique_name()\n    host = start_host()\n    check(\"ayatana item registers\", register(ayatana, apath))\n    key = f\"{unique}{apath}\"\n    check(\n        \"ayatana item tracked\",\n        pump(lambda: key in host.state.items),\n        host.state.registered_item_ids,\n    )\n    check(\n        \"ayatana pair persisted to runtime cache\",\n        pump(lambda: [unique, apath] in cache_items()),\n        cache_items(),\n    )\n    cached = cache_items()\n    cached.append([\":1.99999\", \"/StatusNotifierItem\"])\n    cached.append([\":1.88888\", \"/org/ayatana/NotificationItem/gone\"])\n    bar.save_sni_tray_cache([tuple(x) for x in cached])\n    stop_host(host)\n\n    restarted = start_host()\n    check(\n        \"cached :1.* Ayatana item recovered after restart\",\n        pump(lambda: key in restarted.state.items),\n        restarted.state.registered_item_ids,\n    )\n    check(\n        \"recovered tray has the live Ayatana item once\",\n        restarted.state.registered_item_ids.count(key) == 1,\n        restarted.state.registered_item_ids,\n    )\n    check(\n        \"dead cached entries pruned\",\n        pump(\n            lambda: [\":1.99999\", \"/StatusNotifierItem\"] not in cache_items()\n            and [\":1.88888\", \"/org/ayatana/NotificationItem/gone\"] not in cache_items()\n        ),\n        cache_items(),\n    )\n    check(\"live cached pair kept\", [unique, apath] in cache_items(), cache_items())\n\n    ayatana.close_sync(None)\n    check(\n        \"NameOwnerChanged removes recovered item when app exits\",\n        pump(lambda: key not in restarted.state.items),\n        restarted.state.registered_item_ids,\n    )\n    check(\n        \"cache drops recovered item after app exits\",\n        pump(lambda: [unique, apath] not in cache_items()),\n        cache_items(),\n    )\n    stop_host(restarted)\n\n    item.close_sync(None)\n    pump(lambda: False, timeout=0.3)\n    shared = connect()\n    export_item(shared, \"/StatusNotifierItem\", \"shared-app\")\n    own(shared, \"org.kde.StatusNotifierItem-77-1\")\n    shared_unique = shared.get_unique_name()\n    bar.save_sni_tray_cache([(shared_unique, \"/StatusNotifierItem\")])\n    restarted = start_host()\n    register(shared, \"org.kde.StatusNotifierItem-77-1\")\n\n    def settled():\n        return len(restarted.state.registered_item_ids) >= 1 and not restarted._pending_cache\n\n    pump(settled, timeout=4.0)\n    pump(lambda: False, timeout=0.4)\n    ids = restarted.state.registered_item_ids\n    check(\"deduplicated recovered item\", len(ids) == 1, ids)\n    stop_host(restarted)\nexcept Exception:\n    traceback.print_exc()\n    failures.append(\"exception\")\nfinally:\n    print(\"FAILURES %d\" % len(failures), flush=True)\n    os._exit(1 if failures else 0)\n"
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
 
