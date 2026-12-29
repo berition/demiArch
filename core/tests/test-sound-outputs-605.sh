@@ -2,7 +2,10 @@
 # Tests for sound outputs on other card profiles (demiArch #605): listing HDMI outputs while
 # the card is on analog, switching profile on pick, the saved choice, automatic HDMI, USB and
 # Bluetooth defaults left alone, IEC958 left alone, sink-only fallback, HDMI loss and return
-# during a session, and moving playback streams after a switch. Mocked pactl, no audio server.
+# during a session, and moving playback streams after a switch. Also an active HDMI output
+# remembered when nothing is saved, surround remembered as stereo, an explicit pick replacing
+# it, and the pick saved before the switch and rolled back when the switch fails.
+# Mocked pactl, no audio server.
 set -uo pipefail
 
 here=$(dirname "$(readlink -f "$0")")
@@ -47,6 +50,7 @@ def profiles():
         "output:hdmi-stereo+input:analog-stereo": {"sinks": 1, "sources": 1, "priority": 5900, "available": "yes" if hdmi == "available" else "no"},
         "output:hdmi-surround+input:analog-stereo": {"sinks": 1, "sources": 1, "priority": 800, "available": "yes" if hdmi == "available" else "no"},
         "output:hdmi-stereo-extra1+input:analog-stereo": {"sinks": 1, "sources": 1, "priority": 5700, "available": "yes" if st.get("hdmi2") == "available" else "no"},
+        "output:hdmi-surround-extra1+input:analog-stereo": {"sinks": 1, "sources": 1, "priority": 700, "available": "yes" if st.get("hdmi2") == "available" else "no"},
         "input:analog-stereo": {"sinks": 0, "sources": 1, "priority": 65, "available": "yes"},
         "off": {"sinks": 0, "sources": 0, "priority": 0, "available": "yes"},
     }
@@ -60,7 +64,7 @@ def card():
          "properties": {"device.product.name": "Test Monitor"},
          "profiles": ["output:hdmi-stereo+input:analog-stereo", "output:hdmi-surround+input:analog-stereo"]},
         {"name": "hdmi-output-1", "description": "HDMI / DisplayPort 2", "availability": st.get("hdmi2", "not available"),
-         "profiles": ["output:hdmi-stereo-extra1+input:analog-stereo"]},
+         "profiles": ["output:hdmi-stereo-extra1+input:analog-stereo", "output:hdmi-surround-extra1+input:analog-stereo"]},
     ]
     return {"index": 42, "name": CARD, "profiles": profiles(), "active_profile": st["profile"], "ports": ports}
 def _out():
@@ -108,12 +112,25 @@ if args[:2] == ["list", "sink-inputs"]:
     for i, sk in rd("streams", {}).items():
         print(f"{i}\t{sk}\t1\tprotocol")
     sys.exit(0)
+def note_choice():
+    # Record the saved choice as it is when a switch command runs.
+    try:
+        seen = open(os.path.join(os.environ["XDG_STATE_HOME"], "demiarch", "sound-output.json")).read()
+    except OSError:
+        seen = "none"
+    open(os.path.join(d, "choice-during"), "w").write(seen)
 if args[0] == "set-card-profile":
+    note_choice()
+    if st.get("fail_profile"):
+        sys.exit(1)
     st["profile"] = args[2]
     if _out():
         st["default"] = PFX + _out()
     wr("state", st); sys.exit(0)
 if args[0] == "set-default-sink":
+    note_choice()
+    if st.get("fail_default"):
+        sys.exit(1)
     st["default"] = args[1]; wr("state", st); sys.exit(0)
 if args[0] == "move-sink-input":
     streams = rd("streams", {})
@@ -310,6 +327,132 @@ PY
   (( ok ))
 }
 
+remembered_flag() { python3 -c "import json; print(json.load(open('$CHOICE')).get('remembered', False))" 2>/dev/null; }
+set_state() { python3 - "$MOCK_AUDIO/state" "$@" <<'PY'
+import json, sys
+p = sys.argv[1]; d = json.load(open(p))
+for kv in sys.argv[2:]:
+    k, v = kv.split("=", 1); d[k] = v
+json.dump(d, open(p, "w"))
+PY
+}
+during() { python3 -c "import json,sys; d=json.load(open(sys.argv[1])); print(d.get('output','') if isinstance(d, dict) else d)" "$MOCK_AUDIO/choice-during" 2>/dev/null; }
+
+active_hdmi_is_remembered_and_restored() {
+  setup output:hdmi-stereo+input:analog-stereo ${PFX}hdmi-stereo ',"analog":"available"'
+  py --reconcile >/dev/null || return 1
+  [[ $(state_get profile) == output:hdmi-stereo+input:analog-stereo ]] || return 1
+  [[ $(saved) == "alsa_card.pci-0000_00_1f.3 hdmi-stereo ${PFX}hdmi-stereo" ]] || { saved; return 1; }
+  [[ $(remembered_flag) == True ]] || return 1
+  bash "$repo/desktops/shared/hypr/sound.sh" status | grep -q 'Saved choice: .*hdmi-stereo (remembered active HDMI output)' || return 1
+  # The profile reverts to analog (analog still reports connected): HDMI comes back.
+  set_state profile=output:analog-stereo+input:analog-stereo default=${PFX}analog-stereo || return 1
+  : > "$MOCK_AUDIO/calls"
+  py --reconcile >/dev/null || return 1
+  [[ $(state_get default) == ${PFX}hdmi-stereo ]] || { state_get default; return 1; }
+  [[ $(remembered_flag) == True ]]
+}
+
+active_surround_is_remembered_as_stereo() {
+  setup output:hdmi-surround-extra1+input:analog-stereo ${PFX}hdmi-surround-extra1 ',"analog":"available","hdmi":"not available","hdmi2":"available"'
+  : > "$MOCK_AUDIO/calls"
+  py --reconcile >/dev/null || return 1
+  [[ $(saved) == "alsa_card.pci-0000_00_1f.3 hdmi-stereo-extra1 ${PFX}hdmi-surround-extra1" ]] || { saved; return 1; }
+  [[ $(remembered_flag) == True ]] || return 1
+  [[ $(state_get profile) == output:hdmi-surround-extra1+input:analog-stereo ]] || { state_get profile; return 1; }
+  ! grep -q '^set-card-profile\|^set-default-sink' "$MOCK_AUDIO/calls" || { cat "$MOCK_AUDIO/calls"; return 1; }
+  py --reconcile >/dev/null || return 1
+  [[ $(state_get profile) == output:hdmi-surround-extra1+input:analog-stereo ]] || return 1
+  # After a revert the stereo output of the same port is restored.
+  set_state profile=output:analog-stereo+input:analog-stereo default=${PFX}analog-stereo || return 1
+  py --reconcile >/dev/null || return 1
+  [[ $(state_get profile) == output:hdmi-stereo-extra1+input:analog-stereo ]] || { state_get profile; return 1; }
+  # Mapping of the other surround names.
+  python3 - "$sound" <<PY || return 1
+$load
+assert s._stereo_output("hdmi-surround71") == "hdmi-stereo"
+assert s._stereo_output("hdmi-surround-extra1") == "hdmi-stereo-extra1"
+assert s._stereo_output("displayport-surround") == "displayport-stereo"
+assert s._stereo_output("analog-stereo") == "analog-stereo"
+PY
+}
+
+remembered_not_taken_when_guarded() {
+  # USB default, and an HDMI output that is not available.
+  setup output:hdmi-stereo+input:analog-stereo alsa_output.usb-Generic_USB_Audio-00.analog-stereo ',"usb":true,"analog":"available"'
+  py --reconcile >/dev/null || return 1
+  [[ ! -e $CHOICE ]] || return 1
+  setup output:hdmi-stereo+input:analog-stereo ${PFX}hdmi-stereo ',"analog":"available","hdmi":"not available"'
+  py --reconcile >/dev/null || return 1
+  [[ ! -e $CHOICE ]]
+}
+
+explicit_pick_overrides_remembered() {
+  setup output:hdmi-stereo+input:analog-stereo ${PFX}hdmi-stereo ',"analog":"available"'
+  py --reconcile >/dev/null || return 1
+  [[ $(remembered_flag) == True ]] || return 1
+  python3 - "$sound" <<PY || return 1
+$load
+r = s.choose_output("${PFX}analog-stereo")
+assert r["ok"], r
+PY
+  [[ $(saved) == "alsa_card.pci-0000_00_1f.3 analog-stereo ${PFX}analog-stereo" ]] || { saved; return 1; }
+  [[ $(remembered_flag) == False ]] || return 1
+  py --reconcile >/dev/null || return 1
+  [[ $(state_get profile) == output:analog-stereo+input:analog-stereo ]] || { state_get profile; return 1; }
+  ! bash "$repo/desktops/shared/hypr/sound.sh" status | grep -q remembered
+}
+
+explicit_pick_written_during_reconcile_is_kept() {
+  # reconcile saw no saved choice; an explicit pick lands before it remembers the HDMI output.
+  setup output:hdmi-stereo+input:analog-stereo ${PFX}hdmi-stereo ',"analog":"available"'
+  python3 - "$sound" <<PY || return 1
+$load
+real = s.list_cards
+def cards_then_pick(*a, **k):
+    result = real(*a, **k)
+    s.save_choice({"card": "alsa_card.pci-0000_00_1f.3", "output": "analog-stereo", "sink": "${PFX}analog-stereo"})
+    return result
+s.list_cards = cards_then_pick
+s.reconcile()
+PY
+  [[ $(saved) == "alsa_card.pci-0000_00_1f.3 analog-stereo ${PFX}analog-stereo" ]] || { saved; return 1; }
+  [[ $(remembered_flag) == False ]]
+}
+
+choice_saved_before_switch_and_rolled_back() {
+  # Profile path, no previous choice: saved before set-card-profile, removed on failure.
+  setup output:analog-stereo+input:analog-stereo ${PFX}analog-stereo ',"analog":"available","fail_profile":true'
+  python3 - "$sound" <<PY || return 1
+$load
+r = s.choose_output("profile:alsa_card.pci-0000_00_1f.3::output:hdmi-stereo+input:analog-stereo")
+assert not r["ok"], r
+PY
+  [[ $(during) == hdmi-stereo ]] || { during; return 1; }
+  [[ ! -e $CHOICE ]] || { saved; return 1; }
+  # Plain-sink path with a previous remembered choice: restored on failure.
+  setup output:hdmi-stereo+input:analog-stereo ${PFX}hdmi-stereo ',"analog":"available","fail_default":true'
+  mkdir -p "$XDG_STATE_HOME/demiarch"
+  printf '{"card":"alsa_card.pci-0000_00_1f.3","output":"hdmi-stereo","sink":"%shdmi-stereo","remembered":true}' "$PFX" > "$CHOICE"
+  python3 - "$sound" <<PY || return 1
+$load
+r = s.choose_output("${PFX}analog-stereo")
+assert not r["ok"], r
+PY
+  [[ $(during) == analog-stereo ]] || { during; return 1; }
+  [[ $(saved) == *" hdmi-stereo "* ]] || { saved; return 1; }
+  [[ $(remembered_flag) == True ]] || return 1
+  # A successful plain-sink pick is saved before set-default-sink.
+  setup output:hdmi-stereo+input:analog-stereo ${PFX}hdmi-stereo ',"analog":"available"'
+  python3 - "$sound" <<PY || return 1
+$load
+r = s.choose_output("${PFX}analog-stereo")
+assert r["ok"], r
+PY
+  [[ $(during) == analog-stereo ]] || { during; return 1; }
+  [[ $(saved) == *" analog-stereo "* ]]
+}
+
 check "listing: HDMI on another profile is offered once, with the monitor name, no surround or IEC958" listing_offers_hdmi
 check "pick: switches the profile (keeping the input), sets the default, moves streams, saves the choice" pick_switches_profile_and_moves_streams
 check "streams: a stream that reappears late is moved on the re-check" late_stream_is_moved_on_recheck
@@ -323,6 +466,12 @@ check "IEC958: not offered as an extra output and not switched away" iec958_left
 check "fallback: without card data only sinks are listed" fallback_without_card_data
 check "status: prints profile, offered outputs and saved choice" status_reports_state
 check "watcher: HDMI loss keeps the saved choice, HDMI return restores it" hdmi_loss_and_return_in_session
+check "remembered: an active HDMI output with analog available is remembered and restored after a revert" active_hdmi_is_remembered_and_restored
+check "remembered: an active surround output is remembered as stereo and not switched away" active_surround_is_remembered_as_stereo
+check "remembered: not taken with a USB default or an unavailable HDMI output" remembered_not_taken_when_guarded
+check "remembered: an explicit pick overrides the remembered output" explicit_pick_overrides_remembered
+check "remembered: an explicit pick written while reconcile runs is not overwritten" explicit_pick_written_during_reconcile_is_kept
+check "pick: the choice is saved before the switch and rolled back when the switch fails" choice_saved_before_switch_and_rolled_back
 
 printf '%d passed, %d failed\n' "$passed" "$failed"
 (( failed == 0 ))

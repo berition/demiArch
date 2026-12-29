@@ -13,6 +13,7 @@ southeast corner panel when opened from the bar with --anchor southeast.
 """
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -487,8 +488,11 @@ def cycle_output(pactl=None):
 # lists every profile and port, so available stereo outputs of the other profiles are offered
 # too, and picking one switches the card profile. A user's explicit choice is saved in
 # ~/.local/state/demiarch/sound-output.json. Without a saved choice, an available HDMI output
-# is preferred when the card's analog output ports report nothing connected. "sound.py --watch"
-# repeats that check when cards or sinks change (HDMI standby or input change).
+# is preferred when the card's analog output ports report nothing connected. Without a saved
+# choice, a built-in card found active on an available HDMI/DisplayPort output (for example
+# after a manual "wpctl set-profile") gets that output remembered as the one to restore; it is
+# marked "remembered" and an explicit pick replaces it. "sound.py watch" repeats the check at
+# login and when cards or sinks change (HDMI standby or input change).
 
 import time
 
@@ -536,14 +540,60 @@ def _write_json(path, data):
 
 def load_choice():
     data = _read_json(choice_path(), None)
-    return data if isinstance(data, dict) and data.get("sink") else None
+    # The sink may be empty for a moment while a profile switch is still running.
+    return data if isinstance(data, dict) and (data.get("sink") or data.get("output")) else None
 
 
 def save_choice(choice):
-    """Only an explicit user pick is saved; automatic switches never call this."""
+    """Save an explicit pick, or the choice written just before a pick's switch."""
     choice = dict(choice)
     choice["saved_at"] = int(time.time())
     _write_json(choice_path(), choice)
+
+
+def _choice_snapshot():
+    try:
+        with open(choice_path(), encoding="utf-8") as fh:
+            return fh.read()
+    except OSError:
+        return None
+
+
+def _restore_choice(snapshot):
+    """Put back the saved choice as it was before a failed pick (remove it if there was none)."""
+    if snapshot is None:
+        try:
+            os.remove(choice_path())
+        except OSError:
+            pass
+        return
+    try:
+        with open(choice_path(), "w", encoding="utf-8") as fh:
+            fh.write(snapshot)
+    except OSError:
+        pass
+
+
+def remember_output(card, output):
+    """Remember an active HDMI output as the one to restore, only if nothing is saved yet.
+
+    The file is created exclusively, so an explicit pick written meanwhile is never replaced.
+    """
+    prefix = _card_sink_prefix(card.get("name"))
+    active = _profile_parts(card.get("active_profile") or "")[0]
+    choice = {"card": card.get("name"), "output": output,
+              "sink": f"{prefix}.{active}" if prefix else "", "remembered": True,
+              "saved_at": int(time.time())}
+    path = choice_path()
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+    except OSError:
+        return load_choice()
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        json.dump(choice, fh, indent=2)
+    record_action(f"remembered: {card.get('name')} {output} (active HDMI output, no saved choice)")
+    return choice
 
 
 def record_action(text):
@@ -598,6 +648,18 @@ def _profile_parts(profile):
 
 def _is_stereo_output(output):
     return bool(output) and "stereo" in output and "surround" not in output
+
+
+def _stereo_output(output):
+    """Stereo output of the same port: hdmi-surround-extra1 -> hdmi-stereo-extra1."""
+    match = re.match(r"^((?:hdmi|displayport))-surround\d*(-extra\d+)?$", str(output))
+    if match:
+        return match.group(1) + "-stereo" + (match.group(2) or "")
+    return output
+
+
+def _is_hdmi_output(output):
+    return str(output).startswith("hdmi") or str(output).startswith("displayport")
 
 
 def _is_iec958(text):
@@ -855,32 +917,42 @@ def _choice_for_sink(sink_name, cards):
             continue
         output = _sink_output(sink_name, card.get("name"))
         if output:
-            return {"card": card.get("name"), "output": output, "sink": sink_name}
+            return {"card": card.get("name"), "output": _stereo_output(output), "sink": sink_name}
     return {"card": "", "output": "", "sink": sink_name}
 
 
 def choose_output(name, pactl=None, recheck=STREAM_RECHECK_SECONDS):
-    """A user picked an output in the Sound window, the bar panel or cycle-output."""
+    """A user picked an output in the Sound window, the bar panel or cycle-output.
+
+    The pick is saved before switching, so the watcher does not fight a slow switch, and
+    the previous saved choice is restored if the switch fails. An explicit pick replaces a
+    remembered output.
+    """
     cards = list_cards(pactl=pactl)
+    previous = _choice_snapshot()
     if name.startswith(PROFILE_PREFIX):
         cname, _, profile = name[len(PROFILE_PREFIX):].partition("::")
         output = _profile_parts(profile)[0]
+        # The sink name is not known until the profile has switched; readers accept "".
+        save_choice({"card": cname, "output": _stereo_output(output), "sink": ""})
         result = activate_output(cname, profile, output, pactl=pactl, recheck=recheck)
         if result["ok"]:
-            save_choice({"card": cname, "output": output, "sink": result["sink"]})
+            save_choice({"card": cname, "output": _stereo_output(output), "sink": result["sink"]})
+        else:
+            _restore_choice(previous)
         return result
+    save_choice(_choice_for_sink(name, cards))
     result = set_default_sink(name, pactl=pactl)
     if not result["ok"]:
+        _restore_choice(previous)
         return result
     move_streams_settled(name, pactl=pactl, recheck=recheck)
-    save_choice(_choice_for_sink(name, cards))
     result["sink"] = name
     return result
 
 
 def _best_hdmi(card):
-    hdmi = [e for e in card_outputs(card)
-            if e["output"].startswith("hdmi") or e["output"].startswith("displayport")]
+    hdmi = [e for e in card_outputs(card) if _is_hdmi_output(e["output"])]
     hdmi.sort(key=lambda e: (not e["available_ports"], -e["priority"]))
     return hdmi[0] if hdmi else None
 
@@ -893,7 +965,7 @@ def desired_output(card, choice, default_sink):
         return outputs[choice["output"]], "saved choice"
     if choice and choice.get("card") == cname and choice.get("output"):
         # The saved output is not available right now: keep it saved, change nothing.
-        if not (choice["output"].startswith("hdmi") or choice["output"].startswith("displayport")):
+        if not _is_hdmi_output(choice["output"]):
             return None, "saved choice unavailable"
     if choice and choice.get("card") != cname:
         return None, "saved choice is on another device"
@@ -908,7 +980,8 @@ def reconcile(pactl=None, reason="check", recheck=STREAM_RECHECK_SECONDS, attemp
     """Apply the saved choice or the automatic HDMI preference. Idempotent.
 
     Never changes a USB or Bluetooth default, a default on another device, or an IEC958
-    output, and never writes the saved choice. Returns a short description.
+    output. The only saved choice it writes is a remembered active HDMI output, and only
+    when nothing is saved yet. Returns a short description.
     """
     cards = list_cards(pactl=pactl)
     if cards is None:
@@ -932,6 +1005,11 @@ def reconcile(pactl=None, reason="check", recheck=STREAM_RECHECK_SECONDS, attemp
         if default and _sink_output(default, cname) == "" and not default.startswith("auto_null"):
             notes.append(f"{cname}: default output is on another device")
             continue
+        active_output = _profile_parts(active)[0]
+        if not choice and _is_hdmi_output(active_output):
+            stereo = _stereo_output(active_output)
+            if stereo in {e["output"] for e in card_outputs(card)}:
+                choice = remember_output(card, stereo)
         entry, why = desired_output(card, choice, default)
         if not entry:
             notes.append(f"{cname}: {why}")
@@ -939,6 +1017,11 @@ def reconcile(pactl=None, reason="check", recheck=STREAM_RECHECK_SECONDS, attemp
         current_output = _profile_parts(active)[0]
         target_sink = next((n for n in _sink_names(pactl=pactl)
                             if _sink_output(n, cname) == entry["output"]), "")
+        if (current_output != entry["output"] and _is_hdmi_output(current_output)
+                and _stereo_output(current_output) == entry["output"]):
+            # A working surround profile on the same HDMI port counts as the stereo target.
+            notes.append(f"{cname}: already on {current_output}")
+            continue
         if current_output == entry["output"] and (not target_sink or default == target_sink):
             notes.append(f"{cname}: already on {entry['output']}")
             continue
@@ -1060,7 +1143,8 @@ def status_text(pactl=None):
         switch = " (switches profile)" if sink.get("profile_switch") else ""
         lines.append(f"  {sink.get('description')}{mark}{switch}")
     choice = load_choice()
-    lines.append("Saved choice: " + (f"{choice.get('card') or 'device'} {choice.get('output') or choice.get('sink')}"
+    remembered = " (remembered active HDMI output)" if choice and choice.get("remembered") else ""
+    lines.append("Saved choice: " + (f"{choice.get('card') or 'device'} {choice.get('output') or choice.get('sink')}{remembered}"
                                      if choice else "none"))
     lines.append("Last automatic action: " + (last_action() or "none"))
     return "\n".join(lines)
