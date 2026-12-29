@@ -32,7 +32,7 @@
     italic = true,
   })
 -- ─────────────────────────────────────────────────────────────────────────────────────────────
-  vim.api.nvim_set_hl(0, 'String', {
+  set_hl_mutliple({ 'TSString', 'String' }, {
     fg = '#8CB878',
     italic = true,
   })
