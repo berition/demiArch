@@ -1003,18 +1003,23 @@ def watch(pactl=None):
             return 0
         started = time.monotonic()
         pending = None
+        buffer = b""
         try:
             while _session_alive():
                 timeout = None if pending is None else max(0.0, pending - time.monotonic())
                 ready, _, _ = select.select([proc.stdout], [], [], timeout if timeout is not None else 30)
                 if ready:
-                    line = proc.stdout.readline()
-                    if not line:
+                    # Read raw bytes so every event in a burst is seen; a buffered readline
+                    # can hold later lines back while select waits.
+                    chunk = os.read(proc.stdout.fileno(), 4096)
+                    if not chunk:
                         break
-                    if " on card " in line or " on sink " in line or " on server" in line:
-                        if pending is None:
-                            pending = time.monotonic() + WATCH_DEBOUNCE_SECONDS
-                    continue
+                    *lines, buffer = (buffer + chunk).split(b"\n")
+                    for raw in lines:
+                        line = raw.decode("utf-8", "replace")
+                        if " on card " in line or " on sink " in line or " on server" in line:
+                            if pending is None:
+                                pending = time.monotonic() + WATCH_DEBOUNCE_SECONDS
                 if pending is not None and time.monotonic() >= pending:
                     pending = None
                     reconcile(pactl=pactl, reason="change", attempts=attempts)
