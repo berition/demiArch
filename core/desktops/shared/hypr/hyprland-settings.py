@@ -90,6 +90,10 @@ def load_schema(path=SCHEMA_PATH):
 
 SCHEMA_DATA, OPTIONS, BY_KEY, CATEGORIES = load_schema()
 
+# The schema catalog records Hyprland's own defaults; visuals.lua ships automatic HDR off (#602).
+if "render:cm_auto_hdr" in BY_KEY:
+    BY_KEY["render:cm_auto_hdr"]["default"] = 0
+
 # demiarch-cursor plugin settings (#503). These are not part of the Hyprland 0.57.2 catalog,
 # so they stay out of OPTIONS (and its 405 count) and are listed separately in the GUI.
 # The plugin clamps morph_ms to 0-1000 (main.cpp), and 0 disables morphing.
