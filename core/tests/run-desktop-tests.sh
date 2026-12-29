@@ -1988,6 +1988,8 @@ check "fastfetch: dA logo config, psy-gradient fallbacks, bash/nushell banner, p
 # Optical S/PDIF (IEC958) default output (demiArch #78): the WirePlumber drop-in lowers the
 # priority of alsa_output.*iec958* sinks, the pipewire module links it, and the recovery step
 # moves a session stuck on IEC958 off it without touching analog or headless machines.
+check "sound: outputs on other card profiles, saved choice, auto HDMI, hotplug watcher (#605, mocked)" \
+  bash "$repo/tests/test-sound-outputs-605.sh"
 check "sound: IEC958 is not the default output, stuck installs recover on update (#78, mocked)" \
   bash "$repo/tests/test-wireplumber-iec958.sh"
 

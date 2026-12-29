@@ -1620,15 +1620,17 @@ live_refresh_active_session() {
     live_wait_for_watch || { echo "root=$root: watcher not started"; cat "$FAKE/out" "$FAKE/live-calls" 2>/dev/null; live_cleanup; return 1; }
     grep -qx 'bar restart' "$FAKE/live-calls" || { cat "$FAKE/live-calls"; live_cleanup; return 1; }
     live_wait_for_bar || { echo "root=$root: bar not restarted"; cat "$FAKE/live-calls" "$FAKE/hyprctl-calls" 2>/dev/null; live_cleanup; return 1; }
-    # The bar, the config error watcher and the notification clearance watcher (#384) are
+    # The bar, the config error watcher, the notification clearance watcher (#384) and the
+    # sound output watcher (#605) are
     # started by Hyprland (hl.dsp.exec_cmd), and runuser only runs hyprctl (#284).
-    [[ $(grep -c '^hyprctl dispatch hl.dsp.exec_cmd(' "$FAKE/hyprctl-calls") == 3 ]] || { cat "$FAKE/hyprctl-calls"; live_cleanup; return 1; }
+    [[ $(grep -c '^hyprctl dispatch hl.dsp.exec_cmd(' "$FAKE/hyprctl-calls") == 4 ]] || { cat "$FAKE/hyprctl-calls"; live_cleanup; return 1; }
     grep -q 'hl.dsp.exec_cmd(.*notification-clearance\.py watch")' "$FAKE/hyprctl-calls" || { cat "$FAKE/hyprctl-calls"; live_cleanup; return 1; }
     grep -q 'hl.dsp.exec_cmd(.*bar\.sh restart")' "$FAKE/hyprctl-calls" || { cat "$FAKE/hyprctl-calls"; live_cleanup; return 1; }
     grep -q 'hl.dsp.exec_cmd(.*config-errors\.sh watch")' "$FAKE/hyprctl-calls" || { cat "$FAKE/hyprctl-calls"; live_cleanup; return 1; }
+    grep -q 'hl.dsp.exec_cmd(.*sound\.sh watch")' "$FAKE/hyprctl-calls" || { cat "$FAKE/hyprctl-calls"; live_cleanup; return 1; }
     grep -q "sig=sig-live runtime=$FAKE/run/$(id -u)$" "$FAKE/hyprctl-calls" || { cat "$FAKE/hyprctl-calls"; live_cleanup; return 1; }
     if (( root )); then
-      [[ $(grep -c "^runuser -u $(id -un) -- " "$FAKE/runuser-calls") == 3 ]] || { cat "$FAKE/runuser-calls"; live_cleanup; return 1; }
+      [[ $(grep -c "^runuser -u $(id -un) -- " "$FAKE/runuser-calls") == 4 ]] || { cat "$FAKE/runuser-calls"; live_cleanup; return 1; }
       ! grep -v ' hyprctl dispatch ' "$FAKE/runuser-calls" | grep -q . || { echo "runuser ran something other than hyprctl"; cat "$FAKE/runuser-calls"; live_cleanup; return 1; }
     else
       [[ ! -e $FAKE/runuser-calls ]] || { live_cleanup; return 1; }

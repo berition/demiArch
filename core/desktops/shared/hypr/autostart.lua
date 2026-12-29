@@ -34,6 +34,9 @@ hl.on("hyprland.start", function()
   hl.exec_cmd(home .. "/.config/hypr/display.sh hotplug watch")
   -- Sound. The sockets are also enabled for the account; this covers the first login.
   hl.exec_cmd("systemctl --user start pipewire.socket pipewire-pulse.socket wireplumber.service")
+  -- Sound outputs (#605): restore the saved output or prefer HDMI when analog has nothing
+  -- connected, then follow card changes (HDMI standby or input change) for the session.
+  hl.exec_cmd(home .. "/.config/hypr/sound.sh watch")
   -- Dark GTK programs.
   hl.exec_cmd("gsettings set org.gnome.desktop.interface color-scheme prefer-dark")
   hl.exec_cmd("gsettings set org.gnome.desktop.interface gtk-theme Adwaita-dark")

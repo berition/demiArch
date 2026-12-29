@@ -444,7 +444,7 @@ start() {
 --background-opacity=1 --window-padding-x=16 --window-padding-y=16 --window-padding-balance=equal \
 --window-padding-color=background \
 --cursor-style-blink=false --confirm-close-surface=false --gtk-single-instance=false \
---scrollbar=never --scrollback-limit=0 -e $0 run\")" >/dev/null
+--window-decoration=none --scrollbar=never --scrollback-limit=0 -e $0 run\")" >/dev/null
   done
   hyprctl dispatch "hl.dsp.focus({ monitor = \"$focused\" })" >/dev/null
   # Give the windows up to about 2 s to map, then float them and put them fullscreen and on top.

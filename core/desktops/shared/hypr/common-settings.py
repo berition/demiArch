@@ -63,6 +63,15 @@ TOUCHPAD_SETTINGS = (
     ),
 )
 
+DISPLAYS_SETTINGS = (
+    (
+        "render:cm_auto_hdr",
+        "Automatic HDR",
+        "Switch to HDR when a fullscreen app uses HDR. Off by default.",
+        "integer-switch",
+    ),
+)
+
 ACCEL_CHOICES = (("adaptive", "Adaptive"), ("flat", "Flat"))
 
 
@@ -115,7 +124,7 @@ class CommonSettingsSection:
     def _control(self, key, control):
         Gtk = self.Gtk
         opt = self.store.BY_KEY[key]
-        if control == "switch":
+        if control in ("switch", "integer-switch"):
             widget = Gtk.Switch()
             widget.set_valign(Gtk.Align.CENTER)
             widget.connect("state-set", self.on_switch, key)
@@ -175,7 +184,7 @@ class CommonSettingsSection:
                 value = state["value"]
                 widget = info["widget"]
                 control = info["control"]
-                if control == "switch":
+                if control in ("switch", "integer-switch"):
                     widget.set_active(bool(value))
                 elif control == "spin":
                     try:
@@ -239,7 +248,11 @@ class CommonSettingsSection:
 
     def on_switch(self, _widget, state, key):
         if not self.loading:
-            self.apply(key, bool(state))
+            value = bool(state)
+            self.apply(
+                key,
+                (1 if value else 0) if self.rows[key]["control"] == "integer-switch" else value,
+            )
         return False
 
     def on_spin(self, widget, key):
