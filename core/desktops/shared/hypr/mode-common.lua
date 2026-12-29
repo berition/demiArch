@@ -553,11 +553,13 @@ if hl.get_config("plugin.hyprbars.bar_height") ~= nil then
     hl.plugin.hyprbars.add_button({ bg_color = m_surface_container_highest or "rgba(35343aff)", fg_color = fg,
       size = 14, icon = "❐",
       action = [[hyprctl dispatch 'hl.dsp.window.float({ action = "toggle" })']] })
-    -- No bar on games, minimized windows, or Picture-in-Picture.
+    -- No bar on games, minimized windows, Picture-in-Picture, or the screensaver.
     hl.window_rule({ name = "floating-no-bar-games", match = { tag = "game" }, ["hyprbars:no_bar"] = true })
     hl.window_rule({ name = "floating-minimized-no-bar", match = { tag = "demiarch-minimized" },
       ["hyprbars:no_bar"] = true })
     hl.window_rule({ name = "floating-no-bar-pip", match = { title = "^Picture-in-Picture$" }, ["hyprbars:no_bar"] = true })
+    hl.window_rule({ name = "floating-no-bar-screensaver",
+      match = { class = "^(org.demiarch.screensaver|demiarch-screensaver)$" }, ["hyprbars:no_bar"] = true })
   else
     -- plugin:hyprbars:enabled is a bool and Lua false is accepted, but on the live desktop the
     -- bars kept drawing (outside the border, since bar_precedence_over_border stayed at its

@@ -1,21 +1,22 @@
 diff --git a/hyprbars/barDeco.cpp b/hyprbars/barDeco.cpp
-index 218b809..4bcc275 100644
+index 218b809..0058397 100644
 --- a/hyprbars/barDeco.cpp
 +++ b/hyprbars/barDeco.cpp
-@@ -1,5 +1,12 @@
+@@ -1,5 +1,13 @@
  #include "barDeco.hpp"
  
 +// hide_on_csd: the decoration mode each client asked for is only kept in private members
 +#define private public
 +#include <hyprland/src/protocols/XDGShell.hpp>
 +#include <hyprland/src/protocols/XDGDecoration.hpp>
++#include <hyprland/src/protocols/ServerDecorationKDE.hpp>
 +#undef private
 +#include <hyprland/src/protocols/core/Compositor.hpp>
 +
  #include <hyprland/src/Compositor.hpp>
  #include <hyprland/src/desktop/state/FocusState.hpp>
  #include <hyprland/src/desktop/state/WindowState.hpp>
-@@ -65,13 +72,14 @@ SDecorationPositioningInfo CHyprBar::getPositioningInfo() {
+@@ -65,13 +73,14 @@ SDecorationPositioningInfo CHyprBar::getPositioningInfo() {
      const auto                 HEIGHT     = g_pGlobalState->config.barHeight->value();
      const auto                 ENABLED    = g_pGlobalState->config.enabled->value();
      const auto                 PRECEDENCE = g_pGlobalState->config.barPrecedenceOverBorder->value();
@@ -32,7 +33,7 @@ index 218b809..4bcc275 100644
      return info;
  }
  
-@@ -86,8 +94,40 @@ std::string CHyprBar::getDisplayName() {
+@@ -86,8 +95,56 @@ std::string CHyprBar::getDisplayName() {
      return "Hyprbar";
  }
  
@@ -46,7 +47,10 @@ index 218b809..4bcc275 100644
 +        return PWINDOW->backend().traits().suggestsNoBorder;
 +
 +    const auto SURFACE = PWINDOW->backend().surface();
-+    if (!SURFACE || !SURFACE->m_role || SURFACE->m_role->role() != SURFACE_ROLE_XDG_SHELL || !PROTO::xdgDecoration)
++    if (!SURFACE || !SURFACE->m_role || SURFACE->m_role->role() != SURFACE_ROLE_XDG_SHELL)
++        return false;
++
++    if (!PROTO::xdgDecoration && !PROTO::serverDecorationKDE)
 +        return false;
 +
 +    const auto XDG      = sc<CXDGSurfaceRole*>(SURFACE->m_role.get())->m_xdgSurface.lock();
@@ -54,14 +58,27 @@ index 218b809..4bcc275 100644
 +    if (!TOPLEVEL || !TOPLEVEL->m_resource)
 +        return false;
 +
-+    // Only clients that asked for server-side decorations through xdg-decoration leave them to the
-+    // compositor. Those that asked for client-side ones, or never used the protocol (e.g. GTK), draw their own.
-+    const auto& DECORATIONS = PROTO::xdgDecoration->m_decorations;
-+    const auto  DECO        = DECORATIONS.find(TOPLEVEL->m_resource->resource());
-+    if (DECO == DECORATIONS.end() || !DECO->second)
-+        return true;
++    // Clients that asked for server-side decorations through xdg-decoration leave them to the
++    // compositor; those that asked for client-side ones draw their own.
++    if (PROTO::xdgDecoration) {
++        const auto& DECORATIONS = PROTO::xdgDecoration->m_decorations;
++        const auto  DECO        = DECORATIONS.find(TOPLEVEL->m_resource->resource());
++        if (DECO != DECORATIONS.end() && DECO->second)
++            return DECO->second->mostRecentlyRequested == ZXDG_TOPLEVEL_DECORATION_V1_MODE_CLIENT_SIDE;
++    }
 +
-+    return DECO->second->mostRecentlyRequested == ZXDG_TOPLEVEL_DECORATION_V1_MODE_CLIENT_SIDE;
++    // Some GTK4/Wayland clients (such as Ghostty) negotiate SSD through org_kde_kwin_server_decoration
++    // instead of xdg-decoration. Show the bar when the client asked for server-side decorations, and
++    // hide it when it asked for client-side or none (#591).
++    if (PROTO::serverDecorationKDE) {
++        for (const auto& DECO : PROTO::serverDecorationKDE->m_decos) {
++            if (DECO && DECO->m_surf == SURFACE)
++                return DECO->m_mostRecentlyRequested != ORG_KDE_KWIN_SERVER_DECORATION_MANAGER_MODE_SERVER;
++        }
++    }
++
++    // Clients that never used either decoration protocol (e.g. GTK) draw their own.
++    return true;
 +}
 +
 +bool CHyprBar::isHidden() {
@@ -74,7 +91,7 @@ index 218b809..4bcc275 100644
          return false;
  
      if (g_pSeatManager->m_seatGrab && !g_pSeatManager->m_seatGrab->accepts(m_pWindow->wlSurface()->resource()))
-@@ -503,7 +543,14 @@ void CHyprBar::draw(Render::CRenderContext& ctx, PHLMONITOR monitor, const float
+@@ -503,7 +560,14 @@ void CHyprBar::draw(Render::CRenderContext& ctx, PHLMONITOR monitor, const float
          g_pDecorationPositioner->repositionDeco(this);
      }
  
