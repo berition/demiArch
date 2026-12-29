@@ -34,6 +34,8 @@ import ctypes
 import datetime
 import fcntl
 import hashlib
+import importlib.machinery
+import importlib.util
 import json
 import math
 import os
@@ -2256,7 +2258,53 @@ def run_gui():
             _add_row(4, "Color / HDR", self.cm_combo, "HDR support", self.hdr_hint)
 
             insp_card.pack_start(grid, False, False, 0)
-            scroll.add(insp_card)
+            details = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+            details.pack_start(insp_card, True, True, 0)
+            self.auto_hdr = None
+            self.auto_hdr_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+            dg.style(self.auto_hdr_card, "demiarch-card")
+            details.pack_start(self.auto_hdr_card, False, False, 0)
+            hdr_title = dg.style(Gtk.Label(label="All displays", xalign=0), "displays-section-title")
+            self.auto_hdr_card.pack_start(hdr_title, False, False, 0)
+
+            self.auto_hdr_status = dg.style(Gtk.Label(label="", xalign=0), "displays-muted")
+            self.auto_hdr_status.set_line_wrap(True)
+            self.auto_hdr_status.set_no_show_all(True)
+
+            def auto_hdr_status(message, error=False):
+                self.auto_hdr_status.set_text(("Error: " if error else "") + message)
+                self.auto_hdr_status.show()
+
+            try:
+                here = os.path.dirname(os.path.realpath(__file__))
+                ui = sys.modules.get("common_settings_ui")
+                if ui is None:
+                    loader = importlib.machinery.SourceFileLoader(
+                        "common_settings_ui", os.path.join(here, "common-settings.py")
+                    )
+                    spec = importlib.util.spec_from_loader(loader.name, loader)
+                    ui = importlib.util.module_from_spec(spec)
+                    loader.exec_module(ui)
+                    sys.modules["common_settings_ui"] = ui
+                section = ui.CommonSettingsSection(
+                    ui.load_store(here), dg, Gtk, ui.DISPLAYS_SETTINGS, auto_hdr_status
+                )
+                section.build(self.auto_hdr_card)
+                self.auto_hdr = section
+                hdr_hint = dg.style(
+                    Gtk.Label(
+                        label="Automatic HDR applies immediately to all displays. "
+                        "A display set to HDR under Color / HDR stays in HDR.",
+                        xalign=0,
+                    ),
+                    "displays-muted",
+                )
+                hdr_hint.set_line_wrap(True)
+                self.auto_hdr_card.pack_start(hdr_hint, False, False, 0)
+            except (ImportError, OSError, ValueError, KeyError) as err:
+                auto_hdr_status(f"Automatic HDR setting is unavailable: {err}", True)
+            self.auto_hdr_card.pack_start(self.auto_hdr_status, False, False, 0)
+            scroll.add(details)
             self.win.content.pack_start(scroll, True, True, 0)
 
             # Footer action bar
@@ -2294,6 +2342,9 @@ def run_gui():
             self.rebuild_selector_strip()
             self.populate_inspector()
             self.update_dirty_state()
+            if self.auto_hdr is not None:
+                self.auto_hdr.refresh()
+                self.auto_hdr_card.set_sensitive(self._tx is None)
             self.canvas.queue_draw()
 
         def rebuild_selector_strip(self):
@@ -2615,6 +2666,8 @@ def run_gui():
                 self.status_label.set_text(f"Apply failed: {err}")
                 return
             self._tx = tx
+            # Changing automatic HDR reloads Hyprland, which would disturb the preview.
+            self.auto_hdr_card.set_sensitive(False)
             self._countdown_left = confirm_seconds()
             self.apply_btn.set_sensitive(False)
             self.discard_btn.set_sensitive(False)
