@@ -1553,6 +1553,16 @@ desktop_refresh_live_session() {
       || warn "the notification clearance watcher was not started; it starts at the next login"
   fi
 
+  # Same for the sound output watcher (#605): start it when it is not running yet (a session
+  # from before it existed) or is already fresh; a stale one is restarted below.
+  sound_watch=$home/.config/hypr/sound.sh
+  [[ -x $sound_watch ]] || sound_watch=$DEMIARCH_ROOT/desktops/shared/hypr/sound.sh
+  if [[ -x $sound_watch ]] && command -v python3 >/dev/null 2>&1 &&
+     [[ -z $(session_daemon_stale_pids "$uid" "$home" script sound.py watch "hypr/sound.py hypr/sound.sh") ]]; then
+    desktop_hyprland_exec "${start_env[@]}" "$sound_watch" watch \
+      || warn "the sound output watcher was not started; it starts at the next login"
+  fi
+
   desktop_restart_stale_daemons "$uid" "$runtime" "$stale_bar" "$bar_was_running"
   desktop_reload_swaync "$uid"
   return 0
