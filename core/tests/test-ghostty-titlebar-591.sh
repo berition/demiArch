@@ -54,12 +54,17 @@ src = open(sys.argv[1]).read()
 m = re.search(r"bool CHyprBar::appDrawsOwnDecorations\(\) \{.*?\n\}", src, re.S)
 assert m, "appDrawsOwnDecorations() not found in patched barDeco.cpp"
 fn_body = m.group(0)
+g = re.search(r"bool CHyprBar::clientIsGhostty\(\) \{.*?\n\}", src, re.S)
+ghostty_fn = g.group(0) if g else ""
 
 harness = r'''
 #include <cassert>
 #include <cstdint>
-#include <iostream>
+#include <expected>
+#include <filesystem>
 #include <memory>
+#include <string>
+#include <sys/types.h>
 #include <unordered_map>
 #include <vector>
 
@@ -67,6 +72,15 @@ template <typename T> using SP = std::shared_ptr<T>;
 template <typename T> using WP = std::weak_ptr<T>;
 template <typename T> using UP = std::unique_ptr<T>;
 template <typename T, typename U> constexpr T sc(U v) { return static_cast<T>(v); }
+
+// Stand-in for Hyprland's binaryNameForPid: pid 100 is Ghostty, pid 200 another program.
+inline int g_lookups = 0;
+inline std::expected<std::string, std::string> binaryNameForPid(pid_t pid) {
+    g_lookups++;
+    if (pid == 100) return std::string("/usr/bin/ghostty");
+    if (pid == 200) return std::string("/usr/bin/python3");
+    return std::unexpected("canonical failed");
+}
 
 struct wl_resource {};
 
@@ -100,9 +114,11 @@ struct CWLSurfaceResource { SP<ISurfaceRole> m_role; };
 struct Traits { bool suggestsNoBorder = false; };
 struct WindowBackend {
     bool x11 = false;
+    pid_t clientPid = 200;
     Traits t;
     SP<CWLSurfaceResource> surf;
     bool isX11() const { return x11; }
+    pid_t pid() const { return clientPid; }
     Traits traits() const { return t; }
     SP<CWLSurfaceResource> surface() const { return surf; }
 };
@@ -133,9 +149,12 @@ namespace PROTO {
 
 struct CHyprBar {
     WP<CWindow> m_pWindow;
+    bool m_bClientChecked   = false;
+    bool m_bClientIsGhostty = false;
     bool appDrawsOwnDecorations();
+    bool clientIsGhostty();
 };
-''' + "\n" + fn_body + r'''
+''' + "\n" + ghostty_fn + "\n" + fn_body + r'''
 
 struct WaylandFixture {
     SP<CWindow> win = std::make_shared<CWindow>();
@@ -145,60 +164,100 @@ struct WaylandFixture {
     SP<CXDGToplevelResource> toplevel = std::make_shared<CXDGToplevelResource>();
     SP<CResource> res = std::make_shared<CResource>();
 
-    WaylandFixture() {
+    explicit WaylandFixture(pid_t pid = 200) {
         toplevel->m_resource = res;
         xdg->m_toplevel = toplevel;
         role->m_xdgSurface = xdg;
         surf->m_role = role;
         win->b.surf = surf;
+        win->b.clientPid = pid;
+    }
+
+    void kde(uint32_t mode) {
+        auto d = std::make_unique<CServerDecorationKDE>();
+        d->m_surf = surf;
+        d->m_mostRecentlyRequested = mode;
+        PROTO::serverDecorationKDE->m_decos.push_back(std::move(d));
     }
 };
+
+constexpr uint32_t KDE_NONE   = ORG_KDE_KWIN_SERVER_DECORATION_MANAGER_MODE_NONE;
+constexpr uint32_t KDE_CLIENT = ORG_KDE_KWIN_SERVER_DECORATION_MANAGER_MODE_CLIENT;
+constexpr uint32_t KDE_SERVER = ORG_KDE_KWIN_SERVER_DECORATION_MANAGER_MODE_SERVER;
 
 int main() {
     PROTO::xdgDecoration = std::make_unique<CXDGDecorationProtocol>();
     PROTO::serverDecorationKDE = std::make_unique<CServerDecorationKDEProtocol>();
 
-    // 1. Ghostty (normal terminal, btop, org.demiarch.float): KDE SSD -> show hyprbars (false)
+    // 1. Ghostty (normal terminal, btop, org.demiarch.float): KDE SERVER -> show hyprbars
     {
-        WaylandFixture f;
-        auto kde = std::make_unique<CServerDecorationKDE>();
-        kde->m_surf = f.surf;
-        kde->m_mostRecentlyRequested = ORG_KDE_KWIN_SERVER_DECORATION_MANAGER_MODE_SERVER;
-        PROTO::serverDecorationKDE->m_decos.push_back(std::move(kde));
+        WaylandFixture f{100};
+        f.kde(KDE_SERVER);
         CHyprBar bar{f.win};
         assert(bar.appDrawsOwnDecorations() == false);
     }
 
-    // 2. Ghostty screensaver (--window-decoration=none): KDE NONE -> hide hyprbars (true)
+    // 2. Ghostty with GTK's own decoration object first (CLIENT) and Ghostty's second (SERVER):
+    //    the first match must not hide the bar
     {
-        WaylandFixture f;
-        auto kde = std::make_unique<CServerDecorationKDE>();
-        kde->m_surf = f.surf;
-        kde->m_mostRecentlyRequested = ORG_KDE_KWIN_SERVER_DECORATION_MANAGER_MODE_NONE;
-        PROTO::serverDecorationKDE->m_decos.push_back(std::move(kde));
+        WaylandFixture f{100};
+        f.kde(KDE_CLIENT);
+        f.kde(KDE_SERVER);
+        CHyprBar bar{f.win};
+        assert(bar.appDrawsOwnDecorations() == false);
+    }
+
+    // 3. Same two objects in the other order
+    {
+        WaylandFixture f{100};
+        f.kde(KDE_SERVER);
+        f.kde(KDE_CLIENT);
+        CHyprBar bar{f.win};
+        assert(bar.appDrawsOwnDecorations() == false);
+    }
+
+    // 4. Ghostty screensaver (--window-decoration=none): Ghostty NONE, GTK CLIENT -> hide
+    {
+        WaylandFixture f{100};
+        f.kde(KDE_CLIENT);
+        f.kde(KDE_NONE);
         CHyprBar bar{f.win};
         assert(bar.appDrawsOwnDecorations() == true);
     }
 
-    // 3. Ghostty with window-decoration = client: KDE CLIENT -> hide hyprbars (true)
+    // 5. Ghostty with window-decoration = client: Ghostty CLIENT, GTK CLIENT -> hide
     {
-        WaylandFixture f;
-        auto kde = std::make_unique<CServerDecorationKDE>();
-        kde->m_surf = f.surf;
-        kde->m_mostRecentlyRequested = ORG_KDE_KWIN_SERVER_DECORATION_MANAGER_MODE_CLIENT;
-        PROTO::serverDecorationKDE->m_decos.push_back(std::move(kde));
+        WaylandFixture f{100};
+        f.kde(KDE_CLIENT);
+        f.kde(KDE_CLIENT);
         CHyprBar bar{f.win};
         assert(bar.appDrawsOwnDecorations() == true);
     }
 
-    // 4. Regular GTK CSD app (neither xdg-decoration nor KDE decoration): hide hyprbars (true)
+    // 6. Non-Ghostty GTK client (e.g. set_decorated(False) window) requesting KDE SERVER -> hide
+    {
+        WaylandFixture f{200};
+        f.kde(KDE_SERVER);
+        CHyprBar bar{f.win};
+        assert(bar.appDrawsOwnDecorations() == true);
+    }
+
+    // 7. Non-Ghostty client whose executable cannot be read -> hide
+    {
+        WaylandFixture f{300};
+        f.kde(KDE_SERVER);
+        CHyprBar bar{f.win};
+        assert(bar.appDrawsOwnDecorations() == true);
+    }
+
+    // 8. Regular GTK CSD app (neither xdg-decoration nor KDE decoration) -> hide
     {
         WaylandFixture f;
         CHyprBar bar{f.win};
         assert(bar.appDrawsOwnDecorations() == true);
     }
 
-    // 5. Chromium/Electron (xdg-decoration CLIENT_SIDE): hide hyprbars (true)
+    // 9. Chromium/Electron (xdg-decoration CLIENT_SIDE) -> hide
     {
         WaylandFixture f;
         auto d = std::make_unique<CXDGDecoration>();
@@ -208,7 +267,7 @@ int main() {
         assert(bar.appDrawsOwnDecorations() == true);
     }
 
-    // 6. Qt/SDL SSD app (xdg-decoration SERVER_SIDE): show hyprbars (false)
+    // 10. Qt/SDL SSD app (xdg-decoration SERVER_SIDE) -> show
     {
         WaylandFixture f;
         auto d = std::make_unique<CXDGDecoration>();
@@ -218,16 +277,15 @@ int main() {
         assert(bar.appDrawsOwnDecorations() == false);
     }
 
-    // 7. X11 normal window (e.g. Steam): show hyprbars (false)
+    // 11. X11 normal window (e.g. Steam) -> show
     {
         auto win = std::make_shared<CWindow>();
         win->b.x11 = true;
-        win->b.t.suggestsNoBorder = false;
         CHyprBar bar{win};
         assert(bar.appDrawsOwnDecorations() == false);
     }
 
-    // 8. X11 borderless popup/menu: hide hyprbars (true)
+    // 12. X11 borderless popup/menu -> hide
     {
         auto win = std::make_shared<CWindow>();
         win->b.x11 = true;
@@ -236,15 +294,29 @@ int main() {
         assert(bar.appDrawsOwnDecorations() == true);
     }
 
+    // 13. The client executable is looked up once per bar, not on every call
+    {
+        WaylandFixture f{100};
+        f.kde(KDE_SERVER);
+        CHyprBar bar{f.win};
+        // Earlier cases leave xdg-decoration entries whose resources are gone; a reused
+        // address would answer before the Ghostty check.
+        PROTO::xdgDecoration->m_decorations.clear();
+        const int before = g_lookups;
+        for (int i = 0; i < 5; i++)
+            assert(bar.appDrawsOwnDecorations() == false);
+        assert(g_lookups - before == 1);
+    }
+
     return 0;
 }
 '''
 open(sys.argv[2], "w").write(harness)
 PY
-  g++ -std=c++20 -Wall -Wextra -Werror "$work/app_draws_test.cpp" -o "$work/app_draws_test" \
+  g++ -std=c++23 -Wall -Wextra -Werror "$work/app_draws_test.cpp" -o "$work/app_draws_test" \
     && "$work/app_draws_test"
 }
-check "compiled appDrawsOwnDecorations() handles KDE SSD/Client/None, xdg-decoration, GTK CSD, and X11" run_cpp_logic_tests
+check "compiled appDrawsOwnDecorations() handles Ghostty, duplicate KDE objects, non-Ghostty GTK SERVER, xdg-decoration, and X11" run_cpp_logic_tests
 
 # ── 3. Screensaver stays barless (both --window-decoration=none and hyprbars:no_bar rule) ───
 screensaver_flags_barless() {

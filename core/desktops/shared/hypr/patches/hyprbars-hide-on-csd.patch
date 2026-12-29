@@ -1,10 +1,12 @@
 diff --git a/hyprbars/barDeco.cpp b/hyprbars/barDeco.cpp
-index 218b809..0058397 100644
+index 218b809..2cddbf6 100644
 --- a/hyprbars/barDeco.cpp
 +++ b/hyprbars/barDeco.cpp
-@@ -1,5 +1,13 @@
+@@ -1,5 +1,15 @@
  #include "barDeco.hpp"
  
++#include <filesystem>
++
 +// hide_on_csd: the decoration mode each client asked for is only kept in private members
 +#define private public
 +#include <hyprland/src/protocols/XDGShell.hpp>
@@ -16,7 +18,7 @@ index 218b809..0058397 100644
  #include <hyprland/src/Compositor.hpp>
  #include <hyprland/src/desktop/state/FocusState.hpp>
  #include <hyprland/src/desktop/state/WindowState.hpp>
-@@ -65,13 +73,14 @@ SDecorationPositioningInfo CHyprBar::getPositioningInfo() {
+@@ -65,13 +75,14 @@ SDecorationPositioningInfo CHyprBar::getPositioningInfo() {
      const auto                 HEIGHT     = g_pGlobalState->config.barHeight->value();
      const auto                 ENABLED    = g_pGlobalState->config.enabled->value();
      const auto                 PRECEDENCE = g_pGlobalState->config.barPrecedenceOverBorder->value();
@@ -33,10 +35,30 @@ index 218b809..0058397 100644
      return info;
  }
  
-@@ -86,8 +95,56 @@ std::string CHyprBar::getDisplayName() {
+@@ -86,8 +97,86 @@ std::string CHyprBar::getDisplayName() {
      return "Hyprbar";
  }
  
++// hide_on_csd (#591): whether this window's Wayland client is Ghostty, from the executable of
++// the client process (/proc/<pid>/exe, via Hyprland's binaryNameForPid). Looked up once per bar.
++bool CHyprBar::clientIsGhostty() {
++    if (m_bClientChecked)
++        return m_bClientIsGhostty;
++
++    const auto PWINDOW = m_pWindow.lock();
++    if (!PWINDOW)
++        return false;
++
++    const auto PID = PWINDOW->backend().pid();
++    if (PID <= 0)
++        return false; // not known yet; try again next time
++
++    m_bClientChecked   = true;
++    const auto BIN     = binaryNameForPid(PID);
++    m_bClientIsGhostty = BIN && std::filesystem::path(*BIN).filename() == "ghostty";
++    return m_bClientIsGhostty;
++}
++
 +bool CHyprBar::appDrawsOwnDecorations() {
 +    const auto PWINDOW = m_pWindow.lock();
 +    if (!PWINDOW)
@@ -67,14 +89,24 @@ index 218b809..0058397 100644
 +            return DECO->second->mostRecentlyRequested == ZXDG_TOPLEVEL_DECORATION_V1_MODE_CLIENT_SIDE;
 +    }
 +
-+    // Some GTK4/Wayland clients (such as Ghostty) negotiate SSD through org_kde_kwin_server_decoration
-+    // instead of xdg-decoration. Show the bar when the client asked for server-side decorations, and
-+    // hide it when it asked for client-side or none (#591).
-+    if (PROTO::serverDecorationKDE) {
++    // Ghostty (GTK4) does not use xdg-decoration. It asks for decorations through
++    // org_kde_kwin_server_decoration, and with window-decoration = auto it follows Hyprland's
++    // default of server-side decorations, so it draws no title bar of its own. GTK3 and GTK4 use
++    // the same protocol, and a GTK window that is not client-decorated (for example
++    // set_decorated(False)) asks for server-side decorations too, so only Ghostty clients are
++    // considered here (#591).
++    // A Ghostty surface can carry two decoration objects: GTK's own, which asks for client-side
++    // decorations because libadwaita gives the window a title bar widget, and Ghostty's. Check
++    // every object on the surface and show the bar when one of them asked for server-side
++    // decorations. The screensaver asks for none (--window-decoration=none).
++    if (PROTO::serverDecorationKDE && clientIsGhostty()) {
++        bool askedForServer = false;
 +        for (const auto& DECO : PROTO::serverDecorationKDE->m_decos) {
-+            if (DECO && DECO->m_surf == SURFACE)
-+                return DECO->m_mostRecentlyRequested != ORG_KDE_KWIN_SERVER_DECORATION_MANAGER_MODE_SERVER;
++            if (DECO && DECO->m_surf == SURFACE && DECO->m_mostRecentlyRequested == ORG_KDE_KWIN_SERVER_DECORATION_MANAGER_MODE_SERVER)
++                askedForServer = true;
 +        }
++        if (askedForServer)
++            return false;
 +    }
 +
 +    // Clients that never used either decoration protocol (e.g. GTK) draw their own.
@@ -91,7 +123,7 @@ index 218b809..0058397 100644
          return false;
  
      if (g_pSeatManager->m_seatGrab && !g_pSeatManager->m_seatGrab->accepts(m_pWindow->wlSurface()->resource()))
-@@ -503,7 +560,14 @@ void CHyprBar::draw(Render::CRenderContext& ctx, PHLMONITOR monitor, const float
+@@ -503,7 +592,14 @@ void CHyprBar::draw(Render::CRenderContext& ctx, PHLMONITOR monitor, const float
          g_pDecorationPositioner->repositionDeco(this);
      }
  
@@ -108,22 +140,25 @@ index 218b809..0058397 100644
  
      const auto PWINDOW = m_pWindow.lock();
 diff --git a/hyprbars/barDeco.hpp b/hyprbars/barDeco.hpp
-index 5b6a35e..fbe2a53 100644
+index 5b6a35e..786bece 100644
 --- a/hyprbars/barDeco.hpp
 +++ b/hyprbars/barDeco.hpp
-@@ -65,6 +65,7 @@ class CHyprBar : public IHyprWindowDecoration {
+@@ -65,6 +65,9 @@ class CHyprBar : public IHyprWindowDecoration {
  
      bool                       m_bWindowSizeChanged = false;
      bool                       m_hidden             = false;
 +    bool                       m_bLastHiddenState   = false;
++    bool                       m_bClientChecked     = false;
++    bool                       m_bClientIsGhostty   = false;
      bool                       m_bTitleColorChanged = false;
      bool                       m_bButtonHovered     = false;
      bool                       m_bBarHovered        = false;
-@@ -87,6 +88,8 @@ class CHyprBar : public IHyprWindowDecoration {
+@@ -87,6 +90,9 @@ class CHyprBar : public IHyprWindowDecoration {
      void damageOnButtonHover();
  
      bool inputIsValid();
 +    bool appDrawsOwnDecorations();
++    bool clientIsGhostty();
 +    bool isHidden();
      void onMouseButton(Event::SCallbackInfo& info, IPointer::SButtonEvent e);
      void onTouchDown(Event::SCallbackInfo& info, ITouch::SDownEvent e);
