@@ -786,7 +786,15 @@ live_run_installer() {
   live_log "starting the installer ${run_args[*]}"
   local rc=0
   if (( keep_tui )); then
-    bash "$LIVE_INSTALLER" "${run_args[@]}" >>"$LIVE_INSTALL_LOG" 2>&1 || rc=$?
+    # install.sh's output goes to the log, so its standard output is a file and the guided
+    # installer would decide there is no terminal and fall back to plain questions, whose
+    # prompt then goes only to the log. Tell it a terminal is there instead: with
+    # DEMIARCH_TUI_IN set, wizard.sh uses the full-screen pages, and it still reads keys
+    # from and draws on /dev/tty, at the real screen size. DEMIARCH_TUI_OUT is left alone,
+    # because setting it would fix the size at 30x100. A test that set DEMIARCH_TUI_IN
+    # keeps its own file.
+    DEMIARCH_TUI_IN=${DEMIARCH_TUI_IN:-/dev/tty} \
+      bash "$LIVE_INSTALLER" "${run_args[@]}" >>"$LIVE_INSTALL_LOG" 2>&1 || rc=$?
     # core/install.sh gives the screen back when it ends, so start the next pages fresh.
     live_ui_leave
   else
