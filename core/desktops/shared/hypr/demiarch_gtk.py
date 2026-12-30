@@ -839,6 +839,9 @@ class SettingsWindow(Gtk.Window):
     def on_key_press(self, _widget, event):
         """Esc closes the window, like the other demiArch settings menus."""
         if event.keyval == Gdk.KEY_Escape:
+            dismiss = getattr(self, "dismiss_search", None)
+            if dismiss is not None and dismiss():
+                return True
             self.close()
             return True
         return False

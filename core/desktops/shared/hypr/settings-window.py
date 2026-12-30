@@ -10,6 +10,7 @@ windows and corner popups.
 Pages are built the first time they are shown and kept afterwards.
 
   settings-window.py [ID]        open the window, optionally on the page for settings app ID
+  settings-window.py [ID] --setting KEY   open the window on one setting and highlight it
   settings-window.py --pages     print CATEGORY, PAGE, TITLE and the settings app IDs (tests)
 
 The Settings Hub, Super+Ctrl+Space and "settings.sh launch ID" keep their current behavior
@@ -196,7 +197,7 @@ class SingleInstance:
         with client:
             client.settimeout(0.2)
             try:
-                data = client.recv(128).decode("utf-8", "replace").strip()
+                data = client.recv(1024).decode("utf-8", "replace").strip()
             except OSError:
                 return None
         if not data.startswith("show"):
@@ -262,6 +263,11 @@ class SettingsShell:
                 row.add(text)
                 self.sidebar.add(row)
                 self.rows[page] = row
+
+        # The search index is built before any page, from static data only (#661, part 6).
+        self._search_module = search_module()
+        self.search_index = self._search_module.build_index(sys.modules[__name__])
+        self.search = self._search_module.SearchUI(self, sys.modules[__name__], split, side)
 
         self.show_page(start_page or CATEGORIES[0][1][0][0])
         self.win.connect("destroy", self.on_destroy)
@@ -339,6 +345,7 @@ class SettingsShell:
             layout = PageLayout(self, page, widget, controller)
             layout.build()
             self.layouts[page] = layout
+            self._search_module.bind_panel(self, sys.modules[__name__], page)
         self.stack.set_visible_child_name(page)
         self.current = page
         self.record_page(page)
@@ -376,9 +383,17 @@ class SettingsShell:
         except OSError:
             pass
 
+    def jump_to_setting(self, key):
+        entry = self._search_module.resolve(self.search_index, key)
+        if entry is None:
+            self.win.set_status(f"There is no setting called {key}", error=True)
+            return False
+        return self.search.jump(entry)
+
     def on_destroy(self, *_args):
         # Embedded panels run their own "destroy" cleanup through the host.
         self.cleaned = True
+        self.search.cleanup()
 
     def revert_pending(self):
         for _widget, controller in list(self.pages.values()):
@@ -872,15 +887,39 @@ class PageLayout:
             child = getattr(self.controller, "custom", {}).get(entry)
         return self.advanced.reveal_child(child)
 
+def search_module():
+    return load_module("settings_search.py")
+
+
 def main(argv):
-    args = argv[1:]
+    args = list(argv[1:])
     if args == ["--pages"]:
         print_pages()
         return 0
+    setting = None
+    setting_page = None
+    for i, arg in enumerate(args):
+        if arg == "--setting" or arg.startswith("--setting="):
+            if arg == "--setting":
+                if i + 1 >= len(args) or not args[i + 1]:
+                    print("settings-window.py: --setting needs a setting key", file=sys.stderr)
+                    return 1
+                setting = args[i + 1]
+                del args[i:i + 2]
+            else:
+                setting = arg.split("=", 1)[1]
+                del args[i]
+            module = search_module()
+            found = module.resolve(module.build_index(sys.modules[__name__]), setting)
+            if found is None:
+                print(f"settings-window.py: there is no setting called {setting}", file=sys.stderr)
+                return 1
+            setting_page = found["page"]
+            break
     if len(args) > 1 or (args and args[0].startswith("-")):
         print("settings-window.py: usage: settings-window.py [ID] | --pages", file=sys.stderr)
         return 1
-    start = None
+    start = setting_page
     if args:
         start = page_for_id(args[0]) or (args[0] if args[0] in {p for _c, (p, *_r) in pages()} else None)
         if start is None:
@@ -897,7 +936,7 @@ def main(argv):
 
     instance = SingleInstance()
     try:
-        first = instance.acquire(start)
+        first = instance.acquire("--setting " + setting if setting else start)
     except (OSError, RuntimeError) as err:
         print(f"settings-window.py: {err}", file=sys.stderr)
         return 1
@@ -912,7 +951,11 @@ def main(argv):
             page = instance.accept()
             if page is None:
                 break
-            shell.present(page_for_id(page) or (page if page in shell.rows else None))
+            if page.startswith("--setting "):
+                shell.present(None)
+                shell.jump_to_setting(page[len("--setting "):])
+            else:
+                shell.present(page_for_id(page) or (page if page in shell.rows else None))
         return True
 
     GLib.io_add_watch(instance.server.fileno(), GLib.IO_IN, on_socket)
@@ -923,6 +966,8 @@ def main(argv):
 
     dg.install_shutdown_signals(on_shutdown=on_shutdown)
     shell.win.show_all()
+    if setting:
+        shell.jump_to_setting(setting)
     try:
         Gtk.main()
     finally:
