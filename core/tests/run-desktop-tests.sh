@@ -148,7 +148,9 @@ ghostty_is_the_terminal() {
     [[ " $(desktop_profile_modules "$name") " != *" kitty "* ]] || return 1
   done
   [[ $(module_get screensaver repo) == *ghostty* && $(module_get screensaver repo) != *kitty* ]] || return 1
-  grep -q 'local term = "ghostty"' "$repo/desktops/shared/hypr/binds.lua" || return 1
+  grep -qF '"SUPER + T", hl.dsp.exec_cmd(hypr .. "app-open.sh --keybind terminal")' "$repo/desktops/shared/hypr/binds.lua" || return 1
+  # shellcheck disable=SC2016  # a literal $, not an expansion
+  grep -qF 'for candidate in "$terminal" ghostty kitty ' "$repo/desktops/shared/hypr/app-open.sh" || return 1
   hits=$(grep -l 'kitty --class\|exec kitty\|"kitty ' "$repo"/desktops/shared/hypr/*.sh \
     "$repo"/desktops/shared/waybar/updates.sh "$repo"/desktops/shared/hypr/*.lua 2>/dev/null || true)
   [[ -z $hits ]] || return 1
@@ -465,8 +467,8 @@ amd_iommu_pt() {
 keys_shared() {
   local b=$repo/desktops/shared/hypr/binds.lua key
   local common=$repo/desktops/shared/hypr/mode-common.lua
-  for key in '"SUPER + T", hl.dsp.exec_cmd(demiarch_chosen_app("terminal", term))' '"SUPER + B", hl.dsp.exec_cmd(demiarch_chosen_app("browser", "brave-origin --new-window"))' \
-      '"SUPER + W", hl.dsp.exec_cmd(demiarch_chosen_app("browser", "brave-origin --new-window"))' '"SUPER + SHIFT + B", hl.dsp.exec_cmd(hypr .. "bar.sh toggle")' \
+  for key in '"SUPER + T", hl.dsp.exec_cmd(hypr .. "app-open.sh --keybind terminal"' '"SUPER + B", hl.dsp.exec_cmd(hypr .. "app-open.sh --keybind browser"' \
+      '"SUPER + W", hl.dsp.exec_cmd(hypr .. "app-open.sh --keybind browser"' '"SUPER + SHIFT + B", hl.dsp.exec_cmd(hypr .. "bar.sh toggle")' \
       '"SUPER + G", hl.dsp.exec_cmd("grok-bot")' '"SUPER + Q", hl.dsp.window.close()' '"SUPER + ALT + S"' '"SUPER + ALT + B"' \
       '"SUPER + F" .. i, hl.dsp.window.move'; do
     grep -qF "$key" "$b" || return 1
@@ -733,7 +735,7 @@ waybar_replaces_hyprpanel() {
   grep -q 'bar.sh start' "$repo/desktops/shared/hypr/autostart.lua" \
     && grep -q 'notifications.sh start' "$repo/desktops/shared/hypr/autostart.lua" \
     && grep -q '"SUPER + SHIFT + B".*bar.sh toggle' "$repo/desktops/shared/hypr/binds.lua" \
-    && grep -q '"SUPER + B".*brave-origin' "$repo/desktops/shared/hypr/binds.lua" \
+    && grep -q '"SUPER + B".*app-open.sh --keybind browser' "$repo/desktops/shared/hypr/binds.lua" \
     && grep -q 'signal_bar USR1' "$repo/desktops/shared/hypr/bar.sh" \
     && grep -q 'bar.hide' "$repo/desktops/shared/hypr/bar.sh" \
     && [[ -x $repo/desktops/shared/hypr/bar.sh && -x $repo/desktops/shared/hypr/power.sh ]] \
@@ -825,7 +827,7 @@ brave_is_the_browser() {
   [[ $(module_get brave-origin aur) == brave-origin-bin ]] || return 1
   [[ $(aur_vetted_maintainer brave-origin-bin) == brave ]] || return 1
   [[ $(module_get brave-origin setup) == browser_brave_origin_setup ]] || return 1
-  grep -qF '"SUPER + W", hl.dsp.exec_cmd(demiarch_chosen_app("browser", "brave-origin' "$repo/desktops/shared/hypr/binds.lua" || return 1
+  grep -qF '"SUPER + W", hl.dsp.exec_cmd(hypr .. "app-open.sh --keybind browser"' "$repo/desktops/shared/hypr/binds.lua" || return 1
   ! grep -q 'firefox' "$repo/desktops/shared/hypr/binds.lua" || return 1
   # Vimium, Enhancer for YouTube and Dark Reader are force-installed by a managed policy.
   jq -e '.ExtensionInstallForcelist | length == 3' "$repo/packages/browser/extensions.json" >/dev/null || return 1
@@ -1673,7 +1675,7 @@ check "minimized windows: minimize.sh is linked and wired into the keys, hyprbar
 # Super+D no longer shows the minimized windows, and has no replacement binding yet.
 super_d_e_keybinds() {
   local d common=$repo/desktops/shared/hypr/mode-common.lua
-  grep -q 'hl.bind("SUPER + D", hl.dsp.exec_cmd(files_command))' "$common" && grep -q 'files_command = demiarch_chosen_app("files", "nautilus")' "$common" || return 1
+  grep -q 'hl.bind("SUPER + D", hl.dsp.exec_cmd(files_command))' "$common" && grep -q 'files_command = hypr .. "app-open.sh --keybind files"' "$common" || return 1
   grep -q 'hl.bind("SUPER + E", hl.dsp.window.float({ action = "toggle" }))' "$common" || return 1
   grep -q 'hl.bind("SUPER + V", hl.dsp.window.float({ action = "toggle" }))' "$common" || return 1
   ! grep -q 'hl.bind("SUPER + E", hl.dsp.exec_cmd("nautilus"))' "$common" || return 1
