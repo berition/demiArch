@@ -825,7 +825,10 @@ class _PanelBackdrop:
                 window.set_visual(visual)
             LayerShell.init_for_window(window)
             LayerShell.set_namespace(window, BACKDROP_NAMESPACE)
-            LayerShell.set_layer(window, LayerShell.Layer.TOP)
+            # BOTTOM is below normal windows, so the floating popup stays clickable.
+            # A later BOTTOM surface is stacked above earlier ones, so this sits above
+            # the desktop catcher and can receive clicks on empty desktop.
+            LayerShell.set_layer(window, LayerShell.Layer.BOTTOM)
             LayerShell.set_exclusive_zone(window, -1)
             LayerShell.set_keyboard_mode(window, LayerShell.KeyboardMode.NONE)
             for edge in (LayerShell.Edge.TOP, LayerShell.Edge.BOTTOM,
@@ -835,6 +838,7 @@ class _PanelBackdrop:
             if monitor is not None:
                 LayerShell.set_monitor(window, monitor)
             window.add(Gtk.DrawingArea())
+            window._demiarch_monitor = monitor
             window.add_events(Gdk.EventMask.BUTTON_PRESS_MASK)
             window.connect("button-press-event", self._clicked)
             window.connect("delete-event", lambda *_: True)
@@ -902,6 +906,42 @@ def hyprctl_dispatch(expr, timeout=1.0):
         return proc.returncode == 0
     except (OSError, subprocess.SubprocessError):
         return False
+
+
+
+def bar_settings():
+    """Read bar height, visibility and auto-hide from ~/.config/demiarch/bar.json."""
+    bar_h = BAR_HEIGHT
+    show_top = show_bottom = True
+    auto_hide = False
+    try:
+        cfg_home = os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.path.expanduser("~"), ".config")
+        with open(os.path.join(cfg_home, "demiarch", "bar.json"), encoding="utf-8") as fh:
+            cfg = json.load(fh)
+        if isinstance(cfg, dict):
+            bar_h = int(cfg.get("bar_height", BAR_HEIGHT) or BAR_HEIGHT)
+            show_top = bool(cfg.get("show_top", True))
+            show_bottom = bool(cfg.get("show_bottom", True))
+            auto_hide = bool(cfg.get("auto_hide", False))
+    except (OSError, ValueError, TypeError):
+        pass
+    return bar_h, show_top, show_bottom, auto_hide
+
+
+def monitor_with_bar_reservation(mon):
+    """Copy mon, reserving shown bar height when auto-hide leaves reserved at 0."""
+    mon = dict(mon)
+    reserved = list(mon.get("reserved") or (0, 0, 0, 0))
+    while len(reserved) < 4:
+        reserved.append(0)
+    bar_h, show_top, show_bottom, auto_hide = bar_settings()
+    if auto_hide:
+        if show_top and int(reserved[1] or 0) == 0:
+            reserved[1] = bar_h
+        if show_bottom and int(reserved[3] or 0) == 0:
+            reserved[3] = bar_h
+    mon["reserved"] = reserved
+    return mon
 
 
 def monitor_logical_rect(mon):
@@ -1037,6 +1077,7 @@ class FloatingPopupPlacer:
         self._active = True
         self._user_dragged = False
         self._last_placed_pos = None
+        self._last_placed_size = None
         self._target_monitor_name = None
         self._launch_cursor = None
         self._border_size = None
@@ -1182,44 +1223,59 @@ class FloatingPopupPlacer:
 
         at = client.get("at") or [0, 0]
         cx, cy = int(round(float(at[0]))), int(round(float(at[1])))
-        if self._last_placed_pos is not None:
-            lx, ly = self._last_placed_pos
-            if abs(cx - lx) > PANEL_DRAG_THRESHOLD or abs(cy - ly) > PANEL_DRAG_THRESHOLD:
-                self._user_dragged = True
-                return False
-
         csize = client.get("size") or [0, 0]
         w, h = int(round(float(csize[0]))), int(round(float(csize[1])))
+        if self._last_placed_pos is not None:
+            lx, ly = self._last_placed_pos
+            expected = [(lx, ly)]
+            if self._last_placed_size is not None and w > 1 and h > 1:
+                lw, lh = self._last_placed_size
+                # Hyprland grows or shrinks a floating window around its centre
+                # (CWindowTarget::clampWindowSize and resizeTarget shift at by -delta/2).
+                expected.append((lx - (w - lw) / 2.0, ly - (h - lh) / 2.0))
+            if not any(abs(cx - ex) <= PANEL_DRAG_THRESHOLD and abs(cy - ey) <= PANEL_DRAG_THRESHOLD
+                       for ex, ey in expected):
+                self._user_dragged = True
+                return False
         if (w <= 1 or h <= 1) and self._last_alloc:
             w, h = self._last_alloc
         if w <= 1 or h <= 1:
             return False
 
+        # A mapped Wayland popup does not shrink from GTK resize() alone. Ask Hyprland
+        # to resize it to the fitted allocation when the client is still larger.
+        if self._last_alloc and w > 1 and h > 1:
+            aw, ah = self._last_alloc
+            if aw > 1 and ah > 1 and (w > aw + 1 or h > ah + 1):
+                if callable(self._on_guard):
+                    self._on_guard()
+                addr = str(client["address"])
+                self._hypr_dispatch(
+                    f"hl.dsp.window.resize({{ x = {int(aw)}, y = {int(ah)}, window = 'address:{addr}' }})"
+                )
+                w, h = int(aw), int(ah)
+
         border = self._get_border_size()
+        target_mon = monitor_with_bar_reservation(target_mon)
         tx, ty = compute_popup_position(
             self.anchor, w, h, target_mon,
             gap=self.gap, border=border, calendar_top_gap=self.calendar_top_gap,
         )
-        wrong_mon = (
-            target_mon.get("id") is not None
-            and client.get("monitor") is not None
-            and client.get("monitor") != target_mon.get("id")
-        )
-        if not wrong_mon and abs(tx - cx) <= 1 and abs(ty - cy) <= 1:
+        # Pinned floating windows are drawn and hit-tested on every monitor, so a
+        # coordinate move onto the cursor's monitor is enough. Do not move the window
+        # to another workspace: follow=false hands focus to another window.
+        if abs(tx - cx) <= 1 and abs(ty - cy) <= 1:
             self._last_placed_pos = (cx, cy)
+            self._last_placed_size = (w, h)
             return False
 
         if callable(self._on_guard):
             self._on_guard()
         addr = str(client["address"])
         sel = f"window = 'address:{addr}'"
-        if wrong_mon and target_mon.get("name"):
-            mon_name = str(target_mon["name"]).replace("'", "")
-            self._hypr_dispatch(
-                f"hl.dsp.window.move({{ monitor = '{mon_name}', follow = false, {sel} }})"
-            )
         self._hypr_dispatch(f"hl.dsp.window.move({{ x = {tx}, y = {ty}, {sel} }})")
         self._last_placed_pos = (tx, ty)
+        self._last_placed_size = (w, h)
         return True
 
 
@@ -1275,6 +1331,7 @@ class CornerPanelWindow(Gtk.Window):
         style(self, "demiarch-panel", "demiarch-settings")
         self._placed = False
         self._placement_guard_until = 0.0
+        self._backdrop = None
 
         header = Gtk.HeaderBar(title=title, show_close_button=True)
         if subtitle:
@@ -1313,6 +1370,17 @@ class CornerPanelWindow(Gtk.Window):
 
     def _guard_placement(self):
         self._placement_guard_until = time.monotonic() + PANEL_PLACEMENT_GUARD_SEC
+        GLib.timeout_add(int(PANEL_PLACEMENT_GUARD_SEC * 1000) + 20, self._recheck_focus_after_guard)
+
+    def _recheck_focus_after_guard(self):
+        if self.hold_open:
+            return False
+        if time.monotonic() < self._placement_guard_until:
+            return False
+        if not self.has_toplevel_focus():
+            record_panel_focus_close(self.app_id)
+            self.close()
+        return False
 
     def _clearance_offset(self):
         """Shift from the flush anchor to the floating popup, PANEL_CORNER_GAP inside (#536)."""
@@ -1341,7 +1409,11 @@ class CornerPanelWindow(Gtk.Window):
         return found
 
     def available_height(self):
-        """Active monitor height minus the bar on the opposite edge."""
+        """Usable work-area height minus corner gaps and the window border.
+
+        Auto-hide bars reserve no space, so their height is subtracted here when the
+        matching bar is shown. Otherwise the popup would grow under the revealed bar.
+        """
         monitor, _ = _monitor_for_pointer()
         height = monitor.get_geometry().height if monitor is not None else 0
         if height <= 0:
@@ -1349,7 +1421,45 @@ class CornerPanelWindow(Gtk.Window):
             height = screen.get_height() if screen is not None else 0
         if height <= 0:
             return 640
-        return max(1, height - BAR_HEIGHT)
+        reserved_top = reserved_bottom = 0
+        bar_h = BAR_HEIGHT
+        show_top = show_bottom = True
+        auto_hide = False
+        try:
+            cfg_home = os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.path.expanduser("~"), ".config")
+            with open(os.path.join(cfg_home, "demiarch", "bar.json"), encoding="utf-8") as fh:
+                cfg = json.load(fh)
+            if isinstance(cfg, dict):
+                bar_h = int(cfg.get("bar_height", BAR_HEIGHT) or BAR_HEIGHT)
+                show_top = bool(cfg.get("show_top", True))
+                show_bottom = bool(cfg.get("show_bottom", True))
+                auto_hide = bool(cfg.get("auto_hide", False))
+        except (OSError, ValueError, TypeError):
+            pass
+        border = PANEL_DEFAULT_BORDER
+        if os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"):
+            monitors = hyprctl_json(["monitors"])
+            cursor = hyprctl_json(["cursorpos"])
+            point = None
+            if isinstance(cursor, dict) and "x" in cursor and "y" in cursor:
+                point = (cursor["x"], cursor["y"])
+            mon = pick_monitor_for_cursor(monitors, point) if isinstance(monitors, list) else None
+            if mon is not None:
+                _, (_, _, _, wh) = monitor_logical_rect(mon)
+                height = wh
+                reserved = list(mon.get("reserved") or (0, 0, 0, 0))
+                if len(reserved) >= 4:
+                    reserved_top = int(round(float(reserved[1] or 0)))
+                    reserved_bottom = int(round(float(reserved[3] or 0)))
+            opt = hyprctl_json(["getoption", "general:border_size"])
+            if isinstance(opt, dict) and isinstance(opt.get("int"), (int, float)):
+                border = max(0, int(opt["int"]))
+        if auto_hide or (reserved_top == 0 and reserved_bottom == 0):
+            if show_top and reserved_top == 0:
+                height -= bar_h
+            if show_bottom and reserved_bottom == 0:
+                height -= bar_h
+        return max(1, int(height) - 2 * PANEL_CORNER_GAP - 2 * border)
 
     def _fit_height(self):
         """Size the panel to its content, capped at the active monitor's available height.
@@ -1459,6 +1569,11 @@ class CornerPanelWindow(Gtk.Window):
     def set_hold_open(self, hold):
         """Keep the panel open while a typing step is showing."""
         self.hold_open = bool(hold)
+        if self._backdrop is not None:
+            if self.hold_open:
+                self._backdrop.hide()
+            elif self.get_mapped():
+                self._backdrop.show()
 
     def on_key_press(self, _widget, event):
         if event.keyval == Gdk.KEY_Escape:
@@ -1495,6 +1610,63 @@ class CornerPanelWindow(Gtk.Window):
             self._fit_height()
         super().show_all()
         self._place()
+        if not self.hold_open:
+            self._show_backdrop()
+
+    def _show_backdrop(self):
+        """Catch clicks on empty desktop, which do not move keyboard focus."""
+        if self._backdrop is None:
+            self._backdrop = _PanelBackdrop(self._outside_click)
+            for window in self._backdrop.windows:
+                # BOTTOM sits under normal windows, so the popup itself stays clickable.
+                # The bar is also BOTTOM and was mapped earlier, so keep the backdrop
+                # from covering it by using BACKGROUND only if BOTTOM would cover the bar.
+                pass
+        self._backdrop.show()
+        self._exclude_popup_from_backdrop()
+
+    def _exclude_popup_from_backdrop(self):
+        """Let clicks on the bar reach the bar instead of the backdrop."""
+        if self._backdrop is None:
+            return
+        auto_hide = False
+        show_top = show_bottom = True
+        bar_h = BAR_HEIGHT
+        try:
+            cfg_home = os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.path.expanduser("~"), ".config")
+            with open(os.path.join(cfg_home, "demiarch", "bar.json"), encoding="utf-8") as fh:
+                cfg = json.load(fh)
+            if isinstance(cfg, dict):
+                auto_hide = bool(cfg.get("auto_hide", False))
+                show_top = bool(cfg.get("show_top", True))
+                show_bottom = bool(cfg.get("show_bottom", True))
+                bar_h = int(cfg.get("bar_height", BAR_HEIGHT) or BAR_HEIGHT)
+        except (OSError, ValueError, TypeError):
+            pass
+        if auto_hide:
+            return
+        try:
+            import cairo
+        except ImportError:
+            return
+        for window in self._backdrop.windows:
+            monitor = getattr(window, "_demiarch_monitor", None)
+            if monitor is None:
+                continue
+            geom = monitor.get_geometry()
+            region = cairo.Region(cairo.RectangleInt(0, 0, geom.width, geom.height))
+            if show_top:
+                region.subtract(cairo.RectangleInt(0, 0, geom.width, bar_h))
+            if show_bottom:
+                region.subtract(cairo.RectangleInt(0, max(0, geom.height - bar_h), geom.width, bar_h))
+            gdk_window = window.get_window()
+            if gdk_window is not None:
+                gdk_window.input_shape_combine_region(region, 0, 0)
+
+    def _outside_click(self):
+        if self.hold_open:
+            return
+        self.close()
 
     def _on_focus_out(self, *_):
         if self.hold_open:
@@ -1509,6 +1681,8 @@ class CornerPanelWindow(Gtk.Window):
         if self.hold_open:
             return False
         if time.monotonic() < self._placement_guard_until:
+            return False
+        if not self.get_mapped():
             return False
         if not self.has_toplevel_focus():
             record_panel_focus_close(self.app_id)
@@ -1551,6 +1725,9 @@ class CornerPanelWindow(Gtk.Window):
     def _on_destroy(self, *_):
         if getattr(self, "_placer", None) is not None:
             self._placer.stop()
+        if self._backdrop is not None:
+            self._backdrop.destroy()
+            self._backdrop = None
         clear_panel_pid(self.app_id)
         Gtk.main_quit()
 

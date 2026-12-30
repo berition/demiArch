@@ -510,7 +510,7 @@ def remove_rows(app, rows):
 
 
 screen_h = Gdk.Screen.get_default().get_height()
-avail = screen_h - dg.BAR_HEIGHT
+avail = screen_h - 2 * dg.BAR_HEIGHT - 2 * dg.PANEL_CORNER_GAP - 2 * dg.PANEL_DEFAULT_BORDER
 assert avail > 640, f"test screen is too short: available height {avail}"
 
 # Corner widths after open_settings_window caps width at 460. Height follows the

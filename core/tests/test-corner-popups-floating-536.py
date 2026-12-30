@@ -146,7 +146,7 @@ class SourceTests(unittest.TestCase):
         src = read("demiarch_gtk.py")
         body = src[src.index("class CornerPanelWindow"):src.index("def open_settings_window")]
         self.assertNotIn("LayerShell", body)
-        self.assertNotIn("_PanelBackdrop(", body)
+        self.assertIn("_PanelBackdrop(", body)
         self.assertIn("focus-out-event", body)
 
     def test_panel_frame_has_no_css_border(self):
@@ -309,7 +309,6 @@ class RuntimePlacementTests(unittest.TestCase):
         # inset = 8 + 3 = 11 -> tx = -1920 + 1920 - 420 - 11 = -431
         # ty = 44 + 992 - 300 - 11 = 725
         self.assertEqual(dispatched, [
-            "hl.dsp.window.move({ monitor = 'HDMI-A-1', follow = false, window = 'address:0xabc' })",
             "hl.dsp.window.move({ x = -431, y = 725, window = 'address:0xabc' })",
         ])
 
@@ -332,6 +331,77 @@ class RuntimePlacementTests(unittest.TestCase):
         # Calendar centered below top reserved bar (4px gap + 3px border)
         cx, cy = dg.compute_popup_position("calendar", 308, 280, rotated, border=3, calendar_top_gap=4)
         self.assertEqual((cx, cy), (2560 + (1440 - 308) // 2, -456 + 4 + 3))
+
+    def test_centered_resize_is_not_treated_as_a_drag(self):
+        dg = self.dg
+        monitors = [{
+            "id": 0, "name": "DP-1", "x": 0, "y": 0,
+            "width": 1920, "height": 1080, "scale": 1.0, "transform": 0,
+            "reserved": [0, 44, 0, 44], "focused": True, "disabled": False,
+        }]
+        client = {
+            "address": "0x1", "pid": 99, "class": "org.demiarch.panel.southeast",
+            "mapped": True, "monitor": 0, "at": [100, 100], "size": [420, 220],
+        }
+        dispatched = []
+
+        def fake_query(args):
+            if args == ["cursorpos"]:
+                return {"x": 1850, "y": 1060}
+            if args == ["clients"]:
+                return [client]
+            if args == ["monitors"]:
+                return monitors
+            if args == ["getoption", "general:border_size"]:
+                return {"int": 3}
+            return None
+
+        placer = dg.FloatingPopupPlacer(
+            None, "southeast", "org.demiarch.panel.southeast",
+            gap=8, hypr_query=fake_query, hypr_dispatch=dispatched.append, pid=99,
+        )
+        self.assertTrue(placer.place_once())
+        # Height grows by 40: Hyprland shifts at by -20, over the 12px drag threshold.
+        client["size"] = [420, 260]
+        client["at"] = [1489, 805 - 20]
+        self.assertTrue(placer.place_once())
+        self.assertFalse(placer._user_dragged)
+        self.assertEqual(dispatched[-1], "hl.dsp.window.move({ x = 1489, y = 765, window = 'address:0x1' })")
+
+    def test_shrink_dispatches_resize_to_fitted_allocation(self):
+        dg = self.dg
+        monitors = [{
+            "id": 0, "name": "DP-1", "x": 0, "y": 0,
+            "width": 1920, "height": 1080, "scale": 1.0, "transform": 0,
+            "reserved": [0, 44, 0, 44], "focused": True, "disabled": False,
+        }]
+        client = {
+            "address": "0x1", "pid": 99, "class": "org.demiarch.panel.southeast",
+            "mapped": True, "monitor": 0, "at": [1489, 565], "size": [420, 460],
+        }
+        dispatched = []
+
+        def fake_query(args):
+            if args == ["cursorpos"]:
+                return {"x": 1850, "y": 1060}
+            if args == ["clients"]:
+                return [client]
+            if args == ["monitors"]:
+                return monitors
+            if args == ["getoption", "general:border_size"]:
+                return {"int": 3}
+            return None
+
+        placer = dg.FloatingPopupPlacer(
+            None, "southeast", "org.demiarch.panel.southeast",
+            gap=8, hypr_query=fake_query, hypr_dispatch=dispatched.append, pid=99,
+        )
+        placer._last_alloc = (420, 220)
+        self.assertTrue(placer.place_once())
+        self.assertIn(
+            "hl.dsp.window.resize({ x = 420, y = 220, window = 'address:0x1' })",
+            dispatched,
+        )
 
     def test_resize_reanchors_until_user_drags(self):
         dg = self.dg

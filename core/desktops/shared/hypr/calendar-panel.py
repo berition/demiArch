@@ -466,6 +466,7 @@ class CalendarPanel:
         self.win.connect("key-press-event", self.on_key)
         self.win.connect("focus-out-event", self._on_focus_out)
         self._placer = None
+        self._backdrop = None
         if hasattr(dg, "FloatingPopupPlacer"):
             self._placer = dg.FloatingPopupPlacer(
                 self.win, "calendar", APP_CLASS,
@@ -542,6 +543,18 @@ class CalendarPanel:
     def _guard_placement(self):
         guard = getattr(self.dg, "PANEL_PLACEMENT_GUARD_SEC", 0.35)
         self._placement_guard_until = time.monotonic() + guard
+        self.GLib.timeout_add(int(guard * 1000) + 20, self._recheck_focus_after_guard)
+
+    def _recheck_focus_after_guard(self):
+        if time.monotonic() < self._placement_guard_until:
+            return False
+        if not self.win.get_mapped():
+            return False
+        if not self.win.has_toplevel_focus():
+            if self._state_directory:
+                record_focus_close(self._state_directory)
+            self.win.close()
+        return False
 
     def _on_focus_out(self, *_args):
         if time.monotonic() < self._placement_guard_until:
@@ -563,10 +576,20 @@ class CalendarPanel:
     def _on_destroy(self, *_args):
         if self._placer is not None:
             self._placer.stop()
+        if self._backdrop is not None:
+            self._backdrop.destroy()
+            self._backdrop = None
         self.Gtk.main_quit()
 
     def show(self):
         self.win.show_all()
+        if self._backdrop is None and hasattr(self.dg, "_PanelBackdrop"):
+            self._backdrop = self.dg._PanelBackdrop(self._outside_click)
+        if self._backdrop is not None:
+            self._backdrop.show()
+
+    def _outside_click(self):
+        self.win.close()
 
 
 def run_panel():
