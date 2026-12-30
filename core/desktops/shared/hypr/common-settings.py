@@ -63,6 +63,18 @@ TOUCHPAD_SETTINGS = (
     ),
 )
 
+KEYBOARD_SETTINGS = (
+    (
+        "input:numlock_by_default",
+        "Start with Num Lock on",
+        "Turn on Num Lock when the desktop starts, in both Floating and Tiling modes. "
+        "On by default. Turning this setting on also enables Num Lock now. Turning it off "
+        "keeps the current state until you press Num Lock or log in again. "
+        "The login screen is not affected.",
+        "switch",
+    ),
+)
+
 DISPLAYS_SETTINGS = (
     (
         "render:cm_auto_hdr",
