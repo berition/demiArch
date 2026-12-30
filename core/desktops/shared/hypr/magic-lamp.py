@@ -1110,6 +1110,170 @@ def build_funnel_mesh(frame, source_size=None):
     }
 
 
+def parse_border_pads(text):
+    """Parse L,T,R,B border pads in logical pixels. Negative pads (client trimmed by the
+    monitor) mean no border on that side."""
+    if text is None or str(text).strip() == "":
+        return None
+    parts = [p.strip() for p in str(text).split(",")]
+    if len(parts) != 4:
+        raise ValueError(f"border pads must be L,T,R,B, got {text!r}")
+    vals = tuple(float(p) for p in parts)
+    if any(not math.isfinite(v) for v in vals):
+        raise ValueError(f"border pads must be finite, got {text!r}")
+    return tuple(max(0.0, v) for v in vals)
+
+
+def _row_slopes(rows):
+    n = len(rows)
+    out = []
+    for j in range(n):
+        a, b = rows[max(0, j - 1)], rows[min(n - 1, j + 1)]
+        da = b["along"] - a["along"]
+        if abs(da) < 1e-9:
+            out.append((0.0, 0.0))
+        else:
+            out.append(((b["side0"] - a["side0"]) / da, (b["side1"] - a["side1"]) / da))
+    return out
+
+
+def _interp_row(rows, s):
+    n = len(rows)
+    for j in range(n - 1):
+        a, b = rows[j], rows[j + 1]
+        if s <= b["along"] or j == n - 2:
+            span = b["along"] - a["along"]
+            f = 0.0 if abs(span) < 1e-9 else (s - a["along"]) / span
+            f = _clamp01(f)
+            return {k: _lerp(a[k], b[k], f) for k in ("along", "side0", "side1", "t", "m0", "m1")}
+    return dict(rows[-1])
+
+
+def apply_border_widths(mesh, pads, source_size):
+    """Remap texture coordinates so the captured border keeps its on-screen width (#558).
+
+    pads is (left, top, right, bottom) in logical pixels, the border thickness captured on
+    each side of the frame (0 where the monitor cut the border away). source_size is the
+    logical (w, h) of the captured frame.
+
+    Each mesh row gains "cols": four (position, across-coordinate) pairs across the funnel,
+    ordered from side0 to side1: outer side0, inner end of the side0 border, inner end of
+    the side1 border, outer side1. The side borders are inset by their pad times
+    sqrt(1 + slope^2), so the width measured perpendicular to a slanted wall stays equal to
+    the pad. Rows are inserted at a fixed distance from the first and last rows so the
+    borders along the funnel axis keep their pad as well, and each row's along-axis texture
+    coordinate is remapped piecewise.
+
+    When the funnel is narrower than the two opposing borders, both are scaled down by the
+    same factor so they meet in the middle instead of overlapping. Without pads, or when
+    every pad is 0, the mesh is returned unchanged.
+    """
+    if not pads or not source_size:
+        return mesh
+    rows = mesh.get("rows") or []
+    if len(rows) < 2:
+        return mesh
+    try:
+        src_w, src_h = float(source_size[0]), float(source_size[1])
+    except (TypeError, ValueError, IndexError):
+        return mesh
+    if src_w <= 0.0 or src_h <= 0.0:
+        return mesh
+    pl, pt, pr, pb = (max(0.0, float(v)) for v in pads)
+    if pl + pt + pr + pb <= 0.0:
+        return mesh
+    vertical = mesh["vertical"]
+    if vertical:
+        a0pad, a1pad, s0pad, s1pad = pt, pb, pl, pr
+        across_src, along_src = src_w, src_h
+    else:
+        a0pad, a1pad, s0pad, s1pad = pl, pr, pt, pb
+        across_src, along_src = src_h, src_w
+
+    base = [dict(r) for r in rows]
+    for r, (m0, m1) in zip(base, _row_slopes(base)):
+        r["m0"], r["m1"] = m0, m1
+    n = len(base)
+    start, end = base[0]["along"], base[-1]["along"]
+    span = end - start
+    if span <= 1e-6:
+        return mesh
+
+    d0, d1 = a0pad, a1pad
+    if d0 + d1 > span:
+        k = span / (d0 + d1)
+        d0, d1 = d0 * k, d1 * k
+    f0 = min(0.49, a0pad / along_src)
+    f1 = min(0.49, a1pad / along_src)
+
+    def orig_t(s):
+        return _interp_row(base, s)["t"]
+
+    lo_s, hi_s = start + d0, end - d1
+    t_lo, t_hi = orig_t(lo_s), orig_t(hi_s)
+
+    def new_t(s):
+        if d0 > 0.0 and s <= lo_s:
+            return f0 * max(0.0, s - start) / d0
+        if d1 > 0.0 and s >= hi_s:
+            return (1.0 - f1) + f1 * min(1.0, (s - hi_s) / d1)
+        if hi_s - lo_s < 1e-9 or abs(t_hi - t_lo) < 1e-9:
+            return f0
+        f = (orig_t(s) - t_lo) / (t_hi - t_lo)
+        return f0 + (1.0 - f1 - f0) * f
+
+    positions = [r["along"] for r in base]
+    for s in (lo_s if d0 > 0.0 else None, hi_s if d1 > 0.0 else None):
+        if s is not None and start < s < end and all(abs(s - p) > 1e-6 for p in positions):
+            positions.append(s)
+    positions.sort()
+
+    out = []
+    g0 = min(0.49, s0pad / across_src)
+    g1 = min(0.49, s1pad / across_src)
+    for s in positions:
+        r = None
+        for cand in base:
+            if abs(cand["along"] - s) < 1e-6:
+                r = dict(cand)
+                break
+        if r is None:
+            r = _interp_row(base, s)
+        r["t"] = new_t(s)
+        width = r["side1"] - r["side0"]
+        i0 = s0pad * math.sqrt(1.0 + r["m0"] ** 2)
+        i1 = s1pad * math.sqrt(1.0 + r["m1"] ** 2)
+        if width <= 0.0:
+            i0 = i1 = 0.0
+        elif i0 + i1 > width and i0 + i1 > 0.0:
+            k = width / (i0 + i1)
+            i0, i1 = i0 * k, i1 * k
+        r["cols"] = [
+            (r["side0"], 0.0),
+            (r["side0"] + i0, g0),
+            (r["side1"] - i1, 1.0 - g1),
+            (r["side1"], 1.0),
+        ]
+        out.append(r)
+
+    result = dict(mesh)
+    result["rows"] = out
+    result["border_columns"] = True
+    return result
+
+
+def mesh_column_strips(mesh):
+    """Split a border-remapped mesh into column strips of two vertices per row.
+
+    Returns a list of row lists, each row being ((pos_a, c_a), (pos_b, c_b)).
+    """
+    rows = mesh["rows"]
+    strips = []
+    for col in range(3):
+        strips.append([(r["cols"][col], r["cols"][col + 1], r) for r in rows])
+    return strips
+
+
 def mesh_triangles(mesh):
     """Split the triangle strip into triangles, dropping degenerate ones.
 
@@ -1193,7 +1357,9 @@ def funnel_substrips(mesh, max_shift=CAIRO_SUBSTRIP_PX, max_split=CAIRO_SUBSTRIP
     return out
 
 
-def draw_funnel_cairo(cairo, ctx, surface, frame, scale_x=1.0, scale_y=1.0, alpha=1.0):
+def draw_funnel_cairo(
+    cairo, ctx, surface, frame, scale_x=1.0, scale_y=1.0, alpha=1.0, border_pads=None, source_size=None
+):
     """Draw one funnel frame with smooth slanted side walls using Cairo (#514).
 
     The context is clipped once to the continuous anti-aliased silhouette polygon through
@@ -1208,6 +1374,8 @@ def draw_funnel_cairo(cairo, ctx, surface, frame, scale_x=1.0, scale_y=1.0, alph
     if alpha <= 0.0:
         return
     mesh = build_funnel_mesh(frame)
+    if border_pads:
+        mesh = apply_border_widths(mesh, border_pads, source_size)
     rows = mesh["rows"]
     if len(rows) < 2:
         return
@@ -1216,6 +1384,9 @@ def draw_funnel_cairo(cairo, ctx, surface, frame, scale_x=1.0, scale_y=1.0, alph
     if img_w <= 0 or img_h <= 0:
         return
     vertical = mesh["vertical"]
+    if mesh.get("border_columns"):
+        _draw_funnel_cairo_columns(cairo, ctx, surface, mesh, alpha)
+        return
 
     pattern = cairo.SurfacePattern(surface)
     pattern.set_filter(cairo.FILTER_BILINEAR)
@@ -1268,6 +1439,115 @@ def draw_funnel_cairo(cairo, ctx, surface, frame, scale_x=1.0, scale_y=1.0, alph
     ctx.restore()
 
 
+def _column_substrips(mesh, max_shift=CAIRO_SUBSTRIP_PX, max_split=CAIRO_SUBSTRIP_MAX):
+    """Sub-strips for a border-remapped mesh, carrying the four column boundaries."""
+    rows = mesh["rows"]
+    out = []
+    for j in range(len(rows) - 1):
+        a, b = rows[j], rows[j + 1]
+        shift = max(abs(b["cols"][k][0] - a["cols"][k][0]) for k in range(4))
+        k = max(1, min(int(max_split), int(math.ceil(shift / max_shift - 1e-9))))
+
+        def at(f, a=a, b=b):
+            cols = [
+                (_lerp(a["cols"][i][0], b["cols"][i][0], f), a["cols"][i][1])
+                for i in range(4)
+            ]
+            return _lerp(a["along"], b["along"], f), cols, _lerp(a["t"], b["t"], f)
+
+        for sidx in range(k):
+            pa, ca, ta = at(sidx / k)
+            pb, cb, tb = at((sidx + 1) / k)
+            out.append({"along0": pa, "along1": pb, "cols_a": ca, "cols_b": cb, "t0": ta, "t1": tb})
+    return out
+
+
+def _draw_funnel_cairo_columns(cairo, ctx, surface, mesh, alpha):
+    """Cairo funnel drawing with constant-width borders (#558).
+
+    Same sub-strip approach as draw_funnel_cairo, but each sub-strip is painted as up to
+    three across-axis columns (side0 border, content, side1 border), each clipped to its
+    own column polygon and mapped with its own linear across-axis scale. The outer clip is
+    still the continuous silhouette, so the outer walls stay smooth.
+    """
+    if alpha <= 0.0:
+        return
+    img_w = surface.get_width()
+    img_h = surface.get_height()
+    vertical = mesh["vertical"]
+    pattern = cairo.SurfacePattern(surface)
+    pattern.set_filter(cairo.FILTER_BILINEAR)
+    pattern.set_extend(cairo.EXTEND_PAD)
+
+    grouped = alpha < 1.0
+    ctx.save()
+    if grouped:
+        ctx.push_group()
+    outline = funnel_silhouette(mesh)
+    ctx.move_to(*outline[0])
+    for pt in outline[1:]:
+        ctx.line_to(*pt)
+    ctx.close_path()
+    ctx.clip()
+
+    def point(across, along):
+        return (across, along) if vertical else (along, across)
+
+    for st in _column_substrips(mesh):
+        a0, a1 = st["along0"], st["along1"]
+        if abs(a1 - a0) < 1e-6:
+            continue
+        pa0, pa1 = min(a0, a1) - 0.5, max(a0, a1) + 0.5
+        along_scale = ((img_h if vertical else img_w) * (st["t1"] - st["t0"])) / (a1 - a0)
+        for col in range(3):
+            la, lc = st["cols_a"][col]
+            ra, rc = st["cols_a"][col + 1]
+            lb, _ = st["cols_b"][col]
+            rb, _ = st["cols_b"][col + 1]
+            m0 = (la + lb) * 0.5
+            m1 = (ra + rb) * 0.5
+            mid_span = m1 - m0
+            if mid_span <= 0.01 or rc - lc <= 0.0:
+                continue
+            across_scale = ((img_w if vertical else img_h) * (rc - lc)) / mid_span
+            if vertical:
+                matrix = cairo.Matrix(
+                    across_scale, 0.0, 0.0, along_scale,
+                    lc * img_w - m0 * across_scale, st["t0"] * img_h - a0 * along_scale,
+                )
+            else:
+                matrix = cairo.Matrix(
+                    along_scale, 0.0, 0.0, across_scale,
+                    st["t0"] * img_w - a0 * along_scale, lc * img_h - m0 * across_scale,
+                )
+            ctx.save()
+            # Column polygon, extended slightly outward on internal boundaries to avoid seams.
+            ext_l0 = 0.5 if col > 0 else 0.0
+            ext_r0 = 0.5 if col < 2 else 0.0
+            ea0, ea1 = min(a0, a1) - 0.5, max(a0, a1) + 0.5
+            ctx.move_to(*point(la - ext_l0, ea0))
+            ctx.line_to(*point(ra + ext_r0, ea0))
+            ctx.line_to(*point(rb + ext_r0, ea1))
+            ctx.line_to(*point(lb - ext_l0, ea1))
+            ctx.close_path()
+            ctx.clip()
+            pattern.set_matrix(matrix)
+            ctx.set_source(pattern)
+            lo = min(la, lb) - 0.5 - ext_l0
+            hi = max(ra, rb) + 0.5 + ext_r0
+            if vertical:
+                ctx.rectangle(lo, pa0, hi - lo, pa1 - pa0)
+            else:
+                ctx.rectangle(pa0, lo, pa1 - pa0, hi - lo)
+            ctx.fill()
+            ctx.restore()
+
+    if grouped:
+        ctx.pop_group_to_source()
+        ctx.paint_with_alpha(alpha)
+    ctx.restore()
+
+
 def gl_mesh_attributes(mesh):
     """Vertex attributes for the GL triangle strip: (x, y, across * q, q, along).
 
@@ -1277,18 +1557,42 @@ def gl_mesh_attributes(mesh):
     interpolated q, which gives exact bilinear interpolation inside every trapezoid, so the
     two triangles of a trapezoid agree on their shared diagonal (no zigzag seam).
     """
+    if mesh.get("border_columns"):
+        return gl_border_attributes(mesh)[0]
+    return _gl_strip_attributes(mesh, [(r["side0"], r["c0"], r["side1"], r["c1"], r) for r in mesh["rows"]])
+
+
+def _gl_strip_attributes(mesh, pairs):
     out = []
     vertical = mesh["vertical"]
-    for row in mesh["rows"]:
-        q = max(1e-4, row["side1"] - row["side0"])
+    for p0, c0, p1, c1, row in pairs:
+        q = max(1e-4, p1 - p0)
         t = row["t"]
         if vertical:
-            out.append((row["side0"], row["along"], row["c0"] * q, q, t))
-            out.append((row["side1"], row["along"], row["c1"] * q, q, t))
+            out.append((p0, row["along"], c0 * q, q, t))
+            out.append((p1, row["along"], c1 * q, q, t))
         else:
-            out.append((row["along"], row["side0"], row["c0"] * q, q, t))
-            out.append((row["along"], row["side1"], row["c1"] * q, q, t))
+            out.append((row["along"], p0, c0 * q, q, t))
+            out.append((row["along"], p1, c1 * q, q, t))
     return out
+
+
+def gl_border_attributes(mesh):
+    """Vertex attributes for each column strip of a border-remapped mesh (#558).
+
+    Each column is its own triangle strip, and q is that column's across-axis extent, so
+    the shader's perspective divide keeps the across-axis texture coordinate linear inside
+    every column. Columns of zero width are skipped.
+    """
+    strips = []
+    for strip in mesh_column_strips(mesh):
+        pairs = []
+        for (p0, c0), (p1, c1), row in strip:
+            pairs.append((p0, c0, p1, c1, row))
+        if all(p1 - p0 <= 1e-6 for p0, _c0, p1, _c1, _r in pairs):
+            continue
+        strips.append(_gl_strip_attributes(mesh, pairs))
+    return strips
 
 
 # ── GPU Mesh Renderer (#514) ───────────────────────────────────────────────────────────────
@@ -1570,26 +1874,31 @@ class GLMeshProgram:
         self.glViewport(0, 0, max(1, int(fb_w)), max(1, int(fb_h)))
         self.glClearColor(0.0, 0.0, 0.0, 0.0)
         self.glClear(GL_COLOR_BUFFER_BIT)
-        verts = gl_mesh_attributes(mesh)
-        if alpha <= 0.0 or len(verts) < 3 or self.texture is None:
+        if mesh.get("border_columns"):
+            strips = gl_border_attributes(mesh)
+        else:
+            strips = [gl_mesh_attributes(mesh)]
+        strips = [v for v in strips if len(v) >= 3]
+        if alpha <= 0.0 or not strips or self.texture is None:
             return
         import array
 
-        data = array.array("f")
-        for x, y, aq, q, along in verts:
-            data.extend((x, y, aq, q, along))
-        raw = data.tobytes()
         if self.vao and self.glBindVertexArray is not None:
             self.glBindVertexArray(self.vao)
         self.glUseProgram(self.program)
         self.glBindBuffer(GL_ARRAY_BUFFER, self.vbo)
-        buf = c.create_string_buffer(raw, len(raw))
-        self.glBufferData(GL_ARRAY_BUFFER, len(raw), buf, GL_DYNAMIC_DRAW)
         stride = 5 * 4
         self.glEnableVertexAttribArray(self.a_pos)
         self.glVertexAttribPointer(self.a_pos, 2, GL_FLOAT, 0, stride, None)
         self.glEnableVertexAttribArray(self.a_uv)
         self.glVertexAttribPointer(self.a_uv, 3, GL_FLOAT, 0, stride, c.c_void_p(2 * 4))
+        uploads = []
+        for verts in strips:
+            data = array.array("f")
+            for x, y, aq, q, along in verts:
+                data.extend((x, y, aq, q, along))
+            raw = data.tobytes()
+            uploads.append((c.create_string_buffer(raw, len(raw)), len(raw), len(verts)))
         self.glActiveTexture(0x84C0)
         self.glBindTexture(GL_TEXTURE_2D, self.texture)
         if self.u_tex >= 0:
@@ -1603,7 +1912,9 @@ class GLMeshProgram:
         # Premultiplied alpha, matching Wayland buffers and Cairo ARGB32.
         self.glEnable(GL_BLEND)
         self.glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA)
-        self.glDrawArrays(GL_TRIANGLE_STRIP, 0, len(verts))
+        for buf, size, count in uploads:
+            self.glBufferData(GL_ARRAY_BUFFER, size, buf, GL_DYNAMIC_DRAW)
+            self.glDrawArrays(GL_TRIANGLE_STRIP, 0, count)
         err = self.glGetError()
         if err:
             raise GLUnavailable(f"draw failed: GL error 0x{err:04x}")
@@ -1785,6 +2096,7 @@ def play_gtk_overlay(
     hold_settle_ms=HANDOFF_SETTLE_MS,
     corner_mask=None,
     renderer=None,
+    border_pads=None,
 ):
     """Play the funnel animation on a transparent, click-through gtk-layer-shell overlay."""
     try:
@@ -1804,6 +2116,7 @@ def play_gtk_overlay(
             hold_settle_ms=hold_settle_ms,
             corner_mask=corner_mask,
             renderer=renderer,
+            border_pads=border_pads,
         )
     except Exception as exc:  # never let an overlay error escape as a traceback
         ok, reason = False, f"overlay_error:{exc}"
@@ -1929,6 +2242,7 @@ def _play_gtk_overlay(
     hold_settle_ms=HANDOFF_SETTLE_MS,
     corner_mask=None,
     renderer=None,
+    border_pads=None,
 ):
     if not os.environ.get("WAYLAND_DISPLAY"):
         return False, "no_wayland_display"
@@ -2161,7 +2475,10 @@ def _play_gtk_overlay(
                     return False
 
                 frame = current_frame[0]
-                draw_funnel_cairo(cairo, ctx, surface, frame, scale_x, scale_y, frame["alpha"])
+                draw_funnel_cairo(
+                    cairo, ctx, surface, frame, scale_x, scale_y, frame["alpha"],
+                    border_pads=border_pads, source_size=(local_src.w, local_src.h),
+                )
             except Exception as exc:
                 log_diagnostic("error", f"overlay draw failed: {exc}")
                 GLib.idle_add(quit_loop)
@@ -2199,8 +2516,11 @@ def _play_gtk_overlay(
                 frame = current_frame[0]
                 scale = max(1, int(area.get_scale_factor()))
                 alloc = area.get_allocation()
+                mesh = build_funnel_mesh(frame)
+                if border_pads:
+                    mesh = apply_border_widths(mesh, border_pads, (local_src.w, local_src.h))
                 gl_state["program"].draw(
-                    build_funnel_mesh(frame),
+                    mesh,
                     (alloc.width, alloc.height),
                     (alloc.width * scale, alloc.height * scale),
                     frame["alpha"],
@@ -2951,6 +3271,9 @@ def cmd_animate(args):
         src = parse_rect(args.source) if args.source else None
         tgt = parse_rect(args.target) if args.target else None
         corner_mask = resolve_corner_mask(cfg, args)
+        border_pads = parse_border_pads(getattr(args, "border_pads", None))
+        if not cfg.get("borders", True):
+            border_pads = None
     except ValueError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
@@ -3087,6 +3410,7 @@ def cmd_animate(args):
         hold_settle_ms=clamp_hold_settle_ms(getattr(args, "hold_settle_ms", HANDOFF_SETTLE_MS)),
         corner_mask=corner_mask,
         renderer=getattr(args, "renderer", None),
+        border_pads=border_pads,
     )
     if played and plan["direction"] == "restore" and not cfg.get("cache_frames", True):
         clear_frame_cache(address=plan["address"])
@@ -3188,6 +3512,11 @@ def build_parser():
         type=int,
         default=HANDOFF_SETTLE_MS,
         help="Time to keep the final frame after --hold-file appears (0..1000)",
+    )
+    p_anim.add_argument(
+        "--border-pads",
+        help="Captured border thickness L,T,R,B in logical pixels; keeps that width on screen "
+        "during the animation (#558)",
     )
     p_anim.add_argument(
         "--outer-rounding",

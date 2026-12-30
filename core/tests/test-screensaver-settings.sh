@@ -60,7 +60,8 @@ export XDG_RUNTIME_DIR=$work/run PATH=$work/bin:$PATH
 run() { bash "$ss" "$@" > "$work/out" 2> "$work/err"; }
 out() { cat "$work/out"; }
 defaults=$'enabled: on\ntimeout: 5m (300 seconds)\neffects: random\nart: logo\nscreen-off: off\nlock: off
-mouse-dismiss: on'
+mouse-dismiss: on
+mode: logo'
 
 # ─────────────────────────────────────────────────────────────────────────── defaults ──
 check "defaults: status prints on, 5 minutes, random effects, the logo, no screen off, no lock, mouse dismiss on" \
@@ -319,10 +320,10 @@ fi
 
 # mouse-dismiss setting (#280)
 bash "$ss" reset >/dev/null 2>&1
-check "mouse-dismiss: on by default" '[[ $(bash "$ss" get mouse-dismiss) == on ]] && bash "$ss" status | grep -qx "mouse-dismiss: on"'
+check "mouse-dismiss: on by default" '[[ $(bash "$ss" get mouse-dismiss) == on ]] && grep -qx "mouse-dismiss: on" <<< "$(bash "$ss" status)"'
 bash "$ss" mouse-dismiss off >/dev/null 2>&1
 check "mouse-dismiss: off is saved in screensaver.conf and shown by get and status" \
-  'grep -qx "mouse-dismiss=off" "$config" && [[ $(bash "$ss" get mouse-dismiss) == off ]] && bash "$ss" status | grep -qx "mouse-dismiss: off"'
+  'grep -qx "mouse-dismiss=off" "$config" && [[ $(bash "$ss" get mouse-dismiss) == off ]] && grep -qx "mouse-dismiss: off" <<< "$(bash "$ss" status)"'
 bash "$ss" lock on >/dev/null 2>&1
 check "mouse-dismiss: saving another setting keeps mouse-dismiss=off" 'grep -qx "mouse-dismiss=off" "$config" && grep -qx "lock=on" "$config"'
 bash "$ss" mouse-dismiss maybe >/dev/null 2>&1; rc=$?

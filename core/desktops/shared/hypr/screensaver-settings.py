@@ -29,7 +29,7 @@ def run_script(args):
 def read_settings():
     """The settings as {key: value}, values as screensaver.sh get prints them."""
     out = {}
-    for key in ("enabled", "timeout", "effects", "art", "screen-off", "lock", "mouse-dismiss"):
+    for key in ("enabled", "timeout", "effects", "art", "screen-off", "lock", "mouse-dismiss", "mode"):
         res = run_script(["get", key])
         out[key] = res.stdout.strip()
     return out
@@ -83,6 +83,25 @@ class ScreensaverSettings:
         card.pack_start(row, False, False, 0)
         self.timeout_amount.connect("value-changed", self.on_timeout)
         self.timeout_unit.connect("changed", self.on_timeout)
+
+        row = Gtk.Box(spacing=8)
+        texts = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        texts.pack_start(Gtk.Label(label="Mode", xalign=0), False, False, 0)
+        mode_hint = Gtk.Label(
+            label="Wallpaper slideshow shows the pictures in rotation, changing every 10 seconds. "
+                  "With no pictures, the animated logo or ASCII art is shown.",
+            xalign=0)
+        mode_hint.set_line_wrap(True)
+        self.dg.style(mode_hint, "demiarch-empty")
+        texts.pack_start(mode_hint, False, False, 0)
+        row.pack_start(texts, True, True, 0)
+        self.mode = Gtk.ComboBoxText()
+        self.mode.set_valign(Gtk.Align.CENTER)
+        self.mode.append("logo", "Animated logo / ASCII art")
+        self.mode.append("slideshow", "Wallpaper slideshow")
+        self.mode.connect("changed", self.on_mode)
+        row.pack_end(self.mode, False, False, 0)
+        card.pack_start(row, False, False, 0)
 
         # Effects
         card = self.card(box)
@@ -187,6 +206,7 @@ class ScreensaverSettings:
         self.loading = True
         s = read_settings()
         self.enabled.set_active(s["enabled"] == "on")
+        self.mode.set_active_id(s["mode"])
         amount, unit = split_seconds(s["timeout"] or 300)
         self.timeout_amount.set_value(amount)
         self.timeout_unit.set_active_id(unit)
@@ -225,6 +245,14 @@ class ScreensaverSettings:
             self.apply(["enable" if state else "disable"],
                        "Screensaver on" if state else "Screensaver off")
         return False
+
+    def on_mode(self, combo):
+        if self.loading:
+            return
+        mode = combo.get_active_id()
+        if mode in ("logo", "slideshow"):
+            self.apply(["mode", mode],
+                       "Wallpaper slideshow" if mode == "slideshow" else "Animated logo or ASCII art")
 
     def on_timeout(self, _w):
         if self.loading:

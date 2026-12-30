@@ -11,6 +11,13 @@ Not installed apps get an Install button, which installs them through demiArch's
 setup and theming. Installed apps get a "dA managed" switch: on means demiArch manages the
 app, off releases it without uninstalling it.
 
+Installed apps that come with a bundled config (Neovim, btop) also get a "Sync config"
+button, which replaces the app's config with the one bundled in this release (demiArch
+#594). It first runs "demiarch apps sync APP --dry-run" and, when that would replace the
+current config, asks in the card before anything changes. The current config is backed up
+to a new timestamped folder under ~/.local/state/demiarch/backups/ first, and the status
+line shows where.
+
 Every read and change goes through "demiarch apps", so the window and the command line
 behave the same. Changes run on a background thread, so the window never freezes, and every
 control is disabled while one is running.
@@ -424,6 +431,17 @@ class AppsSettings:
             head.pack_end(control, False, False, 0)
         control.set_valign(Gtk.Align.CENTER)
         self.controls.append(control)
+        sync_btn = None
+        if state != "not-installed" and app.get("bundled_config"):
+            sync_btn = Gtk.Button(label="Sync config")
+            sync_btn.set_valign(Gtk.Align.CENTER)
+            sync_btn.set_tooltip_text(
+                "Replace this app's config with the one bundled in this release, "
+                "after backing up the current one"
+            )
+            sync_btn.connect("clicked", self.on_sync, app_id)
+            head.pack_end(sync_btn, False, False, 0)
+            self.controls.append(sync_btn)
         card.pack_start(head, False, False, 0)
 
         # Progress and inline authentication sit between the header and the description,
@@ -475,6 +493,26 @@ class AppsSettings:
         auth_box.pack_start(auth_actions, False, False, 0)
         card.pack_start(auth_box, False, False, 0)
 
+        # Confirmation before a config sync replaces anything, between the header and the
+        # description, so the card's bottom edge stays its description text.
+        confirm_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        confirm_box.set_no_show_all(True)
+        confirm_label = Gtk.Label(label="", xalign=0)
+        confirm_label.set_line_wrap(True)
+        confirm_label.set_max_width_chars(64)
+        confirm_box.pack_start(confirm_label, False, False, 0)
+        confirm_actions = Gtk.Box(spacing=8)
+        confirm_actions.set_halign(Gtk.Align.END)
+        confirm_cancel = Gtk.Button(label="Cancel")
+        confirm_cancel.connect("clicked", self.on_sync_cancel, app_id)
+        confirm_replace = Gtk.Button(label="Back up and replace")
+        dg.style(confirm_replace, "suggested-action")
+        confirm_replace.connect("clicked", self.on_sync_confirm, app_id)
+        confirm_actions.pack_start(confirm_cancel, False, False, 0)
+        confirm_actions.pack_start(confirm_replace, False, False, 0)
+        confirm_box.pack_start(confirm_actions, False, False, 0)
+        card.pack_start(confirm_box, False, False, 0)
+
         desc = Gtk.Label(label=APP_DESCRIPTIONS.get(app_id, ""), xalign=0)
         desc.set_line_wrap(True)
         desc.set_max_width_chars(44)
@@ -494,6 +532,10 @@ class AppsSettings:
             "auth_entry": auth_entry,
             "auth_error": auth_error,
             "auth_prompt": auth_prompt,
+            "sync": sync_btn,
+            "confirm_box": confirm_box,
+            "confirm_label": confirm_label,
+            "confirm_pending": False,
         }
         return card
 
@@ -521,11 +563,70 @@ class AppsSettings:
             return
         self.start_change("manage" if want else "unmanage", app_id)
 
+    # ── bundled config sync ──────────────────────────────────────────────────────────
+    def hide_sync_confirm(self, app_id):
+        row = self.rows.get(app_id)
+        if row is not None:
+            row["confirm_pending"] = False
+            row["confirm_box"].hide()
+            row["confirm_box"].set_no_show_all(True)
+
+    def on_sync(self, _btn, app_id):
+        """Plan the sync first; ask in the card when it would replace the current config."""
+        if self.busy or self.closed:
+            return
+        name = self.app_name(app_id)
+        try:
+            res = run_apps(["sync", app_id, "--dry-run"])
+        except (OSError, subprocess.SubprocessError) as exc:
+            self.win.set_status(f"Could not check the {name} config: {exc}", error=True)
+            return
+        plan = (res.stdout or "").strip()
+        if res.returncode != 0:
+            detail = last_line(res)
+            self.win.set_status(
+                f"Could not sync the {name} config" + (f": {detail}" if detail else ""), error=True
+            )
+            return
+        if "would back up " not in plan:
+            if "would copy " in plan:
+                # No current config, so nothing is replaced and nothing needs confirming.
+                self.start_change("sync", app_id)
+            else:
+                self.win.set_status(plan.splitlines()[-1] if plan else f"Nothing to sync for {name}")
+            return
+        row = self.rows.get(app_id)
+        if row is None:
+            return
+        for other in self.rows:
+            self.hide_sync_confirm(other)
+        row["confirm_label"].set_text(
+            f"Replace your {name} config with the one bundled in this release?\n"
+            + "\n".join(line[0].upper() + line[1:] + "." for line in plan.splitlines())
+            + "\nNothing changes until you choose Back up and replace."
+        )
+        row["confirm_pending"] = True
+        row["confirm_box"].set_no_show_all(False)
+        row["confirm_box"].show_all()
+        self.win.set_status(f"Waiting for confirmation to sync the {name} config")
+
+    def on_sync_cancel(self, _btn, app_id):
+        self.hide_sync_confirm(app_id)
+        self.win.set_status(f"Sync cancelled; the {self.app_name(app_id)} config was not changed")
+
+    def on_sync_confirm(self, _btn, app_id):
+        row = self.rows.get(app_id)
+        if self.busy or row is None or not row.get("confirm_pending"):
+            return
+        self.hide_sync_confirm(app_id)
+        self.start_change("sync", app_id)
+
     # ── progress ─────────────────────────────────────────────────────────────────────
     PROGRESS_TEXT = {
         "install": "Installing {name}…",
         "manage": "Taking over {name}…",
         "unmanage": "Releasing {name}…",
+        "sync": "Syncing the {name} config…",
     }
 
     def app_name(self, app_id):
@@ -703,7 +804,12 @@ class AppsSettings:
         if row is not None:
             row["control"].set_sensitive(False)
         name = self.app_name(app_id)
-        verbs = {"install": "Installing", "manage": "Taking over", "unmanage": "Releasing"}
+        verbs = {
+            "install": "Installing",
+            "manage": "Taking over",
+            "unmanage": "Releasing",
+            "sync": "Syncing the config of",
+        }
         self.win.set_status(f"{verbs[action]} {name}…")
         self.show_progress(app_id, action)
 
@@ -728,7 +834,7 @@ class AppsSettings:
             rc, err = 1, ""
             try:
                 proc = subprocess.Popen(
-                    [find_demiarch(), "apps", action, app_id],
+                    [find_demiarch(), "apps", action, app_id, *(["--yes"] if action == "sync" else [])],
                     stdout=subprocess.PIPE,
                     stderr=subprocess.PIPE,
                     stdin=subprocess.DEVNULL,
@@ -743,7 +849,11 @@ class AppsSettings:
                     out, serr = proc.communicate()
                     err = "timed out"
                 rc = proc.returncode if proc.returncode is not None else 1
-                if not err:
+                if not err and action == "sync" and rc == 0:
+                    # The result, with the backup location, is printed on stdout.
+                    lines = (out or "").strip().splitlines()
+                    err = lines[-1] if lines else ""
+                elif not err:
                     err = last_line(subprocess.CompletedProcess([], rc, out, serr))
             except (OSError, subprocess.SubprocessError) as exc:
                 err = str(exc)
@@ -775,6 +885,14 @@ class AppsSettings:
             self.win.set_status(f"Authentication cancelled; {name} was not changed")
             return False
         state = (self.rows.get(app_id) or {}).get("state")
+        if action == "sync":
+            if rc == 0:
+                self.win.set_status(err or f"Synced the {name} config")
+            else:
+                self.win.set_status(
+                    f"Could not sync the {name} config" + (f": {err}" if err else ""), error=True
+                )
+            return False
         expected = {"install": "installed", "manage": "installed", "unmanage": "user-managed"}[action]
         if rc == 0 and state == expected:
             done = {

@@ -613,9 +613,9 @@ desktop_remove_retired_links() {
 
 # desktop_link_settings_apps: the shared registry of built-in demiArch settings apps
 # (core/desktops/shared/settings-apps/demiarch-ID.desktop, demiArch #33 and #34). Each entry is
-# linked into the account's ~/.local/share/applications, where the main app launcher (the
-# native app drawer, app-launcher.py) finds it, so the launcher lists the settings apps next to the regular apps. The dA
-# Settings Hub (settings.sh) reads the same files. A new registry file is linked by the next
+# linked into the account's ~/.local/share/applications for desktop tools. The main app launcher
+# (app-launcher.py) leaves out the entries that the dA Settings Hub (settings.sh) lists from
+# the same files (#604). A new registry file is linked by the next
 # converge; a link of ours whose registry file is gone is removed.
 desktop_link_settings_apps() {
   local home dir registry source link target
