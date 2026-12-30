@@ -676,8 +676,27 @@ with tempfile.TemporaryDirectory() as tmp:
             assert subprocess.run([launcher_sh, "running"], env=env, check=False).returncode != 0
             assert not os.path.exists(open_pidfile)
 
+        # Baseline: the same shell script checks whether the launcher is running,
+        # without opening it. Most of a warm open is this shared process overhead,
+        # which grows when the machine is busy.
+        baseline_times = []
+        for _ in range(8):
+            t0 = time.perf_counter()
+            r_base = subprocess.run([launcher_sh, "running"], env=env, check=False)
+            baseline_times.append((time.perf_counter() - t0) * 1000.0)
+            assert r_base.returncode != 0
+
+        # Bound the extra time needed to show the drawer while allowing for CPU load
+        WARM_OPEN_OVERHEAD_BUDGET_MS = 25.0
         med_ms = statistics.median(open_times)
-        assert med_ms < 50.0, f"warm open median {med_ms:.2f}ms >= 50ms: {open_times}"
+        baseline_ms = statistics.median(baseline_times)
+        gap_ms = med_ms - baseline_ms
+        latency = (
+            f"warm open median {med_ms:.2f}ms, baseline median {baseline_ms:.2f}ms, "
+            f"gap {gap_ms:.2f}ms (budget {WARM_OPEN_OVERHEAD_BUDGET_MS:.2f}ms)"
+        )
+        print(f"LAUNCHER_LATENCY {latency}", flush=True)
+        assert gap_ms <= WARM_OPEN_OVERHEAD_BUDGET_MS, f"{latency}: {open_times}"
 
         # 4. launcher.sh dismiss hides an open launcher without stopping the daemon.
         subprocess.run([launcher_sh, "--anchor", "southwest"], env=env, check=True)
@@ -822,6 +841,9 @@ with tempfile.TemporaryDirectory() as tmp:
         )
         self.assertEqual(res.returncode, 0, f"stdout={res.stdout}\nstderr={res.stderr}")
         self.assertIn("DAEMON_TESTS_OK", res.stdout)
+        for line in res.stdout.splitlines():
+            if line.startswith("LAUNCHER_LATENCY "):
+                print(line)
 
 
 
