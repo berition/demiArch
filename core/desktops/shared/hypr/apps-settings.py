@@ -417,6 +417,7 @@ class AppsSettings:
         group.pack_start(switch, False, False, 0)
         head.pack_end(group, False, False, 0)
         uninstall = Gtk.Button(label="Uninstall")
+        uninstall.demiarch_row_id = "apps-assistant-uninstall"  # Settings window Advanced (#661)
         uninstall.connect("clicked", self.on_assistant_uninstall)
         head.pack_end(uninstall, False, False, 0)
         card.pack_start(head, False, False, 0)
@@ -518,6 +519,7 @@ class AppsSettings:
         sync_btn = None
         if state != "not-installed" and app.get("bundled_config"):
             sync_btn = Gtk.Button(label="Sync config")
+            sync_btn.demiarch_row_id = "apps-sync"  # Settings window Advanced (#661)
             sync_btn.set_valign(Gtk.Align.CENTER)
             sync_btn.set_tooltip_text(
                 "Replace this app's config with the one bundled in this release, "

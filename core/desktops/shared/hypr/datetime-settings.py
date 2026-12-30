@@ -93,10 +93,8 @@ class DateTimeSettings:
         self.date_style = self.choice_row(clock, "Date style", "How the date card is written.",
                                           DATE_CHOICES, "date_style")
 
-        self.advanced = Gtk.Expander(label="Advanced")
-        adv = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-        adv.set_border_width(8)
-        self.advanced.add(adv)
+        self.advanced = self.dg.AdvancedSection()  # shared Advanced section (#661, part 5)
+        adv = self.advanced.body
         outer.pack_start(self.advanced, False, False, 0)
         self.custom = {}
         for key, label in (("custom_date", "Custom date format"),

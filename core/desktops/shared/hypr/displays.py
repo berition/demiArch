@@ -2214,6 +2214,9 @@ def run_gui(host=None):
             def _add_row(row, label_a, widget_a, label_b, widget_b):
                 la = Gtk.Label(label=label_a, xalign=0)
                 lb = Gtk.Label(label=label_b, xalign=0)
+                for widget, label in ((widget_a, la), (widget_b, lb)):
+                    if getattr(widget, "demiarch_row_id", None):
+                        label.demiarch_row_id = widget.demiarch_row_id
                 widget_a.set_hexpand(True)
                 widget_b.set_hexpand(True)
                 grid_left.attach(la, 0, row, 1, 1)
@@ -2242,6 +2245,7 @@ def run_gui(host=None):
             self.mirror_combo = Gtk.ComboBoxText()
             self.mirror_combo.connect("changed", self.on_mirror_changed)
             pos_box = Gtk.Box(spacing=6)
+            pos_box.demiarch_row_id = "displays-position"  # Settings window Advanced (#661)
             self.pos_x = Gtk.SpinButton.new_with_range(-16384, 16384, 10)
             self.pos_y = Gtk.SpinButton.new_with_range(-16384, 16384, 10)
             self.pos_x.connect("value-changed", self.on_pos_spin_changed)
@@ -2258,6 +2262,7 @@ def run_gui(host=None):
             self.vrr_combo.connect("changed", self.on_vrr_changed)
 
             self.bitdepth_combo = Gtk.ComboBoxText()
+            self.bitdepth_combo.demiarch_row_id = "displays-bitdepth"  # Settings window Advanced (#661)
             self.bitdepth_combo.append("8", "8-bit")
             self.bitdepth_combo.append("10", "10-bit")
             self.bitdepth_combo.connect("changed", self.on_bitdepth_changed)

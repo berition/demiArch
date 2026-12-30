@@ -681,6 +681,7 @@ class LoginScreenSettings:
                  "colormix_col2": "Gradient color 2", "colormix_col3": "Gradient color 3"}
         for key in self.COLOR_KEYS:
             row = Gtk.Box(spacing=8)
+            row.demiarch_row_id = key  # Settings window Advanced list (#661)
             row.pack_start(Gtk.Label(label=names[key], xalign=0), True, True, 0)
             entry = Gtk.Entry()
             entry.set_width_chars(12)
@@ -697,6 +698,7 @@ class LoginScreenSettings:
         self.default_input = self.combo_row(card, "Focus first", INPUTS, "default_input")
         self.bigclock = self.combo_row(card, "Big clock", BIGCLOCKS, "bigclock")
         row = Gtk.Box(spacing=8)
+        row.demiarch_row_id = "clock"  # Settings window Advanced list (#661)
         row.pack_start(Gtk.Label(label="Clock format (strftime, null hides it)", xalign=0), True, True, 0)
         self.clock = Gtk.Entry()
         self.clock.connect("activate", self.on_clock)
@@ -736,6 +738,7 @@ class LoginScreenSettings:
 
     def spin_row(self, card, title, lo, hi, key):
         row = self.Gtk.Box(spacing=8)
+        row.demiarch_row_id = key  # Settings window Advanced list (#661)
         row.pack_start(self.Gtk.Label(label=title, xalign=0), True, True, 0)
         spin = self.Gtk.SpinButton.new_with_range(lo, hi, 1)
         spin.set_digits(0)

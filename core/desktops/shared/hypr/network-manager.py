@@ -1059,6 +1059,7 @@ class NetworkManagerWindow:
         card.pack_end(forget_btn, False, False, 0)
 
         edit_btn = Gtk.Button(label="Edit")
+        edit_btn.demiarch_row_id = "network-profile-edit"  # Settings window Advanced (#661)
         edit_btn.connect("clicked", lambda _b, p=prof: self.on_edit_profile(p))
         card.pack_end(edit_btn, False, False, 0)
 
