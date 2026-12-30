@@ -56,12 +56,12 @@ hl = {
       drag = function() return "drag" end,
     },
   },
-  plugin = { hyprbars = { add_button = function(b)
+  plugin = plugin_loaded and { hyprbars = { add_button = function(b)
     buttons[#buttons + 1] = table.concat({
       tostring(b.bg_color), tostring(b.fg_color), tostring(b.size), tostring(b.icon),
       tostring(b.action),
     }, "\t")
-  end } },
+  end } } or {},
   workspace_rule = function() end,
   window_rule = function() end,
   config = function() end,
