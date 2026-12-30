@@ -215,6 +215,132 @@ uninstall_recorded() {
 }
 check "uninstall removes only what the assistant installed" uninstall_recorded
 
+sudo_uninstall() (
+  local mode=$1 t cmd rc
+  t="$work/sudo-$mode"
+  mkdir -p "$t/bin" "$t/home/.config/demiarch" "$t/home/.config/systemd/user" \
+    "$t/home/.local/share/demiarch-assistant" "$t/dest/etc/demiarch" \
+    "$t/dest/var/lib/demiarch" "$t/tmp"
+  trap 'chmod -R u+rwX "$t"' EXIT
+
+  export HOME="$t/home" USER="$(id -un)" DEMIARCH_USER="$(id -un)"
+  export DEMIARCH_DESTDIR="$t/dest" TMPDIR="$t/tmp" PACMAN_STUB_DB="$t/pacman"
+  export STUB_SUDO_DIR="$t" PYTHONDONTWRITEBYTECODE=1
+  unset DEMIARCH_LOCAL_CONF DEMIARCH_APPS_LAST_FILE DEMIARCH_ASSISTANT_RECORD \
+    XDG_CONFIG_HOME SUDO_ASKPASS DEMIARCH_NO_SUDO
+  mkdir -p "$PACMAN_STUB_DB"
+  printf 'ollama\nunrelated\n' > "$PACMAN_STUB_DB/installed"
+  : > "$PACMAN_STUB_DB/log"
+  printf 'LOCAL_ASSISTANT="yes"\n' > "$DEMIARCH_DESTDIR/etc/demiarch/local.conf"
+  printf 'ollama\n' > "$DEMIARCH_DESTDIR/var/lib/demiarch/local-assistant.installed"
+  printf 'qwen3.5:4b\n' > "$HOME/.config/demiarch/local-assistant"
+  : > "$HOME/.config/systemd/user/demiarch-ollama.service"
+  : > "$HOME/.local/share/demiarch-assistant/blob"
+  : > "$t/sudo.log"
+
+  cat > "$t/bin/sudo" << 'EOF'
+#!/usr/bin/env bash
+t=${STUB_SUDO_DIR:?}
+{ printf '%s\t' "$@"; printf '\n'; } >> "$t/sudo.log"
+while [[ ${1:-} == -* ]]; do shift; done
+(( $# )) || exit 0
+chmod u+w "$t/dest/etc/demiarch" "$t/dest/etc/demiarch/local.conf"
+exec "$@"
+EOF
+  for cmd in pkill systemctl runuser; do
+    printf '#!/usr/bin/env bash\nexit 0\n' > "$t/bin/$cmd"
+    chmod +x "$t/bin/$cmd"
+  done
+  chmod +x "$t/bin/sudo"
+
+  cat > "$t/card.py" << 'EOF'
+import ast, os, shutil, subprocess, sys, types
+
+core = sys.argv[1]
+path = os.path.join(core, "desktops", "shared", "hypr", "apps-settings.py")
+with open(path, encoding="utf-8") as fh:
+    tree = ast.parse(fh.read(), path)
+wanted = {"find_demiarch", "run_apps", "on_assistant_uninstall_confirm", "run_assistant"}
+nodes = [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name in wanted]
+if {n.name for n in nodes} != wanted:
+    sys.exit("Apps card methods not found")
+
+class ImmediateThread:
+    def __init__(self, target, **kwargs):
+        self.target = target
+    def start(self):
+        self.target()
+
+ns = {"os": os, "shutil": shutil, "subprocess": subprocess,
+      "threading": types.SimpleNamespace(Thread=ImmediateThread), "TOOLBOX": core}
+exec(compile(ast.Module(body=nodes, type_ignores=[]), path, "exec"), ns)
+results = []
+original = ns["run_apps"]
+def capture(*args, **kwargs):
+    result = original(*args, **kwargs)
+    results.append(result)
+    return result
+ns["run_apps"] = capture
+
+card = type("Card", (), {n.name: ns[n.name] for n in nodes if n.name != "run_apps"})()
+card.busy = False
+card.assistant_confirm = types.SimpleNamespace(hide=lambda: None)
+card.set_controls_sensitive = lambda value: None
+card._assistant_done = lambda: None
+card.GLib = types.SimpleNamespace(idle_add=lambda fn: fn())
+os.environ["DEMIARCH_COMMAND"] = os.path.join(core, "bin", "demiarch")
+card.on_assistant_uninstall_confirm(None)
+if len(results) != 1:
+    sys.exit("Apps card did not run the uninstall")
+sys.stdout.write(results[0].stdout)
+sys.stderr.write(results[0].stderr)
+sys.exit(results[0].returncode)
+EOF
+
+  chmod a-w "$DEMIARCH_DESTDIR/etc/demiarch" "$DEMIARCH_DESTDIR/etc/demiarch/local.conf"
+  export PATH="$t/bin:$PATH"
+
+  # Without confirmation, a closed stdin must not remove anything or call sudo.
+  if timeout 30 bash "$core/bin/demiarch" apps assistant uninstall </dev/null >"$t/unconfirmed" 2>&1; then
+    cat "$t/unconfirmed"; return 1
+  fi
+  grep -q 'needs --yes' "$t/unconfirmed" || { cat "$t/unconfirmed"; return 1; }
+  [[ ! -s $t/sudo.log && -e $HOME/.local/share/demiarch-assistant/blob ]] || return 1
+
+  if [[ $mode == card ]]; then
+    timeout 30 python3 "$t/card.py" "$core" </dev/null >"$t/out" 2>&1
+  else
+    timeout 30 bash "$core/bin/demiarch" apps assistant uninstall --yes </dev/null >"$t/out" 2>&1
+  fi
+  rc=$?
+  if (( rc != 0 )); then cat "$t/out" "$t/sudo.log"; return 1; fi
+
+  if ! python3 - "$t/sudo.log" "$core/bin/demiarch" << 'EOF'
+import sys
+with open(sys.argv[1], encoding="utf-8") as fh:
+    calls = [line.rstrip("\n").split("\t")[:-1] for line in fh if line.strip()]
+runs = [c for c in calls if sys.argv[2] in c]
+if len(runs) != 1:
+    sys.exit("expected one elevated uninstall")
+if runs[0][runs[0].index(sys.argv[2]) + 1:] != ["apps", "assistant", "uninstall", "--yes"]:
+    sys.exit("elevated uninstall did not pass --yes: " + repr(runs[0]))
+EOF
+  then
+    cat "$t/out" "$t/sudo.log"; return 1
+  fi
+
+  grep -q 'Local AI assistant uninstalled' "$t/out" &&
+  [[ ! -e $HOME/.local/share/demiarch-assistant ]] &&
+  [[ ! -e $HOME/.config/demiarch/local-assistant ]] &&
+  [[ ! -e $HOME/.config/systemd/user/demiarch-ollama.service ]] &&
+  [[ ! -e $DEMIARCH_DESTDIR/var/lib/demiarch/local-assistant.installed ]] &&
+  grep -qx 'LOCAL_ASSISTANT="no"' "$DEMIARCH_DESTDIR/etc/demiarch/local.conf" &&
+  grep -qx unrelated "$PACMAN_STUB_DB/installed" &&
+  ! grep -qx ollama "$PACMAN_STUB_DB/installed"
+)
+check "Apps card uninstall passes --yes through sudo as a non-root user" sudo_uninstall card
+check "CLI uninstall passes --yes through sudo as a non-root user" sudo_uninstall cli
+
 system_reuse() {
   mkdir -p "$DEMIARCH_DESTDIR/etc/systemd/system/multi-user.target.wants"
   ln -sf /usr/lib/systemd/system/ollama.service "$DEMIARCH_DESTDIR/etc/systemd/system/multi-user.target.wants/ollama.service"

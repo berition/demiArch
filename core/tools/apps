@@ -276,6 +276,7 @@ need_app() {
 elevate() {
   local -a args=("$1" "$2")
   (( $3 )) && args+=(--dry-run)
+  (( YES )) && args+=(--yes)
   if (( $3 )); then return 0; fi
   can_write "$(local_conf)" && return 0
   sudo_run_tool apps "${args[@]}"
@@ -659,6 +660,7 @@ do_assistant() {
           local answer
           read -r -p "Uninstall the local AI assistant and remove what it installed? [y/N] " answer
           [[ ${answer,,} == y || ${answer,,} == yes ]] || { echo "Not uninstalled."; return 0; }
+          YES=1
         else
           warn "uninstall needs --yes when there is no terminal to ask on"
           return 1
