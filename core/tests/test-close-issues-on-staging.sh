@@ -26,6 +26,7 @@ case "$1 $2" in
   "pr view")
     [[ $3 == 42 ]] || exit 2
     case $json in
+      title) cat "$MOCK_DIR/title" ;;
       closingIssuesReferences)
         jq -c '{closingIssuesReferences: [.[] | {number: .}]}' "$MOCK_DIR/linked" | jq -r "$filter"
         ;;
@@ -41,9 +42,10 @@ case "$1 $2" in
 esac
 MOCK
 chmod +x "$work/bin/gh"
+unset PR_TITLE
 export MOCK_DIR=$work PATH="$work/bin:$PATH" PR_NUMBER=42 GH_REPO=example/project
 
-printf '%s\n' '{"10":"OPEN","11":"CLOSED","12":"OPEN","13":"OPEN"}' > "$work/states"
+printf '%s\n' '{"10":"OPEN","11":"CLOSED","12":"OPEN","13":"OPEN","610":"OPEN"}' > "$work/states"
 
 passed=0 failed=0
 check() {
@@ -59,6 +61,7 @@ check() {
 
 fixture() {
   printf '%s\n' "$1" > "$work/linked"
+  : > "$work/title"
   jq -n --arg b "${2:-}" '$b' > "$work/body"
   : > "$work/calls"
 }
@@ -96,7 +99,7 @@ check "dry-run makes no close calls" no_closes
 
 tick=$(printf '\140')
 fence="$tick$tick$tick"
-fixture '[10]' "Closes #10, fixes #12. Resolves #11.
+fixture '[10]' "Closes #10. fixes #12. Resolves #11.
 Part of #13. See #13. Closes other/project#13.
 <!-- Closes #13 -->
 $fence
@@ -115,6 +118,40 @@ fixture '[]' 'Closes #99. Fixes #12.'
 run
 check "an unreadable issue fails the run but other issues still close" \
   test "$rc|$(closes)" = "1|$(close_call 12)"
+
+expect_parse() {
+  local name=$1 title=$2 body=$3 expected=$4 want=''
+  fixture '[]' "$body"
+  local PR_TITLE=$title
+  export PR_TITLE
+  run
+  [[ -z $expected ]] || want=$(close_call "$expected")
+  if [[ -n $expected ]]; then
+    check "$name" test "$rc|$(closes)" = "0|$want"
+  else
+    check "$name" untouched
+  fi
+}
+untouched() { (( rc == 0 )) && no_issue_calls; }
+
+expect_parse 'description: Closes #N at line start' '' $'Summary\n\nCloses #10' 10
+expect_parse 'description: list item Fixes #N' '' '- Fixes #10' 10
+expect_parse 'title: parenthetical closes #N' 'Fix foo (closes #10)' '' 10
+expect_parse 'title: closing keyword at start' 'FIXES #10' '' 10
+expect_parse 'title: mid-line keyword is ignored' 'Fix foo and closes #10' '' ''
+expect_parse 'description: parenthetical keyword is ignored' '' 'Fix foo (closes #10)' ''
+expect_parse 'description: does not close #N' '' 'does not close #10' ''
+expect_parse "description: doesn't fix #N" '' "doesn't fix #10" ''
+expect_parse 'description: This does not close #610' '' 'This does not close #610' ''
+expect_parse 'description: Part of #N' '' 'Part of #10' ''
+expect_parse 'negation before a sentence boundary is skipped' '' 'This change does not. Closes #10' ''
+expect_parse 'negation before a parenthetical title keyword is skipped' 'This does not (close #10)' '' ''
+
+fixture '[]' ''
+printf '%s\n' 'Closes #12' > "$work/title"
+run
+check "local run reads the title when PR_TITLE is unset" \
+  test "$rc|$(closes)" = "0|$(close_call 12)"
 
 echo "Passed: $passed, Failed: $failed"
 (( failed == 0 ))
