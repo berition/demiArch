@@ -593,7 +593,12 @@ class CalendarPanel:
     def show(self):
         self.win.show_all()
         if self._backdrop is None and hasattr(self.dg, "_PanelBackdrop"):
-            self._backdrop = self.dg._PanelBackdrop(self._outside_click, floating=True)
+            if isinstance(self, CalendarPanel):
+                self._backdrop = self.dg._PanelBackdrop(
+                    self._outside_click, floating=True, placer=self._placer, owner=self.win,
+                )
+            else:
+                self._backdrop = self.dg._PanelBackdrop(self._outside_click, floating=True)
         if self._backdrop is not None:
             self._backdrop.show()
 

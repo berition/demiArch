@@ -946,13 +946,17 @@ def _define_menu_backdrop(dg, Gdk, Gtk):
     class _MenuBackdrop:
         """Fullscreen transparent layer-shell click catcher to dismiss the menu on outside click."""
 
-        def __init__(self, on_click):
+        def __init__(self, on_click, monitor=None):
             self.on_click = on_click
             self.windows = []
             LayerShell = dg._layer_shell() if dg is not None else None
             display = Gdk.Display.get_default() if Gdk is not None else None
             if LayerShell is None or display is None or not LayerShell.is_supported():
                 return
+            dim_color = dg.popup_dim_color() if dg is not None and hasattr(dg, "popup_dim_color") else None
+            dim_monitor = None
+            if dim_color is not None and dim_color[3] > 0:
+                dim_monitor = monitor if monitor is not None else dg.popup_dim_monitor(display)
             for index in range(display.get_n_monitors()):
                 win = Gtk.Window()
                 win.set_app_paintable(True)
@@ -974,7 +978,10 @@ def _define_menu_backdrop(dg, Gdk, Gtk):
                 monitor = display.get_monitor(index)
                 if monitor is not None:
                     LayerShell.set_monitor(win, monitor)
-                win.add(Gtk.DrawingArea())
+                area = Gtk.DrawingArea()
+                win.add(area)
+                if dim_monitor is not None and dg.same_popup_monitor(display.get_monitor(index), dim_monitor):
+                    area.connect("draw", lambda _area, cr: dg.draw_popup_dim(cr, dim_color))
                 win.add_events(Gdk.EventMask.BUTTON_PRESS_MASK)
                 win.connect("button-press-event", self._clicked)
                 win.connect("delete-event", lambda *_: True)
@@ -1484,6 +1491,7 @@ def _define_menu_window(dg, Gdk, GLib, Gtk, Pango):
             if self._placed:
                 return
             monitor, _ = dg._monitor_for_pointer() if dg is not None else (None, 0)
+            self._dim_monitor = monitor
             geom = monitor.get_geometry() if monitor is not None else None
             geom_tuple = (geom.x, geom.y, geom.width, geom.height) if geom is not None else None
             probe = compute_placement(self.anchor, self.menu_width, 200, BAR_HEIGHT, geom_tuple)
@@ -1524,7 +1532,7 @@ def _define_menu_window(dg, Gdk, GLib, Gtk, Pango):
         def show_all(self):
             self._place()
             if self._backdrop is None:
-                self._backdrop = _MenuBackdrop(self.cancel)
+                self._backdrop = _MenuBackdrop(self.cancel, monitor=getattr(self, "_dim_monitor", None))
             self._backdrop.show()
             super().show_all()
             if self.search_entry is not None:

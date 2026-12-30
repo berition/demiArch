@@ -549,7 +549,7 @@ class RuntimePlacementTests(unittest.TestCase):
         display.get_n_monitors.return_value = 1
         gtk = mock.Mock()
         gtk.Window.side_effect = lambda: Surface()
-        gtk.DrawingArea.side_effect = lambda: None
+        gtk.DrawingArea.side_effect = lambda: Surface()
         fake_gdk = mock.Mock()
         fake_gdk.Display.get_default.return_value = display
         cfgdir = tempfile.mkdtemp(prefix="demiarch-536-backdrop-")
@@ -581,7 +581,14 @@ class RuntimePlacementTests(unittest.TestCase):
             self.assertEqual(launcher["set_namespace"], "demiarch-bar-panel-backdrop")
             self.assertEqual(launcher["set_layer"], "top")
             self.assertEqual(launcher["set_exclusive_zone"], -1)
-        self.assertNotIn("demiarch-floating-popup-backdrop", read("rules.lua"))
+        rules = read("rules.lua")
+        # The floating backdrop has a compositor fade only: no blur and no compositor dim.
+        self.assertNotIn("demiarch-floating-popup-backdrop", rules)
+        fade = rules[rules.index('name = "popup-backdrop-fade"'):]
+        fade = fade[:fade.index("})")]
+        self.assertIn('animation = "fade"', fade)
+        self.assertNotIn("blur", fade)
+        self.assertNotIn("dim_around", fade)
 
     def test_auto_hide_placement_reserves_bar_height(self):
         from unittest import mock

@@ -273,7 +273,7 @@ menu_closes_on_outside_click() {
   done
   grep -q '^MENU_BACKDROP_NAMESPACE = "demiarch-menu-backdrop"' "$hypr/demiarch_menu.py" || return 1
   grep -q 'win.connect("button-press-event", self._clicked)' "$hypr/demiarch_menu.py" || return 1
-  grep -q 'self._backdrop = _MenuBackdrop(self.cancel)' "$hypr/demiarch_menu.py" || return 1
+  grep -q 'self._backdrop = _MenuBackdrop(self.cancel, monitor=getattr(self, "_dim_monitor", None))' "$hypr/demiarch_menu.py" || return 1
   grep -q 'namespace = "^demiarch-menu-backdrop$"' "$hypr/rules.lua" || return 1
 }
 

@@ -1052,16 +1052,113 @@ def _monitor_for_pointer():
     return monitor, display.get_n_monitors()
 
 
+POPUP_DIM_DEFAULT_OPACITY = 0.20
+
+
+def popup_dim_settings():
+    """Read the dim preference once, when a popup backdrop opens."""
+    enabled, opacity = True, POPUP_DIM_DEFAULT_OPACITY
+    try:
+        with open(os.path.join(config_home(), "demiarch", "bar.json"), encoding="utf-8") as fh:
+            cfg = json.load(fh)
+    except (OSError, ValueError):
+        cfg = {}
+    if isinstance(cfg, dict):
+        if isinstance(cfg.get("popup_dim"), bool):
+            enabled = cfg["popup_dim"]
+        value = cfg.get("popup_dim_opacity", opacity)
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            value = float(value)
+            if value == value and abs(value) != float("inf"):
+                opacity = max(0.0, min(1.0, value))
+    return enabled, opacity
+
+
+def popup_dim_color():
+    """RGBA scrim derived from the current matugen surface color."""
+    enabled, opacity = popup_dim_settings()
+    if not enabled or opacity <= 0:
+        return (0.0, 0.0, 0.0, 0.0)
+    surface = palette()["surface"]
+    # Keep the theme's hue while ensuring the scrim darkens even a light surface.
+    r, g, b = (int(surface[i:i + 2], 16) / 255.0 * 0.5 for i in (1, 3, 5))
+    return (r, g, b, opacity)
+
+
+def popup_dim_monitor(display, source=None, placer=None):
+    """Choose one Gdk monitor for a popup, matching the compositor's target."""
+    count = display.get_n_monitors()
+    monitors = [display.get_monitor(i) for i in range(count)]
+    if count <= 1:
+        return monitors[0] if monitors else None
+    target = None
+    name = None
+    if placer is not None:
+        candidate = getattr(placer, "_target_monitor_name", None)
+        name = candidate if isinstance(candidate, str) and candidate else None
+    if isinstance(source, dict) and (not name or source.get("name") == name):
+        target = source
+    elif os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"):
+        listing = hyprctl_json(["monitors"])
+        if isinstance(listing, list):
+            if name:
+                target = next((m for m in listing if isinstance(m, dict) and m.get("name") == name), None)
+            if target is None:
+                cursor = getattr(placer, "_launch_cursor", None) if placer is not None else None
+                point = tuple(cursor) if isinstance(cursor, (tuple, list)) and len(cursor) == 2 else None
+                if point is None:
+                    pos = hyprctl_json(["cursorpos"])
+                    if isinstance(pos, dict) and "x" in pos and "y" in pos:
+                        point = (pos["x"], pos["y"])
+                target = pick_monitor_for_cursor(listing, point)
+    if target is not None:
+        (x, y, w, h), _ = monitor_logical_rect(target)
+        for monitor in monitors:
+            if monitor is None:
+                continue
+            g = monitor.get_geometry()
+            if (g.x, g.y) == (x, y):
+                return monitor
+        monitor = display.get_monitor_at_point(int(x + w / 2), int(y + h / 2))
+        if monitor is not None:
+            return monitor
+    monitor, _ = _monitor_for_pointer()
+    return monitor
+
+
+def same_popup_monitor(a, b):
+    if a is None or b is None:
+        return False
+    if a is b:
+        return True
+    try:
+        ga, gb = a.get_geometry(), b.get_geometry()
+        return (ga.x, ga.y, ga.width, ga.height) == (gb.x, gb.y, gb.width, gb.height)
+    except AttributeError:
+        return False
+
+
+def draw_popup_dim(cr, color):
+    # SOURCE replaces the window background, including with full transparency.
+    cr.set_operator(1)
+    cr.set_source_rgba(*color)
+    cr.paint()
+    return False
+
+
 class _PanelBackdrop:
     """Transparent layer covering the screen so a click outside the panel can close it."""
 
-    def __init__(self, on_click, floating=False):
+    def __init__(self, on_click, floating=False, source=None, placer=None, owner=None):
         self.on_click = on_click
         self.windows = []
         LayerShell = _layer_shell()
         display = Gdk.Display.get_default()
         if LayerShell is None or display is None or not LayerShell.is_supported():
             return
+        dim_color = popup_dim_color() if floating else (0.0, 0.0, 0.0, 0.0)
+        dim_monitor = (popup_dim_monitor(display, source=source, placer=placer)
+                       if floating and dim_color[3] > 0 else None)
         bar_h, show_top, show_bottom, auto_hide = bar_settings() if floating else (0, False, False, False)
         for index in range(display.get_n_monitors()):
             window = Gtk.Window()
@@ -1091,11 +1188,18 @@ class _PanelBackdrop:
             monitor = display.get_monitor(index)
             if monitor is not None:
                 LayerShell.set_monitor(window, monitor)
-            window.add(Gtk.DrawingArea())
+            area = Gtk.DrawingArea()
+            window.add(area)
+            if floating and same_popup_monitor(monitor, dim_monitor):
+                area.connect("draw", lambda _area, cr: draw_popup_dim(cr, dim_color))
             window.add_events(Gdk.EventMask.BUTTON_PRESS_MASK)
             window.connect("button-press-event", self._clicked)
             window.connect("delete-event", lambda *_: True)
             self.windows.append(window)
+        # The backdrop surfaces belong to the popup's process. The display server removes
+        # them if that process is killed; destroying the popup also removes them.
+        if floating and owner is not None:
+            owner.connect("destroy", lambda *_: self.destroy())
 
     def _clicked(self, *_):
         self.on_click()
@@ -2152,6 +2256,7 @@ class CornerPanelWindow(Gtk.Window):
                 point = (cursor["x"], cursor["y"])
             mon = pick_monitor_for_cursor(monitors, point) if isinstance(monitors, list) else None
             if mon is not None:
+                self._dim_source_monitor = mon
                 _, (_, _, ww, wh) = monitor_logical_rect(mon)
                 width = ww
                 height = wh
@@ -2380,7 +2485,14 @@ class CornerPanelWindow(Gtk.Window):
     def _show_backdrop(self):
         """Catch clicks on empty desktop, which do not move keyboard focus."""
         if self._backdrop is None:
-            self._backdrop = _PanelBackdrop(self._outside_click, floating=True)
+            if isinstance(self, CornerPanelWindow):
+                self._backdrop = _PanelBackdrop(
+                    self._outside_click, floating=True,
+                    source=getattr(self, "_dim_source_monitor", None),
+                    placer=getattr(self, "_placer", None), owner=self,
+                )
+            else:
+                self._backdrop = _PanelBackdrop(self._outside_click, floating=True)
         popup_debug_log(
             "backdrop", "show",
             app_id=self.app_id, windows=len(self._backdrop.windows),
