@@ -148,6 +148,7 @@ standalone=(
   test-advanced-disks-562
   test-simple-install-regression-562
   test-advanced-disk-ui-562
+  test-advanced-disk-exec-562
 )
 
 usage() {

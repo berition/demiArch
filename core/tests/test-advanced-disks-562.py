@@ -474,20 +474,34 @@ class AdvancedDiskTests(unittest.TestCase):
                    env_extra={"DEMIARCH_YES": "yes", "WIZ_CONFIRMED": "1",
                               "DEMIARCH_DISKS": "/dev/sda"})
 
-    def test_write_mode_and_missing_plan_are_refused_before_probing(self):
+    def test_write_mode_requires_confirmation(self):
         plan = str(self.base / "plan with spaces")
-        for args in [
-            ["--advanced"],
-            ["--advanced", "--plan", plan],
-            ["--yes", "--advanced", "--plan", plan],
-            ["--dry-run", "--plan", plan],
+        hook = {"DEMIARCH_ADVANCED_TEST": "demiarch-advanced-loop-or-mock-test",
+                "DEMIARCH_USER": "alex", "DEMIARCH_PASSWORD": "test-password",
+                "DEMIARCH_PROFILE": "minimal"}
+        result = self.run_plan(args=["--advanced", "--plan", plan], env_extra=hook)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout.splitlines()[0], "Advanced disk plan")
+        self.assertIn("the warnings were not acknowledged", result.stderr)
+        self.assertIn("Nothing on your drives was changed.", result.stderr)
+
+        for bypass_args, env in [
+            (["--advanced", "--plan", plan], dict(hook, DEMIARCH_YES="yes")),
+            (["--yes", "--advanced", "--plan", plan], hook),
         ]:
-            with self.subTest(args=args):
-                result = self.run_plan(args=args, env_extra={"DEMIARCH_YES": "yes"})
+            with self.subTest(args=bypass_args):
+                result = self.run_plan(args=bypass_args, env_extra=env)
                 self.assertNotEqual(result.returncode, 0)
-                self.assertEqual(self.commands, [])
-                if "--dry-run" not in args:
-                    self.assertIn("cannot write to disks yet", result.stderr)
+                self.assertIn("Advanced mode never skips its typed confirmation", result.stderr)
+
+        result = self.run_plan(args=["--advanced"], env_extra=hook)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("error: input ended", result.stderr)
+
+        result = self.run_plan(args=["--dry-run", "--plan", plan],
+                               env_extra={"DEMIARCH_YES": "yes"})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.commands, [])
 
 
 if __name__ == "__main__":

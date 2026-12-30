@@ -318,7 +318,14 @@ aui_skipped() {
 }
 
 adv_ui_main() {
-  local plain=$1 lib
+  local plain=$1 dry=${2-1} lib
+  AUI_DRY=$dry
+  local overview_title="Advanced disk layout (preview only)" layout_note="This is a preview. Nothing will be written to your disks."
+  if [[ -z $dry ]]; then
+    overview_title="Advanced disk layout"
+    layout_note="Nothing has been written yet. You will be asked to confirm before any disk changes."
+  fi
+  AUI_PLAN_FILE=''
   lib=${BASH_SOURCE[0]%/*}
   local -a steps=(overview mode root-region root-size home-size home-region swap-size swap-region review)
   local step=0 rc direction default valid
@@ -348,12 +355,12 @@ adv_ui_main() {
     rc=0
     case ${steps[step]} in
       overview)
-        aui_show "Advanced disk layout (preview only)" "$AUI_DISKS_TEXT" || aui_exit ;;
+        aui_show "$overview_title" "$AUI_DISKS_TEXT" || aui_exit ;;
       mode)
         default=0
         [[ $AUI_MODE != manual ]] || default=1
         aui_menu "How should demiArch use the free space?" \
-          "This is a preview. Nothing will be written to your disks." "$default" \
+          "$layout_note" "$default" \
           "Install alongside using free space" "Choose partitions manually" || rc=1
         if (( rc == 0 )); then
           if (( AUI_VALUE == 0 )); then AUI_MODE=alongside; else AUI_MODE=manual; fi
@@ -370,15 +377,31 @@ adv_ui_main() {
         if aui_build_plan; then
           bash "$lib/../install.sh" --advanced --dry-run --plan "$AUI_TMP/plan" \
             > "$AUI_TMP/review" 2> "$AUI_TMP/error" || valid=1
+          if (( ! valid )) && [[ -z $AUI_DRY ]] && grep -q '^This plan cannot be installed by the current version:' "$AUI_TMP/review"; then
+            sed -n '/^This plan cannot be installed by the current version:/,/^$/p' "$AUI_TMP/review" > "$AUI_TMP/error"
+            valid=1
+          fi
         else
           valid=1
         fi
         if (( valid )); then
           aui_show "This layout cannot be used" "$(< "$AUI_TMP/error")" || true
         elif aui_show "Review the disk plan" "$(< "$AUI_TMP/review")"; then
-          aui_menu "Review the disk plan" "This is a preview. Nothing will be written to your disks." 0 \
-            "Exit (preview only, nothing was written)" "Back to editing" || AUI_VALUE=1
-          if (( AUI_VALUE == 0 )); then aui_exit; fi
+          if [[ -n $AUI_DRY ]]; then
+            aui_menu "Review the disk plan" "This is a preview. Nothing will be written to your disks." 0 \
+              "Exit (preview only, nothing was written)" "Back to editing" || AUI_VALUE=1
+            if (( AUI_VALUE == 0 )); then aui_exit; fi
+          else
+            aui_menu "Review the disk plan" "Nothing has been written yet." 1 \
+              "Continue to confirmation" "Back to editing" || AUI_VALUE=1
+            if (( AUI_VALUE == 0 )); then
+              AUI_PLAN_FILE=$(mktemp) || adv_die "cannot create a temporary plan file"
+              cp "$AUI_TMP/plan" "$AUI_PLAN_FILE"
+              if (( ${WIZ_ACTIVE:-0} )); then wiz_leave; fi
+              trap 'rm -f -- "$AUI_PLAN_FILE"; aui_cleanup' EXIT
+              return 0
+            fi
+          fi
         fi
         step=2
         rc=1 ;;

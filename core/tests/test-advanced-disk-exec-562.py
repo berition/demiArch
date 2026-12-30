@@ -1,0 +1,440 @@
+#!/usr/bin/env python3
+# Advanced disk executor tests. Every disk is a temporary file and every disk
+# command is a test double; no real device is accessed.
+import copy
+import importlib.util
+import json
+import os
+import shutil
+import subprocess
+import sys
+import unittest
+import uuid
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+TESTS = Path(__file__).resolve().parent
+spec = importlib.util.spec_from_file_location("advanced_disks", TESTS / "test-advanced-disks-562.py")
+planner = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(planner)
+
+
+def mock_main():
+    name = Path(sys.argv[0]).name
+    args = sys.argv[1:]
+    base = Path(os.environ["ADV_TEST_DIR"])
+    root = Path(os.environ["DEMIARCH_SYSROOT"])
+    state = base / "machine.json"
+    cfg = json.loads(state.read_text())
+    helper = planner.AdvancedDiskTests()
+    helper.cfg = cfg
+
+    def save():
+        state.write_text(json.dumps(cfg))
+
+    def record(extra=None):
+        with open(base / "commands", "a") as log:
+            log.write(json.dumps([name] + args + ([extra] if extra is not None else [])) + "\n")
+
+    def find(path):
+        return next(n for n in planner.walk(cfg["lsblk"]["blockdevices"]) if n["path"] == path)
+
+    if name == "lsblk":
+        cfg["lsblk_calls"] = cfg.get("lsblk_calls", 0) + 1
+        if cfg["lsblk_calls"] == 2 and cfg.get("mutate"):
+            change = cfg["mutate"]
+            disk = find("/dev/sda")
+            table = cfg["sfdisk"]["/dev/sda"]["partitiontable"]
+            new_id = "00000000-0000-0000-0000-000000000099"
+            mounts = root / "proc/self/mountinfo"
+            if change == "mount":
+                with open(mounts, "a") as f:
+                    f.write("30 20 8:1 / /media/data rw - ext4 /dev/sda1 rw\n")
+            elif change == "mnt":
+                with open(mounts, "a") as f:
+                    f.write("30 20 0:5 / /mnt rw - tmpfs tmpfs rw\n")
+            elif change == "other-disk-mount":
+                find("/dev/sdb1")["mountpoints"] = ["/media/other"]
+            else:
+                if change == "size":
+                    disk["size"] += 1024 * 1024
+                    table["lastlba"] += 1024 * 1024 // disk["log-sec"]
+                elif change == "table":
+                    table["partitions"][0]["uuid"] = new_id
+                    find(table["partitions"][0]["node"])["partuuid"] = new_id
+                elif change == "gpt-id":
+                    table["id"] = new_id
+                    disk["ptuuid"] = new_id
+                    cfg["blkid"]["/dev/sda"]["PTUUID"] = new_id
+                with open(root / "dev/sda", "r+b") as f:
+                    f.truncate(disk["size"])
+                    helper.write_gpt(f, disk, table)
+        save()
+
+    if (name in ("lsblk", "blkid", "mdir")
+            or (name == "sfdisk" and len(args) == 2 and args[0] == "--json")):
+        original = base / "readonly"
+        exec(compile(original.read_text(), str(original), "exec"), {"__name__": "__main__"})
+        return
+
+    if name == "sfdisk" and args[:5] == ["--append", "--wipe", "never", "--wipe-partitions", "never"] \
+            and len(args) == 6:
+        script = sys.stdin.read()
+        record(script)
+        if cfg.get("fail") == "sfdisk":
+            sys.exit(1)
+        diskpath = args[-1]
+        disk = find(diskpath)
+        table = cfg["sfdisk"][diskpath]["partitiontable"]
+        for line in script.splitlines():
+            number, rest = line.split(":", 1)
+            number = int(number)
+            fields = {}
+            for field in rest.split(","):
+                k, v = field.strip().split("=", 1)
+                fields[k] = v.strip('"')
+            partpath = diskpath + ("p" if diskpath[-1].isdigit() else "") + str(number)
+            start, size = int(fields["start"]), int(fields["size"])
+            entry = {"node": partpath, "start": start, "size": size, "type": fields["type"],
+                     "uuid": str(uuid.UUID(int=100 + number))}
+            table.setdefault("partitions", []).append(entry)
+            child = copy.deepcopy(disk)
+            child.pop("children", None)
+            child.update(name=Path(partpath).name, path=partpath, kname=Path(partpath).name,
+                         type="part", size=size * disk["log-sec"],
+                         pttype=None, ptuuid=None, parttype=fields["type"].lower(),
+                         partuuid=entry["uuid"], partn=number, partlabel=fields.get("name"),
+                         start=start * disk["log-sec"] // 512,
+                         fstype=None, uuid=None, label=None, mountpoints=[])
+            child["maj:min"] = "8:%d" % (100 + number)
+            disk.setdefault("children", []).append(child)
+            (root / partpath.lstrip("/")).touch()
+            (root / "sys/class/block" / Path(partpath).name / "holders").mkdir(parents=True, exist_ok=True)
+        with open(root / diskpath.lstrip("/"), "r+b") as f:
+            helper.write_gpt(f, disk, table)
+        if cfg.get("corrupt_new"):
+            table["partitions"][-1]["start"] += 2048
+        if cfg.get("corrupt_old"):
+            table["partitions"][0]["uuid"] = str(uuid.UUID(int=999))
+        if cfg.get("extra"):
+            extra = copy.deepcopy(table["partitions"][-1])
+            extra["node"] = diskpath + "9"
+            table["partitions"].append(extra)
+        save()
+        return
+
+    record()
+    failure = cfg.get("fail")
+    if failure == name or (failure and failure == name + ":" + (args[-1] if args else "")):
+        sys.exit(1)
+    if name in ("wipefs", "mkfs.fat", "mkfs.btrfs", "mount", "umount", "btrfs", "udevadm"):
+        return
+    sys.exit(99)
+
+
+def write_commands(commands):
+    return [c for c in commands
+            if c[0] not in ("lsblk", "blkid", "mdir")
+            and not (c[0] == "sfdisk" and c[1:2] == ["--json"])]
+
+
+class AdvancedExecutorTests(unittest.TestCase):
+    def setUp(self):
+        self.d = planner.AdvancedDiskTests()
+        self.d.setUp()
+        self.addCleanup(self.d.doCleanups)
+        d = self.d
+        (d.base / "readonly").write_text(planner.MOCK)
+        mock = d.base / "executor-mock"
+        mock.write_text(
+            "#!/usr/bin/env python3\n"
+            "import importlib.util, sys\n"
+            "sys.dont_write_bytecode = True\n"
+            f"spec = importlib.util.spec_from_file_location('executor_tests', {str(Path(__file__).resolve())!r})\n"
+            "module = importlib.util.module_from_spec(spec)\n"
+            "spec.loader.exec_module(module)\n"
+            "module.mock_main()\n")
+        mock.chmod(0o755)
+        for p in d.bin.iterdir():
+            name = p.name
+            p.unlink()
+            (d.bin / name).symlink_to(mock)
+
+        self.repo = d.base / "repo"
+        (self.repo / "core").mkdir(parents=True)
+        shutil.copy2(planner.INSTALLER, self.repo / "core/install.sh")
+        shutil.copytree(planner.REPO / "core/lib", self.repo / "core/lib", symlinks=True)
+        stub = r"""install_system_after_mount() {
+  printf '%s\n' "$ROOT" "$ESP" "$BOOT_DISK" "$ESP_PART" "$ADVANCED_INSTALL" > "$ADV_TEST_DIR/system"
+  declare -F wiz_valid_timezone >/dev/null || return 88
+  if [ -f "$ADV_TEST_DIR/fail-system" ]; then return 1; fi
+  return 0
+}
+"""
+        (self.repo / "core/lib/install-system.sh").write_text(stub)
+        self.tmp = d.base / "tmp"
+        self.tmp.mkdir()
+        self.use_fixture("multi")
+
+    def use_fixture(self, name):
+        self.d.load(name)
+        if name == "multi":
+            # Keep the target and an unrelated GPT disk.
+            cfg = self.d.cfg
+            cfg["lsblk"]["blockdevices"] = [
+                n for n in cfg["lsblk"]["blockdevices"] if n["path"] != "/dev/nvme0n1"]
+            cfg["sfdisk"].pop("/dev/nvme0n1", None)
+            cfg.get("image", {}).pop("/dev/nvme0n1", None)
+            for key in list(cfg["blkid"]):
+                if key.startswith("/dev/nvme0n1"):
+                    del cfg["blkid"][key]
+
+    def run_exec(self, plan="/ /dev/sda 25GiB\n", answers=None, extra=None, args=None):
+        d = self.d
+        d.build()
+        (d.base / "machine.json").write_text(json.dumps(d.cfg))
+        (d.base / "commands").write_text("")
+        system = d.base / "system"
+        if system.exists():
+            system.unlink()
+        planfile = d.base / "plan"
+        planfile.write_text(plan)
+        env = {k: v for k, v in os.environ.items()
+               if not k.startswith("DEMIARCH_") and k not in ("WIZ_CONFIRMED", "BASH_ENV")}
+        env.update(
+            PATH=str(d.bin) + ":/usr/sbin:/usr/bin:/sbin:/bin",
+            ADV_TEST_DIR=str(d.base),
+            DEMIARCH_SYSROOT=str(d.root),
+            DEMIARCH_ADVANCED_TEST="demiarch-advanced-loop-or-mock-test",
+            DEMIARCH_ADVANCED_LOG=str(d.base / "install.log"),
+            DEMIARCH_USER="alex", DEMIARCH_PASSWORD="test-password",
+            DEMIARCH_PROFILE="minimal", TMPDIR=str(self.tmp))
+        for k, v in (extra or {}).items():
+            if v is None:
+                env.pop(k, None)
+            else:
+                env[k] = v
+        if answers is None:
+            answers = ["understood", "/dev/sda"]
+        if args is None:
+            args = ["--advanced", "--plan", str(planfile)]
+        args = [str(planfile) if a == "PLAN" else a for a in args]
+        r = subprocess.run(
+            ["bash", str(self.repo / "core/install.sh")] + args,
+            env=env, input="".join(a + "\n" for a in answers),
+            text=True, capture_output=True, timeout=60, start_new_session=True)
+        self.commands = [json.loads(x) for x in (d.base / "commands").read_text().splitlines()]
+        self.writes = write_commands(self.commands)
+        self.out = r.stdout + r.stderr
+        self.assertEqual(list(self.tmp.iterdir()), [], "temporary files left behind\n" + self.out)
+        return r
+
+    def refused(self, message, **kwargs):
+        r = self.run_exec(**kwargs)
+        self.assertNotEqual(r.returncode, 0, self.out)
+        self.assertIn(message, self.out)
+        self.assertEqual(self.writes, [], self.out)
+        self.assertFalse((self.d.base / "system").exists())
+        return r
+
+    def test_exact_command_sequence(self):
+        r = self.run_exec()
+        self.assertEqual(r.returncode, 0, self.out)
+        esp = "C12A7328-F81F-11D2-BA4B-00A0C93EC93B"
+        linux = "0FC63DAF-8483-4772-8E79-3D69D8477DE4"
+        script = (
+            f'2 : start=4196352, size=2097152, type={esp}, name="demiArch ESP"\n'
+            f'3 : start=6293504, size=52428800, type={linux}, name="demiArch root"\n')
+        opts = "noatime,compress=zstd"
+        expected = [
+            ["sfdisk", "--append", "--wipe", "never", "--wipe-partitions", "never", "/dev/sda", script],
+            ["udevadm", "settle"],
+            ["wipefs", "--all", "--force", "/dev/sda2"],
+            ["mkfs.fat", "-F", "32", "-n", "DEMIARCH", "/dev/sda2"],
+            ["wipefs", "--all", "--force", "/dev/sda3"],
+            ["mkfs.btrfs", "-f", "-L", "demiarch", "/dev/sda3"],
+            ["udevadm", "settle"],
+            ["mount", "/dev/sda3", "/mnt"],
+        ]
+        expected += [["btrfs", "subvolume", "create", "/mnt/" + s]
+                     for s in ["@", "@home", "@log", "@pkg", "@snapshots"]]
+        expected += [
+            ["umount", "/mnt"],
+            ["mount", "-o", opts + ",subvol=@", "/dev/sda3", "/mnt"],
+            ["mount", "--mkdir", "-o", opts + ",subvol=@home", "/dev/sda3", "/mnt/home"],
+            ["mount", "--mkdir", "-o", opts + ",subvol=@log", "/dev/sda3", "/mnt/var/log"],
+            ["mount", "--mkdir", "-o", opts + ",subvol=@pkg", "/dev/sda3", "/mnt/var/cache/pacman/pkg"],
+            ["mount", "--mkdir", "-o", opts + ",subvol=@snapshots", "/dev/sda3", "/mnt/.snapshots"],
+            ["mount", "--mkdir", "/dev/sda2", "/mnt/boot"],
+        ]
+        self.assertEqual(self.writes, expected)
+        for c in self.commands:
+            self.assertNotIn(c[0], ["swapoff", "vgchange", "mdadm", "sgdisk", "parted"])
+            self.assertNotIn("label: gpt", " ".join(c))
+
+        append = next(i for i, c in enumerate(self.commands) if c[0:2] == ["sfdisk", "--append"])
+        lsblks = [i for i, c in enumerate(self.commands[:append]) if c[0] == "lsblk"]
+        self.assertEqual(len(lsblks), 2)
+        self.assertIn(["sfdisk", "--json", "/dev/sda"], self.commands[lsblks[1]:append])
+        first_format = next(i for i, c in enumerate(self.commands) if c[0] == "wipefs")
+        self.assertIn(["sfdisk", "--json", "/dev/sda"], self.commands[append + 1:first_format])
+
+        table = json.loads((self.d.base / "machine.json").read_text())["sfdisk"]
+        self.assertEqual(table["/dev/sda"]["partitiontable"]["partitions"][0],
+                         self.d.table("/dev/sda")["partitions"][0])
+        self.assertEqual(table["/dev/sdb"], self.d.cfg["sfdisk"]["/dev/sdb"])
+        self.assertEqual((self.d.base / "system").read_text().splitlines(),
+                         ["/dev/sda3", "/dev/sda2", "/dev/sda", "2", "1"])
+
+    def test_interactive_choices_reach_executor(self):
+        self.use_fixture("single")
+        r = self.run_exec(args=["--advanced", "--plain"],
+                          answers=["", "", "25GiB", "", "", "1", "understood", "/dev/sda"])
+        self.assertEqual(r.returncode, 0, self.out)
+        self.assertIn("Continue to confirmation", self.out)
+        self.assertTrue((self.d.base / "system").exists())
+
+    def test_snapshot_changes_abort(self):
+        messages = {
+            "table": "the disks changed since the review",
+            "gpt-id": "the disks changed since the review",
+            "mount": "is mounted at /media/data",
+            "other-disk-mount": "the disks changed since the review",
+            "size": "the disks changed since the review",
+            "mnt": "the disks changed since the review",
+        }
+        for change, message in messages.items():
+            with self.subTest(change=change):
+                self.use_fixture("multi")
+                self.d.cfg["mutate"] = change
+                r = self.refused(message)
+                self.assertIn("Nothing on your drives was changed.", r.stderr)
+
+    def test_typed_confirmation_mismatch(self):
+        for answer in ["", "yes", "/dev/sdb", "/dev/sda ", "/dev/SDA"]:
+            with self.subTest(answer=answer):
+                self.refused("so nothing was done", answers=["understood", answer])
+        self.refused("the warnings were not acknowledged", answers=["yes", "/dev/sda"])
+        self.refused("so nothing was done", answers=["understood"])
+
+    def test_confirmation_bypasses_are_refused(self):
+        cases = [
+            (["--advanced", "--yes", "--plan", "PLAN"], {}),
+            (["--advanced", "-y", "--plan", "PLAN"], {}),
+            (["--advanced", "--plan", "PLAN"], {"DEMIARCH_YES": "yes"}),
+            (["--advanced", "--plan", "PLAN"], {"WIZ_CONFIRMED": "1"}),
+        ]
+        for args, extra in cases:
+            with self.subTest(args=args, extra=extra):
+                self.refused("Advanced mode never skips its typed confirmation", args=args, extra=extra)
+
+    def test_busy_installation_mount_is_refused(self):
+        for mount in ["/mnt", "/mnt/boot"]:
+            with self.subTest(mount=mount):
+                self.d.cfg["mounts"] = [f"30 20 0:5 / {mount} rw - tmpfs tmpfs rw"]
+                self.refused(f"{mount} is already mounted")
+
+    def test_test_hook_requires_exact_marker(self):
+        for marker in [None, "", "1", "yes", "demiarch-advanced-loop-or-mock-test "]:
+            with self.subTest(marker=marker):
+                r = self.run_exec(extra={"DEMIARCH_ADVANCED_TEST": marker})
+                self.assertNotEqual(r.returncode, 0, self.out)
+                self.assertEqual(self.writes, [], self.out)
+        # A mock sysroot cannot fall back to a real system disk command.
+        real = shutil.which("wipefs", path="/usr/sbin:/usr/bin:/sbin:/bin")
+        if real:
+            target = self.d.bin / "wipefs"
+            target.unlink()
+            target.symlink_to(real)
+            self.refused("requires a test double for wipefs")
+
+    def test_environment_dry_run_never_writes(self):
+        r = self.run_exec(extra={"DEMIARCH_DRY_RUN": "1"})
+        self.assertEqual(r.returncode, 0, self.out)
+        self.assertIn("Dry run: nothing was changed.", r.stdout)
+        self.assertEqual(self.writes, [])
+
+    def test_unsupported_layouts_are_refused_during_planning(self):
+        cases = [
+            ("multi", "/ /dev/sda 25GiB\n/home /dev/sda 2GiB\n",
+             "installing a separate /home partition is not available yet"),
+            ("multi", "/ /dev/sda 25GiB\nswap /dev/sda 2GiB\n",
+             "installing a separate swap partition is not available yet"),
+            ("blank", "/ /dev/sda rest\n",
+             "/dev/sda has no partition table; Advanced mode cannot install onto a blank disk yet"),
+        ]
+        for fixture, plan, message in cases:
+            with self.subTest(plan=plan, fixture=fixture):
+                self.use_fixture(fixture)
+                self.refused(message, plan=plan)
+                self.assertNotIn("Firmware boot entry:", self.out)
+                r = self.run_exec(plan=plan, args=["--advanced", "--dry-run", "--plan", "PLAN"])
+                self.assertEqual(r.returncode, 0, self.out)
+                self.assertIn("This plan cannot be installed by the current version:", r.stdout)
+                self.assertIn(message, r.stdout)
+                self.assertEqual(self.writes, [])
+        self.use_fixture("single")
+        self.run_exec(args=["--advanced", "--plain"],
+                      answers=["", "", "25GiB", "2GiB", "", "quit"])
+        self.assertIn("This layout cannot be used", self.out)
+        self.assertIn("installing a separate /home partition is not available yet", self.out)
+        self.assertNotIn("Continue to confirmation", self.out)
+        self.assertEqual(self.writes, [])
+
+    def test_post_append_mismatch_prevents_formatting(self):
+        for key in ("corrupt_new", "corrupt_old", "extra"):
+            with self.subTest(key=key):
+                self.use_fixture("multi")
+                self.d.cfg[key] = True
+                r = self.run_exec()
+                self.assertNotEqual(r.returncode, 0, self.out)
+                # The earliest detected mismatch is a safe stop; don't require a later check.
+                self.assertRegex(
+                    r.stderr,
+                    r"error: .*(sfdisk and GPT disagree|is not at its planned sectors|"
+                    r"existing partition .* changed|unexpected partition)",
+                    self.out)
+                self.assertIn("The Advanced install stopped.", r.stderr)
+                self.assertFalse([c for c in self.commands if c[0].startswith("mkfs")],
+                                 "expected the executor to stop before any mkfs\n" + self.out)
+                self.assertFalse(any(c[0] in ("wipefs", "mkfs.fat", "mkfs.btrfs", "mount")
+                                     for c in self.commands), self.out)
+
+    def test_failures_stop_and_unmount_only_own_mounts(self):
+        cases = [
+            ("sfdisk", "could not add the planned partitions", []),
+            ("mkfs.btrfs", "could not format /dev/sda3 as Btrfs", []),
+            ("btrfs", "could not create subvolume @", ["/mnt"]),
+            ("mount:/mnt/var/log", "could not mount /mnt/var/log", ["/mnt/home", "/mnt"]),
+            ("mount:/mnt/boot", "could not mount /dev/sda2 at /mnt/boot",
+             ["/mnt/.snapshots", "/mnt/var/cache/pacman/pkg", "/mnt/var/log", "/mnt/home", "/mnt"]),
+            ("system", None,
+             ["/mnt/boot", "/mnt/.snapshots", "/mnt/var/cache/pacman/pkg", "/mnt/var/log",
+              "/mnt/home", "/mnt"]),
+        ]
+        for failure, message, unmounts in cases:
+            with self.subTest(failure=failure):
+                self.use_fixture("multi")
+                if failure == "system":
+                    (self.d.base / "fail-system").touch()
+                else:
+                    self.d.cfg["fail"] = failure
+                self.d.cfg["mounts"] = ["30 20 0:5 / /media/other rw - tmpfs tmpfs rw"]
+                r = self.run_exec()
+                self.assertNotEqual(r.returncode, 0, self.out)
+                writes = self.writes
+                if message:
+                    self.assertIn(message, r.stderr)
+                    self.assertIn("The Advanced install stopped.", r.stderr)
+                    name, _, suffix = failure.partition(":")
+                    index = next(i for i, c in enumerate(writes)
+                                 if c[0] == name and (not suffix or c[-1] == suffix)) + 1
+                else:
+                    index = writes.index(["mount", "--mkdir", "/dev/sda2", "/mnt/boot"]) + 1
+                self.assertEqual(writes[index:], [["umount", "--", m] for m in unmounts], self.out)
+                if failure != "system":
+                    self.assertFalse((self.d.base / "system").exists())
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
