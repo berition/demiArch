@@ -12,3 +12,8 @@ ship and the tests honest:
   fake. See that folder's README.
 - Please do not add personal hostnames, home paths, emails, or other
   machine-identifying details.
+- Pull requests merged into staging with "Closes #N" close their issues automatically.
+  Use `Part of #N` to leave an issue open. To preview
+  what would close:
+
+      PR_NUMBER=123 .github/scripts/close-issues-on-staging.sh --dry-run
