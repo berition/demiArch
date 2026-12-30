@@ -310,6 +310,142 @@ class CalendarTests(Base):
         self.assertEqual(self.dump("en_US.UTF-8")["first_weekday"], before_us["first_weekday"])
 
 
+class BarCacheTests(Base):
+    def setUp(self):
+        super().setUp()
+        if HYPR not in sys.path:
+            sys.path.insert(0, HYPR)
+        sys.modules["clock_format"] = cf
+        self.bar = load("demiarch_bar_cache_663", os.path.join(HYPR, "demiarch-bar.py"))
+
+    def extract_handlers(self):
+        import ast
+        import types
+        from pathlib import Path
+        from unittest import mock
+
+        bar = self.bar
+        src = Path(HYPR, "demiarch-bar.py").read_text(encoding="utf-8")
+        ns = dict(vars(bar))
+        ns["GLib"] = types.SimpleNamespace(SOURCE_CONTINUE=True)
+        nodes = [n for n in ast.walk(ast.parse(src))
+                 if isinstance(n, ast.FunctionDef)
+                 and n.name in ("_on_reload_signal", "_refresh_clock")]
+        self.assertEqual(len(nodes), 2)
+        exec(compile(ast.Module(body=nodes, type_ignores=[]), "demiarch-bar.py", "exec"), ns)
+        ns["load_config"] = lambda resolve_hyprland=False: {"bar_height": 44}
+        ns["apply_reduced_effects"] = lambda cfg: cfg
+        ns["load_palette"] = lambda: {}
+        ns["load_workspace_count"] = lambda: 1
+        ns["record_last_action"] = lambda *a, **k: None
+        ns["compute_bar_visibility"] = lambda hidden, cfg: (True, True)
+
+        class Label:
+            text = ""
+
+            def get_label(self):
+                return self.text
+
+            def set_label(self, text):
+                self.text = text
+
+        date, clock = Label(), Label()
+        top = types.SimpleNamespace(_widgets={"date": date, "time": clock},
+                                    get_visible=lambda: False)
+        app = mock.MagicMock()
+        app.windows_by_monitor = types.SimpleNamespace(pairs=lambda: [(top, None)])
+        app.hidden = False
+        app._refresh_clock = types.MethodType(ns["_refresh_clock"], app)
+        app._on_reload_signal = types.MethodType(ns["_on_reload_signal"], app)
+        bar_register = src.index("unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGUSR2, self._on_reload_signal)")
+        self.assertGreater(bar_register, 0)
+        return app, date, clock
+
+    def test_bar_reads_no_files_per_tick_and_reloads_on_sigusr2(self):
+        import builtins
+        import io
+        from contextlib import ExitStack
+        from unittest import mock
+
+        os.environ["DEMIARCH_CLOCK_NOW"] = "2026-12-25T13:04:09"
+        os.environ["LC_ALL"] = "en_US.UTF-8"
+        self.write({"date_style": "locale", "hour": "12"})
+        app, date, clock = self.extract_handlers()
+
+        with mock.patch.object(cf, "load_settings", wraps=cf.load_settings) as loads, \
+             mock.patch.object(cf, "locale_formats", wraps=cf.locale_formats) as locales:
+            self.bar.reload_clock_cache()
+            self.assertEqual(loads.call_count, 1)
+            self.assertEqual(locales.call_count, 1)
+            app._refresh_clock()
+            self.assertEqual((date.text, clock.text), ("Fri, Dec 25, 2026", "1:04:09 PM"))
+
+            self.write({"date_style": "iso", "seconds": "off"})
+            with ExitStack() as stack:
+                opened = [stack.enter_context(mock.patch.object(mod, "open", wraps=mod.open))
+                          for mod in (builtins, io, os)]
+                procs = stack.enter_context(mock.patch.object(subprocess, "run",
+                                                              wraps=subprocess.run))
+                for second in range(5):
+                    os.environ["DEMIARCH_CLOCK_NOW"] = f"2026-12-25T13:04:{10 + second:02d}"
+                    app._refresh_clock()
+                    self.bar.format_date_card()
+                    self.bar.format_time_card()
+                for patch in opened:
+                    self.assertEqual(patch.call_count, 0, patch.call_args_list)
+                self.assertEqual(procs.call_count, 0)
+            self.assertEqual(loads.call_count, 1)
+            self.assertEqual(locales.call_count, 1)
+            self.assertEqual(clock.text, "1:04:14 PM")
+
+            app._on_reload_signal()
+            self.assertEqual(loads.call_count, 2)
+            self.assertEqual((date.text, clock.text), ("Fri 2026-12-25", "13:04"))
+
+            self.write({"date_style": "locale"})
+            os.environ["LC_ALL"] = "en_GB.UTF-8"
+            app._on_reload_signal()
+            self.assertEqual(loads.call_count, 3)
+            self.assertEqual(locales.call_count, 2)
+            self.assertEqual((date.text, clock.text), ("Fri 25 Dec 2026", "13:04:14"))
+            self.write({"date_style": "locale", "hour": "12"})
+            os.environ["LC_ALL"] = "en_US.UTF-8"
+            app._on_reload_signal()
+            self.assertEqual(locales.call_count, 3)
+            self.assertEqual(date.text, "Fri, Dec 25, 2026")
+
+            cf.reset_settings()
+            app._on_reload_signal()
+            self.assertEqual((date.text, clock.text), ("Friday, December 25th, 2026", "13:04:14"))
+
+    def test_default_bar_output_is_unchanged(self):
+        for day in (1, 11, 22, 25):
+            dt = datetime.datetime(2026, 2, day, 7, 4, 9)
+            self.bar.reload_clock_cache()
+            want = (f"{cf.WEEKDAYS_EN[dt.weekday()]}, February {cf.ordinal_day(day)}, 2026",
+                    "07:04:09")
+            self.assertEqual(self.bar.format_clock_cards(dt), want)
+
+    def test_preview_uses_pending_values_without_reading_the_file(self):
+        import types
+        from unittest import mock
+
+        ui = load("datetime_settings_663", os.path.join(HYPR, "datetime-settings.py"))
+        entry = lambda text: types.SimpleNamespace(get_text=lambda: text)
+        labels = [mock.Mock(), mock.Mock()]
+        page = types.SimpleNamespace(
+            state=dict(cf.DEFAULTS, hour="12"),
+            custom={"custom_date": entry("%B %Y"), "custom_time": entry("%Q")},
+            _locale=("month", True),
+            preview_date=labels[0], preview_time=labels[1],
+        )
+        os.environ["DEMIARCH_CLOCK_NOW"] = "2026-12-25T13:04:09"
+        with mock.patch.object(ui.cf, "load_settings", side_effect=AssertionError("read")):
+            ui.DateTimeSettings.update_preview(page)
+        labels[0].set_label.assert_called_once_with("December 2026")
+        labels[1].set_label.assert_called_once_with("1:04:09 PM")
+
+
 class PageTests(Base):
     def test_pages_list_date_and_time_after_bar(self):
         out = subprocess.run([sys.executable, WINDOW, "--pages"], env=self.env,

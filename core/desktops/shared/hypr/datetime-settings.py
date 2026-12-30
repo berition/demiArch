@@ -106,6 +106,7 @@ class DateTimeSettings:
             entry = Gtk.Entry()
             entry.set_placeholder_text("strftime, e.g. %a %d %b")
             entry.set_max_length(cf.MAX_CUSTOM_LENGTH)
+            entry.connect("changed", self.on_custom_changed)
             entry.connect("activate", self.on_custom, key)
             entry.connect("focus-out-event", self.on_custom_focus, key)
             crow.pack_end(entry, True, True, 0)
@@ -152,6 +153,7 @@ class DateTimeSettings:
 
     def reload(self):
         self.loading = True
+        self._locale = cf.locale_formats() if not hasattr(self, "_locale") else self._locale
         try:
             self.state = cf.load_settings()
             self.hour.set_active_id(self.state["hour"])
@@ -195,6 +197,10 @@ class DateTimeSettings:
             return
         self.apply(key, text)
 
+    def on_custom_changed(self, _entry):
+        if not self.loading:
+            self.update_preview()
+
     def on_custom_focus(self, entry, _event, key):
         if entry.get_text().strip() != self.state.get(key, ""):
             self.on_custom(entry, key)
@@ -217,7 +223,13 @@ class DateTimeSettings:
                 now = datetime.datetime.fromisoformat(override)
             except ValueError:
                 pass
-        date_text, time_text = cf.format_bar_cards(now, cf.load_settings())
+        pending = dict(self.state)
+        for key, entry in self.custom.items():
+            try:
+                pending[key] = cf.validate_custom(entry.get_text())
+            except cf.FormatError:
+                pass  # keep showing the saved value until the text is valid
+        date_text, time_text = cf.format_bar_cards(now, pending, locale=lambda: self._locale)
         self.preview_date.set_label(date_text)
         self.preview_time.set_label(time_text)
         return True

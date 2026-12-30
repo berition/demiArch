@@ -1446,11 +1446,36 @@ def _resolve_clock_now(now=None):
     return datetime.datetime.now()
 
 
+# Clock settings (#663) are read once and again only when the bar is told to reload.
+_CLOCK_CACHE = None
+
+
+def reload_clock_cache():
+    """Read clock.json and, for the Locale date style, the locale formats into the cache."""
+    global _CLOCK_CACHE
+    try:
+        import clock_format
+        settings = clock_format.load_settings()
+        locale = None
+        if settings.get("date_style") == "locale":
+            locale = clock_format.locale_formats()
+        _CLOCK_CACHE = (clock_format, settings, locale)
+    except Exception:
+        _CLOCK_CACHE = False
+    return _CLOCK_CACHE
+
+
 def _clock_cards(dt):
     """Both cards through clock_format.py (#663); None when the helper is unavailable."""
     try:
-        import clock_format
-        return clock_format.format_bar_cards(dt)
+        cache = _CLOCK_CACHE if _CLOCK_CACHE is not None else reload_clock_cache()
+        if not cache:
+            return None
+        clock_format, settings, locale = cache
+        if settings == clock_format.DEFAULTS:
+            return None  # the original formatting below keeps the default output unchanged
+        return clock_format.format_bar_cards(
+            dt, settings, locale=lambda: locale if locale is not None else ("day", False))
     except Exception:
         return None
 
@@ -1478,7 +1503,12 @@ def format_time_card(now=None):
 def format_clock_cards(now=None):
     """Return (date_text, time_text) for the split clock pill."""
     dt = _resolve_clock_now(now)
-    return (format_date_card(dt), format_time_card(dt))
+    cards = _clock_cards(dt)
+    if cards is not None:
+        return cards
+    weekday = _WEEKDAYS_EN[dt.weekday()]
+    month = _MONTHS_EN[dt.month]
+    return (f"{weekday}, {month} {ordinal_day(dt.day)}, {dt.year}", dt.strftime("%H:%M:%S"))
 
 
 # ────────────────────────────────────────── Superellipse & Hyprland Border Geometry ──
@@ -6137,6 +6167,7 @@ def run_bar_daemon():
                 self._fetch_hyprland_snapshot_bg, self._apply_hyprland_snapshot, GLib.idle_add
             )
             self._hypr_snapshot_retried = False
+            reload_clock_cache()
             self._apply_css()
             self._setup_signals()
             self._setup_monitors()
@@ -6225,6 +6256,7 @@ def run_bar_daemon():
             return GLib.SOURCE_CONTINUE
 
         def _on_reload_signal(self):
+            reload_clock_cache()
             self.cfg = apply_reduced_effects(load_config(resolve_hyprland=True))
             self.palette = load_palette()
             self.hypr.workspace_count = load_workspace_count()
