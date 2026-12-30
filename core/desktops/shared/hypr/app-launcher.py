@@ -837,6 +837,20 @@ window.demiarch-launcher {{
   font-size: 9pt;
   padding-left: 8px;
 }}
+.demiarch-launcher .demiarch-sort-button {{
+  background: transparent;
+  background-image: none;
+  border: none;
+  box-shadow: none;
+  color: {palette['muted']};
+  padding: 2px 4px;
+  margin: 0;
+  min-height: 0;
+  min-width: 0;
+}}
+.demiarch-launcher .demiarch-sort-button:hover {{
+  color: {palette['primary']};
+}}
 .demiarch-launcher scrolledwindow,
 .demiarch-launcher viewport,
 .demiarch-launcher list {{
@@ -919,6 +933,18 @@ def _import_layer_shell():
 
         return GtkLayerShell
     except (ImportError, ValueError):
+        return None
+
+
+def _import_panel_sort():
+    here = os.path.dirname(os.path.realpath(__file__))
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    try:
+        import panel_sort
+
+        return panel_sort
+    except ImportError:
         return None
 
 
@@ -1083,9 +1109,19 @@ def create_launcher_window(
             self.entry.connect("focus-out-event", self._on_entry_focus_out)
             self.search_box.pack_start(self.entry, True, True, 0)
 
+            # Sort button to the right of the search field (#603), shared with the Settings Hub.
+            self.sort_button = None
+            panel_sort = _import_panel_sort()
+            if panel_sort is not None:
+                self.sort_button = panel_sort.make_sort_button(
+                    panel_sort.PANEL_LAUNCHER, self._on_sort_changed, Gtk
+                )
+                self.search_box.pack_end(self.sort_button, False, False, 0)
+
             self.count_label = Gtk.Label(label="")
             self.count_label.get_style_context().add_class("launcher-count")
             self.search_box.pack_end(self.count_label, False, False, 0)
+
 
             # Scrollable app list
             self.scrolled = Gtk.ScrolledWindow()
@@ -1296,6 +1332,9 @@ def create_launcher_window(
             self._last_pointer_root = None
 
             self.set_anchor(new_anchor)
+            if self.sort_button is not None:
+                self.sort_button.refresh_sort()
+                self._rows_dirty = True
             if self.entry.get_text():
                 self.entry.set_text("")
                 self._rows_dirty = False
@@ -1473,10 +1512,25 @@ def create_launcher_window(
                 self.listbox.select_row(row)
             return False
 
+        def _on_sort_changed(self, _mode):
+            self._populate(self.entry.get_text())
+            self.entry.grab_focus()
+
         def _populate(self, query):
             for child in self.listbox.get_children():
                 self.listbox.remove(child)
             self.filtered_apps = rank_apps(self.all_apps, query)
+            # The sort choice orders the full list only; a typed search keeps its ranking (#603).
+            if not query.strip() and self.sort_button is not None:
+                panel_sort = _import_panel_sort()
+                if panel_sort is not None:
+                    self.filtered_apps = panel_sort.sort_items(
+                        self.filtered_apps,
+                        self.sort_button.sort_mode,
+                        panel_sort.load_usage(panel_sort.PANEL_LAUNCHER),
+                        lambda a: a.desktop_id,
+                        lambda a: a.name,
+                    )
             ordered = list(reversed(self.filtered_apps)) if self.bottom_up else self.filtered_apps
             for app in ordered:
                 row = self._make_row(app)
@@ -1533,6 +1587,9 @@ def create_launcher_window(
                 return
             app = row.app
             anchor_for_launch = self.anchor
+            panel_sort = _import_panel_sort()
+            if panel_sort is not None:
+                panel_sort.record_use(panel_sort.PANEL_LAUNCHER, app.desktop_id)
             self.dismiss()
             try:
                 self._launch_fn(app, anchor=anchor_for_launch)

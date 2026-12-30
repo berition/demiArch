@@ -755,6 +755,18 @@ def close_active_menu(menu_id=None):
         return True
 
 
+def _import_panel_sort():
+    here = os.path.dirname(os.path.realpath(__file__))
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    try:
+        import panel_sort
+
+        return panel_sort
+    except ImportError:
+        return None
+
+
 def normalize_items(raw_items):
     """Normalize menu items into a consistent list of dicts."""
     items = []
@@ -1000,6 +1012,7 @@ def _define_menu_window(dg, Gdk, GLib, Gtk, Pango):
             searchable=False,
             placeholder="Search...",
             on_finish=None,
+            menu_id=None,
         ):
             super().__init__(title=title)
             self.all_items = normalize_items(items)
@@ -1010,6 +1023,11 @@ def _define_menu_window(dg, Gdk, GLib, Gtk, Pango):
             self.bottom_up = is_bottom_up_anchor(self.anchor)
             self.menu_width = max(200, int(width))
             self.searchable = bool(searchable)
+            # Only the Settings Hub menu gets the sort button (#603).
+            self.sort_panel = None
+            if self.searchable and menu_id == "settings":
+                self.sort_panel = "settings"
+            self.sort_button = None
             self.placeholder = placeholder
             self.selected_item = None
             self.cancelled = False
@@ -1062,6 +1080,12 @@ def _define_menu_window(dg, Gdk, GLib, Gtk, Pango):
                 entry.get_style_context().add_class("demiarch-menu-search")
                 entry.connect("changed", self._on_search_changed)
                 self.search_entry = entry
+                if self.sort_panel is not None:
+                    panel_sort = _import_panel_sort()
+                    if panel_sort is not None:
+                        self.sort_button = panel_sort.make_sort_button(
+                            self.sort_panel, self._on_sort_changed, Gtk
+                        )
 
             self.scroll = Gtk.ScrolledWindow()
             self.scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
@@ -1091,14 +1115,14 @@ def _define_menu_window(dg, Gdk, GLib, Gtk, Pango):
             if self.bottom_up:
                 frame.pack_start(self.scroll, True, True, 0)
                 if self.search_entry is not None:
-                    frame.pack_start(self.search_entry, False, False, 0)
+                    frame.pack_start(self._search_row(), False, False, 0)
                 if self.header_box is not None:
                     frame.pack_start(self.header_box, False, False, 0)
             else:
                 if self.header_box is not None:
                     frame.pack_start(self.header_box, False, False, 0)
                 if self.search_entry is not None:
-                    frame.pack_start(self.search_entry, False, False, 0)
+                    frame.pack_start(self._search_row(), False, False, 0)
                 frame.pack_start(self.scroll, True, True, 0)
 
             self.connect("key-press-event", self._on_key_press)
@@ -1108,7 +1132,23 @@ def _define_menu_window(dg, Gdk, GLib, Gtk, Pango):
                 # Notifications in the same corner move clear of this menu (#384).
                 dg.track_panel_clearance(self, lambda: self.anchor)
 
-            self._populate(self.all_items)
+            if self.sort_button is not None:
+                self._on_search_changed(self.search_entry)
+            else:
+                self._populate(self.all_items)
+
+        def _search_row(self):
+            # The sort button sits to the right of the search field (#603).
+            if self.sort_button is None:
+                return self.search_entry
+            row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+            row.pack_start(self.search_entry, True, True, 0)
+            row.pack_start(self.sort_button, False, False, 0)
+            return row
+
+        def _on_sort_changed(self, _mode):
+            self._on_search_changed(self.search_entry)
+            self.search_entry.grab_focus()
 
         def _build_row(self, item):
             row = Gtk.ListBoxRow()
@@ -1353,7 +1393,20 @@ def _define_menu_window(dg, Gdk, GLib, Gtk, Pango):
                 self.close()
 
         def _on_search_changed(self, entry):
-            self._populate(filter_items(self.all_items, entry.get_text()))
+            query = entry.get_text()
+            items = self.all_items
+            # The sort choice orders the full list only; a typed search keeps the menu order (#603).
+            if self.sort_button is not None and not query.strip():
+                panel_sort = _import_panel_sort()
+                if panel_sort is not None:
+                    items = panel_sort.sort_items(
+                        items,
+                        self.sort_button.sort_mode,
+                        panel_sort.load_usage(self.sort_panel),
+                        lambda it: it["id"],
+                        lambda it: it["label"],
+                    )
+            self._populate(filter_items(items, query))
 
         def _on_key_press(self, _widget, event):
             key = event.keyval
@@ -1478,6 +1531,14 @@ def _define_menu_window(dg, Gdk, GLib, Gtk, Pango):
             GLib.idle_add(self._scroll_to_anchor_edge)
 
         def _on_destroy(self, *_):
+            if (
+                self.sort_panel is not None
+                and not self.cancelled
+                and isinstance(self.selected_item, dict)
+            ):
+                panel_sort = _import_panel_sort()
+                if panel_sort is not None:
+                    panel_sort.record_use(self.sort_panel, self.selected_item.get("id"))
             if self._backdrop is not None:
                 self._backdrop.destroy()
                 self._backdrop = None
@@ -1508,7 +1569,11 @@ def install_menu_css(force_reload=False):
                 screen, _CSS_PROVIDER, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 1
             )
     if force_reload or _CSS_PROVIDER is not None:
-        _CSS_PROVIDER.load_from_data(build_menu_css().encode("utf-8"))
+        css = build_menu_css()
+        panel_sort = _import_panel_sort()
+        if panel_sort is not None:
+            css += panel_sort.SORT_BUTTON_CSS
+        _CSS_PROVIDER.load_from_data(css.encode("utf-8"))
     return _CSS_PROVIDER
 
 
@@ -1742,6 +1807,7 @@ def cmd_daemon():
                 searchable=spec["searchable"],
                 placeholder=spec["placeholder"],
                 on_finish=_on_window_finish,
+                menu_id=spec["menu_id"],
             )
             current["win"] = win
             current["conn"] = conn
@@ -1936,6 +2002,7 @@ def cmd_run(args):
             width=spec["width"],
             searchable=spec["searchable"],
             placeholder=spec["placeholder"],
+            menu_id=spec["menu_id"],
         )
         _sig_add = None
         try:
