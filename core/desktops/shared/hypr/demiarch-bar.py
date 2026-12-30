@@ -194,6 +194,10 @@ INNER_CARD_BIG_RADIUS, INNER_CARD_GROUPED_RADIUS, INNER_CARD_WS_GROUPED_RADIUS =
 # borders-plus-plus default extra border color, 0xee000000.
 OUTER_RING_COLOR = (0.0, 0.0, 0.0, 0.933)
 ACTIVE_WORKSPACE_LIFT_PX = 4
+# Minimum height of the bar buttons and cards, written into the bar CSS (#620).
+BAR_BUTTON_MIN_HEIGHT_PX = 22
+MIN_BAR_HEIGHT = 28
+MAX_BAR_HEIGHT = 72
 DEFAULT_WORKSPACE_COUNT = 5
 MAX_TITLE_LEN = 60
 MAX_TASKBAR_TITLE_LEN = 24
@@ -529,7 +533,7 @@ def validate_config(cfg):
     """
     src = cfg if isinstance(cfg, dict) else {}
     merged = _deep_merge(DEFAULT_CONFIG, src)
-    merged["bar_height"] = max(28, min(72, int(merged.get("bar_height", BAR_HEIGHT))))
+    merged["bar_height"] = max(MIN_BAR_HEIGHT, min(MAX_BAR_HEIGHT, int(merged.get("bar_height", BAR_HEIGHT))))
     merged["visible"] = bool(merged.get("visible", True))
     merged["show_top"] = bool(merged.get("show_top", True))
     merged["show_bottom"] = bool(merged.get("show_bottom", True))
@@ -1075,7 +1079,7 @@ button.demiarch-tray-menu-item {{
   color: @text;
   padding: 4px 10px;
   margin: 0 4px;
-  min-height: 22px;
+  min-height: {BAR_BUTTON_MIN_HEIGHT_PX}px;
   min-width: 0;
   border-radius: 4px;
 }}
@@ -1122,7 +1126,7 @@ button.demiarch-tray-menu-item:disabled label {{
   color: @surface;
   padding: 0 10px;
   margin: 0;
-  min-height: 22px;
+  min-height: {BAR_BUTTON_MIN_HEIGHT_PX}px;
   min-width: 0;
 }}
 
@@ -1136,7 +1140,7 @@ button.demiarch-tray-menu-item:disabled label {{
   text-shadow: none;
   padding: 0 10px;
   margin: 0;
-  min-height: 22px;
+  min-height: {BAR_BUTTON_MIN_HEIGHT_PX}px;
   min-width: 0;
 }}
 
@@ -1184,7 +1188,7 @@ button.demiarch-tray-menu-item:disabled label {{
 .demiarch-clock-time {{
   padding: 0 10px;
   margin: 0;
-  min-height: 22px;
+  min-height: {BAR_BUTTON_MIN_HEIGHT_PX}px;
   min-width: 0;
 }}
 
@@ -1204,7 +1208,7 @@ button.demiarch-tray-menu-item:disabled label {{
 /* Bottom-left Apps button */
 .demiarch-apps-btn {{
   min-width: 51px;
-  min-height: 22px;
+  min-height: {BAR_BUTTON_MIN_HEIGHT_PX}px;
   padding: 0;
   margin: 0;
   border: none;
@@ -1239,7 +1243,7 @@ button.demiarch-tray-menu-item:disabled label {{
   color: @container;
   padding: 0 10px;
   margin: 0;
-  min-height: 22px;
+  min-height: {BAR_BUTTON_MIN_HEIGHT_PX}px;
   border-radius: {r_ws}px {r_ws}px 0 0;
 }}
 
@@ -1269,7 +1273,7 @@ button.demiarch-tray-menu-item:disabled label {{
   border-radius: {r_grp}px {r_grp}px 0 0;
   padding: 0 10px;
   margin: 0;
-  min-height: 22px;
+  min-height: {BAR_BUTTON_MIN_HEIGHT_PX}px;
 }}
 
 .demiarch-card label {{
@@ -3360,7 +3364,7 @@ def get_config_key(cfg, key):
 
 
 def collect_status():
-    cfg = load_config()
+    cfg = load_config(resolve_hyprland=True)
     pid = find_running_pid()
     hidden = os.path.exists(hidden_state_path()) or os.path.exists(hide_file_path())
     palette = load_palette()
@@ -3370,7 +3374,7 @@ def collect_status():
         "running": pid is not None,
         "pid": pid,
         "visible": (not hidden) and bool(cfg["visible"]),
-        "bar_height": cfg["bar_height"],
+        "bar_height": effective_bar_height(cfg),
         "workspace_count": load_workspace_count(),
         "auto_hide": cfg["auto_hide"],
         "spatial_taskbar_order": cfg["spatial_taskbar_order"],
@@ -3858,6 +3862,33 @@ def pill_content_margins(edge, slot, cfg):
         outer_ring=bool(cfg.get("outer_border_ring", True)),
         outer_ring_size=outer_ring_width(cfg),
     )
+
+
+def min_bar_height(position, cfg=None):
+    """Smallest height the content of the top or bottom bar can draw (#620).
+
+    Buttons and cards are at least BAR_BUTTON_MIN_HEIGHT_PX tall, and the pill content margins
+    (or the bottom-center workspace pill padding) sit above and below them. Inactive bottom
+    workspace pills also keep ACTIVE_WORKSPACE_LIFT_PX of headroom above them.
+    """
+    cfg = cfg or {}
+    if position == "bottom":
+        side = pill_content_margins("bottom", "left", cfg)
+        vertical = max(side["top"] + side["bottom"], workspace_group_padding(cfg) + 4)
+        return BAR_BUTTON_MIN_HEIGHT_PX + vertical + ACTIVE_WORKSPACE_LIFT_PX
+    side = pill_content_margins("top", "center", cfg)
+    return BAR_BUTTON_MIN_HEIGHT_PX + side["top"] + side["bottom"]
+
+
+def bar_height_floor(cfg=None):
+    """Smallest bar_height both bars can draw; one setting controls both."""
+    return max(min_bar_height("top", cfg), min_bar_height("bottom", cfg))
+
+
+def effective_bar_height(cfg):
+    """The height the bars actually draw: the configured height, raised to the content floor."""
+    cfg = cfg or {}
+    return max(int(cfg.get("bar_height", BAR_HEIGHT)), bar_height_floor(cfg))
 
 
 def apply_pill_content_margins(pill, cfg):
@@ -8439,6 +8470,15 @@ def cmd_set(args):
         print(str(exc), file=sys.stderr)
         return 2
     new_val = get_config_key(updated, args.key)
+    if str(args.key) == "bar_height":
+        # The bars cannot draw below their content floor, so raise smaller values to it.
+        floor = bar_height_floor(load_config(resolve_hyprland=True))
+        if int(new_val) < floor:
+            print(
+                f"bar_height {new_val} is below the {floor}px minimum the bars can draw; using {floor}",
+                file=sys.stderr,
+            )
+            updated["bar_height"] = new_val = floor
     if args.dry_run:
         payload = {"dry_run": True, "key": args.key, "value": new_val, "config_path": bar_config_path()}
         if args.json:

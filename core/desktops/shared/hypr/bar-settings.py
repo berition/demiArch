@@ -7,6 +7,8 @@ bar.sh so the window and the command line behave the same.
   bar-settings.py          the settings window
   bar-settings.py --dump   print the current settings as JSON (tests, no display needed)
 """
+import importlib.machinery
+import importlib.util
 import json
 import os
 import subprocess
@@ -70,6 +72,40 @@ def read_settings():
     return json.loads(command(["get", "--json"]))
 
 
+_BAR = None
+
+
+def bar_module():
+    """demiarch-bar.py, which owns the bar height floor and the config path."""
+    global _BAR
+    if _BAR is None:
+        loader = importlib.machinery.SourceFileLoader(
+            "demiarch_bar_for_settings", os.path.join(HERE, "demiarch-bar.py")
+        )
+        spec = importlib.util.spec_from_loader(loader.name, loader)
+        _BAR = importlib.util.module_from_spec(spec)
+        loader.exec_module(_BAR)
+    return _BAR
+
+
+def height_floor():
+    """Smallest bar height both bars can draw, or None when it cannot be read."""
+    try:
+        bar = bar_module()
+        return int(bar.bar_height_floor(bar.load_config(resolve_hyprland=True)))
+    except Exception:  # pylint: disable=broad-except
+        return None
+
+
+def config_stamp():
+    """Modification time and size of bar.json, or None when it does not exist."""
+    try:
+        st = os.stat(bar_module().bar_config_path())
+    except Exception:  # pylint: disable=broad-except
+        return None
+    return (st.st_mtime_ns, st.st_size)
+
+
 def write_setting(key, value):
     if key == "auto_hide":
         command(["auto-hide", "on" if value else "off"])
@@ -88,6 +124,10 @@ class BarSettings:
         self.pending_numbers = {}
         self.number_timer = None
         self.GLib = None
+        self.config_monitor = None
+        self.config_dir_monitor = None
+        self.monitor_timer = None
+        self.seen_stamp = None
         # host: an EmbeddedSettingsPage of the combined Settings window (#661).
         self.win = host if host is not None else dg.SettingsWindow(
             "Bar", 940, 640,
@@ -130,6 +170,7 @@ class BarSettings:
 
         self.win.connect("destroy", self.on_destroy)
         self.reload()
+        self.watch_config()
 
     def hint(self, text):
         label = self.Gtk.Label(label=text, xalign=0)
@@ -171,8 +212,13 @@ class BarSettings:
                     control.append(value, choice_label)
                 control.connect("changed", self.on_choice, key)
             else:
+                low = limits[0]
+                if key == "bar_height":
+                    floor = height_floor()
+                    if floor is not None:
+                        low = max(low, floor)
                 control = Gtk.SpinButton.new_with_range(
-                    limits[0], limits[1], 1 if kind == "int" else 0.5
+                    low, limits[1], 1 if kind == "int" else 0.5
                 )
                 control.set_numeric(True)
                 control.set_digits(0 if kind == "int" else 2)
@@ -187,10 +233,66 @@ class BarSettings:
             card.pack_start(row, False, False, 0)
             self.controls[key] = control
 
+    def watch_config(self):
+        """Refresh the panel when bar.json changes outside it, e.g. after bar.sh set (#620).
+
+        bar.json is replaced by a rename on every save, so the directory is watched as well as
+        the file. Changes the panel makes itself are already shown by its own reload.
+        """
+        try:
+            from gi.repository import Gio
+            if self.GLib is None:
+                from gi.repository import GLib
+                self.GLib = GLib
+            path = bar_module().bar_config_path()
+            directory = os.path.dirname(path)
+            os.makedirs(directory, exist_ok=True)
+            flags = Gio.FileMonitorFlags.WATCH_MOVES
+            self.config_monitor = Gio.File.new_for_path(path).monitor_file(flags, None)
+            self.config_monitor.connect("changed", self.on_config_changed)
+            self.config_dir_monitor = Gio.File.new_for_path(directory).monitor_directory(flags, None)
+            self.config_dir_monitor.connect("changed", self.on_config_changed, path)
+        except Exception:  # pylint: disable=broad-except
+            self.config_monitor = None
+
+    def on_config_changed(self, _monitor, gfile, other=None, _event=None, path=None):
+        if path is not None:
+            names = {os.path.basename(path)}
+            changed = {f.get_basename() for f in (gfile, other) if f is not None}
+            if not (names & changed) and not any(
+                name and name.startswith(".tmp-") for name in changed
+            ):
+                return
+        if self.monitor_timer is not None:
+            self.GLib.source_remove(self.monitor_timer)
+        self.monitor_timer = self.GLib.timeout_add(200, self.on_config_settled)
+
+    def on_config_settled(self):
+        self.monitor_timer = None
+        stamp = config_stamp()
+        if stamp == self.seen_stamp:
+            return False
+        # A spin change still waiting to be written wins; it reloads after writing.
+        if self.pending_numbers or self.number_timer is not None:
+            return False
+        self.reload()
+        return False
+
+    def refresh_height_floor(self):
+        control = self.controls.get("bar_height")
+        floor = height_floor()
+        if control is None or floor is None:
+            return
+        low = max(SPECS["bar_height"][4][0], floor)
+        if control.get_adjustment().get_lower() != low:
+            control.set_range(low, SPECS["bar_height"][4][1])
+
     def reload(self):
         self.loading = True
+        self.seen_stamp = config_stamp()
         try:
             self.state = read_settings()
+            self.refresh_height_floor()
             for key, control in self.controls.items():
                 value = self.state[key]
                 kind = SPECS[key][3]
@@ -302,6 +404,13 @@ class BarSettings:
 
     def on_destroy(self, *_args):
         self.flush_numbers(refresh=False)
+        if self.monitor_timer is not None and self.GLib is not None:
+            self.GLib.source_remove(self.monitor_timer)
+            self.monitor_timer = None
+        for monitor in (self.config_monitor, self.config_dir_monitor):
+            if monitor is not None:
+                monitor.cancel()
+        self.config_monitor = self.config_dir_monitor = None
 
     def run_and_reload(self, args, success):
         try:
