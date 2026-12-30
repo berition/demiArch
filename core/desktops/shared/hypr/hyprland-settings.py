@@ -17,6 +17,7 @@ so overrides apply cleanly on `hyprctl reload` and persist across updates.
                                            Reduced Effects / Low-Power preset (#531)
   hyprland-settings.py dump                dump full schema + current values as JSON
 """
+import fcntl
 import json
 import math
 import os
@@ -601,6 +602,246 @@ def lua_config_segments(key):
     return normalized.split(".")
 
 
+def _load_tiling_layout():
+    """Load tiling-layout.py (hyphenated name), which owns the layout option keys."""
+    import importlib.machinery
+    import importlib.util
+
+    name = "demiarch_tiling_layout"
+    if name in sys.modules:
+        return sys.modules[name]
+    loader = importlib.machinery.SourceFileLoader(name, os.path.join(HERE, "tiling-layout.py"))
+    spec = importlib.util.spec_from_loader(name, loader)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    loader.exec_module(mod)
+    return mod
+
+
+def tiling_card_keys():
+    """The 34 Hyprland keys edited by the tiling layout card (tiling-layout.py)."""
+    return _load_tiling_layout().CARD_KEYS
+
+
+TILING_CARD_MESSAGE = (
+    "is set by the tiling layout card in Settings > Windows "
+    "(or tiling-layout.py set KEY VALUE)"
+)
+
+
+def _card_text(tl, key, value):
+    """A validated JSON override value as the text tiling-layout.py stores, or None."""
+    if isinstance(value, bool):
+        text = "true" if value else "false"
+    elif isinstance(value, (list, tuple)):
+        text = ",".join(f"{float(v):g}" for v in value)
+    elif isinstance(value, float):
+        text = f"{value:g}"
+    else:
+        text = str(value)
+    try:
+        return tl.normalize(key, text)
+    except tl.Invalid:
+        return None
+
+
+def _migration_log_path(environ=None):
+    env = os.environ if environ is None else environ
+    state = env.get("XDG_STATE_HOME") or os.path.join(
+        env.get("HOME", os.path.expanduser("~")), ".local", "state")
+    return os.path.join(state, "demiarch", "tiling-layout-migration.log")
+
+
+def _log_migration(lines, environ=None, echo=False):
+    if not lines:
+        return
+    import datetime
+
+    stamp = datetime.datetime.now().astimezone().isoformat(timespec="seconds")
+    if echo:
+        for line in lines:
+            print(line)
+    try:
+        path = _migration_log_path(environ)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        if os.path.islink(path):
+            return
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write("".join(f"{stamp} {line}\n" for line in lines))
+    except OSError:
+        pass
+
+
+def _read_json_raw(environ=None):
+    """(status, data): status is missing, symlink, malformed, or ok."""
+    path = json_overrides_path(environ)
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        return "missing", None
+    if stat.S_ISLNK(st.st_mode):
+        return "symlink", None
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            raw = json.load(fh)
+    except (OSError, ValueError, UnicodeDecodeError):
+        return "malformed", None
+    if not isinstance(raw, dict):
+        return "malformed", None
+    return "ok", raw
+
+
+def _lua_has_card_keys(lua_text, keys):
+    """True when generated Lua still sets a card-owned key (nested tables, one key per line)."""
+    stack = []
+    for line in lua_text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("}"):
+            if stack:
+                stack.pop()
+            continue
+        m = re.match(r"^([A-Za-z_][A-Za-z0-9_]*) = \{$", stripped)
+        if m:
+            stack.append(m.group(1))
+            continue
+        m = re.match(r"^([A-Za-z_][A-Za-z0-9_]*) = ", stripped)
+        if m and ":".join(stack + [m.group(1)]) in keys:
+            return True
+    return False
+
+
+def migrate_tiling_layout_keys(environ=None, echo=False):
+    """Move card-owned keys from hyprland-settings.json into tiling-layout.
+
+    The card's values are applied by mode-common.lua before user-settings.lua loads the
+    generated hyprland-settings.lua, so a card key saved in the JSON used to win silently.
+    For each card key in the JSON, the JSON value (the one live before) is written into
+    tiling-layout in the card's format, then removed from the JSON. The card file is written
+    first, so an interruption leaves the JSON value in place and the next run finishes.
+    Idempotent: once no card key is left in the JSON, only a stale generated Lua file that
+    still sets a card key is written again. Never reloads Hyprland. Returns the moved keys.
+    """
+    tl = _load_tiling_layout()
+    keys = tl.CARD_KEYS
+    # tiling-layout.py resolves its file from the process environment.
+    saved_env = None
+    if environ is not None:
+        saved_env = {k: os.environ.get(k) for k in ("HOME", "XDG_CONFIG_HOME")}
+        for k in ("HOME", "XDG_CONFIG_HOME"):
+            if k in environ:
+                os.environ[k] = environ[k]
+            else:
+                os.environ.pop(k, None)
+    try:
+        return _migrate_tiling_layout_keys(tl, keys, environ, echo)
+    finally:
+        if saved_env is not None:
+            for k, v in saved_env.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+
+
+def _migrate_tiling_layout_keys(tl, keys, environ=None, echo=False):
+    status, raw = _read_json_raw(environ)
+    if status in ("symlink", "malformed"):
+        return []
+    present = [k for k in sorted(raw or {}) if k in keys]
+    lua_path = lua_overrides_path(environ)
+    if not present:
+        try:
+            if os.path.islink(lua_path) or not os.path.isfile(lua_path):
+                return []
+            with open(lua_path, "r", encoding="utf-8") as fh:
+                lua_text = fh.read()
+        except OSError:
+            return []
+        if _lua_has_card_keys(lua_text, keys):
+            clean = load_overrides(environ, migrate=False)
+            try:
+                _atomic_write(lua_path, render_lua_overrides(clean))
+            except (OSError, ValueError):
+                pass
+        return []
+
+    lock_path = os.path.join(config_dir(environ), ".tiling-layout-migration.lock")
+    try:
+        _ensure_safe_dir(config_dir(environ))
+        lock_fd = os.open(lock_path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    except (OSError, ValueError):
+        return []
+    try:
+        fcntl.flock(lock_fd, fcntl.LOCK_EX)
+        status, raw = _read_json_raw(environ)
+        if status != "ok":
+            return []
+        present = [k for k in sorted(raw) if k in keys]
+        if not present:
+            return []
+        card_path = tl.config_path()
+        if os.path.islink(card_path) or os.path.islink(os.path.dirname(card_path)):
+            return []
+        saved = tl.read_saved()
+        before_card = dict(saved)
+        lines = []
+        moved = []
+        drop = set()
+        for key in present:
+            try:
+                value = validate_value(key, raw[key])
+            except ValueError:
+                lines.append(f"tiling layout migration: kept {key} in hyprland-settings.json: "
+                             f"invalid value {raw[key]!r}")
+                continue
+            text = _card_text(tl, key, value)
+            if text is None:
+                lines.append(f"tiling layout migration: kept {key} in hyprland-settings.json: "
+                             f"value {raw[key]!r} is not valid for the tiling layout card")
+                continue
+            old = before_card.get(key)
+            if text == tl.default_of(key):
+                saved.pop(key, None)
+            else:
+                saved[key] = text
+            drop.add(key)
+            moved.append(key)
+            lines.append(
+                f"tiling layout migration: moved {key} from hyprland-settings.json to tiling-layout: "
+                f"tiling-layout {old if old is not None else '(unset)'} -> {text} "
+                f"(hyprland-settings.json value {json.dumps(raw[key])})"
+            )
+        kept = raw
+        try:
+            if saved != before_card:
+                tl.write_saved(saved)
+            if drop:
+                kept = {k: v for k, v in raw.items() if k not in drop}
+                _atomic_write(json_overrides_path(environ),
+                              json.dumps(kept, indent=2, sort_keys=True) + "\n")
+            clean = {}
+            for key, val in kept.items():
+                if key not in BY_KEY or key in keys:
+                    continue
+                try:
+                    clean[key] = validate_value(key, val)
+                except ValueError:
+                    continue
+            if drop:
+                _atomic_write(lua_path, render_lua_overrides(clean))
+        except (OSError, ValueError) as err:
+            lines.append(f"tiling layout migration: could not finish: {err}")
+            _log_migration(lines, environ, echo)
+            return []
+        _log_migration(lines, environ, echo)
+        return moved
+    finally:
+        try:
+            fcntl.flock(lock_fd, fcntl.LOCK_UN)
+        finally:
+            os.close(lock_fd)
+
+
 def render_lua_overrides(overrides):
     """Render a dict of validated overrides as a Hyprland 0.57.2 Lua file."""
     header = (
@@ -611,8 +852,9 @@ def render_lua_overrides(overrides):
     effective = {}
     plugin_effective = {}
     env_effective = {}
+    card_keys = tiling_card_keys()
     for key in sorted(overrides):
-        if key not in BY_KEY:
+        if key not in BY_KEY or key in card_keys:
             continue
         val = validate_value(key, overrides[key])
         if BY_KEY[key]["type"] in ("color", "gradient") and val == "":
@@ -695,9 +937,18 @@ def render_env_overrides(env_overrides):
     return "\n".join(lines) + "\n" if lines else ""
 
 
-def load_overrides(environ=None):
+def load_overrides(environ=None, migrate=True):
     path = json_overrides_path(environ)
     _check_not_symlink(path)
+    if migrate and os.path.isfile(path) and not os.path.islink(path):
+        # Cheap check first: only migrate when the file names a card-owned key.
+        try:
+            with open(path, "r", encoding="utf-8", errors="replace") as fh:
+                text = fh.read()
+        except OSError:
+            text = ""
+        if any(('"' + k + '"') in text for k in tiling_card_keys()):
+            migrate_tiling_layout_keys(environ)
     if not os.path.exists(path):
         return {}
     try:
@@ -1233,7 +1484,10 @@ def create_window(categories=None, keys=None, exclude_keys=(), host=None):
                 ]
             q = self.search_text.strip().lower()
             out = []
+            card_keys = tiling_card_keys()
             for opt in GUI_OPTIONS:
+                if opt["key"] in card_keys:
+                    continue
                 if self.modified_only and opt["key"] not in self.overrides:
                     continue
                 if q:
@@ -1697,6 +1951,10 @@ def main(argv=None):
             print(f"Lua:  {info['overrides_lua']}")
         return 0
 
+    if cmd == "migrate-tiling-layout":
+        migrate_tiling_layout_keys(echo=True)
+        return 0
+
     if cmd == "dump":
         print(json.dumps(build_dump(), indent=2))
         return 0
@@ -1723,6 +1981,9 @@ def main(argv=None):
             print("hyprland-settings: usage: set KEY VALUE [--dry-run]", file=sys.stderr)
             return 1
         key, raw_val = pos
+        if key.replace(".", ":") in tiling_card_keys():
+            print(f"hyprland-settings: {key} {TILING_CARD_MESSAGE}", file=sys.stderr)
+            return 2
         try:
             norm = validate_value(key, raw_val)
             overrides = load_overrides()
