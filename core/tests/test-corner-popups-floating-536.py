@@ -74,25 +74,17 @@ class RulesTests(unittest.TestCase):
                 return body
         self.fail(f"missing window rule {name}")
 
-    def test_each_anchor_has_float_pin_move_and_own_size(self):
+    def test_each_anchor_has_float_pin_and_own_size_without_move(self):
         for anchor in ("southeast", "southwest", "northeast", "northwest",
                        "south", "north", "east", "west"):
             body = self.rule_for(f"bar-corner-panel-{anchor}")
             self.assertIn(f"panel[.]{anchor}", body.replace("([.]southeast)?", "[.]southeast"))
-            for field in ("float = true", "pin = true", "move = {",
+            for field in ("float = true", "pin = true",
                           'size = { "window_w", "window_h" }',
                           "persistent_size = false", 'tag = "+no-place"'):
                 self.assertIn(field, body, f"{anchor}: missing {field}")
-
-    def test_corner_moves_match_anchors(self):
-        expect = {
-            "southeast": '"monitor_w-window_w-8", "monitor_h-window_h-8"',
-            "southwest": '"8", "monitor_h-window_h-8"',
-            "northeast": '"monitor_w-window_w-8", "8"',
-            "northwest": '"8", "8"',
-        }
-        for anchor, move in expect.items():
-            self.assertIn("move = { " + move + " }", self.rule_for(f"bar-corner-panel-{anchor}"))
+            # The placer owns placement; a static move lands flush with the bottom bar.
+            self.assertNotIn("move = {", body, f"{anchor}: unexpected move rule")
 
     def test_calendar_rule(self):
         body = self.rule_for("bar-calendar-popup")
@@ -954,6 +946,88 @@ class RuntimePlacementTests(unittest.TestCase):
             text2 = fh.read()
         self.assertIn("via_sentinel", text2)
         self.assertIn("[bar-click] received_click", text2)
+
+    def _settle_placer(self, client, dispatched):
+        dg = self.dg
+        monitors = [{
+            "id": 0, "name": "Virtual-1", "x": 0, "y": 0,
+            "width": 1280, "height": 800, "scale": 1.0, "transform": 0,
+            "reserved": [0, 44, 0, 44], "focused": True, "disabled": False,
+        }]
+
+        def fake_query(args):
+            if args == ["cursorpos"]:
+                return {"x": 1070, "y": 778}
+            if args == ["clients"]:
+                return [client]
+            if args == ["monitors"]:
+                return monitors
+            if args == ["getoption", "general:border_size"]:
+                return {"int": 3}
+            return None
+
+        def fake_dispatch(expr):
+            dispatched.append(expr)
+            mm = re.search(r"window\.move\(\{\s*x = (-?\d+),\s*y = (-?\d+)", expr)
+            if mm:
+                client["at"] = [int(mm.group(1)), int(mm.group(2))]
+            return True
+
+        return dg.FloatingPopupPlacer(
+            None, "southeast", "org.demiarch.panel.southeast",
+            gap=8, hypr_query=fake_query, hypr_dispatch=fake_dispatch, pid=61,
+        )
+
+    def test_settle_reapplies_after_snap_back_to_first_map_spot(self):
+        client = {
+            "address": "0xs", "pid": 61, "class": "org.demiarch.panel.southeast",
+            "mapped": True, "monitor": 0, "at": [832, 216], "size": [440, 540],
+        }
+        dispatched = []
+        placer = self._settle_placer(client, dispatched)
+        self.assertTrue(placer.place_once())
+        self.assertEqual(client["at"], [829, 205])
+        self.assertEqual(placer._pre_place_pos, (832, 216))
+        # Compositor snaps the window back to its first-map spot.
+        client["at"] = [832, 216]
+        dispatched.clear()
+        self.assertEqual(placer.settle_check(), "reapplied")
+        self.assertEqual(client["at"], [829, 205])
+        self.assertFalse(placer._user_dragged)
+        self.assertEqual(placer.settle_check(), "ok")
+
+    def test_settle_does_not_reapply_after_user_drag(self):
+        client = {
+            "address": "0xs", "pid": 61, "class": "org.demiarch.panel.southeast",
+            "mapped": True, "monitor": 0, "at": [832, 216], "size": [440, 540],
+        }
+        dispatched = []
+        placer = self._settle_placer(client, dispatched)
+        self.assertTrue(placer.place_once())
+        client["at"] = [500, 300]
+        dispatched.clear()
+        self.assertEqual(placer.settle_check(), "dragged")
+        self.assertTrue(placer._user_dragged)
+        self.assertEqual(dispatched, [])
+        client["at"] = [832, 216]
+        self.assertEqual(placer.settle_check(), "skip")
+        self.assertEqual(dispatched, [])
+
+    def test_bar_panel_debug_log_records_pid(self):
+        import subprocess
+        rt = tempfile.mkdtemp(prefix="demiarch-536-pidlog-")
+        os.chmod(rt, 0o700)
+        sh_path = os.path.join(HYPR, "bar-panel.sh")
+        subprocess.run(
+            ["bash", "-c", f'source "{sh_path}"; bar_panel_prepare sound --anchor southeast'],
+            env=dict(os.environ, XDG_RUNTIME_DIR=rt, DEMIARCH_POPUP_DEBUG="1"),
+            capture_output=True, text=True, check=False,
+        )
+        with open(os.path.join(rt, "demiarch-popup.log"), encoding="utf-8") as fh:
+            text = fh.read()
+        self.assertIn("[bar-panel.sh] toggle app=sound", text)
+        self.assertNotIn("pid=$", text)
+        self.assertRegex(text, r"pid=\d+ \[bar-panel\.sh\]")
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

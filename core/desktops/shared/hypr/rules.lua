@@ -163,8 +163,11 @@ hl.window_rule({
 -- Their class is org.demiarch.panel.<anchor>. Each opens 8px inside its corner (or centred
 -- on its edge), pinned on every workspace, at its own size: the floating desktop's
 -- "floating-size" rule would otherwise stretch it. Tagged "no-place" so windowpos.py does
--- not move it. Afterwards it is an ordinary window and can be dragged. The bare
--- org.demiarch.panel class opens in the bottom-right corner.
+-- not move it. Afterwards it is an ordinary window and can be dragged. No move rule:
+-- FloatingPopupPlacer places the popup 8px + border inside the work area, clear of the
+-- bars. A static move would put it 8px from the monitor edge, flush with the bottom bar
+-- after new_float_force_onscreen, and the first-map spot is what it was seen snapping
+-- back to. Without the placer it opens where Hyprland puts a new floating window.
 hl.window_rule({
   name = "bar-corner-panel-southeast",
   match = { class = "^org[.]demiarch[.]panel([.]southeast)?$" },
@@ -172,7 +175,6 @@ hl.window_rule({
   pin = true,
   size = { "window_w", "window_h" },
   persistent_size = false,
-  move = { "monitor_w-window_w-8", "monitor_h-window_h-8" },
   tag = "+no-place",
 })
 
@@ -183,7 +185,6 @@ hl.window_rule({
   pin = true,
   size = { "window_w", "window_h" },
   persistent_size = false,
-  move = { "8", "monitor_h-window_h-8" },
   tag = "+no-place",
 })
 
@@ -194,7 +195,6 @@ hl.window_rule({
   pin = true,
   size = { "window_w", "window_h" },
   persistent_size = false,
-  move = { "monitor_w-window_w-8", "8" },
   tag = "+no-place",
 })
 
@@ -205,7 +205,6 @@ hl.window_rule({
   pin = true,
   size = { "window_w", "window_h" },
   persistent_size = false,
-  move = { "8", "8" },
   tag = "+no-place",
 })
 
@@ -216,7 +215,6 @@ hl.window_rule({
   pin = true,
   size = { "window_w", "window_h" },
   persistent_size = false,
-  move = { "monitor_w/2-window_w/2", "monitor_h-window_h-8" },
   tag = "+no-place",
 })
 
@@ -227,7 +225,6 @@ hl.window_rule({
   pin = true,
   size = { "window_w", "window_h" },
   persistent_size = false,
-  move = { "monitor_w/2-window_w/2", "8" },
   tag = "+no-place",
 })
 
@@ -238,7 +235,6 @@ hl.window_rule({
   pin = true,
   size = { "window_w", "window_h" },
   persistent_size = false,
-  move = { "monitor_w-window_w-8", "monitor_h/2-window_h/2" },
   tag = "+no-place",
 })
 
@@ -249,7 +245,6 @@ hl.window_rule({
   pin = true,
   size = { "window_w", "window_h" },
   persistent_size = false,
-  move = { "8", "monitor_h/2-window_h/2" },
   tag = "+no-place",
 })
 

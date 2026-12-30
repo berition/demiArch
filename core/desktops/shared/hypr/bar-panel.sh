@@ -50,7 +50,7 @@ _bar_panel_debug_log() {
   fi
   local ts
   ts=$(date '+%Y-%m-%d %H:%M:%S.%3N' 2>/dev/null || date '+%Y-%m-%d %H:%M:%S')
-  printf '%s pid=%s [bar-panel.sh] %s\n' "$ts" "$" "$*" >> "$rt/demiarch-popup.log" 2>/dev/null || true
+  printf '%s pid=%s [bar-panel.sh] %s\n' "$ts" "$$" "$*" >> "$rt/demiarch-popup.log" 2>/dev/null || true
 }
 
 # If the same panel just closed from focus-out on this bar-button click, treat it as a

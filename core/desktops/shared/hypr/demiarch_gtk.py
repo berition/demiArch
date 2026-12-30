@@ -906,6 +906,8 @@ PANEL_CORNER_GAP = 8  # px between a floating corner popup and the monitor edges
 PANEL_DRAG_THRESHOLD = 12  # px drift from last placed spot counts as a user drag
 PANEL_DEFAULT_BORDER = 3
 PANEL_PLACEMENT_GUARD_SEC = 0.35
+PANEL_SETTLE_SEC = 2.0  # re-check window after the first placement (#536)
+PANEL_SETTLE_POLL_SEC = 0.15
 PANEL_FOCUS_OUT_MS = 120
 
 
@@ -1117,6 +1119,9 @@ class FloatingPopupPlacer:
         self._active = True
         self._user_dragged = False
         self._placed_once = False
+        self._pre_place_pos = None
+        self._settle_thread = None
+        self._settle_done = False
         self._last_placed_pos = None
         self._last_placed_size = None
         self._target_monitor_name = None
@@ -1433,6 +1438,7 @@ class FloatingPopupPlacer:
             self._placed_once = True
             self._last_placed_pos = (cx, cy)
             self._last_placed_size = (w, h)
+            self._start_settle_watch()
             popup_debug_log(
                 "placer", "already_at_target",
                 trigger=self._last_trigger, monitor=target_mon.get("name"),
@@ -1449,8 +1455,11 @@ class FloatingPopupPlacer:
         sel = f"window = 'address:{addr}'"
         move_ok = self._hypr_dispatch(f"hl.dsp.window.move({{ x = {tx}, y = {ty}, {sel} }})")
         self._placed_once = True
+        if self._pre_place_pos is None:
+            self._pre_place_pos = (cx, cy)
         self._last_placed_pos = (tx, ty)
         self._last_placed_size = (w, h)
+        self._start_settle_watch()
         if popup_debug_enabled():
             after_at = after_size = None
             after = find_popup_client(
@@ -1471,6 +1480,98 @@ class FloatingPopupPlacer:
                 after_at=after_at, after_size=after_size,
             )
         return True
+
+
+    def _start_settle_watch(self):
+        """For PANEL_SETTLE_SEC after the first placement, re-apply the placed spot if the
+        compositor moved the popup back without a user drag (#536)."""
+        if self._settle_thread is not None or self._settle_done or self.window is None:
+            return
+        if not self._placed_once:
+            return
+        self._settle_thread = threading.Thread(target=self._settle_watch, daemon=True)
+        self._settle_thread.start()
+
+    def _settle_watch(self):
+        deadline = time.monotonic() + PANEL_SETTLE_SEC
+        popup_debug_log("placer", "settle_start", seconds=PANEL_SETTLE_SEC,
+                        placed=self._last_placed_pos, pre_place=self._pre_place_pos)
+        while self._active and not self._user_dragged and time.monotonic() < deadline:
+            time.sleep(PANEL_SETTLE_POLL_SEC)
+            if not self._active or self._user_dragged:
+                break
+            try:
+                self.settle_check()
+            except Exception as exc:  # noqa: BLE001 - best effort
+                popup_debug_log("placer", "settle_exception", error=repr(exc))
+        self._settle_done = True
+        popup_debug_log("placer", "settle_end", active=self._active, dragged=self._user_dragged)
+
+    def settle_check(self):
+        """One settle poll. Returns 'ok', 'reapplied', 'dragged', or 'skip'."""
+        if not self._active or self._user_dragged or not self._placed_once:
+            return "skip"
+        if self._last_placed_pos is None:
+            return "skip"
+        client = find_popup_client(self._hypr_query(["clients"]), self.wm_class, pid=self._pid)
+        if client is None:
+            return "skip"
+        at = client.get("at") or [0, 0]
+        cx, cy = int(round(float(at[0]))), int(round(float(at[1])))
+        csize = client.get("size") or [0, 0]
+        w, h = int(round(float(csize[0]))), int(round(float(csize[1])))
+        lx, ly = self._last_placed_pos
+        expected = [(lx, ly)]
+        if self._last_placed_size is not None and w > 1 and h > 1:
+            lw, lh = self._last_placed_size
+            expected.append((lx - (w - lw) / 2.0, ly - (h - lh) / 2.0))
+        # Sound/Bluetooth snap back only 3px/11px, inside the 12px drag threshold, so a
+        # match with the placed spot must be near-exact before it counts as still placed.
+        if any(abs(cx - ex) <= 1 and abs(cy - ey) <= 1 for ex, ey in expected):
+            return "ok"
+        snap_spots = []
+        if self._pre_place_pos is not None:
+            snap_spots.append(tuple(self._pre_place_pos))
+        snapped = any(abs(cx - sx) <= PANEL_DRAG_THRESHOLD and abs(cy - sy) <= PANEL_DRAG_THRESHOLD
+                      for sx, sy in snap_spots)
+        # Also treat a return to the rules.lua corner (8px from the monitor edge, then
+        # pushed into the work area) as a snap-back, including the pre-growth size.
+        if not snapped:
+            monitors = self._hypr_query(["monitors"])
+            mon = None
+            if isinstance(monitors, list):
+                mon = next((m for m in monitors if isinstance(m, dict)
+                            and m.get("name") == self._target_monitor_name), None)
+            if mon is not None:
+                (mx, my, mw, mh), _ = monitor_logical_rect(mon)
+                for sw, sh in ((w, h), self._last_placed_size or (w, h)):
+                    rx = mx + mw - sw - 8
+                    ry = my + mh - sh - 8
+                    if abs(cx - rx) <= PANEL_DRAG_THRESHOLD and abs(cy - ry) <= PANEL_DRAG_THRESHOLD:
+                        snapped = True
+                        break
+                    # force-onscreen can lift a bottom-anchored popup above the bottom bar
+                    if abs(cx - rx) <= PANEL_DRAG_THRESHOLD and cy < ry and ry - cy <= 48:
+                        snapped = True
+                        break
+        if not snapped and any(abs(cx - ex) <= PANEL_DRAG_THRESHOLD and abs(cy - ey) <= PANEL_DRAG_THRESHOLD
+                               for ex, ey in expected):
+            return "ok"
+        if not snapped:
+            self._user_dragged = True
+            popup_debug_log("placer", "settle_user_dragged", at=(cx, cy), size=(w, h),
+                            placed=self._last_placed_pos)
+            return "dragged"
+        addr = str(client["address"])
+        if callable(self._on_guard):
+            self._on_guard()
+        ok = self._hypr_dispatch(
+            f"hl.dsp.window.move({{ x = {int(lx)}, y = {int(ly)}, window = 'address:{addr}' }})"
+        )
+        popup_debug_log("placer", "settle_reapply", reason="snap_back",
+                        before_at=(cx, cy), before_size=(w, h),
+                        target=(lx, ly), pre_place=self._pre_place_pos, move_ok=ok)
+        return "reapplied"
 
 
 def panel_window_class(anchor):
