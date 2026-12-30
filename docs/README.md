@@ -24,6 +24,8 @@ overview; these pages go into more detail where a guide needs it.
   profiles, and CLI reference.
 - [demiarch-bar](demiarch-bar.md) — the native GTK3 desktop bar: layout,
   settings, and CLI reference.
+- [Automatic updates](automatic-updates.md) — turn background updates on or off
+  and choose when they run.
 - [Keeping the system current](../README.md#after-install) — `demiarch update`
   and the other `demiarch` tools.
 - [If something goes wrong](../README.md#if-something-goes-wrong) — install
