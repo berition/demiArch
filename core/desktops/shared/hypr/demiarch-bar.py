@@ -199,6 +199,9 @@ MAX_TITLE_LEN = 60
 MAX_TASKBAR_TITLE_LEN = 24
 MAX_APPMENU_SLOTS = 8
 TASKBAR_IGNORE_CLASSES = frozenset({"wofi", "rofi"})
+# Floating bar popups (Sound, Bluetooth, Network, Calendar) are classed
+# org.demiarch.panel.<anchor> and stay out of the taskbar (#536).
+TASKBAR_POPUP_CLASS_PREFIX = "org.demiarch.panel"
 
 NAMESPACE_TOP = "demiarch-bar-top"
 NAMESPACE_BOTTOM = "demiarch-bar-bottom"
@@ -1724,12 +1727,26 @@ def bar_panel_is_open(layers, namespaces=BAR_PANEL_NAMESPACES):
     return bool(collect_layer_namespaces(layers) & set(namespaces))
 
 
+def bar_popup_window_is_open(clients):
+    """True when a floating bar popup window (Sound, Bluetooth, Network, Calendar) is mapped."""
+    for c in clients or ():
+        if isinstance(c, dict) and c.get("mapped", True) and is_bar_popup_class(c.get("class")):
+            return True
+    return False
+
+
 def read_bar_panel_open():
-    """Query Hyprland layers; failures count as no panel open."""
+    """Query Hyprland layers and clients; failures count as no panel open.
+
+    Bar menus, the launcher, the updater and swaync are layer surfaces. The Sound,
+    Bluetooth, Network and Calendar popups are floating windows (#536), so mapped
+    clients with their popup class count as an open panel too.
+    """
     data = hyprctl_json(["layers"], timeout=1.0)
-    if data is None:
-        return False
-    return bar_panel_is_open(data)
+    if data is not None and bar_panel_is_open(data):
+        return True
+    clients = hyprctl_json(["clients"], timeout=1.0)
+    return bar_popup_window_is_open(clients)
 
 
 class AutoHideEdge:
@@ -1823,6 +1840,12 @@ def is_window_minimized(client):
     )
 
 
+def is_bar_popup_class(cls):
+    """True for a floating bar popup class: org.demiarch.panel or org.demiarch.panel.<name>."""
+    cls = (cls or "").strip().lower()
+    return cls == TASKBAR_POPUP_CLASS_PREFIX or cls.startswith(TASKBAR_POPUP_CLASS_PREFIX + ".")
+
+
 def filter_taskbar_clients(clients, ignore_classes=TASKBAR_IGNORE_CLASSES):
     """Filter Hyprland clients -j entries down to taskbar-eligible windows."""
     result = []
@@ -1832,7 +1855,7 @@ def filter_taskbar_clients(clients, ignore_classes=TASKBAR_IGNORE_CLASSES):
         if not c.get("mapped", True):
             continue
         cls = (c.get("class") or "").strip().lower()
-        if cls in ignore_classes:
+        if cls in ignore_classes or is_bar_popup_class(cls):
             continue
         addr = c.get("address")
         if not addr:
@@ -3037,25 +3060,68 @@ def read_network_status():
     return {"text": "󰖪 Offline", "state": "disconnected", "name": ""}
 
 
+def _stop_bluetoothctl_group(proc, grace=1.0):
+    """Stop a timed-out bluetoothctl and anything it started, then reap it."""
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        try:
+            os.killpg(proc.pid, sig)
+        except (ProcessLookupError, PermissionError):
+            break
+        deadline = time.monotonic() + grace
+        while time.monotonic() < deadline:
+            proc.poll()
+            try:
+                os.killpg(proc.pid, 0)
+            except ProcessLookupError:
+                break
+            except PermissionError:
+                break
+            time.sleep(0.02)
+        else:
+            continue
+        break
+    try:
+        proc.wait(timeout=grace)
+    except subprocess.TimeoutExpired:
+        pass
+
+
+def _run_bluetoothctl(args, timeout=1.5):
+    """Run bluetoothctl in its own session with stdin closed, and kill the group on timeout."""
+    proc = subprocess.Popen(
+        ["bluetoothctl", *args],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        start_new_session=True,
+    )
+    try:
+        out, err = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        _stop_bluetoothctl_group(proc)
+        try:
+            proc.communicate(timeout=1.0)
+        except (subprocess.TimeoutExpired, OSError, ValueError):
+            pass
+        raise
+    finally:
+        for stream in (proc.stdout, proc.stderr):
+            if stream is not None:
+                try:
+                    stream.close()
+                except OSError:
+                    pass
+    return subprocess.CompletedProcess(proc.args, proc.returncode, out, err)
+
+
 def read_bluetooth_status():
     try:
-        proc = subprocess.run(
-            ["bluetoothctl", "show"],
-            capture_output=True,
-            text=True,
-            timeout=1.5,
-            check=False,
-        )
+        proc = _run_bluetoothctl(["show"])
         if proc.returncode == 0:
             if "Powered: no" in proc.stdout:
                 return {"text": "󰂲 Off", "powered": False}
-            devs = subprocess.run(
-                ["bluetoothctl", "devices", "Connected"],
-                capture_output=True,
-                text=True,
-                timeout=1.5,
-                check=False,
-            )
+            devs = _run_bluetoothctl(["devices", "Connected"])
             if devs.returncode == 0 and devs.stdout.strip():
                 first = devs.stdout.strip().splitlines()[0].split(" ", 2)
                 alias = first[2] if len(first) > 2 else "Connected"
@@ -3100,6 +3166,46 @@ def bar_pill_screen_origin(edge, monitor_geom, bar_window_height):
     if edge == "top":
         return mx, my
     return mx, my + mh - int(bar_window_height)
+
+
+def _popup_debug_log(message, **fields):
+    """Append a timestamped debug line to $XDG_RUNTIME_DIR/demiarch-popup.log when enabled."""
+    rt = os.environ.get("XDG_RUNTIME_DIR") or f"/tmp/demiarch-runtime-{os.getuid()}"
+    if os.environ.get("DEMIARCH_POPUP_DEBUG") != "1" and not os.path.exists(
+        os.path.join(rt, "demiarch-popup-debug")
+    ):
+        return
+    try:
+        now = time.time()
+        lt = time.localtime(now)
+        ms = int((now - int(now)) * 1000)
+        ts = f"{time.strftime('%Y-%m-%d %H:%M:%S', lt)}.{ms:03d}"
+        extras = " ".join(f"{k}={v!r}" for k, v in fields.items())
+        line = f"{ts} pid={os.getpid()} [bar-click] {message}"
+        if extras:
+            line += " " + extras
+        with open(os.path.join(rt, "demiarch-popup.log"), "a", encoding="utf-8") as fh:
+            fh.write(line + "\n")
+    except OSError:
+        pass
+
+
+def _spawn_bar_panel(button, cmd):
+    """Log a bar popup button click (when debug is enabled) and spawn the launcher."""
+    existing = None
+    rt = os.environ.get("XDG_RUNTIME_DIR") or f"/tmp/demiarch-runtime-{os.getuid()}"
+    if os.environ.get("DEMIARCH_POPUP_DEBUG") == "1" or os.path.exists(
+        os.path.join(rt, "demiarch-popup-debug")
+    ):
+        try:
+            with open(
+                os.path.join(rt, f"demiarch-bar-panel.{os.getuid()}"), encoding="utf-8"
+            ) as fh:
+                existing = fh.read().strip()
+        except OSError:
+            existing = None
+        _popup_debug_log("received_click", button=button, existing_pid=existing, cmd=cmd)
+    _spawn_detached(cmd)
 
 
 def _spawn_detached(cmd):
@@ -6115,6 +6221,27 @@ def run_bar_daemon():
             self._rebuild_workspaces()
             self._refresh_top_left()
             self._refresh_pill_margins()
+            # Bar windows are built once with set_size_request, so a changed bar_height has to
+            # be applied here. Lowering the minimum does not shrink a taller window, so each
+            # window is also resized to the new height.
+            bar_h = int(self.cfg.get("bar_height", BAR_HEIGHT))
+            for pair in self.windows_by_monitor.pairs():
+                for win in pair:
+                    if win is None or not hasattr(win, "set_size_request"):
+                        continue
+                    try:
+                        win.set_size_request(-1, bar_h)
+                        if hasattr(win, "resize"):
+                            width = (
+                                win.get_allocated_width()
+                                if hasattr(win, "get_allocated_width")
+                                else 1
+                            )
+                            win.resize(max(1, int(width)), bar_h)
+                        if hasattr(win, "queue_resize"):
+                            win.queue_resize()
+                    except Exception:
+                        pass
             # A rebuild deferred mid-drag would otherwise leave card widths planned for the
             # previous workspace-pill chrome.
             self._replan_taskbar_card_widths()
@@ -6295,8 +6422,9 @@ def run_bar_daemon():
             date_btn.get_style_context().add_class("demiarch-clock-date")
             date_btn.connect(
                 "clicked",
-                lambda *_: _spawn_detached(
-                    [os.path.join(config_home(), "hypr", "calendar-panel.py")]
+                lambda *_: _spawn_bar_panel(
+                    "calendar-date",
+                    [os.path.join(config_home(), "hypr", "calendar-panel.py")],
                 ),
             )
             time_btn = Gtk.Button(label=format_time_card())
@@ -6305,8 +6433,9 @@ def run_bar_daemon():
             time_btn.get_style_context().add_class("demiarch-clock-time")
             time_btn.connect(
                 "clicked",
-                lambda *_: _spawn_detached(
-                    [os.path.join(config_home(), "hypr", "calendar-panel.py")]
+                lambda *_: _spawn_bar_panel(
+                    "calendar-time",
+                    [os.path.join(config_home(), "hypr", "calendar-panel.py")],
                 ),
             )
             center_pill.inner.pack_start(date_btn, False, False, 0)
@@ -6395,8 +6524,9 @@ def run_bar_daemon():
             )
             audio_btn.connect(
                 "clicked",
-                lambda *_: _spawn_detached(
-                    [os.path.join(config_home(), "hypr", "sound.sh"), "--anchor", "southeast"]
+                lambda *_: _spawn_bar_panel(
+                    "sound",
+                    [os.path.join(config_home(), "hypr", "sound.sh"), "--anchor", "southeast"],
                 ),
             )
             audio_btn.connect("button-press-event", self._on_audio_button_press)
@@ -6412,12 +6542,13 @@ def run_bar_daemon():
             net_btn.set_tooltip_text("Click to change the network")
             net_btn.connect(
                 "clicked",
-                lambda *_: _spawn_detached(
+                lambda *_: _spawn_bar_panel(
+                    "network-manager",
                     [
                         os.path.join(config_home(), "hypr", "network-manager.sh"),
                         "--anchor",
                         "southeast",
-                    ]
+                    ],
                 ),
             )
 
@@ -6432,8 +6563,9 @@ def run_bar_daemon():
             bt_btn.set_tooltip_text("Bluetooth: click to pair or connect")
             bt_btn.connect(
                 "clicked",
-                lambda *_: _spawn_detached(
-                    [os.path.join(config_home(), "hypr", "bluetooth.sh"), "--anchor", "southeast"]
+                lambda *_: _spawn_bar_panel(
+                    "bluetooth",
+                    [os.path.join(config_home(), "hypr", "bluetooth.sh"), "--anchor", "southeast"],
                 ),
             )
 
@@ -8228,7 +8360,9 @@ def cmd_last(_args):
 
 
 def cmd_get(args):
-    cfg = load_config()
+    # Report the border size and corner rounding the bar actually draws, which follow Hyprland
+    # unless bar.json overrides them. Reading does not save, so these values are not persisted.
+    cfg = load_config(resolve_hyprland=True)
     if args.key:
         try:
             val = get_config_key(cfg, args.key)

@@ -407,9 +407,10 @@ if mode == "floating" then
   -- Xwayland apps such as Steam are untitled, so they stay where they opened.
   hl.window_rule({ name = "floating-float", match = { class = ".*" }, float = true })
   hl.window_rule({ name = "floating-center", match = { class = ".*", title = "^(.+)$" }, center = true })
+  -- demiArch's own floating windows set their size before mapping; centre that size.
   hl.window_rule({
     name = "floating-size",
-    match = { class = ".*", modal = false, xwayland = false },
+    match = { class = "negative:^(org.demiarch.float|demiarch-float)$", modal = false, xwayland = false },
     size = { "monitor_w*0.62", "monitor_h*0.68" },
     persistent_size = true,
   })
@@ -560,6 +561,8 @@ if hl.get_config("plugin.hyprbars.bar_height") ~= nil then
     hl.window_rule({ name = "floating-no-bar-pip", match = { title = "^Picture-in-Picture$" }, ["hyprbars:no_bar"] = true })
     hl.window_rule({ name = "floating-no-bar-screensaver",
       match = { class = "^(org.demiarch.screensaver|demiarch-screensaver)$" }, ["hyprbars:no_bar"] = true })
+    hl.window_rule({ name = "floating-no-bar-bar-panels",
+      match = { class = "^org[.]demiarch[.]panel([.].+)?$" }, ["hyprbars:no_bar"] = true })
   else
     -- plugin:hyprbars:enabled is a bool and Lua false is accepted, but on the live desktop the
     -- bars kept drawing (outside the border, since bar_precedence_over_border stayed at its

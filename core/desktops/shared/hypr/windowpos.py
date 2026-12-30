@@ -38,11 +38,11 @@ SAME_SPOT = 8       # windows this close to a spot count as being on it
 SKIP_CLASS = re.compile(
     r"^(xdg-desktop-portal.*|org\.freedesktop\.impl\.portal.*|hyprpolkitagent|org\.hyprland\.polkitagent|"
     r".*polkit.*|pinentry-.*|gcr-prompter|org\.demiarch\.screensaver|demiarch-screensaver|"
-    r"steam_app_.*|gamescope|Minecraft.*|minecraft-launcher|)$")
+    r"steam_app_.*|gamescope|steam_proton|Minecraft.*|minecraft-launcher|)$")
 SKIP_TITLE = re.compile(
     r"^(Open File|Open Files|Save File|Save As|Open Folder|Select a File|Choose Files|File Upload|"
     r"Open|Save|Select Folder.*|Picture-in-Picture|Picture in picture|Picture in Picture)$")
-SKIP_TAGS = {"dialog", "game", "no-place", "no-place*"}
+SKIP_TAGS = {"dialog", "game", "no-place"}
 
 
 def state_path():
@@ -55,7 +55,8 @@ def never_placed(c):
     """True for windows that are left alone for as long as they live."""
     if SKIP_CLASS.match(c.get("class") or "") or SKIP_TITLE.match(c.get("title") or ""):
         return True
-    if SKIP_TAGS & set(c.get("tags") or []):
+    # Hyprland appends "*" to tags that come from window rules.
+    if any(str(tag).rstrip("*") in SKIP_TAGS for tag in (c.get("tags") or [])):
         return True
     # Untitled windows are menus and pop-ups (Steam's drop-downs, for example). They must stay
     # where the app put them, not be moved or resized to the spot remembered for the app.

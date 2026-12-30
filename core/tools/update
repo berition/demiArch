@@ -344,6 +344,19 @@ installed_commit() {
   fi
 }
 
+# version_is_newer A B: true when version A is newer than version B. Uses pacman's vercmp,
+# or sort -V when vercmp is not available.
+version_is_newer() {
+  local a=$1 b=$2 first
+  if command -v vercmp >/dev/null; then
+    (( $(vercmp "$a" "$b" 2>/dev/null || echo 0) > 0 ))
+    return
+  fi
+  [[ $a != "$b" ]] || return 1
+  first=$(printf '%s\n%s\n' "$a" "$b" | sort -V | head -n1)
+  [[ $first == "$b" ]]
+}
+
 # installed_version: the VERSION of the installed toolbox.
 installed_version() {
   local dir
@@ -356,20 +369,28 @@ installed_version() {
 # show_build URL REF CHANNEL CHOSEN_REF: the channel, then the builds.
 #   A branch (staging):   Channel: staging
 #                         Drift: #155 > #157
-#   A release tag:        Channel: stable
+#   A release tag:        Channel: main
 #                         Version: 0.1.22 > 0.1.23
-# The channel main is shown as "stable". "?" stands for a build that cannot be told.
+#                         Version: 0.1.23 (up to date)   when both are the same
+# Channels are shown by their names, main and staging. "?" stands for a build that cannot be told.
 show_build() {
   local url=$1 ref=$2 channel=$3 chosen=$4 label note='' from to target
+  # Channels are named main and staging ("stable" is only an accepted alias for main).
   label=$channel
-  [[ $channel != main ]] || label=stable
   if [[ -n $chosen ]] && ! [[ $chosen == "$channel" && $channel != main ]]; then
     note=" (--ref $chosen is used for this run)"
   fi
   info "Channel: $label$note"
   if [[ $ref =~ ^v?[0-9]+\.[0-9]+ ]]; then
     from=$(installed_version)
-    info "Version: ${from#v} > ${ref#v}"
+    from=${from#v} to=${ref#v}
+    if [[ -n $from && $from == "$to" ]]; then
+      info "Version: $from (up to date)"
+    elif [[ -n $from && $from != unknown ]] && version_is_newer "$from" "$to"; then
+      info "Version: $from (newer than $to)"
+    else
+      info "Version: $from > $to"
+    fi
     return 0
   fi
   from=$(installed_commit || true)

@@ -2,7 +2,7 @@
 
 Native GTK3 multi-monitor settings app and command-line tool for Hyprland.
 
-Open **Displays** from the `dA` Settings Hub or the app launcher, or run
+Open **Displays** from the `dA` Settings Hub (`Super+Ctrl+Space`), or run
 `~/.config/hypr/display.sh`.
 
 ## Capabilities
