@@ -168,6 +168,18 @@ class ValidationTests(Base):
                 cf.validate_custom(text)
         self.assertEqual(cf.validate_custom("x" * 64), "x" * 64)
 
+    def test_accepts_words_containing_qt_tokens(self):
+        for text in ("%d Japan", "Summer %Y", "happy %A", "Classic %H"):
+            self.assertEqual(cf.validate_custom(text), text)
+        res = self.cli("format", "set", "custom_date", "%d Japan")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(self.cards()[0], "25 Japan")
+
+    def test_rejects_whole_qt_tokens(self):
+        for text in ("hh:mm", "AP", "yyyy", "dd.MM", "HH:mm:ss", "yyyy-MM-dd", "%H (AP)"):
+            with self.assertRaises(cf.FormatError, msg=text):
+                cf.validate_custom(text)
+
     def test_rejects_qt_tokens(self):
         for text in ("hh:mm", "HH:mm", "h:mm AP", "h:mm ap", "yyyy-MM-dd", "dddd d MMMM",
                      "mm:ss", "%H hh"):
@@ -435,14 +447,14 @@ class BarCacheTests(Base):
         labels = [mock.Mock(), mock.Mock()]
         page = types.SimpleNamespace(
             state=dict(cf.DEFAULTS, hour="12"),
-            custom={"custom_date": entry("%B %Y"), "custom_time": entry("%Q")},
+            custom={"custom_date": entry("Summer %Y"), "custom_time": entry("%Q")},
             _locale=("month", True),
             preview_date=labels[0], preview_time=labels[1],
         )
         os.environ["DEMIARCH_CLOCK_NOW"] = "2026-12-25T13:04:09"
         with mock.patch.object(ui.cf, "load_settings", side_effect=AssertionError("read")):
             ui.DateTimeSettings.update_preview(page)
-        labels[0].set_label.assert_called_once_with("December 2026")
+        labels[0].set_label.assert_called_once_with("Summer 2026")
         labels[1].set_label.assert_called_once_with("1:04:09 PM")
 
 

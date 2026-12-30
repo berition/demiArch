@@ -56,7 +56,10 @@ ALLOWED_DIRECTIVES = set("aAbBcCdDeFhHIjklmMpPrRsSuUVwWxXyYzZG%")
 ALLOWED_FLAGS = set("-_0^#")
 
 # Qt / QML date tokens that have no leading %, so strftime would print them literally.
-QT_WORDS = re.compile(r"(yyyy|yy|MMMM|MMM|dddd|ddd|HH|hh|mm|ss|zzz|AP|ap)")
+# Whole tokens only, so ordinary words such as "Summer" or "Japan" are allowed.
+QT_WORDS = re.compile(
+    r"(?<![^\W\d_])(yyyy|yy|MMMM|MMM|dddd|ddd|dd|MM|HH|hh|mm|ss|zzz|AP|ap)(?![^\W\d_])"
+)
 QT_LETTERS = re.compile(r"(?<![A-Za-z])[HhmsdM](?![A-Za-z])")
 
 
