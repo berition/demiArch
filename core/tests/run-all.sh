@@ -55,6 +55,7 @@ standalone=(
   test-desktop-context-menu-502
   test-tooltip-borders-493
   test-displays-popup-426
+  test-corner-popups-floating-536
   test-auto-hdr-602
   test-demiarch-bar-startup
   test-gtk-updater
@@ -82,6 +83,8 @@ standalone=(
   test-magic-lamp-514
   test-magic-lamp-558
   test-native-gtk-menus
+  test-numlock-589
+  test-panel-sort-603
   test-noconfirm-229
   test-notification-warning-error-417
   test-session-daemons
@@ -118,6 +121,7 @@ standalone=(
   test-bar-tooltip-stuck-592
   test-bluetooth-pair-618
   test-bluetoothctl-timeout-orphans
+  test-local-assistant-610
   test-updater-status-wording
   test-displays-width-609
   test-displays-placement-609
