@@ -199,6 +199,9 @@ MAX_TITLE_LEN = 60
 MAX_TASKBAR_TITLE_LEN = 24
 MAX_APPMENU_SLOTS = 8
 TASKBAR_IGNORE_CLASSES = frozenset({"wofi", "rofi"})
+# Floating bar popups (Sound, Bluetooth, Network, Calendar) are classed
+# org.demiarch.panel.<anchor> and stay out of the taskbar (#536).
+TASKBAR_POPUP_CLASS_PREFIX = "org.demiarch.panel"
 
 NAMESPACE_TOP = "demiarch-bar-top"
 NAMESPACE_BOTTOM = "demiarch-bar-bottom"
@@ -1724,12 +1727,26 @@ def bar_panel_is_open(layers, namespaces=BAR_PANEL_NAMESPACES):
     return bool(collect_layer_namespaces(layers) & set(namespaces))
 
 
+def bar_popup_window_is_open(clients):
+    """True when a floating bar popup window (Sound, Bluetooth, Network, Calendar) is mapped."""
+    for c in clients or ():
+        if isinstance(c, dict) and c.get("mapped", True) and is_bar_popup_class(c.get("class")):
+            return True
+    return False
+
+
 def read_bar_panel_open():
-    """Query Hyprland layers; failures count as no panel open."""
+    """Query Hyprland layers and clients; failures count as no panel open.
+
+    Bar menus, the launcher, the updater and swaync are layer surfaces. The Sound,
+    Bluetooth, Network and Calendar popups are floating windows (#536), so mapped
+    clients with their popup class count as an open panel too.
+    """
     data = hyprctl_json(["layers"], timeout=1.0)
-    if data is None:
-        return False
-    return bar_panel_is_open(data)
+    if data is not None and bar_panel_is_open(data):
+        return True
+    clients = hyprctl_json(["clients"], timeout=1.0)
+    return bar_popup_window_is_open(clients)
 
 
 class AutoHideEdge:
@@ -1823,6 +1840,12 @@ def is_window_minimized(client):
     )
 
 
+def is_bar_popup_class(cls):
+    """True for a floating bar popup class: org.demiarch.panel or org.demiarch.panel.<name>."""
+    cls = (cls or "").strip().lower()
+    return cls == TASKBAR_POPUP_CLASS_PREFIX or cls.startswith(TASKBAR_POPUP_CLASS_PREFIX + ".")
+
+
 def filter_taskbar_clients(clients, ignore_classes=TASKBAR_IGNORE_CLASSES):
     """Filter Hyprland clients -j entries down to taskbar-eligible windows."""
     result = []
@@ -1832,7 +1855,7 @@ def filter_taskbar_clients(clients, ignore_classes=TASKBAR_IGNORE_CLASSES):
         if not c.get("mapped", True):
             continue
         cls = (c.get("class") or "").strip().lower()
-        if cls in ignore_classes:
+        if cls in ignore_classes or is_bar_popup_class(cls):
             continue
         addr = c.get("address")
         if not addr:
@@ -3143,6 +3166,46 @@ def bar_pill_screen_origin(edge, monitor_geom, bar_window_height):
     if edge == "top":
         return mx, my
     return mx, my + mh - int(bar_window_height)
+
+
+def _popup_debug_log(message, **fields):
+    """Append a timestamped debug line to $XDG_RUNTIME_DIR/demiarch-popup.log when enabled."""
+    rt = os.environ.get("XDG_RUNTIME_DIR") or f"/tmp/demiarch-runtime-{os.getuid()}"
+    if os.environ.get("DEMIARCH_POPUP_DEBUG") != "1" and not os.path.exists(
+        os.path.join(rt, "demiarch-popup-debug")
+    ):
+        return
+    try:
+        now = time.time()
+        lt = time.localtime(now)
+        ms = int((now - int(now)) * 1000)
+        ts = f"{time.strftime('%Y-%m-%d %H:%M:%S', lt)}.{ms:03d}"
+        extras = " ".join(f"{k}={v!r}" for k, v in fields.items())
+        line = f"{ts} pid={os.getpid()} [bar-click] {message}"
+        if extras:
+            line += " " + extras
+        with open(os.path.join(rt, "demiarch-popup.log"), "a", encoding="utf-8") as fh:
+            fh.write(line + "\n")
+    except OSError:
+        pass
+
+
+def _spawn_bar_panel(button, cmd):
+    """Log a bar popup button click (when debug is enabled) and spawn the launcher."""
+    existing = None
+    rt = os.environ.get("XDG_RUNTIME_DIR") or f"/tmp/demiarch-runtime-{os.getuid()}"
+    if os.environ.get("DEMIARCH_POPUP_DEBUG") == "1" or os.path.exists(
+        os.path.join(rt, "demiarch-popup-debug")
+    ):
+        try:
+            with open(
+                os.path.join(rt, f"demiarch-bar-panel.{os.getuid()}"), encoding="utf-8"
+            ) as fh:
+                existing = fh.read().strip()
+        except OSError:
+            existing = None
+        _popup_debug_log("received_click", button=button, existing_pid=existing, cmd=cmd)
+    _spawn_detached(cmd)
 
 
 def _spawn_detached(cmd):
@@ -6348,8 +6411,9 @@ def run_bar_daemon():
             date_btn.get_style_context().add_class("demiarch-clock-date")
             date_btn.connect(
                 "clicked",
-                lambda *_: _spawn_detached(
-                    [os.path.join(config_home(), "hypr", "calendar-panel.py")]
+                lambda *_: _spawn_bar_panel(
+                    "calendar-date",
+                    [os.path.join(config_home(), "hypr", "calendar-panel.py")],
                 ),
             )
             time_btn = Gtk.Button(label=format_time_card())
@@ -6358,8 +6422,9 @@ def run_bar_daemon():
             time_btn.get_style_context().add_class("demiarch-clock-time")
             time_btn.connect(
                 "clicked",
-                lambda *_: _spawn_detached(
-                    [os.path.join(config_home(), "hypr", "calendar-panel.py")]
+                lambda *_: _spawn_bar_panel(
+                    "calendar-time",
+                    [os.path.join(config_home(), "hypr", "calendar-panel.py")],
                 ),
             )
             center_pill.inner.pack_start(date_btn, False, False, 0)
@@ -6448,8 +6513,9 @@ def run_bar_daemon():
             )
             audio_btn.connect(
                 "clicked",
-                lambda *_: _spawn_detached(
-                    [os.path.join(config_home(), "hypr", "sound.sh"), "--anchor", "southeast"]
+                lambda *_: _spawn_bar_panel(
+                    "sound",
+                    [os.path.join(config_home(), "hypr", "sound.sh"), "--anchor", "southeast"],
                 ),
             )
             audio_btn.connect("button-press-event", self._on_audio_button_press)
@@ -6465,12 +6531,13 @@ def run_bar_daemon():
             net_btn.set_tooltip_text("Click to change the network")
             net_btn.connect(
                 "clicked",
-                lambda *_: _spawn_detached(
+                lambda *_: _spawn_bar_panel(
+                    "network-manager",
                     [
                         os.path.join(config_home(), "hypr", "network-manager.sh"),
                         "--anchor",
                         "southeast",
-                    ]
+                    ],
                 ),
             )
 
@@ -6485,8 +6552,9 @@ def run_bar_daemon():
             bt_btn.set_tooltip_text("Bluetooth: click to pair or connect")
             bt_btn.connect(
                 "clicked",
-                lambda *_: _spawn_detached(
-                    [os.path.join(config_home(), "hypr", "bluetooth.sh"), "--anchor", "southeast"]
+                lambda *_: _spawn_bar_panel(
+                    "bluetooth",
+                    [os.path.join(config_home(), "hypr", "bluetooth.sh"), "--anchor", "southeast"],
                 ),
             )
 
