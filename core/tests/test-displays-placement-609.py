@@ -47,6 +47,56 @@ class Monitor:
         return int(self.scale) + (self.scale != int(self.scale))
 
 
+LUA_HARNESS = """
+local handlers = {}
+local active = 0
+hl = {}
+hl.on = function(name, fn)
+  assert(name == "window.open")
+  active = active + 1
+  local h = { fn = fn, active = true }
+  handlers[#handlers + 1] = h
+  return { remove = function() if h.active then h.active = false; active = active - 1 end end }
+end
+local win
+hl.dsp = { window = {
+  resize = function(a) a.kind = "resize"; return a end,
+  move = function(a) a.kind = "move"; return a end,
+} }
+hl.dispatch = function(a)
+  assert(a.window == "address:" .. win.address)
+  if a.kind == "resize" then
+    win.size = { x = a.x, y = a.y }
+    win.at = { x = -9999, y = -9999 }
+  else
+    win.at = { x = a.x, y = a.y }
+  end
+end
+@@CODE@@
+win = @@WINDOW@@
+local function fire(w)
+  for _, h in ipairs(handlers) do
+    if h.active then h.fn(w) end
+  end
+end
+-- Other windows of the same process keep their own placement.
+fire({ pid = win.pid, class = win.class, title = "Keep these display settings?",
+       initial_title = "Keep these display settings?", address = "0x2", floating = true })
+assert(active == 1)
+fire(win)
+assert(active == 0)
+print(string.format("%d %d %d %d %s", win.at.x, win.at.y, win.size.x, win.size.y, win.monitor.name))
+"""
+
+
+def hypr_monitor(name, x, y, width, height, scale=1, transform=0,
+                 reserved=(0, 44, 0, 44), focused=True):
+    # Hyprland reports reserved space as [left, top, right, bottom].
+    return dict(id=0 if name == "Virtual-1" else 1, name=name, x=x, y=y, width=width,
+                height=height, scale=scale, transform=transform, reserved=list(reserved),
+                focused=focused)
+
+
 @unittest.skipUnless(HAVE_GTK, "needs GTK3 python bindings")
 class SettingsWindowSize(unittest.TestCase):
     def setUp(self):
@@ -58,6 +108,26 @@ class SettingsWindowSize(unittest.TestCase):
         })
         self.env.start()
         self.addCleanup(self.env.stop)
+        # Existing fallback cases run without a usable hyprctl.
+        self.hypr_monitors = None
+        self.hypr_calls = []
+        real_run = subprocess.run
+
+        def run(cmd, *args, **kwargs):
+            if isinstance(cmd, (list, tuple)) and cmd and cmd[0] == "hyprctl":
+                self.hypr_calls.append(list(cmd))
+                if self.hypr_monitors is None:
+                    raise FileNotFoundError("hyprctl")
+                if list(cmd[1:]) == ["-j", "monitors"]:
+                    return subprocess.CompletedProcess(cmd, 0, json.dumps(self.hypr_monitors), "")
+                if len(cmd) == 3 and cmd[1] == "eval":
+                    return subprocess.CompletedProcess(cmd, 0, "ok", "")
+                raise AssertionError(cmd)
+            return real_run(cmd, *args, **kwargs)
+
+        patcher = mock.patch.object(subprocess, "run", side_effect=run)
+        patcher.start()
+        self.addCleanup(patcher.stop)
         self.primary = Monitor(0, 0, 1280, 800)
         # A second monitor to the right, at x=1920, scaled to 1536x864 logical pixels.
         self.second = Monitor(1920, 0, 1920, 1080, scale=1.25)
@@ -151,6 +221,110 @@ class SettingsWindowSize(unittest.TestCase):
         self.assertNotIn("map-event", source)
         self.assertNotIn("timeout_add", source)
         self.assertFalse(hasattr(dg, "place_settings_window"))
+
+    def hypr_place(self, mon, title="Displays", width=1020, height=700, header=56):
+        if not shutil.which("lua"):
+            self.skipTest("needs lua")
+        # GDK deliberately points at a different, larger monitor.
+        self.monitors = [Monitor(0, 0, 3840, 2160)]
+        others = [] if mon["name"] == "Virtual-1" else [
+            hypr_monitor("Virtual-1", 0, 0, 3840, 2160, focused=False)]
+        self.hypr_monitors = others + [mon]
+        win = self.open_window(title, width, height)
+        before = tuple(win.get_default_size())
+        self.assertFalse(any(c[1] == "eval" for c in self.hypr_calls))
+        win.realize()
+        calls = [c for c in self.hypr_calls if c[1] == "eval"]
+        self.assertEqual(len(calls), 1)
+        left, top, right, bottom = mon["reserved"]
+        window = (
+            '{ pid = %d, class = "org.demiarch.float", title = %s, initial_title = %s, '
+            'address = "0x1", floating = true, at = {x=0,y=0}, size = {x=%d,y=%d}, '
+            'monitor = { name = %s, x=%d, y=%d, size={width=%d,height=%d}, '
+            'scale=%s, transform=%d, reserved={left=%d,top=%d,right=%d,bottom=%d} } }'
+            % (os.getpid(), dg._lua_string(title), dg._lua_string(title),
+               before[0], before[1] + header, dg._lua_string(mon["name"]),
+               mon["x"], mon["y"], mon["width"], mon["height"], mon["scale"],
+               mon["transform"], left, top, right, bottom)
+        )
+        script = LUA_HARNESS.replace("@@CODE@@", calls[0][2]).replace("@@WINDOW@@", window)
+        out = subprocess.run(["lua", "-"], input=script, capture_output=True, text=True,
+                             timeout=10)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        x, y, w, h, name = out.stdout.split()
+        x, y, w, h = map(int, (x, y, w, h))
+        self.hypr_calls.clear()
+
+        mw, mh = mon["width"], mon["height"]
+        if mon["transform"] in (1, 3, 5, 7):
+            mw, mh = mh, mw
+        mw, mh = round(mw / mon["scale"]), round(mh / mon["scale"])
+        left, top, right, bottom = (max(0, v) for v in mon["reserved"])
+        self.assertEqual(name, mon["name"])
+        self.assertGreaterEqual(x, mon["x"] + left)
+        self.assertGreaterEqual(y, mon["y"] + top)
+        self.assertLessEqual(x + w, mon["x"] + mw - right)
+        self.assertLessEqual(y + h, mon["y"] + mh - bottom)
+        self.assertGreaterEqual(x, mon["x"])
+        self.assertLessEqual(x + w, mon["x"] + mw)
+        return (x, y, w, h), before
+
+    def test_hyprland_reserves_top_and_bottom_bars(self):
+        mon = hypr_monitor("Virtual-1", 0, 0, 1280, 800)
+        self.assertEqual(dg.monitor_logical_rect(mon),
+                         ((0, 0, 1280, 800), (0, 44, 1280, 712)))
+        self.assertEqual(self.hypr_place(mon), ((130, 52, 1020, 696), (1020, 696)))
+        self.assertEqual(self.hypr_place(mon, "Wallpaper Manager", 1000, 700),
+                         ((140, 52, 1000, 696), (1000, 696)))
+        # A smaller window keeps the size it had, header included, and stays centred.
+        self.assertEqual(self.hypr_place(mon, "Sound", 720, 640),
+                         ((280, 52, 720, 696), (720, 640)))
+
+    def test_hyprland_scaled_offset_monitor_ignores_gdk_pointer(self):
+        mon = hypr_monitor("HEADLESS-1", -1280, 0, 1920, 1080, scale=1.5)
+        self.assertEqual(dg.monitor_logical_rect(mon),
+                         ((-1280, 0, 1280, 720), (-1280, 44, 1280, 632)))
+        self.assertEqual(self.hypr_place(mon),
+                         ((-1150, 52, 1020, 616), (1020, 616)))
+
+    def test_hyprland_rotated_monitor(self):
+        mon = hypr_monitor("HEADLESS-1", 100, -200, 1920, 1080, scale=1.5, transform=1,
+                           reserved=(20, 44, 30, 44))
+        self.assertEqual(dg.monitor_logical_rect(mon),
+                         ((100, -200, 720, 1280), (120, -156, 670, 1192)))
+        self.assertEqual(self.hypr_place(mon),
+                         ((128, 62, 654, 756), (654, 700)))
+        for transform in (3, 5, 7):
+            mon["transform"] = transform
+            self.assertEqual(dg.monitor_logical_rect(mon)[0], (100, -200, 720, 1280))
+        mon["transform"] = 2
+        self.assertEqual(dg.monitor_logical_rect(mon)[0], (100, -200, 1280, 720))
+
+    def test_hyprland_negative_reserved_is_clamped(self):
+        mon = hypr_monitor("HEADLESS-1", -1280, 100, 1280, 800,
+                           reserved=(-10, -44, -20, 44))
+        self.assertEqual(dg.monitor_logical_rect(mon),
+                         ((-1280, 100, 1280, 800), (-1280, 100, 1280, 756)))
+        self.assertEqual(self.hypr_place(mon, "Large", 2000, 2000),
+                         ((-1272, 108, 1264, 740), (1264, 740)))
+
+    def test_hyprland_invalid_output_uses_gdk_fallback(self):
+        real = subprocess.run.side_effect
+
+        def invalid(cmd, *args, **kwargs):
+            if isinstance(cmd, (list, tuple)) and cmd and cmd[0] == "hyprctl":
+                return subprocess.CompletedProcess(cmd, 0, "not json", "")
+            return real(cmd, *args, **kwargs)
+
+        with mock.patch.object(subprocess, "run", side_effect=invalid):
+            win = self.open_window("Displays", 1400, 900)
+            self.assertEqual(tuple(win.get_default_size()), (1280, 768))
+            self.assertFalse(win._settings_placement)
+
+    def test_hyprland_is_not_queried_outside_hyprland(self):
+        os.environ.pop("HYPRLAND_INSTANCE_SIGNATURE", None)
+        self.assertEqual(self.size("Displays", 1400, 900), (1280, 768))
+        self.assertEqual(self.hypr_calls, [])
 
 
 class FloatingRules(unittest.TestCase):
