@@ -6,11 +6,14 @@ fake Hyprland event socket. Nothing touches the host session.
 
   python3 core/tests/test-wallpaper-611.py
 """
+import fcntl
 import json
 import os
 import shutil
+import signal
 import socket
 import stat
+import struct
 import subprocess
 import tempfile
 import threading
@@ -260,6 +263,123 @@ class Wallpaper611(unittest.TestCase):
         self.assertTrue(self.wait_for(lambda: watcher.poll() is not None),
                         "the watcher stops when Hyprland closes the event socket")
         self.assertEqual(self.current(), self.video)
+        self.assert_rotation_untouched()
+
+    def test_watcher_releases_lock_after_restoring(self):
+        lock = os.path.join(self.state, "wallpaper.lock")
+        marker = ("MOCK_LOG=" + self.log).encode()
+
+        def cmdline(pid):
+            try:
+                with open(f"/proc/{pid}/cmdline", "rb") as fh:
+                    return [a.decode(errors="replace") for a in fh.read().split(b"\0") if a]
+            except OSError:
+                return []
+
+        def alive(pid):
+            try:
+                with open(f"/proc/{pid}/stat") as fh:
+                    data = fh.read()
+                return data[data.rfind(")") + 2:].split()[0] != "Z"
+            except OSError:
+                return False
+
+        def owned():
+            pids = []
+            for name in os.listdir("/proc"):
+                if name.isdigit():
+                    try:
+                        with open(f"/proc/{name}/environ", "rb") as fh:
+                            if marker in fh.read().split(b"\0"):
+                                pids.append(int(name))
+                    except OSError:
+                        pass
+            return pids
+
+        def kill_owned():
+            for pid in owned():
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+
+        def lock_free():
+            with open(lock, "a") as fh:
+                try:
+                    fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    return False
+                fcntl.flock(fh, fcntl.LOCK_UN)
+                return True
+
+        def lock_holders():
+            holders = []
+            for pid in owned():
+                try:
+                    fds = os.listdir(f"/proc/{pid}/fd")
+                except OSError:
+                    continue
+                for fd in fds:
+                    try:
+                        if os.readlink(f"/proc/{pid}/fd/{fd}") == lock:
+                            holders.append((pid, fd, cmdline(pid)))
+                    except OSError:
+                        pass
+            return holders
+
+        def renderer(name, target):
+            for pid in owned():
+                args = cmdline(pid)
+                if len(args) > 1 and args[1] == os.path.join(self.bin, name) and target in args:
+                    if alive(pid):
+                        return pid
+            return None
+
+        self.addCleanup(kill_owned)
+        path = os.path.join(self.run, "hypr", self.sig, ".socket2.sock")
+        server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.addCleanup(server.close)
+        server.bind(path)
+        server.listen(2)
+        server.settimeout(10)
+
+        cases = (("theme", self.video, "mpvpaper"), ("start", self.picture, "swaybg"))
+        for command, target, name in cases:
+            with self.subTest(started_by=command, renderer=name):
+                self.set_current(target)
+                self.set_layers({"DP-1": []})
+                res = self.run_wp(command)
+                self.assertEqual(res.returncode, 0, res.stderr)
+                conn, _ = server.accept()
+                try:
+                    event_pid, _, _ = struct.unpack(
+                        "3i", conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED,
+                                              struct.calcsize("3i")))
+                    with open(f"/proc/{event_pid}/status") as fh:
+                        watcher = next(int(line.split()[1]) for line in fh
+                                       if line.startswith("PPid:"))
+                    self.assertIn("watch", cmdline(watcher))
+                    self.assertTrue(lock_free(), "the watcher inherited the wallpaper lock")
+                    self.assertEqual(lock_holders(), [])
+
+                    before = len(self.log_lines(name + " "))
+                    conn.sendall(b"monitoradded>>DP-1\n")
+                    self.assertTrue(
+                        self.wait_for(lambda: len(self.log_lines(name + " ")) == before + 1),
+                        self.log_lines(name + " "))
+                    self.assertTrue(self.wait_for(lock_free),
+                                    f"wallpaper lock still held after restore: {lock_holders()}")
+
+                    restored = renderer(name, target)
+                    self.assertIsNotNone(restored, "the restored renderer is not running")
+                    self.assertTrue(alive(watcher), "the watcher stopped after restoring")
+                    self.assertTrue(alive(event_pid))
+                    self.assertEqual(lock_holders(), [])
+                    self.assertTrue(lock_free())
+                finally:
+                    conn.close()
+                self.assertTrue(self.wait_for(lambda: not alive(watcher)),
+                                "the watcher stops when Hyprland closes the event socket")
         self.assert_rotation_untouched()
 
     def test_video_wallpaper_starts_mpvpaper_quiet(self):

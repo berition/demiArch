@@ -545,6 +545,9 @@ PY
 # end of demiarch update / rebuild), so an updated install gets it without logging in again.
 watch() {
   local sig=${HYPRLAND_INSTANCE_SIGNATURE:-} sock
+  # launch closes fd 9 too; make sure a watcher started any other way cannot keep the
+  # wallpaper lock for the whole session.
+  exec 9>&-
   [[ -n $sig && -n ${XDG_RUNTIME_DIR:-} ]] || return 0
   sock=${XDG_RUNTIME_DIR}/hypr/${sig}/.socket2.sock
   [[ -S $sock ]] || return 0
@@ -554,7 +557,9 @@ watch() {
     flock -n 8 || return 0
   fi
   watch_events "$sock" | while read -r event; do
-    [[ $event == check ]] && restore_missing
+    # Run each restore in a subshell so fd 9 is closed on every exit path, while the
+    # watcher keeps running. Renderers and other detached children close fd 9 themselves.
+    [[ $event == check ]] && ( restore_missing )
   done
   return 0
 }
@@ -562,7 +567,7 @@ watch() {
 start_watch() {
   local self
   self=$(realpath "$0" 2>/dev/null) || self=$0
-  launch bash "$self" watch
+  launch bash "$self" watch 9>&-
 }
 
 # apply FILE: show FILE, then take its colors. Signals stay ignored across both phases so a
