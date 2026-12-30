@@ -100,6 +100,7 @@ def stop_process_group(proc, grace=KILL_GRACE):
 _active_ctl = set()
 _active_ctl_lock = threading.RLock()
 _ctl_context = threading.local()
+_bt_corner_signal_window = None
 _ctl_exiting = False
 
 
@@ -122,6 +123,11 @@ atexit.register(lambda: stop_active_ctl(exiting=True))
 
 def _ctl_signal(signum, _frame):
     stop_active_ctl(exiting=True)
+    win = _bt_corner_signal_window
+    if win is not None and signum == signal.SIGTERM:
+        import demiarch_gtk as dg
+        dg.handle_corner_popup_signal(win, signum)
+        return
     raise SystemExit(128 + signum)
 
 
@@ -589,7 +595,10 @@ def run_gui(anchor=None):
         return 1
 
     dg.init(dg.PANEL_CLASS if anchor else dg.APP_CLASS)
+    global _bt_corner_signal_window
     app = BluetoothWindow(dg, Gtk, GLib, anchor=anchor)
+    if anchor and isinstance(app.win, dg.CornerPanelWindow):
+        _bt_corner_signal_window = app.win
     signal.signal(signal.SIGTERM, _ctl_signal)
     signal.signal(signal.SIGINT, _ctl_signal)
     app.show_all()

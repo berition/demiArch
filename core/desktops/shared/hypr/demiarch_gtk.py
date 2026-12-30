@@ -1476,6 +1476,308 @@ end)
     return ok
 
 
+
+POPUP_OPEN_ANIM_MS = 140
+POPUP_CLOSE_ANIM_MS = 90
+_popup_anim_enabled_cache = None
+
+
+def _popup_anim_setting_enabled():
+    """popup_anim in bar.json, default on."""
+    try:
+        cfg_home = os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.path.expanduser("~"), ".config")
+        with open(os.path.join(cfg_home, "demiarch", "bar.json"), encoding="utf-8") as fh:
+            cfg = json.load(fh)
+    except (OSError, ValueError):
+        return True
+    if not isinstance(cfg, dict) or "popup_anim" not in cfg:
+        return True
+    value = cfg.get("popup_anim")
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        return value.strip().lower() not in ("false", "off", "no", "0")
+    return bool(value)
+
+
+def _hyprland_animations_enabled():
+    """Read animations:enabled once. Any failure means animations are off."""
+    if not os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"):
+        return False
+    try:
+        opt = hyprctl_json(["getoption", "animations:enabled"], timeout=0.3)
+    except Exception:
+        return False
+    if not isinstance(opt, dict):
+        return False
+    for key in ("int", "float"):
+        if key in opt:
+            try:
+                return float(opt[key]) != 0.0
+            except (TypeError, ValueError):
+                return False
+    if "bool" in opt:
+        return bool(opt["bool"])
+    return False
+
+
+_popup_anim_lock = threading.RLock()
+_popup_anim_prefetch = None
+
+
+def popup_animation_enabled():
+    """True when popup open/close fades should run. Cached after the first call."""
+    global _popup_anim_enabled_cache
+    if _popup_anim_enabled_cache is not None:
+        return _popup_anim_enabled_cache
+    prefetch = _popup_anim_prefetch
+    if prefetch is not None and prefetch.is_alive() and prefetch is not threading.current_thread():
+        prefetch.join(0.03)
+        if prefetch.is_alive():
+            return False
+        if _popup_anim_enabled_cache is not None:
+            return _popup_anim_enabled_cache
+    with _popup_anim_lock:
+        if _popup_anim_enabled_cache is None:
+            try:
+                _popup_anim_enabled_cache = bool(
+                    _popup_anim_setting_enabled() and _hyprland_animations_enabled()
+                )
+            except Exception:
+                _popup_anim_enabled_cache = False
+        return _popup_anim_enabled_cache
+
+
+def prefetch_popup_animation():
+    """Start the single startup read of the popup animation settings."""
+    global _popup_anim_prefetch
+    if _popup_anim_enabled_cache is not None:
+        return
+    if _popup_anim_prefetch is not None and _popup_anim_prefetch.is_alive():
+        return
+    try:
+        _popup_anim_prefetch = threading.Thread(
+            target=popup_animation_enabled, name="demiarch-popup-anim", daemon=True)
+        _popup_anim_prefetch.start()
+    except RuntimeError:
+        _popup_anim_prefetch = None
+
+
+def _ease_out_cubic(t):
+    t = 0.0 if t < 0.0 else 1.0 if t > 1.0 else float(t)
+    return 1.0 - (1.0 - t) ** 3
+
+
+class PopupOpacityAnimation:
+    """Fade one or more GTK widgets by opacity only.
+
+    Window position and size are never changed. Extra widgets or windows, such as a
+    later backdrop, can be added with add_target() and follow the same opacity curve.
+    """
+
+    def __init__(self, targets=None, clock=None):
+        self.targets = []
+        self._clock = clock or time.monotonic
+        self._source = None
+        self._start_value = 0.0
+        self._end_value = 1.0
+        self._duration = 0.14
+        self._started_at = 0.0
+        self._on_done = None
+        self.running = False
+        self.value = 0.0
+        if targets:
+            for target in targets:
+                self.add_target(target)
+
+    def add_target(self, widget):
+        if widget is not None and widget not in self.targets:
+            self.targets.append(widget)
+
+    def _apply(self, value):
+        self.value = float(value)
+        for widget in list(self.targets):
+            try:
+                widget.set_opacity(self.value)
+            except Exception:
+                pass
+
+    def start(self, start, end, duration_ms, on_done=None):
+        self.stop(apply_end=False)
+        self._start_value = float(start)
+        self._end_value = float(end)
+        self._duration = max(0.001, float(duration_ms) / 1000.0)
+        self._on_done = on_done
+        self._started_at = self._clock()
+        self.running = True
+        self._apply(self._start_value)
+        self._source = GLib.timeout_add(16, self._tick)
+        return self
+
+    def stop(self, apply_end=False):
+        if self._source is not None:
+            try:
+                GLib.source_remove(self._source)
+            except Exception:
+                pass
+            self._source = None
+        self.running = False
+        if apply_end:
+            self._apply(self._end_value)
+
+    def _tick(self):
+        if not self.running:
+            self._source = None
+            return False
+        elapsed = self._clock() - self._started_at
+        t = elapsed / self._duration
+        if t >= 1.0:
+            self._apply(self._end_value)
+            self.running = False
+            self._source = None
+            done = self._on_done
+            self._on_done = None
+            if done is not None:
+                done()
+            return False
+        eased = _ease_out_cubic(t)
+        self._apply(self._start_value + (self._end_value - self._start_value) * eased)
+        return True
+
+
+def start_popup_open_animation(window):
+    """Fade a revealed popup from opacity 0 to 1. No geometry change."""
+    if window is None:
+        return None
+    if not popup_animation_enabled():
+        try:
+            window.set_opacity(1.0)
+        except Exception:
+            pass
+        return None
+    anim = PopupOpacityAnimation([window])
+    window._popup_opacity_anim = anim
+    anim.start(0.0, 1.0, POPUP_OPEN_ANIM_MS)
+    return anim
+
+
+def popup_close_should_fade(window, placer):
+    if window is None:
+        return False
+    if placer is not None and (not placer._active or placer._hidden_for_placement):
+        return False
+    if not popup_animation_enabled():
+        return False
+    try:
+        if not window.get_mapped():
+            return False
+        if float(window.get_opacity()) <= 0.01:
+            return False
+    except Exception:
+        return False
+    return True
+
+
+def start_popup_close_animation(window, on_done):
+    anim = getattr(window, "_popup_opacity_anim", None)
+    if anim is not None:
+        anim.stop(apply_end=False)
+    try:
+        current = float(window.get_opacity())
+    except Exception:
+        current = 1.0
+    anim = PopupOpacityAnimation([window])
+    window._popup_opacity_anim = anim
+    anim.start(current, 0.0, POPUP_CLOSE_ANIM_MS, on_done=on_done)
+    return anim
+
+
+
+POPUP_SIGNAL_EXIT_FALLBACK_SEC = 0.25
+POPUP_SHUTDOWN_DEFERRED = object()
+_popup_signal_fallback_timer = None
+
+
+def arm_popup_signal_fallback(signum=15):
+    """Force the process to exit if a fade after a termination signal never completes."""
+    global _popup_signal_fallback_timer
+    if _popup_signal_fallback_timer is not None:
+        return _popup_signal_fallback_timer
+
+    def _exit():
+        try:
+            sys.stderr.flush()
+        except Exception:
+            pass
+        os._exit(128 + int(signum))
+
+    timer = threading.Timer(POPUP_SIGNAL_EXIT_FALLBACK_SEC, _exit)
+    timer.daemon = True
+    timer.name = "demiarch-popup-exit"
+    _popup_signal_fallback_timer = timer
+    timer.start()
+    return timer
+
+
+def popup_signal_fade(window, placer=None):
+    """Defer a termination signal only for a revealed popup in a running main loop."""
+    try:
+        if window is None or Gtk.main_level() <= 0:
+            return False
+        if placer is None:
+            placer = getattr(window, "_placer", None)
+        if getattr(window, "_popup_fading_out", False):
+            return True
+        return popup_close_should_fade(window, placer)
+    except Exception:
+        return False
+
+
+def handle_corner_popup_signal(window, signum):
+    """Fade a revealed corner popup out; otherwise destroy it synchronously and exit."""
+    placer = getattr(window, "_placer", None)
+    if popup_signal_fade(window, placer):
+        arm_popup_signal_fallback(signum)
+        try:
+            if not getattr(window, "_close_fading", False):
+                # Gtk.Window.close() queues the request; start the fade synchronously.
+                window._on_delete_event()
+            if getattr(window, "_close_fading", False):
+                return
+        except Exception:
+            pass
+    anim = getattr(window, "_popup_opacity_anim", None)
+    if anim is not None:
+        try:
+            anim.stop()
+        except Exception:
+            pass
+    if placer is not None:
+        try:
+            placer.stop()
+        except Exception:
+            pass
+    for action in (window.hide, window.destroy, Gdk.flush):
+        try:
+            action()
+        except Exception:
+            pass
+    raise SystemExit(128 + int(signum))
+
+
+def install_popup_sigterm_fade(window):
+    """Handle the bar toggle's SIGTERM for a floating corner popup."""
+    import signal as _signal
+
+    def _handler(signum, _frame):
+        handle_corner_popup_signal(window, signum)
+
+    try:
+        _signal.signal(_signal.SIGTERM, _handler)
+    except (OSError, ValueError):
+        pass
+
+
 class FloatingPopupPlacer:
     """Keep a floating popup anchored on the cursor's monitor without blocking GTK (#536).
 
@@ -1546,6 +1848,8 @@ class FloatingPopupPlacer:
         if window is not None:
             window.connect("size-allocate", self._on_size_allocate)
             window.connect("destroy", self._on_destroy)
+            if os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"):
+                prefetch_popup_animation()
 
     def _hyprland_available(self):
         if self._hypr_query is not hyprctl_json:
@@ -1676,9 +1980,13 @@ class FloatingPopupPlacer:
             return False
         self._hidden_for_placement = False
         try:
-            self.window.set_opacity(1.0)
+            # Fade in only after the popup is at its final position. Opacity only.
+            start_popup_open_animation(self.window)
         except Exception:
-            pass
+            try:
+                self.window.set_opacity(1.0)
+            except Exception:
+                pass
         self._set_input_passthrough(False)
         return False
 
@@ -2166,6 +2474,9 @@ class CornerPanelWindow(Gtk.Window):
         root.pack_start(self.status_box, False, False, 0)
 
         self.connect("destroy", self._on_destroy)
+        self.connect("delete-event", self._on_delete_event)
+        install_popup_sigterm_fade(self)
+        self._close_fading = False
         self.connect("key-press-event", self.on_key_press)
         install_window_scroll_guards(self)
         self.connect("focus-out-event", self._on_focus_out)
@@ -2593,7 +2904,30 @@ class CornerPanelWindow(Gtk.Window):
             y = geom.y + (geom.height - height) // 2
         self.move(x, y)
 
+    def _on_delete_event(self, *_):
+        """Fade out briefly, then destroy. Skip the fade if the popup was never revealed."""
+        if getattr(self, "_close_fading", False):
+            return True
+        if not popup_close_should_fade(self, getattr(self, "_placer", None)):
+            return False
+        self._close_fading = True
+        self._popup_fading_out = True
+
+        def _finish():
+            self._close_fading = False
+            self._popup_fading_out = False
+            try:
+                self.destroy()
+            except Exception:
+                pass
+
+        start_popup_close_animation(self, _finish)
+        return True
+
     def _on_destroy(self, *_):
+        anim = getattr(self, "_popup_opacity_anim", None)
+        if anim is not None:
+            anim.stop()
         if getattr(self, "_placer", None) is not None:
             self._placer.stop()
         if self._backdrop is not None:
@@ -3308,9 +3642,10 @@ def install_shutdown_signals(
     def _graceful():
         started.set()
         try:
+            deferred = False
             if on_shutdown is not None:
-                on_shutdown()
-            if quit_loop and Gtk.main_level() > 0:
+                deferred = on_shutdown() is POPUP_SHUTDOWN_DEFERRED
+            if quit_loop and not deferred and Gtk.main_level() > 0:
                 Gtk.main_quit()
         except Exception:
             pass

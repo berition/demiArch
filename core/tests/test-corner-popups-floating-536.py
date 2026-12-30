@@ -1604,6 +1604,12 @@ print(math.floor(wx), math.floor(wy), math.floor(ww), math.floor(wh))
             win._map_after_content_timeout()
             self.assertEqual(win.get_opacity(), 0.0)
             win._placer._reveal_window(force=True)
+            # Reveal may start the 140 ms opacity fade at 0 when animations are enabled.
+            end = GLib.get_monotonic_time() + 220000
+            while GLib.get_monotonic_time() < end:
+                while Gtk.events_pending():
+                    Gtk.main_iteration_do(False)
+                GLib.usleep(1000)
             self.assertEqual(win.get_opacity(), 1.0)
             win.destroy()
 
