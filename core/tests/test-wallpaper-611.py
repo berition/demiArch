@@ -161,6 +161,17 @@ class Wallpaper611(unittest.TestCase):
             time.sleep(0.1)
         return predicate()
 
+    def _proc_env_home(self, ps_line):
+        try:
+            pid = ps_line.strip().split()[0]
+            with open(f"/proc/{pid}/environ", "rb") as fh:
+                for entry in fh.read().split(b"\0"):
+                    if entry.startswith(b"HOME="):
+                        return entry[5:].decode(errors="replace")
+        except OSError:
+            pass
+        return ""
+
     def assert_rotation_untouched(self):
         with open(self.queue) as fh:
             self.assertEqual(fh.read(), "keep\n")
@@ -257,6 +268,20 @@ class Wallpaper611(unittest.TestCase):
             second = subprocess.run(["bash", WALLPAPER, "watch"], env=self.env, timeout=10)
             self.assertEqual(second.returncode, 0)
             self.assertIsNone(watcher.poll())
+            # Running theme (the demiarch update re-theme path) reuses the running watcher
+            # instead of starting a second watcher process group.
+            theme_res = self.run_wp("theme")
+            self.assertEqual(theme_res.returncode, 0, theme_res.stderr)
+            time.sleep(0.3)
+            self.assertIsNone(watcher.poll())
+            watch_procs = [
+                line for line in subprocess.check_output(
+                    ["ps", "-eo", "pid,pgid,args"], text=True
+                ).splitlines()
+                if "wallpaper.sh watch" in line and str(self.home) == self._proc_env_home(line)
+            ]
+            pgids = {line.split()[1] for line in watch_procs}
+            self.assertEqual(len(pgids), 1, watch_procs)
         finally:
             conn.close()
             server.close()
