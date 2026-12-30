@@ -9,6 +9,7 @@ asks for a PIN keeps the panel open until the user finishes or cancels.
   bluetooth.py --anchor southeast  open the bar corner panel
   bluetooth.py --dump              print adapter and device state as JSON (tests, headless)
 """
+import atexit
 import json
 import os
 import re
@@ -96,17 +97,51 @@ def stop_process_group(proc, grace=KILL_GRACE):
         pass
 
 
+_active_ctl = set()
+_active_ctl_lock = threading.RLock()
+_ctl_context = threading.local()
+_ctl_exiting = False
+
+
+def stop_active_ctl(window=None, exiting=False):
+    """Stop bluetoothctl process groups, including queries on daemon threads."""
+    global _ctl_exiting
+    with _active_ctl_lock:
+        if exiting:
+            _ctl_exiting = True
+        if window is not None:
+            window.closed = True
+        procs = [proc for proc in _active_ctl
+                 if window is None or getattr(proc, "_bt_window", None) is window]
+    for proc in procs:
+        stop_process_group(proc)
+
+
+atexit.register(lambda: stop_active_ctl(exiting=True))
+
+
+def _ctl_signal(signum, _frame):
+    stop_active_ctl(exiting=True)
+    raise SystemExit(128 + signum)
+
+
 def run_ctl(args, ctl=None, timeout=CTL_TIMEOUT, input_text=None):
     cmd = [bluetoothctl_binary(ctl), *args]
+    window = getattr(_ctl_context, "window", None)
     try:
-        proc = subprocess.Popen(
-            cmd,
-            stdin=subprocess.PIPE if input_text is not None else subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            start_new_session=True,
-        )
+        with _active_ctl_lock:
+            if _ctl_exiting or (window is not None and window.closed):
+                return 1, "", "Bluetooth panel closed"
+            proc = subprocess.Popen(
+                cmd,
+                stdin=subprocess.PIPE if input_text is not None else subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                start_new_session=True,
+            )
+            proc._bt_window = window
+            _active_ctl.add(proc)
     except FileNotFoundError:
         return 127, "", "bluetoothctl is not installed"
     except OSError as exc:
@@ -125,6 +160,8 @@ def run_ctl(args, ctl=None, timeout=CTL_TIMEOUT, input_text=None):
         stop_process_group(proc)
         return 1, "", str(exc)
     finally:
+        with _active_ctl_lock:
+            _active_ctl.discard(proc)
         for stream in (proc.stdin, proc.stdout, proc.stderr):
             if stream is not None:
                 try:
@@ -553,6 +590,8 @@ def run_gui(anchor=None):
 
     dg.init(dg.PANEL_CLASS if anchor else dg.APP_CLASS)
     app = BluetoothWindow(dg, Gtk, GLib, anchor=anchor)
+    signal.signal(signal.SIGTERM, _ctl_signal)
+    signal.signal(signal.SIGINT, _ctl_signal)
     app.show_all()
     Gtk.main()
     return 0
@@ -583,8 +622,8 @@ class BluetoothWindow:
         self.refresh(scan=False)
 
     def _on_destroy(self, *_args):
-        # A scan or refresh still running finishes in the background; its result is dropped.
         self.closed = True
+        stop_active_ctl(window=self)
 
     def show_all(self):
         self.win.show_all()
@@ -597,7 +636,11 @@ class BluetoothWindow:
             self.win.set_status(status_msg)
 
         def runner():
-            result = work()
+            _ctl_context.window = self
+            try:
+                result = work()
+            finally:
+                _ctl_context.window = None
             self.GLib.idle_add(self._finish_async, result, on_done)
 
         threading.Thread(target=runner, daemon=True).start()
