@@ -395,11 +395,11 @@ class SwayncSingleStarterTest(unittest.TestCase):
         }
         self.tool("pgrep", "exit 1")
         self.tool("swaync", 'echo "swaync $*" >> "$TEST_LOG"')
-        self.tool("systemctl", """echo "systemctl $*" >> "$TEST_LOG"
+        self.tool("systemctl", """if [ "$2" = start ] && [ -f "$TEST_RENDERED" ]; then echo rendered >> "$TEST_LOG"; fi
+echo "systemctl $*" >> "$TEST_LOG"
 case "$2" in
   show-environment) exit "$TEST_MANAGER" ;;
   start)
-    if [ -f "$TEST_RENDERED" ]; then echo rendered >> "$TEST_LOG"; fi
     exit "$TEST_START" ;;
 esac
 exit 0""")
