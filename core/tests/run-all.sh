@@ -42,6 +42,7 @@ suites=(
 # Standalone tests that no run-*-tests.sh runs.
 standalone=(
   test-app-launcher
+  test-app-choices-596
   test-launcher-settings-604
   test-config-errors
   test-demiarch-bar-278
@@ -80,6 +81,7 @@ standalone=(
   test-magic-lamp-514
   test-magic-lamp-558
   test-native-gtk-menus
+  test-numlock-589
   test-panel-sort-603
   test-noconfirm-229
   test-notification-warning-error-417

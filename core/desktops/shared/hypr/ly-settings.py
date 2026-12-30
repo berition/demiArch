@@ -3,8 +3,8 @@
 
 Inspect and change the ly login screen: the background preset (the default is a soft dA
 purple gradient), the animation, the colors, the field focused first, the clocks, and the
-borders, key hints and box background. Every change goes through this file, so the window
-and the command line behave the same.
+borders, key hints, box background and Num Lock. Every change goes through this file, so
+the window and the command line behave the same.
 
   ly-settings.py                      the settings window
   ly-settings.py --dump               the current settings as JSON (no display needed)
@@ -68,6 +68,7 @@ KEYS = {
     "hide_borders": ("bool", None),
     "hide_key_hints": ("bool", None),
     "blank_box": ("bool", None),
+    "numlock": ("bool", None),
 }
 ORDER = list(KEYS)
 
@@ -92,6 +93,7 @@ LY_DEFAULTS = {
     "hide_borders": "false",
     "hide_key_hints": "false",
     "blank_box": "true",
+    "numlock": "true",
 }
 
 # The soft dA purple gradient: ly 1.4.1 has no static gradient, so colormix with three close
@@ -708,6 +710,7 @@ class LoginScreenSettings:
             ("hide_borders", "Hide the box borders", ""),
             ("hide_key_hints", "Hide the key hints", "The power keys shown at the bottom"),
             ("blank_box", "Solid box background", "Off makes the login box transparent"),
+            ("numlock", "Start with Num Lock on", "Turn on Num Lock for the login screen"),
         ):
             self.switches[key] = self.switch_row(card, title, sub, key)
 
