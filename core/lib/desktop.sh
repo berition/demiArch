@@ -932,7 +932,7 @@ desktop_ly_config() {
     case $key in
       animation|animation_frame_delay|animation_timeout_sec|bg|fg|border_fg|error_bg|error_fg|\
       colormix_col1|colormix_col2|colormix_col3|default_input|clock|bigclock|bigclock_12hr|\
-      bigclock_seconds|hide_borders|hide_key_hints|blank_box) ;;
+      bigclock_seconds|hide_borders|hide_key_hints|blank_box|numlock) ;;
       *) continue ;;
     esac
     if grep -qE "^[[:space:]]*${key}[[:space:]]*=" "$tmp"; then
