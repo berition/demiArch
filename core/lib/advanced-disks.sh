@@ -481,6 +481,11 @@ adv_walk_lsblk() {
         if [[ -n $mount ]]; then
           if [[ $mount == '[SWAP]' ]]; then adv_busy "$path" "is active swap"
           else adv_busy "$path" "is mounted at $mount"; fi
+          if [[ -n ${AD_DEV["$path.mountpoints"]:-} ]]; then
+            AD_DEV["$path.mountpoints"]+=", $mount"
+          else
+            AD_DEV["$path.mountpoints"]=$mount
+          fi
           if [[ $mount == /run/archiso || $mount == /run/archiso/* ]]; then
             AD_LIVE["$owner"]=1
           fi
@@ -1098,6 +1103,53 @@ adv_describe() {
 }
 
 
+adv_warnings() {
+  local dev fs pt
+  local -a warnings=()
+  local windows=0 bitlocker=0
+
+  for dev in "${AD_DEVICES[@]}"; do
+    fs=${AD_DEV["$dev.fs"],,}
+    pt=${AD_DEV["$dev.parttype"]^^}
+    case $fs in
+      ntfs|ntfs3)
+        windows=1
+        warnings+=("$dev contains NTFS (possibly Windows) and will remain untouched.") ;;
+      bitlocker)
+        windows=1; bitlocker=1
+        warnings+=("$dev contains BitLocker and will remain untouched.") ;;
+      ext2|ext3|ext4|btrfs|xfs|f2fs|zfs_member)
+        warnings+=("$dev contains $fs (possibly another Linux system) and will remain untouched.") ;;
+      crypto_luks|lvm2_member|linux_raid_member)
+        warnings+=("$dev contains $fs and will remain untouched.") ;;
+    esac
+    case $pt in
+      E3C9E316-0B5C-4DB8-817D-F92DF00215AE|DE94BBA4-06D1-4D40-A16A-BFD50179D6AC)
+        windows=1
+        warnings+=("$dev is a Microsoft reserved or Windows recovery partition and will remain untouched.") ;;
+      C12A7328-F81F-11D2-BA4B-00A0C93EC93B)
+        if [[ $fs == vfat ]] && command -v mdir >/dev/null 2>&1; then
+          if MTOOLS_SKIP_CHECK=1 mdir -i "$(adv_file "$dev")" ::/EFI/Microsoft >/dev/null 2>&1; then
+            windows=1
+            warnings+=("$dev contains Windows boot files and will remain untouched.")
+          fi
+        fi ;;
+    esac
+    if [[ -n ${AD_DEV["$dev.probeerror"]} ]]; then
+      warnings+=("Could not inspect $dev: $(adv_clean "${AD_DEV["$dev.probeerror"]}").")
+    fi
+  done
+  (( ! bitlocker )) || warnings+=("Changing boot settings can trigger BitLocker recovery. Save your BitLocker recovery key first.")
+  (( ! windows )) || warnings+=("Turn off Windows Fast Startup or hibernation yourself before installing.")
+
+  echo "Warnings:"
+  if (( ${#warnings[@]} )); then
+    for dev in "${warnings[@]}"; do echo "  - $dev"; done
+  else
+    echo "  none"
+  fi
+}
+
 adv_review() {
   local disk dev m i ss start end size script model serial fs pt
   local -a warnings=()
@@ -1173,51 +1225,12 @@ adv_review() {
     echo
   done
 
-  for dev in "${AD_DEVICES[@]}"; do
-    fs=${AD_DEV["$dev.fs"],,}
-    pt=${AD_DEV["$dev.parttype"]^^}
-    case $fs in
-      ntfs|ntfs3)
-        windows=1
-        warnings+=("$dev contains NTFS (possibly Windows) and will remain untouched.") ;;
-      bitlocker)
-        windows=1; bitlocker=1
-        warnings+=("$dev contains BitLocker and will remain untouched.") ;;
-      ext2|ext3|ext4|btrfs|xfs|f2fs|zfs_member)
-        warnings+=("$dev contains $fs (possibly another Linux system) and will remain untouched.") ;;
-      crypto_luks|lvm2_member|linux_raid_member)
-        warnings+=("$dev contains $fs and will remain untouched.") ;;
-    esac
-    case $pt in
-      E3C9E316-0B5C-4DB8-817D-F92DF00215AE|DE94BBA4-06D1-4D40-A16A-BFD50179D6AC)
-        windows=1
-        warnings+=("$dev is a Microsoft reserved or Windows recovery partition and will remain untouched.") ;;
-      C12A7328-F81F-11D2-BA4B-00A0C93EC93B)
-        if [[ $fs == vfat ]] && command -v mdir >/dev/null 2>&1; then
-          if MTOOLS_SKIP_CHECK=1 mdir -i "$(adv_file "$dev")" ::/EFI/Microsoft >/dev/null 2>&1; then
-            windows=1
-            warnings+=("$dev contains Windows boot files and will remain untouched.")
-          fi
-        fi ;;
-    esac
-    if [[ -n ${AD_DEV["$dev.probeerror"]} ]]; then
-      warnings+=("Could not inspect $dev: $(adv_clean "${AD_DEV["$dev.probeerror"]}").")
-    fi
-  done
-  (( ! bitlocker )) || warnings+=("Changing boot settings can trigger BitLocker recovery. Save your BitLocker recovery key first.")
-  (( ! windows )) || warnings+=("Turn off Windows Fast Startup or hibernation yourself before installing.")
-
   echo "Firmware boot entry:"
   printf '  Add Arch Linux Limine Boot Loader for %s, partition %s, as the firmware default.\n' \
     "${AD_PLAN["/boot.disk"]}" "${AD_PLAN["/boot.number"]}"
   echo "  Existing firmware boot entries are kept."
   echo
-  echo "Warnings:"
-  if (( ${#warnings[@]} )); then
-    for dev in "${warnings[@]}"; do echo "  - $dev"; done
-  else
-    echo "  none"
-  fi
+  adv_warnings
   echo
   echo "Disk commands, in order:"
   for disk in "${AD_TARGETS[@]}"; do
@@ -1272,7 +1285,7 @@ adv_review() {
 
 advanced_disk_main() (
   set -euo pipefail
-  local dry='' plan='' m dev i tool bits
+  local dry='' plan='' m dev i tool bits plain=''
   for ((i=1; i<=$#; i++)); do
     case ${!i} in
       -n|--dry-run) dry=1 ;;
@@ -1282,7 +1295,8 @@ advanced_disk_main() (
 
   while (( $# )); do
     case $1 in
-      --advanced|-n|--dry-run|-y|--yes|-p|--plain|--no-tui) ;;
+      --advanced|-n|--dry-run|-y|--yes) ;;
+      -p|--plain|--no-tui) plain=1 ;;
       --plan)
         (( $# >= 2 )) && [[ -n $2 ]] || adv_die "--plan needs a file"
         [[ -z $plan ]] || adv_die "--plan was given more than once"
@@ -1295,7 +1309,6 @@ advanced_disk_main() (
     esac
     shift
   done
-  [[ -n $plan ]] || adv_die "Advanced preview needs --plan FILE; see docs/install-terminal.md"
 
   AD_ROOT=${DEMIARCH_SYSROOT:-}
   [[ $AD_ROOT != / ]] || AD_ROOT=''
@@ -1317,7 +1330,15 @@ advanced_disk_main() (
   fi
   [[ $bits == 64 ]] || adv_die "Advanced mode requires 64-bit UEFI"
 
-  adv_read_plan "$plan"
+  if [[ -n $plan ]]; then
+    adv_read_plan "$plan"
+  else
+    local ui="${BASH_SOURCE[0]%/*}/advanced-disks-ui.sh"
+    [[ -r $ui ]] || adv_die "$ui is missing. Run core/install.sh from a full copy of the demiArch repo"
+    # shellcheck source=core/lib/advanced-disks-ui.sh
+    source "$ui"
+    AD_MOUNTS=()
+  fi
   adv_run lsblk -J -b -o NAME,PATH,KNAME,TYPE,SIZE,LOG-SEC,MAJ:MIN,MODEL,SERIAL,TRAN,RO,RM,PTTYPE,PTUUID,PARTTYPE,PARTUUID,PARTN,PARTLABEL,START,FSTYPE,UUID,LABEL,MOUNTPOINTS
   (( AD_RC == 0 )) || adv_die "cannot list block devices: $AD_OUT"
   adv_load_json "$AD_OUT" "lsblk output"
@@ -1360,6 +1381,10 @@ advanced_disk_main() (
     [[ -z ${AD_LIVE["$dev"]:-} ]] || adv_die "$dev is the live installer media"
   done
   adv_scan_signatures
+  if [[ -z $plan ]]; then
+    adv_ui_main "$plain"
+    return $?
+  fi
   for dev in "${AD_TARGETS[@]}"; do
     adv_check_target "$dev"
     adv_read_table "$dev"
