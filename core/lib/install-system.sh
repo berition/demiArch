@@ -78,11 +78,16 @@ ADV_KEEP_HOME=''
 if [[ -n ${ADVANCED_INSTALL:-} && ( -n ${ADVANCED_HOME_FSTAB:-} || -n ${ADVANCED_SWAP_FSTAB:-} ) ]]; then
   ax_write_system_fstab /mnt/etc/fstab
 fi
+if [[ -n ${ADVANCED_INSTALL:-} && ${ADVANCED_KEEP_HOME:-} == 1 ]]; then
+  ADV_KEEP_HOME=1
+fi
 
 # ───────────────────────────────────────────────────────────────────────────────── configure ──
 log "Configuring the new system"
 wiz_valid_timezone "$DEMIARCH_TIMEZONE" || die "invalid time zone: $DEMIARCH_TIMEZONE"
-arch-chroot /mnt env \
+home_env=()
+[[ -z $ADV_KEEP_HOME ]] || home_env=(KEEP_HOME=1)
+arch-chroot /mnt env ${home_env[@]+"${home_env[@]}"} \
   H="$DEMIARCH_HOSTNAME" U="$DEMIARCH_USER" FN="${DEMIARCH_FULLNAME:-}" \
   TZ_="$DEMIARCH_TIMEZONE" L="$DEMIARCH_LOCALE" K="$DEMIARCH_KEYMAP" \
   N="$HW_NVIDIA_DRIVER" bash -s <<'CHROOT'
@@ -121,7 +126,24 @@ sed -i '/^HOOKS=/ s/ filesystems/ btrfs filesystems/' /etc/mkinitcpio.conf
 # Users: one account for the person installing, in the wheel group, which may use sudo. The
 # account is created here, so the group applies from its first login. Root is locked below.
 echo "==> Creating user account"
-if [[ -n $FN ]]; then
+if [[ ${KEEP_HOME:-} == 1 ]] && { [[ -e /home/$U ]] || [[ -L /home/$U ]]; }; then
+  # Reuse this user's existing directory without changing its contents or ownership.
+  if [[ -L /home/$U || ! -d /home/$U ]]; then
+    echo "error: /home/$U exists but is not a directory; nothing in it was changed" >&2
+    exit 1
+  fi
+  if [[ -n $FN ]]; then
+    useradd -M -d "/home/$U" -G wheel -c "$FN" "$U"
+  else
+    useradd -M -d "/home/$U" -G wheel "$U"
+  fi
+  existing_uid=$(stat -c '%u' -- "/home/$U")
+  new_uid=$(id -u "$U")
+  if [[ $existing_uid != "$new_uid" ]]; then
+    echo "warning: /home/$U is owned by UID $existing_uid, but $U has UID $new_uid." >&2
+    echo "The installer left its ownership unchanged; fix it yourself if needed." >&2
+  fi
+elif [[ -n $FN ]]; then
   useradd -m -G wheel -c "$FN" "$U"
 else
   useradd -m -G wheel "$U"
@@ -286,6 +308,7 @@ if [[ $DEMIARCH_PROFILE != none ]]; then
   desktop_env=()
   if [[ -v DEMIARCH_EXTRA_APPS ]]; then desktop_env+=(DEMIARCH_EXTRA_APPS="$DEMIARCH_EXTRA_APPS"); fi
   desktop_env+=(DEMIARCH_LOCAL_ASSISTANT="$DEMIARCH_LOCAL_ASSISTANT")
+  [[ $ADV_KEEP_HOME != 1 ]] || desktop_env+=(DEMIARCH_KEPT_HOME="${DEMIARCH_KEPT_HOME:-1}")
   arch-chroot /mnt env \
     "${desktop_env[@]}" \
     DEMIARCH_USER="$DEMIARCH_USER" \
