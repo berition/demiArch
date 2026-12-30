@@ -792,6 +792,132 @@ PY
       || { echo "  sub [$WIZ_SUBSTEP]"; return 1; }
   }
 
+  # A long pacstrap log keeps the totals, download id and counts of its whole stage. The
+  # stage starts where the installer records it, after the previous stage's log lines.
+  progress_keeps_long_base_transaction() (
+    local log=$work/base-long.log stage_line idx pct tick id n
+    WIZ_LOG=$log
+    WIZ_STATE_FILE=$work/base-long.state
+    WIZ_STAGE_KEYS=(drive base setup boot account desktop finish)
+    printf '0 0 0 1\n' > "$WIZ_STATE_FILE"
+    printf '%s\n' '==> Erasing and partitioning' 'Packages (2) olda oldb' \
+      'Total Download Size: 999.00 MiB' 'installing olda...' > "$log"
+    wiz_draw_progress() { :; }
+    wiz_stage_set 'Installing the base system'
+    read -r idx pct tick stage_line < "$WIZ_STATE_FILE"
+    (( stage_line > 1 )) || { echo "  start line $stage_line"; return 1; }
+    printf '\n==> Installing the base system\n==> Creating install root at /mnt\n' >> "$log"
+    printf '\033[1;32mPackages (200)\033[0m pkg1 pkg2\n' >> "$log"
+    printf '%s\n' 'Total Download Size:   100.00 MiB' 'Total Installed Size:   400.00 MiB' \
+      ':: Retrieving packages...' >> "$log"
+    wiz_parse_progress_log "$log" base 6 "$stage_line"
+    id=$WIZ_DL_ID
+    [[ $id == base-1 && $WIZ_DL_TOTAL == 104857600 ]] \
+      || { echo "  initial id=$id total=$WIZ_DL_TOTAL"; return 1; }
+    {
+      for (( n = 1; n <= 200; n++ )); do printf ' pkg%s-1-1-x86_64 downloading...\n' "$n"; done
+    } >> "$log"
+    wiz_parse_progress_log "$log" base 6 "$stage_line"
+    [[ $WIZ_DL_ACTIVE == 1 && $WIZ_DL_ID == "$id" && $WIZ_DL_TOTAL == 104857600 \
+      && $WIZ_DL_FILES == 200 && $WIZ_DL_PKGS == 200 \
+      && $WIZ_SUBSTEP == 'Downloading pkg200-1-1-x86_64' ]] \
+      || { echo "  id=$WIZ_DL_ID total=$WIZ_DL_TOTAL files=$WIZ_DL_FILES pkgs=$WIZ_DL_PKGS sub [$WIZ_SUBSTEP]"; return 1; }
+    {
+      printf '%s\n' ':: Processing package changes...'
+      for (( n = 1; n <= 150; n++ )); do printf 'installing pkg%s...\n' "$n"; done
+    } >> "$log"
+    wiz_parse_progress_log "$log" base 6 "$stage_line"
+    [[ $WIZ_SUBSTEP == 'Package (150/200): installing pkg150' && $WIZ_DL_ACTIVE == 0 && $WIZ_STAGE_FRAC == 78 ]] \
+      || { echo "  sub [$WIZ_SUBSTEP] frac $WIZ_STAGE_FRAC"; return 1; }
+
+    # A later transaction gets its own id, which also stays the same after many downloads.
+    {
+      printf '%s\n' 'Packages (150) more' 'Total Download Size: 20.00 MiB' ':: Retrieving packages...'
+      for (( n = 1; n <= 130; n++ )); do printf ' more%s downloading...\n' "$n"; done
+    } >> "$log"
+    wiz_parse_progress_log "$log" base 6 "$stage_line"
+    [[ $WIZ_DL_ID == base-2 && $WIZ_DL_TOTAL == 20971520 && $WIZ_DL_FILES == 130 && $WIZ_DL_PKGS == 150 ]] \
+      || { echo "  second id=$WIZ_DL_ID total=$WIZ_DL_TOTAL files=$WIZ_DL_FILES pkgs=$WIZ_DL_PKGS"; return 1; }
+    printf '%s\n' '==> Generating fstab' 'installing ignored...' >> "$log"
+    wiz_parse_progress_log "$log" base 6 "$stage_line"
+    [[ $WIZ_DL_ID == base-2 && $WIZ_DL_FILES == 130 ]]
+  )
+
+  # With a known download size the bar follows bytes, however many downloads have started.
+  # Without one, the number of started downloads still moves it.
+  progress_known_download_size_skips_count_ramp() (
+    local cache=$work/known-size-cache log=$work/known-size.log n first second third
+    mkdir -p "$cache"
+    DEMIARCH_PACMAN_CACHE_DIR=$cache
+    WIZ_STATE_FILE=$work/known-size.state
+    printf '1 0 0 1\n' > "$WIZ_STATE_FILE"
+    printf '%s\n' '==> Installing the base system' 'Packages (40) a b' \
+      'Total Download Size:   100.00 MiB' ':: Retrieving packages...' > "$log"
+    wiz_parse_progress_log "$log" base 6 1
+    wiz_live_progress
+    for (( n = 1; n <= 20; n++ )); do printf ' pkg%s downloading...\n' "$n" >> "$log"; done
+    printf '%s\n' 'downloading another-1-1-any.pkg.tar.zst...' >> "$log"
+    wiz_parse_progress_log "$log" base 6 1
+    wiz_live_progress
+    first=$WIZ_STAGE_FRAC
+    head -c 26214400 /dev/zero > "$cache/a.pkg.tar.zst.part"
+    wiz_parse_progress_log "$log" base 6 1
+    wiz_live_progress
+    second=$WIZ_STAGE_FRAC
+    head -c 78643200 /dev/zero > "$cache/a.pkg.tar.zst.part"
+    wiz_parse_progress_log "$log" base 6 1
+    wiz_live_progress
+    third=$WIZ_STAGE_FRAC
+    (( first == 12 && second == 19 && third == 34 )) \
+      || { echo "  frac $first -> $second -> $third"; return 1; }
+
+    printf '%s\n' '==> Installing the base system' ':: Retrieving packages...' > "$log"
+    for (( n = 1; n <= 20; n++ )); do printf ' pkg%s downloading...\n' "$n" >> "$log"; done
+    wiz_parse_progress_log "$log" base 6 1
+    (( WIZ_STAGE_FRAC == 42 )) || { echo "  unknown size frac $WIZ_STAGE_FRAC"; return 1; }
+  )
+
+  # Each new transaction, including a cached one, starts its own package and download counts.
+  progress_resets_counts_for_each_transaction() (
+    local log=$work/transactions.log
+    printf '%s\n' '==> Installing the base system' 'Packages (3) a b c' \
+      'Total Download Size:   100.00 MiB' 'Total Installed Size:   300.00 MiB' \
+      ':: Retrieving packages...' ' a downloading...' ':: Processing package changes...' \
+      'installing a...' 'installing b...' 'installing c...' \
+      ':: Running post-transaction hooks...' > "$log"
+    wiz_parse_progress_log "$log" base 6 1
+    [[ $WIZ_SUBSTEP == 'Running post-transaction hooks' ]] || return 1
+
+    printf '%s\n' 'Packages (2) d e' 'Total Installed Size:   5.00 MiB' \
+      ':: Processing package changes...' 'installing d...' >> "$log"
+    wiz_parse_progress_log "$log" base 6 1
+    [[ $WIZ_SUBSTEP == 'Package (1/2): installing d' && $WIZ_DL_ACTIVE == 0 ]] \
+      || { echo "  cached sub [$WIZ_SUBSTEP]"; return 1; }
+
+    # A download in a cached-header transaction must not use the previous download size.
+    printf '%s\n' 'Packages (2) f g' 'Total Installed Size:   5.00 MiB' \
+      ':: Retrieving packages...' ' f downloading...' >> "$log"
+    wiz_parse_progress_log "$log" base 6 1
+    [[ $WIZ_DL_ACTIVE == 1 && $WIZ_DL_TOTAL == 0 && $WIZ_DL_FILES == 1 && $WIZ_DL_ID == base-3 ]] \
+      || { echo "  no-size transaction total=$WIZ_DL_TOTAL files=$WIZ_DL_FILES id=$WIZ_DL_ID"; return 1; }
+
+    printf '%s\n' 'Packages (2) h i' 'Total Download Size:   10.00 MiB' \
+      ':: Retrieving packages...' ' h downloading...' >> "$log"
+    wiz_parse_progress_log "$log" base 6 1
+    [[ $WIZ_DL_TOTAL == 10485760 && $WIZ_DL_FILES == 1 && $WIZ_DL_ID == base-4 ]] \
+      || { echo "  next download total=$WIZ_DL_TOTAL files=$WIZ_DL_FILES id=$WIZ_DL_ID"; return 1; }
+
+    # Also reset when only the installed-size header is present.
+    printf '%s\n' ':: Processing package changes...' 'installing h...' 'installing i...' \
+      'Total Installed Size:   2.00 MiB' ':: Processing package changes...' 'installing j...' >> "$log"
+    wiz_parse_progress_log "$log" base 6 1
+    [[ $WIZ_SUBSTEP == 'Package (1/2): installing j' ]] \
+      || { echo "  installed-size sub [$WIZ_SUBSTEP]"; return 1; }
+    printf '%s\n' ':: Retrieving packages...' ' j downloading...' >> "$log"
+    wiz_parse_progress_log "$log" base 6 1
+    (( WIZ_DL_TOTAL == 0 )) || { echo "  stale total $WIZ_DL_TOTAL"; return 1; }
+  )
+
   # Progress reporting never fails its caller, even under set -e, when its files cannot be
   # written or the cache cannot be read.
   progress_reporting_never_fails_the_install() {
@@ -829,6 +955,9 @@ PY
 
   check "progress reads pacman output written to the log (no terminal)" progress_reads_non_terminal_pacman_output
   check "download progress follows the bytes added to the package cache" progress_follows_download_bytes_in_the_cache
+  check "progress keeps the whole of a long base system transaction" progress_keeps_long_base_transaction
+  check "known download size skips the download count ramp" progress_known_download_size_skips_count_ramp
+  check "progress resets counts and download size for each transaction" progress_resets_counts_for_each_transaction
   check "progress reporting never fails the install" progress_reporting_never_fails_the_install
   check "progress phases are weighted by how long they take" progress_phases_are_weighted_by_duration
   printf '%s %s\n' "$passed" "$failed" > "$work/library-counts"

@@ -2136,7 +2136,83 @@ wiz_parse_progress_log() {
   local slice_lines=120
   # The desktop stage is split across its parts below, which needs every part header.
   [[ $stage_key == desktop ]] && slice_lines=100000
-  if (( start_line > 0 )); then
+  if [[ $stage_key == base ]]; then
+    # Read the whole base stage, keeping only progress lines and combining runs of package
+    # lines in awk, so the per-second refresh stays cheap on a long pacstrap log.
+    mapfile -t raw_lines < <(LC_ALL=C awk -v start="$start_line" '
+      function stage(msg) {
+        if (msg == "Installing the base system") return "base"
+        if (msg == "Erasing and partitioning" || msg == "Formatting" || msg == "Creating subvolumes" || msg == "Mounting") return "drive"
+        if (msg == "Generating fstab" || msg == "Configuring the new system" || msg ~ /^Saving the hardware file/) return "setup"
+        if (msg == "Installing the Limine bootloader") return "boot"
+        if (msg == "Setting your password") return "account"
+        if (msg == "Installing the desktop") return "desktop"
+        if (msg == "Unmounting" || msg ~ /^All done/) return "finish"
+        return ""
+      }
+      function flush() {
+        if (run > 0) out[++nout] = (run > 1 ? sep run sep : "") pending
+        run = 0; pending = ""; pending_kind = ""
+      }
+      function add(s,    kind, q) {
+        kind = ""
+        if (index(s, "==> ") || index(s, ":: Synchronizing package databases") || \
+            index(s, ":: Retrieving packages") || index(s, ":: Processing package changes") || \
+            index(s, ":: Running post-transaction hooks") || index(s, "Total Download Size:") || \
+            index(s, "Total Installed Size:") || index(s, "Packages (") || index(s, "-> Running build hook: [")) {
+          if (!index(s, "==> ") || s ~ /^[[:space:]]*\(/ || \
+              s ~ /^[[:space:]]*(installing|upgrading|reinstalling|downgrading)[[:space:]]/ || \
+              index(s, "==> Installing the base system") || index(s, "==> Installing the desktop") || \
+              index(s, "Total Download Size:") || index(s, "Total Installed Size:") || \
+              index(s, "Packages (") || index(s, "downloading ") || index(s, " downloading...") || \
+              index(s, ":: ") || index(s, "-> Running build hook: [") || \
+              s ~ /==> (Making package: |Retrieving sources\.\.\.|Extracting sources\.\.\.|Starting build\(\)|Starting package\(\)|Creating package|Finished making: |Building from the AUR|Building the Hyprland plugins)/) {
+            flush(); out[++nout] = s
+          }
+          return
+        }
+        if (s ~ /^[[:space:]]*\([[:space:]]*[0-9]+\/[0-9]+\)[[:space:]]+.+$/) {
+          flush(); out[++nout] = s; return
+        }
+        if (s ~ /^[[:space:]]*(installing|upgrading|reinstalling|downgrading)[[:space:]]+[^[:space:]]+\.\.\.[[:space:]]*$/) {
+          if (index(s, "downloading")) { flush(); out[++nout] = s; return }
+          kind = "install"
+        } else if (index(s, " downloading...")) kind = "download"
+        else {
+          q = index(s, "downloading ")
+          if (q && index(substr(s, q + 12), ".pkg.tar")) kind = "download-file"
+          else return
+        }
+        if (run > 0 && pending_kind == kind) { run++; pending = s }
+        else { flush(); run = 1; pending = s; pending_kind = kind }
+      }
+      function handle(s,    q, m) {
+        if (s ~ /^[[:space:]]*$/) return
+        q = index(s, "==> ")
+        if (q) {
+          m = stage(substr(s, q + 4))
+          if (m != "") {
+            if (!saw || (m == "base" && current != "base")) {
+              delete out
+              nout = 0; run = 0; pending = ""; pending_kind = ""
+            }
+            saw = 1; current = m
+          }
+        }
+        if (!saw || current == "base") add(s)
+      }
+      BEGIN { esc = sprintf("%c", 27); sep = sprintf("%c", 31) }
+      NR < start { next }
+      {
+        if (index($0, esc)) gsub(/\033\[[0-9;?]*[A-Za-z]/, "")
+        if (index($0, "\r")) {
+          nparts = split($0, pieces, "\r")
+          for (j = 1; j <= nparts; j++) handle(pieces[j])
+        } else handle($0)
+      }
+      END { flush(); for (j = 1; j <= nout; j++) print out[j] }
+    ' < "$logfile" 2>/dev/null || true)
+  elif (( start_line > 0 )); then
     mapfile -t raw_lines < <(tail -n +"$start_line" "$logfile" 2>/dev/null \
       | tail -n "$slice_lines" \
       | sed -E 's/\x1b\[[0-9;?]*[A-Za-z]//g; s/\r/\n/g' \
@@ -2170,15 +2246,16 @@ wiz_parse_progress_log() {
     phase_lines=("${raw_lines[@]}")
   fi
 
-  # Cap phase scan to the last 120 lines of the current phase.
+  # Cap other phases to their last 120 lines. The base stage was compacted above.
   local pcount=${#phase_lines[@]}
-  if [[ $stage_key != desktop ]] && (( pcount > 120 )); then
+  if [[ $stage_key != desktop && $stage_key != base ]] && (( pcount > 120 )); then
     phase_lines=("${phase_lines[@]:pcount-120}")
   fi
 
   local frac=0 sub='' dl_count=0 in_hooks=0
   # Non-terminal pacman output (#600).
   local dl_seen=0 dl_total=0 dl_id=0 dl_started=0 dl_files=0 pkg_total=0 nt_done=0 txn=0
+  local repeat_count=1 txn_header=0
 
   # Desktop parts (#22). Each part of the desktop gets an equal share of the desktop stage,
   # and the package steps of that part move the bar inside its share, so the bar keeps moving
@@ -2200,6 +2277,12 @@ wiz_parse_progress_log() {
   fi
 
   for line in "${phase_lines[@]}"; do
+    repeat_count=1
+    if [[ $stage_key == base && $line == $'\037'* ]]; then
+      line=${line#?}
+      repeat_count=${line%%$'\037'*}
+      line=${line#*$'\037'}
+    fi
     if (( parts_on )); then
       if [[ $line == *"==> "* ]]; then
         msg2=${line#*==> }
@@ -2327,52 +2410,76 @@ wiz_parse_progress_log() {
             (( prog < 5 )) && prog=5
             sub="Synchronizing package databases" ;;
           *":: Retrieving packages"*)
+            txn_header=0
             in_hooks=0
             dl_seen=1
             (( prog < 12 )) && prog=12
             sub="Downloading packages" ;;
           *":: Processing package changes"*)
+            txn_header=0
             in_hooks=0
             dl_seen=0
             (( prog < 45 )) && prog=45
             sub="Processing package changes" ;;
           *":: Running post-transaction hooks"*)
+            txn_header=0
             in_hooks=1
             dl_seen=0
             (( prog < 88 )) && prog=88
             sub="Running post-transaction hooks" ;;
           *"Total Download Size:"*)
-            txn=$(( txn + 1 ))
-            dl_id=$txn
+            if (( txn_header != 1 )); then
+              txn=$(( txn + 1 )); dl_id=$txn
+            fi
+            txn_header=2
             dl_started=0 dl_files=0 nt_done=0
             read -r dl_num dl_unit <<< "$(sed -E 's/.*Total Download Size:[[:space:]]*//' <<< "$line")" || true
             dl_total=$(wiz_size_bytes "${dl_num:-0}" "${dl_unit:-B}") || dl_total=0
             [[ $dl_total =~ ^[0-9]+$ ]] || dl_total=0 ;;
+          *"Total Installed Size:"*)
+            if (( txn_header == 0 )) && [[ $line =~ ^[[:space:]]*Total\ Installed\ Size: ]]; then
+              # Cached transaction whose "Packages (N)" line is not in the log.
+              txn=$(( txn + 1 )); dl_id=$txn
+              dl_total=0 dl_started=0 dl_files=0 dl_count=0 nt_done=0 dl_seen=0
+            fi
+            txn_header=3 ;;
           *"Packages ("*")"*)
-            if [[ $line =~ Packages\ \(([0-9]+)\) ]]; then pkg_total=${BASH_REMATCH[1]}; fi ;;
+            if [[ $line =~ Packages\ \(([0-9]+)\) ]]; then
+              pkg_total=${BASH_REMATCH[1]}
+              # Every pacman transaction starts here, including cached ones with no download.
+              txn=$(( txn + 1 )); dl_id=$txn
+              dl_total=0 dl_started=0 dl_files=0 dl_count=0 nt_done=0 dl_seen=0
+              txn_header=1
+            fi ;;
           *" downloading..."*)
             # pacman without a terminal: " foo-1.2-3 downloading..."
-            dl_count=$(( dl_count + 1 ))
-            dl_files=$(( dl_files + 1 ))
+            dl_count=$(( dl_count + repeat_count ))
+            dl_files=$(( dl_files + repeat_count ))
             dl_started=1
             dl_seen=1
+            txn_header=0
             local dlpkg=${line#"${line%%[![:space:]]*}"}
             dlpkg=${dlpkg%% downloading...*}
             sub="Downloading ${dlpkg}"
-            local ndl_f=$(( 12 + dl_count * 2 ))
-            (( ndl_f > 42 )) && ndl_f=42
-            (( ndl_f > prog )) && prog=$ndl_f ;;
+            if (( dl_total == 0 )); then
+              local ndl_f=$(( 12 + dl_count * 2 ))
+              (( ndl_f > 42 )) && ndl_f=42
+              (( ndl_f > prog )) && prog=$ndl_f
+            fi ;;
           *"downloading "*".pkg.tar"*)
-            dl_count=$(( dl_count + 1 ))
-            dl_files=$(( dl_files + 1 ))
+            dl_count=$(( dl_count + repeat_count ))
+            dl_files=$(( dl_files + repeat_count ))
             dl_started=1
+            txn_header=0
             local pkg=${line#*downloading }
             pkg=${pkg%%...*}
             pkg=${pkg%% *}
             sub="Downloading ${pkg}"
-            local dl_f=$(( 12 + dl_count * 2 ))
-            (( dl_f > 42 )) && dl_f=42
-            (( dl_f > prog )) && prog=$dl_f ;;
+            if (( dl_total == 0 )); then
+              local dl_f=$(( 12 + dl_count * 2 ))
+              (( dl_f > 42 )) && dl_f=42
+              (( dl_f > prog )) && prog=$dl_f
+            fi ;;
           *"-> Running build hook: ["*)
             local hk=${line#*\[}
             hk=${hk%%\]*}
@@ -2390,7 +2497,8 @@ wiz_parse_progress_log() {
 
         # pacman without a terminal: "installing foo..." (no counter).
         if [[ $line =~ ^[[:space:]]*(installing|upgrading|reinstalling|downgrading)[[:space:]]+([^[:space:]]+)\.\.\.[[:space:]]*$ ]]; then
-          nt_done=$(( nt_done + 1 ))
+          nt_done=$(( nt_done + repeat_count ))
+          txn_header=0
           dl_seen=0
           local nverb=${BASH_REMATCH[1]} npkg=${BASH_REMATCH[2]}
           if (( pkg_total > 0 )); then
