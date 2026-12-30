@@ -63,6 +63,15 @@ TOUCHPAD_SETTINGS = (
     ),
 )
 
+KEYBOARD_SETTINGS = (
+    (
+        "input:numlock_by_default",
+        "Start with Num Lock on",
+        "Turn on Num Lock when your desktop starts.",
+        "switch",
+    ),
+)
+
 DISPLAYS_SETTINGS = (
     (
         "render:cm_auto_hdr",
