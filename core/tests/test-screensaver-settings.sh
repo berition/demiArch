@@ -60,7 +60,8 @@ export XDG_RUNTIME_DIR=$work/run PATH=$work/bin:$PATH
 run() { bash "$ss" "$@" > "$work/out" 2> "$work/err"; }
 out() { cat "$work/out"; }
 defaults=$'enabled: on\ntimeout: 5m (300 seconds)\neffects: random\nart: logo\nscreen-off: off\nlock: off
-mouse-dismiss: on'
+mouse-dismiss: on
+mode: logo'
 
 # ─────────────────────────────────────────────────────────────────────────── defaults ──
 check "defaults: status prints on, 5 minutes, random effects, the logo, no screen off, no lock, mouse dismiss on" \
@@ -319,10 +320,10 @@ fi
 
 # mouse-dismiss setting (#280)
 bash "$ss" reset >/dev/null 2>&1
-check "mouse-dismiss: on by default" '[[ $(bash "$ss" get mouse-dismiss) == on ]] && bash "$ss" status | grep -qx "mouse-dismiss: on"'
+check "mouse-dismiss: on by default" '[[ $(bash "$ss" get mouse-dismiss) == on ]] && grep -qx "mouse-dismiss: on" <<< "$(bash "$ss" status)"'
 bash "$ss" mouse-dismiss off >/dev/null 2>&1
 check "mouse-dismiss: off is saved in screensaver.conf and shown by get and status" \
-  'grep -qx "mouse-dismiss=off" "$config" && [[ $(bash "$ss" get mouse-dismiss) == off ]] && bash "$ss" status | grep -qx "mouse-dismiss: off"'
+  'grep -qx "mouse-dismiss=off" "$config" && [[ $(bash "$ss" get mouse-dismiss) == off ]] && grep -qx "mouse-dismiss: off" <<< "$(bash "$ss" status)"'
 bash "$ss" lock on >/dev/null 2>&1
 check "mouse-dismiss: saving another setting keeps mouse-dismiss=off" 'grep -qx "mouse-dismiss=off" "$config" && grep -qx "lock=on" "$config"'
 bash "$ss" mouse-dismiss maybe >/dev/null 2>&1; rc=$?
@@ -339,6 +340,48 @@ check "settings app: --dump includes mouse-dismiss" \
   'python3 "$hypr/screensaver-settings.py" --dump | jq -e ".\"mouse-dismiss\" == \"on\"" >/dev/null'
 check "settings app: the window has the End on mouse movement switch, which runs screensaver.sh mouse-dismiss" \
   'grep -q "End on mouse movement" "$hypr/screensaver-settings.py" && grep -qF "[\"mouse-dismiss\", \"on\" if state else \"off\"]" "$hypr/screensaver-settings.py"'
+
+
+# show_on_top retries until the screensaver window appears. sleep changes $_, so the loop
+# counter must be a separate local variable.
+retry=$work/retry
+mkdir -p "$retry/bin"
+cat > "$retry/bin/hyprctl" <<'MOCK'
+#!/usr/bin/env bash
+if [[ "$*" == "clients -j" ]]; then
+  sleeps=0
+  [[ ! -f $RETRY/sleeps ]] || sleeps=$(wc -l < "$RETRY/sleeps")
+  if (( sleeps >= 2 )); then
+    printf '[{"class":"org.demiarch.screensaver","address":"0xabc"}]'
+  else
+    printf '[]'
+  fi
+else
+  printf '%s\n' "$*" >> "$RETRY/dispatch"
+fi
+MOCK
+cat > "$retry/bin/sleep" <<'MOCK'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$RETRY/sleeps"
+exec /bin/sleep "$@"
+MOCK
+chmod +x "$retry/bin/hyprctl" "$retry/bin/sleep"
+RETRY=$retry PATH="$retry/bin:$PATH" timeout 10 bash -c '
+  source <(sed -n "/^screensaver_windows()/,/^}/p; /^show_on_top()/,/^}/p" "$1")
+  class=org.demiarch.screensaver
+  show_on_top 40
+' _ "$ss" > "$retry/out" 2> "$retry/err"
+retry_ok() {
+  local ok=0
+  [[ $(wc -l < "$retry/sleeps") -eq 2 ]] || ok=1
+  grep -qF 'hl.dsp.window.float({ window = "address:0xabc", action = "set" })' "$retry/dispatch" || ok=1
+  grep -qF 'hl.dsp.window.fullscreen' "$retry/dispatch" || ok=1
+  grep -qF 'hl.dsp.focus' "$retry/dispatch" || ok=1
+  [[ ! -s $retry/err ]] || ok=1
+  if (( ok )); then cat "$retry/err" >&2; fi
+  return "$ok"
+}
+check "show_on_top: a window found on the third try is floated without arithmetic errors" retry_ok
 
 echo
 echo "$passed passed, $failed failed"

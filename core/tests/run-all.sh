@@ -42,8 +42,10 @@ suites=(
 # Standalone tests that no run-*-tests.sh runs.
 standalone=(
   test-app-launcher
+  test-launcher-settings-604
   test-config-errors
   test-demiarch-bar-278
+  test-bar-settings-550
   test-bar-hover-preview-472
   test-bar-border-size-479
   test-bar-active-pill-anim-494
@@ -70,11 +72,13 @@ standalone=(
   test-updater-restart-banner-389
   test-installer-channel-200
   test-limine-labels-recovery-395
+  test-floating-games-601
   test-lua55-for-loop-const
   test-ly-sessions-236
   test-ly-settings-140
   test-magic-lamp-279
   test-magic-lamp-514
+  test-magic-lamp-558
   test-native-gtk-menus
   test-numlock-589
   test-noconfirm-229
@@ -86,6 +90,7 @@ standalone=(
   test-tray-context-menu-397
   test-apps-manager-407
   test-apps-manager-478
+  test-apps-config-sync-594
   test-updater-running-kernel-393
   test-welcome-notification-398
   test-cursor-theme-507
@@ -94,6 +99,36 @@ standalone=(
   test-cursor-packs-519
   test-test-runners
   test-update-confirm-207
+  test-auto-update-no-home-619
+  test-bar-restart-signal-race
+  test-converge-lts-351
+  test-converge-select-352
+  test-defer-notifications-358
+  test-ghostty-titlebar-591
+  test-home-symlink-update-boundary-382
+  test-install-speedups-357
+  test-magic-lamp-workspace-564
+  test-munitus-hardening-383
+  test-munitus-integrity-381
+  test-vm-3d-accel-374
+  test-bar-snapshot-race-564
+  test-bar-tooltip-border-582
+  test-bar-tooltip-stuck-592
+  test-bluetooth-pair-618
+  test-bluetoothctl-timeout-orphans
+  test-updater-status-wording
+  test-displays-width-609
+  test-displays-placement-609
+  test-gtk-scroll-preserve-549
+  test-gtk-sigterm-shutdown-561
+  test-magic-lamp-315
+  test-matugen-md3-roles-576
+  test-pointer-cursor-533
+  test-python-undefined-names-575
+  test-reduced-effects-vaapi-531
+  test-settings-windows-326
+  test-wallpaper-574
+  test-wallpaper-611
 )
 
 usage() {

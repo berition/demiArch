@@ -13,6 +13,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import threading
@@ -31,19 +32,105 @@ def bluetoothctl_binary(ctl=None):
     return ctl or os.environ.get("BLUETOOTHCTL_BIN") or shutil.which("bluetoothctl") or "bluetoothctl"
 
 
+KILL_GRACE = 1.0
+
+
+def _group_alive(pgid):
+    try:
+        os.killpg(pgid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    # A group holding only unreaped zombies cannot run anything; count it as gone.
+    try:
+        for entry in os.listdir("/proc"):
+            if not entry.isdigit():
+                continue
+            try:
+                with open(f"/proc/{entry}/stat", encoding="utf-8") as fh:
+                    fields = fh.read().rsplit(")", 1)[1].split()
+            except (OSError, IndexError):
+                continue
+            if int(fields[2]) == pgid and fields[0] != "Z":
+                return True
+        return False
+    except OSError:
+        return True
+
+
+def _exited_unreaped(proc):
+    """True if the child has exited, without reaping it, so its pid stays reserved."""
+    if proc.returncode is not None:
+        return True
+    try:
+        return os.waitid(os.P_PID, proc.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None
+    except ChildProcessError:
+        return True
+
+
+def stop_process_group(proc, grace=KILL_GRACE):
+    """Stop a child started with start_new_session=True, including its descendants.
+
+    Sends SIGTERM to the whole group, waits briefly, then SIGKILLs whatever is
+    left, and reaps the child. Safe to call when the child already exited.
+    """
+    pgid = proc.pid
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        try:
+            os.killpg(pgid, sig)
+        except (ProcessLookupError, PermissionError):
+            break
+        deadline = time.monotonic() + grace
+        while time.monotonic() < deadline:
+            proc.poll()
+            if not _group_alive(pgid):
+                break
+            time.sleep(0.02)
+        else:
+            continue
+        break
+    try:
+        proc.wait(timeout=grace)
+    except subprocess.TimeoutExpired:
+        pass
+
+
 def run_ctl(args, ctl=None, timeout=CTL_TIMEOUT, input_text=None):
     cmd = [bluetoothctl_binary(ctl), *args]
     try:
-        proc = subprocess.run(
-            cmd, capture_output=True, text=True, timeout=timeout, check=False, input=input_text
+        proc = subprocess.Popen(
+            cmd,
+            stdin=subprocess.PIPE if input_text is not None else subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            start_new_session=True,
         )
-        return proc.returncode, proc.stdout, proc.stderr
     except FileNotFoundError:
         return 127, "", "bluetoothctl is not installed"
-    except subprocess.TimeoutExpired:
-        return 124, "", "bluetoothctl timed out"
     except OSError as exc:
         return 1, "", str(exc)
+    try:
+        out, err = proc.communicate(input=input_text, timeout=timeout)
+        return proc.returncode, out, err
+    except subprocess.TimeoutExpired:
+        stop_process_group(proc)
+        try:
+            proc.communicate(timeout=KILL_GRACE)
+        except (subprocess.TimeoutExpired, OSError, ValueError):
+            pass
+        return 124, "", "bluetoothctl timed out"
+    except OSError as exc:
+        stop_process_group(proc)
+        return 1, "", str(exc)
+    finally:
+        for stream in (proc.stdin, proc.stdout, proc.stderr):
+            if stream is not None:
+                try:
+                    stream.close()
+                except OSError:
+                    pass
 
 
 def parse_show(output):
@@ -147,6 +234,7 @@ def set_powered(enabled, ctl=None):
 
 PAIR_TIMEOUT = 30
 PAIR_COMPLETE_TIMEOUT = 5
+BOND_SETTLE_TIMEOUT = 2
 ADDRESS_RE = re.compile(r"^[0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2}){5}$")
 ANSI_RE = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-_])|[\x01\x02]")
 # The prompts themselves have no newline; these earlier lines do.
@@ -209,6 +297,11 @@ def device_paired(address, ctl=None):
     return _device_flag(address, "paired", ctl=ctl)
 
 
+def device_bonded(address, ctl=None):
+    """True only when bluetoothctl info reports Bonded: yes, i.e. a key is stored."""
+    return _device_flag(address, "bonded", ctl=ctl)
+
+
 def _pair_session(address, pin=None, ctl=None, timeout=PAIR_TIMEOUT):
     """Pair inside an interactive bluetoothctl session that keeps a pairing agent.
 
@@ -226,6 +319,7 @@ def _pair_session(address, pin=None, ctl=None, timeout=PAIR_TIMEOUT):
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             bufsize=0,
+            start_new_session=True,
         )
     except FileNotFoundError:
         return "bluetoothctl is not installed"
@@ -263,12 +357,24 @@ def _pair_session(address, pin=None, ctl=None, timeout=PAIR_TIMEOUT):
         # the default once it is registered, then start pairing.
         register_deadline = time.monotonic() + 5
         while (
-            proc.poll() is None
+            not _exited_unreaped(proc)
             and time.monotonic() < register_deadline
             and "agent registered" not in output().lower()
         ):
             time.sleep(0.05)
         send("default-agent")
+        # With the BlueZ default AlwaysPairable = false, the adapter is only
+        # pairable while an agent is the default. Turn pairable on explicitly so
+        # the kernel stores the link key (store_hint) and the bond survives.
+        send("pairable on")
+        pairable_deadline = time.monotonic() + 3
+        while not _exited_unreaped(proc) and time.monotonic() < pairable_deadline:
+            text = output().lower()
+            if "changing pairable on succeeded" in text or "failed to set pairable" in text:
+                break
+            if "no default controller" in text:
+                break
+            time.sleep(0.05)
         send(f"pair {address}")
         deadline = time.monotonic() + timeout
         is_paired = False
@@ -281,16 +387,19 @@ def _pair_session(address, pin=None, ctl=None, timeout=PAIR_TIMEOUT):
                 if not pin_sent:
                     send(pin)
                     pin_sent = True
-            if device_paired(address, ctl=ctl):
+            if device_bonded(address, ctl=ctl):
                 is_paired = True
                 break
             text = output().lower()
-            if _pairing_error(text) or proc.poll() is not None:
+            # pair_device gives Bonded a short time to arrive after this message.
+            if "pairing successful" in text:
+                break
+            if _pairing_error(text) or _exited_unreaped(proc):
                 break
             time.sleep(0.2)
 
         # BlueZ reports Paired before the Pair call itself completes.
-        if is_paired:
+        if is_paired or "pairing successful" in output().lower():
             complete_deadline = time.monotonic() + PAIR_COMPLETE_TIMEOUT
             while time.monotonic() < complete_deadline:
                 text = output().lower()
@@ -300,7 +409,7 @@ def _pair_session(address, pin=None, ctl=None, timeout=PAIR_TIMEOUT):
                     "connection successful" in text or "failed to connect" in text
                 ):
                     break
-                if proc.poll() is not None:
+                if _exited_unreaped(proc):
                     break
                 time.sleep(0.05)
     finally:
@@ -308,20 +417,25 @@ def _pair_session(address, pin=None, ctl=None, timeout=PAIR_TIMEOUT):
         text = output().lower()
         if any(token in text for token in PIN_REQUESTS) and not pin_sent:
             pending_prompt = True
-        if proc.poll() is None and not pending_prompt:
+        if not _exited_unreaped(proc) and not pending_prompt:
             send("quit")
         try:
             proc.stdin.close()
         except OSError:
             pass
-        try:
-            proc.wait(timeout=3)
-        except subprocess.TimeoutExpired:
-            proc.kill()
+        # Wait without reaping, so the pid stays reserved and cannot be reused
+        # before the process group is stopped.
+        deadline = time.monotonic() + 3
+        while proc.returncode is None and time.monotonic() < deadline:
             try:
-                proc.wait(timeout=3)
-            except subprocess.TimeoutExpired:
-                pass
+                info = os.waitid(os.P_PID, proc.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+            except ChildProcessError:
+                break
+            if info is not None:
+                break
+            time.sleep(0.02)
+        # Also ends anything bluetoothctl started, and a session that ignored quit.
+        stop_process_group(proc)
         thread.join(timeout=2)
         if not thread.is_alive():
             try:
@@ -339,19 +453,53 @@ def pair_device(address, pin=None, ctl=None):
         if not pin or "\n" in pin or "\r" in pin:
             pin = None
     output = clean_output(_pair_session(address, pin=pin, ctl=ctl))
-    if not device_paired(address, ctl=ctl):
-        needs_pin = pin is None and any(
-            token in output.lower() for token in PIN_REQUESTS
-        )
-        if needs_pin:
-            error = "Enter the PIN or passkey for this device."
-        else:
-            error = _pairing_error(output) or "Pairing did not complete"
-        return {
-            "ok": False,
-            "error": error,
-            "needs_pin": needs_pin,
-        }
+    if not device_bonded(address, ctl=ctl):
+        lowered = output.lower()
+        reported_success = "pairing successful" in lowered
+        paired = device_paired(address, ctl=ctl)
+        bonded = False
+        # BlueZ can report the Bonded property over D-Bus slightly after pairing.
+        if reported_success or paired:
+            deadline = time.monotonic() + BOND_SETTLE_TIMEOUT
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                time.sleep(min(0.2, remaining))
+                if device_bonded(address, ctl=ctl):
+                    bonded = True
+                    break
+                paired = paired or device_paired(address, ctl=ctl)
+            if not bonded:
+                bonded = device_bonded(address, ctl=ctl)
+        if not bonded:
+            needs_pin = pin is None and any(
+                token in lowered for token in PIN_REQUESTS
+            )
+            if needs_pin:
+                error = "Enter the PIN or passkey for this device."
+            elif reported_success or paired:
+                error = (
+                    "Pairing finished, but the link key was not stored "
+                    "(Bonded: no), so the device would be forgotten later."
+                )
+            else:
+                error = _pairing_error(output) or "Pairing did not complete"
+            connected = not needs_pin and _device_flag(address, "connected", ctl=ctl)
+            if (
+                reported_success
+                or paired
+                or connected
+                or "alreadyexists" in lowered
+                or "is already paired" in lowered
+            ):
+                # Clear a partial pairing so the next Pair starts fresh.
+                remove_device(address, ctl=ctl)
+            return {
+                "ok": False,
+                "error": error,
+                "needs_pin": needs_pin,
+            }
     run_ctl(["trust", address], ctl=ctl)
     connected = connect_device(address, ctl=ctl)
     if not connected["ok"]:

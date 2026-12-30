@@ -14,8 +14,8 @@
 #                                  the Title bars choices (same as titlebars.sh)
 #   windows.sh focus-on-hover [--anchor CORNER]
 #                                  the Focus on hover choices
-#   windows.sh follow-dragged-window [--anchor CORNER]
-#                                  the Follow dragged window choices
+#   windows.sh follow-dragged-window
+#                                  open Bar settings, where Follow dragged window is now
 #   windows.sh layout [status | get [KEY] | set KEY VALUE [--dry-run] | reset [KEY] [--dry-run]
 #                      | dump | defaults]
 #                                  the tiling layout and its options (#386, tiling-layout.py)
@@ -416,12 +416,20 @@ choose() {
   return 0
 }
 
+if [[ $start == follow-dragged-window ]]; then
+  if (( dry )); then
+    echo "Follow dragged window is in Bar settings (bar.sh settings)"
+    exit 0
+  fi
+  exec bash "$here/bar.sh" settings
+fi
+
 if [[ $start != menu ]]; then
   choose "$start" 0
   exit $?
 fi
 
-declare -a keys=(title-bars focus-on-hover follow-dragged-window layout) rows=() margs=()
+declare -a keys=(title-bars focus-on-hover layout) rows=() margs=()
 while true; do
   rows=()
   for key in "${keys[@]}"; do

@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Bar
+GenericName=Settings
+Comment=Auto-hide, bar appearance, hover previews, and taskbar drag and drop
+Icon=preferences-desktop
+Exec=bash -c "exec ~/.config/hypr/settings.sh launch bar"
+Keywords=settings;bar;taskbar;auto-hide;autohide;hover;previews;drag;drop;follow;workspace;borders;height;
+Categories=Settings;DesktopSettings;
+StartupNotify=false
+X-demiArch-Action=bar.sh settings
+X-demiArch-Order=26
