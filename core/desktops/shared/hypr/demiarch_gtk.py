@@ -707,11 +707,18 @@ def prepare_settings_placement(title):
     import subprocess
     lua = """
 local sub
+local done = false
+local function cleanup()
+  if done then return end
+  done = true
+  sub:remove()
+end
 sub = hl.on("window.open", function(w)
+  if done then return end
   if w == nil or w.pid ~= %d then return end
   if w.class ~= "org.demiarch.float" and w.class ~= "demiarch-float" then return end
   if w.initial_title ~= %s and w.title ~= %s then return end
-  sub:remove()
+  cleanup()
   local m = w.monitor
   if m == nil or not w.floating then return end
   local mw, mh = m.size.width, m.size.height
@@ -736,6 +743,8 @@ sub = hl.on("window.open", function(w)
   end
   hl.dispatch(hl.dsp.window.move({ x = x, y = y, window = sel }))
 end)
+-- Remove the handler if the window never opens. This one-shot timer releases itself.
+hl.timer(cleanup, { timeout = 10000, type = "oneshot" })
 """.strip() % (os.getpid(), _lua_string(title), _lua_string(title),
                SETTINGS_WINDOW_MARGIN, SETTINGS_WINDOW_MARGIN)
     try:
