@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ──────────────────────────────────────────────────────────────────────────────────────────────
-# Checks PSY's Hyprland plugins: the manifest, building as the account with no root and no hyprpm,
+# Checks the Hyprland plugins: the manifest, building as the account with no root and no hyprpm,
 # knowing when a plugin is stale, loading at login, and leaving hyprpm behind. No root, no network,
 # no Hyprland: git talks to two local repositories, and Hyprland, hyprctl, make, pacman and
 # notify-send are small stubs that write down what they were asked.

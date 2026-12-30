@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tests for the fastfetch module: PSY's Dec 12 fastfetch config with the dA logo, psy-gradient,
+# Tests for the fastfetch module: the Dec 12 fastfetch config with the dA logo, psy-gradient,
 # the bash and nushell integration, and the matugen _base.conf palette. Offline; uses the real
 # fastfetch or nushell when they are installed (FASTFETCH_BIN / NU_BIN point at other copies).
 set -uo pipefail
