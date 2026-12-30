@@ -737,6 +737,9 @@ class NetworkManagerWindow:
         self.rescan_btn.set_sensitive(True)
         self.wifi_switch.set_sensitive(True)
         on_done(result)
+        mark = getattr(self.win, 'mark_content_ready', None)
+        if callable(mark):
+            mark()
         return False
 
     def refresh(self, rescan=False, status_after=None, error_after=False):

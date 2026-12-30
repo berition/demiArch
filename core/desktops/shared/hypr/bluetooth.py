@@ -650,6 +650,9 @@ class BluetoothWindow:
             return False
         self.busy = False
         on_done(result)
+        mark = getattr(self.win, 'mark_content_ready', None)
+        if callable(mark):
+            mark()
         return False
 
     def refresh(self, scan=False, status_after=None, error_after=False):

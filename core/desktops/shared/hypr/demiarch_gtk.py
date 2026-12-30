@@ -1220,6 +1220,7 @@ class _PanelBackdrop:
 
 
 PANEL_CORNER_GAP = 8  # px between a floating corner popup and the monitor edges (#536)
+PANEL_LIST_MAX_HEIGHT = 720  # logical px cap for list-style corner popups
 PANEL_DRAG_THRESHOLD = 12  # px drift from last placed spot counts as a user drag
 PANEL_OWN_MOVE_SEC = 0.45  # after our move, a shifted position is still ours
 PANEL_DEFAULT_BORDER = 3
@@ -1386,9 +1387,9 @@ def find_popup_client(clients, wm_class, pid=None):
 
 
 PANEL_EARLY_SIZES = {
-    # Network maps at the loading size 460x104, then grows to 630x449. Give it the
-    # final size before map so the open handler places the final corner.
-    "network-manager": (460, 449),
+    # Network and Bluetooth wait for the first data load before they are mapped, so the
+    # fitted content size is known before the first visible frame. A fixed early size
+    # cannot match both 4K and 1080p loaded heights.
 }
 
 
@@ -1608,6 +1609,8 @@ class FloatingPopupPlacer:
         self._pre_place_pos = None
         self._compositor_placed = False
         self._hidden_for_placement = False
+        self._content_ready = True
+        self._reveal_deadline = None
         self._seen_size = None
         self._early_size = early_size
         self._own_target = None
@@ -1634,6 +1637,16 @@ class FloatingPopupPlacer:
         )
         # Register before the window is shown so the compositor places it on open.
         self._register_compositor_placement()
+        if window is not None and self._hyprland_available():
+            # Hide before map, including when the compositor open handler is registered.
+            self._hidden_for_placement = True
+            self._reveal_deadline = time.monotonic()
+            try:
+                window.set_opacity(0.0)
+                window.set_accept_focus(False)
+            except Exception:
+                pass
+            GLib.timeout_add(250, self._safety_reveal)
         if window is not None:
             window.connect("size-allocate", self._on_size_allocate)
             window.connect("destroy", self._on_destroy)
@@ -1740,14 +1753,103 @@ class FloatingPopupPlacer:
     def _on_destroy(self, *_):
         self.stop()
 
-    def _reveal_window(self):
-        if self._hidden_for_placement and self.window is not None:
-            self._hidden_for_placement = False
-            try:
-                self.window.set_opacity(1.0)
-            except Exception:
-                pass
+    def mark_content_ready(self):
+        self._content_ready = True
+        if self._hidden_for_placement:
+            self.schedule(initial=True)
+
+    def _set_input_passthrough(self, passthrough):
+        win = self.window
+        if win is None:
+            return
+        try:
+            win.set_accept_focus(not passthrough)
+        except Exception:
+            pass
+        try:
+            gdk_win = win.get_window()
+            if gdk_win is not None and hasattr(gdk_win, 'set_pass_through'):
+                gdk_win.set_pass_through(bool(passthrough))
+        except Exception:
+            pass
+
+    def _reveal_window(self, force=False):
+        if not self._active or not self._hidden_for_placement or self.window is None:
+            return False
+        if not force and not self._placement_confirmed():
+            return False
+        self._hidden_for_placement = False
+        try:
+            self.window.set_opacity(1.0)
+        except Exception:
+            pass
+        self._set_input_passthrough(False)
         return False
+
+    def _safety_reveal(self):
+        # 250 ms is only a safety net. Do not reveal while async content is still loading
+        # or the window is not yet at its final clamped position, unless 2 s have passed.
+        if not self._active or not self._hidden_for_placement:
+            return False
+        if self._content_ready and self._placement_confirmed():
+            return self._reveal_window()
+        started = self._reveal_deadline
+        if started is not None and time.monotonic() - started >= 2.0:
+            return self._reveal_window(force=True)
+        self.schedule(initial=True)
+        GLib.timeout_add(250, self._safety_reveal)
+        return False
+
+    def _placement_confirmed(self):
+        if not self._content_ready or self.window is None:
+            return False
+        try:
+            client = find_popup_client(self._hypr_query(['clients']), self.wm_class, pid=self._pid)
+        except Exception:
+            return False
+        if client is None:
+            return False
+        at = client.get('at') or [0, 0]
+        size = client.get('size') or [0, 0]
+        cx, cy = int(round(float(at[0]))), int(round(float(at[1])))
+        w, h = int(round(float(size[0]))), int(round(float(size[1])))
+        if w <= 1 or h <= 1:
+            return False
+        fitted = self._fitted_size
+        try:
+            monitors = self._hypr_query(['monitors'])
+        except Exception:
+            return False
+        if not isinstance(monitors, list):
+            return False
+        mon = None
+        for m in monitors:
+            if isinstance(m, dict) and m.get('name') == self._target_monitor_name:
+                mon = m
+                break
+        if mon is None:
+            mon = pick_monitor_for_cursor(monitors, (cx, cy))
+        if mon is None:
+            return False
+        mon = monitor_with_bar_reservation(mon)
+        border = self._get_border_size()
+        _, (_wx, _wy, ww, wh) = monitor_logical_rect(mon)
+        if fitted is not None:
+            want_w = min(int(fitted[0]), max(1, ww - 2 * border))
+            want_h = min(int(fitted[1]), max(1, wh - 2 * border))
+            if w + 2 < want_w or h + 2 < want_h:
+                return False
+        tx, ty = compute_popup_position(
+            self.anchor, w, h, mon,
+            gap=self.gap, border=border, calendar_top_gap=self.calendar_top_gap,
+        )
+        _, (wx, wy, ww, wh) = monitor_logical_rect(mon)
+        inside = (
+            cx >= wx + border - 1 and cy >= wy + border - 1
+            and cx + w <= wx + ww - border + 1
+            and cy + h <= wy + wh - border + 1
+        )
+        return inside and abs(cx - tx) <= 2 and abs(cy - ty) <= 2
 
     def stop(self):
         self._active = False
@@ -1789,7 +1891,7 @@ class FloatingPopupPlacer:
                 self.place_once(poll=poll)
             except Exception as exc:  # noqa: BLE001 - placement is best effort
                 popup_debug_log("placer", "exception", error=repr(exc), trigger=self._last_trigger)
-            if self._hidden_for_placement:
+            if self._hidden_for_placement and self._content_ready and self._placement_confirmed():
                 GLib.idle_add(self._reveal_window)
             poll = False
             with self._lock:
@@ -2186,9 +2288,23 @@ class CornerPanelWindow(Gtk.Window):
             gap=PANEL_CORNER_GAP, on_guard=self._guard_placement,
             early_size=self._early_size,
         )
+        self._defer_map = False
+        self._map_deferred = False
+        if self.app_id in ('network-manager', 'bluetooth') and self._placer._hyprland_available():
+            self._placer._content_ready = False
+            self._defer_map = True
         self._place()
         # Notifications in the same corner move clear of this panel while it is open (#384).
         track_panel_clearance(self, lambda: self.anchor, offset=self._clearance_offset)
+
+    def mark_content_ready(self):
+        placer = getattr(self, '_placer', None)
+        if placer is not None:
+            placer.mark_content_ready()
+        self._defer_map = False
+        if getattr(self, '_map_deferred', False) and not self.get_mapped():
+            self._map_deferred = False
+            self.show_all()
 
     def _guard_placement(self):
         self._placement_guard_until = time.monotonic() + PANEL_PLACEMENT_GUARD_SEC
@@ -2311,6 +2427,10 @@ class CornerPanelWindow(Gtk.Window):
             if titlebar is not None:
                 min_w = max(min_w, titlebar.get_preferred_width()[0])
             avail = self.available_height()
+            # List-style corner popups stop at 720 logical px and scroll past that.
+            # Computed before map so the first visible frame is already the capped size.
+            if self.app_id in ("network-manager", "bluetooth", "sound"):
+                avail = min(int(avail), PANEL_LIST_MAX_HEIGHT)
             avail_w = self.available_width()
             req_width = min(req_width, avail_w)
             width = min(max(req_width, int(min_w)), avail_w)
@@ -2368,6 +2488,12 @@ class CornerPanelWindow(Gtk.Window):
             self._fitting = False
 
     def _schedule_refit(self):
+        placer = getattr(self, '_placer', None)
+        if (placer is not None and placer._hyprland_available()
+                and not placer._hidden_for_placement and self.get_mapped()):
+            # Size is final once the Hyprland floating popup has been revealed.
+            # Later content scrolls inside without resizing or shifting the corner.
+            return
         if self._fitting or self._fit_pending:
             return
         self._fit_pending = True
@@ -2462,7 +2588,22 @@ class CornerPanelWindow(Gtk.Window):
             placer._early_size = (width, height)
             placer._fitted_size = (width, height)
 
+    def _map_after_content_timeout(self):
+        # Cap the wait for the first data load at about 300 ms, then map hidden.
+        if not self.get_mapped():
+            self._defer_map = False
+            self._map_deferred = False
+            self.show_all()
+        return False
+
     def show_all(self):
+        if getattr(self, '_defer_map', False) and not self.get_mapped():
+            placer = getattr(self, '_placer', None)
+            if placer is None or not placer._content_ready:
+                if not getattr(self, '_map_deferred', False):
+                    self._map_deferred = True
+                    GLib.timeout_add(300, self._map_after_content_timeout)
+                return
         if not self.get_mapped():
             # Measure before the window is mapped so it opens at the fitted height.
             self._available_width = None
@@ -2472,13 +2613,17 @@ class CornerPanelWindow(Gtk.Window):
             self._fit_height()
             self._apply_early_size()
         placer = getattr(self, "_placer", None)
-        if (placer is not None and not placer._compositor_placed
-                and placer._hyprland_available() and not self.get_mapped()):
+        if placer is not None and placer._hyprland_available() and not self.get_mapped():
             placer._hidden_for_placement = True
+            placer._reveal_deadline = time.monotonic()
             self.set_opacity(0.0)
-            GLib.timeout_add(250, placer._reveal_window)
+            placer._set_input_passthrough(True)
+            GLib.timeout_add(250, placer._safety_reveal)
         super().show_all()
         self._place()
+        if placer is not None and placer._hidden_for_placement:
+            placer._last_trigger = 'show'
+            placer.schedule(initial=True)
         if not self.hold_open:
             self._show_backdrop()
 
