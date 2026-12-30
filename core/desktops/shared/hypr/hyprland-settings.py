@@ -94,6 +94,10 @@ SCHEMA_DATA, OPTIONS, BY_KEY, CATEGORIES = load_schema()
 if "render:cm_auto_hdr" in BY_KEY:
     BY_KEY["render:cm_auto_hdr"]["default"] = 0
 
+# input.lua turns Num Lock on by default (#589).
+if "input:numlock_by_default" in BY_KEY:
+    BY_KEY["input:numlock_by_default"]["default"] = True
+
 # demiarch-cursor plugin settings (#503). These are not part of the Hyprland 0.57.2 catalog,
 # so they stay out of OPTIONS (and its 405 count) and are listed separately in the GUI.
 # The plugin clamps morph_ms to 0-1000 (main.cpp), and 0 disables morphing.

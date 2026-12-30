@@ -20,6 +20,8 @@ overview; these pages go into more detail where a guide needs it.
 
 - [Magic-Lamp Minimize Animation](magic-lamp.md) — funnel minimize/restore animation into taskbar pills, settings, and CLI reference.
 - [Custom demiarch-cursor packs](cursor-packs.md) — pack layout, `cursor.json`, and `cursor.sh pack` commands.
+- [Keyboard and Num Lock](keyboard.md) — Num Lock defaults for the desktop
+  and login screen, settings, and command-line reference.
 - [Displays](displays.md) — multi-monitor arrangement, settings, hotplug
   profiles, and CLI reference.
 - [demiarch-bar](demiarch-bar.md) — the native GTK3 desktop bar: layout,

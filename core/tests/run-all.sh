@@ -42,6 +42,8 @@ suites=(
 # Standalone tests that no run-*-tests.sh runs.
 standalone=(
   test-app-launcher
+  test-app-choices-596
+  test-app-choice-keybinds-596
   test-launcher-settings-604
   test-config-errors
   test-demiarch-bar-278
@@ -53,6 +55,7 @@ standalone=(
   test-desktop-context-menu-502
   test-tooltip-borders-493
   test-displays-popup-426
+  test-corner-popups-floating-536
   test-auto-hdr-602
   test-demiarch-bar-startup
   test-gtk-updater
@@ -80,6 +83,8 @@ standalone=(
   test-magic-lamp-514
   test-magic-lamp-558
   test-native-gtk-menus
+  test-numlock-589
+  test-panel-sort-603
   test-noconfirm-229
   test-notification-warning-error-417
   test-session-daemons
@@ -116,6 +121,7 @@ standalone=(
   test-bar-tooltip-stuck-592
   test-bluetooth-pair-618
   test-bluetoothctl-timeout-orphans
+  test-local-assistant-610
   test-updater-status-wording
   test-displays-width-609
   test-displays-placement-609
@@ -129,6 +135,7 @@ standalone=(
   test-settings-windows-326
   test-wallpaper-574
   test-wallpaper-611
+  test-live-latest-release-646
 )
 
 usage() {

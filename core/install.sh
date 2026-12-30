@@ -53,12 +53,18 @@
 #                   unset, and says so.
 # DEMIARCH_SKIP_APPS
 #                   default apps to leave out, by module name: brave-origin, grok-bot, nautilus,
-#                   btop, nvim, spotify, vesktop, steam
+#                   btop, nvim, spotify, vesktop, steam, ghostty
 #                   (words or commas). When it is not set, a new install leaves out grok-bot,
 #                   spotify, vesktop and steam, and installs brave-origin, nautilus, btop and
 #                   nvim. Set it empty (DEMIARCH_SKIP_APPS=) to install every one of them.
 #                   The guided pages ask this on the "apps" page. Kept in state.conf, so
 #                   demiarch update does not bring them back.
+# DEMIARCH_EXTRA_APPS
+#                   additional apps to install, by module name (words or commas): chrome,
+#                   firefox, micro, vscodium, kitty, thunar, discord, signal, telegram, heroic,
+#                   mpv, vlc, gimp, krita, obs, libreoffice, claude, claude-code, grok-build,
+#                   hermes, ollama. When it is not set, no additional apps are installed.
+#                   Kept in state.conf, so demiarch update keeps these apps.
 # DEMIARCH_LIB32_DRIVERS
 #                   no leaves out the 32-bit graphics drivers and the multilib repository,
 #                   which are installed by default. LIB32_DRIVERS=no in local.conf does the
@@ -809,12 +815,23 @@ if [[ ! -v DEMIARCH_SKIP_APPS ]]; then
 fi
 if [[ -n ${DEMIARCH_SKIP_APPS:-} ]]; then
   for app in ${DEMIARCH_SKIP_APPS//,/ }; do
-    [[ " $DEMIARCH_OPTIONAL_APPS " == *" $app "* ]] \
-      || die "DEMIARCH_SKIP_APPS can name: $DEMIARCH_OPTIONAL_APPS (not $app)"
+    [[ " $DEMIARCH_OPTIONAL_APPS ghostty " == *" $app "* ]] \
+      || die "DEMIARCH_SKIP_APPS can name: $DEMIARCH_OPTIONAL_APPS ghostty (not $app)"
   done
 fi
 DEMIARCH_SKIP_APPS=$(desktop_skipped_apps)
 [[ $DEMIARCH_PROFILE == none ]] && DEMIARCH_SKIP_APPS=
+# Additional apps: only when chosen. Leave the variable unset otherwise, as before.
+if [[ -v DEMIARCH_EXTRA_APPS ]]; then
+  extra_allowed=" $(desktop_extra_app_ids) "
+  extra_raw=${DEMIARCH_EXTRA_APPS//,/ }
+  for app in $extra_raw; do
+    [[ $extra_allowed == *" $app "* ]] \
+      || die "DEMIARCH_EXTRA_APPS can name:$extra_allowed(not $app)"
+  done
+  DEMIARCH_EXTRA_APPS=$(desktop_extra_apps)
+  if [[ $DEMIARCH_PROFILE == none ]]; then unset DEMIARCH_EXTRA_APPS; fi
+fi
 if [[ $DEMIARCH_PROFILE != none ]]; then
   profile_problem=$(desktop_profile_ready "$DEMIARCH_PROFILE") || die "$profile_problem"
 fi
@@ -956,6 +973,7 @@ ${DEMIARCH_USER:-<asked>}, updates follow ${DEMIARCH_REF:-$DEMIARCH_DEFAULT_REF}
     echo "    modules: $(desktop_wanted_modules "$DEMIARCH_PROFILE" | tr '\n' ' ')" \
       | fold -s -w 92 | sed '2,$ s/^/    /'
     [[ -z $DEMIARCH_SKIP_APPS ]] || echo "    default apps turned off: $DEMIARCH_SKIP_APPS"
+    [[ -z ${DEMIARCH_EXTRA_APPS:-} ]] || echo "    extra apps: $DEMIARCH_EXTRA_APPS"
     echo "    Official repositories, plus vetted AUR packages (packages/aur-vetted.list: brave-origin-bin)."
     echo "    Hyprland plugins are built at the first login (no password needed)."
     echo "    Hyprland layers: hyprland visuals input binds mode rules plugins autostart (.lua)"
@@ -1193,6 +1211,9 @@ state_args+=(
   DEMIARCH_MIRRORS="$([[ -n ${INSTALL_SNAPSHOT:-} ]] && echo snapshot || echo live)"
   DEMIARCH_INSTALLED="$(date -Iseconds)"
 )
+if [[ -v DEMIARCH_EXTRA_APPS && $DEMIARCH_PROFILE != none ]]; then
+  state_args+=(DEMIARCH_EXTRA_APPS="$DEMIARCH_EXTRA_APPS")
+fi
 state_text "${state_args[@]}" > /mnt/etc/demiarch/state.conf
 chmod 644 /mnt/etc/demiarch/state.conf
 
@@ -1300,7 +1321,10 @@ if [[ $DEMIARCH_PROFILE != none ]]; then
   # Official packages, plus the vetted AUR packages in packages/aur-vetted.list, which build
   # without a question while their maintainer is the one vetted. Any other AUR package would
   # be asked about, and no AUR switch is passed, so nothing unvetted builds here.
+  desktop_env=()
+  if [[ -v DEMIARCH_EXTRA_APPS ]]; then desktop_env+=(DEMIARCH_EXTRA_APPS="$DEMIARCH_EXTRA_APPS"); fi
   arch-chroot /mnt env \
+    "${desktop_env[@]}" \
     DEMIARCH_USER="$DEMIARCH_USER" \
     DEMIARCH_KEYMAP="$DEMIARCH_KEYMAP" \
     DEMIARCH_PROFILE="$DEMIARCH_PROFILE" \

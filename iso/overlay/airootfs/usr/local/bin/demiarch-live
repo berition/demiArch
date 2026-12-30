@@ -5,14 +5,14 @@
 #
 #   1. gets this computer online (a Wi-Fi picker, or "I plugged in a cable"),
 #   2. sets the clock and refreshes the Arch signing keys, so an old stick still works,
-#   3. checks the bundled demiArch install.sh against its recorded SHA-256 and runs it.
+#   3. downloads the newest release's install.sh, checks it against the release's
+#      install.sh.sha256 and runs it.
 #
-# iso/build.sh puts install.sh and install.sh.sha256 on this stick, so nothing is downloaded
-# from a mutable branch and run as root. The bundled install.sh downloads the pinned release
-# (or a chosen release tag) and verifies its tarball checksum.
+# If that fails, it checks and runs the install.sh that iso/build.sh put on this stick.
+# Each install.sh downloads its release and verifies its tarball checksum.
 #
 #   demiarch-live                   guided start (also: demiarch-install)
-#   demiarch-live --channel main    use the bundled install.sh on the stable channel
+#   demiarch-live --channel main    install the newest release on the stable channel
 #   demiarch-live --channel staging --allow-unverified
 #                                   download and run install.sh from the staging branch
 #   demiarch-live --version v0.1.4  pass --version v0.1.4 to the bundled install.sh
@@ -29,7 +29,7 @@
 # The screens come from core/lib/wizard.sh (copied onto the stick by iso/build.sh), so they look
 # like the installer's own. Test hooks: DEMIARCH_TUI_IN, DEMIARCH_TUI_OUT (see wizard.sh),
 # DEMIARCH_LIVE_BASE_URL, DEMIARCH_LIVE_RELEASES_URL, DEMIARCH_LIVE_LOG, DEMIARCH_LIVE_LIB,
-# DEMIARCH_LIVE_SYSNET.
+# DEMIARCH_LIVE_SYSNET, DEMIARCH_LIVE_LATEST_URL, DEMIARCH_LIVE_REPO_URL.
 # ──────────────────────────────────────────────────────────────────────────────────────────────
 
 # shellcheck disable=SC2034  # WIZ_STEPS and S_* are read by wizard.sh
@@ -38,6 +38,9 @@ live_here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 LIVE_BASE_URL=${DEMIARCH_LIVE_BASE_URL:-https://raw.githubusercontent.com/berition/demiArch}
 LIVE_RELEASES_URL=${DEMIARCH_LIVE_RELEASES_URL:-\
 https://api.github.com/repos/berition/demiArch/releases?per_page=15}
+LIVE_LATEST_URL=${DEMIARCH_LIVE_LATEST_URL:-https://api.github.com/repos/berition/demiArch/releases/latest}
+LIVE_REPO_URL=${DEMIARCH_LIVE_REPO_URL:-https://github.com/berition/demiArch}
+LIVE_FALLBACK=''       # why the newest release's installer could not be used
 LIVE_PROBE_URL=${DEMIARCH_LIVE_PROBE_URL:-https://raw.githubusercontent.com}
 LIVE_LOG=${DEMIARCH_LIVE_LOG:-/tmp/demiarch-live.log}
 LIVE_INSTALL_LOG=${DEMIARCH_INSTALL_LOG:-/tmp/demiarch-install.log}
@@ -417,7 +420,7 @@ live_unverified_allowed() {
 }
 
 # live_installer_url: where a branch install.sh is downloaded from. Only used for a branch
-# chosen on purpose; the default and release tags run the bundled install.sh.
+# chosen on purpose.
 live_installer_url() {
   if [[ $LIVE_VERSION == staging ]]; then
     printf '%s/staging/install.sh\n' "$LIVE_BASE_URL"
@@ -496,11 +499,79 @@ live_use_bundled() {
   return 0
 }
 
+# live_wants_latest: the default and Stable (main) install the newest release. An older release
+# chosen by the person, and other explicit choices passed to the installer, keep their old path.
+live_wants_latest() {
+  [[ -z $LIVE_VERSION || $LIVE_VERSION == main ]] || return 1
+  [[ -z ${DEMIARCH_VERSION:-} ]] || return 1
+  local arg env_channel=${DEMIARCH_CHANNEL:-}
+  case ${env_channel,,} in ''|main|stable) ;; *) return 1 ;; esac
+  for arg in "${LIVE_ARGS[@]}"; do
+    case $arg in
+      --version|--version=*|--choose|--channel|--channel=*) return 1 ;;
+      --) break ;;
+    esac
+  done
+  return 0
+}
+
+live_latest_failed() {
+  LIVE_FALLBACK="$1; using the installer on this stick."
+  rm -f "$LIVE_INSTALLER"
+  live_log "$LIVE_FALLBACK"
+  return 1
+}
+
+# live_download_latest: fetch the newest stable release's install.sh and run nothing unless it
+# matches that release's install.sh.sha256. The installer then checks its own tarball.
+live_download_latest() {
+  local json tag sum expected name extra actual pinned base rc=0
+  local -a opts=(-fsSL --proto '=https,file' --proto-redir '=https' --connect-timeout 5 --max-time 20)
+  json=$(curl "${opts[@]}" "$LIVE_LATEST_URL" 2>>"$LIVE_LOG") \
+    || { live_latest_failed "Couldn't look up the newest release (offline or GitHub unavailable)"; return 1; }
+  tag=$(grep -oE '"tag_name"[[:space:]]*:[[:space:]]*"[^"]*"' <<< "$json" | head -n 1 \
+    | sed -E 's/.*"([^"]*)"$/\1/') || tag=''
+  [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] \
+    || { live_latest_failed "GitHub did not return a newest release"; return 1; }
+  base=${LIVE_REPO_URL%/}/releases/download/$tag
+
+  sum=$(curl "${opts[@]}" "$base/install.sh.sha256" 2>>"$LIVE_LOG") || rc=$?
+  if (( rc == 22 || rc == 37 )); then
+    live_latest_failed "Release $tag has no available install.sh.sha256"; return 1
+  elif (( rc != 0 )); then
+    live_latest_failed "Couldn't download the checksum for $tag (network error)"; return 1
+  fi
+  read -r expected name extra <<< "$sum" || true
+  name=${name#\*}
+  if [[ ! $expected =~ ^[0-9a-fA-F]{64}$ || -n $extra || ( -n $name && $name != install.sh ) \
+      || $sum == *$'\n'* ]]; then
+    live_latest_failed "The installer checksum for $tag is not valid"; return 1
+  fi
+
+  curl "${opts[@]}" -o "$LIVE_INSTALLER" "$base/install.sh" 2>>"$LIVE_LOG" || rc=$?
+  if (( rc == 22 || rc == 37 )); then
+    live_latest_failed "Release $tag has no available install.sh"; return 1
+  elif (( rc != 0 )); then
+    live_latest_failed "Couldn't download the installer for $tag (network error)"; return 1
+  fi
+  actual=$(sha256sum "$LIVE_INSTALLER" | cut -d' ' -f1) || actual=''
+  if [[ -z $actual || ${expected,,} != "$actual" ]]; then
+    live_latest_failed "The installer for $tag does not match its checksum"; return 1
+  fi
+  pinned=$(sed -n 's/^ *local -r release_tag=\(v[^ ]*\).*/\1/p' "$LIVE_INSTALLER" | head -n 1)
+  if [[ $(head -c 2 "$LIVE_INSTALLER") != '#!' || $pinned != "$tag" ]]; then
+    live_latest_failed "The installer published with $tag is not the installer for that release"; return 1
+  fi
+  chmod 700 "$LIVE_INSTALLER" || { live_latest_failed "Couldn't prepare the installer for $tag"; return 1; }
+  LIVE_TAG=$tag
+  live_log "using the newest release installer $tag (SHA-256 $actual)"
+}
+
 # live_download: prepare install.sh in LIVE_INSTALLER, asking before every retry.
-# By default, and for a chosen release tag or the stable channel, this is the install.sh
-# bundled on the stick and checked against its recorded SHA-256; nothing is downloaded or
-# run from a mutable branch. A chosen release tag is passed on as --version, and the bundled
-# install.sh checks that release's tarball. A branch (staging) is only downloaded when unverified builds were opted in. 3 = other options.
+# By default, and for Stable (main), download the newest release's install.sh and verify it.
+# If that fails, and for a chosen release tag, use the install.sh bundled on the stick and
+# check it against its recorded SHA-256. A chosen release tag is passed on as --version, and
+# the bundled install.sh checks that release's tarball.
 live_download() {
   LIVE_STEP=Download
   local url
@@ -511,8 +582,20 @@ live_download() {
     fi
     url=$(live_installer_url)
   else
+    if live_wants_latest; then
+      LIVE_STEP_LABELS=("Downloading and checking the newest demiArch installer") LIVE_STEP_STATE=(run)
+      live_show_steps "Getting the installer" \
+        "Downloading the newest demiArch release and checking its installer against the published checksum."
+      live_download_latest && return 0
+      (( LIVE_TUI )) || printf '%s\n' "$LIVE_FALLBACK"
+    fi
     LIVE_STEP_LABELS=("Checking the bundled demiArch installer") LIVE_STEP_STATE=(run)
-    live_show_steps "Getting the installer"       "This stick contains the installer, checked against the checksum recorded when it was built."
+    if [[ -z $LIVE_FALLBACK ]]; then
+      live_show_steps "Getting the installer" \
+        "This stick contains the installer, checked against the checksum recorded when it was built."
+    elif (( LIVE_TUI )); then
+      live_show_steps "Getting the installer" "$LIVE_FALLBACK"
+    fi
     if live_use_bundled; then
       LIVE_TAG=$(sed -n 's/^ *local -r release_tag=\(v[^ ]*\).*/\1/p' "$LIVE_INSTALLER" | head -n 1)
       live_log "bundled installer installs ${LIVE_TAG:-an unknown release} unless a version is chosen"
@@ -598,7 +681,7 @@ live_welcome() {
   LIVE_STEP=Connect
   [[ -z $LIVE_VERSION ]] || return 0
   live_menu Connect "Welcome to demiArch" \
-"This stick installs Arch Linux with a ready-to-use desktop. It checks the bundled installer against its recorded checksum and downloads the verified demiArch release.
+"This stick installs Arch Linux with a ready-to-use desktop. It downloads the newest demiArch release and checks its checksum before running it. If that fails, it uses the checked installer on this stick.
 
 Nothing on this computer is changed until the last step of the installer, where you confirm." \
     0 "Install demiArch|Recommended" \
@@ -634,7 +717,9 @@ live_show_handoff() {
   LIVE_STEP_LABELS=("Downloading demiArch" "Checking and unpacking the download"
     "Starting the installer")
   LIVE_STEP_STATE=(run todo todo)
-  live_show_steps "Getting demiArch"     "Downloading and unpacking the selected demiArch release. The installer opens by itself when that is done. Nothing on this computer is changed yet."
+  local body="Downloading and unpacking the selected demiArch release. The installer opens by itself when that is done. Nothing on this computer is changed yet."
+  [[ -z $LIVE_FALLBACK ]] || body="$LIVE_FALLBACK $body"
+  live_show_steps "Getting demiArch" "$body"
 }
 
 # live_report_installer_failure CAPTURED RC: keep a failed install.sh's output on screen.
@@ -675,7 +760,12 @@ live_run_installer() {
     keep_tui=1
     live_show_handoff
   else
-    live_ui_leave
+    if (( LIVE_TUI )); then
+      live_ui_leave
+      [[ -z $LIVE_FALLBACK ]] || printf '%s\n' "$LIVE_FALLBACK"
+    else
+      live_ui_leave
+    fi
   fi
   rm -f "$LIVE_INSTALL_LOG"
   local -a choice_args=() run_args=()

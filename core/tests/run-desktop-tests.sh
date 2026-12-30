@@ -150,7 +150,7 @@ ghostty_is_the_terminal() {
   hits=$(grep -l 'kitty --class\|exec kitty\|"kitty ' "$repo"/desktops/shared/hypr/*.sh \
     "$repo"/desktops/shared/waybar/updates.sh "$repo"/desktops/shared/hypr/*.lua 2>/dev/null || true)
   [[ -z $hits ]] || return 1
-  grep -q 'ghostty --class=org.demiarch.float' "$repo/desktops/shared/waybar/updates.sh" \
+  grep -qF '"${_upd_terminal[@]}" --class=org.demiarch.float' "$repo/desktops/shared/waybar/updates.sh" \
     && grep -q 'class=org.demiarch.screensaver' "$repo/desktops/shared/hypr/screensaver.sh" \
     && grep -q 'org.demiarch.float' "$repo/desktops/shared/hypr/rules.lua" \
     && grep -q 'org.demiarch.screensaver' "$repo/desktops/shared/hypr/rules.lua" \
@@ -174,13 +174,10 @@ ghostty_config_written_once() {
 # The default apps a person can turn off: the installer's list and the apps page agree, and
 # each one is a module both desktops install.
 optional_apps_agree() {
-  local wizard app line apps=''
-  wizard=$(sed -n '/^WIZ_APPS=(/,/^)/p' "$repo/lib/wizard.sh")
-  while read -r line; do
-    [[ $line == '"'*'|'* ]] || continue
-    line=${line#\"}; apps+="${line%%|*} "
-  done <<< "$wizard"
-  [[ ${apps% } == "$DEMIARCH_OPTIONAL_APPS" ]] || return 1
+  local app
+  for app in $DEMIARCH_OPTIONAL_APPS ghostty; do
+    grep -qE "^[[:space:]]*\"$app\|" "$repo/lib/app-choices.sh" || return 1
+  done
   for app in btop nvim spotify vesktop steam; do
     [[ " $DEMIARCH_OPTIONAL_APPS " == *" $app "* ]] || return 1
     [[ " $(desktop_profile_modules floating) " == *" $app "* ]] || return 1
@@ -465,8 +462,8 @@ amd_iommu_pt() {
 keys_shared() {
   local b=$repo/desktops/shared/hypr/binds.lua key
   local common=$repo/desktops/shared/hypr/mode-common.lua
-  for key in '"SUPER + T", hl.dsp.exec_cmd(term)' '"SUPER + B", hl.dsp.exec_cmd("brave-origin --new-window")' \
-      '"SUPER + W", hl.dsp.exec_cmd("brave-origin --new-window")' '"SUPER + SHIFT + B", hl.dsp.exec_cmd(hypr .. "bar.sh toggle")' \
+  for key in '"SUPER + T", hl.dsp.exec_cmd(demiarch_chosen_app("terminal", term))' '"SUPER + B", hl.dsp.exec_cmd(demiarch_chosen_app("browser", "brave-origin --new-window"))' \
+      '"SUPER + W", hl.dsp.exec_cmd(demiarch_chosen_app("browser", "brave-origin --new-window"))' '"SUPER + SHIFT + B", hl.dsp.exec_cmd(hypr .. "bar.sh toggle")' \
       '"SUPER + G", hl.dsp.exec_cmd("grok-bot")' '"SUPER + Q", hl.dsp.window.close()' '"SUPER + ALT + S"' '"SUPER + ALT + B"' \
       '"SUPER + F" .. i, hl.dsp.window.move'; do
     grep -qF "$key" "$b" || return 1
@@ -825,7 +822,7 @@ brave_is_the_browser() {
   [[ $(module_get brave-origin aur) == brave-origin-bin ]] || return 1
   [[ $(aur_vetted_maintainer brave-origin-bin) == brave ]] || return 1
   [[ $(module_get brave-origin setup) == browser_brave_origin_setup ]] || return 1
-  grep -q '"SUPER + W", hl.dsp.exec_cmd("brave-origin' "$repo/desktops/shared/hypr/binds.lua" || return 1
+  grep -qF '"SUPER + W", hl.dsp.exec_cmd(demiarch_chosen_app("browser", "brave-origin' "$repo/desktops/shared/hypr/binds.lua" || return 1
   ! grep -q 'firefox' "$repo/desktops/shared/hypr/binds.lua" || return 1
   # Vimium, Enhancer for YouTube and Dark Reader are force-installed by a managed policy.
   jq -e '.ExtensionInstallForcelist | length == 3' "$repo/packages/browser/extensions.json" >/dev/null || return 1
@@ -1672,7 +1669,7 @@ check "minimized windows: minimize.sh is linked and wired into the keys, hyprbar
 # Super+D no longer shows the minimized windows, and has no replacement binding yet.
 super_d_e_keybinds() {
   local d common=$repo/desktops/shared/hypr/mode-common.lua
-  grep -q 'hl.bind("SUPER + D", hl.dsp.exec_cmd("nautilus"))' "$common" || return 1
+  grep -q 'hl.bind("SUPER + D", hl.dsp.exec_cmd(files_command))' "$common" && grep -q 'files_command = demiarch_chosen_app("files", "nautilus")' "$common" || return 1
   grep -q 'hl.bind("SUPER + E", hl.dsp.window.float({ action = "toggle" }))' "$common" || return 1
   grep -q 'hl.bind("SUPER + V", hl.dsp.window.float({ action = "toggle" }))' "$common" || return 1
   ! grep -q 'hl.bind("SUPER + E", hl.dsp.exec_cmd("nautilus"))' "$common" || return 1

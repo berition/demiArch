@@ -13,6 +13,8 @@
 #                                      spotify vesktop steam); a new install that chose nothing
 #                                      records grok-bot spotify vesktop steam, and a missing
 #                                      line (an older install) means none
+#   DEMIARCH_EXTRA_APPS="firefox kitty"   additional apps chosen in the installer; a missing
+#                                      line means none
 #   DEMIARCH_REPO_URL="https://github.com/berition/demiArch"
 #   DEMIARCH_REF="main"                the branch or tag demiarch update follows
 #   DEMIARCH_CHANNEL="main"            the update channel: main (latest stable release, the
