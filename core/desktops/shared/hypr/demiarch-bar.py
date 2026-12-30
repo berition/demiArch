@@ -3125,6 +3125,46 @@ def bar_pill_screen_origin(edge, monitor_geom, bar_window_height):
     return mx, my + mh - int(bar_window_height)
 
 
+def _popup_debug_log(message, **fields):
+    """Append a timestamped debug line to $XDG_RUNTIME_DIR/demiarch-popup.log when enabled."""
+    rt = os.environ.get("XDG_RUNTIME_DIR") or f"/tmp/demiarch-runtime-{os.getuid()}"
+    if os.environ.get("DEMIARCH_POPUP_DEBUG") != "1" and not os.path.exists(
+        os.path.join(rt, "demiarch-popup-debug")
+    ):
+        return
+    try:
+        now = time.time()
+        lt = time.localtime(now)
+        ms = int((now - int(now)) * 1000)
+        ts = f"{time.strftime('%Y-%m-%d %H:%M:%S', lt)}.{ms:03d}"
+        extras = " ".join(f"{k}={v!r}" for k, v in fields.items())
+        line = f"{ts} pid={os.getpid()} [bar-click] {message}"
+        if extras:
+            line += " " + extras
+        with open(os.path.join(rt, "demiarch-popup.log"), "a", encoding="utf-8") as fh:
+            fh.write(line + "\n")
+    except OSError:
+        pass
+
+
+def _spawn_bar_panel(button, cmd):
+    """Log a bar popup button click (when debug is enabled) and spawn the launcher."""
+    existing = None
+    rt = os.environ.get("XDG_RUNTIME_DIR") or f"/tmp/demiarch-runtime-{os.getuid()}"
+    if os.environ.get("DEMIARCH_POPUP_DEBUG") == "1" or os.path.exists(
+        os.path.join(rt, "demiarch-popup-debug")
+    ):
+        try:
+            with open(
+                os.path.join(rt, f"demiarch-bar-panel.{os.getuid()}"), encoding="utf-8"
+            ) as fh:
+                existing = fh.read().strip()
+        except OSError:
+            existing = None
+        _popup_debug_log("received_click", button=button, existing_pid=existing, cmd=cmd)
+    _spawn_detached(cmd)
+
+
 def _spawn_detached(cmd):
     try:
         subprocess.Popen(
@@ -6307,8 +6347,9 @@ def run_bar_daemon():
             date_btn.get_style_context().add_class("demiarch-clock-date")
             date_btn.connect(
                 "clicked",
-                lambda *_: _spawn_detached(
-                    [os.path.join(config_home(), "hypr", "calendar-panel.py")]
+                lambda *_: _spawn_bar_panel(
+                    "calendar-date",
+                    [os.path.join(config_home(), "hypr", "calendar-panel.py")],
                 ),
             )
             time_btn = Gtk.Button(label=format_time_card())
@@ -6317,8 +6358,9 @@ def run_bar_daemon():
             time_btn.get_style_context().add_class("demiarch-clock-time")
             time_btn.connect(
                 "clicked",
-                lambda *_: _spawn_detached(
-                    [os.path.join(config_home(), "hypr", "calendar-panel.py")]
+                lambda *_: _spawn_bar_panel(
+                    "calendar-time",
+                    [os.path.join(config_home(), "hypr", "calendar-panel.py")],
                 ),
             )
             center_pill.inner.pack_start(date_btn, False, False, 0)
@@ -6407,8 +6449,9 @@ def run_bar_daemon():
             )
             audio_btn.connect(
                 "clicked",
-                lambda *_: _spawn_detached(
-                    [os.path.join(config_home(), "hypr", "sound.sh"), "--anchor", "southeast"]
+                lambda *_: _spawn_bar_panel(
+                    "sound",
+                    [os.path.join(config_home(), "hypr", "sound.sh"), "--anchor", "southeast"],
                 ),
             )
             audio_btn.connect("button-press-event", self._on_audio_button_press)
@@ -6424,12 +6467,13 @@ def run_bar_daemon():
             net_btn.set_tooltip_text("Click to change the network")
             net_btn.connect(
                 "clicked",
-                lambda *_: _spawn_detached(
+                lambda *_: _spawn_bar_panel(
+                    "network-manager",
                     [
                         os.path.join(config_home(), "hypr", "network-manager.sh"),
                         "--anchor",
                         "southeast",
-                    ]
+                    ],
                 ),
             )
 
@@ -6444,8 +6488,9 @@ def run_bar_daemon():
             bt_btn.set_tooltip_text("Bluetooth: click to pair or connect")
             bt_btn.connect(
                 "clicked",
-                lambda *_: _spawn_detached(
-                    [os.path.join(config_home(), "hypr", "bluetooth.sh"), "--anchor", "southeast"]
+                lambda *_: _spawn_bar_panel(
+                    "bluetooth",
+                    [os.path.join(config_home(), "hypr", "bluetooth.sh"), "--anchor", "southeast"],
                 ),
             )
 

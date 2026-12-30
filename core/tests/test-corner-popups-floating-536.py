@@ -846,5 +846,114 @@ class RuntimePlacementTests(unittest.TestCase):
             else:
                 os.environ["XDG_RUNTIME_DIR"] = old_rt
 
+    def test_initial_placement_polls_past_zero_size_and_forces_first_move(self):
+        """Delayed map or transient size=[0,0] keeps polling and forces the first placement."""
+        dg = self.dg
+        monitors = [{
+            "id": 0, "name": "Virtual-1", "x": 0, "y": 0,
+            "width": 1280, "height": 800, "scale": 1.0, "transform": 0,
+            "reserved": [0, 44, 0, 44], "focused": True, "disabled": False,
+        }]
+        snapshots = [
+            [],
+            [{"address": "0x1", "pid": 77, "class": "org.demiarch.panel.southeast",
+              "mapped": True, "monitor": 0, "at": [832, 216], "size": [0, 0]}],
+            [{"address": "0x1", "pid": 77, "class": "org.demiarch.panel.southeast",
+              "mapped": True, "monitor": 0, "at": [832, 216], "size": [440, 540]}],
+        ]
+        idx = {"n": 0}
+        dispatched = []
+
+        def fake_query(args):
+            if args == ["cursorpos"]:
+                return {"x": 1100, "y": 780}
+            if args == ["clients"]:
+                cur = snapshots[min(idx["n"], len(snapshots) - 1)]
+                idx["n"] += 1
+                return cur
+            if args == ["monitors"]:
+                return monitors
+            if args == ["getoption", "general:border_size"]:
+                return {"int": 3}
+            return None
+
+        placer = dg.FloatingPopupPlacer(
+            None, "southeast", "org.demiarch.panel.southeast",
+            gap=8, hypr_query=fake_query, hypr_dispatch=dispatched.append, pid=77,
+        )
+        self.assertTrue(placer.place_once(poll=True))
+        self.assertTrue(placer._placed_once)
+        self.assertFalse(placer._user_dragged)
+        self.assertEqual(
+            dispatched[-1],
+            "hl.dsp.window.move({ x = 829, y = 205, window = 'address:0x1' })",
+        )
+
+    def test_popup_debug_log_env_and_sentinel_file(self):
+        """Debug logging writes to $XDG_RUNTIME_DIR/demiarch-popup.log via env or sentinel."""
+        import subprocess
+        from unittest import mock
+        dg = self.dg
+        rt = tempfile.mkdtemp(prefix="demiarch-536-dbg-")
+        os.chmod(rt, 0o700)
+        log_path = os.path.join(rt, "demiarch-popup.log")
+        sentinel = os.path.join(rt, "demiarch-popup-debug")
+        sh_path = os.path.join(HYPR, "bar-panel.sh")
+
+        # Off by default: neither Python nor bar-panel.sh writes a log.
+        with mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR": rt, "DEMIARCH_POPUP_DEBUG": "0"}):
+            dg.popup_debug_log("placer", "should_not_write")
+            self.assertFalse(os.path.exists(log_path))
+
+        # Enabled via DEMIARCH_POPUP_DEBUG=1: logs placement decision & bar-panel.sh toggle.
+        monitors = [{
+            "id": 0, "name": "Virtual-1", "x": 0, "y": 0,
+            "width": 1280, "height": 800, "scale": 1.0, "transform": 0,
+            "reserved": [0, 44, 0, 44], "focused": True, "disabled": False,
+        }]
+        client = {
+            "address": "0x9", "pid": 55, "class": "org.demiarch.panel.southeast",
+            "mapped": True, "monitor": 0, "at": [832, 216], "size": [440, 540],
+        }
+        def fake_query(args):
+            if args == ["cursorpos"]:
+                return {"x": 1100, "y": 780}
+            if args == ["clients"]:
+                return [client]
+            if args == ["monitors"]:
+                return monitors
+            if args == ["getoption", "general:border_size"]:
+                return {"int": 3}
+            return None
+
+        with mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR": rt, "DEMIARCH_POPUP_DEBUG": "1"}):
+            placer = dg.FloatingPopupPlacer(
+                None, "southeast", "org.demiarch.panel.southeast",
+                gap=8, hypr_query=fake_query, hypr_dispatch=lambda _e: True, pid=55,
+            )
+            self.assertTrue(placer.place_once())
+            subprocess.run(
+                ["bash", "-c", f'source "{sh_path}"; bar_panel_prepare sound --anchor southeast'],
+                env=dict(os.environ, XDG_RUNTIME_DIR=rt, DEMIARCH_POPUP_DEBUG="1"),
+                capture_output=True, text=True, check=False,
+            )
+        with open(log_path, encoding="utf-8") as fh:
+            text = fh.read()
+        self.assertIn("[placer] move", text)
+        self.assertIn("Virtual-1", text)
+        self.assertIn("[bar-panel.sh] toggle app=sound", text)
+
+        # Enabled via sentinel file even without env var.
+        os.remove(log_path)
+        with open(sentinel, "w", encoding="utf-8") as fh:
+            fh.write("1\n")
+        with mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR": rt, "DEMIARCH_POPUP_DEBUG": "0"}):
+            dg.popup_debug_log("placer", "via_sentinel")
+            bar._popup_debug_log("received_click", button="sound")
+        with open(log_path, encoding="utf-8") as fh:
+            text2 = fh.read()
+        self.assertIn("via_sentinel", text2)
+        self.assertIn("[bar-click] received_click", text2)
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

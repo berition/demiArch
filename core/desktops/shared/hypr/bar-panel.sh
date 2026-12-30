@@ -42,6 +42,17 @@ bar_panel_closed_file() {
   printf '%s/demiarch-bar-panel.closed.%s' "$rt" "$(id -u)"
 }
 
+_bar_panel_debug_log() {
+  local rt
+  rt=$(_demiarch_runtime_dir 2>/dev/null) || return 0
+  if [[ ${DEMIARCH_POPUP_DEBUG:-} != 1 && ! -e "$rt/demiarch-popup-debug" ]]; then
+    return 0
+  fi
+  local ts
+  ts=$(date '+%Y-%m-%d %H:%M:%S.%3N' 2>/dev/null || date '+%Y-%m-%d %H:%M:%S')
+  printf '%s pid=%s [bar-panel.sh] %s\n' "$ts" "$" "$*" >> "$rt/demiarch-popup.log" 2>/dev/null || true
+}
+
 # If the same panel just closed from focus-out on this bar-button click, treat it as a
 # toggle instead of immediately reopening (#536).
 _bar_panel_closed_just_now() {
@@ -67,16 +78,20 @@ bar_panel_toggle() {
   file=$(bar_panel_pidfile) || return 1
   if [[ ! -f $file ]]; then
     if _bar_panel_closed_just_now "$app"; then
+      _bar_panel_debug_log "toggle app=$app pidfile=missing closed_just_now=1 action=toggle_exit"
       exit 0
     fi
+    _bar_panel_debug_log "toggle app=$app pidfile=missing closed_just_now=0 action=open"
     return 0
   fi
   read -r stored_app stored_pid < "$file" || true
   if [[ ! $stored_pid =~ ^[0-9]+$ ]] || ! kill -0 "$stored_pid" 2>/dev/null; then
     rm -f "$file"
     if _bar_panel_closed_just_now "$app"; then
+      _bar_panel_debug_log "toggle app=$app stored_app=${stored_app:-} stored_pid=${stored_pid:-} alive=0 closed_just_now=1 action=toggle_exit"
       exit 0
     fi
+    _bar_panel_debug_log "toggle app=$app stored_app=${stored_app:-} stored_pid=${stored_pid:-} alive=0 closed_just_now=0 action=stale_open"
     return 0
   fi
   kill "$stored_pid" 2>/dev/null || true
@@ -87,8 +102,10 @@ bar_panel_toggle() {
   done
   rm -f "$file"
   if [[ $stored_app == "$app" ]]; then
+    _bar_panel_debug_log "toggle app=$app stored_app=$stored_app stored_pid=$stored_pid alive=1 action=kill_and_toggle_exit"
     exit 0
   fi
+  _bar_panel_debug_log "toggle app=$app stored_app=$stored_app stored_pid=$stored_pid alive=1 action=kill_and_switch_open"
   return 0
 }
 

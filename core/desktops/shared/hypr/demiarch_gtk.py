@@ -720,6 +720,37 @@ def panel_pidfile():
     return os.path.join(runtime, f"demiarch-bar-panel.{os.getuid()}")
 
 
+def popup_debug_enabled():
+    """True when DEMIARCH_POPUP_DEBUG=1 or $XDG_RUNTIME_DIR/demiarch-popup-debug exists."""
+    if os.environ.get("DEMIARCH_POPUP_DEBUG") == "1":
+        return True
+    try:
+        return os.path.exists(os.path.join(secure_runtime_dir(), "demiarch-popup-debug"))
+    except OSError:
+        return False
+
+
+def popup_debug_log(component, message, **fields):
+    """Append a timestamped debug line to $XDG_RUNTIME_DIR/demiarch-popup.log when enabled."""
+    if not popup_debug_enabled():
+        return
+    try:
+        rt = secure_runtime_dir()
+        path = os.path.join(rt, "demiarch-popup.log")
+        now = time.time()
+        lt = time.localtime(now)
+        ms = int((now - int(now)) * 1000)
+        ts = f"{time.strftime('%Y-%m-%d %H:%M:%S', lt)}.{ms:03d}"
+        extras = " ".join(f"{k}={v!r}" for k, v in fields.items())
+        line = f"{ts} pid={os.getpid()} [{component}] {message}"
+        if extras:
+            line += " " + extras
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(line + "\n")
+    except OSError:
+        pass
+
+
 def panel_closed_file():
     """Path recording the last focus-out close of a bar popup to avoid click-toggle races."""
     runtime = secure_runtime_dir()
@@ -1085,6 +1116,7 @@ class FloatingPopupPlacer:
         self._pid = os.getpid() if pid is None else pid
         self._active = True
         self._user_dragged = False
+        self._placed_once = False
         self._last_placed_pos = None
         self._last_placed_size = None
         self._target_monitor_name = None
@@ -1094,10 +1126,17 @@ class FloatingPopupPlacer:
         self._fitted_size = None
         self._fit_pending = False
         self._resize_source = None
+        self._first_idle_source = None
         self._lock = threading.Lock()
         self._running = False
         self._pending = False
+        self._last_trigger = "init"
         self._capture_launch_cursor()
+        popup_debug_log(
+            "placer", "init",
+            anchor=anchor, wm_class=wm_class,
+            hyprland=self._hyprland_available(),
+        )
         if window is not None:
             window.connect("map", self._on_map)
             window.connect("size-allocate", self._on_size_allocate)
@@ -1133,7 +1172,21 @@ class FloatingPopupPlacer:
         return self._border_size
 
     def _on_map(self, *_):
+        popup_debug_log("placer", "signal", signal="map", wm_class=self.wm_class,
+                        placed_once=self._placed_once)
+        self._last_trigger = "map"
         self.schedule(initial=True)
+        if self._first_idle_source is None:
+            self._first_idle_source = GLib.idle_add(self._on_first_idle)
+
+    def _on_first_idle(self):
+        self._first_idle_source = None
+        popup_debug_log("placer", "signal", signal="first-idle", wm_class=self.wm_class,
+                        placed_once=self._placed_once)
+        if self._active and not self._placed_once:
+            self._last_trigger = "first-idle"
+            self.schedule(initial=True)
+        return False
 
     def _on_size_allocate(self, _widget, alloc):
         if not self._active or self._user_dragged:
@@ -1144,6 +1197,8 @@ class FloatingPopupPlacer:
         if size[0] <= 1 or size[1] <= 1 or size == self._last_alloc:
             return
         self._last_alloc = size
+        popup_debug_log("placer", "signal", signal="size-allocate", wm_class=self.wm_class,
+                        alloc=size, placed_once=self._placed_once)
         if self._resize_source is not None:
             GLib.source_remove(self._resize_source)
         self._resize_source = GLib.timeout_add(40, self._on_resize_timeout)
@@ -1156,11 +1211,18 @@ class FloatingPopupPlacer:
         initial = self._fitted_size is None
         self._fitted_size = size
         self._fit_pending = True
-        if mapped or not initial:
+        will_schedule = bool(mapped or not initial)
+        popup_debug_log(
+            "placer", "signal", signal="set-fitted-size", wm_class=self.wm_class,
+            size=size, mapped=mapped, initial=initial, will_schedule=will_schedule,
+        )
+        if will_schedule:
+            self._last_trigger = "set-fitted-size"
             self.schedule(initial=False)
 
     def _on_resize_timeout(self):
         self._resize_source = None
+        self._last_trigger = "size-allocate-timeout"
         self.schedule(initial=False)
         return False
 
@@ -1169,33 +1231,43 @@ class FloatingPopupPlacer:
 
     def stop(self):
         self._active = False
-        if self._resize_source is not None:
-            try:
-                GLib.source_remove(self._resize_source)
-            except Exception:
-                pass
-            self._resize_source = None
+        for attr in ("_resize_source", "_first_idle_source"):
+            src = getattr(self, attr, None)
+            if src is not None:
+                try:
+                    GLib.source_remove(src)
+                except Exception:
+                    pass
+                setattr(self, attr, None)
 
     def _idle_after_drag(self):
         return self._user_dragged and not self._fit_pending
 
     def schedule(self, initial=False):
-        if not self._active or self._idle_after_drag() or not self._hyprland_available():
+        if not self._active:
+            popup_debug_log("placer", "skip", reason="inactive", trigger=self._last_trigger)
+            return
+        if self._idle_after_drag():
+            popup_debug_log("placer", "skip", reason="idle_after_drag", trigger=self._last_trigger)
+            return
+        if not self._hyprland_available():
+            popup_debug_log("placer", "skip", reason="no_hyprland", trigger=self._last_trigger)
             return
         with self._lock:
             if self._running:
                 self._pending = True
+                popup_debug_log("placer", "queued", trigger=self._last_trigger, initial=initial)
                 return
             self._running = True
         threading.Thread(target=self._worker, args=(initial,), daemon=True).start()
 
     def _worker(self, initial):
-        poll = initial
+        poll = initial or not self._placed_once
         while self._active and not self._idle_after_drag():
             try:
                 self.place_once(poll=poll)
-            except Exception:  # noqa: BLE001 - placement is best effort
-                pass
+            except Exception as exc:  # noqa: BLE001 - placement is best effort
+                popup_debug_log("placer", "exception", error=repr(exc), trigger=self._last_trigger)
             poll = False
             with self._lock:
                 if self._pending and self._active and not self._idle_after_drag():
@@ -1205,27 +1277,42 @@ class FloatingPopupPlacer:
                 break
 
     def place_once(self, poll=False):
-        """Query Hyprland once (with short bounded polling on initial map) and place popup."""
+        """Query Hyprland once (with bounded polling on initial map) and place popup."""
         if not self._active or self._idle_after_drag():
+            popup_debug_log("placer", "skip", reason="inactive_or_dragged",
+                            active=self._active, dragged=self._user_dragged,
+                            fit_pending=self._fit_pending)
             return False
         client = None
-        attempts = 8 if poll else 1
+        attempts = 25 if poll else 1
+        used_attempt = 0
         for attempt in range(attempts):
+            used_attempt = attempt + 1
             if not self._active or self._idle_after_drag():
                 return False
             clients = self._hypr_query(["clients"])
-            client = find_popup_client(clients, self.wm_class, pid=self._pid)
-            if client is not None:
-                break
+            cand = find_popup_client(clients, self.wm_class, pid=self._pid)
+            if cand is not None:
+                csize = cand.get("size") or [0, 0]
+                cw = int(round(float(csize[0])))
+                ch = int(round(float(csize[1])))
+                if (cw > 1 and ch > 1) or self._last_alloc or attempt + 1 >= attempts:
+                    client = cand
+                    break
             if attempt + 1 < attempts:
-                time.sleep(0.025)
+                time.sleep(0.04)
         if client is None:
+            popup_debug_log("placer", "skip", reason="client_not_found",
+                            wm_class=self.wm_class, pid=self._pid,
+                            poll=poll, attempts=used_attempt, trigger=self._last_trigger)
             return False
 
         monitors = self._hypr_query(["monitors"])
         if not isinstance(monitors, list) or not monitors:
+            popup_debug_log("placer", "skip", reason="no_monitors", trigger=self._last_trigger)
             return False
 
+        cursor = self._launch_cursor
         target_mon = None
         if self._target_monitor_name:
             target_mon = next(
@@ -1235,25 +1322,31 @@ class FloatingPopupPlacer:
                 None,
             )
         if target_mon is None:
-            cursor = self._launch_cursor
             if cursor is None:
                 pos = self._hypr_query(["cursorpos"])
                 if isinstance(pos, dict) and "x" in pos and "y" in pos:
                     cursor = (pos["x"], pos["y"])
             target_mon = pick_monitor_for_cursor(monitors, cursor)
             if target_mon is None:
+                popup_debug_log("placer", "skip", reason="no_target_monitor", cursor=cursor)
                 return False
             self._target_monitor_name = target_mon.get("name")
 
         border = self._get_border_size()
+        raw_reserved = list(target_mon.get("reserved") or (0, 0, 0, 0))
+        _, _, _, auto_hide = bar_settings()
         target_mon = monitor_with_bar_reservation(target_mon)
-        _, (wx, wy, ww, wh) = monitor_logical_rect(target_mon)
+        logical_rect, work_area = monitor_logical_rect(target_mon)
+        wx, wy, ww, wh = work_area
 
         at = client.get("at") or [0, 0]
         cx, cy = int(round(float(at[0]))), int(round(float(at[1])))
         csize = client.get("size") or [0, 0]
         w, h = int(round(float(csize[0]))), int(round(float(csize[1])))
-        if not self._user_dragged and self._last_placed_pos is not None:
+
+        # Always force the computed corner on the first placement per open; only check
+        # for user drags after we have successfully placed the window at least once.
+        if self._placed_once and not self._user_dragged and self._last_placed_pos is not None:
             lx, ly = self._last_placed_pos
             expected = [(lx, ly)]
             if self._last_placed_size is not None and w > 1 and h > 1:
@@ -1272,11 +1365,19 @@ class FloatingPopupPlacer:
             if not any(abs(cx - ex) <= PANEL_DRAG_THRESHOLD and abs(cy - ey) <= PANEL_DRAG_THRESHOLD
                        for ex, ey in expected):
                 self._user_dragged = True
+                popup_debug_log(
+                    "placer", "user_dragged",
+                    before_at=(cx, cy), before_size=(w, h),
+                    last_pos=self._last_placed_pos, last_size=self._last_placed_size,
+                    expected=expected, fit_pending=self._fit_pending,
+                )
                 if not self._fit_pending:
                     return False
         if (w <= 1 or h <= 1) and self._last_alloc:
             w, h = self._last_alloc
         if w <= 1 or h <= 1:
+            popup_debug_log("placer", "skip", reason="invalid_size",
+                            before_at=(cx, cy), before_size=(w, h), alloc=self._last_alloc)
             return False
 
         # GTK's resize() neither shrinks a mapped Wayland window nor reliably reports
@@ -1313,8 +1414,14 @@ class FloatingPopupPlacer:
                         cx = int(round(cx - (fw - w) / 2.0))
                         cy = int(round(cy - (fh - h) / 2.0))
                         w, h = fw, fh
+                popup_debug_log(
+                    "placer", "resize",
+                    fitted=(fw, fh), ok=result, post_at=(cx, cy), post_size=(w, h),
+                )
         if self._user_dragged:
+            popup_debug_log("placer", "skip", reason="user_dragged_after_resize", resized=resized)
             return resized
+
         tx, ty = compute_popup_position(
             self.anchor, w, h, target_mon,
             gap=self.gap, border=border, calendar_top_gap=self.calendar_top_gap,
@@ -1323,17 +1430,46 @@ class FloatingPopupPlacer:
         # coordinate move onto the cursor's monitor is enough. Do not move the window
         # to another workspace: follow=false hands focus to another window.
         if abs(tx - cx) <= 1 and abs(ty - cy) <= 1:
+            self._placed_once = True
             self._last_placed_pos = (cx, cy)
             self._last_placed_size = (w, h)
+            popup_debug_log(
+                "placer", "already_at_target",
+                trigger=self._last_trigger, monitor=target_mon.get("name"),
+                logical_rect=logical_rect, work_area=work_area,
+                raw_reserved=raw_reserved, effective_reserved=target_mon.get("reserved"),
+                auto_hide=auto_hide, border=border,
+                before_at=(cx, cy), before_size=(w, h), target=(tx, ty),
+            )
             return resized
 
         if callable(self._on_guard):
             self._on_guard()
         addr = str(client["address"])
         sel = f"window = 'address:{addr}'"
-        self._hypr_dispatch(f"hl.dsp.window.move({{ x = {tx}, y = {ty}, {sel} }})")
+        move_ok = self._hypr_dispatch(f"hl.dsp.window.move({{ x = {tx}, y = {ty}, {sel} }})")
+        self._placed_once = True
         self._last_placed_pos = (tx, ty)
         self._last_placed_size = (w, h)
+        if popup_debug_enabled():
+            after_at = after_size = None
+            after = find_popup_client(
+                self._hypr_query(["clients"]), self.wm_class, pid=self._pid
+            )
+            if after is not None:
+                after_at = after.get("at")
+                after_size = after.get("size")
+            popup_debug_log(
+                "placer", "move",
+                trigger=self._last_trigger, attempts=used_attempt,
+                monitor=target_mon.get("name"),
+                logical_rect=logical_rect, work_area=work_area,
+                raw_reserved=raw_reserved, effective_reserved=target_mon.get("reserved"),
+                auto_hide=auto_hide, border=border, cursor=cursor,
+                before_at=(cx, cy), before_size=(w, h),
+                target=(tx, ty), move_ok=move_ok,
+                after_at=after_at, after_size=after_size,
+            )
         return True
 
 
@@ -1420,6 +1556,13 @@ class CornerPanelWindow(Gtk.Window):
         self.connect("focus-out-event", self._on_focus_out)
         self.connect("check-resize", self._on_check_resize)
         write_panel_pid(app_id)
+        popup_debug_log(
+            "panel", "init",
+            path="floating", app_id=app_id, anchor=self.anchor,
+            wm_class=self.window_class,
+            layer_shell_imported=_layer_shell() is not None,
+            ld_preload=os.environ.get("LD_PRELOAD", ""),
+        )
         self._placer = FloatingPopupPlacer(
             self, self.anchor, self.window_class,
             gap=PANEL_CORNER_GAP, on_guard=self._guard_placement,
@@ -1668,6 +1811,11 @@ class CornerPanelWindow(Gtk.Window):
         """Catch clicks on empty desktop, which do not move keyboard focus."""
         if self._backdrop is None:
             self._backdrop = _PanelBackdrop(self._outside_click, floating=True)
+        popup_debug_log(
+            "backdrop", "show",
+            app_id=self.app_id, windows=len(self._backdrop.windows),
+            layer_shell_imported=_layer_shell() is not None,
+        )
         self._backdrop.show()
 
     def _outside_click(self):
@@ -1692,6 +1840,7 @@ class CornerPanelWindow(Gtk.Window):
         if not self.get_mapped():
             return False
         if not self.has_toplevel_focus():
+            popup_debug_log("panel", "focus_out_close", app_id=self.app_id)
             record_panel_focus_close(self.app_id)
             self.close()
         return False
