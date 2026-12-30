@@ -39,7 +39,7 @@
 #                                 its packages and desktop config (as converge --only)
 #   demiarch update --skip MODULE[,MODULE...]
 #                                 in the rebuild, run everything except these converge.d modules
-#   demiarch update auto [status|enable|disable|toggle|reset|last]
+#   demiarch update auto [status|enable|disable|toggle|reset|schedule|last]
 #                                 automatic background updates, off by default (demiArch #390;
 #                                 the same as "demiarch auto-update", which lists every command)
 #

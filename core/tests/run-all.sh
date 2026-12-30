@@ -105,6 +105,7 @@ standalone=(
   test-test-runners
   test-update-confirm-207
   test-auto-update-no-home-619
+  test-auto-update-schedule-588
   test-bar-restart-signal-race
   test-converge-lts-351
   test-converge-select-352

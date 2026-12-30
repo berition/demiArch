@@ -255,6 +255,10 @@ disable`, and see the setting with `demiarch auto-update status`. When on, a
 daily system timer runs `demiarch update --yes` in the background. The Update
 window in the Settings Hub has the same switch.
 
+Choose when automatic updates run with `demiarch auto-update schedule`. For
+example, `demiarch auto-update schedule daily 03:30` runs them every day at
+03:30 local time. See [Automatic updates](docs/automatic-updates.md).
+
 `demiarch` is on your path. Run it with no arguments for a menu, or call a
 tool by name; `demiarch help` lists the tools. To add software later, use
 `demiarch install`.

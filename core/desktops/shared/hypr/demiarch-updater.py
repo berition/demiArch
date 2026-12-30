@@ -1175,6 +1175,20 @@ def read_auto_update_status():
     return {"auto_update": "on" if value == "on" else "off", "default": "off"}
 
 
+def auto_update_custom_schedule():
+    """A readable custom schedule, or None for the original daily schedule."""
+    value = parse_state_conf(auto_update_state_path()).get("DEMIARCH_AUTO_UPDATE_SCHEDULE") or ""
+    parts = value.split(" ")
+    days = {"mon": "Monday", "tue": "Tuesday", "wed": "Wednesday", "thu": "Thursday",
+            "fri": "Friday", "sat": "Saturday", "sun": "Sunday"}
+    if len(parts) == 2 and parts[0] == "daily" and re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", parts[1]):
+        return "every day at " + parts[1]
+    if len(parts) == 3 and parts[0] == "weekly" and parts[1] in days and re.fullmatch(
+            r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", parts[2]):
+        return "every " + days[parts[1]] + " at " + parts[2]
+    return None
+
+
 KNOWN_CHANNELS = ("main", "staging")
 
 
@@ -2242,9 +2256,17 @@ class UpdaterWindow:
         self.auto_update_switch.set_active(status["auto_update"] == "on")
         self.auto_update_loading = False
         if status["auto_update"] == "on":
+            custom = auto_update_custom_schedule()
             self.auto_update_detail.set_text(
-                "On: system and demiArch updates run in the background once a day."
+                f"On: system and demiArch updates run in the background {custom}."
+                if custom else "On: system and demiArch updates run in the background once a day."
             )
+        else:
+            custom = auto_update_custom_schedule()
+            if custom:
+                self.auto_update_detail.set_text(
+                    f"Run system and demiArch updates in the background {custom}. Off by default."
+                )
         return status
 
     def _on_auto_update_switch(self, _switch, state):
@@ -2319,11 +2341,19 @@ class UpdaterWindow:
         self.auto_update_switch.set_sensitive(True)
         status = self._sync_auto_update_switch()
         if rc == 0 and status["auto_update"] == want:
-            self.auto_update_detail.set_text(
-                "On: system and demiArch updates run in the background once a day."
-                if want == "on"
-                else "Run system and demiArch updates in the background once a day. Off by default."
-            )
+            custom = auto_update_custom_schedule()
+            if custom:
+                self.auto_update_detail.set_text(
+                    f"On: system and demiArch updates run in the background {custom}."
+                    if want == "on"
+                    else f"Run system and demiArch updates in the background {custom}. Off by default."
+                )
+            else:
+                self.auto_update_detail.set_text(
+                    "On: system and demiArch updates run in the background once a day."
+                    if want == "on"
+                    else "Run system and demiArch updates in the background once a day. Off by default."
+                )
         else:
             detail = f": {strip_ansi(err)}" if err else ""
             self.auto_update_detail.set_text(f"Automatic updates were not changed{detail}")
