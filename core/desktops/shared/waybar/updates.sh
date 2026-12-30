@@ -53,7 +53,7 @@ show() {
   local pac aur rel text tip cls=idle icon behind
   icon=$(printf '\xf3\xb0\x9a\xb0')   # U+F06B0 nf-md-update, as bytes (the bar's locale is not always UTF-8)
   load
-  if ! fresh; then
+  if ! fresh && [[ ${DEMIARCH_UPDATES_CACHE_ONLY:-} != 1 ]]; then
     setsid -f "$0" refresh </dev/null >/dev/null 2>&1
   fi
   pac=$(num "${c[pacman]:-0}") aur=$(num "${c[aur]:-0}") rel=$(num "${c[release]:-0}")
