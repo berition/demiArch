@@ -139,9 +139,9 @@ aui_inventory() {
     AUI_DISKS_TEXT+="Disk $disk — ${model:-unknown model}, serial ${serial:-unknown}, $(aui_human "${AD_DEV["$disk.size"]}"), $usage"$'\n'
     for dev in "${AD_DEVICES[@]}"; do
       [[ ${AD_DEV["$dev.owner"]} == "$disk" && $dev != "$disk" ]] || continue
-      usage=${AD_DEV["$dev.mountpoints"]:-}
+      usage=${AD_DEV["$dev.busy"]:-}
       if [[ -n $usage ]]; then usage="in use: $(adv_clean "$usage")"; else usage="not in use"; fi
-      AUI_DISKS_TEXT+="  $dev — $(aui_human "${AD_DEV["$dev.size"]}"), partition type ${AD_DEV["$dev.parttype"]:-none}, $(adv_describe "$dev"), $usage"$'\n'
+      AUI_DISKS_TEXT+="  $dev — $(aui_human "${AD_DEV["$dev.size"]}"), $(adv_describe "$dev"), $usage"$'\n'
     done
 
     rc=0

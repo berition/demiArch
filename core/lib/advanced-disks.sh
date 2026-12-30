@@ -438,6 +438,9 @@ adv_busy() {
   if [[ -z ${AD_DISK["$owner.busy"]:-} ]]; then
     AD_DISK["$owner.busy"]="$dev $reason"
   fi
+  if [[ -z ${AD_DEV["$dev.busy"]:-} ]]; then
+    AD_DEV["$dev.busy"]=$reason
+  fi
 }
 
 # Walk the lsblk tree. Descendants inherit the whole disk that contains them.
@@ -481,11 +484,6 @@ adv_walk_lsblk() {
         if [[ -n $mount ]]; then
           if [[ $mount == '[SWAP]' ]]; then adv_busy "$path" "is active swap"
           else adv_busy "$path" "is mounted at $mount"; fi
-          if [[ -n ${AD_DEV["$path.mountpoints"]:-} ]]; then
-            AD_DEV["$path.mountpoints"]+=", $mount"
-          else
-            AD_DEV["$path.mountpoints"]=$mount
-          fi
           if [[ $mount == /run/archiso || $mount == /run/archiso/* ]]; then
             AD_LIVE["$owner"]=1
           fi
