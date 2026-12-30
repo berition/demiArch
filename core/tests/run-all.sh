@@ -44,6 +44,7 @@ standalone=(
   test-app-launcher
   test-config-errors
   test-demiarch-bar-278
+  test-bar-settings-550
   test-bar-hover-preview-472
   test-bar-border-size-479
   test-bar-active-pill-anim-494

@@ -15,6 +15,15 @@ Six edge-anchored pills sit flush against the screen edges at a fixed `44px` bar
 
 Pills are drawn with Hyprland's corner rounding exponent (`rounding = 7`, `rounding_power = 10.0` by default, read from Hyprland unless `bar.json` overrides them). Hyprland scales the radius by `rounding_power / 2`, so the corners use a 35px superellipse radius and stay visibly rounded, a matugen gradient border with animated `borderangle` rotation, and an outer ring in `rgba(0, 0, 0, 0.933)`, matching the `borders-plus-plus` frame. The border and the outer ring are each as wide as Hyprland's `general:border_size` (`3` by default), so bar borders match window borders; `border_size = 0` draws no border or ring. The bar picks up a changed `border_size` when Hyprland reloads its config, and values above `8` are drawn as `8px`. A `border_size` in `bar.json` overrides Hyprland only when it was set with `demiarch-bar set border_size` or edited to a value other than `3`. Inactive pills use the `on_primary` to `on_tertiary` gradient; the active workspace pill uses `primary` to `tertiary`. Each workspace in the bottom centre is its own pill: inactive pills sit `4px` lower with `3px` grouped corners facing a neighbour, and the active one rises to the full bar height with `7px` top corners.
 
+## Bar settings
+
+Open **Settings → Bar** to show or hide the top and bottom bars, turn on auto-hide, change
+the size and borders, and set up taskbar previews and dragging. Changes apply immediately.
+**Follow dragged window**, which switches to the workspace where you drop a dragged window,
+is in this panel. **Reset to defaults** restores all bar settings to their defaults.
+
+The panel reads and writes through the commands below, which are also available in a terminal.
+
 ## CLI commands
 
 All commands work through `~/.config/hypr/bar.sh` or `~/.config/hypr/demiarch-bar.py`:
@@ -32,6 +41,10 @@ All commands work through `~/.config/hypr/bar.sh` or `~/.config/hypr/demiarch-ba
 ~/.config/hypr/bar.sh status
 ~/.config/hypr/bar.sh status --json
 ~/.config/hypr/bar.sh last
+
+# Open the settings panel
+~/.config/hypr/bar.sh settings
+~/.config/hypr/bar.sh settings --dump     # print current settings as JSON
 
 # Read and update settings without hand-editing config files
 ~/.config/hypr/bar.sh get
@@ -77,9 +90,17 @@ Stores bar settings. Missing keys fall back to defaults (including `auto_hide: f
   "preview_headroom": 196,
   "spatial_taskbar_order": true,
   "chrome_dnd": true,
+  "follow_dragged_window": "never",
   "auto_hide": false
 }
 ```
+
+## Follow dragged window
+
+Follow dragged window controls what happens after dragging a taskbar window to another
+workspace: never (default) stays on the current workspace, empty follows only when the
+original workspace is left empty, and always follows every move. Change it with
+~/.config/hypr/bar.sh set follow_dragged_window empty. Existing saved choices are kept.
 
 ## Auto-hide
 
