@@ -1284,7 +1284,7 @@ def find_popup_client(clients, wm_class, pid=None):
 PANEL_EARLY_SIZES = {
     # Network maps at the loading size 460x104, then grows to 630x449. Give it the
     # final size before map so the open handler places the final corner.
-    "network-manager": (460, 449),
+    "network-manager": (630, 449),
 }
 
 
@@ -1503,7 +1503,6 @@ class FloatingPopupPlacer:
         self._placed_once = False
         self._pre_place_pos = None
         self._compositor_placed = False
-        self._hidden_for_placement = False
         self._seen_size = None
         self._early_size = early_size
         self._own_target = None
@@ -1594,13 +1593,9 @@ class FloatingPopupPlacer:
         popup_debug_log("placer", "signal", signal="size-allocate", wm_class=self.wm_class,
                         alloc=size, placed_once=self._placed_once)
         # The open handler already placed the first size. Later growth is re-anchored once.
-        # If compositor placement did not register, schedule an initial placement now.
         if previous is None or previous == size:
             if self._seen_size is None:
                 self._seen_size = size
-            if not self._compositor_placed and not self._placed_once:
-                self._last_trigger = "size-allocate-fallback"
-                self.schedule(initial=True)
             return
         if self._resize_source is not None:
             GLib.source_remove(self._resize_source)
@@ -1636,18 +1631,8 @@ class FloatingPopupPlacer:
     def _on_destroy(self, *_):
         self.stop()
 
-    def _reveal_window(self):
-        if self._hidden_for_placement and self.window is not None:
-            self._hidden_for_placement = False
-            try:
-                self.window.set_opacity(1.0)
-            except Exception:
-                pass
-        return False
-
     def stop(self):
         self._active = False
-        self._reveal_window()
         for attr in ("_resize_source",):
             src = getattr(self, attr, None)
             if src is not None:
@@ -1685,8 +1670,6 @@ class FloatingPopupPlacer:
                 self.place_once(poll=poll)
             except Exception as exc:  # noqa: BLE001 - placement is best effort
                 popup_debug_log("placer", "exception", error=repr(exc), trigger=self._last_trigger)
-            if self._hidden_for_placement:
-                GLib.idle_add(self._reveal_window)
             poll = False
             with self._lock:
                 if self._pending and self._active and not self._idle_after_drag():
@@ -1761,61 +1744,37 @@ class FloatingPopupPlacer:
         csize = client.get("size") or [0, 0]
         w, h = int(round(float(csize[0]))), int(round(float(csize[1])))
 
-        out_of_work_area = (
-            w > 1 and h > 1 and (
-                cx < wx + border
-                or cy < wy + border
-                or cx + w > wx + ww - border
-                or cy + h > wy + wh - border
-            )
-        )
-
         # The compositor placed the popup on open. A later resize re-anchors once, unless
         # the user has dragged it away from that corner or from a centred resize of it.
-        # Consider both _early_size (what window.open resized to) and _seen_size (GTK's
-        # first size-allocate), and never mark an unplaced or off-screen popup as dragged.
-        initial_candidates = []
         if (self._last_placed_pos is None and self._seen_size is not None
                 and not self._user_dragged and w > 1 and h > 1):
-            for cand_size in (self._early_size, self._seen_size, (w, h)):
-                if cand_size is not None and cand_size not in initial_candidates:
-                    initial_candidates.append(cand_size)
-            prev_w, prev_h = initial_candidates[0]
+            prev_w, prev_h = self._seen_size
             px, py = compute_popup_position(
                 self.anchor, prev_w, prev_h, target_mon,
                 gap=self.gap, border=border, calendar_top_gap=self.calendar_top_gap,
             )
             self._last_placed_pos = (px, py)
             self._last_placed_size = (prev_w, prev_h)
-            if self._compositor_placed and not out_of_work_area:
-                self._placed_once = True
+            self._placed_once = True
 
         # Always force the computed corner on the first placement per open; only check
         # for user drags after we have successfully placed the window at least once.
         if self._placed_once and not self._user_dragged and self._last_placed_pos is not None:
-            basis = [(self._last_placed_pos, self._last_placed_size)]
-            for cand_size in initial_candidates[1:]:
-                cpx, cpy = compute_popup_position(
-                    self.anchor, cand_size[0], cand_size[1], target_mon,
-                    gap=self.gap, border=border, calendar_top_gap=self.calendar_top_gap,
-                )
-                basis.append(((cpx, cpy), cand_size))
-            expected = []
-            for (lx, ly), lsize in basis:
-                expected.append((lx, ly))
-                if lsize is not None and w > 1 and h > 1:
-                    lw, lh = lsize
-                    # Hyprland grows or shrinks a floating window around its centre
-                    # (CWindowTarget::clampWindowSize and resizeTarget shift at by -delta/2)
-                    # and may also clamp the grown box into the monitor's work area.
-                    centred = (lx - (w - lw) / 2.0, ly - (h - lh) / 2.0)
-                    expected.append(centred)
-                    min_x, max_x = wx + border, wx + ww - w - border
-                    min_y, max_y = wy + border, wy + wh - h - border
-                    for ex, ey in ((lx, ly), centred):
-                        clx = min_x if max_x < min_x else max(min_x, min(ex, max_x))
-                        cly = min_y if max_y < min_y else max(min_y, min(ey, max_y))
-                        expected.append((clx, cly))
+            lx, ly = self._last_placed_pos
+            expected = [(lx, ly)]
+            if self._last_placed_size is not None and w > 1 and h > 1:
+                lw, lh = self._last_placed_size
+                # Hyprland grows or shrinks a floating window around its centre
+                # (CWindowTarget::clampWindowSize and resizeTarget shift at by -delta/2)
+                # and may also clamp the grown box into the monitor's work area.
+                centred = (lx - (w - lw) / 2.0, ly - (h - lh) / 2.0)
+                expected.append(centred)
+                min_x, max_x = wx + border, wx + ww - w - border
+                min_y, max_y = wy + border, wy + wh - h - border
+                for ex, ey in ((lx, ly), centred):
+                    clx = min_x if max_x < min_x else max(min_x, min(ex, max_x))
+                    cly = min_y if max_y < min_y else max(min_y, min(ey, max_y))
+                    expected.append((clx, cly))
             matched = any(abs(cx - ex) <= PANEL_DRAG_THRESHOLD and abs(cy - ey) <= PANEL_DRAG_THRESHOLD
                           for ex, ey in expected)
             if not matched and self._own_target is not None:
@@ -1824,21 +1783,17 @@ class FloatingPopupPlacer:
                     matched = True
             # A resize that lands just after our move shifts the window by half the
             # growth from the size it opened at. That shifted spot is still ours.
-            if not matched and self._own_target is not None:
-                for ref_size in (self._seen_size, self._early_size):
-                    if ref_size is None:
-                        continue
-                    sw, sh = ref_size
-                    sx = self._own_target[0] - (w - sw) / 2.0
-                    sy = self._own_target[1] - (h - sh) / 2.0
-                    if abs(cx - sx) <= PANEL_DRAG_THRESHOLD and abs(cy - sy) <= PANEL_DRAG_THRESHOLD:
-                        matched = True
-                        popup_debug_log(
-                            "placer", "own_move_shift",
-                            before_at=(cx, cy), before_size=(w, h),
-                            own_target=self._own_target, opened_size=ref_size,
-                        )
-                        break
+            if not matched and self._own_target is not None and self._seen_size is not None:
+                sw, sh = self._seen_size
+                sx = self._own_target[0] - (w - sw) / 2.0
+                sy = self._own_target[1] - (h - sh) / 2.0
+                if abs(cx - sx) <= PANEL_DRAG_THRESHOLD and abs(cy - sy) <= PANEL_DRAG_THRESHOLD:
+                    matched = True
+                    popup_debug_log(
+                        "placer", "own_move_shift",
+                        before_at=(cx, cy), before_size=(w, h),
+                        own_target=self._own_target, opened_size=self._seen_size,
+                    )
             if not matched:
                 self._user_dragged = True
                 popup_debug_log(
@@ -1858,18 +1813,13 @@ class FloatingPopupPlacer:
 
         # GTK's resize() neither shrinks a mapped Wayland window nor reliably reports
         # the size to the compositor. Use the content-fitted size from _fit_height,
-        # clamped to the monitor's usable work area, then read back Hyprland's actual
-        # geometry so min-size clamping is reflected when anchoring inside the monitor.
-        max_w = max(1, ww - 2 * border)
-        max_h = max(1, wh - 2 * border)
+        # then read back Hyprland's actual geometry so min-size clamping (e.g. a wide
+        # Network header) is reflected when anchoring and clamping inside the monitor.
         resized = False
         if self._fit_pending and self._fitted_size is not None:
             self._fit_pending = False
             fw, fh = self._fitted_size
-            fw = max(1, min(int(fw), max_w))
-            fh = max(1, min(int(fh), max_h))
             if abs(w - fw) > 1 or abs(h - fh) > 1:
-                old_w, old_h = w, h
                 addr = str(client["address"])
                 result = self._hypr_dispatch(
                     f"hl.dsp.window.resize({{ x = {fw}, y = {fh}, window = 'address:{addr}' }})"
@@ -1884,50 +1834,22 @@ class FloatingPopupPlacer:
                         rsize = refreshed.get("size") or [0, 0]
                         rw = int(round(float(rsize[0])))
                         rh = int(round(float(rsize[1])))
-                        # If Hyprland has not yet applied a growth to clients, use (fw, fh)
-                        # so window.move still re-anchors; on a shrink, keep Hyprland's
-                        # actual clamped size (e.g. GTK min-width).
-                        growing = fw > old_w or fh > old_h
-                        if rw > 1 and rh > 1 and (not growing or rw != old_w or rh != old_h):
+                        if rw > 1 and rh > 1:
                             cx, cy = int(round(float(rat[0]))), int(round(float(rat[1])))
                             w, h = rw, rh
                         else:
-                            cx = int(round(cx - (fw - old_w) / 2.0))
-                            cy = int(round(cy - (fh - old_h) / 2.0))
+                            cx = int(round(cx - (fw - w) / 2.0))
+                            cy = int(round(cy - (fh - h) / 2.0))
                             w, h = fw, fh
                     else:
-                        cx = int(round(cx - (fw - old_w) / 2.0))
-                        cy = int(round(cy - (fh - old_h) / 2.0))
+                        cx = int(round(cx - (fw - w) / 2.0))
+                        cy = int(round(cy - (fh - h) / 2.0))
                         w, h = fw, fh
                 popup_debug_log(
                     "placer", "resize",
                     fitted=(fw, fh), ok=result, post_at=(cx, cy), post_size=(w, h),
                 )
-        elif w > max_w or h > max_h:
-            fw = min(w, max_w)
-            fh = min(h, max_h)
-            addr = str(client["address"])
-            result = self._hypr_dispatch(
-                f"hl.dsp.window.resize({{ x = {fw}, y = {fh}, window = 'address:{addr}' }})"
-            )
-            if result is not False:
-                resized = True
-                cx = int(round(cx - (fw - w) / 2.0))
-                cy = int(round(cy - (fh - h) / 2.0))
-                w, h = fw, fh
         if self._user_dragged:
-            # Even after a user drag, an async resize must never leave the popup sticking
-            # outside the monitor's work area.
-            if resized:
-                min_x, max_x = wx + border, wx + ww - w - border
-                min_y, max_y = wy + border, wy + wh - h - border
-                clx = min_x if max_x < min_x else max(min_x, min(cx, max_x))
-                cly = min_y if max_y < min_y else max(min_y, min(cy, max_y))
-                if abs(clx - cx) > 1 or abs(cly - cy) > 1:
-                    addr = str(client["address"])
-                    self._hypr_dispatch(
-                        f"hl.dsp.window.move({{ x = {int(clx)}, y = {int(cly)}, window = 'address:{addr}' }})"
-                    )
             popup_debug_log("placer", "skip", reason="user_dragged_after_resize", resized=resized)
             return resized
 
@@ -2126,20 +2048,11 @@ class CornerPanelWindow(Gtk.Window):
         if self._available_height is not None:
             return self._available_height
         monitor, _ = _monitor_for_pointer()
-        geom = monitor.get_geometry() if monitor is not None else None
-        width = geom.width if geom is not None else 0
-        height = geom.height if geom is not None else 0
-        if height <= 0 or width <= 0:
-            screen = self.get_screen() or Gdk.Screen.get_default()
-            if screen is not None:
-                if width <= 0:
-                    width = screen.get_width()
-                if height <= 0:
-                    height = screen.get_height()
-        if width <= 0:
-            width = 1280
+        height = monitor.get_geometry().height if monitor is not None else 0
         if height <= 0:
-            self._available_width = max(1, int(width) - 2 * PANEL_CORNER_GAP - 2 * PANEL_DEFAULT_BORDER)
+            screen = self.get_screen() or Gdk.Screen.get_default()
+            height = screen.get_height() if screen is not None else 0
+        if height <= 0:
             return 640
         reserved_top = reserved_bottom = 0
         bar_h, show_top, show_bottom, auto_hide = bar_settings()
@@ -2152,8 +2065,7 @@ class CornerPanelWindow(Gtk.Window):
                 point = (cursor["x"], cursor["y"])
             mon = pick_monitor_for_cursor(monitors, point) if isinstance(monitors, list) else None
             if mon is not None:
-                _, (_, _, ww, wh) = monitor_logical_rect(mon)
-                width = ww
+                _, (_, _, _, wh) = monitor_logical_rect(mon)
                 height = wh
                 reserved = list(mon.get("reserved") or (0, 0, 0, 0))
                 if len(reserved) >= 4:
@@ -2167,14 +2079,8 @@ class CornerPanelWindow(Gtk.Window):
                 height -= bar_h
             if show_bottom and reserved_bottom == 0:
                 height -= bar_h
-        self._available_width = max(1, int(width) - 2 * PANEL_CORNER_GAP - 2 * border)
         self._available_height = max(1, int(height) - 2 * PANEL_CORNER_GAP - 2 * border)
         return self._available_height
-
-    def available_width(self):
-        if self._available_width is None:
-            self.available_height()
-        return self._available_width or 1280
 
     def _fit_height(self):
         """Size the panel to its content, capped at the active monitor's available height.
@@ -2205,10 +2111,7 @@ class CornerPanelWindow(Gtk.Window):
             titlebar = self.get_titlebar()
             if titlebar is not None:
                 min_w = max(min_w, titlebar.get_preferred_width()[0])
-            avail = self.available_height()
-            avail_w = self.available_width()
-            req_width = min(req_width, avail_w)
-            width = min(max(req_width, int(min_w)), avail_w)
+            width = max(req_width, int(min_w))
             natural = child.get_preferred_height()[1]
             if natural <= 0:
                 return
@@ -2221,6 +2124,7 @@ class CornerPanelWindow(Gtk.Window):
                 scroll_nat = scroll.get_preferred_height()[1]
                 unconstrained[scroll] = max(scroll_nat, inner_nat)
                 natural += max(0, inner_nat - scroll_nat)
+            avail = self.available_height()
             if natural <= avail:
                 # Content fits: let the scrolled areas ask for their full height again.
                 for scroll in scrolls:
@@ -2240,13 +2144,11 @@ class CornerPanelWindow(Gtk.Window):
             target = max(1, min(natural, avail))
             early = getattr(self, "_early_size", None)
             if early and not getattr(self, "_early_size_reached", False):
-                early_w = min(int(early[0]), avail_w)
-                early_h = min(int(early[1]), avail)
-                if width >= early_w and target >= early_h:
+                if width >= early[0] and target >= early[1]:
                     self._early_size_reached = True
                 else:
-                    width = max(width, early_w)
-                    target = max(target, early_h)
+                    width = max(width, int(early[0]))
+                    target = max(target, min(int(early[1]), avail))
                     req_width = max(req_width, width)
             if tuple(self.get_size_request()) != (req_width, target):
                 self.set_size_request(req_width, target)
@@ -2254,7 +2156,7 @@ class CornerPanelWindow(Gtk.Window):
                 self._fitted_height = target
                 self.set_default_size(width, target)
             mapped = self.get_mapped()
-            if mapped and tuple(self.get_size()) != (width, target):
+            if mapped and self.get_size()[1] != target:
                 self.resize(width, target)
             placer = getattr(self, "_placer", None)
             if placer is not None:
@@ -2360,18 +2262,11 @@ class CornerPanelWindow(Gtk.Window):
     def show_all(self):
         if not self.get_mapped():
             # Measure before the window is mapped so it opens at the fitted height.
-            self._available_width = None
             self._available_height = None
             self._show_descendants(self)
             self._watch_scrolls()
             self._fit_height()
             self._apply_early_size()
-        placer = getattr(self, "_placer", None)
-        if (placer is not None and not placer._compositor_placed
-                and placer._hyprland_available() and not self.get_mapped()):
-            placer._hidden_for_placement = True
-            self.set_opacity(0.0)
-            GLib.timeout_add(250, placer._reveal_window)
         super().show_all()
         self._place()
         if not self.hold_open:
@@ -3293,5 +3188,3 @@ def install_glib_signal(signum, callback):
     watch_id = GLib.io_add_watch(read_fd, GLib.PRIORITY_DEFAULT, GLib.IO_IN, _on_readable)
     _glib_signal_pipes.append((read_fd, write_fd, _notify, _on_readable))
     return watch_id
-
-
