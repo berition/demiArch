@@ -49,7 +49,7 @@ def finish_pairing():
     # not-bonded: Paired shows yes, but no key was stored.
     if mode in ("pairable-off", "pairable-off-stuck") and not has("pairable"):
         pass
-    elif mode == "not-bonded":
+    elif mode in ("not-bonded", "late-bond"):
         mark("paired")
     else:
         mark("paired")
@@ -62,8 +62,23 @@ def finish_pairing():
         emit("Pairing successful\n")
     threading.Thread(target=complete, daemon=True).start()
 
+if args[:1] == ["remove"]:
+    record(["remove", args[1]])
+    was_known = any(has(name) for name in ("paired", "bonded", "trusted", "connected"))
+    for name in ("paired", "bonded", "trusted", "connected"):
+        path = os.path.join(state, name)
+        if os.path.exists(path):
+            os.remove(path)
+    mark("removed")
+    if not was_known:
+        print("Device " + args[1] + " not available")
+    sys.exit(0)
 if args[:1] == ["info"]:
     record(["info"])
+    if mode == "late-bond" and has("closed"):
+        closed = float(open(os.path.join(state, "closed")).read())
+        if time.time() - closed >= 0.6:
+            mark("bonded")
     print("Device " + args[1])
     for label, name in (("Paired", "paired"), ("Bonded", "bonded"),
                         ("Trusted", "trusted"), ("Connected", "connected")):
@@ -113,6 +128,21 @@ if args[:1] == ["--agent"]:
             emit("Changing pairable on succeeded\n")
         elif cmd.startswith("pair "):
             addr = cmd.split()[1]
+            if has("paired"):
+                emit("Device " + addr + " is already paired, connecting instead, "
+                     "remove it first to pair it again\n")
+                emit("Connection successful\n")
+                continue
+            if mode == "not-bonded" and has("removed"):
+                mark("paired")
+                mark("bonded")
+                mark("complete")
+                emit("Pairing successful\n")
+                continue
+            if mode == "partial-failure":
+                mark("connected")
+                emit("Failed to pair: org.bluez.Error.AuthenticationFailed\n")
+                continue
             if mode == "unavailable":
                 prompt("[bluetoothctl]> ")
                 emit("Device " + addr + " not available\n")
@@ -124,7 +154,7 @@ if args[:1] == ["--agent"]:
             emit("Attempting to pair with " + addr + "\n")
             if mode in ("ok", "connect-fails", "connect-fails-but-connected", "no-completion",
                         "pairable-off", "pairable-off-stuck",
-                        "not-bonded"):
+                        "not-bonded", "late-bond"):
                 emit("Request confirmation\n")
                 emit("Confirm passkey 123456 (auto)")
                 finish_pairing()
@@ -153,6 +183,8 @@ if args[:1] == ["--agent"]:
         elif cmd == "quit":
             break
     record(["stdin-closed", has("complete")])
+    with open(os.path.join(state, "closed"), "w") as fh:
+        fh.write(str(time.time()))
     sys.stdout.flush()
     os._exit(0)
 record(["other", args])
@@ -337,6 +369,60 @@ class PairTests(unittest.TestCase):
                 self.assertFalse(res["needs_pin"], res)
                 self.assertIn("Bonded: no", res["error"])
                 self.assert_not_trusted()
+
+    def test_bonded_arriving_late_is_success(self):
+        os.environ["BT_MODE"] = "late-bond"
+        res = bt.pair_device(ADDR, ctl=self.mock)
+        self.assertEqual(res, {"ok": True, "error": None, "needs_pin": False})
+        calls = self.calls()
+        self.assertIn(["trust", True, True], calls)
+        self.assertNotIn(["remove", ADDR], calls)
+
+    def test_bonded_never_arriving_fails_and_removes_device_for_retry(self):
+        os.environ["BT_MODE"] = "not-bonded"
+        start = time.monotonic()
+        res = bt.pair_device(ADDR, ctl=self.mock)
+        elapsed = time.monotonic() - start
+        self.assertGreaterEqual(elapsed, bt.BOND_SETTLE_TIMEOUT)
+        self.assertLess(elapsed, 8)
+        self.assertEqual(res, {
+            "ok": False,
+            "error": (
+                "Pairing finished, but the link key was not stored "
+                "(Bonded: no), so the device would be forgotten later."
+            ),
+            "needs_pin": False,
+        })
+        self.assert_not_trusted()
+        calls = self.calls()
+        self.assertIn(["remove", ADDR], calls)
+        self.assertLess(calls.index(["stdin-closed", True]), calls.index(["remove", ADDR]))
+
+        second = bt.pair_device(ADDR, ctl=self.mock)
+        self.assertEqual(second, {"ok": True, "error": None, "needs_pin": False})
+        calls = self.calls()
+        self.assertEqual(calls.count(["stdin", "pair " + ADDR]), 2)
+        self.assertEqual(calls.count(["remove", ADDR]), 1)
+
+    def test_other_failure_leaving_partial_device_removes_it(self):
+        os.environ["BT_MODE"] = "partial-failure"
+        res = bt.pair_device(ADDR, ctl=self.mock)
+        self.assertEqual(res, {
+            "ok": False,
+            "error": "Failed to pair: org.bluez.Error.AuthenticationFailed",
+            "needs_pin": False,
+        })
+        self.assertIn(["remove", ADDR], self.calls())
+        self.assert_not_trusted()
+
+    def test_plain_failure_and_pin_prompt_keep_device_for_retry(self):
+        for mode in ("fail", "pin"):
+            with self.subTest(mode=mode):
+                self.reset_state()
+                os.environ["BT_MODE"] = mode
+                res = bt.pair_device(ADDR, ctl=self.mock)
+                self.assertFalse(res["ok"])
+                self.assertNotIn(["remove", ADDR], self.calls())
 
     def test_invalid_address_does_nothing(self):
         res = bt.pair_device("nope\ntrust", ctl=self.mock)
