@@ -281,6 +281,41 @@ class ToolTests(ToolBase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse(marker.exists())
 
+    def test_display_serials_are_removed_from_every_field_before_reaching_model(self):
+        serial = "MON7Q9X2"
+        other = "ONLY-IN-TOKEN-55"
+        payload = {
+            "monitors": [{
+                "name": "DP-1",
+                "serial": serial,
+                "description": "Dell U2720 " + serial,
+                "profile": {"saved": ["prefix-" + serial + "-suffix"]},
+            }],
+            "hardware_set": [
+                "Dell|U2720|" + serial,
+                "LG|27GL|" + other,
+            ],
+            "note": "Another display: " + other,
+            other: "serial used as a key",
+        }
+        (self.data / "output.txt").write_text(json.dumps(payload))
+        self.ollama.emit(call("read_status", kind="display"))
+        self.ollama.responses.append({"content": "One display is connected."})
+        self.converse()
+        sent = json.dumps(self.ollama.requests)
+        self.assertEqual(len(self.ollama.requests), 2)
+        self.assertNotIn(serial, sent)
+        self.assertNotIn(other, sent)
+        tool = [m for m in self.ollama.requests[1][1]["messages"] if m["role"] == "tool"][0]["content"]
+        self.assertIn("Dell|U2720|[redacted]", tool)
+        self.assertIn("LG|27GL|[redacted]", tool)
+        self.assertIn("DP-1", tool)
+
+        text = "serial=TEXT-SERIAL-1\nmonitor description TEXT-SERIAL-1\nhardware_set=A|B|TEXT-SERIAL-2"
+        cleaned = tt.redact(text)
+        self.assertNotIn("TEXT-SERIAL-1", cleaned)
+        self.assertNotIn("TEXT-SERIAL-2", cleaned)
+
     def test_redaction(self):
         home = str(Path.home())
         raw = "\n".join([

@@ -116,9 +116,135 @@ def _private_key(key, kind):
     return False
 
 
+def collect_hardware_serials(payload):
+    """Collect hardware serials from JSON data or text, including make|model|serial tokens."""
+    found = set()
+
+    def add(value):
+        if isinstance(value, bool) or value is None:
+            return
+        if isinstance(value, (int, float)):
+            value = str(value)
+        if isinstance(value, str):
+            value = value.strip()
+            if value and value not in {"--", "[redacted]"}:
+                found.add(value)
+        elif isinstance(value, (list, tuple)):
+            for item in value:
+                add(item)
+        elif isinstance(value, dict):
+            walk(value)
+
+    def token(value):
+        if isinstance(value, str):
+            parts = value.split("|", 2)
+            if len(parts) == 3:
+                add(parts[2])
+        elif isinstance(value, (list, tuple)):
+            for item in value:
+                token(item)
+        elif isinstance(value, dict):
+            for item in value.values():
+                token(item)
+
+    def walk(value):
+        if isinstance(value, dict):
+            for key, item in value.items():
+                normal = re.sub(r"[^a-z0-9]", "", str(key).lower())
+                if "serial" in normal:
+                    add(item)
+                elif normal == "hardwareset":
+                    token(item)
+                else:
+                    walk(item)
+        elif isinstance(value, (list, tuple)):
+            for item in value:
+                walk(item)
+        elif isinstance(value, str):
+            stripped = value.strip()
+            if stripped[:1] in ("{", "["):
+                try:
+                    nested = json.loads(stripped)
+                except ValueError:
+                    nested = None
+                if isinstance(nested, (dict, list)):
+                    walk(nested)
+
+    if isinstance(payload, str):
+        try:
+            parsed = json.loads(payload)
+        except ValueError:
+            parsed = None
+        if isinstance(parsed, (dict, list)):
+            walk(parsed)
+        else:
+            for match in re.finditer(
+                    r"""(?i)\b[\w-]*serial[\w-]*["']?\s*[:=]\s*(?:"([^"\n]+)"|'([^'\n]+)'|([^\s,;}\]]+))""",
+                    payload):
+                for group in match.groups():
+                    if group:
+                        add(group)
+            for match in HARDWARE_SET.finditer(payload):
+                body = match.group(2)
+                try:
+                    token(json.loads(body))
+                except ValueError:
+                    for item in re.split(r'[\[\]",]', body):
+                        token(item.strip())
+    else:
+        walk(payload)
+    return found
+
+
+HARDWARE_SET = re.compile(r'(?i)(hardware_set["\']?\s*[:=]\s*)(\[[^\]]*\]|"[^"\n]*"|[^\n]+)')
+
+
+def redact_hardware_serials(text, known=()):
+    """Replace every known hardware serial wherever it occurs, including as a substring."""
+    text = str(text)
+    serials = collect_hardware_serials(text)
+    serials.update(str(value).strip() for value in known if value is not None and str(value).strip())
+    serials.discard("[redacted]")
+
+    def scrub_item(item):
+        if isinstance(item, str):
+            parts = item.split("|", 2)
+            if len(parts) == 3 and parts[2].strip():
+                return parts[0] + "|" + parts[1] + "|[redacted]"
+            return item
+        if isinstance(item, list):
+            return [scrub_item(v) for v in item]
+        if isinstance(item, dict):
+            return {k: scrub_item(v) for k, v in item.items()}
+        return item
+
+    def scrub_hardware(match):
+        body = match.group(2)
+        try:
+            parsed = json.loads(body)
+        except ValueError:
+            def scrub_text(m):
+                return scrub_item(m.group(0))
+            body = re.sub(r'[^\[\]",\n|]*\|[^\[\]",\n|]*\|[^\[\]",\n]+', scrub_text, body)
+            return match.group(1) + body
+        return match.group(1) + json.dumps(scrub_item(parsed), ensure_ascii=False, separators=(",", ":"))
+
+    text = HARDWARE_SET.sub(scrub_hardware, text)
+    if serials:
+        variants = set(serials)
+        variants.update(json.dumps(v, ensure_ascii=False)[1:-1] for v in serials)
+        variants.discard("")
+        pattern = "|".join(re.escape(v) for v in sorted(variants, key=len, reverse=True))
+        pieces = re.split(r"(\[redacted\]|\[REDACTED-[A-Z-]+\])", text)
+        text = "".join(piece if i % 2 else re.sub(pattern, "[redacted]", piece)
+                       for i, piece in enumerate(pieces))
+    return text
+
+
 def redact(text, kind=""):
     """Remove obvious personal data before output reaches the model or the chat history."""
     text = ANSI.sub("", str(text))
+    text = redact_hardware_serials(text, collect_hardware_serials(text))
     found = set()
 
     def collect(value, parent=""):
