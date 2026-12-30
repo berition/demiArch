@@ -283,7 +283,7 @@ def main(argv):
 
 
 class Gallery:
-    def __init__(self, dg, Gtk, GLib, GdkPixbuf, folder):
+    def __init__(self, dg, Gtk, GLib, GdkPixbuf, folder, host=None):
         self.dg, self.Gtk, self.GLib, self.GdkPixbuf = dg, Gtk, GLib, GdkPixbuf
         self.folder = folder
         self.busy = False
@@ -303,7 +303,8 @@ class Gallery:
         self.color_scheme = DEFAULT_COLOR_SCHEME
         self._scheme_sync = False
         self._scheme_pending = None  # scheme chosen while an earlier change is still running
-        self.win = dg.SettingsWindow("Wallpaper Manager", 1000, 700,
+        # host: an EmbeddedSettingsPage of the combined Settings window (#661).
+        self.win = host if host is not None else dg.SettingsWindow("Wallpaper Manager", 1000, 700,
                                      subtitle=folder.replace(os.path.expanduser("~"), "~", 1))
         self.win.connect("destroy", self._on_destroy)
         self.win.add_header_button("Add Wallpaper", self.on_add, at_start=True)
@@ -562,6 +563,8 @@ class Gallery:
                 text = ("No wallpapers in " + self.view + ".\nUse \"Add Wallpaper\" or Move"
                         " to put some here, or drag wallpapers onto this folder.")
             label = Gtk.Label(label=text, justify=Gtk.Justification.CENTER)
+            label.set_line_wrap(True)
+            label.set_max_width_chars(56)
             self.dg.style(label, "demiarch-empty")
             box.pack_start(label, False, False, 0)
             if not (self.query and here):
@@ -982,7 +985,7 @@ class Gallery:
             text = "Delete " + names[0] + "?"
         else:
             text = f"Delete {len(names)} wallpapers?"
-        dlg = Gtk.MessageDialog(transient_for=self.win, modal=True,
+        dlg = Gtk.MessageDialog(transient_for=getattr(self.win, "window", self.win), modal=True,
                                 message_type=Gtk.MessageType.QUESTION,
                                 buttons=Gtk.ButtonsType.OK_CANCEL, text=text)
         dlg.format_secondary_text("The files are removed from the wallpaper library.")
@@ -1100,6 +1103,7 @@ class Gallery:
         # DestDefaults.MOTION | HIGHLIGHT, without DROP: the drop is finished by hand below.
         flags = Gtk.DestDefaults.MOTION | Gtk.DestDefaults.HIGHLIGHT
         self.drop_targets = [Gtk.TargetEntry.new("text/uri-list", 0, DROP_TARGET_URI_LIST)]
+        self.drop_class = "wallpaper-drop-page" if hasattr(self.win, "window") else "wallpaper-drop"
         for widget in (self.win, self.scroll):
             widget.drag_dest_set(flags, self.drop_targets, Gdk.DragAction.COPY)
             widget.connect("drag-drop", self.on_drag_drop)
@@ -1107,7 +1111,8 @@ class Gallery:
             widget.connect("drag-motion", self.on_drag_motion)
             widget.connect("drag-leave", self.on_drag_leave)
         provider = Gtk.CssProvider()
-        provider.load_from_data(b"window.demiarch-settings.wallpaper-drop,"
+        provider.load_from_data(b".wallpaper-drop-page,"
+                                b"window.demiarch-settings.wallpaper-drop,"
                                 b" window.demiarch-settings.wallpaper-drop scrolledwindow {"
                                 b" border: 2px dashed alpha(currentColor, 0.6); }"
                                 b" .demiarch-card.wallpaper-selected {"
@@ -1117,11 +1122,11 @@ class Gallery:
 
     def on_drag_motion(self, _widget, context, _x, _y, time):
         self.Gdk.drag_status(context, self.Gdk.DragAction.COPY, time)
-        self.dg.style(self.win, "wallpaper-drop")
+        self.dg.style(self.win, self.drop_class)
         return True
 
     def on_drag_leave(self, _widget, _context, _time):
-        self.win.get_style_context().remove_class("wallpaper-drop")
+        self.win.get_style_context().remove_class(self.drop_class)
 
     def on_drag_drop(self, widget, context, _x, _y, time):
         target = widget.drag_dest_find_target(context, None)
@@ -1132,7 +1137,7 @@ class Gallery:
         return True
 
     def on_drop(self, _widget, context, _x, _y, data, _info, time):
-        self.win.get_style_context().remove_class("wallpaper-drop")
+        self.win.get_style_context().remove_class(self.drop_class)
         uris = list(data.get_uris() or [])
         if not uris and data.get_data():
             uris = data.get_data().decode("utf-8", "replace").splitlines()
@@ -1166,7 +1171,7 @@ class Gallery:
     # ---------------------------------------------------------------- actions
     def ask_name(self, title, initial=""):
         Gtk = self.Gtk
-        dlg = Gtk.Dialog(title=title, transient_for=self.win, modal=True)
+        dlg = Gtk.Dialog(title=title, transient_for=getattr(self.win, "window", self.win), modal=True)
         dlg.add_buttons("_Cancel", Gtk.ResponseType.CANCEL, "_OK", Gtk.ResponseType.ACCEPT)
         entry = Gtk.Entry()
         entry.set_text(initial)
@@ -1209,7 +1214,7 @@ class Gallery:
         if self.view == ".":
             return
         Gtk = self.Gtk
-        dlg = Gtk.MessageDialog(transient_for=self.win, modal=True,
+        dlg = Gtk.MessageDialog(transient_for=getattr(self.win, "window", self.win), modal=True,
                                 message_type=Gtk.MessageType.QUESTION,
                                 buttons=Gtk.ButtonsType.OK_CANCEL,
                                 text="Delete folder " + self.view + "?")

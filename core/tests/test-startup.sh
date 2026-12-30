@@ -389,6 +389,8 @@ Name=Flatpak App
 Exec=da205-tool run --branch=stable org.example.Flat @@u %u @@
 EOF
 
+printf '#!/bin/sh\nexit 0\n' > "$work/bin/ghostty"
+chmod +x "$work/bin/ghostty"
 apps_env() {
   XDG_DATA_HOME=$apps_root/user XDG_DATA_DIRS=$apps_root/system XDG_CURRENT_DESKTOP=Hyprland \
     bash "$st" "$@" > "$work/out" 2> "$work/err"

@@ -670,13 +670,18 @@ def run_gui(anchor=None):
 
 
 class NetworkManagerWindow:
-    def __init__(self, dg, Gtk, Gdk, GLib, anchor=None):
+    def __init__(self, dg, Gtk, Gdk, GLib, anchor=None, host=None):
         self.dg, self.Gtk, self.GLib = dg, Gtk, GLib
         self.busy = False
         self.state = None
         self._suppress_wifi_signal = False
+        self.closed = False
 
-        if anchor:
+        if host is not None:
+            # host: an EmbeddedSettingsPage of the combined Settings window (#661).
+            self.win = host
+            dg.add_extra_css(EXTRA_CSS.format(**dg.palette()))
+        elif anchor:
             self.win = dg.open_settings_window(
                 "Network Manager", 460, 640, subtitle="Loading…",
                 anchor=anchor, app_id="network-manager",
@@ -696,8 +701,13 @@ class NetworkManagerWindow:
 
         self.scroll, self.body = dg.scrolled_card_list(self.win, margin_bottom=8)
 
+        self.win.connect("destroy", self._on_destroy)
         self.win.set_status("Loading network status…")
         self.refresh(rescan=False)
+
+    def _on_destroy(self, *_args):
+        # A scan or refresh still running finishes in the background; its result is dropped.
+        self.closed = True
 
     def show_all(self):
         self.win.show_all()
@@ -720,11 +730,16 @@ class NetworkManagerWindow:
         threading.Thread(target=runner, daemon=True).start()
 
     def _finish_async(self, result, on_done):
+        if self.closed:
+            return False
         self.busy = False
         self.refresh_btn.set_sensitive(True)
         self.rescan_btn.set_sensitive(True)
         self.wifi_switch.set_sensitive(True)
         on_done(result)
+        mark = getattr(self.win, 'mark_content_ready', None)
+        if callable(mark):
+            mark()
         return False
 
     def refresh(self, rescan=False, status_after=None, error_after=False):
@@ -910,6 +925,9 @@ class NetworkManagerWindow:
         if details:
             info_lbl = Gtk.Label(label="  ·  ".join(details), xalign=0)
             info_lbl.set_line_wrap(True)
+            # Pango.WrapMode.WORD_CHAR (2) so long IPv6/DNS values wrap inside a 460px popup.
+            info_lbl.set_line_wrap_mode(2)
+            info_lbl.set_max_width_chars(48)
             info_lbl.set_selectable(True)
             self.dg.style(info_lbl, "nm-detail")
             card.pack_start(info_lbl, False, False, 0)
@@ -1008,15 +1026,16 @@ class NetworkManagerWindow:
 
     def _saved_profile_card(self, prof):
         Gtk = self.Gtk
-        card = Gtk.Box(spacing=10)
+        # Two-row card so Saved Profiles stay within the 460px corner popup width
+        # instead of stretching the window to ~1000px on wide fonts.
+        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         self.dg.style(card, "demiarch-card", *(["active"] if prof["active"] else []))
 
-        info = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
         row = Gtk.Box(spacing=6)
         name_lbl = Gtk.Label(label=prof["name"], xalign=0)
         name_lbl.set_ellipsize(3)
         self.dg.style(name_lbl, "name")
-        row.pack_start(name_lbl, False, False, 0)
+        row.pack_start(name_lbl, True, True, 0)
 
         kind = Gtk.Label(label=friendly_type(prof["type"]))
         self.dg.style(kind, "nm-pill-muted")
@@ -1026,10 +1045,9 @@ class NetworkManagerWindow:
             act = Gtk.Label(label="Active")
             self.dg.style(act, "demiarch-badge")
             row.pack_start(act, False, False, 0)
+        card.pack_start(row, False, False, 0)
 
-        info.pack_start(row, False, False, 0)
-        card.pack_start(info, True, True, 0)
-
+        actions = Gtk.Box(spacing=6)
         auto_box = Gtk.Box(spacing=6)
         auto_lbl = Gtk.Label(label="Autoconnect")
         self.dg.style(auto_lbl, "nm-muted")
@@ -1039,22 +1057,24 @@ class NetworkManagerWindow:
         auto_sw.connect("state-set", self.on_autoconnect_toggle, prof)
         auto_box.pack_start(auto_lbl, False, False, 0)
         auto_box.pack_start(auto_sw, False, False, 0)
-        card.pack_start(auto_box, False, False, 0)
+        actions.pack_start(auto_box, False, False, 0)
 
         forget_btn = Gtk.Button(label="Forget")
         self.dg.style(forget_btn, "nm-danger")
         forget_btn.connect("clicked", lambda _b, p=prof: self.on_forget_profile(p))
-        card.pack_end(forget_btn, False, False, 0)
+        actions.pack_end(forget_btn, False, False, 0)
 
         edit_btn = Gtk.Button(label="Edit")
+        edit_btn.demiarch_row_id = "network-profile-edit"  # Settings window Advanced (#661)
         edit_btn.connect("clicked", lambda _b, p=prof: self.on_edit_profile(p))
-        card.pack_end(edit_btn, False, False, 0)
+        actions.pack_end(edit_btn, False, False, 0)
 
         act_btn = Gtk.Button(label="Disconnect" if prof["active"] else "Connect")
         if not prof["active"]:
             self.dg.style(act_btn, "suggested-action")
         act_btn.connect("clicked", lambda _b, p=prof: self.on_toggle_profile(p))
-        card.pack_end(act_btn, False, False, 0)
+        actions.pack_end(act_btn, False, False, 0)
+        card.pack_start(actions, False, False, 0)
         return card
 
     def _find_profile_by_name(self, name):
@@ -1075,7 +1095,7 @@ class NetworkManagerWindow:
         self._hold_open(True)
         dialog = Gtk.Dialog(
             title=f"Connect to {net['display_name']}",
-            transient_for=self.win,
+            transient_for=getattr(self.win, "window", self.win),
             modal=True,
         )
         self.dg.style(dialog, "demiarch-settings")
@@ -1141,7 +1161,7 @@ class NetworkManagerWindow:
         self._hold_open(True)
         dialog = Gtk.Dialog(
             title=f"Edit {prof['name']}",
-            transient_for=self.win,
+            transient_for=getattr(self.win, "window", self.win),
             modal=True,
         )
         self.dg.style(dialog, "demiarch-settings")
@@ -1177,7 +1197,7 @@ class NetworkManagerWindow:
         self._hold_open(True)
         dialog = Gtk.Dialog(
             title=f"Forget {name}?",
-            transient_for=self.win,
+            transient_for=getattr(self.win, "window", self.win),
             modal=True,
         )
         self.dg.style(dialog, "demiarch-settings")

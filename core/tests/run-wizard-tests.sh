@@ -9,6 +9,7 @@
 # ──────────────────────────────────────────────────────────────────────────────────────────────
 # shellcheck disable=SC2329
 set -euo pipefail
+unset DEMIARCH_EXTRA_APPS
 unset DEMIARCH_LIB32_DRIVERS DEMIARCH_LOCAL_CONF DEMIARCH_DISKS DEMIARCH_HOSTNAME DEMIARCH_USER \
   DEMIARCH_PASSWORD DEMIARCH_TIMEZONE DEMIARCH_LOCALE DEMIARCH_KEYMAP DEMIARCH_PROFILE \
   DEMIARCH_LAYOUT DEMIARCH_YES DEMIARCH_PLAIN DEMIARCH_DRY_RUN DEMIARCH_FULLNAME
@@ -48,6 +49,10 @@ run_wizard() {
 HAPPY="$ENTER$ENTER$ENTER$ENTER$ENTER$ENTER${ENTER}alex${ENTER}"
 # Desktop (floating), apps (all on), review (looks good), then "Show me the plan".
 HAPPY+="$ENTER$ENTER$ENTER"'j'"$ENTER"
+# The apps page is taller than one screen: move down through every app, then back to the first.
+apps_down=$(printf '%31s' ''); apps_down=${apps_down// /j}
+apps_up=$(printf '%31s' ''); apps_up=${apps_up// /k}
+APPS_SCROLL="$ENTER$ENTER$ENTER$ENTER$ENTER${ENTER}alex${ENTER}$ENTER$apps_down$apps_up$ENTER$ENTER"'j'"$ENTER"
 screen_has() { grep -qF -- "$1" "$work/screens.txt"; }
 out_has()    { grep -qF -- "$1" "$work/stdout.txt"; }
 
@@ -162,7 +167,8 @@ minimal_can_be_chosen() {
 apps_page_untick_leaves_the_app_out() {
   # On the apps page move to Files and untick it with Space.
   local keys="$ENTER$ENTER$ENTER$ENTER$ENTER${ENTER}alex${ENTER}$ENTER"   # ... desktop: floating
-  keys+="jj ${ENTER}"                                     # apps: untick Files, continue
+  keys+="jjjjjjjj ${ENTER}"
+  keys+="j${ENTER}"                                       # warning: continue with Files empty
   keys+="$ENTER"'j'"$ENTER"                                # review ok, show the plan
   run_wizard "$keys"
   (( status == 0 )) && screen_has 'Which apps should come with the desktop?' \
@@ -965,7 +971,7 @@ PY
 read -r passed failed < "$work/library-counts"
 
 term_linux_falls_back_to_ascii_border() {
-  printf '%s' "$HAPPY" > "$work/keys"
+  printf '%s' "$ENTER$APPS_SCROLL" > "$work/keys"
   : > "$work/raw"
   status=0
   env DEMIARCH_TUI_IN="$work/keys" DEMIARCH_TUI_OUT="$work/raw" \
@@ -994,6 +1000,34 @@ searchable_locale_filters_full_list() {
   (( status == 0 )) && out_has 'Language:       ja_JP.UTF-8'
 }
 
+searchable_locale_no_matches_keeps_previous_choice() {
+  local clear seq back page
+  printf '%s\n' '#aa_DJ.UTF-8 UTF-8' '#de_DE.UTF-8 UTF-8' '#en_US.UTF-8 UTF-8' '#ja_JP.UTF-8 UTF-8' > "$work/locale.gen"
+  back=$'\177\177\177\177\177\177\177\177'
+  # "a" first matches aa_DJ; the rest of the search then matches nothing.
+  for clear in "$ESC" $'\025' "$back"; do
+    seq="$ENTER$ENTER$ENTER$ENTER$ENTER"
+    seq+="aqqqqqqq$ENTER$clear$ENTER"
+    seq+="${ENTER}alex${ENTER}$ENTER$ENTER$ENTER"'j'"$ENTER"
+    printf '%s' "$seq" > "$work/keys"
+    : > "$work/raw"
+    status=0
+    env DEMIARCH_TUI_IN="$work/keys" DEMIARCH_TUI_OUT="$work/raw" \
+      DEMIARCH_LOCALE_GEN="$work/locale.gen" \
+      DEMIARCH_SYSROOT="$fixture/root" DEMIARCH_VIRT=kvm TERM=xterm \
+      bash "$installer" --dry-run < /dev/null > "$work/stdout.txt" 2>&1 || status=$?
+    sed -E 's/\x1b\[H/\n=====PAGE=====\n/g; s/\x1b\[[0-9;?]*[A-Za-z]//g' "$work/raw" > "$work/screens.txt"
+    (( status == 0 )) || return 1
+    screen_has 'No matches for "aqqqqqqq"' || return 1
+    screen_has 'No matching item to select' || return 1
+    out_has 'Language:       en_US.UTF-8' || { grep 'Language:' "$work/stdout.txt"; return 1; }
+    page=$(awk '/^=====PAGE=====$/ { p = ""; next } { p = p $0 "\n" }
+                /Search: aqqqqqqq_/ { found = p }
+                END { printf "%s", found }' "$work/screens.txt")
+    [[ $page == *'No matches for "aqqqqqqq"'* ]] || return 1
+    [[ $page != *'❯'* && $page != *'aa_DJ.UTF-8'* ]] || return 1
+  done
+}
 searchable_keymap_filters_list() {
   # Welcome, drive, timezone(guess), keymap(type "dvorak"+Enter), language(default), hostname, user, desktop, apps, review, confirm
   local seq="$ENTER$ENTER$ENTER"
@@ -1056,25 +1090,26 @@ check "unticking an app on the apps page leaves it out" apps_page_untick_leaves_
 # The apps page lists each app on one line, by name, with no description line under it (#137).
 apps_page_lists_names_without_descriptions() {
   local page
-  run_wizard "$HAPPY"
+  run_wizard "$APPS_SCROLL"
   (( status == 0 )) || return 1
   page=$(awk '/^=====PAGE=====$/ { p = 0 } /Which apps should come with the desktop\?/ { p = 1 } p' "$work/screens.txt")
   [[ -n $page ]] || return 1
   local name
-  for name in 'Brave Origin browser' 'Grok Bot' 'Files (GNOME Files)' 'btop system monitor' \
-    'Neovim' 'Spotify' 'Vesktop (Discord)' 'Steam'; do
+  for name in 'Brave Origin [AUR]' 'Grok Bot [Direct]' 'Files [Official]' 'btop [Official]' \
+    'Neovim [Official]' 'Spotify [Official]' 'Vesktop [AUR]' 'Steam [Official]'; do
     grep -qF -- "$name" <<< "$page" || return 1
   done
   # Descriptions are not listed under the apps. The highlighted app's description may
   # appear in the hint space (#138); other apps' descriptions stay off the page.
   ! grep -Eq 'The assistant app|Opens with Super\+D|Themed by Spicetify|midnight theme|With Millennium|In the wallpaper colors' <<< "$page" || return 1
   awk '
-    /❯ \[✔\] Brave Origin browser/ { brave = 1; next }
-    brave { exit ($0 ~ /Grok Bot/) ? 0 : 1 }
+    /❯ \[✔\] Brave Origin \[AUR\]/ { brave = 1; next }
+    brave { exit ($0 ~ /Chrome \[AUR\]/) ? 0 : 1 }
     END { if (!brave) exit 1 }
   ' <<< "$page" || return 1
   # The descriptions are still in the source, for the hint space (#138).
-  grep -qF 'The assistant app; opens with Super+G' "$tests_directory/../lib/wizard.sh"
+  grep -qF 'Your AI assistant in the tray. Needs an account.' "$tests_directory/../lib/app-choices.sh" \
+    && ! awk '/^=====PAGE=====$/ { p = 0 } /Which apps should come with the desktop\?/ { p = 1 } p { print } p && /╰.*╯/ { exit }' "$work/screens.txt" | grep -qF "Mozilla's open-source browser"
 }
 check "the apps page lists each app by name with no description line" apps_page_lists_names_without_descriptions
 check "the old name native still means tiling" native_preset_means_tiling
@@ -1095,6 +1130,7 @@ check "--help lists the options and the log file" help_lists_the_options
 check "an unknown option still fails" unknown_option_still_fails
 check "TERM=linux falls back to ASCII border and 16-color cyan" term_linux_falls_back_to_ascii_border
 check "language screen searches the full locale list by typing" searchable_locale_filters_full_list
+check "language screen keeps the previous choice when a search has no matches" searchable_locale_no_matches_keeps_previous_choice
 check "keyboard screen filters layouts by typing" searchable_keymap_filters_list
 check "time zone screen supports searchable all-zones and region/city lists" searchable_timezone_all_and_region_city
 welcome_block_does_not_leak_to_later_screens() {
@@ -1207,8 +1243,8 @@ hint_space_and_double_dash_separators() {
       for (i = 0; i < n; i++) {
         if (page[i] ~ /\[.?\] / && page[i] !~ /They are/) last_app = i
         if (page[i] ~ /Showing [0-9]/) last_app = i
-        if (page[i] ~ /are on by default/) tip = i
-        if (page[i] ~ /With Vimium/) desc = i
+        if (page[i] ~ /Pick as many apps as you like/) tip = i
+        if (page[i] ~ /A fast, private browser/) desc = i
         if (page[i] ~ /up\/down move/ && keys == "") keys = i
       }
       if (keys == "") keys = border
@@ -1221,9 +1257,9 @@ hint_space_and_double_dash_separators() {
       if (page[desc + 1] !~ /^ *│ +│ *$/) ok = 0
       for (i = desc + 2; i < keys; i++) if (page[i] !~ /up\/down move|Esc Back/) ok = 0
       # The page tip is not repeated in the hint space.
-      for (i = last_app + 1; i < border; i++) if (page[i] ~ /are on by default|sudo pacman/) ok = 0
+      for (i = last_app + 1; i < border; i++) if (page[i] ~ /Pick as many apps as you like/) ok = 0
       # Apps are one line each: the row after the highlighted app is the next app.
-      for (i = 0; i < n; i++) if (page[i] ~ /❯ \[✔\] Brave Origin browser/) ok = ok && (page[i + 1] ~ /Grok Bot/)
+      for (i = 0; i < n; i++) if (page[i] ~ /❯ \[✔\] Brave Origin \[AUR\]/) ok = ok && (page[i + 1] ~ /Chrome \[AUR\]/)
       if (!ok) {
         printf "  apps page: title=%d tip=%d last_app=%d desc=%d keys=%d border=%d\n", title, tip, last_app, desc, keys, border > "/dev/stderr"
         for (i = 0; i < n; i++) print "  " page[i] > "/dev/stderr"
@@ -1290,7 +1326,7 @@ wrapped_footer_embedded_in_bottom_border() {
           if (!apps) next
           done = 1
           border = n - 1
-          for (i = 0; i < n; i++) if (page[i] ~ /With Vimium/) desc = i
+          for (i = 0; i < n; i++) if (page[i] ~ /A fast, private browser/) desc = i
           over = border - 1
           ok = (desc > 0)
           # Blank line right after the item hint.
@@ -1434,8 +1470,11 @@ page_hints_sit_under_the_title() {
 }
 # The apps page starts with Brave Origin, Files, btop and Neovim ticked, and Grok Bot,
 # Spotify, Vesktop and Steam unticked (#183). The same defaults apply without the pages.
-apps_page_rows() {  # the rows of the apps page, from its title to the bottom border
+apps_first_page() {
   awk '/^=====PAGE=====$/ { p = 0 } /Which apps should come with the desktop\?/ { p = 1 } p { print } p && /╰.*╯/ { exit }' "$work/screens.txt"
+}
+apps_page_rows() {  # the rows of the apps page, from its title to the bottom border
+  awk '/^=====PAGE=====$/ { p = 0 } /Which apps should come with the desktop\?/ { p = 1 } p { print } p && /╰.*╯/ { p = 0 }' "$work/screens.txt"
 }
 row_marked() {  # row_marked ON|OFF NAME: the apps page row for NAME has that mark
   local mark='[ ]' page
@@ -1444,16 +1483,16 @@ row_marked() {  # row_marked ON|OFF NAME: the apps page row for NAME has that ma
   grep -qF -- "$mark $2" <<< "$page"
 }
 apps_page_default_ticks() {
-  run_wizard "$HAPPY"
+  run_wizard "$APPS_SCROLL"
   (( status == 0 )) || return 1
   local name app modules
-  for name in 'Brave Origin browser' 'Files (GNOME Files)' 'btop system monitor' 'Neovim'; do
+  for name in 'Brave Origin [AUR]' 'Files [Official]' 'btop [Official]' 'Neovim [Official]' 'Ghostty [Official]'; do
     row_marked ON "$name" || { echo "  not ticked by default: $name"; apps_page_rows >&2; return 1; }
   done
-  for name in 'Grok Bot' 'Spotify' 'Vesktop (Discord)' 'Steam'; do
+  for name in 'Grok Bot [Direct]' 'Spotify [Official]' 'Vesktop [AUR]' 'Steam [Official]'; do
     row_marked OFF "$name" || { echo "  ticked by default: $name"; apps_page_rows >&2; return 1; }
   done
-  screen_has 'Brave Origin, Files, btop and Neovim are on by default.' \
+  screen_has 'Pick as many apps as you like.' \
     && ! screen_has 'They are all on by default' \
     && out_has 'default apps turned off: grok-bot spotify vesktop steam' || return 1
   modules=$(grep -A3 'modules:' "$work/stdout.txt" | sed '/default apps turned off/,$d' | tr '\n' ' ')
@@ -1463,7 +1502,7 @@ apps_page_default_ticks() {
 # Ticking Steam on the apps page installs it; the other apps left unticked stay out.
 apps_page_tick_steam_installs_it() {
   local keys="$ENTER$ENTER$ENTER$ENTER$ENTER${ENTER}alex$ENTER$ENTER"   # ... desktop: floating
-  keys+="jjjjjjj $ENTER"                                # apps: down to Steam, tick it, continue
+  keys+="jjjjjjjjjjjjjjjj $ENTER"                                # apps: down to Steam, tick it, continue
   keys+="$ENTER"'j'"$ENTER"                                # review ok, show the plan
   run_wizard "$keys"
   (( status == 0 )) && out_has 'default apps turned off: grok-bot spotify vesktop' \
@@ -1495,7 +1534,7 @@ unattended_uses_the_same_defaults() {
 }
 # With DEMIARCH_SKIP_APPS empty, the apps page starts with every app ticked.
 apps_page_empty_skip_ticks_all() {
-  printf '%s' "$HAPPY" > "$work/keys"
+  printf '%s' "$ENTER$APPS_SCROLL" > "$work/keys"
   : > "$work/raw"
   status=0
   env DEMIARCH_SKIP_APPS= DEMIARCH_TUI_IN="$work/keys" DEMIARCH_TUI_OUT="$work/raw" \
@@ -1504,8 +1543,8 @@ apps_page_empty_skip_ticks_all() {
   sed -E 's/\x1b\[H/\n=====PAGE=====\n/g; s/\x1b\[[0-9;?]*[A-Za-z]//g' "$work/raw" > "$work/screens.txt"
   (( status == 0 )) || return 1
   local name
-  for name in 'Brave Origin browser' 'Grok Bot' 'Files (GNOME Files)' 'btop system monitor' \
-    'Neovim' 'Spotify' 'Vesktop (Discord)' 'Steam'; do
+  for name in 'Brave Origin [AUR]' 'Grok Bot [Direct]' 'Files [Official]' 'btop [Official]' \
+    'Neovim [Official]' 'Spotify [Official]' 'Vesktop [AUR]' 'Steam [Official]'; do
     row_marked ON "$name" || { echo "  not ticked with an empty skip list: $name"; return 1; }
   done
   ! out_has 'default apps turned off'

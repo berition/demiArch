@@ -153,6 +153,20 @@ start_swaync() {
   fi
 }
 
+# systemd (autostart and D-Bus activation) is the only starter when the user manager runs.
+user_systemd_running() {
+  command -v systemctl >/dev/null 2>&1 &&
+    bounded systemctl --user show-environment >/dev/null 2>&1
+}
+
+start_systemd_swaync() {
+  # autostart.lua imports the session environment in parallel; swaync.service needs it.
+  if [[ -n ${WAYLAND_DISPLAY:-} ]]; then
+    bounded systemctl --user import-environment WAYLAND_DISPLAY XDG_CURRENT_DESKTOP HYPRLAND_INSTANCE_SIGNATURE >/dev/null 2>&1 || true
+  fi
+  systemctl --user start swaync.service
+}
+
 # apply: make a running swaync use the rendered config. A swaync started with it only reloads
 # the config (swaync-client -R). One started without it (a session from before this setting,
 # until the next login) is replaced by one started with it.
@@ -167,6 +181,24 @@ apply() {
     command -v swaync-client >/dev/null || return 0
     bounded swaync-client -R >/dev/null 2>&1 || true
     return 0
+  fi
+  if user_systemd_running; then
+    if bounded systemctl --user is-active --quiet swaync.service; then
+      systemctl --user restart swaync.service
+      return
+    fi
+    # A swaync left over from before systemd became the starter.
+    for pid in $(swaync_pids); do
+      kill "$pid" 2>/dev/null || true
+    done
+    local _attempt
+    for _attempt in 1 2 3 4 5 6 7 8 9 10; do
+      [[ -n $(swaync_pids) ]] || break
+      sleep 0.1
+    done
+    [[ -z $(swaync_pids) ]] || return 1
+    start_systemd_swaync
+    return
   fi
   # swaync --replace stays running as the new daemon, so it is detached like start_swaync and
   # never put under bounded (timeout 5 would stop it after 5 seconds).
@@ -294,12 +326,30 @@ case $cmd in
     command -v swaync >/dev/null || die "swaync is not installed"
     ensure_offset_css
     [[ -z $(swaync_pids) ]] || exit 0
+    if user_systemd_running; then
+      render || true
+      start_systemd_swaync
+      exit $?
+    fi
     if render; then
       start_swaync
     else
       exec swaync
     fi
     exit ;;
+  service)
+    # Foreground entry point for swaync.service, including D-Bus activation.
+    (( $# == 1 )) || die "service takes no arguments"
+    ensure_offset_css
+    if render; then
+      if [[ -f $style ]]; then
+        exec swaync -c "$rendered" -s "$style"
+      else
+        exec swaync -c "$rendered"
+      fi
+    fi
+    exec swaync
+    ;;
   render)
     (( $# == 1 )) || die "render takes no arguments"
     render || exit 1

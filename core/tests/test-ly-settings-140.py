@@ -217,6 +217,29 @@ class TestCli(Base):
         self.assertEqual(read(self.config), before)
         self.assertFalse(os.path.exists(self.config + ".demiarch-overrides"))
 
+    def test_numlock_validation_and_reset(self):
+        self.assertIn("numlock\ttrue, false", self.cli("keys").stdout.splitlines())
+        self.assertEqual(self.cli("get", "numlock").stdout, "true\n")
+        for value, expected in (("off", "false"), ("on", "true"), ("false", "false")):
+            res = self.cli("set", "numlock", value)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertEqual(parse(self.config)["numlock"], expected)
+            self.assertEqual(parse(self.config + ".demiarch-overrides"), {"numlock": expected})
+            self.assertEqual(json.loads(self.cli("--dump").stdout)["numlock"], expected)
+        before = read(self.config)
+        saved = read(self.config + ".demiarch-overrides")
+        for value in ("maybe", "", "2", "true\nservice_name = other"):
+            res = self.cli("set", "numlock", value)
+            self.assertNotEqual(res.returncode, 0, value)
+            self.assertIn("numlock must be true or false", res.stderr)
+        self.assertEqual(read(self.config), before)
+        self.assertEqual(read(self.config + ".demiarch-overrides"), saved)
+        self.assertEqual(self.cli("preset", "solid-purple").returncode, 0)
+        self.assertEqual(self.cli("get", "numlock").stdout, "false\n")
+        self.assertEqual(self.cli("reset").returncode, 0)
+        self.assertEqual(parse(self.config)["numlock"], "true")
+        self.assertFalse(os.path.exists(self.config + ".demiarch-overrides"))
+
     def test_preset_and_reset(self):
         self.assertEqual(self.cli("presets").stdout.split(),
                          ["purple-gradient", "solid-purple", "colormix", "none"])
@@ -336,6 +359,35 @@ class TestConverge(Base):
         dest = self.converge_config(other, symlink=True)
         self.assertEqual(parse(dest)["animation"], "colormix")
 
+    def test_numlock_survives_converge_and_old_settings_get_default(self):
+        legacy = "hide_borders = true\nclock = %H:%M\n"
+        with open(self.config, "w", encoding="utf-8") as fh:
+            fh.write(read(DEFAULT).replace("numlock = true\n", ""))
+        with open(self.config + ".demiarch-overrides", "w", encoding="utf-8") as fh:
+            fh.write(legacy)
+        self.assertEqual(self.cli("get", "numlock").stdout, "true\n")
+        dest = self.converge_config(legacy)
+        self.assertEqual(parse(dest)["numlock"], "true")
+        self.assertEqual(parse(dest)["hide_borders"], "true")
+        self.assertEqual(parse(dest)["clock"], "%H:%M")
+
+        self.assertEqual(self.cli("set", "bigclock_seconds", "true").returncode, 0)
+        self.assertEqual(parse(self.config + ".demiarch-overrides"),
+                         {"hide_borders": "true", "clock": "%H:%M", "bigclock_seconds": "true"})
+        self.assertEqual(self.cli("get", "numlock").stdout, "true\n")
+
+        for value in ("false", "true"):
+            with self.subTest(value=value):
+                self.assertEqual(self.cli("set", "numlock", value).returncode, 0)
+                saved = read(self.config + ".demiarch-overrides")
+                for _ in range(2):
+                    dest = self.converge_config(saved)
+                    v = parse(dest)
+                    self.assertEqual(v["numlock"], value)
+                    self.assertEqual(v["hide_borders"], "true")
+                    self.assertEqual(v["clock"], "%H:%M")
+                    self.assertEqual(read(dest).count("numlock ="), 1)
+
     def test_clock_with_ampersand_and_backslash_survives_verbatim(self):
         for clock in ("%a & %H:%M", "%H\\%M & x", "a&b \\1 \\&"):
             res = self.cli("set", "clock", clock)
@@ -416,14 +468,22 @@ class TestGui(Base):
         self.app.switches["hide_borders"].set_active(True)
         self.pump()
         self.assertEqual(parse(self.config)["hide_borders"], "true")
+        self.assertTrue(self.app.switches["numlock"].get_active())
+        self.app.switches["numlock"].set_active(False)
+        self.pump()
+        self.assertEqual(parse(self.config)["numlock"], "false")
+        self.assertFalse(self.app.switches["numlock"].get_active())
         self.app.preset_buttons["solid-purple"].clicked()
         self.pump()
         self.assertEqual(parse(self.config)["animation"], "none")
         self.assertEqual(self.app.animation.get_active_id(), "none")
+        self.assertEqual(parse(self.config)["numlock"], "false")
         self.app.on_reset()
         self.pump()
         self.assertEqual(parse(self.config)["animation"], "colormix")
         self.assertEqual(self.app.frame_delay.get_value_as_int(), 60)
+        self.assertEqual(parse(self.config)["numlock"], "true")
+        self.assertTrue(self.app.switches["numlock"].get_active())
 
     def stub_sudo(self):
         stub = os.path.join(self.tmp, "bin", "sudo")
@@ -457,6 +517,17 @@ class TestGui(Base):
         log = read(self.log)
         self.assertIn("sudo -A", log)
         self.assertNotIn("secret", log)
+
+    def test_numlock_saves_through_inline_auth(self):
+        self.need_password()
+        self.app.switches["numlock"].set_active(False)
+        self.assertTrue(self.wait_for(lambda: self.app.auth.get_visible()), "inline prompt not shown")
+        self.app.auth_entry.set_text("secret")
+        self.app.on_auth_submit()
+        self.assertTrue(self.wait_for(lambda: not self.app.busy))
+        self.assertEqual(parse(self.config)["numlock"], "false")
+        self.assertEqual(parse(self.config + ".demiarch-overrides"), {"numlock": "false"})
+        self.assertIn("set numlock false", read(self.log))
 
     def test_inline_auth_wrong_password_retries_then_cancel(self):
         self.need_password()

@@ -4,8 +4,6 @@
 Configure per-mode window behavior for Floating and Tiling modes:
   - Title bars (hyprbars): which desktop modes display window title bars
   - Focus on hover (Hyprland input:follow_mouse): which desktop modes focus on pointer hover
-  - Follow dragged window (demiarch-bar follow_dragged_window): whether dragging a taskbar
-    window card to another workspace switches to that workspace (#339)
   - Tiling layout (#386): dwindle (default), master, scrolling, or monocle, and every layout
     option Hyprland 0.57.2 offers for them (tiling-layout.py)
   - Borders and spacing (#501): border size, corner rounding, gaps, animations, and wobbly
@@ -40,28 +38,18 @@ FOCUS_CHOICES = (
     ("never", "Never", "Click-to-focus in both Floating and Tiling modes"),
 )
 
-FOLLOW_CHOICES = (
-    ("never", "Never", "Stay on the current workspace when dragging a window away (default)"),
-    ("empty", "When workspace is left empty", "Follow only when the workspace is left empty"),
-    ("always", "Always", "Always switch to the destination workspace when dragging a window"),
-)
-
 DEFAULTS = {
     "title-bars": "floating",
     "focus-on-hover": "tiling",
-    "follow-dragged-window": "never",
 }
 VALID_VALUES = {"floating", "tiling", "both", "never"}
-FOLLOW_VALUES = {"never", "empty", "always"}
 SETTING_LABELS = {
     "title-bars": "Title bars",
     "focus-on-hover": "Focus on hover",
-    "follow-dragged-window": "Follow dragged window",
 }
 STATE_KEYS = {
     "title-bars": "title_bars",
     "focus-on-hover": "focus_on_hover",
-    "follow-dragged-window": "follow_dragged_window",
 }
 
 
@@ -90,7 +78,6 @@ def parse_status(output):
     data = {
         "title_bars": DEFAULTS["title-bars"],
         "focus_on_hover": DEFAULTS["focus-on-hover"],
-        "follow_dragged_window": DEFAULTS["follow-dragged-window"],
         "mode": "floating",
         "follow_mouse": 2,
     }
@@ -104,10 +91,6 @@ def parse_status(output):
             val = line.split(":", 1)[1].strip()
             if val in VALID_VALUES:
                 data["focus_on_hover"] = val
-        elif line.startswith("Follow dragged window:"):
-            val = line.split(":", 1)[1].strip()
-            if val in FOLLOW_VALUES:
-                data["follow_dragged_window"] = val
         elif line.startswith("Mode:"):
             val = line.split(":", 1)[1].strip()
             if val in ("floating", "tiling"):
@@ -156,15 +139,16 @@ def read_layout():
 
 
 class WindowsSettings:
-    def __init__(self, dg, Gtk):
+    def __init__(self, dg, Gtk, host=None):
         self.dg, self.Gtk = dg, Gtk
         self.loading = True
         self.state = {}
-        self.win = dg.SettingsWindow(
+        # host: an EmbeddedSettingsPage of the combined Settings window (#661).
+        self.win = host if host is not None else dg.SettingsWindow(
             "Windows",
             700,
             720,
-            subtitle="Title bars, focus behavior, workspace follow, and the tiling layout",
+            subtitle="Title bars, focus behavior, and the tiling layout",
         )
         self.win.add_header_button("Reset to defaults", self.on_reset)
 
@@ -208,16 +192,7 @@ class WindowsSettings:
             FOCUS_CHOICES,
         )
 
-        # Follow dragged window card (#339)
-        self.fd_badge, self.fd_radios, self.fd_rows = self.choice_section(
-            box,
-            "follow-dragged-window",
-            "Follow dragged window",
-            "Choose whether dragging a taskbar window card to another workspace switches to it.",
-            FOLLOW_CHOICES,
-        )
-
-        # Reduced Effects / Low-Power card (#531). It sits between "Follow dragged window",
+        # Reduced Effects / Low-Power card (#531). It sits between "Focus on hover",
         # which ends in radio buttons, and "Borders and spacing", which starts with number
         # controls, and its switch is in the header row, so no two neighboring cards have
         # switches or radios on their facing edges.
@@ -594,16 +569,6 @@ class WindowsSettings:
             else:
                 ctx.remove_class("active")
 
-        self.fd_badge.set_text(s["follow_dragged_window"])
-        for val, radio in self.fd_radios.items():
-            active = val == s["follow_dragged_window"]
-            radio.set_active(active)
-            ctx = self.fd_rows[val].get_style_context()
-            if active:
-                ctx.add_class("active")
-            else:
-                ctx.remove_class("active")
-
         layout = s["layout"]
         self.layout_badge.set_text(layout["layout"])
         self.layout_combo.set_active_id(layout["layout"])
@@ -621,7 +586,7 @@ class WindowsSettings:
     def apply(self, setting, value):
         res = run_script(["set", setting, value])
         label = SETTING_LABELS.get(setting, setting)
-        applied = "demiarch-bar reloaded" if setting == "follow-dragged-window" else "Hyprland reloaded"
+        applied = "Hyprland reloaded"
         if res.returncode != 0:
             msg = (res.stderr.strip().splitlines() or ["could not save"])[-1]
             self.win.set_status(msg.replace("windows.sh: ", ""), error=True)
@@ -664,7 +629,7 @@ class WindowsSettings:
         else:
             self.win.set_status(
                 "Back to defaults (Title bars: floating, Focus on hover: tiling, "
-                "Follow dragged window: never, Tiling layout: dwindle, borders and spacing)"
+                "Tiling layout: dwindle, borders and spacing)"
             )
         self.reload()
 

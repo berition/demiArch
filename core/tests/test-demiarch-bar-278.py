@@ -7,6 +7,7 @@ import math
 import os
 from pathlib import Path
 import shutil
+import selectors
 import signal
 import subprocess
 import sys
@@ -2256,6 +2257,8 @@ class TestBrowserTaskbarTitlesAndCardMaxWidth(unittest.TestCase):
 class TestSwayncWatcherCleanup(unittest.TestCase):
     """'swaync-client -swb' is stopped with the bar and dies with it (no PPID 1 orphans)."""
 
+    WAIT = 10.0
+
     def setUp(self):
         bar._SWAYNC_STOP.clear()
         with bar._SWAYNC_LOCK:
@@ -2264,15 +2267,75 @@ class TestSwayncWatcherCleanup(unittest.TestCase):
     tearDown = setUp
 
     @staticmethod
-    def _sleeper():
-        return subprocess.Popen(
-            [sys.executable, "-c", "import time; time.sleep(60)"],
-            stdout=subprocess.PIPE,
+    def _read_with_deadline(fd, timeout, until_newline=False):
+        """Read from fd until EOF (or a newline), giving up after timeout seconds."""
+        deadline = time.monotonic() + timeout
+        data = b""
+        with selectors.DefaultSelector() as sel:
+            sel.register(fd, selectors.EVENT_READ)
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0 or not sel.select(remaining):
+                    return data
+                chunk = os.read(fd, 64)
+                if not chunk:
+                    return data
+                data += chunk
+                if not until_newline or b"\n" in data:
+                    return data
+
+    @staticmethod
+    def _pidfd_exited(pidfd):
+        with selectors.DefaultSelector() as sel:
+            sel.register(pidfd, selectors.EVENT_READ)
+            return bool(sel.select(0))
+
+    @staticmethod
+    def _ready_child(ignore_sigterm=False):
+        """Start a child that writes one byte once it runs (after ignoring SIGTERM)."""
+        setup = "signal.signal(signal.SIGTERM, signal.SIG_IGN); " if ignore_sigterm else ""
+        code = (
+            "import os, signal, sys, time; " + setup
+            + "os.write(int(sys.argv[1]), b'r'); time.sleep(60)"
         )
+        read_fd, write_fd = os.pipe()
+        try:
+            proc = subprocess.Popen(
+                [sys.executable, "-c", code, str(write_fd)],
+                stdout=subprocess.PIPE,
+                pass_fds=(write_fd,),
+            )
+        except BaseException:
+            os.close(read_fd)
+            raise
+        finally:
+            os.close(write_fd)
+        return proc, read_fd
+
+    def _await_ready(self, proc, read_fd):
+        try:
+            self.assertEqual(
+                self._read_with_deadline(read_fd, self.WAIT), b"r",
+                "child did not signal readiness",
+            )
+        finally:
+            os.close(read_fd)
+        self.assertIsNone(proc.poll(), "child exited before the test acted")
+
+    @staticmethod
+    def _cleanup(proc):
+        if proc is None:
+            return
+        if proc.poll() is None:
+            proc.kill()
+        proc.wait()
+        if proc.stdout is not None:
+            proc.stdout.close()
 
     def test_shutdown_terminates_and_reaps_watcher(self):
-        proc = self._sleeper()
+        proc, read_fd = self._ready_child()
         try:
+            self._await_ready(proc, read_fd)
             with bar._SWAYNC_LOCK:
                 bar._SWAYNC_PROCS.add(proc)
             bar.stop_swaync_watchers()
@@ -2284,24 +2347,17 @@ class TestSwayncWatcherCleanup(unittest.TestCase):
             # Stopping twice is harmless.
             bar.stop_swaync_watchers()
         finally:
-            if proc.poll() is None:
-                proc.kill()
-                proc.wait()
+            self._cleanup(proc)
 
     def test_stubborn_watcher_is_killed(self):
-        proc = subprocess.Popen(
-            [sys.executable, "-c",
-             "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(60)"],
-            stdout=subprocess.PIPE,
-        )
+        proc, read_fd = self._ready_child(ignore_sigterm=True)
         try:
-            time.sleep(0.3)
+            # Only stop it once SIGTERM is ignored, so the kill path is what ends it.
+            self._await_ready(proc, read_fd)
             bar.stop_child_process(proc, timeout=0.5)
             self.assertEqual(proc.returncode, -signal.SIGKILL)
         finally:
-            if proc.poll() is None:
-                proc.kill()
-                proc.wait()
+            self._cleanup(proc)
 
     def test_spawn_wires_pdeathsig_preexec(self):
         seen = {}
@@ -2329,47 +2385,70 @@ class TestSwayncWatcherCleanup(unittest.TestCase):
         self.assertGreaterEqual(src.count("stop_swaync_watchers()"), 3)
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "PR_SET_PDEATHSIG is Linux-only")
+    @unittest.skipUnless(hasattr(os, "pidfd_open"), "pidfd_open needs Linux 5.3+ and Python 3.9+")
     def test_watcher_dies_when_parent_is_killed(self):
         # A parent process starts a child with the preexec helper, prints the child's pid,
         # then waits. Killing the parent with SIGKILL must take the child down too.
-        parent_code = (
-            "import importlib.util, subprocess, sys, time\n"
-            "spec = importlib.util.spec_from_file_location('bar', sys.argv[1])\n"
-            "bar = importlib.util.module_from_spec(spec); spec.loader.exec_module(bar)\n"
-            "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'],"
-            " preexec_fn=bar.child_die_with_parent())\n"
-            "print(child.pid, flush=True)\n"
-            "time.sleep(60)\n"
-        )
-        parent = subprocess.Popen([sys.executable, "-c", parent_code, BAR_PY],
-                                  stdout=subprocess.PIPE, text=True)
+        # The child reports readiness through a pipe, and its exit is observed through a
+        # pidfd, so neither check depends on timing or on racing /proc lookups.
+        parent_code = "\n".join([
+            "import importlib.util, os, subprocess, sys, time",
+            "spec = importlib.util.spec_from_file_location('bar', sys.argv[1])",
+            "bar = importlib.util.module_from_spec(spec); spec.loader.exec_module(bar)",
+            "ready = int(sys.argv[2])",
+            "child = subprocess.Popen(",
+            "    [sys.executable, '-c',",
+            "     'import os, sys, time; os.write(int(sys.argv[1]), b\"r\"); time.sleep(60)',",
+            "     str(ready)],",
+            "    pass_fds=(ready,), preexec_fn=bar.child_die_with_parent())",
+            "os.close(ready)",
+            "print(child.pid, flush=True)",
+            "time.sleep(60)",
+        ])
+        ready_r, ready_w = os.pipe()
+        parent = None
+        pidfd = None
         child_pid = None
         try:
-            with parent.stdout:
-                child_pid = int(parent.stdout.readline().strip())
-            self.assertTrue(os.path.exists(f"/proc/{child_pid}"))
+            parent = subprocess.Popen(
+                [sys.executable, "-c", parent_code, BAR_PY, str(ready_w)],
+                stdout=subprocess.PIPE,
+                pass_fds=(ready_w,),
+            )
+            os.close(ready_w)
+            ready_w = None
+            line = self._read_with_deadline(parent.stdout.fileno(), self.WAIT, until_newline=True)
+            child_pid = int(line.strip())
+            self.assertEqual(
+                self._read_with_deadline(ready_r, self.WAIT), b"r",
+                "child did not signal readiness",
+            )
+            pidfd = os.pidfd_open(child_pid)
             parent.kill()
-            parent.wait(timeout=5)
-            deadline = time.time() + 5
-            while time.time() < deadline and os.path.exists(f"/proc/{child_pid}"):
-                try:
-                    stat = Path(f"/proc/{child_pid}/stat").read_text()
-                    state = stat[stat.rfind(")") + 2:].split()[0]
-                except OSError:
-                    break
-                if state == "Z":
-                    break
-                time.sleep(0.05)
-            alive = os.path.exists(f"/proc/{child_pid}")
-            if alive:
-                stat = Path(f"/proc/{child_pid}/stat").read_text()
-                alive = stat[stat.rfind(")") + 2:].split()[0] != "Z"
-            self.assertFalse(alive, "child survived its parent's SIGKILL")
+            parent.wait(timeout=self.WAIT)
+            with selectors.DefaultSelector() as sel:
+                sel.register(pidfd, selectors.EVENT_READ)
+                exited = bool(sel.select(self.WAIT))
+            self.assertTrue(exited, "child survived its parent's SIGKILL")
         finally:
-            if parent.poll() is None:
-                parent.kill()
+            if ready_w is not None:
+                os.close(ready_w)
+            os.close(ready_r)
+            if parent is not None:
+                if parent.poll() is None:
+                    parent.kill()
                 parent.wait()
-            if child_pid is not None:
+                if parent.stdout is not None:
+                    parent.stdout.close()
+            # Only kill a child that is still running; once it has exited its pid may be reused.
+            if pidfd is not None:
+                if not TestSwayncWatcherCleanup._pidfd_exited(pidfd):
+                    try:
+                        signal.pidfd_send_signal(pidfd, signal.SIGKILL)
+                    except (OSError, AttributeError):
+                        pass
+                os.close(pidfd)
+            elif child_pid is not None:
                 try:
                     os.kill(child_pid, signal.SIGKILL)
                 except OSError:

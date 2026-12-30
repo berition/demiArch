@@ -328,7 +328,7 @@ hardware_detect_gpus() {
   # A laptop with two GPUs is a hybrid: the integrated one drives the screen and the other is
   # switched on for games and heavy work (PRIME offload).
   HW_GPU_HYBRID=no
-  [[ $HW_CHASSIS == laptop ]] && (( HW_GPU_COUNT >= 2 )) && HW_GPU_HYBRID=yes
+  [[ ${HW_CHASSIS:-} == laptop ]] && (( HW_GPU_COUNT >= 2 )) && HW_GPU_HYBRID=yes
 
   HW_NVIDIA_SUPPORTED=''
   for index in "${!HW_GPU_VENDOR[@]}"; do
@@ -954,4 +954,119 @@ ${HW_DISK_MODEL[index]} / ${HW_DISK_SERIAL[index]}"
   for index in "${!HW_MONITOR[@]}"; do
     hardware_conf_line "MONITOR_$(( index + 1 ))" "${HW_MONITOR[index]}"
   done
+}
+
+# Local AI assistant (#610): whether this computer can reasonably run a local model.
+# Plain bash, so the installer wizard can call it. Reads only.
+
+# hardware_gpu_vram_mib: largest known GPU memory in MiB.
+# Prints "unknown" when an NVIDIA GPU is present but its memory cannot be read.
+# Prints 0 when no dedicated GPU memory is known (CPU-only or integrated graphics).
+hardware_gpu_vram_mib() {
+  local f v best=0 root nvidia=no unknown=no line got=no
+  root=$(hardware_root)
+  hardware_detect_gpus
+  for v in "${HW_GPU_VENDOR[@]:-}"; do
+    [[ $v == nvidia ]] && nvidia=yes
+  done
+  for f in "$root"/sys/class/drm/card[0-9]*/device/mem_info_vram_total; do
+    [[ -r $f ]] || continue
+    v=$(< "$f")
+    [[ $v =~ ^[0-9]+$ ]] || continue
+    v=$(( v / 1048576 ))
+    (( v > best )) && best=$v
+  done
+  if [[ $nvidia == yes ]]; then
+    if [[ -n ${DEMIARCH_NVIDIA_VRAM_MIB:-} ]]; then
+      v=${DEMIARCH_NVIDIA_VRAM_MIB}
+      [[ $v =~ ^[0-9]+$ ]] && (( v > best )) && best=$v
+    elif [[ -z $root ]] && command -v nvidia-smi >/dev/null 2>&1; then
+      while IFS= read -r line; do
+        line=${line//[[:space:]]/}
+        [[ $line =~ ^[0-9]+$ ]] || continue
+        got=yes
+        (( line > best )) && best=$line
+      done < <(timeout 5 nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits 2>/dev/null || true)
+      [[ $got == yes ]] || unknown=yes
+    else
+      unknown=yes
+    fi
+  fi
+  if [[ $unknown == yes && $best -lt 5632 ]]; then
+    echo unknown
+  else
+    echo "$best"
+  fi
+}
+
+# hardware_assistant_free_gib: free space in GiB on the installed system, or the size of the
+# disks chosen in the installer when still on the live ISO.
+hardware_assistant_free_gib() {
+  local disk bytes=0 total=0 disks kib
+  if [[ -n ${DEMIARCH_ASSISTANT_FREE_GIB:-} ]]; then
+    echo "${DEMIARCH_ASSISTANT_FREE_GIB}"
+    return 0
+  fi
+  disks=${WIZ_DISKS:-${DEMIARCH_DISKS:-}}
+  if [[ -n $disks ]] && on_iso; then
+    for disk in $disks; do
+      disk=${disk##*/}
+      [[ -r $(hardware_root)/sys/block/$disk/size ]] || continue
+      bytes=$(< "$(hardware_root)/sys/block/$disk/size")
+      [[ $bytes =~ ^[0-9]+$ ]] || continue
+      total=$(( total + bytes * 512 ))
+    done
+    echo $(( total / 1073741824 ))
+    return 0
+  fi
+  kib=$(df -Pk / 2>/dev/null | awk 'NR==2 { print $4 }')
+  [[ $kib =~ ^[0-9]+$ ]] || kib=0
+  echo $(( kib / 1048576 ))
+}
+
+hardware_assistant_arch() {
+  uname -m 2>/dev/null || echo unknown
+}
+
+# hardware_assistant_tier: qwen3.5:9b, qwen3.5:4b, or none.
+# 9b needs 8 GB or more of VRAM and 16 GB of RAM. 4b needs 6 GB or more of VRAM and 16 GB of RAM.
+# Unknown VRAM and CPU-only machines are not ticked; opting in uses 4b.
+hardware_assistant_tier() {
+  local vram ram
+  hardware_detect_memory
+  ram=${HW_RAM_GIB:-0}
+  vram=$(hardware_gpu_vram_mib)
+  if [[ $vram == unknown ]] || (( ram < 16 )); then
+    echo none
+    return 0
+  fi
+  if (( vram >= 7680 )); then echo qwen3.5:9b
+  elif (( vram >= 5632 )); then echo qwen3.5:4b
+  else echo none
+  fi
+}
+
+hardware_assistant_model() {
+  local tier
+  tier=$(hardware_assistant_tier)
+  if [[ $tier == none ]]; then echo qwen3.5:4b
+  else echo "$tier"
+  fi
+}
+
+hardware_assistant_default_on() {
+  local tier free
+  [[ $(hardware_assistant_arch) == x86_64 ]] || { echo no; return 0; }
+  tier=$(hardware_assistant_tier)
+  [[ $tier == none ]] && { echo no; return 0; }
+  free=$(hardware_assistant_free_gib)
+  [[ $free =~ ^[0-9]+$ ]] || free=0
+  if (( free >= 15 )); then echo yes; else echo no; fi
+}
+
+hardware_assistant_size() {
+  case $1 in
+    qwen3.5:9b) echo "6.6-7.6 GB" ;;
+    *) echo "3.3-4.0 GB" ;;
+  esac
 }

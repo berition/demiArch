@@ -77,6 +77,32 @@ PY
 expect "no locale anywhere: English date and 24 hour time with a leading zero" \
   "Friday, December 25th, 2026 | 07:04:09" "$cards"
 
+# Date & Time settings (#663): the default "auto" above is today's output. The separate
+# "locale" date style uses the #49 locale order, and the helper is linked for both profiles.
+mkdir -p "$work/clock/.config/demiarch"
+locale_cards() {
+  env -u LC_ALL LC_TIME=$1 LANG=$1 HOME=$work/clock XDG_CONFIG_HOME=$work/clock/.config \
+    DEMIARCH_CLOCK_NOW=2026-12-25T13:04:09 python3 - "$bar_py" <<'PY'
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("demiarch_bar", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+print(" | ".join(mod.format_clock_cards()))
+PY
+}
+printf '{"date_style": "locale"}\n' > "$work/clock/.config/demiarch/clock.json"
+expect "locale date style follows en_US (month first)" "Fri, Dec 25, 2026 | 13:04:09" "$(locale_cards en_US.UTF-8)"
+expect "locale date style follows en_GB (day first)" "Fri 25 Dec 2026 | 13:04:09" "$(locale_cards en_GB.UTF-8)"
+expect "locale date style keeps day first for C" "Fri 25 Dec 2026 | 13:04:09" "$(locale_cards C)"
+printf '{}\n' > "$work/clock/.config/demiarch/clock.json"
+expect "an empty clock.json keeps today's output for en_US" \
+  "Friday, December 25th, 2026 | 13:04:09" "$(locale_cards en_US.UTF-8)"
+for d in floating tiling; do
+  links_d=" $(sed -n 's/^links="//p' "$repo/desktops/$d/profile.conf") "
+  expect "$d profile links clock_format.py" linked \
+    "$([[ $links_d == *" shared/hypr/clock_format.py:hypr/clock_format.py "* ]] && echo linked || echo missing)"
+done
+
 # The retired Waybar clock helpers are no longer shipped or linked.
 for f in clock-locale.sh clock-cards.sh; do
   expect "$f is no longer shipped" gone "$([[ -e $repo/desktops/shared/waybar/$f ]] && echo present || echo gone)"

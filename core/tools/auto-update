@@ -17,6 +17,15 @@
 #                                     switch the setting
 #   demiarch auto-update reset [--dry-run]
 #                                     back to the default (off)
+#   demiarch auto-update schedule     show the schedule, whether auto-updates are on, and the last action
+#   demiarch auto-update schedule default [--dry-run]
+#                                     daily at midnight, plus a random delay of up to an hour
+#   demiarch auto-update schedule daily [HH:MM] [--dry-run]
+#                                     every day at HH:MM (local time); without a time, the default
+#   demiarch auto-update schedule weekly [DAY [HH:MM]] [--dry-run]
+#                                     once a week; defaults to Monday (mon) at 00:00
+#   demiarch auto-update schedule off [--dry-run]
+#                                     turn automatic updates off, keeping the saved schedule
 #   demiarch auto-update run          what the timer runs: "demiarch update --yes" in the
 #                                     background, only while automatic updates are on
 #   demiarch auto-update last         the last recorded action
@@ -31,6 +40,11 @@
 # another update or pacman is busy, and never asks a question. The last action is saved in
 # /var/lib/demiarch/auto-update.last. The Update window in the dA Settings Hub has the same
 # switch.
+#
+# The schedule is saved as DEMIARCH_AUTO_UPDATE_SCHEDULE in the same state file. With no
+# saved schedule, as on existing installs, the timer keeps its original daily timing until
+# the user chooses another schedule. Choosing a schedule does not turn automatic updates on
+# or start an update; the next run follows the new schedule.
 # ──────────────────────────────────────────────────────────────────────────────────────────────
 set -euo pipefail
 source "$DEMIARCH_ROOT/lib/common.sh"
@@ -44,6 +58,7 @@ SERVICE=$UNIT.service
 
 unit_dir() { printf '%s' "$DEMIARCH_DESTDIR/etc/systemd/system"; }
 timer_link() { printf '%s' "$(unit_dir)/timers.target.wants/$TIMER"; }
+timer_stamp() { printf '%s' "$DEMIARCH_DESTDIR/var/lib/systemd/timers/stamp-$TIMER"; }
 last_file() { printf '%s' "${DEMIARCH_AUTO_UPDATE_LAST_FILE:-$DEMIARCH_DESTDIR/var/lib/demiarch/auto-update.last}"; }
 lock_file() { printf '%s' "${DEMIARCH_AUTO_UPDATE_LOCK:-$DEMIARCH_DESTDIR/run/demiarch-auto-update.lock}"; }
 # The lock every real "demiarch update" run holds (core/tools/update), manual or from the
@@ -107,6 +122,88 @@ can_write_state() {
   [[ -w $dir ]]
 }
 
+time_valid() { [[ $1 =~ ^([01][0-9]|2[0-3]):[0-5][0-9]$ ]]; }
+
+day_name() {
+  case ${1,,} in
+    mon|monday) printf mon ;;
+    tue|tuesday) printf tue ;;
+    wed|wednesday) printf wed ;;
+    thu|thursday) printf thu ;;
+    fri|friday) printf fri ;;
+    sat|saturday) printf sat ;;
+    sun|sunday) printf sun ;;
+    *) return 1 ;;
+  esac
+}
+
+# schedule_spec SCHEDULE: set the systemd calendar and delay for a canonical schedule.
+schedule_spec() {
+  local value=$1 day
+  SCHEDULE_DELAY=0
+  if [[ $value == default ]]; then
+    SCHEDULE_CALENDAR=daily
+    SCHEDULE_DELAY=1h
+  elif [[ $value == "daily "* ]] && time_valid "${value#daily }"; then
+    SCHEDULE_CALENDAR="*-*-* ${value#daily }:00"
+  elif [[ $value == "weekly "* ]]; then
+    local kind weekly_time extra
+    read -r kind day weekly_time extra <<< "$value"
+    [[ -z $extra && -n $day && -n $weekly_time ]] || return 1
+    [[ $value == "weekly $day $weekly_time" ]] || return 1
+    [[ $day =~ ^[a-z]{3}$ ]] && time_valid "$weekly_time" || return 1
+    [[ $(day_name "$day") == "$day" ]] || return 1
+    SCHEDULE_CALENDAR="${day^} *-*-* $weekly_time:00"
+  else
+    return 1
+  fi
+}
+
+# A missing or unknown saved schedule uses the original daily timing.
+saved_schedule() {
+  local value
+  value=$(state_get DEMIARCH_AUTO_UPDATE_SCHEDULE || true)
+  if [[ -n $value ]] && schedule_spec "$value"; then
+    printf '%s' "$value"
+  else
+    printf 'default'
+  fi
+}
+
+# write_timer SCHEDULE: replace the timer unit atomically.
+write_timer() {
+  local schedule=$1 dir tmp description
+  dir=$(unit_dir)
+  schedule_spec "$schedule" || return 1
+  if [[ $schedule == default ]]; then
+    description='demiArch automatic updates (daily, only while turned on)'
+  else
+    description="demiArch automatic updates ($schedule, only while turned on)"
+  fi
+  install -d -m 755 "$dir" || return 1
+  tmp=$(mktemp "$dir/.$TIMER.XXXXXX") || return 1
+  if ! cat > "$tmp" <<EOF
+[Unit]
+Description=$description
+
+[Timer]
+OnCalendar=$SCHEDULE_CALENDAR
+RandomizedDelaySec=$SCHEDULE_DELAY
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+EOF
+  then
+    rm -f "$tmp"
+    return 1
+  fi
+  if ! { chmod 644 "$tmp" && mv -f "$tmp" "$dir/$TIMER"; }; then
+    rm -f "$tmp"
+    return 1
+  fi
+}
+
 write_units() {
   local dir toolbox
   dir=$(unit_dir)
@@ -123,18 +220,7 @@ Type=oneshot
 ExecStart=$toolbox/bin/demiarch auto-update run
 Nice=10
 EOF
-  cat > "$dir/$TIMER" <<EOF
-[Unit]
-Description=demiArch automatic updates (daily, only while turned on)
-
-[Timer]
-OnCalendar=daily
-RandomizedDelaySec=1h
-Persistent=true
-
-[Install]
-WantedBy=timers.target
-EOF
+  write_timer "$(saved_schedule)"
   chmod 644 "$dir/$SERVICE" "$dir/$TIMER"
 }
 
@@ -160,17 +246,19 @@ disable_timer() {
 }
 
 show() {
-  local as_json=$1 state timer last
+  local as_json=$1 state timer last schedule
   state=$(auto_state)
   timer=$(timer_state)
   last=$(last_action)
+  schedule=$(saved_schedule)
   if (( as_json )); then
-    printf '{\n  "auto_update": "%s",\n  "default": "off",\n  "timer": "%s",\n  "last": "%s"\n}\n' \
-      "$state" "$timer" "${last//\"/\\\"}"
+    printf '{\n  "auto_update": "%s",\n  "default": "off",\n  "timer": "%s",\n  "schedule": "%s",\n  "last": "%s"\n}\n' \
+      "$state" "$timer" "$schedule" "${last//\"/\\\"}"
   else
     printf 'Auto-update: %s\n' "$state"
     printf 'Default: off\n'
     printf 'Timer: %s\n' "$timer"
+    printf 'Schedule: %s\n' "$schedule"
     printf 'Last: %s\n' "$last"
   fi
 }
@@ -204,7 +292,184 @@ set_state() {
   record_last "turned $want"
   ok "automatic updates: $want"
   [[ $want == on ]] || return 0
-  printf '  the daily timer runs demiarch update --yes in the background\n'
+  if [[ $(saved_schedule) == default ]]; then
+    printf '  the daily timer runs demiarch update --yes in the background\n'
+  else
+    printf '  the timer (%s) runs demiarch update --yes in the background\n' "$(saved_schedule)"
+  fi
+}
+
+update_timer_stamp() {
+  local stamp
+  stamp=$(timer_stamp)
+  { [[ -d ${stamp%/*} ]] || install -d -m 755 "${stamp%/*}"; } && touch -- "$stamp"
+}
+
+# print_next_run [dry]: one line with the next run; dry calculates the proposed calendar.
+print_next_run() {
+  local next='' dry=${1:-0}
+  if [[ $(auto_state) != on ]]; then
+    printf 'Next run: none\n'
+    return 0
+  fi
+  if (( ! dry )) && use_systemctl; then
+    next=$(systemctl show -p NextElapseUSecRealtime --value "$TIMER" 2>/dev/null || true)
+    [[ $next != n/a ]] || next=''
+  fi
+  if [[ -z $next ]] && command -v systemd-analyze >/dev/null 2>&1; then
+    next=$(LC_ALL=C systemd-analyze calendar "$SCHEDULE_CALENDAR" 2>/dev/null |
+      awk -F'Next elapse: ' '/Next elapse: / && !found { print $2; found=1 }' || true)
+    if [[ -n $next && $SCHEDULE_DELAY != 0 ]]; then
+      next+=" (plus a random delay of up to $SCHEDULE_DELAY)"
+    fi
+  fi
+  printf 'Next run: %s\n' "${next:-unknown}"
+}
+
+schedule_invalid() {
+  warn "invalid schedule; use default, daily [HH:MM], weekly [DAY [HH:MM]], or off"
+  return 1
+}
+
+set_schedule() {
+  local want=$1 dry=$2 previous now dir file backup='' had_timer=0 failed=0 rescheduled=0
+  local -a change=()
+  previous=$(saved_schedule)
+  now=$(auto_state)
+  schedule_spec "$want" || { schedule_invalid; return 1; }
+
+  if (( dry )); then
+    printf 'Would set automatic update schedule to %s (now %s; OnCalendar=%s)\n' \
+      "$want" "$previous" "$SCHEDULE_CALENDAR"
+    if [[ $now != on ]]; then
+      print_next_run 1
+      printf 'Automatic updates are off. Turn them on with: demiarch auto-update enable\n'
+    else
+      if use_systemctl; then
+        printf 'Would stop %s, set %s to now, and restart the timer without a catch-up update\n' \
+          "$TIMER" "$(timer_stamp)"
+      fi
+      print_next_run 1
+    fi
+    return 0
+  fi
+
+  change=()
+  read -r -a change <<< "$want"
+  if ! can_write_state; then
+    [[ $EUID -ne 0 ]] || { warn "cannot write $(state_file)"; return 1; }
+    sudo_run_tool auto-update schedule "${change[@]}"
+    return $?
+  fi
+
+  dir=$(unit_dir)
+  file=$dir/$TIMER
+  if [[ $now == on ]]; then
+    install -d -m 755 "$dir" || return 1
+    backup=$(mktemp "$dir/.$TIMER.XXXXXX") || return 1
+    if [[ -f $file ]]; then
+      cp -p "$file" "$backup" || { rm -f "$backup"; return 1; }
+      had_timer=1
+    fi
+    if ! write_timer "$want"; then
+      failed=1
+    elif use_systemctl; then
+      # Reloading already recalculates an active timer using its in-memory last run.
+      # Stop it first, then reset its persistent stamp so neither reload nor restart
+      # starts a catch-up update. Persistent=true still handles later missed runs.
+      rescheduled=1
+      if ! {
+        { (( ! had_timer )) || systemctl stop "$TIMER"; } &&
+        update_timer_stamp &&
+        systemctl daemon-reload && systemctl enable "$TIMER" && systemctl restart "$TIMER"
+      }; then
+        failed=1
+      fi
+    elif ! { install -d -m 755 "$(dirname "$(timer_link)")" && ln -sfn "../$TIMER" "$(timer_link)"; }; then
+      failed=1
+    fi
+  fi
+
+  if (( ! failed )); then
+    state_set "DEMIARCH_AUTO_UPDATE_SCHEDULE=$want" || failed=1
+  fi
+  if (( failed )); then
+    if [[ -n $backup ]]; then
+      if (( had_timer )); then
+        mv -f "$backup" "$file"
+      else
+        rm -f "$backup" "$file"
+      fi
+      if use_systemctl; then
+        # Keep the rollback from starting a catch-up update either.
+        if (( rescheduled && had_timer )); then
+          systemctl stop "$TIMER" >/dev/null 2>&1 || true
+          update_timer_stamp || true
+        fi
+        systemctl daemon-reload || true
+        if (( had_timer )); then systemctl restart "$TIMER" || true
+        else systemctl disable --now "$TIMER" || true; fi
+      fi
+    fi
+    warn "could not change the automatic update schedule; it stays $previous"
+    return 1
+  fi
+  [[ -z $backup ]] || rm -f "$backup"
+  record_last "schedule set to $want"
+  ok "automatic update schedule: $want"
+  schedule_spec "$want"
+  print_next_run
+  if [[ $now != on ]]; then
+    printf 'Automatic updates are off. Turn them on with: demiarch auto-update enable\n'
+  fi
+}
+
+schedule_command() {
+  local kind time day want schedule
+  if (( $# == 0 )) || [[ $# == 1 && $1 == status ]]; then
+    if (( dry )); then
+      warn "--dry-run with schedule needs a new schedule"
+      return 1
+    fi
+    if (( as_json )); then
+      show 1
+    else
+      schedule=$(saved_schedule)
+      schedule_spec "$schedule"
+      printf 'Schedule: %s\n' "$schedule"
+      printf 'Auto-update: %s\n' "$(auto_state)"
+      printf 'OnCalendar: %s\n' "$SCHEDULE_CALENDAR"
+      print_next_run
+      printf 'Last: %s\n' "$(last_action)"
+    fi
+    return 0
+  fi
+
+  kind=${1,,}
+  case $kind in
+    off)
+      (( $# == 1 )) || { schedule_invalid; return 1; }
+      set_state off "$dry" ;;
+    default)
+      (( $# == 1 )) || { schedule_invalid; return 1; }
+      set_schedule default "$dry" ;;
+    daily)
+      if (( $# == 1 )); then
+        want=default
+      elif (( $# == 2 )) && time_valid "$2"; then
+        want="daily $2"
+      else
+        schedule_invalid; return 1
+      fi
+      set_schedule "$want" "$dry" ;;
+    weekly)
+      (( $# <= 3 )) || { schedule_invalid; return 1; }
+      day=$(day_name "${2-mon}") || { schedule_invalid; return 1; }
+      time=${3-00:00}
+      time_valid "$time" || { schedule_invalid; return 1; }
+      set_schedule "weekly $day $time" "$dry" ;;
+    *) schedule_invalid; return 1 ;;
+  esac
 }
 
 # busy: another update or pacman holds the pacman database lock.
@@ -277,8 +542,8 @@ done
 set -- "${args[@]}"
 
 cmd=${1:-status}
-if (( dry )) && [[ $cmd != enable && $cmd != disable && $cmd != on && $cmd != off && $cmd != toggle && $cmd != reset ]]; then
-  warn "--dry-run goes with enable, disable, on, off, toggle, or reset"
+if (( dry )) && [[ $cmd != enable && $cmd != disable && $cmd != on && $cmd != off && $cmd != toggle && $cmd != reset && $cmd != schedule ]]; then
+  warn "--dry-run goes with enable, disable, on, off, toggle, reset, or schedule"
   exit 1
 fi
 
@@ -298,6 +563,9 @@ case $cmd in
   reset)
     (( $# == 1 )) || { warn "reset takes no arguments"; exit 1; }
     set_state off "$dry" ;;
+  schedule)
+    shift
+    schedule_command "$@" ;;
   toggle)
     (( $# == 1 )) || { warn "toggle takes no arguments"; exit 1; }
     if [[ $(auto_state) == on ]]; then set_state off "$dry"; else set_state on "$dry"; fi ;;

@@ -133,7 +133,7 @@ def test_lua_execution(mod):
             "general:col.active_border": "rgba(c1c1ffff) rgba(e9b9d3ff) 45deg",
             "general:gaps_in": 6,
             "general:gaps_out": "8 16 12 4",
-            "layout:single_window_aspect_ratio": [4.0, 3.0],
+            "decoration:shadow:offset": [4.0, 3.0],
             "group:groupbar:font_weight_active": 700,
             "input-capture:capture_modifiers": True,
             "input:touchpad:tap-to-click": False,
@@ -158,7 +158,7 @@ assert(captured.general.col.active_border.colors[2] == "rgba(e9b9d3ff)")
 assert(captured.general.col.active_border.angle == 45)
 assert(captured.general.gaps_in == 6)
 assert(captured.general.gaps_out.top == 8 and captured.general.gaps_out.left == 4)
-assert(captured.layout.single_window_aspect_ratio[1] == 4 and captured.layout.single_window_aspect_ratio[2] == 3)
+assert(captured.decoration.shadow.offset[1] == 4 and captured.decoration.shadow.offset[2] == 3)
 assert(captured.group.groupbar.font_weight_active == 700)
 assert(captured.input_capture.capture_modifiers == true)
 assert(captured.input.touchpad.tap_to_click == false)
@@ -218,7 +218,7 @@ exit 0
 
         # Real set persists atomically and calls hyprctl reload
         r_set = subprocess.run(
-            [sys.executable, SCRIPT_PY, "set", "layout:single_window_aspect_ratio", "16,9"],
+            [sys.executable, SCRIPT_PY, "set", "decoration:shadow:offset", "16,9"],
             env=env, capture_output=True, text=True,
         )
         json_p = os.path.join(cfg_home, "demiarch", "hyprland-settings.json")
@@ -237,7 +237,7 @@ exit 0
         subprocess.run([sys.executable, SCRIPT_PY, "set", "general:border_size", "3"], env=env, check=True, capture_output=True)
         subprocess.run([sys.executable, SCRIPT_PY, "reset", "--category", "layout"], env=env, check=True, capture_output=True)
         saved = json.load(open(json_p, "r", encoding="utf-8"))
-        check("cli reset --category: removes only that category", saved == {"general:border_size": 3}, str(saved))
+        check("cli reset --category: removes only that category", saved == {"decoration:shadow:offset": [16.0, 9.0], "general:border_size": 3}, str(saved))
 
         # Symlink refusal on json file, lua file, and config dir
         victim = os.path.join(tmp, "victim")
@@ -313,25 +313,25 @@ for card in cards:
     assert isinstance(children[0], Gtk.Box)
     assert isinstance(children[1], Gtk.Separator)
 
-# Search filter finds layout:single_window_aspect_ratio
-ctrl.search_entry.set_text("single_window_aspect_ratio")
+# Search filter finds decoration:shadow:offset (layout options belong to the tiling layout card)
+ctrl.search_entry.set_text("shadow:offset")
 pump()
 opts = ctrl.filtered_options()
-assert any(o["key"] == "layout:single_window_aspect_ratio" for o in opts), f"search missed aspect ratio: {{opts}}"
+assert any(o["key"] == "decoration:shadow:offset" for o in opts), f"search missed shadow offset: {{opts}}"
 
-# Clear search and switch category to layout
+# Clear search and switch category to decoration
 ctrl.search_entry.set_text("")
-ctrl.cat_list.select_row(ctrl.cat_rows["layout"])
+ctrl.cat_list.select_row(ctrl.cat_rows["decoration"])
 pump()
-assert ctrl.active_category == "layout"
+assert ctrl.active_category == "decoration"
 
 # Apply an option, verify modified-only filter, then reset
-ctrl.apply_option("layout:single_window_aspect_ratio", [16, 9])
+ctrl.apply_option("decoration:shadow:offset", [16, 9])
 pump()
-assert "layout:single_window_aspect_ratio" in ctrl.overrides
+assert "decoration:shadow:offset" in ctrl.overrides
 ctrl.mod_toggle.set_active(True)
 pump()
-assert [o["key"] for o in ctrl.filtered_options()] == ["layout:single_window_aspect_ratio"]
+assert [o["key"] for o in ctrl.filtered_options()] == ["decoration:shadow:offset"]
 
 ctrl.on_reset_all(None)
 pump()
@@ -622,10 +622,12 @@ def test_deprecated_special_scale_factor_removed(mod):
             fh.write(old_lua)
 
         loaded = mod.load_overrides(environ=env)
+        card_path = os.path.join(cfg_dir, "tiling-layout")
+        card_text = open(card_path, encoding="utf-8").read() if os.path.exists(card_path) else ""
         check(
             "#442: hyprland-settings.json with special_scale_factor loads cleanly and drops those keys",
-            loaded == {"master:mfact": 0.6, "general:border_size": 4},
-            repr(loaded),
+            loaded == {"general:border_size": 4} and "master:mfact=0.6" in card_text,
+            repr(loaded) + " card=" + repr(card_text),
         )
         cli = subprocess.run(
             [sys.executable, SCRIPT_PY, "status", "--json"], env=env, capture_output=True, text=True, timeout=30
@@ -648,7 +650,7 @@ for _, tbl in ipairs(calls) do
 end
 local m = calls[1] or {{}}
 assert(not seen_special, "special_scale_factor reached hl.config")
-assert(m.master and m.master.mfact == 0.6, "master.mfact override lost")
+assert(not (m.master and m.master.mfact ~= nil), "master.mfact stayed in generated Lua")
 assert(m.general and m.general.border_size == 4, "general.border_size override lost")
 print("LUA_OLD_OK")
 """
@@ -660,7 +662,7 @@ print("LUA_OLD_OK")
         )
 
         # A later save rewrites both files without the removed keys.
-        mod.save_overrides(dict(loaded, **{"dwindle:preserve_split": True}), environ=env)
+        mod.save_overrides(dict(loaded, **{"decoration:rounding": 6}), environ=env)
         with open(json_path, encoding="utf-8") as fh:
             json_after = fh.read()
         with open(lua_path, encoding="utf-8") as fh:
@@ -670,18 +672,18 @@ print("LUA_OLD_OK")
             "#442: saving rewrites hyprland-settings.json/.lua without special_scale_factor and keeps other overrides",
             "special_scale_factor" not in json_after
             and "special_scale_factor" not in lua_after
-            and "preserve_split" in lua_after
+            and "rounding = 6" in lua_after
             and res.returncode == 0 and "LUA_OLD_OK" in res.stdout,
             res.stderr.strip(),
         )
 
         # A current file with no deprecated keys still loads unchanged.
-        mod.save_overrides({"dwindle:preserve_split": True, "master:orientation": "top"}, environ=env)
+        mod.save_overrides({"decoration:rounding": 8, "general:border_size": 3}, environ=env)
         harness2 = f"""
 local captured = nil
 hl = {{ config = function(tbl) captured = tbl end }}
 dofile({json.dumps(USER_SETTINGS_LUA)})
-assert(captured ~= nil and captured.dwindle.preserve_split == true and captured.master.orientation == "top")
+assert(captured ~= nil and captured.decoration.rounding == 8 and captured.general.border_size == 3)
 print("LUA_CURRENT_OK")
 """
         res = subprocess.run(["lua", "-e", harness2], env=env, capture_output=True, text=True, timeout=10)

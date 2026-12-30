@@ -7,6 +7,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 
@@ -174,6 +175,111 @@ class TimeoutOrphanTests(unittest.TestCase):
                 self.assertEqual(status["powered"], False)
                 self.assert_gone()
 
+
+    def wait_count(self, count):
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            if len(self.recorded()) >= count:
+                return
+            time.sleep(0.03)
+        self.fail("fake bluetoothctl did not start")
+
+    def test_close_mid_query_stops_child_and_allows_replacement(self):
+        import types
+        from unittest import mock
+
+        def window():
+            win = bt.BluetoothWindow.__new__(bt.BluetoothWindow)
+            win.closed = False
+            win.busy = False
+            win.GLib = types.SimpleNamespace(idle_add=lambda *args: None)
+            win.win = types.SimpleNamespace(set_status=lambda *args, **kwargs: None)
+            return win
+
+        with mock.patch.dict(os.environ, self.env(FAKE_BT_MODE="sleep", BLUETOOTHCTL_BIN=self.fake)):
+            first = window()
+            second = window()
+            try:
+                first.refresh()
+                self.wait_count(1)
+                first._on_destroy()
+                self.assert_gone()
+
+                def late_query():
+                    bt._ctl_context.window = first
+                    bt.run_ctl(["devices"], ctl=self.fake, timeout=5)
+
+                thread = threading.Thread(target=late_query, daemon=True)
+                thread.start()
+                thread.join(3)
+                self.assertFalse(thread.is_alive())
+                self.assertEqual(len(self.recorded()), 1)
+
+                second.refresh()
+                self.wait_count(2)
+                new_group = int(self.recorded()[1][1])
+                first._on_destroy()
+                self.assertTrue(live_members({new_group}))
+                second._on_destroy()
+                self.assert_gone()
+            finally:
+                first._on_destroy()
+                second._on_destroy()
+
+    def test_signals_and_exit_stop_active_query(self):
+        code = r"""
+import importlib.util, os, sys, time, types
+spec = importlib.util.spec_from_file_location("bluetooth_child", sys.argv[1])
+bt = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(bt)
+dg = types.ModuleType("demiarch_gtk")
+dg.PANEL_CLASS = dg.APP_CLASS = "test"
+dg.init = lambda *args: None
+gi = types.ModuleType("gi")
+repo = types.ModuleType("gi.repository")
+repo.GLib = types.SimpleNamespace(idle_add=lambda *args: None)
+repo.Gtk = types.SimpleNamespace(main=lambda: time.sleep(20))
+gi.repository = repo
+sys.modules.update({"demiarch_gtk": dg, "gi": gi, "gi.repository": repo})
+
+def init(self, dg, Gtk, GLib, anchor=None, host=None):
+    self.closed = False
+    self.busy = False
+    self.GLib = GLib
+    self.win = types.SimpleNamespace(set_status=lambda *args, **kwargs: None)
+    self.refresh()
+
+bt.BluetoothWindow.__init__ = init
+bt.BluetoothWindow.show_all = lambda self: None
+if sys.argv[2] == "exit":
+    def quit_when_started():
+        deadline = time.time() + 5
+        while not os.path.exists(os.environ["FAKE_BT_PIDS"]) and time.time() < deadline:
+            time.sleep(0.03)
+    repo.Gtk.main = quit_when_started
+sys.exit(bt.run_gui())
+"""
+        for action in ("SIGTERM", "SIGINT", "exit"):
+            with self.subTest(action=action):
+                if os.path.exists(self.pids):
+                    os.remove(self.pids)
+                env = dict(os.environ)
+                env.update(self.env(FAKE_BT_MODE="sleep", BLUETOOTHCTL_BIN=self.fake))
+                proc = subprocess.Popen(
+                    [sys.executable, "-B", "-c", code, os.path.join(HYPR, "bluetooth.py"), action],
+                    env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                try:
+                    if action != "exit":
+                        self.wait_count(1)
+                        proc.send_signal(getattr(signal, action))
+                    out, err = proc.communicate(timeout=8)
+                    expected = 0 if action == "exit" else 128 + int(getattr(signal, action))
+                    self.assertEqual(proc.returncode, expected, out + err)
+                    self.assert_gone()
+                finally:
+                    if proc.poll() is None:
+                        proc.kill()
+                    proc.communicate()
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -57,6 +57,24 @@ def read_workspace_count():
 # removed, so the entry's own flags are kept without guessing.
 
 TERMINAL = "ghostty"  # the desktop terminal (binds.lua); Terminal=true entries run inside it
+_terminal_prefix = None
+
+
+def terminal_prefix():
+    """The chosen terminal and the arguments that run a command in it (app-open.sh)."""
+    global _terminal_prefix
+    if _terminal_prefix is None:
+        _terminal_prefix = [TERMINAL, "-e"]
+        helper = os.path.join(HERE, "app-open.sh")
+        if os.path.isfile(helper):
+            try:
+                result = subprocess.run(["bash", helper, "--print0", "terminal", "-e"],
+                                        capture_output=True, timeout=5, check=False)
+                if result.returncode == 0 and result.stdout:
+                    _terminal_prefix = [os.fsdecode(a) for a in result.stdout.split(bytes([0]))[:-1]]
+            except (OSError, subprocess.SubprocessError):
+                pass
+    return list(_terminal_prefix)
 FIELD_CODES = set("fFuUdDnNvm")
 DESKTOP_ESCAPES = {"s": " ", "n": "\n", "t": "\t", "r": "\r", "\\": "\\"}
 
@@ -242,7 +260,7 @@ def launch_command(entry, path):
         else:
             return ""
     if is_true(entry.get("Terminal")):
-        args = [TERMINAL, "-e"] + args
+        args = terminal_prefix() + args
     return " ".join(shlex.quote(a) for a in args)
 
 
@@ -353,10 +371,11 @@ def last_action():
 
 
 class StartupSettings:
-    def __init__(self, dg, Gtk):
+    def __init__(self, dg, Gtk, host=None):
         self.dg, self.Gtk = dg, Gtk
         self.loading = True
-        self.win = dg.SettingsWindow("Startup", 720, 760,
+        # host: an EmbeddedSettingsPage of the combined Settings window (#661).
+        self.win = host if host is not None else dg.SettingsWindow("Startup", 720, 760,
                                      subtitle="What launches when the Hyprland session starts")
         # demiArch #253: each section has a + button at its bottom that opens its add form
         # (including the application search). The forms stay hidden until then, and a
@@ -447,6 +466,7 @@ class StartupSettings:
 
         # ─────────────────────────────────────────────────────── Startup commands ──
         commands_card = self.card(box)
+        commands_card.demiarch_row_id = "startup-commands"  # Settings window Advanced (#661)
         commands_card.pack_start(Gtk.Label(label="Startup commands", xalign=0), False, False, 0)
         commands_hint = Gtk.Label(label="Custom commands, typed as they should run.", xalign=0)
         dg.style(commands_hint, "demiarch-empty")

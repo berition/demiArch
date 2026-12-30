@@ -60,9 +60,10 @@ demiArch is early. Read the review page — or a `--dry-run` plan on your own
 machine — before you confirm.
 
 The usual way is the netinstall USB stick. It boots straight into the guided
-installer, so there is no shell and no command to type. The stick carries the
-`install.sh` bootstrap and its SHA-256, checks that copy before running it,
-and downloads the pinned, checksum-verified demiArch release.
+installer, so there is no shell and no command to type. The stick downloads the
+newest release's `install.sh` bootstrap and checks its SHA-256 before running it.
+If that fails, it checks and uses the installer stored on the stick. The bootstrap
+then downloads the checksum-verified demiArch release.
 
 You need a UEFI computer, a network connection, and one or more whole disks
 you are willing to erase.
@@ -143,11 +144,21 @@ the tray, status, and mode button at the bottom right. Each workspace pill
 holds its open windows as cards, and the active workspace pops up. The bar
 can auto-hide, and `Super+Shift+B` hides or shows it.
 
-Click the `dA` button for the **Settings Hub**, a searchable list of every
+Click the `dA` button or press `Super+Ctrl+Space` in either Floating or
+Tiling mode to open the **Settings Hub**, a searchable list of every
 built-in settings app: Displays, Wallpaper Manager, Network Manager, Sound,
 Bluetooth, Startup, Windows, Notifications, Screensaver, Keys / Cheatsheet,
-and Update. Menus opened from a bar button sit flush in
+and Update. These settings are only in the Settings Hub; the app launcher
+(`Super+Space`) lists your other programs. Menus opened from a bar button sit flush in
 their screen corner, with the selected row filled in your wallpaper accent.
+
+The app launcher and the Settings Hub have a sort button to the right of their search
+field. It lists items alphabetically (the default), by most used, or by most recent.
+Each panel remembers its own choice. Typing in the app launcher still puts the best
+match first; the Settings Hub keeps the chosen order for its search results.
+
+In the sort list, use the arrow keys to move between choices and Enter to apply one.
+Escape closes the list and returns to the search field.
 
 <p align="center">
   <img src="docs/images/power.webp" alt="The demiArch Power menu: Lock, Log out, Restart, Shut down, and Sleep" width="425">
@@ -243,6 +254,10 @@ enable` (or `demiarch update auto enable`), off with `demiarch auto-update
 disable`, and see the setting with `demiarch auto-update status`. When on, a
 daily system timer runs `demiarch update --yes` in the background. The Update
 window in the Settings Hub has the same switch.
+
+Choose when automatic updates run with `demiarch auto-update schedule`. For
+example, `demiarch auto-update schedule daily 03:30` runs them every day at
+03:30 local time. See [Automatic updates](docs/automatic-updates.md).
 
 `demiarch` is on your path. Run it with no arguments for a menu, or call a
 tool by name; `demiarch help` lists the tools. To add software later, use

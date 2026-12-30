@@ -14,6 +14,7 @@
 #   bar.sh last             print the last recorded action
 #   bar.sh auto-hide [...]  inspect or toggle Windows-style bar auto-hide (off by default)
 #   bar.sh get|set|geometry|reset [...]  inspect or change bar settings via CLI
+#   bar.sh settings [--dump]  open Bar settings, or print the current settings as JSON
 #
 # Create the empty file ~/.config/hypr/bar.hide to start with the bar hidden. demiarch-bar
 # owns the initial bar.hide check on startup and toggles visibility on SIGUSR1, so the bar
@@ -343,6 +344,13 @@ hide_bar() {
 }
 
 case ${1:-toggle} in
+  settings)
+    shift
+    if command -v python3 >/dev/null && [[ -f $script_dir/bar-settings.py ]]; then
+      exec python3 "$script_dir/bar-settings.py" "$@"
+    fi
+    echo "bar.sh: python3 or bar-settings.py is missing, so the Bar settings window cannot open" >&2
+    exit 1 ;;
   start)
     with_lock start 0 ;;
   toggle)
@@ -358,6 +366,6 @@ case ${1:-toggle} in
   status|last|get|set|auto-hide|geometry|reset)
     exec python3 "$(bar_py)" "$@" ;;
   *)
-    echo "Usage: ${0##*/} start|toggle|show|hide|reload|restart|status|last|get|set|auto-hide|geometry|reset" >&2
+    echo "Usage: ${0##*/} start|toggle|show|hide|reload|restart|status|last|get|set|auto-hide|geometry|reset|settings" >&2
     exit 1 ;;
 esac

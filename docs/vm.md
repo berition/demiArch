@@ -154,8 +154,8 @@ minimize and restore without the funnel. See
 ### Display resolution and scaling
 
 The VM window size decides the guest's resolution. Change resolution,
-refresh rate, and scaling in **Displays** (from the `dA` Settings Hub or the
-app launcher), or with `~/.config/hypr/display.sh`. Choices are saved in
+refresh rate, and scaling in **Displays** (from the `dA` Settings Hub, also
+opened with `Super+Ctrl+Space`), or with `~/.config/hypr/display.sh`. Choices are saved in
 `~/.config/hypr/display.lua`, which updates leave alone. See
 [Displays](displays.md).
 

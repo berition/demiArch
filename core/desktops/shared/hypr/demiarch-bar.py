@@ -194,11 +194,18 @@ INNER_CARD_BIG_RADIUS, INNER_CARD_GROUPED_RADIUS, INNER_CARD_WS_GROUPED_RADIUS =
 # borders-plus-plus default extra border color, 0xee000000.
 OUTER_RING_COLOR = (0.0, 0.0, 0.0, 0.933)
 ACTIVE_WORKSPACE_LIFT_PX = 4
+# Minimum height of the bar buttons and cards, written into the bar CSS (#620).
+BAR_BUTTON_MIN_HEIGHT_PX = 22
+MIN_BAR_HEIGHT = 28
+MAX_BAR_HEIGHT = 72
 DEFAULT_WORKSPACE_COUNT = 5
 MAX_TITLE_LEN = 60
 MAX_TASKBAR_TITLE_LEN = 24
 MAX_APPMENU_SLOTS = 8
 TASKBAR_IGNORE_CLASSES = frozenset({"wofi", "rofi"})
+# Floating bar popups (Sound, Bluetooth, Network, Calendar) are classed
+# org.demiarch.panel.<anchor> and stay out of the taskbar (#536).
+TASKBAR_POPUP_CLASS_PREFIX = "org.demiarch.panel"
 
 NAMESPACE_TOP = "demiarch-bar-top"
 NAMESPACE_BOTTOM = "demiarch-bar-bottom"
@@ -274,6 +281,7 @@ DEFAULT_CONFIG = {
     "chrome_dnd": True,
     "follow_dragged_window": "never",
     "auto_hide": False,
+    "popup_anim": True,
     "modules": {
         "top_left": ["settings", "window-title", "appmenu"],
         "top_center": ["date", "clock"],
@@ -526,7 +534,7 @@ def validate_config(cfg):
     """
     src = cfg if isinstance(cfg, dict) else {}
     merged = _deep_merge(DEFAULT_CONFIG, src)
-    merged["bar_height"] = max(28, min(72, int(merged.get("bar_height", BAR_HEIGHT))))
+    merged["bar_height"] = max(MIN_BAR_HEIGHT, min(MAX_BAR_HEIGHT, int(merged.get("bar_height", BAR_HEIGHT))))
     merged["visible"] = bool(merged.get("visible", True))
     merged["show_top"] = bool(merged.get("show_top", True))
     merged["show_bottom"] = bool(merged.get("show_bottom", True))
@@ -544,6 +552,7 @@ def validate_config(cfg):
     )
     merged["spatial_taskbar_order"] = bool(merged.get("spatial_taskbar_order", True))
     merged["chrome_dnd"] = bool(merged.get("chrome_dnd", True))
+    merged["popup_anim"] = bool(merged.get("popup_anim", True))
     merged["follow_dragged_window"] = normalize_follow_dragged_window(
         merged.get("follow_dragged_window"), default=FOLLOW_DRAGGED_WINDOW_DEFAULT
     )
@@ -1072,7 +1081,7 @@ button.demiarch-tray-menu-item {{
   color: @text;
   padding: 4px 10px;
   margin: 0 4px;
-  min-height: 22px;
+  min-height: {BAR_BUTTON_MIN_HEIGHT_PX}px;
   min-width: 0;
   border-radius: 4px;
 }}
@@ -1119,7 +1128,7 @@ button.demiarch-tray-menu-item:disabled label {{
   color: @surface;
   padding: 0 10px;
   margin: 0;
-  min-height: 22px;
+  min-height: {BAR_BUTTON_MIN_HEIGHT_PX}px;
   min-width: 0;
 }}
 
@@ -1133,7 +1142,7 @@ button.demiarch-tray-menu-item:disabled label {{
   text-shadow: none;
   padding: 0 10px;
   margin: 0;
-  min-height: 22px;
+  min-height: {BAR_BUTTON_MIN_HEIGHT_PX}px;
   min-width: 0;
 }}
 
@@ -1181,7 +1190,7 @@ button.demiarch-tray-menu-item:disabled label {{
 .demiarch-clock-time {{
   padding: 0 10px;
   margin: 0;
-  min-height: 22px;
+  min-height: {BAR_BUTTON_MIN_HEIGHT_PX}px;
   min-width: 0;
 }}
 
@@ -1201,7 +1210,7 @@ button.demiarch-tray-menu-item:disabled label {{
 /* Bottom-left Apps button */
 .demiarch-apps-btn {{
   min-width: 51px;
-  min-height: 22px;
+  min-height: {BAR_BUTTON_MIN_HEIGHT_PX}px;
   padding: 0;
   margin: 0;
   border: none;
@@ -1236,7 +1245,7 @@ button.demiarch-tray-menu-item:disabled label {{
   color: @container;
   padding: 0 10px;
   margin: 0;
-  min-height: 22px;
+  min-height: {BAR_BUTTON_MIN_HEIGHT_PX}px;
   border-radius: {r_ws}px {r_ws}px 0 0;
 }}
 
@@ -1266,7 +1275,7 @@ button.demiarch-tray-menu-item:disabled label {{
   border-radius: {r_grp}px {r_grp}px 0 0;
   padding: 0 10px;
   margin: 0;
-  min-height: 22px;
+  min-height: {BAR_BUTTON_MIN_HEIGHT_PX}px;
 }}
 
 .demiarch-card label {{
@@ -1443,24 +1452,69 @@ def _resolve_clock_now(now=None):
     return datetime.datetime.now()
 
 
+# Clock settings (#663) are read once and again only when the bar is told to reload.
+_CLOCK_CACHE = None
+
+
+def reload_clock_cache():
+    """Read clock.json and, for the Locale date style, the locale formats into the cache."""
+    global _CLOCK_CACHE
+    try:
+        import clock_format
+        settings = clock_format.load_settings()
+        locale = None
+        if settings.get("date_style") == "locale":
+            locale = clock_format.locale_formats()
+        _CLOCK_CACHE = (clock_format, settings, locale)
+    except Exception:
+        _CLOCK_CACHE = False
+    return _CLOCK_CACHE
+
+
+def _clock_cards(dt):
+    """Both cards through clock_format.py (#663); None when the helper is unavailable."""
+    try:
+        cache = _CLOCK_CACHE if _CLOCK_CACHE is not None else reload_clock_cache()
+        if not cache:
+            return None
+        clock_format, settings, locale = cache
+        if settings == clock_format.DEFAULTS:
+            return None  # the original formatting below keeps the default output unchanged
+        return clock_format.format_bar_cards(
+            dt, settings, locale=lambda: locale if locale is not None else ("day", False))
+    except Exception:
+        return None
+
+
 def format_date_card(now=None):
-    """Format the top-center date card: always English with ordinal day (#282)."""
+    """Format the top-center date card: English with ordinal day (#282) unless set (#663)."""
     dt = _resolve_clock_now(now)
+    cards = _clock_cards(dt)
+    if cards is not None:
+        return cards[0]
     weekday = _WEEKDAYS_EN[dt.weekday()]
     month = _MONTHS_EN[dt.month]
     return f"{weekday}, {month} {ordinal_day(dt.day)}, {dt.year}"
 
 
 def format_time_card(now=None):
-    """Format the top-center time card: always 24-hour HH:MM:SS (#282)."""
+    """Format the top-center time card: 24-hour HH:MM:SS (#282) unless set (#663)."""
     dt = _resolve_clock_now(now)
+    cards = _clock_cards(dt)
+    if cards is not None:
+        return cards[1]
     return dt.strftime("%H:%M:%S")
 
 
 def format_clock_cards(now=None):
     """Return (date_text, time_text) for the split clock pill."""
     dt = _resolve_clock_now(now)
-    return (format_date_card(dt), format_time_card(dt))
+    cards = _clock_cards(dt)
+    if cards is not None:
+        return cards
+    weekday = _WEEKDAYS_EN[dt.weekday()]
+    month = _MONTHS_EN[dt.month]
+    return (f"{weekday}, {month} {ordinal_day(dt.day)}, {dt.year}", dt.strftime("%H:%M:%S"))
 
 
 # ────────────────────────────────────────── Superellipse & Hyprland Border Geometry ──
@@ -1724,12 +1778,26 @@ def bar_panel_is_open(layers, namespaces=BAR_PANEL_NAMESPACES):
     return bool(collect_layer_namespaces(layers) & set(namespaces))
 
 
+def bar_popup_window_is_open(clients):
+    """True when a floating bar popup window (Sound, Bluetooth, Network, Calendar) is mapped."""
+    for c in clients or ():
+        if isinstance(c, dict) and c.get("mapped", True) and is_bar_popup_class(c.get("class")):
+            return True
+    return False
+
+
 def read_bar_panel_open():
-    """Query Hyprland layers; failures count as no panel open."""
+    """Query Hyprland layers and clients; failures count as no panel open.
+
+    Bar menus, the launcher, the updater and swaync are layer surfaces. The Sound,
+    Bluetooth, Network and Calendar popups are floating windows (#536), so mapped
+    clients with their popup class count as an open panel too.
+    """
     data = hyprctl_json(["layers"], timeout=1.0)
-    if data is None:
-        return False
-    return bar_panel_is_open(data)
+    if data is not None and bar_panel_is_open(data):
+        return True
+    clients = hyprctl_json(["clients"], timeout=1.0)
+    return bar_popup_window_is_open(clients)
 
 
 class AutoHideEdge:
@@ -1823,6 +1891,12 @@ def is_window_minimized(client):
     )
 
 
+def is_bar_popup_class(cls):
+    """True for a floating bar popup class: org.demiarch.panel or org.demiarch.panel.<name>."""
+    cls = (cls or "").strip().lower()
+    return cls == TASKBAR_POPUP_CLASS_PREFIX or cls.startswith(TASKBAR_POPUP_CLASS_PREFIX + ".")
+
+
 def filter_taskbar_clients(clients, ignore_classes=TASKBAR_IGNORE_CLASSES):
     """Filter Hyprland clients -j entries down to taskbar-eligible windows."""
     result = []
@@ -1832,7 +1906,7 @@ def filter_taskbar_clients(clients, ignore_classes=TASKBAR_IGNORE_CLASSES):
         if not c.get("mapped", True):
             continue
         cls = (c.get("class") or "").strip().lower()
-        if cls in ignore_classes:
+        if cls in ignore_classes or is_bar_popup_class(cls):
             continue
         addr = c.get("address")
         if not addr:
@@ -3145,6 +3219,46 @@ def bar_pill_screen_origin(edge, monitor_geom, bar_window_height):
     return mx, my + mh - int(bar_window_height)
 
 
+def _popup_debug_log(message, **fields):
+    """Append a timestamped debug line to $XDG_RUNTIME_DIR/demiarch-popup.log when enabled."""
+    rt = os.environ.get("XDG_RUNTIME_DIR") or f"/tmp/demiarch-runtime-{os.getuid()}"
+    if os.environ.get("DEMIARCH_POPUP_DEBUG") != "1" and not os.path.exists(
+        os.path.join(rt, "demiarch-popup-debug")
+    ):
+        return
+    try:
+        now = time.time()
+        lt = time.localtime(now)
+        ms = int((now - int(now)) * 1000)
+        ts = f"{time.strftime('%Y-%m-%d %H:%M:%S', lt)}.{ms:03d}"
+        extras = " ".join(f"{k}={v!r}" for k, v in fields.items())
+        line = f"{ts} pid={os.getpid()} [bar-click] {message}"
+        if extras:
+            line += " " + extras
+        with open(os.path.join(rt, "demiarch-popup.log"), "a", encoding="utf-8") as fh:
+            fh.write(line + "\n")
+    except OSError:
+        pass
+
+
+def _spawn_bar_panel(button, cmd):
+    """Log a bar popup button click (when debug is enabled) and spawn the launcher."""
+    existing = None
+    rt = os.environ.get("XDG_RUNTIME_DIR") or f"/tmp/demiarch-runtime-{os.getuid()}"
+    if os.environ.get("DEMIARCH_POPUP_DEBUG") == "1" or os.path.exists(
+        os.path.join(rt, "demiarch-popup-debug")
+    ):
+        try:
+            with open(
+                os.path.join(rt, f"demiarch-bar-panel.{os.getuid()}"), encoding="utf-8"
+            ) as fh:
+                existing = fh.read().strip()
+        except OSError:
+            existing = None
+        _popup_debug_log("received_click", button=button, existing_pid=existing, cmd=cmd)
+    _spawn_detached(cmd)
+
+
 def _spawn_detached(cmd):
     try:
         subprocess.Popen(
@@ -3252,7 +3366,7 @@ def get_config_key(cfg, key):
 
 
 def collect_status():
-    cfg = load_config()
+    cfg = load_config(resolve_hyprland=True)
     pid = find_running_pid()
     hidden = os.path.exists(hidden_state_path()) or os.path.exists(hide_file_path())
     palette = load_palette()
@@ -3262,7 +3376,7 @@ def collect_status():
         "running": pid is not None,
         "pid": pid,
         "visible": (not hidden) and bool(cfg["visible"]),
-        "bar_height": cfg["bar_height"],
+        "bar_height": effective_bar_height(cfg),
         "workspace_count": load_workspace_count(),
         "auto_hide": cfg["auto_hide"],
         "spatial_taskbar_order": cfg["spatial_taskbar_order"],
@@ -3332,6 +3446,17 @@ def child_die_with_parent(parent_pid=None):
             os._exit(0)
 
     return preexec
+
+
+def _hyprland_session_alive():
+    """Whether the Hyprland session that started the bar is still there."""
+    sig = os.environ.get("HYPRLAND_INSTANCE_SIGNATURE")
+    runtime = os.environ.get("XDG_RUNTIME_DIR")
+    if not sig or not runtime:
+        return True
+    base = os.path.join(runtime, "hypr", sig)
+    return os.path.exists(os.path.join(base, ".socket2.sock")) or os.path.exists(
+        os.path.join(base, ".socket.sock"))
 
 
 def spawn_swaync_watcher(popen=subprocess.Popen):
@@ -3739,6 +3864,33 @@ def pill_content_margins(edge, slot, cfg):
         outer_ring=bool(cfg.get("outer_border_ring", True)),
         outer_ring_size=outer_ring_width(cfg),
     )
+
+
+def min_bar_height(position, cfg=None):
+    """Smallest height the content of the top or bottom bar can draw (#620).
+
+    Buttons and cards are at least BAR_BUTTON_MIN_HEIGHT_PX tall, and the pill content margins
+    (or the bottom-center workspace pill padding) sit above and below them. Inactive bottom
+    workspace pills also keep ACTIVE_WORKSPACE_LIFT_PX of headroom above them.
+    """
+    cfg = cfg or {}
+    if position == "bottom":
+        side = pill_content_margins("bottom", "left", cfg)
+        vertical = max(side["top"] + side["bottom"], workspace_group_padding(cfg) + 4)
+        return BAR_BUTTON_MIN_HEIGHT_PX + vertical + ACTIVE_WORKSPACE_LIFT_PX
+    side = pill_content_margins("top", "center", cfg)
+    return BAR_BUTTON_MIN_HEIGHT_PX + side["top"] + side["bottom"]
+
+
+def bar_height_floor(cfg=None):
+    """Smallest bar_height both bars can draw; one setting controls both."""
+    return max(min_bar_height("top", cfg), min_bar_height("bottom", cfg))
+
+
+def effective_bar_height(cfg):
+    """The height the bars actually draw: the configured height, raised to the content floor."""
+    cfg = cfg or {}
+    return max(int(cfg.get("bar_height", BAR_HEIGHT)), bar_height_floor(cfg))
 
 
 def apply_pill_content_margins(pill, cfg):
@@ -6048,6 +6200,7 @@ def run_bar_daemon():
                 self._fetch_hyprland_snapshot_bg, self._apply_hyprland_snapshot, GLib.idle_add
             )
             self._hypr_snapshot_retried = False
+            reload_clock_cache()
             self._apply_css()
             self._setup_signals()
             self._setup_monitors()
@@ -6136,6 +6289,7 @@ def run_bar_daemon():
             return GLib.SOURCE_CONTINUE
 
         def _on_reload_signal(self):
+            reload_clock_cache()
             self.cfg = apply_reduced_effects(load_config(resolve_hyprland=True))
             self.palette = load_palette()
             self.hypr.workspace_count = load_workspace_count()
@@ -6147,9 +6301,32 @@ def run_bar_daemon():
             self._rebuild_workspaces()
             self._refresh_top_left()
             self._refresh_pill_margins()
+            # Bar windows are built once with set_size_request, so a changed bar_height has to
+            # be applied here. Lowering the minimum does not shrink a taller window, so each
+            # window is also resized to the new height.
+            bar_h = int(self.cfg.get("bar_height", BAR_HEIGHT))
+            for pair in self.windows_by_monitor.pairs():
+                for win in pair:
+                    if win is None or not hasattr(win, "set_size_request"):
+                        continue
+                    try:
+                        win.set_size_request(-1, bar_h)
+                        if hasattr(win, "resize"):
+                            width = (
+                                win.get_allocated_width()
+                                if hasattr(win, "get_allocated_width")
+                                else 1
+                            )
+                            win.resize(max(1, int(width)), bar_h)
+                        if hasattr(win, "queue_resize"):
+                            win.queue_resize()
+                    except Exception:
+                        pass
             # A rebuild deferred mid-drag would otherwise leave card widths planned for the
             # previous workspace-pill chrome.
             self._replan_taskbar_card_widths()
+            if hasattr(self, "_refresh_clock"):
+                self._refresh_clock()
             self._ensure_anim_timer()
             self._queue_redraw_all()
             self._sync_auto_hide_mode()
@@ -6327,8 +6504,9 @@ def run_bar_daemon():
             date_btn.get_style_context().add_class("demiarch-clock-date")
             date_btn.connect(
                 "clicked",
-                lambda *_: _spawn_detached(
-                    [os.path.join(config_home(), "hypr", "calendar-panel.py")]
+                lambda *_: _spawn_bar_panel(
+                    "calendar-date",
+                    [os.path.join(config_home(), "hypr", "calendar-panel.py")],
                 ),
             )
             time_btn = Gtk.Button(label=format_time_card())
@@ -6337,8 +6515,9 @@ def run_bar_daemon():
             time_btn.get_style_context().add_class("demiarch-clock-time")
             time_btn.connect(
                 "clicked",
-                lambda *_: _spawn_detached(
-                    [os.path.join(config_home(), "hypr", "calendar-panel.py")]
+                lambda *_: _spawn_bar_panel(
+                    "calendar-time",
+                    [os.path.join(config_home(), "hypr", "calendar-panel.py")],
                 ),
             )
             center_pill.inner.pack_start(date_btn, False, False, 0)
@@ -6427,8 +6606,9 @@ def run_bar_daemon():
             )
             audio_btn.connect(
                 "clicked",
-                lambda *_: _spawn_detached(
-                    [os.path.join(config_home(), "hypr", "sound.sh"), "--anchor", "southeast"]
+                lambda *_: _spawn_bar_panel(
+                    "sound",
+                    [os.path.join(config_home(), "hypr", "sound.sh"), "--anchor", "southeast"],
                 ),
             )
             audio_btn.connect("button-press-event", self._on_audio_button_press)
@@ -6444,12 +6624,13 @@ def run_bar_daemon():
             net_btn.set_tooltip_text("Click to change the network")
             net_btn.connect(
                 "clicked",
-                lambda *_: _spawn_detached(
+                lambda *_: _spawn_bar_panel(
+                    "network-manager",
                     [
                         os.path.join(config_home(), "hypr", "network-manager.sh"),
                         "--anchor",
                         "southeast",
-                    ]
+                    ],
                 ),
             )
 
@@ -6464,8 +6645,9 @@ def run_bar_daemon():
             bt_btn.set_tooltip_text("Bluetooth: click to pair or connect")
             bt_btn.connect(
                 "clicked",
-                lambda *_: _spawn_detached(
-                    [os.path.join(config_home(), "hypr", "bluetooth.sh"), "--anchor", "southeast"]
+                lambda *_: _spawn_bar_panel(
+                    "bluetooth",
+                    [os.path.join(config_home(), "hypr", "bluetooth.sh"), "--anchor", "southeast"],
                 ),
             )
 
@@ -7745,6 +7927,10 @@ def run_bar_daemon():
             def worker():
                 backoff = 1.0
                 while not _SWAYNC_STOP.is_set():
+                    # Starting swaync-client can activate swaync over D-Bus, which must not
+                    # happen during logout or shutdown. A crash in a live session still retries.
+                    if not _hyprland_session_alive():
+                        break
                     proc = None
                     try:
                         proc = spawn_swaync_watcher()
@@ -7762,7 +7948,7 @@ def run_bar_daemon():
                     finally:
                         stop_child_process(proc)
                         _forget_swaync_watcher(proc)
-                    if _SWAYNC_STOP.is_set():
+                    if _SWAYNC_STOP.is_set() or not _hyprland_session_alive():
                         break
                     _SWAYNC_STOP.wait(backoff)
                     backoff = min(10.0, backoff * 2.0)
@@ -8256,7 +8442,9 @@ def cmd_last(_args):
 
 
 def cmd_get(args):
-    cfg = load_config()
+    # Report the border size and corner rounding the bar actually draws, which follow Hyprland
+    # unless bar.json overrides them. Reading does not save, so these values are not persisted.
+    cfg = load_config(resolve_hyprland=True)
     if args.key:
         try:
             val = get_config_key(cfg, args.key)
@@ -8284,6 +8472,15 @@ def cmd_set(args):
         print(str(exc), file=sys.stderr)
         return 2
     new_val = get_config_key(updated, args.key)
+    if str(args.key) == "bar_height":
+        # The bars cannot draw below their content floor, so raise smaller values to it.
+        floor = bar_height_floor(load_config(resolve_hyprland=True))
+        if int(new_val) < floor:
+            print(
+                f"bar_height {new_val} is below the {floor}px minimum the bars can draw; using {floor}",
+                file=sys.stderr,
+            )
+            updated["bar_height"] = new_val = floor
     if args.dry_run:
         payload = {"dry_run": True, "key": args.key, "value": new_val, "config_path": bar_config_path()}
         if args.json:

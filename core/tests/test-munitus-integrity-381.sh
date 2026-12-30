@@ -83,6 +83,7 @@ run_live() {
   (
     export DEMIARCH_LIVE_BASE_URL="file://$work/live/site"
     export DEMIARCH_LIVE_RELEASES_URL="file://$work/live/releases.json"
+    export DEMIARCH_LIVE_LATEST_URL="file://$work/live/no-latest.json"
     export DEMIARCH_LIVE_LOG="$work/live/live.log"
     export DEMIARCH_LIVE_LIB="$repo/core/lib"
     export DEMIARCH_LIVE_SYSNET="$work/live/net"

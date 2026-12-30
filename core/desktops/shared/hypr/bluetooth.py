@@ -9,6 +9,7 @@ asks for a PIN keeps the panel open until the user finishes or cancels.
   bluetooth.py --anchor southeast  open the bar corner panel
   bluetooth.py --dump              print adapter and device state as JSON (tests, headless)
 """
+import atexit
 import json
 import os
 import re
@@ -96,17 +97,57 @@ def stop_process_group(proc, grace=KILL_GRACE):
         pass
 
 
+_active_ctl = set()
+_active_ctl_lock = threading.RLock()
+_ctl_context = threading.local()
+_bt_corner_signal_window = None
+_ctl_exiting = False
+
+
+def stop_active_ctl(window=None, exiting=False):
+    """Stop bluetoothctl process groups, including queries on daemon threads."""
+    global _ctl_exiting
+    with _active_ctl_lock:
+        if exiting:
+            _ctl_exiting = True
+        if window is not None:
+            window.closed = True
+        procs = [proc for proc in _active_ctl
+                 if window is None or getattr(proc, "_bt_window", None) is window]
+    for proc in procs:
+        stop_process_group(proc)
+
+
+atexit.register(lambda: stop_active_ctl(exiting=True))
+
+
+def _ctl_signal(signum, _frame):
+    stop_active_ctl(exiting=True)
+    win = _bt_corner_signal_window
+    if win is not None and signum == signal.SIGTERM:
+        import demiarch_gtk as dg
+        dg.handle_corner_popup_signal(win, signum)
+        return
+    raise SystemExit(128 + signum)
+
+
 def run_ctl(args, ctl=None, timeout=CTL_TIMEOUT, input_text=None):
     cmd = [bluetoothctl_binary(ctl), *args]
+    window = getattr(_ctl_context, "window", None)
     try:
-        proc = subprocess.Popen(
-            cmd,
-            stdin=subprocess.PIPE if input_text is not None else subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            start_new_session=True,
-        )
+        with _active_ctl_lock:
+            if _ctl_exiting or (window is not None and window.closed):
+                return 1, "", "Bluetooth panel closed"
+            proc = subprocess.Popen(
+                cmd,
+                stdin=subprocess.PIPE if input_text is not None else subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                start_new_session=True,
+            )
+            proc._bt_window = window
+            _active_ctl.add(proc)
     except FileNotFoundError:
         return 127, "", "bluetoothctl is not installed"
     except OSError as exc:
@@ -125,6 +166,8 @@ def run_ctl(args, ctl=None, timeout=CTL_TIMEOUT, input_text=None):
         stop_process_group(proc)
         return 1, "", str(exc)
     finally:
+        with _active_ctl_lock:
+            _active_ctl.discard(proc)
         for stream in (proc.stdin, proc.stdout, proc.stderr):
             if stream is not None:
                 try:
@@ -552,19 +595,28 @@ def run_gui(anchor=None):
         return 1
 
     dg.init(dg.PANEL_CLASS if anchor else dg.APP_CLASS)
+    global _bt_corner_signal_window
     app = BluetoothWindow(dg, Gtk, GLib, anchor=anchor)
+    if anchor and isinstance(app.win, dg.CornerPanelWindow):
+        _bt_corner_signal_window = app.win
+    signal.signal(signal.SIGTERM, _ctl_signal)
+    signal.signal(signal.SIGINT, _ctl_signal)
     app.show_all()
     Gtk.main()
     return 0
 
 
 class BluetoothWindow:
-    def __init__(self, dg, Gtk, GLib, anchor=None):
+    def __init__(self, dg, Gtk, GLib, anchor=None, host=None):
         self.dg, self.Gtk, self.GLib = dg, Gtk, GLib
         self.busy = False
         self.state = None
         self._suppress = False
-        if anchor:
+        self.closed = False
+        if host is not None:
+            # host: an EmbeddedSettingsPage of the combined Settings window (#661).
+            self.win = host
+        elif anchor:
             self.win = dg.open_settings_window("Bluetooth", 440, 620, subtitle="Loading…",
                                                anchor=anchor, app_id="bluetooth")
         else:
@@ -575,7 +627,12 @@ class BluetoothWindow:
         self.win.header.pack_end(power_box)
 
         self.scroll, self.body = dg.scrolled_card_list(self.win)
+        self.win.connect("destroy", self._on_destroy)
         self.refresh(scan=False)
+
+    def _on_destroy(self, *_args):
+        self.closed = True
+        stop_active_ctl(window=self)
 
     def show_all(self):
         self.win.show_all()
@@ -588,14 +645,23 @@ class BluetoothWindow:
             self.win.set_status(status_msg)
 
         def runner():
-            result = work()
+            _ctl_context.window = self
+            try:
+                result = work()
+            finally:
+                _ctl_context.window = None
             self.GLib.idle_add(self._finish_async, result, on_done)
 
         threading.Thread(target=runner, daemon=True).start()
 
     def _finish_async(self, result, on_done):
+        if self.closed:
+            return False
         self.busy = False
         on_done(result)
+        mark = getattr(self.win, 'mark_content_ready', None)
+        if callable(mark):
+            mark()
         return False
 
     def refresh(self, scan=False, status_after=None, error_after=False):
@@ -722,7 +788,7 @@ class BluetoothWindow:
     def _prompt_pin(self, dev, hint=None):
         Gtk = self.Gtk
         self._hold(True)
-        dialog = Gtk.Dialog(title=f"Pair {dev['name']}", transient_for=self.win, modal=True)
+        dialog = Gtk.Dialog(title=f"Pair {dev['name']}", transient_for=getattr(self.win, "window", self.win), modal=True)
         self.dg.style(dialog, "demiarch-settings")
         dialog.add_button("Cancel", Gtk.ResponseType.CANCEL)
         pair_btn = dialog.add_button("Pair", Gtk.ResponseType.OK)

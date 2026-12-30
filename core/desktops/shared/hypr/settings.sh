@@ -4,6 +4,9 @@
 # filters the list by name, description and keywords.
 #
 #   settings.sh                    the Settings Hub, centred
+#   settings.sh window [ID] [--setting KEY]
+#                                  the combined Settings window (#661), optionally on the page for ID
+#                                  or on one setting
 #   settings.sh list               the registered settings apps, one per line:
 #                                  ID<TAB>NAME<TAB>COMMENT<TAB>ICON<TAB>KEYWORDS
 #   settings.sh launch ID          start one registered settings app (its X-demiArch-Action)
@@ -16,7 +19,8 @@
 # The registry is the folder settings-apps/ next to this script's folder in the toolbox
 # (core/desktops/shared/settings-apps/): one freedesktop .desktop file per settings app,
 # demiarch-ID.desktop. The same files are linked into ~/.local/share/applications by
-# "demiarch converge", so the main app launcher lists them too (demiArch #33).
+# "demiarch converge" (demiArch #33). The main app launcher leaves out every entry the
+# Settings Hub lists, so these settings are opened from the hub (Super+Ctrl+Space).
 # Their Exec line calls "settings.sh launch ID", so both places start an app the same way.
 #
 # X-demiArch-Action is what the app runs: "keys" shows the cheatsheet, anything else is a
@@ -109,6 +113,7 @@ launch_app() {
   case $action in
     keys) local sheet=$invoked/cheatsheet.txt
           [[ -f $sheet ]] || sheet=${XDG_CONFIG_HOME:-$HOME/.config}/hypr/cheatsheet.txt
+          [[ ! -f $here/app-open.sh ]] || exec "$here/app-open.sh" terminal --class=org.demiarch.float -e less "$sheet"
           exec ghostty --class=org.demiarch.float -e less "$sheet" ;;
     "")   echo "settings.sh: $id has no X-demiArch-Action" >&2; return 1 ;;
   esac
@@ -156,9 +161,25 @@ case ${1:-hub} in
     extra=()
     (( as_json )) && extra+=(--json)
     run_menu last "${extra[@]}"; exit $? ;;
+  window)
+    # The combined Settings window (#661), for testing until it replaces the hub.
+    window_py=$here/settings-window.py
+    if command -v python3 >/dev/null && [[ -f $window_py ]]; then
+      if (( $# > 2 )) || [[ ${2:-} == --setting || ${2:-} == --setting=* ]]; then
+        shift
+        exec python3 "$window_py" "$@"
+      fi
+      if [[ -n ${2:-} ]]; then
+        exec python3 "$window_py" "$2"
+      fi
+      exec python3 "$window_py"
+    fi
+    echo "settings.sh: python3 or settings-window.py is missing, so the Settings window cannot open" >&2
+    notify "The Settings window cannot open" critical
+    exit 1 ;;
   hub)    ;;
   -h|--help) sed -n '2,/^set /{ /^#/s/^# \{0,1\}//p }' "$0"; exit 0 ;;
-  *) echo "settings.sh: unknown option $1 (hub, list, launch ID, status, last)" >&2; exit 1 ;;
+  *) echo "settings.sh: unknown option $1 (hub, list, launch ID, window [ID], status, last)" >&2; exit 1 ;;
 esac
 
 declare -a ids=() rows=()

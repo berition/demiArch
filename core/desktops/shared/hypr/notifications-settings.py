@@ -69,11 +69,12 @@ def read_settings():
 
 
 class NotificationsSettings:
-    def __init__(self, dg, Gtk, Pango):
+    def __init__(self, dg, Gtk, Pango, host=None):
         self.dg, self.Gtk, self.Pango = dg, Gtk, Pango
         self.loading = True
         self.current_position = DEFAULT_POSITION
-        self.win = dg.SettingsWindow(
+        # host: an EmbeddedSettingsPage of the combined Settings window (#661).
+        self.win = host if host is not None else dg.SettingsWindow(
             "Notifications",
             660,
             540,
