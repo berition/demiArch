@@ -174,13 +174,10 @@ ghostty_config_written_once() {
 # The default apps a person can turn off: the installer's list and the apps page agree, and
 # each one is a module both desktops install.
 optional_apps_agree() {
-  local wizard app line apps=''
-  wizard=$(sed -n '/^WIZ_APPS=(/,/^)/p' "$repo/lib/wizard.sh")
-  while read -r line; do
-    [[ $line == '"'*'|'* ]] || continue
-    line=${line#\"}; apps+="${line%%|*} "
-  done <<< "$wizard"
-  [[ ${apps% } == "$DEMIARCH_OPTIONAL_APPS" ]] || return 1
+  local app
+  for app in $DEMIARCH_OPTIONAL_APPS ghostty; do
+    grep -qE "^[[:space:]]*\"$app\|" "$repo/lib/app-choices.sh" || return 1
+  done
   for app in btop nvim spotify vesktop steam; do
     [[ " $DEMIARCH_OPTIONAL_APPS " == *" $app "* ]] || return 1
     [[ " $(desktop_profile_modules floating) " == *" $app "* ]] || return 1

@@ -620,70 +620,11 @@ def style(widget, *classes):
     return widget
 
 
-# ── Settings window size (#609 follow-up) ─────────────────────────────────────────────────
-# Set the fitted size before mapping. rules.lua ("utilities-float") floats and centres these
-# windows without forcing a size, so Hyprland centres the final size on the first frame.
-
-def configured_bar_height():
-    """Total logical height reserved by the top and bottom bars in bar.json (read-only)."""
-    try:
-        with open(os.path.join(config_home(), "demiarch", "bar.json"), encoding="utf-8") as fh:
-            cfg = json.load(fh)
-    except (OSError, ValueError):
-        cfg = {}
-    if not isinstance(cfg, dict):
-        return 2 * BAR_HEIGHT
-    try:
-        height = max(28, min(72, int(cfg.get("bar_height", BAR_HEIGHT))))
-    except (TypeError, ValueError, OverflowError):
-        height = BAR_HEIGHT
-
-    def flag(value):
-        if isinstance(value, str):
-            return value.strip().lower() not in ("false", "off", "no", "0", "")
-        return bool(value)
-
-    auto_hide = cfg.get("auto_hide")
-    if "auto_hide" not in cfg and "oled" in cfg:
-        legacy = cfg["oled"]
-        auto_hide = legacy.get("enabled", False) if isinstance(legacy, dict) else legacy
-    if flag(auto_hide) or not cfg.get("visible", True):
-        return 0
-    bars = int(bool(cfg.get("show_top", True))) + int(bool(cfg.get("show_bottom", True)))
-    return bars * height
-
-
-def fit_settings_size(monitor, width, height):
-    """Cap a settings window to its monitor's usable area, in logical pixels."""
-    width = width if width and width > 0 else 900
-    height = height if height and height > 0 else 640
-    if monitor is None:
-        return width, height
-    # GDK reports application (logical) pixels, already adjusted for scaling and rotation.
-    # Window sizes use the same units, so do not divide by the scale factor again.
-    geometry = monitor.get_geometry()
-    workarea = monitor.get_workarea()
-    if (workarea.width > 0 and workarea.height > 0
-            and (workarea.width < geometry.width or workarea.height < geometry.height)):
-        available_w, available_h = workarea.width, workarea.height
-    else:
-        # Wayland's GDK workarea does not include layer-shell exclusive zones.
-        available_w = geometry.width
-        available_h = geometry.height - configured_bar_height()
-    if available_w > 0:
-        width = min(width, int(available_w))
-    if available_h > 0:
-        height = min(height, int(available_h))
-    return width, height
-
-
 class SettingsWindow(Gtk.Window):
     """A demiArch settings window: header bar with title, a content box, a status line."""
 
     def __init__(self, title, width=900, height=640, subtitle=None):
         super().__init__(title=title)
-        monitor, _ = _monitor_for_pointer()
-        width, height = fit_settings_size(monitor, width, height)
         self.set_default_size(width, height)
         self.set_position(Gtk.WindowPosition.CENTER)
         style(self, "demiarch-settings")

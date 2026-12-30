@@ -822,8 +822,28 @@ wiz_menu() {
     (( sel >= top + page )) && top=$(( sel - page + 1 ))
     local end=$(( top + page ))
     (( end > n )) && end=$n
+    local grouped=0 used=0 need=1
+    if (( ${WIZ_MULTI:-0} && ${WIZ_MENU_GROUPED:-0} )) && (( ${#WIZ_APP_GROUPS[@]} == n )); then
+      grouped=1
+      while true; do
+        used=0
+        for (( end=top; end<n; end++ )); do
+          need=1
+          if (( end == top )) || [[ ${WIZ_APP_GROUPS[end]} != "${WIZ_APP_GROUPS[end-1]}" ]]; then need=2; fi
+          (( used + need <= page || end == top )) || break
+          used=$(( used + need ))
+        done
+        (( sel < end || top >= sel )) && break
+        top=$(( top + 1 ))
+      done
+    fi
     local mark row_text pad_len pad_s det
     for (( i = top; i < end; i++ )); do
+      if (( grouped )); then
+        if (( i == top )) || [[ ${WIZ_APP_GROUPS[i]} != "${WIZ_APP_GROUPS[i-1]}" ]]; then
+          wiz_plain_row "${WIZ_APP_GROUPS[i]}" "$C_ACCENT"
+        fi
+      fi
       mark=''
       (( ${WIZ_MULTI:-0} )) && { (( ticked[i] )) && mark="$S_ON " || mark="$S_OFF "; }
       if (( i == sel )); then
@@ -1629,49 +1649,114 @@ wiz_screen_desktop() {
   esac
 }
 
-# The default apps, "module|Name|what it is". Brave Origin, Files, btop and Neovim start
-# ticked; the others start unticked (#183). DEMIARCH_OPTIONAL_APPS
-# in desktop.sh is the list the installer accepts.
-WIZ_APPS=(
-  "brave-origin|Brave Origin browser|With Vimium, Enhancer for YouTube and Dark Reader added"
-  "grok-bot|Grok Bot|The assistant app; opens with Super+G"
-  "nautilus|Files (GNOME Files)|Opens with Super+D"
-  "btop|btop system monitor|In the wallpaper colors"
-  "nvim|Neovim|In the wallpaper colors"
-  "spotify|Spotify|Themed by Spicetify in the wallpaper colors"
-  "vesktop|Vesktop (Discord)|With the midnight theme in the wallpaper colors"
-  "steam|Steam|With Millennium and Material-Theme in the wallpaper colors"
-)
+# The apps come from one catalog, lib/app-choices.sh (#596).
+WIZ_APPS=()
+WIZ_APP_GROUPS=()
 
-# wiz_screen_apps: which default apps to install. Space ticks or unticks one. Not
-# asked with no desktop. Sets WIZ_SKIP_APPS (module names, space between).
+wiz_apps_init() {
+  local entry id cat name source initial desc i profile_apps skip_list
+  if ! declare -p DEMIARCH_APP_CATALOG >/dev/null 2>&1; then
+    # shellcheck source=core/lib/app-choices.sh
+    source "$DEMIARCH_ROOT/lib/app-choices.sh"
+  fi
+  local first=0
+  [[ -v WIZ_APPS_TICKED ]] || { first=1; WIZ_APPS_TICKED=''; }
+  WIZ_APPS=() WIZ_APP_GROUPS=()
+  profile_apps=" $(desktop_choice_profile_apps) "
+  skip_list=" ${DEMIARCH_SKIP_APPS:-} "
+  skip_list=${skip_list//,/ }
+  skip_list=${skip_list//thunar/nautilus}
+  i=0
+  for entry in "${DEMIARCH_APP_CATALOG[@]}"; do
+    IFS='|' read -r id cat name source initial desc <<< "$entry"
+    WIZ_APPS+=("$id|$name [$source]|$desc")
+    WIZ_APP_GROUPS+=("$cat")
+    if (( first )); then
+      if [[ $profile_apps == *" $id "* ]]; then
+        if [[ -v DEMIARCH_SKIP_APPS ]]; then
+          [[ $skip_list == *" $id "* ]] && initial=0 || initial=1
+        fi
+      elif [[ -v DEMIARCH_EXTRA_APPS ]]; then
+        local extras=" ${DEMIARCH_EXTRA_APPS//,/ } "
+        [[ $extras == *" $id "* ]] && initial=1 || initial=0
+      fi
+      [[ $initial != 1 ]] || WIZ_APPS_TICKED+="$i "
+    fi
+    i=$((i + 1))
+  done
+}
+
+# wiz_screen_apps: which apps to install, by category. Space ticks or unticks one; several can
+# be ticked in a category. Not asked with no desktop.
 wiz_screen_apps() {
   WIZ_CURRENT_STEP=Account
-  local item i skip='' items=()
-  if [[ ! -v WIZ_APPS_TICKED ]]; then
-    WIZ_APPS_TICKED=''
-    for i in "${!WIZ_APPS[@]}"; do
-      [[ " $DEMIARCH_DEFAULT_OFF_APPS " == *" ${WIZ_APPS[i]%%|*} "* ]] || WIZ_APPS_TICKED+="$i "
-    done
-  fi
-  # Only the names are listed (#137): the description lines got in the way of scanning and
-  # some were outdated. The highlighted app's description is shown in the hint space (#138).
+  local item i j id cat name source initial desc skip='' extra='' items=() rc=0 warning=0
+  local any app joined=''
+  local -a empty=()
+  wiz_apps_init
+  # Only the names and source tags are listed (#137, #596): the highlighted app's description
+  # is shown in the hint space (#138).
   for item in "${WIZ_APPS[@]}"; do
     item=${item#*|}
     items+=("${item%%|*}|${item#*|}")
   done
-  # Not prefix assignments: bash puts those back when the function returns, and the ticks
-  # would be lost.
-  local rc=0
-  WIZ_MULTI=1 WIZ_MULTI_NONE_OK=1 WIZ_TICKED=$WIZ_APPS_TICKED
-  wiz_menu Account "Which apps should come with the desktop?"     "Brave Origin, Files, btop and Neovim are on by default. Press Space to toggle an app (a = all, n = none), then Enter. You can add any of them later with sudo pacman." 0     "${items[@]}" || rc=$?
-  WIZ_MULTI=0 WIZ_MULTI_NONE_OK=
-  (( rc == 0 )) || return 1
-  WIZ_APPS_TICKED=$WIZ_TICKED
+  while true; do
+    # Not prefix assignments: bash puts those back when the function returns, and the ticks
+    # would be lost.
+    rc=0
+    WIZ_MULTI=1 WIZ_MULTI_NONE_OK=1 WIZ_TICKED=$WIZ_APPS_TICKED
+    WIZ_MENU_GROUPED=1
+    wiz_menu Account "Which apps should come with the desktop?" \
+      "Pick as many apps as you like. Space ticks an app (a = all, n = none), Enter continues. [Official]: Arch repositories. [AUR]: community build scripts. [Direct]: the vendor's installer." 0 \
+      "${items[@]}" || rc=$?
+    WIZ_MULTI=0 WIZ_MULTI_NONE_OK= WIZ_MENU_GROUPED=0
+    (( rc == 0 )) || return 1
+    WIZ_APPS_TICKED=$WIZ_TICKED
+
+    # Warn when a category that normally has an app is empty. The other categories are optional
+    # and start empty, so keeping the defaults does not show a warning.
+    empty=()
+    for i in "${!WIZ_APPS[@]}"; do
+      IFS='|' read -r id cat name source initial desc <<< "${DEMIARCH_APP_CATALOG[i]}"
+      [[ $initial == 1 ]] || continue
+      any=0
+      for j in "${!WIZ_APPS[@]}"; do
+        if [[ ${WIZ_APP_GROUPS[j]} == "$cat" && " $WIZ_APPS_TICKED " == *" $j "* ]]; then any=1; fi
+      done
+      (( any )) || empty+=("$cat")
+    done
+    (( ${#empty[@]} )) || break
+    joined=''
+    for cat in "${empty[@]}"; do joined+="${joined:+, }$cat"; done
+    WIZ_MENU_SECTION_TITLE="$S_WARN No apps chosen in some categories"
+    WIZ_MENU_SECTION_COLOR=$C_YELLOW
+    WIZ_MENU_SECTION_LINE_COLOR=''
+    WIZ_MENU_SECTION_LINES=("Empty: $joined")
+    warning=0
+    wiz_menu Account "Continue with some categories empty?" \
+      "No apps are selected for: $joined. You can go back and choose some, or continue and add apps later." 0 \
+      "Go back and choose apps|Keep your ticks and return to the apps page" \
+      "Yes, continue anyway|Install no apps from these categories" || warning=$?
+    WIZ_MENU_SECTION_TITLE='' WIZ_MENU_SECTION_LINES=()
+    (( warning == 0 )) && [[ $WIZ_CHOICE == 1 ]] && break
+  done
+
+  # Keep the established order of the default apps, then Ghostty.
+  for app in $(desktop_choice_profile_apps); do
+    for i in "${!WIZ_APPS[@]}"; do
+      id=${WIZ_APPS[i]%%|*}
+      [[ $id == "$app" ]] || continue
+      [[ " $WIZ_APPS_TICKED " == *" $i "* ]] || skip+="$app "
+    done
+  done
   for i in "${!WIZ_APPS[@]}"; do
-    [[ " $WIZ_APPS_TICKED " == *" $i "* ]] || skip+="${WIZ_APPS[i]%%|*} "
+    id=${WIZ_APPS[i]%%|*}
+    if [[ " $(desktop_choice_profile_apps) " != *" $id "* && " $WIZ_APPS_TICKED " == *" $i "* ]]; then
+      extra+="$id "
+    fi
   done
   WIZ_SKIP_APPS=${skip% }
+  WIZ_EXTRA_APPS=${extra% }
 }
 
 # wiz_screen_options: optional system choices reachable from Review without adding clicks to
@@ -1729,6 +1814,7 @@ wiz_summary() {
     if [[ -n ${WIZ_SKIP_APPS:-} ]]; then app_s="skipping ${WIZ_SKIP_APPS// /, }"
     else app_s="all default apps"; fi
     printf 'Desktop & apps:  %s (%s)\n' "$desk_s" "$app_s"
+    [[ -z ${WIZ_EXTRA_APPS:-} ]] || printf 'Extra apps:      %s\n' "${WIZ_EXTRA_APPS// /, }"
   else
     printf 'Desktop:         %s\n' "$desk_s"
   fi
@@ -1814,12 +1900,9 @@ wiz_questions() {
   if [[ -v DEMIARCH_SKIP_APPS ]]; then WIZ_SKIP_APPS=$DEMIARCH_SKIP_APPS
   else WIZ_SKIP_APPS=$DEMIARCH_DEFAULT_OFF_APPS; fi
   WIZ_LIB32=${DEMIARCH_LIB32_DRIVERS:-${HW_LIB32_DRIVERS:-yes}}
-  WIZ_APPS_TICKED=''
-  local idx app
-  for idx in "${!WIZ_APPS[@]}"; do
-    app=${WIZ_APPS[idx]%%|*}
-    [[ " ${WIZ_SKIP_APPS//,/ } " == *" $app "* ]] || WIZ_APPS_TICKED+="$idx "
-  done
+  unset WIZ_APPS_TICKED
+  WIZ_EXTRA_APPS=${DEMIARCH_EXTRA_APPS:-}
+  wiz_apps_init
   WIZ_PROFILE=$(desktop_profile_name "$WIZ_PROFILE")
   case $WIZ_PROFILE in hyprland) WIZ_PROFILE=floating ;; minimal) WIZ_PROFILE=none ;; esac
   WIZ_CONFIRMED=0
@@ -1833,6 +1916,7 @@ wiz_questions() {
     fi
     if [[ $name == apps && $WIZ_PROFILE == none ]]; then
       WIZ_SKIP_APPS=
+      WIZ_EXTRA_APPS=
       if (( direction > 0 && edit )); then i=$review_index; edit=0
       else i=$(( i + direction )); (( i >= 0 )) || i=0; fi
       continue
@@ -1862,6 +1946,7 @@ wiz_questions() {
   [[ -z $WIZ_PASSWORD ]] || DEMIARCH_PASSWORD=$WIZ_PASSWORD
   DEMIARCH_PROFILE=$WIZ_PROFILE
   DEMIARCH_SKIP_APPS=$WIZ_SKIP_APPS
+  if [[ $WIZ_PROFILE != none ]]; then DEMIARCH_EXTRA_APPS=${WIZ_EXTRA_APPS:-}; fi
   if [[ ${WIZ_LIB32:-yes} == no ]]; then
     DEMIARCH_LIB32_DRIVERS=no
   elif [[ -n ${DEMIARCH_LIB32_DRIVERS:-} && $DEMIARCH_LIB32_DRIVERS == no && ${WIZ_LIB32:-yes} == yes ]]; then

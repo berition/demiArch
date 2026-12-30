@@ -235,14 +235,14 @@ skip_with() {
   local skipped app
   local out=()
   skipped=" $(desktop_skipped_apps) $1 "
-  for app in $APPS; do [[ $skipped == *" $app "* ]] && out+=("$app"); done
+  for app in $APPS ghostty; do [[ $skipped == *" $app "* ]] && out+=("$app"); done
   printf '%s' "${out[*]:-}"
 }
 skip_without() {
   local skipped app
   local out=()
   skipped=" $(desktop_skipped_apps) "
-  for app in $APPS; do
+  for app in $APPS ghostty; do
     [[ $app == "$1" ]] && continue
     [[ $skipped == *" $app "* ]] && out+=("$app")
   done

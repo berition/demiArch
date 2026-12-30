@@ -136,19 +136,13 @@ hl.window_rule({
     .. "org.gnome.Calculator|xdg-desktop-portal-hyprland)$" },
   float = true,
   center = true,
-  tag = "+no-place",
-})
--- Other utilities keep their compact size. demiArch settings windows choose their own size
--- before mapping (demiarch_gtk.py), so Hyprland centres the final size on the first frame.
-hl.window_rule({
-  name = "utilities-size",
-  match = { class = "^(org.pulseaudio.pavucontrol|nm-connection-editor|"
-    .. "org.gnome.Calculator|xdg-desktop-portal-hyprland)$" },
   size = { "monitor_w*0.45", "monitor_h*0.55" },
+  tag = "+no-place",
 })
 -- The Displays "Keep these display settings?" popup is a GTK3 dialog in the Displays process,
 -- so its class is org.demiarch.float and GTK3 does not mark it modal (no xdg_dialog_v1).
--- Match it by title after that rule and keep it at its own compact size, floating and centred.
+-- utilities-float above would stretch it to 45% x 55% of the monitor. Match it by title after
+-- that rule and keep it at its own compact size, floating and centred.
 hl.window_rule({
   name = "displays-confirm-popup",
   match = { class = "^(org.demiarch.float|demiarch-float)$", title = "^Keep these display settings[?]$" },
