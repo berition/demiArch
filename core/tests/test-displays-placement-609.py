@@ -58,6 +58,10 @@ hl.on = function(name, fn)
   handlers[#handlers + 1] = h
   return { remove = function() if h.active then h.active = false; active = active - 1 end end }
 end
+hl.timer = function(fn, opts)
+  assert(type(fn) == "function")
+  assert(opts.timeout == 10000 and opts.type == "oneshot")
+end
 local win
 hl.dsp = { window = {
   resize = function(a) a.kind = "resize"; return a end,
@@ -325,6 +329,141 @@ class SettingsWindowSize(unittest.TestCase):
         os.environ.pop("HYPRLAND_INSTANCE_SIGNATURE", None)
         self.assertEqual(self.size("Displays", 1400, 900), (1280, 768))
         self.assertEqual(self.hypr_calls, [])
+
+
+LIFECYCLE_HARNESS = r"""
+local codes = { @@CODES@@ }
+local handlers, timers = {}, {}
+local removals, moves = 0, 0
+hl = {}
+hl.on = function(name, fn)
+  assert(name == "window.open")
+  local h = { fn = fn, active = true }
+  handlers[#handlers + 1] = h
+  return { remove = function()
+    assert(h.active, "handler removed twice")
+    h.active = false
+    removals = removals + 1
+  end }
+end
+hl.timer = function(fn, opts)
+  assert(opts.timeout == 10000)
+  assert(opts.type == "oneshot")
+  timers[#timers + 1] = { fn = fn, pending = true }
+end
+hl.dsp = { window = {
+  resize = function(a) return a end,
+  move = function(a) a.move = true; return a end,
+} }
+hl.dispatch = function(a)
+  if a.move then moves = moves + 1 end
+end
+
+local function register(i)
+  assert(load(codes[i]))()
+end
+local function active()
+  local n = 0
+  for _, h in ipairs(handlers) do if h.active then n = n + 1 end end
+  return n
+end
+local function fire(title)
+  local w = { pid = @@PID@@, class = "org.demiarch.float", title = title or "Displays",
+              address = "0x1", floating = true, size = { x = 720, y = 600 },
+              monitor = { x = 0, y = 0, size = { width = 1280, height = 800 },
+                          scale = 1, transform = 0,
+                          reserved = { left = 0, top = 44, right = 0, bottom = 44 } } }
+  for _, h in ipairs(handlers) do
+    if h.active then h.fn(w) end
+  end
+end
+local function expire()
+  for _, t in ipairs(timers) do
+    if t.pending then
+      t.pending = false
+      t.fn()
+    end
+  end
+end
+
+@@SCENARIO@@
+"""
+
+
+@unittest.skipUnless(HAVE_GTK, "needs GTK3 python bindings")
+class PlacementHandlers(unittest.TestCase):
+    def run_lifecycle(self, scenario):
+        if not shutil.which("lua"):
+            self.skipTest("needs lua")
+        codes = []
+        for title in ("Displays", "Wallpaper Manager"):
+            with mock.patch.object(subprocess, "run") as run:
+                dg.prepare_settings_placement(title)
+            codes.append(dg._lua_string(run.call_args.args[0][2]))
+        script = (LIFECYCLE_HARNESS.replace("@@CODES@@", ", ".join(codes))
+                  .replace("@@SCENARIO@@", scenario).replace("@@PID@@", str(os.getpid())))
+        out = subprocess.run(["lua", "-"], input=script, capture_output=True, text=True,
+                             timeout=10)
+        self.assertEqual(out.returncode, 0, out.stderr)
+
+    def test_open_window_places_once_and_removes_handler(self):
+        self.run_lifecycle("""
+register(1)
+assert(active() == 1)
+fire("Another window")
+assert(active() == 1 and moves == 0)
+fire()
+assert(active() == 0 and removals == 1 and moves == 1)
+fire()
+handlers[1].fn({ pid = @@PID@@, class = "org.demiarch.float", title = "Displays" })
+expire()
+timers[1].fn()
+assert(active() == 0 and removals == 1 and moves == 1)
+""")
+
+    def test_window_that_never_opens_expires(self):
+        self.run_lifecycle("""
+register(1)
+assert(active() == 1 and #timers == 1)
+expire()
+assert(active() == 0 and removals == 1 and moves == 0)
+fire()
+handlers[1].fn({ pid = @@PID@@, class = "org.demiarch.float", title = "Displays" })
+timers[1].fn()
+assert(active() == 0 and removals == 1 and moves == 0)
+""")
+
+    def test_repeated_opens_do_not_accumulate_handlers(self):
+        self.run_lifecycle("""
+for i = 1, 5 do
+  register(1)
+  assert(active() == 1)
+  fire()
+  assert(active() == 0)
+end
+assert(removals == 5 and moves == 5)
+
+-- An earlier window's timer must not remove a later window's handler.
+register(1)
+assert(active() == 1)
+expire()
+assert(active() == 0 and removals == 6)
+
+for i = 1, 5 do
+  register(1)
+  register(2)
+  assert(active() == 2)
+  expire()
+  assert(active() == 0)
+end
+assert(removals == 16 and moves == 5)
+register(2)
+timers[1].fn()
+assert(active() == 1)
+fire("Wallpaper Manager")
+expire()
+assert(active() == 0 and removals == 17 and moves == 6)
+""")
 
 
 class FloatingRules(unittest.TestCase):
