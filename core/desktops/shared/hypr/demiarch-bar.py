@@ -7025,7 +7025,6 @@ def run_bar_daemon():
         def _show_hover_preview(self, client, bot_w, card_widget):
             if not self.cfg.get("hover_previews", True) or self.hidden:
                 return
-            self._preview_address = str(client.get("address") or "") or None
             if self._preview_hide_id:
                 GLib.source_remove(self._preview_hide_id)
                 self._preview_hide_id = 0
@@ -7062,6 +7061,7 @@ def run_bar_daemon():
                 self._preview_win._title_lbl, title, preview_title_width_cap(mon_w)
             )
             self._preview_win._meta_lbl.set_text(f"{cls} · {status}" if cls else status)
+            self._preview_address = str(client.get("address") or "") or None
             # The preview window is reused; let it shrink again after a long title.
             self._preview_win.resize(1, 1)
             local_rect = self._window_rect_for_widget(bot_w, card_widget)

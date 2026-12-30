@@ -56,7 +56,8 @@ class StuckPreview592(unittest.TestCase):
         body = src[start:src.index("\n        def ", start + 10)]
         self.assertIn("self._dismiss_stale_hover_preview()", body)
         show = src.index("        def _show_hover_preview(")
-        self.assertIn("self._preview_address = ", src[show:show + 400])
+        end = src.index("        def _schedule_hide_hover_preview(", show)
+        self.assertIn("self._preview_address = ", src[show:end])
 
 
 if __name__ == "__main__":
