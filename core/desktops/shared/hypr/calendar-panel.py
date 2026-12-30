@@ -455,13 +455,16 @@ class CalendarPanel:
         self.win = Gtk.Window(type=Gtk.WindowType.TOPLEVEL)
         self.win.set_title("Calendar")
         self.win.set_decorated(False)
+        if hasattr(dg, "_enable_rgba_visual"):
+            dg._enable_rgba_visual(self.win)
         dg.style(self.win, "demiarch-calendar-window")
 
         self.panel = Gtk.EventBox()
         self.panel.set_visible_window(False)
         self.panel.connect("button-press-event", lambda *_a: True)
         card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-        card.set_size_request(PANEL_WIDTH, -1)
+        border_px = int(round(dg.tooltip_border_settings().get("border_size", 3)))
+        card.set_size_request(PANEL_WIDTH + 2 * max(0, border_px), -1)
         dg.style(card, "demiarch-calendar")
         self.panel.add(card)
 

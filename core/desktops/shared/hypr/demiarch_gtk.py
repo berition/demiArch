@@ -213,10 +213,10 @@ window.demiarch-panel, .demiarch-panel {{
 }}
 .demiarch-panel switch:checked {{ background-color: {primary}; }}
 .demiarch-panel switch slider {{ background-color: {text}; border-radius: 12px; }}
-/* Floating corner popups (#536): Hyprland draws the border, rounding and shadow. */
+/* Floating corner popups (#536, #697): GTK draws the border and rounding so border and
+   content fade together; Hyprland rules set border_size = 0, no_shadow, no_blur. */
 .demiarch-panel-frame {{
   background-color: {surface};
-  border-width: 0;
 }}
 .demiarch-panel scrolledwindow, .demiarch-panel viewport {{ background-color: transparent; }}
 .demiarch-panel scale trough {{
@@ -235,7 +235,7 @@ window.demiarch-panel, .demiarch-panel {{
   border-radius: 7px;
   padding: 6px 10px;
 }}
-window.demiarch-calendar-overlay {{
+window.demiarch-calendar-overlay, window.demiarch-calendar-window {{
   background-color: transparent;
 }}
 .demiarch-calendar {{
@@ -487,16 +487,56 @@ def palette(path=None):
     return colors
 
 
+def popup_border_css(settings=None, primary="@primary"):
+    """CSS rules drawing the Hyprland-matched border inside floating corner popups and Calendar (#697)."""
+    s = settings or tooltip_border_settings()
+    color = s.get("color") or primary
+    width = max(0.0, float(s.get("border_size", TOOLTIP_BORDER_SIZE_DEFAULT)))
+    radius = max(0.0, float(s.get("rounding", TOOLTIP_ROUNDING_DEFAULT)))
+    inner_radius = max(0.0, radius - width)
+    w_px = _css_px(width)
+    r_px = _css_px(radius)
+    ir_px = _css_px(inner_radius)
+    return (
+        "\nwindow.demiarch-panel {\n"
+        "  background-color: transparent;\n"
+        "}\n"
+        ".demiarch-panel-frame, .demiarch-calendar {\n"
+        "  border: " + w_px + "px solid " + color + ";\n"
+        "  border-radius: " + r_px + "px;\n"
+        "}\n"
+        ".demiarch-panel headerbar {\n"
+        "  border-top-left-radius: " + ir_px + "px;\n"
+        "  border-top-right-radius: " + ir_px + "px;\n"
+        "}\n"
+    )
+
+
+def _enable_rgba_visual(window):
+    """Enable an RGBA visual so rounded GTK popup corners are transparent outside border-radius."""
+    try:
+        screen = window.get_screen() or Gdk.Screen.get_default()
+        if screen is not None:
+            visual = screen.get_rgba_visual()
+            if visual is not None and screen.is_composited():
+                window.set_visual(visual)
+        window.set_app_paintable(True)
+    except Exception:
+        pass
+
+
 def stylesheet(colors=None, path=None):
     colors = colors or palette(path)
-    # Tooltips follow the chosen border settings (#493).
+    # Tooltips and floating bar popups follow the chosen border settings (#493, #697).
+    border_settings = tooltip_border_settings()
     tooltips = (
         "\ntooltip {\n"
         "  background-color: " + colors["container"] + ";\n"
         "  color: " + colors["text"] + ";\n"
         "}\n"
-        + tooltip_border_css(primary=colors["primary"])
+        + tooltip_border_css(settings=border_settings, primary=colors["primary"])
         + "\ntooltip label {\n  color: " + colors["text"] + ";\n}\n"
+        + popup_border_css(settings=border_settings, primary=colors["primary"])
     )
     return CSS.format(**colors) + tooltips
 
@@ -1442,7 +1482,6 @@ sub = hl.on("window.open", function(w)
   local max_w = math.max(1, ww - 2 * border)
   local max_h = math.max(1, wh - 2 * border)
   local sel = "address:" .. w.address
-  hl.dispatch(hl.dsp.window.tag({ window = sel, tag = "+demiarch-popup-hidden" }))
   if want_w > 0 or want_h > 0 or width > max_w or height > max_h then
     width = math.min(width, max_w)
     height = math.min(height, max_h)
@@ -1490,8 +1529,6 @@ end)
 
 POPUP_OPEN_ANIM_MS = 140
 POPUP_CLOSE_ANIM_MS = 90
-POPUP_OPEN_START_OPACITY = 0.15
-POPUP_HIDDEN_TAG = "demiarch-popup-hidden"
 _popup_anim_enabled_cache = None
 
 
@@ -1665,8 +1702,8 @@ class PopupOpacityAnimation:
         return True
 
 
-def start_popup_open_animation(window, start_opacity=None):
-    """Fade a revealed popup from non-zero initial opacity to 1. No geometry change."""
+def start_popup_open_animation(window, start_opacity=0.0):
+    """Fade a revealed popup (content and GTK CSS border together) from 0 to 1. No geometry change."""
     if window is None:
         return None
     if not popup_animation_enabled():
@@ -1675,10 +1712,9 @@ def start_popup_open_animation(window, start_opacity=None):
         except Exception:
             pass
         return None
-    start = POPUP_OPEN_START_OPACITY if start_opacity is None else float(start_opacity)
     anim = PopupOpacityAnimation([window])
     window._popup_opacity_anim = anim
-    anim.start(start, 1.0, POPUP_OPEN_ANIM_MS)
+    anim.start(float(start_opacity), 1.0, POPUP_OPEN_ANIM_MS)
     return anim
 
 
@@ -1827,8 +1863,6 @@ class FloatingPopupPlacer:
         self._placed_once = False
         self._pre_place_pos = None
         self._compositor_placed = False
-        self._compositor_hidden = False
-        self._client_address = None
         self._hidden_for_placement = False
         self._content_ready = True
         self._reveal_deadline = None
@@ -1858,15 +1892,13 @@ class FloatingPopupPlacer:
             anchor=anchor, wm_class=wm_class,
             hyprland=self._hyprland_available(),
         )
-        # Register before the window is shown so the compositor places it on open and
-        # hides both surface and border via POPUP_HIDDEN_TAG until reveal.
+        # Register before the window is shown so the compositor places it on open.
+        # Hyprland rules set border_size = 0, no_shadow, no_blur, so GTK opacity 0.0
+        # hides both content and border completely until reveal.
         self._register_compositor_placement()
         if window is not None and self._hyprland_available():
-            # Hide before map, including when the compositor open handler is registered.
             self._hidden_for_placement = True
             self._reveal_deadline = time.monotonic()
-            if self._compositor_placed:
-                self._compositor_hidden = True
             try:
                 window.set_opacity(0.0)
                 window.set_accept_focus(False)
@@ -1899,13 +1931,10 @@ class FloatingPopupPlacer:
         threading.Thread(target=_grab, daemon=True).start()
 
     def _get_border_size(self):
-        if self._border_size is not None:
-            return self._border_size
-        opt = self._hypr_query(["getoption", "general:border_size"])
-        if isinstance(opt, dict) and isinstance(opt.get("int"), (int, float)):
-            self._border_size = max(0, int(opt["int"]))
-        else:
-            self._border_size = PANEL_DEFAULT_BORDER
+        # Corner popups and Calendar set border_size = 0 in rules.lua and draw their
+        # border in GTK CSS (#697), so Hyprland's compositor border around them is 0.
+        if self._border_size is None:
+            self._border_size = 0
         return self._border_size
 
 
@@ -2001,27 +2030,6 @@ class FloatingPopupPlacer:
         except Exception:
             pass
 
-    def _unhide_compositor_window(self):
-        if not self._compositor_hidden:
-            return
-        self._compositor_hidden = False
-        addr = self._client_address
-        if not addr:
-            try:
-                client = find_popup_client(self._hypr_query(["clients"]), self.wm_class, pid=self._pid)
-                if client is not None and client.get("address"):
-                    addr = str(client["address"])
-                    self._client_address = addr
-            except Exception:
-                addr = None
-        if not addr:
-            return
-        sel = f"window = 'address:{addr}'"
-        self._hypr_dispatch(
-            f"hl.dsp.window.tag({{ {sel}, tag = '-{POPUP_HIDDEN_TAG}' }})"
-        )
-        self._hypr_dispatch(f"hl.dsp.focus({{ {sel} }})")
-
     def _reveal_window(self, force=False):
         if not self._active or not self._hidden_for_placement or self.window is None:
             return False
@@ -2029,20 +2037,14 @@ class FloatingPopupPlacer:
             return False
         self._hidden_for_placement = False
         try:
-            # Paint content at non-zero (or full) opacity BEFORE untagging the compositor
-            # hidden rule so Hyprland never draws an empty border outline.
+            # Fade content and GTK CSS border together after placement is confirmed.
             start_popup_open_animation(self.window)
         except Exception:
             try:
                 self.window.set_opacity(1.0)
             except Exception:
                 pass
-        try:
-            Gdk.flush()
-        except Exception:
-            pass
         self._set_input_passthrough(False)
-        self._unhide_compositor_window()
         return False
 
     def _safety_reveal(self):
@@ -2068,8 +2070,6 @@ class FloatingPopupPlacer:
             return False
         if client is None:
             return False
-        if client.get('address'):
-            self._client_address = str(client['address'])
         at = client.get('at') or [0, 0]
         size = client.get('size') or [0, 0]
         cx, cy = int(round(float(at[0]))), int(round(float(at[1])))
@@ -2176,8 +2176,6 @@ class FloatingPopupPlacer:
         clients = self._hypr_query(["clients"])
         cand = find_popup_client(clients, self.wm_class, pid=self._pid)
         if cand is not None:
-            if cand.get("address"):
-                self._client_address = str(cand["address"])
             client = cand
         if client is None:
             popup_debug_log("placer", "skip", reason="client_not_found",
@@ -2496,8 +2494,10 @@ class CornerPanelWindow(Gtk.Window):
         self.window_class = panel_window_class(self.anchor)
         # Before the window is realized, so Hyprland sees this class when it maps.
         set_window_class(self.window_class)
-        self.set_default_size(width, height)
-        self._panel_width = width
+        border_px = int(round(tooltip_border_settings().get("border_size", PANEL_DEFAULT_BORDER)))
+        outer_w = width + 2 * max(0, border_px)
+        self.set_default_size(outer_w, height)
+        self._panel_width = outer_w
         self._fit_pending = False
         self._fitting = False
         self._fitted_height = None
@@ -2509,20 +2509,28 @@ class CornerPanelWindow(Gtk.Window):
         # (#247).
         self.set_size_request(width, -1)
         self.set_decorated(False)
+        self.set_decorated(False)
+        _enable_rgba_visual(self)
         style(self, "demiarch-panel", "demiarch-settings")
         self._placed = False
         self._placement_guard_until = 0.0
         self._backdrop = None
 
-        header = Gtk.HeaderBar(title=title, show_close_button=True)
-        if subtitle:
-            header.set_subtitle(subtitle)
-        self.set_titlebar(header)
-        self.header = header
-
         frame = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         style(frame, "demiarch-panel-frame", self.anchor)
         self.add(frame)
+
+        header = Gtk.HeaderBar(title=title, show_close_button=False)
+        if subtitle:
+            header.set_subtitle(subtitle)
+        close_btn = Gtk.Button(label="✕")
+        style(close_btn, "flat")
+        close_btn.set_tooltip_text("Close")
+        close_btn.connect("clicked", lambda *_: self.close())
+        header.pack_end(close_btn)
+        frame.pack_start(header, False, False, 0)
+        self.header = header
+
         root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         frame.pack_start(root, True, True, 0)
         self.content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
@@ -2645,11 +2653,12 @@ class CornerPanelWindow(Gtk.Window):
         if width <= 0:
             width = 1280
         if height <= 0:
-            self._available_width = max(1, int(width) - 2 * PANEL_CORNER_GAP - 2 * PANEL_DEFAULT_BORDER)
+            self._available_width = max(1, int(width) - 2 * PANEL_CORNER_GAP)
             return 640
         reserved_top = reserved_bottom = 0
         bar_h, show_top, show_bottom, auto_hide = bar_settings()
-        border = PANEL_DEFAULT_BORDER
+        # Corner popups use border_size = 0 in Hyprland and draw their border inside GTK CSS.
+        border = 0
         if os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"):
             monitors = hyprctl_json(["monitors"])
             cursor = hyprctl_json(["cursorpos"])
@@ -2665,9 +2674,6 @@ class CornerPanelWindow(Gtk.Window):
                 if len(reserved) >= 4:
                     reserved_top = int(round(float(reserved[1] or 0)))
                     reserved_bottom = int(round(float(reserved[3] or 0)))
-            opt = hyprctl_json(["getoption", "general:border_size"])
-            if isinstance(opt, dict) and isinstance(opt.get("int"), (int, float)):
-                border = max(0, int(opt["int"]))
         if auto_hide or (reserved_top == 0 and reserved_bottom == 0):
             if show_top and reserved_top == 0:
                 height -= bar_h

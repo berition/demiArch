@@ -539,8 +539,10 @@ for name, cls_name, want_w, old_h in panels:
     early = dg.PANEL_EARLY_SIZES.get(name)
     if early:
         want_w = early[0]
-    assert req[0] == want_w, f"{name}: width request {req}, expected {want_w}"
-    assert size[0] == want_w, f"{name}: width {size[0]}, expected {want_w}"
+    border_px = int(round(dg.tooltip_border_settings().get("border_size", 3)))
+    want_outer_w = want_w + 2 * max(0, border_px)
+    assert req[0] == want_outer_w, f"{name}: width request {req}, expected {want_outer_w}"
+    assert size[0] == want_outer_w, f"{name}: width {size[0]}, expected {want_outer_w}"
     if early:
         # Network opens at its final size so the compositor can place that rect.
         assert size[1] >= early[1], f"{name}: opened at {size}, expected at least {early}"
@@ -564,7 +566,7 @@ for name, cls_name, want_w, old_h in panels:
         f"{name}: panel stayed at {grown_h} after rows were added (old cap {old_h})")
     assert grown_h > compact_h, f"{name}: panel did not grow from {compact_h}"
     assert grown_h <= avail, f"{name}: panel height {grown_h} exceeds available {avail}"
-    assert tuple(win.get_size_request()) == (want_w, grown_h), (
+    assert tuple(win.get_size_request()) == (want_outer_w, grown_h), (
         f"{name}: size request {tuple(win.get_size_request())} does not match grown height {grown_h}")
     assert grown_h == win.get_child().get_preferred_height()[1], (
         f"{name}: grown panel height {grown_h} does not fit its content")
@@ -576,8 +578,8 @@ for name, cls_name, want_w, old_h in panels:
     cap = min(avail, dg.PANEL_LIST_MAX_HEIGHT)
     assert capped_h == cap, (
         f"{name}: tall panel height {capped_h}, expected cap {cap}")
-    assert tuple(win.get_size_request()) == (want_w, cap), (
-        f"{name}: capped size request {tuple(win.get_size_request())}, expected {(want_w, cap)}")
+    assert tuple(win.get_size_request()) == (want_outer_w, cap), (
+        f"{name}: capped size request {tuple(win.get_size_request())}, expected {(want_outer_w, cap)}")
     vadj = app.scroll.get_vadjustment()
     assert vadj.get_upper() > vadj.get_page_size() + 1, (
         f"{name}: tall content does not scroll (upper {vadj.get_upper()}, page {vadj.get_page_size()})")
@@ -593,7 +595,7 @@ for name, cls_name, want_w, old_h in panels:
     shrunk_h = win.get_size()[1]
     assert shrunk_h == compact_h, (
         f"{name}: panel height {shrunk_h} did not shrink back to compact {compact_h}")
-    assert tuple(win.get_size_request()) == (want_w, compact_h), (
+    assert tuple(win.get_size_request()) == (want_outer_w, compact_h), (
         f"{name}: size request {tuple(win.get_size_request())} did not shrink back")
     assert app.scroll.get_max_content_height() == -1, f"{name}: scrolled body stayed capped"
     win.hide()

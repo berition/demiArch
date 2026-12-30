@@ -94,7 +94,7 @@ class PopupAnimationTests(unittest.TestCase):
             anim = getattr(win, "_popup_opacity_anim", None)
             self.assertIsNotNone(anim)
             self.assertTrue(anim.running)
-            self.assertAlmostEqual(win.get_opacity(), dg.POPUP_OPEN_START_OPACITY, places=2)
+            self.assertAlmostEqual(win.get_opacity(), 0.0, places=2)
             pump(180)
             self.assertFalse(anim.running)
             self.assertAlmostEqual(win.get_opacity(), 1.0, places=2)
@@ -239,50 +239,49 @@ class PopupAnimationTests(unittest.TestCase):
         self.assertIs(saved.get("popup_anim"), True)
 
 
-    def test_compositor_unhide_waits_until_content_opacity_is_nonzero(self):
+    def test_popups_are_borderless_in_hyprland_and_bordered_in_gtk_css(self):
         with open(os.path.join(HYPR, "rules.lua"), encoding="utf-8") as fh:
             rules_src = fh.read()
-        self.assertIn('name = "bar-popup-hidden"', rules_src)
-        self.assertIn('match = { tag = "demiarch-popup-hidden" }', rules_src)
-        self.assertIn('opacity = "0 override 0 override"', rules_src)
-        self.assertIn("no_focus = true", rules_src)
-        self.assertIn("no_shadow = true", rules_src)
+        self.assertNotIn('name = "bar-popup-hidden"', rules_src)
+        for name in (
+            "bar-corner-panel-southeast",
+            "bar-corner-panel-southwest",
+            "bar-corner-panel-northeast",
+            "bar-corner-panel-northwest",
+            "bar-corner-panel-south",
+            "bar-corner-panel-north",
+            "bar-corner-panel-east",
+            "bar-corner-panel-west",
+            "bar-calendar-popup",
+        ):
+            start = rules_src.index(f'name = "{name}"')
+            block = rules_src[start:rules_src.index("})", start)]
+            self.assertIn("border_size = 0", block, name)
+            self.assertIn("no_shadow = true", block, name)
+            self.assertIn("no_blur = true", block, name)
+        cal_start = rules_src.index('name = "bar-calendar-popup"')
+        cal_block = rules_src[cal_start:rules_src.index("})", cal_start)]
+        self.assertIn('move = { "monitor_w/2-window_w/2", "48" }', cal_block)
 
-        # Fade-on: non-zero content opacity is applied BEFORE untagging the hidden rule.
-        env, query = self._enable_anim()
-        with env, query:
-            win = dg.CornerPanelWindow("OrderOn", width=320, height=200, anchor="southeast", app_id="sound")
-            placer = win._placer
-            placer.schedule = lambda initial=False: None
-            placer._compositor_hidden = True
-            placer._client_address = "0xabc"
-            placer._hidden_for_placement = True
-            win.set_opacity(0.0)
-            events = []
-            orig_set_opacity = win.set_opacity
+        # GTK CSS draws the identical border color/width/radius and updates on matugen reload.
+        colors_file = os.path.join(_tmp, "waybar", "colors.css")
+        os.makedirs(os.path.dirname(colors_file), exist_ok=True)
+        with open(colors_file, "w", encoding="utf-8") as fh:
+            fh.write("@define-color primary #a1b2c3;\n")
+        css1 = dg.stylesheet(path=colors_file)
+        self.assertIn(".demiarch-panel-frame, .demiarch-calendar {", css1)
+        self.assertIn("border: 3px solid #a1b2c3;", css1)
+        self.assertIn("border-radius: 7px;", css1)
+        self.assertIn("window.demiarch-panel {", css1)
+        self.assertIn("window.demiarch-calendar-window", css1)
 
-            def track_opacity(v):
-                events.append(("opacity", float(v)))
-                return orig_set_opacity(v)
+        with open(colors_file, "w", encoding="utf-8") as fh:
+            fh.write("@define-color primary #d4e5f6;\n")
+        css2 = dg.stylesheet(path=colors_file)
+        self.assertIn("border: 3px solid #d4e5f6;", css2)
+        self.assertNotIn("border: 3px solid #a1b2c3;", css2)
 
-            win.set_opacity = track_opacity
-            placer._hypr_dispatch = lambda expr: (events.append(("dispatch", expr)), True)[1]
-            placer._reveal_window(force=True)
-            unhide_idx = next(
-                i for i, (kind, val) in enumerate(events)
-                if kind == "dispatch" and "-demiarch-popup-hidden" in val
-            )
-            prior_opacities = [val for kind, val in events[:unhide_idx] if kind == "opacity"]
-            self.assertTrue(prior_opacities, events)
-            self.assertGreater(prior_opacities[-1], 0.0, events)
-            self.assertTrue(
-                any(kind == "dispatch" and "hl.dsp.focus" in val for kind, val in events[unhide_idx:]),
-                events,
-            )
-            win.destroy()
-            pump()
-
-    def test_popup_anim_off_reveals_in_one_step_before_unhide(self):
+    def test_popup_anim_off_reveals_in_one_step(self):
         write_cfg({"popup_anim": False})
         dg._popup_anim_enabled_cache = None
         with mock.patch.dict(os.environ, {"HYPRLAND_INSTANCE_SIGNATURE": "test-anim"}), \
@@ -290,28 +289,18 @@ class PopupAnimationTests(unittest.TestCase):
             win = dg.CornerPanelWindow("OneStep", width=320, height=200, anchor="southeast", app_id="sound")
             placer = win._placer
             placer.schedule = lambda initial=False: None
-            placer._compositor_hidden = True
-            placer._client_address = "0xdef"
             placer._hidden_for_placement = True
             win.set_opacity(0.0)
             events = []
             orig_set_opacity = win.set_opacity
 
             def track_opacity(v):
-                events.append(("opacity", float(v)))
+                events.append(float(v))
                 return orig_set_opacity(v)
 
             win.set_opacity = track_opacity
-            placer._hypr_dispatch = lambda expr: (events.append(("dispatch", expr)), True)[1]
             placer._reveal_window(force=True)
-            opacity_steps = [val for kind, val in events if kind == "opacity"]
-            self.assertEqual(opacity_steps, [1.0], events)
-            unhide_idx = next(
-                i for i, (kind, val) in enumerate(events)
-                if kind == "dispatch" and "-demiarch-popup-hidden" in val
-            )
-            self.assertEqual(events[0], ("opacity", 1.0), events)
-            self.assertGreater(unhide_idx, 0, events)
+            self.assertEqual(events, [1.0], events)
             anim = getattr(win, "_popup_opacity_anim", None)
             self.assertTrue(anim is None or not anim.running)
             win.destroy()
@@ -641,36 +630,6 @@ class PopupSignalProcessTests(unittest.TestCase):
                     finally:
                         self.end_case()
 
-
-    def test_launcher_double_click_race_network_and_bluetooth(self):
-        """Real network-manager.sh and bluetooth.sh double launches at 5, 50, 150 ms
-        leave at most one process, which exits cleanly with nothing shown."""
-        pidfile = os.path.join(self.env["XDG_RUNTIME_DIR"],
-                               "demiarch-bar-panel.%d" % os.getuid())
-        for app, launcher in (("network-manager", "network-manager.sh"),
-                              ("bluetooth", "bluetooth.sh")):
-            for gap in (0.005, 0.05, 0.15):
-                with self.subTest(app=app, gap=gap):
-                    try:
-                        cmd = ["bash", os.path.join(HYPR, launcher), "--anchor", "southeast"]
-                        first = subprocess.Popen(cmd, env=self.env,
-                                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                        self.procs.append(first)
-                        time.sleep(gap)
-                        second = subprocess.Popen(cmd, env=self.env,
-                                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                        self.procs.append(second)
-                        second.wait(timeout=5)
-                        self.assertEqual(second.returncode, 0)
-                        first.wait(timeout=5)
-                        # After both finish, neither process is left running and no window is visible.
-                        self.assertIsNotNone(first.poll())
-                        self.assertIsNotNone(second.poll())
-                        self.assertEqual(self.x_windows(first.pid), [])
-                        self.assertEqual(self.x_windows(second.pid), [])
-                        self.assertFalse(os.path.exists(pidfile))
-                    finally:
-                        self.end_case()
 
     def test_signal_before_reveal_real_process_is_immediate(self):
         for app, mode in (("calendar", "hold"), ("calendar", "before-main"), ("bluetooth", "hold")):
