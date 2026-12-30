@@ -364,5 +364,63 @@ exit 0
                 self.assertEqual(command[-2:], [str(HYPR / "screensaver.sh"), "run"])
 
 
+    def dry_terminal(self, *args):
+        return self.run_cmd([HELPER, "--dry-run", "terminal", *args])
+
+    def test_class_request_skips_terminals_that_cannot_set_a_class(self):
+        screensaver = ["--class=org.demiarch.screensaver", "-e", "screensaver.sh", "run"]
+        floating = ["--class=org.demiarch.float", "-e", "less", "keys"]
+        capable = {
+            "ghostty": "--class=org.demiarch.screensaver",
+            "kitty": "--class=org.demiarch.screensaver",
+            "alacritty": "--class=org.demiarch.screensaver",
+            "foot": "--app-id=org.demiarch.screensaver",
+            "wezterm": "--class=org.demiarch.screensaver",
+            "xterm": "-class",
+            "xfce4-terminal": "--class=org.demiarch.screensaver",
+            "urxvt": "-class",
+            "st": "-c",
+        }
+        for app, flag in capable.items():
+            with self.subTest(app=app):
+                self.install([app])
+                result = self.dry_terminal(*screensaver)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                words = shlex.split(result.stdout)
+                self.assertEqual(words[0], app, result.stdout)
+                if flag in ("-class", "-c"):
+                    self.assertIn(flag, words, result.stdout)
+                    self.assertEqual(words[words.index(flag) + 1], "org.demiarch.screensaver")
+                else:
+                    self.assertIn(flag, words, result.stdout)
+
+        incapable = ["konsole", "gnome-terminal", "terminator", "x-terminal-emulator"]
+        for app in incapable:
+            with self.subTest(skipped=app):
+                self.install([app, "st"])
+                result = self.dry_terminal(*floating)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                words = shlex.split(result.stdout)
+                self.assertEqual(words[0], "st", result.stdout)
+                self.assertEqual(words[words.index("-c") + 1], "org.demiarch.float")
+
+                self.install([app])
+                result = self.dry_terminal(*screensaver)
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertEqual(result.stdout, "")
+                self.assertEqual(
+                    result.stderr.strip(),
+                    "app-open.sh: no installed terminal can set the window class")
+                launched = self.run_cmd([HELPER, "terminal", *screensaver])
+                self.assertNotEqual(launched.returncode, 0)
+                self.assertEqual(self.launches(), [])
+
+        # Without a class, those terminals are still used.
+        self.install(["konsole"])
+        result = self.dry_terminal("-e", "echo", "hi")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(shlex.split(result.stdout)[0], "konsole")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

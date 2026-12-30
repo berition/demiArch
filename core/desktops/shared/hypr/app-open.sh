@@ -14,7 +14,8 @@
 #
 # Terminal options use Ghostty's form (--class=, --title=, -e) and are translated for other
 # terminals. If the chosen terminal is missing, Ghostty is used, then Kitty, then any other
-# installed terminal.
+# installed terminal. When a window class is requested, terminals that cannot set one
+# (Konsole, GNOME Terminal, Terminator and x-terminal-emulator) are skipped.
 #
 # Saved choices (~/.local/state/demiarch/app-choices), for example:
 #   browser=firefox        browser: brave-origin, chrome or firefox
@@ -41,11 +42,40 @@ fi
 
 available() { command -v "$1" >/dev/null 2>&1; }
 
+# terminal_sets_class NAME: true when NAME can set its window class (Wayland app_id).
+# Konsole's --name is Qt's X11 instance name and is not registered on Wayland, and -p only
+# changes profile properties. GNOME Terminal has no --class option (--role is the X11 role),
+# and Terminator has no --class option either. x-terminal-emulator is a wrapper around an
+# unknown terminal.
+terminal_sets_class() {
+  case $1 in
+    ghostty|kitty|alacritty|foot|wezterm|xterm|xfce4-terminal|urxvt|st) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+# resolve_terminal [class]: print the terminal to use. With "class", only terminals that
+# can set a window class are considered.
 resolve_terminal() {
   local candidate
   for candidate in "$terminal" ghostty kitty alacritty foot wezterm xterm konsole gnome-terminal xfce4-terminal terminator urxvt st x-terminal-emulator; do
     [[ -n $candidate && $candidate != none ]] || continue
+    if [[ ${1:-} == class ]] && ! terminal_sets_class "$candidate"; then continue; fi
     if available "$candidate"; then printf '%s\n' "$candidate"; return 0; fi
+  done
+  return 1
+}
+
+# requested_class ARGS...: print the --class= value in terminal arguments, if any.
+requested_class() {
+  local arg
+  for arg in "$@"; do
+    case $arg in
+      --class=*) printf '%s\n' "${arg#*=}"; return 0 ;;
+      -e|--execute|--) return 1 ;;
+      --*) ;;
+      *) return 1 ;;
+    esac
   done
   return 1
 }
@@ -162,7 +192,15 @@ build() {
     terminal)
       # With no terminal installed, keep the original Ghostty command and its error.
       # "resolve terminal" reports that none is available.
-      app=$(resolve_terminal) || app=ghostty
+      # A requested class must reach the window, so only a terminal that can set it is used.
+      if [[ -n $(requested_class "$@") ]]; then
+        if ! app=$(resolve_terminal class); then
+          echo "app-open.sh: no installed terminal can set the window class" >&2
+          return 1
+        fi
+      else
+        app=$(resolve_terminal) || app=ghostty
+      fi
       build_terminal "$app" "$@"
       ;;
   esac
