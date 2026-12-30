@@ -683,12 +683,13 @@ desktop_audio_wait() {
 }
 
 desktop_pipewire_setup() {
-  local audio_user audio_home audio_runtime audio_state uid dropin dest default card profile other
+  local audio_user audio_home audio_runtime audio_state uid default card profile other
+  local wp_dir entry dropin dest marker
+  local -a pending_markers=()
   local restarted=0
   audio_user=$(config_user 2>/dev/null) || return 0
   audio_home=$(config_home "$audio_user" 2>/dev/null) || return 0
-  dropin=$DEMIARCH_ROOT/desktops/shared/wireplumber/50-demiarch-audio-priority.conf
-  dest=$audio_home/.config/wireplumber/wireplumber.conf.d/50-demiarch-audio-priority.conf
+  wp_dir=$audio_home/.config/wireplumber/wireplumber.conf.d
   audio_state=$audio_home/.local/state/demiarch
 
   uid=$(id -u "$audio_user" 2>/dev/null) || return 0
@@ -698,19 +699,30 @@ desktop_pipewire_setup() {
   command -v pactl >/dev/null 2>&1 || command -v wpctl >/dev/null 2>&1 || return 0
 
   if [[ -n ${DEMIARCH_DRY_RUN:-} ]]; then
-    echo "would check the default sound output and move it off optical S/PDIF (IEC958) if it is stuck there"
+    echo "would apply new WirePlumber drop-ins and move the default sound output off optical S/PDIF (IEC958) if it is stuck there"
     return 0
   fi
 
-  # The drop-in is new to this account's WirePlumber: restart it once so it reads the drop-in.
-  if [[ -L $dest && $(readlink "$dest") == "$dropin" ]] &&
-     ! desktop_audio_marker audio-iec958-wireplumber-restarted &&
-     command -v systemctl >/dev/null 2>&1; then
+  # Restart WirePlumber at most once when any demiArch WirePlumber drop-in is newly linked.
+  for entry in \
+    "50-demiarch-audio-priority.conf:audio-iec958-wireplumber-restarted" \
+    "80-demiarch-bluetooth-volume.conf:audio-bt-volume-wireplumber-restarted"; do
+    dropin=$DEMIARCH_ROOT/desktops/shared/wireplumber/${entry%%:*}
+    dest=$wp_dir/${entry%%:*}
+    marker=${entry#*:}
+    if [[ -L $dest && $(readlink "$dest") == "$dropin" ]] &&
+       ! desktop_audio_marker "$marker"; then
+      pending_markers+=("$marker")
+    fi
+  done
+  if (( ${#pending_markers[@]} > 0 )) && command -v systemctl >/dev/null 2>&1; then
     if desktop_audio_as_user systemctl --user restart wireplumber.service; then
       restarted=1
       sleep 1
     fi
-    desktop_audio_mark audio-iec958-wireplumber-restarted
+    for marker in "${pending_markers[@]}"; do
+      desktop_audio_mark "$marker"
+    done
   fi
 
   default=$(desktop_audio_default_sink)
