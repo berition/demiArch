@@ -451,7 +451,8 @@ class WindowTests(Base):
         self.assertEqual(request["model"], "qwen3.5:4b")
         self.assertTrue(request["stream"])
         self.assertIn("general:border_size", request["messages"][0]["content"])
-        self.assertNotIn("tools", request)
+        self.assertEqual({t["function"]["name"] for t in request["tools"]},
+                         set(assistant.toolset.ARGS))
 
         server.hold_chat = True
         self.send("Tell me about displays")
