@@ -1644,6 +1644,96 @@ class SettingsWindowGuiTests(unittest.TestCase):
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         self.assertIn("v0133 ok", res.stdout)
 
+    def test_v0133_r2_1024x768_wallpaper_header_and_displays_scroll(self):
+        if not shutil.which("xvfb-run"):
+            self.skipTest("xvfb-run not available")
+        self.add_part3_mocks()
+        self.add_part4_mocks()
+        self.env["HYPRLAND_INSTANCE_SIGNATURE"] = "test-v0133-r2"
+        monitors = os.path.join(self.tmp, "monitors.json")
+        with open(monitors, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps([
+                {"name": "DP-1", "description": "Test 1024", "make": "Test", "model": "1024",
+                 "serial": "T2", "width": 1024, "height": 768, "refreshRate": 60.0, "x": 0, "y": 0,
+                 "scale": 1.0, "transform": 0, "disabled": False, "focused": True, "vrr": False,
+                 "reserved": [0, 36, 0, 36], "currentFormat": "XRGB8888",
+                 "availableModes": ["1024x768@60.00Hz"]},
+            ]))
+        hyprctl = os.path.join(self.tmp, "bin", "hyprctl")
+        with open(hyprctl, encoding="utf-8") as fh:
+            mock = fh.read()
+        mock = mock.replace('if [[ "$*" == "monitors all -j"',
+                            'if [[ "$*" == "-j monitors" || "$*" == "monitors all -j"')
+        with open(hyprctl, "w", encoding="utf-8") as fh:
+            fh.write(mock)
+        helper = os.path.join(self.tmp, "v0133_r2_check.py")
+        with open(helper, "w", encoding="utf-8") as fh:
+            fh.write(V0133_R2_CHILD)
+        res = subprocess.run(
+            ["xvfb-run", "-a", "-s", "-screen 0 1024x768x24", sys.executable, helper, HYPR],
+            env=self.env, capture_output=True, text=True, timeout=180,
+        )
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn("v0133 r2 ok", res.stdout)
+
+
+V0133_R2_CHILD = r"""
+import importlib.machinery, importlib.util, os, sys, time
+hypr_dir = sys.argv[1]
+sys.path.insert(0, hypr_dir)
+import gi
+gi.require_version("Gdk", "3.0")
+gi.require_version("Gtk", "3.0")
+from gi.repository import GLib, Gtk
+import demiarch_gtk as dg
+dg.init()
+
+def pump(seconds=0.15):
+    end = time.monotonic() + seconds
+    while True:
+        while Gtk.events_pending():
+            Gtk.main_iteration_do(False)
+        if time.monotonic() >= end:
+            break
+        time.sleep(0.01)
+
+def walk(w):
+    yield w
+    if isinstance(w, Gtk.Container):
+        for c in w.get_children():
+            yield from walk(c)
+
+loader = importlib.machinery.SourceFileLoader("sw_r2", os.path.join(hypr_dir, "settings-window.py"))
+spec = importlib.util.spec_from_loader("sw_r2", loader)
+sw = importlib.util.module_from_spec(spec)
+sys.modules["sw_r2"] = sw
+loader.exec_module(sw)
+
+os.makedirs(os.path.join(os.environ["HOME"], "Pictures", "Wallpapers"), exist_ok=True)
+shell = sw.SettingsShell(dg, Gtk, GLib, "wallpaper")
+shell.win.show_all()
+pump(0.2)
+wsz = shell.win.get_size()
+wp_host = shell.pages["wallpaper"][0]
+buttons = [b for b in walk(wp_host.header) if isinstance(b, Gtk.Button) and b.get_visible()]
+assert len(buttons) >= 4, buttons
+for btn in buttons:
+    right = btn.translate_coordinates(shell.win, btn.get_allocated_width(), 0)
+    assert right is not None and right[0] <= wsz.width, (btn.get_label(), right, wsz.width)
+
+shell.show_page("displays")
+pump(0.2)
+d_host = shell.pages["displays"][0]
+scrolls = [w for w in walk(d_host.content) if isinstance(w, Gtk.ScrolledWindow)]
+assert scrolls, "Displays page missing ScrolledWindow"
+scroll_h = scrolls[0].get_allocated_height()
+assert scroll_h >= 250, f"Displays embedded scroll area too short: {scroll_h}px"
+
+shell.win.destroy()
+pump(0.05)
+print("v0133 r2 ok")
+"""
+
 
 V0133_CHILD = r"""
 import importlib.machinery, importlib.util, os, shutil, subprocess, sys, time
