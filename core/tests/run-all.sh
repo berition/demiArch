@@ -50,6 +50,7 @@ standalone=(
   test-bar-hover-preview-472
   test-bar-border-size-479
   test-bar-active-pill-anim-494
+  test-corner-popups-floating-536
   test-borderangle-499
   test-desktop-context-menu-502
   test-tooltip-borders-493

@@ -12,6 +12,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 
 TESTS_DIR = os.path.dirname(os.path.realpath(__file__))
 CORE_DIR = os.path.normpath(os.path.join(TESTS_DIR, ".."))
@@ -345,8 +346,11 @@ class CornerUpdaterFocusOutTests(unittest.TestCase):
 
     def lose_focus(self, w, wait_ms=320):
         """Focus leaves the corner updater; wait past the 120 ms close timer."""
-        w._on_focus_out()
-        pump(self.Gtk, wait_ms)
+        # Under a window manager the newly shown window holds real focus, so
+        # calling _on_focus_out directly leaves has_toplevel_focus() True.
+        with mock.patch.object(w.win, "has_toplevel_focus", return_value=False):
+            w._on_focus_out()
+            pump(self.Gtk, wait_ms)
 
     def write_slow_auto_fake(self):
         d = chr(36)
