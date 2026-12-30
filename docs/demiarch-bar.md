@@ -22,6 +22,13 @@ the size and borders, and set up taskbar previews and dragging. Changes apply im
 **Follow dragged window**, which switches to the workspace where you drop a dragged window,
 is in this panel. **Reset to defaults** restores all bar settings to their defaults.
 
+**Flush edges**, under Borders and corners, is a border style. When it is on, the corners
+that touch the screen edge stay square and the borders on those edges are hidden. Turning it
+off rounds every corner and draws the border on every side. It does not move the bars.
+
+The panel shows the border size and corner rounding the bar is using, including values that
+come from Hyprland. Opening the panel does not save those values as bar overrides.
+
 The panel reads and writes through the commands below, which are also available in a terminal.
 
 ## CLI commands

@@ -3,6 +3,7 @@
 import importlib.machinery
 import importlib.util
 import json
+from pathlib import Path
 import os
 import shutil
 import subprocess
@@ -40,7 +41,18 @@ def isolated_env(tmp):
     os.makedirs(bindir, exist_ok=True)
     mock = os.path.join(bindir, "hyprctl")
     with open(mock, "w", encoding="utf-8") as fh:
-        fh.write("#!/usr/bin/env bash\nexit 0\n")
+        fh.write(
+            "#!/usr/bin/env bash\n"
+            "# Optional live values: HYPR_ROUNDING, HYPR_ROUNDING_POWER, HYPR_BORDER_SIZE.\n"
+            "for arg in \"$@\"; do\n"
+            "  case $arg in\n"
+            "    decoration:rounding) [[ -n ${HYPR_ROUNDING:-} ]] && printf '{\"int\": %s}\\n' \"$HYPR_ROUNDING\" ;;\n"
+            "    decoration:rounding_power) [[ -n ${HYPR_ROUNDING_POWER:-} ]] && printf '{\"float\": %s}\\n' \"$HYPR_ROUNDING_POWER\" ;;\n"
+            "    general:border_size) [[ -n ${HYPR_BORDER_SIZE:-} ]] && printf '{\"int\": %s}\\n' \"$HYPR_BORDER_SIZE\" ;;\n"
+            "  esac\n"
+            "done\n"
+            "exit 0\n"
+        )
     os.chmod(mock, 0o755)
     env["PATH"] = bindir + os.pathsep + env.get("PATH", "")
     env["PYTHONDONTWRITEBYTECODE"] = "1"
@@ -81,6 +93,115 @@ class BarSettings550Tests(unittest.TestCase):
         self.assertNotIn("follow-dragged-window", windows["defaults"])
         menu = self.bar("settings", "--dump")
         self.assertEqual(json.loads(menu), data)
+
+
+    def test_get_reports_effective_hyprland_border_and_rounding(self):
+        config = os.path.join(self.env["XDG_CONFIG_HOME"], "demiarch", "bar.json")
+        self.env["HYPR_ROUNDING"] = "12"
+        self.env["HYPR_ROUNDING_POWER"] = "4"
+        self.env["HYPR_BORDER_SIZE"] = "5"
+        data = json.loads(self.bar("get", "--json"))
+        self.assertEqual(data["rounding"], 12.0)
+        self.assertEqual(data["rounding_power"], 4.0)
+        self.assertEqual(data["border_size"], 5.0)
+        self.assertEqual(json.loads(self.bar("settings", "--dump"))["rounding"], 12.0)
+        self.assertEqual(self.bar("get", "rounding").strip(), "12.0")
+        self.assertFalse(os.path.exists(config), "reading settings must not write bar.json")
+
+        # Another setting change must not persist the resolved Hyprland values as overrides.
+        self.bar("set", "bar_height", "52")
+        with open(config, encoding="utf-8") as fh:
+            saved = json.load(fh)
+        for key in ("rounding", "rounding_power", "border_size",
+                    "rounding_explicit", "rounding_power_explicit", "border_size_explicit"):
+            self.assertNotIn(key, saved)
+        again = json.loads(self.bar("get", "--json"))
+        self.assertEqual(
+            (again["rounding"], again["rounding_power"], again["border_size"]),
+            (12.0, 4.0, 5.0),
+        )
+        self.assertEqual(again["bar_height"], 52)
+
+        # An explicit override still wins over Hyprland.
+        self.bar("set", "rounding", "3")
+        self.assertEqual(self.bar("get", "rounding").strip(), "3.0")
+
+        # Other callers of get keep working.
+        self.assertEqual(self.bar("get", "follow_dragged_window").strip(), "never")
+        follow = subprocess.run(
+            ["bash", os.path.join(HYPR, "windows.sh"), "get", "follow-dragged-window"],
+            env=self.env, capture_output=True, text=True, timeout=30,
+        )
+        self.assertEqual(follow.returncode, 0, follow.stderr)
+        self.assertEqual(follow.stdout.strip(), "never")
+
+    def test_reload_applies_bar_height_including_shrinking(self):
+        import textwrap
+        import types
+
+        bar_py = os.path.join(HYPR, "demiarch-bar.py")
+        bar = load("demiarch_bar_550", "demiarch-bar.py")
+        src = Path(bar_py).read_text(encoding="utf-8")
+        start = src.index("        def _on_reload_signal(self):")
+        end = src.index("        def _on_updates_signal(self):")
+        ns = dict(vars(bar))
+        ns["GLib"] = types.SimpleNamespace(SOURCE_CONTINUE=True)
+        exec(textwrap.dedent(src[start:end]), ns)
+
+        class Win:
+            def __init__(self, height):
+                self.request = height
+                self.size = height
+
+            def set_size_request(self, _w, h):
+                # A lower minimum does not shrink a window that is already taller.
+                self.request = h
+                self.size = max(self.size, h)
+
+            def get_allocated_width(self):
+                return 1280
+
+            def resize(self, _w, h):
+                self.size = max(h, self.request)
+
+            def queue_resize(self):
+                pass
+
+        top, bottom = Win(60), Win(60)
+        app = types.SimpleNamespace()
+        app.cfg = {"bar_height": 60}
+        app.hidden = False
+        app.palette = {}
+        app.windows_by_monitor = types.SimpleNamespace(pairs=lambda: [(top, bottom)])
+        app.hypr = types.SimpleNamespace(workspace_count=1)
+        height = {"value": 36}
+
+        def load_config(resolve_hyprland=False):
+            return {"bar_height": height["value"], "auto_hide": False}
+
+        ns["load_config"] = load_config
+        ns["apply_reduced_effects"] = lambda cfg: cfg
+        ns["load_palette"] = lambda: {}
+        ns["load_workspace_count"] = lambda: 1
+        ns["record_last_action"] = lambda *a, **k: None
+        ns["compute_bar_visibility"] = lambda hidden, cfg: (True, True)
+        for name in (
+            "_apply_css", "_set_bar_window_visible", "_rebuild_workspaces", "_refresh_top_left",
+            "_refresh_pill_margins", "_replan_taskbar_card_widths", "_ensure_anim_timer",
+            "_queue_redraw_all", "_sync_auto_hide_mode",
+        ):
+            setattr(app, name, lambda *a, **k: None)
+        app._on_reload_signal = types.MethodType(ns["_on_reload_signal"], app)
+
+        app._on_reload_signal()
+        self.assertEqual((top.request, top.size), (36, 36))
+        self.assertEqual((bottom.request, bottom.size), (36, 36))
+        self.assertEqual(bar.compute_bar_exclusive_zone(app.cfg), 36)
+
+        height["value"] = 64
+        app._on_reload_signal()
+        self.assertEqual((top.request, top.size), (64, 64))
+        self.assertEqual((bottom.request, bottom.size), (64, 64))
 
     def test_settings_hub_and_profiles(self):
         listing = self.run_cmd("bash", os.path.join(HYPR, "settings.sh"), "list").splitlines()
@@ -134,8 +255,8 @@ def gui_child():
 
     bar.run_script = record
 
-    def pump():
-        end = time.monotonic() + 0.15
+    def pump(seconds=0.15):
+        end = time.monotonic() + seconds
         while True:
             while Gtk.events_pending():
                 Gtk.main_iteration()
@@ -190,6 +311,7 @@ def gui_child():
             if kind == "int":
                 value = int(value)
             control.set_value(value)
+            pump(0.7)
         pump()
         actual = bar.read_settings()[key]
         assert actual == value, (key, value, actual, app.win.status.get_text())
@@ -209,6 +331,14 @@ def gui_child():
     wa.win.show_all()
     pump()
     assert labels(app.win).count("Follow dragged window") == 1
+    assert "Flush edges" in labels(app.win)
+    assert "Align to screen edges" not in labels(app.win)
+    borders = None
+    for card in app.right.get_children():
+        texts = [w.get_text() for w in walk(card) if isinstance(w, Gtk.Label)]
+        if "Borders and corners" in texts:
+            borders = texts
+    assert borders is not None and "Flush edges" in borders, borders
     assert "Follow dragged window" not in labels(wa.win)
     wa.on_reset()
     assert bar.read_settings()["follow_dragged_window"] == "empty"
@@ -232,6 +362,33 @@ def gui_child():
         button.clicked()
         assert [action] in calls
 
+    # Spin buttons debounce: several quick steps write once, after they settle.
+    calls.clear()
+    spin = app.controls["bar_height"]
+    start_h = int(app.state["bar_height"])
+    for step in (1, 2, 3):
+        spin.set_value(start_h + step)
+    pump(0.1)
+    assert not [c for c in calls if c[0] == "set"], calls
+    assert int(spin.get_value()) == start_h + 3
+    pump(0.8)
+    sets = [c for c in calls if c[0] == "set"]
+    assert sets == [["set", "bar_height", str(start_h + 3)]], sets
+    reads = [c for c in calls if c[0] in ("get", "status")]
+    assert len(reads) <= 2, calls
+    assert bar.read_settings()["bar_height"] == start_h + 3
+
+    # Closing the window writes a change that is still waiting.
+    spin.set_value(start_h + 5)
+    pump(0.05)
+    assert bar.read_settings()["bar_height"] == start_h + 3
+    app.win.destroy()
+    pump(0.1)
+    assert bar.read_settings()["bar_height"] == start_h + 5
+
+    app = bar.BarSettings(dg, Gtk)
+    app.win.show_all()
+    pump()
     app.on_reset()
     pump()
     assert not os.path.exists(saved_path)
