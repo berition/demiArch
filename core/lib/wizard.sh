@@ -1684,6 +1684,23 @@ wiz_apps_init() {
     fi
     i=$((i + 1))
   done
+  # Optional local AI assistant (#610). Not a catalog app: stored as a positive opt-in.
+  local model size hint
+  model=$(hardware_assistant_model)
+  size=$(hardware_assistant_size "$model")
+  hint="Private assistant on this computer. Model $model, about $size, downloaded the first time it is opened."
+  WIZ_APPS+=("local-assistant|Local AI assistant|$hint")
+  WIZ_APP_GROUPS+=("Local AI")
+  if (( first )); then
+    if [[ -v DEMIARCH_LOCAL_ASSISTANT ]]; then
+      case ${DEMIARCH_LOCAL_ASSISTANT,,} in
+        yes|on|1|true) WIZ_APPS_TICKED+="$i " ;;
+      esac
+    elif [[ $(hardware_assistant_default_on) == yes ]]; then
+      WIZ_APPS_TICKED+="$i "
+    fi
+  fi
+
 }
 
 # wiz_screen_apps: which apps to install, by category. Space ticks or unticks one; several can
@@ -1716,7 +1733,7 @@ wiz_screen_apps() {
     # Warn when a category that normally has an app is empty. The other categories are optional
     # and start empty, so keeping the defaults does not show a warning.
     empty=()
-    for i in "${!WIZ_APPS[@]}"; do
+    for i in "${!DEMIARCH_APP_CATALOG[@]}"; do
       IFS='|' read -r id cat name source initial desc <<< "${DEMIARCH_APP_CATALOG[i]}"
       [[ $initial == 1 ]] || continue
       any=0
@@ -1749,8 +1766,13 @@ wiz_screen_apps() {
       [[ " $WIZ_APPS_TICKED " == *" $i "* ]] || skip+="$app "
     done
   done
+  WIZ_LOCAL_ASSISTANT=no
   for i in "${!WIZ_APPS[@]}"; do
     id=${WIZ_APPS[i]%%|*}
+    if [[ $id == local-assistant ]]; then
+      [[ " $WIZ_APPS_TICKED " == *" $i "* ]] && WIZ_LOCAL_ASSISTANT=yes
+      continue
+    fi
     if [[ " $(desktop_choice_profile_apps) " != *" $id "* && " $WIZ_APPS_TICKED " == *" $i "* ]]; then
       extra+="$id "
     fi
@@ -1815,6 +1837,11 @@ wiz_summary() {
     else app_s="all default apps"; fi
     printf 'Desktop & apps:  %s (%s)\n' "$desk_s" "$app_s"
     [[ -z ${WIZ_EXTRA_APPS:-} ]] || printf 'Extra apps:      %s\n' "${WIZ_EXTRA_APPS// /, }"
+    if [[ ${WIZ_LOCAL_ASSISTANT:-no} == yes ]]; then
+      printf 'Local AI assistant: on (%s)\n' "$(hardware_assistant_model)"
+    else
+      printf 'Local AI assistant: off\n'
+    fi
   else
     printf 'Desktop:         %s\n' "$desk_s"
   fi
@@ -1917,6 +1944,7 @@ wiz_questions() {
     if [[ $name == apps && $WIZ_PROFILE == none ]]; then
       WIZ_SKIP_APPS=
       WIZ_EXTRA_APPS=
+      WIZ_LOCAL_ASSISTANT=no
       if (( direction > 0 && edit )); then i=$review_index; edit=0
       else i=$(( i + direction )); (( i >= 0 )) || i=0; fi
       continue
@@ -1947,6 +1975,9 @@ wiz_questions() {
   DEMIARCH_PROFILE=$WIZ_PROFILE
   DEMIARCH_SKIP_APPS=$WIZ_SKIP_APPS
   if [[ $WIZ_PROFILE != none ]]; then DEMIARCH_EXTRA_APPS=${WIZ_EXTRA_APPS:-}; fi
+  if [[ $WIZ_PROFILE != none ]]; then DEMIARCH_LOCAL_ASSISTANT=${WIZ_LOCAL_ASSISTANT:-no}
+  else DEMIARCH_LOCAL_ASSISTANT=no
+  fi
   if [[ ${WIZ_LIB32:-yes} == no ]]; then
     DEMIARCH_LIB32_DRIVERS=no
   elif [[ -n ${DEMIARCH_LIB32_DRIVERS:-} && $DEMIARCH_LIB32_DRIVERS == no && ${WIZ_LIB32:-yes} == yes ]]; then
