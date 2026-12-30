@@ -120,6 +120,7 @@ standalone=(
   test-bar-tooltip-stuck-592
   test-bluetooth-pair-618
   test-bluetoothctl-timeout-orphans
+  test-local-assistant-610
   test-updater-status-wording
   test-displays-width-609
   test-displays-placement-609

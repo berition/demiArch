@@ -5,6 +5,8 @@ The Windows key is called Super. Hold it, then tap the other key.
   Super + Space      open the list of programs (Super + R, or the Apps button)
   Super + Ctrl + Space
                      open the Settings Hub
+  Super + Shift + Space
+                     open the local AI assistant (when turned on)
   Alt + Tab          switch to the next window (Alt + Shift + Tab goes back)
   Alt + F4           close the window (Super + Q does the same)
   Super + arrows     move the window in that direction: swap it with the next tiled
