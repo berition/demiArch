@@ -35,17 +35,22 @@ fi
 linked=$(gh pr view "$pr" --json closingIssuesReferences -q '.closingIssuesReferences[].number')
 
 # GitHub usually leaves closingIssuesReferences empty for PRs into a non-default branch,
-# so also read closing keywords from the PR description.
+# so also read closing keywords from the PR title and description.
 body=$(gh pr view "$pr" --json body -q '.body')
-parsed=$(printf '%s\n' "$body" | python3 -c '
+if [[ -v PR_TITLE ]]; then
+  title=$PR_TITLE
+else
+  title=$(gh pr view "$pr" --json title -q '.title')
+fi
+parsed=$(printf '%s' "$body" | PR_TITLE=$title python3 -c '
 import os, re, sys
 
-body = sys.stdin.read()
-tick = chr(96)
-body = re.sub(r"<!--.*?(?:-->|$)", "", body, flags=re.S)
-fence = "(?:" + tick * 3 + "|~~~)"
-body = re.sub(r"(?ms)^[ \t]*" + fence + r".*?(?:^[ \t]*" + fence + r"[^\n]*$|\Z)", "", body)
-body = re.sub(tick + "+[^" + tick + "\n]*" + tick + "+", "", body)
+def clean(text):
+    tick = chr(96)
+    text = re.sub(r"<!--.*?(?:-->|$)", "", text, flags=re.S)
+    fence = "(?:" + tick * 3 + "|~~~)"
+    text = re.sub(r"(?ms)^[ \t]*" + fence + r".*?(?:^[ \t]*" + fence + r"[^\n]*$|\Z)", "", text)
+    return re.sub(tick + "+[^" + tick + "\n]*" + tick + "+", "", text)
 
 repo = os.environ.get("GH_REPO", "")
 refs = [r"#([0-9]+)"]
@@ -59,8 +64,30 @@ pattern = (
     + "|".join(refs)
     + r")(?!\w)"
 )
-for match in re.finditer(pattern, body, re.I):
-    print(next(n for n in match.groups() if n is not None))
+
+def is_statement_start(text, index, title):
+    before = text[:index]
+    line = re.split(r"[\r\n]", before)[-1]
+    if re.fullmatch(r"[ \t]*(?:(?:[-*+]|[0-9]+\.)[ \t]+)?", line):
+        return True
+    if re.search(r"[.!?][ \t]+$", before):
+        return True
+    return title and before.endswith("(")
+
+def negated(text, index):
+    previous = text[:index].lower().replace(chr(8217), chr(39))
+    words = [w.strip(".,!?:;()[]") for w in previous.split()[-3:]]
+    negatives = {"not", "never"}
+    negatives.update(w + chr(39) + "t" for w in ("doesn", "don", "won"))
+    if any(w in negatives for w in words):
+        return True
+    return "no longer" in " ".join(words)
+
+for text, title in ((os.environ.get("PR_TITLE", ""), True), (sys.stdin.read(), False)):
+    text = clean(text)
+    for match in re.finditer(pattern, text, re.I):
+        if is_statement_start(text, match.start(), title) and not negated(text, match.start()):
+            print(next(n for n in match.groups() if n is not None))
 ')
 
 issues=()

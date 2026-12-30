@@ -13,6 +13,8 @@ ship and the tests honest:
 - Please do not add personal hostnames, home paths, emails, or other
   machine-identifying details.
 - Pull requests merged into staging with "Closes #N" close their issues automatically.
+  Start the description line, sentence or list item with the closing keyword,
+  or put it at the start of the title or right after an opening parenthesis in the title.
   Use `Part of #N` to leave an issue open. To preview
   what would close:
 
