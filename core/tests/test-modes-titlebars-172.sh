@@ -10,7 +10,6 @@ here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/.." && pwd)
 common=$repo/desktops/shared/hypr/mode-common.lua
 titlebars_sh=$repo/desktops/shared/hypr/titlebars.sh
-settings_sh=$repo/desktops/shared/hypr/settings.sh
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -230,10 +229,13 @@ profiles_link_titlebars() {
 }
 check "titlebars.sh is linked in both floating and tiling profiles" profiles_link_titlebars
 
+# The standalone Title bars entry in the Settings Hub was replaced by the Windows page (#274),
+# which settings.sh launches from its registry entry; Title bars is one of that page's settings.
 settings_wires_titlebars() {
-  grep -q "titlebars.sh" "$settings_sh"
+  grep -qx "X-demiArch-Action=windows.sh" "$repo/desktops/shared/settings-apps/demiarch-windows.desktop" \
+    && grep -q '"Title bars"' "$repo/desktops/shared/hypr/windows-settings.py"
 }
-check "settings.sh anchors titlebars.sh and sets rofi handoff marker" settings_wires_titlebars
+check "Settings Hub reaches Title bars through the Windows page" settings_wires_titlebars
 
 # ── 4. Fresh-install default Floating mode without overwriting existing Tiling user ─────
 fresh_defaults_floating() {

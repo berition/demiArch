@@ -9,7 +9,7 @@
 # from detected hardware and is not part of the repo.
 #
 #   floating  Windows-style: floating windows, Alt+Tab, a taskbar along the bottom (default)
-#   tiling    PSY's keyboard-driven tiling Hyprland, with a top bar Super+Shift+B hides
+#   tiling    Keyboard-driven tiling Hyprland, with a top bar Super+Shift+B hides
 #   none      no desktop at all (handled by the installer; there is no folder)
 #
 # "native", the name of the old tiling profile, still works and means tiling.
@@ -1339,7 +1339,7 @@ desktop_gtk_dark_settings() {
 
 # ────────────────────────────────────────────────────────────────────────── hyprland plugins ──
 # desktop_plugins_setup: what the hyprland-plugins module runs once the build tools are in.
-# demiArch builds PSY's plugins itself (desktops/shared/hypr/plugins.sh, from the commits listed in
+# demiArch builds the plugins itself (desktops/shared/hypr/plugins.sh, from the commits listed in
 # desktops/shared/hypr/plugins.manifest) as the account, against the headers of the hyprland package,
 # into ~/.local/share/demiarch/plugins. No hyprpm, no root, no sudo, so no password:
 #   - demiarch update / converge / rebuild builds the ones that are missing or stale (a plugin is

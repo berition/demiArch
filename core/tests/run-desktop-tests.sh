@@ -902,7 +902,7 @@ wallpaper_colors() {
     && [[ -x $repo/desktops/shared/hypr/wallpaper.sh ]]
 }
 
-# PSY's plugins on both desktops, hyprbars too (off in Tiling mode), and every plugin setting is
+# Plugins on both desktops, hyprbars too (off in Tiling mode), and every plugin setting is
 # guarded so a machine without them still loads its config.
 plugins_ok() {
   local name script=$repo/desktops/shared/hypr/plugins.sh lua=$repo/desktops/shared/hypr/plugins.lua
@@ -1410,7 +1410,7 @@ check "the Grok Bot updater validates the feed, builds as the user and installs 
 check "a Grok Bot problem is only a warning" grok_bot_failure_is_soft
 check "a hand-copied update-grok-bot is replaced by the demiArch one" grok_bot_adopts_old_updater
 check "matugen colors both desktops from the wallpaper, the default one, or the screen" wallpaper_colors
-check "both desktops get PSY's plugins, floating adds title bars, all guarded" plugins_ok
+check "both desktops get the plugins, floating adds title bars, all guarded" plugins_ok
 
 # #119: windows whose apps draw their own title bar get no second one from hyprbars. The patched
 # hyprbars hides its bar on them (hide_on_csd), turned on in Floating, where the bars are on.
@@ -1980,7 +1980,7 @@ check "network manager: native GTK3 app, nmcli backend, Waybar + Settings Hub wi
 check "bar panels: Network, Sound and Bluetooth corner panels, GTK3 apps, hub + bar wiring (mocked)" \
   bash "$repo/tests/test-bar-panels.sh"
 
-# fastfetch: PSY's Dec 12 config with the dA logo, psy-gradient, bash and nushell integration,
+# fastfetch: the Dec 12 config with the dA logo, psy-gradient, bash and nushell integration,
 # and the matugen _base.conf palette.
 check "fastfetch: dA logo config, psy-gradient fallbacks, bash/nushell banner, profiles and matugen _base.conf" \
   bash "$repo/tests/test-fastfetch.sh"
