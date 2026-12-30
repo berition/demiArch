@@ -205,6 +205,11 @@ restore_floating_geometry() {
     input as $clients
     | $clients[]
     | select(.mapped != false and .floating == true and ((.fullscreen // 0) == 0))
+    # Games stayed floating, so keep whatever size and position they have now (#601).
+    | select(
+        ((([(.tags // [])[] | sub("\\*$"; "")] | index("game")) != null)
+         or ((.class // "") | test("^(steam_app_.*|gamescope|steam_proton|Minecraft.*|minecraft-launcher)$")))
+        | not)
     | select(((.workspace.name // "") | startswith("special")) | not)
     | .address as $a
     | select(($a | type) == "string" and ($saved | has($a)))

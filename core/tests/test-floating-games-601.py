@@ -309,6 +309,9 @@ class FloatingGamesTest(unittest.TestCase):
             client("0x5", "gamescope", False, [], 1600),
             client("0x6", "editor", False, ["demiarch-minimized"], 0),
             client("0x7", "native", True, ["gamemode"], 0),
+            client("0x8", "steam_proton", True, [], 100),
+            client("0x9", "content-game", True, ["game*"], 200),
+            client("0xa", "winegame2.exe", True, ["game"], 300),
         ]), encoding="utf-8")
         mock = bindir / "hyprctl"
         mock.write_text(
@@ -335,6 +338,16 @@ elif args and args[0] == "dispatch":
                     c["floating"] = True
                 elif 'action = "unset"' in d:
                     c["floating"] = False
+    if m and ("window.resize(" in d or "window.move(" in d):
+        for c in clients:
+            if c["address"] == m.group(1):
+                x = re.search(r"x = (-?\d+)", d)
+                y = re.search(r"y = (-?\d+)", d)
+                if x and y:
+                    key = "size" if "window.resize(" in d else "at"
+                    c[key] = [int(x.group(1)), int(y.group(1))]
+    with open(path + ".log", "a") as f:
+        f.write(d + "\n")
         with open(path, "w") as f:
             json.dump(clients, f)
 ''',
@@ -364,7 +377,30 @@ elif args and args[0] == "dispatch":
             self.assertFalse(tiled[address]["floating"], address)
         self.assertEqual(tiled["0x1"]["size"], [800, 600])
 
+        # The user moves and resizes floating games while in Tiling mode.
+        changed = json.loads(clients.read_text(encoding="utf-8"))
+        geometry_games = ("0x1", "0x8", "0x9", "0xa")
+        for c in changed:
+            if c["address"] in geometry_games:
+                c["at"], c["size"] = [310, 220], [1024, 768]
+        clients.write_text(json.dumps(changed), encoding="utf-8")
+        saved = json.loads((run / "demiarch" / "floating-geometry.json").read_text(encoding="utf-8"))
+        for address in geometry_games:
+            self.assertIn(address, saved)
+        Path(str(clients) + ".log").write_text("", encoding="utf-8")
+
         floating = switch("floating")
+        log = Path(str(clients) + ".log").read_text(encoding="utf-8").splitlines()
+        for address in geometry_games:
+            self.assertEqual(floating[address]["at"], [310, 220], address)
+            self.assertEqual(floating[address]["size"], [1024, 768], address)
+            self.assertFalse(any(
+                ("window.resize(" in line or "window.move(" in line)
+                and line.endswith('window = "address:' + address + '" })')
+                for line in log), address)
+        self.assertEqual(floating["0x3"]["at"], [0, 40])
+        self.assertEqual(floating["0x3"]["size"], [800, 600])
+        self.assertTrue(any('window.move(' in line and 'address:0x3"' in line for line in log))
         for address in ("0x1", "0x2", "0x3", "0x4", "0x5", "0x7"):
             self.assertTrue(floating[address]["floating"], address)
 
@@ -373,6 +409,36 @@ elif args and args[0] == "dispatch":
             self.assertTrue(tiled[address]["floating"], address)
         for address in ("0x3", "0x4", "0x7"):
             self.assertFalse(tiled[address]["floating"], address)
+
+
+    def test_window_placement_skips_dynamic_game_tags_and_steam_proton(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("windowpos_601", HYPR / "windowpos.py")
+        wp = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(wp)
+
+        def window(cls, tags):
+            return {"address": "0x1", "class": cls, "title": "Window", "tags": tags,
+                    "mapped": True, "floating": True, "at": [100, 100], "size": [800, 600],
+                    "workspace": {"id": 1, "name": "1"}}
+
+        for cls, tags in (
+            ("steam_proton", []),
+            ("native-game", ["game*"]),
+            ("winegame.exe", ["game"]),
+            ("dialog-app", ["dialog*"]),
+            ("menu-app", ["no-place*"]),
+        ):
+            with self.subTest(cls=cls, tags=tags):
+                self.assertTrue(wp.never_placed(window(cls, tags)))
+        for cls, tags in (
+            ("steam", []),
+            ("notepad++.exe", []),
+            ("native", ["gamemode*"]),
+            ("native", None),
+        ):
+            with self.subTest(cls=cls, tags=tags):
+                self.assertFalse(wp.never_placed(window(cls, tags)))
 
 
 if __name__ == "__main__":
