@@ -748,6 +748,13 @@ pump()
 print("part5 ok")
 '''
 
+def card_layout_keys():
+    """The layout option keys the Windows panel's tiling layout card edits (tiling-layout.py)."""
+    import re
+    with open(os.path.join(HYPR, "tiling-layout.py"), encoding="utf-8") as fh:
+        return re.findall(r'opt\("([^"]+)"', fh.read())
+
+
 class Part5DistributionTests(unittest.TestCase):
     """Part 5 of 7 for #661: every Hyprland schema option lands on exactly one page, or is
     hidden as a duplicate of a panel control, and every Advanced entry names a real key or row."""
@@ -783,7 +790,8 @@ class Part5DistributionTests(unittest.TestCase):
             "animations:enabled", "decoration:wobble:enabled",
             "input:sensitivity", "input:accel_profile", "input:touchpad:scroll_factor",
             "input:touchpad:natural_scroll", "input:touchpad:tap-to-click",
-            "input:numlock_by_default", "render:cm_auto_hdr"})
+            "input:numlock_by_default", "render:cm_auto_hdr",
+        } | set(card_layout_keys()))
         keys = {opt["key"] for opt in options}
         self.assertTrue(duplicates <= keys)
         self.assertEqual(set(shown), keys - duplicates)
@@ -791,10 +799,21 @@ class Part5DistributionTests(unittest.TestCase):
         for key in duplicates:
             self.assertNotIn(key, shown)
 
+    def test_layout_duplicates_are_exactly_the_tiling_card_options(self):
+        card = card_layout_keys()
+        self.assertEqual(len(card), 34)
+        hidden = {k for k in self.mod.DUPLICATE_HYPRLAND_KEYS
+                  if k.split(":")[0] in ("layout", "dwindle", "master", "scrolling")}
+        self.assertEqual(hidden, set(card))
+        self.assertNotIn("general:layout", self.mod.DUPLICATE_HYPRLAND_KEYS)
+
     def test_duplicates_are_edited_by_a_panel(self):
         with open(os.path.join(HYPR, "common-settings.py"), encoding="utf-8") as fh:
             common = fh.read()
+        card = set(card_layout_keys())
         for key in self.mod.DUPLICATE_HYPRLAND_KEYS:
+            if key in card:
+                continue  # edited by the tiling layout card, checked separately
             self.assertIn('"' + key + '"', common, key)
 
     def test_advanced_entries_refer_to_real_keys_or_rows(self):

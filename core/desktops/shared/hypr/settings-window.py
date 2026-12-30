@@ -445,6 +445,20 @@ DUPLICATE_HYPRLAND_KEYS = frozenset({
     "input:touchpad:natural_scroll", "input:touchpad:tap-to-click", "input:numlock_by_default",
     # Displays: automatic HDR
     "render:cm_auto_hdr",
+    # Windows: layout options edited by the tiling layout card (tiling-layout.py).
+    # general:layout stays: the card saves the layout choice as "layout" in its own file.
+    "layout:single_window_aspect_ratio", "layout:single_window_aspect_ratio_tolerance", "dwindle:force_split",
+    "dwindle:preserve_split", "dwindle:smart_split", "dwindle:smart_resizing",
+    "dwindle:permanent_direction_override", "dwindle:split_width_multiplier", "dwindle:use_active_for_splits",
+    "dwindle:default_split_ratio", "dwindle:split_bias", "dwindle:precise_mouse_move",
+    "master:allow_small_split", "master:mfact", "master:new_status",
+    "master:new_on_top", "master:new_on_active", "master:orientation",
+    "master:slave_count_for_center_master", "master:center_master_fallback", "master:center_ignores_reserved",
+    "master:smart_resizing", "master:drop_at_cursor", "master:always_keep_position",
+    "master:focus_master_on_close", "scrolling:fullscreen_on_one_column", "scrolling:column_width",
+    "scrolling:focus_fit_method", "scrolling:follow_focus", "scrolling:follow_min_visible",
+    "scrolling:explicit_column_widths", "scrolling:direction", "scrolling:wrap_focus",
+    "scrolling:wrap_swapcol",
 })
 
 # Cursor rows of the Hyprland window that are not schema options: the demiarch-cursor plugin
