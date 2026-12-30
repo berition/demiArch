@@ -42,6 +42,12 @@ bar_panel_closed_file() {
   printf '%s/demiarch-bar-panel.closed.%s' "$rt" "$(id -u)"
 }
 
+bar_panel_lockfile() {
+  local rt
+  rt=$(_demiarch_runtime_dir) || return 1
+  printf '%s/demiarch-bar-panel.%s.lock' "$rt" "$(id -u)"
+}
+
 _bar_panel_debug_log() {
   local rt
   rt=$(_demiarch_runtime_dir 2>/dev/null) || return 0
@@ -71,41 +77,56 @@ _bar_panel_closed_just_now() {
   return 1
 }
 
-# bar_panel_toggle APP: if APP is already the open bar panel, close it and exit 0.
-# If another bar panel is open, close that one and return so APP can start.
+# bar_panel_toggle APP: atomically claim or toggle the bar panel pidfile under flock.
+# If APP is already claimed/open, signal it, wait briefly, clear the pidfile, and exit 0.
+# If another bar panel is claimed/open, signal it and claim the pidfile for APP ($$)
+# before returning so exec'd Python keeps the same PID and a rapid second click cancels it.
 bar_panel_toggle() {
-  local app=$1 file stored_app stored_pid
+  local app=$1 file lockfile stored_app stored_pid tmp
   file=$(bar_panel_pidfile) || return 1
-  if [[ ! -f $file ]]; then
+  lockfile=$(bar_panel_lockfile) || return 1
+  exec 9>"$lockfile"
+  if command -v flock >/dev/null 2>&1; then
+    flock -x 9
+  fi
+  if [[ -f $file ]]; then
+    read -r stored_app stored_pid < "$file" || true
+    if [[ $stored_pid =~ ^[0-9]+$ ]] && kill -0 "$stored_pid" 2>/dev/null; then
+      kill "$stored_pid" 2>/dev/null || true
+      local _
+      for _ in 1 2 3 4 5 6 7 8 9 10; do
+        kill -0 "$stored_pid" 2>/dev/null || break
+        sleep 0.05
+      done
+      rm -f "$file"
+      if [[ $stored_app == "$app" ]]; then
+        _bar_panel_debug_log "toggle app=$app stored_app=$stored_app stored_pid=$stored_pid alive=1 action=kill_and_toggle_exit"
+        exec 9>&-
+        exit 0
+      fi
+      _bar_panel_debug_log "toggle app=$app stored_app=$stored_app stored_pid=$stored_pid alive=1 action=kill_and_switch_open"
+    else
+      rm -f "$file"
+      if _bar_panel_closed_just_now "$app"; then
+        _bar_panel_debug_log "toggle app=$app stored_app=${stored_app:-} stored_pid=${stored_pid:-} alive=0 closed_just_now=1 action=toggle_exit"
+        exec 9>&-
+        exit 0
+      fi
+      _bar_panel_debug_log "toggle app=$app stored_app=${stored_app:-} stored_pid=${stored_pid:-} alive=0 closed_just_now=0 action=stale_open"
+    fi
+  else
     if _bar_panel_closed_just_now "$app"; then
       _bar_panel_debug_log "toggle app=$app pidfile=missing closed_just_now=1 action=toggle_exit"
+      exec 9>&-
       exit 0
     fi
     _bar_panel_debug_log "toggle app=$app pidfile=missing closed_just_now=0 action=open"
-    return 0
   fi
-  read -r stored_app stored_pid < "$file" || true
-  if [[ ! $stored_pid =~ ^[0-9]+$ ]] || ! kill -0 "$stored_pid" 2>/dev/null; then
-    rm -f "$file"
-    if _bar_panel_closed_just_now "$app"; then
-      _bar_panel_debug_log "toggle app=$app stored_app=${stored_app:-} stored_pid=${stored_pid:-} alive=0 closed_just_now=1 action=toggle_exit"
-      exit 0
-    fi
-    _bar_panel_debug_log "toggle app=$app stored_app=${stored_app:-} stored_pid=${stored_pid:-} alive=0 closed_just_now=0 action=stale_open"
-    return 0
-  fi
-  kill "$stored_pid" 2>/dev/null || true
-  local _
-  for _ in 1 2 3 4 5 6 7 8 9 10; do
-    kill -0 "$stored_pid" 2>/dev/null || break
-    sleep 0.05
-  done
-  rm -f "$file"
-  if [[ $stored_app == "$app" ]]; then
-    _bar_panel_debug_log "toggle app=$app stored_app=$stored_app stored_pid=$stored_pid alive=1 action=kill_and_toggle_exit"
-    exit 0
-  fi
-  _bar_panel_debug_log "toggle app=$app stored_app=$stored_app stored_pid=$stored_pid alive=1 action=kill_and_switch_open"
+  tmp="$file.tmp.$$"
+  printf '%s %s\n' "$app" "$$" > "$tmp"
+  mv -f "$tmp" "$file"
+  export DEMIARCH_BAR_PANEL_CLAIMED=1
+  exec 9>&-
   return 0
 }
 
