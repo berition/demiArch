@@ -125,6 +125,7 @@ standalone=(
   test-bluetoothctl-timeout-orphans
   test-local-assistant-610
   test-local-assistant-tools-610
+  test-local-assistant-bugreport-610
   test-updater-status-wording
   test-displays-width-609
   test-displays-placement-609

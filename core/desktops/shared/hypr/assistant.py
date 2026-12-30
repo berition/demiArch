@@ -621,9 +621,11 @@ class ChatWindow:
         self.cards = []
 
         self.win.add_header_button("New chat", lambda *_: self.new_chat())
-        report = self.win.add_header_button("Report a bug", lambda *_: None)
-        report.set_sensitive(False)
-        report.set_tooltip_text("Bug reports are not available in this version yet.")
+        self.bugreport_core = CORE
+        self.bugreport_dialog = None
+        self.report_button = self.win.add_header_button("Report a bug", lambda *_: self.open_bugreport())
+        self.report_button.set_sensitive(True)
+        self.report_button.set_tooltip_text("Create a redacted bug report to review. Works without the model.")
 
         self.notice = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         self.notice_text = self.label("")
@@ -1070,10 +1072,38 @@ class ChatWindow:
             child.destroy()
         self.entry.set_text("")
 
+    def bugreport_operation(self):
+        return Operation()
+
+    @staticmethod
+    def bugreport_chat(port, model, messages, operation, receive):
+        chat(port, model, messages, operation, receive)
+
+    def open_bugreport(self):
+        if self.closed:
+            return None
+        if self.bugreport_dialog is not None and not self.bugreport_dialog.closed:
+            self.bugreport_dialog.win.present()
+            return self.bugreport_dialog
+        from gi.repository import Gdk
+
+        def load(name, filename):
+            spec = importlib.util.spec_from_file_location(name, HERE / filename)
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            return module
+
+        module = load("demiarch_assistant_bugreport", "assistant_bugreport.py")
+        ui = load("demiarch_assistant_bugreport_ui", "assistant_bugreport_ui.py")
+        self.bugreport_dialog = ui.BugReportDialog(self, module, self.Gtk, self.GLib, Gdk)
+        return self.bugreport_dialog
+
     def close(self):
         if self.closed:
             return
         self.closed = True
+        if self.bugreport_dialog is not None:
+            self.bugreport_dialog.close()
         self.tools.close()
         self.stop()
         self.history.clear()
