@@ -54,7 +54,12 @@ if [[ $* == *releases/latest* ]]; then
   printf "{\"tag_name\": \"v9.9.9\", \"prerelease\": false}\n"
   exit 0
 fi
-exec /usr/bin/curl "$@"'
+if [[ ${*: -1} == file://* ]]; then
+  exec /usr/bin/curl "$@" --proto =file --proto-redir =file
+fi
+echo "curl $*" >> "$FAKE/../unexpected-curl"
+echo "unexpected curl request in offline test: $*" >&2
+exit 22'
 stub matugen 'echo "matugen $*" >> "$FAKE/calls"'
 stub id '[[ $1 == -gn ]] && { echo users; exit 0; }; exec /usr/bin/id "$@"'
 
@@ -113,6 +118,9 @@ make_remote() {
   git -C "$remote" -c user.name=t -c user.email=t@t commit -qm "release 9.9.9"
   git -C "$remote" -c user.name=t -c user.email=t@t tag -a v9.9.9 -m v9.9.9
   git -C "$remote" archive --prefix=Demiarch-test/ -o "$work/remote.tar.gz" HEAD
+  mkdir -p "$remote/releases/download/v9.9.9"
+  printf '%s  Demiarch-9.9.9.tar.gz\n' "$(sha256sum "$work/remote.tar.gz" | cut -d' ' -f1)" \
+    > "$remote/releases/download/v9.9.9/Demiarch-9.9.9.tar.gz.sha256"
 }
 update() {
   DEMIARCH_REPO_URL=$remote DEMIARCH_UPDATE_TARBALL_URL=file://$work/remote.tar.gz \
@@ -261,6 +269,7 @@ update_only_normal() {
     cat "$FAKE/out"; return 1; }
   [[ $(hooks_ran) == '50-beta dry=' ]] || { cat "$FAKE/hooks"; cat "$FAKE/out"; return 1; }
   out_has 'Modules: only 50-beta.sh' || return 1
+  out_has 'checksum verified' || { cat "$FAKE/out"; return 1; }
   # The system upgrade still ran, and the installed version is recorded as usual.
   grep -q '^pacman -Suu' "$FAKE/calls" && [[ $(state_of DEMIARCH_VERSION) == 9.9.9 ]] \
     && [[ -z $(state_of DEMIARCH_CONVERGED) ]]
@@ -302,6 +311,11 @@ update_bad_name_stops_early() {
 }
 check "update with an unknown module: stops before the upgrade and the rebuild" \
   update_bad_name_stops_early
+
+if [[ -e $work/unexpected-curl ]]; then
+  cat "$work/unexpected-curl"
+  check "no unexpected network requests" false
+fi
 
 echo "$passed passed, $failed failed"
 (( failed == 0 ))

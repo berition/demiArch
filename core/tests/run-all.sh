@@ -93,6 +93,33 @@ standalone=(
   test-cursor-packs-519
   test-test-runners
   test-update-confirm-207
+  test-auto-update-no-home-619
+  test-bar-restart-signal-race
+  test-converge-lts-351
+  test-converge-select-352
+  test-defer-notifications-358
+  test-ghostty-titlebar-591
+  test-home-symlink-update-boundary-382
+  test-install-speedups-357
+  test-magic-lamp-workspace-564
+  test-munitus-hardening-383
+  test-munitus-integrity-381
+  test-vm-3d-accel-374
+  test-bar-snapshot-race-564
+  test-bar-tooltip-border-582
+  test-bar-tooltip-stuck-592
+  test-bluetooth-pair-618
+  test-displays-width-609
+  test-gtk-scroll-preserve-549
+  test-gtk-sigterm-shutdown-561
+  test-magic-lamp-315
+  test-matugen-md3-roles-576
+  test-pointer-cursor-533
+  test-python-undefined-names-575
+  test-reduced-effects-vaapi-531
+  test-settings-windows-326
+  test-wallpaper-574
+  test-wallpaper-611
 )
 
 usage() {
