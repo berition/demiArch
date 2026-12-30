@@ -15,8 +15,17 @@
 #   demiarch apps unmanage APP [--dry-run] release APP from demiArch management without
 #                                          uninstalling it; converge leaves it alone
 #   demiarch apps last [--json]            the last change the Apps manager made
-#   demiarch apps --dry-run ...            with install, manage or unmanage: print the plan
-#                                          and change nothing
+#   demiarch apps sync APP [--dry-run] [--yes]
+#                                          replace APP's config with the one bundled in this
+#                                          release (Neovim: ~/.config/nvim, btop:
+#                                          ~/.config/btop/btop.conf). The current config is
+#                                          backed up first, to a new timestamped folder under
+#                                          ~/.local/state/demiarch/backups/, and its location
+#                                          is printed. Without --yes it asks first, and
+#                                          refuses when there is no terminal to ask on.
+#   demiarch apps --dry-run ...            with install, manage, unmanage or sync: print the
+#                                          plan and change nothing. For sync it lists what
+#                                          would be backed up and replaced.
 #
 # APP is one of: brave-origin grok-bot nautilus btop nvim spotify vesktop steam
 # (brave, files, neovim, discord and grok are accepted as other names).
@@ -173,8 +182,9 @@ show_status() {
       managed=false; app_is_managed "$app" && managed=true
       (( first )) || printf ','
       first=0
-      printf '{"id":"%s","name":"%s","package":"%s","state":"%s","state_label":"%s","managed":%s}' \
-        "$app" "$(json_escape "$(app_title "$app")")" "$(app_package "$app")" "$state" "$(state_label "$state")" "$managed"
+      bundled=false; if [[ -n $(bundled_config_source "$app") ]]; then bundled=true; fi
+      printf '{"id":"%s","name":"%s","package":"%s","state":"%s","state_label":"%s","managed":%s,"bundled_config":%s}' \
+        "$app" "$(json_escape "$(app_title "$app")")" "$(app_package "$app")" "$state" "$(state_label "$state")" "$managed" "$bundled"
     done
     printf '],"unmanaged":"%s","managed_from":"%s","local_conf":"%s","last":"%s"}\n' \
       "$skipped" "$(managed_source)" "$(json_escape "$(local_conf)")" "$(json_escape "$(last_action)")"
@@ -367,13 +377,184 @@ do_unmanage() {
   ok "$(app_title "$app") is user managed now and stays installed; demiArch leaves it alone"
 }
 
+# ─────────────────────────────────────────────────────────────────────── bundled configs ──
+# Some apps get a bundled config once, the first time demiArch sets them up, and it is the
+# person's own from then on: converge never replaces it. "demiarch apps sync APP" brings it up
+# to the config bundled in this release, on request only (#594). Before the current config is
+# replaced it is copied to a new timestamped folder under ~/.local/state/demiarch/backups/,
+# which is never reused, so an earlier backup is never overwritten.
+
+# bundled_config_source APP / bundled_config_dest APP HOME: the bundled config and where the
+# account keeps its copy, or nothing when APP has no bundled config.
+bundled_config_source() {
+  case $1 in
+    nvim) printf '%s' "$DEMIARCH_ROOT/packages/nvim/config" ;;
+    btop) printf '%s' "$DEMIARCH_ROOT/desktops/shared/btop/btop.conf" ;;
+  esac
+}
+bundled_config_dest() {
+  case $1 in
+    nvim) printf '%s' "$2/.config/nvim" ;;
+    btop) printf '%s' "$2/.config/btop/btop.conf" ;;
+  esac
+}
+
+# sync_signature PATH: the kind and content of PATH (a file, a folder tree or a symlink),
+# ignoring owners and modes, so two copies can be compared.
+sync_signature() {
+  local root=$1 p
+  if [[ -L $root ]]; then printf 'L %s\n' "$(readlink "$root")"; return 0; fi
+  if [[ -f $root ]]; then printf 'F %s\n' "$(sha256sum < "$root")"; return 0; fi
+  [[ -d $root ]] || { printf 'O\n'; return 0; }
+  (
+    cd "$root" || exit 1
+    find . -mindepth 1 -print0 | LC_ALL=C sort -z | while IFS= read -r -d '' p; do
+      if [[ -L $p ]]; then printf 'L %s %s\n' "$p" "$(readlink "$p")"
+      elif [[ -d $p ]]; then printf 'D %s\n' "$p"
+      elif [[ -f $p ]]; then printf 'F %s %s\n' "$p" "$(sha256sum < "$p")"
+      else printf 'O %s\n' "$p"
+      fi
+    done
+  )
+}
+
+# sync_backup_dir HOME: a backup folder under HOME that does not exist yet: the current
+# time, with -1, -2 ... added when that name is taken.
+sync_backup_dir() {
+  local root=$1/.local/state/demiarch/backups stamp candidate n=0
+  stamp=$(date +%Y%m%d-%H%M%S)
+  candidate=$root/$stamp
+  while [[ -e $candidate || -L $candidate ]]; do
+    n=$(( n + 1 ))
+    candidate=$root/$stamp-$n
+  done
+  printf '%s' "$candidate"
+}
+
+sync_chown() {
+  local user
+  [[ $EUID -eq 0 ]] || return 0
+  user=$(config_user)
+  chown -hR "$user:$(id -gn "$user")" "$@"
+}
+
+do_sync() {
+  local app state home src dst title backup bdest answer stage old rel
+  app=$(need_app "${1:-}")
+  title=$(app_title "$app")
+  src=$(bundled_config_source "$app")
+  if [[ -z $src ]]; then
+    warn "$title has no bundled config to sync"; return 1
+  fi
+  [[ -e $src ]] || { warn "the bundled $title config is missing from this release ($src)"; return 1; }
+  state=$(app_state "$app")
+  if [[ $state == not-installed ]]; then
+    warn "$title is not installed; use: demiarch apps install $app"; return 1
+  fi
+  home=$(config_home)
+  dst=$(bundled_config_dest "$app" "$home")
+  rel=${dst#"$home"/}
+
+  if [[ ! -e $dst && ! -L $dst ]]; then
+    if (( DRY )); then
+      echo "nothing to back up: there is no $dst"
+      echo "would copy the bundled $title config to $dst"
+      return 0
+    fi
+    ensure_user_dir "${dst%/*}"
+    user_home_guard "${dst%/*}"
+    user_home_as_account "$dst" cp -a "$src" "$dst"
+    [[ -d $dst && ! -L $dst ]] && user_home_as_account "$dst" chmod -R u+w "$dst"
+    sync_chown "$dst"
+    record_last "sync $app: copied the bundled config"
+    ok "copied the bundled $title config to $dst"
+    return 0
+  fi
+
+  if [[ $(sync_signature "$dst") == "$(sync_signature "$src")" ]]; then
+    echo "the $title config $dst already matches the one bundled in this release; nothing to do"
+    return 0
+  fi
+
+  backup=$(sync_backup_dir "$home")
+  bdest=$backup/$rel
+  if (( DRY )); then
+    echo "would back up $dst to $bdest"
+    echo "would replace $dst with the bundled $title config"
+    return 0
+  fi
+
+  if (( ! YES )); then
+    if [[ -t 0 ]]; then
+      printf 'Replace %s with the bundled %s config? It is backed up to %s first. [y/N] ' "$dst" "$title" "$bdest"
+      read -r answer || answer=
+      case ${answer,,} in
+        y|yes) ;;
+        *) echo "cancelled; $dst was not changed"; return 0 ;;
+      esac
+    else
+      warn "replacing $dst needs confirmation; pass --yes, or use --dry-run to see the plan"
+      return 1
+    fi
+  fi
+
+  lock_changes
+  # Claim the backup folder by creating it, and pick the next free name if it was taken
+  # between planning and now, so no earlier backup is ever written into.
+  ensure_user_dir "${backup%/*}"
+  while ! user_home_as_account "$backup" mkdir -m 700 "$backup" 2>/dev/null; do
+    [[ -e $backup || -L $backup ]] || { warn "could not create the backup folder $backup"; return 1; }
+    backup=$(sync_backup_dir "$home")
+    bdest=$backup/$rel
+  done
+  ensure_user_dir "${bdest%/*}"
+  user_home_guard "$dst" parents
+  if ! user_home_as_account "$dst" cp -a "$dst" "$bdest"; then
+    warn "could not back up $dst, so it was not replaced"
+    return 1
+  fi
+  sync_chown "$backup"
+
+  # Stage the bundled copy beside the current one, swap them, and drop the old one only
+  # after the new one is in place. The backup keeps the old one either way.
+  stage=$dst.demiarch-sync-new
+  old=$dst.demiarch-sync-old
+  if [[ -e $stage || -L $stage || -e $old || -L $old ]]; then
+    warn "$stage or $old is left over from an earlier sync; move it away and try again. $dst was not replaced (its backup is $bdest)"
+    return 1
+  fi
+  if ! user_home_as_account "$dst" cp -a "$src" "$stage"; then
+    user_home_as_account "$dst" rm -rf -- "$stage"
+    warn "could not stage the bundled $title config; $dst was not replaced (its backup is $bdest)"
+    return 1
+  fi
+  [[ -d $stage && ! -L $stage ]] && user_home_as_account "$stage" chmod -R u+w "$stage"
+  if ! user_home_as_account "$dst" mv -- "$dst" "$old"; then
+    user_home_as_account "$dst" rm -rf -- "$stage"
+    warn "could not move $dst aside; it was not replaced (its backup is $bdest)"
+    return 1
+  fi
+  if ! user_home_as_account "$dst" mv -- "$stage" "$dst"; then
+    user_home_as_account "$dst" mv -- "$old" "$dst" || true
+    user_home_as_account "$dst" rm -rf -- "$stage"
+    warn "could not put the bundled $title config at $dst; the previous config was put back (its backup is $bdest)"
+    return 1
+  fi
+  user_home_as_account "$old" rm -rf -- "$old"
+  sync_chown "$dst"
+  record_last "sync $app: replaced the config, backup in $bdest"
+  ok "replaced $dst with the bundled $title config; the previous config is backed up in $bdest"
+}
+
 JSON=0
 DRY=0
+YES=0
 declare -a rest=()
 for arg in "$@"; do
   case $arg in
     --json) JSON=1 ;;
     --dry-run) DRY=1 ;;
+    --yes|-y) YES=1 ;;
     *) rest+=("$arg") ;;
   esac
 done
@@ -385,6 +566,7 @@ case ${1:-status} in
   install)     do_install "${2:-}" ;;
   manage|enable) do_manage "${2:-}" ;;
   unmanage|disable|release) do_unmanage "${2:-}" ;;
+  sync|update) do_sync "${2:-}" ;;
   -h|--help|help) usage ;;
   *) warn "unknown command $1"; usage >&2; exit 1 ;;
 esac

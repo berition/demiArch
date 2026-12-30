@@ -1787,6 +1787,8 @@ check "screensaver with rofi, fullscreen, cursor restore and mouse dismiss (mock
 # making it fullscreen, so closing it does not reflow tiled windows in Tiling mode (mocked).
 check "screensaver always floating, so tiled windows do not reflow (mocked)" \
   bash "$repo/tests/test-screensaver-float-379.sh"
+# Screensaver slideshow (demiArch #599): mode setting and display-only rotation pictures.
+check "screensaver slideshow: mode, rotation pictures, display only and dismissal" python3 "$repo/tests/test-screensaver-slideshow-599.py"
 # Startup manager (demiArch #162): the Startup settings app in the registry, the command line
 # and saved list, launching each item onto its chosen workspace, the dry run, and the last action.
 check "startup manager: command line, saved items, workspace launch, dry run and hub entry (mocked)" \

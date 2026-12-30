@@ -143,10 +143,12 @@ the tray, status, and mode button at the bottom right. Each workspace pill
 holds its open windows as cards, and the active workspace pops up. The bar
 can auto-hide, and `Super+Shift+B` hides or shows it.
 
-Click the `dA` button for the **Settings Hub**, a searchable list of every
+Click the `dA` button or press `Super+Ctrl+Space` in either Floating or
+Tiling mode to open the **Settings Hub**, a searchable list of every
 built-in settings app: Displays, Wallpaper Manager, Network Manager, Sound,
 Bluetooth, Startup, Windows, Notifications, Screensaver, Keys / Cheatsheet,
-and Update. Menus opened from a bar button sit flush in
+and Update. These settings are only in the Settings Hub; the app launcher
+(`Super+Space`) lists your other programs. Menus opened from a bar button sit flush in
 their screen corner, with the selected row filled in your wallpaper accent.
 
 The app launcher and the Settings Hub have a sort button to the right of their search

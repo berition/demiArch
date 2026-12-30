@@ -14,9 +14,13 @@ hl.window_rule({
   tag = "+game",
 })
 hl.window_rule({ name = "tag-game-content", match = { content = "game" }, tag = "+game" })
+-- Proton uses steam_proton when SteamAppId is absent.
+hl.window_rule({ name = "tag-proton-games", match = { class = "^steam_proton$" }, tag = "+game" })
 hl.window_rule({
   name = "games",
   match = { tag = "game" },
+  -- Games open floating in every desktop mode (#601); fullscreen still works.
+  float = true,
   content = "game",
   immediate = true,
   opaque = true,
@@ -27,6 +31,139 @@ hl.window_rule({
   rounding = 0,
   idle_inhibit = "always",
 })
+
+-- Other Proton and Wine games (#601). Wine itself also runs ordinary Windows apps, so an
+-- .exe window is a game only when its process was launched by a game launcher, by Proton,
+-- or from a game library directory. This runs once the window is in the layout.
+do
+  local excluded = {
+    steam = true, steamwebhelper = true, ["steam.exe"] = true, ["steamwebhelper.exe"] = true,
+    ["com.valvesoftware.steam"] = true,
+    ["winecfg.exe"] = true, ["regedit.exe"] = true, ["explorer.exe"] = true,
+    ["taskmgr.exe"] = true, ["control.exe"] = true, ["uninstaller.exe"] = true,
+  }
+
+  local relevant = {
+    STEAM_COMPAT_DATA_PATH = true, UMU_ID = true, LUTRIS_GAME_UUID = true,
+    HEROIC_APP_NAME = true, SteamAppId = true, SteamGameId = true, STEAM_COMPAT_APP_ID = true,
+  }
+
+  local function read_file(path)
+    local f = io.open(path, "rb")
+    if f == nil then return "" end
+    local data = f:read("*a")
+    f:close()
+    return data or ""
+  end
+
+  local function is_tagged(w, name)
+    for _, tag in ipairs(w.tags or {}) do
+      if tag == name or tag == name .. "*" then return true end
+    end
+    return false
+  end
+
+  local function known_game(class)
+    return class:match("^steam_app_.*$") ~= nil or class == "gamescope" or class == "steam_proton"
+      or class:match("^Minecraft.*$") ~= nil or class == "minecraft-launcher"
+  end
+
+  local function wine_game(w, class, initial)
+    local lower_class, lower_initial = class:lower(), initial:lower()
+    if excluded[lower_class] or excluded[lower_initial] then return false end
+    -- Only Windows app windows are inspected; other windows need no process reads.
+    if not (lower_class:match("%.exe$") or lower_initial:match("%.exe$")) then return false end
+    local pid = w.pid
+    if type(pid) ~= "number" or pid <= 0 or pid % 1 ~= 0 then return false end
+    local base = "/proc/" .. string.format("%d", pid)
+    local cmdline = read_file(base .. "/cmdline")
+    local exe = nil
+    local args = 0
+    for arg in cmdline:gmatch("([^%z]+)") do
+      args = args + 1
+      local lower = arg:lower()
+      if args == 1 and lower:match("%.exe$") then
+        exe = lower
+        break
+      elseif args == 1 then
+        local name = lower:match("([^/]+)$") or lower
+        if not (name == "wine" or name == "wine64" or name == "wine-preloader"
+            or name == "wine64-preloader") then
+          break
+        end
+      elseif lower:match("%.exe$") then
+        exe = lower
+        break
+      end
+      if args >= 2 then break end
+    end
+
+    local env = {}
+    for entry in read_file(base .. "/environ"):gmatch("([^%z]+)") do
+      local key, value = entry:match("^([^=]+)=(.*)$")
+      if key ~= nil and relevant[key] and value ~= "" then env[key] = value end
+    end
+    if env.STEAM_COMPAT_DATA_PATH or env.UMU_ID or env.LUTRIS_GAME_UUID or env.HEROIC_APP_NAME then
+      return true
+    end
+    for _, key in ipairs({ "SteamAppId", "SteamGameId", "STEAM_COMPAT_APP_ID" }) do
+      local id = env[key]
+      if id ~= nil and id:match("^[1-9]%d*$") then return true end
+    end
+
+    -- Standalone Wine games installed in a common game library.
+    if exe ~= nil then
+      local path = exe:gsub("\\", "/")
+      for _, dir in ipairs({ "/games/", "/gog games/", "/steamapps/common/", "/epic games/",
+          "/gog galaxy/games/" }) do
+        if path:find(dir, 1, true) then return true end
+      end
+    end
+    return false
+  end
+
+  local function detect(w, float_it, check_known)
+    if w == nil or w.address == nil then return end
+    if is_tagged(w, "game") then return end
+    local class = tostring(w.class or "")
+    local initial = tostring(w.initial_class or "")
+    local game = wine_game(w, class, initial)
+    if not game and check_known then
+      game = known_game(class) or w.content_type == "game"
+    end
+    if not game then return end
+    local address = tostring(w.address)
+    if address:sub(1, 2) ~= "0x" then address = "0x" .. address end
+    if not address:match("^0x%x+$") then return end
+    local selector = "address:" .. address
+    hl.dispatch(hl.dsp.window.tag({ window = selector, tag = "+game" }))
+    if float_it and not w.floating then
+      hl.dispatch(hl.dsp.window.float({ action = "enable", window = selector }))
+    end
+  end
+
+  -- A detection error leaves the window as it is and does not disturb other windows.
+  local function safe_detect(w, float_it, check_known)
+    pcall(detect, w, float_it, check_known)
+  end
+
+  if type(hl.on) == "function" then
+    hl.on("window.open", function(w) safe_detect(w, true, false) end)
+    -- Some games change their class after mapping. Only a newly recognised game is floated,
+    -- so a game the user has tiled stays tiled.
+    hl.on("window.class", function(w) safe_detect(w, true, true) end)
+    -- After an update or reload, tag games that are already open without undoing a user's
+    -- choice to tile one.
+    hl.on("config.reloaded", function()
+      if type(hl.get_windows) ~= "function" then return end
+      local ok, windows = pcall(hl.get_windows)
+      if not ok or type(windows) ~= "table" then return end
+      for _, w in ipairs(windows) do
+        safe_detect(w, false, false)
+      end
+    end)
+  end
+end
 
 -- Anything fullscreen (games, videos): full opacity, square, plain, and no idle lock.
 hl.window_rule({
@@ -136,13 +273,19 @@ hl.window_rule({
     .. "org.gnome.Calculator|xdg-desktop-portal-hyprland)$" },
   float = true,
   center = true,
-  size = { "monitor_w*0.45", "monitor_h*0.55" },
   tag = "+no-place",
+})
+-- Other utilities keep their compact size. demiArch settings windows choose their own size
+-- before mapping (demiarch_gtk.py), so Hyprland centres the final size on the first frame.
+hl.window_rule({
+  name = "utilities-size",
+  match = { class = "^(org.pulseaudio.pavucontrol|nm-connection-editor|"
+    .. "org.gnome.Calculator|xdg-desktop-portal-hyprland)$" },
+  size = { "monitor_w*0.45", "monitor_h*0.55" },
 })
 -- The Displays "Keep these display settings?" popup is a GTK3 dialog in the Displays process,
 -- so its class is org.demiarch.float and GTK3 does not mark it modal (no xdg_dialog_v1).
--- utilities-float above would stretch it to 45% x 55% of the monitor. Match it by title after
--- that rule and keep it at its own compact size, floating and centred.
+-- Match it by title after that rule and keep it at its own compact size, floating and centred.
 hl.window_rule({
   name = "displays-confirm-popup",
   match = { class = "^(org.demiarch.float|demiarch-float)$", title = "^Keep these display settings[?]$" },
@@ -159,13 +302,104 @@ hl.window_rule({
   center = true,
   tag = "+no-place",
 })
--- Fallback placement when a bar panel cannot use layer-shell: flush in the true corner.
+-- Bar corner popups (Sound, Bluetooth, Network) are normal floating windows (#536).
+-- Their class is org.demiarch.panel.<anchor>. Each opens 8px inside its corner (or centred
+-- on its edge), pinned on every workspace, at its own size: the floating desktop's
+-- "floating-size" rule would otherwise stretch it. Tagged "no-place" so windowpos.py does
+-- not move it. Afterwards it is an ordinary window and can be dragged. No move rule:
+-- FloatingPopupPlacer places the popup 8px + border inside the work area, clear of the
+-- bars. A static move would put it 8px from the monitor edge, flush with the bottom bar
+-- after new_float_force_onscreen, and the first-map spot is what it was seen snapping
+-- back to. Without the placer it opens where Hyprland puts a new floating window.
 hl.window_rule({
-  name = "bar-corner-panel",
-  match = { class = "^org.demiarch.panel$" },
+  name = "bar-corner-panel-southeast",
+  match = { class = "^org[.]demiarch[.]panel([.]southeast)?$" },
   float = true,
   pin = true,
-  move = { "monitor_w-window_w", "monitor_h-window_h" },
+  size = { "window_w", "window_h" },
+  persistent_size = false,
+  tag = "+no-place",
+})
+
+hl.window_rule({
+  name = "bar-corner-panel-southwest",
+  match = { class = "^org[.]demiarch[.]panel[.]southwest$" },
+  float = true,
+  pin = true,
+  size = { "window_w", "window_h" },
+  persistent_size = false,
+  tag = "+no-place",
+})
+
+hl.window_rule({
+  name = "bar-corner-panel-northeast",
+  match = { class = "^org[.]demiarch[.]panel[.]northeast$" },
+  float = true,
+  pin = true,
+  size = { "window_w", "window_h" },
+  persistent_size = false,
+  tag = "+no-place",
+})
+
+hl.window_rule({
+  name = "bar-corner-panel-northwest",
+  match = { class = "^org[.]demiarch[.]panel[.]northwest$" },
+  float = true,
+  pin = true,
+  size = { "window_w", "window_h" },
+  persistent_size = false,
+  tag = "+no-place",
+})
+
+hl.window_rule({
+  name = "bar-corner-panel-south",
+  match = { class = "^org[.]demiarch[.]panel[.]south$" },
+  float = true,
+  pin = true,
+  size = { "window_w", "window_h" },
+  persistent_size = false,
+  tag = "+no-place",
+})
+
+hl.window_rule({
+  name = "bar-corner-panel-north",
+  match = { class = "^org[.]demiarch[.]panel[.]north$" },
+  float = true,
+  pin = true,
+  size = { "window_w", "window_h" },
+  persistent_size = false,
+  tag = "+no-place",
+})
+
+hl.window_rule({
+  name = "bar-corner-panel-east",
+  match = { class = "^org[.]demiarch[.]panel[.]east$" },
+  float = true,
+  pin = true,
+  size = { "window_w", "window_h" },
+  persistent_size = false,
+  tag = "+no-place",
+})
+
+hl.window_rule({
+  name = "bar-corner-panel-west",
+  match = { class = "^org[.]demiarch[.]panel[.]west$" },
+  float = true,
+  pin = true,
+  size = { "window_w", "window_h" },
+  persistent_size = false,
+  tag = "+no-place",
+})
+
+-- The calendar popup opens under the clock, centred at the top below the 44px bar (#536).
+hl.window_rule({
+  name = "bar-calendar-popup",
+  match = { class = "^org[.]demiarch[.]panel[.]calendar$" },
+  float = true,
+  pin = true,
+  size = { "window_w", "window_h" },
+  persistent_size = false,
+  move = { "monitor_w/2-window_w/2", "48" },
   tag = "+no-place",
 })
 
@@ -218,7 +452,6 @@ hl.layer_rule({ name = "updater-blur", match = { namespace = "^demiarch-updater$
 -- the bar's own rule keeps it a fade if the shared layer style ever changes, so a restart
 -- ("bar.sh restart", which demiarch update runs) fades the old bars out and the new ones in (#273).
 hl.layer_rule({ name = "bar-blur", match = { namespace = "^(demiarch-bar(-top|-bottom)?|waybar)$" }, blur = true, ignore_alpha = 0.3, animation = "fade" })
-hl.layer_rule({ name = "calendar-panel-blur", match = { namespace = "^demiarch-calendar$" }, blur = true, ignore_alpha = 0.3 })
 hl.layer_rule({ name = "display-identify-overlay", match = { namespace = "^demiarch-display-identify$" }, blur = true, ignore_alpha = 0.2 })
 hl.layer_rule({ name = "magic-lamp-overlay", match = { namespace = "^demiarch-magic-lamp$" }, no_anim = true, blur = false })
 hl.layer_rule({
