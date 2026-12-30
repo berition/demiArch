@@ -146,17 +146,67 @@ def set_powered(enabled, ctl=None):
 
 
 PAIR_TIMEOUT = 30
+PAIR_COMPLETE_TIMEOUT = 5
 ADDRESS_RE = re.compile(r"^[0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2}){5}$")
+ANSI_RE = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-_])|[\x01\x02]")
+# The prompts themselves have no newline; these earlier lines do.
+PIN_REQUESTS = ("request pin code", "request passkey")
+PROMPT_RE = re.compile(
+    r"^\[agent\] (?:Enter PIN code:|Enter passkey \(number in 0-999999\):|"
+    r"Confirm passkey \d+ \(yes/no\):|Accept pairing \(yes/no\):|"
+    r"Authorize service .*? \(yes/no\):) ?"
+    r"|^\[[^\n]*?\]> |^\[bluetooth\]# "
+    r"|^Confirm passkey \d+ \(auto\)"
+    r"|^Accept pairing \(auto\)"
+    r"|^Authorize service \S+ \(auto\)"
+    r"|^Waiting to connect to bluetoothd\.\.\."
+)
+
+
+def clean_output(output):
+    return ANSI_RE.sub("", output or "").replace("\r", "")
+
+
+def clean_line(line):
+    line = clean_output(line).strip()
+    while True:
+        match = PROMPT_RE.match(line)
+        if not match or match.end() == 0:
+            return line
+        line = line[match.end():].strip()
+
+
+def _pairing_error(output):
+    for raw in clean_output(output).splitlines():
+        line = clean_line(raw)
+        low = line.lower()
+        # Device names in discovery events are not pairing errors.
+        if low.startswith(("[new] ", "[chg] ", "[del] ")):
+            continue
+        for token in ("failed to pair", "no default controller", "not available"):
+            if token in low:
+                if token == "not available":
+                    start = max(low.rfind("device "), low.rfind("controller "))
+                    if start > 0:
+                        line = line[start:]
+                elif token == "failed to pair":
+                    line = line[low.find(token):]
+                return line
+    return ""
+
+
+def _device_flag(address, name, ctl=None):
+    """True only when bluetoothctl info reports the named property as yes."""
+    _, out, _ = run_ctl(["info", address], ctl=ctl)
+    for raw in clean_output(out).splitlines():
+        key, sep, value = raw.strip().partition(":")
+        if sep and key.lower() == name:
+            return value.strip().lower() == "yes"
+    return False
 
 
 def device_paired(address, ctl=None):
-    """True only when bluetoothctl info reports Paired: yes."""
-    _, out, _ = run_ctl(["info", address], ctl=ctl)
-    for raw in out.splitlines():
-        line = raw.strip()
-        if line.lower().startswith("paired:"):
-            return line.split(":", 1)[1].strip().lower() == "yes"
-    return False
+    return _device_flag(address, "paired", ctl=ctl)
 
 
 def _pair_session(address, pin=None, ctl=None, timeout=PAIR_TIMEOUT):
@@ -168,34 +218,46 @@ def _pair_session(address, pin=None, ctl=None, timeout=PAIR_TIMEOUT):
     stdin open until pairing finishes, because closing stdin ends bluetoothctl
     and drops its agent while bonding is still in progress.
     """
-    # "auto" accepts Just Works and confirmation requests that a GUI cannot answer.
-    agent = "KeyboardDisplay" if pin else "auto"
+    # "auto" accepts confirmations and still requests a PIN or passkey when needed.
     try:
         proc = subprocess.Popen(
-            [bluetoothctl_binary(ctl), "--agent", agent],
+            [bluetoothctl_binary(ctl), "--agent", "auto"],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
-            text=True,
-            bufsize=1,
+            bufsize=0,
         )
     except FileNotFoundError:
         return "bluetoothctl is not installed"
     except OSError as exc:
         return str(exc)
 
-    lines = []
+    chunks = []
 
     def reader():
         try:
-            for line in proc.stdout:
-                lines.append(line)
+            while True:
+                chunk = proc.stdout.read(4096)
+                if not chunk:
+                    break
+                chunks.append(chunk)
         except (OSError, ValueError):
+            pass
+
+    def output():
+        return clean_output(b"".join(chunks).decode("utf-8", errors="replace"))
+
+    def send(command):
+        try:
+            proc.stdin.write((command + "\n").encode("utf-8"))
+            proc.stdin.flush()
+        except OSError:
             pass
 
     thread = threading.Thread(target=reader, daemon=True)
     thread.start()
     pin_sent = False
+    pending_prompt = False
     try:
         # Another registered agent may be the default; make this session's agent
         # the default once it is registered, then start pairing.
@@ -203,39 +265,51 @@ def _pair_session(address, pin=None, ctl=None, timeout=PAIR_TIMEOUT):
         while (
             proc.poll() is None
             and time.monotonic() < register_deadline
-            and "agent registered" not in "".join(lines).lower()
+            and "agent registered" not in output().lower()
         ):
             time.sleep(0.05)
-        try:
-            proc.stdin.write("default-agent\n")
-            proc.stdin.write(f"pair {address}\n")
-            proc.stdin.flush()
-        except OSError:
-            pass
+        send("default-agent")
+        send(f"pair {address}")
         deadline = time.monotonic() + timeout
+        is_paired = False
         while time.monotonic() < deadline:
+            text = output().lower()
+            if any(token in text for token in PIN_REQUESTS):
+                if not pin:
+                    pending_prompt = True
+                    break
+                if not pin_sent:
+                    send(pin)
+                    pin_sent = True
             if device_paired(address, ctl=ctl):
+                is_paired = True
                 break
-            text = "".join(lines).lower()
-            if pin and not pin_sent and any(
-                token in text for token in ("enter pin", "enter passkey")
-            ):
-                try:
-                    proc.stdin.write(f"{pin}\n")
-                    proc.stdin.flush()
-                except OSError:
-                    pass
-                pin_sent = True
-            if "failed to pair" in text or proc.poll() is not None:
+            text = output().lower()
+            if _pairing_error(text) or proc.poll() is not None:
                 break
             time.sleep(0.2)
+
+        # BlueZ reports Paired before the Pair call itself completes.
+        if is_paired:
+            complete_deadline = time.monotonic() + PAIR_COMPLETE_TIMEOUT
+            while time.monotonic() < complete_deadline:
+                text = output().lower()
+                if "pairing successful" in text or _pairing_error(text):
+                    break
+                if "is already paired" in text and (
+                    "connection successful" in text or "failed to connect" in text
+                ):
+                    break
+                if proc.poll() is not None:
+                    break
+                time.sleep(0.05)
     finally:
-        if proc.poll() is None:
-            try:
-                proc.stdin.write("quit\n")
-                proc.stdin.flush()
-            except OSError:
-                pass
+        # While a PIN or passkey prompt is open, "quit" would be sent as the answer.
+        text = output().lower()
+        if any(token in text for token in PIN_REQUESTS) and not pin_sent:
+            pending_prompt = True
+        if proc.poll() is None and not pending_prompt:
+            send("quit")
         try:
             proc.stdin.close()
         except OSError:
@@ -249,11 +323,12 @@ def _pair_session(address, pin=None, ctl=None, timeout=PAIR_TIMEOUT):
             except subprocess.TimeoutExpired:
                 pass
         thread.join(timeout=2)
-        try:
-            proc.stdout.close()
-        except OSError:
-            pass
-    return "".join(lines)
+        if not thread.is_alive():
+            try:
+                proc.stdout.close()
+            except OSError:
+                pass
+    return output()
 
 
 def pair_device(address, pin=None, ctl=None):
@@ -263,19 +338,18 @@ def pair_device(address, pin=None, ctl=None):
         pin = str(pin).strip()
         if not pin or "\n" in pin or "\r" in pin:
             pin = None
-    output = _pair_session(address, pin=pin, ctl=ctl)
-    text = output.strip()
+    output = clean_output(_pair_session(address, pin=pin, ctl=ctl))
     if not device_paired(address, ctl=ctl):
         needs_pin = pin is None and any(
-            token in text.lower() for token in ("pin code", "pincode", "passkey", "enter pin")
+            token in output.lower() for token in PIN_REQUESTS
         )
-        failure = next(
-            (line.strip() for line in output.splitlines() if "failed to pair" in line.lower()),
-            "",
-        )
+        if needs_pin:
+            error = "Enter the PIN or passkey for this device."
+        else:
+            error = _pairing_error(output) or "Pairing did not complete"
         return {
             "ok": False,
-            "error": failure or "Pairing did not complete",
+            "error": error,
             "needs_pin": needs_pin,
         }
     run_ctl(["trust", address], ctl=ctl)
@@ -290,8 +364,25 @@ def pair_device(address, pin=None, ctl=None):
 
 
 def connect_device(address, ctl=None):
-    rc, _, err = run_ctl(["connect", address], ctl=ctl, timeout=20)
-    return {"ok": rc == 0, "error": None if rc == 0 else (err.strip() or "Could not connect")}
+    rc, out, err = run_ctl(["connect", address], ctl=ctl, timeout=20)
+    if rc == 0 or _device_flag(address, "connected", ctl=ctl):
+        return {"ok": True, "error": None}
+    lines = [
+        clean_line(line)
+        for stream in (err, out)
+        for line in clean_output(stream).splitlines()
+    ]
+    lines = [line for line in lines if line]
+    error = next(
+        (
+            line for line in lines
+            if any(token in line.lower() for token in (
+                "failed to connect", "no default controller", "not available"
+            ))
+        ),
+        lines[0] if lines else "Could not connect",
+    )
+    return {"ok": False, "error": error}
 
 
 def disconnect_device(address, ctl=None):

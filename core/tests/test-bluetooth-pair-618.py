@@ -6,7 +6,9 @@ import os
 import stat
 import sys
 import tempfile
+import time
 import unittest
+from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 BT = os.path.join(ROOT, "core", "desktops", "shared", "hypr", "bluetooth.py")
@@ -17,37 +19,66 @@ spec.loader.exec_module(bt)
 ADDR = "11:22:33:44:55:66"
 
 MOCK = r'''
-import json, os, sys
+import json, os, sys, threading, time
 state = os.environ["BT_STATE"]
 log = os.environ["BT_LOG"]
 mode = os.environ.get("BT_MODE", "ok")
 args = sys.argv[1:]
+lock = threading.Lock()
 
 def record(entry):
-    with open(log, "a", encoding="utf-8") as fh:
-        fh.write(json.dumps(entry) + "\n")
+    with lock:
+        with open(log, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(entry) + "\n")
 
-def paired():
-    return os.path.exists(os.path.join(state, "paired"))
+def has(name):
+    return os.path.exists(os.path.join(state, name))
+
+def mark(name):
+    open(os.path.join(state, name), "w").close()
+
+def emit(text):
+    sys.stdout.write(text)
+    sys.stdout.flush()
+
+def prompt(text="[Earbuds]> "):
+    emit("\x1b[0;94m" + text + "\x1b[0m")
+
+def finish_pairing():
+    mark("paired")
+    if mode == "no-completion":
+        return
+    def complete():
+        time.sleep(0.4)
+        mark("complete")
+        emit("Pairing successful\n")
+    threading.Thread(target=complete, daemon=True).start()
 
 if args[:1] == ["info"]:
     record(["info"])
     print("Device " + args[1])
-    print("\tPaired: " + ("yes" if paired() else "no"))
-    print("\tBonded: " + ("yes" if paired() else "no"))
-    print("\tTrusted: " + ("yes" if os.path.exists(os.path.join(state, "trusted")) else "no"))
-    print("\tConnected: " + ("yes" if os.path.exists(os.path.join(state, "connected")) else "no"))
+    for label, name in (("Paired", "paired"), ("Bonded", "paired"),
+                        ("Trusted", "trusted"), ("Connected", "connected")):
+        print("\t" + label + ": " + ("yes" if has(name) else "no"))
     sys.exit(0)
 if args[:1] == ["trust"]:
-    record(["trust", paired()])
-    open(os.path.join(state, "trusted"), "w").close()
+    record(["trust", has("paired"), has("complete")])
+    mark("trusted")
     sys.exit(0)
 if args[:1] == ["connect"]:
-    record(["connect", paired()])
-    if mode == "connect-fails":
-        print("Failed to connect: org.bluez.Error.Failed")
+    record(["connect", has("paired")])
+    print("Attempting to connect to " + args[1])
+    if mode in ("connect-fails", "connect-fails-but-connected"):
+        if mode == "connect-fails-but-connected":
+            mark("connected")
+        emit("\x1b[0;91mFailed to connect: org.bluez.Error.Failed "
+             "br-connection-page-timeout\x1b[0m\n")
         sys.exit(1)
-    open(os.path.join(state, "connected"), "w").close()
+    if mode == "connect-unavailable":
+        print("Device " + args[1] + " not available")
+        sys.exit(1)
+    mark("connected")
+    print("Connection successful")
     sys.exit(0)
 if args[:1] == ["pair"]:
     # One-shot pair: exits 0 without pairing, like a session with no agent.
@@ -55,29 +86,61 @@ if args[:1] == ["pair"]:
     sys.exit(0)
 if args[:1] == ["--agent"]:
     record(["session", args[1], sys.stdin.isatty()])
-    print("Agent registered", flush=True)
+    prompt("[bluetoothctl]> ")
+    emit("Agent registered\n")
+    pending = False
     for line in sys.stdin:
         cmd = line.strip()
         record(["stdin", cmd])
-        if cmd.startswith("pair "):
-            print("Attempting to pair with " + cmd.split()[1], flush=True)
-            if mode in ("ok", "connect-fails"):
-                open(os.path.join(state, "paired"), "w").close()
-                print("Pairing successful", flush=True)
-            elif mode == "pin" and args[1] == "KeyboardDisplay":
-                print("[agent] Enter PIN code:", flush=True)
-            elif mode == "pin":
-                print("[agent] Enter passkey (number in 0-999999):", flush=True)
-                print("Failed to pair: org.bluez.Error.AuthenticationCanceled", flush=True)
+        if pending:
+            pending = False
+            prompt()
+            if cmd == "0000":
+                finish_pairing()
             else:
-                print("Failed to pair: org.bluez.Error.AuthenticationFailed", flush=True)
-        elif mode == "pin" and cmd == "0000":
-            open(os.path.join(state, "paired"), "w").close()
-            print("Pairing successful", flush=True)
+                emit("Failed to pair: org.bluez.Error.AuthenticationFailed\n")
+        elif cmd.startswith("pair "):
+            addr = cmd.split()[1]
+            if mode == "unavailable":
+                prompt("[bluetoothctl]> ")
+                emit("Device " + addr + " not available\n")
+                continue
+            if mode == "no-controller":
+                prompt("[bluetoothctl]> ")
+                emit("No default controller available\n")
+                continue
+            emit("Attempting to pair with " + addr + "\n")
+            if mode in ("ok", "connect-fails", "connect-fails-but-connected", "no-completion"):
+                emit("Request confirmation\n")
+                emit("Confirm passkey 123456 (auto)")
+                finish_pairing()
+            elif mode in ("pin", "passkey"):
+                pending = True
+                if mode == "pin":
+                    emit("Request PIN code\n")
+                    agent_prompt = "[agent] Enter PIN code: "
+                else:
+                    emit("Request passkey\n")
+                    agent_prompt = "[agent] Enter passkey (number in 0-999999): "
+                emit("\x01\x1b[1;93m\x02" + agent_prompt + "\x01\x1b[0m\x02")
+            elif mode == "display":
+                emit("\x1b[0;91m[agent]\x1b[0m Passkey: "
+                     "\x1b[1;90m\x1b[1;97m123456\x1b[0m\n")
+                emit("\x1b[0;91m[agent]\x1b[0m PIN code: 0000\n")
+                prompt()
+                emit("Failed to pair: org.bluez.Error.AuthenticationFailed\n")
+            elif mode == "confirm":
+                emit("Request confirmation\n")
+                emit("Confirm passkey 123456 (auto)")
+                emit("Failed to pair: org.bluez.Error.AuthenticationFailed\n")
+            else:
+                prompt()
+                emit("Failed to pair: org.bluez.Error.AuthenticationFailed\n")
         elif cmd == "quit":
             break
-    record(["stdin-closed"])
-    sys.exit(0)
+    record(["stdin-closed", has("complete")])
+    sys.stdout.flush()
+    os._exit(0)
 record(["other", args])
 sys.exit(0)
 '''
@@ -86,6 +149,7 @@ sys.exit(0)
 class PairTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
         self.state = os.path.join(self.tmp.name, "state")
         os.mkdir(self.state)
         self.log = os.path.join(self.tmp.name, "log.jsonl")
@@ -93,11 +157,11 @@ class PairTests(unittest.TestCase):
         with open(self.mock, "w", encoding="utf-8") as fh:
             fh.write("#!/usr/bin/env python3\n" + MOCK)
         os.chmod(self.mock, os.stat(self.mock).st_mode | stat.S_IEXEC)
-        os.environ["BT_STATE"] = self.state
-        os.environ["BT_LOG"] = self.log
-
-    def tearDown(self):
-        self.tmp.cleanup()
+        env = mock.patch.dict(os.environ, {
+            "BT_STATE": self.state, "BT_LOG": self.log, "BT_MODE": "ok",
+        })
+        env.start()
+        self.addCleanup(env.stop)
 
     def calls(self):
         if not os.path.exists(self.log):
@@ -105,60 +169,133 @@ class PairTests(unittest.TestCase):
         with open(self.log, encoding="utf-8") as fh:
             return [json.loads(line) for line in fh]
 
-    def test_failed_pair_is_not_trusted(self):
-        os.environ["BT_MODE"] = "fail"
-        res = bt.pair_device(ADDR, ctl=self.mock)
-        self.assertFalse(res["ok"])
-        self.assertIn("Failed to pair", res["error"])
+    def reset_state(self):
+        for name in os.listdir(self.state):
+            os.remove(os.path.join(self.state, name))
+        if os.path.exists(self.log):
+            os.remove(self.log)
+
+    def assert_not_trusted(self):
         kinds = [c[0] for c in self.calls()]
         self.assertNotIn("trust", kinds)
         self.assertNotIn("connect", kinds)
-        self.assertNotIn("oneshot-pair", kinds)
         self.assertFalse(os.path.exists(os.path.join(self.state, "trusted")))
 
+    def test_failed_pair_is_not_trusted(self):
+        os.environ["BT_MODE"] = "fail"
+        res = bt.pair_device(ADDR, ctl=self.mock)
+        self.assertEqual(res, {
+            "ok": False,
+            "error": "Failed to pair: org.bluez.Error.AuthenticationFailed",
+            "needs_pin": False,
+        })
+        self.assert_not_trusted()
+        self.assertNotIn("oneshot-pair", [c[0] for c in self.calls()])
+
     def test_success_uses_agent_session_then_trusts_and_connects(self):
-        os.environ["BT_MODE"] = "ok"
         res = bt.pair_device(ADDR, ctl=self.mock)
         self.assertTrue(res["ok"], res)
         calls = self.calls()
-        sessions = [c for c in calls if c[0] == "session"]
-        self.assertEqual(len(sessions), 1)
-        self.assertEqual(sessions[0][1], "auto")
+        self.assertEqual([c[1] for c in calls if c[0] == "session"], ["auto"])
         self.assertIn(["stdin", "pair " + ADDR], calls)
         self.assertLess(
             calls.index(["stdin", "default-agent"]),
             calls.index(["stdin", "pair " + ADDR]),
         )
-        trust = [c for c in calls if c[0] == "trust"]
-        connect = [c for c in calls if c[0] == "connect"]
-        self.assertEqual(trust, [["trust", True]])
-        self.assertEqual(connect, [["connect", True]])
-        self.assertLess(calls.index(trust[0]), calls.index(connect[0]))
-        # stdin stayed open until the session was told to quit.
         self.assertIn(["stdin", "quit"], calls)
+        self.assertIn(["stdin-closed", True], calls)
+        self.assertIn(["trust", True, True], calls)
+        self.assertIn(["connect", True], calls)
+        self.assertLess(calls.index(["trust", True, True]), calls.index(["connect", True]))
+
+    def test_wait_for_pairing_success_is_bounded(self):
+        os.environ["BT_MODE"] = "no-completion"
+        start = time.monotonic()
+        with mock.patch.object(bt, "PAIR_COMPLETE_TIMEOUT", 0.3):
+            res = bt.pair_device(ADDR, ctl=self.mock)
+        self.assertTrue(res["ok"], res)
+        self.assertLess(time.monotonic() - start, 4)
+        self.assertIn(["stdin-closed", False], self.calls())
 
     def test_connect_failure_after_pairing_is_reported(self):
         os.environ["BT_MODE"] = "connect-fails"
         res = bt.pair_device(ADDR, ctl=self.mock)
         self.assertFalse(res["ok"])
-        self.assertIn("could not connect", res["error"])
-        self.assertEqual([c for c in self.calls() if c[0] == "trust"], [["trust", True]])
+        self.assertEqual(
+            res["error"],
+            "Paired, but could not connect: Failed to connect: "
+            "org.bluez.Error.Failed br-connection-page-timeout",
+        )
+        self.assertIn(["trust", True, True], self.calls())
+        os.environ["BT_MODE"] = "connect-unavailable"
+        self.assertEqual(
+            bt.connect_device(ADDR, ctl=self.mock),
+            {"ok": False, "error": f"Device {ADDR} not available"},
+        )
 
-    def test_pin_retry_pairs_with_keyboard_agent(self):
-        os.environ["BT_MODE"] = "pin"
-        first = bt.pair_device(ADDR, ctl=self.mock)
-        self.assertFalse(first["ok"])
-        self.assertTrue(first["needs_pin"], first)
-        self.assertNotIn("trust", [c[0] for c in self.calls()])
-        second = bt.pair_device(ADDR, pin="0000", ctl=self.mock)
-        self.assertTrue(second["ok"], second)
-        sessions = [c for c in self.calls() if c[0] == "session"]
-        self.assertEqual([s[1] for s in sessions], ["auto", "KeyboardDisplay"])
-        self.assertIn(["stdin", "0000"], self.calls())
-        self.assertEqual([c for c in self.calls() if c[0] == "trust"], [["trust", True]])
+    def test_connect_failure_is_success_when_info_shows_connected(self):
+        os.environ["BT_MODE"] = "connect-fails-but-connected"
+        res = bt.pair_device(ADDR, ctl=self.mock)
+        self.assertEqual(res, {"ok": True, "error": None, "needs_pin": False})
+
+    def test_pin_and_passkey_requests_prompt_immediately_and_retry(self):
+        for mode in ("pin", "passkey"):
+            with self.subTest(mode=mode):
+                self.reset_state()
+                os.environ["BT_MODE"] = mode
+                start = time.monotonic()
+                first = bt.pair_device(ADDR, ctl=self.mock)
+                self.assertLess(time.monotonic() - start, 3)
+                self.assertFalse(first["ok"])
+                self.assertTrue(first["needs_pin"], first)
+                self.assert_not_trusted()
+                self.assertNotIn(["stdin", "quit"], self.calls())
+
+                second = bt.pair_device(ADDR, pin="0000", ctl=self.mock)
+                self.assertTrue(second["ok"], second)
+                sessions = [c[1] for c in self.calls() if c[0] == "session"]
+                self.assertEqual(sessions, ["auto", "auto"])
+                self.assertIn(["stdin", "0000"], self.calls())
+                self.assertIn(["trust", True, True], self.calls())
+
+    def test_wrong_pin_does_not_prompt_again(self):
+        os.environ["BT_MODE"] = "passkey"
+        res = bt.pair_device(ADDR, pin="9999", ctl=self.mock)
+        self.assertFalse(res["ok"])
+        self.assertFalse(res["needs_pin"], res)
+        self.assertEqual(
+            res["error"], "Failed to pair: org.bluez.Error.AuthenticationFailed"
+        )
+        self.assert_not_trusted()
+
+    def test_confirmation_and_displayed_codes_do_not_request_pin(self):
+        for mode in ("confirm", "display"):
+            with self.subTest(mode=mode):
+                self.reset_state()
+                os.environ["BT_MODE"] = mode
+                res = bt.pair_device(ADDR, ctl=self.mock)
+                self.assertEqual(res, {
+                    "ok": False,
+                    "error": "Failed to pair: org.bluez.Error.AuthenticationFailed",
+                    "needs_pin": False,
+                })
+                self.assert_not_trusted()
+
+    def test_unavailable_device_and_controller_stop_early(self):
+        for mode, error in (
+            ("unavailable", f"Device {ADDR} not available"),
+            ("no-controller", "No default controller available"),
+        ):
+            with self.subTest(mode=mode):
+                self.reset_state()
+                os.environ["BT_MODE"] = mode
+                start = time.monotonic()
+                res = bt.pair_device(ADDR, ctl=self.mock)
+                self.assertLess(time.monotonic() - start, 3)
+                self.assertEqual(res, {"ok": False, "error": error, "needs_pin": False})
+                self.assert_not_trusted()
 
     def test_invalid_address_does_nothing(self):
-        os.environ["BT_MODE"] = "ok"
         res = bt.pair_device("nope\ntrust", ctl=self.mock)
         self.assertFalse(res["ok"])
         self.assertEqual(self.calls(), [])
