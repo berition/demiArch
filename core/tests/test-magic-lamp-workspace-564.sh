@@ -34,13 +34,17 @@ case ${1:-} in
   activewindow)
     a=$(cat "$MOCK/active" 2>/dev/null)
     if [[ -n $a ]]; then jq --arg a "$a" '[.[] | select(.address == $a)][0] // {}' "$MOCK/clients.json"; else echo '{}'; fi ;;
-  cursorpos) echo '{"x":40,"y":50}' ;;
+  cursorpos) cat "$MOCK/cursor.json" ;;
   getoption) echo "no such option" ;;
   dispatch)
     shift; d=$*
     echo "dispatch $d" >> "$MOCK/log"
     w=$(sed -n 's/.*hl\.dsp\.focus({ workspace = "\([^"]*\)" }).*/\1/p' <<< "$d")
     [[ -n $w ]] && echo "$w" > "$MOCK/workspace"
+    # Like a workspace change that warps (another monitor, warp_on_change_workspace).
+    [[ -n $w ]] && echo '{"x":800,"y":600}' > "$MOCK/cursor.json"
+    mc=$(sed -n 's/.*cursor\.move({ x = \(-*[0-9.]*\), y = \(-*[0-9.]*\).*/\1 \2/p' <<< "$d")
+    [[ -n $mc ]] && { read -r cx cy <<< "$mc"; printf '{"x":%s,"y":%s}\n' "$cx" "$cy" > "$MOCK/cursor.json"; }
     a=$(sed -n 's/.*hl\.dsp\.focus({ window = "address:\(0x[0-9a-fA-F]*\)" }).*/\1/p' <<< "$d")
     if [[ -n $a ]]; then
       echo "$a" > "$MOCK/active"
@@ -86,6 +90,7 @@ setup() {
   mkdir -p "$MOCK" "$work/run/demiarch"
   : > "$MOCK/log"
   echo "$1" > "$MOCK/workspace"
+  echo '{"x":40,"y":50}' > "$MOCK/cursor.json"
   echo 0xd > "$MOCK/active"
   cat > "$MOCK/clients.json" <<'JSON'
 [
@@ -147,6 +152,15 @@ DEMIARCH_MAGIC_LAMP=0 "$min" restore 0xb
 if ! grep -q 'workspace = "' "$MOCK/log" && [[ -z $(tags 0xb) && $(cat "$MOCK/workspace") == 1 ]]; then
   ok "with magic lamp off, restore leaves the workspace switch to the final focus"
 else bad "with magic lamp off, restore leaves the workspace switch to the final focus (log: $(tr '\n' ';' < "$MOCK/log"))"; fi
+
+# 5. --keep-cursor: the early workspace switch may warp the pointer; it goes back, and the
+# pointer position saved for the final focus is still read after the animation (#539).
+cursor() { jq -r '"\(.x),\(.y)"' "$MOCK/cursor.json"; }
+setup 2
+"$min" --keep-cursor restore 0xb
+if [[ $(cursor) == 40,50 ]] && grep -q 'cursor.move({ x = 40, y = 50' "$MOCK/log"; then
+  ok "--keep-cursor puts the pointer back after the early workspace switch"
+else bad "--keep-cursor puts the pointer back after the early workspace switch (cursor $(cursor), log: $(tr '\n' ';' < "$MOCK/log"))"; fi
 
 printf '\n%d passed, %d failed\n' "$passed" "$failed"
 (( failed == 0 ))

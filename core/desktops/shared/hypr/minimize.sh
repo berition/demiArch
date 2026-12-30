@@ -646,7 +646,12 @@ show_restore_workspace() {
   # A bare non-numeric selector such as "next" or "empty" is relative in Hyprland; name: picks
   # the workspace with that name.
   [[ $dest =~ ^[0-9]+$ ]] || dest=name:$dest
+  # The switch can warp the pointer (another monitor, or warp_on_change_workspace), so keep
+  # it in place for --keep-cursor. Nothing saves the pointer earlier in restore, so this does
+  # not nest with the save around the final focus, which happens after the animation (#539).
+  save_cursor
   dispatch "hl.dsp.focus({ workspace = \"$dest\" })"
+  restore_cursor
 }
 
 # ── actions ──────────────────────────────────────────────────────────────────────────────
