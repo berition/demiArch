@@ -310,8 +310,8 @@ check "profiles: sound, bluetooth, bar-panel and gtk helper linked in both float
 check "packages: pavucontrol and bluetui are no longer installed for the bar" \
   '! grep -q pavucontrol "$repo/packages/waybar.conf" && ! grep -q bluetui "$repo/packages/bluetooth.conf"'
 
-check "corner panel helper: floating popup class, no CSS pill border, hold-open for typing" \
-  'grep -q "class CornerPanelWindow" "$shared/hypr/demiarch_gtk.py" && grep -q "def panel_window_class" "$shared/hypr/demiarch_gtk.py" && ! grep -q "border-radius: 7px 0 0 0" "$shared/hypr/demiarch_gtk.py" && ! grep -q "LayerShell.init_for_window(self)" "$shared/hypr/demiarch_gtk.py" && grep -q "set_hold_open" "$shared/hypr/demiarch_gtk.py" && grep -q "set_hold_open" "$shared/hypr/network-manager.py" && grep -q "set_hold_open" "$shared/hypr/bluetooth.py"'
+check "corner panel helper: southeast pill look, outside-click backdrop, hold-open for typing" \
+  'grep -q "class CornerPanelWindow" "$shared/hypr/demiarch_gtk.py" && grep -q "demiarch-bar-panel-backdrop" "$shared/hypr/demiarch_gtk.py" && grep -q "border-radius: 7px 0 0 0" "$shared/hypr/demiarch_gtk.py" && grep -q "set_hold_open" "$shared/hypr/demiarch_gtk.py" && grep -q "set_hold_open" "$shared/hypr/network-manager.py" && grep -q "set_hold_open" "$shared/hypr/bluetooth.py"'
 
 check_forget_holds_panel() {
   PYTHONDONTWRITEBYTECODE=1 python3 - "$shared/hypr/network-manager.py" "$shared/hypr/bluetooth.py" "$shared/hypr/sound.py" "$shared/hypr/demiarch_gtk.py" <<'PY'
@@ -510,7 +510,7 @@ def remove_rows(app, rows):
 
 
 screen_h = Gdk.Screen.get_default().get_height()
-avail = screen_h - 2 * dg.BAR_HEIGHT - 2 * dg.PANEL_CORNER_GAP - 2 * dg.PANEL_DEFAULT_BORDER
+avail = screen_h - dg.BAR_HEIGHT
 assert avail > 640, f"test screen is too short: available height {avail}"
 
 # Corner widths after open_settings_window caps width at 460. Height follows the
@@ -536,16 +536,8 @@ for name, cls_name, want_w, old_h in panels:
     size = tuple(win.get_size())
     compact_h = size[1]
     child_nat = win.get_child().get_preferred_height()[1]
-    early = dg.PANEL_EARLY_SIZES.get(name)
-    if early:
-        want_w = early[0]
     assert req[0] == want_w, f"{name}: width request {req}, expected {want_w}"
     assert size[0] == want_w, f"{name}: width {size[0]}, expected {want_w}"
-    if early:
-        # Network opens at its final size so the compositor can place that rect.
-        assert size[1] >= early[1], f"{name}: opened at {size}, expected at least {early}"
-        win.destroy()
-        continue
     # (a) compact content stays compact, and the panel still does not collapse (#225).
     assert compact_h < old_h - 200, (
         f"{name}: compact panel height {compact_h} is not well below the old {old_h}")

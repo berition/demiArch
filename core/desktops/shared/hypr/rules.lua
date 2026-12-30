@@ -302,104 +302,13 @@ hl.window_rule({
   center = true,
   tag = "+no-place",
 })
--- Bar corner popups (Sound, Bluetooth, Network) are normal floating windows (#536).
--- Their class is org.demiarch.panel.<anchor>. Each opens 8px inside its corner (or centred
--- on its edge), pinned on every workspace, at its own size: the floating desktop's
--- "floating-size" rule would otherwise stretch it. Tagged "no-place" so windowpos.py does
--- not move it. Afterwards it is an ordinary window and can be dragged. No move rule:
--- FloatingPopupPlacer places the popup 8px + border inside the work area, clear of the
--- bars. A static move would put it 8px from the monitor edge, flush with the bottom bar
--- after new_float_force_onscreen, and the first-map spot is what it was seen snapping
--- back to. Without the placer it opens where Hyprland puts a new floating window.
+-- Fallback placement when a bar panel cannot use layer-shell: flush in the true corner.
 hl.window_rule({
-  name = "bar-corner-panel-southeast",
-  match = { class = "^org[.]demiarch[.]panel([.]southeast)?$" },
+  name = "bar-corner-panel",
+  match = { class = "^org.demiarch.panel$" },
   float = true,
   pin = true,
-  size = { "window_w", "window_h" },
-  persistent_size = false,
-  tag = "+no-place",
-})
-
-hl.window_rule({
-  name = "bar-corner-panel-southwest",
-  match = { class = "^org[.]demiarch[.]panel[.]southwest$" },
-  float = true,
-  pin = true,
-  size = { "window_w", "window_h" },
-  persistent_size = false,
-  tag = "+no-place",
-})
-
-hl.window_rule({
-  name = "bar-corner-panel-northeast",
-  match = { class = "^org[.]demiarch[.]panel[.]northeast$" },
-  float = true,
-  pin = true,
-  size = { "window_w", "window_h" },
-  persistent_size = false,
-  tag = "+no-place",
-})
-
-hl.window_rule({
-  name = "bar-corner-panel-northwest",
-  match = { class = "^org[.]demiarch[.]panel[.]northwest$" },
-  float = true,
-  pin = true,
-  size = { "window_w", "window_h" },
-  persistent_size = false,
-  tag = "+no-place",
-})
-
-hl.window_rule({
-  name = "bar-corner-panel-south",
-  match = { class = "^org[.]demiarch[.]panel[.]south$" },
-  float = true,
-  pin = true,
-  size = { "window_w", "window_h" },
-  persistent_size = false,
-  tag = "+no-place",
-})
-
-hl.window_rule({
-  name = "bar-corner-panel-north",
-  match = { class = "^org[.]demiarch[.]panel[.]north$" },
-  float = true,
-  pin = true,
-  size = { "window_w", "window_h" },
-  persistent_size = false,
-  tag = "+no-place",
-})
-
-hl.window_rule({
-  name = "bar-corner-panel-east",
-  match = { class = "^org[.]demiarch[.]panel[.]east$" },
-  float = true,
-  pin = true,
-  size = { "window_w", "window_h" },
-  persistent_size = false,
-  tag = "+no-place",
-})
-
-hl.window_rule({
-  name = "bar-corner-panel-west",
-  match = { class = "^org[.]demiarch[.]panel[.]west$" },
-  float = true,
-  pin = true,
-  size = { "window_w", "window_h" },
-  persistent_size = false,
-  tag = "+no-place",
-})
-
--- The calendar popup opens under the clock, centred at the top below the 44px bar (#536).
-hl.window_rule({
-  name = "bar-calendar-popup",
-  match = { class = "^org[.]demiarch[.]panel[.]calendar$" },
-  float = true,
-  pin = true,
-  size = { "window_w", "window_h" },
-  persistent_size = false,
-  move = { "monitor_w/2-window_w/2", "48" },
+  move = { "monitor_w-window_w", "monitor_h-window_h" },
   tag = "+no-place",
 })
 
@@ -452,6 +361,7 @@ hl.layer_rule({ name = "updater-blur", match = { namespace = "^demiarch-updater$
 -- the bar's own rule keeps it a fade if the shared layer style ever changes, so a restart
 -- ("bar.sh restart", which demiarch update runs) fades the old bars out and the new ones in (#273).
 hl.layer_rule({ name = "bar-blur", match = { namespace = "^(demiarch-bar(-top|-bottom)?|waybar)$" }, blur = true, ignore_alpha = 0.3, animation = "fade" })
+hl.layer_rule({ name = "calendar-panel-blur", match = { namespace = "^demiarch-calendar$" }, blur = true, ignore_alpha = 0.3 })
 hl.layer_rule({ name = "display-identify-overlay", match = { namespace = "^demiarch-display-identify$" }, blur = true, ignore_alpha = 0.2 })
 hl.layer_rule({ name = "magic-lamp-overlay", match = { namespace = "^demiarch-magic-lamp$" }, no_anim = true, blur = false })
 hl.layer_rule({
