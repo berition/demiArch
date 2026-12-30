@@ -310,5 +310,66 @@ check "skipping Ghostty also skips its dependent package installations" ghostty_
 check "Ollama selects CUDA, ROCm or CPU and enables its service" ollama_builds
 check "Hermes gets a local model with a 64K context" hermes_config
 
+# Changing the saved choices reloads a live Hyprland session, so key bindings follow at once (#643).
+reload_after_choice_change() (
+  unset DEMIARCH_DESTDIR HYPRLAND_INSTANCE_SIGNATURE
+  mkdir -p "$work/reload-bin" "$work/home/.local/state/demiarch"
+  cat > "$work/reload-bin/hyprctl" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$HYPRCTL_CALLS"
+exit "${HYPRCTL_RC:-0}"
+STUB
+  chmod +x "$work/reload-bin/hyprctl"
+  export PATH="$work/reload-bin:$PATH" HYPRCTL_CALLS="$work/hyprctl-calls"
+  : > "$HYPRCTL_CALLS"
+  local choices=$work/home/.local/state/demiarch/app-choices calls
+  calls() { wc -l < "$HYPRCTL_CALLS" | tr -d ' '; }
+
+  # Changed in a live session: one reload.
+  export HYPRLAND_INSTANCE_SIGNATURE=test-session
+  export DEMIARCH_SKIP_APPS='nautilus' DEMIARCH_EXTRA_APPS='thunar'
+  desktop_write_app_choices
+  grep -qx 'files=thunar' "$choices"
+  equal 1 "$(calls)"
+  equal reload "$(cat "$HYPRCTL_CALLS")"
+
+  # Unchanged: no reload.
+  desktop_write_app_choices
+  equal 1 "$(calls)"
+
+  # Changed back to the defaults, which removes the file: one reload.
+  unset DEMIARCH_SKIP_APPS DEMIARCH_EXTRA_APPS
+  desktop_write_app_choices
+  [[ ! -e $choices ]]
+  equal 2 "$(calls)"
+  # Already at the defaults and no file: nothing changed, no reload.
+  desktop_write_app_choices
+  equal 2 "$(calls)"
+
+  # No live session: no reload.
+  unset HYPRLAND_INSTANCE_SIGNATURE
+  export DEMIARCH_SKIP_APPS='nautilus' DEMIARCH_EXTRA_APPS='thunar'
+  desktop_write_app_choices
+  grep -qx 'files=thunar' "$choices"
+  equal 2 "$(calls)"
+
+  # Dry run, or another root in DEMIARCH_DESTDIR: no reload.
+  export HYPRLAND_INSTANCE_SIGNATURE=test-session
+  unset DEMIARCH_SKIP_APPS DEMIARCH_EXTRA_APPS
+  DEMIARCH_DRY_RUN=1 desktop_write_app_choices >/dev/null
+  [[ -e $choices ]]
+  DEMIARCH_DESTDIR=$work/dest desktop_write_app_choices
+  [[ ! -e $choices ]]
+  equal 2 "$(calls)"
+
+  # A failed reload does not fail the write.
+  export DEMIARCH_SKIP_APPS='nautilus' DEMIARCH_EXTRA_APPS='thunar' HYPRCTL_RC=1
+  desktop_write_app_choices
+  grep -qx 'files=thunar' "$choices"
+  equal 3 "$(calls)"
+)
+
+check "changed app choices reload a live Hyprland session" reload_after_choice_change
+
 printf '\n%d passed, %d failed\n' "$passed" "$failed"
 (( failed == 0 ))

@@ -2083,13 +2083,28 @@ desktop_write_app_choices() {
     if [[ -f $dst && -z ${DEMIARCH_DRY_RUN:-} ]]; then
       user_home_guard "$dst" parents
       user_home_as_account "$dst" rm -f "$dst"
+      desktop_reload_app_choices
     fi
     return 0
   fi
   if [[ -n ${DEMIARCH_DRY_RUN:-} ]]; then printf 'would follow these app choices:\n%s' "$text"; return 0; fi
   [[ -d $home ]] || return 0
   user_home_as_account "$home/.local/state" mkdir -p "$home/.local/state/demiarch"
+  local changed=1
+  if [[ -f $dst ]] && printf '%s' "$text" | cmp -s - "$dst"; then changed=0; fi
   printf '%s' "$text" | user_home_write "$dst"
+  if (( changed )); then desktop_reload_app_choices; fi
+  return 0
+}
+
+# desktop_reload_app_choices: key bindings read the saved app choices when Hyprland loads its
+# config, so reload a live session after the file changes (#643). Skipped for dry runs, when
+# DEMIARCH_DESTDIR points at another root, and outside Hyprland. A failed reload is not an error.
+desktop_reload_app_choices() {
+  [[ -z ${DEMIARCH_DRY_RUN:-} && -z ${DEMIARCH_DESTDIR:-} ]] || return 0
+  [[ -n ${HYPRLAND_INSTANCE_SIGNATURE:-} ]] && command -v hyprctl >/dev/null 2>&1 || return 0
+  hyprctl reload >/dev/null 2>&1 || true
+  return 0
 }
 
 # desktop_apply_app_defaults: the default browser and file manager follow the choice when the
