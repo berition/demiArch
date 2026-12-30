@@ -98,6 +98,7 @@ standalone=(
   test-apps-manager-407
   test-apps-manager-478
   test-apps-config-sync-594
+  test-apps-assistant-live-fixes
   test-updater-running-kernel-393
   test-welcome-notification-398
   test-cursor-theme-507
