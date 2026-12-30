@@ -345,7 +345,7 @@ def terminate_panel(pid, timeout=1.0):
         time.sleep(0.02)
 
 
-FOCUS_CLOSE_TOGGLE_WINDOW_MS = 400
+FOCUS_CLOSE_TOGGLE_WINDOW_MS = 1500
 
 
 def record_focus_close(directory, now_ms=None):
@@ -401,7 +401,14 @@ def claim_panel(directory, now_ms=None):
         fcntl.flock(lock, fcntl.LOCK_EX)
         existing = read_pid(pid_path)
         if existing and panel_is_alive(existing):
-            terminate_panel(existing)
+            # Signal the open panel and drop the pid, but do not wait here.
+            # release_panel() takes this same lock on exit, so waiting while
+            # holding it deadlocks until the terminate timeout and leaves the
+            # calendar mapped after the second bar click.
+            try:
+                os.kill(existing, signal.SIGTERM)
+            except OSError:
+                pass
             try:
                 os.unlink(pid_path)
             except OSError:

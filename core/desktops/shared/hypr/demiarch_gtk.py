@@ -1115,7 +1115,8 @@ class _PanelBackdrop:
         self.windows = []
 
 
-PANEL_CORNER_GAP = 8  # px between a floating corner popup and the monitor edges (#536)
+PANEL_CORNER_GAP = 8
+PANEL_LIST_MAX_HEIGHT = 720  # logical px cap for list-style corner popups  # px between a floating corner popup and the monitor edges (#536)
 PANEL_DRAG_THRESHOLD = 12  # px drift from last placed spot counts as a user drag
 PANEL_OWN_MOVE_SEC = 0.45  # after our move, a shifted position is still ours
 PANEL_DEFAULT_BORDER = 3
@@ -2321,6 +2322,10 @@ class CornerPanelWindow(Gtk.Window):
             if titlebar is not None:
                 min_w = max(min_w, titlebar.get_preferred_width()[0])
             avail = self.available_height()
+            # List-style corner popups stop at 720 logical px and scroll past that.
+            # Computed before map so the first visible frame is already the capped size.
+            if self.app_id in ("network-manager", "bluetooth", "sound"):
+                avail = min(int(avail), PANEL_LIST_MAX_HEIGHT)
             avail_w = self.available_width()
             req_width = min(req_width, avail_w)
             width = min(max(req_width, int(min_w)), avail_w)

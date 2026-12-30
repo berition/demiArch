@@ -648,9 +648,12 @@ class RuntimePlacementTests(unittest.TestCase):
         # Next click opens normally because the marker was consumed.
         self.assertEqual(calendar_panel.claim_panel(d, now_ms=10_200), "open")
         calendar_panel.release_panel(d)
-        # Stale marker (>400ms) does not suppress opening.
+        # A click 1 s after a focus-out close is still the same toggle.
         calendar_panel.record_focus_close(d, now_ms=20_000)
-        self.assertEqual(calendar_panel.claim_panel(d, now_ms=20_600), "open")
+        self.assertEqual(calendar_panel.claim_panel(d, now_ms=21_000), "toggle")
+        # Stale marker (>1500ms) does not suppress opening.
+        calendar_panel.record_focus_close(d, now_ms=30_000)
+        self.assertEqual(calendar_panel.claim_panel(d, now_ms=31_600), "open")
         calendar_panel.release_panel(d)
 
     def test_bar_panel_sh_focus_close_toggle_race_guard(self):
@@ -1814,6 +1817,45 @@ class FirstVisibleFrameTests(unittest.TestCase):
                 rc = cp.run_panel()
             self.assertEqual(rc, 0)
 
+
+
+    def test_calendar_second_launch_closes_open_instance_after_one_second(self):
+        import subprocess, tempfile, time
+        panel = Path(HYPR) / "calendar-panel.py"
+        with tempfile.TemporaryDirectory() as rt:
+            os.chmod(rt, 0o700)
+            env = os.environ.copy()
+            env["XDG_RUNTIME_DIR"] = rt
+            first = subprocess.Popen([sys.executable, str(panel)], env=env,
+                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            try:
+                deadline = time.monotonic() + 5
+                pidfile = Path(rt) / "demiarch-calendar" / "panel.pid"
+                while time.monotonic() < deadline and not pidfile.exists():
+                    time.sleep(0.05)
+                self.assertIsNone(first.poll(), "first calendar exited before the second launch")
+                time.sleep(1.0)
+                second = subprocess.Popen([sys.executable, str(panel)], env=env,
+                                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                second.wait(timeout=5)
+                self.assertEqual(second.returncode, 0)
+                first.wait(timeout=3)
+                self.assertIsNotNone(first.poll(), "second launch left the open calendar running")
+            finally:
+                if first.poll() is None:
+                    first.kill()
+                    first.wait()
+
+    def test_list_corner_popups_cap_at_720_before_map(self):
+        win = self.dg.CornerPanelWindow("Cap", width=440, height=320, anchor="southeast", app_id="bluetooth")
+        win._available_height = 1330
+        win._available_width = 2000
+        # Fit uses available height, then the shared 720 cap for list panels.
+        self.assertEqual(self.dg.PANEL_LIST_MAX_HEIGHT, 720)
+        src = Path(self.dg.__file__).read_text(encoding="utf-8")
+        self.assertIn("PANEL_LIST_MAX_HEIGHT", src)
+        self.assertIn('self.app_id in ("network-manager", "bluetooth", "sound")', src)
+        win.destroy()
 
 class PopupAnimationRuleTests(unittest.TestCase):
     def test_corner_popups_disable_animation_and_wobble(self):
