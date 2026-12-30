@@ -593,7 +593,7 @@ class LoginScreenSettings:
     COLOR_KEYS = ("bg", "fg", "border_fg", "error_bg", "error_fg",
                   "colormix_col1", "colormix_col2", "colormix_col3")
 
-    def __init__(self, dg, Gtk, Gdk, GLib, path):
+    def __init__(self, dg, Gtk, Gdk, GLib, path, host=None):
         self.dg, self.Gtk, self.Gdk, self.GLib = dg, Gtk, Gdk, GLib
         self.path = path
         self.loading = True
@@ -605,7 +605,8 @@ class LoginScreenSettings:
         self.auth_respond = None
         self.auth_attempts = 0
         self.auth_cancelled = False
-        self.win = dg.SettingsWindow("Login Screen", 640, 700,
+        # host: an EmbeddedSettingsPage of the combined Settings window (#661).
+        self.win = host if host is not None else dg.SettingsWindow("Login Screen", 640, 700,
                                      subtitle="The ly login screen: background, colors and layout")
         self.win.add_header_button("Reset to demiArch defaults", self.on_reset)
         self.win.connect("destroy", self.on_destroy)

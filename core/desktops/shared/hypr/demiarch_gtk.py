@@ -2341,6 +2341,20 @@ class CornerPanelWindow(Gtk.Window):
         Gtk.main_quit()
 
 
+class _HeaderRow(Gtk.Box):
+    """The action row of an embedded page. Panels pack header controls with the
+    Gtk.HeaderBar signature, pack_start(child) or pack_end(child)."""
+
+    def __init__(self):
+        super().__init__(spacing=6)
+
+    def pack_start(self, child, expand=False, fill=False, padding=0):
+        Gtk.Box.pack_start(self, child, expand, fill, padding)
+
+    def pack_end(self, child, expand=False, fill=False, padding=0):
+        Gtk.Box.pack_end(self, child, expand, fill, padding)
+
+
 class EmbeddedSettingsPage(Gtk.Box):
     """Host for an existing settings panel shown as a page of the combined Settings window (#661).
 
@@ -2360,7 +2374,7 @@ class EmbeddedSettingsPage(Gtk.Box):
         self.title = Gtk.Label(label="", xalign=0)
         style(self.title, "name")
         top.pack_start(self.title, True, True, 0)
-        self.header = Gtk.Box(spacing=6)
+        self.header = _HeaderRow()
         top.pack_end(self.header, False, False, 0)
         self.pack_start(top, False, False, 0)
         self.content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)

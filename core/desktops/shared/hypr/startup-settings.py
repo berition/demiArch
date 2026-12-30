@@ -371,10 +371,11 @@ def last_action():
 
 
 class StartupSettings:
-    def __init__(self, dg, Gtk):
+    def __init__(self, dg, Gtk, host=None):
         self.dg, self.Gtk = dg, Gtk
         self.loading = True
-        self.win = dg.SettingsWindow("Startup", 720, 760,
+        # host: an EmbeddedSettingsPage of the combined Settings window (#661).
+        self.win = host if host is not None else dg.SettingsWindow("Startup", 720, 760,
                                      subtitle="What launches when the Hyprland session starts")
         # demiArch #253: each section has a + button at its bottom that opens its add form
         # (including the application search). The forms stay hidden until then, and a
