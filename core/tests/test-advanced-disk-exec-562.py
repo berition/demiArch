@@ -167,6 +167,10 @@ class AdvancedExecutorTests(unittest.TestCase):
         stub = r"""install_system_after_mount() {
   printf '%s\n' "$ROOT" "$ESP" "$BOOT_DISK" "$ESP_PART" "$ADVANCED_INSTALL" > "$ADV_TEST_DIR/system"
   declare -F wiz_valid_timezone >/dev/null || return 88
+  [[ $- != *f* ]] || return 89
+  if [ -d "$ADV_TEST_DIR/fake-root" ]; then
+    mkinitcpio_prepare_kernels "$ADV_TEST_DIR/fake-root"
+  fi
   if [ -f "$ADV_TEST_DIR/fail-system" ]; then return 1; fi
   return 0
 }
@@ -434,6 +438,18 @@ class AdvancedExecutorTests(unittest.TestCase):
                 self.assertEqual(writes[index:], [["umount", "--", m] for m in unmounts], self.out)
                 if failure != "system":
                     self.assertFalse((self.d.base / "system").exists())
+
+
+    def test_system_install_restores_globbing(self):
+        fake_root = self.d.base / "fake-root"
+        mod = fake_root / "usr/lib/modules/6.18.70-1-lts"
+        mod.mkdir(parents=True)
+        (mod / "pkgbase").write_text("linux-lts\n")
+        (mod / "vmlinuz").write_bytes(b"kernel")
+        r = self.run_exec()
+        self.assertEqual(r.returncode, 0, self.out)
+        self.assertTrue((fake_root / "etc/mkinitcpio.d/linux-lts.preset").is_file(), self.out)
+        self.assertTrue((fake_root / "boot/vmlinuz-linux-lts").is_file(), self.out)
 
 
 if __name__ == "__main__":

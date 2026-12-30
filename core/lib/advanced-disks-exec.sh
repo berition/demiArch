@@ -442,6 +442,9 @@ ax_questions() {
 ax_prepare_system_install() {
   local repo=$1
   local -a gpu_packages=()
+  # The planner runs under set -f; restore pathname expansion for hardware detection
+  # and the shared system installation (mkinitcpio_prepare_kernels, presets, etc.).
+  set +f
   REPOSITORY_DIRECTORY=$repo
   DEMIARCH_ROOT=$repo/core
   # shellcheck source=core/lib/hardware.sh
