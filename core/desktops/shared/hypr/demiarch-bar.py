@@ -3772,6 +3772,30 @@ def resolve_monitor_name(monitor, hypr_monitors, focused_monitor=""):
     return focused_monitor or next(iter(mons), "")
 
 
+
+SCREENSAVER_CLASSES = frozenset({"org.demiarch.screensaver", "demiarch-screensaver"})
+
+
+def hover_preview_should_hide(preview_address, clients):
+    """True when a taskbar hover preview should be dismissed (#592).
+
+    GTK does not send leave-notify when the hovered card is removed, so closing the
+    previewed window leaves the overlay preview on screen. The preview is an overlay
+    layer surface, so it also stays visible above the fullscreen screensaver.
+    Hide it when the previewed window is gone, or when a screensaver window is open.
+    """
+    if not preview_address:
+        return False
+    found = False
+    for client in clients or []:
+        cls = str(client.get("class") or client.get("initialClass") or "")
+        if cls in SCREENSAVER_CLASSES:
+            return True
+        if str(client.get("address") or "") == str(preview_address):
+            found = True
+    return not found
+
+
 def compute_preview_position(card_local_x, card_w, preview_w, monitor_w, bar_height, gap=8):
     """Compute (margin_left, margin_bottom) for a Wayland overlay hover preview."""
     mon_w = max(1, int(monitor_w or 1920))
@@ -5943,6 +5967,7 @@ def run_bar_daemon():
             self._rt_bridge = RealtimeSignalBridge()
             self._preview_win = None
             self._preview_hide_id = 0
+            self._preview_address = None
             self._pending_input_wins = set()
             self._panel_open = False
             self._panel_checked_at = 0.0
@@ -7000,6 +7025,7 @@ def run_bar_daemon():
         def _show_hover_preview(self, client, bot_w, card_widget):
             if not self.cfg.get("hover_previews", True) or self.hidden:
                 return
+            self._preview_address = str(client.get("address") or "") or None
             if self._preview_hide_id:
                 GLib.source_remove(self._preview_hide_id)
                 self._preview_hide_id = 0
@@ -7070,9 +7096,21 @@ def run_bar_daemon():
 
         def _hide_hover_preview(self):
             self._preview_hide_id = 0
+            self._preview_address = None
             if self._preview_win is not None:
                 self._preview_win.hide()
             return GLib.SOURCE_REMOVE
+
+        def _dismiss_stale_hover_preview(self):
+            """Hide the hover preview if its window closed or the screensaver is up (#592)."""
+            preview = self._preview_win
+            if preview is None or not preview.get_visible():
+                return
+            if hover_preview_should_hide(getattr(self, "_preview_address", None), self.hypr.clients):
+                if self._preview_hide_id:
+                    GLib.source_remove(self._preview_hide_id)
+                    self._preview_hide_id = 0
+                self._hide_hover_preview()
 
         @staticmethod
         def _widget_natural_width(widget):
@@ -7177,6 +7215,7 @@ def run_bar_daemon():
             if self.drag.active and self.drag.dragging:
                 self._pending_ws_rebuild = True
                 return
+            self._dismiss_stale_hover_preview()
             remembered = read_minimized_origins()
             active_mon_count = len(self.windows_by_monitor)
             for mon, _top_w, bot_w in self.windows_by_monitor.items():
