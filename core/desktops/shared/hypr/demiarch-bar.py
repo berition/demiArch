@@ -3291,6 +3291,17 @@ def child_die_with_parent(parent_pid=None):
     return preexec
 
 
+def _hyprland_session_alive():
+    """Whether the Hyprland session that started the bar is still there."""
+    sig = os.environ.get("HYPRLAND_INSTANCE_SIGNATURE")
+    runtime = os.environ.get("XDG_RUNTIME_DIR")
+    if not sig or not runtime:
+        return True
+    base = os.path.join(runtime, "hypr", sig)
+    return os.path.exists(os.path.join(base, ".socket2.sock")) or os.path.exists(
+        os.path.join(base, ".socket.sock"))
+
+
 def spawn_swaync_watcher(popen=subprocess.Popen):
     """Start 'swaync-client -swb' tied to this bar process."""
     proc = popen(
@@ -7702,6 +7713,10 @@ def run_bar_daemon():
             def worker():
                 backoff = 1.0
                 while not _SWAYNC_STOP.is_set():
+                    # Starting swaync-client can activate swaync over D-Bus, which must not
+                    # happen during logout or shutdown. A crash in a live session still retries.
+                    if not _hyprland_session_alive():
+                        break
                     proc = None
                     try:
                         proc = spawn_swaync_watcher()
@@ -7719,7 +7734,7 @@ def run_bar_daemon():
                     finally:
                         stop_child_process(proc)
                         _forget_swaync_watcher(proc)
-                    if _SWAYNC_STOP.is_set():
+                    if _SWAYNC_STOP.is_set() or not _hyprland_session_alive():
                         break
                     _SWAYNC_STOP.wait(backoff)
                     backoff = min(10.0, backoff * 2.0)
