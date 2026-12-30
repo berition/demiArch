@@ -134,6 +134,7 @@ standalone=(
   test-settings-windows-326
   test-wallpaper-574
   test-wallpaper-611
+  test-live-latest-release-646
 )
 
 usage() {

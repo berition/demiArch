@@ -60,9 +60,10 @@ demiArch is early. Read the review page — or a `--dry-run` plan on your own
 machine — before you confirm.
 
 The usual way is the netinstall USB stick. It boots straight into the guided
-installer, so there is no shell and no command to type. The stick carries the
-`install.sh` bootstrap and its SHA-256, checks that copy before running it,
-and downloads the pinned, checksum-verified demiArch release.
+installer, so there is no shell and no command to type. The stick downloads the
+newest release's `install.sh` bootstrap and checks its SHA-256 before running it.
+If that fails, it checks and uses the installer stored on the stick. The bootstrap
+then downloads the checksum-verified demiArch release.
 
 You need a UEFI computer, a network connection, and one or more whole disks
 you are willing to erase.
