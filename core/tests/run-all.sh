@@ -42,6 +42,7 @@ suites=(
 # Standalone tests that no run-*-tests.sh runs.
 standalone=(
   test-app-launcher
+  test-launcher-settings-604
   test-config-errors
   test-demiarch-bar-278
   test-bar-settings-550

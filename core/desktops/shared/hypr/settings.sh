@@ -16,7 +16,8 @@
 # The registry is the folder settings-apps/ next to this script's folder in the toolbox
 # (core/desktops/shared/settings-apps/): one freedesktop .desktop file per settings app,
 # demiarch-ID.desktop. The same files are linked into ~/.local/share/applications by
-# "demiarch converge", so the main app launcher lists them too (demiArch #33).
+# "demiarch converge" (demiArch #33). The main app launcher leaves out every entry the
+# Settings Hub lists, so these settings are opened from the hub (Super+Ctrl+Space).
 # Their Exec line calls "settings.sh launch ID", so both places start an app the same way.
 #
 # X-demiArch-Action is what the app runs: "keys" shows the cheatsheet, anything else is a

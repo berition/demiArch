@@ -300,12 +300,62 @@ def _walk_dir_mtimes(root, entries):
         _walk_dir_mtimes(subdir, entries)
 
 
+SETTINGS_REGISTRY = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "settings-apps"
+)
+
+
+def settings_registry_files():
+    try:
+        names = sorted(os.listdir(SETTINGS_REGISTRY))
+    except OSError:
+        return []
+    return [
+        os.path.join(SETTINGS_REGISTRY, name)
+        for name in names
+        if name.startswith("demiarch-") and name.endswith(".desktop")
+    ]
+
+
+def settings_hub_files():
+    """Resolved files of the settings apps the Settings Hub lists (settings.sh list)."""
+    result = set()
+    for path in settings_registry_files():
+        fields = {}
+        inside = False
+        try:
+            with open(path, encoding="utf-8", errors="replace") as fh:
+                for raw in fh:
+                    line = raw.rstrip('\n').removesuffix('\r').lstrip()
+                    if line.startswith("["):
+                        section = line.rstrip() == "[Desktop Entry]"
+                        if inside and not section:
+                            break
+                        inside = section
+                    elif inside and "=" in line:
+                        key, value = line.split("=", 1)
+                        fields.setdefault(key.rstrip(), value.lstrip())
+        except OSError:
+            continue
+        if (fields.get("Type") == "Application"
+                and fields.get("Hidden") != "true"
+                and fields.get("X-demiArch-Action")):
+            result.add(os.path.realpath(path))
+    return result
+
+
 def apps_dir_signature(app_dirs=None, env=None):
-    """Return a lightweight directory mtime signature for XDG .desktop directories."""
+    """Return a lightweight mtime signature for XDG .desktop directories and the Settings Hub."""
     roots = list(app_dirs) if app_dirs is not None else xdg_application_dirs(env=env)
     entries = []
     for root in roots:
         _walk_dir_mtimes(root, entries)
+    for path in [SETTINGS_REGISTRY] + settings_registry_files():
+        try:
+            st = os.stat(path)
+            entries.append((path, st.st_mtime_ns, st.st_ctime_ns))
+        except OSError:
+            entries.append((path, None, None))
     return tuple(entries)
 
 
@@ -527,6 +577,12 @@ def discover_apps(app_dirs=None, env=None, which_fn=None):
                     seen_ids.add(desktop_id)
                 if app is not None:
                     apps.append(app)
+
+    # Settings apps live in the Settings Hub. Match the files themselves so unrelated
+    # apps with similar names stay visible, and keep the registry links for other tools.
+    in_hub = settings_hub_files()
+    if in_hub:
+        apps = [app for app in apps if os.path.realpath(app.file_path) not in in_hub]
 
     apps.sort(key=lambda a: (a.name.casefold(), a.desktop_id.casefold()))
     return apps
