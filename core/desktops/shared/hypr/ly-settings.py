@@ -15,6 +15,13 @@ the window and the command line behave the same.
   ly-settings.py presets              the preset names
   ly-settings.py reset                back to the demiArch defaults
   ly-settings.py keys                 the settings that can be changed
+  ly-settings.py preview --png OUT    save the login screen as a PNG image
+
+Preview options:
+  --frame N         advance the animation N frames first (default: 0)
+  --config PATH     render this ly config instead of the current one
+  --size WxH        image size in pixels (default: 1000x660)
+  --highlight REGION   highlight box, border, hints, background, animation or clock
 
 Options: --config PATH   the ly config to use (default: $LY_CONFIG, else /etc/ly/config.ini)
 
@@ -344,6 +351,8 @@ def cli(argv, path):
                 detail = "text, or null"
             print(f"{k}\t{detail}")
         return 0
+    if cmd == "preview":
+        return preview_cli(args, path)
     if cmd == "presets":
         print("\n".join(PRESET_ORDER))
         return 0
@@ -376,6 +385,104 @@ def cli(argv, path):
         print("reset = demiArch defaults")
         return 0
     raise SettingsError(f"unknown command: {cmd}")
+
+
+PREVIEW_USAGE = ("usage: preview --png OUT [--frame N] [--config PATH] [--size WxH] "
+                 "[--cells COLSxROWS] [--highlight REGION]")
+
+
+def preview_cli(args, path):
+    opts = {}
+    allowed = ("--png", "--frame", "--config", "--size", "--cells", "--highlight")
+    if args in (["-h"], ["--help"]):
+        print(PREVIEW_USAGE)
+        return 0
+    i = 0
+    while i < len(args):
+        name, eq, value = args[i].partition("=")
+        if name not in allowed:
+            raise SettingsError(f"unknown preview option: {args[i]}\n{PREVIEW_USAGE}")
+        if not eq:
+            if i + 1 >= len(args):
+                raise SettingsError(f"{name} needs a value\n{PREVIEW_USAGE}")
+            value = args[i + 1]
+            i += 1
+        opts[name] = value
+        i += 1
+    out = opts.get("--png")
+    if not out:
+        raise SettingsError(PREVIEW_USAGE)
+    frame_text = opts.get("--frame", "0")
+    if not re.fullmatch(r"[0-9]{1,5}", frame_text) or int(frame_text) > 10000:
+        raise SettingsError("--frame must be a whole number from 0 to 10000")
+    frame = int(frame_text)
+    path = config_path(opts.get("--config") or path)
+    settings = current_settings(path)
+    for k, v in settings.items():
+        # Keep the original clock text, including escaped # characters.
+        checked = validate(k, v)
+        if k != "clock":
+            settings[k] = checked
+
+    try:
+        if HERE not in sys.path:
+            sys.path.insert(0, HERE)
+        import ly_preview
+    except ImportError as err:
+        raise SettingsError(f"the preview needs {err.name or err}; install python-cairo "
+                            "and ly_preview.py beside ly-settings.py") from err
+
+    # Title and other ly options that this settings window does not edit.
+    extra = dict(ly_preview.DEFAULTS)
+    if os.path.isfile(DEFAULTS_FILE):
+        extra.update(parse_values(read_lines(DEFAULTS_FILE)))
+    extra.update(parse_values(read_lines(path)))
+    merged = {k: v for k, v in extra.items() if k in ly_preview.DEFAULTS}
+    merged.update(settings)
+
+    highlight = opts.get("--highlight")
+    if highlight is not None and highlight not in ly_preview.REGIONS:
+        raise SettingsError("--highlight must be one of: " + ", ".join(ly_preview.REGIONS))
+    size = (None, None)
+    if "--size" in opts:
+        m = re.fullmatch(r"([0-9]{1,5})[xX]([0-9]{1,5})", opts["--size"])
+        if not m or not all(1 <= int(n) <= 8192 for n in m.groups()):
+            raise SettingsError("--size must be WxH in pixels, each from 1 to 8192, e.g. 1000x600")
+        size = tuple(int(n) for n in m.groups())
+
+    cells = (ly_preview.DEFAULT_COLS, ly_preview.DEFAULT_ROWS)
+    if "--cells" in opts:
+        m = re.fullmatch(r"([0-9]{1,4})[xX]([0-9]{1,4})", opts["--cells"])
+        if not m or int(m.group(1)) < ly_preview.MIN_COLS or int(m.group(2)) < ly_preview.MIN_ROWS \
+                or int(m.group(1)) > 1000 or int(m.group(2)) > 1000:
+            raise SettingsError(f"--cells must be COLSxROWS, at least {ly_preview.MIN_COLS}x"
+                                f"{ly_preview.MIN_ROWS} and at most 1000x1000, e.g. 240x67")
+        cells = tuple(int(n) for n in m.groups())
+
+    if os.path.realpath(out) in (os.path.realpath(path), os.path.realpath(overrides_path(path))):
+        raise SettingsError("the PNG output must not overwrite the ly config")
+
+    tmp = None
+    try:
+        preview = ly_preview.LyPreview(merged, cols=cells[0], rows=cells[1])
+        for _ in range(frame):
+            preview.step()
+        directory = os.path.dirname(os.path.abspath(out))
+        fd, tmp = tempfile.mkstemp(prefix=".ly-preview-", suffix=".png", dir=directory)
+        os.close(fd)
+        width, height = preview.save_png(tmp, size[0], size[1], highlight)
+        umask = os.umask(0)
+        os.umask(umask)
+        os.chmod(tmp, 0o666 & ~umask)
+        os.replace(tmp, out)
+        tmp = None
+    except (ValueError, OSError, IndexError, OverflowError, ZeroDivisionError) as err:
+        raise SettingsError(f"could not write the preview: {err}") from err
+    finally:
+        if tmp and os.path.exists(tmp):
+            os.unlink(tmp)
+    print(f"wrote {out} ({width}x{height}, frame {frame})")
+    return 0
 
 
 def matching_preset(settings):
