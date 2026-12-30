@@ -641,7 +641,7 @@ DEMIARCH_MAGIC_LAMP=1 DEMIARCH_MAGIC_LAMP_BIN=$work/bin/late-lamp "$min" minimiz
 if [[ $(tags 0xa) == demiarch-minimized ]] && grep -q 'no_anim' "$MOCK/log"; then
   ok "minimize waits for an overlay whose first frame arrives after ~400 ms (#481)"
 else bad "minimize waits for an overlay whose first frame arrives after ~400 ms (#481)"; fi
-if grep -A3 '^wait_lamp_ready()' "$min" | grep -q 'n < 60' && grep -A3 '^wait_lamp_done()' "$min" | grep -q 'n < 300'; then
+if grep -A3 '^wait_lamp_ready()' "$min" | grep -q '600' && grep -A3 '^wait_lamp_done()' "$min" | grep -q '3000'; then
   ok "overlay waits are ~600 ms for the first frame and ~3 s for the final frame (#481)"
 else bad "overlay waits are ~600 ms for the first frame and ~3 s for the final frame (#481)"; fi
 sleep 1.2
