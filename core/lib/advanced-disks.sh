@@ -368,6 +368,21 @@ adv_read_plan() {
     esac
     [[ -z ${AD_REQ["$mount.disk"]:-} ]] || adv_die "duplicate assignment or mount point: $mount"
     [[ $dev =~ ^/dev/[A-Za-z0-9_./:+-]+$ ]] || adv_die "plan line $lineno: invalid device $dev"
+    if [[ $size == format || $size == keep ]]; then
+      (( ${#fields[@]} == 3 )) \
+        || adv_die "plan line $lineno: an existing partition takes no additional options; use <mount point> <partition> <format|keep>"
+      case $mount:$size in
+        /:format|/home:format|/home:keep|swap:format|swap:keep) ;;
+        /:keep) adv_die "plan line $lineno: root (/) must use format; it cannot be kept" ;;
+        /boot:*) adv_die "plan line $lineno: reusing an EFI system partition is not available; Advanced mode creates a new EFI system partition" ;;
+      esac
+      AD_REQ["$mount.disk"]=$dev
+      AD_REQ["$mount.bytes"]=existing
+      AD_REQ["$mount.start"]=''
+      AD_REQ["$mount.action"]=$size
+      AD_REQ["$mount.original"]=$dev
+      continue
+    fi
     bytes=$size
     if [[ $size != rest ]]; then
       if [[ $size =~ ^([1-9][0-9]{0,8})(MiB|GiB)$ ]]; then
@@ -394,6 +409,7 @@ adv_read_plan() {
     AD_REQ["/boot.disk"]=${AD_REQ["/.disk"]}
     AD_REQ["/boot.bytes"]=1073741824
     AD_REQ["/boot.start"]=''
+    if [[ -n ${AD_REQ["/.action"]:-} ]]; then AD_REQ["/boot.auto"]=1; fi
   fi
   [[ ${AD_REQ["/boot.bytes"]} == 1073741824 ]] \
     || adv_die "the new EFI system partition must be 1GiB"
@@ -401,13 +417,187 @@ adv_read_plan() {
   for mount in / /home swap; do
     [[ -n ${AD_REQ["$mount.disk"]:-} ]] || continue
     bytes=${AD_REQ["$mount.bytes"]}
-    [[ $bytes != rest ]] || continue
+    [[ $bytes != rest && $bytes != existing ]] || continue
     if [[ $mount == / ]]; then
       (( bytes >= 20000000000 )) || adv_die "root (/) must be at least 20000000000 bytes"
     else
       (( bytes >= 1073741824 )) || adv_die "$mount must be at least 1 GiB"
     fi
   done
+}
+
+# Resolve a plan entry to the whole disk that contains it.
+adv_request_device() {
+  local m=$1 part owner
+  if [[ $m == /boot && ${AD_REQ["/boot.auto"]:-} == 1 ]]; then
+    adv_resolve "${AD_REQ["/.original"]}"
+    part=$AD_RESOLVED
+    [[ ${AD_DEV["$part.type"]:-} == part ]] \
+      || adv_die "$part is not a partition; / with format needs an existing partition such as /dev/sda2"
+    AD_RESOLVED=${AD_DEV["$part.owner"]}
+    return 0
+  fi
+  if [[ -z ${AD_REQ["$m.action"]:-} ]]; then
+    adv_resolve "${AD_REQ["$m.disk"]}"
+    return 0
+  fi
+  adv_resolve "${AD_REQ["$m.original"]}"
+  part=$AD_RESOLVED
+  [[ ${AD_DEV["$part.type"]:-} == part ]] \
+    || adv_die "$part is not a partition; $m with ${AD_REQ["$m.action"]} needs an existing partition such as /dev/sda2"
+  owner=${AD_DEV["$part.owner"]}
+  [[ ${AD_DEV["$part.parent"]} == "$owner" ]] \
+    || adv_die "$part is on the wrong disk: it is not directly on $owner"
+  if [[ -n ${AD_REQ["$m.partition"]:-} && ${AD_REQ["$m.partition"]} != "$part" ]] \
+     || { [[ -n ${AD_REQ["$m.parent"]:-} && ${AD_REQ["$m.parent"]} != "$owner" ]]; }; then
+    adv_die "${AD_REQ["$m.original"]} now refers to a different partition or disk"
+  fi
+  AD_REQ["$m.partition"]=$part
+  AD_REQ["$m.parent"]=$owner
+  AD_RESOLVED=$owner
+}
+
+# Partitions that Advanced mode must never format or reuse.
+adv_protected() {
+  local dev=$1 type fs
+  AD_PROTECTED=''
+  for type in "${AD_DEV["$dev.parttype"]:-}" "${AD_PART["$dev.type"]:-}"; do
+    case ${type^^} in
+      C12A7328-F81F-11D2-BA4B-00A0C93EC93B) AD_PROTECTED="EFI system partition" ;;
+      E3C9E316-0B5C-4DB8-817D-F92DF00215AE|DE94BBA4-06D1-4D40-A16A-BFD50179D6AC)
+        AD_PROTECTED="Microsoft reserved or Windows recovery partition" ;;
+      21686148-6449-6E6F-744E-656564454649) AD_PROTECTED="BIOS boot partition" ;;
+    esac
+  done
+  for fs in "${AD_DEV["$dev.fstype"]:-}" "${AD_DEV["$dev.fs"]:-}" "${AD_DEV["$dev.bt"]:-}"; do
+    case ${fs,,} in
+      bitlocker|crypto_luks|lvm2_member|linux_raid_member)
+        AD_PROTECTED="contains $fs" ;;
+    esac
+  done
+  if [[ -n ${AD_DEV["$dev.pt"]:-} ]]; then
+    AD_PROTECTED="contains another partition table"
+  fi
+  return 0
+}
+
+# The current filesystem signature, read directly rather than from cached device data.
+adv_signature() {
+  adv_blkid "$1" || adv_die "cannot check the filesystem signature of $1: $AD_B_ERROR"
+  AD_SIG=''
+  if (( AD_B_FOUND )); then AD_SIG=$AD_OUT; fi
+  return 0
+}
+
+adv_record_existing() {
+  local m=$1 disk=$2 part=${AD_REQ["$1.partition"]} action=${AD_REQ["$1.action"]}
+  local other num start end size fs uuid
+  [[ ${AD_DEV["$part.owner"]:-} == "$disk" && ${AD_DEV["$part.parent"]:-} == "$disk" \
+     && -n ${AD_PART["$part.start"]:-} && " ${AD_DISK["$disk.parts"]:-} " == *" $part "* ]] \
+    || adv_die "$part is on the wrong disk: it is not a partition on $disk"
+  num=${AD_PART["$part.number"]}
+  [[ $part == "$(adv_partname "$disk" "$num")" ]] \
+    || adv_die "$part is on the wrong disk: its name does not belong to $disk"
+  [[ -z ${AD_DEV["$part.partn"]:-} || ${AD_DEV["$part.partn"]} == "$num" ]] \
+    || adv_die "$part has an inconsistent partition number"
+  for other in "${AD_MOUNTS[@]}"; do
+    [[ $other != "$m" && -n ${AD_REQ["$other.action"]:-} ]] || continue
+    [[ ${AD_REQ["$other.partition"]:-} != "$part" ]] \
+      || adv_die "$part is selected more than once ($other and $m)"
+  done
+  [[ -z ${AD_DEV["$part.busy"]:-} ]] \
+    || adv_die "$part ${AD_DEV["$part.busy"]}; unmount or deactivate it before installing"
+  [[ -z ${AD_DEV["$part.probeerror"]:-} ]] || adv_die "${AD_DEV["$part.probeerror"]}"
+  adv_protected "$part"
+  [[ -z $AD_PROTECTED ]] || adv_die "refusing to use $part ($AD_PROTECTED)"
+  [[ -n ${AD_DEV["$part.partuuid"]:-} && ${AD_DEV["$part.partuuid"]} != 00000000-0000-0000-0000-000000000000 ]] \
+    || adv_die "$part has no partition UUID"
+
+  start=${AD_PART["$part.start"]}; end=${AD_PART["$part.end"]}
+  size=$(( (end - start) * AD_DISK["$disk.ss"] ))
+  if [[ $m == / ]]; then
+    (( size >= 20000000000 )) \
+      || adv_die "root (/) on $part is $size bytes; root (/) must be at least 20000000000 bytes"
+  fi
+
+  adv_signature "$part"
+  fs=${AD_B[TYPE]:-}
+  uuid=${AD_B[UUID]:-}
+  if [[ -n ${AD_B[PTTYPE]:-} ]]; then
+    adv_die "refusing to use $part (contains another partition table)"
+  fi
+  case ${fs,,} in
+    bitlocker|crypto_luks|lvm2_member|linux_raid_member)
+      adv_die "refusing to use $part (contains $fs)" ;;
+  esac
+  if [[ -n ${AD_DEV["$part.fstype"]:-} && ${AD_DEV["$part.fstype"]} != "$fs" ]]; then
+    adv_die "inconsistent filesystem information on $part; refresh the disk information and try again"
+  fi
+  if [[ -n ${AD_DEV["$part.uuid"]:-} && ${AD_DEV["$part.uuid"],,} != "${uuid,,}" ]]; then
+    adv_die "inconsistent filesystem UUID on $part; refresh the disk information and try again"
+  fi
+
+  AD_PLAN["$m.disk"]=$disk
+  AD_PLAN["$m.start"]=$start
+  AD_PLAN["$m.end"]=$end
+  AD_PLAN["$m.number"]=$num
+  AD_PLAN["$m.part"]=$part
+  AD_PLAN["$m.type"]=${AD_PART["$part.type"]}
+  AD_PLAN["$m.name"]=${AD_DEV["$part.partlabel"]:-}
+  AD_PLAN["$m.action"]=$action
+  AD_PLAN["$m.partuuid"]=${AD_DEV["$part.partuuid"]^^}
+  AD_PLAN["$m.fsuuid"]=$uuid
+  AD_PLAN["$m.signature"]=$AD_SIG
+
+  if [[ $action == keep ]]; then
+    if [[ $m == /home ]]; then
+      case $fs in
+        ext4|btrfs|xfs) ;;
+        *) adv_die "cannot keep $part as /home: ${fs:-no filesystem detected} is not a supported filesystem (use ext4, btrfs or xfs, or choose format)" ;;
+      esac
+    elif [[ $m == swap ]]; then
+      [[ $fs == swap ]] || adv_die "cannot keep $part as swap: ${fs:-no filesystem detected} is not an existing swap filesystem"
+    else
+      adv_die "$m cannot be kept"
+    fi
+    [[ $uuid =~ ^[A-Za-z0-9-]+$ ]] || adv_die "cannot keep $part: it has no usable filesystem UUID"
+    AD_PLAN["$m.fs"]=$fs
+  elif [[ $m == swap ]]; then
+    AD_PLAN["$m.fs"]=swap
+  else
+    AD_PLAN["$m.fs"]=Btrfs
+  fi
+}
+
+# Action planned for an existing device: format, keep, or empty when not touched.
+adv_existing_action() {
+  local dev=$1 m
+  AD_ACTION='' AD_ACTION_MOUNT=''
+  for m in "${AD_MOUNTS[@]}"; do
+    if [[ -n ${AD_PLAN["$m.action"]:-} && ${AD_PLAN["$m.part"]:-} == "$dev" ]]; then
+      AD_ACTION=${AD_PLAN["$m.action"]}
+      AD_ACTION_MOUNT=$m
+      return 0
+    fi
+  done
+  return 0
+}
+
+adv_has_partitions() {
+  local dev
+  for dev in "${AD_DEVICES[@]}"; do
+    [[ ${AD_DEV["$dev.owner"]} == "$1" && ${AD_DEV["$dev.type"]} == part ]] && return 0
+  done
+  return 1
+}
+
+# Description used before erasing an existing partition.
+adv_erase_summary() {
+  local dev=$1 b=${AD_DEV["$1.size"]} fs=${AD_DEV["$1.fs"]} label=${AD_DEV["$1.fslabel"]} out
+  out="$dev ($(printf '%d.%d GiB' $((b / 1073741824)) $(( (b % 1073741824) * 10 / 1073741824 ))), "
+  out+="$(adv_clean "${fs:-no filesystem detected}")"
+  [[ -z $label ]] || out+=", label '$(adv_clean "$label")'"
+  printf '%s) WILL BE ERASED' "$out"
 }
 
 adv_sysdir() {
@@ -939,6 +1129,7 @@ adv_free_regions() {
   if [[ $mode != initial ]]; then
     for m in "${AD_MOUNTS[@]}"; do
       [[ ${AD_PLAN["$m.disk"]:-} == "$disk" ]] || continue
+      [[ -z ${AD_PLAN["$m.action"]:-} ]] || continue
       intervals+=("${AD_PLAN["$m.start"]} ${AD_PLAN["$m.end"]}")
     done
   fi
@@ -1000,9 +1191,15 @@ adv_allocate() {
   local -a group=()
   local rest='' needed=0
 
+  for m in "${AD_MOUNTS[@]}"; do
+    [[ ${AD_REQ["$m.disk"]:-} == "$disk" && -n ${AD_REQ["$m.action"]:-} ]] || continue
+    adv_record_existing "$m" "$disk"
+  done
+
   # Explicit starting sectors are placed first.
   for m in "${AD_MOUNTS[@]}"; do
     [[ ${AD_REQ["$m.disk"]:-} == "$disk" ]] || continue
+    [[ -z ${AD_REQ["$m.action"]:-} ]] || continue
     bytes=${AD_REQ["$m.bytes"]}
     if [[ $bytes == rest ]]; then rest_count=$((rest_count + 1)); fi
     start=${AD_REQ["$m.start"]}
@@ -1069,6 +1266,7 @@ adv_allocate() {
   local number=1 entries=${AD_DISK["$disk.entries"]} part
   for m in "${AD_MOUNTS[@]}"; do
     [[ ${AD_PLAN["$m.disk"]:-} == "$disk" ]] || continue
+    [[ -z ${AD_PLAN["$m.action"]:-} ]] || continue
     while (( number <= entries )) && [[ -n ${AD_TGT["$disk.entry.$number"]:-} ]]; do
       number=$((number + 1))
     done
@@ -1103,6 +1301,18 @@ adv_describe() {
   printf '%s' "$out"
 }
 
+
+# Description used in previews of existing partitions, always naming the label.
+adv_describe_existing() {
+  local dev=$1 fs=${AD_DEV["$1.fs"]} label=${AD_DEV["$1.fslabel"]} out
+  out=${fs:-no filesystem detected}
+  if [[ -n $label ]]; then out+=", label $(adv_clean "$label")"
+  else out+=", no label"; fi
+  if [[ -n ${AD_DEV["$dev.partlabel"]} ]]; then
+    out+=", partition name $(adv_clean "${AD_DEV["$dev.partlabel"]}")"
+  fi
+  printf '%s' "$out"
+}
 
 adv_warnings() {
   local dev fs pt
@@ -1140,6 +1350,17 @@ adv_warnings() {
       warnings+=("Could not inspect $dev: $(adv_clean "${AD_DEV["$dev.probeerror"]}").")
     fi
   done
+  local wi wm
+  for ((wi=0; wi<${#warnings[@]}; wi++)); do
+    wm=${warnings[$wi]%% *}
+    adv_existing_action "$wm"
+    case $AD_ACTION in
+      format)
+        warnings[wi]=${warnings[$wi]//will remain untouched/will be formatted ($AD_ACTION_MOUNT)} ;;
+      keep)
+        warnings[wi]=${warnings[$wi]//will remain untouched/will be kept and reused ($AD_ACTION_MOUNT)} ;;
+    esac
+  done
   (( ! bitlocker )) || warnings+=("Changing boot settings can trigger BitLocker recovery. Save your BitLocker recovery key first.")
   (( ! windows )) || warnings+=("Turn off Windows Fast Startup or hibernation yourself before installing.")
 
@@ -1153,12 +1374,7 @@ adv_warnings() {
 
 # Layouts that this version can preview but cannot install yet.
 adv_unsupported() {
-  local m disk
-  for m in /home swap; do
-    if [[ -n ${AD_PLAN["$m.part"]:-} ]]; then
-      printf 'installing a separate %s partition is not available yet; leave it out of the plan\n' "$m"
-    fi
-  done
+  local disk
   for disk in "${AD_TARGETS[@]}"; do
     if [[ ${AD_DISK["$disk.blank"]:-0} == 1 ]]; then
       printf '%s has no partition table; Advanced mode cannot install onto a blank disk yet and only adds partitions to an existing GPT\n' "$disk"
@@ -1191,6 +1407,7 @@ adv_review() {
     fi
     for m in "${AD_MOUNTS[@]}"; do
       [[ ${AD_PLAN["$m.disk"]:-} == "$disk" ]] || continue
+      [[ -z ${AD_PLAN["$m.action"]:-} ]] || continue
       start=${AD_PLAN["$m.start"]}; end=${AD_PLAN["$m.end"]}
       printf '    %s: partition %s, sectors %s-%s (%s-byte sectors), %s bytes, GPT type %s\n' \
         "${AD_PLAN["$m.part"]}" "${AD_PLAN["$m.number"]}" "$start" "$((end - 1))" "$ss" \
@@ -1200,8 +1417,32 @@ adv_review() {
     echo "  Format:"
     for m in "${AD_MOUNTS[@]}"; do
       [[ ${AD_PLAN["$m.disk"]:-} == "$disk" ]] || continue
-      printf '    %s: current contents: unallocated space -> %s\n' "${AD_PLAN["$m.part"]}" "${AD_PLAN["$m.fs"]}"
+      case ${AD_PLAN["$m.action"]:-} in
+        keep) ;;
+        format)
+          printf '    %s -> %s\n' "$(adv_erase_summary "${AD_PLAN["$m.part"]}")" "${AD_PLAN["$m.fs"]}" ;;
+        *)
+          printf '    %s: current contents: unallocated space -> %s\n' "${AD_PLAN["$m.part"]}" "${AD_PLAN["$m.fs"]}" ;;
+      esac
     done
+
+    if adv_has_partitions "$disk"; then
+      echo "  Existing partitions:"
+      for dev in "${AD_DEVICES[@]}"; do
+        [[ ${AD_DEV["$dev.owner"]} == "$disk" && ${AD_DEV["$dev.type"]} == part ]] || continue
+        adv_existing_action "$dev"
+        case $AD_ACTION in
+          format)
+            printf '    %s: format (erases) -> %s (%s), %s bytes, %s\n' "$dev" "$AD_ACTION_MOUNT" \
+              "${AD_PLAN["$AD_ACTION_MOUNT.fs"]}" "${AD_DEV["$dev.size"]}" "$(adv_describe_existing "$dev")" ;;
+          keep)
+            printf '    %s: keep (not formatted) -> %s (UUID=%s), %s bytes, %s\n' "$dev" "$AD_ACTION_MOUNT" \
+              "${AD_PLAN["$AD_ACTION_MOUNT.fsuuid"]}" "${AD_DEV["$dev.size"]}" "$(adv_describe_existing "$dev")" ;;
+          *)
+            printf '    %s: not touched, %s bytes, %s\n' "$dev" "${AD_DEV["$dev.size"]}" "$(adv_describe_existing "$dev")" ;;
+        esac
+      done
+    fi
 
     echo "  Mount:"
     if [[ ${AD_PLAN["/.disk"]} == "$disk" ]]; then
@@ -1215,7 +1456,11 @@ adv_review() {
       echo "    ${AD_PLAN["/boot.part"]} -> /boot (FAT32, defaults)"
     fi
     if [[ ${AD_PLAN["/home.disk"]:-} == "$disk" ]]; then
-      echo "    ${AD_PLAN["/home.part"]} -> /home (Btrfs, defaults)"
+      if [[ ${AD_PLAN["/home.action"]:-} == keep ]]; then
+        echo "    ${AD_PLAN["/home.part"]} -> /home (${AD_PLAN["/home.fs"]}, keep existing data)"
+      else
+        echo "    ${AD_PLAN["/home.part"]} -> /home (Btrfs, defaults)"
+      fi
     fi
     if [[ ${AD_PLAN["swap.disk"]:-} == "$disk" ]]; then
       echo "    swap: ${AD_PLAN["swap.part"]} (in addition to zram)"
@@ -1227,6 +1472,8 @@ adv_review() {
     fi
     for dev in "${AD_DEVICES[@]}"; do
       [[ ${AD_DEV["$dev.owner"]} == "$disk" && $dev != "$disk" ]] || continue
+      adv_existing_action "$dev"
+      [[ -z $AD_ACTION ]] || continue
       if [[ ${AD_DEV["$dev.type"]} == part ]]; then
         printf '    %s: %s bytes, partition type %s, %s\n' "$dev" \
           "${AD_DEV["$dev.size"]}" "${AD_DEV["$dev.parttype"]:-unknown}" "$(adv_describe "$dev")"
@@ -1261,21 +1508,25 @@ adv_review() {
       script='label: gpt\n'
       options=''
     fi
+    local added=0
     for m in "${AD_MOUNTS[@]}"; do
       [[ ${AD_PLAN["$m.disk"]:-} == "$disk" ]] || continue
+      [[ -z ${AD_PLAN["$m.action"]:-} ]] || continue
+      added=1
       size=$((AD_PLAN["$m.end"] - AD_PLAN["$m.start"]))
       script+="${AD_PLAN["$m.number"]} : start=${AD_PLAN["$m.start"]}, size=$size, type=${AD_PLAN["$m.type"]}, name=\"${AD_PLAN["$m.name"]}\"\\n"
     done
+    (( added )) || [[ ${AD_DISK["$disk.blank"]} == 1 ]] || continue
     printf "  printf '%s' | sfdisk %s--wipe never --wipe-partitions never %s\n" "$script" "$options" "$disk"
   done
   local root=${AD_PLAN["/.part"]} boot=${AD_PLAN["/boot.part"]}
   echo "  udevadm settle"
   echo "  mkfs.fat -F 32 $boot"
   echo "  mkfs.btrfs -L demiarch $root"
-  if [[ -n ${AD_PLAN["/home.part"]:-} ]]; then
+  if [[ -n ${AD_PLAN["/home.part"]:-} && ${AD_PLAN["/home.action"]:-} != keep ]]; then
     echo "  mkfs.btrfs -L demiarch-home ${AD_PLAN["/home.part"]}"
   fi
-  if [[ -n ${AD_PLAN["swap.part"]:-} ]]; then
+  if [[ -n ${AD_PLAN["swap.part"]:-} && ${AD_PLAN["swap.action"]:-} != keep ]]; then
     echo "  mkswap -L demiarch-swap ${AD_PLAN["swap.part"]}"
   fi
   echo "  udevadm settle"
@@ -1287,7 +1538,11 @@ adv_review() {
   echo "  umount /mnt"
   echo "  mount -o noatime,compress=zstd,subvol=@ $root /mnt"
   if [[ -n ${AD_PLAN["/home.part"]:-} ]]; then
-    echo "  mount --mkdir ${AD_PLAN["/home.part"]} /mnt/home"
+    if [[ ${AD_PLAN["/home.action"]:-} == keep ]]; then
+      echo "  mount --mkdir -t ${AD_PLAN["/home.fs"]} -o noatime ${AD_PLAN["/home.part"]} /mnt/home"
+    else
+      echo "  mount --mkdir -t btrfs -o defaults ${AD_PLAN["/home.part"]} /mnt/home"
+    fi
   else
     echo "  mount --mkdir -o noatime,compress=zstd,subvol=@home $root /mnt/home"
   fi
@@ -1296,7 +1551,7 @@ adv_review() {
   echo "  mount --mkdir -o noatime,compress=zstd,subvol=@snapshots $root /mnt/.snapshots"
   echo "  mount --mkdir $boot /mnt/boot"
   if [[ -n ${AD_PLAN["swap.part"]:-} ]]; then
-    echo "  swapon ${AD_PLAN["swap.part"]}"
+    echo "  add UUID entry for ${AD_PLAN["swap.part"]} to /mnt/etc/fstab as swap (enabled at next boot)"
   fi
   printf "  efibootmgr --create --disk %s --part %s --label 'Arch Linux Limine Boot Loader' --loader '%s' --unicode\n" \
     "${AD_PLAN["/boot.disk"]}" "${AD_PLAN["/boot.number"]}" '\EFI\arch-limine\BOOTX64.EFI'
@@ -1385,9 +1640,11 @@ advanced_disk_main() (
 
   for m in "${AD_MOUNTS[@]}"; do
     [[ -n ${AD_REQ["$m.disk"]:-} ]] || continue
-    adv_resolve "${AD_REQ["$m.disk"]}"
+    adv_request_device "$m"
     dev=$AD_RESOLVED
-    if [[ ${AD_DEV["$dev.type"]} != disk ]]; then
+    if [[ -n ${AD_REQ["$m.action"]:-} || ${AD_REQ["$m.auto"]:-} == 1 ]]; then
+      : # Resolved to the parent disk of the selected partition.
+    elif [[ ${AD_DEV["$dev.type"]} != disk ]]; then
       case ${AD_DEV["$dev.parttype"]^^} in
         C12A7328-F81F-11D2-BA4B-00A0C93EC93B) adv_die "refusing to format EFI system partition $dev" ;;
         E3C9E316-0B5C-4DB8-817D-F92DF00215AE) adv_die "refusing to format Microsoft reserved partition $dev" ;;
@@ -1397,7 +1654,7 @@ advanced_disk_main() (
         BitLocker|crypto_LUKS|LVM2_member|linux_raid_member)
           adv_die "refusing to format $dev, which contains ${AD_DEV["$dev.fstype"]}" ;;
       esac
-      adv_die "$dev is not a whole disk; this preview only creates new partitions in free space, and selecting existing partitions is not available yet"
+      adv_die "$dev is not a whole disk; use the whole disk for a new partition, or write <mount point> $dev format or keep to use this partition"
     fi
     AD_REQ["$m.disk"]=$dev
     if [[ -z ${AD_DISK["$dev.target"]:-} ]]; then
@@ -1417,11 +1674,6 @@ advanced_disk_main() (
     [[ -z ${AD_LIVE["$dev"]:-} ]] || adv_die "$dev is the live installer media"
   done
   adv_scan_signatures
-  if [[ -n $plan && -z $dry ]]; then
-    for m in /home swap; do
-      [[ -z ${AD_REQ["$m.disk"]:-} ]]         || adv_die "installing a separate $m partition is not available yet; leave it out of the plan"
-    done
-  fi
   if [[ -z $dry ]]; then
     local exec_lib="${BASH_SOURCE[0]%/*}/advanced-disks-exec.sh"
     [[ -r $exec_lib ]] || adv_die "$exec_lib is missing. Run core/install.sh from a full copy of the demiArch repo"
@@ -1437,7 +1689,7 @@ advanced_disk_main() (
     adv_read_plan "$plan"
     for m in "${AD_MOUNTS[@]}"; do
       [[ -n ${AD_REQ["$m.disk"]:-} ]] || continue
-      adv_resolve "${AD_REQ["$m.disk"]}"
+      adv_request_device "$m"
       AD_REQ["$m.disk"]=$AD_RESOLVED
       if [[ -z ${AD_DISK["$AD_RESOLVED.target"]:-} ]]; then
         AD_DISK["$AD_RESOLVED.target"]=1

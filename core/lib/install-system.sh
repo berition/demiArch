@@ -74,6 +74,10 @@ log "Generating fstab"
 # genfstab pins each subvolume by id as well as by name. Snapper rollbacks replace @ with a
 # subvolume that has a new id, so only the name is kept.
 genfstab -U /mnt | sed -E 's/,subvolid=[0-9]+//' >> /mnt/etc/fstab
+ADV_KEEP_HOME=''
+if [[ -n ${ADVANCED_INSTALL:-} && ( -n ${ADVANCED_HOME_FSTAB:-} || -n ${ADVANCED_SWAP_FSTAB:-} ) ]]; then
+  ax_write_system_fstab /mnt/etc/fstab
+fi
 
 # ───────────────────────────────────────────────────────────────────────────────── configure ──
 log "Configuring the new system"

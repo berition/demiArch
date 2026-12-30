@@ -1,7 +1,8 @@
 # shellcheck shell=bash
 # Advanced disk executor (#562, part 3): install alongside another system into free space,
 # with a new dedicated EFI system partition. It only appends the planned partitions to an
-# existing GPT and formats only those new partitions. It never writes a new GPT, deletes or
+# existing GPT and formats only those new partitions and existing partitions whose erasure
+# was individually confirmed. Kept partitions are never formatted. It never writes a new GPT, deletes or
 # moves partitions, wipes a whole disk, or runs global swapoff, vgchange or mdadm.
 #
 # Nothing is written before the review, an acknowledgement of other-system warnings, and a
@@ -16,6 +17,7 @@ AX_SNAPSHOT=''
 AX_TMP=''
 AX_WROTE=0
 AX_ACTIVE=0
+declare -A AX_SELECTED=() AX_CONFIRMED=()
 
 ax_log() {
   printf '%s %s\n' "$(date -Iseconds)" "$*" >> "$AX_LOG" 2>/dev/null || true
@@ -178,7 +180,7 @@ ax_probe_all() {
   # shellcheck disable=SC2153
   for m in "${AD_MOUNTS[@]}"; do
     [[ -n ${AD_REQ["$m.disk"]:-} ]] || continue
-    adv_resolve "${AD_REQ["$m.disk"]}"
+    adv_request_device "$m"
     AD_REQ["$m.disk"]=$AD_RESOLVED
     if [[ -z ${AD_DISK["$AD_RESOLVED.target"]:-} ]]; then
       AD_DISK["$AD_RESOLVED.target"]=1
@@ -212,25 +214,114 @@ ax_refuse_bypass() {
   fi
 }
 
+# Remember the selected existing partitions exactly as the planner showed them.
+ax_save_selected() {
+  local m
+  AX_SELECTED=()
+  for m in "${AD_MOUNTS[@]}"; do
+    [[ -n ${AD_PLAN["$m.action"]:-} ]] || continue
+    AX_SELECTED["$m.part"]=${AD_PLAN["$m.part"]}
+    AX_SELECTED["$m.disk"]=${AD_PLAN["$m.disk"]}
+    AX_SELECTED["$m.number"]=${AD_PLAN["$m.number"]}
+    AX_SELECTED["$m.identity"]="${AD_PLAN["$m.disk"]} ${AD_PLAN["$m.part"]} ${AD_PLAN["$m.number"]} ${AD_PLAN["$m.start"]} $((AD_PLAN["$m.end"] - AD_PLAN["$m.start"])) ${AD_PLAN["$m.type"]} ${AD_PLAN["$m.partuuid"]}"$'\n'"${AD_PLAN["$m.signature"]}"
+  done
+}
+
+# Read the partition table and filesystem signature again, directly from the devices.
+ax_check_selected() {
+  local m=$1 part disk number line now ss
+  local -a entry=()
+  part=${AX_SELECTED["$m.part"]:-}
+  [[ -n $part ]] || adv_die "no reviewed identity for the selected partition $m"
+  disk=${AX_SELECTED["$m.disk"]}
+  number=${AX_SELECTED["$m.number"]}
+  # A fresh probe clears the plan; the comparison applies once the plan is rebuilt.
+  if [[ -n ${AD_PLAN["$m.part"]:-} ]]; then
+    [[ ${AD_PLAN["$m.part"]} == "$part" && ${AD_PLAN["$m.disk"]:-} == "$disk" ]] \
+      || adv_die "selected partition $part no longer matches the review"
+  fi
+  ax_table_entries "$disk" || adv_die "cannot read the partition table of $disk"
+  line=$(awk -v n="$number" '$1 == n' <<< "$AX_ENTRIES")
+  adv_signature "$part"
+  now="$disk $part $line"$'\n'"$AD_SIG"
+  if [[ $now != "${AX_SELECTED["$m.identity"]}" ]]; then
+    printf 'error: selected partition %s changed since the review:\n' "$part" >&2
+    diff -u --label reviewed --label now \
+      <(printf '%s\n' "${AX_SELECTED["$m.identity"]}") \
+      <(printf '%s\n' "$now") >&2 || true
+    adv_die "review the disks again before installing"
+  fi
+  adv_resolve "${AD_REQ["$m.original"]}"
+  [[ $AD_RESOLVED == "$part" && ${AD_DEV["$part.owner"]:-} == "$disk" \
+     && ${AD_DEV["$part.parent"]:-} == "$disk" \
+     && ${AD_DEV["$part.partuuid"]^^} == "${line##* }" ]] \
+    || adv_die "selected partition $part changed since the review; the kernel reports a different partition"
+  ss=${AD_DISK["$disk.ss"]}
+  read -r -a entry <<< "$line"
+  if ! adv_is_uint "${AD_DEV["$part.start"]:-}" || ! adv_is_uint "${AD_DEV["$part.size"]:-}"; then
+    adv_die "selected partition $part changed since the review; the kernel reports a different layout"
+  fi
+  if (( AD_DEV["$part.start"] * 512 != entry[1] * ss || AD_DEV["$part.size"] != entry[2] * ss )) \
+     || [[ ${AD_DEV["$part.parttype"]^^} != "${entry[3]}" ]]; then
+    adv_die "selected partition $part changed since the review; the kernel reports a different layout"
+  fi
+  local previous_mnt=${AD_MNT_BUSY:-}
+  adv_scan_usage
+  AD_MNT_BUSY=$previous_mnt
+  [[ -z ${AD_DEV["$part.busy"]:-} ]] \
+    || adv_die "selected partition $part ${AD_DEV["$part.busy"]}; review the disks again before installing"
+}
+
+ax_check_all_selected() {
+  local m
+  for m in "${AD_MOUNTS[@]}"; do
+    [[ -n ${AX_SELECTED["$m.part"]:-} ]] || continue
+    ax_check_selected "$m"
+  done
+  return 0
+}
+
 ax_confirm() {
-  local disk
+  local disk m part erasing=0 other_prompt
+  other_prompt="Other systems were found and stay untouched. Type  understood  to continue: "
+  AX_CONFIRMED=()
+  for m in "${AD_MOUNTS[@]}"; do
+    if [[ ${AD_PLAN["$m.action"]:-} == format ]]; then
+      erasing=1
+      other_prompt="Other systems were found. Only the partitions shown above will be formatted. Type  understood  to continue: "
+    fi
+  done
   ax_refuse_bypass
   if ! ax_test_hook; then
     { : < /dev/tty; } 2>/dev/null || adv_die "Advanced mode needs a terminal for its typed confirmation"
   fi
   if ax_other_system_warnings; then
-    ax_read_line "Other systems were found and stay untouched. Type  understood  to continue: "
+    ax_read_line "$other_prompt"
     [[ $AX_ANSWER == understood ]] || adv_die "the warnings were not acknowledged, so nothing was done"
   fi
   for disk in "${AD_TARGETS[@]}"; do
     ax_read_line "Type  $disk  to add demiArch to this disk: "
     [[ $AX_ANSWER == "$disk" ]] || adv_die "you typed '$AX_ANSWER', not $disk, so nothing was done"
   done
+  (( erasing )) || return 0
+  ax_refuse_bypass
+  for m in "${AD_MOUNTS[@]}"; do
+    [[ ${AD_PLAN["$m.action"]:-} == format ]] || continue
+    part=${AD_PLAN["$m.part"]}
+    printf '\n%s\n' "$(adv_erase_summary "$part")"
+    printf 'It will become %s (%s).\n' "$m" "${AD_PLAN["$m.fs"]}"
+    ax_read_line "Type  $part  to erase this existing partition: "
+    [[ $AX_ANSWER == "$part" ]] || adv_die "you typed '$AX_ANSWER', not $part, so nothing was done"
+    AX_CONFIRMED["$part"]=1
+    printf 'Erasing %s was confirmed.\n' "$part"
+  done
 }
+
 
 ax_require_same_snapshot() {
   local now=$AX_TMP/now
   ax_probe_all
+  ax_check_all_selected
   ax_snapshot > "$now"
   if ! cmp -s "$AX_SNAPSHOT" "$now"; then
     printf 'error: the disks changed since the review:\n' >&2
@@ -259,9 +350,11 @@ ax_append_partitions() {
     script=''
     for m in "${AD_MOUNTS[@]}"; do
       [[ ${AD_PLAN["$m.disk"]:-} == "$disk" ]] || continue
+      [[ -z ${AD_PLAN["$m.action"]:-} ]] || continue
       size=$((AD_PLAN["$m.end"] - AD_PLAN["$m.start"]))
       script+="${AD_PLAN["$m.number"]} : start=${AD_PLAN["$m.start"]}, size=$size, type=${AD_PLAN["$m.type"]}, name=\"${AD_PLAN["$m.name"]}\""$'\n'
     done
+    [[ -n $script ]] || continue
     AX_WROTE=1
     printf '%s' "$script" | sfdisk --append --wipe never --wipe-partitions never "$disk" >> "$AX_LOG" 2>&1 \
       || ax_fail "could not add the planned partitions to $disk"
@@ -327,6 +420,10 @@ ax_verify_new_partitions() {
     [[ -n $line ]] || ax_fail "$part is missing from the partition table"
     [[ $line == "$number $start $((end - start)) ${AD_PLAN["$m.type"]} "* ]] \
       || ax_fail "$part is not at its planned sectors $start-$((end - 1))"
+    if [[ -n ${AD_PLAN["$m.action"]:-} ]]; then
+      [[ $line == "$number $start $((end - start)) ${AD_PLAN["$m.type"]} ${AD_PLAN["$m.partuuid"]}" ]] \
+        || ax_fail "existing partition $part changed"
+    fi
   done
   ax_verify_old_partitions
 }
@@ -353,7 +450,7 @@ ax_verify_old_partitions() {
       [[ -n $num ]] || continue
       planned=0
       for m in "${AD_MOUNTS[@]}"; do
-        [[ ${AD_PLAN["$m.disk"]:-} == "$disk" && ${AD_PLAN["$m.number"]:-} == "$num" ]] && planned=1
+        [[ -z ${AD_PLAN["$m.action"]:-} && ${AD_PLAN["$m.disk"]:-} == "$disk" && ${AD_PLAN["$m.number"]:-} == "$num" ]] && planned=1
       done
       (( planned )) && continue
       grep -q "^part $(adv_partname "$disk" "$num") " "$AX_SNAPSHOT" \
@@ -363,16 +460,40 @@ ax_verify_old_partitions() {
 }
 
 ax_format() {
-  local m part
+  local m part action
+  ax_check_all_selected
   for m in "${AD_MOUNTS[@]}"; do
     part=${AD_PLAN["$m.part"]:-}
     [[ -n $part ]] || continue
-    wipefs --all --force "$part" >> "$AX_LOG" 2>&1 || ax_fail "could not clear signatures on the new partition $part"
+    action=${AD_PLAN["$m.action"]:-}
+    case $action in
+      keep)
+        ax_check_selected "$m"
+        ax_done "kept existing partition $part for $m without formatting"
+        continue ;;
+      format)
+        [[ ${AX_CONFIRMED["$part"]:-} == 1 ]] \
+          || ax_fail "erasing $part was not confirmed"
+        ax_check_selected "$m" ;;
+      '')
+        if grep -qF "part $part start=" "$AX_SNAPSHOT"; then
+          ax_fail "$part is an existing partition that was not selected for formatting"
+        fi ;;
+      *) ax_fail "unknown action for $part" ;;
+    esac
+    AX_WROTE=1
+    wipefs --all --force "$part" >> "$AX_LOG" 2>&1 || ax_fail "could not clear signatures on the partition $part"
     case $m in
       /boot) mkfs.fat -F 32 -n DEMIARCH "$part" >> "$AX_LOG" 2>&1 || ax_fail "could not format $part as FAT32" ;;
       /) mkfs.btrfs -f -L demiarch "$part" >> "$AX_LOG" 2>&1 || ax_fail "could not format $part as Btrfs" ;;
+      /home) mkfs.btrfs -f -L demiarch-home "$part" >> "$AX_LOG" 2>&1 || ax_fail "could not format $part as Btrfs" ;;
+      swap) mkswap -L demiarch-swap "$part" >> "$AX_LOG" 2>&1 || ax_fail "could not format $part as swap" ;;
     esac
-    ax_done "formatted new partition $part"
+    if [[ $action == format ]]; then
+      ax_done "formatted existing partition $part for $m"
+    else
+      ax_done "formatted new partition $part"
+    fi
   done
   udevadm settle >> "$AX_LOG" 2>&1 || true
 }
@@ -382,13 +503,23 @@ ax_mount() {
   mount "$root" /mnt || ax_fail "could not mount $root"
   AX_MOUNTS+=(/mnt)
   for sub in @ @home @log @pkg @snapshots; do
+    if [[ $sub == @home && -n ${AD_PLAN["/home.part"]:-} ]]; then continue; fi
     btrfs subvolume create "/mnt/$sub" >> "$AX_LOG" 2>&1 || ax_fail "could not create subvolume $sub"
   done
   umount /mnt || ax_fail "could not unmount $root"
   AX_MOUNTS=()
   mount -o "$opts,subvol=@" "$root" /mnt || ax_fail "could not mount $root"
   AX_MOUNTS+=(/mnt)
-  mount --mkdir -o "$opts,subvol=@home" "$root" /mnt/home || ax_fail "could not mount /mnt/home"
+  if [[ ${AD_PLAN["/home.action"]:-} == keep ]]; then
+    ax_check_selected /home
+    mount --mkdir -t "${AD_PLAN["/home.fs"]}" -o noatime "${AD_PLAN["/home.part"]}" /mnt/home \
+      || ax_fail "could not mount ${AD_PLAN["/home.part"]} at /mnt/home"
+  elif [[ -n ${AD_PLAN["/home.part"]:-} ]]; then
+    mount --mkdir -t btrfs -o defaults "${AD_PLAN["/home.part"]}" /mnt/home \
+      || ax_fail "could not mount ${AD_PLAN["/home.part"]} at /mnt/home"
+  else
+    mount --mkdir -o "$opts,subvol=@home" "$root" /mnt/home || ax_fail "could not mount /mnt/home"
+  fi
   AX_MOUNTS+=(/mnt/home)
   mount --mkdir -o "$opts,subvol=@log" "$root" /mnt/var/log || ax_fail "could not mount /mnt/var/log"
   AX_MOUNTS+=(/mnt/var/log)
@@ -504,13 +635,91 @@ ax_prepare_system_install() {
   # Installation state shared with the installer.
   # shellcheck disable=SC2034
   SUBVOLUMES=(@ @home @log @pkg @snapshots)
+  if [[ -n ${AD_PLAN["/home.part"]:-} ]]; then
+    # shellcheck disable=SC2034
+    SUBVOLUMES=(@ @log @pkg @snapshots)
+  fi
   ADVANCED_INSTALL=1
+  ax_prepare_fstab
   # Installation state shared with the installer.
   # shellcheck disable=SC2034
   CHANGED=1
   WIZ_ACTIVE=0
   # shellcheck source=core/lib/install-system.sh
   source "$repo/core/lib/install-system.sh"
+}
+
+# Prepare UUID-based fstab entries for separate /home and swap partitions.
+ax_prepare_fstab() {
+  local m part uuid fs
+  ADVANCED_HOME_FSTAB='' ADVANCED_SWAP_FSTAB='' ADVANCED_KEEP_HOME=''
+  ADVANCED_SWAP_PART='' ADVANCED_SWAP_PARTUUID=''
+  for m in /home swap; do
+    part=${AD_PLAN["$m.part"]:-}
+    [[ -n $part ]] || continue
+    if [[ $m == swap && ${AD_PLAN["$m.action"]:-} == keep ]]; then
+      ax_check_selected swap
+    fi
+    adv_signature "$part"
+    uuid=${AD_B[UUID]:-}
+    fs=${AD_B[TYPE]:-}
+    [[ $uuid =~ ^[A-Za-z0-9-]+$ ]] || ax_fail "cannot read the filesystem UUID of $part"
+    if [[ ${AD_PLAN["$m.action"]:-} == keep ]]; then
+      [[ $uuid == "${AD_PLAN["$m.fsuuid"]}" ]] || ax_fail "the filesystem UUID of $part changed"
+    fi
+    if [[ $m == /home ]]; then
+      case $fs in
+        xfs) ADVANCED_HOME_FSTAB="UUID=$uuid /home xfs defaults,noatime 0 0" ;;
+        ext4|btrfs) ADVANCED_HOME_FSTAB="UUID=$uuid /home $fs defaults,noatime 0 0" ;;
+        *) ax_fail "cannot add $part to fstab: unexpected filesystem $fs" ;;
+      esac
+    else
+      [[ $fs == swap ]] || ax_fail "cannot add $part to fstab: it is not swap"
+      ADVANCED_SWAP_FSTAB="UUID=$uuid none swap defaults 0 0"
+      ADVANCED_SWAP_PART=$part
+      ADVANCED_SWAP_PARTUUID=${AD_PLAN["$m.partuuid"]:-${AD_DEV["$part.partuuid"]:-}}
+    fi
+  done
+  if [[ ${AD_PLAN["/home.action"]:-} == keep ]]; then ADVANCED_KEEP_HOME=1; fi
+  DEMIARCH_KEPT_HOME=$ADVANCED_KEEP_HOME
+  case "${AD_PLAN["/home.fs"]:-}" in
+    xfs) PACKAGES+=(xfsprogs) ;;
+  esac
+  if (( ${#AD_TARGETS[@]} > 1 )); then
+    HW_STORAGE_DISKS="${AD_TARGETS[*]}"
+  fi
+  return 0
+}
+
+# Replace generated entries for separate /home and swap with entries by filesystem UUID.
+ax_write_system_fstab() {
+  local file=$1 tmp
+  tmp=$(mktemp) || die "cannot create a temporary fstab file"
+  if ! axf_part="${ADVANCED_SWAP_PART:-}" axf_partuuid="${ADVANCED_SWAP_PARTUUID:-}" awk -v home="${ADVANCED_HOME_FSTAB:-}" -v swap="${ADVANCED_SWAP_FSTAB:-}" '
+      home != "" && $1 !~ /^#/ && $2 == "/home" { next }
+      swap != "" && $1 !~ /^#/ && $3 == "swap" {
+        split(swap, wanted, " ")
+        src = $1
+        gsub(/"/, "", src)
+        if (src == wanted[1]) next
+        if (ENVIRON["axf_part"] != "" && src == ENVIRON["axf_part"]) next
+        if (src == "/dev/disk/by-uuid/" substr(wanted[1], 6)) next
+        partuuid = tolower(ENVIRON["axf_partuuid"])
+        if (partuuid != "") {
+          if (tolower(src) == "partuuid=" partuuid) next
+          if (tolower(src) == "/dev/disk/by-partuuid/" partuuid) next
+        }
+      }
+      { print }
+      END {
+        if (home != "") print home
+        if (swap != "") print swap
+      }' "$file" > "$tmp"; then
+    rm -f -- "$tmp"
+    die "cannot write $file"
+  fi
+  cat "$tmp" > "$file" || { rm -f -- "$tmp"; die "cannot write $file"; }
+  rm -f -- "$tmp"
 }
 
 # Refresh the kernel's partition list and GPT records after appending.
@@ -544,9 +753,6 @@ adv_execute() {
   trap 'exit 129' HUP
   AX_ACTIVE=1
 
-  for m in /home swap; do
-    [[ -z ${AD_PLAN["$m.part"]:-} ]] || adv_die "installing a separate $m partition is not available yet; leave it out of the plan"
-  done
   for m in "${AD_TARGETS[@]}"; do
     [[ ${AD_DISK["$m.blank"]:-0} != 1 ]] \
       || adv_die "$m has no partition table; Advanced mode only adds partitions to an existing GPT"
@@ -560,7 +766,11 @@ adv_execute() {
   elif [[ -n ${DEMIARCH_SYSROOT:-} ]]; then
     # A mock sysroot may only run with test doubles, never with the system disk tools.
     local tool resolved
-    for tool in lsblk blkid sfdisk wipefs mkfs.fat mkfs.btrfs mount umount btrfs udevadm; do
+    local -a mock_tools=(lsblk blkid sfdisk wipefs mkfs.fat mkfs.btrfs mount umount btrfs udevadm)
+    if [[ -n ${AD_PLAN["swap.part"]:-} && ${AD_PLAN["swap.action"]:-} != keep ]]; then
+      mock_tools+=(mkswap)
+    fi
+    for tool in "${mock_tools[@]}"; do
       resolved=$(command -v "$tool" || true)
       if [[ -n $resolved ]]; then
         case $resolved in
@@ -588,6 +798,7 @@ adv_execute() {
   done
   ax_snapshot > "$AX_TMP/review"
   AX_SNAPSHOT=$AX_TMP/review
+  ax_save_selected
   printf '\nNothing has been written yet.\n'
   ax_questions
   ax_confirm
@@ -601,6 +812,7 @@ adv_execute() {
   done
   ax_planned > "$AX_TMP/replanned"
   cmp -s "$saved_plan" "$AX_TMP/replanned" || adv_die "the planned layout no longer matches the disks; review them again"
+  ax_check_all_selected
 
   : > "$AX_LOG" 2>/dev/null || true
   ax_log "Advanced install confirmed for ${AD_TARGETS[*]}"

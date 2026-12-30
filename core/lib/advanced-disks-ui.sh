@@ -141,7 +141,11 @@ aui_inventory() {
       [[ ${AD_DEV["$dev.owner"]} == "$disk" && $dev != "$disk" ]] || continue
       usage=${AD_DEV["$dev.busy"]:-}
       if [[ -n $usage ]]; then usage="in use: $(adv_clean "$usage")"; else usage="not in use"; fi
-      AUI_DISKS_TEXT+="  $dev — $(aui_human "${AD_DEV["$dev.size"]}"), $(adv_describe "$dev"), $usage"$'\n'
+      if [[ ${AD_DEV["$dev.type"]} == part ]]; then
+        AUI_DISKS_TEXT+="  $dev — not touched, $(aui_human "${AD_DEV["$dev.size"]}"), $(adv_describe_existing "$dev"), $usage"$'\n'
+      else
+        AUI_DISKS_TEXT+="  $dev — $(aui_human "${AD_DEV["$dev.size"]}"), $(adv_describe "$dev"), $usage"$'\n'
+      fi
     done
 
     rc=0
