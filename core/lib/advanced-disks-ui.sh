@@ -368,7 +368,7 @@ adv_ui_main() {
         valid=0
         : > "$AUI_TMP/error"
         if aui_build_plan; then
-          advanced_disk_main --advanced --dry-run --plan "$AUI_TMP/plan" \
+          bash "$lib/../install.sh" --advanced --dry-run --plan "$AUI_TMP/plan" \
             > "$AUI_TMP/review" 2> "$AUI_TMP/error" || valid=1
         else
           valid=1

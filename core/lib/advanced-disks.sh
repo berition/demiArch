@@ -1371,8 +1371,10 @@ advanced_disk_main() (
       AD_TARGETS+=("$dev")
     fi
   done
-  [[ ${AD_REQ["/boot.disk"]} == "${AD_REQ["/.disk"]}" ]] \
-    || adv_die "the new EFI system partition must be on the same disk as root (/)"
+  if [[ -n $plan ]]; then
+    [[ ${AD_REQ["/boot.disk"]} == "${AD_REQ["/.disk"]}" ]] \
+      || adv_die "the new EFI system partition must be on the same disk as root (/)"
+  fi
 
   adv_scan_usage
   [[ -z $AD_MNT_BUSY ]] || adv_die "$AD_MNT_BUSY is already mounted; unmount it before planning an installation"

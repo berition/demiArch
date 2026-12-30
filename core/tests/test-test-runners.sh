@@ -47,6 +47,7 @@ list_has_suites_and_standalone() {
     grep -qx 'test-app-launcher' <<< "$out" &&
     grep -qx 'test-advanced-disks-562' <<< "$out" &&
     grep -qx 'test-simple-install-regression-562' <<< "$out" &&
+    grep -qx 'test-advanced-disk-ui-562' <<< "$out" &&
     grep -qx 'test-native-gtk-menus' <<< "$out" &&
     grep -qx 'test-test-runners' <<< "$out"
 }

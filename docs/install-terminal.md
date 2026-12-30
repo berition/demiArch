@@ -184,7 +184,22 @@ while keeping existing partitions. It is currently **preview and dry-run only**:
 it cannot install demiArch or write to a disk. The normal installer remains the
 default.
 
-From a copy of the repository on the Arch ISO, create a file named `disk.plan`:
+From a copy of the repository on the Arch ISO, start the interactive preview:
+
+```
+sudo bash core/install.sh --advanced --dry-run
+```
+
+The preview lists your disks, partitions, and warnings about other operating
+systems. Choose **Install alongside using free space**, which suggests the
+largest suitable free region, or **Choose partitions manually** to pick free
+regions yourself. Then choose the root size and, if you want, a separate
+`/home` and swap partition. Review every change before exiting. **Back to
+editing** lets you change your choices. Selecting existing partitions is not
+available yet. Add `--plain` to answer one question at a time without the
+full-screen pages; this is also the fallback when those pages are unavailable.
+
+To describe the layout yourself, you can instead create a file named `disk.plan`:
 
 ```sh
 cat > disk.plan <<'EOF'
