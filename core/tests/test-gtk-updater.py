@@ -106,6 +106,46 @@ class IdentityAndSummaryTests(unittest.TestCase):
         self.assertEqual(UPD.detect_stage("Snapshot: snapper pre"), "Taking system snapshot…")
         self.assertEqual(UPD.detect_stage("Refreshing demiarch-bar"), "Refreshing desktop & bar…")
 
+    def test_gpu_driver_stage_after_snapshot(self):
+        # The real snapper step (#566): the heading and the "taken" line start the snapshot phase.
+        self.assertEqual(UPD.detect_stage("\n==> Snapshot"), "Taking system snapshot…")
+        snap = UPD.detect_stage("✓ snapshot 12 taken; demiarch rollback can return to it")
+        self.assertEqual(snap, "Taking system snapshot…")
+        self.assertEqual(UPD.detect_stage(":: Retrieving packages...", snap), "Taking system snapshot…")
+
+        gpu = "Installing GPU drivers…"
+        stage = snap
+        for line in (
+            " nvidia-utils-580.105.08-1-x86_64 downloading...",
+            "(3/40) upgrading mesa [######################] 100%",
+            "(4/40) installing lib32-vulkan-radeon",
+            ":: Running post-transaction hooks...",
+            "(2/6) Install DKMS modules",
+            "==> dkms install --no-depmod nvidia/580.105.08 -k 6.17.1-arch1-1",
+            "==> Building module(s).......... done.",
+            "(3/6) Updating linux initcpios...",
+        ):
+            stage = UPD.detect_stage(line, stage)
+            self.assertEqual(stage, gpu, line)
+
+        # Other packages afterwards go back to the system package phase.
+        self.assertEqual(
+            UPD.detect_stage("(5/40) upgrading linux [######] 100%", gpu),
+            "Updating system packages…",
+        )
+        # Summaries are not an installation in progress.
+        self.assertEqual(
+            UPD.detect_stage("installed: linux-lts nvidia-open-dkms dkms", "Refreshing desktop & bar…"),
+            "Refreshing desktop & bar…",
+        )
+        self.assertEqual(UPD.detect_stage("==> Restart or log out", gpu), "Finishing up…")
+        self.assertEqual(
+            UPD.detect_stage("  - graphics driver nvidia-utils 570.1-1 -> 575.1-1", "Finishing up…"),
+            "Finishing up…",
+        )
+        # A "done" line outside the GPU phase still finishes, as before.
+        self.assertEqual(UPD.detect_stage("✓ demiArch updated: 0.1.31 -> 0.1.32"), "Finishing up…")
+
     def test_up_to_date_detection(self):
         self.assertTrue(UPD.detect_up_to_date("there is nothing to do\n", 0))
         self.assertFalse(UPD.detect_up_to_date("Upgrading linux\nthere is nothing to do\n", 0))

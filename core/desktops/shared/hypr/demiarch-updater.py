@@ -703,6 +703,41 @@ def strip_ansi(text):
     return cleaned.replace("\r\n", "\n").replace("\r", "\n")
 
 
+GPU_DRIVER_STAGE = "Installing GPU drivers…"
+
+# The snapper step prints "==> Snapshot" and "✓ snapshot N taken; ...". Neither says
+# "snapper" or "taking", so the label used to miss the snapshot phase (#566).
+_SNAPSHOT_TAKEN_RE = re.compile(r"^(?:✓\s*)?snapshot \d+ taken\b")
+
+
+def _is_snapshot_line(low):
+    if low.lstrip("=> ✓").strip() == "snapshot":
+        return True
+    if _SNAPSHOT_TAKEN_RE.match(low):
+        return True
+    return "snapshot" in low and ("snapper" in low or "taking" in low or "snapshot" == low)
+
+
+# GPU driver packages, as they appear in pacman transaction and download lines, and the
+# DKMS build that follows an NVIDIA driver install. The closing restart notice
+# ("graphics driver NAME old -> new") is not an installation.
+_GPU_DRIVER_RE = re.compile(
+    r"(?:^|[\s/(])(?:lib32-)?(?:nvidia[a-z0-9-]*|mesa|vulkan-(?:radeon|intel|nouveau|swrast|virtio|asahi|freedreno|panfrost|broadcom|dzn)|intel-media-driver|libva-nvidia-driver)(?:$|[\s:)-])"
+    r"|\bdkms\b"
+)
+
+
+def _is_gpu_driver_line(low):
+    if "graphics driver" in low and "->" in low:
+        return False
+    if low.startswith("==> extra step:"):
+        return False
+    # A finished summary of the LTS fallback step, not an installation in progress.
+    if low.startswith("installed:") or low.startswith("would install:"):
+        return False
+    return _GPU_DRIVER_RE.search(low) is not None
+
+
 def detect_stage(line, current_stage="Preparing update…"):
     """Infer a concise progress stage label from a line of demiarch update output."""
     low = strip_ansi(line).strip().lower()
@@ -712,8 +747,12 @@ def detect_stage(line, current_stage="Preparing update…"):
         return "Authenticating…"
     if low.startswith("channel:") or low.startswith("drift:") or low.startswith("version:"):
         return "Checking channel & version…"
-    if "snapshot" in low and ("snapper" in low or "taking" in low or "snapshot" == low):
+    if _is_snapshot_line(low):
         return "Taking system snapshot…"
+    if _is_gpu_driver_line(low) or (
+        current_stage == GPU_DRIVER_STAGE and low.startswith("==> building module")
+    ):
+        return GPU_DRIVER_STAGE
     if "fetching" in low or "downloading" in low or "cloning" in low or "toolbox" in low:
         return "Updating demiArch…"
     if "pacman" in low or "synchronizing package databases" in low or "upgrading" in low or "system packages" in low:
@@ -724,7 +763,13 @@ def detect_stage(line, current_stage="Preparing update…"):
         return "Updating Hyprland plugins…"
     if "waybar" in low or "demiarch-bar" in low or "bar.sh" in low or "converg" in low or "desktop" in low:
         return "Refreshing desktop & bar…"
+    if low.lstrip("=> ").strip() == "restart or log out":
+        return "Finishing up…"
     if "done" in low or "updated" in low or "complete" in low:
+        # "done" also ends a DKMS module build ("Building module(s)...... done."),
+        # which is still GPU driver installation (#566).
+        if current_stage == GPU_DRIVER_STAGE:
+            return current_stage
         return "Finishing up…"
     return current_stage
 
