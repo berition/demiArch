@@ -350,6 +350,86 @@ class PopupDimTests(unittest.TestCase):
             child.stdout.close()
             child.stderr.close()
 
+
+    def test_backdrop_waits_for_reveal_and_is_removed_on_cancel(self):
+        dg.init()
+        cp = load("calendar_panel_dim_reveal", "calendar-panel.py")
+        with mock.patch.object(dg, "_layer_shell", return_value=LayerShell()),              mock.patch.dict(os.environ, {"HYPRLAND_INSTANCE_SIGNATURE": "test-dim"}):
+            # Corner popup: mapped hidden for placement, backdrop stays unmapped.
+            win = dg.CornerPanelWindow("Dim reveal", width=440, height=320,
+                                       anchor="southeast", app_id="sound")
+            placer = win._placer
+            self.assertIsNotNone(placer)
+            placer.schedule = lambda initial=False: None
+            placer._active = True
+            placer._hidden_for_placement = True
+            win.set_opacity(0.0)
+            win.show_all()
+            pump()
+            self.assertIsNone(win._backdrop, "corner backdrop appeared before reveal")
+            self.assertTrue(placer._reveal_window(force=True) is False)
+            pump()
+            self.assertIsNotNone(win._backdrop, "corner backdrop missing after reveal")
+            self.assertTrue(all(w.get_visible() for w in win._backdrop.windows))
+            win.destroy()
+            pump()
+            self.assertIsNone(win._backdrop)
+
+            # Corner popup cancelled before reveal: no backdrop, and a later reveal cannot show one.
+            win = dg.CornerPanelWindow("Dim cancel", width=440, height=320,
+                                       anchor="southeast", app_id="sound")
+            placer = win._placer
+            placer.schedule = lambda initial=False: None
+            placer._active = True
+            placer._hidden_for_placement = True
+            win.set_opacity(0.0)
+            win.show_all()
+            pump()
+            self.assertIsNone(win._backdrop)
+            win.destroy()
+            pump()
+            self.assertIsNone(win._backdrop)
+            self.assertFalse(placer._active)
+            placer._reveal_window(force=True)
+            pump()
+            self.assertIsNone(win._backdrop, "cancelled corner popup showed a backdrop")
+
+            # Calendar: same gate, and shutdown() before reveal leaves no backdrop.
+            panel = cp.CalendarPanel(dg, Gtk, __import__("gi").repository.GLib, Gdk)
+            placer = panel._placer
+            placer.schedule = lambda initial=False: None
+            placer._active = True
+            placer._hidden_for_placement = True
+            panel.win.set_opacity(0.0)
+            panel.show()
+            pump()
+            self.assertIsNone(panel._backdrop, "calendar backdrop appeared before reveal")
+            placer._reveal_window(force=True)
+            pump()
+            self.assertIsNotNone(panel._backdrop, "calendar backdrop missing after reveal")
+            self.assertTrue(all(w.get_visible() for w in panel._backdrop.windows))
+            backdrop = panel._backdrop
+            panel.shutdown()
+            pump()
+            self.assertIsNone(panel._backdrop)
+            self.assertEqual(backdrop.windows, [])
+
+            panel = cp.CalendarPanel(dg, Gtk, __import__("gi").repository.GLib, Gdk)
+            placer = panel._placer
+            placer.schedule = lambda initial=False: None
+            placer._active = True
+            placer._hidden_for_placement = True
+            panel.win.set_opacity(0.0)
+            panel.show()
+            pump()
+            self.assertIsNone(panel._backdrop)
+            panel.shutdown()
+            pump()
+            self.assertIsNone(panel._backdrop)
+            placer._reveal_window(force=True)
+            pump()
+            self.assertIsNone(panel._backdrop, "cancelled calendar showed a backdrop")
+
     def test_tray_backdrop_uses_same_tint_and_setting(self):
         import ast
         bar = load("demiarch_bar_dim_test", "demiarch-bar.py")

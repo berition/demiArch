@@ -1629,6 +1629,7 @@ class FloatingPopupPlacer:
         self._running = False
         self._pending = False
         self._last_trigger = "init"
+        self._reveal_callbacks = []
         self._capture_launch_cursor()
         popup_debug_log(
             "placer", "init",
@@ -1784,7 +1785,28 @@ class FloatingPopupPlacer:
         except Exception:
             pass
         self._set_input_passthrough(False)
+        # Show the dim backdrop only once the popup itself is revealed (#691).
+        callbacks = list(getattr(self, "_reveal_callbacks", []))
+        self._reveal_callbacks = []
+        for callback in callbacks:
+            try:
+                callback()
+            except Exception:
+                pass
         return False
+
+    def add_reveal_callback(self, callback):
+        """Run callback when this popup is revealed, or now if it is already visible."""
+        if callback is None or not self._active:
+            return
+        if not self._hidden_for_placement:
+            callback()
+            return
+        callbacks = getattr(self, "_reveal_callbacks", None)
+        if callbacks is None:
+            self._reveal_callbacks = callbacks = []
+        if callback not in callbacks:
+            callbacks.append(callback)
 
     def _safety_reveal(self):
         # 250 ms is only a safety net. Do not reveal while async content is still loading
@@ -1853,6 +1875,7 @@ class FloatingPopupPlacer:
 
     def stop(self):
         self._active = False
+        self._reveal_callbacks = []
         self._reveal_window()
         for attr in ("_resize_source",):
             src = getattr(self, attr, None)
@@ -2536,11 +2559,22 @@ class CornerPanelWindow(Gtk.Window):
     def set_hold_open(self, hold):
         """Keep the panel open while a typing step is showing."""
         self.hold_open = bool(hold)
-        if self._backdrop is not None:
-            if self.hold_open:
+        if self.hold_open:
+            if self._backdrop is not None:
                 self._backdrop.hide()
-            elif self.get_mapped():
-                self._backdrop.show()
+            return
+        if not self.get_mapped():
+            return
+        placer = getattr(self, "_placer", None)
+        if (placer is not None and getattr(placer, "_active", False) is True
+                and getattr(placer, "_hidden_for_placement", False) is True):
+            # Still waiting for the final placement: show the backdrop with the reveal.
+            placer.add_reveal_callback(self._show_backdrop)
+            return
+        if self._backdrop is not None:
+            self._backdrop.show()
+        else:
+            self._show_backdrop()
 
     def on_key_press(self, _widget, event):
         if event.keyval == Gdk.KEY_Escape:
@@ -2625,10 +2659,19 @@ class CornerPanelWindow(Gtk.Window):
             placer._last_trigger = 'show'
             placer.schedule(initial=True)
         if not self.hold_open:
-            self._show_backdrop()
+            if (placer is not None and getattr(placer, "_active", False) is True
+                    and getattr(placer, "_hidden_for_placement", False) is True):
+                # The popup is mapped at opacity 0 until placement is confirmed.
+                # Keep the dim backdrop unmapped until the popup is revealed.
+                placer.add_reveal_callback(self._show_backdrop)
+            else:
+                self._show_backdrop()
 
     def _show_backdrop(self):
         """Catch clicks on empty desktop, which do not move keyboard focus."""
+        placer = getattr(self, "_placer", None)
+        if placer is not None and getattr(placer, "_active", True) is False:
+            return
         if self._backdrop is None:
             if isinstance(self, CornerPanelWindow):
                 self._backdrop = _PanelBackdrop(

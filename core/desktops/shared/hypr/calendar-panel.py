@@ -614,6 +614,17 @@ class CalendarPanel:
         if self._placer is not None and getattr(self._placer, "_hidden_for_placement", False):
             self._placer._last_trigger = "show"
             self._placer.schedule(initial=True)
+        if (self._placer is not None and getattr(self._placer, "_active", False) is True
+                and getattr(self._placer, "_hidden_for_placement", False) is True):
+            # The card is mapped at opacity 0 until placement is confirmed.
+            # Keep the dim backdrop unmapped until the card is revealed.
+            self._placer.add_reveal_callback(lambda: CalendarPanel._show_backdrop(self))
+            return
+        CalendarPanel._show_backdrop(self)
+
+    def _show_backdrop(self):
+        if self._placer is not None and getattr(self._placer, "_active", True) is False:
+            return
         if self._backdrop is None and hasattr(self.dg, "_PanelBackdrop"):
             if isinstance(self, CalendarPanel):
                 self._backdrop = self.dg._PanelBackdrop(
