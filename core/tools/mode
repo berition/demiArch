@@ -64,20 +64,26 @@ save_mode() {
 in_hyprland() { [[ -n ${HYPRLAND_INSTANCE_SIGNATURE:-} ]] && command -v hyprctl >/dev/null; }
 
 # switch_windows MODE: open windows follow the new mode. Floating floats them, Tiling tiles
-# them. Only windows whose state differs are touched, on every workspace (minimized ones too).
+# them, except games, which stay floating in both modes. Only windows whose state differs are
+# touched, on every workspace (minimized ones too).
 switch_windows() {
-  local mode=$1 action clients address floating want
-  if [[ $mode == floating ]]; then want=true; action='set'; else want=false; action='unset'; fi
+  local mode=$1 clients address want_action
   clients=$(hyprctl clients -j 2>/dev/null) || return 0
-  while IFS=$'\t' read -r address floating; do
+  while IFS=$'\t' read -r address want_action; do
     [[ $address =~ ^0x[0-9a-fA-F]+$ ]] || continue
-    [[ $floating == "$want" ]] && continue
-    hyprctl dispatch "hl.dsp.window.float({ action = \"$action\", window = \"address:$address\" })" \
+    [[ $want_action == set || $want_action == unset ]] || continue
+    hyprctl dispatch "hl.dsp.window.float({ action = \"$want_action\", window = \"address:$address\" })" \
       >/dev/null 2>&1 || true
-  done < <(jq -r --arg mode "$mode" '.[]
+  done < <(jq -r --arg mode "$mode" 'def game:
+      ([(.tags // [])[] | sub("\\*$"; "")] | index("game")) != null
+      or ((.class // "") | test("^(steam_app_.*|gamescope|steam_proton|Minecraft.*|minecraft-launcher)$"));
+    .[]
     | select(.mapped != false)
     | select($mode != "tiling" or (([(.tags // [])[] | sub("\\*$"; "")] | index("demiarch-minimized")) | not))
-    | "\(.address)\t\(.floating)"' <<< "$clients" 2>/dev/null || true)
+    # Games stay floating in every desktop mode (#601).
+    | (if $mode == "floating" or game then true else false end) as $want
+    | select(.floating != $want)
+    | "\(.address)\t\(if $want then "set" else "unset" end)"' <<< "$clients" 2>/dev/null || true)
   # Windows floated just now get Hyprland's floating size, which for a window that opened
   # tiled is often its requested or tiled size: on a big screen that is huge, and on a scaled
   # one it can be bigger than the screen (#65). The floating-size rule only sizes windows as
@@ -218,7 +224,7 @@ restore_floating_geometry() {
 }
 
 tiling_order_py=$(cat <<'PY'
-import json, sys
+import json, re, sys
 
 TOL = 3.0
 
@@ -325,7 +331,9 @@ def is_candidate(c, tiled_only):
         return False
     if str((c.get("workspace") or {}).get("name", "")).startswith("special"):
         return False
-    if any(t in ("demiarch-minimized", "demiarch-revealed") for t in tags(c)):
+    if any(t in ("demiarch-minimized", "demiarch-revealed", "game") for t in tags(c)):
+        return False
+    if re.fullmatch(r"steam_app_.*|gamescope|steam_proton|Minecraft.*|minecraft-launcher", str(c.get("class") or "")):
         return False
     a = c.get("address")
     return isinstance(a, str) and a.startswith("0x")

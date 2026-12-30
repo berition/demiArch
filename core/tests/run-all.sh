@@ -70,6 +70,7 @@ standalone=(
   test-updater-restart-banner-389
   test-installer-channel-200
   test-limine-labels-recovery-395
+  test-floating-games-601
   test-lua55-for-loop-const
   test-ly-sessions-236
   test-ly-settings-140
