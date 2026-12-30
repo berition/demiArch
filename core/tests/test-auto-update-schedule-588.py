@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 here = Path(__file__).resolve().parent
 repo = here.parent
@@ -71,6 +72,13 @@ elif action == "is-enabled":
     enabled = (w / "enabled").exists()
     print("enabled" if enabled else "disabled")
     sys.exit(0 if enabled else 1)
+elif action == "show":
+    if "NextElapseUSecRealtime" in args:
+        print(os.environ.get("NEXT_RUN", "Wed 2030-01-02 03:30:00 PST"))
+    else:
+        sys.exit(1)
+elif action == "stop":
+    (w / "active").unlink(missing_ok=True)
 elif action == "daemon-reload":
     if timer.exists():
         shutil.copyfile(timer, w / "loaded-timer")
@@ -82,6 +90,8 @@ elif action == "enable":
         (w / "active").touch()
         shutil.copyfile(w / "loaded-timer", w / "active-timer")
 elif action == "restart":
+    stamp = Path("/var/lib/systemd/timers/stamp-demiarch-auto-update.timer")
+    log("restart-stamps", str(stamp.stat().st_mtime_ns if stamp.exists() else "missing"))
     shutil.copyfile(w / "loaded-timer", w / "active-timer")
     (w / "active").touch()
 elif action == "disable":
@@ -127,6 +137,7 @@ env.update(
 state = Path("/etc/demiarch/state.conf")
 timer = Path("/etc/systemd/system/demiarch-auto-update.timer")
 service = Path("/etc/systemd/system/demiarch-auto-update.service")
+stamp = Path("/var/lib/systemd/timers/stamp-demiarch-auto-update.timer")
 passed = failed = 0
 
 
@@ -164,7 +175,7 @@ def check(name, fn):
 
 
 def fresh():
-    for d in ("/etc/demiarch", "/etc/systemd/system", "/var/lib/demiarch", "/run"):
+    for d in ("/etc/demiarch", "/etc/systemd/system", "/var/lib/demiarch", "/var/lib/systemd", "/run"):
         p = Path(d)
         if not p.exists():
             continue
@@ -182,7 +193,7 @@ def fresh():
 def mutations():
     return [
         line for line in (w / "systemctl-calls").read_text().splitlines()
-        if not line.startswith(("show-environment", "is-enabled"))
+        if not line.startswith(("show-environment", "is-enabled", "show "))
     ]
 
 
@@ -245,6 +256,7 @@ def daily():
     cli("schedule", "daily", "03:30")
     expect_timer("*-*-* 03:30:00", "0")
     assert mutations() == [
+        "stop demiarch-auto-update.timer",
         "daemon-reload", "enable demiarch-auto-update.timer",
         "restart demiarch-auto-update.timer",
     ], mutations()
@@ -426,6 +438,116 @@ check("existing enabled install keeps its timer until the schedule changes", leg
 check("existing install without automatic updates stays off and enables daily", legacy_off)
 check("setting a schedule while off prints the enable command without enabling", off_notice)
 check("schedule status shows whether automatic updates are on or off", schedule_shows_enabled)
+
+def stamp_state():
+    if not stamp.exists():
+        return None
+    st = stamp.stat()
+    return st.st_mtime_ns, st.st_ino, stamp.read_bytes()
+
+
+def set_old_stamp():
+    stamp.parent.mkdir(parents=True, exist_ok=True)
+    stamp.touch()
+    old = (int(time.time()) - 2 * 86400) * 10**9
+    os.utime(stamp, ns=(old, old))
+    return old
+
+
+def reschedule_stamp():
+    for existing in (True, False):
+        fresh()
+        cli("enable")
+        old = 0
+        if existing:
+            old = set_old_stamp()
+        for args in (("daily", "00:00"), ("weekly", "sun", "00:00"), ("default",)):
+            if existing:
+                old = set_old_stamp()
+            elif stamp.exists():
+                stamp.unlink()
+            (w / "restart-stamps").write_text("")
+            clear()
+            before = time.time_ns()
+            cli("schedule", *args)
+            after = time.time_ns()
+            current = stamp.stat().st_mtime_ns
+            assert old < current and before - 10**9 <= current <= after, (old, before, current, after)
+            assert (w / "restart-stamps").read_text().splitlines() == [str(current)]
+            assert mutations() == [
+                "stop demiarch-auto-update.timer",
+                "daemon-reload",
+                "enable demiarch-auto-update.timer",
+                "restart demiarch-auto-update.timer",
+            ], mutations()
+            assert "Persistent=true" in timer.read_text().splitlines()
+            assert (w / "update-calls").read_text() == ""
+
+
+def reschedule_off_keeps_stamp():
+    fresh()
+    for existing in (False, True):
+        if existing:
+            cli("enable")
+            cli("disable")
+            set_old_stamp()
+        before = stamp_state()
+        clear()
+        for args in (("daily", "01:00"), ("weekly", "tue", "02:00"), ("default",)):
+            cli("schedule", *args)
+            assert stamp_state() == before
+        assert mutations() == []
+
+
+def reschedule_dry_run():
+    for enabled in (False, True):
+        fresh()
+        if enabled:
+            cli("enable")
+        for existing in (False, True):
+            if existing:
+                set_old_stamp()
+            elif stamp.exists():
+                stamp.unlink()
+            before, before_stamp = snapshot(), stamp_state()
+            clear()
+            out = cli("schedule", "daily", "06:00", "--dry-run")
+            unchanged(before)
+            assert stamp_state() == before_stamp
+            if enabled:
+                assert str(stamp) in out and "Would" in out, out
+            else:
+                assert str(stamp) not in out, out
+            assert len([l for l in out.splitlines() if l.startswith("Next run: ")]) == 1, out
+
+
+def next_run_printed():
+    fresh()
+    assert "Next run: none" in cli("schedule").splitlines()
+    assert "Next run: none" in cli("schedule", "daily", "03:30").splitlines()
+    cli("enable")
+    expected = "Next run: Fri 2030-01-04 22:15:00 PST"
+    env["NEXT_RUN"] = expected.removeprefix("Next run: ")
+    try:
+        clear()
+        for args in (("schedule", "weekly", "fri", "22:15"), ("schedule",)):
+            out = cli(*args)
+            assert [l for l in out.splitlines() if l.startswith("Next run: ")] == [expected], out
+        assert "show -p NextElapseUSecRealtime --value demiarch-auto-update.timer" in (
+            w / "systemctl-calls").read_text().splitlines()
+    finally:
+        env.pop("NEXT_RUN", None)
+    out = cli("schedule", "daily", "06:00", "--dry-run")
+    runs = [l for l in out.splitlines() if l.startswith("Next run: ")]
+    assert len(runs) == 1 and "06:00:00" in runs[0], out
+
+
+check("disabled automatic updates leave the timer stamp unchanged", reschedule_off_keeps_stamp)
+check("dry-run rescheduling reports the stamp change without applying it", reschedule_dry_run)
+check("schedule prints the next run time", next_run_printed)
+
+check("rescheduling updates the timer stamp before restarting", reschedule_stamp)
+
 def no_sudo():
     assert (w / "sudo-calls").read_text() == ""
 

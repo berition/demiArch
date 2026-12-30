@@ -43,7 +43,8 @@
 #
 # The schedule is saved as DEMIARCH_AUTO_UPDATE_SCHEDULE in the same state file. With no
 # saved schedule, as on existing installs, the timer keeps its original daily timing until
-# the user chooses another schedule. Choosing a schedule does not turn automatic updates on.
+# the user chooses another schedule. Choosing a schedule does not turn automatic updates on
+# or start an update; the next run follows the new schedule.
 # ──────────────────────────────────────────────────────────────────────────────────────────────
 set -euo pipefail
 source "$DEMIARCH_ROOT/lib/common.sh"
@@ -57,6 +58,7 @@ SERVICE=$UNIT.service
 
 unit_dir() { printf '%s' "$DEMIARCH_DESTDIR/etc/systemd/system"; }
 timer_link() { printf '%s' "$(unit_dir)/timers.target.wants/$TIMER"; }
+timer_stamp() { printf '%s' "$DEMIARCH_DESTDIR/var/lib/systemd/timers/stamp-$TIMER"; }
 last_file() { printf '%s' "${DEMIARCH_AUTO_UPDATE_LAST_FILE:-$DEMIARCH_DESTDIR/var/lib/demiarch/auto-update.last}"; }
 lock_file() { printf '%s' "${DEMIARCH_AUTO_UPDATE_LOCK:-$DEMIARCH_DESTDIR/run/demiarch-auto-update.lock}"; }
 # The lock every real "demiarch update" run holds (core/tools/update), manual or from the
@@ -297,13 +299,40 @@ set_state() {
   fi
 }
 
+update_timer_stamp() {
+  local stamp
+  stamp=$(timer_stamp)
+  { [[ -d ${stamp%/*} ]] || install -d -m 755 "${stamp%/*}"; } && touch -- "$stamp"
+}
+
+# print_next_run [dry]: one line with the next run; dry calculates the proposed calendar.
+print_next_run() {
+  local next='' dry=${1:-0}
+  if [[ $(auto_state) != on ]]; then
+    printf 'Next run: none\n'
+    return 0
+  fi
+  if (( ! dry )) && use_systemctl; then
+    next=$(systemctl show -p NextElapseUSecRealtime --value "$TIMER" 2>/dev/null || true)
+    [[ $next != n/a ]] || next=''
+  fi
+  if [[ -z $next ]] && command -v systemd-analyze >/dev/null 2>&1; then
+    next=$(LC_ALL=C systemd-analyze calendar "$SCHEDULE_CALENDAR" 2>/dev/null |
+      awk -F'Next elapse: ' '/Next elapse: / && !found { print $2; found=1 }' || true)
+    if [[ -n $next && $SCHEDULE_DELAY != 0 ]]; then
+      next+=" (plus a random delay of up to $SCHEDULE_DELAY)"
+    fi
+  fi
+  printf 'Next run: %s\n' "${next:-unknown}"
+}
+
 schedule_invalid() {
   warn "invalid schedule; use default, daily [HH:MM], weekly [DAY [HH:MM]], or off"
   return 1
 }
 
 set_schedule() {
-  local want=$1 dry=$2 previous now dir file backup='' had_timer=0 failed=0
+  local want=$1 dry=$2 previous now dir file backup='' had_timer=0 failed=0 rescheduled=0
   local -a change=()
   previous=$(saved_schedule)
   now=$(auto_state)
@@ -313,7 +342,14 @@ set_schedule() {
     printf 'Would set automatic update schedule to %s (now %s; OnCalendar=%s)\n' \
       "$want" "$previous" "$SCHEDULE_CALENDAR"
     if [[ $now != on ]]; then
+      print_next_run 1
       printf 'Automatic updates are off. Turn them on with: demiarch auto-update enable\n'
+    else
+      if use_systemctl; then
+        printf 'Would stop %s, set %s to now, and restart the timer without a catch-up update\n' \
+          "$TIMER" "$(timer_stamp)"
+      fi
+      print_next_run 1
     fi
     return 0
   fi
@@ -338,7 +374,15 @@ set_schedule() {
     if ! write_timer "$want"; then
       failed=1
     elif use_systemctl; then
-      if ! { systemctl daemon-reload && systemctl enable "$TIMER" && systemctl restart "$TIMER"; }; then
+      # Reloading already recalculates an active timer using its in-memory last run.
+      # Stop it first, then reset its persistent stamp so neither reload nor restart
+      # starts a catch-up update. Persistent=true still handles later missed runs.
+      rescheduled=1
+      if ! {
+        { (( ! had_timer )) || systemctl stop "$TIMER"; } &&
+        update_timer_stamp &&
+        systemctl daemon-reload && systemctl enable "$TIMER" && systemctl restart "$TIMER"
+      }; then
         failed=1
       fi
     elif ! { install -d -m 755 "$(dirname "$(timer_link)")" && ln -sfn "../$TIMER" "$(timer_link)"; }; then
@@ -357,6 +401,11 @@ set_schedule() {
         rm -f "$backup" "$file"
       fi
       if use_systemctl; then
+        # Keep the rollback from starting a catch-up update either.
+        if (( rescheduled && had_timer )); then
+          systemctl stop "$TIMER" >/dev/null 2>&1 || true
+          update_timer_stamp || true
+        fi
         systemctl daemon-reload || true
         if (( had_timer )); then systemctl restart "$TIMER" || true
         else systemctl disable --now "$TIMER" || true; fi
@@ -368,6 +417,8 @@ set_schedule() {
   [[ -z $backup ]] || rm -f "$backup"
   record_last "schedule set to $want"
   ok "automatic update schedule: $want"
+  schedule_spec "$want"
+  print_next_run
   if [[ $now != on ]]; then
     printf 'Automatic updates are off. Turn them on with: demiarch auto-update enable\n'
   fi
@@ -388,6 +439,7 @@ schedule_command() {
       printf 'Schedule: %s\n' "$schedule"
       printf 'Auto-update: %s\n' "$(auto_state)"
       printf 'OnCalendar: %s\n' "$SCHEDULE_CALENDAR"
+      print_next_run
       printf 'Last: %s\n' "$(last_action)"
     fi
     return 0

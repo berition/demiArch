@@ -466,33 +466,51 @@ run_lamp() {
   fi
 }
 
-# Wait briefly (at most ~600 ms) until the minimize overlay has painted its first frame over
+# Set _now_ms to current epoch milliseconds without forking on bash 5+ ($EPOCHREALTIME).
+_now_ms=0
+read_now_ms() {
+  local t=${EPOCHREALTIME:-} s ms
+  if [[ $t =~ ^([0-9]+)[.,]([0-9]{3}) ]]; then
+    s=${BASH_REMATCH[1]}
+    ms=${BASH_REMATCH[2]}
+    _now_ms=$(( 10#$s * 1000 + 10#$ms ))
+  else
+    _now_ms=$(date +%s%3N)
+  fi
+}
+
+# Wait up to TIMEOUT_MS (wall clock) for FILE to appear or PID to exit.
+# Uses a wall-clock deadline instead of counting fixed sleeps so fork/load overhead
+# cannot stretch the wait past TIMEOUT_MS (#315). Returns 0 only when FILE exists.
+wait_lamp_file() {
+  local file=$1 pid=$2 timeout_ms=$3 deadline
+  read_now_ms
+  deadline=$(( _now_ms + timeout_ms ))
+  while true; do
+    [[ -e $file ]] && return 0
+    if ! kill -0 "$pid" 2>/dev/null; then
+      [[ -e $file ]]
+      return
+    fi
+    read_now_ms
+    (( _now_ms >= deadline )) && return 1
+    sleep 0.02
+  done
+}
+
+# Wait briefly (at most 600 ms) until the minimize overlay has painted its first frame over
 # the still-visible window, or until it exits on fallback, so hiding the window does not
 # leave a blank gap. GTK startup alone can take well over 100 ms, so a shorter wait could
 # hide the window before the overlay maps (#481). Never waits longer than that.
 wait_lamp_ready() {
-  local ready=$1 pid=$2 n=0
-  while (( n < 60 )); do
-    [[ -e $ready ]] && return 0
-    kill -0 "$pid" 2>/dev/null || return 1
-    sleep 0.01
-    n=$(( n + 1 ))
-  done
-  return 1
+  wait_lamp_file "$1" "$2" 600
 }
 
-# Wait (at most ~3 s) until the restore overlay has painted its final frame, or until it
+# Wait (at most 3 s) until the restore overlay has painted its final frame, or until it
 # exits. Returns 0 only when the final frame is on screen. The default animation is 1000 ms
 # (up to 1200 ms), plus overlay startup, so the wait leaves comfortable slack (#481).
 wait_lamp_done() {
-  local done_file=$1 pid=$2 n=0
-  while (( n < 300 )); do
-    [[ -e $done_file ]] && return 0
-    kill -0 "$pid" 2>/dev/null || { [[ -e $done_file ]]; return; }
-    sleep 0.01
-    n=$(( n + 1 ))
-  done
-  return 1
+  wait_lamp_file "$1" "$2" 3000
 }
 
 # ── window borders in the captured frame (#495) ──────────────────────────────────────────

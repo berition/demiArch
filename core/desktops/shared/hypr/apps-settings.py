@@ -388,8 +388,89 @@ class AppsSettings:
                 self.list_box.pack_start(empty, False, False, 0)
             for app in apps:
                 self.list_box.pack_start(self.app_card(app), False, False, 0)
+            self.list_box.pack_start(self.assistant_card(data.get("assistant") or {}), False, False, 0)
             self.list_box.show_all()
             self.set_controls_sensitive(not self.busy)
+
+
+    def assistant_card(self, info):
+        """Local AI assistant (#610): a real on/off switch, and a confirmed uninstall."""
+        Gtk, dg = self.Gtk, self.dg
+        enabled = bool(info.get("enabled"))
+        model = info.get("model") or ""
+        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        dg.style(card, "demiarch-card")
+        head = Gtk.Box(spacing=10)
+        name = Gtk.Label(label="Local AI assistant", xalign=0)
+        dg.style(name, "name")
+        head.pack_start(name, False, False, 0)
+        badge = Gtk.Label(label="On" if enabled else "Off")
+        dg.style(badge, "demiarch-badge")
+        head.pack_start(badge, False, False, 0)
+        group = Gtk.Box(spacing=8)
+        group.pack_start(Gtk.Label(label="On"), False, False, 0)
+        switch = Gtk.Switch()
+        switch.set_active(enabled)
+        switch.set_valign(Gtk.Align.CENTER)
+        switch.connect("notify::active", self.on_assistant_toggled)
+        group.pack_start(switch, False, False, 0)
+        head.pack_end(group, False, False, 0)
+        uninstall = Gtk.Button(label="Uninstall")
+        uninstall.connect("clicked", self.on_assistant_uninstall)
+        head.pack_end(uninstall, False, False, 0)
+        card.pack_start(head, False, False, 0)
+        self.assistant_confirm = Gtk.Box(spacing=8)
+        self.assistant_confirm.set_no_show_all(True)
+        self.assistant_confirm.pack_start(Gtk.Label(label="Remove the assistant and what it installed?", xalign=0), True, True, 0)
+        cancel = Gtk.Button(label="Cancel")
+        cancel.connect("clicked", lambda *_: self.assistant_confirm.hide())
+        confirm = Gtk.Button(label="Uninstall")
+        confirm.connect("clicked", self.on_assistant_uninstall_confirm)
+        self.assistant_confirm.pack_end(confirm, False, False, 0)
+        self.assistant_confirm.pack_end(cancel, False, False, 0)
+        card.pack_start(self.assistant_confirm, False, False, 0)
+        desc = Gtk.Label(
+            label="Optional local assistant. Turning it off keeps the downloaded model."
+            + (f" Model: {model}." if model else ""),
+            xalign=0,
+        )
+        desc.set_line_wrap(True)
+        dg.style(desc, "demiarch-empty")
+        card.pack_start(desc, False, False, 0)
+        self.controls.extend([switch, uninstall])
+        return card
+
+    def on_assistant_toggled(self, switch, _param):
+        if self.busy:
+            return
+        self.run_assistant("on" if switch.get_active() else "off")
+
+    def on_assistant_uninstall(self, _button):
+        self.assistant_confirm.show_all()
+
+    def on_assistant_uninstall_confirm(self, _button):
+        self.assistant_confirm.hide()
+        self.run_assistant("uninstall", yes=True)
+
+    def run_assistant(self, action, yes=False):
+        args = ["assistant", action]
+        if yes:
+            args.append("--yes")
+        self.busy = True
+        self.set_controls_sensitive(False)
+
+        def work():
+            try:
+                run_apps(args, timeout=300)
+            finally:
+                self.GLib.idle_add(self._assistant_done)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _assistant_done(self):
+        self.busy = False
+        self.reload()
+        return False
 
     def app_card(self, app):
         """One app: name, state badge and its control on the header row, description below.

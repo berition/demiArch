@@ -16,6 +16,7 @@ demiarch auto-update schedule daily 03:30
 demiarch auto-update schedule weekly sun 22:00
 ```
 
+Changing the schedule prints the next run time and does not start an update right away.
 Choosing a time does not turn automatic updates on. If they are off, the command
 prints `Automatic updates are off. Turn them on with: demiarch auto-update enable`.
 `demiarch auto-update schedule` shows both the saved schedule and whether automatic
@@ -76,7 +77,9 @@ schedule.
 
 The existing `demiarch-auto-update.timer` runs the update. Custom times have no
 random delay. If the computer is off during a scheduled run, the persistent
-timer runs the missed update after it starts. The service still checks that
+timer runs the missed update after it starts. Changing an enabled schedule resets
+the timer stamp before restarting it, so the change itself does not trigger that
+catch-up behavior. The service still checks that
 automatic updates are on and skips the run if another update is busy.
 `demiarch auto-update last` shows the last recorded action.
 

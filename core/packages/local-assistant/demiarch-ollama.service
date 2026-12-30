@@ -1,0 +1,13 @@
+[Unit]
+Description=demiArch local AI assistant (Ollama, on demand)
+# Started by the assistant window, not at login.
+
+[Service]
+ExecStart=/usr/bin/ollama serve
+Environment=OLLAMA_HOST=127.0.0.1:11435
+Environment=OLLAMA_MODELS=%h/.local/share/demiarch-assistant
+Environment=OLLAMA_NO_CLOUD=1
+Restart=no
+
+[Install]
+WantedBy=default.target
