@@ -236,7 +236,7 @@ mkdir -p "$work/bin3"
 cat > "$work/bin3/pgrep" <<'MOCK'
 #!/usr/bin/env bash
 if [[ " $* " == *" -x rofi "* ]]; then [[ -e $MOCK/rofi-open ]] && exit 0; exit 1; fi
-if [[ " $* " == *"--class=org.demiarch.screensaver"* ]]; then [[ -e $MOCK/screensaver-up ]] && exit 0; exit 1; fi
+if [[ " $* " == *"org.demiarch.screensaver"* ]]; then [[ -e $MOCK/screensaver-up ]] && exit 0; exit 1; fi
 exec /usr/bin/pgrep "$@"
 MOCK
 cat > "$work/bin3/pkill" <<'MOCK'

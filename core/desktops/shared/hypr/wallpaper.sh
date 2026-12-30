@@ -355,7 +355,7 @@ pick() {
 # renderer_pids: the wallpaper renderers of this user (swaybg for pictures, mpvpaper for videos).
 renderer_pids() {
   local pid cmdline first second
-  for pid in $(pgrep -u "$(id -u)" 2>/dev/null | sort -n); do
+  for pid in $(pgrep -u "$(id -u)" -f 'swaybg|mpvpaper' 2>/dev/null | sort -n); do
     cmdline=$( (tr "\0" "\n" < "/proc/$pid/cmdline") 2>/dev/null ) || continue
     first=${cmdline%%$'\n'*}; first=${first##*/}
     second=''
