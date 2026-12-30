@@ -386,6 +386,10 @@ desktop_wanted_modules() {
   for extra in $(desktop_extra_apps); do
     echo "$extra"
   done
+  # Optional local AI assistant (#610), only after a positive opt-in.
+  if declare -F assistant_wanted >/dev/null && [[ $(assistant_wanted) == yes ]]; then
+    echo local-assistant
+  fi
 }
 desktop_profile_links() { desktop_profile_get "$1" links; }
 
@@ -2131,3 +2135,6 @@ desktop_finish_app_choices() {
   fi
   return 0
 }
+
+# shellcheck source=core/lib/assistant.sh
+source "$DEMIARCH_ROOT/lib/assistant.sh"

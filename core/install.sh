@@ -65,6 +65,12 @@
 #                   mpv, vlc, gimp, krita, obs, libreoffice, claude, claude-code, grok-build,
 #                   hermes, ollama. When it is not set, no additional apps are installed.
 #                   Kept in state.conf, so demiarch update keeps these apps.
+# DEMIARCH_LOCAL_ASSISTANT
+#                   yes installs the optional local AI assistant. When it is not set, a new
+#                   install turns it on only on a computer that can reasonably run it
+#                   (x86_64, 16 GB RAM, a GPU with at least 6 GB of memory, and 15 GB free).
+#                   no leaves it off. Not offered for a minimal install. Kept in state.conf.
+#                   The model itself is downloaded the first time the assistant is opened.
 # DEMIARCH_LIB32_DRIVERS
 #                   no leaves out the 32-bit graphics drivers and the multilib repository,
 #                   which are installed by default. LIB32_DRIVERS=no in local.conf does the
@@ -821,6 +827,17 @@ if [[ -n ${DEMIARCH_SKIP_APPS:-} ]]; then
 fi
 DEMIARCH_SKIP_APPS=$(desktop_skipped_apps)
 [[ $DEMIARCH_PROFILE == none ]] && DEMIARCH_SKIP_APPS=
+# Optional local AI assistant (#610). Missing means the hardware default for a new install.
+if [[ $DEMIARCH_PROFILE == none ]]; then
+  DEMIARCH_LOCAL_ASSISTANT=no
+elif [[ ! -v DEMIARCH_LOCAL_ASSISTANT ]]; then
+  DEMIARCH_LOCAL_ASSISTANT=$(hardware_assistant_default_on)
+fi
+case ${DEMIARCH_LOCAL_ASSISTANT,,} in
+  yes|on|1|true) DEMIARCH_LOCAL_ASSISTANT=yes ;;
+  no|off|0|false) DEMIARCH_LOCAL_ASSISTANT=no ;;
+  *) die "DEMIARCH_LOCAL_ASSISTANT must be yes or no (not $DEMIARCH_LOCAL_ASSISTANT)" ;;
+esac
 # Additional apps: only when chosen. Leave the variable unset otherwise, as before.
 if [[ -v DEMIARCH_EXTRA_APPS ]]; then
   extra_allowed=" $(desktop_extra_app_ids) "
@@ -1214,6 +1231,9 @@ state_args+=(
 if [[ -v DEMIARCH_EXTRA_APPS && $DEMIARCH_PROFILE != none ]]; then
   state_args+=(DEMIARCH_EXTRA_APPS="$DEMIARCH_EXTRA_APPS")
 fi
+if [[ $DEMIARCH_PROFILE != none ]]; then
+  state_args+=(DEMIARCH_LOCAL_ASSISTANT="$DEMIARCH_LOCAL_ASSISTANT")
+fi
 state_text "${state_args[@]}" > /mnt/etc/demiarch/state.conf
 chmod 644 /mnt/etc/demiarch/state.conf
 
@@ -1323,6 +1343,7 @@ if [[ $DEMIARCH_PROFILE != none ]]; then
   # be asked about, and no AUR switch is passed, so nothing unvetted builds here.
   desktop_env=()
   if [[ -v DEMIARCH_EXTRA_APPS ]]; then desktop_env+=(DEMIARCH_EXTRA_APPS="$DEMIARCH_EXTRA_APPS"); fi
+  desktop_env+=(DEMIARCH_LOCAL_ASSISTANT="$DEMIARCH_LOCAL_ASSISTANT")
   arch-chroot /mnt env \
     "${desktop_env[@]}" \
     DEMIARCH_USER="$DEMIARCH_USER" \

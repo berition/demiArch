@@ -51,6 +51,7 @@ set -euo pipefail
 source "$DEMIARCH_ROOT/lib/common.sh"
 source "$DEMIARCH_ROOT/lib/packages.sh"
 source "$DEMIARCH_ROOT/lib/state.sh"
+source "$DEMIARCH_ROOT/lib/assistant.sh"
 
 usage() { awk '/^# ─/ { n++; next } n == 1 { sub(/^# ?/, ""); print } n > 1 { exit }' "$0"; }
 
@@ -175,6 +176,9 @@ json_escape() {
 show_status() {
   local json=$1 app state managed first=1 skipped
   skipped=$(desktop_skipped_apps)
+  assistant_model=""
+  if [[ -f $(assistant_flag_path) ]]; then assistant_model=$(head -n 1 "$(assistant_flag_path)" || true); fi
+  [[ -n $assistant_model ]] || assistant_model=$(hardware_assistant_model)
   if (( json )); then
     printf '{"apps":['
     for app in $APPS; do
@@ -186,8 +190,10 @@ show_status() {
       printf '{"id":"%s","name":"%s","package":"%s","state":"%s","state_label":"%s","managed":%s,"bundled_config":%s}' \
         "$app" "$(json_escape "$(app_title "$app")")" "$(app_package "$app")" "$state" "$(state_label "$state")" "$managed" "$bundled"
     done
-    printf '],"unmanaged":"%s","managed_from":"%s","local_conf":"%s","last":"%s"}\n' \
-      "$skipped" "$(managed_source)" "$(json_escape "$(local_conf)")" "$(json_escape "$(last_action)")"
+    printf '],"unmanaged":"%s","managed_from":"%s","local_conf":"%s","last":"%s","assistant":{"enabled":%s,"model":"%s"}}\n' \
+      "$skipped" "$(managed_source)" "$(json_escape "$(local_conf)")" "$(json_escape "$(last_action)")" \
+      "$([[ $(assistant_wanted) == yes ]] && echo true || echo false)" \
+      "$(json_escape "$assistant_model")"
     return 0
   fi
   printf '%-13s %-14s %-14s %s\n' APP NAME STATE MANAGED
@@ -560,7 +566,134 @@ for arg in "$@"; do
 done
 set -- "${rest[@]}"
 
+
+# assistant_write_choice VALUE: save LOCAL_ASSISTANT in local.conf, keeping other lines.
+assistant_write_choice() {
+  local value=$1 file line tmp wrote=0
+  file=$(local_conf)
+  install -d -m 755 "$(dirname "$file")"
+  tmp=$(mktemp "$file.XXXXXX")
+  if [[ -f $file ]]; then
+    while IFS= read -r line || [[ -n $line ]]; do
+      if [[ ${line#"${line%%[![:space:]]*}"} =~ ^(export[[:space:]]+)?LOCAL_ASSISTANT= ]]; then
+        (( wrote )) || printf 'LOCAL_ASSISTANT="%s"\n' "$value" >> "$tmp"
+        wrote=1
+        continue
+      fi
+      printf '%s\n' "$line" >> "$tmp"
+    done < "$file"
+  fi
+  (( wrote )) || printf 'LOCAL_ASSISTANT="%s"\n' "$value" >> "$tmp"
+  chmod 644 "$tmp"
+  mv -f "$tmp" "$file"
+}
+
+assistant_status() {
+  local wanted model flag
+  wanted=$(assistant_wanted)
+  flag=$(assistant_flag_path)
+  model=''
+  [[ -f $flag ]] && model=$(head -n 1 "$flag" || true)
+  if (( JSON )); then
+    printf '{"enabled":%s,"model":"%s","flag":"%s"}\n' \
+      "$([[ $wanted == yes ]] && echo true || echo false)" \
+      "$(json_escape "$model")" "$(json_escape "$flag")"
+  else
+    printf 'Local AI assistant: %s\n' "$([[ $wanted == yes ]] && echo on || echo off)"
+    [[ -z $model ]] || printf 'Model: %s\n' "$model"
+  fi
+}
+
+assistant_stop_runtime() {
+  local user
+  user=$(state_get DEMIARCH_USER 2>/dev/null || true)
+  if [[ -n ${DEMIARCH_DRY_RUN:-} ]]; then
+    echo "would stop demiarch-ollama.service and close the assistant window"
+    return 0
+  fi
+  if [[ -n $user ]] && command -v systemctl >/dev/null 2>&1; then
+    runuser -u "$user" -- systemctl --user stop demiarch-ollama.service >/dev/null 2>&1 || true
+  elif command -v systemctl >/dev/null 2>&1; then
+    systemctl --user stop demiarch-ollama.service >/dev/null 2>&1 || true
+  fi
+  pkill -f '[h]ypr/assistant\.py' >/dev/null 2>&1 || true
+}
+
+do_assistant() {
+  local action=${1:-status} user
+  case $action in
+    status) assistant_status ;;
+    on|enable)
+      if (( DRY )); then
+        echo "would turn the local AI assistant on"
+        DEMIARCH_DRY_RUN=1 desktop_local_assistant_setup || true
+        return 0
+      fi
+      elevate assistant on 0
+      lock_changes
+      assistant_write_choice yes
+      DEMIARCH_LOCAL_ASSISTANT=yes module_install local-assistant
+      record_last "assistant on"
+      echo "Local AI assistant is on"
+      ;;
+    off|disable)
+      if (( DRY )); then
+        echo "would turn the local AI assistant off and keep its model"
+        return 0
+      fi
+      elevate assistant off 0
+      lock_changes
+      assistant_write_choice no
+      assistant_remove_flag
+      assistant_stop_runtime
+      record_last "assistant off"
+      echo "Local AI assistant is off. Its model is kept."
+      ;;
+    uninstall)
+      if (( DRY )); then
+        echo "would uninstall the local AI assistant and remove only what it installed"
+        return 0
+      fi
+      if (( ! YES )); then
+        if [[ -t 0 ]]; then
+          local answer
+          read -r -p "Uninstall the local AI assistant and remove what it installed? [y/N] " answer
+          [[ ${answer,,} == y || ${answer,,} == yes ]] || { echo "Not uninstalled."; return 0; }
+        else
+          warn "uninstall needs --yes when there is no terminal to ask on"
+          return 1
+        fi
+      fi
+      elevate assistant uninstall 0
+      lock_changes
+      assistant_write_choice no
+      assistant_remove_flag
+      assistant_stop_runtime
+      local home pkg record
+      home=$(config_home)
+      record=$(assistant_record_path)
+      if [[ -f $record ]]; then
+        while IFS= read -r pkg || [[ -n $pkg ]]; do
+          [[ -n $pkg ]] || continue
+          if assistant_system_ollama_enabled && [[ $pkg == ollama || $pkg == ollama-* ]]; then
+            echo "keeping $pkg because the system Ollama service is enabled"
+            continue
+          fi
+          pacman -R --noconfirm -- "$pkg" >/dev/null 2>&1 || true
+        done < "$record"
+        rm -f -- "$record"
+      fi
+      rm -f -- "$home/.config/systemd/user/demiarch-ollama.service"
+      rm -rf -- "$home/.local/share/demiarch-assistant"
+      record_last "assistant uninstall"
+      echo "Local AI assistant uninstalled"
+      ;;
+    *) warn "assistant command: status, on, off or uninstall"; return 1 ;;
+  esac
+}
+
 case ${1:-status} in
+  assistant)   do_assistant "${2:-status}" ;;
   status|list) show_status "$JSON" ;;
   last)        show_last "$JSON" ;;
   install)     do_install "${2:-}" ;;

@@ -209,12 +209,21 @@ state_channel() {
 # toolbox_copy CORE DEST: copy the toolbox parts of a core/ directory into DEST, owned by
 # root when this runs as root, and writable only by root.
 toolbox_copy() {
-  local core=$1 dest=$2 part
+  local core=$1 dest=$2 part repo
   install -d -m 755 "$dest"
   for part in $DEMIARCH_TOOLBOX_PARTS; do
     [[ -e $core/$part ]] || continue
     cp -a "$core/$part" "$dest/"
   done
+  # docs/ and README live beside core/ in the repo, and the assistant reads them offline (#610).
+  repo=$(dirname "$core")
+  if [[ -d $repo/docs ]]; then
+    rm -rf "$dest/docs"
+    cp -a "$repo/docs" "$dest/docs"
+  fi
+  if [[ -f $repo/README.md ]]; then
+    cp -a "$repo/README.md" "$dest/README.md"
+  fi
   if [[ $EUID -eq 0 ]]; then chown -R root:root "$dest"; fi
   chmod -R go-w "$dest"
 }
