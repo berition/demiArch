@@ -16,7 +16,10 @@ demiarch auto-update schedule daily 03:30
 demiarch auto-update schedule weekly sun 22:00
 ```
 
-Choosing a time does not turn automatic updates on. Turn them on or off with:
+Choosing a time does not turn automatic updates on. If they are off, the command
+prints `Automatic updates are off. Turn them on with: demiarch auto-update enable`.
+`demiarch auto-update schedule` shows both the saved schedule and whether automatic
+updates are on. Turn them on or off with:
 
 ```sh
 demiarch auto-update enable

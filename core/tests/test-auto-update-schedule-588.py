@@ -307,7 +307,7 @@ def off():
 def while_off():
     clear()
     out = cli("schedule", "daily", "18:45")
-    assert "automatic updates are off" in out
+    assert "Automatic updates are off. Turn them on with: demiarch auto-update enable" in out.splitlines()
     assert status()["auto_update"] == "off"
     assert mutations() == []
     cli("enable")
@@ -376,6 +376,42 @@ def legacy_off():
     expect_timer("daily", "1h")
 
 
+def off_notice():
+    fresh()
+    notice = "Automatic updates are off. Turn them on with: demiarch auto-update enable"
+    for args in (("daily", "03:30"), ("weekly", "sun", "22:00"), ("default",)):
+        for suffix in (("--dry-run",), ()):
+            clear()
+            out = cli("schedule", *args, *suffix)
+            lines = [line for line in out.splitlines() if "off" in line.lower()]
+            assert lines == [notice], out
+            assert cli("get").strip() == "off"
+            assert not (w / "enabled").exists() and not (w / "active").exists()
+            assert mutations() == []
+    assert (w / "update-calls").read_text() == ""
+
+    cli("enable")
+    out = cli("schedule", "daily", "03:30")
+    assert notice not in out, out
+    assert cli("get").strip() == "on"
+
+
+def schedule_shows_enabled():
+    fresh()
+    for expected in ("off", "on", "off"):
+        if expected == "on":
+            cli("enable")
+        elif (w / "enabled").exists():
+            cli("disable")
+        before = snapshot()
+        clear()
+        lines = cli("schedule").splitlines()
+        assert "Schedule: default" in lines, lines
+        assert "Auto-update: " + expected in lines, lines
+        assert json.loads(cli("schedule", "--json"))["auto_update"] == expected
+        unchanged(before)
+
+
 check("default schedule is daily and automatic updates start off", default_read)
 check("default timer keeps the daily random delay and persistent setting", default_enable)
 check("changing to a daily time reloads and restarts the timer", daily)
@@ -388,6 +424,8 @@ check("a saved schedule stays off until enabled and survives re-enabling", while
 check("restoring the default restores the original timer", restore)
 check("existing enabled install keeps its timer until the schedule changes", legacy_on)
 check("existing install without automatic updates stays off and enables daily", legacy_off)
+check("setting a schedule while off prints the enable command without enabling", off_notice)
+check("schedule status shows whether automatic updates are on or off", schedule_shows_enabled)
 def no_sudo():
     assert (w / "sudo-calls").read_text() == ""
 

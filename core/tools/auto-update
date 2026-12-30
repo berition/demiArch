@@ -17,7 +17,7 @@
 #                                     switch the setting
 #   demiarch auto-update reset [--dry-run]
 #                                     back to the default (off)
-#   demiarch auto-update schedule     show the schedule and the last action
+#   demiarch auto-update schedule     show the schedule, whether auto-updates are on, and the last action
 #   demiarch auto-update schedule default [--dry-run]
 #                                     daily at midnight, plus a random delay of up to an hour
 #   demiarch auto-update schedule daily [HH:MM] [--dry-run]
@@ -313,7 +313,7 @@ set_schedule() {
     printf 'Would set automatic update schedule to %s (now %s; OnCalendar=%s)\n' \
       "$want" "$previous" "$SCHEDULE_CALENDAR"
     if [[ $now != on ]]; then
-      printf 'Automatic updates are off; the schedule applies when they are enabled\n'
+      printf 'Automatic updates are off. Turn them on with: demiarch auto-update enable\n'
     fi
     return 0
   fi
@@ -369,7 +369,7 @@ set_schedule() {
   record_last "schedule set to $want"
   ok "automatic update schedule: $want"
   if [[ $now != on ]]; then
-    printf '  automatic updates are off; turn them on with: demiarch auto-update enable\n'
+    printf 'Automatic updates are off. Turn them on with: demiarch auto-update enable\n'
   fi
 }
 
