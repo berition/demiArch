@@ -627,6 +627,28 @@ frame_args() {
 }
 
 
+# show_restore_workspace ADDRESS DEST: before the restore funnel starts, switch the window's
+# monitor to DEST (the workspace the window comes back on) when that monitor shows another
+# workspace. The overlay is a layer surface on the monitor, so otherwise the funnel plays over
+# the workspace in view and only the final focus switches (#564). Switching with the workspace
+# dispatcher posts the workspace event the bar follows. Does nothing when DEST is already in
+# view, unknown, or special. hyprctl dispatch returns once the switch is applied.
+show_restore_workspace() {
+  local address=$1 dest=$2 mon_id shown
+  [[ $dest =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]*$ && $dest != special* ]] || return 0
+  mon_id=$(field "$address" '.monitor // empty')
+  if [[ $mon_id =~ ^-?[0-9]+$ ]]; then
+    shown=$(hyprctl monitors -j 2>/dev/null | jq -r --argjson id "$mon_id" '
+      if type != "array" then empty else .[] | select(.id == $id) | .activeWorkspace.name // empty end' 2>/dev/null)
+  fi
+  [[ -n ${shown:-} ]] || shown=$(hyprctl activeworkspace -j 2>/dev/null | jq -r '.name // empty')
+  [[ -n $shown && $shown != "$dest" ]] || return 0
+  # A bare non-numeric selector such as "next" or "empty" is relative in Hyprland; name: picks
+  # the workspace with that name.
+  [[ $dest =~ ^[0-9]+$ ]] || dest=name:$dest
+  dispatch "hl.dsp.focus({ workspace = \"$dest\" })"
+}
+
 # ── actions ──────────────────────────────────────────────────────────────────────────────
 minimize() {
   local address=$1 ws active next lamp='' rect='' ws_id='' lamp_log=/dev/null
@@ -738,6 +760,8 @@ restore() {
     fi
     ws_id=$(window_workspace_id "$address")
     if [[ -n $rect ]]; then
+      # Play the funnel on the window's own workspace, not the one in view (#564).
+      [[ $ws == special:minimized ]] || show_restore_workspace "$address" "$ws"
       mkdir -p "$lamp_dir" 2>/dev/null || true
       done_file=$lamp_dir/done-$address
       hold_file=$lamp_dir/hold-$address
