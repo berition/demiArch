@@ -118,6 +118,8 @@ parse_time() {
 # show_time SECONDS: 5m, 90s, 1h 30m.
 show_time() {
   local s=$1
+  # Whole seconds only: bash arithmetic cannot read a fraction such as 0.05.
+  [[ $s =~ ^[0-9]+$ ]] || s=$(awk -v n="$s" 'BEGIN { printf "%d", n + 0.5 }')
   if (( s % 3600 == 0 )); then printf '%dh' $(( s / 3600 ))
   elif (( s % 60 == 0 )); then printf '%dm' $(( s / 60 ))
   elif (( s > 3600 )); then printf '%dh %dm %ds' $(( s / 3600 )) $(( s % 3600 / 60 )) $(( s % 60 ))

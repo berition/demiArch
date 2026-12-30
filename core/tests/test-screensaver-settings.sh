@@ -340,6 +340,10 @@ check "settings app: --dump includes mouse-dismiss" \
 check "settings app: the window has the End on mouse movement switch, which runs screensaver.sh mouse-dismiss" \
   'grep -q "End on mouse movement" "$hypr/screensaver-settings.py" && grep -qF "[\"mouse-dismiss\", \"on\" if state else \"off\"]" "$hypr/screensaver-settings.py"'
 
+# show_time with a fractional value must not print a bash arithmetic error.
+fraction_status=$(bash -c 'source <(sed -n "/^show_time()/,/^}/p" "$1"); show_time 0.05' _ "$ss" 2>&1)
+check "show_time: a fractional value such as 0.05 prints no arithmetic error" '[[ $fraction_status != *"syntax error"* && $fraction_status != *arithmetic* ]]'
+
 echo
 echo "$passed passed, $failed failed"
 (( failed == 0 ))

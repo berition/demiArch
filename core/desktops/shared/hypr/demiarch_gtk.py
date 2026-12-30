@@ -19,6 +19,7 @@ import json
 import os
 import re
 import stat
+import subprocess
 import sys
 
 
@@ -620,6 +621,82 @@ def style(widget, *classes):
     return widget
 
 
+# ── Settings window placement (#609 follow-up) ─────────────────────────────────────────────
+# The "utilities-float" rule gives org.demiarch.float windows a size of 45% x 55% of the
+# monitor and centres them at that size. A settings window then takes its own size, keeping
+# its top-left corner, so on a small screen it can run off the right edge (Displays opened at
+# [352, 180] and 1028x540 on 1280x800). Once the window is mapped, fit it to the usable area
+# of the monitor it opened on and centre it there.
+
+def monitor_work_area(m):
+    """A monitor's usable rectangle (x, y, w, h) in layout coordinates, bars excluded."""
+    scale = m.get("scale") or 1
+    w, h = m["width"], m["height"]
+    if m.get("transform", 0) % 2:
+        w, h = h, w
+    w, h = w / scale, h / scale
+    rl, rt, rr, rb = (list(m.get("reserved") or []) + [0, 0, 0, 0])[:4]
+    return m["x"] + rl, m["y"] + rt, w - rl - rr, h - rt - rb
+
+
+def fit_settings_geometry(client, monitors, preferred_w, preferred_h):
+    """Where a settings window goes: (x, y, w, h, resize), centred in its monitor's usable
+    area. A window the size rule shrank grows back toward its preferred size; a window larger
+    than the usable area shrinks to it. None when the monitor is unknown."""
+    mon = next((m for m in monitors if m.get("id") == client.get("monitor")), None)
+    if mon is None:
+        return None
+    ax, ay, aw, ah = monitor_work_area(mon)
+    w, h = client["size"]
+    w = min(max(w, preferred_w or 0), aw)
+    h = min(max(h, preferred_h or 0), ah)
+    w, h = int(w), int(h)
+    x = int(ax + max(0, aw - w) / 2)
+    y = int(ay + max(0, ah - h) / 2)
+    resize = [w, h] != list(client["size"])
+    return x, y, w, h, resize
+
+
+def _hyprctl_json(*args):
+    out = subprocess.run(["hyprctl", "-j", *args], capture_output=True, text=True, timeout=3)
+    return json.loads(out.stdout)
+
+
+def place_settings_window(title, preferred_w, preferred_h):
+    """Fit and centre this process's settings window titled TITLE. Does nothing outside
+    Hyprland, or when the window is not a floating org.demiarch.float window."""
+    if not os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"):
+        return False
+    try:
+        clients = _hyprctl_json("clients")
+        monitors = _hyprctl_json("monitors")
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return False
+    pid = os.getpid()
+    c = next((c for c in clients if c.get("pid") == pid and title in (c.get("title"), c.get("initialTitle"))
+              and (c.get("class") or "") in ("org.demiarch.float", "demiarch-float")
+              and c.get("floating")), None)
+    if c is None:
+        return False
+    target = fit_settings_geometry(c, monitors, preferred_w, preferred_h)
+    if target is None:
+        return False
+    x, y, w, h, resize = target
+    sel = "window = 'address:%s'" % c["address"]
+    cmds = []
+    if resize:
+        cmds.append("hl.dsp.window.resize({ x = %d, y = %d, %s })" % (w, h, sel))
+    if [x, y] != list(c.get("at") or []) or resize:
+        cmds.append("hl.dsp.window.move({ x = %d, y = %d, %s })" % (x, y, sel))
+    for cmd in cmds:
+        try:
+            subprocess.run(["hyprctl", "dispatch", cmd], capture_output=True, timeout=3)
+        except (OSError, subprocess.SubprocessError):
+            return False
+    return True
+
+
+
 class SettingsWindow(Gtk.Window):
     """A demiArch settings window: header bar with title, a content box, a status line."""
 
@@ -647,6 +724,25 @@ class SettingsWindow(Gtk.Window):
         self.connect("destroy", Gtk.main_quit)
         self.connect("key-press-event", self.on_key_press)
         install_window_scroll_guards(self)
+        self._place_title = title
+        self._place_size = (width, height)
+        self._place_passes = 0
+        if os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"):
+            self.connect("map-event", self._schedule_placement)
+
+    def _schedule_placement(self, *_):
+        # Two passes shortly after mapping: the size rule and GTK's own size settle in
+        # the first frames. Later passes would fight a user who moves the window.
+        if self._place_passes == 0:
+            GLib.timeout_add(120, self._place_on_monitor)
+            GLib.timeout_add(450, self._place_on_monitor)
+        return False
+
+    def _place_on_monitor(self):
+        self._place_passes += 1
+        if self.get_mapped():
+            place_settings_window(self._place_title, *self._place_size)
+        return False
 
     def on_key_press(self, _widget, event):
         """Esc closes the window, like the other demiArch settings menus."""
