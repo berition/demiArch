@@ -8,6 +8,18 @@ local term = "ghostty"
 -- Apps (the default keys, mapped to the apps demiArch installs)
 hl.bind("SUPER + SPACE", hl.dsp.exec_cmd(hypr .. "launcher.sh"))
 hl.bind("SUPER + CTRL + SPACE", hl.dsp.exec_cmd(hypr .. "settings.sh"))
+-- Optional local AI assistant (#610): bound only when it is turned on.
+do
+  local config = os.getenv("XDG_CONFIG_HOME")
+  if config == nil or config == "" then config = home .. "/.config" end
+  local f = io.open(config .. "/demiarch/local-assistant", "r")
+  if f then
+    f:close()
+    -- Start the assistant from the same toolbox as this file, without another config link.
+    local command = [[python3 -B "$(dirname -- "$(readlink -f -- "$HOME/.config/hypr/binds.lua")")/assistant.py"]]
+    hl.bind("SUPER + SHIFT + SPACE", hl.dsp.exec_cmd(command))
+  end
+end
 hl.bind("SUPER + T", hl.dsp.exec_cmd(term))
 hl.bind("SUPER + Return", hl.dsp.exec_cmd(term))
 hl.bind("SUPER + W", hl.dsp.exec_cmd("brave-origin --new-window"))
