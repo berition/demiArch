@@ -127,6 +127,9 @@ OPTIONS = [
         "Moving a column past the last one wraps to the first."),
 ]
 BY_KEY = {o["key"]: o for o in OPTIONS}
+# The Hyprland keys this card owns (34). general:layout is not one of them: the layout
+# choice is saved here as "layout". hyprland-settings.py and settings-window.py read this.
+CARD_KEYS = frozenset(BY_KEY)
 
 LAYOUT_DESC = {
     "dwindle": "Split each new window into the remaining space (default)",
