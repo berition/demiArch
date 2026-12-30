@@ -455,13 +455,16 @@ class CalendarPanel:
         self.win = Gtk.Window(type=Gtk.WindowType.TOPLEVEL)
         self.win.set_title("Calendar")
         self.win.set_decorated(False)
+        if hasattr(dg, "_enable_rgba_visual"):
+            dg._enable_rgba_visual(self.win)
         dg.style(self.win, "demiarch-calendar-window")
 
         self.panel = Gtk.EventBox()
         self.panel.set_visible_window(False)
         self.panel.connect("button-press-event", lambda *_a: True)
         card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-        card.set_size_request(PANEL_WIDTH, -1)
+        border_px = int(round(dg.tooltip_border_settings().get("border_size", 3)))
+        card.set_size_request(PANEL_WIDTH + 2 * max(0, border_px), -1)
         dg.style(card, "demiarch-calendar")
         self.panel.add(card)
 
@@ -499,6 +502,8 @@ class CalendarPanel:
 
         self.win.add(self.panel)
         self.win.connect("destroy", self._on_destroy)
+        self.win.connect("delete-event", self._on_delete_event)
+        self._close_fading = False
         self.win.connect("key-press-event", self.on_key)
         self.win.connect("focus-out-event", self._on_focus_out)
         self._placer = None
@@ -600,7 +605,32 @@ class CalendarPanel:
             self.win.close()
         return False
 
+    def _on_delete_event(self, *_args):
+        """Fade out briefly, then destroy. Skip the fade if the card was never revealed."""
+        if getattr(self, "_close_fading", False):
+            return True
+        fade = getattr(self.dg, "popup_close_should_fade", None)
+        start = getattr(self.dg, "start_popup_close_animation", None)
+        if fade is None or start is None or not fade(self.win, self._placer):
+            return False
+        self._close_fading = True
+        self.win._popup_fading_out = True
+
+        def _finish():
+            self._close_fading = False
+            self.win._popup_fading_out = False
+            try:
+                self.win.destroy()
+            except Exception:
+                pass
+
+        start(self.win, _finish)
+        return True
+
     def _on_destroy(self, *_args):
+        anim = getattr(self.win, "_popup_opacity_anim", None)
+        if anim is not None:
+            anim.stop()
         if self._placer is not None:
             self._placer.stop()
         if self._backdrop is not None:
@@ -624,6 +654,10 @@ class CalendarPanel:
 
     def shutdown(self):
         """Stop placement and immediately unmap/destroy the window and backdrop."""
+        self._close_fading = False
+        anim = getattr(self.win, "_popup_opacity_anim", None) if self.win is not None else None
+        if anim is not None:
+            anim.stop()
         if self._placer is not None:
             self._placer.stop()
         if self._backdrop is not None:
@@ -677,9 +711,23 @@ def run_panel():
 
         def _on_shutdown():
             nonlocal cancelled
+            delayed = getattr(dg, "POPUP_SHUTDOWN_DEFERRED", None)
+            fade = getattr(dg, "popup_signal_fade", None)
+            if (panel is not None and delayed is not None and fade is not None
+                    and Gtk.main_level() > 0 and fade(panel.win, panel._placer)):
+                dg.arm_popup_signal_fallback()
+                try:
+                    if not getattr(panel, "_close_fading", False):
+                        # Gtk.Window.close() queues the request; start the fade synchronously.
+                        panel._on_delete_event()
+                    if getattr(panel, "_close_fading", False):
+                        return delayed
+                except Exception:
+                    pass
             cancelled = True
-            if panel is not None and panel._placer is not None:
-                panel._placer.stop()
+            if panel is not None:
+                # Cancel immediately: no fade, and the surface is gone before returning.
+                panel.shutdown()
 
         # SIGTERM exits promptly even when the main thread is blocked (#561).
         dg.install_shutdown_signals(on_shutdown=_on_shutdown)
