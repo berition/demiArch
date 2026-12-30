@@ -54,6 +54,7 @@ standalone=(
   test-desktop-context-menu-502
   test-tooltip-borders-493
   test-displays-popup-426
+  test-corner-popups-floating-536
   test-auto-hdr-602
   test-demiarch-bar-startup
   test-gtk-updater
