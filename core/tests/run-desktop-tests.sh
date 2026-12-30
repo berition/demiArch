@@ -2022,6 +2022,10 @@ check "sound: IEC958 is not the default output, stuck installs recover on update
   bash "$repo/tests/test-wireplumber-iec958.sh"
 check "sound: Bluetooth output with no saved volume starts at 50% on first connect (follow-up to #637, mocked)" \
   bash "$repo/tests/test-wireplumber-bt-connect-volume.sh"
+check "sound: Bluetooth first-connect script uses only the WirePlumber 0.5 API" \
+  python3 "$repo/tests/test-wireplumber-bt-connect-api.py"
+check "sound: Bluetooth first-connect script in a real headless WirePlumber session" \
+  python3 "$repo/tests/test-wireplumber-bt-connect-smoke.py"
 
 
 # Papirus-Dark icon theme (demiArch #89): the icons module installs papirus-icon-theme, both

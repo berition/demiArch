@@ -66,7 +66,11 @@ LUA
 
 loader_ok() {
   grep -q 'name = "demiarch-bt-connect-volume.lua", type = script/lua' "$loader" &&
-  grep -q 'hooks.demiarch.bt-first-connect-volume = required' "$loader" &&
+  grep -qxF '    provides = custom.demiarch-bt-connect-volume' "$loader" &&
+  grep -qxF '    wants = [ custom.demiarch-bt-connect-volume ]' "$loader" &&
+  grep -qxF '    custom.demiarch-bt-connect-volume = optional' "$loader" &&
+  grep -qxF '    custom.demiarch-bt-connect-volume.loader = required' "$loader" &&
+  ! grep -q 'requires' "$loader" &&
   ! grep -q 'enable-hw-volume' "$loader" "$script"
 }
 

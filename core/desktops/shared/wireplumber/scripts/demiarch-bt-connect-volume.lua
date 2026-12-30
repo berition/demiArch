@@ -84,150 +84,215 @@ end
 
 -- ── WirePlumber hooks (only when loaded by WirePlumber) ──
 if type (SimpleEventHook) ~= "nil" then
-  local cutils = require ("common-utils")
-  local log = Log.open_topic ("s-demiarch-bt-volume")
+  local registered = {}
 
-  local state = nil
-  -- active_since[device_name][route_name] = time the output route became active
-  local active_since = {}
-  -- was_active[device_name][route_name] = true while the route is active
-  local was_active = {}
-
-  local function now_seconds ()
-    return os.time ()
+  local function register (spec)
+    local hook = SimpleEventHook (spec)
+    hook:register ()
+    table.insert (registered, hook)
   end
 
-  local function stored_volumes (device_name, route_name)
-    -- Until the state is open, treat the route as saved so nothing is changed.
-    if not state then
-      return { 1.0 }
+  local loaded, load_err = pcall (function ()
+    local cutils = require ("common-utils")
+    local log = Log.open_topic ("s-demiarch-bt-volume")
+
+    -- WirePlumber 0.5 State objects are ready to use; read them like device/state-routes.lua.
+    local state = State ("default-routes")
+    local state_table = state:load ()
+    -- active[object.serial][route name] = time the output route became active
+    local active = {}
+    -- Route volumes seen in this session. The stock script writes them to disk after a delay.
+    local remembered = {}
+    assert (state_table ~= nil, "could not load default-routes state")
+
+    local function now_seconds ()
+      return os.time ()
     end
-    local value = state:load ()[M.route_key (device_name, route_name)]
-    if not value then
+
+    local function stored_at (key)
+      local value = state_table [key]
+      if value then
+        local ok, volumes = pcall (function ()
+          local json = Json.Raw (value)
+          if json and json:is_object () then
+            local props = json:parse ()
+            return props.channelVolumes
+          end
+          return nil
+        end)
+        -- A saved entry counts even when its volume cannot be read.
+        if not ok or M.max_volume (volumes) == nil then
+          return { 1.0 }
+        end
+        return volumes
+      end
+      return remembered [key]
+    end
+
+    local function stored_volumes (keys)
+      for _, key in ipairs (keys) do
+        local volumes = stored_at (key)
+        if volumes then
+          return volumes
+        end
+      end
       return nil
     end
-    local ok, parsed = pcall (function () return Json.Raw (value):parse () end)
-    -- A saved entry counts even when its volume cannot be read.
-    if not ok or type (parsed) ~= "table" or M.max_volume (parsed.channelVolumes) == nil then
-      return { 1.0 }
-    end
-    return parsed.channelVolumes
-  end
 
-  local function apply_safe_volume (device, route)
-    local target = M.linear_volume (M.volume_percent)
-    local channels = #route.channel_volumes
-    local list = { "Spa:Float" }
-    for i = 1, channels do
-      list[#list + 1] = target
+    local function apply_safe_volume (device, route)
+      local target = M.linear_volume (M.volume_percent)
+      local channel_volumes = {}
+      for _ = 1, #route.channel_volumes do
+        table.insert (channel_volumes, target)
+      end
+      table.insert (channel_volumes, 1, "Spa:Float")
+
+      -- Same Route param as device/apply-routes.lua; save = true makes the stock
+      -- device/store-or-restore-routes hook persist it, as with a volume change from the mixer.
+      local param = Pod.Object {
+        "Spa:Pod:Object:Param:Route", "Route",
+        index = route.index,
+        device = route.device,
+        props = Pod.Object {
+          "Spa:Pod:Object:Param:Props", "Route",
+          channelVolumes = Pod.Array (channel_volumes),
+        },
+        save = true,
+      }
+      device:set_param ("Route", param)
+      return target
     end
-    local volumes = Pod.Array (list)
-    local param = Pod.Object {
-      "Spa:Pod:Object:Param:Route", "Route",
-      index = route.index,
-      device = route.device,
-      props = Pod.Object {
-        "Spa:Pod:Object:Param:Props", "Route",
-        channelVolumes = volumes,
+
+    local function handle_device (device)
+      if not device then
+        return
+      end
+      local device_properties = device.properties
+      if not device_properties then
+        return
+      end
+      local device_name = device_properties ["device.name"]
+      if not M.is_bluetooth_card (device_name) then
+        return
+      end
+      local device_id = device_properties ["object.serial"]
+      if not device_id then
+        return
+      end
+      local set_path = device_properties ["api.bluez5.set"]
+      local asha_set = set_path and set_path:match ("^/asha/(%d+)$")
+      local now = now_seconds ()
+      local seen = {}
+      local pending = {}
+      local routes = active [device_id] or {}
+      active [device_id] = routes
+
+      -- Reload to see volumes the stock script has persisted since the previous event.
+      state_table = state:load ()
+
+      for p in device:iterate_params ("Route") do
+        local route = cutils.parseParam (p, "Route")
+        if route and route.direction == "Output" and route.name then
+          seen [route.name] = true
+          local newly_active = routes [route.name] == nil
+          if newly_active then
+            routes [route.name] = now
+          end
+          route.device_name = device_name
+          route.route_name = route.name
+          local rprops = route.props and route.props.properties or nil
+          route.channel_volumes = rprops and rprops.channelVolumes or nil
+
+          local key = M.route_key (device_name, route.name)
+          local keys = { key }
+          if asha_set then
+            local asha_key = "bluez_set.asha_" .. asha_set .. ":output:" .. route.name
+            table.insert (keys, 1, asha_key)
+            key = asha_key
+          end
+
+          local action, why = M.decide (route, stored_volumes (keys),
+              routes [route.name], now)
+          if action == "set" then
+            table.insert (pending, { route = route, key = key })
+            log:info (device, string.format ("%s: %s, setting %d%%", route.name, why,
+                M.volume_percent))
+          elseif not newly_active and route.available ~= "no" and route.save and
+              rprops and M.max_volume (rprops.channelVolumes) ~= nil then
+            -- The stock hook saves these properties after a delay; remember them until then.
+            remembered [key] = rprops.channelVolumes
+          end
+        end
+      end
+
+      -- Forget routes that are no longer active, so the next connect opens a new window.
+      for name in pairs (routes) do
+        if not seen [name] then
+          routes [name] = nil
+        end
+      end
+
+      for _, item in ipairs (pending) do
+        local target = apply_safe_volume (device, item.route)
+        local volumes = {}
+        for _ = 1, #item.route.channel_volumes do
+          table.insert (volumes, target)
+        end
+        remembered [item.key] = volumes
+      end
+    end
+
+    local function guarded (name, fn)
+      return function (event)
+        local ok, err = pcall (fn, event)
+        if not ok then
+          log:warning ("Bluetooth first-connect volume " .. name .. " failed: " ..
+              tostring (err))
+        end
+      end
+    end
+
+    register {
+      name = "demiarch/bt-first-connect-volume",
+      after = { "device/store-or-restore-routes" },
+      interests = {
+        EventInterest {
+          Constraint { "event.type", "=", "device-params-changed" },
+          Constraint { "event.subject.param-id", "=", "Route" },
+          Constraint { "device.name", "#", "bluez_card.*" },
+        },
       },
-      save = true,
+      execute = guarded ("check", function (event)
+        handle_device (event:get_subject ())
+      end),
     }
-    device:set_param ("Route", param)
-  end
 
-  local function handle_device (device)
-    local device_name = device.properties["device.name"]
-    if not M.is_bluetooth_card (device_name) then
-      return
-    end
-    local now = now_seconds ()
-    local seen = {}
-    local pending = {}
-
-    for p in device:iterate_params ("Route") do
-      local route = cutils.parseParam (p, "Route")
-      if route and route.direction == "Output" and route.name then
-        seen[route.name] = true
-        local since = active_since[device_name] or {}
-        active_since[device_name] = since
-        local active = was_active[device_name] or {}
-        was_active[device_name] = active
-        if not active[route.name] then
-          active[route.name] = true
-          since[route.name] = now
-        end
-        route.device_name = device_name
-        route.route_name = route.name
-        local rprops = route.props and route.props.properties or nil
-        route.channel_volumes = rprops and rprops.channelVolumes or nil
-        local action, why = M.decide (route, stored_volumes (device_name, route.name),
-            since[route.name], now)
-        if action == "set" then
-          table.insert (pending, route)
-          log:info (device, string.format ("%s: %s, setting %d%%", route.name, why,
-              M.volume_percent))
-        end
-      end
-    end
-
-    -- Forget routes that are no longer active, so the next connect opens a new window.
-    if was_active[device_name] then
-      for name in pairs (was_active[device_name]) do
-        if not seen[name] then
-          was_active[device_name][name] = nil
-          active_since[device_name][name] = nil
-        end
-      end
-    end
-
-    for _, route in ipairs (pending) do
-      apply_safe_volume (device, route)
-    end
-  end
-
-  SimpleEventHook {
-    name = "demiarch/bt-first-connect-volume",
-    after = { "device/store-or-restore-routes" },
-    interests = {
-      EventInterest {
-        Constraint { "event.type", "=", "device-params-changed" },
-        Constraint { "event.subject.param-id", "=", "Route" },
-        Constraint { "device.name", "#", "bluez_card.*" },
+    register {
+      name = "demiarch/bt-first-connect-volume-removed",
+      interests = {
+        EventInterest {
+          Constraint { "event.type", "=", "device-removed" },
+        },
       },
-    },
-    execute = function (event)
-      local device = event:get_subject ()
-      local ok, err = pcall (handle_device, device)
-      if not ok then
-        log:warning ("Bluetooth first-connect volume check failed: " .. tostring (err))
-      end
-    end,
-  }:register ()
+      execute = guarded ("cleanup", function (event)
+        -- As in lib/device-info-cache.lua: the removed device may already be destroyed.
+        local props = event:get_properties ()
+        local device_id = props ["object.serial"]
+        if device_id then
+          active [device_id] = nil
+        end
+      end),
+    }
 
-  SimpleEventHook {
-    name = "demiarch/bt-first-connect-volume-removed",
-    interests = {
-      EventInterest {
-        Constraint { "event.type", "=", "device-removed" },
-      },
-    },
-    execute = function (event)
-      local device = event:get_subject ()
-      local device_name = device.properties["device.name"]
-      if device_name then
-        active_since[device_name] = nil
-        was_active[device_name] = nil
-      end
-    end,
-  }:register ()
-
-  state = State ("default-routes")
-  state:activate (Features.ALL, function (_, e)
-    if e then
-      log:warning ("failed to open default-routes state: " .. tostring (e))
-      state = nil
-    end
+    log:notice ("registered demiarch/bt-first-connect-volume")
   end)
+
+  if not loaded then
+    for _, hook in ipairs (registered) do
+      pcall (function () hook:remove () end)
+    end
+    Log.warning ("Bluetooth first-connect volume disabled: " .. tostring (load_err))
+  end
 end
 
 return M
