@@ -111,6 +111,7 @@ standalone=(
   test-bar-tooltip-stuck-592
   test-bluetooth-pair-618
   test-displays-width-609
+  test-displays-placement-609
   test-gtk-scroll-preserve-549
   test-gtk-sigterm-shutdown-561
   test-magic-lamp-315

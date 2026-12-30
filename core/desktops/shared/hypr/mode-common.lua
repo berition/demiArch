@@ -407,9 +407,10 @@ if mode == "floating" then
   -- Xwayland apps such as Steam are untitled, so they stay where they opened.
   hl.window_rule({ name = "floating-float", match = { class = ".*" }, float = true })
   hl.window_rule({ name = "floating-center", match = { class = ".*", title = "^(.+)$" }, center = true })
+  -- demiArch's own floating windows set their size before mapping; centre that size.
   hl.window_rule({
     name = "floating-size",
-    match = { class = ".*", modal = false, xwayland = false },
+    match = { class = "negative:^(org.demiarch.float|demiarch-float)$", modal = false, xwayland = false },
     size = { "monitor_w*0.62", "monitor_h*0.68" },
     persistent_size = true,
   })
