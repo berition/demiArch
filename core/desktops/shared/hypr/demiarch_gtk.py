@@ -1115,8 +1115,8 @@ class _PanelBackdrop:
         self.windows = []
 
 
-PANEL_CORNER_GAP = 8
-PANEL_LIST_MAX_HEIGHT = 720  # logical px cap for list-style corner popups  # px between a floating corner popup and the monitor edges (#536)
+PANEL_CORNER_GAP = 8  # px between a floating corner popup and the monitor edges (#536)
+PANEL_LIST_MAX_HEIGHT = 720  # logical px cap for list-style corner popups
 PANEL_DRAG_THRESHOLD = 12  # px drift from last placed spot counts as a user drag
 PANEL_OWN_MOVE_SEC = 0.45  # after our move, a shifted position is still ours
 PANEL_DEFAULT_BORDER = 3
