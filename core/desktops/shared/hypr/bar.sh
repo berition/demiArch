@@ -347,6 +347,11 @@ case ${1:-toggle} in
   settings)
     shift
     if command -v python3 >/dev/null && [[ -f $script_dir/bar-settings.py ]]; then
+      if (( $# == 0 )) && [[ -f $script_dir/settings-window.py ]]; then
+        # Open this panel as a page of the combined Settings window (#661).
+        unset DEMIARCH_ROFI_ANCHOR
+        exec python3 "$script_dir/settings-window.py" bar
+      fi
       exec python3 "$script_dir/bar-settings.py" "$@"
     fi
     echo "bar.sh: python3 or bar-settings.py is missing, so the Bar settings window cannot open" >&2

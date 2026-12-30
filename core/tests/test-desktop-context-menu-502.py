@@ -79,13 +79,13 @@ class Entries(unittest.TestCase):
         self.assertEqual([e["label"] for e in dcm.menu_entries()],
                          ["Wallpaper", "Displays", "Settings", "Advanced"])
 
-    def test_launch_paths_match_settings_hub(self):
+    def test_launch_paths_open_settings_window(self):
         entries = {e["label"]: e["command"] for e in dcm.menu_entries()}
         settings = os.path.join(HYPR, "settings.sh")
-        self.assertEqual(entries["Wallpaper"], ["bash", settings, "launch", "wallpaper-manager"])
-        self.assertEqual(entries["Displays"], ["bash", settings, "launch", "display-settings"])
-        self.assertEqual(entries["Settings"], ["bash", settings])
-        self.assertEqual(entries["Advanced"], ["bash", settings, "launch", "hyprland"])
+        self.assertEqual(entries["Wallpaper"], ["bash", settings, "window", "wallpaper-manager"])
+        self.assertEqual(entries["Displays"], ["bash", settings, "window", "display-settings"])
+        self.assertEqual(entries["Settings"], ["bash", settings, "window"])
+        self.assertEqual(entries["Advanced"], ["bash", settings, "window", "hyprland"])
 
     def test_registry_ids_exist_and_names_match(self):
         registry = os.path.join(CORE, "desktops", "shared", "settings-apps")
@@ -108,7 +108,7 @@ class Entries(unittest.TestCase):
 
         self.assertTrue(dcm.launch_entry(dcm.menu_entries()[0], popen=fake_popen))
         cmd, kw = calls[0]
-        self.assertEqual(cmd[-2:], ["launch", "wallpaper-manager"])
+        self.assertEqual(cmd[-2:], ["window", "wallpaper-manager"])
         self.assertIs(kw["shell"], False)
         self.assertIs(kw["start_new_session"], True)
 

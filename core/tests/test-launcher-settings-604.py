@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-# The app launcher leaves out the settings the Settings Hub lists; Super+Ctrl+Space opens
-# the hub in both desktop modes (demiArch #604). No Hyprland, no windows.
+# The app launcher shows one Settings entry and leaves out the individual settings pages;
+# Super+Ctrl+Space opens Settings in both desktop modes (demiArch #604, #661). No Hyprland, no windows.
 import importlib.util
 import os
 import shutil
@@ -21,6 +21,7 @@ mod = importlib.util.module_from_spec(spec)
 sys.modules["app_launcher_604"] = mod
 spec.loader.exec_module(mod)
 DEFAULT_REGISTRY = mod.SETTINGS_REGISTRY
+SETTINGS_ID = "demiarch-launcher-settings.desktop"
 
 
 def desktop(name, extra=""):
@@ -76,13 +77,34 @@ class LauncherSettingsTest(unittest.TestCase):
     def test_hides_every_hub_entry_and_keeps_other_apps(self):
         hub = self.hub()
         self.assertTrue(hub)
-        self.assertEqual(self.visible(), {"browser.desktop", "demiarch-custom.desktop"})
+        self.assertEqual(self.visible(), {"browser.desktop", "demiarch-custom.desktop", SETTINGS_ID})
         self.assertEqual(
             {os.path.basename(p) for p in mod.settings_hub_files()}, hub
         )
         apps = mod.discover_apps([self.apps], env={})
         self.assertEqual(mod.rank_apps(apps, "microphone"), [])
         self.assertTrue(os.path.islink(os.path.join(self.apps, "demiarch-sound.desktop")))
+
+    def test_exactly_one_settings_entry_opens_the_settings_window(self):
+        apps = mod.discover_apps([self.apps], env={})
+        entries = [a for a in apps if a.name == "Settings" or "settings.sh" in a.exec_raw]
+        self.assertEqual(len(entries), 1, entries)
+        entry = entries[0]
+        self.assertEqual(entry.desktop_id, SETTINGS_ID)
+        expected = ["bash", os.path.join(os.path.realpath(HYPR), "settings.sh"), "window"]
+        self.assertEqual(mod.expand_exec_command(entry), expected)
+        calls = []
+        self.assertTrue(mod.launch_app(entry, popen_fn=lambda argv, **kw: calls.append(argv)))
+        self.assertEqual(calls, [expected])
+        self.assertEqual(
+            [a.desktop_id for a in mod.rank_apps(apps, "settings") if a.name == "Settings"],
+            [SETTINGS_ID],
+        )
+        # Typing a page name or a page's keyword never lists that page.
+        for query in ("microphone", "Wallpaper Manager", "Login Screen", "Screensaver", "Keys / Cheatsheet"):
+            with self.subTest(query=query):
+                found = {a.desktop_id for a in mod.rank_apps(apps, query)}
+                self.assertFalse(found & self.hub(), (query, found))
 
     def test_follows_registry_changes(self):
         before = mod.apps_dir_signature([self.apps])
@@ -111,7 +133,7 @@ class LauncherSettingsTest(unittest.TestCase):
             os.symlink(os.path.join(self.registry, name), os.path.join(self.apps, name))
         self.assertEqual(
             self.visible(),
-            {"browser.desktop", "demiarch-custom.desktop"} | set(extra),
+            {"browser.desktop", "demiarch-custom.desktop", SETTINGS_ID} | set(extra),
         )
         self.assertTrue(set(extra).isdisjoint(self.hub()))
 
@@ -189,7 +211,7 @@ class SettingsShortcutTest(unittest.TestCase):
                 combo = frozenset({"SUPER", "CONTROL", "SPACE"})
                 self.assertEqual(
                     [action for key, action in normalized if key == combo],
-                    [os.path.join(cfg, "settings.sh")],
+                    [os.path.join(cfg, "settings.sh") + " window"],
                 )
                 self.assertEqual(
                     [action for key, action in normalized if key == frozenset({"SUPER", "SPACE"})],
@@ -200,7 +222,7 @@ class SettingsShortcutTest(unittest.TestCase):
         for mode in ("floating", "tiling"):
             with open(os.path.join(DESKTOPS, mode, "cheatsheet.txt"), encoding="utf-8") as fh:
                 text = fh.read()
-            self.assertRegex(text, r"(?m)^\s*Super \+ Ctrl \+ Space\s+open the Settings Hub\s*$")
+            self.assertRegex(text, r"(?m)^\s*Super \+ Ctrl \+ Space\s+open Settings\s*$")
 
 
 if __name__ == "__main__":

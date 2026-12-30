@@ -8,7 +8,7 @@ local hypr = home .. "/.config/hypr/"
 
 -- Apps (the default keys, mapped to the apps demiArch installs)
 hl.bind("SUPER + SPACE", hl.dsp.exec_cmd(hypr .. "launcher.sh"))
-hl.bind("SUPER + CTRL + SPACE", hl.dsp.exec_cmd(hypr .. "settings.sh"))
+hl.bind("SUPER + CTRL + SPACE", hl.dsp.exec_cmd(hypr .. "settings.sh window"))
 -- Optional local AI assistant (#610): bound only when it is turned on.
 do
   local config = os.getenv("XDG_CONFIG_HOME")

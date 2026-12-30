@@ -37,6 +37,11 @@ in_hyprland() { [[ -n ${HYPRLAND_INSTANCE_SIGNATURE:-} ]] && command -v hyprctl 
 
 settings_window() {
   if command -v python3 >/dev/null && [[ -f $here/keyboard-settings.py ]]; then
+    if (( $# == 0 )) && [[ -f $here/settings-window.py ]]; then
+      # Open this panel as a page of the combined Settings window (#661).
+      unset DEMIARCH_ROFI_ANCHOR
+      exec python3 "$here/settings-window.py" keyboard
+    fi
     exec python3 "$here/keyboard-settings.py" "$@"
   fi
   die "python3 or keyboard-settings.py is missing, so the Keyboard settings window cannot open"

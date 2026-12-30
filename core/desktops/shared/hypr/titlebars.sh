@@ -4,7 +4,8 @@
 # gtk-layer-shell menu (demiarch_menu.py) listing the four choices with the current one marked.
 #
 #   titlebars.sh [--anchor CORNER]
-#                         the menu, centred, or in CORNER with --anchor / --corner (#167)
+#                         the Title bars setting on the Windows page of Settings
+#                         (--anchor / --corner are accepted and ignored)
 #   titlebars.sh current  print the saved choice (floating when none is saved)
 #   titlebars.sh set MODE save MODE (both, tiling, floating, or never) and reload Hyprland
 #   titlebars.sh --dry-run [--json]
@@ -107,6 +108,11 @@ case ${1:-menu} in
   -h|--help) sed -n '2,/^set /{ /^#/s/^# \{0,1\}//p }' "$0"; exit 0 ;;
   *) echo "titlebars.sh: unknown option $1 (menu, current, set MODE, status, last)" >&2; exit 1 ;;
 esac
+
+if (( ! dry_run )) && command -v python3 >/dev/null && [[ -f $here/settings-window.py ]]; then
+  unset DEMIARCH_ROFI_ANCHOR
+  exec python3 "$here/settings-window.py" windows --setting windows/title-bars
+fi
 
 now=$(current)
 declare -a names=(floating tiling both never) rows=()

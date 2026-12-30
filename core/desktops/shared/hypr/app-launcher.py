@@ -578,11 +578,19 @@ def discover_apps(app_dirs=None, env=None, which_fn=None):
                 if app is not None:
                     apps.append(app)
 
-    # Settings apps live in the Settings Hub. Match the files themselves so unrelated
+    # Settings pages live in the Settings window. Match the files themselves so unrelated
     # apps with similar names stay visible, and keep the registry links for other tools.
     in_hub = settings_hub_files()
     if in_hub:
         apps = [app for app in apps if os.path.realpath(app.file_path) not in in_hub]
+        # One Settings entry; individual pages are found with the search in that window.
+        settings_script = os.path.join(os.path.dirname(os.path.realpath(__file__)), "settings.sh")
+        apps.append(DesktopApp(
+            desktop_id="demiarch-launcher-settings.desktop",
+            name="Settings",
+            exec_raw=shlex.join(["bash", settings_script, "window"]),
+            icon="preferences-system",
+        ))
 
     apps.sort(key=lambda a: (a.name.casefold(), a.desktop_id.casefold()))
     return apps

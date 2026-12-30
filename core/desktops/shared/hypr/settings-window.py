@@ -4,8 +4,7 @@
 One centered GTK3 window with a sidebar of five categories and their pages, in a fixed
 order. Notifications, Bar, Keyboard, Cursor, Windows, Wallpaper, Screensaver, Login Screen,
 Startup, Date & Time, Sound, Network, Bluetooth and Apps are embedded through
-demiarch_gtk.EmbeddedSettingsPage; every other page shows a placeholder that opens the
-existing panel with "settings.sh launch ID". Sound, Network and Bluetooth keep their own
+demiarch_gtk.EmbeddedSettingsPage; Shortcuts also opens the cheatsheet. Sound, Network and Bluetooth keep their own
 windows and corner popups.
 Pages are built the first time they are shown and kept afterwards.
 
@@ -13,8 +12,8 @@ Pages are built the first time they are shown and kept afterwards.
   settings-window.py [ID] --setting KEY   open the window on one setting and highlight it
   settings-window.py --pages     print CATEGORY, PAGE, TITLE and the settings app IDs (tests)
 
-The Settings Hub, Super+Ctrl+Space and "settings.sh launch ID" keep their current behavior
-until the last part; "settings.sh window [ID]" opens this window for testing.
+The bar's dA button, Super+Ctrl+Space, the launcher's Settings entry, "settings.sh" and
+"settings.sh launch ID" open this window.
 """
 import fcntl
 import importlib.machinery

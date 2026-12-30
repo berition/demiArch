@@ -915,6 +915,11 @@ last_action() {
 
 settings_window() {
   if command -v python3 >/dev/null && [[ -f $here/startup-settings.py ]]; then
+    if [[ -f $here/settings-window.py ]]; then
+      # Open this panel as a page of the combined Settings window (#661).
+      unset DEMIARCH_ROFI_ANCHOR
+      exec python3 "$here/settings-window.py" startup
+    fi
     exec python3 "$here/startup-settings.py"
   fi
   die "python3 or startup-settings.py is missing, so the Startup settings window cannot open"

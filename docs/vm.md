@@ -131,10 +131,10 @@ hyprctl eval 'hl.config({ decoration = { blur = { enabled = false }, shadow = { 
 
 This lasts until Hyprland reloads its config or you log in again.
 
-To keep them off, use **Advanced** in the `dA` Settings Hub, which lists
-every Hyprland setting, including `decoration:blur:enabled`,
+To keep them off, open **Settings** (the `dA` button or
+`Super+Ctrl+Space`), and search for `decoration:blur:enabled`,
 `decoration:shadow:enabled`, and `animations:enabled`. The same changes can
-be made with `~/.config/hypr/hyprland-settings.sh set KEY VALUE`. Advanced
+be made with `~/.config/hypr/hyprland-settings.sh set KEY VALUE`. Settings
 saves the choices in `~/.config/demiarch/hyprland-settings.json` and writes
 `~/.config/demiarch/hyprland-settings.lua`. `~/.config/hypr/user-settings.lua`
 loads that file after the managed Hyprland layers, so these choices win over
@@ -154,7 +154,7 @@ minimize and restore without the funnel. See
 ### Display resolution and scaling
 
 The VM window size decides the guest's resolution. Change resolution,
-refresh rate, and scaling in **Displays** (from the `dA` Settings Hub, also
+refresh rate, and scaling in **Displays** (in **Settings**, also
 opened with `Super+Ctrl+Space`), or with `~/.config/hypr/display.sh`. Choices are saved in
 `~/.config/hypr/display.lua`, which updates leave alone. See
 [Displays](displays.md).
@@ -172,7 +172,7 @@ need those tools; install them with `demiarch install` if you want them.
 **Works well in a VM**
 
 - Installing from the netinstall ISO or the official Arch ISO, in UEFI mode.
-- Logging in and using the desktop, the `dA` Settings Hub, settings apps,
+- Logging in and using the desktop, **Settings**, settings apps,
   the terminal, file manager, and browser.
 - Updates, snapshots, and the `demiarch` tools.
 

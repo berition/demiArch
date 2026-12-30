@@ -92,6 +92,12 @@ MOCK
 chmod +x "$desk/hypr/display.sh" "$desk/hypr/windows.sh" "$desk/hypr/notifications.sh" "$desk/hypr/hyprland-settings.sh" "$desk/hypr/wallpaper-manager.sh" "$desk/hypr/network-manager.sh" \
   "$desk/hypr/sound.sh" "$desk/hypr/bluetooth.sh"
 
+cat > "$desk/hypr/settings-window.py" <<'MOCK'
+import os, sys
+with open(os.environ["MOCK"] + "/log", "a") as fh:
+    fh.write("settings-window.py " + " ".join(sys.argv[1:]) + chr(10))
+MOCK
+
 export MOCK=$work/mock HOME=$work/home XDG_CONFIG_HOME=$work/home/.config XDG_RUNTIME_DIR=$work/run
 export PATH=$work/bin:$PATH DEMIARCH_MENU_BIN="$work/bin/rofi"
 
@@ -134,7 +140,7 @@ check "registry: every entry has GenericName=Settings, and neither Keywords= nor
 
 reset_state
 bash "$settings" launch display-settings
-check "registry: launch display-settings starts display.sh" 'grep -qx "display.sh " "$MOCK/log"'
+check "registry: launch display-settings opens the Settings window" 'grep -qx "settings-window.py display-settings" "$MOCK/log"'
 reset_state
 bash "$settings" launch keys
 check "registry: launch keys opens the cheatsheet of the installed mode (through the ~/.config/hypr link)" \
@@ -173,59 +179,47 @@ check "registry: a new entry appears in list without an order, after the ordered
   '[[ $(bash "$settings" list | cut -f1 | tr "\n" " ") == "keys display-settings hyprland windows bar notifications keyboard cursor wallpaper-manager network-manager sound apps bluetooth startup screensaver update ly-settings sample-tool " ]]'
 reset_state
 bash "$settings" launch wallpaper-manager
-check "registry: launch wallpaper-manager starts wallpaper-manager.sh" 'grep -qx "wallpaper-manager.sh " "$MOCK/log"'
+check "registry: launch wallpaper-manager opens the Settings window" 'grep -qx "settings-window.py wallpaper-manager" "$MOCK/log"'
 reset_state
 bash "$settings" launch network-manager
-check "registry: launch network-manager starts network-manager.sh" 'grep -qx "network-manager.sh " "$MOCK/log"'
+check "registry: launch network-manager opens the Settings window" 'grep -qx "settings-window.py network-manager" "$MOCK/log"'
 reset_state
 bash "$settings" launch sound
-check "registry: launch sound starts sound.sh without a corner anchor" 'grep -qx "sound.sh " "$MOCK/log"'
+check "registry: launch sound opens the Settings window" 'grep -qx "settings-window.py sound" "$MOCK/log"'
 reset_state
 bash "$settings" launch bluetooth
-check "registry: launch bluetooth starts bluetooth.sh without a corner anchor" 'grep -qx "bluetooth.sh " "$MOCK/log"'
+check "registry: launch bluetooth opens the Settings window" 'grep -qx "settings-window.py bluetooth" "$MOCK/log"'
 reset_state
 bash "$settings" launch sample-tool
 check "registry: a new entry's action runs the script next to settings.sh, with its arguments" \
   'grep -qx "sample-tool.sh --open" "$MOCK/log"'
 
-# ──────────────────────────────────────────────────────────────────── Settings Hub ──
-reset_state; answers display-settings
-bash "$settings"
-check "hub: native menu gets a searchable menu (--menu-id settings, --title Settings, --search)" \
-  'grep -q -- "--menu-id settings --title Settings --anchor center --width 420 --search" "$MOCK/rofi-args" && grep -q "Search settings" "$MOCK/rofi-args"'
-check "hub: the rows are the registry entries in order, with id, name, description, icon and searchable keywords" \
-  '[[ $(wc -l < "$MOCK/rofi-rows") == 18 ]] && grep -q $'"'"'^keys\tKeys / Cheatsheet\t'"'"' "$MOCK/rofi-rows" && grep -q $'"'"'^sample-tool\tSample Tool\tExample future settings app\tpreferences-other\tsample future tool '"'"' "$MOCK/rofi-rows"'
-check "hub: choosing display-settings starts Displays" 'grep -qx "display.sh " "$MOCK/log"'
-reset_state; answers keys
-bash "$settings"
-check "hub: choosing keys opens the cheatsheet" 'grep -q "^ghostty .*cheatsheet.txt" "$MOCK/log"'
-reset_state; answers windows
-bash "$settings"
-check "hub: choosing windows starts Windows" 'grep -qx "windows.sh " "$MOCK/log"'
-reset_state; answers notifications
-bash "$settings"
-check "hub: choosing notifications starts Notifications" 'grep -qx "notifications.sh " "$MOCK/log"'
-reset_state; answers wallpaper-manager
-bash "$settings"
-check "hub: choosing wallpaper-manager starts Wallpaper Manager" 'grep -qx "wallpaper-manager.sh " "$MOCK/log"'
-reset_state; answers network-manager
-bash "$settings"
-check "hub: choosing network-manager starts Network Manager" 'grep -qx "network-manager.sh " "$MOCK/log"'
-reset_state; answers sound
-bash "$settings"
-check "hub: choosing sound starts Sound" 'grep -qx "sound.sh " "$MOCK/log"'
-reset_state; answers bluetooth
-bash "$settings"
-check "hub: choosing bluetooth starts Bluetooth" 'grep -qx "bluetooth.sh " "$MOCK/log"'
-reset_state; answers sample-tool
-bash "$settings"
-check "hub: choosing the new entry starts it" 'grep -qx "sample-tool.sh --open" "$MOCK/log"'
+# ──────────────────────────────────────────────────────────────────── Settings window ──
+for entry in default hub window anchored corner; do
+  reset_state
+  case $entry in
+    default) bash "$settings" ;;
+    anchored) bash "$settings" --anchor northwest ;;
+    corner) bash "$settings" --corner top-left ;;
+    *) bash "$settings" "$entry" ;;
+  esac
+  check "default: $entry entry opens the Settings window"     '[[ $(cat "$MOCK/log") == "settings-window.py " && ! -s $MOCK/rofi-args ]]'
+done
 reset_state
-bash "$settings"
-check "hub: Escape (no choice) starts nothing" '! grep -qv "^pkill " "$MOCK/log"'
-reset_state; answers ""
-bash "$settings"
-check "hub: an empty answer starts nothing" '! grep -qv "^pkill " "$MOCK/log"'
+bash "$settings" --dry-run >/dev/null
+check "dry run: lists the registry entries without opening a window"   '[[ ! -s $MOCK/log && $(wc -l < "$MOCK/rofi-rows") == 18 ]] && grep -q Sample "$MOCK/rofi-rows"'
+reset_state
+bash "$settings" launch windows --setting windows/title-bars
+check "launch: --setting is forwarded to the Settings window"   'grep -qx "settings-window.py windows --setting windows/title-bars" "$MOCK/log"'
+cat > "$desk/hypr/updater.sh" <<'MOCK'
+#!/usr/bin/env bash
+printf 'updater.sh %s
+' "$*" >> "$MOCK/log"
+MOCK
+chmod +x "$desk/hypr/updater.sh"
+reset_state
+bash "$settings" launch update
+check "launch update still opens the existing updater" 'grep -qx "updater.sh " "$MOCK/log"'
 rm -f "$desk/settings-apps/demiarch-sample-tool.desktop" "$desk/settings-apps/demiarch-hidden.desktop"
 
 # ─────────────────────────────────────────────── Update channel (demiArch #42) ──
@@ -364,8 +358,8 @@ check "launcher: an existing file of the person's own is backed up before the li
 
 check "launcher: the main launcher is the native GTK3 app-launcher.py, which reads ~/.local/share/applications" \
   'grep -q "app-launcher.py" "$shared/hypr/launcher.sh" && grep -q "xdg_application_dirs" "$shared/hypr/app-launcher.py"'
-check "hub: the dA button still opens settings.sh" \
-  'grep -qF "[os.path.join(config_home(), \"hypr\", \"settings.sh\"), \"--anchor\", \"northwest\"]" "$shared/hypr/demiarch-bar.py"'
+check "bar: the dA button opens settings.sh window" \
+  'grep -qF "[os.path.join(config_home(), \"hypr\", \"settings.sh\"), \"window\"]" "$shared/hypr/demiarch-bar.py"'
 
 printf '\n%d passed, %d failed\n' "$passed" "$failed"
 (( failed == 0 ))

@@ -1,27 +1,30 @@
 #!/usr/bin/env bash
-# The dA Settings Hub (the dA button in the top-left panel; demiArch #34). A native GTK3 +
-# gtk-layer-shell menu (demiarch_menu.py): a click outside or Esc closes it, and typing
-# filters the list by name, description and keywords.
+# Settings (the dA button in the top-left panel; demiArch #34, #661). One centered window
+# with a sidebar of categories; typing in its search field finds settings across all pages.
 #
-#   settings.sh                    the Settings Hub, centred
+#   settings.sh                    the Settings window (same as "settings.sh window")
 #   settings.sh window [ID] [--setting KEY]
-#                                  the combined Settings window (#661), optionally on the page for ID
+#                                  the Settings window, optionally on the page for ID
 #                                  or on one setting
 #   settings.sh list               the registered settings apps, one per line:
 #                                  ID<TAB>NAME<TAB>COMMENT<TAB>ICON<TAB>KEYWORDS
-#   settings.sh launch ID          start one registered settings app (its X-demiArch-Action)
-#   settings.sh --anchor northwest the Settings Hub flush in that screen corner (the bar's dA button)
-#   settings.sh --corner top-left  alias for --anchor northwest
-#   settings.sh --dry-run [--json] validate menu spec and placement without opening a window
+#   settings.sh launch ID [--setting KEY]
+#                                  open the page for a registered settings app.
+#                                  "launch update" opens the updater, "launch keys" the cheatsheet
+#   settings.sh hub                same as "settings.sh window"
+#   settings.sh --anchor CORNER    same as "settings.sh window" (older command; CORNER is ignored)
+#   settings.sh --corner CORNER    alias for --anchor
+#   settings.sh --dry-run [--json] show the list of registered settings apps without opening a window
 #   settings.sh status [--json]    show active menu state and last action
 #   settings.sh last [--json]      show the last recorded menu action
 #
 # The registry is the folder settings-apps/ next to this script's folder in the toolbox
 # (core/desktops/shared/settings-apps/): one freedesktop .desktop file per settings app,
 # demiarch-ID.desktop. The same files are linked into ~/.local/share/applications by
-# "demiarch converge" (demiArch #33). The main app launcher leaves out every entry the
-# Settings Hub lists, so these settings are opened from the hub (Super+Ctrl+Space).
-# Their Exec line calls "settings.sh launch ID", so both places start an app the same way.
+# "demiarch converge" (demiArch #33). The main app launcher leaves out every entry this
+# registry lists and shows one Settings entry instead. These settings are opened from the
+# Settings window (Super+Ctrl+Space).
+# Their Exec line calls "settings.sh launch ID", which opens the matching page.
 #
 # X-demiArch-Action is what the app runs: "keys" shows the cheatsheet, anything else is a
 # command whose first word is looked for next to this script (display.sh). X-demiArch-Order
@@ -102,14 +105,39 @@ list_apps() {
   done
 }
 
-# launch_app ID: start the settings app ID.
+# open_settings_window [ARGS...]: open the combined Settings window, centred.
+open_settings_window() {
+  window_py=$here/settings-window.py
+  if command -v python3 >/dev/null && [[ -f $window_py ]]; then
+    unset DEMIARCH_ROFI_ANCHOR
+    exec python3 "$window_py" "$@"
+  fi
+  echo "settings.sh: python3 or settings-window.py is missing, so the Settings window cannot open" >&2
+  notify "The Settings window cannot open" critical
+  exit 1
+}
+
+# launch_app ID [--setting KEY]: open the settings app ID.
 launch_app() {
-  local id=$1 file action
+  local id=${1:-} file action
   [[ $id =~ ^[a-z0-9][a-z0-9-]*$ ]] || { echo "settings.sh: not a settings app id: $id" >&2; return 1; }
   file=$(registry_file "$id")
   [[ -f $file ]] || { echo "settings.sh: there is no settings app called $id" >&2; notify "There is no settings app called $id" critical; return 1; }
   parse_desktop_entry "$file"
   action=$_de_action
+
+  # Registered panels open on their page of the combined Settings window (#661).
+  # The updater and the cheatsheet keep their own windows; custom registry entries run
+  # their own action below.
+  if [[ -n $action ]]; then
+    case $id in
+      apps|bar|bluetooth|cursor|display-settings|hyprland|keyboard|ly-settings|network-manager|notifications|screensaver|sound|startup|wallpaper-manager|windows)
+        shift
+        open_settings_window "$id" "$@"
+        ;;
+    esac
+  fi
+
   case $action in
     keys) local sheet=$invoked/cheatsheet.txt
           [[ -f $sheet ]] || sheet=${XDG_CONFIG_HOME:-$HOME/.config}/hypr/cheatsheet.txt
@@ -149,10 +177,8 @@ set -- "${rest[@]}"
 case ${1:-hub} in
   list)   list_apps; exit ;;
   launch)
-    if [[ $menu_anchor == center && -n ${DEMIARCH_ROFI_ANCHOR:-} ]]; then
-      menu_anchor=$DEMIARCH_ROFI_ANCHOR
-    fi
-    launch_app "${2:-}"; exit ;;
+    shift
+    launch_app "$@"; exit ;;
   status)
     extra=()
     (( as_json )) && extra+=(--json)
@@ -162,22 +188,12 @@ case ${1:-hub} in
     (( as_json )) && extra+=(--json)
     run_menu last "${extra[@]}"; exit $? ;;
   window)
-    # The combined Settings window (#661), for testing until it replaces the hub.
-    window_py=$here/settings-window.py
-    if command -v python3 >/dev/null && [[ -f $window_py ]]; then
-      if (( $# > 2 )) || [[ ${2:-} == --setting || ${2:-} == --setting=* ]]; then
-        shift
-        exec python3 "$window_py" "$@"
-      fi
-      if [[ -n ${2:-} ]]; then
-        exec python3 "$window_py" "$2"
-      fi
-      exec python3 "$window_py"
-    fi
-    echo "settings.sh: python3 or settings-window.py is missing, so the Settings window cannot open" >&2
-    notify "The Settings window cannot open" critical
-    exit 1 ;;
-  hub)    ;;
+    shift
+    open_settings_window "$@" ;;
+  hub)
+    if (( ! dry_run )); then
+      open_settings_window
+    fi ;;
   -h|--help) sed -n '2,/^set /{ /^#/s/^# \{0,1\}//p }' "$0"; exit 0 ;;
   *) echo "settings.sh: unknown option $1 (hub, list, launch ID, window [ID], status, last)" >&2; exit 1 ;;
 esac

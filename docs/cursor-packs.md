@@ -31,7 +31,7 @@ looping animated cursors. The technical details are in
 
 ### Use a cursor pack you downloaded
 
-1. Open the **Settings Hub** with the `dA` button in the top-left corner, then
+1. Open **Settings** with the `dA` button in the top-left corner, then
    open **Cursor**. You can also run `~/.config/hypr/cursor.sh` in a terminal.
 2. Make sure **Use demiarch-cursor** is switched on. Packs only show while
    demiarch-cursor draws the pointer.
@@ -417,7 +417,7 @@ is recorded in `~/.local/state/demiarch/cursor-packs.log` (or under
 
 ### Settings
 
-Open **Cursor** from the `dA` Settings Hub or run `cursor.sh`. The
+Open **Settings → Cursor** from the `dA` button or run `cursor.sh`. The
 **demiarch-cursor packs** card lists **Built-in shapes** and every installed
 pack. Choose a pack to use it. **Import pack archive...** and
 **Import pack folder...** install a pack with the same checks as

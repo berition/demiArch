@@ -6470,7 +6470,7 @@ def run_bar_daemon():
             settings_btn.connect(
                 "clicked",
                 lambda *_: _spawn_detached(
-                    [os.path.join(config_home(), "hypr", "settings.sh"), "--anchor", "northwest"]
+                    [os.path.join(config_home(), "hypr", "settings.sh"), "window"]
                 ),
             )
             left_pill.inner.pack_start(settings_btn, False, False, 0)
