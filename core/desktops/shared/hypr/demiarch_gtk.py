@@ -799,12 +799,21 @@ class SettingsWindow(Gtk.Window):
     def __init__(self, title, width=900, height=640, subtitle=None):
         super().__init__(title=title)
         hypr_monitor = _hypr_focused_monitor()
+        max_w = max_h = 0
         if hypr_monitor is not None:
             _, _, width, height = settings_window_geometry(hypr_monitor, width, height)
+            _, _, max_w, max_h = settings_window_geometry(hypr_monitor, 10**6, 10**6)
         else:
             monitor, _ = _monitor_for_pointer()
             width, height = fit_settings_size(monitor, width, height)
+            if monitor is not None:
+                max_w, max_h = fit_settings_size(monitor, 10**6, 10**6)
         self.set_default_size(width, height)
+        if max_w > 0 and max_h > 0:
+            hints = Gdk.Geometry()
+            hints.max_width = int(max_w)
+            hints.max_height = int(max_h)
+            self.set_geometry_hints(None, hints, Gdk.WindowHints.MAX_SIZE)
         self._settings_placement = hypr_monitor is not None
         self.set_position(Gtk.WindowPosition.CENTER)
         style(self, "demiarch-settings")
@@ -2710,12 +2719,14 @@ class preserve_scroll:
             return
         vadj = self.scroll.get_vadjustment()
         hadj = self.scroll.get_hadjustment()
-        target_v = _clamp_adjustment(vadj, self.saved_v)
-        target_h = _clamp_adjustment(hadj, self.saved_h)
-        if abs(vadj.get_value() - target_v) > 0.01:
-            vadj.set_value(target_v)
-        if abs(hadj.get_value() - target_h) > 0.01:
-            hadj.set_value(target_h)
+        if vadj is not None:
+            target_v = _clamp_adjustment(vadj, self.saved_v)
+            if abs(vadj.get_value() - target_v) > 0.01:
+                vadj.set_value(target_v)
+        if hadj is not None:
+            target_h = _clamp_adjustment(hadj, self.saved_h)
+            if abs(hadj.get_value() - target_h) > 0.01:
+                hadj.set_value(target_h)
 
     def _restore_idle(self):
         self._restore()
