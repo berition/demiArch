@@ -424,9 +424,18 @@ show_on_top() {
 
 start() {
   command -v tte >/dev/null || exit 0
-  pgrep -u "$uid" -f -- "--class=$class" >/dev/null && exit 0
+  pgrep -u "$uid" -f -- "(--class=|--app-id=|-class )$class" >/dev/null && exit 0
   local focused m
   close_rofi
+  local -a screensaver_args=(--class="$class" --background=#000000
+    --background-opacity=1 --window-padding-x=16 --window-padding-y=16 --window-padding-balance=equal
+    --window-padding-color=background
+    --cursor-style-blink=false --confirm-close-surface=false --gtk-single-instance=false
+    --window-decoration=none --scrollbar=never --scrollback-limit=0 -e "$0" run)
+  local screensaver_cmd="ghostty ${screensaver_args[*]}"
+  if [[ -f $here/app-open.sh ]]; then
+    screensaver_cmd=$("$here/app-open.sh" --dry-run terminal "${screensaver_args[@]}") || screensaver_cmd="ghostty ${screensaver_args[*]}"
+  fi
   focused=$(hyprctl monitors -j | jq -r '.[] | select(.focused) | .name')
   for m in $(hyprctl monitors -j | jq -r '.[].name'); do
     hyprctl dispatch "hl.dsp.focus({ monitor = \"$m\" })" >/dev/null
@@ -440,11 +449,7 @@ start() {
     # settings. --scrollbar=never hides the scrollbar. --scrollback-limit=0 (Ghostty 1.4 calls
     # it --scrollback-limit-bytes, and still accepts the old name) keeps no scrollback at all,
     # so the wheel, keys and scrollbar cannot scroll the screensaver up or down (#194).
-    hyprctl dispatch "hl.dsp.exec_cmd(\"ghostty --class=$class --background=#000000 \
---background-opacity=1 --window-padding-x=16 --window-padding-y=16 --window-padding-balance=equal \
---window-padding-color=background \
---cursor-style-blink=false --confirm-close-surface=false --gtk-single-instance=false \
---window-decoration=none --scrollbar=never --scrollback-limit=0 -e $0 run\")" >/dev/null
+    hyprctl dispatch "hl.dsp.exec_cmd(\"$screensaver_cmd\")" >/dev/null
   done
   hyprctl dispatch "hl.dsp.focus({ monitor = \"$focused\" })" >/dev/null
   # Give the windows up to about 2 s to map, then float them and put them fullscreen and on top.
@@ -528,7 +533,7 @@ stop() {
   show_cursor
   disable_close_animation
   pkill -u "$uid" -x tte 2>/dev/null
-  pkill -u "$uid" -f -- "--class=$class" 2>/dev/null
+  pkill -u "$uid" -f -- "(--class=|--app-id=|-class )$class" 2>/dev/null
   exit 0
 }
 

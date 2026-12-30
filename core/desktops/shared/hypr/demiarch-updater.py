@@ -536,21 +536,21 @@ def format_update_identity(
     """Format the #173 update identity lines.
 
     - Stable (main):
-        Channel: stable
+        Channel: main
         Version: X > Y            (no 'v' prefix; or 'Version: X (up to date)' when equal)
     - Staging / branch:
         Channel: staging
         Drift: #installed > #available
     """
     ch = (channel or "main").strip() or "main"
-    label = "stable" if ch in ("main", "stable") else ch
+    label = "main" if ch in ("main", "stable") else ch
     note = ""
     if chosen_ref and not (chosen_ref == ch and ch not in ("main", "stable")):
         note = f" (--ref {chosen_ref} is used for this run)"
     channel_line = f"Channel: {label}{note}"
 
     is_release_target = (
-        label == "stable"
+        label == "main"
         and not (chosen_ref and not re.match(r"^v?[0-9]+\.[0-9]+", str(chosen_ref)))
     ) or bool(chosen_ref and re.match(r"^v?[0-9]+\.[0-9]+", str(chosen_ref)))
 
@@ -2127,7 +2127,7 @@ class UpdaterWindow:
         id_hdr = Gtk.Label(label="Target Build")
         id_hdr.set_xalign(0.0)
         id_hdr.get_style_context().add_class("demiarch-updater-section-title")
-        self.channel_label = Gtk.Label(label="Channel: stable")
+        self.channel_label = Gtk.Label(label="Channel: main")
         self.channel_label.set_xalign(0.0)
         self.channel_label.get_style_context().add_class("demiarch-updater-identity-line")
         self.build_label = Gtk.Label(label="Version: ? > ?")

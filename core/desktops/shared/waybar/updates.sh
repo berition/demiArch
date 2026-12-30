@@ -329,7 +329,11 @@ case ${1:-show} in
     # Headless / non-GUI / fallback: always a new Ghostty process (#246). Without
     # --gtk-single-instance=false, a Ghostty in single-instance mode hands the click to the
     # existing org.demiarch.float window without running demiarch update.
-    exec ghostty --class=org.demiarch.float --title="demiArch update" --gtk-single-instance=false -e bash -c \
+    _upd_terminal_helper=$(dirname "$(readlink -f "$0")")/../hypr/app-open.sh
+    [[ -f $_upd_terminal_helper ]] || _upd_terminal_helper=${XDG_CONFIG_HOME:-$HOME/.config}/hypr/app-open.sh
+    _upd_terminal=(ghostty)
+    [[ ! -f $_upd_terminal_helper ]] || _upd_terminal=("$_upd_terminal_helper" terminal)
+    exec "${_upd_terminal[@]}" --class=org.demiarch.float --title="demiArch update" --gtk-single-instance=false -e bash -c \
       'trap '\''"$1" refresh >/dev/null 2>&1 || true'\'' EXIT
        demiarch update
        "$1" refresh || true

@@ -78,8 +78,10 @@ save() {
   elif [[ -t 0 ]]; then
     "$demiarch" channel set "$name" || rc=$?
     return "$rc"
-  elif command -v ghostty >/dev/null; then
-    ghostty --class=org.demiarch.float --title="demiArch update channel" -e bash -c \
+  elif { [[ -f $here/app-open.sh ]] && "$here/app-open.sh" resolve terminal >/dev/null; } || { [[ ! -f $here/app-open.sh ]] && command -v ghostty >/dev/null; }; then
+    local -a terminal_launch=(ghostty)
+    [[ ! -f $here/app-open.sh ]] || terminal_launch=("$here/app-open.sh" terminal)
+    "${terminal_launch[@]}" --class=org.demiarch.float --title="demiArch update channel" -e bash -c \
       '"$1" channel set "$2"; rc=$?; echo; read -rp "Press Enter to close. " _; exit $rc' \
       _ "$demiarch" "$name" || rc=$?
     if (( rc == 0 )) && [[ $(current) == "$name" ]]; then

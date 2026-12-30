@@ -51,7 +51,7 @@ class IdentityAndSummaryTests(unittest.TestCase):
         ch, build = UPD.format_update_identity(
             channel="main", installed_version="v0.1.23", available_version="v0.1.24"
         )
-        self.assertEqual(ch, "Channel: stable")
+        self.assertEqual(ch, "Channel: main")
         self.assertEqual(build, "Version: 0.1.23 > 0.1.24")
         self.assertNotIn("v0.", build)
 
@@ -59,7 +59,7 @@ class IdentityAndSummaryTests(unittest.TestCase):
         ch, build = UPD.format_update_identity(
             channel="main", installed_version="0.1.24", available_version="v0.1.24"
         )
-        self.assertEqual(ch, "Channel: stable")
+        self.assertEqual(ch, "Channel: main")
         self.assertEqual(build, "Version: 0.1.24 (up to date)")
 
     def test_pending_summary_counts(self):
@@ -214,7 +214,7 @@ class IdentityAndSummaryTests(unittest.TestCase):
                 env=env, capture_output=True, text=True, check=True,
             )
             data = json.loads(res.stdout)
-            self.assertEqual(data["channel_line"], "Channel: stable")
+            self.assertEqual(data["channel_line"], "Channel: main")
             self.assertEqual(data["build_line"], "Version: 0.1.23 > 0.1.24")
             self.assertEqual(len(data["rows"]), 3)
 
