@@ -281,6 +281,15 @@ class PopupAnimationTests(unittest.TestCase):
         self.assertIn("border: 3px solid #d4e5f6;", css2)
         self.assertNotIn("border: 3px solid #a1b2c3;", css2)
 
+    def test_corner_panel_header_stays_titlebar_not_packed_in_frame(self):
+        win = dg.CornerPanelWindow("Header", width=440, height=200, anchor="southeast", app_id="sound")
+        self.assertFalse(win.get_decorated())
+        self.assertIs(win.get_titlebar(), win.header)
+        frame = win.get_child()
+        self.assertNotIn(win.header, frame.get_children())
+        win.destroy()
+        pump()
+
     def test_popup_anim_off_reveals_in_one_step(self):
         write_cfg({"popup_anim": False})
         dg._popup_anim_enabled_cache = None

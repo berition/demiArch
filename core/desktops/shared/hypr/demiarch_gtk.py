@@ -2516,21 +2516,15 @@ class CornerPanelWindow(Gtk.Window):
         self._placement_guard_until = 0.0
         self._backdrop = None
 
+        header = Gtk.HeaderBar(title=title, show_close_button=True)
+        if subtitle:
+            header.set_subtitle(subtitle)
+        self.set_titlebar(header)
+        self.header = header
+
         frame = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         style(frame, "demiarch-panel-frame", self.anchor)
         self.add(frame)
-
-        header = Gtk.HeaderBar(title=title, show_close_button=False)
-        if subtitle:
-            header.set_subtitle(subtitle)
-        close_btn = Gtk.Button(label="✕")
-        style(close_btn, "flat")
-        close_btn.set_tooltip_text("Close")
-        close_btn.connect("clicked", lambda *_: self.close())
-        header.pack_end(close_btn)
-        frame.pack_start(header, False, False, 0)
-        self.header = header
-
         root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         frame.pack_start(root, True, True, 0)
         self.content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
