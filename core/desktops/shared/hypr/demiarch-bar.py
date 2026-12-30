@@ -3060,25 +3060,68 @@ def read_network_status():
     return {"text": "󰖪 Offline", "state": "disconnected", "name": ""}
 
 
+def _stop_bluetoothctl_group(proc, grace=1.0):
+    """Stop a timed-out bluetoothctl and anything it started, then reap it."""
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        try:
+            os.killpg(proc.pid, sig)
+        except (ProcessLookupError, PermissionError):
+            break
+        deadline = time.monotonic() + grace
+        while time.monotonic() < deadline:
+            proc.poll()
+            try:
+                os.killpg(proc.pid, 0)
+            except ProcessLookupError:
+                break
+            except PermissionError:
+                break
+            time.sleep(0.02)
+        else:
+            continue
+        break
+    try:
+        proc.wait(timeout=grace)
+    except subprocess.TimeoutExpired:
+        pass
+
+
+def _run_bluetoothctl(args, timeout=1.5):
+    """Run bluetoothctl in its own session with stdin closed, and kill the group on timeout."""
+    proc = subprocess.Popen(
+        ["bluetoothctl", *args],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        start_new_session=True,
+    )
+    try:
+        out, err = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        _stop_bluetoothctl_group(proc)
+        try:
+            proc.communicate(timeout=1.0)
+        except (subprocess.TimeoutExpired, OSError, ValueError):
+            pass
+        raise
+    finally:
+        for stream in (proc.stdout, proc.stderr):
+            if stream is not None:
+                try:
+                    stream.close()
+                except OSError:
+                    pass
+    return subprocess.CompletedProcess(proc.args, proc.returncode, out, err)
+
+
 def read_bluetooth_status():
     try:
-        proc = subprocess.run(
-            ["bluetoothctl", "show"],
-            capture_output=True,
-            text=True,
-            timeout=1.5,
-            check=False,
-        )
+        proc = _run_bluetoothctl(["show"])
         if proc.returncode == 0:
             if "Powered: no" in proc.stdout:
                 return {"text": "󰂲 Off", "powered": False}
-            devs = subprocess.run(
-                ["bluetoothctl", "devices", "Connected"],
-                capture_output=True,
-                text=True,
-                timeout=1.5,
-                check=False,
-            )
+            devs = _run_bluetoothctl(["devices", "Connected"])
             if devs.returncode == 0 and devs.stdout.strip():
                 first = devs.stdout.strip().splitlines()[0].split(" ", 2)
                 alias = first[2] if len(first) > 2 else "Connected"
