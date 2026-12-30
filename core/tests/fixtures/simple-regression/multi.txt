@@ -1,0 +1,149 @@
+exit: 0
+--- stdout ---
+
+  Welcome to demiArch.
+
+  This installs Arch Linux on this computer. It asks a few questions, shows you exactly
+  what it is about to do, and only then starts. Nothing is changed before you say so.
+  You can stop at any time with Ctrl+C.
+
+  demiArch always uses whole drives: the drives you pick are completely erased.
+
+
+==> Checking your computer
+Dry run: not checking the internet connection or setting the clock.
+
+==> Which drive should demiArch use?
+
+==> A few questions about you
+
+==> Here is what will happen
+
+  Computer name:  test-machine
+  Your account:   tester
+  Time zone:      UTC
+  Language:       en_US.UTF-8, keyboard us
+  Desktop:        Hyprland (the demiArch desktop, starting in Floating)
+  This computer:  desktop, amd processor, graphics amd
+
+  These drives will be completely erased:
+    - 2.0TB  EXAMPLE-NVME-2TB  (NVMe SSD, serial 0000000000)
+      /dev/nvme0n1, right now it is not looked at in a dry run with test hardware
+    - 4.0TB  EXAMPLE-HDD-4TB  (hard drive)
+      /dev/sda, right now it is not looked at in a dry run with test hardware
+  They will be set up as mirrored, every file kept on two drives, with about 2.0TB of space for you.
+
+  Everything on those drives is lost for good: every partition,
+  every operating system and every file. Nothing is kept.
+  Other drives in this computer are not touched.
+
+
+==> Dry run: the full plan
+
+  Partitions (GPT):
+    /dev/nvme0n1p1  1 GiB  EFI system partition, FAT32, mounted at /boot
+    /dev/nvme0n1p2  rest of /dev/nvme0n1  btrfs
+    /dev/sda1  all of /dev/sda  btrfs
+
+  Commands, in order:
+    wipefs --all --force  every partition, then the whole drive: /dev/nvme0n1 /dev/sda
+    sfdisk  new GPT on each drive, as listed above
+    mkfs.fat -F 32 /dev/nvme0n1p1
+    mkfs.btrfs -f -L demiarch -d raid1 -m raid1 /dev/nvme0n1p2 /dev/sda1
+    btrfs subvolume create  @ @home @log @pkg @snapshots
+    mount  @ at /mnt, @home /home, @log /var/log, @pkg /var/cache/pacman/pkg,
+           @snapshots /.snapshots (noatime,compress=zstd), /dev/nvme0n1p1 at /boot
+    pacstrap -C <copy with multilib> -K /mnt base linux linux-lts linux-lts-headers limine 
+      efibootmgr networkmanager btrfs-progs snapper snap-pac sudo base-devel git nano man-db 
+      man-pages texinfo zram-generator linux-firmware amd-ucode mesa vulkan-radeon lib32-mesa 
+      lib32-vulkan-radeon
+
+  Graphics: mesa vulkan-radeon
+  32-bit graphics: lib32-mesa lib32-vulkan-radeon
+  Multilib: switched on in /etc/pacman.conf, for the installer and the new system
+  Initramfs: the btrfs hook is added
+  Bootloader: Limine, root=UUID=<new btrfs> rootflags=subvol=@ rw iommu=pt
+  Toolbox: core/ copied to /usr/local/lib/demiarch, demiarch linked into /usr/local/bin
+  Machine state: /etc/demiarch/state.conf (desktop floating, account tester, channel main, updates follow main)
+  Later: demiarch update brings the toolbox, the system and the desktop up to date
+  Desktop: Hyprland (the demiArch desktop, starting in Floating), installed inside the new system
+    demiarch install --profile floating --yes
+    modules: fonts icons loading windowpos utilities fastfetch pipewire networkmanager 
+    bluetooth portal polkit waybar swaync ghostty brave-origin nautilus hyprlock hypridle 
+    screensaver hyprland matugen hyprland-plugins btop nvim ly 
+    default apps turned off: grok-bot spotify vesktop steam
+    Official repositories, plus vetted AUR packages (packages/aur-vetted.list: brave-origin-bin).
+    Hyprland plugins are built at the first login (no password needed).
+    Hyprland layers: hyprland visuals input binds mode rules plugins autostart (.lua)
+    hardware layer: generated from the detected monitors and graphics
+    A real install asks which desktop. This dry run assumes the floating one.
+
+  /etc/demiarch/hardware.conf in the new system:
+    # ──────────────────────────────────────────────────────────────────────────────────────────────
+    # demiArch hardware file: what was detected on this machine. It is generated, so don't edit it;
+    # run "demiarch hardware --write" again instead. Personal choices belong in local.conf.
+    # ──────────────────────────────────────────────────────────────────────────────────────────────
+    HARDWARE_CONF_VERSION="1"
+    GENERATED="<time>"
+    
+    # Machine
+    MACHINE_VENDOR="Example Vendor"
+    MACHINE_MODEL="Example Desktop"
+    CHASSIS="desktop"
+    CHASSIS_TYPE="3"
+    BATTERY="no"
+    VIRTUALIZATION="none"
+    BOOT_MODE="uefi"
+    UEFI_BITS="64"
+    
+    # Processor and memory
+    CPU_VENDOR="amd"
+    CPU_MODEL="AMD Example 8-Core Processor"
+    CPU_THREADS="16"
+    MICROCODE="amd-ucode"
+    FIRMWARE="linux-firmware"
+    RAM_GIB="32"
+    
+    # Graphics. GPU_n is "vendor pci-id slot boot-gpu name".
+    GPU_COUNT="2"
+    GPU_1="amd 1002:744c 0000:03:00.0 yes"
+    GPU_2="amd 1002:164e 0000:10:00.0 no"
+    GPU_VENDORS="amd"
+    GPU_PRIMARY="amd"
+    GPU_HYBRID="no"
+    GPU_OFFLOAD=""
+    NVIDIA_SUPPORTED=""
+    NVIDIA_DRIVER=""
+    GPU_PACKAGES="mesa vulkan-radeon"
+    GPU_PACKAGES_32BIT="lib32-mesa lib32-vulkan-radeon"
+    LIB32_DRIVERS="yes"
+    GPU_AUR=""
+    HYPRLAND_ENV=""
+    KERNELS="linux linux-lts"
+    
+    # Storage. DISK_n is "device bytes kind removable model / serial".
+    DISK_COUNT="2"
+    DISK_1="/dev/nvme0n1 2000398934016 nvme no EXAMPLE-NVME-2TB / 0000000000"
+    DISK_2="/dev/sda 4000787030016 hdd no EXAMPLE-HDD-4TB / "
+    ROOT_FILESYSTEM="btrfs"
+    STORAGE_DISKS="/dev/nvme0n1 /dev/sda"
+    STORAGE_LAYOUT="raid1"
+    BOOTLOADER="limine"
+    
+    # Network and input
+    WIFI="no"
+    WIFI_INTERFACES=""
+    ETHERNET_INTERFACES="enp14s0"
+    BLUETOOTH="no"
+    TOUCHPAD="no"
+    TOUCHSCREEN="no"
+    
+    # Monitors connected when this was generated. MONITOR_n is "connector mode place".
+    MONITOR_COUNT="1"
+    MONITOR_1="DP-1 2560x1440 external"
+
+Dry run: nothing was changed. A real install would now ask you to type  erase  to wipe
+/dev/nvme0n1 and /dev/sda.
+--- stderr ---
+--- commands ---
+timedatectl list-timezones

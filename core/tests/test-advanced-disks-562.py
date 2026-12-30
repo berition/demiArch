@@ -1,0 +1,495 @@
+#!/usr/bin/env python3
+# Advanced disk planner tests. All disks are sparse files in a temporary directory,
+# and every disk command is mocked.
+import copy
+import json
+import os
+import struct
+import subprocess
+import sys
+import tempfile
+import unittest
+import uuid
+import zlib
+from pathlib import Path
+
+TESTS = Path(__file__).resolve().parent
+REPO = TESTS.parent.parent
+INSTALLER = REPO / "core/install.sh"
+FIXTURES = json.loads((TESTS / "fixtures/advanced-disks/machines.json").read_text())
+GIB = 1024 ** 3
+MIB = 1024 ** 2
+
+WRITERS = [
+    "sgdisk", "gdisk", "fdisk", "cfdisk", "parted", "wipefs", "mkfs",
+    "mkfs.fat", "mkfs.vfat", "mkfs.btrfs", "mkfs.ext4", "mkfs.xfs",
+    "mkswap", "swapon", "swapoff", "mount", "umount", "partprobe", "partx",
+    "blockdev", "dd", "vgchange", "pvcreate", "mdadm", "cryptsetup",
+    "udevadm", "efibootmgr", "btrfs", "pacstrap", "arch-chroot",
+    "timedatectl", "losetup", "dmsetup",
+]
+
+MOCK = r"""#!/usr/bin/env python3
+import json, os, sys
+from pathlib import Path
+name = Path(sys.argv[0]).name
+args = sys.argv[1:]
+base = Path(os.environ["ADV_TEST_DIR"])
+with open(base / "commands", "a") as log:
+    log.write(json.dumps([name] + args) + "\n")
+cfg = json.loads((base / "machine.json").read_text())
+if name == "lsblk":
+    if cfg.get("lsblk_raw") is not None:
+        print(cfg["lsblk_raw"])
+    else:
+        print(json.dumps(cfg["lsblk"]))
+    sys.exit(0)
+if name == "sfdisk" and len(args) == 2 and args[0] == "--json":
+    table = cfg["sfdisk"].get(args[1])
+    if table is None:
+        print(cfg.get("sfdisk_error", "sfdisk: " + args[1] + ": does not contain a recognized partition table"), file=sys.stderr)
+        sys.exit(1)
+    print(json.dumps(table))
+    sys.exit(0)
+if name == "blkid" and args[:3] == ["-p", "-o", "export"]:
+    dev = args[-1]
+    key = dev + "@" + args[args.index("--offset") + 1] if "--offset" in args else dev
+    if key in cfg.get("blkid_errors", {}):
+        print(cfg["blkid_errors"][key], file=sys.stderr)
+        sys.exit(2)
+    data = cfg["blkid"].get(key)
+    if data:
+        print("DEVNAME=" + dev)
+        for k, v in data.items():
+            print(k + "=" + str(v))
+        sys.exit(0)
+    sys.exit(2)
+if name == "mdir":
+    if args and args[0] == "-i" and Path(args[1]).name in cfg.get("windows_esp", []):
+        sys.exit(0)
+    sys.exit(1)
+sys.exit(99)
+"""
+
+
+def walk(nodes):
+    for node in nodes:
+        yield node
+        yield from walk(node.get("children", []))
+
+
+def guid(value):
+    return uuid.UUID(value).bytes_le
+
+
+class AdvancedDiskTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.base = Path(self.tmp.name)
+        self.root = self.base / "root"
+        self.bin = self.base / "bin"
+        self.bin.mkdir()
+        mock = self.bin / "mock"
+        mock.write_text(MOCK)
+        mock.chmod(0o755)
+        for name in ["lsblk", "blkid", "sfdisk", "mdir"] + WRITERS:
+            (self.bin / name).symlink_to(mock)
+        self.load("single")
+
+    def load(self, name):
+        self.cfg = copy.deepcopy(FIXTURES[name])
+
+    def dev(self, path):
+        for node in walk(self.cfg["lsblk"]["blockdevices"]):
+            if node["path"] == path:
+                return node
+        raise KeyError(path)
+
+    def table(self, disk="/dev/sda"):
+        return self.cfg["sfdisk"][disk]["partitiontable"]
+
+    def put(self, relative, content=""):
+        path = self.root / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content)
+        return path
+
+    def build(self):
+        for node in walk(self.cfg["lsblk"]["blockdevices"]):
+            self.put(node["path"].lstrip("/"))
+            sysdir = self.root / "sys/class/block" / node["kname"]
+            (sysdir / "holders").mkdir(parents=True, exist_ok=True)
+        self.put("sys/firmware/efi/fw_platform_size", self.cfg.get("efi_bits", "64"))
+        if self.cfg.get("bios"):
+            (self.root / "sys/firmware/efi/fw_platform_size").unlink()
+            (self.root / "sys/firmware/efi").rmdir()
+        for disk in self.cfg["lsblk"]["blockdevices"]:
+            if disk["type"] != "disk":
+                continue
+            path = disk["path"]
+            with open(self.root / path.lstrip("/"), "r+b") as f:
+                f.truncate(0)
+                f.truncate(disk["size"])
+                entry = self.cfg.get("image", {}).get(path, self.cfg["sfdisk"].get(path))
+                if entry:
+                    self.write_gpt(f, disk, entry["partitiontable"])
+                change = self.cfg.get("corrupt", {}).get(path)
+                if change == "hybrid":
+                    f.seek(462)
+                    f.write(bytes.fromhex("00000000070000000100000001000000"))
+                elif change == "backup":
+                    f.seek(-disk["log-sec"], 2)
+                    f.write(b"XXXXXXXX")
+                elif change == "primary":
+                    f.seek(disk["log-sec"] + 16)
+                    f.write(b"XXXX")
+                elif change == "data":
+                    f.seek(0)
+                    f.write(b"old data")
+        mounts = ["20 1 0:1 / / rw - overlay overlay rw"] + self.cfg.get("mounts", [])
+        self.put("proc/self/mountinfo", "\n".join(mounts) + "\n")
+        self.put("proc/swaps", "Filename\tType\tSize\tUsed\tPriority\n" +
+                 "".join(line + "\n" for line in self.cfg.get("swaps", [])))
+
+    def write_gpt(self, f, disk, table):
+        ss = disk["log-sec"]
+        if table["label"] != "gpt":
+            return
+        total = disk["size"] // ss
+        count = self.cfg.get("gpt_entries", {}).get(disk["path"], 128)
+        sectors = (count * 128 + ss - 1) // ss
+        first = 2 + sectors
+        last = total - 2 - sectors
+        entries = bytearray(count * 128)
+        pattern = "p" if disk["path"][-1].isdigit() else ""
+        for part in table.get("partitions", []):
+            number = int(part["node"][len(disk["path"] + pattern):])
+            off = (number - 1) * 128
+            entries[off:off + 16] = guid(part["type"])
+            entries[off + 16:off + 32] = guid(part["uuid"])
+            struct.pack_into("<QQ", entries, off + 32, part["start"], part["start"] + part["size"] - 1)
+
+        def header(current, other, location):
+            h = bytearray(ss)
+            struct.pack_into("<8sIIIIQQQQ16sQIII", h, 0, b"EFI PART", 0x10000, 92, 0, 0,
+                             current, other, first, last, guid(table["id"]), location,
+                             count, 128, zlib.crc32(entries))
+            struct.pack_into("<I", h, 16, zlib.crc32(h[:92]))
+            return h
+
+        mbr = bytearray(512)
+        mbr[450] = 0xEE
+        mbr[510:512] = b"\x55\xaa"
+        f.seek(0); f.write(mbr)
+        f.seek(ss); f.write(header(1, total - 1, 2))
+        f.seek(2 * ss); f.write(entries)
+        backup_entries = total - 1 - sectors
+        f.seek(backup_entries * ss); f.write(entries)
+        f.seek((total - 1) * ss); f.write(header(total - 1, 1, backup_entries))
+
+    def run_plan(self, plan=None, args=None, env_extra=None):
+        if plan is None:
+            plan = "/ /dev/sda rest\n"
+        self.build()
+        (self.base / "machine.json").write_text(json.dumps(self.cfg))
+        (self.base / "commands").write_text("")
+        planfile = self.base / "plan with spaces"
+        planfile.write_text(plan)
+        env = {k: v for k, v in os.environ.items() if not k.startswith("DEMIARCH_")}
+        env.update(PATH=str(self.bin) + ":/usr/sbin:/usr/bin:/sbin:/bin",
+                   ADV_TEST_DIR=str(self.base), DEMIARCH_SYSROOT=str(self.root))
+        env.update(env_extra or {})
+        if args is None:
+            args = ["--advanced", "--dry-run", "--plan", str(planfile)]
+        result = subprocess.run(["bash", str(INSTALLER)] + args, env=env,
+                                stdin=subprocess.DEVNULL, text=True, capture_output=True)
+        self.commands = [json.loads(line) for line in (self.base / "commands").read_text().splitlines()]
+        for command in self.commands:
+            allowed = (
+                command[0] == "lsblk"
+                or (command[0] == "sfdisk" and command[1:2] == ["--json"])
+                or (command[0] == "blkid" and command[1:4] == ["-p", "-o", "export"])
+                or command[0] == "mdir"
+            )
+            self.assertTrue(allowed, "unexpected command: " + repr(command))
+        return result
+
+    def valid(self, plan=None, **kwargs):
+        result = self.run_plan(plan, **kwargs)
+        self.assertEqual(result.returncode, 0, result.stdout + "\n" + result.stderr)
+        self.assertIn("Dry run: nothing was changed.", result.stdout)
+        return result.stdout
+
+    def invalid(self, message, plan=None, **kwargs):
+        result = self.run_plan(plan, **kwargs)
+        self.assertNotEqual(result.returncode, 0, result.stdout + "\n" + result.stderr)
+        self.assertIn(message, result.stderr, result.stdout + "\n" + result.stderr)
+        self.assertNotIn("Disk commands, in order:", result.stdout)
+        return result
+
+    def test_single_disk(self):
+        out = self.valid()
+        self.assertIn("/dev/sda2: partition 2, sectors 4194304-6291455", out)
+        self.assertIn("/dev/sda3: partition 3, sectors 6291456-", out)
+        self.assertIn("C12A7328-F81F-11D2-BA4B-00A0C93EC93B", out)
+        for section in ["Create:", "Format:", "Mount:", "Untouched:", "Warnings:"]:
+            self.assertIn(section, out)
+        self.assertIn("/dev/sda1: 2146435072 bytes", out)
+        self.assertIn("sfdisk --append --wipe never --wipe-partitions never /dev/sda", out)
+        self.assertIn("efibootmgr --create --disk /dev/sda --part 2", out)
+        self.assertLess(out.index("mkfs.fat"), out.index("mkfs.btrfs"))
+        self.assertLess(out.index("mkfs.btrfs"), out.index("btrfs subvolume create"))
+
+    def test_blank_disk_creates_gpt(self):
+        self.load("blank")
+        out = self.valid()
+        self.assertIn("new GPT partition table on /dev/sda", out)
+        self.assertIn("printf 'label: gpt\\n1 : start=2048, size=2097152", out)
+        self.assertNotIn("--append", out)
+        self.assertNotIn("wipefs", out)
+
+    def test_too_small_region(self):
+        self.load("small")
+        self.invalid("not enough unallocated space")
+
+    def test_does_not_join_separate_free_regions(self):
+        self.load("split")
+        self.invalid("not enough unallocated space")
+
+    def test_multi_disk_nvme_home_and_swap(self):
+        self.load("multi")
+        out = self.valid("/ /dev/nvme0n1 rest\n/home /dev/sda 8GiB\nswap /dev/sda 2GiB\n")
+        self.assertIn("/dev/nvme0n1p1: partition 1", out)
+        self.assertIn("/dev/nvme0n1p2: partition 2", out)
+        self.assertIn("-> /home (Btrfs, defaults)", out)
+        self.assertIn("swap: /dev/sda3", out)
+        self.assertIn("swapon /dev/sda3", out)
+        untouched = out.split("Disk /dev/sdb")[1].split("Firmware boot entry:")[0]
+        self.assertIn("entire disk:", untouched)
+        self.assertNotIn("/dev/sdb", out.split("Disk commands, in order:")[1])
+
+    def test_dual_boot_warnings(self):
+        self.load("dual")
+        self.cfg["windows_esp"] = ["sda1"]
+        out = self.valid()
+        self.assertIn("contains NTFS (possibly Windows)", out)
+        self.assertIn("contains Windows boot files", out)
+        self.assertIn("Microsoft reserved or Windows recovery", out)
+        self.assertIn("possibly another Linux system", out)
+        self.assertIn("Fast Startup", out)
+        commands = out.split("Disk commands, in order:")[1]
+        for number in range(1, 5):
+            self.assertNotIn("/dev/sda" + str(number) + " ", commands)
+            self.assertNotIn("/dev/sda" + str(number) + "\n", commands)
+        self.assertIn("/dev/sda5: partition 5", out)
+
+    def test_bitlocker_warning(self):
+        self.load("bitlocker")
+        out = self.valid()
+        self.assertIn("contains BitLocker", out)
+        self.assertIn("Save your BitLocker recovery key", out)
+
+    def test_mounted_partition(self):
+        self.dev("/dev/sda1")["mountpoints"] = ["/media/data"]
+        self.invalid("/dev/sda is in use: /dev/sda1 is mounted")
+
+    def test_mountinfo_detects_mount_missing_from_lsblk(self):
+        self.cfg["mounts"] = ["30 20 8:1 / /media/data rw - ext4 /dev/sda1 rw"]
+        self.invalid("/dev/sda1 is mounted at /media/data")
+
+    def test_active_swap(self):
+        self.load("swap")
+        self.cfg["swaps"] = ["/dev/sda1 partition 1048576 0 -2"]
+        self.invalid("/dev/sda1 is active swap")
+
+    def test_stacked_devices(self):
+        for kind in ["lvm", "crypt", "raid1"]:
+            with self.subTest(kind=kind):
+                self.load("single")
+                child = copy.deepcopy(self.dev("/dev/sda1"))
+                child.update(name="dm-0", kname="dm-0", path="/dev/dm-0", type=kind,
+                             uuid=None, fstype=None, **{"maj:min": "253:0"})
+                self.dev("/dev/sda1")["children"] = [child]
+                self.invalid("is used by " + kind)
+
+    def test_sysfs_holder(self):
+        self.put("sys/class/block/sda1/holders/md0")
+        self.invalid("is held by /dev/md0")
+
+    def test_whole_disk_encryption(self):
+        self.cfg["blkid"]["/dev/sda"] = {"TYPE": "crypto_LUKS", "UUID": "aaaa"}
+        self.invalid("directly on the whole disk")
+
+    def test_usb_readonly_and_live(self):
+        for change, message in [
+            ({"tran": "usb"}, "USB drive"),
+            ({"rm": True}, "removable drive"),
+            ({"ro": True}, "read-only"),
+        ]:
+            with self.subTest(change=change):
+                self.load("single")
+                self.dev("/dev/sda").update(change)
+                self.invalid(message)
+        self.load("single")
+        (self.root / "run/archiso").mkdir(parents=True)
+        self.cfg["mounts"] = ["30 20 8:1 / /run/archiso/bootmnt ro - iso9660 /dev/sda1 ro"]
+        self.invalid("live installer media")
+        self.cfg["mounts"] = []
+        self.invalid("cannot identify the live installer media")
+
+    def test_duplicate_assignments_and_protected_partitions(self):
+        self.load("dual")
+        alias = self.root / "dev/disk/by-id/root"
+        alias.parent.mkdir(parents=True, exist_ok=True)
+        self.build()
+        alias.symlink_to("../../sda4")
+        self.invalid("duplicate assignment", "/ /dev/sda rest\n/ /dev/sda 20GiB\n")
+        self.invalid("duplicate assignment", "/ /dev/sda rest\n/home /dev/sda 2GiB\n/home /dev/disk/by-id/root 2GiB\n")
+        for part, message in [
+            ("/dev/sda1", "refusing to format EFI"),
+            ("/dev/sda2", "refusing to format Microsoft reserved"),
+            ("/dev/sda4", "selecting existing partitions is not available"),
+            ("/dev/disk/by-id/root", "selecting existing partitions is not available"),
+        ]:
+            with self.subTest(part=part):
+                self.invalid(message, "/ " + part + " rest\n")
+        self.load("bitlocker")
+        self.invalid("refusing to format /dev/sda3", "/ /dev/sda rest\n/home /dev/sda3 2GiB\n")
+
+    def test_duplicate_filesystem_uuids(self):
+        self.load("multi")
+        self.dev("/dev/sdb1")["uuid"] = self.dev("/dev/sda1")["uuid"]
+        self.cfg["blkid"]["/dev/sdb1"]["UUID"] = self.cfg["blkid"]["/dev/sda1"]["UUID"]
+        self.invalid("duplicate filesystem UUID", "/ /dev/nvme0n1 rest\n")
+
+    def test_full_gpt(self):
+        self.load("full")
+        self.invalid("no free GPT partition entry")
+
+    def test_free_gpt_entry_reuses_gap(self):
+        self.load("single")
+        part = self.table()["partitions"][0]
+        node = self.dev("/dev/sda1")
+        part["node"] = "/dev/sda5"
+        node.update(name="sda5", kname="sda5", path="/dev/sda5", partn=5)
+        self.cfg["blkid"]["/dev/sda5"] = self.cfg["blkid"].pop("/dev/sda1")
+        out = self.valid()
+        self.assertIn("/dev/sda1: partition 1", out)
+        self.assertIn("/dev/sda2: partition 2", out)
+
+    def test_invalid_partition_tables(self):
+        for change, message in [
+            ("hybrid", "hybrid MBR/GPT"),
+            ("backup", "backup GPT header"),
+            ("primary", "primary GPT header checksum"),
+        ]:
+            with self.subTest(change=change):
+                self.load("single")
+                self.cfg["image"] = copy.deepcopy(self.cfg["sfdisk"])
+                self.cfg["corrupt"] = {"/dev/sda": change}
+                self.invalid(message)
+        self.load("single")
+        self.table()["label"] = "dos"
+        self.invalid("does not have a GPT partition table")
+
+    def test_inconsistent_kernel_partitions(self):
+        self.dev("/dev/sda1")["start"] += 2048
+        self.invalid("lsblk and GPT disagree")
+
+    def test_nonempty_unrecognized_disk(self):
+        self.load("blank")
+        self.cfg["corrupt"] = {"/dev/sda": "data"}
+        self.invalid("is not completely empty")
+
+    def test_probe_errors_fail_closed(self):
+        self.cfg["blkid_errors"] = {"/dev/sda": "blkid: error: /dev/sda: Permission denied"}
+        self.invalid("Permission denied")
+        self.load("blank")
+        self.cfg["sfdisk_error"] = "sfdisk: /dev/sda: Permission denied"
+        self.invalid("cannot read the partition table")
+        self.load("single")
+        self.cfg["lsblk_raw"] = '{"blockdevices": ['
+        self.invalid("could not parse lsblk output")
+
+    def test_residual_signature(self):
+        self.cfg["blkid"]["/dev/sda@2147483648"] = {"TYPE": "ext4"}
+        self.invalid("contains an existing signature")
+
+    def test_explicit_start_alignment_and_overlap(self):
+        out = self.valid("/ /dev/sda 21GiB start=8388608\n")
+        self.assertIn("sectors 8388608-52428799", out)
+        self.assertIn("/dev/sda2: partition 2, sectors 52428800-54525951", out)
+        self.invalid("not aligned to 1 MiB", "/ /dev/sda 21GiB start=8388609\n")
+        self.invalid("overlaps a partition", "/ /dev/sda 21GiB start=2048\n")
+        self.invalid("does not fit in one unallocated region", "/ /dev/sda 21GiB start=125829120\n")
+        self.invalid("overlaps a partition", "/ /dev/sda 21GiB start=8388608\n/boot /dev/sda 1GiB start=8388608\n")
+
+    def test_minimum_sizes(self):
+        self.invalid("root (/) must be at least", "/ /dev/sda 19000MiB\n")
+        self.invalid("/home must be at least", "/ /dev/sda 21GiB\n/home /dev/sda 512MiB\n")
+        self.invalid("swap must be at least", "/ /dev/sda 21GiB\nswap /dev/sda 512MiB\n")
+        self.invalid("new EFI system partition must be 1GiB", "/ /dev/sda rest\n/boot /dev/sda 512MiB\n")
+
+    def test_plan_is_data(self):
+        marker = self.base / "executed"
+        for plan in [
+            "/ /dev/sda $(touch " + str(marker) + ")\n",
+            "/ /dev/sda rest\n/var /dev/sda 2GiB\n",
+            "/boot /dev/sda 1GiB\n",
+            "/ /dev/sda rest\n/home /dev/sda rest\n",
+        ]:
+            with self.subTest(plan=plan):
+                result = self.run_plan(plan)
+                self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(marker.exists())
+        self.valid("# my disk plan\n\n/ /dev/sda 21GiB")
+
+    def test_disk_alias(self):
+        alias = self.root / "dev/disk/by-id/system"
+        alias.parent.mkdir(parents=True, exist_ok=True)
+        self.build()
+        alias.symlink_to("../../sda")
+        self.valid("/ /dev/disk/by-id/system rest\n")
+
+    def test_requires_64_bit_uefi(self):
+        self.cfg["bios"] = True
+        self.invalid("requires 64-bit UEFI")
+        self.load("single")
+        self.cfg["efi_bits"] = "32"
+        self.invalid("requires 64-bit UEFI")
+
+    def test_four_kib_sectors(self):
+        self.load("blank4k")
+        out = self.valid()
+        self.assertIn("/dev/sda1: partition 1, sectors 256-262399 (4096-byte sectors)", out)
+
+    def test_target_mount_in_use(self):
+        self.cfg["mounts"] = ["30 20 0:5 / /mnt rw - tmpfs tmpfs rw"]
+        self.invalid("/mnt is already mounted")
+
+    def test_yes_does_not_write(self):
+        plan = self.base / "plan with spaces"
+        self.valid(args=["--advanced", "--yes", "--dry-run", "--plan=" + str(plan)],
+                   env_extra={"DEMIARCH_YES": "yes", "WIZ_CONFIRMED": "1",
+                              "DEMIARCH_DISKS": "/dev/sda"})
+
+    def test_write_mode_and_missing_plan_are_refused_before_probing(self):
+        plan = str(self.base / "plan with spaces")
+        for args in [
+            ["--advanced"],
+            ["--advanced", "--plan", plan],
+            ["--yes", "--advanced", "--plan", plan],
+            ["--advanced", "--dry-run"],
+            ["--dry-run", "--plan", plan],
+        ]:
+            with self.subTest(args=args):
+                result = self.run_plan(args=args, env_extra={"DEMIARCH_YES": "yes"})
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(self.commands, [])
+                if "--dry-run" not in args:
+                    self.assertIn("cannot write to disks yet", result.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
