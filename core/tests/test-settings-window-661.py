@@ -1,0 +1,348 @@
+#!/usr/bin/env python3
+"""Combined Settings window, part 1 of 7 (demiArch #661): the category map, the window
+shell, the EmbeddedSettingsPage adapter, and the embedded Notifications and Bar pages.
+No Hyprland. The window checks run under Xvfb when it is available.
+
+  core/tests/test-settings-window-661.py
+"""
+import importlib.machinery
+import importlib.util
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+
+REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+HYPR = os.path.join(REPO, "desktops", "shared", "hypr")
+REGISTRY = os.path.join(REPO, "desktops", "shared", "settings-apps")
+SETTINGS = os.path.join(HYPR, "settings.sh")
+WINDOW = os.path.join(HYPR, "settings-window.py")
+
+
+def load(name, filename):
+    loader = importlib.machinery.SourceFileLoader(name, os.path.join(HYPR, filename))
+    spec = importlib.util.spec_from_loader(name, loader)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    loader.exec_module(mod)
+    return mod
+
+
+def registered_ids():
+    ids = []
+    for name in sorted(os.listdir(REGISTRY)):
+        if name.startswith("demiarch-") and name.endswith(".desktop"):
+            ids.append(name[len("demiarch-"):-len(".desktop")])
+    return ids
+
+
+def isolated_env(tmp):
+    env = os.environ.copy()
+    for name, sub in (
+        ("HOME", ""),
+        ("XDG_CONFIG_HOME", ".config"),
+        ("XDG_STATE_HOME", ".local/state"),
+        ("XDG_DATA_HOME", ".local/share"),
+        ("XDG_CACHE_HOME", ".cache"),
+        ("XDG_RUNTIME_DIR", "run"),
+    ):
+        path = os.path.join(tmp, sub) if sub else tmp
+        os.makedirs(path, mode=0o700, exist_ok=True)
+        env[name] = path
+    bindir = os.path.join(tmp, "bin")
+    os.makedirs(bindir, exist_ok=True)
+    hyprctl = os.path.join(bindir, "hyprctl")
+    with open(hyprctl, "w", encoding="utf-8") as fh:
+        fh.write("#!/usr/bin/env bash\nexit 0\n")
+    os.chmod(hyprctl, 0o755)
+    env["PATH"] = bindir + os.pathsep + env.get("PATH", "")
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    env["GDK_BACKEND"] = "x11"
+    for name in ("HYPRLAND_INSTANCE_SIGNATURE", "WAYLAND_DISPLAY", "DEMIARCH_ROFI_ANCHOR"):
+        env.pop(name, None)
+    return env
+
+
+class SettingsMapTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.mod = load("settings_window_661", "settings-window.py")
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="demiarch-661-")
+        self.env = isolated_env(self.tmp)
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_every_registered_id_is_on_exactly_one_page(self):
+        placed = [i for _c, (_p, _t, ids, _s) in self.mod.pages() for i in ids]
+        self.assertEqual(sorted(placed), sorted(set(placed)), "an ID is on two pages")
+        self.assertEqual(sorted(placed), registered_ids())
+        listed = subprocess.run(["bash", SETTINGS, "list"], env=self.env, capture_output=True,
+                                text=True, check=True).stdout
+        self.assertEqual(sorted(line.split("\t")[0] for line in listed.splitlines()), registered_ids())
+
+    def test_sidebar_categories_and_pages_in_order(self):
+        self.assertEqual([c for c, _ in self.mod.CATEGORIES], [
+            "Appearance", "Displays & Windows", "Input", "Sound & Connections", "Apps & System"])
+        order = [p for _c, (p, _t, _i, _s) in self.mod.pages()]
+        self.assertEqual(order, [
+            "wallpaper", "bar", "effects", "notifications", "displays", "windows", "keyboard",
+            "shortcuts", "cursor", "sound", "network", "bluetooth", "apps", "startup",
+            "screensaver", "login", "updates", "system"])
+        self.assertEqual(self.mod.page_for_id("hyprland"), "windows")
+        self.assertEqual(self.mod.page_for_id("display-settings"), "displays")
+        self.assertIsNone(self.mod.page_for_id("nope"))
+
+    def test_every_hyprland_schema_category_is_on_one_page(self):
+        import json
+        with open(os.path.join(HYPR, "hyprland-settings-schema.json"), encoding="utf-8") as fh:
+            schema = json.load(fh)["categories"]
+        placed = [s for _c, (_p, _t, _i, cats) in self.mod.pages() for s in cats]
+        self.assertEqual(sorted(placed), sorted(schema))
+
+    def test_list_output_is_unchanged_and_window_rejects_unknown_ids(self):
+        before = subprocess.run(["bash", SETTINGS, "list"], env=self.env, capture_output=True,
+                                text=True, check=True).stdout
+        self.assertEqual(len(before.splitlines()), 17)
+        bad = subprocess.run(["bash", SETTINGS, "window", "nope"], env=self.env,
+                             capture_output=True, text=True)
+        self.assertNotEqual(bad.returncode, 0)
+        self.assertIn("no settings page called nope", bad.stderr)
+        after = subprocess.run(["bash", SETTINGS, "list"], env=self.env, capture_output=True,
+                               text=True, check=True).stdout
+        self.assertEqual(before, after)
+        launch = subprocess.run(["bash", SETTINGS, "launch", "nope"], env=self.env,
+                                capture_output=True, text=True)
+        self.assertNotEqual(launch.returncode, 0)
+
+    def test_both_profiles_link_the_new_window(self):
+        for mode in ("floating", "tiling"):
+            with open(os.path.join(REPO, "desktops", mode, "profile.conf"), encoding="utf-8") as fh:
+                self.assertIn("shared/hypr/settings-window.py:hypr/settings-window.py", fh.read())
+
+
+GUI_CHILD = r'''
+import importlib.machinery, importlib.util, os, sys, time, socket, subprocess
+HYPR = sys.argv[1]
+sys.path.insert(0, HYPR)
+import gi
+gi.require_version("Gtk", "3.0")
+from gi.repository import GLib, Gtk, Pango
+import demiarch_gtk as dg
+
+def load(name, filename):
+    loader = importlib.machinery.SourceFileLoader(name, os.path.join(HYPR, filename))
+    spec = importlib.util.spec_from_loader(name, loader)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    loader.exec_module(mod)
+    return mod
+
+def toplevels():
+    return [w for w in Gtk.Window.list_toplevels() if w.get_visible()]
+
+def walk(widget, out):
+    out.append(widget)
+    if isinstance(widget, Gtk.Container):
+        for child in widget.get_children():
+            walk(child, out)
+    return out
+
+def pump(seconds=0.3):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        while Gtk.events_pending():
+            Gtk.main_iteration_do(False)
+        time.sleep(0.01)
+
+dg.init()
+sw = load("settings_window_661", "settings-window.py")
+shell = sw.SettingsShell(dg, Gtk, GLib)
+shell.win.show_all()
+pump()
+
+# One toplevel, fixed sidebar order, no sort control.
+assert len(toplevels()) == 1, toplevels()
+labels = []
+for row in shell.sidebar.get_children():
+    labels.append(row.get_child().get_text())
+assert labels == ["Appearance", "Wallpaper & Theme", "Bar", "Effects", "Notifications",
+    "Displays & Windows", "Displays", "Windows", "Input", "Keyboard & Mouse", "Shortcuts",
+    "Cursor", "Sound & Connections", "Sound", "Network", "Bluetooth", "Apps & System", "Apps",
+    "Startup", "Screensaver", "Login Screen", "Updates", "System"], labels
+widgets = walk(shell.win, [])
+assert not any(isinstance(w, Gtk.MenuButton) for w in widgets)
+texts = [w.get_label() for w in widgets if isinstance(w, Gtk.Button)]
+assert not any(t and ("sort" in t.lower() or t in ("Alphabetical", "Most used", "Most recent")) for t in texts), texts
+assert not any(isinstance(w, Gtk.SearchEntry) for w in widgets)
+
+# Lazy pages: only the first page exists until another is shown.
+assert list(shell.pages) == ["wallpaper"], list(shell.pages)
+placeholder = shell.pages["wallpaper"][0]
+buttons = [w.get_label() for w in walk(placeholder, []) if isinstance(w, Gtk.Button)]
+assert buttons == ["Open Wallpaper Manager"], buttons
+
+# Pilots embed through the adapter, and pages are cached.
+shell.show_page("notifications")
+shell.show_page("bar")
+pump()
+assert len(toplevels()) == 1, toplevels()
+nhost, nctl = shell.pages["notifications"]
+bhost, bctl = shell.pages["bar"]
+assert isinstance(nhost, dg.EmbeddedSettingsPage) and nctl.win is nhost
+assert isinstance(bhost, dg.EmbeddedSettingsPage) and bctl.win is bhost
+assert nhost.window is shell.win and bhost.window is shell.win
+assert len([w for w in walk(nhost, []) if isinstance(w, Gtk.Button) and w.get_label() == "Send test"]) == 1
+assert "bar_height" in bctl.controls
+shell.show_page("wallpaper")
+shell.show_page("bar")
+assert shell.pages["bar"][1] is bctl, "pages are not cached"
+assert shell.stack.get_visible_child_name() == "bar"
+
+# Selecting a sidebar row switches the page.
+shell.sidebar.select_row(shell.rows["notifications"])
+assert shell.current == "notifications"
+
+# Pilots still run standalone.
+nm = load("ns_661", "notifications-settings.py")
+na = nm.NotificationsSettings(dg, Gtk, Pango)
+assert isinstance(na.win, dg.SettingsWindow)
+bs = load("bs_661", "bar-settings.py")
+ba = bs.BarSettings(dg, Gtk)
+assert isinstance(ba.win, dg.SettingsWindow)
+na.win.show_all()
+ba.win.show_all()
+pump()
+assert len(toplevels()) == 3, toplevels()
+na.win.destroy()
+ba.win.destroy()
+pump()
+
+# Cleanup on close: a waiting Bar spin change is written when the window is destroyed.
+written = []
+bar_mod = sys.modules["demiarch_bar_settings"]
+real_write = bar_mod.write_setting
+bar_mod.write_setting = lambda key, value: written.append((key, value))
+spin = bctl.controls["bar_height"]
+bctl.state["bar_height"] = int(spin.get_value())
+spin.set_value(spin.get_value() + 2)
+assert bctl.pending_numbers, "spin change was not queued"
+shell.win.destroy()
+pump()
+bar_mod.write_setting = real_write
+assert written and written[0][0] == "bar_height", written
+assert shell.cleaned
+print("gui ok")
+'''
+
+INSTANCE_CHILD = r'''
+import os, sys, time
+'''
+
+
+class SettingsWindowGuiTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="demiarch-661-gui-")
+        self.env = isolated_env(self.tmp)
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def xvfb(self, *args):
+        return ["xvfb-run", "-a", "-s", "-screen 0 1280x960x24", *args]
+
+    def test_window_embeds_pilots_caches_pages_and_cleans_up(self):
+        if not shutil.which("xvfb-run"):
+            self.skipTest("xvfb-run not available")
+        helper = os.path.join(self.tmp, "gui_check.py")
+        with open(helper, "w", encoding="utf-8") as fh:
+            fh.write(GUI_CHILD)
+        res = subprocess.run(self.xvfb(sys.executable, helper, HYPR), env=self.env,
+                             capture_output=True, text=True, timeout=120)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn("gui ok", res.stdout)
+
+    def test_standalone_pilots_open_their_own_window(self):
+        if not shutil.which("xvfb-run"):
+            self.skipTest("xvfb-run not available")
+        for script, dump in (("notifications-settings.py", "--dump"), ("bar-settings.py", "--dump")):
+            res = subprocess.run([sys.executable, os.path.join(HYPR, script), dump], env=self.env,
+                                 capture_output=True, text=True, timeout=60)
+            self.assertEqual(res.returncode, 0, script + res.stderr)
+
+    def wait_page(self, want, timeout=5):
+        deadline = time.monotonic() + timeout
+        seen = ""
+        while time.monotonic() < deadline:
+            try:
+                with open(self.page_file, encoding="utf-8") as fh:
+                    seen = fh.read().strip()
+            except OSError:
+                seen = ""
+            if seen == want:
+                break
+            time.sleep(0.1)
+        return seen
+
+    def test_single_instance_forwards_to_the_open_window(self):
+        if not shutil.which("xvfb-run"):
+            self.skipTest("xvfb-run not available")
+        sock = os.path.join(self.env["XDG_RUNTIME_DIR"], f"demiarch-settings-window-{os.getuid()}.sock")
+        self.page_file = os.path.join(self.tmp, "page")
+        self.env["DEMIARCH_SETTINGS_WINDOW_PAGE_FILE"] = self.page_file
+        first = subprocess.Popen(self.xvfb(sys.executable, WINDOW), env=self.env,
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                 start_new_session=True)
+        try:
+            deadline = time.monotonic() + 20
+            while not os.path.exists(sock) and time.monotonic() < deadline and first.poll() is None:
+                time.sleep(0.05)
+            self.assertTrue(os.path.exists(sock), "the first window did not create its socket")
+            second = subprocess.run(["bash", SETTINGS, "window", "bar"], env=self.env,
+                                    capture_output=True, text=True, timeout=20)
+            self.assertEqual(second.returncode, 0, second.stderr)
+            time.sleep(0.5)
+            self.assertIsNone(first.poll(), "the first window exited")
+            self.assertEqual(self.wait_page("bar"), "bar", "the second start did not switch the page")
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+                client.settimeout(2)
+                client.connect(sock)
+                client.sendall(b"show notifications\n")
+            time.sleep(0.3)
+            self.assertIsNone(first.poll(), "forwarding stopped the window")
+            self.assertEqual(self.wait_page("notifications"), "notifications")
+            unknown = subprocess.run([sys.executable, WINDOW, "nope"], env=self.env,
+                                     capture_output=True, text=True, timeout=20)
+            self.assertNotEqual(unknown.returncode, 0)
+        finally:
+            # xvfb-run does not pass SIGTERM on, so signal the window in its own session.
+            listing = subprocess.run(["ps", "-s", str(first.pid), "-o", "pid=,args="],
+                                     capture_output=True, text=True).stdout.splitlines()
+            found = [line.split()[0] for line in listing
+                     if "xvfb-run" not in line and "/python" in line
+                     and line.rstrip().endswith("/settings-window.py")]
+            self.assertEqual(len(found), 1, found)
+            os.kill(int(found[0]), 15)
+            try:
+                first.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                first.kill()
+                first.wait()
+        deadline = time.monotonic() + 5
+        while os.path.exists(sock) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertFalse(os.path.exists(sock), "the socket stayed after the window closed")
+        log = first.stderr.read()
+        first.stdout.close()
+        first.stderr.close()
+        self.assertNotIn("Traceback", log)
+
+
+if __name__ == "__main__":
+    unittest.main()

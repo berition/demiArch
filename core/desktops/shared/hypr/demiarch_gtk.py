@@ -2341,6 +2341,58 @@ class CornerPanelWindow(Gtk.Window):
         Gtk.main_quit()
 
 
+class EmbeddedSettingsPage(Gtk.Box):
+    """Host for an existing settings panel shown as a page of the combined Settings window (#661).
+
+    A panel builds its widgets against ``self.win``. Passing this host instead of a
+    SettingsWindow keeps the panel's own code: its content goes into ``content``, its
+    header buttons and switches into an action row at the top of the page, and its status
+    messages into a line at the bottom. The page is destroyed together with the outer
+    window, so a panel's "destroy" cleanup still runs when the combined window closes. Dialogs use
+    ``transient_for`` with the outer window, available as ``window``.
+    """
+
+    def __init__(self, window):
+        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        self.window = window
+        self.set_border_width(12)
+        top = Gtk.Box(spacing=8)
+        self.title = Gtk.Label(label="", xalign=0)
+        style(self.title, "name")
+        top.pack_start(self.title, True, True, 0)
+        self.header = Gtk.Box(spacing=6)
+        top.pack_end(self.header, False, False, 0)
+        self.pack_start(top, False, False, 0)
+        self.content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        self.pack_start(self.content, True, True, 0)
+        self.status = Gtk.Label(label="", xalign=0)
+        self.status.set_ellipsize(3)  # Pango.EllipsizeMode.END
+        style(self.status, "demiarch-status")
+        self.pack_start(self.status, False, False, 0)
+
+    def set_page_title(self, title):
+        self.title.set_text(title)
+
+    def add_header_button(self, label, callback, suggested=False, at_start=False):
+        button = Gtk.Button(label=label)
+        if suggested:
+            style(button, "suggested-action")
+        button.connect("clicked", callback)
+        if at_start:
+            self.header.pack_start(button, False, False, 0)
+        else:
+            self.header.pack_end(button, False, False, 0)
+        return button
+
+    def set_status(self, text, error=False):
+        self.status.set_text(text)
+        ctx = self.status.get_style_context()
+        if error:
+            ctx.add_class("error")
+        else:
+            ctx.remove_class("error")
+
+
 def open_settings_window(title, width, height, subtitle=None, anchor=None, app_id="settings"):
     """A floating SettingsWindow, or a corner panel when opened from the bar."""
     if anchor:

@@ -80,7 +80,7 @@ def write_setting(key, value):
 
 
 class BarSettings:
-    def __init__(self, dg, Gtk):
+    def __init__(self, dg, Gtk, host=None):
         self.dg, self.Gtk = dg, Gtk
         self.loading = True
         self.state = {}
@@ -88,7 +88,8 @@ class BarSettings:
         self.pending_numbers = {}
         self.number_timer = None
         self.GLib = None
-        self.win = dg.SettingsWindow(
+        # host: an EmbeddedSettingsPage of the combined Settings window (#661).
+        self.win = host if host is not None else dg.SettingsWindow(
             "Bar", 940, 640,
             subtitle="Visibility, appearance, and taskbar behavior",
         )
