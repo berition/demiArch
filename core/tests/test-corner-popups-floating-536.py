@@ -10,6 +10,7 @@ focus-out and Escape.
 Run: xvfb-run -a python3 core/tests/test-corner-popups-floating-536.py
 """
 import importlib.machinery
+import json
 import importlib.util
 import os
 import re
@@ -209,17 +210,69 @@ class GtkTests(unittest.TestCase):
         win = self.dg.CornerPanelWindow("Network", anchor="southeast", app_id="t536")
         closed = []
         win.close = lambda: closed.append(True)
+        win.get_mapped = lambda: True
         win.has_toplevel_focus = lambda: False
         # Placement guard suppresses focus-out while Hyprland moves the popup.
         win._guard_placement()
         win._on_focus_out()
         self.pump(220)
         self.assertEqual(closed, [])
-        # Once the guard expires, focus-out closes the popup.
-        win._placement_guard_until = 0.0
+        # Once the guard expires, the scheduled re-check closes an unfocused popup.
+        self.pump(250)
+        self.assertEqual(closed, [True])
+        closed.clear()
+        # A normal focus-out also closes the popup.
         win._on_focus_out()
         self.pump(260)
         self.assertEqual(closed, [True])
+        win.get_mapped = lambda: False
+        self.assertFalse(win._close_if_still_unfocused())
+        self.assertEqual(closed, [True])
+        win.destroy()
+        self.pump()
+
+    def test_available_height_is_cached_per_opening(self):
+        from unittest import mock
+        dg = self.dg
+        win = dg.CornerPanelWindow("Sound", anchor="southeast", app_id="t536")
+        calls = []
+        monitors = [{"id": 0, "name": "DP-1", "x": 0, "y": 0, "width": 1920, "height": 1080,
+                     "scale": 1, "transform": 0, "reserved": [0, 44, 0, 44], "focused": True}]
+
+        def query(args, timeout=1.0):
+            calls.append(args[0])
+            if args[0] == "monitors":
+                return monitors
+            if args[0] == "cursorpos":
+                return {"x": 10, "y": 10}
+            if args[0] == "getoption":
+                return {"int": 3}
+            return None
+
+        with mock.patch.dict(os.environ, {"HYPRLAND_INSTANCE_SIGNATURE": "test"}), \
+             mock.patch.object(dg, "hyprctl_json", side_effect=query):
+            expected = 1080 - 88 - 16 - 6
+            self.assertEqual(win.available_height(), expected)
+            self.assertEqual(win.available_height(), expected)
+            self.assertEqual(win.available_height(), expected)
+            self.assertEqual(calls, ["monitors", "cursorpos", "getoption"])
+            with mock.patch.object(win, "_fit_height", side_effect=win.available_height), \
+                 mock.patch.object(win, "_show_backdrop"), \
+                 mock.patch.object(Gtk.Window, "show_all"):
+                win.show_all()
+            self.assertEqual(calls, ["monitors", "cursorpos", "getoption"] * 2)
+        win.destroy()
+        self.pump()
+
+    def test_fit_height_sends_target_to_placer(self):
+        from unittest import mock
+        dg = self.dg
+        win = dg.CornerPanelWindow("Sound", anchor="southeast", app_id="t536")
+        with mock.patch.object(win._placer, "set_fitted_size") as fitted:
+            win._show_descendants(win)
+            win._fit_height()
+            self.assertEqual(fitted.call_count, 1)
+            self.assertEqual(fitted.call_args[0][:2], (win._panel_width, win._fitted_height))
         win.destroy()
         self.pump()
 
@@ -241,6 +294,7 @@ class GtkTests(unittest.TestCase):
         closed = []
         app.win.close = lambda: closed.append(True)
         app.win.has_toplevel_focus = lambda: False
+        app.win.get_mapped = lambda: True
         app._on_focus_out()
         self.pump(300)
         self.assertEqual(closed, [True])
@@ -368,7 +422,7 @@ class RuntimePlacementTests(unittest.TestCase):
         self.assertFalse(placer._user_dragged)
         self.assertEqual(dispatched[-1], "hl.dsp.window.move({ x = 1489, y = 765, window = 'address:0x1' })")
 
-    def test_shrink_dispatches_resize_to_fitted_allocation(self):
+    def test_shrink_dispatches_resize_to_fitted_size(self):
         dg = self.dg
         monitors = [{
             "id": 0, "name": "DP-1", "x": 0, "y": 0,
@@ -396,12 +450,130 @@ class RuntimePlacementTests(unittest.TestCase):
             None, "southeast", "org.demiarch.panel.southeast",
             gap=8, hypr_query=fake_query, hypr_dispatch=dispatched.append, pid=99,
         )
-        placer._last_alloc = (420, 220)
+        # The last allocation is the size Hyprland already gave the window. A shrink
+        # does not produce a size-allocate, so the fitted size must drive the resize.
+        placer._last_alloc = (420, 460)
+        placer._fitted_size = (420, 460)
+        placer.schedule = lambda initial=False: None
+        placer.set_fitted_size(420, 220, True)
         self.assertTrue(placer.place_once())
         self.assertIn(
             "hl.dsp.window.resize({ x = 420, y = 220, window = 'address:0x1' })",
             dispatched,
         )
+        self.assertEqual(dispatched[-1], "hl.dsp.window.move({ x = 1489, y = 805, window = 'address:0x1' })")
+
+        # Growing: a stale smaller allocation must not shrink the window back.
+        client["at"] = [1489, 805]
+        client["size"] = [420, 220]
+        placer._last_alloc = (420, 220)
+        placer.set_fitted_size(420, 300, True)
+        dispatched.clear()
+        placer.place_once()
+        self.assertEqual(dispatched[0], "hl.dsp.window.resize({ x = 420, y = 300, window = 'address:0x1' })")
+
+        # Dragged: later content changes still resize, without moving back to the corner.
+        client["at"] = [600, 300]
+        client["size"] = [420, 300]
+        dispatched.clear()
+        self.assertFalse(placer.place_once())
+        self.assertTrue(placer._user_dragged)
+        placer.set_fitted_size(420, 200, True)
+        self.assertTrue(placer.place_once())
+        self.assertEqual(dispatched, ["hl.dsp.window.resize({ x = 420, y = 200, window = 'address:0x1' })"])
+
+        # The calendar never sends a fitted size, so placement does not resize it.
+        dispatched.clear()
+        cal = dg.FloatingPopupPlacer(
+            None, "calendar", "org.demiarch.panel.southeast",
+            hypr_query=fake_query, hypr_dispatch=dispatched.append, pid=99,
+        )
+        cal._last_alloc = (300, 100)
+        cal.place_once()
+        self.assertFalse(any("window.resize" in d for d in dispatched))
+
+    def test_floating_backdrop_leaves_bars_clear_for_panel_and_calendar(self):
+        from unittest import mock
+        dg = self.dg
+
+        class Surface:
+            def __init__(self, **kwargs):
+                self.calls = {}
+            def __getattr__(self, name):
+                if name == "get_screen":
+                    return lambda: self
+                def record(*args):
+                    self.calls.setdefault(name, []).append(args)
+                return record
+
+        class FakeLS:
+            class Layer:
+                TOP = "top"
+                BOTTOM = "bottom"
+            class KeyboardMode:
+                NONE = "none"
+            class Edge:
+                TOP = "top"
+                BOTTOM = "bottom"
+                LEFT = "left"
+                RIGHT = "right"
+            def is_supported(self):
+                return True
+            def __getattr__(self, name):
+                def record(window, *args):
+                    if name == "set_margin":
+                        window.calls.setdefault(name, {})[args[0]] = args[1]
+                    else:
+                        window.calls[name] = args[0] if args else True
+                return record
+
+        display = mock.Mock()
+        display.get_n_monitors.return_value = 1
+        gtk = mock.Mock()
+        gtk.Window.side_effect = lambda: Surface()
+        gtk.DrawingArea.side_effect = lambda: None
+        fake_gdk = mock.Mock()
+        fake_gdk.Display.get_default.return_value = display
+        cfgdir = tempfile.mkdtemp(prefix="demiarch-536-backdrop-")
+        os.makedirs(os.path.join(cfgdir, "demiarch"))
+        with mock.patch.object(dg, "_layer_shell", return_value=FakeLS()), \
+             mock.patch.object(dg, "Gtk", gtk), mock.patch.object(dg, "Gdk", fake_gdk), \
+             mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": cfgdir}):
+            for auto_hide in (False, True):
+                with open(os.path.join(cfgdir, "demiarch", "bar.json"), "w", encoding="utf-8") as fh:
+                    json.dump({"auto_hide": auto_hide, "bar_height": 50,
+                               "show_top": True, "show_bottom": True}, fh)
+                panel = mock.Mock()
+                panel._backdrop = None
+                dg.CornerPanelWindow._show_backdrop(panel)
+                cal = mock.Mock()
+                cal._backdrop = None
+                cal.dg = dg
+                calendar_panel.CalendarPanel.show(cal)
+                for backend in (panel._backdrop, cal._backdrop):
+                    calls = backend.windows[0].calls
+                    self.assertEqual(calls["set_namespace"], "demiarch-floating-popup-backdrop")
+                    self.assertEqual(calls["set_layer"], "bottom")
+                    self.assertEqual(calls["set_exclusive_zone"], 0)
+                    if auto_hide:
+                        self.assertEqual(calls["set_margin"], {"top": 50, "bottom": 50})
+                    else:
+                        self.assertNotIn("set_margin", calls)
+            launcher = dg._PanelBackdrop(lambda: None).windows[0].calls
+            self.assertEqual(launcher["set_namespace"], "demiarch-bar-panel-backdrop")
+            self.assertEqual(launcher["set_layer"], "top")
+            self.assertEqual(launcher["set_exclusive_zone"], -1)
+        self.assertNotIn("demiarch-floating-popup-backdrop", read("rules.lua"))
+
+    def test_auto_hide_placement_reserves_bar_height(self):
+        from unittest import mock
+        dg = self.dg
+        mon = {"id": 0, "x": 0, "y": 0, "width": 1920, "height": 1080,
+               "scale": 1, "transform": 0, "reserved": [0, 0, 0, 0]}
+        with mock.patch.object(dg, "bar_settings", return_value=(44, True, True, True)):
+            adjusted = dg.monitor_with_bar_reservation(mon)
+        self.assertEqual(adjusted["reserved"], [0, 44, 0, 44])
+
 
     def test_resize_reanchors_until_user_drags(self):
         dg = self.dg
