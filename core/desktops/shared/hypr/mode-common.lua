@@ -560,6 +560,8 @@ if hl.get_config("plugin.hyprbars.bar_height") ~= nil then
     hl.window_rule({ name = "floating-no-bar-pip", match = { title = "^Picture-in-Picture$" }, ["hyprbars:no_bar"] = true })
     hl.window_rule({ name = "floating-no-bar-screensaver",
       match = { class = "^(org.demiarch.screensaver|demiarch-screensaver)$" }, ["hyprbars:no_bar"] = true })
+    hl.window_rule({ name = "floating-no-bar-bar-panels",
+      match = { class = "^org[.]demiarch[.]panel([.].+)?$" }, ["hyprbars:no_bar"] = true })
   else
     -- plugin:hyprbars:enabled is a bool and Lua false is accepted, but on the live desktop the
     -- bars kept drawing (outside the border, since bar_precedence_over_border stayed at its

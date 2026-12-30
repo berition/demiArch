@@ -19,7 +19,11 @@ import json
 import os
 import re
 import stat
+import subprocess
 import sys
+import tempfile
+import threading
+import time
 
 
 def preload_gtk_layer_shell():
@@ -208,26 +212,10 @@ window.demiarch-panel, .demiarch-panel {{
 }}
 .demiarch-panel switch:checked {{ background-color: {primary}; }}
 .demiarch-panel switch slider {{ background-color: {text}; border-radius: 12px; }}
+/* Floating corner popups (#536): Hyprland draws the border, rounding and shadow. */
 .demiarch-panel-frame {{
   background-color: {surface};
-  border-style: solid;
-  border-color: alpha({primary}, 0.55);
-}}
-.demiarch-panel-frame.southeast {{
-  border-radius: 7px 0 0 0;
-  border-width: 3px 0 0 3px;
-}}
-.demiarch-panel-frame.southwest {{
-  border-radius: 0 7px 0 0;
-  border-width: 3px 3px 0 0;
-}}
-.demiarch-panel-frame.northeast {{
-  border-radius: 0 0 0 7px;
-  border-width: 0 0 3px 3px;
-}}
-.demiarch-panel-frame.northwest {{
-  border-radius: 0 0 7px 0;
-  border-width: 0 3px 3px 0;
+  border-width: 0;
 }}
 .demiarch-panel scrolledwindow, .demiarch-panel viewport {{ background-color: transparent; }}
 .demiarch-panel scale trough {{
@@ -252,8 +240,6 @@ window.demiarch-calendar-overlay {{
 .demiarch-calendar {{
   background-color: {surface};
   color: {text};
-  border: 3px solid {primary};
-  border-radius: 7px;
   padding: 12px 14px 14px 14px;
   font-family: "Maple Mono NF", "Noto Sans", sans-serif;
   font-style: italic;
@@ -699,7 +685,7 @@ def secure_runtime_dir(environ=None):
 _clearance_module = None
 
 
-def track_panel_clearance(window, anchor, widget=None, enabled=True):
+def track_panel_clearance(window, anchor, widget=None, enabled=True, offset=(0, 0)):
     """Report a panel's covered rectangle so notifications move clear of it (#384).
 
     Loads notification-clearance.py next to this file once and calls its track(). Does
@@ -722,7 +708,8 @@ def track_panel_clearance(window, anchor, widget=None, enabled=True):
                 loader.exec_module(module)
                 _clearance_module = module
         if _clearance_module:
-            _clearance_module.track(window, anchor, widget=widget, enabled=enabled)
+            _clearance_module.track(window, anchor, widget=widget, enabled=enabled,
+                                    offset=offset)
     except Exception:  # noqa: BLE001 - clearance is best effort
         pass
 
@@ -730,6 +717,41 @@ def track_panel_clearance(window, anchor, widget=None, enabled=True):
 def panel_pidfile():
     runtime = secure_runtime_dir()
     return os.path.join(runtime, f"demiarch-bar-panel.{os.getuid()}")
+
+
+def panel_closed_file():
+    """Path recording the last focus-out close of a bar popup to avoid click-toggle races."""
+    runtime = secure_runtime_dir()
+    return os.path.join(runtime, f"demiarch-bar-panel.closed.{os.getuid()}")
+
+
+def _atomic_write_text(path, content):
+    directory = os.path.dirname(path)
+    os.makedirs(directory, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=directory, prefix=".demiarch-panel.")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(content)
+        os.replace(tmp, path)
+    except Exception:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def record_panel_focus_close(app_id, now_ms=None):
+    """Record a focus-out close timestamp so bar-panel.sh does not reopen on the same click."""
+    if not app_id:
+        return None
+    ts = int(time.time() * 1000) if now_ms is None else int(now_ms)
+    path = panel_closed_file()
+    try:
+        _atomic_write_text(path, f"{app_id} {ts}\n")
+        return path
+    except OSError:
+        return None
 
 
 def write_panel_pid(app_id):
@@ -836,37 +858,423 @@ class _PanelBackdrop:
         self.windows = []
 
 
-class CornerPanelWindow(Gtk.Window):
-    """A bar panel flush in a screen corner, with the edge-anchored pill look.
+PANEL_CORNER_GAP = 8  # px between a floating corner popup and the monitor edges (#536)
+PANEL_DRAG_THRESHOLD = 12  # px drift from last placed spot counts as a user drag
+PANEL_DEFAULT_BORDER = 3
+PANEL_PLACEMENT_GUARD_SEC = 0.35
+PANEL_FOCUS_OUT_MS = 120
 
-    Opened with --anchor from a Waybar button. A quick view closes on a click outside or
-    Esc. Call set_hold_open(True) while a step needs typing so a stray click does not
-    discard what was entered.
+
+def hyprctl_json(args, timeout=1.0):
+    """Run hyprctl -j <args> without a shell and parse JSON, or return None."""
+    if not os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"):
+        return None
+    try:
+        proc = subprocess.run(
+            ["hyprctl", "-j", *args],
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if proc.returncode != 0 or not proc.stdout.strip():
+        return None
+    try:
+        return json.loads(proc.stdout)
+    except ValueError:
+        return None
+
+
+def hyprctl_dispatch(expr, timeout=1.0):
+    """Run a single Hyprland dispatcher without a shell."""
+    if not os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"):
+        return False
+    try:
+        proc = subprocess.run(
+            ["hyprctl", "dispatch", expr],
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+        return proc.returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def monitor_logical_rect(mon):
+    """Return ((mx, my, mw, mh), (wx, wy, ww, wh)) in global logical coordinates.
+
+    Matches Hyprland 0.57.2 Monitor::m_size ((xfmd / scale).round()) and work area
+    (reserved [left, top, right, bottom] excluded). Handles fractional scale, 90/270
+    rotation (odd transform), and negative multi-monitor offsets.
+    """
+    mx = int(round(float(mon.get("x", 0))))
+    my = int(round(float(mon.get("y", 0))))
+    pw = float(mon.get("width") or 0)
+    ph = float(mon.get("height") or 0)
+    if int(mon.get("transform") or 0) % 2 == 1:
+        pw, ph = ph, pw
+    scale = float(mon.get("scale") or 1.0)
+    if scale <= 0:
+        scale = 1.0
+    mw = max(1, int(round(pw / scale)))
+    mh = max(1, int(round(ph / scale)))
+    reserved = list(mon.get("reserved") or (0, 0, 0, 0))
+    while len(reserved) < 4:
+        reserved.append(0)
+    rl, rt, rr, rb = (int(round(float(v or 0))) for v in reserved[:4])
+    wx = mx + rl
+    wy = my + rt
+    ww = max(1, mw - rl - rr)
+    wh = max(1, mh - rt - rb)
+    return (mx, my, mw, mh), (wx, wy, ww, wh)
+
+
+def pick_monitor_for_cursor(monitors, cursor=None):
+    """Pick the enabled monitor containing cursor (x, y), falling back to focused/closest."""
+    enabled = [m for m in (monitors or ()) if isinstance(m, dict) and not m.get("disabled")]
+    if not enabled:
+        return None
+    if cursor is not None:
+        cx, cy = float(cursor[0]), float(cursor[1])
+        for m in enabled:
+            (mx, my, mw, mh), _ = monitor_logical_rect(m)
+            if mx <= cx < mx + mw and my <= cy < my + mh:
+                return m
+        # Fallback to focused before distance so off-edge coords still prefer active screen.
+        for m in enabled:
+            if m.get("focused"):
+                return m
+        def _dist2(m):
+            (mx, my, mw, mh), _ = monitor_logical_rect(m)
+            dx = max(mx - cx, 0.0, cx - (mx + mw))
+            dy = max(my - cy, 0.0, cy - (my + mh))
+            return dx * dx + dy * dy
+        return min(enabled, key=_dist2)
+    for m in enabled:
+        if m.get("focused"):
+            return m
+    return enabled[0]
+
+
+def compute_popup_position(anchor, width, height, monitor,
+                           gap=PANEL_CORNER_GAP, border=0, calendar_top_gap=4):
+    """Compute global logical (x, y) for a floating popup on monitor's usable work area."""
+    _, (wx, wy, ww, wh) = monitor_logical_rect(monitor)
+    w = max(1, int(round(float(width))))
+    h = max(1, int(round(float(height))))
+    b = max(0, int(round(float(border))))
+    if anchor == "calendar":
+        tx = wx + (ww - w) // 2
+        ty = wy + max(0, int(calendar_top_gap)) + b
+    else:
+        edges = anchor if anchor in ANCHORS and anchor != "center" else "southeast"
+        inset = max(0, int(gap)) + b
+        if "west" in edges:
+            tx = wx + inset
+        elif "east" in edges:
+            tx = wx + ww - w - inset
+        else:
+            tx = wx + (ww - w) // 2
+        if "north" in edges:
+            ty = wy + inset
+        elif "south" in edges:
+            ty = wy + wh - h - inset
+        else:
+            ty = wy + (wh - h) // 2
+    min_x = wx + b
+    max_x = wx + ww - w - b
+    tx = min_x if max_x < min_x else max(min_x, min(tx, max_x))
+    min_y = wy + b
+    max_y = wy + wh - h - b
+    ty = min_y if max_y < min_y else max(min_y, min(ty, max_y))
+    return int(tx), int(ty)
+
+
+def find_popup_client(clients, wm_class, pid=None):
+    """Find our mapped popup window in hyprctl clients JSON."""
+    if not clients or not wm_class:
+        return None
+    fallback = None
+    for c in clients:
+        if not isinstance(c, dict) or not c.get("mapped", True):
+            continue
+        if c.get("class") != wm_class or not c.get("address"):
+            continue
+        if pid is not None and c.get("pid") == pid:
+            return c
+        if fallback is None:
+            fallback = c
+    return fallback
+
+
+class FloatingPopupPlacer:
+    """Keep a floating popup anchored on the cursor's monitor without blocking GTK (#536).
+
+    Hyprland's static move rules run once on first map on the focused monitor and do not
+    re-anchor when async content resizes the popup. This controller runs hyprctl queries
+    and moves in a background thread: it places the popup in the cursor monitor's usable
+    work area (accounting for scale, rotation, negative offsets, reserved bar zones and
+    border size), moves it across monitors if needed, and re-anchors on resize until the
+    user drags the window.
+    """
+
+    def __init__(self, window, anchor, wm_class, gap=PANEL_CORNER_GAP,
+                 calendar_top_gap=4, on_guard=None, hypr_query=None,
+                 hypr_dispatch=None, pid=None):
+        self.window = window
+        self.anchor = anchor
+        self.wm_class = wm_class
+        self.gap = gap
+        self.calendar_top_gap = calendar_top_gap
+        self._on_guard = on_guard
+        self._hypr_query = hypr_query or hyprctl_json
+        self._hypr_dispatch = hypr_dispatch or hyprctl_dispatch
+        self._pid = os.getpid() if pid is None else pid
+        self._active = True
+        self._user_dragged = False
+        self._last_placed_pos = None
+        self._target_monitor_name = None
+        self._launch_cursor = None
+        self._border_size = None
+        self._last_alloc = None
+        self._resize_source = None
+        self._lock = threading.Lock()
+        self._running = False
+        self._pending = False
+        self._capture_launch_cursor()
+        if window is not None:
+            window.connect("map-event", self._on_map)
+            window.connect("size-allocate", self._on_size_allocate)
+            window.connect("destroy", self._on_destroy)
+
+    def _hyprland_available(self):
+        if self._hypr_query is not hyprctl_json:
+            return True
+        return bool(os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"))
+
+    def _capture_launch_cursor(self):
+        if not self._hyprland_available():
+            return
+        if self._hypr_query is not hyprctl_json:
+            pos = self._hypr_query(["cursorpos"])
+            if isinstance(pos, dict) and "x" in pos and "y" in pos:
+                self._launch_cursor = (pos["x"], pos["y"])
+            return
+        def _grab():
+            pos = self._hypr_query(["cursorpos"])
+            if isinstance(pos, dict) and "x" in pos and "y" in pos:
+                self._launch_cursor = (pos["x"], pos["y"])
+        threading.Thread(target=_grab, daemon=True).start()
+
+    def _get_border_size(self):
+        if self._border_size is not None:
+            return self._border_size
+        opt = self._hypr_query(["getoption", "general:border_size"])
+        if isinstance(opt, dict) and isinstance(opt.get("int"), (int, float)):
+            self._border_size = max(0, int(opt["int"]))
+        else:
+            self._border_size = PANEL_DEFAULT_BORDER
+        return self._border_size
+
+    def _on_map(self, *_):
+        self.schedule(initial=True)
+        return False
+
+    def _on_size_allocate(self, _widget, alloc):
+        if not self._active or self._user_dragged:
+            return
+        if not self.window.get_mapped():
+            return
+        size = (int(alloc.width), int(alloc.height))
+        if size[0] <= 1 or size[1] <= 1 or size == self._last_alloc:
+            return
+        self._last_alloc = size
+        if self._resize_source is not None:
+            GLib.source_remove(self._resize_source)
+        self._resize_source = GLib.timeout_add(40, self._on_resize_timeout)
+
+    def _on_resize_timeout(self):
+        self._resize_source = None
+        self.schedule(initial=False)
+        return False
+
+    def _on_destroy(self, *_):
+        self.stop()
+
+    def stop(self):
+        self._active = False
+        if self._resize_source is not None:
+            try:
+                GLib.source_remove(self._resize_source)
+            except Exception:
+                pass
+            self._resize_source = None
+
+    def schedule(self, initial=False):
+        if not self._active or self._user_dragged or not self._hyprland_available():
+            return
+        with self._lock:
+            if self._running:
+                self._pending = True
+                return
+            self._running = True
+        threading.Thread(target=self._worker, args=(initial,), daemon=True).start()
+
+    def _worker(self, initial):
+        poll = initial
+        while self._active and not self._user_dragged:
+            try:
+                self.place_once(poll=poll)
+            except Exception:  # noqa: BLE001 - placement is best effort
+                pass
+            poll = False
+            with self._lock:
+                if self._pending and self._active and not self._user_dragged:
+                    self._pending = False
+                    continue
+                self._running = False
+                break
+
+    def place_once(self, poll=False):
+        """Query Hyprland once (with short bounded polling on initial map) and place popup."""
+        if not self._active or self._user_dragged:
+            return False
+        client = None
+        attempts = 8 if poll else 1
+        for attempt in range(attempts):
+            if not self._active or self._user_dragged:
+                return False
+            clients = self._hypr_query(["clients"])
+            client = find_popup_client(clients, self.wm_class, pid=self._pid)
+            if client is not None:
+                break
+            if attempt + 1 < attempts:
+                time.sleep(0.025)
+        if client is None:
+            return False
+
+        monitors = self._hypr_query(["monitors"])
+        if not isinstance(monitors, list) or not monitors:
+            return False
+
+        target_mon = None
+        if self._target_monitor_name:
+            target_mon = next(
+                (m for m in monitors
+                 if isinstance(m, dict) and not m.get("disabled")
+                 and m.get("name") == self._target_monitor_name),
+                None,
+            )
+        if target_mon is None:
+            cursor = self._launch_cursor
+            if cursor is None:
+                pos = self._hypr_query(["cursorpos"])
+                if isinstance(pos, dict) and "x" in pos and "y" in pos:
+                    cursor = (pos["x"], pos["y"])
+            target_mon = pick_monitor_for_cursor(monitors, cursor)
+            if target_mon is None:
+                return False
+            self._target_monitor_name = target_mon.get("name")
+
+        at = client.get("at") or [0, 0]
+        cx, cy = int(round(float(at[0]))), int(round(float(at[1])))
+        if self._last_placed_pos is not None:
+            lx, ly = self._last_placed_pos
+            if abs(cx - lx) > PANEL_DRAG_THRESHOLD or abs(cy - ly) > PANEL_DRAG_THRESHOLD:
+                self._user_dragged = True
+                return False
+
+        csize = client.get("size") or [0, 0]
+        w, h = int(round(float(csize[0]))), int(round(float(csize[1])))
+        if (w <= 1 or h <= 1) and self._last_alloc:
+            w, h = self._last_alloc
+        if w <= 1 or h <= 1:
+            return False
+
+        border = self._get_border_size()
+        tx, ty = compute_popup_position(
+            self.anchor, w, h, target_mon,
+            gap=self.gap, border=border, calendar_top_gap=self.calendar_top_gap,
+        )
+        wrong_mon = (
+            target_mon.get("id") is not None
+            and client.get("monitor") is not None
+            and client.get("monitor") != target_mon.get("id")
+        )
+        if not wrong_mon and abs(tx - cx) <= 1 and abs(ty - cy) <= 1:
+            self._last_placed_pos = (cx, cy)
+            return False
+
+        if callable(self._on_guard):
+            self._on_guard()
+        addr = str(client["address"])
+        sel = f"window = 'address:{addr}'"
+        if wrong_mon and target_mon.get("name"):
+            mon_name = str(target_mon["name"]).replace("'", "")
+            self._hypr_dispatch(
+                f"hl.dsp.window.move({{ monitor = '{mon_name}', follow = false, {sel} }})"
+            )
+        self._hypr_dispatch(f"hl.dsp.window.move({{ x = {tx}, y = {ty}, {sel} }})")
+        self._last_placed_pos = (tx, ty)
+        return True
+
+
+def panel_window_class(anchor):
+    """WM class / Wayland app id of a corner popup opened at anchor (#536).
+
+    rules.lua matches "org.demiarch.panel.<anchor>" to float, pin and place the popup in
+    that corner, and demiarch-bar keeps every org.demiarch.panel* class out of the taskbar.
+    """
+    anchor = anchor if anchor in ANCHORS and anchor != "center" else "southeast"
+    return f"{PANEL_CLASS}.{anchor}"
+
+
+def set_window_class(wm_class):
+    """Set the Wayland app id (GLib prgname) and the X11 WM_CLASS for windows mapped next."""
+    GLib.set_prgname(wm_class)
+    Gdk.set_program_class(wm_class)
+
+
+class CornerPanelWindow(Gtk.Window):
+    """A bar popup opened as a normal floating window in a screen corner (#536).
+
+    Opened with --anchor from a bar button. The window class is org.demiarch.panel.<anchor>,
+    so the Hyprland rules in rules.lua float and pin it, place it in that corner and leave it
+    at its own size. It is an ordinary window afterwards, so it can be dragged, and it gets
+    Hyprland's own border, rounding, shadow and wobble instead of a CSS border.
+    It closes when it loses focus or on Esc. Call set_hold_open(True) while a step needs
+    typing so a stray focus change does not discard what was entered.
     """
 
     def __init__(self, title, width=420, height=560, subtitle=None,
                  anchor="southeast", app_id="panel"):
         super().__init__(title=title)
         self.hold_open = False
-        self.anchor = anchor if anchor in ANCHORS else "southeast"
+        self.anchor = anchor if anchor in ANCHORS and anchor != "center" else "southeast"
         self.app_id = app_id
+        self.window_class = panel_window_class(self.anchor)
+        # Before the window is realized, so Hyprland sees this class when it maps.
+        set_window_class(self.window_class)
         self.set_default_size(width, height)
         self._panel_width = width
         self._fit_pending = False
         self._fitting = False
         self._fitted_height = None
         self._watched_scrolls = set()
-        # gtk-layer-shell sizes the layer surface from the window's allocation, which
-        # follows the size request rather than set_default_size. The scrolled body asks
-        # for only its minimum height, so without an explicit request the anchored panel
-        # collapses to a short strip (#225). Keep the width request, and set the height
-        # request from the content in _fit_height: compact when the content is short,
-        # growing up to the active monitor's available height, then scrolling (#247).
+        # The scrolled body asks for only its minimum height, so without an explicit
+        # request the panel collapses to a short strip (#225). Keep the width request, and
+        # set the height request from the content in _fit_height: compact when the content
+        # is short, growing up to the active monitor's available height, then scrolling
+        # (#247).
         self.set_size_request(width, -1)
         self.set_decorated(False)
         style(self, "demiarch-panel", "demiarch-settings")
-        self._backdrop = None
         self._placed = False
+        self._placement_guard_until = 0.0
 
         header = Gtk.HeaderBar(title=title, show_close_button=True)
         if subtitle:
@@ -895,12 +1303,27 @@ class CornerPanelWindow(Gtk.Window):
         self.connect("focus-out-event", self._on_focus_out)
         self.connect("check-resize", self._on_check_resize)
         write_panel_pid(app_id)
-        # gtk-layer-shell requires init before the window is realized.
+        self._placer = FloatingPopupPlacer(
+            self, self.anchor, self.window_class,
+            gap=PANEL_CORNER_GAP, on_guard=self._guard_placement,
+        )
         self._place()
         # Notifications in the same corner move clear of this panel while it is open (#384).
-        track_panel_clearance(self, lambda: self.anchor)
+        track_panel_clearance(self, lambda: self.anchor, offset=self._clearance_offset)
+
+    def _guard_placement(self):
+        self._placement_guard_until = time.monotonic() + PANEL_PLACEMENT_GUARD_SEC
+
+    def _clearance_offset(self):
+        """Shift from the flush anchor to the floating popup, PANEL_CORNER_GAP inside (#536)."""
+        gap = PANEL_CORNER_GAP
+        edges = self.anchor
+        dx = gap if "west" in edges else (-gap if "east" in edges else 0)
+        dy = gap if "north" in edges else (-gap if "south" in edges else 0)
+        return dx, dy
 
     def _show_descendants(self, widget):
+
         """Show every child without mapping the panel itself."""
         if isinstance(widget, Gtk.Container):
             for child in widget.get_children():
@@ -1036,11 +1459,6 @@ class CornerPanelWindow(Gtk.Window):
     def set_hold_open(self, hold):
         """Keep the panel open while a typing step is showing."""
         self.hold_open = bool(hold)
-        if self._backdrop is not None:
-            if self.hold_open:
-                self._backdrop.hide()
-            else:
-                self._backdrop.show()
 
     def on_key_press(self, _widget, event):
         if event.keyval == Gdk.KEY_Escape:
@@ -1077,77 +1495,62 @@ class CornerPanelWindow(Gtk.Window):
             self._fit_height()
         super().show_all()
         self._place()
-        if self._backdrop is None:
-            self._backdrop = _PanelBackdrop(self._outside_click)
-        if not self.hold_open:
-            self._backdrop.show()
-
-    def _outside_click(self):
-        if self.hold_open:
-            return
-        self.close()
 
     def _on_focus_out(self, *_):
         if self.hold_open:
             return False
-        # Layer-shell panels also close from the backdrop; this covers the fallback window.
+        if time.monotonic() < self._placement_guard_until:
+            return False
+        # A click elsewhere moves focus away, which closes the popup like a click outside.
         GLib.timeout_add(120, self._close_if_still_unfocused)
         return False
 
     def _close_if_still_unfocused(self):
         if self.hold_open:
             return False
+        if time.monotonic() < self._placement_guard_until:
+            return False
         if not self.has_toplevel_focus():
+            record_panel_focus_close(self.app_id)
             self.close()
         return False
 
     def _place(self):
+        """Ask for the corner position; Hyprland's window rules place it on Wayland.
+
+        A Wayland client cannot position its own toplevel, so rules.lua ("bar-corner-panel")
+        moves the window to its corner by class. On X11 the request below is honoured.
+        """
         if self._placed:
             return
-        LayerShell = _layer_shell()
-        if LayerShell is not None and LayerShell.is_supported():
-            LayerShell.init_for_window(self)
-            LayerShell.set_namespace(self, PANEL_NAMESPACE)
-            LayerShell.set_layer(self, LayerShell.Layer.OVERLAY)
-            LayerShell.set_exclusive_zone(self, -1)
-            LayerShell.set_keyboard_mode(self, LayerShell.KeyboardMode.ON_DEMAND)
-            anchors = {
-                "southeast": (LayerShell.Edge.BOTTOM, LayerShell.Edge.RIGHT),
-                "southwest": (LayerShell.Edge.BOTTOM, LayerShell.Edge.LEFT),
-                "northeast": (LayerShell.Edge.TOP, LayerShell.Edge.RIGHT),
-                "northwest": (LayerShell.Edge.TOP, LayerShell.Edge.LEFT),
-                "south": (LayerShell.Edge.BOTTOM,),
-                "north": (LayerShell.Edge.TOP,),
-                "east": (LayerShell.Edge.RIGHT,),
-                "west": (LayerShell.Edge.LEFT,),
-            }
-            for edge in anchors.get(self.anchor, anchors["southeast"]):
-                LayerShell.set_anchor(self, edge, True)
-            monitor, _ = _monitor_for_pointer()
-            if monitor is not None:
-                LayerShell.set_monitor(self, monitor)
-            self._placed = True
-            return
-        # Fallback when layer-shell is unavailable: a floating window in the corner.
-        self.set_type_hint(Gdk.WindowTypeHint.DIALOG)
-        display = Gdk.Display.get_default()
-        monitor = display.get_primary_monitor() if display is not None else None
-        if monitor is not None:
-            geom = monitor.get_geometry()
-            width, height = self.get_size()
-            x = geom.x + geom.width - width
-            y = geom.y + geom.height - height
-            if "west" in self.anchor or self.anchor == "west":
-                x = geom.x
-            if "north" in self.anchor or self.anchor == "north":
-                y = geom.y
-            self.move(x, y)
         self._placed = True
+        display = Gdk.Display.get_default()
+        monitor, _ = _monitor_for_pointer()
+        if monitor is None and display is not None:
+            monitor = display.get_primary_monitor()
+        if monitor is None:
+            return
+        geom = monitor.get_geometry()
+        width, height = self.get_size()
+        gap = PANEL_CORNER_GAP
+        edges = self.anchor
+        if "west" in edges:
+            x = geom.x + gap
+        elif "east" in edges:
+            x = geom.x + geom.width - width - gap
+        else:
+            x = geom.x + (geom.width - width) // 2
+        if "north" in edges:
+            y = geom.y + gap
+        elif "south" in edges:
+            y = geom.y + geom.height - height - gap
+        else:
+            y = geom.y + (geom.height - height) // 2
+        self.move(x, y)
 
     def _on_destroy(self, *_):
-        if self._backdrop is not None:
-            self._backdrop.destroy()
-            self._backdrop = None
+        if getattr(self, "_placer", None) is not None:
+            self._placer.stop()
         clear_panel_pid(self.app_id)
         Gtk.main_quit()
 
