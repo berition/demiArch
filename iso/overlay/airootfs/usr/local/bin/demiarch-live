@@ -483,18 +483,19 @@ live_use_bundled() {
     live_log "the bundled installer checksum is not a SHA-256"
     return 1
   }
-  cp "$bundled" "$LIVE_INSTALLER" || return 1
+  # Overwrite the private file created by mktemp, keeping its inode and permissions.
+  [[ -f $LIVE_INSTALLER && ! -L $LIVE_INSTALLER ]] || return 1
+  cat -- "$bundled" > "$LIVE_INSTALLER" || return 1
   actual=$(sha256sum "$LIVE_INSTALLER" | cut -d' ' -f1)
   if [[ ${expected,,} != "$actual" ]]; then
     live_log "the bundled installer does not match its checksum (expected $expected, got $actual)"
-    rm -f "$LIVE_INSTALLER"
+    : > "$LIVE_INSTALLER" || true
     return 1
   fi
   if ! [[ $(head -c 2 "$LIVE_INSTALLER") == '#!' ]] || ! grep -q 'release_tag=' "$LIVE_INSTALLER"; then
     live_log "the bundled installer is not an install.sh"
     return 1
   fi
-  chmod 700 "$LIVE_INSTALLER"
   live_log "using the bundled installer $bundled (SHA-256 $actual)"
   return 0
 }
@@ -517,7 +518,10 @@ live_wants_latest() {
 
 live_latest_failed() {
   LIVE_FALLBACK="$1; using the installer on this stick."
-  rm -f "$LIVE_INSTALLER"
+  # Discard the download without removing the private file; the EXIT trap removes it.
+  if [[ -f $LIVE_INSTALLER && ! -L $LIVE_INSTALLER ]]; then
+    : > "$LIVE_INSTALLER" || true
+  fi
   live_log "$LIVE_FALLBACK"
   return 1
 }
