@@ -2196,16 +2196,24 @@ def run_gui():
             insp_head.pack_end(self.primary_btn, False, False, 0)
             insp_card.pack_start(insp_head, False, False, 0)
 
-            grid = Gtk.Grid(column_spacing=16, row_spacing=10)
-            grid.set_column_homogeneous(True)
+            # Two label/control grids side by side, each taking half the width. A single
+            # four-column homogeneous grid gave every column the width of the widest one
+            # (the X/Y position spins), which made the window wider than a 1280px screen (#609).
+            grid = Gtk.Box(spacing=32, homogeneous=True)
+            grid_left = Gtk.Grid(column_spacing=16, row_spacing=10)
+            grid_right = Gtk.Grid(column_spacing=16, row_spacing=10)
+            grid.pack_start(grid_left, True, True, 0)
+            grid.pack_start(grid_right, True, True, 0)
 
             def _add_row(row, label_a, widget_a, label_b, widget_b):
                 la = Gtk.Label(label=label_a, xalign=0)
                 lb = Gtk.Label(label=label_b, xalign=0)
-                grid.attach(la, 0, row, 1, 1)
-                grid.attach(widget_a, 1, row, 1, 1)
-                grid.attach(lb, 2, row, 1, 1)
-                grid.attach(widget_b, 3, row, 1, 1)
+                widget_a.set_hexpand(True)
+                widget_b.set_hexpand(True)
+                grid_left.attach(la, 0, row, 1, 1)
+                grid_left.attach(widget_a, 1, row, 1, 1)
+                grid_right.attach(lb, 0, row, 1, 1)
+                grid_right.attach(widget_b, 1, row, 1, 1)
 
             self.res_combo = Gtk.ComboBoxText()
             self.res_combo.connect("changed", self.on_res_changed)

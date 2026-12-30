@@ -332,8 +332,8 @@ signal_rofi() {
 
 # wait_rofi_gone TRIES: wait up to TRIES * 0.05 s for every rofi to exit.
 wait_rofi_gone() {
-  local _
-  for (( _ = 0; _ < $1; _++ )); do
+  local i
+  for (( i = 0; i < $1; i++ )); do
     rofi_open || return 0
     sleep 0.05
   done
@@ -351,7 +351,7 @@ wait_rofi_gone() {
 # the daemon stays warm in memory; fall back to TERM/KILL for one-shot instances or an
 # unresponsive daemon. A stale pid file is removed.
 close_app_launcher() {
-  local pidfile=${XDG_RUNTIME_DIR:-/tmp}/demiarch-app-launcher.$uid.pid pid="" cmdline="" _
+  local pidfile=${XDG_RUNTIME_DIR:-/tmp}/demiarch-app-launcher.$uid.pid pid="" cmdline="" i
   [[ -f $pidfile ]] || return 0
   read -r pid < "$pidfile" || true
   if [[ $pid =~ ^[0-9]+$ ]] && (( pid > 1 )) \
@@ -360,13 +360,13 @@ close_app_launcher() {
     if grep -qx '.*app-launcher\.py' <<< "$cmdline"; then
       if grep -qx -- '--daemon' <<< "$cmdline" && [[ -f $here/launcher.sh ]]; then
         bash "$here/launcher.sh" dismiss >/dev/null 2>&1 || true
-        for (( _ = 0; _ < 10; _++ )); do
+        for (( i = 0; i < 10; i++ )); do
           [[ -f $pidfile ]] || return 0
           sleep 0.05
         done
       fi
       kill -TERM "$pid" 2>/dev/null
-      for (( _ = 0; _ < 10; _++ )); do
+      for (( i = 0; i < 10; i++ )); do
         kill -0 "$pid" 2>/dev/null || break
         sleep 0.05
       done
@@ -404,14 +404,14 @@ screensaver_windows() {
 # tile slot, and closing it would reflow the tiled windows underneath (#379). Without TRIES it
 # returns at once when no screensaver window is listed yet.
 show_on_top() {
-  local tries=${1:-0} addr first="" _ clients
-  for (( _ = 0; ; _++ )); do
+  local tries=${1:-0} addr first="" i clients
+  for (( i = 0; ; i++ )); do
     clients=$(hyprctl clients -j 2>/dev/null)
     # No window list (hyprctl missing or failing): nothing to do.
     jq -e 'type == "array"' <<< "$clients" >/dev/null 2>&1 || return 0
     first=$(screensaver_windows | head -n1)
     [[ -n $first ]] && break
-    (( _ < tries )) || return 0
+    (( i < tries )) || return 0
     sleep 0.05
   done
   for addr in $(screensaver_windows); do

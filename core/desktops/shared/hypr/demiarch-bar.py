@@ -2763,6 +2763,9 @@ class HyprlandState:
         self.active_window_class = ""
         self.clients = []
         self.urgent_addresses = set()
+        # Bumped by every event that changes which workspace or monitor is shown, so a
+        # snapshot fetched before such an event can be told apart (#564).
+        self.view_seq = 0
 
     def apply_snapshot(self, monitors=None, clients=None, active_window=None):
         if monitors is not None:
@@ -2789,6 +2792,17 @@ class HyprlandState:
         event, payload = parse_hyprland_event(line)
         if not event:
             return set()
+        if event in (
+            "workspace",
+            "workspacev2",
+            "focusedmon",
+            "focusedmonv2",
+            "monitoradded",
+            "monitoraddedv2",
+            "monitorremoved",
+            "monitorremovedv2",
+        ):
+            self.view_seq += 1
         dirty = set()
         if event == "workspace":
             try:
@@ -3023,25 +3037,68 @@ def read_network_status():
     return {"text": "󰖪 Offline", "state": "disconnected", "name": ""}
 
 
+def _stop_bluetoothctl_group(proc, grace=1.0):
+    """Stop a timed-out bluetoothctl and anything it started, then reap it."""
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        try:
+            os.killpg(proc.pid, sig)
+        except (ProcessLookupError, PermissionError):
+            break
+        deadline = time.monotonic() + grace
+        while time.monotonic() < deadline:
+            proc.poll()
+            try:
+                os.killpg(proc.pid, 0)
+            except ProcessLookupError:
+                break
+            except PermissionError:
+                break
+            time.sleep(0.02)
+        else:
+            continue
+        break
+    try:
+        proc.wait(timeout=grace)
+    except subprocess.TimeoutExpired:
+        pass
+
+
+def _run_bluetoothctl(args, timeout=1.5):
+    """Run bluetoothctl in its own session with stdin closed, and kill the group on timeout."""
+    proc = subprocess.Popen(
+        ["bluetoothctl", *args],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        start_new_session=True,
+    )
+    try:
+        out, err = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        _stop_bluetoothctl_group(proc)
+        try:
+            proc.communicate(timeout=1.0)
+        except (subprocess.TimeoutExpired, OSError, ValueError):
+            pass
+        raise
+    finally:
+        for stream in (proc.stdout, proc.stderr):
+            if stream is not None:
+                try:
+                    stream.close()
+                except OSError:
+                    pass
+    return subprocess.CompletedProcess(proc.args, proc.returncode, out, err)
+
+
 def read_bluetooth_status():
     try:
-        proc = subprocess.run(
-            ["bluetoothctl", "show"],
-            capture_output=True,
-            text=True,
-            timeout=1.5,
-            check=False,
-        )
+        proc = _run_bluetoothctl(["show"])
         if proc.returncode == 0:
             if "Powered: no" in proc.stdout:
                 return {"text": "󰂲 Off", "powered": False}
-            devs = subprocess.run(
-                ["bluetoothctl", "devices", "Connected"],
-                capture_output=True,
-                text=True,
-                timeout=1.5,
-                check=False,
-            )
+            devs = _run_bluetoothctl(["devices", "Connected"])
             if devs.returncode == 0 and devs.stdout.strip():
                 first = devs.stdout.strip().splitlines()[0].split(" ", 2)
                 alias = first[2] if len(first) > 2 else "Connected"
@@ -3772,6 +3829,30 @@ def resolve_monitor_name(monitor, hypr_monitors, focused_monitor=""):
     return focused_monitor or next(iter(mons), "")
 
 
+
+SCREENSAVER_CLASSES = frozenset({"org.demiarch.screensaver", "demiarch-screensaver"})
+
+
+def hover_preview_should_hide(preview_address, clients):
+    """True when a taskbar hover preview should be dismissed (#592).
+
+    GTK does not send leave-notify when the hovered card is removed, so closing the
+    previewed window leaves the overlay preview on screen. The preview is an overlay
+    layer surface, so it also stays visible above the fullscreen screensaver.
+    Hide it when the previewed window is gone, or when a screensaver window is open.
+    """
+    if not preview_address:
+        return False
+    found = False
+    for client in clients or []:
+        cls = str(client.get("class") or client.get("initialClass") or "")
+        if cls in SCREENSAVER_CLASSES:
+            return True
+        if str(client.get("address") or "") == str(preview_address):
+            found = True
+    return not found
+
+
 def compute_preview_position(card_local_x, card_w, preview_w, monitor_w, bar_height, gap=8):
     """Compute (margin_left, margin_bottom) for a Wayland overlay hover preview."""
     mon_w = max(1, int(monitor_w or 1920))
@@ -3845,6 +3926,11 @@ def clamp_preview_origin(
     px = max(left, min(right, raw_x))
     py = max(int(mon_y), int(card_y) - max(1, int(preview_h)) - max(0, int(gap)))
     return (px, py)
+
+
+def snapshot_view_is_stale(snapshot, hypr):
+    """True when a workspace or monitor event arrived after this snapshot's fetch began (#564)."""
+    return len(snapshot) > 3 and snapshot[3] != hypr.view_seq
 
 
 class CoalescingBackgroundWorker:
@@ -5943,6 +6029,7 @@ def run_bar_daemon():
             self._rt_bridge = RealtimeSignalBridge()
             self._preview_win = None
             self._preview_hide_id = 0
+            self._preview_address = None
             self._pending_input_wins = set()
             self._panel_open = False
             self._panel_checked_at = 0.0
@@ -5960,6 +6047,7 @@ def run_bar_daemon():
             self._hypr_worker = CoalescingBackgroundWorker(
                 self._fetch_hyprland_snapshot_bg, self._apply_hyprland_snapshot, GLib.idle_add
             )
+            self._hypr_snapshot_retried = False
             self._apply_css()
             self._setup_signals()
             self._setup_monitors()
@@ -7036,6 +7124,8 @@ def run_bar_daemon():
                 self._preview_win._title_lbl, title, preview_title_width_cap(mon_w)
             )
             self._preview_win._meta_lbl.set_text(f"{cls} · {status}" if cls else status)
+            self._preview_address = str(client.get("address") or "") or None
+            self._preview_bar = bot_w
             # The preview window is reused; let it shrink again after a long title.
             self._preview_win.resize(1, 1)
             local_rect = self._window_rect_for_widget(bot_w, card_widget)
@@ -7070,9 +7160,22 @@ def run_bar_daemon():
 
         def _hide_hover_preview(self):
             self._preview_hide_id = 0
+            self._preview_address = None
+            self._preview_bar = None
             if self._preview_win is not None:
                 self._preview_win.hide()
             return GLib.SOURCE_REMOVE
+
+        def _dismiss_stale_hover_preview(self):
+            """Hide the hover preview if its window closed or the screensaver is up (#592)."""
+            preview = self._preview_win
+            if preview is None or not preview.get_visible():
+                return
+            if hover_preview_should_hide(getattr(self, "_preview_address", None), self.hypr.clients):
+                if self._preview_hide_id:
+                    GLib.source_remove(self._preview_hide_id)
+                    self._preview_hide_id = 0
+                self._hide_hover_preview()
 
         @staticmethod
         def _widget_natural_width(widget):
@@ -7177,6 +7280,7 @@ def run_bar_daemon():
             if self.drag.active and self.drag.dragging:
                 self._pending_ws_rebuild = True
                 return
+            self._dismiss_stale_hover_preview()
             remembered = read_minimized_origins()
             active_mon_count = len(self.windows_by_monitor)
             for mon, _top_w, bot_w in self.windows_by_monitor.items():
@@ -7666,6 +7770,8 @@ def run_bar_daemon():
             threading.Thread(target=worker, daemon=True).start()
 
         def _fetch_hyprland_snapshot_bg(self):
+            # Read before the first hyprctl call: monitors is read first (#564).
+            view_seq = self.hypr.view_seq
             monitors = hyprctl_json(["monitors"])
             clients = hyprctl_json(["clients"])
             active = hyprctl_json(["activewindow"])
@@ -7673,15 +7779,27 @@ def run_bar_daemon():
                 monitors if isinstance(monitors, list) else None,
                 clients if isinstance(clients, list) else None,
                 active if isinstance(active, dict) else None,
+                view_seq,
             )
 
         def _apply_hyprland_snapshot(self, snapshot):
-            monitors, clients, active = snapshot
-            self.hypr.apply_snapshot(
-                monitors=monitors,
-                clients=clients,
-                active_window=active,
-            )
+            monitors, clients, active, view_seq = snapshot
+            if snapshot_view_is_stale(snapshot, self.hypr):
+                # A workspace or monitor event arrived while this snapshot was being fetched,
+                # so its monitors can show the workspace from before that event. Keep the
+                # event-updated workspace view, apply the clients and active window, and
+                # re-fetch once for fresh monitors (#564).
+                self.hypr.apply_snapshot(clients=clients, active_window=active)
+                if not self._hypr_snapshot_retried:
+                    self._hypr_snapshot_retried = True
+                    self._refresh_hyprland_snapshot()
+            else:
+                self._hypr_snapshot_retried = False
+                self.hypr.apply_snapshot(
+                    monitors=monitors,
+                    clients=clients,
+                    active_window=active,
+                )
             self._refresh_top_left()
             self._rebuild_workspaces()
             return GLib.SOURCE_REMOVE
@@ -7964,6 +8082,25 @@ def run_bar_daemon():
             self._ensure_auto_hide_timer()
             return False
 
+        def _on_bottom_bar_preview_leave(self, win, event):
+            """Fallback hide for the hover preview that does not depend on the card (#592).
+
+            Rebuilds replace taskbar cards. The bottom bar persists, and its input region
+            is limited to the visible pills, so leaving a visible pill into the transparent
+            area of the full-width window also sends this leave event.
+            """
+            if getattr(event, "detail", None) == Gdk.NotifyType.INFERIOR:
+                return False
+            preview = getattr(self, "_preview_win", None)
+            if preview is None or not preview.get_visible():
+                return False
+            owner = getattr(self, "_preview_bar", None)
+            if owner is not None and owner is not win:
+                return False
+            if not self._preview_hide_id:
+                self._schedule_hide_hover_preview()
+            return False
+
         def _wire_bar_pointer(self, win, edge):
             win._edge = edge
             win._autohide = AutoHideEdge()
@@ -7977,6 +8114,11 @@ def run_bar_daemon():
                 "leave-notify-event",
                 lambda _w, ev, e=edge, bw=win: self._on_edge_pointer(e, bw, False, ev),
             )
+            if edge == "bottom":
+                win.connect(
+                    "leave-notify-event",
+                    lambda _w, ev, bw=win: self._on_bottom_bar_preview_leave(bw, ev),
+                )
 
         def _ensure_auto_hide_timer(self):
             if self._auto_hide_timer_id:

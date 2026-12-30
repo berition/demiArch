@@ -620,12 +620,196 @@ def style(widget, *classes):
     return widget
 
 
+# ── Settings window size (#609 follow-up) ─────────────────────────────────────────────────
+# Set the fitted size before mapping. rules.lua ("utilities-float") floats and centres these
+# windows without forcing a size, so Hyprland centres the final size on the first frame.
+# Under Hyprland, size and position come from Hyprland's monitor data; GDK and bar.json are
+# fallbacks.
+
+def monitor_logical_rect(mon):
+    """Return ((mx, my, mw, mh), (wx, wy, ww, wh)) in global logical coordinates.
+
+    Matches Hyprland 0.57.2 Monitor::m_size ((xfmd / scale).round()) and work area
+    (reserved [left, top, right, bottom] excluded). Handles fractional scale, 90/270
+    rotation (odd transform), and negative multi-monitor offsets.
+    """
+    mx = int(round(float(mon.get("x", 0))))
+    my = int(round(float(mon.get("y", 0))))
+    pw = float(mon.get("width") or 0)
+    ph = float(mon.get("height") or 0)
+    if int(mon.get("transform") or 0) % 2 == 1:
+        pw, ph = ph, pw
+    scale = float(mon.get("scale") or 1.0)
+    if scale <= 0:
+        scale = 1.0
+    mw = max(1, int(round(pw / scale)))
+    mh = max(1, int(round(ph / scale)))
+    reserved = list(mon.get("reserved") or (0, 0, 0, 0))
+    while len(reserved) < 4:
+        reserved.append(0)
+    rl, rt, rr, rb = (max(0, int(round(float(v or 0)))) for v in reserved[:4])
+    wx = mx + rl
+    wy = my + rt
+    ww = max(1, mw - rl - rr)
+    wh = max(1, mh - rt - rb)
+    return (mx, my, mw, mh), (wx, wy, ww, wh)
+
+
+SETTINGS_WINDOW_MARGIN = 8
+
+
+def _hypr_focused_monitor():
+    """The monitor Hyprland maps a new window on, or None outside Hyprland."""
+    if not os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"):
+        return None
+    import subprocess
+    try:
+        out = subprocess.run(["hyprctl", "-j", "monitors"], capture_output=True, text=True,
+                             timeout=2, check=True)
+        monitors = json.loads(out.stdout)
+        if not isinstance(monitors, list):
+            return None
+        enabled = [m for m in monitors if isinstance(m, dict) and not m.get("disabled")]
+        mon = next((m for m in enabled if m.get("focused")), enabled[0] if enabled else None)
+        if mon is not None:
+            monitor_logical_rect(mon)
+        return mon
+    except (OSError, ValueError, TypeError, OverflowError, subprocess.SubprocessError):
+        return None
+
+
+def settings_window_geometry(mon, width, height):
+    """Global (x, y, w, h) of a settings window fitted to, and centred in, its usable area."""
+    _, (wx, wy, ww, wh) = monitor_logical_rect(mon)
+    width = width if width and width > 0 else 900
+    height = height if height and height > 0 else 640
+    mx = min(SETTINGS_WINDOW_MARGIN, (ww - 1) // 2)
+    my = min(SETTINGS_WINDOW_MARGIN, (wh - 1) // 2)
+    w = max(1, min(int(width), ww - 2 * mx))
+    h = max(1, min(int(height), wh - 2 * my))
+    return wx + (ww - w) // 2, wy + (wh - h) // 2, w, h
+
+
+def _lua_string(value):
+    chars = []
+    for b in str(value).encode("utf-8"):
+        c = chr(b)
+        chars.append(c if 32 <= b < 127 and c not in '"\\' else "\\%03d" % b)
+    return '"' + "".join(chars) + '"'
+
+
+def prepare_settings_placement(title):
+    """Place this settings window when Hyprland opens it, using the monitor it opens on.
+
+    The compositor sees the final size, including the GTK header bar, and runs this once
+    before the window is shown to the user.
+    """
+    import subprocess
+    lua = """
+local sub
+sub = hl.on("window.open", function(w)
+  if w == nil or w.pid ~= %d then return end
+  if w.class ~= "org.demiarch.float" and w.class ~= "demiarch-float" then return end
+  if w.initial_title ~= %s and w.title ~= %s then return end
+  sub:remove()
+  local m = w.monitor
+  if m == nil or not w.floating then return end
+  local mw, mh = m.size.width, m.size.height
+  if (m.transform or 0) %% 2 == 1 then mw, mh = mh, mw end
+  local scale = m.scale or 1
+  if scale <= 0 then scale = 1 end
+  mw = math.max(1, math.floor(mw / scale + 0.5))
+  mh = math.max(1, math.floor(mh / scale + 0.5))
+  local r = m.reserved or {}
+  local left, top = math.max(0, r.left or 0), math.max(0, r.top or 0)
+  local right, bottom = math.max(0, r.right or 0), math.max(0, r.bottom or 0)
+  local ww, wh = math.max(1, mw - left - right), math.max(1, mh - top - bottom)
+  local gx = math.min(%d, math.floor((ww - 1) / 2))
+  local gy = math.min(%d, math.floor((wh - 1) / 2))
+  local width = math.max(1, math.min(w.size.x, math.floor(ww - 2 * gx)))
+  local height = math.max(1, math.min(w.size.y, math.floor(wh - 2 * gy)))
+  local x = math.ceil(m.x + left + math.max(0, math.floor((ww - width) / 2)))
+  local y = math.ceil(m.y + top + math.max(0, math.floor((wh - height) / 2)))
+  local sel = "address:" .. w.address
+  if width ~= w.size.x or height ~= w.size.y then
+    hl.dispatch(hl.dsp.window.resize({ x = width, y = height, window = sel }))
+  end
+  hl.dispatch(hl.dsp.window.move({ x = x, y = y, window = sel }))
+end)
+""".strip() % (os.getpid(), _lua_string(title), _lua_string(title),
+               SETTINGS_WINDOW_MARGIN, SETTINGS_WINDOW_MARGIN)
+    try:
+        subprocess.run(["hyprctl", "eval", lua], capture_output=True, text=True, timeout=2)
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
+def configured_bar_height():
+    """Total logical height reserved by the top and bottom bars in bar.json (read-only)."""
+    try:
+        with open(os.path.join(config_home(), "demiarch", "bar.json"), encoding="utf-8") as fh:
+            cfg = json.load(fh)
+    except (OSError, ValueError):
+        cfg = {}
+    if not isinstance(cfg, dict):
+        return 2 * BAR_HEIGHT
+    try:
+        height = max(28, min(72, int(cfg.get("bar_height", BAR_HEIGHT))))
+    except (TypeError, ValueError, OverflowError):
+        height = BAR_HEIGHT
+
+    def flag(value):
+        if isinstance(value, str):
+            return value.strip().lower() not in ("false", "off", "no", "0", "")
+        return bool(value)
+
+    auto_hide = cfg.get("auto_hide")
+    if "auto_hide" not in cfg and "oled" in cfg:
+        legacy = cfg["oled"]
+        auto_hide = legacy.get("enabled", False) if isinstance(legacy, dict) else legacy
+    if flag(auto_hide) or not cfg.get("visible", True):
+        return 0
+    bars = int(bool(cfg.get("show_top", True))) + int(bool(cfg.get("show_bottom", True)))
+    return bars * height
+
+
+def fit_settings_size(monitor, width, height):
+    """Cap a settings window to its monitor's usable area, in logical pixels."""
+    width = width if width and width > 0 else 900
+    height = height if height and height > 0 else 640
+    if monitor is None:
+        return width, height
+    # GDK reports application (logical) pixels, already adjusted for scaling and rotation.
+    # Window sizes use the same units, so do not divide by the scale factor again.
+    geometry = monitor.get_geometry()
+    workarea = monitor.get_workarea()
+    if (workarea.width > 0 and workarea.height > 0
+            and (workarea.width < geometry.width or workarea.height < geometry.height)):
+        available_w, available_h = workarea.width, workarea.height
+    else:
+        # Wayland's GDK workarea does not include layer-shell exclusive zones.
+        available_w = geometry.width
+        available_h = geometry.height - configured_bar_height()
+    if available_w > 0:
+        width = min(width, int(available_w))
+    if available_h > 0:
+        height = min(height, int(available_h))
+    return width, height
+
+
 class SettingsWindow(Gtk.Window):
     """A demiArch settings window: header bar with title, a content box, a status line."""
 
     def __init__(self, title, width=900, height=640, subtitle=None):
         super().__init__(title=title)
+        hypr_monitor = _hypr_focused_monitor()
+        if hypr_monitor is not None:
+            _, _, width, height = settings_window_geometry(hypr_monitor, width, height)
+        else:
+            monitor, _ = _monitor_for_pointer()
+            width, height = fit_settings_size(monitor, width, height)
         self.set_default_size(width, height)
+        self._settings_placement = hypr_monitor is not None
         self.set_position(Gtk.WindowPosition.CENTER)
         style(self, "demiarch-settings")
         header = Gtk.HeaderBar(title=title, show_close_button=True)
@@ -647,6 +831,14 @@ class SettingsWindow(Gtk.Window):
         self.connect("destroy", Gtk.main_quit)
         self.connect("key-press-event", self.on_key_press)
         install_window_scroll_guards(self)
+        if self._settings_placement:
+            self.connect("realize", self._prepare_placement)
+
+    def _prepare_placement(self, *_):
+        # Register once, before mapping. Hyprland removes the handler after the first open.
+        if self._settings_placement:
+            self._settings_placement = False
+            prepare_settings_placement(self.get_title() or "")
 
     def on_key_press(self, _widget, event):
         """Esc closes the window, like the other demiArch settings menus."""

@@ -1,5 +1,5 @@
 # ──────────────────────────────────────────────────────────────────────────────────────────────
-# PSY's Hyprland plugins: what demiArch builds, from exactly which source, and for which Hyprland.
+# Hyprland plugins: what demiArch builds, from exactly which source, and for which Hyprland.
 # plugins.sh reads this file; nothing else decides what gets built. To change a plugin, change its
 # line here (a new revision is a new commit of this file) and run: plugins.sh verify
 #

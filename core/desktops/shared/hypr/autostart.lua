@@ -65,7 +65,7 @@ hl.on("hyprland.start", function()
   hl.exec_cmd("python3 " .. home .. "/.config/hypr/demiarch_menu.py daemon")
   hl.exec_cmd("nm-applet --indicator")
   hl.exec_cmd(home .. "/.config/hypr/screensaver.sh idle")
-  -- Wallpaper and its colors (matugen), then PSY's plugins: loads the ones built for this Hyprland,
+  -- Wallpaper and its colors (matugen), then the plugins: loads the ones built for this Hyprland,
   -- skips and notifies about stale ones, never builds and never waits.
   hl.exec_cmd(home .. "/.config/hypr/wallpaper.sh start")
   -- First login after a fresh install: finish the icon theme and the Hyprland plugins, then load

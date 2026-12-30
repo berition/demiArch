@@ -703,6 +703,45 @@ def strip_ansi(text):
     return cleaned.replace("\r\n", "\n").replace("\r", "\n")
 
 
+GPU_DRIVER_STAGE = "Installing GPU drivers…"
+
+# The snapper step prints "==> Snapshot" and "✓ snapshot N taken; ...". Neither says
+# "snapper" or "taking", so the label used to miss the snapshot phase (#566).
+_SNAPSHOT_TAKEN_RE = re.compile(r"^(?:✓\s*)?snapshot \d+ taken\b")
+
+
+def _is_snapshot_line(low):
+    if low.lstrip("=> ✓").strip() == "snapshot":
+        return True
+    if _SNAPSHOT_TAKEN_RE.match(low):
+        return True
+    return "snapshot" in low and ("snapper" in low or "taking" in low or "snapshot" == low)
+
+
+# pacman prints "upgrading mesa..." into the GUI updater's pipe, and
+# "( 3/40) upgrading mesa [#...] 100%" on a terminal.
+_PACKAGE_OP_RE = re.compile(
+    r"^\((?:\s*\d+\s*/\s*\d+\s*)\)\s+(installing|upgrading|downgrading|reinstalling|removing)\s+(\S+)"
+    r"|^(installing|upgrading|downgrading|reinstalling|removing)\s+([a-z0-9@._+-]+)\.\.\.$"
+)
+_GPU_DRIVER_RE = re.compile(
+    r"(?:lib32-)?(?:"
+    r"nvidia(?:-\d+xx)?(?:-open)?(?:-dkms|-lts|-zen|-hardened|-rt)?|nvidia(?:-\d+xx)?-utils"
+    r"|mesa|vulkan-(?:radeon|intel|nouveau|swrast|virtio|asahi|freedreno|panfrost|broadcom|dzn)"
+    r"|intel-media-driver|libva-nvidia-driver"
+    r")"
+)
+_HOOK_RE = re.compile(r"^\(\s*\d+\s*/\s*\d+\s*\)\s+.+$")
+
+# Arch's DKMS hook prints "==> dkms install --no-depmod nvidia/VERSION -k KERNEL".
+# DKMS itself prints "Autoinstall of module nvidia/VERSION for kernel KERNEL (ARCH)".
+_DKMS_BUILD_RE = re.compile(
+    r"^(?:==>\s*)?dkms\s+(?:install|build)\s+(?:--no-depmod\s+)?(?:-m\s+)?(\S+)"
+    r"|^autoinstall of module\s+(\S+?)/\S+\s+for kernel\s+"
+)
+_NVIDIA_MODULE_RE = re.compile(r"nvidia(?:[-_]\w*)?")
+
+
 def detect_stage(line, current_stage="Preparing update…"):
     """Infer a concise progress stage label from a line of demiarch update output."""
     low = strip_ansi(line).strip().lower()
@@ -712,7 +751,48 @@ def detect_stage(line, current_stage="Preparing update…"):
         return "Authenticating…"
     if low.startswith("channel:") or low.startswith("drift:") or low.startswith("version:"):
         return "Checking channel & version…"
-    if "snapshot" in low and ("snapper" in low or "taking" in low or "snapshot" == low):
+
+    if low == "==> system upgrade":
+        return "Updating system packages…"
+    if low == "==> rebuild":
+        return "Refreshing desktop & bar…"
+    if low.lstrip("=> ").strip() == "restart or log out":
+        return "Finishing up…"
+
+    package = _PACKAGE_OP_RE.match(low)
+    if package:
+        action = package.group(1) or package.group(3)
+        name = package.group(2) or package.group(4)
+        if action != "removing" and _GPU_DRIVER_RE.fullmatch(name):
+            return GPU_DRIVER_STAGE
+        if current_stage == GPU_DRIVER_STAGE:
+            return "Updating system packages…"
+
+    dkms = _DKMS_BUILD_RE.match(low)
+    if dkms:
+        module = (dkms.group(1) or dkms.group(2)).split("/", 1)[0]
+        if _NVIDIA_MODULE_RE.fullmatch(module):
+            return GPU_DRIVER_STAGE
+        if current_stage == GPU_DRIVER_STAGE:
+            return "Updating system packages…"
+
+    if current_stage == GPU_DRIVER_STAGE:
+        if (
+            low == ":: running post-transaction hooks..."
+            or _HOOK_RE.match(low)
+            or low.startswith("==> depmod ")
+            or low.startswith("autoinstall on ")
+        ):
+            return "Updating system packages…"
+        # Internal DKMS messages can contain "done", "complete" or other words.
+        # Keep the GPU label until the next package, module, hook or update step.
+        if not low.startswith("==>") or low.startswith((
+            "==> warning:", "==> building module", "==> cleaning build area",
+        )):
+            if not _is_snapshot_line(low):
+                return GPU_DRIVER_STAGE
+
+    if _is_snapshot_line(low):
         return "Taking system snapshot…"
     if "fetching" in low or "downloading" in low or "cloning" in low or "toolbox" in low:
         return "Updating demiArch…"
