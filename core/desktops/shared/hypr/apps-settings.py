@@ -313,7 +313,7 @@ def run_askpass_ipc(socket_path, prompt_text=None):
 
 
 class AppsSettings:
-    def __init__(self, dg, Gtk, GLib):
+    def __init__(self, dg, Gtk, GLib, host=None):
         self.dg, self.Gtk, self.GLib = dg, Gtk, GLib
         self.busy = False
         self.closed = False
@@ -330,7 +330,8 @@ class AppsSettings:
         self.pulse_source = 0
         self.pulse_count = 0
         self.proc = None
-        self.win = dg.SettingsWindow(
+        # host: an EmbeddedSettingsPage of the combined Settings window (#661).
+        self.win = host if host is not None else dg.SettingsWindow(
             "Apps",
             680,
             720,
@@ -468,6 +469,8 @@ class AppsSettings:
         threading.Thread(target=work, daemon=True).start()
 
     def _assistant_done(self):
+        if self.closed:
+            return False
         self.busy = False
         self.reload()
         return False

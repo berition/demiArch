@@ -670,13 +670,18 @@ def run_gui(anchor=None):
 
 
 class NetworkManagerWindow:
-    def __init__(self, dg, Gtk, Gdk, GLib, anchor=None):
+    def __init__(self, dg, Gtk, Gdk, GLib, anchor=None, host=None):
         self.dg, self.Gtk, self.GLib = dg, Gtk, GLib
         self.busy = False
         self.state = None
         self._suppress_wifi_signal = False
+        self.closed = False
 
-        if anchor:
+        if host is not None:
+            # host: an EmbeddedSettingsPage of the combined Settings window (#661).
+            self.win = host
+            dg.add_extra_css(EXTRA_CSS.format(**dg.palette()))
+        elif anchor:
             self.win = dg.open_settings_window(
                 "Network Manager", 460, 640, subtitle="Loading…",
                 anchor=anchor, app_id="network-manager",
@@ -696,8 +701,13 @@ class NetworkManagerWindow:
 
         self.scroll, self.body = dg.scrolled_card_list(self.win, margin_bottom=8)
 
+        self.win.connect("destroy", self._on_destroy)
         self.win.set_status("Loading network status…")
         self.refresh(rescan=False)
+
+    def _on_destroy(self, *_args):
+        # A scan or refresh still running finishes in the background; its result is dropped.
+        self.closed = True
 
     def show_all(self):
         self.win.show_all()
@@ -720,6 +730,8 @@ class NetworkManagerWindow:
         threading.Thread(target=runner, daemon=True).start()
 
     def _finish_async(self, result, on_done):
+        if self.closed:
+            return False
         self.busy = False
         self.refresh_btn.set_sensitive(True)
         self.rescan_btn.set_sensitive(True)
@@ -1075,7 +1087,7 @@ class NetworkManagerWindow:
         self._hold_open(True)
         dialog = Gtk.Dialog(
             title=f"Connect to {net['display_name']}",
-            transient_for=self.win,
+            transient_for=getattr(self.win, "window", self.win),
             modal=True,
         )
         self.dg.style(dialog, "demiarch-settings")
@@ -1141,7 +1153,7 @@ class NetworkManagerWindow:
         self._hold_open(True)
         dialog = Gtk.Dialog(
             title=f"Edit {prof['name']}",
-            transient_for=self.win,
+            transient_for=getattr(self.win, "window", self.win),
             modal=True,
         )
         self.dg.style(dialog, "demiarch-settings")
@@ -1177,7 +1189,7 @@ class NetworkManagerWindow:
         self._hold_open(True)
         dialog = Gtk.Dialog(
             title=f"Forget {name}?",
-            transient_for=self.win,
+            transient_for=getattr(self.win, "window", self.win),
             modal=True,
         )
         self.dg.style(dialog, "demiarch-settings")

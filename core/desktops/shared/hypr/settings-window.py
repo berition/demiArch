@@ -2,8 +2,11 @@
 """The combined Settings window (demiArch #661, part 1 of 7).
 
 One centered GTK3 window with a sidebar of five categories and their pages, in a fixed
-order. Notifications and Bar are embedded through demiarch_gtk.EmbeddedSettingsPage; every
-other page shows a placeholder that opens the existing panel with "settings.sh launch ID".
+order. Notifications, Bar, Keyboard, Cursor, Windows, Wallpaper, Screensaver, Login Screen,
+Startup, Date & Time, Sound, Network, Bluetooth and Apps are embedded through
+demiarch_gtk.EmbeddedSettingsPage; every other page shows a placeholder that opens the
+existing panel with "settings.sh launch ID". Sound, Network and Bluetooth keep their own
+windows and corner popups.
 Pages are built the first time they are shown and kept afterwards.
 
   settings-window.py [ID]        open the window, optionally on the page for settings app ID
@@ -74,6 +77,10 @@ EMBEDDED = {
     "login": ("ly-settings.py", "LoginScreenSettings", ("Gtk", "Gdk", "GLib", "ly-config")),
     "wallpaper": ("wallpaper-manager.py", "Gallery", ("Gtk", "GLib", "GdkPixbuf", "wallpapers")),
     "cursor": ("cursor-settings.py", None, ()),
+    "sound": ("sound.py", "SoundWindow", ("Gtk", "Gdk")),
+    "network": ("network-manager.py", "NetworkManagerWindow", ("Gtk", "Gdk", "GLib")),
+    "bluetooth": ("bluetooth.py", "BluetoothWindow", ("Gtk", "GLib")),
+    "apps": ("apps-settings.py", "AppsSettings", ("Gtk", "GLib")),
 }
 
 # Where a page without its own settings app sends "Open": the old Advanced window.

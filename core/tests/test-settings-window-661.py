@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Combined Settings window, part 1 of 7 (demiArch #661): the category map, the window
 shell, the EmbeddedSettingsPage adapter, and the embedded Notifications and Bar pages.
+Part 2 embeds Keyboard, Cursor, Windows, Wallpaper, Screensaver, Login Screen and Startup;
+part 3 embeds Sound, Network, Bluetooth and Apps.
 No Hyprland. The window checks run under Xvfb when it is available.
 
   core/tests/test-settings-window-661.py
@@ -293,6 +295,112 @@ finally:
     wp.Gtk.MessageDialog = real_dialog
 assert seen == [shell.win], seen
 
+# Part 3: Sound, Network, Bluetooth and Apps embed.
+from gi.repository import Gdk
+def wait_idle(ctls, seconds=20):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        pump(0.1)
+        if not any(getattr(c, "busy", False) for c in ctls):
+            return True
+    return False
+
+part3 = {}
+for page in ["sound", "network", "bluetooth", "apps"]:
+    shell.show_page(page)
+    pump(0.2)
+    host, ctl = shell.pages[page]
+    assert isinstance(host, dg.EmbeddedSettingsPage), page
+    assert ctl.win is host and host.window is shell.win, page
+    part3[page] = ctl
+assert wait_idle([part3["network"], part3["bluetooth"]]), "network or bluetooth load did not finish"
+assert len(toplevels()) == 1, toplevels()
+# The same controls as the standalone panels are on the pages.
+assert isinstance(part3["sound"].mute_switch, Gtk.Switch)
+assert isinstance(part3["network"].wifi_switch, Gtk.Switch)
+assert isinstance(part3["bluetooth"].power_switch, Gtk.Switch)
+assert [w.get_label() for w in walk(part3["network"].win, []) if isinstance(w, Gtk.Button)
+        and w.get_label() in ("Refresh", "Rescan")] [:1] == ["Refresh"]
+app_labels = [w.get_text() for w in walk(part3["apps"].win, []) if isinstance(w, Gtk.Label)]
+assert "Local AI assistant" in app_labels, app_labels
+assert "Neovim" in app_labels, app_labels
+# Header subtitles set by the panels do not fail on the embedded action row.
+part3["sound"].refresh()
+part3["network"].render(part3["network"].state)
+# Pages are cached.
+shell.show_page("sound")
+assert shell.pages["apps"][1] is part3["apps"]
+# No sort controls on the new pages.
+widgets = walk(shell.win, [])
+texts = [w.get_label() for w in widgets if isinstance(w, Gtk.Button) or isinstance(w, Gtk.MenuButton)]
+assert not any(t and ("sort" in t.lower() or t in ("Alphabetical", "Most used", "Most recent")) for t in texts), texts
+combos = [w for w in widgets if isinstance(w, Gtk.ComboBoxText)]
+assert not any("sort" in (c.get_name() or "").lower() for c in combos)
+
+# Standalone windows and corner popups are unchanged.
+sound_mod = load("snd_661", "sound.py")
+nm_mod = load("nm_661", "network-manager.py")
+bt_mod = load("bt_661", "bluetooth.py")
+apps_mod = load("apps_661", "apps-settings.py")
+standalone3 = [
+    sound_mod.SoundWindow(dg, Gtk, Gdk),
+    nm_mod.NetworkManagerWindow(dg, Gtk, Gdk, GLib),
+    bt_mod.BluetoothWindow(dg, Gtk, GLib),
+    apps_mod.AppsSettings(dg, Gtk, GLib),
+]
+for app in standalone3:
+    assert isinstance(app.win, dg.SettingsWindow), app
+    app.win.show_all()
+corners = [
+    sound_mod.SoundWindow(dg, Gtk, Gdk, anchor="southeast"),
+    nm_mod.NetworkManagerWindow(dg, Gtk, Gdk, GLib, anchor="southeast"),
+    bt_mod.BluetoothWindow(dg, Gtk, GLib, anchor="southeast"),
+]
+for app in corners:
+    assert isinstance(app.win, dg.CornerPanelWindow), app
+    assert hasattr(app.win.header, "set_subtitle")
+    app.win.show_all()
+pump()
+assert wait_idle([standalone3[1], standalone3[2], corners[1], corners[2]]), "standalone loads"
+assert len(toplevels()) == 1 + len(standalone3) + len(corners), toplevels()
+for app in standalone3 + corners:
+    app.win.destroy()
+pump()
+assert len(toplevels()) == 1, toplevels()
+
+# Dialogs of embedded Network and Bluetooth pages use the outer window as their parent.
+seen = []
+class FakeDialog3(Gtk.Dialog):
+    def run(self):
+        seen.append(self.get_transient_for())
+        return Gtk.ResponseType.CANCEL
+nmc = part3["network"]
+real_dialog = nmc.Gtk.Dialog
+nmc.Gtk.Dialog = FakeDialog3
+try:
+    assert nmc._confirm_forget("Example") is False
+finally:
+    nmc.Gtk.Dialog = real_dialog
+btc = part3["bluetooth"]
+real_dialog = btc.Gtk.Dialog
+btc.Gtk.Dialog = FakeDialog3
+try:
+    assert btc._prompt_pin({"name": "Example"}) is None
+finally:
+    btc.Gtk.Dialog = real_dialog
+assert seen == [shell.win, shell.win], seen
+
+# Cleanup on destroy: an Apps progress timer stops, and a Network or Bluetooth load that is
+# still running when the window closes does not touch the destroyed page.
+appsc = part3["apps"]
+appsc.pulse_source = GLib.timeout_add(120, appsc.pulse_progress)
+slow = os.environ["DEMIARCH_661_SLOW_FILE"]
+open(slow, "w").close()
+nmc.refresh(rescan=True)
+btc.refresh(scan=True)
+pump(0.3)
+assert nmc.busy and btc.busy, (nmc.busy, btc.busy)
+
 # Cleanup on close: a waiting Bar spin change is written when the window is destroyed.
 written = []
 bar_mod = sys.modules["demiarch_bar_settings"]
@@ -310,6 +418,11 @@ assert shell.cleaned
 # Embedded pages are destroyed with the window, so their own cleanup runs.
 assert controllers["wallpaper"]._destroyed, "wallpaper cleanup did not run"
 assert controllers["login"].closed, "login screen cleanup did not run"
+assert appsc.closed, "apps cleanup did not run"
+assert appsc.pulse_source == 0, "apps progress timer kept running"
+assert nmc.closed and btc.closed, "network or bluetooth did not notice the close"
+os.remove(slow)
+pump(3.5)
 print("gui ok")
 '''
 
@@ -326,12 +439,36 @@ class SettingsWindowGuiTests(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
+    def add_part3_mocks(self):
+        """Mock pactl, nmcli, bluetoothctl and demiarch for the Sound, Network, Bluetooth
+        and Apps pages. With DEMIARCH_661_SLOW_FILE present, nmcli and bluetoothctl take
+        3 seconds, so a load can still be running when the window is destroyed."""
+        bindir = os.path.join(self.tmp, "bin")
+        slow = os.path.join(self.tmp, "slow")
+        self.env["DEMIARCH_661_SLOW_FILE"] = slow
+        mocks = {
+            "pactl": "#!/usr/bin/env bash\ncase \"$*\" in\n  *json*) echo '[]' ;;\nesac\nexit 0\n",
+            "nmcli": "#!/usr/bin/env bash\n[[ -e " + slow + " ]] && sleep 3\nexit 0\n",
+            "bluetoothctl": "#!/usr/bin/env bash\n[[ -e " + slow + " ]] && sleep 3\n"
+                            "echo 'Controller 00:11:22:33:44:55 test'\necho 'Powered: yes'\nexit 0\n",
+            "demiarch-mock": "#!/usr/bin/env bash\n"
+                             "echo '{\"apps\": [{\"id\": \"nvim\", \"name\": \"Neovim\", "
+                             "\"state\": \"installed\"}], \"assistant\": {\"enabled\": false}}'\n",
+        }
+        for name, body in mocks.items():
+            path = os.path.join(bindir, name)
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(body)
+            os.chmod(path, 0o755)
+        self.env["DEMIARCH_COMMAND"] = os.path.join(bindir, "demiarch-mock")
+
     def xvfb(self, *args):
         return ["xvfb-run", "-a", "-s", "-screen 0 1280x960x24", *args]
 
     def test_window_embeds_pilots_caches_pages_and_cleans_up(self):
         if not shutil.which("xvfb-run"):
             self.skipTest("xvfb-run not available")
+        self.add_part3_mocks()
         helper = os.path.join(self.tmp, "gui_check.py")
         with open(helper, "w", encoding="utf-8") as fh:
             fh.write(GUI_CHILD)

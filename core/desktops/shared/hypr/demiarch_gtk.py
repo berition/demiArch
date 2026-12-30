@@ -2354,6 +2354,10 @@ class _HeaderRow(Gtk.Box):
     def pack_end(self, child, expand=False, fill=False, padding=0):
         Gtk.Box.pack_end(self, child, expand, fill, padding)
 
+    def set_subtitle(self, _subtitle):
+        # Sound, Network and Bluetooth set the header subtitle; the page title stays fixed.
+        pass
+
 
 class EmbeddedSettingsPage(Gtk.Box):
     """Host for an existing settings panel shown as a page of the combined Settings window (#661).
