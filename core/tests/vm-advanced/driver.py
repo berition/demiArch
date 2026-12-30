@@ -526,6 +526,53 @@ def stop_vm(run):
         run.vm = None
 
 
+def check_fstab(run, vm, desc):
+    plan = {line.split()[0]: line.split()[1] for line in desc["plan"]}
+    targets = ["/"] + [m for m in ("/home", "swap") if m in plan]
+    script = [r"""printf '\nVM%sFSTAB begin\n' ''""", "cat /etc/fstab",
+              r"""printf '\nVM%sFSTAB end\n' ''"""]
+    for m in targets:
+        if m == "swap":
+            script.append(r"""for dev in $(swapon --noheadings --show=NAME); do printf '\nVM%sMOUNT swap %s\n' '' "$(blkid -s UUID -o value "$dev" || true)"; done""")
+        else:
+            script.append(rf"""printf '\nVM%sMOUNT {m} %s\n' '' "$(findmnt -no UUID --mountpoint {m} || true)" """)
+    out = vm.command("\n".join(script))
+    match = re.search(r"^VMFSTAB begin\n(.*)\nVMFSTAB end$", out, re.M | re.S)
+    if match is None:
+        run.result(False, "installed system: could not read /etc/fstab")
+    run.say("INFO /etc/fstab:\n" + match.group(1).rstrip("\n"))
+    entries = [line.split() for line in match.group(1).splitlines()
+               if line.strip() and not line.lstrip().startswith("#")]
+    names = {"/": "demiArch root", "/home": "demiArch home", "swap": "demiArch swap"}
+    for m in targets:
+        target = re.fullmatch(r"\{(disk\d+)\}(\d*)", plan.get(m, ""))
+        if target is None:
+            run.result(False, f"installed system: plan does not name the partition for {m}")
+        disk_id, number = target.groups()
+        disk = images.disk_path(run.work, desc, disk_id)
+        parts = [p for p in images.partitions(disk)
+                 if (p["number"] == int(number) if number else p["name"] == names[m])]
+        uuid = ""
+        if len(parts) == 1:
+            p = parts[0]
+            probe = images.invoke([images.tool("blkid"), "-p", "-O", str(p["start"] * images.SECTOR),
+                                   "-S", str(p["size"] * images.SECTOR), "-s", "UUID", "-o", "value", disk])
+            if probe.returncode == 0:
+                uuid = probe.stdout.decode().strip()
+        found = [e for e in entries if len(e) >= 3 and
+                 (e[2] == "swap" if m == "swap" else e[1] == m)]
+        mounted = re.findall(rf"^VMMOUNT {re.escape(m)} (\S+)$", out, re.M)
+        if m == "swap":
+            configured = any(e[0] == f"UUID={uuid}" for e in found)
+        else:
+            configured = len(found) == 1 and found[0][0] == f"UUID={uuid}"
+        where = f"{disk_id} partition {parts[0]['number']}" if len(parts) == 1 else f"{disk_id} (no unique partition)"
+        run.result(bool(uuid) and configured and mounted.count(uuid) == 1,
+                   f"installed system: {m} uses UUID={uuid or 'unknown'} in /etc/fstab, "
+                   f"matching {where} (fstab: {', '.join(e[0] for e in found) or 'none'}; "
+                   f"active: {', '.join(mounted) or 'none'})")
+
+
 def workflow(run, fw):
     a, work = run.args, run.work
     run.stage("building images")
@@ -631,6 +678,7 @@ tar -C /repo --exclude=.git --exclude=__pycache__ -cf - . | tar -C /root/demiarc
                          f"umount /mnt/preserved")
         run.result(expected is not None and expected in got,
                    f"installed system: {path} on {part} unchanged")
+    check_fstab(run, vm, desc)
     home = vm.command("findmnt -n /home >/dev/null; stat -c '%U' /home/testuser")
     run.result(re.search(r"^testuser$", home, re.M) is not None,
                "installed system: the user's home directory is owned by the user")
