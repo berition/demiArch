@@ -259,12 +259,15 @@ def run_gui(anchor=None):
 
 
 class SoundWindow:
-    def __init__(self, dg, Gtk, Gdk, anchor=None):
+    def __init__(self, dg, Gtk, Gdk, anchor=None, host=None):
         self.dg, self.Gtk = dg, Gtk
         self.state = None
         self._suppress = False
         title = "Sound"
-        if anchor:
+        if host is not None:
+            # host: an EmbeddedSettingsPage of the combined Settings window (#661).
+            self.win = host
+        elif anchor:
             self.win = dg.open_settings_window(title, 440, 620, subtitle="Loading…",
                                                anchor=anchor, app_id="sound")
         else:

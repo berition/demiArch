@@ -559,12 +559,16 @@ def run_gui(anchor=None):
 
 
 class BluetoothWindow:
-    def __init__(self, dg, Gtk, GLib, anchor=None):
+    def __init__(self, dg, Gtk, GLib, anchor=None, host=None):
         self.dg, self.Gtk, self.GLib = dg, Gtk, GLib
         self.busy = False
         self.state = None
         self._suppress = False
-        if anchor:
+        self.closed = False
+        if host is not None:
+            # host: an EmbeddedSettingsPage of the combined Settings window (#661).
+            self.win = host
+        elif anchor:
             self.win = dg.open_settings_window("Bluetooth", 440, 620, subtitle="Loading…",
                                                anchor=anchor, app_id="bluetooth")
         else:
@@ -575,7 +579,12 @@ class BluetoothWindow:
         self.win.header.pack_end(power_box)
 
         self.scroll, self.body = dg.scrolled_card_list(self.win)
+        self.win.connect("destroy", self._on_destroy)
         self.refresh(scan=False)
+
+    def _on_destroy(self, *_args):
+        # A scan or refresh still running finishes in the background; its result is dropped.
+        self.closed = True
 
     def show_all(self):
         self.win.show_all()
@@ -594,6 +603,8 @@ class BluetoothWindow:
         threading.Thread(target=runner, daemon=True).start()
 
     def _finish_async(self, result, on_done):
+        if self.closed:
+            return False
         self.busy = False
         on_done(result)
         return False
@@ -722,7 +733,7 @@ class BluetoothWindow:
     def _prompt_pin(self, dev, hint=None):
         Gtk = self.Gtk
         self._hold(True)
-        dialog = Gtk.Dialog(title=f"Pair {dev['name']}", transient_for=self.win, modal=True)
+        dialog = Gtk.Dialog(title=f"Pair {dev['name']}", transient_for=getattr(self.win, "window", self.win), modal=True)
         self.dg.style(dialog, "demiarch-settings")
         dialog.add_button("Cancel", Gtk.ResponseType.CANCEL)
         pair_btn = dialog.add_button("Pair", Gtk.ResponseType.OK)
