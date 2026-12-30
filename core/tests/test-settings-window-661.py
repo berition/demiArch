@@ -8,6 +8,7 @@ No Hyprland. The window checks run under Xvfb when it is available.
   core/tests/test-settings-window-661.py
 """
 import importlib.machinery
+import json
 import importlib.util
 import os
 import shutil
@@ -122,6 +123,11 @@ class SettingsMapTests(unittest.TestCase):
         launch = subprocess.run(["bash", SETTINGS, "launch", "nope"], env=self.env,
                                 capture_output=True, text=True)
         self.assertNotEqual(launch.returncode, 0)
+
+    def test_channel_name_opens_the_updates_page(self):
+        self.assertEqual(self.mod.page_for_id("channel"), "updates")
+        self.assertEqual(self.mod.page_for_id("update"), "updates")
+        self.assertEqual(self.mod.page_for_id("display-settings"), "displays")
 
     def test_both_profiles_link_the_new_window(self):
         for mode in ("floating", "tiling"):
@@ -431,6 +437,170 @@ import os, sys, time
 '''
 
 
+
+PART4_CHILD = r'''
+import importlib.machinery, importlib.util, os, sys, time, json, subprocess
+HYPR = sys.argv[1]
+sys.path.insert(0, HYPR)
+import gi
+gi.require_version("Gtk", "3.0")
+from gi.repository import GLib, Gtk
+import demiarch_gtk as dg
+
+def load(name, filename):
+    loader = importlib.machinery.SourceFileLoader(name, os.path.join(HYPR, filename))
+    spec = importlib.util.spec_from_loader(name, loader)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    loader.exec_module(mod)
+    return mod
+
+def toplevels():
+    return [w for w in Gtk.Window.list_toplevels() if w.get_visible()]
+
+def walk(widget, out):
+    out.append(widget)
+    if isinstance(widget, Gtk.Container):
+        for child in widget.get_children():
+            walk(child, out)
+    return out
+
+def pump(seconds=0.3):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        while Gtk.events_pending():
+            Gtk.main_iteration_do(False)
+        time.sleep(0.01)
+
+def hypr_log():
+    path = os.environ["HYPR_LOG_661"]
+    if not os.path.exists(path):
+        return []
+    with open(path, encoding="utf-8") as fh:
+        return [line.strip() for line in fh if line.strip()]
+
+def clear_log():
+    if os.path.exists(os.environ["HYPR_LOG_661"]):
+        os.remove(os.environ["HYPR_LOG_661"])
+
+def start_preview(app):
+    app.draft["DP-1"]["scale"] = 1.5
+    app.on_apply(None)
+    assert app._tx is not None and app._confirm_popup is not None, "preview did not start"
+
+def reverted(app):
+    assert app._tx is None, "unconfirmed preview not reverted"
+    assert app._countdown_id is None, "countdown timer kept running"
+    assert app._confirm_popup is None, "confirm dialog stayed"
+    calls = hypr_log()
+    assert any('output = "DP-1"' in c and "scale = 1," in c for c in calls), calls
+
+dg.init()
+sw = load("settings_window_661", "settings-window.py")
+disp = load("disp_661", "displays.py")
+
+# Displays embeds in the combined window, and still runs standalone.
+shell = sw.SettingsShell(dg, Gtk, GLib)
+shell.win.show_all()
+pump()
+shell.show_page("displays")
+pump(0.3)
+dhost, dctl = shell.pages["displays"]
+assert isinstance(dhost, dg.EmbeddedSettingsPage), "displays not embedded"
+assert dctl.win is dhost and dhost.window is shell.win
+assert dctl.embedded
+assert len(toplevels()) == 1, toplevels()
+assert [m["name"] for m in dctl.live_monitors] == ["DP-1", "HDMI-A-1"], dctl.live_monitors
+shell.show_page("updates")
+shell.show_page("displays")
+assert shell.pages["displays"][1] is dctl, "displays page not cached"
+
+real_main = Gtk.main
+Gtk.main = lambda: None
+try:
+    disp.run_gui()
+finally:
+    Gtk.main = real_main
+standalone = [w for w in Gtk.Window.list_toplevels() if w.get_visible() and w is not shell.win
+              and not isinstance(w, Gtk.Dialog)]
+assert len(standalone) == 1, standalone
+assert "demiarch-settings" in standalone[0].get_style_context().list_classes()
+standalone[0].destroy()
+pump()
+
+# The confirm/revert dialog belongs to the outer window.
+start_preview(dctl)
+dlg = dctl._confirm_popup
+assert dlg.get_transient_for() is shell.win, dlg.get_transient_for()
+assert dlg.get_visible()
+clear_log()
+shell.win.destroy()
+pump()
+reverted(dctl)
+assert not dlg.get_visible()
+
+# Switching away keeps a preview (pages are cached); destroying the page reverts it.
+shell = sw.SettingsShell(dg, Gtk, GLib)
+shell.win.show_all()
+pump()
+shell.show_page("displays")
+pump(0.3)
+dctl = shell.pages["displays"][1]
+start_preview(dctl)
+shell.show_page("updates")
+pump()
+assert dctl._tx is not None, "switching pages reverted the preview"
+clear_log()
+dctl.win.destroy()
+pump()
+reverted(dctl)
+
+# Shutdown (SIGTERM quits the loop without destroying windows) reverts a pending preview.
+start_preview(dctl)
+clear_log()
+shell.revert_pending()
+reverted(dctl)
+shell.win.destroy()
+pump()
+
+# Updates: mocked status, channel and schedule, no network on open, Open Updater command.
+shell = sw.SettingsShell(dg, Gtk, GLib)
+shell.win.show_all()
+pump()
+shell.show_page("updates")
+pump(0.5)
+uhost, uctl = shell.pages["updates"]
+assert isinstance(uhost, dg.EmbeddedSettingsPage) and uctl.win is uhost
+assert len(toplevels()) == 1, toplevels()
+assert uctl.version_label.get_text() == "0.1.30", uctl.version_label.get_text()
+assert uctl.status_label.get_text() == "2 newer demiArch releases available (latest v0.1.32)", uctl.status_label.get_text()
+assert uctl.channel_label.get_text() == "Staging", uctl.channel_label.get_text()
+assert uctl.schedule_label.get_text() == "Automatic updates are on: weekly on Friday at 03:30", uctl.schedule_label.get_text()
+assert not os.path.exists(os.environ["NET_LOG_661"]), "opening Updates reached the network"
+assert uctl.open_btn.get_label() == "Open Updater"
+labels = [w.get_label() for w in walk(uhost, []) if isinstance(w, (Gtk.Button, Gtk.MenuButton))]
+assert not any(t and "sort" in t.lower() for t in labels), labels
+launched = []
+real_popen = subprocess.Popen
+class FakeProc:
+    pass
+def fake_popen(cmd, *a, **k):
+    launched.append(list(cmd))
+    return FakeProc()
+subprocess.Popen = fake_popen
+try:
+    uctl.open_btn.clicked()
+    uctl.channel_btn.clicked()
+finally:
+    subprocess.Popen = real_popen
+assert launched[0] == ["bash", os.path.join(HYPR, "settings.sh"), "launch", "update"], launched
+assert launched[1][:2] == ["bash", os.path.join(HYPR, "channel.sh")], launched
+assert not os.path.exists(os.environ["NET_LOG_661"]), "Updates reached the network"
+shell.win.destroy()
+pump()
+print("part4 ok")
+'''
+
 class SettingsWindowGuiTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="demiarch-661-gui-")
@@ -462,6 +632,64 @@ class SettingsWindowGuiTests(unittest.TestCase):
             os.chmod(path, 0o755)
         self.env["DEMIARCH_COMMAND"] = os.path.join(bindir, "demiarch-mock")
 
+    def add_part4_mocks(self):
+        bindir = os.path.join(self.tmp, "bin")
+        hypr_log = os.path.join(self.tmp, "hyprctl.log")
+        net_log = os.path.join(self.tmp, "network.log")
+        launch_log = os.path.join(self.tmp, "launch.log")
+        self.env["HYPR_LOG_661"] = hypr_log
+        self.env["NET_LOG_661"] = net_log
+        monitors = os.path.join(self.tmp, "monitors.json")
+        with open(monitors, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps([
+                {"name": "DP-1", "description": "Dell U2723QE", "make": "Dell", "model": "U2723QE",
+                 "serial": "A1", "width": 3840, "height": 2160, "refreshRate": 60.0, "x": 0, "y": 0,
+                 "scale": 1.0, "transform": 0, "disabled": False, "focused": True, "vrr": False,
+                 "currentFormat": "XRGB8888",
+                 "availableModes": ["3840x2160@60.00Hz", "1920x1080@60.00Hz"]},
+                {"name": "HDMI-A-1", "description": "LG 27GL850", "make": "LG", "model": "27GL850",
+                 "serial": "B2", "width": 2560, "height": 1440, "refreshRate": 144.0, "x": 3840,
+                 "y": 0, "scale": 1.0, "transform": 0, "disabled": False, "focused": False,
+                 "vrr": False, "currentFormat": "XRGB8888",
+                 "availableModes": ["2560x1440@144.00Hz", "1920x1080@60.00Hz"]},
+            ]))
+        state = os.path.join(self.tmp, "state.conf")
+        with open(state, "w", encoding="utf-8") as fh:
+            fh.write('DEMIARCH_VERSION="0.1.30"\nDEMIARCH_CHANNEL=staging\n')
+        cache_dir = os.path.join(self.env["XDG_CACHE_HOME"], "demiarch")
+        os.makedirs(cache_dir, exist_ok=True)
+        with open(os.path.join(cache_dir, "updates.cache"), "w", encoding="utf-8") as fh:
+            # Old on purpose: without cache-only mode, show would start a background refresh.
+            fh.write("pacman=3\naur=1\nrelease=2\nrelease_tag=v0.1.32\nrelease_state=behind\n"
+                     "checked=1000\nttl=2400\n")
+        demiarch = os.path.join(bindir, "demiarch-mock")
+        mocks = {
+            "hyprctl": "#!/usr/bin/env bash\n"
+                       'if [[ "$*" == "monitors all -j" || "$*" == "monitors -j" ]]; then\n'
+                       f'  cat "{monitors}"\n  exit 0\nfi\n'
+                       f'printf \'%s\\n\' "$*" >> "{hypr_log}"\nexit 0\n',
+            "curl": f"#!/usr/bin/env bash\necho curl >> \"{net_log}\"\nexit 1\n",
+            "checkupdates": f"#!/usr/bin/env bash\necho checkupdates >> \"{net_log}\"\nexit 2\n",
+            "demiarch-mock": "#!/usr/bin/env bash\n"
+                             'if [[ "$1" == channel && "$2" == status ]]; then\n'
+                             '  echo "Update channel: staging (staging branch)"\n  exit 0\nfi\n'
+                             'if [[ "$1" == auto-update ]]; then\n'
+                             '  printf \'{"auto_update": "on", "default": "off", "timer": "enabled",'
+                             ' "schedule": "weekly fri 03:30", "last": "none"}\\n\'\n  exit 0\nfi\n'
+                             f'echo "$*" >> "{launch_log}"\nexit 0\n',
+        }
+        for name in ("xrdb",):
+            mocks[name] = "#!/usr/bin/env bash\ncat > /dev/null\n"
+        for name, body in mocks.items():
+            path = os.path.join(bindir, name)
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(body)
+            os.chmod(path, 0o755)
+        self.env["DEMIARCH_COMMAND"] = demiarch
+        self.env["DEMIARCH_STATE_FILE"] = state
+        self.env["DEMIARCH_DISPLAY_CONFIRM_SECONDS"] = "60"
+        self.launch_log = launch_log
+
     def xvfb(self, *args):
         return ["xvfb-run", "-a", "-s", "-screen 0 1280x960x24", *args]
 
@@ -484,6 +712,44 @@ class SettingsWindowGuiTests(unittest.TestCase):
             res = subprocess.run([sys.executable, os.path.join(HYPR, script), dump], env=self.env,
                                  capture_output=True, text=True, timeout=60)
             self.assertEqual(res.returncode, 0, script + res.stderr)
+
+    def test_part4_displays_and_updates_pages(self):
+        if not shutil.which("xvfb-run"):
+            self.skipTest("xvfb-run not available")
+        self.add_part4_mocks()
+        helper = os.path.join(self.tmp, "part4_check.py")
+        with open(helper, "w", encoding="utf-8") as fh:
+            fh.write(PART4_CHILD)
+        res = subprocess.run(self.xvfb(sys.executable, helper, HYPR), env=self.env,
+                             capture_output=True, text=True, timeout=180)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn("part4 ok", res.stdout)
+
+    def test_open_updater_runs_the_existing_updater(self):
+        """settings.sh launch update, which the Open Updater button runs, starts updater.sh."""
+        self.add_part4_mocks()
+        shared = os.path.join(self.tmp, "shared")
+        shutil.copytree(os.path.dirname(HYPR), shared, ignore=shutil.ignore_patterns("__pycache__"))
+        hypr = os.path.join(shared, "hypr")
+        marker = os.path.join(self.tmp, "updater-started")
+        with open(os.path.join(hypr, "updater.sh"), "w", encoding="utf-8") as fh:
+            fh.write("#!/usr/bin/env bash\necho started > " + marker + "\n")
+        res = subprocess.run(["bash", os.path.join(hypr, "settings.sh"), "launch", "update"],
+                             env=self.env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertTrue(os.path.exists(marker), "updater.sh was not started")
+
+    def test_updates_dump_reads_the_cache_without_network(self):
+        self.add_part4_mocks()
+        res = subprocess.run([sys.executable, os.path.join(HYPR, "updates-settings.py"), "--dump"],
+                             env=self.env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        data = json.loads(res.stdout)
+        self.assertEqual(data["status"]["version"], "0.1.30")
+        self.assertTrue(data["status"]["available"])
+        self.assertEqual(data["channel"]["current"], "staging")
+        self.assertEqual(data["schedule"]["schedule"], "weekly fri 03:30")
+        self.assertFalse(os.path.exists(self.env["NET_LOG_661"]))
 
     def wait_page(self, want, timeout=5):
         deadline = time.monotonic() + timeout

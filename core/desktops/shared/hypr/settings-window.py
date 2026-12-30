@@ -81,6 +81,7 @@ EMBEDDED = {
     "network": ("network-manager.py", "NetworkManagerWindow", ("Gtk", "Gdk", "GLib")),
     "bluetooth": ("bluetooth.py", "BluetoothWindow", ("Gtk", "GLib")),
     "apps": ("apps-settings.py", "AppsSettings", ("Gtk", "GLib")),
+    "displays": ("displays.py", None, ()),
 }
 
 # Where a page without its own settings app sends "Open": the old Advanced window.
@@ -93,8 +94,14 @@ def pages():
             yield category, page
 
 
+# Names that are not registered settings apps but open a page: the Update channel panel.
+PAGE_ALIASES = {"channel": "updates"}
+
+
 def page_for_id(ident):
     """The page that shows settings app ID, or None."""
+    if ident in PAGE_ALIASES:
+        return PAGE_ALIASES[ident]
     for _category, (page, _title, ids, _schema) in pages():
         if ident in ids:
             return page
@@ -262,13 +269,15 @@ class SettingsShell:
         Gtk, dg = self.Gtk, self.dg
         if page == "datetime":
             return self.build_datetime_page()
+        if page == "updates":
+            return self.build_updates_page()
         if page in EMBEDDED:
             filename, cls, signature = EMBEDDED[page]
             host = dg.EmbeddedSettingsPage(self.win)
             host.set_page_title(page_title(page))
             module = load_module(filename)
             if cls is None:
-                # The cursor panel builds its own window class inside run_gui.
+                # The cursor and displays panels build their own window class inside run_gui.
                 return host, module.run_gui(host=host)
             args = [gi_module(name) for name in signature]
             return host, getattr(module, cls)(dg, *args, host=host)
@@ -291,6 +300,12 @@ class SettingsShell:
         card.pack_start(buttons, False, False, 0)
         box.pack_start(card, False, False, 0)
         return box, None
+
+    def build_updates_page(self):
+        host = self.dg.EmbeddedSettingsPage(self.win)
+        host.set_page_title(page_title("updates"))
+        controller = load_module("updates-settings.py").UpdatesPage(self.dg, self.Gtk, host)
+        return host, controller
 
     def build_datetime_page(self):
         host = self.dg.EmbeddedSettingsPage(self.win)
@@ -349,6 +364,15 @@ class SettingsShell:
     def on_destroy(self, *_args):
         # Embedded panels run their own "destroy" cleanup through the host.
         self.cleaned = True
+
+    def revert_pending(self):
+        for _widget, controller in list(self.pages.values()):
+            revert = getattr(controller, "revert_pending_preview", None)
+            if revert is not None:
+                try:
+                    revert()
+                except Exception:
+                    pass
 
 
 def gi_module(name):
@@ -436,11 +460,17 @@ def main(argv):
         return True
 
     GLib.io_add_watch(instance.server.fileno(), GLib.IO_IN, on_socket)
-    dg.install_shutdown_signals()
+    def on_shutdown():
+        # SIGTERM/SIGINT quit the loop without destroying the window, so embedded pages
+        # that hold an unconfirmed change (Displays) revert it here.
+        shell.revert_pending()
+
+    dg.install_shutdown_signals(on_shutdown=on_shutdown)
     shell.win.show_all()
     try:
         Gtk.main()
     finally:
+        shell.revert_pending()
         instance.close()
     return 0
 
