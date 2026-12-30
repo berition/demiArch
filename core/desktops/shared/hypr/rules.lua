@@ -421,6 +421,18 @@ hl.window_rule({
   tag = "+no-place",
 })
 
+-- Corner popups and the calendar map tagged "demiarch-popup-hidden" until placement is
+-- confirmed and content is painting, so neither the surface nor Hyprland's border or
+-- shadow is visible before reveal (#697).
+hl.window_rule({
+  name = "bar-popup-hidden",
+  match = { tag = "demiarch-popup-hidden" },
+  opacity = "0 override 0 override",
+  no_focus = true,
+  no_shadow = true,
+  no_blur = true,
+})
+
 -- ── Picture-in-Picture ────────────────────────────────────────────────────────────────────
 -- Floats in the bottom-right corner, on every workspace, keeping its shape.
 hl.window_rule({

@@ -94,7 +94,7 @@ class PopupAnimationTests(unittest.TestCase):
             anim = getattr(win, "_popup_opacity_anim", None)
             self.assertIsNotNone(anim)
             self.assertTrue(anim.running)
-            self.assertAlmostEqual(win.get_opacity(), 0.0, places=2)
+            self.assertAlmostEqual(win.get_opacity(), dg.POPUP_OPEN_START_OPACITY, places=2)
             pump(180)
             self.assertFalse(anim.running)
             self.assertAlmostEqual(win.get_opacity(), 1.0, places=2)
@@ -237,6 +237,106 @@ class PopupAnimationTests(unittest.TestCase):
         with open(BAR_CONFIG, encoding="utf-8") as fh:
             saved = json.load(fh)
         self.assertIs(saved.get("popup_anim"), True)
+
+
+    def test_compositor_unhide_waits_until_content_opacity_is_nonzero(self):
+        with open(os.path.join(HYPR, "rules.lua"), encoding="utf-8") as fh:
+            rules_src = fh.read()
+        self.assertIn('name = "bar-popup-hidden"', rules_src)
+        self.assertIn('match = { tag = "demiarch-popup-hidden" }', rules_src)
+        self.assertIn('opacity = "0 override 0 override"', rules_src)
+        self.assertIn("no_focus = true", rules_src)
+        self.assertIn("no_shadow = true", rules_src)
+
+        # Fade-on: non-zero content opacity is applied BEFORE untagging the hidden rule.
+        env, query = self._enable_anim()
+        with env, query:
+            win = dg.CornerPanelWindow("OrderOn", width=320, height=200, anchor="southeast", app_id="sound")
+            placer = win._placer
+            placer.schedule = lambda initial=False: None
+            placer._compositor_hidden = True
+            placer._client_address = "0xabc"
+            placer._hidden_for_placement = True
+            win.set_opacity(0.0)
+            events = []
+            orig_set_opacity = win.set_opacity
+
+            def track_opacity(v):
+                events.append(("opacity", float(v)))
+                return orig_set_opacity(v)
+
+            win.set_opacity = track_opacity
+            placer._hypr_dispatch = lambda expr: (events.append(("dispatch", expr)), True)[1]
+            placer._reveal_window(force=True)
+            unhide_idx = next(
+                i for i, (kind, val) in enumerate(events)
+                if kind == "dispatch" and "-demiarch-popup-hidden" in val
+            )
+            prior_opacities = [val for kind, val in events[:unhide_idx] if kind == "opacity"]
+            self.assertTrue(prior_opacities, events)
+            self.assertGreater(prior_opacities[-1], 0.0, events)
+            self.assertTrue(
+                any(kind == "dispatch" and "hl.dsp.focus" in val for kind, val in events[unhide_idx:]),
+                events,
+            )
+            win.destroy()
+            pump()
+
+    def test_popup_anim_off_reveals_in_one_step_before_unhide(self):
+        write_cfg({"popup_anim": False})
+        dg._popup_anim_enabled_cache = None
+        with mock.patch.dict(os.environ, {"HYPRLAND_INSTANCE_SIGNATURE": "test-anim"}), \
+             mock.patch.object(dg, "hyprctl_json", return_value={"int": 1}):
+            win = dg.CornerPanelWindow("OneStep", width=320, height=200, anchor="southeast", app_id="sound")
+            placer = win._placer
+            placer.schedule = lambda initial=False: None
+            placer._compositor_hidden = True
+            placer._client_address = "0xdef"
+            placer._hidden_for_placement = True
+            win.set_opacity(0.0)
+            events = []
+            orig_set_opacity = win.set_opacity
+
+            def track_opacity(v):
+                events.append(("opacity", float(v)))
+                return orig_set_opacity(v)
+
+            win.set_opacity = track_opacity
+            placer._hypr_dispatch = lambda expr: (events.append(("dispatch", expr)), True)[1]
+            placer._reveal_window(force=True)
+            opacity_steps = [val for kind, val in events if kind == "opacity"]
+            self.assertEqual(opacity_steps, [1.0], events)
+            unhide_idx = next(
+                i for i, (kind, val) in enumerate(events)
+                if kind == "dispatch" and "-demiarch-popup-hidden" in val
+            )
+            self.assertEqual(events[0], ("opacity", 1.0), events)
+            self.assertGreater(unhide_idx, 0, events)
+            anim = getattr(win, "_popup_opacity_anim", None)
+            self.assertTrue(anim is None or not anim.running)
+            win.destroy()
+            pump()
+
+    def test_reveal_does_not_block_on_async_animation_prefetch(self):
+        import threading
+        write_cfg({"popup_anim": True})
+        dg._popup_anim_enabled_cache = None
+        gate = threading.Event()
+        slow = threading.Thread(target=gate.wait, args=(5.0,), daemon=True)
+        slow.start()
+        old_prefetch = dg._popup_anim_prefetch
+        dg._popup_anim_prefetch = slow
+        try:
+            with mock.patch.dict(os.environ, {"HYPRLAND_INSTANCE_SIGNATURE": "test-anim"}):
+                t0 = time.monotonic()
+                enabled = dg.popup_animation_enabled()
+                elapsed = time.monotonic() - t0
+                self.assertTrue(enabled)
+                self.assertLess(elapsed, 0.02)
+        finally:
+            dg._popup_anim_prefetch = old_prefetch
+            gate.set()
+            slow.join(timeout=1)
 
     def test_helper_can_drive_a_second_widget(self):
         a = Gtk.Window()

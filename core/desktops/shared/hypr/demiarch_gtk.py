@@ -1432,6 +1432,7 @@ sub = hl.on("window.open", function(w)
   local max_w = math.max(1, ww - 2 * border)
   local max_h = math.max(1, wh - 2 * border)
   local sel = "address:" .. w.address
+  hl.dispatch(hl.dsp.window.tag({ window = sel, tag = "+demiarch-popup-hidden" }))
   if want_w > 0 or want_h > 0 or width > max_w or height > max_h then
     width = math.min(width, max_w)
     height = math.min(height, max_h)
@@ -1479,6 +1480,8 @@ end)
 
 POPUP_OPEN_ANIM_MS = 140
 POPUP_CLOSE_ANIM_MS = 90
+POPUP_OPEN_START_OPACITY = 0.15
+POPUP_HIDDEN_TAG = "demiarch-popup-hidden"
 _popup_anim_enabled_cache = None
 
 
@@ -1526,17 +1529,24 @@ _popup_anim_prefetch = None
 
 
 def popup_animation_enabled():
-    """True when popup open/close fades should run. Cached after the first call."""
+    """True when popup open/close fades should run. Cached after the first call.
+
+    Never blocks reveal on an in-flight background hyprctl read: if bar.json disables
+    popup_anim, returns False synchronously; if bar.json enables it and the background
+    Hyprland animations:enabled probe is still running, defaults to fading synchronously.
+    """
     global _popup_anim_enabled_cache
     if _popup_anim_enabled_cache is not None:
         return _popup_anim_enabled_cache
+    if not _popup_anim_setting_enabled():
+        _popup_anim_enabled_cache = False
+        return False
+    if not os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"):
+        _popup_anim_enabled_cache = False
+        return False
     prefetch = _popup_anim_prefetch
     if prefetch is not None and prefetch.is_alive() and prefetch is not threading.current_thread():
-        prefetch.join(0.03)
-        if prefetch.is_alive():
-            return False
-        if _popup_anim_enabled_cache is not None:
-            return _popup_anim_enabled_cache
+        return True
     with _popup_anim_lock:
         if _popup_anim_enabled_cache is None:
             try:
@@ -1645,8 +1655,8 @@ class PopupOpacityAnimation:
         return True
 
 
-def start_popup_open_animation(window):
-    """Fade a revealed popup from opacity 0 to 1. No geometry change."""
+def start_popup_open_animation(window, start_opacity=None):
+    """Fade a revealed popup from non-zero initial opacity to 1. No geometry change."""
     if window is None:
         return None
     if not popup_animation_enabled():
@@ -1655,9 +1665,10 @@ def start_popup_open_animation(window):
         except Exception:
             pass
         return None
+    start = POPUP_OPEN_START_OPACITY if start_opacity is None else float(start_opacity)
     anim = PopupOpacityAnimation([window])
     window._popup_opacity_anim = anim
-    anim.start(0.0, 1.0, POPUP_OPEN_ANIM_MS)
+    anim.start(start, 1.0, POPUP_OPEN_ANIM_MS)
     return anim
 
 
@@ -1806,6 +1817,8 @@ class FloatingPopupPlacer:
         self._placed_once = False
         self._pre_place_pos = None
         self._compositor_placed = False
+        self._compositor_hidden = False
+        self._client_address = None
         self._hidden_for_placement = False
         self._content_ready = True
         self._reveal_deadline = None
@@ -1823,6 +1836,8 @@ class FloatingPopupPlacer:
         self._fit_pending = False
         self._resize_source = None
         self._first_idle_source = None
+        self._initial_poll_source = None
+        self._initial_poll_attempts = 0
         self._lock = threading.Lock()
         self._running = False
         self._pending = False
@@ -1833,12 +1848,15 @@ class FloatingPopupPlacer:
             anchor=anchor, wm_class=wm_class,
             hyprland=self._hyprland_available(),
         )
-        # Register before the window is shown so the compositor places it on open.
+        # Register before the window is shown so the compositor places it on open and
+        # hides both surface and border via POPUP_HIDDEN_TAG until reveal.
         self._register_compositor_placement()
         if window is not None and self._hyprland_available():
             # Hide before map, including when the compositor open handler is registered.
             self._hidden_for_placement = True
             self._reveal_deadline = time.monotonic()
+            if self._compositor_placed:
+                self._compositor_hidden = True
             try:
                 window.set_opacity(0.0)
                 window.set_accept_focus(False)
@@ -1973,6 +1991,27 @@ class FloatingPopupPlacer:
         except Exception:
             pass
 
+    def _unhide_compositor_window(self):
+        if not self._compositor_hidden:
+            return
+        self._compositor_hidden = False
+        addr = self._client_address
+        if not addr:
+            try:
+                client = find_popup_client(self._hypr_query(["clients"]), self.wm_class, pid=self._pid)
+                if client is not None and client.get("address"):
+                    addr = str(client["address"])
+                    self._client_address = addr
+            except Exception:
+                addr = None
+        if not addr:
+            return
+        sel = f"window = 'address:{addr}'"
+        self._hypr_dispatch(
+            f"hl.dsp.window.tag({{ {sel}, tag = '-{POPUP_HIDDEN_TAG}' }})"
+        )
+        self._hypr_dispatch(f"hl.dsp.focus({{ {sel} }})")
+
     def _reveal_window(self, force=False):
         if not self._active or not self._hidden_for_placement or self.window is None:
             return False
@@ -1980,14 +2019,20 @@ class FloatingPopupPlacer:
             return False
         self._hidden_for_placement = False
         try:
-            # Fade in only after the popup is at its final position. Opacity only.
+            # Paint content at non-zero (or full) opacity BEFORE untagging the compositor
+            # hidden rule so Hyprland never draws an empty border outline.
             start_popup_open_animation(self.window)
         except Exception:
             try:
                 self.window.set_opacity(1.0)
             except Exception:
                 pass
+        try:
+            Gdk.flush()
+        except Exception:
+            pass
         self._set_input_passthrough(False)
+        self._unhide_compositor_window()
         return False
 
     def _safety_reveal(self):
@@ -2013,6 +2058,8 @@ class FloatingPopupPlacer:
             return False
         if client is None:
             return False
+        if client.get('address'):
+            self._client_address = str(client['address'])
         at = client.get('at') or [0, 0]
         size = client.get('size') or [0, 0]
         cx, cy = int(round(float(at[0]))), int(round(float(at[1])))
@@ -2058,7 +2105,7 @@ class FloatingPopupPlacer:
     def stop(self):
         self._active = False
         self._reveal_window()
-        for attr in ("_resize_source",):
+        for attr in ("_resize_source", "_initial_poll_source"):
             src = getattr(self, attr, None)
             if src is not None:
                 try:
@@ -2113,25 +2160,30 @@ class FloatingPopupPlacer:
                             fit_pending=self._fit_pending)
             return False
         client = None
-        attempts = 1
-        used_attempt = 0
-        for attempt in range(attempts):
-            used_attempt = attempt + 1
-            if not self._active or self._idle_after_drag():
-                return False
-            clients = self._hypr_query(["clients"])
-            cand = find_popup_client(clients, self.wm_class, pid=self._pid)
-            if cand is not None:
-                csize = cand.get("size") or [0, 0]
-                cw = int(round(float(csize[0])))
-                ch = int(round(float(csize[1])))
-                if (cw > 1 and ch > 1) or self._last_alloc or attempt + 1 >= attempts:
-                    client = cand
-                    break
+        used_attempt = 1
+        if not self._active or self._idle_after_drag():
+            return False
+        clients = self._hypr_query(["clients"])
+        cand = find_popup_client(clients, self.wm_class, pid=self._pid)
+        if cand is not None:
+            if cand.get("address"):
+                self._client_address = str(cand["address"])
+            client = cand
         if client is None:
             popup_debug_log("placer", "skip", reason="client_not_found",
                             wm_class=self.wm_class, pid=self._pid,
                             poll=poll, attempts=used_attempt, trigger=self._last_trigger)
+            if (poll and self._active and self._hidden_for_placement
+                    and self._hypr_query is hyprctl_json
+                    and self._initial_poll_attempts < 12):
+                self._initial_poll_attempts += 1
+                def _retry_initial():
+                    self._initial_poll_source = None
+                    if self._active and self._hidden_for_placement:
+                        self.schedule(initial=True)
+                    return False
+                if self._initial_poll_source is None:
+                    self._initial_poll_source = GLib.timeout_add(15, _retry_initial)
             return False
 
         monitors = self._hypr_query(["monitors"])

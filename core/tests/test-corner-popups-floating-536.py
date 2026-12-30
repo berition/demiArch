@@ -981,6 +981,7 @@ class RuntimePlacementTests(unittest.TestCase):
             "hl.dsp = { window = {",
             "  move = function(t) return { kind = 'move', x = t.x, y = t.y } end,",
             "  resize = function(t) return { kind = 'resize', x = t.x, y = t.y } end,",
+            "  tag = function(t) return { kind = 'tag', tag = t.tag } end,",
             "} }",
             "function hl.dispatch(t) moves[#moves+1] = t end",
             "function hl.get_cursor_pos() return { x = %s, y = %s } end" % cursor,
@@ -993,7 +994,7 @@ class RuntimePlacementTests(unittest.TestCase):
             "  size = { x = %s, y = %s }," % size,
             "}",
             "handlers['window.open'](w)",
-            "for _, m in ipairs(moves) do print(m.kind, m.x, m.y) end",
+            "for _, m in ipairs(moves) do if m.kind == 'move' or m.kind == 'resize' then print(m.kind, m.x, m.y) end end",
             "print('handler_left', handlers['window.open'] ~= nil)",
         ])
         try:
@@ -1308,13 +1309,14 @@ hl = {{
       wx = wx - (d.x - ww) / 2
       wy = wy - (d.y - wh) / 2
       ww, wh = d.x, d.y
-    else
+    elseif d.kind == "move" then
       wx, wy = d.x, d.y
     end
   end,
   dsp = {{ window = {{
     resize = function(t) t.kind = "resize"; return t end,
     move = function(t) t.kind = "move"; return t end,
+    tag = function(t) t.kind = "tag"; return t end,
   }} }}
 }}
 m = {{
