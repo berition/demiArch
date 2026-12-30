@@ -4,7 +4,9 @@
 # filters the list by name, description and keywords.
 #
 #   settings.sh                    the Settings Hub, centred
-#   settings.sh window [ID]        the combined Settings window (#661), optionally on the page for ID
+#   settings.sh window [ID] [--setting KEY]
+#                                  the combined Settings window (#661), optionally on the page for ID
+#                                  or on one setting
 #   settings.sh list               the registered settings apps, one per line:
 #                                  ID<TAB>NAME<TAB>COMMENT<TAB>ICON<TAB>KEYWORDS
 #   settings.sh launch ID          start one registered settings app (its X-demiArch-Action)
@@ -163,6 +165,10 @@ case ${1:-hub} in
     # The combined Settings window (#661), for testing until it replaces the hub.
     window_py=$here/settings-window.py
     if command -v python3 >/dev/null && [[ -f $window_py ]]; then
+      if (( $# > 2 )) || [[ ${2:-} == --setting || ${2:-} == --setting=* ]]; then
+        shift
+        exec python3 "$window_py" "$@"
+      fi
       if [[ -n ${2:-} ]]; then
         exec python3 "$window_py" "$2"
       fi

@@ -197,8 +197,8 @@ menus = [w.get_label() for w in widgets if isinstance(w, Gtk.MenuButton)]
 assert all(m in ("Move to Folder", "Move") for m in menus), menus
 texts = [w.get_label() for w in widgets if isinstance(w, Gtk.Button)]
 assert not any(t and ("sort" in t.lower() or t in ("Alphabetical", "Most used", "Most recent")) for t in texts), texts
-# Only the Wallpaper page has a search field: its own local filter.
-assert not any(isinstance(w, Gtk.SearchEntry) for w in widgets if not inside(w, shell.pages.get("wallpaper", (None,))[0]))
+# Besides the global search at the top of the sidebar (part 6), Wallpaper has a local filter.
+assert not any(isinstance(w, Gtk.SearchEntry) for w in widgets if w is not shell.search.entry and not inside(w, shell.pages.get("wallpaper", (None,))[0]))
 
 # Lazy pages: only the first page exists until another is shown.
 assert list(shell.pages) == ["wallpaper"], list(shell.pages)
@@ -834,6 +834,527 @@ class Part5DistributionTests(unittest.TestCase):
         self.assertIn("cursor:invisible", self.mod.ADVANCED["cursor"])
 
 
+PART6_HEADLESS = r"""
+import builtins, importlib.machinery, importlib.util, io, json, os, subprocess, sys
+
+HYPR = sys.argv[1]
+def load(name, filename):
+    loader = importlib.machinery.SourceFileLoader(name, os.path.join(HYPR, filename))
+    spec = importlib.util.spec_from_loader(name, loader)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    loader.exec_module(mod)
+    return mod
+
+sw = load("settings_window_661_search", "settings-window.py")
+opened = []
+real_open = builtins.open
+def tracked_open(file, *args, **kwargs):
+    opened.append(os.path.abspath(os.fspath(file)))
+    return real_open(file, *args, **kwargs)
+def forbidden(*args, **kwargs):
+    raise AssertionError("building the search index started a process")
+builtins.open = tracked_open
+io.open = tracked_open
+subprocess.Popen = forbidden
+ss = sw.search_module()
+index = ss.build_index(sw)
+print(json.dumps({"index": index, "opened": opened, "gtk": "gi.repository.Gtk" in sys.modules}))
+"""
+
+PART6_CHILD = r"""
+import importlib.machinery, importlib.util, os, sys, time, json
+HYPR = sys.argv[1]
+sys.path.insert(0, HYPR)
+import gi
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gtk, GLib
+from gi.repository import Gdk
+import demiarch_gtk as dg
+
+def load(name, filename):
+    loader = importlib.machinery.SourceFileLoader(name, os.path.join(HYPR, filename))
+    spec = importlib.util.spec_from_loader(name, loader)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    loader.exec_module(mod)
+    return mod
+
+def pump(seconds=0.3):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        while Gtk.events_pending():
+            Gtk.main_iteration_do(False)
+        time.sleep(0.01)
+
+def walk(widget):
+    yield widget
+    if isinstance(widget, Gtk.Container):
+        for child in widget.get_children():
+            yield from walk(child)
+
+def snapshot():
+    files = {}
+    for folder in (os.environ["XDG_CONFIG_HOME"], os.environ["XDG_STATE_HOME"]):
+        for base, _dirs, names in os.walk(folder):
+            for name in names:
+                path = os.path.join(base, name)
+                if os.path.isfile(path):
+                    with open(path, "rb") as fh:
+                        files[path] = fh.read()
+    log = os.environ["HYPR_LOG_661"]
+    commands = b""
+    if os.path.exists(log):
+        with open(log, "rb") as fh:
+            commands = fh.read()
+    return files, commands
+
+def values():
+    out = []
+    for w in walk(shell.win):
+        if isinstance(w, Gtk.Switch):
+            out.append(("switch", w.get_active()))
+        elif isinstance(w, Gtk.ToggleButton):
+            out.append(("toggle", w.get_active()))
+        elif isinstance(w, Gtk.Range):
+            out.append(("range", w.get_value()))
+        elif isinstance(w, Gtk.ComboBox):
+            out.append(("combo", w.get_active()))
+    return out
+
+def escape():
+    event = Gdk.Event.new(Gdk.EventType.KEY_PRESS)
+    event.keyval = Gdk.KEY_Escape
+    event.window = shell.win.get_window()
+    shell.win.emit("key-press-event", event)
+    pump(0.1)
+
+HIGHLIGHT = "demiarch-search-highlight"
+def highlighted(widget):
+    return widget is not None and widget.get_style_context().has_class(HIGHLIGHT)
+
+dg.init()
+sw = load("settings_window_661_p6", "settings-window.py")
+shell = sw.SettingsShell(dg, Gtk, GLib)
+shell.win.show_all()
+pump()
+ui = shell.search
+ss = shell._search_module
+assert list(shell.pages) == ["wallpaper"], list(shell.pages)
+assert ui.entry.get_parent() is not None
+assert shell.win.get_focus() is ui.entry, shell.win.get_focus()
+assert ui.column.get_children()[0] is ui.entry
+
+before = snapshot()
+wallpaper, wallpaper_ctl = shell.pages["wallpaper"]
+wallpaper_ctl.search.set_text("zzz-no-wallpaper")
+ui.entry.set_text("LIBRARY")
+assert ui.stack.get_visible_child_name() == "results"
+first = ui.list.get_row_at_index(0)
+assert first.entry["id"] == "wallpaper/library", first.entry
+labels = [w.get_text() for w in walk(first) if isinstance(w, Gtk.Label)]
+assert "Appearance › Wallpaper & Theme" in labels, labels
+
+# Escape clears an active search without closing the window.
+escape()
+assert ui.entry.get_text() == "", ui.entry.get_text()
+assert ui.stack.get_visible_child_name() == "pages"
+assert not shell.cleaned and shell.win.get_visible()
+
+ui.entry.set_text("this-setting-does-not-exist")
+assert ui.results == []
+ui.entry.emit("activate")
+assert list(shell.pages) == ["wallpaper"]
+
+# Enter opens the result, expanding Cursor's Advanced section.
+ui.entry.set_text("cursor:invisible")
+ui.entry.emit("activate")
+pump(0.5)
+assert shell.current == "cursor", shell.current
+target = ui.last_target
+assert target is not None and getattr(target, "demiarch_hyprland_key", None) == "cursor:invisible"
+assert shell.layouts["cursor"].advanced.get_expanded()
+assert highlighted(target)
+assert target.get_mapped(), "the highlighted row is not visible"
+assert shell.win.get_focus() is target, shell.win.get_focus()
+scroll = dg.scrolled_ancestor(target)
+assert scroll is not None
+coords = target.translate_coordinates(scroll, 0, 0)
+assert coords is not None and -1 <= coords[1] < scroll.get_allocated_height(), coords
+
+pump(2.1)
+assert not highlighted(target), "the highlight did not end"
+assert ui.highlighted is None
+
+# A click on a result opens a panel setting; a local filter hiding it is cleared.
+ui.entry.set_text("Color Scheme")
+rows = [r for r in ui.list.get_children() if r.entry and r.entry["id"] == "wallpaper/color-scheme"]
+assert rows
+ui.list.emit("row-activated", rows[0])
+pump()
+assert shell.current == "wallpaper"
+assert getattr(ui.last_target, "demiarch_row_id", None) == "color-scheme"
+ui.last_target.hide()
+ui.jump(ss.resolve(shell.search_index, "wallpaper/color-scheme"))
+assert wallpaper_ctl.search.get_text() == "", wallpaper_ctl.search.get_text()
+ui.last_target.show()
+pump()
+
+# An asynchronously loaded page: Network reads nmcli in the background and adds its
+# sections only after that command returns.
+nmcli_path = os.path.join(os.path.dirname(os.environ["HYPR_LOG_661"]), "bin", "nmcli")
+with open(nmcli_path, "rb") as fh:
+    original_nmcli = fh.read()
+with open(nmcli_path, "w", encoding="utf-8") as fh:
+    fh.write('\n'.join([
+        '#!/usr/bin/env bash',
+        'case "$*" in',
+        '  *"general"*) /bin/sleep 0.6; echo running ;;',
+        '  *"device status"*) echo wlan0:wifi:connected:SearchFixtureNetwork7731 ;;',
+        '  *"radio wifi"*) echo enabled ;;',
+        'esac',
+        'exit 0',
+        '',
+    ]))
+os.environ["NMCLI_BIN"] = nmcli_path
+assert "network" not in shell.pages
+ui.clear_highlight()
+ui.last_target = None
+network_entry = ss.resolve(shell.search_index, "network/saved-profiles")
+assert shell.jump_to_setting("network/saved-profiles")
+assert shell.current == "network"
+assert ui.find(network_entry) is None
+assert ui.last_target is None
+assert ui.jump_source is not None
+deadline = time.monotonic() + 5
+while ui.last_target is None and time.monotonic() < deadline:
+    pump(0.05)
+pump(0.3)
+assert ui.last_target is not None, "the asynchronously loaded network section was not found"
+assert getattr(ui.last_target, "demiarch_row_id", None) == "saved-profiles", ui.last_target
+assert highlighted(ui.last_target)
+assert ui.note is None
+index_text = json.dumps(shell.search_index)
+assert "SearchFixtureNetwork7731" not in index_text
+assert "SearchFixtureNetwork7731" not in json.dumps(ss.build_index(sw))
+
+# An optional control that does not exist in the current state opens its page immediately
+# and leaves a short, non-error note.
+for ident, page in (("network/network-profile-edit", "network"), ("apps/apps-sync", "apps")):
+    assert shell.jump_to_setting(ident)
+    assert shell.current == page, (ident, shell.current)
+    assert ui.jump_source is None, ident
+    assert ui.note is not None and ui.note.get_visible(), ident
+    assert "isn't available right now" in ui.note.get_text(), ui.note.get_text()
+    assert ui.note.get_parent() is shell.pages[page][0], ident
+ui.jump(ss.resolve(shell.search_index, "windows/tiling-layout"))
+assert ui.note is None
+pump()
+with open(nmcli_path, "wb") as fh:
+    fh.write(original_nmcli)
+os.environ.pop("NMCLI_BIN", None)
+
+# A target that never appears on an asynchronous page stops waiting after the timeout.
+saved_timeout = ss.SEARCH_TIMEOUT_MS
+ss.SEARCH_TIMEOUT_MS = 300
+missing = dict(ss.resolve(shell.search_index, "displays/resolution"), widget="does-not-exist")
+ui.jump(missing)
+assert ui.jump_source is not None
+pump(0.7)
+assert ui.jump_source is None
+assert "Could not find" in shell.win.status.get_text(), shell.win.status.get_text()
+ss.SEARCH_TIMEOUT_MS = saved_timeout
+
+# Every indexed entry that exists in this environment resolves to its widget.
+conditional = {
+    "network/active-connections", "network/wifi-networks", "network/vpn",
+    "network/network-profile-edit", "apps/apps-sync",
+}
+unresolved = []
+for _category, (page, *_rest) in sw.pages():
+    shell.show_page(page)
+    pump(0.5)
+    for entry in shell.search_index:
+        if entry["page"] != page:
+            continue
+        widget = ui.find(entry)
+        if widget is None:
+            if entry["id"] not in conditional and not entry.get("fallback"):
+                unresolved.append(entry["id"])
+        else:
+            top = widget
+            while top.get_parent() is not None:
+                top = top.get_parent()
+            assert top is shell.win, (entry["id"], "widget is detached")
+assert not unresolved, unresolved
+
+# Options of another tiling layout lead to the layout card without switching layouts.
+assert shell.jump_to_setting("master:mfact")
+pump(0.9)
+assert shell.current == "windows"
+assert getattr(ui.last_target, "demiarch_row_id", None) in ("master:mfact", "tiling-layout")
+
+saved_values = values()
+for query in ("hide cursor", "wireless", "monitor", "volume", "xkb", "clock"):
+    ui.entry.set_text(query)
+    pump(0.05)
+ui.clear()
+assert values() == saved_values, "searching changed a control"
+after = snapshot()
+assert after[0] == before[0], ("searching wrote settings", set(after[0]) ^ set(before[0]),
+                               [p for p in after[0] if after[0].get(p) != before[0].get(p)])
+bad = [line for line in after[1].decode().splitlines()
+       if line.split() and line.split()[0] in ("keyword", "eval", "dispatch", "reload", "repl")]
+assert not bad, bad
+
+# With no active search, Escape keeps closing the window.
+escape()
+assert shell.cleaned, "Escape did not close the window when the search was empty"
+print("part6 ok")
+"""
+
+
+class Part6SearchIndexTests(unittest.TestCase):
+    """Part 6 of 7 for #661: the search index and matching, without a display."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.sw = load("settings_window_661_p6_index", "settings-window.py")
+        cls.ss = cls.sw.search_module()
+        cls.index = cls.ss.build_index(cls.sw)
+        with open(os.path.join(HYPR, "hyprland-settings-schema.json"), encoding="utf-8") as fh:
+            cls.options = json.load(fh)["options"]
+
+    def ids(self, query):
+        return [entry["id"] for entry in self.ss.search(self.index, query)]
+
+    def test_every_entry_resolves_to_a_page_and_widget(self):
+        import ast
+        pages = {page for _c, (page, *_rest) in self.sw.pages()}
+        ids = [entry["id"] for entry in self.index]
+        self.assertEqual(len(ids), len(set(ids)), "duplicate search ids")
+        sources = {}
+        for name in os.listdir(HYPR):
+            path = os.path.join(HYPR, name)
+            if name.endswith(".py") and name != "settings_search.py" and os.path.isfile(path):
+                with open(path, encoding="utf-8", errors="replace") as fh:
+                    sources[name] = fh.read()
+        strings = set()
+        for name, text in sources.items():
+            if not any(marker in name for marker in ("settings", "windows", "sound", "bluetooth",
+                                                     "network", "apps", "displays", "wallpaper",
+                                                     "tiling-layout", "demiarch_gtk")):
+                continue
+            try:
+                tree = ast.parse(text)
+            except SyntaxError:
+                continue
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                    strings.add(node.value)
+        card = set(card_layout_keys())
+        expected = {}
+        for page in pages:
+            visible, advanced = self.sw.page_hyprland_keys(page, self.options)
+            for key in visible + advanced:
+                expected[key] = page
+        self.assertEqual({e["id"]: e["page"] for e in self.index if e["kind"] == "hyprland"},
+                         expected)
+        for entry in self.index:
+            with self.subTest(entry=entry["id"]):
+                self.assertIn(entry["page"], pages)
+                self.assertTrue(entry["label"])
+                self.assertTrue(entry["breadcrumb"])
+                self.assertIs(self.ss.resolve(self.index, entry["id"]), entry)
+                if entry["kind"] == "page":
+                    self.assertEqual(entry["widget"], "")
+                elif entry["kind"] == "hyprland":
+                    self.assertEqual(entry["widget"], entry["id"])
+                else:
+                    self.assertEqual(entry["id"], entry["page"] + "/" + entry["widget"])
+                    self.assertTrue(entry["widget"])
+                    if entry["widget"] == "reset":
+                        self.assertIn("reset", self.sw.ADVANCED[entry["page"]])
+                    elif entry["widget"] in card and entry["page"] == "windows":
+                        self.assertIn(entry["widget"], strings)
+                    elif entry["id"] == "shortcuts/cheatsheet":
+                        self.assertEqual(self.sw.launch_ids("shortcuts"), ("keys",))
+                    else:
+                        self.assertTrue(entry["widget"] in strings or entry["label"] in strings,
+                                        (entry["id"], entry["label"]))
+                if entry["fallback"]:
+                    self.assertIn(entry["fallback"], ids)
+        for key in self.sw.DUPLICATE_HYPRLAND_KEYS:
+            self.assertNotIn(key, [e["id"] for e in self.index if e["kind"] == "hyprland"])
+            found = self.ss.resolve(self.index, key)
+            self.assertIsNotNone(found, key)
+            self.assertEqual(found["kind"], "panel", key)
+
+    def test_registry_text_is_indexed(self):
+        registry = self.ss.read_registry(self.sw)
+        self.assertEqual(set(registered_ids()), set(registry))
+        for _category, (page, _title, ids, _schema) in self.sw.pages():
+            entry = self.ss.resolve(self.index, "page/" + page)
+            for ident in ids:
+                for key in ("Name", "Comment"):
+                    self.assertIn(self.ss.normalize(registry[ident].get(key, "")), entry["_all"])
+                for word in registry[ident].get("Keywords", "").split(";"):
+                    if word:
+                        self.assertIn(self.ss.normalize(word), entry["_all"])
+
+    def test_matching_separators_and_all_words(self):
+        self.assertEqual(self.ss.normalize("Cursor:HIDE-on_key.press"), "cursor hide on key press")
+        baseline = self.ids("cursor hide on key press")
+        self.assertTrue(baseline)
+        for sep in (":", "-", "_", "."):
+            self.assertEqual(self.ids(sep.join(("CURSOR", "Hide", "On", "Key", "Press"))), baseline)
+        for entry in self.ss.search(self.index, "cursor timeout"):
+            self.assertIn("cursor", entry["_all"])
+            self.assertIn("timeout", entry["_all"])
+        self.assertEqual(self.ids("cursor zzzz-not-a-setting"), [])
+        self.assertEqual(self.ids("   "), [])
+
+    def test_ranking(self):
+        def entry(ident, label, description=""):
+            e = dict(self.index[0])
+            e.update(id=ident, kind="panel", key="", label=label, description=description)
+            e["_key"] = ""
+            e["_id"] = ""
+            e["_label"] = self.ss.normalize(label)
+            e["_primary"] = e["_label"]
+            e["_other"] = self.ss.normalize(description)
+            e["_all"] = e["_primary"] + " " + e["_other"]
+            return e
+        index = [
+            entry("description", "Other", "Changes the zebra"),
+            entry("contains", "Big zebra", ""),
+            entry("prefix", "Zebra stripes", ""),
+            entry("exact", "Zebra", ""),
+        ]
+        self.assertEqual([e["id"] for e in self.ss.search(index, "zebra")],
+                         ["exact", "prefix", "contains", "description"])
+        self.assertEqual(self.ss.search(self.index, "CURSOR:INVISIBLE")[0]["id"], "cursor:invisible")
+        self.assertEqual(self.ss.search(self.index, "resolution")[0]["id"], "displays/resolution")
+
+    def test_synonyms(self):
+        for query in ("hide cursor", "invisible cursor"):
+            self.assertEqual(self.ids(query)[0], "cursor:invisible", query)
+        pairs = (
+            (("Wi-Fi", "wifi", "wireless"), ("page/network", "network/wifi")),
+            (("monitor", "display", "screen"), ("page/displays",)),
+            (("audio", "volume", "sound"), ("page/sound",)),
+            (("clock", "time"), ("page/datetime",)),
+            (("keyboard layout", "xkb"), ("input:kb_layout",)),
+        )
+        for queries, expected in pairs:
+            for query in queries:
+                for ident in expected:
+                    with self.subTest(query=query, entry=ident):
+                        self.assertIn(ident, self.ids(query))
+
+    def test_index_reads_only_static_files(self):
+        tmp = tempfile.mkdtemp(prefix="demiarch-661-search-")
+        try:
+            env = isolated_env(tmp)
+            env.pop("DISPLAY", None)
+            config = os.path.join(env["XDG_CONFIG_HOME"], "demiarch")
+            os.makedirs(config, exist_ok=True)
+            with open(os.path.join(config, "hyprland-settings.json"), "w", encoding="utf-8") as fh:
+                json.dump({"private": "LiveSecretNetwork7731"}, fh)
+            with open(os.path.join(config, "tiling-layout"), "w", encoding="utf-8") as fh:
+                fh.write("LiveSecretDevice7731\n")
+            res = subprocess.run([sys.executable, "-c", PART6_HEADLESS, HYPR], env=env,
+                                 capture_output=True, text=True, timeout=30)
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            data = json.loads(res.stdout)
+            self.assertFalse(data["gtk"], "the index needs no display")
+            allowed = {
+                os.path.realpath(os.path.join(HYPR, "hyprland-settings-schema.json")),
+                os.path.realpath(os.path.join(HYPR, "tiling-layout.py")),
+            }
+            for path in data["opened"]:
+                real = os.path.realpath(path)
+                if os.path.dirname(real) == os.path.realpath(REGISTRY):
+                    self.assertTrue(real.endswith(".desktop"), path)
+                else:
+                    self.assertIn(real, allowed, path)
+            text = json.dumps(data["index"])
+            self.assertNotIn("LiveSecret", text)
+            self.assertEqual([e["id"] for e in data["index"]], [e["id"] for e in self.index])
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_profiles_and_command_line(self):
+        for mode in ("floating", "tiling"):
+            with open(os.path.join(REPO, "desktops", mode, "profile.conf"), encoding="utf-8") as fh:
+                self.assertIn("shared/hypr/settings_search.py:hypr/settings_search.py", fh.read())
+        tmp = tempfile.mkdtemp(prefix="demiarch-661-search-cli-")
+        try:
+            env = isolated_env(tmp)
+            env.pop("DISPLAY", None)
+            for args, message in (
+                (["--setting"], "--setting needs a setting key"),
+                (["--setting", "no-such-setting"], "there is no setting called no-such-setting"),
+                (["--setting="], "there is no setting called"),
+            ):
+                res = subprocess.run(["bash", SETTINGS, "window", *args], env=env,
+                                     capture_output=True, text=True, timeout=30)
+                self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+                self.assertIn(message, res.stderr)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
+PART6_CLI = PART6_CHILD.split("dg.init()\n")[0] + r"""
+import demiarch_gtk
+errors = []
+
+def run():
+    script_done = {"step": 0}
+    def check():
+        try:
+            shells = [w for w in Gtk.Window.list_toplevels()
+                      if getattr(w, "dismiss_search", None) is not None]
+            assert shells, "no settings window"
+            win = shells[0]
+            modes = [w for w in walk(win)
+                     if w.get_style_context().has_class("demiarch-search-highlight")]
+            assert modes, "the command-line setting was not highlighted"
+            keys = [getattr(w, "demiarch_hyprland_key", None) for w in modes]
+            if script_done["step"] == 0:
+                assert keys == ["cursor:invisible"], keys
+                import subprocess
+                second = subprocess.Popen(
+                    ["bash", os.path.join(HYPR, "settings.sh"), "window",
+                     "--setting", "input:kb_layout"])
+                script_done["second"] = second
+                script_done["step"] = 1
+                GLib.timeout_add(700, check)
+                return False
+            assert keys == ["input:kb_layout"], keys
+            assert script_done["second"].wait(timeout=5) == 0
+            print("part6 cli ok", flush=True)
+        except BaseException:
+            import traceback
+            traceback.print_exc()
+            errors.append(True)
+        for w in Gtk.Window.list_toplevels():
+            if getattr(w, "dismiss_search", None) is not None:
+                w.destroy()
+        if Gtk.main_level():
+            Gtk.main_quit()
+        return False
+    GLib.timeout_add(900, check)
+    real_main()
+
+real_main = Gtk.main
+Gtk.main = run
+sw = load("settings_window_661_p6_cli", "settings-window.py")
+code = sw.main(["settings-window.py", "--setting", "cursor:invisible"])
+sys.exit(1 if errors or code else 0)
+"""
+
+
 class SettingsWindowGuiTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="demiarch-661-gui-")
@@ -950,6 +1471,32 @@ class SettingsWindowGuiTests(unittest.TestCase):
                              capture_output=True, text=True, timeout=240)
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         self.assertIn("part5 ok", res.stdout)
+
+    def test_part6_global_search_and_jump(self):
+        if not shutil.which("xvfb-run"):
+            self.skipTest("xvfb-run not available")
+        self.add_part3_mocks()
+        self.add_part4_mocks()
+        helper = os.path.join(self.tmp, "part6_check.py")
+        with open(helper, "w", encoding="utf-8") as fh:
+            fh.write(PART6_CHILD)
+        res = subprocess.run(self.xvfb(sys.executable, helper, HYPR), env=self.env,
+                             capture_output=True, text=True, timeout=240)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn("part6 ok", res.stdout)
+
+    def test_part6_command_line_jumps_to_a_setting(self):
+        if not shutil.which("xvfb-run"):
+            self.skipTest("xvfb-run not available")
+        self.add_part3_mocks()
+        self.add_part4_mocks()
+        helper = os.path.join(self.tmp, "part6_cli_check.py")
+        with open(helper, "w", encoding="utf-8") as fh:
+            fh.write(PART6_CLI)
+        res = subprocess.run(self.xvfb(sys.executable, helper, HYPR), env=self.env,
+                             capture_output=True, text=True, timeout=60)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn("part6 cli ok", res.stdout)
 
     def test_standalone_pilots_open_their_own_window(self):
         if not shutil.which("xvfb-run"):
