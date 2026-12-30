@@ -135,16 +135,24 @@ class BarSettings:
         )
         self.win.add_header_button("Reset to defaults", self.on_reset)
 
-        box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
-        box.set_homogeneous(True)
+        embedded = host is not None
+        box = Gtk.Box(
+            orientation=Gtk.Orientation.VERTICAL if embedded else Gtk.Orientation.HORIZONTAL,
+            spacing=12,
+        )
+        box.set_homogeneous(not embedded)
         self.scroll = Gtk.ScrolledWindow()
         self.scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         self.scroll.add(box)
         self.win.content.pack_start(self.scroll, True, True, 0)
-        self.left = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
-        self.right = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
-        box.pack_start(self.left, True, True, 0)
-        box.pack_start(self.right, True, True, 0)
+        if embedded:
+            self.left = box
+            self.right = box
+        else:
+            self.left = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+            self.right = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+            box.pack_start(self.left, True, True, 0)
+            box.pack_start(self.right, True, True, 0)
 
         self.cards = []
         self.section(self.left, "Layout and visibility", LAYOUT)

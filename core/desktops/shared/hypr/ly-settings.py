@@ -651,14 +651,23 @@ class LoginScreenSettings:
         hint.set_line_wrap(True)
         dg.style(hint, "demiarch-empty")
         card.pack_start(hint, False, False, 0)
-        row = Gtk.Box(spacing=8)
+        row = Gtk.FlowBox()
+        row.set_selection_mode(Gtk.SelectionMode.NONE)
+        row.set_homogeneous(False)
+        row.set_column_spacing(8)
+        row.set_row_spacing(6)
+        row.set_min_children_per_line(1)
+        row.set_max_children_per_line(4)
         self.preset_buttons = {}
         labels = {"purple-gradient": "Soft dA purple gradient", "solid-purple": "Solid dA purple",
                   "colormix": "Classic colormix", "none": "No animation"}
         for name in PRESET_ORDER:
             b = Gtk.Button(label=labels[name])
             b.connect("clicked", self.on_preset, name)
-            row.pack_start(b, False, False, 0)
+            item = Gtk.FlowBoxChild()
+            item.set_can_focus(False)
+            item.add(b)
+            row.add(item)
             self.preset_buttons[name] = b
         card.pack_start(row, False, False, 0)
         self.preset_label = Gtk.Label(label="", xalign=0)
@@ -753,6 +762,7 @@ class LoginScreenSettings:
         texts.pack_start(self.Gtk.Label(label=title, xalign=0), False, False, 0)
         if subtitle:
             sub = self.Gtk.Label(label=subtitle, xalign=0)
+            sub.set_line_wrap(True)
             self.dg.style(sub, "demiarch-empty")
             texts.pack_start(sub, False, False, 0)
         row.pack_start(texts, True, True, 0)
