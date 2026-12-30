@@ -233,6 +233,116 @@ class BarSettings550Tests(unittest.TestCase):
         print(res.stdout.strip())
 
 
+
+    def bar_raw(self, *args):
+        return subprocess.run(
+            ["bash", os.path.join(HYPR, "bar.sh"), *args],
+            env=self.env, capture_output=True, text=True, timeout=30,
+        )
+
+    def write_bar_json(self, data):
+        config = os.path.join(self.env["XDG_CONFIG_HOME"], "demiarch", "bar.json")
+        os.makedirs(os.path.dirname(config), exist_ok=True)
+        with open(config, "w", encoding="utf-8") as fh:
+            json.dump(data, fh)
+        return config
+
+    def test_bar_height_floor_top_and_bottom(self):
+        bar = load("demiarch_bar_620", "demiarch-bar.py")
+        self.assertEqual(bar.BAR_BUTTON_MIN_HEIGHT_PX, 22)
+        self.assertEqual(bar.min_bar_height("top", {}), 36)
+        self.assertEqual(bar.min_bar_height("bottom", {}), 40)
+        self.assertEqual(bar.bar_height_floor({}), 40)
+        # Flush edges off: every pill edge is bordered (10 + 10).
+        self.assertEqual(bar.min_bar_height("top", {"edge_flush": False}), 42)
+        self.assertEqual(bar.min_bar_height("bottom", {"edge_flush": False}), 46)
+        # No border or ring: 4px gaps on both sides.
+        plain = {"border_size": 0, "outer_border_ring": False}
+        self.assertEqual(bar.min_bar_height("top", plain), 30)
+        self.assertEqual(bar.min_bar_height("bottom", plain), 34)
+        css = bar.build_bar_css({}, {})
+        self.assertIn(f"min-height: {bar.BAR_BUTTON_MIN_HEIGHT_PX}px;", css)
+        self.assertNotIn("BAR_BUTTON_MIN_HEIGHT_PX", css)
+
+    def test_set_bar_height_raises_values_below_the_floor(self):
+        res = self.bar_raw("set", "bar_height", "28")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("below the 40px minimum", res.stderr)
+        self.assertEqual(res.stdout.strip(), "set bar_height = 40")
+        self.assertEqual(self.bar("get", "bar_height").strip(), "40")
+        dry = self.bar_raw("set", "bar_height", "30", "--dry-run")
+        self.assertEqual(dry.stdout.strip(), "dry-run: set bar_height = 40")
+        ok = self.bar_raw("set", "bar_height", "44")
+        self.assertEqual(ok.stdout.strip(), "set bar_height = 44")
+        self.assertEqual(ok.stderr.strip(), "")
+
+    def test_status_reports_effective_bar_height(self):
+        config = self.write_bar_json({"bar_height": 28})
+        self.assertIn("height: 40px", self.bar("status"))
+        self.assertEqual(json.loads(self.bar("status", "--json"))["bar_height"], 40)
+        with open(config, encoding="utf-8") as fh:
+            self.assertEqual(json.load(fh)["bar_height"], 28, "status must not rewrite bar.json")
+        self.write_bar_json({"bar_height": 52})
+        self.assertIn("height: 52px", self.bar("status"))
+
+    def test_xvfb_panel_height_floor_and_external_refresh(self):
+        if not shutil.which("xvfb-run"):
+            self.skipTest("xvfb-run not available")
+        res = subprocess.run(
+            ["xvfb-run", "-a", "-s", "-screen 0 1280x800x24", sys.executable,
+             os.path.abspath(__file__), "--floor-child"],
+            env=self.env, capture_output=True, text=True, timeout=80,
+        )
+        self.assertEqual(res.returncode, 0, res.stdout + chr(10) + res.stderr)
+        self.assertIn("BAR_FLOOR_OK", res.stdout)
+
+
+def floor_child():
+    sys.path.insert(0, HYPR)
+    import gi
+    gi.require_version("Gtk", "3.0")
+    from gi.repository import Gtk
+    import demiarch_gtk as dg
+
+    dg.init()
+    panel = load("bar_settings_620", "bar-settings.py")
+    bar_sh = os.path.join(HYPR, "bar.sh")
+
+    def pump(seconds=0.3):
+        end = time.monotonic() + seconds
+        while True:
+            while Gtk.events_pending():
+                Gtk.main_iteration()
+            if time.monotonic() >= end:
+                break
+            time.sleep(0.01)
+
+    app = panel.BarSettings(dg, Gtk)
+    app.win.show_all()
+    pump()
+    spin = app.controls["bar_height"]
+    assert spin.get_adjustment().get_lower() == 40, spin.get_adjustment().get_lower()
+    assert app.config_monitor is not None, "panel should watch bar.json"
+
+    # An external bar.sh set updates the height field without reopening the panel.
+    subprocess.run(["bash", bar_sh, "set", "bar_height", "56"], check=True, capture_output=True)
+    pump(1.0)
+    assert spin.get_value_as_int() == 56, spin.get_value_as_int()
+    subprocess.run(["bash", bar_sh, "set", "bar_height", "28"], check=True, capture_output=True)
+    pump(1.0)
+    assert spin.get_value_as_int() == 40, spin.get_value_as_int()
+
+    # Changing the height in the panel itself still writes once and shows the saved value.
+    spin.set_value(48)
+    pump(1.2)
+    assert panel.read_settings()["bar_height"] == 48
+    assert spin.get_value_as_int() == 48
+    app.win.destroy()
+    pump(0.2)
+    print("BAR_FLOOR_OK")
+
+
+
 def gui_child():
     sys.path.insert(0, HYPR)
     import gi
@@ -432,9 +542,10 @@ def gui_child():
     app.win.destroy()
     print("BAR_SETTINGS_OK")
 
-
 if __name__ == "__main__":
     if "--gui-child" in sys.argv:
         gui_child()
+    elif "--floor-child" in sys.argv:
+        floor_child()
     else:
         unittest.main()
