@@ -7,8 +7,10 @@ Alphabetical (the default), Most used and Most recent. The choice is saved per p
 each panel keeps its own launch counts and last-launch times, in
 $XDG_STATE_HOME/demiarch/panel-sort.json (~/.local/state/demiarch/panel-sort.json).
 
-The sort only orders the full list. While something is typed in the search field, the
-panel keeps its own search ranking, so the best match stays first and Enter opens it.
+In the app launcher, the sort orders the full list. While something is typed in its
+search field, the launcher keeps its own search ranking, so the best match stays first
+and Enter opens it. The Settings Hub only filters its list, so its search results keep
+the chosen sort.
 """
 
 import json
@@ -155,12 +157,16 @@ def _import_gtk():
     return Gtk
 
 
-def make_sort_button(panel, on_change, Gtk=None):
+def make_sort_button(panel, on_change, Gtk=None, search=None):
     """A sort button for PANEL. ON_CHANGE(mode) runs after a new choice is saved.
+
+    SEARCH gets the keyboard focus whenever the popover closes.
 
     Returns the Gtk.MenuButton; its current mode is kept in .sort_mode.
     """
     Gtk = Gtk or _import_gtk()
+    from gi.repository import Gdk, GLib
+
     button = Gtk.MenuButton()
     button.set_relief(Gtk.ReliefStyle.NONE)
     button.set_can_focus(False)
@@ -208,8 +214,88 @@ def make_sort_button(panel, on_change, Gtk=None):
     button.connect("clicked", sync)
     button.refresh_sort = sync
     sync()
-    return button
 
+    nav = {"mode": button.sort_mode, "idle": None, "destroyed": False, "closing": False}
+
+    def shown(*_):
+        nav["closing"] = False
+        nav["mode"] = button.sort_mode
+        button.sort_radios[nav["mode"]].grab_focus()
+
+    def restore_focus():
+        if search is not None and not nav["destroyed"] and (
+            nav["closing"] or not popover.get_visible()
+        ):
+            if button.get_toplevel().get_visible():
+                search.grab_focus()
+
+    def idle_restore():
+        nav["idle"] = None
+        restore_focus()
+        return False
+
+    def closed(*_):
+        nav["closing"] = True
+        if search is None or nav["destroyed"]:
+            return
+        restore_focus()
+        # GTK restores its own focus after the closed signal; restore search after that.
+        if nav["idle"] is None:
+            nav["idle"] = GLib.idle_add(idle_restore)
+
+    def destroyed(*_):
+        nav["destroyed"] = True
+        if nav["idle"] is not None:
+            GLib.source_remove(nav["idle"])
+            nav["idle"] = None
+
+    def handle_key(event):
+        """None when the popover is closed, otherwise whether the popover handled EVENT."""
+        if nav["destroyed"] or nav["closing"] or not popover.get_visible():
+            return None
+        key = event.keyval
+        modes = list(SORT_MODES)
+        current = next((m for m in modes if button.sort_radios[m].is_focus()), nav["mode"])
+        idx = modes.index(current)
+        if key == Gdk.KEY_Escape:
+            popover.popdown()
+            return True
+        if key in (Gdk.KEY_Return, Gdk.KEY_KP_Enter, Gdk.KEY_ISO_Enter, Gdk.KEY_space, Gdk.KEY_KP_Space):
+            if current == button.sort_mode:
+                popover.popdown()
+            else:
+                button.sort_radios[current].set_active(True)
+            return True
+
+        backward = key == Gdk.KEY_Tab and bool(
+            getattr(event, "state", 0) & Gdk.ModifierType.SHIFT_MASK
+        )
+        target = None
+        if backward or key in (
+            Gdk.KEY_Up, Gdk.KEY_KP_Up, Gdk.KEY_Left, Gdk.KEY_KP_Left, Gdk.KEY_ISO_Left_Tab
+        ):
+            target = (idx - 1) % len(modes)
+        elif key in (Gdk.KEY_Down, Gdk.KEY_KP_Down, Gdk.KEY_Right, Gdk.KEY_KP_Right, Gdk.KEY_Tab):
+            target = (idx + 1) % len(modes)
+        elif key in (Gdk.KEY_Home, Gdk.KEY_KP_Home, Gdk.KEY_Page_Up):
+            target = 0
+        elif key in (Gdk.KEY_End, Gdk.KEY_KP_End, Gdk.KEY_Page_Down):
+            target = len(modes) - 1
+        if target is not None:
+            # Moving only changes focus; Enter or Space applies the choice.
+            nav["mode"] = modes[target]
+            button.sort_radios[nav["mode"]].grab_focus()
+            return True
+        return False
+
+    popover.connect_after("show", shown)
+    popover.connect("closed", closed)
+    # Closing is animated; the popover hides only when the animation ends.
+    popover.connect("hide", closed)
+    popover.connect("key-press-event", lambda _w, event: bool(handle_key(event)))
+    button.connect("destroy", destroyed)
+    button.handle_sort_key = handle_key
+    return button
 
 SORT_BUTTON_CSS = """
 .demiarch-sort-button {

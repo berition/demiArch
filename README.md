@@ -149,6 +149,14 @@ Bluetooth, Startup, Windows, Notifications, Screensaver, Keys / Cheatsheet,
 and Update. Menus opened from a bar button sit flush in
 their screen corner, with the selected row filled in your wallpaper accent.
 
+The app launcher and the Settings Hub have a sort button to the right of their search
+field. It lists items alphabetically (the default), by most used, or by most recent.
+Each panel remembers its own choice. Typing in the app launcher still puts the best
+match first; the Settings Hub keeps the chosen order for its search results.
+
+In the sort list, use the arrow keys to move between choices and Enter to apply one.
+Escape closes the list and returns to the search field.
+
 <p align="center">
   <img src="docs/images/power.webp" alt="The demiArch Power menu: Lock, Log out, Restart, Shut down, and Sleep" width="425">
 </p>

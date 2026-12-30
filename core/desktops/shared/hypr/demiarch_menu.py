@@ -1084,7 +1084,7 @@ def _define_menu_window(dg, Gdk, GLib, Gtk, Pango):
                     panel_sort = _import_panel_sort()
                     if panel_sort is not None:
                         self.sort_button = panel_sort.make_sort_button(
-                            self.sort_panel, self._on_sort_changed, Gtk
+                            self.sort_panel, self._on_sort_changed, Gtk, search=self.search_entry
                         )
 
             self.scroll = Gtk.ScrolledWindow()
@@ -1395,8 +1395,8 @@ def _define_menu_window(dg, Gdk, GLib, Gtk, Pango):
         def _on_search_changed(self, entry):
             query = entry.get_text()
             items = self.all_items
-            # The sort choice orders the full list only; a typed search keeps the menu order (#603).
-            if self.sort_button is not None and not query.strip():
+            # The hub filters without ranking, so typed searches keep the chosen sort (#603).
+            if self.sort_button is not None:
                 panel_sort = _import_panel_sort()
                 if panel_sort is not None:
                     items = panel_sort.sort_items(
@@ -1409,6 +1409,10 @@ def _define_menu_window(dg, Gdk, GLib, Gtk, Pango):
             self._populate(filter_items(items, query))
 
         def _on_key_press(self, _widget, event):
+            if self.sort_button is not None:
+                handled = self.sort_button.handle_sort_key(event)
+                if handled is not None:
+                    return handled
             key = event.keyval
             if key == Gdk.KEY_Escape:
                 self.cancel()

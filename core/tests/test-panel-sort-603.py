@@ -7,8 +7,11 @@ display, the sort button in the app launcher and the Settings Hub menu.
 
 import importlib.util
 import os
+import shutil
+import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -159,7 +162,7 @@ class WidgetTests(unittest.TestCase):
     def _labels(self, win):
         return [it["label"] for it in win.visible_items]
 
-    def test_settings_hub_sorts_full_list_but_not_typed_search(self):
+    def test_settings_hub_sorts_full_list_and_typed_search(self):
         menu = _load("demiarch_menu_sort_test", "demiarch_menu.py")
         cache = menu._ensure_gtk()
         MenuWindow = cache["MenuWindow"]
@@ -173,9 +176,23 @@ class WidgetTests(unittest.TestCase):
             self.assertEqual(self._labels(win), ["Alpha", "Middle", "Zeta"])
             win.sort_button.sort_radios["most-recent"].set_active(True)
             self.assertEqual(self._labels(win), ["Middle", "Alpha", "Zeta"])
-            # A typed search keeps the menu's own order whatever the sort choice.
-            win.search_entry.set_text("a")
-            self.assertEqual(self._labels(win), ["Zeta", "Alpha"])
+            # The hub filters without ranking, so a typed search keeps the chosen sort.
+            ps.record_use("settings", "zeta")
+            win.search_entry.set_text("e")
+            self.assertEqual(self._labels(win), ["Zeta", "Middle"])
+            win.sort_button.sort_radios["alphabetical"].set_active(True)
+            self.assertEqual(self._labels(win), ["Middle", "Zeta"])
+            win.sort_button.sort_radios["most-used"].set_active(True)
+            self.assertEqual(self._labels(win), ["Middle", "Zeta"])
+            for mode, expected in (
+                ("alphabetical", ["Alpha", "Zeta"]),
+                ("most-used", ["Zeta", "Alpha"]),
+                ("most-recent", ["Zeta", "Alpha"]),
+            ):
+                win.search_entry.set_text("")
+                win.sort_button.sort_radios[mode].set_active(True)
+                win.search_entry.set_text("a")
+                self.assertEqual(self._labels(win), expected)
         finally:
             win.destroy()
         # The choice is remembered the next time the hub opens.
@@ -192,6 +209,8 @@ class WidgetTests(unittest.TestCase):
         try:
             self.assertIsNone(win.sort_button)
             self.assertEqual(self._labels(win), ["Zeta", "Alpha", "Middle"])
+            win.search_entry.set_text("a")
+            self.assertEqual(self._labels(win), ["Zeta", "Alpha"])
         finally:
             win.destroy()
 
@@ -217,6 +236,225 @@ class WidgetTests(unittest.TestCase):
             # Prefix match on the name ranks first even though Zeta Editor was used more.
             self.assertEqual([a.name for a in win.filtered_apps][0], "Code")
             self.assertEqual(sorted(a.name for a in win.filtered_apps), ["Barcode", "Code"])
+        finally:
+            win.destroy()
+
+    def _pump(self, seconds=0.08):
+        from gi.repository import Gtk
+        end = time.monotonic() + seconds
+        while True:
+            while Gtk.events_pending():
+                Gtk.main_iteration_do(False)
+            if time.monotonic() >= end:
+                break
+            time.sleep(0.005)
+
+    def _wait_closed(self, popover):
+        end = time.monotonic() + 2
+        while popover.get_visible() and time.monotonic() < end:
+            self._pump(0.01)
+        self._pump(0.02)
+
+    def _launcher(self):
+        launcher = _load("app_launcher_sort_test", "app-launcher.py")
+        launcher.write_pidfile = lambda *a, **k: None
+        launcher.clear_pidfile = lambda *a, **k: None
+        apps = [
+            launcher.DesktopApp(desktop_id="zeta.desktop", name="Zeta", exec_raw="zeta"),
+            launcher.DesktopApp(desktop_id="alpha.desktop", name="Alpha", exec_raw="alpha"),
+            launcher.DesktopApp(desktop_id="mid.desktop", name="Middle", exec_raw="mid"),
+        ]
+        return launcher.create_launcher_window(anchor="center", daemon_mode=True, apps=apps)
+
+    def test_popover_keyboard_and_focus_in_both_panels(self):
+        import gi
+        gi.require_version("Gtk", "3.0")
+        from gi.repository import Gdk, Gtk
+
+        class Event:
+            def __init__(self, keyval):
+                self.keyval = keyval
+
+        for panel in ("launcher", "settings"):
+            ps.save_sort(panel, "alphabetical")
+            if panel == "launcher":
+                win = self._launcher()
+                search = win.entry
+                win.present_at("center")
+            else:
+                menu = _load("demiarch_menu_sort_test", "demiarch_menu.py")
+                win = menu._ensure_gtk()["MenuWindow"](
+                    items=self._hub_items(), title="Settings", searchable=True, menu_id="settings"
+                )
+                search = win.search_entry
+                win.show_all()
+            try:
+                self._pump()
+                activated = []
+                destroyed = []
+                win.connect("destroy", lambda *_: destroyed.append(True))
+                if panel == "launcher":
+                    win._launch_selected = lambda: activated.append(True)
+                else:
+                    win.activate_selected = lambda: activated.append(True)
+                button = win.sort_button
+                popover = button.get_popover()
+                radios = button.sort_radios
+
+                def open_popover():
+                    button.clicked()
+                    self._pump(0.15)
+                    self.assertTrue(popover.get_visible())
+                    self.assertTrue(radios[button.sort_mode].is_focus())
+
+                def press(name, route):
+                    key = Gdk.keyval_from_name(name)
+                    if route == "window":
+                        self.assertTrue(win._on_key_press(win, Event(key)))
+                    elif route == "x11":
+                        proc = subprocess.Popen(["xdotool", "key", name])
+                        while proc.poll() is None:
+                            self._pump(0.01)
+                        self.assertEqual(proc.returncode, 0)
+                    else:
+                        ev = Gdk.Event.new(Gdk.EventType.KEY_PRESS)
+                        ev.keyval = key
+                        self.assertTrue(popover.emit("key-press-event", ev))
+                    self._pump(0.02)
+                    if name in ("Escape", "Return", "KP_Enter"):
+                        self._wait_closed(popover)
+
+                routes = ["window", "popover"]
+                if shutil.which("xdotool") and os.environ.get("DISPLAY") and not os.environ.get("WAYLAND_DISPLAY"):
+                    routes.append("x11")
+                for route in routes:
+                    with self.subTest(panel=panel, route=route):
+                        ps.save_sort(panel, "alphabetical")
+                        button.refresh_sort()
+                        open_popover()
+                        # Escape closes only the popover and leaves the saved choice alone.
+                        press("Down", route)
+                        self.assertTrue(radios["most-used"].is_focus())
+                        self.assertEqual(ps.load_sort(panel), "alphabetical")
+                        press("Escape", route)
+                        self.assertFalse(popover.get_visible())
+                        self.assertTrue(win.get_visible())
+                        self.assertEqual(destroyed, [])
+                        self.assertTrue(search.is_focus())
+                        self.assertEqual(ps.load_sort(panel), "alphabetical")
+
+                        open_popover()
+                        press("Down", route)
+                        press("Down", route)
+                        self.assertTrue(radios["most-recent"].is_focus())
+                        press("Up", route)
+                        self.assertTrue(radios["most-used"].is_focus())
+                        self.assertEqual(ps.load_sort(panel), "alphabetical")
+                        press("Return", route)
+                        self.assertFalse(popover.get_visible())
+                        self.assertEqual(ps.load_sort(panel), "most-used")
+                        self.assertTrue(win.get_visible())
+                        self.assertEqual(activated, [])
+                        self.assertEqual(destroyed, [])
+                        self.assertTrue(search.is_focus())
+
+                        # Enter on the current choice closes without launching anything.
+                        open_popover()
+                        press("KP_Enter", route)
+                        self.assertFalse(popover.get_visible())
+                        self.assertEqual(ps.load_sort(panel), "most-used")
+                        self.assertEqual(activated, [])
+                        self.assertTrue(search.is_focus())
+
+                # Dismissing the popover another way, such as clicking outside, also restores search.
+                open_popover()
+                popover.popdown()
+                self._wait_closed(popover)
+                self.assertFalse(popover.get_visible())
+                self.assertTrue(search.is_focus())
+
+                # Mouse selection restores search as well.
+                open_popover()
+                radios["most-recent"].set_active(True)
+                self._wait_closed(popover)
+                self.assertFalse(popover.get_visible())
+                self.assertEqual(ps.load_sort(panel), "most-recent")
+                self.assertTrue(search.is_focus())
+
+                # Once the popover is closed, Enter acts on the panel again.
+                win._on_key_press(win, Event(Gdk.KEY_Return))
+                self.assertEqual(activated, [True])
+            finally:
+                win.destroy()
+                self._pump(0.01)
+
+    def test_launcher_reopen_rebuilds_only_when_sort_or_usage_changes(self):
+        win = self._launcher()
+        try:
+            calls = []
+            populate = win._populate
+
+            def counted(query):
+                calls.append(query)
+                populate(query)
+
+            win._populate = counted
+
+            def names():
+                return [a.name for a in win.filtered_apps]
+
+            def reopen():
+                win.dismiss()
+                self._pump(0.03)
+                win.present_at("center")
+                self._pump(0.03)
+
+            rows = win.listbox.get_children()
+            win.present_at("center")
+            self.assertEqual(calls, [])
+            self.assertEqual(win.listbox.get_children(), rows)
+            # Alphabetical order ignores launch history, and other panels do not affect it.
+            ps.record_use("launcher", "zeta.desktop")
+            ps.save_sort("settings", "most-recent")
+            reopen()
+            self.assertEqual(calls, [])
+            self.assertEqual(win.listbox.get_children(), rows)
+            self.assertEqual(names(), ["Alpha", "Middle", "Zeta"])
+
+            ps.save_sort("launcher", "most-used")
+            reopen()
+            self.assertEqual(calls, [""])
+            self.assertEqual(names(), ["Zeta", "Alpha", "Middle"])
+            self.assertEqual(win.sort_button.sort_mode, "most-used")
+
+            calls.clear()
+            ps.record_use("settings", "alpha.desktop")
+            reopen()
+            self.assertEqual(calls, [])
+
+            ps.record_use("launcher", "mid.desktop", now=100)
+            ps.record_use("launcher", "mid.desktop", now=200)
+            reopen()
+            self.assertEqual(calls, [""])
+            self.assertEqual(names(), ["Middle", "Zeta", "Alpha"])
+
+            ps.save_sort("launcher", "most-recent")
+            reopen()
+            calls.clear()
+            # Zeta was recorded at the current time, later than Middle.
+            ps.record_use("launcher", "alpha.desktop", now=100)
+            reopen()
+            self.assertEqual(calls, [""])
+            self.assertEqual(names(), ["Zeta", "Middle", "Alpha"])
+
+            # Clearing a search rebuilds the full list; reopening afterwards can reuse it.
+            win.entry.set_text("alpha")
+            ps.save_sort("launcher", "alphabetical")
+            reopen()
+            self.assertEqual(names(), ["Alpha", "Middle", "Zeta"])
+            calls.clear()
+            reopen()
+            self.assertEqual(calls, [])
         finally:
             win.destroy()
 

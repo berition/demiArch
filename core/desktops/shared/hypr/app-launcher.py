@@ -1068,6 +1068,7 @@ def create_launcher_window(
             self._open = False
             self._focus_out_source_id = None
             self._rows_dirty = False
+            self._sorted_rows_state = None
             self._layer_shell_initialized = False
             self._on_dismiss = on_dismiss
             self._launch_fn = launch_app
@@ -1114,7 +1115,7 @@ def create_launcher_window(
             panel_sort = _import_panel_sort()
             if panel_sort is not None:
                 self.sort_button = panel_sort.make_sort_button(
-                    panel_sort.PANEL_LAUNCHER, self._on_sort_changed, Gtk
+                    panel_sort.PANEL_LAUNCHER, self._on_sort_changed, Gtk, search=self.entry
                 )
                 self.search_box.pack_end(self.sort_button, False, False, 0)
 
@@ -1334,7 +1335,11 @@ def create_launcher_window(
             self.set_anchor(new_anchor)
             if self.sort_button is not None:
                 self.sort_button.refresh_sort()
-                self._rows_dirty = True
+                panel_sort = _import_panel_sort()
+                if panel_sort is not None:
+                    current = self._sort_state(panel_sort)
+                    if current != self._sorted_rows_state:
+                        self._rows_dirty = True
             if self.entry.get_text():
                 self.entry.set_text("")
                 self._rows_dirty = False
@@ -1516,6 +1521,14 @@ def create_launcher_window(
             self._populate(self.entry.get_text())
             self.entry.grab_focus()
 
+        def _sort_state(self, panel_sort):
+            mode = self.sort_button.sort_mode
+            # Alphabetical order does not depend on usage.
+            usage = ()
+            if mode != panel_sort.ALPHABETICAL:
+                usage = panel_sort.load_usage(panel_sort.PANEL_LAUNCHER)
+            return (mode, usage)
+
         def _populate(self, query):
             for child in self.listbox.get_children():
                 self.listbox.remove(child)
@@ -1524,10 +1537,15 @@ def create_launcher_window(
             if not query.strip() and self.sort_button is not None:
                 panel_sort = _import_panel_sort()
                 if panel_sort is not None:
+                    usage = panel_sort.load_usage(panel_sort.PANEL_LAUNCHER)
+                    self._sorted_rows_state = (
+                        self.sort_button.sort_mode,
+                        () if self.sort_button.sort_mode == panel_sort.ALPHABETICAL else usage,
+                    )
                     self.filtered_apps = panel_sort.sort_items(
                         self.filtered_apps,
                         self.sort_button.sort_mode,
-                        panel_sort.load_usage(panel_sort.PANEL_LAUNCHER),
+                        usage,
                         lambda a: a.desktop_id,
                         lambda a: a.name,
                     )
@@ -1616,6 +1634,10 @@ def create_launcher_window(
                 self._launch_selected()
 
         def _on_key_press(self, _widget, event):
+            if self.sort_button is not None:
+                handled = self.sort_button.handle_sort_key(event)
+                if handled is not None:
+                    return handled
             keyval = event.keyval
             if keyval == Gdk.KEY_Escape:
                 self.dismiss()
