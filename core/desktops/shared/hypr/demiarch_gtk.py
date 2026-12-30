@@ -974,7 +974,7 @@ def monitor_logical_rect(mon):
     reserved = list(mon.get("reserved") or (0, 0, 0, 0))
     while len(reserved) < 4:
         reserved.append(0)
-    rl, rt, rr, rb = (int(round(float(v or 0))) for v in reserved[:4])
+    rl, rt, rr, rb = (max(0, int(round(float(v or 0)))) for v in reserved[:4])
     wx = mx + rl
     wy = my + rt
     ww = max(1, mw - rl - rr)
@@ -1099,7 +1099,7 @@ class FloatingPopupPlacer:
         self._pending = False
         self._capture_launch_cursor()
         if window is not None:
-            window.connect("map-event", self._on_map)
+            window.connect("map", self._on_map)
             window.connect("size-allocate", self._on_size_allocate)
             window.connect("destroy", self._on_destroy)
 
@@ -1134,7 +1134,6 @@ class FloatingPopupPlacer:
 
     def _on_map(self, *_):
         self.schedule(initial=True)
-        return False
 
     def _on_size_allocate(self, _widget, alloc):
         if not self._active or self._user_dragged:
@@ -1246,6 +1245,10 @@ class FloatingPopupPlacer:
                 return False
             self._target_monitor_name = target_mon.get("name")
 
+        border = self._get_border_size()
+        target_mon = monitor_with_bar_reservation(target_mon)
+        _, (wx, wy, ww, wh) = monitor_logical_rect(target_mon)
+
         at = client.get("at") or [0, 0]
         cx, cy = int(round(float(at[0]))), int(round(float(at[1])))
         csize = client.get("size") or [0, 0]
@@ -1256,8 +1259,16 @@ class FloatingPopupPlacer:
             if self._last_placed_size is not None and w > 1 and h > 1:
                 lw, lh = self._last_placed_size
                 # Hyprland grows or shrinks a floating window around its centre
-                # (CWindowTarget::clampWindowSize and resizeTarget shift at by -delta/2).
-                expected.append((lx - (w - lw) / 2.0, ly - (h - lh) / 2.0))
+                # (CWindowTarget::clampWindowSize and resizeTarget shift at by -delta/2)
+                # and may also clamp the grown box into the monitor's work area.
+                centred = (lx - (w - lw) / 2.0, ly - (h - lh) / 2.0)
+                expected.append(centred)
+                min_x, max_x = wx + border, wx + ww - w - border
+                min_y, max_y = wy + border, wy + wh - h - border
+                for ex, ey in ((lx, ly), centred):
+                    clx = min_x if max_x < min_x else max(min_x, min(ex, max_x))
+                    cly = min_y if max_y < min_y else max(min_y, min(ey, max_y))
+                    expected.append((clx, cly))
             if not any(abs(cx - ex) <= PANEL_DRAG_THRESHOLD and abs(cy - ey) <= PANEL_DRAG_THRESHOLD
                        for ex, ey in expected):
                 self._user_dragged = True
@@ -1269,7 +1280,9 @@ class FloatingPopupPlacer:
             return False
 
         # GTK's resize() neither shrinks a mapped Wayland window nor reliably reports
-        # the size to the compositor. Use the content-fitted size from _fit_height.
+        # the size to the compositor. Use the content-fitted size from _fit_height,
+        # then read back Hyprland's actual geometry so min-size clamping (e.g. a wide
+        # Network header) is reflected when anchoring and clamping inside the monitor.
         resized = False
         if self._fit_pending and self._fitted_size is not None:
             self._fit_pending = False
@@ -1281,14 +1294,27 @@ class FloatingPopupPlacer:
                 )
                 if result is not False:
                     resized = True
-                    cx = int(round(cx - (fw - w) / 2.0))
-                    cy = int(round(cy - (fh - h) / 2.0))
-                    w, h = fw, fh
+                    refreshed = find_popup_client(
+                        self._hypr_query(["clients"]), self.wm_class, pid=self._pid
+                    )
+                    if refreshed is not None:
+                        rat = refreshed.get("at") or [cx, cy]
+                        rsize = refreshed.get("size") or [0, 0]
+                        rw = int(round(float(rsize[0])))
+                        rh = int(round(float(rsize[1])))
+                        if rw > 1 and rh > 1:
+                            cx, cy = int(round(float(rat[0]))), int(round(float(rat[1])))
+                            w, h = rw, rh
+                        else:
+                            cx = int(round(cx - (fw - w) / 2.0))
+                            cy = int(round(cy - (fh - h) / 2.0))
+                            w, h = fw, fh
+                    else:
+                        cx = int(round(cx - (fw - w) / 2.0))
+                        cy = int(round(cy - (fh - h) / 2.0))
+                        w, h = fw, fh
         if self._user_dragged:
             return resized
-
-        border = self._get_border_size()
-        target_mon = monitor_with_bar_reservation(target_mon)
         tx, ty = compute_popup_position(
             self.anchor, w, h, target_mon,
             gap=self.gap, border=border, calendar_top_gap=self.calendar_top_gap,
@@ -1491,7 +1517,7 @@ class CornerPanelWindow(Gtk.Window):
             return
         self._fitting = True
         try:
-            width = self._panel_width
+            req_width = self._panel_width
             scrolls = self._scrolled_windows(self, [])
             for scroll in scrolls:
                 if not scroll.get_propagate_natural_height():
@@ -1501,6 +1527,11 @@ class CornerPanelWindow(Gtk.Window):
             child = self.get_child()
             if child is None:
                 return
+            min_w = child.get_preferred_width()[0]
+            titlebar = self.get_titlebar()
+            if titlebar is not None:
+                min_w = max(min_w, titlebar.get_preferred_width()[0])
+            width = max(req_width, int(min_w))
             natural = child.get_preferred_height()[1]
             if natural <= 0:
                 return
@@ -1531,8 +1562,8 @@ class CornerPanelWindow(Gtk.Window):
                     inner_nat = inner.get_preferred_height()[1] if inner is not None else 0
                     natural += max(0, inner_nat - scroll.get_preferred_height()[1])
             target = max(1, min(natural, avail))
-            if tuple(self.get_size_request()) != (width, target):
-                self.set_size_request(width, target)
+            if tuple(self.get_size_request()) != (req_width, target):
+                self.set_size_request(req_width, target)
             if self._fitted_height != target:
                 self._fitted_height = target
                 self.set_default_size(width, target)

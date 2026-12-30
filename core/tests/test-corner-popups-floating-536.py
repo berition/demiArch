@@ -410,9 +410,22 @@ class RuntimePlacementTests(unittest.TestCase):
                 return {"int": 3}
             return None
 
+        def fake_dispatch(expr):
+            dispatched.append(expr)
+            m = re.search(r"window\.resize\(\{\s*x = (\d+),\s*y = (\d+)", expr)
+            if m:
+                nw, nh = int(m.group(1)), int(m.group(2))
+                ow, oh = client["size"]
+                client["at"] = [
+                    int(round(client["at"][0] - (nw - ow) / 2.0)),
+                    int(round(client["at"][1] - (nh - oh) / 2.0)),
+                ]
+                client["size"] = [nw, nh]
+            return True
+
         placer = dg.FloatingPopupPlacer(
             None, "southeast", "org.demiarch.panel.southeast",
-            gap=8, hypr_query=fake_query, hypr_dispatch=dispatched.append, pid=99,
+            gap=8, hypr_query=fake_query, hypr_dispatch=fake_dispatch, pid=99,
         )
         self.assertTrue(placer.place_once())
         # Height grows by 40: Hyprland shifts at by -20, over the 12px drag threshold.
@@ -446,9 +459,22 @@ class RuntimePlacementTests(unittest.TestCase):
                 return {"int": 3}
             return None
 
+        def fake_dispatch(expr):
+            dispatched.append(expr)
+            m = re.search(r"window\.resize\(\{\s*x = (\d+),\s*y = (\d+)", expr)
+            if m:
+                nw, nh = int(m.group(1)), int(m.group(2))
+                ow, oh = client["size"]
+                client["at"] = [
+                    int(round(client["at"][0] - (nw - ow) / 2.0)),
+                    int(round(client["at"][1] - (nh - oh) / 2.0)),
+                ]
+                client["size"] = [nw, nh]
+            return True
+
         placer = dg.FloatingPopupPlacer(
             None, "southeast", "org.demiarch.panel.southeast",
-            gap=8, hypr_query=fake_query, hypr_dispatch=dispatched.append, pid=99,
+            gap=8, hypr_query=fake_query, hypr_dispatch=fake_dispatch, pid=99,
         )
         # The last allocation is the size Hyprland already gave the window. A shrink
         # does not produce a size-allocate, so the fitted size must drive the resize.
@@ -666,6 +692,159 @@ class RuntimePlacementTests(unittest.TestCase):
             else:
                 os.environ["XDG_RUNTIME_DIR"] = old_rt
 
+
+    def test_placer_connects_wayland_map_signal(self):
+        src = read("demiarch_gtk.py")
+        body = src[src.index("class FloatingPopupPlacer"):src.index("def panel_window_class")]
+        self.assertIn('window.connect("map", self._on_map)', body)
+        self.assertNotIn('"map-event"', body)
+
+    def test_single_output_1280x800_network_southeast_clamped(self):
+        """Network (630x449) on a single 1280x800 output anchors by bottom-right inside work area."""
+        dg = self.dg
+        monitors = [{
+            "id": 0, "name": "Virtual-1", "x": 0, "y": 0,
+            "width": 1280, "height": 800, "scale": 1.0, "transform": 0,
+            "reserved": [0, 44, 0, 44], "focused": True, "disabled": False,
+        }]
+        # Starts at rules.lua's initial 460x104 position [812, 652].
+        client = {
+            "address": "0xnet", "pid": 42, "class": "org.demiarch.panel.southeast",
+            "mapped": True, "monitor": 0, "at": [812, 652], "size": [460, 104],
+        }
+        dispatched = []
+
+        def fake_query(args):
+            if args == ["cursorpos"]:
+                return {"x": 1100, "y": 780}
+            if args == ["clients"]:
+                return [client]
+            if args == ["monitors"]:
+                return monitors
+            if args == ["getoption", "general:border_size"]:
+                return {"int": 3}
+            return None
+
+        def fake_dispatch(expr):
+            dispatched.append(expr)
+            # Simulate Hyprland clamping width to GTK's min_size=630 when resize asks for 460.
+            m = re.search(r"window\.resize\(\{\s*x = (\d+),\s*y = (\d+)", expr)
+            if m:
+                nw = max(630, int(m.group(1)))
+                nh = int(m.group(2))
+                ow, oh = client["size"]
+                client["at"] = [
+                    int(round(client["at"][0] - (nw - ow) / 2.0)),
+                    int(round(client["at"][1] - (nh - oh) / 2.0)),
+                ]
+                client["size"] = [nw, nh]
+            mm = re.search(r"window\.move\(\{\s*x = (-?\d+),\s*y = (-?\d+)", expr)
+            if mm:
+                client["at"] = [int(mm.group(1)), int(mm.group(2))]
+            return True
+
+        placer = dg.FloatingPopupPlacer(
+            None, "southeast", "org.demiarch.panel.southeast",
+            gap=8, hypr_query=fake_query, hypr_dispatch=fake_dispatch, pid=42,
+        )
+        placer.schedule = lambda initial=False: None
+        # Initial map moves 460x104 from [812, 652] to [809, 641] (gap=8 + border=3).
+        self.assertTrue(placer.place_once())
+        self.assertEqual(client["at"], [809, 641])
+
+        # Async nmcli render grows Network to 630x449; even if fitted_size asks for 460x449,
+        # Hyprland clamps width to 630 and place_once reads back 630x449 so right/bottom fit.
+        client["size"] = [630, 449]
+        placer.set_fitted_size(460, 449, True)
+        self.assertTrue(placer.place_once())
+        self.assertEqual(client["at"], [639, 296])
+        self.assertLessEqual(client["at"][0] + client["size"][0] + 3, 1280)
+        self.assertLessEqual(client["at"][1] + client["size"][1] + 3, 800 - 44)
+        self.assertGreaterEqual(client["at"][0] - 3, 0)
+        self.assertGreaterEqual(client["at"][1] - 3, 44)
+
+    def test_rotated_and_scaled_output_southeast_clamped(self):
+        """90/270 rotated and scaled outputs swap width/height, divide by scale, and clamp."""
+        dg = self.dg
+        # 1280x800 rotated 90 deg at x=-800 -> logical 800x1280 at (-800, 0).
+        rot90 = {
+            "id": 1, "name": "HEADLESS-2", "x": -800, "y": 0,
+            "width": 1280, "height": 800, "scale": 1.0, "transform": 1,
+            "reserved": [0, 44, 0, 44], "focused": True, "disabled": False,
+        }
+        (mx, my, mw, mh), (wx, wy, ww, wh) = dg.monitor_logical_rect(rot90)
+        self.assertEqual((mx, my, mw, mh), (-800, 0, 800, 1280))
+        self.assertEqual((wx, wy, ww, wh), (-800, 44, 800, 1192))
+        tx, ty = dg.compute_popup_position("southeast", 630, 449, rot90, gap=8, border=3)
+        self.assertEqual((tx, ty), (-641, 776))
+        self.assertGreaterEqual(tx - 3, mx)
+        self.assertLessEqual(tx + 630 + 3, mx + mw)
+        self.assertGreaterEqual(ty - 3, wy)
+        self.assertLessEqual(ty + 449 + 3, wy + wh)
+
+        # 1280x800 rotated 270 deg at scale 1.25 -> logical 640x1024 at (-640, 0).
+        # A 630px wide panel with 3px border (636px total) must clamp inside [-640, 0].
+        rot270_scaled = {
+            "id": 2, "name": "DP-2", "x": -640, "y": 0,
+            "width": 1280, "height": 800, "scale": 1.25, "transform": 3,
+            "reserved": [0, 44, 0, 44], "focused": True, "disabled": False,
+        }
+        (mx2, my2, mw2, mh2), (wx2, wy2, ww2, wh2) = dg.monitor_logical_rect(rot270_scaled)
+        self.assertEqual((mx2, my2, mw2, mh2), (-640, 0, 640, 1024))
+        tx2, ty2 = dg.compute_popup_position("southeast", 630, 449, rot270_scaled, gap=8, border=3)
+        self.assertEqual(tx2, -637)  # clamped to wx2 + border (-640 + 3)
+        self.assertGreaterEqual(tx2 - 3, mx2)
+        self.assertLessEqual(tx2 + 630 + 3, mx2 + mw2)
+        self.assertGreaterEqual(ty2 - 3, wy2)
+        self.assertLessEqual(ty2 + 449 + 3, wy2 + wh2)
+
+    def test_switching_from_open_panel_to_another(self):
+        """With Sound open, invoking Network or Bluetooth closes Sound and opens the new panel."""
+        import subprocess
+        rt = tempfile.mkdtemp(prefix="demiarch-536-switch-")
+        os.chmod(rt, 0o700)
+        old_rt = os.environ.get("XDG_RUNTIME_DIR")
+        os.environ["XDG_RUNTIME_DIR"] = rt
+        sh_path = os.path.join(HYPR, "bar-panel.sh")
+        pidfile = os.path.join(rt, f"demiarch-bar-panel.{os.getuid()}")
+        procs = []
+        try:
+            for target in ("network-manager", "bluetooth"):
+                sound_proc = subprocess.Popen(["sleep", "30"])
+                procs.append(sound_proc)
+                with open(pidfile, "w", encoding="utf-8") as fh:
+                    fh.write(f"sound {sound_proc.pid}\n")
+                res = subprocess.run(
+                    ["bash", "-c", f'source "{sh_path}"; bar_panel_prepare {target} --anchor southeast; echo OPENED'],
+                    capture_output=True, text=True, check=False,
+                )
+                self.assertEqual(res.returncode, 0)
+                self.assertEqual(res.stdout.strip(), "OPENED")
+                self.assertIsNotNone(sound_proc.wait(timeout=2))
+                self.assertFalse(os.path.exists(pidfile))
+
+            # Second click on the same panel closes it and does not reopen.
+            sound_proc = subprocess.Popen(["sleep", "30"])
+            procs.append(sound_proc)
+            with open(pidfile, "w", encoding="utf-8") as fh:
+                fh.write(f"sound {sound_proc.pid}\n")
+            same = subprocess.run(
+                ["bash", "-c", f'source "{sh_path}"; bar_panel_prepare sound --anchor southeast; echo OPENED'],
+                capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(same.returncode, 0)
+            self.assertEqual(same.stdout.strip(), "")
+            self.assertIsNotNone(sound_proc.wait(timeout=2))
+            self.assertFalse(os.path.exists(pidfile))
+        finally:
+            for p in procs:
+                if p.poll() is None:
+                    p.kill()
+                    p.wait(timeout=2)
+            if old_rt is None:
+                os.environ.pop("XDG_RUNTIME_DIR", None)
+            else:
+                os.environ["XDG_RUNTIME_DIR"] = old_rt
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
