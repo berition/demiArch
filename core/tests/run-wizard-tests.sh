@@ -731,6 +731,106 @@ PY
 
   check "desktop progress follows the desktop parts and names AUR builds" desktop_progress_follows_desktop_parts
   check "desktop progress without the profiles keeps plain package progress" desktop_progress_without_profiles_keeps_package_progress
+  # pacman writing to the log file (not a terminal) prints " <pkg> downloading..." and
+  # "installing <pkg>..." instead of progress bars and "(N/M)" counters (#600).
+  progress_reads_non_terminal_pacman_output() {
+    local log=$work/nonterminal.log before
+    printf '%s\n' '==> Installing the base system' 'Packages (4) a b c d' \
+      'Total Download Size:   100.00 MiB' ':: Retrieving packages...' \
+      ' a-1-1-x86_64 downloading...' ' b-1-1-x86_64 downloading...' > "$log"
+    wiz_parse_progress_log "$log" base 6 1
+    [[ $WIZ_SUBSTEP == 'Downloading b-1-1-x86_64' ]] || { echo "  sub [$WIZ_SUBSTEP]"; return 1; }
+    (( WIZ_DL_ACTIVE == 1 && WIZ_DL_TOTAL == 104857600 && WIZ_DL_FILES == 2 && WIZ_DL_PKGS == 4 )) \
+      || { echo "  dl active=$WIZ_DL_ACTIVE total=$WIZ_DL_TOTAL files=$WIZ_DL_FILES pkgs=$WIZ_DL_PKGS"; return 1; }
+    before=$WIZ_STAGE_FRAC
+    printf '%s\n' ':: Processing package changes...' 'installing a...' 'upgrading b...' >> "$log"
+    wiz_parse_progress_log "$log" base 6 1
+    [[ $WIZ_SUBSTEP == 'Package (2/4): upgrading b' && $WIZ_DL_ACTIVE == 0 ]] \
+      || { echo "  sub [$WIZ_SUBSTEP] active=$WIZ_DL_ACTIVE"; return 1; }
+    (( WIZ_STAGE_FRAC == 68 && WIZ_STAGE_FRAC > before )) || { echo "  frac $WIZ_STAGE_FRAC"; return 1; }
+    printf '%s\n' 'installing c...' 'installing d...' >> "$log"
+    wiz_parse_progress_log "$log" base 6 1
+    [[ $WIZ_SUBSTEP == 'Package (4/4): installing d' && $WIZ_STAGE_FRAC == 88 ]] \
+      || { echo "  sub [$WIZ_SUBSTEP] frac $WIZ_STAGE_FRAC"; return 1; }
+  }
+
+  # Downloads are measured from the package cache once a second, and a sub-step that stays
+  # the same shows how long it has been running.
+  progress_follows_download_bytes_in_the_cache() {
+    local cache=$work/dl-cache log=$work/dl.log first second
+    mkdir -p "$cache"
+    DEMIARCH_PACMAN_CACHE_DIR=$cache
+    WIZ_STATE_FILE=$work/dl.state
+    printf '1 0 0 1\n' > "$WIZ_STATE_FILE"
+    head -c 3000000 /dev/zero > "$cache/old.pkg.tar.zst"
+    printf '%s\n' '==> Installing the base system' 'Packages (4) a b c d' \
+      'Total Download Size:   100.00 MiB' ':: Retrieving packages...' > "$log"
+    WIZ_LOG=$log
+    wiz_parse_progress_log "$log" base 6 1
+    wiz_live_progress
+    first=$WIZ_STAGE_FRAC
+    sleep 1
+    head -c 50000000 /dev/zero > "$cache/a.pkg.tar.zst.part"
+    wiz_parse_progress_log "$log" base 6 1
+    wiz_live_progress
+    second=$WIZ_STAGE_FRAC
+    [[ $WIZ_SUBSTEP == 'Downloading packages: '*' of 100.0 MiB, '*'MiB/s'* ]] \
+      || { echo "  sub [$WIZ_SUBSTEP]"; return 1; }
+    (( second > first && second <= 42 )) || { echo "  frac $first -> $second"; return 1; }
+    # The install that follows is not reported as a download.
+    printf '%s\n' ':: Processing package changes...' 'installing a...' >> "$log"
+    wiz_parse_progress_log "$log" base 6 1
+    wiz_live_progress
+    [[ $WIZ_SUBSTEP == 'Package (1/4): installing a' ]] || { echo "  sub [$WIZ_SUBSTEP]"; return 1; }
+    # Same sub-step for a while: say it is still working.
+    awk -v t="$(( $(date +%s) - 30 ))" 'NR == 1 { $6 = t } { print }' "$WIZ_STATE_FILE.live" > "$WIZ_STATE_FILE.live.new"
+    mv "$WIZ_STATE_FILE.live.new" "$WIZ_STATE_FILE.live"
+    wiz_parse_progress_log "$log" base 6 1
+    wiz_live_progress
+    unset DEMIARCH_PACMAN_CACHE_DIR
+    [[ $WIZ_SUBSTEP == 'Package (1/4): installing a (still working, 30s)' ]] \
+      || { echo "  sub [$WIZ_SUBSTEP]"; return 1; }
+  }
+
+  # Progress reporting never fails its caller, even under set -e, when its files cannot be
+  # written or the cache cannot be read.
+  progress_reporting_never_fails_the_install() {
+    bash -c '
+      set -euo pipefail
+      export DEMIARCH_TUI_IN=$1/e.keys DEMIARCH_TUI_OUT=$1/live-progress.raw TERM=xterm
+      : > "$1/e.keys"
+      source "$2"
+      wiz_init
+      WIZ_LOG=$1/live.log
+      printf "%s\n" "==> Installing the base system" "Total Download Size:   10.00 MiB" ":: Retrieving packages..." > "$WIZ_LOG"
+      WIZ_STAGE_KEYS=(drive base setup boot account desktop finish)
+      WIZ_START_TIME=$SECONDS
+      # A state file in a folder that does not exist, and a cache path that is a file.
+      WIZ_STATE_FILE=$1/missing-dir/state
+      : > "$1/not-a-dir"
+      DEMIARCH_PACMAN_CACHE_DIR=$1/not-a-dir/cache
+      wiz_draw_progress
+      wiz_stage_set "Installing the desktop"
+      WIZ_STATE_FILE=$1/ro.state
+      printf "1 0 0 1\n" > "$WIZ_STATE_FILE"
+      chmod 444 "$WIZ_STATE_FILE"
+      mkdir "$WIZ_STATE_FILE.live"
+      wiz_stage_set "Generating fstab"
+      echo live-progress-returned
+    ' _ "$work" "$DEMIARCH_ROOT/lib/wizard.sh" > "$work/live-progress.out" 2>&1 \
+      && grep -q live-progress-returned "$work/live-progress.out"
+  }
+
+  # The phases are weighted by how long they take: the package stages get most of the bar.
+  progress_phases_are_weighted_by_duration() {
+    [[ $(wiz_stage_bounds base 1) == '3 36' && $(wiz_stage_bounds desktop 1) == '49 98' \
+      && $(wiz_stage_bounds base 0) == '5 80' ]]
+  }
+
+  check "progress reads pacman output written to the log (no terminal)" progress_reads_non_terminal_pacman_output
+  check "download progress follows the bytes added to the package cache" progress_follows_download_bytes_in_the_cache
+  check "progress reporting never fails the install" progress_reporting_never_fails_the_install
+  check "progress phases are weighted by how long they take" progress_phases_are_weighted_by_duration
   printf '%s %s\n' "$passed" "$failed" > "$work/library-counts"
 )
 read -r passed failed < "$work/library-counts"

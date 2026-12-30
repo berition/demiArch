@@ -113,7 +113,7 @@ wiz_leave() {
     printf '\033[0m\033[?25h\033[?1049l' >&8 2>/dev/null || true
     WIZ_ACTIVE=0
   fi
-  [[ -n $WIZ_STATE_FILE ]] && rm -f "$WIZ_STATE_FILE"
+  [[ -n $WIZ_STATE_FILE ]] && rm -f "$WIZ_STATE_FILE" "$WIZ_STATE_FILE.live" "$WIZ_STATE_FILE.live.tmp"
   return 0
 }
 
@@ -1904,23 +1904,23 @@ wiz_stage_bounds() {
   local key=$1 has_desktop=${2:-1}
   if (( has_desktop )); then
     case $key in
-      drive)   echo "0 6" ;;
-      base)    echo "6 36" ;;
-      setup)   echo "36 48" ;;
-      boot)    echo "48 52" ;;
-      account) echo "52 54" ;;
-      desktop) echo "54 96" ;;
-      finish)  echo "96 100" ;;
+      drive)   echo "0 3" ;;
+      base)    echo "3 36" ;;
+      setup)   echo "36 46" ;;
+      boot)    echo "46 48" ;;
+      account) echo "48 49" ;;
+      desktop) echo "49 98" ;;
+      finish)  echo "98 100" ;;
       *)       echo "0 100" ;;
     esac
   else
     case $key in
-      drive)   echo "0 10" ;;
-      base)    echo "10 62" ;;
-      setup)   echo "62 82" ;;
-      boot)    echo "82 90" ;;
-      account) echo "90 94" ;;
-      finish)  echo "94 100" ;;
+      drive)   echo "0 5" ;;
+      base)    echo "5 80" ;;
+      setup)   echo "80 93" ;;
+      boot)    echo "93 96" ;;
+      account) echo "96 98" ;;
+      finish)  echo "98 100" ;;
       *)       echo "0 100" ;;
     esac
   fi
@@ -1950,6 +1950,157 @@ wiz_desktop_parts() {
   unset -f _wiz_desktop_part
 }
 
+# ─────────────────────────────────────────────────────────── live download progress (#600) ──
+# When its output goes to the log file, pacman prints no progress bars. It writes one
+# " <package> downloading..." line when each download starts, and "installing <package>..."
+# for each package instead of "(N/M) installing <package>". Downloads are therefore measured
+# from the package cache: the bytes added since the transaction's "Total Download Size" line,
+# compared with that size, once a second. Everything here only feeds the progress page. Any
+# failure is ignored, so progress reporting can never stop or fail an install.
+
+WIZ_DL_ACTIVE=0
+WIZ_DL_TOTAL=0
+WIZ_DL_ID=0
+WIZ_DL_STARTED=0
+WIZ_DL_FILES=0
+WIZ_DL_PKGS=0
+WIZ_DL_LO=12
+WIZ_DL_HI=42
+
+# wiz_cache_bytes: prints the bytes in the pacman package caches the install downloads into.
+wiz_cache_bytes() {
+  local dir size total=0
+  local -a dirs=()
+  if [[ -n ${DEMIARCH_PACMAN_CACHE_DIR:-} ]]; then
+    dirs=("$DEMIARCH_PACMAN_CACHE_DIR")
+  else
+    dirs=(/mnt/var/cache/pacman/pkg /var/cache/pacman/pkg)
+  fi
+  for dir in "${dirs[@]}"; do
+    [[ -d $dir && -r $dir ]] || continue
+    size=$(timeout 5 du -sb -- "$dir" 2>/dev/null | awk '{ print $1 }') || size=0
+    [[ $size =~ ^[0-9]+$ ]] || size=0
+    total=$(( total + size ))
+  done
+  printf '%s\n' "$total"
+  return 0
+}
+
+# wiz_size_bytes NUMBER UNIT: prints a pacman size such as "123.45 MiB" in bytes.
+wiz_size_bytes() {
+  awk -v n="$1" -v u="$2" 'BEGIN {
+    m = 1
+    if (u == "KiB" || u == "KB" || u == "K") m = 1024
+    else if (u == "MiB" || u == "MB" || u == "M") m = 1024 * 1024
+    else if (u == "GiB" || u == "GB" || u == "G") m = 1024 * 1024 * 1024
+    printf "%d\n", n * m
+  }' 2>/dev/null || printf '0\n'
+  return 0
+}
+
+# wiz_format_bytes BYTES: prints bytes as "812 KiB", "12.4 MiB" and so on.
+wiz_format_bytes() {
+  awk -v b="${1:-0}" 'BEGIN {
+    split("B KiB MiB GiB", u, " ")
+    i = 1
+    while (b >= 1024 && i < 4) { b /= 1024; i++ }
+    if (i == 1) printf "%d %s", b, u[i]
+    else printf "%.1f %s", b, u[i]
+  }' 2>/dev/null || printf '%s B' "${1:-0}"
+  return 0
+}
+
+# wiz_format_seconds SECONDS: prints "45s", "3m 05s" or "1h 02m".
+wiz_format_seconds() {
+  local s=${1:-0}
+  [[ $s =~ ^[0-9]+$ ]] || s=0
+  if (( s < 60 )); then printf '%ds' "$s"
+  elif (( s < 3600 )); then printf '%dm %02ds' "$(( s / 60 ))" "$(( s % 60 ))"
+  else printf '%dh %02dm' "$(( s / 3600 ))" "$(( s % 3600 / 60 ))"
+  fi
+  return 0
+}
+
+# wiz_live_progress: called by wiz_draw_progress after the log is parsed. While a download
+# runs, moves WIZ_STAGE_FRAC with the bytes in the cache and describes the download in
+# WIZ_SUBSTEP (amount, speed and time left). Adds how long the current sub-step has been
+# running once it has stayed the same for a few seconds, so a silent step still looks active.
+wiz_live_progress() {
+  local track='' now cache base=0 prev_bytes=0 prev_time=0 speed=0 done_bytes=0 ratio=0 frac
+  local text='' plain_sub='' sub_since=0 dt inst
+  local dl_id='-'
+  now=$(date +%s 2>/dev/null) || now=$SECONDS
+  [[ $now =~ ^[0-9]+$ ]] || now=$SECONDS
+  [[ -n ${WIZ_STATE_FILE:-} ]] && track="$WIZ_STATE_FILE.live"
+  if [[ -n $track && -f $track && -r $track ]]; then
+    { read -r dl_id base prev_bytes prev_time speed sub_since || true
+      IFS= read -r plain_sub || true
+    } < "$track"
+  fi
+  [[ ${base:-} =~ ^[0-9]+$ ]] || base=0
+
+  if (( ${WIZ_DL_ACTIVE:-0} )) && [[ -n $track ]]; then
+    cache=$(wiz_cache_bytes) || cache=0
+    [[ $cache =~ ^[0-9]+$ ]] || cache=0
+    if [[ $dl_id != "$WIZ_DL_ID" ]]; then
+      # First look at this download. Its "Total Download Size" line is written before the
+      # download starts, so the cache has grown by at most a second of downloading since.
+      base=$cache prev_bytes=$cache prev_time=$now speed=0
+    fi
+    [[ ${prev_bytes:-} =~ ^[0-9]+$ ]] || prev_bytes=$cache
+    [[ ${prev_time:-} =~ ^[0-9]+$ ]] || prev_time=$now
+    [[ ${speed:-} =~ ^[0-9]+$ ]] || speed=0
+    (( cache < base )) && base=$cache
+    done_bytes=$(( cache - base ))
+    dt=$(( now - prev_time ))
+    if (( dt >= 1 )); then
+      inst=0
+      (( cache >= prev_bytes )) && inst=$(( (cache - prev_bytes) / dt ))
+      if (( speed > 0 )); then speed=$(( (speed * 2 + inst) / 3 )); else speed=$inst; fi
+      prev_bytes=$cache prev_time=$now
+    fi
+    if (( WIZ_DL_TOTAL > 0 )); then
+      (( done_bytes > WIZ_DL_TOTAL )) && done_bytes=$WIZ_DL_TOTAL
+      ratio=$(( done_bytes * 100 / WIZ_DL_TOTAL ))
+      text="Downloading packages: $(wiz_format_bytes "$done_bytes") of $(wiz_format_bytes "$WIZ_DL_TOTAL")"
+    elif (( WIZ_DL_PKGS > 0 )); then
+      ratio=$(( WIZ_DL_FILES * 100 / WIZ_DL_PKGS ))
+      text="Downloading packages: $WIZ_DL_FILES of $WIZ_DL_PKGS"
+    else
+      text="Downloading packages"
+      (( WIZ_DL_FILES > 0 )) && text+=": $WIZ_DL_FILES started"
+    fi
+    (( ratio > 100 )) && ratio=100
+    if (( speed > 0 )); then
+      text+=", $(wiz_format_bytes "$speed")/s"
+      if (( WIZ_DL_TOTAL > done_bytes )); then
+        text+=", $(wiz_format_seconds "$(( (WIZ_DL_TOTAL - done_bytes) / speed ))") left"
+      fi
+    fi
+    # Before the first download starts, keep the log's own "Downloading packages".
+    if (( done_bytes > 0 || WIZ_DL_FILES > 0 )) || [[ -n ${WIZ_DL_STARTED:-} && $WIZ_DL_STARTED != 0 ]]; then
+      WIZ_SUBSTEP=$text
+    fi
+    frac=$(( WIZ_DL_LO + (WIZ_DL_HI - WIZ_DL_LO) * ratio / 100 ))
+    (( frac > ${WIZ_STAGE_FRAC:-0} )) && WIZ_STAGE_FRAC=$frac
+    dl_id=$WIZ_DL_ID
+  fi
+
+  local current_sub=$WIZ_SUBSTEP
+  if [[ $plain_sub != "$current_sub" ]] || ! [[ ${sub_since:-} =~ ^[0-9]+$ ]]; then
+    sub_since=$now
+  elif (( now - sub_since >= 5 )); then
+    WIZ_SUBSTEP+=" (still working, $(wiz_format_seconds "$(( now - sub_since ))"))"
+  fi
+
+  if [[ -n $track ]]; then
+    { printf '%s %s %s %s %s %s\n' "$dl_id" "$base" "$prev_bytes" "$prev_time" "$speed" "$sub_since"
+      printf '%s\n' "$current_sub"
+    } > "$track.tmp" 2>/dev/null && mv -f "$track.tmp" "$track" 2>/dev/null || true
+  fi
+  return 0
+}
+
 # wiz_parse_progress_log LOGFILE STAGE_KEY FEED_MAX [START_LINE]:
 # Parses recent lines of LOGFILE into:
 #   WIZ_SUBSTEP     human-readable active sub-step (strictly limited to STAGE_KEY)
@@ -1961,6 +2112,7 @@ wiz_parse_progress_log() {
   WIZ_SUBSTEP=''
   WIZ_STAGE_FRAC=0
   WIZ_FEED_LINES=()
+  WIZ_DL_ACTIVE=0 WIZ_DL_TOTAL=0 WIZ_DL_ID=0 WIZ_DL_STARTED=0 WIZ_DL_FILES=0 WIZ_DL_PKGS=0
   [[ -r $logfile ]] || return 0
 
   # Live activity feed: last FEED_MAX cleaned non-empty lines from the log.
@@ -2025,6 +2177,8 @@ wiz_parse_progress_log() {
   fi
 
   local frac=0 sub='' dl_count=0 in_hooks=0
+  # Non-terminal pacman output (#600).
+  local dl_seen=0 dl_total=0 dl_id=0 dl_started=0 dl_files=0 pkg_total=0 nt_done=0 txn=0
 
   # Desktop parts (#22). Each part of the desktop gets an equal share of the desktop stage,
   # and the package steps of that part move the bar inside its share, so the bar keeps moving
@@ -2129,6 +2283,15 @@ wiz_parse_progress_log() {
             hk=${hk%%\]*}
             sub="Building initramfs: hook ${hk}"
             (( frac < 68 )) && frac=68 ;;
+          *"==> Starting build:"*)
+            sub="Building initramfs: starting"
+            (( frac < 58 )) && frac=58 ;;
+          *"==> Generating module dependencies"*)
+            sub="Building initramfs: generating module dependencies"
+            (( frac < 72 )) && frac=72 ;;
+          *"==> Creating "*"initcpio image"*|*"==> Creating "*"initramfs image"*)
+            sub="Building initramfs: writing the image"
+            (( frac < 75 )) && frac=75 ;;
           *"==> Image generation successful"*)
             sub="Initramfs image built"
             (( frac < 78 )) && frac=78 ;;
@@ -2165,18 +2328,44 @@ wiz_parse_progress_log() {
             sub="Synchronizing package databases" ;;
           *":: Retrieving packages"*)
             in_hooks=0
+            dl_seen=1
             (( prog < 12 )) && prog=12
             sub="Downloading packages" ;;
           *":: Processing package changes"*)
             in_hooks=0
+            dl_seen=0
             (( prog < 45 )) && prog=45
             sub="Processing package changes" ;;
           *":: Running post-transaction hooks"*)
             in_hooks=1
+            dl_seen=0
             (( prog < 88 )) && prog=88
             sub="Running post-transaction hooks" ;;
+          *"Total Download Size:"*)
+            txn=$(( txn + 1 ))
+            dl_id=$txn
+            dl_started=0 dl_files=0 nt_done=0
+            read -r dl_num dl_unit <<< "$(sed -E 's/.*Total Download Size:[[:space:]]*//' <<< "$line")" || true
+            dl_total=$(wiz_size_bytes "${dl_num:-0}" "${dl_unit:-B}") || dl_total=0
+            [[ $dl_total =~ ^[0-9]+$ ]] || dl_total=0 ;;
+          *"Packages ("*")"*)
+            if [[ $line =~ Packages\ \(([0-9]+)\) ]]; then pkg_total=${BASH_REMATCH[1]}; fi ;;
+          *" downloading..."*)
+            # pacman without a terminal: " foo-1.2-3 downloading..."
+            dl_count=$(( dl_count + 1 ))
+            dl_files=$(( dl_files + 1 ))
+            dl_started=1
+            dl_seen=1
+            local dlpkg=${line#"${line%%[![:space:]]*}"}
+            dlpkg=${dlpkg%% downloading...*}
+            sub="Downloading ${dlpkg}"
+            local ndl_f=$(( 12 + dl_count * 2 ))
+            (( ndl_f > 42 )) && ndl_f=42
+            (( ndl_f > prog )) && prog=$ndl_f ;;
           *"downloading "*".pkg.tar"*)
             dl_count=$(( dl_count + 1 ))
+            dl_files=$(( dl_files + 1 ))
+            dl_started=1
             local pkg=${line#*downloading }
             pkg=${pkg%%...*}
             pkg=${pkg%% *}
@@ -2189,11 +2378,39 @@ wiz_parse_progress_log() {
             hk=${hk%%\]*}
             sub="Building initramfs: hook ${hk}"
             (( prog < 92 )) && prog=92 ;;
+          *"==> Making package: "*|*"==> Retrieving sources..."*|*"==> Extracting sources..."*|\
+          *"==> Starting build()"*|*"==> Starting package()"*|*"==> Creating package"*|\
+          *"==> Finished making: "*|*"==> Building from the AUR"*|*"==> Building the Hyprland plugins"*)
+            if (( ! parts_on || part_idx < 0 )); then
+              msg2=${line#*==> }
+              msg2=${msg2%...}
+              sub="$msg2"
+            fi ;;
         esac
+
+        # pacman without a terminal: "installing foo..." (no counter).
+        if [[ $line =~ ^[[:space:]]*(installing|upgrading|reinstalling|downgrading)[[:space:]]+([^[:space:]]+)\.\.\.[[:space:]]*$ ]]; then
+          nt_done=$(( nt_done + 1 ))
+          dl_seen=0
+          local nverb=${BASH_REMATCH[1]} npkg=${BASH_REMATCH[2]}
+          if (( pkg_total > 0 )); then
+            local ndone=$nt_done
+            (( ndone > pkg_total )) && ndone=$pkg_total
+            local npf=$(( 48 + ndone * 40 / pkg_total ))
+            (( npf > prog )) && prog=$npf
+            sub="Package (${ndone}/${pkg_total}): ${nverb} ${npkg}"
+          else
+            local npf2=$(( 48 + nt_done ))
+            (( npf2 > 86 )) && npf2=86
+            (( npf2 > prog )) && prog=$npf2
+            sub="Package ${nt_done}: ${nverb} ${npkg}"
+          fi
+        fi
 
         # Match pacman "( 42/145) installing foo" or "( 3/12) Updating linux initcpios..."
         if [[ $line =~ ^[[:space:]]*\([[:space:]]*([0-9]+)/([0-9]+)\)[[:space:]]+(.+)$ ]]; then
           local cur=${BASH_REMATCH[1]} tot=${BASH_REMATCH[2]} action=${BASH_REMATCH[3]}
+          (( in_hooks )) || dl_seen=0
           if (( tot > 0 )); then
             local ratio=$(( cur * 100 / tot ))
             if (( in_hooks )); then
@@ -2231,6 +2448,25 @@ wiz_parse_progress_log() {
   (( frac > 100 )) && frac=100
   WIZ_SUBSTEP=$sub
   WIZ_STAGE_FRAC=$frac
+
+  # A download is running when this stage saw "Retrieving packages" or a download start and
+  # has not reached "Processing package changes" since. The download share of the stage (12
+  # to 42) is mapped into the current desktop part's share when the stage is split in parts.
+  if [[ $stage_key == base || $stage_key == desktop ]] && (( dl_seen )); then
+    WIZ_DL_ACTIVE=1
+    WIZ_DL_TOTAL=$dl_total
+    WIZ_DL_ID="${stage_key}-${dl_id}"
+    WIZ_DL_STARTED=$dl_started
+    WIZ_DL_FILES=$dl_files
+    WIZ_DL_PKGS=$pkg_total
+    if (( parts_on && part_idx >= 0 )); then
+      local nparts=${#part_names[@]}
+      WIZ_DL_LO=$(( 5 + (part_idx * 100 + 12) * 90 / (nparts * 100) ))
+      WIZ_DL_HI=$(( 5 + (part_idx * 100 + 42) * 90 / (nparts * 100) ))
+    else
+      WIZ_DL_LO=12 WIZ_DL_HI=42
+    fi
+  fi
 }
 
 # wiz_install_begin: send everything install.sh prints to the log file and show the progress page.
@@ -2241,12 +2477,12 @@ wiz_install_begin() {
   WIZ_STAGE_KEYS=("${keys[@]}")
   WIZ_START_TIME=$SECONDS
   WIZ_STATE_FILE=$(mktemp /tmp/demiarch-progress.XXXXXX)
-  printf '0 0 0 1\n' > "$WIZ_STATE_FILE"
+  printf '0 0 0 1\n' > "$WIZ_STATE_FILE" 2>/dev/null || true
   : > "$WIZ_LOG"
   exec >> "$WIZ_LOG" 2>&1
-  wiz_draw_progress
+  wiz_draw_progress || true
   (
-    while sleep 1; do wiz_draw_progress; done
+    while sleep 1; do wiz_draw_progress || true; done
   ) &
   WIZ_TICKER_PID=$!
 }
@@ -2266,11 +2502,12 @@ wiz_stage_set() {
         fi
         cur_line=$(( log_lines + 1 ))
       fi
-      printf '%d %d %d %d\n' "$index" "$cur_pct" "$cur_tick" "$cur_line" > "$WIZ_STATE_FILE"
+      printf '%d %d %d %d\n' "$index" "$cur_pct" "$cur_tick" "$cur_line" > "$WIZ_STATE_FILE" 2>/dev/null || true
       break
     fi
   done
-  wiz_draw_progress
+  wiz_draw_progress || true
+  return 0
 }
 
 wiz_draw_progress() {
@@ -2289,10 +2526,11 @@ wiz_draw_progress() {
   _wiz_layout "Full details are saved in $WIZ_LOG"
   (( WIZ_CONTENT_H < 18 )) && feed_max=4
   wiz_parse_progress_log "$WIZ_LOG" "$key" "$feed_max" "$stage_line"
+  wiz_live_progress || true
   pct=$(( b_start + (b_end - b_start) * WIZ_STAGE_FRAC / 100 ))
   (( pct < prev_pct )) && pct=$prev_pct
   (( pct > 100 )) && pct=100
-  [[ -w $WIZ_STATE_FILE ]] && printf '%d %d %d %d\n' "$now" "$pct" "$tick" "$stage_line" > "$WIZ_STATE_FILE"
+  [[ -w $WIZ_STATE_FILE ]] && printf '%d %d %d %d\n' "$now" "$pct" "$tick" "$stage_line" > "$WIZ_STATE_FILE" 2>/dev/null || true
 
   elapsed=$(( SECONDS - WIZ_START_TIME ))
   printf -v line '%d:%02d' $(( elapsed / 60 )) $(( elapsed % 60 ))
