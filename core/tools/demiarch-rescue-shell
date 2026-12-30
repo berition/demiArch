@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# summary: Start the rescue shell for the recovery boot entry
 # The rescue shell for the dA - Recovery boot entry (issue #395), started by the drop-in
 # /etc/systemd/system/rescue.service.d/10-demiarch-rescue.conf.
 #
