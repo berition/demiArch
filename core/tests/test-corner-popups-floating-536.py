@@ -1846,6 +1846,71 @@ class FirstVisibleFrameTests(unittest.TestCase):
                     first.kill()
                     first.wait()
 
+
+    def test_calendar_quick_double_launch_cancels_before_map(self):
+        import subprocess, tempfile, time
+        panel = Path(HYPR) / "calendar-panel.py"
+        for gap_s in (0.05, 0.15):
+            with tempfile.TemporaryDirectory() as rt:
+                os.chmod(rt, 0o700)
+                env = os.environ.copy()
+                env["XDG_RUNTIME_DIR"] = rt
+                env["DEMIARCH_POPUP_DEBUG"] = "1"
+                first = subprocess.Popen(
+                    [sys.executable, str(panel)],
+                    env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                )
+                try:
+                    time.sleep(gap_s)
+                    second = subprocess.Popen(
+                        [sys.executable, str(panel)],
+                        env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                    )
+                    second.wait(timeout=5)
+                    self.assertEqual(second.returncode, 0, f"gap={gap_s}s: second launch failed")
+                    # First process must exit promptly (not linger for the 2-3 s watcher timeout).
+                    first.wait(timeout=1.0)
+                    self.assertIsNotNone(first.poll(), f"gap={gap_s}s: first launch stayed alive")
+                    pidfile = Path(rt) / "demiarch-calendar" / "panel.pid"
+                    self.assertFalse(pidfile.exists(), f"gap={gap_s}s: stale panel.pid left behind")
+                    log_path = Path(rt) / "demiarch-popup.log"
+                    if log_path.exists():
+                        log_text = log_path.read_text(encoding="utf-8")
+                        self.assertNotIn("trigger='show'", log_text, f"gap={gap_s}s: show path ran")
+                finally:
+                    if first.poll() is None:
+                        first.kill()
+                        first.wait()
+
+    def test_calendar_startup_cancelled_before_show_never_maps(self):
+        import tempfile
+        from unittest import mock
+        cp = load("calendar_panel_cancel_pre_show", "calendar-panel.py")
+        shown = []
+        main_entered = []
+        orig_cls = cp.CalendarPanel
+
+        class TracingPanel(orig_cls):
+            def show(self):
+                shown.append(True)
+                super().show()
+
+        with tempfile.TemporaryDirectory() as rt:
+            os.chmod(rt, 0o700)
+            cal_dir = os.path.join(rt, "demiarch-calendar")
+
+            def cancel_during_init(dg, Gtk, GLib, Gdk, *a, **kw):
+                p = TracingPanel(dg, Gtk, GLib, Gdk, *a, **kw)
+                # Simulate a second click removing panel.pid while startup is in flight.
+                os.unlink(os.path.join(cal_dir, "panel.pid"))
+                return p
+
+            with mock.patch.object(cp, "state_dir", return_value=cal_dir),                  mock.patch.object(cp, "CalendarPanel", side_effect=cancel_during_init),                  mock.patch.object(Gtk, "main", side_effect=lambda: main_entered.append(True)):
+                rc = cp.run_panel()
+            self.assertEqual(rc, 0)
+            self.assertEqual(shown, [], "panel.show() ran despite startup cancellation")
+            self.assertEqual(main_entered, [], "Gtk.main() ran despite startup cancellation")
+
     def test_list_corner_popups_cap_at_720_before_map(self):
         win = self.dg.CornerPanelWindow("Cap", width=440, height=320, anchor="southeast", app_id="bluetooth")
         win._available_height = 1330

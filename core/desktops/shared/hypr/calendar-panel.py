@@ -421,6 +421,17 @@ def claim_panel(directory, now_ms=None):
         return "open"
 
 
+def is_panel_owner(directory):
+    """Return True while this process still owns panel.pid (not toggled off during startup)."""
+    pid_path = os.path.join(directory, "panel.pid")
+    try:
+        with open(os.path.join(directory, "panel.lock"), "w", encoding="utf-8") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            return read_pid(pid_path) == os.getpid()
+    except OSError:
+        return False
+
+
 def release_panel(directory):
     pid_path = os.path.join(directory, "panel.pid")
     try:
@@ -595,7 +606,8 @@ class CalendarPanel:
         if self._backdrop is not None:
             self._backdrop.destroy()
             self._backdrop = None
-        self.Gtk.main_quit()
+        if self.Gtk.main_level() > 0:
+            self.Gtk.main_quit()
 
     def show(self):
         self.win.show_all()
@@ -627,15 +639,30 @@ def run_panel():
         except (ImportError, ValueError) as err:
             sys.stderr.write("calendar-panel.py: GTK3 is not available (%s)\n" % err)
             return 1
+        # A second click during GTK imports already cancelled this startup.
+        if not is_panel_owner(directory):
+            return 0
         dg.init(APP_CLASS)
         panel = CalendarPanel(dg, Gtk, GLib, Gdk, state_directory=directory)
         if hasattr(dg, "track_panel_clearance"):
             # The card sits at the top centre, just below the top bar (#384, #536).
             dg.track_panel_clearance(
                 panel.win, "north", offset=(0, BAR_HEIGHT + PANEL_GAP))
+        cancelled = False
+
+        def _on_shutdown():
+            nonlocal cancelled
+            cancelled = True
+
         # SIGTERM exits promptly even when the main thread is blocked (#561).
-        dg.install_shutdown_signals()
+        dg.install_shutdown_signals(on_shutdown=_on_shutdown)
+        if cancelled or not is_panel_owner(directory):
+            panel.win.destroy()
+            return 0
         panel.show()
+        if cancelled or not is_panel_owner(directory):
+            panel.win.destroy()
+            return 0
         Gtk.main()
         return 0
     finally:
