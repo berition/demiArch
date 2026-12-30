@@ -30,6 +30,7 @@ end
 
 -- Apps (the default keys, mapped to the apps demiArch installs)
 hl.bind("SUPER + SPACE", hl.dsp.exec_cmd(hypr .. "launcher.sh"))
+hl.bind("SUPER + CTRL + SPACE", hl.dsp.exec_cmd(hypr .. "settings.sh"))
 hl.bind("SUPER + T", hl.dsp.exec_cmd(demiarch_chosen_app("terminal", term)))
 hl.bind("SUPER + Return", hl.dsp.exec_cmd(demiarch_chosen_app("terminal", term)))
 hl.bind("SUPER + W", hl.dsp.exec_cmd(demiarch_chosen_app("browser", "brave-origin --new-window")))

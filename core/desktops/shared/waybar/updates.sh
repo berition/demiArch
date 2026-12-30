@@ -150,8 +150,12 @@ refresh() {
   fi
 
   # how many published demiArch releases are newer than the installed one
-  have=$(sed -n 's/^DEMIARCH_VERSION="\{0,1\}\([^"]*\)"\{0,1\}$/\1/p' "$state" 2>/dev/null | head -n1)
-  [[ -n $have ]] || have=$(head -n1 "$toolbox/VERSION" 2>/dev/null)
+  # The installed toolbox VERSION is what is in place (and what "demiarch version" and
+  # "demiarch update" report). DEMIARCH_VERSION in the state file can lag behind it, so it
+  # is only used when VERSION cannot be read.
+  have=$(head -n1 "$toolbox/VERSION" 2>/dev/null | tr -d '\r')
+  have=${have%"${have##*[![:space:]]}"}
+  [[ -n $have ]] || have=$(sed -n 's/^DEMIARCH_VERSION="\{0,1\}\([^"]*\)"\{0,1\}$/\1/p' "$state" 2>/dev/null | head -n1)
   json=$(timeout 20 curl -fsS --max-time 15 --proto '=https' -H 'Accept: application/vnd.github+json' "$releases" 2>/dev/null)
   # Only published releases with a version tag (v1.2.3 or 1.2.3); this drops drafts,
   # prereleases and rolling tags such as iso-latest.
