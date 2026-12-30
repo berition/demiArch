@@ -16,7 +16,7 @@ DEMIARCH_APP_CATALOG=(
   "firefox|Browsers|Firefox|Official|0|Mozilla's open-source browser, with a big add-on library."
   "nvim|Text editors|Neovim|Official|1|A powerful keyboard-driven editor for coding. Follows your wallpaper colors."
   "micro|Text editors|Micro|Official|0|A simple editor that works like Notepad: Ctrl+S to save, mouse support, normal copy and paste."
-  "vscodium|Text editors|VSCodium|AUR|0|The full VS Code experience without Microsoft's tracking."
+  "vscodium|Text editors|VSCodium|AUR|0|VS Code built from its open-source code, with telemetry off."
   "ghostty|Terminals|Ghostty|Official|1|A fast, modern terminal that follows your wallpaper colors."
   "kitty|Terminals|Kitty|Official|0|A fast GPU terminal with tabs and splits built in."
   "nautilus|Files|Files|Official|1|A clean, simple file manager."
