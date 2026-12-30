@@ -967,3 +967,218 @@ BIG_CLOCK = {
         ' ': '..... ..... ..... ..... .....',
     },
 }
+
+
+# ------------------------------------------------------------------------------ GTK widget
+# GTK is imported only when the widget is first requested, so the PNG command and the
+# renderer keep working without GTK.
+MIN_FRAME_DELAY_MS = 16
+MAX_FRAME_DELAY_MS = 1000
+FLASH_MS = 1200
+HIGHLIGHT_RGB = (0.31, 0.85, 1.0)
+
+
+def __getattr__(name):
+    if name == "LyPreviewWidget":
+        cls = _make_widget_class()
+        globals()[name] = cls
+        return cls
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def _make_widget_class():
+    import time
+
+    import gi
+    gi.require_version("Gtk", "3.0")
+    from gi.repository import GLib, Gtk
+
+    class LyPreviewWidget(Gtk.DrawingArea):
+        """Shows a LyPreview scaled to the widget, keeping the console's aspect ratio.
+
+        The animation runs on a GLib timer while the widget is mapped and visible and its
+        toplevel window is active. It stops otherwise and starts again when both are true.
+        """
+
+        def __init__(self, settings=None, cols=DEFAULT_COLS, rows=DEFAULT_ROWS):
+            super().__init__()
+            self._time = time
+            self._cols, self._rows = cols, rows
+            self._settings = dict(settings or {})
+            self.preview = LyPreview(self._settings, cols=cols, rows=rows)
+            self._timer = None
+            self._flash_timer = None
+            self._flash_region = None
+            self._flash_start = 0.0
+            self._hover = None
+            self._window = None
+            self._active_handler = None
+            self.draws = 0  # number of draw calls, for tests
+            self.set_size_request(320, 180)
+            self.connect("draw", self._on_draw)
+            # GTK3 on Wayland never sends map-event, so use map/unmap.
+            self.connect("map", lambda *_: self._sync_timer())
+            self.connect("unmap", lambda *_: self._stop_timer())
+            self.connect("show", lambda *_: self._sync_timer())
+            self.connect("hide", lambda *_: self._stop_timer())
+            self.connect("hierarchy-changed", self._on_hierarchy)
+            self.connect("destroy", self._on_destroy)
+            self._on_hierarchy(self, None)
+
+        # ------------------------------------------------------------------ settings
+        def set_settings(self, settings):
+            """Show these in-memory settings. Nothing is written to disk."""
+            settings = dict(settings or {})
+            if settings == self._settings:
+                return
+            try:
+                preview = LyPreview(settings, cols=self._cols, rows=self._rows,
+                                    seed=self.preview.seed)
+            except ValueError:
+                return
+            # Start the new settings at their first frame instead of replaying every
+            # earlier frame, which would stall the window on a large grid.
+            preview.step()
+            self._settings = settings
+            self.preview = preview
+            self._sync_timer()
+            self.queue_draw()
+
+        def frame_delay_ms(self):
+            try:
+                delay = int(str(self.preview.settings["animation_frame_delay"]))
+            except (TypeError, ValueError):
+                delay = 5
+            return max(MIN_FRAME_DELAY_MS, min(MAX_FRAME_DELAY_MS, delay))
+
+        # ------------------------------------------------------------------ highlights
+        def flash(self, region):
+            """Highlight a region briefly; it fades out over about 1.2 seconds."""
+            if region not in REGIONS:
+                return
+            self._flash_region = region
+            self._flash_start = self._time.monotonic()
+            if self._flash_timer is None:
+                self._flash_timer = GLib.timeout_add(33, self._on_flash_tick)
+            self.queue_draw()
+
+        def set_hover(self, region):
+            """Keep a region highlighted while its setting row is hovered or focused."""
+            if region is not None and region not in REGIONS:
+                region = None
+            if region != self._hover:
+                self._hover = region
+                self.queue_draw()
+
+        def _on_flash_tick(self):
+            if self._flash_region is None:
+                self._flash_timer = None
+                return False
+            if (self._time.monotonic() - self._flash_start) * 1000 >= FLASH_MS:
+                self._flash_region = None
+                self._flash_timer = None
+                self.queue_draw()
+                return False
+            self.queue_draw()
+            return True
+
+        def _paint_region(self, cr, region, alpha, width, height):
+            regions = self.preview.regions(width, height)
+            parts = [regions[region]]
+            if region == "clock":
+                parts = [self.preview._pixel_rect(r, width, height)
+                         for r in self.preview._clock_parts]
+            elif region == "border":
+                x, y, w, h = regions["border"]
+                parts = [(x, y, w, 1), (x, y + h - 1, w, 1),
+                         (x, y + 1, 1, max(0, h - 2)), (x + w - 1, y + 1, 1, max(0, h - 2))]
+            cr.save()
+            for part in parts:
+                if part[2] > 0 and part[3] > 0:
+                    cr.rectangle(*part)
+            cr.clip()
+            cr.set_source_rgba(*HIGHLIGHT_RGB, alpha)
+            cr.paint()
+            cr.restore()
+
+        # ------------------------------------------------------------------ animation timer
+        def _on_hierarchy(self, _widget, _previous):
+            top = self.get_toplevel()
+            window = top if isinstance(top, Gtk.Window) else None
+            if window is self._window:
+                return
+            if self._window is not None and self._active_handler is not None:
+                self._window.disconnect(self._active_handler)
+            self._window = window
+            self._active_handler = None
+            if window is not None:
+                self._active_handler = window.connect("notify::is-active",
+                                                      lambda *_: self._sync_timer())
+            self._sync_timer()
+
+        def animation_should_run(self):
+            if not self.get_mapped() or not self.get_visible():
+                return False
+            if self._window is not None and not self._window.is_active():
+                return False
+            if self.preview.animation in ("none", "dur_file"):
+                return False
+            return bool(self.preview.animate)
+
+        def _sync_timer(self):
+            if self.animation_should_run():
+                if self._timer is None:
+                    self._timer = GLib.timeout_add(self.frame_delay_ms(), self._on_tick)
+            elif self._timer is not None:
+                self._stop_timer()
+            else:
+                self._stop_timer()
+
+        def _stop_timer(self):
+            if self._timer is not None:
+                GLib.source_remove(self._timer)
+                self._timer = None
+
+        def _on_tick(self):
+            self._timer = None
+            if not self.animation_should_run():
+                return False
+            start = self._time.monotonic()
+            self.preview.step()
+            self.queue_draw()
+            if not self.preview.animate:
+                return False
+            # Schedule the next frame only now, and leave at least one frame delay of idle
+            # time, so a slow frame can never keep the main loop busy.
+            spent = int((self._time.monotonic() - start) * 1000)
+            delay = max(self.frame_delay_ms(), spent)
+            if self.animation_should_run():
+                self._timer = GLib.timeout_add(delay, self._on_tick)
+            return False
+
+        def _on_destroy(self, *_args):
+            self._stop_timer()
+            if self._flash_timer is not None:
+                GLib.source_remove(self._flash_timer)
+                self._flash_timer = None
+
+        @property
+        def timer_running(self):
+            return self._timer is not None
+
+        # ------------------------------------------------------------------ drawing
+        def _on_draw(self, _widget, cr):
+            self.draws += 1
+            alloc = self.get_allocation()
+            width, height = max(1, alloc.width), max(1, alloc.height)
+            self.preview.render(cr, width, height)
+            if self._hover is not None:
+                self._paint_region(cr, self._hover, 0.25, width, height)
+            if self._flash_region is not None:
+                elapsed = (self._time.monotonic() - self._flash_start) * 1000
+                alpha = 0.35 * max(0.0, 1.0 - elapsed / FLASH_MS)
+                if alpha > 0:
+                    self._paint_region(cr, self._flash_region, alpha, width, height)
+            return False
+
+    return LyPreviewWidget
