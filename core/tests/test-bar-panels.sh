@@ -536,8 +536,16 @@ for name, cls_name, want_w, old_h in panels:
     size = tuple(win.get_size())
     compact_h = size[1]
     child_nat = win.get_child().get_preferred_height()[1]
+    early = dg.PANEL_EARLY_SIZES.get(name)
+    if early:
+        want_w = early[0]
     assert req[0] == want_w, f"{name}: width request {req}, expected {want_w}"
     assert size[0] == want_w, f"{name}: width {size[0]}, expected {want_w}"
+    if early:
+        # Network opens at its final size so the compositor can place that rect.
+        assert size[1] >= early[1], f"{name}: opened at {size}, expected at least {early}"
+        win.destroy()
+        continue
     # (a) compact content stays compact, and the panel still does not collapse (#225).
     assert compact_h < old_h - 200, (
         f"{name}: compact panel height {compact_h} is not well below the old {old_h}")

@@ -1129,5 +1129,142 @@ class RuntimePlacementTests(unittest.TestCase):
         self.assertEqual(src.count("def monitor_logical_rect("), 1)
 
 
+
+    def test_network_early_size_places_final_southeast_rect(self):
+        self.assertEqual(self.dg.PANEL_EARLY_SIZES.get("network-manager"), (630, 449))
+        lua = self._corner_lua("southeast", "org.demiarch.panel.southeast")
+        # Existing helper does not pass the early size. Generate one that does.
+        import subprocess
+        from unittest import mock
+        captured = {}
+
+        def fake_run(cmd, **kw):
+            captured["lua"] = cmd[-1]
+            class P:
+                returncode = 0
+                stdout = ""
+                stderr = ""
+            return P()
+
+        with mock.patch.dict(os.environ, {"HYPRLAND_INSTANCE_SIGNATURE": "test"}), \
+             mock.patch.object(self.dg.subprocess, "run", side_effect=fake_run):
+            self.assertTrue(self.dg.prepare_corner_placement(
+                "southeast", "org.demiarch.panel.southeast", border=3,
+                cursor=(1100, 780), pid=77, size=(630, 449),
+            ))
+        lua = captured["lua"]
+        self.assertIn("local want_w = 630", lua)
+        self.assertIn("local want_h = 449", lua)
+        mon = {
+            "x": 0, "y": 0, "width": 1280, "height": 800, "scale": 1, "transform": 0,
+            "reserved": [0, 44, 0, 44],
+        }
+        out = self._run_corner_lua(lua, mon, (460, 104))
+        self.assertIn("resize 630 449", out)
+        self.assertIn("move 639 296", out)
+        self.assertNotIn("move 809 641", out)
+
+        scaled = {
+            "x": -1280, "y": 0, "width": 1920, "height": 1080, "scale": 1.5, "transform": 0,
+            "reserved": [0, 44, 0, 44],
+        }
+        # 1920/1.5 = 1280, 1080/1.5 = 720. Logical rect (-1280, 0, 1280, 720).
+        (mx, my, mw, mh), _ = self.dg.monitor_logical_rect(scaled)
+        self.assertEqual((mx, my, mw, mh), (-1280, 0, 1280, 720))
+        out = self._run_corner_lua(lua, scaled, (460, 104), cursor=(-640, 360))
+        tx, ty = self._expected("southeast", (630, 449), scaled)
+        self.assertEqual((tx, ty), (-641, 216))
+        self.assertIn("move %d %d" % (tx, ty), out)
+
+        rotated = {
+            "x": -720, "y": 0, "width": 1920, "height": 1080, "scale": 1.5, "transform": 1,
+            "reserved": [0, 44, 0, 44],
+        }
+        (mx, my, mw, mh), _ = self.dg.monitor_logical_rect(rotated)
+        self.assertEqual((mx, mw), (-720, 720))
+        out = self._run_corner_lua(lua, rotated, (460, 104), cursor=(-360, 640))
+        tx, ty = self._expected("southeast", (630, 449), rotated)
+        self.assertGreaterEqual(tx, mx)
+        self.assertLessEqual(tx + 630, mx + mw)
+        self.assertIn("move %d %d" % (tx, ty), out)
+
+    def _growth_placer(self, mon, client, dispatched):
+        def fake_query(args):
+            if args == ["cursorpos"]:
+                return {"x": mon["x"] + 100, "y": mon["y"] + 100}
+            if args == ["clients"]:
+                return [client]
+            if args == ["monitors"]:
+                return [mon]
+            if args == ["getoption", "general:border_size"]:
+                return {"int": 3}
+            return None
+
+        def fake_dispatch(expr):
+            dispatched.append(expr)
+            mm = re.search(r"window\.move\(\{\s*x = (-?\d+),\s*y = (-?\d+)", expr)
+            if mm:
+                client["at"] = [int(mm.group(1)), int(mm.group(2))]
+            return True
+
+        placer = self.dg.FloatingPopupPlacer(
+            None, "southeast", "org.demiarch.panel.southeast",
+            gap=8, hypr_query=fake_query, hypr_dispatch=fake_dispatch, pid=55,
+        )
+        placer._seen_size = (460, 104)
+        return placer
+
+    def test_growth_reanchors_from_hyprctl_size_and_own_shift_is_not_a_drag(self):
+        cases = [
+            ({
+                "id": 0, "name": "Virtual-1", "x": 0, "y": 0,
+                "width": 1280, "height": 800, "scale": 1.0, "transform": 0,
+                "reserved": [0, 44, 0, 44], "focused": True, "disabled": False,
+            }, (639, 296)),
+            ({
+                "id": 1, "name": "HEADLESS-2", "x": -1280, "y": 0,
+                "width": 1920, "height": 1080, "scale": 1.5, "transform": 0,
+                "reserved": [0, 44, 0, 44], "focused": True, "disabled": False,
+            }, (-641, 216)),
+            ({
+                "id": 2, "name": "HEADLESS-2", "x": -720, "y": 0,
+                "width": 1920, "height": 1080, "scale": 1.5, "transform": 1,
+                "reserved": [0, 44, 0, 44], "focused": True, "disabled": False,
+            }, None),
+        ]
+        for mon, expect in cases:
+            client = {
+                "address": "0xn", "pid": 55, "class": "org.demiarch.panel.southeast",
+                "mapped": True, "monitor": 0, "at": [0, 0], "size": [630, 449],
+            }
+            dispatched = []
+            placer = self._growth_placer(mon, client, dispatched)
+            adjusted = self.dg.monitor_with_bar_reservation(mon)
+            tx, ty = self.dg.compute_popup_position(
+                "southeast", 630, 449, adjusted, gap=8, border=3,
+            )
+            if expect is not None:
+                self.assertEqual((tx, ty), expect)
+            (mx, my, mw, mh), _ = self.dg.monitor_logical_rect(mon)
+            self.assertGreaterEqual(tx, mx)
+            self.assertLessEqual(tx + 630, mx + mw)
+            # Grown around the centre from the 460x104 corner, then our move.
+            px, py = self.dg.compute_popup_position(
+                "southeast", 460, 104, adjusted, gap=8, border=3,
+            )
+            client["at"] = [
+                int(round(px - (630 - 460) / 2.0)),
+                int(round(py - (449 - 104) / 2.0)),
+            ]
+            self.assertTrue(placer.place_once())
+            self.assertEqual(client["at"], [tx, ty])
+            # Resize after our move shifts by half the growth from 460x104.
+            client["at"] = [int(round(tx - (630 - 460) / 2.0)), int(round(ty - (449 - 104) / 2.0))]
+            dispatched.clear()
+            self.assertTrue(placer.place_once())
+            self.assertFalse(placer._user_dragged)
+            self.assertEqual(client["at"], [tx, ty])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

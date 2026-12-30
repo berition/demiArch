@@ -1096,6 +1096,7 @@ class _PanelBackdrop:
 
 PANEL_CORNER_GAP = 8  # px between a floating corner popup and the monitor edges (#536)
 PANEL_DRAG_THRESHOLD = 12  # px drift from last placed spot counts as a user drag
+PANEL_OWN_MOVE_SEC = 0.45  # after our move, a shifted position is still ours
 PANEL_DEFAULT_BORDER = 3
 PANEL_PLACEMENT_GUARD_SEC = 0.35
 PANEL_FOCUS_OUT_MS = 120
@@ -1234,6 +1235,10 @@ def compute_popup_position(anchor, width, height, monitor,
     min_y = wy + b
     max_y = wy + wh - h - b
     ty = min_y if max_y < min_y else max(min_y, min(ty, max_y))
+    # Keep the whole panel inside the monitor's logical rect, not only the work area.
+    (mx, my, mw, mh), _ = monitor_logical_rect(monitor)
+    tx = max(mx, min(tx, mx + mw - w))
+    ty = max(my, min(ty, my + mh - h))
     return int(tx), int(ty)
 
 
@@ -1255,8 +1260,15 @@ def find_popup_client(clients, wm_class, pid=None):
 
 
 
+PANEL_EARLY_SIZES = {
+    # Network maps at the loading size 460x104, then grows to 630x449. Give it the
+    # final size before map so the open handler places the final corner.
+    "network-manager": (630, 449),
+}
+
+
 def prepare_corner_placement(anchor, wm_class, gap=PANEL_CORNER_GAP, border=None,
-                             calendar_top_gap=4, cursor=None, pid=None):
+                             calendar_top_gap=4, cursor=None, pid=None, size=None):
     """Register a one-shot window.open handler that places a corner popup before it is shown.
 
     Same pattern as prepare_settings_placement (#642): hyprctl eval installs hl.on("window.open"),
@@ -1368,6 +1380,9 @@ local function target(m, w, h)
   local min_y = wy + border
   local max_y = wy + wh - h - border
   if max_y < min_y then ty = min_y else ty = math.max(min_y, math.min(ty, max_y)) end
+  local mw, mh = logical(m)
+  tx = math.max(m.x, math.min(tx, m.x + mw - w))
+  ty = math.max(m.y, math.min(ty, m.y + mh - h))
   return math.floor(tx), math.floor(ty)
 end
 local function log_target(w, tx, ty, width, height)
@@ -1387,14 +1402,20 @@ sub = hl.on("window.open", function(w)
   if m == nil then return end
   local width = math.max(1, math.floor((w.size and w.size.x or 1) + 0.5))
   local height = math.max(1, math.floor((w.size and w.size.y or 1) + 0.5))
+  local want_w = %d
+  local want_h = %d
+  if want_w > 0 then width = want_w end
+  if want_h > 0 then height = want_h end
   local _, _, ww, wh = work(m)
   local max_w = math.max(1, ww - 2 * border)
   local max_h = math.max(1, wh - 2 * border)
   local sel = "address:" .. w.address
-  if width > max_w or height > max_h then
+  if want_w > 0 or want_h > 0 or width > max_w or height > max_h then
     width = math.min(width, max_w)
     height = math.min(height, max_h)
-    hl.dispatch(hl.dsp.window.resize({ x = width, y = height, window = sel }))
+    if width ~= math.floor((w.size and w.size.x or width) + 0.5) or height ~= math.floor((w.size and w.size.y or height) + 0.5) then
+      hl.dispatch(hl.dsp.window.resize({ x = width, y = height, window = sel }))
+    end
   end
   local tx, ty = target(m, width, height)
   hl.dispatch(hl.dsp.window.move({ x = tx, y = ty, window = sel }))
@@ -1416,6 +1437,8 @@ end)
         pid,
         _lua_string(wm_class),
         _lua_string(wm_class),
+        int(size[0]) if size else 0,
+        int(size[1]) if size else 0,
     )
     ok = False
     try:
@@ -1444,7 +1467,7 @@ class FloatingPopupPlacer:
 
     def __init__(self, window, anchor, wm_class, gap=PANEL_CORNER_GAP,
                  calendar_top_gap=4, on_guard=None, hypr_query=None,
-                 hypr_dispatch=None, pid=None):
+                 hypr_dispatch=None, pid=None, early_size=None):
         self.window = window
         self.anchor = anchor
         self.wm_class = wm_class
@@ -1460,6 +1483,9 @@ class FloatingPopupPlacer:
         self._pre_place_pos = None
         self._compositor_placed = False
         self._seen_size = None
+        self._early_size = early_size
+        self._own_target = None
+        self._own_dispatch_at = 0.0
         self._last_placed_pos = None
         self._last_placed_size = None
         self._target_monitor_name = None
@@ -1526,9 +1552,11 @@ class FloatingPopupPlacer:
             if isinstance(pos, dict) and "x" in pos and "y" in pos:
                 cursor = (pos["x"], pos["y"])
         border = self._get_border_size()
+        early = getattr(self, "_early_size", None)
         self._compositor_placed = prepare_corner_placement(
             self.anchor, self.wm_class, gap=self.gap, border=border,
             calendar_top_gap=self.calendar_top_gap, cursor=cursor, pid=self._pid,
+            size=early,
         )
 
     def _on_size_allocate(self, _widget, alloc):
@@ -1726,8 +1754,26 @@ class FloatingPopupPlacer:
                     clx = min_x if max_x < min_x else max(min_x, min(ex, max_x))
                     cly = min_y if max_y < min_y else max(min_y, min(ey, max_y))
                     expected.append((clx, cly))
-            if not any(abs(cx - ex) <= PANEL_DRAG_THRESHOLD and abs(cy - ey) <= PANEL_DRAG_THRESHOLD
-                       for ex, ey in expected):
+            matched = any(abs(cx - ex) <= PANEL_DRAG_THRESHOLD and abs(cy - ey) <= PANEL_DRAG_THRESHOLD
+                          for ex, ey in expected)
+            if not matched and self._own_target is not None:
+                ox, oy = self._own_target
+                if abs(cx - ox) <= PANEL_DRAG_THRESHOLD and abs(cy - oy) <= PANEL_DRAG_THRESHOLD:
+                    matched = True
+            # A resize that lands just after our move shifts the window by half the
+            # growth from the size it opened at. That shifted spot is still ours.
+            if not matched and self._own_target is not None and self._seen_size is not None:
+                sw, sh = self._seen_size
+                sx = self._own_target[0] - (w - sw) / 2.0
+                sy = self._own_target[1] - (h - sh) / 2.0
+                if abs(cx - sx) <= PANEL_DRAG_THRESHOLD and abs(cy - sy) <= PANEL_DRAG_THRESHOLD:
+                    matched = True
+                    popup_debug_log(
+                        "placer", "own_move_shift",
+                        before_at=(cx, cy), before_size=(w, h),
+                        own_target=self._own_target, opened_size=self._seen_size,
+                    )
+            if not matched:
                 self._user_dragged = True
                 popup_debug_log(
                     "placer", "user_dragged",
@@ -1812,6 +1858,8 @@ class FloatingPopupPlacer:
         addr = str(client["address"])
         sel = f"window = 'address:{addr}'"
         move_ok = self._hypr_dispatch(f"hl.dsp.window.move({{ x = {tx}, y = {ty}, {sel} }})")
+        self._own_target = (int(tx), int(ty))
+        self._own_dispatch_at = time.monotonic()
         self._placed_once = True
         if self._pre_place_pos is None:
             self._pre_place_pos = (cx, cy)
@@ -1929,9 +1977,11 @@ class CornerPanelWindow(Gtk.Window):
             layer_shell_imported=_layer_shell() is not None,
             ld_preload=os.environ.get("LD_PRELOAD", ""),
         )
+        self._early_size = PANEL_EARLY_SIZES.get(app_id)
         self._placer = FloatingPopupPlacer(
             self, self.anchor, self.window_class,
             gap=PANEL_CORNER_GAP, on_guard=self._guard_placement,
+            early_size=self._early_size,
         )
         self._place()
         # Notifications in the same corner move clear of this panel while it is open (#384).
@@ -2071,6 +2121,14 @@ class CornerPanelWindow(Gtk.Window):
                     inner_nat = inner.get_preferred_height()[1] if inner is not None else 0
                     natural += max(0, inner_nat - scroll.get_preferred_height()[1])
             target = max(1, min(natural, avail))
+            early = getattr(self, "_early_size", None)
+            if early and not getattr(self, "_early_size_reached", False):
+                if width >= early[0] and target >= early[1]:
+                    self._early_size_reached = True
+                else:
+                    width = max(width, int(early[0]))
+                    target = max(target, min(int(early[1]), avail))
+                    req_width = max(req_width, width)
             if tuple(self.get_size_request()) != (req_width, target):
                 self.set_size_request(req_width, target)
             if self._fitted_height != target:
@@ -2161,6 +2219,25 @@ class CornerPanelWindow(Gtk.Window):
         else:
             ctx.remove_class("error")
 
+
+    def _apply_early_size(self):
+        """Open at the known final size so the compositor places the final corner."""
+        early = getattr(self, "_early_size", None)
+        if not early:
+            return
+        width, height = int(early[0]), int(early[1])
+        avail = self.available_height()
+        if avail:
+            height = min(height, int(avail))
+        width = max(width, int(self._panel_width))
+        self._panel_width = width
+        self.set_size_request(width, height)
+        self.set_default_size(width, height)
+        placer = getattr(self, "_placer", None)
+        if placer is not None:
+            placer._early_size = (width, height)
+            placer._fitted_size = (width, height)
+
     def show_all(self):
         if not self.get_mapped():
             # Measure before the window is mapped so it opens at the fitted height.
@@ -2168,6 +2245,7 @@ class CornerPanelWindow(Gtk.Window):
             self._show_descendants(self)
             self._watch_scrolls()
             self._fit_height()
+            self._apply_early_size()
         super().show_all()
         self._place()
         if not self.hold_open:
