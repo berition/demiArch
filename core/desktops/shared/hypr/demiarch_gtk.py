@@ -1670,7 +1670,7 @@ class FloatingPopupPlacer:
             pass
 
     def _reveal_window(self, force=False):
-        if not self._hidden_for_placement or self.window is None:
+        if not self._active or not self._hidden_for_placement or self.window is None:
             return False
         if not force and not self._placement_confirmed():
             return False
@@ -1685,7 +1685,7 @@ class FloatingPopupPlacer:
     def _safety_reveal(self):
         # 250 ms is only a safety net. Do not reveal while async content is still loading
         # or the window is not yet at its final clamped position, unless 2 s have passed.
-        if not self._hidden_for_placement:
+        if not self._active or not self._hidden_for_placement:
             return False
         if self._content_ready and self._placement_confirmed():
             return self._reveal_window()

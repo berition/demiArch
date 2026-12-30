@@ -90,7 +90,7 @@ class RulesTests(unittest.TestCase):
     def test_calendar_rule(self):
         body = self.rule_for("bar-calendar-popup")
         self.assertIn("panel[.]calendar", body)
-        for field in ("float = true", "pin = true", 'move = { "monitor_w/2-window_w/2", "48" }',
+        for field in ("float = true", "pin = true", 'move = { "monitor_w/2-window_w/2", "51" }',
                       "persistent_size = false", "no_anim = true", 'tag = "+no-place"'):
             self.assertIn(field, body)
 
@@ -1910,6 +1910,73 @@ class FirstVisibleFrameTests(unittest.TestCase):
             self.assertEqual(rc, 0)
             self.assertEqual(shown, [], "panel.show() ran despite startup cancellation")
             self.assertEqual(main_entered, [], "Gtk.main() ran despite startup cancellation")
+
+
+    def test_calendar_single_launch_first_map_equals_final_and_rejects_y46(self):
+        mon_4k = self._monitor([0, 44, 0, 44])
+        # A 5 px shifted y=46 frame must never be revealed; only final y=51 reveals.
+        hidden = self._simulate(
+            "calendar", "org.demiarch.panel.calendar", mon_4k,
+            [([1126, 46], [308, 414])], (308, 414), content_ready=True, app_id="calendar",
+        )
+        self._assert_first_visible_final(hidden, mon_4k, "calendar", (308, 414))
+        first = self._first_visible(hidden)
+        self.assertEqual(first["rect"], [1126, 51, 308, 414])
+
+        mon_1080 = {
+            "name": "DP-1", "x": 0, "y": 0, "width": 1920, "height": 1080,
+            "scale": 1.0, "transform": 0, "reserved": [0, 44, 0, 44],
+        }
+        log_1080 = self._simulate(
+            "calendar", "org.demiarch.panel.calendar", mon_1080,
+            [([806, 51], [308, 414])], (308, 414), content_ready=True, app_id="calendar",
+        )
+        self._assert_first_visible_final(log_1080, mon_1080, "calendar", (308, 414))
+        self.assertEqual(self._first_visible(log_1080)["rect"], [806, 51, 308, 414])
+
+    def test_calendar_cancel_after_map_before_reveal_hides_and_exits_promptly(self):
+        import signal, subprocess, tempfile, time
+        cp = load("calendar_panel_cancel_post_map", "calendar-panel.py")
+        # In-process check: shutdown() stops placer and hides window within 50 ms,
+        # and a stopped placer can never reveal.
+        panel = cp.CalendarPanel(self.dg, Gtk, GLib, Gdk)
+        panel._placer.schedule = lambda initial=False: None
+        panel._placer._hidden_for_placement = True
+        panel.win.set_opacity(0.0)
+        panel.show()
+        t0 = time.monotonic()
+        panel.shutdown()
+        elapsed_ms = (time.monotonic() - t0) * 1000.0
+        self.assertLess(elapsed_ms, 50.0, f"shutdown took {elapsed_ms:.1f} ms")
+        self.assertFalse(panel.win.get_visible())
+        self.assertFalse(panel._placer._active)
+        self.assertFalse(panel._placer._reveal_window(force=True))
+
+        # Real-process check: SIGTERM right after map (before reveal) exits promptly.
+        script = Path(HYPR) / "calendar-panel.py"
+        with tempfile.TemporaryDirectory() as rt:
+            os.chmod(rt, 0o700)
+            env = os.environ.copy()
+            env["XDG_RUNTIME_DIR"] = rt
+            proc = subprocess.Popen(
+                [sys.executable, str(script)],
+                env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            )
+            try:
+                pidfile = Path(rt) / "demiarch-calendar" / "panel.pid"
+                deadline = time.monotonic() + 5.0
+                while time.monotonic() < deadline and not pidfile.exists():
+                    time.sleep(0.01)
+                time.sleep(0.22)
+                t_kill = time.monotonic()
+                proc.send_signal(signal.SIGTERM)
+                proc.wait(timeout=0.5)
+                exit_ms = (time.monotonic() - t_kill) * 1000.0
+                self.assertLess(exit_ms, 500.0, f"process exit took {exit_ms:.1f} ms")
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait()
 
     def test_list_corner_popups_cap_at_720_before_map(self):
         win = self.dg.CornerPanelWindow("Cap", width=440, height=320, anchor="southeast", app_id="bluetooth")

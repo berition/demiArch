@@ -622,6 +622,30 @@ class CalendarPanel:
     def _outside_click(self):
         self.win.close()
 
+    def shutdown(self):
+        """Stop placement and immediately unmap/destroy the window and backdrop."""
+        if self._placer is not None:
+            self._placer.stop()
+        if self._backdrop is not None:
+            try:
+                self._backdrop.destroy()
+            except Exception:
+                pass
+            self._backdrop = None
+        if self.win is not None:
+            try:
+                self.win.hide()
+            except Exception:
+                pass
+            try:
+                self.win.destroy()
+            except Exception:
+                pass
+        try:
+            self.Gdk.flush()
+        except Exception:
+            pass
+
 
 def run_panel():
     # Claim/toggle BEFORE importing GTK3 so a second bar click does not miss the
@@ -629,6 +653,7 @@ def run_panel():
     directory = state_dir()
     if claim_panel(directory) == "toggle":
         return 0
+    panel = None
     try:
         try:
             import demiarch_gtk as dg
@@ -653,19 +678,23 @@ def run_panel():
         def _on_shutdown():
             nonlocal cancelled
             cancelled = True
+            if panel is not None and panel._placer is not None:
+                panel._placer.stop()
 
         # SIGTERM exits promptly even when the main thread is blocked (#561).
         dg.install_shutdown_signals(on_shutdown=_on_shutdown)
         if cancelled or not is_panel_owner(directory):
-            panel.win.destroy()
+            panel.shutdown()
             return 0
         panel.show()
         if cancelled or not is_panel_owner(directory):
-            panel.win.destroy()
+            panel.shutdown()
             return 0
         Gtk.main()
         return 0
     finally:
+        if panel is not None:
+            panel.shutdown()
         release_panel(directory)
 
 
