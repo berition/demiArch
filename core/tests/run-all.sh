@@ -139,6 +139,7 @@ standalone=(
   test-reduced-effects-vaapi-531
   test-settings-windows-326
   test-settings-window-661
+  test-date-time-663
   test-wallpaper-574
   test-wallpaper-611
   test-live-latest-release-646

@@ -31,6 +31,7 @@ CATEGORIES = (
     ("Appearance", (
         ("wallpaper", "Wallpaper & Theme", ("wallpaper-manager",), ()),
         ("bar", "Bar", ("bar",), ()),
+        ("datetime", "Date & Time", (), ()),
         ("effects", "Effects", (), ("decoration", "animations")),
         ("notifications", "Notifications", ("notifications",), ()),
     )),
@@ -243,6 +244,8 @@ class SettingsShell:
 
     def build_page(self, page):
         Gtk, dg = self.Gtk, self.dg
+        if page == "datetime":
+            return self.build_datetime_page()
         if page in EMBEDDED:
             filename, cls = EMBEDDED[page]
             host = dg.EmbeddedSettingsPage(self.win)
@@ -270,6 +273,13 @@ class SettingsShell:
         card.pack_start(buttons, False, False, 0)
         box.pack_start(card, False, False, 0)
         return box, None
+
+    def build_datetime_page(self):
+        host = self.dg.EmbeddedSettingsPage(self.win)
+        host.set_page_title(page_title("datetime"))
+        controller = load_module("datetime-settings.py").DateTimeSettings(
+            self.dg, self.Gtk, host=host)
+        return host, controller
 
     def show_page(self, page):
         if page not in self.rows:

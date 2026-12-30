@@ -235,6 +235,8 @@ def format_time(when, hour_12):
 
 
 def format_date(when, date_order):
+    if date_order == "iso":
+        return when.strftime("%a %Y-%m-%d")
     if date_order == "month":
         return when.strftime("%a, %b %d, %Y")
     return when.strftime("%a %d %b %Y")
@@ -274,9 +276,25 @@ def parse_now(text):
     raise ValueError("not a date: %s" % text)
 
 
+def apply_clock_settings(model):
+    """Share the Date & Time hour and date order (#663). Custom strings and seconds are
+    ignored, and the first weekday stays the locale's."""
+    try:
+        import clock_format
+        hour_12, order = clock_format.calendar_overrides()
+    except Exception:
+        return model
+    if hour_12 is not None:
+        model["hour_12"] = hour_12
+    if order is not None:
+        model["date_order"] = order
+        model["month_first"] = order == "month"
+    return model
+
+
 def dump_model(now=None, month=None):
     now = now or datetime.datetime.now()
-    model = locale_model()
+    model = apply_clock_settings(locale_model())
     year, mon = now.year, now.month
     if month:
         year, mon = [int(part) for part in month.split("-")[:2]]
@@ -413,7 +431,7 @@ class CalendarPanel:
         self._state_directory = state_directory
         self._placement_guard_until = 0.0
         self.now = now or datetime.datetime.now()
-        self.model = locale_model()
+        self.model = apply_clock_settings(locale_model())
         self.view = datetime.date(self.now.year, self.now.month, 1)
         self.selected = datetime.date(self.now.year, self.now.month, self.now.day)
         self.win = Gtk.Window(type=Gtk.WindowType.TOPLEVEL)

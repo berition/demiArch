@@ -1446,17 +1446,32 @@ def _resolve_clock_now(now=None):
     return datetime.datetime.now()
 
 
+def _clock_cards(dt):
+    """Both cards through clock_format.py (#663); None when the helper is unavailable."""
+    try:
+        import clock_format
+        return clock_format.format_bar_cards(dt)
+    except Exception:
+        return None
+
+
 def format_date_card(now=None):
-    """Format the top-center date card: always English with ordinal day (#282)."""
+    """Format the top-center date card: English with ordinal day (#282) unless set (#663)."""
     dt = _resolve_clock_now(now)
+    cards = _clock_cards(dt)
+    if cards is not None:
+        return cards[0]
     weekday = _WEEKDAYS_EN[dt.weekday()]
     month = _MONTHS_EN[dt.month]
     return f"{weekday}, {month} {ordinal_day(dt.day)}, {dt.year}"
 
 
 def format_time_card(now=None):
-    """Format the top-center time card: always 24-hour HH:MM:SS (#282)."""
+    """Format the top-center time card: 24-hour HH:MM:SS (#282) unless set (#663)."""
     dt = _resolve_clock_now(now)
+    cards = _clock_cards(dt)
+    if cards is not None:
+        return cards[1]
     return dt.strftime("%H:%M:%S")
 
 
@@ -6245,6 +6260,8 @@ def run_bar_daemon():
             # A rebuild deferred mid-drag would otherwise leave card widths planned for the
             # previous workspace-pill chrome.
             self._replan_taskbar_card_widths()
+            if hasattr(self, "_refresh_clock"):
+                self._refresh_clock()
             self._ensure_anim_timer()
             self._queue_redraw_all()
             self._sync_auto_hide_mode()

@@ -92,7 +92,7 @@ class SettingsMapTests(unittest.TestCase):
             "Appearance", "Displays & Windows", "Input", "Sound & Connections", "Apps & System"])
         order = [p for _c, (p, _t, _i, _s) in self.mod.pages()]
         self.assertEqual(order, [
-            "wallpaper", "bar", "effects", "notifications", "displays", "windows", "keyboard",
+            "wallpaper", "bar", "datetime", "effects", "notifications", "displays", "windows", "keyboard",
             "shortcuts", "cursor", "sound", "network", "bluetooth", "apps", "startup",
             "screensaver", "login", "updates", "system"])
         self.assertEqual(self.mod.page_for_id("hyprland"), "windows")
@@ -172,7 +172,7 @@ assert len(toplevels()) == 1, toplevels()
 labels = []
 for row in shell.sidebar.get_children():
     labels.append(row.get_child().get_text())
-assert labels == ["Appearance", "Wallpaper & Theme", "Bar", "Effects", "Notifications",
+assert labels == ["Appearance", "Wallpaper & Theme", "Bar", "Date & Time", "Effects", "Notifications",
     "Displays & Windows", "Displays", "Windows", "Input", "Keyboard & Mouse", "Shortcuts",
     "Cursor", "Sound & Connections", "Sound", "Network", "Bluetooth", "Apps & System", "Apps",
     "Startup", "Screensaver", "Login Screen", "Updates", "System"], labels
