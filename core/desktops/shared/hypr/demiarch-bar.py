@@ -2763,6 +2763,9 @@ class HyprlandState:
         self.active_window_class = ""
         self.clients = []
         self.urgent_addresses = set()
+        # Bumped by every event that changes which workspace or monitor is shown, so a
+        # snapshot fetched before such an event can be told apart (#564).
+        self.view_seq = 0
 
     def apply_snapshot(self, monitors=None, clients=None, active_window=None):
         if monitors is not None:
@@ -2789,6 +2792,17 @@ class HyprlandState:
         event, payload = parse_hyprland_event(line)
         if not event:
             return set()
+        if event in (
+            "workspace",
+            "workspacev2",
+            "focusedmon",
+            "focusedmonv2",
+            "monitoradded",
+            "monitoraddedv2",
+            "monitorremoved",
+            "monitorremovedv2",
+        ):
+            self.view_seq += 1
         dirty = set()
         if event == "workspace":
             try:
@@ -3869,6 +3883,11 @@ def clamp_preview_origin(
     px = max(left, min(right, raw_x))
     py = max(int(mon_y), int(card_y) - max(1, int(preview_h)) - max(0, int(gap)))
     return (px, py)
+
+
+def snapshot_view_is_stale(snapshot, hypr):
+    """True when a workspace or monitor event arrived after this snapshot's fetch began (#564)."""
+    return len(snapshot) > 3 and snapshot[3] != hypr.view_seq
 
 
 class CoalescingBackgroundWorker:
@@ -5985,6 +6004,7 @@ def run_bar_daemon():
             self._hypr_worker = CoalescingBackgroundWorker(
                 self._fetch_hyprland_snapshot_bg, self._apply_hyprland_snapshot, GLib.idle_add
             )
+            self._hypr_snapshot_retried = False
             self._apply_css()
             self._setup_signals()
             self._setup_monitors()
@@ -7707,6 +7727,8 @@ def run_bar_daemon():
             threading.Thread(target=worker, daemon=True).start()
 
         def _fetch_hyprland_snapshot_bg(self):
+            # Read before the first hyprctl call: monitors is read first (#564).
+            view_seq = self.hypr.view_seq
             monitors = hyprctl_json(["monitors"])
             clients = hyprctl_json(["clients"])
             active = hyprctl_json(["activewindow"])
@@ -7714,15 +7736,27 @@ def run_bar_daemon():
                 monitors if isinstance(monitors, list) else None,
                 clients if isinstance(clients, list) else None,
                 active if isinstance(active, dict) else None,
+                view_seq,
             )
 
         def _apply_hyprland_snapshot(self, snapshot):
-            monitors, clients, active = snapshot
-            self.hypr.apply_snapshot(
-                monitors=monitors,
-                clients=clients,
-                active_window=active,
-            )
+            monitors, clients, active, view_seq = snapshot
+            if snapshot_view_is_stale(snapshot, self.hypr):
+                # A workspace or monitor event arrived while this snapshot was being fetched,
+                # so its monitors can show the workspace from before that event. Keep the
+                # event-updated workspace view, apply the clients and active window, and
+                # re-fetch once for fresh monitors (#564).
+                self.hypr.apply_snapshot(clients=clients, active_window=active)
+                if not self._hypr_snapshot_retried:
+                    self._hypr_snapshot_retried = True
+                    self._refresh_hyprland_snapshot()
+            else:
+                self._hypr_snapshot_retried = False
+                self.hypr.apply_snapshot(
+                    monitors=monitors,
+                    clients=clients,
+                    active_window=active,
+                )
             self._refresh_top_left()
             self._rebuild_workspaces()
             return GLib.SOURCE_REMOVE
