@@ -54,6 +54,23 @@ if [[ -n $dest ]]; then cp "$file" "$dest"; else cat "$file"; fi
 MOCK
 chmod +x "$work/bin/curl"
 
+cat > "$work/bin/mktemp" <<'MOCK'
+#!/usr/bin/env bash
+f=$("$REAL_MKTEMP" "$@") || exit $?
+case $f in
+  /tmp/demiarch-install.*)
+    stat -c '%d %i %a' -- "$f" > "$FAKE/original"
+    printf '%s\n' "$f" > "$FAKE/original-path"
+    # Hold the original inode so the filesystem cannot reuse its number.
+    rm -f "$FAKE/original-link"
+    ln -- "$f" "$FAKE/original-link"
+    ;;
+esac
+printf '%s\n' "$f"
+MOCK
+chmod +x "$work/bin/mktemp"
+REAL_MKTEMP=$(command -v mktemp); export REAL_MKTEMP
+
 installer() { # file name tag
   mkdir -p "$(dirname "$1")"
   cat > "$1" <<EOF
@@ -61,6 +78,7 @@ installer() { # file name tag
 main() {
   local -r release_tag=$3
   echo "$2:$3:\$*" >> "$work/ran"
+  stat -L -c '%d %i %a' -- "\$0" > "$work/used-file"
   echo "All done. Remove the USB stick, then type  reboot" >> "$work/install.log"
 }
 flags() {
@@ -75,7 +93,8 @@ EOF
 checksum() { ( cd "$work/downloads/$1" && sha256sum install.sh > install.sh.sha256 ); }
 
 reset() {
-  rm -rf "$work/downloads" "$work/bundled" "$work/offline" "$work/interrupt"
+  rm -rf "$work/downloads" "$work/bundled" "$work/offline" "$work/interrupt" \
+    "$work/original" "$work/original-path" "$work/original-link" "$work/used-file"
   installer "$work/bundled/install.sh" bundled v0.1.4
   ( cd "$work/bundled" && sha256sum install.sh > install.sh.sha256 )
   installer "$work/downloads/v0.1.6/install.sh" newest v0.1.6
@@ -88,10 +107,11 @@ reset() {
 
 run() {
   local answers=$1; shift
-  rm -f "$work/ran" "$work/install.log"
+  rm -f "$work/ran" "$work/install.log" "$work/original" "$work/original-path" "$work/original-link" "$work/used-file"
   : > "$work/requests"; : > "$work/live.log"
   status=0
   (
+    umask 022
     export PATH=$work/bin:$PATH
     export DEMIARCH_LIVE_LOG=$work/live.log DEMIARCH_INSTALL_LOG=$work/install.log
     export DEMIARCH_LIVE_LIB=$repo/core/lib DEMIARCH_LIVE_BUNDLED_DIR=$work/bundled
@@ -103,6 +123,16 @@ run() {
   ) > "$work/out.txt" 2>&1 || status=$?
 }
 
+original_removed() {
+  [[ -s $work/original-path ]] && [[ ! -e $(cat "$work/original-path") ]]
+}
+private_file() {
+  local dev inode mode
+  [[ -s $work/original && -s $work/used-file ]] || return 1
+  read -r dev inode mode < "$work/original"
+  [[ $mode == 600 && $(cat "$work/used-file") == "$dev $inode 600" ]] && original_removed
+}
+
 newest() {
   (( status == 0 )) && [[ $(cat "$work/ran" 2>/dev/null) == 'newest:v0.1.6:' ]] \
     && ! grep -q 'using the installer on this stick' "$work/out.txt"
@@ -110,7 +140,7 @@ newest() {
 fallback() { # expected reason
   (( status == 0 )) && [[ $(cat "$work/ran" 2>/dev/null) == 'bundled:v0.1.4:' ]] \
     && [[ $(grep -c 'using the installer on this stick' "$work/out.txt") == 1 ]] \
-    && grep -qF -- "$1" "$work/out.txt"
+    && grep -qF -- "$1" "$work/out.txt" && private_file
 }
 
 default_latest() {
@@ -163,7 +193,8 @@ wrong_version() {
 }
 bad_bundle() {
   reset; touch "$work/offline"; printf '# changed\n' >> "$work/bundled/install.sh"; run '1\n\n'
-  [[ ! -e $work/ran ]] && grep -q "The installer on this stick can't be used" "$work/out.txt"
+  [[ ! -e $work/ran ]] && grep -q "The installer on this stick can't be used" "$work/out.txt" \
+    && original_removed
 }
 chosen_menu() {
   reset
@@ -179,7 +210,7 @@ chosen_typed() {
 }
 chosen_flag() {
   reset; touch "$work/offline"; run '' --version v0.1.3
-  (( status == 0 )) && [[ $(cat "$work/ran") == 'bundled:v0.1.4:--version v0.1.3' ]] \
+  (( status == 0 )) && private_file && [[ $(cat "$work/ran") == 'bundled:v0.1.4:--version v0.1.3' ]] \
     && [[ ! -s $work/requests ]] && ! grep -q 'using the installer on this stick' "$work/out.txt"
 }
 chosen_forwarded() {
@@ -194,6 +225,7 @@ fullscreen_fallback() {
   (
     export PATH=$work/bin:$PATH DEMIARCH_LIVE_LOG=$work/live.log DEMIARCH_INSTALL_LOG=$work/install.log
     export DEMIARCH_LIVE_LIB=$repo/core/lib DEMIARCH_LIVE_BUNDLED_DIR=$work/bundled
+    umask 022
     export DEMIARCH_TUI_IN=$work/keys DEMIARCH_TUI_OUT=$work/screens
     export DEMIARCH_TUI_ROWS=30 DEMIARCH_TUI_COLS=100
     source "$live"
@@ -202,7 +234,7 @@ fullscreen_fallback() {
     live_session
   ) > "$work/out.txt" 2>&1 || status=$?
   (( status == 0 )) && [[ $(cat "$work/ran") == 'bundled:v0.1.4:' ]] \
-    && grep -qF 'does not match its checksum' "$work/screens"
+    && grep -qF 'does not match its checksum' "$work/screens" && private_file
 }
 
 check "default downloads the newest release and checks its checksum" default_latest
