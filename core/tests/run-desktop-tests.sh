@@ -2020,6 +2020,8 @@ check "sound: outputs on other card profiles, saved choice, auto HDMI, hotplug w
   bash "$repo/tests/test-sound-outputs-605.sh"
 check "sound: IEC958 is not the default output, stuck installs recover on update (#78, mocked)" \
   bash "$repo/tests/test-wireplumber-iec958.sh"
+check "sound: Bluetooth output with no saved volume starts at 50% on first connect (follow-up to #637, mocked)" \
+  bash "$repo/tests/test-wireplumber-bt-connect-volume.sh"
 
 
 # Papirus-Dark icon theme (demiArch #89): the icons module installs papirus-icon-theme, both

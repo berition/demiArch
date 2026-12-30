@@ -1196,6 +1196,8 @@ check "rebuild: Colors gives up with a warning when re-theming hangs (#73)" reth
 # moves a session stuck on IEC958 off it without touching analog or headless machines.
 check "sound: IEC958 is not the default output, stuck installs recover on update (#78, mocked)" \
   bash "$repo/tests/test-wireplumber-iec958.sh"
+check "sound: Bluetooth output with no saved volume starts at 50% on first connect (follow-up to #637, mocked)" \
+  bash "$repo/tests/test-wireplumber-bt-connect-volume.sh"
 
 echo
 # fastfetch: an existing install gets the dA fastfetch config, psy-gradient and the shell

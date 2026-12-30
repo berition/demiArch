@@ -702,15 +702,31 @@ desktop_pipewire_setup() {
     return 0
   fi
 
-  # The drop-in is new to this account's WirePlumber: restart it once so it reads the drop-in.
+  # A drop-in or script is new to this account's WirePlumber: restart it once so it reads it.
+  # Each file has its own marker, and WirePlumber is restarted at most once per run.
+  local bt_conf=$DEMIARCH_ROOT/desktops/shared/wireplumber/80-demiarch-bt-connect-volume.conf
+  local bt_script=$DEMIARCH_ROOT/desktops/shared/wireplumber/scripts/demiarch-bt-connect-volume.lua
+  local -a pending_markers=()
   if [[ -L $dest && $(readlink "$dest") == "$dropin" ]] &&
-     ! desktop_audio_marker audio-iec958-wireplumber-restarted &&
-     command -v systemctl >/dev/null 2>&1; then
+     ! desktop_audio_marker audio-iec958-wireplumber-restarted; then
+    pending_markers+=(audio-iec958-wireplumber-restarted)
+  fi
+  if [[ -L $audio_home/.config/wireplumber/wireplumber.conf.d/80-demiarch-bt-connect-volume.conf &&
+        $(readlink "$audio_home/.config/wireplumber/wireplumber.conf.d/80-demiarch-bt-connect-volume.conf") == "$bt_conf" &&
+        -L $audio_home/.local/share/wireplumber/scripts/demiarch-bt-connect-volume.lua &&
+        $(readlink "$audio_home/.local/share/wireplumber/scripts/demiarch-bt-connect-volume.lua") == "$bt_script" ]] &&
+     ! desktop_audio_marker audio-bt-first-connect-wireplumber-restarted; then
+    pending_markers+=(audio-bt-first-connect-wireplumber-restarted)
+  fi
+  if (( ${#pending_markers[@]} > 0 )) && command -v systemctl >/dev/null 2>&1; then
     if desktop_audio_as_user systemctl --user restart wireplumber.service; then
       restarted=1
       sleep 1
     fi
-    desktop_audio_mark audio-iec958-wireplumber-restarted
+    local marker
+    for marker in "${pending_markers[@]}"; do
+      desktop_audio_mark "$marker"
+    done
   fi
 
   default=$(desktop_audio_default_sink)
