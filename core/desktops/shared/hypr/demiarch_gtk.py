@@ -2353,18 +2353,34 @@ class CornerPanelWindow(Gtk.Window):
         Gtk.main_quit()
 
 
-class _HeaderRow(Gtk.Box):
+class _HeaderRow(Gtk.FlowBox):
     """The action row of an embedded page. Panels pack header controls with the
-    Gtk.HeaderBar signature, pack_start(child) or pack_end(child)."""
+    Gtk.HeaderBar signature, pack_start(child) or pack_end(child). Wraps onto a
+    second line on narrow monitors (e.g. 1024x768)."""
 
     def __init__(self):
-        super().__init__(spacing=6)
+        super().__init__()
+        self.set_selection_mode(Gtk.SelectionMode.NONE)
+        self.set_homogeneous(False)
+        self.set_column_spacing(6)
+        self.set_row_spacing(6)
+        self.set_min_children_per_line(1)
+        self.set_max_children_per_line(12)
+        self.set_valign(Gtk.Align.CENTER)
+        self._start_count = 0
 
-    def pack_start(self, child, expand=False, fill=False, padding=0):
-        Gtk.Box.pack_start(self, child, expand, fill, padding)
+    def _wrap(self, child):
+        item = Gtk.FlowBoxChild()
+        item.set_can_focus(False)
+        item.add(child)
+        return item
 
-    def pack_end(self, child, expand=False, fill=False, padding=0):
-        Gtk.Box.pack_end(self, child, expand, fill, padding)
+    def pack_start(self, child, _expand=False, _fill=False, _padding=0):
+        self.insert(self._wrap(child), self._start_count)
+        self._start_count += 1
+
+    def pack_end(self, child, _expand=False, _fill=False, _padding=0):
+        self.insert(self._wrap(child), self._start_count)
 
     def set_subtitle(self, _subtitle):
         # Sound, Network and Bluetooth set the header subtitle; the page title stays fixed.
@@ -2451,10 +2467,11 @@ class EmbeddedSettingsPage(Gtk.Box):
         self.set_border_width(12)
         top = Gtk.Box(spacing=8)
         self.title = Gtk.Label(label="", xalign=0)
+        self.title.set_valign(Gtk.Align.CENTER)
         style(self.title, "name")
-        top.pack_start(self.title, True, True, 0)
+        top.pack_start(self.title, False, False, 0)
         self.header = _HeaderRow()
-        top.pack_end(self.header, False, False, 0)
+        top.pack_start(self.header, True, True, 0)
         self.pack_start(top, False, False, 0)
         self.content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         self.pack_start(self.content, True, True, 0)

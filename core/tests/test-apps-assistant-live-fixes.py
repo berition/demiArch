@@ -219,6 +219,79 @@ class AssistantWindowTests(unittest.TestCase):
                            f"disabling controls scrolled back to top: {adj.get_value()}")
         self.app.set_controls_sensitive(True)
 
+    def test_real_scroll_stays_at_bottom_on_uninstall_and_switch(self):
+        self.app.win.resize(680, 560)
+        self.pump(lambda: False, timeout=0.2)
+        scroll = self.dg.scrolled_ancestor(self.app.list_box)
+        self.assertIsNotNone(scroll)
+        adj = scroll.get_vadjustment()
+        max_v = adj.get_upper() - adj.get_page_size()
+        self.assertGreater(max_v, 100, f"expected realistic scroll range, got {max_v}")
+
+        # Scroll to bottom and click Uninstall through the real button handler.
+        adj.set_value(max_v)
+        self.pump(lambda: False, timeout=0.1)
+        before = adj.get_value()
+        uninst = [b for b in self.walk(self.app.list_box)
+                  if isinstance(b, self.Gtk.Button) and b.get_label() == "Uninstall"][0]
+        uninst.grab_focus()
+        uninst.clicked()
+        self.pump(lambda: False, timeout=0.4)
+        self.assertTrue(self.app.assistant_confirm.get_visible())
+        self.assertGreaterEqual(adj.get_value(), before - 10,
+                                f"Uninstall jumped scroll from {before} to {adj.get_value()}")
+        c_pos = self.app.assistant_confirm.translate_coordinates(scroll, 0, 0)
+        self.assertIsNotNone(c_pos)
+        self.assertGreaterEqual(c_pos[1], 0)
+        self.assertLess(c_pos[1], scroll.get_allocated_height())
+        self.app.hide_assistant_confirm()
+        self.pump(lambda: False, timeout=0.1)
+
+        if os.geteuid() == 0:
+            return
+        # Scroll to bottom and toggle the real assistant switch.
+        adj.set_value(adj.get_upper() - adj.get_page_size())
+        self.pump(lambda: False, timeout=0.1)
+        before_sw = adj.get_value()
+        sw = self.app.assistant_switch
+        self.assertIsNotNone(sw)
+        sw.grab_focus()
+        sw.set_active(True)
+        self.assertTrue(self.pump(lambda: self.app.assistant_auth["auth_box"].get_visible(), timeout=10),
+                        "inline password prompt did not appear")
+        self.pump(lambda: False, timeout=0.4)
+        self.assertGreaterEqual(adj.get_value(), before_sw - 10,
+                                f"Switch toggle jumped scroll from {before_sw} to {adj.get_value()}")
+        a_pos = self.app.assistant_auth["auth_box"].translate_coordinates(scroll, 0, 0)
+        self.assertIsNotNone(a_pos)
+        self.assertGreaterEqual(a_pos[1], 0)
+        self.assertLess(a_pos[1], scroll.get_allocated_height())
+        self.app.on_auth_cancel()
+        self.assertTrue(self.pump(lambda: not self.app.busy, timeout=10))
+
+    def test_assistant_switch_reverts_on_cancel_and_wrong_password(self):
+        if os.geteuid() == 0:
+            self.skipTest("root writes local.conf directly")
+        # 1. Cancel reverts the switch immediately without re-triggering on_assistant_toggled.
+        sw = self.app.assistant_switch
+        self.assertFalse(sw.get_active())
+        sw.set_active(True)
+        self.assertTrue(self.pump(lambda: self.app.assistant_auth["auth_box"].get_visible(), timeout=10))
+        self.app.on_auth_cancel()
+        self.assertFalse(sw.get_active(), "switch stayed On immediately after Cancel")
+        self.assertTrue(self.pump(lambda: not self.app.busy, timeout=10))
+        self.assertFalse(self.app.assistant_switch.get_active(), "switch stayed On after Cancel finished")
+
+        # 2. Wrong password / failed action reverts the switch to real state (Off).
+        self.app.assistant_switch.set_active(True)
+        self.assertTrue(self.pump(lambda: self.app.assistant_auth["auth_box"].get_visible(), timeout=10))
+        entry = self.app.assistant_auth["auth_entry"]
+        entry.set_text("wrong-password")
+        entry.activate()
+        self.assertTrue(self.pump(lambda: not self.app.busy, timeout=10))
+        self.assertFalse(self.app.assistant_switch.get_active(),
+                         "switch stayed On after wrong password / failed action")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
