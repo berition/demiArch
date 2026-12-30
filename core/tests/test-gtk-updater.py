@@ -107,44 +107,90 @@ class IdentityAndSummaryTests(unittest.TestCase):
         self.assertEqual(UPD.detect_stage("Refreshing demiarch-bar"), "Refreshing desktop & bar…")
 
     def test_gpu_driver_stage_after_snapshot(self):
-        # The real snapper step (#566): the heading and the "taken" line start the snapshot phase.
-        self.assertEqual(UPD.detect_stage("\n==> Snapshot"), "Taking system snapshot…")
-        snap = UPD.detect_stage("✓ snapshot 12 taken; demiarch rollback can return to it")
-        self.assertEqual(snap, "Taking system snapshot…")
-        self.assertEqual(UPD.detect_stage(":: Retrieving packages...", snap), "Taking system snapshot…")
-
+        snapshot = "Taking system snapshot…"
+        packages = "Updating system packages…"
         gpu = "Installing GPU drivers…"
-        stage = snap
-        for line in (
-            " nvidia-utils-580.105.08-1-x86_64 downloading...",
-            "(3/40) upgrading mesa [######################] 100%",
-            "(4/40) installing lib32-vulkan-radeon",
-            ":: Running post-transaction hooks...",
-            "(2/6) Install DKMS modules",
-            "==> dkms install --no-depmod nvidia/580.105.08 -k 6.17.1-arch1-1",
-            "==> Building module(s).......... done.",
-            "(3/6) Updating linux initcpios...",
-        ):
-            stage = UPD.detect_stage(line, stage)
-            self.assertEqual(stage, gpu, line)
+        desktop = "Refreshing desktop & bar…"
+        sequences = [
+            ("Preparing update…", [
+                ("\n==> Snapshot", snapshot),
+                ("✓ snapshot 12 taken; demiarch rollback can return to it", snapshot),
+                ("==> System upgrade", packages),
+                (":: Synchronizing package databases...", packages),
+                (":: Retrieving packages...", packages),
+                ("upgrading mesa...", gpu),
+                ("upgrading linux...", packages),
+                ("installing lib32-vulkan-radeon...", gpu),
+                ("installing dkms...", packages),
+                ("downgrading nvidia-utils...", gpu),
+                (":: Running post-transaction hooks...", packages),
+                ("(1/4) Remove upgraded DKMS modules", packages),
+                ("(2/4) Install DKMS modules", packages),
+                ("==> dkms install --no-depmod nvidia/580.105.08 -k 6.17.1-arch1-1", gpu),
+                ("Cleaning build area... done.", gpu),
+                ("Building module(s).......... done.", gpu),
+                ("Signing module /var/lib/dkms/nvidia/580.105.08/nvidia.ko", gpu),
+                ("Installing /lib/modules/6.17.1-arch1-1/updates/dkms/nvidia.ko.zst", gpu),
+                ("==> dkms install --no-depmod nvidia/580.105.08 -k 6.12.1-lts", gpu),
+                ("DKMS: install completed.", gpu),
+                ("==> dkms install --no-depmod vboxhost/7.2.0 -k 6.12.1-lts", packages),
+                ("Building module(s)... \x1b[0m", packages),
+                ("(3/4) Updating linux initcpios...", packages),
+                ("==> Rebuild", desktop),
+                ("==> Restart or log out", "Finishing up…"),
+                ("  - graphics driver nvidia-utils 570.1-1 -> 575.1-1", "Finishing up…"),
+            ]),
+        ]
+        for start, sequence in sequences:
+            stage = start
+            for line, expected in sequence:
+                stage = UPD.detect_stage(line, stage)
+                self.assertEqual(stage, expected, line)
 
-        # Other packages afterwards go back to the system package phase.
-        self.assertEqual(
-            UPD.detect_stage("(5/40) upgrading linux [######] 100%", gpu),
-            "Updating system packages…",
-        )
-        # Summaries are not an installation in progress.
-        self.assertEqual(
-            UPD.detect_stage("installed: linux-lts nvidia-open-dkms dkms", "Refreshing desktop & bar…"),
-            "Refreshing desktop & bar…",
-        )
-        self.assertEqual(UPD.detect_stage("==> Restart or log out", gpu), "Finishing up…")
-        self.assertEqual(
-            UPD.detect_stage("  - graphics driver nvidia-utils 570.1-1 -> 575.1-1", "Finishing up…"),
-            "Finishing up…",
-        )
-        # A "done" line outside the GPU phase still finishes, as before.
+        for line in (
+            "( 3/40) upgrading mesa [######################] 100%",
+            "(4/40) installing nvidia-open-dkms",
+            "(5/40) downgrading vulkan-intel",
+            "\x1b[1;32mAutoinstall of module nvidia/580.105.08 for kernel 6.17.1-arch1-1 (x86_64)\x1b[0m",
+        ):
+            self.assertEqual(UPD.detect_stage(line, packages), gpu, line)
+
+        for line in (
+            "( 5/40) upgrading linux [######] 100%",
+            "(5/40) installing dkms",
+            "downgrading firefox...",
+            "removing nvidia-open...",
+            ":: Running post-transaction hooks...",
+            "(3/4) Updating linux initcpios...",
+            "(4/4) Update Desktop Database...",
+            "==> depmod 6.17.1-arch1-1",
+            "Autoinstall on 6.17.1-arch1-1 succeeded for module(s) nvidia.",
+        ):
+            self.assertEqual(UPD.detect_stage(line, gpu), packages, line)
+
+        for start in (gpu, packages):
+            self.assertEqual(UPD.detect_stage("==> Rebuild", start), desktop)
         self.assertEqual(UPD.detect_stage("✓ demiArch updated: 0.1.31 -> 0.1.32"), "Finishing up…")
+
+    def test_mentions_of_gpu_drivers_do_not_start_gpu_stage(self):
+        for start in ("Updating system packages…", "Refreshing desktop & bar…"):
+            for line in (
+                "Packages (3) mesa-26.1.0-1 nvidia-utils-580.105.08-1 dkms-3.2-1",
+                " mesa-26.1.0-1-x86_64 downloading...",
+                " nvidia-utils-580.105.08-1-x86_64",
+                "warning: this NVIDIA card is older than the current driver supports.",
+                "installed: linux-lts nvidia-open-dkms dkms",
+                "would install: mesa nvidia-open",
+                "(2/6) Install DKMS modules",
+                "installing dkms...",
+                "installing mesa-utils...",
+                "removing nvidia-open...",
+                "==> dkms install --no-depmod vboxhost/7.2.0 -k 6.17.1-arch1-1",
+                "==> dkms remove --no-depmod nvidia/580.105.08 -k 6.17.1-arch1-1",
+                "Autoinstall of module vboxhost/7.2.0 for kernel 6.17.1-arch1-1 (x86_64)",
+                "Building module(s)...",
+            ):
+                self.assertNotEqual(UPD.detect_stage(line, start), "Installing GPU drivers…", (line, start))
 
     def test_up_to_date_detection(self):
         self.assertTrue(UPD.detect_up_to_date("there is nothing to do\n", 0))

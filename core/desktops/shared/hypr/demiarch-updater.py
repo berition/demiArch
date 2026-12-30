@@ -718,24 +718,28 @@ def _is_snapshot_line(low):
     return "snapshot" in low and ("snapper" in low or "taking" in low or "snapshot" == low)
 
 
-# GPU driver packages, as they appear in pacman transaction and download lines, and the
-# DKMS build that follows an NVIDIA driver install. The closing restart notice
-# ("graphics driver NAME old -> new") is not an installation.
-_GPU_DRIVER_RE = re.compile(
-    r"(?:^|[\s/(])(?:lib32-)?(?:nvidia[a-z0-9-]*|mesa|vulkan-(?:radeon|intel|nouveau|swrast|virtio|asahi|freedreno|panfrost|broadcom|dzn)|intel-media-driver|libva-nvidia-driver)(?:$|[\s:)-])"
-    r"|\bdkms\b"
+# pacman prints "upgrading mesa..." into the GUI updater's pipe, and
+# "( 3/40) upgrading mesa [#...] 100%" on a terminal.
+_PACKAGE_OP_RE = re.compile(
+    r"^\((?:\s*\d+\s*/\s*\d+\s*)\)\s+(installing|upgrading|downgrading|reinstalling|removing)\s+(\S+)"
+    r"|^(installing|upgrading|downgrading|reinstalling|removing)\s+([a-z0-9@._+-]+)\.\.\.$"
 )
+_GPU_DRIVER_RE = re.compile(
+    r"(?:lib32-)?(?:"
+    r"nvidia(?:-\d+xx)?(?:-open)?(?:-dkms|-lts|-zen|-hardened|-rt)?|nvidia(?:-\d+xx)?-utils"
+    r"|mesa|vulkan-(?:radeon|intel|nouveau|swrast|virtio|asahi|freedreno|panfrost|broadcom|dzn)"
+    r"|intel-media-driver|libva-nvidia-driver"
+    r")"
+)
+_HOOK_RE = re.compile(r"^\(\s*\d+\s*/\s*\d+\s*\)\s+.+$")
 
-
-def _is_gpu_driver_line(low):
-    if "graphics driver" in low and "->" in low:
-        return False
-    if low.startswith("==> extra step:"):
-        return False
-    # A finished summary of the LTS fallback step, not an installation in progress.
-    if low.startswith("installed:") or low.startswith("would install:"):
-        return False
-    return _GPU_DRIVER_RE.search(low) is not None
+# Arch's DKMS hook prints "==> dkms install --no-depmod nvidia/VERSION -k KERNEL".
+# DKMS itself prints "Autoinstall of module nvidia/VERSION for kernel KERNEL (ARCH)".
+_DKMS_BUILD_RE = re.compile(
+    r"^(?:==>\s*)?dkms\s+(?:install|build)\s+(?:--no-depmod\s+)?(?:-m\s+)?(\S+)"
+    r"|^autoinstall of module\s+(\S+?)/\S+\s+for kernel\s+"
+)
+_NVIDIA_MODULE_RE = re.compile(r"nvidia(?:[-_]\w*)?")
 
 
 def detect_stage(line, current_stage="Preparing update…"):
@@ -747,12 +751,49 @@ def detect_stage(line, current_stage="Preparing update…"):
         return "Authenticating…"
     if low.startswith("channel:") or low.startswith("drift:") or low.startswith("version:"):
         return "Checking channel & version…"
+
+    if low == "==> system upgrade":
+        return "Updating system packages…"
+    if low == "==> rebuild":
+        return "Refreshing desktop & bar…"
+    if low.lstrip("=> ").strip() == "restart or log out":
+        return "Finishing up…"
+
+    package = _PACKAGE_OP_RE.match(low)
+    if package:
+        action = package.group(1) or package.group(3)
+        name = package.group(2) or package.group(4)
+        if action != "removing" and _GPU_DRIVER_RE.fullmatch(name):
+            return GPU_DRIVER_STAGE
+        if current_stage == GPU_DRIVER_STAGE:
+            return "Updating system packages…"
+
+    dkms = _DKMS_BUILD_RE.match(low)
+    if dkms:
+        module = (dkms.group(1) or dkms.group(2)).split("/", 1)[0]
+        if _NVIDIA_MODULE_RE.fullmatch(module):
+            return GPU_DRIVER_STAGE
+        if current_stage == GPU_DRIVER_STAGE:
+            return "Updating system packages…"
+
+    if current_stage == GPU_DRIVER_STAGE:
+        if (
+            low == ":: running post-transaction hooks..."
+            or _HOOK_RE.match(low)
+            or low.startswith("==> depmod ")
+            or low.startswith("autoinstall on ")
+        ):
+            return "Updating system packages…"
+        # Internal DKMS messages can contain "done", "complete" or other words.
+        # Keep the GPU label until the next package, module, hook or update step.
+        if not low.startswith("==>") or low.startswith((
+            "==> warning:", "==> building module", "==> cleaning build area",
+        )):
+            if not _is_snapshot_line(low):
+                return GPU_DRIVER_STAGE
+
     if _is_snapshot_line(low):
         return "Taking system snapshot…"
-    if _is_gpu_driver_line(low) or (
-        current_stage == GPU_DRIVER_STAGE and low.startswith("==> building module")
-    ):
-        return GPU_DRIVER_STAGE
     if "fetching" in low or "downloading" in low or "cloning" in low or "toolbox" in low:
         return "Updating demiArch…"
     if "pacman" in low or "synchronizing package databases" in low or "upgrading" in low or "system packages" in low:
@@ -763,13 +804,7 @@ def detect_stage(line, current_stage="Preparing update…"):
         return "Updating Hyprland plugins…"
     if "waybar" in low or "demiarch-bar" in low or "bar.sh" in low or "converg" in low or "desktop" in low:
         return "Refreshing desktop & bar…"
-    if low.lstrip("=> ").strip() == "restart or log out":
-        return "Finishing up…"
     if "done" in low or "updated" in low or "complete" in low:
-        # "done" also ends a DKMS module build ("Building module(s)...... done."),
-        # which is still GPU driver installation (#566).
-        if current_stage == GPU_DRIVER_STAGE:
-            return current_stage
         return "Finishing up…"
     return current_stage
 
