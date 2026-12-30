@@ -318,6 +318,7 @@ hl.window_rule({
   pin = true,
   size = { "window_w", "window_h" },
   persistent_size = false,
+  no_anim = true,
   tag = "+no-place",
 })
 
@@ -328,6 +329,7 @@ hl.window_rule({
   pin = true,
   size = { "window_w", "window_h" },
   persistent_size = false,
+  no_anim = true,
   tag = "+no-place",
 })
 
@@ -338,6 +340,7 @@ hl.window_rule({
   pin = true,
   size = { "window_w", "window_h" },
   persistent_size = false,
+  no_anim = true,
   tag = "+no-place",
 })
 
@@ -348,6 +351,7 @@ hl.window_rule({
   pin = true,
   size = { "window_w", "window_h" },
   persistent_size = false,
+  no_anim = true,
   tag = "+no-place",
 })
 
@@ -358,6 +362,7 @@ hl.window_rule({
   pin = true,
   size = { "window_w", "window_h" },
   persistent_size = false,
+  no_anim = true,
   tag = "+no-place",
 })
 
@@ -368,6 +373,7 @@ hl.window_rule({
   pin = true,
   size = { "window_w", "window_h" },
   persistent_size = false,
+  no_anim = true,
   tag = "+no-place",
 })
 
@@ -378,6 +384,7 @@ hl.window_rule({
   pin = true,
   size = { "window_w", "window_h" },
   persistent_size = false,
+  no_anim = true,
   tag = "+no-place",
 })
 
@@ -388,6 +395,7 @@ hl.window_rule({
   pin = true,
   size = { "window_w", "window_h" },
   persistent_size = false,
+  no_anim = true,
   tag = "+no-place",
 })
 
@@ -400,6 +408,7 @@ hl.window_rule({
   size = { "window_w", "window_h" },
   persistent_size = false,
   move = { "monitor_w/2-window_w/2", "48" },
+  no_anim = true,
   tag = "+no-place",
 })
 
@@ -464,3 +473,4 @@ hl.layer_rule({
 -- ── Wobbly windows ────────────────────────────────────────────────────────────────────────
 -- Wobble is on (visuals.lua), but tiled windows don't wobble; only floating ones do.
 hl.window_rule({ match = { float = false }, no_wobble = true })
+
