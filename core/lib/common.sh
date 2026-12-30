@@ -8,6 +8,14 @@
 : "${DEMIARCH_ROOT:=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)}"
 export DEMIARCH_ROOT
 
+# HOME can be unset, as when the automatic update service runs as root (#619). Later scripts
+# read $HOME (core/lib/packages.sh when it is loaded), so it is filled in here, once, with the
+# home folder of the account running this, from the account database.
+if [[ -z ${HOME:-} ]]; then
+  HOME=$(getent passwd "$(id -u)" 2>/dev/null | cut -d: -f6) || HOME=''
+  if [[ -n $HOME ]]; then export HOME; else unset HOME; fi
+fi
+
 demiarch_version() { tr -d '\n' < "$DEMIARCH_ROOT/VERSION" 2>/dev/null || echo unknown; }
 
 # The release codename (core/CODENAME), trimmed; empty when the file is missing or empty.
