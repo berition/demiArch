@@ -56,6 +56,7 @@ standalone=(
   test-tooltip-borders-493
   test-displays-popup-426
   test-corner-popups-floating-536
+  test-bar-panel-atomic-claim
   test-popup-open-animation
   test-close-issues-on-staging
   test-auto-hdr-602
