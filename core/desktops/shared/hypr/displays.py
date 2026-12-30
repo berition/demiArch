@@ -2740,7 +2740,8 @@ def run_gui(host=None):
                     modal=True,
                 )
             else:
-                dlg = Gtk.Dialog(title="Keep these display settings?", modal=True)
+                # Embedded in Settings: keep non-modal so closing Settings reverts and closes immediately.
+                dlg = Gtk.Dialog(title="Keep these display settings?", modal=False)
                 dlg.set_transient_for(parent)
             dlg.set_destroy_with_parent(True)
             dg.style(dlg, "demiarch-settings")

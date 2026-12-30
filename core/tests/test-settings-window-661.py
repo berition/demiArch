@@ -1611,6 +1611,238 @@ class SettingsWindowGuiTests(unittest.TestCase):
         first.stderr.close()
         self.assertNotIn("Traceback", log)
 
+    def test_v0133_clamping_updates_refresh_and_displays_close(self):
+        if not shutil.which("xvfb-run"):
+            self.skipTest("xvfb-run not available")
+        self.add_part3_mocks()
+        self.add_part4_mocks()
+        # Fake 1280x720 focused monitor with 36px top + 36px bottom bars.
+        self.env["HYPRLAND_INSTANCE_SIGNATURE"] = "test-v0133"
+        monitors = os.path.join(self.tmp, "monitors.json")
+        with open(monitors, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps([
+                {"name": "DP-1", "description": "Test 720p", "make": "Test", "model": "720p",
+                 "serial": "T1", "width": 1280, "height": 720, "refreshRate": 60.0, "x": 0, "y": 0,
+                 "scale": 1.0, "transform": 0, "disabled": False, "focused": True, "vrr": False,
+                 "reserved": [0, 36, 0, 36], "currentFormat": "XRGB8888",
+                 "availableModes": ["1280x720@60.00Hz", "1024x768@60.00Hz"]},
+            ]))
+        hyprctl = os.path.join(self.tmp, "bin", "hyprctl")
+        with open(hyprctl, encoding="utf-8") as fh:
+            mock = fh.read()
+        mock = mock.replace('if [[ "$*" == "monitors all -j"',
+                            'if [[ "$*" == "-j monitors" || "$*" == "monitors all -j"')
+        with open(hyprctl, "w", encoding="utf-8") as fh:
+            fh.write(mock)
+        helper = os.path.join(self.tmp, "v0133_check.py")
+        with open(helper, "w", encoding="utf-8") as fh:
+            fh.write(V0133_CHILD)
+        res = subprocess.run(
+            ["xvfb-run", "-a", "-s", "-screen 0 1280x720x24", sys.executable, helper, HYPR],
+            env=self.env, capture_output=True, text=True, timeout=180,
+        )
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn("v0133 ok", res.stdout)
+
+
+V0133_CHILD = r"""
+import importlib.machinery, importlib.util, os, shutil, subprocess, sys, time
+hypr_dir = sys.argv[1]
+sys.path.insert(0, hypr_dir)
+import gi
+gi.require_version("Gdk", "3.0")
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gdk, GLib, GdkPixbuf, Gtk
+import demiarch_gtk as dg
+dg.init()
+
+def load(name, filename):
+    loader = importlib.machinery.SourceFileLoader(name, os.path.join(hypr_dir, filename))
+    spec = importlib.util.spec_from_loader(name, loader)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    loader.exec_module(mod)
+    return mod
+
+def pump(seconds=0.05):
+    end = time.monotonic() + seconds
+    while True:
+        while Gtk.events_pending():
+            Gtk.main_iteration_do(False)
+        if time.monotonic() >= end:
+            break
+        time.sleep(0.01)
+
+placed = []
+orig_prepare = dg.prepare_settings_placement
+def fake_prepare(title):
+    placed.append(title)
+    return orig_prepare(title)
+dg.prepare_settings_placement = fake_prepare
+
+def assert_centred(win, oversized=False):
+    sz = win.get_size()
+    title = win.get_title()
+    width, height = (1641, 936) if oversized else (sz.width, sz.height)
+    gx, gy, gw, gh = dg.settings_window_geometry(dg._hypr_focused_monitor(), width, height)
+    w, h = min(width, 1264), min(height, 632)
+    expected = [(1280 - w) // 2, 36 + (648 - h) // 2, w, h]
+    assert [gx, gy, gw, gh] == expected, ((gx, gy, gw, gh), expected)
+    lua = shutil.which("lua") or shutil.which("lua5.4")
+    if lua:
+        script = None
+        real = subprocess.run
+        def capture(args, *a, **kw):
+            nonlocal script
+            if args[:2] == ["hyprctl", "eval"]:
+                script = args[2]
+                return subprocess.CompletedProcess(args, 0, "", "")
+            return real(args, *a, **kw)
+        subprocess.run = capture
+        try:
+            orig_prepare(title)
+        finally:
+            subprocess.run = real
+        assert script
+        harness = '''
+local handler
+hl = {
+ on = function(name, fn) handler = fn; return {remove=function() end} end,
+ timer = function() end,
+ dispatch = function(d)
+   if d.kind == "resize" then ww, wh = d.x, d.y else wx, wy = d.x, d.y end
+ end,
+ dsp = {window = {
+   resize = function(t) t.kind="resize"; return t end,
+   move = function(t) t.kind="move"; return t end,
+ }}
+}
+''' + f'''
+ww, wh = {width}, {height}
+''' + script + f'''
+local m = {{x=0, y=0, size={{width=1280, height=720}}, scale=1, transform=0,
+ reserved={{left=0, top=36, right=0, bottom=36}}}}
+handler({{pid={os.getpid()}, class="org.demiarch.float", initial_title={json_title(title)},
+ title={json_title(title)}, monitor=m, floating=true, size={{x=ww,y=wh}}, address="1"}})
+print(wx, wy, ww, wh)
+'''
+        out = subprocess.run([lua, "-"], input=harness, capture_output=True, text=True, check=True).stdout
+        actual = [int(float(v)) for v in out.split()]
+        assert actual == expected, (title, actual, expected)
+
+def json_title(title):
+    return '"' + title + '"'
+
+# 1. Empty Wallpaper Manager standalone: wrapped empty label, clamped & centred on 1280x720.
+empty_dir = os.path.join(os.environ["HOME"], "Pictures", "Wallpapers")
+os.makedirs(empty_dir, exist_ok=True)
+mon = dg._hypr_focused_monitor()
+assert mon is not None and mon["width"] == 1280 and mon["height"] == 720, mon
+gx, gy, max_w, max_h = dg.settings_window_geometry(mon, 10**6, 10**6)
+assert max_w == 1280 - 2 * dg.SETTINGS_WINDOW_MARGIN, max_w
+assert max_h == (720 - 72) - 2 * dg.SETTINGS_WINDOW_MARGIN, max_h
+
+wm = load("wm_v0133", "wallpaper-manager.py")
+gallery = wm.Gallery(dg, Gtk, GLib, GdkPixbuf, empty_dir)
+gallery.show_all()
+pump(0.1)
+wsz = gallery.win.get_size()
+assert wsz.width <= max_w and wsz.height <= max_h, (wsz.width, wsz.height, max_w, max_h)
+assert "Wallpaper Manager" in placed, placed
+assert_centred(gallery.win)
+assert_centred(gallery.win, oversized=True)
+empty_labels = []
+def find_empty(w):
+    if isinstance(w, Gtk.Label) and "No wallpapers yet" in w.get_text():
+        empty_labels.append(w)
+    if isinstance(w, Gtk.Container):
+        for c in w.get_children():
+            find_empty(c)
+find_empty(gallery.win)
+assert empty_labels and empty_labels[0].get_line_wrap(), empty_labels
+gallery.win.destroy()
+pump(0.05)
+
+# 2. Settings window: clamped & centred on startup and across every page without growing.
+placed.clear()
+sw = load("sw_v0133", "settings-window.py")
+shell = sw.SettingsShell(dg, Gtk, GLib, None)
+shell.win.show_all()
+pump(0.1)
+assert "Settings" in placed, placed
+assert_centred(shell.win)
+assert_centred(shell.win, oversized=True)
+for _cat, (pid, _t, _ids, _sch) in sw.pages():
+    shell.show_page(pid)
+    pump(0.05)
+    sz = shell.win.get_size()
+    assert sz.width <= max_w and sz.height <= max_h, (pid, sz.width, sz.height, max_w, max_h)
+
+# 3. Updates page builds and handles on_refresh without crashing.
+shell.show_page("updates")
+pump(0.05)
+upd_ctl = shell.pages["updates"][1]
+assert upd_ctl is not None and hasattr(upd_ctl, "on_refresh"), upd_ctl
+upd_ctl.on_refresh()
+pump(0.1)
+
+upd_ctl.version_label.set_text("")
+upd_ctl.on_refresh()
+assert upd_ctl.version_label.get_text() == "0.1.30", upd_ctl.version_label.get_text()
+
+# Every initial page uses the same placement.
+for page in ("displays", "wallpaper", "updates", "shortcuts"):
+    placed.clear()
+    other = sw.SettingsShell(dg, Gtk, GLib, page)
+    other.win.show_all()
+    pump(0.05)
+    assert "Settings" in placed, (page, placed)
+    osz = other.win.get_size()
+    assert osz.width <= max_w and osz.height <= max_h, (page, osz.width, osz.height)
+    assert_centred(other.win)
+    other.win.destroy()
+    pump(0.05)
+
+# Content added after a page loads cannot grow the window past the monitor.
+extra = Gtk.Box()
+extra.set_size_request(1641, 936)
+shell.show_page("shortcuts")
+fallback = shell.pages["shortcuts"][0]
+fallback_content = fallback.get_child().get_child()
+fallback_content.pack_start(extra, False, False, 0)
+extra.show_all()
+pump(0.1)
+sz = shell.win.get_size()
+assert sz.width <= max_w and sz.height <= max_h, ("dynamic growth", sz.width, sz.height)
+fallback_content.remove(extra)
+
+# 4. Displays unconfirmed change: closing Settings reverts immediately and closes the window.
+shell.show_page("displays")
+pump(0.1)
+disp_ctl = shell.pages["displays"][1]
+disp_ctl.draft["DP-1"]["scale"] = 1.5
+disp_ctl.on_apply(None)
+pump(0.05)
+popup = disp_ctl._confirm_popup
+assert disp_ctl._tx is not None and popup is not None, "preview did not start"
+assert popup.get_transient_for() is shell.win
+assert not popup.get_modal(), "embedded confirm dialog must not block closing Settings"
+if os.path.exists(os.environ["HYPR_LOG_661"]):
+    os.remove(os.environ["HYPR_LOG_661"])
+destroyed = []
+shell.win.connect("destroy", lambda *_: destroyed.append(True))
+shell.win.close()
+pump(0.1)
+assert destroyed, "Settings window did not close"
+assert disp_ctl._tx is None, "closing Settings did not revert pending Displays change"
+assert disp_ctl._countdown_id is None
+assert disp_ctl._confirm_popup is None and not popup.get_visible()
+with open(os.environ["HYPR_LOG_661"], encoding="utf-8") as fh:
+    calls = fh.read()
+assert 'output = "DP-1"' in calls and "scale = 1," in calls, calls
+print("v0133 ok")
+"""
+
 
 if __name__ == "__main__":
     unittest.main()

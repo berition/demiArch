@@ -166,6 +166,59 @@ class AssistantWindowTests(unittest.TestCase):
         self.app.scroll_widget_into_view(row["confirm_box"])
         self.pump(lambda: True, timeout=0.2)
 
+    def test_wrong_password_and_cancel_clear_password_needed_status(self):
+        if os.geteuid() == 0:
+            self.skipTest("root writes local.conf directly")
+        replies = []
+        self.app.busy = True
+        self.app.active_app = "assistant"
+        self.app.active_action = "assistant_on"
+        self.app.show_inline_auth("[sudo] password for tester:",
+                                  lambda ok, pw="": replies.append((ok, pw)))
+        self.pump(lambda: "Password needed" in self.app.win.status.get_text(), timeout=2)
+        self.assertIn("Password needed", self.app.win.status.get_text())
+        self.app.assistant_auth["auth_entry"].set_text("wrong")
+        self.app.on_auth_submit()
+        self.assertNotIn("Password needed", self.app.win.status.get_text())
+        self.app.show_inline_auth("[sudo] password for tester:",
+                                  lambda ok, pw="": replies.append((ok, pw)))
+        self.pump(lambda: "Incorrect password" in self.app.win.status.get_text(), timeout=2)
+        self.assertIn("Incorrect password", self.app.win.status.get_text())
+        self.assertNotIn("Password needed", self.app.win.status.get_text())
+        self.app.on_auth_cancel()
+        self.assertIn("cancelled", self.app.win.status.get_text().lower())
+        self.assertNotIn("Password needed", self.app.win.status.get_text())
+        self.assertEqual(replies[-1], (False, ""))
+
+    def test_uninstall_and_assistant_switch_do_not_scroll_back_to_top(self):
+        self.app.win.resize(640, 260)
+        self.pump(lambda: False, timeout=0.15)
+        scroll = self.dg.scrolled_ancestor(self.app.list_box)
+        self.assertIsNotNone(scroll)
+        adj = scroll.get_vadjustment()
+        max_scroll = adj.get_upper() - adj.get_page_size()
+        self.assertGreater(max_scroll, 80, f"expected scrollable list, got max_scroll={max_scroll}")
+        adj.set_value(max_scroll)
+        self.pump(lambda: False, timeout=0.1)
+        before = adj.get_value()
+        self.assertGreater(before, 40)
+
+        buttons = [b for b in self.walk(self.app.list_box)
+                   if isinstance(b, self.Gtk.Button) and b.get_label() == "Uninstall"]
+        buttons[0].clicked()
+        self.pump(lambda: False, timeout=0.15)
+        self.assertTrue(self.app.assistant_confirm.get_visible())
+        self.assertGreater(adj.get_value(), 40,
+                           f"clicking Uninstall scrolled back to top: {adj.get_value()} (was {before})")
+
+        adj.set_value(adj.get_upper() - adj.get_page_size())
+        self.pump(lambda: False, timeout=0.1)
+        self.app.set_controls_sensitive(False)
+        self.pump(lambda: False, timeout=0.1)
+        self.assertGreater(adj.get_value(), 40,
+                           f"disabling controls scrolled back to top: {adj.get_value()}")
+        self.app.set_controls_sensitive(True)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

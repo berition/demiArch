@@ -517,10 +517,11 @@ class AppsSettings:
             if scroll is None:
                 return False
             child = scroll.get_child()
-            if child is None:
+            content = child.get_child() if isinstance(child, self.Gtk.Viewport) else child
+            if content is None:
                 return False
-            top = widget.translate_coordinates(child, 0, 0)
-            bottom = widget.translate_coordinates(child, 0, widget.get_allocated_height())
+            top = widget.translate_coordinates(content, 0, 0)
+            bottom = widget.translate_coordinates(content, 0, widget.get_allocated_height())
             if top is None or bottom is None:
                 return False
             adj = scroll.get_vadjustment()
@@ -784,9 +785,12 @@ class AppsSettings:
         return card
 
     def set_controls_sensitive(self, sensitive):
-        self.refresh_btn.set_sensitive(sensitive)
-        for control in self.controls:
-            control.set_sensitive(sensitive)
+        # Disabling a focused control near the bottom would otherwise move focus to the top
+        # and make the ScrolledWindow jump back to the start of the list.
+        with self.dg.preserve_scroll(self.dg.scrolled_ancestor(self.list_box)):
+            self.refresh_btn.set_sensitive(sensitive)
+            for control in self.controls:
+                control.set_sensitive(sensitive)
 
     # ── actions ──────────────────────────────────────────────────────────────────────
     def on_refresh(self, _btn=None):
@@ -963,11 +967,14 @@ class AppsSettings:
         if self.auth_attempts <= 1:
             row["auth_error"].hide()
         entry.grab_focus()
-        if app_id == "assistant":
+        if self.auth_attempts > 1:
+            self.win.set_status("Incorrect password. Try again or press Cancel.", error=True)
+        elif app_id == "assistant":
             self.win.set_status("Password needed for the local AI assistant")
-            self.scroll_widget_into_view(row["auth_box"])
         else:
             self.win.set_status(f"Password needed for {self.app_name(app_id)}")
+        if app_id == "assistant":
+            self.scroll_widget_into_view(row["auth_box"])
         return False
 
     def hide_inline_auth(self):
@@ -1014,6 +1021,7 @@ class AppsSettings:
             prow["progress_label"].set_text(
                 self.PROGRESS_TEXT[self.active_action].format(name=self.app_name(app_id))
             )
+        self.win.set_status("Checking password…")
         respond(True, password)
         password = ""
 
@@ -1021,9 +1029,16 @@ class AppsSettings:
         respond = self.auth_respond
         if respond is None:
             return
+        app_id = self.auth_app or self.active_app
         self.auth_respond = None
         self.auth_cancelled = True
         self.hide_inline_auth()
+        if app_id == "assistant":
+            self.win.set_status("Authentication cancelled; the local AI assistant was not changed")
+        elif app_id:
+            self.win.set_status(f"Authentication cancelled; {self.app_name(app_id)} was not changed")
+        else:
+            self.win.set_status("Authentication cancelled")
         respond(False)
 
     def on_destroy(self, *_args):
