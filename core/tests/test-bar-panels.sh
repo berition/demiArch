@@ -569,14 +569,15 @@ for name, cls_name, want_w, old_h in panels:
     assert grown_h == win.get_child().get_preferred_height()[1], (
         f"{name}: grown panel height {grown_h} does not fit its content")
 
-    # (d) content taller than the screen caps at the available monitor height and scrolls.
+    # (d) content taller than the list cap stops at min(available height, 720) and scrolls.
     rows += add_rows(app, 30)
     pump()
     capped_h = win.get_size()[1]
-    assert capped_h == avail, (
-        f"{name}: tall panel height {capped_h}, expected available height {avail}")
-    assert tuple(win.get_size_request()) == (want_w, avail), (
-        f"{name}: capped size request {tuple(win.get_size_request())}, expected {(want_w, avail)}")
+    cap = min(avail, dg.PANEL_LIST_MAX_HEIGHT)
+    assert capped_h == cap, (
+        f"{name}: tall panel height {capped_h}, expected cap {cap}")
+    assert tuple(win.get_size_request()) == (want_w, cap), (
+        f"{name}: capped size request {tuple(win.get_size_request())}, expected {(want_w, cap)}")
     vadj = app.scroll.get_vadjustment()
     assert vadj.get_upper() > vadj.get_page_size() + 1, (
         f"{name}: tall content does not scroll (upper {vadj.get_upper()}, page {vadj.get_page_size()})")

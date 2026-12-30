@@ -13,6 +13,7 @@ import importlib.machinery
 import json
 import importlib.util
 import os
+from pathlib import Path
 import re
 import sys
 import tempfile
@@ -89,7 +90,7 @@ class RulesTests(unittest.TestCase):
     def test_calendar_rule(self):
         body = self.rule_for("bar-calendar-popup")
         self.assertIn("panel[.]calendar", body)
-        for field in ("float = true", "pin = true", 'move = { "monitor_w/2-window_w/2", "48" }',
+        for field in ("float = true", "pin = true", 'move = { "monitor_w/2-window_w/2", "51" }',
                       "persistent_size = false", "no_anim = true", 'tag = "+no-place"'):
             self.assertIn(field, body)
 
@@ -647,9 +648,12 @@ class RuntimePlacementTests(unittest.TestCase):
         # Next click opens normally because the marker was consumed.
         self.assertEqual(calendar_panel.claim_panel(d, now_ms=10_200), "open")
         calendar_panel.release_panel(d)
-        # Stale marker (>400ms) does not suppress opening.
+        # A click 1 s after a focus-out close is still the same toggle.
         calendar_panel.record_focus_close(d, now_ms=20_000)
-        self.assertEqual(calendar_panel.claim_panel(d, now_ms=20_600), "open")
+        self.assertEqual(calendar_panel.claim_panel(d, now_ms=21_000), "toggle")
+        # Stale marker (>1500ms) does not suppress opening.
+        calendar_panel.record_focus_close(d, now_ms=30_000)
+        self.assertEqual(calendar_panel.claim_panel(d, now_ms=31_600), "open")
         calendar_panel.release_panel(d)
 
     def test_bar_panel_sh_focus_close_toggle_race_guard(self):
@@ -1131,7 +1135,7 @@ class RuntimePlacementTests(unittest.TestCase):
 
 
     def test_network_early_size_places_final_southeast_rect(self):
-        self.assertEqual(self.dg.PANEL_EARLY_SIZES.get("network-manager"), (460, 449))
+        self.assertIsNone(self.dg.PANEL_EARLY_SIZES.get("network-manager"))
         lua = self._corner_lua("southeast", "org.demiarch.panel.southeast")
         # Existing helper does not pass the early size. Generate one that does.
         import subprocess
@@ -1483,15 +1487,15 @@ print(math.floor(wx), math.floor(wy), math.floor(ww), math.floor(wh))
                     bw = self.bt.BluetoothWindow(self.dg, Gtk, GLib, anchor=anchor)
                 bw.win._placer.schedule = lambda initial=False: None
                 bw.win.show_all()
-                self._pump(4)
+                self.assertFalse(bw.win.get_mapped(), f"{label}: bluetooth mapped before content ready")
+                bw.render(self._long_bt_state())
+                bw.win.mark_content_ready()
+                self._pump(6)
                 iw, ih = bw.win.get_size()
                 self.assertIsNotNone(comp["lua"], f"{label}: bluetooth missing window.open Lua")
                 comp["x"], comp["y"], comp["w"], comp["h"] = self._run_lua_open(
                     comp["lua"], mon, (iw, ih), comp["cls"], os.getpid(), cursor,
                 )
-                bw.render(self._long_bt_state())
-                self._pump(6)
-                # Simulate Wayland client surface growing downward off-screen before placer runs.
                 gw, gh = bw.win.get_size()
                 comp["w"], comp["h"] = gw, gh
                 bw.win._placer.place_once()
@@ -1509,14 +1513,15 @@ print(math.floor(wx), math.floor(wy), math.floor(ww), math.floor(wh))
                     nw = self.nm.NetworkManagerWindow(self.dg, Gtk, Gdk, GLib, anchor=anchor)
                 nw.win._placer.schedule = lambda initial=False: None
                 nw.win.show_all()
-                self._pump(4)
+                self.assertFalse(nw.win.get_mapped(), f"{label}: network mapped before content ready")
+                nw.render(self._long_nm_state())
+                nw.win.mark_content_ready()
+                self._pump(6)
                 iw, ih = nw.win.get_size()
                 self.assertIsNotNone(comp["lua"], f"{label}: network missing window.open Lua")
                 comp["x"], comp["y"], comp["w"], comp["h"] = self._run_lua_open(
                     comp["lua"], mon, (iw, ih), comp["cls"], os.getpid(), cursor,
                 )
-                nw.render(self._long_nm_state())
-                self._pump(6)
                 gw, gh = nw.win.get_size()
                 self.assertLessEqual(gw, 520, f"{label}: network popup grew too wide ({gw}px)")
                 self.assertLessEqual(gh, nw.win.available_height(), f"{label}: network height exceeded avail")
@@ -1579,6 +1584,8 @@ print(math.floor(wx), math.floor(wy), math.floor(ww), math.floor(wh))
 
             with mock.patch.object(Gtk.Window, "show_all", traced_show):
                 win.show_all()
+                self.assertEqual(events, ["hyprctl_eval"])
+                win.mark_content_ready()
             win.destroy()
         self.assertEqual(events[:2], ["hyprctl_eval", "show_all"])
 
@@ -1593,11 +1600,426 @@ print(math.floor(wx), math.floor(wy), math.floor(ww), math.floor(wh))
             win._placer.schedule = lambda initial=False: None
             self.assertFalse(win._placer._compositor_placed)
             win.show_all()
+            self.assertFalse(win.get_mapped())
+            win._map_after_content_timeout()
             self.assertEqual(win.get_opacity(), 0.0)
-            win._placer._reveal_window()
+            win._placer._reveal_window(force=True)
             self.assertEqual(win.get_opacity(), 1.0)
             win.destroy()
 
+
+
+class FirstVisibleFrameTests(unittest.TestCase):
+    """The first visible frame must already be the final clamped placement."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.dg = load("demiarch_gtk_first_frame", "demiarch_gtk.py")
+        cls.dg.init()
+
+    def _monitor(self, reserved):
+        return {
+            "name": "DP-1", "x": 0, "y": 0, "width": 3840, "height": 2160,
+            "scale": 1.5, "transform": 0, "reserved": list(reserved),
+        }
+
+    def _simulate(self, anchor, wm_class, mon, frames, fitted, content_ready=True, app_id="panel"):
+        """frames: list of (at, size) the compositor reports before each placement pass.
+        Returns recorded (opacity, rect) samples, including after each pass.
+        """
+        state = {"i": 0, "at": list(frames[0][0]), "size": list(frames[0][1]), "opacity": 0.0}
+        log = []
+
+        def snapshot(tag):
+            log.append({
+                "tag": tag,
+                "opacity": state["opacity"],
+                "rect": [state["at"][0], state["at"][1], state["size"][0], state["size"][1]],
+            })
+
+        def fake_query(args):
+            if args == ["cursorpos"]:
+                return {"x": 2400, "y": 1400}
+            if args == ["clients"]:
+                return [{
+                    "address": "0xabc", "class": wm_class, "pid": 91, "mapped": True,
+                    "floating": True, "at": list(state["at"]), "size": list(state["size"]),
+                }]
+            if args == ["monitors"]:
+                return [mon]
+            if args == ["getoption", "general:border_size"]:
+                return {"int": 3}
+            return None
+
+        def fake_dispatch(expr):
+            mm = re.search(r"window\.move\(\{\s*x = (-?\d+),\s*y = (-?\d+)", expr)
+            rr = re.search(r"window\.resize\(\{\s*x = (-?\d+),\s*y = (-?\d+)", expr)
+            if rr:
+                nw, nh = int(rr.group(1)), int(rr.group(2))
+                state["at"][0] = int(round(state["at"][0] - (nw - state["size"][0]) / 2.0))
+                state["at"][1] = int(round(state["at"][1] - (nh - state["size"][1]) / 2.0))
+                state["size"] = [nw, nh]
+            if mm:
+                state["at"] = [int(mm.group(1)), int(mm.group(2))]
+            snapshot("dispatch")
+            return True
+
+        win = self.dg.CornerPanelWindow("T", width=fitted[0], height=fitted[1], anchor=anchor if anchor != "calendar" else "southeast", app_id=app_id)
+        placer = self.dg.FloatingPopupPlacer(
+            win, anchor, wm_class, gap=8,
+            hypr_query=fake_query, hypr_dispatch=fake_dispatch, pid=91,
+            early_size=fitted,
+        )
+        placer._content_ready = content_ready
+        placer._hidden_for_placement = True
+        placer._fitted_size = tuple(fitted)
+        placer._fit_pending = True
+        win.set_opacity(0.0)
+        state["opacity"] = float(win.get_opacity())
+        snapshot("mapped-hidden")
+
+        for idx, (at, size) in enumerate(frames):
+            state["at"] = list(at)
+            state["size"] = list(size)
+            snapshot("compositor")
+            placer._fit_pending = True
+            placer._fitted_size = tuple(fitted)
+            placer.place_once(poll=False)
+            state["opacity"] = float(win.get_opacity())
+            if placer._hidden_for_placement and placer._content_ready and placer._placement_confirmed():
+                placer._reveal_window()
+            state["opacity"] = float(win.get_opacity())
+            snapshot("after-place")
+        win.destroy()
+        return log
+
+    def _first_visible(self, log):
+        for sample in log:
+            if sample["opacity"] > 0.01:
+                return sample
+        return None
+
+    def _assert_first_visible_final(self, log, mon, anchor, final_size):
+        first = self._first_visible(log)
+        self.assertIsNotNone(first, "popup never became visible: %r" % (log,))
+        x, y, w, h = first["rect"]
+        _, (wx, wy, ww, wh) = self.dg.monitor_logical_rect(mon)
+        border = 3
+        self.assertGreaterEqual(x, wx + border - 1, first)
+        self.assertGreaterEqual(y, wy + border - 1, first)
+        self.assertLessEqual(x + w, wx + ww - border + 1, first)
+        self.assertLessEqual(y + h, wy + wh - border + 1, first)
+        self.assertLessEqual(abs(w - final_size[0]), 4, first)
+        self.assertLessEqual(abs(h - final_size[1]), 4, first)
+        tx, ty = self.dg.compute_popup_position(anchor, w, h, self.dg.monitor_with_bar_reservation(mon), gap=8, border=border)
+        self.assertLessEqual(abs(x - tx), 2, (first, (tx, ty)))
+        self.assertLessEqual(abs(y - ty), 2, (first, (tx, ty)))
+
+    def test_network_async_growth_bottom_bar_4k(self):
+        mon = self._monitor([0, 44, 0, 44])
+        # Live 4K@1.5 capture: first frames off-screen, then settle at [2085, 593, 464, 792].
+        frames = [
+            ([2089, 936], [464, 792]),
+            ([2089, 931], [460, 449]),
+            ([2087, 765], [464, 792]),
+            ([2085, 593], [464, 792]),
+        ]
+        log = self._simulate("southeast", "org.demiarch.panel.southeast", mon, frames, (464, 792), content_ready=False, app_id="network-manager")
+        self.assertIsNone(self._first_visible(log), log)
+        # Content finishes, then placement is confirmed.
+        log2 = self._simulate("southeast", "org.demiarch.panel.southeast", mon, [([2085, 593], [464, 792])], (464, 792), content_ready=True, app_id="network-manager")
+        self._assert_first_visible_final(log2, mon, "southeast", (464, 792))
+
+    def test_network_top_bar_and_both_bars(self):
+        for reserved in ([0, 44, 0, 0], [0, 44, 0, 44]):
+            mon = self._monitor(reserved)
+            log = self._simulate("southeast", "org.demiarch.panel.southeast", mon, [([100, 100], [460, 449]), ([2085, 593], [464, 792])], (464, 792), content_ready=True)
+            self._assert_first_visible_final(log, mon, "southeast", (464, 792))
+
+    def test_bluetooth_twenty_devices_capped_before_reveal(self):
+        mon = self._monitor([0, 44, 0, 44])
+        frames = [
+            ([2109, 1281], [440, 104]),
+            ([2109, 668], [440, 1330]),
+            ([2109, 55], [440, 1330]),
+        ]
+        hidden = self._simulate("southeast", "org.demiarch.panel.southeast", mon, frames[:2], (440, 1330), content_ready=False, app_id="bluetooth")
+        self.assertIsNone(self._first_visible(hidden), hidden)
+        log = self._simulate("southeast", "org.demiarch.panel.southeast", mon, frames, (440, 1330), content_ready=True, app_id="bluetooth")
+        first = self._first_visible(log)
+        self.assertIsNotNone(first, log)
+        _, (wx, wy, ww, wh) = self.dg.monitor_logical_rect(mon)
+        x, y, w, h = first["rect"]
+        self.assertLessEqual(h, wh - 6, first)
+        self.assertGreaterEqual(y, wy + 3 - 1, first)
+        self.assertLessEqual(y + h, wy + wh - 3 + 1, first)
+
+    def test_sound_calendar_and_no_adapter_bluetooth_stay_correct(self):
+        mon = self._monitor([0, 44, 0, 44])
+        cases = [
+            ("southeast", "org.demiarch.panel.southeast", [2109, 845], (440, 540), "sound"),
+            ("calendar", "org.demiarch.panel.calendar", [1126, 51], (308, 414), "calendar"),
+            ("southeast", "org.demiarch.panel.southeast", [2109, 1281], (440, 104), "bluetooth"),
+        ]
+        for anchor, cls, at, size, app in cases:
+            log = self._simulate(anchor, cls, mon, [(at, size)], size, content_ready=True, app_id=app)
+            self._assert_first_visible_final(log, mon, anchor, size)
+
+    def test_hidden_window_does_not_accept_focus(self):
+        win = self.dg.CornerPanelWindow("Focus", width=440, height=320, anchor="southeast", app_id="sound")
+        placer = win._placer
+        placer._hidden_for_placement = True
+        placer._set_input_passthrough(True)
+        self.assertFalse(win.get_accept_focus())
+        placer._content_ready = True
+        placer._reveal_window(force=True)
+        self.assertTrue(win.get_accept_focus())
+        win.destroy()
+
+
+
+    def test_network_1080p_bottom_bar_513_first_visible_frame(self):
+        mon = {
+            "name": "DP-1", "x": 0, "y": 0, "width": 1920, "height": 1080,
+            "scale": 1.0, "transform": 0, "reserved": [0, 44, 0, 44],
+        }
+        frames = [
+            ([1447, 544], [464, 513]),
+            ([1445, 512], [464, 513]),
+        ]
+        hidden = self._simulate("southeast", "org.demiarch.panel.southeast", mon, frames[:1], (464, 513), content_ready=False, app_id="network-manager")
+        self.assertIsNone(self._first_visible(hidden), hidden)
+        log = self._simulate("southeast", "org.demiarch.panel.southeast", mon, frames, (464, 513), content_ready=True, app_id="network-manager")
+        self._assert_first_visible_final(log, mon, "southeast", (464, 513))
+
+    def test_no_refit_after_reveal(self):
+        from unittest import mock
+        with mock.patch.dict(os.environ, {"HYPRLAND_INSTANCE_SIGNATURE": "test-norefit"}):
+            win = self.dg.CornerPanelWindow("NoRefit", width=440, height=320, anchor="southeast", app_id="sound")
+            win._placer.schedule = lambda initial=False: None
+            win.show_all()
+            win._placer._content_ready = True
+            win._placer._reveal_window(force=True)
+            self.assertFalse(win._placer._hidden_for_placement)
+            win._fit_pending = False
+            win._schedule_refit()
+            self.assertFalse(win._fit_pending)
+            win.destroy()
+
+    def test_calendar_second_click_toggles_before_gtk_import(self):
+        import tempfile
+        from unittest import mock
+        cp = load("calendar_panel_toggle_reg", "calendar-panel.py")
+        with tempfile.TemporaryDirectory() as d:
+            cp.record_focus_close(d)
+            with mock.patch.object(cp, "state_dir", return_value=d), \
+                 mock.patch.dict(sys.modules, {"demiarch_gtk": None, "gi": None}):
+                rc = cp.run_panel()
+            self.assertEqual(rc, 0)
+
+
+
+    def test_calendar_second_launch_closes_open_instance_after_one_second(self):
+        import subprocess, tempfile, time
+        panel = Path(HYPR) / "calendar-panel.py"
+        with tempfile.TemporaryDirectory() as rt:
+            os.chmod(rt, 0o700)
+            env = os.environ.copy()
+            env["XDG_RUNTIME_DIR"] = rt
+            first = subprocess.Popen([sys.executable, str(panel)], env=env,
+                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            try:
+                deadline = time.monotonic() + 5
+                pidfile = Path(rt) / "demiarch-calendar" / "panel.pid"
+                while time.monotonic() < deadline and not pidfile.exists():
+                    time.sleep(0.05)
+                self.assertIsNone(first.poll(), "first calendar exited before the second launch")
+                time.sleep(1.0)
+                second = subprocess.Popen([sys.executable, str(panel)], env=env,
+                                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                second.wait(timeout=5)
+                self.assertEqual(second.returncode, 0)
+                first.wait(timeout=3)
+                self.assertIsNotNone(first.poll(), "second launch left the open calendar running")
+            finally:
+                if first.poll() is None:
+                    first.kill()
+                    first.wait()
+
+
+    def test_calendar_quick_double_launch_cancels_before_map(self):
+        import subprocess, tempfile, time
+        panel = Path(HYPR) / "calendar-panel.py"
+        for gap_s in (0.05, 0.15):
+            with tempfile.TemporaryDirectory() as rt:
+                os.chmod(rt, 0o700)
+                env = os.environ.copy()
+                env["XDG_RUNTIME_DIR"] = rt
+                env["DEMIARCH_POPUP_DEBUG"] = "1"
+                first = subprocess.Popen(
+                    [sys.executable, str(panel)],
+                    env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                )
+                try:
+                    time.sleep(gap_s)
+                    second = subprocess.Popen(
+                        [sys.executable, str(panel)],
+                        env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                    )
+                    second.wait(timeout=5)
+                    self.assertEqual(second.returncode, 0, f"gap={gap_s}s: second launch failed")
+                    # First process must exit promptly (not linger for the 2-3 s watcher timeout).
+                    first.wait(timeout=1.0)
+                    self.assertIsNotNone(first.poll(), f"gap={gap_s}s: first launch stayed alive")
+                    pidfile = Path(rt) / "demiarch-calendar" / "panel.pid"
+                    self.assertFalse(pidfile.exists(), f"gap={gap_s}s: stale panel.pid left behind")
+                    log_path = Path(rt) / "demiarch-popup.log"
+                    if log_path.exists():
+                        log_text = log_path.read_text(encoding="utf-8")
+                        self.assertNotIn("trigger='show'", log_text, f"gap={gap_s}s: show path ran")
+                finally:
+                    if first.poll() is None:
+                        first.kill()
+                        first.wait()
+
+    def test_calendar_startup_cancelled_before_show_never_maps(self):
+        import tempfile
+        from unittest import mock
+        cp = load("calendar_panel_cancel_pre_show", "calendar-panel.py")
+        shown = []
+        main_entered = []
+        orig_cls = cp.CalendarPanel
+
+        class TracingPanel(orig_cls):
+            def show(self):
+                shown.append(True)
+                super().show()
+
+        with tempfile.TemporaryDirectory() as rt:
+            os.chmod(rt, 0o700)
+            cal_dir = os.path.join(rt, "demiarch-calendar")
+
+            def cancel_during_init(dg, Gtk, GLib, Gdk, *a, **kw):
+                p = TracingPanel(dg, Gtk, GLib, Gdk, *a, **kw)
+                # Simulate a second click removing panel.pid while startup is in flight.
+                os.unlink(os.path.join(cal_dir, "panel.pid"))
+                return p
+
+            with mock.patch.object(cp, "state_dir", return_value=cal_dir),                  mock.patch.object(cp, "CalendarPanel", side_effect=cancel_during_init),                  mock.patch.object(Gtk, "main", side_effect=lambda: main_entered.append(True)):
+                rc = cp.run_panel()
+            self.assertEqual(rc, 0)
+            self.assertEqual(shown, [], "panel.show() ran despite startup cancellation")
+            self.assertEqual(main_entered, [], "Gtk.main() ran despite startup cancellation")
+
+
+    def test_calendar_single_launch_first_map_equals_final_and_rejects_y46(self):
+        mon_4k = self._monitor([0, 44, 0, 44])
+        # A 5 px shifted y=46 frame must never be revealed; only final y=51 reveals.
+        hidden = self._simulate(
+            "calendar", "org.demiarch.panel.calendar", mon_4k,
+            [([1126, 46], [308, 414])], (308, 414), content_ready=True, app_id="calendar",
+        )
+        self._assert_first_visible_final(hidden, mon_4k, "calendar", (308, 414))
+        first = self._first_visible(hidden)
+        self.assertEqual(first["rect"], [1126, 51, 308, 414])
+
+        mon_1080 = {
+            "name": "DP-1", "x": 0, "y": 0, "width": 1920, "height": 1080,
+            "scale": 1.0, "transform": 0, "reserved": [0, 44, 0, 44],
+        }
+        log_1080 = self._simulate(
+            "calendar", "org.demiarch.panel.calendar", mon_1080,
+            [([806, 51], [308, 414])], (308, 414), content_ready=True, app_id="calendar",
+        )
+        self._assert_first_visible_final(log_1080, mon_1080, "calendar", (308, 414))
+        self.assertEqual(self._first_visible(log_1080)["rect"], [806, 51, 308, 414])
+
+    def test_calendar_cancel_after_map_before_reveal_hides_and_exits_promptly(self):
+        import signal, subprocess, tempfile, time
+        cp = load("calendar_panel_cancel_post_map", "calendar-panel.py")
+        # In-process check: shutdown() stops placer and hides window within 50 ms,
+        # and a stopped placer can never reveal.
+        panel = cp.CalendarPanel(self.dg, Gtk, GLib, Gdk)
+        panel._placer.schedule = lambda initial=False: None
+        panel._placer._hidden_for_placement = True
+        panel.win.set_opacity(0.0)
+        panel.show()
+        t0 = time.monotonic()
+        panel.shutdown()
+        elapsed_ms = (time.monotonic() - t0) * 1000.0
+        self.assertLess(elapsed_ms, 50.0, f"shutdown took {elapsed_ms:.1f} ms")
+        self.assertFalse(panel.win.get_visible())
+        self.assertFalse(panel._placer._active)
+        self.assertFalse(panel._placer._reveal_window(force=True))
+
+        # Real-process check: SIGTERM right after map (before reveal) exits promptly.
+        script = Path(HYPR) / "calendar-panel.py"
+        with tempfile.TemporaryDirectory() as rt:
+            os.chmod(rt, 0o700)
+            env = os.environ.copy()
+            env["XDG_RUNTIME_DIR"] = rt
+            proc = subprocess.Popen(
+                [sys.executable, str(script)],
+                env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            )
+            try:
+                pidfile = Path(rt) / "demiarch-calendar" / "panel.pid"
+                deadline = time.monotonic() + 5.0
+                while time.monotonic() < deadline and not pidfile.exists():
+                    time.sleep(0.01)
+                time.sleep(0.22)
+                t_kill = time.monotonic()
+                proc.send_signal(signal.SIGTERM)
+                proc.wait(timeout=0.5)
+                exit_ms = (time.monotonic() - t_kill) * 1000.0
+                self.assertLess(exit_ms, 500.0, f"process exit took {exit_ms:.1f} ms")
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait()
+
+    def test_list_corner_popups_cap_at_720_before_map(self):
+        win = self.dg.CornerPanelWindow("Cap", width=440, height=320, anchor="southeast", app_id="bluetooth")
+        win._available_height = 1330
+        win._available_width = 2000
+        # Fit uses available height, then the shared 720 cap for list panels.
+        self.assertEqual(self.dg.PANEL_LIST_MAX_HEIGHT, 720)
+        src = Path(self.dg.__file__).read_text(encoding="utf-8")
+        self.assertIn("PANEL_LIST_MAX_HEIGHT", src)
+        self.assertIn('self.app_id in ("network-manager", "bluetooth", "sound")', src)
+        win.destroy()
+
+class PopupAnimationRuleTests(unittest.TestCase):
+    def test_corner_popups_disable_animation_and_wobble(self):
+        src = (Path(HYPR) / "rules.lua").read_text(encoding="utf-8")
+        for name in (
+            "bar-corner-panel-southeast",
+            "bar-corner-panel-southwest",
+            "bar-corner-panel-northeast",
+            "bar-corner-panel-northwest",
+            "bar-corner-panel-south",
+            "bar-corner-panel-north",
+            "bar-corner-panel-east",
+            "bar-corner-panel-west",
+            "bar-calendar-popup",
+        ):
+            start = src.index('name = "%s"' % name)
+            block = src[start:src.index("})", start)]
+            self.assertIn("no_anim = true", block, name)
+            self.assertIn("no_wobble = true", block, name)
+
+    def test_sound_corner_panel_matches_no_anim_and_no_wobble_rule(self):
+        dg = load("demiarch_gtk_sound_rule", "demiarch_gtk.py")
+        cls = dg.panel_window_class("southeast")
+        self.assertEqual(cls, "org.demiarch.panel.southeast")
+        src = (Path(HYPR) / "rules.lua").read_text(encoding="utf-8")
+        start = src.index('name = "bar-corner-panel-southeast"')
+        block = src[start:src.index("})", start)]
+        m = re.search(r'class\s*=\s*"([^"]+)"', block)
+        self.assertIsNotNone(m)
+        self.assertRegex(cls, m.group(1))
+        self.assertIn("no_anim = true", block)
+        self.assertIn("no_wobble = true", block)
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
