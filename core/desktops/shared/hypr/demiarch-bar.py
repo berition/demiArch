@@ -6147,6 +6147,27 @@ def run_bar_daemon():
             self._rebuild_workspaces()
             self._refresh_top_left()
             self._refresh_pill_margins()
+            # Bar windows are built once with set_size_request, so a changed bar_height has to
+            # be applied here. Lowering the minimum does not shrink a taller window, so each
+            # window is also resized to the new height.
+            bar_h = int(self.cfg.get("bar_height", BAR_HEIGHT))
+            for pair in self.windows_by_monitor.pairs():
+                for win in pair:
+                    if win is None or not hasattr(win, "set_size_request"):
+                        continue
+                    try:
+                        win.set_size_request(-1, bar_h)
+                        if hasattr(win, "resize"):
+                            width = (
+                                win.get_allocated_width()
+                                if hasattr(win, "get_allocated_width")
+                                else 1
+                            )
+                            win.resize(max(1, int(width)), bar_h)
+                        if hasattr(win, "queue_resize"):
+                            win.queue_resize()
+                    except Exception:
+                        pass
             # A rebuild deferred mid-drag would otherwise leave card widths planned for the
             # previous workspace-pill chrome.
             self._replan_taskbar_card_widths()
@@ -8256,7 +8277,9 @@ def cmd_last(_args):
 
 
 def cmd_get(args):
-    cfg = load_config()
+    # Report the border size and corner rounding the bar actually draws, which follow Hyprland
+    # unless bar.json overrides them. Reading does not save, so these values are not persisted.
+    cfg = load_config(resolve_hyprland=True)
     if args.key:
         try:
             val = get_config_key(cfg, args.key)
