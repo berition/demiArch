@@ -55,10 +55,11 @@ def to_seconds(amount, unit):
 
 
 class ScreensaverSettings:
-    def __init__(self, dg, Gtk):
+    def __init__(self, dg, Gtk, host=None):
         self.dg, self.Gtk = dg, Gtk
         self.loading = True
-        self.win = dg.SettingsWindow("Screensaver", 620, 640,
+        # host: an EmbeddedSettingsPage of the combined Settings window (#661).
+        self.win = host if host is not None else dg.SettingsWindow("Screensaver", 620, 640,
                                      subtitle="What happens when the computer is left alone")
         self.win.add_header_button("Preview", self.on_preview, suggested=True)
         self.win.add_header_button("Reset to defaults", self.on_reset)
@@ -280,7 +281,7 @@ class ScreensaverSettings:
 
     def on_choose_art(self, _b):
         Gtk = self.Gtk
-        dlg = Gtk.FileChooserDialog(title="Choose ASCII art", transient_for=self.win,
+        dlg = Gtk.FileChooserDialog(title="Choose ASCII art", transient_for=getattr(self.win, "window", self.win),
                                     action=Gtk.FileChooserAction.OPEN)
         dlg.add_buttons("_Cancel", Gtk.ResponseType.CANCEL, "_Use", Gtk.ResponseType.ACCEPT)
         flt = Gtk.FileFilter()

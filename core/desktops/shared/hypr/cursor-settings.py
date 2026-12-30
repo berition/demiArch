@@ -905,7 +905,7 @@ def remove_theme(name, environ=None):
 
 
 # ──────────────────────────────────────────────────────────────────────── GUI ──
-def run_gui():
+def run_gui(host=None, loop=True):
     import demiarch_gtk as dg
 
     # Default class org.demiarch.float, so utilities-float in rules.lua floats and centres it.
@@ -913,9 +913,10 @@ def run_gui():
     from gi.repository import Gtk
 
     class CursorWindow:
-        def __init__(self):
+        def __init__(self, host=None):
             self.loading = True
-            self.win = dg.SettingsWindow(
+            # host: an EmbeddedSettingsPage of the combined Settings window (#661).
+            self.win = host if host is not None else dg.SettingsWindow(
                 "Cursor", 720, 680, subtitle="demiarch-cursor, cursor themes, and theme import"
             )
             _scroll, self.body = dg.scrolled_card_list(self.win, spacing=12)
@@ -1204,7 +1205,7 @@ def run_gui():
 
             action = Gtk.FileChooserAction.SELECT_FOLDER if folder else Gtk.FileChooserAction.OPEN
             dialog = Gtk.FileChooserDialog(
-                title="Import demiarch-cursor pack", transient_for=self.win, action=action
+                title="Import demiarch-cursor pack", transient_for=getattr(self.win, "window", self.win), action=action
             )
             dialog.add_buttons("Cancel", Gtk.ResponseType.CANCEL, "Import", Gtk.ResponseType.OK)
             response = dialog.run()
@@ -1223,7 +1224,7 @@ def run_gui():
         def on_import(self, _button, folder):
             action = Gtk.FileChooserAction.SELECT_FOLDER if folder else Gtk.FileChooserAction.OPEN
             dialog = Gtk.FileChooserDialog(
-                title="Import cursor theme", transient_for=self.win, action=action
+                title="Import cursor theme", transient_for=getattr(self.win, "window", self.win), action=action
             )
             dialog.add_buttons("Cancel", Gtk.ResponseType.CANCEL, "Import", Gtk.ResponseType.OK)
             response = dialog.run()
@@ -1239,7 +1240,9 @@ def run_gui():
                 self.status("Installed " + ", ".join(t["name"] for t in installed))
             self.refresh()
 
-    CursorWindow()
+    app = CursorWindow(host)
+    if host is not None or not loop:
+        return app
     Gtk.main()
 
 

@@ -154,6 +154,13 @@ def walk(widget, out):
             walk(child, out)
     return out
 
+def inside(widget, ancestor):
+    while widget is not None and ancestor is not None:
+        if widget is ancestor:
+            return True
+        widget = widget.get_parent()
+    return False
+
 def pump(seconds=0.3):
     end = time.monotonic() + seconds
     while time.monotonic() < end:
@@ -177,16 +184,23 @@ assert labels == ["Appearance", "Wallpaper & Theme", "Bar", "Effects", "Notifica
     "Cursor", "Sound & Connections", "Sound", "Network", "Bluetooth", "Apps & System", "Apps",
     "Startup", "Screensaver", "Login Screen", "Updates", "System"], labels
 widgets = walk(shell.win, [])
-assert not any(isinstance(w, Gtk.MenuButton) for w in widgets)
+# The wallpaper page's own "Move" menus are not sort controls.
+menus = [w.get_label() for w in widgets if isinstance(w, Gtk.MenuButton)]
+assert all(m in ("Move to Folder", "Move") for m in menus), menus
 texts = [w.get_label() for w in widgets if isinstance(w, Gtk.Button)]
 assert not any(t and ("sort" in t.lower() or t in ("Alphabetical", "Most used", "Most recent")) for t in texts), texts
-assert not any(isinstance(w, Gtk.SearchEntry) for w in widgets)
+# Only the Wallpaper page has a search field: its own local filter.
+assert not any(isinstance(w, Gtk.SearchEntry) for w in widgets if not inside(w, shell.pages.get("wallpaper", (None,))[0]))
 
 # Lazy pages: only the first page exists until another is shown.
 assert list(shell.pages) == ["wallpaper"], list(shell.pages)
-placeholder = shell.pages["wallpaper"][0]
+whost, wctl = shell.pages["wallpaper"]
+assert isinstance(whost, dg.EmbeddedSettingsPage) and wctl.win is whost
+assert isinstance(wctl.search, Gtk.SearchEntry), "wallpaper keeps its local search"
+shell.show_page("effects")
+placeholder = shell.pages["effects"][0]
 buttons = [w.get_label() for w in walk(placeholder, []) if isinstance(w, Gtk.Button)]
-assert buttons == ["Open Wallpaper Manager"], buttons
+assert buttons == ["Open Advanced"], buttons
 
 # Pilots embed through the adapter, and pages are cached.
 shell.show_page("notifications")
@@ -200,7 +214,7 @@ assert isinstance(bhost, dg.EmbeddedSettingsPage) and bctl.win is bhost
 assert nhost.window is shell.win and bhost.window is shell.win
 assert len([w for w in walk(nhost, []) if isinstance(w, Gtk.Button) and w.get_label() == "Send test"]) == 1
 assert "bar_height" in bctl.controls
-shell.show_page("wallpaper")
+shell.show_page("effects")
 shell.show_page("bar")
 assert shell.pages["bar"][1] is bctl, "pages are not cached"
 assert shell.stack.get_visible_child_name() == "bar"
@@ -224,6 +238,61 @@ na.win.destroy()
 ba.win.destroy()
 pump()
 
+# Part 2: Keyboard, Cursor, Windows, Wallpaper, Screensaver, Login Screen and Startup embed.
+migrated = ["keyboard", "cursor", "windows", "wallpaper", "screensaver", "login", "startup"]
+controllers = {}
+for page in migrated:
+    shell.show_page(page)
+    pump(0.2)
+    host, ctl = shell.pages[page]
+    assert isinstance(host, dg.EmbeddedSettingsPage), page
+    assert ctl.win is host and host.window is shell.win, page
+    controllers[page] = ctl
+assert len(toplevels()) == 1, toplevels()
+assert shell.pages["wallpaper"][1] is wctl
+
+from gi.repository import Gdk, GdkPixbuf
+standalone = [
+    load("kb_661", "keyboard-settings.py").KeyboardSettings(dg, Gtk),
+    load("cur_661", "cursor-settings.py").run_gui(loop=False),
+    load("win_661", "windows-settings.py").WindowsSettings(dg, Gtk),
+    load("wp_661", "wallpaper-manager.py").Gallery(dg, Gtk, GLib, GdkPixbuf, load("wp_661", "wallpaper-manager.py").library_dir()),
+    load("ss_661", "screensaver-settings.py").ScreensaverSettings(dg, Gtk),
+    load("ly_661", "ly-settings.py").LoginScreenSettings(
+        dg, Gtk, Gdk, GLib, load("ly_661", "ly-settings.py").config_path()),
+    load("st_661", "startup-settings.py").StartupSettings(dg, Gtk),
+]
+for app in standalone:
+    assert isinstance(app.win, dg.SettingsWindow), app
+    app.win.show_all()
+pump()
+assert len(toplevels()) == 1 + len(standalone), toplevels()
+for app in standalone:
+    app.win.destroy()
+pump()
+assert len(toplevels()) == 1, toplevels()
+
+# Dialogs of embedded pages use the outer window as their parent.
+wp = controllers["wallpaper"]
+assert getattr(wp.win, "window", None) is shell.win
+seen = []
+real_dialog = wp.Gtk.MessageDialog
+class FakeDialog:
+    def __init__(self, *args, **kwargs):
+        seen.append(kwargs.get("transient_for"))
+    def format_secondary_text(self, *_):
+        pass
+    def run(self):
+        return Gtk.ResponseType.CANCEL
+    def destroy(self):
+        pass
+wp.Gtk.MessageDialog = FakeDialog
+try:
+    assert wp.confirm_delete(["example.png"]) is False
+finally:
+    wp.Gtk.MessageDialog = real_dialog
+assert seen == [shell.win], seen
+
 # Cleanup on close: a waiting Bar spin change is written when the window is destroyed.
 written = []
 bar_mod = sys.modules["demiarch_bar_settings"]
@@ -238,6 +307,9 @@ pump()
 bar_mod.write_setting = real_write
 assert written and written[0][0] == "bar_height", written
 assert shell.cleaned
+# Embedded pages are destroyed with the window, so their own cleanup runs.
+assert controllers["wallpaper"]._destroyed, "wallpaper cleanup did not run"
+assert controllers["login"].closed, "login screen cleanup did not run"
 print("gui ok")
 '''
 

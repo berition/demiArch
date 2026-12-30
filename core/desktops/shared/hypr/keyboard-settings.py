@@ -73,10 +73,11 @@ def read_settings():
 
 
 class KeyboardSettings:
-    def __init__(self, dg, Gtk):
+    def __init__(self, dg, Gtk, host=None):
         self.dg, self.Gtk = dg, Gtk
         self.loading = True
-        self.win = dg.SettingsWindow(
+        # host: an EmbeddedSettingsPage of the combined Settings window (#661).
+        self.win = host if host is not None else dg.SettingsWindow(
             "Keyboard",
             640,
             620,

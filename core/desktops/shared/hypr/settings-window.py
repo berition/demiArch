@@ -61,9 +61,18 @@ CATEGORIES = (
 )
 
 # Pages built from the existing panel, and the panel module that builds them.
+# page: (module, class, constructor arguments besides dg and host). "Gtk", "Gdk", "GLib",
+# "Pango" and "GdkPixbuf" name gi modules; anything else is passed as it is.
 EMBEDDED = {
-    "notifications": ("notifications-settings.py", "NotificationsSettings"),
-    "bar": ("bar-settings.py", "BarSettings"),
+    "notifications": ("notifications-settings.py", "NotificationsSettings", ("Gtk", "Pango")),
+    "bar": ("bar-settings.py", "BarSettings", ("Gtk",)),
+    "keyboard": ("keyboard-settings.py", "KeyboardSettings", ("Gtk",)),
+    "windows": ("windows-settings.py", "WindowsSettings", ("Gtk",)),
+    "screensaver": ("screensaver-settings.py", "ScreensaverSettings", ("Gtk",)),
+    "startup": ("startup-settings.py", "StartupSettings", ("Gtk",)),
+    "login": ("ly-settings.py", "LoginScreenSettings", ("Gtk", "Gdk", "GLib", "ly-config")),
+    "wallpaper": ("wallpaper-manager.py", "Gallery", ("Gtk", "GLib", "GdkPixbuf", "wallpapers")),
+    "cursor": ("cursor-settings.py", None, ()),
 }
 
 # Where a page without its own settings app sends "Open": the old Advanced window.
@@ -244,13 +253,15 @@ class SettingsShell:
     def build_page(self, page):
         Gtk, dg = self.Gtk, self.dg
         if page in EMBEDDED:
-            filename, cls = EMBEDDED[page]
+            filename, cls, signature = EMBEDDED[page]
             host = dg.EmbeddedSettingsPage(self.win)
             host.set_page_title(page_title(page))
-            controller = getattr(load_module(filename), cls)(dg, Gtk, host=host) \
-                if page == "bar" else getattr(load_module(filename), cls)(
-                    dg, Gtk, load_module_pango(), host=host)
-            return host, controller
+            module = load_module(filename)
+            if cls is None:
+                # The cursor panel builds its own window class inside run_gui.
+                return host, module.run_gui(host=host)
+            args = [gi_module(name) for name in signature]
+            return host, getattr(module, cls)(dg, *args, host=host)
 
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         box.set_border_width(12)
@@ -278,6 +289,8 @@ class SettingsShell:
             widget, controller = self.build_page(page)
             self.stack.add_named(widget, page)
             widget.show_all()
+            if hasattr(controller, "show_all"):
+                controller.show_all()
             self.pages[page] = (widget, controller)
         self.stack.set_visible_child_name(page)
         self.current = page
@@ -321,9 +334,13 @@ class SettingsShell:
         self.cleaned = True
 
 
-def load_module_pango():
-    from gi.repository import Pango
-    return Pango
+def gi_module(name):
+    if name == "ly-config":
+        return load_module("ly-settings.py").config_path()
+    if name == "wallpapers":
+        return load_module("wallpaper-manager.py").library_dir()
+    import gi
+    return getattr(gi.repository, name)
 
 
 _names = None
