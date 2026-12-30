@@ -191,8 +191,8 @@ apply() {
     for pid in $(swaync_pids); do
       kill "$pid" 2>/dev/null || true
     done
-    local attempt
-    for attempt in 1 2 3 4 5 6 7 8 9 10; do
+    local _attempt
+    for _attempt in 1 2 3 4 5 6 7 8 9 10; do
       [[ -n $(swaync_pids) ]] || break
       sleep 0.1
     done
