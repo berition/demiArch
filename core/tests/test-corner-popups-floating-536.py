@@ -820,7 +820,10 @@ class RuntimePlacementTests(unittest.TestCase):
                 self.assertEqual(res.returncode, 0)
                 self.assertEqual(res.stdout.strip(), "OPENED")
                 self.assertIsNotNone(sound_proc.wait(timeout=2))
-                self.assertFalse(os.path.exists(pidfile))
+                self.assertTrue(os.path.exists(pidfile))
+                with open(pidfile, encoding="utf-8") as fh:
+                    claimed = fh.read().strip().split()
+                self.assertEqual(claimed[0], target)
 
             # Second click on the same panel closes it and does not reopen.
             sound_proc = subprocess.Popen(["sleep", "30"])

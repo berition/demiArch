@@ -641,6 +641,37 @@ class PopupSignalProcessTests(unittest.TestCase):
                     finally:
                         self.end_case()
 
+
+    def test_launcher_double_click_race_network_and_bluetooth(self):
+        """Real network-manager.sh and bluetooth.sh double launches at 5, 50, 150 ms
+        leave at most one process, which exits cleanly with nothing shown."""
+        pidfile = os.path.join(self.env["XDG_RUNTIME_DIR"],
+                               "demiarch-bar-panel.%d" % os.getuid())
+        for app, launcher in (("network-manager", "network-manager.sh"),
+                              ("bluetooth", "bluetooth.sh")):
+            for gap in (0.005, 0.05, 0.15):
+                with self.subTest(app=app, gap=gap):
+                    try:
+                        cmd = ["bash", os.path.join(HYPR, launcher), "--anchor", "southeast"]
+                        first = subprocess.Popen(cmd, env=self.env,
+                                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                        self.procs.append(first)
+                        time.sleep(gap)
+                        second = subprocess.Popen(cmd, env=self.env,
+                                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                        self.procs.append(second)
+                        second.wait(timeout=5)
+                        self.assertEqual(second.returncode, 0)
+                        first.wait(timeout=5)
+                        # After both finish, neither process is left running and no window is visible.
+                        self.assertIsNotNone(first.poll())
+                        self.assertIsNotNone(second.poll())
+                        self.assertEqual(self.x_windows(first.pid), [])
+                        self.assertEqual(self.x_windows(second.pid), [])
+                        self.assertFalse(os.path.exists(pidfile))
+                    finally:
+                        self.end_case()
+
     def test_signal_before_reveal_real_process_is_immediate(self):
         for app, mode in (("calendar", "hold"), ("calendar", "before-main"), ("bluetooth", "hold")):
             with self.subTest(app=app, mode=mode):

@@ -999,6 +999,16 @@ def record_panel_focus_close(app_id, now_ms=None):
         return None
 
 
+def is_panel_owner(app_id):
+    path = panel_pidfile()
+    try:
+        with open(path, encoding="utf-8") as fh:
+            line = fh.read().strip()
+    except OSError:
+        return False
+    return line == f"{app_id} {os.getpid()}"
+
+
 def write_panel_pid(app_id):
     path = panel_pidfile()
     with open(path, "w", encoding="utf-8") as fh:
@@ -2533,7 +2543,11 @@ class CornerPanelWindow(Gtk.Window):
         install_window_scroll_guards(self)
         self.connect("focus-out-event", self._on_focus_out)
         self.connect("check-resize", self._on_check_resize)
-        write_panel_pid(app_id)
+        self._cancelled = False
+        if os.environ.get("DEMIARCH_BAR_PANEL_CLAIMED") == "1" and not is_panel_owner(app_id):
+            self._cancelled = True
+        else:
+            write_panel_pid(app_id)
         popup_debug_log(
             "panel", "init",
             path="floating", app_id=app_id, anchor=self.anchor,
@@ -2556,7 +2570,20 @@ class CornerPanelWindow(Gtk.Window):
         # Notifications in the same corner move clear of this panel while it is open (#384).
         track_panel_clearance(self, lambda: self.anchor, offset=self._clearance_offset)
 
+    def _still_owns_panel(self):
+        if getattr(self, "_cancelled", False):
+            return False
+        if os.environ.get("DEMIARCH_BAR_PANEL_CLAIMED") == "1":
+            if not is_panel_owner(self.app_id):
+                self._cancelled = True
+                return False
+        return True
+
     def mark_content_ready(self):
+        if not self._still_owns_panel():
+            self._defer_map = False
+            self._map_deferred = False
+            return
         placer = getattr(self, '_placer', None)
         if placer is not None:
             placer.mark_content_ready()
@@ -2855,6 +2882,8 @@ class CornerPanelWindow(Gtk.Window):
         return False
 
     def show_all(self):
+        if not self._still_owns_panel():
+            return
         if getattr(self, '_defer_map', False) and not self.get_mapped():
             placer = getattr(self, '_placer', None)
             if placer is None or not placer._content_ready:
