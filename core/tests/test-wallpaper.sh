@@ -366,7 +366,7 @@ check "wallpaper.sh set: image runs matugen on the image and starts swaybg" \
 reset_mock
 bash "$wp" set "$lib/enabled/neon-loop.mov"
 check "wallpaper.sh set: .mov video extracts frame for matugen and plays via mpvpaper" \
-  'grep -q "^ffmpeg .*-i $lib/enabled/neon-loop.mov " "$MOCK/log" && grep -q "^matugen image $XDG_CACHE_HOME/demiarch/wallpaper-frame.jpg --source-color-index 0 -t scheme-fruit-salad$" "$MOCK/log" && grep -q "^mpvpaper -p -o no-audio loop ALL $lib/enabled/neon-loop.mov$" "$MOCK/log"'
+  'grep -q "^ffmpeg .*-i $lib/enabled/neon-loop.mov " "$MOCK/log" && grep -q "^matugen image $XDG_CACHE_HOME/demiarch/wallpaper-frame.jpg --source-color-index 0 -t scheme-fruit-salad$" "$MOCK/log" && grep -q "^mpvpaper -p -o no-audio loop quiet ALL $lib/enabled/neon-loop.mov$" "$MOCK/log"'
 
 mkdir -p "$work/bin-nompv"
 for t in hyprctl matugen swaybg ffmpeg notify-send sleep; do
