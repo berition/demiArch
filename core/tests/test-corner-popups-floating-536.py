@@ -685,11 +685,14 @@ class RuntimePlacementTests(unittest.TestCase):
                 os.environ["XDG_RUNTIME_DIR"] = old_rt
 
 
-    def test_placer_connects_wayland_map_signal(self):
+    def test_placer_does_not_place_from_map_or_settle(self):
         src = read("demiarch_gtk.py")
         body = src[src.index("class FloatingPopupPlacer"):src.index("def panel_window_class")]
-        self.assertIn('window.connect("map", self._on_map)', body)
+        self.assertNotIn('window.connect("map", self._on_map)', body)
         self.assertNotIn('"map-event"', body)
+        self.assertNotIn("settle", src.lower())
+        self.assertNotIn("PANEL_SETTLE", src)
+        self.assertEqual(src.count("def monitor_logical_rect("), 1)
 
     def test_single_output_1280x800_network_southeast_clamped(self):
         """Network (630x449) on a single 1280x800 output anchors by bottom-right inside work area."""
@@ -838,49 +841,6 @@ class RuntimePlacementTests(unittest.TestCase):
             else:
                 os.environ["XDG_RUNTIME_DIR"] = old_rt
 
-    def test_initial_placement_polls_past_zero_size_and_forces_first_move(self):
-        """Delayed map or transient size=[0,0] keeps polling and forces the first placement."""
-        dg = self.dg
-        monitors = [{
-            "id": 0, "name": "Virtual-1", "x": 0, "y": 0,
-            "width": 1280, "height": 800, "scale": 1.0, "transform": 0,
-            "reserved": [0, 44, 0, 44], "focused": True, "disabled": False,
-        }]
-        snapshots = [
-            [],
-            [{"address": "0x1", "pid": 77, "class": "org.demiarch.panel.southeast",
-              "mapped": True, "monitor": 0, "at": [832, 216], "size": [0, 0]}],
-            [{"address": "0x1", "pid": 77, "class": "org.demiarch.panel.southeast",
-              "mapped": True, "monitor": 0, "at": [832, 216], "size": [440, 540]}],
-        ]
-        idx = {"n": 0}
-        dispatched = []
-
-        def fake_query(args):
-            if args == ["cursorpos"]:
-                return {"x": 1100, "y": 780}
-            if args == ["clients"]:
-                cur = snapshots[min(idx["n"], len(snapshots) - 1)]
-                idx["n"] += 1
-                return cur
-            if args == ["monitors"]:
-                return monitors
-            if args == ["getoption", "general:border_size"]:
-                return {"int": 3}
-            return None
-
-        placer = dg.FloatingPopupPlacer(
-            None, "southeast", "org.demiarch.panel.southeast",
-            gap=8, hypr_query=fake_query, hypr_dispatch=dispatched.append, pid=77,
-        )
-        self.assertTrue(placer.place_once(poll=True))
-        self.assertTrue(placer._placed_once)
-        self.assertFalse(placer._user_dragged)
-        self.assertEqual(
-            dispatched[-1],
-            "hl.dsp.window.move({ x = 829, y = 205, window = 'address:0x1' })",
-        )
-
     def test_popup_debug_log_env_and_sentinel_file(self):
         """Debug logging writes to $XDG_RUNTIME_DIR/demiarch-popup.log via env or sentinel."""
         import subprocess
@@ -947,72 +907,6 @@ class RuntimePlacementTests(unittest.TestCase):
         self.assertIn("via_sentinel", text2)
         self.assertIn("[bar-click] received_click", text2)
 
-    def _settle_placer(self, client, dispatched):
-        dg = self.dg
-        monitors = [{
-            "id": 0, "name": "Virtual-1", "x": 0, "y": 0,
-            "width": 1280, "height": 800, "scale": 1.0, "transform": 0,
-            "reserved": [0, 44, 0, 44], "focused": True, "disabled": False,
-        }]
-
-        def fake_query(args):
-            if args == ["cursorpos"]:
-                return {"x": 1070, "y": 778}
-            if args == ["clients"]:
-                return [client]
-            if args == ["monitors"]:
-                return monitors
-            if args == ["getoption", "general:border_size"]:
-                return {"int": 3}
-            return None
-
-        def fake_dispatch(expr):
-            dispatched.append(expr)
-            mm = re.search(r"window\.move\(\{\s*x = (-?\d+),\s*y = (-?\d+)", expr)
-            if mm:
-                client["at"] = [int(mm.group(1)), int(mm.group(2))]
-            return True
-
-        return dg.FloatingPopupPlacer(
-            None, "southeast", "org.demiarch.panel.southeast",
-            gap=8, hypr_query=fake_query, hypr_dispatch=fake_dispatch, pid=61,
-        )
-
-    def test_settle_reapplies_after_snap_back_to_first_map_spot(self):
-        client = {
-            "address": "0xs", "pid": 61, "class": "org.demiarch.panel.southeast",
-            "mapped": True, "monitor": 0, "at": [832, 216], "size": [440, 540],
-        }
-        dispatched = []
-        placer = self._settle_placer(client, dispatched)
-        self.assertTrue(placer.place_once())
-        self.assertEqual(client["at"], [829, 205])
-        self.assertEqual(placer._pre_place_pos, (832, 216))
-        # Compositor snaps the window back to its first-map spot.
-        client["at"] = [832, 216]
-        dispatched.clear()
-        self.assertEqual(placer.settle_check(), "reapplied")
-        self.assertEqual(client["at"], [829, 205])
-        self.assertFalse(placer._user_dragged)
-        self.assertEqual(placer.settle_check(), "ok")
-
-    def test_settle_does_not_reapply_after_user_drag(self):
-        client = {
-            "address": "0xs", "pid": 61, "class": "org.demiarch.panel.southeast",
-            "mapped": True, "monitor": 0, "at": [832, 216], "size": [440, 540],
-        }
-        dispatched = []
-        placer = self._settle_placer(client, dispatched)
-        self.assertTrue(placer.place_once())
-        client["at"] = [500, 300]
-        dispatched.clear()
-        self.assertEqual(placer.settle_check(), "dragged")
-        self.assertTrue(placer._user_dragged)
-        self.assertEqual(dispatched, [])
-        client["at"] = [832, 216]
-        self.assertEqual(placer.settle_check(), "skip")
-        self.assertEqual(dispatched, [])
-
     def test_bar_panel_debug_log_records_pid(self):
         import subprocess
         rt = tempfile.mkdtemp(prefix="demiarch-536-pidlog-")
@@ -1028,6 +922,212 @@ class RuntimePlacementTests(unittest.TestCase):
         self.assertIn("[bar-panel.sh] toggle app=sound", text)
         self.assertNotIn("pid=$", text)
         self.assertRegex(text, r"pid=\d+ \[bar-panel\.sh\]")
+
+
+    def _corner_lua(self, anchor, wm_class, cursor=(1100, 780), pid=77):
+        import subprocess
+        from unittest import mock
+        captured = {}
+
+        def fake_run(cmd, **kw):
+            captured["cmd"] = list(cmd)
+            captured["lua"] = cmd[-1]
+
+            class P:
+                returncode = 0
+                stdout = ""
+                stderr = ""
+
+            return P()
+
+        with mock.patch.dict(os.environ, {"HYPRLAND_INSTANCE_SIGNATURE": "test"}), \
+             mock.patch.object(self.dg.subprocess, "run", side_effect=fake_run):
+            self.assertTrue(self.dg.prepare_corner_placement(
+                anchor, wm_class, border=3, cursor=cursor, pid=pid,
+            ))
+        self.assertEqual(captured["cmd"][:2], ["hyprctl", "eval"])
+        return captured["lua"]
+
+    def _run_corner_lua(self, lua, mon, size, pid=77, wm_class="org.demiarch.panel.southeast",
+                        cursor=(1100, 780)):
+        import subprocess
+        reserved = list(mon.get("reserved") or [0, 0, 0, 0])
+        while len(reserved) < 4:
+            reserved.append(0)
+        mon_lua = (
+            "{ x = %s, y = %s, scale = %s, transform = %s, "
+            "size = { width = %s, height = %s }, "
+            "reserved = { left = %s, top = %s, right = %s, bottom = %s } }"
+        ) % (
+            mon.get("x", 0), mon.get("y", 0), mon.get("scale", 1), mon.get("transform", 0),
+            mon["width"], mon["height"],
+            reserved[0], reserved[1], reserved[2], reserved[3],
+        )
+        script = tempfile.NamedTemporaryFile("w", suffix=".lua", delete=False)
+        script.write(lua)
+        script.close()
+        harness = "\n".join([
+            "local handlers = {}",
+            "hl = {}",
+            "function hl.on(name, fn)",
+            "  handlers[name] = fn",
+            "  return { remove = function() handlers[name] = nil end }",
+            "end",
+            "local moves = {}",
+            "hl.dsp = { window = {",
+            "  move = function(t) return { kind = 'move', x = t.x, y = t.y } end,",
+            "  resize = function(t) return { kind = 'resize', x = t.x, y = t.y } end,",
+            "} }",
+            "function hl.dispatch(t) moves[#moves+1] = t end",
+            "function hl.get_cursor_pos() return { x = %s, y = %s } end" % cursor,
+            "local mon = " + mon_lua,
+            "function hl.get_monitors() return { mon } end",
+            "dofile(%s)" % json.dumps(script.name),
+            "local w = {",
+            "  pid = %d, class = %s, initial_class = %s," % (pid, json.dumps(wm_class), json.dumps(wm_class)),
+            "  floating = true, address = '0xabc', monitor = mon,",
+            "  size = { x = %s, y = %s }," % size,
+            "}",
+            "handlers['window.open'](w)",
+            "for _, m in ipairs(moves) do print(m.kind, m.x, m.y) end",
+            "print('handler_left', handlers['window.open'] ~= nil)",
+        ])
+        try:
+            proc = subprocess.run(["lua", "-"], input=harness, capture_output=True, text=True, check=False)
+        finally:
+            os.unlink(script.name)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        return " ".join(proc.stdout.split())
+
+    def _expected(self, anchor, size, mon, calendar_top_gap=4):
+        adjusted = self.dg.monitor_with_bar_reservation(mon)
+        return self.dg.compute_popup_position(
+            anchor, size[0], size[1], adjusted, gap=8, border=3,
+            calendar_top_gap=calendar_top_gap,
+        )
+
+    def test_handler_registers_one_shot_window_open_before_show(self):
+        lua = self._corner_lua("southeast", "org.demiarch.panel.southeast")
+        self.assertIn('hl.on("window.open"', lua)
+        self.assertIn("sub:remove()", lua)
+        self.assertIn("w.pid ~= 77", lua)
+        self.assertIn("org.demiarch.panel.southeast", lua)
+        self.assertIn("hl.dsp.window.move", lua)
+        src = read("demiarch_gtk.py")
+        corner = src[src.index("class CornerPanelWindow"):src.index("def open_settings_window")]
+        self.assertLess(corner.index("FloatingPopupPlacer("), corner.index("def show_all"))
+        placer = src[src.index("class FloatingPopupPlacer"):src.index("def panel_window_class")]
+        self.assertIn("self._register_compositor_placement()", placer)
+        self.assertIn("prepare_corner_placement(", placer)
+        cal = read("calendar-panel.py")
+        self.assertIn("FloatingPopupPlacer(", cal)
+
+    def test_handler_target_single_1280x800_and_other_anchors(self):
+        mon = {
+            "x": 0, "y": 0, "width": 1280, "height": 800, "scale": 1, "transform": 0,
+            "reserved": [0, 44, 0, 44],
+        }
+        lua = self._corner_lua("southeast", "org.demiarch.panel.southeast")
+        out = self._run_corner_lua(lua, mon, (440, 540))
+        self.assertIn("move 829 205", out)
+        self.assertIn("handler_left false", out)
+        out = self._run_corner_lua(lua, mon, (630, 449))
+        self.assertIn("move 639 296", out)
+        cases = [
+            ("southwest", (440, 300)),
+            ("northeast", (440, 300)),
+            ("northwest", (440, 300)),
+            ("south", (440, 200)),
+            ("north", (440, 200)),
+            ("east", (300, 300)),
+            ("west", (300, 300)),
+        ]
+        for anchor, size in cases:
+            lua = self._corner_lua(anchor, "org.demiarch.panel." + anchor)
+            out = self._run_corner_lua(lua, mon, size, wm_class="org.demiarch.panel." + anchor)
+            tx, ty = self._expected(anchor, size, mon)
+            self.assertIn("move %d %d" % (tx, ty), out, anchor)
+            self.assertIn("handler_left false", out)
+
+    def test_handler_target_auto_hide_clears_revealed_bar(self):
+        cfg = os.path.join(os.environ["XDG_CONFIG_HOME"], "demiarch")
+        os.makedirs(cfg, exist_ok=True)
+        path = os.path.join(cfg, "bar.json")
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump({
+                "auto_hide": True, "bar_height": 44,
+                "show_top": True, "show_bottom": True,
+            }, fh)
+        try:
+            lua = self._corner_lua("southeast", "org.demiarch.panel.southeast")
+            self.assertIn("auto_hide = true", lua)
+            mon = {
+                "x": 0, "y": 0, "width": 1280, "height": 800, "scale": 1, "transform": 0,
+                "reserved": [0, 0, 0, 0],
+            }
+            out = self._run_corner_lua(lua, mon, (440, 540))
+            self.assertIn("move 829 205", out)
+            # Without the added bar height the panel would sit at y = 252, over the revealed bar.
+            self.assertNotIn("move 829 252", out)
+        finally:
+            os.remove(path)
+
+    def test_handler_target_rotated_and_scaled_output(self):
+        lua = self._corner_lua("southeast", "org.demiarch.panel.southeast", cursor=(-400, 600))
+        rot90 = {
+            "x": -800, "y": 0, "width": 1280, "height": 800, "scale": 1.0, "transform": 1,
+            "reserved": [0, 44, 0, 44],
+        }
+        out = self._run_corner_lua(lua, rot90, (630, 449), cursor=(-400, 600))
+        tx, ty = self._expected("southeast", (630, 449), rot90)
+        self.assertEqual((tx, ty), (-641, 776))
+        self.assertIn("move %d %d" % (tx, ty), out)
+
+        rot270 = {
+            "x": -640, "y": 0, "width": 1280, "height": 800, "scale": 1.25, "transform": 3,
+            "reserved": [0, 44, 0, 44],
+        }
+        lua = self._corner_lua("southeast", "org.demiarch.panel.southeast", cursor=(-300, 500))
+        out = self._run_corner_lua(lua, rot270, (630, 449), cursor=(-300, 500))
+        tx2, ty2 = self._expected("southeast", (630, 449), rot270)
+        self.assertEqual(tx2, -637)
+        self.assertIn("move %d %d" % (tx2, ty2), out)
+
+    def test_anchored_bluetooth_including_no_adapter_uses_floating_compositor_path(self):
+        bt = read("bluetooth.py")
+        self.assertIn("anchor=anchor, app_id=\"bluetooth\"", bt)
+        self.assertNotIn("LayerShell.init_for_window", bt)
+        self.assertIn("No Bluetooth adapter found", bt)
+        src = read("demiarch_gtk.py")
+        opener = src[src.index("def open_settings_window"):src.index("def add_extra_css")]
+        self.assertIn("return CornerPanelWindow(", opener)
+        corner = src[src.index("class CornerPanelWindow"):src.index("def open_settings_window")]
+        self.assertNotIn("LayerShell.init_for_window", corner)
+        self.assertIn('path="floating"', corner)
+        self.assertIn("FloatingPopupPlacer(", corner)
+        lua = self._corner_lua("southeast", "org.demiarch.panel.southeast")
+        mon = {
+            "x": 0, "y": 0, "width": 1280, "height": 800, "scale": 1, "transform": 0,
+            "reserved": [0, 44, 0, 44],
+        }
+        out = self._run_corner_lua(lua, mon, (440, 107))
+        # Staging's layer-shell panel sat flush at [840, 693]. The floating handler does not.
+        self.assertNotIn("move 840 693", out)
+        tx, ty = self._expected("southeast", (440, 107), mon)
+        self.assertEqual((tx, ty), (829, 638))
+        self.assertIn("move %d %d" % (tx, ty), out)
+
+    def test_no_settle_poll_or_map_placement_left(self):
+        src = read("demiarch_gtk.py")
+        self.assertNotIn("settle", src.lower())
+        self.assertNotIn("PANEL_SETTLE", src)
+        self.assertNotIn("_start_settle_watch", src)
+        body = src[src.index("class FloatingPopupPlacer"):src.index("def panel_window_class")]
+        self.assertNotIn('window.connect("map"', body)
+        self.assertNotIn("_on_map", body)
+        self.assertNotIn("time.sleep", body)
+        self.assertEqual(src.count("def monitor_logical_rect("), 1)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

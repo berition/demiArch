@@ -1098,8 +1098,6 @@ PANEL_CORNER_GAP = 8  # px between a floating corner popup and the monitor edges
 PANEL_DRAG_THRESHOLD = 12  # px drift from last placed spot counts as a user drag
 PANEL_DEFAULT_BORDER = 3
 PANEL_PLACEMENT_GUARD_SEC = 0.35
-PANEL_SETTLE_SEC = 2.0  # re-check window after the first placement (#536)
-PANEL_SETTLE_POLL_SEC = 0.15
 PANEL_FOCUS_OUT_MS = 120
 
 
@@ -1176,35 +1174,6 @@ def monitor_with_bar_reservation(mon):
             reserved[3] = bar_h
     mon["reserved"] = reserved
     return mon
-
-
-def monitor_logical_rect(mon):
-    """Return ((mx, my, mw, mh), (wx, wy, ww, wh)) in global logical coordinates.
-
-    Matches Hyprland 0.57.2 Monitor::m_size ((xfmd / scale).round()) and work area
-    (reserved [left, top, right, bottom] excluded). Handles fractional scale, 90/270
-    rotation (odd transform), and negative multi-monitor offsets.
-    """
-    mx = int(round(float(mon.get("x", 0))))
-    my = int(round(float(mon.get("y", 0))))
-    pw = float(mon.get("width") or 0)
-    ph = float(mon.get("height") or 0)
-    if int(mon.get("transform") or 0) % 2 == 1:
-        pw, ph = ph, pw
-    scale = float(mon.get("scale") or 1.0)
-    if scale <= 0:
-        scale = 1.0
-    mw = max(1, int(round(pw / scale)))
-    mh = max(1, int(round(ph / scale)))
-    reserved = list(mon.get("reserved") or (0, 0, 0, 0))
-    while len(reserved) < 4:
-        reserved.append(0)
-    rl, rt, rr, rb = (max(0, int(round(float(v or 0)))) for v in reserved[:4])
-    wx = mx + rl
-    wy = my + rt
-    ww = max(1, mw - rl - rr)
-    wh = max(1, mh - rt - rb)
-    return (mx, my, mw, mh), (wx, wy, ww, wh)
 
 
 def pick_monitor_for_cursor(monitors, cursor=None):
@@ -1285,6 +1254,183 @@ def find_popup_client(clients, wm_class, pid=None):
     return fallback
 
 
+
+def prepare_corner_placement(anchor, wm_class, gap=PANEL_CORNER_GAP, border=None,
+                             calendar_top_gap=4, cursor=None, pid=None):
+    """Register a one-shot window.open handler that places a corner popup before it is shown.
+
+    Same pattern as prepare_settings_placement (#642): hyprctl eval installs hl.on("window.open"),
+    and the handler sizes nothing unless the popup is larger than the work area, then moves it
+    to the anchored corner of the pointer's monitor. It removes itself after that window.
+    """
+    if not os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"):
+        return False
+    pid = os.getpid() if pid is None else int(pid)
+    anchor = anchor if anchor in ANCHORS or anchor == "calendar" else "southeast"
+    if border is None:
+        border = PANEL_DEFAULT_BORDER
+        opt = hyprctl_json(["getoption", "general:border_size"])
+        if isinstance(opt, dict) and isinstance(opt.get("int"), (int, float)):
+            border = max(0, int(opt["int"]))
+    bar_h, show_top, show_bottom, auto_hide = bar_settings()
+    cx = cy = "nil"
+    if cursor is not None:
+        cx, cy = float(cursor[0]), float(cursor[1])
+    log_path = ""
+    if popup_debug_enabled():
+        try:
+            log_path = os.path.join(secure_runtime_dir(), "demiarch-popup.log")
+        except OSError:
+            log_path = ""
+    lua = """
+local sub
+local anchor = %s
+local gap = %d
+local border = %d
+local cal_gap = %d
+local bar_h = %d
+local show_top = %s
+local show_bottom = %s
+local auto_hide = %s
+local launch_x = %s
+local launch_y = %s
+local log_path = %s
+local placed_x, placed_y, placed_w, placed_h
+local function logical(m)
+  local mw, mh = m.size.width, m.size.height
+  if (m.transform or 0) %% 2 == 1 then mw, mh = mh, mw end
+  local scale = m.scale or 1
+  if scale <= 0 then scale = 1 end
+  mw = math.max(1, math.floor(mw / scale + 0.5))
+  mh = math.max(1, math.floor(mh / scale + 0.5))
+  return mw, mh
+end
+local function pick(fallback)
+  local cx, cy = launch_x, launch_y
+  if cx == nil then
+    local cp = hl.get_cursor_pos()
+    if cp ~= nil then cx, cy = cp.x, cp.y end
+  end
+  if cx == nil then return fallback end
+  local mons = hl.get_monitors()
+  if mons == nil then return fallback end
+  for _, cand in ipairs(mons) do
+    local cw, ch = logical(cand)
+    if cx >= cand.x and cx < cand.x + cw and cy >= cand.y and cy < cand.y + ch then
+      return cand
+    end
+  end
+  return fallback
+end
+local function work(m)
+  local mw, mh = logical(m)
+  local r = m.reserved or {}
+  local left = math.max(0, r.left or 0)
+  local top = math.max(0, r.top or 0)
+  local right = math.max(0, r.right or 0)
+  local bottom = math.max(0, r.bottom or 0)
+  if auto_hide then
+    if show_top and top == 0 then top = bar_h end
+    if show_bottom and bottom == 0 then bottom = bar_h end
+  end
+  local wx = m.x + left
+  local wy = m.y + top
+  local ww = math.max(1, mw - left - right)
+  local wh = math.max(1, mh - top - bottom)
+  return wx, wy, ww, wh
+end
+local function target(m, w, h)
+  local wx, wy, ww, wh = work(m)
+  local tx, ty
+  if anchor == "calendar" then
+    tx = wx + math.floor((ww - w) / 2)
+    ty = wy + math.max(0, cal_gap) + border
+  else
+    local inset = math.max(0, gap) + border
+    if string.find(anchor, "west", 1, true) then
+      tx = wx + inset
+    elseif string.find(anchor, "east", 1, true) then
+      tx = wx + ww - w - inset
+    else
+      tx = wx + math.floor((ww - w) / 2)
+    end
+    if string.find(anchor, "north", 1, true) then
+      ty = wy + inset
+    elseif string.find(anchor, "south", 1, true) then
+      ty = wy + wh - h - inset
+    else
+      ty = wy + math.floor((wh - h) / 2)
+    end
+  end
+  local min_x = wx + border
+  local max_x = wx + ww - w - border
+  if max_x < min_x then tx = min_x else tx = math.max(min_x, math.min(tx, max_x)) end
+  local min_y = wy + border
+  local max_y = wy + wh - h - border
+  if max_y < min_y then ty = min_y else ty = math.max(min_y, math.min(ty, max_y)) end
+  return math.floor(tx), math.floor(ty)
+end
+local function log_target(w, tx, ty, width, height)
+  if log_path == "" then return end
+  local f = io.open(log_path, "a")
+  if f == nil then return end
+  f:write(string.format("pid=%%d [placer] compositor_target anchor=%%s class=%%s at=%%d,%%d size=%%dx%%d\\n",
+    w.pid or 0, anchor, tostring(w.class), tx, ty, width, height))
+  f:close()
+end
+sub = hl.on("window.open", function(w)
+  if w == nil or w.pid ~= %d then return end
+  if w.class ~= %s and w.initial_class ~= %s then return end
+  sub:remove()
+  if w.monitor == nil or not w.floating then return end
+  local m = pick(w.monitor)
+  if m == nil then return end
+  local width = math.max(1, math.floor((w.size and w.size.x or 1) + 0.5))
+  local height = math.max(1, math.floor((w.size and w.size.y or 1) + 0.5))
+  local _, _, ww, wh = work(m)
+  local max_w = math.max(1, ww - 2 * border)
+  local max_h = math.max(1, wh - 2 * border)
+  local sel = "address:" .. w.address
+  if width > max_w or height > max_h then
+    width = math.min(width, max_w)
+    height = math.min(height, max_h)
+    hl.dispatch(hl.dsp.window.resize({ x = width, y = height, window = sel }))
+  end
+  local tx, ty = target(m, width, height)
+  hl.dispatch(hl.dsp.window.move({ x = tx, y = ty, window = sel }))
+  placed_x, placed_y, placed_w, placed_h = tx, ty, width, height
+  log_target(w, tx, ty, width, height)
+end)
+""" % (
+        _lua_string(anchor),
+        int(gap),
+        int(border),
+        int(calendar_top_gap),
+        int(bar_h),
+        "true" if show_top else "false",
+        "true" if show_bottom else "false",
+        "true" if auto_hide else "false",
+        cx,
+        cy,
+        _lua_string(log_path),
+        pid,
+        _lua_string(wm_class),
+        _lua_string(wm_class),
+    )
+    ok = False
+    try:
+        proc = subprocess.run(["hyprctl", "eval", lua], capture_output=True, text=True, timeout=2)
+        ok = proc.returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        ok = False
+    popup_debug_log(
+        "placer", "handler_registered",
+        anchor=anchor, wm_class=wm_class, pid=pid, border=border,
+        gap=gap, auto_hide=auto_hide, bar_height=bar_h, cursor=cursor, ok=ok,
+    )
+    return ok
+
+
 class FloatingPopupPlacer:
     """Keep a floating popup anchored on the cursor's monitor without blocking GTK (#536).
 
@@ -1312,8 +1458,8 @@ class FloatingPopupPlacer:
         self._user_dragged = False
         self._placed_once = False
         self._pre_place_pos = None
-        self._settle_thread = None
-        self._settle_done = False
+        self._compositor_placed = False
+        self._seen_size = None
         self._last_placed_pos = None
         self._last_placed_size = None
         self._target_monitor_name = None
@@ -1334,8 +1480,9 @@ class FloatingPopupPlacer:
             anchor=anchor, wm_class=wm_class,
             hyprland=self._hyprland_available(),
         )
+        # Register before the window is shown so the compositor places it on open.
+        self._register_compositor_placement()
         if window is not None:
-            window.connect("map", self._on_map)
             window.connect("size-allocate", self._on_size_allocate)
             window.connect("destroy", self._on_destroy)
 
@@ -1368,22 +1515,21 @@ class FloatingPopupPlacer:
             self._border_size = PANEL_DEFAULT_BORDER
         return self._border_size
 
-    def _on_map(self, *_):
-        popup_debug_log("placer", "signal", signal="map", wm_class=self.wm_class,
-                        placed_once=self._placed_once)
-        self._last_trigger = "map"
-        self.schedule(initial=True)
-        if self._first_idle_source is None:
-            self._first_idle_source = GLib.idle_add(self._on_first_idle)
 
-    def _on_first_idle(self):
-        self._first_idle_source = None
-        popup_debug_log("placer", "signal", signal="first-idle", wm_class=self.wm_class,
-                        placed_once=self._placed_once)
-        if self._active and not self._placed_once:
-            self._last_trigger = "first-idle"
-            self.schedule(initial=True)
-        return False
+    def _register_compositor_placement(self):
+        """Install the one-shot window.open handler before this popup is shown."""
+        if not self._hyprland_available() and self._hypr_query is hyprctl_json:
+            return
+        cursor = self._launch_cursor
+        if cursor is None and self._hypr_query is not hyprctl_json:
+            pos = self._hypr_query(["cursorpos"])
+            if isinstance(pos, dict) and "x" in pos and "y" in pos:
+                cursor = (pos["x"], pos["y"])
+        border = self._get_border_size()
+        self._compositor_placed = prepare_corner_placement(
+            self.anchor, self.wm_class, gap=self.gap, border=border,
+            calendar_top_gap=self.calendar_top_gap, cursor=cursor, pid=self._pid,
+        )
 
     def _on_size_allocate(self, _widget, alloc):
         if not self._active or self._user_dragged:
@@ -1393,9 +1539,15 @@ class FloatingPopupPlacer:
         size = (int(alloc.width), int(alloc.height))
         if size[0] <= 1 or size[1] <= 1 or size == self._last_alloc:
             return
+        previous = self._last_alloc
         self._last_alloc = size
         popup_debug_log("placer", "signal", signal="size-allocate", wm_class=self.wm_class,
                         alloc=size, placed_once=self._placed_once)
+        # The open handler already placed the first size. Later growth is re-anchored once.
+        if previous is None or previous == size:
+            if self._seen_size is None:
+                self._seen_size = size
+            return
         if self._resize_source is not None:
             GLib.source_remove(self._resize_source)
         self._resize_source = GLib.timeout_add(40, self._on_resize_timeout)
@@ -1413,7 +1565,11 @@ class FloatingPopupPlacer:
             "placer", "signal", signal="set-fitted-size", wm_class=self.wm_class,
             size=size, mapped=mapped, initial=initial, will_schedule=will_schedule,
         )
-        if will_schedule:
+        # A fit requested before the window is mapped is the size the open handler sees.
+        if will_schedule and mapped and not initial:
+            self._last_trigger = "set-fitted-size"
+            self.schedule(initial=False)
+        elif will_schedule and mapped and initial and self._fitted_size != self._seen_size:
             self._last_trigger = "set-fitted-size"
             self.schedule(initial=False)
 
@@ -1428,7 +1584,7 @@ class FloatingPopupPlacer:
 
     def stop(self):
         self._active = False
-        for attr in ("_resize_source", "_first_idle_source"):
+        for attr in ("_resize_source",):
             src = getattr(self, attr, None)
             if src is not None:
                 try:
@@ -1481,7 +1637,7 @@ class FloatingPopupPlacer:
                             fit_pending=self._fit_pending)
             return False
         client = None
-        attempts = 25 if poll else 1
+        attempts = 1
         used_attempt = 0
         for attempt in range(attempts):
             used_attempt = attempt + 1
@@ -1496,8 +1652,6 @@ class FloatingPopupPlacer:
                 if (cw > 1 and ch > 1) or self._last_alloc or attempt + 1 >= attempts:
                     client = cand
                     break
-            if attempt + 1 < attempts:
-                time.sleep(0.04)
         if client is None:
             popup_debug_log("placer", "skip", reason="client_not_found",
                             wm_class=self.wm_class, pid=self._pid,
@@ -1540,6 +1694,19 @@ class FloatingPopupPlacer:
         cx, cy = int(round(float(at[0]))), int(round(float(at[1])))
         csize = client.get("size") or [0, 0]
         w, h = int(round(float(csize[0]))), int(round(float(csize[1])))
+
+        # The compositor placed the popup on open. A later resize re-anchors once, unless
+        # the user has dragged it away from that corner or from a centred resize of it.
+        if (self._last_placed_pos is None and self._seen_size is not None
+                and not self._user_dragged and w > 1 and h > 1):
+            prev_w, prev_h = self._seen_size
+            px, py = compute_popup_position(
+                self.anchor, prev_w, prev_h, target_mon,
+                gap=self.gap, border=border, calendar_top_gap=self.calendar_top_gap,
+            )
+            self._last_placed_pos = (px, py)
+            self._last_placed_size = (prev_w, prev_h)
+            self._placed_once = True
 
         # Always force the computed corner on the first placement per open; only check
         # for user drags after we have successfully placed the window at least once.
@@ -1630,7 +1797,6 @@ class FloatingPopupPlacer:
             self._placed_once = True
             self._last_placed_pos = (cx, cy)
             self._last_placed_size = (w, h)
-            self._start_settle_watch()
             popup_debug_log(
                 "placer", "already_at_target",
                 trigger=self._last_trigger, monitor=target_mon.get("name"),
@@ -1651,7 +1817,6 @@ class FloatingPopupPlacer:
             self._pre_place_pos = (cx, cy)
         self._last_placed_pos = (tx, ty)
         self._last_placed_size = (w, h)
-        self._start_settle_watch()
         if popup_debug_enabled():
             after_at = after_size = None
             after = find_popup_client(
@@ -1672,98 +1837,6 @@ class FloatingPopupPlacer:
                 after_at=after_at, after_size=after_size,
             )
         return True
-
-
-    def _start_settle_watch(self):
-        """For PANEL_SETTLE_SEC after the first placement, re-apply the placed spot if the
-        compositor moved the popup back without a user drag (#536)."""
-        if self._settle_thread is not None or self._settle_done or self.window is None:
-            return
-        if not self._placed_once:
-            return
-        self._settle_thread = threading.Thread(target=self._settle_watch, daemon=True)
-        self._settle_thread.start()
-
-    def _settle_watch(self):
-        deadline = time.monotonic() + PANEL_SETTLE_SEC
-        popup_debug_log("placer", "settle_start", seconds=PANEL_SETTLE_SEC,
-                        placed=self._last_placed_pos, pre_place=self._pre_place_pos)
-        while self._active and not self._user_dragged and time.monotonic() < deadline:
-            time.sleep(PANEL_SETTLE_POLL_SEC)
-            if not self._active or self._user_dragged:
-                break
-            try:
-                self.settle_check()
-            except Exception as exc:  # noqa: BLE001 - best effort
-                popup_debug_log("placer", "settle_exception", error=repr(exc))
-        self._settle_done = True
-        popup_debug_log("placer", "settle_end", active=self._active, dragged=self._user_dragged)
-
-    def settle_check(self):
-        """One settle poll. Returns 'ok', 'reapplied', 'dragged', or 'skip'."""
-        if not self._active or self._user_dragged or not self._placed_once:
-            return "skip"
-        if self._last_placed_pos is None:
-            return "skip"
-        client = find_popup_client(self._hypr_query(["clients"]), self.wm_class, pid=self._pid)
-        if client is None:
-            return "skip"
-        at = client.get("at") or [0, 0]
-        cx, cy = int(round(float(at[0]))), int(round(float(at[1])))
-        csize = client.get("size") or [0, 0]
-        w, h = int(round(float(csize[0]))), int(round(float(csize[1])))
-        lx, ly = self._last_placed_pos
-        expected = [(lx, ly)]
-        if self._last_placed_size is not None and w > 1 and h > 1:
-            lw, lh = self._last_placed_size
-            expected.append((lx - (w - lw) / 2.0, ly - (h - lh) / 2.0))
-        # Sound/Bluetooth snap back only 3px/11px, inside the 12px drag threshold, so a
-        # match with the placed spot must be near-exact before it counts as still placed.
-        if any(abs(cx - ex) <= 1 and abs(cy - ey) <= 1 for ex, ey in expected):
-            return "ok"
-        snap_spots = []
-        if self._pre_place_pos is not None:
-            snap_spots.append(tuple(self._pre_place_pos))
-        snapped = any(abs(cx - sx) <= PANEL_DRAG_THRESHOLD and abs(cy - sy) <= PANEL_DRAG_THRESHOLD
-                      for sx, sy in snap_spots)
-        # Also treat a return to the rules.lua corner (8px from the monitor edge, then
-        # pushed into the work area) as a snap-back, including the pre-growth size.
-        if not snapped:
-            monitors = self._hypr_query(["monitors"])
-            mon = None
-            if isinstance(monitors, list):
-                mon = next((m for m in monitors if isinstance(m, dict)
-                            and m.get("name") == self._target_monitor_name), None)
-            if mon is not None:
-                (mx, my, mw, mh), _ = monitor_logical_rect(mon)
-                for sw, sh in ((w, h), self._last_placed_size or (w, h)):
-                    rx = mx + mw - sw - 8
-                    ry = my + mh - sh - 8
-                    if abs(cx - rx) <= PANEL_DRAG_THRESHOLD and abs(cy - ry) <= PANEL_DRAG_THRESHOLD:
-                        snapped = True
-                        break
-                    # force-onscreen can lift a bottom-anchored popup above the bottom bar
-                    if abs(cx - rx) <= PANEL_DRAG_THRESHOLD and cy < ry and ry - cy <= 48:
-                        snapped = True
-                        break
-        if not snapped and any(abs(cx - ex) <= PANEL_DRAG_THRESHOLD and abs(cy - ey) <= PANEL_DRAG_THRESHOLD
-                               for ex, ey in expected):
-            return "ok"
-        if not snapped:
-            self._user_dragged = True
-            popup_debug_log("placer", "settle_user_dragged", at=(cx, cy), size=(w, h),
-                            placed=self._last_placed_pos)
-            return "dragged"
-        addr = str(client["address"])
-        if callable(self._on_guard):
-            self._on_guard()
-        ok = self._hypr_dispatch(
-            f"hl.dsp.window.move({{ x = {int(lx)}, y = {int(ly)}, window = 'address:{addr}' }})"
-        )
-        popup_debug_log("placer", "settle_reapply", reason="snap_back",
-                        before_at=(cx, cy), before_size=(w, h),
-                        target=(lx, ly), pre_place=self._pre_place_pos, move_ok=ok)
-        return "reapplied"
 
 
 def panel_window_class(anchor):
