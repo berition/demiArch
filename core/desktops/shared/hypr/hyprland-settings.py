@@ -1084,7 +1084,20 @@ def reduced_effects_cli(rest, environ=None):
             )
     return 0
 
-def create_window():
+class _StatusSink:
+    def set_status(self, _text, error=False):
+        pass
+
+
+def create_window(categories=None, keys=None, exclude_keys=(), host=None):
+    """Build the Hyprland settings window, or one page's subset for the Settings window.
+
+    Without arguments this is the standalone "Advanced" window, unchanged. With
+    categories (schema category names) the same class renders only those categories,
+    optionally limited to keys and without exclude_keys, as a plain vertical box
+    with no category list, search or toolbar (#661, part 5). host receives its status
+    messages. Returns (controller, Gtk); the embedded controller's widget is the box.
+    """
     sys.path.insert(0, HERE)
     import demiarch_gtk as dg
 
@@ -1093,6 +1106,10 @@ def create_window():
 
     class HyprlandSettingsWindow:
         def __init__(self):
+            self.embedded = categories is not None
+            self.page_categories = tuple(categories or ())
+            self.only_keys = None if keys is None else set(keys)
+            self.exclude_keys = set(exclude_keys)
             self.overrides = load_overrides()
             self.live_values = query_live_values()
             self.active_category = CATEGORIES[0]
@@ -1102,6 +1119,10 @@ def create_window():
             self.cat_badges = {}
             self.cat_rows = {}
             self.row_widgets = {}
+            self.option_rows = {}
+            if self.embedded:
+                self._build_embedded()
+                return
 
             self.win = dg.SettingsWindow(
                 "Advanced",
@@ -1174,7 +1195,21 @@ def create_window():
             )
             self.win.show_all()
 
+        def _build_embedded(self):
+            self.win = host if host is not None else _StatusSink()
+            self.cat_badges = {}
+            self.cat_rows = {}
+            self.search_entry = None
+            self.mod_toggle = None
+            self.opt_scroll = None
+            self.opt_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+            self.widget = self.opt_box
+            self.loading = False
+            self.render_options()
+
         def update_category_badges(self):
+            if self.embedded:
+                return
             by_cat_total = {}
             by_cat_mod = {}
             for opt in GUI_OPTIONS:
@@ -1189,6 +1224,13 @@ def create_window():
             self.count_label.set_text(f"{len(OPTIONS)} settings · {len(self.overrides)} modified")
 
         def filtered_options(self):
+            if self.embedded:
+                return [
+                    opt for opt in GUI_OPTIONS
+                    if opt["category"] in self.page_categories
+                    and (self.only_keys is None or opt["key"] in self.only_keys)
+                    and opt["key"] not in self.exclude_keys
+                ]
             q = self.search_text.strip().lower()
             out = []
             for opt in GUI_OPTIONS:
@@ -1320,6 +1362,9 @@ def create_window():
             right.pack_start(rst, False, False, 0)
 
             self.row_widgets[key] = (mod_badge, rst)
+            if self.embedded:
+                row.demiarch_hyprland_key = key
+                self.option_rows[key] = row
             row.pack_end(right, False, False, 0)
             return row
 

@@ -466,6 +466,7 @@ class StartupSettings:
 
         # ─────────────────────────────────────────────────────── Startup commands ──
         commands_card = self.card(box)
+        commands_card.demiarch_row_id = "startup-commands"  # Settings window Advanced (#661)
         commands_card.pack_start(Gtk.Label(label="Startup commands", xalign=0), False, False, 0)
         commands_hint = Gtk.Label(label="Custom commands, typed as they should run.", xalign=0)
         dg.style(commands_hint, "demiarch-empty")

@@ -2359,6 +2359,69 @@ class _HeaderRow(Gtk.Box):
         pass
 
 
+class AdvancedSection(Gtk.Expander):
+    """The collapsed Advanced section at the bottom of a combined Settings page (#661, part 5).
+
+    Rare or risky settings and the page's reset button go into ``body``. The section stays
+    collapsed until it is opened, and hidden while ``body`` is empty. Part 6's search calls
+    ``reveal_child(widget)`` to open the section and scroll to a setting inside it.
+    """
+
+    def __init__(self, label="Advanced"):
+        super().__init__(label=label)
+        self.set_expanded(False)
+        self.body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        self.body.set_border_width(8)
+        self.add(self.body)
+        self.body.connect("add", lambda *_: self.sync_visibility())
+        self.body.connect("remove", lambda *_: self.sync_visibility())
+
+    def add_item(self, widget):
+        self.body.pack_start(widget, False, False, 0)
+        self.sync_visibility()
+        return widget
+
+    def is_empty(self):
+        child = self.get_child()
+        if child is None:
+            return True
+        if isinstance(child, Gtk.Container):
+            return not child.get_children()
+        return False
+
+    def sync_visibility(self):
+        if self.is_empty():
+            self.hide()
+        else:
+            self.show()
+            self.get_child().show_all()
+
+    def reveal_child(self, child=None):
+        """Expand the section and scroll child (or the section) into view."""
+        self.sync_visibility()
+        self.set_expanded(True)
+        target = child if child is not None else self
+        scroll = scrolled_ancestor(target)
+        if scroll is None:
+            return False
+
+        def scroll_later():
+            coords = target.translate_coordinates(scroll, 0, 0)
+            if coords is None:
+                return False
+            top = coords[1]
+            height = target.get_allocation().height
+            adj = scroll.get_vadjustment()
+            if top < 0:
+                adj.set_value(adj.get_value() + top)
+            elif top + height > adj.get_page_size():
+                adj.set_value(adj.get_value() + top + height - adj.get_page_size())
+            return False
+
+        GLib.idle_add(scroll_later)
+        return True
+
+
 class EmbeddedSettingsPage(Gtk.Box):
     """Host for an existing settings panel shown as a page of the combined Settings window (#661).
 

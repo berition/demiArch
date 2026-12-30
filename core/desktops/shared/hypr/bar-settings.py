@@ -153,6 +153,7 @@ class BarSettings:
         card = self.card(parent, title)
         for key, label, desc, kind, limits in specs:
             row = Gtk.Box(spacing=10)
+            row.demiarch_row_id = key  # Settings window Advanced list (#661)
             texts = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
             name = Gtk.Label(label=label, xalign=0)
             name.set_line_wrap(True)

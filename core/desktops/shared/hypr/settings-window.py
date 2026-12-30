@@ -224,6 +224,7 @@ class SettingsShell:
         self.dg, self.Gtk, self.GLib = dg, Gtk, GLib
         self.win = dg.SettingsWindow("Settings", 1080, 720)
         self.pages = {}  # page id -> (widget, controller or None)
+        self.layouts = {}  # page id -> PageLayout (Hyprland options and Advanced)
         self.rows = {}
         self.current = None
         self.cleaned = False
@@ -282,6 +283,17 @@ class SettingsShell:
             args = [gi_module(name) for name in signature]
             return host, getattr(module, cls)(dg, *args, host=host)
 
+        if page in ("effects", "system"):
+            # These pages are only Hyprland options, laid out by PageLayout.
+            host = dg.EmbeddedSettingsPage(self.win)
+            host.set_page_title(page_title(page))
+            scroll = Gtk.ScrolledWindow()
+            scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+            body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+            scroll.add(body)
+            host.content.pack_start(scroll, True, True, 0)
+            return host, None
+
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         box.set_border_width(12)
         title = Gtk.Label(label=page_title(page), xalign=0)
@@ -324,6 +336,9 @@ class SettingsShell:
             if hasattr(controller, "show_all"):
                 controller.show_all()
             self.pages[page] = (widget, controller)
+            layout = PageLayout(self, page, widget, controller)
+            layout.build()
+            self.layouts[page] = layout
         self.stack.set_visible_child_name(page)
         self.current = page
         self.record_page(page)
@@ -415,6 +430,433 @@ def print_pages():
     for category, (page, title, ids, _schema) in pages():
         print("\t".join((category, page, title, ",".join(ids))))
 
+
+
+# ─────────────────────────────────────────────── Part 5: Hyprland options and Advanced ──
+
+# Schema options a dedicated panel already edits in the same override store
+# (common-settings.py, cursor-settings.py). The page shows only the panel's control.
+DUPLICATE_HYPRLAND_KEYS = frozenset({
+    # Windows: borders and spacing, animations, wobbly windows
+    "general:border_size", "decoration:rounding", "general:gaps_in", "general:gaps_out",
+    "animations:enabled", "decoration:wobble:enabled",
+    # Keyboard & Mouse: pointer speed, acceleration, touchpad, Num Lock
+    "input:sensitivity", "input:accel_profile", "input:touchpad:scroll_factor",
+    "input:touchpad:natural_scroll", "input:touchpad:tap-to-click", "input:numlock_by_default",
+    # Displays: automatic HDR
+    "render:cm_auto_hdr",
+})
+
+# Cursor rows of the Hyprland window that are not schema options: the demiarch-cursor plugin
+# and the cursor theme, all edited by the Cursor panel.
+DUPLICATE_CURSOR_ROWS = frozenset({
+    "plugin:demiarch_cursor:morph_ms", "plugin:demiarch_cursor:morph_style",
+    "plugin:demiarch_cursor:enabled", "plugin:demiarch_cursor:size",
+    "plugin:demiarch_cursor:pack", "demiarch:cursor:theme", "demiarch:cursor:theme_size",
+})
+
+# Each page's Advanced section, in the order its entries are shown. Entries are Hyprland
+# schema keys or panel row ids (widget.demiarch_row_id). "reset" is the page's own reset
+# button, moved here from the header. Pages missing here have no Advanced section.
+# Part 6's search reads this table.
+ADVANCED = {
+    "bar": ("rounding_power", "outer_border_ring", "reset"),
+    "effects": (
+        # blur render tuning
+        "decoration:blur:passes", "decoration:blur:ignore_opacity",
+        "decoration:blur:new_optimizations", "decoration:blur:xray", "decoration:blur:proportional",
+        # blur physics (the per-variant blur styles)
+        "decoration:blur:glass:refraction", "decoration:blur:glass:size",
+        "decoration:blur:glass:roughness", "decoration:blur:acrylic:refraction",
+        "decoration:blur:acrylic:bulb", "decoration:blur:acrylic:clarity",
+        "decoration:blur:acrylic:aberration", "decoration:blur:acrylic:tint",
+        "decoration:blur:drops:speed", "decoration:blur:heat_shimmer:speed",
+        "decoration:blur:aurora:speed", "decoration:blur:aurora:intensity",
+        "decoration:blur:aurora:color1", "decoration:blur:aurora:color2",
+        "decoration:blur:haze:intensity", "decoration:blur:haze:iridescence",
+        "decoration:blur:ripple:strength", "decoration:blur:ripple:radius",
+        "decoration:blur:ripple:width", "decoration:blur:ripple:duration",
+        "decoration:blur:water:strength", "decoration:blur:water:radius",
+        "decoration:blur:water:speed", "decoration:blur:water:damping",
+        "decoration:blur:water:duration", "decoration:blur:fluid_jar:color",
+        "decoration:blur:fluid_jar:speed", "decoration:blur:fluid_jar:fill_amount",
+        "decoration:blur:fluid_jar:mass", "decoration:blur:fluid_jar:precision",
+        "decoration:blur:fluid_jar:turbulence", "decoration:blur:fluid_jar:distortion",
+        "decoration:motion_blur:samples",
+        # shadow render power
+        "decoration:shadow:render_power",
+        # wobble physics
+        "decoration:wobble:mesh", "decoration:wobble:stiffness", "decoration:wobble:damping",
+        "decoration:wobble:mass", "decoration:wobble:intensity",
+        "decoration:wobble:value_epsilon", "decoration:wobble:velocity_epsilon",
+        "decoration:screen_shader",
+    ),
+    "notifications": ("reset",),
+    "displays": (
+        # render internals
+        "render:direct_scanout", "render:expand_undersized_textures", "render:xp_mode",
+        "render:ctm_animation", "render:cm_enabled", "render:send_content_type",
+        "render:new_render_scheduling", "render:async_commit", "render:non_shader_cm",
+        "render:cm_sdr_eotf", "render:commit_timing_enabled", "render:icc_vcgt_enabled",
+        "render:use_shader_blur_blend", "render:use_fp16", "render:keep_unmodified_copy",
+        "render:non_shader_cm_interop", "render:fp16_sdr_tf", "render:not_shown_fifo_lock",
+        # opengl, experimental, quirks
+        "opengl:nvidia_anti_flicker", "experimental:wp_cm_1_2",
+        "quirks:prefer_hdr", "quirks:skip_non_kms_dmabuf_formats",
+        # XWayland socket and filtering
+        "xwayland:use_nearest_neighbor", "xwayland:create_abstract_socket",
+        # panel rows: bit depth, manual X/Y position
+        "displays-bitdepth", "displays-position",
+    ),
+    "windows": (
+        "general:allow_tearing",
+        # group bar colors
+        "group:col.border_active", "group:col.border_inactive",
+        "group:col.border_locked_active", "group:col.border_locked_inactive",
+        "group:groupbar:text_color", "group:groupbar:text_color_inactive",
+        "group:groupbar:text_color_locked_active", "group:groupbar:text_color_locked_inactive",
+        "group:groupbar:col.active", "group:groupbar:col.inactive",
+        "group:groupbar:col.locked_active", "group:groupbar:col.locked_inactive",
+        # fine focus and snapping details
+        "general:no_focus_fallback", "general:snap:window_gap", "general:snap:monitor_gap",
+        "general:snap:border_overlap", "general:snap:respect_gaps",
+        "reset",
+    ),
+    "keyboard": (
+        "input:kb_rules", "input:kb_file",
+        "input:touchdevice:transform", "input:touchdevice:output", "input:touchdevice:enabled",
+        "input:tablet:transform", "input:tablet:output", "input:tablet:region_position",
+        "input:tablet:absolute_region_position", "input:tablet:region_size",
+        "input:tablet:relative_input", "input:tablet:left_handed",
+        "input:tablet:active_area_size", "input:tablet:active_area_position",
+        "input:tablettool:eraser_button_mode", "input:tablettool:eraser_button_override",
+        "input:tablettool:pressure_range_min", "input:tablettool:pressure_range_max",
+        "input:virtualkeyboard:share_states", "input:virtualkeyboard:release_pressed_on_close",
+        "input-capture:capture_modifiers", "input-capture:enforce_barriers",
+        "reset",
+    ),
+    "shortcuts": (
+        "binds:disable_keybind_grabbing",
+        "binds:workspace_back_and_forth", "binds:hide_special_on_workspace_change",
+        "binds:allow_workspace_cycles", "binds:workspace_center_on",
+        "binds:focus_preferred_method", "binds:movefocus_cycles_fullscreen",
+        "binds:movefocus_cycles_groupfirst",
+    ),
+    "cursor": (
+        "cursor:invisible",
+        "cursor:no_hardware_cursors", "cursor:use_cpu_buffer",
+        "cursor:no_warps", "cursor:persistent_warps", "cursor:warp_on_change_workspace",
+        "cursor:warp_on_monitor_change", "cursor:warp_on_toggle_special",
+        "cursor:warp_back_after_non_mouse_input",
+        "cursor:zoom_factor", "cursor:zoom_rigid", "cursor:zoom_disable_aa",
+        "cursor:zoom_detached_camera",
+    ),
+    "network": ("network-profile-edit",),
+    "apps": ("apps-sync", "apps-assistant-uninstall"),
+    "startup": ("startup-commands", "reset"),
+    "screensaver": ("reset",),
+    "login": (
+        "animation_frame_delay", "animation_timeout_sec", "clock", "error_bg", "error_fg",
+        "reset",
+    ),
+    "updates": ("updates-channel", "ecosystem:enforce_permissions"),
+    "system": (
+        # debug and layers
+        "layers:allow_new_top_layers_over_existing_fullscreen",
+        "layers:layers_hog_keyboard_focus",
+        "debug:overlay",
+        "debug:damage_blink",
+        "debug:gl_debugging",
+        "debug:disable_logs",
+        "debug:disable_time",
+        "debug:damage_tracking",
+        "debug:enable_stdout_logs",
+        "debug:manual_crash",
+        "debug:suppress_errors",
+        "debug:disable_scale_checks",
+        "debug:error_limit",
+        "debug:error_position",
+        "debug:colored_stdout_logs",
+        "debug:log_damage",
+        "debug:pass",
+        "debug:full_cm_proto",
+        "debug:ds_handle_same_buffer",
+        "debug:ds_handle_same_buffer_fifo",
+        "debug:render_solitary_wo_damage",
+        "debug:vfr",
+        "debug:invalidate_buffers",
+        "debug:invalidate_fp16",
+        "misc:disable_autoreload",
+        "misc:allow_session_lock_restore", "misc:session_lock_xray", "misc:session_lock_blur",
+        "misc:disable_watchdog_warning", "misc:lockdead_screen_delay",
+    ),
+    # Date & Time builds its own Advanced section with the custom formats.
+    "datetime": ("custom_date", "custom_time", "reset"),
+}
+
+NO_ADVANCED_PAGES = ("wallpaper", "sound", "bluetooth")
+
+# Panel row ids that Advanced entries may name.
+PANEL_ROW_IDS = frozenset({
+    "rounding_power", "outer_border_ring", "displays-bitdepth", "displays-position",
+    "network-profile-edit", "apps-sync", "apps-assistant-uninstall", "startup-commands",
+    "animation_frame_delay", "animation_timeout_sec", "clock", "error_bg", "error_fg",
+    "custom_date", "custom_time", "reset", "updates-channel",
+})
+
+
+def schema_categories(page):
+    for _category, (pid, _title, _ids, schema) in pages():
+        if pid == page:
+            return tuple(schema)
+    return ()
+
+
+def page_hyprland_keys(page, schema_options):
+    """(visible keys, advanced keys) of a page's Hyprland options, each in schema order."""
+    cats = schema_categories(page)
+    advanced = set(ADVANCED.get(page, ()))
+    visible, hidden = [], []
+    for opt in schema_options:
+        if opt["category"] not in cats or opt["key"] in DUPLICATE_HYPRLAND_KEYS:
+            continue
+        (hidden if opt["key"] in advanced else visible).append(opt["key"])
+    return visible, hidden
+
+
+def _walk(widget, Gtk):
+    yield widget
+    if isinstance(widget, Gtk.Container):
+        for child in widget.get_children():
+            yield from _walk(child, Gtk)
+
+
+def _detach(widget):
+    parent = widget.get_parent()
+    if parent is not None:
+        parent.remove(widget)
+    return widget
+
+
+class PageLayout:
+    """Adds a page's Hyprland options and its Advanced section (#661, part 5).
+
+    Order on the page: the dedicated panel, the related Hyprland options in schema order,
+    then one collapsed Advanced section. Panel rows and the page reset button named in
+    ADVANCED move into that section. Panels that rebuild their content (Apps, Network)
+    get the move applied again after each rebuild.
+    """
+
+    def __init__(self, shell, page, widget, controller):
+        self.shell = shell
+        self.dg, self.Gtk = shell.dg, shell.Gtk
+        self.page = page
+        self.widget = widget
+        self.controller = controller
+        self.host = widget if isinstance(widget, self.dg.EmbeddedSettingsPage) else None
+        self.hypr = []
+        self.advanced = None
+        self.advanced_rows = {}
+        self.entries = tuple(ADVANCED.get(page, ()))
+
+    def build(self):
+        Gtk, dg = self.Gtk, self.dg
+        if self.page == "datetime":
+            self._datetime()
+            return
+        target = self._content_box()
+        cats = schema_categories(self.page)
+        if cats:
+            store = load_module("hyprland-settings.py")
+            visible, hidden = page_hyprland_keys(self.page, store.OPTIONS)
+            skip = set(DUPLICATE_HYPRLAND_KEYS) | set(DUPLICATE_CURSOR_ROWS)
+            if visible:
+                ctl, _gtk = store.create_window(
+                    categories=cats, keys=visible, exclude_keys=skip, host=self.host)
+                target.pack_start(ctl.widget, False, False, 0)
+                self.hypr.append(ctl)
+            self.advanced_keys = hidden
+        else:
+            self.advanced_keys = []
+        if self.page in ADVANCED:
+            self.advanced = dg.AdvancedSection()
+            target.pack_start(self.advanced, False, False, 0)
+            if self.advanced_keys:
+                ctl, _gtk = store.create_window(
+                    categories=cats, keys=self.advanced_keys, host=self.host)
+                self.advanced.add_item(ctl.widget)
+                self.hypr.append(ctl)
+                self.advanced_rows.update(ctl.option_rows)
+            self.apply_panel_moves()
+            self._watch_rebuilds()
+            self.advanced.sync_visibility()
+        target.show_all()
+        if self.advanced is not None:
+            self.advanced.sync_visibility()
+
+    def _datetime(self):
+        ctl = self.controller
+        self.advanced = getattr(ctl, "advanced", None)
+        if self.advanced is None:
+            return
+        self._move_reset(self.advanced.get_child())
+        self.advanced.sync_visibility()
+
+    def _content_box(self):
+        """The vertical box that holds the panel's cards, so the additions scroll with it."""
+        Gtk = self.Gtk
+        root = self.host.content if self.host is not None else self.widget
+        for scroll in _walk(root, Gtk):
+            if isinstance(scroll, Gtk.ScrolledWindow):
+                child = scroll.get_child()
+                if isinstance(child, Gtk.Viewport):
+                    child = child.get_child()
+                if isinstance(child, Gtk.Box) and child.get_orientation() == Gtk.Orientation.VERTICAL:
+                    return child
+        return root
+
+    def _header_buttons(self):
+        if self.host is None:
+            return []
+        return [w for w in _walk(self.host.header, self.Gtk) if isinstance(w, self.Gtk.Button)]
+
+    def _move_reset(self, box):
+        if box is None:
+            return
+        for button in self._header_buttons():
+            label = button.get_label() or ""
+            if label.startswith("Reset") and button.get_parent() is not box:
+                _detach(button)
+                button.demiarch_row_id = "reset"
+                box.pack_start(button, False, False, 0)
+                self.advanced_rows["reset"] = button
+
+    def apply_panel_moves(self):
+        if self.advanced is None:
+            return
+        Gtk = self.Gtk
+        wanted = [e for e in self.entries if e != "reset" and e in PANEL_ROW_IDS]
+        if wanted:
+            found = {}
+            for w in _walk(self.widget, Gtk):
+                rid = getattr(w, "demiarch_row_id", None)
+                if rid in wanted and not self._inside_advanced(w):
+                    found.setdefault(rid, []).append(w)
+            for rid in wanted:
+                for w in found.get(rid, []):
+                    self._move_panel_widget(rid, w)
+        self._move_reset(self.advanced.body)
+        self.advanced.sync_visibility()
+
+    def _inside_advanced(self, widget):
+        parent = widget.get_parent()
+        while parent is not None:
+            if parent is self.advanced:
+                return True
+            parent = parent.get_parent()
+        return False
+
+    def _holder(self, rid):
+        holder = self.advanced_rows.get(rid)
+        if holder is None or not isinstance(holder, self.Gtk.Box) \
+                or getattr(holder, "demiarch_holder", None) != rid:
+            holder = self.Gtk.Box(orientation=self.Gtk.Orientation.VERTICAL, spacing=6)
+            holder.demiarch_holder = rid
+            holder.demiarch_row_id = rid
+            self.advanced.add_item(holder)
+            self.advanced_rows[rid] = holder
+        return holder
+
+    def _move_panel_widget(self, rid, widget):
+        Gtk = self.Gtk
+        if isinstance(widget, Gtk.Button) or rid in ("startup-commands", "updates-channel"):
+            # Buttons that belong to a rebuilt card move into a holder with their own label.
+            holder = self._holder(rid)
+            if isinstance(widget, Gtk.Button):
+                line = Gtk.Box(spacing=8)
+                text = {"apps-sync": "Sync an app's config with the bundled one",
+                        "apps-assistant-uninstall": "Uninstall the local AI assistant",
+                        "network-profile-edit": "Edit a saved network profile"}.get(rid, rid)
+                line.pack_start(Gtk.Label(label=text, xalign=0), True, True, 0)
+                _detach(widget)
+                widget.set_no_show_all(False)
+                line.pack_end(widget, False, False, 0)
+                holder.pack_start(line, False, False, 0)
+                line.show_all()
+            else:
+                _detach(widget)
+                holder.pack_start(widget, False, False, 0)
+                widget.show_all()
+            return
+        parent = widget.get_parent()
+        if isinstance(parent, Gtk.Grid):
+            # Displays grid: the control and its label share a row id.
+            holder = self._holder(rid)
+            line = None
+            for child in holder.get_children():
+                if getattr(child, "demiarch_grid_line", False) and len(child.get_children()) < 2:
+                    line = child
+            if line is None:
+                line = Gtk.Box(spacing=8)
+                line.demiarch_grid_line = True
+                holder.pack_start(line, False, False, 0)
+            _detach(widget)
+            if isinstance(widget, Gtk.Label):
+                line.pack_start(widget, True, True, 0)
+            else:
+                line.pack_end(widget, False, False, 0)
+            line.show_all()
+            return
+        _detach(widget)
+        self.advanced.add_item(widget)
+        widget.show_all()
+
+    def _watch_rebuilds(self):
+        ctl = self.controller
+        if ctl is None:
+            return
+        for name in ("reload", "render"):
+            original = getattr(ctl, name, None)
+            if original is None or not callable(original):
+                continue
+            if self.page not in ("apps", "network"):
+                continue
+            if self.page == "network" and name != "render":
+                continue
+            if self.page == "apps" and name != "reload":
+                continue
+
+            def wrapped(*args, _original=original, **kwargs):
+                result = _original(*args, **kwargs)
+                self._clear_button_holders()
+                self._reattach()
+                self.apply_panel_moves()
+                return result
+
+            setattr(ctl, name, wrapped)
+
+    def _clear_button_holders(self):
+        for rid in ("apps-sync", "apps-assistant-uninstall", "network-profile-edit"):
+            holder = self.advanced_rows.get(rid)
+            if holder is not None and getattr(holder, "demiarch_holder", None) == rid:
+                for child in holder.get_children():
+                    holder.remove(child)
+
+    def _reattach(self):
+        """Put the Advanced section back when a panel rebuilt and dropped it (Network)."""
+        target = self._content_box()
+        if self.advanced is not None and self.advanced.get_parent() is None:
+            target.pack_start(self.advanced, False, False, 0)
+            self.advanced.show()
+
+    def reveal(self, entry):
+        """Open Advanced and scroll to one of its entries (for part 6's search)."""
+        if self.advanced is None:
+            return False
+        child = self.advanced_rows.get(entry)
+        if entry in ("custom_date", "custom_time") and child is None:
+            child = getattr(self.controller, "custom", {}).get(entry)
+        return self.advanced.reveal_child(child)
 
 def main(argv):
     args = argv[1:]

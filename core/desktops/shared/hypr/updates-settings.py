@@ -219,6 +219,7 @@ class UpdatesPage:
         self.packages_label = self._row(rows, "System packages")
 
         card, rows = self._card(body, "Release channel")
+        card.demiarch_row_id = "updates-channel"  # Settings window Advanced (#661)
         self.channel_label = self._row(rows, "Channel")
         self.channel_desc = Gtk.Label(label="", xalign=0)
         self.channel_desc.set_line_wrap(True)

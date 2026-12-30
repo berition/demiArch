@@ -206,9 +206,8 @@ whost, wctl = shell.pages["wallpaper"]
 assert isinstance(whost, dg.EmbeddedSettingsPage) and wctl.win is whost
 assert isinstance(wctl.search, Gtk.SearchEntry), "wallpaper keeps its local search"
 shell.show_page("effects")
-placeholder = shell.pages["effects"][0]
-buttons = [w.get_label() for w in walk(placeholder, []) if isinstance(w, Gtk.Button)]
-assert buttons == ["Open Advanced"], buttons
+effects_host = shell.pages["effects"][0]
+assert isinstance(effects_host, dg.EmbeddedSettingsPage), "Effects shows its Hyprland options"
 
 # Pilots embed through the adapter, and pages are cached.
 shell.show_page("notifications")
@@ -601,6 +600,221 @@ pump()
 print("part4 ok")
 '''
 
+
+PART5_CHILD = r'''
+import importlib.machinery, importlib.util, os, sys, time, json
+HYPR = sys.argv[1]
+sys.path.insert(0, HYPR)
+import gi
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gtk, GLib
+import demiarch_gtk as dg
+
+def load(name, filename):
+    loader = importlib.machinery.SourceFileLoader(name, os.path.join(HYPR, filename))
+    spec = importlib.util.spec_from_loader(name, loader)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    loader.exec_module(mod)
+    return mod
+
+def pump(seconds=0.4):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        while Gtk.events_pending():
+            Gtk.main_iteration_do(False)
+        time.sleep(0.01)
+
+def walk(widget):
+    yield widget
+    if isinstance(widget, Gtk.Container):
+        for child in widget.get_children():
+            yield from walk(child)
+
+def inside(widget, ancestor):
+    parent = widget.get_parent()
+    while parent is not None:
+        if parent is ancestor:
+            return True
+        parent = parent.get_parent()
+    return False
+
+dg.init()
+sw = load("settings_window_661_p5", "settings-window.py")
+store = load("hyprland_store_661_p5", "hyprland-settings.py")
+shell = sw.SettingsShell(dg, Gtk, GLib)
+shell.win.show_all()
+pump()
+
+schema_index = {opt["key"]: i for i, opt in enumerate(store.OPTIONS)}
+
+
+def display_order(keys):
+    """The order hyprland-settings.py renders rows: grouped by category and subsection,
+    groups and rows in schema order."""
+    wanted = set(keys)
+    groups, order = {}, []
+    for opt in store.OPTIONS:
+        if opt["key"] not in wanted:
+            continue
+        sec = (opt["category"], opt.get("subsection") or "")
+        if sec not in groups:
+            groups[sec] = []
+            order.append(sec)
+        groups[sec].append(opt["key"])
+    return [k for sec in order for k in groups[sec]]
+toplevels = lambda: [w for w in Gtk.Window.list_toplevels() if w.get_visible()]
+
+for _category, (page, _title, _ids, _schema) in sw.pages():
+    shell.show_page(page)
+    pump(0.6)
+    widget = shell.pages[page][0]
+    layout = shell.layouts[page]
+    rows = [w for w in walk(widget) if getattr(w, "demiarch_hyprland_key", None)]
+    keys = [w.demiarch_hyprland_key for w in rows]
+    visible, hidden = sw.page_hyprland_keys(page, store.OPTIONS)
+    schema_keys = [k for k in keys if k in schema_index]
+    assert sorted(schema_keys) == sorted(visible + hidden), (page, sorted(schema_keys), sorted(visible + hidden))
+    assert not (set(keys) & sw.DUPLICATE_HYPRLAND_KEYS), (page, keys)
+    assert not (set(keys) & sw.DUPLICATE_CURSOR_ROWS), (page, keys)
+    adv = layout.advanced
+    if page in sw.NO_ADVANCED_PAGES:
+        assert adv is None, page
+        assert not any(isinstance(w, dg.AdvancedSection) for w in walk(widget)), page
+        continue
+    assert isinstance(adv, dg.AdvancedSection), page
+    assert not adv.get_expanded(), (page, "Advanced starts collapsed")
+    outside = [w.demiarch_hyprland_key for w in rows if not inside(w, adv)]
+    in_adv = [w.demiarch_hyprland_key for w in rows if inside(w, adv)]
+    assert [k for k in outside if k in schema_index] == display_order(visible), (page, outside, visible)
+    assert [k for k in in_adv if k in schema_index] == display_order(hidden), (page, in_adv, hidden)
+    # The dedicated panel comes first, then the Hyprland options, then Advanced.
+    box = layout._content_box()
+    children = box.get_children()
+    if adv in children:
+        assert children[-1] is adv, (page, "Advanced is not last")
+        for ctl in layout.hypr:
+            if ctl.widget in children and not inside(ctl.widget, adv):
+                first_hypr = children.index(ctl.widget)
+                assert all(c is adv or c in [h.widget for h in layout.hypr]
+                           for c in children[first_hypr:]), (page, "panel content after Hyprland options")
+    entries = [getattr(w, "demiarch_row_id", None) for w in walk(adv)]
+    if page in ("notifications", "screensaver", "bar", "windows", "keyboard", "startup", "login", "datetime"):
+        assert "reset" in entries, (page, "reset button not in Advanced", entries)
+        if layout.host is not None:
+            labels = [b.get_label() or "" for b in layout._header_buttons()]
+            assert not any(l.startswith("Reset") for l in labels), (page, labels)
+    if page == "cursor":
+        assert "cursor:invisible" in in_adv and "cursor:invisible" not in outside
+    if page == "bar":
+        assert "rounding_power" in entries and "outer_border_ring" in entries, entries
+    if page == "displays":
+        assert "displays-bitdepth" in entries and "displays-position" in entries, entries
+    widgets = list(walk(widget))
+    # Only a panel's own local filter (Wallpaper, the Startup app picker) may be a search field.
+    assert not any(isinstance(w, Gtk.SearchEntry) for w in widgets
+                   if page not in ("wallpaper", "startup")), page
+    texts = [w.get_label() for w in widgets if isinstance(w, Gtk.Button)]
+    assert not any(t and "sort" in t.lower() for t in texts), (page, texts)
+    assert not any(isinstance(w, Gtk.ListBox) and w is not shell.sidebar and
+                   getattr(w, "category", None) for w in widgets), page
+
+assert len(toplevels()) == 1, toplevels()
+
+# reveal_child opens Advanced and is safe for part 6's search.
+shell.show_page("cursor")
+pump()
+lay = shell.layouts["cursor"]
+assert lay.reveal("cursor:invisible")
+pump()
+assert lay.advanced.get_expanded()
+lay.advanced.set_expanded(False)
+
+# The standalone Hyprland settings window keeps its category list, search and reset buttons.
+ctl, _gtk = store.create_window()
+ctl.win.show_all()
+pump()
+standalone = list(walk(ctl.win))
+assert len(ctl.cat_rows) == len(store.CATEGORIES), len(ctl.cat_rows)
+assert isinstance(ctl.search_entry, Gtk.SearchEntry)
+labels = [w.get_label() for w in standalone if isinstance(w, Gtk.Button)]
+assert "Reset Category" in labels and "Reset All" in labels, labels
+assert not getattr(ctl, "embedded", False)
+assert len(toplevels()) == 2, toplevels()
+ctl.win.destroy()
+pump()
+shell.win.destroy()
+pump()
+print("part5 ok")
+'''
+
+class Part5DistributionTests(unittest.TestCase):
+    """Part 5 of 7 for #661: every Hyprland schema option lands on exactly one page, or is
+    hidden as a duplicate of a panel control, and every Advanced entry names a real key or row."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.mod = load("settings_window_661_dist", "settings-window.py")
+        with open(os.path.join(HYPR, "hyprland-settings-schema.json"), encoding="utf-8") as fh:
+            cls.schema = json.load(fh)
+        cls.store = load("hyprland_store_661_dist", "hyprland-settings.py")
+
+    def test_every_schema_option_lands_on_exactly_one_page(self):
+        options = self.schema["options"]
+        self.assertEqual(len(options), 405)
+        category_page = {}
+        for _c, (page, _t, _i, cats) in self.mod.pages():
+            for cat in cats:
+                self.assertNotIn(cat, category_page)
+                category_page[cat] = page
+        placed = {}
+        for opt in options:
+            self.assertIn(opt["category"], category_page, opt["key"])
+            placed.setdefault(opt["key"], []).append(category_page[opt["category"]])
+        self.assertTrue(all(len(v) == 1 for v in placed.values()))
+        shown = {}
+        for _c, (page, _t, _i, _cats) in self.mod.pages():
+            visible, hidden = self.mod.page_hyprland_keys(page, options)
+            for key in visible + hidden:
+                shown.setdefault(key, []).append(page)
+        duplicates = set(self.mod.DUPLICATE_HYPRLAND_KEYS)
+        self.assertEqual(duplicates, {
+            "general:border_size", "decoration:rounding", "general:gaps_in", "general:gaps_out",
+            "animations:enabled", "decoration:wobble:enabled",
+            "input:sensitivity", "input:accel_profile", "input:touchpad:scroll_factor",
+            "input:touchpad:natural_scroll", "input:touchpad:tap-to-click",
+            "input:numlock_by_default", "render:cm_auto_hdr"})
+        keys = {opt["key"] for opt in options}
+        self.assertTrue(duplicates <= keys)
+        self.assertEqual(set(shown), keys - duplicates)
+        self.assertTrue(all(len(v) == 1 for v in shown.values()))
+        for key in duplicates:
+            self.assertNotIn(key, shown)
+
+    def test_duplicates_are_edited_by_a_panel(self):
+        with open(os.path.join(HYPR, "common-settings.py"), encoding="utf-8") as fh:
+            common = fh.read()
+        for key in self.mod.DUPLICATE_HYPRLAND_KEYS:
+            self.assertIn('"' + key + '"', common, key)
+
+    def test_advanced_entries_refer_to_real_keys_or_rows(self):
+        keys = {opt["key"] for opt in self.schema["options"]}
+        pages = {p for _c, (p, _t, _i, _s) in self.mod.pages()}
+        self.assertEqual(set(self.mod.ADVANCED) | set(self.mod.NO_ADVANCED_PAGES), pages)
+        self.assertFalse(set(self.mod.ADVANCED) & set(self.mod.NO_ADVANCED_PAGES))
+        category_page = {cat: page for _c, (page, _t, _i, cats) in self.mod.pages() for cat in cats}
+        by_key = {opt["key"]: opt["category"] for opt in self.schema["options"]}
+        for page, entries in self.mod.ADVANCED.items():
+            self.assertEqual(len(entries), len(set(entries)), page)
+            for entry in entries:
+                if entry in keys:
+                    self.assertEqual(category_page[by_key[entry]], page, (page, entry))
+                    self.assertNotIn(entry, self.mod.DUPLICATE_HYPRLAND_KEYS, entry)
+                else:
+                    self.assertIn(entry, self.mod.PANEL_ROW_IDS, (page, entry))
+        self.assertIn("cursor:invisible", self.mod.ADVANCED["cursor"])
+
+
 class SettingsWindowGuiTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="demiarch-661-gui-")
@@ -704,6 +918,19 @@ class SettingsWindowGuiTests(unittest.TestCase):
                              capture_output=True, text=True, timeout=120)
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         self.assertIn("gui ok", res.stdout)
+
+    def test_part5_hyprland_options_and_advanced(self):
+        if not shutil.which("xvfb-run"):
+            self.skipTest("xvfb-run not available")
+        self.add_part3_mocks()
+        self.add_part4_mocks()
+        helper = os.path.join(self.tmp, "part5_check.py")
+        with open(helper, "w", encoding="utf-8") as fh:
+            fh.write(PART5_CHILD)
+        res = subprocess.run(self.xvfb(sys.executable, helper, HYPR), env=self.env,
+                             capture_output=True, text=True, timeout=240)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn("part5 ok", res.stdout)
 
     def test_standalone_pilots_open_their_own_window(self):
         if not shutil.which("xvfb-run"):
