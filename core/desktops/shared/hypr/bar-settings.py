@@ -229,7 +229,11 @@ class BarSettings:
             accessible = control.get_accessible()
             if accessible:
                 accessible.set_name(label)
-            row.pack_end(control, False, False, 0)
+            if kind == "choice":
+                # Wide dropdowns go below the text so both use the full row width.
+                texts.pack_start(control, False, False, 0)
+            else:
+                row.pack_end(control, False, False, 0)
             card.pack_start(row, False, False, 0)
             self.controls[key] = control
 
