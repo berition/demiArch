@@ -5,6 +5,7 @@ import copy
 import importlib.util
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -17,6 +18,15 @@ TESTS = Path(__file__).resolve().parent
 spec = importlib.util.spec_from_file_location("advanced_disks", TESTS / "test-advanced-disks-562.py")
 planner = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(planner)
+
+
+def change_existing(cfg, change):
+    _, dev, field = change
+    node = next(n for n in planner.walk(cfg["lsblk"]["blockdevices"]) if n["path"] == dev)
+    value = "ChangedLabel" if field == "label" else str(uuid.UUID(int=0xffff))
+    node[field] = value
+    cfg["blkid"][dev]["LABEL" if field == "label" else "UUID"] = value
+    cfg.pop("existing_change")
 
 
 def mock_main():
@@ -38,6 +48,10 @@ def mock_main():
 
     def find(path):
         return next(n for n in planner.walk(cfg["lsblk"]["blockdevices"]) if n["path"] == path)
+
+    change = cfg.get("existing_change")
+    if name == "lsblk" and change and change[0] == "before" and cfg.get("lsblk_calls", 0) == 1:
+        change_existing(cfg, change)
 
     if name == "lsblk":
         cfg["lsblk_calls"] = cfg.get("lsblk_calls", 0) + 1
@@ -116,6 +130,8 @@ def mock_main():
             table["partitions"][-1]["start"] += 2048
         if cfg.get("corrupt_old"):
             table["partitions"][0]["uuid"] = str(uuid.UUID(int=999))
+        if change and change[0] == "after":
+            change_existing(cfg, change)
         if cfg.get("extra"):
             extra = copy.deepcopy(table["partitions"][-1])
             extra["node"] = diskpath + "9"
@@ -127,7 +143,14 @@ def mock_main():
     failure = cfg.get("fail")
     if failure == name or (failure and failure == name + ":" + (args[-1] if args else "")):
         sys.exit(1)
-    if name in ("wipefs", "mkfs.fat", "mkfs.btrfs", "mount", "umount", "btrfs", "udevadm"):
+    if name in ("wipefs", "mkfs.fat", "mkfs.btrfs", "mkswap", "swapon", "mount", "umount", "btrfs", "udevadm"):
+        if name in ("mkfs.fat", "mkfs.btrfs", "mkswap"):
+            fs = {"mkfs.fat": "vfat", "mkfs.btrfs": "btrfs", "mkswap": "swap"}[name]
+            flag = "-n" if name == "mkfs.fat" else "-L"
+            dev = args[-1]
+            digest = uuid.uuid5(uuid.NAMESPACE_URL, "formatted:" + dev)
+            cfg["blkid"][dev] = {"TYPE": fs, "UUID": str(digest), "LABEL": args[args.index(flag) + 1]}
+            save()
         return
     sys.exit(99)
 
@@ -360,10 +383,6 @@ class AdvancedExecutorTests(unittest.TestCase):
 
     def test_unsupported_layouts_are_refused_during_planning(self):
         cases = [
-            ("multi", "/ /dev/sda 25GiB\n/home /dev/sda 2GiB\n",
-             "installing a separate /home partition is not available yet"),
-            ("multi", "/ /dev/sda 25GiB\nswap /dev/sda 2GiB\n",
-             "installing a separate swap partition is not available yet"),
             ("blank", "/ /dev/sda rest\n",
              "/dev/sda has no partition table; Advanced mode cannot install onto a blank disk yet"),
         ]
@@ -377,13 +396,25 @@ class AdvancedExecutorTests(unittest.TestCase):
                 self.assertIn("This plan cannot be installed by the current version:", r.stdout)
                 self.assertIn(message, r.stdout)
                 self.assertEqual(self.writes, [])
+
+    def test_new_home_and_swap_in_free_space(self):
+        plan = "/ /dev/sda 25GiB\n/home /dev/sda 2GiB\nswap /dev/sda 2GiB\n"
+        r = self.run_exec(plan=plan)
+        self.assertEqual(r.returncode, 0, self.out)
+        home_mount = ["mount", "--mkdir", "-t", "btrfs", "-o", "defaults", "/dev/sda4", "/mnt/home"]
+        for command in [
+            ["mkfs.btrfs", "-f", "-L", "demiarch-home", "/dev/sda4"],
+            ["mkswap", "-L", "demiarch-swap", "/dev/sda5"],
+            home_mount,
+        ]:
+            self.assertIn(command, self.writes)
+        self.assertNotIn(["btrfs", "subvolume", "create", "/mnt/@home"], self.writes)
         self.use_fixture("single")
-        self.run_exec(args=["--advanced", "--plain"],
-                      answers=["", "", "25GiB", "2GiB", "", "quit"])
-        self.assertIn("This layout cannot be used", self.out)
-        self.assertIn("installing a separate /home partition is not available yet", self.out)
-        self.assertNotIn("Continue to confirmation", self.out)
-        self.assertEqual(self.writes, [])
+        r = self.run_exec(args=["--advanced", "--plain"],
+                          answers=["", "", "25GiB", "2GiB", "", "1", "understood", "/dev/sda"])
+        self.assertEqual(r.returncode, 0, self.out)
+        self.assertIn("Continue to confirmation", self.out)
+        self.assertIn(home_mount, self.writes)
 
     def test_post_append_mismatch_prevents_formatting(self):
         for key in ("corrupt_new", "corrupt_old", "extra"):
@@ -451,6 +482,154 @@ class AdvancedExecutorTests(unittest.TestCase):
         self.assertTrue((fake_root / "etc/mkinitcpio.d/linux-lts.preset").is_file(), self.out)
         self.assertTrue((fake_root / "boot/vmlinuz-linux-lts").is_file(), self.out)
 
+
+    def existing_setup(self):
+        self.use_fixture("multi")
+        planner.existing_layout(self.d.cfg)
+
+    def existing_run(self, *lines, **kwargs):
+        erase = [line.split()[1] for line in lines if line.split()[2:3] == ["format"]]
+        kwargs.setdefault("answers", ["understood", "/dev/sda"] + erase)
+        return self.run_exec(plan="\n".join(lines) + "\n", **kwargs)
+
+    def test_existing_partition_refusals_write_nothing(self):
+        root = "/ /dev/sda1 format"
+        cases = [
+            (["/ /dev/sda3 format"], None, "root (/) on /dev/sda3 is 2147483648 bytes"),
+            ([root, "/home /dev/sda4 keep"], None, "ntfs is not a supported filesystem"),
+            ([root, "/home /dev/sda9 keep"], None, "device not found: /dev/sda9"),
+            (["/ /dev/sda format"], None, "/dev/sda is not a partition"),
+            ([root, "/home /dev/sda keep"], None, "/dev/sda is not a partition"),
+            ([root, "/home /dev/sda1 keep"], None, "/dev/sda1 is selected more than once"),
+            ([root, "swap /dev/sda2 keep"], None, "ext4 is not an existing swap filesystem"),
+            ([root, "/home /dev/sda2 keep"], True, "/dev/sda2 is mounted at /media/home"),
+            ([root, "/home /dev/sda2 format"], True, "/dev/sda2 is mounted at /media/home"),
+        ]
+        for lines, mounted, message in cases:
+            with self.subTest(lines=lines, mounted=bool(mounted)):
+                self.existing_setup()
+                if mounted:
+                    self.d.cfg["mounts"] = ["30 20 8:52 / /media/home rw - ext4 /dev/sda2 rw"]
+                erase = [line.split()[1] for line in lines if line.split()[2] == "format"]
+                self.refused(message, plan="\n".join(lines) + "\n",
+                             answers=["understood", "/dev/sda"] + erase)
+
+    def test_existing_partition_confirmation(self):
+        devices = ["/dev/sda1", "/dev/sda2", "/dev/sda3"]
+        plan = "\n".join(["/ /dev/sda1 format", "/home /dev/sda2 format",
+                             "swap /dev/sda3 format"]) + "\n"
+        summaries = [
+            "/dev/sda1 (25.0 GiB, ext4, label 'OldRoot') WILL BE ERASED",
+            "/dev/sda2 (4.0 GiB, ext4, label 'Home') WILL BE ERASED",
+            "/dev/sda3 (2.0 GiB, swap, label 'Swap') WILL BE ERASED",
+        ]
+        self.existing_setup()
+        for index in range(3):
+            for answer in ("yes", ""):
+                with self.subTest(partition=devices[index], answer=answer):
+                    r = self.refused(
+                        "you typed '%s', not %s, so nothing was done" % (answer, devices[index]),
+                        plan=plan,
+                        answers=["understood", "/dev/sda"] + devices[:index] + [answer] + devices[index + 1:])
+                    shown = [line for line in r.stdout.splitlines() if line.endswith("WILL BE ERASED")]
+                    self.assertEqual(shown, summaries[:index + 1])
+                    confirmed = [line for line in r.stdout.splitlines()
+                                 if line.startswith("Erasing ") and line.endswith(" was confirmed.")]
+                    self.assertEqual(confirmed,
+                                     ["Erasing %s was confirmed." % dev for dev in devices[:index]])
+
+    def test_existing_partition_changes_abort(self):
+        for when in ("before", "after"):
+            for dev in ("/dev/sda1", "/dev/sda2"):
+                for field in ("label", "uuid"):
+                    with self.subTest(when=when, dev=dev, field=field):
+                        self.existing_setup()
+                        self.d.cfg["existing_change"] = [when, dev, field]
+                        r = self.existing_run("/ /dev/sda1 format", "/home /dev/sda2 keep")
+                        self.assertNotEqual(r.returncode, 0, self.out)
+                        self.assertIn("selected partition %s changed since the review" % dev, r.stderr)
+                        self.assertFalse((self.d.base / "system").exists())
+                        if when == "before":
+                            self.assertEqual(self.writes, [], self.out)
+                            self.assertIn("Nothing on your drives was changed.", r.stderr)
+                        else:
+                            self.assertEqual([c[0] for c in self.writes], ["sfdisk", "udevadm"], self.out)
+
+    def test_existing_partitions_format_keep_and_system_settings(self):
+        d = self.d
+        (self.repo / "core/lib/install-system.sh").write_text("""install_system_after_mount() {
+  printf applied > "$ADV_TEST_DIR/system"
+  python3 - "$HW_STORAGE_LAYOUT" "$DEMIARCH_KEPT_HOME" "$ADVANCED_SWAP_FSTAB" <<'PY'
+import json, os, sys
+base = os.environ["ADV_TEST_DIR"]
+with open(base + "/state", "w") as f:
+    json.dump(sys.argv[1:3], f)
+if sys.argv[3]:
+    with open(base + "/fstab", "a") as f:
+        f.write(sys.argv[3] + chr(10))
+PY
+  ax_write_system_fstab "$ADV_TEST_DIR/fstab"
+}
+""")
+        for home, swap in [("keep", "keep"), ("format", "format"), ("format", "keep")]:
+            with self.subTest(home=home, swap=swap):
+                self.existing_setup()
+                old = copy.deepcopy(d.cfg["blkid"])
+                (d.base / "fstab").write_text("\n".join([
+                    "UUID=aaaa / btrfs rw,noatime,subvol=@ 0 0",
+                    "UUID=aaaa /home btrfs defaults 0 0",
+                    "/dev/sda3 none swap defaults 0 0",
+                    "PARTUUID=" + str(uuid.UUID(int=0x203)) + " none swap defaults 0 0",
+                ]) + "\n")
+                r = self.existing_run("/ /dev/sda1 format", "/home /dev/sda2 " + home,
+                                      "swap /dev/sda3 " + swap)
+                self.assertEqual(r.returncode, 0, self.out)
+
+                formatted = {"/dev/sda1", "/dev/sda5"}
+                kept = set()
+                for dev, action in (("/dev/sda2", home), ("/dev/sda3", swap)):
+                    (kept if action == "keep" else formatted).add(dev)
+                destructive = [c for c in self.writes
+                               if c[0] in ("wipefs", "mkswap") or c[0].startswith("mkfs")]
+                self.assertEqual({c[-1] for c in destructive}, formatted, self.writes)
+                for c in destructive:
+                    self.assertFalse(kept.intersection(c[1:]), c)
+
+                mentioned = set(re.findall(r"/dev/[A-Za-z0-9]+",
+                                           " ".join(" ".join(c) for c in self.writes)))
+                self.assertFalse(mentioned & {"/dev/sda4", "/dev/sdb", "/dev/sdb1"}, self.writes)
+                appended = [c for c in self.writes if c[0] == "sfdisk"]
+                self.assertEqual(len(appended), 1)
+                self.assertEqual([line.split(":")[0].strip() for line in appended[0][-1].splitlines()],
+                                 ["5"])
+
+                summaries = [line.split()[0] for line in r.stdout.splitlines()
+                             if line.endswith("WILL BE ERASED")]
+                self.assertCountEqual(summaries, list(formatted - {"/dev/sda5"}))
+
+                home_fs = "ext4" if home == "keep" else "btrfs"
+                self.assertIn(["mount", "--mkdir", "-t", home_fs, "-o",
+                               "noatime" if home == "keep" else "defaults",
+                               "/dev/sda2", "/mnt/home"], self.writes)
+                self.assertEqual(["mkswap", "-L", "demiarch-swap", "/dev/sda3"] in self.writes,
+                                 swap == "format")
+                self.assertFalse([c for c in self.writes if c[0] in ("swapon", "swapoff")])
+
+                final = json.loads((d.base / "machine.json").read_text())
+                self.assertEqual(final["sfdisk"]["/dev/sda"]["partitiontable"]["partitions"][:4],
+                                 d.table("/dev/sda")["partitions"])
+                for dev in ("/dev/sda2", "/dev/sda3"):
+                    same = final["blkid"][dev]["UUID"] == old[dev]["UUID"]
+                    self.assertEqual(same, dev in kept, dev)
+                fstab = [line for line in (d.base / "fstab").read_text().splitlines()]
+                swap_uuid = final["blkid"]["/dev/sda3"]["UUID"]
+                home_uuid = final["blkid"]["/dev/sda2"]["UUID"]
+                self.assertEqual([line for line in fstab if line.split()[2:3] == ["swap"]],
+                                 ["UUID=%s none swap defaults 0 0" % swap_uuid])
+                self.assertEqual([line for line in fstab if line.split()[1:2] == ["/home"]],
+                                 ["UUID=%s /home %s defaults,noatime 0 0" % (home_uuid, home_fs)])
+                self.assertEqual(json.loads((d.base / "state").read_text()),
+                                 ["single", "1" if home == "keep" else ""])
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
