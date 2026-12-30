@@ -88,6 +88,7 @@ standalone=(
   test-tray-context-menu-397
   test-apps-manager-407
   test-apps-manager-478
+  test-apps-config-sync-594
   test-updater-running-kernel-393
   test-welcome-notification-398
   test-cursor-theme-507
