@@ -43,6 +43,7 @@ suites=(
 standalone=(
   test-app-launcher
   test-app-choices-596
+  test-app-choice-keybinds-596
   test-launcher-settings-604
   test-config-errors
   test-demiarch-bar-278

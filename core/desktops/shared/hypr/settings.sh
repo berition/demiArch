@@ -110,6 +110,7 @@ launch_app() {
   case $action in
     keys) local sheet=$invoked/cheatsheet.txt
           [[ -f $sheet ]] || sheet=${XDG_CONFIG_HOME:-$HOME/.config}/hypr/cheatsheet.txt
+          [[ ! -f $here/app-open.sh ]] || exec "$here/app-open.sh" terminal --class=org.demiarch.float -e less "$sheet"
           exec ghostty --class=org.demiarch.float -e less "$sheet" ;;
     "")   echo "settings.sh: $id has no X-demiArch-Action" >&2; return 1 ;;
   esac

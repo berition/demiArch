@@ -49,7 +49,9 @@ class ChannelHelpersTests(unittest.TestCase):
         self.assertEqual(UPD.channel_choices("main"), ["main", "staging"])
         self.assertEqual(UPD.channel_choices("other"), ["main", "staging", "other"])
         ch, _ = UPD.format_update_identity(channel="main", installed_version="1", available_version="1")
-        self.assertEqual(ch, "Channel: stable")
+        self.assertEqual(ch, "Channel: main")
+        ch, _ = UPD.format_update_identity(channel="stable", installed_version="1", available_version="1")
+        self.assertEqual(ch, "Channel: main")
         ch, _ = UPD.format_update_identity(channel="staging", installed_drift="1", available_drift="2")
         self.assertEqual(ch, "Channel: staging")
 
@@ -297,7 +299,7 @@ class UpdaterChannelWindowTests(unittest.TestCase):
         w = self.open_window()
         w.channel_combo.set_active_id("main")
         self.assertTrue(wait_until(self.Gtk, lambda: not w.channel_busy and w.channel_current == "main"))
-        self.assertEqual(w.channel_label.get_text(), "Channel: stable")
+        self.assertEqual(w.channel_label.get_text(), "Channel: main")
         self.assertEqual(w.channel_combo.get_active_id(), "main")
         self.assertIn("behind", self.summary_text(w))
 
@@ -312,7 +314,7 @@ class UpdaterChannelWindowTests(unittest.TestCase):
             self.assertTrue(wait_until(self.Gtk, lambda: not w.channel_busy))
             self.assertEqual(UPD.read_saved_channel(self.state), "main", mode)
             self.assertEqual(w.channel_combo.get_active_id(), "main", mode)
-            self.assertEqual(w.channel_label.get_text(), "Channel: stable", mode)
+            self.assertEqual(w.channel_label.get_text(), "Channel: main", mode)
             detail = w.channel_detail.get_text()
             self.assertIn("was not changed", detail, mode)
             self.assertIn(needle, detail, mode)
