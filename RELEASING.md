@@ -19,8 +19,7 @@ from a release asset next to the tarball:
   branch and the tag), so a moved tag or a swapped archive is caught. A
   `.sha256` downloaded from the same release would change along with it.
 - The bootstrap needs nothing else to exist: the pinned release is checked
-  against the checksum in the script, with nothing extra to download on the
-  ISO. Each release still needs its `.sha256` asset for `demiarch update`
+  against the checksum in the script. Each release still needs its `.sha256` asset for `demiarch update`
   (see step 5 below).
 - With no checksum pinned, the bootstrap refuses to install.
 
@@ -88,6 +87,19 @@ Before tagging a release:
    The `install.sh` bootstrap does not use it for the pinned release, which
    it checks against the checksum pinned in the script, but it does use the
    published file when it installs a different release tag.
+
+   Also attach the pinned `install.sh` from `main` (after step 4) and its
+   checksum, as `install.sh` and `install.sh.sha256`:
+
+       grep -q '^  local -r release_tag=v0.1.0$' install.sh &&
+         sha256sum install.sh > install.sh.sha256 &&
+         sha256sum --check install.sh.sha256 &&
+         gh release upload v0.1.0 install.sh install.sh.sha256 --repo berition/demiArch
+
+   The USB stick needs both files to install the newest release. Use the
+   `install.sh` from after step 4: the copy inside the tagged commit still pins
+   the previous release. Add these files before announcing the release; without
+   them, the stick uses the installer it was built with.
 6. Check the published bootstrap from the Arch ISO or an Arch machine (a dry run works
    outside the ISO and changes nothing):
 
@@ -96,10 +108,12 @@ Before tagging a release:
 
 ## The netinstall ISO
 
-The USB stick carries `install.sh` and its SHA-256 (staged by
-`iso/build.sh`), and checks that copy before running it, so a stick installs
-the release pinned by the `install.sh` it was built with. Rebuild the ISO
-to put a newer pinned release on it, to refresh Arch itself (kernel, firmware,
+The USB stick downloads the newest stable release's `install.sh` and checks it
+against the `install.sh.sha256` attached to that release. The stick also carries
+`install.sh` and its SHA-256 (staged by `iso/build.sh`). It checks and uses that
+copy if the download or verification fails, and when someone chooses a specific
+version. Rebuild the ISO
+to refresh the fallback release, to refresh Arch itself (kernel, firmware,
 Wi-Fi drivers), or to change `iso/`. The *Build ISO* workflow does that on
 demand and every quarter, and *publish_release* replaces the files on the
 rolling `iso-latest` release. `demiarch-live` ignores that release when it

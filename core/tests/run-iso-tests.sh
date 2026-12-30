@@ -40,6 +40,7 @@ prepare() {
   LIVE_PLAIN=${LIVE_PLAIN:-1}
   LIVE_LOG=$work/live.log LIVE_INSTALL_LOG=$work/install.log
   LIVE_BASE_URL=file://$work/site LIVE_RELEASES_URL=file://$work/releases.json
+  LIVE_LATEST_URL=file://$work/no-latest.json
   export DEMIARCH_LIVE_BUNDLED_DIR=$work/bundled
   LIVE_SYSNET=$work/net
   DEMIARCH_IWD_STATE_DIR=$work/iwd
