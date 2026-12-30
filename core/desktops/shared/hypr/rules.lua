@@ -319,6 +319,7 @@ hl.window_rule({
   size = { "window_w", "window_h" },
   persistent_size = false,
   no_anim = true,
+  no_wobble = true,
   tag = "+no-place",
 })
 
@@ -330,6 +331,7 @@ hl.window_rule({
   size = { "window_w", "window_h" },
   persistent_size = false,
   no_anim = true,
+  no_wobble = true,
   tag = "+no-place",
 })
 
@@ -341,6 +343,7 @@ hl.window_rule({
   size = { "window_w", "window_h" },
   persistent_size = false,
   no_anim = true,
+  no_wobble = true,
   tag = "+no-place",
 })
 
@@ -352,6 +355,7 @@ hl.window_rule({
   size = { "window_w", "window_h" },
   persistent_size = false,
   no_anim = true,
+  no_wobble = true,
   tag = "+no-place",
 })
 
@@ -363,6 +367,7 @@ hl.window_rule({
   size = { "window_w", "window_h" },
   persistent_size = false,
   no_anim = true,
+  no_wobble = true,
   tag = "+no-place",
 })
 
@@ -374,6 +379,7 @@ hl.window_rule({
   size = { "window_w", "window_h" },
   persistent_size = false,
   no_anim = true,
+  no_wobble = true,
   tag = "+no-place",
 })
 
@@ -385,6 +391,7 @@ hl.window_rule({
   size = { "window_w", "window_h" },
   persistent_size = false,
   no_anim = true,
+  no_wobble = true,
   tag = "+no-place",
 })
 
@@ -396,6 +403,7 @@ hl.window_rule({
   size = { "window_w", "window_h" },
   persistent_size = false,
   no_anim = true,
+  no_wobble = true,
   tag = "+no-place",
 })
 
@@ -409,6 +417,7 @@ hl.window_rule({
   persistent_size = false,
   move = { "monitor_w/2-window_w/2", "48" },
   no_anim = true,
+  no_wobble = true,
   tag = "+no-place",
 })
 

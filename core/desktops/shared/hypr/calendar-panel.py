@@ -592,6 +592,9 @@ class CalendarPanel:
 
     def show(self):
         self.win.show_all()
+        if self._placer is not None and getattr(self._placer, "_hidden_for_placement", False):
+            self._placer._last_trigger = "show"
+            self._placer.schedule(initial=True)
         if self._backdrop is None and hasattr(self.dg, "_PanelBackdrop"):
             self._backdrop = self.dg._PanelBackdrop(self._outside_click, floating=True)
         if self._backdrop is not None:
@@ -602,20 +605,21 @@ class CalendarPanel:
 
 
 def run_panel():
-    try:
-        import demiarch_gtk as dg
-        import gi
-        gi.require_version("Gtk", "3.0")
-        gi.require_version("Gdk", "3.0")
-        from gi.repository import Gdk, GLib, Gtk
-    except (ImportError, ValueError) as err:
-        sys.stderr.write("calendar-panel.py: GTK3 is not available (%s)\n" % err)
-        return 1
-
+    # Claim/toggle BEFORE importing GTK3 so a second bar click does not miss the
+    # FOCUS_CLOSE_TOGGLE_WINDOW_MS window while Python loads gi/Gtk (#536, #689).
     directory = state_dir()
     if claim_panel(directory) == "toggle":
         return 0
     try:
+        try:
+            import demiarch_gtk as dg
+            import gi
+            gi.require_version("Gtk", "3.0")
+            gi.require_version("Gdk", "3.0")
+            from gi.repository import Gdk, GLib, Gtk
+        except (ImportError, ValueError) as err:
+            sys.stderr.write("calendar-panel.py: GTK3 is not available (%s)\n" % err)
+            return 1
         dg.init(APP_CLASS)
         panel = CalendarPanel(dg, Gtk, GLib, Gdk, state_directory=directory)
         if hasattr(dg, "track_panel_clearance"):
