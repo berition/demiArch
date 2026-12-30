@@ -16,6 +16,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 if HERE not in sys.path:
@@ -144,23 +145,148 @@ def set_powered(enabled, ctl=None):
     return {"ok": rc == 0, "error": None if rc == 0 else (err.strip() or "Could not change power")}
 
 
+PAIR_TIMEOUT = 30
+ADDRESS_RE = re.compile(r"^[0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2}){5}$")
+
+
+def device_paired(address, ctl=None):
+    """True only when bluetoothctl info reports Paired: yes."""
+    _, out, _ = run_ctl(["info", address], ctl=ctl)
+    for raw in out.splitlines():
+        line = raw.strip()
+        if line.lower().startswith("paired:"):
+            return line.split(":", 1)[1].strip().lower() == "yes"
+    return False
+
+
+def _pair_session(address, pin=None, ctl=None, timeout=PAIR_TIMEOUT):
+    """Pair inside an interactive bluetoothctl session that keeps a pairing agent.
+
+    BlueZ 5.88 bluetoothctl registers its agent only in interactive mode
+    (client/main.c skips agent_register when NON_INTERACTIVE is set), so the
+    one-shot bluetoothctl pair runs without an agent. The session keeps
+    stdin open until pairing finishes, because closing stdin ends bluetoothctl
+    and drops its agent while bonding is still in progress.
+    """
+    # "auto" accepts Just Works and confirmation requests that a GUI cannot answer.
+    agent = "KeyboardDisplay" if pin else "auto"
+    try:
+        proc = subprocess.Popen(
+            [bluetoothctl_binary(ctl), "--agent", agent],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            bufsize=1,
+        )
+    except FileNotFoundError:
+        return "bluetoothctl is not installed"
+    except OSError as exc:
+        return str(exc)
+
+    lines = []
+
+    def reader():
+        try:
+            for line in proc.stdout:
+                lines.append(line)
+        except (OSError, ValueError):
+            pass
+
+    thread = threading.Thread(target=reader, daemon=True)
+    thread.start()
+    pin_sent = False
+    try:
+        # Another registered agent may be the default; make this session's agent
+        # the default once it is registered, then start pairing.
+        register_deadline = time.monotonic() + 5
+        while (
+            proc.poll() is None
+            and time.monotonic() < register_deadline
+            and "agent registered" not in "".join(lines).lower()
+        ):
+            time.sleep(0.05)
+        try:
+            proc.stdin.write("default-agent\n")
+            proc.stdin.write(f"pair {address}\n")
+            proc.stdin.flush()
+        except OSError:
+            pass
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if device_paired(address, ctl=ctl):
+                break
+            text = "".join(lines).lower()
+            if pin and not pin_sent and any(
+                token in text for token in ("enter pin", "enter passkey")
+            ):
+                try:
+                    proc.stdin.write(f"{pin}\n")
+                    proc.stdin.flush()
+                except OSError:
+                    pass
+                pin_sent = True
+            if "failed to pair" in text or proc.poll() is not None:
+                break
+            time.sleep(0.2)
+    finally:
+        if proc.poll() is None:
+            try:
+                proc.stdin.write("quit\n")
+                proc.stdin.flush()
+            except OSError:
+                pass
+        try:
+            proc.stdin.close()
+        except OSError:
+            pass
+        try:
+            proc.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            try:
+                proc.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                pass
+        thread.join(timeout=2)
+        try:
+            proc.stdout.close()
+        except OSError:
+            pass
+    return "".join(lines)
+
+
 def pair_device(address, pin=None, ctl=None):
-    if pin:
-        # Drive the default agent: pair, then answer the PIN prompt.
-        script = f"pair {address}\n{pin}\nquit\n"
-        rc, out, err = run_ctl([], ctl=ctl, timeout=30, input_text=script)
-    else:
-        rc, out, err = run_ctl(["pair", address], ctl=ctl, timeout=30)
-    text = (err or out or "").strip()
-    needs_pin = any(token in text.lower() for token in ("pin", "passkey", "enter"))
-    if rc == 0:
-        run_ctl(["trust", address], ctl=ctl)
-        return {"ok": True, "error": None, "needs_pin": False}
-    return {
-        "ok": False,
-        "error": text.splitlines()[0] if text else "Pairing failed",
-        "needs_pin": needs_pin,
-    }
+    if not ADDRESS_RE.match(address or ""):
+        return {"ok": False, "error": "Invalid Bluetooth address", "needs_pin": False}
+    if pin is not None:
+        pin = str(pin).strip()
+        if not pin or "\n" in pin or "\r" in pin:
+            pin = None
+    output = _pair_session(address, pin=pin, ctl=ctl)
+    text = output.strip()
+    if not device_paired(address, ctl=ctl):
+        needs_pin = pin is None and any(
+            token in text.lower() for token in ("pin code", "pincode", "passkey", "enter pin")
+        )
+        failure = next(
+            (line.strip() for line in output.splitlines() if "failed to pair" in line.lower()),
+            "",
+        )
+        return {
+            "ok": False,
+            "error": failure or "Pairing did not complete",
+            "needs_pin": needs_pin,
+        }
+    run_ctl(["trust", address], ctl=ctl)
+    connected = connect_device(address, ctl=ctl)
+    if not connected["ok"]:
+        return {
+            "ok": False,
+            "error": f"Paired, but could not connect: {connected['error']}",
+            "needs_pin": False,
+        }
+    return {"ok": True, "error": None, "needs_pin": False}
 
 
 def connect_device(address, ctl=None):
