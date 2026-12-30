@@ -277,6 +277,7 @@ elevate() {
   local -a args=("$1" "$2")
   (( $3 )) && args+=(--dry-run)
   (( YES )) && args+=(--yes)
+  (( ${DELETE_MODELS:-0} )) && args+=(--delete-models)
   if (( $3 )); then return 0; fi
   can_write "$(local_conf)" && return 0
   sudo_run_tool apps "${args[@]}"
@@ -284,11 +285,33 @@ elevate() {
 }
 
 lock_changes() {
-  local dir lock
-  dir=$DEMIARCH_DESTDIR/run/demiarch
-  [[ -d $dir ]] || dir=${TMPDIR:-/tmp}
-  lock=$dir/demiarch-apps.lock
-  exec 7>"$lock" || return 0
+  local uid dir lock
+  # Per account, and usable by both that account and root. The old shared
+  # /tmp/demiarch-apps.lock could be left behind by root and then refuse the user.
+  uid=$(id -u "$(config_user 2>/dev/null || id -un)" 2>/dev/null || id -u)
+  dir=''
+  if [[ -n ${XDG_RUNTIME_DIR:-} && -d ${XDG_RUNTIME_DIR} && -w ${XDG_RUNTIME_DIR} && -O ${XDG_RUNTIME_DIR} ]]; then
+    dir=$XDG_RUNTIME_DIR
+  elif [[ -d /run/user/$uid && -w /run/user/$uid && ( $EUID -eq 0 || -O /run/user/$uid ) ]]; then
+    dir=/run/user/$uid
+  fi
+  if [[ -n $dir ]]; then
+    lock=$dir/demiarch-apps.lock
+    if [[ -L $lock || ( -e $lock && ! -w $lock ) ]]; then dir=''; fi
+  fi
+  if [[ -z $dir ]]; then
+    dir=${TMPDIR:-/tmp}/demiarch-apps-$uid
+    if [[ -L $dir ]]; then warn "refusing to use a symbolic link as the Apps manager lock directory"; exit 1; fi
+    mkdir -p -m 1777 "$dir" 2>/dev/null || true
+    chmod 1777 "$dir" 2>/dev/null || true
+    lock=$dir/demiarch-apps.lock
+  fi
+  if [[ -L $lock ]]; then warn "refusing to use a symbolic link as the Apps manager lock"; exit 1; fi
+  if ! { exec 7>"$lock"; } 2>/dev/null; then
+    warn "could not lock Apps manager changes"
+    exit 1
+  fi
+  chmod 666 "$lock" 2>/dev/null || true
   if ! flock -w 600 7; then warn "another Apps manager change is still running"; exit 1; fi
 }
 
@@ -556,12 +579,14 @@ do_sync() {
 JSON=0
 DRY=0
 YES=0
+DELETE_MODELS=0
 declare -a rest=()
 for arg in "$@"; do
   case $arg in
     --json) JSON=1 ;;
     --dry-run) DRY=1 ;;
     --yes|-y) YES=1 ;;
+    --delete-models) DELETE_MODELS=1 ;;
     *) rest+=("$arg") ;;
   esac
 done
@@ -605,6 +630,45 @@ assistant_status() {
   fi
 }
 
+# Reload Hyprland so Super+Shift+Space appears or disappears with the assistant.
+assistant_reload_hyprland() {
+  local user home uid runtime='' sig='' newest='' inst
+  local -a session=()
+  [[ -n ${DEMIARCH_DRY_RUN:-} ]] && return 0
+  command -v hyprctl >/dev/null 2>&1 || return 0
+  user=$(config_user 2>/dev/null || true)
+  [[ -n $user ]] || return 0
+  home=$(config_home "$user" 2>/dev/null || true)
+  uid=$(id -u "$user" 2>/dev/null) || return 0
+  if [[ -d /run/user/$uid ]]; then
+    runtime=/run/user/$uid
+  elif [[ -n ${XDG_RUNTIME_DIR:-} && -d ${XDG_RUNTIME_DIR} ]]; then
+    runtime=$XDG_RUNTIME_DIR
+  fi
+  [[ -n $runtime && -d $runtime/hypr ]] || return 0
+  sig=${HYPRLAND_INSTANCE_SIGNATURE:-}
+  if [[ -n $sig && ! -S $runtime/hypr/$sig/.socket.sock && ! -S $runtime/hypr/$sig/.socket2.sock ]]; then
+    sig=''
+  fi
+  if [[ -z $sig ]]; then
+    for inst in "$runtime"/hypr/*/; do
+      [[ -d $inst ]] || continue
+      inst=${inst%/}
+      [[ -S $inst/.socket.sock || -S $inst/.socket2.sock ]] || continue
+      if [[ -z $newest || $inst -nt $newest ]]; then newest=$inst; fi
+    done
+    [[ -n $newest ]] || return 0
+    sig=${newest##*/}
+  fi
+  session=("XDG_RUNTIME_DIR=$runtime" "HYPRLAND_INSTANCE_SIGNATURE=$sig")
+  [[ -z $home ]] || session+=("HOME=$home")
+  if [[ $EUID -eq 0 && $user != root ]] && command -v runuser >/dev/null 2>&1; then
+    runuser -u "$user" -- env "${session[@]}" timeout 10 hyprctl reload >/dev/null 2>&1 || true
+  else
+    env "${session[@]}" timeout 10 hyprctl reload >/dev/null 2>&1 || true
+  fi
+}
+
 assistant_stop_runtime() {
   local user
   user=$(state_get DEMIARCH_USER 2>/dev/null || true)
@@ -622,6 +686,10 @@ assistant_stop_runtime() {
 
 do_assistant() {
   local action=${1:-status} user
+  if (( DELETE_MODELS )) && [[ $action != uninstall ]]; then
+    warn "--delete-models is only used with assistant uninstall"
+    return 1
+  fi
   case $action in
     status) assistant_status ;;
     on|enable)
@@ -632,9 +700,18 @@ do_assistant() {
       fi
       elevate assistant on 0
       lock_changes
+      export DEMIARCH_ASSUME_YES=1
       assistant_write_choice yes
-      DEMIARCH_LOCAL_ASSISTANT=yes module_install local-assistant
+      if ! DEMIARCH_LOCAL_ASSISTANT=yes module_install local-assistant \
+         || { [[ -z ${DEMIARCH_SKIP_PACKAGES:-} ]] && ! assistant_pkg_installed ollama; }; then
+        assistant_write_choice no
+        assistant_remove_flag
+        record_last "assistant on failed"
+        warn "the local AI assistant was not turned on because Ollama could not be installed"
+        return 1
+      fi
       record_last "assistant on"
+      assistant_reload_hyprland
       echo "Local AI assistant is on"
       ;;
     off|disable)
@@ -648,11 +725,13 @@ do_assistant() {
       assistant_remove_flag
       assistant_stop_runtime
       record_last "assistant off"
+      assistant_reload_hyprland
       echo "Local AI assistant is off. Its model is kept."
       ;;
     uninstall)
       if (( DRY )); then
         echo "would uninstall the local AI assistant and remove only what it installed"
+        (( DELETE_MODELS )) && echo "would also delete downloaded models"
         return 0
       fi
       if (( ! YES )); then
@@ -686,8 +765,16 @@ do_assistant() {
         rm -f -- "$record"
       fi
       rm -f -- "$home/.config/systemd/user/demiarch-ollama.service"
-      rm -rf -- "$home/.local/share/demiarch-assistant"
+      if (( DELETE_MODELS )); then
+        rm -rf -- "$home/.local/share/demiarch-assistant"
+        # The user's own Ollama models. A system service stores its models elsewhere.
+        rm -rf -- "$home/.ollama"
+        echo "Downloaded models deleted"
+      else
+        echo "Downloaded models kept"
+      fi
       record_last "assistant uninstall"
+      assistant_reload_hyprland
       echo "Local AI assistant uninstalled"
       ;;
     *) warn "assistant command: status, on, off or uninstall"; return 1 ;;

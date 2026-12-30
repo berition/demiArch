@@ -208,12 +208,12 @@ uninstall_recorded() {
   apps assistant on >/dev/null || return 1
   [[ -f $(assistant_record_path) ]] || return 1
   apps assistant uninstall --yes >/dev/null || return 1
-  [[ ! -e $HOME/.local/share/demiarch-assistant ]] || return 1
+  [[ -e $HOME/.local/share/demiarch-assistant/blob ]] || return 1
   [[ ! -e $HOME/.config/systemd/user/demiarch-ollama.service ]] || return 1
   [[ $(assistant_wanted) == no ]] || return 1
   grep -q '^remove ollama$' "$PACMAN_STUB_DB/log"
 }
-check "uninstall removes only what the assistant installed" uninstall_recorded
+check "uninstall removes only what the assistant installed and keeps models" uninstall_recorded
 
 sudo_uninstall() (
   local mode=$1 t cmd rc
@@ -260,7 +260,8 @@ core = sys.argv[1]
 path = os.path.join(core, "desktops", "shared", "hypr", "apps-settings.py")
 with open(path, encoding="utf-8") as fh:
     tree = ast.parse(fh.read(), path)
-wanted = {"find_demiarch", "run_apps", "on_assistant_uninstall_confirm", "run_assistant"}
+wanted = {"find_demiarch", "run_apps", "on_assistant_uninstall_confirm", "run_assistant",
+          "create_askpass_wrapper", "cleanup_askpass_wrapper", "last_line", "_assistant_done"}
 nodes = [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name in wanted]
 if {n.name for n in nodes} != wanted:
     sys.exit("Apps card methods not found")
@@ -272,22 +273,46 @@ class ImmediateThread:
         self.target()
 
 ns = {"os": os, "shutil": shutil, "subprocess": subprocess,
-      "threading": types.SimpleNamespace(Thread=ImmediateThread), "TOOLBOX": core}
+      "threading": types.SimpleNamespace(Thread=ImmediateThread), "TOOLBOX": core,
+      "tempfile": __import__("tempfile"), "shlex": __import__("shlex"), "sys": sys, "stat": __import__("stat"), "__file__": path}
+
+class FakeServer:
+    def __init__(self, *args, **kwargs):
+        pass
+    socket_path = "/tmp/demiarch-test-askpass.sock"
+    def close(self):
+        pass
+
 exec(compile(ast.Module(body=nodes, type_ignores=[]), path, "exec"), ns)
 results = []
-original = ns["run_apps"]
-def capture(*args, **kwargs):
-    result = original(*args, **kwargs)
-    results.append(result)
-    return result
-ns["run_apps"] = capture
+original_popen = subprocess.Popen
+class CapturePopen(original_popen):
+    def communicate(self, *args, **kwargs):
+        out, err = super().communicate(*args, **kwargs)
+        results.append(subprocess.CompletedProcess(self.args, self.returncode, out, err))
+        return out, err
+ns["subprocess"].Popen = CapturePopen
 
 card = type("Card", (), {n.name: ns[n.name] for n in nodes if n.name != "run_apps"})()
 card.busy = False
-card.assistant_confirm = types.SimpleNamespace(hide=lambda: None)
+card.on_askpass_request = lambda *args: None
+card.assistant_confirm = types.SimpleNamespace(hide=lambda: None, set_no_show_all=lambda value: None)
+card.assistant_models = types.SimpleNamespace(get_active=lambda: False, set_active=lambda value: None)
+card.hide_assistant_confirm = lambda: None
 card.set_controls_sensitive = lambda value: None
-card._assistant_done = lambda: None
-card.GLib = types.SimpleNamespace(idle_add=lambda fn: fn())
+card.GLib = types.SimpleNamespace(idle_add=lambda fn, *args: fn(*args))
+card.win = types.SimpleNamespace(set_status=lambda *args, **kwargs: None)
+card.closed = False
+card.reload = lambda: None
+card.hide_inline_auth = lambda: None
+card.auth_respond = None
+card.auth_cancelled = False
+card.askpass_server = None
+card.askpass_wrapper = None
+card.proc = None
+card.active_app = None
+card.active_action = None
+ns["AskpassIpcServer"] = FakeServer
 os.environ["DEMIARCH_COMMAND"] = os.path.join(core, "bin", "demiarch")
 card.on_assistant_uninstall_confirm(None)
 if len(results) != 1:
@@ -330,7 +355,7 @@ EOF
   fi
 
   grep -q 'Local AI assistant uninstalled' "$t/out" &&
-  [[ ! -e $HOME/.local/share/demiarch-assistant ]] &&
+  [[ -e $HOME/.local/share/demiarch-assistant/blob ]] &&
   [[ ! -e $HOME/.config/demiarch/local-assistant ]] &&
   [[ ! -e $HOME/.config/systemd/user/demiarch-ollama.service ]] &&
   [[ ! -e $DEMIARCH_DESTDIR/var/lib/demiarch/local-assistant.installed ]] &&
@@ -384,6 +409,139 @@ minimal() {
   grep -A2 'DEMIARCH_PROFILE == none' "$core/install.sh" | grep -q 'DEMIARCH_LOCAL_ASSISTANT=no'
 }
 check "a minimal install leaves the assistant off" minimal
+
+
+failed_install() {
+  local rc=0
+  printf '#!/usr/bin/env bash\nexit 1\n' > "$work/bin/pacman-fail"
+  # Fail only installs, keep queries working.
+  cat > "$work/bin/pacman" << 'EOF'
+#!/usr/bin/env bash
+db=${PACMAN_STUB_DB:?}
+case ${1:-} in
+  -Q)
+    shift
+    [[ ${1:-} == -- ]] && shift
+    grep -qxF -- "${1:-}" "$db/installed" 2>/dev/null
+    ;;
+  -T)
+    shift
+    for pkg in "$@"; do
+      grep -qxF -- "$pkg" "$db/installed" 2>/dev/null || printf '%s\n' "$pkg"
+    done
+    ;;
+  -S)
+    echo "error: failed to commit transaction" >&2
+    exit 1
+    ;;
+  *) exit 0 ;;
+esac
+EOF
+  chmod +x "$work/bin/pacman"
+  : > "$PACMAN_STUB_DB/installed"
+  apps assistant off >/dev/null 2>&1 || true
+  rm -f "$HOME/.config/demiarch/local-assistant"
+  out=$(apps assistant on 2>"$work/fail.err") || rc=$?
+  [[ $rc -ne 0 ]] || return 1
+  ! grep -q 'Local AI assistant is on' <<< "$out" || return 1
+  [[ $(assistant_wanted) == no ]] || return 1
+  [[ ! -e $HOME/.config/demiarch/local-assistant ]] || return 1
+}
+check "a failed Ollama install fails and does not report the assistant on" failed_install
+
+noconfirm_install() {
+  cat > "$work/bin/pacman" << 'EOF'
+#!/usr/bin/env bash
+db=${PACMAN_STUB_DB:?}
+printf '%s\n' "$*" >> "$db/args"
+case ${1:-} in
+  -Q)
+    shift
+    [[ ${1:-} == -- ]] && shift
+    grep -qxF -- "${1:-}" "$db/installed" 2>/dev/null
+    ;;
+  -T)
+    shift
+    for pkg in "$@"; do
+      grep -qxF -- "$pkg" "$db/installed" 2>/dev/null || printf '%s\n' "$pkg"
+    done
+    ;;
+  -S)
+    [[ " $* " == *" --noconfirm "* ]] || { echo "error: no terminal" >&2; exit 1; }
+    for pkg in "$@"; do
+      [[ $pkg == -* ]] && continue
+      printf '%s\n' "$pkg" >> "$db/installed"
+    done
+    ;;
+  *) exit 0 ;;
+esac
+EOF
+  chmod +x "$work/bin/pacman"
+  : > "$PACMAN_STUB_DB/installed"
+  : > "$PACMAN_STUB_DB/args"
+  apps assistant off >/dev/null 2>&1 || true
+  out=$(apps assistant on 2>"$work/noconfirm.err") || return 1
+  grep -q 'Local AI assistant is on' <<< "$out" || return 1
+  grep -q -- '--noconfirm' "$PACMAN_STUB_DB/args" || return 1
+}
+check "turning the assistant on confirms package installs non-interactively" noconfirm_install
+
+lock_location() {
+  local runtime="$work/runtime"
+  mkdir -p "$runtime"
+  chmod 700 "$runtime"
+  rm -f "$runtime/demiarch-apps.lock"
+  XDG_RUNTIME_DIR="$runtime" apps assistant off >/dev/null || return 1
+  [[ -f $runtime/demiarch-apps.lock ]] || return 1
+  [[ ! -e ${TMPDIR:-/tmp}/demiarch-apps.lock || -w ${TMPDIR:-/tmp}/demiarch-apps.lock ]] || true
+  # A lock the user cannot write falls back to a per-user directory.
+  chmod 000 "$runtime/demiarch-apps.lock"
+  XDG_RUNTIME_DIR="$runtime" apps assistant off >/dev/null || return 1
+  chmod 600 "$runtime/demiarch-apps.lock" || true
+}
+check "the Apps manager lock is per user and survives an unwritable lock file" lock_location
+
+models_flag() {
+  mkdir -p "$HOME/.ollama" "$HOME/.local/share/demiarch-assistant"
+  echo model > "$HOME/.ollama/blob"
+  echo model > "$HOME/.local/share/demiarch-assistant/blob"
+  apps assistant uninstall --yes >/dev/null || return 1
+  [[ -f $HOME/.ollama/blob && -f $HOME/.local/share/demiarch-assistant/blob ]] || return 1
+  apps assistant uninstall --yes --delete-models >/dev/null || return 1
+  [[ ! -e $HOME/.ollama && ! -e $HOME/.local/share/demiarch-assistant ]] || return 1
+}
+check "uninstall keeps models unless --delete-models is given" models_flag
+
+reload_bind() {
+  local runtime="$work/hypr-runtime"
+  mkdir -p "$runtime/hypr/testsig" "$work/bin"
+  python3 -c 'import socket,sys; s=socket.socket(socket.AF_UNIX); s.bind(sys.argv[1])' "$runtime/hypr/testsig/.socket.sock"
+  cat > "$work/bin/hyprctl" << 'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "${HYPRCTL_LOG:?}"
+EOF
+  chmod +x "$work/bin/hyprctl"
+  export HYPRCTL_LOG="$work/hyprctl.log"
+  : > "$HYPRCTL_LOG"
+  # Restore a working pacman for turning on.
+  cat > "$work/bin/pacman" << 'EOF'
+#!/usr/bin/env bash
+db=${PACMAN_STUB_DB:?}
+case ${1:-} in
+  -Q) shift; [[ ${1:-} == -- ]] && shift; grep -qxF -- "${1:-}" "$db/installed" 2>/dev/null ;;
+  -T) exit 0 ;;
+  -S) for pkg in "$@"; do [[ $pkg == -* ]] && continue; printf '%s\n' "$pkg" >> "$db/installed"; done ;;
+  *) exit 0 ;;
+esac
+EOF
+  chmod +x "$work/bin/pacman"
+  XDG_RUNTIME_DIR="$runtime" HYPRLAND_INSTANCE_SIGNATURE=testsig apps assistant on >/dev/null || return 1
+  grep -qx reload "$HYPRCTL_LOG" || return 1
+  : > "$HYPRCTL_LOG"
+  XDG_RUNTIME_DIR="$runtime" HYPRLAND_INSTANCE_SIGNATURE=testsig apps assistant off >/dev/null || return 1
+  grep -qx reload "$HYPRCTL_LOG"
+}
+check "turning the assistant on or off reloads Hyprland" reload_bind
 
 echo "$passed passed, $failed failed"
 (( failed == 0 ))
