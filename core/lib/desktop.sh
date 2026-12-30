@@ -559,16 +559,56 @@ desktop_write_machine() {
   printf 'wrote the hardware layer to %s\n' "$file"
 }
 
+# desktop_reload_user_systemd HOME: make the desktop account's user manager read newly linked
+# or changed user units. Reloaded on every run because a linked drop-in can change in place.
+# Without a user bus (fresh install, no login) the next login reads the units anyway.
+desktop_reload_user_systemd() {
+  local home=$1 user uid runtime bus
+  local -a cmd=()
+  if [[ -n ${DEMIARCH_DRY_RUN:-} ]]; then
+    echo "would run systemctl --user daemon-reload"
+    return 0
+  fi
+  [[ -z ${DEMIARCH_DESTDIR:-} ]] || return 0
+  command -v systemctl >/dev/null 2>&1 || return 0
+  if [[ $EUID -eq 0 ]]; then
+    user=$(config_user) || return 0
+    uid=$(id -u "$user" 2>/dev/null) || return 0
+    runtime=/run/user/$uid
+    bus=unix:path=$runtime/bus
+    if [[ $uid != 0 ]]; then
+      command -v runuser >/dev/null 2>&1 || return 0
+      cmd=(runuser -u "$user" --)
+    fi
+  else
+    uid=$(id -u)
+    runtime=${XDG_RUNTIME_DIR:-}
+    [[ -n $runtime ]] || runtime=/run/user/$uid
+    bus=${DBUS_SESSION_BUS_ADDRESS:-}
+    [[ -n $bus ]] || bus=unix:path=$runtime/bus
+  fi
+  cmd+=(env HOME="$home" XDG_CONFIG_HOME="$home/.config" XDG_RUNTIME_DIR="$runtime"
+        DBUS_SESSION_BUS_ADDRESS="$bus" systemctl --user daemon-reload)
+  if command -v timeout >/dev/null 2>&1; then
+    timeout --kill-after=2 10 "${cmd[@]}" </dev/null >/dev/null 2>&1 || true
+  else
+    "${cmd[@]}" </dev/null >/dev/null 2>&1 || true
+  fi
+  return 0
+}
+
 # desktop_link_profile NAME: symlink the profile's files into ~/.config. Each link is
 # "file in core/desktops:path under ~/.config".
 desktop_link_profile() {
-  local name=$1 home source pair
+  local name=$1 home source pair user_units=0
   home=$(config_home)
   for pair in $(desktop_profile_links "$name"); do
     source=$DEMIARCH_ROOT/desktops/${pair%%:*}
     [[ -f $source ]] || die "the $name profile is missing ${pair%%:*}"
     managed_link "$source" "$home/.config/${pair#*:}"
+    [[ ${pair#*:} != systemd/user/* ]] || user_units=1
   done
+  (( user_units == 0 )) || desktop_reload_user_systemd "$home"
 }
 
 # desktop_remove_retired_links: links earlier versions put in ~/.config for files that are

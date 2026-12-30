@@ -85,6 +85,7 @@ standalone=(
   test-session-daemons
   test-session-log-233
   test-swaync-bar-gap-414
+  test-swaync-shutdown
   test-titlebar-float-button-392
   test-tray-context-menu-397
   test-apps-manager-407
