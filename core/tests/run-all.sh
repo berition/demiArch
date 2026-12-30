@@ -83,6 +83,7 @@ standalone=(
   test-magic-lamp-558
   test-native-gtk-menus
   test-numlock-589
+  test-panel-sort-603
   test-noconfirm-229
   test-notification-warning-error-417
   test-session-daemons
