@@ -48,6 +48,7 @@ BRIGHT = 0x40000000
 DIM = 0x80000000
 
 DUR_NOTE = "dur_file plays an animation file; preview shows a still frame"
+HIGHLIGHT_RGB = (0.31, 0.85, 1.0)
 REGIONS = ("box", "border", "hints", "background", "animation", "clock")
 KEY_REGION = {
     "animation": "animation",
@@ -758,6 +759,65 @@ class LyPreview:
         _, regions = self._layouts()
         return {k: self._pixel_rect(v, width, height) for k, v in regions.items()}
 
+    def paint_highlight(self, cr, region, width, height, opacity=1.0, regions=None):
+        """Draw a dashed outline, leaving the inside of the highlighted area unchanged."""
+        if regions is None:
+            _, regions = self._layouts()
+        parts = self._clock_parts if region == "clock" else [regions[region]]
+        cr.save()
+        try:
+            cr.new_path()
+            cr.set_antialias(cairo.ANTIALIAS_DEFAULT)
+            cr.set_line_cap(cairo.LINE_CAP_BUTT)
+            cr.set_line_join(cairo.LINE_JOIN_MITER)
+            cr.set_source_rgba(*HIGHLIGHT_RGB, opacity)
+            for part in parts:
+                x, y, w, h = self._pixel_rect(part, width, height)
+                if w <= 0 or h <= 0:
+                    continue
+                size = min(w, h)
+                if region in ("background", "animation") and size >= 40:
+                    inset = 4
+                    line = 3 if size >= 600 else 2
+                elif region not in ("background", "animation"):
+                    # Surround text and the login box so the outline keeps them readable.
+                    # At the preview edge, the outline stays at that edge.
+                    inset = 0
+                    line = 2 if min(width, height) >= 200 else 1
+                    right = min(width, x + w + line)
+                    bottom = min(height, y + h + line)
+                    x, y = max(0, x - line), max(0, y - line)
+                    w, h = right - x, bottom - y
+                    size = min(w, h)
+                elif size >= 14:
+                    inset, line = 1, 2 if size >= 24 else 1
+                else:
+                    inset, line = 0, 1
+                cr.save()
+                cr.rectangle(x, y, w, h)
+                cr.clip()
+                if size >= 3:
+                    offset = inset + line / 2.0
+                    dash = 8 if size >= 40 else 4
+                    cr.set_line_width(line)
+                    cr.set_dash([dash, dash / 2.0])
+                    cr.rectangle(x + offset, y + offset, w - 2 * offset, h - 2 * offset)
+                    cr.stroke()
+                else:
+                    # A region only one or two pixels thick has room for a single line.
+                    cr.set_dash([])
+                    cr.set_line_width(1)
+                    if w >= h:
+                        cr.move_to(x, y + 0.5)
+                        cr.line_to(x + w, y + 0.5)
+                    else:
+                        cr.move_to(x + 0.5, y)
+                        cr.line_to(x + 0.5, y + h)
+                    cr.stroke()
+                cr.restore()
+        finally:
+            cr.restore()
+
     # ------------------------------------------------------------------------ painting
     def render(self, cairo_ctx, width, height, highlight=None):
         if highlight is not None and highlight not in REGIONS:
@@ -862,21 +922,7 @@ class LyPreview:
                         cr.fill()
 
             if highlight is not None:
-                parts = [regions[highlight]]
-                if highlight == "clock":
-                    parts = self._clock_parts
-                elif highlight == "border":
-                    x, y, w, h = regions["border"]
-                    parts = [(x, y, w, 1), (x, y + h - 1, w, 1),
-                             (x, y + 1, 1, max(0, h - 2)),
-                             (x + w - 1, y + 1, 1, max(0, h - 2))]
-                cr.new_path()
-                for part in parts:
-                    if part[2] > 0 and part[3] > 0:
-                        cr.rectangle(*self._pixel_rect(part, width, height))
-                cr.clip()
-                cr.set_source_rgba(0.31, 0.85, 1.0, 0.25)
-                cr.paint()
+                self.paint_highlight(cr, highlight, width, height, regions=regions)
         finally:
             cr.restore()
 
@@ -975,7 +1021,6 @@ BIG_CLOCK = {
 MIN_FRAME_DELAY_MS = 16
 MAX_FRAME_DELAY_MS = 1000
 FLASH_MS = 1200
-HIGHLIGHT_RGB = (0.31, 0.85, 1.0)
 
 
 def __getattr__(name):
@@ -1083,23 +1128,7 @@ def _make_widget_class():
             return True
 
         def _paint_region(self, cr, region, alpha, width, height):
-            regions = self.preview.regions(width, height)
-            parts = [regions[region]]
-            if region == "clock":
-                parts = [self.preview._pixel_rect(r, width, height)
-                         for r in self.preview._clock_parts]
-            elif region == "border":
-                x, y, w, h = regions["border"]
-                parts = [(x, y, w, 1), (x, y + h - 1, w, 1),
-                         (x, y + 1, 1, max(0, h - 2)), (x + w - 1, y + 1, 1, max(0, h - 2))]
-            cr.save()
-            for part in parts:
-                if part[2] > 0 and part[3] > 0:
-                    cr.rectangle(*part)
-            cr.clip()
-            cr.set_source_rgba(*HIGHLIGHT_RGB, alpha)
-            cr.paint()
-            cr.restore()
+            self.preview.paint_highlight(cr, region, width, height, opacity=alpha)
 
         # ------------------------------------------------------------------ animation timer
         def _on_hierarchy(self, _widget, _previous):
@@ -1173,10 +1202,10 @@ def _make_widget_class():
             width, height = max(1, alloc.width), max(1, alloc.height)
             self.preview.render(cr, width, height)
             if self._hover is not None:
-                self._paint_region(cr, self._hover, 0.25, width, height)
+                self._paint_region(cr, self._hover, 1.0, width, height)
             if self._flash_region is not None:
                 elapsed = (self._time.monotonic() - self._flash_start) * 1000
-                alpha = 0.35 * max(0.0, 1.0 - elapsed / FLASH_MS)
+                alpha = max(0.0, 1.0 - elapsed / FLASH_MS)
                 if alpha > 0:
                     self._paint_region(cr, self._flash_region, alpha, width, height)
             return False

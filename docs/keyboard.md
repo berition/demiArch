@@ -52,7 +52,7 @@ All of these options are optional apart from `--png`:
   240x67, a 1920x1080 screen with the 8x16 console font. The picture is then scaled to
   the image size, so its proportions match a real login screen.
 - `--highlight REGION` marks one part of the screen: `box`, `border`, `hints`,
-  `background`, `animation` or `clock`.
+  `background`, `animation` or `clock`. It draws a dashed outline without changing the colors inside that part.
 
 The picture uses a fixed time so that the same settings always produce the same image.
 For `dur_file`, the preview shows a still frame with a note.

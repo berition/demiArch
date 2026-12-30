@@ -128,15 +128,64 @@ class LyPreviewTest(unittest.TestCase):
                 marked = pixels(p.surface(width, height, highlight=name))
                 self.assertNotEqual(hashlib.sha256(base).digest(),
                                     hashlib.sha256(marked).digest())
+                full = name in ("background", "animation")
+                # Full-screen regions use an inset outline. Other regions are outlined just
+                # outside them, no more than 2 px away.
+                margin = 0 if full else 2
                 for row in range(height):
                     start = row * stride
                     end = start + width * 4
                     if base[start:end] == marked[start:end]:
                         continue
-                    self.assertTrue(y <= row < y + h, f"{name} changed row {row}")
-                    left, right = start + x * 4, start + (x + w) * 4
+                    self.assertTrue(y - margin <= row < y + h + margin, f"{name} changed row {row}")
+                    left = start + max(0, x - margin) * 4
+                    right = start + min(width, x + w + margin) * 4
                     self.assertTrue(base[start:left] == marked[start:left])
                     self.assertTrue(base[right:end] == marked[right:end])
+
+                # Highlights are outlines: the interior keeps the original colours.
+                if full:
+                    band = 8
+                    for row in range(y + band, y + h - band):
+                        left = row * stride + (x + band) * 4
+                        right = row * stride + (x + w - band) * 4
+                        self.assertTrue(base[left:right] == marked[left:right],
+                                        f"{name} tinted interior row {row}")
+                elif name != "clock":
+                    for row in range(max(y, margin), min(y + h, height - margin)):
+                        left = row * stride + max(x, margin) * 4
+                        right = row * stride + min(x + w, width - margin) * 4
+                        self.assertTrue(base[left:right] == marked[left:right],
+                                        f"{name} tinted interior row {row}")
+
+                if name == "clock":
+                    parts = [p._pixel_rect(r, width, height) for r in p._clock_parts]
+                    for ox, oy, ow, oh in parts:
+                        for row in range(max(oy, 2), min(oy + oh, height - 2)):
+                            for col in range(max(ox, 2), min(ox + ow, width - 2)):
+                                i = row * stride + col * 4
+                                if base[i:i + 4] == marked[i:i + 4]:
+                                    continue
+                                self.assertTrue(any(
+                                    qx - 2 <= col < qx + qw + 2 and qy - 2 <= row < qy + qh + 2
+                                    and not (qx <= col < qx + qw and qy <= row < qy + qh)
+                                    for qx, qy, qw, qh in parts))
+
+                if name == "background":
+                    # The outline is inset from the preview edge and is dashed.
+                    for edge in (0, 1, 2, 3):
+                        for row in (y + edge, y + h - 1 - edge):
+                            left = row * stride + x * 4
+                            right = left + w * 4
+                            self.assertTrue(base[left:right] == marked[left:right])
+                    top = y + 4
+                    row_pixels = [
+                        marked[top * stride + col * 4:top * stride + col * 4 + 4]
+                        != base[top * stride + col * 4:top * stride + col * 4 + 4]
+                        for col in range(x + 4, x + w - 4)
+                    ]
+                    self.assertIn(True, row_pixels)
+                    self.assertIn(False, row_pixels)
 
     def test_dur_file_draws_still_frame_note(self):
         p = lp.LyPreview({"animation": "dur_file"})
