@@ -618,8 +618,12 @@ frame_args() {
   frame_flags=()
   [[ $frame =~ $FRAME_RE ]] || return 0
   IFS=, read -r -a f <<< "$frame"
+  # Border pads let magic-lamp.py keep the captured border width on screen (#558).
+  if [[ ${f[0]},${f[1]},${f[2]},${f[3]} != 0,0,0,0 ]]; then
+    frame_flags=(--border-pads "${f[0]},${f[1]},${f[2]},${f[3]}")
+  fi
   [[ ${f[4]} == 0 ]] && return 0
-  frame_flags=(--outer-rounding "${f[4]}" --rounding-power "${f[5]}")
+  frame_flags+=(--outer-rounding "${f[4]}" --rounding-power "${f[5]}")
   if [[ ${f[6]},${f[7]},${f[8]},${f[9]} != 0,0,0,0 ]]; then
     frame_flags+=(--corner-clip "${f[6]},${f[7]},${f[8]},${f[9]}")
   fi

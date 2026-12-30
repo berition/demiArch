@@ -78,6 +78,7 @@ standalone=(
   test-ly-settings-140
   test-magic-lamp-279
   test-magic-lamp-514
+  test-magic-lamp-558
   test-native-gtk-menus
   test-noconfirm-229
   test-notification-warning-error-417
