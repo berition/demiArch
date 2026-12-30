@@ -950,6 +950,8 @@ def main(argv):
         # SIGTERM/SIGINT quit the loop without destroying the window, so embedded pages
         # that hold an unconfirmed change (Displays) revert it here.
         shell.revert_pending()
+        if "bluetooth" in shell.pages:
+            shell.pages["bluetooth"][1]._on_destroy()
 
     dg.install_shutdown_signals(on_shutdown=on_shutdown)
     shell.win.show_all()

@@ -584,19 +584,39 @@ def _safe_int(val):
         return 0
 
 
+def _version_at_least(installed, target):
+    """True when both are plain dotted numeric versions and installed >= target."""
+    a = strip_version_prefix(installed)
+    b = strip_version_prefix(target)
+    if not a or not b:
+        return False
+    if not (re.match(r"^[0-9]+(?:\.[0-9]+)*$", a) and re.match(r"^[0-9]+(?:\.[0-9]+)*$", b)):
+        return False
+    pa = [int(x) for x in a.split(".")]
+    pb = [int(x) for x in b.split(".")]
+    n = max(len(pa), len(pb))
+    pa.extend([0] * (n - len(pa)))
+    pb.extend([0] * (n - len(pb)))
+    return pa >= pb
+
+
 def read_installed_version(state=None, toolbox_dir=None):
-    st = state if state is not None else parse_state_conf()
-    if st.get("DEMIARCH_VERSION"):
-        return strip_version_prefix(st["DEMIARCH_VERSION"])
+    # Installed toolbox VERSION matches "demiarch version" and updates.sh; state.conf can lag.
     tb = toolbox_dir or os.environ.get("DEMIARCH_TOOLBOX_DIR") or "/usr/local/lib/demiarch"
     try:
         with open(os.path.join(tb, "VERSION"), encoding="utf-8", errors="replace") as fh:
-            return strip_version_prefix(fh.readline().strip())
+            ver = strip_version_prefix(fh.readline().strip())
+            if ver:
+                return ver
     except OSError:
-        return ""
+        pass
+    st = state if state is not None else parse_state_conf()
+    if st.get("DEMIARCH_VERSION"):
+        return strip_version_prefix(st["DEMIARCH_VERSION"])
+    return ""
 
 
-def summarize_pending_updates(cache, state=None, channel=None):
+def summarize_pending_updates(cache, state=None, channel=None, installed_version=None):
     """Build structured pending-update rows for demiArch, system (pacman), and AUR."""
     c = cache or {}
     st = state or {}
@@ -608,6 +628,12 @@ def summarize_pending_updates(cache, state=None, channel=None):
     if not rel_state:
         rel_state = "behind" if rel > 0 else "current"
     rel_tag = strip_version_prefix(c.get("release_tag", ""))
+    inst_ver = installed_version
+    if inst_ver is None and state is not None:
+        inst_ver = read_installed_version(st)
+    if rel_state == "behind" and inst_ver and rel_tag and _version_at_least(inst_ver, rel_tag):
+        rel_state = "current"
+        rel = 0
     checked = bool(c.get("checked"))
 
     if not checked:
@@ -1620,7 +1646,7 @@ def collect_initial_status(state_path=None, cache_path=None, toolbox_dir=None):
         available_drift=avail_drift,
         chosen_ref=chosen_ref,
     )
-    rows = summarize_pending_updates(cache, state=state, channel=channel)
+    rows = summarize_pending_updates(cache, state=state, channel=channel, installed_version=installed_ver)
     return {
         "channel": channel,
         "channel_line": ch_line,

@@ -574,8 +574,23 @@ PY
 
 # watch: one watcher per user session. Started by start (login) and theme (the recolor at the
 # end of demiarch update / rebuild), so an updated install gets it without logging in again.
+watch_lock_file() {
+  printf '%s/wallpaper-watch.lock' "$state"
+}
+
+watch_running() {
+  local lock
+  command -v flock >/dev/null 2>&1 || return 1
+  lock=$(watch_lock_file)
+  [[ -e $lock ]] || return 1
+  (
+    exec 8>>"$lock" 2>/dev/null || exit 1
+    ! flock -n 8
+  )
+}
+
 watch() {
-  local sig=${HYPRLAND_INSTANCE_SIGNATURE:-} sock
+  local sig=${HYPRLAND_INSTANCE_SIGNATURE:-} sock lock watch_pid="" event
   # launch closes fd 9 too; make sure a watcher started any other way cannot keep the
   # wallpaper lock for the whole session.
   exec 9>&-
@@ -584,19 +599,27 @@ watch() {
   [[ -S $sock ]] || return 0
   command -v python3 >/dev/null 2>&1 || return 0
   if command -v flock >/dev/null 2>&1; then
-    exec 8>"${state}/wallpaper-watch.lock" || return 0
+    lock=$(watch_lock_file)
+    exec 8>"$lock" || return 0
     flock -n 8 || return 0
   fi
-  watch_events "$sock" | while read -r event; do
+  # Keep fd 8 only in this watcher process and stop the socket reader on exit.
+  exec 7< <(watch_events "$sock" 8>&-)
+  watch_pid=$!
+  trap '[[ -n ${watch_pid:-} ]] && kill "$watch_pid" 2>/dev/null || true' EXIT INT TERM
+  while read -r -u 7 event; do
     # Run each restore in a subshell so fd 9 is closed on every exit path, while the
     # watcher keeps running. Renderers and other detached children close fd 9 themselves.
-    [[ $event == check ]] && ( restore_missing )
+    [[ $event == check ]] && ( restore_missing 8>&- )
   done
+  exec 7<&-
+  wait "$watch_pid" 2>/dev/null || true
   return 0
 }
 
 start_watch() {
   local self
+  watch_running && return 0
   self=$(realpath "$0" 2>/dev/null) || self=$0
   launch bash "$self" watch 9>&-
 }

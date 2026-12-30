@@ -174,7 +174,7 @@ class SwayncShutdownTest(unittest.TestCase):
         return sock
 
     def dropin_status(self, env):
-        parser = configparser.ConfigParser(interpolation=None, strict=True)
+        parser = configparser.ConfigParser(interpolation=None, strict=False)
         parser.optionxform = str
         parser.read(DROPIN, encoding="utf-8")
         value = parser["Service"]["ExecCondition"]
@@ -244,7 +244,7 @@ class SwayncShutdownTest(unittest.TestCase):
             self.assertEqual(len(lines), 1)
             self.assertIn(pair, lines[0][len('links="'):].rstrip('"').split())
             self.assertIn(helper, lines[0][len('links="'):].rstrip('"').split())
-        parser = configparser.ConfigParser(interpolation=None)
+        parser = configparser.ConfigParser(interpolation=None, strict=False)
         parser.optionxform = str
         parser.read(DROPIN, encoding="utf-8")
         # The packaged Restart=on-failure policy is left unchanged.
@@ -359,6 +359,123 @@ if [ "$1" = "-u" ] && [ "$2" = "desktop" ]; then echo 4242; else exec /usr/bin/i
         result = self.deploy()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.entries(), [])
+
+
+class SwayncSingleStarterTest(unittest.TestCase):
+    """systemd is the only swaync starter when the user manager is running."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.work = Path(self.tmp.name)
+        self.home = self.work / "home"
+        self.bin = self.work / "bin"
+        self.bin.mkdir()
+        (self.home / ".config/swaync").mkdir(parents=True)
+        (self.home / ".config/hypr").mkdir(parents=True)
+        shared = CORE / "desktops/shared"
+        (self.home / ".config/hypr/notifications.sh").symlink_to(shared / "hypr/notifications.sh")
+        (self.home / ".config/swaync/config.json").symlink_to(shared / "swaync/config.json")
+        self.style = self.home / ".config/swaync/style.css"
+        self.style.symlink_to(shared / "swaync/style.css")
+        self.rendered = self.home / ".config/demiarch/swaync-config.json"
+        self.rendered.parent.mkdir()
+        (self.rendered.parent / "notification-position").write_text("top-left\n")
+        self.log = self.work / "log"
+        self.env = {
+            "PATH": str(self.bin) + ":/usr/bin:/bin",
+            "HOME": str(self.home),
+            "XDG_CONFIG_HOME": str(self.home / ".config"),
+            "XDG_RUNTIME_DIR": str(self.work / "run"),
+            "WAYLAND_DISPLAY": "wayland-test",
+            "TEST_LOG": str(self.log),
+            "TEST_RENDERED": str(self.rendered),
+            "TEST_MANAGER": "0",
+            "TEST_START": "0",
+        }
+        self.tool("pgrep", "exit 1")
+        self.tool("swaync", 'echo "swaync $*" >> "$TEST_LOG"')
+        self.tool("systemctl", """if [ "$2" = start ] && [ -f "$TEST_RENDERED" ]; then echo rendered >> "$TEST_LOG"; fi
+echo "systemctl $*" >> "$TEST_LOG"
+case "$2" in
+  show-environment) exit "$TEST_MANAGER" ;;
+  start)
+    exit "$TEST_START" ;;
+esac
+exit 0""")
+
+    def tool(self, name, body):
+        path = self.bin / name
+        path.write_text("#!/bin/sh\n" + body + "\n")
+        path.chmod(0o755)
+
+    def run_cli(self, command="start"):
+        script = self.home / ".config/hypr/notifications.sh"
+        return subprocess.run(["bash", str(script), command], env=self.env,
+                              capture_output=True, text=True, timeout=15)
+
+    def entries(self, wait_for=""):
+        import time
+        for _ in range(30):
+            lines = self.log.read_text().splitlines() if self.log.exists() else []
+            if not wait_for or any(line.startswith(wait_for) for line in lines):
+                return lines
+            time.sleep(0.05)
+        return lines
+
+    def run_service(self):
+        lines = DROPIN.read_text().splitlines()
+        starts = [line[len("ExecStart="):] for line in lines if line.startswith("ExecStart=")]
+        self.assertEqual(len(starts), 2)
+        self.assertEqual(starts[0], "")
+        argv = shlex.split(starts[1].replace("%h", str(self.home)))
+        return subprocess.run(argv, env=self.env, capture_output=True, text=True, timeout=15)
+
+    def test_systemd_starts_service_without_direct_spawn(self):
+        result = self.run_cli()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        lines = self.entries()
+        self.assertIn("systemctl --user import-environment WAYLAND_DISPLAY XDG_CURRENT_DESKTOP HYPRLAND_INSTANCE_SIGNATURE", lines)
+        self.assertEqual(lines.count("systemctl --user start swaync.service"), 1)
+        self.assertLess(lines.index("rendered"), lines.index("systemctl --user start swaync.service"))
+        self.assertFalse(any(line.startswith("swaync") for line in lines), lines)
+
+    def test_no_user_manager_uses_direct_spawn(self):
+        self.env["TEST_MANAGER"] = "1"
+        result = self.run_cli()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        lines = self.entries("swaync ")
+        self.assertIn(f"swaync -c {self.rendered} -s {self.style}", lines)
+        self.assertNotIn("systemctl --user start swaync.service", lines)
+
+    def test_service_failure_does_not_spawn_second_instance(self):
+        self.env["TEST_START"] = "1"
+        result = self.run_cli()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(any(line.startswith("swaync") for line in self.entries()))
+        self.rendered.unlink()
+        (self.home / ".config/swaync/config.json").unlink()
+        self.log.unlink()
+        # Restore a systemd path; even a render failure must stay inside systemd.
+        (self.home / ".config/swaync/config.json").write_text("invalid json")
+        result = self.run_cli()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("systemctl --user start swaync.service", self.entries())
+        self.assertFalse(any(line.startswith("swaync") for line in self.entries()))
+
+    def test_dbus_first_service_start_renders_config_and_uses_style(self):
+        import json
+        result = self.run_service()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.entries(), [f"swaync -c {self.rendered} -s {self.style}"])
+        config = json.loads(self.rendered.read_text())
+        self.assertEqual((config["positionX"], config["positionY"]), ("left", "top"))
+        self.assertTrue((self.home / ".config/swaync/demiarch-panel-offset.css").exists())
+        self.log.unlink()
+        self.style.unlink()
+        result = self.run_service()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.entries(), [f"swaync -c {self.rendered}"])
 
 
 if __name__ == "__main__":

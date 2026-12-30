@@ -97,6 +97,13 @@ def update_status():
     checked = bool(cache.get("checked"))
     releases = _count(cache.get("release", "0"))
     state = cache.get("release_state") or ("behind" if releases > 0 else "current")
+    if state == "behind" and version and cache.get("release_tag"):
+        try:
+            if mod._version_at_least(version, cache.get("release_tag")):
+                state = "current"
+                releases = 0
+        except Exception:
+            pass
     if not checked:
         summary = "Not checked yet"
     elif state == "behind" and releases > 0:
@@ -248,66 +255,3 @@ class UpdatesPage:
     def _card(self, parent, title):
         Gtk, dg = self.Gtk, self.dg
         card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
-        dg.style(card, "demiarch-card")
-        label = Gtk.Label(label=title, xalign=0)
-        dg.style(label, "name")
-        card.pack_start(label, False, False, 0)
-        parent.pack_start(card, False, False, 0)
-        return card, card
-
-    def _row(self, card, name):
-        Gtk = self.Gtk
-        row = Gtk.Box(spacing=12)
-        left = Gtk.Label(label=name, xalign=0)
-        left.set_size_request(160, -1)
-        value = Gtk.Label(label="", xalign=0)
-        value.set_line_wrap(True)
-        row.pack_start(left, False, False, 0)
-        row.pack_start(value, True, True, 0)
-        card.pack_start(row, False, False, 0)
-        return value
-
-    def reload(self):
-        data = snapshot()
-        self.data = data
-        status = data["status"]
-        self.version_label.set_text(status["version"])
-        self.status_label.set_text(status["summary"])
-        self.checked_label.set_text(status["checked"] or "Never")
-        self.packages_label.set_text(
-            f"{status['packages']} system, {status['aur']} vetted AUR")
-        channel = data["channel"]
-        self.channel_label.set_text(channel["title"])
-        self.channel_desc.set_text(channel["description"])
-        self.schedule_label.set_text(data["schedule"]["text"])
-        return data
-
-    def on_refresh(self, _btn=None):
-        self.reload()
-        self.win.set_status("Update status refreshed from the saved check")
-
-    def _launch(self, command, what):
-        try:
-            subprocess.Popen(command, stdin=subprocess.DEVNULL, start_new_session=True)
-        except OSError as err:
-            self.win.set_status(f"Could not open {what}: {err}", error=True)
-
-    def on_open_updater(self, _btn=None):
-        # The same command as "settings.sh launch update".
-        self._launch(["bash", os.path.join(HERE, "settings.sh"), "launch", "update"], "the updater")
-
-    def on_open_channel(self, _btn=None):
-        self._launch(["bash", os.path.join(HERE, "channel.sh"), "settings"], "Update channel")
-
-
-def main(argv):
-    if "--dump" in argv[1:]:
-        print(json.dumps(snapshot(), indent=2))
-        return 0
-    print("updates-settings.py: this page opens inside the Settings window (settings.sh window update)",
-          file=sys.stderr)
-    return 1
-
-
-if __name__ == "__main__":
-    sys.exit(main(sys.argv))

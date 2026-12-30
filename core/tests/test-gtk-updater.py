@@ -97,6 +97,34 @@ class IdentityAndSummaryTests(unittest.TestCase):
         self.assertIn("2026-12-20", rows["system"]["detail"])
         self.assertFalse(rows["system"]["pending"])
 
+    def test_stale_behind_cache_reconciled_when_installed_matches_latest(self):
+        cache = {
+            "checked": "1735000000",
+            "release": "1",
+            "release_state": "behind",
+            "release_tag": "v0.1.32",
+            "pacman": "0",
+            "aur": "0",
+        }
+        rows = {
+            r["key"]: r
+            for r in UPD.summarize_pending_updates(
+                cache, channel="main", installed_version="0.1.32"
+            )
+        }
+        self.assertEqual(rows["demiarch"]["value"], "Up to date")
+        self.assertEqual(rows["demiarch"]["detail"], "Latest stable: 0.1.32")
+        self.assertFalse(rows["demiarch"]["pending"])
+
+    def test_read_installed_version_prefers_toolbox_over_stale_state(self):
+        with tempfile.TemporaryDirectory() as td:
+            with open(os.path.join(td, "VERSION"), "w", encoding="utf-8") as fh:
+                fh.write("0.1.32" + chr(10))
+            ver = UPD.read_installed_version(
+                state={"DEMIARCH_VERSION": "0.1.31"}, toolbox_dir=td
+            )
+            self.assertEqual(ver, "0.1.32")
+
     def test_ansi_stripping_and_stage_detection(self):
         raw = "\x1b[1;34m:: Synchronizing package databases...\x1b[0m\r\n"
         cleaned = UPD.strip_ansi(raw)
