@@ -209,6 +209,11 @@ def device_paired(address, ctl=None):
     return _device_flag(address, "paired", ctl=ctl)
 
 
+def device_bonded(address, ctl=None):
+    """True only when bluetoothctl info reports Bonded: yes, i.e. a key is stored."""
+    return _device_flag(address, "bonded", ctl=ctl)
+
+
 def _pair_session(address, pin=None, ctl=None, timeout=PAIR_TIMEOUT):
     """Pair inside an interactive bluetoothctl session that keeps a pairing agent.
 
@@ -269,6 +274,18 @@ def _pair_session(address, pin=None, ctl=None, timeout=PAIR_TIMEOUT):
         ):
             time.sleep(0.05)
         send("default-agent")
+        # With the BlueZ default AlwaysPairable = false, the adapter is only
+        # pairable while an agent is the default. Turn pairable on explicitly so
+        # the kernel stores the link key (store_hint) and the bond survives.
+        send("pairable on")
+        pairable_deadline = time.monotonic() + 3
+        while proc.poll() is None and time.monotonic() < pairable_deadline:
+            text = output().lower()
+            if "changing pairable on succeeded" in text or "failed to set pairable" in text:
+                break
+            if "no default controller" in text:
+                break
+            time.sleep(0.05)
         send(f"pair {address}")
         deadline = time.monotonic() + timeout
         is_paired = False
@@ -281,16 +298,19 @@ def _pair_session(address, pin=None, ctl=None, timeout=PAIR_TIMEOUT):
                 if not pin_sent:
                     send(pin)
                     pin_sent = True
-            if device_paired(address, ctl=ctl):
+            if device_bonded(address, ctl=ctl):
                 is_paired = True
                 break
             text = output().lower()
+            # "Pairing successful" without a stored bond is a failure; stop waiting.
+            if "pairing successful" in text:
+                break
             if _pairing_error(text) or proc.poll() is not None:
                 break
             time.sleep(0.2)
 
         # BlueZ reports Paired before the Pair call itself completes.
-        if is_paired:
+        if is_paired or "pairing successful" in output().lower():
             complete_deadline = time.monotonic() + PAIR_COMPLETE_TIMEOUT
             while time.monotonic() < complete_deadline:
                 text = output().lower()
@@ -339,12 +359,17 @@ def pair_device(address, pin=None, ctl=None):
         if not pin or "\n" in pin or "\r" in pin:
             pin = None
     output = clean_output(_pair_session(address, pin=pin, ctl=ctl))
-    if not device_paired(address, ctl=ctl):
+    if not device_bonded(address, ctl=ctl):
         needs_pin = pin is None and any(
             token in output.lower() for token in PIN_REQUESTS
         )
         if needs_pin:
             error = "Enter the PIN or passkey for this device."
+        elif "pairing successful" in output.lower() or device_paired(address, ctl=ctl):
+            error = (
+                "Pairing finished, but the link key was not stored "
+                "(Bonded: no), so the device would be forgotten later."
+            )
         else:
             error = _pairing_error(output) or "Pairing did not complete"
         return {

@@ -45,7 +45,15 @@ def prompt(text="[Earbuds]> "):
     emit("\x1b[0;94m" + text + "\x1b[0m")
 
 def finish_pairing():
-    mark("paired")
+    # pairable-off: the kernel does not ask to store the key, so nothing is bonded.
+    # not-bonded: Paired shows yes, but no key was stored.
+    if mode in ("pairable-off", "pairable-off-stuck") and not has("pairable"):
+        pass
+    elif mode == "not-bonded":
+        mark("paired")
+    else:
+        mark("paired")
+        mark("bonded")
     if mode == "no-completion":
         return
     def complete():
@@ -57,12 +65,12 @@ def finish_pairing():
 if args[:1] == ["info"]:
     record(["info"])
     print("Device " + args[1])
-    for label, name in (("Paired", "paired"), ("Bonded", "paired"),
+    for label, name in (("Paired", "paired"), ("Bonded", "bonded"),
                         ("Trusted", "trusted"), ("Connected", "connected")):
         print("\t" + label + ": " + ("yes" if has(name) else "no"))
     sys.exit(0)
 if args[:1] == ["trust"]:
-    record(["trust", has("paired"), has("complete")])
+    record(["trust", has("bonded"), has("complete")])
     mark("trusted")
     sys.exit(0)
 if args[:1] == ["connect"]:
@@ -99,6 +107,10 @@ if args[:1] == ["--agent"]:
                 finish_pairing()
             else:
                 emit("Failed to pair: org.bluez.Error.AuthenticationFailed\n")
+        elif cmd == "pairable on" and mode != "pairable-off-stuck":
+            mark("pairable")
+            prompt("[bluetoothctl]> ")
+            emit("Changing pairable on succeeded\n")
         elif cmd.startswith("pair "):
             addr = cmd.split()[1]
             if mode == "unavailable":
@@ -110,7 +122,9 @@ if args[:1] == ["--agent"]:
                 emit("No default controller available\n")
                 continue
             emit("Attempting to pair with " + addr + "\n")
-            if mode in ("ok", "connect-fails", "connect-fails-but-connected", "no-completion"):
+            if mode in ("ok", "connect-fails", "connect-fails-but-connected", "no-completion",
+                        "pairable-off", "pairable-off-stuck",
+                        "not-bonded"):
                 emit("Request confirmation\n")
                 emit("Confirm passkey 123456 (auto)")
                 finish_pairing()
@@ -207,6 +221,10 @@ class PairTests(unittest.TestCase):
         self.assertIn(["trust", True, True], calls)
         self.assertIn(["connect", True], calls)
         self.assertLess(calls.index(["trust", True, True]), calls.index(["connect", True]))
+        self.assertLess(
+            calls.index(["stdin", "pairable on"]),
+            calls.index(["stdin", "pair " + ADDR]),
+        )
 
     def test_wait_for_pairing_success_is_bounded(self):
         os.environ["BT_MODE"] = "no-completion"
@@ -293,6 +311,31 @@ class PairTests(unittest.TestCase):
                 res = bt.pair_device(ADDR, ctl=self.mock)
                 self.assertLess(time.monotonic() - start, 3)
                 self.assertEqual(res, {"ok": False, "error": error, "needs_pin": False})
+                self.assert_not_trusted()
+
+    def test_pairable_off_adapter_is_made_pairable_and_bonded(self):
+        os.environ["BT_MODE"] = "pairable-off"
+        res = bt.pair_device(ADDR, ctl=self.mock)
+        self.assertEqual(res, {"ok": True, "error": None, "needs_pin": False})
+        calls = self.calls()
+        self.assertLess(
+            calls.index(["stdin", "pairable on"]),
+            calls.index(["stdin", "pair " + ADDR]),
+        )
+        self.assertTrue(os.path.exists(os.path.join(self.state, "bonded")))
+        self.assertIn(["trust", True, True], calls)
+
+    def test_pairing_successful_without_bond_is_an_error(self):
+        for mode in ("not-bonded", "pairable-off-stuck"):
+            with self.subTest(mode=mode):
+                self.reset_state()
+                os.environ["BT_MODE"] = mode
+                start = time.monotonic()
+                res = bt.pair_device(ADDR, ctl=self.mock)
+                self.assertLess(time.monotonic() - start, 10)
+                self.assertFalse(res["ok"], res)
+                self.assertFalse(res["needs_pin"], res)
+                self.assertIn("Bonded: no", res["error"])
                 self.assert_not_trusted()
 
     def test_invalid_address_does_nothing(self):
