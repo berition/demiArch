@@ -81,6 +81,13 @@ bar_case '' 0.1.28
 check "bar: without a toolbox VERSION, the state version is still used (0.1.28, 3 behind)" \
   'grep -q "^release=3$" "$cache"'
 
+# Stale cache from before an update: cache says 1 behind v0.1.31, toolbox VERSION is now 0.1.31.
+now=$(date +%s)
+printf 'checked=%s\nttl=2400\nrelease=1\nrelease_state=behind\nrelease_tag=v0.1.31\npacman=0\naur=0\n' "$now" > "$cache"
+printf '0.1.31\n' > "$tb/VERSION"
+check "bar, stale cache: installed 0.1.31 is not shown behind cached latest v0.1.31" \
+  'out=$(env DEMIARCH_UPDATES_CACHE_ONLY=1 PATH="$bin:$PATH" XDG_CACHE_HOME="$work/cache" DEMIARCH_TOOLBOX_DIR="$tb" DEMIARCH_STATE_FILE="$state" bash "$repo/desktops/shared/waybar/updates.sh" show); [[ $(jq -r .text <<<"$out") == "$icon" && $(jq -r .class <<<"$out") == idle && $(jq -r .tooltip <<<"$out") == "demiArch is up to date with the latest release (v0.1.31)"* ]]'
+
 # ── demiarch update --dry-run ──
 # shellcheck source=core/lib/common.sh
 source "$repo/lib/common.sh"
