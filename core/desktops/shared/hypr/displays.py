@@ -887,6 +887,10 @@ def apply_primary_live(primary_name):
         pass
 
 
+def is_hdr_monitor(cfg):
+    return not cfg.get("disabled") and str(cfg.get("cm") or "").lower() in ("hdr", "hdredid")
+
+
 def apply_configs_live(configs, primary=None, dry_run=False):
     """Apply a sequence/dict of monitor configs live via `hyprctl eval`.
 
@@ -906,6 +910,19 @@ def apply_configs_live(configs, primary=None, dry_run=False):
         res = run_hyprctl(["eval", call])
         if res.returncode != 0:
             raise RuntimeError(f"hyprctl eval failed for {call}: {res.stderr.strip() or res.stdout.strip()}")
+    if items:
+        raw = load_monitors_raw()
+        states = {m.get("name"): monitor_to_config(m, raw) for m in raw}
+        if not raw:
+            states = dict(read_display_lua().get("monitors") or {})
+        for cfg in items:
+            states[cfg["name"]] = cfg
+        hdr = any(is_hdr_monitor(c) for c in states.values())
+        res = run_hyprctl(["eval",
+            'if type(demiarch_hdr_decorations) == "table" then demiarch_hdr_decorations.set('
+            + ("true" if hdr else "false") + ") end"])
+        if res.returncode != 0:
+            raise RuntimeError(f"hyprctl eval failed for window decorations: {res.stderr.strip()}")
     if primary:
         apply_primary_live(primary)
     sync_xdpi()

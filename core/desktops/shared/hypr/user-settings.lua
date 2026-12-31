@@ -133,7 +133,23 @@ if type(hl) == "table" and type(hl.get_config) == "function"
   kept = filtered
 end
 
-local chunk = load(table.concat(kept, "\n"), "@" .. overrides, "t")
-if chunk ~= nil then pcall(chunk) end
+local decorations = rawget(_G, "demiarch_hdr_decorations")
+local chunk
+if type(decorations) == "table" then
+  -- Intercept only the saved user overrides; keep user values for later switching.
+  local wrapped_hl = setmetatable({
+    config = function(c, ...)
+      return hl.config(decorations.capture(c), ...)
+    end,
+  }, { __index = hl })
+  local env = setmetatable({ hl = wrapped_hl }, { __index = _G, __newindex = _G })
+  chunk = load(table.concat(kept, "\n"), "@" .. overrides, "t", env)
+else
+  chunk = load(table.concat(kept, "\n"), "@" .. overrides, "t")
+end
+if chunk ~= nil then
+  pcall(chunk)
+  if type(decorations) == "table" then decorations.refresh() end
+end
 pcall(apply_generated_cursor_theme)
 pcall(apply_reduced_effects)
