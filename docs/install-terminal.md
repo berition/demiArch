@@ -206,7 +206,31 @@ why it cannot be installed there.
 
 ### Use existing partitions
 
-To use a partition that already exists, add a line to `disk.plan` naming the
+You can reuse a partition without writing a plan file:
+
+1. Start the interactive preview with `sudo bash core/install.sh --advanced --dry-run`.
+2. Choose **Choose partitions manually**.
+3. For root (`/`), choose **Use an existing partition**. If more than one disk
+   has available partitions, choose a disk first.
+4. For a separate `/home` or swap, enter `existing` when asked for its size,
+   then choose **Use an existing partition**.
+5. Pick a partition from the list, which shows each partition's size,
+   filesystem and label.
+
+Choose **Format** to erase the partition and start fresh. Root (`/`) must be
+formatted. For `/home` and swap, **Keep** preserves the existing contents when
+the partition has a supported filesystem. Before adding a formatting choice to
+the plan, the installer asks you to confirm that the named partition will be
+erased. Nothing is written until you review the whole plan and complete the
+final installation confirmation.
+
+The list does not offer EFI system partitions, mounted or otherwise active
+partitions, or partitions already selected for another mount point. Windows,
+NTFS and BitLocker partitions are left untouched and are not offered. The
+installer still creates a new 1 GiB EFI system partition, so the disk containing
+root needs 1 GiB of unallocated space for it.
+
+To write the layout yourself instead, add a line to `disk.plan` naming the
 partition itself, followed by `format` or `keep`:
 
 ```text
@@ -316,10 +340,11 @@ sudo bash core/install.sh --advanced --dry-run
 The preview lists your disks, partitions, and warnings about other operating
 systems. Choose **Install alongside using free space**, which suggests the
 largest suitable free region, or **Choose partitions manually** to pick free
-regions yourself. Then choose the root size and, if you want, a separate
+regions or existing partitions yourself. Then choose the size if you are
+creating a new root partition and, if you want, add a separate
 `/home` and swap partition. Review every change before exiting. **Back to
-editing** lets you change your choices. To use existing partitions, write a plan file and
-pass it with `--plan`. Add `--plain` to answer one question at a time without the
+editing** lets you change your choices. See
+[Use existing partitions](#use-existing-partitions) to reuse a partition. Add `--plain` to answer one question at a time without the
 full-screen pages; this is also the fallback when those pages are unavailable.
 
 To describe the layout yourself, you can instead create a file named `disk.plan`:
