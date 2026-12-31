@@ -1481,6 +1481,12 @@ def create_launcher_window(
 
         def present_at(self, new_anchor="center"):
             """Show (or re-anchor) the launcher cleanly at new_anchor."""
+            rebuild = getattr(self, "_surface_rebuilder", None)
+            if rebuild is not None:
+                replacement = rebuild(self, new_anchor)
+                if replacement is not None and replacement is not self:
+                    replacement.present_at(new_anchor)
+                    return
             self._cancel_focus_out_timer()
             self._closing = False
             self._open = True
@@ -1950,6 +1956,13 @@ def send_daemon_command(command, sock_path=None, timeout=1.0):
     return b"".join(chunks).decode("utf-8", "replace").strip()
 
 
+def dg_token_stale(token):
+    dg = _import_demiarch_gtk()
+    if dg is None or not hasattr(dg, "panel_close_token_is_stale"):
+        return False
+    return dg.panel_close_token_is_stale(token)
+
+
 class LauncherDaemon:
     """Resident pre-warmed GTK3 launcher daemon serving Unix socket + SIGUSR1 IPC."""
 
@@ -2028,6 +2041,45 @@ class LauncherDaemon:
             self.window.set_apps(apps)
         return True
 
+    def _rebuild_window_for_anchor(self, window, anchor):
+        """Replace the resident window when its surface type cannot serve anchor.
+
+        The daemon pre-warms its window centred, which makes it a gtk-layer-shell
+        surface (namespace demiarch-app-launcher). A layer surface cannot become a
+        floating Hyprland window later, so an anchored open (e.g. --anchor southwest)
+        on it stayed a centred layer surface. Likewise a window realized as a floating
+        panel cannot become a layer surface for a centred open. In both cases build a
+        fresh window for the requested anchor before it is realized.
+        """
+        layer_shell = _import_layer_shell()
+        if window is None or layer_shell is None or not layer_shell.is_supported():
+            return window
+        layer = bool(getattr(window, "_layer_shell_initialized", False))
+        if anchor != "center":
+            needs_new = layer
+        else:
+            needs_new = (not layer) and bool(window.get_realized()) and (
+                getattr(window, "_placer", None) is not None
+                or getattr(window, "_panel_class", None) is not None)
+        if not needs_new:
+            return window
+        apps = list(window.all_apps)
+        palette = dict(window.palette)
+        if window.is_open:
+            window.dismiss()
+        window._surface_rebuilder = None
+        window.destroy()
+        fresh = create_launcher_window(
+            anchor=anchor,
+            apps=apps,
+            palette=palette,
+            daemon_mode=True,
+            icon_cache=self._icon_cache,
+        )
+        fresh._surface_rebuilder = self._rebuild_window_for_anchor
+        self.window = fresh
+        return fresh
+
     def _open_launcher(self, anchor):
         dismiss_other_menus()
         self.reload_colors(force=False)
@@ -2061,6 +2113,12 @@ class LauncherDaemon:
             }
             return json.dumps(payload)
         if action == "dismiss" or action == "close":
+            # "dismiss center" (launcher.sh dismiss) carries an anchor, not a token.
+            token = parts[1] if len(parts) >= 2 and parts[1] not in VALID_ANCHORS else None
+            token = token or os.environ.get("DEMIARCH_PANEL_TOKEN")
+            if token and dg_token_stale(token):
+                # Close meant for an earlier open generation: keep the current drawer.
+                return "stale"
             if self.window is not None and self.window.is_open:
                 self.window.dismiss()
             return "closed"
@@ -2220,6 +2278,7 @@ class LauncherDaemon:
                 daemon_mode=True,
                 icon_cache=self._icon_cache,
             )
+            self.window._surface_rebuilder = self._rebuild_window_for_anchor
 
             theme = Gtk.IconTheme.get_default()
             if theme is not None:
@@ -2293,8 +2352,13 @@ def parse_cli_argv(argv):
 def main(argv=None):
     opts = parse_cli_argv(sys.argv[1:] if argv is None else argv)
     if opts["send_cmd"]:
+        send_cmd = opts["send_cmd"]
+        panel_token = os.environ.get("DEMIARCH_PANEL_TOKEN")
+        if panel_token and send_cmd in ("dismiss", "close"):
+            # Forward the proxy's generation to the daemon; the daemon has its own environment.
+            send_cmd = f"{send_cmd} {panel_token}"
         try:
-            print(send_daemon_command(opts["send_cmd"]))
+            print(send_daemon_command(send_cmd))
             return 0
         except OSError as err:
             print(f"app-launcher.py: daemon not reachable ({err})", file=sys.stderr)

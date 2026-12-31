@@ -5611,6 +5611,7 @@ def run_bar_daemon():
             StatusNotifierItem ContextMenu call.
             """
             self.close_tray_menu()
+            self.close_other_panel_for_tray_menu()
             x_root = int(getattr(event, "x_root", 0) or 0)
             y_root = int(getattr(event, "y_root", 0) or 0)
             menu_path = str(info.get("menu_path") or "")
@@ -5857,6 +5858,35 @@ def run_bar_daemon():
                 None,
                 _refreshed,
             )
+
+        def _panel_record(self):
+            """Shared bar-panel pidfile record "APP PID [TOKEN]", or None."""
+            rt = os.environ.get("XDG_RUNTIME_DIR") or f"/tmp/demiarch-runtime-{os.getuid()}"
+            try:
+                with open(os.path.join(rt, f"demiarch-bar-panel.{os.getuid()}"), encoding="utf-8") as fh:
+                    text = fh.read().strip()
+            except OSError:
+                return None
+            return text or None
+
+        def close_other_panel_for_tray_menu(self):
+            """Opening a tray menu closes whichever bar panel is open (one popup at a time)."""
+            dg = _import_demiarch_gtk()
+            if dg is not None and hasattr(dg, "close_other_bar_panel"):
+                try:
+                    dg.close_other_bar_panel("tray-menu")
+                except Exception:
+                    pass
+            self._panel_record_at_menu_open = self._panel_record()
+
+        def _watch_panel_record(self):
+            """Close an open tray menu once another bar panel opens."""
+            if self._active_menu is None and self._pending_menu is None:
+                return True
+            record = self._panel_record()
+            if record is not None and record != getattr(self, "_panel_record_at_menu_open", None):
+                self.close_tray_menu()
+            return True
 
         def close_tray_menu(self):
             self._pending_menu = None
@@ -6249,6 +6279,7 @@ def run_bar_daemon():
             self._setup_signals()
             self._setup_monitors()
             self.sni_host = SniTrayHost(self)
+            GLib.timeout_add(150, self.sni_host._watch_panel_record)
             self._refresh_hyprland_snapshot()
             self._start_hyprland_socket_thread()
             self._start_swaync_thread()

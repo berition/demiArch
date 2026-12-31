@@ -743,9 +743,15 @@ def release_menu_slot():
             pass
 
 
-def close_active_menu(menu_id=None):
+def close_active_menu(menu_id=None, token=None):
     # Try daemon socket first so closing an open menu never kills the resident daemon.
-    reply = _send_daemon_request({"cmd": "close", "menu_id": menu_id}, timeout_s=0.5)
+    request = {"cmd": "close", "menu_id": menu_id}
+    if token:
+        request["token"] = str(token)
+    reply = _send_daemon_request(request, timeout_s=0.5)
+    if isinstance(reply, dict) and reply.get("stale"):
+        # Keep the active record of the menu that opened after this close was sent.
+        return False
     if isinstance(reply, dict) and "closed" in reply:
         if reply["closed"]:
             return True
@@ -1482,6 +1488,7 @@ def _define_menu_window(dg, Gdk, GLib, Gtk, Pango):
             if _process_is_menu_daemon():
                 dismiss = [sys.executable, os.path.realpath(__file__), "close"]
             dg.register_resident_bar_panel(self.menu_id or "menu", dismiss)
+            self._shared_panel_token = dg.resident_bar_panel_token()
 
         def _guard_placement(self):
             guard = getattr(dg, "PANEL_PLACEMENT_GUARD_SEC", 0.35) if dg is not None else 0.35
@@ -1662,7 +1669,12 @@ def _define_menu_window(dg, Gdk, GLib, Gtk, Pango):
                     panel_sort.record_use(self.sort_panel, self.selected_item.get("id"))
             self._cancel_leave_close()
             if getattr(self, "_panel_class", None) and dg is not None and hasattr(dg, "release_resident_bar_panel"):
-                dg.release_resident_bar_panel()
+                token = getattr(self, "_shared_panel_token", None)
+                if token is not None:
+                    # A replaced menu may be destroyed after the next menu registered.
+                    dg.release_resident_bar_panel(token=token)
+                else:
+                    dg.release_resident_bar_panel()
             placer = getattr(self, "_placer", None)
             if placer is not None:
                 placer.stop()
@@ -1754,8 +1766,8 @@ def cmd_last(as_json=False):
     return 0
 
 
-def cmd_close(menu_id=None, as_json=False):
-    closed = close_active_menu(menu_id=menu_id)
+def cmd_close(menu_id=None, as_json=False, token=None):
+    closed = close_active_menu(menu_id=menu_id, token=token)
     if as_json:
         print(json.dumps({"closed": closed, "menu_id": menu_id}))
     else:
@@ -1773,6 +1785,7 @@ def cmd_daemon():
     GLib = cache["GLib"]
     Gtk = cache["Gtk"]
     MenuWindow = cache["MenuWindow"]
+    dg = cache["dg"]
 
     lock_fh = open(daemon_lock_file(), "w", encoding="utf-8")
     try:
@@ -1885,6 +1898,11 @@ def cmd_daemon():
             return
 
         if cmd == "close":
+            if dg is not None and hasattr(dg, "panel_close_token_is_stale") \
+                    and dg.panel_close_token_is_stale(req.get("token")):
+                # A close meant for an earlier open generation; the menu opened since stays.
+                _reply_and_close(conn, {"closed": False, "stale": True})
+                return
             target_id = req.get("menu_id")
             if current["win"] is not None:
                 if target_id is None or (
@@ -2195,6 +2213,8 @@ def build_parser():
 
     p_close = sub.add_parser("close", help="Close any open native menu.")
     p_close.add_argument("--menu-id", default=None)
+    p_close.add_argument("--token", default=None,
+                         help="Only close the menu opened with this panel generation token.")
     p_close.add_argument("--json", action="store_true")
 
     return parser
@@ -2213,7 +2233,8 @@ def main(argv=None):
         if args.command == "last":
             return cmd_last(as_json=args.json)
         if args.command == "close":
-            return cmd_close(menu_id=args.menu_id, as_json=args.json)
+            token = args.token or os.environ.get("DEMIARCH_PANEL_TOKEN")
+            return cmd_close(menu_id=args.menu_id, as_json=args.json, token=token)
         if args.command == "daemon":
             return cmd_daemon()
         return cmd_run(args)

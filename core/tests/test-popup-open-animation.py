@@ -610,7 +610,7 @@ class PopupSignalProcessTests(unittest.TestCase):
                             while time.monotonic() < deadline:
                                 try:
                                     with open(pidfile) as fh:
-                                        if fh.read().split()[-1:] == [str(first.pid)]:
+                                        if fh.read().split()[1:2] == [str(first.pid)]:
                                             break
                                 except FileNotFoundError:
                                     pass

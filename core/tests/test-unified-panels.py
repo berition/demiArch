@@ -84,7 +84,9 @@ class SharedBlurRuleTests(unittest.TestCase):
         block = self._block("bar-popup-hidden")
         self.assertIn('tag = "demiarch-popup-hidden"', block)
         self.assertIn("no_blur = true", block)
-        self.assertIn('opacity = "0 override 0 override"', block)
+        # The compositor must not override opacity: GTK opacity alone drives visibility
+        # and the open fade, so the reveal is not held back by the hidden tag.
+        self.assertNotIn("opacity", block)
 
     def test_shared_layer_blur_covers_tray_menu(self):
         block = self._block("bar-panel-layer-blur")
@@ -148,7 +150,7 @@ class ScaleGeometryMatrixTests(unittest.TestCase):
                         self.assertEqual(ty, max(bar_h, bar_h + exp_wh - h - dg.PANEL_CORNER_GAP))
                     elif anchor == "calendar":
                         self.assertEqual(tx, (exp_mw - w) // 2)
-                        self.assertEqual(ty, bar_h + min(4, exp_wh - h))
+                        self.assertEqual(ty, bar_h + min(dg.PANEL_CORNER_GAP, exp_wh - h))
                     elif anchor == "center":
                         self.assertEqual(tx, (exp_mw - w) // 2)
                         self.assertEqual(ty, bar_h + (exp_wh - h) // 2)
@@ -299,7 +301,8 @@ class SharedCloseAndSwitchTests(unittest.TestCase):
                     proxy = dg.register_resident_bar_panel(app_id, dismiss)
                     self.assertIsNotNone(proxy)
                     self.assertNotEqual(proxy, os.getpid())
-                    self.assertEqual(self._read_pidfile(), [app_id, str(proxy)])
+                    self.assertEqual(self._read_pidfile(), [app_id, str(proxy), dg.current_panel_token()])
+                    self.assertEqual(len(self._read_pidfile()), 3)
                     # Same panel re-placing keeps the same proxy.
                     self.assertEqual(dg.register_resident_bar_panel(app_id, dismiss), proxy)
 
@@ -321,7 +324,8 @@ class SharedCloseAndSwitchTests(unittest.TestCase):
     def test_resident_panel_release_clears_its_own_pidfile_entry(self):
         dismiss = [sys.executable, "-c", "pass"]
         proxy = dg.register_resident_bar_panel("settings", dismiss)
-        self.assertEqual(self._read_pidfile(), ["settings", str(proxy)])
+        self.assertEqual(self._read_pidfile(), ["settings", str(proxy), dg.resident_bar_panel_token()])
+        self.assertEqual(len(self._read_pidfile()), 3)
         dg.release_resident_bar_panel()
         self.assertEqual(self._read_pidfile(), [])
         self.assertFalse(dg._panel_pid_alive(proxy))
@@ -336,6 +340,9 @@ class SharedCloseAndSwitchTests(unittest.TestCase):
         self.assertIn('"--send", "dismiss"', launcher)
 
     def test_popup_opacity_animation_slow_first_frame_does_not_skip_fade(self):
+        # New design: progress follows the real clock from the fade start. A slow first
+        # paint lands part-way along the curve instead of restarting it (which stretched
+        # opens), and a first paint later than the duration finishes the fade at once.
         values = []
 
         class DummyTarget:
@@ -344,13 +351,615 @@ class SharedCloseAndSwitchTests(unittest.TestCase):
 
         anim = dg.PopupOpacityAnimation([DummyTarget()])
         anim.start(0.0, 1.0, 140)
-        # Simulate a slow 4K @ 1.5x initial software-Cairo commit exceeding 140 ms.
-        anim._started_at = time.monotonic() - 0.25
+        anim._started_at = time.monotonic() - 0.07
         keep_going = anim._tick()
         self.assertTrue(keep_going)
-        self.assertGreater(anim.value, 0.0)
+        self.assertGreater(anim.value, 0.5)
         self.assertLess(anim.value, 1.0)
+        started = anim._started_at
+        anim._started_at = time.monotonic() - 0.25
+        self.assertNotEqual(started, anim._started_at)
+        keep_going = anim._tick()
+        self.assertFalse(keep_going)
+        self.assertEqual(anim.value, 1.0)
+        self.assertFalse(anim.running)
         anim.stop()
+
+    def test_popup_fade_uses_frame_clock_when_widget_is_realized(self):
+        if not HAS_GTK:
+            self.skipTest("GTK display unavailable")
+        win = Gtk.Window()
+        win.realize()
+        try:
+            anim = dg.PopupOpacityAnimation([win])
+            anim.start(0.0, 1.0, dg.POPUP_OPEN_ANIM_MS)
+            self.assertEqual(anim.driver, "frame-clock")
+            self.assertIsNotNone(anim._tick_id)
+            self.assertIsNone(anim._source)
+            anim.stop()
+            self.assertIsNone(anim._tick_id)
+        finally:
+            win.destroy()
+        # Headless targets without a frame clock fall back to the timer.
+        class DummyTarget:
+            def set_opacity(self, v):
+                pass
+        anim = dg.PopupOpacityAnimation([DummyTarget()])
+        anim.start(0.0, 1.0, 140)
+        self.assertEqual(anim.driver, "timer")
+        anim.stop()
+
+    def test_reveal_drops_hidden_tag_without_blocking_the_fade(self):
+        src = (HYPR_DIR / "demiarch_gtk.py").read_text(encoding="utf-8")
+        reveal = src[src.index("    def _reveal_window(self, force=False):"):]
+        reveal = reveal[:reveal.index("\n    def ", 10)]
+        self.assertIn("threading.Thread(", reveal)
+        self.assertIn("_client_address", reveal)
+        self.assertLess(reveal.index("tag = '-demiarch-popup-hidden'"),
+                        reveal.index("start_popup_open_animation(self.window)"))
+
+    def test_calendar_and_corner_panels_share_the_8px_gap(self):
+        spec = __import__("importlib.util", fromlist=["util"])
+        loader = spec.spec_from_file_location("calendar_panel_gap", HYPR_DIR / "calendar-panel.py")
+        cal = spec.module_from_spec(loader)
+        loader.loader.exec_module(cal)
+        self.assertEqual(dg.PANEL_CORNER_GAP, 8)
+        self.assertEqual(cal.PANEL_GAP, dg.PANEL_CORNER_GAP)
+        mon = {"id": 0, "name": "DP-1", "x": 0, "y": 0, "width": 3840, "height": 2160,
+               "scale": 1.5, "transform": 0, "reserved": [0, 0, 0, 0]}
+        _, (wx, wy, ww, wh) = dg.monitor_logical_rect(mon)
+        _cx, cy = dg.compute_popup_position("calendar", 308, 280, mon)
+        self.assertEqual(cy, wy + 8)
+        _sx, sy = dg.compute_popup_position("southeast", 420, 500, mon)
+        self.assertEqual(sy + 500, wy + wh - 8)
+
+    def test_every_panel_pointer_leave_handler_runs_without_name_error(self):
+        if not HAS_GTK:
+            self.skipTest("GTK display unavailable")
+        import importlib.util
+        import types
+
+        def load(name, filename):
+            spec = importlib.util.spec_from_file_location(name, HYPR_DIR / filename)
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            return mod
+
+        event = types.SimpleNamespace(detail=None)
+        future = time.monotonic() + 60.0
+        checked = []
+
+        cal_mod = load("calendar_panel_leave", "calendar-panel.py")
+        cal = types.SimpleNamespace(Gdk=Gdk, _pointer_entered=True, _placement_guard_until=future)
+        cal_mod.CalendarPanel._on_pointer_leave(cal, None, event)
+        cal_mod.CalendarPanel._close_if_pointer_left(
+            types.SimpleNamespace(_pointer_inside=True, _placement_guard_until=future))
+        checked.append("calendar")
+
+        upd = load("updater_leave", "demiarch-updater.py")
+        u = types.SimpleNamespace(Gdk=Gdk, anchor="southwest", _pointer_entered=True,
+                                  hold_open=False, state="idle", auth_active=False,
+                                  _placement_guard_until=future)
+        upd.UpdaterWindow._on_pointer_leave(u, None, event)
+        upd.UpdaterWindow._close_if_pointer_left(
+            types.SimpleNamespace(anchor="southwest", _pointer_inside=True, hold_open=False,
+                                  state="idle", auth_active=False,
+                                  _placement_guard_until=future))
+        checked.append("updater")
+
+        menu_mod = load("menu_leave", "demiarch_menu.py")
+        menu_cls = menu_mod._ensure_gtk().get("MenuWindow")
+        self.assertIsNotNone(menu_cls, "menu window class not found")
+        menu_cls._on_pointer_leave(
+            types.SimpleNamespace(_pointer_entered=True, _placement_guard_until=future), None, event)
+        checked.append("menu")
+
+        launcher = load("launcher_leave", "app-launcher.py")
+        lwin = launcher.create_launcher_window(anchor="southwest", apps=[], daemon_mode=True)
+        try:
+            lwin._pointer_entered = True
+            lwin._open = True
+            lwin._placement_guard_until = future
+            lwin._on_pointer_leave(None, event)
+            lwin._close_if_pointer_left()
+        finally:
+            lwin.destroy()
+        checked.append("launcher")
+
+        corner = dg.CornerPanelWindow("Sound", anchor="southeast", app_id="sound")
+        try:
+            corner._pointer_entered = True
+            corner._placement_guard_until = future
+            corner._on_pointer_leave(None, event)
+            corner._close_if_pointer_left()
+        finally:
+            corner.destroy()
+        checked.append("corner")
+        self.assertEqual(checked, ["calendar", "updater", "menu", "launcher", "corner"])
+
+
+@unittest.skipUnless(dg is not None, "demiarch_gtk unavailable")
+class AllPanelSwitchTests(unittest.TestCase):
+    # (panel id, launch path). All bar menus share one resident daemon.
+    PANELS = (
+        ("tray-menu", "tray"), ("launcher", "launcher"), ("settings", "menu"),
+        ("power", "menu"), ("sound", "shell"), ("titlebars", "menu"),
+        ("windows", "menu"), ("updates", "menu"), ("notifications", "menu"),
+        ("calendar", "direct"), ("bluetooth", "shell"), ("network-manager", "shell"),
+        ("displays", "standalone"), ("updater", "shell"),
+    )
+
+    def test_every_panel_switch_keeps_only_new_panel_after_late_close(self):
+        import ast
+        import contextlib
+        import importlib.util
+        import io
+        import itertools
+        import json
+        import signal
+        import types
+
+        def load(filename):
+            spec = importlib.util.spec_from_file_location(
+                "switch_" + re.sub(r"\W", "_", filename), HYPR_DIR / filename)
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            return mod
+
+        menu, launcher, bar = load("demiarch_menu.py"), load("app-launcher.py"), load("demiarch-bar.py")
+        trees = {}
+
+        def function(mod, name, scope, parent=None):
+            tree = trees.setdefault(mod.__file__, ast.parse(Path(mod.__file__).read_text(encoding="utf-8")))
+            base = tree
+            if parent:
+                base = next(n for n in ast.walk(tree)
+                            if isinstance(n, (ast.ClassDef, ast.FunctionDef)) and n.name == parent)
+            fn = next(n for n in ast.walk(base) if isinstance(n, ast.FunctionDef) and n.name == name)
+            ns = dict(mod.__dict__)
+            ns.update(scope)
+            exec(compile(ast.Module(body=[fn], type_ignores=[]), mod.__file__, "exec"), ns)
+            return ns[name]
+
+        real_popen = subprocess.Popen
+        real_getpid = os.getpid()
+        kinds = dict(self.PANELS)
+        shell_script = r"""
+source "$1"
+kill() {
+  if [[ "$1" == -0 ]]; then
+    [[ -e "$FAKE_PANEL_DIR/$2.alive" ]]
+    return
+  fi
+  printf '%s\n' "$1" >> "$FAKE_PANEL_DIR/signals"
+  rm -f "$FAKE_PANEL_DIR/$1.alive"
+}
+bar_panel_prepare "$2" --anchor southeast
+printf '%s\n' "$$"
+"""
+        with tempfile.TemporaryDirectory(prefix="demiarch-switch-") as runtime, \
+                contextlib.ExitStack() as stack:
+            root = Path(runtime)
+            fake = root / "fake"
+            fake.mkdir()
+            stack.enter_context(mock.patch.dict(os.environ, {
+                "XDG_RUNTIME_DIR": runtime, "FAKE_PANEL_DIR": str(fake)}))
+            os.environ.pop("DEMIARCH_PANEL_TOKEN", None)
+            os.environ.pop("DEMIARCH_BAR_PANEL_CLAIMED", None)
+
+            ctx = {"pid": real_getpid}
+            residents, processes = {}, {}
+            instances, pending = [], []
+            ids = itertools.count(900000)
+            menu_current = {"win": None, "conn": None, "spec": None}
+            active_file = root / "active.json"
+
+            @contextlib.contextmanager
+            def run_as(inst):
+                group = inst.kind if inst.kind in ("menu", "launcher", "tray") else id(inst)
+                previous = ctx["pid"], dg._resident_panel
+                ctx["pid"] = inst.pid
+                dg._resident_panel = residents.setdefault(
+                    group, {"proc": None, "app_id": None, "token": None})
+                try:
+                    yield
+                finally:
+                    ctx["pid"], dg._resident_panel = previous
+
+            def mark_dead(pid):
+                processes[pid].alive = False
+                (fake / f"{pid}.alive").unlink(missing_ok=True)
+
+            def add_proc(pid, inst=None):
+                processes[pid] = types.SimpleNamespace(pid=pid, alive=True, inst=inst, proxy=None)
+                (fake / f"{pid}.alive").touch()
+                return processes[pid]
+
+            class FakeProxy:
+                def __init__(self, argv):
+                    self.pid = next(ids)
+                    add_proc(self.pid).proxy = self
+                    self.argv = list(argv)
+                    self.stdin = types.SimpleNamespace(close=self.kill)
+
+                def poll(self):
+                    return None if processes[self.pid].alive else 0
+
+                def wait(self, timeout=None):
+                    return 0
+
+                def kill(self):
+                    mark_dead(self.pid)
+
+            def fake_popen(argv, *args, **kwargs):
+                if isinstance(argv, (list, tuple)) and len(argv) >= 3 and argv[2] == dg._RESIDENT_PROXY_CODE:
+                    return FakeProxy(argv)
+                return real_popen(argv, *args, **kwargs)
+
+            def queue_signal(pid):
+                p = processes[pid]
+                mark_dead(pid)
+                if p.proxy is not None:
+                    args = p.proxy.argv[4:]
+                    pending.append(("resident", p.inst, args[0] if args else None, args[1:]))
+                else:
+                    pending.append(("process", p.inst, None, None))
+
+            class ProcessOS:
+                def __getattr__(self, name):
+                    return getattr(os, name)
+
+                @staticmethod
+                def getpid():
+                    return ctx["pid"]
+
+                @staticmethod
+                def kill(pid, sig):
+                    pid = int(pid)
+                    if pid not in processes:
+                        raise AssertionError(f"unexpected signal to pid {pid}")
+                    if not processes[pid].alive:
+                        raise ProcessLookupError(pid)
+                    if sig == signal.SIGTERM:
+                        queue_signal(pid)
+                    elif sig != 0:
+                        raise AssertionError(sig)
+
+            stack.enter_context(mock.patch.object(dg, "os", ProcessOS()))
+            stack.enter_context(mock.patch.object(dg.subprocess, "Popen", side_effect=fake_popen))
+
+            def destroy_menu(win):
+                destroy(win)
+
+            class MenuWindowDouble:
+                def __init__(self, inst):
+                    self.inst = inst
+                    self.menu_id = inst.name
+                    self._panel_class = "panel"
+                    self.sort_panel = None
+                    self.cancelled = False
+                    self._placer = None
+                    self._backdrop = None
+                    self._finished = True
+                    self._cancel_leave_close = lambda: None
+
+                def cancel(self):
+                    self.inst.open = False
+                    if menu_current["win"] is self:
+                        menu_current["win"] = None
+                    destroy_menu(self)
+
+            menu_scope = {"dg": dg, "_process_is_menu_daemon": lambda: True}
+            register_menu = function(menu, "_register_shared_panel", menu_scope, "MenuWindow")
+            destroy = function(menu, "_on_destroy", menu_scope, "MenuWindow")
+
+            def dismiss_menu(_reason="closed"):
+                if menu_current["win"] is not None:
+                    menu_current["win"].cancel()
+
+            def reply(_conn, payload):
+                menu_current["reply"] = payload
+
+            handle_menu = function(menu, "_handle_client", {
+                "dg": dg, "current": menu_current, "_reply_and_close": reply,
+                "_dismiss_current": dismiss_menu})
+
+            def menu_request(payload, timeout_s=None):
+                data = [json.dumps(payload).encode() + b"\n"]
+                conn = types.SimpleNamespace(settimeout=lambda _t: None,
+                                             recv=lambda _n: data.pop(0) if data else b"")
+                menu_current.pop("reply", None)
+                handle_menu(conn)
+                return menu_current.get("reply")
+
+            def get_active():
+                try:
+                    return json.loads(active_file.read_text(encoding="utf-8"))
+                except OSError:
+                    return None
+
+            stack.enter_context(mock.patch.object(menu, "_send_daemon_request", side_effect=menu_request))
+            stack.enter_context(mock.patch.object(menu, "get_active_menu", side_effect=get_active))
+            stack.enter_context(mock.patch.object(menu, "active_file", return_value=str(active_file)))
+            stack.enter_context(mock.patch.object(menu, "lock_file", return_value=str(root / "menu.lock")))
+
+            class LauncherWindowDouble:
+                @property
+                def is_open(self):
+                    return any(i.open for i in instances if i.kind == "launcher")
+
+                def dismiss(self):
+                    for i in instances:
+                        if i.kind == "launcher":
+                            i.open = False
+                    dg.release_resident_bar_panel("launcher")
+
+            launcher_obj = object.__new__(launcher.LauncherDaemon)
+            launcher_obj.window = LauncherWindowDouble()
+
+            def deliver(event):
+                mode, inst, token, args = event
+                with run_as(inst):
+                    if mode == "process":
+                        inst.open = False
+                        dg.clear_panel_pid(inst.name)
+                    elif mode == "window":
+                        if inst.open:
+                            inst.window.cancel()
+                    elif inst.kind == "menu":
+                        self.assertEqual(args[-1:], ["close"])
+                        with mock.patch.dict(os.environ, {"DEMIARCH_PANEL_TOKEN": str(token)}), \
+                                contextlib.redirect_stdout(io.StringIO()):
+                            menu.main(["close"])
+                    elif inst.kind == "launcher":
+                        self.assertEqual(args[-2:], ["--send", "dismiss"])
+                        sent = []
+                        with mock.patch.object(launcher, "send_daemon_command",
+                                               side_effect=lambda command, *a, **kw: sent.append(command) or ""), \
+                                mock.patch.dict(os.environ, {"DEMIARCH_PANEL_TOKEN": str(token)}), \
+                                contextlib.redirect_stdout(io.StringIO()):
+                            launcher.main(["--send", "dismiss"])
+                        self.assertEqual(len(sent), 1)
+                        # The daemon does not inherit the proxy client's environment.
+                        launcher_obj.handle_command(sent[0])
+
+            Tray = type("TrayDouble", (), {
+                name: function(bar, name, {"_import_demiarch_gtk": lambda: dg}, "SniTrayHost")
+                for name in ("_panel_record", "close_other_panel_for_tray_menu",
+                             "_watch_panel_record", "close_tray_menu")
+            })
+            daemon_pids = {kind: next(ids) for kind in ("menu", "launcher", "tray")}
+            tray = None
+
+            def record():
+                try:
+                    return Path(dg.panel_pidfile()).read_text(encoding="utf-8").split()
+                except FileNotFoundError:
+                    return []
+
+            def open_panel(name):
+                kind = kinds[name]
+                inst = types.SimpleNamespace(name=name, kind=kind, open=False,
+                                             pid=daemon_pids.get(kind) or next(ids))
+                instances.append(inst)
+                if kind not in daemon_pids:
+                    add_proc(inst.pid, inst)
+
+                if kind == "shell":
+                    # The shell launcher claims the panel, then execs Python under the same pid.
+                    result = subprocess.run(
+                        ["bash", "-c", shell_script, "bash", str(HYPR_DIR / "bar-panel.sh"), name],
+                        capture_output=True, text=True, timeout=10)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    signals = fake / "signals"
+                    if signals.exists():
+                        for line in signals.read_text().split():
+                            queue_signal(int(line))
+                        signals.unlink()
+                    claimed = record()
+                    self.assertEqual(len(claimed), 3, claimed)
+                    self.assertEqual(claimed[1], result.stdout.strip())
+                    Path(dg.panel_pidfile()).write_text(
+                        f"{name} {inst.pid} {claimed[2]}\n", encoding="utf-8")
+
+                with run_as(inst):
+                    if kind in ("menu", "launcher"):
+                        if kind == "menu" and menu_current["win"] is not None:
+                            # Delay destruction of the menu replaced inside the same daemon.
+                            pending.append(("window", menu_current["win"].inst, None, None))
+                            menu_current["win"] = None
+                        dg.close_other_bar_panel(name)
+                        if kind == "menu":
+                            inst.window = MenuWindowDouble(inst)
+                            register_menu(inst.window)
+                            menu_current["win"] = inst.window
+                            menu_current["spec"] = {"menu_id": name}
+                            active_file.write_text(json.dumps({
+                                "menu_id": name, "pid": inst.pid, "daemon": True}), encoding="utf-8")
+                        else:
+                            dg.register_resident_bar_panel(
+                                "launcher", [sys.executable, str(HYPR_DIR / "app-launcher.py"),
+                                             "--send", "dismiss"])
+                        processes[dg._resident_panel["proc"].pid].inst = inst
+                    elif kind == "tray":
+                        tray.close_other_panel_for_tray_menu()
+                        tray._active_menu = types.SimpleNamespace(
+                            close_submenu=lambda: None,
+                            destroy=lambda: setattr(inst, "open", False))
+                    elif kind == "standalone":
+                        # The Settings Hub closes before launching the full Displays window;
+                        # any other popup closes when Displays takes focus.
+                        for old in instances:
+                            if old is inst or not old.open:
+                                continue
+                            if old.kind == "tray":
+                                tray.close_tray_menu()
+                            else:
+                                current = record()
+                                if current:
+                                    queue_signal(int(current[1]))
+                                    Path(dg.panel_pidfile()).unlink(missing_ok=True)
+                    else:
+                        if kind == "direct" or name == "updater":
+                            dg.close_other_bar_panel(name)
+                        dg.write_panel_pid(name)
+                inst.open = True
+                tray._watch_panel_record()
+                return inst
+
+            checked, failures = [], []
+            for (old_name, old_kind), (new_name, new_kind) in itertools.permutations(self.PANELS, 2):
+                residents.clear()
+                instances.clear()
+                pending.clear()
+                menu_current.update(win=None, conn=None, spec=None)
+                for p in (Path(dg.panel_pidfile()), Path(dg.panel_closed_file()), active_file):
+                    p.unlink(missing_ok=True)
+                tray = Tray()
+                tray._active_menu = tray._pending_menu = tray._active_backdrop = None
+                tray._menu_generation = 0
+                tray._layout_sub_id = None
+                tray.conn = None
+
+                with self.subTest(old=old_name, new=new_name):
+                    try:
+                        old = open_panel(old_name)
+                        self.assertTrue(old.open)
+                        open_panel(new_name)
+                        if old_kind == "standalone":
+                            # Displays is a full settings window; bar popups must not kill it.
+                            self.assertTrue(old.open)
+                            old.open = False
+                        for event in list(pending):
+                            deliver(event)
+                        tray._watch_panel_record()
+                        self.assertEqual([i.name for i in instances if i.open], [new_name])
+                        if new_kind in ("tray", "standalone"):
+                            self.assertEqual(record(), [])
+                        else:
+                            self.assertEqual(len(record()), 3, record())
+                            self.assertEqual(record()[0], new_name)
+                        if new_kind == "menu":
+                            self.assertEqual((get_active() or {}).get("menu_id"), new_name)
+                        checked.append((old_name, new_name))
+                    except Exception as exc:
+                        failures.append(f"{old_name} -> {new_name}: {type(exc).__name__}: {exc}")
+
+            self.assertEqual(failures, [], "\n" + "\n".join(failures))
+            self.assertEqual(len(checked), len(self.PANELS) * (len(self.PANELS) - 1))
+
+
+@unittest.skipUnless(HAS_GTK, "GTK display not available")
+class BluetoothForgetConfirmationTests(unittest.TestCase):
+    def setUp(self):
+        import importlib.util
+
+        runtime = tempfile.TemporaryDirectory(prefix="demiarch-bluetooth-confirm-")
+        self.addCleanup(runtime.cleanup)
+        env = mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR": runtime.name})
+        env.start()
+        self.addCleanup(env.stop)
+        spec = importlib.util.spec_from_file_location("bluetooth_confirm", HYPR_DIR / "bluetooth.py")
+        self.bt = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.bt)
+        self.device = {"address": "00:11:22:33:44:55", "name": "Test headphones",
+                       "paired": True, "connected": False, "trusted": True}
+        self.state = {"available": True, "error": None,
+                      "adapter": {"powered": True, "name": "Adapter", "address": "00:00:00:00:00:00"},
+                      "devices": [self.device]}
+        self.removed = []
+
+        def remove(address):
+            self.removed.append(address)
+            self.state = dict(self.state, devices=[])
+            return {"ok": True}
+
+        for name, value in (
+            ("remove_device", mock.Mock(side_effect=remove)),
+            ("collect_state", mock.Mock(side_effect=lambda **_kw: self.state)),
+            ("stop_active_ctl", mock.Mock()),
+        ):
+            patcher = mock.patch.object(self.bt, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+        dg.init()
+        with mock.patch.object(self.bt.BluetoothWindow, "refresh"):
+            self.app = self.bt.BluetoothWindow(dg, Gtk, GLib, anchor="southeast")
+        self.win = self.app.win
+        self.destroyed = False
+        self.win.connect("destroy", lambda *_: setattr(self, "destroyed", True))
+
+        def cleanup():
+            if not self.destroyed:
+                self.win.destroy()
+            pump()
+        self.addCleanup(cleanup)
+        self.app.state = self.state
+        self.app.render(self.state)
+        self.app._run_async = lambda _status, work, done: done(work())
+        self.win.show_all()
+        pump()
+
+    def buttons(self, label):
+        found = []
+
+        def walk(widget):
+            if isinstance(widget, Gtk.Button) and widget.get_label() == label:
+                found.append(widget)
+            if isinstance(widget, Gtk.Container):
+                for child in widget.get_children():
+                    walk(child)
+        walk(self.app.body)
+        return found
+
+    def click(self, label):
+        found = self.buttons(label)
+        self.assertEqual(len(found), 1, label)
+        found[0].clicked()
+        pump()
+
+    def test_cancel_does_not_remove_device(self):
+        self.click("Forget")
+        self.assertEqual(self.removed, [])
+        self.assertTrue(self.win.hold_open)
+        self.click("Cancel")
+        self.assertEqual(self.removed, [])
+        self.assertFalse(self.win.hold_open)
+        self.assertEqual(self.buttons("Confirm"), [])
+
+    def test_confirm_removes_device(self):
+        self.click("Forget")
+        self.assertEqual(self.removed, [])
+        self.click("Confirm")
+        self.assertEqual(self.removed, [self.device["address"]])
+        self.assertFalse(self.win.hold_open)
+        self.assertEqual(self.buttons("Confirm"), [])
+
+    def test_pointer_leave_does_not_close_during_confirmation(self):
+        import types
+
+        event = types.SimpleNamespace(detail=None)
+        self.win._pointer_entered = True
+        self.win._placement_guard_until = 0
+        # A close already scheduled before confirmation must also be cancelled.
+        self.win._on_pointer_leave(self.win, event)
+        self.click("Forget")
+        self.assertTrue(self.win.hold_open)
+        self.win._on_pointer_leave(self.win, event)
+        self.assertIsNone(self.win._leave_close_source)
+        self.win._on_focus_out(self.win)
+        pump(getattr(dg, "PANEL_LEAVE_CLOSE_MS", 350) + 150)
+        self.assertFalse(self.destroyed)
+        self.assertTrue(self.win.get_visible())
+        self.assertEqual(len(self.buttons("Confirm")), 1)
+        self.assertEqual(self.removed, [])
+
+        self.click("Cancel")
+        self.win._pointer_entered = True
+        self.win._placement_guard_until = 0
+        self.win._on_pointer_leave(self.win, event)
+        self.assertIsNotNone(self.win._leave_close_source)
 
 
 if __name__ == "__main__":

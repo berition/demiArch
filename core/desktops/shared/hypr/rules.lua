@@ -326,10 +326,11 @@ hl.window_rule({
 
 -- Newly mapped bar panels stay tagged "demiarch-popup-hidden" until FloatingPopupPlacer
 -- confirms their logical position, so Hyprland does not blur an invisible box before reveal.
+-- The tag only turns blur off. GTK opacity (0 until reveal, then the open fade) alone
+-- controls visibility, so the compositor never holds or fades the panel separately.
 hl.window_rule({
   name = "bar-popup-hidden",
   match = { tag = "demiarch-popup-hidden" },
-  opacity = "0 override 0 override",
   no_focus = true,
   no_shadow = true,
   no_blur = true,
