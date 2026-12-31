@@ -462,6 +462,169 @@ class AssistantPanelTests(base.WindowTests):
             self.assertNotIn("[panel-debug]", path.read_text())
 
 
+    def _rects_overlap(self, a, b):
+        return not (a.x + a.width <= b.x or b.x + b.width <= a.x
+                    or a.y + a.height <= b.y or b.y + b.height <= a.y)
+
+    def _window_rect(self, widget):
+        translated = widget.translate_coordinates(widget.get_toplevel(), 0, 0)
+        if len(translated) == 3:
+            ok, x, y = translated
+            self.assertTrue(ok)
+        else:
+            x, y = translated
+        alloc = widget.get_allocation()
+        return type("R", (), {"x": x, "y": y, "width": alloc.width, "height": alloc.height})()
+
+    def test_placed_panel_layout_keeps_header_conversation_and_apps_button(self):
+        pid = os.getpid()
+
+        holder = []
+
+        def query(args, **_kwargs):
+            if args == ["clients"]:
+                size = list(holder[0].get_size()) if holder else [566, 533]
+                return [{"address": "0x1234", "class": "org.demiarch.panel.south",
+                         "initialClass": "org.demiarch.panel.south", "title": "Local AI assistant",
+                         "at": [997, 1192], "size": size, "pid": pid,
+                         "mapped": True, "hidden": False}]
+            if args == ["monitors"]:
+                return [{"id": 0, "name": "DP-4", "x": 0, "y": 0, "width": 3840, "height": 2160,
+                         "scale": 1.5, "transform": 0, "reserved": [0, 44, 0, 44],
+                         "focused": True, "disabled": False}]
+            if args == ["cursorpos"]:
+                return {"x": 1280, "y": 720}
+            return None
+
+        with mock.patch.object(assistant.assistant_mcp, "helper_missing", return_value=True), \
+             mock.patch.dict(os.environ, {"HYPRLAND_INSTANCE_SIGNATURE": "test"}), \
+             mock.patch.object(self.dg, "hyprctl_json", side_effect=query), \
+             mock.patch.object(self.dg, "hyprctl_dispatch", return_value=True):
+            c = assistant.ChatWindow(
+                self.dg, assistant.Connection(self.absent(), self.absent(), mock.Mock(return_value=False)))
+            self.addCleanup(c.win.destroy)
+            self.addCleanup(c.close)
+            holder.append(c.win)
+            c.win.close_on_leave = False
+            c.win._pointer_inside = True
+            focus = mock.patch.object(c.win, "has_toplevel_focus", return_value=True)
+            focus.start()
+            self.addCleanup(focus.stop)
+            c.show_missing_helper_notice()
+            c.win.show_all()
+            tick = self.GLib.timeout_add(50, lambda: True)
+            self.addCleanup(lambda: self.GLib.source_remove(tick) if self.GLib.MainContext.default().find_source_by_id(tick) else None)
+            self.pump(lambda: c.win.get_mapped() and not c.win._placer._hidden_for_placement)
+            self.wait(0.1)
+            win = c.win
+            self.assertFalse(c.closed)
+            self.assertTrue(win.get_mapped())
+            self.assertFalse(win._placer._hidden_for_placement)
+            width, height = win.get_size()
+            self.assertEqual(tuple(win._placer._fitted_size), (566, win._fitted_height))
+            self.assertGreaterEqual(height, 480, f"placed panel height {width}x{height} collapsed")
+            self.assertEqual(height, win._placer._fitted_size[1])
+            self.assertFalse(c.stop_button.get_visible())
+            self.assertTrue(c.send_button.get_visible())
+            self.assertGreaterEqual(c.scroll.get_allocation().height, 360,
+                                    "conversation area collapsed")
+            self.assertTrue(win.header.get_visible())
+            self.assertTrue(win.header.get_mapped())
+            self.assertGreater(win.header.get_allocation().height, 0, "header is not shown")
+            self.assertIsNone(win.get_titlebar(), "assistant header should be inside the frame")
+            button = None
+
+            def find_button(widget):
+                nonlocal button
+                if isinstance(widget, self.Gtk.Button) and widget.get_label() == "Open Apps → Local AI assistant":
+                    button = widget
+                if isinstance(widget, self.Gtk.Container):
+                    for child in widget.get_children():
+                        find_button(child)
+
+            find_button(win)
+            self.assertIsNotNone(button)
+            self.assertTrue(button.get_mapped())
+            self.assertGreater(button.get_allocation().height, 10)
+            self.assertFalse(
+                self._rects_overlap(self._window_rect(button), self._window_rect(c.entry)),
+                "Apps button overlaps the message input",
+            )
+            self.assertLessEqual(
+                self._window_rect(button).y + button.get_allocation().height,
+                self._window_rect(c.entry).y,
+                "Apps button is not above the message input",
+            )
+
+    def test_install_notice_is_not_focusable_or_selected(self):
+        with mock.patch.object(assistant.assistant_mcp, "helper_missing", return_value=True):
+            c = assistant.ChatWindow(
+                self.dg, assistant.Connection(self.absent(), self.absent(), mock.Mock(return_value=False)))
+            self.addCleanup(c.close)
+            self.addCleanup(c.win.destroy)
+            c.show_missing_helper_notice()
+            c.win.show_all()
+            c.connect()
+            self.pump(lambda: c.op is None)
+            self.wait(0.2)
+            notice = None
+
+            def find_notice(widget):
+                nonlocal notice
+                if isinstance(widget, self.Gtk.Label) and "helper isn't installed" in widget.get_text():
+                    notice = widget
+                if isinstance(widget, self.Gtk.Container):
+                    for child in widget.get_children():
+                        find_notice(child)
+
+            find_notice(c.win)
+            self.assertIsNotNone(notice)
+            self.assertFalse(notice.get_can_focus())
+            self.assertFalse(notice.get_selection_bounds()[0])
+            self.assertIs(c.win.get_focus(), c.entry)
+
+    def test_stop_replaces_send_only_while_a_reply_is_generating(self):
+        c = self.chat_window()
+        self.assertTrue(c.send_button.get_visible())
+        self.assertFalse(c.stop_button.get_visible())
+        c.win.show_all()
+        self.assertTrue(c.send_button.get_visible())
+        self.assertFalse(c.stop_button.get_visible(), "show_all revealed Stop while idle")
+
+        c.model = "qwen3.5:4b"
+        c.port = 1
+        c.cache = (assistant.current_mode(), [])
+        started = threading.Event()
+
+        def converse(port, model, messages, op, on_text, tools, on_read=None):
+            on_text("Working on it.")
+            started.set()
+            self.release.wait(5)
+            return []
+
+        with mock.patch.object(assistant, "converse", side_effect=converse):
+            self.send("Hello")
+            self.pump(started.is_set)
+            self.assertFalse(c.send_button.get_visible())
+            self.assertTrue(c.stop_button.get_visible())
+            c.win.show_all()
+            self.assertFalse(c.send_button.get_visible())
+            self.assertTrue(c.stop_button.get_visible())
+            self.release.set()
+            self.pump(lambda: c.op is None)
+        self.assertTrue(c.send_button.get_visible())
+        self.assertFalse(c.stop_button.get_visible())
+
+        def failing(port, model, messages, op, on_text, tools, on_read=None):
+            raise RuntimeError("model failed")
+
+        with mock.patch.object(assistant, "converse", side_effect=failing):
+            self.send("Again")
+            self.pump(lambda: c.op is None)
+        self.assertTrue(c.send_button.get_visible())
+        self.assertFalse(c.stop_button.get_visible())
+
+
 for _name in dir(base.WindowTests):
     if _name.startswith("test_") and _name not in AssistantPanelTests.__dict__:
         setattr(AssistantPanelTests, _name, None)

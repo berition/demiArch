@@ -1140,7 +1140,8 @@ class ChatWindow:
         self.connection = connection or Connection()
         self.win = dg.CornerPanelWindow(
             "Local AI assistant", width=560, height=600, subtitle="Runs on this computer",
-            anchor="bottom-center", app_id="assistant", show_header=True, close_on_leave=True)
+            anchor="bottom-center", app_id="assistant", show_header=True, close_on_leave=True,
+            header_in_content=True)
         self._protected_op = None
         self._panel_dialogs = set()
         self._activation_source = None
@@ -1189,9 +1190,17 @@ class ChatWindow:
 
         self.scroll = Gtk.ScrolledWindow()
         self.scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        # Keep a usable conversation area. The panel fits its natural height, and an
+        # empty scrolled window otherwise collapses to a short strip.
+        self.scroll.set_min_content_height(360)
         self.messages = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
         self.scroll.add(self.messages)
         self.win.content.pack_start(self.scroll, True, True, 0)
+
+        # Helper install action sits in its own row above the input, not inside the
+        # scrolled conversation, so the input cannot cover it.
+        self.helper_actions = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        self.win.content.pack_start(self.helper_actions, False, False, 0)
 
         row = Gtk.Box(spacing=8)
         self.entry = Gtk.Entry()
@@ -1204,6 +1213,10 @@ class ChatWindow:
         row.pack_start(self.entry, True, True, 0)
         row.pack_start(self.send_button, False, False, 0)
         row.pack_start(self.stop_button, False, False, 0)
+        self.send_button.set_no_show_all(True)
+        self.stop_button.set_no_show_all(True)
+        self.send_button.show()
+        self.stop_button.hide()
         self.win.content.pack_start(row, False, False, 0)
 
         # The notice controls its own visibility.
@@ -1219,6 +1232,8 @@ class ChatWindow:
         label.set_line_wrap(True)
         label.set_max_width_chars(70)
         label.set_selectable(True)
+        # A selectable label selects all of its text when it receives focus.
+        label.set_can_focus(False)
         return label
 
     def show_notice(self, text="", download=False, retry=False, progress=False):
@@ -1237,7 +1252,10 @@ class ChatWindow:
         ready = enabled() and not busy and not self.closed
         self.entry.set_sensitive(ready)
         self.send_button.set_sensitive(ready)
-        self.stop_button.set_sensitive(busy and self.op is not None)
+        generating = self._protected_op is not None and self._protected_op is self.op
+        self.stop_button.set_sensitive(generating)
+        self.stop_button.set_visible(generating)
+        self.send_button.set_visible(not generating)
         self.download.set_sensitive(not busy)
         self.retry.set_sensitive(not busy)
         for _card, proposal, buttons, _status in self.cards:
@@ -1429,14 +1447,14 @@ class ChatWindow:
             return
         self._missing_helper_shown = True
         Gtk = self.Gtk
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
-        box.pack_start(self.label(assistant_mcp.MISSING_PACKAGE), False, False, 0)
+        notice = self.label(assistant_mcp.MISSING_PACKAGE)
+        self.messages.pack_start(notice, False, False, 0)
+        notice.show()
         button = Gtk.Button(label="Open Apps → Local AI assistant")
         button.set_halign(Gtk.Align.START)
         button.connect("clicked", lambda *_: self.open_assistant_apps())
-        box.pack_start(button, False, False, 0)
-        self.messages.pack_start(box, False, False, 0)
-        box.show_all()
+        self.helper_actions.pack_start(button, False, False, 0)
+        self.helper_actions.show_all()
 
     def open_assistant_apps(self):
         try:

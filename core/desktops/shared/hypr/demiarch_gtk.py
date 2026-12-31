@@ -3365,7 +3365,7 @@ class CornerPanelWindow(Gtk.Window):
 
     def __init__(self, title, width=420, height=560, subtitle=None,
                  anchor="southeast", app_id="panel", show_header=True,
-                 close_on_leave=True):
+                 close_on_leave=True, header_in_content=False):
         super().__init__(title=title)
         self.hold_open = False
         self.close_on_leave = bool(close_on_leave)
@@ -3404,7 +3404,8 @@ class CornerPanelWindow(Gtk.Window):
             header = Gtk.HeaderBar(title=title, show_close_button=True)
             if subtitle:
                 header.set_subtitle(subtitle)
-            self.set_titlebar(header)
+            if not header_in_content:
+                self.set_titlebar(header)
             self.header = header
         else:
             self.header = None
@@ -3414,6 +3415,10 @@ class CornerPanelWindow(Gtk.Window):
         self.add(frame)
         root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         frame.pack_start(root, True, True, 0)
+        # Undecorated panels do not draw a titlebar; optionally show the header inside the frame.
+        if header_in_content and self.header is not None:
+            frame.pack_start(self.header, False, False, 0)
+            frame.reorder_child(self.header, 0)
         self.content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         self.content.set_border_width(12)
         root.pack_start(self.content, True, True, 0)
