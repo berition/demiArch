@@ -1710,7 +1710,7 @@ super_arrows_and_audio_keybinds() {
   ! grep -q 'hl.bind("SUPER + up", hl.dsp.window.fullscreen' "$common" || return 1
   ! grep -q 'hl.bind("SUPER + down", hl.dsp.exec_cmd(minimize_sh' "$common" || return 1
   grep -q 'hl.bind("SUPER + A", hl.dsp.exec_cmd(hypr .. "sound.sh cycle-output"))' "$binds" || return 1
-  grep -q 'hl.bind("SUPER + ALT + A", hl.dsp.exec_cmd(hypr .. "sound.sh"))' "$binds" || return 1
+  grep -q 'hl.bind("SUPER + ALT + A", hl.dsp.exec_cmd(hypr .. "settings.sh window sound"))' "$binds" || return 1
   ! grep -q 'hl.bind("SUPER + A", hl.dsp.exec_cmd(hypr .. "sound.sh"))' "$binds" || return 1
   for d in floating tiling; do
     grep -q 'Super + arrows     move the window in that direction' "$repo/desktops/$d/cheatsheet.txt" || return 1

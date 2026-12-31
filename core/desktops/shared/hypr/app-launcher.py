@@ -12,6 +12,7 @@ import errno
 import fcntl
 import json
 import math
+import importlib.util
 import os
 import re
 import shlex
@@ -543,6 +544,121 @@ def parse_desktop_file(file_path, desktop_id, current_desktops=None, which_fn=No
     return app, True
 
 
+
+def _load_settings_modules():
+    """settings-window.py and settings_search.py, or (None, None) if they cannot load."""
+    here = os.path.dirname(os.path.realpath(__file__))
+    loaded = []
+    for filename, name in (("settings-window.py", "launcher_settings_window"),
+                           ("settings_search.py", "launcher_settings_search")):
+        path = os.path.join(here, filename)
+        if not os.path.isfile(path):
+            return None, None
+        try:
+            spec = importlib.util.spec_from_file_location(name, path)
+            module = importlib.util.module_from_spec(spec)
+            sys.modules[name] = module
+            spec.loader.exec_module(module)
+        except Exception:
+            return None, None
+        loaded.append(module)
+    return loaded[0], loaded[1]
+
+
+def settings_search_terms():
+    """Keywords and page targets for the single launcher Settings entry.
+
+    Terms come from the settings registry and the Settings search index, so a page
+    name or a common word finds Settings without a separate launcher entry per page.
+    """
+    sw, search = _load_settings_modules()
+    keywords = []
+    targets = []  # (normalized term, page id, registry id or "")
+
+    def add(term, page, ident=""):
+        term = " ".join(str(term or "").casefold().split())
+        if not term or term in ("settings", "setting"):
+            return
+        keywords.append(term)
+        targets.append((term, page, ident))
+
+    if sw is None or search is None:
+        return tuple(dict.fromkeys(keywords)), targets
+
+    registry = search.read_registry(sw)
+    for ident, data in registry.items():
+        page = sw.page_for_id(ident)
+        if not page:
+            continue
+        add(data.get("Name", ""), page, ident)
+        for word in data.get("Keywords", "").split(";"):
+            add(word, page, ident)
+        for word in data.get("Comment", "").replace(",", " ").split():
+            if len(word) > 2:
+                add(word, page)
+
+    try:
+        index = search.build_index(sw)
+    except (OSError, ValueError, KeyError):
+        index = []
+    for entry in index:
+        page = entry.get("page")
+        if not page:
+            continue
+        add(entry.get("label", ""), page)
+        add(entry.get("id", ""), page)
+        for word in str(entry.get("keywords", "")).split():
+            add(word, page)
+        for word in str(entry.get("synonyms", "")).split():
+            add(word, page)
+    for page, words in getattr(search, "PAGE_SYNONYMS", {}).items():
+        for word in words:
+            add(word, page)
+    return tuple(dict.fromkeys(keywords)), targets
+
+
+def settings_page_for_query(query, targets):
+    """Page id the Settings entry should open for this launcher query, or ""."""
+    q = " ".join((query or "").casefold().split())
+    if not q or q in ("settings", "setting"):
+        return ""
+    sw, search = _load_settings_modules()
+    registry_exact = [page for term, page, ident in targets if ident and term == q]
+    if registry_exact:
+        if search is not None:
+            for page, words in getattr(search, "PAGE_SYNONYMS", {}).items():
+                if page in registry_exact and any(" ".join(str(w).casefold().split()) == q for w in words):
+                    return page
+        if q == "background" and "wallpaper" in registry_exact:
+            return "wallpaper"
+        return registry_exact[0]
+    if sw is not None and search is not None:
+        try:
+            results = search.search(search.build_index(sw), query)
+        except (OSError, ValueError, KeyError):
+            results = []
+        if results:
+            page = results[0].get("page") or ""
+            if page:
+                return page
+    # A registry name or keyword that is exactly the query wins over a setting
+    # label elsewhere, so "background" opens Wallpaper and "mouse" opens Cursor.
+    registry_exact = [page for term, page, ident in targets if ident and term == q]
+    if registry_exact:
+        return registry_exact[0]
+    exact = [page for term, page, _ident in targets if term == q]
+    if exact:
+        return exact[0]
+    prefix = [page for term, page, _ident in targets if term.startswith(q) or q in term]
+    if prefix:
+        return prefix[0]
+    tokens = q.split()
+    if len(tokens) > 1:
+        hits = [page for term, page, _ident in targets if all(tok in term for tok in tokens)]
+        if hits:
+            return hits[0]
+    return ""
+
 def discover_apps(app_dirs=None, env=None, which_fn=None):
     """Discover all visible XDG applications, deduplicated by desktop-file ID."""
     directories = app_dirs if app_dirs is not None else xdg_application_dirs(env=env)
@@ -585,12 +701,18 @@ def discover_apps(app_dirs=None, env=None, which_fn=None):
         apps = [app for app in apps if os.path.realpath(app.file_path) not in in_hub]
         # One Settings entry; individual pages are found with the search in that window.
         settings_script = os.path.join(os.path.dirname(os.path.realpath(__file__)), "settings.sh")
-        apps.append(DesktopApp(
+        keywords, targets = settings_search_terms()
+        entry = DesktopApp(
             desktop_id="demiarch-launcher-settings.desktop",
             name="Settings",
             exec_raw=shlex.join(["bash", settings_script, "window"]),
             icon="preferences-system",
-        ))
+            keywords=keywords,
+            generic_name="Settings",
+        )
+        entry.settings_targets = targets
+        entry.settings_script = settings_script
+        apps.append(entry)
 
     apps.sort(key=lambda a: (a.name.casefold(), a.desktop_id.casefold()))
     return apps
@@ -668,9 +790,13 @@ def sanitized_child_env(anchor="center", base_env=None):
     return env
 
 
-def launch_app(app, anchor="center", which_fn=None, popen_fn=None, base_env=None):
+def launch_app(app, anchor="center", which_fn=None, popen_fn=None, base_env=None, query=""):
     """Launch a DesktopApp detached with a sanitized environment."""
     argv = expand_exec_command(app, which_fn=which_fn, env=base_env)
+    if argv and getattr(app, "desktop_id", "") == "demiarch-launcher-settings.desktop":
+        page = settings_page_for_query(query, getattr(app, "settings_targets", ()))
+        if page:
+            argv = list(argv) + [page]
     if not argv:
         return False
     cwd = app.path if app.path and os.path.isdir(app.path) else None
@@ -1673,8 +1799,12 @@ def create_launcher_window(
             if panel_sort is not None:
                 panel_sort.record_use(panel_sort.PANEL_LAUNCHER, app.desktop_id)
             self.dismiss()
+            query = self.entry.get_text() if getattr(self, "entry", None) is not None else ""
             try:
-                self._launch_fn(app, anchor=anchor_for_launch)
+                try:
+                    self._launch_fn(app, anchor=anchor_for_launch, query=query)
+                except TypeError:
+                    self._launch_fn(app, anchor=anchor_for_launch)
             except OSError as err:
                 print(f"app-launcher: failed to launch {app.name}: {err}", file=sys.stderr)
 

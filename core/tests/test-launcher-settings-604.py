@@ -82,7 +82,10 @@ class LauncherSettingsTest(unittest.TestCase):
             {os.path.basename(p) for p in mod.settings_hub_files()}, hub
         )
         apps = mod.discover_apps([self.apps], env={})
-        self.assertEqual(mod.rank_apps(apps, "microphone"), [])
+        self.assertEqual(
+            [a.desktop_id for a in mod.rank_apps(apps, "microphone")],
+            [SETTINGS_ID],
+        )
         self.assertTrue(os.path.islink(os.path.join(self.apps, "demiarch-sound.desktop")))
 
     def test_exactly_one_settings_entry_opens_the_settings_window(self):
@@ -105,6 +108,37 @@ class LauncherSettingsTest(unittest.TestCase):
             with self.subTest(query=query):
                 found = {a.desktop_id for a in mod.rank_apps(apps, query)}
                 self.assertFalse(found & self.hub(), (query, found))
+
+
+    def test_page_words_find_settings_and_open_the_matching_page(self):
+        apps = mod.discover_apps([self.apps], env={})
+        settings = next(a for a in apps if a.desktop_id == SETTINGS_ID)
+        expected = {
+            "title bars": "windows",
+            "display": "displays",
+            "monitor": "displays",
+            "sound": "sound",
+            "wallpaper": "wallpaper",
+        }
+        hub = self.hub()
+        for query, page in expected.items():
+            with self.subTest(query=query):
+                ranked = mod.rank_apps(apps, query)
+                self.assertTrue(ranked, query)
+                self.assertEqual(ranked[0].desktop_id, SETTINGS_ID)
+                self.assertFalse({a.desktop_id for a in ranked} & hub, query)
+                self.assertEqual(mod.settings_page_for_query(query, settings.settings_targets), page)
+                calls = []
+                self.assertTrue(mod.launch_app(
+                    settings, popen_fn=lambda argv, **kw: calls.append(argv), query=query))
+                self.assertEqual(calls, [[
+                    "bash", os.path.join(os.path.realpath(HYPR), "settings.sh"), "window", page,
+                ]])
+        calls = []
+        mod.launch_app(settings, popen_fn=lambda argv, **kw: calls.append(argv), query="settings")
+        self.assertEqual(calls, [[
+            "bash", os.path.join(os.path.realpath(HYPR), "settings.sh"), "window",
+        ]])
 
     def test_follows_registry_changes(self):
         before = mod.apps_dir_signature([self.apps])
@@ -217,6 +251,18 @@ class SettingsShortcutTest(unittest.TestCase):
                     [action for key, action in normalized if key == frozenset({"SUPER", "SPACE"})],
                     [os.path.join(cfg, "launcher.sh")],
                 )
+
+
+    def test_sound_settings_shortcut_opens_the_sound_page(self):
+        binds = os.path.join(HYPR, "binds.lua")
+        with open(binds, encoding="utf-8") as fh:
+            text = fh.read()
+        self.assertIn('hl.bind("SUPER + ALT + A", hl.dsp.exec_cmd(hypr .. "settings.sh window sound"))', text)
+        self.assertNotIn('hl.bind("SUPER + ALT + A", hl.dsp.exec_cmd(hypr .. "sound.sh"))', text)
+        for mode in ("floating", "tiling"):
+            with open(os.path.join(DESKTOPS, mode, "cheatsheet.txt"), encoding="utf-8") as fh:
+                sheet = fh.read()
+            self.assertRegex(sheet, r"(?m)^\s*Super \+ Alt \+ A\s+sound settings\s*$")
 
     def test_cheatsheets_list_shortcut(self):
         for mode in ("floating", "tiling"):
