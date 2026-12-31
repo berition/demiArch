@@ -1394,5 +1394,71 @@ class HyprlandSocketAndTimingTests(unittest.TestCase):
         self.assertEqual(m_async.call_count, 0)
 
 
+    def test_popup_open_animation_duration_is_snappy(self):
+        """Open fade duration stays fast so panels reach full visibility without a 140 ms drag."""
+        self.assertLessEqual(dg.POPUP_OPEN_ANIM_MS, 60)
+        self.assertGreaterEqual(dg.POPUP_OPEN_ANIM_MS, 30)
+
+    def test_hyprfocus_slide_defers_after_size_allocate_both_directions(self):
+        """When size-allocate has already set _seen_size, a +/-5px hyprfocus slide still defers."""
+        mon = {
+            "name": "DP-4", "x": 0, "y": 0, "width": 3840, "height": 2160,
+            "scale": 1.5, "transform": 0, "focused": True, "reserved": [0, 44, 0, 44],
+        }
+        # Bluetooth at southeast: target is (2106, 1058) for 446x330 on 2560x1440 logical.
+        for offset in (-5, 5):
+            client = {
+                "address": "0xbt", "class": "org.demiarch.panel.southeast",
+                "pid": os.getpid(), "mapped": True, "at": [2106, 1058 + offset], "size": [446, 330],
+            }
+            dispatches = []
+
+            def query(args, _client=client):
+                if args == ["clients"]:
+                    return [dict(_client)]
+                if args == ["monitors"]:
+                    return [dict(mon)]
+                if args == ["cursorpos"]:
+                    return {"x": 2400, "y": 1400}
+                return []
+
+            def dispatch(expr, _dispatches=dispatches):
+                _dispatches.append(expr)
+                return True
+
+            placer = dg.FloatingPopupPlacer(
+                None, "southeast", "org.demiarch.panel.southeast",
+                hypr_query=query, hypr_dispatch=dispatch,
+            )
+            placer._compositor_placed = True
+            placer._seen_size = (446, 330)
+            placer.place_once()
+            self.assertEqual(dispatches, [], f"offset={offset} should defer instead of moving mid-slide")
+            self.assertFalse(placer._placed_once)
+            # Once hyprfocus settles at 1058, placement completes with zero moves.
+            client["at"] = [2106, 1058]
+            placer.place_once()
+            self.assertEqual(dispatches, [])
+            self.assertTrue(placer._placed_once)
+
+    def test_resident_proxy_wakes_immediately_on_sigterm(self):
+        """SIGTERM must wake the resident panel proxy out of select() immediately (not wait 200 ms)."""
+        import signal as _signal
+        proc = subprocess.Popen(
+            [sys.executable, "-c", dg._RESIDENT_PROXY_CODE, "0", "tok-fast", "/bin/true"],
+            stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        try:
+            time.sleep(0.06)
+            t0 = time.monotonic()
+            proc.send_signal(_signal.SIGTERM)
+            proc.wait(timeout=2.0)
+            elapsed_ms = (time.monotonic() - t0) * 1000.0
+            self.assertLess(elapsed_ms, 120.0, f"proxy SIGTERM exit took {elapsed_ms:.1f} ms")
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=1.0)
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
