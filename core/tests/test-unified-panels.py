@@ -1514,5 +1514,201 @@ class HyprlandSocketAndTimingTests(unittest.TestCase):
                     os.environ["XDG_RUNTIME_DIR"] = old_rt
 
 
+@unittest.skipUnless(dg is not None, "demiarch_gtk unavailable")
+class BatchedPlacementAndTraceTests(unittest.TestCase):
+    def setUp(self):
+        import contextlib
+        import threading
+        import socket
+        self.stack = contextlib.ExitStack()
+        self.addCleanup(self.stack.close)
+        self.tmp = self.stack.enter_context(tempfile.TemporaryDirectory(prefix="demiarch-batch-"))
+        self.stack.enter_context(mock.patch.dict(os.environ, {
+            "XDG_RUNTIME_DIR": self.tmp,
+            "XDG_CONFIG_HOME": self.tmp,
+            "HYPRLAND_INSTANCE_SIGNATURE": "batch",
+        }))
+        for key in ("DEMIARCH_PANEL_TIMING", "DEMIARCH_PANEL_TIMING_ID", "DEMIARCH_PANEL_TIMING_FILE"):
+            os.environ.pop(key, None)
+        hdir = Path(self.tmp) / "hypr" / "batch"
+        hdir.mkdir(parents=True)
+        self.server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.server.bind(str(hdir / ".socket.sock"))
+        self.server.listen(8)
+        self.server.settimeout(0.05)
+        self.clients = [{
+            "address": "0xabc", "class": "org.demiarch.panel.northeast",
+            "pid": os.getpid(), "mapped": True, "at": [2292, 52], "size": [260, 269],
+        }]
+        self.monitors = [{
+            "name": "DP-4", "x": 0, "y": 0, "width": 3840, "height": 2160,
+            "scale": 1.5, "transform": 0, "focused": True, "reserved": [0, 44, 0, 44],
+        }]
+        self.seen = []
+        self.bad_batch = None
+        self.stop = threading.Event()
+
+        def serve():
+            import json
+            while not self.stop.is_set():
+                try:
+                    conn, _ = self.server.accept()
+                except socket.timeout:
+                    continue
+                except OSError:
+                    break
+                with conn:
+                    conn.settimeout(1)
+                    try:
+                        command = conn.recv(65536).decode()
+                        self.seen.append(command)
+                        clients = json.dumps(self.clients)
+                        monitors = json.dumps(self.monitors)
+                        if command == "[[BATCH]]j/clients;j/monitors":
+                            reply = self.bad_batch if self.bad_batch is not None else (
+                                clients + "\n\n\n\n" + monitors + "\n")
+                        elif command == "j/clients":
+                            reply = clients
+                        elif command == "j/monitors":
+                            reply = monitors
+                        elif command == "j/cursorpos":
+                            reply = json.dumps({"x": 2400, "y": 20})
+                        elif command.startswith("/dispatch ") and "window.move" in command:
+                            m = re.search(r"x = (-?\d+), y = (-?\d+)", command)
+                            self.clients[0]["at"] = [int(m.group(1)), int(m.group(2))]
+                            reply = "ok"
+                        else:
+                            reply = "ok"
+                        conn.sendall(reply.encode())
+                    except OSError:
+                        pass
+
+        self.thread = threading.Thread(target=serve, daemon=True)
+        self.thread.start()
+        self.stack.callback(self.finish)
+
+    def finish(self):
+        self.stop.set()
+        self.thread.join(timeout=2)
+        self.server.close()
+
+    def placer(self):
+        p = object.__new__(dg.FloatingPopupPlacer)
+        with mock.patch.object(dg, "prepare_corner_placement", return_value=True), \
+                mock.patch.object(dg.FloatingPopupPlacer, "_capture_launch_cursor"):
+            dg.FloatingPopupPlacer.__init__(
+                p, None, "northeast", "org.demiarch.panel.northeast")
+        from types import SimpleNamespace
+        p.window = SimpleNamespace(_popup_dim_window=None, get_mapped=lambda: True)
+        p._launch_cursor = (2400, 20)
+        self.seen.clear()
+        return p
+
+    def test_place_confirm_and_settle_use_one_batch(self):
+        batch = "[[BATCH]]j/clients;j/monitors"
+        p = self.placer()
+        p.place_once()
+        self.assertEqual(self.seen, [batch])
+
+        self.seen.clear()
+        self.assertTrue(p._placement_confirmed())
+        self.assertEqual(self.seen, [batch])
+
+        self.seen.clear()
+        self.clients[0]["at"] = [2292, 57]
+        p.settle_check()
+        self.assertEqual(self.seen[0], batch)
+        self.assertEqual(len([c for c in self.seen if c.startswith("j/")]), 0)
+        self.assertEqual(self.clients[0]["at"], [2292, 52])
+
+    def test_unreadable_batch_falls_back_to_separate_queries(self):
+        batch = "[[BATCH]]j/clients;j/monitors"
+        p = self.placer()
+        for bad in ("unknown request", "[]\n\n\nnot-json", "{} \n\n\n []"):
+            self.bad_batch = bad
+            for action in (p.place_once, p._placement_confirmed, p.settle_check):
+                self.seen.clear()
+                action()
+                self.assertEqual(self.seen[:3], [batch, "j/clients", "j/monitors"])
+        self.assertEqual(self.clients[0]["at"], [2292, 52])
+
+    def test_json_trace_is_opt_in_and_records_stages(self):
+        import json
+        path = Path(self.tmp) / "timing-frames.jsonl"
+        with mock.patch.object(dg, "_panel_trace", None):
+            self.placer()
+            self.assertFalse(path.exists())
+
+            handlers = {}
+            window = mock.MagicMock()
+            window._cancelled = False
+            window.get_realized.return_value = False
+            window.get_mapped.return_value = True
+            window.connect.side_effect = lambda name, cb: handlers.setdefault(name, []).append(cb)
+            os.environ["DEMIARCH_PANEL_TIMING"] = "1"
+            with mock.patch.object(dg, "prepare_corner_placement", return_value=True), \
+                    mock.patch.object(dg.FloatingPopupPlacer, "_capture_launch_cursor"), \
+                    mock.patch.object(dg, "close_notification_center"), \
+                    mock.patch.object(dg, "prefetch_popup_animation"), \
+                    mock.patch.object(dg, "GLib"):
+                p = dg.FloatingPopupPlacer(window, "northeast", "org.demiarch.panel.northeast")
+            p._launch_cursor = (2400, 20)
+            handlers["realize"][0](window)
+            handlers["map"][0](window)
+            tick = window.add_tick_callback.call_args.args[0]
+            self.assertFalse(tick(window, None))
+            p.place_once()
+            events = [json.loads(line) for line in path.read_text().splitlines()]
+            stages = [e["stage"] for e in events]
+            for stage in ("process_start", "realize", "map", "first_frame_tick",
+                          "placement_start", "hyprctl"):
+                self.assertIn(stage, stages)
+            self.assertEqual(len({e["trace"] for e in events}), 1)
+            self.assertGreater(p._trace["socket_calls"], 0)
+
+    def test_menu_client_forwards_timing_only_when_enabled(self):
+        import json
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            "demiarch_menu_timing_test", HYPR_DIR / "demiarch_menu.py")
+        menu = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(menu)
+        args = menu.build_parser().parse_args(["run", "--menu-id", "power", "--title", "Power", "--stdin-format", "json"])
+        spec_data = {
+            "menu_id": "power", "title": "Power", "subtitle": "", "anchor": "northeast",
+            "width": 260, "searchable": False, "placeholder": "",
+        }
+        sent = []
+
+        def send(payload, timeout_s=None):
+            sent.append(payload)
+            return {"outcome": "closed"}
+
+        with mock.patch.object(menu, "_load_spec", return_value=spec_data), \
+                mock.patch.object(menu, "_send_daemon_request", side_effect=send), \
+                mock.patch.object(menu, "compute_placement", return_value={}), \
+                mock.patch.object(menu, "record_last"):
+            # The placement helper only needs the item count.
+            spec_data["items"] = [{"id": "Lock", "label": "Lock"}]
+            menu.cmd_run(args)
+            os.environ["DEMIARCH_PANEL_TIMING"] = "1"
+            menu.cmd_run(args)
+        self.assertEqual(len(sent), 2)
+        self.assertNotIn("timing", sent[0])
+        self.assertEqual(sent[1]["timing"]["panel"], "power")
+
+        os.environ.pop("DEMIARCH_PANEL_TIMING", None)
+        with mock.patch.object(dg, "_panel_trace", None), \
+                mock.patch.object(dg, "_panel_trace_forwarded", False):
+            dg.forward_panel_timing(sent[1]["timing"])
+            self.assertTrue(dg._panel_trace_on())
+            events = [json.loads(line) for line in
+                      (Path(self.tmp) / "timing-frames.jsonl").read_text().splitlines()]
+            self.assertEqual(events[0]["stage"], "process_start")
+            self.assertTrue(events[0]["resident"])
+            dg.forward_panel_timing(None)
+            self.assertFalse(dg._panel_trace_on())
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

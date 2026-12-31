@@ -605,6 +605,8 @@ def _spawn_background_daemon():
     if _send_daemon_request({"cmd": "ping"}, timeout_s=0.15) is not None:
         return True
     env = os.environ.copy()
+    for key in ("DEMIARCH_PANEL_TIMING_ID", "DEMIARCH_PANEL_TIMING_FILE"):
+        env.pop(key, None)
     ld = env.get("LD_PRELOAD", "")
     if ld:
         kept = [tok for tok in ld.split(":") if tok and "libgtk-layer-shell" not in tok]
@@ -1915,6 +1917,11 @@ def cmd_daemon():
         if cmd == "run":
             spec = req.get("spec") or {}
             items = spec.get("items") or []
+            if dg is not None and (
+                "timing" in req or getattr(dg, "_panel_trace_forwarded", False)
+                or os.environ.get("DEMIARCH_PANEL_TIMING") == "1"
+            ):
+                dg.forward_panel_timing(req.get("timing"))
             if dg is not None and hasattr(dg, "panel_timing_log"):
                 dg.panel_timing_log(spec.get("menu_id") or "menu", "daemon_receive", anchor=spec.get("anchor"))
             if not items:
@@ -2059,6 +2066,36 @@ def _load_spec(args):
     }
 
 
+def _menu_timing_request(menu_id):
+    """Pass timing settings to the resident daemon without importing GTK in the client."""
+    now = time.monotonic()
+    start = now
+    try:
+        def process_start(pid):
+            with open(f"/proc/{pid}/stat", encoding="utf-8") as fh:
+                fields = fh.read().rsplit(")", 1)[1].split()
+            age = time.clock_gettime(time.CLOCK_BOOTTIME) - int(fields[19]) / os.sysconf("SC_CLK_TCK")
+            return time.monotonic() - max(0.0, age)
+
+        start = process_start(os.getpid())
+        # power.sh and the other menu launchers run this client as their child.
+        parent = os.getppid()
+        with open(f"/proc/{parent}/cmdline", "rb") as fh:
+            argv = fh.read().split(b"\0")
+        if len(argv) > 1:
+            script = os.fsdecode(argv[1])
+            if os.path.dirname(os.path.realpath(script)) == _HERE and script.endswith(".sh"):
+                start = process_start(parent)
+    except (OSError, ValueError, IndexError):
+        pass
+    data = {"panel": menu_id or "menu", "start_ms": start * 1000.0}
+    if os.environ.get("DEMIARCH_PANEL_TIMING_ID"):
+        data["id"] = os.environ["DEMIARCH_PANEL_TIMING_ID"]
+    if os.environ.get("DEMIARCH_PANEL_TIMING_FILE"):
+        data["path"] = os.environ["DEMIARCH_PANEL_TIMING_FILE"]
+    return data
+
+
 def cmd_run(args):
     spec = _load_spec(args)
     items = spec["items"]
@@ -2095,15 +2132,15 @@ def cmd_run(args):
         not getattr(args, "no_daemon", False)
         and os.environ.get("DEMIARCH_MENU_NO_DAEMON") != "1"
     ):
-        reply = _send_daemon_request(
-            {
-                "cmd": "run",
-                "spec": spec,
-                "output": args.output,
-                "no_toggle": bool(args.no_toggle),
-            },
-            timeout_s=None,
-        )
+        request = {
+            "cmd": "run",
+            "spec": spec,
+            "output": args.output,
+            "no_toggle": bool(args.no_toggle),
+        }
+        if os.environ.get("DEMIARCH_PANEL_TIMING") == "1":
+            request["timing"] = _menu_timing_request(spec.get("menu_id"))
+        reply = _send_daemon_request(request, timeout_s=None)
         if isinstance(reply, dict) and "outcome" in reply:
             outcome = reply["outcome"]
             if outcome == "selected":
