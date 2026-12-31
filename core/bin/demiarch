@@ -18,6 +18,12 @@
 # ──────────────────────────────────────────────────────────────────────────────────────────────
 set -euo pipefail
 
+# Tell sudo_run_tool that its non-interactive attempt started this command.
+if [[ -n ${DEMIARCH_SUDO_START_TOKEN:-} ]]; then
+  printf '\n%s\n' "$DEMIARCH_SUDO_START_TOKEN" >&2
+  unset DEMIARCH_SUDO_START_TOKEN
+fi
+
 DEMIARCH_ROOT=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)
 export DEMIARCH_ROOT
 source "$DEMIARCH_ROOT/lib/common.sh"

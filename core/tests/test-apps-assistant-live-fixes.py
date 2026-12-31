@@ -23,6 +23,10 @@ log=${STUB_LOG:-/dev/null}
 printf 'sudo %s\\n' "$*" >> "$log"
 ask=0
 for a in "$@"; do [[ $a == -A ]] && ask=1; done
+if [[ ${1:-} == -n ]]; then
+  echo "sudo: a password is required" >&2
+  exit 1
+fi
 if (( ask )) && [[ -n ${SUDO_ASKPASS:-} ]]; then
   if pw=$("$SUDO_ASKPASS" "[sudo] password for tester:"); then
     [[ $pw == "${STUB_SUDO_PASSWORD:-secret}" ]] || exit 1
@@ -149,11 +153,13 @@ class AssistantWindowTests(unittest.TestCase):
                         "assistant password prompt did not appear")
         with open(self.log, encoding="utf-8") as fh:
             logged = fh.read()
-        self.assertIn("sudo -A", logged)
+        self.assertNotIn("sudo -A", logged)
         entry = self.app.assistant_auth["auth_entry"]
         entry.set_text("secret")
         entry.activate()
         self.assertTrue(self.pump(lambda: not self.app.busy), "assistant change did not finish")
+        with open(self.log, encoding="utf-8") as fh:
+            self.assertIn("sudo -A", fh.read())
 
     def test_sync_confirmation_scrolls_into_view(self):
         source = open(APPS_PY, encoding="utf-8").read()
