@@ -3817,6 +3817,7 @@ class CornerPanelWindow(Gtk.Window):
             placer._hidden_for_placement = True
             panel_debug_log("hide-for-placement", wm_class=self.window_class, where="show")
             placer._reveal_deadline = time.monotonic()
+            self.set_opacity(0.0)
             placer._set_input_passthrough(True)
             GLib.timeout_add(250, placer._safety_reveal)
             hidden = getattr(placer, "_active", False) is True

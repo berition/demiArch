@@ -285,6 +285,37 @@ class AssistantPanelTests(base.WindowTests):
             self.assertGreaterEqual(len(ticks), 5, "GTK main loop was blocked")
             self.assertIn(["clients"], queries)
 
+    def test_show_all_keeps_panel_transparent_until_placer_reveals_it(self):
+        pid = os.getpid()
+
+        def query(args, **_kwargs):
+            if args == ["clients"]:
+                return [{"address": "0x1234", "class": "org.demiarch.panel.south",
+                         "initialClass": "org.demiarch.panel.south", "title": "Local AI assistant",
+                         "at": [900, 400], "size": [566, 291], "pid": pid,
+                         "mapped": True, "hidden": False}]
+            if args == ["monitors"]:
+                return [{"id": 0, "name": "DP-4", "x": 0, "y": 0, "width": 3840, "height": 2160,
+                         "scale": 1.5, "transform": 0, "reserved": [0, 44, 0, 44],
+                         "focused": True, "disabled": False}]
+            if args == ["cursorpos"]:
+                return {"x": 1280, "y": 720}
+            return None
+
+        with mock.patch.dict(os.environ, {"HYPRLAND_INSTANCE_SIGNATURE": "test"}), \
+             mock.patch.object(self.dg, "hyprctl_json", side_effect=query), \
+             mock.patch.object(self.dg, "hyprctl_dispatch", return_value=True):
+            win = self.dg.CornerPanelWindow(
+                "Local AI assistant", width=560, height=600,
+                anchor="bottom-center", app_id="assistant", show_header=True)
+            self.addCleanup(win.destroy)
+            win.show_all()
+            self.assertTrue(win._placer._hidden_for_placement)
+            self.assertEqual(
+                win.get_opacity(), 0.0,
+                "show_all must leave the panel transparent until the placer reveals it",
+            )
+
     def test_scrolled_windows_in_handles_cyclic_assistant_shaped_tree(self):
         class FakeContainer(self.Gtk.Box):
             def __init__(self):
