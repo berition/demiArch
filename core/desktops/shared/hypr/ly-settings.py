@@ -751,14 +751,21 @@ class LoginScreenSettings:
 
         # Live preview of the login screen (#688), above the settings list.
         self.preview = None
+        self.preview_note = None
         self.preview_rows = []
+        self.preview_valid = {}
+        self._resize_idle = None
+        self._pending_preview_height = None
+        self._hierarchy_handler = None
+        preview_err = None
         try:
             if HERE not in sys.path:
                 sys.path.insert(0, HERE)
             import ly_preview
             self.preview = ly_preview.LyPreviewWidget(self.preview_settings())
-        except (ImportError, ValueError):
+        except (ImportError, ValueError) as err:
             self.preview = None
+            preview_err = err
         if self.preview is not None:
             frame = Gtk.Frame()
             frame.set_shadow_type(Gtk.ShadowType.NONE)
@@ -770,8 +777,25 @@ class LoginScreenSettings:
             self.preview_scroll = scroll
             self.preview_pointer_window = None
             self.preview_pointer_handlers = []
-            self.win.connect("hierarchy-changed", self.attach_preview_pointer)
+            self._hierarchy_handler = self.win.connect("hierarchy-changed", self.attach_preview_pointer)
             self.attach_preview_pointer()
+        elif preview_err is not None:
+            missing_cairo = (
+                isinstance(preview_err, ImportError)
+                and (getattr(preview_err, "name", None) == "cairo"
+                     or "cairo" in str(preview_err).lower())
+            )
+            note_text = (
+                "Live preview unavailable: install python-cairo to see the login screen preview."
+                if missing_cairo
+                else f"Live preview unavailable ({preview_err})."
+            )
+            note = Gtk.Label(label=note_text, xalign=0)
+            note.set_line_wrap(True)
+            dg.style(note, "demiarch-empty")
+            self.preview_note = note
+            self.win.content.pack_start(note, False, False, 0)
+            self.win.content.reorder_child(note, 0)
 
         # Presets
         card = self.card(box)
@@ -941,7 +965,10 @@ class LoginScreenSettings:
             try:
                 validate(key, text)
             except SettingsError:
+                if key in self.preview_valid:
+                    values[key] = self.preview_valid[key]
                 continue
+            self.preview_valid[key] = text
             values[key] = text
         if self.default_input.get_active_id():
             values["default_input"] = self.default_input.get_active_id()
@@ -950,9 +977,11 @@ class LoginScreenSettings:
         clock = self.clock.get_text()
         try:
             validate("clock", clock)
+            self.preview_valid["clock"] = clock
             values["clock"] = clock
         except SettingsError:
-            pass
+            if "clock" in self.preview_valid:
+                values["clock"] = self.preview_valid["clock"]
         for key, switch in self.switches.items():
             values[key] = "true" if switch.get_active() else "false"
         return values
@@ -981,8 +1010,21 @@ class LoginScreenSettings:
         if isinstance(top, self.Gtk.Window) and top.get_allocated_height() > 1:
             limit = min(limit, max(180, int(top.get_allocated_height() * 0.40)))
         height = max(180, min(height, limit))
-        if self.preview.get_size_request()[1] != height:
+        if self.preview.get_size_request()[1] == height:
+            return
+        # Defer set_size_request out of size-allocate to avoid re-entrant GTK layout.
+        self._pending_preview_height = height
+        if self._resize_idle is None:
+            self._resize_idle = self.GLib.idle_add(self._apply_preview_resize)
+
+    def _apply_preview_resize(self):
+        self._resize_idle = None
+        if self.closed or self.preview is None:
+            return False
+        height = self._pending_preview_height
+        if height is not None and self.preview.get_size_request()[1] != height:
             self.preview.set_size_request(320, height)
+        return False
 
     def detach_preview_pointer(self):
         window = getattr(self, "preview_pointer_window", None)
@@ -1011,15 +1053,38 @@ class LoginScreenSettings:
             window.connect(signal, self.on_preview_pointer)
             for signal in ("motion-notify-event", "enter-notify-event", "leave-notify-event")
         ]
+        self.preview_pointer_handlers.append(
+            window.connect("set-focus", self.on_preview_focus)
+        )
+
+    def _region_for_widget(self, widget):
+        w = widget
+        while w is not None:
+            region = getattr(w, "ly_preview_region", None)
+            if region is not None:
+                return region
+            if w is self.win:
+                break
+            w = w.get_parent()
+        return None
+
+    def on_preview_focus(self, window, focus_widget):
+        if self.closed or self.preview is None or window is not self.preview_pointer_window:
+            return
+        self.preview.set_hover(self._region_for_widget(focus_widget))
 
     def on_preview_pointer(self, window, event):
         if self.closed or self.preview is None or window is not self.preview_pointer_window:
             return False
+        if not window.get_realized():
+            return False
         Gdk = self.Gdk
+        gw = window.get_window()
+        source = getattr(event, "window", None)
+        if gw is None or source is None or gw.is_destroyed() or source.is_destroyed():
+            return False
         if event.type == Gdk.EventType.LEAVE_NOTIFY:
-            gw = window.get_window()
-            if gw is not None and event.window == gw and event.detail not in (
-                    Gdk.NotifyType.INFERIOR,):
+            if source == gw and event.detail not in (Gdk.NotifyType.INFERIOR,):
                 self.preview.set_hover(None)
             return False
 
@@ -1032,16 +1097,17 @@ class LoginScreenSettings:
             a = widget.get_allocation()
             return point[0] <= ex < point[0] + a.width and point[1] <= ey < point[1] + a.height
 
-        gw = window.get_window()
-        source = event.window
-        x, y = float(event.x), float(event.y)
-        for _ in range(32):
-            if source is None or gw is None or source == gw:
-                break
-            dx, dy = source.get_position()
-            x += dx
-            y += dy
-            source = source.get_parent()
+        try:
+            x, y = float(event.x), float(event.y)
+            for _ in range(32):
+                if source is None or source == gw or source.is_destroyed():
+                    break
+                dx, dy = source.get_position()
+                x += dx
+                y += dy
+                source = source.get_parent()
+        except Exception:
+            return False
         if source != gw:
             return False
         hovered = None
@@ -1075,14 +1141,19 @@ class LoginScreenSettings:
             self.preview.set_hover(None)
             return False
 
+        seen = set()
+
         def walk(widget):
+            if widget in seen:
+                return
+            seen.add(widget)
             if widget.get_can_focus() or isinstance(widget, (self.Gtk.ComboBox, self.Gtk.Switch,
                                                             self.Gtk.Entry, self.Gtk.Button)):
                 widget.connect("focus-in-event", enter)
                 widget.connect("focus-out-event", leave)
             if isinstance(widget, self.Gtk.Container):
-                for child in widget.get_children():
-                    walk(child)
+                # forall visits internal children such as Gtk.ComboBoxText's ToggleButton.
+                widget.forall(walk)
 
         walk(row)
 
@@ -1099,6 +1170,7 @@ class LoginScreenSettings:
             self.loading = False
             return
         self.settings = s
+        self.preview_valid = {k: s[k] for k in (*self.COLOR_KEYS, "clock") if k in s}
         self.animation.set_active_id(s["animation"] if s["animation"] in ANIMATIONS else None)
         self.frame_delay.set_value(int(s["animation_frame_delay"]) if s["animation_frame_delay"].isdigit() else 5)
         self.timeout.set_value(int(s["animation_timeout_sec"]) if s["animation_timeout_sec"].isdigit() else 0)
@@ -1180,11 +1252,11 @@ class LoginScreenSettings:
         cancelled = self.auth_cancelled
         self.proc = None
         self.auth_respond = None
-        self.hide_inline_auth()
         self.teardown_askpass()
         self.busy = False
         if self.closed:
             return False
+        self.hide_inline_auth()
         if rc != 0 and not cancelled and ("password" in err.lower() or "authentication" in err.lower()):
             err = "The password was not accepted, so nothing was saved"
         self.finish(rc, err, ok_text, cancelled=cancelled)
@@ -1267,11 +1339,16 @@ class LoginScreenSettings:
 
     def on_destroy(self, *_args):
         self.closed = True
+        if self._resize_idle is not None:
+            self.GLib.source_remove(self._resize_idle)
+            self._resize_idle = None
+        if self._hierarchy_handler is not None and self.win.handler_is_connected(self._hierarchy_handler):
+            self.win.disconnect(self._hierarchy_handler)
+            self._hierarchy_handler = None
         if hasattr(self, "preview_pointer_window"):
             self.detach_preview_pointer()
         respond = self.auth_respond
         self.auth_respond = None
-        self.hide_inline_auth()
         if respond is not None:
             respond(False)
         proc = self.proc
@@ -1315,6 +1392,7 @@ class LoginScreenSettings:
             return
         c = button.get_rgba()
         value = "#%02x%02x%02x" % (round(c.red * 255), round(c.green * 255), round(c.blue * 255))
+        self.preview_valid[key] = value
         self.update_preview(key)
         self.apply(["set", key, value], f"{key} saved")
 

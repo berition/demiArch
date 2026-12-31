@@ -16,6 +16,11 @@ import cairo
 # grid by default so that its proportions match a real login screen.
 DEFAULT_COLS = 240
 DEFAULT_ROWS = 67
+# Live preview widget grid: 1920x1080 with a 16x32 HiDPI console font (120x34, 16:9).
+# Gives chunkier animation cells matching the VT console and keeps the small clock legible
+# at settings-window preview sizes.
+PREVIEW_COLS = 120
+PREVIEW_ROWS = 34
 MIN_COLS = 30
 MIN_ROWS = 12
 FONT_SIZE = 16
@@ -49,7 +54,7 @@ DIM = 0x80000000
 
 DUR_NOTE = "dur_file plays an animation file; preview shows a still frame"
 HIGHLIGHT_RGB = (0.31, 0.85, 1.0)
-REGIONS = ("box", "border", "hints", "background", "animation", "clock")
+REGIONS = ("box", "border", "hints", "background", "animation", "clock", "small_clock")
 KEY_REGION = {
     "animation": "animation",
     "animation_frame_delay": "animation",
@@ -63,7 +68,7 @@ KEY_REGION = {
     "colormix_col2": "animation",
     "colormix_col3": "animation",
     "default_input": "box",
-    "clock": "clock",
+    "clock": "small_clock",
     "bigclock": "clock",
     "bigclock_12hr": "clock",
     "bigclock_seconds": "clock",
@@ -141,13 +146,65 @@ def parse_color(value):
     return int(text, 0) & 0xFFFFFFFF
 
 
+# Linux kernel VT default 16-color palette (drivers/tty/vt/vt.c default_red/grn/blu),
+# indexed by VGA hue (r<<2 | g<<1 | b) + (8 if bold/bright).
+# Assumption: ly 1.4.1 runs on a Linux virtual console (TERM=linux) with full_color=true
+# (termbox2 TB_OUTPUT_TRUECOLOR), where the kernel VT driver quantizes 24-bit SGR colors
+# via rgb_foreground() and rgb_background() against this default 16-color palette.
+# A custom kernel palette, QEMU console palette override, or kmscon may differ slightly.
+VT_PALETTE = (
+    (0x00, 0x00, 0x00),  # 0: black
+    (0x00, 0x00, 0xAA),  # 1: blue
+    (0x00, 0xAA, 0x00),  # 2: green
+    (0x00, 0xAA, 0xAA),  # 3: cyan
+    (0xAA, 0x00, 0x00),  # 4: red
+    (0xAA, 0x00, 0xAA),  # 5: magenta
+    (0xAA, 0x55, 0x00),  # 6: brown / dark yellow
+    (0xAA, 0xAA, 0xAA),  # 7: light gray
+    (0x55, 0x55, 0x55),  # 8: dark gray (bright black)
+    (0x55, 0x55, 0xFF),  # 9: bright blue
+    (0x55, 0xFF, 0x55),  # 10: bright green
+    (0x55, 0xFF, 0xFF),  # 11: bright cyan
+    (0xFF, 0x55, 0x55),  # 12: bright red
+    (0xFF, 0x55, 0xFF),  # 13: bright magenta
+    (0xFF, 0xFF, 0x55),  # 14: bright yellow
+    (0xFF, 0xFF, 0xFF),  # 15: bright white
+)
+
+
 def rgb_of(color, foreground=False):
-    """RGB in 0..255. The defaults stand in for the terminal's own colors."""
+    """Map a ly/termbox2 color value to RGB using the Linux VT default 16-color palette."""
     if color & HI_BLACK:
-        return (0, 0, 0)
-    if color == 0:
-        return (255, 255, 255) if foreground else (0, 0, 0)
-    return ((color >> 16) & 255, (color >> 8) & 255, color & 255)
+        return VT_PALETTE[0]
+    rgb = color & 0x00FFFFFF
+    if rgb == 0:
+        if not foreground:
+            return VT_PALETTE[0]
+        bright = bool(color & (BOLD | BRIGHT)) and not bool(color & DIM)
+        return VT_PALETTE[15 if bright else 7]
+    r = (rgb >> 16) & 255
+    g = (rgb >> 8) & 255
+    b = rgb & 255
+    if foreground:
+        # drivers/tty/vt/vt.c: rgb_foreground()
+        mx = max(r, g, b)
+        half = mx // 2
+        hue = (4 if r > half else 0) | (2 if g > half else 0) | (1 if b > half else 0)
+        if hue == 7 and mx <= 0x55:
+            hue = 0
+            bright = True
+        elif mx > 0xAA:
+            bright = True
+        else:
+            bright = False
+        if color & (BOLD | BRIGHT):
+            bright = True
+        if color & DIM:
+            bright = False
+        return VT_PALETTE[hue + (8 if bright else 0)]
+    # drivers/tty/vt/vt.c: rgb_background() ("For backgrounds, err on the dark side.")
+    hue = (4 if (r & 0x80) else 0) | (2 if (g & 0x80) else 0) | (1 if (b & 0x80) else 0)
+    return VT_PALETTE[hue]
 
 
 def _num(value):
@@ -241,26 +298,22 @@ class LyPreview:
         self.bg = self.colors["bg"]
         self.fg = self.colors["fg"]
         self.animate = True
-        self.background = [self._blank()] * (self.cols * self.rows)
+        # TerminalBuffer.clearScreen() calls tb_clear() with default terminal attrs (black bg),
+        # so when animation == "none", cells outside widgets stay terminal black.
+        self.background = [self._screen_blank()] * (self.cols * self.rows)
         self._size = None
 
         self.cell_width = CELL_WIDTH
         self.cell_height = CELL_HEIGHT
-        surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, 1, 1)
-        cr = cairo.Context(surface)
-        cr.select_font_face("monospace")
-        cr.set_font_size(FONT_SIZE)
-        ascent, descent, height, _, _ = cr.font_extents()
-        advance = cr.text_extents("M").x_advance or FONT_SIZE * 0.6
-        # Scale the system monospace font so one character fills one fixed cell.
-        self.font_scale = self.cell_width / advance
-        glyph_h = (ascent + descent) * self.font_scale
-        self.ascent = ascent * self.font_scale + (self.cell_height - glyph_h) / 2
+        self.font_scale, self.ascent = _font_metrics(self.cell_width, self.cell_height)
 
         self._init_animation()
         self._draw_animation()
 
     # ------------------------------------------------------------------ settings helpers
+    def _screen_blank(self):
+        return (" ", 0, 0)
+
     def _blank(self):
         return (" ", self.fg, self.bg)
 
@@ -544,7 +597,8 @@ class LyPreview:
                 x += cw
 
         edge = min(self._int("edge_margin"), 3)
-        clock_parts = []
+        small_clock_parts = []
+        big_clock_parts = []
         hints = []
         if not self._bool("hide_key_hints"):
             for key, label, enabled in (
@@ -583,7 +637,7 @@ class LyPreview:
             gap = 1 if tty else 0
             cx = max(0, w - edge - text_width(clock) - len(tty) - gap)
             text(cx, edge, clock)
-            clock_parts.append((cx, edge, max(1, text_width(clock)), 1))
+            small_clock_parts.append((cx, edge, max(1, text_width(clock)), 1))
 
         lock_y = edge + (1 if clock_fmt is not None else 0)
         if not self._bool("hide_keyboard_locks") and self._bool("numlock"):
@@ -623,7 +677,7 @@ class LyPreview:
                         for xx, pixel in enumerate(row):
                             if pixel == "#":
                                 put(x0 + xx, gy + yy, ("\u2593", fg, bg))
-                clock_parts.append(_clip((gx, gy, min(w - gx, len(big_text) * 6 - 1), 5), w, h))
+                big_clock_parts.append(_clip((gx, gy, min(w - gx, len(big_text) * 6 - 1), 5), w, h))
 
         right = min(w, bw) + bx
         bottom = min(h, bh) + by
@@ -712,15 +766,16 @@ class LyPreview:
                 grid[y * w + x] = (ch, f ^ REVERSE, b)
 
         hint_w = min(w - edge, max(1, text_width(hint_text) if hint_text else 86))
-        clock_parts = [_clip(r, w, h) for r in clock_parts]
-        self._clock_parts = clock_parts or [(max(0, w - 16), 0, min(16, w), 1)]
+        self._small_clock_parts = [_clip(r, w, h) for r in small_clock_parts]
+        self._clock_parts = [_clip(r, w, h) for r in (small_clock_parts + big_clock_parts)]
         regions = {
             "box": _clip((bx, by, bw, bh), w, h),
             "border": _clip((bx - 1, by - 1, right - bx + 2, bottom - by + 2), w, h),
             "hints": _clip((edge, edge, hint_w, 1), w, h),
             "background": (0, 0, w, h),
             "animation": (0, 0, w, h),
-            "clock": _union(self._clock_parts),
+            "clock": _union(self._clock_parts) if self._clock_parts else (0, 0, 0, 0),
+            "small_clock": _union(self._small_clock_parts) if self._small_clock_parts else (0, 0, 0, 0),
         }
         return grid, regions
 
@@ -763,7 +818,14 @@ class LyPreview:
         """Draw a dashed outline, leaving the inside of the highlighted area unchanged."""
         if regions is None:
             _, regions = self._layouts()
-        parts = self._clock_parts if region == "clock" else [regions[region]]
+        if region == "small_clock":
+            parts = self._small_clock_parts
+        elif region == "clock":
+            parts = self._clock_parts
+        else:
+            parts = [regions[region]]
+        if not parts:
+            return
         cr.save()
         try:
             cr.new_path()
@@ -833,7 +895,7 @@ class LyPreview:
         try:
             cr.rectangle(0, 0, width, height)
             cr.clip()
-            cr.set_source_rgb(*_unit(rgb_of(self.bg)))
+            cr.set_source_rgb(0.0, 0.0, 0.0)
             cr.paint()
 
             # Snap cell edges to whole pixels so that adjacent cells leave no seams.
@@ -903,7 +965,12 @@ class LyPreview:
                         cr.line_to(mx, bot if "d" in d else my)
                         cr.stroke()
                     elif glyph.strip():
-                        font = (bool(flags & BOLD), bool(flags & ITALIC))
+                        small_clock_cell = (
+                            ch < 12
+                            and any(sx <= x < sx + sw and sy <= y < sy + sh
+                                    for sx, sy, sw, sh in self._small_clock_parts)
+                        )
+                        font = (bool(flags & BOLD) or small_clock_cell, bool(flags & ITALIC))
                         if font != current_font:
                             cr.select_font_face(
                                 "monospace",
@@ -961,11 +1028,7 @@ def _cell_colors(cell):
         return cached
     fg, bg = key
     f = rgb_of(fg, foreground=True)
-    b = rgb_of(bg)
-    if fg & BRIGHT:
-        f = tuple(min(255, v + (255 - v) // 3) for v in f)
-    if fg & DIM:
-        f = tuple(v * 2 // 3 for v in f)
+    b = rgb_of(bg, foreground=False)
     if (fg ^ bg) & REVERSE:
         f, b = b, f
     if len(_COLOR_CACHE) > 4096:
@@ -975,6 +1038,29 @@ def _cell_colors(cell):
 
 
 _COLOR_CACHE = {}
+_FONT_METRICS_CACHE = {}
+
+
+def _font_metrics(cell_width, cell_height):
+    key = (cell_width, cell_height)
+    cached = _FONT_METRICS_CACHE.get(key)
+    if cached is not None:
+        return cached
+    surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, 1, 1)
+    try:
+        cr = cairo.Context(surface)
+        cr.select_font_face("monospace")
+        cr.set_font_size(FONT_SIZE)
+        ascent, descent, _height, _, _ = cr.font_extents()
+        advance = cr.text_extents("M").x_advance or FONT_SIZE * 0.6
+        # Scale the system monospace font so one character fills one fixed cell.
+        font_scale = cell_width / advance
+        glyph_h = (ascent + descent) * font_scale
+        scaled_ascent = ascent * font_scale + (cell_height - glyph_h) / 2
+    finally:
+        surface.finish()
+    _FONT_METRICS_CACHE[key] = (font_scale, scaled_ascent)
+    return font_scale, scaled_ascent
 
 # ly-ui/src/components/bigLabelLocales/{en,fa}.zig
 BIG_CLOCK = {
@@ -1045,7 +1131,7 @@ def _make_widget_class():
         toplevel window is active. It stops otherwise and starts again when both are true.
         """
 
-        def __init__(self, settings=None, cols=DEFAULT_COLS, rows=DEFAULT_ROWS):
+        def __init__(self, settings=None, cols=PREVIEW_COLS, rows=PREVIEW_ROWS):
             super().__init__()
             self._time = time
             self._cols, self._rows = cols, rows
@@ -1058,6 +1144,7 @@ def _make_widget_class():
             self._hover = None
             self._window = None
             self._active_handler = None
+            self._destroyed = False
             self.draws = 0  # number of draw calls, for tests
             self.set_size_request(320, 180)
             self.connect("draw", self._on_draw)
@@ -1073,6 +1160,8 @@ def _make_widget_class():
         # ------------------------------------------------------------------ settings
         def set_settings(self, settings):
             """Show these in-memory settings. Nothing is written to disk."""
+            if self._destroyed:
+                return
             settings = dict(settings or {})
             if settings == self._settings:
                 return
@@ -1099,7 +1188,7 @@ def _make_widget_class():
         # ------------------------------------------------------------------ highlights
         def flash(self, region):
             """Highlight a region briefly; it fades out over about 1.2 seconds."""
-            if region not in REGIONS:
+            if self._destroyed or region not in REGIONS:
                 return
             self._flash_region = region
             self._flash_start = self._time.monotonic()
@@ -1109,6 +1198,8 @@ def _make_widget_class():
 
         def set_hover(self, region):
             """Keep a region highlighted while its setting row is hovered or focused."""
+            if self._destroyed:
+                return
             if region is not None and region not in REGIONS:
                 region = None
             if region != self._hover:
@@ -1116,7 +1207,7 @@ def _make_widget_class():
                 self.queue_draw()
 
         def _on_flash_tick(self):
-            if self._flash_region is None:
+            if self._destroyed or self._flash_region is None:
                 self._flash_timer = None
                 return False
             if (self._time.monotonic() - self._flash_start) * 1000 >= FLASH_MS:
@@ -1131,21 +1222,31 @@ def _make_widget_class():
             self.preview.paint_highlight(cr, region, width, height, opacity=alpha)
 
         # ------------------------------------------------------------------ animation timer
+        def _disconnect_window(self):
+            if self._window is not None and self._active_handler is not None:
+                if self._window.handler_is_connected(self._active_handler):
+                    self._window.disconnect(self._active_handler)
+            self._window = None
+            self._active_handler = None
+
         def _on_hierarchy(self, _widget, _previous):
+            if self._destroyed:
+                self._disconnect_window()
+                return
             top = self.get_toplevel()
             window = top if isinstance(top, Gtk.Window) else None
             if window is self._window:
                 return
-            if self._window is not None and self._active_handler is not None:
-                self._window.disconnect(self._active_handler)
+            self._disconnect_window()
             self._window = window
-            self._active_handler = None
             if window is not None:
                 self._active_handler = window.connect("notify::is-active",
                                                       lambda *_: self._sync_timer())
             self._sync_timer()
 
         def animation_should_run(self):
+            if self._destroyed:
+                return False
             if not self.get_mapped() or not self.get_visible():
                 return False
             if self._window is not None and not self._window.is_active():
@@ -1155,6 +1256,9 @@ def _make_widget_class():
             return bool(self.preview.animate)
 
         def _sync_timer(self):
+            if self._destroyed:
+                self._stop_timer()
+                return
             if self.animation_should_run():
                 if self._timer is None:
                     self._timer = GLib.timeout_add(self.frame_delay_ms(), self._on_tick)
@@ -1186,10 +1290,12 @@ def _make_widget_class():
             return False
 
         def _on_destroy(self, *_args):
+            self._destroyed = True
             self._stop_timer()
             if self._flash_timer is not None:
                 GLib.source_remove(self._flash_timer)
                 self._flash_timer = None
+            self._disconnect_window()
 
         @property
         def timer_running(self):
@@ -1197,6 +1303,8 @@ def _make_widget_class():
 
         # ------------------------------------------------------------------ drawing
         def _on_draw(self, _widget, cr):
+            if self._destroyed:
+                return False
             self.draws += 1
             alloc = self.get_allocation()
             width, height = max(1, alloc.width), max(1, alloc.height)

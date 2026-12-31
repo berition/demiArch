@@ -91,7 +91,34 @@ class LyPreviewTest(unittest.TestCase):
 
     def test_solid_purple_background(self):
         p = lp.LyPreview(preset("solid-purple"))
-        self.assertEqual(pixel(p.surface(), 2, 3 * p.cell_height + 2), 0x3A2380)
+        surf = p.surface()
+        # Real ly clears the screen via tb_clear() (terminal black) and fills the login box
+        # with bg quantized through the Linux VT 16-color palette (0x003A2380 -> 0x0000AA).
+        self.assertEqual(pixel(surf, 2, 3 * p.cell_height + 2), 0x000000)
+        bx, by, bw, bh = p.regions()["box"]
+        self.assertEqual(pixel(surf, bx + bw // 2, by + bh - 2), 0x0000AA)
+
+    def test_linux_vt_palette_mapping(self):
+        self.assertEqual(lp.rgb_of(0x00141218, foreground=False), (0x00, 0x00, 0x00))
+        self.assertEqual(lp.rgb_of(0x00141218, foreground=True), (0x55, 0x55, 0x55))
+        self.assertEqual(lp.rgb_of(0x003A2380, foreground=False), (0x00, 0x00, 0xAA))
+        self.assertEqual(lp.rgb_of(0x003A2380, foreground=True), (0x00, 0x00, 0xAA))
+        self.assertEqual(lp.rgb_of(0x00523886, foreground=True), (0xAA, 0x00, 0xAA))
+        self.assertEqual(lp.rgb_of(0x00764A9E, foreground=True), (0xAA, 0x00, 0xAA))
+        self.assertEqual(lp.rgb_of(0x0000FF00, foreground=True), (0x55, 0xFF, 0x55))
+
+    def test_clock_null_hides_clock_and_outline(self):
+        cfg = preset("solid-purple")
+        cfg["clock"] = "null"
+        p = lp.LyPreview(cfg, cols=lp.PREVIEW_COLS, rows=lp.PREVIEW_ROWS)
+        base = digest(p.surface(600, 300))
+        self.assertEqual(p._small_clock_parts, [])
+        self.assertEqual(base, digest(p.surface(600, 300, highlight="small_clock")))
+        cfg["bigclock"] = "none"
+        p2 = lp.LyPreview(cfg, cols=lp.PREVIEW_COLS, rows=lp.PREVIEW_ROWS)
+        base2 = digest(p2.surface(600, 300))
+        self.assertEqual(p2._clock_parts, [])
+        self.assertEqual(base2, digest(p2.surface(600, 300, highlight="clock")))
 
     def test_colormix_cells(self):
         # 60x20 grid, both phase offsets 0. Length * 5 from the colormix formula:
@@ -151,15 +178,16 @@ class LyPreviewTest(unittest.TestCase):
                         right = row * stride + (x + w - band) * 4
                         self.assertTrue(base[left:right] == marked[left:right],
                                         f"{name} tinted interior row {row}")
-                elif name != "clock":
+                elif name not in ("clock", "small_clock"):
                     for row in range(max(y, margin), min(y + h, height - margin)):
                         left = row * stride + max(x, margin) * 4
                         right = row * stride + min(x + w, width - margin) * 4
                         self.assertTrue(base[left:right] == marked[left:right],
                                         f"{name} tinted interior row {row}")
 
-                if name == "clock":
-                    parts = [p._pixel_rect(r, width, height) for r in p._clock_parts]
+                if name in ("clock", "small_clock"):
+                    raw_parts = p._small_clock_parts if name == "small_clock" else p._clock_parts
+                    parts = [p._pixel_rect(r, width, height) for r in raw_parts]
                     for ox, oy, ow, oh in parts:
                         for row in range(max(oy, 2), min(oy + oh, height - 2)):
                             for col in range(max(ox, 2), min(ox + ow, width - 2)):
@@ -387,6 +415,20 @@ class LyPreviewWidgetTest(unittest.TestCase):
         self.pump(1.5)
         self.assertIsNone(self.preview._flash_region)
 
+    def test_destroy_disconnects_window_and_stops_timers(self):
+        win = self.preview._window
+        handler = self.preview._active_handler
+        self.assertIsNotNone(win)
+        self.assertIsNotNone(handler)
+        self.assertTrue(win.handler_is_connected(handler))
+        self.preview.flash("box")
+        self.preview.destroy()
+        self.pump(0.1)
+        self.assertTrue(self.preview._destroyed)
+        self.assertFalse(self.preview.timer_running)
+        self.assertIsNone(self.preview._flash_timer)
+        self.assertFalse(win.handler_is_connected(handler))
+
 
 class LySettingsPreviewTest(unittest.TestCase):
     """The preview in the Login Screen settings, standalone and embedded."""
@@ -457,6 +499,87 @@ class LySettingsPreviewTest(unittest.TestCase):
             self.pump(0.4)
             try:
                 self.check_page(app)
+            finally:
+                app.on_destroy()
+                app.win.destroy()
+                self.pump(0.1)
+
+    def test_invalid_typing_keeps_last_valid_preview_value(self):
+        with tempfile.TemporaryDirectory(prefix="ly-preview-688-") as tmp:
+            config = os.path.join(tmp, "config.ini")
+            shutil.copyfile(os.path.join(CORE, "packages", "ly", "config.ini"), config)
+            app = ls.LoginScreenSettings(self.dg, self.Gtk, self.Gdk, self.GLib, config)
+            app.win.show_all()
+            app.auth.hide()
+            self.pump(0.3)
+            try:
+                entry, _btn = app.colors["border_fg"]
+                entry.set_text("#ff0000")
+                self.pump(0.1)
+                self.assertEqual(app.preview.preview.colors["border_fg"], 0x00FF0000)
+                entry.set_text("#12")
+                self.pump(0.1)
+                self.assertEqual(app.preview.preview.colors["border_fg"], 0x00FF0000)
+            finally:
+                app.on_destroy()
+                app.win.destroy()
+                self.pump(0.1)
+
+    def test_combo_tab_focus_highlights_preview(self):
+        with tempfile.TemporaryDirectory(prefix="ly-preview-688-") as tmp:
+            config = os.path.join(tmp, "config.ini")
+            shutil.copyfile(os.path.join(CORE, "packages", "ly", "config.ini"), config)
+            app = ls.LoginScreenSettings(self.dg, self.Gtk, self.Gdk, self.GLib, config)
+            app.win.show_all()
+            app.auth.hide()
+            self.pump(0.3)
+            try:
+                for combo, expected in (
+                    (app.default_input, "box"),
+                    (app.bigclock, "clock"),
+                    (app.animation, "animation"),
+                ):
+                    buttons = []
+                    combo.forall(lambda w: buttons.append(w) if w.get_can_focus() else None)
+                    target = buttons[0] if buttons else combo
+                    app.on_preview_focus(app.preview_pointer_window, target)
+                    self.assertEqual(app.preview._hover, expected)
+                    app.preview.set_hover(None)
+                    target.emit("focus-in-event", None)
+                    self.assertEqual(app.preview._hover, expected)
+                    target.emit("focus-out-event", None)
+                    self.assertIsNone(app.preview._hover)
+            finally:
+                app.on_destroy()
+                app.win.destroy()
+                self.pump(0.1)
+
+    def test_missing_cairo_shows_one_line_note(self):
+        import builtins
+        real_import = builtins.__import__
+        saved_lp = sys.modules.pop("ly_preview", None)
+
+        def fail_lp(name, *args, **kwargs):
+            if name in ("ly_preview", "cairo"):
+                err = ImportError("No module named 'cairo'")
+                err.name = "cairo"
+                raise err
+            return real_import(name, *args, **kwargs)
+
+        with tempfile.TemporaryDirectory(prefix="ly-preview-688-") as tmp:
+            config = os.path.join(tmp, "config.ini")
+            shutil.copyfile(os.path.join(CORE, "packages", "ly", "config.ini"), config)
+            builtins.__import__ = fail_lp
+            try:
+                app = ls.LoginScreenSettings(self.dg, self.Gtk, self.Gdk, self.GLib, config)
+            finally:
+                builtins.__import__ = real_import
+                if saved_lp is not None:
+                    sys.modules["ly_preview"] = saved_lp
+            try:
+                self.assertIsNone(app.preview)
+                self.assertIsNotNone(app.preview_note)
+                self.assertIn("python-cairo", app.preview_note.get_text())
             finally:
                 app.on_destroy()
                 app.win.destroy()
