@@ -45,6 +45,7 @@ OVMF = [
 ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)"
                   r"|\x1b[()][A-Z0-9]|\x1b[=>]")
 LIMINE = "Arch Linux Limine Boot Loader"
+REDACTED = b"[redacted]"
 
 
 class Failure(Exception):
@@ -113,24 +114,62 @@ def firmware():
     return regular(code), regular(variables)
 
 
+class Scrubber:
+    """Replace secrets in a byte stream, even when one is split across writes."""
+
+    def __init__(self, secrets):
+        self.secrets = secrets
+        self.pending = b""
+
+    def feed(self, data, final=False):
+        buf = self.pending + data
+        self.pending = b""
+        secrets = [s.encode() if isinstance(s, str) else s for s in self.secrets if s]
+        if not secrets:
+            return buf
+        out = bytearray()
+        i = 0
+        while i < len(buf):
+            hit = next((s for s in secrets if buf.startswith(s, i)), None)
+            if hit:
+                out += REDACTED
+                i += len(hit)
+                continue
+            rest = buf[i:]
+            if not final and any(s.startswith(rest) for s in secrets):
+                # The rest may be the start of a secret that continues in the next write.
+                self.pending = rest
+                break
+            out.append(buf[i])
+            i += 1
+        return bytes(out)
+
+
 class Run:
     def __init__(self, args, work):
         self.args = args
         self.work = work
         self.vm = None
         self.failures = 0
+        self.secrets = []
         self.log = open(os.path.join(work, "run.log"), "a", buffering=1)
 
+    def scrub(self, text):
+        for secret in self.secrets:
+            text = text.replace(secret, REDACTED.decode())
+        return text
+
     def say(self, text):
+        text = self.scrub(text)
         print(text, flush=True)
         self.log.write(text + "\n")
 
     def stage(self, name):
         self.say(f"INFO {name}")
-        write(os.path.join(self.work, "status.json"), json.dumps({
+        write(os.path.join(self.work, "status.json"), self.scrub(json.dumps({
             "scenario": self.args.scenario, "state": name, "pid": os.getpid(),
             "qemu_pid": self.vm.proc.pid if self.vm and self.vm.proc.poll() is None else None,
-        }, indent=2) + "\n")
+        }, indent=2) + "\n"))
 
     def result(self, ok, text):
         self.say(("PASS " if ok else "FAIL ") + text)
@@ -197,6 +236,7 @@ class VM:
                            "mount_tag=vmcontrol,security_model=none,readonly=on",
             ]
         self.serial = open(os.path.join(self.work, f"serial-{mode}.log"), "wb", buffering=0)
+        self.scrubber = Scrubber(run.secrets)
         self.qemu_log = open(os.path.join(self.work, "qemu.log"), "ab", buffering=0)
         try:
             self.proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -213,7 +253,7 @@ class VM:
             data = os.read(self.proc.stdout.fileno(), 65536)
             if not data:
                 break
-            self.serial.write(data)
+            self.serial.write(self.scrubber.feed(data))
             with self.lock:
                 self.buffer.extend(data)
 
@@ -378,6 +418,10 @@ class VM:
                 self.proc.kill()
                 self.proc.wait()
         self.reader.join(timeout=5)
+        try:
+            self.serial.write(self.scrubber.feed(b"", final=True))
+        except OSError:
+            pass
         for f in (self.proc.stdin, self.proc.stdout, self.serial, self.qemu_log):
             try:
                 f.close()
@@ -633,6 +677,7 @@ def workflow(run, fw):
         return
 
     password = secrets.token_hex(12)
+    run.secrets.append(password)
     run.stage("preparing the live ISO and installing")
     vm.command(r"""if ! { pacman-key --init && pacman-key --populate archlinux; } >/root/key.log 2>&1; then
   tail -n 40 /root/key.log >&2
@@ -695,6 +740,15 @@ def read_active():
     return ""
 
 
+def kept_images_refusal(work, replace):
+    """Message refusing to reuse a directory that still holds kept disk images, or None."""
+    kept = disk_files_exist(work) if work and os.path.isdir(work) else []
+    if not kept or replace:
+        return None
+    return (f"kept disk images remain in {work}: {', '.join(kept)}; "
+            "delete them before reusing this directory, or pass --replace-kept to replace them")
+
+
 def lock_write(lock, text):
     lock.seek(0)
     lock.truncate()
@@ -722,6 +776,9 @@ def execute(a, fw):
                     raise Failure(f"{work} is not empty and was not created by this test; choose another directory")
             else:
                 os.makedirs(work, mode=0o700)
+            refusal = kept_images_refusal(work, a.replace_kept)
+            if refusal:
+                raise Failure(refusal)
             for name in OWNED:
                 remove(os.path.join(work, name))
         else:
@@ -755,7 +812,28 @@ def execute(a, fw):
                 lock_write(lock, "")
             run.stage("PASS" if ok else "FAIL")
             run.log.close()
+            scrub_logs(work, run.secrets)
         return 0 if ok else 1
+
+
+def scrub_logs(work, secrets):
+    """Final pass so no log left in the work directory contains a secret."""
+    secrets = [s.encode() for s in secrets if s]
+    if not secrets:
+        return
+    for name in sorted(os.listdir(work)):
+        path = os.path.join(work, name)
+        if not (name.endswith(".log") or name == "status.json") or not os.path.isfile(path) \
+                or os.path.islink(path):
+            continue
+        with open(path, "rb") as f:
+            data = f.read()
+        clean = data
+        for s in secrets:
+            clean = clean.replace(s, REDACTED)
+        if clean != data:
+            with open(path, "wb") as f:
+                f.write(clean)
 
 
 def main():
@@ -779,6 +857,8 @@ Examples:
     parser.add_argument("--workdir", help="directory for images and logs (reuses a previous run's directory)")
     parser.add_argument("--smoke", action="store_true", help="only boot the live ISO and resolve the disks")
     parser.add_argument("--keep", action="store_true", help="keep disk images after the run")
+    parser.add_argument("--replace-kept", action="store_true",
+                        help="replace kept disk images left in --workdir instead of refusing to run")
     parser.add_argument("--dry-run", action="store_true", help="check requirements and show the steps without booting")
     parser.add_argument("--status", action="store_true", help="show the status of a run")
     a = parser.parse_args()
@@ -808,6 +888,9 @@ Examples:
         if os.environ.get("DEMIARCH_VM_ACCEL", "tcg") not in ("tcg", "kvm"):
             raise Failure("DEMIARCH_VM_ACCEL must be tcg or kvm")
         if a.dry_run:
+            refusal = kept_images_refusal(a.workdir, a.replace_kept)
+            if refusal:
+                raise Failure(refusal)
             print(f"scenario: {a.scenario}\niso: {a.iso}\nfirmware: {fw[0]}")
             print(f"workdir: {a.workdir or '(temporary directory)'}")
             print("steps: build images, baseline"

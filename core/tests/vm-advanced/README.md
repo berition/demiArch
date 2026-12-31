@@ -29,6 +29,8 @@ Options:
 
 - `--workdir DIR`: keep logs in DIR. Run scenarios one at a time; the same directory can be reused.
 - `--keep`: keep the disk images after the test. Delete them before starting another scenario.
+- `--replace-kept`: replace kept disk images left in `--workdir`. Without it, a run
+  in a directory that still holds kept disk images is refused.
 - `--dry-run`: check the required tools and show the steps without creating images.
 - `--status --workdir DIR`: show the current or final state of a run.
 
@@ -39,7 +41,8 @@ core/tests/run-vm-install-advanced.sh --status --workdir /tmp/demiarch-advanced
 ## Results and logs
 
 The command exits with a nonzero status if any check fails. `run.log` contains the
-results, and `serial-*.log` contains the console of each boot. Disk images,
+results, and `serial-*.log` contains the console of each boot. The generated test
+password is replaced with `[redacted]` in the logs and status output. Disk images,
 extracted boot files and firmware variables are deleted after the run unless
 `--keep` is given. Images are sparse, but an installation still writes several
 gigabytes; allow at least 5 GiB of free space.
