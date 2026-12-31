@@ -13,6 +13,7 @@ import threading
 from pathlib import Path
 
 READ_TOOLS = ("list_categories", "list_settings", "search_settings", "get_setting")
+WRITE_TOOL = "set_setting"
 UNAVAILABLE = "Settings tools are unavailable."
 MAX_RESULT = 4000
 
@@ -154,6 +155,46 @@ class Client:
             return True
         except Unavailable:
             return False
+
+    def call_raw(self, name, arguments):
+        with self.lock:
+            self.start()
+            try:
+                result = self._request("tools/call", {"name": name, "arguments": arguments})
+            except Unavailable:
+                self.failed = UNAVAILABLE
+                self._stop_process()
+                raise
+        content = result.get("content") if isinstance(result, dict) else None
+        text = ""
+        if isinstance(content, list) and content and isinstance(content[0], dict):
+            text = str(content[0].get("text") or "")
+        if len(text) > MAX_RESULT:
+            text = text[:MAX_RESULT] + "…"
+        return text
+
+    def preview_setting(self, key, value):
+        return self._json(self.call_raw(WRITE_TOOL, {
+            "key": key, "value": value, "preview": True, "allow_advanced": False,
+        }))
+
+    def apply_setting(self, key, value):
+        return self._json(self.call_raw(WRITE_TOOL, {
+            "key": key, "value": value, "preview": False, "allow_advanced": False,
+        }))
+
+    def read_setting(self, key):
+        return self._json(self.call_raw("get_setting", {"key": key}))
+
+    @staticmethod
+    def _json(text):
+        try:
+            data = json.loads(text)
+        except ValueError as exc:
+            raise Unavailable(UNAVAILABLE) from exc
+        if not isinstance(data, dict):
+            raise Unavailable(UNAVAILABLE)
+        return data
 
     def call(self, name, arguments):
         if name not in READ_TOOLS:

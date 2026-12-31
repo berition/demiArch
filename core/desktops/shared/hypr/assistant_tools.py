@@ -333,8 +333,6 @@ def schemas_static():
               {"query": {"type": "string", "description": "What to search for"}}, ["query"]),
         _spec("read_status", "Read current status without changing anything.",
               {"kind": {"type": "string", "enum": list(READS)}}, ["kind"]),
-        _spec("read_hyprland_setting", "Read one of the desktop settings the assistant can change.",
-              {"key": {"type": "string", "enum": list(SETTINGS)}}, ["key"]),
         _spec("open_panel", "Propose opening a registered settings panel. Requires user confirmation.",
               {"id": {"type": "string", "enum": list(PANELS)}}, ["id"]),
         _spec("open_window", "Propose opening Sound, Network or Bluetooth as a normal window. "
@@ -342,12 +340,11 @@ def schemas_static():
               {"window": {"type": "string", "enum": list(WINDOWS)}}, ["window"]),
         _spec("open_updater", "Propose opening the Updater window without installing updates. "
               "Requires user confirmation."),
-        _spec("set_hyprland_setting",
-              "Propose changing a desktop setting. Requires user confirmation. "
-              "Gaps: 0-100 pixels; border size: 0-20; rounding: 0-100; opacity: 0.5-1; "
-              "enabled settings: true or false.",
-              {"key": {"type": "string", "enum": list(SETTINGS)},
-               "value": {"type": "string"}}, ["key", "value"]),
+        _spec("propose_setting",
+              "Propose changing one demiArch setting. Nothing is written until the user confirms. "
+              "Use a settings key from search_settings or get_setting.",
+              {"key": {"type": "string"},
+               "value": {"description": "The proposed value."}}, ["key", "value"]),
         _spec("set_reduced_effects", "Propose turning reduced effects on or off. Requires user confirmation.",
               {"state": {"type": "string", "enum": ["on", "off"]}}, ["state"]),
         _spec("set_mode", "Propose switching the desktop between floating and tiling. Requires user confirmation.",
@@ -361,16 +358,15 @@ def schemas_static():
 ARGS = {
     "search_docs": {"query"},
     "read_status": {"kind"},
-    "read_hyprland_setting": {"key"},
     "open_panel": {"id"},
     "open_window": {"window"},
     "open_updater": set(),
-    "set_hyprland_setting": {"key", "value"},
+    "propose_setting": {"key", "value"},
     "set_reduced_effects": {"state"},
     "set_mode": {"mode"},
     "set_volume": {"percent"},
 }
-READ_ONLY = {"search_docs", "read_status", "read_hyprland_setting"}
+READ_ONLY = {"search_docs", "read_status"}
 
 
 def choice(value, allowed, label):
@@ -583,12 +579,6 @@ class Tools:
             return "read", "settings", "Settings tools are unavailable."
         return "read", "settings", limited(redact(text))
 
-    def current_setting(self, key, op=None):
-        code, out = self.run(self.script("hyprland-settings.sh", "get", key), op)
-        if code != 0:
-            raise Rejected("Could not read the current setting.")
-        return setting_value(key, out.strip(), restoring=True)
-
     def read(self, name, args, op=None):
         if name == "search_docs":
             query = args["query"]
@@ -600,10 +590,6 @@ class Tools:
             sources = list(dict.fromkeys(c["source"] for c in chunks))
             label = "documentation" + (f" ({', '.join(sources)})" if sources else " (no matching sources)")
             return "read", redact(label), limited(redact(text))
-        if name == "read_hyprland_setting":
-            key = choice(args["key"], SETTINGS, "setting")
-            return "read", f"setting {key}", f"{key}={self.current_setting(key, op)}"
-
         kind = choice(args["kind"], READS, "status type")
         label = READS[kind]
         if kind == "disk_memory":
@@ -667,7 +653,40 @@ class Tools:
             return None
         return round(float(match.group(1)) * 100)
 
+    def mcp_json(self, method, *args):
+        if self.mcp is None:
+            raise Rejected("Settings tools are unavailable.")
+        try:
+            return getattr(self.mcp, method)(*args)
+        except Exception as exc:
+            raise Rejected("Settings tools are unavailable.") from exc
+
+    def propose_setting(self, args, op=None):
+        self.check(op)
+        key = args.get("key")
+        if not isinstance(key, str) or not key.strip() or len(key) > 200:
+            raise Rejected("Invalid setting.")
+        value = args.get("value")
+        if isinstance(value, str) and any(ord(ch) < 32 or ord(ch) == 127 for ch in value):
+            raise Rejected("value must not contain control characters (below U+0020 or U+007F)")
+        preview = self.mcp_json("preview_setting", key, value)
+        if "error" in preview:
+            raise Rejected(str(preview["error"]))
+        old = preview.get("old_value")
+        new = preview.get("new_value")
+        proposal = Proposal(
+            "propose_setting", {"key": key, "value": value},
+            "Change " + key + "?" + chr(10) + "Current value: " + json.dumps(old, ensure_ascii=False)
+            + chr(10) + "New value: " + json.dumps(new, ensure_ascii=False),
+            [], old=old)
+        proposal.applied = new
+        proposal.undo_call = preview.get("undo")
+        proposal.setting_key = preview.get("key") or key
+        return proposal
+
     def prepare(self, name, args, op=None):
+        if name == "propose_setting":
+            return self.propose_setting(args, op)
         if name == "open_panel":
             ident = choice(args["id"], PANELS, "panel")
             panels = self.panels()
@@ -687,14 +706,6 @@ class Tools:
             # Only the graphical updater: updater.sh otherwise falls back to running an update.
             return Proposal(name, args, "Open the Updater? Opening it does not install updates.",
                             ["python3", "-B", str(self.hypr / "demiarch-updater.py")], launch=True)
-        if name == "set_hyprland_setting":
-            key = choice(args["key"], SETTINGS, "setting")
-            value = setting_value(key, args["value"])
-            old = self.current_setting(key, op)
-            label = SETTINGS[key][3]
-            return Proposal(name, {"key": key, "value": value},
-                            f"Change {label} ({key})?\nCurrent value: {old}\nNew value: {value}",
-                            self.script("hyprland-settings.sh", "set", key, value), old=old)
         if name == "set_reduced_effects":
             state = choice(args["state"], ("on", "off"), "reduced effects state")
             return Proposal(name, args, f"Turn reduced effects {state}?",
@@ -775,19 +786,43 @@ class Tools:
                 / "demiarch" / "local-assistant"
             if not gated_enabled.is_file():
                 raise Rejected("The local assistant is turned off.")
-            if proposal.name in ("set_hyprland_setting",):
-                key = proposal.args["key"]
-                current = self.current_setting(key, op)
-                if current != proposal.old:
-                    raise Rejected(f"{key} changed from {proposal.old} to {current}. "
-                                   "Nothing was changed; ask again to review the new value.")
+            if proposal.name in ("propose_setting", "undo_setting"):
+                key = proposal.setting_key
+                current = self.mcp_json("read_setting", key).get("value")
+                expected = proposal.old if proposal.name == "propose_setting" else proposal.applied
+                if current != expected:
+                    raise Rejected(key + " changed from " + json.dumps(expected, ensure_ascii=False)
+                                   + " to " + json.dumps(current, ensure_ascii=False)
+                                   + ". Nothing was changed; ask again to review the new value.")
             self.check(op)
             if proposal.name == "open_updater" or (
                     proposal.name == "open_panel" and proposal.args.get("id") == "update"):
                 self.require_display()
             if proposal.name == "open_panel" and proposal.args["id"] not in self.panels():
                 raise Rejected("That panel is no longer registered.")
-            if proposal.launch:
+            if proposal.name in ("propose_setting", "undo_setting"):
+                key = proposal.setting_key
+                value = proposal.args["value"] if proposal.name == "propose_setting" else proposal.old
+                result = self.mcp_json("apply_setting", key, value)
+                if "error" in result:
+                    raise Rejected(str(result["error"]))
+                undo = None
+                if proposal.name == "undo_setting":
+                    message = "Restored " + key + " to " + json.dumps(value, ensure_ascii=False) + "."
+                else:
+                    message = ("Changed " + key + " from "
+                               + json.dumps(proposal.old, ensure_ascii=False) + " to "
+                               + json.dumps(result.get("new_value", value), ensure_ascii=False) + ".")
+                    undo = Proposal(
+                        "undo_setting", {"key": key, "value": proposal.old},
+                        "Undo change to " + key + "?" + chr(10)
+                        + "Current value: " + json.dumps(result.get("new_value", value), ensure_ascii=False)
+                        + chr(10) + "Restore: " + json.dumps(proposal.old, ensure_ascii=False),
+                        [], old=proposal.old, undo=True)
+                    undo.setting_key = key
+                    undo.applied = result.get("new_value", value)
+                    undo.undo_call = result.get("undo")
+            elif proposal.launch:
                 self.launch(proposal.argv)
                 message = proposal.description.split("?")[0].replace("Open ", "Opened ", 1) + "."
                 undo = None
@@ -797,18 +832,7 @@ class Tools:
                 if code:
                     raise RuntimeError(f"The action failed (exit {code}). {limited(redact(out))}")
                 undo = None
-                if proposal.name == "set_hyprland_setting":
-                    key, value = proposal.args["key"], proposal.args["value"]
-                    if proposal.undo:
-                        message = f"Restored {key} to {value}."
-                    else:
-                        message = f"Changed {key} from {proposal.old} to {value}."
-                        undo = Proposal(
-                            "set_hyprland_setting", {"key": key, "value": proposal.old},
-                            f"Undo change to {key}?\nCurrent value: {value}\nRestore: {proposal.old}",
-                            self.script("hyprland-settings.sh", "set", key, proposal.old),
-                            old=value, undo=True)
-                elif proposal.name == "set_volume":
+                if proposal.name == "set_volume":
                     message = f"Volume set to {proposal.args['percent']}%."
                 elif proposal.name == "set_mode":
                     message = f"Switched to {proposal.args['mode']} mode."

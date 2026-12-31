@@ -1085,11 +1085,22 @@ class ChatWindow:
         self.set_busy(False)
 
     def clear(self):
-        self.tools.invalidate()
-        self.cards.clear()
+        # Session undo stays until the window closes.
+        self.tools.invalidate(include_undo=False)
+        kept = []
+        for entry in self.cards:
+            if entry[1].undo and entry[1].state == "pending":
+                parent = entry[0].get_parent()
+                if parent is not None:
+                    parent.remove(entry[0])
+                kept.append(entry)
+        self.cards[:] = kept
         self.history.clear()
         for child in self.messages.get_children():
             child.destroy()
+        for entry in kept:
+            self.messages.pack_start(entry[0], False, False, 0)
+        self.messages.show_all()
         self.entry.set_text("")
 
     def bugreport_operation(self):

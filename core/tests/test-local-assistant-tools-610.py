@@ -14,6 +14,12 @@ import unittest
 from unittest import mock
 
 sys.dont_write_bytecode = True
+try:
+    import mcp as _mcp
+except ImportError:
+    _MCP_ROOT = None
+else:
+    _MCP_ROOT = str(Path(_mcp.__file__).resolve().parent.parent)
 HERE = Path(__file__).resolve().parent
 CORE = HERE.parent
 
@@ -39,7 +45,7 @@ GATED = [
     ("open_window", {"window": "network"}),
     ("open_window", {"window": "bluetooth"}),
     ("open_updater", {}),
-    ("set_hyprland_setting", {"key": "decoration:rounding", "value": "8"}),
+    ("propose_setting", {"key": "decoration:rounding", "value": "8"}),
     ("set_reduced_effects", {"state": "on"}),
     ("set_mode", {"mode": "tiling"}),
     ("set_volume", {"percent": 40}),
@@ -174,6 +180,15 @@ class ToolBase(base.Base):
             ], query)
 
         self.tools = tt.Tools(self.core, search, assistant.Cancelled)
+        spec = importlib.util.spec_from_file_location(
+            "demiarch_assistant_mcp", CORE / "desktops/shared/hypr/assistant_mcp.py")
+        mcp_mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mcp_mod)
+        if _MCP_ROOT:
+            os.environ["PYTHONPATH"] = _MCP_ROOT + (
+                os.pathsep + os.environ["PYTHONPATH"] if os.environ.get("PYTHONPATH") else "")
+        self.tools.mcp = mcp_mod.Client(CORE)
+        self.addCleanup(self.tools.mcp.close)
         self.addCleanup(self.check_no_shell)
 
     def check_no_shell(self):
@@ -228,7 +243,10 @@ class ToolTests(ToolBase):
         self.assertEqual(reads, ["network status", "documentation (docs/example.md)"])
         self.assertEqual(len(self.ollama.requests), 2)
         first = self.ollama.requests[0][1]
-        self.assertEqual({t["function"]["name"] for t in first["tools"]}, set(tt.ARGS))
+        self.assertEqual(
+            {t["function"]["name"] for t in first["tools"]},
+            set(tt.ARGS) | {"list_categories", "list_settings", "search_settings", "get_setting"})
+        self.assertNotIn("set_setting", {t["function"]["name"] for t in first["tools"]})
         tool_messages = [m for m in self.ollama.requests[1][1]["messages"] if m["role"] == "tool"]
         self.assertEqual(len(tool_messages), 2)
         sent = json.dumps(self.ollama.requests)
@@ -264,8 +282,9 @@ class ToolTests(ToolBase):
         _, label, _ = self.tools.handle(call("read_status", kind="failed_units"))
         self.assertEqual(label, tt.READS["failed_units"])
         self.assertEqual([n for n, _ in self.actions()], ["systemctl", "systemctl"])
-        _, label, out = self.tools.handle(call("read_hyprland_setting", key="decoration:rounding"))
-        self.assertEqual(out, "decoration:rounding=2")
+        _, label, out = self.tools.handle(call("get_setting", key="decoration:rounding"))
+        self.assertEqual(label, "settings")
+        self.assertIn("rounding", out)
 
     def test_cached_updates_do_not_start_a_refresh(self):
         script = CORE / "desktops/shared/waybar/updates.sh"
@@ -393,7 +412,7 @@ class ToolTests(ToolBase):
         expected = {
             "open_panel": ("settings.sh", ["launch", "display-settings"]),
             "open_updater": ("demiarch-updater.py", []),
-            "set_hyprland_setting": ("hyprland-settings.sh", ["set", "decoration:rounding", "8"]),
+            "propose_setting": None,
             "set_reduced_effects": ("demiarch", ["reduced-effects", "on"]),
             "set_mode": ("demiarch", ["mode", "tiling"]),
             "set_volume": ("wpctl", ["set-volume", "-l", "1.0", "@DEFAULT_AUDIO_SINK@", "40%"]),
@@ -415,8 +434,13 @@ class ToolTests(ToolBase):
                     want = (script, [])
                 else:
                     want = expected[name]
-                self.wait_actions(1)
-                self.assertEqual(self.actions(), [want])
+                if name == "propose_setting":
+                    self.assertEqual(self.actions(), [])
+                    current = self.tools.mcp.read_setting("decoration:rounding")
+                    self.assertEqual(current.get("value"), 8)
+                else:
+                    self.wait_actions(1)
+                    self.assertEqual(self.actions(), [want])
 
     def wait_actions(self, count):
         import time
@@ -464,26 +488,26 @@ class ToolTests(ToolBase):
             ("wpctl", ["set-volume", "-l", "1.0", "@DEFAULT_AUDIO_SINK@", "100%"])])
 
     def test_setting_shows_old_and_new_values_and_undo(self):
-        proposal = self.propose("set_hyprland_setting", {"key": "decoration:rounding", "value": 8})
-        self.assertIn("Current value: 2", proposal.description)
+        proposal = self.propose("propose_setting", {"key": "decoration:rounding", "value": 8})
+        self.assertIn("Current value: 0", proposal.description)
         self.assertIn("New value: 8", proposal.description)
         message, undo = self.tools.confirm(proposal)
-        self.assertIn("from 2 to 8", message)
+        self.assertIn("from 0 to 8", message)
         self.assertEqual(undo.state, "pending")
         self.tools.confirm(undo)
-        self.assertEqual(json.loads((self.data / "state.json").read_text())["decoration:rounding"], "2")
+        self.assertEqual(self.tools.mcp.read_setting("decoration:rounding").get("value"), 0)
         with self.assertRaises(tt.Rejected):
             self.tools.confirm(undo)
 
     def test_changed_setting_invalidates_confirmation_and_undo(self):
-        proposal = self.propose("set_hyprland_setting", {"key": "decoration:rounding", "value": "8"})
-        (self.data / "state.json").write_text(json.dumps({"decoration:rounding": "5"}))
+        proposal = self.propose("propose_setting", {"key": "decoration:rounding", "value": "8"})
+        self.tools.mcp.apply_setting("decoration:rounding", 5)
         with self.assertRaises(tt.Rejected):
             self.tools.confirm(proposal)
         self.assertEqual(self.actions(), [])
         _, undo = self.tools.confirm(
-            self.propose("set_hyprland_setting", {"key": "decoration:rounding", "value": "8"}))
-        (self.data / "state.json").write_text(json.dumps({"decoration:rounding": "9"}))
+            self.propose("propose_setting", {"key": "decoration:rounding", "value": "8"}))
+        self.tools.mcp.apply_setting("decoration:rounding", 9)
         self.clear_commands()
         with self.assertRaises(tt.Rejected):
             self.tools.confirm(undo)
@@ -591,23 +615,22 @@ class ToolWindowTests(ToolBase):
         self.assertIn("sound status", self.c.history[-1]["content"])
 
     def test_window_confirm_and_undo(self):
-        self.ask(call("set_hyprland_setting", key="decoration:rounding", value="8"))
+        self.ask(call("propose_setting", key="decoration:rounding", value="8"))
         text = self.texts()
-        self.assertIn("Current value: 2", text)
+        self.assertIn("Current value: 0", text)
         self.assertIn("New value: 8", text)
         self.assertEqual(self.actions(), [])
         first = self.c.cards[0]
         self.click(0, 0)
         self.pump(lambda: self.c.op is None)
-        self.assertEqual(self.actions(), [("hyprland-settings.sh", ["set", "decoration:rounding", "8"])])
+        self.assertEqual(self.c.tools.mcp.read_setting("decoration:rounding").get("value"), 8)
         self.assertEqual(len(self.c.cards), 2)
         first[2][0].emit("clicked")
         self.pump(lambda: self.c.op is None)
-        self.assertEqual(len(self.actions()), 1)
+        self.assertEqual(self.c.tools.mcp.read_setting("decoration:rounding").get("value"), 8)
         self.click(1, 0)
         self.pump(lambda: self.c.op is None)
-        self.assertEqual(self.actions()[-1],
-                         ("hyprland-settings.sh", ["set", "decoration:rounding", "2"]))
+        self.assertEqual(self.c.tools.mcp.read_setting("decoration:rounding").get("value"), 0)
 
     def test_window_cancel_new_chat_new_question_and_close(self):
         self.ask(call("set_mode", mode="tiling"))
