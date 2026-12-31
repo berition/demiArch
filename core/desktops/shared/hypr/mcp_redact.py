@@ -13,7 +13,7 @@ import stat
 from pathlib import Path
 
 ANSI = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))")
-MARK = re.compile(r"(\[REDACTED-[A-Z]+\])")
+MARK = re.compile(r"(\[REDACTED-[A-Z]+(?:-[A-Z]+)*\]|\[redacted\])")
 PLACEHOLDERS = {
     "", "none", "unknown", "default string", "not specified", "not applicable",
     "to be filled by o.e.m.", "n/a", "--", "0", "true", "false", "null",
@@ -27,7 +27,7 @@ LABELS = [
     ("MAC", r"(?:mac(?:[ _-]?address)?|hwaddr|bssid)"),
     ("NETWORK", r"(?:e?ssid)"),
 ]
-LABELED_VALUE = r"""(\[REDACTED-[A-Z]+\]|"[^"\n]*"|'[^'\n]*'|[^\s,;&}\]"'<]+)"""
+LABELED_VALUE = r"""(\[REDACTED-[A-Z]+(?:-[A-Z]+)*\]|"[^"\n]*"|'[^'\n]*'|[^\s,;&}\]"'<]+)"""
 LABELED = [
     (kind, re.compile(
         r"(?<![\w-])(" + label + r"""["']?\s*[:=]\s*)""" + LABELED_VALUE, re.I))
