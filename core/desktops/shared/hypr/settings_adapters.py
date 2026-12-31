@@ -4,6 +4,7 @@ The index comes from settings_search.build_index(). It is static and has no live
 Each adapter reads the current value through the backend that owns the setting.
 Writes go through the existing backend CLIs.
 """
+import argparse
 import contextlib
 import datetime
 import fcntl
@@ -146,6 +147,26 @@ class Adapters:
         data = parse_json(out) if code == 0 else None
         return data if isinstance(data, dict) else {}
 
+    def trail_values(self):
+        ct = trails_module()
+        try:
+            settings = ct._saved(ct.paths()["settings"])
+            state = ct.status(runtime=False)
+            entries = ct.discover()
+            ct.recover_sprite_preset(entries, settings["preset"])
+            preset = ct.effective_preset(entries, state["preset"], state.get("overrides", {}),
+                                         sprite_fallback=True)
+        except (ct.TrailError, OSError):
+            return {}
+        mode = preset["mode"]
+        return {
+            "trails-enabled": state["enabled"],
+            "trails-preset": state["preset"],
+            "trails-size": preset["ribbon"]["start_width"] if mode == "ribbon" else preset["size"],
+            "trails-amount": preset[mode][ct._amount_field(preset)],
+            "trails-fade": preset["lifetime_ms"],
+        }
+
     def notification_values(self):
         code, out, _err = run(["bash", script("notifications.sh"), "status"])
         values = {}
@@ -228,6 +249,9 @@ class Adapters:
         for page, reader in readers.items():
             if page in pages:
                 snap[page] = reader()
+        if any(entry["page"] == "cursor" and entry["kind"] == "panel"
+               and entry["widget"] in TRAIL_WRITES for entry in entries):
+            snap["cursor"].update(self.trail_values())
         return snap
 
     def live_value(self, entry, snap):
@@ -280,6 +304,20 @@ CLOCK_WRITES = {
     "custom_time": "custom_time",
 }
 CURSOR_WRITES = {"size": "size", "theme": "theme"}
+TRAIL_WRITES = {
+    "trails-enabled": "enabled",
+    "trails-preset": "preset",
+    "trails-size": "size",
+    "trails-amount": "amount",
+    "trails-fade": "fade",
+}
+
+
+def trails_module():
+    if HERE not in sys.path:
+        sys.path.insert(0, HERE)
+    import cursor_trails
+    return cursor_trails
 # Values some backend CLIs would treat as options rather than as values.
 RESERVED = {
     "hyprland": {"--dry-run"},
@@ -371,6 +409,8 @@ class Writer(Adapters):
             return "clock", CLOCK_WRITES[setting]
         if page == "notifications" and setting == "popup-position":
             return "notifications", "popup-position"
+        if page == "cursor" and entry["kind"] == "panel" and setting in TRAIL_WRITES:
+            return "cursor-trails", TRAIL_WRITES[setting]
         if page == "cursor" and setting in CURSOR_WRITES:
             return "cursor", CURSOR_WRITES[setting]
         if page == "windows" and related in self.registry.hypr.BY_KEY:
@@ -402,7 +442,36 @@ class Writer(Adapters):
             return ["python3", script("cursor-settings.py"), "set", key, value]
         raise ValueError("no backend")
 
+    def trail_args(self, key, value):
+        if key == "enabled":
+            if not isinstance(value, bool):
+                raise ValueError("cursor trails enabled expects true or false")
+            argv = ["on" if value else "off"]
+        elif key == "preset":
+            if not isinstance(value, str) or not value or value.startswith("-"):
+                raise ValueError("cursor trail preset expects a preset ID")
+            argv = ["set", value]
+        elif key in ("size", "amount", "fade"):
+            if value == "default":
+                argv = ["config", key, "default"]
+            elif isinstance(value, bool) or not isinstance(value, (int, float)):
+                raise ValueError(f"cursor trail {key} expects a number or default")
+            else:
+                argv = ["config", key, str(value)]
+        else:
+            raise ValueError(f"unknown cursor trail setting: {key}")
+        return trails_module().parser().parse_args(argv)
+
     def preview_backend(self, backend, key, value):
+        if backend == "cursor-trails":
+            ct = trails_module()
+            try:
+                args = self.trail_args(key, value)
+                args.dry_run = True
+                ct.change_settings(args)
+            except (ct.TrailError, OSError, ValueError) as err:
+                return 1, str(err)
+            return 0, ""
         if backend in ("hyprland", "bar", "notifications"):
             code, out, err = run(self.command(backend, key, value) + ["--dry-run"])
             return code, (err or out).strip()
@@ -603,6 +672,17 @@ class Writer(Adapters):
                 return refuse(
                     f"the current value of {entry['id']} cannot be restored through set_setting: {message}")
 
+            trail_before = None
+            if backend == "cursor-trails":
+                ct = trails_module()
+                try:
+                    trail_before = ct.saved_config()
+                    if self.current(entry) != old:
+                        return refuse(f"{entry['id']} was changed elsewhere; nothing was changed")
+                except (ct.TrailError, OSError) as err:
+                    return refuse(str(err))
+                record["old_config"] = trail_before
+
             undo = undo_call(entry["id"], old, advanced)
             result = {
                 "old_value": old,
@@ -622,7 +702,17 @@ class Writer(Adapters):
                     return {"error": f"the audit log is not writable; nothing was changed: {err}"}
                 if expect is not _UNSET and not same_setting_value(self.current(entry), expect):
                     return refuse(f"{entry['id']} was changed elsewhere; nothing was changed")
-                code, out, err = self.apply_backend(backend, target, value)
+                if backend == "cursor-trails":
+                    args = self.trail_args(target, value)
+                    args.expected_config = trail_before
+                    try:
+                        changed = ct.change_settings(args)
+                        record["new_config"] = changed["saved_config"]
+                        code, out, err = 0, "", ""
+                    except (ct.TrailError, OSError, ValueError) as error:
+                        code, out, err = 1, "", str(error)
+                else:
+                    code, out, err = self.apply_backend(backend, target, value)
                 if code != 0:
                     message = (err or out).strip() or f"{entry['id']}: the backend failed"
                     return finish({"error": message}, "failed", message)
@@ -646,7 +736,69 @@ class Writer(Adapters):
             if preview:
                 return finish(result, "preview")
             result["write_id"] = record["write_id"]
+            if backend == "cursor-trails":
+                result["undo"] = "undo(write_id=" + json.dumps(record["write_id"]) + ")"
             return finish(result, "applied")
+
+    def _undo_trails(self, entry, selected):
+        """Restore every cursor trail setting saved before the selected write."""
+        ct = trails_module()
+        before, after = selected.get("old_config"), selected.get("new_config")
+        if not isinstance(before, dict) or not isinstance(after, dict):
+            return {"error": f"{selected['write_id']} does not have a recorded cursor trail "
+                             "configuration; nothing was changed"}
+        record = {
+            "time": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+            "key": entry["id"],
+            "mode": "undo",
+            "undo_of": selected["write_id"],
+            "old_value": selected.get("new_value"),
+            "new_value": selected.get("old_value"),
+            "write_id": uuid.uuid4().hex,
+            "backend": "cursor-trails",
+            "backend_key": selected.get("backend_key"),
+            "old_config": after,
+            "new_config": before,
+        }
+
+        def fail(message, outcome):
+            try:
+                self.audit(dict(record, result=outcome, error=message))
+            except OSError:
+                pass
+            return {"error": message}
+
+        try:
+            settings = ct._validate_saved(before.get("settings"))
+            exists = before.get("exists")
+            if not isinstance(exists, bool):
+                raise ct.TrailError("invalid recorded cursor trail configuration")
+            args = argparse.Namespace(command="restore", settings=settings, settings_exists=exists,
+                                      expected_config=after, dry_run=True)
+            ct.change_settings(args)
+        except (ct.TrailError, OSError) as err:
+            return fail(str(err), "refused")
+        try:
+            self.audit(dict(record, result="pending"))
+        except OSError as err:
+            return {"error": f"the audit log is not writable; nothing was changed: {err}"}
+        args.dry_run = False
+        try:
+            ct.change_settings(args)
+        except (ct.TrailError, OSError) as err:
+            return fail(str(err), "failed")
+        current = self.current(entry)
+        result = {
+            "old_value": selected.get("new_value"),
+            "new_value": current,
+            "type": self.entry_type(entry, current),
+            "write_id": record["write_id"],
+        }
+        try:
+            self.audit(dict(record, result="applied"))
+        except OSError as err:
+            result["warning"] = f"the change was applied, but the audit log failed: {err}"
+        return result
 
     def undo(self, write_id=None):
         """Restore the old value of the latest remaining write, or of one given write."""
@@ -717,6 +869,9 @@ class Writer(Adapters):
                 return {"error": target}
 
             def same_target(record):
+                # All cursor trail controls share one saved configuration.
+                if backend == "cursor-trails":
+                    return record.get("backend") == backend
                 if record.get("backend") is not None:
                     return (record.get("backend"), record.get("backend_key")) == (backend, target)
                 return record.get("key") == entry["id"]
@@ -731,9 +886,12 @@ class Writer(Adapters):
                         f"{entry['id']} has a later change ({record['write_id']}); "
                         "undo that change first")}
 
-            result = self._set_setting(
-                entry["id"], old, allow_advanced=self.is_advanced(entry),
-                expect=expected, undo_of=ident)
+            if backend == "cursor-trails":
+                result = self._undo_trails(entry, selected)
+            else:
+                result = self._set_setting(
+                    entry["id"], old, allow_advanced=self.is_advanced(entry),
+                    expect=expected, undo_of=ident)
             if "error" not in result:
                 result["undone"] = ident
             return result

@@ -374,7 +374,7 @@ def gui_check(env):
                     walk(c)
 
         walk(win)
-        check("GTK3 window: four cards including demiarch-cursor packs", len(cards) == 4 and "demiarch-cursor packs" in labels, f"{len(cards)} cards")
+        check("GTK3 window: five cards including demiarch-cursor packs and cursor trails", len(cards) == 5 and "demiarch-cursor packs" in labels and "Cursor trails" in labels, f"{len(cards)} cards")
         blabels = [b.get_label() for b in buttons]
         check("GTK3 window: pack import buttons are shown", "Import pack archive..." in blabels and "Import pack folder..." in blabels, str(blabels))
         pack_radios = {r.get_label(): r for r in radios}

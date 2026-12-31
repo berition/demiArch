@@ -319,5 +319,28 @@ class CursorTrailSettingsTest(unittest.TestCase):
         self.assertIn("unknown preset", error["error"])
 
 
+    def test_size_applies_to_default_ribbon(self):
+        with mock.patch.dict(sys.modules, {"cursor_trails": ct}):
+            import cursor_trails_daemon as daemon
+
+            def ribbon():
+                entries = ct.discover(self.env)
+                saved = ct._saved(str(self.settings_path))
+                preset = ct.effective_preset(entries, saved["preset"], saved["overrides"])
+                state = ct.simulate(preset, [[0, 0], [30, 0], [60, 0]], 30)
+                return preset, state["items"][0]["width"], daemon.ribbon_geometry(state["items"], preset)[0]["width"]
+
+            preset, simulated, rendered = ribbon()
+            self.assertEqual((preset["mode"], simulated, rendered), ("ribbon", 5, 5))
+            self.ok("on")
+            self.ok("config", "size", "14")
+            preset, simulated, rendered = ribbon()
+            self.assertEqual((preset["ribbon"]["start_width"], simulated, rendered), (14, 14, 14))
+            with mock.patch.object(daemon, "ct", ct):
+                self.assertEqual(daemon.load_config(self.env)["preset"]["ribbon"]["start_width"], 14)
+            self.ok("config", "size", "default")
+            preset, simulated, rendered = ribbon()
+            self.assertEqual((simulated, rendered), (5, 5))
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)
