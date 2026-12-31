@@ -584,7 +584,10 @@ class AdvancedExecutorTests(unittest.TestCase):
                             self.assertEqual(self.writes, [], self.out)
                             self.assertIn("Nothing on your drives was changed.", r.stderr)
                         else:
-                            self.assertEqual([c[0] for c in self.writes], ["sfdisk", "udevadm"], self.out)
+                            self.assertEqual([c[0] for c in self.writes],
+                                             ["sfdisk", "udevadm", "sfdisk", "udevadm"], self.out)
+                            self.assertEqual(self.deletes(),
+                                             [["sfdisk", "--delete", "/dev/sda", "5"]], self.out)
 
     def test_existing_partitions_format_keep_and_system_settings(self):
         d = self.d
