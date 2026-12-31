@@ -329,7 +329,7 @@ exit 0
         self.assertEqual(r.returncode, 0, r.stderr)
         log = self.read_log(self.hypr_log)
         self.assertIn(
-            'eval hl.monitor({ output = "DP-1", mode = "3840x2160@120.00", position = "0x0", scale = 1.5, transform = 2, vrr = 1, bitdepth = 10, cm = "hdr" })',
+            'eval hl.monitor({ output = "DP-1", mode = "3840x2160@120.00", position = "0x0", scale = 1.5, transform = 2, vrr = 1, bitdepth = 10, cm = "hdr", sdr_eotf = "gamma22", sdrbrightness = 1.2, sdrsaturation = 1, sdr_min_luminance = 0.2, sdr_max_luminance = 80 })',
             log,
         )
         lua_path = os.path.join(self.home_dir, ".config", "hypr", "display.lua")
@@ -833,6 +833,161 @@ class TestReviewSafeApplyRollback(_EnvMixin, unittest.TestCase):
         self.assertIn("scale = 1.5", dp_calls[0])
         self.assertIn("scale = 1,", dp_calls[-1])
         self.assertIsNone(self.read_lua())
+
+
+class TestHdrSdrOptions(_EnvMixin, unittest.TestCase):
+    CUSTOM = {
+        "sdr_eotf": "srgb",
+        "sdrbrightness": 1.5,
+        "sdrsaturation": 0.8,
+        "sdr_min_luminance": 0.0,
+        "sdr_max_luminance": 120,
+    }
+
+    def hdr_live(self, cm="hdr"):
+        monitors = json.loads(json.dumps(MOCK_MONITORS))
+        monitors[0].update({
+            "colorManagementPreset": cm,
+            "currentFormat": "XRGB2101010",
+            "sdrBrightness": 1.4,
+            "sdrSaturation": 0.9,
+            "sdrMinLuminance": 0.1,
+            "sdrMaxLuminance": 100,
+        })
+        self.set_monitors(monitors)
+        return monitors
+
+    def test_writer_and_parser_round_trip_for_hdr_and_non_hdr(self):
+        for cm in ("hdr", "hdredid"):
+            for options in ({}, self.CUSTOM):
+                with self.subTest(cm=cm, options=options):
+                    cfg = {"name": "DP-1", "mode": "3840x2160@60.00", "scale": 1, "cm": cm, **options}
+                    text = displays.format_monitor_lua(cfg)
+                    parsed = displays.parse_display_lua(text)["monitors"]["DP-1"]
+                    expected = options or displays.SDR_DEFAULTS
+                    self.assertEqual({k: parsed[k] for k in displays.SDR_DEFAULTS}, expected)
+                    self.assertEqual(displays.format_monitor_lua(parsed), text)
+        for cm in ("auto", "srgb", "wide", "edid"):
+            with self.subTest(cm=cm):
+                cfg = {"name": "DP-1", "cm": cm, **self.CUSTOM}
+                text = displays.format_monitor_lua(cfg)
+                parsed = displays.parse_display_lua(text)["monitors"]["DP-1"]
+                manual = 'hl.monitor({ output = "DP-1", cm = "%s", sdrbrightness = 1.5 })' % cm
+                manual_parsed = displays.parse_display_lua(manual)["monitors"]["DP-1"]
+                for key in displays.SDR_DEFAULTS:
+                    self.assertNotIn(key, text)
+                    self.assertNotIn(key, parsed)
+                    self.assertNotIn(key, manual_parsed)
+                    self.assertNotIn(key, displays.strip_runtime_fields(cfg))
+
+    def test_live_hyprctl_values_and_saved_eotf(self):
+        self.hdr_live("hdredid")
+        mon = displays.load_monitors()[0]
+        self.assertEqual(mon["sdrbrightness"], 1.4)
+        self.assertEqual(mon["sdrsaturation"], 0.9)
+        self.assertEqual(mon["sdr_min_luminance"], 0.1)
+        self.assertEqual(mon["sdr_max_luminance"], 100)
+        displays.write_display_lua([{**mon, "sdr_eotf": "srgb"}])
+        mon = next(m for m in displays.load_monitors() if m["name"] == "DP-1")
+        self.assertEqual(mon["sdr_eotf"], "srgb")
+        status = json.loads(self.run_cli("status", "--json").stdout)
+        self.assertEqual(status["monitors"][0]["sdrbrightness"], 1.4)
+        self.assertEqual(status["monitors"][0]["sdr_eotf"], "srgb")
+
+    def test_existing_hdr_without_options_gets_defaults_and_can_revert(self):
+        monitors = self.hdr_live()
+        monitors[0]["sdrBrightness"] = 1.0
+        self.set_monitors(monitors)
+        self.write_lua('hl.monitor({ output = "DP-1", cm = "hdr", bitdepth = 10 })\n')
+        loaded = displays.load_monitors()
+        mon = loaded[0]
+        text = displays.format_monitor_lua(mon)
+        self.assertIn('sdrbrightness = 1.2', text)
+        self.assertIn('sdr_eotf = "gamma22"', text)
+        self.assertIn('sdrsaturation = 0.9', text)
+        tx = displays.SafeApplyTransaction([mon], [mon])
+        tx.apply()
+        tx.revert()
+        restored = self.hypr_calls()[-1]
+        self.assertIn('sdrbrightness = 1,', restored)
+        self.assertIn('sdr_eotf = "default"', restored)
+
+        r = self.run_cli("set", "DP-1", "--sdr-brightness", "1.0")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        monitors[0] = {**monitors[0], "sdrBrightness": 1.0}
+        self.set_monitors(monitors)
+        self.assertIn("sdrbrightness = 1,", displays.format_monitor_lua(displays.load_monitors()[0]))
+
+    def test_cli_sets_and_validates_sdr_options(self):
+        r = self.run_cli(
+            "set", "DP-1", "--hdr", "on",
+            "--sdr-brightness", "0.5", "--sdr-saturation", "0", "--sdr-eotf", "gamma22force",
+        )
+        self.assertEqual(r.returncode, 0, r.stderr)
+        saved = displays.parse_display_lua(self.read_lua())["monitors"]["DP-1"]
+        self.assertEqual(saved["sdrbrightness"], 0.5)
+        self.assertEqual(saved["sdrsaturation"], 0)
+        self.assertEqual(saved["sdr_eotf"], "gamma22force")
+
+        r = self.run_cli("set", "DP-1", "--cm", "hdredid", "--sdr-brightness", "3",
+                         "--sdr-saturation", "2", "--dry-run")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("sdrbrightness = 3,", r.stdout)
+
+        before = self.read_lua()
+        self.clear_hypr_log()
+        invalid = [
+            ("--sdr-brightness", v) for v in ("0.49", "3.01", "nan", "inf", "abc")
+        ] + [
+            ("--sdr-saturation", v) for v in ("-0.1", "2.01", "nan", "inf")
+        ] + [("--sdr-eotf", "pq")]
+        for flag, value in invalid:
+            with self.subTest(flag=flag, value=value):
+                r = self.run_cli("set", "DP-1", "--hdr", "on", f"{flag}={value}")
+                self.assertNotEqual(r.returncode, 0)
+                self.assertIn("invalid", r.stderr)
+        r = self.run_cli("set", "DP-1", "--sdr-brightness", "1.5")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("require HDR", r.stderr)
+        self.assertEqual(self.read_lua(), before)
+        self.assertEqual(self.hypr_calls(), [])
+
+        self.hdr_live()
+        r = self.run_cli("set", "DP-1", "--hdr", "off")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        for key in displays.SDR_DEFAULTS:
+            self.assertNotIn(key, displays.parse_display_lua(self.read_lua())["monitors"]["DP-1"])
+
+    def test_profiles_and_persist_merge_keep_sdr_options(self):
+        first = displays.monitor_to_config(MOCK_MONITORS[0])
+        first.update({"cm": "hdr", "bitdepth": 10, **self.CUSTOM})
+        second = displays.monitor_to_config(MOCK_MONITORS[1])
+        second.update({"cm": "hdredid", **displays.SDR_DEFAULTS})
+        displays.write_display_lua([first, second], primary="DP-1")
+        displays.upsert_profile("HDR", [first, second], primary="DP-1")
+        profile = displays.find_profile("HDR")
+        self.assertEqual(displays.sdr_fields(profile["monitors"]["DP-1"]), self.CUSTOM)
+
+        changed = {**second, "scale": 1.25}
+        tx = displays.SafeApplyTransaction([first, second], [changed], new_primary="DP-1")
+        tx.apply()
+        tx.commit()
+        saved = displays.parse_display_lua(self.read_lua())["monitors"]
+        self.assertEqual(displays.sdr_fields(saved["DP-1"]), self.CUSTOM)
+        self.assertEqual(displays.sdr_fields(saved["HDMI-A-1"]), displays.SDR_DEFAULTS)
+
+        r = self.run_cli("profiles", "apply", "HDR")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        saved = displays.parse_display_lua(self.read_lua())["monitors"]
+        self.assertEqual(displays.sdr_fields(saved["DP-1"]), self.CUSTOM)
+
+        tx = displays.SafeApplyTransaction([first, second], [first, second])
+        tx.apply()
+        tx.commit()
+        self.assertEqual(
+            displays.sdr_fields(displays.parse_display_lua(self.read_lua())["monitors"]["DP-1"]),
+            self.CUSTOM,
+        )
 
 
 if __name__ == "__main__":
