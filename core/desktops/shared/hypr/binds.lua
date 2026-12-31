@@ -8,15 +8,15 @@ local hypr = home .. "/.config/hypr/"
 
 -- Apps (the default keys, mapped to the apps demiArch installs)
 hl.bind("SUPER + SPACE", hl.dsp.exec_cmd(hypr .. "launcher.sh"))
-hl.bind("SUPER + CTRL + SPACE", hl.dsp.exec_cmd(hypr .. "settings.sh"))
+hl.bind("SUPER + CTRL + SPACE", hl.dsp.exec_cmd(hypr .. "settings.sh window"))
 -- Local AI assistant (#610): the launcher checks at each key press whether it is turned on.
 hl.bind("SUPER + SHIFT + SPACE", hl.dsp.exec_cmd([[bash "$(dirname -- "$(readlink -f -- "$HOME/.config/hypr/binds.lua")")/assistant-launch.sh"]]))
 hl.bind("SUPER + T", hl.dsp.exec_cmd(hypr .. "app-open.sh --keybind terminal"))
 hl.bind("SUPER + Return", hl.dsp.exec_cmd(hypr .. "app-open.sh --keybind terminal"))
 hl.bind("SUPER + W", hl.dsp.exec_cmd(hypr .. "app-open.sh --keybind browser"))
--- Super+A cycles the audio output devices; Super+Alt+A opens the Sound panel (#385).
+-- Super+A cycles the audio output devices; Super+Alt+A opens the Sound page of Settings (#385, #661).
 hl.bind("SUPER + A", hl.dsp.exec_cmd(hypr .. "sound.sh cycle-output"))
-hl.bind("SUPER + ALT + A", hl.dsp.exec_cmd(hypr .. "sound.sh"))
+hl.bind("SUPER + ALT + A", hl.dsp.exec_cmd(hypr .. "settings.sh window sound"))
 hl.bind("SUPER + N", hl.dsp.exec_cmd("swaync-client -t -sw"))
 hl.bind("SUPER + B", hl.dsp.exec_cmd(hypr .. "app-open.sh --keybind browser"))
 hl.bind("SUPER + SHIFT + B", hl.dsp.exec_cmd(hypr .. "bar.sh toggle"))

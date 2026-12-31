@@ -134,10 +134,10 @@ focused app in the top panel. `Super+/` shows every key.
 
 <em>Floating mode, with the Steam Library and the global app menu showing Steam.</em>
 
-### A native GTK3 bar, Settings Hub, and Power menu
+### A native GTK3 bar, Settings, and Power menu
 
 The native GTK3 `demiarch-bar` draws six floating pills anchored to the
-screen edges: the `dA` Settings Hub button, window title, and global app
+screen edges: the `dA` Settings button, window title, and global app
 menu at the top left, the clock at the top center, Power at the top right,
 Apps at the bottom left, one taskbar pill per workspace in the middle, and
 the tray, status, and mode button at the bottom right. Each workspace pill
@@ -145,11 +145,12 @@ holds its open windows as cards, and the active workspace pops up. The bar
 can auto-hide, and `Super+Shift+B` hides or shows it.
 
 Click the `dA` button or press `Super+Ctrl+Space` in either Floating or
-Tiling mode to open the **Settings Hub**, a searchable list of every
-built-in settings app: Displays, Wallpaper Manager, Network Manager, Sound,
-Bluetooth, Startup, Windows, Notifications, Screensaver, Keys / Cheatsheet,
-and Update. These settings are only in the Settings Hub; the app launcher
-(`Super+Space`) lists your other programs. Menus opened from a bar button sit flush in
+Tiling mode to open **Settings**, one window with a sidebar of categories.
+The search field at the top of the sidebar finds settings on every page.
+Less frequently used settings are in the **Advanced** section of their page.
+The app launcher (`Super+Space`) has one **Settings** entry alongside your programs.
+Sound, Network and Bluetooth also open as corner popups from their bar buttons.
+Menus opened from a bar button sit flush in
 their screen corner, with the selected row filled in your wallpaper accent.
 
 While a bar or tray popup is open, its monitor is dimmed with a shade derived from the
@@ -175,8 +176,8 @@ the local assistant anchored bottom-center), pass `anchor="bottom-center"` (norm
 
 The app launcher and the Settings Hub have a sort button to the right of their search
 field. It lists items alphabetically (the default), by most used, or by most recent.
-Each panel remembers its own choice. Typing in the app launcher still puts the best
-match first; the Settings Hub keeps the chosen order for its search results.
+The launcher remembers its choice. Typing in the app launcher puts the best
+match first. Settings pages keep a fixed order.
 
 In the sort list, use the arrow keys to move between choices and Enter to apply one.
 Escape closes the list and returns to the search field.
@@ -273,8 +274,8 @@ and changes nothing.
 Automatic updates are off by default. Turn them on with `demiarch auto-update
 enable` (or `demiarch update auto enable`), off with `demiarch auto-update
 disable`, and see the setting with `demiarch auto-update status`. When on, a
-daily system timer runs `demiarch update --yes` in the background. The Update
-window in the Settings Hub has the same switch.
+daily system timer runs `demiarch update --yes` in the background. The Updates
+page in Settings has the same switch.
 
 Choose when automatic updates run with `demiarch auto-update schedule`. For
 example, `demiarch auto-update schedule daily 03:30` runs them every day at
@@ -286,7 +287,7 @@ tool by name; `demiarch help` lists the tools. To add software later, use
 
 ### Apps manager
 
-The **Apps** window in the dA Settings Hub lists demiArch's optional apps
+The **Apps** page in Settings lists demiArch's optional apps
 (Brave Origin, Grok Bot, Files, btop, Neovim, Spotify, Vesktop and Steam).
 Each one is **Not installed**, **User managed** (installed, but demiArch
 leaves it alone) or **Installed** (managed by demiArch). **Install** adds a

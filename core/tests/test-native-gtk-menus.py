@@ -839,7 +839,7 @@ try:
         time.sleep(0.02)
     assert os.path.exists(sock_path), "daemon socket did not appear"
 
-    # 1. Open Settings Hub via warm daemon
+    # 1. Open the Update channel menu via warm daemon
     t0 = time.perf_counter()
     p_set = subprocess.Popen(["bash", settings_sh, "--anchor", "southwest"], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     while not os.path.exists(active_path):
@@ -848,7 +848,7 @@ try:
     open_ms = (time.perf_counter() - t0) * 1000.0
     with open(active_path, encoding="utf-8") as fh:
         act = json.load(fh)
-    assert act["menu_id"] == "settings" and act["daemon"] is True
+    assert act["menu_id"] == "channel" and act["daemon"] is True
 
     # 2. Same menu toggles off cleanly while keeping daemon alive
     r_tog = subprocess.run(["bash", settings_sh, "--anchor", "southwest"], env=env, capture_output=True, text=True, timeout=5)
@@ -872,7 +872,7 @@ finally:
 '''
         env = os.environ.copy()
         env["MENU_PY"] = MENU_PY
-        env["SETTINGS_SH"] = os.path.join(HYPR, "settings.sh")
+        env["SETTINGS_SH"] = os.path.join(HYPR, "channel.sh")
         env["POWER_SH"] = os.path.join(HYPR, "power.sh")
         res = subprocess.run(
             ["xvfb-run", "-a", sys.executable, "-c", probe],

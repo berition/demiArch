@@ -41,6 +41,13 @@ fi
 source "$here/bar-panel.sh"
 bar_panel_prepare sound "$@"
 
+# No arguments opens the Sound page of the combined Settings window (#661).
+# The bar still opens the corner popup with --anchor.
+if (( $# == 0 )) && [[ -f $here/settings-window.py ]] && command -v python3 >/dev/null; then
+  unset DEMIARCH_ROFI_ANCHOR
+  exec python3 "$here/settings-window.py" sound
+fi
+
 if command -v python3 >/dev/null && [[ -f $here/sound.py ]]; then
   exec python3 "$here/sound.py" "$@"
 fi

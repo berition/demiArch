@@ -92,7 +92,7 @@ def suggestion(name):
     for words, panel in rules:
         if any(word in text for word in words):
             return panel
-    return "Advanced (hyprland) or the Settings Hub (Super+Ctrl+Space)"
+    return "Settings (Super+Ctrl+Space)"
 
 
 MAC = re.compile(

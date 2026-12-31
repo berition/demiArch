@@ -285,6 +285,11 @@ get_cmd() {
 
 settings_window() {
   if command -v python3 >/dev/null && [[ -f $here/screensaver-settings.py ]]; then
+    if [[ -f $here/settings-window.py ]]; then
+      # Open this panel as a page of the combined Settings window (#661).
+      unset DEMIARCH_ROFI_ANCHOR
+      exec python3 "$here/settings-window.py" screensaver
+    fi
     exec python3 "$here/screensaver-settings.py"
   fi
   die "python3 or screensaver-settings.py is missing, so the Screensaver settings window cannot open"

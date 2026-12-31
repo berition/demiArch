@@ -39,4 +39,9 @@ if [[ ${1:-} == --anchor ]]; then
   shift 2 2>/dev/null || shift $#
 fi
 
+if (( $# == 0 )) && [[ -f $here/settings-window.py ]]; then
+  # Open this panel as a page of the combined Settings window (#661).
+  unset DEMIARCH_ROFI_ANCHOR
+  exec python3 "$here/settings-window.py" displays
+fi
 exec python3 "$app" "$@"

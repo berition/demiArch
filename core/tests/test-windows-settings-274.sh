@@ -395,7 +395,7 @@ MOCK
   : > "$work/redirect.log"
   HOME="$w_home" PATH="$work/redirect-bin:$PATH" REDIRECT_LOG="$work/redirect.log" \
     XDG_RUNTIME_DIR="$w_run" bash "$windows_sh" follow-dragged-window || return 1
-  [[ $(cat "$work/redirect.log") == "$repo/desktops/shared/hypr/bar-settings.py" ]]
+  [[ $(cat "$work/redirect.log") == "$repo/desktops/shared/hypr/settings-window.py bar" ]]
 }
 check "windows.sh follow-dragged-window opens Bar settings" menu_direct_follow_drag
 

@@ -334,6 +334,38 @@ EOF
   grep -q '^sudo env DEMIARCH_SUDO_SESSION=1 ' "$c/calls" || { cat "$c/calls" "$c/out"; return 1; }
 }
 
+# Advanced installs that keep /home preserve the user's existing files and links.
+advanced_kept_home_preserves_files() {
+  local kept=$1 c target
+  c=$(make_home_env)
+  mkdir -p "$c/home/.config/hypr" "$c/source"
+  printf 'same content\n' > "$c/source/same.conf"
+  cp "$c/source/same.conf" "$c/home/.config/hypr/same.conf"
+  target=$repo/desktops/floating/hyprland.conf
+  ln -s "$target" "$c/home/.config/hypr/hyprland.conf"
+  ln -s "$repo/desktops/shared/hypr/rofi-anchor.sh" "$c/home/.config/hypr/rofi-anchor.sh"
+  # shellcheck disable=SC2016 # Expressions expand inside the simulated root shell.
+  DEMIARCH_KEPT_HOME=$kept run_as_simulated_root "$c" '
+    export DEMIARCH_BACKUP_STAMP=advanced-test
+    managed_link "$TEST_CASE_DIR/source/same.conf" "$HOME/.config/hypr/same.conf"
+    managed_link "$DEMIARCH_ROOT/desktops/tiling/hyprland.conf" "$HOME/.config/hypr/hyprland.conf"
+    rm "$HOME/.config/hypr/same.conf"
+    printf "second content\n" > "$HOME/.config/hypr/same.conf"
+    managed_link "$TEST_CASE_DIR/source/same.conf" "$HOME/.config/hypr/same.conf"
+    desktop_remove_retired_links
+  ' || { cat "$c/out"; return 1; }
+  local b=$c/home/.local/state/demiarch/backups/advanced-test/.config/hypr
+  [[ $(readlink "$c/home/.config/hypr/same.conf") == "$c/source/same.conf" ]] || return 1
+  if [[ $kept == 1 ]]; then
+    [[ $(cat "$b/same.conf") == "same content" && $(cat "$b/same.conf.1") == "second content" ]] || return 1
+    [[ $(readlink "$b/hyprland.conf") == "$target" ]] || return 1
+    [[ -L $c/home/.config/hypr/rofi-anchor.sh ]] || return 1
+  else
+    [[ $(cat "$b/same.conf") == "second content" && ! -e $b/same.conf.1 ]] || return 1
+    [[ ! -L $b/hyprland.conf && ! -L $c/home/.config/hypr/rofi-anchor.sh ]] || return 1
+  fi
+}
+
 check "rejects parent directory symlink under \$HOME in desktop.sh and apps.sh" reject_parent_symlink_in_home
 check "rejects target file symlink under \$HOME in desktop.sh and apps.sh" reject_target_file_symlink_in_home
 check "rejects .. traversal component under \$HOME" reject_dotdot_in_home
@@ -343,6 +375,9 @@ check "every user-home chown in desktop.sh and apps.sh uses -h" static_chown_h_i
 check "non-root runs skip runuser and preserve user-owned symlinks" non_root_keeps_user_symlinks_and_skips_runuser
 check "update_path_trusted enforces root ownership and non-group/world-writable chain" update_trust_helper_cases
 check "demiarch update refuses sudo re-exec from untrusted checkout and allows trusted/dry-run" update_e2e_refuses_untrusted_and_allows_trusted
+
+check "Advanced kept /home backs up existing files and links without overwriting backups" advanced_kept_home_preserves_files 1
+check "normal desktop install still removes identical files, replaced managed links and retired links" advanced_kept_home_preserves_files 0
 
 printf '\n%d passed, %d failed\n' "$passed" "$failed"
 (( failed == 0 ))

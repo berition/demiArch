@@ -4,11 +4,11 @@ Num Lock is on by default on the login screen and in both Floating and Tiling de
 modes, so the numeric keypad types numbers. You can still press the Num Lock key to
 switch the keypad between numbers and navigation.
 
-To stop turning Num Lock on when your desktop starts, open **Settings → Keyboard** and
+To stop turning Num Lock on when your desktop starts, open **Settings → Keyboard & Mouse** and
 turn off **Start with Num Lock on**. Turning this setting on enables Num Lock right away.
 Turning it off does not switch off Num Lock immediately: press the Num Lock key, or log
-out and back in. The switch controls only your desktop account. This setting is the same one
-shown as **Numlock By Default** in **Settings → Advanced**.
+out and back in. The switch controls only your desktop account. It saves
+`input:numlock_by_default`.
 
 To stop turning Num Lock on at the login screen, open **Settings → Login Screen** and turn
 off **Start with Num Lock on**. Enter your password if the window asks for it. This setting

@@ -99,6 +99,26 @@ class WriteTests(unittest.TestCase):
         self.tools.confirm(undo)
         self.assertEqual(self.value("decoration:rounding"), before)
 
+    def test_confirmed_change_is_logged_and_writes_stay_hidden(self):
+        key = "decoration:rounding"
+        before = self.value(key)
+        self.assertIn("--allow-writes", self.tools.mcp.command())
+        names = {item["function"]["name"] for item in self.tools.mcp.schemas()}
+        self.assertEqual(names, {"list_categories", "list_settings", "search_settings", "get_setting"})
+        with self.assertRaises(mcp_mod.Unavailable):
+            self.tools.mcp.call("undo", {})
+        proposal = self.propose(key, 8)
+        self.assertEqual(self.value(key), before)
+        _, undo = self.tools.confirm(proposal)
+        self.assertEqual(self.value(key), 8)
+        self.tools.confirm(undo)
+        self.assertEqual(self.value(key), before)
+        with open(self.home / ".local" / "state" / "demiarch" / "settings-mcp.log",
+                  encoding="utf-8") as fh:
+            applied = [r for r in map(json.loads, fh) if r.get("result") == "applied"]
+        self.assertEqual([(r["old_value"], r["new_value"]) for r in applied],
+                         [(before, 8), (8, before)])
+
     def test_stale_value_is_refused(self):
         proposal = self.propose("decoration:rounding", 8)
         self.tools.mcp.apply_setting("decoration:rounding", 4)

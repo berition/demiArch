@@ -148,7 +148,7 @@ def main():
               "error" not in res and len(applied) == 1
               and os.path.basename(applied[0][1]) == backend, (res, applied))
         check(f"apply {key} returns a short result",
-              set(res) == {"old_value", "new_value", "type", "undo"}
+              set(res) == {"old_value", "new_value", "type", "undo", "write_id"}
               and res.get("old_value") == initial and res.get("new_value") != initial, res)
         if "undo" in res:
             args = parse_undo(res["undo"])
@@ -353,15 +353,18 @@ def main():
         mcp_root = os.path.dirname(os.path.dirname(os.path.abspath(mcp.__file__)))
         env["PYTHONPATH"] = mcp_root + (
             os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
-        client = module.Client(env)
+        client = module.Client(env, "--allow-writes")
         try:
             client.initialize()
             tools = [tool["name"] for tool in client.tools()["result"]["tools"]]
-            check("stdio lists set_setting", "set_setting" in tools, tools)
+            check("--allow-writes lists set_setting and undo",
+                  {"set_setting", "undo"} <= set(tools), tools)
             res = client.call("set_setting", {"key": "bar/bar_height", "value": 46})
+            first_id = res.get("write_id")
             check("stdio set_setting applies by default",
-                  res == {"old_value": 44, "new_value": 46, "type": "int",
-                          "undo": 'set_setting(key="bar/bar_height", value=44)'}, res)
+                  bool(first_id) and res == {"old_value": 44, "new_value": 46, "type": "int",
+                          "undo": 'set_setting(key="bar/bar_height", value=44)',
+                          "write_id": first_id}, res)
             if "undo" in res:
                 undone = client.call("set_setting", parse_undo(res["undo"]))
                 check("stdio undo restores the value", undone.get("new_value") == 44, undone)
@@ -383,8 +386,76 @@ def main():
             res = client.call("set_setting", {
                 "key": "decoration:shadow:offset", "value": [2, 3], "preview": True})
             check("stdio preview accepts vec2", res.get("preview") is True, res)
+
+            def read_records():
+                with open(log, encoding="utf-8") as fh:
+                    return [json.loads(line) for line in fh]
+
+            def value(key):
+                return client.call("get_setting", {"key": key}).get("value")
+
+            bar_before = value("bar/bar_height")
+            gap_before = value("general:gaps_in")
+            second_gap = 14 if gap_before != 14 else 15
+            with open(log, "rb") as fh:
+                previous_log = fh.read()
+            bar_write = client.call("set_setting", {"key": "bar/bar_height", "value": 48})
+            gap_write = client.call("set_setting", {"key": "general:gaps_in", "value": second_gap})
+            records = read_records()
+            logged = [r for r in records if r.get("write_id") == bar_write.get("write_id")
+                      and r.get("result") == "applied"]
+            with open(log, "rb") as fh:
+                current_log = fh.read()
+            check("write is appended to the log with time, setting and values",
+                  current_log.startswith(previous_log) and len(logged) == 1
+                  and bool(logged[0].get("time")) and logged[0].get("key") == "bar/bar_height"
+                  and logged[0].get("old_value") == bar_before
+                  and logged[0].get("new_value") == 48 and logged[0].get("mode") == "apply",
+                  logged)
+
+            later = client.call("set_setting", {"key": "bar/bar_height", "value": 50})
+            blocked = client.call("undo", {"write_id": bar_write.get("write_id")})
+            check("undo refuses an earlier change while a later one remains",
+                  "error" in blocked and value("bar/bar_height") == 50, blocked)
+            reverted = client.call("undo", {})
+            last_log = read_records()[-1]
+            check("undo restores the last write and logs the undo",
+                  reverted.get("undone") == later.get("write_id") and value("bar/bar_height") == 48
+                  and last_log.get("mode") == "undo" and last_log.get("result") == "applied"
+                  and last_log.get("undo_of") == later.get("write_id")
+                  and last_log.get("old_value") == 50 and last_log.get("new_value") == 48
+                  and last_log.get("key") == "bar/bar_height" and bool(last_log.get("time")),
+                  (reverted, last_log))
+            specific = client.call("undo", {"write_id": bar_write.get("write_id")})
+            check("undo by write id restores that change only",
+                  specific.get("undone") == bar_write.get("write_id")
+                  and value("bar/bar_height") == bar_before and value("general:gaps_in") == second_gap
+                  and read_records()[-1].get("undo_of") == bar_write.get("write_id"), specific)
+            repeated = client.call("undo", {"write_id": bar_write.get("write_id")})
+            check("undo refuses to repeat the same change", "error" in repeated, repeated)
+            unknown = client.call("undo", {"write_id": "missing"})
+            check("undo refuses an unknown write id", "error" in unknown, unknown)
         finally:
             client.close()
+
+        # A restarted server can still undo the change from the saved log.
+        writer = adapters.Writer()
+        restored = writer.undo()
+        check("a new server undoes the remaining change from the log",
+              restored.get("undone") == gap_write.get("write_id")
+              and restored.get("new_value") == gap_before, restored)
+
+        changed = writer.set_setting("bar/bar_height", 48)
+        entry = writer.registry.resolve("bar/bar_height")
+        backend, target = writer.classify(entry)
+        writer.apply_backend(backend, target, 52)
+        stale = writer.undo(changed.get("write_id"))
+        check("undo refuses to overwrite a setting changed elsewhere",
+              "error" in stale and writer.current(entry) == 52, stale)
+        writer.apply_backend(backend, target, 48)
+        restored = writer.undo(changed.get("write_id"))
+        check("undo succeeds once the recorded value is present",
+              restored.get("new_value") == bar_before, restored)
 
     print(f"Passed: {passed}, Failed: {failed}")
     return 1 if failed else 0

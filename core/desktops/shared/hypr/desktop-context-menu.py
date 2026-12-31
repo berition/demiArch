@@ -38,7 +38,7 @@ is highlighted, or, after Up, Down or Tab, the keyboard row (.kb-focus) only. GT
 selection and focus of the first row are not drawn.
 
 Menu entries start the same settings apps as the Settings Hub, through
-"settings.sh launch ID" (Wallpaper Manager, Displays, Advanced) or "settings.sh" (the hub).
+"settings.sh window ID" (Wallpaper Manager, Displays, Advanced) or "settings.sh window".
 """
 import fcntl
 import json
@@ -80,8 +80,8 @@ def entry_command(app_id, script=None):
     """The Settings Hub launch path for an entry (None = the hub itself)."""
     script = script or settings_script()
     if app_id is None:
-        return ["bash", script]
-    return ["bash", script, "launch", app_id]
+        return ["bash", script, "window"]
+    return ["bash", script, "window", app_id]
 
 
 def menu_entries(script=None):

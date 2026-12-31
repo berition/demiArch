@@ -13,6 +13,7 @@
 #   live-smoke.sh              needs a live Hyprland session or VM
 #   run-vm-install.sh          slow QEMU install, needs qemu and the network
 #   check-hyprland-config.sh   needs Hyprland installed
+#   test-advanced-exec-loop-562.sh   manual root-only test on a temporary loop device
 #   check-aur-live.sh          needs the internet
 #   test-displays-app-289.py   run by test-display.sh inside run-desktop-tests.sh
 #
@@ -155,6 +156,9 @@ standalone=(
   test-settings-window-661
   test-settings-mcp-700
   test-settings-mcp-write-700
+  test-settings-mcp-system-700
+  test-demiarch-mcp-bugreport-700
+  test-demiarch-mcp-diagnostics-700
   test-date-time-663
   test-wallpaper-574
   test-wallpaper-611
@@ -162,6 +166,9 @@ standalone=(
   test-advanced-disks-562
   test-simple-install-regression-562
   test-advanced-disk-ui-562
+  test-advanced-disk-exec-562
+  test-vm-advanced-password-scrub
+  test-vm-advanced-commands
 )
 
 usage() {

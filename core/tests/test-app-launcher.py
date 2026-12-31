@@ -138,7 +138,8 @@ class TestDesktopDiscovery(unittest.TestCase):
 
             self.assertEqual(
                 set(by_id.keys()),
-                {"firefox.desktop", "present.desktop", "only-hypr.desktop", "sub-nested.desktop"},
+                {"firefox.desktop", "present.desktop", "only-hypr.desktop", "sub-nested.desktop",
+                 "demiarch-launcher-settings.desktop"},
             )
             self.assertEqual(by_id["firefox.desktop"].name, "Firefox User")
             self.assertEqual(by_id["firefox.desktop"].keywords, ("web", "internet"))
