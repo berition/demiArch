@@ -189,6 +189,9 @@ def mock_main():
                 marker = root / "demiarch-advanced-completed" / device["partuuid"].upper()
                 if marker.exists():
                     marker.unlink()
+                content = root / "demiarch-advanced-content" / device["partuuid"].upper()
+                if content.exists():
+                    shutil.rmtree(content)
 
     if name in ("mkfs.fat", "mkfs.btrfs") and cfg.get("signatures"):
         key = part_key(args[-1])
@@ -954,7 +957,7 @@ class AdvancedExecutorTests(unittest.TestCase):
         self.assertEqual(len(self.completion_files()), 2)
         for marker in self.completion_files():
             self.assertIn("run " + runid, marker.read_text())
-        self.assert_not_offered("A completed demiArch install exists")
+        self.assert_not_offered("This looks like a finished install")
 
         # Stale state files must not bring the completed install back as leftovers.
         run_state = self.d.root / "run/demiarch-advanced/created"
@@ -966,9 +969,9 @@ class AdvancedExecutorTests(unittest.TestCase):
             state += (f'new {entry["uuid"].upper()} /dev/sda {role} '
                       f'{entry["start"]} {entry["size"]} {entry["type"]}\n')
         run_state.write_text(state)
-        self.assert_not_offered("A completed demiArch install exists")
+        self.assert_not_offered("This looks like a finished install")
         self.rename_nodes({"/dev/sda2": "demiArch ESP", "/dev/sda3": "demiArch root"})
-        self.assert_not_offered("A completed demiArch install exists")
+        self.assert_not_offered("This looks like a finished install")
 
     def test_completion_marker_present_with_tags(self):
         self.power_loss()
@@ -977,7 +980,7 @@ class AdvancedExecutorTests(unittest.TestCase):
                 marker = self.d.root / "demiarch-advanced-completed" / str(uuid.UUID(int=node)).upper()
                 marker.parent.mkdir(parents=True, exist_ok=True)
                 marker.write_text("demiarch-advanced-completed 1\n")
-                self.assert_not_offered("A completed demiArch install exists")
+                self.assert_not_offered("This looks like a finished install")
                 marker.unlink()
         # Without the marker, the same partitions are still available for recovery.
         self.reload_machine()
@@ -1109,6 +1112,157 @@ done
         for line in mounts:
             self.assertIn("-o ro,", line)
         self.assertNotIn("/dev/fake-empty", "\n".join(log))
+
+
+    def installed_content(self, node, relative, text="content\n"):
+        path = (self.d.root / "demiarch-advanced-content" / str(uuid.UUID(int=node)).upper()
+                / relative)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+        return path
+
+    def clear_installed_content(self):
+        shutil.rmtree(self.d.root / "demiarch-advanced-content", ignore_errors=True)
+        for f in self.completion_files():
+            f.unlink()
+
+    def test_working_install_renamed_back_without_marker_is_protected(self):
+        r = self.run_exec()
+        self.assertEqual(r.returncode, 0, self.out)
+        runid = "1234abcd"
+        cases = [
+            # Only the root is renamed back, as in the reported case.
+            ({"/dev/sda3": f"demiarch-{runid}-root"},
+             [(103, "@/etc/os-release")]),
+            # Only the finalized ESP shows the bootloader.
+            ({"/dev/sda3": f"demiarch-{runid}-root"},
+             [(102, "EFI/arch-limine/BOOTX64.EFI")]),
+            # An older install retained both tags and has no completion marker.
+            ({"/dev/sda2": f"demiarch-{runid}-esp", "/dev/sda3": f"demiarch-{runid}-root"},
+             [(103, "@/etc/os-release"), (102, "limine.conf")]),
+            ({"/dev/sda2": f"demiarch-{runid}-esp"},
+             [(102, "loader/entries/other.conf")]),
+        ]
+        for mapping, files in cases:
+            with self.subTest(mapping=mapping, files=files):
+                self.clear_installed_content()
+                state = {"/dev/sda2": "demiArch ESP", "/dev/sda3": "demiArch root"}
+                state.update(mapping)
+                self.rename_nodes(state)
+                for node, relative in files:
+                    self.installed_content(node, relative, "ID=other\n")
+                before = copy.deepcopy(self.partitions())
+                self.reload_machine()
+                r = self.run_exec(answers=["remove", "remove leftovers", "no"])
+                self.assertNotEqual(r.returncode, 0, self.out)
+                self.assertIn("This looks like a finished install", self.out)
+                self.assertIn("GPT label", r.stdout)
+                self.assertIn("filesystem", r.stdout)
+                self.assertIn("GiB", r.stdout)
+                self.assertIn(next(iter(mapping)), r.stdout)
+                self.assertNotIn("left these partitions", r.stdout)
+                self.assertNotIn("Type  reuse", r.stdout)
+                self.assertEqual(self.writes, [], self.out)
+                self.assertEqual(self.partitions(), before)
+
+    def test_crashed_run_with_os_release_and_no_bootloader_is_offered(self):
+        self.power_loss()
+        os_release = self.installed_content(103, "usr/lib/os-release", "ID=arch\n")
+        etc = os_release.parents[2] / "etc"
+        etc.mkdir()
+        (etc / "os-release").symlink_to("../usr/lib/os-release")
+        self.installed_content(102, "vmlinuz-linux")
+        self.installed_content(102, "initramfs-linux.img")
+        (self.d.root / "demiarch-advanced-content" / str(uuid.UUID(int=102)).upper()
+         / "EFI/BOOT").mkdir(parents=True)
+        self.assertEqual(self.completion_files(), [])
+        r = self.run_exec(answers=["no"])
+        self.assertNotEqual(r.returncode, 0, self.out)
+        self.assertIn("left these partitions", r.stdout, self.out)
+        self.assertIn("/dev/sda2", r.stdout)
+        self.assertIn("/dev/sda3", r.stdout)
+        self.assertNotIn("finished install", self.out)
+        self.assertEqual(self.writes, [], self.out)
+
+    def test_successful_reuse_clears_all_recovery_state(self):
+        self.crash()
+        run_state = self.d.root / "run/demiarch-advanced/created"
+        self.assertEqual(len(self.esp_state_files()), 1)
+        self.assertTrue(run_state.exists())
+        r = self.run_exec(answers=["reuse", "understood", "/dev/sda"])
+        self.assertEqual(r.returncode, 0, self.out)
+        self.assertEqual(self.esp_state_files(), [])
+        self.assertFalse(run_state.exists())
+        self.assertEqual(self.names()[1:], ["demiArch ESP", "demiArch root"])
+
+        # Without any completion marker, cleared records alone must keep it from returning.
+        for f in self.completion_files():
+            f.unlink()
+        self.reload_machine()
+        r = self.run_exec(answers=["no"])
+        self.assertNotIn("left these partitions", r.stdout)
+        self.assertNotIn("finished install", self.out)
+        self.assertEqual(self.deletes(), [])
+
+    def test_real_finalization_clears_esp_before_unmount_and_after(self):
+        source = (planner.REPO / "core/lib/install-system.sh").read_text()
+        self.assertLess(source.index("ax_mark_completed"), source.index("ax_forget_state"))
+        self.assertLess(source.index("ax_forget_state"), source.index("umount -R /mnt"))
+        lib = (planner.REPO / "core/lib/advanced-disks-exec.sh").read_text()
+        end = lib[lib.index("  ax_prepare_system_install"):]
+        self.assertLess(end.index("ax_forget_state"), end.index("ax_clear_tags"))
+
+        a = lib.index("ax_forget_state() {")
+        function = lib[a:lib.index("\n}\n", a) + 3]
+        work = self.d.base / "real-cleanup"
+        boot = work / "mnt/boot"
+        boot.mkdir(parents=True)
+        script = r"""
+set -euo pipefail
+source "$1/core/lib/advanced-disks.sh"
+source "$1/core/lib/advanced-disks-exec.sh"
+WORK=$2
+AD_ROOT=''
+AX_LOG=$WORK/log
+AX_REUSE=$3
+AX_CREATED=("UUID /dev/fake /boot 2048 2048 type" "UUID2 /dev/fake / 4096 4096 type")
+MOUNT_MODE=$4
+ax_test_hook() { return 1; }
+ax_run_state() { printf '%s/run-state' "$WORK"; }
+ax_find_partuuid() { AX_FOUND_PART=/dev/fake-esp; }
+mountpoint() { [[ $MOUNT_MODE == mounted ]]; }
+mount() {
+  local target
+  for target in "$@"; do :; done
+  printf 'mount %s\n' "$*" >> "$WORK/commands"
+  cp -a "$WORK/mnt/boot/." "$target/"
+}
+umount() {
+  local target
+  for target in "$@"; do :; done
+  printf 'umount %s\n' "$*" >> "$WORK/commands"
+  rm -rf -- "$WORK/mnt/boot"
+  mkdir -p "$WORK/mnt/boot"
+  cp -a "$target/." "$WORK/mnt/boot/"
+  find "$target" -mindepth 1 -delete
+}
+sync() { :; }
+"""
+        path = self.d.base / "real-cleanup.sh"
+        path.write_text(script + function.replace("/mnt", str(work / "mnt")) + "\nax_forget_state\n")
+        for reuse in ("0", "1"):
+            for mode in ("mounted", "unmounted"):
+                with self.subTest(reuse=reuse, mode=mode):
+                    (boot / ".demiarch-advanced-created").write_text("demiarch-advanced-created 1\n")
+                    (boot / "limine.conf").write_text("keep\n")
+                    (work / "run-state").write_text("state\n")
+                    r = subprocess.run(["bash", str(path), str(planner.REPO), str(work), reuse, mode],
+                                       text=True, capture_output=True, timeout=30)
+                    self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                    self.assertEqual(r.stderr, "")
+                    self.assertFalse((boot / ".demiarch-advanced-created").exists())
+                    self.assertFalse((work / "run-state").exists())
+                    self.assertEqual((boot / "limine.conf").read_text(), "keep\n")
 
 
 if __name__ == "__main__":
