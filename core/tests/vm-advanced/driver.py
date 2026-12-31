@@ -46,6 +46,26 @@ ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)"
                   r"|\x1b[()][A-Z0-9]|\x1b[=>]")
 LIMINE = "Arch Linux Limine Boot Loader"
 REDACTED = b"[redacted]"
+# Readiness probe must stay quote-free so partial serial loss during login/PAM
+# can never leave the guest shell stuck at a PS2 continuation prompt ('>').
+LOGIN_READY_PROBE = r"echo; echo VM\READY"
+LOGIN_EXEC_BASH = "exec env PS1='vmsh> ' TERM=dumb bash --noprofile --norc -i"
+LOGIN_BASH_PROBE = "stty -echo; printf '\\nVM%sBASH %s\\n' '' \"$BASH_VERSION\""
+LOGIN_QUIET_DMESG = "dmesg -n 1 2>/dev/null || true"
+MOUNT_SHARES_SCRIPT = (
+    "mkdir -p /repo /vmcontrol; "
+    "mount -t 9p -o trans=virtio,version=9p2000.L,ro hostshare /repo; "
+    "mount -t 9p -o trans=virtio,version=9p2000.L,ro vmcontrol /vmcontrol; "
+    "test -f /repo/core/install.sh"
+)
+PREPARE_INSTALL_SCRIPT = r"""if ! { pacman-key --init && pacman-key --populate archlinux; } >/root/key.log 2>&1; then
+  tail -n 40 /root/key.log >&2
+  exit 1
+fi
+mkdir -p /root/demiarch
+tar -C /repo --exclude=.git --exclude=__pycache__ -cf - . | tar -C /root/demiarch -xf -
+"""
+HOME_OWNER_SCRIPT = "findmnt -n /home >/dev/null; stat -c '%U' /home/testuser"
 
 
 class Failure(Exception):
@@ -269,6 +289,10 @@ class VM:
         self.proc.stdin.write((line + "\r").encode())
         self.proc.stdin.flush()
 
+    def send_ctrl_c(self):
+        self.proc.stdin.write(b"\x03\r")
+        self.proc.stdin.flush()
+
     def check_alive(self):
         if self.proc.poll() is not None:
             time.sleep(0.2)
@@ -296,10 +320,16 @@ class VM:
         if password is not None:
             self.expect(r"[Pp]assword: *", 120)
             self.send(password)
+        time.sleep(0.5)
         deadline = time.monotonic() + 120
+        attempt = 0
         while True:
+            if attempt > 0:
+                self.send_ctrl_c()
+                time.sleep(0.2)
+            attempt += 1
             start = len(self.text())
-            self.send("printf '\\nVM%sREADY\\n' ''")
+            self.send(LOGIN_READY_PROBE)
             try:
                 self.expect(r"^VMREADY$", 10, start=start)
                 break
@@ -307,12 +337,12 @@ class VM:
                 self.check_alive()
                 if time.monotonic() > deadline:
                     raise
-        self.send("exec env PS1='vmsh> ' TERM=dumb bash --noprofile --norc -i")
+        self.send(LOGIN_EXEC_BASH)
         time.sleep(1)
         start = len(self.text())
-        self.send("stty -echo; printf '\\nVM%sBASH %s\\n' '' \"$BASH_VERSION\"")
+        self.send(LOGIN_BASH_PROBE)
         self.expect(r"^VMBASH [0-9].*$", 60, start=start)
-        self.send("dmesg -n 1 2>/dev/null || true")
+        self.send(LOGIN_QUIET_DMESG)
 
     def command(self, script, timeout=300):
         """Run a bash script in the guest and return its output."""
@@ -325,11 +355,11 @@ class VM:
             command = f"bash /vmcontrol/{name}"
         else:
             # Installed systems have no shared directory; only single-line commands go there.
-            command = "bash -c " + shlex.quote("set -eu -o pipefail; " + script.replace("\n", "; "))
+            command = format_inline_command(script)
         if len(command.encode()) > 3500:
             raise Failure("serial command is too long")
         start = len(self.text())
-        self.send(f"{command}; vmrc=$?; printf '\\nVM%sDONE {n} %s\\n' '' \"$vmrc\"")
+        self.send(wrap_serial_command(command, n))
         m = self.expect(rf"^VMDONE {n} ([0-9]+)$", timeout, start=start)
         out = self.text()[start:m.start()]
         if int(m.group(1)) != 0:
@@ -337,54 +367,11 @@ class VM:
         return out
 
     def mount_shares(self):
-        self.command("mkdir -p /repo /vmcontrol; "
-                     "mount -t 9p -o trans=virtio,version=9p2000.L,ro hostshare /repo; "
-                     "mount -t 9p -o trans=virtio,version=9p2000.L,ro vmcontrol /vmcontrol; "
-                     "test -f /repo/core/install.sh")
+        self.command(MOUNT_SHARES_SCRIPT)
         self.mounted = True
 
     def resolve(self, desc):
-        lines = ["udevadm settle --timeout=30 || true", r"""resolve_disk() {
-  local id=$1 serial=$2 bus=$3 link name dev actual i
-  local -a matches
-  for i in $(seq 1 30); do
-    matches=()
-    for link in /dev/disk/by-id/*; do
-      [[ -e $link ]] || continue
-      name=${link##*/}
-      case $bus in
-        virtio) [[ $name == "virtio-$serial" ]] || continue ;;
-        nvme)
-          [[ $name == nvme-*"_$serial" || $name == nvme-*"_${serial}_1" ||
-             $name == nvme-*"_${serial}-ns1" ]] || continue ;;
-        *) return 1 ;;
-      esac
-      dev=$(readlink -f "$link")
-      [[ -b $dev && ! -e /sys/class/block/${dev#/dev/}/partition ]] || continue
-      actual=$(lsblk -dn -o SERIAL "$dev" | xargs)
-      if [[ $actual != "$serial" ]]; then
-        echo "serial mismatch: $link -> $dev has '$actual', expected '$serial'" >&2
-        return 1
-      fi
-      [[ " ${matches[*]} " == *" $dev "* ]] || matches+=("$dev")
-    done
-    if (( ${#matches[@]} == 1 )); then
-      printf 'VMDISK %s %s %s %s\n' "$id" "$serial" "$bus" "${matches[0]}"
-      return 0
-    fi
-    if (( ${#matches[@]} > 1 )); then
-      echo "more than one disk has serial $serial" >&2
-      return 1
-    fi
-    sleep 1
-  done
-  echo "could not find disk with serial $serial in /dev/disk/by-id" >&2
-  ls -l /dev/disk/by-id >&2 || true
-  return 1
-}"""]
-        for d in desc["disks"]:
-            lines.append("resolve_disk " + " ".join(shlex.quote(d[k]) for k in ("id", "serial", "bus")))
-        out = self.command("\n".join(lines), 180)
+        out = self.command(build_resolve_script(desc), 180)
         found = {}
         for d in desc["disks"]:
             ms = re.findall(rf"^VMDISK {d['id']} {d['serial']} {d['bus']} (/dev/[A-Za-z0-9]+)$", out, re.M)
@@ -430,6 +417,89 @@ class VM:
         self.closed = True
 
 
+def format_inline_command(script):
+    return "bash -c " + shlex.quote("set -eu -o pipefail; " + script.replace("\n", "; "))
+
+
+def wrap_serial_command(command, n):
+    return f"{command}; vmrc=$?; printf '\\nVM%sDONE {n} %s\\n' '' \"$vmrc\""
+
+
+def build_resolve_script(desc):
+    lines = ["udevadm settle --timeout=30 || true", r"""resolve_disk() {
+  local id=$1 serial=$2 bus=$3 link name dev actual i
+  local -a matches
+  for i in $(seq 1 30); do
+    matches=()
+    for link in /dev/disk/by-id/*; do
+      [[ -e $link ]] || continue
+      name=${link##*/}
+      case $bus in
+        virtio) [[ $name == "virtio-$serial" ]] || continue ;;
+        nvme)
+          [[ $name == nvme-*"_$serial" || $name == nvme-*"_${serial}_1" ||
+             $name == nvme-*"_${serial}-ns1" ]] || continue ;;
+        *) return 1 ;;
+      esac
+      dev=$(readlink -f "$link")
+      [[ -b $dev && ! -e /sys/class/block/${dev#/dev/}/partition ]] || continue
+      actual=$(lsblk -dn -o SERIAL "$dev" | xargs)
+      if [[ $actual != "$serial" ]]; then
+        echo "serial mismatch: $link -> $dev has '$actual', expected '$serial'" >&2
+        return 1
+      fi
+      [[ " ${matches[*]} " == *" $dev "* ]] || matches+=("$dev")
+    done
+    if (( ${#matches[@]} == 1 )); then
+      printf 'VMDISK %s %s %s %s\n' "$id" "$serial" "$bus" "${matches[0]}"
+      return 0
+    fi
+    if (( ${#matches[@]} > 1 )); then
+      echo "more than one disk has serial $serial" >&2
+      return 1
+    fi
+    sleep 1
+  done
+  echo "could not find disk with serial $serial in /dev/disk/by-id" >&2
+  ls -l /dev/disk/by-id >&2 || true
+  return 1
+}"""]
+    for d in desc["disks"]:
+        lines.append("resolve_disk " + " ".join(shlex.quote(d[k]) for k in ("id", "serial", "bus")))
+    return "\n".join(lines)
+
+
+def build_install_script(password):
+    return r"""#!/bin/bash
+unset DEMIARCH_YES DEMIARCH_DRY_RUN WIZ_CONFIRMED DEMIARCH_ADVANCED_TEST DEMIARCH_SYSROOT
+export DEMIARCH_USER=testuser DEMIARCH_HOSTNAME=demiarch DEMIARCH_PROFILE=minimal
+""" + "export DEMIARCH_PASSWORD=" + shlex.quote(password) + r"""
+bash /root/demiarch/core/install.sh --advanced --plan /vmcontrol/plan
+rc=$?
+printf '\nVM%sINSTALL %s\n' '' "$rc"
+"""
+
+
+def build_fstab_script(desc):
+    plan = {line.split()[0]: line.split()[1] for line in desc["plan"]}
+    targets = ["/"] + [m for m in ("/home", "swap") if m in plan]
+    script = [r"""printf '\nVM%sFSTAB begin\n' ''""", "cat /etc/fstab",
+              r"""printf '\nVM%sFSTAB end\n' ''"""]
+    for m in targets:
+        if m == "swap":
+            script.append(r"""for dev in $(swapon --noheadings --show=NAME); do printf '\nVM%sMOUNT swap %s\n' '' "$(blkid -s UUID -o value "$dev" || true)"; done""")
+        else:
+            script.append(rf"""printf '\nVM%sMOUNT {m} %s\n' '' "$(findmnt -no UUID --mountpoint {m} || true)" """)
+    return "\n".join(script)
+
+
+def build_preserved_check_command(part, path):
+    return (f"mkdir -p /mnt/preserved; "
+            f"mount -o ro {shlex.quote(part)} /mnt/preserved; "
+            f"sha256sum /mnt/preserved{shlex.quote(path)}; "
+            f"umount /mnt/preserved")
+
+
 def render_plan(run, desc, disks):
     def replace(m):
         dev = disks[m.group(1)]
@@ -466,14 +536,7 @@ def install(run, vm, desc, disks, password):
     plan = render_plan(run, desc, disks)
     run.say("INFO plan:\n" + plan.rstrip())
     prompts = expected_prompts(run, desc, disks)
-    script = r"""#!/bin/bash
-unset DEMIARCH_YES DEMIARCH_DRY_RUN WIZ_CONFIRMED DEMIARCH_ADVANCED_TEST DEMIARCH_SYSROOT
-export DEMIARCH_USER=testuser DEMIARCH_HOSTNAME=demiarch DEMIARCH_PROFILE=minimal
-""" + "export DEMIARCH_PASSWORD=" + shlex.quote(password) + r"""
-bash /root/demiarch/core/install.sh --advanced --plan /vmcontrol/plan
-rc=$?
-printf '\nVM%sINSTALL %s\n' '' "$rc"
-"""
+    script = build_install_script(password)
     write(os.path.join(run.work, "control", "install.sh"), script)
     cursor = len(vm.text())
     idx = 0
@@ -573,14 +636,7 @@ def stop_vm(run):
 def check_fstab(run, vm, desc):
     plan = {line.split()[0]: line.split()[1] for line in desc["plan"]}
     targets = ["/"] + [m for m in ("/home", "swap") if m in plan]
-    script = [r"""printf '\nVM%sFSTAB begin\n' ''""", "cat /etc/fstab",
-              r"""printf '\nVM%sFSTAB end\n' ''"""]
-    for m in targets:
-        if m == "swap":
-            script.append(r"""for dev in $(swapon --noheadings --show=NAME); do printf '\nVM%sMOUNT swap %s\n' '' "$(blkid -s UUID -o value "$dev" || true)"; done""")
-        else:
-            script.append(rf"""printf '\nVM%sMOUNT {m} %s\n' '' "$(findmnt -no UUID --mountpoint {m} || true)" """)
-    out = vm.command("\n".join(script))
+    out = vm.command(build_fstab_script(desc))
     match = re.search(r"^VMFSTAB begin\n(.*)\nVMFSTAB end$", out, re.M | re.S)
     if match is None:
         run.result(False, "installed system: could not read /etc/fstab")
@@ -679,13 +735,7 @@ def workflow(run, fw):
     password = secrets.token_hex(12)
     run.secrets.append(password)
     run.stage("preparing the live ISO and installing")
-    vm.command(r"""if ! { pacman-key --init && pacman-key --populate archlinux; } >/root/key.log 2>&1; then
-  tail -n 40 /root/key.log >&2
-  exit 1
-fi
-mkdir -p /root/demiarch
-tar -C /repo --exclude=.git --exclude=__pycache__ -cf - . | tar -C /root/demiarch -xf -
-""", 900)
+    vm.command(PREPARE_INSTALL_SCRIPT, 900)
     run.result(True, "keyring initialized and repository copied into the guest")
     install(run, vm, desc, disks, password)
     run.stage("enabling serial login in the installed system")
@@ -717,14 +767,11 @@ tar -C /repo --exclude=.git --exclude=__pycache__ -cf - . | tar -C /root/demiarc
     for disk_id, number, path in desc["kept_files"]:
         expected = baseline["files"][f"{disk_id}:{number}:{path}"]
         part = part_name(disks[disk_id], number)
-        got = vm.command(f"mkdir -p /mnt/preserved; "
-                         f"mount -o ro {shlex.quote(part)} /mnt/preserved; "
-                         f"sha256sum /mnt/preserved{shlex.quote(path)}; "
-                         f"umount /mnt/preserved")
+        got = vm.command(build_preserved_check_command(part, path))
         run.result(expected is not None and expected in got,
                    f"installed system: {path} on {part} unchanged")
     check_fstab(run, vm, desc)
-    home = vm.command("findmnt -n /home >/dev/null; stat -c '%U' /home/testuser")
+    home = vm.command(HOME_OWNER_SCRIPT)
     run.result(re.search(r"^testuser$", home, re.M) is not None,
                "installed system: the user's home directory is owned by the user")
     vm.poweroff()
