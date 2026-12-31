@@ -100,6 +100,7 @@ class SettingsMapTests(unittest.TestCase):
             "screensaver", "login", "updates", "system"])
         self.assertEqual(self.mod.page_for_id("hyprland"), "windows")
         self.assertEqual(self.mod.page_for_id("display-settings"), "displays")
+        self.assertEqual(self.mod.page_for_id("assistant"), "apps")
         self.assertIsNone(self.mod.page_for_id("nope"))
 
     def test_every_hyprland_schema_category_is_on_one_page(self):
@@ -112,7 +113,7 @@ class SettingsMapTests(unittest.TestCase):
     def test_list_output_is_unchanged_and_window_rejects_unknown_ids(self):
         before = subprocess.run(["bash", SETTINGS, "list"], env=self.env, capture_output=True,
                                 text=True, check=True).stdout
-        self.assertEqual(len(before.splitlines()), 17)
+        self.assertEqual(len(before.splitlines()), 18)
         bad = subprocess.run(["bash", SETTINGS, "window", "nope"], env=self.env,
                              capture_output=True, text=True)
         self.assertNotEqual(bad.returncode, 0)

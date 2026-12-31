@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# title: Assistant
+# summary: Open the local AI assistant
+# order: 59
+# menu: no
+# -----------------------------------------------------------------------------
+#   demiarch assistant        open the local AI assistant chat
+#
+# If the assistant is off, a notification offers to open Apps and turn it on.
+# -----------------------------------------------------------------------------
+set -euo pipefail
+
+case ${1:-} in
+  -h|--help|help)
+    sed -n 's/^#   //p' "${BASH_SOURCE[0]}"
+    exit 0
+    ;;
+esac
+if [[ $# -gt 0 ]]; then
+  echo "assistant: unknown argument '$1' (try: demiarch assistant)" >&2
+  exit 2
+fi
+
+here=$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")
+script=$here/../desktops/shared/hypr/assistant-launch.sh
+if [[ ! -f $script ]]; then
+  script=${XDG_CONFIG_HOME:-$HOME/.config}/hypr/assistant-launch.sh
+fi
+if [[ ! -f $script ]]; then
+  echo "demiarch assistant: the assistant window is not installed" >&2
+  exit 1
+fi
+exec bash "$script"
