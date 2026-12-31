@@ -1385,6 +1385,9 @@ class SettingsWindowGuiTests(unittest.TestCase):
             with open(path, "w", encoding="utf-8") as fh:
                 fh.write(body)
             os.chmod(path, 0o755)
+        sysfs = os.path.join(self.tmp, "bluetooth-sysfs")
+        os.makedirs(os.path.join(sysfs, "hci0"), exist_ok=True)
+        self.env["DEMIARCH_BLUETOOTH_SYSFS"] = sysfs
         self.env["DEMIARCH_COMMAND"] = os.path.join(bindir, "demiarch-mock")
 
     def add_part4_mocks(self):

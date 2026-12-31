@@ -68,6 +68,12 @@ class TimeoutOrphanTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
+        from unittest import mock
+        sysfs = os.path.join(self.tmp.name, "bluetooth-sysfs")
+        os.makedirs(os.path.join(sysfs, "hci0"))
+        patcher = mock.patch.dict(os.environ, {"DEMIARCH_BLUETOOTH_SYSFS": sysfs})
+        patcher.start()
+        self.addCleanup(patcher.stop)
         self.pids = os.path.join(self.tmp.name, "pids")
         self.fake = os.path.join(self.tmp.name, "bluetoothctl")
         with open(self.fake, "w", encoding="utf-8") as fh:

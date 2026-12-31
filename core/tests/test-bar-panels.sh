@@ -138,6 +138,9 @@ PY
 check "sound backend: pactl JSON/short parsing, default devices, volume and mute actions" \
   run_sound_python_tests
 
+mkdir -p "$work/bluetooth-sysfs/hci0"
+export DEMIARCH_BLUETOOTH_SYSFS="$work/bluetooth-sysfs"
+
 run_bluetooth_python_tests() {
   PYTHONDONTWRITEBYTECODE=1 python3 - "$shared/hypr/bluetooth.py" "$work" <<'PY'
 import importlib.util

@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "name": "Soft Ribbon",
+  "mode": "ribbon",
+  "colors": "theme",
+  "size": 3,
+  "opacity": 0.4,
+  "lifetime_ms": 350,
+  "ribbon": {
+    "length": 90,
+    "start_width": 5,
+    "taper": 1
+  }
+}
