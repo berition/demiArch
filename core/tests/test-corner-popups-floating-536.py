@@ -76,24 +76,33 @@ class RulesTests(unittest.TestCase):
         self.fail(f"missing window rule {name}")
 
     def test_each_anchor_has_float_pin_and_own_size_without_move(self):
+        body = self.rule_for("bar-corner-panel")
+        m = re.search(r'class\s*=\s*"([^"]+)"', body)
+        self.assertIsNotNone(m)
+        pattern = m.group(1)
         for anchor in ("southeast", "southwest", "northeast", "northwest",
-                       "south", "north", "east", "west"):
-            body = self.rule_for(f"bar-corner-panel-{anchor}")
-            self.assertIn(f"panel[.]{anchor}", body.replace("([.]southeast)?", "[.]southeast"))
-            for field in ("float = true", "pin = true",
-                          'size = { "window_w", "window_h" }',
-                          "persistent_size = false", "no_anim = true", 'tag = "+no-place"'):
-                self.assertIn(field, body, f"{anchor}: missing {field}")
-            # The placer owns placement; a static move lands flush with the bottom bar.
-            self.assertNotIn("move = {", body, f"{anchor}: unexpected move rule")
+                       "south", "north", "east", "west", "calendar"):
+            self.assertRegex(f"org.demiarch.panel.{anchor}", pattern)
+        for field in ("float = true", "pin = true",
+                      'size = { "window_w", "window_h" }',
+                      "persistent_size = false", "border_size = 0",
+                      "no_shadow = true", "no_anim = true", "no_wobble = true",
+                      'tag = "+no-place"'):
+            self.assertIn(field, body, f"bar-corner-panel: missing {field}")
+        # Shared blur: panels must NOT disable blur on the shared rule.
+        self.assertNotIn("no_blur = true", body)
+        # The placer owns placement; no static move rule.
+        self.assertNotIn("move = {", body)
 
     def test_calendar_rule(self):
-        body = self.rule_for("bar-calendar-popup")
-        self.assertIn("panel[.]calendar", body)
-        for field in ("float = true", "pin = true", 'move = { "monitor_w/2-window_w/2", "48" }',
-                      "border_size = 0", "no_shadow = true", "no_blur = true",
-                      "persistent_size = false", "no_anim = true", 'tag = "+no-place"'):
-            self.assertIn(field, body)
+        body = self.rule_for("bar-corner-panel")
+        m = re.search(r'class\s*=\s*"([^"]+)"', body)
+        self.assertIsNotNone(m)
+        self.assertRegex("org.demiarch.panel.calendar", m.group(1))
+        self.assertNotIn("no_blur = true", body)
+        hidden = self.rule_for("bar-popup-hidden")
+        self.assertIn('tag = "demiarch-popup-hidden"', hidden)
+        self.assertIn("no_blur = true", hidden)
 
     def test_obsolete_calendar_layer_rule_removed(self):
         self.assertNotIn("calendar-panel-blur", self.text)
@@ -2016,28 +2025,18 @@ class FirstVisibleFrameTests(unittest.TestCase):
 class PopupAnimationRuleTests(unittest.TestCase):
     def test_corner_popups_disable_animation_and_wobble(self):
         src = (Path(HYPR) / "rules.lua").read_text(encoding="utf-8")
-        for name in (
-            "bar-corner-panel-southeast",
-            "bar-corner-panel-southwest",
-            "bar-corner-panel-northeast",
-            "bar-corner-panel-northwest",
-            "bar-corner-panel-south",
-            "bar-corner-panel-north",
-            "bar-corner-panel-east",
-            "bar-corner-panel-west",
-            "bar-calendar-popup",
-        ):
-            start = src.index('name = "%s"' % name)
-            block = src[start:src.index("})", start)]
-            self.assertIn("no_anim = true", block, name)
-            self.assertIn("no_wobble = true", block, name)
+        start = src.index('name = "bar-corner-panel"')
+        block = src[start:src.index("})", start)]
+        self.assertIn("no_anim = true", block)
+        self.assertIn("no_wobble = true", block)
+        self.assertNotIn("no_blur = true", block)
 
     def test_sound_corner_panel_matches_no_anim_and_no_wobble_rule(self):
         dg = load("demiarch_gtk_sound_rule", "demiarch_gtk.py")
         cls = dg.panel_window_class("southeast")
         self.assertEqual(cls, "org.demiarch.panel.southeast")
         src = (Path(HYPR) / "rules.lua").read_text(encoding="utf-8")
-        start = src.index('name = "bar-corner-panel-southeast"')
+        start = src.index('name = "bar-corner-panel"')
         block = src[start:src.index("})", start)]
         m = re.search(r'class\s*=\s*"([^"]+)"', block)
         self.assertIsNotNone(m)

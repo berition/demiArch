@@ -242,26 +242,13 @@ class PopupAnimationTests(unittest.TestCase):
     def test_popups_are_borderless_in_hyprland_and_bordered_in_gtk_css(self):
         with open(os.path.join(HYPR, "rules.lua"), encoding="utf-8") as fh:
             rules_src = fh.read()
-        self.assertNotIn('name = "bar-popup-hidden"', rules_src)
-        for name in (
-            "bar-corner-panel-southeast",
-            "bar-corner-panel-southwest",
-            "bar-corner-panel-northeast",
-            "bar-corner-panel-northwest",
-            "bar-corner-panel-south",
-            "bar-corner-panel-north",
-            "bar-corner-panel-east",
-            "bar-corner-panel-west",
-            "bar-calendar-popup",
-        ):
-            start = rules_src.index(f'name = "{name}"')
-            block = rules_src[start:rules_src.index("})", start)]
-            self.assertIn("border_size = 0", block, name)
-            self.assertIn("no_shadow = true", block, name)
-            self.assertIn("no_blur = true", block, name)
-        cal_start = rules_src.index('name = "bar-calendar-popup"')
-        cal_block = rules_src[cal_start:rules_src.index("})", cal_start)]
-        self.assertIn('move = { "monitor_w/2-window_w/2", "48" }', cal_block)
+        self.assertIn('name = "bar-popup-hidden"', rules_src)
+        start = rules_src.index('name = "bar-corner-panel"')
+        block = rules_src[start:rules_src.index("})", start)]
+        self.assertIn("border_size = 0", block)
+        self.assertIn("no_shadow = true", block)
+        self.assertNotIn("no_blur = true", block)
+        self.assertNotIn("move = {", block)
 
         # GTK CSS draws the identical border color/width/radius and updates on matugen reload.
         colors_file = os.path.join(_tmp, "waybar", "colors.css")

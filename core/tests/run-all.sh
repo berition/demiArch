@@ -60,6 +60,7 @@ standalone=(
   test-bar-panel-atomic-claim
   test-popup-open-animation
   test-popup-backdrop-dim
+  test-unified-panels
   test-close-issues-on-staging
   test-auto-hdr-602
   test-demiarch-bar-startup

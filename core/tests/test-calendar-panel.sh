@@ -305,7 +305,7 @@ fi
 
 if command -v xvfb-run >/dev/null && python3 -c 'import gi; gi.require_version("Gtk", "3.0")' 2>/dev/null; then
   check "calendar is a floating card window, not a layer-shell overlay" \
-    '! grep -q "setup_layer_shell" '"$panel"' && ! grep -q "GtkLayerShell" '"$panel"' && grep -q "focus-out-event" '"$panel"' && grep -q "bar-calendar-popup" '"$shared"'/hypr/rules.lua'
+    '! grep -q "setup_layer_shell" '"$panel"' && ! grep -q "GtkLayerShell" '"$panel"' && grep -q "focus-out-event" '"$panel"' && grep -q "bar-corner-panel" '"$shared"'/hypr/rules.lua'
 fi
 
 printf '\n%d passed, %d failed\n' "$passed" "$failed"

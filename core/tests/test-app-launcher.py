@@ -852,7 +852,7 @@ class TestBarOutwardsAndPointerHover(unittest.TestCase):
     def test_card_background_matches_demiarch_menu(self):
         pal = mod.load_palette()
         css = mod.build_launcher_css(pal)
-        self.assertIn(f"background-color: {pal['surface']};", css)
+        self.assertIn(f"background-color: alpha({pal['surface']}, 0.88);", css)
         self.assertIn(f"background-color: {pal['container']};", css)
         self.assertIn(f"background-color: alpha({pal['primary']}, 0.22);", css)
         self.assertIn("background-image: none;", css)
@@ -1067,8 +1067,14 @@ for anchor in ANCHORS:
     win = m.create_launcher_window(anchor=anchor, apps=APPS)
     win.show_all()
     pump()
-    assert fake.of(win, 'set_layer') == [('overlay',)], (anchor, fake.of(win, 'set_layer'))
-    assert fake.of(win, 'set_exclusive_zone') == [(-1,)], (anchor, fake.of(win, 'set_exclusive_zone'))
+    if anchor == 'center':
+        assert fake.of(win, 'set_layer') == [('overlay',)], (anchor, fake.of(win, 'set_layer'))
+        assert fake.of(win, 'set_exclusive_zone') == [(-1,)], (anchor, fake.of(win, 'set_exclusive_zone'))
+    else:
+        assert fake.of(win, 'set_layer') == [], (anchor, fake.of(win, 'set_layer'))
+        assert win._placer is not None, anchor
+        assert win._placer.window is win and win._placer.anchor == anchor, anchor
+        assert win._panel_class == 'org.demiarch.panel.' + anchor, (anchor, win._panel_class)
     margins = fake.of(win, 'set_margin')
     assert all(v == 0 for _edge, v in margins), (anchor, margins)
     win.dismiss()

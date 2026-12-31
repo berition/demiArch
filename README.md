@@ -166,6 +166,13 @@ and **Popup dim strength** in Settings → Bar, or use the command line:
 These values are stored in `~/.config/demiarch/bar.json` and apply to the next popup.
 Clicking outside still dismisses the popup when dimming is off.
 
+All bar, tray and corner panels share `CornerPanelWindow` and `FloatingPopupPlacer` in
+`core/desktops/shared/hypr/demiarch_gtk.py`, matched by the single `bar-corner-panel`
+rule in `rules.lua` (`org.demiarch.panel.<anchor>`) for unified placement, blur, open/close
+fade, outside-click/cursor-leave dismissal, and panel switching. To add a new panel (such as
+the local assistant anchored bottom-center), pass `anchor="bottom-center"` (normalized to
+`"south"` -> `org.demiarch.panel.south`) to `CornerPanelWindow`.
+
 The app launcher and the Settings Hub have a sort button to the right of their search
 field. It lists items alphabetically (the default), by most used, or by most recent.
 Each panel remembers its own choice. Typing in the app launcher still puts the best

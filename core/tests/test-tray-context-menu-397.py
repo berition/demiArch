@@ -131,7 +131,7 @@ class TestTrayMenuSource(unittest.TestCase):
         css = bar.build_bar_css(bar.DEFAULT_PALETTE)
         self.assertIn(".demiarch-tray-menu {", css)
         block = css[css.index(".demiarch-tray-menu {"):]
-        self.assertIn("background-color: @container;", block[:200])
+        self.assertIn("background-color: alpha(@container, 0.88);", block[:200])
 
 
 GTK_PROBE = r'''
@@ -291,7 +291,7 @@ def checks():
         check("\u2713" in text, "checked checkmark item shows its mark")
         bg = menu.get_child().get_style_context().get_background_color(Gtk.StateFlags.NORMAL)
         want = tuple(int(bar.DEFAULT_PALETTE["container"][i:i + 2], 16) / 255.0 for i in (1, 3, 5))
-        check(all(abs(a - b) < 0.01 for a, b in zip((bg.red, bg.green, bg.blue), want)) and bg.alpha > 0.99,
+        check(all(abs(a - b) < 0.01 for a, b in zip((bg.red, bg.green, bg.blue), want)) and abs(bg.alpha - 0.88) < 0.01,
               "menu frame uses the theme container color (%.3f %.3f %.3f)" % (bg.red, bg.green, bg.blue))
         screen_h = menu.get_screen().get_height()
         _x, y = menu.get_position()
