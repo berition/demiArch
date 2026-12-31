@@ -321,6 +321,14 @@ if [[ $DEMIARCH_PROFILE != none ]]; then
 fi
 
 # ────────────────────────────────────────────────────────────────────────────────────── done ──
+if [[ ${ADVANCED_INSTALL:-0} == 1 ]] && declare -F ax_mark_completed >/dev/null; then
+  ax_mark_completed
+  # Remove fresh or reused recovery state while the ESP is still mounted.
+  if declare -F ax_forget_state >/dev/null; then
+    ax_forget_state || true
+  fi
+fi
+
 log "Unmounting"
 umount -R /mnt
 

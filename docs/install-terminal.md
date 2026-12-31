@@ -349,6 +349,30 @@ tables requires root access.
   An actual installation always requires the typed confirmation described above,
   and refuses `--yes`.
 
+### Recover after an interrupted Advanced install
+
+Before offering to **reuse** or **remove** partitions left by an earlier Advanced
+install, the installer mounts them read-only and checks what is on them. It stops
+and lists the partitions if they look like a finished install:
+
+- any of the partitions contains a completion marker; or
+- the EFI system partition contains bootloader files, such as EFI binaries,
+  limine.conf, or loader entries; or
+- the root contains /etc/os-release (or /usr/lib/os-release) and the matching
+  EFI system partition no longer has its unfinished-install label.
+
+This also protects installations made before completion markers were added.
+Installing the base system writes /etc/os-release before the bootloader is
+installed. Therefore, if there is no completion marker and no bootloader, and the
+EFI system partition still has the same unfinished-install label, the partitions
+are offered for recovery. Kernel and initramfs files alone do not mean that the
+installation finished. If a partition cannot be checked, it is not offered.
+
+After a successful fresh or reused install, the installer writes and synchronizes
+the completion markers, removes the recovery records from the EFI system partition
+and /run, and only then gives the partitions their final names, such as
+demiArch root.
+
 ### Manual loop-device test
 
 With root privileges and a kernel that supports GPT partitions on loop devices,
