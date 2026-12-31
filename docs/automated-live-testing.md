@@ -97,3 +97,22 @@ The screenshot is skipped when `grim` is missing, when `WAYLAND_DISPLAY` is unse
 with `--no-screenshots`, and with `--dry-run`.
 
 `core/tests/test-test-runners.sh` checks both scripts and is part of `run-all.sh`.
+
+## Bar panel opening times
+
+In a running desktop session, close any open bar panel and run:
+
+```bash
+python3 core/tests/live-panel-timing.py
+```
+
+This opens Power, Calendar and Sound ten times each and prints the median time
+for each opening stage, including the point where the panel reaches 90% opacity.
+The Power menu is dismissed without selecting an action. After updating the
+files, restart the resident menu daemon so that it loads the new code.
+Use `--dry-run` to list the commands, or `status` to show the previous results.
+Results are saved in the `demiarch/panel-timing` directory under
+`XDG_STATE_HOME` (default `~/.local/state`).
+
+To record the same stages manually, set `DEMIARCH_PANEL_TIMING=1`. Each stage is
+written as one JSON line to `$XDG_RUNTIME_DIR/timing-frames.jsonl`.

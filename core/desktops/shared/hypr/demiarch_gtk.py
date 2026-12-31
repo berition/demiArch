@@ -676,6 +676,11 @@ def init(wm_class=APP_CLASS):
             screen, provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
     _theme_provider = provider
     watch_colors(provider, initial_css=css)
+    if _panel_trace_on():
+        trace = _panel_trace
+        if trace is None or trace["attached"]:
+            trace = begin_panel_trace(wm_class)
+        _panel_trace_write(trace, "gtk_init")
     return provider
 
 
@@ -1012,9 +1017,191 @@ def panel_pidfile():
     return os.path.join(runtime, f"demiarch-bar-panel.{os.getuid()}")
 
 
+# Detailed, opt-in panel timing. The resident menu daemon can enable it per request.
+_panel_trace = None
+_panel_trace_forwarded = False
+_panel_trace_lock = threading.RLock()
+
+
+def _panel_trace_on():
+    return _panel_trace_forwarded or os.environ.get("DEMIARCH_PANEL_TIMING") == "1"
+
+
+def panel_process_start_ms(pid=None):
+    """Return a Linux process start on the monotonic clock, in milliseconds."""
+    try:
+        pid = os.getpid() if pid is None else pid
+        with open(f"/proc/{pid}/stat", encoding="utf-8") as fh:
+            fields = fh.read().rsplit(")", 1)[1].split()
+        started = int(fields[19]) / os.sysconf("SC_CLK_TCK")
+        age = time.clock_gettime(time.CLOCK_BOOTTIME) - started
+        return (time.monotonic() - max(0.0, age)) * 1000.0
+    except (OSError, ValueError, IndexError):
+        return time.monotonic() * 1000.0
+
+
+def _panel_trace_write(trace, stage, at=None, **fields):
+    if trace is None:
+        return
+    try:
+        with _panel_trace_lock:
+            now = time.monotonic() * 1000.0 if at is None else at
+            data = {
+                "panel": trace["panel"],
+                "trace": trace["id"],
+                "pid": os.getpid(),
+                "stage": stage,
+                "elapsed_ms": round(now - trace["start"], 2),
+                "t_mono_ms": round(now, 2),
+            }
+            data.update(fields)
+            line = (json.dumps(data) + "\n").encode("utf-8")
+            path = trace.get("path") or os.path.join(secure_runtime_dir(), "timing-frames.jsonl")
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+            try:
+                os.write(fd, line)
+            finally:
+                os.close(fd)
+    except (OSError, TypeError, ValueError):
+        pass
+
+
+def begin_panel_trace(panel="panel", start=None, trace_id=None, path=None, resident=False):
+    global _panel_trace
+    with _panel_trace_lock:
+        if start is None:
+            start = panel_process_start_ms()
+        trace = {
+            "id": trace_id or os.environ.get("DEMIARCH_PANEL_TIMING_ID")
+                  or f"{os.getpid()}-{time.monotonic_ns()}",
+            "panel": panel,
+            "path": path or os.environ.get("DEMIARCH_PANEL_TIMING_FILE"),
+            "start": start,
+            "attached": False,
+            "socket_ms": 0.0,
+            "socket_calls": 0,
+            "placement_started": False,
+            "confirmed": False,
+            "slide_started": None,
+            "slide_count": 0,
+            "slide_logged": False,
+            "opacity_done": False,
+        }
+        _panel_trace = trace
+        _panel_trace_write(trace, "process_start", at=start, resident=resident)
+        return trace
+
+
+def forward_panel_timing(request=None):
+    """Enable or disable timing for one request handled by the resident menu daemon."""
+    global _panel_trace_forwarded, _panel_trace
+    if isinstance(request, dict):
+        _panel_trace_forwarded = True
+        start = request.get("start_ms")
+        if not isinstance(start, (int, float)):
+            start = time.monotonic() * 1000.0
+        path = request.get("path")
+        begin_panel_trace(
+            request.get("panel") or "menu",
+            start=float(start),
+            trace_id=request.get("id") if isinstance(request.get("id"), str) else None,
+            path=path if isinstance(path, str) and os.path.isabs(path) else None,
+            resident=True,
+        )
+    elif _panel_trace_forwarded:
+        _panel_trace_forwarded = False
+        _panel_trace = None
+    elif os.environ.get("DEMIARCH_PANEL_TIMING") == "1":
+        begin_panel_trace("menu", start=time.monotonic() * 1000.0, resident=True)
+
+
+def _panel_trace_socket(command, elapsed_ms):
+    trace = _panel_trace
+    if trace is None:
+        return
+    if command.startswith("[[BATCH]]"):
+        label = command[len("[[BATCH]]"):]
+    elif command.startswith("/eval"):
+        label = "eval"
+    elif command.startswith("/dispatch"):
+        m = re.match(r"/dispatch\s+(hl\.dsp\.[\w.]+)", command)
+        label = "dispatch " + (m.group(1) if m else "")
+    else:
+        label = command
+    with _panel_trace_lock:
+        trace["socket_ms"] += elapsed_ms
+        trace["socket_calls"] += 1
+        _panel_trace_write(trace, "hyprctl", command=label, duration_ms=round(elapsed_ms, 2))
+
+
+def _panel_trace_attach(placer):
+    global _panel_trace
+    trace = _panel_trace
+    if trace is None or trace["attached"]:
+        trace = begin_panel_trace(placer.wm_class)
+    trace["attached"] = True
+    trace["panel"] = placer.wm_class
+    placer._trace = trace
+    window = placer.window
+    if window is None:
+        return
+    try:
+        window._panel_trace = trace
+    except Exception:
+        pass
+
+    seen = set()
+
+    def once(stage, **fields):
+        if stage not in seen:
+            seen.add(stage)
+            _panel_trace_write(trace, stage, **fields)
+
+    def first_tick(_widget, _clock):
+        once("first_frame_tick")
+        return False
+
+    def on_mapped(w):
+        if "map" in seen:
+            return
+        once("map")
+        try:
+            w.add_tick_callback(first_tick)
+        except Exception:
+            pass
+
+    def on_realized(_w):
+        once("realize")
+
+    def on_allocated(_w, alloc):
+        if window.get_mapped() and alloc.width > 1 and alloc.height > 1:
+            once("size_allocate", size=[int(alloc.width), int(alloc.height)])
+
+    try:
+        if window.get_realized():
+            once("realize")
+        else:
+            window.connect("realize", on_realized)
+        window.connect("map", on_mapped)
+        window.connect("size-allocate", on_allocated)
+    except Exception:
+        pass
+
+
+def _panel_trace_slide(trace, force=False):
+    if trace is None or trace["slide_logged"]:
+        return
+    if not force and trace["slide_started"] is None:
+        return
+    trace["slide_logged"] = True
+    started = trace["slide_started"]
+    total = 0.0 if started is None else (time.monotonic() - started) * 1000.0
+    _panel_trace_write(trace, "defer_slide", count=trace["slide_count"], total_ms=round(total, 2))
+
+
 def panel_timing_enabled():
     """True when DEMIARCH_PANEL_TIMING=1 or popup debugging is enabled."""
-    if os.environ.get("DEMIARCH_PANEL_TIMING") == "1":
+    if _panel_trace_forwarded or os.environ.get("DEMIARCH_PANEL_TIMING") == "1":
         return True
     return popup_debug_enabled()
 
@@ -1860,7 +2047,7 @@ def _hyprland_socket_path():
     return path if os.path.exists(path) else None
 
 
-def _hyprland_socket_request(command, timeout=1.0):
+def _hyprland_socket_request_raw(command, timeout=1.0):
     """Send one raw IPC command to Hyprland's .socket.sock, or return None if unavailable."""
     sock_path = _hyprland_socket_path()
     if not sock_path:
@@ -1879,6 +2066,17 @@ def _hyprland_socket_request(command, timeout=1.0):
         return b"".join(chunks).decode("utf-8", "replace")
     except OSError:
         return None
+
+
+def _hyprland_socket_request(command, timeout=1.0):
+    """Send one raw IPC command to Hyprland's .socket.sock, or return None if unavailable."""
+    if not (_panel_trace_forwarded or os.environ.get("DEMIARCH_PANEL_TIMING") == "1"):
+        return _hyprland_socket_request_raw(command, timeout=timeout)
+    started = time.monotonic()
+    try:
+        return _hyprland_socket_request_raw(command, timeout=timeout)
+    finally:
+        _panel_trace_socket(command, (time.monotonic() - started) * 1000.0)
 
 
 def hyprctl_json(args, timeout=1.0):
@@ -1911,6 +2109,26 @@ def hyprctl_json(args, timeout=1.0):
         return None
 
 
+def hyprctl_clients_monitors(timeout=1.0):
+    """Read clients and monitors in one socket round trip; None means use separate queries."""
+    if not os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"):
+        return None
+    raw = _hyprland_socket_request("[[BATCH]]j/clients;j/monitors", timeout=timeout)
+    if not raw:
+        return None
+    try:
+        decoder = json.JSONDecoder()
+        text = raw.lstrip()
+        clients, end = decoder.raw_decode(text)
+        text = text[end:].lstrip()
+        monitors, end = decoder.raw_decode(text)
+        if text[end:].strip() or not isinstance(clients, list) or not isinstance(monitors, list):
+            return None
+        return clients, monitors
+    except ValueError:
+        return None
+
+
 def hyprctl_dispatch(expr, timeout=1.0):
     """Run a single Hyprland dispatcher via .socket.sock (falling back to hyprctl)."""
     if not os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"):
@@ -1930,6 +2148,9 @@ def hyprctl_dispatch(expr, timeout=1.0):
     except (OSError, subprocess.SubprocessError):
         return False
 
+
+
+_DEFAULT_HYPRCTL_JSON = hyprctl_json
 
 
 def bar_settings():
@@ -2539,6 +2760,12 @@ class PopupOpacityAnimation:
             self.running = False
             self._source = None
             if self._end_value >= 1.0:
+                trace = getattr(self, "_panel_trace", None)
+                if trace is not None:
+                    if not trace["opacity_done"]:
+                        trace["opacity_done"] = True
+                        _panel_trace_write(trace, "opacity_90", driver=self.driver)
+                    _panel_trace_write(trace, "fade_done", ticks=self._tick_count, driver=self.driver)
                 panel_timing_log(getattr(self, "_panel_name", "panel"), "fade_done", ticks=self._tick_count, driver=self.driver)
             done = self._on_done
             self._on_done = None
@@ -2546,7 +2773,12 @@ class PopupOpacityAnimation:
                 done()
             return False
         eased = _ease_out_cubic(t)
-        self._apply(self._start_value + (self._end_value - self._start_value) * eased)
+        value = self._start_value + (self._end_value - self._start_value) * eased
+        self._apply(value)
+        trace = getattr(self, "_panel_trace", None)
+        if trace is not None and not trace["opacity_done"] and value >= 0.9:
+            trace["opacity_done"] = True
+            _panel_trace_write(trace, "opacity_90", driver=self.driver)
         return True
 
 
@@ -2561,6 +2793,12 @@ def start_popup_open_animation(window, start_opacity=0.0):
     if not popup_animation_enabled():
         panel_name = getattr(window, "_panel_class", None) or window.get_title() or "panel"
         panel_timing_log(panel_name, "first_visible_frame", driver="instant", duration_ms=0)
+        if _panel_trace_on():
+            trace = getattr(window, "_panel_trace", None)
+            if isinstance(trace, dict):
+                _panel_trace_write(trace, "first_visible_frame", driver="instant", duration_ms=0)
+                _panel_trace_write(trace, "opacity_90", driver="instant")
+                _panel_trace_write(trace, "fade_done", ticks=0, driver="instant")
         for target in targets:
             try:
                 target.set_opacity(1.0)
@@ -2570,6 +2808,11 @@ def start_popup_open_animation(window, start_opacity=0.0):
     anim = PopupOpacityAnimation(targets)
     anim._panel_name = getattr(window, "_panel_class", None) or window.get_title() or "panel"
     window._popup_opacity_anim = anim
+    if _panel_trace_on():
+        trace = getattr(window, "_panel_trace", None)
+        if isinstance(trace, dict):
+            anim._panel_trace = trace
+            _panel_trace_write(trace, "first_visible_frame", driver="starting", duration_ms=POPUP_OPEN_ANIM_MS)
     panel_timing_log(anim._panel_name, "first_visible_frame", driver="starting", duration_ms=POPUP_OPEN_ANIM_MS)
     anim.start(float(start_opacity), 1.0, POPUP_OPEN_ANIM_MS)
     return anim
@@ -2751,6 +2994,9 @@ class FloatingPopupPlacer:
         self._pending = False
         self._last_trigger = "init"
         self._reveal_callbacks = []
+        self._trace = None
+        if window is not None and _panel_trace_on():
+            _panel_trace_attach(self)
         self._capture_launch_cursor()
         popup_debug_log(
             "placer", "init",
@@ -2781,6 +3027,11 @@ class FloatingPopupPlacer:
             window.connect("destroy", self._on_destroy)
             if os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"):
                 prefetch_popup_animation()
+
+    def _geometry_batch(self):
+        if self._hypr_query is _DEFAULT_HYPRCTL_JSON and hyprctl_json is _DEFAULT_HYPRCTL_JSON:
+            return hyprctl_clients_monitors()
+        return None
 
     def _hyprland_available(self):
         if self._hypr_query is not hyprctl_json:
@@ -2909,6 +3160,13 @@ class FloatingPopupPlacer:
         if not force and not self._placement_confirmed():
             return False
         self._hidden_for_placement = False
+        trace = getattr(self, "_trace", None)
+        if trace is not None and not trace["confirmed"]:
+            # The worker passes force=True only after confirming, and logs it first.
+            _panel_trace_slide(trace, force=True)
+            _panel_trace_write(trace, "placement_confirmed" if not force else "placement_unconfirmed",
+                               socket_ms=round(trace["socket_ms"], 2),
+                               socket_calls=trace["socket_calls"])
         panel_debug_log("reveal", wm_class=self.wm_class, force=bool(force))
         if getattr(self, "_compositor_placed", False):
             try:
@@ -2966,14 +3224,27 @@ class FloatingPopupPlacer:
 
     def settle_check(self):
         """Re-verify final logical position after fade/hyprfocus settle using fresh monitor geometry."""
+        trace = getattr(self, "_trace", None)
+        if trace is None:
+            return self._settle_check()
+        started = time.monotonic()
+        try:
+            return self._settle_check()
+        finally:
+            _panel_trace_write(trace, "settle_check",
+                               duration_ms=round((time.monotonic() - started) * 1000.0, 2))
+
+    def _settle_check(self):
+        """Re-verify final logical position after fade/hyprfocus settle using fresh monitor geometry."""
         if not self._active or self._user_dragged or self._hidden_for_placement:
             return False
         self._last_query_snapshot = None
-        clients = self._hypr_query(["clients"])
+        batch = self._geometry_batch()
+        clients = batch[0] if batch is not None else self._hypr_query(["clients"])
         client = find_popup_client(clients, self.wm_class, pid=self._pid)
         if client is None or not client.get("address"):
             return False
-        monitors = self._hypr_query(["monitors"])
+        monitors = batch[1] if batch is not None else self._hypr_query(["monitors"])
         if not isinstance(monitors, list) or not monitors:
             return False
         target_mon = None
@@ -3060,7 +3331,14 @@ class FloatingPopupPlacer:
             return False
         if client is None:
             try:
-                client = find_popup_client(self._hypr_query(['clients']), self.wm_class, pid=self._pid)
+                batch = self._geometry_batch()
+                if batch is not None:
+                    clients = batch[0]
+                    if monitors is None:
+                        monitors = batch[1]
+                else:
+                    clients = self._hypr_query(['clients'])
+                client = find_popup_client(clients, self.wm_class, pid=self._pid)
             except Exception:
                 return False
         if client is None:
@@ -3159,6 +3437,13 @@ class FloatingPopupPlacer:
             if self._hidden_for_placement and self._content_ready:
                 if self._placement_confirmed(client=c_client, monitors=c_monitors):
                     panel_timing_log(self.wm_class, "placed", anchor=self.anchor)
+                    trace = getattr(self, "_trace", None)
+                    if trace is not None and not trace["confirmed"]:
+                        trace["confirmed"] = True
+                        _panel_trace_slide(trace, force=True)
+                        _panel_trace_write(trace, "placement_confirmed",
+                                           socket_ms=round(trace["socket_ms"], 2),
+                                           socket_calls=trace["socket_calls"])
                     GLib.idle_add(self._reveal_window, True)
                 elif (self._active and self._hypr_query is hyprctl_json
                       and self._initial_poll_attempts < 20
@@ -3189,7 +3474,12 @@ class FloatingPopupPlacer:
         used_attempt = 1
         if not self._active or self._idle_after_drag():
             return False
-        clients = self._hypr_query(["clients"])
+        trace = getattr(self, "_trace", None)
+        if trace is not None and not trace["placement_started"]:
+            trace["placement_started"] = True
+            _panel_trace_write(trace, "placement_start", trigger=self._last_trigger)
+        batch = self._geometry_batch()
+        clients = batch[0] if batch is not None else self._hypr_query(["clients"])
         cand = find_popup_client(clients, self.wm_class, pid=self._pid)
         if cand is not None:
             client = cand
@@ -3210,7 +3500,7 @@ class FloatingPopupPlacer:
                     self._initial_poll_source = GLib.timeout_add(8, _retry_initial)
             return False
 
-        monitors = self._hypr_query(["monitors"])
+        monitors = batch[1] if batch is not None else self._hypr_query(["monitors"])
         if not isinstance(monitors, list) or not monitors:
             popup_debug_log("placer", "skip", reason="no_monitors", trigger=self._last_trigger)
             return False
@@ -3283,6 +3573,10 @@ class FloatingPopupPlacer:
             self._last_placed_size = (prev_w, prev_h)
             if self._compositor_placed and not out_of_work_area:
                 self._placed_once = True
+
+        if trace is not None and initial_candidates and not trace.get("candidates_logged"):
+            trace["candidates_logged"] = True
+            _panel_trace_write(trace, "initial_candidates", sizes=[list(v) for v in initial_candidates])
 
         # Always force the computed corner on the first placement per open; only check
         # for user drags after we have successfully placed the window at least once.
@@ -3433,6 +3727,8 @@ class FloatingPopupPlacer:
         # coordinate move onto the cursor's monitor is enough. Do not move the window
         # to another workspace: follow=false hands focus to another window.
         if abs(tx - cx) <= 1 and abs(ty - cy) <= 1:
+            if trace is not None:
+                _panel_trace_slide(trace)
             self._placed_once = True
             self._last_placed_pos = (cx, cy)
             self._last_placed_size = (w, h)
@@ -3451,6 +3747,10 @@ class FloatingPopupPlacer:
                 and abs(tx - cx) <= tol and 0 < abs(ty - cy) <= 8
                 and self._slide_defer_count < 8):
             self._slide_defer_count += 1
+            if trace is not None:
+                trace["slide_count"] += 1
+                if trace["slide_started"] is None:
+                    trace["slide_started"] = time.monotonic()
             self._placed_once = False
             self._last_placed_pos = None
             self._last_placed_size = None
@@ -3470,6 +3770,8 @@ class FloatingPopupPlacer:
                 self._initial_poll_source = GLib.timeout_add(8, _retry_slide)
             return False
 
+        if trace is not None:
+            _panel_trace_slide(trace)
         if callable(self._on_guard):
             self._on_guard()
         addr = str(client["address"])
