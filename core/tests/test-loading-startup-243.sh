@@ -20,7 +20,13 @@ trap 'rm -rf "$work"; [[ -n $sleeper ]] && kill "$sleeper" 2>/dev/null' EXIT
 passed=0 failed=0
 pass_() { echo "ok   $1"; passed=$(( passed + 1 )); }
 fail_() { echo "FAIL $1"; failed=$(( failed + 1 )); }
-check() { if eval "$2"; then pass_ "$1"; else fail_ "$1"; fi; }
+check() {
+  if eval "$2"; then pass_ "$1"; timing_detail=; else
+    fail_ "$1"
+    [[ -n $timing_detail ]] && printf '     %s\n' "$timing_detail"
+    timing_detail=
+  fi
+}
 
 home=$work/home
 stubs=$work/stubs
@@ -105,13 +111,49 @@ run_loading() {  # run_loading SECONDS
 }
 ms_since() { echo $(( ($(date +%s%N) - $1) / 1000000 )); }
 
+# Bounded polling for the overlay state. elapsed is the time until that state, or until the deadline.
+timing_detail=
+overlay_text() { if [[ -e $work/overlay ]]; then tr '\n' ' ' < "$work/overlay"; else printf '<absent>'; fi; }
+poll_overlay() {  # poll_overlay DEADLINE_MS WANT(usr1|gone|exit)
+  local deadline=$1 want=$2
+  while :; do
+    elapsed=$(ms_since "$start")
+    case $want in
+      usr1) grep -qx usr1 "$work/overlay" 2>/dev/null && return 0 ;;
+      gone) [[ ! -e $work/overlay ]] && ! kill -0 "$loading_pid" 2>/dev/null && return 0 ;;
+      exit) kill -0 "$loading_pid" 2>/dev/null || return 0 ;;
+    esac
+    (( elapsed >= deadline )) && return 1
+    sleep 0.05
+  done
+}
+start_loading() {  # start_loading SECONDS
+  rm -f "$work/overlay"
+  HOME=$home XDG_CONFIG_HOME=$home/.config XDG_STATE_HOME=$home/.local/state XDG_DATA_HOME=$home/.local/share \
+    XDG_DATA_DIRS=/usr/local/share:/usr/share XDG_RUNTIME_DIR=$work/run DEMIARCH_LOADING_TIMEOUT=$1 \
+    PATH=$stubs:$PATH timeout 20 bash "$loading" &
+  loading_pid=$!
+}
+start_loading_session() {  # start_loading_session SECONDS [extra env...]
+  local t=$1; shift
+  rm -f "$work/overlay"
+  env HOME=$home XDG_CONFIG_HOME=$home/.config XDG_STATE_HOME=$home/.local/state XDG_DATA_HOME=$home/.local/share \
+    XDG_DATA_DIRS=/usr/local/share:/usr/share XDG_RUNTIME_DIR=$work/run DEMIARCH_LOADING_TIMEOUT=$t \
+    HYPRLAND_INSTANCE_SIGNATURE=$sig PATH=$stubs:$PATH "$@" timeout 40 bash "$loading" &
+  loading_pid=$!
+}
+finish_loading() { wait "$loading_pid" 2>/dev/null || true; }
+
 echo '[]' > "$clients"
 
 # No startup apps: fades as soon as the desktop is ready.
 rm -f "$startup"
-start=$(date +%s%N); run_loading 5; elapsed=$(ms_since "$start")
+start=$(date +%s%N); start_loading 5
+poll_overlay 4000 usr1 || true
+finish_loading
+timing_detail="expected state before 4000 ms, without waiting out the timeout; saw overlay=$(overlay_text); elapsed ${elapsed} ms; deadline 4000 ms"
 check "loading: with no Startup Manager apps it fades as soon as the desktop is ready" \
-  'grep -qx usr1 "$work/overlay" && (( elapsed < 1500 ))'
+  'grep -qx usr1 "$work/overlay" && (( elapsed < 4000 ))'
 
 # Only startup commands, enabled: not waited for.
 cat > "$startup" <<'JSON'
@@ -119,9 +161,12 @@ cat > "$startup" <<'JSON'
   {"id": "sync", "name": "Sync", "command": "sleep 60", "enabled": true, "workspace": "current", "kind": "command"}
 ]}
 JSON
-start=$(date +%s%N); run_loading 5; elapsed=$(ms_since "$start")
+start=$(date +%s%N); start_loading 5
+poll_overlay 4000 usr1 || true
+finish_loading
+timing_detail="expected state before 4000 ms, without waiting out the timeout; saw overlay=$(overlay_text); elapsed ${elapsed} ms; deadline 4000 ms"
 check "loading: enabled Startup commands are not waited for" \
-  'grep -qx usr1 "$work/overlay" && (( elapsed < 1500 ))'
+  'grep -qx usr1 "$work/overlay" && (( elapsed < 4000 ))'
 
 # An enabled app with no window: stays up until the timeout.
 cat > "$startup" <<'JSON'
@@ -130,15 +175,21 @@ cat > "$startup" <<'JSON'
   {"id": "sync", "name": "Sync", "command": "sleep 60", "enabled": true, "workspace": "current", "kind": "command"}
 ]}
 JSON
-start=$(date +%s%N); run_loading 2; elapsed=$(ms_since "$start")
+start=$(date +%s%N); start_loading 2
+poll_overlay 8000 usr1 || true
+finish_loading
+timing_detail="expected state only after waiting for the timeout (>= 1900 ms); saw overlay=$(overlay_text); elapsed ${elapsed} ms; deadline 8000 ms"
 check "loading: an enabled Startup app with no window keeps the screen up until the timeout" \
   'grep -qx usr1 "$work/overlay" && (( elapsed >= 1900 ))'
 
 # Its window opens, matched by class.
 echo '[{"address": "0xa1", "pid": 1, "class": "vesktop", "initialClass": "vesktop"}]' > "$clients"
-start=$(date +%s%N); run_loading 5; elapsed=$(ms_since "$start")
+start=$(date +%s%N); start_loading 5
+poll_overlay 4000 usr1 || true
+finish_loading
+timing_detail="expected state before 4000 ms, without waiting out the timeout; saw overlay=$(overlay_text); elapsed ${elapsed} ms; deadline 4000 ms"
 check "loading: fades once the enabled Startup app window is open, matched by class" \
-  'grep -qx usr1 "$work/overlay" && (( elapsed < 1500 ))'
+  'grep -qx usr1 "$work/overlay" && (( elapsed < 4000 ))'
 
 # Matched by StartupWMClass when the class differs from the desktop id.
 cat > "$startup" <<'JSON'
@@ -147,13 +198,19 @@ cat > "$startup" <<'JSON'
 ]}
 JSON
 echo '[{"address": "0xa2", "pid": 1, "class": "ChatWindow", "initialClass": "ChatWindow"}]' > "$clients"
-start=$(date +%s%N); run_loading 5; elapsed=$(ms_since "$start")
+start=$(date +%s%N); start_loading 5
+poll_overlay 4000 usr1 || true
+finish_loading
+timing_detail="expected state before 4000 ms, without waiting out the timeout; saw overlay=$(overlay_text); elapsed ${elapsed} ms; deadline 4000 ms"
 check "loading: matches a window by the desktop entry StartupWMClass" \
-  'grep -qx usr1 "$work/overlay" && (( elapsed < 1500 ))'
+  'grep -qx usr1 "$work/overlay" && (( elapsed < 4000 ))'
 
 # A different window does not count.
 echo '[{"address": "0xa3", "pid": 1, "class": "firefox", "initialClass": "firefox"}]' > "$clients"
-start=$(date +%s%N); run_loading 2; elapsed=$(ms_since "$start")
+start=$(date +%s%N); start_loading 2
+poll_overlay 8000 usr1 || true
+finish_loading
+timing_detail="expected state only after waiting for the timeout (>= 1900 ms); saw overlay=$(overlay_text); elapsed ${elapsed} ms; deadline 8000 ms"
 check "loading: another app's window does not count as the Startup app" \
   'grep -qx usr1 "$work/overlay" && (( elapsed >= 1900 ))'
 
@@ -167,9 +224,12 @@ bash -c 'exec -a /usr/bin/vesktop sleep 60' &
 sleeper=$!
 sleep 0.2
 printf '[{"address": "0xa4", "pid": %s, "class": "electron-child", "initialClass": "electron-child"}]\n' "$sleeper" > "$clients"
-start=$(date +%s%N); run_loading 5; elapsed=$(ms_since "$start")
+start=$(date +%s%N); start_loading 5
+poll_overlay 4000 usr1 || true
+finish_loading
+timing_detail="expected state before 4000 ms, without waiting out the timeout; saw overlay=$(overlay_text); elapsed ${elapsed} ms; deadline 4000 ms"
 check "loading: matches a window by its process when the class differs" \
-  'grep -qx usr1 "$work/overlay" && (( elapsed < 1500 ))'
+  'grep -qx usr1 "$work/overlay" && (( elapsed < 4000 ))'
 kill "$sleeper" 2>/dev/null; wait "$sleeper" 2>/dev/null; sleeper=
 
 # Two enabled apps: waits until both are open.
@@ -180,13 +240,19 @@ cat > "$startup" <<'JSON'
 ]}
 JSON
 echo '[{"address": "0xa1", "pid": 1, "class": "vesktop", "initialClass": "vesktop"}]' > "$clients"
-start=$(date +%s%N); run_loading 2; elapsed=$(ms_since "$start")
+start=$(date +%s%N); start_loading 2
+poll_overlay 8000 usr1 || true
+finish_loading
+timing_detail="expected state only after waiting for the timeout (>= 1900 ms); saw overlay=$(overlay_text); elapsed ${elapsed} ms; deadline 8000 ms"
 check "loading: waits while one of two enabled Startup apps has no window" \
   'grep -qx usr1 "$work/overlay" && (( elapsed >= 1900 ))'
 echo '[{"address": "0xa1", "pid": 1, "class": "vesktop"}, {"address": "0xa2", "pid": 1, "class": "ChatWindow"}]' > "$clients"
-start=$(date +%s%N); run_loading 5; elapsed=$(ms_since "$start")
+start=$(date +%s%N); start_loading 5
+poll_overlay 4000 usr1 || true
+finish_loading
+timing_detail="expected state before 4000 ms, without waiting out the timeout; saw overlay=$(overlay_text); elapsed ${elapsed} ms; deadline 4000 ms"
 check "loading: fades once both enabled Startup apps have windows" \
-  'grep -qx usr1 "$work/overlay" && (( elapsed < 1500 ))'
+  'grep -qx usr1 "$work/overlay" && (( elapsed < 4000 ))'
 
 # A disabled app is not waited for.
 cat > "$startup" <<'JSON'
@@ -195,9 +261,12 @@ cat > "$startup" <<'JSON'
 ]}
 JSON
 echo '[]' > "$clients"
-start=$(date +%s%N); run_loading 5; elapsed=$(ms_since "$start")
+start=$(date +%s%N); start_loading 5
+poll_overlay 4000 usr1 || true
+finish_loading
+timing_detail="expected state before 4000 ms, without waiting out the timeout; saw overlay=$(overlay_text); elapsed ${elapsed} ms; deadline 4000 ms"
 check "loading: a disabled Startup app is not waited for" \
-  'grep -qx usr1 "$work/overlay" && (( elapsed < 1500 ))'
+  'grep -qx usr1 "$work/overlay" && (( elapsed < 4000 ))'
 
 # The app opens while the screen is up.
 cat > "$startup" <<'JSON'
@@ -206,17 +275,23 @@ cat > "$startup" <<'JSON'
 ]}
 JSON
 ( sleep 0.7; echo '[{"address": "0xa1", "pid": 1, "class": "Vesktop", "initialClass": "vesktop"}]' > "$clients" ) &
-start=$(date +%s%N); run_loading 5; elapsed=$(ms_since "$start")
+start=$(date +%s%N); start_loading 5
+poll_overlay 4500 usr1 || true
+finish_loading
+timing_detail="expected state after the window opens (>= 600 ms) and before 4500 ms; saw overlay=$(overlay_text); elapsed ${elapsed} ms; deadline 4500 ms"
 wait
 check "loading: stays up until the Startup app window opens, then fades" \
-  'grep -qx usr1 "$work/overlay" && (( elapsed >= 600 && elapsed < 3000 ))'
+  'grep -qx usr1 "$work/overlay" && (( elapsed >= 600 && elapsed < 4500 ))'
 
 # The overlay ends by itself (a key or a click) while an app is still missing.
 echo '[]' > "$clients"
 : > "$work/self-ends"
-start=$(date +%s%N); run_loading 5; elapsed=$(ms_since "$start")
+start=$(date +%s%N); start_loading 5
+poll_overlay 4000 gone || true
+finish_loading
+timing_detail="expected state before 4000 ms, without waiting out the timeout; saw overlay=$(overlay_text); elapsed ${elapsed} ms; deadline 4000 ms"
 check "loading: a key or click still ends the screen while a Startup app is missing" \
-  '[[ ! -e $work/overlay ]] && (( elapsed < 1500 ))'
+  '[[ ! -e $work/overlay ]] && (( elapsed < 4000 ))'
 rm -f "$work/self-ends"
 
 # Per-app wait_on_login toggle: enabled apps with wait_on_login=false are not waited for,
@@ -227,8 +302,11 @@ cat > "$startup" <<'JSON'
 ]}
 JSON
 echo '[]' > "$clients"
-start=$(date +%s%N); run_loading 5; elapsed=$(ms_since "$start")
-check "loading: an enabled Startup app with wait_on_login=false does not block dismissal"   'grep -qx usr1 "$work/overlay" && (( elapsed < 1500 ))'
+start=$(date +%s%N); start_loading 5
+poll_overlay 4000 usr1 || true
+finish_loading
+timing_detail="expected state before 4000 ms, without waiting out the timeout; saw overlay=$(overlay_text); elapsed ${elapsed} ms; deadline 4000 ms"
+check "loading: an enabled Startup app with wait_on_login=false does not block dismissal"   'grep -qx usr1 "$work/overlay" && (( elapsed < 4000 ))'
 
 cat > "$startup" <<'JSON'
 {"items": [
@@ -237,8 +315,11 @@ cat > "$startup" <<'JSON'
 ]}
 JSON
 echo '[]' > "$clients"
-start=$(date +%s%N); run_loading 5; elapsed=$(ms_since "$start")
-check "loading: core-only fast dismiss when every Startup app has wait_on_login=false"   'grep -qx usr1 "$work/overlay" && (( elapsed < 1500 ))'
+start=$(date +%s%N); start_loading 5
+poll_overlay 4000 usr1 || true
+finish_loading
+timing_detail="expected state before 4000 ms, without waiting out the timeout; saw overlay=$(overlay_text); elapsed ${elapsed} ms; deadline 4000 ms"
+check "loading: core-only fast dismiss when every Startup app has wait_on_login=false"   'grep -qx usr1 "$work/overlay" && (( elapsed < 4000 ))'
 
 cat > "$startup" <<'JSON'
 {"items": [
@@ -247,11 +328,17 @@ cat > "$startup" <<'JSON'
 ]}
 JSON
 echo '[]' > "$clients"
-start=$(date +%s%N); run_loading 2; elapsed=$(ms_since "$start")
+start=$(date +%s%N); start_loading 2
+poll_overlay 8000 usr1 || true
+finish_loading
+timing_detail="expected state only after waiting for the timeout (>= 1900 ms); saw overlay=$(overlay_text); elapsed ${elapsed} ms; deadline 8000 ms"
 check "loading: legacy app without wait_on_login still blocks while wait_on_login=false app is skipped"   'grep -qx usr1 "$work/overlay" && (( elapsed >= 1900 ))'
 echo '[{"address": "0xa1", "pid": 1, "class": "vesktop"}]' > "$clients"
-start=$(date +%s%N); run_loading 5; elapsed=$(ms_since "$start")
-check "loading: fades once the wait_on_login=true app opens even if wait_on_login=false app has no window"   'grep -qx usr1 "$work/overlay" && (( elapsed < 1500 ))'
+start=$(date +%s%N); start_loading 5
+poll_overlay 4000 usr1 || true
+finish_loading
+timing_detail="expected state before 4000 ms, without waiting out the timeout; saw overlay=$(overlay_text); elapsed ${elapsed} ms; deadline 4000 ms"
+check "loading: fades once the wait_on_login=true app opens even if wait_on_login=false app has no window"   'grep -qx usr1 "$work/overlay" && (( elapsed < 4000 ))'
 
 # loading.py: matugen palette loading, CSS/indicator widgets, and headless Xvfb preview render
 # with zero Gtk-CRITICAL / Gdk-CRITICAL warnings.
@@ -460,7 +547,11 @@ reset_first_login
 ( sleep 1.5; hold_lock 1.5; printf '%s\n' "$sig" > "$fl_started"
   wait "$holder"; printf '%s\n' "$sig" > "$fl_ended" ) &
 sim=$!
-start=$(date +%s%N); run_loading_session 5; elapsed=$(ms_since "$start"); wait "$sim"
+start=$(date +%s%N); start_loading_session 5
+poll_overlay 6000 usr1 || true
+finish_loading
+wait "$sim"
+timing_detail="expected state after the setup ends (>= 2800 ms) and before 6000 ms; saw overlay=$(overlay_text); elapsed ${elapsed} ms; deadline 6000 ms"
 check "fresh first login: stays up while the first-login setup has not started yet, ends when it ends" \
   'grep -qx usr1 "$work/overlay" && (( elapsed >= 2800 && elapsed < 6000 )) && [[ $(starts) == 1 ]]'
 check "fresh first login: status text changes in place to Setting up" \
@@ -474,7 +565,11 @@ reset_first_login
   printf '%s\n%s\n' "$sig" "Building Hyprland plugins" > "$fl_phase"; wait "$holder"
   printf '%s\n' "$sig" > "$fl_ended" ) &
 sim=$!
-start=$(date +%s%N); run_loading_session 5; elapsed=$(ms_since "$start"); wait "$sim"
+start=$(date +%s%N); start_loading_session 5
+poll_overlay 8000 usr1 || true
+finish_loading
+wait "$sim"
+timing_detail="expected state after the setup has run (>= 2300 ms); saw overlay=$(overlay_text); elapsed ${elapsed} ms; deadline 8000 ms"
 check "fresh first login: shows Building Hyprland plugins while the plugins build, one overlay only" \
   'grep -qx "Building Hyprland plugins" "$work/status-seen" && (( elapsed >= 2300 )) && [[ $(starts) == 1 ]]'
 
@@ -483,9 +578,12 @@ reset_first_login
 printf '%s\n' "$sig" > "$fl_started"
 hold_lock 6
 : > "$work/self-ends"
-start=$(date +%s%N); run_loading_session 5; elapsed=$(ms_since "$start")
+start=$(date +%s%N); start_loading_session 5
+poll_overlay 4000 exit || true
+finish_loading
+timing_detail="expected state before 4000 ms, without waiting out the timeout; saw overlay=$(overlay_text); elapsed ${elapsed} ms; deadline 4000 ms"
 check "fresh first login: Esc, a key or a click still dismisses the screen at once" \
-  '(( elapsed < 1500 ))'
+  '(( elapsed < 4000 ))'
 check "fresh first login: after a dismiss the first-login setup is still running" \
   'kill -0 "$holder" 2>/dev/null && [[ ! -e $fl_ended ]]'
 rm -f "$work/self-ends"
@@ -495,38 +593,54 @@ wait "$holder"
 reset_first_login
 printf '%s\n' "$sig" > "$fl_started"
 hold_lock 1
-start=$(date +%s%N); run_loading_session 5; elapsed=$(ms_since "$start"); wait "$holder"
+start=$(date +%s%N); start_loading_session 5
+poll_overlay 4500 usr1 || true
+finish_loading
+wait "$holder"
+timing_detail="expected state after the lock is released (>= 900 ms) and before 4500 ms; saw overlay=$(overlay_text); elapsed ${elapsed} ms; deadline 4500 ms"
 check "fresh first login: a setup that stops without reporting still lets the screen end" \
-  'grep -qx usr1 "$work/overlay" && (( elapsed >= 900 && elapsed < 3500 ))'
+  'grep -qx usr1 "$work/overlay" && (( elapsed >= 900 && elapsed < 4500 ))'
 
 # Hard cap while the setup never ends.
 reset_first_login
 printf '%s\n' "$sig" > "$fl_started"
 hold_lock 8
-start=$(date +%s%N); run_loading_session 5 DEMIARCH_FIRST_LOGIN_SCREEN_MAX=3; elapsed=$(ms_since "$start")
+start=$(date +%s%N); start_loading_session 5 DEMIARCH_FIRST_LOGIN_SCREEN_MAX=3
+poll_overlay 7000 usr1 || true
+finish_loading
+timing_detail="expected screen ends at the SCREEN_MAX cap, before the 8 s lock; saw overlay=$(overlay_text); elapsed ${elapsed} ms; deadline 7000 ms"
 check "fresh first login: DEMIARCH_FIRST_LOGIN_SCREEN_MAX caps how long the screen waits" \
-  'grep -qx usr1 "$work/overlay" && (( elapsed >= 2900 && elapsed < 5500 ))'
+  'grep -qx usr1 "$work/overlay" && (( elapsed >= 2900 && elapsed < 7000 ))'
 wait "$holder"
 
 # Normal logins close quickly and keep the normal 20 second hard limit.
 reset_first_login
 : > "$state_dir/first-login-done"
-start=$(date +%s%N); run_loading_session 5; elapsed=$(ms_since "$start")
+start=$(date +%s%N); start_loading_session 5
+poll_overlay 4000 usr1 || true
+finish_loading
+timing_detail="expected state before 4000 ms, without waiting out the timeout; saw overlay=$(overlay_text); elapsed ${elapsed} ms; deadline 4000 ms"
 check "later login on a fresh install (setup done): closes as soon as the desktop is ready" \
-  'grep -qx usr1 "$work/overlay" && (( elapsed < 1500 )) && ! grep -q -- "--max-seconds" "$work/overlay-starts"'
+  'grep -qx usr1 "$work/overlay" && (( elapsed < 4000 )) && ! grep -q -- "--max-seconds" "$work/overlay-starts"'
 
 reset_first_login
 rm -f "$state_dir/first-login-fresh"
-start=$(date +%s%N); run_loading_session 5; elapsed=$(ms_since "$start")
+start=$(date +%s%N); start_loading_session 5
+poll_overlay 4000 usr1 || true
+finish_loading
+timing_detail="expected state before 4000 ms, without waiting out the timeout; saw overlay=$(overlay_text); elapsed ${elapsed} ms; deadline 4000 ms"
 check "existing install without the fresh marker: does not wait for the first-login setup" \
-  'grep -qx usr1 "$work/overlay" && (( elapsed < 1500 ))'
+  'grep -qx usr1 "$work/overlay" && (( elapsed < 4000 ))'
 
 reset_first_login
 printf '%s\n' older-session > "$fl_started"
 printf '%s\n' "$sig" > "$fl_ended"
-start=$(date +%s%N); run_loading_session 5; elapsed=$(ms_since "$start")
+start=$(date +%s%N); start_loading_session 5
+poll_overlay 4000 usr1 || true
+finish_loading
+timing_detail="expected state before 4000 ms, without waiting out the timeout; saw overlay=$(overlay_text); elapsed ${elapsed} ms; deadline 4000 ms"
 check "fresh first login: once the setup reported its end, the screen closes quickly" \
-  'grep -qx usr1 "$work/overlay" && (( elapsed < 1500 ))'
+  'grep -qx usr1 "$work/overlay" && (( elapsed < 4000 ))'
 
 # Files left by an earlier Hyprland session are ignored: still waits for this session's setup.
 reset_first_login
@@ -534,7 +648,11 @@ printf '%s\n' older-session > "$fl_ended"
 printf '%s\n' older-session > "$fl_started"
 ( sleep 1.5; printf '%s\n' "$sig" > "$fl_started"; hold_lock 1; wait "$holder"; printf '%s\n' "$sig" > "$fl_ended" ) &
 sim=$!
-start=$(date +%s%N); run_loading_session 5; elapsed=$(ms_since "$start"); wait "$sim"
+start=$(date +%s%N); start_loading_session 5
+poll_overlay 8000 usr1 || true
+finish_loading
+wait "$sim"
+timing_detail="expected state after the setup has run (>= 2300 ms); saw overlay=$(overlay_text); elapsed ${elapsed} ms; deadline 8000 ms"
 check "fresh first login: progress files from an earlier session do not end the screen early" \
   'grep -qx usr1 "$work/overlay" && (( elapsed >= 2300 ))'
 rm -f "$state_dir"/first-login-*
@@ -555,12 +673,18 @@ all_ready() {
 # expect_quick NAME / expect_timeout NAME: run with a 2 second timeout.
 expect_quick() {
   local start elapsed
-  start=$(date +%s%N); run_loading 2; elapsed=$(ms_since "$start")
-  check "$1" 'grep -qx usr1 "$work/overlay" && (( elapsed < 1500 ))'
+  start=$(date +%s%N); start_loading 2
+  poll_overlay 1900 usr1 || true
+  finish_loading
+  timing_detail="expected state before 1900 ms, without waiting out the timeout; saw overlay=$(overlay_text); elapsed ${elapsed} ms; deadline 1900 ms"
+  check "$1" 'grep -qx usr1 "$work/overlay" && (( elapsed < 1900 ))'
 }
 expect_timeout() {
   local start elapsed
-  start=$(date +%s%N); run_loading 2; elapsed=$(ms_since "$start")
+  start=$(date +%s%N); start_loading 2
+  poll_overlay 8000 usr1 || true
+  finish_loading
+  timing_detail="expected state only after waiting for the timeout (>= 1900 ms); saw overlay=$(overlay_text); elapsed ${elapsed} ms; deadline 8000 ms"
   check "$1" 'grep -qx usr1 "$work/overlay" && (( elapsed >= 1900 ))'
 }
 

@@ -3,30 +3,8 @@
 
 local home = os.getenv("HOME") or ""
 local hypr = home .. "/.config/hypr/"
-local term = "ghostty"
--- The browser, terminal and file manager chosen in the installer (#596) open through
--- app-open.sh. A category without a saved choice keeps its original command.
--- Shared with mode-common.lua, which binds the file manager key.
-function demiarch_chosen_app(category, default, suffix)
-  suffix = suffix or ""
-  local file = io.open(home .. "/.local/state/demiarch/app-choices", "r")
-  if file then
-    local ok, content = pcall(file.read, file, "*a")
-    file:close()
-    local choice = nil
-    if ok and content then
-      for line in content:gmatch("[^\r\n]+") do
-        local key, value = line:match("^([^=]+)=(.*)$")
-        if key == category then choice = value end
-      end
-    end
-    local defaults = { browser = "brave-origin", terminal = "ghostty", files = "nautilus" }
-    if choice ~= nil and choice ~= "" and choice ~= defaults[category] then
-      return hypr .. "app-open.sh --keybind " .. category .. suffix
-    end
-  end
-  return default .. suffix
-end
+-- The browser, terminal and file manager open through app-open.sh, which reads the saved
+-- choice at each key press, so changes apply without reloading Hyprland (#596, #643).
 
 -- Apps (the default keys, mapped to the apps demiArch installs)
 hl.bind("SUPER + SPACE", hl.dsp.exec_cmd(hypr .. "launcher.sh"))
@@ -43,17 +21,17 @@ do
     hl.bind("SUPER + SHIFT + SPACE", hl.dsp.exec_cmd(command))
   end
 end
-hl.bind("SUPER + T", hl.dsp.exec_cmd(demiarch_chosen_app("terminal", term)))
-hl.bind("SUPER + Return", hl.dsp.exec_cmd(demiarch_chosen_app("terminal", term)))
-hl.bind("SUPER + W", hl.dsp.exec_cmd(demiarch_chosen_app("browser", "brave-origin --new-window")))
+hl.bind("SUPER + T", hl.dsp.exec_cmd(hypr .. "app-open.sh --keybind terminal"))
+hl.bind("SUPER + Return", hl.dsp.exec_cmd(hypr .. "app-open.sh --keybind terminal"))
+hl.bind("SUPER + W", hl.dsp.exec_cmd(hypr .. "app-open.sh --keybind browser"))
 -- Super+A cycles the audio output devices; Super+Alt+A opens the Sound panel (#385).
 hl.bind("SUPER + A", hl.dsp.exec_cmd(hypr .. "sound.sh cycle-output"))
 hl.bind("SUPER + ALT + A", hl.dsp.exec_cmd(hypr .. "sound.sh"))
 hl.bind("SUPER + N", hl.dsp.exec_cmd("swaync-client -t -sw"))
-hl.bind("SUPER + B", hl.dsp.exec_cmd(demiarch_chosen_app("browser", "brave-origin --new-window")))
+hl.bind("SUPER + B", hl.dsp.exec_cmd(hypr .. "app-open.sh --keybind browser"))
 hl.bind("SUPER + SHIFT + B", hl.dsp.exec_cmd(hypr .. "bar.sh toggle"))
 hl.bind("SUPER + G", hl.dsp.exec_cmd("grok-bot"))
-hl.bind("SUPER + slash", hl.dsp.exec_cmd(demiarch_chosen_app("terminal", term, " --class=org.demiarch.float -e less " .. hypr .. "cheatsheet.txt")))
+hl.bind("SUPER + slash", hl.dsp.exec_cmd(hypr .. "app-open.sh --keybind terminal --class=org.demiarch.float -e less " .. hypr .. "cheatsheet.txt"))
 hl.bind("SUPER + Escape", hl.dsp.exec_cmd(hypr .. "power.sh"))
 
 -- Windows
