@@ -33,6 +33,9 @@ MODELS = {"qwen3.5:9b": "6.6–7.6 GB", "qwen3.5:4b": "3.3–4.0 GB"}
 _tools_spec = importlib.util.spec_from_file_location("demiarch_assistant_tools", HERE / "assistant_tools.py")
 toolset = importlib.util.module_from_spec(_tools_spec)
 _tools_spec.loader.exec_module(toolset)
+_mcp_spec = importlib.util.spec_from_file_location("demiarch_assistant_mcp", HERE / "assistant_mcp.py")
+assistant_mcp = importlib.util.module_from_spec(_mcp_spec)
+_mcp_spec.loader.exec_module(assistant_mcp)
 
 STOPWORDS = set("""a an and are as at be can do does for from how i in is it me my of on or
 please should the their this to was what when where which who why will with you your""".split())
@@ -333,8 +336,14 @@ def load_chunks(core=CORE, mode=None):
     root = docs_root(core)
     if root is not None:
         files = [root / "README.md"] + sorted((root / "docs").glob("*.md"))
+        guide = Path("/usr/share/doc/demiarch/AGENTS.md")
+        if guide.is_file() and guide not in files:
+            files.append(guide)
         for path in files:
-            name = path.relative_to(root).as_posix()
+            try:
+                name = path.relative_to(root).as_posix()
+            except ValueError:
+                name = "AGENTS.md"
             title = name
             section = []
             for line in read_text(path).splitlines():
@@ -462,7 +471,7 @@ def converse(port, model, messages, op, on_text, tools, on_read=None):
         body = {"model": model, "messages": messages, "stream": True, "think": False,
                 "options": {"num_ctx": 8192}}
         if round_number < 3:
-            body["tools"] = toolset.schemas()
+            body["tools"] = tools.schemas()
         calls = []
         content_parts = []
         finished = False
@@ -618,6 +627,7 @@ class ChatWindow:
         self.closed = False
         self.cache = None
         self.tools = toolset.Tools(CORE, lambda query: self.retrieve(query)[1], Cancelled)
+        self.tools.mcp = assistant_mcp.Client(CORE)
         self.cards = []
 
         self.win.add_header_button("New chat", lambda *_: self.new_chat())
@@ -688,7 +698,7 @@ class ChatWindow:
         self.progress.set_visible(progress)
 
     def set_busy(self, busy):
-        ready = self.model is not None and not busy
+        ready = enabled() and not busy and not self.closed
         self.entry.set_sensitive(ready)
         self.send_button.set_sensitive(ready)
         self.stop_button.set_sensitive(busy and self.op is not None)
@@ -858,7 +868,7 @@ class ChatWindow:
 
     def send(self):
         question = self.entry.get_text().strip()
-        if not question or self.op is not None or self.model is None:
+        if not question or self.op is not None or not enabled():
             return
         self.entry.set_text("")
         self.retire_proposals()
@@ -907,6 +917,16 @@ class ChatWindow:
             doc_sources = list(dict.fromkeys(c["source"] for c in chunks))
             record_read("documentation (" + ", ".join(doc_sources) + ")" if doc_sources
                         else "documentation (no matching sources)", post)
+            if model is None:
+                if chunks:
+                    offline = "No local model is available. Matching local documentation:\n\n" + "\n\n".join(
+                        f"[{c['source']} — {c['title']}]\n{c['text']}" for c in chunks)
+                else:
+                    offline = "No local model is available, and no matching local documentation was found."
+                collector = [toolset.redact(offline)]
+                final[:] = collector
+                post(append, collector[0])
+                return []
             messages = build_messages(history, question, chunks, mode)
             collector = []
 
