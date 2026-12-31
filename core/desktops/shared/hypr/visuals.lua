@@ -137,6 +137,8 @@ hl.config({
     -- Do not switch to HDR automatically for fullscreen apps unless enabled in
     -- Displays (#602). A monitor set to HDR in its own Color / HDR setting keeps HDR.
     cm_auto_hdr = 0,
+    -- Use gamma 2.2 for SDR content, including SDR content on HDR monitors.
+    cm_sdr_eotf = "gamma22",
   },
 
   -- Crisp X11 programs on scaled screens: Xwayland is not blurred up.

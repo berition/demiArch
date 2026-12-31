@@ -905,6 +905,312 @@ def remove_theme(name, environ=None):
 
 
 # ──────────────────────────────────────────────────────────────────────── GUI ──
+def trail_card(owner, dg):
+    """Build the Cursor trails card using the same backend as the CLI."""
+    import math
+    import cursor_trails as ct
+    import cursor_trails_daemon as daemon
+    from gi.repository import GLib, Gtk
+
+    messages = {
+        "fullscreen": "Paused while a window is fullscreen.",
+        "game": "Paused while a game is in focus or under the pointer.",
+        "reduced-effects": "Paused because Reduced Effects / Low-Power is on.",
+        "cpu-limit": "Paused because the trail used too much processor time. "
+                     "Turn trails off and on to try again.",
+        "ipc-error": "Paused while waiting for the desktop to respond.",
+        "unsupported-mode": "Paused because this trail style is not supported.",
+        "stopped": "Paused because the trail background process is stopped. "
+                   "Turn trails off and on to try again.",
+        "no-session": "Cursor trails will start when you log in to the desktop.",
+    }
+
+    class TrailCard:
+        def __init__(self):
+            self.loading = True
+            self.pending = {}
+            self.pending_timer = 0
+            self.preset = None
+            self.simulation = None
+            self.renderer = None
+            self.last = None
+            card = self.card = owner.card()
+            owner.heading(card, "Cursor trails",
+                          "An optional effect that follows the pointer. It pauses for fullscreen windows and games.")
+
+            def add(ident, label, widget):
+                row = owner.row(label, widget)
+                row.demiarch_row_id = ident
+                card.pack_start(row, False, False, 0)
+                return row
+
+            self.enabled = Gtk.Switch()
+            self.enabled.set_valign(Gtk.Align.CENTER)
+            self.enabled.connect("notify::active", self.on_enabled)
+            add("trails-enabled", "Use cursor trails", self.enabled)
+
+            self.message = Gtk.Label(xalign=0)
+            self.message.set_line_wrap(True)
+            self.message.set_no_show_all(True)
+            card.pack_start(self.message, False, False, 0)
+
+            self.presets = Gtk.ComboBoxText()
+            self.presets.connect("changed", self.on_preset)
+            add("trails-preset", "Cursor trail preset", self.presets)
+            self.preset_items = None
+
+            self.sliders = {}
+            for key, ident, label, lower, upper, increment in (
+                ("size", "trails-size", "Cursor trail size", 1, 32, 1),
+                ("amount", "trails-amount", "Cursor trail density or length", 10, 500, 1),
+                ("fade", "trails-fade", "Cursor trail fade time", 100, 2000, 50),
+            ):
+                slider = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, lower, upper, increment)
+                slider.set_digits(0)
+                slider.set_size_request(240, -1)
+                slider.set_value_pos(Gtk.PositionType.RIGHT)
+                add(ident, label, slider)
+                slider.get_accessible().set_name(label)
+                self.sliders[key] = slider
+                slider.connect("value-changed", self.on_slider, key)
+                if key == "fade":
+                    slider.connect("format-value", lambda _scale, value: f"{int(round(value))} ms")
+
+            self.preview = Gtk.DrawingArea()
+            self.preview.set_size_request(-1, 88)
+            self.preview.get_accessible().set_name("Cursor trail preview")
+            self.preview.set_tooltip_text("Preview of the selected cursor trail")
+            self.preview.connect("draw", self.draw)
+            card.pack_start(self.preview, False, False, 0)
+
+            self.refresh(force=True)
+            self.loading = False
+            self.timer = GLib.timeout_add(1000, self.poll)
+            card.connect("destroy", self.destroy)
+
+        def apply(self, argv):
+            try:
+                ct.change_settings(ct.parser().parse_args(argv))
+            except (ct.TrailError, OSError) as err:
+                owner.status(ct.clean(str(err)), True)
+            else:
+                owner.status("Saved cursor trails")
+
+        def flush(self):
+            self.pending_timer = 0
+            pending, self.pending = self.pending, {}
+            for key, value in pending.items():
+                self.apply(["config", key, str(value)])
+            if pending:
+                self.refresh(force=True)
+            return False
+
+        def flush_now(self):
+            if self.pending_timer:
+                GLib.source_remove(self.pending_timer)
+                self.pending_timer = 0
+                self.flush()
+
+        def on_enabled(self, switch, _param):
+            if self.loading:
+                return
+            enabled = switch.get_active()
+            self.flush_now()
+            self.apply(["on" if enabled else "off"])
+            self.refresh(force=True)
+
+        def on_preset(self, combo):
+            if self.loading:
+                return
+            ident = combo.get_active_id()
+            if ident:
+                self.flush_now()
+                self.apply(["set", ident])
+                self.refresh(force=True)
+
+        def on_slider(self, slider, key):
+            if self.loading:
+                return
+            self.pending[key] = int(round(slider.get_value()))
+            if self.pending_timer:
+                GLib.source_remove(self.pending_timer)
+            self.pending_timer = GLib.timeout_add(180, self.flush)
+
+        def refresh(self, force=False):
+            was = self.loading
+            self.loading = True
+            try:
+                state = ct.status()
+                entries = ct.discover()
+                recovered = entries.get(state["preset"])
+                if recovered is not None and not recovered["valid"]:
+                    ct.recover_sprite_preset(entries, state["preset"])
+                preset = None
+                root = None
+                if state["preset"] is not None:
+                    preset = ct.effective_preset(entries, state["preset"], state.get("overrides", {}),
+                                                 sprite_fallback=True)
+                    root = os.path.dirname(entries[state["preset"]]["path"])
+                theme = dg.palette(daemon.theme_path())["primary"]
+                stamp = None
+                if preset is not None:
+                    sprite = preset[preset["mode"]].get("sprite")
+                    if sprite and root:
+                        try:
+                            info = os.lstat(os.path.join(root, sprite))
+                            stamp = (info.st_mtime_ns, info.st_size, info.st_ino)
+                        except OSError:
+                            pass
+                choices = [
+                    (entry["id"], ct.clean(entry["name"]) +
+                     (" (your preset)" if entry["source"] == "user" else ""))
+                    for entry in entries.values() if entry["valid"]
+                ]
+                self.enabled.set_active(state["enabled"])
+                self.enabled.set_state(state["enabled"])
+                current = (state["preset"], preset, root, theme, stamp, choices)
+                if choices != self.preset_items:
+                    self.presets.remove_all()
+                    for ident, name in choices:
+                        self.presets.append(ident, name)
+                    self.preset_items = choices
+                if state["preset"] is not None:
+                    self.presets.set_active_id(state["preset"])
+                notes = []
+                if state["enabled"] and state["reason"] in messages:
+                    notes.append(messages[state["reason"]])
+                notes.extend(ct.clean(w) for w in state["warnings"])
+                if preset is not None:
+                    invalid = [entry["id"] for entry in entries.values() if not entry["valid"]]
+                    if invalid:
+                        notes.append("Unavailable presets: " + ", ".join(ct.clean(i) for i in invalid))
+                for key, slider in self.sliders.items():
+                    slider.set_sensitive(preset is not None)
+                if preset is not None:
+                    mode = preset["mode"]
+                    amount = self.sliders["amount"]
+                    spec = ct.SCHEMA["properties"][mode]["properties"][ct._amount_field(preset)]
+                    adj = amount.get_adjustment()
+                    adj.set_lower(spec["minimum"])
+                    adj.set_upper(spec["maximum"])
+                    amount.set_tooltip_text(
+                        "Particles per 100 pixels of movement." if mode == "particles"
+                        else "Length of the trail in pixels.")
+                    values = {
+                        "size": preset["ribbon"]["start_width"] if mode == "ribbon" else preset["size"],
+                        "amount": preset[mode][ct._amount_field(preset)],
+                        "fade": preset["lifetime_ms"],
+                    }
+                    for key, value in values.items():
+                        self.sliders[key].set_value(value)
+                self.message.set_text("\n".join(notes))
+                self.message.set_visible(bool(notes))
+                if force or current != self.last:
+                    self.preset = preset
+                    self.last = current
+                    self.make_preview(root, theme)
+                    self.preview.queue_draw()
+            except (ct.TrailError, OSError) as err:
+                self.message.set_text(ct.clean(str(err)))
+                self.message.set_visible(True)
+            finally:
+                self.loading = was
+
+        def make_preview(self, root, theme):
+            self.simulation = None
+            preset = self.preset
+            if preset is None:
+                return
+            mode = preset["mode"]
+            length = 240 if mode == "particles" else max(80, preset[mode]["length"])
+            positions = []
+            steps = 48
+            for index in range(steps + 1):
+                t = index / steps
+                positions.append([t * length * 1.2, math.sin(t * math.tau) * 14])
+            dt = min(33.0, preset["lifetime_ms"] / 60.0)
+            self.simulation = ct.simulate(preset, positions, dt)
+            try:
+                import cairo
+            except ImportError:
+                self.renderer = None
+                return
+            # Reuse the desktop renderer without creating any overlay windows.
+            renderer = daemon.OverlayView.__new__(daemon.OverlayView)
+            renderer.cairo = cairo
+            renderer.cache = {}
+            renderer.sprite_root = root or ct.paths()["user"]
+            renderer.sprites = daemon.SpriteCache(cairo, lambda _message: None)
+            renderer.theme = theme
+            renderer.preset = preset
+            self.renderer = renderer
+
+        def draw(self, widget, ctx):
+            width, height = widget.get_allocated_width(), widget.get_allocated_height()
+            color = widget.get_style_context().get_color(widget.get_state_flags())
+            ctx.save()
+            ctx.set_source_rgba(color.red, color.green, color.blue, 0.08)
+            ctx.rectangle(0, 0, width, height)
+            ctx.fill()
+            if self.preset is None or self.simulation is None or self.renderer is None:
+                ctx.restore()
+                return False
+            preset = self.preset
+            items = self.simulation["items"]
+            if not items:
+                ctx.restore()
+                return False
+            mode = preset["mode"]
+            cursor = self.simulation["cursor"]
+            geometry = []
+            if mode == "ribbon":
+                geometry = daemon.ribbon_geometry(items, preset)
+            elif mode == "tether":
+                geometry = daemon.tether_geometry(items, preset, cursor)
+            points = items + geometry
+            min_x = min(p["x"] for p in points)
+            max_x = max(p["x"] for p in points)
+            min_y = min(p["y"] for p in points)
+            max_y = max(p["y"] for p in points)
+            margin = 20
+            scale = min(1.0, max(1, width - 2 * margin) / max(1, max_x - min_x),
+                        max(1, height - 2 * margin) / max(1, max_y - min_y))
+            ctx.translate(width / 2.0, height / 2.0)
+            ctx.scale(scale, scale)
+            origin = ((min_x + max_x) / 2.0, (min_y + max_y) / 2.0)
+            # The overlay renderer clears its surface first; keep the card background
+            # by drawing through the same path and sprite routines.
+            renderer = self.renderer
+            if mode in ("ribbon", "tether"):
+                renderer._draw_path(ctx, geometry, origin)
+            if mode != "ribbon":
+                for item in reversed(items):
+                    surface, side, factor = renderer._sprite(item, preset)
+                    ctx.save()
+                    ctx.translate(item["x"] - origin[0] - side / 2.0,
+                                  item["y"] - origin[1] - side / 2.0)
+                    if not hasattr(surface, "set_device_scale"):
+                        ctx.scale(1.0 / factor, 1.0 / factor)
+                    ctx.set_source_surface(surface, 0, 0)
+                    ctx.paint_with_alpha(max(0.0, min(1.0, item["opacity"])))
+                    ctx.restore()
+            ctx.restore()
+            return False
+
+        def poll(self):
+            if self.card.get_mapped() and not self.pending_timer and Gtk.grab_get_current() is None:
+                self.refresh()
+            return True
+
+        def destroy(self, _widget):
+            if self.timer:
+                GLib.source_remove(self.timer)
+                self.timer = 0
+            self.flush_now()
+
+    return TrailCard()
+
+
 def run_gui(host=None, loop=True):
     import demiarch_gtk as dg
 
@@ -1001,6 +1307,8 @@ def run_gui(host=None, loop=True):
             pack_buttons.pack_start(pack_archive, False, False, 0)
             pack_buttons.pack_start(pack_folder, False, False, 0)
             card.pack_start(pack_buttons, False, False, 0)
+
+            self.trails = trail_card(self, dg)
 
             self.refresh()
             self.loading = False

@@ -120,6 +120,29 @@ class TestAutoHdr(AutoHdrBase):
 
 
 @unittest.skipUnless(fixture.HAVE_DISPLAY, "needs a display (run under xvfb-run)")
+class TestSdrTransferDefault(AutoHdrBase):
+    @unittest.skipUnless(shutil.which("lua"), "needs lua")
+    def test_shipped_gamma22_and_user_override(self):
+        script = LUA.replace("cm_auto_hdr", "cm_sdr_eotf")
+
+        def value():
+            return subprocess.run(
+                ["lua", "-"], input=script, env=dict(os.environ, TEST_HYPR_DIR=HYPR),
+                capture_output=True, text=True, check=True, timeout=10,
+            ).stdout.strip()
+
+        key = "render:cm_sdr_eotf"
+        self.assertEqual(value(), "string\tgamma22")
+        dump = json.loads(self.cli("dump").stdout)
+        option = next(o for o in dump["options"] if o["key"] == key)
+        self.assertEqual((option["value"], option["default"], option["modified"]),
+                         ("gamma22", "gamma22", False))
+        self.cli("set", key, "srgb")
+        self.assertEqual(value(), "string\tsrgb")
+        self.cli("reset", key)
+        self.assertEqual(value(), "string\tgamma22")
+
+
 class TestAutoHdrDisplays(AutoHdrBase):
     def test_toggle_reset_and_shared_store(self):
         app = self.gui_window()

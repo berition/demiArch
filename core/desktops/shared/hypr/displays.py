@@ -99,6 +99,27 @@ CM_PRESETS = (
 )
 
 VALID_CM = {k for k, _ in CM_PRESETS}
+HDR_CM = ("hdr", "hdredid")
+SDR_DEFAULTS = {
+    "sdr_eotf": "gamma22",
+    "sdrbrightness": 1.2,
+    "sdrsaturation": 1.0,
+    "sdr_min_luminance": 0.2,
+    "sdr_max_luminance": 80,
+}
+SDR_LIVE_KEYS = {
+    "sdrbrightness": "sdrBrightness",
+    "sdrsaturation": "sdrSaturation",
+    "sdr_min_luminance": "sdrMinLuminance",
+    "sdr_max_luminance": "sdrMaxLuminance",
+}
+SDR_EOTF_ALIASES = {
+    "default": "default", "0": "default",
+    "auto": "auto",
+    "srgb": "srgb", "3": "srgb",
+    "gamma22": "gamma22", "1": "gamma22",
+    "gamma22force": "gamma22force", "2": "gamma22force",
+}
 VALID_BITDEPTHS = (8, 10)
 VALID_VRR_TEXT = {"0": 0, "off": 0, "false": 0, "1": 1, "on": 1, "true": 1, "2": 2, "fullscreen": 2}
 
@@ -277,6 +298,74 @@ def normalize_cm(value):
 
 # ──────────────────────────────────────────────────────────────────── Hyprland IPC / data ──
 
+def is_hdr(cfg):
+    return str((cfg or {}).get("cm") or "auto").lower() in HDR_CM
+
+
+def normalize_sdr(key, value, strict=False):
+    """Validate one SDR-in-HDR monitor option."""
+    if key == "sdr_eotf":
+        eotf = SDR_EOTF_ALIASES.get(str(value).strip().lower())
+        if eotf is None:
+            raise ValueError(
+                f"invalid sdr_eotf: {value} (expected default, auto, srgb, gamma22 or gamma22force)"
+            )
+        return eotf
+    try:
+        if isinstance(value, bool):
+            raise ValueError()
+        num = float(value)
+    except (TypeError, ValueError, OverflowError):
+        raise ValueError(f"invalid {key}: {value} (expected a number)") from None
+    if not math.isfinite(num):
+        raise ValueError(f"invalid {key}: {value} (expected a finite number)")
+    limits = {
+        "sdrbrightness": (0.5, 3.0),
+        "sdrsaturation": (0.0, 2.0),
+        "sdr_min_luminance": (0.0, math.inf),
+        "sdr_max_luminance": (0.0, math.inf),
+    }
+    low, high = limits[key]
+    if not strict:
+        low, high = 0.0, math.inf
+    if not low <= num <= high:
+        if high == math.inf:
+            raise ValueError(f"invalid {key}: {value} (expected {low:g} or more)")
+        raise ValueError(f"invalid {key}: {value} (expected {low:g} to {high:g})")
+    if key == "sdr_max_luminance":
+        if not num.is_integer():
+            raise ValueError(f"invalid {key}: {value} (expected a whole number)")
+        return int(num)
+    return num
+
+
+def sdr_fields(cfg, live=False):
+    """Return the valid SDR options stored in, or reported live for, an HDR monitor."""
+    if not is_hdr(cfg):
+        return {}
+    out = {}
+    for key in SDR_DEFAULTS:
+        source = SDR_LIVE_KEYS.get(key, key) if live else key
+        if source in cfg and cfg[source] is not None:
+            try:
+                value = normalize_sdr(key, cfg[source])
+            except ValueError:
+                continue
+            if live and isinstance(value, float):
+                value = round(value, 6)
+            out[key] = value
+    return out
+
+
+def cli_sdr(key):
+    def parse(value):
+        try:
+            return normalize_sdr(key, value, strict=True)
+        except ValueError as exc:
+            raise argparse.ArgumentTypeError(str(exc)) from None
+    return parse
+
+
 def run_hyprctl(args, timeout=10):
     return subprocess.run(
         ["hyprctl", *args],
@@ -435,6 +524,7 @@ def monitor_to_config(raw, raw_monitors=None):
         "vrr": vrr,
         "bitdepth": detect_bitdepth(raw),
         "cm": cm,
+        **sdr_fields({**raw, "cm": cm}, live=True),
         "supports_hdr": detect_hdr_support(raw),
         "focused": bool(raw.get("focused", False)),
         "availableModes": list(raw.get("availableModes") or []),
@@ -468,6 +558,24 @@ def load_monitors():
         explicit = configured_vrr_for(cfg["name"], saved, prof)
         if explicit is not None:
             cfg["vrr"] = explicit
+        if is_hdr(cfg):
+            configured = {}
+            # display.lua wins over the matched profile. hyprctl does not report sdr_eotf.
+            for source in (prof, saved):
+                entry = source.get(cfg["name"])
+                if isinstance(entry, dict) and not entry.get("disabled"):
+                    configured.update(sdr_fields(entry))
+            previous = dict(sdr_fields(cfg))
+            previous["sdr_eotf"] = configured.get("sdr_eotf", "default")
+            for key, value in configured.items():
+                if key == "sdr_eotf" or key not in cfg:
+                    cfg[key] = value
+            if not configured and not cfg.get("disabled"):
+                # HDR saved before these options existed uses Hyprland's brightness of 1.0.
+                # Offer the new defaults on the next apply, keeping any custom live values.
+                if cfg.get("sdrbrightness") == 1.0:
+                    cfg.pop("sdrbrightness")
+                cfg["_sdr_previous"] = previous
     return configs
 
 
@@ -508,6 +616,17 @@ def format_monitor_lua(cfg):
     cm = str(cfg.get("cm") or "auto").lower()
     if cm in VALID_CM and cm != "auto":
         parts.append(f"cm = {lua_quote(cm)}")
+    if cm in HDR_CM:
+        values = sdr_fields(cfg)
+        for key, default in SDR_DEFAULTS.items():
+            value = values.get(key, default)
+            if key == "sdr_eotf":
+                text = lua_quote(value)
+            elif key == "sdr_max_luminance":
+                text = str(int(value))
+            else:
+                text = format(float(value), ".10f").rstrip("0").rstrip(".")
+            parts.append(f"{key} = {text}")
 
     return "hl.monitor({ " + ", ".join(parts) + " })"
 
@@ -561,6 +680,7 @@ def parse_display_lua(text):
         # fall through to the matched profile or the live adaptive-sync state.
         if "vrr" in fields:
             entry["vrr"] = int(fields["vrr"])
+        entry.update(sdr_fields({**fields, "cm": entry["cm"]}))
         monitors[out] = entry
     return {"primary": primary, "monitors": monitors}
 
@@ -805,7 +925,7 @@ def match_profile(monitors, profiles_data=None):
 
 def strip_runtime_fields(cfg):
     """Keep only persistent monitor configuration fields for saving into a profile."""
-    return {
+    out = {
         "name": cfg["name"],
         "disabled": bool(cfg.get("disabled", False)),
         "mode": cfg.get("mode", "preferred"),
@@ -818,6 +938,8 @@ def strip_runtime_fields(cfg):
         "bitdepth": int(cfg.get("bitdepth", 8)),
         "cm": str(cfg.get("cm", "auto")),
     }
+    out.update(sdr_fields(cfg))
+    return out
 
 
 def upsert_profile(name, monitors, primary=None, dry_run=False):
@@ -1016,7 +1138,16 @@ class SafeApplyTransaction:
         if not self.previous_monitors:
             return
         try:
-            apply_configs_live(self.previous_monitors, primary=self.previous_primary, dry_run=False)
+            previous = []
+            for mon in self.previous_monitors:
+                mon = dict(mon)
+                old = mon.pop("_sdr_previous", None)
+                if old is not None:
+                    for key in SDR_DEFAULTS:
+                        mon.pop(key, None)
+                    mon.update(old)
+                previous.append(mon)
+            apply_configs_live(previous, primary=self.previous_primary, dry_run=False)
         except (RuntimeError, OSError, subprocess.SubprocessError):
             pass
 
@@ -1280,6 +1411,24 @@ def cmd_set(args):
         else:
             if target.get("cm") in ("hdr", "hdredid"):
                 target["cm"] = "auto"
+    sdr_args = {
+        "sdrbrightness": getattr(args, "sdr_brightness", None),
+        "sdrsaturation": getattr(args, "sdr_saturation", None),
+        "sdr_eotf": getattr(args, "sdr_eotf", None),
+    }
+    sdr_args = {k: v for k, v in sdr_args.items() if v is not None}
+    if sdr_args:
+        if not is_hdr(target):
+            print("displays.py: SDR options require HDR; add --hdr on or --cm hdr/hdredid", file=sys.stderr)
+            return 1
+        for key, value in sdr_args.items():
+            target[key] = normalize_sdr(key, value, strict=True)
+    if not is_hdr(target):
+        for key in SDR_DEFAULTS:
+            target.pop(key, None)
+    if is_hdr(target):
+        for key, default in SDR_DEFAULTS.items():
+            target.setdefault(key, default)
     if args.mirror is not None:
         if args.mirror.lower() in ("none", "off", ""):
             target["mirror"] = None
@@ -2241,6 +2390,7 @@ def run_gui(host=None):
                 grid_left.attach(widget_a, 1, row, 1, 1)
                 grid_right.attach(lb, 0, row, 1, 1)
                 grid_right.attach(widget_b, 1, row, 1, 1)
+                return (la, widget_a, lb, widget_b)
 
             self.res_combo = Gtk.ComboBoxText()
             self.res_combo.connect("changed", self.on_res_changed)
@@ -2295,6 +2445,23 @@ def run_gui(host=None):
             self.hdr_hint = Gtk.Label(label="", xalign=0)
             self.hdr_hint.get_style_context().add_class("displays-muted")
             _add_row(4, "Color / HDR", self.cm_combo, "HDR support", self.hdr_hint)
+
+            self.sdr_brightness_scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0.5, 3.0, 0.05)
+            self.sdr_saturation_scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0.0, 2.0, 0.05)
+            for key, scale in (("sdrbrightness", self.sdr_brightness_scale),
+                               ("sdrsaturation", self.sdr_saturation_scale)):
+                scale.set_digits(2)
+                scale.set_value_pos(Gtk.PositionType.RIGHT)
+                scale.set_size_request(100, -1)
+                scale.set_value(SDR_DEFAULTS[key])
+                scale.connect("value-changed", self.on_sdr_changed, key)
+            self.sdr_brightness_scale.set_tooltip_text("Brightness of normal (SDR) content while HDR is on")
+            self.sdr_saturation_scale.set_tooltip_text("Saturation of normal (SDR) content while HDR is on")
+            self.sdr_widgets = _add_row(
+                5, "SDR brightness", self.sdr_brightness_scale,
+                "SDR saturation", self.sdr_saturation_scale,
+            )
+            self.sync_sdr_controls(self.draft.get(self.selected_name))
 
             insp_card.pack_start(grid, False, False, 0)
             details = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
@@ -2431,6 +2598,7 @@ def run_gui(host=None):
                 if not cfg:
                     self.mon_title.set_text("No monitor selected")
                     self.mon_subtitle.set_text("")
+                    self.sync_sdr_controls(None)
                     return
                 self.mon_title.set_text(cfg["name"])
                 self.mon_subtitle.set_text(cfg.get("description") or cfg.get("model") or "")
@@ -2478,6 +2646,7 @@ def run_gui(host=None):
                 self.vrr_combo.set_active_id(str(int(cfg.get("vrr", 0))))
                 self.bitdepth_combo.set_active_id(str(int(cfg.get("bitdepth", 8))))
                 self.cm_combo.set_active_id(str(cfg.get("cm", "auto")))
+                self.sync_sdr_controls(cfg)
                 self.hdr_hint.set_text("Supported" if cfg.get("supports_hdr") else "Not advertised by output")
 
                 for w in (self.res_combo, self.rate_combo, self.scale_combo, self.transform_combo,
@@ -2655,6 +2824,33 @@ def run_gui(host=None):
                 cfg["bitdepth"] = int(b)
                 self.update_dirty_state()
 
+        def sync_sdr_controls(self, cfg):
+            visible = bool(cfg) and is_hdr(cfg)
+            previous = self._updating_ui
+            self._updating_ui = True
+            try:
+                if cfg:
+                    for key, scale in (("sdrbrightness", self.sdr_brightness_scale),
+                                       ("sdrsaturation", self.sdr_saturation_scale)):
+                        value = cfg.get(key)
+                        scale.set_value(SDR_DEFAULTS[key] if value is None else value)
+                        scale.set_sensitive(not cfg.get("disabled", False))
+                for widget in self.sdr_widgets:
+                    widget.set_no_show_all(False)
+                    if visible:
+                        widget.show_all()
+                    else:
+                        widget.hide()
+                    widget.set_no_show_all(True)
+            finally:
+                self._updating_ui = previous
+
+        def on_sdr_changed(self, scale, key):
+            cfg = self._current_cfg()
+            if cfg is not None and is_hdr(cfg):
+                cfg[key] = round(float(scale.get_value()), 2)
+                self.update_dirty_state()
+
         def on_cm_changed(self, _combo):
             cfg = self._current_cfg()
             if cfg is None:
@@ -2667,6 +2863,7 @@ def run_gui(host=None):
                     self._updating_ui = True
                     self.bitdepth_combo.set_active_id("10")
                     self._updating_ui = False
+                self.sync_sdr_controls(cfg)
                 self.update_dirty_state()
 
         def is_dirty(self):
@@ -2674,7 +2871,11 @@ def run_gui(host=None):
             draft_map = {n: strip_runtime_fields(c) for n, c in self.draft.items()}
             saved = read_display_lua()
             live_primary = effective_primary(self.live_monitors, saved)
-            return live_map != draft_map or self.draft_primary != live_primary
+            legacy_hdr = any(
+                "_sdr_previous" in c and is_hdr(c) and not c.get("disabled")
+                for c in self.draft.values()
+            )
+            return live_map != draft_map or self.draft_primary != live_primary or legacy_hdr
 
         def update_dirty_state(self):
             dirty = self.is_dirty()
@@ -2919,6 +3120,8 @@ def run_gui(host=None):
             trial = copy.deepcopy(self.draft)
             for name, cfg in (prof.get("monitors") or {}).items():
                 if name in trial:
+                    for key in SDR_DEFAULTS:
+                        trial[name].pop(key, None)
                     trial[name].update(cfg)
             if not has_active_output(trial):
                 self.status_label.set_text(
@@ -2927,6 +3130,8 @@ def run_gui(host=None):
                 return
             for name, cfg in (prof.get("monitors") or {}).items():
                 if name in self.draft:
+                    for key in SDR_DEFAULTS:
+                        self.draft[name].pop(key, None)
                     self.draft[name].update(cfg)
             if prof.get("primary") in self.draft:
                 self.draft_primary = prof["primary"]
@@ -3027,6 +3232,12 @@ def build_parser():
     sp.add_argument("--bitdepth", type=int, help="Bit depth: 8 or 10")
     sp.add_argument("--cm", help="Color management preset: auto, srgb, wide, edid, hdr, hdredid")
     sp.add_argument("--hdr", choices=("on", "off"), help="Shorthand to enable/disable HDR (sets cm=hdr, bitdepth=10)")
+    sp.add_argument("--sdr-brightness", type=cli_sdr("sdrbrightness"), metavar="VALUE",
+                    help="Brightness of SDR content in HDR, 0.5 to 3.0 (default 1.2)")
+    sp.add_argument("--sdr-saturation", type=cli_sdr("sdrsaturation"), metavar="VALUE",
+                    help="Saturation of SDR content in HDR, 0.0 to 2.0 (default 1.0)")
+    sp.add_argument("--sdr-eotf", type=cli_sdr("sdr_eotf"), metavar="CURVE",
+                    help="SDR transfer curve in HDR: default, auto, srgb, gamma22, gamma22force (default: gamma22)")
     sp.add_argument("--mirror", help="Mirror source monitor name, or 'none' to extend")
     sp.add_argument("--enable", action="store_true", help="Enable monitor")
     sp.add_argument("--disable", action="store_true", help="Disable monitor")
