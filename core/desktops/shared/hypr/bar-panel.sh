@@ -90,7 +90,7 @@ bar_panel_toggle() {
     flock -x 9
   fi
   if [[ -f $file ]]; then
-    read -r stored_app stored_pid < "$file" || true
+    read -r stored_app stored_pid _ < "$file" || true
     if [[ $stored_pid =~ ^[0-9]+$ ]] && kill -0 "$stored_pid" 2>/dev/null; then
       kill "$stored_pid" 2>/dev/null || true
       local _
