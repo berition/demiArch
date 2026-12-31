@@ -47,6 +47,7 @@ pacman_conf_add_hookdir "$PACMAN_CONF" "$PACSTRAP_TMP/hooks/"
 # A failed pacstrap is tried again up to twice, after clearing unfinished downloads (*.part)
 # from the package caches, so a stale .part file cannot make every retry fail with HTTP 416 (#212).
 pacstrap_rc=0
+# shellcheck disable=SC2153 # set by the caller, not a misspelling
 hide_noconfirm_prompts pacstrap -C "$PACMAN_CONF" -K /mnt "${PACKAGES[@]}" || pacstrap_rc=$?
 for pacstrap_attempt in 1 2; do
   # Advanced mode never retries on its own; it stops and reports the failure.
@@ -219,6 +220,7 @@ chmod 644 /mnt/etc/demiarch/state.conf
 # limine.conf at the ESP root, where Limine finds it. A pacman hook redeploys the binary when
 # limine updates.
 log "Installing the Limine bootloader"
+# shellcheck disable=SC2153 # set by the caller, not a misspelling
 ROOT_UUID=$(blkid -s UUID -o value "$ROOT")
 MICROCODE_LINE=''
 # The fallback entry below uses the LTS kernel, for when an update leaves the main kernel
