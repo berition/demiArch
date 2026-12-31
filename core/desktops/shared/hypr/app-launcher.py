@@ -941,7 +941,7 @@ window.demiarch-launcher {{
   background-image: none;
 }}
 .demiarch-launcher .launcher-frame {{
-  background-color: {palette['surface']};
+  background-color: alpha({palette['surface']}, 0.88);
   color: {palette['text']};
   border-style: solid;
   border-color: alpha({palette['primary']}, 0.55);
@@ -1260,6 +1260,11 @@ def create_launcher_window(
             self._rows_dirty = False
             self._sorted_rows_state = None
             self._layer_shell_initialized = False
+            self._placer = None
+            self._placement_guard_until = 0.0
+            self._pointer_inside = False
+            self._pointer_entered = False
+            self._leave_close_source = None
             self._on_dismiss = on_dismiss
             self._launch_fn = launch_app
             self._width = width
@@ -1405,7 +1410,100 @@ def create_launcher_window(
             for app in self.all_apps:
                 self._load_icon_pixbuf(app.icon)
 
+        def _guard_placement(self):
+            guard = getattr(dg, "PANEL_PLACEMENT_GUARD_SEC", 0.35) if dg is not None else 0.35
+            self._placement_guard_until = time.monotonic() + guard
+
+        def _cancel_leave_close(self):
+            src = getattr(self, "_leave_close_source", None)
+            if src is not None:
+                try:
+                    GLib.source_remove(src)
+                except Exception:
+                    pass
+                self._leave_close_source = None
+
+        def _on_pointer_enter(self, _widget, event):
+            if getattr(event, "detail", None) == Gdk.NotifyType.INFERIOR:
+                return False
+            self._pointer_inside = True
+            self._pointer_entered = True
+            self._cancel_leave_close()
+            return False
+
+        def _on_pointer_leave(self, _widget, event):
+            if getattr(event, "detail", None) == Gdk.NotifyType.INFERIOR:
+                return False
+            self._pointer_inside = False
+            if (self._closing or not self._open or not self._pointer_entered
+                    or self.anchor == "center"
+                    or bool(self.entry.get_text().strip())
+                    or time.monotonic() < self._placement_guard_until):
+                return False
+            self._cancel_leave_close()
+            delay = getattr(dg, "PANEL_LEAVE_CLOSE_MS", 350) if dg is not None else 350
+            self._leave_close_source = GLib.timeout_add(delay, self._close_if_pointer_left)
+            return False
+
+        def _close_if_pointer_left(self):
+            self._leave_close_source = None
+            if (self._closing or not self._open or self._pointer_inside
+                    or bool(self.entry.get_text().strip())
+                    or time.monotonic() < self._placement_guard_until):
+                return False
+            self.dismiss()
+            return False
+
         def _place(self):
+            # Anchored bar launcher (e.g. --anchor southwest) uses the shared floating
+            # Hyprland-window panel path (#536) for unified placement, blur, fade & switching.
+            if self.anchor != "center" and dg is not None and hasattr(dg, "FloatingPopupPlacer"):
+                wm_class = dg.panel_window_class(self.anchor)
+                self._panel_class = wm_class
+                dg.set_window_class(wm_class)
+                if hasattr(dg, "close_other_bar_panel"):
+                    dg.close_other_bar_panel("launcher")
+                if hasattr(dg, "register_resident_bar_panel"):
+                    dismiss = None
+                    if self._daemon_mode:
+                        dismiss = [sys.executable, os.path.realpath(__file__), "--send", "dismiss"]
+                    # Proxy pid in the shared pidfile, so opening another panel hides the
+                    # drawer without stopping the resident daemon.
+                    dg.register_resident_bar_panel("launcher", dismiss)
+                if self._placer is not None:
+                    self._placer.stop()
+                self._placer = dg.FloatingPopupPlacer(
+                    self, self.anchor, wm_class,
+                    on_guard=self._guard_placement,
+                )
+                if not getattr(self, "_leave_signals_connected", False):
+                    self.add_events(Gdk.EventMask.ENTER_NOTIFY_MASK | Gdk.EventMask.LEAVE_NOTIFY_MASK)
+                    self.connect("enter-notify-event", self._on_pointer_enter)
+                    self.connect("leave-notify-event", self._on_pointer_leave)
+                    self._leave_signals_connected = True
+                if os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"):
+                    return
+                # Outside Hyprland the compositor placer cannot move the window.
+                display = Gdk.Display.get_default()
+                monitor = (display.get_primary_monitor() or display.get_monitor(0)) if display is not None else None
+                if monitor is not None:
+                    geom = monitor.get_geometry()
+                    w, h = self._width, self._height
+                    anchor = dg.normalize_panel_anchor(self.anchor)
+                    if "west" in anchor:
+                        x = geom.x
+                    elif "east" in anchor:
+                        x = geom.x + max(0, geom.width - w)
+                    else:
+                        x = geom.x + max(0, (geom.width - w) // 2)
+                    if "south" in anchor:
+                        y = geom.y + max(0, geom.height - h)
+                    elif "north" in anchor:
+                        y = geom.y
+                    else:
+                        y = geom.y + max(0, (geom.height - h) // 2)
+                    self.move(x, y)
+                return
             if LayerShell is not None and LayerShell.is_supported():
                 if not self._layer_shell_initialized:
                     LayerShell.init_for_window(self)
@@ -1517,6 +1615,12 @@ def create_launcher_window(
 
         def present_at(self, new_anchor="center"):
             """Show (or re-anchor) the launcher cleanly at new_anchor."""
+            rebuild = getattr(self, "_surface_rebuilder", None)
+            if rebuild is not None:
+                replacement = rebuild(self, new_anchor)
+                if replacement is not None and replacement is not self:
+                    replacement.present_at(new_anchor)
+                    return
             self._cancel_focus_out_timer()
             self._closing = False
             self._open = True
@@ -1543,11 +1647,26 @@ def create_launcher_window(
             if self._backdrop is not None:
                 self._backdrop.destroy()
                 self._backdrop = None
+            placer = getattr(self, "_placer", None)
+            floating_backdrop = placer is not None
+            hidden = bool(floating_backdrop and getattr(placer, "_hidden_for_placement", False))
             if dg is not None:
-                self._backdrop = dg._PanelBackdrop(self.dismiss)
-                self._backdrop.show()
+                if floating_backdrop:
+                    self._backdrop = dg._PanelBackdrop(
+                        self.dismiss, floating=True, placer=placer, owner=self,
+                    )
+                else:
+                    self._backdrop = dg._PanelBackdrop(self.dismiss)
+                if hidden:
+                    self._backdrop.show(hidden=True)
+                    placer.add_reveal_callback(self._backdrop.reveal)
+                else:
+                    self._backdrop.show()
 
             super().show_all()
+            if hidden:
+                placer._last_trigger = "show"
+                placer.schedule(initial=True)
             if LayerShell is None or not LayerShell.is_supported():
                 self._place()
             self.present()
@@ -1558,11 +1677,26 @@ def create_launcher_window(
         def show_all(self):
             self._closing = False
             self._open = True
+            placer = getattr(self, "_placer", None)
+            floating_backdrop = placer is not None
+            hidden = bool(floating_backdrop and getattr(placer, "_hidden_for_placement", False))
             if self._backdrop is None and dg is not None:
-                self._backdrop = dg._PanelBackdrop(self.dismiss)
+                if floating_backdrop:
+                    self._backdrop = dg._PanelBackdrop(
+                        self.dismiss, floating=True, placer=placer, owner=self,
+                    )
+                else:
+                    self._backdrop = dg._PanelBackdrop(self.dismiss)
             if self._backdrop is not None:
-                self._backdrop.show()
+                if hidden:
+                    self._backdrop.show(hidden=True)
+                    placer.add_reveal_callback(self._backdrop.reveal)
+                else:
+                    self._backdrop.show()
             super().show_all()
+            if hidden:
+                placer._last_trigger = "show"
+                placer.schedule(initial=True)
             self.entry.grab_focus()
             self.entry.set_position(-1)
 
@@ -1876,10 +2010,11 @@ def create_launcher_window(
         def _on_focus_out(self, *_):
             if self._closing or not self._open:
                 return False
-            # On Wayland the backdrop handles outside clicks; this covers X11 fallback.
-            if LayerShell is None or not LayerShell.is_supported():
-                self._cancel_focus_out_timer()
-                self._focus_out_source_id = GLib.timeout_add(120, self._close_if_unfocused)
+            # Floating panels close on focus-out (as well as backdrop click & pointer leave).
+            if self._placer is not None or LayerShell is None or not LayerShell.is_supported():
+                if time.monotonic() >= self._placement_guard_until:
+                    self._cancel_focus_out_timer()
+                    self._focus_out_source_id = GLib.timeout_add(120, self._close_if_unfocused)
             return False
 
         def _close_if_unfocused(self):
@@ -1895,7 +2030,13 @@ def create_launcher_window(
             return False
 
         def dismiss(self):
+            self._cancel_leave_close()
             self._cancel_focus_out_timer()
+            if getattr(self, "_panel_class", None) and dg is not None and hasattr(dg, "release_resident_bar_panel"):
+                dg.release_resident_bar_panel("launcher")
+            if self._placer is not None:
+                self._placer.stop()
+                self._placer = None
             if self._daemon_mode:
                 if not self._open and self._closing:
                     clear_pidfile()
@@ -1921,6 +2062,8 @@ def create_launcher_window(
         def _on_destroy(self, *_):
             self._closing = True
             self._open = False
+            if getattr(self, "_panel_class", None) and dg is not None and hasattr(dg, "release_resident_bar_panel"):
+                dg.release_resident_bar_panel("launcher")
             if self._backdrop is not None:
                 self._backdrop.destroy()
                 self._backdrop = None
@@ -1979,6 +2122,13 @@ def send_daemon_command(command, sock_path=None, timeout=1.0):
                 break
             chunks.append(data)
     return b"".join(chunks).decode("utf-8", "replace").strip()
+
+
+def dg_token_stale(token):
+    dg = _import_demiarch_gtk()
+    if dg is None or not hasattr(dg, "panel_close_token_is_stale"):
+        return False
+    return dg.panel_close_token_is_stale(token)
 
 
 class LauncherDaemon:
@@ -2059,7 +2209,49 @@ class LauncherDaemon:
             self.window.set_apps(apps)
         return True
 
+    def _rebuild_window_for_anchor(self, window, anchor):
+        """Replace the resident window when its surface type cannot serve anchor.
+
+        The daemon pre-warms its window centred, which makes it a gtk-layer-shell
+        surface (namespace demiarch-app-launcher). A layer surface cannot become a
+        floating Hyprland window later, so an anchored open (e.g. --anchor southwest)
+        on it stayed a centred layer surface. Likewise a window realized as a floating
+        panel cannot become a layer surface for a centred open. In both cases build a
+        fresh window for the requested anchor before it is realized.
+        """
+        layer_shell = _import_layer_shell()
+        if window is None or layer_shell is None or not layer_shell.is_supported():
+            return window
+        layer = bool(getattr(window, "_layer_shell_initialized", False))
+        if anchor != "center":
+            needs_new = layer
+        else:
+            needs_new = (not layer) and bool(window.get_realized()) and (
+                getattr(window, "_placer", None) is not None
+                or getattr(window, "_panel_class", None) is not None)
+        if not needs_new:
+            return window
+        apps = list(window.all_apps)
+        palette = dict(window.palette)
+        if window.is_open:
+            window.dismiss()
+        window._surface_rebuilder = None
+        window.destroy()
+        fresh = create_launcher_window(
+            anchor=anchor,
+            apps=apps,
+            palette=palette,
+            daemon_mode=True,
+            icon_cache=self._icon_cache,
+        )
+        fresh._surface_rebuilder = self._rebuild_window_for_anchor
+        self.window = fresh
+        return fresh
+
     def _open_launcher(self, anchor):
+        dg = _import_demiarch_gtk()
+        if dg is not None and hasattr(dg, "panel_timing_log"):
+            dg.panel_timing_log("launcher", "daemon_receive", anchor=anchor)
         dismiss_other_menus()
         self.reload_colors(force=False)
         self.reload_apps(force=False)
@@ -2092,6 +2284,12 @@ class LauncherDaemon:
             }
             return json.dumps(payload)
         if action == "dismiss" or action == "close":
+            # "dismiss center" (launcher.sh dismiss) carries an anchor, not a token.
+            token = parts[1] if len(parts) >= 2 and parts[1] not in VALID_ANCHORS else None
+            token = token or os.environ.get("DEMIARCH_PANEL_TOKEN")
+            if token and dg_token_stale(token):
+                # Close meant for an earlier open generation: keep the current drawer.
+                return "stale"
             if self.window is not None and self.window.is_open:
                 self.window.dismiss()
             return "closed"
@@ -2251,6 +2449,7 @@ class LauncherDaemon:
                 daemon_mode=True,
                 icon_cache=self._icon_cache,
             )
+            self.window._surface_rebuilder = self._rebuild_window_for_anchor
 
             theme = Gtk.IconTheme.get_default()
             if theme is not None:
@@ -2324,8 +2523,13 @@ def parse_cli_argv(argv):
 def main(argv=None):
     opts = parse_cli_argv(sys.argv[1:] if argv is None else argv)
     if opts["send_cmd"]:
+        send_cmd = opts["send_cmd"]
+        panel_token = os.environ.get("DEMIARCH_PANEL_TOKEN")
+        if panel_token and send_cmd in ("dismiss", "close"):
+            # Forward the proxy's generation to the daemon; the daemon has its own environment.
+            send_cmd = f"{send_cmd} {panel_token}"
         try:
-            print(send_daemon_command(opts["send_cmd"]))
+            print(send_daemon_command(send_cmd))
             return 0
         except OSError as err:
             print(f"app-launcher.py: daemon not reachable ({err})", file=sys.stderr)

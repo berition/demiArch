@@ -12,6 +12,10 @@ if [[ -n ${WAYLAND_DISPLAY:-}${DISPLAY:-} && -z ${DEMIARCH_UPDATER_TERMINAL:-} ]
   if [[ -n ${DEMIARCH_UPDATER_BIN:-} ]]; then
     exec "$DEMIARCH_UPDATER_BIN" "$@"
   elif [[ -f $updater_py ]] && command -v python3 >/dev/null 2>&1; then
+    # shellcheck source-path=SCRIPTDIR
+    # shellcheck source=bar-panel.sh
+    source "$here/bar-panel.sh"
+    bar_panel_prepare updater "$@"
     exec python3 "$updater_py" "$@"
   fi
 fi

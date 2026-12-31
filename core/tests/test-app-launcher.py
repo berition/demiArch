@@ -853,7 +853,7 @@ class TestBarOutwardsAndPointerHover(unittest.TestCase):
     def test_card_background_matches_demiarch_menu(self):
         pal = mod.load_palette()
         css = mod.build_launcher_css(pal)
-        self.assertIn(f"background-color: {pal['surface']};", css)
+        self.assertIn(f"background-color: alpha({pal['surface']}, 0.88);", css)
         self.assertIn(f"background-color: {pal['container']};", css)
         self.assertIn(f"background-color: alpha({pal['primary']}, 0.22);", css)
         self.assertIn("background-image: none;", css)
@@ -1068,8 +1068,14 @@ for anchor in ANCHORS:
     win = m.create_launcher_window(anchor=anchor, apps=APPS)
     win.show_all()
     pump()
-    assert fake.of(win, 'set_layer') == [('overlay',)], (anchor, fake.of(win, 'set_layer'))
-    assert fake.of(win, 'set_exclusive_zone') == [(-1,)], (anchor, fake.of(win, 'set_exclusive_zone'))
+    if anchor == 'center':
+        assert fake.of(win, 'set_layer') == [('overlay',)], (anchor, fake.of(win, 'set_layer'))
+        assert fake.of(win, 'set_exclusive_zone') == [(-1,)], (anchor, fake.of(win, 'set_exclusive_zone'))
+    else:
+        assert fake.of(win, 'set_layer') == [], (anchor, fake.of(win, 'set_layer'))
+        assert win._placer is not None, anchor
+        assert win._placer.window is win and win._placer.anchor == anchor, anchor
+        assert win._panel_class == 'org.demiarch.panel.' + anchor, (anchor, win._panel_class)
     margins = fake.of(win, 'set_margin')
     assert all(v == 0 for _edge, v in margins), (anchor, margins)
     win.dismiss()
@@ -1110,6 +1116,143 @@ print('X11_FLUSH_OK')
         backdrop = backdrop[: backdrop.index("\nclass ", 1)]
         self.assertIn("LayerShell.set_layer(window, LayerShell.Layer.TOP)", backdrop)
         self.assertIn("LayerShell.set_exclusive_zone(window, -1)", backdrop)
+
+class TestDaemonAnchoredSurfaceSwap(unittest.TestCase):
+    """A daemon pre-warmed centred (layer surface) must open --anchor southwest as a floating panel."""
+
+    @unittest.skipUnless(shutil.which("xvfb-run"), "xvfb-run not installed")
+    def test_daemon_started_without_anchor_opens_southwest_as_floating_panel(self):
+        script = r"""
+import importlib.util, json, os, subprocess, sys, tempfile, time
+path = sys.argv[1]
+base = tempfile.mkdtemp(prefix="launcher-swap-")
+rt = os.path.join(base, "rt"); os.makedirs(rt, mode=0o700)
+os.environ["XDG_RUNTIME_DIR"] = rt
+os.environ["XDG_CONFIG_HOME"] = os.path.join(base, "cfg")
+os.environ["XDG_CACHE_HOME"] = os.path.join(base, "cache")
+os.environ.pop("HYPRLAND_INSTANCE_SIGNATURE", None)
+os.environ.pop("DEMIARCH_NO_GTK", None)
+spec = importlib.util.spec_from_file_location("app_launcher_swap", path)
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+import gi
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gtk, GLib, Gdk
+
+def pump(ms=300):
+    end = time.monotonic() + ms / 1000.0
+    while time.monotonic() < end:
+        while Gtk.events_pending():
+            Gtk.main_iteration_do(False)
+        time.sleep(0.01)
+
+import re
+def classes():
+    out = subprocess.run(["xwininfo", "-root", "-tree"], capture_output=True, text=True).stdout
+    ids = re.findall(r"(0x[0-9a-f]+)", out)
+    res = []
+    for wid in ids:
+        c = subprocess.run(["xprop", "-id", wid, "WM_CLASS"], capture_output=True, text=True).stdout
+        if "WM_CLASS" in c and "=" in c:
+            res.append(c.strip())
+    return res
+
+proc = subprocess.Popen([sys.executable, path, "--daemon"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+try:
+    deadline = time.monotonic() + 8
+    while time.monotonic() < deadline:
+        try:
+            if m.send_daemon_command("ping", timeout=0.2) == "pong":
+                break
+        except OSError:
+            time.sleep(0.05)
+    assert m.send_daemon_command("status") == "closed"
+    # Same entry point as the bar's Apps button: launcher.sh --anchor southwest.
+    launcher_sh = os.path.join(os.path.dirname(os.path.realpath(path)), "launcher.sh")
+    subprocess.run([launcher_sh, "--anchor", "southwest"], capture_output=True, text=True, timeout=10)
+    time.sleep(0.6)
+    info = json.loads(m.send_daemon_command("info"))
+    assert info["open"] and info["anchor"] == "southwest", info
+    # Under Xvfb there is no gtk-layer-shell, so the X11 WM_CLASS stays the program class
+    # "org.demiarch.launcher" (set at startup, before the window was realized). On Hyprland
+    # the floating rule matches org.demiarch.panel.<anchor>, which the daemon sets on the
+    # fresh window it builds for an anchored open (checked by the layer-shell case below).
+    tree = subprocess.run(["xwininfo", "-root", "-tree"], capture_output=True, text=True).stdout
+    placed = []
+    for line in tree.splitlines():
+        mm = re.search(r"(\d+)x(\d+)\+(-?\d+)\+(-?\d+)\s+\+(-?\d+)\+(-?\d+)", line)
+        if mm and mm.group(1) == "480" and mm.group(2) == "520":
+            placed.append((int(mm.group(5)), int(mm.group(6))))
+    screen = Gdk.Screen.get_default()
+    sh = screen.get_height()
+    assert placed, tree
+    assert any(x <= 16 and abs((y + 520) - (sh - 44 - 8)) <= 16 or (x <= 16 and y + 520 >= sh - 80) for x, y in placed), (placed, sh, tree)
+    assert m.send_daemon_command("ping") == "pong"
+    assert m.send_daemon_command("dismiss") == "closed"
+    assert m.send_daemon_command("open center") == "opened"
+    assert json.loads(m.send_daemon_command("info"))["anchor"] == "center"
+    assert m.send_daemon_command("ping") == "pong"
+    assert proc.poll() is None, "daemon exited"
+finally:
+    proc.terminate()
+    try:
+        proc.wait(timeout=3)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+
+# Layer-shell path (Hyprland): a centred window realized as a layer surface is replaced
+# by a fresh floating window for an anchored open, and the daemon loop keeps running.
+class FakeLayer:
+    Layer = type("L", (), {"OVERLAY": 1})
+    KeyboardMode = type("K", (), {"EXCLUSIVE": 1})
+    Edge = type("E", (), {"TOP": 0, "BOTTOM": 1, "LEFT": 2, "RIGHT": 3})
+    calls = []
+    @staticmethod
+    def is_supported():
+        return True
+    @staticmethod
+    def init_for_window(w):
+        FakeLayer.calls.append("init")
+    def __getattr__(self, name):
+        return lambda *a, **k: None
+real_import = m._import_layer_shell
+fake = FakeLayer()
+m._import_layer_shell = lambda: fake
+d = m.LauncherDaemon.__new__(m.LauncherDaemon)
+d._icon_cache = {}
+w = m.create_launcher_window(anchor="center", apps=[], daemon_mode=True)
+w._layer_shell_initialized = True
+w._surface_rebuilder = d._rebuild_window_for_anchor
+d.window = w
+state = {}
+def step():
+    w.present_at("southwest")
+    state["swapped"] = d.window is not w
+    state["layer"] = bool(getattr(d.window, "_layer_shell_initialized", False))
+    state["class"] = getattr(d.window, "_panel_class", None)
+    state["anchor"] = d.window.anchor
+    state["open"] = d.window.is_open
+    d.window.present_at("center")
+    state["back_to_center_swapped"] = d.window is not w and d.window.anchor == "center"
+    state["level"] = Gtk.main_level()
+    Gtk.main_quit()
+    return False
+GLib.idle_add(step)
+Gtk.main()
+m._import_layer_shell = real_import
+assert state["swapped"], state
+assert not state["layer"], state
+assert state["class"] == "org.demiarch.panel.southwest", state
+assert state["anchor"] == "southwest" and state["open"], state
+assert state["level"] > 0, state
+print("SWAP_OK", state, flush=True)
+"""
+        res = subprocess.run(
+            ["xvfb-run", "-a", sys.executable, "-c", script, APP_LAUNCHER_PATH],
+            capture_output=True, text=True, timeout=90,
+        )
+        self.assertEqual(res.returncode, 0, f"stdout={res.stdout}\nstderr={res.stderr}")
+        self.assertIn("SWAP_OK", res.stdout)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

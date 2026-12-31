@@ -485,13 +485,11 @@ class UpdaterAnchorTests(unittest.TestCase):
             rules_src = fh.read()
         self.assertIn('namespace = "^demiarch-bar-panel-backdrop$"', rules_src)
         self.assertIn('dim_around = true, blur = true', rules_src)
-        self.assertIn(
-            'hl.layer_rule({ name = "updater-blur", match = { namespace = "^demiarch-updater$" }, blur = true, ignore_alpha = 0.3 })',
-            rules_src,
-        )
+        self.assertIn('name = "bar-corner-panel"', rules_src)
+        self.assertIn('name = "bar-panel-layer-blur"', rules_src)
 
-        # CSS card styling matches demiarch_menu.py and app-launcher.py 1:1
-        self.assertIn("background-color: {surface};", UPD.UPDATER_CSS)
+        # CSS card styling matches demiarch_menu.py and app-launcher.py (translucent for blur)
+        self.assertIn("background-color: alpha({surface}, 0.88);", UPD.UPDATER_CSS)
         self.assertIn("border-color: alpha({primary}, 0.55);", UPD.UPDATER_CSS)
         self.assertIn("border-width: 2px;", UPD.UPDATER_CSS)
         self.assertIn("border-radius: 10px;", UPD.UPDATER_CSS)
@@ -561,11 +559,15 @@ class UpdaterAnchorTests(unittest.TestCase):
         rules_lua = os.path.join(HYPR_DIR, "rules.lua")
         with open(rules_lua, encoding="utf-8") as fh:
             rules_src = fh.read()
-        self.assertIn('namespace = "^demiarch-updater$"', rules_src)
+        self.assertIn('namespace = "^demiarch-(tray-menu|menu|app-launcher|updater)$"', rules_src)
+        self.assertIn('name = "bar-corner-panel"', rules_src)
 
         with open(UPDATER_PY, encoding="utf-8") as fh:
             upd_src = fh.read()
-        self.assertIn("KeyboardMode.ON_DEMAND", upd_src)
+        # A normal floating window does not grab the keyboard exclusively, so the
+        # separate --askpass password dialog can still take focus.
+        self.assertIn("dg.FloatingPopupPlacer(", upd_src)
+        self.assertNotIn("KeyboardMode.EXCLUSIVE", upd_src)
 
 
 class HeadlessXvfbGtkTests(unittest.TestCase):
