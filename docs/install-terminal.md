@@ -125,6 +125,8 @@ the stick.
 The desktop choices are described in the
 [README](../README.md#desktop-choices).
 
+To keep your existing partitions and install demiArch next to another system (dual boot), select **Advanced (manual partitions, dual boot)** on the USB stick's welcome page instead of **Install demiArch**, which remains the default guided install.
+
 To install staging or an older release instead of the latest stable
 release, pick **Advanced: choose a version** on the welcome page. It offers
 **Stable (main)**, **Staging**, recent release tags, and a typed tag. From a

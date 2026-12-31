@@ -198,13 +198,13 @@ bad_bundle() {
 }
 chosen_menu() {
   reset
-  # Welcome: Advanced. Versions: Stable, Staging, v0.1.6, v0.1.5.
-  run '2\n4\n'
+  # Welcome: 3 = Advanced: choose a version. Versions: Stable, Staging, v0.1.6, v0.1.5.
+  run '3\n4\n'
   (( status == 0 )) && [[ $(cat "$work/ran") == 'bundled:v0.1.4:--version v0.1.5' ]] \
     && ! grep -q '/releases/latest' "$work/requests"
 }
 chosen_typed() {
-  reset; run '2\n5\nv0.1.3\n'
+  reset; run '3\n5\nv0.1.3\n'
   (( status == 0 )) && [[ $(cat "$work/ran") == 'bundled:v0.1.4:--version v0.1.3' ]] \
     && ! grep -q '/releases/latest' "$work/requests"
 }
