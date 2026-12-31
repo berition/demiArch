@@ -1835,8 +1835,35 @@ def cmd_daemon():
         win = current["win"]
         if win is None:
             return False
-        current["reason"] = reason
-        win.cancel()
+        conn = current["conn"]
+        spec = current["spec"]
+        current["win"] = None
+        current["conn"] = None
+        current["spec"] = None
+        current["reason"] = None
+        _clear_active_if_ours()
+        # Synchronously reply, release the resident bar-panel proxy, and destroy the
+        # old window before a replacement menu opens. Gtk.Window.close() is async, so
+        # overwriting current["conn"] before destroy closed the old client with EOF
+        # (triggering its one-shot fallback and a duplicate window) and left the old
+        # proxy in the pidfile for close_other_bar_panel() to SIGTERM (~750ms deadlock).
+        win.selected_item = None
+        win.cancelled = True
+        win._finished = True
+        if (
+            getattr(win, "_panel_class", None)
+            and dg is not None
+            and hasattr(dg, "release_resident_bar_panel")
+        ):
+            token = getattr(win, "_shared_panel_token", None)
+            if token is not None:
+                dg.release_resident_bar_panel(token=token)
+            else:
+                dg.release_resident_bar_panel()
+        if spec is not None:
+            record_last(spec["menu_id"], spec["title"], spec["anchor"], reason)
+        _reply_and_close(conn, {"outcome": reason})
+        win.destroy()
         return True
 
     def _on_window_finish(win):
@@ -1917,6 +1944,8 @@ def cmd_daemon():
         if cmd == "run":
             spec = req.get("spec") or {}
             items = spec.get("items") or []
+            if dg is not None and hasattr(dg, "panel_timing_log"):
+                dg.panel_timing_log(spec.get("menu_id") or "menu", "daemon_receive", anchor=spec.get("anchor"))
             if not items:
                 _reply_and_close(conn, {"outcome": "error", "error": "no menu items provided"})
                 return

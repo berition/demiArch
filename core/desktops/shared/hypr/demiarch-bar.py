@@ -3274,6 +3274,19 @@ def _spawn_bar_panel(button, cmd):
 
 
 def _spawn_detached(cmd):
+    if os.environ.get("DEMIARCH_PANEL_TIMING") == "1":
+        try:
+            rt = os.environ.get("XDG_RUNTIME_DIR") or f"/tmp/demiarch-runtime-{os.getuid()}"
+            now = time.time()
+            lt = time.localtime(now)
+            ms = int((now - int(now)) * 1000)
+            ts = f"{time.strftime('%Y-%m-%d %H:%M:%S', lt)}.{ms:03d}"
+            mono_ms = round(time.monotonic() * 1000.0, 2)
+            label = os.path.basename(cmd[0]) if cmd else "unknown"
+            with open(os.path.join(rt, "demiarch-popup.log"), "a", encoding="utf-8") as fh:
+                fh.write(f"{ts} pid={os.getpid()} [timing] panel={label!r} stage='click' t_mono_ms={mono_ms:.2f} cmd={cmd!r}\n")
+        except OSError:
+            pass
     try:
         subprocess.Popen(
             cmd,

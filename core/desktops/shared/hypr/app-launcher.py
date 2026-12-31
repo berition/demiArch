@@ -1513,11 +1513,26 @@ def create_launcher_window(
             if self._backdrop is not None:
                 self._backdrop.destroy()
                 self._backdrop = None
+            placer = getattr(self, "_placer", None)
+            floating_backdrop = placer is not None
+            hidden = bool(floating_backdrop and getattr(placer, "_hidden_for_placement", False))
             if dg is not None:
-                self._backdrop = dg._PanelBackdrop(self.dismiss)
-                self._backdrop.show()
+                if floating_backdrop:
+                    self._backdrop = dg._PanelBackdrop(
+                        self.dismiss, floating=True, placer=placer, owner=self,
+                    )
+                else:
+                    self._backdrop = dg._PanelBackdrop(self.dismiss)
+                if hidden:
+                    self._backdrop.show(hidden=True)
+                    placer.add_reveal_callback(self._backdrop.reveal)
+                else:
+                    self._backdrop.show()
 
             super().show_all()
+            if hidden:
+                placer._last_trigger = "show"
+                placer.schedule(initial=True)
             if LayerShell is None or not LayerShell.is_supported():
                 self._place()
             self.present()
@@ -1528,11 +1543,26 @@ def create_launcher_window(
         def show_all(self):
             self._closing = False
             self._open = True
+            placer = getattr(self, "_placer", None)
+            floating_backdrop = placer is not None
+            hidden = bool(floating_backdrop and getattr(placer, "_hidden_for_placement", False))
             if self._backdrop is None and dg is not None:
-                self._backdrop = dg._PanelBackdrop(self.dismiss)
+                if floating_backdrop:
+                    self._backdrop = dg._PanelBackdrop(
+                        self.dismiss, floating=True, placer=placer, owner=self,
+                    )
+                else:
+                    self._backdrop = dg._PanelBackdrop(self.dismiss)
             if self._backdrop is not None:
-                self._backdrop.show()
+                if hidden:
+                    self._backdrop.show(hidden=True)
+                    placer.add_reveal_callback(self._backdrop.reveal)
+                else:
+                    self._backdrop.show()
             super().show_all()
+            if hidden:
+                placer._last_trigger = "show"
+                placer.schedule(initial=True)
             self.entry.grab_focus()
             self.entry.set_position(-1)
 
@@ -2081,6 +2111,9 @@ class LauncherDaemon:
         return fresh
 
     def _open_launcher(self, anchor):
+        dg = _import_demiarch_gtk()
+        if dg is not None and hasattr(dg, "panel_timing_log"):
+            dg.panel_timing_log("launcher", "daemon_receive", anchor=anchor)
         dismiss_other_menus()
         self.reload_colors(force=False)
         self.reload_apps(force=False)
