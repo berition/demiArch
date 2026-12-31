@@ -302,150 +302,37 @@ hl.window_rule({
   center = true,
   tag = "+no-place",
 })
--- Bar corner popups (Sound, Bluetooth, Network) are normal floating windows (#536).
--- Their class is org.demiarch.panel.<anchor>. Each opens 8px inside its corner (or centred
--- on its edge), pinned on every workspace, at its own size: the floating desktop's
--- "floating-size" rule would otherwise stretch it. Tagged "no-place" so windowpos.py does
--- not move it. Afterwards it is an ordinary window and can be dragged. No move rule:
--- FloatingPopupPlacer places the popup 8px + border inside the work area, clear of the
--- bars. A static move would put it 8px from the monitor edge, flush with the bottom bar
--- after new_float_force_onscreen, and the first-map spot is what it was seen snapping
--- back to. Without the placer it opens where Hyprland puts a new floating window.
+-- Bar, tray and corner popups (Sound, Bluetooth, Network, Calendar, Updater, Launcher,
+-- bar menus, and future bottom-center panels like the local assistant) are floating
+-- Hyprland windows (#536). Their class is org.demiarch.panel.<anchor> (matched by one
+-- shared rule). Each opens 8px inside its corner or edge, pinned on every workspace, at
+-- its own size, with Hyprland background blur enabled (no no_blur). Tagged "no-place" so
+-- windowpos.py leaves it alone. No static move rule: FloatingPopupPlacer +
+-- prepare_corner_placement place every panel in logical coordinates on the pointer's
+-- monitor across all fractional scales (1.0, 1.25, 1.5, 2.0).
 hl.window_rule({
-  name = "bar-corner-panel-southeast",
-  match = { class = "^org[.]demiarch[.]panel([.]southeast)?$" },
+  name = "bar-corner-panel",
+  match = { class = "^org[.]demiarch[.]panel([.][a-z0-9_-]+)?$" },
   float = true,
   pin = true,
   size = { "window_w", "window_h" },
   persistent_size = false,
   border_size = 0,
   no_shadow = true,
-  no_blur = true,
   no_anim = true,
   no_wobble = true,
   tag = "+no-place",
 })
 
+-- Newly mapped bar panels stay tagged "demiarch-popup-hidden" until FloatingPopupPlacer
+-- confirms their logical position, so Hyprland does not blur an invisible box before reveal.
 hl.window_rule({
-  name = "bar-corner-panel-southwest",
-  match = { class = "^org[.]demiarch[.]panel[.]southwest$" },
-  float = true,
-  pin = true,
-  size = { "window_w", "window_h" },
-  persistent_size = false,
-  border_size = 0,
+  name = "bar-popup-hidden",
+  match = { tag = "demiarch-popup-hidden" },
+  opacity = "0 override 0 override",
+  no_focus = true,
   no_shadow = true,
   no_blur = true,
-  no_anim = true,
-  no_wobble = true,
-  tag = "+no-place",
-})
-
-hl.window_rule({
-  name = "bar-corner-panel-northeast",
-  match = { class = "^org[.]demiarch[.]panel[.]northeast$" },
-  float = true,
-  pin = true,
-  size = { "window_w", "window_h" },
-  persistent_size = false,
-  border_size = 0,
-  no_shadow = true,
-  no_blur = true,
-  no_anim = true,
-  no_wobble = true,
-  tag = "+no-place",
-})
-
-hl.window_rule({
-  name = "bar-corner-panel-northwest",
-  match = { class = "^org[.]demiarch[.]panel[.]northwest$" },
-  float = true,
-  pin = true,
-  size = { "window_w", "window_h" },
-  persistent_size = false,
-  border_size = 0,
-  no_shadow = true,
-  no_blur = true,
-  no_anim = true,
-  no_wobble = true,
-  tag = "+no-place",
-})
-
-hl.window_rule({
-  name = "bar-corner-panel-south",
-  match = { class = "^org[.]demiarch[.]panel[.]south$" },
-  float = true,
-  pin = true,
-  size = { "window_w", "window_h" },
-  persistent_size = false,
-  border_size = 0,
-  no_shadow = true,
-  no_blur = true,
-  no_anim = true,
-  no_wobble = true,
-  tag = "+no-place",
-})
-
-hl.window_rule({
-  name = "bar-corner-panel-north",
-  match = { class = "^org[.]demiarch[.]panel[.]north$" },
-  float = true,
-  pin = true,
-  size = { "window_w", "window_h" },
-  persistent_size = false,
-  border_size = 0,
-  no_shadow = true,
-  no_blur = true,
-  no_anim = true,
-  no_wobble = true,
-  tag = "+no-place",
-})
-
-hl.window_rule({
-  name = "bar-corner-panel-east",
-  match = { class = "^org[.]demiarch[.]panel[.]east$" },
-  float = true,
-  pin = true,
-  size = { "window_w", "window_h" },
-  persistent_size = false,
-  border_size = 0,
-  no_shadow = true,
-  no_blur = true,
-  no_anim = true,
-  no_wobble = true,
-  tag = "+no-place",
-})
-
-hl.window_rule({
-  name = "bar-corner-panel-west",
-  match = { class = "^org[.]demiarch[.]panel[.]west$" },
-  float = true,
-  pin = true,
-  size = { "window_w", "window_h" },
-  persistent_size = false,
-  border_size = 0,
-  no_shadow = true,
-  no_blur = true,
-  no_anim = true,
-  no_wobble = true,
-  tag = "+no-place",
-})
-
--- The calendar popup opens under the clock, centred at the top below the 44px bar (#536).
-hl.window_rule({
-  name = "bar-calendar-popup",
-  match = { class = "^org[.]demiarch[.]panel[.]calendar$" },
-  float = true,
-  pin = true,
-  size = { "window_w", "window_h" },
-  persistent_size = false,
-  move = { "monitor_w/2-window_w/2", "48" },
-  border_size = 0,
-  no_shadow = true,
-  no_blur = true,
-  no_anim = true,
-  no_wobble = true,
-  tag = "+no-place",
 })
 
 
@@ -486,7 +373,8 @@ hl.layer_rule({
   match = { namespace = "^demiarch-tray-menu-backdrop$" },
   animation = "fade",
 })
-hl.layer_rule({ name = "menu-blur", match = { namespace = "^demiarch-menu$" }, blur = true, ignore_alpha = 0.3 })
+-- Shared blur rule for in-process tray menus and any layer-shell panel fallback.
+hl.layer_rule({ name = "bar-panel-layer-blur", match = { namespace = "^demiarch-(tray-menu|menu|app-launcher|updater)$" }, blur = true, ignore_alpha = 0.3 })
 -- Desktop right-click menu (#502): blur behind the menu only. The backdrop is fully
 -- transparent and gets no rule.
 --
@@ -504,8 +392,6 @@ hl.layer_rule({
   order = 1,
 })
 hl.layer_rule({ name = "desktop-menu-blur", match = { namespace = "^demiarch-desktop-menu$" }, blur = true, ignore_alpha = 0.3 })
-hl.layer_rule({ name = "app-launcher-blur", match = { namespace = "^demiarch-app-launcher$" }, blur = true, ignore_alpha = 0.3 })
-hl.layer_rule({ name = "updater-blur", match = { namespace = "^demiarch-updater$" }, blur = true, ignore_alpha = 0.3 })
 -- The bar opens and closes with a fade (layersIn/layersOut in visuals.lua). Naming the style on
 -- the bar's own rule keeps it a fade if the shared layer style ever changes, so a restart
 -- ("bar.sh restart", which demiarch update runs) fades the old bars out and the new ones in (#273).
