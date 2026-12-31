@@ -604,15 +604,26 @@ class ToolWindowTests(ToolBase):
     def click(self, index, which):
         self.c.cards[index][2][which].clicked()
 
-    def test_window_discloses_reads_in_the_reply(self):
+    def test_window_discloses_reads_in_details(self):
         self.ollama.emit(call("read_status", kind="sound"))
         self.ollama.responses.append({"content": "Sound looks fine."})
         self.send("volume")
         self.pump(lambda: self.c.op is None)
         text = self.texts()
         self.assertIn("Assistant: Sound looks fine.", text)
-        self.assertIn("Read: documentation (docs/example.md), sound status.", text)
-        self.assertIn("sound status", self.c.history[-1]["content"])
+        self.assertIn("Read: documentation (no matching sources), sound status.", text)
+        self.assertNotIn("Read:", self.c.history[-1]["content"])
+        expanders = []
+
+        def walk(widget):
+            if isinstance(widget, self.Gtk.Expander):
+                expanders.append(widget)
+            if isinstance(widget, self.Gtk.Container):
+                for child in widget.get_children():
+                    walk(child)
+        walk(self.c.messages)
+        self.assertEqual(len(expanders), 1)
+        self.assertFalse(expanders[0].get_expanded())
 
     def test_window_confirm_and_undo(self):
         self.ask(call("propose_setting", key="decoration:rounding", value="8"))
