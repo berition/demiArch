@@ -449,10 +449,14 @@ class SettingsShell:
             script = os.path.join(HERE, "minimize.sh")
             if os.path.isfile(script):
                 try:
+                    # Skip the shared magic-lamp restore animation so reopening
+                    # Settings snaps the minimized window back instead of waiting.
+                    env = os.environ.copy()
+                    env["DEMIARCH_MAGIC_LAMP"] = "0"
                     subprocess.run(
                         ["bash", script, "restore", address],
                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                        stderr=subprocess.DEVNULL, timeout=8,
+                        stderr=subprocess.DEVNULL, timeout=8, env=env,
                     )
                     return
                 except (OSError, subprocess.SubprocessError):

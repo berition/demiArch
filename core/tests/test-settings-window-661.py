@@ -18,6 +18,7 @@ import sys
 import tempfile
 import time
 import unittest
+from pathlib import Path
 
 REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 HYPR = os.path.join(REPO, "desktops", "shared", "hypr")
@@ -2223,6 +2224,111 @@ class Part7SwitchoverTests(unittest.TestCase):
                 self.assertTrue(calls, script)
                 self.assertEqual(calls[-1]["args"],
                                  [os.path.join(self.hypr, module), "--anchor", "southeast"])
+
+
+MOCK_HYPRCTL = r'''#!/usr/bin/env bash
+set -u
+if [[ ${1:-} == -j ]]; then shift; fi
+case ${1:-} in
+  clients) cat "$MOCK/clients.json" ;;
+  monitors) echo '[{"id":0,"name":"DP-1","activeWorkspace":{"name":"3","id":3}}]' ;;
+  activeworkspace) echo '{"name":"3","id":3}' ;;
+  activewindow) echo '{}' ;;
+  cursorpos) echo '{"x":40,"y":50}' ;;
+  getoption) echo "no such option" ;;
+  dispatch)
+    shift; d=$*
+    echo "$d" >> "$MOCK/log"
+    python3 - "$MOCK" "$d" <<'PY'
+import json, re, sys
+m, d = sys.argv[1], sys.argv[2]
+path = m + "/clients.json"
+cl = json.load(open(path))
+t = re.search(r'window\.tag\(\{ window = "address:(0x[0-9a-fA-F]+)", tag = "([-+])([^"]+)"', d)
+if t:
+    for c in cl:
+        if c["address"] == t.group(1):
+            tags = c.setdefault("tags", [])
+            if t.group(2) == "+":
+                if t.group(3) not in tags: tags.append(t.group(3))
+            elif t.group(3) in tags:
+                tags.remove(t.group(3))
+json.dump(cl, open(path, "w"))
+PY
+    ;;
+esac
+'''
+
+class MinimizedRestoreTests(unittest.TestCase):
+    def test_reopening_minimized_settings_skips_the_restore_animation(self):
+        with open(WINDOW, encoding="utf-8") as fh:
+            source = fh.read()
+        start = source.index("def focus_in_hyprland")
+        end = source.index("def record_page", start)
+        body = source[start:end]
+        self.assertIn('env["DEMIARCH_MAGIC_LAMP"] = "0"', body)
+        self.assertNotIn("sleep", body)
+
+        window = load("settings_window_restore_706", "settings-window.py")
+        with tempfile.TemporaryDirectory(prefix="settings-restore-") as tmp:
+            root = Path(tmp)
+            bindir = root / "bin"
+            home = root / "home"
+            runtime = root / "run"
+            state = root / "state"
+            mock = root / "mock"
+            for path in (bindir, home / ".config/hypr", runtime, state, mock):
+                path.mkdir(parents=True)
+            clients = mock / "clients.json"
+            lamp_log = mock / "lamp.log"
+            clients.write_text(json.dumps([{
+                "address": "0xa",
+                "pid": os.getpid(),
+                "title": "Settings",
+                "workspace": {"id": 3, "name": "3"},
+                "tags": ["demiarch-minimized"],
+                "focusHistoryID": 1,
+                "at": [100, 100],
+                "size": [800, 600],
+                "floating": True,
+            }]))
+            hyprctl = bindir / "hyprctl"
+            hyprctl.write_text(MOCK_HYPRCTL)
+            hyprctl.chmod(0o755)
+            lamp = bindir / "slow-lamp"
+            lamp.write_text('#!/usr/bin/env bash\necho stub >> "$MOCK/lamp.log"\nsleep 4\n')
+            lamp.chmod(0o755)
+
+            class Win:
+                def get_title(self):
+                    return "Settings"
+
+            shell = window.SettingsShell.__new__(window.SettingsShell)
+            shell.win = Win()
+            env = {
+                "PATH": str(bindir) + os.pathsep + os.environ.get("PATH", ""),
+                "HOME": str(home),
+                "XDG_CONFIG_HOME": str(home / ".config"),
+                "XDG_STATE_HOME": str(state),
+                "XDG_RUNTIME_DIR": str(runtime),
+                "MOCK": str(mock),
+                "WAYLAND_DISPLAY": "wayland-test",
+                "DEMIARCH_MAGIC_LAMP": "1",
+                "DEMIARCH_MAGIC_LAMP_BIN": str(lamp),
+            }
+            old = os.environ.copy()
+            os.environ.update(env)
+            try:
+                started = time.monotonic()
+                shell.focus_in_hyprland()
+                elapsed = time.monotonic() - started
+            finally:
+                os.environ.clear()
+                os.environ.update(old)
+            tags = json.loads(clients.read_text())[0].get("tags") or []
+            self.assertLess(elapsed, 1.0, "minimized Settings restore took %.3fs" % elapsed)
+            self.assertNotIn("demiarch-minimized", tags)
+            self.assertFalse(lamp_log.exists() and lamp_log.read_text().strip())
 
 
 if __name__ == "__main__":
