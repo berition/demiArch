@@ -321,6 +321,10 @@ if [[ $DEMIARCH_PROFILE != none ]]; then
 fi
 
 # ────────────────────────────────────────────────────────────────────────────────────── done ──
+if [[ ${ADVANCED_INSTALL:-0} == 1 ]] && declare -F ax_mark_completed >/dev/null; then
+  ax_mark_completed
+fi
+
 log "Unmounting"
 umount -R /mnt
 

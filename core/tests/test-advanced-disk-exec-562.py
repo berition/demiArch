@@ -197,6 +197,14 @@ def mock_main():
                     return "%s@%d" % (disk["path"], child["start"] * 512)
         return None
 
+    # Formatting removes the completion marker from the partition being formatted.
+    if name in ("mkfs.fat", "mkfs.btrfs", "mkswap"):
+        for device in planner.walk(cfg["lsblk"]["blockdevices"]):
+            if device["path"] == args[-1] and device.get("partuuid"):
+                marker = root / "demiarch-advanced-completed" / device["partuuid"].upper()
+                if marker.exists():
+                    marker.unlink()
+
     if name in ("wipefs", "mkfs.fat", "mkfs.btrfs", "mkswap", "swapon", "mount", "umount", "btrfs", "udevadm"):
         if name in ("mkfs.fat", "mkfs.btrfs", "mkswap"):
             fs = {"mkfs.fat": "vfat", "mkfs.btrfs": "btrfs", "mkswap": "swap"}[name]
@@ -249,6 +257,7 @@ class AdvancedExecutorTests(unittest.TestCase):
             p.unlink()
             (d.bin / name).symlink_to(mock)
 
+        (d.bin / "sync").symlink_to(mock)
         self.repo = d.base / "repo"
         (self.repo / "core").mkdir(parents=True)
         shutil.copy2(planner.INSTALLER, self.repo / "core/install.sh")
@@ -261,6 +270,7 @@ class AdvancedExecutorTests(unittest.TestCase):
     mkinitcpio_prepare_kernels "$ADV_TEST_DIR/fake-root"
   fi
   if [ -f "$ADV_TEST_DIR/fail-system" ]; then touch "$ADV_TEST_DIR/system-failed"; return 1; fi
+  ax_mark_completed
   return 0
 }
 """
@@ -360,6 +370,9 @@ class AdvancedExecutorTests(unittest.TestCase):
             ["mount", "--mkdir", "-o", opts + ",subvol=@pkg", "/dev/sda3", "/mnt/var/cache/pacman/pkg"],
             ["mount", "--mkdir", "-o", opts + ",subvol=@snapshots", "/dev/sda3", "/mnt/.snapshots"],
             ["mount", "--mkdir", "/dev/sda2", "/mnt/boot"],
+            # Completion is synced to both new filesystems before the tags are renamed.
+            ["sync", "-f", "--", str(self.d.root / "demiarch-advanced-completed" / str(uuid.UUID(int=102)).upper())],
+            ["sync", "-f", "--", str(self.d.root / "demiarch-advanced-completed" / str(uuid.UUID(int=103)).upper())],
             # A finished install renames its partitions to their neutral role names.
             ["sfdisk", "--part-label", "/dev/sda", "2", "demiArch ESP"],
             ["sfdisk", "--part-label", "/dev/sda", "3", "demiArch root"],
@@ -962,8 +975,11 @@ PY
         self.assertIn("left these partitions", r.stdout)
         self.assertIn("PARTUUID", r.stdout)
         listed = [l for l in r.stdout.splitlines() if "PARTUUID" in l]
-        self.assertEqual(len(listed), 1, r.stdout)
+        # The remove confirmation repeats the same list.
+        self.assertEqual(len(listed), 2, r.stdout)
+        self.assertEqual(listed[0], listed[1])
         self.assertIn("/dev/sda2", listed[0])
+        self.assertTrue(all("/dev/sda3" not in l for l in listed))
         self.assertEqual(self.deletes(), [["sfdisk", "--delete", "/dev/sda", "2"]], self.out)
         after = self.partitions()
         foreign = [e for e in before if e["node"] == "/dev/sda3"][0]
@@ -1117,6 +1133,299 @@ PY
         self.assertIn("Removed the partitions created by this failed run:", r.stderr)
         self.assertEqual(r.stderr.count("PARTUUID "), 1, r.stderr)
         self.assertIn("Every partition that existed before this run is unchanged.", r.stderr)
+
+    def completion_files(self):
+        base = self.d.root / "demiarch-advanced-completed"
+        return sorted(base.iterdir()) if base.exists() else []
+
+    def assert_not_offered(self, message):
+        before = copy.deepcopy(self.partitions())
+        for answer in ("remove", "reuse"):
+            self.reload_machine()
+            r = self.run_exec(answers=[answer, "remove leftovers", "no"])
+            self.assertIn(message, self.out)
+            self.assertNotIn("left these partitions", r.stdout)
+            self.assertEqual(self.writes, [], self.out)
+            self.assertEqual(self.partitions(), before)
+
+    def test_rename_failure_after_success_never_offers_leftovers(self):
+        self.d.cfg["fail"] = "sfdisk-part-label"
+        r = self.run_exec()
+        self.assertEqual(r.returncode, 0, self.out)
+        self.assertIn("could not rename", r.stderr)
+        self.assertEqual(self.deletes(), [])
+        self.assertTrue(all(re.fullmatch(r"demiarch-[0-9a-f]{8}-(esp|root)", n)
+                            for n in self.names()[1:]), self.names())
+        runid = self.names()[1].split("-")[1]
+        self.assertEqual(len(self.completion_files()), 2)
+        for marker in self.completion_files():
+            self.assertIn("run " + runid, marker.read_text())
+        self.assert_not_offered("A completed demiArch install exists")
+
+        # Stale state files must not bring the completed install back as leftovers.
+        run_state = self.d.root / "run/demiarch-advanced/created"
+        run_state.parent.mkdir(parents=True, exist_ok=True)
+        esp = self.partitions()[1]
+        state = "demiarch-advanced-created 1\n"
+        for entry in self.partitions()[1:]:
+            role = "/boot" if entry["node"] == esp["node"] else "/"
+            state += (f'new {entry["uuid"].upper()} /dev/sda {role} '
+                      f'{entry["start"]} {entry["size"]} {entry["type"]}\n')
+        run_state.write_text(state)
+        self.assert_not_offered("A completed demiArch install exists")
+        self.rename_nodes({"/dev/sda2": "demiArch ESP", "/dev/sda3": "demiArch root"})
+        self.assert_not_offered("A completed demiArch install exists")
+
+    def test_completion_marker_present_with_tags(self):
+        self.power_loss()
+        for node in (102, 103):
+            with self.subTest(node=node):
+                marker = self.d.root / "demiarch-advanced-completed" / str(uuid.UUID(int=node)).upper()
+                marker.parent.mkdir(parents=True, exist_ok=True)
+                marker.write_text("demiarch-advanced-completed 1\n")
+                self.assert_not_offered("A completed demiArch install exists")
+                marker.unlink()
+        # Without the marker, the same partitions are still available for recovery.
+        self.reload_machine()
+        r = self.run_exec(answers=["no"])
+        self.assertIn("left these partitions", r.stdout)
+
+    def test_leftover_prompt_shows_sizes_labels_and_filesystems(self):
+        self.crash()
+        state = json.loads((self.d.base / "machine.json").read_text())
+        state["blkid"]["/dev/sda2"] = {"TYPE": "vfat"}
+        state["blkid"]["/dev/sda3"] = {"TYPE": "btrfs"}
+        (self.d.base / "machine.json").write_text(json.dumps(state))
+        self.reload_machine()
+        names = self.names()
+        r = self.run_exec(answers=["remove", "no"])
+        self.assertNotEqual(r.returncode, 0, self.out)
+        self.assertEqual(self.writes, [], self.out)
+        # Both the shared reuse/remove prompt and the final removal confirmation list them.
+        self.assertEqual(r.stdout.count("GPT label"), 4, r.stdout)
+        for text in (
+            f'/dev/sda2  PARTUUID {str(uuid.UUID(int=102)).upper()}  (/boot)  1 GiB  GPT label "{names[1]}"  filesystem vfat',
+            f'/dev/sda3  PARTUUID {str(uuid.UUID(int=103)).upper()}  (/)  25 GiB  GPT label "{names[2]}"  filesystem btrfs',
+        ):
+            self.assertEqual(r.stdout.count(text), 2, r.stdout)
+
+    def test_tagged_partitions_with_unexpected_layout_are_not_leftovers(self):
+        self.power_loss()
+        original = json.loads((self.d.base / "machine.json").read_text())
+        cases = {
+            "wrong-type": "does not match its role",
+            "duplicate-role": "more than one partition has the role",
+            "unaligned": "unexpected start or size",
+        }
+        for change, message in cases.items():
+            with self.subTest(change=change):
+                state = copy.deepcopy(original)
+                table = state["sfdisk"]["/dev/sda"]["partitiontable"]
+                entry = table["partitions"][1]
+                disk = next(n for n in state["lsblk"]["blockdevices"] if n["path"] == "/dev/sda")
+                child = next(n for n in disk["children"] if n["path"] == entry["node"])
+                if change == "wrong-type":
+                    entry["type"] = "0FC63DAF-8483-4772-8E79-3D69D8477DE4"
+                    child["parttype"] = entry["type"].lower()
+                elif change == "duplicate-role":
+                    # Make both new partitions look like the ESP of the same run.
+                    other = table["partitions"][2]
+                    other["name"] = entry["name"]
+                    other["type"] = entry["type"]
+                    other_child = next(n for n in disk["children"] if n["path"] == other["node"])
+                    other_child["partlabel"] = other["name"]
+                    other_child["parttype"] = other["type"].lower()
+                else:
+                    root = table["partitions"][2]
+                    root["start"] += 8
+                    root["size"] -= 8
+                    root_child = next(n for n in disk["children"] if n["path"] == root["node"])
+                    root_child["start"] = root["start"] * disk["log-sec"] // 512
+                    root_child["size"] = root["size"] * disk["log-sec"]
+                (self.d.base / "machine.json").write_text(json.dumps(state))
+                self.reload_machine()
+                self.assert_not_offered(message)
+
+    def test_real_completion_detection_mounts_read_only(self):
+        source = (planner.REPO / "core/lib/install-system.sh").read_text()
+        self.assertLess(source.index("ax_mark_completed"), source.index("umount -R /mnt"))
+
+        work = self.d.base / "real-probe"
+        work.mkdir()
+        script = work / "probe.sh"
+
+        script.write_text(r"""
+set -euo pipefail
+source "$1/core/lib/advanced-disks.sh"
+source "$1/core/lib/advanced-disks-exec.sh"
+AD_ROOT=''
+declare -A AD_DEV=() AD_B=()
+PROBE=$2
+adv_blkid() {
+  AD_B_FOUND=1
+  case $1 in
+    /dev/fake-esp) AD_B=([TYPE]=vfat) ;;
+    /dev/fake-root) AD_B=([TYPE]=btrfs) ;;
+    *) AD_B_FOUND=0; AD_B=() ;;
+  esac
+}
+mount() {
+  printf 'mount %s\n' "QQ*" >> "$PROBE/log"
+  local args=("QQ@")
+  local target=QQ{args[-1]} dev=QQ{args[-2]}
+  [[ $dev != -- ]] || return 99
+  if [[ $dev == /dev/fake-root ]]; then
+    mkdir -p "$target/@/etc"
+    if [[ -f $PROBE/completed ]]; then echo done > "$target/@/etc/demiarch-advanced-run"; fi
+  else
+    touch "$target/seen"
+    if [[ -f $PROBE/completed ]]; then echo done > "$target/.demiarch-advanced-run"; fi
+  fi
+}
+umount() {
+  printf 'umount %s\n' "QQ*" >> "$PROBE/log"
+  local args=("QQ@")
+  local target=QQ{args[-1]}
+  rm -rf -- "$target/@" "$target/seen" "$target/.demiarch-advanced-run"
+}
+for part in /dev/fake-esp /dev/fake-root /dev/fake-empty; do
+  case $part in
+    /dev/fake-esp) role=/boot ;;
+    *) role=/ ;;
+  esac
+  ax_read_completion UUID "$part" "$role"
+  printf '%s before %s\n' "$part" "$AX_MARK"
+  touch "$PROBE/completed"
+  ax_read_completion UUID "$part" "$role"
+  printf '%s after %s\n' "$part" "$AX_MARK"
+  rm -f "$PROBE/completed"
+done
+""".replace("QQ", "$"))
+        r = subprocess.run(["bash", str(script), str(planner.REPO), str(work)],
+                           text=True, capture_output=True, timeout=30)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        for line in ("/dev/fake-esp before none", "/dev/fake-esp after found",
+                     "/dev/fake-root before none", "/dev/fake-root after found",
+                     "/dev/fake-empty after none"):
+            self.assertIn(line, r.stdout)
+        log = (work / "log").read_text().splitlines()
+        mounts = [line for line in log if line.startswith("mount ")]
+        self.assertEqual(len(mounts), 4, log)
+        self.assertEqual(len([line for line in log if line.startswith("umount ")]), 4, log)
+        for line in mounts:
+            self.assertIn("-o ro,", line)
+        self.assertNotIn("/dev/fake-empty", "\n".join(log))
+
+
+    def test_existing_partition_markers_on_format_and_keep(self):
+        markers = self.d.root / "demiarch-advanced-completed"
+        markers.mkdir(parents=True, exist_ok=True)
+        existing = [str(uuid.UUID(int=0x200 + n)).upper() for n in range(1, 5)]
+        for home, swap in (("keep", "keep"), ("format", "format"), ("format", "keep")):
+            with self.subTest(home=home, swap=swap):
+                for f in markers.iterdir():
+                    f.unlink()
+                for key in existing:
+                    (markers / key).write_text("previous marker\n")
+                self.existing_setup()
+                before = copy.deepcopy(self.d.table("/dev/sda")["partitions"])
+                self.d.cfg["fail"] = "sfdisk-part-label"
+                r = self.existing_run("/ /dev/sda1 format", "/home /dev/sda2 " + home,
+                                      "swap /dev/sda3 " + swap)
+                self.assertEqual(r.returncode, 0, self.out)
+
+                preserved = [existing[3]]
+                if home == "keep":
+                    preserved.append(existing[1])
+                if swap == "keep":
+                    preserved.append(existing[2])
+                created = self.partitions()[4:]
+                self.assertEqual(len(created), 1)
+                self.assertEqual(self.partitions()[:4], before)
+                renames = [c for c in self.writes if c[:2] == ["sfdisk", "--part-label"]]
+                self.assertEqual(renames, [["sfdisk", "--part-label", "/dev/sda", "5", "demiArch ESP"]])
+                own = created[0]["uuid"].upper()
+                self.assertEqual(sorted(f.name for f in markers.iterdir()), sorted(preserved + [own]), self.out)
+                for key in preserved:
+                    self.assertEqual((markers / key).read_text(), "previous marker\n")
+                self.assertEqual((markers / own).read_text().splitlines()[2:], ["part " + own])
+
+    def test_kept_existing_marker_does_not_block_unfinished_recovery(self):
+        self.existing_setup()
+        markers = self.d.root / "demiarch-advanced-completed"
+        markers.mkdir(parents=True, exist_ok=True)
+        kept = markers / str(uuid.UUID(int=0x202)).upper()
+        kept.write_text("previous marker\n")
+        plan = ("/ /dev/sda1 format", "/home /dev/sda2 keep", "swap /dev/sda3 format")
+        r = self.existing_run(*plan, extra={"DEMIARCH_ADVANCED_CRASH": "1"})
+        self.assertEqual(r.returncode, 137, self.out)
+        self.reload_machine()
+        # Refresh the simulated lsblk metadata, as a later boot would.
+        for node in planner.walk(self.d.cfg["lsblk"]["blockdevices"]):
+            info = self.d.cfg["blkid"].get(node["path"], {})
+            if node.get("type") == "part" and "UUID" in info:
+                node.update(uuid=info["UUID"], fstype=info["TYPE"], label=info.get("LABEL"))
+        before = copy.deepcopy(self.partitions())
+        r = self.existing_run(*plan, answers=["remove", "no"])
+        self.assertIn("left these partitions", r.stdout, self.out)
+        self.assertNotIn("A completed demiArch install exists", self.out)
+        self.assertEqual(self.writes, [], self.out)
+        self.assertEqual(self.partitions(), before)
+        self.assertEqual(kept.read_text(), "previous marker\n")
+
+    def test_real_completion_writer_skips_existing_partitions(self):
+        source = (planner.REPO / "core/lib/advanced-disks-exec.sh").read_text()
+        start = source.index("ax_mark_completed() {")
+        function = source[start:source.index("\n}\n", start) + 3]
+        work = self.d.base / "real-writer"
+        paths = {"/": "etc/demiarch-advanced-run", "/boot": "boot/.demiarch-advanced-run",
+                 "/home": "home/.demiarch-advanced-run"}
+        redirected = function.replace("/mnt", str(work))
+        self.assertNotIn("/mnt", redirected)
+        script = """
+set -euo pipefail
+source "$1/core/lib/advanced-disks.sh"
+source "$1/core/lib/advanced-disks-exec.sh"
+AX_LOG=$2/log
+AX_RUN_ID=1234abcd
+ax_test_hook() { return 1; }
+ax_table_names() { return 1; }
+mountpoint() { return 0; }
+sync() { return 0; }
+""" + redirected + """
+AX_CREATED=()
+n=0
+shift 2
+for role in QQ@; do
+  n=$((n + 1))
+  AX_CREATED+=("UUID$n /dev/fake $role 2048 2048 type")
+done
+ax_mark_completed
+""".replace("QQ@", '"$@"')
+        for directory in ("", "etc", "boot", "home"):
+            (work / directory).mkdir(parents=True, exist_ok=True)
+        path = self.d.base / "real-writer.sh"
+        path.write_text(script)
+        cases = [
+            (["/boot", "/", "/home", "swap"], {"/", "/boot", "/home"}),
+            (["/boot", "/home"], {"/boot", "/home"}),
+            (["/boot"], {"/boot"}),
+            (["/"], {"/"}),
+            ([], set()),
+        ]
+        for roles, marked in cases:
+            with self.subTest(roles=roles):
+                for relative in paths.values():
+                    f = work / relative
+                    if f.exists():
+                        f.unlink()
+                r = subprocess.run(["bash", str(path), str(planner.REPO), str(work)] + roles,
+                                   text=True, capture_output=True, timeout=30)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertEqual(r.stderr, "")
+                actual = {role for role, relative in paths.items() if (work / relative).exists()}
+                self.assertEqual(actual, marked)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

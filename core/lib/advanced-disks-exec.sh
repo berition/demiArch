@@ -31,6 +31,8 @@ AX_LEFT_STATE=''
 AX_LEFT_TAGS=0
 # Short random id for this run, written into the GPT name of each partition it creates.
 AX_RUN_ID=''
+AX_MARKED=0
+AX_LEFT_REJECTED=0
 
 ax_log() {
   printf '%s %s\n' "$(date -Iseconds)" "$*" >> "$AX_LOG" 2>/dev/null || true
@@ -459,7 +461,7 @@ ax_clear_tags() {
       ax_log "renamed $AX_FOUND_PART to $name"
     else
       failed=1
-      printf 'warning: could not rename %s to %s; a later Advanced run may offer it as a leftover.\n' "$AX_FOUND_PART" "$name" >&2
+      printf 'warning: could not rename %s to %s. The installation itself has finished.\n' "$AX_FOUND_PART" "$name" >&2
       ax_log "could not rename $AX_FOUND_PART"
     fi
   done
@@ -1260,6 +1262,259 @@ ax_find_leftovers() {
 # Find leftovers from the GPT partition names, which survive a power loss even when the
 # state files were never written. Only names demiarch-<8 hex>-<role> count, and only when
 # they all carry one run id. Untagged partitions and other names are never leftovers.
+# Check that partitions identified only by GPT tags have the layout this installer creates.
+# Explicit starting sectors can leave gaps, so the partitions need not be contiguous.
+ax_tagged_sanity() {
+  local line uuid disk role start size type expected ss align bytes n s z t u
+  local -A roles=()
+  local espdisk='' rootdisk=''
+  AX_PROBLEM=''
+  for line in "$@"; do
+    read -r uuid disk role start size type <<< "$line"
+    case $role in
+      /boot) expected=C12A7328-F81F-11D2-BA4B-00A0C93EC93B; espdisk=$disk ;;
+      /) expected=0FC63DAF-8483-4772-8E79-3D69D8477DE4; rootdisk=$disk ;;
+      /home) expected=0FC63DAF-8483-4772-8E79-3D69D8477DE4 ;;
+      swap) expected=0657FD6D-A4AB-43C4-84E5-0933C84B4F4F ;;
+      *) AX_PROBLEM="the partition with PARTUUID $uuid has an unknown role"; return 1 ;;
+    esac
+    if [[ ${type^^} != "$expected" ]]; then
+      AX_PROBLEM="the type of PARTUUID $uuid does not match its role $role"; return 1
+    fi
+    if [[ -n ${roles["$role"]:-} ]]; then
+      AX_PROBLEM="more than one partition has the role $role"; return 1
+    fi
+    roles["$role"]=1
+    if [[ " ${AD_TARGETS[*]} " != *" $disk "* ]] \
+       || [[ -n ${AD_REQ["$role.disk"]:-} && ${AD_REQ["$role.disk"]} != "$disk" ]]; then
+      AX_PROBLEM="the partition with PARTUUID $uuid ($role) is not on the disk selected for $role"; return 1
+    fi
+    ss=${AD_DISK["$disk.ss"]:-}
+    if ! adv_is_uint "$start" || ! adv_is_uint "$size" || [[ $ss != 512 && $ss != 4096 ]]; then
+      AX_PROBLEM="the partition with PARTUUID $uuid has an invalid location"; return 1
+    fi
+    align=$((1048576 / ss)) bytes=$((size * ss))
+    adv_minimum "$role"
+    if (( start % align != 0 || size == 0 || bytes < AD_MIN )) \
+       || (( start < AD_DISK["$disk.first"] || start + size - 1 > AD_DISK["$disk.last"] )) \
+       || { [[ $role == /boot ]] && (( bytes != 1073741824 )); }; then
+      AX_PROBLEM="the partition with PARTUUID $uuid ($role) has an unexpected start or size"; return 1
+    fi
+    if ! ax_table_entries "$disk"; then
+      AX_PROBLEM="cannot read the partition table of $disk"; return 1
+    fi
+    while read -r n s z t u; do
+      [[ -n $u && ${u^^} != "${uuid^^}" ]] || continue
+      if (( start < s + z && s < start + size )); then
+        AX_PROBLEM="the partition with PARTUUID $uuid overlaps another partition"; return 1
+      fi
+    done <<< "$AX_ENTRIES"
+  done
+  if [[ -n $espdisk && -n $rootdisk && $espdisk != "$rootdisk" ]]; then
+    AX_PROBLEM="the EFI system partition and root are on different disks"; return 1
+  fi
+  return 0
+}
+
+ax_mock_completed() {
+  printf '%s/demiarch-advanced-completed/%s' "$AD_ROOT" "${1^^}"
+}
+
+# Called before the finished system is unmounted. These markers are independent of the
+# GPT names, so a failed final rename cannot turn a completed install into leftovers.
+ax_mark_completed() {
+  local line uuid disk role start size type target content runid mountpoint_dir
+  local -a targets=()
+  AX_MARKED=1
+  # The system is installed: a later error must not delete it.
+  AX_SKIP_CLEANUP=1
+  (( ${#AX_CREATED[@]} )) || return 0
+
+  # Reused partitions retain the tags of the run that created them.
+  runid=${AX_RUN_ID:-}
+  for line in "${AX_CREATED[@]}"; do
+    read -r uuid disk role start size type <<< "$line"
+    if ax_table_names "$disk"; then
+      target=$(awk -v u="${uuid^^}" '$1 == u { print $2; exit }' <<< "$AX_NAMES")
+      if [[ $target =~ ^demiarch-([0-9a-f]{8})- ]]; then
+        runid=${BASH_REMATCH[1]}
+      fi
+    fi
+  done
+  content="demiarch-advanced-completed 1"$'\n'"run $runid"$'\n'
+  for line in "${AX_CREATED[@]}"; do
+    uuid=${line%% *}
+    content+="part ${uuid^^}"$'\n'
+  done
+
+  if ax_test_hook && [[ -n $AD_ROOT ]]; then
+    for line in "${AX_CREATED[@]}"; do
+      read -r uuid disk role start size type <<< "$line"
+      [[ $role != swap ]] || continue
+      target=$(ax_mock_completed "$uuid")
+      mkdir -p -- "${target%/*}" 2>/dev/null || true
+      targets+=("$target")
+    done
+  else
+    # Only partitions created by this run (or reused leftovers) receive completion markers.
+    # Existing partitions, whether kept or formatted, are left unmarked.
+    for line in "${AX_CREATED[@]}"; do
+      read -r uuid disk role start size type <<< "$line"
+      case $role in
+        /) mountpoint_dir=/mnt target=/mnt/etc/demiarch-advanced-run ;;
+        /boot) mountpoint_dir=/mnt/boot target=/mnt/boot/.demiarch-advanced-run ;;
+        /home) mountpoint_dir=/mnt/home target=/mnt/home/.demiarch-advanced-run ;;
+        *) continue ;;
+      esac
+      if mountpoint -q "$mountpoint_dir"; then
+        targets+=("$target")
+      else
+        printf 'warning: cannot write the completion marker: %s is not mounted.\n' "$mountpoint_dir" >&2
+      fi
+    done
+  fi
+
+  for target in "${targets[@]}"; do
+    if [[ ! -L $target ]] && printf '%s' "$content" > "$target" 2>/dev/null \
+       && sync -f -- "$target" >> "$AX_LOG" 2>&1; then
+      ax_log "wrote completion marker $target"
+    else
+      printf 'warning: could not write the completion marker %s.\n' "$target" >&2
+      ax_log "could not write completion marker $target"
+    fi
+  done
+  return 0
+}
+
+# Read the completion marker of one partition, read-only.
+# Sets AX_MARK to none or found. Returns 1 if it cannot tell.
+ax_read_completion() {
+  local uuid=$1 part=$2 role=$3 dir file fs marker rc=0 opts=ro,nosuid,nodev,noexec
+  AX_MARK=none AX_MARK_TEXT=''
+  if [[ -n ${AD_ROOT:-} ]]; then
+    ax_test_hook || return 1
+    file=$(ax_mock_completed "$uuid")
+    if [[ -e $file || -L $file ]]; then
+      AX_MARK=found
+      AX_MARK_TEXT=$(cat -- "$file" 2>/dev/null || true)
+    fi
+    return 0
+  fi
+  adv_blkid "$part" || return 1
+  (( AD_B_FOUND )) || return 0
+  fs=${AD_B[TYPE]:-}
+  case $role:$fs in
+    /boot:vfat) marker=.demiarch-advanced-run ;;
+    /:btrfs) marker=@/etc/demiarch-advanced-run; opts+=,subvolid=5 ;;
+    /home:btrfs) marker=.demiarch-advanced-run ;;
+    swap:swap) return 0 ;;
+    *) return 1 ;;
+  esac
+  [[ -z ${AD_DEV["$part.busy"]:-} ]] || return 1
+  dir=$(mktemp -d) || return 1
+  if ! mount -t "$fs" -o "$opts" -- "$part" "$dir" 2>/dev/null; then
+    rmdir -- "$dir" 2>/dev/null || true
+    return 1
+  fi
+  file=$dir/$marker
+  if [[ $role == / ]] && { [[ -L $dir/@ || -L $dir/@/etc ]]; }; then
+    rc=1
+  elif [[ -e $file || -L $file ]]; then
+    AX_MARK=found
+    if [[ -f $file && ! -L $file ]]; then
+      AX_MARK_TEXT=$(head -c 4096 -- "$file" 2>/dev/null || true)
+    fi
+  fi
+  if ! umount -- "$dir" 2>/dev/null; then
+    umount -l -- "$dir" 2>/dev/null || true
+    rc=1
+  fi
+  rmdir -- "$dir" 2>/dev/null || true
+  return "$rc"
+}
+
+# Prints a note and returns 1 if the candidates must not be offered.
+ax_guard_completed() {
+  local line uuid disk role start size type dev unsafe='' found=0 need_swap=0 other
+  for line in "$@"; do
+    read -r uuid disk role start size type <<< "$line"
+    if ! ax_find_partuuid "$uuid"; then
+      unsafe=$uuid
+      continue
+    fi
+    dev=$AX_FOUND_PART
+    [[ $role != swap ]] || need_swap=1
+    if ! ax_read_completion "$uuid" "$dev" "$role"; then
+      unsafe=$dev
+    fi
+    [[ $AX_MARK != found ]] || found=1
+  done
+
+  # Swap cannot hold a marker. If only swap kept its tag after a partial rename,
+  # look for the corresponding completion marker on demiArch EFI system partitions.
+  if (( ! found && need_swap )); then
+    for dev in "${AD_DEVICES[@]}"; do
+      [[ ${AD_DEV["$dev.type"]:-} == part ]] || continue
+      [[ ${AD_DEV["$dev.parttype"]^^} == C12A7328-F81F-11D2-BA4B-00A0C93EC93B ]] || continue
+      uuid=${AD_DEV["$dev.partuuid"]^^}
+      [[ -n $uuid ]] || continue
+      if [[ -z ${AD_ROOT:-} ]]; then
+        adv_blkid "$dev" || continue
+        [[ ${AD_B[LABEL]:-} == DEMIARCH ]] || continue
+      fi
+      if ! ax_read_completion "$uuid" "$dev" /boot; then
+        unsafe=$dev
+        continue
+      fi
+      [[ $AX_MARK == found ]] || continue
+      for other in "$@"; do
+        uuid=${other%% *}
+        if grep -qxF "part ${uuid^^}" <<< "$AX_MARK_TEXT"; then
+          found=1
+        fi
+      done
+    done
+  fi
+  if (( found )); then
+    printf '\nA completed demiArch install exists on these drives. Its partitions are not offered for removal or reuse; nothing was touched.\n'
+    return 1
+  fi
+  if [[ -n $unsafe ]]; then
+    printf 'warning: could not verify that the earlier Advanced install on %s is unfinished; its partitions are not offered for removal or reuse. Nothing was touched.\n' "$unsafe" >&2
+    return 1
+  fi
+  return 0
+}
+
+ax_show_leftovers() {
+  local line uuid disk role start size type part label fs human ss
+  for line in "${AX_LEFT[@]}"; do
+    read -r uuid disk role start size type <<< "$line"
+    ax_find_partuuid "$uuid" || adv_die "leftover partition $uuid disappeared"
+    part=$AX_FOUND_PART
+    label=''
+    if ax_table_names "$AX_FOUND_DISK"; then
+      label=$(awk -v u="${uuid^^}" '$1 == u { $1 = ""; sub(/^ /, ""); print; exit }' <<< "$AX_NAMES")
+    fi
+    fs=unknown
+    if adv_blkid "$part"; then
+      if (( AD_B_FOUND )); then fs=${AD_B[TYPE]:-unknown}; else fs='none detected'; fi
+    fi
+    ss=${AD_DISK["$disk.ss"]:-512}
+    human=$(awk -v s="$size" -v ss="$ss" 'BEGIN {
+      b = s * ss
+      if (b >= 1073741824) { v = b / 1073741824; u = "GiB" }
+      else if (b >= 1048576) { v = b / 1048576; u = "MiB" }
+      else if (b >= 1024) { v = b / 1024; u = "KiB" }
+      else { v = b; u = "B" }
+      if (v == int(v)) printf "%d %s", v, u
+      else printf "%.1f %s", v, u
+    }')
+    printf '  %s  PARTUUID %s  (%s)  %s  GPT label "%s"  filesystem %s\n' \
+      "$part" "$uuid" "$role" "$human" "$(adv_clean "${label:-none}")" "$(adv_clean "$fs")"
+  done
+}
+
 # GPT partition names of a disk, as "partuuid name" lines. The name is last and may contain spaces.
 ax_table_names() {
   local disk=$1
@@ -1278,7 +1533,9 @@ ax_table_names() {
 ax_find_tagged_leftovers() {
   local disk num start size type uuid name runid role
   local -a found=() runs=() ids=() disks=() old=()
-  AX_LEFT_TAGS=0
+  AX_LEFT_TAGS=0 AX_LEFT_REJECTED=0
+  local i
+  local -a run_lines=() remaining=() remaining_runs=() subset=()
   for disk in "${AD_TARGETS[@]}"; do
     ax_table_entries "$disk" || continue
     ax_table_names "$disk" || continue
@@ -1288,14 +1545,46 @@ ax_find_tagged_leftovers() {
       [[ $name =~ ^demiarch-([0-9a-f]{8})-(esp|root|home|swap|part)$ ]] || continue
       runid=${BASH_REMATCH[1]} role=${BASH_REMATCH[2]}
       found+=("${uuid^^} $disk $(ax_role_mount "$role") $start $size $type")
+      run_lines+=("$runid")
       ids+=("${uuid^^}")
       [[ " ${runs[*]} " == *" $runid "* ]] || runs+=("$runid")
       [[ " ${disks[*]} " == *" $disk "* ]] || disks+=("$disk")
     done <<< "$AX_ENTRIES"
   done
   (( ${#found[@]} )) || return 0
+  # Ignore completed installs whose final rename failed, so they do not block recovery
+  # of another, unfinished run.
+  if (( ${#runs[@]} > 1 )); then
+    for runid in "${runs[@]}"; do
+      subset=()
+      for ((i=0; i<${#found[@]}; i++)); do
+        [[ ${run_lines[i]} != "$runid" ]] || subset+=("${found[i]}")
+      done
+      if ax_guard_completed "${subset[@]}"; then
+        remaining+=("${subset[@]}")
+        remaining_runs+=("$runid")
+      fi
+    done
+    found=("${remaining[@]}")
+    runs=("${remaining_runs[@]}")
+    if (( ${#found[@]} == 0 )); then
+      AX_LEFT_REJECTED=1
+      return 0
+    fi
+    ids=() disks=()
+    for name in "${found[@]}"; do
+      read -r uuid disk _ <<< "$name"
+      ids+=("$uuid")
+      [[ " ${disks[*]} " == *" $disk "* ]] || disks+=("$disk")
+    done
+  fi
   if (( ${#runs[@]} > 1 )); then
     printf 'warning: partitions tagged by %s different unfinished Advanced runs were found (%s); they are not offered as leftovers. Remove them manually if they are not needed.\n' "${#runs[@]}" "${runs[*]}" >&2
+    return 0
+  fi
+  if ! ax_tagged_sanity "${found[@]}"; then
+    printf 'warning: ignoring the tagged partitions of an earlier Advanced run: %s. Nothing was touched.\n' "$AX_PROBLEM" >&2
+    AX_LEFT_REJECTED=1
     return 0
   fi
   # Every leftover must still be where the table says, checked by PARTUUID.
@@ -1304,6 +1593,7 @@ ax_find_tagged_leftovers() {
     if ! ax_find_partuuid "$uuid" || [[ $AX_FOUND_DISK != "$disk" || $AX_FOUND_START != "$start" \
       || $AX_FOUND_SIZE != "$size" || ${AX_FOUND_TYPE^^} != "${type^^}" ]]; then
       printf 'warning: ignoring the tagged partitions of an earlier Advanced run: the partition with PARTUUID %s is missing or changed.\n' "$uuid" >&2
+      AX_LEFT_REJECTED=1
       return 0
     fi
   done
@@ -1328,7 +1618,11 @@ ax_handle_leftovers() {
   AX_TMP_LEFT=$(mktemp -d) || adv_die "cannot create a temporary directory"
   ax_find_tagged_leftovers
   if (( ! AX_LEFT_TAGS )); then
-    ax_find_leftovers
+    if (( AX_LEFT_REJECTED )); then
+      AX_LEFT=() AX_LEFT_STATE='' AX_LEFT_OLD=''
+    else
+      ax_find_leftovers
+    fi
   fi
   rm -rf -- "$AX_TMP_LEFT"
   (( ${#AX_LEFT[@]} )) || return 0
@@ -1343,23 +1637,31 @@ ax_handle_leftovers() {
       return 0
     fi
   done
+  if ! ax_guard_completed "${AX_LEFT[@]}"; then
+    AX_LEFT=()
+    return 0
+  fi
   if ! problem=$(ax_check_old "$AX_LEFT_OLD"); then
     adv_die "an earlier Advanced run left partitions, but $problem; nothing was removed"
   fi
 
   printf '\nAn earlier Advanced install did not finish and left these partitions:\n'
-  for line in "${AX_LEFT[@]}"; do
-    read -r uuid disk role start size type <<< "$line"
-    ax_find_partuuid "$uuid"
-    printf '  %s  PARTUUID %s  (%s)\n' "$AX_FOUND_PART" "$uuid" "$role"
-  done
+  ax_show_leftovers
   ax_read_line "Type  reuse  to install onto them, or  remove  to delete only these partitions: "
   answer=$AX_ANSWER
+  case $answer in
+    reuse|remove)
+      if ! ax_guard_completed "${AX_LEFT[@]}"; then
+        adv_die "the earlier Advanced partitions cannot be reused or removed"
+      fi ;;
+  esac
   case $answer in
     reuse)
       AX_REUSE=1
       ax_hide_leftovers ;;
     remove)
+      printf '\nThese partitions will be deleted:\n'
+      ax_show_leftovers
       ax_read_line "Type  remove leftovers  to confirm deleting only the partitions listed above: "
       [[ $AX_ANSWER == 'remove leftovers' ]] || adv_die "removal was not confirmed, so nothing was done"
       AX_CREATED=("${AX_LEFT[@]}")
@@ -1550,6 +1852,10 @@ adv_execute() {
 
   ax_prepare_system_install "$repo"
   install_system_after_mount
+  # The system installer normally writes the markers itself before unmounting.
+  if (( ! AX_MARKED )); then
+    ax_mark_completed
+  fi
   ax_clear_tags || true
   ax_forget_state
 }
