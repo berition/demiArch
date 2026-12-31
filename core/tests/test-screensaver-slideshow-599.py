@@ -137,6 +137,7 @@ exit 1
 """)
         self.command("pkill", '#!/usr/bin/env bash\nprintf "%s\\n" "$*" >> "$MOCK/pkill"\nexit 0\n')
         self.command("tte", '#!/usr/bin/env bash\nprintf "%s\\n" "$*" >> "$MOCK/tte"\nsleep 0.05\n')
+        self.command("ghostty", '#!/usr/bin/env bash\nexit 0\n')
         for name in ("matugen", "swaybg", "mpvpaper", "notify-send", "hypridle"):
             self.command(name, f'#!/usr/bin/env bash\nprintf "%s\\n" "{name} $*" >> "$MOCK/side-effects"\nexit 0\n')
         (self.mock / "cursor").write_text("100, 100")

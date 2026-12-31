@@ -793,6 +793,113 @@ def _grim_rejected_compression_flag(res):
     )
 
 
+
+def _client_rect(client):
+    at = client.get("at") or []
+    size = client.get("size") or []
+    if len(at) != 2 or len(size) != 2:
+        return None
+    rect = Rect(float(at[0]), float(at[1]), float(size[0]), float(size[1]))
+    return rect if rect.is_valid() else None
+
+
+def _rects_overlap(a, b):
+    return (
+        a.x < b.x + b.w and b.x < a.x + a.w
+        and a.y < b.y + b.h and b.y < a.y + a.h
+    )
+
+
+def _workspace_id(client):
+    ws = client.get("workspace") or {}
+    return ws.get("id") if isinstance(ws, dict) else None
+
+
+def _stack_layer(client):
+    """Render band, bottom to top: tiled, floating, fullscreen, pinned."""
+    if client.get("pinned"):
+        return 3
+    if client.get("fullscreen") or client.get("fullscreenClient"):
+        return 2
+    if client.get("floating"):
+        return 1
+    return 0
+
+
+def _shown_with_target(target, other):
+    if other.get("mapped") is False or other.get("hidden"):
+        return False
+    tags = other.get("tags") or []
+    if any(str(tag).split("*")[0] == "demiarch-minimized" for tag in tags):
+        return False
+    if other.get("monitor") != target.get("monitor"):
+        return False
+    if other.get("pinned"):
+        return True
+    return _workspace_id(other) == _workspace_id(target)
+
+
+def window_is_occluded(address, clients, capture_rect=None):
+    """True when a window stacked above address overlaps the capture region.
+
+    hyprctl clients -j follows Hyprland's window stack, lowest first. Focus
+    history is not stacking: focusing a floating window does not always raise it.
+    """
+    addr = normalize_address(address)
+    if not addr or not isinstance(clients, list):
+        return False
+    indexed = [(i, c) for i, c in enumerate(clients) if isinstance(c, dict)]
+    target = None
+    target_index = None
+    for i, client in indexed:
+        if normalize_address(client.get("address", "")) == addr:
+            target = client
+            target_index = i
+            break
+    if target is None:
+        return False
+    region = capture_rect if capture_rect is not None and capture_rect.is_valid() else _client_rect(target)
+    if region is None:
+        return False
+    target_layer = _stack_layer(target)
+    focused = None
+    for _, client in indexed:
+        if client.get("focusHistoryID") == 0:
+            focused = normalize_address(client.get("address", ""))
+            break
+
+    for i, other in indexed:
+        if i == target_index:
+            continue
+        if not _shown_with_target(target, other):
+            continue
+        other_rect = _client_rect(other)
+        if other_rect is None or not _rects_overlap(region, other_rect):
+            continue
+        other_layer = _stack_layer(other)
+        if other_layer != target_layer:
+            if other_layer > target_layer:
+                return True
+            continue
+        # Same band. Tiled windows draw the focused one last.
+        if target_layer == 0:
+            other_addr = normalize_address(other.get("address", ""))
+            if other_addr == focused and addr != focused:
+                return True
+            if addr == focused:
+                continue
+        if i > target_index:
+            return True
+    return False
+
+
+def capture_is_occluded(address, capture_rect=None):
+    clients = _hyprctl_json(["clients"])
+    if not isinstance(clients, list):
+        return False
+    return window_is_occluded(address, clients, capture_rect)
+
+
 def capture_window_frame(address, rect, *, output_path=None, timeout_ms=1000, backend=None):
     """Capture a window's region to a PNG file. Returns (ok, path_or_none, method_or_reason)."""
     ok, path, reason = _capture_window_frame(
@@ -3239,6 +3346,15 @@ def cmd_capture(args):
         else:
             print(f"dry-run capture {addr} {rect.to_grim_region()} -> {out_path}")
         return 0
+
+    if capture_is_occluded(addr, rect):
+        if not args.output:
+            clear_frame_cache(address=addr)
+        record_last_action("capture", "fallback", address=addr, reason="occluded")
+        if args.json:
+            print(json.dumps({"ok": False, "address": addr, "reason": "occluded"}, indent=2, sort_keys=True))
+        # Non-zero tells minimize.sh to skip the overlay and use a plain minimize.
+        return 1
 
     ok, saved, method = capture_window_frame(
         addr, rect, output_path=out_path, timeout_ms=cfg["capture_timeout_ms"]

@@ -563,6 +563,8 @@ class Gallery:
                 text = ("No wallpapers in " + self.view + ".\nUse \"Add Wallpaper\" or Move"
                         " to put some here, or drag wallpapers onto this folder.")
             label = Gtk.Label(label=text, justify=Gtk.Justification.CENTER)
+            label.set_line_wrap(True)
+            label.set_max_width_chars(56)
             self.dg.style(label, "demiarch-empty")
             box.pack_start(label, False, False, 0)
             if not (self.query and here):

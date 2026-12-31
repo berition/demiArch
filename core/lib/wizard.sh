@@ -904,7 +904,7 @@ wiz_menu() {
 wiz_searchable_menu() {
   local step=$1 title=$2 body=$3 default_val=$4; shift 4
   local -a values=() labels=() details=() search_keys=() match_idx=()
-  local item rest val lbl det i n m sel=0 top=0 query='' q_low='' page avail note=''
+  local item rest val lbl det i n m sel=0 top=0 query='' q_low='' page avail note='' previous=-1 before_query=''
   for item in "$@"; do
     val=${item%%|*}
     rest=${item#*|}
@@ -944,6 +944,8 @@ wiz_searchable_menu() {
     fi
   done
 
+  if (( m > 0 )); then previous=${match_idx[sel]}; fi
+
   while true; do
     wiz_page_start "$step" "$title" "$body"
     # Reserve 2 rows below the list for the search/filter line and optional scroll/error line
@@ -956,7 +958,7 @@ wiz_searchable_menu() {
     page=$avail; (( page >= 1 )) || page=1
 
     if (( m == 0 )); then
-      sel=0; top=0
+      sel=-1; top=0
       wiz_plain_row "No matches for \"${query}\". Press Backspace to edit or Esc to clear." "$C_YELLOW"
     else
       (( sel >= m )) && sel=$(( m - 1 ))
@@ -1029,12 +1031,13 @@ wiz_searchable_menu() {
     fi
     wiz_key
     note=''
+    before_query=$query
     case $WIZ_KEY in
       UP)     (( m > 0 )) && sel=$(( (sel + m - 1) % m )) ;;
       DOWN)   (( m > 0 )) && sel=$(( (sel + 1) % m )) ;;
       PGUP)   (( m > 0 )) && { sel=$(( sel - page )); (( sel < 0 )) && sel=0; } ;;
       PGDN)   (( m > 0 )) && { sel=$(( sel + page )); (( sel >= m )) && sel=$(( m - 1 )); } ;;
-      HOME)   sel=0 ;;
+      HOME)   (( m > 0 )) && sel=0 ;;
       END)    (( m > 0 )) && sel=$(( m - 1 )) ;;
       LEFT)   [[ -z $query ]] && return 1 ;;
       ESC)
@@ -1061,6 +1064,16 @@ wiz_searchable_menu() {
       *)
         query+=$WIZ_KEY; _wiz_filter_matches; sel=0; top=0 ;;
     esac
+    # Clearing a search returns to the choice made before it, or to the item moved to
+    # within its results. Typing alone must not replace it with the first item.
+    if [[ -z $query && ( -n $before_query || $WIZ_KEY == CTRL_U ) ]]; then
+      if (( previous >= 0 )); then sel=$previous; fi
+    else
+      case $WIZ_KEY in
+        UP|DOWN|PGUP|PGDN|HOME|END)
+          if (( m > 0 )); then previous=${match_idx[sel]}; fi ;;
+      esac
+    fi
   done
 }
 
