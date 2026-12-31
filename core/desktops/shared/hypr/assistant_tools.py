@@ -631,6 +631,7 @@ class Tools:
         try:
             text = self.mcp.call(name, args)
         except Exception:
+            self.mcp.used_unavailable = True
             return "read", "settings", "Settings tools are unavailable."
         return "read", "settings", limited(redact(text))
 
@@ -714,6 +715,7 @@ class Tools:
         try:
             return getattr(self.mcp, method)(*args)
         except Exception as exc:
+            self.mcp.used_unavailable = True
             raise Rejected("Settings tools are unavailable.") from exc
 
     def propose_setting(self, args, op=None):
