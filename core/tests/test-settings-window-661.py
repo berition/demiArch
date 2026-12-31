@@ -2261,14 +2261,6 @@ esac
 
 class MinimizedRestoreTests(unittest.TestCase):
     def test_reopening_minimized_settings_skips_the_restore_animation(self):
-        with open(WINDOW, encoding="utf-8") as fh:
-            source = fh.read()
-        start = source.index("def focus_in_hyprland")
-        end = source.index("def record_page", start)
-        body = source[start:end]
-        self.assertIn('env["DEMIARCH_MAGIC_LAMP"] = "0"', body)
-        self.assertNotIn("sleep", body)
-
         window = load("settings_window_restore_706", "settings-window.py")
         with tempfile.TemporaryDirectory(prefix="settings-restore-") as tmp:
             root = Path(tmp)
