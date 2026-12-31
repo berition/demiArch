@@ -21,6 +21,7 @@ import math
 import os
 import re
 import signal
+import socket
 import stat
 import subprocess
 import sys
@@ -1010,6 +1011,35 @@ def panel_pidfile():
     return os.path.join(runtime, f"demiarch-bar-panel.{os.getuid()}")
 
 
+def panel_timing_enabled():
+    """True when DEMIARCH_PANEL_TIMING=1 or popup debugging is enabled."""
+    if os.environ.get("DEMIARCH_PANEL_TIMING") == "1":
+        return True
+    return popup_debug_enabled()
+
+
+def panel_timing_log(panel, stage, **fields):
+    """Append a monotonic timestamp timing line to $XDG_RUNTIME_DIR/demiarch-popup.log."""
+    if not panel_timing_enabled():
+        return
+    try:
+        rt = secure_runtime_dir()
+        path = os.path.join(rt, "demiarch-popup.log")
+        now = time.time()
+        lt = time.localtime(now)
+        ms = int((now - int(now)) * 1000)
+        ts = f"{time.strftime('%Y-%m-%d %H:%M:%S', lt)}.{ms:03d}"
+        mono_ms = round(time.monotonic() * 1000.0, 2)
+        extras = " ".join(f"{k}={v!r}" for k, v in fields.items())
+        line = f"{ts} pid={os.getpid()} [timing] panel={panel!r} stage={stage!r} t_mono_ms={mono_ms:.2f}"
+        if extras:
+            line += " " + extras
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(line + "\n")
+    except OSError:
+        pass
+
+
 def popup_debug_enabled():
     """True when DEMIARCH_POPUP_DEBUG=1 or $XDG_RUNTIME_DIR/demiarch-popup-debug exists."""
     if os.environ.get("DEMIARCH_POPUP_DEBUG") == "1":
@@ -1273,7 +1303,9 @@ def close_other_bar_panel(app_id):
         if len(parts) < 2:
             return False
         stored_app, stored_pid = parts[0], parts[1]
-        if stored_app == app_id or stored_pid == str(os.getpid()):
+        own_proxy = _resident_panel.get("proc")
+        own_proxy_pid = str(own_proxy.pid) if own_proxy is not None else None
+        if stored_app == app_id or stored_pid == str(os.getpid()) or (own_proxy_pid and stored_pid == own_proxy_pid):
             return False
         if _panel_pid_alive(stored_pid):
             _terminate_panel_pid(stored_pid)
@@ -1726,10 +1758,48 @@ PANEL_FOCUS_OUT_MS = 120
 PANEL_LEAVE_CLOSE_MS = 350
 
 
+def _hyprland_socket_path():
+    sig = os.environ.get("HYPRLAND_INSTANCE_SIGNATURE")
+    if not sig:
+        return None
+    rt = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+    path = os.path.join(rt, "hypr", sig, ".socket.sock")
+    return path if os.path.exists(path) else None
+
+
+def _hyprland_socket_request(command, timeout=1.0):
+    """Send one raw IPC command to Hyprland's .socket.sock, or return None if unavailable."""
+    sock_path = _hyprland_socket_path()
+    if not sock_path:
+        return None
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+            sock.settimeout(timeout)
+            sock.connect(sock_path)
+            sock.sendall(command.encode("utf-8"))
+            chunks = []
+            while True:
+                data = sock.recv(65536)
+                if not data:
+                    break
+                chunks.append(data)
+        return b"".join(chunks).decode("utf-8", "replace")
+    except OSError:
+        return None
+
+
 def hyprctl_json(args, timeout=1.0):
-    """Run hyprctl -j <args> without a shell and parse JSON, or return None."""
+    """Query Hyprland JSON via .socket.sock (falling back to hyprctl -j <args>)."""
     if not os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"):
         return None
+    raw = _hyprland_socket_request("j/" + " ".join(str(a) for a in args), timeout=timeout)
+    if raw is not None:
+        if not raw.strip():
+            return None
+        try:
+            return json.loads(raw)
+        except ValueError:
+            return None
     try:
         proc = subprocess.run(
             ["hyprctl", "-j", *args],
@@ -1749,9 +1819,12 @@ def hyprctl_json(args, timeout=1.0):
 
 
 def hyprctl_dispatch(expr, timeout=1.0):
-    """Run a single Hyprland dispatcher without a shell."""
+    """Run a single Hyprland dispatcher via .socket.sock (falling back to hyprctl)."""
     if not os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"):
         return False
+    raw = _hyprland_socket_request(f"/dispatch {expr}", timeout=timeout)
+    if raw is not None:
+        return raw.strip() in ("ok", "")
     try:
         proc = subprocess.run(
             ["hyprctl", "dispatch", expr],
@@ -2122,11 +2195,15 @@ end)
         int(size[1]) if size else 0,
     )
     ok = False
-    try:
-        proc = subprocess.run(["hyprctl", "eval", lua], capture_output=True, text=True, timeout=2)
-        ok = proc.returncode == 0
-    except (OSError, subprocess.SubprocessError):
-        ok = False
+    raw = _hyprland_socket_request(f"/eval {lua}", timeout=2.0)
+    if raw is not None:
+        ok = raw.strip() in ("ok", "")
+    else:
+        try:
+            proc = subprocess.run(["hyprctl", "eval", lua], capture_output=True, text=True, timeout=2)
+            ok = proc.returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            ok = False
     popup_debug_log(
         "placer", "handler_registered",
         anchor=anchor, wm_class=wm_class, pid=pid, border=border,
@@ -2359,6 +2436,8 @@ class PopupOpacityAnimation:
             self._apply(self._end_value)
             self.running = False
             self._source = None
+            if self._end_value >= 1.0:
+                panel_timing_log(getattr(self, "_panel_name", "panel"), "fade_done", ticks=self._tick_count, driver=self.driver)
             done = self._on_done
             self._on_done = None
             if done is not None:
@@ -2378,6 +2457,8 @@ def start_popup_open_animation(window, start_opacity=0.0):
     if dim is not None:
         targets.append(dim)
     if not popup_animation_enabled():
+        panel_name = getattr(window, "_panel_class", None) or window.get_title() or "panel"
+        panel_timing_log(panel_name, "first_visible_frame", driver="instant", duration_ms=0)
         for target in targets:
             try:
                 target.set_opacity(1.0)
@@ -2385,7 +2466,9 @@ def start_popup_open_animation(window, start_opacity=0.0):
                 pass
         return None
     anim = PopupOpacityAnimation(targets)
+    anim._panel_name = getattr(window, "_panel_class", None) or window.get_title() or "panel"
     window._popup_opacity_anim = anim
+    panel_timing_log(anim._panel_name, "first_visible_frame", driver="starting", duration_ms=POPUP_OPEN_ANIM_MS)
     anim.start(float(start_opacity), 1.0, POPUP_OPEN_ANIM_MS)
     return anim
 
@@ -2583,6 +2666,7 @@ class FloatingPopupPlacer:
                 pass
             GLib.timeout_add(250, self._safety_reveal)
         if window is not None:
+            panel_timing_log(wm_class, "window_built", anchor=anchor)
             window.connect("size-allocate", self._on_size_allocate)
             window.connect("destroy", self._on_destroy)
             if os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"):
@@ -2642,6 +2726,8 @@ class FloatingPopupPlacer:
             return
         previous = self._last_alloc
         self._last_alloc = size
+        if previous is None:
+            panel_timing_log(self.wm_class, "mapped", anchor=self.anchor, size=size)
         popup_debug_log("placer", "signal", signal="size-allocate", wm_class=self.wm_class,
                         alloc=size, placed_once=self._placed_once)
         # The open handler already placed the first size. Later growth is re-anchored once.
@@ -2781,7 +2867,7 @@ class FloatingPopupPlacer:
         GLib.timeout_add(250, self._safety_reveal)
         return False
 
-    def _placement_confirmed(self):
+    def _placement_confirmed(self, client=None, monitors=None):
         if not self._content_ready or self.window is None:
             return False
         dim = getattr(self.window, "_popup_dim_window", None)
@@ -2789,10 +2875,11 @@ class FloatingPopupPlacer:
                 and hasattr(self.window, "get_mapped")
                 and self.window.get_mapped() and not dim.get_mapped()):
             return False
-        try:
-            client = find_popup_client(self._hypr_query(['clients']), self.wm_class, pid=self._pid)
-        except Exception:
-            return False
+        if client is None:
+            try:
+                client = find_popup_client(self._hypr_query(['clients']), self.wm_class, pid=self._pid)
+            except Exception:
+                return False
         if client is None:
             return False
         if client.get("address"):
@@ -2805,10 +2892,11 @@ class FloatingPopupPlacer:
         if w <= 1 or h <= 1:
             return False
         fitted = self._fitted_size
-        try:
-            monitors = self._hypr_query(['monitors'])
-        except Exception:
-            return False
+        if monitors is None:
+            try:
+                monitors = self._hypr_query(['monitors'])
+            except Exception:
+                return False
         if not isinstance(monitors, list):
             return False
         mon = None
@@ -2883,8 +2971,11 @@ class FloatingPopupPlacer:
                 self.place_once(poll=poll)
             except Exception as exc:  # noqa: BLE001 - placement is best effort
                 popup_debug_log("placer", "exception", error=repr(exc), trigger=self._last_trigger)
-            if self._hidden_for_placement and self._content_ready and self._placement_confirmed():
-                GLib.idle_add(self._reveal_window)
+            cached = getattr(self, "_last_query_snapshot", None)
+            c_client, c_monitors = cached if isinstance(cached, tuple) else (None, None)
+            if self._hidden_for_placement and self._content_ready and self._placement_confirmed(client=c_client, monitors=c_monitors):
+                panel_timing_log(self.wm_class, "placed", anchor=self.anchor)
+                GLib.idle_add(self._reveal_window, True)
             poll = False
             with self._lock:
                 if self._pending and self._active and not self._idle_after_drag():
@@ -2929,6 +3020,7 @@ class FloatingPopupPlacer:
         if not isinstance(monitors, list) or not monitors:
             popup_debug_log("placer", "skip", reason="no_monitors", trigger=self._last_trigger)
             return False
+        self._last_query_snapshot = (client, monitors)
 
         cursor = self._launch_cursor
         target_mon = None
@@ -3158,6 +3250,7 @@ class FloatingPopupPlacer:
         addr = str(client["address"])
         sel = f"window = 'address:{addr}'"
         move_ok = self._hypr_dispatch(f"hl.dsp.window.move({{ x = {tx}, y = {ty}, {sel} }})")
+        self._last_query_snapshot = None
         self._own_target = (int(tx), int(ty))
         self._own_dispatch_at = time.monotonic()
         self._placed_once = True

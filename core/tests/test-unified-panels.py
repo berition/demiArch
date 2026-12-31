@@ -962,5 +962,187 @@ class BluetoothForgetConfirmationTests(unittest.TestCase):
         self.assertIsNotNone(self.win._leave_close_source)
 
 
+
+@unittest.skipUnless(HAS_GTK, "GTK display not available")
+class RealMenuDaemonSwitchTests(unittest.TestCase):
+    """Drive the real resident demiarch_menu.py daemon for all 5 previously failing pairs."""
+
+    PAIRS = (
+        ("power", "Power", "northeast", "settings", "Settings", "northwest"),
+        ("settings", "Settings", "northwest", "power", "Power", "northeast"),
+        ("titlebars", "Title bars", "northwest", "windows", "Windows", "northwest"),
+        ("windows", "Windows", "northwest", "updates", "Updates", "southeast"),
+        ("updates", "Updates", "southeast", "notifications", "Notifications", "northwest"),
+    )
+
+    def test_real_daemon_menu_to_menu_switches_keep_target_open(self):
+        import json
+        menu_py = str(HYPR_DIR / "demiarch_menu.py")
+        with tempfile.TemporaryDirectory(prefix="demiarch-real-switch-") as tmp:
+            env = os.environ.copy()
+            env["XDG_RUNTIME_DIR"] = tmp
+            env["XDG_CONFIG_HOME"] = tmp
+            env["XDG_STATE_HOME"] = tmp
+            env["DEMIARCH_MENU_NO_FOCUS_CLOSE"] = "1"
+            env["PYTHONPATH"] = str(HYPR_DIR)
+
+            daemon = subprocess.Popen(
+                [sys.executable, menu_py, "daemon"],
+                env=env, stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
+            )
+            self.addCleanup(lambda: (daemon.terminate(), daemon.wait(timeout=3)))
+            # Wait for daemon socket to come up.
+            deadline = time.monotonic() + 5.0
+            while time.monotonic() < deadline:
+                st = subprocess.run(
+                    [sys.executable, menu_py, "status", "--json"],
+                    env=env, capture_output=True, text=True, timeout=2,
+                )
+                if st.returncode == 0 and json.loads(st.stdout).get("daemon_running"):
+                    break
+                time.sleep(0.05)
+
+            for s_id, s_title, s_anc, t_id, t_title, t_anc in self.PAIRS:
+                with self.subTest(source=s_id, target=t_id):
+                    p1 = subprocess.Popen(
+                        [
+                            sys.executable, menu_py, "run",
+                            "--menu-id", s_id, "--title", s_title,
+                            "--anchor", s_anc, "--stdin-format", "json",
+                        ],
+                        stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                        stderr=subprocess.PIPE, text=True, env=env,
+                    )
+                    p1.stdin.write(json.dumps([{"id": "a", "label": "Item A"}]) + "\n")
+                    p1.stdin.close()
+                    # Wait until source menu is active.
+                    t_open = time.monotonic() + 3.0
+                    while time.monotonic() < t_open:
+                        st = json.loads(subprocess.check_output(
+                            [sys.executable, menu_py, "status", "--json"],
+                            env=env, text=True, timeout=2,
+                        ))
+                        if st.get("open") and (st.get("active") or {}).get("menu_id") == s_id:
+                            break
+                        time.sleep(0.03)
+                    self.assertTrue(st.get("open"), f"{s_id} did not open: {st}")
+
+                    t_sw = time.monotonic()
+                    p2 = subprocess.Popen(
+                        [
+                            sys.executable, menu_py, "run",
+                            "--menu-id", t_id, "--title", t_title,
+                            "--anchor", t_anc, "--stdin-format", "json",
+                        ],
+                        stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                        stderr=subprocess.PIPE, text=True, env=env,
+                    )
+                    p2.stdin.write(json.dumps([{"id": "b", "label": "Item B"}]) + "\n")
+                    p2.stdin.close()
+
+                    # First client must exit cleanly (outcome=replaced -> rc=1), never SIGTERM (-15)
+                    # and never hang in a ~750ms proxy deadlock.
+                    p1.wait(timeout=3)
+                    sw_ms = (time.monotonic() - t_sw) * 1000.0
+                    self.assertEqual(p1.returncode, 1, f"{s_id}->{t_id}: p1 rc={p1.returncode}")
+                    self.assertLess(sw_ms, 600.0, f"{s_id}->{t_id}: slow switch {sw_ms:.1f}ms")
+
+                    # Give any late close events time to arrive; target must stay open.
+                    time.sleep(0.25)
+                    self.assertIsNone(p2.poll(), f"{s_id}->{t_id}: target exited early with {p2.poll()}")
+                    st2 = json.loads(subprocess.check_output(
+                        [sys.executable, menu_py, "status", "--json"],
+                        env=env, text=True, timeout=2,
+                    ))
+                    self.assertTrue(st2.get("open"), f"{s_id}->{t_id}: target closed: {st2}")
+                    self.assertEqual((st2.get("active") or {}).get("menu_id"), t_id, st2)
+
+                    subprocess.run(
+                        [sys.executable, menu_py, "close"],
+                        env=env, check=True, stdout=subprocess.DEVNULL, timeout=3,
+                    )
+                    p2.wait(timeout=3)
+
+
+class LauncherFloatingBackdropTests(unittest.TestCase):
+    """Anchored launcher uses floating=True backdrop so Layer.TOP blur never covers it."""
+
+    def test_launcher_uses_floating_backdrop_when_anchored(self):
+        src = (HYPR_DIR / "app-launcher.py").read_text(encoding="utf-8")
+        # Both present_at and show_all must pass floating=True when self._placer is present.
+        self.assertGreaterEqual(src.count("floating=True, placer=placer, owner=self"), 2)
+        self.assertIn("placer.add_reveal_callback(self._backdrop.reveal)", src)
+
+
+class HyprlandSocketAndTimingTests(unittest.TestCase):
+    """Direct .socket.sock IPC avoids hyprctl subprocesses and DEMIARCH_PANEL_TIMING logs stages."""
+
+    def test_hyprctl_json_and_dispatch_use_socket_ipc_without_subprocess(self):
+        import socket as _socket
+        import threading as _threading
+
+        with tempfile.TemporaryDirectory(prefix="demiarch-hypr-sock-") as tmp:
+            sig = "test_ipc_sig"
+            hdir = Path(tmp) / "hypr" / sig
+            hdir.mkdir(parents=True)
+            sock_path = str(hdir / ".socket.sock")
+            srv = _socket.socket(_socket.AF_UNIX, _socket.SOCK_STREAM)
+            srv.bind(sock_path)
+            srv.listen(8)
+            seen = []
+            stop = _threading.Event()
+
+            def _serve():
+                srv.settimeout(0.1)
+                while not stop.is_set():
+                    try:
+                        conn, _ = srv.accept()
+                    except _socket.timeout:
+                        continue
+                    except OSError:
+                        break
+                    data = conn.recv(65536).decode("utf-8", "replace")
+                    seen.append(data)
+                    if data == "j/monitors":
+                        conn.sendall(b'[{"name":"DP-1"}]')
+                    else:
+                        conn.sendall(b"ok")
+                    conn.close()
+
+            th = _threading.Thread(target=_serve, daemon=True)
+            th.start()
+            self.addCleanup(lambda: (stop.set(), srv.close()))
+
+            with mock.patch.dict(os.environ, {
+                "XDG_RUNTIME_DIR": tmp,
+                "HYPRLAND_INSTANCE_SIGNATURE": sig,
+            }):
+                with mock.patch.object(dg.subprocess, "run", side_effect=AssertionError("subprocess.run should not be called")):
+                    mons = dg.hyprctl_json(["monitors"])
+                    self.assertEqual(mons, [{"name": "DP-1"}])
+                    self.assertTrue(dg.hyprctl_dispatch("hl.dsp.window.tag({ tag = '-x' })"))
+                    self.assertTrue(dg.prepare_corner_placement("northeast", "org.demiarch.panel.northeast"))
+
+            self.assertIn("j/monitors", seen)
+            self.assertTrue(any(s.startswith("/dispatch ") for s in seen), seen)
+            self.assertTrue(any(s.startswith("/eval ") for s in seen), seen)
+
+    def test_panel_timing_log_writes_monotonic_timestamps_when_env_set(self):
+        with tempfile.TemporaryDirectory(prefix="demiarch-timing-") as tmp:
+            with mock.patch.dict(os.environ, {
+                "XDG_RUNTIME_DIR": tmp,
+                "DEMIARCH_PANEL_TIMING": "1",
+            }):
+                dg.panel_timing_log("power", "window_built", anchor="northeast")
+            log_path = Path(tmp) / "demiarch-popup.log"
+            self.assertTrue(log_path.exists())
+            text = log_path.read_text(encoding="utf-8")
+            self.assertIn("[timing]", text)
+            self.assertIn("panel='power'", text)
+            self.assertIn("stage='window_built'", text)
+            self.assertIn("t_mono_ms=", text)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
