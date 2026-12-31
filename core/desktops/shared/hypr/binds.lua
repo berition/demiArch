@@ -9,18 +9,8 @@ local hypr = home .. "/.config/hypr/"
 -- Apps (the default keys, mapped to the apps demiArch installs)
 hl.bind("SUPER + SPACE", hl.dsp.exec_cmd(hypr .. "launcher.sh"))
 hl.bind("SUPER + CTRL + SPACE", hl.dsp.exec_cmd(hypr .. "settings.sh"))
--- Optional local AI assistant (#610): bound only when it is turned on.
-do
-  local config = os.getenv("XDG_CONFIG_HOME")
-  if config == nil or config == "" then config = home .. "/.config" end
-  local f = io.open(config .. "/demiarch/local-assistant", "r")
-  if f then
-    f:close()
-    -- Start the assistant from the same toolbox as this file, without another config link.
-    local command = [[python3 -B "$(dirname -- "$(readlink -f -- "$HOME/.config/hypr/binds.lua")")/assistant.py"]]
-    hl.bind("SUPER + SHIFT + SPACE", hl.dsp.exec_cmd(command))
-  end
-end
+-- Local AI assistant (#610): the launcher checks at each key press whether it is turned on.
+hl.bind("SUPER + SHIFT + SPACE", hl.dsp.exec_cmd([[bash "$(dirname -- "$(readlink -f -- "$HOME/.config/hypr/binds.lua")")/assistant-launch.sh"]]))
 hl.bind("SUPER + T", hl.dsp.exec_cmd(hypr .. "app-open.sh --keybind terminal"))
 hl.bind("SUPER + Return", hl.dsp.exec_cmd(hypr .. "app-open.sh --keybind terminal"))
 hl.bind("SUPER + W", hl.dsp.exec_cmd(hypr .. "app-open.sh --keybind browser"))

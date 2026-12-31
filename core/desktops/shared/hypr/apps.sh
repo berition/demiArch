@@ -4,6 +4,7 @@
 # apps-settings.py, which runs "demiarch apps" for every read and change.
 #
 #   apps.sh            the Apps window
+#   apps.sh --focus assistant  the Apps window scrolled to Local AI assistant
 #   apps.sh --dump     the app states as JSON (no display needed)
 set -uo pipefail
 

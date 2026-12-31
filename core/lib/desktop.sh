@@ -699,6 +699,10 @@ desktop_link_settings_apps() {
     [[ -f $source ]] || continue
     managed_link "$source" "$dir/${source##*/}"
   done
+  if [[ -f $DEMIARCH_ROOT/packages/local-assistant/demiarch-local-assistant.desktop ]]; then
+    managed_link "$DEMIARCH_ROOT/packages/local-assistant/demiarch-local-assistant.desktop" \
+      "$dir/demiarch-local-assistant.desktop"
+  fi
   for link in "$dir"/demiarch-*.desktop; do
     [[ -L $link ]] || continue
     target=$(readlink "$link")
