@@ -384,17 +384,14 @@ class UpdaterAnchorTests(unittest.TestCase):
         self.assertEqual(UPD.normalize_anchor("top-right"), "northeast")
         self.assertEqual(UPD.normalize_anchor("invalid-corner"), "center")
 
-    def test_flush_anchor_css_matches_demiarch_menu(self):
+    def test_frame_css_uses_shared_popup_border(self):
         css = UPD.UPDATER_CSS
-        self.assertIn(".demiarch-updater-frame.southeast", css)
-        self.assertIn("border-radius: 10px 0 0 0;", css)
-        self.assertIn("border-width: 2px 0 0 2px;", css)
-        self.assertIn(".demiarch-updater-frame.northeast", css)
-        self.assertIn("border-radius: 0 0 0 10px;", css)
-        self.assertIn("border-width: 0 0 2px 2px;", css)
-        self.assertIn(".demiarch-updater-frame.southwest", css)
-        self.assertIn(".demiarch-updater-frame.northwest", css)
-        self.assertIn(".demiarch-updater-frame.center", css)
+        for anchor in ("center", "northwest", "northeast", "southwest", "southeast",
+                       "north", "south", "west", "east"):
+            self.assertNotIn(".demiarch-updater-frame." + anchor + " {{", css)
+        with open(UPDATER_PY, encoding="utf-8") as fh:
+            source = fh.read()
+        self.assertIn('selectors=(".demiarch-updater-frame",)', source)
 
     def test_anchor_placement_edges_margins_and_workarea_clamping(self):
         geom = (0, 0, 1280, 720)
@@ -490,9 +487,10 @@ class UpdaterAnchorTests(unittest.TestCase):
 
         # CSS card styling matches demiarch_menu.py and app-launcher.py (translucent for blur)
         self.assertIn("background-color: alpha({surface}, 0.88);", UPD.UPDATER_CSS)
-        self.assertIn("border-color: alpha({primary}, 0.55);", UPD.UPDATER_CSS)
-        self.assertIn("border-width: 2px;", UPD.UPDATER_CSS)
-        self.assertIn("border-radius: 10px;", UPD.UPDATER_CSS)
+        frame = UPD.UPDATER_CSS.split("\n.demiarch-updater-frame {{\n", 1)[1].split("}}", 1)[0]
+        self.assertNotIn("border-color: alpha({primary}, 0.55);", frame)
+        self.assertNotIn("border-width: 2px;", frame)
+        self.assertNotIn("border-radius: 10px;", frame)
 
         with open(UPDATER_PY, encoding="utf-8") as fh:
             upd_src = fh.read()

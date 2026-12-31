@@ -526,7 +526,7 @@ def palette(path=None):
     return colors
 
 
-def popup_border_css(settings=None, primary="@primary"):
+def popup_border_css(settings=None, primary="@primary", selectors=None):
     """CSS rules drawing the Hyprland-matched border inside floating corner popups and Calendar (#697)."""
     s = settings or tooltip_border_settings()
     color = s.get("color") or primary
@@ -536,6 +536,13 @@ def popup_border_css(settings=None, primary="@primary"):
     w_px = _css_px(width)
     r_px = _css_px(radius)
     ir_px = _css_px(inner_radius)
+    if selectors is not None:
+        return (
+            "\n" + ", ".join(selectors) + " {\n"
+            "  border: " + w_px + "px solid " + color + ";\n"
+            "  border-radius: " + r_px + "px;\n"
+            "}\n"
+        )
     return (
         "\nwindow.demiarch-panel {\n"
         "  background-color: transparent;\n"
