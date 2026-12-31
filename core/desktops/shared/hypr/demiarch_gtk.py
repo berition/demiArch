@@ -562,7 +562,7 @@ def palette(path=None):
     return colors
 
 
-def popup_border_css(settings=None, primary="@primary"):
+def popup_border_css(settings=None, primary="@primary", selectors=None):
     """CSS rules drawing the Hyprland-matched border inside floating corner popups and Calendar (#697)."""
     s = settings or tooltip_border_settings()
     color = s.get("color") or primary
@@ -572,6 +572,13 @@ def popup_border_css(settings=None, primary="@primary"):
     w_px = _css_px(width)
     r_px = _css_px(radius)
     ir_px = _css_px(inner_radius)
+    if selectors is not None:
+        return (
+            "\n" + ", ".join(selectors) + " {\n"
+            "  border: " + w_px + "px solid " + color + ";\n"
+            "  border-radius: " + r_px + "px;\n"
+            "}\n"
+        )
     return (
         "\nwindow.demiarch-panel {\n"
         "  background-color: transparent;\n"
@@ -4554,7 +4561,7 @@ def pack_setting_controls(row, control, reset):
 
 def setup_setting_row(row, texts, title, description, control, reset):
     style(row, "demiarch-setting-row")
-    style_setting_text(texts, title, [description])
+    style_setting_text(texts, title, [] if description is None else [description])
     pack_setting_controls(row, control, reset)
     indicator = ModifiedIndicator(row, control, title.get_text())
     row.modified_indicator = indicator
@@ -4575,6 +4582,55 @@ def setup_setting_row(row, texts, title, description, control, reset):
 
     row.connect("destroy", row_destroyed)
     return indicator
+
+
+def build_panel_setting_row(title, control, reset, description=None, row=None):
+    """Build a dedicated demiArch setting row with the shared Reset slot and accent bar."""
+    if row is None:
+        row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+    texts = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+    texts.set_valign(Gtk.Align.CENTER)
+    title_line = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+    label = Gtk.Label(label=title, xalign=0)
+    label.set_line_wrap(True)
+    title_line.pack_start(label, False, False, 0)
+    source = make_setting_source_label("demiArch")
+    title_line.pack_start(source, False, False, 0)
+    texts.pack_start(title_line, False, False, 0)
+    desc = None
+    if description:
+        desc = Gtk.Label(label=description, xalign=0)
+        desc.set_line_wrap(True)
+        style(desc, "demiarch-empty")
+        texts.pack_start(desc, False, False, 0)
+    row.pack_start(texts, True, True, 0)
+    row.source_label = source
+    row.setting_source = "demiArch"
+    row.setting_title = label
+    row.reset_button = reset
+    setup_setting_row(row, texts, label, desc, control, reset)
+    return row
+
+
+def panel_settings_store():
+    """Load hyprland-settings.py for dedicated panels that share its modified comparison."""
+    for name in ("hyprland_settings_store", "demiarch_panel_settings_store"):
+        if name in sys.modules:
+            return sys.modules[name]
+    import importlib.machinery
+    import importlib.util
+    name = "demiarch_panel_settings_store"
+    path = os.path.join(os.path.dirname(os.path.realpath(__file__)), "hyprland-settings.py")
+    loader = importlib.machinery.SourceFileLoader(name, path)
+    spec = importlib.util.spec_from_loader(name, loader)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    try:
+        loader.exec_module(module)
+    except BaseException:
+        sys.modules.pop(name, None)
+        raise
+    return module
 
 
 def set_setting_row_modified(row, indicator, reset, modified, animate=False):

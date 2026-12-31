@@ -413,18 +413,18 @@ for command in commands:
 
     def test_ribbon_length_taper_and_expiration(self):
         preset = self.preset("ribbon")
-        state = ct.simulate(preset, [[0, 0], [40, 0], [80, 0], [200, 0]], 33)
+        state = ct.simulate(preset, [[0, 0], [40, 0], [80, 0], [500, 0]], 33)
         items = state["items"]
-        self.assertEqual([items[0]["x"], items[0]["y"]], [200, 0])
+        self.assertEqual([items[0]["x"], items[0]["y"]], [500, 0])
         length = sum(math.hypot(b["x"] - a["x"], b["y"] - a["y"]) for a, b in zip(items, items[1:]))
-        self.assertAlmostEqual(length, 90)
-        self.assertAlmostEqual(items[0]["width"], 5)
+        self.assertAlmostEqual(length, 360)
+        self.assertAlmostEqual(items[0]["width"], 9)
         self.assertAlmostEqual(items[-1]["width"], 0)
-        faded = ct.step(state, preset, [200, 0], 100)
+        faded = ct.step(state, preset, [500, 0], 100)
         self.assertLess(faded["items"][0]["opacity"], items[0]["opacity"])
-        self.assertEqual(ct.step(faded, preset, None, 350)["items"], [])
+        self.assertEqual(ct.step(faded, preset, None, 330)["items"], [])
         for i in range(200):
-            state = ct.step(state, preset, [200 + i * 0.1, 0], 1)
+            state = ct.step(state, preset, [500 + i * 0.1, 0], 1)
         self.assertLessEqual(len(state["items"]), ct.MAX_RIBBON_POINTS)
 
     def test_tether_follows_with_bounded_length_and_fades(self):

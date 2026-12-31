@@ -1142,9 +1142,9 @@ def _as_number(value):
     return None
 
 
-def values_differ(key, value, default):
+def values_differ(key, value, default, option=None):
     """True when value differs from default, comparing numbers with a step-tied tolerance."""
-    opt = BY_KEY.get(key, {})
+    opt = BY_KEY.get(key, {}) if option is None else option
     kind = opt.get("type")
     if kind in ("int", "float"):
         left, right = _as_number(value), _as_number(default)
@@ -1165,16 +1165,19 @@ def values_differ(key, value, default):
     return value != default
 
 
-def setting_is_modified(key, overrides, live_values=None):
+def setting_is_modified(key, overrides, live_values=None, option=None):
     """Modified means the saved value differs from the shipped default.
 
     A saved override that equals the shipped default is not modified. With no override,
     the shipped default applies, so a live value changed only by Reduced Effects is not
     treated as a user change.
+    Dedicated panels pass their own option (type and shipped default) for settings kept
+    outside hyprland-settings.json.
     """
     if key not in overrides:
         return False
-    return values_differ(key, overrides[key], BY_KEY[key]["default"])
+    default = BY_KEY[key]["default"] if option is None else option["default"]
+    return values_differ(key, overrides[key], default, option=option)
 
 
 def effective_value(key, overrides, live_values=None, environ=None):

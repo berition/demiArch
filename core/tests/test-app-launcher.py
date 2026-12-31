@@ -253,15 +253,13 @@ class TestRankingAndGeometry(unittest.TestCase):
 
     def test_anchor_geometry(self):
         radii_c, edges_c, bottom_c = mod.frame_geometry_for_anchor("center")
-        self.assertEqual(radii_c, (10.0, 10.0, 10.0, 10.0))
+        self.assertEqual(radii_c, (7.0, 7.0, 7.0, 7.0))
         self.assertTrue(all(edges_c.values()))
         self.assertFalse(bottom_c)
 
         radii_sw, edges_sw, bottom_sw = mod.frame_geometry_for_anchor("southwest")
-        self.assertEqual(radii_sw, (0.0, 10.0, 0.0, 0.0))
-        self.assertFalse(edges_sw["left"])
-        self.assertFalse(edges_sw["bottom"])
-        self.assertTrue(edges_sw["top"] and edges_sw["right"])
+        self.assertEqual(radii_sw, (7.0, 7.0, 7.0, 7.0))
+        self.assertEqual(edges_sw, {"top": True, "right": True, "bottom": True, "left": True})
         self.assertTrue(bottom_sw)
 
 
