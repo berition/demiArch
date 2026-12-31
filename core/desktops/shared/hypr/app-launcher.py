@@ -2113,7 +2113,9 @@ class LauncherDaemon:
             }
             return json.dumps(payload)
         if action == "dismiss" or action == "close":
-            token = parts[1] if len(parts) >= 2 else os.environ.get("DEMIARCH_PANEL_TOKEN")
+            # "dismiss center" (launcher.sh dismiss) carries an anchor, not a token.
+            token = parts[1] if len(parts) >= 2 and parts[1] not in VALID_ANCHORS else None
+            token = token or os.environ.get("DEMIARCH_PANEL_TOKEN")
             if token and dg_token_stale(token):
                 # Close meant for an earlier open generation: keep the current drawer.
                 return "stale"

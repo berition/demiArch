@@ -1098,7 +1098,7 @@ def _next_panel_token_locked():
         current = 0
     current += 1
     try:
-        _atomic_write_text(path, f"{current}\\n")
+        _atomic_write_text(path, f"{current}\n")
     except OSError:
         pass
     return str(current)
@@ -1125,9 +1125,27 @@ def is_panel_owner(app_id):
 
 
 def write_panel_pid(app_id):
+    """Record this process as the open bar panel, keeping its open token when it has one.
+
+    bar-panel.sh and claim_bar_panel() write "APP PID TOKEN". Re-writing the record for
+    the same app and pid keeps that token; otherwise a new token is assigned.
+    """
     path = panel_pidfile()
-    with open(path, "w", encoding="utf-8") as fh:
-        fh.write(f"{app_id} {os.getpid()}\n")
+    lock_path = path + ".lock"
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(lock_path, "w", encoding="utf-8") as lock_fh:
+        fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX)
+        token = None
+        try:
+            with open(path, encoding="utf-8") as fh:
+                app, pid, token = _split_panel_record(fh.read())
+            if app != app_id or pid != str(os.getpid()):
+                token = None
+        except OSError:
+            token = None
+        if not token:
+            token = _next_panel_token_locked()
+        _atomic_write_text(path, f"{app_id} {os.getpid()} {token}\n")
     return path
 
 
@@ -1327,7 +1345,7 @@ def _write_panel_pid_locked(app_id, pid, token=None):
         fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX)
         if token is None:
             token = _next_panel_token_locked()
-        _atomic_write_text(path, f"{app_id} {int(pid)} {token}\\n")
+        _atomic_write_text(path, f"{app_id} {int(pid)} {token}\n")
     return token
 
 

@@ -1144,8 +1144,8 @@ def pump(ms=300):
             Gtk.main_iteration_do(False)
         time.sleep(0.01)
 
+import re
 def classes():
-    import re
     out = subprocess.run(["xwininfo", "-root", "-tree"], capture_output=True, text=True).stdout
     ids = re.findall(r"(0x[0-9a-f]+)", out)
     res = []
@@ -1165,12 +1165,26 @@ try:
         except OSError:
             time.sleep(0.05)
     assert m.send_daemon_command("status") == "closed"
-    assert m.send_daemon_command("open southwest") == "opened"
+    # Same entry point as the bar's Apps button: launcher.sh --anchor southwest.
+    launcher_sh = os.path.join(os.path.dirname(os.path.realpath(path)), "launcher.sh")
+    subprocess.run([launcher_sh, "--anchor", "southwest"], capture_output=True, text=True, timeout=10)
     time.sleep(0.6)
     info = json.loads(m.send_daemon_command("info"))
     assert info["open"] and info["anchor"] == "southwest", info
-    cls = classes()
-    assert any("org.demiarch.panel.southwest" in c for c in cls), cls
+    # Under Xvfb there is no gtk-layer-shell, so the X11 WM_CLASS stays the program class
+    # "org.demiarch.launcher" (set at startup, before the window was realized). On Hyprland
+    # the floating rule matches org.demiarch.panel.<anchor>, which the daemon sets on the
+    # fresh window it builds for an anchored open (checked by the layer-shell case below).
+    tree = subprocess.run(["xwininfo", "-root", "-tree"], capture_output=True, text=True).stdout
+    placed = []
+    for line in tree.splitlines():
+        mm = re.search(r"(\d+)x(\d+)\+(-?\d+)\+(-?\d+)\s+\+(-?\d+)\+(-?\d+)", line)
+        if mm and mm.group(1) == "480" and mm.group(2) == "520":
+            placed.append((int(mm.group(5)), int(mm.group(6))))
+    screen = Gdk.Screen.get_default()
+    sh = screen.get_height()
+    assert placed, tree
+    assert any(x <= 16 and abs((y + 520) - (sh - 44 - 8)) <= 16 or (x <= 16 and y + 520 >= sh - 80) for x, y in placed), (placed, sh, tree)
     assert m.send_daemon_command("ping") == "pong"
     assert m.send_daemon_command("dismiss") == "closed"
     assert m.send_daemon_command("open center") == "opened"

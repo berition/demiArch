@@ -1776,6 +1776,7 @@ def cmd_daemon():
     GLib = cache["GLib"]
     Gtk = cache["Gtk"]
     MenuWindow = cache["MenuWindow"]
+    dg = cache["dg"]
 
     lock_fh = open(daemon_lock_file(), "w", encoding="utf-8")
     try:
