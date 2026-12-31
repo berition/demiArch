@@ -1,0 +1,25 @@
+{
+  "_comment": "Brave Origin defaults shipped by demiArch (#593). preferences: dotted key -> {value: the demiArch default, upstream: Brave Origin's own default}. recommended_policies: Brave policies written to /etc/brave/policies/recommended/demiarch.json; the user can still change those settings.",
+  "preferences": {
+    "brave.tabs.vertical_tabs_enabled": {"value": true, "upstream": false},
+    "brave.tabs.vertical_tabs_on_right": {"value": true, "upstream": false},
+    "brave.tabs.vertical_tabs_collapsed": {"value": true, "upstream": false},
+    "brave.tabs.vertical_tabs_floating_enabled": {"value": true, "upstream": true},
+    "brave.tabs.vertical_tabs_expanded_state_per_window": {"value": true, "upstream": false},
+    "brave.tabs.vertical_tabs_show_title_on_window": {"value": false, "upstream": false},
+    "brave.tabs.vertical_tabs_show_toggle_button": {"value": false, "upstream": true},
+    "brave.tabs.always_hide_tab_close_button": {"value": true, "upstream": false},
+    "brave.tabs.tree_tabs_enabled": {"value": false, "upstream": false},
+    "brave.show_bookmarks_button": {"value": false, "upstream": true},
+    "bookmark_bar.visibility_state": {"value": 2, "upstream": 1},
+    "bookmark_bar.show_on_all_tabs": {"value": false, "upstream": false},
+    "bookmark_bar.show_tab_groups": {"value": true, "upstream": true},
+    "toolbar.pinned_actions": {"value": ["kActionShowChromeLabs"], "upstream": ["kActionShowChromeLabs"]},
+    "browser.custom_chrome_frame": {"value": false, "upstream": true},
+    "brave.new_tab_page.shows_options": {"value": 1, "upstream": 0}
+  },
+  "recommended_policies": {
+    "ShowHomeButton": false,
+    "RestoreOnStartup": 5
+  }
+}

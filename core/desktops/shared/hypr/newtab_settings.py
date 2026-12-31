@@ -59,6 +59,7 @@ def run_elevated(on, password):
             return False, "Wrong password. Nothing was changed; try again."
         lines = ((result.stderr if result.returncode else result.stdout) or "").strip().splitlines()
         return result.returncode == 0, ("Themed new-tab page: " + ("on" if on else "off")
+                                        + ". Restart Brave to apply."
                                         if result.returncode == 0 else
                                         (lines[-1] if lines else "Could not change the new-tab page."))
     except (OSError, subprocess.SubprocessError) as exc:

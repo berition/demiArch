@@ -242,6 +242,12 @@ def change_policy(on):
             raise RuntimeError("the Settings password prompt is not available")
         cmd = ["sudo", "-k", "-A", "--", POLICY_HELPER, action]
         stdin = subprocess.DEVNULL
+    elif not sys.stdin.isatty():
+        if env.get("SUDO_ASKPASS"):
+            cmd = ["sudo", "-A", "--", POLICY_HELPER, action]
+        else:
+            cmd = ["sudo", "-n", "--", POLICY_HELPER, action]
+        stdin = subprocess.DEVNULL
     else:
         cmd = ["sudo", "--", POLICY_HELPER, action]
         stdin = None
@@ -255,6 +261,12 @@ def change_policy(on):
     if result.returncode:
         detail = (result.stderr or "").strip().splitlines()
         message = detail[-1] if detail else "authentication was cancelled or sudo failed"
+        if cmd[1] == "-n" and (
+            not detail
+            or any(line.startswith("sudo:") or line.startswith("interactive authentication is required")
+                   or "sudoers" in line or "may not run sudo" in line for line in detail)
+        ):
+            raise RuntimeError("This needs administrator rights. Run it from a terminal, or use Settings.")
         raise RuntimeError(f"could not change the Brave homepage policy: {message}")
     if not policy_correct(on):
         raise RuntimeError("the Brave homepage policy did not change")
@@ -418,6 +430,7 @@ def toggle(on, dry_run):
     log(action, result)
     print(f"Themed new-tab page: {action}")
     print(result)
+    print("Restart Brave to apply.")
 
 
 def policy_state():

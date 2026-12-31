@@ -1257,7 +1257,7 @@ EOF2
 
   browser_newtab_setup
   if [[ -n ${DEMIARCH_DRY_RUN:-} ]]; then
-    echo "would set up the Brave policy folders, the starting color and the default browser"
+    echo "would set up the Brave policy folders, the starting color, the default settings and the default browser"
     enable_services demiarch-browser-color.path
     return 0
   fi
@@ -1300,6 +1300,9 @@ EOF2
     if [[ $EUID -eq 0 ]]; then group=$(id -gn "$user"); chown -h "$user:$group" "$home/.config/brave-origin-flags.conf"; fi
   fi
 
+  # Brave Origin defaults that follow demiArch until the user changes them (#593).
+  browser_brave_origin_defaults
+
   # The default browser, unless the account chose one that is not Firefox.
   command -v xdg-mime >/dev/null || return 0
   local current
@@ -1310,6 +1313,35 @@ EOF2
     done
     echo "Brave Origin is the default browser"
   fi
+}
+
+# browser_brave_origin_defaults: the Brave Origin defaults from
+# desktops/shared/brave/defaults.json (#593).
+#   - recommended policies in /etc/brave/policies/recommended/demiarch.json, which the user
+#     can still change in Brave;
+#   - initial_preferences next to Brave Origin's program, which seeds a new profile;
+#   - the other settings merged into an existing profile, only for keys the user has not
+#     changed and only while Brave is closed (brave_defaults.py).
+# A problem here is a warning, never a failed install or update.
+browser_brave_origin_defaults() {
+  local dir=$DEMIARCH_ROOT/desktops/shared/brave dest=$DEMIARCH_DESTDIR home initial
+  command -v python3 >/dev/null || { warn "python3 is missing, so the Brave Origin defaults were not applied"; return 0; }
+  python3 "$dir/brave_defaults.py" policies \
+    | managed_text "$dest/etc/brave/policies/recommended/demiarch.json" 644 || true
+
+  initial=$dest/opt/brave-origin-bin/initial_preferences
+  if [[ -d $dest/opt/brave-origin-bin ]]; then
+    python3 "$dir/brave_defaults.py" initial | managed_text "$initial" 644 || true
+  fi
+
+  home=$(config_home "$(config_user)" 2>/dev/null) || return 0
+  if [[ -n ${DEMIARCH_DRY_RUN:-} ]]; then
+    desktop_as_user env HOME="$home" python3 "$dir/brave_defaults.py" apply --dry-run || true
+    return 0
+  fi
+  desktop_as_user env HOME="$home" python3 "$dir/brave_defaults.py" apply ||
+    warn "could not apply the Brave Origin defaults"
+  return 0
 }
 
 # browser_newtab_setup: install the themed new-tab page, its socket units and its

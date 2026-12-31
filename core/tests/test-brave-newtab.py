@@ -376,7 +376,7 @@ class ToggleTests(Base):
                 self.assertNotIn("HomepageIsNewTabPage", data)
         calls = self.calls()
         self.assertEqual(calls[0], "systemctl --user show-environment | policy=yes")
-        self.assertEqual(calls[1], f"sudo -- {self.root}/usr/local/sbin/demiarch-newtab-policy off")
+        self.assertEqual(calls[1], f"sudo -n -- {self.root}/usr/local/sbin/demiarch-newtab-policy off")
         self.assertIn("systemctl --user disable --now demiarch-newtab.socket demiarch-newtab.service | policy=no",
                       calls)
         self.assertNotIn("demiarch-newtab.socket", self.systemd()["active"])
@@ -436,6 +436,83 @@ class ToggleTests(Base):
         r = self.ctl("on", "--gui", ok=False)
         self.assertNotEqual(r.returncode, 0)
         self.assertFalse(self.policy.exists())
+
+    def test_restart_message_only_after_successful_change(self):
+        notice = "Restart Brave to apply."
+        for action in ("off", "on", "toggle"):
+            r = self.cli(action)
+            self.assertEqual(r.stdout.count(notice), 1)
+            dry = self.cli(action, "--dry-run")
+            self.assertNotIn(notice, dry.stdout + dry.stderr)
+        failed = self.cli("on", ok=False, TEST_DENY_SUDO="1")
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertNotIn(notice, failed.stdout + failed.stderr)
+        self.assertNotIn(notice, self.cli("status").stdout)
+        self.assertFalse(any("brave" in c.lower() and c.startswith("systemctl ") for c in self.calls()))
+
+    def test_settings_status_shows_restart_message(self):
+        import importlib.util
+        from unittest import mock
+
+        path = CORE / "desktops/shared/hypr/newtab_settings.py"
+        spec = importlib.util.spec_from_file_location("newtab_settings_test", path)
+        settings = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(settings)
+        ly = mock.Mock()
+        ly.create_askpass_wrapper.return_value = str(self.base / "askpass")
+        real_run = subprocess.run
+
+        def run(args, **kwargs):
+            if kwargs.get("env") is not None and len(args) > 1 and str(args[1]).endswith("newtab.py"):
+                kwargs["env"] = dict(self.env, SUDO_ASKPASS=kwargs["env"]["SUDO_ASKPASS"])
+            return real_run(args, **kwargs)
+
+        with mock.patch.object(settings, "load_askpass", return_value=ly), \
+                mock.patch.object(settings.subprocess, "run", side_effect=run):
+            for on in (False, True):
+                ok, message = settings.run_elevated(on, "test-password")
+                self.assertTrue(ok, message)
+                self.assertEqual(message, f"Themed new-tab page: {'on' if on else 'off'}. Restart Brave to apply.")
+            self.env["TEST_DENY_SUDO"] = "1"
+            ok, message = settings.run_elevated(False, "test-password")
+            self.assertFalse(ok)
+            self.assertNotIn("Restart Brave to apply.", message)
+
+    def test_no_terminal_uses_noninteractive_sudo(self):
+        helper = f"{self.root}/usr/local/sbin/demiarch-newtab-policy"
+        before = self.snapshot()
+        for action in ("off", "on"):
+            self.clear()
+            r = self.cli(action, ok=False, TEST_DENY_SUDO="1")
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn("This needs administrator rights. Run it from a terminal, or use Settings.", r.stderr)
+            self.assertEqual([c.split(" | ")[0] for c in self.calls() if c.startswith("sudo ")],
+                             [f"sudo -n -- {helper} {action}"])
+        after = self.snapshot()
+        for key in set(before) | set(after):
+            if not key.endswith(("newtab.log", "newtab.lock")):
+                self.assertEqual(before.get(key), after.get(key), key)
+
+        self.clear()
+        r = self.cli("off")
+        self.assertEqual(r.returncode, 0)
+        self.clear()
+        self.cli("on", SUDO_ASKPASS=str(self.base / "askpass"))
+        self.assertIn(f"sudo -A -- {helper} on", self.calls())
+
+    def test_terminal_keeps_interactive_sudo(self):
+        master, slave = os.openpty()
+        try:
+            for extra in ({}, {"SUDO_ASKPASS": str(self.base / "askpass")}):
+                self.clear()
+                r = subprocess.run([str(CORE / "tools/newtab"), "off"], env=dict(self.env, **extra),
+                                   stdin=slave, capture_output=True, text=True, timeout=30)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertEqual([c.split(" | ")[0] for c in self.calls() if c.startswith("sudo ")],
+                                 [f"sudo -- {self.root}/usr/local/sbin/demiarch-newtab-policy off"])
+        finally:
+            os.close(master)
+            os.close(slave)
 
     def test_dry_run_changes_nothing(self):
         before = self.snapshot()

@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+# title: Brave Origin
+# summary: Show or apply the Brave Origin defaults demiArch ships
+# order: 47
+# menu: no
+# ──────────────────────────────────────────────────────────────────────────────────────────────
+#   demiarch brave                 show which Brave Origin defaults are applied (same as status)
+#   demiarch brave status [--json] show each default: applied, waiting, or changed by you
+#   demiarch brave apply           apply the defaults to settings you have not changed
+#   demiarch brave apply --dry-run say what apply would change, change nothing
+#
+# demiArch ships a few Brave Origin settings as its defaults, such as vertical tabs on the
+# right and hidden tab close buttons. A setting you have not changed follows these defaults
+# when a release changes them. A setting you changed stays as you left it.
+# Settings Brave supports as policies are recommended policies in
+# /etc/brave/policies/recommended/demiarch.json, which you can still change in Brave.
+# The other settings are merged into Brave Origin's Preferences, only while Brave is closed.
+# Install and update (demiarch update, demiarch rebuild) run apply for you.
+# The last merge is logged in ~/.local/state/demiarch/brave-defaults.log.
+# ──────────────────────────────────────────────────────────────────────────────────────────────
+set -euo pipefail
+
+here=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)
+helper=$here/../desktops/shared/brave/brave_defaults.py
+
+usage() { awk '/^# ─/ { n++; next } n == 1 { sub(/^# ?/, ""); print } n > 1 { exit }' "$0"; }
+
+case ${1:-status} in
+  -h|--help|help) usage; exit 0 ;;
+esac
+[[ -f $helper ]] || { echo "brave: brave_defaults.py is missing" >&2; exit 1; }
+exec python3 "$helper" "$@"
