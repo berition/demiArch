@@ -535,3 +535,136 @@ game draws itself.
 | Selecting a pack has no visible effect | **Use demiarch-cursor** is off. Turn it on. |
 | `source contains more than one pack` | The archive or folder holds several packs. Install each pack folder separately. |
 | Steam or another app still shows the old or default pointer | The app draws its own cursor from the Xcursor theme and does not use cursor packs, or it was started before the change. Restart the app, then log out and back in if it still shows the old pointer. See [Apps that draw their own pointer](#apps-that-draw-their-own-pointer). A Flatpak app may be unable to read `~/.local/share/icons` or `~/.icons`. A game that draws its own pointer will not use the system cursor. |
+
+
+## Cursor trails
+
+Cursor trails are an optional effect that follows the pointer. They are off by default
+and do not change your pointer itself. This version lets you look at presets and check
+your own. It does not draw trails on the screen or turn them on.
+
+### Look at the built-in trails
+
+Run these commands in a terminal:
+
+```bash
+demiarch cursor-trails status
+demiarch cursor-trails list
+demiarch cursor-trails show particles
+demiarch cursor-trails preview ribbon
+```
+
+- `particles` leaves small fading dots or shapes behind the pointer.
+- `ribbon` leaves a thin line that fades.
+- `tether` pulls a short chain of points behind the pointer.
+
+`preview` prints a short description of a sample movement. Add `--json` to any of these
+commands to get the same information in JSON format. These commands only read files.
+
+The ID of a preset is its file name without `.json`. If a built-in preset and one of
+yours have the same ID, use `builtin:particles` or `user:particles`. Plain
+`particles` works only when there is one preset with that ID.
+
+### Make your own trail preset
+
+1. Create a folder and save a copy of a built-in preset to start from:
+
+   ```bash
+   mkdir -p ~/.local/share/demiarch/cursor-trails
+   demiarch cursor-trails show tether --json > ~/my-trail.json
+   ```
+
+2. Open the copied file in a text editor and change it. For example:
+
+   ```json
+   {
+     "version": 1,
+     "name": "My Dots",
+     "mode": "particles",
+     "colors": "theme",
+     "size": 3,
+     "opacity": 0.45,
+     "lifetime_ms": 500,
+     "particles": {
+       "shape": "dot",
+       "density": 6,
+       "drift": [0, -8],
+       "gravity": 12
+     }
+   }
+   ```
+
+3. Check the file:
+
+   ```bash
+   demiarch cursor-trails validate ~/my-trail.json
+   demiarch cursor-trails validate my-trail
+   ```
+
+   The second command works after you move the file into your preset folder.
+
+4. Move the file into `~/.local/share/demiarch/cursor-trails/` and run
+   `demiarch cursor-trails list`.
+
+If you set `XDG_DATA_HOME` to an absolute path, your presets are in
+`$XDG_DATA_HOME/demiarch/cursor-trails/`. Presets are data only. A preset with a mistake
+is listed as `invalid`, along with the reason, and does not affect the other presets.
+
+### Cursor trail preset fields
+
+Only `version`, `name` and `mode` are required. Omitted optional fields use their
+defaults. Sizes are in logical pixels. Preset files can be up to 16 KiB, and unknown
+fields are rejected.
+
+| Field | Values | Default |
+| --- | --- | --- |
+| `version` | `1` | Required |
+| `name` | Display name, 1-64 characters | Required |
+| `mode` | `particles`, `ribbon` or `tether` | Required |
+| `colors` | `"theme"` to follow the desktop theme, or a list of 1-8 colors such as `["#A0B0C0"]` | `"theme"` |
+| `size` | Diameter of particles and tether points, 1-32 | `3` |
+| `opacity` | 0.05-1 | `0.45` |
+| `lifetime_ms` | 100-2000 milliseconds | `500` |
+| `particles`, `ribbon`, `tether` | Options for the chosen mode only; see below | Mode defaults |
+
+| Mode | Option | Values | Default |
+| --- | --- | --- | --- |
+| `particles` | `shape` | `dot`, `star`, `spark`, `ember` | `dot` |
+| `particles` | `density` | Particles for every 100 pixels of movement, 1-100; at most 120 particles exist at once | `6` |
+| `particles` | `drift` | `[x, y]` speed in pixels per second, each -500 to 500 | `[0, -8]` |
+| `particles` | `gravity` | Vertical acceleration in pixels per second squared, -1000 to 1000 | `12` |
+| `ribbon` | `length` | Maximum length, 10-500 | `90` |
+| `ribbon` | `start_width` | Width at the pointer, 1-32 | `5` |
+| `ribbon` | `taper` | 0 keeps the same width; 1 narrows to a point | `1` |
+| `tether` | `points` | Number of points behind the pointer, 1-32 | `5` |
+| `tether` | `length` | Total length, 10-500 | `75` |
+| `tether` | `slack` | 0 follows closely; 1 lets the chain lag before moving | `0.4` |
+| `tether` | `bounce` | 0 settles quickly; 1 is springier | `0.1` |
+| `particles`, `tether` | `sprite` | Optional PNG image in the preset folder, such as `"images/dot.png"` | Built-in shape |
+
+A sprite must be a relative path and stay inside the folder containing the preset.
+Links to images outside that folder are rejected. The image can be up to 512 by 512
+pixels and 1 MiB.
+
+The following ribbon and tether options can replace the `mode` and `particles`
+fields in the example above:
+
+```json
+"mode": "ribbon",
+"ribbon": {"length": 90, "start_width": 5, "taper": 1}
+```
+
+```json
+"mode": "tether",
+"tether": {"points": 5, "length": 75, "slack": 0.4, "bounce": 0.1}
+```
+
+### Cursor trail status
+
+`demiarch cursor-trails status` reads `~/.config/demiarch/cursor-trails.json`, or
+`$XDG_CONFIG_HOME/demiarch/cursor-trails.json`, if that file exists. Without it, trails
+are off, the preset is `builtin:ribbon`, and the frame-rate limit is 30. If a selected
+preset is missing or invalid, status reports the problem and uses a built-in preset.
+The last recorded action comes from `~/.local/state/demiarch/cursor-trails.log`, or
+`$XDG_STATE_HOME/demiarch/cursor-trails.log`. Active trails and the current frame rate
+remain off and zero in this version.

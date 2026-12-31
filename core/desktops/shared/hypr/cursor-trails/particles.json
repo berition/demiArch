@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "name": "Soft Dots",
+  "mode": "particles",
+  "colors": "theme",
+  "size": 3,
+  "opacity": 0.45,
+  "lifetime_ms": 500,
+  "particles": {
+    "shape": "dot",
+    "density": 6,
+    "drift": [
+      0,
+      -8
+    ],
+    "gravity": 12
+  }
+}

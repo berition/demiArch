@@ -24,8 +24,10 @@ HERE = os.path.dirname(os.path.realpath(__file__))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
-CTL_TIMEOUT = 12
+CTL_TIMEOUT = 5
+QUERY_TIMEOUT = 3
 SCAN_SECONDS = 8
+ADAPTER_POLL_MS = 1000
 DEVICE_RE = re.compile(r"^Device\s+([0-9A-Fa-f:]{17})\s+(.*)$")
 
 
@@ -242,8 +244,30 @@ def _device_set(output):
     return found
 
 
+def system_adapters():
+    """List kernel Bluetooth adapters without waiting for bluetoothd."""
+    path = os.environ.get("DEMIARCH_BLUETOOTH_SYSFS") or "/sys/class/bluetooth"
+    try:
+        return tuple(sorted(name for name in os.listdir(path)
+                            if re.fullmatch(r"hci[0-9]+", name)))
+    except OSError:
+        return ()
+
+
+def _no_adapter_state(ctl=None):
+    if shutil.which(bluetoothctl_binary(ctl)) is None:
+        error = "bluetoothctl is not installed. Install bluez-utils to manage Bluetooth."
+    else:
+        error = "No Bluetooth adapter found"
+    adapter = parse_show("")
+    adapter["error"] = error
+    return {"available": False, "error": error, "adapter": adapter, "devices": []}
+
+
 def collect_state(ctl=None, scan=False):
-    rc, out, err = run_ctl(["show"], ctl=ctl)
+    if not system_adapters():
+        return _no_adapter_state(ctl)
+    rc, out, err = run_ctl(["show"], ctl=ctl, timeout=QUERY_TIMEOUT)
     if rc == 127:
         return {
             "available": False,
@@ -257,11 +281,20 @@ def collect_state(ctl=None, scan=False):
         return {"available": False, "error": adapter["error"], "adapter": adapter, "devices": []}
 
     if scan and adapter["powered"]:
-        run_ctl(["--timeout", str(SCAN_SECONDS), "scan", "on"], ctl=ctl, timeout=SCAN_SECONDS + 4)
+        run_ctl(["--timeout", str(SCAN_SECONDS), "scan", "on"], ctl=ctl, timeout=SCAN_SECONDS + 2)
+        if not system_adapters():
+            return _no_adapter_state(ctl)
 
-    _, devices_out, _ = run_ctl(["devices"], ctl=ctl)
-    _, paired_out, _ = run_ctl(["devices", "Paired"], ctl=ctl)
-    _, connected_out, _ = run_ctl(["devices", "Connected"], ctl=ctl)
+    outputs = []
+    for args in (["devices"], ["devices", "Paired"], ["devices", "Connected"]):
+        rc, output, err = run_ctl(args, ctl=ctl, timeout=QUERY_TIMEOUT)
+        if rc == 124:
+            if not system_adapters():
+                return _no_adapter_state(ctl)
+            return {"available": False, "error": "bluetoothctl timed out",
+                    "adapter": parse_show(""), "devices": []}
+        outputs.append(output)
+    devices_out, paired_out, connected_out = outputs
     devices = parse_devices(
         devices_out,
         paired=_device_set(paired_out),
@@ -633,7 +666,40 @@ class BluetoothWindow:
 
     def _on_destroy(self, *_args):
         self.closed = True
+        self._stop_adapter_watch()
         stop_active_ctl(window=self)
+
+    def _stop_adapter_watch(self):
+        timer = getattr(self, "_adapter_watch", None)
+        if timer is not None:
+            self._adapter_watch = None
+            self.GLib.source_remove(timer)
+
+    def _sync_adapter_watch(self):
+        if self.closed:
+            return
+        if not self.state or self.state["available"]:
+            self._stop_adapter_watch()
+            return
+        if getattr(self, "_adapter_watch", None) is None and hasattr(self.GLib, "timeout_add"):
+            self._adapter_watch = self.GLib.timeout_add(ADAPTER_POLL_MS, self._poll_adapter)
+
+    def _poll_adapter(self):
+        if self.closed or not self.state or self.state["available"]:
+            self._adapter_watch = None
+            return False
+        if self.busy:
+            return True
+        adapters = system_adapters()
+        if adapters != getattr(self, "_seen_adapters", ()):
+            self._seen_adapters = adapters
+            # BlueZ can register a newly attached adapter after the kernel lists it.
+            self._adapter_retries = 3 if adapters else 0
+        retries = getattr(self, "_adapter_retries", 0)
+        if adapters and retries > 0:
+            self._adapter_retries = retries - 1
+            self.refresh(automatic=True)
+        return True
 
     def show_all(self):
         self.win.show_all()
@@ -642,6 +708,7 @@ class BluetoothWindow:
         if self.busy:
             return
         self.busy = True
+        self._seen_adapters = system_adapters()
         if status_msg:
             self.win.set_status(status_msg)
 
@@ -660,12 +727,16 @@ class BluetoothWindow:
             return False
         self.busy = False
         on_done(result)
+        self._sync_adapter_watch()
         mark = getattr(self.win, 'mark_content_ready', None)
         if callable(mark):
             mark()
         return False
 
-    def refresh(self, scan=False, status_after=None, error_after=False):
+    def refresh(self, scan=False, status_after=None, error_after=False, automatic=False):
+        if self.busy:
+            return
+
         def work():
             return collect_state(scan=scan)
 
@@ -675,13 +746,27 @@ class BluetoothWindow:
             if status_after:
                 self.win.set_status(status_after, error=error_after)
             elif not state["available"]:
-                self.win.set_status(state["error"] or "Bluetooth unavailable", error=True)
+                missing = state["error"] == "No Bluetooth adapter found"
+                self.win.set_status(state["error"] or "Bluetooth unavailable", error=not missing)
+                if missing and hasattr(self.win, "header"):
+                    self.win.header.set_subtitle("Bluetooth")
             else:
                 adapter = state["adapter"]
                 power = "On" if adapter["powered"] else "Off"
                 self.win.set_status(f"{adapter['name'] or 'Adapter'} · {power}")
                 self.win.header.set_subtitle(adapter["name"] or adapter["address"] or "Bluetooth")
 
+        if not system_adapters():
+            self._seen_adapters = ()
+            done(_no_adapter_state())
+            mark = getattr(self.win, "mark_content_ready", None)
+            if callable(mark):
+                mark()
+            self._sync_adapter_watch()
+            return
+        if automatic:
+            self._run_async("", work, done)
+            return
         self._run_async("Scanning for devices…" if scan else "Refreshing Bluetooth…", work, done)
 
     def render(self, state):

@@ -27,6 +27,11 @@ _spec = importlib.util.spec_from_file_location(
 shared = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(shared)
 
+_mode_spec = importlib.util.spec_from_file_location(
+    "demiarch_bugreport_desktop_mode", Path(__file__).resolve().parent / "desktop_mode.py")
+shared_desktop_mode = importlib.util.module_from_spec(_mode_spec)
+_mode_spec.loader.exec_module(shared_desktop_mode)
+
 _redact_spec = importlib.util.spec_from_file_location(
     "demiarch_bugreport_redact", Path(__file__).resolve().parent / "mcp_redact.py")
 mcp_redact = importlib.util.module_from_spec(_redact_spec)
@@ -707,16 +712,8 @@ def drafts_directory():
 
 
 def desktop_mode():
-    state = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state")
-    mode = read_small(state / "demiarch" / "desktop-mode", 100).strip()
-    if mode == "standard":
-        return "floating"
-    if mode in ("floating", "tiling"):
-        return mode
-    match = re.search(
-        r"""demiarch_default_mode\s*=\s*["'](floating|tiling)["']""",
-        read_small(Path.home() / ".config" / "hypr" / "mode.lua", 8192))
-    return match.group(1) if match else "unknown"
+    # The same source Settings -> Windows and get_system_info use (desktop_mode.py).
+    return shared_desktop_mode.current_mode()
 
 
 _DRAFT_LOCK = threading.Lock()
