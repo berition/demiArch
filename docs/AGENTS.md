@@ -35,6 +35,25 @@ It requires the `python-mcp` package. Add this to your agent's configuration:
 {"mcpServers": {"demiarch-settings": {"command": "demiarch", "args": ["mcp"]}}}
 ```
 
+### Read system and desktop information
+
+These tools only read information. They are available whether or not you allow changes, and
+they take no arguments:
+
+- `get_system_info`: demiArch version and update channel, kernel, Hyprland version, session
+  type, desktop mode, graphics card vendor and driver, display resolutions, locale and installed
+  demiArch components.
+- `get_displays`: each display's resolution, refresh rate, scale, position and rotation.
+- `get_wallpaper_theme`: wallpaper rotation mode, color scheme and main theme colors.
+- `get_sound`: number of sound inputs and outputs, and the default volume and mute state.
+- `get_network`: connection status and Wi-Fi state.
+
+For example, ask your agent: "Use get_system_info to show my demiArch and Hyprland versions."
+If a program needed for a value is missing, the tool returns null or says the information is
+unavailable. These tools remove hostnames, usernames, addresses and hardware identifiers, and
+show paths in your home folder starting with `~`. Wallpaper file names, sound device names and
+network names are not returned.
+
 ### Allow changes
 
 If you want the agent to change settings, start the server with `--allow-writes`:

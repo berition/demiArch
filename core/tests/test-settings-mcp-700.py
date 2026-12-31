@@ -129,7 +129,8 @@ def main():
               names)
 
         check("default server lists only read tools",
-              names == ["list_categories", "list_settings", "search_settings", "get_setting"],
+              names == ["list_categories", "list_settings", "search_settings", "get_setting",
+               "get_system_info", "get_displays", "get_wallpaper_theme", "get_sound", "get_network"],
               names)
         for tool, arguments in (
                 ("set_setting", {"key": "bar/bar_height", "value": 46}),
