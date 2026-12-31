@@ -65,6 +65,12 @@ for arg in "$@"; do
       ;;
   esac
   case "$arg" in
+    */desktops/shared/hypr/settings-window.py)
+      printf '%s\n' "$@" >> "$STUB/settings-opened"
+      exit 0
+      ;;
+  esac
+  case "$arg" in
     */desktops/shared/hypr/apps-settings.py)
       printf '%s\n' "$@" >> "$STUB/apps-opened"
       exit 0
@@ -237,17 +243,28 @@ end
         self.library("desktop_link_settings_apps")
         self.apps("on")
         routes = self.routes()
+        hub = routes.pop("hub")
         for name, argv in routes.items():
             with self.subTest(route=name):
                 (self.work / "launched").unlink(missing_ok=True)
                 self.run_cmd(*argv)
                 launched = (self.work / "launched").read_text().splitlines()
                 self.assertEqual([Path(p).resolve() for p in launched], [HYPR / "assistant.py"])
+        # The Settings registry entry opens the Apps page of the Settings window (#706).
+        (self.work / "settings-opened").unlink(missing_ok=True)
+        (self.work / "launched").unlink(missing_ok=True)
+        self.run_cmd(*hub)
+        opened = (self.work / "settings-opened").read_text().splitlines()
+        self.assertEqual(Path(opened[0]).resolve(), HYPR / "settings-window.py")
+        self.assertEqual(opened[1:], ["assistant"])
+        self.assertFalse((self.work / "launched").exists())
         self.assertFalse((self.work / "notifications").exists())
 
     def test_all_routes_offer_apps_when_disabled(self):
         self.library("desktop_link_settings_apps")
-        for name, argv in self.routes().items():
+        routes = self.routes()
+        hub = routes.pop("hub")
+        for name, argv in routes.items():
             with self.subTest(route=name):
                 for filename in ("notifications", "apps-opened"):
                     (self.work / filename).unlink(missing_ok=True)
@@ -265,6 +282,15 @@ end
                 self.assertEqual(opened[1:], ["--focus", "assistant"])
                 self.assertFalse((self.work / "launched").exists())
                 self.assertFalse(self.flag.exists())
+        # The Settings registry entry opens the Apps page even while the assistant is off.
+        for filename in ("notifications", "apps-opened", "settings-opened", "launched"):
+            (self.work / filename).unlink(missing_ok=True)
+        self.run_cmd(*hub)
+        opened = (self.work / "settings-opened").read_text().splitlines()
+        self.assertEqual(Path(opened[0]).resolve(), HYPR / "settings-window.py")
+        self.assertEqual(opened[1:], ["assistant"])
+        self.assertFalse((self.work / "notifications").exists())
+        self.assertFalse((self.work / "launched").exists())
 
     def test_dismissed_notification_opens_nothing(self):
         self.run_cmd("bash", HYPR / "assistant-launch.sh", "--notify-off",
