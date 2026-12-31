@@ -296,9 +296,9 @@ The installer never formats a shared ESP. It mounts the partition after
 installing the base system and puts its own boot loader, configuration, kernels,
 initramfs images and CPU microcode in `EFI/demiarch`. It leaves `EFI/Microsoft`,
 `EFI/BOOT` and the other existing files unchanged. System updates continue to
-use this directory. The installer adds a demiArch entry to the firmware boot
-menu and keeps the existing entries, so you can still start your other system
-from that menu.
+use this directory. The installer adds demiArch first in the firmware boot
+menu and keeps the existing entries in their order, so you can still start your
+other system from that menu.
 
 ### Confirm erasing a partition
 

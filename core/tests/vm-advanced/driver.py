@@ -512,7 +512,7 @@ def render_plan(run, desc, disks):
 
 
 def expected_prompts(run, desc, disks):
-    mount_order = {"/": 0, "/home": 1, "swap": 2}
+    mount_order = {"/boot": 0, "/": 1, "/home": 2, "swap": 3}
     targets = []
     for line in sorted(desc["plan"], key=lambda x: mount_order[x.split()[0]]):
         disk = disks[re.match(r"\{(disk\d+)\}", line.split()[1]).group(1)]

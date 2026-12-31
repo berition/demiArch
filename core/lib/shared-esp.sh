@@ -173,7 +173,7 @@ shared_esp_order() {
   awk '/^BootOrder:/ { sub(/^BootOrder:[[:space:]]*/, ""); gsub(/[[:space:]]/, ""); print toupper($0); exit }' <<< "$1"
 }
 
-# Keep every previous BootOrder entry. The new entry may remain first.
+# Add demiArch first and keep every previous BootOrder entry in its order.
 shared_esp_register_efi() {
   local disk=$1 part=$2 before after old now result='' rc=0
   before=$(LC_ALL=C efibootmgr) || { se_error "cannot read the existing firmware boot order"; return 1; }
