@@ -32,6 +32,9 @@ AX_LEFT_TAGS=0
 # Short random id for this run, written into the GPT name of each partition it creates.
 AX_RUN_ID=''
 AX_MARKED=0
+AX_ESP_FORGOTTEN=0
+AX_OS=0
+AX_BOOT=0
 AX_LEFT_REJECTED=0
 
 ax_log() {
@@ -940,19 +943,65 @@ ax_write_esp_state() {
   ax_write_run_state
 }
 
+# Fresh and reused installs share this cleanup. The first call happens while the
+# target is still mounted; the second is after the system installer has returned.
 ax_forget_state() {
-  local line uuid='' file
+  local line uuid='' file dir cleanup_failed=0
   (( ${#AX_CREATED[@]} || AX_REUSE )) || return 0
-  rm -f -- "$(ax_run_state)" 2>/dev/null || true
+  file=$(ax_run_state)
+  rm -f -- "$file" 2>/dev/null || true
+  if [[ -e $file || -L $file ]]; then
+    printf 'warning: could not remove the installation state file %s.\n' "$file" >&2
+    cleanup_failed=1
+  fi
   for line in "${AX_CREATED[@]}" "${AX_LEFT[@]}"; do
     [[ $line == *" /boot "* ]] && uuid=${line%% *}
   done
-  [[ -n $uuid ]] || return 0
+  [[ -n $uuid ]] || return "$cleanup_failed"
+  (( ! AX_ESP_FORGOTTEN )) || return "$cleanup_failed"
+  file=''
+  dir=''
   if ax_test_hook && [[ -n $AD_ROOT ]]; then
-    rm -f -- "$(ax_mock_esp_state "$uuid")" 2>/dev/null || true
+    file=$(ax_mock_esp_state "$uuid")
   elif mountpoint -q /mnt/boot; then
-    rm -f -- "/mnt/boot/$AX_STATE_NAME" 2>/dev/null || true
+    file=/mnt/boot/$AX_STATE_NAME
+  elif ax_find_partuuid "$uuid"; then
+    # The system installer has already unmounted the target: reopen only our ESP.
+    dir=$(mktemp -d) || dir=''
+    if [[ -n $dir ]]; then
+      if mount -t vfat -o rw,nosuid,nodev,noexec -- "$AX_FOUND_PART" "$dir" >> "$AX_LOG" 2>&1; then
+        file=$dir/$AX_STATE_NAME
+      else
+        rmdir -- "$dir" 2>/dev/null || true
+        dir=''
+      fi
+    fi
   fi
+  if [[ -n $file ]]; then
+    rm -f -- "$file" 2>/dev/null || true
+    if [[ -e $file || -L $file ]]; then
+      cleanup_failed=1
+    else
+      if ! { ax_test_hook && [[ -n $AD_ROOT ]]; }; then
+        sync -f -- "${file%/*}" >> "$AX_LOG" 2>&1 || cleanup_failed=1
+      fi
+      AX_ESP_FORGOTTEN=1
+    fi
+  else
+    cleanup_failed=1
+  fi
+  if [[ -n $dir ]]; then
+    if ! umount -- "$dir" 2>/dev/null; then
+      umount -l -- "$dir" 2>/dev/null || true
+      cleanup_failed=1
+    fi
+    rmdir -- "$dir" 2>/dev/null || true
+  fi
+  if [[ -z $file ]] || [[ -e $file || -L $file ]]; then
+    printf 'warning: could not remove %s from the EFI system partition.\n' "$AX_STATE_NAME" >&2
+    ax_log "could not remove ESP state file for PARTUUID $uuid"
+  fi
+  return "$cleanup_failed"
 }
 
 # Record the partitions that exist now on the target disks but were not in the review snapshot.
@@ -1386,13 +1435,47 @@ ax_mark_completed() {
   return 0
 }
 
+# Inspect a read-only mounted filesystem for signs of an installed system.
+# Tests use the same directory layout in a mock filesystem.
+ax_inspect_installed() {
+  local dir=$1 role=$2 base hit
+  AX_OS=0 AX_BOOT=0
+  case $role in
+    /)
+      for base in "$dir/@" "$dir"; do
+        if [[ ! -L $base && ! -L $base/etc ]] &&
+           { [[ -e $base/etc/os-release || -L $base/etc/os-release ]]; }; then
+          AX_OS=1
+        fi
+        if [[ ! -L $base && ! -L $base/usr && ! -L $base/usr/lib ]] &&
+           { [[ -e $base/usr/lib/os-release || -L $base/usr/lib/os-release ]]; }; then
+          AX_OS=1
+        fi
+      done ;;
+    /boot)
+      # An interrupted install has only its state file, kernels and initramfs here.
+      # Empty EFI directories can exist briefly between creating them and copying files.
+      hit=$(find "$dir" -mindepth 1 -maxdepth 6 \( -type f -o -type l \) \( \
+          -ipath "$dir/EFI/*" -o -ipath "$dir/loader/entries/*" \
+          -o -ipath "$dir/limine.conf" -o -ipath "$dir/limine.cfg" \
+          -o -ipath "$dir/boot/limine.conf" -o -ipath "$dir/boot/grub/*" \) \
+          -print -quit 2>/dev/null) || return 1
+      [[ -z $hit ]] || AX_BOOT=1
+      if [[ -L $dir/EFI || -L $dir/loader ]]; then AX_BOOT=1; fi ;;
+  esac
+  return 0
+}
+
 # Read the completion marker of one partition, read-only.
 # Sets AX_MARK to none or found. Returns 1 if it cannot tell.
 ax_read_completion() {
   local uuid=$1 part=$2 role=$3 dir file fs marker rc=0 opts=ro,nosuid,nodev,noexec
-  AX_MARK=none AX_MARK_TEXT=''
+  AX_MARK=none AX_MARK_TEXT='' AX_OS=0 AX_BOOT=0
   if [[ -n ${AD_ROOT:-} ]]; then
     ax_test_hook || return 1
+    if [[ -d $AD_ROOT/demiarch-advanced-content/${uuid^^} ]]; then
+      ax_inspect_installed "$AD_ROOT/demiarch-advanced-content/${uuid^^}" "$role" || return 1
+    fi
     file=$(ax_mock_completed "$uuid")
     if [[ -e $file || -L $file ]]; then
       AX_MARK=found
@@ -1425,6 +1508,7 @@ ax_read_completion() {
       AX_MARK_TEXT=$(head -c 4096 -- "$file" 2>/dev/null || true)
     fi
   fi
+  ax_inspect_installed "$dir" "$role" || rc=1
   if ! umount -- "$dir" 2>/dev/null; then
     umount -l -- "$dir" 2>/dev/null || true
     rc=1
@@ -1433,9 +1517,16 @@ ax_read_completion() {
   return "$rc"
 }
 
-# Prints a note and returns 1 if the candidates must not be offered.
+# A candidate group is a finished install when:
+#   - any of its partitions has our completion marker; or
+#   - its ESP, or a related demiArch ESP that was already renamed, has a bootloader; or
+#   - its root has /etc/os-release and there is no still-tagged ESP for the same run.
+# pacstrap installs /etc/os-release before the bootloader. A run is therefore still
+# recoverable when there is no completion marker, no bootloader, and its ESP remains
+# tagged. Read-only inspection never changes these partitions.
 ax_guard_completed() {
   local line uuid disk role start size type dev unsafe='' found=0 need_swap=0 other
+  local AX_ANY_OS=0 AX_ANY_BOOT=0
   for line in "$@"; do
     read -r uuid disk role start size type <<< "$line"
     if ! ax_find_partuuid "$uuid"; then
@@ -1448,6 +1539,8 @@ ax_guard_completed() {
       unsafe=$dev
     fi
     [[ $AX_MARK != found ]] || found=1
+    (( ! AX_OS )) || AX_ANY_OS=1
+    (( ! AX_BOOT )) || AX_ANY_BOOT=1
   done
 
   # Swap cannot hold a marker. If only swap kept its tag after a partial rename,
@@ -1475,9 +1568,93 @@ ax_guard_completed() {
       done
     done
   fi
+  if (( ! found )); then
+    local esp_seen=0 unfinished_esp=0 related_final=0 label runid disk_list d n s z t u
+    local -a related_runids=() related_disks=() seen_disks=()
+    local root_disks='' entries names related id matches
+    for line in "$@"; do
+      read -r uuid disk role start size type <<< "$line"
+      [[ " ${related_disks[*]} " == *" $disk "* ]] || related_disks+=("$disk")
+      [[ $role != / ]] || root_disks+=" $disk"
+      if ax_table_names "$disk"; then
+        label=$(awk -v u="${uuid^^}" '$1 == u { $1 = ""; sub(/^ /, ""); print; exit }' <<< "$AX_NAMES")
+      else
+        unsafe=$disk
+        label=''
+      fi
+      if [[ $label =~ ^demiarch-([0-9a-f]{8})- ]]; then
+        runid=${BASH_REMATCH[1]}
+        [[ " ${related_runids[*]} " == *" $runid "* ]] || related_runids+=("$runid")
+      fi
+      if [[ $role == /boot ]]; then
+        esp_seen=1
+        if [[ $label =~ ^demiarch-[0-9a-f]{8}-esp$ ]]; then unfinished_esp=1; else related_final=1; fi
+      fi
+    done
+
+    # The final rename starts with the ESP. If only another partition still has its
+    # tag, look at the ESP that belongs to the same demiArch installation.
+    if (( ! esp_seen && ! AX_ANY_BOOT )); then
+      if (( AX_ANY_OS )); then
+        disk_list=$root_disks
+      else
+        disk_list="${related_disks[*]} ${AD_DISKS[*]}"
+      fi
+      for d in $disk_list; do
+        if [[ " ${seen_disks[*]} " == *" $d "* ]]; then continue; fi
+        seen_disks+=("$d")
+        if ! ax_table_entries "$d" || ! ax_table_names "$d"; then
+          unsafe=$d
+          continue
+        fi
+        entries=$AX_ENTRIES names=$AX_NAMES
+        while read -r n s z t u; do
+          [[ -n $u && ${t^^} == C12A7328-F81F-11D2-BA4B-00A0C93EC93B ]] || continue
+          label=$(awk -v u="${u^^}" '$1 == u { $1 = ""; sub(/^ /, ""); print; exit }' <<< "$names")
+          related=0
+          [[ $label != 'demiArch ESP' ]] || related=1
+          for id in "${related_runids[@]}"; do
+            [[ $label != "demiarch-$id-esp" ]] || related=1
+          done
+          (( related )) || continue
+          dev=$(adv_partname "$d" "$n")
+          if ! ax_read_completion "$u" "$dev" /boot; then
+            unsafe=$dev
+            continue
+          fi
+          if [[ $AX_MARK == found ]]; then
+            matches=0
+            for other in "$@"; do
+              uuid=${other%% *}
+              if grep -qxF "part ${uuid^^}" <<< "$AX_MARK_TEXT"; then matches=1; fi
+            done
+            if (( matches )); then
+              found=1
+            elif grep -q '^part ' <<< "$AX_MARK_TEXT"; then
+              # This ESP belongs to a different completed installation.
+              continue
+            fi
+          fi
+          (( ! AX_BOOT )) || AX_ANY_BOOT=1
+          if [[ $label =~ ^demiarch-[0-9a-f]{8}-esp$ ]]; then
+            unfinished_esp=1
+          else
+            related_final=1
+          fi
+        done < <(printf '%s\n' "$entries")
+      done
+    fi
+    (( ! AX_ANY_BOOT )) || found=1
+    if (( AX_ANY_OS )) && { (( ! unfinished_esp )) || (( related_final )); }; then
+      found=1
+    fi
+  fi
+
   if (( found )); then
-    printf '\nA completed demiArch install exists on these drives. Its partitions are not offered for removal or reuse; nothing was touched.\n'
-    return 1
+    printf '\nThis looks like a finished install. Its partitions are not offered for removal or reuse:\n'
+    ax_show_leftovers "$@"
+    if [[ -n ${AX_TMP_LEFT:-} ]]; then rm -rf -- "$AX_TMP_LEFT"; fi
+    adv_die "the partitions above hold a finished install; choose another disk or inspect them manually"
   fi
   if [[ -n $unsafe ]]; then
     printf 'warning: could not verify that the earlier Advanced install on %s is unfinished; its partitions are not offered for removal or reuse. Nothing was touched.\n' "$unsafe" >&2
@@ -1488,7 +1665,9 @@ ax_guard_completed() {
 
 ax_show_leftovers() {
   local line uuid disk role start size type part label fs human ss
-  for line in "${AX_LEFT[@]}"; do
+  local -a shown=("${AX_LEFT[@]}")
+  (( $# == 0 )) || shown=("$@")
+  for line in "${shown[@]}"; do
     read -r uuid disk role start size type <<< "$line"
     ax_find_partuuid "$uuid" || adv_die "leftover partition $uuid disappeared"
     part=$AX_FOUND_PART
@@ -1856,6 +2035,7 @@ adv_execute() {
   if (( ! AX_MARKED )); then
     ax_mark_completed
   fi
+  # Clear saved state first. Renaming the GPT partitions is always the last step.
+  ax_forget_state || true
   ax_clear_tags || true
-  ax_forget_state
 }
