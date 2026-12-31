@@ -174,14 +174,28 @@ class AdvancedDiskUITests(unittest.TestCase):
         self.assertNotIn("/dev/nvme0n1", root_menu)
         self.assertIn("/dev/sdb3 -> / ", out)
 
-    def test_write_mode_is_refused_before_probing(self):
+    def test_write_mode_requires_confirmation(self):
+        hook = {"DEMIARCH_ADVANCED_TEST": "demiarch-advanced-loop-or-mock-test",
+                "DEMIARCH_USER": "alex", "DEMIARCH_PASSWORD": "test-password",
+                "DEMIARCH_PROFILE": "minimal"}
+        answers = ["", "", "", "", "", "1", "understood", "no"]
         for args in [["--advanced"], ["--advanced", "--plain"], ["--advanced", "--yes"],
                      ["--advanced", "--no-tui"]]:
             with self.subTest(args=args):
-                out = self.flow(["", ""], args=args,
-                                extra={"DEMIARCH_YES": "yes", "WIZ_CONFIRMED": "1"}, success=False)
-                self.assertIn("cannot write to disks yet", out)
-                self.assertEqual(self.commands, [])
+                expected = "you typed 'no', not /dev/sda, so nothing was done"
+                if "--yes" in args:
+                    expected = "Advanced mode never skips its typed confirmation"
+                env = self.prepare(hook)
+                result = subprocess.run(
+                    ["bash", str(planner.INSTALLER)] + args, env=env,
+                    input="".join(x + "\n" for x in answers), text=True,
+                    capture_output=True, timeout=60, start_new_session=True)
+                self.check_safe()
+                out = result.stdout + result.stderr
+                self.assertNotEqual(result.returncode, 0, out)
+                self.assertIn("Continue to confirmation", out)
+                self.assertIn(expected, out)
+                self.assertIn("Nothing on your drives was changed.", out)
 
     def test_end_of_input_stops(self):
         out = self.flow(["1"], args=["--advanced", "--dry-run", "--no-tui", "--yes"], success=False)

@@ -3,6 +3,9 @@
 # The stock Arch ISO has no jq or Python, so JSON and GPT data are read with awk.
 
 adv_die() {
+  if (( ${AX_WROTE:-0} )); then
+    ax_fail "$*"
+  fi
   printf 'error: %s. Nothing on your drives was changed.\n' "$*" >&2
   exit 1
 }
@@ -452,7 +455,7 @@ adv_walk_lsblk() {
   type=${AD_J["$base.type"]:-}
   if [[ -z $path && -n $name ]]; then path=/dev/$name; fi
   [[ -n $path ]] || adv_die "lsblk returned a device without a name"
-  if [[ -z $owner && $type == disk ]]; then
+  if [[ -z $owner && ( $type == disk || ( $type == loop && $path =~ ^/dev/loop[0-9]+$ && ${DEMIARCH_ADVANCED_TEST:-} == demiarch-advanced-loop-or-mock-test ) ) ]]; then
     [[ $path =~ ^/dev/[A-Za-z0-9_-]+$ ]] || adv_die "lsblk returned an unexpected disk path"
     owner=$path
     if [[ -z ${AD_DISK["$owner.seen"]:-} ]]; then
@@ -936,6 +939,8 @@ adv_free_regions() {
   if [[ $mode != initial ]]; then
     for m in "${AD_MOUNTS[@]}"; do
       [[ ${AD_PLAN["$m.disk"]:-} == "$disk" ]] || continue
+      # A reused leftover is already counted as the existing partition it is.
+      [[ -z ${AD_PLAN["$m.reuse"]:-} ]] || continue
       intervals+=("${AD_PLAN["$m.start"]} ${AD_PLAN["$m.end"]}")
     done
   fi
@@ -991,6 +996,13 @@ adv_record() {
   esac
 }
 
+# True when a mount point is planned onto a reused leftover, which is never allocated
+# from free space. Dry runs never reuse, and the executor is not loaded there.
+ax_reuse_skip() {
+  declare -F ax_is_reused >/dev/null || return 1
+  ax_is_reused "$1"
+}
+
 adv_allocate() {
   local disk=$1 ss=${AD_DISK["$1.ss"]} align=${AD_DISK["$1.align"]}
   local m i start end bytes rest_count=0 found cursor region=-1 capacity best=-1
@@ -1000,6 +1012,7 @@ adv_allocate() {
   # Explicit starting sectors are placed first.
   for m in "${AD_MOUNTS[@]}"; do
     [[ ${AD_REQ["$m.disk"]:-} == "$disk" ]] || continue
+    ax_reuse_skip "$m" && continue
     bytes=${AD_REQ["$m.bytes"]}
     if [[ $bytes == rest ]]; then rest_count=$((rest_count + 1)); fi
     start=${AD_REQ["$m.start"]}
@@ -1029,8 +1042,15 @@ adv_allocate() {
   (( rest_count <= 1 )) || adv_die "only one partition on $disk can use rest"
 
   [[ -z $rest ]] || group+=("$rest")
-  if (( ${#group[@]} )); then
+  # Reused leftovers are existing partitions; when every grouped mount reuses one,
+  # nothing is placed in free space.
+  local fresh=0
+  for m in "${group[@]}"; do
+    ax_reuse_skip "$m" || fresh=1
+  done
+  if (( ${#group[@]} && fresh )); then
     for m in "${group[@]}"; do
+      ax_reuse_skip "$m" && continue
       bytes=${AD_REQ["$m.bytes"]}
       if [[ $bytes == rest ]]; then
         adv_minimum "$m"
@@ -1052,6 +1072,7 @@ adv_allocate() {
     (( region >= 0 )) || adv_die "not enough unallocated space in one free region on $disk for ${group[*]} (need at least $((needed * ss)) bytes)"
     adv_align_up "${AD_FREE_START[region]}" "$align"; cursor=$AD_N
     for m in "${group[@]}"; do
+      ax_reuse_skip "$m" && continue
       bytes=${AD_REQ["$m.bytes"]}
       if [[ $bytes == rest ]]; then
         adv_align_down "${AD_FREE_END[region]}" "$align"; end=$AD_N
@@ -1066,6 +1087,8 @@ adv_allocate() {
   local number=1 entries=${AD_DISK["$disk.entries"]} part
   for m in "${AD_MOUNTS[@]}"; do
     [[ ${AD_PLAN["$m.disk"]:-} == "$disk" ]] || continue
+    # Reused leftovers keep their own partition number and device.
+    ax_reuse_skip "$m" && continue
     while (( number <= entries )) && [[ -n ${AD_TGT["$disk.entry.$number"]:-} ]]; do
       number=$((number + 1))
     done
@@ -1148,12 +1171,32 @@ adv_warnings() {
   fi
 }
 
+# Layouts that this version can preview but cannot install yet.
+adv_unsupported() {
+  local m disk
+  for m in /home swap; do
+    if [[ -n ${AD_PLAN["$m.part"]:-} ]]; then
+      printf 'installing a separate %s partition is not available yet; leave it out of the plan\n' "$m"
+    fi
+  done
+  for disk in "${AD_TARGETS[@]}"; do
+    if [[ ${AD_DISK["$disk.blank"]:-0} == 1 ]]; then
+      printf '%s has no partition table; Advanced mode cannot install onto a blank disk yet and only adds partitions to an existing GPT\n' "$disk"
+    fi
+  done
+  return 0
+}
+
 adv_review() {
   local disk dev m i ss start end size script model serial fs pt
   local -a warnings=()
   local windows=0 bitlocker=0
 
-  echo "Advanced disk plan (dry run)"
+  if [[ -n ${dry:-} ]]; then
+    echo "Advanced disk plan (dry run)"
+  else
+    echo "Advanced disk plan"
+  fi
   echo
   for disk in "${AD_DISKS[@]}"; do
     model=$(adv_clean "${AD_DEV["$disk.model"]}")
@@ -1278,7 +1321,18 @@ adv_review() {
   printf "  efibootmgr --create --disk %s --part %s --label 'Arch Linux Limine Boot Loader' --loader '%s' --unicode\n" \
     "${AD_PLAN["/boot.disk"]}" "${AD_PLAN["/boot.number"]}" '\EFI\arch-limine\BOOTX64.EFI'
   echo
-  echo "Dry run: nothing was changed. Advanced mode cannot install or write to disks yet."
+  local unsupported
+  unsupported=$(adv_unsupported)
+  if [[ -n $unsupported ]]; then
+    echo "This plan cannot be installed by the current version:"
+    printf '%s\n' "$unsupported" | sed 's/^/  - /'
+    echo
+  fi
+  if [[ -n ${dry:-} ]]; then
+    echo "Dry run: nothing was changed."
+  else
+    echo "Nothing has been written yet. The next steps ask for your typed confirmation."
+  fi
 }
 
 advanced_disk_main() (
@@ -1289,11 +1343,13 @@ advanced_disk_main() (
       -n|--dry-run) dry=1 ;;
     esac
   done
-  [[ -n $dry ]] || adv_die "Advanced mode cannot write to disks yet; use --advanced --dry-run --plan FILE to preview a plan"
+
+  if [[ -n ${DEMIARCH_DRY_RUN:-} && ${DEMIARCH_DRY_RUN} != 0 ]]; then dry=1; fi
 
   while (( $# )); do
     case $1 in
-      --advanced|-n|--dry-run|-y|--yes) ;;
+      --advanced|-n|--dry-run) ;;
+      -y|--yes) AD_YES_SEEN=1 ;;
       -p|--plain|--no-tui) plain=1 ;;
       --plan)
         (( $# >= 2 )) && [[ -n $2 ]] || adv_die "--plan needs a file"
@@ -1381,14 +1437,61 @@ advanced_disk_main() (
     [[ -z ${AD_LIVE["$dev"]:-} ]] || adv_die "$dev is the live installer media"
   done
   adv_scan_signatures
+  if [[ -n $plan && -z $dry ]]; then
+    for m in /home swap; do
+      [[ -z ${AD_REQ["$m.disk"]:-} ]]         || adv_die "installing a separate $m partition is not available yet; leave it out of the plan"
+    done
+  fi
+  if [[ -z $dry ]]; then
+    local exec_lib="${BASH_SOURCE[0]%/*}/advanced-disks-exec.sh"
+    [[ -r $exec_lib ]] || adv_die "$exec_lib is missing. Run core/install.sh from a full copy of the demiArch repo"
+    # shellcheck source=core/lib/advanced-disks-exec.sh
+    source "$exec_lib"
+  fi
   if [[ -z $plan ]]; then
-    adv_ui_main "$plain"
-    return $?
+    local ui_rc=0
+    adv_ui_main "$plain" "$dry"
+    ui_rc=$?
+    if [[ -n $dry || $ui_rc -ne 0 ]]; then return "$ui_rc"; fi
+    plan=$AUI_PLAN_FILE
+    adv_read_plan "$plan"
+    for m in "${AD_MOUNTS[@]}"; do
+      [[ -n ${AD_REQ["$m.disk"]:-} ]] || continue
+      adv_resolve "${AD_REQ["$m.disk"]}"
+      AD_REQ["$m.disk"]=$AD_RESOLVED
+      if [[ -z ${AD_DISK["$AD_RESOLVED.target"]:-} ]]; then
+        AD_DISK["$AD_RESOLVED.target"]=1
+        AD_TARGETS+=("$AD_RESOLVED")
+      fi
+    done
   fi
   for dev in "${AD_TARGETS[@]}"; do
-    adv_check_target "$dev"
+    if [[ -z $dry ]] && ax_is_loop "$dev"; then
+      ax_check_target_exec "$dev"
+    else
+      adv_check_target "$dev"
+    fi
     adv_read_table "$dev"
+    if [[ -z $dry && ${AD_DISK["$dev.blank"]:-0} == 1 ]]; then
+      adv_die "$dev has no partition table; Advanced mode cannot install onto a blank disk yet and only adds partitions to an existing GPT"
+    fi
+  done
+  if [[ -z $dry ]]; then
+    ax_handle_leftovers
+  fi
+  if [[ -z $dry ]]; then
+    # Plan reused leftovers as existing partitions before allocating anything.
+    ax_bind_reuse
+  fi
+  for dev in "${AD_TARGETS[@]}"; do
     adv_allocate "$dev"
   done
+  if [[ -z $dry ]]; then
+    local unsupported
+    unsupported=$(adv_unsupported)
+    [[ -z $unsupported ]] || adv_die "$unsupported"
+  fi
   adv_review
+  [[ -n $dry ]] && return 0
+  adv_execute "$(cd "${BASH_SOURCE[0]%/*}/../.." && pwd)"
 )

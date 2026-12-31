@@ -13,6 +13,7 @@
 #   live-smoke.sh              needs a live Hyprland session or VM
 #   run-vm-install.sh          slow QEMU install, needs qemu and the network
 #   check-hyprland-config.sh   needs Hyprland installed
+#   test-advanced-exec-loop-562.sh   manual root-only test on a temporary loop device
 #   check-aur-live.sh          needs the internet
 #   test-displays-app-289.py   run by test-display.sh inside run-desktop-tests.sh
 #
@@ -163,6 +164,7 @@ standalone=(
   test-advanced-disks-562
   test-simple-install-regression-562
   test-advanced-disk-ui-562
+  test-advanced-disk-exec-562
 )
 
 usage() {

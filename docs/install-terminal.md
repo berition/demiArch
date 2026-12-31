@@ -180,9 +180,29 @@ install anywhere else.
 ## Preview an Advanced disk layout
 
 The Advanced disk planner previews an installation into **unallocated space**
-while keeping existing partitions. It is currently **preview and dry-run only**:
-it cannot install demiArch or write to a disk. The normal installer remains the
-default.
+while keeping existing partitions. Use `--dry-run` to preview the layout without
+writing anything. **Without `--dry-run`, Advanced mode installs demiArch** into
+free space on an existing GPT disk. Back up important data first. The normal
+installer remains the default.
+
+To preview and then install a root partition with a new dedicated 1 GiB EFI
+system partition:
+
+```sh
+sudo bash core/install.sh --advanced --dry-run --plan disk.plan
+sudo bash core/install.sh --advanced --plan disk.plan
+```
+
+You can also omit `--plan` to choose the layout interactively. The installer
+shows the plan and asks you to type each affected disk's name before writing.
+If other systems are found, it also asks you to type `understood`. It refuses
+`--yes` and other attempts to skip confirmation. Right before writing, it reads
+the disks again and stops if anything changed since the review.
+
+For now, actual installations refuse a separate `/home` partition, swap
+partitions, and blank disks. Dry runs can still preview those layouts and
+explain why they cannot be installed. This installer mode has not yet been
+tested with a live installation.
 
 From a copy of the repository on the Arch ISO, start the interactive preview:
 
@@ -238,8 +258,46 @@ tables requires root access.
   and removable disks, read-only disks, and the live installer media.
 - Selecting existing partitions, reusing an EFI system partition, and
   encryption are not available in this preview.
-- A valid plan exits with 0; an invalid plan exits with a nonzero status.
-  `--advanced` without `--dry-run` stops immediately, even with `--yes`.
+- A valid preview exits with 0; an invalid plan exits with a nonzero status.
+  An actual installation always requires the typed confirmation described above,
+  and refuses `--yes`.
+
+### Recover after an interrupted Advanced install
+
+Before offering to **reuse** or **remove** partitions left by an earlier Advanced
+install, the installer mounts them read-only and checks what is on them. It stops
+and lists the partitions if they look like a finished install:
+
+- any of the partitions contains a completion marker; or
+- the EFI system partition contains bootloader files, such as EFI binaries,
+  limine.conf, or loader entries; or
+- the root contains /etc/os-release (or /usr/lib/os-release) and the matching
+  EFI system partition no longer has its unfinished-install label.
+
+This also protects installations made before completion markers were added.
+Installing the base system writes /etc/os-release before the bootloader is
+installed. Therefore, if there is no completion marker and no bootloader, and the
+EFI system partition still has the same unfinished-install label, the partitions
+are offered for recovery. Kernel and initramfs files alone do not mean that the
+installation finished. If a partition cannot be checked, it is not offered.
+
+After a successful fresh or reused install, the installer writes and synchronizes
+the completion markers, removes the recovery records from the EFI system partition
+and /run, and only then gives the partitions their final names, such as
+demiArch root.
+
+### Manual loop-device test
+
+With root privileges and a kernel that supports GPT partitions on loop devices,
+run the Advanced executor against a temporary 40 GiB sparse image:
+
+```sh
+sudo bash core/tests/test-advanced-exec-loop-562.sh
+```
+
+This test checks that an existing partition is preserved byte for byte and that
+only the planned EFI system partition and root partition are added. It skips
+when root or loop devices are unavailable.
 
 ## If something goes wrong
 
