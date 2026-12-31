@@ -503,7 +503,13 @@ ax_format() {
         ax_check_selected "$m" ;;
       '')
         if grep -qF "part $part start=" "$AX_SNAPSHOT"; then
-          ax_fail "$part is an existing partition that was not selected for formatting"
+          local reused=0 item
+          if (( AX_REUSE )); then
+            for item in "${AX_HIDDEN[@]}"; do
+              [[ ${item%% *} == "$part" ]] && reused=1
+            done
+          fi
+          (( reused )) || ax_fail "$part is an existing partition that was not selected for formatting"
         fi ;;
       *) ax_fail "unknown action for $part" ;;
     esac
