@@ -483,11 +483,36 @@ def compute_offset(panels=None, monitors=None, position=None):
     return (side, int(round(best)))
 
 
+def popup_dim_css(cfg_home=None):
+    """Return a swaync .blank-window override when bar.json changes popup_dim from defaults."""
+    base = cfg_home if cfg_home is not None else config_home()
+    enabled, opacity = True, 0.20
+    try:
+        with open(os.path.join(base, "demiarch", "bar.json"), encoding="utf-8") as fh:
+            cfg = json.load(fh)
+    except (OSError, ValueError):
+        cfg = {}
+    if isinstance(cfg, dict):
+        if isinstance(cfg.get("popup_dim"), bool):
+            enabled = cfg["popup_dim"]
+        value = cfg.get("popup_dim_opacity", opacity)
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            value = float(value)
+            if value == value and abs(value) != float("inf"):
+                opacity = max(0.0, min(1.0, value))
+    if not enabled or opacity <= 0.0:
+        return "blankwindow, .blank-window { background: transparent; }\n"
+    if abs(opacity - 0.20) > 1e-6:
+        return f"blankwindow, .blank-window {{ background: alpha(shade(@surface, 0.5), {opacity:.4f}); }}\n"
+    return ""
+
+
 def offset_css(side, padding):
+    dim_rule = popup_dim_css()
     if padding is None:
-        return "/* demiArch #384: no panel covers the notification corner. */\n"
+        return "/* demiArch #384: no panel covers the notification corner. */\n" + dim_rule
     return ("/* demiArch #384: written by notification-clearance.py while a panel is open. */\n"
-            f".floating-notifications {{ padding-{side}: {int(padding)}px; }}\n")
+            f".floating-notifications {{ padding-{side}: {int(padding)}px; }}\n" + dim_rule)
 
 
 def _swaync_running():

@@ -31,6 +31,8 @@ PANEL_SETTINGS = {
         ("animate_border_angle", "Animate borders", "Move the border gradient.", ""),
         ("rounding_power", "Corner shape", "Higher values make rounded corners squarer.", ""),
         ("outer_border_ring", "Outer border ring", "Draw a dark ring around the bar borders.", ""),
+        ("popup_dim_opacity", "Popup dim strength", "Opacity of the dim behind popups, from 0 to 1.", ""),
+        ("popup_dim", "Dim behind popups", "Dim the monitor showing a bar or tray popup.", ""),
     ),
     "datetime": (
         ("hour", "Time format", "12-hour or 24-hour time.", ""),

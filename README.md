@@ -153,6 +153,20 @@ Sound, Network and Bluetooth also open as corner popups from their bar buttons.
 Menus opened from a bar button sit flush in
 their screen corner, with the selected row filled in your wallpaper accent.
 
+While a bar or tray popup is open, its monitor is dimmed with a shade derived from the
+wallpaper colors. The default is on, at an opacity of `0.20`. Change **Dim behind popups**
+and **Popup dim strength** in Settings → Bar, or use the command line:
+
+```sh
+~/.config/hypr/bar.sh get popup_dim
+~/.config/hypr/bar.sh set popup_dim off             # on or off
+~/.config/hypr/bar.sh get popup_dim_opacity
+~/.config/hypr/bar.sh set popup_dim_opacity 0.25    # 0 to 1
+```
+
+These values are stored in `~/.config/demiarch/bar.json` and apply to the next popup.
+Clicking outside still dismisses the popup when dimming is off.
+
 The app launcher has a sort button to the right of its search
 field. It lists items alphabetically (the default), by most used, or by most recent.
 The launcher remembers its choice. Typing in the app launcher puts the best

@@ -909,11 +909,13 @@ desktop_install_hyprland() {
   desktop_session_env
   desktop_cursor_setup
   desktop_os_release
+  desktop_agent_guide
 }
 
 # desktop_os_release: the system calls itself demiArch. /etc/os-release (which wins over Arch's
 # /usr/lib/os-release, so pacman updates do not undo it) is Arch's file with NAME and PRETTY_NAME
-# changed, plus VERSION_ID and VERSION_CODENAME. PRETTY_NAME is "demiArch <version> (<Codename>)",
+# changed, plus VERSION_ID, VERSION_CODENAME and the HOME_URL, DOCUMENTATION_URL and
+# BUG_REPORT_URL fields. PRETTY_NAME is "demiArch <version> (<Codename>)",
 # e.g. "demiArch 0.1.22 (Primavera)", so fastfetch's OS label shows the version and codename; it
 # falls back to "demiArch <version>" without a codename and to "demiArch" when the version is
 # unknown. VERSION_CODENAME is the lowercase codename, as the os-release spec asks, and is left out
@@ -936,21 +938,45 @@ desktop_os_release() {
     pretty="demiArch $version"
   fi
   {
-    echo '# Written by demiArch from /usr/lib/os-release: only NAME, PRETTY_NAME, VERSION_ID and VERSION_CODENAME differ.'
+    printf '# Written by demiArch from /usr/lib/os-release: only NAME, PRETTY_NAME, %s\n' \
+      "VERSION_ID, VERSION_CODENAME and the home, documentation and bug report URLs differ."
     awk -v version="$version" -v pretty="$pretty" -v lower="$lower" '
       function put(key, value) { print key "=\"" value "\""; seen[key] = 1 }
       /^NAME=/             { put("NAME", "demiArch"); next }
       /^PRETTY_NAME=/      { put("PRETTY_NAME", pretty); next }
       /^VERSION_ID=/       { put("VERSION_ID", version); next }
       /^VERSION_CODENAME=/ { if (lower != "") put("VERSION_CODENAME", lower); next }
+      /^HOME_URL=/          { put("HOME_URL", "https://github.com/berition/demiArch"); next }
+      /^DOCUMENTATION_URL=/ {
+        put("DOCUMENTATION_URL", "https://github.com/berition/demiArch/tree/main/docs"); next }
+      /^BUG_REPORT_URL=/    {
+        put("BUG_REPORT_URL", "https://github.com/berition/demiArch/issues"); next }
       { print }
       END {
+        if (!("HOME_URL" in seen)) put("HOME_URL", "https://github.com/berition/demiArch")
+        if (!("DOCUMENTATION_URL" in seen))
+          put("DOCUMENTATION_URL", "https://github.com/berition/demiArch/tree/main/docs")
+        if (!("BUG_REPORT_URL" in seen))
+          put("BUG_REPORT_URL", "https://github.com/berition/demiArch/issues")
         if (!("PRETTY_NAME" in seen)) put("PRETTY_NAME", pretty)
         if (!("VERSION_ID" in seen)) put("VERSION_ID", version)
         if (lower != "" && !("VERSION_CODENAME" in seen)) put("VERSION_CODENAME", lower)
       }
     ' "$base"
   } | managed_text "$file" 644
+}
+
+# desktop_agent_guide: the guide local AI agents read on an installed system (#705).
+# Runs on install and on every converge with the hyprland module.
+desktop_agent_guide() {
+  local source=$DEMIARCH_ROOT/docs/AGENTS.md
+  # In a checkout the docs are beside core/; the installed toolbox has docs/ inside it.
+  [[ -f $source ]] || source=$DEMIARCH_ROOT/../docs/AGENTS.md
+  if [[ ! -f $source ]]; then
+    warn "the agent guide is missing: $DEMIARCH_ROOT/docs/AGENTS.md"
+    return 0
+  fi
+  managed_file "$source" "$DEMIARCH_DESTDIR/usr/share/doc/demiarch/AGENTS.md" 644
 }
 
 # desktop_cursor_setup: the cursor theme is Adwaita (the adwaita-cursors package of the

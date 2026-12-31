@@ -14,6 +14,7 @@
 #   bar.sh last             print the last recorded action
 #   bar.sh auto-hide [...]  inspect or toggle Windows-style bar auto-hide (off by default)
 #   bar.sh get|set|geometry|reset [...]  inspect or change bar settings via CLI
+#                                        (popup_dim on/off, popup_dim_opacity 0..1)
 #   bar.sh settings [--dump]  open Bar settings, or print the current settings as JSON
 #
 # Create the empty file ~/.config/hypr/bar.hide to start with the bar hidden. demiarch-bar

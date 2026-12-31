@@ -1063,7 +1063,7 @@ class TestNoPersistingBarButtonOverlay(unittest.TestCase):
 
     def test_corner_menus_still_close_from_backdrop_and_escape(self):
         menu = Path(os.path.join(HYPR, "demiarch_menu.py")).read_text(encoding="utf-8")
-        self.assertIn("self._backdrop = _MenuBackdrop(self.cancel)", menu)
+        self.assertIn('self._backdrop = _MenuBackdrop(self.cancel, monitor=getattr(self, "_dim_monitor", None))', menu)
         launcher = Path(os.path.join(HYPR, "app-launcher.py")).read_text(encoding="utf-8")
         self.assertIn("dg._PanelBackdrop(self.dismiss)", launcher)
         self.assertIn("KEY_Escape", launcher)
