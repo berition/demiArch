@@ -1,15 +1,18 @@
-"""Read adapters for demiArch settings, keyed by the Settings search index ids (#700).
+"""Adapters for demiArch settings, keyed by the Settings search index ids (#700).
 
 The index comes from settings_search.build_index(). It is static and has no live values.
-Each adapter reads the current value through the backend that owns the setting. Nothing
-here writes a config file.
+Each adapter reads the current value through the backend that owns the setting.
+Writes go through the existing backend CLIs.
 """
+import datetime
 import importlib.machinery
 import importlib.util
 import json
+import math
 import os
 import subprocess
 import sys
+import threading
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 TOOLS = os.path.normpath(os.path.join(HERE, "..", "..", "..", "tools"))
@@ -245,3 +248,317 @@ class Adapters:
         if opt and entry["kind"] == "panel":
             return opt["type"]
         return value_type(value)
+
+
+NEVER_PAGES = {
+    "displays", "network", "bluetooth", "sound", "login", "startup", "updates",
+}
+IMPORT_IDS = {"cursor/import-theme", "cursor/packs"}
+BAR_WRITES = {
+    "bar_height", "show_top", "show_bottom", "auto_hide", "follow_dragged_window",
+    "hover_previews", "chrome_dnd", "spatial_taskbar_order", "edge_flush",
+    "border_size", "rounding", "animate_border_angle", "rounding_power",
+    "outer_border_ring",
+}
+CLOCK_WRITES = {
+    "hour": "hour",
+    "seconds": "seconds",
+    "date-style": "date_style",
+    "custom_date": "custom_date",
+    "custom_time": "custom_time",
+}
+CURSOR_WRITES = {"size": "size", "theme": "theme"}
+# Values some backend CLIs would treat as options rather than as values.
+RESERVED = {
+    "hyprland": {"--dry-run"},
+    "bar": {"--dry-run", "--json", "--help", "-h"},
+    "clock": {"--json"},
+    "notifications": {"--dry-run", "dry-run", "--anchor", "--json", "--dump"},
+    "cursor": {"--json"},
+}
+
+
+def text_value(value):
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, list) and len(value) == 2 and all(
+            isinstance(v, (int, float)) and not isinstance(v, bool) for v in value):
+        return f"{value[0]},{value[1]}"
+    if isinstance(value, (dict, list)):
+        return json.dumps(value, ensure_ascii=False)
+    return str(value)
+
+
+def undo_call(key, value, advanced=False):
+    call = ("set_setting(key=" + json.dumps(key, ensure_ascii=False)
+            + ", value=" + json.dumps(value, ensure_ascii=False))
+    if advanced:
+        call += ", allow_advanced=true"
+    return call + ")"
+
+
+class Writer(Adapters):
+    def __init__(self, registry=None):
+        super().__init__(registry)
+        self.lock = threading.Lock()
+
+    def card_keys(self):
+        return set(self.registry.hypr.tiling_card_keys())
+
+    def classify(self, entry):
+        """Return (backend, backend key) or (None, reason)."""
+        ident = entry["id"]
+        page = entry["page"]
+        setting = entry["widget"]
+        if entry["kind"] == "page" or setting == "reset" or ident.endswith("/reset"):
+            return None, "reset actions and pages cannot be changed here"
+        if page in NEVER_PAGES:
+            return None, f"{page} settings cannot be changed here"
+        if ident in IMPORT_IDS:
+            return None, "import actions cannot be changed here"
+        related = entry.get("key") or ""
+        try:
+            owned = self.card_keys()
+        except Exception:
+            return None, "the tiling layout keys could not be read"
+        # A Hyprland key shown on another page keeps the restrictions of every page it is on.
+        for other in self.registry.index:
+            if related and other is not entry and (other["id"] == related or other.get("key") == related):
+                if other["page"] in NEVER_PAGES or other["id"] in IMPORT_IDS:
+                    return None, f"{ident} cannot be changed here"
+        keys = {k.replace(".", ":") if k == related or k == ident else k
+                for k in (related, ident, setting)}
+        if ({related, ident, setting} | keys) & owned:
+            return None, (
+                f"{ident} is set by the tiling layout card in Settings > Windows "
+                "(or tiling-layout.py set KEY VALUE)"
+            )
+        if entry["kind"] == "hyprland":
+            return "hyprland", related
+        if page == "bar" and setting in BAR_WRITES:
+            return "bar", setting
+        if page == "datetime" and setting in CLOCK_WRITES:
+            return "clock", CLOCK_WRITES[setting]
+        if page == "notifications" and setting == "popup-position":
+            return "notifications", "popup-position"
+        if page == "cursor" and setting in CURSOR_WRITES:
+            return "cursor", CURSOR_WRITES[setting]
+        if page == "windows" and related in self.registry.hypr.BY_KEY:
+            return "hyprland", related
+        return None, f"{ident} is not in the writable settings list"
+
+    def is_advanced(self, entry):
+        if entry["advanced"]:
+            return True
+        related = entry.get("key") or ""
+        return bool(related) and any(
+            other["advanced"] for other in self.registry.index
+            if other["id"] == related or other.get("key") == related)
+
+    def current(self, entry):
+        return self.live_value(entry, self.snapshot([entry]))
+
+    def command(self, backend, key, value):
+        value = text_value(value)
+        if backend == "hyprland":
+            return ["bash", script("hyprland-settings.sh"), "set", key, value]
+        if backend == "bar":
+            return ["bash", script("bar.sh"), "set", key, value]
+        if backend == "notifications":
+            return ["bash", script("notifications.sh"), "set", value]
+        if backend == "clock":
+            return ["bash", os.path.join(TOOLS, "clock"), "format", "set", key, value]
+        if backend == "cursor":
+            return ["python3", script("cursor-settings.py"), "set", key, value]
+        raise ValueError("no backend")
+
+    def preview_backend(self, backend, key, value):
+        if backend in ("hyprland", "bar", "notifications"):
+            code, out, err = run(self.command(backend, key, value) + ["--dry-run"])
+            return code, (err or out).strip()
+        if backend == "clock":
+            clock = load_module("clock_format.py")
+            try:
+                clock.parse_value(key, text_value(value))
+            except ValueError as err:
+                return 1, str(err)
+            return 0, ""
+        if backend == "cursor":
+            cursor = load_module("cursor-settings.py")
+            try:
+                if key == "size":
+                    number = int(text_value(value).strip(), 10)
+                    if number != 0 and not 12 <= number <= 128:
+                        return 1, "size: expected 0 (follow the cursor size) or 12-128"
+                    store_key = cursor.SETTING_KEYS["size"]
+                    self.registry.hypr.validate_value(store_key, number)
+                elif key == "theme":
+                    if not isinstance(value, str):
+                        return 1, "theme: expected a cursor theme name"
+                    if cursor.find_theme(value.strip()) is None:
+                        return 1, f"cursor theme not installed: {value}"
+                    self.registry.hypr.validate_value(cursor.SETTING_KEYS["theme"], value.strip())
+                else:
+                    return 1, f"unknown cursor setting: {key}"
+            except (ValueError, cursor.CursorError) as err:
+                return 1, str(err)
+            return 0, ""
+        return 1, "no backend"
+
+    def apply_backend(self, backend, key, value):
+        return run(self.command(backend, key, value), timeout=60)
+
+    def audit(self, record):
+        state = os.environ.get("XDG_STATE_HOME") or os.path.join(
+            os.path.expanduser("~"), ".local", "state")
+        folder = os.path.join(state, "demiarch")
+        path = os.path.join(folder, "settings-mcp.log")
+        os.makedirs(folder, mode=0o700, exist_ok=True)
+        line = json.dumps(record, ensure_ascii=False, default=str) + "\n"
+        fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "a", encoding="utf-8") as fh:
+            fh.write(line)
+
+    def set_setting(self, key, value, preview=False, allow_advanced=False, detail=False):
+        with self.lock:
+            entry = self.registry.resolve(key) if isinstance(key, str) else None
+            record = {
+                "time": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                "key": entry["id"] if entry is not None else str(key)[:200],
+                "mode": "preview" if preview is True else "apply",
+            }
+
+            def finish(result, outcome, extra=None):
+                record["result"] = outcome
+                if extra:
+                    record["error"] = extra
+                try:
+                    self.audit(record)
+                except OSError as err:
+                    if outcome == "applied":
+                        result["warning"] = f"the change was applied, but the audit log failed: {err}"
+                return result
+
+            def refuse(message):
+                return finish({"error": message}, "refused", message)
+
+            if not all(isinstance(flag, bool) for flag in (preview, allow_advanced, detail)):
+                return refuse("preview, allow_advanced and detail must be booleans")
+            if entry is None or entry["kind"] == "page":
+                return refuse(f"unknown setting: {key}")
+
+            backend, target = self.classify(entry)
+            if backend is None:
+                # Let the Hyprland CLI make its own refusal for keys owned by the tiling card.
+                related = entry.get("key") or ""
+                try:
+                    tiled = related in self.card_keys()
+                except Exception:
+                    tiled = False
+                if tiled and related in self.registry.hypr.BY_KEY:
+                    code, out, err = run([
+                        "bash", script("hyprland-settings.sh"), "set", related,
+                        text_value(value).replace("\x00", ""), "--dry-run"])
+                    if code != 0 and (err or out).strip():
+                        return refuse((err or out).strip())
+                return refuse(target)
+
+            advanced = self.is_advanced(entry)
+            if advanced and not allow_advanced:
+                return refuse(
+                    f"{entry['id']} is an Advanced setting; set allow_advanced to true to change it")
+
+            if value is None or not isinstance(value, (str, bool, int, float, list, dict)):
+                return refuse("value must be a string, number, boolean, list or object")
+            raw = text_value(value)
+            if "\x00" in raw or len(raw) > 4096:
+                return refuse("value contains a NUL byte or is too long")
+            if isinstance(value, float) and not math.isfinite(value):
+                return refuse("value must be a finite number")
+            if raw in RESERVED.get(backend, ()) or (
+                    backend == "notifications" and raw.startswith("--anchor=")):
+                return refuse(f"value {raw!r} is reserved by the backend CLI")
+
+            old = self.current(entry)
+            record["old_value"] = old
+            code, message = self.preview_backend(backend, target, value)
+            if code != 0:
+                return refuse(message or f"{entry['id']}: invalid value")
+
+            proposed = value
+            if backend == "hyprland":
+                try:
+                    proposed = self.registry.hypr.validate_value(target, raw)
+                except ValueError as err:
+                    return refuse(str(err))
+            elif backend == "clock":
+                proposed = load_module("clock_format.py").parse_value(target, raw)
+            elif backend == "cursor":
+                proposed = int(raw.strip(), 10) if target == "size" else raw.strip()
+            elif backend == "bar":
+                code, out, err = run(self.command(backend, target, value) + ["--dry-run", "--json"])
+                data = parse_json(out) if code == 0 else None
+                if isinstance(data, dict) and "value" in data:
+                    proposed = data["value"]
+                    if isinstance(old, bool):
+                        if isinstance(value, (int, float)) and not isinstance(value, bool):
+                            return refuse(f"{target} expects a boolean")
+                    elif isinstance(old, (int, float)):
+                        try:
+                            if isinstance(value, bool):
+                                raise ValueError
+                            requested = float(raw)
+                        except ValueError:
+                            return refuse(f"{target} expects a number")
+                        # The bar backend clamps out-of-range values; report them as invalid here.
+                        if not math.isfinite(requested) or proposed != requested:
+                            return refuse(f"{target}: {raw} is outside the allowed range")
+                elif code != 0:
+                    return refuse((err or out).strip() or f"{entry['id']}: invalid value")
+
+            if old is None:
+                return refuse(f"the current value of {entry['id']} could not be read")
+            old_raw = text_value(old)
+            if old_raw in RESERVED.get(backend, ()):
+                return refuse(f"the current value of {entry['id']} cannot be restored through set_setting")
+            code, message = self.preview_backend(backend, target, old)
+            if code != 0:
+                return refuse(
+                    f"the current value of {entry['id']} cannot be restored through set_setting: {message}")
+
+            undo = undo_call(entry["id"], old, advanced)
+            result = {
+                "old_value": old,
+                "new_value": proposed,
+                "type": self.entry_type(entry, proposed),
+                "undo": undo,
+            }
+            record["new_value"] = proposed
+            if not preview:
+                # Make sure the audit log is writable before changing anything.
+                try:
+                    self.audit(dict(record, result="pending"))
+                except OSError as err:
+                    return {"error": f"the audit log is not writable; nothing was changed: {err}"}
+                code, out, err = self.apply_backend(backend, target, value)
+                if code != 0:
+                    message = (err or out).strip() or f"{entry['id']}: the backend failed"
+                    return finish({"error": message}, "failed", message)
+                new = self.current(entry)
+                if new is not None:
+                    result["new_value"] = new
+                    record["new_value"] = new
+                    result["type"] = self.entry_type(entry, new)
+            else:
+                result["preview"] = True
+
+            if detail:
+                result.update({
+                    "key": entry["id"],
+                    "backend": backend,
+                    "backend_key": target,
+                    "advanced": advanced,
+                    "label": entry["label"],
+                    "description": entry["description"],
+                })
+            return finish(result, "preview" if preview else "applied")

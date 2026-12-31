@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 """demiArch settings MCP server (#700). Started by "demiarch mcp".
 
-Speaks MCP over stdio only. It lists and reads settings through the Settings search index
-and the existing backends. It does not open a network port.
+Speaks MCP over stdio only. x It does not open a network port.
 """
 import json
 import os
@@ -23,7 +22,7 @@ def text_result(payload):
 
 class SettingsTools:
     def __init__(self):
-        self.adapters = adapters.Adapters()
+        self.adapters = adapters.Writer()
         self.registry = self.adapters.registry
 
     def settings(self, include_advanced=False):
@@ -131,11 +130,12 @@ class SettingsTools:
 
 def build_server():
     from mcp.server import MCPServer
+    from pydantic import StrictBool
 
     tools = SettingsTools()
     server = MCPServer(
         name="demiarch-settings",
-        instructions="Read demiArch settings. Results are short unless detail is true.",
+        instructions="Read and change demiArch settings. Results are short unless detail is true.",
     )
 
     @server.tool(name="list_categories", description="List Settings categories and pages.")
@@ -179,6 +179,23 @@ def build_server():
     @server.tool(name="get_setting", description="Read one setting by Hyprland key or page/setting id.")
     def get_setting(key: str, detail: bool = False) -> str:
         return text_result(tools.get_setting(key, detail))
+
+    @server.tool(
+        name="set_setting",
+        description="Change one setting. Applies by default; preview=true validates without writing. "
+                    "The result includes the set_setting call that restores the old value.",
+    )
+    def set_setting(
+        key: str,
+        value: str | bool | int | float | list[float] | dict[str, object],
+        preview: StrictBool = False,
+        allow_advanced: StrictBool = False,
+        detail: StrictBool = False,
+    ) -> str:
+        try:
+            return text_result(tools.adapters.set_setting(key, value, preview, allow_advanced, detail))
+        except (ValueError, OSError) as err:
+            return text_result({"error": str(err)})
 
     return server
 

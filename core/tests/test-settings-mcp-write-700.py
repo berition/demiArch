@@ -1,0 +1,306 @@
+#!/usr/bin/env python3
+"""Settings MCP server: set_setting and its safety checks (#700)."""
+import importlib.machinery
+import importlib.util
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+
+sys.dont_write_bytecode = True
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+HYPR = os.path.join(ROOT, "core", "desktops", "shared", "hypr")
+
+passed = 0
+failed = 0
+NL = "\n"
+
+
+def check(name, ok, detail=""):
+    global passed, failed
+    if ok:
+        passed += 1
+        print(f"ok  {name}")
+    else:
+        failed += 1
+        print(f"FAIL  {name}  {detail}")
+
+
+def isolated_env(home):
+    env = os.environ.copy()
+    for name in ("HYPRLAND_INSTANCE_SIGNATURE", "WAYLAND_DISPLAY", "DISPLAY",
+                 "DBUS_SESSION_BUS_ADDRESS", "LY_CONFIG"):
+        env.pop(name, None)
+    env.update({
+        "HOME": home,
+        "XDG_CONFIG_HOME": os.path.join(home, ".config"),
+        "XDG_STATE_HOME": os.path.join(home, ".local", "state"),
+        "XDG_DATA_HOME": os.path.join(home, ".local", "share"),
+        "XDG_CACHE_HOME": os.path.join(home, ".cache"),
+        "XDG_RUNTIME_DIR": os.path.join(home, "run"),
+        "PYTHONDONTWRITEBYTECODE": "1",
+    })
+    bindir = os.path.join(home, "bin")
+    for folder in (env["XDG_CONFIG_HOME"], env["XDG_STATE_HOME"], env["XDG_RUNTIME_DIR"], bindir):
+        os.makedirs(folder, mode=0o700, exist_ok=True)
+    for name in ("hyprctl", "gsettings", "notify-send", "swaync-client", "systemctl", "pkill"):
+        path = os.path.join(bindir, name)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write("#!/bin/sh" + NL + "exit 1" + NL)
+        os.chmod(path, 0o755)
+    env["PATH"] = bindir + os.pathsep + env.get("PATH", "")
+    for theme in ("Adwaita", "SyntheticCursor"):
+        for root in (os.path.join(home, ".icons"), os.path.join(env["XDG_DATA_HOME"], "icons")):
+            folder = os.path.join(root, theme)
+            os.makedirs(os.path.join(folder, "cursors"), exist_ok=True)
+            with open(os.path.join(folder, "index.theme"), "w", encoding="utf-8") as fh:
+                fh.write("[Icon Theme]" + NL + "Name=" + theme + NL)
+    return env
+
+
+def files(home):
+    out = {}
+    for base in (".config", ".icons", ".local/share"):
+        root = os.path.join(home, base)
+        for folder, _dirs, names in os.walk(root):
+            for name in names:
+                path = os.path.join(folder, name)
+                if os.path.islink(path):
+                    continue
+                with open(path, "rb") as fh:
+                    out[os.path.relpath(path, home)] = fh.read()
+    return out
+
+
+def parse_undo(call):
+    assert call.startswith("set_setting(") and call.endswith(")"), call
+    text = call[len("set_setting("):-1]
+    decoder = json.JSONDecoder()
+    args = {}
+    while text:
+        name, sep, text = text.partition("=")
+        assert sep, call
+        value, end = decoder.raw_decode(text)
+        args[name.strip()] = value
+        text = text[end:]
+        if text.startswith(", "):
+            text = text[2:]
+    return args
+
+
+def main():
+    home = os.environ["HOME"]
+    sys.path.insert(0, HYPR)
+    import settings_adapters as adapters
+
+    calls = []
+    original = adapters.run
+
+    def recording(argv, timeout=20):
+        calls.append(list(argv))
+        return original(argv, timeout=timeout)
+
+    adapters.run = recording
+    writer = adapters.Writer()
+
+    def writes():
+        return [
+            argv for argv in calls
+            if len(argv) > 2 and "set" in argv[2:5] and "--dry-run" not in argv
+        ]
+
+    cases = (
+        ("general:gaps_in", 9, "hyprland-settings.sh"),
+        ("decoration:shadow:offset", [4, 3], "hyprland-settings.sh"),
+        ("bar/bar_height", 40, "bar.sh"),
+        ("datetime/date-style", "iso", "clock"),
+        ("notifications/popup-position", "top-left", "notifications.sh"),
+        ("cursor/size", 32, "cursor-settings.py"),
+        ("cursor/theme", "SyntheticCursor", "cursor-settings.py"),
+        ("bar/rounding_power", 5, "bar.sh"),
+        ("decoration:blur:passes", 1, "hyprland-settings.sh"),
+    )
+
+    before = files(home)
+    for key, value, _backend in cases:
+        entry = writer.registry.resolve(key)
+        advanced = writer.is_advanced(entry)
+        calls.clear()
+        res = writer.set_setting(key, value, preview=True, allow_advanced=advanced)
+        check(f"preview {key} returns values without writing",
+              res.get("preview") is True and "new_value" in res and "undo" in res and not writes(),
+              (res, writes()))
+    check("preview writes nothing to config", files(home) == before, files(home).keys() ^ before.keys())
+
+    for key, value, backend in cases:
+        entry = writer.registry.resolve(key)
+        advanced = writer.is_advanced(entry)
+        initial = writer.current(entry)
+        if key == "decoration:blur:passes" and initial == value:
+            value = 3
+        kwargs = {"allow_advanced": True} if advanced else {}
+        calls.clear()
+        res = writer.set_setting(key, value, **kwargs)
+        applied = writes()
+        check(f"apply {key} goes through {backend}",
+              "error" not in res and len(applied) == 1
+              and os.path.basename(applied[0][1]) == backend, (res, applied))
+        check(f"apply {key} returns a short result",
+              set(res) == {"old_value", "new_value", "type", "undo"}
+              and res.get("old_value") == initial and res.get("new_value") != initial, res)
+        if "undo" in res:
+            args = parse_undo(res["undo"])
+            expected = {"key": entry["id"], "value": initial}
+            if advanced:
+                expected["allow_advanced"] = True
+            check(f"undo {key} names the old value", args == expected, res["undo"])
+            undone = writer.set_setting(**args)
+            check(f"undo {key} restores the old value",
+                  "error" not in undone and writer.current(entry) == initial, undone)
+
+    saved = os.path.join(home, ".config", "demiarch", "hyprland-settings.json")
+    res = writer.set_setting("general:gaps_in", 11, detail=True)
+    try:
+        with open(saved, encoding="utf-8") as fh:
+            overrides = json.load(fh)
+    except (OSError, ValueError):
+        overrides = {}
+    check("applied Hyprland value is saved by the backend",
+          overrides.get("general:gaps_in") == 11 and res.get("backend") == "hyprland", res)
+    if "undo" in res:
+        writer.set_setting(**parse_undo(res["undo"]))
+
+    before = files(home)
+    calls.clear()
+    for key, value in (
+        ("general:gaps_in", "not a number"),
+        ("bar/bar_height", -1000),
+        ("datetime/hour", "13"),
+        ("notifications/popup-position", "middle"),
+        ("notifications/popup-position", "dry-run"),
+        ("cursor/size", 500),
+        ("cursor/theme", "NoSuchTheme"),
+        ("misc:font_family", "--dry-run"),
+    ):
+        res = writer.set_setting(key, value)
+        check(f"invalid value rejected: {key}={value!r}", "error" in res, res)
+
+    for key, value in (("bar/rounding_power", 4), ("decoration:blur:passes", 2)):
+        res = writer.set_setting(key, value)
+        check(f"Advanced {key} refused without the flag",
+              "error" in res and "Advanced" in res["error"], res)
+
+    for key in ("dwindle:force_split", "windows/dwindle:force_split"):
+        res = writer.set_setting(key, "top", allow_advanced=True)
+        check(f"tiling key {key} refused",
+              "error" in res and "tiling layout card" in res["error"], res)
+
+    blocked = ("login/bg", "displays/resolution", "render:direct_scanout", "network/wifi",
+               "bluetooth/power", "sound/output", "startup/startup-commands",
+               "updates/automatic", "bar/reset", "cursor/import-theme")
+    for key in blocked:
+        res = writer.set_setting(key, "1", allow_advanced=True)
+        check(f"protected key {key} refused",
+              "error" in res and "unknown setting" not in res["error"], res)
+    res = writer.set_setting("windows/desktop-mode", "tiling", allow_advanced=True)
+    check("key outside the allowlist refused", "error" in res, res)
+    res = writer.set_setting("bar/rounding_power", 4, allow_advanced="true")
+    check("non-boolean flags refused", "error" in res, res)
+    check("refused changes write nothing", files(home) == before and not writes(), writes())
+
+    code, _out, err = original([
+        "bash", os.path.join(HYPR, "hyprland-settings.sh"), "set", "dwindle:force_split", "top"])
+    check("Hyprland CLI refuses tiling keys with exit 2", code == 2, (code, err))
+
+    marker = os.path.join(home, "injected")
+    tick = chr(96)
+    text = "Sans; touch " + marker + "; $(echo literal) " + tick + "echo literal" + tick
+    calls.clear()
+    res = writer.set_setting("misc:font_family", text)
+    check("shell metacharacters stay one argument",
+          "error" not in res and res.get("new_value") == text
+          and any(w[1].endswith("hyprland-settings.sh") and w[2:] == ["set", "misc:font_family", text]
+                  for w in writes())
+          and not os.path.exists(marker), res)
+    if "undo" in res:
+        undone = writer.set_setting(**parse_undo(res["undo"]))
+        check("metacharacter change can be undone", "error" not in undone, undone)
+
+    log = os.path.join(home, ".local", "state", "demiarch", "settings-mcp.log")
+    records = []
+    if os.path.isfile(log):
+        with open(log, encoding="utf-8") as fh:
+            records = [json.loads(line) for line in fh]
+    check("audit log records applied changes", any(
+        r.get("result") == "applied" and r.get("key") in ("general:gaps_in", "windows/gaps-in")
+        and r.get("old_value") == 5 and r.get("new_value") == 9 for r in records), records[:3])
+    check("audit log records previews and refusals",
+          {"preview", "refused"} <= {r.get("result") for r in records}
+          and all("time" in r and "key" in r for r in records))
+    check("audit log is private", os.path.isfile(log) and (os.stat(log).st_mode & 0o077) == 0)
+
+    os.rename(log, log + ".saved")
+    os.symlink(os.path.join(home, "elsewhere"), log)
+    before = files(home)
+    res = writer.set_setting("general:gaps_in", 12)
+    check("unwritable audit log prevents the change", "error" in res and files(home) == before, res)
+    os.unlink(log)
+    os.rename(log + ".saved", log)
+
+    try:
+        import mcp
+    except ImportError:
+        print("skip python-mcp not found; settings MCP stdio write checks skipped")
+    else:
+        loader = importlib.machinery.SourceFileLoader(
+            "read_test_700", os.path.join(ROOT, "core", "tests", "test-settings-mcp-700.py"))
+        spec = importlib.util.spec_from_loader(loader.name, loader)
+        module = importlib.util.module_from_spec(spec)
+        loader.exec_module(module)
+        env = os.environ.copy()
+        mcp_root = os.path.dirname(os.path.dirname(os.path.abspath(mcp.__file__)))
+        env["PYTHONPATH"] = mcp_root + (
+            os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+        client = module.Client(env)
+        try:
+            client.initialize()
+            tools = [tool["name"] for tool in client.tools()["result"]["tools"]]
+            check("stdio lists set_setting", "set_setting" in tools, tools)
+            res = client.call("set_setting", {"key": "bar/bar_height", "value": 46})
+            check("stdio set_setting applies by default",
+                  res == {"old_value": 44, "new_value": 46, "type": "int",
+                          "undo": 'set_setting(key="bar/bar_height", value=44)'}, res)
+            if "undo" in res:
+                undone = client.call("set_setting", parse_undo(res["undo"]))
+                check("stdio undo restores the value", undone.get("new_value") == 44, undone)
+            res = client.call("set_setting", {
+                "key": "decoration:shadow:offset", "value": [2, 3], "preview": True})
+            check("stdio preview accepts vec2", res.get("preview") is True, res)
+        finally:
+            client.close()
+
+    print(f"Passed: {passed}, Failed: {failed}")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    if os.environ.get("DEMIARCH_MCP_WRITE_TEST") == "1":
+        sys.exit(main())
+    folder = tempfile.mkdtemp(prefix="demiarch-mcp-write-")
+    try:
+        environment = isolated_env(folder)
+        environment["DEMIARCH_MCP_WRITE_TEST"] = "1"
+        try:
+            import mcp as installed_mcp
+        except ImportError:
+            pass
+        else:
+            root = os.path.dirname(os.path.dirname(os.path.abspath(installed_mcp.__file__)))
+            environment["PYTHONPATH"] = root + (
+                os.pathsep + environment["PYTHONPATH"] if environment.get("PYTHONPATH") else "")
+        code = subprocess.run([sys.executable, os.path.abspath(__file__)], env=environment).returncode
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+    sys.exit(code)
