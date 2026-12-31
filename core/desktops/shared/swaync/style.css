@@ -10,10 +10,14 @@
   font-style: italic;
 }
 
-notificationwindow,
+notificationwindow {
+  background: transparent;
+}
+
+/* Control center full-screen click-catcher dims the desktop together with the panel (#691). */
 blankwindow,
 .blank-window {
-  background: transparent;
+  background: alpha(shade(@surface, 0.5), 0.20);
 }
 
 /* Notification popups sit in the bottom right corner by default (#287; they dropped down

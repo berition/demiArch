@@ -1,0 +1,17 @@
+# demiArch
+
+> An Arch Linux distribution with a Hyprland desktop, with Floating and Tiling modes.
+
+## Documentation
+
+- [Overview](https://github.com/berition/demiArch/blob/main/README.md): features, installation and updates.
+- [Documentation index](https://github.com/berition/demiArch/blob/main/docs/README.md)
+- [Wiki](https://psyberition.dev/dA/wiki/): keybinds, CLI commands, troubleshooting and architecture.
+- [Local agent guide](https://github.com/berition/demiArch/blob/main/docs/AGENTS.md): installed configuration, commands and the `demiarch mcp` server.
+
+## Development
+
+- [Repository guide for agents](https://github.com/berition/demiArch/blob/main/AGENTS.md)
+- [Contributing](https://github.com/berition/demiArch/blob/main/CONTRIBUTING.md)
+- [Automated tests](https://github.com/berition/demiArch/blob/main/docs/automated-live-testing.md)
+- [Issues](https://github.com/berition/demiArch/issues)
