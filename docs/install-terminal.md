@@ -257,6 +257,30 @@ The preview shows every existing partition with its device, size, filesystem
 and label, and marks it **format (erases)**, **keep (not formatted)** or
 **not touched**.
 
+### Preview sharing an existing EFI system partition
+
+An EFI system partition (ESP) stores the files that start your operating
+systems. By default, demiArch creates a new, dedicated ESP for itself. If you
+want to check whether an existing ESP could be shared, add a line like this to
+`disk.plan` and run the planner with `--dry-run`:
+
+```text
+/      /dev/sda   rest
+/boot  /dev/sda1  share
+```
+
+Replace `/dev/sda1` with your existing ESP, on the same disk as root (`/`).
+The check reads the partition without mounting or changing it. This requires
+`mdir` from the `mtools` package. The partition must be a GPT EFI system
+partition formatted as FAT32, have at least 512 MiB free, and not already
+contain `EFI/demiarch` in any combination of uppercase and lowercase letters.
+The preview lists the checks that passed or explains why the plan was refused.
+
+**You can check a shared-ESP plan, but installing to a shared ESP is not
+available yet.** If you run the installer without `--dry-run`, it stops before
+changing your drives. To install now, remove the `share` line so the installer
+creates a new dedicated ESP.
+
 ### Confirm erasing a partition
 
 Before writing anything, the installer asks separately about **each existing
