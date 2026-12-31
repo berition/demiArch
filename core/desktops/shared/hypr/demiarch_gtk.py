@@ -3299,7 +3299,7 @@ def _scroll_focus_into_view(window):
     if getattr(window, "_demiarch_destroyed", False) or not window.get_realized():
         return False
     focus = window.get_focus()
-    if focus is None or not focus.get_mapped():
+    if focus is None or not focus.get_realized() or not focus.get_mapped():
         return False
     for scroll in _scrolled_windows_in(window, []):
         if not scroll.get_realized() or not focus.is_ancestor(scroll):
@@ -3334,7 +3334,7 @@ def install_window_scroll_guards(window):
                 window._demiarch_scroll_idle = GLib.idle_add(_scroll_focus_into_view, window)
         return False
 
-    def on_map(_widget, _event):
+    def on_map(_widget, *_args):
         if not window._demiarch_destroyed:
             for scroll in _scrolled_windows_in(window, []):
                 install_scroll_guard(scroll)
@@ -3348,6 +3348,7 @@ def install_window_scroll_guards(window):
             GLib.source_remove(src)
 
     window.connect("key-press-event", on_key)
+    window.connect("map", on_map)
     window.connect("map-event", on_map)
     window.connect("destroy", on_destroy)
 
@@ -3562,7 +3563,11 @@ def _toplevel_point(toplevel, event):
     x = float(getattr(event, "x", 0.0) or 0.0)
     y = float(getattr(event, "y", 0.0) or 0.0)
     guard = 0
-    while window is not None and top_window is not None and window != top_window and guard < 32:
+    if top_window is None or top_window.is_destroyed():
+        return x, y
+    while window is not None and window != top_window and guard < 32:
+        if window.is_destroyed():
+            break
         px, py = window.get_position()
         x += px
         y += py
@@ -3609,7 +3614,7 @@ def _apply_pointer_cursor(toplevel, _event, desired):
     entries give their text window the text cursor, so only the toplevel is changed.
     """
     top_window = toplevel.get_window()
-    if top_window is None:
+    if top_window is None or top_window.is_destroyed():
         return
     pointer = _pointer_cursor(toplevel.get_display(), "pointer")
     if pointer is None:

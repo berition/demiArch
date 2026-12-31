@@ -715,7 +715,6 @@ class LoginScreenSettings:
         self.auth_cancelled = False
         self.pending_sudo = None
         self._pending_password = None
-        self._row_focus_handlers = []
         # host: an EmbeddedSettingsPage of the combined Settings window (#661).
         self.win = host if host is not None else dg.SettingsWindow("Login Screen", 760, 760,
                                      subtitle="The ly login screen: background, colors and layout")
@@ -1002,6 +1001,21 @@ class LoginScreenSettings:
     def on_preview_entry(self, _entry, key):
         if not self.loading:
             self.update_preview(key)
+            if key in self.colors and key in self.preview_valid:
+                try:
+                    normalized = validate(key, self.preview_valid[key])
+                except SettingsError:
+                    normalized = self.preview_valid[key]
+                hexcolor = ly_color_to_hex(normalized)
+                if hexcolor:
+                    rgba = self.Gdk.RGBA()
+                    if rgba.parse(hexcolor):
+                        prev_loading = self.loading
+                        self.loading = True
+                        try:
+                            self.colors[key][1].set_rgba(rgba)
+                        finally:
+                            self.loading = prev_loading
 
     def resize_preview(self, _frame, allocation):
         if self.preview is None or self.closed:
@@ -1126,18 +1140,6 @@ class LoginScreenSettings:
             self.preview.set_hover(None)
         return False
 
-    def _on_row_focus_in(self, _widget, _event, region):
-        if self.closed or self.preview is None:
-            return False
-        self.preview.set_hover(region)
-        return False
-
-    def _on_row_focus_out(self, _widget, _event):
-        if self.closed or self.preview is None:
-            return False
-        self.preview.set_hover(None)
-        return False
-
     def watch_row(self, row, key):
         """Highlight the part of the preview a setting changes while its row is hovered
         or one of its controls has focus."""
@@ -1147,26 +1149,6 @@ class LoginScreenSettings:
         region = ly_preview.KEY_REGION.get(key)
         self.preview_rows.append((row, key, region))
         row.ly_preview_region = region
-
-        seen = set()
-
-        def walk(widget):
-            if widget in seen:
-                return
-            seen.add(widget)
-            if widget.get_can_focus() or isinstance(widget, (self.Gtk.ComboBox, self.Gtk.Switch,
-                                                            self.Gtk.Entry, self.Gtk.Button)):
-                h_in = widget.connect("focus-in-event", self._on_row_focus_in, region)
-                h_out = widget.connect("focus-out-event", self._on_row_focus_out)
-                self._row_focus_handlers.append((widget, h_in))
-                self._row_focus_handlers.append((widget, h_out))
-            # Only walk public children (not forall internal GTK widgets); window set-focus
-            # handles internal children such as Gtk.ComboBoxText's ToggleButton via _region_for_widget.
-            if isinstance(widget, self.Gtk.Container):
-                for child in widget.get_children():
-                    walk(child)
-
-        walk(row)
 
     # ------------------------------------------------------------------ state
     def command(self, args):
@@ -1225,16 +1207,44 @@ class LoginScreenSettings:
         self.reload()
 
     # ------------------------------------------------------------------ inline auth
+    def _sudo_cached(self):
+        try:
+            res = subprocess.run(["sudo", "-n", "true"], stdout=subprocess.DEVNULL,
+                                 stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, timeout=5)
+            return res.returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            return False
+
     def start_sudo(self, args, ok_text):
-        """Ask for the password inline BEFORE spawning sudo so Cancel never runs sudo
-        or trips pam_faillock."""
+        """Use a cached sudo timestamp if available; otherwise ask for the password inline
+        BEFORE spawning sudo so Cancel never runs sudo -A or trips pam_faillock."""
         self.busy = True
         self.auth_attempts = 0
         self.auth_cancelled = False
         self.auth_respond = None
         self.pending_sudo = (args, ok_text)
         self._pending_password = None
+        if self._sudo_cached():
+            self.win.set_status("Saving…")
+            self._launch_sudo_cached(args, ok_text)
+            return
         self.show_inline_auth("Enter your password to save the login screen settings:", None)
+
+    def _launch_sudo_cached(self, args, ok_text):
+        cmd = ["sudo", "-n", *self.command(args)]
+
+        def worker():
+            try:
+                proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                        stdin=subprocess.DEVNULL, text=True)
+                self.proc = proc
+                _out, err = proc.communicate(timeout=900)
+                rc = proc.returncode
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                rc, err = 1, str(exc)
+            self.GLib.idle_add(self.sudo_done, rc, err or "", ok_text)
+
+        threading.Thread(target=worker, daemon=True).start()
 
     def _launch_sudo(self, args, ok_text):
         try:
@@ -1252,7 +1262,7 @@ class LoginScreenSettings:
         self.askpass_wrapper = wrapper
         env = dict(os.environ)
         env["SUDO_ASKPASS"] = wrapper
-        cmd = ["sudo", "-A", "-k", *self.command(args)]
+        cmd = ["sudo", "-A", *self.command(args)]
 
         def worker():
             try:
@@ -1396,10 +1406,7 @@ class LoginScreenSettings:
         if self._hierarchy_handler is not None and self.win.handler_is_connected(self._hierarchy_handler):
             self.win.disconnect(self._hierarchy_handler)
             self._hierarchy_handler = None
-        for widget, hid in self._row_focus_handlers:
-            if widget.handler_is_connected(hid):
-                widget.disconnect(hid)
-        self._row_focus_handlers = []
+
         if hasattr(self, "preview_pointer_window"):
             self.detach_preview_pointer()
         respond = self.auth_respond

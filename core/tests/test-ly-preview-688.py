@@ -485,13 +485,20 @@ class LySettingsPreviewTest(unittest.TestCase):
         for key in ("animation", "bg", "border_fg", "hide_borders", "clock", "numlock",
                     "default_input", "bigclock"):
             self.assertEqual(rows.get(key), lp.KEY_REGION[key], key)
-        row = next(r for r, key, _ in app.preview_rows if key == "hide_borders")
-        row.forall(lambda child: None)
         switch = app.switches["hide_borders"]
-        switch.emit("focus-in-event", None)
-        self.assertEqual(preview._hover, "border")
-        switch.emit("focus-out-event", None)
-        self.assertIsNone(preview._hover)
+        top = app.win.get_toplevel()
+        if isinstance(top, self.Gtk.Window):
+            top.set_focus(switch)
+            self.pump(0.05)
+            self.assertEqual(preview._hover, "border")
+            top.set_focus(None)
+            self.pump(0.05)
+            self.assertIsNone(preview._hover)
+        else:
+            app.on_preview_focus(app.preview_pointer_window, switch)
+            self.assertEqual(preview._hover, "border")
+            app.on_preview_focus(app.preview_pointer_window, None)
+            self.assertIsNone(preview._hover)
         before = dict(current_settings(app.path))
         switch = app.switches["hide_key_hints"]
         flashes = []
@@ -533,13 +540,19 @@ class LySettingsPreviewTest(unittest.TestCase):
             app.auth.hide()
             self.pump(0.3)
             try:
-                entry, _btn = app.colors["border_fg"]
+                entry, btn = app.colors["border_fg"]
                 entry.set_text("#ff0000")
                 self.pump(0.1)
                 self.assertEqual(app.preview.preview.colors["border_fg"], 0x00FF0000)
+                rgba = btn.get_rgba()
+                self.assertEqual((round(rgba.red * 255), round(rgba.green * 255), round(rgba.blue * 255)),
+                                 (255, 0, 0))
                 entry.set_text("#12")
                 self.pump(0.1)
                 self.assertEqual(app.preview.preview.colors["border_fg"], 0x00FF0000)
+                rgba2 = btn.get_rgba()
+                self.assertEqual((round(rgba2.red * 255), round(rgba2.green * 255), round(rgba2.blue * 255)),
+                                 (255, 0, 0))
             finally:
                 app.on_destroy()
                 app.win.destroy()
@@ -554,21 +567,25 @@ class LySettingsPreviewTest(unittest.TestCase):
             app.auth.hide()
             self.pump(0.3)
             try:
+                # Real Tab from "No animation" preset button onto Animation ComboBoxText
+                # must leave the preview highlighted on "animation" (never cleared by focus-out).
+                app.preset_buttons["none"].grab_focus()
+                self.pump(0.05)
+                self.assertEqual(app.preview._hover, "animation")
+                app.win.child_focus(self.Gtk.DirectionType.TAB_FORWARD)
+                self.pump(0.05)
+                focused = app.win.get_focus()
+                self.assertIsNotNone(focused)
+                self.assertTrue(focused is app.animation or focused.is_ancestor(app.animation))
+                self.assertEqual(app.preview._hover, "animation")
                 for combo, expected in (
                     (app.default_input, "box"),
                     (app.bigclock, "clock"),
                     (app.animation, "animation"),
                 ):
-                    buttons = []
-                    combo.forall(lambda w: buttons.append(w) if w.get_can_focus() else None)
-                    target = buttons[0] if buttons else combo
-                    app.on_preview_focus(app.preview_pointer_window, target)
+                    combo.grab_focus()
+                    self.pump(0.05)
                     self.assertEqual(app.preview._hover, expected)
-                    app.preview.set_hover(None)
-                    target.emit("focus-in-event", None)
-                    self.assertEqual(app.preview._hover, expected)
-                    target.emit("focus-out-event", None)
-                    self.assertIsNone(app.preview._hover)
             finally:
                 app.on_destroy()
                 app.win.destroy()
@@ -672,6 +689,87 @@ class LySettingsPreviewTest(unittest.TestCase):
                 app.on_destroy()
                 app.win.destroy()
                 self.pump(0.1)
+
+    def test_paced_tab_and_shift_tab_with_redraws(self):
+        """Paced Tab/Shift+Tab with redraws, animation frames, and GC must survive and highlight."""
+        import gc
+        xdotool = shutil.which("xdotool")
+        with tempfile.TemporaryDirectory(prefix="ly-preview-paced-688-") as tmp:
+            config = os.path.join(tmp, "config.ini")
+            shutil.copyfile(os.path.join(CORE, "packages", "ly", "config.ini"), config)
+            # 1) In-process paced focus moves with forced redraws and GC in both directions.
+            app = ls.LoginScreenSettings(self.dg, self.Gtk, self.Gdk, self.GLib, config)
+            app.win.show_all()
+            app.auth.hide()
+            self.pump(0.15)
+            try:
+                draws_before = app.preview.draws
+                seen_regions = set()
+                saw_animation_combo = False
+                for i in range(80):
+                    direction = (self.Gtk.DirectionType.TAB_FORWARD if i < 40
+                                 else self.Gtk.DirectionType.TAB_BACKWARD)
+                    app.win.child_focus(direction)
+                    focus = app.win.get_focus()
+                    if focus is not None:
+                        expected = app._region_for_widget(focus)
+                        self.assertEqual(app.preview._hover, expected)
+                        if expected is not None:
+                            seen_regions.add(expected)
+                        if focus is app.animation or focus.is_ancestor(app.animation):
+                            saw_animation_combo = True
+                            self.assertEqual(app.preview._hover, "animation")
+                    app.preview.queue_draw()
+                    self.pump(0.03)
+                    if i % 4 == 0:
+                        gc.collect()
+                self.assertTrue(saw_animation_combo, "Tab traversal never landed on Animation combo")
+                self.assertIn("animation", seen_regions)
+                self.assertGreater(app.preview.draws, draws_before)
+            finally:
+                app.on_destroy()
+                app.win.destroy()
+                self.pump(0.1)
+            # 2) Standalone subprocess with paced XTest Tab/Shift+Tab presses (40ms apart).
+            if xdotool:
+                proc = subprocess.Popen(
+                    [sys.executable, "-X", "faulthandler",
+                     os.path.join(HYPR, "ly-settings.py"), "--config", config],
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                )
+                try:
+                    wid = ""
+                    deadline = time.time() + 5.0
+                    while time.time() < deadline and not wid:
+                        if proc.poll() is not None:
+                            break
+                        out = subprocess.run(
+                            [xdotool, "search", "--onlyvisible", "--pid", str(proc.pid)],
+                            capture_output=True, text=True,
+                        ).stdout.strip().splitlines()
+                        if out:
+                            wid = out[0]
+                            break
+                        time.sleep(0.05)
+                    self.assertIsNone(proc.poll(), "standalone window exited before paced Tab test")
+                    self.assertTrue(wid, "could not find visible standalone window")
+                    subprocess.run([xdotool, "windowfocus", "--sync", wid],
+                                   capture_output=True, text=True)
+                    subprocess.run([xdotool, "key", "--delay", "40", "--repeat", "40", "Tab"],
+                                   capture_output=True, text=True)
+                    self.assertIsNone(proc.poll(), f"crashed during paced Tab (rc={proc.returncode})")
+                    subprocess.run([xdotool, "key", "--delay", "40", "--repeat", "40", "Shift+Tab"],
+                                   capture_output=True, text=True)
+                    time.sleep(0.2)
+                    self.assertIsNone(proc.poll(), f"crashed during paced Shift+Tab (rc={proc.returncode})")
+                finally:
+                    if proc.poll() is None:
+                        proc.terminate()
+                        try:
+                            proc.wait(timeout=5)
+                        except subprocess.TimeoutExpired:
+                            proc.kill()
+                            proc.wait(timeout=5)
 
     def test_embedded_in_settings(self):
         with tempfile.TemporaryDirectory(prefix="ly-preview-688-") as tmp:

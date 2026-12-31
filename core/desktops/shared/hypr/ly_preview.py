@@ -1358,7 +1358,7 @@ def _make_widget_class():
 
         # ------------------------------------------------------------------ drawing
         def _on_draw(self, _widget, cr):
-            if self._destroyed or not self.get_realized():
+            if self._destroyed or not self.get_realized() or not self.get_mapped():
                 return False
             self.draws += 1
             alloc = self.get_allocation()

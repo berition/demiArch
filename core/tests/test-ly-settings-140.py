@@ -52,7 +52,23 @@ SUDO = r'''#!/usr/bin/env bash
 log=${STUB_LOG:-/dev/null}
 printf 'sudo %s\n' "$*" >> "$log"
 ask=0
-for a in "$@"; do [[ $a == -A ]] && ask=1; done
+nonint=0
+for a in "$@"; do
+  [[ $a == -A ]] && ask=1
+  [[ $a == -n ]] && nonint=1
+done
+if (( nonint )); then
+  if [[ ${STUB_SUDO_CACHED:-0} != 1 ]]; then
+    echo "sudo: a password is required" >&2
+    exit 1
+  fi
+  while [[ ${1:-} == -* ]]; do shift; done
+  if [[ ${1:-} == true ]]; then
+    exit 0
+  fi
+  [[ -z ${STUB_CONF_DIR:-} ]] || chmod u+w "$STUB_CONF_DIR" "$STUB_CONF_DIR"/config.ini
+  exec "$@"
+fi
 if (( ask )) && [[ -n ${SUDO_ASKPASS:-} ]]; then
   ok=0
   for try in 1 2 3; do
@@ -517,6 +533,7 @@ class TestGui(Base):
         self.assertIsNone(self.app.askpass_server)
         log = read(self.log)
         self.assertIn("sudo -A", log)
+        self.assertNotIn(" -k ", log)
         self.assertNotIn("secret", log)
 
     def test_numlock_saves_through_inline_auth(self):
@@ -545,10 +562,27 @@ class TestGui(Base):
             self.assertTrue(self.wait_for(lambda: not self.app.busy))
             self.assertFalse(self.app.auth.get_visible())
             self.assertFalse(self.app.switches["hide_borders"].get_active())
-        self.assertFalse(os.path.exists(self.log),
-                         f"sudo was invoked on Cancel: {read(self.log) if os.path.exists(self.log) else ''}")
+        log = read(self.log) if os.path.exists(self.log) else ""
+        self.assertNotIn("sudo -A", log, f"sudo -A was invoked on Cancel: {log}")
         self.assertIsNone(self.app.askpass_server)
         self.assertIsNone(self.app.askpass_wrapper)
+
+    def test_cached_sudo_skips_prompt(self):
+        """When sudo -n true succeeds, save with sudo -n and never show the password prompt."""
+        self.need_password()
+        os.environ["STUB_SUDO_CACHED"] = "1"
+        try:
+            self.app.switches["hide_borders"].set_active(True)
+            self.assertTrue(self.wait_for(lambda: not self.app.busy))
+            self.assertFalse(self.app.auth.get_visible())
+            self.assertEqual(parse(self.config)["hide_borders"], "true")
+            log = read(self.log)
+            self.assertIn("sudo -n true", log)
+            self.assertIn("sudo -n ", log)
+            self.assertNotIn("sudo -A", log)
+            self.assertNotIn(" -k ", log)
+        finally:
+            os.environ.pop("STUB_SUDO_CACHED", None)
 
     def test_inline_auth_wrong_password_retries_then_cancel(self):
         self.need_password()
