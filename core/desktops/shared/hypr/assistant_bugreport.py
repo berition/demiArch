@@ -27,6 +27,11 @@ _spec = importlib.util.spec_from_file_location(
 shared = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(shared)
 
+_redact_spec = importlib.util.spec_from_file_location(
+    "demiarch_bugreport_redact", Path(__file__).resolve().parent / "mcp_redact.py")
+mcp_redact = importlib.util.module_from_spec(_redact_spec)
+_redact_spec.loader.exec_module(mcp_redact)
+
 LINES = 200
 MAX_FILE = 128 * 1024
 ISSUE_URL = "https://github.com/berition/demiArch/issues/new"
@@ -53,18 +58,9 @@ SECRET_NAMES = (
     r"private[_-]?key|credentials?|psk|auth[_-]?key|session[_-]?id|cookie)[A-Za-z0-9_.-]*|pin)"
 )
 VALUE = r"""(?:"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|[^\s,;&}\]]+)"""
-MAC = re.compile(
-    r"(?<![0-9A-Fa-f])[0-9A-Fa-f]{2}([:_-])(?:[0-9A-Fa-f]{2}\1){4}[0-9A-Fa-f]{2}(?![0-9A-Fa-f])")
-CISCO_MAC = re.compile(
-    r"(?<![0-9A-Fa-f.])[0-9A-Fa-f]{4}\.[0-9A-Fa-f]{4}\.[0-9A-Fa-f]{4}(?![0-9A-Fa-f.])")
+MAC = mcp_redact.MAC
+CISCO_MAC = mcp_redact.CISCO_MAC
 EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+")
-IPV4 = re.compile(r"(?<![\w.])(?:\d{1,3}\.){3}\d{1,3}(?:/\d{1,2})?(?![\w.])")
-IPV6 = re.compile(
-    r"(?<![\w:.])(?:[0-9A-Fa-f]{0,4}:){2,7}(?:(?:\d{1,3}\.){3}\d{1,3}|[0-9A-Fa-f]{0,4})"
-    r"(?:%[\w.-]+)?(?:/\d{1,3})?(?![\w:])")
-UUID = re.compile(
-    r"(?<![0-9A-Fa-f])[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}(?![0-9A-Fa-f])")
-
 SSID_PATTERNS = [
     re.compile(r"""(?i)\be?ssid\b["']?\s*[:=]\s*(?:"([^"\n]+)"|'([^'\n]+)'|([^\n,;}]+))"""),
     re.compile(r"""(?i)\be?ssid\s+(?:"([^"\n]+)"|'([^'\n]+)')"""),
@@ -148,44 +144,11 @@ class Redactor:
         return read_small(self.root / name.lstrip("/"), 4096).strip()
 
     def discover(self):
-        users = set()
-        try:
-            entry = pwd.getpwuid(os.getuid())
-            users.add(entry.pw_name)
-            full = entry.pw_gecos.split(",")[0].strip()
-            if full:
-                self.add(full, "USER")
-            self.add(entry.pw_dir, "HOME")
-        except (KeyError, OSError):
-            pass
-        try:
-            users.add(getpass.getuser())
-        except (KeyError, OSError):
-            pass
-        for key in ("USER", "LOGNAME", "SUDO_USER", "DEMIARCH_USER"):
-            if os.environ.get(key):
-                users.add(os.environ[key])
-        self.add(self.home, "HOME")
-        for user in users:
-            if user and user != "root":
-                self.add(user, "USER")
-        for host in {socket.gethostname(), self.sysfile("/etc/hostname"),
-                     self.sysfile("/proc/sys/kernel/hostname")}:
-            if host:
-                self.add(host, "HOST")
-                self.add(host.split(".")[0], "HOST")
-        for name in ("/etc/machine-id", "/var/lib/dbus/machine-id", "/proc/sys/kernel/random/boot_id",
-                     "/sys/class/dmi/id/product_uuid"):
-            self.add(self.sysfile(name), "ID")
-        for name in ("/sys/class/dmi/id/product_serial", "/sys/class/dmi/id/board_serial",
-                     "/sys/class/dmi/id/chassis_serial"):
-            self.add(self.sysfile(name), "SERIAL")
-        for pattern, kind in (("sys/block/*/device/serial", "SERIAL"),
-                              ("sys/class/net/*/address", "MAC")):
-            for path in self.root.glob(pattern):
-                value = read_small(path, 4096).strip()
-                if value and value != "00:00:00:00:00:00":
-                    self.add(value, kind)
+        discovered = mcp_redact.Redactor(self.root, home=self.home, discover=True)
+        for value, kind in discovered.known.items():
+            self.add(value, "SSID" if kind == "NETWORK" else kind)
+        for home in sorted(discovered.homes):
+            self.add(home, "HOME")
         for key, value in os.environ.items():
             if re.fullmatch(SECRET_NAMES, key, re.I) and value and len(value) >= 4:
                 self.add(value, "SECRET")
@@ -236,56 +199,22 @@ class Redactor:
             r"\b(?:ssh-(?:rsa|ed25519|dss)|ecdsa-sha2-nistp\d+|sk-ssh-ed25519@openssh\.com)"
             r"\s+[A-Za-z0-9+/=]+(?:\s+[^\s]+)?", "[REDACTED-KEY]", text)
 
-        for pattern, kind in (
-            (r"""(["']?\b(?:machine[-_ ]?id|machine[-_]?uuid|boot[-_]?id|product[-_]?uuid|hardware[-_]?uuid|uuid)\b["']?\s*[:=]\s*["']?)(?:\[REDACTED-[A-Z-]+\]|[^\s"',;}\]]+)""", "ID"),
-            (r"""(["']?\b(?:hostname|host_name|computer[-_ ]name)\b["']?\s*[:=]\s*["']?)(?:\[REDACTED-[A-Z-]+\]|[^\s"',;}\]]+)""", "HOST"),
-            (r"""(["']?\b(?:user[-_ ]?name|user|login)\b["']?\s*[:=]\s*["']?)(?:\[REDACTED-[A-Z-]+\]|[^\s"',;}\]]+)""", "USER"),
-        ):
-            text = re.sub(pattern, lambda m, k=kind: m.group(1) + "[REDACTED-" + k + "]",
-                          text, flags=re.I)
-
+        # Preserve structured hardware serial handling.
         serials = [v for v, k in self.known.items() if k == "SERIAL"]
-        text = shared.redact_hardware_serials(text, serials).replace("[redacted]", "[REDACTED-SERIAL]")
-
+        text = shared.redact_hardware_serials(text, serials).replace(
+            "[redacted]", "[REDACTED-SERIAL]")
         text = EMAIL.sub("[REDACTED-EMAIL]", text)
-        text = MAC.sub("[REDACTED-MAC]", text)
-        text = CISCO_MAC.sub("[REDACTED-MAC]", text)
 
-        def ip6(m):
-            try:
-                ipaddress.IPv6Address(m.group(0).split("%")[0].split("/")[0])
-                return "[REDACTED-IP]"
-            except ValueError:
-                return m.group(0)
-
-        def ip4(m):
-            try:
-                ipaddress.IPv4Address(m.group(0).split("/")[0])
-                return "[REDACTED-IP]"
-            except ValueError:
-                return m.group(0)
-
-        text = IPV6.sub(ip6, text)
-        text = IPV4.sub(ip4, text)
-        text = UUID.sub("[REDACTED-ID]", text)
-        text = re.sub(r"(?<![0-9A-Fa-f])[0-9A-Fa-f]{32}(?![0-9A-Fa-f])", "[REDACTED-ID]", text)
-        text = re.sub(r"/(?:home|Users)/[^/\s\"'<>:,;()\[\]{}]+", "~", text)
-        text = re.sub(r"(?<![\w/])/root(?=/|[\s\"']|$)", "~", text)
-        for home in sorted((v for v, k in self.known.items() if k == "HOME"), key=len, reverse=True):
-            if home and home != "/":
-                text = re.sub(re.escape(home) + r"(?=/|[\s\"',;:)\]}]|$)", "~", text)
-
-        lookup = {v.lower(): k for v, k in self.known.items() if k != "HOME"}
-        if lookup:
-            alternatives = "|".join(re.escape(v) for v in sorted(lookup, key=len, reverse=True))
-            pattern = re.compile(r"(?<![\w])(" + alternatives + r")(?![\w])", re.I)
-
-            def replace(m):
-                return "[REDACTED-" + lookup.get(m.group(1).lower(), "PERSONAL") + "]"
-
-            pieces = re.split(r"(\[REDACTED-[A-Z-]+\]|\[redacted\])", text)
-            text = "".join(piece if i % 2 else pattern.sub(replace, piece)
-                           for i, piece in enumerate(pieces))
+        personal = mcp_redact.Redactor(self.root, home=self.home, discover=False)
+        for value, kind in self.known.items():
+            if kind == "HOME":
+                personal.add_home(value)
+            else:
+                personal.add(value, kind)
+        text = personal.text(text)
+        for value, kind in personal.known.items():
+            if value not in self.known:
+                self.add(value, "SSID" if kind == "NETWORK" else kind)
 
         def entropy(m):
             value = m.group(0)
@@ -384,6 +313,7 @@ class Report:
         result = {"summary.md": self.summary.rstrip() + "\n"}
         for name, text in self.logs.items():
             result["logs/" + name + ".log"] = text.rstrip() + "\n"
+        result.update(getattr(self, "extra_files", {}))
         return result
 
 
@@ -628,7 +558,8 @@ class Session:
                 ["systemctl", "--failed", "--no-legend", "--plain", "--no-pager"])
         command("failed-user", "failed user services",
                 ["systemctl", "--user", "--failed", "--no-legend", "--plain", "--no-pager"])
-        raw["failed-units"] = ("System:\n" + raw["failed-units"] + "\n\nUser:\n" + raw.pop("failed-user"))
+        raw["failed-units"] = ("System services:\n" + raw["failed-units"]
+                               + "\n\nUser services:\n" + raw.pop("failed-user"))
         command("journal-user", "the user journal", journal("--user"), tail=True)
         command("pipewire", "PipeWire logs",
                 journal("--user-unit=pipewire.service", "--user-unit=pipewire-pulse.service"), tail=True)
@@ -687,3 +618,214 @@ class Session:
                 self.check()
                 report.summary = report.redactor(cleaned)
         return report
+
+
+APPROVAL_TEXT = (
+    "This reads system versions, basic hardware, configuration errors, failed services, "
+    "and recent system logs. It removes personal data and saves a private draft here. "
+    "The draft summary and redacted details are shared with the agent. Nothing is submitted "
+    "automatically."
+)
+
+APPROVAL_DIALOG = r"""
+import sys
+try:
+    import gi
+    gi.require_version("Gtk", "3.0")
+    from gi.repository import Gtk, GLib
+    if not Gtk.init_check()[0]:
+        sys.exit(2)
+except Exception:
+    sys.exit(2)
+dialog = Gtk.MessageDialog(message_type=Gtk.MessageType.QUESTION, buttons=Gtk.ButtonsType.NONE,
+                           text="Allow an agent to create a bug report draft?")
+dialog.format_secondary_text(sys.stdin.read())
+dialog.add_button("Cancel", Gtk.ResponseType.CANCEL)
+dialog.add_button("Create draft", Gtk.ResponseType.OK)
+dialog.set_default_response(Gtk.ResponseType.CANCEL)
+
+def expire():
+    dialog.response(Gtk.ResponseType.CANCEL)
+    return False
+
+GLib.timeout_add_seconds(60, expire)
+response = dialog.run()
+dialog.destroy()
+sys.exit(0 if response == Gtk.ResponseType.OK else 1)
+"""
+
+
+def request_local_approval():
+    """Ask the person at the computer. Refuse when no local dialog can be shown."""
+    import sys
+
+    if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+        raise ReportError("A local approval dialog is unavailable. No report was collected.")
+    try:
+        result = subprocess.run(
+            [sys.executable, "-B", "-c", APPROVAL_DIALOG],
+            input=APPROVAL_TEXT, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            text=True, timeout=65, check=False)
+    except subprocess.TimeoutExpired as exc:
+        raise ReportError("Local approval timed out. No report was collected.") from exc
+    except OSError as exc:
+        raise ReportError(
+            "A local approval dialog is unavailable. No report was collected.") from exc
+    if result.returncode == 2:
+        raise ReportError("A local approval dialog is unavailable. No report was collected.")
+    return result.returncode == 0
+
+
+def drafts_directory():
+    base = save_directory() / "drafts"
+    if not base.is_absolute() or ".." in base.parts:
+        raise ReportError("The drafts folder must be an absolute path.")
+    for path in (base.parent.parent, base.parent, base):
+        if path.is_symlink():
+            raise ReportError("Refusing to save the report through a symbolic link.")
+    return base
+
+
+def desktop_mode():
+    state = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state")
+    mode = read_small(state / "demiarch" / "desktop-mode", 100).strip()
+    if mode == "standard":
+        return "floating"
+    if mode in ("floating", "tiling"):
+        return mode
+    match = re.search(
+        r"""demiarch_default_mode\s*=\s*["'](floating|tiling)["']""",
+        read_small(Path.home() / ".config" / "hypr" / "mode.lua", 8192))
+    return match.group(1) if match else "unknown"
+
+
+_DRAFT_LOCK = threading.Lock()
+
+
+def validate_draft_input(description, steps, expected):
+    if (not isinstance(description, str) or not isinstance(expected, str)
+            or not isinstance(steps, list) or not all(isinstance(s, str) for s in steps)):
+        raise ValueError(
+            "description and expected must be text, and steps must be a list of text")
+    values = [description, expected, *steps]
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F or 0xD800 <= ord(ch) <= 0xDFFF
+           for value in values for ch in value):
+        raise ValueError("input must not contain control characters (below U+0020 or U+007F)")
+    if not description.strip() or not expected.strip() or not steps or any(
+            not step.strip() for step in steps):
+        raise ValueError("description, steps and expected are required")
+    if (len(description) > 2000 or len(expected) > 1000 or len(steps) > 30
+            or any(len(step) > 500 for step in steps)):
+        raise ValueError("input is too long: description 2000, expected 1000, "
+                         "and up to 30 steps of 500 characters")
+
+
+def create_draft(core, description, steps, expected, detail=False,
+                 approve=None, session_factory=None):
+    """Collect, redact and save one local draft. Never submit or open anything."""
+    validate_draft_input(description, steps, expected)
+    if not _DRAFT_LOCK.acquire(blocking=False):
+        raise ReportError("Another bug report draft is already being prepared.")
+    try:
+        drafts_directory()
+        approval = approve or request_local_approval
+        if approval() is not True:
+            raise ReportError("Local approval was denied. No report was collected.")
+        base = drafts_directory()
+
+        session = session_factory() if session_factory else Session(core)
+        session.approve()
+        values = [description, expected, *steps]
+        report = session.collect()
+        redactor = report.redactor
+        for value in values:
+            redactor.learn(value)
+        report.redact()
+
+        numbered = "\n".join(
+            f"{i}. {redactor(re.sub(r'^[0-9]+[.)] +', '', step.strip()))}"
+            for i, step in enumerate(steps, 1))
+        system = redactor(report.logs.get("system", ""))
+        mode = redactor(desktop_mode())
+        diagnostics = {
+            "hyprland_config_errors": redactor(report.logs.get("hyprland-configerrors", "")),
+            "failed_services": redactor(report.logs.get("failed-units", "")),
+        }
+        errors = []
+        for name in ("journal-user", "hyprland", "pipewire", "wireplumber", "networkmanager",
+                     "bluetooth"):
+            for line in report.logs.get(name, "").splitlines():
+                if re.search(r"\b(error|errors|failed|failure|fatal|critical|panic)\b",
+                             line, re.I):
+                    errors.append(redactor(line))
+        recent = errors[-20:]
+
+        public_parts = [
+            "# demiArch bug report", "", redactor(description.strip()), "",
+            "## Steps to reproduce", "", numbered, "",
+            "## Expected behavior", "", redactor(expected.strip()), "",
+            "## System", "", system, f"Desktop mode: {mode}",
+        ]
+        # The issue link contains only the user's description and basic system information.
+        public = Report(redactor)
+        public.summary = redactor("\n".join(public_parts).strip()) + "\n"
+        url, shortened = issue_url(public)
+
+        parts = public_parts + [
+            "", "## Diagnostics", "",
+            "Hyprland configuration errors:", diagnostics["hyprland_config_errors"], "",
+            "Failed services:", diagnostics["failed_services"],
+        ]
+        if report.notes:
+            parts += ["", "## Unavailable or limited sources", ""] + [
+                "- " + redactor(note) for note in report.notes]
+        report.summary = redactor("\n".join(parts).strip()) + "\n"
+        report.logs["recent-errors"] = "\n".join(recent) if recent else "(No entries.)"
+        report.extra_files = {"issue-url.txt": url + "\n"}
+
+        try:
+            directory = save_report(report, base)
+        except OSError as exc:
+            raise ReportError("Could not save the bug report draft.") from exc
+
+        saved = str(directory / "summary.md")
+        home = str(Path.home()).rstrip("/")
+        if home and saved.startswith(home + "/"):
+            saved = "~" + saved[len(home):]
+        else:
+            saved = redactor(saved)
+
+        def clip(text, limit=1200):
+            text = redactor(text)
+            return text if len(text) <= limit else text[:limit] + "…"
+
+        result = {
+            "status": "draft",
+            "draft": saved,
+            "message": "Review the saved draft and submit it yourself. Nothing was submitted.",
+        }
+        if report.notes:
+            result["partial"] = True
+        result["issue_url"] = url
+        if shortened:
+            result["issue_url_shortened"] = True
+        if detail:
+            result.update({
+                "system": clip(report.logs.get("system", "")),
+                "desktop_mode": clip(mode, 100),
+                "diagnostics": {k: clip(v) for k, v in diagnostics.items()},
+                "recent_errors": [clip(line, 300) for line in recent[-10:]],
+                "notes": [clip(note, 300) for note in report.notes[:10]],
+            })
+        else:
+            result.update({
+                "system": clip(report.logs.get("system", ""), 300),
+                "desktop_mode": clip(mode, 100),
+                "diagnostics": {k: clip(v, 160) for k, v in diagnostics.items()},
+                "recent_errors": [clip(line, 120) for line in recent[-2:]],
+            })
+            if report.notes:
+                result["notes"] = [clip(note, 160) for note in report.notes[:2]]
+        return result
+    finally:
+        _DRAFT_LOCK.release()

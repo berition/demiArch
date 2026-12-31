@@ -7,6 +7,7 @@ import argparse
 import json
 import os
 import sys
+import threading
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, HERE)
@@ -130,10 +131,33 @@ class SettingsTools:
         return self.short(entry, snap, detail)
 
 
+_bugreport = None
+_bugreport_lock = threading.Lock()
+
+
+def load_bugreport():
+    import importlib.util
+
+    global _bugreport
+    with _bugreport_lock:
+        if _bugreport is None:
+            previous = sys.dont_write_bytecode
+            sys.dont_write_bytecode = True
+            try:
+                spec = importlib.util.spec_from_file_location(
+                    "demiarch_mcp_bugreport", os.path.join(HERE, "assistant_bugreport.py"))
+                module = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(module)
+                _bugreport = module
+            finally:
+                sys.dont_write_bytecode = previous
+        return _bugreport
+
+
 def build_server(allow_writes=False):
     from typing import Any
     from mcp.server import MCPServer
-    from pydantic import StrictBool
+    from pydantic import StrictBool, StrictStr
 
     tools = SettingsTools()
     server = MCPServer(
@@ -225,6 +249,34 @@ def build_server(allow_writes=False):
         description="Read network connection status. Network names and addresses are not returned.")
     def get_network() -> str:
         return system_read("get_network")
+    # Available in both modes: this writes only a local draft, never a system setting.
+    @server.tool(
+        name="draft_bug_report",
+        description="Save a redacted bug report draft after approval by the user at this "
+                    "computer. steps is an ordered list; each step is numbered in the draft. "
+                    "Nothing is submitted: the user reviews and submits the draft.",
+    )
+    def draft_bug_report(
+        description: StrictStr,
+        steps: list[StrictStr],
+        expected: StrictStr,
+        detail: StrictBool = False,
+    ) -> str:
+        if adapters.has_control_characters([description, steps, expected]):
+            return text_result({
+                "error": "input must not contain control characters (below U+0020 or U+007F)"})
+        try:
+            bugreport = load_bugreport()
+            core = os.path.normpath(os.path.join(HERE, "..", "..", ".."))
+            return text_result(bugreport.create_draft(
+                core, description, steps, expected, detail=detail))
+        except Exception as err:
+            # Avoid exposing filesystem paths or personal data in unexpected errors.
+            if isinstance(err, UnicodeError):
+                return text_result({"error": "Could not create the bug report draft."})
+            if isinstance(err, ValueError) or type(err).__name__ == "ReportError":
+                return text_result({"error": str(err)[:300]})
+            return text_result({"error": "Could not create the bug report draft."})
 
     if allow_writes is not True:
         return server
