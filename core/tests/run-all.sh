@@ -131,6 +131,7 @@ standalone=(
   test-bar-snapshot-race-564
   test-bar-tooltip-border-582
   test-bar-tooltip-stuck-592
+  test-bluetooth-no-adapter-682
   test-bluetooth-pair-618
   test-bluetoothctl-timeout-orphans
   test-local-assistant-610
