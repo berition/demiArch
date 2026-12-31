@@ -28,5 +28,7 @@ ship and the tests honest:
 - Write the reproduction steps as a numbered list.
 - Put commands in code blocks.
 - Attach logs as files rather than pasting them into the issue text.
+- On a demiArch system, an agent can use `draft_bug_report` through `demiarch mcp` to save a
+  local redacted draft for the user to review and submit.
 - Never post hostnames, usernames, IP or MAC addresses, emails or secrets. Review logs and
   attachments and remove any such data before attaching them.

@@ -22,16 +22,40 @@ demiArch is an Arch Linux distribution with a Hyprland desktop, with Floating an
   `core/tests/run-all.sh --filter PATTERN` for selected tests. Register new standalone tests
   in `core/tests/run-all.sh` or in one of the `run-*-tests.sh` suites. Run ShellCheck for shell
   changes.
-- `demiarch mcp` starts the settings MCP server over stdio
-  (`core/desktops/shared/hypr/settings-mcp.py`). It uses the Settings search index and the
-  existing settings backends. It is read-only by default; `demiarch mcp --allow-writes` enables
-  logged settings changes and the `undo` tool. Both modes also provide the read-only tools
-  `get_system_info`, `get_displays`, `get_wallpaper_theme`, `get_sound` and `get_network`
-  (`core/desktops/shared/hypr/mcp_system.py`), which remove personal identifiers with
-  `core/desktops/shared/hypr/mcp_redact.py`.
-- Change settings through those backends and keep their validation and ownership checks.
+- Change settings through the existing settings backends and keep their validation and
+  ownership checks.
 - Read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a change. Do not run installers without
   `--dry-run` except on a machine intended for installation.
+
+## MCP server
+
+`demiarch mcp` starts the settings MCP server over stdio
+(`core/desktops/shared/hypr/settings-mcp.py`). It uses the Settings search index and the
+existing settings backends. It is read-only by default and does not change settings.
+`demiarch mcp --allow-writes` enables logged settings changes with `set_setting` and `undo`.
+
+<!-- mcp-tools-default:start -->
+- Available by default and with `--allow-writes`: `list_categories`, `list_settings`,
+  `search_settings`, `get_setting`, `get_system_info`, `get_displays`, `get_wallpaper_theme`,
+  `get_sound`, `get_network`, `draft_bug_report`, `run_diagnostics`, `read_logs`
+<!-- mcp-tools-default:end -->
+
+<!-- mcp-tools-writes:start -->
+- Only with `--allow-writes`: `set_setting`, `undo`
+<!-- mcp-tools-writes:end -->
+
+- The system information tools are in `core/desktops/shared/hypr/mcp_system.py`. Diagnostics
+  and logs are in `core/desktops/shared/hypr/mcp_diagnostics.py`.
+- `run_diagnostics` reads bounded diagnostics without writing anything.
+- `read_logs` returns bounded, redacted logs after the user approves access on the desktop.
+- `draft_bug_report` saves a redacted draft under
+  `${XDG_STATE_HOME:-~/.local/state}/demiarch/bug-reports/drafts` after the user approves
+  collection on the desktop. Nothing is submitted automatically; the user reviews and submits
+  the draft.
+- System information, diagnostics, logs and bug report drafts remove personal identifiers with
+  `core/desktops/shared/hypr/mcp_redact.py`.
+- `get_system_info` and `draft_bug_report` read the desktop mode through
+  `core/desktops/shared/hypr/desktop_mode.py`, the same source as Settings and `demiarch mode`.
 
 ## AI agents reporting bugs or testing
 

@@ -7,8 +7,37 @@
 - [Overview](https://github.com/berition/demiArch/blob/main/README.md): features, installation and updates.
 - [Documentation index](https://github.com/berition/demiArch/blob/main/docs/README.md)
 - [Wiki](https://psyberition.dev/dA/wiki/): keybinds, CLI commands, troubleshooting and architecture.
-- [Local agent guide](https://github.com/berition/demiArch/blob/main/docs/AGENTS.md): installed configuration, commands and the `demiarch mcp` server (read-only by default;
-  `--allow-writes` enables logged, reversible changes; both modes include read-only tools for system information, displays, wallpaper and theme, sound and network).
+- [Local agent guide](https://github.com/berition/demiArch/blob/main/docs/AGENTS.md): installed
+  configuration, commands and the `demiarch mcp` server.
+
+## MCP server
+
+`demiarch mcp` starts a local MCP server over stdio. Settings are read-only by default;
+`demiarch mcp --allow-writes` enables logged, reversible settings changes.
+The server requires `python-mcp`.
+
+<!-- mcp-tools-default:start -->
+- Available by default and with `--allow-writes`: `list_categories`, `list_settings`,
+  `search_settings`, `get_setting`, `get_system_info`, `get_displays`, `get_wallpaper_theme`,
+  `get_sound`, `get_network`, `draft_bug_report`, `run_diagnostics`, `read_logs`
+<!-- mcp-tools-default:end -->
+
+<!-- mcp-tools-writes:start -->
+- Only with `--allow-writes`: `set_setting`, `undo`
+<!-- mcp-tools-writes:end -->
+
+- `get_system_info`: demiArch version, kernel, Hyprland version, desktop mode and hardware.
+- `run_diagnostics`: bounded diagnostics for Hyprland configuration, failed services, disk and
+  video decoding.
+- `read_logs`: bounded logs, returned after the user approves access on the desktop.
+- `draft_bug_report`: saves a draft under
+  `${XDG_STATE_HOME:-~/.local/state}/demiarch/bug-reports/drafts` after the user approves
+  collection on the desktop. Nothing is submitted automatically; the user reviews and
+  submits it.
+- System information, diagnostics, logs and drafts remove personal identifiers with
+  `core/desktops/shared/hypr/mcp_redact.py`.
+- `get_system_info` and `draft_bug_report` read the desktop mode through
+  `core/desktops/shared/hypr/desktop_mode.py`, the same source used by Settings.
 
 ## Development
 

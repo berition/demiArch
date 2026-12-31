@@ -167,6 +167,7 @@ standalone=(
   test-demiarch-mcp-bugreport-700
   test-demiarch-mcp-diagnostics-700
   test-mcp-desktop-mode-700
+  test-mcp-docs-705
   test-date-time-663
   test-wallpaper-574
   test-wallpaper-611

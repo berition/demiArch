@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Agent discoverability: os-release URLs, installed guide, CLI output and repository docs."""
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -168,6 +169,37 @@ def main(work):
             valid = valid and items["mode"]["attributes"]["options"] == ["Floating", "Tiling"]
             valid = valid and "secrets" in items["logs"]["attributes"]["description"]
     check("the bug report template has the required fields", valid)
+
+    texts = {
+        "AGENTS.md": agents,
+        "docs/AGENTS.md": read(source),
+        "llms.txt": llms,
+    }
+    for arg in ("about", "--help"):
+        result = subprocess.run(["bash", os.path.join(CORE, "bin", "demiarch"), arg],
+                                env=env, capture_output=True, text=True)
+        texts["demiarch " + arg] = result.stdout if result.returncode == 0 else ""
+    required = (
+        "--allow-writes", "get_system_info", "draft_bug_report", "run_diagnostics", "read_logs",
+        "${XDG_STATE_HOME:-~/.local/state}/demiarch/bug-reports/drafts",
+        "mcp_redact", "desktop_mode",
+    )
+    for name, text in texts.items():
+        flat = " ".join(text.split())
+        missing = [item for item in required if item not in flat]
+        check(name + " describes the current MCP tools, drafts, redaction and desktop mode",
+              not missing and "read-only" in flat
+              and "nothing is submitted automatically" in flat.lower(),
+              missing or flat[-1500:])
+
+    for name in ("AGENTS.md", "docs/AGENTS.md", "llms.txt", "CONTRIBUTING.md",
+                 "core/bin/demiarch", "iso/overlay/airootfs/etc/os-release"):
+        text = read(os.path.join(ROOT, name))
+        links = re.findall(r"https?://(?:www\.)?github\.com/[^\s)<>\"'`]+", text)
+        bad = [link for link in links
+               if not (link.rstrip(".,;:") == URL
+                       or link.rstrip(".,;:").startswith(URL + "/"))]
+        check(name + " GitHub links point to the demiArch repository", not bad, bad)
 
     print(f"Passed: {passed}, Failed: {failed}")
     return 1 if failed else 0
