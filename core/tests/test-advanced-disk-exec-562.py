@@ -1265,5 +1265,96 @@ sync() { :; }
                     self.assertEqual((boot / "limine.conf").read_text(), "keep\n")
 
 
+    # --- Reuse plans leftovers as existing partitions, even with signatures ---
+
+    def signature_leftovers(self):
+        """Power loss with the filesystems still on the tagged leftovers (vfat ESP, btrfs root)."""
+        self.power_loss()
+        state = json.loads((self.d.base / "machine.json").read_text())
+        disk = next(n for n in state["lsblk"]["blockdevices"] if n["path"] == "/dev/sda")
+        parts = state["sfdisk"]["/dev/sda"]["partitiontable"]["partitions"]
+        for entry, fs in ((parts[1], "vfat"), (parts[2], "btrfs")):
+            child = next(c for c in disk["children"] if c["path"] == entry["node"])
+            state["blkid"]["/dev/sda@%d" % (child["start"] * 512)] = {"TYPE": fs}
+            state["blkid"][entry["node"]] = {"TYPE": fs}
+        (self.d.base / "machine.json").write_text(json.dumps(state))
+        self.reload_machine()
+
+    def offset_signatures(self):
+        state = json.loads((self.d.base / "machine.json").read_text())
+        return {k: v for k, v in state["blkid"].items() if "@" in k}
+
+    def test_reuse_with_signatures_reformats_leftovers_in_place(self):
+        self.signature_leftovers()
+        self.assertEqual(len(self.offset_signatures()), 2)
+        before = copy.deepcopy(self.partitions())
+        r = self.run_exec(answers=["reuse", "understood", "/dev/sda"])
+        self.assertEqual(r.returncode, 0, self.out)
+        self.assertNotIn("existing signature", self.out)
+        self.assertIn("left these partitions", r.stdout)
+        # The review names the existing leftover partitions, not new ones.
+        self.assertIn(before[1]["node"], r.stdout)
+        self.assertFalse([c for c in self.commands if c[:2] == ["sfdisk", "--append"]], self.out)
+        self.assertEqual(self.deletes(), [])
+        formatted = [c[-1] for c in self.commands if c[0] in ("mkfs.fat", "mkfs.btrfs")]
+        self.assertEqual(formatted, [before[1]["node"], before[2]["node"]], self.out)
+        self.assertEqual([e["uuid"] for e in self.partitions()], [e["uuid"] for e in before])
+        self.assertEqual([(e["start"], e["size"]) for e in self.partitions()],
+                         [(e["start"], e["size"]) for e in before])
+        self.assertEqual(self.names(), [before[0].get("name", ""), "demiArch ESP", "demiArch root"])
+        self.assertEqual(self.esp_state_files(), [])
+        self.assertTrue((self.d.base / "system").exists())
+
+    def test_signature_outside_leftovers_still_refuses(self):
+        # A signature in free space that no leftover occupies still stops a fresh plan.
+        state = self.d.cfg
+        state["blkid"]["/dev/sda@%d" % (4196352 * 512)] = {"TYPE": "vfat"}
+        r = self.run_exec()
+        self.assertNotEqual(r.returncode, 0, self.out)
+        self.assertIn("existing signature (vfat)", self.out)
+        self.assertEqual(self.writes, [], self.out)
+
+    def test_reuse_does_not_exempt_a_signature_beside_the_leftovers(self):
+        # Leftovers are reused in place; a signature in other free space is not touched,
+        # and nothing is planned there.
+        self.signature_leftovers()
+        state = json.loads((self.d.base / "machine.json").read_text())
+        root = state["sfdisk"]["/dev/sda"]["partitiontable"]["partitions"][2]
+        gap = (root["start"] + root["size"] + 2048) * 512
+        state["blkid"]["/dev/sda@%d" % gap] = {"TYPE": "ext4"}
+        (self.d.base / "machine.json").write_text(json.dumps(state))
+        self.reload_machine()
+        r = self.run_exec(answers=["reuse", "understood", "/dev/sda"])
+        self.assertEqual(r.returncode, 0, self.out)
+        self.assertIn("/dev/sda@%d" % gap, self.offset_signatures())
+        self.assertFalse([c for c in self.commands if c[:2] == ["sfdisk", "--append"]], self.out)
+
+    def test_changed_leftover_partuuid_is_not_exempted(self):
+        # Recorded by the state file, but the ESP now has another PARTUUID: it is not a
+        # verified leftover, so its vfat signature still stops the plan.
+        self.crash()
+        state = json.loads((self.d.base / "machine.json").read_text())
+        esp = state["sfdisk"]["/dev/sda"]["partitiontable"]["partitions"][1]
+        disk = next(n for n in state["lsblk"]["blockdevices"] if n["path"] == "/dev/sda")
+        new_uuid = str(uuid.UUID(int=0xABCDEF))
+        esp["uuid"] = new_uuid
+        for c in disk["children"]:
+            if c["path"] == esp["node"]:
+                c["partuuid"] = new_uuid
+                state["blkid"]["/dev/sda@%d" % (c["start"] * 512)] = {"TYPE": "vfat"}
+        for entry in state["sfdisk"]["/dev/sda"]["partitiontable"]["partitions"]:
+            entry.pop("name", None)
+        for c in disk["children"]:
+            c.pop("partlabel", None)
+        (self.d.base / "machine.json").write_text(json.dumps(state))
+        self.reload_machine()
+        r = self.run_exec(answers=["understood", "/dev/sda"])
+        self.assertNotEqual(r.returncode, 0, self.out)
+        self.assertNotIn("Type  reuse", r.stdout)
+        self.assertIn("existing signature (vfat)", self.out)
+        self.assertEqual(self.writes, [], self.out)
+
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
