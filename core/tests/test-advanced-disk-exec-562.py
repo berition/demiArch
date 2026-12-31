@@ -166,6 +166,15 @@ def mock_main():
     failure = cfg.get("fail")
     if failure == name or (failure and failure == name + ":" + (args[-1] if args else "")):
         sys.exit(1)
+    # Filesystem signatures stay on the disk after a partition is deleted, and blkid finds
+    # them in the unallocated space (key "disk@byte-offset"). Only wipefs removes them.
+    def part_key(partpath):
+        for disk in cfg["lsblk"]["blockdevices"]:
+            for child in disk.get("children", []):
+                if child["path"] == partpath:
+                    return "%s@%d" % (disk["path"], child["start"] * 512)
+        return None
+
     if name in ("wipefs", "mkfs.fat", "mkfs.btrfs", "mkswap", "swapon", "mount", "umount", "btrfs", "udevadm"):
         if name in ("mkfs.fat", "mkfs.btrfs", "mkswap"):
             fs = {"mkfs.fat": "vfat", "mkfs.btrfs": "btrfs", "mkswap": "swap"}[name]
@@ -173,7 +182,19 @@ def mock_main():
             dev = args[-1]
             digest = uuid.uuid5(uuid.NAMESPACE_URL, "formatted:" + dev)
             cfg["blkid"][dev] = {"TYPE": fs, "UUID": str(digest), "LABEL": args[args.index(flag) + 1]}
+            if cfg.get("signatures"):
+                key = part_key(dev)
+                if key:
+                    cfg["blkid"][key] = {"TYPE": fs}
             save()
+        if name == "wipefs" and args[:1] in (["-a"], ["--all"]):
+            if cfg.get("fail_cleanup_wipe") and (base / "system-failed").exists():
+                # Fail only the cleanup wipe, after the install itself has failed.
+                sys.exit(1)
+            key = part_key(args[-1])
+            if key and key in cfg["blkid"]:
+                del cfg["blkid"][key]
+                save()
         return
     sys.exit(99)
 
@@ -217,7 +238,7 @@ class AdvancedExecutorTests(unittest.TestCase):
   if [ -d "$ADV_TEST_DIR/fake-root" ]; then
     mkinitcpio_prepare_kernels "$ADV_TEST_DIR/fake-root"
   fi
-  if [ -f "$ADV_TEST_DIR/fail-system" ]; then return 1; fi
+  if [ -f "$ADV_TEST_DIR/fail-system" ]; then touch "$ADV_TEST_DIR/system-failed"; return 1; fi
   return 0
 }
 """
@@ -455,7 +476,10 @@ class AdvancedExecutorTests(unittest.TestCase):
                 self.assertIn("The Advanced install stopped.", r.stderr)
                 self.assertFalse([c for c in self.commands if c[0].startswith("mkfs")],
                                  "expected the executor to stop before any mkfs\n" + self.out)
-                self.assertFalse(any(c[0] in ("wipefs", "mkfs.fat", "mkfs.btrfs", "mount")
+                self.assertFalse(any(c[0] in ("mkfs.fat", "mkfs.btrfs", "mount")
+                                     for c in self.commands), self.out)
+                # Cleanup may clear signatures on the partitions it removes, never format them.
+                self.assertFalse(any(c[0] == "wipefs" and c[1:2] != ["-a"]
                                      for c in self.commands), self.out)
 
     def test_failures_stop_and_unmount_only_own_mounts(self):
@@ -492,8 +516,10 @@ class AdvancedExecutorTests(unittest.TestCase):
                 expected = [["umount", "--", m] for m in unmounts]
                 if failure != "sfdisk":
                     expected += [
+                        ["wipefs", "-a", "--", "/dev/sda2"],
                         ["sfdisk", "--delete", "/dev/sda", "2"],
                         ["udevadm", "settle"],
+                        ["wipefs", "-a", "--", "/dev/sda3"],
                         ["sfdisk", "--delete", "/dev/sda", "3"],
                         ["udevadm", "settle"],
                     ]
@@ -585,7 +611,7 @@ class AdvancedExecutorTests(unittest.TestCase):
                             self.assertIn("Nothing on your drives was changed.", r.stderr)
                         else:
                             self.assertEqual([c[0] for c in self.writes],
-                                             ["sfdisk", "udevadm", "sfdisk", "udevadm"], self.out)
+                                             ["sfdisk", "udevadm", "wipefs", "sfdisk", "udevadm"], self.out)
                             self.assertEqual(self.deletes(),
                                              [["sfdisk", "--delete", "/dev/sda", "5"]], self.out)
 
@@ -725,13 +751,90 @@ PY
         r = self.run_exec()
         self.assertEqual(r.returncode, 0, self.out)
 
+    def signatures(self):
+        state = json.loads((self.d.base / "machine.json").read_text())
+        return {k: v for k, v in state["blkid"].items() if "@" in k}
+
+    def cleanup_wipes(self):
+        return [c for c in self.commands if c[0] == "wipefs" and c[1:2] == ["-a"]]
+
+    def test_cleanup_wipes_created_partitions_before_deleting_them(self):
+        self.d.cfg["signatures"] = True
+        (self.d.base / "fail-system").touch()
+        r = self.run_exec()
+        self.assertNotEqual(r.returncode, 0, self.out)
+        writes = self.writes
+        tail = writes[writes.index(["sfdisk", "--delete", "/dev/sda", "2"]) - 1:]
+        self.assertEqual(tail, [
+            ["wipefs", "-a", "--", "/dev/sda2"],
+            ["sfdisk", "--delete", "/dev/sda", "2"],
+            ["udevadm", "settle"],
+            ["wipefs", "-a", "--", "/dev/sda3"],
+            ["sfdisk", "--delete", "/dev/sda", "3"],
+            ["udevadm", "settle"],
+        ], self.out)
+        wiped = {c[-1] for c in self.cleanup_wipes()}
+        self.assertEqual(wiped, {"/dev/sda2", "/dev/sda3"})
+        self.assertNotIn("/dev/sda1", wiped)
+        self.assertEqual(self.signatures(), {})
+        # A retry plans into the freed space and is not refused by a leftover signature.
+        (self.d.base / "fail-system").unlink()
+        (self.d.base / "system-failed").unlink()
+        self.reload_machine()
+        r = self.run_exec()
+        self.assertEqual(r.returncode, 0, self.out)
+        self.assertNotIn("existing signature", self.out)
+
+    def test_retry_is_refused_when_cleanup_could_not_wipe(self):
+        # Without the wipe, the simulated vfat signature stays and blocks the retry.
+        self.d.cfg["signatures"] = True
+        self.d.cfg["fail_cleanup_wipe"] = True
+        (self.d.base / "fail-system").touch()
+        r = self.run_exec()
+        self.assertNotEqual(r.returncode, 0, self.out)
+        self.assertEqual(len(self.deletes()), 2, self.out)
+        self.assertIn("could not clear the signatures", r.stderr)
+        self.assertIn("The signatures could not be cleared before removal on:", r.stderr)
+        self.assertTrue(self.signatures(), "signature should remain when wipefs fails")
+        (self.d.base / "fail-system").unlink()
+        self.d.cfg_keep = True
+        self.reload_machine()
+        r = self.run_exec()
+        self.assertNotEqual(r.returncode, 0, self.out)
+        self.assertIn("existing signature (vfat)", self.out)
+
+    def test_leftover_removal_wipes_before_deleting(self):
+        self.d.cfg["signatures"] = True
+        self.crash()
+        r = self.run_exec(answers=["remove", "remove leftovers", "understood", "/dev/sda"])
+        self.assertEqual(r.returncode, 0, self.out)
+        writes = self.writes
+        first = writes.index(["sfdisk", "--delete", "/dev/sda", "2"])
+        self.assertEqual(writes[first - 1:first + 5], [
+            ["wipefs", "-a", "--", "/dev/sda2"],
+            ["sfdisk", "--delete", "/dev/sda", "2"],
+            ["udevadm", "settle"],
+            ["wipefs", "-a", "--", "/dev/sda3"],
+            ["sfdisk", "--delete", "/dev/sda", "3"],
+            ["udevadm", "settle"],
+        ], self.out)
+        self.assertEqual({c[-1] for c in self.cleanup_wipes()}, {"/dev/sda2", "/dev/sda3"})
+
+    def test_reused_leftovers_are_not_wiped_by_cleanup(self):
+        self.crash()
+        (self.d.base / "fail-system").touch()
+        r = self.run_exec(answers=["reuse", "understood", "/dev/sda"])
+        self.assertNotEqual(r.returncode, 0, self.out)
+        self.assertEqual(self.deletes(), [], self.out)
+        self.assertEqual(self.cleanup_wipes(), [], self.out)
+
     def test_cleanup_stops_when_existing_partition_changed(self):
         (self.d.base / "fail-system").touch()
         self.d.cfg["change_old_on_delete"] = False
         # Change the existing partition after creation, before the failure cleanup.
         stub = self.repo / "core/lib/install-system.sh"
         stub.write_text(stub.read_text().replace(
-            'if [ -f "$ADV_TEST_DIR/fail-system" ]; then return 1; fi',
+            'if [ -f "$ADV_TEST_DIR/fail-system" ]; then touch "$ADV_TEST_DIR/system-failed"; return 1; fi',
             'if [ -f "$ADV_TEST_DIR/fail-system" ]; then'
             ' python3 -c "import json,os; p=os.environ[\'ADV_TEST_DIR\']+\'/machine.json\'; d=json.load(open(p));'
             ' d[\'sfdisk\'][\'/dev/sda\'][\'partitiontable\'][\'partitions\'][0][\'uuid\']=\'00000000-0000-0000-0000-000000000999\';'
@@ -796,6 +899,18 @@ PY
         self.assertEqual(self.deletes(), [])
         self.assertEqual(len(self.partitions()), 3)
 
+
+    def test_cleanup_never_wipes_existing_kept_or_formatted_partitions(self):
+        self.existing_setup()
+        (self.d.base / "fail-system").touch()
+        r = self.existing_run("/ /dev/sda1 format", "/home /dev/sda2 keep", "swap /dev/sda3 format")
+        self.assertNotEqual(r.returncode, 0, self.out)
+        self.assertEqual(self.deletes(), [["sfdisk", "--delete", "/dev/sda", "5"]], self.out)
+        # Only the partition created by this run (/dev/sda5) is wiped before its removal.
+        self.assertEqual(self.cleanup_wipes(), [["wipefs", "-a", "--", "/dev/sda5"]], self.out)
+        writes = self.writes
+        i = writes.index(["sfdisk", "--delete", "/dev/sda", "5"])
+        self.assertEqual(writes[i - 1], ["wipefs", "-a", "--", "/dev/sda5"], self.out)
 
     def test_failed_install_with_existing_partitions_removes_only_created(self):
         self.existing_setup()
