@@ -39,6 +39,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import threading
 import tempfile
 import time
 from dataclasses import dataclass
@@ -898,6 +899,66 @@ def capture_is_occluded(address, capture_rect=None):
     if not isinstance(clients, list):
         return False
     return window_is_occluded(address, clients, capture_rect)
+
+
+def window_capture_state(address, clients):
+    """State of one window in a hyprctl clients list, for detecting changes during capture.
+
+    Returns None when the list is unusable, {"present": False} when the window is gone,
+    otherwise present/mapped/hidden flags and its rect.
+    """
+    addr = normalize_address(address)
+    if not addr or not isinstance(clients, list):
+        return None
+    for client in clients:
+        if not isinstance(client, dict):
+            continue
+        if normalize_address(client.get("address", "")) != addr:
+            continue
+        return {
+            "present": True,
+            "mapped": client.get("mapped") is not False,
+            "hidden": bool(client.get("hidden")),
+            "rect": _client_rect(client),
+        }
+    return {"present": False}
+
+
+def capture_state_changed(before, after, tolerance=1.0):
+    """Why a capture is stale, or None when the window stayed put and visible.
+
+    Unknown states (clients could not be read) never count as a change.
+    """
+    if before is None or after is None:
+        return None
+    if not after.get("present"):
+        return "window_gone"
+    if not after.get("mapped") or after.get("hidden"):
+        return "window_unmapped"
+    if not before.get("present"):
+        return None
+    a, b = before.get("rect"), after.get("rect")
+    if a is None or b is None:
+        return None
+    if any(abs(x - y) > tolerance for x, y in ((a.x, b.x), (a.y, b.y), (a.w, b.w), (a.h, b.h))):
+        return "window_geometry_changed"
+    return None
+
+
+def overlay_window_lost(direction, state):
+    """True when the overlay's window is gone, or unmapped during a restore.
+
+    A minimized window stays mapped (hidden by opacity), so an unmapped window means the
+    app withdrew it, as Steam does when it hides to the tray. During a minimize the window
+    is being hidden anyway, so only a destroyed window ends that overlay early.
+    """
+    if state is None:
+        return False
+    if not state.get("present"):
+        return True
+    if direction == "restore" and (not state.get("mapped") or state.get("hidden")):
+        return True
+    return False
 
 
 def capture_window_frame(address, rect, *, output_path=None, timeout_ms=1000, backend=None):
@@ -2444,6 +2505,7 @@ def _play_gtk_overlay(
         watchdog_s += max(0.05, float(hold_timeout_ms) / 1000.0)
         watchdog_s += settle_ms / 1000.0 + HANDOFF_SETTLE_SLACK_S
     prev_handlers = {}
+    watch_stop = None
 
     def destroy_window():
         nonlocal win
@@ -2479,6 +2541,8 @@ def _play_gtk_overlay(
         log_diagnostic("watchdog", f"overlay {direction} {address} exceeded {watchdog_s:.1f}s; exiting")
         destroy_window()
         unregister_active_animation(address)
+        if watch_stop is not None:
+            watch_stop.set()
         os._exit(0)
 
     try:
@@ -2751,6 +2815,36 @@ def _play_gtk_overlay(
                 quit_loop()
             return False
 
+        window_lost = threading.Event()
+
+        def watch_window():
+            # Runs off the main loop so a slow hyprctl never stalls the animation.
+            while not watch_stop.wait(WINDOW_CHECK_INTERVAL_MS / 1000.0):
+                try:
+                    if overlay_window_lost(
+                        direction, window_capture_state(address, _hyprctl_json(["clients"]))
+                    ):
+                        window_lost.set()
+                        return
+                except Exception:
+                    pass
+
+        def on_window_check():
+            # Close the overlay when its window is destroyed, or withdrawn during a restore,
+            # so a warped frame never stays drawn over whatever replaces it (#598).
+            if state["finished"]:
+                return False
+            if window_lost.is_set():
+                state["window_lost"] = True
+                log_diagnostic("info", f"overlay {direction} {address} closed: window gone")
+                quit_loop()
+                return False
+            return True
+
+        watch_stop = threading.Event()
+        threading.Thread(target=watch_window, daemon=True).start()
+        GLib.timeout_add(WINDOW_CHECK_INTERVAL_MS, on_window_check)
+
         # SIGTERM/SIGINT/SIGHUP end the overlay promptly even when the main thread is
         # blocked, for example in a capture subprocess (#561).
         try:
@@ -2806,6 +2900,8 @@ def _play_gtk_overlay(
             pass
         destroy_window()
         unregister_active_animation(address)
+        if watch_stop is not None:
+            watch_stop.set()
 
 
 # ── Monitor-Local Target & Edge Math (#315) ─────────────────────────────────────────────────
@@ -3004,6 +3100,9 @@ def select_overlay_monitor(monitors, *, monitor_name=None, bounds=None, source=N
     if len(mons) == 1:
         return mons[0]
     return None
+
+
+WINDOW_CHECK_INTERVAL_MS = 150
 
 
 def overlay_watchdog_seconds(cfg):
@@ -3356,9 +3455,21 @@ def cmd_capture(args):
         # Non-zero tells minimize.sh to skip the overlay and use a plain minimize.
         return 1
 
+    before = window_capture_state(addr, _hyprctl_json(["clients"]))
     ok, saved, method = capture_window_frame(
         addr, rect, output_path=out_path, timeout_ms=cfg["capture_timeout_ms"]
     )
+    # Steam and other XWayland apps resize, unmap and respawn windows on their own. A frame
+    # grabbed while that happened can show a torn or partial window, so drop it (#598).
+    if ok:
+        changed = capture_state_changed(before, window_capture_state(addr, _hyprctl_json(["clients"])))
+        if changed:
+            ok, method = False, changed
+            if saved and args.output:
+                try:
+                    os.unlink(saved)
+                except OSError:
+                    pass
     if not ok and not args.output:
         # Drop any older frame so a later restore never animates a stale image.
         clear_frame_cache(address=addr)
@@ -3485,11 +3596,17 @@ def cmd_animate(args):
     img = plan["image_path"]
     capture_method = "cache" if img else None
     if not img and plan["direction"] == "minimize":
+        before = window_capture_state(plan["address"], _hyprctl_json(["clients"]))
         ok_cap, saved, method = capture_window_frame(
             plan["address"],
             plan["source"],
             timeout_ms=cfg["capture_timeout_ms"],
         )
+        if ok_cap and capture_state_changed(
+            before, window_capture_state(plan["address"], _hyprctl_json(["clients"]))
+        ):
+            ok_cap = False
+            clear_frame_cache(address=plan["address"])
         if ok_cap:
             img = saved
             capture_method = method

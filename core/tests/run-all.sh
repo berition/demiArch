@@ -91,6 +91,7 @@ standalone=(
   test-magic-lamp-514
   test-magic-lamp-558
   test-magic-lamp-occlusion-701
+  test-magic-lamp-steam-598
   test-native-gtk-menus
   test-numlock-589
   test-panel-sort-603
