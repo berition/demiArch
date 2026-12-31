@@ -414,10 +414,10 @@ class Gallery:
         self._scheme_sync = True
         self.scheme_combo.set_active_id(self.color_scheme)
         self._scheme_sync = False
-        store = self.dg.panel_settings_store()
-        modified = store.setting_is_modified(
-            "color_scheme", {"color_scheme": self.color_scheme},
-            option={"type": "enum", "default": DEFAULT_COLOR_SCHEME})
+        # Compare with the shipped default directly. The gallery can run without
+        # hyprland-settings.py beside it, and a scheme name is a plain string.
+        scheme = self.color_scheme.strip() if isinstance(self.color_scheme, str) else self.color_scheme
+        modified = scheme != DEFAULT_COLOR_SCHEME
         self.dg.set_setting_row_modified(
             self.scheme_bar, self.scheme_modified, self.scheme_reset, modified)
 
