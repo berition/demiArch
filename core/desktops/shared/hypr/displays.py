@@ -2457,9 +2457,19 @@ def run_gui(host=None):
                 scale.connect("value-changed", self.on_sdr_changed, key)
             self.sdr_brightness_scale.set_tooltip_text("Brightness of normal (SDR) content while HDR is on")
             self.sdr_saturation_scale.set_tooltip_text("Saturation of normal (SDR) content while HDR is on")
-            self.sdr_widgets = _add_row(
-                5, "SDR brightness", self.sdr_brightness_scale,
-                "SDR saturation", self.sdr_saturation_scale,
+            # Keep both sliders directly below Color / HDR. The right-hand grid is
+            # shorter when Settings moves Position and Bit depth into Advanced.
+            brightness_label = Gtk.Label(label="SDR brightness", xalign=0)
+            saturation_label = Gtk.Label(label="SDR saturation", xalign=0)
+            self.sdr_brightness_scale.set_hexpand(True)
+            self.sdr_saturation_scale.set_hexpand(True)
+            grid_left.attach(brightness_label, 0, 5, 1, 1)
+            grid_left.attach(self.sdr_brightness_scale, 1, 5, 1, 1)
+            grid_left.attach(saturation_label, 0, 6, 1, 1)
+            grid_left.attach(self.sdr_saturation_scale, 1, 6, 1, 1)
+            self.sdr_widgets = (
+                brightness_label, self.sdr_brightness_scale,
+                saturation_label, self.sdr_saturation_scale,
             )
             self.sync_sdr_controls(self.draft.get(self.selected_name))
 

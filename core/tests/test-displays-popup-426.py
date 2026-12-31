@@ -479,6 +479,31 @@ class TestHdrSdrControls(PopupTestCase):
         self.assertAlmostEqual(app.sdr_brightness_scale.get_value(), 1.5)
         self.assertAlmostEqual(app.sdr_saturation_scale.get_value(), 0.75)
 
+        from gi.repository import GLib
+
+        for cm in ("hdr", "hdredid"):
+            app.cm_combo.set_active_id(cm)
+            assert_visibility(True)
+            deadline = time.monotonic() + 0.3
+            while time.monotonic() < deadline:
+                GLib.MainContext.default().iteration(False)
+                time.sleep(0.01)
+            color = app.cm_combo
+            brightness_label, brightness, saturation_label, saturation = app.sdr_widgets
+            grid = color.get_parent()
+            for widget in (brightness_label, brightness, saturation_label, saturation):
+                self.assertIs(widget.get_parent(), grid)
+            start = grid.child_get_property(color, "top-attach")
+            self.assertIs(grid.get_child_at(0, start + 1), brightness_label)
+            self.assertIs(grid.get_child_at(1, start + 1), brightness)
+            self.assertIs(grid.get_child_at(0, start + 2), saturation_label)
+            self.assertIs(grid.get_child_at(1, start + 2), saturation)
+            positions = [w.translate_coordinates(app.win, 0, 0) for w in (color, brightness, saturation)]
+            self.assertEqual(positions[0][0], positions[1][0])
+            self.assertEqual(positions[1][0], positions[2][0])
+            self.assertLess(positions[0][1], positions[1][1])
+            self.assertLess(positions[1][1], positions[2][1])
+
         for cm in ("auto", "srgb", "wide", "edid"):
             app.cm_combo.set_active_id("hdr")
             app.cm_combo.set_active_id(cm)
