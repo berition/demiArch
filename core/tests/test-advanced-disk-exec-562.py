@@ -123,6 +123,29 @@ def mock_main():
         save()
         return
 
+    if name == "sfdisk" and len(args) == 3 and args[0] == "--delete":
+        record()
+        if cfg.get("fail") == "sfdisk-delete":
+            sys.exit(1)
+        diskpath, number = args[1], int(args[2])
+        disk = find(diskpath)
+        table = cfg["sfdisk"][diskpath]["partitiontable"]
+        victim = [e for e in table["partitions"] if e["node"] == diskpath + ("p" if diskpath[-1].isdigit() else "") + str(number)]
+        if not victim:
+            sys.exit(1)
+        if cfg.get("change_old_on_delete"):
+            table["partitions"][0]["uuid"] = str(uuid.UUID(int=999))
+        table["partitions"].remove(victim[0])
+        disk["children"] = [c for c in disk.get("children", []) if c["path"] != victim[0]["node"]]
+        part = root / victim[0]["node"].lstrip("/")
+        if part.exists():
+            part.unlink()
+        with open(root / diskpath.lstrip("/"), "r+b") as f:
+            f.truncate(disk["size"])
+            helper.write_gpt(f, disk, table)
+        save()
+        return
+
     record()
     failure = cfg.get("fail")
     if failure == name or (failure and failure == name + ":" + (args[-1] if args else "")):
@@ -435,7 +458,15 @@ class AdvancedExecutorTests(unittest.TestCase):
                                  if c[0] == name and (not suffix or c[-1] == suffix)) + 1
                 else:
                     index = writes.index(["mount", "--mkdir", "/dev/sda2", "/mnt/boot"]) + 1
-                self.assertEqual(writes[index:], [["umount", "--", m] for m in unmounts], self.out)
+                expected = [["umount", "--", m] for m in unmounts]
+                if failure != "sfdisk":
+                    expected += [
+                        ["sfdisk", "--delete", "/dev/sda", "2"],
+                        ["udevadm", "settle"],
+                        ["sfdisk", "--delete", "/dev/sda", "3"],
+                        ["udevadm", "settle"],
+                    ]
+                self.assertEqual(writes[index:], expected, self.out)
                 if failure != "system":
                     self.assertFalse((self.d.base / "system").exists())
 
@@ -450,6 +481,138 @@ class AdvancedExecutorTests(unittest.TestCase):
         self.assertEqual(r.returncode, 0, self.out)
         self.assertTrue((fake_root / "etc/mkinitcpio.d/linux-lts.preset").is_file(), self.out)
         self.assertTrue((fake_root / "boot/vmlinuz-linux-lts").is_file(), self.out)
+
+
+    # --- Failure cleanup and leftovers of a crashed run ---
+
+    def partitions(self, disk="/dev/sda"):
+        state = json.loads((self.d.base / "machine.json").read_text())
+        return state["sfdisk"][disk]["partitiontable"]["partitions"]
+
+    def reload_machine(self):
+        self.d.cfg = json.loads((self.d.base / "machine.json").read_text())
+
+    def esp_state_files(self):
+        base = self.d.root / "demiarch-advanced-esp"
+        return sorted(base.glob("*/.demiarch-advanced-created")) if base.exists() else []
+
+    def deletes(self):
+        return [c for c in self.commands if c[:2] == ["sfdisk", "--delete"]]
+
+    def crash(self):
+        r = self.run_exec(extra={"DEMIARCH_ADVANCED_CRASH": "1"})
+        self.assertEqual(r.returncode, 137, self.out)
+        self.assertEqual(self.deletes(), [])
+        self.assertEqual(len(self.partitions()), 3)
+        files = self.esp_state_files()
+        self.assertEqual(len(files), 1, self.out)
+        self.reload_machine()
+        return files[0]
+
+    def test_truthy_bypass_values_are_refused(self):
+        for name in ("DEMIARCH_YES", "WIZ_CONFIRMED"):
+            for value in ("1", "true", "TRUE", "yes", "YES", "Yes", "y", "Y", "on", "ON"):
+                with self.subTest(name=name, value=value):
+                    self.refused("Advanced mode never skips its typed confirmation",
+                                 extra={name: value})
+            for value in ("", "0"):
+                with self.subTest(name=name, value=value):
+                    r = self.run_exec(extra={name: value})
+                    self.assertEqual(r.returncode, 0, self.out)
+
+    def test_failed_install_removes_only_created_partitions(self):
+        before = copy.deepcopy(self.d.table("/dev/sda")["partitions"])
+        (self.d.base / "fail-system").touch()
+        r = self.run_exec()
+        self.assertNotEqual(r.returncode, 0, self.out)
+        created = [c for c in self.commands if c[:2] == ["sfdisk", "--append"]]
+        self.assertEqual(len(created), 1)
+        deletes = self.deletes()
+        self.assertEqual(len(deletes), 2, self.out)
+        umounts = [i for i, c in enumerate(self.commands) if c[0] == "umount"]
+        first_delete = self.commands.index(deletes[0])
+        self.assertTrue(umounts and max(umounts) < first_delete, self.out)
+        self.assertEqual(self.partitions(), before)
+        self.assertIn("Removed the partitions created by this failed run:", r.stderr)
+        self.assertEqual(r.stderr.count("PARTUUID "), 2, r.stderr)
+        self.assertIn("Every partition that existed before this run is unchanged.", r.stderr)
+        self.assertEqual(self.esp_state_files(), [])
+        # A retry finds the free space again.
+        (self.d.base / "fail-system").unlink()
+        self.reload_machine()
+        r = self.run_exec()
+        self.assertEqual(r.returncode, 0, self.out)
+
+    def test_cleanup_stops_when_existing_partition_changed(self):
+        (self.d.base / "fail-system").touch()
+        self.d.cfg["change_old_on_delete"] = False
+        # Change the existing partition after creation, before the failure cleanup.
+        stub = self.repo / "core/lib/install-system.sh"
+        stub.write_text(stub.read_text().replace(
+            'if [ -f "$ADV_TEST_DIR/fail-system" ]; then return 1; fi',
+            'if [ -f "$ADV_TEST_DIR/fail-system" ]; then'
+            ' python3 -c "import json,os; p=os.environ[\'ADV_TEST_DIR\']+\'/machine.json\'; d=json.load(open(p));'
+            ' d[\'sfdisk\'][\'/dev/sda\'][\'partitiontable\'][\'partitions\'][0][\'uuid\']=\'00000000-0000-0000-0000-000000000999\';'
+            ' json.dump(d, open(p, \'w\'))"; return 1; fi'))
+        r = self.run_exec()
+        self.assertNotEqual(r.returncode, 0, self.out)
+        self.assertIn("cleanup stopped", r.stderr)
+        self.assertIn("changed", r.stderr)
+        self.assertEqual(self.deletes(), [], self.out)
+        self.assertEqual(len(self.partitions()), 3)
+
+    def test_crash_leftovers_removed_after_confirmation(self):
+        state = self.crash()
+        text = state.read_text()
+        self.assertIn("disk /dev/sda 0000000001 ", text)
+        # Decline: nothing is removed.
+        r = self.run_exec(answers=["no"])
+        self.assertNotEqual(r.returncode, 0, self.out)
+        self.assertIn("left these partitions", r.stdout)
+        self.assertEqual(self.deletes(), [])
+        self.assertEqual(len(self.partitions()), 3)
+        # Remove without the second confirmation: nothing is removed.
+        r = self.run_exec(answers=["remove", "yes"])
+        self.assertNotEqual(r.returncode, 0, self.out)
+        self.assertEqual(self.deletes(), [])
+        # Confirmed removal, then the install continues into the freed space.
+        r = self.run_exec(answers=["remove", "remove leftovers", "understood", "/dev/sda"])
+        self.assertEqual(r.returncode, 0, self.out)
+        self.assertEqual(len(self.deletes()), 2, self.out)
+        self.assertEqual(len(self.partitions()), 3)
+        self.assertEqual(self.partitions()[0]["uuid"].lower(), "00000000-0000-0000-0000-00000000000b")
+
+    def test_crash_leftovers_reused_after_confirmation(self):
+        self.crash()
+        before = copy.deepcopy(self.partitions())
+        r = self.run_exec(answers=["reuse", "understood", "/dev/sda"])
+        self.assertEqual(r.returncode, 0, self.out)
+        self.assertFalse([c for c in self.commands if c[:2] == ["sfdisk", "--append"]], self.out)
+        self.assertEqual(self.deletes(), [])
+        self.assertEqual(self.partitions(), before)
+        self.assertTrue((self.d.base / "system").exists())
+        self.assertEqual(self.esp_state_files(), [])
+
+    def test_mismatched_state_file_is_ignored(self):
+        state = self.crash()
+        lines = []
+        for line in state.read_text().splitlines():
+            if line.startswith("disk "):
+                parts = line.split(" ")
+                parts[2] = "9999999999"
+                line = " ".join(parts)
+            lines.append(line)
+        state.write_text("\n".join(lines) + "\n")
+        # Simulate a reboot, which clears /run and leaves only the copy on the ESP.
+        run_state = self.d.root / "run/demiarch-advanced/created"
+        if run_state.exists():
+            run_state.unlink()
+        r = self.run_exec(answers=["no"])
+        self.assertNotEqual(r.returncode, 0, self.out)
+        self.assertIn("written for a different disk", r.stderr)
+        self.assertNotIn("left these partitions", r.stdout)
+        self.assertEqual(self.deletes(), [])
+        self.assertEqual(len(self.partitions()), 3)
 
 
 if __name__ == "__main__":

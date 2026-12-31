@@ -1455,6 +1455,11 @@ advanced_disk_main() (
     if [[ -z $dry && ${AD_DISK["$dev.blank"]:-0} == 1 ]]; then
       adv_die "$dev has no partition table; Advanced mode cannot install onto a blank disk yet and only adds partitions to an existing GPT"
     fi
+  done
+  if [[ -z $dry ]]; then
+    ax_handle_leftovers
+  fi
+  for dev in "${AD_TARGETS[@]}"; do
     adv_allocate "$dev"
   done
   if [[ -z $dry ]]; then
@@ -1464,5 +1469,8 @@ advanced_disk_main() (
   fi
   adv_review
   [[ -n $dry ]] && return 0
+  # Bind reused leftovers only after the review, whose overlap check would see
+  # both the planned partitions and the leftovers they reuse.
+  ax_bind_reuse
   adv_execute "$(cd "${BASH_SOURCE[0]%/*}/../.." && pwd)"
 )
