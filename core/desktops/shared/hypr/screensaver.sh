@@ -16,6 +16,9 @@
 #   screensaver.sh status              print every setting
 #   screensaver.sh enable|disable      turn the screensaver on or off
 #   screensaver.sh timeout TIME        idle time before it starts: 5, 5m, 90s, 1h (default 5m)
+#   screensaver.sh mode logo|slideshow
+#                                      the animated logo (default), or a slideshow of the
+#                                      pictures in the wallpaper rotation, every 10 seconds
 #   screensaver.sh effects [LIST]      effects to play, e.g. "matrix rain"; random = random mix
 #   screensaver.sh effects --list      the effect names
 #   screensaver.sh art FILE|logo       custom ASCII art instead of the demiArch logo, or back
@@ -25,7 +28,7 @@
 #                                      moving the mouse ends it (default on)
 #   screensaver.sh reset               back to the defaults
 #   screensaver.sh get KEY             one value (enabled, timeout, effects, art, screen-off, lock,
-#                                      mouse-dismiss)
+#                                      mouse-dismiss, mode)
 #
 # The logo is the dA mark, ~/.config/hypr/screensaver.txt (screensaver-small.txt on small
 # screens). It fades from the wallpaper's primary color (matugen) into the demiArch cyan.
@@ -59,9 +62,11 @@ default_for() {
     screen-off) printf off ;;
     lock)       printf off ;;
     mouse-dismiss) printf on ;;
+    mode)       printf logo ;;
   esac
 }
-keys=(enabled timeout effects art screen-off lock mouse-dismiss)
+keys=(enabled timeout effects art screen-off lock mouse-dismiss mode)
+slideshow_pid=""
 
 die() { echo "screensaver.sh: $*" >&2; exit 1; }
 
@@ -74,6 +79,7 @@ valid() {
     enabled|lock|mouse-dismiss) [[ $v == on || $v == off ]] ;;
     timeout)      [[ $v =~ ^[0-9]+$ ]] && (( v >= 10 && v <= 86400 )) ;;
     screen-off)   [[ $v == off ]] || { [[ $v =~ ^[0-9]+$ ]] && (( v >= 10 && v <= 86400 )); } ;;
+    mode)         [[ $v == logo || $v == slideshow ]] ;;
     art)          [[ $v == logo || ( $v == /* && -s $v ) ]] ;;
     effects)
       [[ $v == random ]] && return 0
@@ -190,6 +196,14 @@ status() {
   if [[ $t == off ]]; then printf 'screen-off: off\n'; else printf 'screen-off: %s (%s seconds)\n' "$(show_time "$t")" "$t"; fi
   printf 'lock: %s\n' "$(get lock)"
   printf 'mouse-dismiss: %s\n' "$(get mouse-dismiss)"
+  printf 'mode: %s\n' "$(get mode)"
+}
+
+set_mode() {
+  local v=${1:-}
+  v=${v,,}
+  [[ $v == logo || $v == slideshow ]] || die "mode needs logo or slideshow"
+  save mode "$v"
 }
 
 set_enabled() {
@@ -423,10 +437,23 @@ show_on_top() {
 }
 
 start() {
-  command -v tte >/dev/null || exit 0
-  pgrep -u "$uid" -f -- "--class=$class" >/dev/null && exit 0
+  if ! command -v tte >/dev/null; then
+    if [[ $(get mode) != slideshow ]] || ! command -v python3 >/dev/null || ! command -v ffmpeg >/dev/null; then
+      exit 0
+    fi
+  fi
+  pgrep -u "$uid" -f -- "(--class=|--app-id=|-class )$class" >/dev/null && exit 0
   local focused m
   close_rofi
+  local -a screensaver_args=(--class="$class" --background=#000000
+    --background-opacity=1 --window-padding-x=16 --window-padding-y=16 --window-padding-balance=equal
+    --window-padding-color=background
+    --cursor-style-blink=false --confirm-close-surface=false --gtk-single-instance=false
+    --window-decoration=none --scrollbar=never --scrollback-limit=0 -e "$0" run)
+  local screensaver_cmd="ghostty ${screensaver_args[*]}"
+  if [[ -f $here/app-open.sh ]]; then
+    screensaver_cmd=$("$here/app-open.sh" --dry-run terminal "${screensaver_args[@]}") || screensaver_cmd="ghostty ${screensaver_args[*]}"
+  fi
   focused=$(hyprctl monitors -j | jq -r '.[] | select(.focused) | .name')
   for m in $(hyprctl monitors -j | jq -r '.[].name'); do
     hyprctl dispatch "hl.dsp.focus({ monitor = \"$m\" })" >/dev/null
@@ -440,11 +467,7 @@ start() {
     # settings. --scrollbar=never hides the scrollbar. --scrollback-limit=0 (Ghostty 1.4 calls
     # it --scrollback-limit-bytes, and still accepts the old name) keeps no scrollback at all,
     # so the wheel, keys and scrollbar cannot scroll the screensaver up or down (#194).
-    hyprctl dispatch "hl.dsp.exec_cmd(\"ghostty --class=$class --background=#000000 \
---background-opacity=1 --window-padding-x=16 --window-padding-y=16 --window-padding-balance=equal \
---window-padding-color=background \
---cursor-style-blink=false --confirm-close-surface=false --gtk-single-instance=false \
---window-decoration=none --scrollbar=never --scrollback-limit=0 -e $0 run\")" >/dev/null
+    hyprctl dispatch "hl.dsp.exec_cmd(\"$screensaver_cmd\")" >/dev/null
   done
   hyprctl dispatch "hl.dsp.focus({ monitor = \"$focused\" })" >/dev/null
   # Give the windows up to about 2 s to map, then float them and put them fullscreen and on top.
@@ -524,11 +547,37 @@ disable_close_animation() {
   done
 }
 
+# slideshow_running PID: the background renderer has not exited (a zombie has).
+slideshow_running() {
+  local line
+  { IFS= read -r line < "/proc/$1/stat"; } 2>/dev/null || return 1
+  line=${line##*) }
+  [[ -n $line && ${line:0:1} != Z && ${line:0:1} != X ]]
+}
+
+cleanup_slideshow() {
+  local pid=$slideshow_pid _
+  [[ -n $pid ]] || return 0
+  slideshow_pid=""
+  kill -TERM "$pid" 2>/dev/null || true
+  for _ in {1..20}; do
+    slideshow_running "$pid" || break
+    sleep 0.05
+  done
+  if slideshow_running "$pid"; then
+    pkill -KILL -P "$pid" 2>/dev/null || true
+    kill -KILL "$pid" 2>/dev/null || true
+  fi
+  wait "$pid" 2>/dev/null || true
+  return 0
+}
+
 stop() {
+  cleanup_slideshow
   show_cursor
   disable_close_animation
   pkill -u "$uid" -x tte 2>/dev/null
-  pkill -u "$uid" -f -- "--class=$class" 2>/dev/null
+  pkill -u "$uid" -f -- "(--class=|--app-id=|-class )$class" 2>/dev/null
   exit 0
 }
 
@@ -554,6 +603,11 @@ run() {
   # The window rule may not have made this window fullscreen (see show_on_top).
   show_on_top
   local checked=0
+  if [[ $(get mode) == slideshow ]]; then
+    trap 'cleanup_slideshow; show_cursor' EXIT
+    run_slideshow
+    if ! command -v tte >/dev/null; then stop; fi
+  fi
   while true; do
     # tte prep_canvas writes a full terminal of rows, then a trailing newline. At the
     # canvas height that reaches the bottom row, each finished effect scrolls into
@@ -572,6 +626,27 @@ run() {
   done
 }
 
+# run_slideshow: show the pictures in rotation in this same screensaver window, with the same
+# input checks as the logo. Returns only when there is nothing to show; the logo then runs.
+run_slideshow() {
+  local helper=$here/screensaver-slideshow.py wallpaper=$here/wallpaper.sh rc=0
+  command -v python3 >/dev/null && command -v ffmpeg >/dev/null || return 0
+  [[ -f $helper ]] || helper=$conf_dir/screensaver-slideshow.py
+  [[ -f $wallpaper ]] || wallpaper=$conf_dir/wallpaper.sh
+  [[ -f $helper && -f $wallpaper ]] || return 0
+  printf '\e[H\e[2J\e[3J'
+  python3 "$helper" "$wallpaper" </dev/null &
+  slideshow_pid=$!
+  while slideshow_running "$slideshow_pid"; do
+    if read -rsn 1 -t 0.2 || ! in_focus || mouse_moved; then stop; fi
+    if (( checked < 15 )); then checked=$(( checked + 1 )); show_on_top; fi
+  done
+  wait "$slideshow_pid" || rc=$?
+  slideshow_pid=""
+  (( rc == 3 )) && return 0
+  stop
+}
+
 case ${1:-start} in
   start)     [[ $(get enabled) == on ]] || exit 0; start ;;
   run)       run ;;
@@ -583,6 +658,7 @@ case ${1:-start} in
   enable)    set_enabled on ;;
   disable)   set_enabled off ;;
   timeout|idle-timeout) set_timeout "${2:-}" ;;
+  mode)      if (( $# == 1 )); then printf '%s\n' "$(get mode)"; else set_mode "${2:-}"; fi ;;
   effects)   shift; set_effects "$@" ;;
   art)       set_art "${2:-}" ;;
   screen-off) set_screen_off "${2:-}" ;;

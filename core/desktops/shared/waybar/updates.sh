@@ -49,17 +49,35 @@ fresh() {
   [[ -n ${c[checked]:-} ]] && (( now - ${c[checked]} < ${c[ttl]:-$retry_ttl} ))
 }
 
+installed_version() {
+  local have
+  have=$(head -n1 "$toolbox/VERSION" 2>/dev/null | tr -d '\r')
+  have=${have%"${have##*[![:space:]]}"}
+  [[ -n $have ]] || have=$(sed -n 's/^DEMIARCH_VERSION="\{0,1\}\([^"]*\)"\{0,1\}$/\1/p' "$state" 2>/dev/null | head -n1)
+  printf '%s' "$have"
+}
+
 show() {
-  local pac aur rel text tip cls=idle icon behind
+  local pac aur rel text tip cls=idle icon behind have cache_stale=0
   icon=$(printf '\xf3\xb0\x9a\xb0')   # U+F06B0 nf-md-update, as bytes (the bar's locale is not always UTF-8)
   load
-  if ! fresh; then
-    setsid -f "$0" refresh </dev/null >/dev/null 2>&1
-  fi
+  have=$(installed_version)
   pac=$(num "${c[pacman]:-0}") aur=$(num "${c[aur]:-0}") rel=$(num "${c[release]:-0}")
   # A cache written before issue #35 has no release_state, and its release was 0 or 1.
   behind=${c[release_state]:-}
   if [[ -z $behind ]]; then behind=$([[ $rel -gt 0 ]] && echo behind || echo current); fi
+  if [[ -n ${c[installed]:-} && -n $have && ${c[installed]} != "$have" ]]; then
+    cache_stale=1
+  fi
+  if [[ $behind == behind && -n $have && $have != 0.0.0-dev && -n ${c[release_tag]:-} ]] \
+      && ! version_newer "${c[release_tag]#v}" "${have#v}"; then
+    behind=current
+    rel=0
+    cache_stale=1
+  fi
+  if { ! fresh || (( cache_stale )); } && [[ ${DEMIARCH_UPDATES_CACHE_ONLY:-} != 1 ]]; then
+    setsid -f "$0" refresh </dev/null >/dev/null 2>&1
+  fi
   text=$icon
   if [[ $behind == behind ]] && (( rel > 0 )); then text="$icon $rel"; cls=pending; fi
   if [[ -z ${c[checked]:-} ]]; then tip="Looking for updates…"
@@ -150,8 +168,11 @@ refresh() {
   fi
 
   # how many published demiArch releases are newer than the installed one
-  have=$(sed -n 's/^DEMIARCH_VERSION="\{0,1\}\([^"]*\)"\{0,1\}$/\1/p' "$state" 2>/dev/null | head -n1)
-  [[ -n $have ]] || have=$(head -n1 "$toolbox/VERSION" 2>/dev/null)
+  # The installed toolbox VERSION is what is in place (and what "demiarch version" and
+  # "demiarch update" report). DEMIARCH_VERSION in the state file can lag behind it, so it
+  # is only used when VERSION cannot be read.
+  have=$(installed_version)
+  c[installed]=$have
   json=$(timeout 20 curl -fsS --max-time 15 --proto '=https' -H 'Accept: application/vnd.github+json' "$releases" 2>/dev/null)
   # Only published releases with a version tag (v1.2.3 or 1.2.3); this drops drafts,
   # prereleases and rolling tags such as iso-latest.
@@ -177,7 +198,7 @@ refresh() {
   (( failed )) && c[ttl]=$retry_ttl || c[ttl]=$ok_ttl
   local tmp key
   tmp=$(mktemp "$dir/updates.XXXXXX")
-  for key in pacman pacman_list aur aur_list release release_tag release_state snapshot mirrors failed checked ttl; do
+  for key in pacman pacman_list aur aur_list release release_tag release_state installed snapshot mirrors failed checked ttl; do
     printf '%s=%s\n' "$key" "${c[$key]:-}"
   done > "$tmp"
   mv -f "$tmp" "$cache"
@@ -329,7 +350,11 @@ case ${1:-show} in
     # Headless / non-GUI / fallback: always a new Ghostty process (#246). Without
     # --gtk-single-instance=false, a Ghostty in single-instance mode hands the click to the
     # existing org.demiarch.float window without running demiarch update.
-    exec ghostty --class=org.demiarch.float --title="demiArch update" --gtk-single-instance=false -e bash -c \
+    _upd_terminal_helper=$(dirname "$(readlink -f "$0")")/../hypr/app-open.sh
+    [[ -f $_upd_terminal_helper ]] || _upd_terminal_helper=${XDG_CONFIG_HOME:-$HOME/.config}/hypr/app-open.sh
+    _upd_terminal=(ghostty)
+    [[ ! -f $_upd_terminal_helper ]] || _upd_terminal=("$_upd_terminal_helper" terminal)
+    exec "${_upd_terminal[@]}" --class=org.demiarch.float --title="demiArch update" --gtk-single-instance=false -e bash -c \
       'trap '\''"$1" refresh >/dev/null 2>&1 || true'\'' EXIT
        demiarch update
        "$1" refresh || true

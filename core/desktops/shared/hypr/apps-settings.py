@@ -11,6 +11,13 @@ Not installed apps get an Install button, which installs them through demiArch's
 setup and theming. Installed apps get a "dA managed" switch: on means demiArch manages the
 app, off releases it without uninstalling it.
 
+Installed apps that come with a bundled config (Neovim, btop) also get a "Sync config"
+button, which replaces the app's config with the one bundled in this release (demiArch
+#594). It first runs "demiarch apps sync APP --dry-run" and, when that would replace the
+current config, asks in the card before anything changes. The current config is backed up
+to a new timestamped folder under ~/.local/state/demiarch/backups/ first, and the status
+line shows where.
+
 Every read and change goes through "demiarch apps", so the window and the command line
 behave the same. Changes run on a background thread, so the window never freezes, and every
 control is disabled while one is running.
@@ -306,7 +313,7 @@ def run_askpass_ipc(socket_path, prompt_text=None):
 
 
 class AppsSettings:
-    def __init__(self, dg, Gtk, GLib):
+    def __init__(self, dg, Gtk, GLib, host=None):
         self.dg, self.Gtk, self.GLib = dg, Gtk, GLib
         self.busy = False
         self.closed = False
@@ -320,10 +327,14 @@ class AppsSettings:
         self.auth_app = None
         self.auth_attempts = 0
         self.auth_cancelled = False
+        self.assistant_switch = None
+        self.assistant_enabled = False
+        self._syncing_assistant = False
         self.pulse_source = 0
         self.pulse_count = 0
         self.proc = None
-        self.win = dg.SettingsWindow(
+        # host: an EmbeddedSettingsPage of the combined Settings window (#661).
+        self.win = host if host is not None else dg.SettingsWindow(
             "Apps",
             680,
             720,
@@ -381,8 +392,296 @@ class AppsSettings:
                 self.list_box.pack_start(empty, False, False, 0)
             for app in apps:
                 self.list_box.pack_start(self.app_card(app), False, False, 0)
+            self.list_box.pack_start(self.assistant_card(data.get("assistant") or {}), False, False, 0)
             self.list_box.show_all()
             self.set_controls_sensitive(not self.busy)
+
+
+    def assistant_card(self, info):
+        """Local AI assistant (#610): a real on/off switch, and a confirmed uninstall."""
+        Gtk, dg = self.Gtk, self.dg
+        enabled = bool(info.get("enabled"))
+        model = info.get("model") or ""
+        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        dg.style(card, "demiarch-card")
+        head = Gtk.Box(spacing=10)
+        name = Gtk.Label(label="Local AI assistant", xalign=0)
+        dg.style(name, "name")
+        head.pack_start(name, False, False, 0)
+        badge = Gtk.Label(label="On" if enabled else "Off")
+        dg.style(badge, "demiarch-badge")
+        head.pack_start(badge, False, False, 0)
+        group = Gtk.Box(spacing=8)
+        group.pack_start(Gtk.Label(label="On"), False, False, 0)
+        switch = Gtk.Switch()
+        switch.set_active(enabled)
+        switch.set_valign(Gtk.Align.CENTER)
+        switch.connect("notify::active", self.on_assistant_toggled)
+        self.assistant_switch = switch
+        self.assistant_enabled = bool(enabled)
+        group.pack_start(switch, False, False, 0)
+        head.pack_end(group, False, False, 0)
+        uninstall = Gtk.Button(label="Uninstall")
+        uninstall.demiarch_row_id = "apps-assistant-uninstall"  # Settings window Advanced (#661)
+        uninstall.connect("clicked", self.on_assistant_uninstall)
+        head.pack_end(uninstall, False, False, 0)
+        card.pack_start(head, False, False, 0)
+        self.assistant_confirm = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        self.assistant_confirm.set_no_show_all(True)
+        confirm_row = Gtk.Box(spacing=8)
+        confirm_row.pack_start(Gtk.Label(label="Remove the assistant and what it installed?", xalign=0), True, True, 0)
+        cancel = Gtk.Button(label="Cancel")
+        cancel.connect("clicked", lambda *_: self.hide_assistant_confirm())
+        confirm = Gtk.Button(label="Uninstall")
+        confirm.connect("clicked", self.on_assistant_uninstall_confirm)
+        confirm_row.pack_end(confirm, False, False, 0)
+        confirm_row.pack_end(cancel, False, False, 0)
+        self.assistant_confirm.pack_start(confirm_row, False, False, 0)
+        self.assistant_models = Gtk.CheckButton(label="Also delete downloaded models")
+        self.assistant_models.set_active(False)
+        self.assistant_confirm.pack_start(self.assistant_models, False, False, 0)
+        card.pack_start(self.assistant_confirm, False, False, 0)
+
+        auth_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        auth_box.set_no_show_all(True)
+        auth_prompt = Gtk.Label(label="Enter your password to allow this change:", xalign=0)
+        auth_prompt.set_line_wrap(True)
+        auth_box.pack_start(auth_prompt, False, False, 0)
+        auth_entry = Gtk.Entry()
+        auth_entry.set_visibility(False)
+        auth_entry.set_invisible_char("\u2022")
+        auth_entry.set_placeholder_text("Password")
+        auth_entry.set_input_purpose(Gtk.InputPurpose.PASSWORD)
+        auth_entry.connect("activate", self.on_auth_submit)
+        auth_box.pack_start(auth_entry, False, False, 0)
+        auth_error = Gtk.Label(label="", xalign=0)
+        auth_error.set_line_wrap(True)
+        auth_error.set_no_show_all(True)
+        dg.style(auth_error, "demiarch-status")
+        auth_error.get_style_context().add_class("error")
+        auth_box.pack_start(auth_error, False, False, 0)
+        auth_actions = Gtk.Box(spacing=8)
+        auth_actions.set_halign(Gtk.Align.END)
+        auth_cancel = Gtk.Button(label="Cancel")
+        auth_cancel.connect("clicked", self.on_auth_cancel)
+        auth_ok = Gtk.Button(label="Authenticate")
+        dg.style(auth_ok, "suggested-action")
+        auth_ok.connect("clicked", self.on_auth_submit)
+        auth_actions.pack_start(auth_cancel, False, False, 0)
+        auth_actions.pack_start(auth_ok, False, False, 0)
+        auth_box.pack_start(auth_actions, False, False, 0)
+        card.pack_start(auth_box, False, False, 0)
+        self.assistant_auth = {
+            "auth_box": auth_box,
+            "auth_entry": auth_entry,
+            "auth_error": auth_error,
+            "auth_prompt": auth_prompt,
+            "progress_label": Gtk.Label(label=""),
+        }
+        desc = Gtk.Label(
+            label="Optional local assistant. Turning it off keeps the downloaded model."
+            + (f" Model: {model}." if model else ""),
+            xalign=0,
+        )
+        desc.set_line_wrap(True)
+        dg.style(desc, "demiarch-empty")
+        card.pack_start(desc, False, False, 0)
+        self.controls.extend([switch, uninstall])
+        return card
+
+    def sync_assistant_switch(self, active):
+        """Set the assistant switch to match real state without re-triggering on_assistant_toggled."""
+        sw = getattr(self, "assistant_switch", None)
+        if sw is None or bool(sw.get_active()) == bool(active):
+            return
+        self._syncing_assistant = True
+        try:
+            sw.set_active(bool(active))
+        finally:
+            self._syncing_assistant = False
+
+    def on_assistant_toggled(self, switch, _param):
+        if self.busy or self._syncing_assistant:
+            return
+        self.run_assistant("on" if switch.get_active() else "off")
+
+    def hide_assistant_confirm(self):
+        self.assistant_confirm.hide()
+        self.assistant_confirm.set_no_show_all(True)
+        if getattr(self, "assistant_models", None) is not None:
+            self.assistant_models.set_active(False)
+
+    def on_assistant_uninstall(self, _button):
+        if self.busy:
+            return
+        self.assistant_models.set_active(False)
+        self.assistant_confirm.set_no_show_all(False)
+        self.assistant_confirm.show_all()
+        self.scroll_widget_into_view(self.assistant_confirm)
+
+    def on_assistant_uninstall_confirm(self, _button):
+        delete_models = bool(self.assistant_models.get_active())
+        self.hide_assistant_confirm()
+        self.run_assistant("uninstall", yes=True, delete_models=delete_models)
+
+    def scroll_widget_into_view(self, widget, focus=None):
+        """Scroll the Apps list so widget and its buttons are inside the visible area.
+
+        Newly shown widgets (assistant confirm, inline password box) start unallocated at
+        (0, 0), so translating their coordinates before size-allocate would jump the
+        vadjustment to 0. Wait for a real allocation first, and defer focus until then.
+        """
+        if self.closed or widget is None:
+            return
+
+        def do_scroll():
+            if self.closed or widget is None or not widget.get_visible():
+                return False
+            alloc = widget.get_allocation()
+            if not widget.get_mapped() or alloc.height <= 1 or alloc.y < 0:
+                return False
+            scroll = self.dg.scrolled_ancestor(widget)
+            if scroll is None:
+                return False
+            child = scroll.get_child()
+            content = child.get_child() if isinstance(child, self.Gtk.Viewport) else child
+            if content is None:
+                return False
+            top = widget.translate_coordinates(content, 0, 0)
+            bottom = widget.translate_coordinates(content, 0, alloc.height)
+            if top is None or bottom is None or (top[1] == 0 and bottom[1] <= 1):
+                return False
+            adj = scroll.get_vadjustment()
+            page = adj.get_page_size()
+            value = adj.get_value()
+            upper = adj.get_upper()
+            if bottom[1] > value + page:
+                adj.set_value(min(bottom[1] - page + 8, max(0, upper - page)))
+            elif top[1] < value:
+                adj.set_value(max(0, top[1]))
+            if focus is not None and focus.get_visible() and focus.get_sensitive():
+                saved = adj.get_value()
+                focus.grab_focus()
+                if abs(adj.get_value() - saved) > 1:
+                    adj.set_value(saved)
+            return False
+
+        alloc = widget.get_allocation()
+        if widget.get_mapped() and alloc.height > 1 and alloc.y >= 0:
+            self.GLib.idle_add(do_scroll, priority=self.GLib.PRIORITY_LOW)
+            return
+
+        hid = [None]
+        def on_alloc(_w, a):
+            if a.height > 1 and a.y >= 0:
+                if hid[0] is not None:
+                    widget.disconnect(hid[0])
+                    hid[0] = None
+                self.GLib.idle_add(do_scroll, priority=self.GLib.PRIORITY_LOW)
+        hid[0] = widget.connect("size-allocate", on_alloc)
+
+    def run_assistant(self, action, yes=False, delete_models=False):
+        if self.busy:
+            return
+        args = ["assistant", action]
+        if yes:
+            args.append("--yes")
+        if delete_models:
+            args.append("--delete-models")
+        self.busy = True
+        self.active_app = "assistant"
+        self.active_action = action
+        self.auth_attempts = 0
+        self.auth_cancelled = False
+        self.auth_respond = None
+        self.set_controls_sensitive(False)
+        verbs = {
+            "on": "Turning the local AI assistant on…",
+            "off": "Turning the local AI assistant off…",
+            "uninstall": "Uninstalling the local AI assistant…",
+        }
+        self.win.set_status(verbs.get(action, "Updating the local AI assistant…"))
+
+        env = dict(os.environ)
+        wrapper = None
+        server = None
+        try:
+            server = AskpassIpcServer(self.on_askpass_request)
+            wrapper = create_askpass_wrapper(env, server.socket_path)
+            env["SUDO_ASKPASS"] = wrapper
+        except OSError:
+            if server is not None:
+                server.close()
+                server = None
+            cleanup_askpass_wrapper(wrapper)
+            wrapper = None
+            env.pop("SUDO_ASKPASS", None)
+        self.askpass_server = server
+        self.askpass_wrapper = wrapper
+
+        def work():
+            rc, err = 1, ""
+            try:
+                proc = subprocess.Popen(
+                    [find_demiarch(), "apps", *args],
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    stdin=subprocess.DEVNULL,
+                    text=True,
+                    env=env,
+                )
+                self.proc = proc
+                try:
+                    out, serr = proc.communicate(timeout=300)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    out, serr = proc.communicate()
+                    err = "timed out"
+                rc = proc.returncode if proc.returncode is not None else 1
+                if not err:
+                    err = last_line(subprocess.CompletedProcess([], rc, out, serr))
+            except (OSError, subprocess.SubprocessError) as exc:
+                err = str(exc)
+            self.GLib.idle_add(self._assistant_done, action, rc, err)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _assistant_done(self, action="", rc=0, err=""):
+        respond = self.auth_respond
+        self.auth_respond = None
+        if respond is not None:
+            respond(False)
+        self.hide_inline_auth()
+        if self.askpass_server is not None:
+            self.askpass_server.close()
+            self.askpass_server = None
+        cleanup_askpass_wrapper(self.askpass_wrapper)
+        self.askpass_wrapper = None
+        self.proc = None
+        cancelled = self.auth_cancelled
+        self.busy = False
+        self.active_app = None
+        self.active_action = None
+        if self.closed:
+            return False
+        self.reload()
+        if cancelled or rc != 0:
+            self.sync_assistant_switch(self.assistant_enabled)
+        if cancelled:
+            self.win.set_status("Authentication cancelled; the local AI assistant was not changed")
+            return False
+        if rc == 0:
+            done = {
+                "on": "Local AI assistant is on",
+                "off": "Local AI assistant is off. Its model is kept.",
+                "uninstall": err or "Local AI assistant uninstalled",
+            }
+            self.win.set_status(done.get(action, err or "Local AI assistant updated"))
+        else:
+            verb = {"on": "turn on", "off": "turn off", "uninstall": "uninstall"}.get(action, "change")
+            detail = f": {err}" if err else ""
+            self.win.set_status(f"Could not {verb} the local AI assistant{detail}", error=True)
+        return False
 
     def app_card(self, app):
         """One app: name, state badge and its control on the header row, description below.
@@ -424,6 +723,18 @@ class AppsSettings:
             head.pack_end(control, False, False, 0)
         control.set_valign(Gtk.Align.CENTER)
         self.controls.append(control)
+        sync_btn = None
+        if state != "not-installed" and app.get("bundled_config"):
+            sync_btn = Gtk.Button(label="Sync config")
+            sync_btn.demiarch_row_id = "apps-sync"  # Settings window Advanced (#661)
+            sync_btn.set_valign(Gtk.Align.CENTER)
+            sync_btn.set_tooltip_text(
+                "Replace this app's config with the one bundled in this release, "
+                "after backing up the current one"
+            )
+            sync_btn.connect("clicked", self.on_sync, app_id)
+            head.pack_end(sync_btn, False, False, 0)
+            self.controls.append(sync_btn)
         card.pack_start(head, False, False, 0)
 
         # Progress and inline authentication sit between the header and the description,
@@ -475,6 +786,26 @@ class AppsSettings:
         auth_box.pack_start(auth_actions, False, False, 0)
         card.pack_start(auth_box, False, False, 0)
 
+        # Confirmation before a config sync replaces anything, between the header and the
+        # description, so the card's bottom edge stays its description text.
+        confirm_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        confirm_box.set_no_show_all(True)
+        confirm_label = Gtk.Label(label="", xalign=0)
+        confirm_label.set_line_wrap(True)
+        confirm_label.set_max_width_chars(64)
+        confirm_box.pack_start(confirm_label, False, False, 0)
+        confirm_actions = Gtk.Box(spacing=8)
+        confirm_actions.set_halign(Gtk.Align.END)
+        confirm_cancel = Gtk.Button(label="Cancel")
+        confirm_cancel.connect("clicked", self.on_sync_cancel, app_id)
+        confirm_replace = Gtk.Button(label="Back up and replace")
+        dg.style(confirm_replace, "suggested-action")
+        confirm_replace.connect("clicked", self.on_sync_confirm, app_id)
+        confirm_actions.pack_start(confirm_cancel, False, False, 0)
+        confirm_actions.pack_start(confirm_replace, False, False, 0)
+        confirm_box.pack_start(confirm_actions, False, False, 0)
+        card.pack_start(confirm_box, False, False, 0)
+
         desc = Gtk.Label(label=APP_DESCRIPTIONS.get(app_id, ""), xalign=0)
         desc.set_line_wrap(True)
         desc.set_max_width_chars(44)
@@ -494,13 +825,20 @@ class AppsSettings:
             "auth_entry": auth_entry,
             "auth_error": auth_error,
             "auth_prompt": auth_prompt,
+            "sync": sync_btn,
+            "confirm_box": confirm_box,
+            "confirm_label": confirm_label,
+            "confirm_pending": False,
         }
         return card
 
     def set_controls_sensitive(self, sensitive):
-        self.refresh_btn.set_sensitive(sensitive)
-        for control in self.controls:
-            control.set_sensitive(sensitive)
+        # Disabling a focused control near the bottom would otherwise move focus to the top
+        # and make the ScrolledWindow jump back to the start of the list.
+        with self.dg.preserve_scroll(self.dg.scrolled_ancestor(self.list_box)):
+            self.refresh_btn.set_sensitive(sensitive)
+            for control in self.controls:
+                control.set_sensitive(sensitive)
 
     # ── actions ──────────────────────────────────────────────────────────────────────
     def on_refresh(self, _btn=None):
@@ -521,11 +859,71 @@ class AppsSettings:
             return
         self.start_change("manage" if want else "unmanage", app_id)
 
+    # ── bundled config sync ──────────────────────────────────────────────────────────
+    def hide_sync_confirm(self, app_id):
+        row = self.rows.get(app_id)
+        if row is not None:
+            row["confirm_pending"] = False
+            row["confirm_box"].hide()
+            row["confirm_box"].set_no_show_all(True)
+
+    def on_sync(self, _btn, app_id):
+        """Plan the sync first; ask in the card when it would replace the current config."""
+        if self.busy or self.closed:
+            return
+        name = self.app_name(app_id)
+        try:
+            res = run_apps(["sync", app_id, "--dry-run"])
+        except (OSError, subprocess.SubprocessError) as exc:
+            self.win.set_status(f"Could not check the {name} config: {exc}", error=True)
+            return
+        plan = (res.stdout or "").strip()
+        if res.returncode != 0:
+            detail = last_line(res)
+            self.win.set_status(
+                f"Could not sync the {name} config" + (f": {detail}" if detail else ""), error=True
+            )
+            return
+        if "would back up " not in plan:
+            if "would copy " in plan:
+                # No current config, so nothing is replaced and nothing needs confirming.
+                self.start_change("sync", app_id)
+            else:
+                self.win.set_status(plan.splitlines()[-1] if plan else f"Nothing to sync for {name}")
+            return
+        row = self.rows.get(app_id)
+        if row is None:
+            return
+        for other in self.rows:
+            self.hide_sync_confirm(other)
+        row["confirm_label"].set_text(
+            f"Replace your {name} config with the one bundled in this release?\n"
+            + "\n".join(line[0].upper() + line[1:] + "." for line in plan.splitlines())
+            + "\nNothing changes until you choose Back up and replace."
+        )
+        row["confirm_pending"] = True
+        row["confirm_box"].set_no_show_all(False)
+        row["confirm_box"].show_all()
+        self.scroll_widget_into_view(row["confirm_box"])
+        self.win.set_status(f"Waiting for confirmation to sync the {name} config")
+
+    def on_sync_cancel(self, _btn, app_id):
+        self.hide_sync_confirm(app_id)
+        self.win.set_status(f"Sync cancelled; the {self.app_name(app_id)} config was not changed")
+
+    def on_sync_confirm(self, _btn, app_id):
+        row = self.rows.get(app_id)
+        if self.busy or row is None or not row.get("confirm_pending"):
+            return
+        self.hide_sync_confirm(app_id)
+        self.start_change("sync", app_id)
+
     # ── progress ─────────────────────────────────────────────────────────────────────
     PROGRESS_TEXT = {
         "install": "Installing {name}…",
         "manage": "Taking over {name}…",
         "unmanage": "Releasing {name}…",
+        "sync": "Syncing the {name} config…",
     }
 
     def app_name(self, app_id):
@@ -589,6 +987,8 @@ class AppsSettings:
         self.hide_inline_auth()
         app_id = self.active_app
         row = self.rows.get(app_id)
+        if not row and app_id == "assistant":
+            row = getattr(self, "assistant_auth", None)
         if not row:
             respond(False)
             return False
@@ -614,13 +1014,21 @@ class AppsSettings:
         row["auth_box"].show_all()
         if self.auth_attempts <= 1:
             row["auth_error"].hide()
-        entry.grab_focus()
-        self.win.set_status(f"Password needed for {self.app_name(app_id)}")
+        if self.auth_attempts > 1:
+            self.win.set_status("Incorrect password. Try again or press Cancel.", error=True)
+        elif app_id == "assistant":
+            self.win.set_status("Password needed for the local AI assistant")
+        else:
+            self.win.set_status(f"Password needed for {self.app_name(app_id)}")
+        self.scroll_widget_into_view(row["auth_box"], focus=entry)
         return False
 
     def hide_inline_auth(self):
         """Hide every inline prompt and clear its password entry."""
-        for row in self.rows.values():
+        rows = list(self.rows.values())
+        if getattr(self, "assistant_auth", None):
+            rows.append(self.assistant_auth)
+        for row in rows:
             entry = row.get("auth_entry")
             if entry is not None:
                 entry.set_text("")
@@ -638,6 +1046,8 @@ class AppsSettings:
     def on_auth_submit(self, *_args):
         respond = self.auth_respond
         row = self.rows.get(self.auth_app)
+        if row is None and self.auth_app == "assistant":
+            row = getattr(self, "assistant_auth", None)
         if respond is None or row is None:
             return
         entry = row["auth_entry"]
@@ -657,6 +1067,7 @@ class AppsSettings:
             prow["progress_label"].set_text(
                 self.PROGRESS_TEXT[self.active_action].format(name=self.app_name(app_id))
             )
+        self.win.set_status("Checking password…")
         respond(True, password)
         password = ""
 
@@ -664,9 +1075,17 @@ class AppsSettings:
         respond = self.auth_respond
         if respond is None:
             return
+        app_id = self.auth_app or self.active_app
         self.auth_respond = None
         self.auth_cancelled = True
         self.hide_inline_auth()
+        if app_id == "assistant":
+            self.sync_assistant_switch(self.assistant_enabled)
+            self.win.set_status("Authentication cancelled; the local AI assistant was not changed")
+        elif app_id:
+            self.win.set_status(f"Authentication cancelled; {self.app_name(app_id)} was not changed")
+        else:
+            self.win.set_status("Authentication cancelled")
         respond(False)
 
     def on_destroy(self, *_args):
@@ -703,7 +1122,12 @@ class AppsSettings:
         if row is not None:
             row["control"].set_sensitive(False)
         name = self.app_name(app_id)
-        verbs = {"install": "Installing", "manage": "Taking over", "unmanage": "Releasing"}
+        verbs = {
+            "install": "Installing",
+            "manage": "Taking over",
+            "unmanage": "Releasing",
+            "sync": "Syncing the config of",
+        }
         self.win.set_status(f"{verbs[action]} {name}…")
         self.show_progress(app_id, action)
 
@@ -728,7 +1152,7 @@ class AppsSettings:
             rc, err = 1, ""
             try:
                 proc = subprocess.Popen(
-                    [find_demiarch(), "apps", action, app_id],
+                    [find_demiarch(), "apps", action, app_id, *(["--yes"] if action == "sync" else [])],
                     stdout=subprocess.PIPE,
                     stderr=subprocess.PIPE,
                     stdin=subprocess.DEVNULL,
@@ -743,7 +1167,11 @@ class AppsSettings:
                     out, serr = proc.communicate()
                     err = "timed out"
                 rc = proc.returncode if proc.returncode is not None else 1
-                if not err:
+                if not err and action == "sync" and rc == 0:
+                    # The result, with the backup location, is printed on stdout.
+                    lines = (out or "").strip().splitlines()
+                    err = lines[-1] if lines else ""
+                elif not err:
                     err = last_line(subprocess.CompletedProcess([], rc, out, serr))
             except (OSError, subprocess.SubprocessError) as exc:
                 err = str(exc)
@@ -775,6 +1203,14 @@ class AppsSettings:
             self.win.set_status(f"Authentication cancelled; {name} was not changed")
             return False
         state = (self.rows.get(app_id) or {}).get("state")
+        if action == "sync":
+            if rc == 0:
+                self.win.set_status(err or f"Synced the {name} config")
+            else:
+                self.win.set_status(
+                    f"Could not sync the {name} config" + (f": {err}" if err else ""), error=True
+                )
+            return False
         expected = {"install": "installed", "manage": "installed", "unmanage": "user-managed"}[action]
         if rc == 0 and state == expected:
             done = {

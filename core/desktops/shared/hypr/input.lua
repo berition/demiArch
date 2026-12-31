@@ -7,6 +7,8 @@ if type(hw) ~= "table" then hw = {} end
 hl.config({
   input = {
     kb_layout = hw.keymap or "us",
+    -- Settings -> Keyboard and Settings -> Advanced override this in user-settings.lua (#589).
+    numlock_by_default = true,
     repeat_delay = 200,
     repeat_rate = 50,
     follow_mouse = 1,

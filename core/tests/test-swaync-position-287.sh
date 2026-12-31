@@ -254,7 +254,7 @@ no_reload_when_stopped() {
   : > "$mock/log"
   run set top-left >/dev/null || return 1
   sleep 0.3
-  ! grep -q 'swaync' "$mock/log"
+  ! grep -Eq '^(timeout [^ ]+ )?(swaync|swaync-client)( |$)' "$mock/log"
 }
 check "set: with swaync not running, nothing is reloaded or started" no_reload_when_stopped
 

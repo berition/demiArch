@@ -300,12 +300,62 @@ def _walk_dir_mtimes(root, entries):
         _walk_dir_mtimes(subdir, entries)
 
 
+SETTINGS_REGISTRY = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "settings-apps"
+)
+
+
+def settings_registry_files():
+    try:
+        names = sorted(os.listdir(SETTINGS_REGISTRY))
+    except OSError:
+        return []
+    return [
+        os.path.join(SETTINGS_REGISTRY, name)
+        for name in names
+        if name.startswith("demiarch-") and name.endswith(".desktop")
+    ]
+
+
+def settings_hub_files():
+    """Resolved files of the settings apps the Settings Hub lists (settings.sh list)."""
+    result = set()
+    for path in settings_registry_files():
+        fields = {}
+        inside = False
+        try:
+            with open(path, encoding="utf-8", errors="replace") as fh:
+                for raw in fh:
+                    line = raw.rstrip('\n').removesuffix('\r').lstrip()
+                    if line.startswith("["):
+                        section = line.rstrip() == "[Desktop Entry]"
+                        if inside and not section:
+                            break
+                        inside = section
+                    elif inside and "=" in line:
+                        key, value = line.split("=", 1)
+                        fields.setdefault(key.rstrip(), value.lstrip())
+        except OSError:
+            continue
+        if (fields.get("Type") == "Application"
+                and fields.get("Hidden") != "true"
+                and fields.get("X-demiArch-Action")):
+            result.add(os.path.realpath(path))
+    return result
+
+
 def apps_dir_signature(app_dirs=None, env=None):
-    """Return a lightweight directory mtime signature for XDG .desktop directories."""
+    """Return a lightweight mtime signature for XDG .desktop directories and the Settings Hub."""
     roots = list(app_dirs) if app_dirs is not None else xdg_application_dirs(env=env)
     entries = []
     for root in roots:
         _walk_dir_mtimes(root, entries)
+    for path in [SETTINGS_REGISTRY] + settings_registry_files():
+        try:
+            st = os.stat(path)
+            entries.append((path, st.st_mtime_ns, st.st_ctime_ns))
+        except OSError:
+            entries.append((path, None, None))
     return tuple(entries)
 
 
@@ -527,6 +577,12 @@ def discover_apps(app_dirs=None, env=None, which_fn=None):
                     seen_ids.add(desktop_id)
                 if app is not None:
                     apps.append(app)
+
+    # Settings apps live in the Settings Hub. Match the files themselves so unrelated
+    # apps with similar names stay visible, and keep the registry links for other tools.
+    in_hub = settings_hub_files()
+    if in_hub:
+        apps = [app for app in apps if os.path.realpath(app.file_path) not in in_hub]
 
     apps.sort(key=lambda a: (a.name.casefold(), a.desktop_id.casefold()))
     return apps
@@ -837,6 +893,20 @@ window.demiarch-launcher {{
   font-size: 9pt;
   padding-left: 8px;
 }}
+.demiarch-launcher .demiarch-sort-button {{
+  background: transparent;
+  background-image: none;
+  border: none;
+  box-shadow: none;
+  color: {palette['muted']};
+  padding: 2px 4px;
+  margin: 0;
+  min-height: 0;
+  min-width: 0;
+}}
+.demiarch-launcher .demiarch-sort-button:hover {{
+  color: {palette['primary']};
+}}
 .demiarch-launcher scrolledwindow,
 .demiarch-launcher viewport,
 .demiarch-launcher list {{
@@ -919,6 +989,18 @@ def _import_layer_shell():
 
         return GtkLayerShell
     except (ImportError, ValueError):
+        return None
+
+
+def _import_panel_sort():
+    here = os.path.dirname(os.path.realpath(__file__))
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    try:
+        import panel_sort
+
+        return panel_sort
+    except ImportError:
         return None
 
 
@@ -1042,6 +1124,7 @@ def create_launcher_window(
             self._open = False
             self._focus_out_source_id = None
             self._rows_dirty = False
+            self._sorted_rows_state = None
             self._layer_shell_initialized = False
             self._on_dismiss = on_dismiss
             self._launch_fn = launch_app
@@ -1083,9 +1166,19 @@ def create_launcher_window(
             self.entry.connect("focus-out-event", self._on_entry_focus_out)
             self.search_box.pack_start(self.entry, True, True, 0)
 
+            # Sort button to the right of the search field (#603), shared with the Settings Hub.
+            self.sort_button = None
+            panel_sort = _import_panel_sort()
+            if panel_sort is not None:
+                self.sort_button = panel_sort.make_sort_button(
+                    panel_sort.PANEL_LAUNCHER, self._on_sort_changed, Gtk, search=self.entry
+                )
+                self.search_box.pack_end(self.sort_button, False, False, 0)
+
             self.count_label = Gtk.Label(label="")
             self.count_label.get_style_context().add_class("launcher-count")
             self.search_box.pack_end(self.count_label, False, False, 0)
+
 
             # Scrollable app list
             self.scrolled = Gtk.ScrolledWindow()
@@ -1296,6 +1389,13 @@ def create_launcher_window(
             self._last_pointer_root = None
 
             self.set_anchor(new_anchor)
+            if self.sort_button is not None:
+                self.sort_button.refresh_sort()
+                panel_sort = _import_panel_sort()
+                if panel_sort is not None:
+                    current = self._sort_state(panel_sort)
+                    if current != self._sorted_rows_state:
+                        self._rows_dirty = True
             if self.entry.get_text():
                 self.entry.set_text("")
                 self._rows_dirty = False
@@ -1473,10 +1573,38 @@ def create_launcher_window(
                 self.listbox.select_row(row)
             return False
 
+        def _on_sort_changed(self, _mode):
+            self._populate(self.entry.get_text())
+            self.entry.grab_focus()
+
+        def _sort_state(self, panel_sort):
+            mode = self.sort_button.sort_mode
+            # Alphabetical order does not depend on usage.
+            usage = ()
+            if mode != panel_sort.ALPHABETICAL:
+                usage = panel_sort.load_usage(panel_sort.PANEL_LAUNCHER)
+            return (mode, usage)
+
         def _populate(self, query):
             for child in self.listbox.get_children():
                 self.listbox.remove(child)
             self.filtered_apps = rank_apps(self.all_apps, query)
+            # The sort choice orders the full list only; a typed search keeps its ranking (#603).
+            if not query.strip() and self.sort_button is not None:
+                panel_sort = _import_panel_sort()
+                if panel_sort is not None:
+                    usage = panel_sort.load_usage(panel_sort.PANEL_LAUNCHER)
+                    self._sorted_rows_state = (
+                        self.sort_button.sort_mode,
+                        () if self.sort_button.sort_mode == panel_sort.ALPHABETICAL else usage,
+                    )
+                    self.filtered_apps = panel_sort.sort_items(
+                        self.filtered_apps,
+                        self.sort_button.sort_mode,
+                        usage,
+                        lambda a: a.desktop_id,
+                        lambda a: a.name,
+                    )
             ordered = list(reversed(self.filtered_apps)) if self.bottom_up else self.filtered_apps
             for app in ordered:
                 row = self._make_row(app)
@@ -1533,6 +1661,9 @@ def create_launcher_window(
                 return
             app = row.app
             anchor_for_launch = self.anchor
+            panel_sort = _import_panel_sort()
+            if panel_sort is not None:
+                panel_sort.record_use(panel_sort.PANEL_LAUNCHER, app.desktop_id)
             self.dismiss()
             try:
                 self._launch_fn(app, anchor=anchor_for_launch)
@@ -1559,6 +1690,10 @@ def create_launcher_window(
                 self._launch_selected()
 
         def _on_key_press(self, _widget, event):
+            if self.sort_button is not None:
+                handled = self.sort_button.handle_sort_key(event)
+                if handled is not None:
+                    return handled
             keyval = event.keyval
             if keyval == Gdk.KEY_Escape:
                 self.dismiss()

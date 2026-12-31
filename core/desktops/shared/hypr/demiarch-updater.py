@@ -536,21 +536,21 @@ def format_update_identity(
     """Format the #173 update identity lines.
 
     - Stable (main):
-        Channel: stable
+        Channel: main
         Version: X > Y            (no 'v' prefix; or 'Version: X (up to date)' when equal)
     - Staging / branch:
         Channel: staging
         Drift: #installed > #available
     """
     ch = (channel or "main").strip() or "main"
-    label = "stable" if ch in ("main", "stable") else ch
+    label = "main" if ch in ("main", "stable") else ch
     note = ""
     if chosen_ref and not (chosen_ref == ch and ch not in ("main", "stable")):
         note = f" (--ref {chosen_ref} is used for this run)"
     channel_line = f"Channel: {label}{note}"
 
     is_release_target = (
-        label == "stable"
+        label == "main"
         and not (chosen_ref and not re.match(r"^v?[0-9]+\.[0-9]+", str(chosen_ref)))
     ) or bool(chosen_ref and re.match(r"^v?[0-9]+\.[0-9]+", str(chosen_ref)))
 
@@ -584,19 +584,39 @@ def _safe_int(val):
         return 0
 
 
+def _version_at_least(installed, target):
+    """True when both are plain dotted numeric versions and installed >= target."""
+    a = strip_version_prefix(installed)
+    b = strip_version_prefix(target)
+    if not a or not b:
+        return False
+    if not (re.match(r"^[0-9]+(?:\.[0-9]+)*$", a) and re.match(r"^[0-9]+(?:\.[0-9]+)*$", b)):
+        return False
+    pa = [int(x) for x in a.split(".")]
+    pb = [int(x) for x in b.split(".")]
+    n = max(len(pa), len(pb))
+    pa.extend([0] * (n - len(pa)))
+    pb.extend([0] * (n - len(pb)))
+    return pa >= pb
+
+
 def read_installed_version(state=None, toolbox_dir=None):
-    st = state if state is not None else parse_state_conf()
-    if st.get("DEMIARCH_VERSION"):
-        return strip_version_prefix(st["DEMIARCH_VERSION"])
+    # Installed toolbox VERSION matches "demiarch version" and updates.sh; state.conf can lag.
     tb = toolbox_dir or os.environ.get("DEMIARCH_TOOLBOX_DIR") or "/usr/local/lib/demiarch"
     try:
         with open(os.path.join(tb, "VERSION"), encoding="utf-8", errors="replace") as fh:
-            return strip_version_prefix(fh.readline().strip())
+            ver = strip_version_prefix(fh.readline().strip())
+            if ver:
+                return ver
     except OSError:
-        return ""
+        pass
+    st = state if state is not None else parse_state_conf()
+    if st.get("DEMIARCH_VERSION"):
+        return strip_version_prefix(st["DEMIARCH_VERSION"])
+    return ""
 
 
-def summarize_pending_updates(cache, state=None, channel=None):
+def summarize_pending_updates(cache, state=None, channel=None, installed_version=None):
     """Build structured pending-update rows for demiArch, system (pacman), and AUR."""
     c = cache or {}
     st = state or {}
@@ -608,6 +628,12 @@ def summarize_pending_updates(cache, state=None, channel=None):
     if not rel_state:
         rel_state = "behind" if rel > 0 else "current"
     rel_tag = strip_version_prefix(c.get("release_tag", ""))
+    inst_ver = installed_version
+    if inst_ver is None and state is not None:
+        inst_ver = read_installed_version(st)
+    if rel_state == "behind" and inst_ver and rel_tag and _version_at_least(inst_ver, rel_tag):
+        rel_state = "current"
+        rel = 0
     checked = bool(c.get("checked"))
 
     if not checked:
@@ -1175,6 +1201,20 @@ def read_auto_update_status():
     return {"auto_update": "on" if value == "on" else "off", "default": "off"}
 
 
+def auto_update_custom_schedule():
+    """A readable custom schedule, or None for the original daily schedule."""
+    value = parse_state_conf(auto_update_state_path()).get("DEMIARCH_AUTO_UPDATE_SCHEDULE") or ""
+    parts = value.split(" ")
+    days = {"mon": "Monday", "tue": "Tuesday", "wed": "Wednesday", "thu": "Thursday",
+            "fri": "Friday", "sat": "Saturday", "sun": "Sunday"}
+    if len(parts) == 2 and parts[0] == "daily" and re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", parts[1]):
+        return "every day at " + parts[1]
+    if len(parts) == 3 and parts[0] == "weekly" and parts[1] in days and re.fullmatch(
+            r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", parts[2]):
+        return "every " + days[parts[1]] + " at " + parts[2]
+    return None
+
+
 KNOWN_CHANNELS = ("main", "staging")
 
 
@@ -1606,7 +1646,7 @@ def collect_initial_status(state_path=None, cache_path=None, toolbox_dir=None):
         available_drift=avail_drift,
         chosen_ref=chosen_ref,
     )
-    rows = summarize_pending_updates(cache, state=state, channel=channel)
+    rows = summarize_pending_updates(cache, state=state, channel=channel, installed_version=installed_ver)
     return {
         "channel": channel,
         "channel_line": ch_line,
@@ -2127,7 +2167,7 @@ class UpdaterWindow:
         id_hdr = Gtk.Label(label="Target Build")
         id_hdr.set_xalign(0.0)
         id_hdr.get_style_context().add_class("demiarch-updater-section-title")
-        self.channel_label = Gtk.Label(label="Channel: stable")
+        self.channel_label = Gtk.Label(label="Channel: main")
         self.channel_label.set_xalign(0.0)
         self.channel_label.get_style_context().add_class("demiarch-updater-identity-line")
         self.build_label = Gtk.Label(label="Version: ? > ?")
@@ -2242,9 +2282,17 @@ class UpdaterWindow:
         self.auto_update_switch.set_active(status["auto_update"] == "on")
         self.auto_update_loading = False
         if status["auto_update"] == "on":
+            custom = auto_update_custom_schedule()
             self.auto_update_detail.set_text(
-                "On: system and demiArch updates run in the background once a day."
+                f"On: system and demiArch updates run in the background {custom}."
+                if custom else "On: system and demiArch updates run in the background once a day."
             )
+        else:
+            custom = auto_update_custom_schedule()
+            if custom:
+                self.auto_update_detail.set_text(
+                    f"Run system and demiArch updates in the background {custom}. Off by default."
+                )
         return status
 
     def _on_auto_update_switch(self, _switch, state):
@@ -2319,11 +2367,19 @@ class UpdaterWindow:
         self.auto_update_switch.set_sensitive(True)
         status = self._sync_auto_update_switch()
         if rc == 0 and status["auto_update"] == want:
-            self.auto_update_detail.set_text(
-                "On: system and demiArch updates run in the background once a day."
-                if want == "on"
-                else "Run system and demiArch updates in the background once a day. Off by default."
-            )
+            custom = auto_update_custom_schedule()
+            if custom:
+                self.auto_update_detail.set_text(
+                    f"On: system and demiArch updates run in the background {custom}."
+                    if want == "on"
+                    else f"Run system and demiArch updates in the background {custom}. Off by default."
+                )
+            else:
+                self.auto_update_detail.set_text(
+                    "On: system and demiArch updates run in the background once a day."
+                    if want == "on"
+                    else "Run system and demiArch updates in the background once a day. Off by default."
+                )
         else:
             detail = f": {strip_ansi(err)}" if err else ""
             self.auto_update_detail.set_text(f"Automatic updates were not changed{detail}")

@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# title: Clock
+# summary: Read or set the bar clock's date and time format
+# order: 57
+# menu: no
+# ──────────────────────────────────────────────────────────────────────────────────────────────
+#   demiarch clock format                 show the clock format settings (same as "get")
+#   demiarch clock format get [--json]    show the clock format settings
+#   demiarch clock format set KEY VALUE   set hour, seconds, date_style, custom_date or custom_time
+#   demiarch clock format reset           return to the defaults (today's clock)
+#
+# Settings are saved in ~/.config/demiarch/clock.json. After a change the running bar is sent
+# SIGUSR2 so it reloads the format without a restart (demiArch #663).
+# ──────────────────────────────────────────────────────────────────────────────────────────────
+set -euo pipefail
+
+here=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)
+helper=$here/../desktops/shared/hypr/clock_format.py
+
+usage() {
+  sed -n 's/^#   //p' "${BASH_SOURCE[0]}"
+}
+
+case ${1:-format} in
+  -h|--help|help) usage; exit 0 ;;
+  format) shift || true ;;
+  *) echo "clock: unknown command '${1}' (try: demiarch clock format get|set|reset)" >&2; exit 2 ;;
+esac
+
+[[ -f $helper ]] || { echo "clock: clock_format.py is missing" >&2; exit 1; }
+exec python3 "$helper" cli "$@"

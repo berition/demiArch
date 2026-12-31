@@ -50,15 +50,23 @@ module_get() {
 module_repo_packages() {
   local name=$1 repo gpu32
   repo=$(module_get "$name" repo) || return 1
+  # The screensaver also installs Ghostty normally. Leave it out when the terminal choice did.
+  if [[ " $repo " == *" ghostty "* && $name != ghostty ]]; then
+    if [[ " $(desktop_skipped_apps) " == *" ghostty "* ]]; then
+      local kept=() package
+      for package in $repo; do [[ $package == ghostty ]] || kept+=("$package"); done
+      repo="${kept[*]:-}"
+    fi
+  fi
   gpu32=$(module_get "$name" gpu32)
   if [[ $gpu32 == yes ]]; then
     hardware_ensure
-    if [[ -z $HW_GPU_PACKAGES_32BIT ]]; then
+    if [[ -z ${HW_GPU_PACKAGES_32BIT:-} ]]; then
       warn "$name: no 32-bit graphics driver matches this computer"
     elif [[ $(hardware_local_setting LIB32_DRIVERS) == no ]]; then
       warn "LIB32_DRIVERS=no is set, but $name needs the 32-bit graphics libraries, so they are installed"
     fi
-    repo+=" ${HW_GPU_PACKAGES_32BIT}"
+    repo+=" ${HW_GPU_PACKAGES_32BIT:-}"
   fi
   printf '%s' "$repo"
 }
@@ -629,7 +637,10 @@ module_install() {
   local old_stack=$_MODULE_STACK repo_rc=0
   _MODULE_STACK+="$name "
   local dep
-  for dep in $depends; do module_install "$dep" $((depth + 1)); done
+  for dep in $depends; do
+    if [[ $dep == ghostty && " $(desktop_skipped_apps) " == *" ghostty "* ]]; then continue; fi
+    module_install "$dep" $((depth + 1))
+  done
   _MODULE_STACK=$old_stack
 
   local -a need_repo need_aur link_list service_list user_service_list
@@ -664,6 +675,10 @@ module_install() {
       if aur_vetted "${need_aur[@]}"; then
         log "Building from the AUR (vetted, see packages/aur-vetted.list): ${need_aur[*]}"
         aur_vetted_install "${need_aur[@]}" || true
+      elif desktop_app_is_extra "$name" && [[ " $(desktop_extra_apps) " == *" $name "* ]]; then
+        # Ticking this app in the installer, where it is marked [AUR], approves this app only.
+        log "Building the chosen app from the AUR: ${need_aur[*]}"
+        local p; for p in "${need_aur[@]}"; do ( DEMIARCH_ASSUME_AUR=1 aur_install "$p" ) || warn "could not build $p"; done
       elif aur_warning "${need_aur[@]}"; then
         local p; for p in "${need_aur[@]}"; do ( aur_install "$p" ) || warn "could not build $p"; done
       else
@@ -729,6 +744,7 @@ install_profile() {
       failed_modules+=("$module")
     fi
   done
+  desktop_finish_app_choices || rc=1
   # Report at the end, so the rest of the desktop is still installed, and fail (#148).
   if (( rc )); then
     warn "these parts of the desktop were not installed: ${failed_modules[*]}"
@@ -913,7 +929,10 @@ profile_batch_repo_install() {
     [[ $seen_modules != *" $module "* && -f $DEMIARCH_PACKAGES_DIR/$module.conf ]] || continue
     seen_modules+="$module "
     mods+=("$module")
-    for dep in $(module_get "$module" depends); do todo+=("$dep"); done
+    for dep in $(module_get "$module" depends); do
+      if [[ $dep == ghostty && " $(desktop_skipped_apps) " == *" ghostty "* ]]; then continue; fi
+      todo+=("$dep")
+    done
   done
   for module in "${mods[@]}"; do
     repo=$(module_repo_packages "$module")

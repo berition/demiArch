@@ -426,7 +426,8 @@ hl.bind("ALT + SHIFT + Tab", function()
   hl.dispatch(hl.dsp.window.alter_zorder({ mode = "top" }))
 end)
 hl.bind("SUPER + R", hl.dsp.exec_cmd(home .. "/.config/hypr/launcher.sh"))
-hl.bind("SUPER + D", hl.dsp.exec_cmd("nautilus"))
+local files_command = hypr .. "app-open.sh --keybind files"
+hl.bind("SUPER + D", hl.dsp.exec_cmd(files_command))
 hl.bind("SUPER + E", hl.dsp.window.float({ action = "toggle" }))
 hl.bind("SUPER + SHIFT + L", hl.dsp.exec_cmd("loginctl lock-session"))
 hl.bind("SUPER + ALT + L", hl.dsp.exec_cmd("loginctl lock-session"))
@@ -515,9 +516,15 @@ hl.on("hyprland.start", function()
   hl.exec_cmd(hypr .. "welcome.sh")
 end)
 
--- ── Title bars (hyprbars plugin, optional via Settings -> Windows, #172, #274) ───────────
+-- ── Title bars (hyprbars plugin, optional via Settings -> Windows, #172, #274, #411) ─────
 -- Controlled by ~/.config/demiarch/hyprbars: both, tiling, floating (default), or never.
-if hl.get_config("plugin.hyprbars.bar_height") ~= nil then
+-- Detect hyprbars via its Lua plugin namespace (re-registered on every reload while the
+-- plugin is loaded) as well as hl.get_config, so the catch-all no_bar rule is not gated
+-- solely on plugin config being readable via hl.get_config at parse time (#411).
+local hyprbars_has_config = hl.get_config("plugin.hyprbars.bar_height") ~= nil
+  or hl.get_config("plugin:hyprbars:bar_height") ~= nil
+local hyprbars_has_plugin = type(hl.plugin) == "table" and type(hl.plugin.hyprbars) == "table"
+if hyprbars_has_plugin or hyprbars_has_config then
   if hyprbars_enabled then
     hl.config({ plugin = { hyprbars = {
       enabled = true,
@@ -539,21 +546,23 @@ if hl.get_config("plugin.hyprbars.bar_height") ~= nil then
       hide_on_csd = true,
       on_double_click = [[hyprctl dispatch 'hl.dsp.window.fullscreen({ action = "toggle", mode = "maximized" })']],
     } } })
-    -- Buttons are added right to left: close, maximize, minimize, float (#392).
-    local fg = m_on_surface or "rgba(e4e1e9ff)"
-    hl.plugin.hyprbars.add_button({ bg_color = m_error or "rgba(ffb4abff)", fg_color = m_on_error or "rgba(690005ff)",
-      size = 14, icon = "✕", action = [[hyprctl dispatch 'hl.dsp.window.close()']] })
-    hl.plugin.hyprbars.add_button({ bg_color = m_surface_container_highest or "rgba(35343aff)", fg_color = fg,
-      size = 14, icon = "□",
-      action = [[hyprctl dispatch 'hl.dsp.window.fullscreen({ action = "toggle", mode = "maximized" })']] })
-    hl.plugin.hyprbars.add_button({ bg_color = m_surface_container_highest or "rgba(35343aff)", fg_color = fg,
-      size = 14, icon = "–",
-      action = minimize_sh .. " minimize" })
-    -- Floating toggle (#392), left of minimize. hyprbars focuses the clicked window before it
-    -- runs the button command, so this toggles that window, like Super+E.
-    hl.plugin.hyprbars.add_button({ bg_color = m_surface_container_highest or "rgba(35343aff)", fg_color = fg,
-      size = 14, icon = "❐",
-      action = [[hyprctl dispatch 'hl.dsp.window.float({ action = "toggle" })']] })
+    if hyprbars_has_plugin and type(hl.plugin.hyprbars.add_button) == "function" then
+      -- Buttons are added right to left: close, maximize, minimize, float (#392).
+      local fg = m_on_surface or "rgba(e4e1e9ff)"
+      hl.plugin.hyprbars.add_button({ bg_color = m_error or "rgba(ffb4abff)", fg_color = m_on_error or "rgba(690005ff)",
+        size = 14, icon = "✕", action = [[hyprctl dispatch 'hl.dsp.window.close()']] })
+      hl.plugin.hyprbars.add_button({ bg_color = m_surface_container_highest or "rgba(35343aff)", fg_color = fg,
+        size = 14, icon = "□",
+        action = [[hyprctl dispatch 'hl.dsp.window.fullscreen({ action = "toggle", mode = "maximized" })']] })
+      hl.plugin.hyprbars.add_button({ bg_color = m_surface_container_highest or "rgba(35343aff)", fg_color = fg,
+        size = 14, icon = "–",
+        action = minimize_sh .. " minimize" })
+      -- Floating toggle (#392), left of minimize. hyprbars focuses the clicked window before it
+      -- runs the button command, so this toggles that window, like Super+E.
+      hl.plugin.hyprbars.add_button({ bg_color = m_surface_container_highest or "rgba(35343aff)", fg_color = fg,
+        size = 14, icon = "❐",
+        action = [[hyprctl dispatch 'hl.dsp.window.float({ action = "toggle" })']] })
+    end
     -- No bar on games, minimized windows, Picture-in-Picture, or the screensaver.
     hl.window_rule({ name = "floating-no-bar-games", match = { tag = "game" }, ["hyprbars:no_bar"] = true })
     hl.window_rule({ name = "floating-minimized-no-bar", match = { tag = "demiarch-minimized" },
@@ -561,6 +570,8 @@ if hl.get_config("plugin.hyprbars.bar_height") ~= nil then
     hl.window_rule({ name = "floating-no-bar-pip", match = { title = "^Picture-in-Picture$" }, ["hyprbars:no_bar"] = true })
     hl.window_rule({ name = "floating-no-bar-screensaver",
       match = { class = "^(org.demiarch.screensaver|demiarch-screensaver)$" }, ["hyprbars:no_bar"] = true })
+    hl.window_rule({ name = "floating-no-bar-bar-panels",
+      match = { class = "^org[.]demiarch[.]panel([.].+)?$" }, ["hyprbars:no_bar"] = true })
   else
     -- plugin:hyprbars:enabled is a bool and Lua false is accepted, but on the live desktop the
     -- bars kept drawing (outside the border, since bar_precedence_over_border stayed at its
