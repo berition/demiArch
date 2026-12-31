@@ -11,7 +11,7 @@ out and back in. The switch controls only your desktop account. It saves
 `input:numlock_by_default`.
 
 To stop turning Num Lock on at the login screen, open **Settings → Login Screen** and turn
-off **Start with Num Lock on**. Enter your password if the window asks for it. This setting
+off **Start with Num Lock on**. Press **Apply**, enter your password, and press **Confirm**. This setting
 applies to the login screen for everyone using this computer, the next time that screen
 starts, and is independent of the Keyboard setting. Resetting Login Screen settings to
 defaults turns Num Lock back on there.
@@ -29,6 +29,19 @@ also resets the other keyboard, mouse, and touchpad settings in that window.
 ~/.config/hypr/keyboard.sh numlock on            # enable Num Lock at desktop start
 ~/.config/hypr/keyboard.sh numlock default       # remove the saved choice
 ```
+
+## Login screen settings
+
+Open **Settings → Login Screen** to change the login screen. The preview updates as you
+change settings, but nothing is saved until you apply the changes.
+
+1. Change the settings you want.
+2. Press **Apply**. The button turns into a password field. Enter your password and press
+   **Confirm**, or press **Cancel** to keep the changes without saving.
+3. The page shows **Applying…** and then **Applied**. If the password is wrong, enter it
+   again. If saving fails, the page shows why and keeps your changes.
+
+Press **Discard** before saving to go back to the saved settings.
 
 ## Login screen preview
 

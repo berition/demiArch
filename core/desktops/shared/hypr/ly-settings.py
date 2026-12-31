@@ -13,6 +13,7 @@ the window and the command line behave the same.
   ly-settings.py set KEY VALUE        change one setting
   ly-settings.py preset NAME          apply a preset (purple-gradient, solid-purple, colormix, none)
   ly-settings.py presets              the preset names
+  ly-settings.py apply KEY=VALUE ...  change several settings in one save
   ly-settings.py reset                back to the demiArch defaults
   ly-settings.py keys                 the settings that can be changed
   ly-settings.py preview --png OUT    save the login screen as a PNG image
@@ -32,8 +33,9 @@ PATH.demiarch-overrides, which "demiarch converge" applies again after it writes
 config, so an update does not undo them.
 
 /etc/ly/config.ini belongs to root. When it is not writable, the command line says to run it
-with sudo (exit 3). The window asks for the sudo password inline and runs the same command
-through "sudo -A"; the password goes to sudo over its askpass pipe only.
+with sudo (exit 3). Changes in the window stay pending until Apply. The Apply button then
+becomes an inline password prompt, and sudo -A saves all changes together; the password
+goes to sudo over its private askpass connection only.
 """
 import json
 import os
@@ -309,15 +311,23 @@ def save(path, changes=None, reset=False):
         defaults = load_defaults()
         # Keys missing from the file keep ly's own default, so reset does not add them.
         lines = apply_values(lines, {k: defaults[k] for k in ORDER}, append=False)
+        if changes:
+            lines = apply_values(lines, changes)
         # Write the defaults first, so a failed write keeps the saved settings.
         atomic_write(path, lines)
         ovr = overrides_path(path)
-        if os.path.lexists(ovr):
+        if changes:
+            write_override_values(path, changes)
+        elif os.path.lexists(ovr):
             os.unlink(ovr)
         return
     lines = apply_values(lines, changes)
     overrides.update(changes)
     atomic_write(path, lines)
+    write_override_values(path, overrides)
+
+
+def write_override_values(path, overrides):
     header = [
         "# Written by demiArch Login Screen settings (ly-settings.sh).\n",
         "# demiarch converge applies these to /etc/ly/config.ini after writing the defaults.\n",
@@ -380,6 +390,22 @@ def cli(argv, path):
             raise SettingsError(f"usage: preset NAME ({', '.join(PRESET_ORDER)})")
         save(path, dict(PRESETS[args[0]]))
         print(f"preset = {args[0]}")
+        return 0
+    if cmd == "apply":
+        items = list(args)
+        reset = bool(items and items[0] == "--reset")
+        if reset:
+            items = items[1:]
+        if not items and not reset:
+            raise SettingsError("usage: apply [--reset] KEY=VALUE [KEY=VALUE ...]")
+        changes = {}
+        for item in items:
+            key, sep, value = item.partition("=")
+            if not sep:
+                raise SettingsError("usage: apply [--reset] KEY=VALUE [KEY=VALUE ...]")
+            changes[key] = validate(key, value)
+        save(path, changes, reset=reset)
+        print("applied = " + (", ".join(k for k in ORDER if k in changes) or "demiArch defaults"))
         return 0
     if cmd == "reset":
         save(path, reset=True)
@@ -697,6 +723,72 @@ def run_askpass_ipc(socket_path, prompt_text=None):
     return 1
 
 
+
+def same_value(key, a, b):
+    if a == b:
+        return True
+    try:
+        return validate(key, a or "") == validate(key, b or "")
+    except SettingsError:
+        return False
+
+
+class PendingSettings:
+    """The saved login screen settings and the window's unsaved edits."""
+
+    def __init__(self):
+        self.load({})
+
+    def load(self, values):
+        self.saved = dict(values)
+        self.pending = dict(values)
+        self.invalid = {}
+        self.resetting = False
+
+    @property
+    def changes(self):
+        return {
+            k: self.pending[k]
+            for k in ORDER
+            if k in self.pending and not same_value(k, self.saved.get(k), self.pending[k])
+        }
+
+    @property
+    def dirty(self):
+        return bool(self.resetting or self.invalid or self.changes)
+
+    def set(self, key, value):
+        try:
+            normalized = validate(key, value)
+        except SettingsError as err:
+            self.invalid[key] = str(err)
+            return False
+        self.invalid.pop(key, None)
+        if not self.resetting and same_value(key, self.saved.get(key), normalized):
+            self.pending[key] = self.saved[key]
+        else:
+            self.pending[key] = normalized
+        return True
+
+    def reset(self, has_overrides=False):
+        self.pending = load_defaults()
+        self.invalid = {}
+        self.resetting = bool(has_overrides or self.changes)
+
+    def command_args(self):
+        if self.invalid:
+            raise SettingsError(next(iter(self.invalid.values())))
+        if self.resetting:
+            defaults = load_defaults()
+            extra = [
+                f"{k}={self.pending[k]}"
+                for k in ORDER
+                if not same_value(k, defaults[k], self.pending[k])
+            ]
+            return ["apply", "--reset", *extra]
+        return ["apply", *[f"{k}={v}" for k, v in self.changes.items()]]
+
+
 class LoginScreenSettings:
     COLOR_KEYS = ("bg", "fg", "border_fg", "error_bg", "error_fg",
                   "colormix_col1", "colormix_col2", "colormix_col3")
@@ -713,12 +805,11 @@ class LoginScreenSettings:
         self.auth_respond = None
         self.auth_attempts = 0
         self.auth_cancelled = False
-        self.pending_sudo = None
         self._pending_password = None
         # host: an EmbeddedSettingsPage of the combined Settings window (#661).
         self.win = host if host is not None else dg.SettingsWindow("Login Screen", 760, 760,
                                      subtitle="The ly login screen: background, colors and layout")
-        self.win.add_header_button("Reset to demiArch defaults", self.on_reset)
+        self.reset_button = self.win.add_header_button("Reset to demiArch defaults", self.on_reset)
         self.win.connect("destroy", self.on_destroy)
 
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
@@ -726,30 +817,69 @@ class LoginScreenSettings:
         scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         scroll.add(box)
 
-        # Inline authentication, hidden until a save needs the sudo password.
-        self.auth = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
-        dg.style(self.auth, "demiarch-card")
-        self.auth_label = Gtk.Label(label="Enter your password to save the login screen settings:", xalign=0)
+        # The Apply button itself becomes the password prompt, then shows the result (#749).
+        self.model = PendingSettings()
+        self.flow = "idle"
+        self.apply_running = False
+        self.apply_message = ""
+        self.auth_rejected = False
+        self.discard_after_cancel = False
+        self.actions = Gtk.Box(spacing=8)
+        dg.style(self.actions, "demiarch-card")
+        self.actions.set_valign(Gtk.Align.FILL)
+        left = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        left.set_valign(Gtk.Align.CENTER)
+        self.apply_status = Gtk.Label(label="No unapplied changes", xalign=0)
+        self.apply_status.set_line_wrap(True)
+        self.apply_status.set_max_width_chars(40)
+        left.pack_start(self.apply_status, False, False, 0)
+        self.actions.pack_start(left, True, True, 0)
+
+        self.discard_button = Gtk.Button(label="Discard")
+        self.discard_button.set_tooltip_text("Discard unapplied changes and restore the saved settings")
+        self.discard_button.connect("clicked", self.on_discard)
+        self.actions.pack_start(self.discard_button, False, False, 0)
+
+        self.apply_button = Gtk.Button(label="Apply")
+        dg.style(self.apply_button, "suggested-action")
+        self.apply_button.connect("clicked", self.on_apply)
+        self.actions.pack_start(self.apply_button, False, False, 0)
+
+        self.auth = Gtk.Box(spacing=8)
+        self.auth_label = Gtk.Label(label="Password", xalign=0)
         self.auth.pack_start(self.auth_label, False, False, 0)
-        row = Gtk.Box(spacing=8)
         self.auth_entry = Gtk.Entry()
         self.auth_entry.set_visibility(False)
+        self.auth_entry.set_input_purpose(Gtk.InputPurpose.PASSWORD)
+        self.auth_entry.set_placeholder_text("Your password")
+        self.auth_entry.set_width_chars(12)
         self.auth_entry.connect("activate", self.on_auth_submit)
-        row.pack_start(self.auth_entry, True, True, 0)
-        ok = Gtk.Button(label="Unlock")
-        ok.connect("clicked", self.on_auth_submit)
+        self.auth.pack_start(self.auth_entry, True, True, 0)
+        self.auth_confirm = Gtk.Button(label="Confirm")
+        dg.style(self.auth_confirm, "suggested-action")
+        self.auth_confirm.connect("clicked", self.on_auth_submit)
         cancel = Gtk.Button(label="Cancel")
         cancel.connect("clicked", self.on_auth_cancel)
-        row.pack_start(ok, False, False, 0)
-        row.pack_start(cancel, False, False, 0)
-        self.auth.pack_start(row, False, False, 0)
-        self.auth_error = Gtk.Label(label="", xalign=0)
-        self.auth.pack_start(self.auth_error, False, False, 0)
-        # Keep the password prompt outside the scrolled list so showing it and focusing
-        # the entry does not scroll the settings back to the top (#549).
-        self.win.content.pack_start(self.auth, False, False, 0)
+        self.auth.pack_start(self.auth_confirm, False, False, 0)
+        self.auth.pack_start(cancel, False, False, 0)
+        self.actions.pack_start(self.auth, False, False, 0)
+
+        self.applying_box = Gtk.Box(spacing=8)
+        self.applying_spinner = Gtk.Spinner()
+        self.applying_box.pack_start(self.applying_spinner, False, False, 0)
+        self.applying_box.pack_start(Gtk.Label(label="Applying…"), False, False, 0)
+        self.actions.pack_start(self.applying_box, False, False, 0)
+
+        for widget in (self.discard_button, self.apply_button, self.auth, self.applying_box):
+            for child in (widget.get_children() if isinstance(widget, Gtk.Container) else []):
+                child.show_all()
+            widget.set_no_show_all(True)
+
+        # Keep these controls outside the scrolled list so the password prompt does not
+        # scroll the settings (#549).
+        self.settings_scroll = scroll
         self.win.content.pack_start(scroll, True, True, 0)
-        self.auth.set_no_show_all(True)
+        self.win.content.pack_end(self.actions, False, False, 0)
 
         # Live preview of the login screen (#688), above the settings list.
         self.preview = None
@@ -958,6 +1088,9 @@ class LoginScreenSettings:
             pass
         if not hasattr(self, "switches"):
             return values
+        if self.model.pending:
+            values.update(self.model.pending)
+            return values
         if self.animation.get_active_id():
             values["animation"] = self.animation.get_active_id()
         values["animation_frame_delay"] = str(self.frame_delay.get_value_as_int())
@@ -999,23 +1132,24 @@ class LoginScreenSettings:
                 self.preview.flash(region)
 
     def on_preview_entry(self, _entry, key):
-        if not self.loading:
-            self.update_preview(key)
-            if key in self.colors and key in self.preview_valid:
-                try:
-                    normalized = validate(key, self.preview_valid[key])
-                except SettingsError:
-                    normalized = self.preview_valid[key]
-                hexcolor = ly_color_to_hex(normalized)
-                if hexcolor:
-                    rgba = self.Gdk.RGBA()
-                    if rgba.parse(hexcolor):
-                        prev_loading = self.loading
-                        self.loading = True
-                        try:
-                            self.colors[key][1].set_rgba(rgba)
-                        finally:
-                            self.loading = prev_loading
+        if not self.can_edit():
+            return
+        text = _entry.get_text()
+        valid = self.model.set(key, text)
+        if valid:
+            self.preview_valid[key] = self.model.pending[key]
+        self.staged(key)
+        if valid and key in self.colors:
+            normalized = validate(key, text)
+            hexcolor = ly_color_to_hex(normalized)
+            if hexcolor:
+                rgba = self.Gdk.RGBA()
+                if rgba.parse(hexcolor):
+                    self.loading = True
+                    try:
+                        self.colors[key][1].set_rgba(rgba)
+                    finally:
+                        self.loading = False
 
     def resize_preview(self, _frame, allocation):
         if self.preview is None or self.closed or getattr(self.preview, "_destroyed", False):
@@ -1165,139 +1299,274 @@ class LoginScreenSettings:
         self.loading = True
         try:
             s = current_settings(self.path)
-        except SettingsError as err:
+        except (SettingsError, OSError) as err:
             self.win.set_status(str(err), error=True)
             self.loading = False
-            return
+            self.sync_actions()
+            return False
         self.settings = s
-        self.preview_valid = {k: s[k] for k in (*self.COLOR_KEYS, "clock") if k in s}
-        self.animation.set_active_id(s["animation"] if s["animation"] in ANIMATIONS else None)
-        self.frame_delay.set_value(int(s["animation_frame_delay"]) if s["animation_frame_delay"].isdigit() else 5)
-        self.timeout.set_value(int(s["animation_timeout_sec"]) if s["animation_timeout_sec"].isdigit() else 0)
-        for key, (entry, button) in self.colors.items():
-            entry.set_text(s[key])
-            hexcolor = ly_color_to_hex(s[key])
-            rgba = self.Gdk.RGBA()
-            rgba.parse(hexcolor or "#000000")
-            button.set_rgba(rgba)
-        self.default_input.set_active_id(s["default_input"])
-        self.bigclock.set_active_id(s["bigclock"])
-        self.clock.set_text(s["clock"])
-        for key, switch in self.switches.items():
-            switch.set_active(s[key] == "true")
-        preset = matching_preset(s)
-        self.preset_label.set_text(f"Current preset: {preset}" if preset else "Current preset: custom")
-        self.loading = False
+        self.model.load(s)
+        self.render_controls()
+        self.sync_actions()
+        return True
+
+    def render_controls(self):
+        self.loading = True
+        try:
+            s = self.model.pending
+            self.preview_valid = {k: s[k] for k in (*self.COLOR_KEYS, "clock") if k in s}
+            self.animation.set_active_id(s["animation"] if s["animation"] in ANIMATIONS else None)
+            self.frame_delay.set_value(int(s["animation_frame_delay"]) if s["animation_frame_delay"].isdigit() else 5)
+            self.timeout.set_value(int(s["animation_timeout_sec"]) if s["animation_timeout_sec"].isdigit() else 0)
+            for key, (entry, button) in self.colors.items():
+                entry.set_text(s[key])
+                hexcolor = ly_color_to_hex(s[key])
+                rgba = self.Gdk.RGBA()
+                rgba.parse(hexcolor or "#000000")
+                button.set_rgba(rgba)
+            self.default_input.set_active_id(s["default_input"])
+            self.bigclock.set_active_id(s["bigclock"])
+            self.clock.set_text(s["clock"])
+            for key, switch in self.switches.items():
+                switch.set_active(s[key] == "true")
+                switch.set_state(s[key] == "true")
+            self.update_preset_label()
+        finally:
+            self.loading = False
         self.update_preview()
 
-    def apply(self, args, ok_text):
-        """Save through the CLI. When the config is not writable, run the same command with
-        sudo -A, which asks this window for the password inline."""
-        if self.busy or self.closed:
-            return False
-        res = subprocess.run(self.command(args), capture_output=True, text=True, timeout=30,
-                             stdin=subprocess.DEVNULL)
-        if res.returncode != EXIT_NEEDS_ROOT:
-            self.finish(res.returncode, res.stderr, ok_text)
-            return res.returncode == 0
-        self.start_sudo(args, ok_text)
-        return False
+    def update_preset_label(self):
+        preset = matching_preset(self.model.pending)
+        self.preset_label.set_text(f"Current preset: {preset}" if preset else "Current preset: custom")
 
-    def finish(self, rc, stderr, ok_text, cancelled=False):
-        if cancelled:
-            self.win.set_status("Not saved")
-        elif rc != 0:
-            msg = (stderr.strip().splitlines() or ["could not save"])[-1]
-            self.win.set_status(msg.replace("ly-settings: ", ""), error=True)
+    def sync_actions(self):
+        if not hasattr(self, "switches") or not hasattr(self, "actions"):
+            return
+        model = self.model
+        self.busy = self.flow in ("password", "wrong_password", "applying", "cancelling")
+        prompting = self.flow in ("password", "wrong_password")
+        applying = self.flow in ("applying", "cancelling")
+        self.apply_button.set_visible(not prompting and not applying)
+        self.auth.set_visible(prompting)
+        self.applying_box.set_visible(applying)
+        if applying:
+            self.applying_spinner.start()
         else:
-            self.win.set_status(ok_text)
-        self.reload()
+            self.applying_spinner.stop()
+        self.discard_button.set_visible(model.dirty)
+        self.discard_button.set_sensitive(not applying)
+        self.apply_button.set_sensitive(model.dirty and not model.invalid and not self.busy)
+        editable = not self.busy
+        self.settings_scroll.set_sensitive(editable)
+        if self.reset_button is not None:
+            self.reset_button.set_sensitive(editable)
 
-    # ------------------------------------------------------------------ inline auth
-    def _sudo_cached(self):
-        try:
-            res = subprocess.run(["sudo", "-n", "true"], stdout=subprocess.DEVNULL,
-                                 stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, timeout=5)
-            return res.returncode == 0
-        except (OSError, subprocess.SubprocessError):
-            return False
+        if self.apply_message:
+            text = self.apply_message
+        elif model.invalid:
+            text = "Invalid value: " + next(iter(model.invalid.values()))
+        elif model.resetting:
+            text = "Defaults will be restored when you press Apply."
+        elif model.dirty:
+            text = "Unapplied changes. The preview shows them, but they are not saved."
+        else:
+            text = "No unapplied changes"
+        self.apply_status.set_text(text)
+        ctx = self.apply_status.get_style_context()
+        if not getattr(self, "_error_css", False):
+            self._error_css = True
+            try:
+                colors = self.dg.palette()
+                urgent = colors["urgent"]
+                from gi.repository import Gtk
+                provider = Gtk.CssProvider()
+                provider.load_from_data((".demiarch-ly-apply-error.error { color: %s; font-weight: bold; }" % urgent).encode())
+                self.apply_status.get_style_context().add_provider(provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+                ctx.add_class("demiarch-ly-apply-error")
+            except (AttributeError, KeyError, TypeError):
+                pass
+        if self.flow in ("wrong_password", "failed") or (model.invalid and not self.busy):
+            ctx.add_class("error")
+        else:
+            ctx.remove_class("error")
 
-    def start_sudo(self, args, ok_text):
-        """Use a cached sudo timestamp if available; otherwise ask for the password inline
-        BEFORE spawning sudo so Cancel never runs sudo -A or trips pam_faillock."""
-        self.busy = True
+    def set_flow(self, flow, message=""):
+        self.flow = flow
+        self.apply_message = message
+        self.sync_actions()
+
+    def staged(self, key=None):
+        self.flow = "idle" if not self.model.dirty else "pending"
+        self.apply_message = ""
+        self.update_preset_label()
+        self.update_preview(key)
+        self.sync_actions()
+
+    def can_edit(self):
+        return not self.loading and not self.closed and not self.busy
+
+    # ------------------------------------------------------------------ apply
+    def on_apply(self, *_args):
+        if self.closed or self.busy:
+            return
+        for spin in (self.frame_delay, self.timeout):
+            spin.update()
+        if not self.model.dirty:
+            return
+        if self.model.invalid:
+            self.sync_actions()
+            return
         self.auth_attempts = 0
         self.auth_cancelled = False
+        self.discard_after_cancel = False
         self.auth_respond = None
-        self.pending_sudo = (args, ok_text)
         self._pending_password = None
-        if self._sudo_cached():
-            self.win.set_status("Saving…")
-            self._launch_sudo_cached(args, ok_text)
+        if os.geteuid() != 0 and not (writable(self.path) and writable(overrides_path(self.path))):
+            self.auth_attempts = 1
+            self.auth_entry.set_text("")
+            self.set_flow("password", "Enter your password to save the login screen settings.")
+            self.auth_entry.grab_focus()
+        else:
+            # A user-owned custom config needs no elevation.
+            self.start_apply(elevated=False)
+
+    def on_discard(self, *_args):
+        if self.closed:
             return
-        self.show_inline_auth("Enter your password to save the login screen settings:", None)
+        if self.apply_running:
+            if self.flow == "wrong_password":
+                self._cancel_running(discard=True)
+            return
+        self.auth_entry.set_text("")
+        self._pending_password = None
+        if self.reload():
+            self.set_flow("idle", "Changes discarded.")
+        else:
+            self.set_flow("failed", "Failed: could not read the saved login screen settings.")
 
-    def _launch_sudo_cached(self, args, ok_text):
-        cmd = ["sudo", "-n", *self.command(args)]
-
-        def worker():
-            try:
-                proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                        stdin=subprocess.DEVNULL, text=True)
-                self.proc = proc
-                _out, err = proc.communicate(timeout=900)
-                rc = proc.returncode
-            except (OSError, subprocess.TimeoutExpired) as exc:
-                rc, err = 1, str(exc)
-            self.GLib.idle_add(self.sudo_done, rc, err or "", ok_text)
-
-        threading.Thread(target=worker, daemon=True).start()
-
-    def _launch_sudo(self, args, ok_text):
+    def start_apply(self, elevated):
+        """The window's single save step: all pending changes go to one command."""
+        if self.closed or self.apply_running:
+            return
         try:
-            server = AskpassIpcServer(self.on_askpass_request)
-            wrapper = create_askpass_wrapper(server.socket_path)
-        except OSError as err:
-            self.busy = False
-            self.pending_sudo = None
-            self._pending_password = None
-            self.win.set_status(f"Could not ask for the password ({err}); run ly-settings.sh with sudo",
-                                error=True)
-            self.reload()
+            args = self.model.command_args()
+        except SettingsError as err:
+            self.set_flow("failed", f"Failed: {err}")
             return
-        self.askpass_server = server
-        self.askpass_wrapper = wrapper
-        env = dict(os.environ)
-        env["SUDO_ASKPASS"] = wrapper
-        cmd = ["sudo", "-A", *self.command(args)]
+        self.auth_rejected = False
+        self.auth_cancelled = False
+        self.set_flow("applying", "Applying login screen changes…")
+        cmd = self.command(args)
+        env = None
+        try:
+            if elevated:
+                password = self._pending_password
+                server = AskpassIpcServer(lambda prompt, respond: self._answer_askpass(respond))
+                self.askpass_server = server
+                self.askpass_wrapper = create_askpass_wrapper(server.socket_path)
+                env = dict(os.environ)
+                env["SUDO_ASKPASS"] = self.askpass_wrapper
+                self._pending_password = password
+                # Ignore cached sudo credentials for this command so the password entered
+                # here is checked. This does not remove the user's existing sudo timestamp.
+                cmd = ["sudo", "-k", "-A", *cmd]
+            proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                    stdin=subprocess.DEVNULL, text=True, encoding="utf-8",
+                                    errors="replace", env=env)
+        except OSError as err:
+            self._pending_password = None
+            self.teardown_askpass()
+            self.set_flow("failed", f"Failed: {err.strerror or 'could not start saving'}")
+            return
+        self.proc = proc
+        self.apply_running = True
 
         def worker():
             try:
-                proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                        stdin=subprocess.DEVNULL, text=True, env=env)
-                self.proc = proc
                 _out, err = proc.communicate(timeout=900)
                 rc = proc.returncode
-            except (OSError, subprocess.TimeoutExpired) as exc:
+            except subprocess.TimeoutExpired:
+                try:
+                    proc.kill()
+                except OSError:
+                    pass
+                proc.communicate()
+                rc, err = 1, "saving took too long"
+            except (OSError, ValueError) as exc:
                 rc, err = 1, str(exc)
-            self.GLib.idle_add(self.sudo_done, rc, err or "", ok_text)
+            self.GLib.idle_add(self.apply_done, rc, err or "")
 
         threading.Thread(target=worker, daemon=True).start()
 
-    def sudo_done(self, rc, err, ok_text):
-        cancelled = self.auth_cancelled
+    def _answer_askpass(self, respond):
+        """Called from the askpass server thread. A second request means sudo rejected
+        the password; keep that request open for the retry or cancel it."""
+        if self.closed or self.auth_cancelled:
+            respond(False)
+            return
+        password = self._pending_password
+        if password is not None:
+            self._pending_password = None
+            respond(True, password)
+            return
+        self.auth_rejected = True
+        self.GLib.idle_add(self._show_wrong_password, respond)
+
+    def _show_wrong_password(self, respond):
+        if self.closed or self.auth_cancelled or not self.apply_running:
+            respond(False)
+            return False
+        self.auth_respond = respond
+        self.auth_attempts += 1
+        self.auth_entry.set_text("")
+        self.set_flow("wrong_password", "Wrong password. Try again.")
+        self.auth_entry.grab_focus()
+        return False
+
+    def apply_done(self, rc, err):
         self.proc = None
+        self.apply_running = False
         self.auth_respond = None
-        self.pending_sudo = None
         self._pending_password = None
         self.teardown_askpass()
-        self.busy = False
         if self.closed:
             return False
-        self.hide_inline_auth()
-        if rc != 0 and not cancelled and ("password" in err.lower() or "authentication" in err.lower()):
-            err = "The password was not accepted, so nothing was saved"
-        self.finish(rc, err, ok_text, cancelled=cancelled)
+        if rc == 0:
+            if self.reload():
+                self.set_flow("applied", "Applied")
+            else:
+                self.model.load(dict(self.model.pending))
+                self.set_flow("applied", "Applied")
+            return False
+        if self.auth_cancelled:
+            if self.discard_after_cancel:
+                self.discard_after_cancel = False
+                if self.reload():
+                    self.set_flow("idle", "Changes discarded.")
+                else:
+                    self.set_flow("failed", "Failed: could not read the saved login screen settings.")
+            else:
+                self.set_flow("pending", "Not saved. Your changes are still pending.")
+            return False
+        lower = err.lower()
+        wrong = self.auth_rejected or any(
+            marker in lower for marker in (
+                "sorry, try again", "incorrect password", "authentication failure",
+                "wrong password",
+            )
+        )
+        if wrong:
+            self.auth_attempts += 1
+            self.auth_entry.set_text("")
+            self.set_flow("wrong_password", "Wrong password. Try again.")
+            self.auth_entry.grab_focus()
+        else:
+            lines = [line.strip() for line in err.splitlines() if line.strip()]
+            reason = (lines[-1] if lines else "could not save the login screen settings")
+            reason = reason.replace("ly-settings: ", "")
+            if len(reason) > 180:
+                reason = reason[:177] + "…"
+            self.set_flow("failed", f"Failed: {reason}")
         return False
 
     def teardown_askpass(self):
@@ -1307,92 +1576,33 @@ class LoginScreenSettings:
         cleanup_askpass_wrapper(self.askpass_wrapper)
         self.askpass_wrapper = None
 
-    def on_askpass_request(self, prompt, respond):
-        """Called from the askpass server thread."""
-        if self.closed or self.auth_cancelled:
-            respond(False)
-            return
-        password = self._pending_password
-        if password is not None:
-            self._pending_password = None
-            respond(True, password)
-            return
-        self.GLib.idle_add(self.show_inline_auth, prompt, respond)
-
-    def show_inline_auth(self, prompt, respond):
-        if self.closed or not self.busy:
-            if respond is not None:
-                respond(False)
-            return False
-        # A newer request replaces an older prompt that was never answered.
-        if self.auth_respond is not None and self.auth_respond is not respond:
-            old = self.auth_respond
-            self.auth_respond = None
-            old(False)
-        self.auth_attempts += 1
-        self.auth_respond = respond
-        self.auth_entry.set_text("")
-        msg = (prompt or "").strip()
-        self.auth_label.set_text(msg if msg else "Enter your password to save the login screen settings:")
-        if self.auth_attempts > 1:
-            self.auth_error.set_text("Incorrect password. Try again or press Cancel.")
-            self.auth_error.show()
-        else:
-            self.auth_error.set_text("")
-            self.auth_error.hide()
-        self.auth.set_no_show_all(False)
-        self.auth.show_all()
-        if self.auth_attempts <= 1:
-            self.auth_error.hide()
-        self.auth_entry.grab_focus()
-        self.win.set_status("Password needed to save the login screen settings")
-        return False
-
-    def hide_inline_auth(self):
-        """Hide the inline prompt and clear its password entry."""
-        self.auth_entry.set_text("")
-        self.auth_error.set_text("")
-        self.auth_error.hide()
-        self.auth.hide()
-        self.auth.set_no_show_all(True)
-
     def on_auth_submit(self, *_args):
-        respond = self.auth_respond
-        pending = self.pending_sudo
-        if respond is None and pending is None:
+        if self.closed or self.flow not in ("password", "wrong_password"):
             return
         password = self.auth_entry.get_text()
         self.auth_entry.set_text("")
         if not password:
-            self.auth_error.set_text("Enter your password or press Cancel.")
-            self.auth_error.show()
+            self.set_flow(self.flow, "Enter your password or press Cancel.")
             self.auth_entry.grab_focus()
             return
-        self.hide_inline_auth()
-        self.win.set_status("Saving…")
+        respond = self.auth_respond
         if respond is not None:
             self.auth_respond = None
+            self.auth_rejected = False
+            self.set_flow("applying", "Applying login screen changes…")
             respond(True, password)
         else:
             self._pending_password = password
-            self._launch_sudo(*pending)
+            self.start_apply(elevated=True)
         password = ""
 
-    def on_auth_cancel(self, *_args):
-        respond = self.auth_respond
-        pending = self.pending_sudo
+    def _cancel_running(self, discard=False):
         self.auth_cancelled = True
-        self.auth_respond = None
+        self.discard_after_cancel = discard
+        self.auth_entry.set_text("")
         self._pending_password = None
-        self.hide_inline_auth()
-        if self.proc is None:
-            # sudo was never launched: finish cleanly with zero sudo invocations.
-            self.pending_sudo = None
-            self.busy = False
-            self.finish(1, "", pending[1] if pending else "", cancelled=True)
-            return
-        # Terminate sudo before closing askpass so canceling a retry does not
-        # record an extra PAM conversation failure.
+        respond = self.auth_respond
+        self.auth_respond = None
         proc = self.proc
         if proc is not None and proc.poll() is None:
             try:
@@ -1401,10 +1611,20 @@ class LoginScreenSettings:
                 pass
         if respond is not None:
             respond(False)
+        self.set_flow("cancelling", "Cancelling…")
+
+    def on_auth_cancel(self, *_args):
+        if self.flow not in ("password", "wrong_password"):
+            return
+        self.auth_entry.set_text("")
+        if self.apply_running:
+            self._cancel_running()
+            return
+        self._pending_password = None
+        self.set_flow("pending", "Not saved. Your changes are still pending.")
 
     def on_destroy(self, *_args):
         self.closed = True
-        self.pending_sudo = None
         self._pending_password = None
         src = self._resize_idle
         self._resize_idle = None
@@ -1429,48 +1649,62 @@ class LoginScreenSettings:
         self.teardown_askpass()
 
     # ------------------------------------------------------------------ actions
+    def stage(self, key, value):
+        if not self.can_edit():
+            return
+        self.model.set(key, value)
+        self.staged(key)
+
     def on_preset(self, _b, name):
+        if not self.can_edit():
+            return
+        for key, value in PRESETS[name].items():
+            self.model.set(key, value)
+        self.render_controls()
+        self.staged("animation")
         if self.preview is not None:
             self.preview.flash("animation")
-        self.apply(["preset", name], f"Preset: {name}")
 
     def on_combo(self, combo, key):
-        if not self.loading and combo.get_active_id():
-            self.update_preview(key)
-            self.apply(["set", key, combo.get_active_id()], f"{key} = {combo.get_active_id()}")
+        if combo.get_active_id():
+            self.stage(key, combo.get_active_id())
 
     def on_spin(self, spin, key):
-        if not self.loading:
-            v = str(int(spin.get_value()))
-            self.update_preview(key)
-            self.apply(["set", key, v], f"{key} = {v}")
+        self.stage(key, str(int(spin.get_value())))
 
     def on_switch(self, _s, state, key):
-        if not self.loading:
-            v = "true" if state else "false"
-            self.update_preview(key)
-            self.apply(["set", key, v], f"{key} = {v}")
+        if self.can_edit():
+            value = "true" if state else "false"
+            self.model.set(key, value)
+            self.staged(key)
         return False
 
     def on_color_entry(self, entry, key):
-        self.update_preview(key)
-        self.apply(["set", key, entry.get_text()], f"{key} saved")
+        self.stage(key, entry.get_text())
 
     def on_color_button(self, button, key):
-        if self.loading:
+        if not self.can_edit():
             return
         c = button.get_rgba()
         value = "#%02x%02x%02x" % (round(c.red * 255), round(c.green * 255), round(c.blue * 255))
-        self.preview_valid[key] = value
-        self.update_preview(key)
-        self.apply(["set", key, value], f"{key} saved")
+        normalized = validate(key, value)
+        self.preview_valid[key] = normalized
+        self.loading = True
+        try:
+            self.colors[key][0].set_text(normalized)
+        finally:
+            self.loading = False
+        self.stage(key, normalized)
 
     def on_clock(self, entry):
-        self.update_preview("clock")
-        self.apply(["set", "clock", entry.get_text()], "Clock saved")
+        self.stage("clock", entry.get_text())
 
     def on_reset(self, _b=None):
-        self.apply(["reset"], "Back to the demiArch defaults")
+        if not self.can_edit():
+            return
+        self.model.reset(has_overrides=os.path.lexists(overrides_path(self.path)))
+        self.render_controls()
+        self.staged()
 
 
 def gui(path):
@@ -1487,7 +1721,7 @@ def gui(path):
     dg.init()
     app = LoginScreenSettings(dg, Gtk, Gdk, GLib, path)
     app.win.show_all()
-    app.auth.hide()
+    app.sync_actions()
     Gtk.main()
     return 0
 
