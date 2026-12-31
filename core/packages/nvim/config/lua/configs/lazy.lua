@@ -39,6 +39,6 @@ require("lazy").setup({
   -- Configure any other settings here. See the documentation for more details.
   -- colorscheme that will be used when installing plugins.
   install = { colorscheme = { "habamax" } },
-  -- automatically check for plugin updates
-  checker = { enabled = true },
+  -- No upstream update check: lazy-lock.json pins the plugins, and demiArch releases update them.
+  checker = { enabled = false },
 })
