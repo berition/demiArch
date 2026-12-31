@@ -44,6 +44,42 @@ hl.on("hyprland.start", function()
   -- Cursor theme chosen in Settings -> Cursor (#516). apply writes the saved theme and size to
   -- gsettings, or Adwaita 24 by default, so separate Adwaita defaults here could race with it.
   hl.exec_cmd(home .. "/.config/hypr/cursor.sh apply")
+  -- Optional cursor trails (#568): off by default, and stopped under Reduced Effects.
+  do
+    local cfg = os.getenv("XDG_CONFIG_HOME")
+    if cfg == nil or cfg:sub(1, 1) ~= "/" then cfg = home .. "/.config" end
+    local function enabled(name)
+      local f = io.open(cfg .. "/demiarch/" .. name, "r")
+      if f == nil then return false end
+      local text = f:read("*a")
+      f:close()
+      return type(text) == "string" and text:match('"enabled"%s*:%s*true') ~= nil
+    end
+    if enabled("cursor-trails.json") and not enabled("reduced-effects.json") then
+      local root = os.getenv("DEMIARCH_ROOT")
+      local candidates = {}
+      if root ~= nil and root:sub(1, 1) == "/" then
+        candidates[#candidates + 1] = root .. "/desktops/shared/hypr/cursor_trails_daemon.py"
+      end
+      candidates[#candidates + 1] = home .. "/.config/hypr/cursor_trails_daemon.py"
+      candidates[#candidates + 1] = "/usr/local/lib/demiarch/desktops/shared/hypr/cursor_trails_daemon.py"
+      local started = false
+      for _, path in ipairs(candidates) do
+        local f = io.open(path, "r")
+        if f ~= nil then
+          f:close()
+          local quote = string.char(39)
+          local escaped = quote .. (path:gsub(quote, function() return quote .. string.char(92) .. quote .. quote end)) .. quote
+          hl.exec_cmd("python3 -B " .. escaped)
+          started = true
+          break
+        end
+      end
+      if not started then
+        hl.exec_cmd("demiarch cursor-trails daemon")
+      end
+    end
+  end
   hl.exec_cmd("hyprpolkitagent")
   -- swaync with the saved notification position (#287, notifications.sh).
   hl.exec_cmd(home .. "/.config/hypr/notifications.sh start")

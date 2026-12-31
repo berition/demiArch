@@ -540,8 +540,26 @@ game draws itself.
 ## Cursor trails
 
 Cursor trails are an optional effect that follows the pointer. They are off by default
-and do not change your pointer itself. This version lets you look at presets and save
-your choices. It does not draw trails on the screen yet.
+and do not change your pointer itself. All trails can appear on every monitor
+and let clicks pass through to the windows below. The default is a ribbon. To turn
+it on, run:
+
+```bash
+demiarch cursor-trails on
+demiarch cursor-trails status
+demiarch cursor-trails off
+```
+
+To choose another trail, run one of these commands:
+
+```bash
+demiarch cursor-trails set particles
+demiarch cursor-trails set ribbon
+demiarch cursor-trails set tether
+```
+
+Once enabled, trails also start when you log in. Changes to the preset, settings and
+desktop colors apply immediately.
 
 ### Look at the built-in trails
 
@@ -555,8 +573,8 @@ demiarch cursor-trails preview ribbon
 ```
 
 - `particles` leaves small fading dots or shapes behind the pointer.
-- `ribbon` leaves a thin line that fades.
-- `tether` pulls a short chain of points behind the pointer.
+- `ribbon` leaves a smooth line that narrows and fades toward its end.
+- `tether` draws a springy line from the pointer to points that follow behind it.
 
 `preview` prints a short description of a sample movement. Add `--json` to any of these
 commands to get the same information in JSON format. These commands only read files.
@@ -577,9 +595,8 @@ demiarch cursor-trails config fade 700
 demiarch cursor-trails status
 ```
 
-Choosing a preset does not enable trails. Use `demiarch cursor-trails on` to save the
-enabled choice, or `demiarch cursor-trails off` to disable trails. The enabled choice is
-only saved in this version; no background process starts.
+Choosing a preset does not enable trails. Use `demiarch cursor-trails on` to start
+trails, or `demiarch cursor-trails off` to stop them.
 
 Add `--dry-run` to any command that changes settings or presets to see what it would do
 without saving anything:
@@ -589,7 +606,7 @@ demiarch cursor-trails set tether --dry-run
 ```
 
 The result also says whether the background process would need to start or stop
-(`daemon=start`, `daemon=stop` or `daemon=none`). This version never starts it.
+(`daemon=start`, `daemon=stop` or `daemon=none`). A dry run never starts or stops it.
 
 | Command | What it does |
 | --- | --- |
@@ -728,6 +745,41 @@ A sprite must be a relative path and stay inside the folder containing the prese
 Links to images outside that folder are rejected. The image can be up to 512 by 512
 pixels and 1 MiB.
 
+### Use your own image
+
+1. Copy a PNG image into your preset folder. A transparent image usually works best:
+
+   ```bash
+   mkdir -p ~/.local/share/demiarch/cursor-trails/images
+   cp ~/Pictures/my-image.png ~/.local/share/demiarch/cursor-trails/images/my-image.png
+   ```
+
+2. Create a particle trail that uses the image:
+
+   ```bash
+   demiarch cursor-trails import particles --name my-images
+   demiarch cursor-trails edit my-images particles.sprite images/my-image.png
+   demiarch cursor-trails set user:my-images
+   demiarch cursor-trails on
+   ```
+
+For a tether, use `tether.sprite` in the same way. The image keeps its own colors and
+transparency and is drawn at the trail's `size`, up to 32 logical pixels. It is
+loaded once and loaded again if the preset or the image changes.
+
+If the image is missing, damaged or too large, the trail shows dots instead. To find
+the problem, run:
+
+```bash
+demiarch cursor-trails log
+demiarch cursor-trails validate my-images
+```
+
+Put a corrected image in the same place, or remove the image setting with
+`demiarch cursor-trails edit my-images particles.sprite null`.
+
+### Ribbon and tether examples
+
 The following ribbon and tether options can replace the `mode` and `particles`
 fields in the example above:
 
@@ -748,5 +800,41 @@ fields in the example above:
 are off, the preset is `builtin:ribbon`, and the frame-rate limit is 30. If a selected
 preset is missing or invalid, status reports the problem and uses a built-in preset.
 The last recorded action comes from `~/.local/state/demiarch/cursor-trails.log`, or
-`$XDG_STATE_HOME/demiarch/cursor-trails.log`. Active trails and the current frame rate
-remain off and zero in this version.
+`$XDG_STATE_HOME/demiarch/cursor-trails.log`.
+
+### When cursor trails pause
+
+Every trail disappears when it finishes fading. They also pause automatically when the
+focused window is fullscreen or a game, when the pointer's monitor shows a fullscreen
+window, and when the pointer is over a game, including a windowed game. They resume
+when that condition ends.
+
+Turning on **Reduced Effects / Low-Power** stops the background process without
+changing your saved choice:
+
+```bash
+demiarch reduced-effects on
+demiarch reduced-effects off
+```
+
+Trails draw at up to 30 frames per second by default. You can set up to 60 with
+`demiarch cursor-trails config fps 60`. On battery, the limit is 20. There are at most
+120 particles, 128 ribbon points or 32 tether points. No trail lasts more than
+2 seconds after the pointer stops. If the background process uses
+too much processor time, it lowers its frame rate and, if needed, pauses. To try again
+after such a pause, run `demiarch cursor-trails on`.
+
+The `daemon` field in `status` says whether the background process is running.
+With `--json`, `daemon` also contains its process ID. The `reason` field is one of:
+
+| Reason | Meaning |
+| --- | --- |
+| `disabled` | Trails are off |
+| `idle` | Trails are on and the pointer is still |
+| `active` | A trail is visible |
+| `fullscreen`, `game` | Paused for a fullscreen window or a game |
+| `reduced-effects` | Reduced Effects / Low-Power is on |
+| `cpu-limit` | Paused because the trail used too much processor time |
+| `ipc-error` | Waiting for the desktop to respond |
+| `stopped` | Trails are enabled, but the background process is stopped; run `demiarch cursor-trails on` |
+| `no-session` | The choice is saved and applies when you log in to the desktop |
