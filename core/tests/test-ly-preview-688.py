@@ -112,11 +112,54 @@ class LyPreviewTest(unittest.TestCase):
     def test_solid_purple_background(self):
         p = lp.LyPreview(preset("solid-purple"))
         surf = p.surface()
-        # Real ly clears the screen via tb_clear() (terminal black) and fills the login box
-        # with bg quantized through the Linux VT 16-color palette (0x003A2380 -> 0x0000AA).
+        # Without demiArch's start_cmd, ly clears the screen to the terminal default, and
+        # the Linux console maps the dark bg 0x002a1d55 to black.
         self.assertEqual(pixel(surf, 2, 3 * p.cell_height + 2), 0x000000)
         bx, by, bw, bh = p.regions()["box"]
-        self.assertEqual(pixel(surf, bx + bw // 2, by + bh - 2), 0x0000AA)
+        self.assertEqual(pixel(surf, bx + bw // 2, by + bh - 2), 0x000000)
+
+    def test_default_preview_is_calm_purple(self):
+        default = os.path.join(CORE, "packages", "ly", "config.ini")
+        with tempfile.TemporaryDirectory() as tmp:
+            out = os.path.join(tmp, "preview.png")
+            cfg_path = os.path.join(tmp, "config.ini")
+            shutil.copy(default, cfg_path)
+            env = dict(os.environ)
+            cmd = ["bash", os.path.join(HYPR, "ly-settings.sh"), "preview", "--png", out,
+                   "--config", cfg_path, "--cells", "120x34", "--size", "960x544"]
+            res = subprocess.run(cmd, capture_output=True, text=True, env=env, timeout=30)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            surf = cairo.ImageSurface.create_from_png(out)
+            self.assertEqual(pixel(surf, 2, 50), 0x2A1D55)
+            self.assertEqual(pixel(surf, 940, 500), 0x2A1D55)
+
+            with open(cfg_path, encoding="utf-8") as fh:
+                text = fh.read()
+            settings = ls.parse_values(text.splitlines(keepends=True))
+            self.assertEqual(settings["animation"], "none")
+            p = lp.LyPreview(settings)
+            surf = p.surface()
+            bx, by, bw, bh = p.regions()["box"]
+            self.assertEqual(pixel(surf, bx + bw // 2, by + bh - 2), 0x2A1D55)
+
+            with open(cfg_path, "w", encoding="utf-8") as fh:
+                fh.write(text.replace("bg = 0x002a1d55", "bg = 0x00102030"))
+            res = subprocess.run(cmd, capture_output=True, text=True, env=env, timeout=30)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            surf = cairo.ImageSurface.create_from_png(out)
+            self.assertEqual(pixel(surf, 2, 50), 0x102030)
+
+            with open(cfg_path, "w", encoding="utf-8") as fh:
+                fh.write(text.replace("start_cmd = /etc/ly/demiarch-startup.sh",
+                                      "start_cmd = /etc/ly/startup.sh"))
+            res = subprocess.run(cmd, capture_output=True, text=True, env=env, timeout=30)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            surf = cairo.ImageSurface.create_from_png(out)
+            self.assertEqual(pixel(surf, 2, 50), 0x000000)
+
+            animated = dict(settings)
+            animated["animation"] = "colormix"
+            self.assertIsNone(lp.LyPreview(animated, cols=60, rows=20).palette_override)
 
     def test_linux_vt_palette_mapping(self):
         self.assertEqual(lp.rgb_of(0x00141218, foreground=False), (0x00, 0x00, 0x00))
