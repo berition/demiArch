@@ -1075,6 +1075,115 @@ class LauncherFloatingBackdropTests(unittest.TestCase):
         self.assertIn("placer.add_reveal_callback(self._backdrop.reveal)", src)
 
 
+@unittest.skipUnless(dg is not None, "demiarch_gtk unavailable")
+class NotificationCenterCloseTests(unittest.TestCase):
+    """Opening an anchored panel closes the swaync notification center only if it is showing (#694)."""
+
+    def setUp(self):
+        import contextlib
+        self.stack = contextlib.ExitStack()
+        self.addCleanup(self.stack.close)
+        tmp = self.stack.enter_context(tempfile.TemporaryDirectory(prefix="demiarch-notif-"))
+        self.stack.enter_context(mock.patch.dict(os.environ, {
+            "XDG_RUNTIME_DIR": tmp, "HYPRLAND_INSTANCE_SIGNATURE": "test-ipc"}))
+        self.client = "/mock/bin/swaync-client"
+        self.which = self.stack.enter_context(
+            mock.patch.object(dg.shutil, "which", return_value=self.client))
+        self.layers = {"DP-1": {"levels": {"2": [
+            {"namespace": "demiarch-bar"},
+            {"namespace": "swaync-notification-window"},
+        ]}}}
+        self.ipc_threads = []
+
+        def ipc(command, timeout=1.0):
+            import json
+            import threading
+            self.ipc_threads.append(threading.current_thread())
+            if command == "j/layers":
+                return json.dumps(self.layers)
+            return None
+
+        self.ipc = self.stack.enter_context(
+            mock.patch.object(dg, "_hyprland_socket_request", side_effect=ipc))
+        self.run = self.stack.enter_context(mock.patch.object(dg.subprocess, "run"))
+
+    def show_notifications(self):
+        self.layers["DP-1"]["levels"]["2"].append({"namespace": "swaync-control-center"})
+
+    def finish(self, thread):
+        self.assertIsNotNone(thread)
+        thread.join(timeout=3)
+        self.assertFalse(thread.is_alive())
+
+    def test_showing_notification_center_is_closed_in_background(self):
+        import threading
+        self.show_notifications()
+        self.finish(dg.close_notification_center())
+        self.ipc.assert_called_once_with("j/layers", timeout=0.5)
+        self.assertIsNot(self.ipc_threads[0], threading.main_thread())
+        self.run.assert_called_once()
+        self.assertEqual(self.run.call_args.args[0], [self.client, "-cp"])
+        self.assertLessEqual(self.run.call_args.kwargs["timeout"], 1.0)
+
+    def test_hidden_notification_center_makes_no_swaync_call(self):
+        self.finish(dg.close_notification_center())
+        self.ipc.assert_called_once_with("j/layers", timeout=0.5)
+        self.run.assert_not_called()
+        with mock.patch.object(dg, "hyprctl_json", return_value=None):
+            self.finish(dg.close_notification_center())
+        self.run.assert_not_called()
+
+    def test_missing_swaync_client_does_nothing(self):
+        self.show_notifications()
+        self.which.return_value = None
+        self.finish(dg.close_notification_center())
+        self.ipc.assert_not_called()
+        self.run.assert_not_called()
+        # The client can also disappear between the lookup and the call.
+        self.which.return_value = self.client
+        self.run.side_effect = FileNotFoundError("swaync-client")
+        self.finish(dg.close_notification_center())
+
+    def test_swaync_timeout_is_ignored(self):
+        self.show_notifications()
+        errors = []
+        self.run.side_effect = subprocess.TimeoutExpired(["swaync-client", "-cp"], 1.0)
+        with mock.patch.object(dg.threading, "excepthook", side_effect=lambda args: errors.append(args)):
+            self.finish(dg.close_notification_center())
+        self.assertEqual(errors, [])
+        self.run.assert_called_once()
+
+    def test_anchored_panel_placer_closes_notification_center(self):
+        self.show_notifications()
+        window = mock.MagicMock()
+        window._cancelled = False
+        with mock.patch.object(dg.FloatingPopupPlacer, "_register_compositor_placement"), \
+                mock.patch.object(dg.FloatingPopupPlacer, "_capture_launch_cursor"), \
+                mock.patch.object(dg, "GLib"), \
+                mock.patch.object(dg, "prefetch_popup_animation", create=True):
+            with mock.patch.object(dg, "close_notification_center",
+                                   wraps=dg.close_notification_center) as close:
+                dg.FloatingPopupPlacer(window, "northeast", "org.demiarch.panel.northeast")
+                close.assert_called_once_with()
+            # Wait for the background worker before restoring the mocks.
+            import threading
+            for th in threading.enumerate():
+                if th.name == "close-notification-center":
+                    th.join(timeout=3)
+            self.run.assert_called_once()
+            self.run.reset_mock()
+            window._cancelled = True
+            with mock.patch.object(dg, "close_notification_center") as close:
+                dg.FloatingPopupPlacer(window, "northeast", "org.demiarch.panel.northeast")
+                close.assert_not_called()
+
+    def test_tray_menu_closes_notification_center(self):
+        src = (HYPR_DIR / "demiarch-bar.py").read_text(encoding="utf-8")
+        start = src.index("def close_other_panel_for_tray_menu")
+        end = src.index("def _watch_panel_record", start)
+        self.assertIn("dg.close_notification_center()", src[start:end])
+
+
 class HyprlandSocketAndTimingTests(unittest.TestCase):
     """Direct .socket.sock IPC avoids hyprctl subprocesses and DEMIARCH_PANEL_TIMING logs stages."""
 
