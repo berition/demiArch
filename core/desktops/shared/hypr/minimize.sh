@@ -565,27 +565,12 @@ window_monitor_bounds() {
 }
 
 # window_decorations ADDRESS: JSON {border?, bar_height, bar_precedence} for that window.
-# The patched hyprbars plugin reports the decorations the window really has, including bars
-# hidden by client-side decorations. Without that answer, apply the saved setting and the
-# window rules of mode-common.lua and rules.lua.
+# Apply the saved title-bar setting and the window rules of mode-common.lua and rules.lua.
 window_decorations() {
-  local address=$1 height actual enabled precedence setting mode
+  local address=$1 height enabled precedence setting mode
   local cfg="${XDG_CONFIG_HOME:-$HOME/.config}" state="${XDG_STATE_HOME:-$HOME/.local/state}"
   height=$(hypr_option plugin:hyprbars:bar_height)
-  if [[ $height =~ ^[0-9]+$ ]]; then
-    actual=$(hyprctl hyprbars-decorations "$address" 2>/dev/null | jq -c '
-      if type == "object" and (.border | type) == "number" and (.bar_height | type) == "number"
-         and (.bar_precedence | type) == "boolean"
-         and .border >= 0 and .bar_height >= 0
-         and .border == (.border | floor) and .bar_height == (.bar_height | floor)
-      then {border, bar_height, bar_precedence} else empty end' 2>/dev/null)
-    if [[ -n $actual ]]; then
-      printf '%s' "$actual"
-      return 0
-    fi
-  else
-    height=0
-  fi
+  [[ $height =~ ^[0-9]+$ ]] || height=0
 
   precedence=1
   if (( height > 0 )); then

@@ -38,13 +38,6 @@ patch_applies_cleanly() {
 }
 check "hyprbars-hide-on-csd.patch applies cleanly to pinned hyprbars fixture" patch_applies_cleanly
 
-decorations_patch_applies_cleanly() {
-  git -C "$patched_src" apply "$hypr/patches/hyprbars-report-decorations.patch" \
-    && grep -q 'HyprlandAPI::registerHyprCtlCommand' "$patched_src/hyprbars/main.cpp" \
-    && grep -q 'name = "hyprbars-decorations"' "$patched_src/hyprbars/main.cpp"
-}
-check "hyprbars-report-decorations.patch applies cleanly after hyprbars-hide-on-csd.patch" decorations_patch_applies_cleanly
-
 patch_includes_kde_server_deco() {
   grep -q '#include <hyprland/src/protocols/ServerDecorationKDE.hpp>' "$patched_src/hyprbars/barDeco.cpp" \
     && grep -q 'PROTO::serverDecorationKDE' "$patched_src/hyprbars/barDeco.cpp" \

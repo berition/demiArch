@@ -1205,14 +1205,6 @@ class TestDecoratedRectMath(unittest.TestCase):
 class TestDecoratedCapture(TestBorderCapture):
     def setUp(self):
         super().setUp()
-        path = os.path.join(self.bin_dir, "hyprctl")
-        with open(path, encoding="utf-8") as fh:
-            body = fh.read()
-        body = body.replace("  clients)", """  hyprbars-decorations)
-    if [[ -f $MOCK/decorations.json ]]; then cat "$MOCK/decorations.json"; else
-      echo "unknown request"; exit 1; fi ;;
-  clients)""", 1)
-        self._write(path, body)
         self.env["HOME"] = self.tmp.name
         self.configure()
 
@@ -1240,24 +1232,29 @@ class TestDecoratedCapture(TestBorderCapture):
     def reset_log(self):
         open(os.path.join(self.mock, "lamp.log"), "w").close()
 
-    def test_plugin_reports_full_decorated_window(self):
-        self.write_json("decorations.json", {"border": 5, "bar_height": 28, "bar_precedence": True})
+    def test_title_bar_from_saved_settings(self):
+        self.configure(border=5)
         cap = self.expect("115,47,910,638", "5,5,5,5")
         self.assertIn("--title-bar-height 28", cap)
 
-    def test_plugin_reports_client_side_decorations_and_no_border(self):
-        self.write_json("decorations.json", {"border": 3, "bar_height": 0, "bar_precedence": True})
-        cap = self.expect("117,77,906,606", "3,3,3,3")
-        self.assertNotIn("--title-bar-height", cap)
-        self.reset_log()
-        self.write_json("decorations.json", {"border": 0, "bar_height": 28, "bar_precedence": True})
+    def test_title_bar_with_no_border(self):
+        self.configure(border=0)
         self.expect("120,52,900,628")
 
-    def test_title_bar_without_plugin_report(self):
+    def test_default_title_bar_and_border(self):
         self.expect("117,49,906,634", "3,3,3,3")
 
+    def test_no_hyprbars_plugin(self):
+        self.configure(bars=False)
+        cap = self.expect("117,77,906,606", "3,3,3,3")
+        self.assertNotIn("--title-bar-height", cap)
+
     def test_bar_outside_the_border(self):
-        self.write_json("decorations.json", {"border": 3, "bar_height": 28, "bar_precedence": False})
+        path = os.path.join(self.mock, "options.json")
+        with open(path, encoding="utf-8") as fh:
+            opts = json.load(fh)
+        opts["plugin:hyprbars:bar_precedence_over_border"] = {"bool": False}
+        self.options(opts)
         self.expect("117,49,906,634", "3,0,3,3")
 
     def test_fallback_respects_windows_without_bars(self):
@@ -1281,7 +1278,6 @@ class TestDecoratedCapture(TestBorderCapture):
         self.write_json("monitors.json", [{"id": 0, "x": -1920, "y": 0, "width": 2400, "height": 1350,
                                            "scale": 1.25, "transform": 0}])
         self.client(at=[-1918, 20], size=[900, 600])
-        self.write_json("decorations.json", {"border": 3, "bar_height": 28, "bar_precedence": True})
         _, mn, _ = self.cycle()
         lamp = self.log("lamp.log")
         cap = next(e for e in lamp if e.startswith("capture"))
@@ -1291,7 +1287,6 @@ class TestDecoratedCapture(TestBorderCapture):
 
     def test_fullscreen_window_uses_plain_rect(self):
         self.client(fullscreen=2)
-        self.write_json("decorations.json", {"border": 0, "bar_height": 0, "bar_precedence": True})
         # The restore of a fullscreen window is exercised separately; check the minimize capture.
         r = self.run_min("minimize", "0xa")
         self.assertEqual(r.returncode, 0, r.stderr)
