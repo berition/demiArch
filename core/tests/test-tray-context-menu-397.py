@@ -131,7 +131,23 @@ class TestTrayMenuSource(unittest.TestCase):
         css = bar.build_bar_css(bar.DEFAULT_PALETTE)
         self.assertIn(".demiarch-tray-menu {", css)
         block = css[css.index(".demiarch-tray-menu {"):]
-        self.assertIn("background-color: @container;", block[:200])
+        self.assertIn("background-color: alpha(@container, 0.88);", block[:200])
+
+    def test_tray_backdrop_leaves_bar_strips_clickable(self):
+        src = Path(BAR_PY).read_text(encoding="utf-8")
+        idx = src.index("class TrayMenuBackdrop")
+        block = src[idx:idx + 1800]
+        self.assertIn("GtkLayerShell.set_exclusive_zone(self, 0)", block)
+        self.assertNotIn("GtkLayerShell.set_exclusive_zone(self, -1)", block)
+        self.assertEqual(bar.compute_tray_backdrop_margins({"auto_hide": False, "bar_height": 44}), (0, 0))
+        self.assertEqual(
+            bar.compute_tray_backdrop_margins({"auto_hide": True, "bar_height": 44, "show_top": True, "show_bottom": True}),
+            (44, 44),
+        )
+        self.assertEqual(
+            bar.compute_tray_backdrop_margins({"auto_hide": True, "bar_height": 48, "show_top": True, "show_bottom": False}),
+            (48, 0),
+        )
 
 
 GTK_PROBE = r'''
@@ -291,7 +307,7 @@ def checks():
         check("\u2713" in text, "checked checkmark item shows its mark")
         bg = menu.get_child().get_style_context().get_background_color(Gtk.StateFlags.NORMAL)
         want = tuple(int(bar.DEFAULT_PALETTE["container"][i:i + 2], 16) / 255.0 for i in (1, 3, 5))
-        check(all(abs(a - b) < 0.01 for a, b in zip((bg.red, bg.green, bg.blue), want)) and bg.alpha > 0.99,
+        check(all(abs(a - b) < 0.01 for a, b in zip((bg.red, bg.green, bg.blue), want)) and abs(bg.alpha - 0.88) < 0.01,
               "menu frame uses the theme container color (%.3f %.3f %.3f)" % (bg.red, bg.green, bg.blue))
         screen_h = menu.get_screen().get_height()
         _x, y = menu.get_position()
@@ -344,6 +360,49 @@ def checks():
         check(("item", "ContextMenu") in log, "empty layout falls back to ContextMenu")
         check(len(menu_windows()) == 0, "empty layout shows no menu window")
         state["layout"] = FULL
+
+        # 5b. With a tray menu open, clicking the bar's Power or Settings Hub button
+        # closes the tray menu and launches the target panel instead of eating the click.
+        spawned = []
+        orig_spawn = bar._spawn_detached
+        bar._spawn_detached = lambda cmd: spawned.append(list(cmd))
+        try:
+            def find_bar_btn(css_class):
+                def walk(w):
+                    if isinstance(w, Gtk.Button) and w.get_style_context().has_class(css_class):
+                        return w
+                    if isinstance(w, Gtk.Container):
+                        for ch in w.get_children():
+                            hit = walk(ch)
+                            if hit is not None:
+                                return hit
+                    return None
+                for top in Gtk.Window.list_toplevels():
+                    hit = walk(top)
+                    if hit is not None:
+                        return hit
+                return None
+
+            for btn_name, css_cls, expected_script in (
+                ("power", "demiarch-power-btn", "power.sh"),
+                ("settings", "demiarch-settings-btn", "settings.sh"),
+            ):
+                right_click(tray_items()[0])
+                pump(1200)
+                check(len(menu_windows()) == 1, f"tray menu opens before bar {btn_name} click")
+                btn = find_bar_btn(css_cls)
+                check(btn is not None, f"bar has {btn_name} button")
+                spawned.clear()
+                if btn is not None:
+                    btn.clicked()
+                    pump(150)
+                check(len(menu_windows()) == 0, f"bar {btn_name} click closes open tray menu")
+                check(
+                    any(any(expected_script in str(a) for a in cmd) for cmd in spawned),
+                    f"bar {btn_name} click launches {expected_script} (got {spawned!r})",
+                )
+        finally:
+            bar._spawn_detached = orig_spawn
 
         # 6. An item without a dbusmenu (Menu "/") gets ContextMenu directly.
         state["menu"] = "/"

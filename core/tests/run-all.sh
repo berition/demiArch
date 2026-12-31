@@ -61,6 +61,7 @@ standalone=(
   test-bar-panel-atomic-claim
   test-popup-open-animation
   test-popup-backdrop-dim
+  test-unified-panels
   test-close-issues-on-staging
   test-auto-hdr-602
   test-demiarch-bar-startup
@@ -115,6 +116,7 @@ standalone=(
   test-xcursor-theme-517
   test-cursor-packs-519
   test-cursor-trails-568
+  test-cursor-trails-settings-568
   test-test-runners
   test-update-confirm-207
   test-auto-update-no-home-619
@@ -143,6 +145,7 @@ standalone=(
   test-local-assistant-mcp-610
   test-local-assistant-write-610
   test-local-assistant-entries-610
+  test-assistant-panel-610
   test-local-assistant-helper-610
   test-updater-status-wording
   test-displays-width-609

@@ -540,8 +540,8 @@ game draws itself.
 ## Cursor trails
 
 Cursor trails are an optional effect that follows the pointer. They are off by default
-and do not change your pointer itself. This version lets you look at presets and check
-your own. It does not draw trails on the screen or turn them on.
+and do not change your pointer itself. This version lets you look at presets and save
+your choices. It does not draw trails on the screen yet.
 
 ### Look at the built-in trails
 
@@ -565,7 +565,88 @@ The ID of a preset is its file name without `.json`. If a built-in preset and on
 yours have the same ID, use `builtin:particles` or `user:particles`. Plain
 `particles` works only when there is one preset with that ID.
 
+### Save your cursor trail choices
+
+Choose a preset and adjust it:
+
+```bash
+demiarch cursor-trails set particles
+demiarch cursor-trails config size 5
+demiarch cursor-trails config amount 10
+demiarch cursor-trails config fade 700
+demiarch cursor-trails status
+```
+
+Choosing a preset does not enable trails. Use `demiarch cursor-trails on` to save the
+enabled choice, or `demiarch cursor-trails off` to disable trails. The enabled choice is
+only saved in this version; no background process starts.
+
+Add `--dry-run` to any command that changes settings or presets to see what it would do
+without saving anything:
+
+```bash
+demiarch cursor-trails set tether --dry-run
+```
+
+The result also says whether the background process would need to start or stop
+(`daemon=start`, `daemon=stop` or `daemon=none`). This version never starts it.
+
+| Command | What it does |
+| --- | --- |
+| `config size VALUE` | Sets the size of particles and tether points, from 1 to 32 |
+| `config amount VALUE` | Sets particle density (1-100), or ribbon or tether length (10-500) |
+| `config fade VALUE` | Sets how long the trail lasts, from 100 to 2000 milliseconds |
+| `config fps VALUE` | Sets the frame-rate limit, from 1 to 60; the default is 30 |
+| `reset` | Restores default settings and turns trails off; keeps your own presets |
+| `log` | Shows the last 20 saved actions, oldest first |
+
+These adjustments apply on top of the selected preset without changing the preset
+itself. Use `config size default` to remove an adjustment. Choosing another preset keeps
+adjustments that fit it and removes any that do not. `show` and `preview` describe the
+preset itself, without these adjustments.
+
+Settings are saved in `$XDG_CONFIG_HOME/demiarch/cursor-trails.json` when
+`XDG_CONFIG_HOME` is an absolute path, and otherwise in
+`~/.config/demiarch/cursor-trails.json`. For example:
+
+```json
+{
+  "version": 1,
+  "enabled": false,
+  "preset": "builtin:particles",
+  "fps": 30,
+  "overrides": {"size": 5, "amount": 10, "fade": 700}
+}
+```
+
+Each successful change is recorded in the last-action log,
+`~/.local/state/demiarch/cursor-trails.log`. If `XDG_STATE_HOME` is an absolute path,
+the log is `$XDG_STATE_HOME/demiarch/cursor-trails.log`. Only the last 20 actions are
+kept. The log does not record pointer positions. Dry runs and rejected commands do not
+write to it. All commands accept `--json`.
+
 ### Make your own trail preset
+
+The easiest way is to copy a built-in preset and change the copy:
+
+```bash
+demiarch cursor-trails import tether --name my-trail
+demiarch cursor-trails edit my-trail name "My Chain"
+demiarch cursor-trails edit my-trail tether.points 8
+demiarch cursor-trails set user:my-trail
+```
+
+`import` copies a preset or a JSON file, including its PNG sprite if it has one.
+`--name` sets the new preset's ID. Importing never replaces an existing preset.
+Built-in presets cannot be edited or removed. To remove one of your presets, run
+`demiarch cursor-trails remove user:my-trail`. If it was selected, the default
+`builtin:ribbon` is selected instead. Images in your preset folder are kept because
+another preset may use them.
+
+To remove a sprite from one of your presets, use
+`demiarch cursor-trails edit my-trail tether.sprite null`.
+
+You can also create a preset file by hand:
 
 1. Create a folder and save a copy of a built-in preset to start from:
 
@@ -603,7 +684,8 @@ yours have the same ID, use `builtin:particles` or `user:particles`. Plain
 
    The second command works after you move the file into your preset folder.
 
-4. Move the file into `~/.local/share/demiarch/cursor-trails/` and run
+4. Import the file with `demiarch cursor-trails import ~/my-trail.json`, or move it into
+   `~/.local/share/demiarch/cursor-trails/`, then run
    `demiarch cursor-trails list`.
 
 If you set `XDG_DATA_HOME` to an absolute path, your presets are in

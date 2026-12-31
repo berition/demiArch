@@ -311,9 +311,9 @@ class TestScriptEntryPointsAndWiring(unittest.TestCase):
 
         with open(os.path.join(HYPR, "rules.lua"), encoding="utf-8") as fh:
             rules = fh.read()
-        self.assertIn("^demiarch-menu$", rules)
+        self.assertIn('^demiarch-(tray-menu|menu|app-launcher|updater)$', rules)
+        self.assertIn('name = "bar-corner-panel"', rules)
         self.assertIn("^demiarch-menu-backdrop$", rules)
-        self.assertIn("^demiarch-app-launcher$", rules)
 
         with open(os.path.join(HYPR, "screensaver.sh"), encoding="utf-8") as fh:
             ss = fh.read()
@@ -947,7 +947,7 @@ class _E:
 
 
 class _L:
-    OVERLAY, TOP = "overlay", "top"
+    OVERLAY, TOP, BOTTOM = "overlay", "top", "bottom"
 
 
 class _K:
@@ -998,15 +998,26 @@ for anchor in anchors:
     win = dm.MenuWindow(items=items, title='Power', anchor=anchor, width=260)
     win.show_all()
     pump()
-    assert fake.of(win, 'set_layer') == [('overlay',)], (anchor, fake.of(win, 'set_layer'))
-    assert fake.of(win, 'set_exclusive_zone') == [(-1,)], (anchor, fake.of(win, 'set_exclusive_zone'))
+    if anchor == 'center':
+        assert fake.of(win, 'set_layer') == [('overlay',)], (anchor, fake.of(win, 'set_layer'))
+        assert fake.of(win, 'set_exclusive_zone') == [(-1,)], (anchor, fake.of(win, 'set_exclusive_zone'))
+    else:
+        assert fake.of(win, 'set_layer') == [], (anchor, fake.of(win, 'set_layer'))
+        assert isinstance(win._placer, dm.dg.FloatingPopupPlacer), anchor
+        assert win._panel_class == dm.dg.panel_window_class(win.anchor), (anchor, win._panel_class)
+        assert win._placer.window is win, anchor
     margins = fake.of(win, 'set_margin')
     assert all(v == 0 for _edge, v in margins), (anchor, margins)
     backdrop = win._backdrop
     assert backdrop is not None and backdrop.windows, anchor
     for bwin in backdrop.windows:
-        assert fake.of(bwin, 'set_layer') == [('top',)], (anchor, fake.of(bwin, 'set_layer'))
-        assert fake.of(bwin, 'set_exclusive_zone') == [(-1,)], (anchor, fake.of(bwin, 'set_exclusive_zone'))
+        if anchor == 'center':
+            assert fake.of(bwin, 'set_layer') == [('top',)], (anchor, fake.of(bwin, 'set_layer'))
+            assert fake.of(bwin, 'set_exclusive_zone') == [(-1,)], (anchor, fake.of(bwin, 'set_exclusive_zone'))
+        else:
+            assert fake.of(bwin, 'set_layer') == [('bottom',)], (anchor, fake.of(bwin, 'set_layer'))
+            assert fake.of(bwin, 'set_exclusive_zone') == [(0,)], (anchor, fake.of(bwin, 'set_exclusive_zone'))
+            assert fake.of(bwin, 'set_namespace') == [(dm.dg.FLOATING_BACKDROP_NAMESPACE,)], anchor
     win.destroy()
 print('MENU_LAYER_FLUSH_OK')
 """

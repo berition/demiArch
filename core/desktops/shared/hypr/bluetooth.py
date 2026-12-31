@@ -646,6 +646,7 @@ class BluetoothWindow:
         self.state = None
         self._suppress = False
         self.closed = False
+        self._forget_pending = None
         if host is not None:
             # host: an EmbeddedSettingsPage of the combined Settings window (#661).
             self.win = host
@@ -773,6 +774,14 @@ class BluetoothWindow:
             for child in list(self.body.get_children()):
                 self.body.remove(child)
             adapter = state["adapter"]
+            pending = self._forget_pending
+            if pending is not None and (not state["available"] or not adapter.get("powered")
+                                        or not any(d["address"] == pending["address"]
+                                                   for d in state["devices"])):
+                self._forget_pending = pending = None
+                self._hold(False)
+            if pending is not None:
+                self.body.pack_start(self._forget_confirm_card(pending), False, False, 0)
             self._suppress = True
             self.power_switch.set_active(bool(adapter.get("powered")))
             self._suppress = False
@@ -862,7 +871,7 @@ class BluetoothWindow:
 
         if dev["paired"]:
             forget = Gtk.Button(label="Forget")
-            forget.connect("clicked", lambda _b, d=dev: self.on_forget(d))
+            forget.connect("clicked", lambda _b, d=dev: self.ask_forget(d))
             card.pack_end(forget, False, False, 0)
         return card
 
@@ -982,6 +991,43 @@ class BluetoothWindow:
             )
 
         self._run_async(f"Disconnecting {dev['name']}…", work, done)
+
+    def ask_forget(self, dev):
+        """Show the in-panel "Forget <name>?" confirmation before removing a device."""
+        self._forget_pending = dict(dev)
+        self._hold(True)
+        if self.state is not None:
+            self.render(self.state)
+
+    def _cancel_forget(self, *_args):
+        self._forget_pending = None
+        self._hold(False)
+        if self.state is not None:
+            self.render(self.state)
+
+    def _confirm_forget(self, *_args):
+        dev = self._forget_pending
+        self._forget_pending = None
+        self._hold(False)
+        if dev is not None:
+            self.on_forget(dev)
+
+    def _forget_confirm_card(self, dev):
+        Gtk = self.Gtk
+        card = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        ctx = card.get_style_context()
+        ctx.add_class("card")
+        label = Gtk.Label(label=f"Forget {dev['name']}?", xalign=0)
+        label.set_line_wrap(True)
+        card.pack_start(label, True, True, 0)
+        cancel = Gtk.Button(label="Cancel")
+        cancel.connect("clicked", self._cancel_forget)
+        confirm = Gtk.Button(label="Confirm")
+        self.dg.style(confirm, "destructive-action")
+        confirm.connect("clicked", self._confirm_forget)
+        card.pack_end(confirm, False, False, 0)
+        card.pack_end(cancel, False, False, 0)
+        return card
 
     def on_forget(self, dev):
         def work():

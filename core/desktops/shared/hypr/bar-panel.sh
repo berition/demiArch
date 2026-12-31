@@ -7,7 +7,7 @@
 # Launchers without --anchor (Settings Hub, app launcher, Super+Alt+A) skip this and open a
 # normal floating window.
 #
-# The running panel writes "$XDG_RUNTIME_DIR/demiarch-bar-panel.$UID" as "APP PID".
+# The running panel writes "$XDG_RUNTIME_DIR/demiarch-bar-panel.$UID" as "APP PID TOKEN".
 
 _demiarch_runtime_dir() {
   if [[ -n ${XDG_RUNTIME_DIR:-} ]]; then
@@ -90,7 +90,7 @@ bar_panel_toggle() {
     flock -x 9
   fi
   if [[ -f $file ]]; then
-    read -r stored_app stored_pid < "$file" || true
+    read -r stored_app stored_pid _ < "$file" || true
     if [[ $stored_pid =~ ^[0-9]+$ ]] && kill -0 "$stored_pid" 2>/dev/null; then
       kill "$stored_pid" 2>/dev/null || true
       local _
@@ -122,8 +122,17 @@ bar_panel_toggle() {
     fi
     _bar_panel_debug_log "toggle app=$app pidfile=missing closed_just_now=0 action=open"
   fi
+  # Record the open generation (token) too, "APP PID TOKEN". Resident daemons use it
+  # to ignore a close that belongs to an earlier open.
+  local gen=0 genfile="$file.gen"
+  if [[ -f $genfile ]]; then
+    read -r gen < "$genfile" || gen=0
+  fi
+  [[ $gen =~ ^[0-9]+$ ]] || gen=0
+  gen=$((gen + 1))
+  printf '%s\n' "$gen" > "$genfile.tmp.$$" && mv -f "$genfile.tmp.$$" "$genfile"
   tmp="$file.tmp.$$"
-  printf '%s %s\n' "$app" "$$" > "$tmp"
+  printf '%s %s %s\n' "$app" "$$" "$gen" > "$tmp"
   mv -f "$tmp" "$file"
   export DEMIARCH_BAR_PANEL_CLAIMED=1
   exec 9>&-

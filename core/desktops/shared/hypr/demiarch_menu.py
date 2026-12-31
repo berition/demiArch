@@ -87,7 +87,7 @@ window.demiarch-menu-window {{
   background-image: none;
 }}
 .demiarch-menu-frame {{
-  background-color: {surface};
+  background-color: alpha({surface}, 0.88);
   color: {text};
   border-style: solid;
   border-color: alpha({primary}, 0.55);
@@ -373,6 +373,16 @@ def last_file():
 
 def lock_file():
     return os.path.join(state_dir(), "menu.lock")
+
+
+def _process_is_menu_daemon():
+    """True when this process is the resident menu daemon (argv contains 'daemon')."""
+    try:
+        with open("/proc/self/cmdline", "rb") as fh:
+            args = fh.read().split(b"\0")
+    except OSError:
+        return False
+    return b"daemon" in args[1:]
 
 
 def daemon_socket_path():
@@ -733,9 +743,15 @@ def release_menu_slot():
             pass
 
 
-def close_active_menu(menu_id=None):
+def close_active_menu(menu_id=None, token=None):
     # Try daemon socket first so closing an open menu never kills the resident daemon.
-    reply = _send_daemon_request({"cmd": "close", "menu_id": menu_id}, timeout_s=0.5)
+    request = {"cmd": "close", "menu_id": menu_id}
+    if token:
+        request["token"] = str(token)
+    reply = _send_daemon_request(request, timeout_s=0.5)
+    if isinstance(reply, dict) and reply.get("stale"):
+        # Keep the active record of the menu that opened after this close was sent.
+        return False
     if isinstance(reply, dict) and "closed" in reply:
         if reply["closed"]:
             return True
@@ -1019,6 +1035,7 @@ def _define_menu_window(dg, Gdk, GLib, Gtk, Pango):
             super().__init__(title=title)
             self.all_items = normalize_items(items)
             self.visible_items = list(self.all_items)
+            self.menu_id = menu_id
             self.menu_title = title
             self.menu_subtitle = subtitle
             self.anchor = normalize_anchor(anchor)
@@ -1462,13 +1479,74 @@ def _define_menu_window(dg, Gdk, GLib, Gtk, Pango):
                     return True
             return False
 
+        def _register_shared_panel(self):
+            # Resident daemons stay alive when a menu closes, so register a proxy pid in
+            # the shared bar-panel pidfile; opening any other panel then hides this menu.
+            if dg is None or not hasattr(dg, "register_resident_bar_panel"):
+                return
+            dismiss = None
+            if _process_is_menu_daemon():
+                dismiss = [sys.executable, os.path.realpath(__file__), "close"]
+            dg.register_resident_bar_panel(self.menu_id or "menu", dismiss)
+            self._shared_panel_token = dg.resident_bar_panel_token()
+
+        def _guard_placement(self):
+            guard = getattr(dg, "PANEL_PLACEMENT_GUARD_SEC", 0.35) if dg is not None else 0.35
+            self._placement_guard_until = time.monotonic() + guard
+            GLib.timeout_add(int(guard * 1000) + 20, self._close_if_unfocused)
+
+        def _cancel_leave_close(self):
+            src = getattr(self, "_leave_close_source", None)
+            if src is not None:
+                try:
+                    GLib.source_remove(src)
+                except Exception:
+                    pass
+                self._leave_close_source = None
+
+        def _on_pointer_enter(self, _widget, event):
+            if getattr(event, "detail", None) == Gdk.NotifyType.INFERIOR:
+                return False
+            self._pointer_inside = True
+            self._pointer_entered = True
+            self._cancel_leave_close()
+            return False
+
+        def _on_pointer_leave(self, _widget, event):
+            if getattr(event, "detail", None) == Gdk.NotifyType.INFERIOR:
+                return False
+            self._pointer_inside = False
+            if os.environ.get("DEMIARCH_MENU_NO_FOCUS_CLOSE") == "1":
+                return False
+            if not getattr(self, "_pointer_entered", False):
+                return False
+            if time.monotonic() < getattr(self, "_placement_guard_until", 0.0):
+                return False
+            self._cancel_leave_close()
+            delay = getattr(dg, "PANEL_LEAVE_CLOSE_MS", 350) if dg is not None else 350
+            self._leave_close_source = GLib.timeout_add(delay, self._close_if_pointer_left)
+            return False
+
+        def _close_if_pointer_left(self):
+            self._leave_close_source = None
+            if (getattr(self, "_pointer_inside", False)
+                    or time.monotonic() < getattr(self, "_placement_guard_until", 0.0)
+                    or not self.get_mapped()):
+                return False
+            self.cancel()
+            return False
+
         def _on_focus_out(self, *_):
             if os.environ.get("DEMIARCH_MENU_NO_FOCUS_CLOSE") == "1":
+                return False
+            if time.monotonic() < getattr(self, "_placement_guard_until", 0.0):
                 return False
             GLib.timeout_add(120, self._close_if_unfocused)
             return False
 
         def _close_if_unfocused(self):
+            if time.monotonic() < getattr(self, "_placement_guard_until", 0.0):
+                return False
             if not self.has_toplevel_focus():
                 self.cancel()
             return False
@@ -1505,13 +1583,32 @@ def _define_menu_window(dg, Gdk, GLib, Gtk, Pango):
                 self.anchor, self.menu_width, locked_h, BAR_HEIGHT, geom_tuple
             )
 
+            # Anchored bar menus (Power, Settings Hub, Updates, submenus) use the shared
+            # floating Hyprland-window panel path (#536) for unified placement, blur & fade.
+            if self.anchor != "center" and dg is not None and hasattr(dg, "FloatingPopupPlacer"):
+                wm_class = dg.panel_window_class(self.anchor)
+                self._panel_class = wm_class
+                dg.set_window_class(wm_class)
+                if hasattr(dg, "close_other_bar_panel"):
+                    dg.close_other_bar_panel(self.menu_id or "menu")
+                self._register_shared_panel()
+                self._placer = dg.FloatingPopupPlacer(
+                    self, self.anchor, wm_class,
+                    on_guard=self._guard_placement,
+                )
+                self.add_events(Gdk.EventMask.ENTER_NOTIFY_MASK | Gdk.EventMask.LEAVE_NOTIFY_MASK)
+                self.connect("enter-notify-event", self._on_pointer_enter)
+                self.connect("leave-notify-event", self._on_pointer_leave)
+                if not os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"):
+                    self.move(placement["fallback_x"], placement["fallback_y"])
+                self._placed = True
+                return
+
             LayerShell = dg._layer_shell() if dg is not None else None
             if LayerShell is not None and LayerShell.is_supported():
                 LayerShell.init_for_window(self)
                 LayerShell.set_namespace(self, MENU_NAMESPACE)
                 LayerShell.set_layer(self, LayerShell.Layer.OVERLAY)
-                # -1 ignores other surfaces' exclusive zones, so corner anchors sit
-                # flush in the screen corner (over the bar), matching CornerPanelWindow.
                 LayerShell.set_exclusive_zone(self, -1)
                 LayerShell.set_keyboard_mode(self, LayerShell.KeyboardMode.EXCLUSIVE)
                 edge_map = {
@@ -1536,10 +1633,24 @@ def _define_menu_window(dg, Gdk, GLib, Gtk, Pango):
 
         def show_all(self):
             self._place()
+            placer = getattr(self, "_placer", None)
+            hidden = bool(placer is not None and getattr(placer, "_hidden_for_placement", False))
             if self._backdrop is None:
-                self._backdrop = _MenuBackdrop(self.cancel, monitor=getattr(self, "_dim_monitor", None))
-            self._backdrop.show()
+                if placer is not None and dg is not None and hasattr(dg, "_PanelBackdrop"):
+                    self._backdrop = dg._PanelBackdrop(
+                        self.cancel, floating=True, placer=placer, owner=self,
+                    )
+                else:
+                    self._backdrop = _MenuBackdrop(self.cancel, monitor=getattr(self, "_dim_monitor", None))
+            if hidden:
+                self._backdrop.show(hidden=True)
+                placer.add_reveal_callback(self._backdrop.reveal)
+            else:
+                self._backdrop.show()
             super().show_all()
+            if hidden:
+                placer._last_trigger = "show"
+                placer.schedule(initial=True)
             if self.search_entry is not None:
                 self.search_entry.grab_focus()
             else:
@@ -1556,6 +1667,17 @@ def _define_menu_window(dg, Gdk, GLib, Gtk, Pango):
                 panel_sort = _import_panel_sort()
                 if panel_sort is not None:
                     panel_sort.record_use(self.sort_panel, self.selected_item.get("id"))
+            self._cancel_leave_close()
+            if getattr(self, "_panel_class", None) and dg is not None and hasattr(dg, "release_resident_bar_panel"):
+                token = getattr(self, "_shared_panel_token", None)
+                if token is not None:
+                    # A replaced menu may be destroyed after the next menu registered.
+                    dg.release_resident_bar_panel(token=token)
+                else:
+                    dg.release_resident_bar_panel()
+            placer = getattr(self, "_placer", None)
+            if placer is not None:
+                placer.stop()
             if self._backdrop is not None:
                 self._backdrop.destroy()
                 self._backdrop = None
@@ -1644,8 +1766,8 @@ def cmd_last(as_json=False):
     return 0
 
 
-def cmd_close(menu_id=None, as_json=False):
-    closed = close_active_menu(menu_id=menu_id)
+def cmd_close(menu_id=None, as_json=False, token=None):
+    closed = close_active_menu(menu_id=menu_id, token=token)
     if as_json:
         print(json.dumps({"closed": closed, "menu_id": menu_id}))
     else:
@@ -1663,6 +1785,7 @@ def cmd_daemon():
     GLib = cache["GLib"]
     Gtk = cache["Gtk"]
     MenuWindow = cache["MenuWindow"]
+    dg = cache["dg"]
 
     lock_fh = open(daemon_lock_file(), "w", encoding="utf-8")
     try:
@@ -1712,8 +1835,35 @@ def cmd_daemon():
         win = current["win"]
         if win is None:
             return False
-        current["reason"] = reason
-        win.cancel()
+        conn = current["conn"]
+        spec = current["spec"]
+        current["win"] = None
+        current["conn"] = None
+        current["spec"] = None
+        current["reason"] = None
+        _clear_active_if_ours()
+        # Synchronously reply, release the resident bar-panel proxy, and destroy the
+        # old window before a replacement menu opens. Gtk.Window.close() is async, so
+        # overwriting current["conn"] before destroy closed the old client with EOF
+        # (triggering its one-shot fallback and a duplicate window) and left the old
+        # proxy in the pidfile for close_other_bar_panel() to SIGTERM (~750ms deadlock).
+        win.selected_item = None
+        win.cancelled = True
+        win._finished = True
+        if (
+            getattr(win, "_panel_class", None)
+            and dg is not None
+            and hasattr(dg, "release_resident_bar_panel")
+        ):
+            token = getattr(win, "_shared_panel_token", None)
+            if token is not None:
+                dg.release_resident_bar_panel(token=token)
+            else:
+                dg.release_resident_bar_panel()
+        if spec is not None:
+            record_last(spec["menu_id"], spec["title"], spec["anchor"], reason)
+        _reply_and_close(conn, {"outcome": reason})
+        win.destroy()
         return True
 
     def _on_window_finish(win):
@@ -1775,6 +1925,11 @@ def cmd_daemon():
             return
 
         if cmd == "close":
+            if dg is not None and hasattr(dg, "panel_close_token_is_stale") \
+                    and dg.panel_close_token_is_stale(req.get("token")):
+                # A close meant for an earlier open generation; the menu opened since stays.
+                _reply_and_close(conn, {"closed": False, "stale": True})
+                return
             target_id = req.get("menu_id")
             if current["win"] is not None:
                 if target_id is None or (
@@ -1789,6 +1944,8 @@ def cmd_daemon():
         if cmd == "run":
             spec = req.get("spec") or {}
             items = spec.get("items") or []
+            if dg is not None and hasattr(dg, "panel_timing_log"):
+                dg.panel_timing_log(spec.get("menu_id") or "menu", "daemon_receive", anchor=spec.get("anchor"))
             if not items:
                 _reply_and_close(conn, {"outcome": "error", "error": "no menu items provided"})
                 return
@@ -2085,6 +2242,8 @@ def build_parser():
 
     p_close = sub.add_parser("close", help="Close any open native menu.")
     p_close.add_argument("--menu-id", default=None)
+    p_close.add_argument("--token", default=None,
+                         help="Only close the menu opened with this panel generation token.")
     p_close.add_argument("--json", action="store_true")
 
     return parser
@@ -2103,7 +2262,8 @@ def main(argv=None):
         if args.command == "last":
             return cmd_last(as_json=args.json)
         if args.command == "close":
-            return cmd_close(menu_id=args.menu_id, as_json=args.json)
+            token = args.token or os.environ.get("DEMIARCH_PANEL_TOKEN")
+            return cmd_close(menu_id=args.menu_id, as_json=args.json, token=token)
         if args.command == "daemon":
             return cmd_daemon()
         return cmd_run(args)
