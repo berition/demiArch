@@ -1026,10 +1026,12 @@ def run_gui(host=None, loop=True):
             row = Gtk.Box(spacing=10)
             texts = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
             name = Gtk.Label(label=label, xalign=0)
+            name.set_line_wrap(True)
             dg.style(name, "name")
             texts.pack_start(name, False, False, 0)
             if hint:
                 sub = Gtk.Label(label=hint, xalign=0)
+                sub.set_line_wrap(True)
                 dg.style(sub, "demiarch-empty")
                 texts.pack_start(sub, False, False, 0)
             row.pack_start(texts, True, True, 0)

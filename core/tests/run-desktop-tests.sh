@@ -273,7 +273,7 @@ menu_closes_on_outside_click() {
   done
   grep -q '^MENU_BACKDROP_NAMESPACE = "demiarch-menu-backdrop"' "$hypr/demiarch_menu.py" || return 1
   grep -q 'win.connect("button-press-event", self._clicked)' "$hypr/demiarch_menu.py" || return 1
-  grep -q 'self._backdrop = _MenuBackdrop(self.cancel)' "$hypr/demiarch_menu.py" || return 1
+  grep -q 'self._backdrop = _MenuBackdrop(self.cancel, monitor=getattr(self, "_dim_monitor", None))' "$hypr/demiarch_menu.py" || return 1
   grep -q 'namespace = "^demiarch-menu-backdrop$"' "$hypr/rules.lua" || return 1
 }
 
@@ -640,7 +640,7 @@ os_release_codename_fallbacks() {
   grep -qx 'PRETTY_NAME="demiArch 0.1.22 (Munitus)"' "$d/etc/os-release" || return 1
   [[ $(grep -c '^VERSION_ID=' "$d/etc/os-release") == 1 ]] && grep -qx 'VERSION_ID="0.1.22"' "$d/etc/os-release" || return 1
   [[ $(grep -c '^VERSION_CODENAME=' "$d/etc/os-release") == 1 ]] && grep -qx 'VERSION_CODENAME="munitus"' "$d/etc/os-release" || return 1
-  grep -qx 'HOME_URL="https://archlinux.org/"' "$d/etc/os-release" && grep -qx 'ID=arch' "$d/etc/os-release" || return 1
+  grep -qx 'HOME_URL="https://github.com/berition/demiArch"' "$d/etc/os-release" && grep -qx 'ID=arch' "$d/etc/os-release" || return 1
   # Running again changes nothing.
   cp "$d/etc/os-release" "$d/first"
   ( DEMIARCH_ROOT=$root DEMIARCH_DESTDIR=$d desktop_os_release >/dev/null ) || return 1
