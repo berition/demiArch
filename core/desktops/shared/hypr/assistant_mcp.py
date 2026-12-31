@@ -18,6 +18,25 @@ from pathlib import Path
 READ_TOOLS = ("list_categories", "list_settings", "search_settings", "get_setting")
 WRITE_TOOL = "set_setting"
 UNAVAILABLE = "Settings tools are unavailable."
+MISSING_PACKAGE = (
+    "I can't change settings yet because a helper isn't installed. "
+    "Open Apps → Local AI assistant and press Install."
+)
+SERVER_CRASH = "I can't change settings right now because the settings helper stopped."
+MISSING_TEXT = "python-mcp package is not installed"
+
+
+def helper_missing():
+    """True when the python-mcp package the settings server imports is absent."""
+    import importlib
+    import importlib.util
+    importlib.invalidate_caches()
+    try:
+        return importlib.util.find_spec("mcp") is None
+    except (ImportError, ValueError):
+        return True
+
+
 MAX_RESULT = 4000
 INIT_TIMEOUT = 5.0
 CALL_TIMEOUT = 15.0
@@ -117,6 +136,8 @@ class Client:
         self.next_id = 1
         self.listed = None
         self.failed = None
+        self.reason = None
+        self.used_unavailable = False
         self.closed = False
         self._deadline = None
         self._buffer = b""
@@ -220,7 +241,11 @@ class Client:
             if self.proc is not None and self.proc.poll() is None and self.listed is not None:
                 return
             if self.failed:
-                raise Unavailable(self.failed)
+                if self.reason == "missing" and not helper_missing():
+                    self.failed = None
+                    self.reason = None
+                else:
+                    raise Unavailable(self.failed)
             self._stop_process()
             env = os.environ.copy()
             env["PYTHONDONTWRITEBYTECODE"] = "1"
@@ -236,6 +261,7 @@ class Client:
                 )
             except OSError as exc:
                 self.failed = UNAVAILABLE
+                self.reason = "missing" if helper_missing() else "crash"
                 raise Unavailable(UNAVAILABLE) from exc
             try:
                 if self.closed:
@@ -252,14 +278,44 @@ class Client:
                     raise Unavailable(UNAVAILABLE)
                 self.listed = [tool for tool in tools if isinstance(tool, dict) and tool.get("name")]
             except Exception as exc:
-                self._stop_process()
                 timed_out = isinstance(exc, Unavailable) and str(exc) == TIMEOUT
                 self.failed = TIMEOUT if timed_out else UNAVAILABLE
+                self.reason = "timeout" if timed_out else self._classify_failure(self.proc)
+                self._stop_process()
                 if timed_out:
                     raise Unavailable(TIMEOUT) from exc
                 if isinstance(exc, Unavailable):
                     raise
                 raise Unavailable(UNAVAILABLE) from exc
+
+    def _classify_failure(self, proc):
+        text = ""
+        try:
+            if proc is not None and proc.stderr is not None and not self.closed:
+                try:
+                    proc.wait(timeout=0.2)
+                except subprocess.TimeoutExpired:
+                    pass
+                # Non-blocking: a child process may still hold the pipe open.
+                fd = proc.stderr.fileno()
+                os.set_blocking(fd, False)
+                try:
+                    data = os.read(fd, 65536)
+                except BlockingIOError:
+                    data = b""
+                finally:
+                    os.set_blocking(fd, True)
+                text = data.decode("utf-8", errors="replace")
+        except (OSError, ValueError):
+            text = ""
+        if MISSING_TEXT in text or helper_missing():
+            return "missing"
+        return "crash"
+
+    def unavailable_message(self):
+        if self.reason == "missing" or (self.reason is None and helper_missing()):
+            return MISSING_PACKAGE
+        return SERVER_CRASH
 
     def schemas(self):
         """Ollama schemas for the read-only settings tools, or an empty list."""
@@ -288,6 +344,9 @@ class Client:
             except Unavailable as exc:
                 if str(exc) != TIMEOUT:
                     self.failed = UNAVAILABLE
+                    self.reason = "crash"
+                else:
+                    self.reason = "timeout"
                 self._stop_process()
                 raise
         content = result.get("content") if isinstance(result, dict) else None
@@ -350,6 +409,9 @@ class Client:
                 # A timed-out server is stopped. A later, separate request may start a new one.
                 if str(exc) != TIMEOUT:
                     self.failed = UNAVAILABLE
+                    self.reason = "crash"
+                else:
+                    self.reason = "timeout"
                 self._stop_process()
                 raise
         content = result.get("content") if isinstance(result, dict) else None

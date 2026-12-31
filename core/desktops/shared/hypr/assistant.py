@@ -954,6 +954,11 @@ class UndoNothing:
     pass
 
 
+CHANGE_REQUEST = re.compile(
+    r"(?is)\A(?!\s*(?:how\s+(?:do|can|could|would|should|to)\b|"
+    r"what\s+(?:is|are|does)\b|what's\b|where\s+(?:is|are|can|do)\b|where's\b))"
+    r".*?\b(remove|change|set|turn|make|disable|enable|switch|increase|decrease|"
+    r"hide|show|border|borders|volume|rounding)\b")
 UNDO_REQUEST = re.compile(
     r"(?:(?:can|could|would|will) you\s+)?(?:please\s+)?"
     r"(?:put (?:it|that|them|this) back|undo(?: (?:it|that|this|the last change|my last change))?"
@@ -1304,9 +1309,35 @@ class ChatWindow:
 
         threading.Thread(target=worker, daemon=True).start()
 
+    def show_missing_helper_notice(self):
+        if getattr(self, "_missing_helper_shown", False) or not enabled():
+            return
+        if not assistant_mcp.helper_missing():
+            return
+        self._missing_helper_shown = True
+        Gtk = self.Gtk
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        box.pack_start(self.label(assistant_mcp.MISSING_PACKAGE), False, False, 0)
+        button = Gtk.Button(label="Open Apps → Local AI assistant")
+        button.set_halign(Gtk.Align.START)
+        button.connect("clicked", lambda *_: self.open_assistant_apps())
+        box.pack_start(button, False, False, 0)
+        self.messages.pack_start(box, False, False, 0)
+        box.show_all()
+
+    def open_assistant_apps(self):
+        try:
+            subprocess.Popen(
+                ["bash", str(HERE / "apps.sh"), "--focus", "assistant"],
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                start_new_session=True)
+        except OSError:
+            self.win.set_status("Could not open Apps.")
+
     def connect(self):
         if self.op is not None:
             return
+        self.show_missing_helper_notice()
         if not enabled():
             self.model = None
             self.show_notice("The local AI assistant is not set up. It is turned off.")
@@ -1430,6 +1461,9 @@ class ChatWindow:
             return
         self.entry.set_text("")
         self.retire_proposals()
+        mcp = getattr(self.tools, "mcp", None)
+        if mcp is not None:
+            mcp.used_unavailable = False
         Gtk = self.Gtk
         if UNDO_REQUEST.fullmatch(question):
             user = self.label("You: " + question)
@@ -1526,6 +1560,11 @@ class ChatWindow:
                 text += " What would you like it to look like?"
             if proposals and not text:
                 text = "I can make this change for you. Would you like to confirm it below?"
+            mcp = getattr(self.tools, "mcp", None)
+            if (error is None and model is not None and not proposals and mcp is not None
+                    and getattr(mcp, "failed", None)
+                    and (getattr(mcp, "used_unavailable", False) or CHANGE_REQUEST.search(question))):
+                text = mcp.unavailable_message()
             if error is None:
                 answer.set_text("Assistant: " + (text or "I can help you change this."))
             elif isinstance(error, Cancelled):

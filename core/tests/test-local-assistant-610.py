@@ -378,7 +378,24 @@ class InstanceTests(Base):
 
 
 class WindowTests(Base):
+    stub_mcp = True
+
     def setUp(self):
+        if self.stub_mcp:
+            def available_start(client):
+                client.failed = None
+
+            def available_schemas(client):
+                return []
+
+            for p in (
+                mock.patch.object(assistant.assistant_mcp, "helper_missing", return_value=False),
+                mock.patch.object(assistant.assistant_mcp.Client, "start", available_start),
+                mock.patch.object(assistant.assistant_mcp.Client, "schemas", available_schemas),
+                mock.patch.object(assistant.assistant_mcp.Client, "available", return_value=True),
+            ):
+                p.start()
+                self.addCleanup(p.stop)
         super().setUp()
         try:
             sys.path.insert(0, str(HYPR))
