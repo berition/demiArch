@@ -556,6 +556,10 @@ Choices save automatically. The preview works even while trails are off. If trai
 are on but paused, the card explains why. Changes made with the commands below also
 appear on this page.
 
+When your trail settings differ from the defaults, including when trails are turned
+on, the card shows **Modified**. Press **Reset** to restore the default ribbon and
+turn trails off.
+
 To turn trails on and off from a terminal, run:
 
 ```bash
@@ -587,7 +591,9 @@ demiarch cursor-trails preview ribbon
 ```
 
 - `particles` leaves small fading dots or shapes behind the pointer.
-- `ribbon` leaves a smooth line that narrows and fades toward its end.
+- `ribbon` leaves a smooth line that narrows and fades toward its end. The built-in
+  `ribbon` is 9 pixels wide at the pointer, up to 360 pixels long, and fades after
+  330 milliseconds.
 - `tether` draws a springy line from the pointer to points that follow behind it.
 
 `preview` prints a short description of a sample movement. Add `--json` to any of these
@@ -733,7 +739,8 @@ is listed as `invalid`, along with the reason, and does not affect the other pre
 
 Only `version`, `name` and `mode` are required. Omitted optional fields use their
 defaults. Sizes are in logical pixels. Preset files can be up to 16 KiB, and unknown
-fields are rejected.
+fields are rejected. The table lists the values used for omitted fields; the built-in
+ribbon sets its own values, described above.
 
 | Field | Values | Default |
 | --- | --- | --- |

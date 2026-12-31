@@ -3,12 +3,12 @@
   "name": "Soft Ribbon",
   "mode": "ribbon",
   "colors": "theme",
-  "size": 3,
+  "size": 9,
   "opacity": 0.4,
-  "lifetime_ms": 350,
+  "lifetime_ms": 330,
   "ribbon": {
-    "length": 90,
-    "start_width": 5,
+    "length": 360,
+    "start_width": 9,
     "taper": 1
   }
 }

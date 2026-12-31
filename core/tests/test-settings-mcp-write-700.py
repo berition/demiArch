@@ -479,7 +479,7 @@ def main():
             return [json.loads(line) for line in fh if line.strip()]
 
     check("cursor trails MCP reads defaults without writing",
-          trail_values() == [False, "builtin:ribbon", 5, 90, 350] and trail_saved() is None,
+          trail_values() == [False, "builtin:ribbon", 9, 360, 330] and trail_saved() is None,
           trail_values())
     search = writer.registry.search
     found = {entry["id"] for entry in search.search(writer.registry.index, "cursor trail")}

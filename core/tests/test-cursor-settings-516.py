@@ -1187,7 +1187,8 @@ def trails_gui_check(env, cards, Gtk):
     try:
         check("#568: GTK3 window: cursor trails are off by default and write nothing",
               not switch.get_active() and combo.get_active_id() == "builtin:ribbon"
-              and size.get_value() == 5 and not os.path.exists(locations["settings"]))
+              and size.get_value() == 9 and amount.get_value() == 360 and fade.get_value() == 330
+              and not os.path.exists(locations["settings"]))
         switch.set_active(True)
         pump()
         check("#568: GTK3 window: cursor trails switch turns trails on", saved()["enabled"])
