@@ -144,7 +144,7 @@ class Client:
         self._buffer_proc = None
 
     def command(self):
-        return ["bash", str(self.core / "tools" / "mcp")]
+        return ["bash", str(self.core / "tools" / "mcp"), "--allow-writes"]
 
     def _wait_for(self, proc, writing=False):
         stream = proc.stdin if writing else proc.stdout

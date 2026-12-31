@@ -3,6 +3,7 @@
 
 Speaks MCP over stdio only. x It does not open a network port.
 """
+import argparse
 import json
 import os
 import sys
@@ -128,7 +129,7 @@ class SettingsTools:
         return self.short(entry, snap, detail)
 
 
-def build_server():
+def build_server(allow_writes=False):
     from typing import Any
     from mcp.server import MCPServer
     from pydantic import StrictBool
@@ -136,7 +137,11 @@ def build_server():
     tools = SettingsTools()
     server = MCPServer(
         name="demiarch-settings",
-        instructions="Read and change demiArch settings. Results are short unless detail is true.",
+        instructions=(
+            "Read and change demiArch settings. Changes are logged and can be reverted with undo. "
+            if allow_writes is True else
+            "Read demiArch settings. This server is read-only. "
+        ) + "Results are short unless detail is true.",
     )
 
     @server.tool(name="list_categories", description="List Settings categories and pages.")
@@ -181,10 +186,13 @@ def build_server():
     def get_setting(key: str, detail: bool = False) -> str:
         return text_result(tools.get_setting(key, detail))
 
+    if allow_writes is not True:
+        return server
+
     @server.tool(
         name="set_setting",
         description="Change one setting. Applies by default; preview=true validates without writing. "
-                    "The result includes the set_setting call that restores the old value.",
+                    "Changes are logged. Use undo with the returned write_id to restore the old value.",
     )
     def set_setting(
         key: str,
@@ -201,12 +209,32 @@ def build_server():
         except (ValueError, OSError) as err:
             return text_result({"error": str(err)})
 
+    @server.tool(
+        name="undo",
+        description="Restore the old value of a logged change. Without write_id, undo the most recent "
+                    "change that has not been undone. Refuses if the setting has changed since.",
+    )
+    def undo(write_id: str | None = None) -> str:
+        try:
+            return text_result(tools.adapters.undo(write_id))
+        except (ValueError, OSError) as err:
+            return text_result({"error": str(err)})
+
     return server
 
 
-def main():
+def main(argv=None):
+    parser = argparse.ArgumentParser(
+        prog="demiarch mcp",
+        description="Serve demiArch settings over stdio. Read-only by default.",
+        allow_abbrev=False,
+    )
+    parser.add_argument(
+        "--allow-writes", action="store_true",
+        help="also allow logged, reversible changes with set_setting and undo")
+    args = parser.parse_args(argv)
     try:
-        server = build_server()
+        server = build_server(allow_writes=args.allow_writes)
     except ImportError:
         print("demiarch mcp: the python-mcp package is not installed", file=sys.stderr)
         return 1

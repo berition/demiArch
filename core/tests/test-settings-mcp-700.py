@@ -35,9 +35,9 @@ def load(name, filename):
 
 
 class Client:
-    def __init__(self, env):
+    def __init__(self, env, *args):
         self.proc = subprocess.Popen(
-            ["bash", CLI, "mcp"],
+            ["bash", CLI, "mcp", *args],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             text=True, env=env)
         self.next_id = 1
@@ -128,6 +128,24 @@ def main():
               {"list_categories", "list_settings", "search_settings", "get_setting"} <= set(names),
               names)
 
+        check("default server lists only read tools",
+              names == ["list_categories", "list_settings", "search_settings", "get_setting"],
+              names)
+        for tool, arguments in (
+                ("set_setting", {"key": "bar/bar_height", "value": 46}),
+                ("set_setting", {"key": "bar/bar_height", "value": 46, "preview": True}),
+                ("undo", {})):
+            client.send({"jsonrpc": "2.0", "id": client.next_id, "method": "tools/call",
+                         "params": {"name": tool, "arguments": arguments}})
+            client.next_id += 1
+            reply = client.recv()
+            check(f"default server refuses {tool} {arguments}",
+                  "error" in reply or reply.get("result", {}).get("isError") is True, reply)
+        check("refused write leaves the setting unchanged",
+              client.call("get_setting", {"key": "bar/bar_height"}).get("value") == 44)
+        check("read-only server does not write the audit log",
+              not os.path.exists(os.path.join(env["XDG_STATE_HOME"], "demiarch", "settings-mcp.log")))
+
         cats = client.call("list_categories", {})
         pages = [page for cat in cats["categories"] for page in cat["pages"]]
         check("list_categories returns the Settings pages", "bar" in pages and "windows" in pages, cats)
@@ -176,6 +194,17 @@ def main():
     help_text = subprocess.run(
         ["bash", CLI, "--help"], capture_output=True, text=True, env=env, check=False).stdout
     check("demiarch --help lists mcp", "demiarch mcp" in help_text, help_text)
+    check("demiarch --help mentions the write opt-in", "--allow-writes" in help_text, help_text)
+    mcp_help = subprocess.run(
+        ["bash", CLI, "mcp", "--help"], capture_output=True, text=True, env=env, check=False)
+    check("demiarch mcp --help explains read-only and write modes",
+          mcp_help.returncode == 0 and "read-only" in mcp_help.stdout
+          and "--allow-writes" in mcp_help.stdout, mcp_help.stdout + mcp_help.stderr)
+    for args in (["--unknown"], ["--allow-writes", "extra"]):
+        bad = subprocess.run(
+            ["bash", CLI, "mcp", *args], capture_output=True, text=True, env=env,
+            stdin=subprocess.DEVNULL, check=False, timeout=10)
+        check(f"demiarch mcp rejects {args}", bad.returncode == 2, bad.stderr)
 
     print(f"Passed: {passed}, Failed: {failed}")
     return 1 if failed else 0

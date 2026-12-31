@@ -4,7 +4,9 @@ The index comes from settings_search.build_index(). It is static and has no live
 Each adapter reads the current value through the backend that owns the setting.
 Writes go through the existing backend CLIs.
 """
+import contextlib
 import datetime
+import fcntl
 import importlib.machinery
 import importlib.util
 import json
@@ -13,6 +15,7 @@ import os
 import subprocess
 import sys
 import threading
+import uuid
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 TOOLS = os.path.normpath(os.path.join(HERE, "..", "..", "..", "tools"))
@@ -326,7 +329,8 @@ def undo_call(key, value, advanced=False):
 class Writer(Adapters):
     def __init__(self, registry=None):
         super().__init__(registry)
-        self.lock = threading.Lock()
+        self.lock = threading.RLock()
+        self._depth = 0
 
     def card_keys(self):
         return set(self.registry.hypr.tiling_card_keys())
@@ -434,11 +438,45 @@ class Writer(Adapters):
     def apply_backend(self, backend, key, value):
         return run(self.command(backend, key, value), timeout=60)
 
-    def audit(self, record):
+    @staticmethod
+    def audit_path():
         state = os.environ.get("XDG_STATE_HOME") or os.path.join(
             os.path.expanduser("~"), ".local", "state")
-        folder = os.path.join(state, "demiarch")
-        path = os.path.join(folder, "settings-mcp.log")
+        return os.path.join(state, "demiarch", "settings-mcp.log")
+
+    @contextlib.contextmanager
+    def transaction(self):
+        # Serialize writes and undo across server processes sharing the audit log.
+        with self.lock:
+            if self._depth:
+                yield
+                return
+            folder = os.path.dirname(self.audit_path())
+            fd = None
+            try:
+                fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
+            except OSError:
+                # The first write creates the folder; audit() reports any other error.
+                try:
+                    os.makedirs(folder, mode=0o700, exist_ok=True)
+                    fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
+                except OSError:
+                    fd = None
+            try:
+                if fd is not None:
+                    fcntl.flock(fd, fcntl.LOCK_EX)
+                self._depth += 1
+                try:
+                    yield
+                finally:
+                    self._depth -= 1
+            finally:
+                if fd is not None:
+                    os.close(fd)
+
+    def audit(self, record):
+        path = self.audit_path()
+        folder = os.path.dirname(path)
         os.makedirs(folder, mode=0o700, exist_ok=True)
         line = json.dumps(record, ensure_ascii=False, default=str) + "\n"
         fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o600)
@@ -447,13 +485,21 @@ class Writer(Adapters):
 
     def set_setting(self, key, value, preview=False, allow_advanced=False, detail=False,
                     expect=_UNSET):
+        with self.transaction():
+            return self._set_setting(key, value, preview, allow_advanced, detail, expect)
+
+    def _set_setting(self, key, value, preview=False, allow_advanced=False, detail=False,
+                     expect=_UNSET, undo_of=None):
         with self.lock:
             entry = self.registry.resolve(key) if isinstance(key, str) else None
             record = {
                 "time": datetime.datetime.now(datetime.timezone.utc).isoformat(),
                 "key": entry["id"] if entry is not None else str(key)[:200],
-                "mode": "preview" if preview is True else "apply",
+                "mode": "undo" if undo_of is not None and preview is not True else
+                        ("preview" if preview is True else "apply"),
             }
+            if undo_of is not None:
+                record["undo_of"] = undo_of
 
             def finish(result, outcome, extra=None):
                 record["result"] = outcome
@@ -567,6 +613,9 @@ class Writer(Adapters):
             record["new_value"] = proposed
             if not preview:
                 # Make sure the audit log is writable before changing anything.
+                record["write_id"] = uuid.uuid4().hex
+                record["backend"] = backend
+                record["backend_key"] = target
                 try:
                     self.audit(dict(record, result="pending"))
                 except OSError as err:
@@ -594,4 +643,97 @@ class Writer(Adapters):
                     "label": entry["label"],
                     "description": entry["description"],
                 })
-            return finish(result, "preview" if preview else "applied")
+            if preview:
+                return finish(result, "preview")
+            result["write_id"] = record["write_id"]
+            return finish(result, "applied")
+
+    def undo(self, write_id=None):
+        """Restore the old value of the latest remaining write, or of one given write."""
+        if write_id is not None and (not isinstance(write_id, str) or not write_id):
+            return {"error": "write_id must be a non-empty string"}
+        with self.transaction():
+            writes = {}
+            undone = set()
+            path = self.audit_path()
+            try:
+                fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            except FileNotFoundError:
+                return {"error": "there is no recorded change to undo"}
+            with os.fdopen(fd, "r", encoding="utf-8") as fh:
+                lines = fh.read().split("\n")
+            for number, line in enumerate(lines, 1):
+                if not line.strip():
+                    continue
+                try:
+                    record = json.loads(line)
+                except ValueError:
+                    return {"error": f"the audit log line {number} is not valid JSON; nothing was changed"}
+                if not isinstance(record, dict):
+                    return {"error": f"the audit log line {number} is not a record; nothing was changed"}
+                if record.get("mode") not in ("apply", "undo"):
+                    continue
+                ident = record.get("write_id")
+                outcome = record.get("result")
+                if ident is None:
+                    # Changes recorded before write ids were added.
+                    if record.get("mode") == "apply" and outcome == "applied":
+                        ident = f"legacy-{number}"
+                        writes[ident] = dict(record, write_id=ident)
+                    continue
+                if outcome in ("pending", "applied"):
+                    writes[ident] = record
+                elif outcome in ("failed", "refused"):
+                    writes.pop(ident, None)
+                if outcome == "applied" and record.get("mode") == "undo":
+                    undone.add(record.get("undo_of"))
+
+            def available(record):
+                return record.get("mode") == "apply" and record["write_id"] not in undone
+
+            if write_id is None:
+                selected = next((r for r in reversed(list(writes.values())) if available(r)), None)
+                if selected is None:
+                    return {"error": "there is no recorded change to undo"}
+            else:
+                selected = writes.get(write_id)
+                if selected is None:
+                    return {"error": f"unknown write id: {write_id}"}
+                if selected.get("mode") == "undo":
+                    return {"error": f"{write_id} is an undo; choose the original write"}
+                if write_id in undone:
+                    return {"error": f"{write_id} has already been undone"}
+
+            ident = selected["write_id"]
+            entry = self.registry.resolve(selected.get("key"))
+            if entry is None or entry["kind"] == "page":
+                return {"error": f"unknown setting: {selected.get('key')}"}
+            old = selected.get("old_value")
+            expected = selected.get("new_value")
+            if old is None or expected is None:
+                return {"error": f"{ident} does not have recorded values; nothing was changed"}
+            backend, target = self.classify(entry)
+            if backend is None:
+                return {"error": target}
+
+            def same_target(record):
+                if record.get("backend") is not None:
+                    return (record.get("backend"), record.get("backend_key")) == (backend, target)
+                return record.get("key") == entry["id"]
+
+            later = False
+            for record in writes.values():
+                if record["write_id"] == ident:
+                    later = True
+                    continue
+                if later and available(record) and same_target(record):
+                    return {"error": (
+                        f"{entry['id']} has a later change ({record['write_id']}); "
+                        "undo that change first")}
+
+            result = self._set_setting(
+                entry["id"], old, allow_advanced=self.is_advanced(entry),
+                expect=expected, undo_of=ident)
+            if "error" not in result:
+                result["undone"] = ident
+            return result
