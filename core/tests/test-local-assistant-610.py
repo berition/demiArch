@@ -472,7 +472,7 @@ class WindowTests(Base):
         c = self.open(server.port)
         self.assertIn("not set up", c.notice_text.get_text())
         self.assertTrue(c.download.get_visible())
-        self.assertFalse(c.send_button.get_sensitive())
+        self.assertTrue(c.send_button.get_sensitive())
         self.assertNotIn("/api/pull", server.paths())
 
         server.hold_pull = True

@@ -327,7 +327,7 @@ def _spec(name, description, properties=None, required=()):
                        "required": list(required), "additionalProperties": False}}}
 
 
-def schemas():
+def schemas_static():
     return [
         _spec("search_docs", "Search local demiArch documentation.",
               {"query": {"type": "string", "description": "What to search for"}}, ["query"]),
@@ -443,6 +443,7 @@ class Tools:
         self.lock = threading.RLock()
         self.proposals = {}
         self.closed = False
+        self.mcp = None
 
     def script(self, name, *args):
         return ["bash", str(self.hypr / name), *args]
@@ -533,6 +534,12 @@ class Tools:
                 result[ident] = label
         return result
 
+    def schemas(self):
+        schemas = list(schemas_static())
+        if self.mcp is not None:
+            schemas.extend(self.mcp.schemas())
+        return schemas
+
     def handle(self, call, op=None):
         """Return ('read', label, output), ('proposal', Proposal, '') or raise Rejected."""
         self.check(op)
@@ -540,6 +547,8 @@ class Tools:
             raise Rejected("Invalid tool call.")
         fn = call["function"]
         name = fn.get("name")
+        if isinstance(name, str) and name in ("list_categories", "list_settings", "search_settings", "get_setting"):
+            return self.read_mcp(name, fn.get("arguments", {}), op)
         if not isinstance(name, str) or name not in ARGS:
             raise Rejected(
                 "That tool is not available. The assistant does not change displays, restart services, "
@@ -559,6 +568,20 @@ class Tools:
             self.check(op)
             self.proposals[proposal.token] = proposal
         return "proposal", proposal, ""
+
+    def read_mcp(self, name, args, op=None):
+        self.check(op)
+        if args is None:
+            args = {}
+        if not isinstance(args, dict):
+            raise Rejected("Tool arguments must be an object.")
+        if self.mcp is None:
+            return "read", "settings", "Settings tools are unavailable."
+        try:
+            text = self.mcp.call(name, args)
+        except Exception:
+            return "read", "settings", "Settings tools are unavailable."
+        return "read", "settings", limited(redact(text))
 
     def current_setting(self, key, op=None):
         code, out = self.run(self.script("hyprland-settings.sh", "get", key), op)
@@ -740,6 +763,8 @@ class Tools:
         with self.lock:
             self.closed = True
             self.invalidate()
+            if self.mcp is not None:
+                self.mcp.close()
 
     def confirm(self, proposal, op=None):
         """Consume a proposal and run it once. Return (message, undo proposal or None)."""
