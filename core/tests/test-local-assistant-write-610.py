@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import shutil
 import sys
+import threading
 import tempfile
 import time
 import unittest
@@ -91,7 +92,7 @@ class WriteTests(unittest.TestCase):
         before = self.value("decoration:rounding")
         proposal = self.propose("decoration:rounding", 8)
         message, undo = self.tools.confirm(proposal)
-        self.assertIn("Changed", message)
+        self.assertEqual(message, "Corner rounding set to 8")
         self.assertEqual(self.value("decoration:rounding"), 8)
         self.assertIsNotNone(undo)
         self.assertTrue(undo.undo)
@@ -201,12 +202,12 @@ class WindowUndoTests(unittest.TestCase):
         chat.add_proposal(chat.messages, proposal)
         chat.confirm_proposal(proposal)
         self.pump(lambda: chat.op is None)
-        undos = [entry for entry in chat.cards if entry[1].undo and entry[1].state == "pending"]
+        undos = [entry for entry in chat.cards if entry[1].undo_action is not None and entry[1].undo_action.state == "pending"]
         self.assertEqual(len(undos), 1)
         chat.new_chat()
-        undos = [entry for entry in chat.cards if entry[1].undo and entry[1].state == "pending"]
+        undos = [entry for entry in chat.cards if entry[1].undo_action is not None and entry[1].undo_action.state == "pending"]
         self.assertEqual(len(undos), 1)
-        token = undos[0][1].token
+        token = undos[0][1].undo_action.token
         chat.close()
         self.assertNotIn(token, chat.tools.proposals)
         self.assertTrue(chat.tools.closed)
@@ -247,6 +248,238 @@ class WindowUndoTests(unittest.TestCase):
                 chat.cancel_proposal(proposal)
         chat.cancel_proposal(setting)
         chat.close()
+
+
+    def open_chat(self):
+        chat = assistant.ChatWindow(self.dg, assistant.Connection(1, 1, mock.Mock(return_value=False)))
+        chat.win.show_all()
+        chat.connect()
+        self.pump(lambda: chat.op is None)
+        self.addCleanup(chat.close)
+        return chat
+
+    def run_main(self, chat, action, condition):
+        # Track the watchdog ourselves so a timeout and a success both clean up.
+        state = {"done": False, "error": None, "painted": [], "started": False}
+        clock = chat.win.get_frame_clock()
+        self.assertIsNotNone(clock)
+
+        def painted(*_):
+            if not state["started"] or state["done"]:
+                return
+            try:
+                if chat.op is None and condition():
+                    state["painted"].append(threading.current_thread() is threading.main_thread())
+                    state["done"] = True
+                    chat.Gtk.main_quit()
+            except Exception as exc:
+                state["error"] = exc
+                chat.Gtk.main_quit()
+
+        def start():
+            state["started"] = True
+            try:
+                action()
+            except Exception as exc:
+                state["error"] = exc
+                chat.Gtk.main_quit()
+            return False
+
+        timed = {"value": False}
+        def stop():
+            timed["value"] = True
+            chat.Gtk.main_quit()
+            return False
+
+        handler = clock.connect("after-paint", painted)
+        chat.GLib.timeout_add(30, start)
+        watchdog = chat.GLib.timeout_add(8000, stop)
+        try:
+            chat.Gtk.main()
+        finally:
+            clock.disconnect(handler)
+            if not timed["value"]:
+                chat.GLib.source_remove(watchdog)
+        if state["error"] is not None:
+            raise state["error"]
+        self.assertTrue(state["done"], "The GTK main loop did not redraw the chat window")
+        self.assertEqual(state["painted"], [True])
+
+    def visible_buttons(self, card):
+        labels = []
+        def walk(widget):
+            if not widget.get_visible():
+                return
+            if isinstance(widget, self.Gtk.Button):
+                labels.append((widget.get_label(), widget.get_sensitive()))
+            if isinstance(widget, self.Gtk.Container):
+                for child in widget.get_children():
+                    walk(child)
+        walk(card)
+        return labels
+
+    def add(self, chat, key, value):
+        kind, proposal, _ = chat.tools.handle(call("propose_setting", key=key, value=value))
+        self.assertEqual(kind, "proposal")
+        chat.add_proposal(chat.messages, proposal)
+        return chat.card_for(proposal)
+
+    def test_confirm_readback_and_undo_update_same_card_without_input(self):
+        chat = self.open_chat()
+        mcp = chat.tools.mcp
+        mcp.apply_setting("general:border_size", 3)
+        entry = self.add(chat, "general:border_size", 0)
+        card = entry[0]
+        events = []
+        apply, read = mcp.apply_setting, mcp.read_setting
+
+        def tracked_apply(key, value):
+            events.append(("apply", key, value, threading.current_thread() is threading.main_thread()))
+            return apply(key, value)
+
+        def tracked_read(key):
+            result = read(key)
+            events.append(("read", key, result.get("value"), threading.current_thread() is threading.main_thread()))
+            return result
+
+        with mock.patch.object(mcp, "apply_setting", side_effect=tracked_apply), \
+             mock.patch.object(mcp, "read_setting", side_effect=tracked_read):
+            self.run_main(chat, lambda: entry[2][0].clicked(),
+                          lambda: entry[3].get_text() == "Borders removed")
+            self.assertEqual([e[:3] for e in events], [
+                ("read", "windows/border-size", 3),
+                ("apply", "windows/border-size", 0),
+                ("read", "windows/border-size", 0),
+            ])
+            self.assertTrue(all(not e[3] for e in events))
+            self.assertEqual(len(chat.cards), 1)
+            self.assertEqual(self.visible_buttons(card), [("Undo", True)])
+            self.assertFalse(entry[1].ui_description.get_visible())
+
+            events.clear()
+            self.run_main(chat, lambda: entry[2][0].clicked(),
+                          lambda: entry[3].get_text() == "Restored")
+            self.assertEqual([e[:3] for e in events], [
+                ("read", "windows/border-size", 0),
+                ("apply", "windows/border-size", 3),
+                ("read", "windows/border-size", 3),
+            ])
+        self.assertEqual(len(chat.cards), 1)
+        self.assertEqual(self.visible_buttons(card), [])
+
+        cancelled = self.add(chat, "general:border_size", 2)
+        self.run_main(chat, lambda: cancelled[2][1].clicked(),
+                      lambda: cancelled[3].get_text() == "Cancelled. Nothing was done.")
+        self.assertEqual(self.visible_buttons(cancelled[0]), [])
+        self.assertEqual(mcp.read_setting("general:border_size")["value"], 3)
+
+    def test_apply_and_readback_errors_remove_buttons(self):
+        chat = self.open_chat()
+        mcp = chat.tools.mcp
+        for failure in ("apply", "mismatch", "readback"):
+            with self.subTest(failure=failure):
+                entry = self.add(chat, "general:border_size", 4 if failure != "mismatch" else 5)
+                original_read = mcp.read_setting
+                applied = {"value": False}
+                original_apply = mcp.apply_setting
+
+                def apply(key, value):
+                    if failure == "apply":
+                        return {"error": "write failed"}
+                    result = original_apply(key, value)
+                    applied["value"] = True
+                    return result
+
+                def read(key):
+                    if applied["value"]:
+                        if failure == "readback":
+                            raise RuntimeError("read failed")
+                        return {"key": key, "value": 9}
+                    return original_read(key)
+
+                with mock.patch.object(mcp, "apply_setting", side_effect=apply), \
+                     mock.patch.object(mcp, "read_setting", side_effect=read):
+                    self.run_main(chat, lambda: entry[2][0].clicked(),
+                                  lambda: entry[3].get_text().startswith("Error:"))
+                self.assertEqual(self.visible_buttons(entry[0]), [])
+                self.assertIsNone(entry[1].undo_action)
+                message = entry[3].get_text()
+                expected = {
+                    "apply": "Could not apply the change: write failed",
+                    "mismatch": "Could not verify the change",
+                    "readback": "could not be verified",
+                }[failure]
+                self.assertIn(expected, message)
+
+    def say(self, chat, text):
+        chat.entry.set_text(text)
+        chat.send()
+
+    def texts(self, widget):
+        out = []
+        if hasattr(widget, "get_text") and isinstance(widget, self.Gtk.Label):
+            out.append(widget.get_text())
+        if isinstance(widget, self.Gtk.Container):
+            for child in widget.get_children():
+                out.extend(self.texts(child))
+        return out
+
+    def test_chat_undo_restores_most_recent_card_in_place(self):
+        chat = self.open_chat()
+        mcp = chat.tools.mcp
+        self.say(chat, "can you put it back?")
+        self.assertIn("Assistant: There's nothing to undo in this session.", self.texts(chat.messages))
+        self.assertEqual(chat.cards, [])
+
+        first = self.add(chat, "decoration:rounding", 7)
+        self.run_main(chat, lambda: first[2][0].clicked(),
+                      lambda: self.visible_buttons(first[0]) == [("Undo", True)])
+        mcp.apply_setting("general:border_size", 3)
+        second = self.add(chat, "general:border_size", 0)
+        self.run_main(chat, lambda: second[2][0].clicked(),
+                      lambda: self.visible_buttons(second[0]) == [("Undo", True)])
+        cards = [entry[0] for entry in chat.cards]
+
+        chat.new_chat()
+        self.assertEqual([entry[0] for entry in chat.cards], cards)
+
+        self.run_main(chat, lambda: self.say(chat, "can you put it back?"),
+                      lambda: second[3].get_text() == "Restored")
+        self.assertEqual([entry[0] for entry in chat.cards], cards)
+        self.assertEqual(self.visible_buttons(second[0]), [])
+        self.assertEqual(self.visible_buttons(first[0]), [("Undo", True)])
+        self.assertEqual(mcp.read_setting("general:border_size")["value"], 3)
+
+        # A model tool call uses the same existing card.
+        streams = [[{"message": {"tool_calls": [call("undo_last_change")]}, "done": True}]]
+        chat.model = "test-model"
+        chat.port = 1
+        chat.cache = (assistant.current_mode(), [])
+        with mock.patch.object(assistant, "stream", side_effect=lambda *a, **k: iter(streams.pop(0))):
+            self.run_main(chat, lambda: self.say(chat, "Please reverse what we just did"),
+                          lambda: first[3].get_text() == "Restored")
+        self.assertNotIn("Assistant: Review the proposed action below. Nothing has been changed.",
+                         self.texts(chat.messages))
+        self.assertTrue(any(text.startswith("Assistant: Restoring the last setting change.")
+                            for text in self.texts(chat.messages)))
+        self.assertEqual([entry[0] for entry in chat.cards], cards)
+        self.assertEqual(self.visible_buttons(first[0]), [])
+        self.assertEqual(mcp.read_setting("decoration:rounding")["value"], 0)
+
+    def test_chat_undo_keeps_change_made_elsewhere(self):
+        chat = self.open_chat()
+        mcp = chat.tools.mcp
+        entry = self.add(chat, "decoration:rounding", 7)
+        self.run_main(chat, lambda: entry[2][0].clicked(),
+                      lambda: self.visible_buttons(entry[0]) == [("Undo", True)])
+        mcp.apply_setting("decoration:rounding", 4)
+        self.run_main(chat, lambda: self.say(chat, "put it back"),
+                      lambda: entry[3].get_text().startswith("Error:"))
+        self.assertIn("changed elsewhere", entry[3].get_text())
+        self.assertIn("not restored", entry[3].get_text())
+        self.assertEqual(self.visible_buttons(entry[0]), [])
+        self.assertEqual(mcp.read_setting("decoration:rounding")["value"], 4)
+        self.assertEqual(len(chat.cards), 1)
 
 
 if __name__ == "__main__":

@@ -175,7 +175,7 @@ class Client:
 
     def preview_setting(self, key, value):
         return self._json(self.call_raw(WRITE_TOOL, {
-            "key": key, "value": value, "preview": True, "allow_advanced": False,
+            "key": key, "value": value, "preview": True, "allow_advanced": False, "detail": True,
         }))
 
     def apply_setting(self, key, value):

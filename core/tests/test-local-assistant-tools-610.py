@@ -492,7 +492,7 @@ class ToolTests(ToolBase):
         self.assertIn("Current value: 0", proposal.description)
         self.assertIn("New value: 8", proposal.description)
         message, undo = self.tools.confirm(proposal)
-        self.assertIn("from 0 to 8", message)
+        self.assertEqual(message, "Corner rounding set to 8")
         self.assertEqual(undo.state, "pending")
         self.tools.confirm(undo)
         self.assertEqual(self.tools.mcp.read_setting("decoration:rounding").get("value"), 0)
@@ -621,16 +621,21 @@ class ToolWindowTests(ToolBase):
         self.assertIn("New value: 8", text)
         self.assertEqual(self.actions(), [])
         first = self.c.cards[0]
+        confirm = first[2][0]
         self.click(0, 0)
         self.pump(lambda: self.c.op is None)
         self.assertEqual(self.c.tools.mcp.read_setting("decoration:rounding").get("value"), 8)
-        self.assertEqual(len(self.c.cards), 2)
-        first[2][0].emit("clicked")
+        self.assertEqual(len(self.c.cards), 1)
+        self.assertIs(self.c.cards[0][0], first[0])
+        confirm.emit("clicked")
         self.pump(lambda: self.c.op is None)
         self.assertEqual(self.c.tools.mcp.read_setting("decoration:rounding").get("value"), 8)
-        self.click(1, 0)
+        self.assertEqual([button.get_label() for button in first[2]], ["Undo"])
+        self.click(0, 0)
         self.pump(lambda: self.c.op is None)
         self.assertEqual(self.c.tools.mcp.read_setting("decoration:rounding").get("value"), 0)
+        self.assertEqual(first[3].get_text(), "Restored")
+        self.assertEqual(first[2], [])
 
     def test_window_cancel_new_chat_new_question_and_close(self):
         self.ask(call("set_mode", mode="tiling"))
