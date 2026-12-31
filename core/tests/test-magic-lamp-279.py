@@ -1498,8 +1498,82 @@ while True:
         started = time.monotonic()
         self.assertTrue(self.capture()[0])
         elapsed = time.monotonic() - started
-        self.assertLess(elapsed, 0.30)
+        self.assertLess(elapsed, 0.30 + ml.CAPTURE_CURSOR_TICK_S)
         self.assertFalse(self.pause.exists())
+        self.assertFalse(self.invisible)
+
+    def test_capture_waits_for_cursor_timer_and_monitor_frames(self):
+        cases = (
+            ([{"focused": False, "refreshRate": 30}, {"focused": True, "refreshRate": 120}],
+             2.0 / 120),
+            ([{"focused": True, "refreshRate": 144}], 2.0 / 144),
+            (None, 2.0 / 60),
+            ([{"focused": False, "refreshRate": 144}, {"focused": True}], 2.0 / 60),
+            ([{"focused": True, "refreshRate": 0}], 2.0 / 60),
+        )
+        for monitors, frame_wait in cases:
+            for outcome in ("ok", "raise"):
+                with self.subTest(monitors=monitors, outcome=outcome):
+                    self.outcome = outcome
+                    now = [100.0]
+                    events = []
+
+                    def query(args, timeout=0.35):
+                        if args == ["monitors"]:
+                            return monitors
+                        return self.query(args, timeout=timeout)
+
+                    def sleep(seconds):
+                        events.append(("sleep", round(seconds, 6), self.invisible))
+                        now[0] += seconds
+
+                    def command(cmd, **kwargs):
+                        if cmd[:2] == ["hyprctl", "eval"]:
+                            hide = "invisible = true" in cmd[2]
+                            events.append(("hide" if hide else "restore",))
+                        else:
+                            events.append(("capture",))
+                        return self.run_command(cmd, **kwargs)
+
+                    with self.mock.patch.object(ml, "_hyprctl_json", side_effect=query), \
+                            self.mock.patch.object(ml.subprocess, "run", side_effect=command), \
+                            self.mock.patch.object(ml.time, "monotonic", side_effect=lambda: now[0]), \
+                            self.mock.patch.object(ml.time, "sleep", side_effect=sleep):
+                        if outcome == "raise":
+                            with self.assertRaisesRegex(RuntimeError, "capture interrupted"):
+                                self.capture()
+                        else:
+                            self.assertTrue(self.capture()[0])
+                    self.assertEqual(events, [
+                        ("hide",),
+                        ("sleep", ml.CAPTURE_CURSOR_TICK_S, True),
+                        ("sleep", round(frame_wait, 6), True),
+                        ("capture",),
+                        ("restore",),
+                    ])
+                    self.assertFalse(self.invisible)
+                    for flag in ("-c", "--cursor", "-cursor"):
+                        self.assertNotIn(flag, self.captures[-1]["cmd"])
+        self.assertGreater(ml.CAPTURE_CURSOR_TICK_S, 0.5)
+
+    def test_termination_while_waiting_for_cursor_restores_it(self):
+        import signal
+        original = signal.getsignal(signal.SIGTERM)
+        signal.signal(signal.SIGTERM, signal.SIG_DFL)
+
+        def sleep(_seconds):
+            self.assertNotIn(signal.getsignal(signal.SIGTERM), (signal.SIG_DFL, signal.SIG_IGN))
+            os.kill(os.getpid(), signal.SIGTERM)
+
+        try:
+            with self.mock.patch.object(ml.time, "sleep", side_effect=sleep):
+                with self.assertRaises(SystemExit) as ctx:
+                    self.capture()
+        finally:
+            signal.signal(signal.SIGTERM, original)
+        self.assertEqual(ctx.exception.code, 128 + signal.SIGTERM)
+        self.assertEqual(self.captures, [])
+        self.assertEqual(self.cursor_writes, [True, False])
         self.assertFalse(self.invisible)
 
     def test_overlay_input_region_stays_empty(self):

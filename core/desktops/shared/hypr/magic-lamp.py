@@ -1166,6 +1166,8 @@ def overlay_window_lost(direction, state, *, initial_rect=None, tolerance=2.0):
 
 TRAILS_PAUSE_SIGNAL = getattr(signal, "SIGRTMIN", None)
 CAPTURE_SETTLE_S = 0.04
+# Hyprland applies cursor:invisible on its 500 ms cursor timer, not when the option changes.
+CAPTURE_CURSOR_TICK_S = 0.52
 CAPTURE_PREPARE_S = 0.18
 
 
@@ -1328,6 +1330,21 @@ def restore_cursor_after_capture(hidden):
             log_diagnostic("error", "could not restore the cursor after capture")
 
 
+def _capture_frame_wait_s():
+    """Two frame times of the focused monitor, falling back to 60 Hz."""
+    refresh = 60.0
+    monitors = _hyprctl_json(["monitors"], timeout=0.06)
+    if isinstance(monitors, list):
+        for monitor in monitors:
+            if isinstance(monitor, dict) and monitor.get("focused"):
+                rate = monitor.get("refreshRate")
+                if (isinstance(rate, (int, float)) and not isinstance(rate, bool)
+                        and 0 < rate <= 1000):
+                    refresh = max(float(rate), 10.0)
+                break
+    return 2.0 / refresh
+
+
 @contextlib.contextmanager
 def capture_without_cursor():
     """Pause cursor trails and hide the pointer while a frame is captured."""
@@ -1359,6 +1376,7 @@ def capture_without_cursor():
             hidden = hide_cursor_for_capture(state, deadline)
         except Exception as exc:
             log_diagnostic("info", f"could not hide the cursor for capture: {exc}")
+        hidden_at = time.monotonic()
         try:
             trails_hidden = False
             if trails_pid:
@@ -1370,8 +1388,15 @@ def capture_without_cursor():
                     if remaining <= 0:
                         break
                     time.sleep(min(0.005, remaining))
-            if hidden or trails_hidden:
-                # One shared wait for the compositor to present the hidden cursor and trails.
+            if hidden:
+                # Overlap the trails and monitor query with Hyprland's cursor timer.
+                frame_wait = _capture_frame_wait_s()
+                remaining = hidden_at + CAPTURE_CURSOR_TICK_S - time.monotonic()
+                if remaining > 0:
+                    time.sleep(remaining)
+                # Let the compositor present the hidden cursor and trails.
+                time.sleep(frame_wait)
+            elif trails_hidden:
                 time.sleep(CAPTURE_SETTLE_S)
         except Exception as exc:
             log_diagnostic("info", f"could not wait for cursor trails: {exc}")
