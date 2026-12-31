@@ -899,6 +899,44 @@ def apply_overrides(preset, overrides, root=None, sprite_fallback=False):
     return validate(out, root=root, sprite_fallback=sprite_fallback)
 
 
+def settings_modified_rows(state, entries, preset, compare):
+    """Compare effective cursor trail settings and each visible row with shipped defaults."""
+    base = default_settings()
+    entry = entries.get(base["preset"])
+    default = effective_preset(entries, base["preset"], base["overrides"]) if entry else None
+
+    def differs(key, value, shipped, kind=None):
+        return compare(key, {key: value}, option={"type": kind, "default": shipped})
+
+    def values(p):
+        if p is None:
+            return {"size": None, "amount": None, "fade": None}
+        mode = p["mode"]
+        return {
+            "size": p["ribbon"]["start_width"] if mode == "ribbon" else p["size"],
+            "amount": p[mode][_amount_field(p)],
+            "fade": p["lifetime_ms"],
+        }
+
+    current_values, default_values = values(preset), values(default)
+    flags = {
+        "trails-enabled": differs("enabled", bool(state["enabled"]), base["enabled"], "bool"),
+        "trails-preset": differs("preset", state["preset"], base["preset"]),
+    }
+    for key in ("size", "amount", "fade"):
+        value, shipped = current_values[key], default_values[key]
+        numeric = isinstance(value, (int, float)) and isinstance(shipped, (int, float))
+        flags["trails-" + key] = differs(
+            key, value, shipped, "float" if numeric else None)
+    modified = (
+        flags["trails-enabled"]
+        or flags["trails-preset"]
+        or differs("fps", state["fps_limit"], base["fps"], "int")
+        or differs("preset-settings", preset, default)
+    )
+    return modified, flags
+
+
 def settings_modified(state, entries, preset):
     """Compare effective cursor trail settings with the shipped defaults."""
     base = default_settings()

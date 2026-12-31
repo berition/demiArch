@@ -91,7 +91,7 @@ class KeyboardSettings:
         scroll.add(box)
         self.win.content.pack_start(scroll, True, True, 0)
 
-        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        card = dg.SettingsCard(spacing=8)
         dg.style(card, "demiarch-card")
         box.pack_start(card, False, False, 0)
 
@@ -161,7 +161,7 @@ class KeyboardSettings:
 
     def common_card(self, parent, ui, store, title_text, hint_text, specs):
         Gtk, dg = self.Gtk, self.dg
-        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        card = dg.SettingsCard(spacing=8)
         dg.style(card, "demiarch-card")
         parent.pack_start(card, False, False, 0)
         title = Gtk.Label(label=title_text, xalign=0)

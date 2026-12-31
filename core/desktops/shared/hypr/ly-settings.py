@@ -978,18 +978,15 @@ class LoginScreenSettings:
                  "error_fg": "Error text", "colormix_col1": "Gradient color 1",
                  "colormix_col2": "Gradient color 2", "colormix_col3": "Gradient color 3"}
         for key in self.COLOR_KEYS:
-            row = Gtk.Box(spacing=8)
-            row.demiarch_row_id = key  # Settings window Advanced list (#661)
-            row.pack_start(Gtk.Label(label=names[key], xalign=0), True, True, 0)
             entry = Gtk.Entry()
             entry.set_width_chars(12)
             entry.connect("activate", self.on_color_entry, key)
             button = Gtk.ColorButton()
             button.connect("color-set", self.on_color_button, key)
-            row.pack_start(entry, False, False, 0)
-            row.pack_start(button, False, False, 0)
-            card.pack_start(row, False, False, 0)
-            self.watch_row(row, key)
+            color = Gtk.Box(spacing=8)
+            color.pack_start(entry, False, False, 0)
+            color.pack_start(button, False, False, 0)
+            self.setting_row(card, names[key], key, color, advanced=True)
             self.colors[key] = (entry, button)
             entry.connect("changed", self.on_preview_entry, key)
 
@@ -997,15 +994,11 @@ class LoginScreenSettings:
         card = self.card(box)
         self.default_input = self.combo_row(card, "Focus first", INPUTS, "default_input")
         self.bigclock = self.combo_row(card, "Big clock", BIGCLOCKS, "bigclock")
-        row = Gtk.Box(spacing=8)
-        row.demiarch_row_id = "clock"  # Settings window Advanced list (#661)
-        row.pack_start(Gtk.Label(label="Clock format (strftime, null hides it)", xalign=0), True, True, 0)
         self.clock = Gtk.Entry()
         self.clock.connect("activate", self.on_clock)
         self.clock.connect("changed", self.on_preview_entry, "clock")
-        row.pack_start(self.clock, False, False, 0)
-        card.pack_start(row, False, False, 0)
-        self.watch_row(row, "clock")
+        self.setting_row(card, "Clock format (strftime, null hides it)", "clock", self.clock,
+                         advanced=True)
 
         card = self.card(box)
         self.switches = {}
@@ -1022,51 +1015,71 @@ class LoginScreenSettings:
         self.reload()
 
     def card(self, parent):
-        card = self.Gtk.Box(orientation=self.Gtk.Orientation.VERTICAL, spacing=6)
+        card = self.dg.SettingsCard(spacing=6)
         self.dg.style(card, "demiarch-card")
         parent.pack_start(card, False, False, 0)
         return card
 
+    def setting_row(self, card, title, key, control, subtitle="", advanced=False):
+        if not hasattr(self, "setting_rows"):
+            self.setting_rows = {}
+            self.shipped_defaults = load_defaults()
+            self.settings_store = self.dg.panel_settings_store()
+        reset = self.Gtk.Button(label="Reset")
+        reset.set_tooltip_text(
+            f"Restore the demiArch default ({self.shipped_defaults[key]}). Press Apply to save it.")
+        reset.get_accessible().set_name(f"Reset {title}")
+        reset.connect("clicked", self.on_reset_row, key)
+        row = self.dg.build_panel_setting_row(title, control, reset, subtitle or None)
+        if advanced:
+            row.demiarch_row_id = key  # Settings window Advanced list (#661)
+        card.pack_start(row, False, False, 0)
+        self.setting_rows[key] = row
+        self.dg.set_setting_row_modified(row, row.modified_indicator, reset, False)
+        self.watch_row(row, key)
+        return row
+
+    def sync_setting_rows(self):
+        for key, row in getattr(self, "setting_rows", {}).items():
+            default = self.shipped_defaults[key]
+            value = self.model.pending.get(key, default)
+            if key in self.model.invalid:
+                modified = True
+            else:
+                kind = KEYS[key][0]
+                try:
+                    value = validate(key, value or "") if kind == "color" else value
+                    default = validate(key, default or "") if kind == "color" else default
+                except SettingsError:
+                    pass
+                store = self.settings_store
+                modified = store.setting_is_modified(
+                    key, {key: value},
+                    option={"type": "int" if kind == "int" else "text", "default": default})
+            self.dg.set_setting_row_modified(
+                row, row.modified_indicator, row.reset_button, modified,
+                animate=not self.loading and row.get_mapped())
+
     def combo_row(self, card, title, values, key):
-        row = self.Gtk.Box(spacing=8)
-        row.pack_start(self.Gtk.Label(label=title, xalign=0), True, True, 0)
         combo = self.Gtk.ComboBoxText()
         for v in values:
             combo.append(v, v)
         combo.connect("changed", self.on_combo, key)
-        row.pack_start(combo, False, False, 0)
-        card.pack_start(row, False, False, 0)
-        self.watch_row(row, key)
+        self.setting_row(card, title, key, combo)
         return combo
 
     def spin_row(self, card, title, lo, hi, key):
-        row = self.Gtk.Box(spacing=8)
-        row.demiarch_row_id = key  # Settings window Advanced list (#661)
-        row.pack_start(self.Gtk.Label(label=title, xalign=0), True, True, 0)
         spin = self.Gtk.SpinButton.new_with_range(lo, hi, 1)
         spin.set_digits(0)
         spin.connect("value-changed", self.on_spin, key)
-        row.pack_start(spin, False, False, 0)
-        card.pack_start(row, False, False, 0)
-        self.watch_row(row, key)
+        self.setting_row(card, title, key, spin, advanced=True)
         return spin
 
     def switch_row(self, card, title, subtitle, key):
-        row = self.Gtk.Box(spacing=8)
-        texts = self.Gtk.Box(orientation=self.Gtk.Orientation.VERTICAL)
-        texts.pack_start(self.Gtk.Label(label=title, xalign=0), False, False, 0)
-        if subtitle:
-            sub = self.Gtk.Label(label=subtitle, xalign=0)
-            sub.set_line_wrap(True)
-            self.dg.style(sub, "demiarch-empty")
-            texts.pack_start(sub, False, False, 0)
-        row.pack_start(texts, True, True, 0)
         switch = self.Gtk.Switch()
         switch.set_valign(self.Gtk.Align.CENTER)
         switch.connect("state-set", self.on_switch, key)
-        row.pack_end(switch, False, False, 0)
-        card.pack_start(row, False, False, 0)
-        self.watch_row(row, key)
+        self.setting_row(card, title, key, switch, subtitle)
         return switch
 
     # ------------------------------------------------------------------ live preview
@@ -1358,6 +1371,7 @@ class LoginScreenSettings:
         self.apply_button.set_sensitive(model.dirty and not model.invalid and not self.busy)
         editable = not self.busy
         self.settings_scroll.set_sensitive(editable)
+        self.sync_setting_rows()
         if self.reset_button is not None:
             self.reset_button.set_sensitive(editable)
 
@@ -1653,6 +1667,13 @@ class LoginScreenSettings:
         if not self.can_edit():
             return
         self.model.set(key, value)
+        self.staged(key)
+
+    def on_reset_row(self, _button, key):
+        if not self.can_edit():
+            return
+        self.model.set(key, self.shipped_defaults[key])
+        self.render_controls()
         self.staged(key)
 
     def on_preset(self, _b, name):

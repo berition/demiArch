@@ -169,9 +169,11 @@ class Wallpaper574(unittest.TestCase):
         # The selector sits in its own row between the folder bar and the search entry,
         # above the grid, so it is never beside the In Rotation switches on the cards.
         children = app.win.content.get_children()
-        self.assertLess(children.index(app.folder_bar), children.index(app.scheme_bar))
-        self.assertLess(children.index(app.scheme_bar), children.index(app.search))
-        self.assertLess(children.index(app.scheme_bar), children.index(app.scroll))
+        scheme_card = app.scheme_modified.get_parent()
+        self.assertIs(app.scheme_bar.get_parent().get_parent(), scheme_card)
+        self.assertLess(children.index(app.folder_bar), children.index(scheme_card))
+        self.assertLess(children.index(scheme_card), children.index(app.search))
+        self.assertLess(children.index(scheme_card), children.index(app.scroll))
         app.win.destroy()
 
     def test_dropdown_shows_the_saved_scheme_and_ignores_an_invalid_one(self):
@@ -315,7 +317,9 @@ echo "saved $(cat "$state/color-scheme")" >> "$MOCK_LOG"
         app, Gtk = self.open_gallery()
         self.assertFalse(app.scheme_modified.get_visible())
         self.assertFalse(app.scheme_reset.get_visible())
-        self.assertEqual(app.scheme_modified.get_text(), "Modified")
+        self.assertEqual(type(app.scheme_modified).__name__, "ModifiedIndicator")
+        self.assertEqual(type(app.scheme_reset.get_parent()).__name__, "ResetSlot")
+        self.assertEqual(type(app.scheme_modified.get_parent()).__name__, "SettingsCard")
         for scheme, _label in SCHEMES:
             with self.subTest(scheme=scheme):
                 self.save_scheme(scheme + "\n")

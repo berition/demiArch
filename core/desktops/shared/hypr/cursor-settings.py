@@ -934,14 +934,22 @@ def trail_card(owner, dg):
             self.simulation = None
             self.renderer = None
             self.last = None
-            card = self.card = owner.card()
+            card = self.card = owner.card(settings=True)
             owner.heading(card, "Cursor trails",
                           "An optional effect that follows the pointer. It pauses for fullscreen windows and games.")
 
+            self.setting_rows = {}
+
             def add(ident, label, widget):
-                row = owner.row(label, widget)
+                reset = Gtk.Button(label="Reset")
+                reset.set_tooltip_text("Reset cursor trails to defaults and turn them off")
+                reset.connect("clicked", self.on_reset)
+                reset.get_accessible().set_name("Reset cursor trails")
+                row = dg.build_panel_setting_row(label, widget, reset)
                 row.demiarch_row_id = ident
                 card.pack_start(row, False, False, 0)
+                self.setting_rows[ident] = row
+                dg.set_setting_row_modified(row, row.modified_indicator, reset, False)
                 return row
 
             self.enabled = Gtk.Switch()
@@ -975,15 +983,6 @@ def trail_card(owner, dg):
                 slider.connect("value-changed", self.on_slider, key)
                 if key == "fade":
                     slider.connect("format-value", lambda _scale, value: f"{int(round(value))} ms")
-
-            self.modified_row = Gtk.Box(spacing=8)
-            self.modified, self.reset = dg.modified_controls(
-                Gtk, False, "Reset cursor trails to defaults and turn them off", self.on_reset)
-            self.modified_row.pack_start(self.modified, False, False, 0)
-            self.modified_row.pack_start(self.reset, False, False, 0)
-            self.modified_row.set_no_show_all(True)
-            self.reset.get_accessible().set_name("Reset cursor trails")
-            card.pack_start(self.modified_row, False, False, 0)
 
             self.preview = Gtk.DrawingArea()
             self.preview.set_size_request(-1, 88)
@@ -1093,9 +1092,15 @@ def trail_card(owner, dg):
                     self.preset_items = choices
                 if state["preset"] is not None:
                     self.presets.set_active_id(state["preset"])
-                modified = ct.settings_modified(state, entries, preset)
-                self.modified_row.set_visible(modified)
-                dg.sync_modified_controls((self.modified, self.reset), modified)
+                modified, flags = ct.settings_modified_rows(
+                    state, entries, preset, store.setting_is_modified)
+                if modified and not any(flags.values()):
+                    # A setting without its own row (such as the frame rate) still needs Reset.
+                    flags["trails-enabled"] = True
+                for ident, row in self.setting_rows.items():
+                    dg.set_setting_row_modified(
+                        row, row.modified_indicator, row.reset_button, flags[ident],
+                        animate=force and not was and row.get_mapped())
                 notes = []
                 if state["enabled"] and state["reason"] in messages:
                     notes.append(messages[state["reason"]])
@@ -1334,8 +1339,9 @@ def run_gui(host=None, loop=True):
             self.loading = False
             self.win.show_all()
 
-        def card(self):
-            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        def card(self, settings=False):
+            box = (dg.SettingsCard(spacing=8) if settings
+                   else Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8))
             dg.style(box, "demiarch-card")
             self.body.pack_start(box, False, False, 0)
             self.cards.append(box)

@@ -334,23 +334,24 @@ class Gallery:
         self.win.content.pack_start(self.folder_bar, False, False, 0)
         # Color scheme (#574): a dropdown in its own row under the folder bar. It is not a
         # switch, so it never sits next to the In Rotation switches on the cards below.
-        scheme_bar = Gtk.Box(spacing=8)
-        scheme_label = Gtk.Label(label="Color Scheme", xalign=0)
-        scheme_bar.pack_start(scheme_label, False, False, 0)
         self.scheme_combo = Gtk.ComboBoxText()
         for key, label in COLOR_SCHEMES:
             self.scheme_combo.append(key, label)
         self.scheme_combo.set_tooltip_text(
             "How matugen builds the desktop colors from the wallpaper")
-        scheme_label.set_mnemonic_widget(self.scheme_combo)
         self.scheme_combo.connect("changed", self.on_color_scheme)
-        scheme_bar.pack_start(self.scheme_combo, False, False, 0)
-        self.scheme_modified, self.scheme_reset = self.dg.modified_controls(
-            Gtk, False, "Reset Color Scheme to default (Expressive)", self.on_reset_color_scheme)
-        scheme_bar.pack_start(self.scheme_modified, False, False, 0)
-        scheme_bar.pack_start(self.scheme_reset, False, False, 0)
-        self.win.content.pack_start(scheme_bar, False, False, 0)
+        self.scheme_reset = Gtk.Button(label="Reset")
+        self.scheme_reset.set_tooltip_text("Reset Color Scheme to default (Expressive)")
+        self.scheme_reset.connect("clicked", self.on_reset_color_scheme)
+        scheme_bar = self.dg.build_panel_setting_row(
+            "Color Scheme", self.scheme_combo, self.scheme_reset)
+        scheme_bar.setting_title.set_mnemonic_widget(self.scheme_combo)
+        self.scheme_modified = scheme_bar.modified_indicator
+        scheme_card = self.dg.SettingsCard(spacing=0)
+        scheme_card.pack_start(scheme_bar, False, False, 0)
+        self.win.content.pack_start(scheme_card, False, False, 0)
         self.scheme_bar = scheme_bar
+        self.dg.set_setting_row_modified(scheme_bar, self.scheme_modified, self.scheme_reset, False)
         # Search (#458): filters the cards in the current folder by name.
         self.search = Gtk.SearchEntry()
         self.search.set_placeholder_text("Search wallpapers")
@@ -413,8 +414,12 @@ class Gallery:
         self._scheme_sync = True
         self.scheme_combo.set_active_id(self.color_scheme)
         self._scheme_sync = False
-        self.dg.sync_modified_controls((self.scheme_modified, self.scheme_reset),
-                                       self.color_scheme != DEFAULT_COLOR_SCHEME)
+        store = self.dg.panel_settings_store()
+        modified = store.setting_is_modified(
+            "color_scheme", {"color_scheme": self.color_scheme},
+            option={"type": "enum", "default": DEFAULT_COLOR_SCHEME})
+        self.dg.set_setting_row_modified(
+            self.scheme_bar, self.scheme_modified, self.scheme_reset, modified)
 
     def sync_mode_buttons(self):
         self._mode_sync = True

@@ -232,6 +232,41 @@ class FlowBase(base.Base):
         self.assertTrue(self.wait_for(lambda: a.flow == "applied"), self.status())
         self.assertEqual(len(self.calls()), 1)
 
+    def test_shared_rows_reset_to_shipped_defaults_until_apply(self):
+        a = self.app
+        a.on_reset()
+        self.pump()
+        self.assertEqual(set(a.setting_rows), set(self.mod.KEYS))
+        for key, row in a.setting_rows.items():
+            self.assertIsInstance(row.reset_slot, self.dg.ResetSlot, key)
+            self.assertIsInstance(row.modified_indicator, self.dg.ModifiedIndicator, key)
+            self.assertIsInstance(row.modified_indicator.get_parent(), self.dg.SettingsCard, key)
+            self.assertFalse(row.modified_indicator.get_visible(), key)
+            self.assertFalse(row.reset_button.get_visible(), key)
+
+        defaults = self.mod.load_defaults()
+        numeric = "animation_frame_delay"
+        a.model.set(numeric, "0" + defaults[numeric])
+        a.sync_actions()
+        self.assertFalse(a.setting_rows[numeric].modified_indicator.get_visible())
+
+        a.switches["numlock"].set_active(defaults["numlock"] != "true")
+        a.frame_delay.set_value(int(defaults[numeric]) + 1)
+        a.colors["fg"][0].set_text("invalid")
+        self.pump()
+        for key in ("numlock", numeric, "fg"):
+            row = a.setting_rows[key]
+            self.assertTrue(row.modified_indicator.get_visible(), key)
+            self.assertTrue(row.reset_button.get_visible(), key)
+            row.reset_button.clicked()
+            self.pump()
+            self.assertTrue(self.mod.same_value(key, a.model.pending[key], defaults[key]), key)
+            self.assertFalse(row.modified_indicator.get_visible(), key)
+            self.assertFalse(row.reset_button.get_visible(), key)
+        self.assertFalse(a.model.invalid)
+        self.assert_unchanged()
+        self.assertEqual(self.calls(), [])
+
     def test_discard_restores_saved_state_and_preview(self):
         a = self.app
         saved = dict(a.model.saved)

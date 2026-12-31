@@ -27,6 +27,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import weakref
 import threading
 import time
 
@@ -176,6 +177,41 @@ window.demiarch-settings {{
 }}
 .demiarch-status.error {{ color: {urgent}; border-top-color: {urgent}; }}
 .demiarch-empty {{ color: {muted}; font-size: 13pt; }}
+.demiarch-setting-title, .demiarch-card .demiarch-setting-title {{
+  color: {text};
+  font-size: 12pt;
+  font-weight: 600;
+}}
+.demiarch-setting-description, .demiarch-card .demiarch-setting-description {{
+  color: {muted};
+  font-size: 10pt;
+  font-weight: normal;
+}}
+.demiarch-setting-source, .demiarch-card .demiarch-setting-source {{
+  color: alpha({muted}, 0.85);
+  font-size: 9pt;
+  font-weight: normal;
+  background-color: transparent;
+  background-image: none;
+  border: none;
+  padding: 0;
+}}
+.demiarch-setting-row {{
+  padding-top: 8px;
+  padding-bottom: 8px;
+  border-top: 1px solid transparent;
+}}
+.demiarch-setting-row.demiarch-setting-divided {{
+  border-top-color: alpha({primary}, 0.20);
+}}
+.demiarch-setting-divider {{
+  background-color: alpha({primary}, 0.20);
+  min-height: 1px;
+}}
+.demiarch-modified-indicator {{
+  background-color: {primary};
+  border-radius: 1px;
+}}
 /* Lists, rows and number/text entries follow the dark cards instead of the GTK theme's
    own (often light) background, e.g. the Cursor theme list and its spin buttons. */
 .demiarch-settings list, .demiarch-settings list row {{
@@ -684,25 +720,6 @@ def init(wm_class=APP_CLASS):
     _theme_provider = provider
     watch_colors(provider, initial_css=css)
     return provider
-
-
-def modified_controls(Gtk, modified, tooltip, on_reset):
-    """Shared Modified badge and Reset button for a setting that differs from its default."""
-    badge = Gtk.Label(label="Modified")
-    style(badge, "demiarch-badge")
-    reset = Gtk.Button(label="Reset")
-    reset.set_tooltip_text(tooltip)
-    reset.connect("clicked", on_reset)
-    pair = (badge, reset)
-    for widget in pair:
-        widget.set_no_show_all(True)
-    sync_modified_controls(pair, modified)
-    return pair
-
-
-def sync_modified_controls(pair, modified):
-    for widget in pair:
-        widget.set_visible(bool(modified))
 
 
 def style(widget, *classes):
@@ -4313,6 +4330,492 @@ class AdvancedSection(Gtk.Expander):
 
         GLib.idle_add(scroll_later)
         return True
+
+
+# ── Settings option rows (#743) ─────────────────────────────────────────────
+
+_setting_indicators = weakref.WeakSet()
+
+
+def settings_animations_enabled():
+    """Whether a Settings indicator may fade in (Reduced Effects and GTK both apply)."""
+    settings = Gtk.Settings.get_default()
+    if settings is not None and not settings.get_property("gtk-enable-animations"):
+        return False
+    path = os.path.join(config_home(), "demiarch", "reduced-effects.json")
+    try:
+        if os.path.islink(path):
+            return True
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+        return not (isinstance(data, dict) and data.get("enabled") is True)
+    except (OSError, ValueError):
+        return True
+
+
+def finish_setting_animations():
+    for indicator in list(_setting_indicators):
+        indicator.finish_animation()
+
+
+class ModifiedIndicator(Gtk.EventBox):
+    """A 3px accent mark drawn on the card's right border, beside a modified row."""
+
+    def __init__(self, row, control, label):
+        super().__init__()
+        self.row = row
+        self.control = control
+        self.timer = None
+        self.started = 0.0
+        self.modified = False
+        self.original_description = ""
+        accessible = control.get_accessible()
+        if accessible is not None:
+            self.original_description = accessible.get_description() or ""
+        style(self, "demiarch-modified-indicator")
+        self.set_visible_window(True)
+        self.set_can_focus(False)
+        self.set_no_show_all(True)
+        self.set_tooltip_text("Changed from default. Use Reset to restore the default.")
+        accessible = self.get_accessible()
+        if accessible is not None:
+            accessible.set_name(label + ": changed from default")
+            accessible.set_description("This setting differs from its default. Use Reset to restore it.")
+        _setting_indicators.add(self)
+
+    def finish_animation(self):
+        if self.timer is not None:
+            GLib.source_remove(self.timer)
+            self.timer = None
+        self.set_opacity(1.0)
+
+    def update(self, modified, animate=False):
+        modified = bool(modified)
+        previous = self.modified
+        self.modified = modified
+        accessible = self.control.get_accessible()
+        if accessible is not None:
+            description = self.original_description
+            if modified:
+                note = "Changed from default."
+                description = (description + " " + note).strip()
+            accessible.set_description(description)
+        if not modified:
+            self.finish_animation()
+            self.hide()
+        elif previous and self.get_visible():
+            return
+        else:
+            self.finish_animation()
+            if animate and settings_animations_enabled() and self.row.get_mapped():
+                self.started = time.monotonic()
+                self.set_opacity(0.0)
+                self.timer = GLib.timeout_add(16, self._tick)
+            self.show()
+        parent = self.get_parent()
+        if parent is not None:
+            parent.queue_allocate()
+            parent.queue_draw()
+
+    def _tick(self):
+        elapsed = time.monotonic() - self.started
+        if elapsed >= 0.150 or not settings_animations_enabled():
+            self.timer = None
+            self.set_opacity(1.0)
+            return False
+        self.set_opacity(max(0.0, elapsed / 0.150))
+        return True
+
+    def do_destroy(self):
+        if getattr(self, "timer", None) is not None:
+            GLib.source_remove(self.timer)
+            self.timer = None
+        Gtk.EventBox.do_destroy(self)
+
+
+class SettingsCard(Gtk.Overlay):
+    """A settings card whose row indicators extend across its padding to the right border."""
+
+    def __init__(self, orientation=Gtk.Orientation.VERTICAL, spacing=0, **kwargs):
+        super().__init__(**kwargs)
+        self._body = Gtk.Box(orientation=orientation, spacing=spacing)
+        super().add(self._body)
+        self._indicators = []
+        self.connect("get-child-position", self._on_child_position)
+
+    def pack_start(self, child, expand=True, fill=True, padding=0):
+        self._body.pack_start(child, expand, fill, padding)
+
+    def pack_end(self, child, expand=True, fill=True, padding=0):
+        self._body.pack_end(child, expand, fill, padding)
+
+    def set_spacing(self, spacing):
+        self._body.set_spacing(spacing)
+
+    def get_spacing(self):
+        return self._body.get_spacing()
+
+    def get_children(self):
+        return self._body.get_children()
+
+    def add_indicator(self, indicator):
+        if indicator.get_parent() is self:
+            return
+        self.remove_indicator(indicator)
+        self._indicators.append(indicator)
+        self.add_overlay(indicator)
+        self.queue_allocate()
+
+    def remove_indicator(self, indicator):
+        parent = indicator.get_parent()
+        if isinstance(parent, SettingsCard):
+            if indicator in parent._indicators:
+                parent._indicators.remove(indicator)
+            parent.remove(indicator)
+
+    def _on_child_position(self, _overlay, widget, allocation):
+        if not isinstance(widget, ModifiedIndicator):
+            return False
+        row = widget.row
+        pos = row.translate_coordinates(self, 0, 0)
+        if pos is None:
+            return False
+        height = row.get_allocated_height()
+        inset = min(6, max(0, (height - 1) // 2))
+        width = self.get_allocated_width()
+        allocation.x = 0 if self.get_direction() == Gtk.TextDirection.RTL else max(0, width - 3)
+        allocation.y = pos[1] + inset
+        allocation.width = 3
+        allocation.height = max(1, height - 2 * inset)
+        return True
+
+def _attach_setting_indicator(row, *_args):
+    indicator = row.modified_indicator
+    card = row.get_parent()
+    while card is not None and not isinstance(card, SettingsCard):
+        card = card.get_parent()
+    parent = indicator.get_parent()
+    if card is parent:
+        return
+    if parent is not None:
+        parent.remove_indicator(indicator)
+    if card is not None:
+        card.add_indicator(indicator)
+
+
+def make_setting_source_label(source):
+    """Small, quiet source tag ('demiArch' or 'Hyprland'), never a pill."""
+    lbl = Gtk.Label(label=source, xalign=0)
+    lbl.set_valign(Gtk.Align.CENTER)
+    style(lbl, "dim-label", "demiarch-setting-source")
+    return lbl
+
+
+def style_setting_text(dg_texts, title, descriptions):
+    dg_texts.set_spacing(4)
+    style(title, "demiarch-setting-title")
+    for description in descriptions:
+        style(description, "demiarch-setting-description")
+
+
+class ResetSlot(Gtk.Overlay):
+    """Keeps the Reset button's full width whether or not the button is shown."""
+
+    def __init__(self, button):
+        super().__init__()
+        self.button = button
+        self.set_valign(Gtk.Align.CENTER)
+        style(self, "demiarch-reset-slot")
+        # A transparent, inert copy reserves exactly the button's rendered size.
+        self.placeholder = Gtk.Button(label=button.get_label())
+        self.placeholder.set_opacity(0.0)
+        self.placeholder.set_sensitive(False)
+        self.placeholder.set_can_focus(False)
+        accessible = self.placeholder.get_accessible()
+        if accessible is not None:
+            accessible.set_name("")
+            accessible.set_description("")
+        self.add(self.placeholder)
+        self.add_overlay(button)
+        button.set_no_show_all(True)
+        button.hide()
+
+    def show_button(self, shown):
+        self.button.set_can_focus(bool(shown))
+        self.button.set_sensitive(bool(shown))
+        self.button.set_visible(bool(shown))
+
+
+def pack_setting_controls(row, control, reset):
+    """Place Reset immediately left of the control, in a permanently reserved slot."""
+    right = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+    right.set_valign(Gtk.Align.CENTER)
+    slot = ResetSlot(reset)
+    right.pack_start(slot, False, False, 0)
+    right.pack_start(control, False, False, 0)
+    row.pack_end(right, False, False, 0)
+    row.reset_slot = slot
+    row.setting_control = control
+    return right
+
+
+def setup_setting_row(row, texts, title, description, control, reset):
+    style(row, "demiarch-setting-row")
+    style_setting_text(texts, title, [] if description is None else [description])
+    pack_setting_controls(row, control, reset)
+    indicator = ModifiedIndicator(row, control, title.get_text())
+    row.modified_indicator = indicator
+
+    def hierarchy_changed(widget, _previous=None):
+        if widget.in_destruction():
+            return
+        _attach_setting_indicator(widget)
+
+    row.connect("hierarchy-changed", hierarchy_changed)
+
+    def row_destroyed(_widget):
+        parent = indicator.get_parent()
+        if isinstance(parent, SettingsCard) and not parent.in_destruction():
+            parent.remove_indicator(indicator)
+        if not indicator.in_destruction():
+            indicator.destroy()
+
+    row.connect("destroy", row_destroyed)
+    return indicator
+
+
+def build_panel_setting_row(title, control, reset, description=None, row=None):
+    """Build a dedicated demiArch setting row with the shared Reset slot and accent bar."""
+    if row is None:
+        row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+    texts = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+    texts.set_valign(Gtk.Align.CENTER)
+    title_line = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+    label = Gtk.Label(label=title, xalign=0)
+    label.set_line_wrap(True)
+    title_line.pack_start(label, False, False, 0)
+    source = make_setting_source_label("demiArch")
+    title_line.pack_start(source, False, False, 0)
+    texts.pack_start(title_line, False, False, 0)
+    desc = None
+    if description:
+        desc = Gtk.Label(label=description, xalign=0)
+        desc.set_line_wrap(True)
+        style(desc, "demiarch-empty")
+        texts.pack_start(desc, False, False, 0)
+    row.pack_start(texts, True, True, 0)
+    row.source_label = source
+    row.setting_source = "demiArch"
+    row.setting_title = label
+    row.reset_button = reset
+    setup_setting_row(row, texts, label, desc, control, reset)
+    return row
+
+
+def panel_settings_store():
+    """Load hyprland-settings.py for dedicated panels that share its modified comparison."""
+    for name in ("hyprland_settings_store", "demiarch_panel_settings_store"):
+        if name in sys.modules:
+            return sys.modules[name]
+    import importlib.machinery
+    import importlib.util
+    name = "demiarch_panel_settings_store"
+    path = os.path.join(os.path.dirname(os.path.realpath(__file__)), "hyprland-settings.py")
+    loader = importlib.machinery.SourceFileLoader(name, path)
+    spec = importlib.util.spec_from_loader(name, loader)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    try:
+        loader.exec_module(module)
+    except BaseException:
+        sys.modules.pop(name, None)
+        raise
+    return module
+
+
+def set_setting_row_modified(row, indicator, reset, modified, animate=False):
+    modified = bool(modified)
+    if not modified and reset.has_focus():
+        control = row.setting_control
+        control.grab_focus()
+    row.reset_slot.show_button(modified)
+    indicator.update(modified, animate=animate)
+
+
+_SETTING_CONTROLS = (
+    Gtk.Switch, Gtk.ComboBox, Gtk.Entry, Gtk.Range, Gtk.CheckButton, Gtk.RadioButton,
+)
+
+
+def _setting_walk(widget):
+    yield widget
+    if isinstance(widget, Gtk.Container):
+        for child in widget.get_children():
+            yield from _setting_walk(child)
+
+
+def _has_setting_control(widget):
+    if isinstance(widget, _SETTING_CONTROLS):
+        return True
+    if isinstance(widget, Gtk.Container):
+        return any(_has_setting_control(child) for child in widget.get_children())
+    return False
+
+
+def _inside_settings_card(widget):
+    parent = widget.get_parent()
+    while parent is not None:
+        if isinstance(parent, Gtk.Button):
+            return False
+        if parent.get_style_context().has_class("demiarch-card") or isinstance(parent, AdvancedSection):
+            return True
+        parent = parent.get_parent()
+    return False
+
+
+def decorate_settings_rows(root):
+    """Apply the same title, description and separation to dedicated panel rows."""
+    for widget in list(_setting_walk(root)):
+        if isinstance(widget, Gtk.Grid) and _inside_settings_card(widget):
+            for child in widget.get_children():
+                if isinstance(child, Gtk.Label) and not getattr(child, "_setting_grid_label", False):
+                    # Display grids place a label directly before each setting control.
+                    top = widget.child_get_property(child, "top-attach")
+                    left = widget.child_get_property(child, "left-attach")
+                    neighbor = widget.get_child_at(left + 1, top)
+                    if left in (0, 2) and neighbor is not None and _has_setting_control(neighbor):
+                        style(child, "demiarch-setting-title")
+                        child._setting_grid_label = True
+            continue
+
+        if not isinstance(widget, Gtk.Box) or widget.get_orientation() != Gtk.Orientation.HORIZONTAL:
+            continue
+        ctx = widget.get_style_context()
+        if not ctx.has_class("demiarch-setting-row"):
+            children = widget.get_children()
+            if not children:
+                continue
+            first = children[0]
+            title = None
+            texts = None
+            descriptions = []
+            if isinstance(first, Gtk.Label):
+                title = first
+            elif isinstance(first, Gtk.Box) and first.get_orientation() == Gtk.Orientation.VERTICAL:
+                parts = first.get_children()
+                if parts and isinstance(parts[0], Gtk.Label):
+                    title = parts[0]
+                    texts = first
+                    descriptions = [
+                        p for p in parts[1:]
+                        if isinstance(p, Gtk.Label)
+                        and p.get_style_context().has_class("demiarch-empty")
+                    ]
+            if title is None:
+                continue
+            controls = any(_has_setting_control(child) for child in children[1:])
+            if texts is not None:
+                controls = controls or any(_has_setting_control(p) for p in texts.get_children()[1:])
+            if not controls or not _inside_settings_card(widget):
+                continue
+            style(widget, "demiarch-setting-row", "demiarch-panel-setting-row")
+            style(title, "demiarch-setting-title")
+            if texts is not None:
+                texts.set_spacing(4)
+            for description in descriptions:
+                style(description, "demiarch-setting-description")
+            if not getattr(widget, "setting_source", None):
+                src_lbl = make_setting_source_label("demiArch")
+                src_lbl.set_margin_end(6)
+                widget.pack_start(src_lbl, False, False, 0)
+                widget.reorder_child(src_lbl, 1)
+                src_lbl.show()
+                widget.source_label = src_lbl
+                widget.setting_source = "demiArch"
+
+        parent = widget.get_parent()
+        if not isinstance(parent, Gtk.Box) or parent.get_orientation() != Gtk.Orientation.VERTICAL:
+            continue
+        siblings = parent.get_children()
+        previous = None
+        for sibling in siblings:
+            if sibling is widget:
+                break
+            if sibling.get_visible() or sibling.get_no_show_all() is False and not sibling.get_realized():
+                previous = sibling
+        # Row removal can change which row is first.
+        divided = (
+            previous is not None
+            and previous.get_style_context().has_class("demiarch-setting-row")
+        )
+        if divided:
+            ctx.add_class("demiarch-setting-divided")
+        else:
+            ctx.remove_class("demiarch-setting-divided")
+
+    # Dedicated panels may put a card title and its description in separate children.
+    for widget in _setting_walk(root):
+        if not isinstance(widget, Gtk.Box) or widget.get_orientation() != Gtk.Orientation.VERTICAL:
+            continue
+        if not widget.get_style_context().has_class("demiarch-card"):
+            continue
+        if isinstance(widget.get_parent(), Gtk.Button):
+            continue
+        children = widget.get_children()
+        title = None
+        for index, child in enumerate(children):
+            if index == 0 and isinstance(child, Gtk.Label):
+                title = child
+            elif index == 0 and isinstance(child, Gtk.Box) and child.get_orientation() == Gtk.Orientation.HORIZONTAL:
+                named = [
+                    c for c in child.get_children()
+                    if isinstance(c, Gtk.Label) and c.get_style_context().has_class("name")
+                ]
+                if named:
+                    title = named[0]
+            elif index > 0 and title is not None:
+                if isinstance(child, Gtk.Label) and child.get_style_context().has_class("demiarch-empty"):
+                    style(child, "demiarch-setting-description")
+                break
+        if title is not None:
+            style(title, "demiarch-setting-title")
+
+
+def install_settings_row_styles(root):
+    """Decorate a Settings page now and whenever its panel adds or removes content."""
+    if getattr(root, "_settings_row_styles", False):
+        decorate_settings_rows(root)
+        return
+    root._settings_row_styles = True
+    state = {"pending": None, "destroyed": False}
+
+    def run():
+        state["pending"] = None
+        if not state["destroyed"]:
+            track(root)
+            decorate_settings_rows(root)
+        return False
+
+    def schedule(*_args):
+        if state["pending"] is None and not state["destroyed"]:
+            state["pending"] = GLib.idle_add(run)
+
+    def track(widget):
+        for item in _setting_walk(widget):
+            if isinstance(item, Gtk.Box) and not getattr(item, "_settings_row_tracking", False):
+                item._settings_row_tracking = True
+                item.connect("add", lambda _c, _w: schedule())
+                item.connect("remove", lambda _c, _w: schedule())
+
+    def destroyed(*_args):
+        state["destroyed"] = True
+        if state["pending"] is not None:
+            GLib.source_remove(state["pending"])
+            state["pending"] = None
+
+    root.connect("destroy", destroyed)
+    track(root)
+    decorate_settings_rows(root)
 
 
 class EmbeddedSettingsPage(Gtk.Box):
