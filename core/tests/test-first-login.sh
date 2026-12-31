@@ -71,7 +71,7 @@ fi'
 stub hyprctl 'echo "hyprctl $*" >> "$FAKE/calls"
 case $1 in
   version) printf "{\"commit\":\"%s\",\"abiHash\":\"%s\"}\n" "$(cat "$FAKE/run-commit")" "$(cat "$FAKE/hl-abi")" ;;
-  plugin) [[ $2 == list ]] && cat "$FAKE/loaded" 2>/dev/null; [[ $2 == load ]] && echo "Plugin $(basename "$3" .so) by x:" >> "$FAKE/loaded" ;;
+  plugin) [[ $2 == list ]] && cat "$FAKE/loaded" 2>/dev/null; [[ $2 == load ]] && { echo "Plugin $(basename "$3" .so) by x:" >> "$FAKE/loaded"; echo ok; } ;;
 esac
 exit 0'
 stub make 'echo "make $*" >> "$FAKE/calls"

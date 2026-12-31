@@ -7,6 +7,8 @@
 # ──────────────────────────────────────────────────────────────────────────────────────────────
 set -euo pipefail
 unset DEMIARCH_LIB32_DRIVERS DEMIARCH_LOCAL_CONF DEMIARCH_VIRT DEMIARCH_KEYMAP DEMIARCH_DRY_RUN
+# The host's XDG dirs must not leak into checks that set their own HOME.
+unset XDG_CONFIG_HOME XDG_STATE_HOME
 
 tests_directory=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 repo=$tests_directory/..
@@ -146,7 +148,9 @@ ghostty_is_the_terminal() {
     [[ " $(desktop_profile_modules "$name") " != *" kitty "* ]] || return 1
   done
   [[ $(module_get screensaver repo) == *ghostty* && $(module_get screensaver repo) != *kitty* ]] || return 1
-  grep -q 'local term = "ghostty"' "$repo/desktops/shared/hypr/binds.lua" || return 1
+  grep -qF '"SUPER + T", hl.dsp.exec_cmd(hypr .. "app-open.sh --keybind terminal")' "$repo/desktops/shared/hypr/binds.lua" || return 1
+  # shellcheck disable=SC2016  # a literal $, not an expansion
+  grep -qF 'for candidate in "$terminal" ghostty kitty ' "$repo/desktops/shared/hypr/app-open.sh" || return 1
   hits=$(grep -l 'kitty --class\|exec kitty\|"kitty ' "$repo"/desktops/shared/hypr/*.sh \
     "$repo"/desktops/shared/waybar/updates.sh "$repo"/desktops/shared/hypr/*.lua 2>/dev/null || true)
   [[ -z $hits ]] || return 1
@@ -311,7 +315,8 @@ fonts_are_maple_with_standards() {
   ! grep -rIqi 'cartograph' "$repo/desktops" "$repo/packages" "$repo/lib" "$repo/tools" || return 1
   # JetBrainsMono Nerd Font is allowed only as the fallback right after Maple Mono NF in the bar CSS.
   ! grep -rIni 'jetbrains' "$repo/desktops" "$repo/packages" "$repo/lib" "$repo/tools" \
-    | grep -v 'hypr/demiarch-bar\.py:[0-9]*:  font-family: "Maple Mono NF", "JetBrainsMono Nerd Font", ' | grep -q .
+    | grep -v 'hypr/demiarch-bar\.py:[0-9]*:  font-family: "Maple Mono NF", "JetBrainsMono Nerd Font", ' \
+    | grep -v 'hypr/demiarch-bar\.py:[0-9]*:.*"Maple Mono NF, JetBrainsMono Nerd Font, ' | grep -q .
 }
 
 # Window placement is on both installs now (one desktop, two modes): windowpos.py only moves
@@ -462,8 +467,8 @@ amd_iommu_pt() {
 keys_shared() {
   local b=$repo/desktops/shared/hypr/binds.lua key
   local common=$repo/desktops/shared/hypr/mode-common.lua
-  for key in '"SUPER + T", hl.dsp.exec_cmd(demiarch_chosen_app("terminal", term))' '"SUPER + B", hl.dsp.exec_cmd(demiarch_chosen_app("browser", "brave-origin --new-window"))' \
-      '"SUPER + W", hl.dsp.exec_cmd(demiarch_chosen_app("browser", "brave-origin --new-window"))' '"SUPER + SHIFT + B", hl.dsp.exec_cmd(hypr .. "bar.sh toggle")' \
+  for key in '"SUPER + T", hl.dsp.exec_cmd(hypr .. "app-open.sh --keybind terminal"' '"SUPER + B", hl.dsp.exec_cmd(hypr .. "app-open.sh --keybind browser"' \
+      '"SUPER + W", hl.dsp.exec_cmd(hypr .. "app-open.sh --keybind browser"' '"SUPER + SHIFT + B", hl.dsp.exec_cmd(hypr .. "bar.sh toggle")' \
       '"SUPER + G", hl.dsp.exec_cmd("grok-bot")' '"SUPER + Q", hl.dsp.window.close()' '"SUPER + ALT + S"' '"SUPER + ALT + B"' \
       '"SUPER + F" .. i, hl.dsp.window.move'; do
     grep -qF "$key" "$b" || return 1
@@ -520,7 +525,7 @@ loading_stubs() {
   chmod +x "$s"/*
 }
 loading_run() {  # loading_run [seconds]: run "loading.sh start" with a short timeout
-  HOME=$work/load-home XDG_RUNTIME_DIR=$work XDG_STATE_HOME=$work/load-state DEMIARCH_LOADING_TIMEOUT=${1:-2} \
+  HOME=$work/load-home XDG_CONFIG_HOME=$work/load-home/.config XDG_RUNTIME_DIR=$work XDG_STATE_HOME=$work/load-state DEMIARCH_LOADING_TIMEOUT=${1:-2} \
     PATH=$work/load-stubs:$PATH timeout 20 "$repo/desktops/shared/hypr/loading.sh" start
 }
 loading_screen_works() {
@@ -539,11 +544,11 @@ loading_screen_works() {
   [[ ! -e $work/overlay ]] && (( ($(date +%s%N) - start) < 2000000000 )) || return 1
   # off: it never starts; on: it does again
   rm -f "$work/self-ends" "$work/not-ready"
-  HOME=$work/load-home "$repo/desktops/shared/hypr/loading.sh" off >/dev/null
+  HOME=$work/load-home XDG_CONFIG_HOME=$work/load-home/.config "$repo/desktops/shared/hypr/loading.sh" off >/dev/null
   [[ -e $work/load-home/.config/hypr/loading.disable ]] || return 1
   loading_run 5 || return 1
   [[ ! -e $work/overlay ]] || return 1
-  HOME=$work/load-home "$repo/desktops/shared/hypr/loading.sh" on >/dev/null
+  HOME=$work/load-home XDG_CONFIG_HOME=$work/load-home/.config "$repo/desktops/shared/hypr/loading.sh" on >/dev/null
   DEMIARCH_LOADING=0 loading_run 5 || return 1
   [[ ! -e $work/overlay ]]
 }
@@ -730,7 +735,7 @@ waybar_replaces_hyprpanel() {
   grep -q 'bar.sh start' "$repo/desktops/shared/hypr/autostart.lua" \
     && grep -q 'notifications.sh start' "$repo/desktops/shared/hypr/autostart.lua" \
     && grep -q '"SUPER + SHIFT + B".*bar.sh toggle' "$repo/desktops/shared/hypr/binds.lua" \
-    && grep -q '"SUPER + B".*brave-origin' "$repo/desktops/shared/hypr/binds.lua" \
+    && grep -q '"SUPER + B".*app-open.sh --keybind browser' "$repo/desktops/shared/hypr/binds.lua" \
     && grep -q 'signal_bar USR1' "$repo/desktops/shared/hypr/bar.sh" \
     && grep -q 'bar.hide' "$repo/desktops/shared/hypr/bar.sh" \
     && [[ -x $repo/desktops/shared/hypr/bar.sh && -x $repo/desktops/shared/hypr/power.sh ]] \
@@ -800,7 +805,7 @@ ly_replaces_sddm() {
   grep -q '^bigclock = en$' "$repo/packages/ly/config.ini" || return 1
   grep -q '^border_fg = 0x00b9a8f7$' "$repo/packages/ly/config.ini" || return 1
   grep -q '^fg = 0x00e4e1e9$' "$repo/packages/ly/config.ini" || return 1
-  grep -q '^colormix_col1 = 0x00141218$' "$repo/packages/ly/config.ini" || return 1
+  grep -q '^colormix_col1 = 0x002a1d55$' "$repo/packages/ly/config.ini" || return 1
   grep -qF 'waylandsessions = /etc/ly/wayland-sessions' "$repo/packages/ly/config.ini" || return 1
   grep -qx 'xinitrc = null' "$repo/packages/ly/config.ini" || return 1
   grep -qx 'xsessions = null' "$repo/packages/ly/config.ini" || return 1
@@ -822,7 +827,7 @@ brave_is_the_browser() {
   [[ $(module_get brave-origin aur) == brave-origin-bin ]] || return 1
   [[ $(aur_vetted_maintainer brave-origin-bin) == brave ]] || return 1
   [[ $(module_get brave-origin setup) == browser_brave_origin_setup ]] || return 1
-  grep -qF '"SUPER + W", hl.dsp.exec_cmd(demiarch_chosen_app("browser", "brave-origin' "$repo/desktops/shared/hypr/binds.lua" || return 1
+  grep -qF '"SUPER + W", hl.dsp.exec_cmd(hypr .. "app-open.sh --keybind browser"' "$repo/desktops/shared/hypr/binds.lua" || return 1
   ! grep -q 'firefox' "$repo/desktops/shared/hypr/binds.lua" || return 1
   # Vimium, Enhancer for YouTube and Dark Reader are force-installed by a managed policy.
   jq -e '.ExtensionInstallForcelist | length == 3' "$repo/packages/browser/extensions.json" >/dev/null || return 1
@@ -1455,6 +1460,7 @@ mode_fresh() {  # PROFILE: a home whose install started in PROFILE, with no save
 }
 mode_run() {
   env PATH="$work/mode-stubs:$PATH" HOME="$work/mode-home" DEMIARCH_ROOT="$repo" \
+    XDG_CONFIG_HOME="$work/mode-home/.config" XDG_STATE_HOME="$work/mode-home/.local/state" \
     MODE_CALLS="$work/mode-calls" MODE_CLIENTS="$work/mode-clients.json" \
     HYPRLAND_INSTANCE_SIGNATURE="${MODE_HYPR-test}" "$repo/tools/mode" "$@" 2>&1
 }
@@ -1659,7 +1665,7 @@ minimized_taskbar_wired() {
   grep -q 'minimize.sh adopt' "$common" || return 1
   ! grep -v '^\s*--' "$common" | grep -q 'special:minimized' || return 1
   ! grep -q 'hl.on("window.active", restore)' "$common" || return 1
-  grep -q 'minimize_sh" restore' "$repo/desktops/shared/waybar/taskbar.sh" || return 1
+  grep -q 'minimize_sh" --keep-cursor restore' "$repo/desktops/shared/waybar/taskbar.sh" || return 1
   grep -q 'demiarch-minimized' "$repo/desktops/shared/waybar/taskbar.sh" || return 1
   ! grep -q 'special:minimized", follow' "$repo/desktops/shared/waybar/taskbar.sh" || return 1
 }
@@ -1669,7 +1675,7 @@ check "minimized windows: minimize.sh is linked and wired into the keys, hyprbar
 # Super+D no longer shows the minimized windows, and has no replacement binding yet.
 super_d_e_keybinds() {
   local d common=$repo/desktops/shared/hypr/mode-common.lua
-  grep -q 'hl.bind("SUPER + D", hl.dsp.exec_cmd(files_command))' "$common" && grep -q 'files_command = demiarch_chosen_app("files", "nautilus")' "$common" || return 1
+  grep -q 'hl.bind("SUPER + D", hl.dsp.exec_cmd(files_command))' "$common" && grep -q 'files_command = hypr .. "app-open.sh --keybind files"' "$common" || return 1
   grep -q 'hl.bind("SUPER + E", hl.dsp.window.float({ action = "toggle" }))' "$common" || return 1
   grep -q 'hl.bind("SUPER + V", hl.dsp.window.float({ action = "toggle" }))' "$common" || return 1
   ! grep -q 'hl.bind("SUPER + E", hl.dsp.exec_cmd("nautilus"))' "$common" || return 1
@@ -1944,6 +1950,8 @@ with tempfile.TemporaryDirectory() as d:
         fh.write("@define-color primary #a1a2a3;\n@define-color tertiary #b1b2b3;\n")
         fh.write("@define-color urgent #c1c2c3;\n")
     os.symlink(os.path.abspath(sys.argv[1]), os.path.join(cfg, "style.css"))
+    # style.css imports the panel-offset file that notifications.sh creates at login (#384).
+    open(os.path.join(cfg, "demiarch-panel-offset.css"), "w", encoding="utf-8").close()
     p = Gtk.CssProvider()
     p.connect("parsing-error", lambda _p, _s, err: errors.append(str(err)))
     p.load_from_path(os.path.join(cfg, "style.css"))
@@ -1960,7 +1968,28 @@ matugen_post_hooks_time_out() {
   post_hooks=$(sed -n "s/^post_hook = '\(.*\)'$/\1/p" "$matugen_cfg")
   [[ -n $post_hooks ]] || return 1
   while IFS= read -r hook; do
-    [[ $hook =~ ^timeout\ [0-9]+\  ]] || { echo "not bounded: $hook"; return 1; }
+    # A hook may group commands: "(timeout 5 a || timeout 5 b || true); timeout 20 c".
+    # Every command in it must start with timeout.
+    local part
+    local -a parts=()
+    IFS=';' read -ra parts <<< "$hook"
+    for part in "${parts[@]}"; do
+      local piece
+      local -a pieces=()
+      part=${part//||/$'
+'}
+      part=${part//&&/$'
+'}
+      while IFS= read -r piece; do
+        piece=${piece#"${piece%%[![:space:]]*}"}
+        piece=${piece#\(}
+        piece=${piece#"${piece%%[![:space:]]*}"}
+        piece=${piece%\)}
+        piece=${piece%"${piece##*[![:space:]]}"}
+        [[ -z $piece || $piece == true ]] && continue
+        [[ $piece =~ ^timeout\ [0-9]+\  ]] || { echo "not bounded: $hook"; return 1; }
+      done <<< "$part"
+    done
   done <<< "$post_hooks"
   grep -q "^post_hook = 'timeout 5 swaync-client -rs " "$matugen_cfg" && grep -q "^post_hook = 'timeout 5 hyprctl reload " "$matugen_cfg"
 }

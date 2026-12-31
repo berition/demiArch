@@ -345,7 +345,7 @@ def terminate_panel(pid, timeout=1.0):
         time.sleep(0.02)
 
 
-FOCUS_CLOSE_TOGGLE_WINDOW_MS = 400
+FOCUS_CLOSE_TOGGLE_WINDOW_MS = 1500
 
 
 def record_focus_close(directory, now_ms=None):
@@ -401,7 +401,14 @@ def claim_panel(directory, now_ms=None):
         fcntl.flock(lock, fcntl.LOCK_EX)
         existing = read_pid(pid_path)
         if existing and panel_is_alive(existing):
-            terminate_panel(existing)
+            # Signal the open panel and drop the pid, but do not wait here.
+            # release_panel() takes this same lock on exit, so waiting while
+            # holding it deadlocks until the terminate timeout and leaves the
+            # calendar mapped after the second bar click.
+            try:
+                os.kill(existing, signal.SIGTERM)
+            except OSError:
+                pass
             try:
                 os.unlink(pid_path)
             except OSError:
@@ -412,6 +419,17 @@ def claim_panel(directory, now_ms=None):
         with open(pid_path, "w", encoding="utf-8") as handle:
             handle.write("%d\n" % os.getpid())
         return "open"
+
+
+def is_panel_owner(directory):
+    """Return True while this process still owns panel.pid (not toggled off during startup)."""
+    pid_path = os.path.join(directory, "panel.pid")
+    try:
+        with open(os.path.join(directory, "panel.lock"), "w", encoding="utf-8") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            return read_pid(pid_path) == os.getpid()
+    except OSError:
+        return False
 
 
 def release_panel(directory):
@@ -437,13 +455,16 @@ class CalendarPanel:
         self.win = Gtk.Window(type=Gtk.WindowType.TOPLEVEL)
         self.win.set_title("Calendar")
         self.win.set_decorated(False)
+        if hasattr(dg, "_enable_rgba_visual"):
+            dg._enable_rgba_visual(self.win)
         dg.style(self.win, "demiarch-calendar-window")
 
         self.panel = Gtk.EventBox()
         self.panel.set_visible_window(False)
         self.panel.connect("button-press-event", lambda *_a: True)
         card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-        card.set_size_request(PANEL_WIDTH, -1)
+        border_px = int(round(dg.tooltip_border_settings().get("border_size", 3)))
+        card.set_size_request(PANEL_WIDTH + 2 * max(0, border_px), -1)
         dg.style(card, "demiarch-calendar")
         self.panel.add(card)
 
@@ -481,6 +502,8 @@ class CalendarPanel:
 
         self.win.add(self.panel)
         self.win.connect("destroy", self._on_destroy)
+        self.win.connect("delete-event", self._on_delete_event)
+        self._close_fading = False
         self.win.connect("key-press-event", self.on_key)
         self.win.connect("focus-out-event", self._on_focus_out)
         self._placer = None
@@ -582,16 +605,45 @@ class CalendarPanel:
             self.win.close()
         return False
 
+    def _on_delete_event(self, *_args):
+        """Fade out briefly, then destroy. Skip the fade if the card was never revealed."""
+        if getattr(self, "_close_fading", False):
+            return True
+        fade = getattr(self.dg, "popup_close_should_fade", None)
+        start = getattr(self.dg, "start_popup_close_animation", None)
+        if fade is None or start is None or not fade(self.win, self._placer):
+            return False
+        self._close_fading = True
+        self.win._popup_fading_out = True
+
+        def _finish():
+            self._close_fading = False
+            self.win._popup_fading_out = False
+            try:
+                self.win.destroy()
+            except Exception:
+                pass
+
+        start(self.win, _finish)
+        return True
+
     def _on_destroy(self, *_args):
+        anim = getattr(self.win, "_popup_opacity_anim", None)
+        if anim is not None:
+            anim.stop()
         if self._placer is not None:
             self._placer.stop()
         if self._backdrop is not None:
             self._backdrop.destroy()
             self._backdrop = None
-        self.Gtk.main_quit()
+        if self.Gtk.main_level() > 0:
+            self.Gtk.main_quit()
 
     def show(self):
         self.win.show_all()
+        if self._placer is not None and getattr(self._placer, "_hidden_for_placement", False):
+            self._placer._last_trigger = "show"
+            self._placer.schedule(initial=True)
         if self._backdrop is None and hasattr(self.dg, "_PanelBackdrop"):
             self._backdrop = self.dg._PanelBackdrop(self._outside_click, floating=True)
         if self._backdrop is not None:
@@ -600,34 +652,97 @@ class CalendarPanel:
     def _outside_click(self):
         self.win.close()
 
+    def shutdown(self):
+        """Stop placement and immediately unmap/destroy the window and backdrop."""
+        self._close_fading = False
+        anim = getattr(self.win, "_popup_opacity_anim", None) if self.win is not None else None
+        if anim is not None:
+            anim.stop()
+        if self._placer is not None:
+            self._placer.stop()
+        if self._backdrop is not None:
+            try:
+                self._backdrop.destroy()
+            except Exception:
+                pass
+            self._backdrop = None
+        if self.win is not None:
+            try:
+                self.win.hide()
+            except Exception:
+                pass
+            try:
+                self.win.destroy()
+            except Exception:
+                pass
+        try:
+            self.Gdk.flush()
+        except Exception:
+            pass
+
 
 def run_panel():
-    try:
-        import demiarch_gtk as dg
-        import gi
-        gi.require_version("Gtk", "3.0")
-        gi.require_version("Gdk", "3.0")
-        from gi.repository import Gdk, GLib, Gtk
-    except (ImportError, ValueError) as err:
-        sys.stderr.write("calendar-panel.py: GTK3 is not available (%s)\n" % err)
-        return 1
-
+    # Claim/toggle BEFORE importing GTK3 so a second bar click does not miss the
+    # FOCUS_CLOSE_TOGGLE_WINDOW_MS window while Python loads gi/Gtk (#536, #689).
     directory = state_dir()
     if claim_panel(directory) == "toggle":
         return 0
+    panel = None
     try:
+        try:
+            import demiarch_gtk as dg
+            import gi
+            gi.require_version("Gtk", "3.0")
+            gi.require_version("Gdk", "3.0")
+            from gi.repository import Gdk, GLib, Gtk
+        except (ImportError, ValueError) as err:
+            sys.stderr.write("calendar-panel.py: GTK3 is not available (%s)\n" % err)
+            return 1
+        # A second click during GTK imports already cancelled this startup.
+        if not is_panel_owner(directory):
+            return 0
         dg.init(APP_CLASS)
         panel = CalendarPanel(dg, Gtk, GLib, Gdk, state_directory=directory)
         if hasattr(dg, "track_panel_clearance"):
             # The card sits at the top centre, just below the top bar (#384, #536).
             dg.track_panel_clearance(
                 panel.win, "north", offset=(0, BAR_HEIGHT + PANEL_GAP))
+        cancelled = False
+
+        def _on_shutdown():
+            nonlocal cancelled
+            delayed = getattr(dg, "POPUP_SHUTDOWN_DEFERRED", None)
+            fade = getattr(dg, "popup_signal_fade", None)
+            if (panel is not None and delayed is not None and fade is not None
+                    and Gtk.main_level() > 0 and fade(panel.win, panel._placer)):
+                dg.arm_popup_signal_fallback()
+                try:
+                    if not getattr(panel, "_close_fading", False):
+                        # Gtk.Window.close() queues the request; start the fade synchronously.
+                        panel._on_delete_event()
+                    if getattr(panel, "_close_fading", False):
+                        return delayed
+                except Exception:
+                    pass
+            cancelled = True
+            if panel is not None:
+                # Cancel immediately: no fade, and the surface is gone before returning.
+                panel.shutdown()
+
         # SIGTERM exits promptly even when the main thread is blocked (#561).
-        dg.install_shutdown_signals()
+        dg.install_shutdown_signals(on_shutdown=_on_shutdown)
+        if cancelled or not is_panel_owner(directory):
+            panel.shutdown()
+            return 0
         panel.show()
+        if cancelled or not is_panel_owner(directory):
+            panel.shutdown()
+            return 0
         Gtk.main()
         return 0
     finally:
+        if panel is not None:
+            panel.shutdown()
         release_panel(directory)
 
 

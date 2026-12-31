@@ -258,6 +258,49 @@ else bad "taskbar: clicking a minimized window restores it ($(tags 0xb), active 
 "$tb" 0xc 1
 if [[ $(active) == 0xc && -z $(tags 0xc) ]]; then ok "taskbar: clicking an unfocused window focuses it"
 else bad "taskbar: clicking an unfocused window focuses it (active $(active))"; fi
+
+# Button 1 on an unfocused window focuses it and then raises it to the top (#702).
+raise_after_focus() {
+  local addr=$1 label=$2
+  : > "$MOCK/log"
+  "$tb" "$addr" 1
+  local f r
+  f=$(grep -nF "hl.dsp.focus({ window = \"address:$addr\" })" "$MOCK/log" | head -1 | cut -d: -f1)
+  r=$(grep -nF "hl.dsp.window.alter_zorder({ mode = \"top\", window = \"address:$addr\" })" "$MOCK/log" | head -1 | cut -d: -f1)
+  if [[ -n $f && -n $r && $f -lt $r && $(active) == "$addr" ]]; then ok "$label"
+  else bad "$label (focus line ${f:-none}, raise line ${r:-none}, active $(active)): $(tr '\n' ';' < "$MOCK/log")"; fi
+}
+setup standard; windows
+raise_after_focus 0xc "taskbar: left-click on an unfocused floating window focuses it, then raises it (#702)"
+setup tiling; windows
+raise_after_focus 0xb "taskbar: left-click on an unfocused tiled window focuses it, then raises it (#702)"
+setup standard; windows
+raise_after_focus 0xd "taskbar: left-click on a window on another workspace focuses it, then raises it (#702)"
+
+# The toggle and restore paths keep their behaviour and do not raise.
+no_raise() {
+  ! grep -q 'alter_zorder' "$MOCK/log"
+}
+setup standard; windows
+"$tb" 0xc 1
+: > "$MOCK/log"
+"$tb" 0xc 1
+if [[ $(tags 0xc) == demiarch-minimized && $(ws 0xc) == 1 ]] && no_raise; then
+  ok "taskbar: clicking the focused window still minimizes it without raising (#702)"
+else bad "taskbar: clicking the focused window still minimizes it without raising (#702) ($(tags 0xc), $(tr '\n' ';' < "$MOCK/log"))"; fi
+: > "$MOCK/log"
+"$tb" 0xc 1
+if [[ -z $(tags 0xc) && $(active) == 0xc ]] && no_raise; then
+  ok "taskbar: clicking a minimized window still restores it without an extra raise (#702)"
+else bad "taskbar: clicking a minimized window still restores it without an extra raise (#702) ($(tags 0xc), $(tr '\n' ';' < "$MOCK/log"))"; fi
+setup standard; windows
+: > "$MOCK/log"
+"$tb" 0xb 3
+if [[ $(tags 0xb) == demiarch-minimized ]] && no_raise; then ok "taskbar: right-click minimize does not raise (#702)"
+else bad "taskbar: right-click minimize does not raise (#702) ($(tags 0xb))"; fi
+
+setup standard; windows
+"$tb" 0xc 1
 "$tb" 0xc 1
 if [[ $(tags 0xc) == demiarch-minimized && $(ws 0xc) == 1 ]]; then ok "taskbar: clicking the focused window minimizes it"
 else bad "taskbar: clicking the focused window minimizes it ($(tags 0xc))"; fi
