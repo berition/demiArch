@@ -58,6 +58,7 @@ standalone=(
   test-corner-popups-floating-536
   test-bar-panel-atomic-claim
   test-popup-open-animation
+  test-popup-backdrop-dim
   test-close-issues-on-staging
   test-auto-hdr-602
   test-demiarch-bar-startup
