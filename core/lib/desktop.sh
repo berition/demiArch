@@ -1394,7 +1394,7 @@ browser_newtab_root() {
   if [[ $EUID -eq 0 ]]; then
     env SUDO_USER= DEMIARCH_DESTDIR="${DEMIARCH_DESTDIR:-}" "$@"
   elif [[ -n ${DEMIARCH_DESTDIR:-} ]]; then
-    as_root env DEMIARCH_DESTDIR="${DEMIARCH_DESTDIR:-}" "$@"
+    env DEMIARCH_DESTDIR="${DEMIARCH_DESTDIR:-}" "$@"
   else
     as_root "$@"
   fi
