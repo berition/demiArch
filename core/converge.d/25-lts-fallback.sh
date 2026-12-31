@@ -18,7 +18,19 @@ source "$DEMIARCH_ROOT/lib/packages.sh"
 
 boot=${DEMIARCH_DESTDIR:-}/boot
 conf=''
-for candidate in "$boot/limine.conf" "$boot/limine/limine.conf"; do
+images=$boot
+limine_path=
+candidates=("$boot/limine.conf" "$boot/limine/limine.conf")
+if [[ -e ${DEMIARCH_DESTDIR:-}/etc/demiarch/shared-esp ]]; then
+  images=$boot/EFI/demiarch
+  limine_path=/EFI/demiarch
+  candidates=("$images/limine.conf")
+  if [[ -L $boot/EFI || -L $images || -L $images/limine.conf ]]; then
+    warn "the shared EFI configuration is a symbolic link, so it is left alone"
+    exit 0
+  fi
+fi
+for candidate in "${candidates[@]}"; do
   if [[ -f $candidate ]]; then conf=$candidate; break; fi
 done
 if [[ -z $conf ]]; then
@@ -91,7 +103,7 @@ lts_entry_present() {
 if lts_entry_present; then exit 0; fi
 
 images_ready=1
-[[ -f $boot/vmlinuz-linux-lts && -f $boot/initramfs-linux-lts.img ]] || images_ready=0
+[[ -f $images/vmlinuz-linux-lts && -f $images/initramfs-linux-lts.img ]] || images_ready=0
 if (( ! images_ready )); then
   if [[ -n $dry ]] && (( ${#todo[@]} )); then
     echo "would add $LTS_TITLE to $conf once linux-lts is installed"
@@ -103,7 +115,7 @@ fi
 
 # The entry that boots the stock kernel: the one install.sh writes, else the first entry
 # whose path is /vmlinuz-linux.
-entry=$(awk '
+entry=$(awk -v shared="$limine_path" '
   function flush() { if (block != "" && !found && (title == "/Arch Linux" || title == "/dA - Standard" || stock)) { out = block; found = 1 } }
   /^\/[^\/]/ {
     flush(); block = $0 "\n"; title = $0; sub(/[[:space:]]+$/, "", title); stock = 0; next
@@ -111,7 +123,7 @@ entry=$(awk '
   {
     if (block == "") next
     block = block $0 "\n"
-    if ($0 ~ /^[[:space:]]*path:.*\/vmlinuz-linux[[:space:]]*$/) stock = 1
+    if (((shared == "" && $0 ~ /^[[:space:]]*path:.*\/vmlinuz-linux[[:space:]]*$/) || (shared != "" && $0 ~ /^[[:space:]]*path:[[:space:]]*boot\(\):\/EFI\/demiarch\/vmlinuz-linux[[:space:]]*$/))) stock = 1
   }
   END { flush(); printf "%s", out }
 ' "$conf")
@@ -133,12 +145,12 @@ done
   [[ ! -s $new ]] || echo
   echo "$LTS_TITLE"
   echo "${indent}protocol: linux"
-  echo "${indent}path: boot():/vmlinuz-linux-lts"
+  echo "${indent}path: boot():${limine_path}/vmlinuz-linux-lts"
   printf '%s\n' "$cmdline"
   # Microcode and any other module of the stock entry, then the LTS initramfs.
   grep -E '^[[:space:]]*module_path:' <<< "$entry" \
     | grep -Ev 'initramfs-linux(-fallback)?\.img[[:space:]]*$' || true
-  echo "${indent}module_path: boot():/initramfs-linux-lts.img"
+  echo "${indent}module_path: boot():${limine_path}/initramfs-linux-lts.img"
 } >> "$new"
 
 if [[ -n $dry ]]; then

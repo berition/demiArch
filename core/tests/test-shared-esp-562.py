@@ -333,5 +333,51 @@ ax_format
         self.assertLess(s.index("shared_esp_mount /mnt"), s.index("genfstab -U /mnt"))
 
 
+    def test_converge_updates_only_shared_configuration(self):
+        self.install()
+        own = self.esp / "EFI/demiarch/limine.conf"
+        original = own.read_text()
+        # Keep only the standard entry, renaming it to the old label.
+        standard = original.split("/dA - Fallback")[0].replace("/dA - Standard", "/Arch Linux")
+        own.write_text(standard)
+
+        toolbox = self.base / "toolbox"
+        (toolbox / "lib").mkdir(parents=True)
+        (toolbox / "tools").symlink_to(REPO / "core/tools")
+        for p in (REPO / "core/lib").iterdir():
+            if p.name != "packages.sh":
+                (toolbox / "lib" / p.name).symlink_to(p)
+        (toolbox / "lib/packages.sh").write_text(
+            'source "$REPO/core/lib/packages.sh"\n'
+            'hardware_ensure() { HW_CPU_VENDOR=amd; }\n'
+            'kernel_cmdline_extra() { printf " iommu=pt"; }\n')
+        self.stub("pacman", "#!/bin/bash\nexit 0\n")
+        self.stub("sudo", "#!/bin/sh\nexec \"$@\"\n")
+        env = dict(self.env, DEMIARCH_ROOT=str(toolbox), DEMIARCH_DESTDIR=str(self.root),
+                   DEMIARCH_SKIP_PACKAGES="1")
+        env.pop("DEMIARCH_DRY_RUN", None)
+        scripts = ("25-lts-fallback.sh", "26-limine-labels.sh", "30-kernel-options.sh")
+        for name in scripts:
+            self.run_cmd("bash", REPO / "core/converge.d" / name, env=env)
+        config = own.read_text()
+        for title in ("/dA - Standard", "/dA - Fallback", "/dA - Recovery"):
+            self.assertIn(title, config)
+        paths = [line for line in config.splitlines() if "boot():" in line]
+        self.assertEqual(len(paths), 9, config)
+        self.assertTrue(all("boot():/EFI/demiarch/" in line for line in paths), config)
+        commands = [line for line in config.splitlines() if "cmdline:" in line]
+        self.assertEqual(len(commands), 3, config)
+        self.assertTrue(all("iommu=pt" in line for line in commands), config)
+        self.sync_to_image()
+        self.assert_preserved()
+
+        # A missing shared configuration must never fall back to another system's file.
+        own.unlink()
+        for name in scripts:
+            self.run_cmd("bash", REPO / "core/converge.d" / name, env=env)
+        self.assertFalse(own.exists())
+        self.sync_to_image()
+        self.assert_preserved()
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
