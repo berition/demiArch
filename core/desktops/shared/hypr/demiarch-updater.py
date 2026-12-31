@@ -109,50 +109,10 @@ window.demiarch-updater-window.opaque-fallback {{
 .demiarch-updater-frame {{
   background-color: alpha({surface}, 0.88);
   color: {text};
-  border-style: solid;
-  border-color: alpha({primary}, 0.55);
-  border-width: 2px;
-  border-radius: 10px;
   padding: 16px;
   font-family: "Maple Mono NF", "Noto Sans", sans-serif;
   font-style: italic;
   font-size: 11pt;
-}}
-.demiarch-updater-frame.center {{
-  border-radius: 10px;
-  border-width: 2px;
-}}
-.demiarch-updater-frame.northwest {{
-  border-radius: 0 0 10px 0;
-  border-width: 0 2px 2px 0;
-}}
-.demiarch-updater-frame.northeast {{
-  border-radius: 0 0 0 10px;
-  border-width: 0 0 2px 2px;
-}}
-.demiarch-updater-frame.southwest {{
-  border-radius: 0 10px 0 0;
-  border-width: 2px 2px 0 0;
-}}
-.demiarch-updater-frame.southeast {{
-  border-radius: 10px 0 0 0;
-  border-width: 2px 0 0 2px;
-}}
-.demiarch-updater-frame.north {{
-  border-radius: 0 0 10px 10px;
-  border-width: 0 2px 2px 2px;
-}}
-.demiarch-updater-frame.south {{
-  border-radius: 10px 10px 0 0;
-  border-width: 2px 2px 0 2px;
-}}
-.demiarch-updater-frame.west {{
-  border-radius: 0 10px 10px 0;
-  border-width: 2px 2px 2px 0;
-}}
-.demiarch-updater-frame.east {{
-  border-radius: 10px 0 0 10px;
-  border-width: 2px 0 2px 2px;
 }}
 .demiarch-updater-header {{
   padding: 0 2px 10px 2px;
@@ -1817,6 +1777,12 @@ def _tooltip_border_css(palette):
 def _apply_css(Gdk, Gtk, palette):
     provider = Gtk.CssProvider()
     css = UPDATER_CSS.format(**palette) + _tooltip_border_css(palette)
+    dg = _import_demiarch_gtk()
+    css += dg.popup_border_css(
+        settings=dg.tooltip_border_settings(),
+        primary=palette["primary"],
+        selectors=(".demiarch-updater-frame",),
+    )
     provider.load_from_data(css.encode("utf-8"))
     screen = Gdk.Screen.get_default()
     if screen is not None:

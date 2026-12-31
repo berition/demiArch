@@ -89,50 +89,10 @@ window.demiarch-menu-window {{
 .demiarch-menu-frame {{
   background-color: alpha({surface}, 0.88);
   color: {text};
-  border-style: solid;
-  border-color: alpha({primary}, 0.55);
-  border-width: 2px;
-  border-radius: 10px;
   padding: 10px;
   font-family: "Maple Mono NF", "Noto Sans", sans-serif;
   font-style: italic;
   font-size: 11pt;
-}}
-.demiarch-menu-frame.center {{
-  border-radius: 10px;
-  border-width: 2px;
-}}
-.demiarch-menu-frame.northwest {{
-  border-radius: 0 0 10px 0;
-  border-width: 0 2px 2px 0;
-}}
-.demiarch-menu-frame.northeast {{
-  border-radius: 0 0 0 10px;
-  border-width: 0 0 2px 2px;
-}}
-.demiarch-menu-frame.southwest {{
-  border-radius: 0 10px 0 0;
-  border-width: 2px 2px 0 0;
-}}
-.demiarch-menu-frame.southeast {{
-  border-radius: 10px 0 0 0;
-  border-width: 2px 0 0 2px;
-}}
-.demiarch-menu-frame.north {{
-  border-radius: 0 0 10px 10px;
-  border-width: 0 2px 2px 2px;
-}}
-.demiarch-menu-frame.south {{
-  border-radius: 10px 10px 0 0;
-  border-width: 2px 2px 0 2px;
-}}
-.demiarch-menu-frame.west {{
-  border-radius: 0 10px 10px 0;
-  border-width: 2px 2px 2px 0;
-}}
-.demiarch-menu-frame.east {{
-  border-radius: 10px 0 0 10px;
-  border-width: 2px 0 2px 2px;
 }}
 .demiarch-menu-header {{
   padding: 2px 6px 8px 6px;
@@ -902,7 +862,14 @@ def build_menu_css(colors=None):
         pal.update(_GTK_CACHE["dg"].palette())
     else:
         pal.update(_read_palette_fast())
-    return MENU_CSS.format(**pal)
+    dg = _GTK_CACHE.get("dg")
+    if dg is None:
+        import demiarch_gtk as dg
+    return MENU_CSS.format(**pal) + dg.popup_border_css(
+        settings=dg.tooltip_border_settings(),
+        primary=pal["primary"],
+        selectors=(".demiarch-menu-frame",),
+    )
 
 
 def _is_icon_name(icon):

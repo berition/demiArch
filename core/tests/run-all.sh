@@ -62,6 +62,7 @@ standalone=(
   test-popup-open-animation
   test-popup-backdrop-dim
   test-unified-panels
+  test-popup-borders-unified
   test-close-issues-on-staging
   test-auto-hdr-602
   test-demiarch-bar-startup

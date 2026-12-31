@@ -63,7 +63,6 @@ CENTER_WIDTH = 640
 CENTER_HEIGHT = 460
 CORNER_WIDTH = 480
 CORNER_HEIGHT = 520
-CORNER_BIG = 10.0
 ICON_SIZE = 28
 
 DEFAULT_PALETTE = {
@@ -871,71 +870,24 @@ def rank_apps(apps, query):
 
 
 def frame_geometry_for_anchor(anchor):
-    """Return (radii_tuple, visible_edges_dict, bottom_up) matching demiarch_menu.py.
+    """Return (radii_tuple, visible_edges_dict, bottom_up) for every anchor.
 
-    radii_tuple is (top_left, top_right, bottom_right, bottom_left).
-    visible_edges_dict matches demiarch_menu.py's per-anchor border-width edges.
+    radii_tuple is (top_left, top_right, bottom_right, bottom_left). Every anchor draws
+    all four edges and rounds all four corners; only the content order depends on the anchor.
     """
     a = anchor if anchor in VALID_ANCHORS else "center"
     bottom_up = a in SOUTH_ANCHORS
-    if a == "southwest":
-        return (
-            (0.0, CORNER_BIG, 0.0, 0.0),
-            {"top": True, "right": True, "bottom": False, "left": False},
-            bottom_up,
-        )
-    if a == "southeast":
-        return (
-            (CORNER_BIG, 0.0, 0.0, 0.0),
-            {"top": True, "right": False, "bottom": False, "left": True},
-            bottom_up,
-        )
-    if a == "northwest":
-        return (
-            (0.0, 0.0, CORNER_BIG, 0.0),
-            {"top": False, "right": True, "bottom": True, "left": False},
-            bottom_up,
-        )
-    if a == "northeast":
-        return (
-            (0.0, 0.0, 0.0, CORNER_BIG),
-            {"top": False, "right": False, "bottom": True, "left": True},
-            bottom_up,
-        )
-    if a == "south":
-        return (
-            (CORNER_BIG, CORNER_BIG, 0.0, 0.0),
-            {"top": True, "right": True, "bottom": False, "left": True},
-            bottom_up,
-        )
-    if a == "north":
-        return (
-            (0.0, 0.0, CORNER_BIG, CORNER_BIG),
-            {"top": False, "right": True, "bottom": True, "left": True},
-            bottom_up,
-        )
-    if a == "west":
-        return (
-            (0.0, CORNER_BIG, CORNER_BIG, 0.0),
-            {"top": True, "right": True, "bottom": True, "left": False},
-            bottom_up,
-        )
-    if a == "east":
-        return (
-            (CORNER_BIG, 0.0, 0.0, CORNER_BIG),
-            {"top": True, "right": False, "bottom": True, "left": True},
-            bottom_up,
-        )
+    radius = float(_import_demiarch_gtk().tooltip_border_settings()["rounding"])
     return (
-        (CORNER_BIG, CORNER_BIG, CORNER_BIG, CORNER_BIG),
+        (radius, radius, radius, radius),
         {"top": True, "right": True, "bottom": True, "left": True},
-        False,
+        bottom_up,
     )
 
 
 def build_launcher_css(palette):
     """Build GTK3 CSS matching demiarch_menu.py's matugen theme 1:1."""
-    return f"""
+    css = f"""
 window.demiarch-launcher {{
   background-color: transparent;
   background-image: none;
@@ -943,50 +895,10 @@ window.demiarch-launcher {{
 .demiarch-launcher .launcher-frame {{
   background-color: alpha({palette['surface']}, 0.88);
   color: {palette['text']};
-  border-style: solid;
-  border-color: alpha({palette['primary']}, 0.55);
-  border-width: 2px;
-  border-radius: 10px;
   padding: 10px;
   font-family: "Maple Mono NF", "Noto Sans", sans-serif;
   font-style: italic;
   font-size: 11pt;
-}}
-.demiarch-launcher .launcher-frame.center {{
-  border-radius: 10px;
-  border-width: 2px;
-}}
-.demiarch-launcher .launcher-frame.northwest {{
-  border-radius: 0 0 10px 0;
-  border-width: 0 2px 2px 0;
-}}
-.demiarch-launcher .launcher-frame.northeast {{
-  border-radius: 0 0 0 10px;
-  border-width: 0 0 2px 2px;
-}}
-.demiarch-launcher .launcher-frame.southwest {{
-  border-radius: 0 10px 0 0;
-  border-width: 2px 2px 0 0;
-}}
-.demiarch-launcher .launcher-frame.southeast {{
-  border-radius: 10px 0 0 0;
-  border-width: 2px 0 0 2px;
-}}
-.demiarch-launcher .launcher-frame.north {{
-  border-radius: 0 0 10px 10px;
-  border-width: 0 2px 2px 2px;
-}}
-.demiarch-launcher .launcher-frame.south {{
-  border-radius: 10px 10px 0 0;
-  border-width: 2px 2px 0 2px;
-}}
-.demiarch-launcher .launcher-frame.west {{
-  border-radius: 0 10px 10px 0;
-  border-width: 2px 2px 2px 0;
-}}
-.demiarch-launcher .launcher-frame.east {{
-  border-radius: 10px 0 0 10px;
-  border-width: 2px 0 2px 2px;
 }}
 .demiarch-launcher * {{
   min-height: 0;
@@ -1100,6 +1012,12 @@ window.demiarch-launcher {{
   background-color: alpha({palette['primary']}, 0.65);
 }}
 """
+    dg = _import_demiarch_gtk()
+    return css + dg.popup_border_css(
+        settings=dg.tooltip_border_settings(),
+        primary=palette["primary"],
+        selectors=(".demiarch-launcher .launcher-frame",),
+    )
 
 
 def _import_gtk():
