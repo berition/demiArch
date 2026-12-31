@@ -1330,27 +1330,157 @@ def restore_cursor_after_capture(hidden):
             log_diagnostic("error", "could not restore the cursor after capture")
 
 
-def _capture_frame_wait_s():
-    """Two frame times of the focused monitor, falling back to 60 Hz."""
+def _num(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+
+def _capture_frame_wait_s(monitors=None, rect=None):
+    """Two frame times of the captured or focused monitor, falling back to 60 Hz."""
     refresh = 60.0
-    monitors = _hyprctl_json(["monitors"], timeout=0.06)
+    if monitors is None:
+        monitors = _hyprctl_json(["monitors"], timeout=0.06)
     if isinstance(monitors, list):
-        for monitor in monitors:
-            if isinstance(monitor, dict) and monitor.get("focused"):
-                rate = monitor.get("refreshRate")
-                if (isinstance(rate, (int, float)) and not isinstance(rate, bool)
-                        and 0 < rate <= 1000):
-                    refresh = max(float(rate), 10.0)
-                break
+        selected = None
+        if rect is not None:
+            for m in monitors:
+                box = _capture_monitor_box(m)
+                if box and box[0] <= rect.cx < box[2] and box[1] <= rect.cy < box[3]:
+                    selected = m
+                    break
+        if selected is None:
+            selected = next((m for m in monitors if isinstance(m, dict) and m.get("focused")), None)
+        if selected is not None:
+            rate = selected.get("refreshRate")
+            if _num(rate) and 0 < rate <= 1000:
+                refresh = max(float(rate), 10.0)
     return 2.0 / refresh
 
 
+def _capture_monitor_box(m):
+    if not isinstance(m, dict) or m.get("disabled"):
+        return None
+    x, y, w, h = m.get("x"), m.get("y"), m.get("width"), m.get("height")
+    scale = m.get("scale", 1)
+    if not all(_num(v) for v in (x, y, w, h, scale)) or w <= 0 or h <= 0 or scale <= 0:
+        return None
+    w, h = w / scale, h / scale
+    transform = m.get("transform", 0)
+    if isinstance(transform, int) and transform % 2 == 1:
+        w, h = h, w
+    return x, y, x + w, y + h
+
+
+def _capture_hardware_cursor(rect, mode, monitors):
+    """True only when every captured monitor reports a hardware cursor."""
+    if type(mode) is not int or mode not in (0, 2) or not isinstance(monitors, list):
+        return False
+    relevant = []
+    for m in monitors:
+        box = _capture_monitor_box(m)
+        if box and box[0] < rect.right and rect.x < box[2] and box[1] < rect.bottom and rect.y < box[3]:
+            relevant.append(m)
+    return bool(relevant) and all(m.get("hardwareCursorsInUse") is True for m in relevant)
+
+
+def _capture_cursor_margin():
+    # Leave room for the whole cursor image, including rotation and stretching.
+    size = 24
+    for name in ("HYPRCURSOR_SIZE", "XCURSOR_SIZE"):
+        try:
+            size = max(size, int(os.environ.get(name, "0")))
+        except ValueError:
+            pass
+    return max(96, 3 * size)
+
+
+def _capture_warp_target(rect, monitors, original, margin):
+    ox, oy = original
+    def outside(x, y):
+        return (x < rect.x - margin or x > rect.right + margin
+                or y < rect.y - margin or y > rect.bottom + margin)
+
+    same, other = [], []
+    for m in monitors if isinstance(monitors, list) else []:
+        box = _capture_monitor_box(m)
+        if not box or m.get("mirrorOf", "none") not in ("none", "", None):
+            continue
+        # Stay inside the monitor edges, allowing for cursor:hotspot_padding (up to 20).
+        x0, y0, x1, y1 = math.ceil(box[0] + 21), math.ceil(box[1] + 21), math.floor(box[2] - 21), math.floor(box[3] - 21)
+        if x0 > x1 or y0 > y1:
+            continue
+        px, py = min(x1, max(x0, ox)), min(y1, max(y0, oy))
+        candidates = [
+            (math.floor(rect.x - margin - 1), py),
+            (math.ceil(rect.right + margin + 1), py),
+            (px, math.floor(rect.y - margin - 1)),
+            (px, math.ceil(rect.bottom + margin + 1)),
+            (x0, y0), (x1, y0), (x0, y1), (x1, y1),
+            ((x0 + x1) // 2, (y0 + y1) // 2),
+        ]
+        target = same if (box[0] < rect.right and rect.x < box[2]
+                          and box[1] < rect.bottom and rect.y < box[3]) else other
+        target.extend((x, y) for x, y in candidates
+                      if x0 <= x <= x1 and y0 <= y <= y1 and outside(x, y))
+    candidates = same or other
+    if not candidates:
+        return None
+    return min(candidates, key=lambda p: (p[0] - ox) ** 2 + (p[1] - oy) ** 2)
+
+
+def _warp_cursor_for_capture(pos, timeout=0.1):
+    x, y = pos
+    try:
+        res = subprocess.run(
+            ["hyprctl", "eval", f"hl.dispatch(hl.dsp.cursor.move({{ x = {x}, y = {y} }}))"],
+            capture_output=True, text=True, timeout=timeout, check=False,
+        )
+        return res.returncode == 0 and (res.stdout or "").strip() in ("ok", "")
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def restore_cursor_position_after_capture(original):
+    if original is not None and not _warp_cursor_for_capture(original):
+        log_diagnostic("info", "could not restore the cursor position after capture; retrying")
+        if not _warp_cursor_for_capture(original):
+            log_diagnostic("error", "could not restore the cursor position after capture")
+
+
+def warp_cursor_for_capture(state, rect, monitors):
+    """Move a software cursor out of the capture region. Returns the outcome."""
+    if rect is None or not isinstance(monitors, list):
+        return "fallback"
+    zoom = _hyprctl_json(["getoption", "cursor:zoom_factor"], timeout=0.06)
+    # Moving the cursor while zoomed would also move the captured view.
+    if isinstance(zoom, dict) and _num(zoom.get("float")) and zoom["float"] != 1:
+        return "fallback"
+    cursor = _hyprctl_json(["cursorpos"], timeout=0.06)
+    if not isinstance(cursor, dict) or not _num(cursor.get("x")) or not _num(cursor.get("y")):
+        return "fallback"
+    original = (cursor["x"], cursor["y"])
+    margin = _capture_cursor_margin()
+    ox, oy = original
+    if (ox < rect.x - margin or ox > rect.right + margin
+            or oy < rect.y - margin or oy > rect.bottom + margin):
+        return "outside"
+    target = _capture_warp_target(rect, monitors, original, margin)
+    if target is None:
+        return "fallback"
+    # A timed-out request may still have reached the compositor.
+    state["warp"] = original
+    if _warp_cursor_for_capture(target):
+        return "warped"
+    restore_cursor_position_after_capture(original)
+    state["warp"] = None
+    return "fallback"
+
+
 @contextlib.contextmanager
-def capture_without_cursor():
-    """Pause cursor trails and hide the pointer while a frame is captured."""
+def capture_without_cursor(rect=None):
+    """Pause cursor trails and keep the pointer out of the captured frame."""
     started = time.monotonic()
     deadline = started + CAPTURE_PREPARE_S - CAPTURE_SETTLE_S
-    state = {"cursor": False}
+    state = {"cursor": False, "warp": None}
     trails_pid = None
     previous = {}
     cleaning = False
@@ -1372,8 +1502,34 @@ def capture_without_cursor():
         except Exception as exc:
             log_diagnostic("info", f"could not pause cursor trails for capture: {exc}")
         hidden = False
+        warped = False
+        monitors = None
+        hardware = False
         try:
-            hidden = hide_cursor_for_capture(state, deadline)
+            if rect is not None and shutil.which("hyprctl"):
+                option = _hyprctl_json(["getoption", "cursor:no_hardware_cursors"], timeout=0.06)
+                mode = option.get("int") if isinstance(option, dict) else None
+                monitors = _hyprctl_json(["monitors"], timeout=0.06)
+                hardware = _capture_hardware_cursor(rect, mode, monitors)
+            if not hardware:
+                if rect is not None and shutil.which("hyprctl"):
+                    outcome = "fallback"
+                    visible = _cursor_invisible_option(timeout=0.06)
+                    if visible is False:
+                        try:
+                            outcome = warp_cursor_for_capture(state, rect, monitors)
+                        except Exception as exc:
+                            log_diagnostic("info", f"could not move the cursor for capture: {exc}")
+                            if state["warp"] is not None:
+                                restore_cursor_position_after_capture(state["warp"])
+                                state["warp"] = None
+                    warped = outcome == "warped"
+                    if outcome == "fallback" and visible is False:
+                        # Detection uses its own short timeouts; still allow the fallback hide.
+                        hidden = hide_cursor_for_capture(
+                            state, max(deadline, time.monotonic() + 0.14))
+                else:
+                    hidden = hide_cursor_for_capture(state, deadline)
         except Exception as exc:
             log_diagnostic("info", f"could not hide the cursor for capture: {exc}")
         hidden_at = time.monotonic()
@@ -1390,12 +1546,14 @@ def capture_without_cursor():
                     time.sleep(min(0.005, remaining))
             if hidden:
                 # Overlap the trails and monitor query with Hyprland's cursor timer.
-                frame_wait = _capture_frame_wait_s()
+                frame_wait = _capture_frame_wait_s(monitors, rect)
                 remaining = hidden_at + CAPTURE_CURSOR_TICK_S - time.monotonic()
                 if remaining > 0:
                     time.sleep(remaining)
                 # Let the compositor present the hidden cursor and trails.
                 time.sleep(frame_wait)
+            elif warped:
+                time.sleep(_capture_frame_wait_s(monitors, rect))
             elif trails_hidden:
                 time.sleep(CAPTURE_SETTLE_S)
         except Exception as exc:
@@ -1404,6 +1562,10 @@ def capture_without_cursor():
     finally:
         cleaning = True
         try:
+            try:
+                restore_cursor_position_after_capture(state["warp"])
+            except Exception as exc:
+                log_diagnostic("info", f"could not restore the cursor position after capture: {exc}")
             try:
                 restore_cursor_after_capture(state["cursor"])
             except Exception as exc:
@@ -1471,7 +1633,7 @@ def _capture_window_frame(address, rect, *, output_path=None, timeout_ms=1000, b
             pass
 
     try:
-        with capture_without_cursor():
+        with capture_without_cursor(rect):
             for idx, cmd in enumerate(commands):
                 remaining = deadline - time.monotonic()
                 if idx > 0 and remaining <= 0.01:

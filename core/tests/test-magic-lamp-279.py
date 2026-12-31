@@ -1576,6 +1576,169 @@ while True:
         self.assertEqual(self.cursor_writes, [True, False])
         self.assertFalse(self.invisible)
 
+    def cursor_path_capture(self, mode, monitors, outcome="ok", cursor=None, warp_failure=None):
+        self.outcome = outcome
+        events = []
+        position = list(cursor or [100, 100])
+
+        def query(args, timeout=0.35):
+            events.append(("query", " ".join(args)))
+            if args == ["getoption", "cursor:no_hardware_cursors"]:
+                return None if mode is None else {"int": mode}
+            if args == ["monitors"]:
+                return monitors
+            if args == ["cursorpos"]:
+                return {"x": position[0], "y": position[1]}
+            if args == ["getoption", "cursor:zoom_factor"]:
+                return {"float": 1.0}
+            return self.query(args, timeout=timeout)
+
+        def sleep(seconds):
+            events.append(("sleep", round(seconds, 6)))
+
+        def command(cmd, **kwargs):
+            if cmd[:2] == ["hyprctl", "eval"]:
+                if "hl.dsp.cursor.move" in cmd[2]:
+                    import re
+                    match = re.search(r"x = ([-\d.]+), y = ([-\d.]+)", cmd[2])
+                    self.assertIsNotNone(match)
+                    position[:] = [float(match.group(1)), float(match.group(2))]
+                    events.append(("warp", position[0], position[1]))
+                    if warp_failure and len([e for e in events if e[0] == "warp"]) == 1:
+                        raise subprocess.TimeoutExpired(cmd, kwargs["timeout"])
+                    return subprocess.CompletedProcess(cmd, 0, "ok\n", "")
+                hide = "invisible = true" in cmd[2]
+                events.append(("hide" if hide else "show",))
+            else:
+                events.append(("capture", position[0], position[1]))
+            return self.run_command(cmd, **kwargs)
+
+        with self.mock.patch.dict(os.environ, {"HYPRCURSOR_SIZE": "24", "XCURSOR_SIZE": "24"}), \
+                self.mock.patch.object(ml, "_hyprctl_json", side_effect=query), \
+                self.mock.patch.object(ml.subprocess, "run", side_effect=command), \
+                self.mock.patch.object(ml.time, "sleep", side_effect=sleep):
+            if outcome == "raise":
+                with self.assertRaisesRegex(RuntimeError, "capture interrupted"):
+                    self.capture()
+            else:
+                self.assertTrue(self.capture()[0])
+        return [e for e in events if e[0] != "query"], events
+
+    @staticmethod
+    def cursor_monitor(**changes):
+        monitor = {"x": 0, "y": 0, "width": 1920, "height": 1080, "scale": 1,
+                   "transform": 0, "refreshRate": 120, "focused": True,
+                   "hardwareCursorsInUse": True}
+        monitor.update(changes)
+        return monitor
+
+    def test_hardware_cursor_captures_without_hiding_or_waiting(self):
+        for mode in (0, 2):
+            with self.subTest(mode=mode):
+                actions, events = self.cursor_path_capture(mode, [self.cursor_monitor()])
+                self.assertEqual(actions, [("capture", 100, 100)])
+                self.assertNotIn(("query", "getoption cursor:invisible"), events)
+                self.assertEqual(self.cursor_writes, [])
+
+    def test_cursor_mode_detection_uses_software_path_when_unknown(self):
+        missing = self.cursor_monitor()
+        del missing["hardwareCursorsInUse"]
+        cases = (
+            (1, [self.cursor_monitor()]),
+            (0, [self.cursor_monitor(hardwareCursorsInUse=False)]),
+            (2, [self.cursor_monitor(hardwareCursorsInUse=False)]),
+            (2, [missing]),
+            (None, [self.cursor_monitor()]),
+            (3, [self.cursor_monitor()]),
+        )
+        for mode, monitors in cases:
+            with self.subTest(mode=mode, monitors=monitors):
+                actions, _ = self.cursor_path_capture(mode, monitors)
+                self.assertEqual([a[0] for a in actions], ["warp", "sleep", "capture", "warp"])
+        actions, _ = self.cursor_path_capture(2, [self.cursor_monitor(x=3000)])
+        self.assertEqual([a[0] for a in actions], ["warp", "sleep", "capture", "warp"])
+        for monitors in (None, []):
+            with self.subTest(monitors=monitors):
+                actions, _ = self.cursor_path_capture(2, monitors)
+                self.assertIn(("hide",), actions)
+                self.assertEqual(actions[-1], ("show",))
+                self.assertFalse(any(a[0] == "warp" for a in actions))
+
+    def test_software_cursor_warps_out_and_back_on_success_and_error(self):
+        monitor = self.cursor_monitor(hardwareCursorsInUse=False)
+        for outcome in ("ok", "raise"):
+            with self.subTest(outcome=outcome):
+                actions, _ = self.cursor_path_capture(1, [monitor], outcome=outcome)
+                # Left of and above the capture don't fit on the monitor; use the nearest side.
+                expected = (100, 317)
+                self.assertEqual(actions, [
+                    ("warp", *expected),
+                    ("sleep", round(2.0 / 120, 6)),
+                    ("capture", *expected),
+                    ("warp", 100, 100),
+                ])
+                self.assertEqual(self.cursor_writes, [])
+
+    def test_software_cursor_outside_region_is_left_alone(self):
+        actions, _ = self.cursor_path_capture(
+            1, [self.cursor_monitor(hardwareCursorsInUse=False)], cursor=[1500, 900])
+        self.assertEqual(actions, [("capture", 1500, 900)])
+
+    def test_warp_uses_another_monitor_or_hiding_when_no_room(self):
+        tiny = self.cursor_monitor(width=320, height=240, hardwareCursorsInUse=False)
+        second = self.cursor_monitor(x=320, focused=False, hardwareCursorsInUse=False)
+        actions, _ = self.cursor_path_capture(1, [tiny, second])
+        self.assertEqual(actions[0][0], "warp")
+        self.assertGreaterEqual(actions[0][1], 320)
+        self.assertEqual(actions[-1], ("warp", 100, 100))
+
+        actions, _ = self.cursor_path_capture(1, [tiny])
+        self.assertEqual(actions[0], ("hide",))
+        self.assertIn(("capture", 100, 100), actions)
+        self.assertEqual(actions[-1], ("show",))
+        self.assertFalse(any(a[0] == "warp" for a in actions))
+
+        actions, _ = self.cursor_path_capture(
+            1, [self.cursor_monitor(hardwareCursorsInUse=False)], warp_failure=True)
+        self.assertEqual([a[0] for a in actions],
+                         ["warp", "warp", "hide", "sleep", "sleep", "capture", "show"])
+        self.assertEqual(actions[1], ("warp", 100, 100))
+        self.assertFalse(self.invisible)
+
+    def test_termination_while_cursor_is_warped_restores_position(self):
+        import signal
+        original = signal.getsignal(signal.SIGTERM)
+        signal.signal(signal.SIGTERM, signal.SIG_DFL)
+
+        def sleep(_seconds):
+            self.assertNotIn(signal.getsignal(signal.SIGTERM), (signal.SIG_DFL, signal.SIG_IGN))
+            os.kill(os.getpid(), signal.SIGTERM)
+
+        try:
+            monitor = self.cursor_monitor(hardwareCursorsInUse=False)
+            queries = {
+                "cursor:no_hardware_cursors": {"int": 1},
+                "cursor:invisible": {"bool": False},
+                "cursor:zoom_factor": {"float": 1.0},
+            }
+            def query(args, timeout=0.35):
+                if args == ["monitors"]:
+                    return [monitor]
+                if args == ["cursorpos"]:
+                    return {"x": 100, "y": 100}
+                return queries.get(args[-1])
+
+            with self.mock.patch.object(ml, "_hyprctl_json", side_effect=query), \
+                    self.mock.patch.object(ml, "_warp_cursor_for_capture", return_value=True) as warp, \
+                    self.mock.patch.object(ml.time, "sleep", side_effect=sleep):
+                with self.assertRaises(SystemExit):
+                    self.capture()
+                self.assertEqual(warp.call_count, 2)
+                self.assertEqual(warp.call_args_list[-1].args[0], (100, 100))
+        finally:
+            signal.signal(signal.SIGTERM, original)
+        self.assertEqual(self.captures, [])
+
     def test_overlay_input_region_stays_empty(self):
         import ast
         import types
