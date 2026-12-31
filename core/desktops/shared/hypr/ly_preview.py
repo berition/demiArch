@@ -904,11 +904,13 @@ class LyPreview:
                 cr.clip()
                 if size >= 3:
                     offset = inset + line / 2.0
-                    dash = 8 if size >= 40 else 4
-                    cr.set_line_width(line)
-                    cr.set_dash([dash, dash / 2.0])
-                    cr.rectangle(x + offset, y + offset, w - 2 * offset, h - 2 * offset)
-                    cr.stroke()
+                    rw, rh = w - 2 * offset, h - 2 * offset
+                    if rw > 0 and rh > 0:
+                        dash = 8 if size >= 40 else 4
+                        cr.set_line_width(line)
+                        cr.set_dash([dash, dash / 2.0])
+                        cr.rectangle(x + offset, y + offset, rw, rh)
+                        cr.stroke()
                 else:
                     # A region only one or two pixels thick has room for a single line.
                     cr.set_dash([])
@@ -1091,6 +1093,7 @@ def _font_metrics(cell_width, cell_height):
     if cached is not None:
         return cached
     surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, 1, 1)
+    cr = None
     try:
         cr = cairo.Context(surface)
         cr.select_font_face("monospace")
@@ -1102,6 +1105,7 @@ def _font_metrics(cell_width, cell_height):
         glyph_h = (ascent + descent) * font_scale
         scaled_ascent = ascent * font_scale + (cell_height - glyph_h) / 2
     finally:
+        cr = None
         surface.finish()
     _FONT_METRICS_CACHE[key] = (font_scale, scaled_ascent)
     return font_scale, scaled_ascent
@@ -1189,12 +1193,14 @@ def _make_widget_class():
             self._window = None
             self._active_handler = None
             self._destroyed = False
+            self._has_drawn = False
             self.draws = 0  # number of draw calls, for tests
             self.set_size_request(320, 180)
             self.connect("draw", self._on_draw)
             # GTK3 on Wayland never sends map-event, so use map/unmap.
             self.connect("map", self._on_map_or_show)
             self.connect("unmap", self._on_unmap_or_hide)
+            self.connect("unrealize", self._on_unrealize)
             self.connect("show", self._on_map_or_show)
             self.connect("hide", self._on_unmap_or_hide)
             self.connect("hierarchy-changed", self._on_hierarchy)
@@ -1220,7 +1226,7 @@ def _make_widget_class():
             self._settings = settings
             self.preview = preview
             self._sync_timer()
-            self.queue_draw()
+            self._safe_queue_draw()
 
         def frame_delay_ms(self):
             try:
@@ -1230,15 +1236,30 @@ def _make_widget_class():
             return max(MIN_FRAME_DELAY_MS, min(MAX_FRAME_DELAY_MS, delay))
 
         # ------------------------------------------------------------------ highlights
+        def _ready_to_draw(self):
+            if self._destroyed:
+                return False
+            if not self.get_realized() or not self.get_mapped() or not self.get_visible():
+                return False
+            win = self.get_window()
+            if win is None or win.is_destroyed():
+                return False
+            alloc = self.get_allocation()
+            return alloc.width > 0 and alloc.height > 0
+
+        def _safe_queue_draw(self):
+            if self._ready_to_draw():
+                self.queue_draw()
+
         def flash(self, region):
             """Highlight a region briefly; it fades out over about 1.2 seconds."""
             if self._destroyed or region not in REGIONS:
                 return
             self._flash_region = region
             self._flash_start = self._time.monotonic()
-            if self._flash_timer is None:
+            if self._flash_timer is None and self._ready_to_draw():
                 self._flash_timer = GLib.timeout_add(33, self._on_flash_tick)
-            self.queue_draw()
+            self._safe_queue_draw()
 
         def set_hover(self, region):
             """Keep a region highlighted while its setting row is hovered or focused."""
@@ -1248,18 +1269,18 @@ def _make_widget_class():
                 region = None
             if region != self._hover:
                 self._hover = region
-                self.queue_draw()
+                self._safe_queue_draw()
 
         def _on_flash_tick(self):
-            if self._destroyed or self._flash_region is None:
+            if self._destroyed or self._flash_region is None or not self._ready_to_draw():
                 self._flash_timer = None
                 return False
             if (self._time.monotonic() - self._flash_start) * 1000 >= FLASH_MS:
                 self._flash_region = None
                 self._flash_timer = None
-                self.queue_draw()
+                self._safe_queue_draw()
                 return False
-            self.queue_draw()
+            self._safe_queue_draw()
             return True
 
         def _paint_region(self, cr, region, alpha, width, height):
@@ -1293,14 +1314,18 @@ def _make_widget_class():
 
         def _on_unmap_or_hide(self, *_args):
             self._stop_timer()
+            self._remove_source("_flash_timer")
+
+        def _on_unrealize(self, *_args):
+            self._has_drawn = False
+            self._stop_timer()
+            self._remove_source("_flash_timer")
 
         def _on_active_changed(self, *_args):
             self._sync_timer()
 
         def animation_should_run(self):
-            if self._destroyed:
-                return False
-            if not self.get_realized() or not self.get_mapped() or not self.get_visible():
+            if not self._has_drawn or not self._ready_to_draw():
                 return False
             if self._window is not None and not self._window.is_active():
                 return False
@@ -1335,7 +1360,7 @@ def _make_widget_class():
                 return False
             start = self._time.monotonic()
             self.preview.step()
-            self.queue_draw()
+            self._safe_queue_draw()
             if not self.preview.animate:
                 return False
             # Schedule the next frame only now, and leave at least one frame delay of idle
@@ -1348,6 +1373,7 @@ def _make_widget_class():
 
         def _on_destroy(self, *_args):
             self._destroyed = True
+            self._has_drawn = False
             self._stop_timer()
             self._remove_source("_flash_timer")
             self._disconnect_window()
@@ -1358,11 +1384,14 @@ def _make_widget_class():
 
         # ------------------------------------------------------------------ drawing
         def _on_draw(self, _widget, cr):
-            if self._destroyed or not self.get_realized() or not self.get_mapped():
+            if cr is None or not self._ready_to_draw():
                 return False
-            self.draws += 1
             alloc = self.get_allocation()
-            width, height = max(1, alloc.width), max(1, alloc.height)
+            width, height = alloc.width, alloc.height
+            if width <= 0 or height <= 0:
+                return False
+            self._has_drawn = True
+            self.draws += 1
             self.preview.render(cr, width, height)
             if self._hover is not None:
                 self._paint_region(cr, self._hover, 1.0, width, height)
@@ -1371,6 +1400,12 @@ def _make_widget_class():
                 alpha = max(0.0, 1.0 - elapsed / FLASH_MS)
                 if alpha > 0:
                     self._paint_region(cr, self._flash_region, alpha, width, height)
+                    if self._flash_timer is None:
+                        self._flash_timer = GLib.timeout_add(33, self._on_flash_tick)
+                else:
+                    self._flash_region = None
+            if self._timer is None and self.animation_should_run():
+                self._sync_timer()
             return False
 
     return LyPreviewWidget

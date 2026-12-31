@@ -1018,7 +1018,9 @@ class LoginScreenSettings:
                             self.loading = prev_loading
 
     def resize_preview(self, _frame, allocation):
-        if self.preview is None or self.closed:
+        if self.preview is None or self.closed or getattr(self.preview, "_destroyed", False):
+            return
+        if allocation.width <= 0 or allocation.height <= 0:
             return
         natural_w, natural_h = self.preview.preview.natural_size
         height = round(allocation.width * natural_h / natural_w)
@@ -1036,7 +1038,7 @@ class LoginScreenSettings:
 
     def _apply_preview_resize(self):
         self._resize_idle = None
-        if self.closed or self.preview is None:
+        if self.closed or self.preview is None or getattr(self.preview, "_destroyed", False):
             return False
         height = self._pending_preview_height
         if height is not None and self.preview.get_size_request()[1] != height:
@@ -1087,6 +1089,10 @@ class LoginScreenSettings:
 
     def on_preview_focus(self, window, focus_widget):
         if self.closed or self.preview is None or window is not self.preview_pointer_window:
+            return
+        if not window.get_realized():
+            return
+        if focus_widget is not None and not focus_widget.get_realized():
             return
         self.preview.set_hover(self._region_for_widget(focus_widget))
 

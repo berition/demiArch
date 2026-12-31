@@ -449,6 +449,38 @@ class LyPreviewWidgetTest(unittest.TestCase):
         self.assertIsNone(self.preview._flash_timer)
         self.assertFalse(win.handler_is_connected(handler))
 
+    def test_guarded_lifecycle_before_realize_and_on_unrealize(self):
+        widget = lp.LyPreviewWidget({"animation": "colormix", "animation_frame_delay": "16"})
+        self.assertFalse(widget._has_drawn)
+        self.assertFalse(widget.animation_should_run())
+        self.assertFalse(widget.timer_running)
+        widget.set_hover("animation")
+        widget.flash("box")
+        self.assertIsNone(widget._flash_timer)
+        self.assertFalse(widget._on_draw(widget, None))
+        self.assertEqual(widget.draws, 0)
+        self.assertFalse(widget._on_tick())
+        self.assertFalse(widget._on_flash_tick())
+
+        win = self.Gtk.Window()
+        win.set_default_size(400, 260)
+        win.add(widget)
+        win.show_all()
+        self.pump(0.3)
+        try:
+            self.assertTrue(widget._has_drawn)
+            self.assertGreater(widget.draws, 0)
+            self.assertTrue(widget.timer_running)
+            widget.flash("box")
+            self.assertIsNotNone(widget._flash_timer)
+            widget._on_unrealize()
+            self.assertFalse(widget._has_drawn)
+            self.assertFalse(widget.timer_running)
+            self.assertIsNone(widget._flash_timer)
+        finally:
+            win.destroy()
+            self.pump(0.1)
+
 
 class LySettingsPreviewTest(unittest.TestCase):
     """The preview in the Login Screen settings, standalone and embedded."""
@@ -762,6 +794,64 @@ class LySettingsPreviewTest(unittest.TestCase):
                                    capture_output=True, text=True)
                     time.sleep(0.2)
                     self.assertIsNone(proc.poll(), f"crashed during paced Shift+Tab (rc={proc.returncode})")
+                finally:
+                    if proc.poll() is None:
+                        proc.terminate()
+                        try:
+                            proc.wait(timeout=5)
+                        except subprocess.TimeoutExpired:
+                            proc.kill()
+                            proc.wait(timeout=5)
+
+    def test_fresh_launch_early_tabs_fatal_warnings(self):
+        """Fresh launches with 4 early Tabs (onto Animation) survive G_DEBUG=fatal-warnings."""
+        xdotool = shutil.which("xdotool")
+        if not xdotool:
+            self.skipTest("xdotool is not installed")
+        with tempfile.TemporaryDirectory(prefix="ly-preview-early-tabs-") as tmp:
+            config = os.path.join(tmp, "config.ini")
+            shutil.copyfile(os.path.join(CORE, "packages", "ly", "config.ini"), config)
+            cfg_home = os.path.join(tmp, "xdg-cfg")
+            os.makedirs(cfg_home, exist_ok=True)
+            env = dict(os.environ)
+            env["G_DEBUG"] = "fatal-warnings"
+            env["NO_AT_BRIDGE"] = "1"
+            env["XDG_CONFIG_HOME"] = cfg_home
+            script = os.path.join(HYPR, "ly-settings.py")
+            for run in range(5):
+                proc = subprocess.Popen(
+                    [sys.executable, script, "--config", config],
+                    env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                )
+                try:
+                    wid = ""
+                    deadline = time.time() + 5.0
+                    while time.time() < deadline:
+                        if proc.poll() is not None:
+                            break
+                        out = subprocess.run(
+                            [xdotool, "search", "--onlyvisible", "--pid", str(proc.pid)],
+                            capture_output=True, text=True,
+                        ).stdout.strip().splitlines()
+                        if out:
+                            wid = out[0]
+                            break
+                        time.sleep(0.05)
+                    self.assertIsNone(proc.poll(), f"run {run}: exited early ({proc.returncode})")
+                    self.assertTrue(wid, f"run {run}: window did not appear")
+                    subprocess.run([xdotool, "windowfocus", "--sync", wid],
+                                   capture_output=True, text=True)
+                    for _ in range(4):
+                        if proc.poll() is not None:
+                            break
+                        subprocess.run([xdotool, "key", "--window", wid, "Tab"],
+                                       capture_output=True, text=True)
+                        time.sleep(0.2)
+                    time.sleep(0.15)
+                    rc = proc.poll()
+                    if rc is not None:
+                        _out, err = proc.communicate(timeout=5)
+                        self.fail(f"run {run}: crashed on early Tabs (rc={rc}): {err}")
                 finally:
                     if proc.poll() is None:
                         proc.terminate()
