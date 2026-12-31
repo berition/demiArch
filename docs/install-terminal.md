@@ -202,9 +202,18 @@ If other systems are found, it also asks you to type `understood`. It refuses
 `--yes` and other attempts to skip confirmation. Right before writing, it reads
 the disks again and stops if anything changed since the review.
 
-Advanced mode still refuses to install onto **blank disks**. It needs an
-existing GPT partition table. A dry run can preview a blank disk and explains
-why it cannot be installed there.
+### Install onto a blank disk
+
+A **blank disk** is a completely empty disk, such as a new drive. Advanced mode
+creates a new GPT partition table on it, then creates and formats the partitions
+in your plan. For example, put `/ /dev/sda rest` in `disk.plan` to install onto
+an empty `/dev/sda`.
+
+The installer treats a disk as blank only if it finds no partitions, no
+filesystems and no remaining partition-table data, including a backup copy at the
+end of the disk. It checks this again immediately before creating the partition
+table. If the disk has any other contents and no readable GPT, the installer
+stops without writing a new partition table.
 
 ### Use existing partitions
 
