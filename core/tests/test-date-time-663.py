@@ -493,6 +493,7 @@ def load(name, fn):
     l = importlib.machinery.SourceFileLoader(name, sys.argv[1] + "/" + fn)
     s = importlib.util.spec_from_loader(name, l)
     m = importlib.util.module_from_spec(s)
+    sys.modules[name] = m
     l.exec_module(m)
     return m
 dg.init()
