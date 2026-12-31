@@ -1729,6 +1729,25 @@ assert scrolls, "Displays page missing ScrolledWindow"
 scroll_h = scrolls[0].get_allocated_height()
 assert scroll_h >= 250, f"Displays embedded scroll area too short: {scroll_h}px"
 
+# Every Settings page fits inside the window width at 1024x768 (no child overflows right edge).
+overflows = []
+for _cat, (pid, _title, _ids, _sch) in sw.pages():
+    shell.show_page(pid)
+    pump(0.1)
+    page_w = shell.pages[pid][0]
+    win_w = shell.win.get_size().width
+    for child in walk(page_w):
+        if not (child.get_visible() and child.get_mapped()):
+            continue
+        alloc = child.get_allocation()
+        if alloc.width <= 1:
+            continue
+        right = child.translate_coordinates(shell.win, alloc.width, 0)
+        if right is not None and right[0] > win_w + 1:
+            overflows.append((pid, type(child).__name__, right[0], win_w))
+            break
+assert not overflows, f"Settings pages overflow 1024x768 window width: {overflows}"
+
 shell.win.destroy()
 pump(0.05)
 print("v0133 r2 ok")

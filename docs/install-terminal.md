@@ -177,6 +177,70 @@ install anywhere else.
      | bash -s -- --version v0.1.23
    ```
 
+## Preview an Advanced disk layout
+
+The Advanced disk planner previews an installation into **unallocated space**
+while keeping existing partitions. It is currently **preview and dry-run only**:
+it cannot install demiArch or write to a disk. The normal installer remains the
+default.
+
+From a copy of the repository on the Arch ISO, start the interactive preview:
+
+```
+sudo bash core/install.sh --advanced --dry-run
+```
+
+The preview lists your disks, partitions, and warnings about other operating
+systems. Choose **Install alongside using free space**, which suggests the
+largest suitable free region, or **Choose partitions manually** to pick free
+regions yourself. Then choose the root size and, if you want, a separate
+`/home` and swap partition. Review every change before exiting. **Back to
+editing** lets you change your choices. Selecting existing partitions is not
+available yet. Add `--plain` to answer one question at a time without the
+full-screen pages; this is also the fallback when those pages are unavailable.
+
+To describe the layout yourself, you can instead create a file named `disk.plan`:
+
+```sh
+cat > disk.plan <<'EOF'
+# Mount point  Disk       Size
+/              /dev/sda   rest
+EOF
+sudo bash core/install.sh --advanced --dry-run --plan disk.plan
+```
+
+Use `lsblk` to find your disk names. The preview lists every disk and shows
+what would be created, formatted, mounted, and left untouched, followed by
+warnings and the planned commands. Run it as root, because reading partition
+tables requires root access.
+
+### Advanced plan details
+
+- The file is plain data. Blank lines and lines beginning with `#` are ignored.
+  Each entry has a mount point, a whole disk (or a `/dev/disk/by-*` alias), and
+  a size in `MiB` or `GiB`, or `rest`.
+- `/` is required and must be at least 20,000,000,000 bytes. A new 1 GiB EFI
+  system partition at `/boot` is added automatically on the same disk.
+  Optional new `/home` and `swap` partitions must each be at least 1 GiB.
+- An optional fourth field, such as `start=4194304`, chooses the starting
+  sector. Otherwise the planner uses the largest free region that fits the
+  requested partitions. New partitions are aligned to 1 MiB.
+- Example with another internal disk:
+
+  ```text
+  /      /dev/nvme0n1  rest
+  /home  /dev/sda      40GiB
+  swap   /dev/sda      4GiB
+  ```
+
+- The preview requires 64-bit UEFI and internal GPT disks, or a completely
+  empty disk for a new GPT. It refuses mounted or otherwise busy disks, USB
+  and removable disks, read-only disks, and the live installer media.
+- Selecting existing partitions, reusing an EFI system partition, and
+  encryption are not available in this preview.
+- A valid plan exits with 0; an invalid plan exits with a nonzero status.
+  `--advanced` without `--dry-run` stops immediately, even with `--yes`.
+
 ## If something goes wrong
 
 See [If something goes wrong](../README.md#if-something-goes-wrong) for

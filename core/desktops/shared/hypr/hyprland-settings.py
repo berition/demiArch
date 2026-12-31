@@ -1577,12 +1577,16 @@ def create_window(categories=None, keys=None, exclude_keys=(), host=None):
             left = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
             title_line = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
             lbl = Gtk.Label(label=opt["label"], xalign=0)
+            lbl.set_ellipsize(3)  # Pango.EllipsizeMode.END
+            lbl.set_tooltip_text(opt["label"])
             dg.style(lbl, "name")
             title_line.pack_start(lbl, False, False, 0)
 
             key_lbl = Gtk.Label(label=key, xalign=0)
+            key_lbl.set_ellipsize(3)  # Pango.EllipsizeMode.END
+            key_lbl.set_tooltip_text(key)
             dg.style(key_lbl, "demiarch-empty")
-            title_line.pack_start(key_lbl, False, False, 0)
+            title_line.pack_start(key_lbl, True, True, 0)
 
             mod_badge = Gtk.Label(label="Modified")
             dg.style(mod_badge, "demiarch-badge")
@@ -1598,7 +1602,8 @@ def create_window(categories=None, keys=None, exclude_keys=(), host=None):
 
             desc = Gtk.Label(label=opt["description"], xalign=0)
             desc.set_line_wrap(True)
-            desc.set_max_width_chars(62)
+            desc.set_line_wrap_mode(2)  # Pango.WrapMode.WORD_CHAR
+            desc.set_max_width_chars(44)
             dg.style(desc, "demiarch-empty")
             left.pack_start(desc, False, False, 0)
             row.pack_start(left, True, True, 0)

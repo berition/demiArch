@@ -1862,7 +1862,7 @@ def run_gui(host=None):
         def __init__(self, app_win):
             super().__init__()
             self.app_win = app_win
-            self.set_size_request(640, 230)
+            self.set_size_request(480, 220)
             self.set_can_focus(True)
             self.add_events(
                 Gdk.EventMask.BUTTON_PRESS_MASK
@@ -2206,9 +2206,9 @@ def run_gui(host=None):
             # Two label/control grids side by side, each taking half the width. A single
             # four-column homogeneous grid gave every column the width of the widest one
             # (the X/Y position spins), which made the window wider than a 1280px screen (#609).
-            grid = Gtk.Box(spacing=32, homogeneous=True)
-            grid_left = Gtk.Grid(column_spacing=16, row_spacing=10)
-            grid_right = Gtk.Grid(column_spacing=16, row_spacing=10)
+            grid = Gtk.Box(spacing=16, homogeneous=False)
+            grid_left = Gtk.Grid(column_spacing=10, row_spacing=10)
+            grid_right = Gtk.Grid(column_spacing=10, row_spacing=10)
             grid.pack_start(grid_left, True, True, 0)
             grid.pack_start(grid_right, True, True, 0)
 
@@ -2248,7 +2248,9 @@ def run_gui(host=None):
             pos_box = Gtk.Box(spacing=6)
             pos_box.demiarch_row_id = "displays-position"  # Settings window Advanced (#661)
             self.pos_x = Gtk.SpinButton.new_with_range(-16384, 16384, 10)
+            self.pos_x.set_width_chars(5)
             self.pos_y = Gtk.SpinButton.new_with_range(-16384, 16384, 10)
+            self.pos_y.set_width_chars(5)
             self.pos_x.connect("value-changed", self.on_pos_spin_changed)
             self.pos_y.connect("value-changed", self.on_pos_spin_changed)
             pos_box.pack_start(Gtk.Label(label="X"), False, False, 0)

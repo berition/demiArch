@@ -132,6 +132,7 @@ class NotificationsSettings:
 
             top_row = Gtk.Box(spacing=6)
             lbl = Gtk.Label(label=label, xalign=0)
+            lbl.set_line_wrap(True)
             dg.style(lbl, "name")
             top_row.pack_start(lbl, True, True, 0)
             badge = Gtk.Label(label="Current")
@@ -142,7 +143,7 @@ class NotificationsSettings:
 
             sub = Gtk.Label(label=desc, xalign=0)
             sub.set_line_wrap(True)
-            sub.set_max_width_chars(22)
+            sub.set_max_width_chars(16)
             dg.style(sub, "demiarch-empty")
             inner.pack_start(sub, False, False, 0)
 
