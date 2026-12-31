@@ -20,7 +20,6 @@ declare -A AX_SELECTED=() AX_CONFIRMED=()
 AX_CLEANED=0
 AX_SKIP_CLEANUP=0
 AX_REUSE=0
-declare -A AX_HIDDEN_OWNER=()
 AX_STATE_NAME=.demiarch-advanced-created
 # Partitions this run created, one "partuuid disk role start size type" line each.
 AX_CREATED=()
@@ -589,10 +588,16 @@ ax_format() {
         ax_check_selected "$m" ;;
       '')
         if grep -qF "part $part start=" "$AX_SNAPSHOT"; then
-          local reused=0 item
-          if (( AX_REUSE )); then
-            for item in "${AX_HIDDEN[@]}"; do
-              [[ ${item%% *} == "$part" ]] && reused=1
+          local reused=0 item uuid disk role start size type
+          if ax_is_reused "$m"; then
+            for item in "${AX_LEFT[@]}"; do
+              read -r uuid disk role start size type <<< "$item"
+              [[ ${uuid^^} == "${AD_PLAN["$m.reuse"]}" && $role == "$m" ]] || continue
+              if ax_find_partuuid "$uuid" && [[ $AX_FOUND_PART == "$part" && $AX_FOUND_DISK == "$disk" \
+                && $disk == "${AD_PLAN["$m.disk"]}" && $AX_FOUND_START == "$start" \
+                && $AX_FOUND_SIZE == "$size" && ${AX_FOUND_TYPE^^} == "${type^^}" ]]; then
+                reused=1
+              fi
             done
           fi
           (( reused )) || ax_fail "$part is an existing partition that was not selected for formatting"
@@ -1836,8 +1841,7 @@ ax_handle_leftovers() {
   esac
   case $answer in
     reuse)
-      AX_REUSE=1
-      ax_hide_leftovers ;;
+      AX_REUSE=1 ;;
     remove)
       printf '\nThese partitions will be deleted:\n'
       ax_show_leftovers
@@ -1853,69 +1857,87 @@ ax_handle_leftovers() {
   esac
 }
 
-# Hide leftover partitions from the planner so it can plan into their space again.
-ax_hide_leftovers() {
-  local line uuid disk role start size type p kept
-  AX_HIDDEN=()
+# Plan the verified leftovers as the existing partitions they are, matched by PARTUUID.
+# They are reformatted in place: no new partition is planned in their space, no partition
+# number is assigned, and nothing is appended for them. Called before each allocation.
+ax_bind_reuse() {
+  local m line uuid disk role start size type p ss bytes
+  local -a want=()
+  (( AX_REUSE )) || return 0
+  # Only leftovers that passed the completion guard and the identity checks are reused.
+  if ! ax_guard_completed "${AX_LEFT[@]}"; then
+    adv_die "the earlier Advanced partitions cannot be reused or removed"
+  fi
+  if (( AX_LEFT_TAGS )) && ! ax_tagged_sanity "${AX_LEFT[@]}"; then
+    adv_die "the earlier Advanced partitions cannot be reused: $AX_PROBLEM"
+  fi
+  for m in "${AD_MOUNTS[@]}"; do
+    [[ -n ${AD_REQ["$m.disk"]:-} ]] || continue
+    # Separately selected existing partitions keep their own keep/format action.
+    [[ -z ${AD_REQ["$m.action"]:-} ]] || continue
+    want+=("$m")
+    for line in disk start end number part type fs name reuse partuuid; do
+      unset "AD_PLAN[$m.$line]"
+    done
+  done
   for line in "${AX_LEFT[@]}"; do
     read -r uuid disk role start size type <<< "$line"
-    ax_find_partuuid "$uuid" || adv_die "leftover partition $uuid disappeared"
+    uuid=${uuid^^}
+    if ! ax_find_partuuid "$uuid" || [[ $AX_FOUND_DISK != "$disk" || $AX_FOUND_START != "$start" \
+      || $AX_FOUND_SIZE != "$size" || ${AX_FOUND_TYPE^^} != "${type^^}" ]]; then
+      adv_die "this plan does not match the partitions left by the earlier Advanced run; run again and choose remove"
+    fi
     p=$AX_FOUND_PART
-    AX_HIDDEN+=("$p $disk ${AX_FOUND_NUM} $uuid $role")
-    kept=''
-    for q in ${AD_DISK["$disk.parts"]:-}; do
-      [[ $q == "$p" ]] || kept+="$q "
+    [[ " ${want[*]} " == *" $role "* && ${AD_REQ["$role.disk"]} == "$disk" \
+       && " ${AD_DISK["$disk.parts"]:-} " == *" $p "* ]] \
+      || adv_die "this plan does not match the partitions left by the earlier Advanced run; run again and choose remove"
+    ss=${AD_DISK["$disk.ss"]}
+    bytes=${AD_REQ["$role.bytes"]}
+    if [[ $bytes != rest ]] && { ! adv_is_uint "$bytes" || (( bytes != size * ss )); }; then
+      adv_die "this plan does not match the partitions left by the earlier Advanced run; run again and choose remove"
+    fi
+    if [[ -n ${AD_REQ["$role.start"]:-} && ${AD_REQ["$role.start"]} != "$start" ]]; then
+      adv_die "this plan does not match the partitions left by the earlier Advanced run; run again and choose remove"
+    fi
+    [[ ${AD_DEV["$p.partuuid"]^^} == "$uuid" ]] \
+      || adv_die "this plan does not match the partitions left by the earlier Advanced run; run again and choose remove"
+    for m in "${AD_MOUNTS[@]}"; do
+      if [[ -n ${AD_REQ["$m.action"]:-} && ${AD_REQ["$m.partition"]:-} == "$p" ]]; then
+        adv_die "$p is selected more than once ($role and $m)"
+      fi
     done
-    AD_DISK["$disk.parts"]=$kept
-    unset "AD_TGT[$disk.entry.$AX_FOUND_NUM]"
-    AX_HIDDEN_OWNER["$p"]=${AD_DEV["$p.owner"]:-}
-    AD_DEV["$p.owner"]=''
+    AD_PLAN["$role.disk"]=$disk
+    AD_PLAN["$role.start"]=$start
+    AD_PLAN["$role.end"]=$((start + size))
+    AD_PLAN["$role.number"]=$AX_FOUND_NUM
+    AD_PLAN["$role.part"]=$p
+    AD_PLAN["$role.type"]=${type^^}
+    AD_PLAN["$role.partuuid"]=$uuid
+    AD_PLAN["$role.reuse"]=$uuid
+    case $role in
+      /boot) AD_PLAN["$role.fs"]=FAT32; AD_PLAN["$role.name"]='demiArch ESP' ;;
+      swap) AD_PLAN["$role.fs"]=swap; AD_PLAN["$role.name"]='demiArch swap' ;;
+      /) AD_PLAN["$role.fs"]=Btrfs; AD_PLAN["$role.name"]='demiArch root' ;;
+      *) AD_PLAN["$role.fs"]=Btrfs; AD_PLAN["$role.name"]='demiArch home' ;;
+    esac
   done
-}
-
-ax_unhide_leftovers() {
-  local item p disk num uuid role
-  for item in "${AX_HIDDEN[@]:-}"; do
-    [[ -n $item ]] || continue
-    read -r p disk num uuid role <<< "$item"
-    AD_DISK["$disk.parts"]+="$p "
-    AD_TGT["$disk.entry.$num"]=1
-    [[ -z ${AX_HIDDEN_OWNER["$p"]:-} ]] || AD_DEV["$p.owner"]=${AX_HIDDEN_OWNER["$p"]}
-  done
-}
-
-# After planning with leftovers hidden, the plan must land exactly on them.
-ax_bind_reuse() {
-  local m line uuid disk role start size type item p num huuid hrole matched
-  (( AX_REUSE )) || return 0
-  ax_unhide_leftovers
-  for m in "${AD_MOUNTS[@]}"; do
-    [[ -n ${AD_PLAN["$m.part"]:-} ]] || continue
-    [[ -z ${AD_PLAN["$m.action"]:-} ]] || continue
-    matched=0
-    for item in "${AX_HIDDEN[@]}"; do
-      read -r p _ num huuid hrole <<< "$item"
-      [[ $hrole == "$m" ]] || continue
-      for line in "${AX_LEFT[@]}"; do
-        read -r uuid disk role start size type <<< "$line"
-        [[ $uuid == "$huuid" ]] || continue
-        if [[ ${AD_PLAN["$m.disk"]} == "$disk" && ${AD_PLAN["$m.start"]} == "$start" \
-          && $((AD_PLAN["$m.end"] - AD_PLAN["$m.start"])) == "$size" ]]; then
-          AD_PLAN["$m.part"]=$p
-          AD_PLAN["$m.number"]=$num
-          matched=1
-        fi
-      done
-    done
-    (( matched )) || adv_die "this plan does not match the partitions left by the earlier Advanced run; run again and choose remove"
-  done
-  for item in "${AX_HIDDEN[@]}"; do
-    read -r p _ _ _ hrole <<< "$item"
-    [[ ${AD_PLAN["$hrole.part"]:-} == "$p" ]] \
+  for m in "${want[@]}"; do
+    [[ -n ${AD_PLAN["$m.reuse"]:-} ]] \
       || adv_die "this plan does not match the partitions left by the earlier Advanced run; run again and choose remove"
   done
 }
 
+# True when the planned mount point reuses a verified leftover partition (by PARTUUID).
+ax_is_reused() {
+  local m=$1 uuid line
+  (( AX_REUSE )) || return 1
+  uuid=${AD_PLAN["$m.reuse"]:-}
+  [[ -n $uuid && ${AD_PLAN["$m.partuuid"]:-} == "$uuid" ]] || return 1
+  for line in "${AX_LEFT[@]}"; do
+    [[ ${line%% *} == "$uuid" ]] && return 0
+  done
+  return 1
+}
 ax_reload_targets() {
   local dev
   ax_probe_partitions_quiet || adv_die "cannot list block devices"
@@ -1994,11 +2016,10 @@ adv_execute() {
   local saved_plan=$AX_TMP/planned
   ax_planned > "$saved_plan"
   ax_require_same_snapshot
-  (( AX_REUSE )) && ax_hide_leftovers
+  ax_bind_reuse
   for m in "${AD_TARGETS[@]}"; do
     adv_allocate "$m"
   done
-  ax_bind_reuse
   ax_planned > "$AX_TMP/replanned"
   cmp -s "$saved_plan" "$AX_TMP/replanned" || adv_die "the planned layout no longer matches the disks; review them again"
   ax_check_all_selected

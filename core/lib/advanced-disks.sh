@@ -1130,6 +1130,8 @@ adv_free_regions() {
     for m in "${AD_MOUNTS[@]}"; do
       [[ ${AD_PLAN["$m.disk"]:-} == "$disk" ]] || continue
       [[ -z ${AD_PLAN["$m.action"]:-} ]] || continue
+      # A reused leftover is already counted as the existing partition it is.
+      [[ -z ${AD_PLAN["$m.reuse"]:-} ]] || continue
       intervals+=("${AD_PLAN["$m.start"]} ${AD_PLAN["$m.end"]}")
     done
   fi
@@ -1185,6 +1187,13 @@ adv_record() {
   esac
 }
 
+# True when a mount point is planned onto a reused leftover, which is never allocated
+# from free space. Dry runs never reuse, and the executor is not loaded there.
+ax_reuse_skip() {
+  declare -F ax_is_reused >/dev/null || return 1
+  ax_is_reused "$1"
+}
+
 adv_allocate() {
   local disk=$1 ss=${AD_DISK["$1.ss"]} align=${AD_DISK["$1.align"]}
   local m i start end bytes rest_count=0 found cursor region=-1 capacity best=-1
@@ -1200,6 +1209,7 @@ adv_allocate() {
   for m in "${AD_MOUNTS[@]}"; do
     [[ ${AD_REQ["$m.disk"]:-} == "$disk" ]] || continue
     [[ -z ${AD_REQ["$m.action"]:-} ]] || continue
+    ax_reuse_skip "$m" && continue
     bytes=${AD_REQ["$m.bytes"]}
     if [[ $bytes == rest ]]; then rest_count=$((rest_count + 1)); fi
     start=${AD_REQ["$m.start"]}
@@ -1229,8 +1239,15 @@ adv_allocate() {
   (( rest_count <= 1 )) || adv_die "only one partition on $disk can use rest"
 
   [[ -z $rest ]] || group+=("$rest")
-  if (( ${#group[@]} )); then
+  # Reused leftovers are existing partitions; when every grouped mount reuses one,
+  # nothing is placed in free space.
+  local fresh=0
+  for m in "${group[@]}"; do
+    ax_reuse_skip "$m" || fresh=1
+  done
+  if (( ${#group[@]} && fresh )); then
     for m in "${group[@]}"; do
+      ax_reuse_skip "$m" && continue
       bytes=${AD_REQ["$m.bytes"]}
       if [[ $bytes == rest ]]; then
         adv_minimum "$m"
@@ -1252,6 +1269,7 @@ adv_allocate() {
     (( region >= 0 )) || adv_die "not enough unallocated space in one free region on $disk for ${group[*]} (need at least $((needed * ss)) bytes)"
     adv_align_up "${AD_FREE_START[region]}" "$align"; cursor=$AD_N
     for m in "${group[@]}"; do
+      ax_reuse_skip "$m" && continue
       bytes=${AD_REQ["$m.bytes"]}
       if [[ $bytes == rest ]]; then
         adv_align_down "${AD_FREE_END[region]}" "$align"; end=$AD_N
@@ -1267,6 +1285,8 @@ adv_allocate() {
   for m in "${AD_MOUNTS[@]}"; do
     [[ ${AD_PLAN["$m.disk"]:-} == "$disk" ]] || continue
     [[ -z ${AD_PLAN["$m.action"]:-} ]] || continue
+    # Reused leftovers keep their own partition number and device.
+    ax_reuse_skip "$m" && continue
     while (( number <= entries )) && [[ -n ${AD_TGT["$disk.entry.$number"]:-} ]]; do
       number=$((number + 1))
     done
@@ -1711,6 +1731,10 @@ advanced_disk_main() (
   if [[ -z $dry ]]; then
     ax_handle_leftovers
   fi
+  if [[ -z $dry ]]; then
+    # Plan reused leftovers as existing partitions before allocating anything.
+    ax_bind_reuse
+  fi
   for dev in "${AD_TARGETS[@]}"; do
     adv_allocate "$dev"
   done
@@ -1721,8 +1745,5 @@ advanced_disk_main() (
   fi
   adv_review
   [[ -n $dry ]] && return 0
-  # Bind reused leftovers only after the review, whose overlap check would see
-  # both the planned partitions and the leftovers they reuse.
-  ax_bind_reuse
   adv_execute "$(cd "${BASH_SOURCE[0]%/*}/../.." && pwd)"
 )
