@@ -808,7 +808,10 @@ ly_replaces_sddm() {
   [[ $(module_get ly services) == "ly@tty2.service" ]] || return 1
   [[ $(module_get ly setup) == desktop_ly_setup ]] || return 1
   [[ -f $repo/packages/ly/config.ini ]] || return 1
-  grep -q '^animation = colormix$' "$repo/packages/ly/config.ini" || return 1
+  grep -q '^animation = none$' "$repo/packages/ly/config.ini" || return 1
+  grep -q '^bg = 0x002a1d55$' "$repo/packages/ly/config.ini" || return 1
+  grep -q '^start_cmd = /etc/ly/demiarch-startup.sh$' "$repo/packages/ly/config.ini" || return 1
+  [[ -x $repo/packages/ly/demiarch-startup.sh ]] || return 1
   grep -q '^bigclock = en$' "$repo/packages/ly/config.ini" || return 1
   grep -q '^border_fg = 0x00b9a8f7$' "$repo/packages/ly/config.ini" || return 1
   grep -q '^fg = 0x00e4e1e9$' "$repo/packages/ly/config.ini" || return 1

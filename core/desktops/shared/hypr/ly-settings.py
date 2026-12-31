@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Login screen settings for ly (demiArch #140).
 
-Inspect and change the ly login screen: the background preset (the default is a soft dA
-purple gradient), the animation, the colors, the field focused first, the clocks, and the
+Inspect and change the ly login screen: the background preset (the default is a calm,
+solid dA purple), the animation, the colors, the field focused first, the clocks, and the
 borders, key hints, box background and Num Lock. Every change goes through this file, so
 the window and the command line behave the same.
 
@@ -119,8 +119,8 @@ PRESETS = {
     },
     "solid-purple": {
         "animation": "none",
-        "bg": "0x003a2380",
-        "error_bg": "0x003a2380",
+        "bg": "0x002a1d55",
+        "error_bg": "0x002a1d55",
     },
     "colormix": {
         "animation": "colormix",
@@ -803,8 +803,8 @@ class LoginScreenSettings:
         card = self.card(box)
         card.pack_start(Gtk.Label(label="Background preset", xalign=0), False, False, 0)
         hint = Gtk.Label(
-            label="The default is a soft dA purple gradient. ly 1.4.1 has no still gradient, so it "
-                  "uses its color mixing animation with close purple tones and slow frames.",
+            label="The default is a calm, solid dA purple with no animation. The soft gradient "
+                  "uses ly's color mixing animation with close purple tones and slow frames.",
             xalign=0)
         hint.set_line_wrap(True)
         dg.style(hint, "demiarch-empty")

@@ -6,7 +6,7 @@
 #   ly-settings.sh status              every setting, one "key = value" line each
 #   ly-settings.sh get KEY             one value
 #   ly-settings.sh set KEY VALUE       change one setting
-#   ly-settings.sh preset NAME         purple-gradient (the default), solid-purple, colormix, none
+#   ly-settings.sh preset NAME         purple-gradient, solid-purple (the default), colormix, none
 #   ly-settings.sh presets             the preset names
 #   ly-settings.sh reset               back to the demiArch defaults
 #   ly-settings.sh keys                the settings that can be changed
