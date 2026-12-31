@@ -56,7 +56,7 @@ CATEGORIES = (
         ("bluetooth", "Bluetooth", ("bluetooth",), ()),
     )),
     ("Apps & System", (
-        ("apps", "Apps", ("apps",), ()),
+        ("apps", "Apps", ("apps", "assistant"), ()),
         ("startup", "Startup", ("startup",), ()),
         ("screensaver", "Screensaver", ("screensaver",), ()),
         ("login", "Login Screen", ("ly-settings",), ()),
