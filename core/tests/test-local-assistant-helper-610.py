@@ -159,7 +159,7 @@ class HelperWindowTests(Fixture):
         c.connect()
         self.f.pump(lambda: c.op is None)
         self.assertEqual(self.f.texts().splitlines().count(MISSING), 1)
-        matching = [b for b in buttons(c.messages, self.f.Gtk)
+        matching = [b for b in buttons(c.win.content, self.f.Gtk)
                     if b.get_label() == "Open Apps → Local AI assistant"]
         self.assertEqual(len(matching), 1)
         self.assertTrue(matching[0].get_visible())
