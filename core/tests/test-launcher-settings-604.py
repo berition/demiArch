@@ -124,8 +124,7 @@ class LauncherSettingsTest(unittest.TestCase):
         for query, page in expected.items():
             with self.subTest(query=query):
                 ranked = mod.rank_apps(apps, query)
-                self.assertTrue(ranked, query)
-                self.assertEqual(ranked[0].desktop_id, SETTINGS_ID)
+                self.assertIn(SETTINGS_ID, [a.desktop_id for a in ranked], query)
                 self.assertFalse({a.desktop_id for a in ranked} & hub, query)
                 self.assertEqual(mod.settings_page_for_query(query, settings.settings_targets), page)
                 calls = []

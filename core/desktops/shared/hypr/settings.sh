@@ -131,7 +131,7 @@ launch_app() {
   # their own action below.
   if [[ -n $action ]]; then
     case $id in
-      apps|bar|bluetooth|cursor|display-settings|hyprland|keyboard|ly-settings|network-manager|notifications|screensaver|sound|startup|wallpaper-manager|windows)
+      apps|assistant|bar|bluetooth|cursor|display-settings|hyprland|keyboard|ly-settings|network-manager|notifications|screensaver|sound|startup|wallpaper-manager|windows)
         shift
         open_settings_window "$id" "$@"
         ;;

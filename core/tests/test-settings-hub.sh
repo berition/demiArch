@@ -207,7 +207,7 @@ for entry in default hub window anchored corner; do
 done
 reset_state
 bash "$settings" --dry-run >/dev/null
-check "dry run: lists the registry entries without opening a window"   '[[ ! -s $MOCK/log && $(wc -l < "$MOCK/rofi-rows") == 18 ]] && grep -q Sample "$MOCK/rofi-rows"'
+check "dry run: lists the registry entries without opening a window"   '[[ ! -s $MOCK/log && $(wc -l < "$MOCK/rofi-rows") == 19 ]] && grep -q Sample "$MOCK/rofi-rows"'
 reset_state
 bash "$settings" launch windows --setting windows/title-bars
 check "launch: --setting is forwarded to the Settings window"   'grep -qx "settings-window.py windows --setting windows/title-bars" "$MOCK/log"'
