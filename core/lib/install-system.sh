@@ -70,6 +70,15 @@ fi
 pacman_conf_parallel_downloads /mnt/etc/pacman.conf
 
 # ───────────────────────────────────────────────────────────────────────────────────── fstab ──
+shared_esp=0
+if [[ ${ADVANCED_INSTALL:-} == 1 && ${ADVANCED_SHARED_ESP:-0} == 1 ]]; then
+  shared_esp=1
+  # shellcheck source=core/lib/shared-esp.sh
+  source "$REPOSITORY_DIRECTORY/core/lib/shared-esp.sh"
+  log "Mounting the shared EFI system partition"
+  shared_esp_mount /mnt || die "could not set up the shared EFI system partition"
+fi
+
 log "Generating fstab"
 # genfstab pins each subvolume by id as well as by name. Snapper rollbacks replace @ with a
 # subvolume that has a new id, so only the name is kept.
@@ -154,7 +163,11 @@ CHROOT
 
 # One initramfs build, after mkinitcpio.conf is set up. pacstrap held its own build back.
 log "Building initramfs"
-mkinitcpio_prepare_kernels /mnt
+if (( shared_esp )); then
+  se_presets /mnt 1 || die "could not prepare the kernels on the shared EFI system partition"
+else
+  mkinitcpio_prepare_kernels /mnt
+fi
 mkinitcpio_skip_fallback_presets /mnt
 mkinitcpio_conf_speedup /mnt/etc/mkinitcpio.conf
 arch-chroot /mnt mkinitcpio -P
@@ -219,6 +232,37 @@ MICROCODE_LINE=''
 KERNEL_EXTRA=$(kernel_cmdline_extra)
 [[ -n $HW_MICROCODE ]] && MICROCODE_LINE="    module_path: boot():/${HW_MICROCODE}.img"
 
+if (( shared_esp )); then
+  shared_esp_bootloader /mnt || die "could not install Limine on the shared EFI system partition"
+  if [[ -n $HW_MICROCODE ]]; then
+    MICROCODE_LINE="    module_path: boot():/EFI/demiarch/$HW_MICROCODE.img"
+  fi
+{
+  echo "timeout: 5"
+  echo
+  echo "/dA - Standard"
+  echo "    protocol: linux"
+  echo "    path: boot():/EFI/demiarch/vmlinuz-linux"
+  echo "    cmdline: root=UUID=$ROOT_UUID rootflags=subvol=@ rw$KERNEL_EXTRA"
+  [[ -n $MICROCODE_LINE ]] && echo "$MICROCODE_LINE"
+  echo "    module_path: boot():/EFI/demiarch/initramfs-linux.img"
+  echo
+  echo "/dA - Fallback"
+  echo "    protocol: linux"
+  echo "    path: boot():/EFI/demiarch/vmlinuz-linux-lts"
+  echo "    cmdline: root=UUID=$ROOT_UUID rootflags=subvol=@ rw$KERNEL_EXTRA"
+  [[ -n $MICROCODE_LINE ]] && echo "$MICROCODE_LINE"
+  echo "    module_path: boot():/EFI/demiarch/initramfs-linux-lts.img"
+  echo
+  echo "/dA - Recovery"
+  echo "    protocol: linux"
+  echo "    path: boot():/EFI/demiarch/vmlinuz-linux-lts"
+  echo "    cmdline: root=UUID=$ROOT_UUID rootflags=subvol=@ rw$KERNEL_EXTRA nomodeset systemd.unit=rescue.target"
+  [[ -n $MICROCODE_LINE ]] && echo "$MICROCODE_LINE"
+  echo "    module_path: boot():/EFI/demiarch/initramfs-linux-lts.img"
+} > /mnt/boot/EFI/demiarch/limine.conf
+
+else
 mkdir -p /mnt/boot/EFI/arch-limine /mnt/boot/EFI/BOOT
 cp /mnt/usr/share/limine/BOOTX64.EFI /mnt/boot/EFI/arch-limine/BOOTX64.EFI
 cp /mnt/usr/share/limine/BOOTX64.EFI /mnt/boot/EFI/BOOT/BOOTX64.EFI   # fallback path
@@ -248,6 +292,8 @@ cp /mnt/usr/share/limine/BOOTX64.EFI /mnt/boot/EFI/BOOT/BOOTX64.EFI   # fallback
   echo "    module_path: boot():/initramfs-linux-lts.img"
 } > /mnt/boot/limine.conf
 
+fi
+
 # Recovery boots rescue.target. The root account is locked below, and sulogin then refuses
 # the console, so rescue.service runs demiarch-rescue-shell: sulogin when root has a
 # password, otherwise the normal login prompt. Either way a password is asked for.
@@ -261,6 +307,12 @@ DROPIN
 chmod 644 /mnt/etc/systemd/system/rescue.service.d/10-demiarch-rescue.conf
 
 mkdir -p /mnt/etc/pacman.d/hooks
+if (( shared_esp )); then
+  # The shared update hooks were installed before the kernels were built.
+  shared_esp_register_efi "$BOOT_DISK" "$ESP_PART" \
+    || die "could not register a firmware boot entry for the shared EFI system partition; use the firmware boot menu to start the other system"
+else
+
 # One hook per copy, since a hook runs a single command.
 for place in arch-limine BOOT; do
   cat > "/mnt/etc/pacman.d/hooks/99-limine-${place,,}.hook" <<HOOK
@@ -284,6 +336,7 @@ efibootmgr --create --disk "$BOOT_DISK" --part "$ESP_PART" \
   --label "Arch Linux Limine Boot Loader" \
   --loader '\EFI\arch-limine\BOOTX64.EFI' --unicode \
   || warn "could not register a firmware boot entry; the fallback path should still boot"
+fi
 
 # ────────────────────────────────────────────────────────────────────────────────── password ──
 # The chosen password belongs to the new account, which can use sudo. The root account itself

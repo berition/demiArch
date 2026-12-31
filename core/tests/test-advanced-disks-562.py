@@ -720,7 +720,8 @@ class SharedEspTests(unittest.TestCase):
         ]:
             self.assertIn(passed, out)
         self.assertIn("/dev/sda1: shared ESP (not formatted) -> /boot", out)
-        self.assertIn("installing to a shared ESP is not supported yet", out)
+        self.assertNotIn("This plan cannot be installed by the current version", out)
+        self.assertIn("(after pacstrap; files only in EFI/demiarch)", out)
         commands = out.split("Disk commands, in order:")[1]
         self.assertNotIn("mkfs.fat", commands)
         for line in commands.splitlines():
@@ -776,24 +777,31 @@ class SharedEspTests(unittest.TestCase):
                 self.invalid("cannot share /dev/sda1: " + reason, self.PLAN)
                 del self.cfg["shared"]["fail"]
 
-    def test_shared_esp_executor_refuses(self):
+    def test_shared_esp_executor_rechecks_before_writing(self):
+        # Changing the ESP after planning must stop both execution entry points.
         before = self.digest()
+        self.tool("mmd", "-i", self.image, "::/EFI/DEMIARCH")
+        changed = self.digest()
         hook = {"DEMIARCH_ADVANCED_TEST": "demiarch-advanced-loop-or-mock-test",
                 "DEMIARCH_USER": "alex", "DEMIARCH_PASSWORD": "test-password",
                 "DEMIARCH_PROFILE": "minimal"}
         plan = str(self.base / "plan with spaces")
-        self.invalid("installing to a shared ESP is not supported yet", self.PLAN,
+        self.invalid("cannot share /dev/sda1: demiarch-exists", self.PLAN,
                      args=["--advanced", "--plan", plan], env_extra=hook)
-        self.assertEqual(self.digest(), before)
+        self.assertNotEqual(before, changed)
+        self.assertEqual(self.digest(), changed)
         script = ('set -euo pipefail; declare -gA AD_REQ=() AD_PLAN=(); '
-                  'source "$1"; source "$2"; AD_PLAN["/boot.action"]=share; adv_execute "$3"')
+                  'source "$1"; source "$2"; '
+                  'ad_check_shared_esp() { AD_SHARED_REASON=demiarch-exists; return 1; }; '
+                  'AD_REQ["/boot.action"]=share; AD_PLAN["/boot.action"]=share; '
+                  'AD_PLAN["/boot.part"]=/dev/sda1; adv_execute "$3"')
         result = subprocess.run(
             ["bash", "-c", script, "bash", str(REPO / "core/lib/advanced-disks.sh"),
              str(REPO / "core/lib/advanced-disks-exec.sh"), str(REPO)],
             env=dict(os.environ, PATH=str(self.bin) + ":" + self.system_path(), ADV_TEST_DIR=str(self.base)),
             text=True, capture_output=True, stdin=subprocess.DEVNULL)
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("installing to a shared ESP is not supported yet", result.stderr)
+        self.assertIn("cannot share /dev/sda1: demiarch-exists", result.stderr)
 
     def test_share_is_only_for_boot(self):
         for mount in ("/", "/home", "swap"):

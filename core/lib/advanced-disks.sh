@@ -1499,19 +1499,19 @@ adv_warnings() {
   fi
 }
 
-# Refuse shared ESP installation until the executor can preserve existing boot files.
-adv_refuse_shared_exec() {
-  if [[ ${AD_REQ["/boot.action"]:-} == share || ${AD_PLAN["/boot.action"]:-} == share ]]; then
-    adv_die "installing to a shared ESP is not supported yet; use --dry-run to check this plan, or omit share to create a new EFI system partition"
+# Recheck a shared ESP before any disk command.
+adv_recheck_shared_exec() {
+  local requested=${AD_REQ["/boot.action"]:-} planned=${AD_PLAN["/boot.action"]:-} part
+  if [[ $requested == share || $planned == share ]]; then
+    [[ $requested == share && $planned == share ]]       || adv_die "the shared EFI system partition no longer matches the plan"
+    part=${AD_PLAN["/boot.part"]:-}
+    ad_check_shared_esp "$part" >/dev/null       || adv_die "cannot share $part: ${AD_SHARED_REASON:-shared-esp-check-failed}"
   fi
 }
 
 # Layouts that this version can preview but cannot install yet.
 adv_unsupported() {
   local disk
-  if [[ ${AD_REQ["/boot.action"]:-} == share ]]; then
-    echo "installing to a shared ESP is not supported yet; use --dry-run to check this plan, or omit share to create a new EFI system partition"
-  fi
   for disk in "${AD_TARGETS[@]}"; do
     if [[ ${AD_DISK["$disk.blank"]:-0} == 1 ]]; then
       printf '%s has no partition table; Advanced mode cannot install onto a blank disk yet and only adds partitions to an existing GPT\n' "$disk"
@@ -1697,12 +1697,21 @@ adv_review() {
   echo "  mount --mkdir -o noatime,compress=zstd,subvol=@log $root /mnt/var/log"
   echo "  mount --mkdir -o noatime,compress=zstd,subvol=@pkg $root /mnt/var/cache/pacman/pkg"
   echo "  mount --mkdir -o noatime,compress=zstd,subvol=@snapshots $root /mnt/.snapshots"
-  echo "  mount --mkdir $boot /mnt/boot"
+  if [[ ${AD_PLAN["/boot.action"]:-} == share ]]; then
+    echo "  mount -t vfat -o rw,noatime $boot /mnt/boot (after pacstrap; files only in EFI/demiarch)"
+  else
+    echo "  mount --mkdir $boot /mnt/boot"
+  fi
   if [[ -n ${AD_PLAN["swap.part"]:-} ]]; then
     echo "  add UUID entry for ${AD_PLAN["swap.part"]} to /mnt/etc/fstab as swap (enabled at next boot)"
   fi
-  printf "  efibootmgr --create --disk %s --part %s --label 'Arch Linux Limine Boot Loader' --loader '%s' --unicode\n" \
-    "${AD_PLAN["/boot.disk"]}" "${AD_PLAN["/boot.number"]}" '\EFI\arch-limine\BOOTX64.EFI'
+  if [[ ${AD_PLAN["/boot.action"]:-} == share ]]; then
+    printf "  efibootmgr --create --disk %s --part %s --label 'Arch Linux Limine Boot Loader' --loader '%s' --unicode\n" \
+      "${AD_PLAN["/boot.disk"]}" "${AD_PLAN["/boot.number"]}" '\EFI\demiarch\BOOTX64.EFI'
+  else
+    printf "  efibootmgr --create --disk %s --part %s --label 'Arch Linux Limine Boot Loader' --loader '%s' --unicode\n" \
+      "${AD_PLAN["/boot.disk"]}" "${AD_PLAN["/boot.number"]}" '\EFI\arch-limine\BOOTX64.EFI'
+  fi
   echo
   local unsupported
   unsupported=$(adv_unsupported)
@@ -1873,6 +1882,6 @@ advanced_disk_main() (
   fi
   adv_review
   [[ -n $dry ]] && return 0
-  adv_refuse_shared_exec
+  adv_recheck_shared_exec
   adv_execute "$(cd "${BASH_SOURCE[0]%/*}/../.." && pwd)"
 )

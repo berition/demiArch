@@ -1,0 +1,203 @@
+#!/usr/bin/env bash
+# Maintain demiArch boot files on a shared EFI system partition.
+# Only /boot/EFI/demiarch is written on the ESP.
+set -euo pipefail
+
+se_error() { printf 'error: %s\n' "$*" >&2; return 1; }
+
+se_check() {
+  local root=$1 dir links
+  if [[ -z $root ]] && ! mountpoint -q /boot; then
+    se_error "/boot is not mounted; shared EFI files were not changed"
+    return 1
+  fi
+  for dir in "$root/boot" "$root/boot/EFI" "$root/boot/EFI/demiarch"; do
+    if [[ -L $dir || ! -d $dir ]]; then
+      se_error "$dir is not a shared EFI directory"
+      return 1
+    fi
+  done
+  links=$(find "$root/boot/EFI/demiarch" -type l -print -quit) || return 1
+  [[ -z $links ]] || { se_error "$links is a symbolic link; shared EFI files were not changed"; return 1; }
+}
+
+se_copy() {
+  local root=$1 src=$2 name=$3 tmp dir
+  se_check "$root" || return 1
+  dir=$root/boot/EFI/demiarch
+  if [[ ! -f $src || $name == */* ]]; then
+    se_error "cannot copy $src to the shared EFI directory"
+    return 1
+  fi
+  tmp=$(mktemp "$dir/.demiarch-new.XXXXXX") || return 1
+  if ! cat -- "$src" > "$tmp" || ! chmod 0644 "$tmp" || ! mv -f -- "$tmp" "$dir/$name"; then
+    rm -f -- "$tmp"
+    return 1
+  fi
+}
+
+se_redirect_preset() {
+  awk '
+    /^[[:space:]]*#/ || /^[[:space:]]*$/ { print; next }
+    {
+      line=$0
+      if (line ~ /^[[:space:]]*[A-Za-z0-9_]*(kver|image|uki|kerneldest)[[:space:]]*=/) {
+        key=line
+        sub(/[[:space:]]*=.*/, "", key)
+        sub(/^[[:space:]]*/, "", key)
+        value=line
+        sub(/^[^=]*=[[:space:]]*/, "", value)
+        sub(/[[:space:]]+#.*/, "", value)
+        sub(/[[:space:]]+$/, "", value)
+        gsub(/["\047]/, "", value)
+        if (value == "") { print; next }
+        if (key ~ /kver$/ && value ~ /^[A-Za-z0-9._+-]+$/ && value !~ /\.\./) { print; next }
+        if (value ~ /^\/boot\// && value !~ /^\/boot\/EFI\/demiarch\//) {
+          rest=substr(value, 7)
+          if (rest !~ /\//) value="/boot/EFI/demiarch/" rest
+        }
+        rest=substr(value, length("/boot/EFI/demiarch/") + 1)
+        if (value !~ /^\/boot\/EFI\/demiarch\// || rest !~ /^[A-Za-z0-9._+-]+$/ || rest == "." || rest == "..") {
+          print "error: unsupported boot path in preset: " $0 > "/dev/stderr"
+          failed=1
+          next
+        }
+        print key "=\"" value "\""
+        next
+      }
+      print
+    }
+    END { if (failed) exit 1 }
+  ' "$1"
+}
+
+# Create or redirect presets before the mkinitcpio hook copies kernels.
+se_presets() {
+  local root=$1 copy=0 dir pkg preset tmp template rendered saved kver
+  [[ $# -lt 2 ]] || copy=$2
+  se_check "$root" || return 1
+  template=$root/usr/share/mkinitcpio/hook.preset
+  mkdir -p "$root/etc/mkinitcpio.d" || return 1
+
+  for preset in "$root"/etc/mkinitcpio.d/*.preset; do
+    [[ -e $preset || -L $preset ]] || continue
+    if [[ -L $preset ]] || ! se_redirect_preset "$preset" >/dev/null; then
+      se_error "unsafe mkinitcpio preset: $preset"
+      return 1
+    fi
+  done
+
+  for dir in "$root"/usr/lib/modules/*/; do
+    [[ -f $dir/pkgbase && -f $dir/vmlinuz ]] || continue
+    pkg=$(< "$dir/pkgbase")
+    if [[ ! $pkg =~ ^[a-zA-Z0-9_+-][a-zA-Z0-9._+-]*$ || $pkg == *..* ]]; then
+      se_error "invalid kernel package name: $pkg"
+      return 1
+    fi
+    preset=$root/etc/mkinitcpio.d/$pkg.preset
+    tmp=$(mktemp) || return 1
+    rendered=$(mktemp) || { rm -f "$tmp"; return 1; }
+    saved=0
+    if [[ -f $preset ]]; then
+      cat -- "$preset" > "$tmp"
+    elif [[ -f $preset.pacsave ]]; then
+      cat -- "$preset.pacsave" > "$tmp"
+      saved=1
+    elif [[ -f $template ]]; then
+      sed "s|%PKGBASE%|$pkg|g" "$template" > "$tmp"
+    else
+      {
+        printf 'ALL_kver="/boot/vmlinuz-%s"\n' "$pkg"
+        printf "PRESETS=('default')\n"
+        printf 'default_image="/boot/initramfs-%s.img"\n' "$pkg"
+      } > "$tmp"
+    fi
+
+    if ! se_redirect_preset "$tmp" > "$rendered"; then
+      rm -f "$tmp" "$rendered"
+      return 1
+    fi
+    if ! grep -qE '^[[:space:]]*ALL_kver[[:space:]]*=' "$rendered" \
+       || ! grep -qE '^[[:space:]]*default_image[[:space:]]*=' "$rendered" \
+       || ! grep -qE '^[[:space:]]*PRESETS[[:space:]]*=' "$rendered"; then
+      rm -f "$tmp" "$rendered"
+      se_error "incomplete mkinitcpio preset for $pkg"
+      return 1
+    fi
+    if ! cmp -s "$rendered" "$preset"; then
+      if ! install -m 0644 "$rendered" "$preset"; then
+        rm -f "$tmp" "$rendered"
+        return 1
+      fi
+    fi
+    if (( saved )); then rm -f -- "$preset.pacsave"; fi
+    rm -f "$tmp" "$rendered"
+
+    if (( copy )); then
+      kver=$(sed -nE 's/^[[:space:]]*ALL_kver[[:space:]]*=[[:space:]]*"?([^"]*)"?$/\1/p' "$preset" | tail -n1)
+      if [[ $kver == /boot/EFI/demiarch/* ]]; then
+        se_copy "$root" "$dir/vmlinuz" "${kver##*/}" || return 1
+      fi
+    fi
+  done
+}
+
+# Extract updated microcode from the downloaded package.
+se_microcode() {
+  local root=$1 pkg version caches cache archive tmp found rc=0
+  shift
+  se_check "$root" || return 1
+  for pkg in "$@"; do
+    [[ $pkg == amd-ucode || $pkg == intel-ucode ]] || { se_error "unknown microcode package: $pkg"; return 1; }
+    version=$(pacman -Q -- "$pkg" 2>/dev/null) || continue
+    version=${version#* }
+    caches=$(pacman-conf CacheDir 2>/dev/null || printf '/var/cache/pacman/pkg/\n')
+    found=''
+    while IFS= read -r cache; do
+      [[ -n $cache ]] || continue
+      for archive in "$root${cache%/}/$pkg-$version"-*.pkg.tar*; do
+        [[ -f $archive && $archive != *.sig && $archive != *.part ]] || continue
+        found=$archive
+        break 2
+      done
+    done <<< "$caches"
+    if [[ -z $found ]]; then
+      echo "error: cannot find the cached $pkg $version package; microcode was not updated" >&2
+      rc=1
+      continue
+    fi
+    tmp=$(mktemp -d) || return 1
+    if command -v bsdtar >/dev/null 2>&1; then
+      if bsdtar -xOf "$found" "boot/$pkg.img" > "$tmp/$pkg.img" && [[ -s $tmp/$pkg.img ]]; then
+        se_copy "$root" "$tmp/$pkg.img" "$pkg.img" || rc=1
+      else
+        rc=1
+      fi
+    else
+      if tar -xOf "$found" "boot/$pkg.img" > "$tmp/$pkg.img" && [[ -s $tmp/$pkg.img ]]; then
+        se_copy "$root" "$tmp/$pkg.img" "$pkg.img" || rc=1
+      else
+        rc=1
+      fi
+    fi
+    rm -rf -- "$tmp"
+  done
+  return "$rc"
+}
+
+if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
+  action=${1:-}
+  case $action in
+    presets) se_presets "" ;;
+    microcode)
+      packages=()
+      while IFS= read -r package; do packages+=("$package"); done
+      if (( ${#packages[@]} )); then se_microcode "" "${packages[@]}"; fi
+      ;;
+    limine) se_copy "" /usr/share/limine/BOOTX64.EFI BOOTX64.EFI ;;
+    *)
+      echo "usage: demiarch-shared-esp presets|microcode|limine" >&2
+      exit 2
+      ;;
+  esac
+fi
