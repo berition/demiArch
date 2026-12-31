@@ -2174,7 +2174,8 @@ def run_gui(host=None):
             # Monitor selector pill strip (includes disabled & mirrored outputs)
             self.selector_strip = Gtk.Box(spacing=6)
             canvas_card.pack_start(self.selector_strip, False, False, 0)
-            self.win.content.pack_start(canvas_card, False, False, 0)
+            if not self.embedded:
+                self.win.content.pack_start(canvas_card, False, False, 0)
 
             # Inspector card inside ScrolledWindow
             scroll = Gtk.ScrolledWindow()
@@ -2278,6 +2279,8 @@ def run_gui(host=None):
 
             insp_card.pack_start(grid, False, False, 0)
             details = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+            if self.embedded:
+                details.pack_start(canvas_card, False, False, 0)
             details.pack_start(insp_card, True, True, 0)
             self.auto_hdr = None
             self.auto_hdr_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
@@ -2740,7 +2743,8 @@ def run_gui(host=None):
                     modal=True,
                 )
             else:
-                dlg = Gtk.Dialog(title="Keep these display settings?", modal=True)
+                # Embedded in Settings: keep non-modal so closing Settings reverts and closes immediately.
+                dlg = Gtk.Dialog(title="Keep these display settings?", modal=False)
                 dlg.set_transient_for(parent)
             dlg.set_destroy_with_parent(True)
             dg.style(dlg, "demiarch-settings")

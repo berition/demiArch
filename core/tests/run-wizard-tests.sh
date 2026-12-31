@@ -1000,6 +1000,34 @@ searchable_locale_filters_full_list() {
   (( status == 0 )) && out_has 'Language:       ja_JP.UTF-8'
 }
 
+searchable_locale_no_matches_keeps_previous_choice() {
+  local clear seq back page
+  printf '%s\n' '#aa_DJ.UTF-8 UTF-8' '#de_DE.UTF-8 UTF-8' '#en_US.UTF-8 UTF-8' '#ja_JP.UTF-8 UTF-8' > "$work/locale.gen"
+  back=$'\177\177\177\177\177\177\177\177'
+  # "a" first matches aa_DJ; the rest of the search then matches nothing.
+  for clear in "$ESC" $'\025' "$back"; do
+    seq="$ENTER$ENTER$ENTER$ENTER$ENTER"
+    seq+="aqqqqqqq$ENTER$clear$ENTER"
+    seq+="${ENTER}alex${ENTER}$ENTER$ENTER$ENTER"'j'"$ENTER"
+    printf '%s' "$seq" > "$work/keys"
+    : > "$work/raw"
+    status=0
+    env DEMIARCH_TUI_IN="$work/keys" DEMIARCH_TUI_OUT="$work/raw" \
+      DEMIARCH_LOCALE_GEN="$work/locale.gen" \
+      DEMIARCH_SYSROOT="$fixture/root" DEMIARCH_VIRT=kvm TERM=xterm \
+      bash "$installer" --dry-run < /dev/null > "$work/stdout.txt" 2>&1 || status=$?
+    sed -E 's/\x1b\[H/\n=====PAGE=====\n/g; s/\x1b\[[0-9;?]*[A-Za-z]//g' "$work/raw" > "$work/screens.txt"
+    (( status == 0 )) || return 1
+    screen_has 'No matches for "aqqqqqqq"' || return 1
+    screen_has 'No matching item to select' || return 1
+    out_has 'Language:       en_US.UTF-8' || { grep 'Language:' "$work/stdout.txt"; return 1; }
+    page=$(awk '/^=====PAGE=====$/ { p = ""; next } { p = p $0 "\n" }
+                /Search: aqqqqqqq_/ { found = p }
+                END { printf "%s", found }' "$work/screens.txt")
+    [[ $page == *'No matches for "aqqqqqqq"'* ]] || return 1
+    [[ $page != *'❯'* && $page != *'aa_DJ.UTF-8'* ]] || return 1
+  done
+}
 searchable_keymap_filters_list() {
   # Welcome, drive, timezone(guess), keymap(type "dvorak"+Enter), language(default), hostname, user, desktop, apps, review, confirm
   local seq="$ENTER$ENTER$ENTER"
@@ -1102,6 +1130,7 @@ check "--help lists the options and the log file" help_lists_the_options
 check "an unknown option still fails" unknown_option_still_fails
 check "TERM=linux falls back to ASCII border and 16-color cyan" term_linux_falls_back_to_ascii_border
 check "language screen searches the full locale list by typing" searchable_locale_filters_full_list
+check "language screen keeps the previous choice when a search has no matches" searchable_locale_no_matches_keeps_previous_choice
 check "keyboard screen filters layouts by typing" searchable_keymap_filters_list
 check "time zone screen supports searchable all-zones and region/city lists" searchable_timezone_all_and_region_city
 welcome_block_does_not_leak_to_later_screens() {
