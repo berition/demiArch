@@ -542,6 +542,34 @@ ad_check_shared_esp() {
   return 0
 }
 
+# Shared refusal for Windows filesystems, used by the planner and the UI.
+adv_check_windows_fs() {
+  local part=$1 fs
+  shift
+  AD_WINDOWS_ERROR=''
+  for fs in "$@"; do
+    case ${fs,,} in
+      ntfs|ntfs3|bitlocker)
+        AD_WINDOWS_ERROR="$part contains $fs and is read-only here. Choose another partition."
+        return 1 ;;
+    esac
+  done
+  return 0
+}
+
+# Read the current signature of a selected partition and refuse Windows filesystems.
+adv_check_windows_target() {
+  local part=$1
+  AD_WINDOWS_ERROR='' AD_SIG=''
+  if ! adv_blkid "$part"; then
+    AD_WINDOWS_ERROR="cannot check the filesystem of $part: $AD_B_ERROR"
+    return 1
+  fi
+  if (( AD_B_FOUND )); then AD_SIG=$AD_OUT; fi
+  adv_check_windows_fs "$part" "${AD_B[TYPE]:-}" "${AD_DEV["$part.fstype"]:-}" \
+    "${AD_DEV["$part.fs"]:-}" "${AD_DEV["$part.bt"]:-}"
+}
+
 # Partitions that Advanced mode must never format or reuse.
 adv_protected() {
   local dev=$1 type fs
@@ -612,6 +640,8 @@ adv_record_existing() {
   else
     [[ -z $AD_PROTECTED ]] || adv_die "refusing to use $part ($AD_PROTECTED)"
   fi
+  adv_check_windows_fs "$part" "${AD_DEV["$part.fstype"]:-}" "${AD_DEV["$part.fs"]:-}" \
+    "${AD_DEV["$part.bt"]:-}" || adv_die "$AD_WINDOWS_ERROR"
   [[ -n ${AD_DEV["$part.partuuid"]:-} && ${AD_DEV["$part.partuuid"]} != 00000000-0000-0000-0000-000000000000 ]] \
     || adv_die "$part has no partition UUID"
 
@@ -622,7 +652,7 @@ adv_record_existing() {
       || adv_die "root (/) on $part is $size bytes; root (/) must be at least 20000000000 bytes"
   fi
 
-  adv_signature "$part"
+  adv_check_windows_target "$part" || adv_die "$AD_WINDOWS_ERROR"
   fs=${AD_B[TYPE]:-}
   uuid=${AD_B[UUID]:-}
   if [[ -n ${AD_B[PTTYPE]:-} ]]; then

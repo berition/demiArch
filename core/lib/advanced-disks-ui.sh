@@ -130,7 +130,7 @@ aui_inventory() {
   local disk dev err model serial usage r start end ss free bytes rc warnings
   local best_size=-1
   AUI_DISKS_TEXT='' AUI_DISK=() AUI_START=() AUI_END=() AUI_SS=() AUI_SLOTS=()
-  AUI_BEST=-1
+  AUI_BEST=-1 AUI_TARGETS=()
   for disk in "${AD_DISKS[@]}"; do
     model=$(adv_clean "${AD_DEV["$disk.model"]}")
     serial=$(adv_clean "${AD_DEV["$disk.serial"]}")
@@ -171,6 +171,7 @@ aui_inventory() {
       AUI_DISKS_TEXT+="  Unavailable: $err"$'\n'
       continue
     fi
+    AUI_TARGETS+=("$disk")
     while read -r start end ss free; do
       r=${#AUI_DISK[@]}
       AUI_DISK+=("$disk"); AUI_START+=("$start"); AUI_END+=("$end")
@@ -186,6 +187,105 @@ aui_inventory() {
   [[ -n $AUI_DISKS_TEXT ]] || AUI_DISKS_TEXT="No disks detected."$'\n'
   warnings=$(adv_warnings)
   AUI_DISKS_TEXT+=$'\n'"$warnings"
+}
+
+aui_existing_available() {
+  local m=$1 dev=$2 other
+  [[ ${AD_DEV["$dev.type"]:-} == part && ${AD_DEV["$dev.parent"]:-} == "${AD_DEV["$dev.owner"]:-}" ]] || return 1
+  [[ -z ${AD_DEV["$dev.busy"]:-} && -z ${AD_DEV["$dev.probeerror"]:-} ]] || return 1
+  [[ -n ${AD_DEV["$dev.partuuid"]:-} && ${AD_DEV["$dev.partuuid"]} != 00000000-0000-0000-0000-000000000000 ]] || return 1
+  adv_protected "$dev"
+  [[ -z $AD_PROTECTED ]] || return 1
+  if ! adv_check_windows_fs "$dev" "${AD_DEV["$dev.fstype"]:-}" "${AD_DEV["$dev.fs"]:-}" "${AD_DEV["$dev.bt"]:-}"; then return 1; fi
+  for other in / /home swap; do
+    if [[ $other != "$m" && ${AUI_EXISTING[$other]:-} == "$dev" && ${AUI_SIZE[$other]:-} != skip ]]; then
+      return 1
+    fi
+  done
+  return 0
+}
+
+aui_existing_disks() {
+  local m=$1 disk dev
+  AUI_EDISKS=()
+  for disk in "${AUI_TARGETS[@]}"; do
+    for dev in "${AD_DEVICES[@]}"; do
+      [[ ${AD_DEV["$dev.owner"]} == "$disk" ]] || continue
+      if aui_existing_available "$m" "$dev"; then
+        AUI_EDISKS+=("$disk")
+        break
+      fi
+    done
+  done
+  return 0
+}
+
+aui_partition_label() {
+  printf '%s — %s, %s' "$1" "$(aui_human "${AD_DEV["$1.size"]}")" "$(adv_describe "$1")"
+}
+
+aui_pick_existing() {
+  local m=$1 disk dev part fs uuid label action default=0
+  local -a disks=() parts=() items=() actions=() choices=()
+  while true; do
+    aui_existing_disks "$m"
+    if (( ${#AUI_EDISKS[@]} == 0 )); then
+      aui_error "No existing partitions are available for $m."
+      return 1
+    fi
+    disk=${AUI_EDISKS[0]}
+    if (( ${#AUI_EDISKS[@]} > 1 )); then
+      disks=()
+      for dev in "${AUI_EDISKS[@]}"; do
+        disks+=("$dev — $(adv_clean "${AD_DEV["$dev.model"]:-unknown model}"), $(aui_human "${AD_DEV["$dev.size"]}")")
+      done
+      aui_menu "Disk with existing partitions for $m" "Choose the disk that contains the partition." 0 "${disks[@]}" || return 1
+      disk=${AUI_EDISKS[AUI_VALUE]}
+    fi
+    parts=() items=() default=0
+    for dev in "${AD_DEVICES[@]}"; do
+      [[ ${AD_DEV["$dev.owner"]} == "$disk" ]] || continue
+      aui_existing_available "$m" "$dev" || continue
+      [[ ${AUI_EXISTING[$m]:-} != "$dev" ]] || default=${#parts[@]}
+      parts+=("$dev")
+      items+=("$(aui_partition_label "$dev")")
+    done
+    aui_menu "Existing partitions on $disk for $m" \
+      "EFI system partitions, partitions in use, and Windows, NTFS and BitLocker partitions are not offered." \
+      "$default" "${items[@]}" || return 1
+    part=${parts[AUI_VALUE]}
+    label=$(aui_partition_label "$part")
+
+    actions=() choices=()
+    fs=${AD_DEV["$part.fs"]:-}
+    uuid=${AD_DEV["$part.fsuuid"]:-}
+    if [[ $uuid =~ ^[A-Za-z0-9-]+$ ]]; then
+      case $m:$fs in
+        /home:ext4|/home:btrfs|/home:xfs|swap:swap)
+          actions+=(keep); choices+=("Keep — preserve the contents of $part") ;;
+      esac
+    fi
+    actions+=(format)
+    choices+=("Format — erase $part")
+
+    if [[ $m == / ]]; then
+      aui_menu "Use $part for $m" "$label. Root (/) must be formatted." 0 "${choices[@]}" || continue
+    else
+      aui_menu "Use $part for $m" "$label" 0 "${choices[@]}" || continue
+    fi
+    action=${actions[AUI_VALUE]}
+    if [[ $action == format ]]; then
+      aui_menu "Confirm formatting $part" \
+        "Formatting $label erases everything on $part. Back up any files you need." 0 \
+        "Cancel, choose another partition" "Yes, format $part and erase its contents" || continue
+      (( AUI_VALUE == 1 )) || continue
+    fi
+    AUI_EXISTING["$m"]=$part
+    AUI_ACTION["$m"]=$action
+    AUI_SIZE["$m"]=existing
+    unset "AUI_REGION[$m]"
+    return 0
+  done
 }
 
 aui_pick_region() {
@@ -216,7 +316,16 @@ aui_pick_region() {
   if [[ $AUI_MODE == alongside ]]; then
     body+=" This region will also hold any /home and swap partitions you add."
   else
-    items+=("Use an existing partition (unavailable; coming later)")
+    title="Choose a location for $m"
+    body="Choose unallocated space or an existing partition. Partitions you do not select stay untouched."
+    if [[ $m == / ]]; then
+      body+=" A new 1 GiB EFI system partition will be created in free space on the same disk as root."
+    fi
+    aui_existing_disks "$m"
+    if (( ${#items[@]} > 0 || ${#AUI_EDISKS[@]} > 0 )); then
+      if (( ${#items[@]} == 0 )) || [[ -n ${AUI_EXISTING[$m]:-} ]]; then default=${#items[@]}; fi
+      items+=("Use an existing partition")
+    fi
   fi
   if (( ${#items[@]} == 0 )); then
     aui_error "No free space is available for $m."
@@ -226,9 +335,19 @@ aui_pick_region() {
     aui_menu "$title" "$body" "$default" "${items[@]}" || return 1
     if (( AUI_VALUE < ${#indexes[@]} )); then
       AUI_REGION["$m"]=${indexes[AUI_VALUE]}
+      unset "AUI_EXISTING[$m]" "AUI_ACTION[$m]"
+      if [[ ${AUI_SIZE[$m]:-} == existing ]]; then
+        unset "AUI_SIZE[$m]"
+        if [[ $m != / ]]; then
+          aui_ask_size "$m" || return 1
+          if [[ ${AUI_SIZE[$m]} == existing ]]; then
+            aui_pick_existing "$m" || return 1
+          fi
+        fi
+      fi
       return 0
     fi
-    aui_error "Selecting existing partitions is unavailable; it is coming later. Choose a free-space region."
+    if aui_pick_existing "$m"; then return 0; fi
     default=0
   done
 }
@@ -245,6 +364,12 @@ aui_ask_size() {
     *) return 1 ;;
   esac
   body+=" Use a whole number with GiB or MiB, such as 40GiB, or rest for the remaining space."
+  if [[ $m != / && $AUI_MODE == manual ]]; then
+    aui_existing_disks "$m"
+    if (( ${#AUI_EDISKS[@]} > 0 )); then
+      body+=" Enter existing to reuse an existing partition."
+    fi
+  fi
   default=${AUI_SIZE["$m"]:-$default}
   while true; do
     aui_input "$title" "$body" "$default" || return 1
@@ -252,6 +377,11 @@ aui_ask_size() {
     value=${value%"${value##*[![:space:]]}"}
     if [[ $m != / && $value == skip ]]; then
       AUI_SIZE["$m"]=skip
+      unset "AUI_EXISTING[$m]" "AUI_ACTION[$m]"
+      return 0
+    fi
+    if [[ $m != / && $AUI_MODE == manual && $value == existing ]]; then
+      AUI_SIZE["$m"]=existing
       return 0
     fi
     if [[ $value == rest ]]; then
@@ -275,17 +405,42 @@ aui_ask_size() {
 # Build the same plan data accepted by --plan, keeping every partition inside
 # the free region chosen for it. Fixed sizes precede rest in each region.
 aui_build_plan() {
-  local m r pass size start bytes ss root=${AUI_REGION[/]}
+  local m r pass size start bytes ss root=${AUI_REGION[/]:-} disk=''
   local -A cursor=()
   for ((r=0; r<${#AUI_DISK[@]}; r++)); do cursor[$r]=${AUI_START[r]}; done
-  ss=${AUI_SS[root]}
-  start=${cursor[$root]}
-  printf '/boot %s 1GiB start=%s\n' "${AUI_DISK[root]}" "$start" > "$AUI_TMP/plan"
-  cursor[$root]=$((start + 1073741824 / ss))
+  if [[ -n ${AUI_EXISTING[/]:-} ]]; then
+    : > "$AUI_TMP/plan"
+    disk=${AD_DEV["${AUI_EXISTING[/]}.owner"]}
+    root=''
+    # Put the new EFI system partition in the largest free region on this disk.
+    local capacity best=-1
+    for ((r=0; r<${#AUI_DISK[@]}; r++)); do
+      [[ ${AUI_DISK[r]} == "$disk" ]] || continue
+      (( AUI_SLOTS[r] > 0 )) || continue
+      capacity=$((AUI_END[r] - AUI_START[r]))
+      if (( capacity > best )); then root=$r; best=$capacity; fi
+    done
+  fi
+  if [[ -n $root ]]; then
+    ss=${AUI_SS[root]}
+    start=${cursor[$root]}
+    printf '/boot %s 1GiB start=%s\n' "${AUI_DISK[root]}" "$start" > "$AUI_TMP/plan"
+    cursor[$root]=$((start + 1073741824 / ss))
+  fi
+  # With no free region recorded, the planner allocates a new EFI system
+  # partition automatically and reports an error if there is no room.
+  for m in / /home swap; do
+    [[ -n ${AUI_EXISTING[$m]:-} && ${AUI_SIZE[$m]:-} != skip ]] || continue
+    if ! adv_check_windows_target "${AUI_EXISTING[$m]}"; then
+      printf 'error: %s\n' "$AD_WINDOWS_ERROR" > "$AUI_TMP/error"
+      return 1
+    fi
+    printf '%s %s %s\n' "$m" "${AUI_EXISTING[$m]}" "${AUI_ACTION[$m]}" >> "$AUI_TMP/plan"
+  done
   for pass in fixed rest; do
     for m in / /home swap; do
       size=${AUI_SIZE["$m"]}
-      [[ $size != skip ]] || continue
+      [[ $size != skip && -z ${AUI_EXISTING[$m]:-} ]] || continue
       if [[ $pass == fixed && $size == rest ]]; then continue; fi
       if [[ $pass == rest && $size != rest ]]; then continue; fi
       if [[ $m == / || $AUI_MODE == alongside ]]; then r=$root
@@ -313,6 +468,9 @@ aui_build_plan() {
 aui_skipped() {
   local m
   case $1 in
+    root-size)
+      [[ -z ${AUI_EXISTING[/]:-} ]] && return 1
+      return 0 ;;
     home-region) m=/home ;;
     swap-region) m=swap ;;
     *) return 1 ;;
@@ -332,10 +490,10 @@ adv_ui_main() {
   AUI_PLAN_FILE=''
   lib=${BASH_SOURCE[0]%/*}
   local -a steps=(overview mode root-region root-size home-size home-region swap-size swap-region review)
-  local step=0 rc direction default valid
+  local step=0 rc direction default valid m_clear
 
   AUI_GUIDED=0 AUI_TMP='' AUI_MODE=alongside
-  declare -gA AUI_REGION=() AUI_SIZE=()
+  declare -gA AUI_REGION=() AUI_SIZE=() AUI_EXISTING=() AUI_ACTION=()
   AUI_TMP=$(mktemp -d) || adv_die "cannot create a temporary directory"
   trap aui_cleanup EXIT
   trap 'exit 130' INT
@@ -367,7 +525,16 @@ adv_ui_main() {
           "$layout_note" "$default" \
           "Install alongside using free space" "Choose partitions manually" || rc=1
         if (( rc == 0 )); then
-          if (( AUI_VALUE == 0 )); then AUI_MODE=alongside; else AUI_MODE=manual; fi
+          if (( AUI_VALUE == 0 )); then
+            AUI_MODE=alongside
+            for m_clear in / /home swap; do
+              if [[ -n ${AUI_EXISTING[$m_clear]:-} || ${AUI_SIZE[$m_clear]:-} == existing ]]; then
+                unset "AUI_REGION[$m_clear]"
+                if [[ $m_clear == / ]]; then unset "AUI_SIZE[$m_clear]"; else AUI_SIZE["$m_clear"]=skip; fi
+              fi
+            done
+            AUI_EXISTING=() AUI_ACTION=()
+          else AUI_MODE=manual; fi
         fi ;;
       root-region) aui_pick_region / || rc=1 ;;
       root-size) aui_ask_size / || rc=1 ;;
