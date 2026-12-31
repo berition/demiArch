@@ -4,7 +4,7 @@
 The templates were written for scheme-tonal-spot and borrowed fixed and inverse roles as
 stand-ins: on_secondary_fixed as a dark background (Ghostty, kitty, Brave, Neovim, Spotify,
 Vesktop), primary_fixed as light text and hover colors, and inverse_primary as muted text
-and selection colors. With scheme-fruit-salad as the default, and the other schemes, those
+and selection colors. With scheme-expressive as the default, and the other schemes, those
 roles no longer line up with the surfaces and text they stood in for.
 
 This test:

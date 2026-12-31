@@ -686,6 +686,25 @@ def init(wm_class=APP_CLASS):
     return provider
 
 
+def modified_controls(Gtk, modified, tooltip, on_reset):
+    """Shared Modified badge and Reset button for a setting that differs from its default."""
+    badge = Gtk.Label(label="Modified")
+    style(badge, "demiarch-badge")
+    reset = Gtk.Button(label="Reset")
+    reset.set_tooltip_text(tooltip)
+    reset.connect("clicked", on_reset)
+    pair = (badge, reset)
+    for widget in pair:
+        widget.set_no_show_all(True)
+    sync_modified_controls(pair, modified)
+    return pair
+
+
+def sync_modified_controls(pair, modified):
+    for widget in pair:
+        widget.set_visible(bool(modified))
+
+
 def style(widget, *classes):
     ctx = widget.get_style_context()
     for name in classes:

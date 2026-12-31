@@ -278,7 +278,7 @@ class SystemReader:
         mode = "".join(first("wallpaper-mode").split())
         if mode not in {"on", "custom", "off"}:
             mode = "custom"
-        scheme = "scheme-fruit-salad"
+        scheme = "scheme-expressive"
         scheme_file = state / "color-scheme"
         if scheme_file.is_file() and not scheme_file.is_symlink():
             saved = first("color-scheme").strip().lower().replace("_", "-").replace(" ", "-")
