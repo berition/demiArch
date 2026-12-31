@@ -148,6 +148,8 @@ standalone=(
   test-wallpaper-574
   test-wallpaper-611
   test-live-latest-release-646
+  test-advanced-disks-562
+  test-simple-install-regression-562
 )
 
 usage() {

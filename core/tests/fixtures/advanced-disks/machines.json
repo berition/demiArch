@@ -1,0 +1,1161 @@
+{
+  "single": {
+    "lsblk": {
+      "blockdevices": [
+        {
+          "name": "sda",
+          "path": "/dev/sda",
+          "kname": "sda",
+          "type": "disk",
+          "size": 68719476736,
+          "log-sec": 512,
+          "maj:min": "8:0",
+          "model": "Example Disk",
+          "serial": "0000000000",
+          "tran": "sata",
+          "ro": false,
+          "rm": false,
+          "pttype": "gpt",
+          "ptuuid": "00000000-0000-0000-0000-000000000001",
+          "parttype": null,
+          "partuuid": null,
+          "partn": null,
+          "partlabel": null,
+          "start": null,
+          "fstype": null,
+          "uuid": null,
+          "label": null,
+          "mountpoints": [],
+          "children": [
+            {
+              "name": "sda1",
+              "path": "/dev/sda1",
+              "kname": "sda1",
+              "type": "part",
+              "size": 2146435072,
+              "log-sec": 512,
+              "maj:min": "8:1",
+              "model": "Example Disk",
+              "serial": "0000000000",
+              "tran": "sata",
+              "ro": false,
+              "rm": false,
+              "pttype": null,
+              "ptuuid": null,
+              "parttype": "0fc63daf-8483-4772-8e79-3d69d8477de4",
+              "partuuid": "00000000-0000-0000-0000-000000000002",
+              "partn": 1,
+              "partlabel": "Data",
+              "start": 2048,
+              "fstype": "ext4",
+              "uuid": "00000000-0000-0000-0000-000000000003",
+              "label": "Data",
+              "mountpoints": []
+            }
+          ]
+        }
+      ]
+    },
+    "sfdisk": {
+      "/dev/sda": {
+        "partitiontable": {
+          "label": "gpt",
+          "id": "00000000-0000-0000-0000-000000000001",
+          "device": "/dev/sda",
+          "unit": "sectors",
+          "firstlba": 2048,
+          "lastlba": 134217694,
+          "sectorsize": 512,
+          "partitions": [
+            {
+              "node": "/dev/sda1",
+              "start": 2048,
+              "size": 4192256,
+              "type": "0FC63DAF-8483-4772-8E79-3D69D8477DE4",
+              "uuid": "00000000-0000-0000-0000-000000000002"
+            }
+          ]
+        }
+      }
+    },
+    "blkid": {
+      "/dev/sda": {
+        "PTUUID": "00000000-0000-0000-0000-000000000001",
+        "PTTYPE": "gpt"
+      },
+      "/dev/sda1": {
+        "TYPE": "ext4",
+        "UUID": "00000000-0000-0000-0000-000000000003",
+        "LABEL": "Data"
+      }
+    }
+  },
+  "blank": {
+    "lsblk": {
+      "blockdevices": [
+        {
+          "name": "sda",
+          "path": "/dev/sda",
+          "kname": "sda",
+          "type": "disk",
+          "size": 68719476736,
+          "log-sec": 512,
+          "maj:min": "8:0",
+          "model": "Example Disk",
+          "serial": "0000000000",
+          "tran": "sata",
+          "ro": false,
+          "rm": false,
+          "pttype": null,
+          "ptuuid": null,
+          "parttype": null,
+          "partuuid": null,
+          "partn": null,
+          "partlabel": null,
+          "start": null,
+          "fstype": null,
+          "uuid": null,
+          "label": null,
+          "mountpoints": []
+        }
+      ]
+    },
+    "sfdisk": {},
+    "blkid": {}
+  },
+  "blank4k": {
+    "lsblk": {
+      "blockdevices": [
+        {
+          "name": "sda",
+          "path": "/dev/sda",
+          "kname": "sda",
+          "type": "disk",
+          "size": 68719476736,
+          "log-sec": 4096,
+          "maj:min": "8:0",
+          "model": "Example Disk",
+          "serial": "0000000000",
+          "tran": "sata",
+          "ro": false,
+          "rm": false,
+          "pttype": null,
+          "ptuuid": null,
+          "parttype": null,
+          "partuuid": null,
+          "partn": null,
+          "partlabel": null,
+          "start": null,
+          "fstype": null,
+          "uuid": null,
+          "label": null,
+          "mountpoints": []
+        }
+      ]
+    },
+    "sfdisk": {},
+    "blkid": {}
+  },
+  "small": {
+    "lsblk": {
+      "blockdevices": [
+        {
+          "name": "sda",
+          "path": "/dev/sda",
+          "kname": "sda",
+          "type": "disk",
+          "size": 34359738368,
+          "log-sec": 512,
+          "maj:min": "8:0",
+          "model": "Example Disk",
+          "serial": "0000000000",
+          "tran": "sata",
+          "ro": false,
+          "rm": false,
+          "pttype": "gpt",
+          "ptuuid": "00000000-0000-0000-0000-000000000004",
+          "parttype": null,
+          "partuuid": null,
+          "partn": null,
+          "partlabel": null,
+          "start": null,
+          "fstype": null,
+          "uuid": null,
+          "label": null,
+          "mountpoints": [],
+          "children": [
+            {
+              "name": "sda1",
+              "path": "/dev/sda1",
+              "kname": "sda1",
+              "type": "part",
+              "size": 21474836480,
+              "log-sec": 512,
+              "maj:min": "8:1",
+              "model": "Example Disk",
+              "serial": "0000000000",
+              "tran": "sata",
+              "ro": false,
+              "rm": false,
+              "pttype": null,
+              "ptuuid": null,
+              "parttype": "0fc63daf-8483-4772-8e79-3d69d8477de4",
+              "partuuid": "00000000-0000-0000-0000-000000000005",
+              "partn": 1,
+              "partlabel": "Data",
+              "start": 2048,
+              "fstype": "ext4",
+              "uuid": "00000000-0000-0000-0000-000000000006",
+              "label": "Data",
+              "mountpoints": []
+            }
+          ]
+        }
+      ]
+    },
+    "sfdisk": {
+      "/dev/sda": {
+        "partitiontable": {
+          "label": "gpt",
+          "id": "00000000-0000-0000-0000-000000000004",
+          "device": "/dev/sda",
+          "unit": "sectors",
+          "firstlba": 2048,
+          "lastlba": 67108830,
+          "sectorsize": 512,
+          "partitions": [
+            {
+              "node": "/dev/sda1",
+              "start": 2048,
+              "size": 41943040,
+              "type": "0FC63DAF-8483-4772-8E79-3D69D8477DE4",
+              "uuid": "00000000-0000-0000-0000-000000000005"
+            }
+          ]
+        }
+      }
+    },
+    "blkid": {
+      "/dev/sda": {
+        "PTUUID": "00000000-0000-0000-0000-000000000004",
+        "PTTYPE": "gpt"
+      },
+      "/dev/sda1": {
+        "TYPE": "ext4",
+        "UUID": "00000000-0000-0000-0000-000000000006",
+        "LABEL": "Data"
+      }
+    }
+  },
+  "split": {
+    "lsblk": {
+      "blockdevices": [
+        {
+          "name": "sda",
+          "path": "/dev/sda",
+          "kname": "sda",
+          "type": "disk",
+          "size": 34359738368,
+          "log-sec": 512,
+          "maj:min": "8:0",
+          "model": "Example Disk",
+          "serial": "0000000000",
+          "tran": "sata",
+          "ro": false,
+          "rm": false,
+          "pttype": "gpt",
+          "ptuuid": "00000000-0000-0000-0000-000000000007",
+          "parttype": null,
+          "partuuid": null,
+          "partn": null,
+          "partlabel": null,
+          "start": null,
+          "fstype": null,
+          "uuid": null,
+          "label": null,
+          "mountpoints": [],
+          "children": [
+            {
+              "name": "sda1",
+              "path": "/dev/sda1",
+              "kname": "sda1",
+              "type": "part",
+              "size": 2147483648,
+              "log-sec": 512,
+              "maj:min": "8:1",
+              "model": "Example Disk",
+              "serial": "0000000000",
+              "tran": "sata",
+              "ro": false,
+              "rm": false,
+              "pttype": null,
+              "ptuuid": null,
+              "parttype": "0fc63daf-8483-4772-8e79-3d69d8477de4",
+              "partuuid": "00000000-0000-0000-0000-000000000008",
+              "partn": 1,
+              "partlabel": "Data",
+              "start": 31457280,
+              "fstype": "ext4",
+              "uuid": "00000000-0000-0000-0000-000000000009",
+              "label": "Data",
+              "mountpoints": []
+            }
+          ]
+        }
+      ]
+    },
+    "sfdisk": {
+      "/dev/sda": {
+        "partitiontable": {
+          "label": "gpt",
+          "id": "00000000-0000-0000-0000-000000000007",
+          "device": "/dev/sda",
+          "unit": "sectors",
+          "firstlba": 2048,
+          "lastlba": 67108830,
+          "sectorsize": 512,
+          "partitions": [
+            {
+              "node": "/dev/sda1",
+              "start": 31457280,
+              "size": 4194304,
+              "type": "0FC63DAF-8483-4772-8E79-3D69D8477DE4",
+              "uuid": "00000000-0000-0000-0000-000000000008"
+            }
+          ]
+        }
+      }
+    },
+    "blkid": {
+      "/dev/sda": {
+        "PTUUID": "00000000-0000-0000-0000-000000000007",
+        "PTTYPE": "gpt"
+      },
+      "/dev/sda1": {
+        "TYPE": "ext4",
+        "UUID": "00000000-0000-0000-0000-000000000009",
+        "LABEL": "Data"
+      }
+    }
+  },
+  "multi": {
+    "lsblk": {
+      "blockdevices": [
+        {
+          "name": "nvme0n1",
+          "path": "/dev/nvme0n1",
+          "kname": "nvme0n1",
+          "type": "disk",
+          "size": 68719476736,
+          "log-sec": 512,
+          "maj:min": "8:0",
+          "model": "Example Disk",
+          "serial": "0000000000",
+          "tran": "nvme",
+          "ro": false,
+          "rm": false,
+          "pttype": null,
+          "ptuuid": null,
+          "parttype": null,
+          "partuuid": null,
+          "partn": null,
+          "partlabel": null,
+          "start": null,
+          "fstype": null,
+          "uuid": null,
+          "label": null,
+          "mountpoints": []
+        },
+        {
+          "name": "sda",
+          "path": "/dev/sda",
+          "kname": "sda",
+          "type": "disk",
+          "size": 68719476736,
+          "log-sec": 512,
+          "maj:min": "8:16",
+          "model": "Example Disk",
+          "serial": "0000000001",
+          "tran": "sata",
+          "ro": false,
+          "rm": false,
+          "pttype": "gpt",
+          "ptuuid": "00000000-0000-0000-0000-00000000000a",
+          "parttype": null,
+          "partuuid": null,
+          "partn": null,
+          "partlabel": null,
+          "start": null,
+          "fstype": null,
+          "uuid": null,
+          "label": null,
+          "mountpoints": [],
+          "children": [
+            {
+              "name": "sda1",
+              "path": "/dev/sda1",
+              "kname": "sda1",
+              "type": "part",
+              "size": 2147483648,
+              "log-sec": 512,
+              "maj:min": "8:17",
+              "model": "Example Disk",
+              "serial": "0000000001",
+              "tran": "sata",
+              "ro": false,
+              "rm": false,
+              "pttype": null,
+              "ptuuid": null,
+              "parttype": "0fc63daf-8483-4772-8e79-3d69d8477de4",
+              "partuuid": "00000000-0000-0000-0000-00000000000b",
+              "partn": 1,
+              "partlabel": "Data",
+              "start": 2048,
+              "fstype": "ext4",
+              "uuid": "00000000-0000-0000-0000-00000000000c",
+              "label": "Data",
+              "mountpoints": []
+            }
+          ]
+        },
+        {
+          "name": "sdb",
+          "path": "/dev/sdb",
+          "kname": "sdb",
+          "type": "disk",
+          "size": 68719476736,
+          "log-sec": 512,
+          "maj:min": "8:32",
+          "model": "Example Disk",
+          "serial": "0000000002",
+          "tran": "sata",
+          "ro": false,
+          "rm": false,
+          "pttype": "gpt",
+          "ptuuid": "00000000-0000-0000-0000-00000000000d",
+          "parttype": null,
+          "partuuid": null,
+          "partn": null,
+          "partlabel": null,
+          "start": null,
+          "fstype": null,
+          "uuid": null,
+          "label": null,
+          "mountpoints": [],
+          "children": [
+            {
+              "name": "sdb1",
+              "path": "/dev/sdb1",
+              "kname": "sdb1",
+              "type": "part",
+              "size": 2147483648,
+              "log-sec": 512,
+              "maj:min": "8:33",
+              "model": "Example Disk",
+              "serial": "0000000002",
+              "tran": "sata",
+              "ro": false,
+              "rm": false,
+              "pttype": null,
+              "ptuuid": null,
+              "parttype": "0fc63daf-8483-4772-8e79-3d69d8477de4",
+              "partuuid": "00000000-0000-0000-0000-00000000000e",
+              "partn": 1,
+              "partlabel": "Backup",
+              "start": 2048,
+              "fstype": "xfs",
+              "uuid": "00000000-0000-0000-0000-00000000000f",
+              "label": "Backup",
+              "mountpoints": []
+            }
+          ]
+        }
+      ]
+    },
+    "sfdisk": {
+      "/dev/sda": {
+        "partitiontable": {
+          "label": "gpt",
+          "id": "00000000-0000-0000-0000-00000000000A",
+          "device": "/dev/sda",
+          "unit": "sectors",
+          "firstlba": 2048,
+          "lastlba": 134217694,
+          "sectorsize": 512,
+          "partitions": [
+            {
+              "node": "/dev/sda1",
+              "start": 2048,
+              "size": 4194304,
+              "type": "0FC63DAF-8483-4772-8E79-3D69D8477DE4",
+              "uuid": "00000000-0000-0000-0000-00000000000B"
+            }
+          ]
+        }
+      },
+      "/dev/sdb": {
+        "partitiontable": {
+          "label": "gpt",
+          "id": "00000000-0000-0000-0000-00000000000D",
+          "device": "/dev/sdb",
+          "unit": "sectors",
+          "firstlba": 2048,
+          "lastlba": 134217694,
+          "sectorsize": 512,
+          "partitions": [
+            {
+              "node": "/dev/sdb1",
+              "start": 2048,
+              "size": 4194304,
+              "type": "0FC63DAF-8483-4772-8E79-3D69D8477DE4",
+              "uuid": "00000000-0000-0000-0000-00000000000E"
+            }
+          ]
+        }
+      }
+    },
+    "blkid": {
+      "/dev/sda": {
+        "PTUUID": "00000000-0000-0000-0000-00000000000a",
+        "PTTYPE": "gpt"
+      },
+      "/dev/sda1": {
+        "TYPE": "ext4",
+        "UUID": "00000000-0000-0000-0000-00000000000c",
+        "LABEL": "Data"
+      },
+      "/dev/sdb": {
+        "PTUUID": "00000000-0000-0000-0000-00000000000d",
+        "PTTYPE": "gpt"
+      },
+      "/dev/sdb1": {
+        "TYPE": "xfs",
+        "UUID": "00000000-0000-0000-0000-00000000000f",
+        "LABEL": "Backup"
+      }
+    }
+  },
+  "dual": {
+    "lsblk": {
+      "blockdevices": [
+        {
+          "name": "sda",
+          "path": "/dev/sda",
+          "kname": "sda",
+          "type": "disk",
+          "size": 68719476736,
+          "log-sec": 512,
+          "maj:min": "8:0",
+          "model": "Example Disk",
+          "serial": "0000000000",
+          "tran": "sata",
+          "ro": false,
+          "rm": false,
+          "pttype": "gpt",
+          "ptuuid": "00000000-0000-0000-0000-000000000018",
+          "parttype": null,
+          "partuuid": null,
+          "partn": null,
+          "partlabel": null,
+          "start": null,
+          "fstype": null,
+          "uuid": null,
+          "label": null,
+          "mountpoints": [],
+          "children": [
+            {
+              "name": "sda1",
+              "path": "/dev/sda1",
+              "kname": "sda1",
+              "type": "part",
+              "size": 272629760,
+              "log-sec": 512,
+              "maj:min": "8:1",
+              "model": "Example Disk",
+              "serial": "0000000000",
+              "tran": "sata",
+              "ro": false,
+              "rm": false,
+              "pttype": null,
+              "ptuuid": null,
+              "parttype": "c12a7328-f81f-11d2-ba4b-00a0c93ec93b",
+              "partuuid": "00000000-0000-0000-0000-000000000019",
+              "partn": 1,
+              "partlabel": "EFI",
+              "start": 2048,
+              "fstype": "vfat",
+              "uuid": "00000000-0000-0000-0000-00000000001a",
+              "label": "EFI",
+              "mountpoints": []
+            },
+            {
+              "name": "sda2",
+              "path": "/dev/sda2",
+              "kname": "sda2",
+              "type": "part",
+              "size": 16777216,
+              "log-sec": 512,
+              "maj:min": "8:2",
+              "model": "Example Disk",
+              "serial": "0000000000",
+              "tran": "sata",
+              "ro": false,
+              "rm": false,
+              "pttype": null,
+              "ptuuid": null,
+              "parttype": "e3c9e316-0b5c-4db8-817d-f92df00215ae",
+              "partuuid": "00000000-0000-0000-0000-00000000001b",
+              "partn": 2,
+              "partlabel": "Microsoft reserved",
+              "start": 534528,
+              "fstype": null,
+              "uuid": null,
+              "label": "Microsoft reserved",
+              "mountpoints": []
+            },
+            {
+              "name": "sda3",
+              "path": "/dev/sda3",
+              "kname": "sda3",
+              "type": "part",
+              "size": 10737418240,
+              "log-sec": 512,
+              "maj:min": "8:3",
+              "model": "Example Disk",
+              "serial": "0000000000",
+              "tran": "sata",
+              "ro": false,
+              "rm": false,
+              "pttype": null,
+              "ptuuid": null,
+              "parttype": "ebd0a0a2-b9e5-4433-87c0-68b6b72699c7",
+              "partuuid": "00000000-0000-0000-0000-00000000001c",
+              "partn": 3,
+              "partlabel": "Windows",
+              "start": 567296,
+              "fstype": "ntfs",
+              "uuid": "00000000-0000-0000-0000-00000000001d",
+              "label": "Windows",
+              "mountpoints": []
+            },
+            {
+              "name": "sda4",
+              "path": "/dev/sda4",
+              "kname": "sda4",
+              "type": "part",
+              "size": 5368709120,
+              "log-sec": 512,
+              "maj:min": "8:4",
+              "model": "Example Disk",
+              "serial": "0000000000",
+              "tran": "sata",
+              "ro": false,
+              "rm": false,
+              "pttype": null,
+              "ptuuid": null,
+              "parttype": "0fc63daf-8483-4772-8e79-3d69d8477de4",
+              "partuuid": "00000000-0000-0000-0000-00000000001e",
+              "partn": 4,
+              "partlabel": "Linux",
+              "start": 21538816,
+              "fstype": "ext4",
+              "uuid": "00000000-0000-0000-0000-00000000001f",
+              "label": "Linux",
+              "mountpoints": []
+            }
+          ]
+        },
+        {
+          "name": "sdb",
+          "path": "/dev/sdb",
+          "kname": "sdb",
+          "type": "disk",
+          "size": 4294967296,
+          "log-sec": 512,
+          "maj:min": "8:16",
+          "model": "Example Disk",
+          "serial": "0000000001",
+          "tran": "sata",
+          "ro": false,
+          "rm": false,
+          "pttype": "gpt",
+          "ptuuid": "00000000-0000-0000-0000-000000000020",
+          "parttype": null,
+          "partuuid": null,
+          "partn": null,
+          "partlabel": null,
+          "start": null,
+          "fstype": null,
+          "uuid": null,
+          "label": null,
+          "mountpoints": [],
+          "children": [
+            {
+              "name": "sdb1",
+              "path": "/dev/sdb1",
+              "kname": "sdb1",
+              "type": "part",
+              "size": 1073741824,
+              "log-sec": 512,
+              "maj:min": "8:17",
+              "model": "Example Disk",
+              "serial": "0000000001",
+              "tran": "sata",
+              "ro": false,
+              "rm": false,
+              "pttype": null,
+              "ptuuid": null,
+              "parttype": "de94bba4-06d1-4d40-a16a-bfd50179d6ac",
+              "partuuid": "00000000-0000-0000-0000-000000000021",
+              "partn": 1,
+              "partlabel": "Recovery",
+              "start": 2048,
+              "fstype": "ntfs",
+              "uuid": "00000000-0000-0000-0000-000000000022",
+              "label": "Recovery",
+              "mountpoints": []
+            }
+          ]
+        }
+      ]
+    },
+    "sfdisk": {
+      "/dev/sda": {
+        "partitiontable": {
+          "label": "gpt",
+          "id": "00000000-0000-0000-0000-000000000018",
+          "device": "/dev/sda",
+          "unit": "sectors",
+          "firstlba": 2048,
+          "lastlba": 134217694,
+          "sectorsize": 512,
+          "partitions": [
+            {
+              "node": "/dev/sda1",
+              "start": 2048,
+              "size": 532480,
+              "type": "C12A7328-F81F-11D2-BA4B-00A0C93EC93B",
+              "uuid": "00000000-0000-0000-0000-000000000019"
+            },
+            {
+              "node": "/dev/sda2",
+              "start": 534528,
+              "size": 32768,
+              "type": "E3C9E316-0B5C-4DB8-817D-F92DF00215AE",
+              "uuid": "00000000-0000-0000-0000-00000000001B"
+            },
+            {
+              "node": "/dev/sda3",
+              "start": 567296,
+              "size": 20971520,
+              "type": "EBD0A0A2-B9E5-4433-87C0-68B6B72699C7",
+              "uuid": "00000000-0000-0000-0000-00000000001C"
+            },
+            {
+              "node": "/dev/sda4",
+              "start": 21538816,
+              "size": 10485760,
+              "type": "0FC63DAF-8483-4772-8E79-3D69D8477DE4",
+              "uuid": "00000000-0000-0000-0000-00000000001E"
+            }
+          ]
+        }
+      },
+      "/dev/sdb": {
+        "partitiontable": {
+          "label": "gpt",
+          "id": "00000000-0000-0000-0000-000000000020",
+          "device": "/dev/sdb",
+          "unit": "sectors",
+          "firstlba": 2048,
+          "lastlba": 8388574,
+          "sectorsize": 512,
+          "partitions": [
+            {
+              "node": "/dev/sdb1",
+              "start": 2048,
+              "size": 2097152,
+              "type": "DE94BBA4-06D1-4D40-A16A-BFD50179D6AC",
+              "uuid": "00000000-0000-0000-0000-000000000021"
+            }
+          ]
+        }
+      }
+    },
+    "blkid": {
+      "/dev/sda": {
+        "PTUUID": "00000000-0000-0000-0000-000000000018",
+        "PTTYPE": "gpt"
+      },
+      "/dev/sda1": {
+        "TYPE": "vfat",
+        "UUID": "00000000-0000-0000-0000-00000000001a",
+        "LABEL": "EFI"
+      },
+      "/dev/sda3": {
+        "TYPE": "ntfs",
+        "UUID": "00000000-0000-0000-0000-00000000001d",
+        "LABEL": "Windows"
+      },
+      "/dev/sda4": {
+        "TYPE": "ext4",
+        "UUID": "00000000-0000-0000-0000-00000000001f",
+        "LABEL": "Linux"
+      },
+      "/dev/sdb": {
+        "PTUUID": "00000000-0000-0000-0000-000000000020",
+        "PTTYPE": "gpt"
+      },
+      "/dev/sdb1": {
+        "TYPE": "ntfs",
+        "UUID": "00000000-0000-0000-0000-000000000022",
+        "LABEL": "Recovery"
+      }
+    }
+  },
+  "bitlocker": {
+    "lsblk": {
+      "blockdevices": [
+        {
+          "name": "sda",
+          "path": "/dev/sda",
+          "kname": "sda",
+          "type": "disk",
+          "size": 68719476736,
+          "log-sec": 512,
+          "maj:min": "8:0",
+          "model": "Example Disk",
+          "serial": "0000000000",
+          "tran": "sata",
+          "ro": false,
+          "rm": false,
+          "pttype": "gpt",
+          "ptuuid": "00000000-0000-0000-0000-000000000023",
+          "parttype": null,
+          "partuuid": null,
+          "partn": null,
+          "partlabel": null,
+          "start": null,
+          "fstype": null,
+          "uuid": null,
+          "label": null,
+          "mountpoints": [],
+          "children": [
+            {
+              "name": "sda1",
+              "path": "/dev/sda1",
+              "kname": "sda1",
+              "type": "part",
+              "size": 272629760,
+              "log-sec": 512,
+              "maj:min": "8:1",
+              "model": "Example Disk",
+              "serial": "0000000000",
+              "tran": "sata",
+              "ro": false,
+              "rm": false,
+              "pttype": null,
+              "ptuuid": null,
+              "parttype": "c12a7328-f81f-11d2-ba4b-00a0c93ec93b",
+              "partuuid": "00000000-0000-0000-0000-000000000024",
+              "partn": 1,
+              "partlabel": "EFI",
+              "start": 2048,
+              "fstype": "vfat",
+              "uuid": "00000000-0000-0000-0000-000000000025",
+              "label": "EFI",
+              "mountpoints": []
+            },
+            {
+              "name": "sda2",
+              "path": "/dev/sda2",
+              "kname": "sda2",
+              "type": "part",
+              "size": 16777216,
+              "log-sec": 512,
+              "maj:min": "8:2",
+              "model": "Example Disk",
+              "serial": "0000000000",
+              "tran": "sata",
+              "ro": false,
+              "rm": false,
+              "pttype": null,
+              "ptuuid": null,
+              "parttype": "e3c9e316-0b5c-4db8-817d-f92df00215ae",
+              "partuuid": "00000000-0000-0000-0000-000000000026",
+              "partn": 2,
+              "partlabel": "Microsoft reserved",
+              "start": 534528,
+              "fstype": null,
+              "uuid": null,
+              "label": "Microsoft reserved",
+              "mountpoints": []
+            },
+            {
+              "name": "sda3",
+              "path": "/dev/sda3",
+              "kname": "sda3",
+              "type": "part",
+              "size": 10737418240,
+              "log-sec": 512,
+              "maj:min": "8:3",
+              "model": "Example Disk",
+              "serial": "0000000000",
+              "tran": "sata",
+              "ro": false,
+              "rm": false,
+              "pttype": null,
+              "ptuuid": null,
+              "parttype": "ebd0a0a2-b9e5-4433-87c0-68b6b72699c7",
+              "partuuid": "00000000-0000-0000-0000-000000000027",
+              "partn": 3,
+              "partlabel": "Windows",
+              "start": 567296,
+              "fstype": "BitLocker",
+              "uuid": "00000000-0000-0000-0000-000000000028",
+              "label": "Windows",
+              "mountpoints": []
+            }
+          ]
+        }
+      ]
+    },
+    "sfdisk": {
+      "/dev/sda": {
+        "partitiontable": {
+          "label": "gpt",
+          "id": "00000000-0000-0000-0000-000000000023",
+          "device": "/dev/sda",
+          "unit": "sectors",
+          "firstlba": 2048,
+          "lastlba": 134217694,
+          "sectorsize": 512,
+          "partitions": [
+            {
+              "node": "/dev/sda1",
+              "start": 2048,
+              "size": 532480,
+              "type": "C12A7328-F81F-11D2-BA4B-00A0C93EC93B",
+              "uuid": "00000000-0000-0000-0000-000000000024"
+            },
+            {
+              "node": "/dev/sda2",
+              "start": 534528,
+              "size": 32768,
+              "type": "E3C9E316-0B5C-4DB8-817D-F92DF00215AE",
+              "uuid": "00000000-0000-0000-0000-000000000026"
+            },
+            {
+              "node": "/dev/sda3",
+              "start": 567296,
+              "size": 20971520,
+              "type": "EBD0A0A2-B9E5-4433-87C0-68B6B72699C7",
+              "uuid": "00000000-0000-0000-0000-000000000027"
+            }
+          ]
+        }
+      }
+    },
+    "blkid": {
+      "/dev/sda": {
+        "PTUUID": "00000000-0000-0000-0000-000000000023",
+        "PTTYPE": "gpt"
+      },
+      "/dev/sda1": {
+        "TYPE": "vfat",
+        "UUID": "00000000-0000-0000-0000-000000000025",
+        "LABEL": "EFI"
+      },
+      "/dev/sda3": {
+        "TYPE": "BitLocker",
+        "UUID": "00000000-0000-0000-0000-000000000028",
+        "LABEL": "Windows"
+      }
+    }
+  },
+  "swap": {
+    "lsblk": {
+      "blockdevices": [
+        {
+          "name": "sda",
+          "path": "/dev/sda",
+          "kname": "sda",
+          "type": "disk",
+          "size": 68719476736,
+          "log-sec": 512,
+          "maj:min": "8:0",
+          "model": "Example Disk",
+          "serial": "0000000000",
+          "tran": "sata",
+          "ro": false,
+          "rm": false,
+          "pttype": "gpt",
+          "ptuuid": "00000000-0000-0000-0000-000000000029",
+          "parttype": null,
+          "partuuid": null,
+          "partn": null,
+          "partlabel": null,
+          "start": null,
+          "fstype": null,
+          "uuid": null,
+          "label": null,
+          "mountpoints": [],
+          "children": [
+            {
+              "name": "sda1",
+              "path": "/dev/sda1",
+              "kname": "sda1",
+              "type": "part",
+              "size": 2147483648,
+              "log-sec": 512,
+              "maj:min": "8:1",
+              "model": "Example Disk",
+              "serial": "0000000000",
+              "tran": "sata",
+              "ro": false,
+              "rm": false,
+              "pttype": null,
+              "ptuuid": null,
+              "parttype": "0657fd6d-a4ab-43c4-84e5-0933c84b4f4f",
+              "partuuid": "00000000-0000-0000-0000-00000000002a",
+              "partn": 1,
+              "partlabel": "swap",
+              "start": 2048,
+              "fstype": "swap",
+              "uuid": "00000000-0000-0000-0000-00000000002b",
+              "label": "swap",
+              "mountpoints": []
+            }
+          ]
+        }
+      ]
+    },
+    "sfdisk": {
+      "/dev/sda": {
+        "partitiontable": {
+          "label": "gpt",
+          "id": "00000000-0000-0000-0000-000000000029",
+          "device": "/dev/sda",
+          "unit": "sectors",
+          "firstlba": 2048,
+          "lastlba": 134217694,
+          "sectorsize": 512,
+          "partitions": [
+            {
+              "node": "/dev/sda1",
+              "start": 2048,
+              "size": 4194304,
+              "type": "0657FD6D-A4AB-43C4-84E5-0933C84B4F4F",
+              "uuid": "00000000-0000-0000-0000-00000000002A"
+            }
+          ]
+        }
+      }
+    },
+    "blkid": {
+      "/dev/sda": {
+        "PTUUID": "00000000-0000-0000-0000-000000000029",
+        "PTTYPE": "gpt"
+      },
+      "/dev/sda1": {
+        "TYPE": "swap",
+        "UUID": "00000000-0000-0000-0000-00000000002b",
+        "LABEL": "swap"
+      }
+    }
+  },
+  "full": {
+    "lsblk": {
+      "blockdevices": [
+        {
+          "name": "sda",
+          "path": "/dev/sda",
+          "kname": "sda",
+          "type": "disk",
+          "size": 68719476736,
+          "log-sec": 512,
+          "maj:min": "8:0",
+          "model": "Example Disk",
+          "serial": "0000000000",
+          "tran": "sata",
+          "ro": false,
+          "rm": false,
+          "pttype": "gpt",
+          "ptuuid": "00000000-0000-0000-0000-00000000002c",
+          "parttype": null,
+          "partuuid": null,
+          "partn": null,
+          "partlabel": null,
+          "start": null,
+          "fstype": null,
+          "uuid": null,
+          "label": null,
+          "mountpoints": [],
+          "children": [
+            {
+              "name": "sda1",
+              "path": "/dev/sda1",
+              "kname": "sda1",
+              "type": "part",
+              "size": 2147483648,
+              "log-sec": 512,
+              "maj:min": "8:1",
+              "model": "Example Disk",
+              "serial": "0000000000",
+              "tran": "sata",
+              "ro": false,
+              "rm": false,
+              "pttype": null,
+              "ptuuid": null,
+              "parttype": "0fc63daf-8483-4772-8e79-3d69d8477de4",
+              "partuuid": "00000000-0000-0000-0000-00000000002d",
+              "partn": 1,
+              "partlabel": "Data",
+              "start": 2048,
+              "fstype": "ext4",
+              "uuid": "00000000-0000-0000-0000-00000000002e",
+              "label": "Data",
+              "mountpoints": []
+            }
+          ]
+        }
+      ]
+    },
+    "sfdisk": {
+      "/dev/sda": {
+        "partitiontable": {
+          "label": "gpt",
+          "id": "00000000-0000-0000-0000-00000000002C",
+          "device": "/dev/sda",
+          "unit": "sectors",
+          "firstlba": 2048,
+          "lastlba": 134217725,
+          "sectorsize": 512,
+          "partitions": [
+            {
+              "node": "/dev/sda1",
+              "start": 2048,
+              "size": 4194304,
+              "type": "0FC63DAF-8483-4772-8E79-3D69D8477DE4",
+              "uuid": "00000000-0000-0000-0000-00000000002D"
+            }
+          ]
+        }
+      }
+    },
+    "blkid": {
+      "/dev/sda": {
+        "PTUUID": "00000000-0000-0000-0000-00000000002c",
+        "PTTYPE": "gpt"
+      },
+      "/dev/sda1": {
+        "TYPE": "ext4",
+        "UUID": "00000000-0000-0000-0000-00000000002e",
+        "LABEL": "Data"
+      }
+    },
+    "gpt_entries": {
+      "/dev/sda": 2
+    }
+  }
+}

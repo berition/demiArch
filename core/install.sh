@@ -25,6 +25,8 @@
 # pages with a step bar, a Wi-Fi picker, a drive picker with an erase warning, and a review page.
 # Everything it prints is also saved in /tmp/demiarch-install.log. Options:
 #   -n, --dry-run     read this computer, print the whole plan, change nothing
+#       --advanced    preview an Advanced disk layout in free space (requires --dry-run)
+#       --plan FILE   disk plan for --advanced; see docs/install-terminal.md
 #   -p, --plain       no full-screen pages: ask the questions one line at a time
 #       --no-tui      the same as --plain
 #   -y, --yes         never ask for the final "type erase" and use the plain questions; for
@@ -141,6 +143,29 @@ on_exit() {
 trap on_exit EXIT
 
 INSTALL_ARGS=("$@")
+# Advanced mode is separate and always exits here; it never falls back to the default installer.
+advanced_seen='' advanced_plan_seen='' advanced_skip=''
+for advanced_arg in "$@"; do
+  if [[ -n $advanced_skip ]]; then advanced_skip=''; continue; fi
+  case $advanced_arg in
+    --channel) advanced_skip=1 ;;
+    --advanced) advanced_seen=1 ;;
+    --plan|--plan=*) advanced_plan_seen=1 ;;
+  esac
+done
+if [[ -n $advanced_seen ]]; then
+  advanced_library=$(cd "$(dirname "${BASH_SOURCE[0]:-.}")" && pwd)/lib/advanced-disks.sh
+  [[ -r $advanced_library ]] || die "$advanced_library is missing. Run core/install.sh from a full copy of the demiArch repo"
+  # shellcheck source=core/lib/advanced-disks.sh
+  source "$advanced_library"
+  advanced_disk_main "$@"
+  exit $?
+fi
+if [[ -n $advanced_plan_seen ]]; then
+  die "--plan requires --advanced"
+fi
+unset advanced_seen advanced_plan_seen advanced_skip advanced_arg
+
 CHANNEL_FLAG_GIVEN=''
 DRY_RUN=${DEMIARCH_DRY_RUN:-}
 [[ $DRY_RUN == 0 ]] && DRY_RUN=''
