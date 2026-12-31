@@ -762,7 +762,7 @@ ax_check_no_unknown() {
 # Returns nonzero when it stopped without removing everything.
 ax_remove_created() {
   local line uuid disk role start size type problem
-  local -a removed=() ids=()
+  local -a removed=() ids=() wipe_failed=()
   if (( ${#AX_CREATED[@]} == 0 )); then
     ax_record_created
   fi
@@ -801,6 +801,15 @@ ax_remove_created() {
       printf 'Nothing further was removed.\n' >&2
       return 1
     fi
+    # Deleting the table entry leaves the filesystem signature in the freed space, and the
+    # next run then refuses to plan into it. Clear the signatures first, but only on a
+    # partition recorded as created by this run (or an identity-verified leftover of an
+    # earlier run) and confirmed above to be exactly where it was recorded.
+    if ! wipefs -a -- "$AX_FOUND_PART" >> "$AX_LOG" 2>&1; then
+      wipe_failed+=("$uuid ($role)")
+      printf '\nwarning: could not clear the signatures on %s (PARTUUID %s); it is removed anyway, but a leftover signature may stop the next run from planning into that space.\n' "$AX_FOUND_PART" "$uuid" >&2
+      ax_log "could not clear signatures on $AX_FOUND_PART (PARTUUID $uuid)"
+    fi
     if ! sfdisk --delete "$disk" "$AX_FOUND_NUM" >> "$AX_LOG" 2>&1; then
       printf '\nerror: cleanup stopped: could not remove the partition with PARTUUID %s\n' "$uuid" >&2
       printf 'Nothing further was removed.\n' >&2
@@ -820,7 +829,12 @@ ax_remove_created() {
     printf 'None of the partitions created by this failed run is still present.\n' >&2
   fi
   printf 'Every partition that existed before this run is unchanged.\n' >&2
+  if (( ${#wipe_failed[@]} )); then
+    printf 'The signatures could not be cleared before removal on:\n' >&2
+    for line in "${wipe_failed[@]}"; do printf '  PARTUUID %s\n' "$line" >&2; done
+  fi
   ax_log "removed created partitions: ${removed[*]}"
+  (( ${#wipe_failed[@]} == 0 )) || ax_log "signatures not cleared before removal: ${wipe_failed[*]}"
   rm -f -- "$(ax_run_state)" 2>/dev/null || true
   for line in "${AX_CREATED[@]}"; do
     [[ $line == *" /boot "* ]] || continue
