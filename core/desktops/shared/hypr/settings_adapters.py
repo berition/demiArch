@@ -289,6 +289,23 @@ def text_value(value):
     return str(value)
 
 
+def has_control_characters(value):
+    """True if value contains a string, including dict keys, with C0 controls or DEL."""
+    pending = [value]
+    while pending:
+        item = pending.pop()
+        if isinstance(item, str):
+            if any(ord(char) < 0x20 or ord(char) == 0x7F for char in item):
+                return True
+        elif isinstance(item, list):
+            pending.extend(item)
+        elif isinstance(item, dict):
+            for name, nested in item.items():
+                pending.append(name)
+                pending.append(nested)
+    return False
+
+
 def undo_call(key, value, advanced=False):
     call = ("set_setting(key=" + json.dumps(key, ensure_ascii=False)
             + ", value=" + json.dumps(value, ensure_ascii=False))
@@ -442,6 +459,8 @@ class Writer(Adapters):
             def refuse(message):
                 return finish({"error": message}, "refused", message)
 
+            if has_control_characters(value):
+                return refuse("value must not contain control characters (below U+0020 or U+007F)")
             if not all(isinstance(flag, bool) for flag in (preview, allow_advanced, detail)):
                 return refuse("preview, allow_advanced and detail must be booleans")
             if entry is None or entry["kind"] == "page":

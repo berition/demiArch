@@ -241,6 +241,96 @@ def main():
           and all("time" in r and "key" in r for r in records))
     check("audit log is private", os.path.isfile(log) and (os.stat(log).st_mode & 0o077) == 0)
 
+    # Control characters are refused before preview and before every backend.
+    def all_files():
+        out = {}
+        for folder, dirs, names in os.walk(home):
+            for name in dirs:
+                path = os.path.join(folder, name)
+                out[os.path.relpath(path, home)] = "directory"
+            for name in names:
+                path = os.path.join(folder, name)
+                rel = os.path.relpath(path, home)
+                if rel == os.path.relpath(log, home):
+                    continue
+                if os.path.islink(path):
+                    out[rel] = ("link", os.readlink(path))
+                else:
+                    with open(path, "rb") as fh:
+                        out[rel] = fh.read()
+        return out
+
+    def audit_lines():
+        with open(log, "rb") as fh:
+            return fh.read().splitlines()
+
+    control_cases = []
+    targets = (
+        ("hyprland", "misc:font_family", "Sans"),
+        ("bar", "bar/bar_height", "40"),
+        ("clock", "datetime/date-style", "iso"),
+        ("notifications", "notifications/popup-position", "top-left"),
+        ("cursor", "cursor/theme", "SyntheticCursor"),
+    )
+    for index, (backend, key, good) in enumerate(targets):
+        for label, char in (("LF", "\n"), ("CR", "\r"), ("TAB", "\t")):
+            payload = good + char + "hidden-control-payload"
+            preview = bool(index % 2)
+            control_cases.append((f"{backend} {label}", key, payload, preview))
+
+    for label, char in (("LF", "\n"), ("CR", "\r"), ("TAB", "\t")):
+        payload = "4" + char + "hidden-control-payload"
+        control_cases.extend((
+            (f"hyprland list {label}", "decoration:shadow:offset", [payload, 3], False),
+            (f"hyprland nested list {label}", "decoration:shadow:offset", [4, [payload]], True),
+            (f"hyprland dict value {label}", "decoration:shadow:offset",
+             {"x": [4, {"y": payload}]}, False),
+            (f"hyprland dict key {label}", "decoration:shadow:offset",
+             {payload: 4}, True),
+        ))
+    for label, char in (("NUL", "\x00"), ("US", "\x1f"), ("DEL", "\x7f")):
+        control_cases.append((f"hyprland {label}", "misc:font_family", "Sans" + char, False))
+    control_cases.append(("tiling key LF", "dwindle:force_split", "top\nvalue", False))
+
+    invoked = []
+
+    def forbidden_backend(*args, **kwargs):
+        invoked.append(args)
+        return 1, "", "backend must not be invoked"
+
+    previous_run = adapters.run
+    adapters.run = forbidden_backend
+    writer.preview_backend = forbidden_backend
+    writer.apply_backend = forbidden_backend
+    try:
+        for label, key, payload, preview in control_cases:
+            before_all = all_files()
+            before_audit = audit_lines()
+            invoked.clear()
+            res = writer.set_setting(key, payload, preview=preview, allow_advanced=True)
+            after_all = all_files()
+            after_audit = audit_lines()
+            added = [json.loads(line) for line in after_audit[len(before_audit):]]
+            audit_ok = (
+                after_audit[:len(before_audit)] == before_audit
+                and len(added) == 1
+                and set(added[0]) == {"time", "key", "mode", "result", "error"}
+                and added[0]["result"] == "refused"
+                and added[0]["error"] == res.get("error")
+                and "hidden-control-payload" not in json.dumps(added)
+            )
+            check(f"control character refused: {label} ({'preview' if preview else 'apply'})",
+                  res == {"error": "value must not contain control characters (below U+0020 or U+007F)"}
+                  and before_all == after_all and audit_ok and not invoked,
+                  (res, invoked, added))
+    finally:
+        adapters.run = previous_run
+        del writer.preview_backend
+        del writer.apply_backend
+
+    check("spaces, Unicode and literal backslash escapes are not control characters",
+          not adapters.has_control_characters(["Sans Extra", {"\u00e9": "a\\nb", "value": 3}]))
+
     os.rename(log, log + ".saved")
     os.symlink(os.path.join(home, "elsewhere"), log)
     before = files(home)
