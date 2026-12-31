@@ -1,5 +1,5 @@
 {
-  "_comment": "Brave Origin defaults shipped by demiArch (#593). preferences: dotted key -> {value: the demiArch default, upstream: Brave Origin's own default}.",
+  "_comment": "Brave Origin defaults shipped by demiArch (#593). preferences: dotted key -> {value: the demiArch default, upstream: Brave Origin's own default}. recommended_policies: Brave policies written to /etc/brave/policies/recommended/demiarch.json; the user can still change those settings.",
   "preferences": {
     "brave.tabs.vertical_tabs_enabled": {"value": true, "upstream": false},
     "brave.tabs.vertical_tabs_on_right": {"value": true, "upstream": false},
@@ -15,11 +15,11 @@
     "bookmark_bar.show_on_all_tabs": {"value": false, "upstream": false},
     "bookmark_bar.show_tab_groups": {"value": true, "upstream": true},
     "toolbar.pinned_actions": {"value": ["kActionShowChromeLabs"], "upstream": ["kActionShowChromeLabs"]},
-    "browser.show_home_button": {"value": false, "upstream": false},
     "browser.custom_chrome_frame": {"value": false, "upstream": true},
-    "session.restore_on_startup": {"value": 5, "upstream": 1},
-    "brave.new_tab_page.shows_options": {"value": 1, "upstream": 0},
-    "homepage_is_newtabpage": {"value": false, "upstream": true},
-    "homepage": {"value": "http://127.0.0.1:8741/", "upstream": ""}
+    "brave.new_tab_page.shows_options": {"value": 1, "upstream": 0}
+  },
+  "recommended_policies": {
+    "ShowHomeButton": false,
+    "RestoreOnStartup": 5
   }
 }

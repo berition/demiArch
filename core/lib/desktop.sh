@@ -1082,16 +1082,11 @@ desktop_ly_config() {
 # points ly at /etc/ly/wayland-sessions instead, which holds only demiarch-hyprland.desktop.
 desktop_ly_setup() {
   local src=$DEMIARCH_ROOT/packages/ly/config.ini
-  local startup=$DEMIARCH_ROOT/packages/ly/demiarch-startup.sh
   [[ -f $src ]] || die "missing the default ly config: $src"
-  [[ -f $startup ]] || die "missing the ly startup script: $startup"
-  # The calm solid dA purple login (#140), in the wallpaper palette. Settings changed with
+  # The soft dA purple gradient login (#140), in the wallpaper palette. Settings changed with
   # the Login Screen settings are kept in config.ini.demiarch-overrides and applied again here,
   # so converge does not undo them.
   desktop_ly_config "$src" "$DEMIARCH_DESTDIR/etc/ly/config.ini"
-  # ly's start_cmd. It runs the ly package's own /etc/ly/startup.sh, then colors the palette
-  # of ly's own virtual console when the background is static.
-  managed_file "$startup" "$DEMIARCH_DESTDIR/etc/ly/demiarch-startup.sh" 755
   desktop_ly_sessions
   desktop_ly_first_user
   # ly@tty2.service already Conflicts= with getty on the same TTY; disabling getty avoids a
@@ -1316,13 +1311,18 @@ EOF2
 
 # browser_brave_origin_defaults: the Brave Origin defaults from
 # desktops/shared/brave/defaults.json (#593).
+#   - recommended policies in /etc/brave/policies/recommended/demiarch.json, which the user
+#     can still change in Brave;
 #   - initial_preferences next to Brave Origin's program, which seeds a new profile;
-#   - the same settings merged into an existing profile, only for keys the user has not
+#   - the other settings merged into an existing profile, only for keys the user has not
 #     changed and only while Brave is closed (brave_defaults.py).
 # A problem here is a warning, never a failed install or update.
 browser_brave_origin_defaults() {
   local dir=$DEMIARCH_ROOT/desktops/shared/brave dest=$DEMIARCH_DESTDIR home initial
   command -v python3 >/dev/null || { warn "python3 is missing, so the Brave Origin defaults were not applied"; return 0; }
+  python3 "$dir/brave_defaults.py" policies \
+    | managed_text "$dest/etc/brave/policies/recommended/demiarch.json" 644 || true
+
   initial=$dest/opt/brave-origin-bin/initial_preferences
   if [[ -d $dest/opt/brave-origin-bin ]]; then
     python3 "$dir/brave_defaults.py" initial | managed_text "$initial" 644 || true

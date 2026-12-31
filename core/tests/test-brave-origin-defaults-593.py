@@ -41,9 +41,9 @@ class Env:
             "browser.show_forward_button": {"value": False, "upstream": True},
         })
 
-    def write_defaults(self, prefs):
+    def write_defaults(self, prefs, policies=None):
         with open(self.defaults, "w") as f:
-            json.dump({"preferences": prefs}, f)
+            json.dump({"preferences": prefs, "recommended_policies": policies or {}}, f)
 
     def write_prefs(self, data):
         os.makedirs(os.path.dirname(self.prefs), exist_ok=True)
@@ -120,10 +120,28 @@ die() { echo "$*" >&2; exit 1; }
                 print(r.stdout, r.stderr)
             return r
 
+        policy = os.path.join(policies, "recommended", "demiarch.json")
+        other = os.path.join(policies, "recommended", "other.json")
+        os.makedirs(os.path.dirname(policy))
+        with open(policy, "w") as f:
+            json.dump({"SpellcheckEnabled": False, "SearchSuggestEnabled": False,
+                       "PasswordManagerEnabled": False}, f)
+        with open(other, "w") as f:
+            json.dump({"Unrelated": True}, f)
+        expected_policy = {"ShowHomeButton": False, "RestoreOnStartup": 5}
         r = setup()
         ok = r.returncode == 0 and os.path.isfile(initial)
-        check("setup writes no policies, including removed and mandatory policies",
-              ok and not os.path.exists(policies))
+        installed = json.load(open(policy)) if os.path.isfile(policy) else None
+        check("setup replaces the old recommended policy file with exactly the two defaults",
+              ok and json.dumps(installed, sort_keys=True) == json.dumps(expected_policy, sort_keys=True)
+              and os.stat(policy).st_mode & 0o777 == 0o644)
+        check("setup writes no mandatory policies, including removed policies",
+              ok and not os.path.exists(os.path.join(policies, "managed"))
+              and installed is not None
+              and not any(k in installed for k in
+                          ("SpellcheckEnabled", "SearchSuggestEnabled", "PasswordManagerEnabled")))
+        check("setup leaves other recommended policy files alone",
+              json.load(open(other)) == {"Unrelated": True})
         expected = {}
         for key, entry in shipped["preferences"].items():
             node = expected
@@ -164,12 +182,8 @@ EXPECTED = {
     "bookmark_bar.show_on_all_tabs": False,
     "bookmark_bar.show_tab_groups": True,
     "toolbar.pinned_actions": ['kActionShowChromeLabs'],
-    "browser.show_home_button": False,
     "browser.custom_chrome_frame": False,
-    "session.restore_on_startup": 5,
     "brave.new_tab_page.shows_options": 1,
-    "homepage_is_newtabpage": False,
-    "homepage": "http://127.0.0.1:8741/",
 }
 
 
@@ -198,15 +212,17 @@ def test_shipped(data):
     prefs = data["preferences"]
     values = {k: entry["value"] for k, entry in prefs.items()}
     check("shipped defaults are exactly the expected preferences",
-          exact(values, EXPECTED) and set(data) == {"_comment", "preferences"})
+          exact(values, EXPECTED) and set(data) == {"_comment", "preferences", "recommended_policies"})
+    check("shipped recommended policies are exactly the expected policies",
+          exact(data["recommended_policies"], {"ShowHomeButton": False, "RestoreOnStartup": 5}))
     removed = ("SpellcheckEnabled", "SearchSuggestEnabled", "PasswordManagerEnabled")
     check("removed policies and other policies are absent",
-          not any(name in shipped for name in removed)
-          and "policies" not in data and "recommended_policies" not in data)
+          not any(name in shipped for name in removed) and "policies" not in data)
     check("shipped defaults contain no font settings",
           not any("font" in k.lower() or "webkit" in k.lower() for k in prefs))
 
     fonts = {"webprefs": {"fonts": {"standard": {"Zyyy": "Custom Font"}}}}
+    policies = data["recommended_policies"]
     changed = copy.deepcopy(prefs)
     for entry in changed.values():
         v = entry["value"]
@@ -222,7 +238,7 @@ def test_shipped(data):
 
     with tempfile.TemporaryDirectory() as work:
         e = Env(work)
-        e.write_defaults(prefs)
+        e.write_defaults(prefs, policies)
         e.write_prefs({"webkit": copy.deepcopy(fonts)})
         r = e.run("apply")
         p = e.read_prefs()
@@ -230,9 +246,9 @@ def test_shipped(data):
               r.returncode == 0 and exact(flatten(without(p, "webkit")), EXPECTED)
               and p.get("webkit") == fonts)
         status = json.loads(e.run("status", "--json").stdout)
-        check("status contains only profile preferences",
+        check("status separates profile preferences from recommended policies",
               not any(name in json.dumps(status) for name in removed)
-              and "recommended_policies" not in status
+              and exact(status.get("recommended_policies"), policies)
               and {row["key"] for row in status["settings"]} == set(EXPECTED))
         e.write_defaults(changed)
         r = e.run("apply")
@@ -263,14 +279,50 @@ def test_shipped(data):
 
     with tempfile.TemporaryDirectory() as work:
         e = Env(work)
-        e.write_defaults(prefs)
-        e.write_prefs({"homepage": "https://example.org/"})
-        e.run("apply")
+        with open(e.defaults, "w") as f:
+            f.write(shipped)
+        # State and values left by an earlier version of these defaults.
+        state = os.path.join(e.state, "demiarch", "brave-defaults.json")
+        os.makedirs(os.path.dirname(state))
+        with open(state, "w") as f:
+            json.dump({"preferences": {
+                "homepage": "https://example.org/",
+                "homepage_is_newtabpage": False,
+                "browser.show_home_button": False,
+                "session.restore_on_startup": 5,
+            }}, f)
+        e.write_prefs({})
+        r = e.run("apply")
         p = e.read_prefs()
-        check("an existing custom homepage is kept and new-tab settings are applied",
-              p.get("homepage") == "https://example.org/"
-              and p.get("homepage_is_newtabpage") is False
-              and get(p, "brave.new_tab_page.shows_options") == 1)
+        recorded = json.load(open(state))["preferences"]
+        initial = json.loads(e.run("initial").stdout)
+        policy = json.loads(e.run("policies").stdout)
+        status = json.loads(e.run("status", "--json").stdout)
+        with tempfile.TemporaryDirectory() as fresh:
+            n = Env(fresh)
+            with open(n.defaults, "w") as f:
+                f.write(shipped)
+            n.run("apply")
+            fresh_state = json.load(open(os.path.join(n.state, "demiarch", "brave-defaults.json")))["preferences"]
+        check("state tracks only the shipped preferences after upgrading",
+              r.returncode == 0 and set(recorded) == set(EXPECTED)
+              and set(fresh_state) == set(EXPECTED))
+        check("no homepage settings are written",
+              "homepage" not in json.dumps([data, p, recorded, initial, policy, status, fresh_state]).lower()
+              and "8741" not in json.dumps([data, p, recorded, initial, policy, status, fresh_state]))
+        core = os.path.realpath(os.path.join(HERE, ".."))
+        repo = os.path.realpath(os.path.join(core, ".."))
+        sources = [
+            os.path.join(core, "desktops", "shared", "brave", "defaults.json"),
+            HELPER,
+            os.path.join(core, "tools", "brave"),
+            os.path.join(repo, "docs", "brave-origin.md"),
+        ]
+        texts = [open(path, encoding="utf-8").read() for path in sources]
+        desktop = open(os.path.join(core, "lib", "desktop.sh"), encoding="utf-8").read()
+        texts.append(re.search(r"^browser_brave_origin_defaults\(\) \{\n.*?^\}\n", desktop, re.M | re.S).group(0))
+        check("Brave defaults code, installation and docs contain no homepage settings",
+              not any(re.search(r"homepage|8741", text, re.I) for text in texts))
 
 
 def main():

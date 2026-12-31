@@ -15,9 +15,8 @@ All of them are ordinary browser settings. To change one, open Brave Origin's se
 - **Toolbar and window:** the Labs button is pinned to the toolbar, the Home button is
   hidden, and Brave uses the system window frame.
 - **Startup:** Brave opens a new tab when it starts, instead of restoring the previous session.
-- **Homepage and new tabs:** both open `http://127.0.0.1:8741/`, a page served by your own
-  computer. You need the local page server running for this page to open. If it is not
-  installed or is stopped, Brave shows an error on new tabs.
+- **New tabs:** if you set a custom page under Appearance in Brave Origin, a new tab opens
+  that page. If you haven't, it opens Brave Origin's own new tab page.
 
 ## What happens after an update
 
@@ -26,8 +25,11 @@ current defaults. A setting you haven't changed gets the new default. A setting 
 stays the way you set it, even if you changed it back to Brave Origin's original setting.
 
 The first time demiArch applies a default, it changes that setting only if it is unset or
-still Brave Origin's own default. The homepage, whether your homepage is the new tab page,
-and what a new tab shows are each tracked separately.
+still Brave Origin's own default.
+
+Two settings, the hidden Home button and opening a new tab at startup, are recommended
+policies in `/etc/brave/policies/recommended/demiarch.json`. These are defaults too: you can
+change them in Brave Origin, and Brave keeps your choice.
 
 A new profile gets these settings from `/opt/brave-origin-bin/initial_preferences`, and
 existing profiles are updated directly in

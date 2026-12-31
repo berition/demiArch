@@ -3,10 +3,12 @@
 
   brave_defaults.py status [--json]
   brave_defaults.py apply [--dry-run]
+  brave_defaults.py policies          print the recommended policies as JSON
   brave_defaults.py initial           print the initial_preferences for a new profile
 
-All of these settings live in the profile's Default/Preferences, where the user can
-change them in Brave Origin. For each key:
+Settings that Brave supports as policies ship as recommended policies, which Brave treats
+as defaults the user can still change. The other settings live in the profile's
+Default/Preferences. For each of those keys:
 
   - not shipped before, and not set or still Brave Origin's own default: the demiArch default
     is written;
@@ -127,12 +129,12 @@ def load_defaults():
     prefs = {}
     for key, entry in data.get("preferences", {}).items():
         prefs[key] = (entry["value"], entry.get("upstream", MISSING))
-    return prefs
+    return prefs, data.get("recommended_policies", {})
 
 
 def plan():
     """Return (rows, prefs, exists). Each row: key, state, current, target."""
-    defaults = load_defaults()
+    defaults, _ = load_defaults()
     path = preferences_path()
     exists = os.path.exists(path)
     prefs = load_json(path, {}) if exists else {}
@@ -163,6 +165,7 @@ def plan():
 
 def cmd_status(as_json):
     rows, _, exists = plan()
+    _, policies = load_defaults()
     running = brave_running()
     last = ""
     try:
@@ -173,7 +176,7 @@ def cmd_status(as_json):
     if as_json:
         print(json.dumps({"profile": preferences_path(), "profile_exists": exists,
                           "brave_running": running, "settings": rows,
-                          "last_merge": last},
+                          "recommended_policies": policies, "last_merge": last},
                          indent=2, sort_keys=True))
         return 0
     print(f"Brave Origin profile: {preferences_path()}"
@@ -182,13 +185,15 @@ def cmd_status(as_json):
     for row in rows:
         print(f"  {row['key']}: {row['state']} (now {json.dumps(row['current'])},"
               f" default {json.dumps(row['default'])})")
+    for name in sorted(policies):
+        print(f"  policy {name}: recommended {json.dumps(policies[name])}")
     print(f"Last merge: {last or 'none yet'}")
     return 0
 
 
 def cmd_apply(dry_run):
     rows, prefs, exists = plan()
-    defaults = load_defaults()
+    defaults, _ = load_defaults()
     changes = [r for r in rows if r["state"] == "update"]
     if brave_running():
         print(f"Brave Origin is running, so {len(changes)} setting(s) wait until it is closed.")
@@ -229,8 +234,14 @@ def record(defaults, changed, kept):
         f.write(f"{stamp} applied {changed}, kept {kept} changed by the user\n")
 
 
+def cmd_policies():
+    _, policies = load_defaults()
+    print(json.dumps(policies, indent=2, sort_keys=True))
+    return 0
+
+
 def cmd_initial():
-    defaults = load_defaults()
+    defaults, _ = load_defaults()
     tree = {}
     for key, (value, _) in defaults.items():
         set_key(tree, key, value)
@@ -248,6 +259,8 @@ def main(argv):
         return cmd_status("--json" in args)
     if cmd == "apply" and all(a == "--dry-run" for a in args):
         return cmd_apply("--dry-run" in args)
+    if cmd == "policies" and not args:
+        return cmd_policies()
     if cmd == "initial" and not args:
         return cmd_initial()
     print(f"brave: unknown command or option: {' '.join(argv)}", file=sys.stderr)
