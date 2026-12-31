@@ -1414,12 +1414,14 @@ def panel_close_token_is_stale(token):
     return str(token) != str(current)
 
 
-def release_resident_bar_panel(app_id=None):
+def release_resident_bar_panel(app_id=None, token=None):
     """Stop this process's panel proxy and clear the pidfile if it still names it."""
     proc = _resident_panel["proc"]
     if proc is None:
         return
     if app_id and _resident_panel["app_id"] and str(app_id) != _resident_panel["app_id"]:
+        return
+    if token is not None and str(token) != str(_resident_panel.get("token")):
         return
     _resident_panel["proc"] = None
     _resident_panel["app_id"] = None

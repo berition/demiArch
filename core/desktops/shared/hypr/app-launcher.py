@@ -2352,8 +2352,13 @@ def parse_cli_argv(argv):
 def main(argv=None):
     opts = parse_cli_argv(sys.argv[1:] if argv is None else argv)
     if opts["send_cmd"]:
+        send_cmd = opts["send_cmd"]
+        panel_token = os.environ.get("DEMIARCH_PANEL_TOKEN")
+        if panel_token and send_cmd in ("dismiss", "close"):
+            # Forward the proxy's generation to the daemon; the daemon has its own environment.
+            send_cmd = f"{send_cmd} {panel_token}"
         try:
-            print(send_daemon_command(opts["send_cmd"]))
+            print(send_daemon_command(send_cmd))
             return 0
         except OSError as err:
             print(f"app-launcher.py: daemon not reachable ({err})", file=sys.stderr)

@@ -749,6 +749,9 @@ def close_active_menu(menu_id=None, token=None):
     if token:
         request["token"] = str(token)
     reply = _send_daemon_request(request, timeout_s=0.5)
+    if isinstance(reply, dict) and reply.get("stale"):
+        # Keep the active record of the menu that opened after this close was sent.
+        return False
     if isinstance(reply, dict) and "closed" in reply:
         if reply["closed"]:
             return True
@@ -1485,6 +1488,7 @@ def _define_menu_window(dg, Gdk, GLib, Gtk, Pango):
             if _process_is_menu_daemon():
                 dismiss = [sys.executable, os.path.realpath(__file__), "close"]
             dg.register_resident_bar_panel(self.menu_id or "menu", dismiss)
+            self._shared_panel_token = dg.resident_bar_panel_token()
 
         def _guard_placement(self):
             guard = getattr(dg, "PANEL_PLACEMENT_GUARD_SEC", 0.35) if dg is not None else 0.35
@@ -1665,7 +1669,12 @@ def _define_menu_window(dg, Gdk, GLib, Gtk, Pango):
                     panel_sort.record_use(self.sort_panel, self.selected_item.get("id"))
             self._cancel_leave_close()
             if getattr(self, "_panel_class", None) and dg is not None and hasattr(dg, "release_resident_bar_panel"):
-                dg.release_resident_bar_panel()
+                token = getattr(self, "_shared_panel_token", None)
+                if token is not None:
+                    # A replaced menu may be destroyed after the next menu registered.
+                    dg.release_resident_bar_panel(token=token)
+                else:
+                    dg.release_resident_bar_panel()
             placer = getattr(self, "_placer", None)
             if placer is not None:
                 placer.stop()
