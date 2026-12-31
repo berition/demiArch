@@ -72,6 +72,12 @@ class Rejected(ValueError):
     pass
 
 
+def same_value(current, expected):
+    if isinstance(current, bool) or isinstance(expected, bool):
+        return type(current) is bool and type(expected) is bool and current == expected
+    return current == expected
+
+
 def suggestion(name):
     text = str(name).lower()
     rules = [
@@ -843,7 +849,7 @@ class Tools:
                     raise Rejected("Could not read the current setting. Nothing was changed.")
                 current = before["value"]
                 expected = proposal.old if proposal.name == "propose_setting" else proposal.applied
-                if current != expected or type(current) is bool and type(expected) is not bool:
+                if not same_value(current, expected):
                     raise Rejected("This setting was changed elsewhere, from "
                                    + json.dumps(expected, ensure_ascii=False)
                                    + " to " + json.dumps(current, ensure_ascii=False)
@@ -859,35 +865,45 @@ class Tools:
                 key = proposal.setting_key
                 value = proposal.args["value"] if proposal.name == "propose_setting" else proposal.old
                 try:
-                    result = self.mcp_json("apply_setting", key, value)
+                    result = self.mcp_json("apply_setting", key, value, expected)
                 except Rejected as exc:
                     raise Rejected("Could not apply the change: " + str(exc)) from exc
                 if "error" in result:
                     raise Rejected("Could not apply the change: " + str(result["error"]))
                 wanted = proposal.applied if proposal.name == "propose_setting" else proposal.old
+                verification_error = None
+                actual = wanted
                 try:
                     checked = self.mcp_json("read_setting", key)
-                except Rejected as exc:
-                    raise Rejected("The change was sent, but it could not be verified because "
-                                   "the setting could not be read back.") from exc
-                if "error" in checked or "value" not in checked:
-                    raise Rejected("The change was sent, but the setting could not be read back to verify it.")
-                actual = checked["value"]
-                if actual != wanted or (isinstance(actual, bool) != isinstance(wanted, bool)):
-                    raise Rejected("Could not verify the change: expected "
-                                   + json.dumps(wanted, ensure_ascii=False) + ", but the setting is "
-                                   + json.dumps(actual, ensure_ascii=False) + ".")
+                except Rejected:
+                    verification_error = ("The change was sent, but it could not be verified because "
+                                          "the setting could not be read back.")
+                else:
+                    if "error" in checked or "value" not in checked:
+                        verification_error = ("The change was sent, but the setting could not be read back "
+                                              "to verify it.")
+                    else:
+                        actual = checked["value"]
+                        if not same_value(actual, wanted):
+                            verification_error = ("Could not verify the change: expected "
+                                                  + json.dumps(wanted, ensure_ascii=False)
+                                                  + ", but the setting is "
+                                                  + json.dumps(actual, ensure_ascii=False) + ".")
+                if verification_error and proposal.name == "undo_setting":
+                    raise Rejected(verification_error)
                 undo = None
                 if proposal.name == "undo_setting":
                     message = "Restored"
                 else:
-                    message = friendly_change(proposal, actual)
+                    message = ("Error: " + verification_error if verification_error
+                               else friendly_change(proposal, actual))
                     undo = Proposal(
                         "undo_setting", {"key": key, "value": proposal.old},
                         "Restore " + display_value(proposal.old) + "?",
                         [], old=proposal.old, undo=True)
                     undo.setting_key = key
-                    undo.applied = actual
+                    # Keep the confirmed change-elsewhere check even when verification failed.
+                    undo.applied = wanted if verification_error else actual
                     undo.undo_call = result.get("undo")
                     with self.lock:
                         self.undo_sequence += 1

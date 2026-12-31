@@ -285,8 +285,9 @@ class Client:
             self.start()
             try:
                 result = self._request("tools/call", {"name": name, "arguments": arguments})
-            except Unavailable:
-                self.failed = UNAVAILABLE
+            except Unavailable as exc:
+                if str(exc) != TIMEOUT:
+                    self.failed = UNAVAILABLE
                 self._stop_process()
                 raise
         content = result.get("content") if isinstance(result, dict) else None
@@ -302,10 +303,11 @@ class Client:
             "key": key, "value": value, "preview": True, "allow_advanced": False, "detail": True,
         }))
 
-    def apply_setting(self, key, value):
-        return self._json(self.call_raw(WRITE_TOOL, {
-            "key": key, "value": value, "preview": False, "allow_advanced": False,
-        }))
+    def apply_setting(self, key, value, expect=None):
+        args = {"key": key, "value": value, "preview": False, "allow_advanced": False}
+        if expect is not None:
+            args["expect"] = expect
+        return self._json(self.call_raw(WRITE_TOOL, args))
 
     def read_setting(self, key):
         return self._json(self.call_raw("get_setting", {"key": key}))
