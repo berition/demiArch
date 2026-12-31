@@ -13,6 +13,7 @@
 #   live-smoke.sh              needs a live Hyprland session or VM
 #   run-vm-install.sh          slow QEMU install, needs qemu and the network
 #   check-hyprland-config.sh   needs Hyprland installed
+#   test-advanced-exec-loop-562.sh   manual root-only test on a temporary loop device
 #   check-aur-live.sh          needs the internet
 #   test-displays-app-289.py   run by test-display.sh inside run-desktop-tests.sh
 #
@@ -41,6 +42,7 @@ suites=(
 
 # Standalone tests that no run-*-tests.sh runs.
 standalone=(
+  test-agent-discoverability-705
   test-app-launcher
   test-app-choices-596
   test-app-choice-keybinds-596
@@ -58,6 +60,7 @@ standalone=(
   test-corner-popups-floating-536
   test-bar-panel-atomic-claim
   test-popup-open-animation
+  test-popup-backdrop-dim
   test-close-issues-on-staging
   test-auto-hdr-602
   test-demiarch-bar-startup
@@ -134,6 +137,10 @@ standalone=(
   test-local-assistant-install-610
   test-local-assistant-tools-610
   test-local-assistant-bugreport-610
+  test-local-assistant-mcp-610
+  test-local-assistant-write-610
+  test-local-assistant-entries-610
+  test-local-assistant-helper-610
   test-updater-status-wording
   test-displays-width-609
   test-displays-placement-609
@@ -146,6 +153,11 @@ standalone=(
   test-reduced-effects-vaapi-531
   test-settings-windows-326
   test-settings-window-661
+  test-settings-mcp-700
+  test-settings-mcp-write-700
+  test-settings-mcp-system-700
+  test-demiarch-mcp-bugreport-700
+  test-demiarch-mcp-diagnostics-700
   test-date-time-663
   test-wallpaper-574
   test-wallpaper-611
@@ -153,6 +165,9 @@ standalone=(
   test-advanced-disks-562
   test-simple-install-regression-562
   test-advanced-disk-ui-562
+  test-advanced-disk-exec-562
+  test-vm-advanced-password-scrub
+  test-vm-advanced-commands
 )
 
 usage() {

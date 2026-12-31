@@ -282,6 +282,8 @@ DEFAULT_CONFIG = {
     "follow_dragged_window": "never",
     "auto_hide": False,
     "popup_anim": True,
+    "popup_dim": True,
+    "popup_dim_opacity": 0.20,
     "modules": {
         "top_left": ["settings", "window-title", "appmenu"],
         "top_center": ["date", "clock"],
@@ -547,6 +549,18 @@ def validate_config(cfg):
     merged["outer_border_ring"] = bool(merged.get("outer_border_ring", True))
     merged["animate_border_angle"] = bool(merged.get("animate_border_angle", True))
     merged["hover_previews"] = bool(merged.get("hover_previews", True))
+    dim_enabled = merged.get("popup_dim", True)
+    merged["popup_dim"] = dim_enabled if isinstance(dim_enabled, bool) else True
+    dim_opacity = merged.get("popup_dim_opacity", 0.20)
+    try:
+        if isinstance(dim_opacity, bool):
+            raise ValueError("invalid dim opacity")
+        dim_opacity = float(dim_opacity)
+        if not math.isfinite(dim_opacity):
+            raise ValueError("invalid dim opacity")
+    except (TypeError, ValueError):
+        dim_opacity = 0.20
+    merged["popup_dim_opacity"] = max(0.0, min(1.0, dim_opacity))
     merged["preview_headroom"] = max(
         64, min(360, int(merged.get("preview_headroom", PREVIEW_HEADROOM)))
     )
@@ -3351,6 +3365,11 @@ def set_config_key(cfg, key, raw_value):
     existing = cur[leaf]
     if str(key) == "follow_dragged_window":
         cur[leaf] = normalize_follow_dragged_window(raw_value)
+    elif str(key) == "popup_dim_opacity":
+        value = _coerce_for_type(raw_value, existing, key)
+        if not math.isfinite(value) or not 0.0 <= value <= 1.0:
+            raise ValueError("popup_dim_opacity expects a number from 0 to 1")
+        cur[leaf] = value
     else:
         cur[leaf] = _coerce_for_type(raw_value, existing, key)
     return validate_config(updated)
@@ -5758,7 +5777,6 @@ def run_bar_daemon():
             # Keep references so PyGObject does not collect the windows while they are open.
             self._active_backdrop = backdrop
             self._active_menu = menu
-            backdrop.show_all()
             menu.realize()
             menu.place_root(
                 anchor["item_rect"],
@@ -5766,8 +5784,31 @@ def run_bar_daemon():
                 anchor["bar_height"],
                 anchor["bar_edge"],
             )
-            menu.show_all()
-            menu.present()
+            revealed = [False]
+            draw_sig = [None]
+
+            def _reveal_menu(*_args):
+                if revealed[0]:
+                    return False
+                revealed[0] = True
+                if draw_sig[0] is not None:
+                    try:
+                        backdrop.disconnect(draw_sig[0])
+                    except Exception:
+                        pass
+                    draw_sig[0] = None
+                if self._active_menu is menu:
+                    menu.show_all()
+                    menu.present()
+                return False
+
+            def _on_backdrop_draw(*_args):
+                GLib.idle_add(_reveal_menu)
+                return False
+
+            draw_sig[0] = backdrop.connect_after("draw", _on_backdrop_draw)
+            GLib.timeout_add(80, _reveal_menu)
+            backdrop.show_all()
             self._layout_sub_id = self.conn.signal_subscribe(
                 pending["info"]["service"],
                 DBUSMENU_IFACE,
@@ -6074,6 +6115,8 @@ def run_bar_daemon():
         def __init__(self, host, monitor):
             super().__init__(type=Gtk.WindowType.TOPLEVEL)
             self.host = host
+            dg = _import_demiarch_gtk()
+            self._dim_color = dg.popup_dim_color() if dg is not None else (0.0, 0.0, 0.0, 0.0)
             self.set_decorated(False)
             self.set_app_paintable(True)
             visual = self.get_screen().get_rgba_visual()
@@ -6105,7 +6148,8 @@ def run_bar_daemon():
             self.connect("key-press-event", self._on_key)
 
         def _on_draw(self, _w, cr):
-            cr.set_source_rgba(0, 0, 0, 0)
+            color = getattr(self, "_dim_color", (0.0, 0.0, 0.0, 0.0))
+            cr.set_source_rgba(*color)
             cr.set_operator(1)  # cairo.OPERATOR_SOURCE
             cr.paint()
             return False
@@ -6470,7 +6514,7 @@ def run_bar_daemon():
             settings_btn.connect(
                 "clicked",
                 lambda *_: _spawn_detached(
-                    [os.path.join(config_home(), "hypr", "settings.sh"), "--anchor", "northwest"]
+                    [os.path.join(config_home(), "hypr", "settings.sh"), "window"]
                 ),
             )
             left_pill.inner.pack_start(settings_btn, False, False, 0)
@@ -8489,7 +8533,23 @@ def cmd_set(args):
             print(f"dry-run: set {args.key} = {new_val}")
         return 0
     save_config(updated, explicit_keys=(str(args.key),))
-    reloaded = signal_running_bar(signal.SIGUSR2)
+    # Popup dimming is read when the next popup opens; the bar itself does not need a reload.
+    if str(args.key) in ("popup_dim", "popup_dim_opacity"):
+        reloaded = False
+        clearance = os.path.join(os.path.dirname(os.path.realpath(__file__)), "notification-clearance.py")
+        if os.path.isfile(clearance):
+            try:
+                subprocess.run(
+                    [sys.executable, clearance, "apply"],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=5,
+                    check=False,
+                )
+            except (OSError, subprocess.SubprocessError):
+                pass
+    else:
+        reloaded = signal_running_bar(signal.SIGUSR2)
     record_last_action(f"set {args.key}={new_val}")
     payload = {"dry_run": False, "key": args.key, "value": new_val, "reloaded": reloaded}
     if args.json:

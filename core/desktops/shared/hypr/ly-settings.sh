@@ -22,6 +22,11 @@ set -uo pipefail
 
 here=$(dirname "$(readlink -f "$0")")
 if command -v python3 >/dev/null && [[ -f $here/ly-settings.py ]]; then
+  if (( $# == 0 )) && [[ -f $here/settings-window.py ]]; then
+    # Open this panel as a page of the combined Settings window (#661).
+    unset DEMIARCH_ROFI_ANCHOR
+    exec python3 "$here/settings-window.py" login
+  fi
   exec python3 "$here/ly-settings.py" "$@"
 fi
 echo "ly-settings.sh: python3 or ly-settings.py is missing, so the login screen settings cannot open" >&2

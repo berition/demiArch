@@ -14,6 +14,7 @@
 #   bar.sh last             print the last recorded action
 #   bar.sh auto-hide [...]  inspect or toggle Windows-style bar auto-hide (off by default)
 #   bar.sh get|set|geometry|reset [...]  inspect or change bar settings via CLI
+#                                        (popup_dim on/off, popup_dim_opacity 0..1)
 #   bar.sh settings [--dump]  open Bar settings, or print the current settings as JSON
 #
 # Create the empty file ~/.config/hypr/bar.hide to start with the bar hidden. demiarch-bar
@@ -347,6 +348,11 @@ case ${1:-toggle} in
   settings)
     shift
     if command -v python3 >/dev/null && [[ -f $script_dir/bar-settings.py ]]; then
+      if (( $# == 0 )) && [[ -f $script_dir/settings-window.py ]]; then
+        # Open this panel as a page of the combined Settings window (#661).
+        unset DEMIARCH_ROFI_ANCHOR
+        exec python3 "$script_dir/settings-window.py" bar
+      fi
       exec python3 "$script_dir/bar-settings.py" "$@"
     fi
     echo "bar.sh: python3 or bar-settings.py is missing, so the Bar settings window cannot open" >&2

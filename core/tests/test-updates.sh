@@ -267,11 +267,15 @@ with open(os.path.join(mock, "ghostty.launches"), "a") as f:
 cmd = args[args.index("-e") + 1:]
 pid, fd = pty.fork()
 if pid == 0:
+    # A real terminal starts its command with default signal dispositions; a test runner
+    # (e.g. under nohup) may have SIGHUP ignored.
+    for s in (signal.SIGHUP, signal.SIGINT, signal.SIGQUIT, signal.SIGTERM):
+        signal.signal(s, signal.SIG_DFL)
     os.execvp(cmd[0], cmd)
 
 def hangup(signum, frame):
     try:
-        os.kill(pid, signal.SIGHUP)
+        os.killpg(pid, signal.SIGHUP)
     except ProcessLookupError:
         pass
     # Keep the pty open until the command (and its EXIT trap) has finished, like a window

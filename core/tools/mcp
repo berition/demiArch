@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# title: MCP
+# summary: Serve demiArch settings to local AI agents over stdio
+# order: 58
+# menu: no
+# ──────────────────────────────────────────────────────────────────────────────────────────────
+#   demiarch mcp                 start the settings MCP server on stdin/stdout (read-only)
+#   demiarch mcp --allow-writes  also allow logged, reversible changes (set_setting and undo)
+#
+# Local agents start this command themselves. It speaks MCP over stdio and does not listen
+# on the network.
+# ──────────────────────────────────────────────────────────────────────────────────────────────
+set -euo pipefail
+
+here=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)
+server=$here/../desktops/shared/hypr/settings-mcp.py
+
+case ${1:-} in
+  -h|--help|help)
+    sed -n 's/^#   //p' "${BASH_SOURCE[0]}"
+    exit 0
+    ;;
+esac
+
+if [[ $# -gt 1 || ( $# -eq 1 && $1 != --allow-writes ) ]]; then
+  echo "mcp: unknown arguments '$*' (try: demiarch mcp [--allow-writes])" >&2
+  exit 2
+fi
+
+[[ -f $server ]] || { echo "mcp: settings-mcp.py is missing" >&2; exit 1; }
+exec python3 "$server" "$@"

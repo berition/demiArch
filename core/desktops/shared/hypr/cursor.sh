@@ -20,6 +20,11 @@ if [[ ${1:-} == generate ]]; then
   exec bash "$here/cursor-theme-gen.sh" "$@"
 fi
 if command -v python3 >/dev/null && [[ -f $here/cursor-settings.py ]]; then
+  if (( $# == 0 )) && [[ -f $here/settings-window.py ]]; then
+    # Open this panel as a page of the combined Settings window (#661).
+    unset DEMIARCH_ROFI_ANCHOR
+    exec python3 "$here/settings-window.py" cursor
+  fi
   exec python3 "$here/cursor-settings.py" "$@"
 fi
 echo "cursor.sh: python3 or cursor-settings.py is missing, so Cursor settings cannot open" >&2

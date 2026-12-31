@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Local AI assistant
+Comment=Ask the local assistant about demiArch
+Icon=system-help
+Exec=demiarch assistant
+Keywords=assistant;ai;help;chat;
+Categories=Utility;
+StartupNotify=false

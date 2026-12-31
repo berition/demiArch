@@ -463,10 +463,10 @@ except OSError:
     child = None
     status = 127
 if child is not None:
-    record(child.pid)
     # Pass termination on to the command, as running it directly would.
     for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
         signal.signal(sig, lambda s, _f: child.send_signal(s))
+    record(child.pid)
     # Wait for the command, reaping orphaned descendants that were reparented here as they
     # exit, so none of them stays a <defunct> zombie while a long-lived app keeps running.
     # (Popen.wait() would only reap the command itself.)
@@ -915,6 +915,11 @@ last_action() {
 
 settings_window() {
   if command -v python3 >/dev/null && [[ -f $here/startup-settings.py ]]; then
+    if [[ -f $here/settings-window.py ]]; then
+      # Open this panel as a page of the combined Settings window (#661).
+      unset DEMIARCH_ROFI_ANCHOR
+      exec python3 "$here/settings-window.py" startup
+    fi
     exec python3 "$here/startup-settings.py"
   fi
   die "python3 or startup-settings.py is missing, so the Startup settings window cannot open"

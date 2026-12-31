@@ -167,6 +167,27 @@ fetch_source() {
 
 # build_one INDEX HL OUTDIR: build plugin number INDEX against the installed headers and put the
 # .so (and, for a real install, its stamp) in OUTDIR. Prints nothing on success.
+# kept_home_backup PATH...: move existing items into the home's backup folder.
+kept_home_backup() {
+  [[ ${DEMIARCH_KEPT_HOME:-} == 1 ]] || return 0
+  local item backup
+  for item in "$@"; do
+    [[ -e $item || -L $item ]] || continue
+    case $item in
+      "$HOME"/*) ;;
+      *) echo "cannot preserve $item outside the home" >&2; return 1 ;;
+    esac
+    if [[ -z ${KEPT_HOME_BACKUP:-} ]]; then
+      mkdir -p -- "$HOME/.local/state/demiarch/backups" || return 1
+      KEPT_HOME_BACKUP=$(mktemp -d "$HOME/.local/state/demiarch/backups/$(date +%Y%m%d-%H%M%S)-kept-XXXXXX") || return 1
+    fi
+    backup="$KEPT_HOME_BACKUP/${item#"$HOME"/}"
+    while [[ -e $backup || -L $backup ]]; do backup+=".1"; done
+    mkdir -p -- "${backup%/*}" && mv -nT -- "$item" "$backup" || return 1
+    if [[ -e $item || -L $item ]]; then return 1; fi
+  done
+}
+
 build_one() {
   local i=$1 hl=$2 outdir=$3 name src log rev build_dir
   name=${P_NAME[i]} src=$cache/src/$name; log=$state/plugins-build-$name.log
@@ -178,6 +199,7 @@ build_one() {
       echo "local plugin source missing ($src_dir)"; return 1
     fi
     rev=$(local_rev "${P_DIR[i]}")
+    kept_home_backup "$src" || return 1
     rm -rf "$src" && mkdir -p "$src" && cp -a "$src_dir/." "$src/" > "$log" 2>&1 || {
       echo "could not copy local source $src_dir (see $log)"; return 1
     }
@@ -185,6 +207,7 @@ build_one() {
     build_dir=$src
   else
     rev=${P_REV[i]}
+    kept_home_backup "$src" || return 1
     if ! fetch_source "$name" "${P_REPO[i]}" "$rev" "$src" > "$log" 2>&1; then
       echo "could not fetch ${P_REPO[i]} at ${rev:0:10} (see $log)"; return 1
     fi
@@ -198,6 +221,7 @@ build_one() {
     echo "the build failed (the last lines of $log):"; tail -n 8 "$log" | sed 's/^/    /'; return 1
   fi
   [[ -f $src/${P_OUT[i]} ]] || { echo "the build made no ${P_OUT[i]}"; return 1; }
+  kept_home_backup "$outdir/$name.stamp" "$outdir/$name.so" || return 1
   rm -f "$outdir/$name.stamp"
   install -m 755 "$src/${P_OUT[i]}" "$outdir/$name.so.new" && mv -f "$outdir/$name.so.new" "$outdir/$name.so" || return 1
   stamp "$name" "$rev" "$hl" > "$outdir/$name.stamp.new" && mv -f "$outdir/$name.stamp.new" "$outdir/$name.stamp"
@@ -348,6 +372,7 @@ build() {
 # prune: remove built plugins that the manifest no longer lists at all.
 prune() {
   local f name i keep
+  [[ ${DEMIARCH_KEPT_HOME:-} != 1 ]] || return 0
   [[ -d $data ]] || return 0
   for f in "$data"/*.so; do
     [[ -e $f ]] || continue

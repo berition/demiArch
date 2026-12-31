@@ -6,6 +6,7 @@
 #   demiarch <tool> ...   run a tool directly, passing the rest of the arguments to it
 #   demiarch help         list the tools
 #   demiarch version      print the toolbox version
+#   demiarch about        print the version and where the documentation is
 #
 # Each tool is its own script in ../tools. A tool is any executable file there, and it
 # describes itself in comments near the top, which is how it shows up in the menu:
@@ -54,7 +55,22 @@ cmd_help() {
   while read -r t; do
     printf '  demiarch %-10s %s\n' "$t" "$(meta "$DEMIARCH_TOOLS_DIR/$t" summary)"
   done < <(tool_names)
-  printf '\n  demiarch %-10s %s\n  demiarch %-10s %s\n\n' help "Show this list" version "Print the version"
+  printf '\n  demiarch %-10s %s\n  demiarch %-10s %s\n  demiarch %-10s %s\n\n' \
+    about "Print the version and where the documentation is" \
+    help "Show this list" version "Print the version"
+  printf 'Documentation: %s\nAgent guide:   %s\n' \
+    "https://github.com/berition/demiArch/tree/main/docs" /usr/share/doc/demiarch/AGENTS.md
+  printf 'Agents:        demiarch mcp starts the settings MCP server over stdio (read-only; --allow-writes enables changes)\n'
+}
+
+cmd_about() {
+  printf 'demiarch %s\n' "$(demiarch_version)"
+  printf 'demiArch is an Arch Linux distribution with a Hyprland desktop.\n\n'
+  printf 'Home:          %s\n' "https://github.com/berition/demiArch"
+  printf 'Documentation: %s\n' "https://github.com/berition/demiArch/tree/main/docs"
+  printf 'Issues:        %s\n' "https://github.com/berition/demiArch/issues"
+  printf 'Agent guide:   %s\n' /usr/share/doc/demiarch/AGENTS.md
+  printf 'Agents:        demiarch mcp starts the settings MCP server over stdio (read-only; --allow-writes enables changes)\n'
 }
 
 run_tool() {
@@ -91,6 +107,10 @@ cmd_menu() {
 case ${1:-} in
   '')              cmd_menu ;;
   help|-h|--help)  cmd_help ;;
+  about)
+    if (( $# > 1 )); then warn "usage: demiarch about"; exit 2; fi
+    cmd_about
+    ;;
   version|-V|--version)
     demiarch_version; echo
     snap=$(demiarch_snapshot)

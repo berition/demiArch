@@ -100,6 +100,7 @@ class SettingsMapTests(unittest.TestCase):
             "screensaver", "login", "updates", "system"])
         self.assertEqual(self.mod.page_for_id("hyprland"), "windows")
         self.assertEqual(self.mod.page_for_id("display-settings"), "displays")
+        self.assertEqual(self.mod.page_for_id("assistant"), "apps")
         self.assertIsNone(self.mod.page_for_id("nope"))
 
     def test_every_hyprland_schema_category_is_on_one_page(self):
@@ -112,7 +113,7 @@ class SettingsMapTests(unittest.TestCase):
     def test_list_output_is_unchanged_and_window_rejects_unknown_ids(self):
         before = subprocess.run(["bash", SETTINGS, "list"], env=self.env, capture_output=True,
                                 text=True, check=True).stdout
-        self.assertEqual(len(before.splitlines()), 17)
+        self.assertEqual(len(before.splitlines()), 18)
         bad = subprocess.run(["bash", SETTINGS, "window", "nope"], env=self.env,
                              capture_output=True, text=True)
         self.assertNotEqual(bad.returncode, 0)
@@ -1611,6 +1612,110 @@ class SettingsWindowGuiTests(unittest.TestCase):
         first.stderr.close()
         self.assertNotIn("Traceback", log)
 
+
+    def test_second_open_raises_and_focuses_the_existing_window(self):
+        if not shutil.which("xvfb-run"):
+            self.skipTest("xvfb-run not available")
+        sock = os.path.join(self.env["XDG_RUNTIME_DIR"], f"demiarch-settings-window-{os.getuid()}.sock")
+        self.page_file = os.path.join(self.tmp, "page")
+        present_file = os.path.join(self.tmp, "present")
+        log = os.path.join(self.tmp, "hyprctl.log")
+        clients = os.path.join(self.tmp, "clients.json")
+        self.env["DEMIARCH_SETTINGS_WINDOW_PAGE_FILE"] = self.page_file
+        self.env["DEMIARCH_SETTINGS_WINDOW_PRESENT_FILE"] = present_file
+        self.env["HYPRCTL_LOG"] = log
+        self.env["HYPRCTL_CLIENTS"] = clients
+        mock = os.path.join(self.tmp, "bin", "hyprctl")
+        with open(mock, "w", encoding="utf-8") as fh:
+            fh.write(
+                "#!/usr/bin/env bash\n"
+                "printf '%s\\n' \"$*\" >> \"$HYPRCTL_LOG\"\n"
+                "if [[ $1 == clients ]]; then cat \"$HYPRCTL_CLIENTS\"; fi\n"
+                "exit 0\n"
+            )
+        os.chmod(mock, 0o755)
+        first = subprocess.Popen(self.xvfb(sys.executable, WINDOW), env=self.env,
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                 start_new_session=True)
+        try:
+            deadline = time.monotonic() + 20
+            while not os.path.exists(sock) and time.monotonic() < deadline and first.poll() is None:
+                time.sleep(0.05)
+            self.assertTrue(os.path.exists(sock), "the first window did not create its socket")
+            deadline = time.monotonic() + 10
+            while not os.path.exists(self.page_file) and time.monotonic() < deadline:
+                time.sleep(0.05)
+            self.assertTrue(os.path.exists(self.page_file), "the first window did not record its page")
+            listing = subprocess.run(["ps", "-s", str(first.pid), "-o", "pid=,args="],
+                                     capture_output=True, text=True).stdout.splitlines()
+            found = [line.split()[0] for line in listing
+                     if "xvfb-run" not in line and "/python" in line
+                     and line.rstrip().endswith("/settings-window.py")]
+            self.assertEqual(len(found), 1, found)
+            pid = int(found[0])
+            with open(clients, "w", encoding="utf-8") as fh:
+                json.dump([
+                    {"address": "0xterm", "pid": 1, "title": "~", "class": "com.mitchellh.ghostty",
+                     "tags": [], "workspace": {"name": "1"}},
+                    {"address": "0xsettings", "pid": pid, "title": "Settings", "class": "org.demiarch.float",
+                     "tags": [], "workspace": {"name": "2"}},
+                ], fh)
+
+            def focuses():
+                try:
+                    with open(log, encoding="utf-8") as fh:
+                        return fh.read()
+                except OSError:
+                    return ""
+
+            def presents():
+                try:
+                    with open(present_file, encoding="utf-8") as fh:
+                        return fh.read().count("present")
+                except OSError:
+                    return 0
+
+            second = subprocess.run(["bash", SETTINGS, "window", "bar"], env=self.env,
+                                    capture_output=True, text=True, timeout=20)
+            self.assertEqual(second.returncode, 0, second.stderr)
+            self.assertEqual(self.wait_page("bar"), "bar", "the second start did not switch the page")
+            deadline = time.monotonic() + 5
+            while "address:0xsettings" not in focuses() and time.monotonic() < deadline:
+                time.sleep(0.05)
+            text = focuses()
+            self.assertIn('hl.dsp.focus({ window = "address:0xsettings" })', text)
+            self.assertNotIn("address:0xterm", text)
+            self.assertGreaterEqual(presents(), 1, "reuse did not present the window")
+            before = presents()
+
+            again = subprocess.run(["bash", SETTINGS, "window"], env=self.env,
+                                   capture_output=True, text=True, timeout=20)
+            self.assertEqual(again.returncode, 0, again.stderr)
+            deadline = time.monotonic() + 5
+            while presents() <= before and time.monotonic() < deadline:
+                time.sleep(0.05)
+            self.assertGreater(presents(), before, "a second open without a page did not present")
+            time.sleep(0.3)
+            self.assertEqual(self.wait_page("bar"), "bar", "a second open without a page changed the page")
+            self.assertGreaterEqual(focuses().count("address:0xsettings"), 2)
+            self.assertIsNone(first.poll(), "reuse stopped the window")
+        finally:
+            listing = subprocess.run(["ps", "-s", str(first.pid), "-o", "pid=,args="],
+                                     capture_output=True, text=True).stdout.splitlines()
+            found = [line.split()[0] for line in listing
+                     if "xvfb-run" not in line and "/python" in line
+                     and line.rstrip().endswith("/settings-window.py")]
+            if found:
+                os.kill(int(found[0]), 15)
+            try:
+                first.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                first.kill()
+                first.wait()
+            first.stdout.close()
+            first.stderr.close()
+
+
     def test_v0133_clamping_updates_refresh_and_displays_close(self):
         if not shutil.which("xvfb-run"):
             self.skipTest("xvfb-run not available")
@@ -1951,6 +2056,173 @@ with open(os.environ["HYPR_LOG_661"], encoding="utf-8") as fh:
 assert 'output = "DP-1"' in calls and "scale = 1," in calls, calls
 print("v0133 ok")
 """
+
+
+class Part7SwitchoverTests(unittest.TestCase):
+    """Part 7 of 7 for #661: every Settings entry point opens the combined window."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="demiarch-661-switch-")
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.env = isolated_env(self.tmp)
+        self.env.pop("DISPLAY", None)
+        shared = os.path.join(self.tmp, "shared")
+        self.hypr = os.path.join(shared, "hypr")
+        os.makedirs(self.hypr)
+        shutil.copytree(REGISTRY, os.path.join(shared, "settings-apps"))
+        # Actual copies: the scripts resolve symlinks to find the files beside them.
+        for name in os.listdir(HYPR):
+            src = os.path.join(HYPR, name)
+            if os.path.isfile(src):
+                if name.endswith(".sh"):
+                    shutil.copy2(src, os.path.join(self.hypr, name))
+                else:
+                    os.symlink(src, os.path.join(self.hypr, name))
+        sheet = os.path.join(self.hypr, "cheatsheet.txt")
+        if os.path.lexists(sheet):
+            os.unlink(sheet)
+        self.log = os.path.join(self.tmp, "calls.jsonl")
+        self.env["CALLS_661"] = self.log
+        self.env["DEMIARCH_ROFI_ANCHOR"] = "southeast"
+        bindir = os.path.join(self.tmp, "bin")
+        recorder = (
+            "#!" + sys.executable + "\n"
+            "import json, os, sys\n"
+            "with open(os.environ['CALLS_661'], 'a') as fh:\n"
+            "    fh.write(json.dumps({'cmd': os.path.basename(sys.argv[0]), 'args': sys.argv[1:],\n"
+            "                         'anchor': os.environ.get('DEMIARCH_ROFI_ANCHOR', '')}) + '\\n')\n"
+        )
+        for path in (os.path.join(bindir, "python3"), os.path.join(bindir, "ghostty")):
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(recorder)
+            os.chmod(path, 0o755)
+        for name in ("updater.sh", "app-open.sh", "wallpaper.sh"):
+            path = os.path.join(self.hypr, name)
+            os.unlink(path)
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(recorder)
+            os.chmod(path, 0o755)
+        with open(os.path.join(self.hypr, "cheatsheet.txt"), "w", encoding="utf-8") as fh:
+            fh.write("keys\n")
+
+    def run_cmd(self, script, *args, check=True):
+        if os.path.exists(self.log):
+            os.unlink(self.log)
+        res = subprocess.run(["bash", os.path.join(self.hypr, script), *args], env=self.env,
+                             capture_output=True, text=True, timeout=20)
+        calls = []
+        if os.path.exists(self.log):
+            with open(self.log, encoding="utf-8") as fh:
+                calls = [json.loads(line) for line in fh if line.strip()]
+        calls = [c for c in calls if c["cmd"] != "wallpaper.sh"]
+        if check:
+            self.assertEqual(res.returncode, 0, (script, args, res.stdout, res.stderr))
+        return calls
+
+    def window(self, *args):
+        return [{"cmd": "python3", "args": [os.path.join(self.hypr, "settings-window.py"), *args],
+                 "anchor": ""}]
+
+    def test_hub_and_older_hub_commands_open_the_window(self):
+        for args in ((), ("hub",), ("window",), ("--anchor", "northwest"),
+                     ("--corner", "top-left"), ("--anchor=northwest",)):
+            with self.subTest(args=args):
+                self.assertEqual(self.run_cmd("settings.sh", *args), self.window())
+
+    def test_shortcut_bar_and_cheatsheets_point_to_the_window(self):
+        with open(os.path.join(HYPR, "binds.lua"), encoding="utf-8") as fh:
+            binds = fh.read()
+        self.assertIn('hl.bind("SUPER + CTRL + SPACE", hl.dsp.exec_cmd(hypr .. "settings.sh window"))',
+                      binds)
+        with open(os.path.join(HYPR, "demiarch-bar.py"), encoding="utf-8") as fh:
+            bar = fh.read()
+        self.assertIn('[os.path.join(config_home(), "hypr", "settings.sh"), "window"]', bar)
+        for name in ("sound", "network-manager", "bluetooth"):
+            compact = "".join(bar.split())
+            script = 'os.path.join(config_home(),"hypr","%s.sh")' % name
+            choices = ['[%s,"--anchor","southeast"]' % script,
+                       '[%s,"--anchor","southeast",]' % script]
+            self.assertTrue(any(choice in compact for choice in choices), name)
+        for mode in ("floating", "tiling"):
+            path = os.path.join(REPO, "desktops", mode, "cheatsheet.txt")
+            with open(path, encoding="utf-8") as fh:
+                self.assertRegex(fh.read(), r"(?m)^\s*Super \+ Ctrl \+ Space\s+open Settings\s*$")
+
+    def test_launch_forwards_every_registered_panel(self):
+        sw = load("settings_window_661_switch", "settings-window.py")
+        forwarded = set()
+        for _category, (_page, _title, ids, _schema) in sw.pages():
+            for ident in ids:
+                if ident in ("update", "keys"):
+                    continue
+                with self.subTest(ident=ident):
+                    self.assertEqual(self.run_cmd("settings.sh", "launch", ident), self.window(ident))
+                    forwarded.add(ident)
+        self.assertEqual(forwarded, set(registered_ids()) - {"update", "keys"})
+        self.assertEqual(
+            self.run_cmd("settings.sh", "launch", "cursor", "--setting", "cursor:invisible"),
+            self.window("cursor", "--setting", "cursor:invisible"))
+
+    def test_updater_cheatsheet_and_custom_entries_keep_their_actions(self):
+        self.assertEqual(self.run_cmd("settings.sh", "launch", "update"),
+                         [{"cmd": "updater.sh", "args": [], "anchor": ""}])
+        keys = self.run_cmd("settings.sh", "launch", "keys")
+        self.assertEqual(keys, [{
+            "cmd": "app-open.sh",
+            "args": ["terminal", "--class=org.demiarch.float", "-e", "less",
+                     os.path.join(self.hypr, "cheatsheet.txt")],
+            "anchor": "southeast"}])
+        self.assertEqual(self.run_cmd("settings.sh", "window", "update"), self.window("update"))
+
+        with open(os.path.join(os.path.dirname(self.hypr), "settings-apps", "demiarch-custom-tool.desktop"),
+                  "w", encoding="utf-8") as fh:
+            fh.write("[Desktop Entry]\nType=Application\nName=Custom\nX-demiArch-Action=updater.sh custom\n")
+        self.assertEqual(self.run_cmd("settings.sh", "launch", "custom-tool"),
+                         [{"cmd": "updater.sh", "args": ["custom"], "anchor": ""}])
+
+    def test_panel_defaults_forward_and_cli_commands_are_unchanged(self):
+        panels = (
+            ("apps.sh", [], "apps", "apps-settings.py", ["--dump"]),
+            ("bar.sh", ["settings"], "bar", "bar-settings.py", ["settings", "--dump"]),
+            ("cursor.sh", [], "cursor", "cursor-settings.py", ["status"]),
+            ("display.sh", [], "displays", "displays.py", ["list"]),
+            ("hyprland-settings.sh", [], "windows", "hyprland-settings.py", ["list"]),
+            ("keyboard.sh", [], "keyboard", "caps-super-swap.py", ["status"]),
+            ("ly-settings.sh", [], "login", "ly-settings.py", ["status"]),
+            ("notifications.sh", [], "notifications", "notifications-settings.py", ["--dump"]),
+            ("screensaver.sh", ["settings"], "screensaver", None, ["status"]),
+            ("startup.sh", [], "startup", None, ["status"]),
+            ("wallpaper-manager.sh", [], "wallpaper", None, ["list"]),
+            ("windows.sh", [], "windows", "windows-settings.py", ["--dump"]),
+        )
+        for script, gui, page, original, cli in panels:
+            with self.subTest(script=script):
+                self.assertEqual(self.run_cmd(script, *gui), self.window(page))
+                calls = self.run_cmd(script, *cli)
+                self.assertFalse(
+                    any(c["args"][:1] == [os.path.join(self.hypr, "settings-window.py")] for c in calls),
+                    (script, cli, calls))
+                if original:
+                    expected = cli[1:] if script == "bar.sh" else cli
+                    if script in ("notifications.sh", "windows.sh"):
+                        expected = ["--dump"]
+                    self.assertEqual(len(calls), 1, (script, cli, calls))
+                    self.assertEqual(calls[0]["args"], [os.path.join(self.hypr, original), *expected])
+        self.assertEqual(self.run_cmd("titlebars.sh"),
+                         self.window("windows", "--setting", "windows/title-bars"))
+        res = subprocess.run(["bash", os.path.join(self.hypr, "titlebars.sh"), "current"],
+                             env=self.env, capture_output=True, text=True, timeout=20)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertTrue(res.stdout.strip())
+
+    def test_direct_sound_network_and_bluetooth_keep_their_corner_popups(self):
+        for script, module in (("sound.sh", "sound.py"), ("network-manager.sh", "network-manager.py"),
+                               ("bluetooth.sh", "bluetooth.py")):
+            with self.subTest(script=script):
+                calls = self.run_cmd(script, "--anchor", "southeast")
+                self.assertTrue(calls, script)
+                self.assertEqual(calls[-1]["args"],
+                                 [os.path.join(self.hypr, module), "--anchor", "southeast"])
 
 
 if __name__ == "__main__":

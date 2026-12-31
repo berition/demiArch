@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Local AI assistant
+GenericName=Settings
+Comment=Open the local assistant chat
+Icon=system-help
+Exec=bash -c "exec ~/.config/hypr/settings.sh launch assistant"
+Keywords=settings;assistant;ai;help;chat;
+Categories=Settings;
+StartupNotify=false
+NoDisplay=true
+X-demiArch-Action=assistant-launch.sh
+X-demiArch-Order=38

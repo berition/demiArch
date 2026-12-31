@@ -50,7 +50,14 @@ APPEARANCE = (
     ("outer_border_ring", "Outer border ring", "Draw a dark ring around the bar borders.", "bool", None),
     ("animate_border_angle", "Animate borders", "Move the border gradient. Paused by Reduced Effects.", "bool", None),
 )
-SPECS = {spec[0]: spec for spec in (*LAYOUT, *TASKBAR, *APPEARANCE)}
+POPUPS = (
+    ("popup_dim_opacity", "Popup dim strength",
+     "Opacity of the dim behind popups, from 0 (transparent) to 1.", "float", (0, 1)),
+    ("popup_dim", "Dim behind popups",
+     "Dim the monitor showing a bar or tray popup. Applies the next time a popup opens.",
+     "bool", None),
+)
+SPECS = {spec[0]: spec for spec in (*LAYOUT, *TASKBAR, *APPEARANCE, *POPUPS)}
 
 
 def run_script(args):
@@ -157,6 +164,7 @@ class BarSettings:
         self.cards = []
         self.section(self.left, "Layout and visibility", LAYOUT)
         self.section(self.left, "Taskbar", TASKBAR)
+        self.section(self.left, "Popups", POPUPS)
         self.section(self.right, "Borders and corners", APPEARANCE)
 
         actions = self.card(self.right, "Bar actions")
@@ -226,7 +234,7 @@ class BarSettings:
                     if floor is not None:
                         low = max(low, floor)
                 control = Gtk.SpinButton.new_with_range(
-                    low, limits[1], 1 if kind == "int" else 0.5
+                    low, limits[1], 1 if kind == "int" else (0.05 if key == "popup_dim_opacity" else 0.5)
                 )
                 control.set_numeric(True)
                 control.set_digits(0 if kind == "int" else 2)

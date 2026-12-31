@@ -132,6 +132,10 @@ class SettingsWindows326Tests(unittest.TestCase):
                 )
             os.chmod(p, os.stat(p).st_mode | stat.S_IXUSR)
 
+        with open(os.path.join(desk, "hypr", "settings-window.py"), "w", encoding="utf-8") as fh:
+            fh.write("import os, sys\n")
+            fh.write("with open(" + repr(log) + ", \"a\") as out:\n")
+            fh.write("    out.write(\"settings-window.py|args=\" + \" \".join(sys.argv[1:]) + \"|env=\" + os.environ.get(\"DEMIARCH_ROFI_ANCHOR\", \"\") + \"\\n\")\n")
         env = self.env.copy()
         env["DEMIARCH_ROFI_ANCHOR"] = "southwest"
         for app_id in ("notifications", "windows"):
@@ -143,8 +147,8 @@ class SettingsWindows326Tests(unittest.TestCase):
         with open(log, encoding="utf-8") as fh:
             lines = [line.strip() for line in fh if line.strip()]
         self.assertEqual(lines, [
-            "notifications.sh|args=|env=",
-            "windows.sh|args=|env=",
+            "settings-window.py|args=notifications|env=",
+            "settings-window.py|args=windows|env=",
         ])
 
     def test_bar_corner_popups_preserved(self):

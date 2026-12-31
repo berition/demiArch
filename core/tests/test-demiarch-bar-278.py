@@ -1712,7 +1712,7 @@ class TestNoPersistingBarMenuPill(unittest.TestCase):
         src = Path(BAR_PY).read_text(encoding="utf-8")
         for cmd in (
             '[os.path.join(config_home(), "hypr", "launcher.sh"), "--anchor", "southwest"]',
-            '[os.path.join(config_home(), "hypr", "settings.sh"), "--anchor", "northwest"]',
+            '[os.path.join(config_home(), "hypr", "settings.sh"), "window"]',
             '[os.path.join(config_home(), "hypr", "power.sh"), "--anchor", "northeast"]',
             '[os.path.join(config_home(), "hypr", "calendar-panel.py")]',
             '_spawn_detached(updates_click_cmd("bottom"))',

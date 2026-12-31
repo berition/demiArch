@@ -216,6 +216,13 @@ managed_backup() {
   if [[ $dest == */.local/state/demiarch/backups/* ]]; then
     ensure_user_dir "$(dirname "$dest")"
     user_home_guard "$file" parents
+    if [[ ${DEMIARCH_KEPT_HOME:-} == 1 ]]; then
+      local original=$dest suffix=1
+      while [[ -e $dest || -L $dest ]]; do
+        dest="$original.$suffix"
+        suffix=$((suffix + 1))
+      done
+    fi
     user_home_as_account "$file" mv -f "$file" "$dest"
     if [[ $EUID -eq 0 ]]; then
       user=$(config_user); group=$(id -gn "$user")
@@ -249,11 +256,15 @@ managed_link() {
   ensure_user_dir "$(dirname "$dest")"
   user_home_guard "$dest" parents
   if [[ -L $dest && $(readlink "$dest") == "$DEMIARCH_ROOT"/* ]]; then
-    user_home_as_account "$dest" rm -f "$dest"   # one of ours, for another profile: nothing of the person's to keep
+    if [[ ${DEMIARCH_KEPT_HOME:-} == 1 ]]; then
+      managed_backup "$dest" || die "could not back up $dest"
+    else
+      user_home_as_account "$dest" rm -f "$dest"   # one of ours, for another profile: nothing of the person's to keep
+    fi
   elif [[ -L $dest || -d $dest ]]; then
     managed_backup "$dest"
   elif [[ -e $dest ]]; then
-    if managed_same "$dest" "$source"; then user_home_as_account "$dest" rm -f "$dest"; else managed_backup "$dest"; fi
+    if [[ ${DEMIARCH_KEPT_HOME:-} != 1 ]] && managed_same "$dest" "$source"; then user_home_as_account "$dest" rm -f "$dest"; else managed_backup "$dest"; fi
   fi
   user_home_as_account "$dest" ln -sfn "$source" "$dest"
   if [[ $EUID -eq 0 ]]; then
@@ -655,6 +666,7 @@ desktop_link_profile() {
 # toolbox at that retired file, is removed; a file or a link of the person's own stays.
 desktop_remove_retired_links() {
   local home dest target retired
+  [[ ${DEMIARCH_KEPT_HOME:-} != 1 ]] || return 0
   home=$(config_home)
   for retired in \
     hypr/rofi-anchor.sh:desktops/shared/hypr/rofi-anchor.sh \
@@ -699,11 +711,16 @@ desktop_link_settings_apps() {
     [[ -f $source ]] || continue
     managed_link "$source" "$dir/${source##*/}"
   done
+  if [[ -f $DEMIARCH_ROOT/packages/local-assistant/demiarch-local-assistant.desktop ]]; then
+    managed_link "$DEMIARCH_ROOT/packages/local-assistant/demiarch-local-assistant.desktop" \
+      "$dir/demiarch-local-assistant.desktop"
+  fi
   for link in "$dir"/demiarch-*.desktop; do
     [[ -L $link ]] || continue
     target=$(readlink "$link")
     [[ $target == */desktops/shared/settings-apps/${link##*/} ]] || continue
     [[ -f $registry/${link##*/} ]] && continue
+    [[ ${DEMIARCH_KEPT_HOME:-} != 1 ]] || continue
     MANAGED_CHANGED=$(( MANAGED_CHANGED + 1 ))
     if [[ -n ${DEMIARCH_DRY_RUN:-} ]]; then
       printf 'would remove %s (its settings app is gone)\n' "$link"
@@ -909,11 +926,13 @@ desktop_install_hyprland() {
   desktop_session_env
   desktop_cursor_setup
   desktop_os_release
+  desktop_agent_guide
 }
 
 # desktop_os_release: the system calls itself demiArch. /etc/os-release (which wins over Arch's
 # /usr/lib/os-release, so pacman updates do not undo it) is Arch's file with NAME and PRETTY_NAME
-# changed, plus VERSION_ID and VERSION_CODENAME. PRETTY_NAME is "demiArch <version> (<Codename>)",
+# changed, plus VERSION_ID, VERSION_CODENAME and the HOME_URL, DOCUMENTATION_URL and
+# BUG_REPORT_URL fields. PRETTY_NAME is "demiArch <version> (<Codename>)",
 # e.g. "demiArch 0.1.22 (Primavera)", so fastfetch's OS label shows the version and codename; it
 # falls back to "demiArch <version>" without a codename and to "demiArch" when the version is
 # unknown. VERSION_CODENAME is the lowercase codename, as the os-release spec asks, and is left out
@@ -936,21 +955,45 @@ desktop_os_release() {
     pretty="demiArch $version"
   fi
   {
-    echo '# Written by demiArch from /usr/lib/os-release: only NAME, PRETTY_NAME, VERSION_ID and VERSION_CODENAME differ.'
+    printf '# Written by demiArch from /usr/lib/os-release: only NAME, PRETTY_NAME, %s\n' \
+      "VERSION_ID, VERSION_CODENAME and the home, documentation and bug report URLs differ."
     awk -v version="$version" -v pretty="$pretty" -v lower="$lower" '
       function put(key, value) { print key "=\"" value "\""; seen[key] = 1 }
       /^NAME=/             { put("NAME", "demiArch"); next }
       /^PRETTY_NAME=/      { put("PRETTY_NAME", pretty); next }
       /^VERSION_ID=/       { put("VERSION_ID", version); next }
       /^VERSION_CODENAME=/ { if (lower != "") put("VERSION_CODENAME", lower); next }
+      /^HOME_URL=/          { put("HOME_URL", "https://github.com/berition/demiArch"); next }
+      /^DOCUMENTATION_URL=/ {
+        put("DOCUMENTATION_URL", "https://github.com/berition/demiArch/tree/main/docs"); next }
+      /^BUG_REPORT_URL=/    {
+        put("BUG_REPORT_URL", "https://github.com/berition/demiArch/issues"); next }
       { print }
       END {
+        if (!("HOME_URL" in seen)) put("HOME_URL", "https://github.com/berition/demiArch")
+        if (!("DOCUMENTATION_URL" in seen))
+          put("DOCUMENTATION_URL", "https://github.com/berition/demiArch/tree/main/docs")
+        if (!("BUG_REPORT_URL" in seen))
+          put("BUG_REPORT_URL", "https://github.com/berition/demiArch/issues")
         if (!("PRETTY_NAME" in seen)) put("PRETTY_NAME", pretty)
         if (!("VERSION_ID" in seen)) put("VERSION_ID", version)
         if (lower != "" && !("VERSION_CODENAME" in seen)) put("VERSION_CODENAME", lower)
       }
     ' "$base"
   } | managed_text "$file" 644
+}
+
+# desktop_agent_guide: the guide local AI agents read on an installed system (#705).
+# Runs on install and on every converge with the hyprland module.
+desktop_agent_guide() {
+  local source=$DEMIARCH_ROOT/docs/AGENTS.md
+  # In a checkout the docs are beside core/; the installed toolbox has docs/ inside it.
+  [[ -f $source ]] || source=$DEMIARCH_ROOT/../docs/AGENTS.md
+  if [[ ! -f $source ]]; then
+    warn "the agent guide is missing: $DEMIARCH_ROOT/docs/AGENTS.md"
+    return 0
+  fi
+  managed_file "$source" "$DEMIARCH_DESTDIR/usr/share/doc/demiarch/AGENTS.md" 644
 }
 
 # desktop_cursor_setup: the cursor theme is Adwaita (the adwaita-cursors package of the
@@ -965,6 +1008,10 @@ desktop_cursor_setup() {
   for dir in "$home/.local/share/icons" "$home/.icons"; do
     theme=$dir/GoogleDot-Black
     [[ -e $theme || -L $theme ]] || continue
+    if [[ ${DEMIARCH_KEPT_HOME:-} == 1 ]]; then
+      echo "keeping the GoogleDot-Black cursor theme $theme in the existing home"
+      continue
+    fi
     if [[ -n ${DEMIARCH_DRY_RUN:-} ]]; then echo "would remove the unused GoogleDot-Black cursor theme $theme"; continue; fi
     user_home_guard "$theme" parents
     if user_home_as_account "$theme" rm -rf -- "$theme"; then
@@ -1455,7 +1502,7 @@ desktop_plugins_setup() {
     return 0
   fi
   log "Building the Hyprland plugins as $user (no password needed)"
-  runuser -u "$user" -- env HOME="$home" USER="$user" LOGNAME="$user" PATH="/usr/local/bin:/usr/bin" \
+  runuser -u "$user" -- env HOME="$home" USER="$user" LOGNAME="$user" PATH="/usr/local/bin:/usr/bin" DEMIARCH_KEPT_HOME="${DEMIARCH_KEPT_HOME:-}" \
     "$script" build "$profile" \
     || warn "some Hyprland plugins did not build; the desktop works without them. As $user: ~/.config/hypr/plugins.sh build"
 }
@@ -1470,7 +1517,11 @@ desktop_plugins_leave_hyprpm() {
   local user=$1 home=$2 dir entry name
   local -a others=()
   user_home_guard "$home/.local/state/demiarch/plugins-built" parents
-  user_home_as_account "$home/.local/state/demiarch/plugins-built" rm -f -- "$home/.local/state/demiarch/plugins-built"
+  if [[ ${DEMIARCH_KEPT_HOME:-} != 1 ]]; then
+    user_home_as_account "$home/.local/state/demiarch/plugins-built" rm -f -- "$home/.local/state/demiarch/plugins-built"
+  elif [[ -e "$home/.local/state/demiarch/plugins-built" || -L "$home/.local/state/demiarch/plugins-built" ]]; then
+    managed_backup "$home/.local/state/demiarch/plugins-built" || die "could not back up the plugins-built marker"
+  fi
   dir=${DEMIARCH_HYPRPM_CACHE:-/var/cache/hyprpm}/$user
   [[ -d $dir && ! -L $dir ]] || return 0
   for entry in "$dir"/*/; do
@@ -2112,7 +2163,11 @@ desktop_write_app_choices() {
   if [[ -z $text ]]; then
     if [[ -f $dst && -z ${DEMIARCH_DRY_RUN:-} ]]; then
       user_home_guard "$dst" parents
-      user_home_as_account "$dst" rm -f "$dst"
+      if [[ ${DEMIARCH_KEPT_HOME:-} == 1 ]]; then
+        managed_backup "$dst" || die "could not back up $dst"
+      else
+        user_home_as_account "$dst" rm -f "$dst"
+      fi
       desktop_reload_app_choices
     fi
     return 0

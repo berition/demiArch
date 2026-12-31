@@ -92,13 +92,15 @@ install_skin() {
   local legacy=$root/steamui/skins/$skin_name
   if [[ -d $skin_source && -d $root ]]; then
     if [[ $(cat "$skin/.demiarch-version" 2>/dev/null) != "$(cat "$skin_source/.demiarch-version" 2>/dev/null)" ]]; then
-      rm -rf "$skin"
-      mkdir -p "${skin%/*}"
-      cp -r "$skin_source" "$skin"
-      chmod -R u+w "$skin"
+      if [[ ${DEMIARCH_KEPT_HOME:-} != 1 || ( ! -e $skin && ! -L $skin ) ]]; then
+        rm -rf "$skin"
+        mkdir -p "${skin%/*}"
+        cp -r "$skin_source" "$skin"
+        chmod -R u+w "$skin"
+      fi
     fi
   fi
-  [[ -f $legacy/.demiarch-version ]] && rm -rf "$legacy"
+  [[ -f $legacy/.demiarch-version && ${DEMIARCH_KEPT_HOME:-} != 1 ]] && rm -rf "$legacy"
   put_colors
 }
 

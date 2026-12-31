@@ -15,6 +15,13 @@ die() { echo "bluetooth.sh: $*" >&2; notify "$*"; exit 1; }
 source "$here/bar-panel.sh"
 bar_panel_prepare bluetooth "$@"
 
+# No arguments opens the Bluetooth page of the combined Settings window (#661).
+# The bar still opens the corner popup with --anchor. --dump stays headless.
+if (( $# == 0 )) && [[ -f $here/settings-window.py ]] && command -v python3 >/dev/null; then
+  unset DEMIARCH_ROFI_ANCHOR
+  exec python3 "$here/settings-window.py" bluetooth
+fi
+
 if command -v python3 >/dev/null && [[ -f $here/bluetooth.py ]]; then
   exec python3 "$here/bluetooth.py" "$@"
 fi

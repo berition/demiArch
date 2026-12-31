@@ -273,7 +273,7 @@ menu_closes_on_outside_click() {
   done
   grep -q '^MENU_BACKDROP_NAMESPACE = "demiarch-menu-backdrop"' "$hypr/demiarch_menu.py" || return 1
   grep -q 'win.connect("button-press-event", self._clicked)' "$hypr/demiarch_menu.py" || return 1
-  grep -q 'self._backdrop = _MenuBackdrop(self.cancel)' "$hypr/demiarch_menu.py" || return 1
+  grep -q 'self._backdrop = _MenuBackdrop(self.cancel, monitor=getattr(self, "_dim_monitor", None))' "$hypr/demiarch_menu.py" || return 1
   grep -q 'namespace = "^demiarch-menu-backdrop$"' "$hypr/rules.lua" || return 1
 }
 
@@ -640,7 +640,7 @@ os_release_codename_fallbacks() {
   grep -qx 'PRETTY_NAME="demiArch 0.1.22 (Munitus)"' "$d/etc/os-release" || return 1
   [[ $(grep -c '^VERSION_ID=' "$d/etc/os-release") == 1 ]] && grep -qx 'VERSION_ID="0.1.22"' "$d/etc/os-release" || return 1
   [[ $(grep -c '^VERSION_CODENAME=' "$d/etc/os-release") == 1 ]] && grep -qx 'VERSION_CODENAME="munitus"' "$d/etc/os-release" || return 1
-  grep -qx 'HOME_URL="https://archlinux.org/"' "$d/etc/os-release" && grep -qx 'ID=arch' "$d/etc/os-release" || return 1
+  grep -qx 'HOME_URL="https://github.com/berition/demiArch"' "$d/etc/os-release" && grep -qx 'ID=arch' "$d/etc/os-release" || return 1
   # Running again changes nothing.
   cp "$d/etc/os-release" "$d/first"
   ( DEMIARCH_ROOT=$root DEMIARCH_DESTDIR=$d desktop_os_release >/dev/null ) || return 1
@@ -1710,7 +1710,7 @@ super_arrows_and_audio_keybinds() {
   ! grep -q 'hl.bind("SUPER + up", hl.dsp.window.fullscreen' "$common" || return 1
   ! grep -q 'hl.bind("SUPER + down", hl.dsp.exec_cmd(minimize_sh' "$common" || return 1
   grep -q 'hl.bind("SUPER + A", hl.dsp.exec_cmd(hypr .. "sound.sh cycle-output"))' "$binds" || return 1
-  grep -q 'hl.bind("SUPER + ALT + A", hl.dsp.exec_cmd(hypr .. "sound.sh"))' "$binds" || return 1
+  grep -q 'hl.bind("SUPER + ALT + A", hl.dsp.exec_cmd(hypr .. "settings.sh window sound"))' "$binds" || return 1
   ! grep -q 'hl.bind("SUPER + A", hl.dsp.exec_cmd(hypr .. "sound.sh"))' "$binds" || return 1
   for d in floating tiling; do
     grep -q 'Super + arrows     move the window in that direction' "$repo/desktops/$d/cheatsheet.txt" || return 1
@@ -1741,8 +1741,8 @@ check "taskbar clicks keep the cursor; Super+H/J/K/L still focus by direction (#
   taskbar_click_keeps_cursor
 
 # Display settings for resolution, refresh rate and scale (demiArch #27): the dA button opens
-# the Settings Hub (settings.sh, which lists Display settings from the settings-apps registry,
-# demiArch #34), display.sh is linked for both
+# the Settings window (settings.sh window, which shows Display settings from the settings-apps
+# registry, demiArch #34), display.sh is linked for both
 # installs, and hyprland.lua loads the account's own display.lua right after hardware.lua.
 display_settings_wired() {
   local d entry=$repo/desktops/shared/hypr/hyprland.lua
@@ -1754,7 +1754,70 @@ display_settings_wired() {
     [[ " $(desktop_profile_links "$d") " == *" shared/hypr/displays.py:hypr/displays.py "* ]] || return 1
     [[ " $(desktop_profile_links "$d") " != *"display.lua"* ]] || return 1
   done
-  grep -q '"hypr", "settings.sh"), "--anchor", "northwest"' "$repo/desktops/shared/hypr/demiarch-bar.py" || return 1
+  # Run the dA button's own click handler and follow the command it starts.
+  PYTHONDONTWRITEBYTECODE=1 python3 - "$repo/desktops/shared/hypr" <<'PY' || return 1
+import ast
+import importlib.machinery
+import importlib.util
+import json
+import os
+import subprocess
+import sys
+import tempfile
+
+hypr = sys.argv[1]
+with open(os.path.join(hypr, "demiarch-bar.py"), encoding="utf-8") as fh:
+    tree = ast.parse(fh.read())
+handlers = []
+for node in ast.walk(tree):
+    if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "connect" and isinstance(node.func.value, ast.Name)
+            and node.func.value.id == "settings_btn" and len(node.args) == 2
+            and isinstance(node.args[0], ast.Constant) and node.args[0].value == "clicked"):
+        handlers.append(node.args[1])
+assert len(handlers) == 1, handlers
+
+with tempfile.TemporaryDirectory() as tmp:
+    config = os.path.join(tmp, ".config")
+    bindir = os.path.join(tmp, "bin")
+    os.makedirs(config)
+    os.makedirs(bindir)
+    os.symlink(hypr, os.path.join(config, "hypr"))
+    log = os.path.join(tmp, "window-calls.jsonl")
+    mock = os.path.join(bindir, "python3")
+    with open(mock, "w", encoding="utf-8") as fh:
+        fh.write("#!" + sys.executable + "\nimport json, os, sys\n"
+                 "with open(os.environ['WINDOW_CALLS'], 'a') as f:\n"
+                 "    f.write(json.dumps(sys.argv[1:]) + '\\n')\n")
+    os.chmod(mock, 0o755)
+    env = dict(os.environ, HOME=tmp, XDG_CONFIG_HOME=config, XDG_RUNTIME_DIR=tmp,
+               PATH=bindir + os.pathsep + os.environ["PATH"], WINDOW_CALLS=log)
+    launched = []
+    scope = {"os": os, "config_home": lambda: config, "_spawn_detached": launched.append}
+    handler = eval(compile(ast.Expression(handlers[0]), "demiarch-bar.py", "eval"), scope)
+    handler()
+    settings = os.path.join(config, "hypr", "settings.sh")
+    assert launched == [[settings, "window"]], launched
+    subprocess.run(["bash", *launched[0]], env=env, check=True, timeout=20)
+
+    # Older dA button commands still open the same window; Displays opens its own page.
+    for args in (["--anchor", "northwest"], ["window", "display-settings"],
+                 ["launch", "display-settings"]):
+        subprocess.run(["bash", settings, *args], env=env, check=True, timeout=20)
+    with open(log, encoding="utf-8") as fh:
+        calls = [json.loads(line) for line in fh]
+    window = os.path.join(os.path.realpath(hypr), "settings-window.py")
+    assert calls == [[window], [window], [window, "display-settings"],
+                     [window, "display-settings"]], calls
+
+loader = importlib.machinery.SourceFileLoader("display_check_settings_window", os.path.join(hypr, "settings-window.py"))
+spec = importlib.util.spec_from_loader(loader.name, loader)
+sw = importlib.util.module_from_spec(spec)
+sys.modules[loader.name] = sw
+loader.exec_module(sw)
+assert sw.page_for_id("display-settings") == "displays"
+assert sw.EMBEDDED["displays"][0] == "displays.py"
+PY
   grep -q '^X-demiArch-Action=display.sh$' "$repo/desktops/shared/settings-apps/demiarch-display-settings.desktop" || return 1
   grep -q 'settings-apps' "$repo/desktops/shared/hypr/settings.sh" || return 1
   grep -q 'cheatsheet.txt' "$repo/desktops/shared/hypr/settings.sh" || return 1
@@ -1763,7 +1826,7 @@ display_settings_wired() {
   ! grep -v '^[[:space:]]*#' "$repo/desktops/shared/hypr/display.sh" | grep -q 'hyprctl keyword' || return 1
   shellcheck "$repo/desktops/shared/hypr/display.sh" "$repo/desktops/shared/hypr/settings.sh"
 }
-check "display settings: dA settings menu, display.sh linked, display.lua loaded after hardware" \
+check "display settings: dA Settings window, display.sh linked, display.lua loaded after hardware" \
   display_settings_wired
 check "display settings: modes, live apply, persistence, revert and reset (mock hyprctl and rofi)" \
   bash "$repo/tests/test-display.sh"

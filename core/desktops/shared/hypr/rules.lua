@@ -474,6 +474,18 @@ hl.window_rule({
 -- ── Layers (bar, launcher, notifications) ─────────────────────────────────────────────────
 hl.layer_rule({ name = "bar-panel-backdrop-dim", match = { namespace = "^demiarch-bar-panel-backdrop$" }, dim_around = true, blur = true })
 hl.layer_rule({ name = "menu-backdrop-dim", match = { namespace = "^demiarch-menu-backdrop$" }, dim_around = true, blur = true })
+-- Corner popup and calendar dim fade in GTK together with their popup (#697).
+hl.layer_rule({
+  name = "popup-backdrop-fade",
+  match = { namespace = "^demiarch-floating-popup-backdrop$" },
+  no_anim = true,
+})
+-- Tray menu backdrop retains the compositor fade.
+hl.layer_rule({
+  name = "tray-menu-backdrop-fade",
+  match = { namespace = "^demiarch-tray-menu-backdrop$" },
+  animation = "fade",
+})
 hl.layer_rule({ name = "menu-blur", match = { namespace = "^demiarch-menu$" }, blur = true, ignore_alpha = 0.3 })
 -- Desktop right-click menu (#502): blur behind the menu only. The backdrop is fully
 -- transparent and gets no rule.
