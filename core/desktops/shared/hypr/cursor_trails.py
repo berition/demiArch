@@ -1,6 +1,9 @@
-"""Cursor trail presets and simulation (#568). Read-only commands: demiarch cursor-trails."""
+"""Cursor trail presets and simulation (#568). Commands: demiarch cursor-trails."""
 import argparse
+import contextlib
 import copy
+import datetime
+import fcntl
 import json
 import math
 import os
@@ -8,6 +11,7 @@ import re
 import stat
 import struct
 import sys
+import tempfile
 import zlib
 
 HERE = os.path.dirname(os.path.realpath(__file__))
@@ -468,10 +472,19 @@ def status(environ=None):
         last = None
         warnings.append(f"log: {err}")
 
+    overrides = {}
+    if "overrides" in settings:
+        try:
+            checked = _validate_saved({"overrides": settings["overrides"]})
+            effective_preset(entries, chosen, checked["overrides"])
+            overrides = checked["overrides"]
+        except TrailError as err:
+            warnings.append(f"settings.overrides: {err}; using preset values")
+
     reason = "disabled"
     if enabled:
         reason = "reduced-effects" if reduced else "not-available"
-    return {
+    result = {
         "enabled": enabled,
         "active": False,
         "reason": reason,
@@ -481,6 +494,9 @@ def status(environ=None):
         "last_action": last,
         "warnings": warnings,
     }
+    if overrides:
+        result["overrides"] = overrides
+    return result
 
 
 # ─────────────────────────────────────────────────────────────── simulation ──
@@ -753,10 +769,548 @@ def _show_lines(preset):
     return lines
 
 
+# ──────────────────────────────────────────────────────── saved settings ──
+WRITE_COMMANDS = ("on", "off", "set", "config", "import", "edit", "remove", "reset")
+FPS_SPEC = _num(1, 60, DEFAULT_FPS, "Maximum frames per second.", integer=True)
+LOG_LIMIT = 20
+
+
+def default_settings():
+    return {"version": 1, "enabled": False, "preset": DEFAULT_PRESET,
+            "fps": DEFAULT_FPS, "overrides": {}}
+
+
+def _fallback(entries):
+    return next((key for key in [DEFAULT_PRESET] + sorted(entries)
+                 if key.startswith("builtin:") and key in entries and entries[key]["valid"]), None)
+
+
+def _field(preset, key):
+    """Return the container, field name and schema for an editable preset field."""
+    props = SCHEMA["properties"]
+    if key in ("name", "colors", "size", "opacity", "lifetime_ms"):
+        return preset, key, props[key]
+    mode = preset["mode"]
+    fields = props[mode]["properties"]
+    prefix = mode + "."
+    child = key[len(prefix):] if key.startswith(prefix) else key
+    if child in fields:
+        return preset[mode], child, fields[child]
+    allowed = ["name", "colors", "size", "opacity", "lifetime_ms"]
+    allowed += [prefix + name for name in fields]
+    raise TrailError(f"{key}: cannot edit this field; use " + ", ".join(allowed))
+
+
+def _amount_field(preset):
+    return "density" if preset["mode"] == "particles" else "length"
+
+
+def apply_overrides(preset, overrides, root=None):
+    """Apply saved overrides and validate the resulting preset."""
+    if not isinstance(overrides, dict):
+        raise TrailError("settings.overrides: must be an object")
+    out = copy.deepcopy(preset)
+    mode = out["mode"]
+    for key, value in overrides.items():
+        if key == "size":
+            out["size"] = value
+        elif key == "fade":
+            out["lifetime_ms"] = value
+        elif key == "amount":
+            out[mode][_amount_field(out)] = value
+        else:
+            raise TrailError(f"settings.overrides.{key}: unknown field")
+    return validate(out, root=root)
+
+
+def effective_preset(entries, ident, overrides):
+    if ident is None:
+        raise TrailError("no usable preset")
+    entry = entries[ident]
+    return apply_overrides(entry["preset"], overrides, root=os.path.dirname(entry["path"]))
+
+
+def _validate_saved(raw):
+    out = default_settings()
+    if not isinstance(raw, dict):
+        raise TrailError("settings must be an object")
+    errors = []
+    for key, value in raw.items():
+        if key not in out:
+            errors.append(f"settings.{key}: unknown field")
+        elif key == "version":
+            if isinstance(value, bool) or not isinstance(value, int) or value != 1:
+                errors.append("settings.version: must be 1")
+        elif key == "enabled":
+            if not isinstance(value, bool):
+                errors.append("settings.enabled: must be true or false")
+        elif key == "preset":
+            if not isinstance(value, str):
+                errors.append("settings.preset: must be a preset ID")
+        elif key == "fps":
+            _check(value, FPS_SPEC, "settings.fps", errors)
+        elif key == "overrides":
+            if not isinstance(value, dict):
+                errors.append("settings.overrides: must be an object")
+            else:
+                props = SCHEMA["properties"]
+                specs = {
+                    "size": props["size"],
+                    "fade": props["lifetime_ms"],
+                    "amount": {"type": "number", "minimum": 1, "maximum": 500},
+                }
+                for name, item in value.items():
+                    if name not in specs:
+                        errors.append(f"settings.overrides.{name}: unknown field")
+                    else:
+                        _check(item, specs[name], "settings.overrides." + name, errors)
+        out[key] = copy.deepcopy(value)
+    if errors:
+        raise TrailError(errors)
+    return out
+
+
+def _saved(path):
+    if not os.path.lexists(path):
+        return default_settings()
+    try:
+        return _validate_saved(_json(_read(path, MAX_PRESET_BYTES)))
+    except TrailError as err:
+        raise TrailError([f"settings: {e}" for e in err.errors]
+                         + ["run demiarch cursor-trails reset to restore default settings"]) from err
+
+
+def _check_write(path):
+    directory = os.path.dirname(path)
+    if os.path.islink(directory):
+        raise TrailError("refusing to write through a symlinked folder")
+    if os.path.lexists(directory) and not os.path.isdir(directory):
+        raise TrailError("destination folder is not a directory")
+    try:
+        info = os.lstat(path)
+    except FileNotFoundError:
+        return
+    if stat.S_ISLNK(info.st_mode):
+        raise TrailError("refusing to write through a symlink")
+    if not stat.S_ISREG(info.st_mode):
+        raise TrailError("destination is not a regular file")
+
+
+def _atomic_write(path, content):
+    """Write bytes to a temporary file in the same folder, then replace the target."""
+    if isinstance(content, str):
+        content = content.encode("utf-8")
+    _check_write(path)
+    directory = os.path.dirname(path)
+    os.makedirs(directory, mode=0o700, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=".cursor-trails.", dir=directory)
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            os.fchmod(fh.fileno(), 0o600)
+            fh.write(content)
+            fh.flush()
+            os.fsync(fh.fileno())
+        _check_write(path)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def _dump(value):
+    return json.dumps(value, indent=2, sort_keys=True, ensure_ascii=True) + "\n"
+
+
+@contextlib.contextmanager
+def _write_lock(locations):
+    # One lock covers settings, user presets and the log. Dry runs never take it.
+    directory = os.path.dirname(locations["log"])
+    _check_write(locations["log"])
+    os.makedirs(directory, mode=0o700, exist_ok=True)
+    fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
+def _log_entries(path):
+    try:
+        info = os.lstat(path)
+    except FileNotFoundError:
+        return []
+    if stat.S_ISLNK(info.st_mode):
+        raise TrailError("log file is a symlink")
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+    with os.fdopen(fd, "rb") as fh:
+        info = os.fstat(fh.fileno())
+        if not stat.S_ISREG(info.st_mode):
+            raise TrailError("log is not a regular file")
+        fh.seek(max(0, info.st_size - 65536))
+        data = fh.read(65536)
+    entries = []
+    for line in data.decode("utf-8", errors="replace").splitlines():
+        if not line.strip():
+            continue
+        try:
+            value = json.loads(line)
+        except (ValueError, RecursionError):
+            value = None
+        if not isinstance(value, dict):
+            value = {"action": line}
+        entries.append(value)
+    return entries[-LOG_LIMIT:]
+
+
+def _log_line(entry):
+    parts = [str(entry[key]) for key in ("time", "action") if entry.get(key)]
+    if entry.get("detail"):
+        parts.append(str(entry["detail"]))
+    if entry.get("result"):
+        parts.append(str(entry["result"]))
+    return "\t".join(parts)
+
+
+def _parse_value(text, spec):
+    if spec.get("type") == "string":
+        if text.startswith('"'):
+            try:
+                value = _json(text.encode("utf-8"))
+            except TrailError:
+                return text
+            return value
+        return text
+    if text == "theme" and "oneOf" in spec:
+        return text
+    try:
+        return _json(text.encode("utf-8"))
+    except TrailError:
+        # Let the preset validator describe the expected value and its range.
+        return text
+
+
+def _change(changes, field, before, after):
+    changes.append({"field": field, "before": before, "after": after})
+
+
+def _user_entry(entries, name, removing=False):
+    if not removing:
+        entry = resolve(entries, name)
+    else:
+        if ":" in name:
+            matches = [name] if name in entries else []
+        else:
+            matches = [f"{source}:{name}" for source in ("builtin", "user")
+                       if f"{source}:{name}" in entries]
+        if len(matches) != 1:
+            if matches:
+                raise TrailError(f"ambiguous preset {name!r}; use " + " or ".join(matches))
+            raise TrailError(f"unknown preset {name!r}; run demiarch cursor-trails list")
+        entry = entries[matches[0]]
+    if entry["source"] != "user":
+        raise TrailError(f'{entry["id"]}: built-in presets cannot be changed or removed; '
+                         f'copy it with demiarch cursor-trails import {entry["id"]} --name my-trail')
+    return entry
+
+
+def _sprite_destination(root, sprite, data):
+    """Return True if the sprite must be copied; reuse an identical existing image."""
+    parts = sprite.split("/")
+    current = root
+    for index, part in enumerate(parts):
+        current = os.path.join(current, part)
+        if os.path.islink(current):
+            raise TrailError(f"sprite {sprite}: destination contains a symlink")
+        if os.path.lexists(current):
+            last = index == len(parts) - 1
+            if not last and not os.path.isdir(current):
+                raise TrailError(f"sprite {sprite}: destination folder is not a directory")
+    if os.path.lexists(current):
+        existing = _read(current, MAX_SPRITE_BYTES, root=root)
+        if existing != data:
+            raise TrailError(f"sprite {sprite}: a different image already exists; "
+                             "rename the sprite path before importing")
+        return False
+    return True
+
+
+def _prepare(args, environ=None):
+    locations = paths(environ)
+    action = args.command
+    entries = discover(environ)
+    current = status(environ)
+    changes = []
+    operations = []  # (kind, path, content)
+
+    _check_write(locations["log"])
+    _log_entries(locations["log"])
+
+    if action == "reset":
+        _check_write(locations["settings"])
+        before = current
+        settings = default_settings()
+        # Reset also repairs a damaged settings file by writing the defaults.
+        operations.append(("write", locations["settings"], _dump(settings)))
+        _change(changes, "enabled", before["enabled"], False)
+        _change(changes, "preset", before["preset"], DEFAULT_PRESET)
+        _change(changes, "fps", before["fps_limit"], DEFAULT_FPS)
+        _change(changes, "overrides", before.get("overrides", {}), {})
+        changes[:] = [c for c in changes if c["before"] != c["after"]]
+        enabled = False
+    else:
+        original = _saved(locations["settings"])
+        settings = copy.deepcopy(original)
+        selected = current["preset"]
+
+        if action in ("on", "off"):
+            settings["enabled"] = action == "on"
+            if settings["enabled"] and selected is None:
+                raise TrailError("no usable preset")
+
+        elif action == "set":
+            entry = resolve(entries, args.preset)
+            settings["preset"] = entry["id"]
+            kept = {}
+            for key, value in settings["overrides"].items():
+                try:
+                    effective_preset(entries, entry["id"], {key: value})
+                except TrailError:
+                    continue  # Clear overrides that do not fit the newly selected preset.
+                kept[key] = value
+            settings["overrides"] = kept
+            if original["preset"] != settings["preset"] or not os.path.lexists(locations["settings"]):
+                operations.append(("write", locations["settings"], None))
+
+        elif action == "config":
+            key = args.key
+            if key not in ("size", "amount", "fade", "fps"):
+                raise TrailError(f"{key}: unknown setting; use size, amount, fade or fps")
+            if selected is None:
+                raise TrailError("no usable preset")
+            preset = entries[selected]["preset"]
+            props = SCHEMA["properties"]
+            specs = {
+                "size": props["size"],
+                "fade": props["lifetime_ms"],
+                "amount": props[preset["mode"]]["properties"][_amount_field(preset)],
+                "fps": FPS_SPEC,
+            }
+            if args.value == "default":
+                if key == "fps":
+                    settings["fps"] = DEFAULT_FPS
+                else:
+                    settings["overrides"].pop(key, None)
+            else:
+                value = _parse_value(args.value, specs[key])
+                if key == "fps":
+                    errors = []
+                    _check(value, FPS_SPEC, "fps", errors)
+                    if errors:
+                        raise TrailError(errors)
+                    settings["fps"] = value
+                else:
+                    settings["overrides"][key] = value
+            effective_preset(entries, selected, settings["overrides"])
+
+        elif action == "import":
+            if _is_path(args.preset):
+                preset = load_file(args.preset)
+                source_path = os.path.abspath(args.preset)
+                ident = os.path.basename(source_path)[:-5]
+            else:
+                source = resolve(entries, args.preset)
+                preset = copy.deepcopy(source["preset"])
+                source_path = source["path"]
+                ident = source["id"].split(":", 1)[1]
+            if args.name is not None:
+                ident = args.name
+            if not ID_RE.fullmatch(ident):
+                raise TrailError("preset ID must start with a letter or digit and use up to "
+                                 "64 letters, digits, dots, underscores or hyphens")
+            source_root = os.path.dirname(source_path)
+            preset = validate(preset, root=source_root)
+            root = locations["user"]
+            target = os.path.join(root, ident + ".json")
+            if os.path.lexists(target):
+                raise TrailError(f"user:{ident} already exists; choose another ID with --name")
+            _check_write(target)
+            mode = preset["mode"]
+            sprite = preset[mode].get("sprite")
+            if sprite is not None:
+                data = _read(os.path.join(source_root, sprite), MAX_SPRITE_BYTES, root=source_root)
+                if _sprite_destination(root, sprite, data):
+                    operations.append(("write", os.path.join(root, sprite), data))
+            content = _dump(preset)
+            if len(content.encode("utf-8")) > MAX_PRESET_BYTES:
+                raise TrailError(f"file is larger than {MAX_PRESET_BYTES // 1024} KiB")
+            operations.append(("write", target, content))
+            _change(changes, f"user:{ident}", None, preset["name"])
+
+        elif action == "edit":
+            entry = _user_entry(entries, args.preset)
+            _check_write(entry["path"])
+            preset = copy.deepcopy(entry["preset"])
+            container, field, spec = _field(preset, args.key)
+            old = copy.deepcopy(container.get(field))
+            if field == "sprite" and args.value == "null":
+                container.pop("sprite", None)
+                new = None
+            else:
+                new = _parse_value(args.value, spec)
+                container[field] = new
+            preset = validate(preset, root=locations["user"])
+            name = field if container is preset else preset["mode"] + "." + field
+            if old != new:
+                content = _dump(preset)
+                if len(content.encode("utf-8")) > MAX_PRESET_BYTES:
+                    raise TrailError(f"file is larger than {MAX_PRESET_BYTES // 1024} KiB")
+                operations.append(("write", entry["path"], content))
+                _change(changes, entry["id"] + "." + name, old, new)
+            if selected == entry["id"]:
+                apply_overrides(preset, settings["overrides"], root=locations["user"])
+
+        elif action == "remove":
+            entry = _user_entry(entries, args.preset, removing=True)
+            path = entry["path"]
+            if os.path.islink(path):
+                parent = os.path.dirname(path)
+                if os.path.islink(parent):
+                    raise TrailError("refusing to write through a symlinked folder")
+                if os.path.isdir(path):
+                    raise TrailError("destination is not a regular file")
+            else:
+                _check_write(path)
+            operations.append(("remove", path, None))
+            _change(changes, entry["id"], entry["name"] if entry["valid"] else "invalid", None)
+            # A plain saved ID is resolved using the same rules as status.
+            saved_matches = settings["preset"] == entry["id"]
+            if ":" not in settings["preset"]:
+                saved_matches = (entry["id"] == "user:" + settings["preset"]
+                                 and "builtin:" + settings["preset"] not in entries)
+            if saved_matches:
+                fallback = _fallback(entries)
+                if fallback is None:
+                    raise TrailError("no built-in preset to fall back to")
+                settings["preset"] = fallback
+                kept = {}
+                for key, value in settings["overrides"].items():
+                    try:
+                        effective_preset(entries, fallback, {key: value})
+                    except TrailError:
+                        continue
+                    kept[key] = value
+                settings["overrides"] = kept
+        else:
+            raise TrailError(f"unknown command {action}")
+
+        for key in ("enabled", "preset", "fps"):
+            if original[key] != settings[key]:
+                _change(changes, key, original[key], settings[key])
+        for key in ("size", "amount", "fade"):
+            old = original["overrides"].get(key)
+            new = settings["overrides"].get(key)
+            if old != new:
+                _change(changes, "overrides." + key, old, new)
+        if original != settings or any(op[1] == locations["settings"] for op in operations):
+            operations = [op for op in operations if op[1] != locations["settings"]]
+            _check_write(locations["settings"])
+            content = _dump(_validate_saved(settings))
+            operations.append(("write", locations["settings"], content))
+        enabled = settings["enabled"]
+
+    reduced = current["reason"] == "reduced-effects"
+    if not reduced:
+        try:
+            path = locations["reduced_effects"]
+            if os.path.isfile(path) and not os.path.islink(path):
+                value = _optional_json(path)
+                reduced = isinstance(value, dict) and value.get("enabled") is True
+        except TrailError:
+            pass
+    would_run_before = current["enabled"] and not reduced
+    would_run_after = enabled and not reduced
+    daemon = "none"
+    if not would_run_before and would_run_after:
+        daemon = "start"
+    elif would_run_before and not would_run_after:
+        daemon = "stop"
+    result = {"action": action, "dry_run": bool(args.dry_run),
+              "changes": changes, "daemon": daemon}
+    return result, operations
+
+
+def _changes_text(changes):
+    if not changes:
+        return "unchanged"
+    return "; ".join(f'{c["field"]}: {_text(c["before"])} -> {_text(c["after"])}' for c in changes)
+
+
+def change_settings(args, environ=None):
+    locations = paths(environ)
+    # Validate before creating directories or taking a lock.
+    result, operations = _prepare(args, environ)
+    if args.dry_run:
+        return result
+    with _write_lock(locations):
+        result, operations = _prepare(args, environ)
+        undo = []
+        try:
+            for kind, path, content in operations:
+                previous = None
+                if len(operations) > 1:
+                    if os.path.islink(path):
+                        previous = ("link", os.readlink(path))
+                    elif os.path.lexists(path):
+                        previous = ("write", _read(path, max(MAX_PRESET_BYTES, MAX_SPRITE_BYTES)))
+                    else:
+                        previous = ("remove", None)
+                if kind == "write":
+                    _atomic_write(path, content)
+                else:
+                    os.unlink(path)
+                if previous is not None:
+                    undo.append((path, previous))
+        except (OSError, TrailError):
+            for path, (kind, previous) in reversed(undo):
+                try:
+                    if kind == "write":
+                        _atomic_write(path, previous)
+                    elif kind == "link":
+                        if os.path.lexists(path):
+                            os.unlink(path)
+                        os.symlink(previous, path)
+                    elif os.path.lexists(path):
+                        os.unlink(path)
+                except (OSError, TrailError):
+                    pass
+            raise
+        detail = _changes_text(result["changes"])
+        if len(detail) > 400:
+            detail = detail[:397] + "..."
+        entries = _log_entries(locations["log"])
+        entry = {
+            "time": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
+            "action": args.command,
+            "detail": detail,
+            "result": "ok",
+        }
+        entries = (entries + [entry])[-LOG_LIMIT:]
+        try:
+            _atomic_write(locations["log"], "".join(_text(item) + "\n" for item in entries))
+        except (OSError, TrailError) as err:
+            raise TrailError(f"change saved, but the action log could not be written: {err}") from err
+    return result
+
+
+
 def parser():
     p = argparse.ArgumentParser(
         prog="demiarch cursor-trails", allow_abbrev=False,
-        description="Inspect cursor trail presets. These commands do not change settings or start anything.")
+        description="View and save cursor trail settings and presets. This version does not draw trails.")
     sub = p.add_subparsers(dest="command")
     for name, help_text in (
         ("status", "show whether cursor trails are on"),
@@ -770,6 +1324,25 @@ def parser():
             command.add_argument("preset", metavar="PRESET")
         elif name == "validate":
             command.add_argument("preset", metavar="NAME|PATH")
+        command.add_argument("--json", action="store_true", help="print JSON")
+    command = sub.add_parser("log", help="show the last 20 saved actions", allow_abbrev=False)
+    command.add_argument("--json", action="store_true", help="print JSON")
+    for name, help_text, arguments in (
+        ("on", "save that cursor trails are enabled", ()),
+        ("off", "save that cursor trails are disabled", ()),
+        ("set", "select a preset without changing whether trails are enabled", ("preset",)),
+        ("config", "set size, amount, fade or fps; use default to clear an override", ("key", "value")),
+        ("import", "copy a preset ID or JSON file into your presets", ("preset",)),
+        ("edit", "change one field of your own preset", ("preset", "key", "value")),
+        ("remove", "remove one of your own presets", ("preset",)),
+        ("reset", "restore default settings and turn trails off; keep your presets", ()),
+    ):
+        command = sub.add_parser(name, help=help_text, allow_abbrev=False)
+        for argument in arguments:
+            command.add_argument(argument, metavar=argument.upper())
+        if name == "import":
+            command.add_argument("--name", metavar="ID", help="ID for the imported preset")
+        command.add_argument("--dry-run", action="store_true", help="show the change without writing anything")
         command.add_argument("--json", action="store_true", help="print JSON")
     return p
 
@@ -796,7 +1369,16 @@ def main(argv=None, environ=None):
                 f'fps_limit={result["fps_limit"]}',
                 "last_action=" + (result["last_action"] if result["last_action"] is not None else "none"),
             ]
+            if result.get("overrides"):
+                lines.insert(len(lines) - 1, "overrides=" + _text(result["overrides"]))
             lines += ["warning=" + warning for warning in result["warnings"]]
+        elif args.command == "log":
+            result = _log_entries(paths(environ)["log"])
+            lines = [_log_line(entry) for entry in result] or ["last_action=none"]
+        elif args.command in WRITE_COMMANDS:
+            result = change_settings(args, environ)
+            prefix = "dry-run\t" if args.dry_run else ""
+            lines = [f'{prefix}{args.command}\t{_changes_text(result["changes"])}\tdaemon={result["daemon"]}']
         elif args.command == "list":
             result = [{key: value for key, value in entry.items() if key != "preset"}
                       for entry in discover(environ).values()]
@@ -823,7 +1405,9 @@ def main(argv=None, environ=None):
             for item in result["items"][:5]:
                 lines.append(f'point x={item["x"]:.2f} y={item["y"]:.2f} '
                              f'width={item["width"]:.2f} opacity={item["opacity"]:.2f}')
-    except TrailError as err:
+    except (TrailError, OSError) as err:
+        if isinstance(err, OSError):
+            err = TrailError(err.strerror or str(err))
         errors = [clean(e) for e in err.errors]
         if args.json:
             print(_text({"error": "; ".join(errors), "errors": errors}))

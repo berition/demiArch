@@ -291,7 +291,7 @@ class CursorTrailsTest(unittest.TestCase):
         code, out, _ = self.cli("validate", "missing", "--json")
         self.assertEqual(code, 1)
         self.assertIn("unknown preset", json.loads(out)["error"])
-        for command in ("on", "off", "set", "reset"):
+        for command in ("set", "config", "import", "edit", "remove", "unknown"):
             self.assertEqual(self.cli(command)[0], 2)
 
     def snapshot(self):

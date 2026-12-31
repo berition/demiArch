@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # title: Cursor Trails
-# summary: Inspect optional cursor trail presets
+# summary: View and change optional cursor trail settings
 # order: 58
 # menu: no
 # ──────────────────────────────────────────────────────────────────────────────────────────────
@@ -10,6 +10,14 @@
 #   demiarch cursor-trails show PRESET [--json]
 #   demiarch cursor-trails validate NAME|PATH [--json]
 #   demiarch cursor-trails preview PRESET [--json]
+#   demiarch cursor-trails on | off [--dry-run] [--json]
+#   demiarch cursor-trails set PRESET [--dry-run] [--json]
+#   demiarch cursor-trails config KEY VALUE [--dry-run] [--json]
+#   demiarch cursor-trails import NAME|PATH [--name ID] [--dry-run] [--json]
+#   demiarch cursor-trails edit PRESET KEY VALUE [--dry-run] [--json]
+#   demiarch cursor-trails remove PRESET [--dry-run] [--json]
+#   demiarch cursor-trails reset [--dry-run] [--json]
+#   demiarch cursor-trails log [--json]
 # ──────────────────────────────────────────────────────────────────────────────────────────────
 set -euo pipefail
 
