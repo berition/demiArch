@@ -5905,6 +5905,8 @@ def run_bar_daemon():
                     dg.close_other_bar_panel("tray-menu")
                 except Exception:
                     pass
+            if dg is not None and hasattr(dg, "close_notification_center"):
+                dg.close_notification_center()
             self._panel_record_at_menu_open = self._panel_record()
 
         def _watch_panel_record(self):

@@ -20,6 +20,7 @@ import json
 import math
 import os
 import re
+import shutil
 import signal
 import socket
 import stat
@@ -1286,6 +1287,52 @@ def claim_bar_panel(app_id, pid=None):
                 return "toggle"
         _atomic_write_text(pid_path, f"{app_id} {my_pid} {_next_panel_token_locked()}\n")
         return "open"
+
+
+def close_notification_center():
+    """Close the swaync notification center in the background if it is showing (#694).
+
+    swaync is a separate layer surface and is not recorded in the shared bar-panel
+    pidfile. Check Hyprland's layers first so that swaync-client is never called
+    when the notification center is hidden or swaync is not running.
+    """
+    if not os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"):
+        return None
+
+    def walk(node):
+        if isinstance(node, dict):
+            if node.get("namespace") == "swaync-control-center":
+                return True
+            return any(walk(value) for value in node.values())
+        if isinstance(node, list):
+            return any(walk(value) for value in node)
+        return False
+
+    def worker():
+        try:
+            client = shutil.which("swaync-client")
+            if not client:
+                return
+            layers = hyprctl_json(["layers"], timeout=0.5)
+            if not walk(layers):
+                return
+            subprocess.run(
+                [client, "-cp"],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=1.0,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError, RecursionError):
+            pass
+
+    try:
+        thread = threading.Thread(target=worker, name="close-notification-center", daemon=True)
+        thread.start()
+    except RuntimeError:
+        return None
+    return thread
 
 
 def close_other_bar_panel(app_id):
@@ -2655,6 +2702,10 @@ class FloatingPopupPlacer:
             anchor=anchor, wm_class=wm_class,
             hyprland=self._hyprland_available(),
         )
+        # All anchored floating panels create a placer once, when they open.
+        if (window is not None and self._hypr_query is hyprctl_json
+                and not getattr(window, "_cancelled", False)):
+            close_notification_center()
         # Register before the window is shown so the compositor places it on open.
         # Hyprland rules set border_size = 0, no_shadow, no_blur, so GTK opacity 0.0
         # hides both content and border completely until reveal.
