@@ -1,0 +1,18 @@
+[Unit]
+Description=Serve the demiArch themed new-tab page
+Requires=demiarch-newtab.socket
+After=demiarch-newtab.socket
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 -I /usr/share/demiarch/newtab/server.py %h/.local/share/demiarch/newtab
+Restart=on-failure
+RestartSec=2
+ProtectSystem=strict
+ProtectHome=read-only
+ReadOnlyPaths=%h/.local/share/demiarch/newtab
+PrivateTmp=yes
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_INET
+CapabilityBoundingSet=
+RestrictSUIDSGID=yes

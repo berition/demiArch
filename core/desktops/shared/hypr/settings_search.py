@@ -124,6 +124,7 @@ PANEL_SETTINGS = {
     "apps": (
         ("installed", "demiArch apps", "Install optional apps and choose which ones are managed.", ""),
         ("assistant", "Local AI assistant", "Turn the optional local assistant on or off.", ""),
+        ("apps-newtab", "Themed new-tab page", "Use the wallpaper-colored page for Brave Origin's homepage and new tabs.", ""),
         ("apps-sync", "Sync an app's config with the bundled one", "Replace an app's config with the bundled one after a backup.", ""),
         ("apps-assistant-uninstall", "Uninstall the local AI assistant", "Remove the local assistant and what it installed.", ""),
     ),

@@ -56,6 +56,11 @@ retheme() {
     if [[ ! -e $home/.local/state/demiarch/color-scheme-expressive-migrated && ! -L $home/.local/state/demiarch/color-scheme-expressive-migrated ]]; then
       echo "would switch the color scheme to scheme-expressive once"
     fi
+    if [[ -z ${REBUILD_SKIP_NEWTAB:-} && -f $DEMIARCH_ROOT/packages/browser/newtab/newtab.py &&
+          -f ${DEMIARCH_DESTDIR:-}/usr/lib/systemd/user/demiarch-newtab.socket &&
+          ! -e $home/.local/state/demiarch/newtab-migrated ]]; then
+      HOME="$home" python3 "$DEMIARCH_ROOT/packages/browser/newtab/newtab.py" migrate --dry-run || true
+    fi
     echo "would run matugen again on the current wallpaper"
     return 0
   fi
@@ -115,6 +120,28 @@ retheme() {
     (( migration_rc == 0 )) || warn "the color scheme was not switched to Expressive"
   fi
 
+  # One-time replacement of the previous local new-tab server. The account stops the old
+  # units and starts the new socket; this process then writes the homepage policy as root.
+  local newtab=$DEMIARCH_ROOT/packages/browser/newtab/newtab.py newtab_rc=0 newtab_state=""
+  local -a newtab_cmd=()
+  if [[ -z ${REBUILD_SKIP_NEWTAB:-} && -f $newtab &&
+        -f ${DEMIARCH_DESTDIR:-}/usr/lib/systemd/user/demiarch-newtab.socket ]]; then
+    newtab_cmd=("${cmd[@]:0:${#cmd[@]}-2}" HOME="$home" XDG_CONFIG_HOME="$home/.config"
+                XDG_STATE_HOME="$home/.local/state" DEMIARCH_ROOT="$DEMIARCH_ROOT"
+                DEMIARCH_DESTDIR="${DEMIARCH_DESTDIR:-}" python3 "$newtab")
+    if command -v timeout >/dev/null 2>&1; then
+      timeout --kill-after=5 "$limit" "${newtab_cmd[@]}" migrate --deferred || newtab_rc=$?
+    else
+      "${newtab_cmd[@]}" migrate --deferred || newtab_rc=$?
+    fi
+    if (( newtab_rc == 0 )); then
+      newtab_state=$("${newtab_cmd[@]}" policy-state) || newtab_state=error
+      browser_newtab_policy "$newtab_state"
+    else
+      warn "the themed new-tab page was not migrated"
+    fi
+  fi
+
   if command -v timeout >/dev/null 2>&1; then
     timeout --kill-after=5 "$limit" "${cmd[@]}" || rc=$?
   else
@@ -156,9 +183,14 @@ main() {
     sudo_run_tool rebuild "${args[@]}"
     return $?
   fi
-  local rc=0
-  DEMIARCH_NO_SUDO=1 "$DEMIARCH_ROOT/tools/converge" "${args[@]}" || rc=$?
-  retheme
+  local rc=0 arg skip_newtab=''
+  for arg in "${args[@]}"; do
+    case $arg in
+      --skip-configs|--only|--only=*) skip_newtab=1 ;;
+    esac
+  done
+  DEMIARCH_NEWTAB_DEFERRED=1 DEMIARCH_NO_SUDO=1 "$DEMIARCH_ROOT/tools/converge" "${args[@]}" || rc=$?
+  REBUILD_SKIP_NEWTAB=$skip_newtab retheme
   return "$rc"
 }
 main "$@"

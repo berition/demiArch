@@ -102,6 +102,11 @@ post_hook = 'timeout 15 "$HOME/.config/hypr/wallpaper.sh" browser'
 # GTK apps. GNOME Files (libadwaita/GTK4) gets gtk.css, with the :root variables libadwaita
 # 1.6+ reads. GTK3 apps get gtk-3.css, the same named colors without the :root block and with
 # rgba() colors GTK3 can parse (#210).
+# The local new-tab and homepage page for Brave Origin.
+[templates.newtab]
+input_path = './templates/newtab.css'
+output_path = '~/.local/share/demiarch/newtab/gradient.css'
+
 [templates.gtk4]
 input_path = './templates/gtk.css'
 output_path = '~/.config/gtk-4.0/gtk.css'
