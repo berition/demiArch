@@ -482,8 +482,12 @@ class CalendarPanel:
         self.panel.set_visible_window(False)
         self.panel.connect("button-press-event", lambda *_a: True)
         card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-        border_px = int(round(dg.tooltip_border_settings().get("border_size", 3)))
-        card.set_size_request(PANEL_WIDTH + 2 * max(0, border_px), -1)
+        pad_px = (
+            dg.popup_outer_pad()
+            if hasattr(dg, "popup_outer_pad")
+            else int(round(dg.tooltip_border_settings().get("border_size", 3)))
+        )
+        card.set_size_request(PANEL_WIDTH + 2 * max(0, pad_px), -1)
         dg.style(card, "demiarch-calendar")
         self.panel.add(card)
 

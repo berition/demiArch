@@ -562,21 +562,35 @@ def palette(path=None):
     return colors
 
 
-def popup_border_css(settings=None, primary="@primary", selectors=None):
+POPUP_BORDER_INSET_PX = 2
+
+
+def popup_outer_pad(settings=None, inset=POPUP_BORDER_INSET_PX):
+    """Total outer px per side for a popup frame (border width plus transparent inset)."""
+    s = settings or tooltip_border_settings()
+    border_px = max(0, int(round(float(s.get("border_size", TOOLTIP_BORDER_SIZE_DEFAULT)))))
+    inset_px = max(0, int(round(float(inset))))
+    return border_px + inset_px
+
+
+def popup_border_css(settings=None, primary="@primary", selectors=None, inset=POPUP_BORDER_INSET_PX):
     """CSS rules drawing the Hyprland-matched border inside floating corner popups and Calendar (#697)."""
     s = settings or tooltip_border_settings()
     color = s.get("color") or primary
     width = max(0.0, float(s.get("border_size", TOOLTIP_BORDER_SIZE_DEFAULT)))
     radius = max(0.0, float(s.get("rounding", TOOLTIP_ROUNDING_DEFAULT)))
+    inset_px = max(0.0, float(inset))
     inner_radius = max(0.0, radius - width)
     w_px = _css_px(width)
     r_px = _css_px(radius)
     ir_px = _css_px(inner_radius)
+    margin_line = ("  margin: " + _css_px(inset_px) + "px;\n") if inset_px > 0 else ""
     if selectors is not None:
         return (
             "\n" + ", ".join(selectors) + " {\n"
             "  border: " + w_px + "px solid " + color + ";\n"
             "  border-radius: " + r_px + "px;\n"
+            + margin_line +
             "}\n"
         )
     return (
@@ -586,6 +600,7 @@ def popup_border_css(settings=None, primary="@primary", selectors=None):
         ".demiarch-panel-frame, .demiarch-calendar {\n"
         "  border: " + w_px + "px solid " + color + ";\n"
         "  border-radius: " + r_px + "px;\n"
+        + margin_line +
         "}\n"
         ".demiarch-panel headerbar {\n"
         "  border-top-left-radius: " + ir_px + "px;\n"
@@ -3608,8 +3623,7 @@ class CornerPanelWindow(Gtk.Window):
         self.window_class = panel_window_class(self.anchor)
         # Before the window is realized, so Hyprland sees this class when it maps.
         set_window_class(self.window_class)
-        border_px = int(round(tooltip_border_settings().get("border_size", PANEL_DEFAULT_BORDER)))
-        outer_w = width + 2 * max(0, border_px)
+        outer_w = width + 2 * popup_outer_pad()
         self.set_default_size(outer_w, height)
         self._panel_width = outer_w
         self._fit_pending = False
