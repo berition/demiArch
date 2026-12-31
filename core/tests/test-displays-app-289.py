@@ -908,7 +908,9 @@ class TestHdrSdrOptions(_EnvMixin, unittest.TestCase):
         tx = displays.SafeApplyTransaction([mon], [mon])
         tx.apply()
         tx.revert()
-        restored = self.hypr_calls()[-1]
+        calls = self.hypr_calls()
+        restored = [c for c in calls if "hl.monitor(" in c][-1]
+        self.assertIn("demiarch_hdr_decorations.set(true)", calls[-1])
         self.assertIn('sdrbrightness = 1,', restored)
         self.assertIn('sdr_eotf = "default"', restored)
 
@@ -988,6 +990,161 @@ class TestHdrSdrOptions(_EnvMixin, unittest.TestCase):
             displays.sdr_fields(displays.parse_display_lua(self.read_lua())["monitors"]["DP-1"]),
             self.CUSTOM,
         )
+
+
+class TestHdrDecorations(_EnvMixin, unittest.TestCase):
+    LUA = r"""
+local proxy
+proxy = setmetatable({}, { __index = function() return proxy end, __call = function() return proxy end })
+local state = {}
+local changes = 0
+hl = setmetatable({
+  config = function(c)
+    if type(c) ~= "table" then return end
+    if c.general and c.general.col then
+      state.active = c.general.col.active_border or state.active
+      state.inactive = c.general.col.inactive_border or state.inactive
+      changes = changes + 1
+    end
+    if c.decoration and c.decoration.shadow then
+      state.shadow = c.decoration.shadow.color or state.shadow
+      state.inactive_shadow = c.decoration.shadow.color_inactive or state.inactive_shadow
+    end
+  end,
+  on = function() end,
+  get_config = function() return nil end,
+}, { __index = function() return proxy end, __call = function() return proxy end })
+
+local function encode(v)
+  if type(v) ~= "table" then return tostring(v) end
+  return table.concat(v.colors, " ") .. " " .. tostring(v.angle) .. "deg"
+end
+local function show(label)
+  print(label .. "|" .. encode(state.active) .. "|" .. encode(state.inactive) .. "|" ..
+        encode(state.shadow) .. "|" .. encode(state.inactive_shadow) .. "|" .. changes)
+end
+
+local dir = os.getenv("TEST_HYPR_DIR")
+dofile(dir .. "/visuals.lua")
+dofile(dir .. "/user-settings.lua")
+show("load")
+local before = demiarch_hdr_decorations
+assert(load(os.getenv("TEST_ON")))()
+show("on")
+assert(load(os.getenv("TEST_OFF")))()
+show("off")
+"""
+
+    def render_lua(self, saved=None, custom=False, matugen=True):
+        if saved is not None:
+            self.write_lua(saved)
+        elif os.path.exists(self.lua_path):
+            os.unlink(self.lua_path)
+        colors = os.path.join(self.home_dir, ".config", "hypr", "matugen")
+        os.makedirs(colors, exist_ok=True)
+        if matugen:
+            with open(os.path.join(colors, "hyprland.lua"), "w", encoding="utf-8") as f:
+                f.write('m_primary="rgba(112233ff)"\nm_tertiary="rgba(445566ff)"\n'
+                        'm_on_primary="rgba(778899ff)"\nm_on_tertiary="rgba(aabbccff)"\n')
+        override_dir = os.path.join(self.home_dir, ".config", "demiarch")
+        os.makedirs(override_dir, exist_ok=True)
+        override = os.path.join(override_dir, "hyprland-settings.lua")
+        if custom:
+            with open(override, "w", encoding="utf-8") as f:
+                f.write('hl.config({ general = { col = { active_border = '
+                        '{ colors = { "rgba(010203ff)", "rgba(040506ff)" }, angle = 90 } } }, '
+                        'decoration = { shadow = { color = '
+                        '{ colors = { "rgba(000000aa)", "rgba(111111aa)" } }, '
+                        'color_inactive = { colors = { "rgba(222222aa)", "rgba(333333aa)" } } } } })\n')
+        elif os.path.exists(override):
+            os.unlink(override)
+        return self
+
+    def run_decorations(self):
+        commands = {}
+        for name, enabled in (("on", True), ("off", False)):
+            mons = [dict(MOCK_MONITORS[0], colorManagementPreset="hdr" if enabled else "srgb")]
+            self.set_monitors(mons)
+            self.clear_hypr_log()
+            displays.apply_configs_live([displays.monitor_to_config(m, mons) for m in mons], primary=None)
+            calls = [c[5:] for c in self.hypr_calls() if "demiarch_hdr_decorations" in c]
+            self.assertEqual(len(calls), 1)
+            commands[name] = calls[0]
+        env = dict(os.environ, TEST_HYPR_DIR=HYPR_DIR, TEST_ON=commands["on"], TEST_OFF=commands["off"])
+        r = subprocess.run(["lua", "-"], input=self.LUA, env=env, capture_output=True, text=True, timeout=10)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return {line.split("|")[0]: line.split("|")[1:] for line in r.stdout.splitlines()}
+
+    @staticmethod
+    def monitor_line(name, cm, disabled=False):
+        if disabled:
+            return f'hl.monitor({{ output = "{name}", disabled = true }})\n'
+        return f'hl.monitor({{ output = "{name}", cm = "{cm}" }})\n'
+
+    @unittest.skipUnless(shutil.which("lua"), "needs lua")
+    def test_hdr_solid_colors_and_sdr_gradients(self):
+        gradient = ["rgba(112233ff) rgba(445566ff) 45deg",
+                    "rgba(778899ff) rgba(aabbccff) 45deg", "rgba(0a0a10cc)", "nil"]
+        solid = ["rgba(112233ff)", "rgba(778899ff)", "rgba(0a0a10cc)", "nil"]
+        sdr_cases = [
+            None,
+            self.monitor_line("DP-1", "srgb") + self.monitor_line("HDMI-A-1", "wide"),
+            self.monitor_line("DP-1", "edid"),
+            "-- " + self.monitor_line("DP-1", "hdr"),
+        ]
+        for saved in sdr_cases:
+            with self.subTest(saved=saved):
+                self.render_lua(saved)
+                result = self.run_decorations()
+                self.assertEqual(result["load"][:4], gradient)
+                self.assertEqual(result["load"][4], "1")
+                self.assertEqual(result["on"][:4], solid)
+                self.assertEqual(result["off"][:4], gradient)
+
+        for cm in ("hdr", "hdredid"):
+            with self.subTest(cm=cm):
+                self.render_lua(self.monitor_line("DP-1", "srgb") + self.monitor_line("HDMI-A-1", cm))
+                result = self.run_decorations()
+                self.assertEqual(result["load"][:4], solid)
+                self.assertEqual(result["on"][:4], solid)
+                self.assertEqual(result["off"][:4], gradient)
+
+    @unittest.skipUnless(shutil.which("lua"), "needs lua")
+    def test_hdr_uses_user_gradient_colors_and_restores_them(self):
+        for initial in ("srgb", "hdr"):
+            with self.subTest(initial=initial):
+                self.render_lua(self.monitor_line("DP-1", initial), custom=True)
+                result = self.run_decorations()
+                self.assertEqual(result["on"][:4], [
+                    "rgba(010203ff)", "rgba(778899ff)", "rgba(000000aa)", "rgba(222222aa)"])
+                self.assertEqual(result["off"][:4], [
+                    "rgba(010203ff) rgba(040506ff) 90deg",
+                    "rgba(778899ff) rgba(aabbccff) 45deg",
+                    "rgba(000000aa) rgba(111111aa) nildeg",
+                    "rgba(222222aa) rgba(333333aa) nildeg"])
+
+    def test_live_switch_considers_other_monitors_and_reverts(self):
+        first = displays.monitor_to_config(MOCK_MONITORS[0])
+        second = displays.monitor_to_config(MOCK_MONITORS[1])
+        hdr_first = dict(first, cm="hdredid")
+
+        displays.apply_configs_live([hdr_first], dry_run=True)
+        self.assertEqual(self.hypr_calls(), [])
+
+        tx = displays.SafeApplyTransaction([first, second], [hdr_first])
+        tx.apply()
+        self.assertTrue(any("demiarch_hdr_decorations.set(true)" in c for c in self.hypr_calls()))
+        self.clear_hypr_log()
+
+        live = json.loads(json.dumps(MOCK_MONITORS))
+        live[0]["colorManagementPreset"] = "hdredid"
+        self.set_monitors(live)
+        displays.apply_configs_live([second])
+        self.assertTrue(any("demiarch_hdr_decorations.set(true)" in c for c in self.hypr_calls()))
+
+        self.clear_hypr_log()
+        tx.revert()
+        self.assertTrue(any("demiarch_hdr_decorations.set(false)" in c for c in self.hypr_calls()))
 
 
 if __name__ == "__main__":

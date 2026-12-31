@@ -23,14 +23,81 @@ hl.env("HYPRCURSOR_THEME", "Adwaita")
 hl.env("XCURSOR_SIZE", "24")
 hl.env("HYPRCURSOR_SIZE", "24")
 
+-- HDR: use solid decorations on every monitor when any enabled monitor uses HDR.
+-- The original gradients remain unchanged under SDR. hyprland.lua loads display.lua first.
+local decoration_hdr = false
+do
+  local f = io.open(home .. "/.config/hypr/display.lua", "r")
+  if f then
+    for line in f:lines() do
+      local body = line:match("^%s*hl%.monitor%(%{(.*)%}%)%s*$")
+      if body and not body:match("disabled%s*=%s*true") then
+        local cm = ("," .. body):match(',%s*cm%s*=%s*["\']([%a]+)["\']')
+        if cm == "hdr" or cm == "hdredid" then decoration_hdr = true end
+      end
+    end
+    f:close()
+  end
+end
+
+local decoration_original = {
+  active_border = { colors = { palette.primary, palette.tertiary }, angle = 45 },
+  inactive_border = { colors = { palette.on_primary, palette.on_tertiary }, angle = 45 },
+  shadow = "rgba(0a0a10cc)",
+}
+
+local function decoration_color(value)
+  if not decoration_hdr then return value end
+  if type(value) == "table" then
+    local colors = value.colors
+    if type(colors) == "table" and colors[1] ~= nil then
+      return colors[1]
+    end
+    return palette.primary
+  end
+  if type(value) == "string" and not value:match("^%s*rgba?%(") and value:match("%S%s+%S") then
+    return value:match("^%s*(%S+)")
+  end
+  return value
+end
+
+local apply_decorations
+
+demiarch_hdr_decorations = {
+  set = function(enabled)
+    enabled = enabled == true
+    if enabled == decoration_hdr then return end
+    decoration_hdr = enabled
+    apply_decorations()
+  end,
+  -- Remember user overrides so switching back to SDR restores them.
+  capture = function(c)
+    if type(c) ~= "table" then return c end
+    local changed_general = type(c.general) == "table" and type(c.general.col) == "table" and c.general.col or {}
+    local changed_shadow = type(c.decoration) == "table" and type(c.decoration.shadow) == "table" and c.decoration.shadow or {}
+    if changed_general.active_border ~= nil then decoration_original.active_border = changed_general.active_border end
+    if changed_general.inactive_border ~= nil then decoration_original.inactive_border = changed_general.inactive_border end
+    if changed_shadow.color ~= nil then decoration_original.shadow = changed_shadow.color end
+    if changed_shadow.color_inactive ~= nil then decoration_original.shadow_inactive = changed_shadow.color_inactive end
+    return c
+  end,
+  refresh = function()
+    if decoration_hdr then apply_decorations() end
+  end,
+}
+
+local decoration_active = decoration_color(decoration_original.active_border)
+local decoration_inactive = decoration_color(decoration_original.inactive_border)
+local decoration_shadow = decoration_color(decoration_original.shadow)
+
 hl.config({
   general = {
     border_size = 3,
     gaps_in = 8,
     gaps_out = 16,
     col = {
-      active_border = { colors = { palette.primary, palette.tertiary }, angle = 45 },
-      inactive_border = { colors = { palette.on_primary, palette.on_tertiary }, angle = 45 },
+      active_border = decoration_active,
+      inactive_border = decoration_inactive,
     },
     resize_on_border = true,
     -- Games marked immediate in rules.lua may tear for lower latency, and only when
@@ -47,7 +114,7 @@ hl.config({
       enabled = true,
       range = 8,
       render_power = 3,
-      color = "rgba(0a0a10cc)",
+      color = decoration_shadow,
     },
     blur = {
       enabled = true,
@@ -127,3 +194,17 @@ hl.animation({ leaf = "layersOut", enabled = true, speed = 1.5, bezier = "linear
 hl.animation({ leaf = "fadeLayersIn", enabled = true, speed = 2.5, bezier = "easeOutQuint" })
 hl.animation({ leaf = "fadeLayersOut", enabled = true, speed = 2.2, bezier = "easeOutQuint" })
 hl.animation({ leaf = "workspaces", enabled = true, speed = 1.94, bezier = "almostLinear", style = "fade" })
+
+function apply_decorations()
+  local shadow = { color = decoration_color(decoration_original.shadow) }
+  if decoration_original.shadow_inactive ~= nil then
+    shadow.color_inactive = decoration_color(decoration_original.shadow_inactive)
+  end
+  hl.config({
+    general = { col = {
+      active_border = decoration_color(decoration_original.active_border),
+      inactive_border = decoration_color(decoration_original.inactive_border),
+    } },
+    decoration = { shadow = shadow },
+  })
+end
