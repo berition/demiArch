@@ -2,8 +2,10 @@
 # Advanced disk planner tests. All disks are sparse files in a temporary directory,
 # and every disk command is mocked.
 import copy
+import hashlib
 import json
 import os
+import shutil
 import struct
 import subprocess
 import sys
@@ -38,6 +40,47 @@ base = Path(os.environ["ADV_TEST_DIR"])
 with open(base / "commands", "a") as log:
     log.write(json.dumps([name] + args) + "\n")
 cfg = json.loads((base / "machine.json").read_text())
+shared = cfg.get("shared")
+if shared is not None:
+    import subprocess
+    failure = shared.get("fail")
+    images = {shared.get("direct", "")} - {""}
+    if os.environ.get("DEMIARCH_SYSROOT"):
+        images.add(str(Path(os.environ["DEMIARCH_SYSROOT"]) / "dev/sda1"))
+    def real(tool):
+        import shutil
+        exe = shutil.which(tool, path="/usr/sbin:/usr/bin:/sbin:/bin")
+        r = subprocess.run([exe] + args, text=True, capture_output=True)
+        return r
+    if name == "lsblk" and args[:2] == ["-no", "PARTTYPE"]:
+        print(shared["type"])
+        sys.exit(1 if failure == "lsblk" else 0)
+    if name == "blkid" and args and args[-1] in (images | {"/dev/sda1"}):
+        shared_probe = args[-1] in images
+        if args[-1] == "/dev/sda1":
+            args = args[:-1] + [str(base / "esp.img")]
+        r = real("blkid")
+        sys.stdout.write(r.stdout)
+        sys.stderr.write(r.stderr)
+        if failure == "blkid" and shared_probe:
+            sys.exit(4)
+        sys.exit(r.returncode)
+    if name == "mdir":
+        dev = args[args.index("-i") + 1]
+        if dev in images:
+            if args == ["-i", dev, "::/"]:
+                if failure == "malformed":
+                    print("unreadable free space information")
+                    sys.exit(0)
+                if failure == "root":
+                    sys.exit(1)
+            if args[-1] == "::/EFI" and failure == "efi":
+                sys.exit(1)
+            r = real("mdir")
+            sys.stdout.write(r.stdout)
+            sys.stderr.write(r.stderr)
+            sys.exit(r.returncode)
+
 if name == "lsblk":
     if cfg.get("lsblk_raw") is not None:
         print(cfg["lsblk_raw"])
@@ -558,6 +601,218 @@ class AdvancedDiskTests(unittest.TestCase):
                                env_extra={"DEMIARCH_YES": "yes"})
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(self.commands, [])
+
+
+DEDICATED_ESP_SHA256 = ['cac1d1f4dd4a7b5143d2ac922519bdfb0770e9dc2dee85173d8db6b208313a55', 'cac1d1f4dd4a7b5143d2ac922519bdfb0770e9dc2dee85173d8db6b208313a55']
+
+
+class SharedEspTests(unittest.TestCase):
+    """Shared ESP planning uses temporary FAT images and stubbed disk commands."""
+
+    load = AdvancedDiskTests.load
+    dev = AdvancedDiskTests.dev
+    table = AdvancedDiskTests.table
+    put = AdvancedDiskTests.put
+    write_gpt = AdvancedDiskTests.write_gpt
+    run_plan = AdvancedDiskTests.run_plan
+    valid = AdvancedDiskTests.valid
+    invalid = AdvancedDiskTests.invalid
+    PLAN = "/ /dev/sda rest\n/boot /dev/sda1 share\n"
+    ESP = "c12a7328-f81f-11d2-ba4b-00a0c93ec93b"
+
+    def setUp(self):
+        AdvancedDiskTests.setUp(self)
+        self.load("dual")
+        self.image = self.base / "esp.img"
+        path = self.system_path()
+        self.mkfs = shutil.which("mkfs.fat", path=path)
+        self.blkid = shutil.which("blkid", path=path)
+        self.mdir = shutil.which("mdir", path=path)
+        for tool in (self.mkfs, self.blkid, self.mdir, shutil.which("mmd"), shutil.which("mcopy")):
+            self.assertIsNotNone(tool, "shared ESP tests require dosfstools, mtools and util-linux")
+        self.make_image()
+
+    def system_path(self):
+        return "/usr/sbin:/usr/bin:/sbin:/bin"
+
+    def tool(self, *args):
+        return subprocess.run([str(a) for a in args], check=True, text=True,
+                              capture_output=True, env=dict(os.environ, LC_ALL="C", MTOOLS_SKIP_CHECK="1")).stdout
+
+    def make_image(self, fat=32, mib=640, efi=True, extra=None):
+        if self.image.exists():
+            self.image.unlink()
+        self.tool(self.mkfs, "-F", str(fat), "-C", self.image, str(mib * 1024))
+        if efi:
+            self.tool("mmd", "-i", self.image, "::/EFI")
+            self.tool("mmd", "-i", self.image, "::/EFI/Microsoft")
+            source = self.base / "boot.efi"
+            source.write_bytes(b"existing boot file")
+            self.tool("mcopy", "-i", self.image, source, "::/EFI/Microsoft/bootmgfw.efi")
+        if extra:
+            if extra.endswith("/"):
+                self.tool("mmd", "-i", self.image, "::/EFI/" + extra.rstrip("/"))
+            else:
+                source = self.base / "extra"
+                source.write_bytes(b"existing")
+                self.tool("mcopy", "-i", self.image, source, "::/EFI/" + extra)
+        info = {}
+        for line in self.tool(self.blkid, "-p", "-o", "export", self.image).splitlines():
+            if "=" in line:
+                k, v = line.split("=", 1)
+                info[k] = v
+        node = self.dev("/dev/sda1")
+        node["uuid"] = info["UUID"]
+        node["fstype"] = "vfat"
+        self.cfg["blkid"]["/dev/sda1"] = {
+            "TYPE": info["TYPE"], "UUID": info["UUID"], "VERSION": info["VERSION"],
+            "PARTTYPE": self.ESP,
+        }
+        self.cfg["shared"] = {"type": self.ESP}
+
+    def build(self):
+        target = self.root / "dev/sda1"
+        # Detach the previous link before the base fixture rewrites its files.
+        if target.exists():
+            target.unlink()
+        AdvancedDiskTests.build(self)
+        target.unlink()
+        os.link(self.image, target)
+
+    def direct(self, **changes):
+        cfg = json.loads(json.dumps(self.cfg))
+        cfg["shared"].update(changes)
+        cfg["shared"]["direct"] = str(self.image)
+        (self.base / "machine.json").write_text(json.dumps(cfg))
+        (self.base / "commands").write_text("")
+        env = dict(os.environ, PATH=str(self.bin) + ":" + self.system_path(),
+                   ADV_TEST_DIR=str(self.base))
+        result = subprocess.run(
+            ["bash", "-c", 'set -euo pipefail; source "$1"; ad_check_shared_esp "$2"',
+             "bash", str(REPO / "core/lib/advanced-disks.sh"), str(self.image)],
+            env=env, text=True, capture_output=True, stdin=subprocess.DEVNULL)
+        commands = [json.loads(line) for line in (self.base / "commands").read_text().splitlines()]
+        self.assertTrue(all(c[0] in ("lsblk", "blkid", "mdir") for c in commands), commands)
+        return result.returncode, result.stdout.strip(), result.stderr
+
+    def assert_refused(self, reason, **changes):
+        rc, out, err = self.direct(**changes)
+        self.assertNotEqual(rc, 0, err)
+        self.assertEqual(out, reason, err)
+
+    def digest(self):
+        h = hashlib.sha256()
+        with open(self.image, "rb") as f:
+            for chunk in iter(lambda: f.read(1024 * 1024), b""):
+                h.update(chunk)
+        return h.hexdigest()
+
+    def test_shared_esp_passes_and_preserves_image(self):
+        before = self.digest()
+        self.assertEqual(self.direct()[:2], (0, ""))
+        out = self.valid(self.PLAN)
+        self.assertIn("shared ESP: /dev/sda1", out)
+        for passed in [
+            "passed: GPT partition type is EFI system partition",
+            "passed: filesystem is FAT32",
+            "passed: at least 512 MiB free",
+            "passed: EFI/demiarch does not exist",
+        ]:
+            self.assertIn(passed, out)
+        self.assertIn("/dev/sda1: shared ESP (not formatted) -> /boot", out)
+        self.assertIn("installing to a shared ESP is not supported yet", out)
+        commands = out.split("Disk commands, in order:")[1]
+        self.assertNotIn("mkfs.fat", commands)
+        for line in commands.splitlines():
+            if line.strip().startswith(("mkfs", "printf", "wipefs")):
+                self.assertNotIn("/dev/sda1", line)
+        self.assertIn(["lsblk", "-no", "PARTTYPE", "/dev/sda1"], self.commands)
+        self.assertEqual(self.digest(), before)
+
+    def test_shared_esp_without_efi_directory(self):
+        self.make_image(efi=False)
+        self.assertEqual(self.direct()[:2], (0, ""))
+
+    def test_shared_esp_failure_reasons(self):
+        self.assert_refused("not-esp", type="0fc63daf-8483-4772-8e79-3d69d8477de4")
+        self.cfg["shared"]["type"] = "0fc63daf-8483-4772-8e79-3d69d8477de4"
+        self.invalid("cannot share /dev/sda1: not-esp", self.PLAN)
+        self.cfg["shared"]["type"] = self.ESP
+
+        self.make_image(fat=16, mib=64)
+        self.assert_refused("not-fat32")
+        self.invalid("cannot share /dev/sda1: not-fat32", self.PLAN)
+
+        self.make_image(mib=512)
+        self.assert_refused("insufficient-space")
+        self.invalid("cannot share /dev/sda1: insufficient-space", self.PLAN)
+
+        for name in ("demiarch/", "DEMIARCH/", "DemiArch/", "DeMiArCh"):
+            with self.subTest(name=name):
+                self.make_image(extra=name)
+                self.assert_refused("demiarch-exists")
+                self.invalid("cannot share /dev/sda1: demiarch-exists", self.PLAN)
+
+    def test_shared_esp_hidden_directory(self):
+        mattrib = shutil.which("mattrib", path=self.system_path())
+        if not mattrib:
+            self.skipTest("mattrib is not installed")
+        self.make_image(extra="DemiArch/")
+        self.tool(mattrib, "-i", self.image, "+h", "::/EFI/DemiArch")
+        self.assert_refused("demiarch-exists")
+
+    def test_shared_esp_tool_failures_refuse(self):
+        cases = [
+            ("lsblk", "partition-type-check-failed"),
+            ("blkid", "filesystem-check-failed"),
+            ("root", "free-space-check-failed"),
+            ("malformed", "free-space-check-failed"),
+            ("efi", "efi-directory-check-failed"),
+        ]
+        for failure, reason in cases:
+            with self.subTest(failure=failure):
+                self.assert_refused(reason, fail=failure)
+                self.cfg["shared"]["fail"] = failure
+                self.invalid("cannot share /dev/sda1: " + reason, self.PLAN)
+                del self.cfg["shared"]["fail"]
+
+    def test_shared_esp_executor_refuses(self):
+        before = self.digest()
+        hook = {"DEMIARCH_ADVANCED_TEST": "demiarch-advanced-loop-or-mock-test",
+                "DEMIARCH_USER": "alex", "DEMIARCH_PASSWORD": "test-password",
+                "DEMIARCH_PROFILE": "minimal"}
+        plan = str(self.base / "plan with spaces")
+        self.invalid("installing to a shared ESP is not supported yet", self.PLAN,
+                     args=["--advanced", "--plan", plan], env_extra=hook)
+        self.assertEqual(self.digest(), before)
+        script = ('set -euo pipefail; declare -gA AD_REQ=() AD_PLAN=(); '
+                  'source "$1"; source "$2"; AD_PLAN["/boot.action"]=share; adv_execute "$3"')
+        result = subprocess.run(
+            ["bash", "-c", script, "bash", str(REPO / "core/lib/advanced-disks.sh"),
+             str(REPO / "core/lib/advanced-disks-exec.sh"), str(REPO)],
+            env=dict(os.environ, PATH=str(self.bin) + ":" + self.system_path(), ADV_TEST_DIR=str(self.base)),
+            text=True, capture_output=True, stdin=subprocess.DEVNULL)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("installing to a shared ESP is not supported yet", result.stderr)
+
+    def test_share_is_only_for_boot(self):
+        for mount in ("/", "/home", "swap"):
+            with self.subTest(mount=mount):
+                self.invalid("share is only available for /boot",
+                             mount + " /dev/sda1 share\n")
+        self.invalid("takes no additional options",
+                     "/ /dev/sda rest\n/boot /dev/sda1 share start=2048\n")
+        self.invalid("refusing to use /dev/sda1 (EFI system partition)",
+                     "/ /dev/sda rest\n/home /dev/sda1 keep\n")
+
+    def test_dedicated_esp_output_unchanged(self):
+        for index, plan in enumerate(("/ /dev/sda rest\n", "/ /dev/sda rest\n/boot /dev/sda 1GiB\n")):
+            with self.subTest(plan=plan):
+                out = self.valid(plan)
+                self.assertNotIn("shared ESP", out)
+                self.assertFalse(any(c[:3] == ["lsblk", "-no", "PARTTYPE"] for c in self.commands))
+                self.assertIn("mkfs.fat -F 32", out)
+                self.assertEqual(hashlib.sha256(out.encode()).hexdigest(), DEDICATED_ESP_SHA256[index], out)
 
 
 if __name__ == "__main__":

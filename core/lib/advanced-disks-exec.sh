@@ -1956,6 +1956,7 @@ ax_reload_targets() {
 # Entry after the plan is allocated and the review printed. Runs inside the planner subshell.
 adv_execute() {
   local repo=$1 m
+  adv_refuse_shared_exec
   AX_TMP=$(mktemp -d) || adv_die "cannot create a temporary directory"
   trap ax_cleanup EXIT
   trap 'exit 130' INT
