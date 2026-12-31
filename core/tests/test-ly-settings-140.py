@@ -476,6 +476,19 @@ class TestGui(Base):
                 return True
         return False
 
+    def open_prompt(self):
+        self.assertTrue(self.app.model.dirty)
+        self.app.apply_button.clicked()
+        self.assertTrue(self.wait_for(lambda: self.app.auth.get_visible()), "inline prompt not shown")
+
+    def submit(self, password="secret"):
+        self.app.auth_entry.set_text(password)
+        self.app.auth_confirm.clicked()
+
+    def apply_direct(self):
+        self.app.apply_button.clicked()
+        self.assertTrue(self.wait_for(lambda: not self.app.busy))
+
     def test_loads_and_saves_directly(self):
         self.assertEqual(self.app.animation.get_active_id(), "none")
         self.assertEqual(self.app.frame_delay.get_value_as_int(), 60)
@@ -484,10 +497,13 @@ class TestGui(Base):
         self.assertFalse(self.app.auth.get_visible())
         self.app.switches["hide_borders"].set_active(True)
         self.pump()
+        self.assertEqual(parse(self.config)["hide_borders"], "false")
+        self.apply_direct()
         self.assertEqual(parse(self.config)["hide_borders"], "true")
         self.assertTrue(self.app.switches["numlock"].get_active())
         self.app.switches["numlock"].set_active(False)
         self.pump()
+        self.apply_direct()
         self.assertEqual(parse(self.config)["numlock"], "false")
         self.assertFalse(self.app.switches["numlock"].get_active())
         self.app.preset_buttons["solid-purple"].clicked()
@@ -497,6 +513,9 @@ class TestGui(Base):
         self.assertEqual(parse(self.config)["numlock"], "false")
         self.app.on_reset()
         self.pump()
+        self.assertEqual(parse(self.config)["numlock"], "false")
+        self.assertTrue(self.app.model.dirty)
+        self.apply_direct()
         self.assertEqual(parse(self.config)["animation"], "none")
         self.assertEqual(self.app.frame_delay.get_value_as_int(), 60)
         self.assertEqual(parse(self.config)["numlock"], "true")
@@ -521,84 +540,78 @@ class TestGui(Base):
     def test_inline_auth_success(self):
         self.need_password()
         self.app.switches["hide_borders"].set_active(True)
-        self.assertTrue(self.wait_for(lambda: self.app.auth.get_visible()), "inline prompt not shown")
+        self.open_prompt()
         self.assertFalse(self.app.auth_entry.get_visibility())
-        self.assertEqual(self.app.auth_label.get_text(),
-                         "Enter your password to save the login screen settings:")
-        self.app.auth_entry.set_text("secret")
-        self.app.on_auth_submit()
+        self.assertIn("Enter your password", self.app.apply_status.get_text())
+        self.submit()
         self.assertEqual(self.app.auth_entry.get_text(), "")
         self.assertTrue(self.wait_for(lambda: not self.app.busy))
         self.assertEqual(parse(self.config)["hide_borders"], "true")
+        self.assertEqual(self.app.apply_status.get_text(), "Applied")
         self.assertFalse(self.app.auth.get_visible())
         self.assertIsNone(self.app.askpass_server)
         log = read(self.log)
-        self.assertIn("sudo -A", log)
-        self.assertNotIn(" -k ", log)
+        self.assertIn("sudo -k -A", log)
         self.assertNotIn("secret", log)
 
     def test_numlock_saves_through_inline_auth(self):
         self.need_password()
         self.app.switches["numlock"].set_active(False)
-        self.assertTrue(self.wait_for(lambda: self.app.auth.get_visible()), "inline prompt not shown")
-        self.app.auth_entry.set_text("secret")
-        self.app.on_auth_submit()
+        self.open_prompt()
+        self.submit()
         self.assertTrue(self.wait_for(lambda: not self.app.busy))
         self.assertEqual(parse(self.config)["numlock"], "false")
         self.assertEqual(parse(self.config + ".demiarch-overrides"), {"numlock": "false"})
-        self.assertIn("set numlock false", read(self.log))
+        self.assertIn("apply numlock=false", read(self.log))
 
     def test_inline_auth_cancel_never_runs_sudo(self):
         """Canceling the sudo prompt (even repeatedly) must never invoke sudo or trip faillock."""
         self.need_password()
         for _ in range(4):
             self.app.switches["hide_borders"].set_active(True)
-            self.assertTrue(self.wait_for(lambda: self.app.auth.get_visible()),
-                            "inline prompt not shown")
+            self.open_prompt()
             # Submitting an empty password must also never invoke sudo.
-            self.app.auth_entry.set_text("")
-            self.app.on_auth_submit()
+            self.submit("")
             self.assertTrue(self.app.auth.get_visible())
             self.app.on_auth_cancel()
             self.assertTrue(self.wait_for(lambda: not self.app.busy))
             self.assertFalse(self.app.auth.get_visible())
-            self.assertFalse(self.app.switches["hide_borders"].get_active())
+            self.assertTrue(self.app.switches["hide_borders"].get_active(), "cancel keeps pending changes")
         log = read(self.log) if os.path.exists(self.log) else ""
-        self.assertNotIn("sudo -A", log, f"sudo -A was invoked on Cancel: {log}")
+        self.assertEqual(log, "", f"sudo was invoked before confirming: {log}")
         self.assertIsNone(self.app.askpass_server)
         self.assertIsNone(self.app.askpass_wrapper)
 
-    def test_cached_sudo_skips_prompt(self):
-        """When sudo -n true succeeds, save with sudo -n and never show the password prompt."""
+    def test_cached_sudo_still_shows_inline_prompt(self):
+        """Apply is consistent even when sudo has a recent timestamp."""
         self.need_password()
         os.environ["STUB_SUDO_CACHED"] = "1"
         try:
             self.app.switches["hide_borders"].set_active(True)
+            self.open_prompt()
+            self.assertFalse(os.path.exists(self.log))
+            self.submit()
             self.assertTrue(self.wait_for(lambda: not self.app.busy))
             self.assertFalse(self.app.auth.get_visible())
             self.assertEqual(parse(self.config)["hide_borders"], "true")
-            log = read(self.log)
-            self.assertIn("sudo -n true", log)
-            self.assertIn("sudo -n ", log)
-            self.assertNotIn("sudo -A", log)
-            self.assertNotIn(" -k ", log)
         finally:
             os.environ.pop("STUB_SUDO_CACHED", None)
 
     def test_inline_auth_wrong_password_retries_then_cancel(self):
         self.need_password()
         self.app.switches["blank_box"].set_active(False)
-        self.assertTrue(self.wait_for(lambda: self.app.auth.get_visible()))
-        self.app.auth_entry.set_text("wrong")
-        self.app.on_auth_submit()
-        self.assertTrue(self.wait_for(lambda: self.app.auth.get_visible() and self.app.auth_attempts > 1))
-        self.assertIn("Incorrect password", self.app.auth_error.get_text())
+        self.open_prompt()
+        self.submit("wrong")
+        self.assertTrue(self.wait_for(lambda: self.app.auth.get_visible() and self.app.flow == "wrong_password"))
+        self.assertIn("Wrong password", self.app.apply_status.get_text())
         self.app.on_auth_cancel()
         self.assertEqual(self.app.auth_entry.get_text(), "")
         self.assertTrue(self.wait_for(lambda: not self.app.busy))
         self.assertFalse(self.app.auth.get_visible())
         self.assertEqual(parse(self.config)["blank_box"], "true")
-        self.assertTrue(self.app.switches["blank_box"].get_active(), "cancel restores the switch")
+        self.assertTrue(self.app.model.dirty)
+        self.app.discard_button.clicked()
+        self.assertTrue(self.app.switches["blank_box"].get_active(), "discard restores the switch")
         self.assertIsNone(self.app.askpass_wrapper)
 
     def find_scroll(self):
@@ -629,7 +642,7 @@ class TestGui(Base):
         self.assertGreater(before, 100)
         self.assertFalse(self.app.auth.is_ancestor(scroll))
         self.app.switches["hide_borders"].set_active(True)
-        self.assertTrue(self.wait_for(lambda: self.app.auth.get_visible()), "inline prompt not shown")
+        self.open_prompt()
         self.pump(0.4)
         self.assertTrue(self.app.auth.get_mapped())
         self.assertTrue(self.app.auth_entry.has_focus() or self.app.win.get_focus() is self.app.auth_entry)

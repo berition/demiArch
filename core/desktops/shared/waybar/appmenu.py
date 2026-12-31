@@ -1229,13 +1229,17 @@ def _show_popup(slot_index, items, meta, bus):
     from gi.repository import Gdk, Gtk, GtkLayerShell
 
     palette = read_waybar_colors()
+    _hypr = os.path.normpath(
+        os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "hypr")
+    )
+    if _hypr not in sys.path:
+        sys.path.insert(0, _hypr)
+    import demiarch_gtk as _dg
     css = f"""
     window {{ background: transparent; }}
     menu {{
       background-color: {palette["surface"]};
       color: {palette["text"]};
-      border: 2px solid {palette["primary"]};
-      border-radius: 10px;
       padding: 6px 4px;
       font-family: "Maple Mono NF", "Noto Sans", sans-serif;
       font-style: italic;
@@ -1258,7 +1262,11 @@ def _show_popup(slot_index, items, meta, bus):
       min-height: 1px;
       margin: 4px 8px;
     }}
-    """.encode("utf-8")
+    """.encode("utf-8") + _dg.popup_border_css(
+        settings=_dg.tooltip_border_settings(),
+        primary=palette["primary"],
+        selectors=("menu",),
+    ).encode("utf-8")
     provider = Gtk.CssProvider()
     provider.load_from_data(css)
     Gtk.StyleContext.add_provider_for_screen(

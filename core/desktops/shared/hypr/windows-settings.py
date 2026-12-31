@@ -338,7 +338,9 @@ class WindowsSettings:
         Gtk, dg = self.Gtk, self.dg
         ui = _common_ui()
 
-        card = self.card(parent)
+        card = self.dg.SettingsCard(spacing=8)
+        dg.style(card, "demiarch-card")
+        parent.pack_start(card, False, False, 0)
         head = Gtk.Box(spacing=8)
         title = Gtk.Label(label="Borders and spacing", xalign=0)
         dg.style(title, "name")

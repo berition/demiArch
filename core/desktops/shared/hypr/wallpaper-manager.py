@@ -17,7 +17,7 @@ button) moves it there, together with the rest of the selection when it is selec
 The library actions go through wallpaper-manager.sh (list, toggle, apply, next, thumb), so the
 command line and the window behave the same.
 
-#574: a Color Scheme dropdown picks the matugen color scheme (Fruit Salad by default). Choosing
+#574: a Color Scheme dropdown picks the matugen color scheme (Expressive by default). Choosing
 one runs wallpaper.sh scheme NAME, which saves it and re-themes the active wallpaper.
 
   wallpaper-manager.py [DIR]          the gallery window
@@ -46,7 +46,7 @@ COLOR_SCHEMES = (
     ("scheme-neutral", "Neutral"),
     ("scheme-monochrome", "Monochrome"),
 )
-DEFAULT_COLOR_SCHEME = "scheme-fruit-salad"
+DEFAULT_COLOR_SCHEME = "scheme-expressive"
 IMAGE_EXT = (".png", ".jpg", ".jpeg", ".webp")
 VIDEO_EXT = (".mp4", ".mov", ".webm", ".mkv")
 CARD_W, CARD_H = 300, 170
@@ -334,19 +334,24 @@ class Gallery:
         self.win.content.pack_start(self.folder_bar, False, False, 0)
         # Color scheme (#574): a dropdown in its own row under the folder bar. It is not a
         # switch, so it never sits next to the In Rotation switches on the cards below.
-        scheme_bar = Gtk.Box(spacing=8)
-        scheme_label = Gtk.Label(label="Color Scheme", xalign=0)
-        scheme_bar.pack_start(scheme_label, False, False, 0)
         self.scheme_combo = Gtk.ComboBoxText()
         for key, label in COLOR_SCHEMES:
             self.scheme_combo.append(key, label)
         self.scheme_combo.set_tooltip_text(
             "How matugen builds the desktop colors from the wallpaper")
-        scheme_label.set_mnemonic_widget(self.scheme_combo)
         self.scheme_combo.connect("changed", self.on_color_scheme)
-        scheme_bar.pack_start(self.scheme_combo, False, False, 0)
-        self.win.content.pack_start(scheme_bar, False, False, 0)
+        self.scheme_reset = Gtk.Button(label="Reset")
+        self.scheme_reset.set_tooltip_text("Reset Color Scheme to default (Expressive)")
+        self.scheme_reset.connect("clicked", self.on_reset_color_scheme)
+        scheme_bar = self.dg.build_panel_setting_row(
+            "Color Scheme", self.scheme_combo, self.scheme_reset)
+        scheme_bar.setting_title.set_mnemonic_widget(self.scheme_combo)
+        self.scheme_modified = scheme_bar.modified_indicator
+        scheme_card = self.dg.SettingsCard(spacing=0)
+        scheme_card.pack_start(scheme_bar, False, False, 0)
+        self.win.content.pack_start(scheme_card, False, False, 0)
         self.scheme_bar = scheme_bar
+        self.dg.set_setting_row_modified(scheme_bar, self.scheme_modified, self.scheme_reset, False)
         # Search (#458): filters the cards in the current folder by name.
         self.search = Gtk.SearchEntry()
         self.search.set_placeholder_text("Search wallpapers")
@@ -409,6 +414,12 @@ class Gallery:
         self._scheme_sync = True
         self.scheme_combo.set_active_id(self.color_scheme)
         self._scheme_sync = False
+        store = self.dg.panel_settings_store()
+        modified = store.setting_is_modified(
+            "color_scheme", {"color_scheme": self.color_scheme},
+            option={"type": "enum", "default": DEFAULT_COLOR_SCHEME})
+        self.dg.set_setting_row_modified(
+            self.scheme_bar, self.scheme_modified, self.scheme_reset, modified)
 
     def sync_mode_buttons(self):
         self._mode_sync = True
@@ -1251,6 +1262,15 @@ class Gallery:
             self._scheme_pending = name
             return
         self.apply_color_scheme(name)
+
+    def on_reset_color_scheme(self, _button=None):
+        if self._destroyed:
+            return
+        if self.busy:
+            self._scheme_pending = DEFAULT_COLOR_SCHEME
+            return
+        if self.color_scheme != DEFAULT_COLOR_SCHEME:
+            self.apply_color_scheme(DEFAULT_COLOR_SCHEME)
 
     def apply_color_scheme(self, name):
         label = dict(COLOR_SCHEMES).get(name, name)

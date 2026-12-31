@@ -397,8 +397,18 @@ def build_dualboot_shared(work, nvme=False, format_root=False):
     return build_dualboot(work, nvme=nvme, format_root=format_root, shared=True)
 
 
+def build_blank(work, nvme=False, format_root=False):
+    desc = build_multi(work, nvme=nvme, format_root=format_root)
+    path = check_image_path(os.path.join(work, "disk1.img"))
+    with open(path, "wb") as f:
+        f.truncate(30 * GiB)
+    desc["scenario"] = "blank"
+    desc["disks"][0]["initially_blank"] = True
+    return desc
+
+
 BUILDERS = {"multi": build_multi, "dualboot": build_dualboot,
-            "dualboot-shared": build_dualboot_shared}
+            "dualboot-shared": build_dualboot_shared, "blank": build_blank}
 
 
 # NVRAM -----------------------------------------------------------------------
@@ -533,11 +543,28 @@ def ext4_files(disk, part, paths):
     return out
 
 
-def snapshot(work, desc):
+def is_zero_disk(path):
+    check_image_path(path)
+    size = os.path.getsize(path)
+    with open(path, "rb") as f:
+        first = f.read(MiB)
+        f.seek(max(0, size - MiB))
+        last = f.read(MiB)
+    return not any(first) and not any(last)
+
+
+def snapshot(work, desc, initial=False):
     snap = {"disks": {}, "parts": {}, "files": {}, "esp": None, "nvram": None}
     for d in desc["disks"]:
         path = disk_path(work, desc, d["id"])
-        entries = partitions(path)
+        blank = bool(d.get("initially_blank")) and initial or (
+            bool(d.get("initially_blank")) and is_zero_disk(path))
+        if blank:
+            if not is_zero_disk(path):
+                die(f"{d['id']} was expected to be completely blank")
+            entries = []
+        else:
+            entries = partitions(path)
         snap["disks"][d["id"]] = {
             "sha256": sha_file(path) if d["whole_untouched"] else None,
             "entries": {str(p["number"]): p for p in entries},
@@ -576,7 +603,7 @@ def snapshot(work, desc):
 
 def cmd_baseline(work):
     desc = load_desc(work)
-    snap = snapshot(work, desc)
+    snap = snapshot(work, desc, initial=True)
     with open(os.path.join(work, "baseline.json"), "w") as f:
         json.dump(snap, f, indent=2)
     for disk_id, info in snap["disks"].items():
@@ -616,6 +643,10 @@ def cmd_check(work, second_boot=False):
         for num, entry in b["entries"].items():
             same = a["entries"].get(num) == entry and a["sgdisk"].get(num) == b["sgdisk"].get(num)
             report(same, f"{disk_id} existing partition {num} table entry unchanged")
+        if d.get("initially_blank"):
+            path = disk_path(work, desc, disk_id)
+            table = json.loads(run([tool("sfdisk"), "--json", path]))["partitiontable"]
+            report(table.get("label") == "gpt", f"{disk_id} previously blank disk now has a GPT")
         added = sorted(set(a["entries"]) - set(b["entries"]), key=int)
         for num in added:
             e = a["entries"][num]

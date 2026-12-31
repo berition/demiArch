@@ -125,6 +125,8 @@ the stick.
 The desktop choices are described in the
 [README](../README.md#desktop-choices).
 
+To keep your existing partitions and install demiArch next to another system (dual boot), select **Advanced (manual partitions, dual boot)** on the USB stick's welcome page instead of **Install demiArch**, which remains the default guided install.
+
 To install staging or an older release instead of the latest stable
 release, pick **Advanced: choose a version** on the welcome page. It offers
 **Stable (main)**, **Staging**, recent release tags, and a typed tag. From a
@@ -200,13 +202,46 @@ If other systems are found, it also asks you to type `understood`. It refuses
 `--yes` and other attempts to skip confirmation. Right before writing, it reads
 the disks again and stops if anything changed since the review.
 
-Advanced mode still refuses to install onto **blank disks**. It needs an
-existing GPT partition table. A dry run can preview a blank disk and explains
-why it cannot be installed there.
+### Install onto a blank disk
+
+A **blank disk** is a completely empty disk, such as a new drive. Advanced mode
+creates a new GPT partition table on it, then creates and formats the partitions
+in your plan. For example, put `/ /dev/sda rest` in `disk.plan` to install onto
+an empty `/dev/sda`.
+
+The installer treats a disk as blank only if it finds no partitions, no
+filesystems and no remaining partition-table data, including a backup copy at the
+end of the disk. It checks this again immediately before creating the partition
+table. If the disk has any other contents and no readable GPT, the installer
+stops without writing a new partition table.
 
 ### Use existing partitions
 
-To use a partition that already exists, add a line to `disk.plan` naming the
+You can reuse a partition without writing a plan file:
+
+1. Start the interactive preview with `sudo bash core/install.sh --advanced --dry-run`.
+2. Choose **Choose partitions manually**.
+3. For root (`/`), choose **Use an existing partition**. If more than one disk
+   has available partitions, choose a disk first.
+4. For a separate `/home` or swap, enter `existing` when asked for its size,
+   then choose **Use an existing partition**.
+5. Pick a partition from the list, which shows each partition's size,
+   filesystem and label.
+
+Choose **Format** to erase the partition and start fresh. Root (`/`) must be
+formatted. For `/home` and swap, **Keep** preserves the existing contents when
+the partition has a supported filesystem. Before adding a formatting choice to
+the plan, the installer asks you to confirm that the named partition will be
+erased. Nothing is written until you review the whole plan and complete the
+final installation confirmation.
+
+The list does not offer EFI system partitions, mounted or otherwise active
+partitions, or partitions already selected for another mount point. Windows,
+NTFS and BitLocker partitions are left untouched and are not offered. The
+installer still creates a new 1 GiB EFI system partition, so the disk containing
+root needs 1 GiB of unallocated space for it.
+
+To write the layout yourself instead, add a line to `disk.plan` naming the
 partition itself, followed by `format` or `keep`:
 
 ```text
@@ -252,6 +287,9 @@ swap  /dev/sda4  keep
 
 To create a new swap partition in free space, use `swap /dev/sda 4GiB`.
 To erase and recreate swap on `/dev/sda4`, use `swap /dev/sda4 format`.
+
+Both the interactive installer and saved plan files refuse to format or keep
+NTFS and BitLocker partitions.
 
 The preview shows every existing partition with its device, size, filesystem
 and label, and marks it **format (erases)**, **keep (not formatted)** or
@@ -335,10 +373,11 @@ sudo bash core/install.sh --advanced --dry-run
 The preview lists your disks, partitions, and warnings about other operating
 systems. Choose **Install alongside using free space**, which suggests the
 largest suitable free region, or **Choose partitions manually** to pick free
-regions yourself. Then choose the root size and, if you want, a separate
+regions or existing partitions yourself. Then choose the size if you are
+creating a new root partition and, if you want, add a separate
 `/home` and swap partition. Review every change before exiting. **Back to
-editing** lets you change your choices. To use existing partitions, write a plan file and
-pass it with `--plan`. Add `--plain` to answer one question at a time without the
+editing** lets you change your choices. See
+[Use existing partitions](#use-existing-partitions) to reuse a partition. Add `--plain` to answer one question at a time without the
 full-screen pages; this is also the fallback when those pages are unavailable.
 
 To describe the layout yourself, you can instead create a file named `disk.plan`:

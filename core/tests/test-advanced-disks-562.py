@@ -217,6 +217,10 @@ class AdvancedDiskTests(unittest.TestCase):
                 elif change == "data":
                     f.seek(0)
                     f.write(b"old data")
+                if path in self.cfg.get("backup_tests", {}):
+                    self.write_gpt(f, disk, self.cfg["backup_tests"][path])
+                    f.seek(0)
+                    f.write(bytes(MIB))
         mounts = ["20 1 0:1 / / rw - overlay overlay rw"] + self.cfg.get("mounts", [])
         self.put("proc/self/mountinfo", "\n".join(mounts) + "\n")
         self.put("proc/swaps", "Filename\tType\tSize\tUsed\tPriority\n" +
@@ -428,6 +432,40 @@ class AdvancedDiskTests(unittest.TestCase):
         self.load("bitlocker")
         self.invalid("refusing to format /dev/sda3", "/ /dev/sda rest\n/home /dev/sda3 2GiB\n")
 
+    def test_plan_refuses_ntfs_and_bitlocker_targets(self):
+        for fs in ("ntfs", "ntfs3", "BitLocker"):
+            # Cover filesystems reported by both tools and those found only by blkid.
+            for cached in (True, False):
+                for action in ("/ /dev/sda1 format", "/home /dev/sda1 keep"):
+                    with self.subTest(fs=fs, cached=cached, action=action):
+                        self.load("single")
+                        existing_layout(self.cfg)
+                        self.dev("/dev/sda1")["fstype"] = fs if cached else None
+                        self.cfg["blkid"]["/dev/sda1"]["TYPE"] = fs
+                        plan = action + "\n"
+                        if not action.startswith("/ "):
+                            plan = "/ /dev/sda 25GiB\n" + plan
+                        modes = [{}]
+                        if action == "/ /dev/sda1 format":
+                            modes.append({
+                                "args": ["--advanced", "--no-tui", "--plan",
+                                         str(self.base / "plan with spaces")],
+                                "env_extra": {
+                                    "DEMIARCH_ADVANCED_TEST": "demiarch-advanced-loop-or-mock-test",
+                                    "DEMIARCH_USER": "alex",
+                                    "DEMIARCH_PASSWORD": "test-password",
+                                    "DEMIARCH_PROFILE": "minimal"},
+                            })
+                        for kwargs in modes:
+                            result = self.invalid("/dev/sda1", plan, **kwargs)
+                            self.assertIn(fs, result.stderr)
+                            self.assertIn("contains " + fs, result.stderr)
+                            self.assertIn("Nothing on your drives was changed.", result.stderr)
+                            for command in self.commands:
+                                self.assertNotIn(command[0], WRITERS, command)
+                            self.assertTrue(any(c[0] == "blkid" and c[-1] == "/dev/sda1"
+                                                for c in self.commands))
+
     def test_existing_partition_parser_refusals(self):
         self.load("multi")
         existing_layout(self.cfg)
@@ -500,6 +538,24 @@ class AdvancedDiskTests(unittest.TestCase):
         self.load("blank")
         self.cfg["corrupt"] = {"/dev/sda": "data"}
         self.invalid("is not completely empty")
+
+    def test_unrecognized_disk_with_backup_gpt_signature_or_child(self):
+        for change in ("backup", "signature", "child"):
+            with self.subTest(change=change):
+                self.load("blank")
+                if change == "backup":
+                    table = copy.deepcopy(FIXTURES["single"]["sfdisk"]["/dev/sda"]["partitiontable"])
+                    table["partitions"] = []
+                    self.cfg["backup_tests"] = {"/dev/sda": table}
+                    message = "is not completely empty and has no valid GPT partition table"
+                elif change == "signature":
+                    self.cfg["blkid"]["/dev/sda"] = {"PTTYPE": "gpt", "PTUUID": str(uuid.UUID(int=55))}
+                    message = "has existing contents but no readable GPT partition table"
+                else:
+                    child = copy.deepcopy(FIXTURES["single"]["lsblk"]["blockdevices"][0]["children"][0])
+                    self.dev("/dev/sda")["children"] = [child]
+                    message = "has existing devices but no readable GPT partition table"
+                self.invalid(message)
 
     def test_probe_errors_fail_closed(self):
         self.cfg["blkid_errors"] = {"/dev/sda": "blkid: error: /dev/sda: Permission denied"}
@@ -802,6 +858,31 @@ class SharedEspTests(unittest.TestCase):
             text=True, capture_output=True, stdin=subprocess.DEVNULL)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("cannot share /dev/sda1: demiarch-exists", result.stderr)
+
+    def test_shared_esp_with_blank_disk_is_accepted(self):
+        blank = copy.deepcopy(FIXTURES["blank"]["lsblk"]["blockdevices"][0])
+        existing = [d["path"] for d in self.cfg["lsblk"]["blockdevices"]]
+        name = next(n for n in ("sdc", "sdd", "sde") if "/dev/" + n not in existing)
+        dev = "/dev/" + name
+        blank.update(name=name, path=dev, kname=name, serial="blank-disk")
+        blank["maj:min"] = "8:240"
+        self.cfg["lsblk"]["blockdevices"].append(blank)
+        plan = f"/ /dev/sda rest\n/boot /dev/sda1 share\n/home {dev} rest\n"
+        out = self.valid(plan)
+        self.assertIn(f"new GPT partition table on {dev}", out)
+        self.assertIn("/dev/sda1: shared ESP (not formatted) -> /boot", out)
+        self.assertNotIn("not supported yet", out)
+        before = self.digest()
+        hook = {"DEMIARCH_ADVANCED_TEST": "demiarch-advanced-loop-or-mock-test",
+                "DEMIARCH_USER": "alex", "DEMIARCH_PASSWORD": "test-password",
+                "DEMIARCH_PROFILE": "minimal"}
+        # The saved plan is accepted too; it stops only at the typed confirmation.
+        result = self.run_plan(plan, args=["--advanced", "--plan", str(self.base / "plan with spaces")],
+                               env_extra=hook)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("the warnings were not acknowledged", result.stderr)
+        self.assertNotIn("not supported yet", result.stderr)
+        self.assertEqual(self.digest(), before)
 
     def test_share_is_only_for_boot(self):
         for mount in ("/", "/home", "swap"):

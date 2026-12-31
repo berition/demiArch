@@ -1,8 +1,9 @@
 # shellcheck shell=bash
 # Advanced disk executor (#562, part 3): install alongside another system into free space,
 # with a new dedicated EFI system partition. It only appends the planned partitions to an
-# existing GPT and formats only those new partitions and existing partitions whose erasure
-# was individually confirmed. Kept partitions are never formatted. It never writes a new GPT, deletes or
+# existing GPT, or creates a GPT on a completely blank disk first, and formats only those new
+# partitions and existing partitions whose erasure was individually confirmed. Kept partitions
+# are never formatted. It never replaces a partition table, deletes or
 # moves partitions, wipes a whole disk, or runs global swapoff, vgchange or mdadm.
 #
 # Nothing is written before the review, an acknowledgement of other-system warnings, and a
@@ -17,6 +18,8 @@ AX_SNAPSHOT=''
 AX_TMP=''
 AX_WROTE=0
 declare -A AX_SELECTED=() AX_CONFIRMED=()
+# Blank target disks this run has not started writing. Cleanup must never claim their partitions.
+declare -A AX_BLANK_PENDING=()
 AX_CLEANED=0
 AX_SKIP_CLEANUP=0
 AX_REUSE=0
@@ -332,6 +335,9 @@ ax_confirm() {
     [[ $AX_ANSWER == understood ]] || adv_die "the warnings were not acknowledged, so nothing was done"
   fi
   for disk in "${AD_TARGETS[@]}"; do
+    if [[ ${AD_DISK["$disk.blank"]:-0} == 1 ]]; then
+      printf 'A new GPT partition table will be created on %s.\n' "$disk"
+    fi
     ax_read_line "Type  $disk  to add demiArch to this disk: "
     [[ $AX_ANSWER == "$disk" ]] || adv_die "you typed '$AX_ANSWER', not $disk, so nothing was done"
   done
@@ -375,11 +381,48 @@ ax_planned() {
   done
 }
 
+# Create a GPT only on a disk that is still completely blank right before writing.
+ax_init_blank() {
+  local disk=$1 size ss serial
+  size=${AD_DEV["$disk.size"]} ss=${AD_DEV["$disk.log-sec"]} serial=${AD_DEV["$disk.serial"]:-}
+  ax_probe_partitions_quiet || ax_fail "cannot list block devices"
+  adv_scan_signatures
+  adv_scan_usage
+  [[ " ${AD_DISKS[*]} " == *" $disk "* ]] || ax_fail "$disk is no longer available"
+  [[ ${AD_DEV["$disk.size"]} == "$size" && ${AD_DEV["$disk.log-sec"]} == "$ss" \
+     && ${AD_DEV["$disk.serial"]:-} == "$serial" ]] \
+    || ax_fail "$disk changed since the review; review the disks again before installing"
+  ax_check_target_exec "$disk"
+  [[ -z $AD_MNT_BUSY ]] || ax_fail "$AD_MNT_BUSY is already mounted; unmount it before installing"
+  adv_run sfdisk --json "$disk"
+  if (( AD_RC != 1 )) || [[ $AD_OUT != "sfdisk: $disk: does not contain a recognized partition table" ]]; then
+    ax_fail "$disk is no longer a blank disk; review the disks again before installing"
+  fi
+  adv_check_blank "$disk"
+
+  AX_WROTE=1
+  unset "AX_BLANK_PENDING[$disk]"
+  printf 'label: gpt\n' | sfdisk --wipe never --wipe-partitions never "$disk" >> "$AX_LOG" 2>&1 \
+    || ax_fail "could not create a GPT partition table on $disk"
+  ax_done "created a new GPT partition table on $disk"
+  udevadm settle >> "$AX_LOG" 2>&1 || true
+
+  ax_table_entries "$disk" || ax_fail "cannot read the new GPT partition table on $disk"
+  [[ ${AD_J[.partitiontable.label]:-} == gpt && ${AD_J[.partitiontable.device]:-} == "$disk" \
+     && -n ${AD_J[.partitiontable.id]:-} && -z $AX_ENTRIES ]] \
+    || ax_fail "$disk does not have the expected new empty GPT partition table"
+  # Recovery records identify the disk by the GPT identifier that was just created.
+  AD_DISK["$disk.gpt"]=${AD_J[.partitiontable.id]^^}
+  AD_DEV["$disk.ptuuid"]=${AD_J[.partitiontable.id]}
+}
+
 ax_append_partitions() {
   local disk m script size
   ax_new_run_id
   for disk in "${AD_TARGETS[@]}"; do
-    [[ ${AD_DISK["$disk.blank"]:-0} != 1 ]] || ax_fail "$disk has no partition table; Advanced mode does not write a new GPT"
+    [[ ${AD_DISK["$disk.blank"]:-0} != 1 ]] || AX_BLANK_PENDING["$disk"]=1
+  done
+  for disk in "${AD_TARGETS[@]}"; do
     script=''
     for m in "${AD_MOUNTS[@]}"; do
       [[ ${AD_PLAN["$m.disk"]:-} == "$disk" ]] || continue
@@ -388,6 +431,9 @@ ax_append_partitions() {
       script+="${AD_PLAN["$m.number"]} : start=${AD_PLAN["$m.start"]}, size=$size, type=${AD_PLAN["$m.type"]}, name=\"$(ax_tag_name "$m")\""$'\n'
     done
     [[ -n $script ]] || continue
+    if [[ ${AD_DISK["$disk.blank"]:-0} == 1 ]]; then
+      ax_init_blank "$disk"
+    fi
     AX_WROTE=1
     printf '%s' "$script" | sfdisk --append --wipe never --wipe-partitions never "$disk" >> "$AX_LOG" 2>&1 \
       || { ax_record_created; ax_fail "could not add the planned partitions to $disk"; }
@@ -1028,6 +1074,7 @@ ax_record_created() {
   local disk num start size type uuid role m
   AX_CREATED=()
   for disk in "${AD_TARGETS[@]}"; do
+    [[ -z ${AX_BLANK_PENDING[$disk]:-} ]] || continue
     ax_table_entries "$disk" || continue
     while read -r num start size type uuid; do
       [[ -n $uuid ]] || continue
@@ -1977,10 +2024,6 @@ adv_execute() {
   trap 'exit 143' TERM
   trap 'exit 129' HUP
 
-  for m in "${AD_TARGETS[@]}"; do
-    [[ ${AD_DISK["$m.blank"]:-0} != 1 ]] \
-      || adv_die "$m has no partition table; Advanced mode only adds partitions to an existing GPT"
-  done
   ax_refuse_bypass
   [[ -z $AD_MNT_BUSY ]] || adv_die "$AD_MNT_BUSY is already mounted; unmount it before installing"
   if ! ax_test_hook; then

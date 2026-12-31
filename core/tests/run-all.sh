@@ -62,6 +62,7 @@ standalone=(
   test-popup-open-animation
   test-popup-backdrop-dim
   test-unified-panels
+  test-popup-borders-unified
   test-close-issues-on-staging
   test-auto-hdr-602
   test-demiarch-bar-startup
@@ -88,6 +89,7 @@ standalone=(
   test-ly-sessions-236
   test-ly-settings-140
   test-ly-preview-688
+  test-ly-apply-749
   test-magic-lamp-279
   test-magic-lamp-514
   test-magic-lamp-558
@@ -161,6 +163,7 @@ standalone=(
   test-reduced-effects-vaapi-531
   test-settings-windows-326
   test-settings-window-661
+  test-settings-rows-743
   test-settings-mcp-700
   test-settings-mcp-write-700
   test-settings-mcp-system-700

@@ -388,8 +388,8 @@ list_versions_prints_release_tags_only() {
 }
 advanced_page_lists_recent_releases() {
   reset_site
-  # Welcome: 2 = Advanced. Version page: 1 Stable, 2 Staging, 3 v0.1.4, 4 v0.1.3.
-  flow '2\n4\n2\n'
+  # Welcome: 3 = Advanced: choose a version. Version page: 1 Stable, 2 Staging, 3 v0.1.4, 4 v0.1.3.
+  flow '3\n4\n2\n'
   (( status == 0 )) && out_has 'Which version?' && out_has 'Stable (main)' && out_has 'Staging' \
     && out_has 'v0.1.4' && out_has 'v0.1.3' \
     && ! out_has 'iso-latest' && grep -q 'bundled/install.sh:' "$work/installer.ran"
@@ -410,7 +410,7 @@ newest_run_shows_no_release_notice() {
 advanced_can_type_a_version() {
   reset_site
   # Advanced, "Type a version" is item 5 (Stable, Staging, v0.1.4, v0.1.3, type).
-  flow '2\n5\nv0.1.5\n2\n'
+  flow '3\n5\nv0.1.5\n2\n'
   grep -q 'bundled/install.sh:' "$work/installer.ran"
 }
 download_failure_asks_and_retries() {
@@ -442,8 +442,8 @@ channel_aware() {
 advanced_can_pick_staging() {
   reset_site
   channel_aware "$work/site/staging/install.sh"
-  # Welcome 2 = Advanced, version page 2 = Staging, then Power off (2).
-  flow '2\n2\n2\n' --allow-unverified
+  # Welcome 3 = Advanced: choose a version, version page 2 = Staging, then Power off (2).
+  flow '3\n2\n2\n' --allow-unverified
   (( status == 0 )) && out_has 'Staging' \
     && grep -q 'site/staging/install.sh:' "$work/installer.ran" \
     && log_has "fetching file://$work/site/staging/install.sh" \
@@ -453,8 +453,8 @@ advanced_can_pick_staging() {
 
 advanced_stable_is_main() {
   reset_site
-  # Welcome 2 = Advanced, version page 1 = Stable (main), then Power off.
-  flow '2\n1\n2\n'
+  # Welcome 3 = Advanced: choose a version, version page 1 = Stable (main), then Power off.
+  flow '3\n1\n2\n'
   (( status == 0 )) && grep -q 'bundled/install.sh:' "$work/installer.ran" \
     && log_has "using the bundled installer $work/bundled/install.sh" \
     && ! grep -qF -- '--channel' "$work/installer.ran"
@@ -463,7 +463,7 @@ advanced_stable_is_main() {
 advanced_stable_forwards_channel_when_supported() {
   reset_site
   channel_aware "$work/bundled/install.sh"
-  flow '2\n1\n2\n'
+  flow '3\n1\n2\n'
   grep -q 'bundled/install.sh:' "$work/installer.ran" \
     && grep -qF ': --channel main' "$work/installer.ran"
 }
@@ -660,6 +660,65 @@ SCRIPT
 # handoff_screen FILE: the drawn pages of a captured TUI output, escape codes removed.
 handoff_screen() {
   sed -E 's/\x1b\[H/\n=====PAGE=====\n/g; s/\x1b\[[0-9;?]*[A-Za-z]//g' "$1"
+}
+
+welcome_offers_advanced_disks_and_defaults_to_guided() {
+  reset_site
+  # Enter on the welcome page takes the default, then Power off.
+  flow '\n2\n'
+  (( status == 0 )) && out_has 'Choose 1-4, or q to go back [1]:' \
+    && out_has '  1) Install demiArch' \
+    && out_has '  2) Advanced (manual partitions, dual boot)' \
+    && out_has 'Keeps your existing partitions.' && out_has '(dual boot).' \
+    && [[ $(cat "$work/installer.ran") == *"/bundled/install.sh: " ]] || return 1
+  flow '1\n2\n'
+  (( status == 0 )) && [[ $(cat "$work/installer.ran") == *"/bundled/install.sh: " ]]
+}
+welcome_advanced_disks_starts_advanced_mode() {
+  reset_site
+  flow '2\n2\n'
+  (( status == 0 )) && grep -qE '/bundled/install.sh: --advanced$' "$work/installer.ran" || return 1
+  flow '2\n2\n' -- --dry-run --plain
+  (( status == 0 )) && grep -qF 'bundled/install.sh: --advanced --dry-run --plain' "$work/installer.ran"
+}
+welcome_advanced_disks_failure_does_not_start_guided() {
+  reset_site
+  fake_installer "$work/bundled/install.sh" 1 v0.1.4 no
+  flow '2\n4\n'
+  (( status == 0 )) && out_has 'The installer closed' && called 'systemctl poweroff' \
+    && grep -qF 'bundled/install.sh: --advanced' "$work/installer.ran" \
+    && [[ $(grep -c 'starting the installer' "$work/live.log") == 1 ]]
+}
+welcome_advanced_disks_restarts_on_the_default() {
+  reset_site
+  fake_installer "$work/bundled/install.sh" 1 v0.1.4 no
+  # Advanced fails, start again, Enter takes the guided default, then Power off.
+  flow '2\n1\n\n4\n'
+  (( status == 0 )) && [[ $(cat "$work/installer.ran") == *"/bundled/install.sh: " ]] \
+    && grep -q 'starting the installer --advanced$' "$work/live.log"
+}
+full_screen_welcome_selects_advanced_disks() {
+  reset_site
+  local keys rc
+  for keys in "$ENTER" "j$ENTER"; do
+    printf '%s' "$keys" > "$work/keys"; : > "$work/raw"
+    rc=0
+    ( source "$live"; prepare; LIVE_PLAIN=0
+      DEMIARCH_TUI_IN=$work/keys DEMIARCH_TUI_OUT=$work/raw
+      live_ui_init; live_welcome || exit 1; live_ui_leave
+      printf 'advanced=%s\n' "$LIVE_ADVANCED" ) > "$work/out.txt" 2>&1 || rc=$?
+    (( rc == 0 )) || return 1
+    handoff_screen "$work/raw" > "$work/screens.txt"
+    if [[ $keys == "$ENTER" ]]; then
+      out_has 'advanced=0' \
+        && grep -qF '❯ Install demiArch' "$work/screens.txt" \
+        && grep -qF 'Advanced (manual partitions, dual boot)' "$work/screens.txt" || return 1
+    else
+      out_has 'advanced=1' \
+        && grep -qF '❯ Advanced (manual partitions, dual boot)' "$work/screens.txt" \
+        && grep -qF 'Keeps your existing partitions.' "$work/screens.txt" || return 1
+    fi
+  done
 }
 
 full_screen_keeps_the_tui_during_the_tarball_download() {
@@ -916,6 +975,11 @@ check "exit: after an install, Reboot comes first" exit_menu_after_success_puts_
 check "exit: all four ways out are offered" exit_menu_in_the_closed_list_names_all_four_ways_out
 check "exit: Esc never traps the menu" esc_does_not_trap_the_exit_menu
 check "full screen: the welcome page" full_screen_welcome_page
+check "welcome: Advanced disks entry, guided install remains the default" welcome_offers_advanced_disks_and_defaults_to_guided
+check "welcome: Advanced disks starts Advanced mode" welcome_advanced_disks_starts_advanced_mode
+check "welcome: failed Advanced install does not start the guided install" welcome_advanced_disks_failure_does_not_start_guided
+check "welcome: starting again after Advanced offers the guided default" welcome_advanced_disks_restarts_on_the_default
+check "full screen: the welcome page selects Advanced disks" full_screen_welcome_selects_advanced_disks
 check "full screen: a finished install ends on the done page" full_screen_run_ends_on_the_done_page
 check "handoff: full screen stays up while install.sh downloads the tarball" full_screen_keeps_the_tui_during_the_tarball_download
 check "handoff: a failing installer gives the terminal back before the exit menu" full_screen_restores_the_terminal_when_the_installer_fails

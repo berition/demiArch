@@ -198,6 +198,13 @@ Press `Super+Alt+B` for the next wallpaper in `~/Pictures/Wallpapers`, or
 of your own, the default `dA` wallpaper is shown and the colors come from
 it.
 
+The **Color Scheme** dropdown in Wallpaper Manager chooses how matugen builds
+these colors. **Expressive** is the default, including on a fresh install.
+The first update with this change switches an existing install to Expressive
+once. If you choose another scheme afterwards, that choice stays, and
+**Modified** appears next to the dropdown; press **Reset** to go back to
+Expressive.
+
 The **Wallpaper Manager** is a thumbnail gallery for pictures and videos (`mpvpaper`
 plays videos): preview or set any wallpaper, choose which ones rotate, and import new
 ones by dropping them onto the window; **Add Wallpaper** opens the library in Files so

@@ -101,6 +101,19 @@ if "render:cm_sdr_eotf" in BY_KEY:
 if "input:numlock_by_default" in BY_KEY:
     BY_KEY["input:numlock_by_default"]["default"] = True
 
+# visuals.lua ships these wobble values (#748). The schema catalog still lists Hyprland's own.
+SHIPPED_WOBBLE_DEFAULTS = {
+    "decoration:wobble:enabled": True,
+    "decoration:wobble:intensity": 1.0,
+    "decoration:wobble:stiffness": 400,
+    "decoration:wobble:damping": 24,
+    "decoration:wobble:mass": 0.0001,
+    "decoration:wobble:mesh": 5,
+}
+for _key, _default in SHIPPED_WOBBLE_DEFAULTS.items():
+    if _key in BY_KEY:
+        BY_KEY[_key]["default"] = _default
+
 # demiarch-cursor plugin settings (#503). These are not part of the Hyprland 0.57.2 catalog,
 # so they stay out of OPTIONS (and its 405 count) and are listed separately in the GUI.
 # The plugin clamps morph_ms to 0-1000 (main.cpp), and 0 disables morphing.
@@ -1093,6 +1106,80 @@ def generated_cursor_theme_installed(environ=None):
     return False
 
 
+
+def _decimal_places(value, cap=6):
+    try:
+        number = abs(float(value))
+    except (TypeError, ValueError):
+        return 0
+    text = f"{number:.{cap}f}".rstrip("0").rstrip(".")
+    if "." not in text:
+        return 0
+    return len(text.split(".", 1)[1])
+
+
+def float_step(opt):
+    lo = opt.get("min", -100000.0)
+    hi = opt.get("max", 100000.0)
+    return 0.05 if (hi - lo) <= 5 else 0.1
+
+
+def float_spin_digits(opt, value):
+    """Digits for a float spin: enough for the step and the value, at most 6."""
+    return min(6, max(2, _decimal_places(float_step(opt)), _decimal_places(value)))
+
+
+def _as_number(value):
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, (int, float)):
+        return float(value)
+    if isinstance(value, str):
+        try:
+            return float(value.strip())
+        except ValueError:
+            return None
+    return None
+
+
+def values_differ(key, value, default, option=None):
+    """True when value differs from default, comparing numbers with a step-tied tolerance."""
+    opt = BY_KEY.get(key, {}) if option is None else option
+    kind = opt.get("type")
+    if kind in ("int", "float"):
+        left, right = _as_number(value), _as_number(default)
+        if left is not None and right is not None:
+            if kind == "int":
+                return left != right
+            step = float_step(opt)
+            tolerance = min(step / 1000.0, 1e-6)
+            # Keep a tiny value such as 0.0001 distinct from zero.
+            scale = min(abs(left), abs(right))
+            if scale > 0:
+                tolerance = min(tolerance, scale / 1000.0)
+            return abs(left - right) > tolerance
+    if kind == "bool":
+        return bool(value) != bool(default)
+    if isinstance(value, str) and isinstance(default, str):
+        return value.strip() != default.strip()
+    return value != default
+
+
+def setting_is_modified(key, overrides, live_values=None, option=None):
+    """Modified means the saved value differs from the shipped default.
+
+    A saved override that equals the shipped default is not modified. With no override,
+    the shipped default applies, so a live value changed only by Reduced Effects is not
+    treated as a user change.
+    Dedicated panels pass their own option (type and shipped default) for settings kept
+    outside hyprland-settings.json.
+    """
+    if key not in overrides:
+        return False
+    default = BY_KEY[key]["default"] if option is None else option["default"]
+    return values_differ(key, overrides[key], default, option=option)
+
+
 def effective_value(key, overrides, live_values=None, environ=None):
     if key in overrides:
         return overrides[key]
@@ -1129,12 +1216,12 @@ def build_dump(environ=None):
         key = opt["key"]
         entry = dict(opt)
         entry["value"] = effective_value(key, overrides, live, environ)
-        entry["modified"] = key in overrides
+        entry["modified"] = setting_is_modified(key, overrides)
         items.append(entry)
     return {
         "hyprland_version": SCHEMA_DATA["hyprland_version"],
         "option_count": len(items),
-        "modified_count": len(overrides),
+        "modified_count": sum(1 for key in overrides if setting_is_modified(key, overrides)),
         "categories": CATEGORIES,
         "overrides_json": json_overrides_path(environ),
         "overrides_lua": lua_overrides_path(environ),
@@ -1156,7 +1243,7 @@ def read_setting(key, environ=None):
     return {
         "key": key,
         "value": effective_value(key, overrides, live, environ),
-        "modified": key in overrides,
+        "modified": setting_is_modified(key, overrides),
         "default": BY_KEY[key]["default"],
     }
 
@@ -1172,7 +1259,7 @@ def read_settings(keys, environ=None):
         key: {
             "key": key,
             "value": effective_value(key, overrides, live, environ),
-            "modified": key in overrides,
+            "modified": setting_is_modified(key, overrides),
             "default": BY_KEY[key]["default"],
         }
         for key in keys
@@ -1313,6 +1400,10 @@ def set_reduced_effects(enabled, environ=None):
     if reduced_effects_enabled(environ) == enabled:
         return enabled, False, False
     _atomic_write(path, json.dumps({"enabled": enabled}, indent=2) + "\n")
+    if enabled:
+        shared = sys.modules.get("demiarch_gtk")
+        if shared is not None:
+            shared.finish_setting_animations()
     reloaded = reload_hyprland(environ)
     reload_bar(environ)
     sync_cursor_trails(environ)
@@ -1329,7 +1420,7 @@ def reduced_effects_status(environ=None):
         "saved": {
             key: {
                 "value": effective_value(key, overrides, live, environ),
-                "modified": key in overrides,
+                "modified": setting_is_modified(key, overrides),
             }
             for key in REDUCED_EFFECTS_KEYS
         },
@@ -1505,13 +1596,13 @@ def create_window(categories=None, keys=None, exclude_keys=(), host=None):
             for opt in GUI_OPTIONS:
                 c = opt["category"]
                 by_cat_total[c] = by_cat_total.get(c, 0) + 1
-                if opt["key"] in self.overrides:
+                if setting_is_modified(opt["key"], self.overrides):
                     by_cat_mod[c] = by_cat_mod.get(c, 0) + 1
             for cat, badge in self.cat_badges.items():
                 mod = by_cat_mod.get(cat, 0)
                 tot = by_cat_total.get(cat, 0)
                 badge.set_text(f"{mod}/{tot}" if mod else str(tot))
-            self.count_label.set_text(f"{len(OPTIONS)} settings · {len(self.overrides)} modified")
+            self.count_label.set_text(f"{len(OPTIONS)} settings · {sum(1 for key in self.overrides if setting_is_modified(key, self.overrides))} modified")
 
         def filtered_options(self):
             if self.embedded:
@@ -1527,7 +1618,7 @@ def create_window(categories=None, keys=None, exclude_keys=(), host=None):
             for opt in GUI_OPTIONS:
                 if opt["key"] in card_keys:
                     continue
-                if self.modified_only and opt["key"] not in self.overrides:
+                if self.modified_only and not setting_is_modified(opt["key"], self.overrides):
                     continue
                 if q:
                     hay = f"{opt['key']} {opt['label']} {opt['category']} {opt['description']}".lower()
@@ -1539,7 +1630,7 @@ def create_window(categories=None, keys=None, exclude_keys=(), host=None):
             return out
 
         def _make_card(self, title, count):
-            card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+            card = dg.SettingsCard(spacing=0)
             dg.style(card, "demiarch-card")
             # Header at the top of every card prevents controls from sitting at
             # adjacent bottom/top edges of neighboring cards (UI proximity rule).
@@ -1550,8 +1641,11 @@ def create_window(categories=None, keys=None, exclude_keys=(), host=None):
             cnt_lbl = Gtk.Label(label=f"{count} option{'s' if count != 1 else ''}")
             dg.style(cnt_lbl, "demiarch-badge")
             head.pack_end(cnt_lbl, False, False, 0)
+            head.set_margin_bottom(8)
+            head.set_margin_bottom(8)
             card.pack_start(head, False, False, 0)
-            card.pack_start(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL), False, False, 0)
+            card.pack_start(dg.style(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL),
+                                     "demiarch-setting-divider"), False, False, 0)
             self.opt_box.pack_start(card, False, False, 0)
             return card
 
@@ -1595,7 +1689,8 @@ def create_window(categories=None, keys=None, exclude_keys=(), host=None):
                     for idx, opt in enumerate(sec_opts):
                         if idx > 0:
                             card.pack_start(
-                                Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL),
+                                dg.style(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL),
+                                         "demiarch-setting-divider"),
                                 False,
                                 False,
                                 0,
@@ -1607,13 +1702,12 @@ def create_window(categories=None, keys=None, exclude_keys=(), host=None):
         def _build_option_row(self, opt):
             key = opt["key"]
             val = effective_value(key, self.overrides, self.live_values)
-            is_mod = key in self.overrides
+            is_mod = setting_is_modified(key, self.overrides)
 
             row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
-            row.set_margin_top(2)
-            row.set_margin_bottom(2)
 
-            left = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+            left = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+            left.set_valign(Gtk.Align.CENTER)
             title_line = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
             lbl = Gtk.Label(label=opt["label"], xalign=0)
             lbl.set_ellipsize(3)  # Pango.EllipsizeMode.END
@@ -1621,17 +1715,17 @@ def create_window(categories=None, keys=None, exclude_keys=(), host=None):
             dg.style(lbl, "name")
             title_line.pack_start(lbl, False, False, 0)
 
+            src_lbl = dg.make_setting_source_label("Hyprland")
+            title_line.pack_start(src_lbl, False, False, 0)
+            row.source_label = src_lbl
+            row.setting_source = "Hyprland"
+
             key_lbl = Gtk.Label(label=key, xalign=0)
             key_lbl.set_ellipsize(3)  # Pango.EllipsizeMode.END
             key_lbl.set_tooltip_text(key)
-            dg.style(key_lbl, "demiarch-empty")
+            dg.style(key_lbl, "demiarch-empty", "demiarch-setting-description")
             title_line.pack_start(key_lbl, True, True, 0)
 
-            mod_badge = Gtk.Label(label="Modified")
-            dg.style(mod_badge, "demiarch-badge")
-            mod_badge.set_no_show_all(True)
-            mod_badge.set_visible(is_mod)
-            title_line.pack_start(mod_badge, False, False, 0)
             if opt.get("deprecated"):
                 dep_badge = Gtk.Label(label="Deprecated")
                 dg.style(dep_badge, "demiarch-badge")
@@ -1647,24 +1741,25 @@ def create_window(categories=None, keys=None, exclude_keys=(), host=None):
             left.pack_start(desc, False, False, 0)
             row.pack_start(left, True, True, 0)
 
-            right = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-            right.set_valign(Gtk.Align.CENTER)
             widget = self._build_control(opt, val)
-            right.pack_start(widget, False, False, 0)
 
             rst = Gtk.Button(label="Reset")
             rst.set_tooltip_text(f"Reset {key} to default ({opt['default']})")
             rst.connect("clicked", lambda _b, k=key: self.reset_option(k))
-            rst.set_no_show_all(True)
-            rst.set_visible(is_mod)
-            right.pack_start(rst, False, False, 0)
 
-            self.row_widgets[key] = (mod_badge, rst)
+            indicator = dg.setup_setting_row(row, left, lbl, desc, widget, rst)
+            self.row_widgets[key] = (indicator, rst)
+            self._set_row_modified(key, is_mod)
             if self.embedded:
                 row.demiarch_hyprland_key = key
                 self.option_rows[key] = row
-            row.pack_end(right, False, False, 0)
             return row
+
+        def _set_row_modified(self, key, modified, animate=False):
+            pair = self.row_widgets.get(key)
+            if pair is not None:
+                indicator, rst = pair
+                dg.set_setting_row_modified(indicator.row, indicator, rst, modified, animate)
 
         def _build_control(self, opt, val):
             key = opt["key"]
@@ -1707,14 +1802,21 @@ def create_window(categories=None, keys=None, exclude_keys=(), host=None):
             if kind == "float":
                 lo = opt.get("min", -100000.0)
                 hi = opt.get("max", 100000.0)
-                step = 0.05 if (hi - lo) <= 5 else 0.1
+                step = float_step(opt)
                 adj = Gtk.Adjustment(
                     value=float(val), lower=lo, upper=hi, step_increment=step, page_increment=step * 10
                 )
-                spin = Gtk.SpinButton(adjustment=adj, climb_rate=step, digits=2)
+                spin = Gtk.SpinButton(
+                    adjustment=adj, climb_rate=step, digits=float_spin_digits(opt, val)
+                )
                 spin.set_numeric(True)
                 spin.set_width_chars(8)
-                spin.connect("value-changed", lambda w, k=key: self.apply_option(k, round(w.get_value(), 4)))
+
+                def on_float_changed(widget, k=key, option=opt):
+                    widget.set_digits(float_spin_digits(option, widget.get_value()))
+                    self.apply_option(k, round(widget.get_value(), 6))
+
+                spin.connect("value-changed", on_float_changed)
                 return spin
 
             if kind == "string" and opt.get("choices"):
@@ -1842,11 +1944,7 @@ def create_window(categories=None, keys=None, exclude_keys=(), host=None):
                     self.refresh_controls()
                 else:
                     self.update_category_badges()
-                pair = self.row_widgets.get(key)
-                if pair is not None:
-                    mod_badge, rst_btn = pair
-                    mod_badge.set_visible(True)
-                    rst_btn.set_visible(True)
+                self._set_row_modified(key, setting_is_modified(key, self.overrides), animate=True)
                 suffix = " (Hyprland reloaded)" if reloaded else " (saved)"
                 self.win.set_status(f"{key} = {format_display_value(key, norm)}{suffix}")
             except (ValueError, OSError) as err:
@@ -1980,7 +2078,7 @@ def main(argv=None):
             "hyprland_version": SCHEMA_DATA["hyprland_version"],
             "option_count": len(OPTIONS),
             "category_count": len(CATEGORIES),
-            "modified_count": len(overrides),
+            "modified_count": sum(1 for key in overrides if setting_is_modified(key, overrides)),
             "overrides_json": json_overrides_path(),
             "overrides_lua": lua_overrides_path(),
         }
