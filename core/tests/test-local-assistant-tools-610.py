@@ -606,11 +606,11 @@ class ToolWindowTests(ToolBase):
 
     def test_window_discloses_reads_in_details(self):
         self.ollama.emit(call("read_status", kind="sound"))
-        self.ollama.responses.append({"content": "Sound looks fine."})
+        self.ollama.responses.append({"content": "Everything looks fine."})
         self.send("volume")
         self.pump(lambda: self.c.op is None)
         text = self.texts()
-        self.assertIn("Assistant: Sound looks fine.", text)
+        self.assertIn("Assistant: Everything looks fine.", text)
         self.assertIn("Read: documentation (no matching sources), sound status.", text)
         self.assertNotIn("Read:", self.c.history[-1]["content"])
         expanders = []
@@ -624,6 +624,16 @@ class ToolWindowTests(ToolBase):
         walk(self.c.messages)
         self.assertEqual(len(expanders), 1)
         self.assertFalse(expanders[0].get_expanded())
+
+    def test_proposal_offers_confirmation_in_plain_language(self):
+        self.ask(call("propose_setting", key="decoration:rounding", value="8"))
+        reply = self.c.history[-1]["content"]
+        self.assertEqual(reply, "I can make this change for you. Would you like to confirm it below?")
+        self.assertEqual(len(self.c.cards), 1)
+        self.assertEqual(self.c.cards[0][1].state, "pending")
+        self.assertEqual(self.c.tools.mcp.read_setting("decoration:rounding").get("value"), 0)
+        prompt = self.ollama.requests[-1][1]["messages"][0]["content"]
+        self.assertIn("offer to make that change yourself", prompt)
 
     def test_window_confirm_and_undo(self):
         self.ask(call("propose_setting", key="decoration:rounding", value="8"))

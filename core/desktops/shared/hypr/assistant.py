@@ -535,7 +535,7 @@ RANGE = re.compile(
     r"between\s+" + NUMBER + r"\s+and\s+" + NUMBER + r"|"
     r"(?:from\s+)?" + NUMBER + r"\s*(?:-|–|—|\.\.|to)\s*" + NUMBER + r"|"
     r"[\[(]\s*" + NUMBER + r"\s*,\s*" + NUMBER + r"\s*[\])]"
-    r")(?:\s*(?:px|pixels?|percent|%))?(?![\w.])"
+    r")(?:\s*(?:px|pixels?|percent|%))?(?!\w|\.\w)"
 )
 PIXELS = re.compile(r"(?i)\b\d+(?:\.\d+)?\s*(?:px|pixels?)\b")
 SETTING_KEY = re.compile(
@@ -1329,6 +1329,13 @@ class ChatWindow:
                 answer.set_text("Assistant: " + text + "\n(Stopped.)")
             else:
                 answer.set_text("Assistant: " + text + f"\n(Error: {error})")
+            if proposals and error is None and model is not None and not any(
+                    isinstance(p, UndoNothing) or getattr(p, "chat_undo", False) for p in proposals):
+                if not any(word in text.lower() for word in ("confirm", "below")):
+                    suggestion = next((s for s in split_sentences(text) if not s.endswith("?")), "")
+                    text = (suggestion + " " if suggestion else "I can make this change for you. ")                         + "Would you like to confirm it below?"
+                    answer.set_text("Assistant: " + text)
+
             undo_request = None
             for item in list(proposals):
                 if isinstance(item, UndoNothing) or getattr(item, "chat_undo", False):

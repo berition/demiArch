@@ -594,14 +594,9 @@ class ToneTests(Base):
         self.assertEqual(assistant.search(incidental, "remove borders"), [self.BORDER])
 
 
-class ToneWindowTests(Base):
-    pump = WindowTests.pump
-    open = WindowTests.open
-    texts = WindowTests.texts
-    send = WindowTests.send
-
+class ToneWindowTests(WindowTests):
     def setUp(self):
-        WindowTests.setUp(self)
+        super().setUp()
         self.enable()
         self.c = self.open(self.absent())
         self.c.model = "qwen3.5:9b"
@@ -645,6 +640,7 @@ class ToneWindowTests(Base):
             self.pump(lambda: self.c.op is None)
         return requests
 
+    def test_casual_request_gets_plain_short_reply(self):
         draft = [
             "Currently, let me check your configuration.",
             "Use windows/border-size between 0 and 20.",
@@ -709,6 +705,12 @@ class ToneWindowTests(Base):
         full = self.texts()
         self.assertIn("Border Size", full)
         self.assertNotIn("docs/extra-borders.md", full)
+
+
+# Run only the tone-specific window tests; the inherited tests already run in WindowTests.
+for _name in dir(WindowTests):
+    if _name.startswith("test_") and _name not in ToneWindowTests.__dict__:
+        setattr(ToneWindowTests, _name, None)
 
 
 if __name__ == "__main__":
