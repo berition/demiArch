@@ -33,6 +33,7 @@ environment, files or logs. While a change runs, the card shows a pulsing progre
   apps-settings.py --dump                   print the app states as JSON (no display needed)
   apps-settings.py --askpass-ipc [PROMPT]   SUDO_ASKPASS helper used by the Apps window
 """
+import importlib.util
 import json
 import os
 import shlex
@@ -63,6 +64,15 @@ APP_DESCRIPTIONS = {
     "vesktop": "Vesktop (Discord), with the midnight theme in the wallpaper colors.",
     "steam": "Steam, with Millennium and Material-Theme in the wallpaper colors.",
 }
+
+
+def assistant_helper_missing():
+    """True when the python-mcp package used to change settings is absent."""
+    importlib.invalidate_caches()
+    try:
+        return importlib.util.find_spec("mcp") is None
+    except (ImportError, ValueError):
+        return True
 
 
 def find_demiarch():
@@ -488,6 +498,21 @@ class AppsSettings:
         dg.style(desc, "demiarch-empty")
         card.pack_start(desc, False, False, 0)
         self.controls.extend([switch, uninstall])
+        self.assistant_install = None
+        if enabled and assistant_helper_missing():
+            helper_row = Gtk.Box(spacing=8)
+            helper_text = Gtk.Label(
+                label="The assistant can't change settings yet because a helper isn't installed.",
+                xalign=0)
+            helper_text.set_line_wrap(True)
+            install = Gtk.Button(label="Install")
+            dg.style(install, "suggested-action")
+            install.connect("clicked", self.on_assistant_install)
+            helper_row.pack_start(helper_text, True, True, 0)
+            helper_row.pack_end(install, False, False, 0)
+            card.pack_start(helper_row, False, False, 0)
+            self.assistant_install = install
+            self.controls.append(install)
         self.assistant_entry = card
         return card
 
@@ -506,6 +531,11 @@ class AppsSettings:
         if self.busy or self._syncing_assistant:
             return
         self.run_assistant("on" if switch.get_active() else "off")
+
+    def on_assistant_install(self, _button):
+        if self.busy:
+            return
+        self.run_assistant("install")
 
     def hide_assistant_confirm(self):
         self.assistant_confirm.hide()
@@ -599,6 +629,7 @@ class AppsSettings:
         self.set_controls_sensitive(False)
         verbs = {
             "on": "Turning the local AI assistant on…",
+            "install": "Installing the local AI assistant's settings helper…",
             "off": "Turning the local AI assistant off…",
             "uninstall": "Uninstalling the local AI assistant…",
         }
@@ -675,12 +706,14 @@ class AppsSettings:
         if rc == 0:
             done = {
                 "on": "Local AI assistant is on",
+                "install": "Settings helper is installed. The local AI assistant can change settings.",
                 "off": "Local AI assistant is off. Its model is kept.",
                 "uninstall": err or "Local AI assistant uninstalled",
             }
             self.win.set_status(done.get(action, err or "Local AI assistant updated"))
         else:
-            verb = {"on": "turn on", "off": "turn off", "uninstall": "uninstall"}.get(action, "change")
+            verb = {"on": "turn on", "off": "turn off", "uninstall": "uninstall",
+                    "install": "install the settings helper for"}.get(action, "change")
             detail = f": {err}" if err else ""
             self.win.set_status(f"Could not {verb} the local AI assistant{detail}", error=True)
         return False

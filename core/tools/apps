@@ -714,6 +714,32 @@ do_assistant() {
       assistant_reload_hyprland
       echo "Local AI assistant is on"
       ;;
+    install)
+      # Install only the settings helper; a failure leaves the assistant turned on.
+      if [[ $(assistant_wanted) != yes ]]; then
+        warn "the local AI assistant is off"
+        return 1
+      fi
+      if (( DRY )); then
+        echo "would install python-mcp for the local AI assistant"
+        return 0
+      fi
+      elevate assistant install 0
+      lock_changes
+      if [[ $(assistant_wanted) != yes ]]; then
+        warn "the local AI assistant is off"
+        return 1
+      fi
+      if ! assistant_pkg_installed python-mcp; then
+        if ! DEMIARCH_ASSUME_YES=1 repo_install python-mcp 7>&-; then
+          warn "could not install python-mcp; settings tools are unavailable"
+          return 1
+        fi
+        assistant_record_add python-mcp || warn "could not record that python-mcp was installed" || true
+      fi
+      record_last "assistant install"
+      echo "Settings helper is installed"
+      ;;
     off|disable)
       if (( DRY )); then
         echo "would turn the local AI assistant off and keep its model"
