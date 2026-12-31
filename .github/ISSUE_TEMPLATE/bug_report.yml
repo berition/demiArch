@@ -1,0 +1,59 @@
+name: Bug report
+description: Report a problem in demiArch
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Search existing issues before filing. Report one bug per issue.
+        Never post hostnames, usernames, IP or MAC addresses, emails or secrets.
+  - type: input
+    id: demiarch-version
+    attributes:
+      label: demiArch version
+      description: Output of the command demiarch version.
+    validations:
+      required: true
+  - type: input
+    id: hyprland-version
+    attributes:
+      label: Hyprland version
+      description: Output of the command Hyprland --version.
+    validations:
+      required: true
+  - type: dropdown
+    id: mode
+    attributes:
+      label: Mode
+      description: Check the current mode with demiarch mode.
+      options:
+        - Floating
+        - Tiling
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Use numbered steps. Put commands in code blocks.
+      placeholder: |
+        1. Open Settings.
+        2. Run the command below and note the error.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: false
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: >-
+        Attach log files by dragging them into this field. Do not paste log contents.
+        Remove hostnames, usernames, IP or MAC addresses, emails and secrets first.
+    validations:
+      required: false

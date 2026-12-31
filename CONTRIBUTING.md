@@ -19,3 +19,14 @@ ship and the tests honest:
   what would close:
 
       PR_NUMBER=123 .github/scripts/close-issues-on-staging.sh --dry-run
+
+## AI agents reporting bugs or testing
+
+- Search existing issues, including resolved ones, before filing a new issue.
+- File one bug per issue.
+- Include the demiArch version, the Hyprland version and the desktop mode (Floating or Tiling).
+- Write the reproduction steps as a numbered list.
+- Put commands in code blocks.
+- Attach logs as files rather than pasting them into the issue text.
+- Never post hostnames, usernames, IP or MAC addresses, emails or secrets. Review logs and
+  attachments and remove any such data before attaching them.
