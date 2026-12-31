@@ -50,7 +50,7 @@ if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
 BAR_HEIGHT = 44
-PANEL_GAP = 4
+PANEL_GAP = 8  # same gap as the corner panels (PANEL_CORNER_GAP)
 PANEL_WIDTH = 308
 APP_CLASS = "org.demiarch.panel.calendar"
 DEFAULT_DATE_ORDER = "day"  # shipped clock is day-first when no locale is set (#49)

@@ -1076,6 +1076,43 @@ def record_panel_focus_close(app_id, now_ms=None):
         return None
 
 
+def _split_panel_record(text):
+    """Parse a bar-panel pidfile record "APP PID [TOKEN]".
+
+    The optional third field is the open generation (token). Returns
+    (app, pid, token) or (None, None, None).
+    """
+    parts = str(text or "").strip().split()
+    if len(parts) < 2:
+        return None, None, None
+    return parts[0], parts[1], (parts[2] if len(parts) >= 3 else None)
+
+
+def _next_panel_token_locked():
+    """Return a new, ever-increasing open token. Caller holds the pidfile lock."""
+    path = panel_pidfile() + ".gen"
+    try:
+        with open(path, encoding="utf-8") as fh:
+            current = int(fh.read().strip() or 0)
+    except (OSError, ValueError):
+        current = 0
+    current += 1
+    try:
+        _atomic_write_text(path, f"{current}\\n")
+    except OSError:
+        pass
+    return str(current)
+
+
+def current_panel_token():
+    """Token of the panel currently recorded in the shared pidfile, or None."""
+    try:
+        with open(panel_pidfile(), encoding="utf-8") as fh:
+            return _split_panel_record(fh.read())[2]
+    except OSError:
+        return None
+
+
 def is_panel_owner(app_id):
     path = panel_pidfile()
     try:
@@ -1083,7 +1120,8 @@ def is_panel_owner(app_id):
             line = fh.read().strip()
     except OSError:
         return False
-    return line == f"{app_id} {os.getpid()}"
+    app, pid, _token = _split_panel_record(line)
+    return app == app_id and pid == str(os.getpid())
 
 
 def write_panel_pid(app_id):
@@ -1100,10 +1138,9 @@ def clear_panel_pid(app_id=None):
             line = fh.read().strip()
     except OSError:
         return
-    parts = line.split()
-    if len(parts) != 2:
+    stored_app, stored_pid, _token = _split_panel_record(line)
+    if stored_app is None:
         return
-    stored_app, stored_pid = parts
     if app_id and stored_app != app_id:
         return
     if stored_pid != str(os.getpid()):
@@ -1178,7 +1215,7 @@ def claim_bar_panel(app_id, pid=None):
         try:
             with open(pid_path, encoding="utf-8") as fh:
                 parts = fh.read().strip().split()
-            if len(parts) == 2:
+            if len(parts) >= 2:
                 stored_app, stored_pid = parts[0], int(parts[1])
         except (OSError, ValueError):
             stored_app = stored_pid = None
@@ -1199,7 +1236,7 @@ def claim_bar_panel(app_id, pid=None):
                     pass
             if _panel_closed_just_now(app_id):
                 return "toggle"
-        _atomic_write_text(pid_path, f"{app_id} {my_pid}\n")
+        _atomic_write_text(pid_path, f"{app_id} {my_pid} {_next_panel_token_locked()}\n")
         return "open"
 
 
@@ -1215,7 +1252,7 @@ def close_other_bar_panel(app_id):
                 parts = fh.read().strip().split()
         except OSError:
             return False
-        if len(parts) != 2:
+        if len(parts) < 2:
             return False
         stored_app, stored_pid = parts[0], parts[1]
         if stored_app == app_id or stored_pid == str(os.getpid()):
@@ -1229,7 +1266,7 @@ def close_other_bar_panel(app_id):
         return True
 
 
-_resident_panel = {"proc": None, "app_id": None}
+_resident_panel = {"proc": None, "app_id": None, "token": None}
 
 # Proxy process registered in the shared bar-panel pidfile on behalf of a resident
 # daemon (anchored demiarch_menu.py menus, anchored app-launcher.py drawer). The
@@ -1241,6 +1278,11 @@ _RESIDENT_PROXY_CODE = """
 import os, select, signal, subprocess, sys
 owner = int(sys.argv[1])
 dismiss = sys.argv[2:]
+# The first dismiss argument is the open generation (token) this proxy stands for.
+# It is exported so the daemon's dismiss command can ignore a close that belongs to
+# an older generation (a late close must not hide the panel that opened after it).
+if dismiss:
+    os.environ["DEMIARCH_PANEL_TOKEN"] = dismiss.pop(0)
 parent = os.getppid()
 term = []
 signal.signal(signal.SIGTERM, lambda *_: term.append(1))
@@ -1278,12 +1320,15 @@ while True:
 """
 
 
-def _write_panel_pid_locked(app_id, pid):
+def _write_panel_pid_locked(app_id, pid, token=None):
     path = panel_pidfile()
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path + ".lock", "w", encoding="utf-8") as lock_fh:
         fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX)
-        _atomic_write_text(path, f"{app_id} {int(pid)}\n")
+        if token is None:
+            token = _next_panel_token_locked()
+        _atomic_write_text(path, f"{app_id} {int(pid)} {token}\\n")
+    return token
 
 
 def register_resident_bar_panel(app_id, dismiss_cmd=None):
@@ -1297,10 +1342,18 @@ def register_resident_bar_panel(app_id, dismiss_cmd=None):
     app_id = str(app_id or "panel")
     proc = _resident_panel["proc"]
     if proc is not None and proc.poll() is None and _resident_panel["app_id"] == app_id:
-        _write_panel_pid_locked(app_id, proc.pid)
+        token = _write_panel_pid_locked(app_id, proc.pid, _resident_panel.get("token"))
+        _resident_panel["token"] = token
         return proc.pid
     release_resident_bar_panel()
+    path = panel_pidfile()
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path + ".lock", "w", encoding="utf-8") as lock_fh:
+        fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX)
+        token = _next_panel_token_locked()
     argv = [sys.executable, "-c", _RESIDENT_PROXY_CODE, str(os.getpid())]
+    if dismiss_cmd:
+        argv.append(str(token))
     if dismiss_cmd:
         argv.extend(str(part) for part in dismiss_cmd)
     blocked = None
@@ -1323,8 +1376,24 @@ def register_resident_bar_panel(app_id, dismiss_cmd=None):
             signal.pthread_sigmask(signal.SIG_SETMASK, blocked)
     _resident_panel["proc"] = proc
     _resident_panel["app_id"] = app_id
-    _write_panel_pid_locked(app_id, proc.pid)
+    _resident_panel["token"] = token
+    _write_panel_pid_locked(app_id, proc.pid, token)
     return proc.pid
+
+
+def resident_bar_panel_token():
+    """Token of this process's currently registered resident panel, or None."""
+    return _resident_panel.get("token")
+
+
+def panel_close_token_is_stale(token):
+    """True when a close request names an older open generation than the current one."""
+    if token is None or token == "":
+        return False
+    current = resident_bar_panel_token()
+    if current is None:
+        return False
+    return str(token) != str(current)
 
 
 def release_resident_bar_panel(app_id=None):
@@ -1336,6 +1405,7 @@ def release_resident_bar_panel(app_id=None):
         return
     _resident_panel["proc"] = None
     _resident_panel["app_id"] = None
+    _resident_panel["token"] = None
     try:
         if proc.stdin is not None:
             proc.stdin.close()
@@ -1358,7 +1428,7 @@ def release_resident_bar_panel(app_id=None):
                     parts = fh.read().strip().split()
             except OSError:
                 return
-            if len(parts) == 2 and parts[1] == str(proc.pid):
+            if len(parts) >= 2 and parts[1] == str(proc.pid):
                 try:
                     os.remove(path)
                 except OSError:
@@ -1752,7 +1822,7 @@ def scale_placement_tolerance(monitor):
 
 
 def compute_panel_geometry(anchor, width, height, monitor,
-                           gap=PANEL_CORNER_GAP, border=0, calendar_top_gap=4):
+                           gap=PANEL_CORNER_GAP, border=0, calendar_top_gap=PANEL_CORNER_GAP):
     """Compute logical placement and clamped size for a floating panel on monitor.
 
     All outputs are in global logical pixels (physical width/height divided by monitor
@@ -1789,7 +1859,7 @@ def compute_panel_geometry(anchor, width, height, monitor,
 
 
 def compute_popup_position(anchor, width, height, monitor,
-                           gap=PANEL_CORNER_GAP, border=0, calendar_top_gap=4):
+                           gap=PANEL_CORNER_GAP, border=0, calendar_top_gap=PANEL_CORNER_GAP):
     """Compute global logical (x, y) for a floating popup on monitor's usable work area."""
     (mx, my, mw, mh), (wx, wy, ww, wh) = monitor_logical_rect(monitor)
     w = max(1, int(round(float(width))))
@@ -1855,7 +1925,7 @@ PANEL_EARLY_SIZES = {
 
 
 def prepare_corner_placement(anchor, wm_class, gap=PANEL_CORNER_GAP, border=None,
-                             calendar_top_gap=4, cursor=None, pid=None, size=None):
+                             calendar_top_gap=PANEL_CORNER_GAP, cursor=None, pid=None, size=None):
     """Register a one-shot window.open handler that places a corner popup before it is shown.
 
     Same pattern as prepare_settings_placement (#642): hyprctl eval installs hl.on("window.open"),
@@ -2155,6 +2225,9 @@ class PopupOpacityAnimation:
         self.targets = []
         self._clock = clock or time.monotonic
         self._source = None
+        self._tick_id = None
+        self._tick_widget = None
+        self.driver = None
         self._start_value = 0.0
         self._end_value = 1.0
         self._duration = 0.14
@@ -2196,9 +2269,41 @@ class PopupOpacityAnimation:
         self._tick_count = 0
         self._last_applied = None
         self.running = True
+        self.driver = None
         self._apply(self._start_value)
-        self._source = GLib.timeout_add(16, self._tick)
+        # Drive the fade from the widget's frame clock so every display refresh gets
+        # its own opacity step. A GLib timer is only the fallback when no realized
+        # widget (or no frame clock) is available, e.g. headless tests.
+        widget = self._frame_clock_widget()
+        if widget is not None:
+            try:
+                self._tick_id = widget.add_tick_callback(self._on_frame_tick)
+                self._tick_widget = widget
+                self.driver = "frame-clock"
+            except Exception:
+                self._tick_id = None
+        if self.driver is None:
+            self._source = GLib.timeout_add(16, self._tick)
+            self.driver = "timer"
         return self
+
+    def _frame_clock_widget(self):
+        if self._clock is not time.monotonic:
+            return None
+        for widget in self.targets:
+            try:
+                if (hasattr(widget, "add_tick_callback") and hasattr(widget, "get_realized")
+                        and widget.get_realized() and widget.get_frame_clock() is not None):
+                    return widget
+            except Exception:
+                continue
+        return None
+
+    def _on_frame_tick(self, _widget, _frame_clock):
+        if self._tick():
+            return True
+        self._tick_id = None
+        return False
 
     def stop(self, apply_end=False):
         if self._source is not None:
@@ -2207,6 +2312,15 @@ class PopupOpacityAnimation:
             except Exception:
                 pass
             self._source = None
+        tick_id = getattr(self, "_tick_id", None)
+        if tick_id is not None:
+            widget = getattr(self, "_tick_widget", None)
+            try:
+                if widget is not None:
+                    widget.remove_tick_callback(tick_id)
+            except Exception:
+                pass
+            self._tick_id = None
         self.running = False
         if apply_end:
             self._apply(self._end_value)
@@ -2217,15 +2331,8 @@ class PopupOpacityAnimation:
             return False
         now = self._clock()
         elapsed = now - self._started_at
-        # At 4K with 1.5x scale (GTK3 integer buffer_scale=2), the first software-Cairo
-        # paint can exceed the short fade duration; re-anchor the first real-clock tick
-        # of the opening fade once so intermediate frames still render. Closing keeps
-        # its original deadline so the window and backdrop are destroyed promptly.
-        if (self._tick_count == 0 and self._clock is time.monotonic
-                and self._end_value > self._start_value
-                and elapsed >= self._duration):
-            self._started_at = now - 0.016
-            elapsed = 0.016
+        # Progress follows the real clock from the moment the fade starts, so a slow
+        # first paint never stretches the fade past its duration.
         self._tick_count += 1
         t = elapsed / self._duration
         if t >= 1.0:
@@ -2396,7 +2503,7 @@ class FloatingPopupPlacer:
     """
 
     def __init__(self, window, anchor, wm_class, gap=PANEL_CORNER_GAP,
-                 calendar_top_gap=4, on_guard=None, hypr_query=None,
+                 calendar_top_gap=PANEL_CORNER_GAP, on_guard=None, hypr_query=None,
                  hypr_dispatch=None, pid=None, early_size=None):
         self.window = window
         self.anchor = anchor
@@ -2588,10 +2695,22 @@ class FloatingPopupPlacer:
         self._hidden_for_placement = False
         if getattr(self, "_compositor_placed", False):
             try:
-                client = find_popup_client(self._hypr_query(["clients"]), self.wm_class, pid=self._pid)
-                if client and client.get("address"):
-                    sel = f"window = 'address:{client['address']}'"
-                    self._hypr_dispatch(f"hl.dsp.window.tag({{ tag = '-demiarch-popup-hidden', {sel} }})")
+                address = getattr(self, "_client_address", None)
+                if not address:
+                    client = find_popup_client(self._hypr_query(["clients"]), self.wm_class, pid=self._pid)
+                    if client and client.get("address"):
+                        address = client.get("address")
+                if address:
+                    sel = f"window = 'address:{address}'"
+                    expr = f"hl.dsp.window.tag({{ tag = '-demiarch-popup-hidden', {sel} }})"
+                    if self._hypr_dispatch is hyprctl_dispatch:
+                        # The tag only disables blur, so dropping it must not hold up the
+                        # GTK fade: run the real hyprctl call off the GTK thread.
+                        threading.Thread(
+                            target=self._hypr_dispatch, args=(expr,), daemon=True,
+                        ).start()
+                    else:
+                        self._hypr_dispatch(expr)
             except Exception:
                 pass
         # Unmask the pre-mapped dim backdrop before starting the joint open fade (#691).
@@ -2656,6 +2775,9 @@ class FloatingPopupPlacer:
             return False
         if client is None:
             return False
+        if client.get("address"):
+            # Remembered so reveal can drop the hidden tag without querying clients again.
+            self._client_address = client.get("address")
         at = client.get('at') or [0, 0]
         size = client.get('size') or [0, 0]
         cx, cy = int(round(float(at[0]))), int(round(float(at[1])))

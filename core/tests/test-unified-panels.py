@@ -84,7 +84,9 @@ class SharedBlurRuleTests(unittest.TestCase):
         block = self._block("bar-popup-hidden")
         self.assertIn('tag = "demiarch-popup-hidden"', block)
         self.assertIn("no_blur = true", block)
-        self.assertIn('opacity = "0 override 0 override"', block)
+        # The compositor must not override opacity: GTK opacity alone drives visibility
+        # and the open fade, so the reveal is not held back by the hidden tag.
+        self.assertNotIn("opacity", block)
 
     def test_shared_layer_blur_covers_tray_menu(self):
         block = self._block("bar-panel-layer-blur")
@@ -148,7 +150,7 @@ class ScaleGeometryMatrixTests(unittest.TestCase):
                         self.assertEqual(ty, max(bar_h, bar_h + exp_wh - h - dg.PANEL_CORNER_GAP))
                     elif anchor == "calendar":
                         self.assertEqual(tx, (exp_mw - w) // 2)
-                        self.assertEqual(ty, bar_h + min(4, exp_wh - h))
+                        self.assertEqual(ty, bar_h + min(dg.PANEL_CORNER_GAP, exp_wh - h))
                     elif anchor == "center":
                         self.assertEqual(tx, (exp_mw - w) // 2)
                         self.assertEqual(ty, bar_h + (exp_wh - h) // 2)
@@ -336,6 +338,9 @@ class SharedCloseAndSwitchTests(unittest.TestCase):
         self.assertIn('"--send", "dismiss"', launcher)
 
     def test_popup_opacity_animation_slow_first_frame_does_not_skip_fade(self):
+        # New design: progress follows the real clock from the fade start. A slow first
+        # paint lands part-way along the curve instead of restarting it (which stretched
+        # opens), and a first paint later than the duration finishes the fade at once.
         values = []
 
         class DummyTarget:
@@ -344,13 +349,131 @@ class SharedCloseAndSwitchTests(unittest.TestCase):
 
         anim = dg.PopupOpacityAnimation([DummyTarget()])
         anim.start(0.0, 1.0, 140)
-        # Simulate a slow 4K @ 1.5x initial software-Cairo commit exceeding 140 ms.
-        anim._started_at = time.monotonic() - 0.25
+        anim._started_at = time.monotonic() - 0.07
         keep_going = anim._tick()
         self.assertTrue(keep_going)
-        self.assertGreater(anim.value, 0.0)
+        self.assertGreater(anim.value, 0.5)
         self.assertLess(anim.value, 1.0)
+        started = anim._started_at
+        anim._started_at = time.monotonic() - 0.25
+        self.assertNotEqual(started, anim._started_at)
+        keep_going = anim._tick()
+        self.assertFalse(keep_going)
+        self.assertEqual(anim.value, 1.0)
+        self.assertFalse(anim.running)
         anim.stop()
+
+    def test_popup_fade_uses_frame_clock_when_widget_is_realized(self):
+        if not HAS_GTK:
+            self.skipTest("GTK display unavailable")
+        win = Gtk.Window()
+        win.realize()
+        try:
+            anim = dg.PopupOpacityAnimation([win])
+            anim.start(0.0, 1.0, dg.POPUP_OPEN_ANIM_MS)
+            self.assertEqual(anim.driver, "frame-clock")
+            self.assertIsNotNone(anim._tick_id)
+            self.assertIsNone(anim._source)
+            anim.stop()
+            self.assertIsNone(anim._tick_id)
+        finally:
+            win.destroy()
+        # Headless targets without a frame clock fall back to the timer.
+        class DummyTarget:
+            def set_opacity(self, v):
+                pass
+        anim = dg.PopupOpacityAnimation([DummyTarget()])
+        anim.start(0.0, 1.0, 140)
+        self.assertEqual(anim.driver, "timer")
+        anim.stop()
+
+    def test_reveal_drops_hidden_tag_without_blocking_the_fade(self):
+        src = (HYPR_DIR / "demiarch_gtk.py").read_text(encoding="utf-8")
+        reveal = src[src.index("    def _reveal_window(self, force=False):"):]
+        reveal = reveal[:reveal.index("\n    def ", 10)]
+        self.assertIn("threading.Thread(", reveal)
+        self.assertIn("_client_address", reveal)
+        self.assertLess(reveal.index("tag = '-demiarch-popup-hidden'"),
+                        reveal.index("start_popup_open_animation(self.window)"))
+
+    def test_calendar_and_corner_panels_share_the_8px_gap(self):
+        spec = __import__("importlib.util", fromlist=["util"])
+        loader = spec.spec_from_file_location("calendar_panel_gap", HYPR_DIR / "calendar-panel.py")
+        cal = spec.module_from_spec(loader)
+        loader.loader.exec_module(cal)
+        self.assertEqual(dg.PANEL_CORNER_GAP, 8)
+        self.assertEqual(cal.PANEL_GAP, dg.PANEL_CORNER_GAP)
+        mon = {"id": 0, "name": "DP-1", "x": 0, "y": 0, "width": 3840, "height": 2160,
+               "scale": 1.5, "transform": 0, "reserved": [0, 0, 0, 0]}
+        _, (wx, wy, ww, wh) = dg.monitor_logical_rect(mon)
+        _cx, cy = dg.compute_popup_position("calendar", 308, 280, mon)
+        self.assertEqual(cy, wy + 8)
+        _sx, sy = dg.compute_popup_position("southeast", 420, 500, mon)
+        self.assertEqual(sy + 500, wy + wh - 8)
+
+    def test_every_panel_pointer_leave_handler_runs_without_name_error(self):
+        if not HAS_GTK:
+            self.skipTest("GTK display unavailable")
+        import importlib.util
+        import types
+
+        def load(name, filename):
+            spec = importlib.util.spec_from_file_location(name, HYPR_DIR / filename)
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            return mod
+
+        event = types.SimpleNamespace(detail=None)
+        future = time.monotonic() + 60.0
+        checked = []
+
+        cal_mod = load("calendar_panel_leave", "calendar-panel.py")
+        cal = types.SimpleNamespace(Gdk=Gdk, _pointer_entered=True, _placement_guard_until=future)
+        cal_mod.CalendarPanel._on_pointer_leave(cal, None, event)
+        cal_mod.CalendarPanel._close_if_pointer_left(
+            types.SimpleNamespace(_pointer_inside=True, _placement_guard_until=future))
+        checked.append("calendar")
+
+        upd = load("updater_leave", "demiarch-updater.py")
+        u = types.SimpleNamespace(Gdk=Gdk, anchor="southwest", _pointer_entered=True,
+                                  hold_open=False, state="idle", auth_active=False,
+                                  _placement_guard_until=future)
+        upd.UpdaterWindow._on_pointer_leave(u, None, event)
+        upd.UpdaterWindow._close_if_pointer_left(
+            types.SimpleNamespace(anchor="southwest", _pointer_inside=True, hold_open=False,
+                                  state="idle", auth_active=False,
+                                  _placement_guard_until=future))
+        checked.append("updater")
+
+        menu_mod = load("menu_leave", "demiarch_menu.py")
+        menu_cls = menu_mod._ensure_gtk().get("MenuWindow")
+        self.assertIsNotNone(menu_cls, "menu window class not found")
+        menu_cls._on_pointer_leave(
+            types.SimpleNamespace(_pointer_entered=True, _placement_guard_until=future), None, event)
+        checked.append("menu")
+
+        launcher = load("launcher_leave", "app-launcher.py")
+        lwin = launcher.create_launcher_window(anchor="southwest", apps=[], daemon_mode=True)
+        try:
+            lwin._pointer_entered = True
+            lwin._open = True
+            lwin._placement_guard_until = future
+            lwin._on_pointer_leave(None, event)
+            lwin._close_if_pointer_left()
+        finally:
+            lwin.destroy()
+        checked.append("launcher")
+
+        corner = dg.CornerPanelWindow("Sound", anchor="southeast", app_id="sound")
+        try:
+            corner._pointer_entered = True
+            corner._placement_guard_until = future
+            corner._on_pointer_leave(None, event)
+            corner._close_if_pointer_left()
+        finally:
+            corner.destroy()
+        checked.append("corner")
+        self.assertEqual(checked, ["calendar", "updater", "menu", "launcher", "corner"])
 
 
 if __name__ == "__main__":
