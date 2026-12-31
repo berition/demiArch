@@ -194,6 +194,124 @@ class AssistantPanelTests(base.WindowTests):
         self.assertFalse(c.win.get_visible())
         self.assertFalse(any(window.get_visible() for window in backdrop.windows))
 
+    def test_bottom_center_panel_maps_visible_without_python_mcp(self):
+        with mock.patch.object(assistant.assistant_mcp, "helper_missing", return_value=True):
+            c = assistant.ChatWindow(
+                self.dg, assistant.Connection(self.absent(), self.absent(), mock.Mock(return_value=False)))
+            self.addCleanup(c.close)
+            c.show_missing_helper_notice()
+            c.win.show_all()
+            c.connect()
+            loop_ticked = []
+            self.GLib.idle_add(lambda: (loop_ticked.append(True), False)[1])
+            deadline = time.monotonic() + 5.0
+            context = self.GLib.MainContext.default()
+            while time.monotonic() < deadline:
+                while context.pending():
+                    context.iteration(False)
+                if c.win.get_mapped() and c.win.get_visible() and loop_ticked:
+                    break
+                time.sleep(0.01)
+            self.assertTrue(c.win.get_mapped(), "bottom-center assistant panel did not map within 5s")
+            self.assertTrue(c.win.get_visible(), "bottom-center assistant panel is not visible")
+            self.assertTrue(loop_ticked, "GTK main loop was blocked")
+            labels = []
+
+            def collect_labels(widget):
+                if isinstance(widget, self.Gtk.Label):
+                    labels.append(widget.get_text())
+                if isinstance(widget, self.Gtk.Container):
+                    for child in widget.get_children():
+                        collect_labels(child)
+
+            collect_labels(c.messages)
+            self.assertIn(assistant.assistant_mcp.MISSING_PACKAGE, labels)
+
+    def test_main_starts_with_panel_class_and_reveals_when_client_class_differs(self):
+        # X11 copies WM_CLASS when the Gtk.Window is constructed, before
+        # CornerPanelWindow switches the class, so main() must set the panel class first.
+        source = (base.HYPR / "assistant.py").read_text()
+        main_src = source[source.index("\ndef main():"):]
+        self.assertIn('dg.init(dg.panel_window_class("bottom-center"))', main_src)
+        self.assertNotIn('dg.init("org.demiarch.float")', main_src)
+
+        # Hyprland reports the assistant under a different class than the placer expects.
+        # The panel must still be revealed by the safety timeout, with the loop running.
+        pid = os.getpid()
+        queries = []
+
+        def query(args, **_kwargs):
+            queries.append(list(args))
+            if args == ["clients"]:
+                return [{"address": "0x1234", "class": "org.demiarch.float",
+                         "initialClass": "org.demiarch.float", "title": "Local AI assistant",
+                         "at": [900, 400], "size": [566, 291], "pid": pid,
+                         "mapped": True, "hidden": False}]
+            if args == ["monitors"]:
+                return [{"id": 0, "name": "DP-4", "x": 0, "y": 0, "width": 3840, "height": 2160,
+                         "scale": 1.5, "transform": 0, "reserved": [0, 44, 0, 44],
+                         "focused": True, "disabled": False}]
+            if args == ["cursorpos"]:
+                return {"x": 1280, "y": 720}
+            return None
+
+        with mock.patch.dict(os.environ, {"HYPRLAND_INSTANCE_SIGNATURE": "test"}), \
+             mock.patch.object(self.dg, "hyprctl_json", side_effect=query), \
+             mock.patch.object(self.dg, "hyprctl_dispatch", return_value=True), \
+             mock.patch.object(assistant.assistant_mcp, "helper_missing", return_value=True):
+            c = assistant.ChatWindow(
+                self.dg, assistant.Connection(self.absent(), self.absent(), mock.Mock(return_value=False)))
+            self.addCleanup(c.close)
+            c.show_missing_helper_notice()
+            c.win.show_all()
+            c.connect()
+            self.assertTrue(c.win._placer._hidden_for_placement)
+            ticks = []
+            self.GLib.timeout_add(50, lambda: (ticks.append(time.monotonic()), True)[1])
+            deadline = time.monotonic() + 5.0
+            context = self.GLib.MainContext.default()
+            while time.monotonic() < deadline:
+                while context.pending():
+                    context.iteration(False)
+                if c.win.get_mapped() and not c.win._placer._hidden_for_placement \
+                        and c.win.get_opacity() >= 0.99:
+                    break
+                time.sleep(0.01)
+            self.assertTrue(c.win.get_mapped(), "assistant panel did not map within 5s")
+            self.assertFalse(c.win._placer._hidden_for_placement,
+                             "assistant panel stayed hidden for placement")
+            self.assertGreaterEqual(c.win.get_opacity(), 0.99, "assistant panel stayed transparent")
+            self.assertGreaterEqual(len(ticks), 5, "GTK main loop was blocked")
+            self.assertIn(["clients"], queries)
+
+    def test_scrolled_windows_in_handles_cyclic_assistant_shaped_tree(self):
+        class FakeContainer(self.Gtk.Box):
+            def __init__(self):
+                super().__init__()
+                self._fake_children = []
+
+            def get_children(self):
+                return list(self._fake_children)
+
+        root = FakeContainer()
+        header = FakeContainer()
+        content = FakeContainer()
+        notice = FakeContainer()
+        scroll = self.Gtk.ScrolledWindow()
+        messages = FakeContainer()
+        entry_row = FakeContainer()
+
+        # Shape like the assistant panel, plus cycles back to ancestors and self.
+        root._fake_children = [header, content]
+        header._fake_children = [root]
+        content._fake_children = [notice, scroll, entry_row]
+        notice._fake_children = [notice, content]
+        entry_row._fake_children = [root, messages]
+        messages._fake_children = [content]
+
+        found = self.dg._scrolled_windows_in(root, [])
+        self.assertEqual(found, [scroll])
+
 
 for _name in dir(base.WindowTests):
     if _name.startswith("test_") and _name not in AssistantPanelTests.__dict__:

@@ -3376,12 +3376,7 @@ class CornerPanelWindow(Gtk.Window):
             titlebar.show_all()
 
     def _scrolled_windows(self, widget, found):
-        if isinstance(widget, Gtk.ScrolledWindow):
-            found.append(widget)
-        if isinstance(widget, Gtk.Container):
-            for child in widget.get_children():
-                self._scrolled_windows(child, found)
-        return found
+        return _scrolled_windows_in(widget, found)
 
     def available_height(self):
         """Usable work-area height minus corner gaps and the window border.
@@ -4128,11 +4123,22 @@ def install_scroll_guard(scroll):
 
 
 def _scrolled_windows_in(widget, found):
-    if isinstance(widget, Gtk.ScrolledWindow):
-        found.append(widget)
-    if isinstance(widget, Gtk.Container):
-        for child in widget.get_children():
-            _scrolled_windows_in(child, found)
+    seen = set()
+    stack = [widget]
+    while stack:
+        current = stack.pop()
+        if current is None:
+            continue
+        key = id(current)
+        if key in seen:
+            continue
+        seen.add(key)
+        if isinstance(current, Gtk.ScrolledWindow):
+            found.append(current)
+        if isinstance(current, Gtk.Container):
+            for child in reversed(current.get_children()):
+                if child is not None and id(child) not in seen:
+                    stack.append(child)
     return found
 
 

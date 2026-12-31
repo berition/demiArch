@@ -1995,7 +1995,7 @@ def main():
         except (ImportError, ValueError) as exc:
             print(f"assistant: GTK3 is not available ({exc})", file=sys.stderr)
             return 1
-        dg.init("org.demiarch.float")
+        dg.init(dg.panel_window_class("bottom-center"))
         window = ChatWindow(dg)
 
         def activated(_fd, _condition):
@@ -2005,6 +2005,7 @@ def main():
 
         watch = GLib.io_add_watch(instance.server.fileno(), GLib.IO_IN, activated)
         dg.install_shutdown_signals(on_shutdown=window.close)
+        window.show_missing_helper_notice()
         window.win.show_all()
         window.connect()
         try:
