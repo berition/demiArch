@@ -318,6 +318,11 @@ hl.window_rule({
   pin = true,
   size = { "window_w", "window_h" },
   persistent_size = false,
+  border_size = 0,
+  no_shadow = true,
+  no_blur = true,
+  no_anim = true,
+  no_wobble = true,
   tag = "+no-place",
 })
 
@@ -328,6 +333,11 @@ hl.window_rule({
   pin = true,
   size = { "window_w", "window_h" },
   persistent_size = false,
+  border_size = 0,
+  no_shadow = true,
+  no_blur = true,
+  no_anim = true,
+  no_wobble = true,
   tag = "+no-place",
 })
 
@@ -338,6 +348,11 @@ hl.window_rule({
   pin = true,
   size = { "window_w", "window_h" },
   persistent_size = false,
+  border_size = 0,
+  no_shadow = true,
+  no_blur = true,
+  no_anim = true,
+  no_wobble = true,
   tag = "+no-place",
 })
 
@@ -348,6 +363,11 @@ hl.window_rule({
   pin = true,
   size = { "window_w", "window_h" },
   persistent_size = false,
+  border_size = 0,
+  no_shadow = true,
+  no_blur = true,
+  no_anim = true,
+  no_wobble = true,
   tag = "+no-place",
 })
 
@@ -358,6 +378,11 @@ hl.window_rule({
   pin = true,
   size = { "window_w", "window_h" },
   persistent_size = false,
+  border_size = 0,
+  no_shadow = true,
+  no_blur = true,
+  no_anim = true,
+  no_wobble = true,
   tag = "+no-place",
 })
 
@@ -368,6 +393,11 @@ hl.window_rule({
   pin = true,
   size = { "window_w", "window_h" },
   persistent_size = false,
+  border_size = 0,
+  no_shadow = true,
+  no_blur = true,
+  no_anim = true,
+  no_wobble = true,
   tag = "+no-place",
 })
 
@@ -378,6 +408,11 @@ hl.window_rule({
   pin = true,
   size = { "window_w", "window_h" },
   persistent_size = false,
+  border_size = 0,
+  no_shadow = true,
+  no_blur = true,
+  no_anim = true,
+  no_wobble = true,
   tag = "+no-place",
 })
 
@@ -388,6 +423,11 @@ hl.window_rule({
   pin = true,
   size = { "window_w", "window_h" },
   persistent_size = false,
+  border_size = 0,
+  no_shadow = true,
+  no_blur = true,
+  no_anim = true,
+  no_wobble = true,
   tag = "+no-place",
 })
 
@@ -400,8 +440,14 @@ hl.window_rule({
   size = { "window_w", "window_h" },
   persistent_size = false,
   move = { "monitor_w/2-window_w/2", "48" },
+  border_size = 0,
+  no_shadow = true,
+  no_blur = true,
+  no_anim = true,
+  no_wobble = true,
   tag = "+no-place",
 })
+
 
 -- ── Picture-in-Picture ────────────────────────────────────────────────────────────────────
 -- Floats in the bottom-right corner, on every workspace, keeping its shape.
@@ -464,3 +510,4 @@ hl.layer_rule({
 -- ── Wobbly windows ────────────────────────────────────────────────────────────────────────
 -- Wobble is on (visuals.lua), but tiled windows don't wobble; only floating ones do.
 hl.window_rule({ match = { float = false }, no_wobble = true })
+

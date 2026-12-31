@@ -1,0 +1,22 @@
+exit: 1
+--- stdout ---
+
+  Welcome to demiArch.
+
+  This installs Arch Linux on this computer. It asks a few questions, shows you exactly
+  what it is about to do, and only then starts. Nothing is changed before you say so.
+  You can stop at any time with Ctrl+C.
+
+  demiArch always uses whole drives: the drives you pick are completely erased.
+
+
+==> Checking your computer
+Dry run: not checking the internet connection or setting the clock.
+
+==> Which drive should demiArch use?
+--- stderr ---
+
+error: /dev/sdb is a USB or removable drive. demiArch doesn't install onto those for now; pick an internal drive: /dev/nvme0n1
+
+Nothing on your drives was changed.
+--- commands ---

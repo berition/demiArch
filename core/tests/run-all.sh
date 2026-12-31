@@ -56,6 +56,8 @@ standalone=(
   test-tooltip-borders-493
   test-displays-popup-426
   test-corner-popups-floating-536
+  test-bar-panel-atomic-claim
+  test-popup-open-animation
   test-close-issues-on-staging
   test-auto-hdr-602
   test-demiarch-bar-startup
@@ -85,6 +87,7 @@ standalone=(
   test-magic-lamp-279
   test-magic-lamp-514
   test-magic-lamp-558
+  test-magic-lamp-occlusion-701
   test-native-gtk-menus
   test-numlock-589
   test-panel-sort-603
@@ -93,6 +96,7 @@ standalone=(
   test-session-daemons
   test-session-log-233
   test-swaync-bar-gap-414
+  test-swaync-offset-seed
   test-swaync-shutdown
   test-titlebar-float-button-392
   test-tray-context-menu-397
@@ -146,6 +150,8 @@ standalone=(
   test-wallpaper-574
   test-wallpaper-611
   test-live-latest-release-646
+  test-advanced-disks-562
+  test-simple-install-regression-562
 )
 
 usage() {

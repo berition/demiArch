@@ -4,7 +4,8 @@
 #
 #   taskbar.sh ADDRESS BUTTON
 #
-#   BUTTON 1  left: focus the window (and switch to its workspace). Clicking the focused window
+#   BUTTON 1  left: focus the window (and switch to its workspace) and raise it to the top.
+#             Clicking the focused window
 #             minimizes it. Clicking a minimized window restores it. Focusing from the taskbar
 #             leaves the cursor where it is; Super+H/J/K/L still warps the cursor to the focused
 #             window.
@@ -62,6 +63,10 @@ active=$(hyprctl activewindow -j 2>/dev/null | jq -r '.address // empty')
 sel="window = \"address:$address\""
 
 focus() { dispatch "hl.dsp.focus({ $sel })"; }
+# Focusing does not change the stacking order, so a floating window behind others stayed
+# behind after a taskbar click (#702). Raise it the same way Alt+Tab and Super+H/J/K/L do
+# (#197): hl.dsp.window.alter_zorder top, which Hyprland 0.57 accepts for a window selector.
+raise() { dispatch "hl.dsp.window.alter_zorder({ mode = \"top\", $sel })"; }
 
 minimized() {
   [[ $workspace == special:minimized || " $tags " == *" demiarch-minimized "* ||
@@ -91,6 +96,7 @@ case $button in
     else
       save_cursor
       focus
+      raise
       restore_cursor
     fi ;;
 esac
