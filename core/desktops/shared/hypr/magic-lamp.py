@@ -166,6 +166,13 @@ def cached_frame_path(address):
     return os.path.join(frames_cache_dir(), f"{addr}.png")
 
 
+def cached_frame_meta_path(address):
+    addr = normalize_address(address)
+    if not addr:
+        return None
+    return os.path.join(frames_cache_dir(), f"{addr}.json")
+
+
 # ── Configuration ──────────────────────────────────────────────────────────────────────────
 
 
@@ -263,6 +270,42 @@ def log_diagnostic(level, message):
             fh.write(f"{stamp} [{level}] {text}\n")
     except Exception:
         pass
+
+
+def log_window_trace(
+    action,
+    address,
+    outcome,
+    *,
+    direction=None,
+    state=None,
+    rect=None,
+    reason=None,
+    renderer=None,
+):
+    """Write a concise single-line trace entry to magic-lamp.log for live diagnosis (#598)."""
+    parts = [str(action)]
+    if direction:
+        parts.append(f"dir={direction}")
+    parts.append(f"addr={normalize_address(address) or address}")
+    if isinstance(state, dict) and state.get("present"):
+        cls = state.get("class") or state.get("initial_class") or ""
+        if cls:
+            parts.append(f"class={cls}")
+        parts.append(f"xwayland={1 if state.get('xwayland') else 0}")
+        if state.get("pid") is not None:
+            parts.append(f"pid={state['pid']}")
+        srect = state.get("rect")
+        if srect is not None:
+            parts.append(f"win={int(round(srect.x))},{int(round(srect.y))},{int(round(srect.w))}x{int(round(srect.h))}")
+    if rect is not None:
+        parts.append(f"rect={int(round(rect.x))},{int(round(rect.y))},{int(round(rect.w))}x{int(round(rect.h))}")
+    if renderer:
+        parts.append(f"renderer={renderer}")
+    parts.append(f"outcome={outcome}")
+    if reason:
+        parts.append(f"reason={reason}")
+    log_diagnostic("trace", " ".join(parts))
 
 
 def record_last_action(action, status, **details):
@@ -901,11 +944,16 @@ def capture_is_occluded(address, capture_rect=None):
     return window_is_occluded(address, clients, capture_rect)
 
 
+EXCLUDED_WINDOW_CLASSES = frozenset({"steam", "steamwebhelper"})
+ALLOW_STEAM_ENV = "DEMIARCH_MAGIC_LAMP_ALLOW_STEAM"
+MAX_CAPTURE_BORDER_PAD = 48.0
+
+
 def window_capture_state(address, clients):
     """State of one window in a hyprctl clients list, for detecting changes during capture.
 
     Returns None when the list is unusable, {"present": False} when the window is gone,
-    otherwise present/mapped/hidden flags and its rect.
+    otherwise present/mapped/hidden flags, identity fields, and its rect.
     """
     addr = normalize_address(address)
     if not addr or not isinstance(clients, list):
@@ -920,8 +968,128 @@ def window_capture_state(address, clients):
             "mapped": client.get("mapped") is not False,
             "hidden": bool(client.get("hidden")),
             "rect": _client_rect(client),
+            "class": str(client.get("class") or ""),
+            "initial_class": str(client.get("initialClass") or ""),
+            "pid": client.get("pid"),
+            "xwayland": bool(client.get("xwayland")),
         }
     return {"present": False}
+
+
+def window_excluded_reason(state, environ=None):
+    """Return a skip reason when a window class is excluded from magic-lamp (#598).
+
+    Steam's XWayland client resizes, unmaps and re-buffers asynchronously on X11; skipping
+    magic-lamp for Steam-class windows falls back to plain minimize/restore. Set
+    DEMIARCH_MAGIC_LAMP_ALLOW_STEAM=1 to opt back in for live testing.
+    """
+    if not isinstance(state, dict) or not state.get("present"):
+        return None
+    env = os.environ if environ is None else environ
+    if str(env.get(ALLOW_STEAM_ENV, "")).strip().lower() in ("1", "true", "yes", "on"):
+        return None
+    for key in ("class", "initial_class"):
+        val = str(state.get(key) or "").strip().lower()
+        if val in EXCLUDED_WINDOW_CLASSES:
+            return "excluded_steam_window"
+    return None
+
+
+def capture_rect_matches_window(capture_rect, window_rect, max_border_pad=MAX_CAPTURE_BORDER_PAD):
+    """True when capture_rect plausibly matches window_rect (plus border pads, clamped).
+
+    Border expansion only moves edges outward by at most border_size + extra borders, and
+    monitor clamping only moves edges inward. A capture_rect extending far past window_rect
+    means the window moved or shrunk since minimize.sh read its geometry (#598).
+    """
+    if capture_rect is None or window_rect is None:
+        return True
+    if not capture_rect.is_valid() or not window_rect.is_valid():
+        return False
+    pad = float(max_border_pad)
+    if (window_rect.x - capture_rect.x) > pad:
+        return False
+    if (window_rect.y - capture_rect.y) > pad:
+        return False
+    if ((capture_rect.x + capture_rect.w) - (window_rect.x + window_rect.w)) > pad:
+        return False
+    if ((capture_rect.y + capture_rect.h) - (window_rect.y + window_rect.h)) > pad:
+        return False
+    return True
+
+
+def write_frame_meta(address, *, capture_rect=None, state=None, method=None):
+    """Save capture geometry and window identity beside the cached frame PNG (#598)."""
+    meta_path = cached_frame_meta_path(address)
+    if not meta_path:
+        return False
+    payload = {
+        "address": normalize_address(address),
+        "captured_at": round(time.time(), 3),
+        "method": method,
+    }
+    if capture_rect is not None:
+        payload["capture_rect"] = capture_rect.to_dict()
+    if isinstance(state, dict) and state.get("present"):
+        if state.get("rect") is not None:
+            payload["window_rect"] = state["rect"].to_dict()
+        if state.get("class"):
+            payload["class"] = state["class"]
+        if state.get("initial_class"):
+            payload["initial_class"] = state["initial_class"]
+        if state.get("pid") is not None:
+            payload["pid"] = state["pid"]
+        payload["xwayland"] = bool(state.get("xwayland"))
+    try:
+        _atomic_write_json(meta_path, payload)
+        return True
+    except OSError:
+        return False
+
+
+def read_frame_meta(address):
+    """Load the metadata sidecar for a cached frame, or None when absent/unreadable."""
+    meta_path = cached_frame_meta_path(address)
+    if not meta_path or not os.path.isfile(meta_path):
+        return None
+    try:
+        with open(meta_path, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+        return data if isinstance(data, dict) else None
+    except (OSError, json.JSONDecodeError):
+        return None
+
+
+def validate_cached_frame(meta, source_rect, live_state=None, tolerance=2.0):
+    """Return a rejection reason if a cached frame is stale for this restore, else None (#598)."""
+    if not isinstance(meta, dict):
+        return None
+    if isinstance(live_state, dict) and live_state.get("present"):
+        if meta.get("pid") is not None and live_state.get("pid") is not None:
+            if meta["pid"] != live_state["pid"]:
+                return "stale_frame_pid"
+        m_cls = str(meta.get("class") or "").strip().lower()
+        l_cls = str(live_state.get("class") or "").strip().lower()
+        if m_cls and l_cls and m_cls != l_cls:
+            return "stale_frame_class"
+        w_meta = meta.get("window_rect")
+        w_live = live_state.get("rect")
+        if isinstance(w_meta, dict) and w_live is not None:
+            try:
+                mw, mh = float(w_meta["w"]), float(w_meta["h"])
+            except (KeyError, TypeError, ValueError):
+                mw = mh = None
+            if mw is not None and (abs(mw - w_live.w) > tolerance or abs(mh - w_live.h) > tolerance):
+                return "window_size_changed"
+    c_meta = meta.get("capture_rect")
+    if isinstance(c_meta, dict) and source_rect is not None:
+        try:
+            cw, ch = float(c_meta["w"]), float(c_meta["h"])
+        except (KeyError, TypeError, ValueError):
+            cw = ch = None
+        if cw is not None and (abs(cw - source_rect.w) > tolerance or abs(ch - source_rect.h) > tolerance):
+            return "source_size_changed"
+    return None
 
 
 def capture_state_changed(before, after, tolerance=1.0):
@@ -945,8 +1113,8 @@ def capture_state_changed(before, after, tolerance=1.0):
     return None
 
 
-def overlay_window_lost(direction, state):
-    """True when the overlay's window is gone, or unmapped during a restore.
+def overlay_window_lost(direction, state, *, initial_rect=None, tolerance=2.0):
+    """True when the overlay's window is gone, or unmapped/resized during a restore.
 
     A minimized window stays mapped (hidden by opacity), so an unmapped window means the
     app withdrew it, as Steam does when it hides to the tray. During a minimize the window
@@ -956,8 +1124,21 @@ def overlay_window_lost(direction, state):
         return False
     if not state.get("present"):
         return True
-    if direction == "restore" and (not state.get("mapped") or state.get("hidden")):
-        return True
+    if direction == "restore":
+        if not state.get("mapped") or state.get("hidden"):
+            return True
+        if initial_rect is not None and state.get("rect") is not None:
+            r = state["rect"]
+            if any(
+                abs(x - y) > tolerance
+                for x, y in (
+                    (initial_rect.x, r.x),
+                    (initial_rect.y, r.y),
+                    (initial_rect.w, r.w),
+                    (initial_rect.h, r.h),
+                )
+            ):
+                return True
     return False
 
 
@@ -1162,6 +1343,12 @@ def clear_frame_cache(address=None):
                 removed = 1
             except OSError:
                 pass
+        meta_path = cached_frame_meta_path(address)
+        if meta_path and os.path.isfile(meta_path):
+            try:
+                os.unlink(meta_path)
+            except OSError:
+                pass
         return removed
     d = frames_cache_dir()
     if not os.path.isdir(d):
@@ -1171,6 +1358,11 @@ def clear_frame_cache(address=None):
             try:
                 os.unlink(os.path.join(d, name))
                 removed += 1
+            except OSError:
+                pass
+        elif name.endswith(".json"):
+            try:
+                os.unlink(os.path.join(d, name))
             except OSError:
                 pass
     return removed
@@ -2816,13 +3008,24 @@ def _play_gtk_overlay(
             return False
 
         window_lost = threading.Event()
+        initial_watch_rect = None
+        if direction == "restore":
+            try:
+                _init_state = window_capture_state(address, _hyprctl_json(["clients"]))
+                if _init_state and _init_state.get("present"):
+                    initial_watch_rect = _init_state.get("rect")
+            except Exception:
+                initial_watch_rect = None
 
         def watch_window():
             # Runs off the main loop so a slow hyprctl never stalls the animation.
             while not watch_stop.wait(WINDOW_CHECK_INTERVAL_MS / 1000.0):
                 try:
+                    watch_rect = None if state["holding"] else initial_watch_rect
                     if overlay_window_lost(
-                        direction, window_capture_state(address, _hyprctl_json(["clients"]))
+                        direction,
+                        window_capture_state(address, _hyprctl_json(["clients"])),
+                        initial_rect=watch_rect,
                     ):
                         window_lost.set()
                         return
@@ -3456,23 +3659,58 @@ def cmd_capture(args):
         return 1
 
     before = window_capture_state(addr, _hyprctl_json(["clients"]))
-    ok, saved, method = capture_window_frame(
-        addr, rect, output_path=out_path, timeout_ms=cfg["capture_timeout_ms"]
-    )
-    # Steam and other XWayland apps resize, unmap and respawn windows on their own. A frame
-    # grabbed while that happened can show a torn or partial window, so drop it (#598).
-    if ok:
-        changed = capture_state_changed(before, window_capture_state(addr, _hyprctl_json(["clients"])))
-        if changed:
-            ok, method = False, changed
-            if saved and args.output:
-                try:
-                    os.unlink(saved)
-                except OSError:
-                    pass
+    if not args.force:
+        excl = window_excluded_reason(before)
+        if excl:
+            if not args.output:
+                clear_frame_cache(address=addr)
+            log_window_trace("capture", addr, "skipped", state=before, rect=rect, reason=excl)
+            record_last_action("capture", "skipped", address=addr, reason=excl)
+            if args.json:
+                print(json.dumps({"ok": False, "address": addr, "reason": excl}, indent=2, sort_keys=True))
+            return 1
+
+    pre_fail = None
+    if before is not None:
+        if not before.get("present"):
+            pre_fail = "window_gone"
+        elif not before.get("mapped") or before.get("hidden"):
+            pre_fail = "window_unmapped"
+        elif not capture_rect_matches_window(rect, before.get("rect")):
+            pre_fail = "capture_rect_mismatch"
+
+    after = None
+    if pre_fail:
+        ok, saved, method = False, None, pre_fail
+    else:
+        ok, saved, method = capture_window_frame(
+            addr, rect, output_path=out_path, timeout_ms=cfg["capture_timeout_ms"]
+        )
+        # Steam and other XWayland apps resize, unmap and respawn windows on their own. A frame
+        # grabbed while that happened can show a torn or partial window, so drop it (#598).
+        if ok:
+            after = window_capture_state(addr, _hyprctl_json(["clients"]))
+            changed = capture_state_changed(before, after)
+            if changed:
+                ok, method = False, changed
+                if saved and args.output:
+                    try:
+                        os.unlink(saved)
+                    except OSError:
+                        pass
+    if ok and not args.output:
+        write_frame_meta(addr, capture_rect=rect, state=after or before, method=method)
     if not ok and not args.output:
         # Drop any older frame so a later restore never animates a stale image.
         clear_frame_cache(address=addr)
+    log_window_trace(
+        "capture",
+        addr,
+        "ok" if ok else "fallback",
+        state=after or before,
+        rect=rect,
+        reason=None if ok else method,
+    )
     record_last_action(
         "capture",
         "ok" if ok else "fallback",
@@ -3593,25 +3831,93 @@ def cmd_animate(args):
             )
         return 0
 
+    live_state = window_capture_state(plan["address"], _hyprctl_json(["clients"]))
+    excl = window_excluded_reason(live_state)
+    if excl:
+        log_window_trace(
+            "animate",
+            plan["address"],
+            "skipped",
+            direction=plan["direction"],
+            state=live_state,
+            rect=plan["source"],
+            reason=excl,
+        )
+        record_last_action(
+            "animate",
+            "skipped",
+            direction=plan["direction"],
+            address=plan["address"],
+            edge=plan["edge"],
+            reason=excl,
+        )
+        if args.json:
+            print(json.dumps({"ok": False, "reason": excl}))
+        return 1
+
+    if plan["direction"] == "restore":
+        restore_fail = None
+        if live_state is not None:
+            if not live_state.get("present"):
+                restore_fail = "window_gone"
+            elif not live_state.get("mapped") or live_state.get("hidden"):
+                restore_fail = "window_unmapped"
+        if not restore_fail and plan["image_path"] and not args.image:
+            restore_fail = validate_cached_frame(
+                read_frame_meta(plan["address"]), plan["source"], live_state
+            )
+            if restore_fail:
+                clear_frame_cache(address=plan["address"])
+        if restore_fail:
+            log_window_trace(
+                "animate",
+                plan["address"],
+                "fallback",
+                direction="restore",
+                state=live_state,
+                rect=plan["source"],
+                reason=restore_fail,
+            )
+            record_last_action(
+                "animate",
+                "fallback",
+                direction="restore",
+                address=plan["address"],
+                edge=plan["edge"],
+                reason=restore_fail,
+            )
+            if args.json:
+                print(json.dumps({"ok": False, "reason": restore_fail}))
+            return 1
+
     img = plan["image_path"]
     capture_method = "cache" if img else None
     if not img and plan["direction"] == "minimize":
-        before = window_capture_state(plan["address"], _hyprctl_json(["clients"]))
+        before = live_state
         ok_cap, saved, method = capture_window_frame(
             plan["address"],
             plan["source"],
             timeout_ms=cfg["capture_timeout_ms"],
         )
-        if ok_cap and capture_state_changed(
-            before, window_capture_state(plan["address"], _hyprctl_json(["clients"]))
-        ):
+        after = window_capture_state(plan["address"], _hyprctl_json(["clients"])) if ok_cap else None
+        if ok_cap and capture_state_changed(before, after):
             ok_cap = False
             clear_frame_cache(address=plan["address"])
         if ok_cap:
+            write_frame_meta(plan["address"], capture_rect=plan["source"], state=after or before, method=method)
             img = saved
             capture_method = method
 
     if not img:
+        log_window_trace(
+            "animate",
+            plan["address"],
+            "fallback",
+            direction=plan["direction"],
+            state=live_state,
+            rect=plan["source"],
+            reason="no_captured_frame",
+        )
         record_last_action(
             "animate",
             "fallback",
@@ -3627,6 +3933,7 @@ def cmd_animate(args):
     draw_cfg = dict(cfg)
     if plan.get("edge") in ("bottom", "top", "left", "right"):
         draw_cfg["edge"] = plan["edge"]
+    req_renderer = getattr(args, "renderer", None)
     played, reason = play_gtk_overlay(
         plan["address"],
         plan["direction"],
@@ -3642,12 +3949,22 @@ def cmd_animate(args):
         hold_timeout_ms=getattr(args, "hold_timeout_ms", None) or HOLD_TIMEOUT_MS,
         hold_settle_ms=clamp_hold_settle_ms(getattr(args, "hold_settle_ms", HANDOFF_SETTLE_MS)),
         corner_mask=corner_mask,
-        renderer=getattr(args, "renderer", None),
+        renderer=req_renderer,
         border_pads=border_pads,
     )
     if played and plan["direction"] == "restore" and not cfg.get("cache_frames", True):
         clear_frame_cache(address=plan["address"])
 
+    log_window_trace(
+        "animate",
+        plan["address"],
+        "ok" if played else "fallback",
+        direction=plan["direction"],
+        state=live_state,
+        rect=plan["source"],
+        reason=None if played else reason,
+        renderer=resolve_renderer(req_renderer if isinstance(req_renderer, str) else None),
+    )
     record_last_action(
         "animate",
         "ok" if played else "fallback",
