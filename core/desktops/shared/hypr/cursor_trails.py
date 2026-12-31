@@ -888,6 +888,8 @@ def apply_overrides(preset, overrides, root=None, sprite_fallback=False):
     for key, value in overrides.items():
         if key == "size":
             out["size"] = value
+            if mode == "ribbon":
+                out["ribbon"]["start_width"] = value
         elif key == "fade":
             out["lifetime_ms"] = value
         elif key == "amount":
@@ -943,6 +945,12 @@ def _validate_saved(raw):
     if errors:
         raise TrailError(errors)
     return out
+
+
+def saved_config(environ=None):
+    """Return the complete saved settings, including whether a file exists."""
+    path = paths(environ)["settings"]
+    return {"exists": os.path.lexists(path), "settings": _saved(path)}
 
 
 def _saved(path):
@@ -1005,8 +1013,17 @@ def _write_lock(locations, blocking=True):
     directory = os.path.dirname(locations["log"])
     _check_write(locations["log"])
     os.makedirs(directory, mode=0o700, exist_ok=True)
-    fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    # Use a dedicated file: the settings adapter locks the shared state directory.
+    dir_fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
+        fd = os.open("cursor-trails.lock",
+                     os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,
+                     0o600, dir_fd=dir_fd)
+    finally:
+        os.close(dir_fd)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise TrailError("invalid cursor trails lock file")
         fcntl.flock(fd, fcntl.LOCK_EX if blocking else fcntl.LOCK_EX | fcntl.LOCK_NB)
         yield
     finally:
@@ -1123,6 +1140,9 @@ def _prepare(args, environ=None):
 
     _check_write(locations["log"])
     _log_entries(locations["log"])
+    expected = getattr(args, "expected_config", None)
+    if expected is not None and saved_config(environ) != expected:
+        raise TrailError("cursor trail settings were changed elsewhere; nothing was changed")
 
     if action == "reset":
         _check_write(locations["settings"])
@@ -1145,6 +1165,14 @@ def _prepare(args, environ=None):
             settings["enabled"] = action == "on"
             if settings["enabled"] and selected is None:
                 raise TrailError("no usable preset")
+
+        elif action == "restore":
+            settings = _validate_saved(args.settings)
+            _check_write(locations["settings"])
+            if args.settings_exists:
+                operations.append(("write", locations["settings"], _dump(settings)))
+            elif os.path.lexists(locations["settings"]):
+                operations.append(("remove", locations["settings"], None))
 
         elif action == "set":
             entry = resolve(entries, args.preset)
@@ -1290,7 +1318,8 @@ def _prepare(args, environ=None):
             new = settings["overrides"].get(key)
             if old != new:
                 _change(changes, "overrides." + key, old, new)
-        if original != settings or any(op[1] == locations["settings"] for op in operations):
+        if action != "restore" and (
+                original != settings or any(op[1] == locations["settings"] for op in operations)):
             operations = [op for op in operations if op[1] != locations["settings"]]
             _check_write(locations["settings"])
             content = _dump(_validate_saved(settings))
@@ -1363,6 +1392,8 @@ def change_settings(args, environ=None):
                 except (OSError, TrailError):
                     pass
             raise
+        if hasattr(args, "expected_config"):
+            result["saved_config"] = saved_config(environ)
         detail = _changes_text(result["changes"])
         if len(detail) > 400:
             detail = detail[:397] + "..."

@@ -541,8 +541,22 @@ game draws itself.
 
 Cursor trails are an optional effect that follows the pointer. They are off by default
 and do not change your pointer itself. All trails can appear on every monitor
-and let clicks pass through to the windows below. The default is a ribbon. To turn
-it on, run:
+and let clicks pass through to the windows below. The default is a ribbon.
+
+### Use the Cursor settings page
+
+1. Open **Settings → Input → Cursor** and scroll to **Cursor trails**.
+2. Choose a **Cursor trail preset**. Your own presets appear in the same list.
+3. Move the sliders to change the size, the number of particles or the length of the
+   trail, and how long it takes to fade.
+4. Check the preview at the bottom of the card. Turn on **Use cursor trails** to see
+   the trail behind your pointer.
+
+Choices save automatically. The preview works even while trails are off. If trails
+are on but paused, the card explains why. Changes made with the commands below also
+appear on this page.
+
+To turn trails on and off from a terminal, run:
 
 ```bash
 demiarch cursor-trails on
@@ -610,7 +624,7 @@ The result also says whether the background process would need to start or stop
 
 | Command | What it does |
 | --- | --- |
-| `config size VALUE` | Sets the size of particles and tether points, from 1 to 32 |
+| `config size VALUE` | Sets the ribbon width or the size of particles and tether points, from 1 to 32 |
 | `config amount VALUE` | Sets particle density (1-100), or ribbon or tether length (10-500) |
 | `config fade VALUE` | Sets how long the trail lasts, from 100 to 2000 milliseconds |
 | `config fps VALUE` | Sets the frame-rate limit, from 1 to 60; the default is 30 |
@@ -641,6 +655,12 @@ Each successful change is recorded in the last-action log,
 the log is `$XDG_STATE_HOME/demiarch/cursor-trails.log`. Only the last 20 actions are
 kept. The log does not record pointer positions. Dry runs and rejected commands do not
 write to it. All commands accept `--json`.
+
+Apps connected through ~demiarch mcp~ can read these settings by name, such as
+`cursor/trails-enabled`, `cursor/trails-preset`, `cursor/trails-size`,
+`cursor/trails-amount` and `cursor/trails-fade`. Changing them requires
+`demiarch mcp --allow-writes`. Each change is logged, and `undo` restores all of the
+cursor trail settings from before that change.
 
 ### Make your own trail preset
 

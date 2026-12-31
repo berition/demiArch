@@ -728,7 +728,7 @@ def morph_style_gui_check(win, cards, Gtk):
             for c in widget.get_children():
                 walk(c)
 
-    walk(win)
+    walk(cards[0] if cards else win)
     items = []
     if len(combos) == 1:
         model = combos[0].get_model()
@@ -1118,6 +1118,141 @@ def _edge_controls(card, Gtk):
     return kinds(rows[0]), kinds(rows[-1])
 
 
+def trails_gui_check(env, cards, Gtk):
+    """#568: Cursor trails card uses the same saved settings as the CLI."""
+    import json
+    import subprocess
+    import time
+    import cursor_trails as ct
+
+    if len(cards) != 5:
+        check("#568: GTK3 window: cursor trails card is last", False, str(len(cards)))
+        return
+    card = cards[-1]
+    widgets = []
+
+    def walk(widget):
+        widgets.append(widget)
+        if isinstance(widget, Gtk.Container):
+            for child in widget.get_children():
+                walk(child)
+
+    walk(card)
+    switches = [w for w in widgets if isinstance(w, Gtk.Switch)]
+    combos = [w for w in widgets if isinstance(w, Gtk.ComboBoxText)]
+    sliders = [w for w in widgets if isinstance(w, Gtk.Scale)]
+    previews = [w for w in widgets if isinstance(w, Gtk.DrawingArea)]
+    labels = [w for w in widgets if isinstance(w, Gtk.Label)]
+    check("#568: GTK3 window: cursor trails starts with a switch and ends with a preview",
+          bool(switches) and bool(previews) and card.get_children()[-1] is previews[-1]
+          and [w for w in widgets if isinstance(w, (Gtk.Switch, Gtk.ComboBox, Gtk.Scale))][0] is switches[0]
+          and len(combos) == 1 and len(sliders) == 3)
+    if not (switches and combos and len(sliders) == 3 and previews):
+        return
+
+    keys = ("XDG_STATE_HOME", "XDG_RUNTIME_DIR", "HYPRLAND_INSTANCE_SIGNATURE")
+    old = {key: os.environ.get(key) for key in keys}
+    os.environ["XDG_STATE_HOME"] = os.path.join(env.home, ".local", "state")
+    os.environ.pop("XDG_RUNTIME_DIR", None)
+    os.environ.pop("HYPRLAND_INSTANCE_SIGNATURE", None)
+    locations = ct.paths()
+
+    def pump(seconds=0):
+        end = time.monotonic() + seconds
+        while True:
+            while Gtk.events_pending():
+                Gtk.main_iteration()
+            if time.monotonic() >= end:
+                break
+            time.sleep(0.02)
+
+    def cli(*args):
+        environment = dict(os.environ)
+        result = subprocess.run(
+            [sys.executable, "-B", os.path.join(HYPR_DIR, "cursor_trails.py"), *args],
+            env=environment, capture_output=True, text=True, timeout=20)
+        if result.returncode:
+            raise AssertionError((args, result.stdout, result.stderr))
+        return result.stdout
+
+    def saved():
+        with open(locations["settings"], encoding="utf-8") as fh:
+            return json.load(fh)
+
+    switch = switches[0]
+    combo = combos[0]
+    size, amount, fade = sliders
+    reduced = locations["reduced_effects"]
+    user = os.path.join(locations["user"], "mine.json")
+    try:
+        check("#568: GTK3 window: cursor trails are off by default and write nothing",
+              not switch.get_active() and combo.get_active_id() == "builtin:ribbon"
+              and size.get_value() == 5 and not os.path.exists(locations["settings"]))
+        switch.set_active(True)
+        pump()
+        check("#568: GTK3 window: cursor trails switch turns trails on", saved()["enabled"])
+        size.set_value(12)
+        amount.set_value(180)
+        fade.set_value(900)
+        pump(0.3)
+        check("#568: GTK3 window: cursor trail sliders save size, length and fade",
+              saved()["overrides"] == {"size": 12, "amount": 180, "fade": 900}, str(saved()))
+
+        os.makedirs(locations["user"], exist_ok=True)
+        with open(user, "w", encoding="utf-8") as fh:
+            json.dump({"version": 1, "name": "My Dots", "mode": "particles"}, fh)
+        cli("set", "builtin:particles")
+        cli("off")
+        pump(1.2)
+        seen_external = combo.get_active_id() == "builtin:particles"
+        combo.set_active_id("user:mine")
+        selected_user = saved()["preset"] == "user:mine"
+        check("#568: GTK3 window: cursor trails follow CLI changes and offer user presets",
+              not switch.get_active() and seen_external and selected_user
+              and amount.get_adjustment().get_upper() == 100
+              and "amount" not in saved()["overrides"], str(saved()))
+        amount.set_value(15)
+        pump(0.3)
+        check("#568: GTK3 window: particle density saves through the slider",
+              saved()["overrides"].get("amount") == 15, str(saved()))
+
+        cli("on")
+        with open(reduced, "w", encoding="utf-8") as fh:
+            json.dump({"enabled": True}, fh)
+        pump(1.2)
+        check("#568: GTK3 window: paused cursor trails show the reason",
+              switch.get_active() and any(w.get_visible() and "Reduced Effects" in w.get_text()
+                                          for w in labels),
+              str([w.get_text() for w in labels]))
+        os.unlink(reduced)
+
+        try:
+            import cairo
+        except ImportError:
+            print("skip  cursor trail preview drawing: cairo is not available")
+        else:
+            drawn = []
+            for preset in ("builtin:ribbon", "builtin:particles", "builtin:tether"):
+                combo.set_active_id(preset)
+                surface = cairo.ImageSurface(cairo.FORMAT_ARGB32,
+                                             max(1, previews[0].get_allocated_width()),
+                                             max(1, previews[0].get_allocated_height()))
+                previews[0].draw(cairo.Context(surface))
+                surface.flush()
+                drawn.append(bytes(surface.get_data()))
+            check("#568: GTK3 window: preview draws each cursor trail style",
+                  len(set(drawn)) == 3 and all(any(data) for data in drawn))
+    finally:
+        for path in (reduced, user, locations["settings"], locations["log"]):
+            if os.path.lexists(path):
+                os.unlink(path)
+        for key, value in old.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+
+
 def gui_check(env):
     if not os.environ.get("DISPLAY"):
         check("GTK3 window: skipped (no DISPLAY; run under xvfb-run)", False)
@@ -1191,8 +1326,8 @@ def gui_check(env):
                     walk(c)
 
         walk(win)
-        check("GTK3 window: four cards (demiarch-cursor, cursor theme, import, demiarch-cursor packs)", len(cards) == 4, str(len(cards)))
-        check("GTK3 window: one switch (demiarch-cursor on/off) and three spins (size, morph, theme size)", len(switches) == 1 and len(spins) == 3, f"{len(switches)} switches, {len(spins)} spins")
+        check("GTK3 window: five cards (demiarch-cursor, cursor theme, import, demiarch-cursor packs, cursor trails)", len(cards) == 5, str(len(cards)))
+        check("GTK3 window: two switches (demiarch-cursor, cursor trails) and three spins (size, morph, theme size)", len(switches) == 2 and len(spins) == 3, f"{len(switches)} switches, {len(spins)} spins")
         check("GTK3 window: morph duration spin shows the saved default 330", any(s.get_value_as_int() == 330 for s in spins))
         labels = sorted(r.get_label() for r in radios)
         check("GTK3 window: theme list shows installed themes", "Adwaita" in labels and "GuiTheme" in labels, str(labels))
@@ -1204,7 +1339,7 @@ def gui_check(env):
             detail.append((bottom, top))
             if set(bottom) & set(top):
                 ok = False
-        check("UI proximity: no identical controls at adjacent edges of neighboring cards", ok and len(cards) == 4, str(detail))
+        check("UI proximity: no identical controls at adjacent edges of neighboring cards", ok and len(cards) == 5, str(detail))
         morph_style_gui_check(win, cards, Gtk)
 
         # The generated demiarch theme has no Remove button; other user themes keep theirs.
@@ -1246,7 +1381,7 @@ def gui_check(env):
                     walk_cards(c)
 
         walk_cards(win)
-        ok = len(cards) == 4
+        ok = len(cards) == 5
         detail = []
         for a, b in zip(cards, cards[1:]):
             _, bottom = _edge_controls(a, Gtk)
@@ -1255,6 +1390,7 @@ def gui_check(env):
             if set(bottom) & set(top):
                 ok = False
         check("UI proximity: still holds with the generated demiarch theme listed", ok, str(detail))
+        trails_gui_check(env, cards, Gtk)
         advanced_gui_check(env, Gtk)
 
         # Changing the switch writes the shared store.
