@@ -360,6 +360,11 @@ class LyPreview:
             for fg, bg in ((top, self.bg), (mid, top), (bottom, mid)):
                 for ch in ("\u2591", "\u2592", "\u2593", "\u2588"):
                     self.fire.append((ch, fg, bg))
+            # Pre-seed the fire to steady-state height so frame 0 matches a live ly VT
+            # (fire rises 1 row per step; ~max(40, h) steps reaches steady-state ~30-45 rows).
+            for _ in range(max(40, h)):
+                self._doom_step(paint=False)
+            self._doom_paint()
         elif a == "matrix":
             # src/animations/Matrix.zig. Row 0 of dots is off-screen above the terminal.
             self.matrix_min = self._int("cmatrix_min_codepoint")
@@ -379,6 +384,10 @@ class LyPreview:
                 self.dots[w + x][0] = 32
             self.matrix_frame = 3
             self.matrix_count = 0
+            # Pre-seed rain columns so frame 0 shows active rain like a live ly VT.
+            for _ in range(max(40, h + h // 2)):
+                self._matrix_advance()
+            self._matrix_paint()
         elif a == "gameoflife":
             # src/animations/GameOfLife.zig
             density = float(self.settings["gameoflife_initial_density"])
@@ -449,27 +458,52 @@ class LyPreview:
                 out[y * w + x] = palette[int(f(ln * 5.0)) % 12]
         self.background = out
 
-    def _doom(self):
+    def _doom_step(self, paint=True):
         w, h = self.cols, self.rows
         buf = self.fire_buffer
         rng = self.rng
+        fire = self.fire
+        bg = self.background
+        fh = self.fire_height
+        fs = self.fire_spread
+        fs2 = fs * 2
+        randint = rng.randint
         for x in range(w):
             for y in range(1, h):
                 src = y * w + x
-                loss = rng.randint(0, 9)
-                spread = rng.randint(0, self.fire_spread * 2)
-                dst = max(0, src - w + self.fire_spread - spread)
+                loss = randint(0, 9)
+                spread = randint(0, fs2)
+                dst = src - w + fs - spread
+                if dst < 0:
+                    dst = 0
                 level = buf[src]
-                new = max(0, level - (1 if loss >= self.fire_height else 0))
+                new = level - 1 if loss >= fh and level > 0 else level
                 buf[dst] = new
-                self.background[src] = self.fire[level]
-                self.background[dst] = self.fire[new]
-            self._put_bg(x, h - 1, self.fire[12])
+                if paint:
+                    bg[src] = fire[level]
+                    bg[dst] = fire[new]
+            if paint:
+                self._put_bg(x, h - 1, fire[12])
+
+    def _doom_paint(self):
+        w, h = self.cols, self.rows
+        buf = self.fire_buffer
+        fire = self.fire
+        bg = self.background
+        for i in range(w * (h - 1)):
+            bg[i] = fire[buf[i]]
+        src_cell = fire[12]
+        base = (h - 1) * w
+        for x in range(w):
+            bg[base + x] = src_cell
+
+    def _doom(self):
+        self._doom_step(paint=True)
 
     def _matrix_char(self, n):
         return n % self.matrix_range + self.matrix_min
 
-    def _matrix(self):
+    def _matrix_advance(self):
         w, h = self.cols, self.rows
         dots = self.dots
         rng = self.rng
@@ -477,63 +511,73 @@ class LyPreview:
         def empty(v):
             return v is None or v == 32
 
-        self.matrix_count += 1
-        if self.matrix_count > 8:  # Matrix.zig: FRAME_DELAY = 8
-            self.matrix_frame += 1
-            if self.matrix_frame > 4:
-                self.matrix_frame = 1
-            self.matrix_count = 0
-            for x in range(0, w, 2):
-                line = self.matrix_lines[x]
-                if self.matrix_frame <= line[2]:
-                    continue
-                if dots[x][0] is None and dots[w + x][0] == 32:
-                    if line[0] > 0:
-                        line[0] -= 1
-                    else:
-                        n = rng.getrandbits(16)
-                        line[1] = n % (h - 3) + 3
-                        dots[x][0] = self._matrix_char(n)
-                        line[0] = n % (h + 1)
-                y = 0
-                first = True
-                while y <= h:
-                    while y <= h and empty(dots[w * y + x][0]):
-                        y += 1
-                    if y > h:
-                        break
-                    tail = y
-                    seg = 0
-                    while y <= h and not empty(dots[w * y + x][0]):
-                        dot = dots[w * y + x]
-                        dot[1] = False
-                        n = rng.getrandbits(16)
-                        if n % 8 == 0:
-                            dot[0] = self._matrix_char(n)
-                        y += 1
-                        seg += 1
-                    if y > h:
-                        dots[w * tail + x][0] = 32
-                        break
-                    dot = dots[w * y + x]
-                    dot[0] = self._matrix_char(rng.getrandbits(16))
-                    dot[1] = True
-                    if seg > line[1] or not first:
-                        dots[w * tail + x][0] = 32
-                        dots[x][0] = None
-                    first = False
+        self.matrix_frame += 1
+        if self.matrix_frame > 4:
+            self.matrix_frame = 1
+        for x in range(0, w, 2):
+            line = self.matrix_lines[x]
+            if self.matrix_frame <= line[2]:
+                continue
+            if dots[x][0] is None and dots[w + x][0] == 32:
+                if line[0] > 0:
+                    line[0] -= 1
+                else:
+                    n = rng.getrandbits(16)
+                    line[1] = n % (h - 3) + 3
+                    dots[x][0] = self._matrix_char(n)
+                    line[0] = n % (h + 1)
+            y = 0
+            first = True
+            while y <= h:
+                while y <= h and empty(dots[w * y + x][0]):
                     y += 1
+                if y > h:
+                    break
+                tail = y
+                seg = 0
+                while y <= h and not empty(dots[w * y + x][0]):
+                    dot = dots[w * y + x]
+                    dot[1] = False
+                    n = rng.getrandbits(16)
+                    if n % 8 == 0:
+                        dot[0] = self._matrix_char(n)
+                    y += 1
+                    seg += 1
+                if y > h:
+                    dots[w * tail + x][0] = 32
+                    break
+                dot = dots[w * y + x]
+                dot[0] = self._matrix_char(rng.getrandbits(16))
+                dot[1] = True
+                if seg > line[1] or not first:
+                    dots[w * tail + x][0] = 32
+                    dots[x][0] = None
+                first = False
+                y += 1
+
+    def _matrix_paint(self):
+        w, h = self.cols, self.rows
+        dots = self.dots
         blank = (" ", self.colors["cmatrix_fg"], self.bg)
+        fg_normal = self.colors["cmatrix_fg"]
+        fg_head = self.colors["cmatrix_head_col"]
+        bg_col = self.bg
         for x in range(0, w, 2):
             for y in range(1, h + 1):
                 value, head = dots[w * y + x]
-                if empty(value):
+                if value is None or value == 32:
                     cell = blank
                 else:
-                    fg = self.colors["cmatrix_head_col"] if head else self.colors["cmatrix_fg"]
-                    cell = (chr(value), fg, self.bg)
+                    cell = (chr(value), fg_head if head else fg_normal, bg_col)
                 self._put_bg(x, y - 1, cell)
                 self._put_bg(x + 1, y - 1, blank)
+
+    def _matrix(self):
+        self.matrix_count += 1
+        if self.matrix_count > 8:  # Matrix.zig: FRAME_DELAY = 8
+            self.matrix_count = 0
+            self._matrix_advance()
+        self._matrix_paint()
 
     def _gameoflife(self):
         w, h = self.cols, self.rows
@@ -1149,10 +1193,10 @@ def _make_widget_class():
             self.set_size_request(320, 180)
             self.connect("draw", self._on_draw)
             # GTK3 on Wayland never sends map-event, so use map/unmap.
-            self.connect("map", lambda *_: self._sync_timer())
-            self.connect("unmap", lambda *_: self._stop_timer())
-            self.connect("show", lambda *_: self._sync_timer())
-            self.connect("hide", lambda *_: self._stop_timer())
+            self.connect("map", self._on_map_or_show)
+            self.connect("unmap", self._on_unmap_or_hide)
+            self.connect("show", self._on_map_or_show)
+            self.connect("hide", self._on_unmap_or_hide)
             self.connect("hierarchy-changed", self._on_hierarchy)
             self.connect("destroy", self._on_destroy)
             self._on_hierarchy(self, None)
@@ -1241,13 +1285,22 @@ def _make_widget_class():
             self._window = window
             if window is not None:
                 self._active_handler = window.connect("notify::is-active",
-                                                      lambda *_: self._sync_timer())
+                                                      self._on_active_changed)
+            self._sync_timer()
+
+        def _on_map_or_show(self, *_args):
+            self._sync_timer()
+
+        def _on_unmap_or_hide(self, *_args):
+            self._stop_timer()
+
+        def _on_active_changed(self, *_args):
             self._sync_timer()
 
         def animation_should_run(self):
             if self._destroyed:
                 return False
-            if not self.get_mapped() or not self.get_visible():
+            if not self.get_realized() or not self.get_mapped() or not self.get_visible():
                 return False
             if self._window is not None and not self._window.is_active():
                 return False
@@ -1267,10 +1320,14 @@ def _make_widget_class():
             else:
                 self._stop_timer()
 
+        def _remove_source(self, attr):
+            src = getattr(self, attr, None)
+            setattr(self, attr, None)
+            if src is not None:
+                GLib.source_remove(src)
+
         def _stop_timer(self):
-            if self._timer is not None:
-                GLib.source_remove(self._timer)
-                self._timer = None
+            self._remove_source("_timer")
 
         def _on_tick(self):
             self._timer = None
@@ -1292,9 +1349,7 @@ def _make_widget_class():
         def _on_destroy(self, *_args):
             self._destroyed = True
             self._stop_timer()
-            if self._flash_timer is not None:
-                GLib.source_remove(self._flash_timer)
-                self._flash_timer = None
+            self._remove_source("_flash_timer")
             self._disconnect_window()
 
         @property
@@ -1303,7 +1358,7 @@ def _make_widget_class():
 
         # ------------------------------------------------------------------ drawing
         def _on_draw(self, _widget, cr):
-            if self._destroyed:
+            if self._destroyed or not self.get_realized():
                 return False
             self.draws += 1
             alloc = self.get_allocation()

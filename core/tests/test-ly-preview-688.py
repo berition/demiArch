@@ -77,6 +77,26 @@ class LyPreviewTest(unittest.TestCase):
                 self.assertEqual((last.get_width(), last.get_height()), (600, 360))
                 self.assertEqual(len(pixels(last)), last.get_stride() * 360)
 
+    def test_matrix_frame_0_has_rain(self):
+        p = lp.LyPreview({"animation": "matrix"}, cols=120, rows=34)
+        self.assertEqual(p.frame, 0)
+        non_blank = [(i % p.cols, i // p.cols, cell)
+                     for i, cell in enumerate(p.background)
+                     if cell is not None and cell[0] != " "]
+        self.assertGreater(len(non_blank), 80, "matrix should show rain immediately at frame 0")
+        rows_hit = {y for _, y, _ in non_blank}
+        self.assertGreater(len(rows_hit), 10, "matrix rain should span many rows at frame 0")
+
+    def test_doom_frame_0_reaches_steady_state_height(self):
+        p = lp.LyPreview({"animation": "doom"}, cols=240, rows=67)
+        self.assertEqual(p.frame, 0)
+        non_blank_rows = [i // p.cols for i, cell in enumerate(p.background)
+                          if cell is not None and cell[0] != " "]
+        self.assertTrue(non_blank_rows, "doom should show fire at frame 0")
+        fire_height_rows = p.rows - min(non_blank_rows)
+        self.assertGreaterEqual(fire_height_rows, 25,
+                                f"doom fire at frame 0 too short: {fire_height_rows} rows")
+
     def test_same_seed_gives_same_pixels(self):
         for animation in ("doom", "matrix", "colormix", "gameoflife"):
             with self.subTest(animation=animation):
@@ -580,6 +600,74 @@ class LySettingsPreviewTest(unittest.TestCase):
                 self.assertIsNone(app.preview)
                 self.assertIsNotNone(app.preview_note)
                 self.assertIn("python-cairo", app.preview_note.get_text())
+            finally:
+                app.on_destroy()
+                app.win.destroy()
+                self.pump(0.1)
+
+    def test_rapid_tab_and_shift_tab_survives(self):
+        """Drive the real standalone window with hundreds of fast Tab and Shift+Tab presses."""
+        xdotool = shutil.which("xdotool")
+        with tempfile.TemporaryDirectory(prefix="ly-preview-tab-688-") as tmp:
+            config = os.path.join(tmp, "config.ini")
+            shutil.copyfile(os.path.join(CORE, "packages", "ly", "config.ini"), config)
+            # 1) Real standalone subprocess driven with XTest Tab/Shift+Tab if xdotool is available.
+            if xdotool:
+                proc = subprocess.Popen(
+                    [sys.executable, "-X", "faulthandler",
+                     os.path.join(HYPR, "ly-settings.py"), "--config", config],
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                )
+                try:
+                    wid = ""
+                    deadline = time.time() + 5.0
+                    while time.time() < deadline and not wid:
+                        if proc.poll() is not None:
+                            break
+                        out = subprocess.run(
+                            [xdotool, "search", "--onlyvisible", "--pid", str(proc.pid)],
+                            capture_output=True, text=True,
+                        ).stdout.strip().splitlines()
+                        if out:
+                            wid = out[0]
+                            break
+                        time.sleep(0.05)
+                    self.assertIsNone(proc.poll(), "standalone window exited before Tab stress")
+                    self.assertTrue(wid, "could not find visible standalone window")
+                    subprocess.run([xdotool, "windowfocus", "--sync", wid],
+                                   capture_output=True, text=True)
+                    subprocess.run([xdotool, "key", "--delay", "1", "--repeat", "200", "Tab"],
+                                   capture_output=True, text=True)
+                    self.assertIsNone(proc.poll(), f"crashed during rapid Tab (rc={proc.returncode})")
+                    subprocess.run([xdotool, "key", "--delay", "1", "--repeat", "200", "Shift+Tab"],
+                                   capture_output=True, text=True)
+                    time.sleep(0.2)
+                    self.assertIsNone(proc.poll(), f"crashed during rapid Shift+Tab (rc={proc.returncode})")
+                finally:
+                    if proc.poll() is None:
+                        proc.terminate()
+                        try:
+                            proc.wait(timeout=5)
+                        except subprocess.TimeoutExpired:
+                            proc.kill()
+                            proc.wait(timeout=5)
+            # 2) In-process rapid focus traversal (400 Tab/Shift+Tab steps) verifying
+            #    focus tracking and clean teardown without leaked handlers or idle sources.
+            app = ls.LoginScreenSettings(self.dg, self.Gtk, self.Gdk, self.GLib, config)
+            app.win.show_all()
+            app.auth.hide()
+            self.pump(0.15)
+            try:
+                regions_seen = set()
+                for i in range(400):
+                    direction = (self.Gtk.DirectionType.TAB_FORWARD if i < 200
+                                 else self.Gtk.DirectionType.TAB_BACKWARD)
+                    app.win.child_focus(direction)
+                    if app.preview._hover is not None:
+                        regions_seen.add(app.preview._hover)
+                    while self.Gtk.events_pending():
+                        self.Gtk.main_iteration_do(False)
+                self.assertGreaterEqual(len(regions_seen), 3)
             finally:
                 app.on_destroy()
                 app.win.destroy()

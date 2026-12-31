@@ -713,6 +713,9 @@ class LoginScreenSettings:
         self.auth_respond = None
         self.auth_attempts = 0
         self.auth_cancelled = False
+        self.pending_sudo = None
+        self._pending_password = None
+        self._row_focus_handlers = []
         # host: an EmbeddedSettingsPage of the combined Settings window (#661).
         self.win = host if host is not None else dg.SettingsWindow("Login Screen", 760, 760,
                                      subtitle="The ly login screen: background, colors and layout")
@@ -1089,7 +1092,7 @@ class LoginScreenSettings:
             return False
 
         def contains(widget, ex, ey):
-            if not widget.get_mapped():
+            if not widget.get_realized() or not widget.get_mapped():
                 return False
             point = widget.translate_coordinates(window, 0, 0)
             if point is None:
@@ -1123,6 +1126,18 @@ class LoginScreenSettings:
             self.preview.set_hover(None)
         return False
 
+    def _on_row_focus_in(self, _widget, _event, region):
+        if self.closed or self.preview is None:
+            return False
+        self.preview.set_hover(region)
+        return False
+
+    def _on_row_focus_out(self, _widget, _event):
+        if self.closed or self.preview is None:
+            return False
+        self.preview.set_hover(None)
+        return False
+
     def watch_row(self, row, key):
         """Highlight the part of the preview a setting changes while its row is hovered
         or one of its controls has focus."""
@@ -1133,14 +1148,6 @@ class LoginScreenSettings:
         self.preview_rows.append((row, key, region))
         row.ly_preview_region = region
 
-        def enter(*_args):
-            self.preview.set_hover(region)
-            return False
-
-        def leave(*_args):
-            self.preview.set_hover(None)
-            return False
-
         seen = set()
 
         def walk(widget):
@@ -1149,11 +1156,15 @@ class LoginScreenSettings:
             seen.add(widget)
             if widget.get_can_focus() or isinstance(widget, (self.Gtk.ComboBox, self.Gtk.Switch,
                                                             self.Gtk.Entry, self.Gtk.Button)):
-                widget.connect("focus-in-event", enter)
-                widget.connect("focus-out-event", leave)
+                h_in = widget.connect("focus-in-event", self._on_row_focus_in, region)
+                h_out = widget.connect("focus-out-event", self._on_row_focus_out)
+                self._row_focus_handlers.append((widget, h_in))
+                self._row_focus_handlers.append((widget, h_out))
+            # Only walk public children (not forall internal GTK widgets); window set-focus
+            # handles internal children such as Gtk.ComboBoxText's ToggleButton via _region_for_widget.
             if isinstance(widget, self.Gtk.Container):
-                # forall visits internal children such as Gtk.ComboBoxText's ToggleButton.
-                widget.forall(walk)
+                for child in widget.get_children():
+                    walk(child)
 
         walk(row)
 
@@ -1215,16 +1226,24 @@ class LoginScreenSettings:
 
     # ------------------------------------------------------------------ inline auth
     def start_sudo(self, args, ok_text):
+        """Ask for the password inline BEFORE spawning sudo so Cancel never runs sudo
+        or trips pam_faillock."""
         self.busy = True
         self.auth_attempts = 0
         self.auth_cancelled = False
         self.auth_respond = None
-        self.win.set_status("Saving needs your password…")
+        self.pending_sudo = (args, ok_text)
+        self._pending_password = None
+        self.show_inline_auth("Enter your password to save the login screen settings:", None)
+
+    def _launch_sudo(self, args, ok_text):
         try:
             server = AskpassIpcServer(self.on_askpass_request)
             wrapper = create_askpass_wrapper(server.socket_path)
         except OSError as err:
             self.busy = False
+            self.pending_sudo = None
+            self._pending_password = None
             self.win.set_status(f"Could not ask for the password ({err}); run ly-settings.sh with sudo",
                                 error=True)
             self.reload()
@@ -1252,6 +1271,8 @@ class LoginScreenSettings:
         cancelled = self.auth_cancelled
         self.proc = None
         self.auth_respond = None
+        self.pending_sudo = None
+        self._pending_password = None
         self.teardown_askpass()
         self.busy = False
         if self.closed:
@@ -1271,14 +1292,20 @@ class LoginScreenSettings:
 
     def on_askpass_request(self, prompt, respond):
         """Called from the askpass server thread."""
-        if self.closed:
+        if self.closed or self.auth_cancelled:
             respond(False)
+            return
+        password = self._pending_password
+        if password is not None:
+            self._pending_password = None
+            respond(True, password)
             return
         self.GLib.idle_add(self.show_inline_auth, prompt, respond)
 
     def show_inline_auth(self, prompt, respond):
         if self.closed or not self.busy:
-            respond(False)
+            if respond is not None:
+                respond(False)
             return False
         # A newer request replaces an older prompt that was never answered.
         if self.auth_respond is not None and self.auth_respond is not respond:
@@ -1314,7 +1341,8 @@ class LoginScreenSettings:
 
     def on_auth_submit(self, *_args):
         respond = self.auth_respond
-        if respond is None:
+        pending = self.pending_sudo
+        if respond is None and pending is None:
             return
         password = self.auth_entry.get_text()
         self.auth_entry.set_text("")
@@ -1323,28 +1351,55 @@ class LoginScreenSettings:
             self.auth_error.show()
             self.auth_entry.grab_focus()
             return
-        self.auth_respond = None
         self.hide_inline_auth()
         self.win.set_status("Saving…")
-        respond(True, password)
+        if respond is not None:
+            self.auth_respond = None
+            respond(True, password)
+        else:
+            self._pending_password = password
+            self._launch_sudo(*pending)
         password = ""
 
     def on_auth_cancel(self, *_args):
         respond = self.auth_respond
+        pending = self.pending_sudo
         self.auth_cancelled = True
         self.auth_respond = None
+        self._pending_password = None
         self.hide_inline_auth()
+        if self.proc is None:
+            # sudo was never launched: finish cleanly with zero sudo invocations.
+            self.pending_sudo = None
+            self.busy = False
+            self.finish(1, "", pending[1] if pending else "", cancelled=True)
+            return
+        # Terminate sudo before closing askpass so canceling a retry does not
+        # record an extra PAM conversation failure.
+        proc = self.proc
+        if proc is not None and proc.poll() is None:
+            try:
+                proc.terminate()
+            except OSError:
+                pass
         if respond is not None:
             respond(False)
 
     def on_destroy(self, *_args):
         self.closed = True
-        if self._resize_idle is not None:
-            self.GLib.source_remove(self._resize_idle)
-            self._resize_idle = None
+        self.pending_sudo = None
+        self._pending_password = None
+        src = self._resize_idle
+        self._resize_idle = None
+        if src is not None:
+            self.GLib.source_remove(src)
         if self._hierarchy_handler is not None and self.win.handler_is_connected(self._hierarchy_handler):
             self.win.disconnect(self._hierarchy_handler)
             self._hierarchy_handler = None
+        for widget, hid in self._row_focus_handlers:
+            if widget.handler_is_connected(hid):
+                widget.disconnect(hid)
+        self._row_focus_handlers = []
         if hasattr(self, "preview_pointer_window"):
             self.detach_preview_pointer()
         respond = self.auth_respond

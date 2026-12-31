@@ -506,7 +506,8 @@ class TestGui(Base):
         self.app.switches["hide_borders"].set_active(True)
         self.assertTrue(self.wait_for(lambda: self.app.auth.get_visible()), "inline prompt not shown")
         self.assertFalse(self.app.auth_entry.get_visibility())
-        self.assertEqual(self.app.auth_label.get_text(), "[sudo] password for tester:")
+        self.assertEqual(self.app.auth_label.get_text(),
+                         "Enter your password to save the login screen settings:")
         self.app.auth_entry.set_text("secret")
         self.app.on_auth_submit()
         self.assertEqual(self.app.auth_entry.get_text(), "")
@@ -528,6 +529,26 @@ class TestGui(Base):
         self.assertEqual(parse(self.config)["numlock"], "false")
         self.assertEqual(parse(self.config + ".demiarch-overrides"), {"numlock": "false"})
         self.assertIn("set numlock false", read(self.log))
+
+    def test_inline_auth_cancel_never_runs_sudo(self):
+        """Canceling the sudo prompt (even repeatedly) must never invoke sudo or trip faillock."""
+        self.need_password()
+        for _ in range(4):
+            self.app.switches["hide_borders"].set_active(True)
+            self.assertTrue(self.wait_for(lambda: self.app.auth.get_visible()),
+                            "inline prompt not shown")
+            # Submitting an empty password must also never invoke sudo.
+            self.app.auth_entry.set_text("")
+            self.app.on_auth_submit()
+            self.assertTrue(self.app.auth.get_visible())
+            self.app.on_auth_cancel()
+            self.assertTrue(self.wait_for(lambda: not self.app.busy))
+            self.assertFalse(self.app.auth.get_visible())
+            self.assertFalse(self.app.switches["hide_borders"].get_active())
+        self.assertFalse(os.path.exists(self.log),
+                         f"sudo was invoked on Cancel: {read(self.log) if os.path.exists(self.log) else ''}")
+        self.assertIsNone(self.app.askpass_server)
+        self.assertIsNone(self.app.askpass_wrapper)
 
     def test_inline_auth_wrong_password_retries_then_cancel(self):
         self.need_password()

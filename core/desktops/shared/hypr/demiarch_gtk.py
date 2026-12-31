@@ -3295,15 +3295,18 @@ def _scrolled_windows_in(widget, found):
 
 
 def _scroll_focus_into_view(window):
+    window._demiarch_scroll_idle = None
+    if getattr(window, "_demiarch_destroyed", False) or not window.get_realized():
+        return False
     focus = window.get_focus()
-    if focus is None:
+    if focus is None or not focus.get_mapped():
         return False
     for scroll in _scrolled_windows_in(window, []):
-        if not focus.is_ancestor(scroll):
+        if not scroll.get_realized() or not focus.is_ancestor(scroll):
             continue
         child = scroll.get_child()
         content = child.get_child() if isinstance(child, Gtk.Viewport) else child
-        if content is None:
+        if content is None or not content.get_realized():
             continue
         pos = focus.translate_coordinates(content, 0, 0)
         if not pos:
@@ -3322,19 +3325,31 @@ def install_window_scroll_guards(window):
     if getattr(window, "_demiarch_scroll_keys", False):
         return
     window._demiarch_scroll_keys = True
+    window._demiarch_scroll_idle = None
+    window._demiarch_destroyed = False
 
     def on_key(_widget, event):
-        if event.keyval in _keyboard_focus_keys():
-            GLib.idle_add(_scroll_focus_into_view, window)
+        if not window._demiarch_destroyed and event.keyval in _keyboard_focus_keys():
+            if window._demiarch_scroll_idle is None:
+                window._demiarch_scroll_idle = GLib.idle_add(_scroll_focus_into_view, window)
         return False
 
     def on_map(_widget, _event):
-        for scroll in _scrolled_windows_in(window, []):
-            install_scroll_guard(scroll)
+        if not window._demiarch_destroyed:
+            for scroll in _scrolled_windows_in(window, []):
+                install_scroll_guard(scroll)
         return False
+
+    def on_destroy(_widget):
+        window._demiarch_destroyed = True
+        src = window._demiarch_scroll_idle
+        window._demiarch_scroll_idle = None
+        if src is not None:
+            GLib.source_remove(src)
 
     window.connect("key-press-event", on_key)
     window.connect("map-event", on_map)
+    window.connect("destroy", on_destroy)
 
 
 def _clamp_adjustment(adj, value):
