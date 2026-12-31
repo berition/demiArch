@@ -1484,7 +1484,7 @@ def _capture_trails_layer_present(timeout):
 
 
 def _wait_for_capture_warp(state, monitors, rect):
-    """Confirm the new cursor position, then allow the captured monitor one frame."""
+    """Confirm the new cursor position, then allow the captured monitor two frames."""
     deadline = state["warp_deadline"]
     tx, ty = state["warp_target"]
     while True:
@@ -1499,7 +1499,7 @@ def _wait_for_capture_warp(state, monitors, rect):
                 and abs(pos["x"] - tx) <= 1 and abs(pos["y"] - ty) <= 1):
             break
         time.sleep(min(0.005, deadline - now))
-    frame = _capture_frame_wait_s(monitors, rect) / 2.0
+    frame = _capture_frame_wait_s(monitors, rect)
     if now + frame > deadline:
         return False
     time.sleep(frame)

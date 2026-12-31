@@ -1673,7 +1673,7 @@ while True:
                 expected = (100, 317)
                 self.assertEqual(actions, [
                     ("warp", *expected),
-                    ("sleep", round(1.0 / 120, 6)),
+                    ("sleep", round(2.0 / 120, 6)),
                     ("capture", *expected),
                     ("warp", 100, 100),
                 ])
@@ -1800,7 +1800,7 @@ while True:
         self.assertEqual(actions, [
             ("warp", 100, 317),
             ("sleep", 0.005),
-            ("sleep", round(1.0 / 120, 6)),
+            ("sleep", round(2.0 / 120, 6)),
             ("capture", 100, 317),
             ("warp", 100, 100),
         ])
