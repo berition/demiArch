@@ -1008,7 +1008,8 @@ def window_excluded_reason(state, environ=None):
     return None
 
 
-def capture_rect_matches_window(capture_rect, window_rect, max_border_pad=MAX_CAPTURE_BORDER_PAD):
+def capture_rect_matches_window(capture_rect, window_rect, max_border_pad=MAX_CAPTURE_BORDER_PAD,
+                                title_bar_height=0):
     """True when capture_rect plausibly matches window_rect (plus border pads, clamped).
 
     Border expansion only moves edges outward by at most border_size + extra borders, and
@@ -1022,7 +1023,10 @@ def capture_rect_matches_window(capture_rect, window_rect, max_border_pad=MAX_CA
     pad = float(max_border_pad)
     if (window_rect.x - capture_rect.x) > pad:
         return False
-    if (window_rect.y - capture_rect.y) > pad:
+    title_bar = max(0.0, float(title_bar_height or 0))
+    if not math.isfinite(title_bar):
+        return False
+    if (window_rect.y - capture_rect.y) > pad + title_bar:
         return False
     if ((capture_rect.x + capture_rect.w) - (window_rect.x + window_rect.w)) > pad:
         return False
@@ -3923,7 +3927,8 @@ def cmd_capture(args):
             pre_fail = "window_gone"
         elif not before.get("mapped") or before.get("hidden"):
             pre_fail = "window_unmapped"
-        elif not capture_rect_matches_window(rect, before.get("rect")):
+        elif not capture_rect_matches_window(rect, before.get("rect"),
+                                             title_bar_height=getattr(args, "title_bar_height", 0)):
             pre_fail = "capture_rect_mismatch"
 
     after = None
@@ -4272,6 +4277,8 @@ def build_parser():
     p_cap = sub.add_parser("capture", help="Capture and cache a window frame")
     p_cap.add_argument("address", help="Window address (0x...)")
     p_cap.add_argument("--rect", help="Window screen rect X,Y,W,H")
+    p_cap.add_argument("--title-bar-height", type=int, default=0,
+                       help="Height of the title bar included above the window in --rect")
     p_cap.add_argument("--output", help="Output PNG path")
     p_cap.add_argument("--dry-run", action="store_true", help="Plan capture without executing")
     p_cap.add_argument("--force", action="store_true", help="Capture even when disabled")

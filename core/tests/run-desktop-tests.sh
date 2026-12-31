@@ -1460,6 +1460,20 @@ hyprbars_hides_on_own_titlebars() {
 }
 check "hyprbars leaves out windows that draw their own title bar (#119)" hyprbars_hides_on_own_titlebars
 
+# #315: the magic-lamp capture includes the title bar the patched hyprbars reports.
+hyprbars_reports_decorations() {
+  local patch=$repo/desktops/shared/hypr/patches/hyprbars-report-decorations.patch
+  local script=$repo/desktops/shared/hypr/plugins.sh minimize=$repo/desktops/shared/hypr/minimize.sh
+  [[ -s $patch ]] || return 1
+  grep -q 'diff --git a/hyprbars/main.cpp' "$patch" || return 1
+  grep -q 'registerHyprCtlCommand' "$patch" && grep -q 'hyprbars-decorations' "$patch" || return 1
+  # shellcheck disable=SC2016 # literal source text
+  grep -qF 'for f in "$patches/$name-"*.patch' "$script" && grep -q 'patch_source "$name" "$src"' "$script" || return 1
+  grep -q "printf 'patch=%s %s" "$script" || return 1
+  grep -q 'hyprctl hyprbars-decorations' "$minimize"
+}
+check "hyprbars reports window decorations for the magic-lamp capture (#315)" hyprbars_reports_decorations
+
 # demiarch mode: Floating and Tiling are two modes of one desktop. The choice is kept in
 # ~/.local/state/demiarch/desktop-mode; switching reloads Hyprland, moves open windows between
 # floating and tiled, and refreshes the bar's mode button (SIGRTMIN+9) without restarting Waybar.

@@ -401,6 +401,18 @@ stamp_without_the_patch_rebuilds_hyprbars() {  # an install built before the pat
   grep -q 'hyprbars: building' "$FAKE/out" && grep -q 'hyprfocus: up to date' "$FAKE/out" \
     && grep -q '^patch=hyprbars-hide-on-csd.patch ' "$(data)/hyprbars.stamp"
 }
+patched_build_applies_the_hyprbars_decorations_patch() {
+  fresh; plug build standard || { cat "$FAKE/out"; return 1; }
+  grep -q '^patch=hyprbars-report-decorations.patch [0-9a-f]\{64\}$' "$(data)/hyprbars.stamp" || return 1
+  ! grep -q '^patch=' "$(data)/hyprfocus.stamp" || return 1
+  # An install built before this patch existed rebuilds hyprbars from the cached source.
+  sed -i '/^patch=hyprbars-report-decorations.patch /d' "$(data)/hyprbars.stamp"
+  plug build standard || { cat "$FAKE/out"; return 1; }
+  grep -q 'hyprbars: building' "$FAKE/out" && grep -q 'hyprfocus: up to date' "$FAKE/out" || return 1
+  grep -q '^patch=hyprbars-report-decorations.patch [0-9a-f]\{64\}$' "$(data)/hyprbars.stamp" || return 1
+  [[ $(grep -c 'name = "hyprbars-decorations"' "$(src_hyprbars)/hyprbars/main.cpp") == 1 ]]
+}
+check "build: hyprbars reports window decorations, and an older build is rebuilt (#315)" patched_build_applies_the_hyprbars_decorations_patch
 check "build: demiArch's hyprbars patch is applied, once, to the pinned source (#119)" patched_build_applies_the_hyprbars_patch
 check "build: a patched hyprbars is up to date on the next build" patched_build_is_up_to_date_afterwards
 check "build: a hyprbars built before the patch is rebuilt, the others are not (#119)" stamp_without_the_patch_rebuilds_hyprbars
