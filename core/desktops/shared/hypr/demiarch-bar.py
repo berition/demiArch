@@ -5777,7 +5777,6 @@ def run_bar_daemon():
             # Keep references so PyGObject does not collect the windows while they are open.
             self._active_backdrop = backdrop
             self._active_menu = menu
-            backdrop.show_all()
             menu.realize()
             menu.place_root(
                 anchor["item_rect"],
@@ -5785,8 +5784,31 @@ def run_bar_daemon():
                 anchor["bar_height"],
                 anchor["bar_edge"],
             )
-            menu.show_all()
-            menu.present()
+            revealed = [False]
+            draw_sig = [None]
+
+            def _reveal_menu(*_args):
+                if revealed[0]:
+                    return False
+                revealed[0] = True
+                if draw_sig[0] is not None:
+                    try:
+                        backdrop.disconnect(draw_sig[0])
+                    except Exception:
+                        pass
+                    draw_sig[0] = None
+                if self._active_menu is menu:
+                    menu.show_all()
+                    menu.present()
+                return False
+
+            def _on_backdrop_draw(*_args):
+                GLib.idle_add(_reveal_menu)
+                return False
+
+            draw_sig[0] = backdrop.connect_after("draw", _on_backdrop_draw)
+            GLib.timeout_add(80, _reveal_menu)
+            backdrop.show_all()
             self._layout_sub_id = self.conn.signal_subscribe(
                 pending["info"]["service"],
                 DBUSMENU_IFACE,
@@ -8512,8 +8534,22 @@ def cmd_set(args):
         return 0
     save_config(updated, explicit_keys=(str(args.key),))
     # Popup dimming is read when the next popup opens; the bar itself does not need a reload.
-    reloaded = (False if str(args.key) in ("popup_dim", "popup_dim_opacity")
-                else signal_running_bar(signal.SIGUSR2))
+    if str(args.key) in ("popup_dim", "popup_dim_opacity"):
+        reloaded = False
+        clearance = os.path.join(os.path.dirname(os.path.realpath(__file__)), "notification-clearance.py")
+        if os.path.isfile(clearance):
+            try:
+                subprocess.run(
+                    [sys.executable, clearance, "apply"],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=5,
+                    check=False,
+                )
+            except (OSError, subprocess.SubprocessError):
+                pass
+    else:
+        reloaded = signal_running_bar(signal.SIGUSR2)
     record_last_action(f"set {args.key}={new_val}")
     payload = {"dry_run": False, "key": args.key, "value": new_val, "reloaded": reloaded}
     if args.json:

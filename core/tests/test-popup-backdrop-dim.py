@@ -250,12 +250,13 @@ class PopupDimTests(unittest.TestCase):
             first.signals["button-press-event"](first, None)
             self.assertEqual(clicks, [True])
 
+            # Power/Settings/Updates menus already get dim_around from rules.lua (menu-backdrop-dim),
+            # so _MenuBackdrop stays transparent to avoid double-dimming (#691).
             menu = load("demiarch_menu_dim_test", "demiarch_menu.py")
             fake_menu_gtk = self.gtk
             MenuBackdrop = menu._define_menu_backdrop(dg, self.gdk, fake_menu_gtk)
             md = MenuBackdrop(lambda: None, monitor=self.right)
-            self.assertEqual(painted(md.windows[0])[3], 0)
-            self.assertGreater(painted(md.windows[1])[3], 0)
+            self.assertTrue(all(painted(w)[3] == 0 for w in md.windows))
 
             # The app launcher keeps its own existing backdrop behavior.
             launcher = dg._PanelBackdrop(lambda: None)
@@ -355,7 +356,8 @@ class PopupDimTests(unittest.TestCase):
         dg.init()
         cp = load("calendar_panel_dim_reveal", "calendar-panel.py")
         with mock.patch.object(dg, "_layer_shell", return_value=LayerShell()),              mock.patch.dict(os.environ, {"HYPRLAND_INSTANCE_SIGNATURE": "test-dim"}):
-            # Corner popup: mapped hidden for placement, backdrop stays unmapped.
+            # Corner popup: backdrop is pre-mapped at opacity 0 (invisible & non-interactive)
+            # during placement so both surfaces reveal in the same frame (#691).
             win = dg.CornerPanelWindow("Dim reveal", width=440, height=320,
                                        anchor="southeast", app_id="sound")
             placer = win._placer
@@ -366,16 +368,19 @@ class PopupDimTests(unittest.TestCase):
             win.set_opacity(0.0)
             win.show_all()
             pump()
-            self.assertIsNone(win._backdrop, "corner backdrop appeared before reveal")
+            self.assertIsNotNone(win._backdrop, "corner backdrop must pre-map hidden before reveal")
+            self.assertTrue(win._backdrop._hidden)
+            self.assertTrue(all(w.get_opacity() == 0.0 for w in win._backdrop.windows))
+            self.assertFalse(win._backdrop._clicked())
             self.assertTrue(placer._reveal_window(force=True) is False)
             pump()
-            self.assertIsNotNone(win._backdrop, "corner backdrop missing after reveal")
+            self.assertFalse(win._backdrop._hidden)
             self.assertTrue(all(w.get_visible() for w in win._backdrop.windows))
             win.destroy()
             pump()
             self.assertIsNone(win._backdrop)
 
-            # Corner popup cancelled before reveal: no backdrop, and a later reveal cannot show one.
+            # Corner popup cancelled before reveal: hidden backdrop is destroyed cleanly.
             win = dg.CornerPanelWindow("Dim cancel", width=440, height=320,
                                        anchor="southeast", app_id="sound")
             placer = win._placer
@@ -385,16 +390,19 @@ class PopupDimTests(unittest.TestCase):
             win.set_opacity(0.0)
             win.show_all()
             pump()
-            self.assertIsNone(win._backdrop)
+            backdrop = win._backdrop
+            self.assertIsNotNone(backdrop)
+            self.assertTrue(all(w.get_opacity() == 0.0 for w in backdrop.windows))
             win.destroy()
             pump()
             self.assertIsNone(win._backdrop)
+            self.assertEqual(backdrop.windows, [])
             self.assertFalse(placer._active)
             placer._reveal_window(force=True)
             pump()
             self.assertIsNone(win._backdrop, "cancelled corner popup showed a backdrop")
 
-            # Calendar: same gate, and shutdown() before reveal leaves no backdrop.
+            # Calendar: same pre-map at opacity 0, and shutdown() before reveal cleans up.
             panel = cp.CalendarPanel(dg, Gtk, __import__("gi").repository.GLib, Gdk)
             placer = panel._placer
             placer.schedule = lambda initial=False: None
@@ -403,10 +411,12 @@ class PopupDimTests(unittest.TestCase):
             panel.win.set_opacity(0.0)
             panel.show()
             pump()
-            self.assertIsNone(panel._backdrop, "calendar backdrop appeared before reveal")
+            self.assertIsNotNone(panel._backdrop, "calendar backdrop must pre-map hidden before reveal")
+            self.assertTrue(panel._backdrop._hidden)
+            self.assertTrue(all(w.get_opacity() == 0.0 for w in panel._backdrop.windows))
             placer._reveal_window(force=True)
             pump()
-            self.assertIsNotNone(panel._backdrop, "calendar backdrop missing after reveal")
+            self.assertFalse(panel._backdrop._hidden)
             self.assertTrue(all(w.get_visible() for w in panel._backdrop.windows))
             backdrop = panel._backdrop
             panel.shutdown()
@@ -422,10 +432,13 @@ class PopupDimTests(unittest.TestCase):
             panel.win.set_opacity(0.0)
             panel.show()
             pump()
-            self.assertIsNone(panel._backdrop)
+            backdrop = panel._backdrop
+            self.assertIsNotNone(backdrop)
+            self.assertTrue(all(w.get_opacity() == 0.0 for w in backdrop.windows))
             panel.shutdown()
             pump()
             self.assertIsNone(panel._backdrop)
+            self.assertEqual(backdrop.windows, [])
             placer._reveal_window(force=True)
             pump()
             self.assertIsNone(panel._backdrop, "cancelled calendar showed a backdrop")
@@ -529,6 +542,88 @@ class PopupDimTests(unittest.TestCase):
             tray._on_click()
             tray.destroy()
         self.assertEqual(len(clicks), 2)
+
+    def test_placement_waits_for_premapped_backdrop(self):
+        fake_win = SimpleNamespace(get_mapped=lambda: True, connect=lambda *_: None)
+        fake_dim = SimpleNamespace(get_mapped=lambda: False)
+        fake_win._popup_dim_window = fake_dim
+        placer = dg.FloatingPopupPlacer(fake_win, "southeast", "org.demiarch.panel.southeast")
+        placer._content_ready = True
+        self.assertFalse(placer._placement_confirmed())
+
+    def test_swaync_control_center_dim_and_settings(self):
+        swaync_css_path = os.path.normpath(os.path.join(HYPR, "..", "swaync", "style.css"))
+        with open(swaync_css_path, encoding="utf-8") as fh:
+            css = fh.read()
+        self.assertIn("blankwindow,", css)
+        self.assertIn(".blank-window", css)
+        self.assertIn("alpha(shade(@surface, 0.5), 0.20)", css)
+        # Toast notifications remain transparent.
+        notif_block = css[css.index("notificationwindow"):css.index("}", css.index("notificationwindow")) + 1]
+        self.assertIn("background: transparent;", notif_block)
+        self.assertNotIn("blankwindow", notif_block)
+        # Verify GTK3 CSS parser accepts the dim expression.
+        provider = Gtk.CssProvider()
+        provider.load_from_data(
+            b"@define-color surface #131318; blankwindow, .blank-window { background: alpha(shade(@surface, 0.5), 0.20); }"
+        )
+        # Verify notification-clearance.py reflects bar.json popup_dim settings.
+        nc = load("notification_clearance_dim_test", "notification-clearance.py")
+        write_json(BAR_CONFIG, {"popup_dim": True, "popup_dim_opacity": 0.20})
+        self.assertEqual(nc.popup_dim_css(), "")
+        write_json(BAR_CONFIG, {"popup_dim": False, "popup_dim_opacity": 0.20})
+        self.assertIn("background: transparent;", nc.popup_dim_css())
+        write_json(BAR_CONFIG, {"popup_dim": True, "popup_dim_opacity": 0.35})
+        self.assertIn("0.3500", nc.popup_dim_css())
+        # bar.sh set updates demiarch-panel-offset.css for swaync.
+        offset_file = os.path.join(HOME, ".config", "swaync", "demiarch-panel-offset.css")
+        self.bar("set", "popup_dim", "off")
+        with open(offset_file, encoding="utf-8") as fh:
+            self.assertIn("background: transparent;", fh.read())
+        self.bar("set", "popup_dim", "on")
+        self.bar("set", "popup_dim_opacity", "0.20")
+
+    def test_updates_menu_right_click_toggles_closed(self):
+        dg.init()
+        menu = load("demiarch_menu_rclick_test", "demiarch_menu.py")
+        cache = menu._ensure_gtk()
+        MenuWindow = cache["MenuWindow"]
+        items = [{"id": "releases", "label": "Releases"}, {"id": "channel", "label": "Update channel"}]
+        with mock.patch.object(dg, "_layer_shell", return_value=LayerShell()):
+            # Non-search menu (like Updates) closes on right-click (button 3).
+            win = MenuWindow(items, menu_id="updates", title="Updates", anchor="southeast",
+                             width=260, searchable=False, on_finish=lambda *_: None)
+            try:
+                self.assertFalse(win._on_button_press(win, SimpleNamespace(button=1)))
+                self.assertFalse(win.cancelled)
+                self.assertTrue(win._on_button_press(win, SimpleNamespace(button=3)))
+                self.assertTrue(win.cancelled)
+            finally:
+                win.destroy()
+                pump()
+            # Search-enabled menu (like Settings) does not swallow right-click.
+            win2 = MenuWindow(items, menu_id="settings", title="Settings", anchor="northwest",
+                              width=420, searchable=True, on_finish=lambda *_: None)
+            try:
+                self.assertFalse(win2._on_button_press(win2, SimpleNamespace(button=3)))
+                self.assertFalse(win2.cancelled)
+            finally:
+                win2.destroy()
+                pump()
+
+    def test_power_settings_menu_single_dim_level(self):
+        rules_path = os.path.join(HYPR, "rules.lua")
+        with open(rules_path, encoding="utf-8") as fh:
+            rules = fh.read()
+        self.assertIn('name = "menu-backdrop-dim"', rules)
+        self.assertIn('namespace = "^demiarch-menu-backdrop$"', rules)
+        self.assertIn('namespace = "^demiarch-tray-menu-backdrop$"', rules)
+        self.assertNotIn("demiarch-(tray-menu|menu)-backdrop", rules)
+        with self.fake_two():
+            menu = load("demiarch_menu_single_dim_test", "demiarch_menu.py")
+            md = menu._define_menu_backdrop(dg, self.gdk, self.gtk)(lambda: None, monitor=self.right)
+            self.assertTrue(all(painted(w)[3] == 0 for w in md.windows))
+            md.destroy()
 
 
 def child():

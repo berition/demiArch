@@ -640,19 +640,24 @@ class CalendarPanel:
             self.Gtk.main_quit()
 
     def show(self):
+        hidden = (
+            self._placer is not None
+            and getattr(self._placer, "_active", False) is True
+            and getattr(self._placer, "_hidden_for_placement", False) is True
+        )
+        if hidden:
+            # Pre-map the dim backdrop at opacity 0 before the card maps so both
+            # Wayland surfaces are configured and reveal in the same frame (#691).
+            CalendarPanel._show_backdrop(self, hidden=True)
+            self._placer.add_reveal_callback(lambda: CalendarPanel._reveal_backdrop(self))
         self.win.show_all()
         if self._placer is not None and getattr(self._placer, "_hidden_for_placement", False):
             self._placer._last_trigger = "show"
             self._placer.schedule(initial=True)
-        if (self._placer is not None and getattr(self._placer, "_active", False) is True
-                and getattr(self._placer, "_hidden_for_placement", False) is True):
-            # The card is mapped at opacity 0 until placement is confirmed.
-            # Keep the dim backdrop unmapped until the card is revealed.
-            self._placer.add_reveal_callback(lambda: CalendarPanel._show_backdrop(self))
-            return
-        CalendarPanel._show_backdrop(self)
+        if not hidden:
+            CalendarPanel._show_backdrop(self, hidden=False)
 
-    def _show_backdrop(self):
+    def _show_backdrop(self, hidden=False):
         if self._placer is not None and getattr(self._placer, "_active", True) is False:
             return
         if self._backdrop is None and hasattr(self.dg, "_PanelBackdrop"):
@@ -663,7 +668,11 @@ class CalendarPanel:
             else:
                 self._backdrop = self.dg._PanelBackdrop(self._outside_click, floating=True)
         if self._backdrop is not None:
-            self._backdrop.show()
+            self._backdrop.show(hidden=hidden)
+
+    def _reveal_backdrop(self):
+        if self._backdrop is not None:
+            self._backdrop.reveal()
 
     def _outside_click(self):
         self.win.close()

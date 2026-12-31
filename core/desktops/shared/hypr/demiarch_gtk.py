@@ -1204,6 +1204,7 @@ class _PanelBackdrop:
         self.windows = []
         self._owner = owner if floating else None
         self._dim_window = None
+        self._hidden = False
         LayerShell = _layer_shell()
         display = Gdk.Display.get_default()
         if LayerShell is None or display is None or not LayerShell.is_supported():
@@ -1256,18 +1257,56 @@ class _PanelBackdrop:
         if floating and owner is not None:
             owner.connect("destroy", lambda *_: self.destroy())
 
+    def _set_window_passthrough(self, window, passthrough):
+        try:
+            window.set_accept_focus(False)
+        except Exception:
+            pass
+        try:
+            gdk_win = window.get_window()
+            if gdk_win is not None and hasattr(gdk_win, "set_pass_through"):
+                gdk_win.set_pass_through(bool(passthrough))
+        except Exception:
+            pass
+
+    def _on_window_realize(self, window, *_):
+        if self._hidden:
+            self._set_window_passthrough(window, True)
+
     def _clicked(self, *_):
+        if self._hidden:
+            return False
         self.on_click()
         return True
 
-    def show(self):
-        if self._dim_window is not None:
+    def show(self, hidden=False):
+        self._hidden = bool(hidden)
+        if not hidden and self._dim_window is not None:
             anim = getattr(self._owner, "_popup_opacity_anim", None)
             if isinstance(anim, PopupOpacityAnimation):
                 anim.add_target(self._dim_window)
                 self._dim_window.set_opacity(anim.value)
         for window in self.windows:
+            if hidden:
+                if not getattr(window, "_dim_realize_bound", False):
+                    window._dim_realize_bound = True
+                    window.connect("realize", self._on_window_realize)
+                self._set_window_passthrough(window, True)
+                try:
+                    window.set_opacity(0.0)
+                except Exception:
+                    pass
             window.show_all()
+
+    def reveal(self):
+        self._hidden = False
+        for window in self.windows:
+            self._set_window_passthrough(window, False)
+            if window is not self._dim_window:
+                try:
+                    window.set_opacity(1.0)
+                except Exception:
+                    pass
 
     def hide(self):
         for window in self.windows:
@@ -1824,16 +1863,21 @@ class PopupOpacityAnimation:
 
 
 def start_popup_open_animation(window, start_opacity=0.0):
-    """Fade a revealed popup (content and GTK CSS border together) from 0 to 1. No geometry change."""
+    """Fade a revealed popup (and its pre-mapped dim backdrop) from 0 to 1. No geometry change."""
     if window is None:
         return None
+    targets = [window]
+    dim = getattr(window, "_popup_dim_window", None)
+    if dim is not None:
+        targets.append(dim)
     if not popup_animation_enabled():
-        try:
-            window.set_opacity(1.0)
-        except Exception:
-            pass
+        for target in targets:
+            try:
+                target.set_opacity(1.0)
+            except Exception:
+                pass
         return None
-    anim = PopupOpacityAnimation([window])
+    anim = PopupOpacityAnimation(targets)
     window._popup_opacity_anim = anim
     anim.start(float(start_opacity), 1.0, POPUP_OPEN_ANIM_MS)
     return anim
@@ -2162,16 +2206,7 @@ class FloatingPopupPlacer:
         if not force and not self._placement_confirmed():
             return False
         self._hidden_for_placement = False
-        try:
-            # Fade content and GTK CSS border together after placement is confirmed.
-            start_popup_open_animation(self.window)
-        except Exception:
-            try:
-                self.window.set_opacity(1.0)
-            except Exception:
-                pass
-        self._set_input_passthrough(False)
-        # Show the dim backdrop only once the popup itself is revealed (#691).
+        # Unmask the pre-mapped dim backdrop before starting the joint open fade (#691).
         callbacks = list(getattr(self, "_reveal_callbacks", []))
         self._reveal_callbacks = []
         for callback in callbacks:
@@ -2179,6 +2214,17 @@ class FloatingPopupPlacer:
                 callback()
             except Exception:
                 pass
+        try:
+            # Fade content, GTK CSS border, and pre-mapped dim backdrop together.
+            start_popup_open_animation(self.window)
+        except Exception:
+            for target in (self.window, getattr(self.window, "_popup_dim_window", None)):
+                if target is not None:
+                    try:
+                        target.set_opacity(1.0)
+                    except Exception:
+                        pass
+        self._set_input_passthrough(False)
         return False
 
     def add_reveal_callback(self, callback):
@@ -2210,6 +2256,11 @@ class FloatingPopupPlacer:
 
     def _placement_confirmed(self):
         if not self._content_ready or self.window is None:
+            return False
+        dim = getattr(self.window, "_popup_dim_window", None)
+        if (dim is not None and hasattr(dim, "get_mapped")
+                and hasattr(self.window, "get_mapped")
+                and self.window.get_mapped() and not dim.get_mapped()):
             return False
         try:
             client = find_popup_client(self._hypr_query(['clients']), self.wm_class, pid=self._pid)
@@ -3060,27 +3111,28 @@ class CornerPanelWindow(Gtk.Window):
             self._fit_height()
             self._apply_early_size()
         placer = getattr(self, "_placer", None)
+        hidden = False
         if placer is not None and placer._hyprland_available() and not self.get_mapped():
             placer._hidden_for_placement = True
             placer._reveal_deadline = time.monotonic()
             self.set_opacity(0.0)
             placer._set_input_passthrough(True)
             GLib.timeout_add(250, placer._safety_reveal)
+            hidden = getattr(placer, "_active", False) is True
+        if not self.hold_open and hidden:
+            # Pre-map the dim backdrop at opacity 0 before the popup maps so both
+            # Wayland surfaces are configured and reveal in the same frame (#691).
+            self._show_backdrop(hidden=True)
+            placer.add_reveal_callback(self._reveal_backdrop)
         super().show_all()
         self._place()
         if placer is not None and placer._hidden_for_placement:
             placer._last_trigger = 'show'
             placer.schedule(initial=True)
-        if not self.hold_open:
-            if (placer is not None and getattr(placer, "_active", False) is True
-                    and getattr(placer, "_hidden_for_placement", False) is True):
-                # The popup is mapped at opacity 0 until placement is confirmed.
-                # Keep the dim backdrop unmapped until the popup is revealed.
-                placer.add_reveal_callback(self._show_backdrop)
-            else:
-                self._show_backdrop()
+        if not self.hold_open and not hidden:
+            self._show_backdrop(hidden=False)
 
-    def _show_backdrop(self):
+    def _show_backdrop(self, hidden=False):
         """Catch clicks on empty desktop, which do not move keyboard focus."""
         placer = getattr(self, "_placer", None)
         if placer is not None and getattr(placer, "_active", True) is False:
@@ -3098,8 +3150,13 @@ class CornerPanelWindow(Gtk.Window):
             "backdrop", "show",
             app_id=self.app_id, windows=len(self._backdrop.windows),
             layer_shell_imported=_layer_shell() is not None,
+            hidden=bool(hidden),
         )
-        self._backdrop.show()
+        self._backdrop.show(hidden=hidden)
+
+    def _reveal_backdrop(self):
+        if self._backdrop is not None:
+            self._backdrop.reveal()
 
     def _outside_click(self):
         if self.hold_open:

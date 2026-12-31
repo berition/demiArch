@@ -594,7 +594,7 @@ class RuntimePlacementTests(unittest.TestCase):
         self.assertNotIn("dim_around", fade)
         menus = rules[rules.index('name = "tray-menu-backdrop-fade"'):]
         menus = menus[:menus.index("})")]
-        self.assertIn('namespace = "^demiarch-(tray-menu|menu)-backdrop$"', menus)
+        self.assertIn('namespace = "^demiarch-tray-menu-backdrop$"', menus)
         self.assertIn('animation = "fade"', menus)
 
     def test_auto_hide_placement_reserves_bar_height(self):

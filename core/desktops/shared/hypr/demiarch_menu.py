@@ -953,10 +953,8 @@ def _define_menu_backdrop(dg, Gdk, Gtk):
             display = Gdk.Display.get_default() if Gdk is not None else None
             if LayerShell is None or display is None or not LayerShell.is_supported():
                 return
-            dim_color = dg.popup_dim_color() if dg is not None and hasattr(dg, "popup_dim_color") else None
-            dim_monitor = None
-            if dim_color is not None and dim_color[3] > 0:
-                dim_monitor = monitor if monitor is not None else dg.popup_dim_monitor(display)
+            # Hyprland's menu-backdrop-dim rule (dim_around = true) already dims
+            # demiarch-menu-backdrop; keep the surface transparent to avoid double-dimming (#691).
             for index in range(display.get_n_monitors()):
                 win = Gtk.Window()
                 win.set_app_paintable(True)
@@ -975,13 +973,10 @@ def _define_menu_backdrop(dg, Gdk, Gtk):
                     LayerShell.Edge.RIGHT,
                 ):
                     LayerShell.set_anchor(win, edge, True)
-                monitor = display.get_monitor(index)
-                if monitor is not None:
-                    LayerShell.set_monitor(win, monitor)
-                area = Gtk.DrawingArea()
-                win.add(area)
-                if dim_monitor is not None and dg.same_popup_monitor(display.get_monitor(index), dim_monitor):
-                    area.connect("draw", lambda _area, cr: dg.draw_popup_dim(cr, dim_color))
+                mon = display.get_monitor(index)
+                if mon is not None:
+                    LayerShell.set_monitor(win, mon)
+                win.add(Gtk.DrawingArea())
                 win.add_events(Gdk.EventMask.BUTTON_PRESS_MASK)
                 win.connect("button-press-event", self._clicked)
                 win.connect("delete-event", lambda *_: True)
@@ -1132,6 +1127,8 @@ def _define_menu_window(dg, Gdk, GLib, Gtk, Pango):
                     frame.pack_start(self._search_row(), False, False, 0)
                 frame.pack_start(self.scroll, True, True, 0)
 
+            self.add_events(Gdk.EventMask.BUTTON_PRESS_MASK)
+            self.connect("button-press-event", self._on_button_press)
             self.connect("key-press-event", self._on_key_press)
             self.connect("focus-out-event", self._on_focus_out)
             self.connect("destroy", self._on_destroy)
@@ -1321,6 +1318,14 @@ def _define_menu_window(dg, Gdk, GLib, Gtk, Pango):
             self.cancelled = False
             self.close()
             return True
+
+        def _on_button_press(self, _widget, event):
+            # A second right-click toggles off non-search menus (such as the Updates menu)
+            # even when the corner-anchored menu overlaps the bar icon (#691).
+            if getattr(event, "button", None) == 3 and not self.searchable:
+                self.cancel()
+                return True
+            return False
 
         def cancel(self):
             self.selected_item = None

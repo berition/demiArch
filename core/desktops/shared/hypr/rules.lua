@@ -480,10 +480,10 @@ hl.layer_rule({
   match = { namespace = "^demiarch-floating-popup-backdrop$" },
   no_anim = true,
 })
--- Tray and menu backdrops retain the compositor fade.
+-- Tray menu backdrop retains the compositor fade.
 hl.layer_rule({
   name = "tray-menu-backdrop-fade",
-  match = { namespace = "^demiarch-(tray-menu|menu)-backdrop$" },
+  match = { namespace = "^demiarch-tray-menu-backdrop$" },
   animation = "fade",
 })
 hl.layer_rule({ name = "menu-blur", match = { namespace = "^demiarch-menu$" }, blur = true, ignore_alpha = 0.3 })
