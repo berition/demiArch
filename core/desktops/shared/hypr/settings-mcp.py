@@ -129,6 +129,7 @@ class SettingsTools:
 
 
 def build_server():
+    from typing import Any
     from mcp.server import MCPServer
     from pydantic import StrictBool
 
@@ -191,9 +192,12 @@ def build_server():
         preview: StrictBool = False,
         allow_advanced: StrictBool = False,
         detail: StrictBool = False,
+        expect: Any = None,
     ) -> str:
         try:
-            return text_result(tools.adapters.set_setting(key, value, preview, allow_advanced, detail))
+            options = {} if expect is None else {"expect": expect}
+            return text_result(tools.adapters.set_setting(
+                key, value, preview, allow_advanced, detail, **options))
         except (ValueError, OSError) as err:
             return text_result({"error": str(err)})
 

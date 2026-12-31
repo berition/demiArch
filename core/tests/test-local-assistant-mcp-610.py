@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """Local assistant read-only settings MCP client (#610, part 1)."""
 import importlib.util
+import json
 import os
 from pathlib import Path
 import shutil
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest import mock
@@ -96,6 +98,109 @@ class McpClientTests(unittest.TestCase):
         with self.assertRaises(mcp_client.Unavailable):
             client.call("set_setting", {"key": "general:gaps_in", "value": 9})
 
+
+    def fake_client(self, hang=None):
+        script = Path(self.home) / "fake-mcp.py"
+        script.write_text(
+            "import json, os, signal, sys, time\n"
+            "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+            "hang = sys.argv[1]\n"
+            "for line in sys.stdin:\n"
+            "    req = json.loads(line)\n"
+            "    if 'id' not in req: continue\n"
+            "    method = req['method']\n"
+            "    if (hang == 'initialize' and method == 'initialize') or "
+            "(hang == 'call' and method == 'tools/call'):\n"
+            "        with open(sys.argv[2], 'w') as f: f.write(str(os.getpid()))\n"
+            "        while True: time.sleep(1)\n"
+            "    if method == 'initialize':\n"
+            "        result = {}\n"
+            "    elif method == 'tools/list':\n"
+            "        result = {'tools': [{'name': 'get_setting', 'inputSchema': {'type': 'object'}}]}\n"
+            "    else:\n"
+            "        args = req['params']['arguments']\n"
+            "        advanced = args.get('key') == 'advanced'\n"
+            "        data = {'key': args.get('key'), 'value': 'private-advanced-value' if advanced else 2,"
+            " 'type': 'str' if advanced else 'int'}\n"
+            "        if args.get('detail') and args.get('key') != 'missing-detail':\n"
+            "            data['advanced'] = advanced\n"
+            "        result = {'content': [{'type': 'text', 'text': json.dumps(data)}]}\n"
+            "    sys.stdout.write(json.dumps({'jsonrpc': '2.0', 'id': req['id'], 'result': result}) + '\\n')\n"
+            "    sys.stdout.flush()\n")
+        self.marker = Path(self.home) / "waiting"
+        self.marker.unlink(missing_ok=True)
+        client = self.client()
+        client.command = lambda: [sys.executable, str(script), hang or "", str(self.marker)]
+        return client
+
+    def test_close_stops_unresponsive_server_without_waiting_for_lock(self):
+        for phase in ("initialize", "call"):
+            with self.subTest(phase=phase):
+                client = self.fake_client(phase)
+                if phase == "call":
+                    client.start()
+                errors = []
+
+                def work():
+                    try:
+                        if phase == "initialize":
+                            client.start()
+                        else:
+                            client.call("get_setting", {"key": "normal"})
+                    except mcp_client.Unavailable as exc:
+                        errors.append(exc)
+
+                worker = threading.Thread(target=work, daemon=True)
+                worker.start()
+                deadline = time.monotonic() + 5
+                while not self.marker.exists() or not self.marker.read_text():
+                    self.assertLess(time.monotonic(), deadline)
+                    time.sleep(0.01)
+                proc = client.proc
+                started = time.monotonic()
+                client.close()
+                self.assertLess(time.monotonic() - started, 1.0)
+                self.assertIsNotNone(proc.poll())
+                self.assertFalse(Path(f"/proc/{proc.pid}").exists())
+                worker.join(timeout=2)
+                self.assertFalse(worker.is_alive())
+                self.assertEqual(len(errors), 1)
+                self.assertIsNone(client.proc)
+
+    def test_initialize_and_calls_time_out(self):
+        with mock.patch.object(mcp_client, "INIT_TIMEOUT", 0.2), \
+             mock.patch.object(mcp_client, "CALL_TIMEOUT", 0.2):
+            for phase in ("initialize", "call"):
+                with self.subTest(phase=phase):
+                    client = self.fake_client(phase)
+                    if phase == "call":
+                        client.start()
+                    with mock.patch.object(mcp_client, "INIT_TIMEOUT",
+                                           0.2 if phase == "initialize" else 5):
+                        started = time.monotonic()
+                        with self.assertRaisesRegex(mcp_client.Unavailable, "did not respond in time"):
+                            if phase == "initialize":
+                                client.start()
+                            else:
+                                client.call("get_setting", {"key": "normal"})
+                        self.assertLess(time.monotonic() - started, 4)
+                    self.assertIsNone(client.proc)
+                    client.close()
+
+    def test_get_setting_refuses_advanced_settings(self):
+        client = self.fake_client()
+        normal = json.loads(client.call("get_setting", {"key": "normal"}))
+        self.assertEqual(normal, {"key": "normal", "value": 2, "type": "int"})
+        for key in ("advanced", "missing-detail"):
+            result = client.call("get_setting", {"key": key, "detail": False})
+            self.assertIn("error", json.loads(result))
+            self.assertNotIn("private-advanced-value", result)
+        client.close()
+        if self.sdk is not None:
+            real = self.client()
+            result = json.loads(real.call("get_setting", {"key": "bar/rounding_power"}))
+            self.assertIn("Advanced", result.get("error", ""))
+            self.assertNotIn("value", result)
 
 class WindowFallbackTests(unittest.TestCase):
     def setUp(self):
