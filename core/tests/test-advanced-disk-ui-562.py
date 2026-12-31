@@ -1,0 +1,232 @@
+#!/usr/bin/env python3
+# Interactive Advanced disk preview tests, reusing the planner's mock disks.
+import importlib.util
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+import unittest
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+TESTS = Path(__file__).resolve().parent
+spec = importlib.util.spec_from_file_location("advanced_disks", TESTS / "test-advanced-disks-562.py")
+planner = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(planner)
+
+EXIT = "Exit (preview only, nothing was written)"
+
+
+class AdvancedDiskUITests(unittest.TestCase):
+    def setUp(self):
+        self.disk = planner.AdvancedDiskTests()
+        self.disk.setUp()
+        self.addCleanup(self.disk.doCleanups)
+        self.tmp = self.disk.base / "tmp"
+        self.tmp.mkdir()
+
+    def prepare(self, extra=None):
+        d = self.disk
+        d.build()
+        (d.base / "machine.json").write_text(json.dumps(d.cfg))
+        (d.base / "commands").write_text("")
+        self.mounts = (d.root / "proc/self/mountinfo").read_bytes()
+        self.before = self.snapshot()
+        env = {k: v for k, v in os.environ.items() if not k.startswith("DEMIARCH_")}
+        env.update(PATH=str(d.bin) + ":/usr/sbin:/usr/bin:/sbin:/bin",
+                   ADV_TEST_DIR=str(d.base), DEMIARCH_SYSROOT=str(d.root),
+                   TMPDIR=str(self.tmp), TERM="dumb")
+        env.update(extra or {})
+        return env
+
+    def snapshot(self):
+        result = {}
+        for path in sorted((self.disk.root / "dev").rglob("*")):
+            if path.is_file():
+                st = path.stat()
+                with open(path, "rb") as f:
+                    head = f.read(1024 * 1024)
+                    f.seek(max(0, st.st_size - 1024 * 1024))
+                    tail = f.read()
+                result[str(path)] = (st.st_size, st.st_mtime_ns, head, tail)
+        return result
+
+    def check_safe(self):
+        d = self.disk
+        self.commands = [json.loads(line) for line in (d.base / "commands").read_text().splitlines()]
+        for c in self.commands:
+            allowed = (
+                c[0] == "lsblk"
+                or (c[0] == "sfdisk" and c[1:2] == ["--json"])
+                or (c[0] == "blkid" and c[1:4] == ["-p", "-o", "export"])
+                or c[0] == "mdir"
+            )
+            self.assertTrue(allowed, "unexpected command: " + repr(c))
+        self.assertEqual(self.before, self.snapshot())
+        self.assertEqual(self.mounts, (d.root / "proc/self/mountinfo").read_bytes())
+        self.assertEqual(list(self.tmp.iterdir()), [], "temporary files were left behind")
+
+    def flow(self, answers, args=None, extra=None, success=True):
+        env = self.prepare(extra)
+        if args is None:
+            args = ["--advanced", "--dry-run", "--plain"]
+        text = answers if isinstance(answers, str) else "".join(a + "\n" for a in answers)
+        result = subprocess.run(["bash", str(planner.INSTALLER)] + args, env=env,
+                                input=text, text=True, capture_output=True, timeout=60)
+        self.check_safe()
+        out = result.stdout + result.stderr
+        if success:
+            self.assertEqual(result.returncode, 0, out)
+            self.assertIn(EXIT, result.stdout.splitlines()[-1], out)
+        else:
+            self.assertNotEqual(result.returncode, 0, out)
+        self.output = out
+        return out
+
+    def test_alongside_suggests_largest_region_and_matches_plan(self):
+        self.disk.load("multi")
+        out = self.flow(["", "", "", "", "", "", ""], args=["--advanced", "--dry-run"])
+        initial = out.split("How should demiArch use the free space?")[0]
+        self.assertIn("Disk /dev/sda — Example Disk, serial 0000000001, 64.0 GiB, not in use", initial)
+        self.assertIn("ext4, label Data", initial)
+        self.assertIn("/dev/sda1 contains ext4 (possibly another Linux system)", initial)
+        self.assertIn("Free space for /", out)
+        self.assertRegex(out, r"1\) /dev/nvme0n1 .* \(suggested\)")
+        self.assertIn("/dev/nvme0n1p1: partition 1", out)
+        self.assertIn("Disk /dev/sdb", out)
+        for section in ["Create:", "Format:", "Mount:", "Untouched:", "Warnings:"]:
+            self.assertIn(section, out)
+        review = out.split("Review the disk plan\n", 1)[1]
+        review = review.split("\nReview the disk plan\nThis is a preview.")[0]
+        expected = self.disk.valid("/ /dev/nvme0n1 rest\n")
+        self.assertEqual(review.rstrip(), expected.rstrip())
+
+    def test_alongside_dual_boot_with_home_and_swap(self):
+        self.disk.load("dual")
+        out = self.flow(["1", "1", "25GiB", "10GiB", "2GiB", "1"])
+        self.assertIn("/dev/sda3 contains NTFS (possibly Windows)", out)
+        self.assertIn("Turn off Windows Fast Startup", out)
+        self.assertIn("/dev/sda6 -> / ", out)
+        self.assertIn("/dev/sda7 -> /home (Btrfs, defaults)", out)
+        self.assertIn("swap: /dev/sda8", out)
+
+    def test_manual_free_space_on_multiple_disks(self):
+        self.disk.load("multi")
+        # Regions: 1 = nvme0n1, 2 = sda, 3 = sdb.
+        out = self.flow(["2", "4", "2", "30GiB", "rest", "1", "2GiB", "3", "1"])
+        self.assertIn("Use an existing partition (unavailable; coming later)", out)
+        self.assertIn("Selecting existing partitions is unavailable; it is coming later.", out)
+        self.assertIn("/dev/sda2: partition 2", out)
+        self.assertIn("/dev/sda3 -> / ", out)
+        self.assertIn("/dev/nvme0n1p1 -> /home (Btrfs, defaults)", out)
+        self.assertIn("swap: /dev/sdb2", out)
+
+    def test_root_rest_with_additional_fixed_partitions(self):
+        self.disk.load("blank4k")
+        out = self.flow(["1", "", "", "8GiB", "1GiB", ""])
+        self.assertIn("new GPT partition table on /dev/sda", out)
+        self.assertIn("(4096-byte sectors)", out)
+        self.assertIn("-> /home (Btrfs, defaults)", out)
+        self.assertIn("swap: /dev/sda4", out)
+
+    def test_invalid_answers_and_layout_reprompt(self):
+        out = self.flow(["9", "1", "", "abc", "10GiB", "60GiB", "10GiB", "skip",
+                         "", "", "30GiB", "10GiB", "skip", ""])
+        self.assertIn("Choose one of the listed numbers.", out)
+        self.assertEqual(out.count("Invalid size for /."), 2)
+        self.assertIn("This layout cannot be used", out)
+        self.assertIn("/home does not fit in the selected free space", out)
+        self.assertEqual(out.count("Advanced disk plan (dry run)"), 1)
+
+    def test_planner_error_returns_to_editing(self):
+        d = self.disk
+        offset = 4194304 * 512
+        d.cfg["blkid"]["/dev/sda@" + str(offset)] = {"TYPE": "ext4"}
+        out = self.flow(["", "", "", "", "", "", "quit"], success=True)
+        self.assertIn("This layout cannot be used", out)
+        self.assertIn("contains an existing signature", out)
+        self.assertNotIn("Advanced disk plan (dry run)", out)
+        self.assertEqual(out.count("How should demiArch use the free space?"), 2)
+
+    def test_back_from_review_edits_layout(self):
+        out = self.flow(["1", "", "30GiB", "skip", "skip", "2",
+                         "2", "", "40GiB", "10GiB", "", "skip", ""])
+        self.assertEqual(out.count("Advanced disk plan (dry run)"), 2)
+        first, second = out.split("Advanced disk plan (dry run)")[1:]
+        self.assertIn("Size [30GiB]", first)
+        self.assertNotIn("(Btrfs, defaults)", first)
+        self.assertIn("-> /home (Btrfs, defaults)", second)
+        self.assertIn(str(40 * planner.GIB) + " bytes, GPT type 0FC63DAF", second)
+
+    def test_busy_disks_are_shown_but_not_offered(self):
+        d = self.disk
+        d.load("multi")
+        d.dev("/dev/sda")["children"][0]["mountpoints"] = ["/data"]
+        d.dev("/dev/nvme0n1")["mountpoints"] = ["/system"]
+        out = self.flow(["1", "", "rest", "skip", "skip", ""])
+        initial, choices = out.split("How should demiArch use the free space?")
+        self.assertIn("in use: /dev/sda1 is mounted at /data", initial)
+        self.assertIn("Unavailable: /dev/sda is in use", initial)
+        root_menu = choices.split("Free space for /")[1].split("Root (/) size")[0]
+        self.assertNotIn("/dev/sda", root_menu)
+        self.assertNotIn("/dev/nvme0n1", root_menu)
+        self.assertIn("/dev/sdb3 -> / ", out)
+
+    def test_write_mode_is_refused_before_probing(self):
+        for args in [["--advanced"], ["--advanced", "--plain"], ["--advanced", "--yes"],
+                     ["--advanced", "--no-tui"]]:
+            with self.subTest(args=args):
+                out = self.flow(["", ""], args=args,
+                                extra={"DEMIARCH_YES": "yes", "WIZ_CONFIRMED": "1"}, success=False)
+                self.assertIn("cannot write to disks yet", out)
+                self.assertEqual(self.commands, [])
+
+    def test_end_of_input_stops(self):
+        out = self.flow(["1"], args=["--advanced", "--dry-run", "--no-tui", "--yes"], success=False)
+        self.assertIn("input ended", out)
+
+    def test_guided_smoke(self):
+        d = self.disk
+        d.load("dual")
+        keys = d.base / "keys"
+        screen = d.base / "screen"
+        os.mkfifo(keys)
+        fd = os.open(keys, os.O_RDWR | os.O_NONBLOCK)
+        self.addCleanup(os.close, fd)
+        env = self.prepare({"DEMIARCH_TUI_IN": str(keys), "DEMIARCH_TUI_OUT": str(screen)})
+        proc = subprocess.Popen(["bash", str(planner.INSTALLER), "--advanced", "--dry-run"],
+                                env=env, stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.addCleanup(lambda: proc.poll() is None and proc.kill())
+        seen = 0
+        deadline = time.time() + 60
+        frames = []
+        while proc.poll() is None and time.time() < deadline:
+            data = screen.read_text(errors="replace") if screen.exists() else ""
+            parts = data.split("\x1b[H")[1:]
+            if len(parts) > seen and data.endswith("\x1b[J"):
+                seen = len(parts)
+                frame = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", parts[-1])
+                frames.append(frame)
+                os.write(fd, b"\n")
+            time.sleep(0.01)
+        if proc.poll() is None:
+            proc.kill()
+        stdout, stderr = proc.communicate(timeout=10)
+        out = stdout + stderr + "\n".join(frames)
+        self.assertEqual(proc.returncode, 0, out)
+        self.check_safe()
+        all_frames = "\n".join(frames)
+        self.assertIn("Disk /dev/sda", all_frames)
+        self.assertIn("(suggested)", all_frames)
+        self.assertIn("Create:", all_frames)
+        self.assertIn("Untouched:", all_frames)
+        self.assertIn("Back to editing", frames[-1])
+        self.assertIn(EXIT, stdout.splitlines()[-1:])
+        self.assertIn("?1049l", screen.read_text(errors="replace"))
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
