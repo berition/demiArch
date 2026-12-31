@@ -908,7 +908,9 @@ class TestHdrSdrOptions(_EnvMixin, unittest.TestCase):
         tx = displays.SafeApplyTransaction([mon], [mon])
         tx.apply()
         tx.revert()
-        restored = self.hypr_calls()[-1]
+        calls = self.hypr_calls()
+        restored = [c for c in calls if "hl.monitor(" in c][-1]
+        self.assertIn("demiarch_hdr_decorations.set(true)", calls[-1])
         self.assertIn('sdrbrightness = 1,', restored)
         self.assertIn('sdr_eotf = "default"', restored)
 
