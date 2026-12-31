@@ -8,13 +8,35 @@ Unavailable and the rest of the assistant keeps working.
 """
 import json
 import os
+import select
+import signal
 import subprocess
 import threading
+import time
 from pathlib import Path
 
 READ_TOOLS = ("list_categories", "list_settings", "search_settings", "get_setting")
 UNAVAILABLE = "Settings tools are unavailable."
 MAX_RESULT = 4000
+INIT_TIMEOUT = 5.0
+CALL_TIMEOUT = 15.0
+WRITE_TIMEOUT = 90.0
+TIMEOUT = "The settings service did not respond in time."
+
+
+def restricted_setting(text):
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return json.dumps({"error": "The setting could not be read."})
+    if not isinstance(data, dict):
+        return json.dumps({"error": "The setting could not be read."})
+    if "error" in data:
+        return json.dumps({"error": data["error"]}, ensure_ascii=False)
+    if data.get("advanced") is not False:
+        return json.dumps({"error": "Advanced settings are not available to the assistant."})
+    short = {k: data[k] for k in ("key", "value", "type") if k in data}
+    return json.dumps(short, ensure_ascii=False)
 
 
 class Unavailable(Exception):
@@ -46,38 +68,127 @@ def ollama_schema(tool):
     }
 
 
+class ClientLock:
+    # Release streams left behind if the window closed during a worker's request.
+    def __init__(self, client):
+        self.client = client
+        self.inner = threading.RLock()
+        self.state = threading.Lock()
+        self.depth = 0
+
+    def acquire(self, blocking=True):
+        acquired = self.inner.acquire(blocking)
+        if acquired:
+            self.depth += 1
+        return acquired
+
+    def release(self):
+        if self.depth > 1:
+            self.depth -= 1
+            self.inner.release()
+            return
+        try:
+            if self.client.closed and self.client.proc is not None:
+                self.client._stop_process()
+        finally:
+            with self.state:
+                # close() either sees this lock released, or this worker sees closed.
+                pending = self.client.closed and self.client.proc is not None
+                if not pending:
+                    self.depth -= 1
+                    self.inner.release()
+        if pending:
+            self.release()
+
+    def __enter__(self):
+        self.acquire()
+        return self
+
+    def __exit__(self, *args):
+        self.release()
+
+
 class Client:
     def __init__(self, core):
         self.core = Path(core)
         self.proc = None
-        self.lock = threading.RLock()
+        self.lock = ClientLock(self)
         self.next_id = 1
         self.listed = None
         self.failed = None
         self.closed = False
+        self._deadline = None
+        self._buffer = b""
+        self._buffer_proc = None
 
     def command(self):
         return ["bash", str(self.core / "tools" / "mcp")]
 
+    def _wait_for(self, proc, writing=False):
+        stream = proc.stdin if writing else proc.stdout
+        while True:
+            if self.closed:
+                raise Unavailable(UNAVAILABLE)
+            deadline = self._deadline
+            remaining = deadline - time.monotonic() if deadline is not None else CALL_TIMEOUT
+            if remaining <= 0:
+                raise Unavailable(TIMEOUT)
+            read = [] if writing else [stream.fileno()]
+            write = [stream.fileno()] if writing else []
+            ready_r, ready_w, _ = select.select(read, write, [], remaining)
+            if ready_r or ready_w:
+                return
+
     def _send(self, obj):
-        if self.proc is None or self.proc.stdin is None:
+        proc = self.proc
+        if proc is None or proc.stdin is None or self.closed:
             raise Unavailable(UNAVAILABLE)
         try:
-            self.proc.stdin.write(json.dumps(obj) + "\n")
-            self.proc.stdin.flush()
-        except (BrokenPipeError, OSError) as exc:
+            data = (json.dumps(obj) + "\n").encode("utf-8")
+            fd = proc.stdin.fileno()
+            os.set_blocking(fd, False)
+            previous = self._deadline
+            if previous is None:
+                self._deadline = time.monotonic() + CALL_TIMEOUT
+            try:
+                while data:
+                    self._wait_for(proc, writing=True)
+                    try:
+                        written = os.write(fd, data)
+                    except BlockingIOError:
+                        continue
+                    data = data[written:]
+            finally:
+                self._deadline = previous
+        except (BrokenPipeError, OSError, ValueError) as exc:
             raise Unavailable(UNAVAILABLE) from exc
 
     def _recv(self):
-        if self.proc is None or self.proc.stdout is None:
+        proc = self.proc
+        if proc is None or proc.stdout is None:
             raise Unavailable(UNAVAILABLE)
-        line = self.proc.stdout.readline()
-        if not line:
-            raise Unavailable(UNAVAILABLE)
+        if self._buffer_proc is not proc:
+            self._buffer_proc = proc
+            self._buffer = b""
         try:
-            return json.loads(line)
+            while b"\n" not in self._buffer:
+                self._wait_for(proc)
+                chunk = os.read(proc.stdout.fileno(), 65536)
+                if not chunk:
+                    raise Unavailable(UNAVAILABLE)
+                self._buffer += chunk
+                if len(self._buffer) > 4 * 1024 * 1024:
+                    raise Unavailable(UNAVAILABLE)
+        except (OSError, ValueError) as exc:
+            raise Unavailable(UNAVAILABLE) from exc
+        line, self._buffer = self._buffer.split(b"\n", 1)
+        try:
+            reply = json.loads(line.decode("utf-8", errors="replace"))
         except ValueError as exc:
             raise Unavailable(UNAVAILABLE) from exc
+        if not isinstance(reply, dict):
+            raise Unavailable(UNAVAILABLE)
+        return reply
 
     def _request(self, method, params=None):
         ident = self.next_id
@@ -85,13 +196,21 @@ class Client:
         message = {"jsonrpc": "2.0", "id": ident, "method": method}
         if params is not None:
             message["params"] = params
-        self._send(message)
-        while True:
-            reply = self._recv()
-            if reply.get("id") == ident:
-                if "error" in reply:
-                    raise Unavailable(UNAVAILABLE)
-                return reply.get("result") or {}
+        timeout = INIT_TIMEOUT if method in ("initialize", "tools/list") else CALL_TIMEOUT
+        if method == "tools/call" and (params or {}).get("name") == "set_setting":
+            # Settings backends may spend up to 60 seconds applying a change.
+            timeout = max(timeout, WRITE_TIMEOUT)
+        self._deadline = time.monotonic() + timeout
+        try:
+            self._send(message)
+            while True:
+                reply = self._recv()
+                if reply.get("id") == ident:
+                    if "error" in reply:
+                        raise Unavailable(UNAVAILABLE)
+                    return reply.get("result") or {}
+        finally:
+            self._deadline = None
 
     def start(self):
         with self.lock:
@@ -118,6 +237,8 @@ class Client:
                 self.failed = UNAVAILABLE
                 raise Unavailable(UNAVAILABLE) from exc
             try:
+                if self.closed:
+                    raise Unavailable(UNAVAILABLE)
                 self._request("initialize", {
                     "protocolVersion": "2025-06-18",
                     "capabilities": {},
@@ -131,7 +252,10 @@ class Client:
                 self.listed = [tool for tool in tools if isinstance(tool, dict) and tool.get("name")]
             except Exception as exc:
                 self._stop_process()
-                self.failed = UNAVAILABLE
+                timed_out = isinstance(exc, Unavailable) and str(exc) == TIMEOUT
+                self.failed = TIMEOUT if timed_out else UNAVAILABLE
+                if timed_out:
+                    raise Unavailable(TIMEOUT) from exc
                 if isinstance(exc, Unavailable):
                     raise
                 raise Unavailable(UNAVAILABLE) from exc
@@ -168,6 +292,8 @@ class Client:
             args["include_advanced"] = False
         else:
             args.pop("include_advanced", None)
+        if name == "get_setting":
+            args["detail"] = True
         if name in ("list_settings", "search_settings"):
             limit = args.get("limit", 8)
             if not isinstance(limit, int) or isinstance(limit, bool) or limit < 1:
@@ -177,17 +303,47 @@ class Client:
             self.start()
             try:
                 result = self._request("tools/call", {"name": name, "arguments": args})
-            except Unavailable:
-                self.failed = UNAVAILABLE
+            except Unavailable as exc:
+                # A timed-out server is stopped. A later, separate request may start a new one.
+                if str(exc) != TIMEOUT:
+                    self.failed = UNAVAILABLE
                 self._stop_process()
                 raise
         content = result.get("content") if isinstance(result, dict) else None
         text = ""
         if isinstance(content, list) and content and isinstance(content[0], dict):
             text = str(content[0].get("text") or "")
+        if name == "get_setting":
+            text = restricted_setting(text)
         if len(text) > MAX_RESULT:
             text = text[:MAX_RESULT] + "…"
         return text
+
+    @staticmethod
+    def _terminate(proc):
+        """Terminate the server's process group and reap the server."""
+        def send(sig):
+            try:
+                os.killpg(proc.pid, sig)
+            except ProcessLookupError:
+                pass
+            except PermissionError:
+                try:
+                    proc.send_signal(sig)
+                except ProcessLookupError:
+                    pass
+
+        if proc.poll() is None:
+            send(signal.SIGTERM)
+            try:
+                proc.wait(timeout=0.3)
+            except subprocess.TimeoutExpired:
+                send(signal.SIGKILL)
+        try:
+            proc.wait(timeout=1)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
 
     def _stop_process(self):
         proc = self.proc
@@ -195,24 +351,25 @@ class Client:
         self.listed = None
         if proc is None:
             return
+        self._terminate(proc)
         for stream in (proc.stdin, proc.stdout, proc.stderr):
             try:
                 if stream is not None:
                     stream.close()
             except OSError:
                 pass
-        if proc.poll() is None:
-            try:
-                proc.terminate()
-                proc.wait(timeout=3)
-            except Exception:
-                try:
-                    proc.kill()
-                    proc.wait(timeout=2)
-                except Exception:
-                    pass
 
     def close(self):
-        with self.lock:
+        # The GTK thread must not wait for a worker blocked on the settings server.
+        with self.lock.state:
             self.closed = True
-            self._stop_process()
+            proc = self.proc
+        if proc is not None:
+            self._terminate(proc)
+        # If a worker owns the lock, it sees the closed pipe and releases the process itself.
+        if self.lock.acquire(blocking=False):
+            try:
+                if self.proc is proc:
+                    self._stop_process()
+            finally:
+                self.lock.release()
