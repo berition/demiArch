@@ -252,7 +252,7 @@ class CursorTrailsTest(unittest.TestCase):
         code, out, err = self.cli("status")
         self.assertEqual((code, err), (0, ""))
         self.assertEqual(out,
-                         "enabled=no\nactive=no\nreason=disabled\npreset=builtin:ribbon\n"
+                         "enabled=no\nactive=no\ndaemon=stopped\nreason=disabled\npreset=builtin:ribbon\n"
                          "fps=0\nfps_limit=30\nlast_action=none\n")
         self.settings({"enabled": False, "preset": "user:gone"})
         result = ct.status(self.env)
@@ -267,7 +267,7 @@ class CursorTrailsTest(unittest.TestCase):
         self.settings({"enabled": True, "preset": "particles"})
         result = ct.status(self.env)
         self.assertFalse(result["active"])
-        self.assertEqual(result["reason"], "not-available")
+        self.assertEqual(result["reason"], "no-session")
         self.settings([1, 2])
         self.assertFalse(ct.status(self.env)["enabled"])
         self.assertTrue(ct.status(self.env)["warnings"])

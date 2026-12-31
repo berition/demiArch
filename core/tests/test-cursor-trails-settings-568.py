@@ -56,7 +56,7 @@ class CursorTrailSettingsTest(unittest.TestCase):
             state = json.loads(self.ok("status", "--json"))
             self.assertTrue(state["enabled"])
             self.assertFalse(state["active"])
-            self.assertEqual(state["reason"], "not-available")
+            self.assertEqual(state["reason"], "no-session")
             self.assertEqual(state["preset"], "builtin:particles")
             self.ok("off")
         self.assertFalse(self.saved()["enabled"])

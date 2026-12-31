@@ -422,7 +422,7 @@ def _last_action(path):
         raise TrailError(err.strerror or str(err)) from err
 
 
-def status(environ=None):
+def status(environ=None, runtime=True):
     locations = paths(environ)
     entries = discover(environ)
     warnings = []
@@ -496,7 +496,31 @@ def status(environ=None):
     }
     if overrides:
         result["overrides"] = overrides
+    if runtime:
+        daemon = {"running": False, "pid": None}
+        if runtime_dir(environ):
+            import cursor_trails_daemon
+            daemon = cursor_trails_daemon.daemon_status(environ)
+        result["daemon"] = {"running": daemon["running"], "pid": daemon["pid"]}
+        if enabled and not reduced:
+            if daemon["running"]:
+                result["active"] = daemon.get("active") is True
+                result["reason"] = daemon.get("reason", "starting")
+                result["fps"] = daemon.get("fps", 0)
+            elif not runtime_dir(environ) or not (os.environ if environ is None else environ).get(
+                    "HYPRLAND_INSTANCE_SIGNATURE"):
+                result["reason"] = "no-session"
+            else:
+                result["reason"] = "stopped"
+            if chosen and entries[chosen]["mode"] != "particles" and not daemon["running"]:
+                result["reason"] = "unsupported-mode"
     return result
+
+
+def runtime_dir(environ=None):
+    env = os.environ if environ is None else environ
+    value = env.get("XDG_RUNTIME_DIR", "")
+    return value if value and os.path.isabs(value) else None
 
 
 # ─────────────────────────────────────────────────────────────── simulation ──
@@ -1299,10 +1323,23 @@ def change_settings(args, environ=None):
             "result": "ok",
         }
         entries = (entries + [entry])[-LOG_LIMIT:]
+        log_error = None
         try:
             _atomic_write(locations["log"], "".join(_text(item) + "\n" for item in entries))
         except (OSError, TrailError) as err:
-            raise TrailError(f"change saved, but the action log could not be written: {err}") from err
+            log_error = err
+        # Leave users who have always kept trails off untouched.
+        if runtime_dir(environ):
+            import cursor_trails_daemon
+            try:
+                if (cursor_trails_daemon.should_run(environ)
+                        or cursor_trails_daemon.daemon_status(environ)["running"]):
+                    cursor_trails_daemon.sync(environ, retry=args.command == "on")
+            except (OSError, TrailError) as err:
+                raise TrailError(
+                    f"change saved, but the background process could not be updated: {err}") from err
+        if log_error is not None:
+            raise TrailError(f"change saved, but the action log could not be written: {log_error}")
     return result
 
 
@@ -1310,7 +1347,7 @@ def change_settings(args, environ=None):
 def parser():
     p = argparse.ArgumentParser(
         prog="demiarch cursor-trails", allow_abbrev=False,
-        description="View and save cursor trail settings and presets. This version does not draw trails.")
+        description="View and change optional cursor trails.")
     sub = p.add_subparsers(dest="command")
     for name, help_text in (
         ("status", "show whether cursor trails are on"),
@@ -1351,6 +1388,9 @@ def main(argv=None, environ=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     if not argv or argv[0] == "--json":
         argv = ["status"] + argv
+    if argv == ["daemon"]:
+        import cursor_trails_daemon
+        return cursor_trails_daemon.main([])
     p = parser()
     # Also accept the global form: cursor-trails --json list.
     if len(argv) >= 2 and argv[0] == "status" and argv[1] == "--json" and len(argv) > 2:
@@ -1369,6 +1409,7 @@ def main(argv=None, environ=None):
                 f'fps_limit={result["fps_limit"]}',
                 "last_action=" + (result["last_action"] if result["last_action"] is not None else "none"),
             ]
+            lines.insert(2, "daemon=" + ("running" if result["daemon"]["running"] else "stopped"))
             if result.get("overrides"):
                 lines.insert(len(lines) - 1, "overrides=" + _text(result["overrides"]))
             lines += ["warning=" + warning for warning in result["warnings"]]

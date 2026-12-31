@@ -540,8 +540,21 @@ game draws itself.
 ## Cursor trails
 
 Cursor trails are an optional effect that follows the pointer. They are off by default
-and do not change your pointer itself. This version lets you look at presets and save
-your choices. It does not draw trails on the screen yet.
+and do not change your pointer itself. Particle trails can appear on every monitor
+and let clicks pass through to the windows below. To turn them on, run:
+
+```bash
+demiarch cursor-trails set particles
+demiarch cursor-trails on
+demiarch cursor-trails status
+demiarch cursor-trails off
+```
+
+Once enabled, trails also start when you log in. Changes to the preset, settings and
+desktop colors apply immediately. This version draws particles only. You can still
+view and save ribbon and tether presets, but no trail appears while one of those is
+selected. If a particle preset names a PNG sprite, this version draws its built-in
+shape instead.
 
 ### Look at the built-in trails
 
@@ -577,9 +590,8 @@ demiarch cursor-trails config fade 700
 demiarch cursor-trails status
 ```
 
-Choosing a preset does not enable trails. Use `demiarch cursor-trails on` to save the
-enabled choice, or `demiarch cursor-trails off` to disable trails. The enabled choice is
-only saved in this version; no background process starts.
+Choosing a preset does not enable trails. Use `demiarch cursor-trails on` to start
+trails, or `demiarch cursor-trails off` to stop them.
 
 Add `--dry-run` to any command that changes settings or presets to see what it would do
 without saving anything:
@@ -589,7 +601,7 @@ demiarch cursor-trails set tether --dry-run
 ```
 
 The result also says whether the background process would need to start or stop
-(`daemon=start`, `daemon=stop` or `daemon=none`). This version never starts it.
+(`daemon=start`, `daemon=stop` or `daemon=none`). A dry run never starts or stops it.
 
 | Command | What it does |
 | --- | --- |
@@ -748,5 +760,41 @@ fields in the example above:
 are off, the preset is `builtin:ribbon`, and the frame-rate limit is 30. If a selected
 preset is missing or invalid, status reports the problem and uses a built-in preset.
 The last recorded action comes from `~/.local/state/demiarch/cursor-trails.log`, or
-`$XDG_STATE_HOME/demiarch/cursor-trails.log`. Active trails and the current frame rate
-remain off and zero in this version.
+`$XDG_STATE_HOME/demiarch/cursor-trails.log`.
+
+### When cursor trails pause
+
+Trails disappear when the last particle fades. They also pause automatically when the
+focused window is fullscreen or a game, when the pointer's monitor shows a fullscreen
+window, and when the pointer is over a game, including a windowed game. They resume
+when that condition ends.
+
+Turning on **Reduced Effects / Low-Power** stops the background process without
+changing your saved choice:
+
+```bash
+demiarch reduced-effects on
+demiarch reduced-effects off
+```
+
+Trails draw at up to 30 frames per second by default. You can set up to 60 with
+`demiarch cursor-trails config fps 60`. On battery, the limit is 20. There are at most
+120 particles, and each lasts no more than 2 seconds. If the background process uses
+too much processor time, it lowers its frame rate and, if needed, pauses. To try again
+after such a pause, run `demiarch cursor-trails on`.
+
+The `daemon` field in `status` says whether the background process is running.
+With `--json`, `daemon` also contains its process ID. The `reason` field is one of:
+
+| Reason | Meaning |
+| --- | --- |
+| `disabled` | Trails are off |
+| `idle` | Trails are on and the pointer is still |
+| `active` | A trail is visible |
+| `fullscreen`, `game` | Paused for a fullscreen window or a game |
+| `reduced-effects` | Reduced Effects / Low-Power is on |
+| `cpu-limit` | Paused because the trail used too much processor time |
+| `unsupported-mode` | The selected ribbon or tether preset is not drawn in this version |
+| `ipc-error` | Waiting for the desktop to respond |
+| `stopped` | Trails are enabled, but the background process is stopped; run `demiarch cursor-trails on` |
+| `no-session` | The choice is saved and applies when you log in to the desktop |
