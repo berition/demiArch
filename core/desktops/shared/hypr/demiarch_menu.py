@@ -1850,6 +1850,14 @@ def cmd_daemon():
         win.selected_item = None
         win.cancelled = True
         win._finished = True
+        try:
+            win.hide()
+        except Exception:
+            pass
+        if spec is not None:
+            record_last(spec["menu_id"], spec["title"], spec["anchor"], reason)
+        _reply_and_close(conn, {"outcome": reason})
+        win.destroy()
         if (
             getattr(win, "_panel_class", None)
             and dg is not None
@@ -1860,10 +1868,6 @@ def cmd_daemon():
                 dg.release_resident_bar_panel(token=token)
             else:
                 dg.release_resident_bar_panel()
-        if spec is not None:
-            record_last(spec["menu_id"], spec["title"], spec["anchor"], reason)
-        _reply_and_close(conn, {"outcome": reason})
-        win.destroy()
         return True
 
     def _on_window_finish(win):

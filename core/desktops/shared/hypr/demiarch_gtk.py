@@ -1437,8 +1437,16 @@ while True:
     if term:
         if dismiss:
             try:
-                subprocess.run(dismiss, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                               stderr=subprocess.DEVNULL, timeout=3)
+                # Fire-and-forget so the proxy exits immediately on SIGTERM instead of
+                # deadlocking with the daemon's release_resident_bar_panel() proc.wait()
+                # and bar-panel.sh's flock wait loop.
+                subprocess.Popen(
+                    dismiss,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    start_new_session=True,
+                )
             except Exception:
                 pass
         elif owner > 1:
@@ -1506,6 +1514,9 @@ def register_resident_bar_panel(app_id, dismiss_cmd=None):
     finally:
         if blocked is not None:
             signal.pthread_sigmask(signal.SIG_SETMASK, blocked)
+    # Reap the proxy promptly when it exits on SIGTERM so kill -0 in bar-panel.sh
+    # does not see a zombie waiting for release_resident_bar_panel().
+    threading.Thread(target=proc.wait, name="panel-proxy-reap", daemon=True).start()
     _resident_panel["proc"] = proc
     _resident_panel["app_id"] = app_id
     _resident_panel["token"] = token
@@ -3438,7 +3449,7 @@ class FloatingPopupPlacer:
         tol = scale_placement_tolerance(target_mon)
         if (self._compositor_placed and not was_placed_once and not resized
                 and abs(tx - cx) <= tol and 0 < abs(ty - cy) <= 8
-                and self._slide_defer_count < 4):
+                and self._slide_defer_count < 8):
             self._slide_defer_count += 1
             self._placed_once = False
             self._last_placed_pos = None
@@ -3456,7 +3467,7 @@ class FloatingPopupPlacer:
                     if self._active:
                         self.schedule(initial=True)
                     return False
-                self._initial_poll_source = GLib.timeout_add(15, _retry_slide)
+                self._initial_poll_source = GLib.timeout_add(8, _retry_slide)
             return False
 
         if callable(self._on_guard):

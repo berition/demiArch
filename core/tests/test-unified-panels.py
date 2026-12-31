@@ -1460,5 +1460,59 @@ class HyprlandSocketAndTimingTests(unittest.TestCase):
                 proc.kill()
                 proc.wait(timeout=1.0)
 
+    def test_resident_proxy_dismiss_does_not_deadlock_switch(self):
+        """Switching from a resident menu (e.g. Notifications -> Sound) must not deadlock.
+
+        When bar-panel.sh SIGTERMs the resident proxy while holding the pidfile lock,
+        the proxy must detach the dismiss command and exit immediately so bar-panel.sh
+        does not burn its 500 ms wait loop while the daemon's release_resident_bar_panel()
+        waits for the proxy to exit.
+        """
+        with tempfile.TemporaryDirectory() as rt:
+            env = os.environ.copy()
+            env["XDG_RUNTIME_DIR"] = rt
+            old_rt = os.environ.get("XDG_RUNTIME_DIR")
+            os.environ["XDG_RUNTIME_DIR"] = rt
+            marker = Path(rt) / "dismiss-finished"
+            try:
+                # Simulate a daemon dismiss command that waits briefly (like a socket
+                # round-trip to demiarch_menu.py daemon) before recording its token.
+                dismiss = [
+                    sys.executable, "-c",
+                    "import os, pathlib, sys, time; time.sleep(0.15); "
+                    "pathlib.Path(sys.argv[1]).write_text(os.environ.get('DEMIARCH_PANEL_TOKEN', ''))",
+                    str(marker),
+                ]
+                proxy = dg.register_resident_bar_panel("notifications", dismiss)
+                self.assertIsNotNone(proxy)
+                tok = dg.resident_bar_panel_token()
+                t0 = time.monotonic()
+                res = subprocess.run(
+                    ["bash", "-c", f'source "{HYPR_DIR}/bar-panel.sh"; bar_panel_toggle sound'],
+                    env=env, capture_output=True, text=True, timeout=3.0,
+                )
+                elapsed_ms = (time.monotonic() - t0) * 1000.0
+                self.assertEqual(res.returncode, 0, res.stderr)
+                # Must finish well before the 150 ms dismiss sleeps and far below the 500 ms poll cap.
+                self.assertLess(elapsed_ms, 120.0, f"bar_panel_toggle took {elapsed_ms:.1f} ms")
+                # Dismiss still runs to completion with the original generation token.
+                deadline = time.monotonic() + 2.0
+                while time.monotonic() < deadline and not marker.exists():
+                    time.sleep(0.02)
+                self.assertTrue(marker.exists(), "detached dismiss command did not run")
+                self.assertEqual(marker.read_text(), str(tok))
+                # Sound remains the pidfile owner after the old panel releases its proxy.
+                dg.release_resident_bar_panel(token=tok)
+                pidfile = Path(rt) / f"demiarch-bar-panel.{os.getuid()}"
+                self.assertTrue(pidfile.exists())
+                self.assertEqual(pidfile.read_text().strip().split()[0], "sound")
+            finally:
+                dg.release_resident_bar_panel()
+                if old_rt is None:
+                    os.environ.pop("XDG_RUNTIME_DIR", None)
+                else:
+                    os.environ["XDG_RUNTIME_DIR"] = old_rt
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
