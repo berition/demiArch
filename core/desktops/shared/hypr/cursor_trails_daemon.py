@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
-"""Optional click-through particle trails for the Hyprland desktop (#568)."""
+"""Optional click-through cursor trails for the Hyprland desktop (#568)."""
 import contextlib
+import datetime
 import fcntl
+import io
 import json
 import math
 import os
@@ -123,11 +125,25 @@ def load_config(environ=None):
         return None
     state = ct.status(environ, runtime=False)
     entries = ct.discover(environ)
+    ct.recover_sprite_preset(entries, settings.get("preset", ct.DEFAULT_PRESET))
     try:
-        preset = ct.effective_preset(entries, state["preset"], state.get("overrides", {}))
+        preset = ct.effective_preset(entries, state["preset"], state.get("overrides", {}),
+                                     sprite_fallback=True)
     except ct.TrailError:
         return None
-    return {"settings": settings, "preset": preset, "id": state["preset"]}
+    result = {"settings": settings, "preset": preset, "id": state["preset"]}
+    mode = preset["mode"]
+    sprite = preset.get(mode, {}).get("sprite")
+    if sprite:
+        root = os.path.dirname(entries[state["preset"]]["path"])
+        result["sprite_root"] = root
+        try:
+            info = os.lstat(os.path.join(root, sprite))
+            result["sprite_stamp"] = [info.st_dev, info.st_ino, info.st_size,
+                                      info.st_mtime_ns, info.st_ctime_ns]
+        except OSError:
+            result["sprite_stamp"] = None
+    return result
 
 
 def should_run(environ=None):
@@ -419,6 +435,242 @@ def intersects(rect, item):
             and item["y"] + radius >= y and item["y"] - radius <= y + h)
 
 
+def bounded_items(items, preset):
+    """Apply count and lifetime limits without discarding the ribbon's existing history."""
+    mode = preset["mode"]
+    if mode == "particles":
+        return bounded_particles(items)
+    limit = {"ribbon": ct.MAX_RIBBON_POINTS, "tether": 32}.get(mode, 0)
+    life = min(2000.0, preset["lifetime_ms"])
+    result = []
+    for item in items:
+        if len(result) >= limit or item["age_ms"] >= life:
+            break
+        result.append(item)
+    return result
+
+
+def smooth_path(points):
+    """Sample a centripetal Catmull-Rom curve through the given points."""
+    clean = []
+    for x, y in points:
+        point = (float(x), float(y))
+        if not clean or math.hypot(point[0] - clean[-1][0], point[1] - clean[-1][1]) > 1e-6:
+            clean.append(point)
+    count = len(clean)
+    if count < 2:
+        return clean
+    subdivisions = 4 if count <= 16 else 3 if count <= 48 else 2
+    result = [clean[0]]
+
+    def mix(a, b, ta, tb, t):
+        f = (t - ta) / (tb - ta)
+        return (a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f)
+
+    def knot(t, a, b):
+        return t + math.sqrt(math.hypot(b[0] - a[0], b[1] - a[1]))
+
+    for i in range(count - 1):
+        p1, p2 = clean[i], clean[i + 1]
+        p0 = clean[i - 1] if i > 0 else (2 * p1[0] - p2[0], 2 * p1[1] - p2[1])
+        p3 = clean[i + 2] if i + 2 < count else (2 * p2[0] - p1[0], 2 * p2[1] - p1[1])
+        t0 = 0.0
+        t1 = knot(t0, p0, p1)
+        t2 = knot(t1, p1, p2)
+        t3 = knot(t2, p2, p3)
+        for sub in range(1, subdivisions):
+            t = t1 + (t2 - t1) * sub / subdivisions
+            a1 = mix(p0, p1, t0, t1, t)
+            a2 = mix(p1, p2, t1, t2, t)
+            a3 = mix(p2, p3, t2, t3, t)
+            b1 = mix(a1, a2, t0, t2, t)
+            b2 = mix(a2, a3, t1, t3, t)
+            result.append(mix(b1, b2, t1, t2, t))
+        result.append(p2)
+    return result
+
+
+def _clamp(value, low=0.0, high=1.0):
+    return max(low, min(high, float(value)))
+
+
+def _rgb(color, theme):
+    color = theme if color == "theme" else color
+    return tuple(int(color[i:i + 2], 16) / 255.0 for i in (1, 3, 5))
+
+
+def _trail_color(preset, ratio, theme=None):
+    colors = preset["colors"]
+    if colors == "theme":
+        return "theme"
+    if len(colors) == 1:
+        return colors[0]
+    position = _clamp(ratio) * (len(colors) - 1)
+    index = min(len(colors) - 2, int(position))
+    fraction = position - index
+    a, b = _rgb(colors[index], theme), _rgb(colors[index + 1], theme)
+    return "#" + "".join(f"{round((x + (y - x) * fraction) * 255):02X}" for x, y in zip(a, b))
+
+
+def ribbon_geometry(items, preset):
+    """Return a smooth ribbon from the pointer to its tail, styled by the preset."""
+    items = bounded_items(items, preset)
+    if len(items) < 2:
+        return []
+    opts = preset["ribbon"]
+    length = opts["length"]
+    points = [(items[0]["x"], items[0]["y"])]
+    traveled = 0.0
+    for item in items[1:]:
+        before = points[-1]
+        point = (item["x"], item["y"])
+        distance = math.hypot(point[0] - before[0], point[1] - before[1])
+        if traveled + distance > length:
+            fraction = (length - traveled) / distance
+            point = (before[0] + (point[0] - before[0]) * fraction,
+                     before[1] + (point[1] - before[1]) * fraction)
+            points.append(point)
+            break
+        points.append(point)
+        traveled += distance
+        if traveled >= length:
+            break
+    samples = smooth_path(points)
+    if len(samples) < 2:
+        return []
+
+    distances = [0.0]
+    for a, b in zip(samples, samples[1:]):
+        distances.append(distances[-1] + math.hypot(b[0] - a[0], b[1] - a[1]))
+    # The simulation stores the time-based fade in the head's opacity.
+    fade = _clamp(items[0]["opacity"] / preset["opacity"])
+    result = []
+    for (x, y), distance in zip(samples, distances):
+        if distance > length and result:
+            before = result[-1]
+            previous_distance = distances[len(result) - 1]
+            fraction = (length - previous_distance) / (distance - previous_distance)
+            x = before["x"] + (x - before["x"]) * fraction
+            y = before["y"] + (y - before["y"]) * fraction
+            distance = length
+        ratio = _clamp(distance / length)
+        result.append({
+            "x": x, "y": y,
+            "width": _clamp(opts["start_width"], 1, 32) * (1.0 - opts["taper"] * ratio),
+            "opacity": _clamp(preset["opacity"] * fade * (1.0 - ratio)),
+            "color": _trail_color(preset, ratio),
+        })
+        if distance >= length:
+            break
+    return result
+
+
+def tether_geometry(items, preset, cursor):
+    """Connect the lagging spring points to the current pointer position."""
+    items = bounded_items(items, preset)
+    if not items or cursor is None:
+        return []
+    samples = smooth_path([tuple(cursor)] + [(item["x"], item["y"]) for item in items])
+    if len(samples) < 2:
+        return []
+    distances = [0.0]
+    for a, b in zip(samples, samples[1:]):
+        distances.append(distances[-1] + math.hypot(b[0] - a[0], b[1] - a[1]))
+    total = distances[-1]
+    width = max(1.0, _clamp(preset["size"], 1, 32) * 0.5)
+    fade = _clamp(1.0 - items[0]["age_ms"] / min(2000.0, preset["lifetime_ms"]))
+    return [{
+        "x": x, "y": y, "width": width,
+        "opacity": _clamp(preset["opacity"] * fade),
+        "color": _trail_color(preset, distance / total),
+    } for (x, y), distance in zip(samples, distances)]
+
+
+def trail_edges(samples):
+    edges = []
+    for i, point in enumerate(samples):
+        a = samples[max(0, i - 1)]
+        b = samples[min(len(samples) - 1, i + 1)]
+        dx, dy = b["x"] - a["x"], b["y"] - a["y"]
+        distance = math.hypot(dx, dy)
+        if distance <= 1e-9:
+            a, b = (samples[i - 1], point) if i else (point, samples[min(1, len(samples) - 1)])
+            dx, dy = b["x"] - a["x"], b["y"] - a["y"]
+            distance = math.hypot(dx, dy)
+        nx, ny = (-dy / distance, dx / distance) if distance > 1e-9 else (0.0, 1.0)
+        radius = point["width"] / 2.0
+        edges.append(((point["x"] + nx * radius, point["y"] + ny * radius),
+                      (point["x"] - nx * radius, point["y"] - ny * radius)))
+    return edges
+
+
+def segment_intersects(rect, a, b, radius=0.0):
+    x, y, w, h = rect
+    dx, dy = b[0] - a[0], b[1] - a[1]
+    low, high = 0.0, 1.0
+    for p, q in ((-dx, a[0] - (x - radius)), (dx, x + w + radius - a[0]),
+                 (-dy, a[1] - (y - radius)), (dy, y + h + radius - a[1])):
+        if p == 0:
+            if q < 0:
+                return False
+        elif p < 0:
+            low = max(low, q / p)
+        else:
+            high = min(high, q / p)
+        if low > high:
+            return False
+    return True
+
+
+def trail_intersects(rect, samples):
+    for a, b in zip(samples, samples[1:]):
+        radius = max(a["width"], b["width"]) / 2.0 + 1.0
+        if segment_intersects(rect, (a["x"], a["y"]), (b["x"], b["y"]), radius):
+            return True
+    return False
+
+
+class SpriteCache:
+    """Decode the active PNG once, including remembering a failed load."""
+    MAX_BYTES = ct.MAX_SPRITE_BYTES
+
+    def __init__(self, cairo_module, warn):
+        self.cairo = cairo_module
+        self.warn = warn
+        self.clear()
+
+    def clear(self):
+        self.key = None
+        self.loaded = False
+        self.surface = None
+
+    def get(self, preset, root):
+        mode = preset["mode"]
+        if mode not in ("particles", "tether"):
+            return None
+        sprite = preset.get(mode, {}).get("sprite")
+        if not sprite:
+            return None
+        key = (root, mode, preset.get("name"), sprite)
+        if self.loaded and key == self.key:
+            return self.surface
+        self.key = key
+        self.loaded = True
+        self.surface = None
+        try:
+            data = ct._sprite(root, sprite)
+            if len(data) > self.MAX_BYTES:
+                raise ct.TrailError("sprite file is too large")
+            surface = self.cairo.ImageSurface.create_from_png(io.BytesIO(data))
+            if not (1 <= surface.get_width() <= 512 and 1 <= surface.get_height() <= 512):
+                raise ct.TrailError("PNG sides must each be 1-512 pixels")
+            self.surface = surface
+        except (ct.TrailError, OSError, ValueError, RuntimeError, MemoryError,
+                getattr(self.cairo, "Error", RuntimeError)) as error:
+            self.warn(f"{mode}.sprite {sprite}: {error}; using dots")
+        return self.surface
+
+
 # ───────────────────────────────────────────────────────────────────── IPC ──
 class Hyprland:
     def __init__(self, environ=None):
@@ -509,7 +761,7 @@ class Controller:
     def blocked(self):
         if self.config is None:
             return "disabled"
-        if self.config["preset"]["mode"] != "particles":
+        if self.config["preset"]["mode"] not in ct.MODES:
             return "unsupported-mode"
         if self.guard.paused:
             return "cpu-limit"
@@ -544,6 +796,8 @@ class Controller:
             if reset_cpu or self.guard.paused:
                 self.guard.reset(now, self.cpu())
             self.clear()
+            if isinstance(self.view, OverlayView):
+                self.view.configure(config)
         if config is None:
             self.ended = True
             self.pause("reduced-effects" if reduced_enabled(self.env) else "disabled")
@@ -568,7 +822,7 @@ class Controller:
                 initial = True
             # The focused window takes precedence; avoid polling the pointer while it blocks.
             focused = pause_reason([], [], active, None, self.rect_of)
-            if not focused and self.config and self.config["preset"]["mode"] == "particles" \
+            if not focused and self.config and self.config["preset"]["mode"] in ct.MODES \
                     and not self.guard.paused:
                 self.position = self.ipc.cursor()
         except (OSError, ValueError, ct.TrailError, KeyError, TypeError) as error:
@@ -643,13 +897,17 @@ class Controller:
             # The pointer may have started moving at any point between idle checks.
             dt = min(dt, 1000.0 / self.fps())
         self.simulation = ct.step(self.simulation, preset, point, dt)
-        items = bounded_particles(self.simulation["items"])
+        items = bounded_items(self.simulation["items"], preset)
         self.simulation["items"] = items
         if items:
             self.last_frame = now
             self.reason = "active"
             try:
-                self.view.draw(items, preset, self.monitors)
+                if preset["mode"] == "tether":
+                    self.view.draw(items, preset, self.monitors,
+                                   cursor=self.simulation["cursor"])
+                else:
+                    self.view.draw(items, preset, self.monitors)
             except (OSError, ValueError, RuntimeError):
                 self.clear()
                 raise
@@ -689,7 +947,56 @@ class OverlayView:
         self.cache = {}
         self.items = []
         self.preset = None
+        self.sprite_root = ct.paths(self.env)["user"]
+        self.sprites = SpriteCache(self.cairo, self._warn)
+        self.geometry = []
+        self.pending_warnings = []
+        self.warning_timer = 0
         self.load_theme()
+
+    def configure(self, config):
+        self.sprites.clear()
+        self.cache.clear()
+        self.sprite_root = (config or {}).get("sprite_root", ct.paths(self.env)["user"])
+        if config is not None:
+            self.sprites.get(config["preset"], self.sprite_root)
+
+    def _warn(self, message):
+        message = ct.clean(message)
+        if len(message) > 400:
+            message = message[:397] + "..."
+        self.pending_warnings.append(message)
+        self.pending_warnings = self.pending_warnings[-ct.LOG_LIMIT:]
+        if self.warning_timer:
+            self.dg.GLib.source_remove(self.warning_timer)
+            self.warning_timer = 0
+        self.flush_warnings()
+
+    def flush_warnings(self):
+        self.warning_timer = 0
+        if not self.pending_warnings:
+            return False
+        locations = ct.paths(self.env)
+        try:
+            # The CLI may still hold the lock while starting this process.
+            with ct._write_lock(locations, blocking=False):
+                entries = ct._log_entries(locations["log"])
+                now = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
+                for message in self.pending_warnings:
+                    entries.append({"time": now, "action": "warning",
+                                    "detail": message, "result": "fallback"})
+                ct._atomic_write(locations["log"], "".join(
+                    ct._text(item) + "\n" for item in entries[-ct.LOG_LIMIT:]))
+            self.pending_warnings.clear()
+        except BlockingIOError:
+            glib = getattr(self.dg, "GLib", None)
+            if glib is not None:
+                self.warning_timer = glib.timeout_add(100, self.flush_warnings)
+        except (OSError, ct.TrailError):
+            for message in self.pending_warnings:
+                print("cursor-trails: " + message, file=sys.stderr)
+            self.pending_warnings.clear()
+        return False
 
     def load_theme(self):
         color = self.dg.palette(theme_path(self.env))["primary"]
@@ -775,8 +1082,18 @@ class OverlayView:
     def _sprite(self, item, preset):
         cairo = self.cairo
         color = self.theme if item["color"] == "theme" else item["color"]
-        shape = preset["particles"]["shape"]
+        mode = preset["mode"]
+        section = preset.get(mode, {})
+        png = self.sprites.get(preset, self.sprite_root)
         width = float(item["width"])
+        if png is not None:
+            shape = "png"
+            color = "#000000"
+            width = _clamp(width, 1, 32)
+        elif section.get("sprite") or mode != "particles":
+            shape = "dot"
+        else:
+            shape = section["shape"]
         key = (shape, color, width)
         cached = self.cache.get(key)
         if cached is not None:
@@ -789,7 +1106,17 @@ class OverlayView:
         ctx.translate(side / 2.0, side / 2.0)
         rgb = tuple(int(color[i:i + 2], 16) / 255.0 for i in (1, 3, 5))
         radius = width / 2.0
-        ctx.set_source_rgb(*rgb)
+        if shape == "png":
+            iw, ih = png.get_width(), png.get_height()
+            factor = width / max(iw, ih)
+            ctx.save()
+            ctx.scale(factor, factor)
+            ctx.set_source_surface(png, -iw / 2.0, -ih / 2.0)
+            ctx.get_source().set_filter(cairo.FILTER_GOOD)
+            ctx.paint()
+            ctx.restore()
+        else:
+            ctx.set_source_rgb(*rgb)
         if shape == "star":
             for index in range(10):
                 angle = -math.pi / 2 + index * math.pi / 5
@@ -815,7 +1142,8 @@ class OverlayView:
             ctx.arc(0, 0, radius, 0, math.tau)
         else:
             ctx.arc(0, 0, radius, 0, math.tau)
-        ctx.fill()
+        if shape != "png":
+            ctx.fill()
         surface.set_device_scale(scale, scale) if hasattr(surface, "set_device_scale") else surface.flush()
         # Keep device scaling separate: older pycairo versions may not support it.
         cached = (surface, side, scale)
@@ -827,6 +1155,17 @@ class OverlayView:
     def _damage(self, record, items):
         win = record["window"]
         origin = self._origin(record)
+        geometry = record.get("geometry") or []
+        for start in range(0, max(0, len(geometry) - 1), 8):
+            chunk = geometry[start:start + 9]
+            radius = max(point["width"] for point in chunk) / 2.0 + 2.0
+            left = math.floor(min(point["x"] for point in chunk) - origin[0] - radius)
+            top = math.floor(min(point["y"] for point in chunk) - origin[1] - radius)
+            right = math.ceil(max(point["x"] for point in chunk) - origin[0] + radius)
+            bottom = math.ceil(max(point["y"] for point in chunk) - origin[1] + radius)
+            win.queue_draw_area(left, top, right - left, bottom - top)
+        if record.get("mode") == "ribbon":
+            return
         for item in items:
             side = int(math.ceil(item["width"])) + 2
             x = math.floor(item["x"] - origin[0] - side / 2.0) - 1
@@ -843,7 +1182,11 @@ class OverlayView:
         clip = ctx.clip_extents()
         origin = self._origin(record)
         if self.preset is not None:
-            for item in reversed(record["items"]):
+            mode = self.preset["mode"]
+            if mode in ("ribbon", "tether"):
+                self._draw_path(ctx, record.get("geometry") or [], origin)
+            particles = [] if mode == "ribbon" else record["items"]
+            for item in reversed(particles):
                 surface, side, scale = self._sprite(item, self.preset)
                 x = item["x"] - origin[0] - side / 2.0
                 y = item["y"] - origin[1] - side / 2.0
@@ -859,15 +1202,58 @@ class OverlayView:
         ctx.restore()
         return False
 
-    def draw(self, items, preset, monitors):
+    def _draw_path(self, ctx, geometry, origin):
+        if len(geometry) < 2:
+            return
+        edges = trail_edges(geometry)
+        mesh = self.cairo.MeshPattern()
+        clip = ctx.clip_extents()
+
+        def local(point):
+            return point[0] - origin[0], point[1] - origin[1]
+
+        for i, (a, b) in enumerate(zip(geometry, geometry[1:])):
+            radius = max(a["width"], b["width"]) / 2.0 + 1.0
+            ax, ay = local((a["x"], a["y"]))
+            bx, by = local((b["x"], b["y"]))
+            if (max(ax, bx) + radius < clip[0] or min(ax, bx) - radius > clip[2]
+                    or max(ay, by) + radius < clip[1] or min(ay, by) - radius > clip[3]):
+                continue
+            corners = (edges[i][0], edges[i + 1][0], edges[i + 1][1], edges[i][1])
+            mesh.begin_patch()
+            mesh.move_to(*local(corners[0]))
+            for corner in corners[1:]:
+                mesh.line_to(*local(corner))
+            for index, point in enumerate((a, b, b, a)):
+                mesh.set_corner_color_rgba(index, *_rgb(point["color"], self.theme),
+                                           _clamp(point["opacity"]))
+            mesh.end_patch()
+        if mesh.get_patch_count():
+            ctx.set_source(mesh)
+            ctx.paint()
+
+    def draw(self, items, preset, monitors, cursor=None):
         if preset != self.preset:
             self.cache.clear()
         self.preset = preset
+        mode = preset["mode"]
+        items = bounded_items(items, preset)
+        geometry = []
+        if mode == "ribbon":
+            geometry = ribbon_geometry(items, preset)
+        elif mode == "tether":
+            geometry = tether_geometry(items, preset, cursor)
+        self.geometry = geometry
         present = set()
         for monitor in monitors:
             ident = monitor.get("id")
             full, _work = self.dg.monitor_logical_rect(monitor)
-            local = [item for item in items if intersects(full, item)]
+            if mode in ("ribbon", "tether"):
+                visible = (trail_intersects(full, geometry)
+                           or (mode == "tether" and any(intersects(full, item) for item in items)))
+                local = list(items) if visible else []
+            else:
+                local = [item for item in items if intersects(full, item)]
             if not local:
                 continue
             record = self.windows.get(ident)
@@ -879,23 +1265,29 @@ class OverlayView:
             present.add(ident)
             win = record["window"]
             old = record["items"]
-            record["items"] = local
             if not win.get_visible():
+                record["items"] = local
+                record.update(mode=mode, geometry=geometry)
                 win.input_shape_combine_region(self.cairo.Region())
                 win.show_all()
                 win.queue_draw()
             else:
                 self._damage(record, old)
+                record["items"] = local
+                record.update(mode=mode, geometry=geometry)
                 self._damage(record, local)
         for ident, record in self.windows.items():
             if ident not in present:
                 record["items"] = []
+                record["geometry"] = []
                 if record["window"].get_visible():
                     record["window"].hide()
 
     def clear(self):
+        self.geometry = []
         for record in self.windows.values():
             record["items"] = []
+            record["geometry"] = []
             if record["window"].get_visible():
                 record["window"].hide()
 
@@ -1045,6 +1437,7 @@ class Service:
         self.view.load_theme()
         self.view.cache.clear()
         delay = controller.reload(reset_cpu=reset_cpu)
+        self._watch_sprite()
         self.schedule(delay)
         return True
 
@@ -1057,7 +1450,9 @@ class Service:
         self.view.load_theme()
         config = load_config(self.env)
         if config != self.controller.config or not self.controller.loaded:
-            self.schedule(self.controller.reload())
+            delay = self.controller.reload()
+            self._watch_sprite()
+            self.schedule(delay)
         elif old != self.view.theme:
             for record in self.view.windows.values():
                 if record["window"].get_visible():
@@ -1117,11 +1512,11 @@ class Service:
         self.events.setblocking(False)
 
         locations = ct.paths(self.env)
+        self.watch_targets = [
+            (locations["settings"], False), (locations["reduced_effects"], False),
+            (locations["user"], True), (theme_path(self.env), False)]
         self.watcher = FileWatcher(
-            self.dg.Gio, GLib,
-            [(locations["settings"], False), (locations["reduced_effects"], False),
-             (locations["user"], True), (theme_path(self.env), False)],
-            self.settings_changed)
+            self.dg.Gio, GLib, self.watch_targets, self.settings_changed)
 
         self.sources.append(GLib.io_add_watch(
             self.events.fileno(), GLib.PRIORITY_DEFAULT,
@@ -1152,6 +1547,20 @@ class Service:
         self.controller.update_battery(now)
         self.controller.guard.reset(now, self.controller.cpu())
         self.schedule(self.controller.reload())
+        self._watch_sprite()
+
+    def _watch_sprite(self):
+        if self.watcher is None:
+            return
+        targets = list(self.watch_targets)
+        config = self.controller.config
+        if config and config.get("sprite_root"):
+            preset = config["preset"]
+            sprite = preset[preset["mode"]]["sprite"]
+            targets.append((os.path.join(config["sprite_root"], sprite), False))
+        if targets != self.watcher.targets:
+            self.watcher.targets = targets
+            self.watcher.rebuild()
 
     def _hotplug(self, *_args):
         self.view.clear()
@@ -1172,6 +1581,12 @@ class Service:
             self.watcher.close()
         if self.events:
             self.events.close()
+        if isinstance(self.view, OverlayView) and self.view.warning_timer:
+            self.GLib.source_remove(self.view.warning_timer)
+            self.view.warning_timer = 0
+            for message in self.view.pending_warnings:
+                print("cursor-trails: " + message, file=sys.stderr)
+            self.view.pending_warnings.clear()
         self.view.monitors_changed()
         self.loop.quit()
 

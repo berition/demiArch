@@ -383,10 +383,13 @@ class ControllerTest(Base):
         self.assertTrue(c.ended)
         self.assertFalse(self.view.visible)
 
-    def test_unsupported_modes_and_shutdown(self):
+    def test_default_ribbon_and_shutdown(self):
         c = self.controller(preset="builtin:ribbon")
-        self.assertEqual(c.reason, "unsupported-mode")
-        self.assertIsNone(c.next_delay())
+        self.assertEqual(c.reason, "idle")
+        self.assertEqual(c.next_delay(), daemon.IDLE_FAST)
+        self.advance(c, 0.1, dx=60)
+        self.assertEqual(c.simulation["mode"], "ribbon")
+        self.assertTrue(self.view.visible)
         self.save()
         c.reload()
         self.advance(c, 0.1, dx=80)
@@ -638,8 +641,10 @@ class GTKTest(Base):
         self.assertTrue(self.pump(lambda: view.theme == "#123456"))
 
         self.save(preset="builtin:ribbon")
-        self.assertTrue(self.pump(lambda: service.controller.reason == "unsupported-mode"))
-        self.assertEqual(service.timer, 0)
+        self.assertTrue(self.pump(
+            lambda: (service.controller.config or {}).get("id") == "builtin:ribbon"))
+        self.assertEqual(service.controller.reason, "idle")
+        self.assertNotEqual(service.timer, 0)
 
         self.reduce(True)
         self.assertTrue(self.pump(lambda: service.closed))

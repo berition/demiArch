@@ -155,6 +155,10 @@ def _json(data):
         raise TrailError("invalid or too deeply nested JSON") from err
 
 
+class SpriteUnavailable(TrailError):
+    """A sprite inside the preset folder cannot be used; renderers can draw dots."""
+
+
 def _sprite(root, value):
     if (value.startswith("/") or "\\" in value or "\x00" in value
             or any(part in ("", ".", "..") for part in value.split("/"))):
@@ -163,7 +167,23 @@ def _sprite(root, value):
         raise TrailError("must name a PNG file")
     if root is None:
         raise TrailError("a preset folder is required to check the sprite")
-    data = _read(os.path.join(root, value), MAX_SPRITE_BYTES, root=root)
+    path = os.path.join(root, value)
+    if not _within(os.path.realpath(root), os.path.realpath(path)):
+        raise TrailError("path or symlink leaves the preset folder")
+    try:
+        data = _read(path, MAX_SPRITE_BYTES, root=root)
+    except TrailError as err:
+        if "leaves the preset folder" in str(err):
+            raise
+        raise SpriteUnavailable(str(err)) from err
+    try:
+        _check_png(data)
+    except TrailError as err:
+        raise SpriteUnavailable(str(err)) from err
+    return data
+
+
+def _check_png(data):
     if (len(data) < 33 or data[:8] != b"\x89PNG\r\n\x1a\n"
             or data[12:16] != b"IHDR" or data[8:12] != b"\x00\x00\x00\x0d"):
         raise TrailError("is not a PNG image")
@@ -261,7 +281,7 @@ def defaults(preset):
     return out
 
 
-def validate(data, root=None):
+def validate(data, root=None, sprite_fallback=False):
     """Validate preset data and return it with defaults, or raise TrailError."""
     errors = []
     _check(data, SCHEMA, "", errors)
@@ -277,6 +297,9 @@ def validate(data, root=None):
                 if isinstance(sprite, str) and 1 <= len(sprite) <= 255:
                     try:
                         _sprite(root, sprite)
+                    except SpriteUnavailable as err:
+                        if not sprite_fallback:
+                            errors.append(f"{mode}.sprite: {err}")
                     except TrailError as err:
                         errors.append(f"{mode}.sprite: {err}")
     if errors:
@@ -284,7 +307,7 @@ def validate(data, root=None):
     return defaults(data)
 
 
-def load_file(path):
+def load_file(path, sprite_fallback=False):
     path = os.path.abspath(path)
     root = os.path.dirname(path)
     ident = os.path.basename(path)
@@ -295,7 +318,29 @@ def load_file(path):
                          "use up to 64 letters, digits, dots, underscores or hyphens")
     if not os.path.basename(path).endswith(".json"):
         raise TrailError("file name must end in .json")
-    return validate(_json(_read(path, MAX_PRESET_BYTES, root=root)), root=root)
+    return validate(_json(_read(path, MAX_PRESET_BYTES, root=root)), root=root,
+                    sprite_fallback=sprite_fallback)
+
+
+def recover_sprite_preset(entries, selected):
+    """Let the overlay draw dots when only the selected preset's image is unusable."""
+    if not isinstance(selected, str):
+        return None
+    matches = [key for key in (selected,) if key in entries] if ":" in selected else [
+        key for key in (f"builtin:{selected}", f"user:{selected}") if key in entries]
+    if len(matches) != 1 or entries[matches[0]]["valid"]:
+        return None
+    entry = entries[matches[0]]
+    try:
+        preset = load_file(entry["path"], sprite_fallback=True)
+    except TrailError:
+        return None
+    mode = preset["mode"]
+    if not preset[mode].get("sprite"):
+        return None
+    entries[matches[0]] = dict(entry, valid=True, name=preset["name"], mode=mode,
+                               preset=preset, error=None)
+    return matches[0]
 
 
 def home_dir(environ=None):
@@ -445,7 +490,14 @@ def status(environ=None, runtime=True):
     try:
         if not isinstance(selected, str):
             raise TrailError("settings.preset: must be a preset ID")
-        chosen = resolve(entries, selected)["id"]
+        try:
+            chosen = resolve(entries, selected)["id"]
+        except TrailError as original:
+            recovered = recover_sprite_preset(entries, selected)
+            if recovered is None:
+                raise
+            chosen = recovered
+            warnings.append(f"{original}; using dots")
     except TrailError as err:
         fallback = next((key for key in [DEFAULT_PRESET] + sorted(entries)
                          if key.startswith("builtin:") and key in entries and entries[key]["valid"]), None)
@@ -476,7 +528,7 @@ def status(environ=None, runtime=True):
     if "overrides" in settings:
         try:
             checked = _validate_saved({"overrides": settings["overrides"]})
-            effective_preset(entries, chosen, checked["overrides"])
+            effective_preset(entries, chosen, checked["overrides"], sprite_fallback=True)
             overrides = checked["overrides"]
         except TrailError as err:
             warnings.append(f"settings.overrides: {err}; using preset values")
@@ -512,8 +564,6 @@ def status(environ=None, runtime=True):
                 result["reason"] = "no-session"
             else:
                 result["reason"] = "stopped"
-            if chosen and entries[chosen]["mode"] != "particles" and not daemon["running"]:
-                result["reason"] = "unsupported-mode"
     return result
 
 
@@ -829,7 +879,7 @@ def _amount_field(preset):
     return "density" if preset["mode"] == "particles" else "length"
 
 
-def apply_overrides(preset, overrides, root=None):
+def apply_overrides(preset, overrides, root=None, sprite_fallback=False):
     """Apply saved overrides and validate the resulting preset."""
     if not isinstance(overrides, dict):
         raise TrailError("settings.overrides: must be an object")
@@ -844,14 +894,15 @@ def apply_overrides(preset, overrides, root=None):
             out[mode][_amount_field(out)] = value
         else:
             raise TrailError(f"settings.overrides.{key}: unknown field")
-    return validate(out, root=root)
+    return validate(out, root=root, sprite_fallback=sprite_fallback)
 
 
-def effective_preset(entries, ident, overrides):
+def effective_preset(entries, ident, overrides, sprite_fallback=False):
     if ident is None:
         raise TrailError("no usable preset")
     entry = entries[ident]
-    return apply_overrides(entry["preset"], overrides, root=os.path.dirname(entry["path"]))
+    return apply_overrides(entry["preset"], overrides, root=os.path.dirname(entry["path"]),
+                           sprite_fallback=sprite_fallback)
 
 
 def _validate_saved(raw):
@@ -949,14 +1000,14 @@ def _dump(value):
 
 
 @contextlib.contextmanager
-def _write_lock(locations):
+def _write_lock(locations, blocking=True):
     # One lock covers settings, user presets and the log. Dry runs never take it.
     directory = os.path.dirname(locations["log"])
     _check_write(locations["log"])
     os.makedirs(directory, mode=0o700, exist_ok=True)
     fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
+        fcntl.flock(fd, fcntl.LOCK_EX if blocking else fcntl.LOCK_EX | fcntl.LOCK_NB)
         yield
     finally:
         os.close(fd)
