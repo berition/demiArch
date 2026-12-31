@@ -308,6 +308,12 @@ ExecStart=-/usr/local/bin/demiarch-rescue-shell
 DROPIN
 chmod 644 /mnt/etc/systemd/system/rescue.service.d/10-demiarch-rescue.conf
 
+# demiArch boots with Limine, but systemd-boot-random-seed.service runs whenever an
+# ESP is mounted. Mask it on every Limine install: on a shared ESP, bootctl would
+# write /loader/random-seed outside EFI/demiarch.
+systemctl --root=/mnt mask systemd-boot-random-seed.service \
+  || die "could not mask systemd-boot-random-seed.service"
+
 mkdir -p /mnt/etc/pacman.d/hooks
 if (( shared_esp )); then
   # The shared update hooks were installed before the kernels were built.

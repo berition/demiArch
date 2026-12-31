@@ -379,5 +379,68 @@ ax_format
         self.sync_to_image()
         self.assert_preserved()
 
+    def test_limine_install_masks_boot_random_seed(self):
+        source = (REPO / "core/lib/install-system.sh").read_text()
+        block = self.section("# demiArch boots with Limine, but systemd-boot-random-seed.service",
+                             "mkdir -p /mnt/etc/pacman.d/hooks")
+        self.assertLess(source.index('log "Installing the Limine bootloader"'),
+                        source.index("systemctl --root=/mnt mask systemd-boot-random-seed.service"))
+        self.stub("systemctl", """#!/usr/bin/env python3
+import json, os, sys
+from pathlib import Path
+a = sys.argv[1:]
+with open(os.path.join(os.environ["TEST_BASE"], "systemctl-calls"), "a") as f:
+    f.write(json.dumps(a) + chr(10))
+assert len(a) == 3 and a[0].startswith("--root=")
+root = Path(a[0][len("--root="):]) / "etc/systemd/system"
+root.mkdir(parents=True, exist_ok=True)
+(root / a[2]).symlink_to("/dev/null")
+""")
+        unit = self.root / "etc/systemd/system/systemd-boot-random-seed.service"
+        for shared in (0, 1):
+            with self.subTest(shared_esp=shared):
+                if unit.is_symlink():
+                    unit.unlink()
+                self.bash(f"shared_esp={shared}" + chr(10) + block)
+                self.assertTrue(unit.is_symlink())
+                self.assertEqual(os.readlink(unit), "/dev/null")
+        calls = [json.loads(line) for line in
+                 (self.base / "systemctl-calls").read_text().splitlines()]
+        self.assertEqual(calls, [[f"--root={self.root}", "mask",
+                                  "systemd-boot-random-seed.service"]] * 2)
+
+    def test_converge_masks_boot_random_seed_on_limine_installs(self):
+        unit = self.root / "etc/systemd/system/systemd-boot-random-seed.service"
+        env = dict(self.env, DEMIARCH_ROOT=str(REPO / "core"), DEMIARCH_DESTDIR=str(self.root),
+                   DEMIARCH_SKIP_PACKAGES="1")
+        env.pop("DEMIARCH_DRY_RUN", None)
+        self.stub("sudo", "#!/bin/sh\nexec \"$@\"\n")
+        script = REPO / "core/converge.d/26-limine-labels.sh"
+
+        # No Limine configuration: leave the unit alone.
+        self.run_cmd("bash", script, env=env)
+        self.assertFalse(unit.is_symlink())
+
+        self.write("boot/limine.conf", "/dA - Standard\n    protocol: linux\n    path: boot():/vmlinuz-linux\n")
+        self.run_cmd("bash", script, env=dict(env, DEMIARCH_DRY_RUN="1"))
+        self.assertFalse(unit.is_symlink())
+
+        self.run_cmd("bash", script, env=env)
+        self.assertTrue(unit.is_symlink())
+        self.assertEqual(os.readlink(unit), "/dev/null")
+        again = self.run_cmd("bash", script, env=env)
+        self.assertEqual(os.readlink(unit), "/dev/null")
+        self.assertNotIn("masked systemd-boot-random-seed.service", again.stdout)
+
+        # Existing shared-ESP installs get the same mask.
+        unit.unlink()
+        (self.esp / "limine.conf").unlink()
+        self.write("etc/demiarch/shared-esp", "")
+        self.write("boot/EFI/demiarch/limine.conf",
+                   "/dA - Standard\n    protocol: linux\n    path: boot():/EFI/demiarch/vmlinuz-linux\n")
+        self.run_cmd("bash", script, env=env)
+        self.assertTrue(unit.is_symlink())
+        self.assertEqual(os.readlink(unit), "/dev/null")
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

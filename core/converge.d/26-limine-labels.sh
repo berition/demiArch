@@ -78,6 +78,25 @@ install_rescue() {
   rm -f "$conf_tmp"
 }
 
+# demiArch boots with Limine, but systemd-boot-random-seed.service runs whenever an
+# ESP is mounted. Mask it on every Limine install: on a shared ESP, bootctl would
+# write /loader/random-seed outside EFI/demiarch. A link to /dev/null is the mask
+# that systemctl mask creates.
+mask_boot_random_seed() {
+  local unit=$dest/etc/systemd/system/systemd-boot-random-seed.service
+  if [[ -L $unit && $(readlink -- "$unit") == /dev/null ]]; then return 0; fi
+  if [[ -e $unit || -L $unit ]]; then
+    die "$unit already exists and is not masked; remove or rename it before converging"
+  fi
+  if [[ -n $dry ]]; then
+    echo "would mask systemd-boot-random-seed.service"
+    return 0
+  fi
+  mkdir -p -- "$dest/etc/systemd/system"
+  ln -s -- /dev/null "$unit"
+  echo "masked systemd-boot-random-seed.service from the next boot"
+}
+
 conf=''
 skip_labels=0
 if [[ -n $limine_path && ( -L $boot/EFI || -L $images ) ]]; then
@@ -93,6 +112,7 @@ for candidate in "${limine_candidates[@]}"; do
   if [[ -f $candidate ]]; then conf=$candidate; break; fi
 done
 if (( skip_labels )); then
+  mask_boot_random_seed
   install_rescue
   exit 0
 fi
@@ -101,6 +121,7 @@ if [[ -z $conf ]]; then
   exit 0
 fi
 
+mask_boot_random_seed
 install_rescue
 conf=''
 for candidate in "${limine_candidates[@]}"; do

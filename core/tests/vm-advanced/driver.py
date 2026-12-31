@@ -34,7 +34,7 @@ ACTIVE = os.path.join("/tmp", f"demiarch-vm-advanced-{os.getuid()}.lock")
 DISK_FILES = ["disk1.img", "disk2.img", "disk3.img", "vars.fd", "boot", "control"]
 OWNED = DISK_FILES + [
     "scenario.json", "baseline.json", "after.json", "plan", "status.json", "run.log",
-    "serial-nvram.log", "serial-live.log", "serial-installed.log", "qemu.log",
+    "serial-nvram.log", "serial-live.log", "serial-installed.log", "serial-installed-first.log", "qemu.log",
 ]
 OVMF = [
     ("/usr/share/edk2/x64/OVMF_CODE.4m.fd", "/usr/share/edk2/x64/OVMF_VARS.4m.fd"),
@@ -835,6 +835,20 @@ def workflow(run, fw):
     stop_vm(run)
     run.stage("checking disks after the standalone boot")
     run.images("check", work)
+
+    if desc.get("shared_esp"):
+        run.stage("booting the installed system a second time")
+        # Keep the first installed boot's serial log for diagnosis.
+        shutil.copyfile(os.path.join(work, "serial-installed.log"),
+                        os.path.join(work, "serial-installed-first.log"))
+        run.vm = vm = VM(run, "installed", desc, fw)
+        vm.login(password)
+        run.result(True, "installed system booted a second time and root logged in over serial")
+        vm.command("systemctl is-system-running --wait >/dev/null || true; sync", 300)
+        vm.poweroff()
+        stop_vm(run)
+        run.stage("checking disks after the second standalone boot")
+        run.images("check", work, "--second-boot")
 
 
 def read_active():
