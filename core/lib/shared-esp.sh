@@ -108,7 +108,7 @@ shared_esp_populate() {
   fi
   for entry in "$root"/boot/EFI/* "$root"/boot/EFI/.[!.]* "$root"/boot/EFI/..?*; do
     [[ -e $entry || -L $entry ]] || continue
-        if [[ $(basename -- "$entry" | LC_ALL=C tr '[:upper:]' '[:lower:]') == demiarch ]]; then
+    if [[ $(basename -- "$entry" | LC_ALL=C tr '[:upper:]' '[:lower:]') == demiarch ]]; then
       se_error "EFI/demiarch already exists; it was not changed"
       return 1
     fi

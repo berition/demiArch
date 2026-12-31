@@ -792,7 +792,6 @@ def workflow(run, fw):
                    all(n in shared_after["order"] for n in shared_before["order"]),
                    "shared ESP: BootOrder retains all original entries")
         run.result(all(k.startswith("/EFI/demiarch/") for k in new if k not in old),
-                       for k, n in shared_after["files"].items() if k not in old),
                    "shared ESP: new files are only under EFI/demiarch")
 
     run.stage("enabling serial login in the installed system")

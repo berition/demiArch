@@ -23,6 +23,7 @@ core/tests/run-vm-install-advanced.sh --iso demiarch.iso --scenario multi-nvme -
 | `multi` | Root on the first disk, new `/home` on the second; the second disk's data and the entire third disk must stay unchanged |
 | `multi-nvme` | The same as `multi`, with the second disk attached as NVMe |
 | `dualboot` | Install into free space beside an existing EFI system partition and a simulated Windows boot entry |
+| `dualboot-shared` | Install into free space while sharing a 1 GiB Windows-style ESP; existing ESP files and firmware boot order must stay unchanged |
 | `dualboot-format-root` | The same layout, but format the existing Linux partition as the new root |
 
 Options:

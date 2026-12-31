@@ -330,12 +330,13 @@ def build_dualboot(work, nvme=False, format_root=False, shared=False):
         layout.append((num, start, count, code, name))
         start += count
     make_gpt(d1, 40 * GiB, layout)
-    make_fat_esp(d1, part_by_number(d1, 1), {
-        "/EFI/Microsoft/Boot/bootmgfw.efi": os.urandom(64 * 1024),
-        "/EFI/Boot/bootx64.efi": os.urandom(48 * 1024),
-    })
+    if not shared:
+        make_fat_esp(d1, part_by_number(d1, 1), {
+            "/EFI/Microsoft/Boot/bootmgfw.efi": os.urandom(64 * 1024),
+            "/EFI/Boot/bootx64.efi": os.urandom(48 * 1024),
+        })
     if shared:
-        # Replace the initial contents with fixed data for the shared-ESP test.
+        # Use fixed contents for the shared-ESP test.
         make_fat_esp(d1, part_by_number(d1, 1), {
             "/EFI/Microsoft/Boot/bootmgfw.efi": b"VM test: Windows Boot Manager" * 128,
             "/EFI/BOOT/BOOTX64.EFI": b"VM test: fallback EFI loader" * 128,
