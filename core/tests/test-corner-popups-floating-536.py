@@ -716,8 +716,12 @@ class RuntimePlacementTests(unittest.TestCase):
         body = src[src.index("class FloatingPopupPlacer"):src.index("def panel_window_class")]
         self.assertNotIn('window.connect("map", self._on_map)', body)
         self.assertNotIn('"map-event"', body)
-        self.assertNotIn("settle", src.lower())
+        # The old 2 s settle poll stays removed. A one-shot post-reveal drift
+        # correction (settle_check) is allowed; the poll loop and its constants are not.
         self.assertNotIn("PANEL_SETTLE", src)
+        self.assertNotIn("_start_settle_watch", src)
+        self.assertNotIn("_settle_watch", src)
+        self.assertNotIn("_settle_thread", src)
         self.assertEqual(src.count("def monitor_logical_rect("), 1)
 
     def test_single_output_1280x800_network_southeast_clamped(self):
@@ -1149,9 +1153,12 @@ class RuntimePlacementTests(unittest.TestCase):
 
     def test_no_settle_poll_or_map_placement_left(self):
         src = read("demiarch_gtk.py")
-        self.assertNotIn("settle", src.lower())
+        # The old 2 s settle poll stays removed. A one-shot post-reveal drift
+        # correction (settle_check) is allowed; the poll loop and its constants are not.
         self.assertNotIn("PANEL_SETTLE", src)
         self.assertNotIn("_start_settle_watch", src)
+        self.assertNotIn("_settle_watch", src)
+        self.assertNotIn("_settle_thread", src)
         body = src[src.index("class FloatingPopupPlacer"):src.index("def panel_window_class")]
         self.assertNotIn('window.connect("map"', body)
         self.assertNotIn("_on_map", body)

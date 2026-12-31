@@ -2673,6 +2673,9 @@ class FloatingPopupPlacer:
         self._first_idle_source = None
         self._initial_poll_source = None
         self._initial_poll_attempts = 0
+        self._slide_defer_count = 0
+        self._settle_source = None
+        self._last_reserved = None
         self._lock = threading.Lock()
         self._running = False
         self._pending = False
@@ -2872,7 +2875,75 @@ class FloatingPopupPlacer:
                     except Exception:
                         pass
         self._set_input_passthrough(False)
+        self._schedule_settle_check()
         return False
+
+    def _schedule_settle_check(self):
+        if (not self._active or self._user_dragged
+                or self._hypr_query is not hyprctl_json
+                or self._settle_source is not None):
+            return
+        def _run_settle():
+            self._settle_source = None
+            if self._active and not self._user_dragged:
+                threading.Thread(target=self.settle_check, daemon=True).start()
+            return False
+        self._settle_source = GLib.timeout_add(180, _run_settle)
+
+    def settle_check(self):
+        """Re-verify final logical position after fade/hyprfocus settle using fresh monitor geometry."""
+        if not self._active or self._user_dragged or self._hidden_for_placement:
+            return False
+        self._last_query_snapshot = None
+        clients = self._hypr_query(["clients"])
+        client = find_popup_client(clients, self.wm_class, pid=self._pid)
+        if client is None or not client.get("address"):
+            return False
+        monitors = self._hypr_query(["monitors"])
+        if not isinstance(monitors, list) or not monitors:
+            return False
+        target_mon = None
+        if self._target_monitor_name:
+            target_mon = next(
+                (m for m in monitors
+                 if isinstance(m, dict) and not m.get("disabled")
+                 and m.get("name") == self._target_monitor_name),
+                None,
+            )
+        at = client.get("at") or [0, 0]
+        cx, cy = int(round(float(at[0]))), int(round(float(at[1])))
+        if target_mon is None:
+            target_mon = pick_monitor_for_cursor(monitors, (cx, cy))
+        if target_mon is None:
+            return False
+        target_mon = monitor_with_bar_reservation(target_mon)
+        border = self._get_border_size()
+        tol = scale_placement_tolerance(target_mon)
+        csize = client.get("size") or [0, 0]
+        w, h = int(round(float(csize[0]))), int(round(float(csize[1])))
+        if w <= 1 or h <= 1:
+            return False
+        tx, ty = compute_popup_position(
+            self.anchor, w, h, target_mon,
+            gap=self.gap, border=border, calendar_top_gap=self.calendar_top_gap,
+        )
+        dx, dy = abs(cx - tx), abs(cy - ty)
+        if dx <= tol and dy <= tol:
+            return False
+        if dx > PANEL_DRAG_THRESHOLD or dy > PANEL_DRAG_THRESHOLD:
+            return False
+        addr = str(client["address"])
+        sel = f"window = 'address:{addr}'"
+        move_ok = self._hypr_dispatch(f"hl.dsp.window.move({{ x = {tx}, y = {ty}, {sel} }})")
+        self._own_target = (int(tx), int(ty))
+        self._last_placed_pos = (int(tx), int(ty))
+        self._last_placed_size = (w, h)
+        self._last_reserved = tuple(target_mon.get("reserved") or (0, 0, 0, 0))
+        popup_debug_log(
+            "placer", "settle_move",
+            before_at=(cx, cy), target=(tx, ty), move_ok=move_ok,
+        )
+        return bool(move_ok)
 
     def add_reveal_callback(self, callback):
         """Run callback when this popup is revealed, or now if it is already visible."""
@@ -2972,7 +3043,7 @@ class FloatingPopupPlacer:
         self._active = False
         self._reveal_callbacks = []
         self._reveal_window()
-        for attr in ("_resize_source", "_initial_poll_source"):
+        for attr in ("_resize_source", "_initial_poll_source", "_settle_source"):
             src = getattr(self, attr, None)
             if src is not None:
                 try:
@@ -3011,9 +3082,20 @@ class FloatingPopupPlacer:
                 popup_debug_log("placer", "exception", error=repr(exc), trigger=self._last_trigger)
             cached = getattr(self, "_last_query_snapshot", None)
             c_client, c_monitors = cached if isinstance(cached, tuple) else (None, None)
-            if self._hidden_for_placement and self._content_ready and self._placement_confirmed(client=c_client, monitors=c_monitors):
-                panel_timing_log(self.wm_class, "placed", anchor=self.anchor)
-                GLib.idle_add(self._reveal_window, True)
+            if self._hidden_for_placement and self._content_ready:
+                if self._placement_confirmed(client=c_client, monitors=c_monitors):
+                    panel_timing_log(self.wm_class, "placed", anchor=self.anchor)
+                    GLib.idle_add(self._reveal_window, True)
+                elif (self._active and self._hypr_query is hyprctl_json
+                      and self._initial_poll_attempts < 20
+                      and self._initial_poll_source is None):
+                    self._initial_poll_attempts += 1
+                    def _retry_confirm():
+                        self._initial_poll_source = None
+                        if self._active and self._hidden_for_placement:
+                            self.schedule(initial=True)
+                        return False
+                    self._initial_poll_source = GLib.timeout_add(8, _retry_confirm)
             poll = False
             with self._lock:
                 if self._pending and self._active and not self._idle_after_drag():
@@ -3043,7 +3125,7 @@ class FloatingPopupPlacer:
                             poll=poll, attempts=used_attempt, trigger=self._last_trigger)
             if (poll and self._active and self._hidden_for_placement
                     and self._hypr_query is hyprctl_json
-                    and self._initial_poll_attempts < 12):
+                    and self._initial_poll_attempts < 20):
                 self._initial_poll_attempts += 1
                 def _retry_initial():
                     self._initial_poll_source = None
@@ -3051,7 +3133,7 @@ class FloatingPopupPlacer:
                         self.schedule(initial=True)
                     return False
                 if self._initial_poll_source is None:
-                    self._initial_poll_source = GLib.timeout_add(15, _retry_initial)
+                    self._initial_poll_source = GLib.timeout_add(8, _retry_initial)
             return False
 
         monitors = self._hypr_query(["monitors"])
@@ -3084,6 +3166,12 @@ class FloatingPopupPlacer:
         raw_reserved = list(target_mon.get("reserved") or (0, 0, 0, 0))
         _, _, _, auto_hide = bar_settings()
         target_mon = monitor_with_bar_reservation(target_mon)
+        reserved_key = tuple(target_mon.get("reserved") or (0, 0, 0, 0))
+        if self._last_reserved is not None and reserved_key != self._last_reserved and not self._user_dragged:
+            self._last_placed_pos = None
+            self._last_placed_size = None
+            self._own_target = None
+        self._last_reserved = reserved_key
         logical_rect, work_area = monitor_logical_rect(target_mon)
         wx, wy, ww, wh = work_area
 
@@ -3282,6 +3370,27 @@ class FloatingPopupPlacer:
                 before_at=(cx, cy), before_size=(w, h), target=(tx, ty),
             )
             return resized
+
+        tol = scale_placement_tolerance(target_mon)
+        if (self._compositor_placed and not self._placed_once and not resized
+                and abs(tx - cx) <= tol and 0 < (ty - cy) <= 8
+                and self._slide_defer_count < 4):
+            self._slide_defer_count += 1
+            popup_debug_log(
+                "placer", "defer_slide",
+                trigger=self._last_trigger, attempt=self._slide_defer_count,
+                before_at=(cx, cy), target=(tx, ty),
+            )
+            if (self._active and self._hidden_for_placement
+                    and self._hypr_query is hyprctl_json
+                    and self._initial_poll_source is None):
+                def _retry_slide():
+                    self._initial_poll_source = None
+                    if self._active:
+                        self.schedule(initial=True)
+                    return False
+                self._initial_poll_source = GLib.timeout_add(15, _retry_slide)
+            return False
 
         if callable(self._on_guard):
             self._on_guard()
