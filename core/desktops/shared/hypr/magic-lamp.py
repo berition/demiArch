@@ -1169,6 +1169,7 @@ CAPTURE_SETTLE_S = 0.04
 # Hyprland applies cursor:invisible on its 500 ms cursor timer, not when the option changes.
 CAPTURE_CURSOR_TICK_S = 0.52
 CAPTURE_PREPARE_S = 0.18
+CAPTURE_WARP_LIMIT_S = 0.10
 
 
 def trails_capture_pause_path():
@@ -1446,6 +1447,65 @@ def restore_cursor_position_after_capture(original):
             log_diagnostic("error", "could not restore the cursor position after capture")
 
 
+def _capture_dynamic_cursors():
+    """True when dynamic cursors is loaded, enabled, and animating the cursor."""
+    plugins = _hyprctl_json(["plugin", "list"], timeout=0.06)
+    if not isinstance(plugins, list):
+        return False
+    loaded = any(isinstance(p, dict) and str(p.get("name", "")).lower().replace("_", "-")
+                 in ("dynamic-cursors", "hypr-dynamic-cursors") for p in plugins)
+    if not loaded:
+        return False
+    enabled = _hyprctl_json(["getoption", "plugin:dynamic-cursors:enabled"], timeout=0.06)
+    if isinstance(enabled, dict):
+        value = enabled.get("bool", enabled.get("int"))
+        if value is not None and not value:
+            return False
+    mode = _hyprctl_json(["getoption", "plugin:dynamic-cursors:mode"], timeout=0.06)
+    if isinstance(mode, dict) and str(mode.get("str", "")).strip().lower() == "none":
+        return False
+    return True
+
+
+def _capture_trails_layer_present(timeout):
+    layers = _hyprctl_json(["layers"], timeout=timeout)
+    if not isinstance(layers, dict):
+        return None
+    for monitor in layers.values():
+        levels = monitor.get("levels") if isinstance(monitor, dict) else None
+        if not isinstance(levels, dict):
+            continue
+        for entries in levels.values():
+            if isinstance(entries, list):
+                for entry in entries:
+                    if isinstance(entry, dict) and entry.get("namespace") == "demiarch-cursor-trails":
+                        return True
+    return False
+
+
+def _wait_for_capture_warp(state, monitors, rect):
+    """Confirm the new cursor position, then allow the captured monitor one frame."""
+    deadline = state["warp_deadline"]
+    tx, ty = state["warp_target"]
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return False
+        pos = _hyprctl_json(["cursorpos"], timeout=remaining)
+        now = time.monotonic()
+        if now >= deadline:
+            return False
+        if (isinstance(pos, dict) and _num(pos.get("x")) and _num(pos.get("y"))
+                and abs(pos["x"] - tx) <= 1 and abs(pos["y"] - ty) <= 1):
+            break
+        time.sleep(min(0.005, deadline - now))
+    frame = _capture_frame_wait_s(monitors, rect) / 2.0
+    if now + frame > deadline:
+        return False
+    time.sleep(frame)
+    return time.monotonic() <= deadline
+
+
 def warp_cursor_for_capture(state, rect, monitors):
     """Move a software cursor out of the capture region. Returns the outcome."""
     if rect is None or not isinstance(monitors, list):
@@ -1468,7 +1528,9 @@ def warp_cursor_for_capture(state, rect, monitors):
         return "fallback"
     # A timed-out request may still have reached the compositor.
     state["warp"] = original
-    if _warp_cursor_for_capture(target):
+    state["warp_target"] = target
+    state["warp_deadline"] = time.monotonic() + CAPTURE_WARP_LIMIT_S
+    if _warp_cursor_for_capture(target, timeout=CAPTURE_WARP_LIMIT_S):
         return "warped"
     restore_cursor_position_after_capture(original)
     state["warp"] = None
@@ -1511,6 +1573,8 @@ def capture_without_cursor(rect=None):
                 mode = option.get("int") if isinstance(option, dict) else None
                 monitors = _hyprctl_json(["monitors"], timeout=0.06)
                 hardware = _capture_hardware_cursor(rect, mode, monitors)
+                if hardware and _capture_dynamic_cursors():
+                    hardware = False
             if not hardware:
                 if rect is not None and shutil.which("hyprctl"):
                     outcome = "fallback"
@@ -1534,16 +1598,39 @@ def capture_without_cursor(rect=None):
             log_diagnostic("info", f"could not hide the cursor for capture: {exc}")
         hidden_at = time.monotonic()
         try:
-            trails_hidden = False
+            if warped and not _wait_for_capture_warp(state, monitors, rect):
+                log_diagnostic("info", "cursor move was not confirmed before capture; hiding cursor")
+                restore_cursor_position_after_capture(state["warp"])
+                state["warp"] = None
+                warped = False
+                hidden = hide_cursor_for_capture(state, time.monotonic() + 0.14)
+                hidden_at = time.monotonic()
+
+            trails_cleared_at = None
             if trails_pid:
                 while True:
                     if _trails_daemon_reason() == "capture":
-                        trails_hidden = True
+                        trails_cleared_at = time.monotonic()
                         break
                     remaining = deadline - time.monotonic()
                     if remaining <= 0:
                         break
                     time.sleep(min(0.005, remaining))
+                if trails_cleared_at is not None and shutil.which("hyprctl"):
+                    # The daemon unmaps its overlay. Confirm that the compositor no longer
+                    # lists it, then let the compositor present the cleared frame.
+                    while True:
+                        remaining = deadline - time.monotonic()
+                        present = _capture_trails_layer_present(max(0.005, min(0.04, remaining)))
+                        if present is not True:
+                            break
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            log_diagnostic("info", "cursor trails overlay is still mapped before capture")
+                            break
+                        time.sleep(min(0.005, remaining))
+                    trails_cleared_at = time.monotonic()
+
             if hidden:
                 # Overlap the trails and monitor query with Hyprland's cursor timer.
                 frame_wait = _capture_frame_wait_s(monitors, rect)
@@ -1552,12 +1639,13 @@ def capture_without_cursor(rect=None):
                     time.sleep(remaining)
                 # Let the compositor present the hidden cursor and trails.
                 time.sleep(frame_wait)
-            elif warped:
-                time.sleep(_capture_frame_wait_s(monitors, rect))
-            elif trails_hidden:
-                time.sleep(CAPTURE_SETTLE_S)
+            elif trails_cleared_at is not None:
+                frame_wait = _capture_frame_wait_s(monitors, rect)
+                remaining = trails_cleared_at + frame_wait - time.monotonic()
+                if remaining > 0:
+                    time.sleep(remaining)
         except Exception as exc:
-            log_diagnostic("info", f"could not wait for cursor trails: {exc}")
+            log_diagnostic("info", f"could not wait for cursor or cursor trails: {exc}")
         yield
     finally:
         cleaning = True
