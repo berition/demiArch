@@ -209,5 +209,44 @@ class UnifiedPopupBorders(unittest.TestCase):
         self.assertRegex(enabled, r"bar_precedence_over_border\s*=\s*true")
 
 
+    def test_popups_inset_border_inside_window_surface(self):
+        gtk = read("hypr/demiarch_gtk.py")
+        match = re.search(r"^POPUP_BORDER_INSET_PX\s*=\s*(\d+)", gtk, re.M)
+        self.assertIsNotNone(match)
+        self.assertGreater(int(match.group(1)), 0)
+
+        tree = ast.parse(gtk)
+        popup = ast.get_source_segment(gtk, function(tree, "popup_border_css"))
+        self.assertIn("inset=POPUP_BORDER_INSET_PX", popup)
+        self.assertIn('"  margin: " + _css_px(inset_px) + "px;\\n"', popup)
+        self.assertEqual(popup.count("+ margin_line +"), 2)
+
+        corner = ast.get_source_segment(gtk, function(tree, "CornerPanelWindow"))
+        self.assertIn("popup_outer_pad()", corner)
+
+        cal = read("hypr/calendar-panel.py")
+        self.assertIn("popup_outer_pad", cal)
+
+        for rel, (builder, selector) in POPUPS.items():
+            with self.subTest(file=rel):
+                source = read(rel)
+                node = function(ast.parse(source), builder)
+                for call in calls(node, "popup_border_css"):
+                    kw = {k.arg: k.value for k in call.keywords}
+                    self.assertNotIn("inset", kw, rel + " must use shared POPUP_BORDER_INSET_PX")
+                for sel, body in frame_rules(source, selector):
+                    self.assertNotRegex(
+                        body,
+                        r"(?:^|[;\s])margin(?:-(?:top|bottom|left|right))?\s*:",
+                        sel + " overrides the shared popup border inset",
+                    )
+
+        updater = read("hypr/demiarch-updater.py")
+        sync = ast.get_source_segment(
+            updater, function(ast.parse(updater), "_sync_window_geometry")
+        )
+        self.assertIn("POPUP_BORDER_INSET_PX", sync)
+        self.assertIn("self.win.get_preferred_height_for_width(target_w)", sync)
+
 if __name__ == "__main__":
     unittest.main()

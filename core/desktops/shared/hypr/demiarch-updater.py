@@ -2745,12 +2745,15 @@ class UpdaterWindow:
         target_w = probe["clamped_width"]
         max_h = probe["max_height"]
         log_h = probe["log_height"]
-        self.frame.set_size_request(target_w, -1)
+        dg = self._dg or _import_demiarch_gtk()
+        inset_px = max(0, int(getattr(dg, "POPUP_BORDER_INSET_PX", 0))) if dg is not None else 0
+        frame_w = max(1, target_w - 2 * inset_px)
+        self.frame.set_size_request(frame_w, -1)
         self.log_scroll.set_propagate_natural_height(False)
         self.log_scroll.set_min_content_height(log_h)
         self.log_scroll.set_max_content_height(log_h)
         self.log_scroll.set_size_request(-1, log_h)
-        _min_h, nat_h = self.frame.get_preferred_height_for_width(target_w)
+        _min_h, nat_h = self.win.get_preferred_height_for_width(target_w)
         target_h = min(max_h, max(1, nat_h))
         self.win.resize(target_w, target_h)
         if self.anchor != "center" and not self._using_layer_shell:

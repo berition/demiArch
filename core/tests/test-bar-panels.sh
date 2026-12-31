@@ -542,8 +542,7 @@ for name, cls_name, want_w, old_h in panels:
     early = dg.PANEL_EARLY_SIZES.get(name)
     if early:
         want_w = early[0]
-    border_px = int(round(dg.tooltip_border_settings().get("border_size", 3)))
-    want_outer_w = want_w + 2 * max(0, border_px)
+    want_outer_w = want_w + 2 * dg.popup_outer_pad()
     assert req[0] == want_outer_w, f"{name}: width request {req}, expected {want_outer_w}"
     assert size[0] == want_outer_w, f"{name}: width {size[0]}, expected {want_outer_w}"
     if early:
