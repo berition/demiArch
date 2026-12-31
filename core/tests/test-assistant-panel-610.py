@@ -112,7 +112,8 @@ class AssistantPanelTests(base.WindowTests):
              mock.patch.object(c.win, "present", wraps=c.win.present) as present:
             c.win.show()
             self.pump(lambda: len(calls) >= 2)
-            self.assertTrue(present.called)
+            # On Hyprland, present() can block waiting for an xdg-activation token.
+            self.assertFalse(present.called)
         self.assertEqual(calls, [
             'hl.dsp.focus({ window = "address:0xabc" })',
             "hl.dsp.cursor.move({ x = 960, y = 730 })",
@@ -311,6 +312,123 @@ class AssistantPanelTests(base.WindowTests):
 
         found = self.dg._scrolled_windows_in(root, [])
         self.assertEqual(found, [scroll])
+
+
+    def test_activation_has_no_nested_loop_or_blocking_wait(self):
+        import ast
+        import inspect
+        for name in ("activate_panel", "_panel_mapped", "_activate_when_mapped", "_activate_panel_now"):
+            source = inspect.getsource(getattr(assistant.ChatWindow, name))
+            tree = ast.parse(source.lstrip())
+            called = set()
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Call):
+                    func = node.func
+                    if isinstance(func, ast.Attribute):
+                        called.add(func.attr)
+                    elif isinstance(func, ast.Name):
+                        called.add(func.id)
+            for bad in ("main", "main_iteration", "main_iteration_do", "sleep", "iteration"):
+                self.assertNotIn(bad, called, f"{name} calls {bad}")
+        mapped = inspect.getsource(assistant.ChatWindow._panel_mapped)
+        scheduled = inspect.getsource(assistant.ChatWindow.activate_panel)
+        self.assertIn("idle_add", scheduled)
+
+    def test_map_handler_does_not_present_and_present_is_deferred(self):
+        c = self.chat_window()
+        with mock.patch.object(c.win, "present", wraps=c.win.present) as present:
+            c._panel_mapped()
+            self.assertFalse(present.called, "present ran inside the map handler")
+            self.assertIsNotNone(c._activation_idle)
+            self.pump(lambda: c._activation_idle is None)
+            self.assertTrue(present.called, "deferred present did not run")
+        self.assertIs(c.win.get_focus(), c.entry)
+
+    def test_scroll_guard_map_work_runs_once_when_map_repeats(self):
+        from gi.repository import Gdk
+        c = self.chat_window()
+        win = c.win
+        import inspect
+        runs = []
+        original = self.dg._scrolled_windows_in
+
+        def counted(widget, found):
+            frame = inspect.currentframe().f_back
+            names = []
+            while frame is not None:
+                names.append(frame.f_code.co_name)
+                frame = frame.f_back
+            if widget is win and "_deferred_scroll_guards" in names:
+                runs.append(1)
+            return original(widget, found)
+
+        def fire_map():
+            event = Gdk.Event.new(Gdk.EventType.MAP)
+            win.emit("map-event", event)
+
+        with mock.patch.object(self.dg, "_scrolled_windows_in", side_effect=counted):
+            # Let any earlier deferred work finish first.
+            self.pump(lambda: not getattr(win, "_demiarch_scroll_map_pending", False))
+            runs.clear()
+            fire_map()
+            fire_map()
+            fire_map()
+            self.assertEqual(runs, [], "scroll-guard walk ran inside the map handler")
+            self.pump(lambda: not getattr(win, "_demiarch_scroll_map_pending", False))
+            self.wait(0.05)
+            self.assertEqual(len(runs), 1, f"expected one deferred walk, got {len(runs)}")
+
+            # Re-entrant map while the deferred work runs must not queue another walk.
+            def reentrant(widget, found):
+                frame = inspect.currentframe().f_back
+                names = []
+                while frame is not None:
+                    names.append(frame.f_code.co_name)
+                    frame = frame.f_back
+                if widget is win and "_deferred_scroll_guards" in names:
+                    runs.append(1)
+                    fire_map()
+                return original(widget, found)
+
+            with mock.patch.object(self.dg, "_scrolled_windows_in", side_effect=reentrant):
+                runs.clear()
+                fire_map()
+                self.pump(lambda: not getattr(win, "_demiarch_scroll_map_pending", False))
+                self.wait(0.05)
+                self.assertEqual(len(runs), 1, f"re-entrant map queued extra work: {len(runs)}")
+
+    def _debug_log_path(self):
+        return Path(self.dg.secure_runtime_dir()) / "demiarch-popup.log"
+
+    def test_panel_debug_logging_when_enabled(self):
+        path = self._debug_log_path()
+        if path.exists():
+            path.unlink()
+        with mock.patch.dict(os.environ, {"DEMIARCH_PANEL_DEBUG": "1"}):
+            c = self.chat_window()
+            c._panel_mapped()
+            self.pump(lambda: c._activation_idle is None)
+            self.wait(0.05)
+        self.assertTrue(path.exists(), "debug log was not written")
+        text = path.read_text()
+        for step in ("realize", "map", "assistant-map-event", "assistant-present", "assistant-focus"):
+            self.assertIn(f"[panel-debug] {step}", text, step)
+        self.assertRegex(text, r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d{3} pid=\d+ \[panel-debug\]")
+
+    def test_panel_debug_logging_silent_when_unset(self):
+        path = self._debug_log_path()
+        if path.exists():
+            path.unlink()
+        env = dict(os.environ)
+        env.pop("DEMIARCH_PANEL_DEBUG", None)
+        with mock.patch.dict(os.environ, env, clear=True):
+            c = self.chat_window()
+            c._panel_mapped()
+            self.pump(lambda: c._activation_idle is None)
+            self.dg.panel_debug_log("map")
+            c.win.hide()
+        if path.exists():
+            self.assertNotIn("[panel-debug]", path.read_text())
 
 
 for _name in dir(base.WindowTests):

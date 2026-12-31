@@ -1071,6 +1071,29 @@ def popup_debug_log(component, message, **fields):
         pass
 
 
+def panel_debug_log(step, **fields):
+    """Append a timestamped panel step to $XDG_RUNTIME_DIR/demiarch-popup.log.
+
+    Enabled only by DEMIARCH_PANEL_DEBUG=1, so normal runs write nothing.
+    """
+    if os.environ.get("DEMIARCH_PANEL_DEBUG") != "1":
+        return
+    try:
+        path = os.path.join(secure_runtime_dir(), "demiarch-popup.log")
+        now = time.time()
+        lt = time.localtime(now)
+        ms = int((now - int(now)) * 1000)
+        ts = f"{time.strftime('%Y-%m-%d %H:%M:%S', lt)}.{ms:03d}"
+        extras = " ".join(f"{k}={v!r}" for k, v in fields.items())
+        line = f"{ts} pid={os.getpid()} [panel-debug] {step}"
+        if extras:
+            line += " " + extras
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(line + "\n")
+    except OSError:
+        pass
+
+
 def panel_closed_file():
     """Path recording the last focus-out close of a bar popup to avoid click-toggle races."""
     runtime = secure_runtime_dir()
@@ -1994,6 +2017,15 @@ def compute_popup_position(anchor, width, height, monitor,
 
 def find_popup_client(clients, wm_class, pid=None):
     """Find our mapped popup window in hyprctl clients JSON."""
+    found = _find_popup_client(clients, wm_class, pid)
+    panel_debug_log(
+        "class-lookup", wm_class=wm_class, pid=pid,
+        found=bool(found), client_class=(found or {}).get("class"),
+    )
+    return found
+
+
+def _find_popup_client(clients, wm_class, pid=None):
     if not clients or not wm_class:
         return None
     fallback = None
@@ -2658,6 +2690,7 @@ class FloatingPopupPlacer:
         self._register_compositor_placement()
         if window is not None and self._hyprland_available():
             self._hidden_for_placement = True
+            panel_debug_log("hide-for-placement", wm_class=wm_class, where="placer-init")
             self._reveal_deadline = time.monotonic()
             try:
                 window.set_opacity(0.0)
@@ -2799,6 +2832,7 @@ class FloatingPopupPlacer:
         if not force and not self._placement_confirmed():
             return False
         self._hidden_for_placement = False
+        panel_debug_log("reveal", wm_class=self.wm_class, force=bool(force))
         if getattr(self, "_compositor_placed", False):
             try:
                 address = getattr(self, "_client_address", None)
@@ -2856,6 +2890,10 @@ class FloatingPopupPlacer:
     def _safety_reveal(self):
         # 250 ms is only a safety net. Do not reveal while async content is still loading
         # or the window is not yet at its final clamped position, unless 2 s have passed.
+        panel_debug_log(
+            "safety-reveal", wm_class=self.wm_class,
+            active=self._active, hidden=self._hidden_for_placement,
+        )
         if not self._active or not self._hidden_for_placement:
             return False
         if self._content_ready and self._placement_confirmed():
@@ -3392,6 +3430,9 @@ class CornerPanelWindow(Gtk.Window):
         self._close_fading = False
         self.connect("key-press-event", self.on_key_press)
         install_window_scroll_guards(self)
+        self.connect("realize", self._panel_debug_realize)
+        self.connect("map-event", self._panel_debug_map)
+        self.connect("unmap", self._panel_debug_unmap)
         self.add_events(Gdk.EventMask.ENTER_NOTIFY_MASK | Gdk.EventMask.LEAVE_NOTIFY_MASK)
         self.connect("enter-notify-event", self._on_pointer_enter)
         self.connect("leave-notify-event", self._on_pointer_leave)
@@ -3423,6 +3464,16 @@ class CornerPanelWindow(Gtk.Window):
         self._place()
         # Notifications in the same corner move clear of this panel while it is open (#384).
         track_panel_clearance(self, lambda: self.anchor, offset=self._clearance_offset)
+
+    def _panel_debug_realize(self, *_):
+        panel_debug_log("realize", app_id=self.app_id, wm_class=self.window_class)
+
+    def _panel_debug_map(self, *_):
+        panel_debug_log("map", app_id=self.app_id, wm_class=self.window_class)
+        return False
+
+    def _panel_debug_unmap(self, *_):
+        panel_debug_log("unmap", app_id=self.app_id, wm_class=self.window_class)
 
     def _still_owns_panel(self):
         if getattr(self, "_cancelled", False):
@@ -3764,8 +3815,8 @@ class CornerPanelWindow(Gtk.Window):
         hidden = False
         if placer is not None and placer._hyprland_available() and not self.get_mapped():
             placer._hidden_for_placement = True
+            panel_debug_log("hide-for-placement", wm_class=self.window_class, where="show")
             placer._reveal_deadline = time.monotonic()
-            self.set_opacity(0.0)
             placer._set_input_passthrough(True)
             GLib.timeout_add(250, placer._safety_reveal)
             hidden = getattr(placer, "_active", False) is True
@@ -4270,8 +4321,22 @@ def install_window_scroll_guards(window):
         return False
 
     def on_map(_widget, _event):
-        for scroll in _scrolled_windows_in(window, []):
-            install_scroll_guard(scroll)
+        # Defer the scroll-guard walk and run it once per map. A map that arrives
+        # while that work is queued or running does not queue it again.
+        panel_debug_log("map-handler", window=type(window).__name__, handler="scroll-guards")
+        if getattr(window, "_demiarch_scroll_map_pending", False):
+            return False
+        window._demiarch_scroll_map_pending = True
+
+        def _deferred_scroll_guards():
+            try:
+                for scroll in _scrolled_windows_in(window, []):
+                    install_scroll_guard(scroll)
+            finally:
+                window._demiarch_scroll_map_pending = False
+            return False
+
+        GLib.idle_add(_deferred_scroll_guards)
         return False
 
     window.connect("key-press-event", on_key)

@@ -1144,6 +1144,7 @@ class ChatWindow:
         self._protected_op = None
         self._panel_dialogs = set()
         self._activation_source = None
+        self._activation_idle = None
         self.history = []
         self.port = None
         self.model = None
@@ -1306,13 +1307,41 @@ class ChatWindow:
             self.win.set_hold_open(hold)
 
     def _panel_mapped(self, *_):
+        # Never present or focus from inside the map handler: on Wayland,
+        # Gtk.Window.present() on a visible window waits for an xdg-activation token
+        # from the compositor (wl_display_dispatch_queue), which blocks the main loop.
+        self.dg.panel_debug_log("assistant-map-event", mapped=self.win.get_mapped())
         self.activate_panel()
         return False
 
     def activate_panel(self):
+        """Schedule present/focus for the next idle, after the current event is handled."""
+        if self.closed or self._activation_idle is not None:
+            return
+        self._activation_idle = self.GLib.idle_add(self._activate_when_mapped)
+
+    def _activate_when_mapped(self):
+        self._activation_idle = None
+        if self.closed:
+            return False
+        if not self.win.get_mapped():
+            # Not mapped yet; the map-event handler schedules this again.
+            self.dg.panel_debug_log("assistant-activate-deferred", reason="not-mapped")
+            return False
+        self._activate_panel_now()
+        return False
+
+    def _activate_panel_now(self):
         if self.closed:
             return
-        self.win.present()
+        if os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"):
+            # Hyprland focuses the panel through the dispatcher below. Skipping
+            # present() avoids GTK's blocking xdg-activation token wait on Wayland.
+            self.dg.panel_debug_log("assistant-present-skipped", reason="hyprland")
+        else:
+            self.dg.panel_debug_log("assistant-present")
+            self.win.present()
+        self.dg.panel_debug_log("assistant-focus", widget="entry")
         self.win.set_focus(self.entry)
         if self._activation_source is not None:
             self.GLib.source_remove(self._activation_source)
@@ -1348,6 +1377,7 @@ class ChatWindow:
                     return True
                 self._activation_source = None
                 return False
+            self.dg.panel_debug_log("assistant-hyprland-focus", address=address)
             self.dg.hyprctl_dispatch(f'hl.dsp.focus({{ window = "address:{address}" }})')
             moved = self.dg.hyprctl_dispatch(f"hl.dsp.cursor.move({{ x = {x}, y = {y} }})")
             if moved:
@@ -1949,6 +1979,9 @@ class ChatWindow:
         if self._activation_source is not None:
             self.GLib.source_remove(self._activation_source)
             self._activation_source = None
+        if self._activation_idle is not None:
+            self.GLib.source_remove(self._activation_idle)
+            self._activation_idle = None
         with self._ui_lock:
             pipe = self._ui_pipe
             self._ui_pipe = None
