@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# title: Assistant
+# summary: Open the local AI assistant
+# order: 59
+# menu: no
+# -----------------------------------------------------------------------------
+#   demiarch assistant        open the local AI assistant chat
+#
+# The chat opens only while the assistant is turned on.
+# -----------------------------------------------------------------------------
+set -euo pipefail
+
+case ${1:-} in
+  -h|--help|help)
+    sed -n 's/^#   //p' "${BASH_SOURCE[0]}"
+    exit 0
+    ;;
+esac
+if [[ $# -gt 0 ]]; then
+  echo "assistant: unknown argument '$1' (try: demiarch assistant)" >&2
+  exit 2
+fi
+
+flag=${XDG_CONFIG_HOME:-$HOME/.config}/demiarch/local-assistant
+if [[ ! -f $flag ]]; then
+  echo "demiarch assistant: the local AI assistant is turned off" >&2
+  exit 1
+fi
+
+here=$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")
+script=$here/../desktops/shared/hypr/assistant.py
+if [[ ! -f $script ]]; then
+  script=${XDG_CONFIG_HOME:-$HOME/.config}/hypr/assistant.py
+fi
+if [[ ! -f $script ]]; then
+  echo "demiarch assistant: the assistant window is not installed" >&2
+  exit 1
+fi
+exec python3 -B "$script" "$@"
