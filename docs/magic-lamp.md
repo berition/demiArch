@@ -4,7 +4,7 @@ Funnel-warp minimize and restore animation for Hyprland (`~/.config/hypr/magic-l
 
 The funnel animation is enabled by default again after v0.1.24 (#315).
 
-To turn it off, set `DEMIARCH_MAGIC_LAMP=0` in the session environment, set `DEMIARCH_MAGIC_LAMP_DISABLE=1`, or write `"enabled": false` to `~/.config/demiarch/magic-lamp.json`, for example with `~/.config/hypr/magic-lamp.py disable`. `DEMIARCH_MAGIC_LAMP=1` turns it back on even when the config disables it.
+To turn it off, set `DEMIARCH_MAGIC_LAMP=0` in the session environment, set `DEMIARCH_MAGIC_LAMP_DISABLE=1`, or write `"enabled": false` to `~/.config/demiarch/magic-lamp.json`, for example with `~/.config/hypr/magic-lamp.py disable`. `DEMIARCH_MAGIC_LAMP=1` turns it back on even when the config disables it. `DEMIARCH_MAGIC_LAMP_DISABLE=1` takes priority over `DEMIARCH_MAGIC_LAMP=1`. These environment variables apply to both `minimize.sh` and `magic-lamp.py`, and only to that session: they are never saved to `magic-lamp.json`. The `config` and `status` commands still show the saved setting.
 
 ## How it works
 

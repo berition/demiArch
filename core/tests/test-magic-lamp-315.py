@@ -6,9 +6,11 @@ monitor selection, clean fallbacks, watchdog timing, no_anim restore, ordering, 
 the opt-out switches.
 """
 
+import contextlib
 import fcntl
 import importlib.machinery
 import importlib.util
+import io
 import json
 import os
 import subprocess
@@ -16,6 +18,8 @@ import sys
 import tempfile
 import time
 import unittest
+from contextlib import ExitStack
+from unittest import mock
 
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 HYPR = os.path.join(REPO_ROOT, "core", "desktops", "shared", "hypr")
@@ -983,6 +987,162 @@ class TestBorderCapture(TestMinimizeShell):
 # Run only the border tests, not the inherited ones again.
 for _name in [n for n in dir(TestMinimizeShell) if n.startswith("test_")]:
     setattr(TestBorderCapture, _name, None)
+
+
+class TestEnvironmentOverrides(unittest.TestCase):
+    def setUp(self):
+        self.stack = ExitStack()
+        self.addCleanup(self.stack.close)
+        tmp = self.stack.enter_context(tempfile.TemporaryDirectory())
+        self.stack.enter_context(mock.patch.dict(os.environ, {
+            "XDG_RUNTIME_DIR": os.path.join(tmp, "run"),
+            "XDG_CONFIG_HOME": os.path.join(tmp, "config"),
+            "XDG_STATE_HOME": os.path.join(tmp, "state"),
+        }))
+        self.set_env({})
+        self.client = {
+            "address": "0xa", "mapped": True, "hidden": False, "at": [100, 80],
+            "size": [900, 600], "workspace": {"id": 1, "name": "1"}, "monitor": 0,
+            "class": "firefox", "initialClass": "firefox", "pid": 42, "xwayland": False,
+        }
+
+        def hyprctl(cmd, timeout=0.35):
+            if cmd == ["clients"]:
+                return [self.client]
+            if cmd == ["monitors"]:
+                return [{"id": 0, "name": "MOCK-1", "x": 0, "y": 0, "width": 1920,
+                         "height": 1080, "scale": 1, "activeWorkspace": {"id": 1, "name": "1"}}]
+            if cmd == ["getoption", "animations:enabled"]:
+                return {"bool": True}
+            return None
+
+        def capture(address, rect, output_path=None, **kw):
+            out = output_path or ml.cached_frame_path(address)
+            os.makedirs(os.path.dirname(out), exist_ok=True)
+            with open(out, "wb") as fh:
+                fh.write(b"png")
+            return True, out, "grim"
+
+        self.stack.enter_context(mock.patch.object(ml, "_hyprctl_json", side_effect=hyprctl))
+        self.capture = self.stack.enter_context(
+            mock.patch.object(ml, "capture_window_frame", side_effect=capture))
+        self.play = self.stack.enter_context(
+            mock.patch.object(ml, "play_gtk_overlay", return_value=(True, "played")))
+
+    def set_env(self, env):
+        for key in ("DEMIARCH_MAGIC_LAMP", "DEMIARCH_MAGIC_LAMP_DISABLE"):
+            os.environ.pop(key, None)
+        os.environ.update(env)
+
+    def command(self, *args):
+        with contextlib.redirect_stdout(io.StringIO()):
+            return ml.main(list(args))
+
+    def run_capture(self):
+        return self.command("capture", "0xa", "--rect", "100,80,900,600")
+
+    def run_restore(self):
+        frame = ml.cached_frame_path("0xa")
+        os.makedirs(os.path.dirname(frame), exist_ok=True)
+        with open(frame, "wb") as fh:
+            fh.write(b"png")
+        return self.command("animate", "restore", "0xa", "--source", "100,80,900,600",
+                            "--target", "700,1040,120,36", "--workspace", "1", "--monitor", "MOCK-1")
+
+    def saved_bytes(self):
+        with open(ml.config_file_path(), "rb") as fh:
+            return fh.read()
+
+    def check(self, saved, env, enabled):
+        for name in ("capture", "restore"):
+            with self.subTest(command=name, saved=saved, env=env):
+                ml.save_config({**ml.DEFAULT_CONFIG, "enabled": saved})
+                before = self.saved_bytes()
+                self.set_env(env)
+                self.capture.reset_mock()
+                self.play.reset_mock()
+                result = self.run_capture() if name == "capture" else self.run_restore()
+                action = self.capture if name == "capture" else self.play
+                self.assertEqual(result, 0 if enabled else 1)
+                self.assertEqual(action.call_count, 1 if enabled else 0)
+                if not enabled:
+                    self.assertEqual(ml.read_last_action()["reason"], "disabled")
+                elif name == "restore":
+                    self.assertEqual(self.play.call_args.args[1], "restore")
+                self.assertEqual(self.saved_bytes(), before)
+
+    def test_force_on_overrides_disabled_config(self):
+        self.check(False, {"DEMIARCH_MAGIC_LAMP": "1"}, True)
+
+    def test_force_off_overrides_enabled_config(self):
+        self.check(True, {"DEMIARCH_MAGIC_LAMP_DISABLE": "1"}, False)
+        self.check(True, {"DEMIARCH_MAGIC_LAMP": "0"}, False)
+
+    def test_disable_env_takes_priority(self):
+        for saved in (False, True):
+            self.check(saved, {"DEMIARCH_MAGIC_LAMP": "1", "DEMIARCH_MAGIC_LAMP_DISABLE": "1"}, False)
+
+    def test_without_override_saved_config_applies(self):
+        for saved in (False, True):
+            self.check(saved, {}, saved)
+            self.check(saved, {"DEMIARCH_MAGIC_LAMP": "", "DEMIARCH_MAGIC_LAMP_DISABLE": "0"}, saved)
+
+    def test_overrides_match_minimize_sh(self):
+        values = [None, "", "1", "0", "true", "false", "yes", "no", "on", "off", "TRUE", "other"]
+        script = (
+            'eval "$(sed -n \'/^magic_lamp_enabled() {/,/^}/p\' "$1")"; '
+            'shift; '
+            'while [[ $# -ge 2 ]]; do '
+            'unset DEMIARCH_MAGIC_LAMP DEMIARCH_MAGIC_LAMP_DISABLE; '
+            '[[ $1 == "<unset>" ]] || export DEMIARCH_MAGIC_LAMP=$1; '
+            '[[ $2 == "<unset>" ]] || export DEMIARCH_MAGIC_LAMP_DISABLE=$2; '
+            'if magic_lamp_enabled; then echo 1; else echo 0; fi; '
+            'shift 2; '
+            'done'
+        )
+        for saved in (False, True):
+            ml.save_config({**ml.DEFAULT_CONFIG, "enabled": saved})
+            cases = [(v, d) for v in values for d in (None, "0", "1")]
+            args = []
+            for value, disable in cases:
+                args.extend(["<unset>" if value is None else value,
+                             "<unset>" if disable is None else disable])
+            result = subprocess.run(["bash", "-c", script, "bash", MINIMIZE_SH_PATH, *args],
+                                    env=os.environ.copy(), capture_output=True, text=True, check=False)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            expected = result.stdout.split()
+            self.assertEqual(len(expected), len(cases), result.stderr)
+            for (value, disable), want in zip(cases, expected):
+                env = {}
+                if value is not None:
+                    env["DEMIARCH_MAGIC_LAMP"] = value
+                if disable is not None:
+                    env["DEMIARCH_MAGIC_LAMP_DISABLE"] = disable
+                self.set_env(env)
+                self.assertEqual(bool(ml.effective_enabled(ml.load_config())), want == "1", (saved, env))
+
+    def test_overrides_do_not_create_config(self):
+        self.set_env({"DEMIARCH_MAGIC_LAMP_DISABLE": "1"})
+        self.assertEqual(self.run_capture(), 1)
+        self.assertEqual(self.run_restore(), 1)
+        self.set_env({"DEMIARCH_MAGIC_LAMP": "1"})
+        self.assertEqual(self.run_capture(), 0)
+        self.assertEqual(self.run_restore(), 0)
+        self.assertFalse(os.path.exists(ml.config_file_path()))
+
+    def test_saving_settings_keeps_saved_enabled_value(self):
+        for saved, env in ((False, {"DEMIARCH_MAGIC_LAMP": "1"}),
+                           (True, {"DEMIARCH_MAGIC_LAMP_DISABLE": "1"})):
+            with self.subTest(saved=saved, env=env):
+                ml.save_config({**ml.DEFAULT_CONFIG, "enabled": saved})
+                self.set_env(env)
+                self.assertEqual(self.command("set", "fps", "30"), 0)
+                self.assertEqual(ml.load_config()["enabled"], saved)
+                self.assertEqual(ml.load_config()["fps"], 30)
+                self.assertEqual(self.command("toggle"), 0)
+                self.assertEqual(ml.load_config()["enabled"], not saved)
+                self.assertEqual(self.command("disable" if not saved else "enable"), 0)
+                self.assertEqual(ml.load_config()["enabled"], saved)
 
 
 if __name__ == "__main__":

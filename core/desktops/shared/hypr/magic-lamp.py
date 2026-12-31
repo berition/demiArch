@@ -229,6 +229,18 @@ def load_config(path=None):
     return cfg
 
 
+def effective_enabled(cfg):
+    """Runtime enabled state, matching minimize.sh. Never merged into the saved config."""
+    if os.environ.get("DEMIARCH_MAGIC_LAMP_DISABLE") == "1":
+        return False
+    override = os.environ.get("DEMIARCH_MAGIC_LAMP", "")
+    if override in ("1", "true", "yes", "on"):
+        return True
+    if override in ("0", "false", "no", "off"):
+        return False
+    return cfg.get("enabled", True)
+
+
 def save_config(cfg, path=None):
     target = path or config_file_path()
     clean = {}
@@ -3340,7 +3352,7 @@ def plan_animation(
     if not addr:
         return {"ok": False, "reason": "invalid_address"}
 
-    if not cfg.get("enabled", True):
+    if not effective_enabled(cfg):
         return {"ok": False, "reason": "disabled"}
 
     if cfg.get("respect_hyprland_animations", True) and not dry_run:
@@ -3603,7 +3615,7 @@ def cmd_capture(args):
     if not addr:
         print(f"error: invalid address {args.address!r}", file=sys.stderr)
         return 2
-    if not cfg.get("enabled", True) and not args.force:
+    if not effective_enabled(cfg) and not args.force:
         record_last_action("capture", "skipped", address=addr, reason="disabled")
         if args.json:
             print(json.dumps({"ok": False, "address": addr, "reason": "disabled"}))
