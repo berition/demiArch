@@ -24,7 +24,8 @@ demiArch is an Arch Linux distribution with a Hyprland desktop, with Floating an
   changes.
 - `demiarch mcp` starts the settings MCP server over stdio
   (`core/desktops/shared/hypr/settings-mcp.py`). It uses the Settings search index and the
-  existing settings backends.
+  existing settings backends. It is read-only by default; `demiarch mcp --allow-writes` enables
+  logged settings changes and the `undo` tool.
 - Change settings through those backends and keep their validation and ownership checks.
 - Read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a change. Do not run installers without
   `--dry-run` except on a machine intended for installation.

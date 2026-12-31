@@ -4,7 +4,8 @@
 # order: 58
 # menu: no
 # ──────────────────────────────────────────────────────────────────────────────────────────────
-#   demiarch mcp        start the settings MCP server on stdin/stdout
+#   demiarch mcp                 start the settings MCP server on stdin/stdout (read-only)
+#   demiarch mcp --allow-writes  also allow logged, reversible changes (set_setting and undo)
 #
 # Local agents start this command themselves. It speaks MCP over stdio and does not listen
 # on the network.
@@ -21,10 +22,10 @@ case ${1:-} in
     ;;
 esac
 
-if [[ $# -gt 0 ]]; then
-  echo "mcp: unknown argument '$1' (try: demiarch mcp)" >&2
+if [[ $# -gt 1 || ( $# -eq 1 && $1 != --allow-writes ) ]]; then
+  echo "mcp: unknown arguments '$*' (try: demiarch mcp [--allow-writes])" >&2
   exit 2
 fi
 
 [[ -f $server ]] || { echo "mcp: settings-mcp.py is missing" >&2; exit 1; }
-exec python3 "$server"
+exec python3 "$server" "$@"
