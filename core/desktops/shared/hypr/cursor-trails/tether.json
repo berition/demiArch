@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "name": "Soft Tether",
+  "mode": "tether",
+  "colors": "theme",
+  "size": 3,
+  "opacity": 0.45,
+  "lifetime_ms": 600,
+  "tether": {
+    "points": 5,
+    "length": 75,
+    "slack": 0.4,
+    "bounce": 0.1
+  }
+}

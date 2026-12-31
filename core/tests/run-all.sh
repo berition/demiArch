@@ -113,6 +113,7 @@ standalone=(
   test-cursor-settings-516
   test-xcursor-theme-517
   test-cursor-packs-519
+  test-cursor-trails-568
   test-test-runners
   test-update-confirm-207
   test-auto-update-no-home-619
