@@ -186,6 +186,15 @@ class AssistantPanelTests(base.WindowTests):
         self.assertNotIn(p.token, c.tools.proposals)
 
 
+    def test_direct_close_hides_panel_and_backdrop(self):
+        c = self.chat_window()
+        backdrop = c.win._backdrop
+        self.assertIsNotNone(backdrop)
+        c.close()
+        self.assertFalse(c.win.get_visible())
+        self.assertFalse(any(window.get_visible() for window in backdrop.windows))
+
+
 for _name in dir(base.WindowTests):
     if _name.startswith("test_") and _name not in AssistantPanelTests.__dict__:
         setattr(AssistantPanelTests, _name, None)

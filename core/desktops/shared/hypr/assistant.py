@@ -1397,6 +1397,11 @@ class ChatWindow:
             child.destroy()
         self.entry.set_text("")
         self.connection.close()
+        # Direct closure (such as shutdown) must not leave the panel or its backdrop visible.
+        self.win._cancel_leave_close()
+        if self.win._backdrop is not None:
+            self.win._backdrop.hide()
+        self.win.hide()
 
 
 def main():
