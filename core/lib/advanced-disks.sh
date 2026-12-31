@@ -1508,15 +1508,9 @@ adv_refuse_shared_exec() {
 
 # Layouts that this version can preview but cannot install yet.
 adv_unsupported() {
-  local disk
   if [[ ${AD_REQ["/boot.action"]:-} == share ]]; then
     echo "installing to a shared ESP is not supported yet; use --dry-run to check this plan, or omit share to create a new EFI system partition"
   fi
-  for disk in "${AD_TARGETS[@]}"; do
-    if [[ ${AD_DISK["$disk.blank"]:-0} == 1 ]]; then
-      printf '%s has no partition table; Advanced mode cannot install onto a blank disk yet and only adds partitions to an existing GPT\n' "$disk"
-    fi
-  done
   return 0
 }
 
@@ -1852,9 +1846,6 @@ advanced_disk_main() (
       adv_check_target "$dev"
     fi
     adv_read_table "$dev"
-    if [[ -z $dry && ${AD_DISK["$dev.blank"]:-0} == 1 ]]; then
-      adv_die "$dev has no partition table; Advanced mode cannot install onto a blank disk yet and only adds partitions to an existing GPT"
-    fi
   done
   if [[ -z $dry && ${AD_REQ["/boot.action"]:-} != share ]]; then
     ax_handle_leftovers
